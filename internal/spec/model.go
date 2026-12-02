@@ -308,7 +308,7 @@ type AutomationTrigger struct {
 // that already has internal/expr, not inside Compile). compileAutomation only checks that
 // Condition's {{ }} markers, if any are mistakenly used (CEL does not use them), are balanced.
 type AutomationEvent struct {
-	ObjectType string `json:"objectType"`
+	ObjectType string `json:"objectType" yaml:"objectType"`
 	On         string `json:"on"` // CREATE | MODIFY | DELETE
 	Condition  string `json:"condition,omitempty"`
 }

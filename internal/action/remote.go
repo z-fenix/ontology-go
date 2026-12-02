@@ -339,13 +339,7 @@ func isRuntimeInfraError(err error) bool {
 		return false
 	}
 	var ae *apperr.Error
-	if errors.As(err, &ae) {
-		switch ae.Code {
-		case "FUNCTION_REJECTED", "EDIT_VALIDATION_FAILED", "FUNCTION_NOT_REGISTERED":
-			return false
-		}
-	}
-	return true
+	return !errors.As(err, &ae) || ae.HTTPStatus != http.StatusUnprocessableEntity
 }
 
 // call is RemoteRuntime.Func without admission control or metrics, split out so those concerns

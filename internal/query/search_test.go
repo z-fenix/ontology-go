@@ -100,15 +100,19 @@ func TestTextSearchReturnsRedactedObjects(t *testing.T) {
 	if len(page.Data) != 2 || page.Data[0].PK != "WO-1" || page.Data[0].Score != 2 {
 		t.Fatalf("page = %+v", page.Data)
 	}
-	// finance (clearance CONFIDENTIAL) must be redacted the same way Service.Search would.
+	for _, d := range page.Data {
+		if len(d.Redacted) != 1 || d.Redacted[0] != "estimatedCost" {
+			t.Errorf("redacted properties = %v, want [estimatedCost]", d.Redacted)
+		}
+	}
 	finance := Caller{ID: "fin", Groups: []string{"finance"}}
 	page2, err := s.TextSearch(context.Background(), finance, "WorkOrder", TextSearchRequest{Query: "brakes"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, d := range page2.Data {
-		if len(d.Redacted) == 0 {
-			t.Error("expected estimatedCost to be redacted for the finance group")
+		if len(d.Redacted) != 0 || d.Properties["estimatedCost"] == nil {
+			t.Errorf("finance view = %+v, want access to estimatedCost", d)
 		}
 	}
 }

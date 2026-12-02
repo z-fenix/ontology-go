@@ -192,8 +192,17 @@ func TestParseRuntimes(t *testing.T) {
 // exactly one call in flight while it tries a second one.
 func blockingRuntimeServer(hold chan struct{}, release chan struct{}) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hold <- struct{}{}
-		<-release
+		select {
+		case <-release:
+		case hold <- struct{}{}:
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		case <-r.Context().Done():
+			return
+		}
 		_, _ = w.Write([]byte(`{"edits":[]}`))
 	}))
 }
@@ -211,7 +220,11 @@ func TestRemoteRuntimeConcurrencyLimit(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() { _, err := fn(context.Background(), FuncInput{}); errCh <- err }()
-	<-hold // the first call now holds the one concurrency slot
+	select {
+	case <-hold: // the first call now holds the one concurrency slot
+	case err := <-errCh:
+		t.Fatalf("first call returned before reaching the runtime: %v", err)
+	}
 
 	if _, err := fn(context.Background(), FuncInput{}); code(t, err) != "FUNCTION_RUNTIME_BUSY" {
 		t.Fatalf("second call: err = %v", err)

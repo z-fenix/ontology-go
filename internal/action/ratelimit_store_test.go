@@ -118,7 +118,7 @@ func TestRedisStoreRefillsOverTime(t *testing.T) {
 	if wait, err := s.Take(ctx, "k2", 2, 10, 1, time.Minute); err != nil || wait <= 0 {
 		t.Fatalf("immediately empty: wait=%v err=%v", wait, err)
 	}
-	mr.FastForward(200 * time.Millisecond) // 10 tokens/sec * 0.2s = 2 tokens refilled
+	time.Sleep(200 * time.Millisecond) // RedisStore uses the client's wall clock.
 	if wait, err := s.Take(ctx, "k2", 2, 10, 1, time.Minute); err != nil || wait != 0 {
 		t.Fatalf("after refill: wait=%v err=%v", wait, err)
 	}

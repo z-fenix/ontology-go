@@ -51,7 +51,7 @@ func TestInterfaceDiagnostics(t *testing.T) {
 		{"IM001 implements twice", withOntology(map[string]string{"i.yaml": ifaceOK, "wo.yaml": replace(workOrderImpl, "implements: [Taggable]", "implements: [Taggable, Taggable]")}), "IM001"},
 		{
 			"IM002 missing property",
-			withOntology(map[string]string{"i.yaml": ifaceOK, "wo.yaml": replace(workOrderImpl, "tag:         { type: string }\n", "")}),
+			withOntology(map[string]string{"i.yaml": ifaceOK, "wo.yaml": replace(workOrderImpl, "    tag:         { type: string }\n", "")}),
 			"IM002",
 		},
 		{

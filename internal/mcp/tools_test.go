@@ -54,6 +54,7 @@ func TestSemanticSearchToolAdvertisedWhenConfigured(t *testing.T) {
 	ont2 := loadOntology(t)
 	wo := *ont2.ObjectTypes["WorkOrder"]
 	wo.Search = &spec.SearchConfig{Enabled: true, TextFields: []string{"summary"}}
+	delete(wo.Properties, "descriptionEmbedding")
 	ont2.ObjectTypes["WorkOrder"] = &wo
 	for _, name := range toolNames(ont2) {
 		if name == ToolSemanticSearch {
