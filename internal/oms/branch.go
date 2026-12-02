@@ -75,10 +75,11 @@ WHERE ontology = $1 AND branch = $2 AND version = $3 ORDER BY path`, ontology, b
 
 // InsertBranch records a new branch row.
 func (s *Store) InsertBranch(ctx context.Context, tx DB, b *Branch) error {
-	_, err := tx.Exec(ctx, `
+	return tx.QueryRow(ctx, `
 INSERT INTO oms.branch (ontology, name, parent_branch, base_version, head_version, created_by)
-VALUES ($1,$2,$3,$4,$5,$6)`, b.Ontology, b.Name, b.ParentBranch, b.BaseVersion, b.HeadVersion, b.CreatedBy)
-	return err
+VALUES ($1,$2,$3,$4,$5,$6)
+RETURNING status, created_at`, b.Ontology, b.Name, b.ParentBranch, b.BaseVersion, b.HeadVersion, b.CreatedBy).
+		Scan(&b.Status, &b.CreatedAt)
 }
 
 // GetBranch returns one branch, or nil if it does not exist.

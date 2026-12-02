@@ -18,7 +18,7 @@ func TestBranchLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create branch: %v", err)
 	}
-	if b.BaseVersion != 1 || b.HeadVersion != 1 || b.Status != "OPEN" {
+	if b.BaseVersion != 1 || b.HeadVersion != 1 || b.Status != "OPEN" || b.CreatedAt.IsZero() {
 		t.Fatalf("branch = %+v", b)
 	}
 	if _, err := svc.CreateBranch(ctx, "mro", "feature-x", "alice"); err == nil {
@@ -77,14 +77,14 @@ func TestBranchMergeConflict(t *testing.T) {
 	if _, err := svc.CreateBranch(ctx, "mro", "feature-x", "alice"); err != nil {
 		t.Fatal(err)
 	}
-	// Main moves on: adds property "a".
+	// Main moves on: adds property "mainNote".
 	mainV2, err := svc.Publish(ctx, PublishInput{Ontology: "mro", GitCommit: "c2", Actor: "u",
-		Files: files(woYAML("    a: { type: string }\n"))})
+		Files: files(woYAML("    mainNote: { type: string }\n"))})
 	if err != nil || mainV2.Version != 2 {
 		t.Fatalf("main v2: %+v, %v", mainV2, err)
 	}
-	// The branch independently adds a DIFFERENT property "b" to the very same file.
-	if _, err := svc.PublishBranch(ctx, "mro", "feature-x", files(woYAML("    b: { type: string }\n")), "alice"); err != nil {
+	// The branch independently adds "branchNote" to the same file.
+	if _, err := svc.PublishBranch(ctx, "mro", "feature-x", files(woYAML("    branchNote: { type: string }\n")), "alice"); err != nil {
 		t.Fatal(err)
 	}
 	mres, err := svc.MergeBranch(ctx, "mro", "feature-x", "alice")
