@@ -162,7 +162,7 @@ def _dict(v: Any) -> JSONObject:
 
 
 def _list(v: Any) -> List[Any]:
-    return cast(List[Any], v) if isinstance(v, list) else []
+    return v if isinstance(v, list) else []
 
 
 def _str(v: Any) -> Optional[str]:
