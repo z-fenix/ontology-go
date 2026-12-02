@@ -188,8 +188,31 @@ func GenerateDDL(ont *spec.CompiledOntology) ([]string, error) {
 
 // PlanDDL returns statements migrating the physical schema from old to new (old may be nil).
 // Only additive changes are planned; a changed column type returns an error (needs a castProperty
-// migration, S2). Removed properties keep their column (soft delete, see Spec §5.3).
+// migration). Removed properties keep their column (soft delete, see Spec §5.3).
 func PlanDDL(old, new *spec.CompiledOntology) ([]string, error) {
+	return PlanDDLWith(old, new, nil)
+}
+
+// PlanDDLWith is PlanDDL for a publish that applies the given migrations (see
+// spec.PlanMigrations): a renameProperty renames the column instead of adding an empty one, and a
+// castProperty changes the column type. Every statement is idempotent.
+func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]string, error) {
+	renamed := map[string]map[string]string{} // object type -> new property -> old property
+	casts := map[string]map[string]bool{}
+	for _, m := range apply {
+		switch m.Type {
+		case spec.MigRenameProperty:
+			if renamed[m.ObjectType] == nil {
+				renamed[m.ObjectType] = map[string]string{}
+			}
+			renamed[m.ObjectType][m.To] = m.From
+		case spec.MigCastProperty:
+			if casts[m.ObjectType] == nil {
+				casts[m.ObjectType] = map[string]bool{}
+			}
+			casts[m.ObjectType][m.Property] = true
+		}
+	}
 	stmts := []string{"CREATE SCHEMA IF NOT EXISTS " + ident(Schema)}
 	for _, name := range sortedKeys(new.ObjectTypes) {
 		ot := new.ObjectTypes[name]
@@ -218,6 +241,14 @@ func PlanDDL(old, new *spec.CompiledOntology) ([]string, error) {
 				return nil, err
 			}
 			pp, existed := prev.Properties[c.prop.APIName]
+			if from, ok := renamed[name][c.prop.APIName]; ok && !existed {
+				if fp := prev.Properties[from]; fp != nil && Stored(fp) {
+					if oldCol := ColumnName(fp); oldCol != c.name {
+						stmts = append(stmts, renameColumn(ot.TableName, oldCol, c.name))
+					}
+					pp, existed = fp, true
+				}
+			}
 			if !existed || !Stored(pp) {
 				stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s",
 					tableIdent(ot.TableName), ident(c.name), typ))
@@ -227,10 +258,16 @@ func PlanDDL(old, new *spec.CompiledOntology) ([]string, error) {
 			if err != nil {
 				return nil, err
 			}
-			if oldTyp != typ {
+			if oldTyp == typ {
+				continue
+			}
+			if !casts[name][c.prop.APIName] {
 				return nil, fmt.Errorf("%s.%s: column type change %s -> %s requires a castProperty migration",
 					name, c.prop.APIName, oldTyp, typ)
 			}
+			// Re-running the statement is harmless: casting a column to its own type is a no-op.
+			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s TYPE %s USING %s::%s",
+				tableIdent(ot.TableName), ident(c.name), typ, ident(c.name), typ))
 		}
 	}
 	links, err := linkDDL(new)
@@ -239,3 +276,18 @@ func PlanDDL(old, new *spec.CompiledOntology) ([]string, error) {
 	}
 	return append(stmts, links...), nil
 }
+
+// renameColumn renames a column only when the old one exists and the new one does not, so the
+// statement is safe to run again (PostgreSQL has no RENAME COLUMN IF EXISTS).
+func renameColumn(table, from, to string) string {
+	schema, name := splitTable(table)
+	return fmt.Sprintf(`DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = %[1]s AND table_name = %[2]s AND column_name = %[3]s)
+     AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = %[1]s AND table_name = %[2]s AND column_name = %[4]s) THEN
+    ALTER TABLE %[5]s RENAME COLUMN %[6]s TO %[7]s;
+  END IF;
+END $$`, sqlLiteral(schema), sqlLiteral(name), sqlLiteral(from), sqlLiteral(to), tableIdent(table), ident(from), ident(to))
+}
+
+func sqlLiteral(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }

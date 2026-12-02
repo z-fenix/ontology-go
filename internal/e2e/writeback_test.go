@@ -110,11 +110,10 @@ type notifier struct {
 	sent map[string]string // actionRid -> recipient
 }
 
-func (n *notifier) Notify(_ context.Context, to, _ string, data map[string]any) error {
+func (n *notifier) Notify(_ context.Context, in webhook.NotifyInput) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	rid, _ := data["actionRid"].(string)
-	n.sent[rid] = to
+	n.sent[in.ActionRID] = in.To
 	return nil
 }
 

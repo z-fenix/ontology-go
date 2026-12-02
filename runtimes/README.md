@@ -15,6 +15,12 @@
 | `ONTO_FUNCTION_CALLBACK_URL` | Action Service 在运行时看来的地址，如 `http://action-service:8081`；配置了运行时就必须设 |
 | `ONTO_FUNCTION_RUNTIME_TOKEN` | 可选；设了之后 Action Service 调用运行时会带 `Authorization: Bearer <token>`，运行时用同名环境变量校验 |
 | `ONTO_FUNCTION_TIMEOUT` | 单次调用超时，默认 `10s` |
+| `ONTO_FUNCTION_CALLBACK_ADDR` | 可选；读回调单独监听的地址，如 `:8091`。不设时读回调和 API 共用端口。Helm 部署默认启用，便于网络策略只放行函数运行时 |
+| `ONTO_FUNCTION_MAX_CONCURRENCY` | 每个运行时同时在途的调用数上限，`0` 为不限（默认） |
+| `ONTO_FUNCTION_CIRCUIT_FAIL_THRESHOLD` | 连续几次基础设施性失败（网络错误、超时、5xx）后短路该运行时，默认 `5`。业务拒绝（422）不计入 |
+| `ONTO_FUNCTION_CIRCUIT_OPEN_FOR` | 短路后等待多久再放行下一次试探调用，默认 `30s` |
+
+熔断器总是开着（没有开关），行为变化：升级后，一个连续故障的运行时不会再让每个调用者各自等满 `ONTO_FUNCTION_TIMEOUT` 才失败，短路期间直接快速返回 `FUNCTION_RUNTIME_UNAVAILABLE`。
 
 ## 调用协议
 
@@ -43,10 +49,25 @@ Action Service 对每次调用发 `POST <运行时>/functions/<ref>`：
 
 **运行时只计算编辑，不直接写库。** 返回的编辑由 Action Service 做类型转换和约束校验，再和规则产生的编辑一样，在一个事务里提交。
 
+## 运行时内部的单次调用隔离
+
+两个运行时都支持限制单次调用的资源，配置方式略有不同（Python 用进程环境变量，TypeScript 既可以用环境变量也可以传 `serve()` 的选项）：
+
+| 环境变量 | Python | TypeScript | 说明 |
+|---|---|---|---|
+| `ONTO_RUNTIME_MAX_CONCURRENCY` | ✓ | ✓（`ONTO_RUNTIME_MAX_CONCURRENCY`） | 这个运行时进程同时处理的调用数上限，`0`/不设为不限。超限返回 `503` |
+| `ONTO_RUNTIME_CALL_TIMEOUT` / `ONTO_RUNTIME_CALL_TIMEOUT_MS` | 秒 | 毫秒 | 单次调用的壁钟超时，超时返回 `504`。非隔离模式下，超时只是放弃等待结果——Python 线程和 TS 的异步调用都没有安全的"强制终止"手段，调用本身还在后台跑完，只是其结果被丢弃 |
+| `ONTO_RUNTIME_ISOLATE_PROCESS`（Python）/ `ONTO_RUNTIME_ISOLATE_WORKER`（TS） | `true`/`false` | `true`/`false` | 开启后每次调用在独立的子进程（Python，`multiprocessing` fork）或独立的 `Worker`（TypeScript，`worker_threads`）里执行，超时会真正终止它，不留后台残留 |
+| `ONTO_RUNTIME_MAX_CPU_SECONDS` / `ONTO_RUNTIME_MAX_MEMORY_MB`（仅 Python 隔离模式） | ✓ | — | 用 `resource.setrlimit` 限制子进程的 CPU 时间和地址空间；超限会被操作系统杀掉，调用以 `500` 或超时收尾 |
+| `ONTO_RUNTIME_MAX_OLD_GENERATION_MB` / `ONTO_RUNTIME_MAX_STACK_MB`（仅 TS 隔离模式） | — | ✓ | 作为 Worker 的 `resourceLimits` 传入 |
+
+TypeScript 的 Worker 隔离有一个前提：发起调用的入口文件（调用 `register()` 的那个文件）会被 Worker 重新 `import` 一遍，来获得同一批注册函数（Worker 和主线程不共享内存）。这意味着入口文件顶层代码**不能**无条件调用 `serve()`，否则 Worker 里也会尝试绑定同一个端口而崩溃——参照 `example_functions.ts` 用 `isMainThread` 做的判断。默认入口文件取 `process.argv[1]`，也可以通过 `serve({isolation:{entryFile: ...}})` 显式指定。
+
 ## 安全
 
-- `/internal/function-reads/` 路径只靠随机令牌保护，只应暴露在运行时所在的内部网络。
+- `/internal/function-reads/` 路径只靠随机令牌保护，只应暴露在运行时所在的内部网络。用 `ONTO_FUNCTION_CALLBACK_ADDR` 把它放到单独端口后，可以用网络策略限制来源（Helm chart 的 `networkPolicy.enabled`）。
 - 运行时服务本身也不应对外暴露；建议设置 `ONTO_FUNCTION_RUNTIME_TOKEN`。
+- Helm 和本地 compose 都给运行时容器加了只读根文件系统、非 root 用户、去掉全部 Linux capability、默认 seccomp profile，以及 CPU/内存限制；出方向网络策略只放行对 Action Service 回调端口和 DNS 的访问（见下）。
 
 ## 测试
 
@@ -54,3 +75,7 @@ Action Service 对每次调用发 `POST <运行时>/functions/<ref>`：
 python3 runtimes/python/test_runtime.py
 node --experimental-strip-types --test runtimes/typescript/runtime.test.ts
 ```
+
+## 镜像
+
+`runtimes/python/Dockerfile` 和 `runtimes/typescript/Dockerfile` 构建运行示例函数的镜像。自己的函数可以基于这两个镜像，把模块复制到 `/app` 并覆盖 `CMD`（见 Dockerfile 开头的注释）。Helm chart 里用 `runtimes.python.enabled` / `runtimes.typescript.enabled` 部署。

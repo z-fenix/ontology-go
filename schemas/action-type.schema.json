@@ -1,0 +1,322 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ontology definitions: action types",
+  "description": "An `actionType:` file, or an `actionTypes:` list.",
+  "type": "object",
+  "additionalProperties": false,
+  "minProperties": 1,
+  "maxProperties": 1,
+  "properties": {
+    "actionType": {
+      "$ref": "action-type.schema.json#/$defs/actionType"
+    },
+    "actionTypes": {
+      "type": "array",
+      "items": {
+        "$ref": "action-type.schema.json#/$defs/actionType"
+      }
+    }
+  },
+  "$defs": {
+    "actionType": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "apiName"
+      ],
+      "description": "Exactly one of rules and function (AT001).",
+      "properties": {
+        "apiName": {
+          "$ref": "common.schema.json#/$defs/memberName"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "parameters": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "common.schema.json#/$defs/memberName"
+          },
+          "additionalProperties": {
+            "$ref": "action-type.schema.json#/$defs/parameter"
+          }
+        },
+        "submissionCriteria": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "expr"
+            ],
+            "properties": {
+              "expr": {
+                "type": "string",
+                "description": "CEL expression returning bool (AT003)."
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "rules": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "action-type.schema.json#/$defs/rule"
+          }
+        },
+        "function": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "runtime",
+            "ref"
+          ],
+          "properties": {
+            "runtime": {
+              "type": "string",
+              "enum": [
+                "go",
+                "typescript",
+                "python"
+              ]
+            },
+            "ref": {
+              "type": "string"
+            }
+          }
+        },
+        "sideEffects": {
+          "type": "array",
+          "items": {
+            "$ref": "action-type.schema.json#/$defs/sideEffect"
+          }
+        },
+        "permission": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "relation",
+            "on"
+          ],
+          "properties": {
+            "relation": {
+              "type": "string"
+            },
+            "on": {
+              "$ref": "common.schema.json#/$defs/template"
+            }
+          }
+        },
+        "ai": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "exposeToAgents": {
+              "type": "boolean"
+            },
+            "agentHint": {
+              "type": "string"
+            },
+            "requireHumanConfirmation": {
+              "type": "boolean"
+            }
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "rules"
+          ]
+        },
+        {
+          "required": [
+            "function"
+          ]
+        }
+      ]
+    },
+    "parameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "A scalar type, objectRef<T> or objectRefList<T> (AT002).",
+          "pattern": "^\\s*(string|integer|long|double|decimal|boolean|date|timestamp|objectRef<[A-Za-z0-9]+>|objectRefList<[A-Za-z0-9]+>)\\s*$"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "default": {},
+        "valueType": {
+          "$ref": "common.schema.json#/$defs/typeName"
+        },
+        "constraints": {
+          "$ref": "common.schema.json#/$defs/constraints"
+        }
+      }
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "maxProperties": 1,
+      "properties": {
+        "modifyObject": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "object",
+            "set"
+          ],
+          "properties": {
+            "object": {
+              "$ref": "common.schema.json#/$defs/template"
+            },
+            "set": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "common.schema.json#/$defs/memberName"
+              },
+              "additionalProperties": {
+                "$ref": "common.schema.json#/$defs/literal"
+              }
+            }
+          }
+        },
+        "createObject": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "objectType",
+            "set"
+          ],
+          "properties": {
+            "objectType": {
+              "$ref": "common.schema.json#/$defs/typeName"
+            },
+            "set": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "common.schema.json#/$defs/memberName"
+              },
+              "additionalProperties": {
+                "$ref": "common.schema.json#/$defs/literal"
+              }
+            }
+          }
+        },
+        "deleteObject": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "object"
+          ],
+          "properties": {
+            "object": {
+              "$ref": "common.schema.json#/$defs/template"
+            }
+          }
+        },
+        "addLink": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "linkType",
+            "from",
+            "to"
+          ],
+          "properties": {
+            "linkType": {
+              "$ref": "common.schema.json#/$defs/memberName"
+            },
+            "from": {
+              "$ref": "common.schema.json#/$defs/template"
+            },
+            "to": {
+              "$ref": "common.schema.json#/$defs/template"
+            }
+          }
+        },
+        "removeLink": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "linkType",
+            "from",
+            "to"
+          ],
+          "properties": {
+            "linkType": {
+              "$ref": "common.schema.json#/$defs/memberName"
+            },
+            "from": {
+              "$ref": "common.schema.json#/$defs/template"
+            },
+            "to": {
+              "$ref": "common.schema.json#/$defs/template"
+            }
+          }
+        }
+      }
+    },
+    "sideEffect": {
+      "description": "A webhook call, or a notification (AT004).",
+      "if": {
+        "type": "object",
+        "required": [
+          "webhook"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "webhook"
+        ],
+        "properties": {
+          "webhook": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "WRITEBACK",
+              "SIDE_EFFECT"
+            ]
+          }
+        }
+      },
+      "else": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "notifyTo"
+        ],
+        "properties": {
+          "notifyTo": {
+            "$ref": "common.schema.json#/$defs/template"
+          },
+          "template": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "description": "Values passed to the notification receiver; strings may be templates (`{{param.prop}}`).",
+            "additionalProperties": true
+          }
+        }
+      }
+    }
+  }
+}

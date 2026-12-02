@@ -17,6 +17,7 @@ import (
 	"github.com/acme/ontology/internal/expr"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -39,6 +40,9 @@ type Engine struct {
 	StaleRetries int
 	// Runtimes holds out-of-process function runtimes by name (typescript, python).
 	Runtimes map[string]*RemoteRuntime
+	// Visible, when set, lets function reads filter Find results by the actor's visible set
+	// (OpenFGA ListObjects) instead of one Check per object.
+	Visible *authz.VisibleSets
 }
 
 func newActionRID() string {
@@ -75,6 +79,26 @@ func (e *Engine) resolveOntology(ctx context.Context, v *int64) (*spec.CompiledO
 	return o, nil
 }
 
+// visibleSet returns the actor's complete visible set for ot, or nil when it is unavailable,
+// incomplete or not needed (callers then check objects one by one).
+func (e *Engine) visibleSet(ctx context.Context, actor Actor, ot *spec.ObjectType) *authz.Visible {
+	if e.Visible == nil || ot == nil || ot.Authz == nil {
+		return nil
+	}
+	users := []string{"user:" + actor.ID}
+	if actor.Kind == ActorAgent {
+		if actor.OnBehalfOf == "" {
+			return authz.NewVisible(nil) // an agent must act for a user
+		}
+		users = append(users, "user:"+actor.OnBehalfOf)
+	}
+	set, err := e.Visible.For(ctx, users, "viewer", ot.Authz.FGAType)
+	if err != nil || !set.Complete {
+		return nil
+	}
+	return set
+}
+
 // allowed checks one relation; backend failures fail closed with 503 (Spec §8.2).
 func (e *Engine) allowed(ctx context.Context, actor Actor, relation, object string) (bool, error) {
 	ok, err := e.Authz.Check(ctx, "user:"+actor.ID, relation, object)
@@ -94,8 +118,29 @@ func (e *Engine) allowed(ctx context.Context, actor Actor, relation, object stri
 	return ok, nil
 }
 
-// Apply runs one action (validate-only or apply).
+// Apply runs one action (validate-only or apply) and records its outcome in the metrics.
 func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, error) {
+	start := time.Now()
+	res, err := e.apply(ctx, req)
+	mode := "apply"
+	if req.Mode == ModeValidate {
+		mode = "validate"
+	}
+	outcome, actionType := "", req.ActionType
+	switch {
+	case err != nil:
+		outcome = apperr.As(err).Code
+		if outcome == "ACTION_TYPE_NOT_FOUND" {
+			actionType = "unknown" // caller-supplied names must not become label values
+		}
+	case res != nil:
+		outcome = res.Status
+	}
+	metrics.ObserveAction(actionType, mode, outcome, time.Since(start))
+	return res, err
+}
+
+func (e *Engine) apply(ctx context.Context, req ApplyRequest) (*ApplyResult, error) {
 	// 1. resolve ontology + action type
 	ont, err := e.resolveOntology(ctx, req.OntologyVersion)
 	if err != nil {
@@ -416,6 +461,11 @@ func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, edi
 		}
 	}
 
+	deleted, err := e.deletedTargets(ctx, ont, edits)
+	if err != nil {
+		return nil, err
+	}
+
 	state := map[objstore.ObjectRef]map[string]any{}
 	before := map[objstore.ObjectRef]map[string]any{}
 	for _, ed := range edits {
@@ -440,6 +490,19 @@ func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, edi
 		}
 		switch ed.Op {
 		case objstore.OpCreate:
+			prev, seen := state[ed.Ref]
+			gone := deleted[ed.Ref]
+			if (gone != nil || (seen && prev == nil)) && !ot.AllowsPKReuse() {
+				return nil, apperr.New(http.StatusConflict, "PK_REUSE_FORBIDDEN",
+					"%s was deleted and %s does not allow reusing primary keys (pkReuse: forbid)", ed.Ref, ot.APIName)
+			}
+			if _, recorded := before[ed.Ref]; gone != nil && !recorded {
+				// The create replaces a deleted object: keep what it was in the audit record.
+				b := objectMap(gone)
+				b["_previousRid"] = gone.RID
+				b["_deleted"] = true
+				before[ed.Ref] = b
+			}
 			m := map[string]any{}
 			for k, v := range ed.Changes {
 				m[k] = v
@@ -530,6 +593,31 @@ func summarize(edits []objstore.Edit) EditSummary {
 	return s
 }
 
+// DeletedLoader is implemented by object stores that can read soft-deleted objects
+// (objstore.Store). The engine uses it to apply pkReuse before committing; without it a forbidden
+// reuse is still rejected by the store at commit time.
+type DeletedLoader interface {
+	GetDeleted(ctx context.Context, ont *spec.CompiledOntology, refs []objstore.ObjectRef) (map[objstore.ObjectRef]*objstore.Object, error)
+}
+
+// deletedTargets returns the soft-deleted objects whose primary keys CREATE edits would reuse.
+func (e *Engine) deletedTargets(ctx context.Context, ont *spec.CompiledOntology, edits []objstore.Edit) (map[objstore.ObjectRef]*objstore.Object, error) {
+	dl, ok := e.Objects.(DeletedLoader)
+	if !ok {
+		return nil, nil
+	}
+	var refs []objstore.ObjectRef
+	for _, ed := range edits {
+		if _, known := ont.ObjectTypes[ed.Ref.Type]; ed.Op == objstore.OpCreate && known {
+			refs = append(refs, ed.Ref)
+		}
+	}
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	return dl.GetDeleted(ctx, ont, refs)
+}
+
 // mapCommitErr converts storage errors into API errors (Spec §7.9).
 func mapCommitErr(err error) error {
 	if err == nil {
@@ -548,6 +636,8 @@ func mapCommitErr(err error) error {
 	switch {
 	case errors.Is(err, objstore.ErrStale):
 		return apperr.New(http.StatusConflict, "STALE_OBJECT", "an object was modified concurrently; retry").Wrap(err).WithDetails(details)
+	case errors.Is(err, objstore.ErrPKReuseForbidden):
+		return apperr.New(http.StatusConflict, "PK_REUSE_FORBIDDEN", "the primary key of a deleted object cannot be reused").Wrap(err).WithDetails(details)
 	case errors.Is(err, objstore.ErrAlreadyExists):
 		return apperr.New(http.StatusConflict, "OBJECT_ALREADY_EXISTS", "an object with this primary key already exists").Wrap(err).WithDetails(details)
 	case errors.Is(err, objstore.ErrNotFound):

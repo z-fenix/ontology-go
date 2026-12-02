@@ -19,6 +19,10 @@ jobs:
   unit:
     name: build + vet + unit tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      security-events: write # upload the SARIF of `ontoctl validate` to code scanning
     steps:
       - uses: actions/checkout@v4
 
@@ -38,7 +42,7 @@ jobs:
 
       - name: gofmt
         run: |
-          unformatted=$(gofmt -l ./cmd ./internal)
+          unformatted=$(gofmt -l ./cmd ./internal ./schemas)
           if [ -n "$unformatted" ]; then
             echo "::error::run 'make fmt' and commit; unformatted files:"
             echo "$unformatted"
@@ -59,9 +63,23 @@ jobs:
       - name: Validate example ontology
         run: |
           go build -o bin/ontoctl ./cmd/ontoctl
-          ./bin/ontoctl validate examples/ontology --strict
+          ./bin/ontoctl validate examples/ontology --strict --schema
           ./bin/ontoctl ddl examples/ontology > /dev/null
           ./bin/ontoctl fga check examples/ontology --model deploy/openfga/model.json
+
+      # Diagnostics of the example ontology as code-scanning alerts. Uploading needs code scanning
+      # (a public repository, or GitHub Advanced Security) and write access to security events,
+      # which pull requests from forks do not get; it never fails the build.
+      - name: Ontology diagnostics (SARIF)
+        if: always()
+        run: ./bin/ontoctl validate examples/ontology --schema --format sarif > ontoctl.sarif || true
+
+      - uses: github/codeql-action/upload-sarif@v4
+        if: always()
+        continue-on-error: true
+        with:
+          sarif_file: ontoctl.sarif
+          category: ontoctl
 
       - uses: actions/setup-node@v4
         with:
@@ -73,6 +91,36 @@ jobs:
         run: |
           ./bin/ontoctl sdk generate examples/ontology --out examples/sdk/mro.ts --header "commit ${GITHUB_SHA}"
           npx --yes -p typescript@5.6 tsc -p examples/sdk/tsconfig.json
+
+      # The three service OpenAPI documents (internal/apidocs checks they list every route) and the
+      # typed per-ontology document generated from examples/ontology.
+      - name: OpenAPI
+        run: |
+          ./bin/ontoctl openapi generate examples/ontology --out examples/openapi/mro.json --header "commit ${GITHUB_SHA}"
+          npx --yes @redocly/cli@2 lint --config api/openapi/redocly.yaml \
+            api/openapi/oms.yaml api/openapi/action.yaml api/openapi/query.yaml examples/openapi/mro.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # mypy --strict; usage.py also asserts (warn_unused_ignores) that wrong field, parameter and link
+      # names are type errors.
+      - name: Python SDK
+        run: |
+          python -m pip install --quiet mypy==1.13.0
+          ./bin/ontoctl sdk generate examples/ontology --lang python --out examples/sdk/python/mro.py --header "commit ${GITHUB_SHA}"
+          cd examples/sdk/python && mypy usage.py
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Java SDK
+        run: |
+          ./bin/ontoctl sdk generate examples/ontology --lang java --out examples/sdk/java/MroOntology.java --header "commit ${GITHUB_SHA}"
+          javac -encoding UTF-8 -Xlint:all -d build/java-sdk examples/sdk/java/MroOntology.java examples/sdk/java/Usage.java
 
       # Out-of-process function runtimes: no dependencies beyond Node and the Python standard library.
       - name: Function runtimes
@@ -86,6 +134,23 @@ jobs:
           name: coverage
           path: coverage.out
           if-no-files-found: ignore
+
+  deploy:
+    name: docker build + helm lint
+    runs-on: ubuntu-latest
+    needs: unit
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+
+      # Renders every template, including the optional ones, so template errors surface here.
+      - name: Helm lint
+        run: make helm-lint
+
+      # Builds the images without pushing them.
+      - name: Docker build
+        run: make docker-build VERSION=ci
 
   integration:
     name: integration tests (PostgreSQL)
@@ -102,8 +167,17 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U onto -d ontology"
           --health-interval 3s --health-timeout 3s --health-retries 20
+      # internal/action's RedisStore tests (TestIntegrationRedisRateLimitStore) need a real Redis;
+      # service containers have no profile flag, so this one is unconditional (unlike the
+      # docker-compose "ratelimit" profile for local development).
+      redis:
+        image: redis:7.4-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 3s --health-timeout 3s --health-retries 10
     env:
       ONTO_TEST_DSN: postgres://onto:onto@localhost:5432/ontology?sslmode=disable
+      ONTO_TEST_REDIS_ADDR: localhost:6379
     steps:
       - uses: actions/checkout@v4
 
@@ -137,4 +211,4 @@ jobs:
         timeout-minutes: 15
         run: |
           export TEMPORAL_CLI_DIR="$HOME/.cache/temporal-cli"
-          go test -tags integration -count=1 -p 1 -timeout 10m ./internal/objstore/... ./internal/oms/... ./internal/action/... ./internal/indexer/... ./internal/authz/... ./internal/e2e/...
+          go test -tags integration -count=1 -p 1 -timeout 10m ./internal/objstore/... ./internal/oms/... ./internal/action/... ./internal/indexer/... ./internal/authz/... ./internal/query/... ./internal/e2e/...

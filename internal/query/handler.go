@@ -23,12 +23,19 @@ type Handler struct {
 // Routes mounts the endpoints.
 func (h *Handler) Routes() http.Handler {
 	r := chi.NewRouter()
+	r.Use(consistencyMiddleware)
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	r.Route("/api/v1/ontologies/{ont}/objects/{type}", func(r chi.Router) {
 		r.Post("/search", h.search)
 		r.Post("/aggregate", h.aggregate)
+		r.Post("/search/text", h.textSearch)
+		r.Post("/search/semantic", h.semanticSearch)
 		r.Get("/{pk}", h.get)
 		r.Get("/{pk}/links/{link}", h.links)
+	})
+	r.Route("/api/v1/ontologies/{ont}/interfaces/{iface}", func(r chi.Router) {
+		r.Post("/search", h.interfaceSearch)
+		r.Post("/aggregate", h.interfaceAggregate)
 	})
 	return r
 }
@@ -148,6 +155,82 @@ func (h *Handler) aggregate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := h.Service.Aggregate(r.Context(), c, chi.URLParam(r, "type"), req)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	setVersion(w, res.OntologyVersion)
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) textSearch(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	var req TextSearchRequest
+	if err := decode(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	page, err := h.Service.TextSearch(r.Context(), c, chi.URLParam(r, "type"), req)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	setVersion(w, page.OntologyVersion)
+	httpx.WriteJSON(w, http.StatusOK, page)
+}
+
+func (h *Handler) semanticSearch(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	var req SemanticSearchRequest
+	if err := decode(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	page, err := h.Service.SemanticSearch(r.Context(), c, chi.URLParam(r, "type"), req)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	setVersion(w, page.OntologyVersion)
+	httpx.WriteJSON(w, http.StatusOK, page)
+}
+
+func (h *Handler) interfaceSearch(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	var req SearchRequest
+	if err := decode(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	page, err := h.Service.InterfaceSearch(r.Context(), c, chi.URLParam(r, "iface"), req)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	setVersion(w, page.OntologyVersion)
+	httpx.WriteJSON(w, http.StatusOK, page)
+}
+
+func (h *Handler) interfaceAggregate(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	var req AggregateRequest
+	if err := decode(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	res, err := h.Service.InterfaceAggregate(r.Context(), c, chi.URLParam(r, "iface"), req)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return

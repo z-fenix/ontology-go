@@ -130,7 +130,10 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 		c.errf("AT011", posOf(f, n), p, "invalid link traversal: %v", err)
 	}
 
-	// AT009: permission.on references an objectRef parameter whose object type has authz.
+	// AT009: permission.on references an objectRef parameter whose object type has authz. For an
+	// interface-typed reference (objectRef<@I>), every implementing object type must have authz:
+	// the engine resolves the actual type only at runtime, from the caller-supplied object, so the
+	// static check must hold for all of them.
 	if at.Permission != nil {
 		ref := paramRef(at.Permission.On)
 		pp, ok := at.Parameters[ref]
@@ -139,6 +142,13 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 			c.errf("AT009", fieldPos(f, n, "permission"), p+".permission.on", "permission.on must reference an objectRef parameter as {{param}}; got %q", at.Permission.On)
 		case pp.Type.Kind != KindObjectRef:
 			c.errf("AT009", fieldPos(f, n, "permission"), p+".permission.on", "permission.on parameter %q must be an objectRef", ref)
+		case pp.Type.Interface != "":
+			for _, ot := range c.out.ObjectTypes {
+				if implementsInterface(ot, pp.Type.Interface) && ot.Authz == nil {
+					c.errf("AT009", fieldPos(f, n, "permission"), p+".permission.on",
+						"object type %q implements interface %q used for permission.on, but has no authz block", ot.APIName, pp.Type.Interface)
+				}
+			}
 		default:
 			if ot, ok := c.out.ObjectTypes[pp.Type.ObjectType]; ok && ot.Authz == nil {
 				c.errf("AT009", fieldPos(f, n, "permission"), p+".permission.on", "object type %q has no authz block, but is used for permission.on", pp.Type.ObjectType)
@@ -183,7 +193,24 @@ func (c *compiler) compileActionParams(f string, n *yaml.Node, p string, at *Act
 var reObjectRefList = regexp.MustCompile(`^objectRefList<([A-Za-z0-9]+)>$`)
 var reObjectRef = regexp.MustCompile(`^objectRef<([A-Za-z0-9]+)>$`)
 
+// reObjectRefIface / reObjectRefListIface match the interface form objectRef<@Name>: the leading
+// "@" disambiguates an interface name from an object type name sharing the same character set.
+var reObjectRefListIface = regexp.MustCompile(`^objectRefList<@([A-Za-z0-9]+)>$`)
+var reObjectRefIface = regexp.MustCompile(`^objectRef<@([A-Za-z0-9]+)>$`)
+
 func (c *compiler) parseParamType(f string, n *yaml.Node, p, s string) ParamType {
+	if m := reObjectRefIface.FindStringSubmatch(s); m != nil {
+		if _, ok := c.out.InterfaceTypes[m[1]]; !ok {
+			c.errf("AT002", posOf(f, n), p, "objectRef<@%s> references unknown interface type%s", m[1], didYouMean(m[1], keys(c.out.InterfaceTypes)))
+		}
+		return ParamType{Kind: KindObjectRef, Interface: m[1]}
+	}
+	if m := reObjectRefListIface.FindStringSubmatch(s); m != nil {
+		if _, ok := c.out.InterfaceTypes[m[1]]; !ok {
+			c.errf("AT002", posOf(f, n), p, "objectRefList<@%s> references unknown interface type", m[1])
+		}
+		return ParamType{Kind: KindObjectRefList, Interface: m[1]}
+	}
 	if m := reObjectRef.FindStringSubmatch(s); m != nil {
 		if _, ok := c.out.ObjectTypes[m[1]]; !ok {
 			c.errf("AT002", posOf(f, n), p, "objectRef references unknown object type %q%s", m[1], didYouMean(m[1], keys(c.out.ObjectTypes)))
@@ -198,7 +225,7 @@ func (c *compiler) parseParamType(f string, n *yaml.Node, p, s string) ParamType
 	}
 	tr, err := ParseTypeRef(s)
 	if err != nil || !tr.Base.IsScalar() {
-		c.errf("AT002", posOf(f, n), p, "parameter type must be a scalar, objectRef<T> or objectRefList<T>; got %q", s)
+		c.errf("AT002", posOf(f, n), p, "parameter type must be a scalar, objectRef<T>, objectRefList<T>, objectRef<@I> or objectRefList<@I>; got %q", s)
 		return ParamType{Kind: KindPrimitive, Base: TString}
 	}
 	return ParamType{Kind: KindPrimitive, Base: tr.Base}
@@ -318,6 +345,19 @@ func (c *compiler) compileSideEffects(f string, n *yaml.Node, p string, at *Acti
 			if tpl, ok := raw["template"].(string); ok {
 				se.Template = tpl
 			}
+			if d, ok := raw["data"]; ok && d != nil {
+				m, isMap := d.(map[string]any)
+				if !isMap {
+					c.errf("AT004", posOf(f, n), sp+".data", "data must be a map of names to values or templates")
+				} else {
+					se.Data = m
+					for _, s := range bodyStrings(m) {
+						if openN, closeN := countTemplates(s); openN != closeN {
+							c.errf("AT004", posOf(f, n), sp+".data", "unbalanced template braces in %q", s)
+						}
+					}
+				}
+			}
 		} else {
 			c.errf("AT004", posOf(f, n), sp, "side effect must have either a webhook or notifyTo")
 		}
@@ -401,8 +441,138 @@ func countSub(s, sub string) int {
 
 // ---------- migrations ----------
 
-func (c *compiler) compileMigration(l located[Migration]) {
+func (c *compiler) compileMigration(l located[Migration], i int) {
 	m := l.v
 	m.Pos = posOf(l.file, l.node)
+	p := fmt.Sprintf("migrations[%d]", i)
+	c.checkKeys(l.file, l.node, p, "type", "id", "objectType", "from", "to", "property", "default")
 	c.out.Migrations = append(c.out.Migrations, m)
+	if msg := c.migrationProblem(m); msg != "" {
+		c.errf("MG001", m.Pos, p, "%s", msg)
+		return
+	}
+	for _, prev := range c.out.Migrations[:len(c.out.Migrations)-1] {
+		if prev.Key() == m.Key() {
+			c.errf("MG001", m.Pos, p, "duplicate migration %s (first declared at %s); give one of them a distinct id", m.Key(), prev.Pos)
+			return
+		}
+	}
+	if m.Type == MigRenameProperty {
+		ot := c.out.ObjectTypes[m.ObjectType]
+		if np := ot.Properties[m.To]; ot.Datasource != nil && np.Column != "" && np.Column != ToSnake(m.From) {
+			c.warnf("MG003", m.Pos, p, "after the rename %s.%s is read from source column %q instead of %q; "+
+				"if the source table did not change, add datasource.columnMapping: { %s: %s }",
+				m.ObjectType, m.To, np.Column, ToSnake(m.From), m.To, ToSnake(m.From))
+		}
+	}
+}
+
+// migrationProblem checks a migration against the version being compiled (MG001). Whether it
+// matches the change from the active version is checked at publish time by PlanMigrations.
+func (c *compiler) migrationProblem(m Migration) string {
+	if m.ObjectType == "" {
+		return "objectType is required"
+	}
+	ot := c.out.ObjectTypes[m.ObjectType]
+	needType := func() string {
+		if ot == nil {
+			return fmt.Sprintf("object type %q is not defined%s", m.ObjectType, didYouMean(m.ObjectType, keys(c.out.ObjectTypes)))
+		}
+		return ""
+	}
+	switch m.Type {
+	case MigRenameProperty:
+		if msg := needType(); msg != "" {
+			return msg
+		}
+		switch {
+		case m.From == "" || m.To == "":
+			return "renameProperty needs from and to"
+		case m.From == m.To:
+			return "renameProperty: from and to are the same"
+		case ot.Properties[m.To] == nil:
+			return fmt.Sprintf("renameProperty: %s has no property %q%s", m.ObjectType, m.To, didYouMean(m.To, ot.PropertyOrder))
+		case ot.Properties[m.From] != nil:
+			return fmt.Sprintf("renameProperty: %s still declares %q; remove it from the object type", m.ObjectType, m.From)
+		case m.To == ot.PrimaryKey:
+			return "renameProperty cannot rename the primary key"
+		}
+	case MigDropProperty:
+		if msg := needType(); msg != "" {
+			return msg
+		}
+		if m.Property == "" {
+			return "dropProperty needs property"
+		}
+		if ot.Properties[m.Property] != nil {
+			return fmt.Sprintf("dropProperty: %s still declares %q", m.ObjectType, m.Property)
+		}
+	case MigCastProperty, MigBackfill:
+		if msg := needType(); msg != "" {
+			return msg
+		}
+		if m.Property == "" {
+			return fmt.Sprintf("%s needs property", m.Type)
+		}
+		prop := ot.Properties[m.Property]
+		if prop == nil {
+			return fmt.Sprintf("%s: %s has no property %q%s", m.Type, m.ObjectType, m.Property, didYouMean(m.Property, ot.PropertyOrder))
+		}
+		if prop.Type.Base == TVector {
+			return fmt.Sprintf("%s: vector properties are not stored in PostgreSQL", m.Type)
+		}
+		if m.Type == MigBackfill {
+			if m.Default == nil {
+				return "backfill needs default (the value written to existing objects)"
+			}
+			if !literalFits(prop.Type.Base, m.Default) {
+				return fmt.Sprintf("backfill: default %v is not a valid %s", m.Default, prop.Type)
+			}
+		}
+	case MigDropObjectType:
+		if ot != nil {
+			return fmt.Sprintf("dropObjectType: %s is still defined", m.ObjectType)
+		}
+	case MigDropAllEdits:
+		if msg := needType(); msg != "" {
+			return msg
+		}
+		if ot.Datasource == nil {
+			return fmt.Sprintf("dropAllEdits: %s has no datasource, so every object would be deleted", m.ObjectType)
+		}
+	case MigRenameObjectType:
+		return "renameObjectType is not supported yet: add the new object type, copy the data, then drop the old one"
+	default:
+		return fmt.Sprintf("unknown migration type %q (one of renameProperty, dropProperty, castProperty, backfill, dropObjectType, dropAllEdits)", m.Type)
+	}
+	return ""
+}
+
+// literalFits reports whether a YAML literal can be stored in a property of type base.
+func literalFits(base BaseType, v any) bool {
+	switch base {
+	case TString, TAttachment, TDate, TTimestamp:
+		_, ok := v.(string)
+		return ok
+	case TInteger, TLong:
+		switch v.(type) {
+		case int, int64:
+			return true
+		}
+		if f, ok := v.(float64); ok {
+			return f == float64(int64(f))
+		}
+		return false
+	case TDouble, TDecimal:
+		switch v.(type) {
+		case int, int64, float64:
+			return true
+		}
+		_, ok := v.(string)
+		return ok && base == TDecimal
+	case TBoolean:
+		_, ok := v.(bool)
+		return ok
+	}
+	return true // JSON-typed properties (geopoint, array, struct) accept any literal
 }

@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
 
 	"github.com/acme/ontology/internal/action"
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/webhook"
 )
 
@@ -28,9 +30,10 @@ type WebhookCaller interface {
 	Do(ctx context.Context, req webhook.Request, idempotencyKey string) (*webhook.Response, error)
 }
 
-// Notifier delivers a notification side effect.
+// Notifier delivers a notification side effect (production implementation:
+// *webhook.WebhookNotifier; action.LogNotifier for development and tests).
 type Notifier interface {
-	Notify(ctx context.Context, to, template string, data map[string]any) error
+	Notify(ctx context.Context, in webhook.NotifyInput) error
 }
 
 // Activities are registered on the worker; all are idempotent so Temporal retries are safe.
@@ -82,6 +85,8 @@ func (a *Activities) CommitRun(ctx context.Context, rid string) (*action.ApplyRe
 	switch {
 	case errors.Is(err, objstore.ErrStale):
 		return nil, temporal.NewNonRetryableApplicationError("an edited object changed after validation", "STALE_OBJECT", err)
+	case errors.Is(err, objstore.ErrPKReuseForbidden):
+		return nil, temporal.NewNonRetryableApplicationError("the primary key of a deleted object cannot be reused", "PK_REUSE_FORBIDDEN", err)
 	case errors.Is(err, objstore.ErrAlreadyExists):
 		return nil, temporal.NewNonRetryableApplicationError("a created object already exists", "OBJECT_ALREADY_EXISTS", err)
 	case errors.Is(err, objstore.ErrNotFound):
@@ -143,6 +148,7 @@ func (a *Activities) ExecuteEffect(ctx context.Context, in EffectInput) error {
 	rec := action.EffectAttempt{Kind: ef.Kind, Name: in.Name, Mode: in.Mode, Attempt: attempt, Request: req}
 
 	var callErr error
+	callStart := time.Now()
 	switch ef.Kind {
 	case action.EffectWebhook:
 		if req == nil {
@@ -157,11 +163,15 @@ func (a *Activities) ExecuteEffect(ctx context.Context, in EffectInput) error {
 			callErr = temporal.NewNonRetryableApplicationError("no notifier configured", "NOTIFIER_UNAVAILABLE", nil)
 			break
 		}
-		callErr = a.Notifier.Notify(ctx, ef.NotifyTo, ef.Template, map[string]any{"actionRid": in.ActionRID})
+		callErr = a.Notifier.Notify(ctx, webhook.NotifyInput{
+			ActionRID: in.ActionRID, To: ef.NotifyTo, Template: ef.Template, ActionType: ef.ActionType,
+			Data: ef.NotifyData, IdempotencyKey: in.ActionRID + ":" + in.Name,
+		})
 	default:
 		callErr = temporal.NewNonRetryableApplicationError("unknown effect kind "+ef.Kind, "EFFECT_INVALID", nil)
 	}
 
+	metrics.ObserveEffect(ef.Kind, in.Mode, callErr, time.Since(callStart))
 	rec.Status = "SUCCEEDED"
 	if callErr != nil {
 		rec.Status, rec.Error = "FAILED", callErr.Error()

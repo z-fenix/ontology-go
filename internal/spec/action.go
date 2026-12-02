@@ -1,5 +1,7 @@
 package spec
 
+import "strings"
+
 // ParamKind classifies an action parameter.
 type ParamKind string
 
@@ -14,6 +16,10 @@ type ParamType struct {
 	Kind       ParamKind `json:"kind"`
 	Base       BaseType  `json:"base,omitempty"`       // primitive
 	ObjectType string    `json:"objectType,omitempty"` // objectRef / objectRefList
+	// Interface is set instead of ObjectType for objectRef<@Name> / objectRefList<@Name>: the
+	// reference may point to an object of ANY type implementing interface Name, not one fixed
+	// type. The wire value must then carry its own concrete type (Spec 7.2).
+	Interface string `json:"interface,omitempty"`
 }
 
 // ActionParam is a declared action parameter.
@@ -66,11 +72,12 @@ const (
 
 // SideEffect is a post-validation effect of an action.
 type SideEffect struct {
-	Webhook     string      `json:"webhook,omitempty"`
-	WebhookMode WebhookMode `json:"webhookMode,omitempty"`
-	NotifyTo    string      `json:"notifyTo,omitempty"`
-	Template    string      `json:"template,omitempty"`
-	Pos         SourcePos   `json:"-"`
+	Webhook     string         `json:"webhook,omitempty"`
+	WebhookMode WebhookMode    `json:"webhookMode,omitempty"`
+	NotifyTo    string         `json:"notifyTo,omitempty"`
+	Template    string         `json:"template,omitempty"`
+	Data        map[string]any `json:"data,omitempty"`
+	Pos         SourcePos      `json:"-"`
 }
 
 // ActionAI configures how an action is exposed to agents.
@@ -157,10 +164,21 @@ const (
 // Migration declares an intentional breaking change between versions.
 type Migration struct {
 	Type       MigrationKind `yaml:"type" json:"type"`
+	ID         string        `yaml:"id,omitempty" json:"id,omitempty"`
 	ObjectType string        `yaml:"objectType,omitempty" json:"objectType,omitempty"`
 	From       string        `yaml:"from,omitempty" json:"from,omitempty"`
 	To         string        `yaml:"to,omitempty" json:"to,omitempty"`
 	Property   string        `yaml:"property,omitempty" json:"property,omitempty"`
 	Default    any           `yaml:"default,omitempty" json:"default,omitempty"`
 	Pos        SourcePos     `yaml:"-" json:"-"`
+}
+
+// Key identifies a migration across versions. OMS records the keys it has executed, so a
+// migration that stays in the sources runs once; an explicit id lets the same change (for example
+// a second dropAllEdits of one object type) run again.
+func (m Migration) Key() string {
+	if m.ID != "" {
+		return "id:" + m.ID
+	}
+	return strings.Join([]string{string(m.Type), m.ObjectType, m.Property, m.From, m.To}, ":")
 }

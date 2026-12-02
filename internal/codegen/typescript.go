@@ -20,6 +20,10 @@ var runtimeTS string
 type Options struct {
 	// Header is a free-form line added to the file comment (e.g. the source commit).
 	Header string
+
+	// JavaPackage and JavaClass name the generated Java file's package and class (Java only).
+	JavaPackage string
+	JavaClass   string
 }
 
 var reIdent = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`)

@@ -1,0 +1,6 @@
+# Lint configuration for the OpenAPI files (make openapi-lint; CI runs the same).
+extends:
+  - recommended
+rules:
+  # GET .../{pk} and POST .../search share a prefix; the methods differ, so the paths are not ambiguous.
+  no-ambiguous-paths: off

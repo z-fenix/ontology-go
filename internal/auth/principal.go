@@ -24,6 +24,9 @@ type Principal struct {
 	Kind       string
 	OnBehalfOf string // for agents: the user the agent acts for
 	Groups     []string
+	// Scopes are the OAuth scopes granted to the token ("scope" or "scp" claim); nil for
+	// development header authentication.
+	Scopes []string
 }
 
 // Authenticator identifies the caller of an HTTP request.
@@ -51,7 +54,7 @@ func (m Mapping) Principal(c Claims) (Principal, error) {
 	if sub == "" {
 		return Principal{}, invalid("the sub claim is required")
 	}
-	p := Principal{ID: sub, Kind: KindUser, Groups: c.Strings(groupsClaim)}
+	p := Principal{ID: sub, Kind: KindUser, Groups: c.Strings(groupsClaim), Scopes: scopes(c)}
 	if act, ok := c["act"].(map[string]any); ok {
 		agent, _ := act["sub"].(string)
 		if agent == "" {
@@ -70,6 +73,36 @@ func (m Mapping) Principal(c Claims) (Principal, error) {
 		return Principal{}, invalid("unknown %s %q", kindClaim, k)
 	}
 	return p, nil
+}
+
+// scopes reads the granted scopes: "scope" is a space-separated string (RFC 8693 / RFC 9068);
+// some providers use "scp", as a string or an array.
+func scopes(c Claims) []string {
+	if s := c.String("scope"); s != "" {
+		return strings.Fields(s)
+	}
+	var out []string
+	for _, v := range c.Strings("scp") {
+		out = append(out, strings.Fields(v)...)
+	}
+	return out
+}
+
+// HasScopes reports whether p was granted every scope in want.
+func HasScopes(p Principal, want []string) bool {
+	for _, w := range want {
+		found := false
+		for _, s := range p.Scopes {
+			if s == w {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 func unauthenticated(format string, args ...any) error {
@@ -147,12 +180,17 @@ func HasAnyGroup(p Principal, groups []string) bool {
 //
 // The boolean result reports development mode.
 func FromEnv(ctx context.Context) (Authenticator, bool, error) {
+	return FromEnvAudiences(ctx, SplitList(os.Getenv("ONTO_OIDC_AUDIENCE")))
+}
+
+// FromEnvAudiences is FromEnv with explicit accepted audiences instead of ONTO_OIDC_AUDIENCE (the MCP
+// server accepts only tokens issued for its own resource URI, RFC 8707).
+func FromEnvAudiences(ctx context.Context, audiences []string) (Authenticator, bool, error) {
 	if os.Getenv("ONTO_AUTH_DEV_HEADERS") == "true" {
 		slog.Warn("authentication trusts unverified X-Actor headers (ONTO_AUTH_DEV_HEADERS=true); development only")
 		return HeaderAuthenticator{}, true, nil
 	}
 	issuer := os.Getenv("ONTO_OIDC_ISSUER")
-	audiences := SplitList(os.Getenv("ONTO_OIDC_AUDIENCE"))
 	if issuer == "" || len(audiences) == 0 {
 		return nil, false, fmt.Errorf("set ONTO_OIDC_ISSUER and ONTO_OIDC_AUDIENCE (or ONTO_AUTH_DEV_HEADERS=true for local development)")
 	}

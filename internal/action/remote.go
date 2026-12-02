@@ -20,6 +20,8 @@ import (
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
+	"github.com/acme/ontology/internal/platform/metrics"
+	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -45,10 +47,22 @@ type RemoteRuntime struct {
 	Token string
 	// Timeout bounds one invocation (default 10s).
 	Timeout time.Duration
-	// Client defaults to http.DefaultClient.
+	// Client defaults to a client that propagates the trace (obs.Client).
 	Client *http.Client
 	// Callbacks holds the reader endpoints of running invocations.
 	Callbacks *FunctionCallbacks
+	// MaxConcurrency caps calls in flight to this runtime (0 = unlimited). A call beyond the
+	// limit is rejected immediately (FUNCTION_RUNTIME_BUSY) rather than queued, so a slow or
+	// stuck runtime cannot pile up Action Service goroutines or Temporal activity slots.
+	MaxConcurrency int
+	// Breaker, when set, short-circuits calls after consecutive infrastructure failures
+	// (network errors, timeouts, bad gateway) rather than every caller waiting out the full
+	// Timeout one at a time. Business rejections (the runtime answering 422) do not count
+	// towards it.
+	Breaker *CircuitBreaker
+
+	semOnce sync.Once
+	sem     chan struct{}
 }
 
 type wireRef struct {
@@ -281,88 +295,143 @@ func scalarBase(b spec.BaseType) bool {
 // Func returns a Func that invokes ref in this runtime.
 func (rt *RemoteRuntime) Func(ont *spec.CompiledOntology, ref string) Func {
 	return func(ctx context.Context, in FuncInput) ([]objstore.Edit, error) {
-		if rt.Callbacks == nil || rt.CallbackURL == "" {
-			return nil, apperr.New(http.StatusNotImplemented, "FUNCTION_RUNTIME_UNAVAILABLE",
-				"runtime %s has no callback URL configured", rt.Name)
+		if rt.Breaker != nil && !rt.Breaker.Allow() {
+			metrics.CountRuntimeRejection(rt.Name, "circuit_open")
+			return nil, apperr.New(http.StatusServiceUnavailable, "FUNCTION_RUNTIME_UNAVAILABLE",
+				"the %s function runtime is temporarily unavailable (circuit open after repeated failures)", rt.Name)
 		}
-		timeout := rt.Timeout
-		if timeout <= 0 {
-			timeout = 10 * time.Second
-		}
-		cctx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		token, err := rt.Callbacks.add(&invocation{ctx: cctx, ont: ont, reader: in.Reader})
-		if err != nil {
-			return nil, err
-		}
-		defer rt.Callbacks.remove(token)
-
-		req := functionRequest{
-			Ref:     ref,
-			Actor:   wireActor{ID: in.Actor.ID, Kind: string(in.Actor.Kind), OnBehalfOf: in.Actor.OnBehalfOf},
-			Params:  in.Params,
-			Objects: map[string]*wireObject{},
-			Lists:   map[string][]*wireObject{},
-			Reader:  wireReader{URL: strings.TrimRight(rt.CallbackURL, "/") + "/internal/function-reads/" + token},
-		}
-		for name, o := range in.Objects {
-			req.Objects[name] = toWire(o)
-		}
-		for name, list := range in.Lists {
-			for _, o := range list {
-				req.Lists[name] = append(req.Lists[name], toWire(o))
+		if sem := rt.semaphore(); sem != nil {
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			default:
+				metrics.CountRuntimeRejection(rt.Name, "concurrency_limit")
+				return nil, apperr.New(http.StatusServiceUnavailable, "FUNCTION_RUNTIME_BUSY",
+					"the %s function runtime is at its concurrency limit (%d)", rt.Name, rt.MaxConcurrency)
 			}
 		}
-		body, err := json.Marshal(req)
-		if err != nil {
-			return nil, err
+		start := time.Now()
+		edits, err := rt.call(ctx, ont, ref, in)
+		if rt.Breaker != nil {
+			rt.Breaker.RecordResult(!isRuntimeInfraError(err))
 		}
-		hr, err := http.NewRequestWithContext(cctx, http.MethodPost,
-			strings.TrimRight(rt.URL, "/")+"/functions/"+url.PathEscape(ref), bytes.NewReader(body))
-		if err != nil {
-			return nil, err
-		}
-		hr.Header.Set("Content-Type", "application/json")
-		if rt.Token != "" {
-			hr.Header.Set("Authorization", "Bearer "+rt.Token)
-		}
-		client := rt.Client
-		if client == nil {
-			client = http.DefaultClient
-		}
-		resp, err := client.Do(hr)
-		if err != nil {
-			return nil, apperr.New(http.StatusBadGateway, "FUNCTION_RUNTIME_UNAVAILABLE",
-				"cannot reach the %s function runtime", rt.Name).Wrap(err)
-		}
-		defer resp.Body.Close()
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxFunctionResponse+1))
-		if err != nil {
-			return nil, apperr.New(http.StatusBadGateway, "FUNCTION_FAILED", "reading the %s runtime response", rt.Name).Wrap(err)
-		}
-		if len(raw) > MaxFunctionResponse {
-			return nil, apperr.New(http.StatusBadGateway, "FUNCTION_FAILED", "function %s returned more than %d bytes", ref, MaxFunctionResponse)
-		}
-		if resp.StatusCode != http.StatusOK {
-			var fe functionError
-			_ = json.Unmarshal(raw, &fe)
-			if resp.StatusCode == http.StatusUnprocessableEntity {
-				if fe.Code == "" {
-					fe.Code = "FUNCTION_REJECTED"
-				}
-				return nil, apperr.New(http.StatusUnprocessableEntity, fe.Code, "%s", fe.Message)
-			}
-			return nil, apperr.New(http.StatusBadGateway, "FUNCTION_FAILED",
-				"function %s failed in the %s runtime (HTTP %d): %s", ref, rt.Name, resp.StatusCode, fe.Message)
-		}
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.UseNumber()
-		var out functionResponse
-		if err := dec.Decode(&out); err != nil {
-			return nil, apperr.New(http.StatusBadGateway, "FUNCTION_FAILED", "function %s returned an invalid response: %v", ref, err)
-		}
-		return decodeEdits(ont, out.Edits)
+		metrics.ObserveRuntimeCall(rt.Name, err, time.Since(start))
+		return edits, err
 	}
+}
+
+// semaphore lazily creates the concurrency-limiting channel the first time it is needed; a nil
+// return (MaxConcurrency <= 0) means unlimited.
+func (rt *RemoteRuntime) semaphore() chan struct{} {
+	if rt.MaxConcurrency <= 0 {
+		return nil
+	}
+	rt.semOnce.Do(func() { rt.sem = make(chan struct{}, rt.MaxConcurrency) })
+	return rt.sem
+}
+
+// isRuntimeInfraError reports whether err means the runtime itself is unhealthy (network
+// failure, timeout, bad gateway, oversized response) rather than the function answering
+// normally with a business rejection — only the former should trip the circuit breaker, since a
+// steady stream of expected 422s is not a reason to stop sending calls.
+func isRuntimeInfraError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ae *apperr.Error
+	if errors.As(err, &ae) {
+		switch ae.Code {
+		case "FUNCTION_REJECTED", "EDIT_VALIDATION_FAILED", "FUNCTION_NOT_REGISTERED":
+			return false
+		}
+	}
+	return true
+}
+
+// call is RemoteRuntime.Func without admission control or metrics, split out so those concerns
+// do not clutter the wire protocol itself.
+func (rt *RemoteRuntime) call(ctx context.Context, ont *spec.CompiledOntology, ref string, in FuncInput) ([]objstore.Edit, error) {
+	if rt.Callbacks == nil || rt.CallbackURL == "" {
+		return nil, apperr.New(http.StatusNotImplemented, "FUNCTION_RUNTIME_UNAVAILABLE",
+			"runtime %s has no callback URL configured", rt.Name)
+	}
+	timeout := rt.Timeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	token, err := rt.Callbacks.add(&invocation{ctx: cctx, ont: ont, reader: in.Reader})
+	if err != nil {
+		return nil, err
+	}
+	defer rt.Callbacks.remove(token)
+
+	req := functionRequest{
+		Ref:     ref,
+		Actor:   wireActor{ID: in.Actor.ID, Kind: string(in.Actor.Kind), OnBehalfOf: in.Actor.OnBehalfOf},
+		Params:  in.Params,
+		Objects: map[string]*wireObject{},
+		Lists:   map[string][]*wireObject{},
+		Reader:  wireReader{URL: strings.TrimRight(rt.CallbackURL, "/") + "/internal/function-reads/" + token},
+	}
+	for name, o := range in.Objects {
+		req.Objects[name] = toWire(o)
+	}
+	for name, list := range in.Lists {
+		for _, o := range list {
+			req.Lists[name] = append(req.Lists[name], toWire(o))
+		}
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	hr, err := http.NewRequestWithContext(cctx, http.MethodPost,
+		strings.TrimRight(rt.URL, "/")+"/functions/"+url.PathEscape(ref), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	hr.Header.Set("Content-Type", "application/json")
+	if rt.Token != "" {
+		hr.Header.Set("Authorization", "Bearer "+rt.Token)
+	}
+	client := rt.Client
+	if client == nil {
+		client = obs.Client(0)
+	}
+	resp, err := client.Do(hr)
+	if err != nil {
+		return nil, apperr.New(http.StatusBadGateway, "FUNCTION_RUNTIME_UNAVAILABLE",
+			"cannot reach the %s function runtime", rt.Name).Wrap(err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxFunctionResponse+1))
+	if err != nil {
+		return nil, apperr.New(http.StatusBadGateway, "FUNCTION_FAILED", "reading the %s runtime response", rt.Name).Wrap(err)
+	}
+	if len(raw) > MaxFunctionResponse {
+		return nil, apperr.New(http.StatusBadGateway, "FUNCTION_FAILED", "function %s returned more than %d bytes", ref, MaxFunctionResponse)
+	}
+	if resp.StatusCode != http.StatusOK {
+		var fe functionError
+		_ = json.Unmarshal(raw, &fe)
+		if resp.StatusCode == http.StatusUnprocessableEntity {
+			if fe.Code == "" {
+				fe.Code = "FUNCTION_REJECTED"
+			}
+			return nil, apperr.New(http.StatusUnprocessableEntity, fe.Code, "%s", fe.Message)
+		}
+		return nil, apperr.New(http.StatusBadGateway, "FUNCTION_FAILED",
+			"function %s failed in the %s runtime (HTTP %d): %s", ref, rt.Name, resp.StatusCode, fe.Message)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var out functionResponse
+	if err := dec.Decode(&out); err != nil {
+		return nil, apperr.New(http.StatusBadGateway, "FUNCTION_FAILED", "function %s returned an invalid response: %v", ref, err)
+	}
+	return decodeEdits(ont, out.Edits)
 }
 
 // decodeEdits converts wire edits, coercing changed values to their property types.

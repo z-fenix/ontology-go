@@ -1,0 +1,82 @@
+package spec
+
+// DiagRule describes one diagnostic code (used for SARIF output and documentation).
+type DiagRule struct {
+	Code        string
+	Severity    Severity
+	Title       string
+	Description string
+}
+
+// DiagRules lists every diagnostic code ontoctl and OMS can report, in display order.
+var DiagRules = []DiagRule{
+	{Code: "G000", Severity: SevError, Title: "读取或解析失败", Description: "文件无法读取，或 YAML 语法错误。"},
+	{Code: "G001", Severity: SevError, Title: "缺少或重复的 ontology 定义", Description: "必须恰好有一个 `ontology` 定义。"},
+	{Code: "G002", Severity: SevError, Title: "apiName 重复", Description: "同一 kind 下 apiName 必须唯一；属性名在对象类型内唯一。"},
+	{Code: "G003", Severity: SevError, Title: "命名不符合规范", Description: "对象类型、值类型用 `^[A-Z][A-Za-z0-9]{1,63}$`；属性、链接、动作用 `^[a-z][A-Za-z0-9]{1,63}$`；本体用 `^[a-z][a-z0-9_]{1,63}$`。"},
+	{Code: "G004", Severity: SevError, Title: "保留的属性名", Description: "以 `_` 开头的名字留给系统列。"},
+	{Code: "G005", Severity: SevError, Title: "结构错误或未知字段", Description: "字段类型不对，或出现了未知字段（拼写错误不会被静默忽略）。"},
+	{Code: "G006", Severity: SevError, Title: "顶层 kind 不唯一", Description: "每个文件只能有一个顶层 kind 键。"},
+	{Code: "G007", Severity: SevError, Title: "未知的顶层 kind", Description: "顶层键必须是 ontology、valueTypes、objectType、objectTypes、linkTypes、actionType、actionTypes、webhooks、migrations 之一。"},
+	{Code: "VT001", Severity: SevError, Title: "值类型的 baseType 非法", Description: "baseType 必须是标量类型。"},
+	{Code: "VT002", Severity: SevError, Title: "约束与类型不匹配", Description: "regex 和长度只用于 string，min/max 只用于数值和时间类型，enum 只用于 string 和 integer。"},
+	{Code: "VT003", Severity: SevError, Title: "正则表达式无法编译", Description: "regex 必须能被 Go RE2 编译。"},
+	{Code: "OT001", Severity: SevError, Title: "主键非法", Description: "primaryKey 必须是已声明的 string、integer 或 long 属性，且 required。"},
+	{Code: "OT002", Severity: SevError, Title: "titleProperty 非法", Description: "titleProperty 必须是已声明的属性。"},
+	{Code: "OT003", Severity: SevError, Title: "valueType 引用错误", Description: "属性引用的值类型必须存在，且 baseType 与属性类型一致。"},
+	{Code: "OT004", Severity: SevError, Title: "属性过多", Description: "单个对象类型最多 500 个属性。"},
+	{Code: "OT005", Severity: SevError, Title: "datasource 的 connector 未声明", Description: "datasource.connector 必须在 ontology.connectors 中声明。"},
+	{Code: "OT006", Severity: SevError, Title: "冲突策略缺少时间戳列", Description: "MOST_RECENT_VALUE 需要 timestampColumn。"},
+	{Code: "OT007", Severity: SevError, Title: "物理列名冲突", Description: "两个属性不能映射到同一个物理列。"},
+	{Code: "OT008", Severity: SevError, Title: "derivedFrom 非法", Description: "derivedFrom 只能用于 vector 属性，并指向同一对象类型的 string 属性。"},
+	{Code: "OT009", Severity: SevWarning, Title: "对象类型没有 datasource", Description: "这种对象只能由动作创建。"},
+	{Code: "OT010", Severity: SevError, Title: "authz 模板引用了未知属性", Description: "authz.tuples 的模板只能引用已声明的属性。"},
+	{Code: "OT011", Severity: SevError, Title: "属性类型非法", Description: "无法解析属性的 type。"},
+	{Code: "OT012", Severity: SevError, Title: "sensitivity 非法", Description: "sensitivity 必须是 PUBLIC、INTERNAL、CONFIDENTIAL、RESTRICTED 之一。"},
+	{Code: "OT013", Severity: SevError, Title: "properties 为空", Description: "properties 必须是非空映射。"},
+	{Code: "OT015", Severity: SevError, Title: "columnMapping 引用了未知属性", Description: "datasource.columnMapping 的键必须是已声明的属性。"},
+	{Code: "OT016", Severity: SevError, Title: "pkReuse 非法", Description: "pkReuse 必须是 allow 或 forbid。"},
+	{Code: "OT017", Severity: SevError, Title: "search.textFields 非法", Description: "textFields 的每一项必须是本类型已声明的字符串属性，敏感度不超过 INTERNAL，且 search.enabled 为 true。"},
+	{Code: "LT001", Severity: SevError, Title: "链接端点的对象类型不存在", Description: "链接两端的对象类型必须存在。"},
+	{Code: "LT002", Severity: SevError, Title: "导航名冲突", Description: "链接两端的 apiName 不能与端点对象的属性名或其他导航名冲突。"},
+	{Code: "LT003", Severity: SevError, Title: "链接实现方式非法", Description: "foreignKey 和 joinTable 必须二选一；多对多必须用 joinTable。"},
+	{Code: "LT004", Severity: SevError, Title: "外键属性非法", Description: "foreignKey.property 必须在 `on` 指定的对象上存在，类型与对端主键一致。"},
+	{Code: "LT005", Severity: SevError, Title: "joinTable 的 connector 未声明", Description: "joinTable.connector 必须在 ontology.connectors 中声明。"},
+	{Code: "AT001", Severity: SevError, Title: "规则和函数必须二选一", Description: "动作类型必须恰好有 rules 或 function 之一。"},
+	{Code: "AT002", Severity: SevError, Title: "参数类型非法", Description: "参数类型必须是标量、objectRef<T> 或 objectRefList<T>，且 T 存在。"},
+	{Code: "AT003", Severity: SevError, Title: "CEL 表达式无效", Description: "每条 submissionCriteria 都必须能编译且返回 bool。"},
+	{Code: "AT004", Severity: SevError, Title: "规则或副作用非法", Description: "Set 中的属性必须存在且类型匹配；副作用必须是 webhook 或 notifyTo。"},
+	{Code: "AT005", Severity: SevError, Title: "编辑目标不是对象参数", Description: "modifyObject 和 deleteObject 的 object 必须引用 objectRef 参数。"},
+	{Code: "AT006", Severity: SevError, Title: "createObject 缺少必填属性", Description: "createObject 必须给主键和所有 required 属性赋值。"},
+	{Code: "AT007", Severity: SevError, Title: "webhook 不存在", Description: "副作用引用的 webhook 必须已定义。"},
+	{Code: "AT008", Severity: SevError, Title: "WRITEBACK webhook 过多", Description: "每个动作类型最多一个 WRITEBACK webhook。"},
+	{Code: "AT009", Severity: SevError, Title: "权限配置非法", Description: "permission.on 必须引用 objectRef 参数，且该对象类型配置了 authz。"},
+	{Code: "AT010", Severity: SevWarning, Title: "暴露给 Agent 的动作缺少说明", Description: "ai.exposeToAgents=true 时应填写 description。"},
+	{Code: "AT011", Severity: SevError, Title: "多跳关系访问非法", Description: "多跳访问只能经过单值导航，且不超过 3 跳。"},
+	{Code: "WH001", Severity: SevError, Title: "webhook 模板括号不配对", Description: "URL 和 body 中的 {{ }} 必须成对出现。"},
+	{Code: "WH002", Severity: SevError, Title: "secretRef 前缀非法", Description: "auth.secretRef 必须以 vault:// 或 env:// 开头。"},
+	{Code: "MG001", Severity: SevError, Title: "迁移与本体不一致", Description: "迁移引用的对象类型或属性不存在，或与当前版本到新版本的变化不符（发布时还会对照当前激活版本检查）。"},
+	{Code: "MG002", Severity: SevWarning, Title: "迁移已经执行过", Description: "当前激活版本已经包含这个变化，可以从源文件里删掉这条迁移。"},
+	{Code: "MG003", Severity: SevWarning, Title: "重命名后源列变了", Description: "重命名的属性按新名字推导源表列名；源表没改列名时需要补 columnMapping。"},
+	{Code: "SCH001", Severity: SevError, Title: "不符合 JSON Schema", Description: "文件结构不符合 schemas/ 下的 JSON Schema（ontoctl validate --schema）。"},
+	{Code: "IF001", Severity: SevError, Title: "接口类型重复或命名非法", Description: "interfaceType 的 apiName 必须唯一，并匹配对象类型命名规则。"},
+	{Code: "IF002", Severity: SevError, Title: "接口属性非法", Description: "接口属性必须是标量类型；不能是 objectRef、array、struct，也不能带 datasource 相关字段。"},
+	{Code: "IF003", Severity: SevWarning, Title: "接口没有属性", Description: "没有属性的接口无法用于筛选，可能是遗漏了 properties。"},
+	{Code: "IM001", Severity: SevError, Title: "implements 引用了未知接口", Description: "对象类型的 implements 列表中的名字必须是已声明的 interfaceType。"},
+	{Code: "IM002", Severity: SevError, Title: "对象类型未满足接口契约", Description: "对象类型必须为接口的每个属性提供同名、同类型的属性；接口要求必填时对象类型也必须必填。"},
+	{Code: "AU001", Severity: SevError, Title: "触发条件非法", Description: "trigger 必须恰好有 event 或 schedule 之一。"},
+	{Code: "AU002", Severity: SevError, Title: "event 触发器非法", Description: "event.objectType 必须存在，event.on 必须是 CREATE、MODIFY 或 DELETE 之一。"},
+	{Code: "AU003", Severity: SevError, Title: "schedule 非法", Description: "schedule.cron 必须是合法的 5 段 cron 表达式，schedule.timezone（如果填写）必须是已知的 IANA 时区名。"},
+	{Code: "AU004", Severity: SevError, Title: "action 引用了未知动作类型", Description: "automationType.action.type 必须是已声明的 actionType。"},
+	{Code: "AU005", Severity: SevError, Title: "参数模板括号不配对", Description: "action.parameters 和 event.condition 中的 {{ }} 必须成对出现（真正的变量名和 CEL 语法只在 internal/automate 运行时检查）。"},
+}
+
+// DiagRuleFor returns the rule for code, or a generic entry for codes not in DiagRules.
+func DiagRuleFor(code string) DiagRule {
+	for _, r := range DiagRules {
+		if r.Code == code {
+			return r
+		}
+	}
+	return DiagRule{Code: code, Severity: SevError, Title: code, Description: code}
+}

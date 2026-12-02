@@ -1,0 +1,33 @@
+{{- $root := . -}}
+{{- $fullname := include "ontology.fullname" . -}}
+{{- range $name, $c := .Values.components }}
+{{- if $c.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-{{ $name }}
+  labels:
+    {{- include "ontology.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "ontology.selectorLabels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+  ports:
+    {{- if $c.port }}
+    - name: http
+      port: {{ $c.port }}
+      targetPort: http
+    {{- end }}
+    {{- if $c.callbackPort }}
+    - name: callbacks
+      port: {{ $c.callbackPort }}
+      targetPort: callbacks
+    {{- end }}
+    - name: metrics
+      port: {{ $root.Values.metrics.port }}
+      targetPort: metrics
+{{- end }}
+{{- end }}

@@ -1,0 +1,119 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "Ontology definitions: automation types",
+ "description": "An `automationType:` file, or an `automationTypes:` list (Spec 7.2's Automate).",
+ "type": "object",
+ "additionalProperties": false,
+ "minProperties": 1,
+ "maxProperties": 1,
+ "properties": {
+  "automationType": {
+   "$ref": "automation-types.schema.json#/$defs/automationType"
+  },
+  "automationTypes": {
+   "type": "array",
+   "items": {
+    "$ref": "automation-types.schema.json#/$defs/automationType"
+   }
+  }
+ },
+ "$defs": {
+  "automationType": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "apiName",
+    "trigger",
+    "action"
+   ],
+   "properties": {
+    "apiName": {
+     "$ref": "common.schema.json#/$defs/memberName"
+    },
+    "displayName": {
+     "type": "string"
+    },
+    "description": {
+     "type": "string"
+    },
+    "enabled": {
+     "type": "boolean",
+     "description": "Default true (AU001-AU005 run either way)."
+    },
+    "trigger": {
+     "$ref": "automation-types.schema.json#/$defs/trigger"
+    },
+    "action": {
+     "$ref": "automation-types.schema.json#/$defs/action"
+    }
+   }
+  },
+  "trigger": {
+   "type": "object",
+   "additionalProperties": false,
+   "minProperties": 1,
+   "maxProperties": 1,
+   "properties": {
+    "event": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "objectType",
+      "on"
+     ],
+     "properties": {
+      "objectType": {
+       "$ref": "common.schema.json#/$defs/typeName"
+      },
+      "on": {
+       "type": "string",
+       "enum": [
+        "CREATE",
+        "MODIFY",
+        "DELETE"
+       ]
+      },
+      "condition": {
+       "type": "string",
+       "description": "A CEL expression over `object`; checked only at runtime (AU005 just balances {{ }} if mistakenly used)."
+      }
+     }
+    },
+    "schedule": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "cron"
+     ],
+     "properties": {
+      "cron": {
+       "type": "string",
+       "description": "Standard 5-field cron (minute hour dom month dow)."
+      },
+      "timezone": {
+       "type": "string"
+      }
+     }
+    }
+   }
+  },
+  "action": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "type"
+   ],
+   "properties": {
+    "type": {
+     "$ref": "common.schema.json#/$defs/typeName"
+    },
+    "parameters": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     }
+    }
+   }
+  }
+ }
+}

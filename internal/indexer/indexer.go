@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -39,6 +40,25 @@ type Indexer struct {
 	BatchSize    int
 	// Force disables the mass-delete guard for the next full syncs.
 	Force bool
+	// Search, when set, keeps OpenSearch in sync (Spec 4.2) after each datasource sync round.
+	// It is independent of the sync above: it reads obj.*'s own cursor, not the datasource's, so
+	// it also picks up changes made through the Action Service (writes, soft deletes) that never
+	// touch a source table.
+	Search SearchSyncer
+}
+
+// SearchSyncer is the subset of *search.Sink the indexer calls (kept as an interface here so this
+// package does not import internal/search just to know the Sink type, and so tests can fake it).
+type SearchSyncer interface {
+	SyncAll(ctx context.Context, ont *spec.CompiledOntology) []SearchSyncResult
+}
+
+// SearchSyncResult mirrors search.SyncResult's shape without an import of that package.
+type SearchSyncResult struct {
+	ObjectType string
+	Indexed    int
+	Deleted    int
+	Error      string
 }
 
 // Result reports one source's sync.
@@ -111,9 +131,11 @@ func (ix *Indexer) source(connector string) (Querier, error) {
 
 // SyncObjectType syncs one object type: incrementally when it has a timestamp column and a full
 // snapshot is not yet due, otherwise as a full snapshot.
-func (ix *Indexer) SyncObjectType(ctx context.Context, ont *spec.CompiledOntology, typ string, forceFull bool) (Result, error) {
+func (ix *Indexer) SyncObjectType(ctx context.Context, ont *spec.CompiledOntology, typ string, forceFull bool) (res Result, err error) {
 	source := "object:" + typ
-	res := Result{Source: source}
+	res = Result{Source: source}
+	start := time.Now()
+	defer func() { observeSync(res, err, time.Since(start)) }()
 	ot := ont.ObjectTypes[typ]
 	if ot == nil || ot.Datasource == nil {
 		return res, fmt.Errorf("object type %q has no datasource", typ)
@@ -138,6 +160,9 @@ func (ix *Indexer) SyncObjectType(ctx context.Context, ont *spec.CompiledOntolog
 	if full {
 		res.Mode = "full"
 		res.Stats, err = ix.fullSync(ctx, ont, plan, q, source)
+		if err == nil {
+			metrics.SetIndexerLag(source, 0)
+		}
 	} else {
 		res.Mode = "incremental"
 		res.Stats, err = ix.incremental(ctx, ont, plan, q, source, cur)
@@ -154,6 +179,9 @@ func (ix *Indexer) incremental(ctx context.Context, ont *spec.CompiledOntology, 
 	for {
 		rows, err := ReadChanges(ctx, q, p, cur.ts, cur.pk, ix.batch())
 		if err != nil || len(rows) == 0 {
+			if err == nil {
+				metrics.SetIndexerLag(source, 0) // caught up
+			}
 			return total, err
 		}
 		last := rows[len(rows)-1]
@@ -171,8 +199,10 @@ func (ix *Indexer) incremental(ctx context.Context, ont *spec.CompiledOntology, 
 		}
 		cur = next
 		if len(rows) < ix.batch() {
+			metrics.SetIndexerLag(source, 0) // caught up
 			return total, nil
 		}
+		metrics.SetIndexerLag(source, time.Since(last.TS)) // a backlog remains
 	}
 }
 
@@ -230,9 +260,11 @@ func (ix *Indexer) fullSync(ctx context.Context, ont *spec.CompiledOntology, p *
 }
 
 // SyncLinkType syncs one many-to-many join table (always a full snapshot).
-func (ix *Indexer) SyncLinkType(ctx context.Context, ont *spec.CompiledOntology, name string) (Result, error) {
+func (ix *Indexer) SyncLinkType(ctx context.Context, ont *spec.CompiledOntology, name string) (res Result, err error) {
 	source := "link:" + name
-	res := Result{Source: source, Mode: "full"}
+	res = Result{Source: source, Mode: "full"}
+	start := time.Now()
+	defer func() { observeSync(res, err, time.Since(start)) }()
 	lt := ont.LinkTypes[name]
 	if lt == nil || lt.JoinTable == nil {
 		return res, fmt.Errorf("link type %q has no join table", name)
@@ -259,8 +291,8 @@ func (ix *Indexer) SyncLinkType(ctx context.Context, ont *spec.CompiledOntology,
 	return res, err
 }
 
-// SyncAll syncs every datasource-backed object type, then every join table. A failing source is
-// reported and does not stop the others.
+// SyncAll syncs every datasource-backed object type, then every join table, then (if Search is
+// set) OpenSearch. A failing source is reported and does not stop the others.
 func (ix *Indexer) SyncAll(ctx context.Context, ont *spec.CompiledOntology, forceFull bool) []Result {
 	var out []Result
 	for _, name := range sortedKeys(ont.ObjectTypes) {
@@ -282,6 +314,15 @@ func (ix *Indexer) SyncAll(ctx context.Context, ont *spec.CompiledOntology, forc
 			slog.ErrorContext(ctx, "indexer: link sync failed", "linkType", name, "err", err)
 		}
 		out = append(out, r)
+	}
+	if ix.Search != nil {
+		for _, sr := range ix.Search.SyncAll(ctx, ont) {
+			if sr.Error != "" {
+				slog.ErrorContext(ctx, "indexer: search sync failed", "objectType", sr.ObjectType, "err", sr.Error)
+			}
+			out = append(out, Result{Source: "search:" + sr.ObjectType, Mode: "search",
+				Stats: objstore.SyncStats{Inserted: sr.Indexed, Deleted: sr.Deleted}, Error: sr.Error})
+		}
 	}
 	return out
 }
@@ -316,4 +357,19 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func observeSync(res Result, err error, d time.Duration) {
+	mode := res.Mode
+	if mode == "" {
+		mode = "none"
+	}
+	st := res.Stats
+	metrics.ObserveIndexerSync(res.Source, mode, metrics.IndexerRowCounts{
+		Inserted:  st.Inserted,
+		Updated:   st.Updated,
+		Unchanged: st.Unchanged,
+		Skipped:   st.Skipped,
+		Deleted:   st.Deleted,
+	}, err, d)
 }

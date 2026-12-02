@@ -1,0 +1,40 @@
+{{- if .Values.migrations.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "ontology.fullname" . }}-migrate
+  labels:
+    {{- include "ontology.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migrate
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ .Values.migrations.backoffLimit }}
+  template:
+    metadata:
+      labels:
+        {{- include "ontology.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: migrate
+    spec:
+      restartPolicy: Never
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: migrate
+          image: "{{ .Values.migrations.image.repository }}:{{ default .Chart.AppVersion .Values.migrations.image.tag }}"
+          args: ["-database", "$(ONTO_DB_DSN)", "up"]
+          env:
+            - name: ONTO_DB_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "secrets.existingSecret is required when migrations.enabled is true" .Values.secrets.existingSecret }}
+                  key: ONTO_DB_DSN
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+{{- end }}

@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"log/slog"
 	"net/http"
 	"os"
@@ -10,13 +11,19 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/oms"
+	"github.com/acme/ontology/internal/platform/config"
+	"github.com/acme/ontology/internal/platform/obs"
 )
 
+const service = "oms"
+
 func main() {
+	cfgPath := config.Flag(flag.CommandLine)
+	flag.Parse()
+	config.MustLoad(service, *cfgPath)
+
 	addr := envOr("ONTO_SERVER_ADDR", ":8080")
 	dsn := os.Getenv("ONTO_DB_DSN")
 	if dsn == "" {
@@ -25,8 +32,10 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	defer obs.Flush(obs.MustSetup(ctx, service))
+	obs.StartMetricsServer(ctx)
 
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := obs.NewPool(ctx, dsn)
 	if err != nil {
 		slog.Error("connect db", "err", err)
 		os.Exit(1)
@@ -46,10 +55,11 @@ func main() {
 	store := oms.NewStore(pool)
 	svc := oms.NewService(store)
 	h := oms.NewHandler(svc, store, authn, owners)
+	h.SetDropEditsGroups(auth.SplitList(os.Getenv("ONTO_OMS_DROP_EDITS_GROUPS")))
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           h.Routes(),
+		Handler:           obs.Handler(h.Routes()),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {

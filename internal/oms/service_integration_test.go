@@ -25,7 +25,7 @@ func setup(t *testing.T) (context.Context, *pgxpool.Pool, *Service, *Store) {
 	}
 	t.Cleanup(pool.Close)
 	for _, stmt := range []string{
-		`TRUNCATE oms.ontology_version, oms.type_registry CASCADE`,
+		`TRUNCATE oms.branch, oms.ontology_version, oms.type_registry, oms.applied_migration CASCADE`,
 		`DELETE FROM oms.ontology`,
 		`DROP SCHEMA IF EXISTS obj CASCADE`,
 		`CREATE SCHEMA obj`,

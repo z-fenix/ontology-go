@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ontology definitions: link types",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "linkTypes"
+  ],
+  "properties": {
+    "linkTypes": {
+      "type": "array",
+      "items": {
+        "$ref": "link-types.schema.json#/$defs/linkType"
+      }
+    }
+  },
+  "$defs": {
+    "linkSide": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "objectType",
+        "apiName",
+        "cardinality"
+      ],
+      "properties": {
+        "objectType": {
+          "$ref": "common.schema.json#/$defs/typeName"
+        },
+        "apiName": {
+          "$ref": "common.schema.json#/$defs/memberName"
+        },
+        "cardinality": {
+          "type": "string",
+          "enum": [
+            "ONE",
+            "MANY"
+          ]
+        }
+      }
+    },
+    "linkType": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "apiName",
+        "from",
+        "to"
+      ],
+      "description": "foreignKey (one-to-many) or joinTable (many-to-many), not both (LT003).",
+      "properties": {
+        "apiName": {
+          "$ref": "common.schema.json#/$defs/memberName"
+        },
+        "from": {
+          "$ref": "link-types.schema.json#/$defs/linkSide"
+        },
+        "to": {
+          "$ref": "link-types.schema.json#/$defs/linkSide"
+        },
+        "foreignKey": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "on",
+            "property"
+          ],
+          "properties": {
+            "on": {
+              "$ref": "common.schema.json#/$defs/typeName"
+            },
+            "property": {
+              "$ref": "common.schema.json#/$defs/memberName"
+            }
+          }
+        },
+        "joinTable": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "connector",
+            "table",
+            "fromColumn",
+            "toColumn"
+          ],
+          "properties": {
+            "connector": {
+              "type": "string"
+            },
+            "table": {
+              "type": "string"
+            },
+            "fromColumn": {
+              "type": "string"
+            },
+            "toColumn": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "foreignKey"
+          ]
+        },
+        {
+          "required": [
+            "joinTable"
+          ]
+        }
+      ]
+    }
+  }
+}

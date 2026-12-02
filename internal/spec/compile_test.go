@@ -154,6 +154,10 @@ func TestRules(t *testing.T) {
 		{"OT010 authz unknown property", withOntology(map[string]string{"a.yaml": replace(aircraftOK, "table: public.aircraft", "table: public.aircraft\n  authz:\n    fgaType: aircraft\n    tuples:\n      - { relation: base, target: \"base:{{homeBase}}\" }")}), "OT010"},
 		{"OT011 bad type", withOntology(map[string]string{"a.yaml": replace(aircraftOK, "baseAirport: string", "baseAirport: strng")}), "OT011"},
 		{"OT015 columnMapping unknown property", withOntology(map[string]string{"a.yaml": replace(aircraftOK, "table: public.aircraft", "table: public.aircraft\n    columnMapping: { homeBase: base_iata }")}), "OT015"},
+		{"OT017 textFields unknown property", withOntology(map[string]string{"a.yaml": aircraftOK + "  search: { enabled: true, textFields: [missing] }\n"}), "OT017"},
+		{"OT017 textFields non-string property", withOntology(map[string]string{"a.yaml": replace(aircraftOK, "baseAirport: string", "baseAirport: string\n    count: integer") + "  search: { enabled: true, textFields: [count] }\n"}), "OT017"},
+		{"OT017 textFields set while disabled", withOntology(map[string]string{"a.yaml": aircraftOK + "  search: { enabled: false, textFields: [baseAirport] }\n"}), "OT017"},
+		{"OT017 textFields sensitive property", withOntology(map[string]string{"a.yaml": replace(aircraftOK, "baseAirport: string", "baseAirport: { type: string, sensitivity: CONFIDENTIAL }") + "  search: { enabled: true, textFields: [baseAirport] }\n"}), "OT017"},
 		{"LT001 unknown object type", withOntology(map[string]string{"a.yaml": aircraftOK, "l.yaml": `linkTypes:
   - apiName: aircraftEngines
     from: { objectType: Aircraft, apiName: engines, cardinality: MANY }

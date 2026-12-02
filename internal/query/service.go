@@ -2,8 +2,10 @@
 // sorted object sets, and aggregations — all with object-level permissions and property redaction.
 //
 // Permission model:
-//   - Object types with an authz block are filtered per object through the "viewer" relation;
-//     an object the caller may not view behaves exactly like a missing one.
+//   - Object types with an authz block are filtered through the "viewer" relation; an object the
+//     caller may not view behaves exactly like a missing one. Searches, link traversals and
+//     aggregations use the caller's visible set from OpenFGA ListObjects in SQL when it is small
+//     and complete (push-down), and one Check per candidate otherwise (see visibility.go).
 //   - Properties above the caller's clearance are returned as null and listed in __redacted.
 //   - A filter, sort or aggregation may not reference a property above the caller's clearance
 //     (otherwise its value could be inferred from which objects match).
@@ -17,6 +19,8 @@ import (
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/platform/metrics"
+	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -58,6 +62,14 @@ type Service struct {
 	Store      Store
 	Authz      authz.Authorizer
 	Clearances authz.Clearances
+
+	// Visible enables permission push-down (nil: one Check per candidate object).
+	Visible *authz.VisibleSets
+
+	// OpenSearch and Embedder enable TextSearch/SemanticSearch (Spec 4.2); nil disables them
+	// with a 501, same as every other optional backend this service has.
+	OpenSearch *search.Client
+	Embedder   search.Embedder
 }
 
 // ObjectView is an object as returned to a caller.
@@ -75,6 +87,10 @@ type Page struct {
 	Data            []ObjectView `json:"data"`
 	NextPageToken   string       `json:"nextPageToken,omitempty"`
 	OntologyVersion int64        `json:"ontologyVersion"`
+	Visibility      string       `json:"visibility,omitempty"`
+	// ScanLimited reports that a per-object search stopped after MaxScan candidates with fewer
+	// results than requested; the page token continues the scan.
+	ScanLimited bool `json:"scanLimited,omitempty"`
 }
 
 func notFound(ref objstore.ObjectRef) error {
@@ -214,12 +230,27 @@ func (s *Service) Links(ctx context.Context, c Caller, version *int64, typ, pk, 
 	if err != nil {
 		return nil, queryErr(err)
 	}
-	page := &Page{Data: []ObjectView{}, OntologyVersion: ont.Version}
+	page := &Page{Data: []ObjectView{}, OntologyVersion: ont.Version, Visibility: VisibilityNone}
+	byType := map[string]visibility{}
 	for _, o := range objs {
 		ot := ont.ObjectTypes[o.Ref.Type]
-		ok, err := s.visible(ctx, c, ot, o.Ref.PK)
-		if err != nil {
-			return nil, err
+		vis, seen := byType[o.Ref.Type]
+		if !seen {
+			vis = s.visibilityFor(ctx, c, ot)
+			byType[o.Ref.Type] = vis
+			metrics.CountQueryVisibility("links", vis.strategy)
+			if vis.strategy != VisibilityNone {
+				page.Visibility = vis.strategy
+			}
+		}
+		ok := true
+		switch vis.strategy {
+		case VisibilityPushdown:
+			ok = vis.set.Has(o.Ref.PK)
+		case VisibilityPerObject:
+			if ok, err = s.visible(ctx, c, ot, o.Ref.PK); err != nil {
+				return nil, err
+			}
 		}
 		if ok {
 			page.Data = append(page.Data, s.view(c, ot, o))
@@ -265,11 +296,29 @@ func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRe
 	if size > MaxPageSize {
 		size = MaxPageSize
 	}
-	offset, err := decodeToken(req.PageToken, ont.Version, queryHash(typ, req))
+	offset, mode, err := decodeToken(req.PageToken, ont.Version, queryHash(typ, req))
 	if err != nil {
 		return nil, err
 	}
-	page := &Page{Data: []ObjectView{}, OntologyVersion: ont.Version}
+	vis := visibility{strategy: VisibilityNone}
+	if ot.Authz != nil {
+		if mode == VisibilityPerObject {
+			// Continue the way the first page was read: offsets count per-object candidates.
+			vis = visibility{strategy: VisibilityPerObject}
+		} else {
+			vis = s.visibilityFor(ctx, c, ot)
+			if mode == VisibilityPushdown && vis.strategy != VisibilityPushdown {
+				metrics.CountPushdownFallback("page_token")
+				return nil, apperr.New(http.StatusConflict, "PAGE_TOKEN_EXPIRED",
+					"the objects you may see can no longer be listed the way the first page was read; start the search again")
+			}
+		}
+	}
+	metrics.CountQueryVisibility("search", vis.strategy)
+	if vis.strategy == VisibilityPushdown {
+		return s.searchPushdown(ctx, c, ont, ot, typ, req, size, offset, vis)
+	}
+	page := &Page{Data: []ObjectView{}, OntologyVersion: ont.Version, Visibility: vis.strategy}
 	// Read candidates in chunks; keep the visible ones. The page token is the offset of the next
 	// unread candidate, so filtered-out objects never shift later pages.
 	scanned := 0
@@ -300,7 +349,7 @@ func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRe
 		offset += consumed
 		scanned += consumed
 		if consumed < len(objs) || more {
-			page.NextPageToken = encodeToken(offset, ont.Version, queryHash(typ, req))
+			page.NextPageToken = encodeToken(offset, ont.Version, queryHash(typ, req), vis.strategy)
 		} else {
 			page.NextPageToken = ""
 		}
@@ -308,9 +357,36 @@ func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRe
 			break
 		}
 		if scanned >= MaxScan {
+			page.ScanLimited = len(page.Data) < size
 			break // return what we have; the token continues the scan
 		}
 	}
+	metrics.ObserveQueryScan("search", typ, scanned)
+	return page, nil
+}
+
+// searchPushdown reads one page restricted to the caller's visible set in SQL. Every row read is
+// returned, so offsets count visible objects and MaxScan does not apply.
+func (s *Service) searchPushdown(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType, typ string,
+	req SearchRequest, size, offset int, vis visibility) (*Page, error) {
+	page := &Page{Data: []ObjectView{}, OntologyVersion: ont.Version, Visibility: VisibilityPushdown}
+	ids := vis.ids()
+	if len(ids) == 0 {
+		metrics.ObserveQueryScan("search", typ, 0)
+		return page, nil
+	}
+	objs, more, err := s.Store.Search(ctx, ont, typ, objstore.SearchQuery{Where: req.Where, OrderBy: req.OrderBy,
+		Offset: offset, Limit: size, RestrictPKs: ids})
+	if err != nil {
+		return nil, queryErr(err)
+	}
+	for _, o := range objs {
+		page.Data = append(page.Data, s.view(c, ot, o))
+	}
+	if more {
+		page.NextPageToken = encodeToken(offset+len(objs), ont.Version, queryHash(typ, req), VisibilityPushdown)
+	}
+	metrics.ObserveQueryScan("search", typ, len(objs))
 	return page, nil
 }
 
@@ -328,6 +404,10 @@ type AggregateResult struct {
 	Groups          []objstore.AggRow `json:"groups"`
 	Truncated       bool              `json:"truncated"`
 	OntologyVersion int64             `json:"ontologyVersion"`
+	// Visibility is how the aggregated objects were limited to the caller's: none, pushdown (the
+	// visible set from ListObjects, applied in SQL; no size limit beyond the set itself) or
+	// per_object (matching objects checked one by one, limited to MaxAggregateObjects).
+	Visibility string `json:"visibility"`
 }
 
 // Aggregate computes metrics over the objects the caller may see.
@@ -354,7 +434,12 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 		return nil, err
 	}
 	q := objstore.AggQuery{Where: req.Where, GroupBy: req.GroupBy, Metrics: req.Metrics, Limit: req.Limit}
-	if ot.Authz != nil {
+	vis := s.visibilityFor(ctx, c, ot)
+	metrics.CountQueryVisibility("aggregate", vis.strategy)
+	switch vis.strategy {
+	case VisibilityPushdown:
+		q.RestrictPKs = vis.ids()
+	case VisibilityPerObject:
 		// Aggregate only visible objects: list matching primary keys, filter them, then restrict.
 		visible := []string{}
 		offset := 0
@@ -382,6 +467,7 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 			}
 		}
 		q.RestrictPKs = visible
+		metrics.ObserveQueryScan("aggregate", typ, offset)
 	}
 	rows, more, err := s.Store.Aggregate(ctx, ont, typ, q)
 	if err != nil {
@@ -390,5 +476,5 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 	if rows == nil {
 		rows = []objstore.AggRow{}
 	}
-	return &AggregateResult{Groups: rows, Truncated: more, OntologyVersion: ont.Version}, nil
+	return &AggregateResult{Groups: rows, Truncated: more, OntologyVersion: ont.Version, Visibility: vis.strategy}, nil
 }

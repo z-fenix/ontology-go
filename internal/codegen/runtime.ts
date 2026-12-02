@@ -20,10 +20,16 @@ export interface OntologyObject<T extends string, P> {
   __redacted?: Array<keyof P & string>;
 }
 
+/** How results were limited to the caller's objects (see the query service OpenAPI). */
+export type Visibility = "none" | "pushdown" | "per_object";
+
 export interface Page<O> {
   data: O[];
   nextPageToken?: string;
   ontologyVersion: number;
+  visibility?: Visibility;
+  /** A per_object search stopped at the scan limit with fewer results than requested; keep paging. */
+  scanLimited?: boolean;
 }
 
 type Scalar = string | number | boolean | null;
@@ -75,6 +81,7 @@ export interface AggregateResult {
   groups: Array<{ group?: Record<string, unknown>; metrics: Record<string, unknown> }>;
   truncated: boolean;
   ontologyVersion: number;
+  visibility?: Visibility;
 }
 
 export interface CriterionResult {

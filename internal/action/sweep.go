@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"time"
+
+	"github.com/acme/ontology/internal/platform/metrics"
 )
 
 // Kinds of stuck work found by the sweeper.
@@ -107,6 +109,7 @@ func (s *Sweeper) SweepOnce(ctx context.Context) (SweepStats, error) {
 			}
 		}
 	}
+	metrics.AddSweep(st.Writebacks, st.Resolved, st.SideEffects, st.Errors)
 	return st, nil
 }
 

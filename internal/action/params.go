@@ -61,6 +61,29 @@ func toPK(v any) (string, error) {
 	return "", fmt.Errorf("object reference must be a primary key string, got %T", v)
 }
 
+// toInterfaceRef resolves an objectRef<@iface> value, which must disambiguate its own concrete
+// type: {"type": "<ObjectType>", "pk": "..."}. A bare pk (string/int) is rejected because nothing
+// in the request says which implementing table it lives in.
+func toInterfaceRef(ont *spec.CompiledOntology, iface string, v any) (objstore.ObjectRef, error) {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return objstore.ObjectRef{}, fmt.Errorf(`objectRef<@%s> needs its concrete type: {"type": "<ObjectType>", "pk": "..."}`, iface)
+	}
+	typ, _ := m["type"].(string)
+	if typ == "" {
+		return objstore.ObjectRef{}, fmt.Errorf(`objectRef<@%s> is missing "type"`, iface)
+	}
+	ot := ont.ObjectTypes[typ]
+	if ot == nil || !ot.ImplementsInterface(iface) {
+		return objstore.ObjectRef{}, fmt.Errorf("object type %q does not implement interface %q", typ, iface)
+	}
+	pk, err := toPK(m["pk"])
+	if err != nil {
+		return objstore.ObjectRef{}, err
+	}
+	return objstore.ObjectRef{Type: typ, PK: pk}, nil
+}
+
 // resolveParams validates raw parameters against the action type (Spec §7.3 step 3).
 // All problems are collected and returned together.
 func resolveParams(ont *spec.CompiledOntology, at *spec.ActionType, raw map[string]any) (*resolvedParams, error) {
@@ -94,12 +117,20 @@ func resolveParams(ont *spec.CompiledOntology, at *spec.ActionType, raw map[stri
 		}
 		switch p.Type.Kind {
 		case spec.KindObjectRef:
-			pk, err := toPK(v)
+			var ref objstore.ObjectRef
+			var err error
+			if p.Type.Interface != "" {
+				ref, err = toInterfaceRef(ont, p.Type.Interface, v)
+			} else {
+				var pk string
+				pk, err = toPK(v)
+				ref = objstore.ObjectRef{Type: p.Type.ObjectType, PK: pk}
+			}
 			if err != nil {
 				add("INVALID_PARAMETER", name, "%v", err)
 				continue
 			}
-			rp.refs[name] = objstore.ObjectRef{Type: p.Type.ObjectType, PK: pk}
+			rp.refs[name] = ref
 		case spec.KindObjectRefList:
 			items, ok := v.([]any)
 			if !ok {
@@ -108,12 +139,20 @@ func resolveParams(ont *spec.CompiledOntology, at *spec.ActionType, raw map[stri
 			}
 			refs := make([]objstore.ObjectRef, 0, len(items))
 			for i, item := range items {
-				pk, err := toPK(item)
+				var ref objstore.ObjectRef
+				var err error
+				if p.Type.Interface != "" {
+					ref, err = toInterfaceRef(ont, p.Type.Interface, item)
+				} else {
+					var pk string
+					pk, err = toPK(item)
+					ref = objstore.ObjectRef{Type: p.Type.ObjectType, PK: pk}
+				}
 				if err != nil {
 					add("INVALID_PARAMETER", name, "item %d: %v", i, err)
 					continue
 				}
-				refs = append(refs, objstore.ObjectRef{Type: p.Type.ObjectType, PK: pk})
+				refs = append(refs, ref)
 			}
 			rp.refLists[name] = refs
 		default:

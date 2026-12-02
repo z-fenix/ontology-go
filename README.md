@@ -31,17 +31,69 @@ examples/ontology/      航空维修示例（4 个对象类型、3 个链接类�
 
 ## 已实现的规则
 
-G000–G007、VT001–VT003、OT001–OT013、OT015、LT001–LT005、AT001–AT011、WH001–WH002。
+规则码表以 `internal/spec/rules.go` 为准：SARIF 输出用它生成规则元数据，`TestEveryCodeHasARule` 保证代码里用到的每个规则码都在表里。
+
+| 代码 | 级别 | 含义 |
+|---|---|---|
+| G000 | 错误 | 读取或解析失败：文件无法读取，或 YAML 语法错误。 |
+| G001 | 错误 | 缺少或重复的 ontology 定义：必须恰好有一个 `ontology` 定义。 |
+| G002 | 错误 | apiName 重复：同一 kind 下 apiName 必须唯一；属性名在对象类型内唯一。 |
+| G003 | 错误 | 命名不符合规范：对象类型、值类型用 `^[A-Z][A-Za-z0-9]{1,63}$`；属性、链接、动作用 `^[a-z][A-Za-z0-9]{1,63}$`；本体用 `^[a-z][a-z0-9_]{1,63}$`。 |
+| G004 | 错误 | 保留的属性名：以 `_` 开头的名字留给系统列。 |
+| G005 | 错误 | 结构错误或未知字段：字段类型不对，或出现了未知字段（拼写错误不会被静默忽略）。 |
+| G006 | 错误 | 顶层 kind 不唯一：每个文件只能有一个顶层 kind 键。 |
+| G007 | 错误 | 未知的顶层 kind：顶层键必须是 ontology、valueTypes、objectType、objectTypes、linkTypes、actionType、actionTypes、webhooks、migrations 之一。 |
+| VT001 | 错误 | 值类型的 baseType 非法：baseType 必须是标量类型。 |
+| VT002 | 错误 | 约束与类型不匹配：regex 和长度只用于 string，min/max 只用于数值和时间类型，enum 只用于 string 和 integer。 |
+| VT003 | 错误 | 正则表达式无法编译：regex 必须能被 Go RE2 编译。 |
+| OT001 | 错误 | 主键非法：primaryKey 必须是已声明的 string、integer 或 long 属性，且 required。 |
+| OT002 | 错误 | titleProperty 非法：titleProperty 必须是已声明的属性。 |
+| OT003 | 错误 | valueType 引用错误：属性引用的值类型必须存在，且 baseType 与属性类型一致。 |
+| OT004 | 错误 | 属性过多：单个对象类型最多 500 个属性。 |
+| OT005 | 错误 | datasource 的 connector 未声明：datasource.connector 必须在 ontology.connectors 中声明。 |
+| OT006 | 错误 | 冲突策略缺少时间戳列：MOST_RECENT_VALUE 需要 timestampColumn。 |
+| OT007 | 错误 | 物理列名冲突：两个属性不能映射到同一个物理列。 |
+| OT008 | 错误 | derivedFrom 非法：derivedFrom 只能用于 vector 属性，并指向同一对象类型的 string 属性。 |
+| OT009 | 警告 | 对象类型没有 datasource：这种对象只能由动作创建。 |
+| OT010 | 错误 | authz 模板引用了未知属性：authz.tuples 的模板只能引用已声明的属性。 |
+| OT011 | 错误 | 属性类型非法：无法解析属性的 type。 |
+| OT012 | 错误 | sensitivity 非法：sensitivity 必须是 PUBLIC、INTERNAL、CONFIDENTIAL、RESTRICTED 之一。 |
+| OT013 | 错误 | properties 为空：properties 必须是非空映射。 |
+| OT015 | 错误 | columnMapping 引用了未知属性：datasource.columnMapping 的键必须是已声明的属性。 |
+| OT016 | 错误 | pkReuse 非法：pkReuse 必须是 allow 或 forbid。 |
+| LT001 | 错误 | 链接端点的对象类型不存在：链接两端的对象类型必须存在。 |
+| LT002 | 错误 | 导航名冲突：链接两端的 apiName 不能与端点对象的属性名或其他导航名冲突。 |
+| LT003 | 错误 | 链接实现方式非法：foreignKey 和 joinTable 必须二选一；多对多必须用 joinTable。 |
+| LT004 | 错误 | 外键属性非法：foreignKey.property 必须在 `on` 指定的对象上存在，类型与对端主键一致。 |
+| LT005 | 错误 | joinTable 的 connector 未声明：joinTable.connector 必须在 ontology.connectors 中声明。 |
+| AT001 | 错误 | 规则和函数必须二选一：动作类型必须恰好有 rules 或 function 之一。 |
+| AT002 | 错误 | 参数类型非法：参数类型必须是标量、objectRef<T> 或 objectRefList<T>，且 T 存在。 |
+| AT003 | 错误 | CEL 表达式无效：每条 submissionCriteria 都必须能编译且返回 bool。 |
+| AT004 | 错误 | 规则或副作用非法：Set 中的属性必须存在且类型匹配；副作用必须是 webhook 或 notifyTo。 |
+| AT005 | 错误 | 编辑目标不是对象参数：modifyObject 和 deleteObject 的 object 必须引用 objectRef 参数。 |
+| AT006 | 错误 | createObject 缺少必填属性：createObject 必须给主键和所有 required 属性赋值。 |
+| AT007 | 错误 | webhook 不存在：副作用引用的 webhook 必须已定义。 |
+| AT008 | 错误 | WRITEBACK webhook 过多：每个动作类型最多一个 WRITEBACK webhook。 |
+| AT009 | 错误 | 权限配置非法：permission.on 必须引用 objectRef 参数，且该对象类型配置了 authz。 |
+| AT010 | 警告 | 暴露给 Agent 的动作缺少说明：ai.exposeToAgents=true 时应填写 description。 |
+| AT011 | 错误 | 多跳关系访问非法：多跳访问只能经过单值导航，且不超过 3 跳。 |
+| WH001 | 错误 | webhook 模板括号不配对：URL 和 body 中的 {{ }} 必须成对出现。 |
+| WH002 | 错误 | secretRef 前缀非法：auth.secretRef 必须以 vault:// 或 env:// 开头。 |
+| MG001 | 错误 | 迁移与本体不一致：迁移引用的对象类型或属性不存在，或与当前版本到新版本的变化不符（发布时还会对照当前激活版本检查）。 |
+| MG002 | 警告 | 迁移已经执行过：当前激活版本已经包含这个变化，可以从源文件里删掉这条迁移。 |
+| MG003 | 警告 | 重命名后源列变了：重命名的属性按新名字推导源表列名；源表没改列名时需要补 columnMapping。 |
+| SCH001 | 错误 | 不符合 JSON Schema：文件结构不符合 schemas/ 下的 JSON Schema（ontoctl validate --schema）。 |
 
 规则说明：
-- OT011–OT015 和 LT005 是对 Spec 的补充：非法类型、非法 sensitivity、properties 为空、columnMapping 引用了未知属性、join table 引用了未声明的 connector。
 - 字段名写错（G005）会直接报错，不会被静默忽略。
-- `actionTypes`、`webhooks`、`migrations` 这三种顶层 kind 已完整编译：动作规则 AT001–AT010，webhook 规则 WH001–WH002。AT003（CEL 布尔表达式校验）依赖 `internal/expr` 通过 `spec.SetExprHooks` 注入的校验器。
+- AT003（CEL 布尔表达式校验）依赖 `internal/expr` 通过 `spec.SetExprHooks` 注入的校验器。
+- MG001 分两步检查：`ontoctl validate` 和编译时对照新版本本身（引用的对象类型、属性是否存在，字段是否齐全）；`ontoctl diff` 和 OMS 发布时再对照当前激活版本（迁移描述的变化是否真的发生）。
+- SCH001 只在 `ontoctl validate --schema` 时出现。
 
 ## 与 Spec 的差异 / 留到 S2
 
-- 结构校验靠代码里的字段白名单，没有用嵌入的 JSON Schema。
-- 暂不包括：MG 系列规则、SARIF 输出。AT/WH 规则、CEL、diff、publish、ddl 均已实现。
+- 结构校验以编译器的字段白名单为准；`schemas/` 下的 JSON Schema 给编辑器补全用，`ontoctl validate --schema` 会用同一批文件做一遍校验（SCH001）。
+- `renameObjectType` 迁移还不支持（MG001），请新建对象类型、迁移数据、再删除旧类型。
 - `Property.Column` 目前表示**源表**中的列名，物化表的 DDL 映射在 S2 由 `objstore` 生成。
 
 ## S1-B：objstore + 本地开发环境
@@ -550,7 +602,36 @@ worker 进程里定期扫描两类卡住的执行，默认每分钟一次，只�
 | `ONTO_RATE_LIMIT_AGENT` | 同上 | AGENT 调用者的限额 |
 | `ONTO_RATE_LIMIT_ACTIONS` | `assignWorkOrder=30/5,groundAircraft=2` | 按动作类型覆盖，优先级最高 |
 
-限流状态在各副本内存里，N 个副本时实际上限最多是 N 倍。需要全局精确限流时，可以换成基于 Redis 等共享存储的实现。
+默认（`ONTO_RATE_LIMIT_STORE=memory`）限流状态在各副本内存里，N 个副本时实际上限最多是 N 倍。要做到跨副本精确限流，改用共享存储：
+
+| 环境变量 | 说明 |
+|---|---|
+| `ONTO_RATE_LIMIT_STORE` | `memory`（默认）\| `redis` \| `postgres` |
+| `ONTO_REDIS_ADDR` | `redis` 模式下必填，如 `localhost:6379` |
+| `ONTO_RATE_LIMIT_FAIL_CLOSED` | 共享存储不可达时的处理：`false`（默认，放行并计入 `onto_ratelimit_store_errors_total`）或 `true`（拒绝） |
+
+`redis` 用一段 Lua 脚本在 Redis 内原子完成"按时间补充令牌、够了就扣减"，多个副本看到同一个令牌桶；`postgres` 用本服务自己的数据库连一张 `UNLOGGED` 表（`ratelimit.bucket`，迁移 `000006`），省掉额外组件，代价是每次检查多一次短事务。两者都不需要额外部署就能本地试：`make ratelimit-up` 起一个仅本地用的 Redis（`localhost:6380`）。
+
+### 通知
+`notify` 副作用默认只写日志（`action.LogNotifier`）。设置 `ONTO_NOTIFY_URL` 后改为发送一个通用 webhook：对每条通知向该地址 POST 一次 JSON，具体转发到邮件、Slack 还是别的渠道由接收方决定。
+
+| 环境变量 | 说明 |
+|---|---|
+| `ONTO_NOTIFY_URL` | 通知投递地址；不设则保持只写日志 |
+| `ONTO_NOTIFY_SECRET` | 可选，`env://` 或 `vault://`；设置后用 HMAC-SHA256 签名请求 |
+| `ONTO_NOTIFY_TIMEOUT` | 单次调用超时，默认 `5s` |
+
+请求体：
+```json
+{"actionRid": "...", "actionType": "assignWorkOrder", "to": "lee@example.com", "template": "wo_assigned", "data": {...}, "sentAt": "2026-01-01T00:00:00Z"}
+```
+`Idempotency-Key` 头是 `<actionRid>:notify:<效果名>`，重试时值不变。签名时另外带两个头：
+- `X-Ontology-Timestamp`：Unix 秒时间戳。
+- `X-Ontology-Signature`：`sha256=<hex>`，是对 `"<timestamp>.<请求体原始字节>"` 用共享密钥做 HMAC-SHA256 的结果。
+
+接收方验签时按同样的方式重新计算（取请求体原始字节，不要先解析再序列化，否则字节不一致），与 `X-Ontology-Signature` 去掉 `sha256=` 前缀后的十六进制比较，并检查 `X-Ontology-Timestamp` 不要太旧（防重放）。
+
+失败重试：网络错误、`429`、`5xx` 会按副作用工作流的既有重试策略重试；其他 4xx 视为永久失败，不重试。
 
 ### Vault 密钥
 webhook 的 `secretRef` 现在支持 `vault://<路径>[#<字段>]`，从 Vault KV v2 读取：
@@ -569,3 +650,266 @@ webhook 的 `secretRef` 现在支持 `vault://<路径>[#<字段>]`，从 Vault K
 
 ### TypeScript / Python 函数
 函数动作现在可以用 `runtime: typescript` 或 `runtime: python`，跑在独立的运行时服务里，配置和调用协议见 [runtimes/README.md](runtimes/README.md)。两个运行时都没有第三方依赖，`make test-runtimes` 运行它们的测试。
+
+## 全文与语义检索（OpenSearch，Spec 4.2）
+
+对象类型加 `search: { enabled: true, textFields: [属性名...] }` 后，indexer 会把它同步进 OpenSearch。向量字段不需要单独的 search 配置项——本体原本就支持的 `vector(N)` 属性配上 `derivedFrom: <字符串属性>`，就是一个会被嵌入并写入索引的向量字段（`examples/ontology` 的 `WorkOrder.descriptionEmbedding` 就是这样声明的，只是示例本体没有打开 `search.enabled`，所以目前不会真的被索引）。
+
+### 怎么接起来
+- **indexer** 按 `search.enabled` 的对象类型建索引（索引名 `onto-<ontology>-<object_type 的 snake_case>`），游标独立于数据源同步，读的是 `obj.*` 表自己的 `_updated_at`/`_pk`，所以无论是数据源同步还是用户编辑/软删除，都会被这条游标捕捉到。
+- **query-service** 新增两个接口：
+  | 接口 | 说明 |
+  |---|---|
+  | `POST .../objects/{type}/search/text` | 全文匹配 `search.textFields` |
+  | `POST .../objects/{type}/search/semantic` | 用配置的 Embedder 把查询词转成向量，再做 k-NN |
+
+  两者都先拿 OpenSearch 返回的候选 ID，再走和 `search` 接口一样的权限策略（下推用 `_pk` 的 terms 过滤；逐对象检查就多取一些候选再过滤掉不可见的），最后用 `obj.*` 里的权威数据重新取值做脱敏——搜索结果和普通读取受一样的权限和脱敏规则，OpenSearch 里存的字段只是用来匹配，不直接作为响应内容。没有分页令牌，一次最多返回 `pageSize`/`k` 条。
+- **MCP** 的 `objects_semantic_search` 工具只在本体里确实有"`search.enabled` 且带 `vector(N)+derivedFrom`"的类型时才会出现在工具列表里，没有这种类型的部署看不到这个工具（已有的 `examples/ontology` 就是这种情况）。
+
+### 配置
+
+| 环境变量 | 说明 |
+|---|---|
+| `ONTO_SEARCH_URL`（indexer、query-service） | OpenSearch 地址；不设就不建索引，`/search/*` 返回 501 |
+| `ONTO_SEARCH_USERNAME` / `ONTO_SEARCH_PASSWORD` | 可选 HTTP Basic 认证 |
+| `ONTO_SEARCH_INSECURE_SKIP_VERIFY` | 跳过证书校验，仅用于自签名证书的开发环境 |
+| `ONTO_EMBEDDER_URL`（indexer、query-service） | OpenAI 兼容的 `/v1/embeddings` 地址；不设就不生成向量，语义检索返回 501 |
+| `ONTO_EMBEDDER_API_KEY` / `ONTO_EMBEDDER_MODEL` / `ONTO_EMBEDDER_DIMENSIONS` | 维度必须和每个被索引的 `vector(N)` 属性的 N 一致，不一致在建索引时就会报错，不是等写入才发现 |
+
+本地起一个不校验安全插件的单机 OpenSearch：`make search-up`（`docker compose --profile search up -d`，端口 9200）。
+
+### 敏感字段
+敏感度高于 INTERNAL（CONFIDENTIAL、RESTRICTED）的属性永远不进索引，全文索引和普通字段都不例外；这个上限不能调松，只能调严。查询时的脱敏仍然按调用者的 clearance 做，两层互不替代。
+
+### 客户端实现方式
+`internal/search` 用标准库 `net/http` 直接拼 OpenSearch 的 REST API（建索引、`_bulk`、`_search`），没有用 `opensearch-go` 这个官方 SDK——原因和本项目其它地方（OpenFGA、Vault 客户端）一样：这几个接口的 REST 形状比某个版本的类型化 SDK 更容易在不实际运行的情况下核对清楚。
+
+### 没有做的部分
+- 没有做增量重建映射：一个类型第一次建了索引之后改 `search.textFields`/`analyzer`，不会自动更新已存在的索引，需要手工删掉重建。
+- TypeScript / Python / Java SDK 生成器没有加 `textSearch`/`semanticSearch` 方法。
+- GraphQL 网关没有暴露这两个检索接口。
+- 没有做批量/混合检索（全文 + 向量一次查询、RRF 融合排序之类）。
+
+## 配置文件
+
+所有服务都可以用一个 YAML 配置文件代替（或补充）环境变量：`--config <文件>` 或 `ONTO_CONFIG=<文件>`。示例和全部键见 [deploy/config/example.yaml](deploy/config/example.yaml)。
+
+- **环境变量优先**：进程里已有的环境变量 > 文件里 `services.<服务名>` 段 > 文件其余部分。所以可以用文件放共享默认值，再用环境变量覆盖个别值。
+- **键名映射**：嵌套键用 `_` 连接、转成大写下划线，加前缀 `ONTO_`。例如 `server.addr` → `ONTO_SERVER_ADDR`，`fga.storeId` → `ONTO_FGA_STORE_ID`。
+  - 列表变成逗号分隔：`audit.groups: [a, b]` → `ONTO_AUDIT_GROUPS=a,b`。
+  - `function.runtimes`、`rateLimitActions`、`clearanceGroups` 可以写成 map，变成 `k=v,k=v`。
+  - `vault.*` → `VAULT_*`；`sources.<连接器>.dsn` → `ONTO_SOURCE_<连接器>_DSN`；`env.<名称>` 原样设置任意变量。
+  - 空值和 null 不设置变量。
+- **拼写检查**：文件里的键映射到没有任何服务读取的 `ONTO_*` 变量时，启动日志会给出警告。
+- 服务名：`oms`、`action-service`、`query-service`、`indexer`、`mcp-server`、`fga-sync`。
+- 密码、令牌等密钥放环境变量（Kubernetes Secret），不要写进文件。
+
+## 可观测性
+
+| 能力 | 配置 | 说明 |
+|---|---|---|
+| 日志 | `ONTO_LOG_FORMAT`（`text`/`json`）、`ONTO_LOG_LEVEL` | 带 context 的日志自动加 `trace_id`、`span_id` |
+| 链路追踪 | `ONTO_OTEL_ENDPOINT`（如 `localhost:4317`）、`ONTO_OTEL_PROTOCOL`（`grpc`/`http`）、`ONTO_OTEL_INSECURE`、`ONTO_OTEL_SAMPLE_RATIO` | 不设 endpoint 时不记录 span，但仍透传 W3C `traceparent` |
+| 指标 | `ONTO_METRICS_ADDR` | 空：在服务端口上提供 `/metrics`；`:9090`：单独端口（同时提供 `/healthz`）；`off`：关闭。indexer、fga-sync 和 `--role=worker` 没有 API 端口，只能用单独端口 |
+
+**追踪覆盖的链路**：
+- 入站 HTTP 请求（span 名按路由模板）和出站 HTTP 调用：OMS 客户端、MCP 到 query/action 服务、webhook 写回、Vault、OpenFGA、函数运行时。
+- 每条 PostgreSQL 语句，只记 SQL 文本，不记参数。
+- Temporal 工作流和活动：启用追踪时挂上 Temporal 的 OpenTelemetry 拦截器，一次 apply 请求到写回 webhook 是同一条 trace。
+
+**主要指标**（均以 `onto_` 开头）：
+
+| 指标 | 标签 |
+|---|---|
+| `http_requests_total`、`http_request_duration_seconds` | method、route（路由模板，不是原始路径）、code |
+| `http_client_requests_total`、`http_client_request_duration_seconds` | host、method、code |
+| `db_query_duration_seconds` | operation（SELECT/INSERT/…）、result |
+| `action_runs_total`、`action_duration_seconds` | action_type、mode、outcome（状态或错误码） |
+| `action_effect_duration_seconds` | kind、mode（WRITEBACK/COMPENSATE/SIDE_EFFECT）、result |
+| `sweeper_items_total` | kind（writeback/resolved/side_effects/error） |
+| `rate_limited_total` | action_type |
+| `indexer_sync_duration_seconds`、`indexer_rows_total`、`indexer_cursor_lag_seconds`、`indexer_last_success_timestamp_seconds` | source、mode、op |
+| `fga_check_duration_seconds` | result（allowed/denied/error） |
+| `query_scanned_objects` | operation、object_type |
+
+调用方能影响的标签值（动作类型、对象类型）最多记录 200 个，超出的归为 `other`；不存在的动作类型记为 `unknown`。
+
+**本地观测栈**：`make obs-up` 启动 OTel Collector、Jaeger（http://localhost:16686）、Prometheus（http://localhost:9090）和 Grafana（http://localhost:3000，已预置"Ontology services"仪表盘）。服务加上 `ONTO_OTEL_ENDPOINT=localhost:4317` 即可上报追踪；indexer 和 fga-sync 分别加 `ONTO_METRICS_ADDR=:9464`、`:9465` 才能被抓取。
+
+## 容器镜像与 Helm
+
+- `make docker-build`：用根目录 `Dockerfile` 构建一个包含全部二进制的镜像（distroless、非 root），以及迁移镜像（`--target migrate`）和两个函数运行时镜像。也可以用 `--target oms` 等只构建单个服务。
+- `deploy/helm/ontology`：
+  - 各服务各一个 Deployment 和 Service；Action Service 拆成 `action-api` 和 `action-worker` 两个 Deployment。
+  - 共享配置文件放在 ConfigMap 里，集群内的服务地址自动填好；密钥通过 `secrets.existingSecret` 引用。
+  - 迁移作为 Helm hook Job 在安装和升级前执行。
+  - 还包括 HPA、PodDisruptionBudget、可选的 ServiceMonitor、可选的函数运行时、探针。
+  - `networkPolicy.enabled=true` 时，`action-api` 的函数读回调端口（`ONTO_FUNCTION_CALLBACK_ADDR`，默认 8091）只放行函数运行时 Pod，函数运行时只放行 `action-api`。
+- `make helm-lint`：lint 并渲染全部模板。CI 的 deploy 任务会跑这一步和镜像构建（不推送）。
+
+外部依赖不在 chart 里：PostgreSQL、OpenFGA、Temporal，以及可选的 OIDC、Vault、OTel Collector。
+
+## 查询权限下推
+
+查询服务（以及 Action 函数里的对象读取）对带 `authz` 的对象类型，有三种权限过滤方式，响应里的 `visibility` 字段会标明用了哪种：
+
+| 策略 | 条件 | 做法 |
+|---|---|---|
+| `none` | 对象类型没有 `authz` | 不过滤 |
+| `pushdown` | OpenFGA ListObjects 返回了完整的可见集合，且不超过 `ONTO_QUERY_PUSHDOWN_MAX_IDS` | 在 SQL 里加 `pk = ANY(...)`，分页、排序、聚合都在数据库完成，结果精确，不受 1 万扫描上限限制 |
+| `per_object` | 下推关闭、ListObjects 出错、结果可能被截断或过大 | 原来的做法：逐个对象调 Check；搜索每页最多扫描 1 万个候选（`scanLimited` 标出没扫完的页），聚合最多 1 万个匹配对象 |
+
+- **截断判断**：OpenFGA 在达到 `OPENFGA_LIST_OBJECTS_MAX_RESULTS`（默认 1000）或 `OPENFGA_LIST_OBJECTS_DEADLINE`（默认 3s）时会静默返回部分结果。所以结果数等于上限、或耗时超过超时时间的 90%，都按"可能不完整"处理并退回逐对象检查。`ONTO_FGA_LIST_MAX_RESULTS` 和 `ONTO_FGA_LIST_DEADLINE` 必须和 OpenFGA 服务端这两个设置一致。想下推更大的集合，可以调大服务端上限，或者设 `ONTO_FGA_LIST_STREAMED=true` 改用流式接口（只受超时限制）。
+- **Agent**：取 Agent 自己和它代表的用户两个集合的交集；没有代表用户的 Agent 看不到受保护对象。
+- **缓存**：可见集合按"用户 × 关系 × 类型 × 模型 ID"缓存，默认 10 秒（`ONTO_FGA_LIST_CACHE_TTL`，0 关闭）。fga-sync 每次写完元组发 PostgreSQL 通知 `fga_tuples`，查询服务和 Action 服务收到后清空缓存；其他工具直接写的元组最多晚一个 TTL 生效。请求头 `X-Onto-Consistency: HIGHER_CONSISTENCY` 跳过缓存，并让 OpenFGA 用高一致性模式。
+- **分页**：翻页令牌记住第一页用的策略，后续页沿用。下推得到的令牌如果在后续页时已无法下推（集合变大或被截断），返回 `409 PAGE_TOKEN_EXPIRED`，需要重新开始搜索。
+- **关闭**：`ONTO_QUERY_PUSHDOWN=off` 恢复原来的逐对象检查。
+
+| 环境变量 | 默认 | 配置文件键 |
+|---|---|---|
+| `ONTO_QUERY_PUSHDOWN` | `on` | `query.pushdown` |
+| `ONTO_QUERY_PUSHDOWN_MAX_IDS` | `10000` | `query.pushdownMaxIds` |
+| `ONTO_FGA_LIST_MAX_RESULTS` | `1000` | `fga.listMaxResults` |
+| `ONTO_FGA_LIST_DEADLINE` | `3s` | `fga.listDeadline` |
+| `ONTO_FGA_LIST_STREAMED` | `false` | `fga.listStreamed` |
+| `ONTO_FGA_LIST_CACHE_TTL` | `10s` | `fga.listCacheTtl` |
+
+指标：`onto_query_visibility_total{operation,strategy}`、`onto_query_pushdown_fallbacks_total{reason}`、`onto_fga_list_objects_duration_seconds`、`onto_fga_list_objects_results`、`onto_fga_list_cache_total`。
+
+## 压测
+
+见 [loadtest/README.md](loadtest/README.md)：`cmd/seed` 生成种子数据并测索引延迟，k6 脚本测动作吞吐和查询延迟，`make loadtest-*` 串起整个流程。
+
+## API 文档、多语言 SDK、GraphQL 与 MCP 授权
+
+### OpenAPI
+- `api/openapi/oms.yaml`、`action.yaml`、`query.yaml`：三个服务的 OpenAPI 3.1 文档，覆盖全部路由和错误模型，包括 `visibility`、`scanLimited`、审计接口、`429 RATE_LIMITED`（`Retry-After`）、`X-Onto-Consistency` 和函数读回调。
+- `internal/apidocs` 的测试会遍历三个服务的 chi 路由树：路由没写进文档，或文档里有已删除的路由，都会失败。
+- `ontoctl openapi generate examples/ontology --out mro.json [--format yaml] [--query-url ...] [--action-url ...]`：按本体生成有类型的 OpenAPI 文档。
+  - 每个对象类型有 get、search、aggregate 接口，每个导航有独立的链接接口，返回目标类型的分页结果。
+  - 过滤条件的字段名限定为该类型的属性名。
+  - 每个动作类型有 validate、apply、applyBatch 接口，参数按类型声明，必填项单独列出。
+- `make openapi-lint`：用 Redocly 检查以上四份文档（需要 Node 20.19+ 或 22.12+），CI 里也会跑。
+
+### Python 和 Java SDK
+`ontoctl sdk generate examples/ontology --lang ts|python|java --out <文件>`，每种语言都生成单个文件，不依赖第三方库。
+
+| 语言 | 运行环境 | 类型检查 | 用法示例 |
+|---|---|---|---|
+| TypeScript | Node 18+ / 浏览器 | `tsc --strict` | `examples/sdk/usage.ts` |
+| Python | 3.9+，只用标准库 | `mypy --strict` | `examples/sdk/python/usage.py` |
+| Java | 17+，`java.net.http` | `javac` | `examples/sdk/java/Usage.java` |
+
+- **Python**：过滤条件通过对象集的方法构造，比如 `wo.eq("status", "OPEN")`、`wo.and_(...)`、`wo.link("aircraft", ...)`，字段名和导航名都是 `Literal` 类型。动作参数是关键字参数，必填参数不给就是类型错误。用法示例里用 `# type: ignore[...]` 加 `warn_unused_ignores`，断言字段名、参数名、链接名写错时 mypy 一定报错。
+- **Java**：每个对象类型生成一个字段枚举（如 `WorkOrderField`）、一个导航枚举和一个属性 record；`Where.eq(WorkOrderField.status, "OPEN")` 只能用在 `WorkOrder` 的搜索上。动作参数是 record，必填项在构造时检查。`--java-package` 和 `--java-class` 可以指定包名和类名，文件名必须和类名一致。
+- 三种 SDK 的分页结果都带 `visibility`（`none` / `pushdown` / `per_object`）和 `scanLimited`。
+- 本地检查：`make sdk-example-python`（需要 mypy）、`make sdk-example-java`（需要 JDK 17+）。
+
+### GraphQL 网关（`cmd/graphql-gateway`，默认端口 8084）
+- **Schema 由当前激活的本体动态生成**，本体版本变化时重新生成：
+  - 每个对象类型对应一个 GraphQL 类型，属性和导航都是字段。一对多的导航返回列表，可以传 `pageSize`；一对一的导航返回单个对象，看不到时为 null。
+  - 每个对象类型有三个查询：`workOrder(pk)`、`workOrderSearch(where, orderBy, pageSize, pageToken)`、`workOrderAggregate(groupBy, metrics)`。`where` 用查询服务的过滤格式（JSON）。
+  - 每个动作类型有一个 mutation：`assignWorkOrder(parameters: {...}, validateOnly, idempotencyKey)`。
+  - 字符串枚举（如 `WorkOrderStatus`）是 GraphQL 枚举；64 位整数用 `Long` 标量。
+- **权限不在网关判断**：每个解析器都带着调用者的凭证（Authorization、开发用的 X-Actor 头、`X-Onto-Consistency`）去调查询服务和 Action 服务，权限、属性密级和限流跟直接调 REST 接口完全一样。后端的错误码放在 GraphQL 错误的 `extensions.code` 里。网关自己也会认证，没有凭证的请求直接返回 401。
+- **请求限制**：执行前做静态分析，深度超过 `ONTO_GRAPHQL_MAX_DEPTH`（默认 10）返回 `QUERY_TOO_DEEP`，估算代价超过 `ONTO_GRAPHQL_MAX_COMPLEXITY`（默认 5000）返回 `QUERY_TOO_COMPLEX`。代价按字段数计，列表字段下面的部分乘以 `pageSize`，fragment 会展开计算；内省查询不计入，可以用 `ONTO_GRAPHQL_INTROSPECTION=false` 关掉。
+- **传输**：POST 只接受 `application/json`，防止跨站表单提交；GET 只能执行 query，mutation 返回 405。
+- 本地：`make run-graphql`。
+
+### MCP 授权（OAuth 2.1 受保护资源）与资源订阅
+按 MCP 2026-07-28 版的授权规范实现：
+- **受保护资源元数据（RFC 9728）**：设置 `ONTO_MCP_RESOURCE_URL`（如 `https://mcp.example.com/mcp`）后，在 `/.well-known/oauth-protected-resource/mcp` 和 `/.well-known/oauth-protected-resource` 发布元数据，包含 `resource`、`authorization_servers`（默认取 `ONTO_OIDC_ISSUER`）、`scopes_supported`、`bearer_methods_supported`。
+- **401 质询**：401 响应带 `WWW-Authenticate: Bearer resource_metadata="..."`，配置了 scope 时也带 `scope`；请求带了令牌但令牌无效时加 `error="invalid_token"`。
+- **令牌受众（RFC 8707）**：开启后，只接受 `aud` 是本服务资源 URI 的令牌，不再看 `ONTO_OIDC_AUDIENCE`。
+- **Scope**：`ONTO_MCP_READ_SCOPES` 每个请求都要；`ONTO_MCP_WRITE_SCOPES` 只有执行动作的工具才额外要求，`action_validate` 不需要。scope 不够返回 403，质询里写明 `error="insufficient_scope"` 和需要的 scope。
+- **不透传令牌**：规范禁止把发给 MCP 服务的令牌原样转给别的服务。
+  - 配置 `ONTO_MCP_TOKEN_EXCHANGE_URL`、`ONTO_MCP_CLIENT_ID`、`ONTO_MCP_CLIENT_SECRET`、`ONTO_MCP_BACKEND_AUDIENCE` 后，按 RFC 8693 把令牌换成发给后端的令牌，换到的令牌会缓存到快过期前。
+  - 开启 OAuth 后，不配令牌交换服务就不启动；只有在后端本来就接受 MCP 受众时，才可以设 `ONTO_MCP_FORWARD_TOKENS=true` 直接转发。
+  - 不设 `ONTO_MCP_RESOURCE_URL` 时，行为和以前一样。
+- **资源**：`resources/list` 列出 `ontology://mro/schema` 和每个对象类型；`resources/templates/list` 提供 `ontology://mro/objects/{objectType}/{pk}`；`resources/read` 读取对象时用调用者的权限。
+- **订阅**：2026-07-28 版去掉了 `resources/subscribe`，改用 `subscriptions/listen`，这里按新方式实现：
+  - 响应是 SSE 长连接，第一条是 `notifications/subscriptions/acknowledged`，里面只列出服务端实际支持的订阅；之后推送 `tools/list_changed`、`resources/list_changed` 和 `resources/updated`。
+  - 变化靠轮询发现：本体版本，以及每个被订阅对象的版本号；对象用调用者的凭证读取，看不到的对象不会泄露变化。
+  - 到 `ONTO_MCP_LISTEN_MAX`（默认 30 分钟）或凭证失效时，发送正常结束的响应后关闭连接，客户端重新连接即可。
+
+## 本体迁移、主键复用与 JSON Schema
+
+### 迁移（migrations）
+破坏性变更要在源文件里声明迁移，否则发布被拒（PUB002）。迁移写在任意 YAML 文件的 `migrations:` 下：
+
+```yaml
+migrations:
+  - { type: renameProperty, objectType: WorkOrder, from: tailNo, to: tailNumber }
+  - { type: castProperty, objectType: WorkOrder, property: priority }        # integer -> long 等放宽
+  - { type: backfill, objectType: WorkOrder, property: shift, default: DAY } # 新增必填属性
+  - { type: dropProperty, objectType: WorkOrder, property: legacyCode }
+  - { type: dropObjectType, objectType: OldThing }
+  - { type: dropAllEdits, objectType: WorkOrder, id: reset-2026-11 }
+```
+
+| 类型 | 发布时做什么 |
+|---|---|
+| `renameProperty` | 列 `ALTER TABLE ... RENAME COLUMN`（已改过就跳过）；`_edited_props` 和 `edits.object_edit` 里的旧属性名同步改成新名；索引、查询、FGA 派生元组自动按新名工作。重命名不能同时改类型，也不能改主键 |
+| `castProperty` | `ALTER COLUMN ... TYPE ... USING`，只允许放宽：integer→long/double/decimal/string、精度更大的 decimal 等 |
+| `backfill` | 新增必填属性时，把 `default` 写进已有对象（值为空的行），这些对象的版本号 +1 |
+| `dropProperty` / `dropObjectType` | 列和表保留（软删除），只是不再出现在本体里 |
+| `dropAllEdits` | 清除这个对象类型的全部用户编辑，回到源数据：只由动作创建的对象被删除（通过 outbox 通知 fga-sync），其他对象清掉编辑标记、版本号 +1，涉及它的多对多链接里动作写入的行被删除，并重置 indexer 状态让下一轮做全量同步。编辑历史 `edits.object_edit` 保留 |
+
+执行方式：
+- **同一事务**：DDL 和数据步骤在一个事务里执行，任何一步失败都整体回滚，版本标记为 FAILED（PUB003）。
+- **执行一次**：每次执行都记入 `oms.applied_migration`（谁、哪个版本、改了多少行），用 `GET /api/v1/ontologies/{ont}/migrations` 查询。迁移声明可以留在源文件里：重命名、放宽、回填按 diff 判断，激活版本里已经包含的变化会被跳过并给出 MG002 警告（提示可以删掉这条声明）；`dropAllEdits` 按 key 只执行一次，要再执行一次就换一个 `id`。
+- **显式确认**：`dropAllEdits` 不可逆，必须在发布时确认：`ontoctl publish --confirm-drop-all-edits WorkOrder`，否则返回 409 `MIGRATION_CONFIRMATION_REQUIRED`。设置 `ONTO_OMS_DROP_EDITS_GROUPS` 后，只有这些组的成员能确认。对象类型是本次新增的（还没有数据）时不需要确认，记为 SKIPPED。
+- **回滚限制**：跨过 `renameProperty` 或 `castProperty` 回滚到旧版本会被拒绝（ROLLBACK_INCOMPATIBLE），因为列名或类型已经变了。
+- `ontoctl diff --against-server` 和 `publish --dry-run` 会列出这次会执行哪些迁移。
+- 重命名后源表列名默认按新属性名推导；源表没改列名时要补 `datasource.columnMapping`，否则编译给出 MG003 警告。
+- 已知限制：发布时还在途中的写回执行（WRITEBACK_PENDING）按旧版本的属性名保存了计划，跨重命名提交会失败并走补偿。
+
+### 已删除对象的主键复用（pkReuse）
+对象类型可以写 `pkReuse: allow | forbid`，默认 `allow`：
+
+| 情况 | allow（默认） | forbid |
+|---|---|---|
+| 用户删除后，动作用同一主键再创建 | 视为**新对象**：新 RID，属性只取这次创建给的值，版本号接着旧对象递增（避免基于旧对象准备的编辑误匹配）；旧对象的值记进这次编辑的 `before`（带 `_previousRid`） | 拒绝，409 `PK_REUSE_FORBIDDEN` |
+| 用户删除后，源数据里还有这一行 | 保持删除（用户删除优先） | 同左 |
+| 源数据删除后，这一行又出现 | 复活 | 同左 |
+
+### JSON Schema 与编辑器
+`schemas/` 下是各类本体文件的 JSON Schema（draft 2020-12）：`ontology-file.schema.json` 接受任意一种文件，另有 `ontology`、`value-types`、`object-type`、`link-types`、`action-type`、`webhooks`、`migrations` 各自的 schema 和共用的 `common.schema.json`。
+
+- **命令行**：`ontoctl validate <dir> --schema` 在编译之外再按 schema 校验，违规报 SCH001，位置指到具体的 YAML 行。CI 也这样跑。
+- **VS Code**（Red Hat YAML 扩展，即 yaml-language-server）：在 `.vscode/settings.json` 里加
+
+  ```json
+  {
+    "yaml.schemas": {
+      "./schemas/ontology-file.schema.json": ["examples/ontology/**/*.yaml", "ontology/**/*.yaml"]
+    }
+  }
+  ```
+
+  或者在单个文件第一行写 `# yaml-language-server: $schema=../../schemas/ontology-file.schema.json`（路径相对于该文件）。之后就有字段补全、悬停说明和拼写检查。
+- schema 只覆盖结构；引用是否存在、CEL 是否正确、类型是否匹配，仍以编译器为准。
+
+## ontoctl：登录、对比服务器、SARIF
+
+### `ontoctl login` / `logout` / `whoami`
+```
+ontoctl login --issuer https://idp.example.com/realms/ontology --client-id ontoctl
+ontoctl whoami
+ontoctl logout
+```
+- **两种流程**：`--flow device`（RFC 8628 设备授权：在任意设备上打开显示的地址并输入代码）和 `--flow browser`（授权码 + PKCE，重定向到 `http://127.0.0.1:<端口>/callback`，客户端要登记这个回调）。默认 `auto`：身份提供方支持设备流程就用它，否则用浏览器。
+- **令牌存储**：存到用户配置目录下的 `ontoctl/credentials.json`（权限 0600，`ONTOCTL_CONFIG_DIR` 可改位置），按 `--profile`（或 `ONTOCTL_PROFILE`，默认 `default`）分开保存；过期时用 refresh token 自动刷新。
+- **自动带令牌**：`publish`、`diff --against-server`、`fga init` 自动带上令牌；`ONTO_TOKEN` 仍然优先，`fga init` 优先用 `ONTO_FGA_TOKEN`（OpenFGA 预共享密钥）。
+- **参数默认值**：`--issuer`、`--client-id`、`--scopes`、`--audience` 的默认值来自 `ONTO_OIDC_ISSUER`、`ONTO_CLI_CLIENT_ID`（默认 `ontoctl`）、`ONTO_CLI_SCOPES`（默认 `openid profile offline_access`）、`ONTO_CLI_AUDIENCE`。需要 `audience` 参数才能签发 API 令牌的身份提供方（如 Auth0）要设后者。
+- issuer 必须是 https；只有 localhost 或设置了 `ONTO_OIDC_ALLOW_HTTP=true` 时才允许 http。
+
+### `ontoctl diff --against-server`
+```
+ontoctl diff examples/ontology --against-server https://oms.example.com            # 和激活版本比
+ontoctl diff examples/ontology --against-server https://oms.example.com --version 7
+```
+从 OMS 读取编译后的本体（`GET /compiled`），输出与 `--against file.json` 相同：变更列表、缺少迁移的破坏性变更（PUB002），以及迁移计划（会执行的迁移、MG001 错误、MG002 警告）。有 PUB002 或 MG001 时退出码为 1，可以直接做 CI 门禁。本体还没有激活版本时按首次发布处理。
+
+### SARIF（GitHub code scanning）
+`ontoctl validate <dir> --format sarif` 输出 SARIF 2.1.0：每个规则码一条规则（说明来自规则码表），每条诊断一个结果，位置是文件和行列。CI 用 `github/codeql-action/upload-sarif@v4` 上传示例本体的结果（`security-events: write`，上传失败不影响构建；需要公开仓库或开通 GitHub Advanced Security）。本地生成：`make sarif-example`。路径按命令行给的目录写，所以要在仓库根目录用相对路径运行。

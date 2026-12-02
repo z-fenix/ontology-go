@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/acme/ontology/internal/platform/obs"
 )
 
 // VaultSecrets resolves vault://<path>[#<field>] from a HashiCorp Vault KV v2 engine.
@@ -222,7 +224,7 @@ func (v *VaultSecrets) do(ctx context.Context, method, u, token string, body []b
 	}
 	client := v.Client
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = obs.Client(10 * time.Second)
 	}
 	resp, err := client.Do(req)
 	if err != nil {

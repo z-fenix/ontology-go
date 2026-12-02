@@ -28,10 +28,20 @@ type sourceFile struct {
 }
 
 type publishRequest struct {
-	GitCommit    string       `json:"gitCommit"`
-	Files        []sourceFile `json:"files"`
-	DryRun       bool         `json:"dryRun"`
-	AllowTighten bool         `json:"allowConstraintTightening"`
+	GitCommit           string       `json:"gitCommit"`
+	Files               []sourceFile `json:"files"`
+	DryRun              bool         `json:"dryRun"`
+	AllowTighten        bool         `json:"allowConstraintTightening"`
+	ConfirmDropAllEdits []string     `json:"confirmDropAllEdits,omitempty"`
+}
+
+type migrationStep struct {
+	Key                  string         `json:"key"`
+	Type                 string         `json:"type"`
+	ObjectType           string         `json:"objectType"`
+	Status               string         `json:"status"`
+	RequiresConfirmation bool           `json:"requiresConfirmation"`
+	Details              map[string]any `json:"details"`
 }
 
 type publishResponse struct {
@@ -40,6 +50,7 @@ type publishResponse struct {
 	ChangeSet   spec.ChangeSet   `json:"changeset"`
 	Diagnostics spec.Diagnostics `json:"diagnostics"`
 	Reused      bool             `json:"reused"`
+	Migrations  []migrationStep  `json:"migrations"`
 }
 
 type omsError struct {
@@ -83,6 +94,7 @@ func readSources(dir string) ([]sourceFile, error) {
 func newPublishCmd(stdout, stderr io.Writer) *cobra.Command {
 	var omsURL, gitCommit, actor, format string
 	var dryRun, allowTighten, skipLocal bool
+	var confirmDrops []string
 	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "publish [dir]",
@@ -120,7 +132,8 @@ func newPublishCmd(stdout, stderr io.Writer) *cobra.Command {
 				return fmt.Errorf("no YAML files found in %s", dir)
 			}
 
-			body, err := json.Marshal(publishRequest{GitCommit: gitCommit, Files: files, DryRun: dryRun, AllowTighten: allowTighten})
+			body, err := json.Marshal(publishRequest{GitCommit: gitCommit, Files: files, DryRun: dryRun, AllowTighten: allowTighten,
+				ConfirmDropAllEdits: confirmDrops})
 			if err != nil {
 				return err
 			}
@@ -132,14 +145,8 @@ func newPublishCmd(stdout, stderr io.Writer) *cobra.Command {
 				return err
 			}
 			req.Header.Set("Content-Type", "application/json")
-			if tok := os.Getenv("ONTO_TOKEN"); tok != "" {
-				req.Header.Set("Authorization", "Bearer "+tok)
-			}
-			if actor == "" {
-				actor = os.Getenv("ONTO_ACTOR")
-			}
-			if actor != "" {
-				req.Header.Set("X-Actor", actor) // dev OMS identity; production uses the bearer token
+			if err := authorize(req, actor); err != nil {
+				return err
 			}
 			resp, err := http.DefaultClient.Do(req)
 			if err != nil {
@@ -171,6 +178,8 @@ func newPublishCmd(stdout, stderr io.Writer) *cobra.Command {
 	cmd.Flags().BoolVar(&skipLocal, "skip-local-validation", false, "send even if local validation fails (server still validates)")
 	cmd.Flags().StringVar(&format, "format", "text", "output format: text|json")
 	cmd.Flags().DurationVar(&timeout, "timeout", 2*time.Minute, "request timeout (publishing applies DDL)")
+	cmd.Flags().StringSliceVar(&confirmDrops, "confirm-drop-all-edits", nil,
+		"object types whose dropAllEdits migration may run (it permanently discards their user edits)")
 	return cmd
 }
 
@@ -195,7 +204,37 @@ func printPublishResult(w io.Writer, ontology string, pr publishResponse, format
 		}
 		fmt.Fprintf(w, "  [%s] %s %s\n", tag, c.Kind, c.Path)
 	}
+	printMigrationSteps(w, pr.Migrations)
+	for _, d := range pr.Diagnostics {
+		fmt.Fprintf(w, "  %s %s %s: %s\n", d.Severity, d.Code, d.Path, d.Message)
+	}
 	return nil
+}
+
+func printMigrationSteps(w io.Writer, steps []migrationStep) {
+	if len(steps) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "migrations:")
+	for _, s := range steps {
+		line := fmt.Sprintf("  %-15s %s %s", s.Status, s.Type, s.ObjectType)
+		if s.RequiresConfirmation {
+			line += " (needs --confirm-drop-all-edits " + s.ObjectType + ")"
+		}
+		if len(s.Details) > 0 {
+			keys := make([]string, 0, len(s.Details))
+			for k := range s.Details {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			parts := make([]string, 0, len(keys))
+			for _, k := range keys {
+				parts = append(parts, fmt.Sprintf("%s=%v", k, s.Details[k]))
+			}
+			line += " — " + strings.Join(parts, " ")
+		}
+		fmt.Fprintln(w, line)
+	}
 }
 
 func printPublishError(w io.Writer, oe omsError, format string) {
@@ -206,6 +245,13 @@ func printPublishError(w io.Writer, oe omsError, format string) {
 		return
 	}
 	fmt.Fprintf(w, "publish rejected: %s: %s\n", oe.ErrorCode, oe.Message)
+	if types, ok := oe.Details["dropAllEdits"].([]any); ok && len(types) > 0 {
+		names := make([]string, 0, len(types))
+		for _, t := range types {
+			names = append(names, fmt.Sprint(t))
+		}
+		fmt.Fprintf(w, "  re-run with --confirm-drop-all-edits %s once you are sure\n", strings.Join(names, ","))
+	}
 	for _, key := range []string{"diagnostics", "missingMigrations"} {
 		items, ok := oe.Details[key].([]any)
 		if !ok {

@@ -11,6 +11,7 @@
 // reported as FUNCTION_FAILED.
 
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
+import { Worker } from "node:worker_threads";
 
 export interface Obj {
   type: string;
@@ -124,6 +125,101 @@ export function register(ref: string, fn: Fn): void {
   functions.set(ref, fn);
 }
 
+// Per-call isolation (Spec 5.3). Configured once by serve() from the ONTO_RUNTIME_* environment
+// variables documented in runtimes/README.md, or pass isolation overrides to serve() directly.
+export interface IsolationOptions {
+  /** Calls in flight at once, 0 = unlimited (default 0). */
+  maxConcurrency?: number;
+  /** Milliseconds before a call is abandoned and 504 returned, 0 = unlimited (default 0). */
+  callTimeoutMs?: number;
+  /**
+   * Run each call in its own worker_threads Worker instead of the event loop, with
+   * ONTO_RUNTIME_MAX_OLD_GENERATION_MB / ONTO_RUNTIME_MAX_STACK_MB as Worker resourceLimits. This
+   * needs the file that calls register() to be re-importable by path (entryFile below): the
+   * worker starts fresh and re-runs that file's top-level register() calls to learn the same
+   * functions, since Worker instances do not share memory with the main thread.
+   */
+  isolateWorker?: boolean;
+  /** The file whose top-level code calls register(); required when isolateWorker is true. */
+  entryFile?: string;
+  maxOldGenerationMb?: number;
+  maxStackMb?: number;
+}
+
+let isolation: Required<Omit<IsolationOptions, "entryFile">> & { entryFile: string } = {
+  maxConcurrency: 0, callTimeoutMs: 0, isolateWorker: false, entryFile: "", maxOldGenerationMb: 0, maxStackMb: 0,
+};
+
+/** A minimal counting semaphore; Node has no built-in one. */
+class Semaphore {
+  private available: number;
+  private waiters: Array<() => void> = [];
+
+  constructor(capacity: number) {
+    this.available = capacity;
+  }
+
+  async acquire(): Promise<void> {
+    if (this.available > 0) {
+      this.available--;
+      return;
+    }
+    await new Promise<void>((resolve) => this.waiters.push(resolve));
+    this.available--;
+  }
+
+  /** Non-blocking: returns false (and does not acquire) when the semaphore is at capacity. */
+  tryAcquire(): boolean {
+    if (this.available <= 0) return false;
+    this.available--;
+    return true;
+  }
+
+  release(): void {
+    this.available++;
+    const next = this.waiters.shift();
+    if (next) next();
+  }
+}
+
+let semaphore: Semaphore | null = null;
+
+/**
+ * Runs req in its own Worker (ONTO_RUNTIME_ISOLATE_WORKER=true), which worker_bootstrap.ts starts
+ * by re-importing isolation.entryFile so the worker's own module registry has the same
+ * register()ed functions, then calling invoke() there. A timeout terminates the Worker outright
+ * — unlike the non-isolated path below, this one really does stop a call that overran, at the
+ * cost of a fresh Worker (and re-running the entry file's top-level code) per call.
+ */
+function invokeIsolated(req: InvocationRequest): Promise<[number, unknown]> {
+  return new Promise((resolve) => {
+    const resourceLimits: Record<string, number> = {};
+    if (isolation.maxOldGenerationMb > 0) resourceLimits.maxOldGenerationSizeMb = isolation.maxOldGenerationMb;
+    if (isolation.maxStackMb > 0) resourceLimits.stackSizeMb = isolation.maxStackMb;
+    const worker = new Worker(new URL("./worker_bootstrap.ts", import.meta.url), {
+      workerData: { entryFile: isolation.entryFile, req },
+      resourceLimits,
+    });
+    let settled = false;
+    const finish = (result: [number, unknown]) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+      void worker.terminate();
+    };
+    const timer = isolation.callTimeoutMs > 0
+      ? setTimeout(() => finish([504, { message: `function exceeded ONTO_RUNTIME_CALL_TIMEOUT_MS (${isolation.callTimeoutMs}ms)` }]),
+          isolation.callTimeoutMs)
+      : null;
+    worker.once("message", (msg: [number, unknown]) => finish(msg));
+    worker.once("error", (err) => finish([500, { message: `${err.name}: ${err.message}` }]));
+    worker.once("exit", (code) => {
+      if (code !== 0) finish([500, { message: `worker exited with code ${code}` }]);
+    });
+  });
+}
+
 /** Runs one invocation and returns [status, body]. Exposed for tests. */
 export async function invoke(req: InvocationRequest): Promise<[number, unknown]> {
   const fn = functions.get(req.ref);
@@ -135,6 +231,31 @@ export async function invoke(req: InvocationRequest): Promise<[number, unknown]>
     const err = e as Error;
     return [500, { message: `${err?.name ?? "Error"}: ${err?.message ?? String(e)}` }];
   }
+}
+
+/** Runs req through invoke(), honouring the configured concurrency limit, call timeout and
+ * (optionally) Worker isolation. Always resolves to a [status, body] pair.
+ */
+async function dispatch(req: InvocationRequest): Promise<[number, unknown]> {
+  if (isolation.isolateWorker) return invokeIsolated(req);
+  if (!isolation.callTimeoutMs) return invoke(req);
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve([504, {
+        message: `function exceeded ONTO_RUNTIME_CALL_TIMEOUT_MS (${isolation.callTimeoutMs}ms); it keeps ` +
+          "running in the background (there is no safe way to cancel a plain async call) but its result is discarded",
+      }]);
+    }, isolation.callTimeoutMs);
+    invoke(req).then((result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    });
+  });
 }
 
 const MAX_REQUEST = 8 << 20;
@@ -156,9 +277,32 @@ async function readBody(req: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-/** Serves registered functions. token defaults to ONTO_FUNCTION_RUNTIME_TOKEN. */
-export function serve(opts: { port?: number; host?: string; token?: string } = {}): Server {
+function envInt(name: string, def: number): number {
+  const v = process.env[name];
+  if (!v) return def;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : def;
+}
+
+/**
+ * Serves registered functions. token defaults to ONTO_FUNCTION_RUNTIME_TOKEN. Isolation settings
+ * default to the ONTO_RUNTIME_* environment variables (see runtimes/README.md); pass
+ * opts.isolation to override them. isolateWorker needs opts.isolation.entryFile (or
+ * process.argv[1], used by default) to be the file whose top-level code calls register().
+ */
+export function serve(opts: { port?: number; host?: string; token?: string; isolation?: IsolationOptions } = {}): Server {
   const token = opts.token ?? process.env.ONTO_FUNCTION_RUNTIME_TOKEN ?? "";
+  const o = opts.isolation ?? {};
+  isolation = {
+    maxConcurrency: o.maxConcurrency ?? envInt("ONTO_RUNTIME_MAX_CONCURRENCY", 0),
+    callTimeoutMs: o.callTimeoutMs ?? envInt("ONTO_RUNTIME_CALL_TIMEOUT_MS", 0),
+    isolateWorker: o.isolateWorker ?? process.env.ONTO_RUNTIME_ISOLATE_WORKER?.toLowerCase() === "true",
+    entryFile: o.entryFile ?? process.argv[1] ?? "",
+    maxOldGenerationMb: o.maxOldGenerationMb ?? envInt("ONTO_RUNTIME_MAX_OLD_GENERATION_MB", 0),
+    maxStackMb: o.maxStackMb ?? envInt("ONTO_RUNTIME_MAX_STACK_MB", 0),
+  };
+  semaphore = isolation.maxConcurrency > 0 ? new Semaphore(isolation.maxConcurrency) : null;
+
   const server = createServer(async (req, res) => {
     if (req.method === "GET" && req.url === "/healthz") return send(res, 200, { functions: [...functions.keys()].sort() });
     if (req.method !== "POST" || !req.url?.startsWith("/functions/")) return send(res, 404, { message: "not found" });
@@ -170,11 +314,21 @@ export function serve(opts: { port?: number; host?: string; token?: string } = {
       return send(res, 400, { message: "invalid request body" });
     }
     body.ref = decodeURIComponent(req.url.slice("/functions/".length));
-    const [status, out] = await invoke(body);
-    send(res, status, out);
+
+    if (semaphore && !semaphore.tryAcquire()) {
+      return send(res, 503, { message: "at ONTO_RUNTIME_MAX_CONCURRENCY; try again shortly" });
+    }
+    try {
+      const [status, out] = await dispatch(body);
+      send(res, status, out);
+    } finally {
+      semaphore?.release();
+    }
   });
   server.listen(opts.port ?? 9200, opts.host ?? "0.0.0.0", () => {
-    console.log(`typescript function runtime on :${opts.port ?? 9200}: ${[...functions.keys()].join(", ") || "(none)"}`);
+    console.log(`typescript function runtime on :${opts.port ?? 9200}: ${[...functions.keys()].join(", ") || "(none)"} ` +
+      `(maxConcurrency=${isolation.maxConcurrency || "unlimited"} callTimeoutMs=${isolation.callTimeoutMs || "unlimited"} ` +
+      `isolateWorker=${isolation.isolateWorker})`);
   });
   return server;
 }

@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ontology definitions: ontology",
+  "description": "The `ontology:` file: apiName, display name and connectors (exactly one per ontology, G001).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "ontology"
+  ],
+  "properties": {
+    "ontology": {
+      "$ref": "ontology.schema.json#/$defs/ontology"
+    }
+  },
+  "$defs": {
+    "ontology": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "apiName"
+      ],
+      "properties": {
+        "apiName": {
+          "$ref": "common.schema.json#/$defs/ontologyName"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "connectors": {
+          "type": "object",
+          "description": "Datasource connectors by name.",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "examples": [
+                  "postgres"
+                ]
+              },
+              "dsnRef": {
+                "$ref": "common.schema.json#/$defs/secretRef"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

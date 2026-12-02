@@ -33,6 +33,11 @@ type Server struct {
 	ConfirmSecret []byte
 	Name, Version string
 	Now           func() time.Time
+	// OAuth, when set, publishes Protected Resource Metadata (RFC 9728), answers 401 with a
+	// resource_metadata challenge and enforces the configured scopes.
+	OAuth *OAuthConfig
+	// Listen tunes subscriptions/listen streams.
+	Listen ListenConfig
 }
 
 func (s *Server) now() time.Time {
@@ -47,6 +52,9 @@ func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/mcp", s.serve)
+	// RFC 9728: at the root and with the resource path inserted (/.well-known/oauth-protected-resource/mcp).
+	mux.HandleFunc(wellKnownPrefix, s.serveMetadata)
+	mux.HandleFunc(wellKnownPrefix+"/", s.serveMetadata)
 	return mux
 }
 
@@ -128,13 +136,45 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := s.Auth.Authenticate(r)
 	if err != nil {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="ontology-mcp"`)
+		if s.OAuth != nil {
+			code := ""
+			if r.Header.Get("Authorization") != "" {
+				code = "invalid_token" // RFC 6750: a token was sent but is not valid here
+			}
+			w.Header().Set("WWW-Authenticate", s.OAuth.Challenge(code, "", s.OAuth.ReadScopes))
+		} else {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="ontology-mcp"`)
+		}
 		rpcErr(w, http.StatusUnauthorized, req.ID, CodeInvalidRequest, "authentication required", nil)
+		return
+	}
+	if need := s.requiredScopes(req.Method, bp.Name); len(need) > 0 && !auth.HasScopes(p, need) {
+		w.Header().Set("WWW-Authenticate", s.OAuth.Challenge("insufficient_scope", "this request needs more scopes", need))
+		rpcErr(w, http.StatusForbidden, req.ID, CodeInvalidRequest, "insufficient scope", map[string]any{"requiredScopes": need})
 		return
 	}
 	ont, err := s.Ontologies.Active(r.Context())
 	if err != nil {
 		rpcErr(w, http.StatusServiceUnavailable, req.ID, CodeInternal, "ontology unavailable", nil)
+		return
+	}
+	switch req.Method {
+	case "resources/list":
+		s.reply(w, req.ID, s.listResources(ont))
+		return
+	case "resources/templates/list":
+		s.reply(w, req.ID, s.listResourceTemplates())
+		return
+	case "resources/read":
+		res, perr := s.readResource(r.Context(), r.Header, ont, bp.URI)
+		if perr != nil {
+			rpcErr(w, http.StatusOK, req.ID, perr.Code, perr.Message, perr.Data)
+			return
+		}
+		s.reply(w, req.ID, res)
+		return
+	case "subscriptions/listen":
+		s.listen(w, r, req.ID, req.Params, ont)
 		return
 	}
 	switch req.Method {
@@ -219,7 +259,10 @@ func (s *Server) discover() map[string]any {
 	return map[string]any{
 		"resultType":        "complete",
 		"supportedVersions": []string{ProtocolVersion},
-		"capabilities":      map[string]any{"tools": map[string]any{"listChanged": false}},
+		"capabilities": map[string]any{
+			"tools":     map[string]any{"listChanged": true},
+			"resources": map[string]any{"listChanged": true, "subscribe": true},
+		},
 		"instructions": "Read business objects and run governed actions of the ontology. Call ontology_describe first. " +
 			"Every call runs with your user's permissions; hidden properties appear in __redacted. " +
 			"Validate an action before running it; some actions need a human confirmation.",
@@ -346,6 +389,21 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 			return backendResult(s.Backend.Search(ctx, h, str(args, "objectType"), body)), nil
 		}
 		return backendResult(s.Backend.Aggregate(ctx, h, str(args, "objectType"), body)), nil
+	case ToolSemanticSearch:
+		if e := need("objectType"); e != nil {
+			return nil, e
+		}
+		if e := need("query"); e != nil {
+			return nil, e
+		}
+		if e := typeOK(); e != nil {
+			return nil, e
+		}
+		body := map[string]any{"query": str(args, "query")}
+		if k := intArg(args, "k"); k > 0 {
+			body["k"] = k
+		}
+		return backendResult(s.Backend.SemanticSearch(ctx, h, str(args, "objectType"), body)), nil
 	case ToolValidate:
 		at := ont.ActionTypes[str(args, "action")]
 		if at == nil || !at.AI.ExposeToAgents {

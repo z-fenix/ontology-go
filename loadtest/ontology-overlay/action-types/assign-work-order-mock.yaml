@@ -1,0 +1,24 @@
+# Load-test copy of assignWorkOrder whose write-back goes to the dev mock MRO (mock-mro on :1080):
+# measures the Temporal path (reserve, workflow, webhook, commit).
+actionType:
+  apiName: assignWorkOrderMock
+  displayName: 指派工单（压测，模拟写回）
+  description: 与 assignWorkOrder 相同，写回发到本地模拟维修系统。
+  parameters:
+    workOrder:  { type: objectRef<WorkOrder>, required: true }
+    technician: { type: objectRef<Technician>, required: true }
+    note:       { type: string }
+  submissionCriteria:
+    - expr: 'workOrder.status == "OPEN"'
+      message: 只有 OPEN 状态的工单可以指派
+  rules:
+    - modifyObject:
+        object: "{{workOrder}}"
+        set:
+          technicianId: "{{technician.technicianId}}"
+          status: IN_PROGRESS
+  sideEffects:
+    - { webhook: mro_assign_loadtest, mode: WRITEBACK }
+  permission:
+    relation: can_assign
+    on: "{{workOrder}}"

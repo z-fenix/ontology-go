@@ -2,6 +2,7 @@ package action
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -33,15 +34,20 @@ const (
 )
 
 // PlannedEffect is a side effect with all templates already rendered, so the workflow can run
-// it later without re-evaluating CEL against objects that may have changed meanwhile.
+// it later without re-evaluating CEL against objects that may have changed meanwhile. Name is
+// unique within the run.
 type PlannedEffect struct {
 	Kind       string           `json:"kind"`
-	Name       string           `json:"name"` // unique within the run
+	Name       string           `json:"name"`
 	Mode       string           `json:"mode"`
 	Request    *webhook.Request `json:"request,omitempty"`
 	Compensate *webhook.Request `json:"compensate,omitempty"`
 	NotifyTo   string           `json:"notifyTo,omitempty"`
 	Template   string           `json:"template,omitempty"`
+	// NotifyData is the notification's rendered data block (sideEffects[].data).
+	NotifyData map[string]any `json:"notifyData,omitempty"`
+	// ActionType is set on notifications so the receiver knows which action sent them.
+	ActionType string `json:"actionType,omitempty"`
 }
 
 // BeforeSnapshot is the pre-edit state of one object (JSON-friendly form of CommitInput.Before).
@@ -243,8 +249,46 @@ func planEffects(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 		if err != nil {
 			return nil, fail(i, err)
 		}
+		var data map[string]any
+		if se.Data != nil {
+			r, err := renderAny(env, vars, se.Data)
+			if err != nil {
+				return nil, fail(i, fmt.Errorf("data.%w", err))
+			}
+			data = jsonSafe(r).(map[string]any)
+		}
 		out = append(out, PlannedEffect{Kind: EffectNotify, Name: uniq("notify:"+se.Template, i), Mode: ModeSideEffect,
-			NotifyTo: to, Template: se.Template})
+			NotifyTo: to, Template: se.Template, NotifyData: data, ActionType: at.APIName})
 	}
 	return out, nil
+}
+
+// jsonSafe converts rendered template values to what encoding/json writes and reads back the same
+// way: CEL timestamps become RFC 3339 strings, and anything unusual its fmt form. The plan is
+// stored as JSON, so the data must survive a round trip unchanged.
+func jsonSafe(v any) any {
+	switch x := v.(type) {
+	case nil, string, bool, float64, float32, int, int32, int64, uint, uint32, uint64:
+		return x
+	case time.Time:
+		return x.UTC().Format(time.RFC3339Nano)
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, item := range x {
+			out[k] = jsonSafe(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = jsonSafe(item)
+		}
+		return out
+	case fmt.Stringer:
+		return x.String()
+	}
+	if _, err := json.Marshal(v); err == nil {
+		return v
+	}
+	return fmt.Sprint(v)
 }

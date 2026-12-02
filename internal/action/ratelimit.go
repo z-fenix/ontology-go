@@ -1,6 +1,7 @@
 package action
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/platform/metrics"
 )
 
 // RateLimit is a token bucket: Burst requests at once, refilled at PerMinute.
@@ -18,16 +20,43 @@ type RateLimit struct {
 	Burst     int
 }
 
-// Limiter limits action requests per actor and action type, in memory (per replica: with N
-// replicas behind a load balancer the effective limit is up to N times higher).
+// Store persists token-bucket state outside process memory, so a limit is exact across Action
+// Service replicas rather than up to len(replicas) times looser. nil keeps Limiter's built-in
+// in-memory buckets (the per-replica behaviour described above).
+//
+// Take consumes need tokens from the bucket named key, creating it full (capacity tokens) if it
+// does not exist yet, refilling at ratePerSecond since it was last touched. It returns 0 when
+// allowed, otherwise how long to wait. ttl is how long an idle bucket may be kept before it is
+// safe to forget (callers pass roughly "time to refill from empty, plus a margin").
+type Store interface {
+	Take(ctx context.Context, key string, capacity, ratePerSecond, need float64, ttl time.Duration) (wait time.Duration, err error)
+}
+
+// Limiter limits action requests per actor and action type. With Store nil, buckets live in
+// process memory (per replica: with N replicas behind a load balancer the effective limit is up
+// to N times higher). With Store set, every replica shares the same bucket.
 type Limiter struct {
 	Default RateLimit
 	// PerAction overrides Default for specific action types.
 	PerAction map[string]RateLimit
 	// Agents, when set, replaces Default for AGENT callers (per-action overrides still win).
 	Agents *RateLimit
-	// MaxKeys bounds memory; when exceeded, idle buckets are dropped (default 100000).
+	// MaxKeys bounds memory for the in-memory path; when exceeded, idle buckets are dropped
+	// (default 100000). Unused when Store is set.
 	MaxKeys int
+
+	// Store, when set, is consulted instead of the in-memory buckets.
+	Store Store
+	// FailClosed controls what happens when Store returns an error: false (default) allows the
+	// request through (an unreachable Redis/PostgreSQL should not take the Action Service down
+	// with it); true denies it. Either way the failure is counted in
+	// onto_ratelimit_store_errors_total.
+	FailClosed bool
+	// StoreName labels that metric ("redis" | "postgres"); defaults to "store".
+	StoreName string
+	// StoreFailWait is the wait reported to the caller when FailClosed and Store errors
+	// (default 1s).
+	StoreFailWait time.Duration
 
 	now     func() time.Time
 	mu      sync.Mutex
@@ -49,9 +78,16 @@ func (l *Limiter) limitFor(actor Actor, actionType string) RateLimit {
 	return l.Default
 }
 
-// Allow takes n tokens for (actor, actionType). It returns 0 when allowed, otherwise how long to
-// wait before n tokens are available. A limit with PerMinute <= 0 is unlimited.
+// Allow takes n tokens for (actor, actionType) using the in-memory buckets. It returns 0 when
+// allowed, otherwise how long to wait before n tokens are available. A limit with PerMinute <= 0
+// is unlimited. Equivalent to AllowContext(context.Background(), ...) when Store is nil; kept
+// for callers (and tests) that have no context and never set Store.
 func (l *Limiter) Allow(actor Actor, actionType string, n int) time.Duration {
+	return l.AllowContext(context.Background(), actor, actionType, n)
+}
+
+// AllowContext is Allow, but consults Store when one is set (see Limiter.Store).
+func (l *Limiter) AllowContext(ctx context.Context, actor Actor, actionType string, n int) time.Duration {
 	if l == nil {
 		return 0
 	}
@@ -68,6 +104,41 @@ func (l *Limiter) Allow(actor Actor, actionType string, n int) time.Duration {
 		need = burst // a batch larger than the burst may still run once the bucket is full
 	}
 	rate := rl.PerMinute / 60 // tokens per second
+	key := actor.ID + "\x00" + actionType
+
+	var wait time.Duration
+	if l.Store != nil {
+		ttl := time.Duration(burst/rate*float64(time.Second)) + time.Minute
+		w, err := l.Store.Take(ctx, key, burst, rate, need, ttl)
+		if err != nil {
+			storeName := l.StoreName
+			if storeName == "" {
+				storeName = "store"
+			}
+			if l.FailClosed {
+				metrics.CountRateLimitStoreError(storeName, "fail_closed")
+				wait = l.StoreFailWait
+				if wait <= 0 {
+					wait = time.Second
+				}
+			} else {
+				metrics.CountRateLimitStoreError(storeName, "fail_open")
+				wait = 0
+			}
+		} else {
+			wait = w
+		}
+	} else {
+		wait = l.allowMemory(key, burst, rate, need)
+	}
+	if wait > 0 {
+		metrics.CountRateLimited(actionType)
+	}
+	return wait
+}
+
+// allowMemory is the original in-memory token bucket, used when Store is nil.
+func (l *Limiter) allowMemory(key string, burst, rate, need float64) time.Duration {
 	now := time.Now
 	if l.now != nil {
 		now = l.now
@@ -79,7 +150,6 @@ func (l *Limiter) Allow(actor Actor, actionType string, n int) time.Duration {
 	if l.buckets == nil {
 		l.buckets = map[string]*bucket{}
 	}
-	key := actor.ID + "\x00" + actionType
 	b := l.buckets[key]
 	if b == nil {
 		l.evict(t, burst, rate)

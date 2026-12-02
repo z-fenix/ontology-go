@@ -3,6 +3,7 @@ objectType:
   displayName: 维修工单
   primaryKey: workOrderId
   titleProperty: summary
+  implements: [StatusTracked]
   properties:
     workOrderId:          { type: string, required: true }
     summary:              { type: string, required: true }

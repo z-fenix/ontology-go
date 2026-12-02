@@ -1,0 +1,938 @@
+# Hand-maintained. internal/apidocs checks that every chi route of the service is listed here.
+openapi: 3.1.0
+info:
+  title: Ontology Query Service
+  version: 1.0.0
+  description: Reads objects, follows links and aggregates, with per-object permissions (OpenFGA) and property clearances
+    applied.
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+- url: http://localhost:8082
+  description: make run-query
+security:
+- bearerAuth: []
+tags:
+- name: objects
+  description: Object reads.
+- name: interfaces
+  description: Queries scoped to an interface type instead of one concrete object type (Spec 7.2).
+- name: search
+  description: Full-text and semantic (vector) search, backed by OpenSearch (Spec 4.2).
+- name: operations
+  description: Health and metrics endpoints (no authentication).
+paths:
+  /healthz:
+    get:
+      operationId: queryHealth
+      summary: Liveness check
+      tags:
+      - operations
+      security: []
+      responses:
+        '200':
+          description: The process is up.
+  /metrics:
+    get:
+      operationId: queryMetrics
+      summary: Prometheus metrics
+      tags:
+      - operations
+      security: []
+      description: Served on the API port unless ONTO_METRICS_ADDR moves it to a separate listener (or turns it
+        off).
+      responses:
+        '200':
+          description: Prometheus text exposition format.
+          content:
+            text/plain:
+              schema:
+                type: string
+  /api/v1/ontologies/{ont}/objects/{type}/search:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      description: Object type apiName.
+      schema:
+        type: string
+    post:
+      operationId: searchObjects
+      summary: Search objects of a type
+      tags:
+      - objects
+      description: Filters, sorts and pages the objects of a type visible to the caller. Properties above the caller's
+        clearance are null and listed in __redacted; filtering, sorting or aggregating on them fails with FIELD_NOT_PERMITTED.
+      parameters:
+      - name: X-Onto-Consistency
+        in: header
+        required: false
+        description: HIGHER_CONSISTENCY bypasses the visible-set cache and asks OpenFGA for read-your-writes after
+          a permission change.
+        schema:
+          type: string
+          enum:
+          - HIGHER_CONSISTENCY
+      requestBody:
+        required: false
+        description: An empty body means no filter.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchRequest'
+      responses:
+        '200':
+          description: One page of objects.
+          headers:
+            X-Ontology-Version:
+              description: Ontology version the response was computed against.
+              schema:
+                type: integer
+                format: int64
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '409':
+          description: 'PAGE_TOKEN_EXPIRED: the page token used push-down but the caller''s visible set can no longer
+            be pushed down; search again.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/ontologies/{ont}/objects/{type}/aggregate:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      description: Object type apiName.
+      schema:
+        type: string
+    post:
+      operationId: aggregateObjects
+      summary: Aggregate objects of a type
+      tags:
+      - objects
+      description: count/sum/avg/min/max, optionally grouped. With visibility=per_object the matching objects are
+        limited (AGGREGATION_TOO_LARGE above the limit).
+      parameters:
+      - name: X-Onto-Consistency
+        in: header
+        required: false
+        description: HIGHER_CONSISTENCY bypasses the visible-set cache and asks OpenFGA for read-your-writes after
+          a permission change.
+        schema:
+          type: string
+          enum:
+          - HIGHER_CONSISTENCY
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AggregateRequest'
+      responses:
+        '200':
+          description: Aggregation result.
+          headers:
+            X-Ontology-Version:
+              description: Ontology version the response was computed against.
+              schema:
+                type: integer
+                format: int64
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AggregateResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/interfaces/{iface}/search:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: iface
+      in: path
+      required: true
+      description: Interface type apiName (Spec 7.2).
+      schema:
+        type: string
+    post:
+      operationId: searchInterface
+      summary: Search objects of any type implementing an interface
+      tags:
+      - interfaces
+      description: Scans the object types that implement the interface, in a fixed order, moving to the next type
+        once the current one has no further page. Where and orderBy may only reference the interface's own properties
+        (FIELD_NOT_PERMITTED otherwise). Each implementing type is read under the caller's normal visibility strategy
+        for that type, so the response's visibility is "scatter" rather than none/pushdown/per_object.
+      requestBody:
+        required: false
+        description: An empty body means no filter.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchRequest'
+      responses:
+        '200':
+          description: One page of objects, of possibly different concrete types.
+          headers:
+            X-Ontology-Version:
+              description: Ontology version the response was computed against.
+              schema:
+                type: integer
+                format: int64
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: 'INTERFACE_NOT_IMPLEMENTED: the interface has no implementing object type.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/interfaces/{iface}/aggregate:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: iface
+      in: path
+      required: true
+      description: Interface type apiName (Spec 7.2).
+      schema:
+        type: string
+    post:
+      operationId: aggregateInterface
+      summary: Aggregate objects of any type implementing an interface
+      tags:
+      - interfaces
+      description: Aggregates each implementing type separately and merges the results (count and sum add, min/max
+        combine, avg is the arithmetic mean across types). groupBy is not supported here; aggregate one object type
+        at a time for that.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AggregateRequest'
+      responses:
+        '200':
+          description: Merged aggregation result.
+          headers:
+            X-Ontology-Version:
+              description: Ontology version the response was computed against.
+              schema:
+                type: integer
+                format: int64
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AggregateResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/objects/{type}/search/text:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      description: Object type apiName.
+      schema:
+        type: string
+    post:
+      operationId: textSearchObjects
+      summary: Full-text search objects of a type (Spec 4.2)
+      tags:
+      - search
+      description: Matches query against the object type's search.textFields in OpenSearch, then resolves and redacts
+        every hit the caller may see the same way a normal read would. Fails with SEARCH_NOT_CONFIGURED if the type
+        has no search.textFields, or SEARCH_UNAVAILABLE if no OpenSearch is configured on this service.
+      parameters:
+      - name: X-Onto-Consistency
+        in: header
+        required: false
+        description: HIGHER_CONSISTENCY bypasses the visible-set cache and asks OpenFGA for read-your-writes after
+          a permission change.
+        schema:
+          type: string
+          enum:
+          - HIGHER_CONSISTENCY
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TextSearchRequest'
+      responses:
+        '200':
+          description: Matching objects, most relevant first. There is no pagination token in this version; at most
+            pageSize results come back in one page.
+          headers:
+            X-Ontology-Version:
+              description: Ontology version the response was computed against.
+              schema:
+                type: integer
+                format: int64
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResultPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '501':
+          description: 'SEARCH_UNAVAILABLE: no OpenSearch is configured on this service instance.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: 'SEARCH_FAILED: the OpenSearch query itself failed.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/ontologies/{ont}/objects/{type}/search/semantic:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      description: Object type apiName.
+      schema:
+        type: string
+    post:
+      operationId: semanticSearchObjects
+      summary: Semantic (vector/k-NN) search objects of a type (Spec 4.2)
+      tags:
+      - search
+      description: Embeds query with the configured Embedder (the same one the indexer used), then runs a k-NN
+        query against the type's vector(N)+derivedFrom property, resolving and redacting every hit the caller may
+        see. Fails with SEARCH_NOT_CONFIGURED if the type has no such vector property, or SEARCH_UNAVAILABLE if no
+        OpenSearch or Embedder is configured on this service.
+      parameters:
+      - name: X-Onto-Consistency
+        in: header
+        required: false
+        description: HIGHER_CONSISTENCY bypasses the visible-set cache and asks OpenFGA for read-your-writes after
+          a permission change.
+        schema:
+          type: string
+          enum:
+          - HIGHER_CONSISTENCY
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SemanticSearchRequest'
+      responses:
+        '200':
+          description: Matching objects, most similar first. There is no pagination token in this version; at most
+            k results come back in one page.
+          headers:
+            X-Ontology-Version:
+              description: Ontology version the response was computed against.
+              schema:
+                type: integer
+                format: int64
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResultPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '501':
+          description: 'SEARCH_UNAVAILABLE: no OpenSearch or Embedder is configured on this service instance.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: 'SEARCH_FAILED or EMBEDDING_FAILED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/ontologies/{ont}/objects/{type}/{pk}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      description: Object type apiName.
+      schema:
+        type: string
+    - name: pk
+      in: path
+      required: true
+      description: Primary key.
+      schema:
+        type: string
+    get:
+      operationId: getObject
+      summary: Get one object
+      tags:
+      - objects
+      parameters:
+      - name: ontologyVersion
+        in: query
+        required: false
+        description: 'Pin an ontology version (default: active).'
+        schema:
+          type: integer
+          format: int64
+      - name: X-Onto-Consistency
+        in: header
+        required: false
+        description: HIGHER_CONSISTENCY bypasses the visible-set cache and asks OpenFGA for read-your-writes after
+          a permission change.
+        schema:
+          type: string
+          enum:
+          - HIGHER_CONSISTENCY
+      responses:
+        '200':
+          description: The object.
+          headers:
+            X-Ontology-Version:
+              description: Ontology version the response was computed against.
+              schema:
+                type: integer
+                format: int64
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObjectView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/objects/{type}/{pk}/links/{link}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      description: Object type apiName.
+      schema:
+        type: string
+    - name: pk
+      in: path
+      required: true
+      description: Primary key.
+      schema:
+        type: string
+    - name: link
+      in: path
+      required: true
+      description: Navigation name (see the object type's links).
+      schema:
+        type: string
+    get:
+      operationId: listLinkedObjects
+      summary: Follow a link
+      tags:
+      - objects
+      parameters:
+      - name: ontologyVersion
+        in: query
+        required: false
+        description: 'Pin an ontology version (default: active).'
+        schema:
+          type: integer
+          format: int64
+      - name: pageSize
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 1000
+      - name: X-Onto-Consistency
+        in: header
+        required: false
+        description: HIGHER_CONSISTENCY bypasses the visible-set cache and asks OpenFGA for read-your-writes after
+          a permission change.
+        schema:
+          type: string
+          enum:
+          - HIGHER_CONSISTENCY
+      responses:
+        '200':
+          description: Linked objects visible to the caller.
+          headers:
+            X-Ontology-Version:
+              description: Ontology version the response was computed against.
+              schema:
+                type: integer
+                format: int64
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: OIDC access token (ONTO_OIDC_ISSUER / ONTO_OIDC_AUDIENCE). Development deployments with ONTO_AUTH_DEV_HEADERS=true
+        accept the X-Actor headers instead.
+  schemas:
+    Error:
+      type: object
+      required:
+      - errorCode
+      - message
+      properties:
+        errorCode:
+          type: string
+          description: Stable machine-readable code, e.g. OBJECT_NOT_FOUND, PERMISSION_DENIED, RATE_LIMITED.
+        message:
+          type: string
+          description: Human-readable explanation.
+        details:
+          type: object
+          additionalProperties: true
+          description: Code-specific details (e.g. problems, actionRid, retryAfterSeconds).
+    ObjectView:
+      type: object
+      required:
+      - type
+      - pk
+      - rid
+      - version
+      - properties
+      properties:
+        type:
+          type: string
+          description: Object type apiName.
+        pk:
+          type: string
+          description: Primary key.
+        rid:
+          type: string
+        version:
+          type: integer
+          format: int64
+          description: Optimistic-locking version.
+        properties:
+          type: object
+          additionalProperties: true
+          description: Property values by apiName; hidden values are null.
+        __redacted:
+          type: array
+          items:
+            type: string
+          description: Properties hidden because the caller's clearance is lower than their sensitivity.
+    Visibility:
+      type: string
+      enum:
+      - none
+      - pushdown
+      - per_object
+      description: 'How results were limited to the caller''s objects. none: the type has no authorization model;
+        pushdown: the caller''s visible set from OpenFGA ListObjects was applied in SQL (exact paging and aggregation);
+        per_object: candidates were checked one by one (bounded by a scan limit).'
+    Page:
+      type: object
+      required:
+      - data
+      - ontologyVersion
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ObjectView'
+        nextPageToken:
+          type: string
+          description: Opaque; pass back as pageToken. Bound to the query and ontology version.
+        ontologyVersion:
+          type: integer
+          format: int64
+        visibility:
+          $ref: '#/components/schemas/Visibility'
+        scanLimited:
+          type: boolean
+          description: A per_object search stopped after the scan limit with fewer results than requested; the page
+            token continues the scan.
+    TextSearchRequest:
+      type: object
+      required:
+      - query
+      properties:
+        query:
+          type: string
+        pageSize:
+          type: integer
+          description: Default 10.
+        ontologyVersion:
+          type: integer
+          format: int64
+    SemanticSearchRequest:
+      type: object
+      required:
+      - query
+      properties:
+        query:
+          type: string
+          description: Embedded with the service's configured Embedder, then matched by k-NN.
+        k:
+          type: integer
+          description: Nearest neighbours to return. Default 10.
+        ontologyVersion:
+          type: integer
+          format: int64
+    SearchHit:
+      type: object
+      required:
+      - type
+      - pk
+      - rid
+      - version
+      - properties
+      - score
+      properties:
+        type:
+          type: string
+        pk:
+          type: string
+        rid:
+          type: string
+        version:
+          type: integer
+          format: int64
+        properties:
+          type: object
+          additionalProperties: true
+        __redacted:
+          type: array
+          items:
+            type: string
+        score:
+          type: number
+          format: double
+          description: OpenSearch relevance (text) or similarity (semantic) score.
+    SearchResultPage:
+      type: object
+      required:
+      - data
+      - ontologyVersion
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/SearchHit'
+        ontologyVersion:
+          type: integer
+          format: int64
+        visibility:
+          $ref: '#/components/schemas/Visibility'
+    Cmp:
+      type: object
+      required:
+      - field
+      - value
+      properties:
+        field:
+          type: string
+        value: {}
+    InCmp:
+      type: object
+      required:
+      - field
+      - values
+      properties:
+        field:
+          type: string
+        values:
+          type: array
+          items: {}
+    FieldRef:
+      type: object
+      required:
+      - field
+      properties:
+        field:
+          type: string
+    LinkCmp:
+      type: object
+      required:
+      - path
+      properties:
+        path:
+          type: string
+          description: Navigation name, or up to three joined with dots (e.g. aircraft.parts).
+        where:
+          $ref: '#/components/schemas/Where'
+    Where:
+      type: object
+      description: Object-set filter. Exactly one operator per object; combine with and/or/not.
+      minProperties: 1
+      maxProperties: 1
+      properties:
+        and:
+          type: array
+          items:
+            $ref: '#/components/schemas/Where'
+        or:
+          type: array
+          items:
+            $ref: '#/components/schemas/Where'
+        not:
+          $ref: '#/components/schemas/Where'
+        eq:
+          $ref: '#/components/schemas/Cmp'
+        gt:
+          $ref: '#/components/schemas/Cmp'
+        gte:
+          $ref: '#/components/schemas/Cmp'
+        lt:
+          $ref: '#/components/schemas/Cmp'
+        lte:
+          $ref: '#/components/schemas/Cmp'
+        contains:
+          $ref: '#/components/schemas/Cmp'
+        startsWith:
+          $ref: '#/components/schemas/Cmp'
+        in:
+          $ref: '#/components/schemas/InCmp'
+        isNull:
+          $ref: '#/components/schemas/FieldRef'
+        link:
+          $ref: '#/components/schemas/LinkCmp'
+    OrderBy:
+      type: object
+      required:
+      - field
+      properties:
+        field:
+          type: string
+        direction:
+          type: string
+          enum:
+          - asc
+          - desc
+          default: asc
+    SearchRequest:
+      type: object
+      properties:
+        where:
+          $ref: '#/components/schemas/Where'
+        orderBy:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderBy'
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        pageToken:
+          type: string
+        ontologyVersion:
+          type: integer
+          format: int64
+          description: 'Pin an ontology version (default: active).'
+    Metric:
+      type: object
+      required:
+      - op
+      properties:
+        op:
+          type: string
+          enum:
+          - count
+          - sum
+          - avg
+          - min
+          - max
+        field:
+          type: string
+          description: Required except for count.
+        name:
+          type: string
+          description: Result key (default op or op_field).
+    AggregateRequest:
+      type: object
+      properties:
+        where:
+          $ref: '#/components/schemas/Where'
+        groupBy:
+          type: array
+          items:
+            type: string
+        metrics:
+          type: array
+          items:
+            $ref: '#/components/schemas/Metric'
+        limit:
+          type: integer
+          minimum: 1
+        ontologyVersion:
+          type: integer
+          format: int64
+    AggregateResult:
+      type: object
+      required:
+      - groups
+      - truncated
+      - ontologyVersion
+      - visibility
+      properties:
+        groups:
+          type: array
+          items:
+            type: object
+            required:
+            - metrics
+            properties:
+              group:
+                type: object
+                additionalProperties: true
+              metrics:
+                type: object
+                additionalProperties: true
+        truncated:
+          type: boolean
+          description: More groups exist than limit.
+        ontologyVersion:
+          type: integer
+          format: int64
+        visibility:
+          $ref: '#/components/schemas/Visibility'
+  responses:
+    BadRequest:
+      description: The request is malformed (INVALID_BODY, INVALID_QUERY, INVALID_VERSION, ...).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthenticated:
+      description: No valid credentials (UNAUTHENTICATED).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: The caller may not do this (PERMISSION_DENIED).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Not found, or not visible to the caller.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Internal:
+      description: Unexpected server error (INTERNAL).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'

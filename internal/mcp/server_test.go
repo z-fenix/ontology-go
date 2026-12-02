@@ -194,7 +194,7 @@ func TestTransportValidation(t *testing.T) {
 			map[string]string{"MCP-Protocol-Version": "2025-11-25"}, 400, CodeUnsupportedProtocolVersion},
 		{"method header mismatch", "tools/list", nil, map[string]string{"Mcp-Method": "tools/call"}, 400, CodeHeaderMismatch},
 		{"name header mismatch", "tools/call", map[string]any{"name": ToolDescribe}, map[string]string{"Mcp-Name": "objects_get"}, 400, CodeHeaderMismatch},
-		{"unknown method", "resources/list", nil, nil, 404, CodeMethodNotFound},
+		{"unknown method", "prompts/list", nil, nil, 404, CodeMethodNotFound},
 		{"not authenticated", "tools/list", nil, map[string]string{"X-Actor": ""}, 401, CodeInvalidRequest},
 		{"bad origin", "tools/list", nil, map[string]string{"Origin": "https://evil.example"}, 403, CodeInvalidRequest},
 	}

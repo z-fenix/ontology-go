@@ -1,0 +1,33 @@
+:root { font-family: -apple-system, "Segoe UI", "PingFang SC", sans-serif; color-scheme: light; }
+body { margin: 0; background: #f5f6f8; color: #1a1d21; }
+.app { max-width: 1200px; margin: 0 auto; padding: 16px 24px 48px; }
+.tabs { display: flex; gap: 4px; margin-bottom: 16px; border-bottom: 1px solid #d8dbe0; }
+.tabs button { padding: 10px 16px; border: none; background: none; cursor: pointer; font-size: 14px;
+  border-bottom: 2px solid transparent; color: #5a6168; }
+.tabs button.active { color: #1a1d21; border-bottom-color: #2563eb; font-weight: 600; }
+.board { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; align-items: start; }
+.column { background: #fff; border-radius: 8px; padding: 10px; min-height: 120px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+.column h3 { margin: 4px 8px 10px; font-size: 13px; color: #5a6168; text-transform: uppercase; letter-spacing: .04em; }
+.card { background: #fafbfc; border: 1px solid #e4e6ea; border-radius: 6px; padding: 10px; margin-bottom: 8px; }
+.card .id { font-weight: 600; font-size: 13px; }
+.card .summary { font-size: 13px; margin: 4px 0; }
+.card .meta { font-size: 12px; color: #767c83; display: flex; justify-content: space-between; }
+.card button { font-size: 12px; margin-top: 6px; padding: 3px 8px; border-radius: 4px; border: 1px solid #c6cbd1;
+  background: #fff; cursor: pointer; }
+.card button:hover { background: #eef2f7; }
+.err { background: #fff2f1; border: 1px solid #f3b4ae; color: #a11; padding: 8px 12px; border-radius: 6px;
+  margin-bottom: 12px; font-size: 13px; white-space: pre-wrap; }
+.toolbar { display: flex; gap: 8px; margin-bottom: 12px; }
+.toolbar input, .toolbar button { padding: 6px 10px; font-size: 13px; border: 1px solid #c6cbd1; border-radius: 4px; }
+.toolbar button { cursor: pointer; background: #2563eb; color: #fff; border: none; }
+.toolbar button:disabled { background: #a7b6d6; cursor: default; }
+.hit { background: #fff; border: 1px solid #e4e6ea; border-radius: 6px; padding: 10px; margin-bottom: 8px; }
+.hit .score { float: right; color: #767c83; font-size: 12px; }
+.modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex; align-items: center;
+  justify-content: center; }
+.modal { background: #fff; border-radius: 8px; padding: 20px; width: 360px; }
+.modal label { display: block; font-size: 13px; margin: 10px 0 4px; }
+.modal select, .modal input, .modal textarea { width: 100%; padding: 6px 8px; box-sizing: border-box;
+  border: 1px solid #c6cbd1; border-radius: 4px; }
+.modal .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.hint { font-size: 12px; color: #767c83; margin-top: 4px; }

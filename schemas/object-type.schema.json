@@ -1,0 +1,214 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "Ontology definitions: object types",
+ "description": "An `objectType:` file, or an `objectTypes:` list.",
+ "type": "object",
+ "additionalProperties": false,
+ "minProperties": 1,
+ "maxProperties": 1,
+ "properties": {
+  "objectType": {
+   "$ref": "object-type.schema.json#/$defs/objectType"
+  },
+  "objectTypes": {
+   "type": "array",
+   "items": {
+    "$ref": "object-type.schema.json#/$defs/objectType"
+   }
+  }
+ },
+ "$defs": {
+  "objectType": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "apiName",
+    "primaryKey",
+    "titleProperty",
+    "properties"
+   ],
+   "properties": {
+    "apiName": {
+     "$ref": "common.schema.json#/$defs/typeName"
+    },
+    "displayName": {
+     "type": "string"
+    },
+    "primaryKey": {
+     "$ref": "common.schema.json#/$defs/memberName"
+    },
+    "titleProperty": {
+     "$ref": "common.schema.json#/$defs/memberName"
+    },
+    "properties": {
+     "type": "object",
+     "minProperties": 1,
+     "maxProperties": 500,
+     "propertyNames": {
+      "$ref": "common.schema.json#/$defs/memberName"
+     },
+     "additionalProperties": {
+      "$ref": "object-type.schema.json#/$defs/property"
+     }
+    },
+    "datasource": {
+     "$ref": "object-type.schema.json#/$defs/datasource"
+    },
+    "authz": {
+     "$ref": "object-type.schema.json#/$defs/authz"
+    },
+    "pkReuse": {
+     "type": "string",
+     "enum": [
+      "allow",
+      "forbid"
+     ],
+     "description": "Whether actions may create an object with the primary key of a deleted one (default allow, OT016)."
+    },
+    "search": {
+     "$ref": "object-type.schema.json#/$defs/search"
+    },
+    "implements": {
+     "description": "Interface types (Spec 7.2) this object type satisfies; every interface property must exist here with the same type, and required if the interface requires it (IM001, IM002).",
+     "type": "array",
+     "items": {
+      "$ref": "common.schema.json#/$defs/typeName"
+     }
+    }
+   }
+  },
+  "search": {
+   "description": "OpenSearch full-text indexing (Spec 4.2, OT017). Vector fields need no entry here: they are ordinary vector(N) properties with derivedFrom.",
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "enabled"
+   ],
+   "properties": {
+    "enabled": {
+     "type": "boolean"
+    },
+    "textFields": {
+     "type": "array",
+     "items": {
+      "$ref": "common.schema.json#/$defs/memberName"
+     }
+    },
+    "analyzer": {
+     "type": "string"
+    }
+   }
+  },
+  "property": {
+   "description": "A property: `name: <type>` shorthand or a definition object.",
+   "if": {
+    "type": "string"
+   },
+   "then": {
+    "$ref": "common.schema.json#/$defs/propertyType"
+   },
+   "else": {
+    "$ref": "object-type.schema.json#/$defs/propertyDefinition"
+   }
+  },
+  "propertyDefinition": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "type"
+   ],
+   "properties": {
+    "type": {
+     "$ref": "common.schema.json#/$defs/propertyType"
+    },
+    "required": {
+     "type": "boolean"
+    },
+    "valueType": {
+     "$ref": "common.schema.json#/$defs/typeName"
+    },
+    "constraints": {
+     "$ref": "common.schema.json#/$defs/constraints"
+    },
+    "sensitivity": {
+     "type": "string",
+     "enum": [
+      "PUBLIC",
+      "INTERNAL",
+      "CONFIDENTIAL",
+      "RESTRICTED"
+     ]
+    },
+    "derivedFrom": {
+     "$ref": "common.schema.json#/$defs/memberName"
+    }
+   }
+  },
+  "datasource": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "connector",
+    "table"
+   ],
+   "properties": {
+    "connector": {
+     "type": "string"
+    },
+    "table": {
+     "type": "string"
+    },
+    "columnMapping": {
+     "type": "object",
+     "propertyNames": {
+      "$ref": "common.schema.json#/$defs/memberName"
+     },
+     "additionalProperties": {
+      "type": "string"
+     }
+    },
+    "conflictStrategy": {
+     "type": "string",
+     "enum": [
+      "APPLY_USER_EDITS",
+      "MOST_RECENT_VALUE"
+     ]
+    },
+    "timestampColumn": {
+     "type": "string"
+    }
+   }
+  },
+  "authz": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "fgaType"
+   ],
+   "properties": {
+    "fgaType": {
+     "type": "string"
+    },
+    "tuples": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "relation",
+       "target"
+      ],
+      "properties": {
+       "relation": {
+        "type": "string"
+       },
+       "target": {
+        "$ref": "common.schema.json#/$defs/template"
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}

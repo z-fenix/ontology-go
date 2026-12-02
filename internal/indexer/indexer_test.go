@@ -1,6 +1,7 @@
 package indexer
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
@@ -124,5 +125,53 @@ func TestRowFromColumns(t *testing.T) {
 	}
 	if !sameTable("public.work_orders", "work_orders") || sameTable("audit.work_orders", "work_orders") {
 		t.Error("sameTable is wrong")
+	}
+}
+
+type fakeSearchSyncer struct {
+	calls   int
+	results []SearchSyncResult
+}
+
+func (f *fakeSearchSyncer) SyncAll(_ context.Context, _ *spec.CompiledOntology) []SearchSyncResult {
+	f.calls++
+	return f.results
+}
+
+func TestSyncAllIncludesSearchResults(t *testing.T) {
+	ont := loadOntology(t)
+	ont.ObjectTypes = map[string]*spec.ObjectType{} // no datasource-backed types: isolate the search leg
+	ont.LinkTypes = map[string]*spec.LinkType{}
+	fs := &fakeSearchSyncer{results: []SearchSyncResult{
+		{ObjectType: "WorkOrder", Indexed: 3},
+		{ObjectType: "Aircraft", Error: "ensure index: boom"},
+	}}
+	ix := &Indexer{Search: fs}
+	out := ix.SyncAll(context.Background(), ont, false)
+	if fs.calls != 1 {
+		t.Fatalf("search sync calls = %d", fs.calls)
+	}
+	if len(out) != 2 {
+		t.Fatalf("results = %+v", out)
+	}
+	byType := map[string]Result{}
+	for _, r := range out {
+		byType[r.Source] = r
+	}
+	if r := byType["search:WorkOrder"]; r.Mode != "search" || r.Stats.Inserted != 3 {
+		t.Errorf("search:WorkOrder = %+v", r)
+	}
+	if r := byType["search:Aircraft"]; r.Error == "" {
+		t.Errorf("search:Aircraft = %+v, want an error", r)
+	}
+}
+
+func TestSyncAllWithoutSearchConfigured(t *testing.T) {
+	ont := loadOntology(t)
+	ont.ObjectTypes = map[string]*spec.ObjectType{}
+	ont.LinkTypes = map[string]*spec.LinkType{}
+	ix := &Indexer{} // Search is nil
+	if out := ix.SyncAll(context.Background(), ont, false); len(out) != 0 {
+		t.Errorf("results = %+v, want none", out)
 	}
 }

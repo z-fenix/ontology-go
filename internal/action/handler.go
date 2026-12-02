@@ -103,7 +103,7 @@ func (h *Handler) run(mode Mode) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if wait := h.Limiter.Allow(actor, chi.URLParam(r, "action"), 1); wait > 0 {
+		if wait := h.Limiter.AllowContext(r.Context(), actor, chi.URLParam(r, "action"), 1); wait > 0 {
 			httpx.WriteError(w, r, RateLimited(w, wait))
 			return
 		}
@@ -154,7 +154,7 @@ func (h *Handler) applyBatch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, apperr.BadRequest("INVALID_BATCH", "a batch must contain 1..%d requests", max))
 		return
 	}
-	if wait := h.Limiter.Allow(actor, chi.URLParam(r, "action"), len(body.Requests)); wait > 0 {
+	if wait := h.Limiter.AllowContext(r.Context(), actor, chi.URLParam(r, "action"), len(body.Requests)); wait > 0 {
 		httpx.WriteError(w, r, RateLimited(w, wait))
 		return
 	}

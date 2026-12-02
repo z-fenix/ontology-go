@@ -1,0 +1,6 @@
+apiVersion: v2
+name: ontology
+description: Ontology services (OMS, Action Service, Query Service, MCP server, indexer, OpenFGA sync)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

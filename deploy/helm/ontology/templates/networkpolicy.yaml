@@ -1,0 +1,79 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $fullname := include "ontology.fullname" . -}}
+{{- $api := index .Values.components "action-api" }}
+{{- if $api.enabled }}
+# action-api: the API and metrics ports are open; the function read-callback port admits only the
+# function runtime pods (the callbacks expose object reads under the invoking user's permissions).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullname }}-action-api
+  labels:
+    {{- include "ontology.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "ontology.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: action-api
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - port: http
+        - port: metrics
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "ontology.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/part-of: ontology-function-runtime
+      ports:
+        - port: callbacks
+{{- end }}
+{{- $anyRuntime := false }}
+{{- range $rname, $rt := .Values.runtimes }}
+{{- if $rt.enabled }}{{ $anyRuntime = true }}{{ end }}
+{{- end }}
+{{- if $anyRuntime }}
+---
+# Function runtimes (Spec 5.3): accept calls only from action-api, and may themselves reach
+# nothing but action-api's read-callback port and DNS. Runtime code is whatever action-type
+# authors wrote; it has no legitimate reason to open any other outbound connection, so an
+# attempt to do so (data exfiltration, calling out to an unapproved host, ...) is blocked at the
+# network layer rather than relying on the runtime's own code to behave.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullname }}-function-runtimes
+  labels:
+    {{- include "ontology.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "ontology.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/part-of: ontology-function-runtime
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "ontology.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: action-api
+      ports:
+        - port: http
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "ontology.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: action-api
+      ports:
+        - port: callbacks
+    # DNS: no "to" selector, since kube-dns/CoreDNS pod labels vary by cluster and CNI; this
+    # admits port 53 to anything, which is the common pattern for "allow DNS" in NetworkPolicy
+    # examples. A cluster that can express "only to kube-dns" more precisely should tighten this.
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+{{- end }}
+{{- end }}

@@ -33,6 +33,10 @@ const (
 )
 
 // Version is a stored ontology version row.
+// MainBranch is the implicit branch every ontology has always had; existing Store methods
+// operate on it alone (branch.go adds the multi-branch operations, Spec 7.2).
+const MainBranch = "main"
+
 type Version struct {
 	Ontology    string                 `json:"ontology"`
 	Version     int64                  `json:"version"`
@@ -43,6 +47,9 @@ type Version struct {
 	ChangeSet   spec.ChangeSet         `json:"changeset"`
 	PublishedBy string                 `json:"publishedBy"`
 	PublishedAt time.Time              `json:"publishedAt"`
+	// Branch is "main" for every version InsertVersion creates; InsertBranchVersion (branch.go)
+	// is the only caller that sets it to something else.
+	Branch string `json:"branch,omitempty"`
 }
 
 // Store persists ontology metadata.
@@ -75,7 +82,7 @@ func (s *Store) LockOntology(ctx context.Context, tx DB, apiName string) (active
 // FindByChecksum returns an existing version with the same checksum (idempotent publish), or nil.
 func (s *Store) FindByChecksum(ctx context.Context, tx DB, apiName, checksum string) (*Version, error) {
 	row := tx.QueryRow(ctx,
-		`SELECT version, status FROM oms.ontology_version WHERE ontology = $1 AND checksum = $2`, apiName, checksum)
+		`SELECT version, status FROM oms.ontology_version WHERE ontology = $1 AND branch = $2 AND checksum = $3`, apiName, MainBranch, checksum)
 	var v Version
 	v.Ontology, v.Checksum = apiName, checksum
 	err := row.Scan(&v.Version, &v.Status)
@@ -91,7 +98,7 @@ func (s *Store) FindByChecksum(ctx context.Context, tx DB, apiName, checksum str
 // NextVersion returns max(version)+1 for the ontology (1 when none exist).
 func (s *Store) NextVersion(ctx context.Context, tx DB, apiName string) (int64, error) {
 	var max *int64
-	if err := tx.QueryRow(ctx, `SELECT max(version) FROM oms.ontology_version WHERE ontology = $1`, apiName).Scan(&max); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT max(version) FROM oms.ontology_version WHERE ontology = $1 AND branch = $2`, apiName, MainBranch).Scan(&max); err != nil {
 		return 0, err
 	}
 	if max == nil {
@@ -105,8 +112,8 @@ func (s *Store) GetActiveCompiled(ctx context.Context, apiName string) (*spec.Co
 	var raw []byte
 	err := s.db.QueryRow(ctx, `
 SELECT v.compiled FROM oms.ontology o
-JOIN oms.ontology_version v ON v.ontology = o.api_name AND v.version = o.active_version
-WHERE o.api_name = $1`, apiName).Scan(&raw)
+JOIN oms.ontology_version v ON v.ontology = o.api_name AND v.branch = $2 AND v.version = o.active_version
+WHERE o.api_name = $1`, apiName, MainBranch).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNoActive
 	}
@@ -120,7 +127,7 @@ WHERE o.api_name = $1`, apiName).Scan(&raw)
 func (s *Store) GetCompiled(ctx context.Context, apiName string, version int64) (*spec.CompiledOntology, error) {
 	var raw []byte
 	err := s.db.QueryRow(ctx,
-		`SELECT compiled FROM oms.ontology_version WHERE ontology = $1 AND version = $2`, apiName, version).Scan(&raw)
+		`SELECT compiled FROM oms.ontology_version WHERE ontology = $1 AND branch = $2 AND version = $3`, apiName, MainBranch, version).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -142,7 +149,7 @@ func decodeCompiled(raw []byte) (*spec.CompiledOntology, error) {
 func (s *Store) ListVersions(ctx context.Context, apiName string, limit int) ([]Version, error) {
 	rows, err := s.db.Query(ctx, `
 SELECT version, git_commit, checksum, status, published_by, published_at
-FROM oms.ontology_version WHERE ontology = $1 ORDER BY version DESC LIMIT $2`, apiName, limit)
+FROM oms.ontology_version WHERE ontology = $1 AND branch = $2 ORDER BY version DESC LIMIT $3`, apiName, MainBranch, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -169,9 +176,9 @@ func (s *Store) InsertVersion(ctx context.Context, tx DB, v *Version) error {
 		return err
 	}
 	_, err = tx.Exec(ctx, `
-INSERT INTO oms.ontology_version (ontology, version, git_commit, checksum, compiled, changeset, status, published_by)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-		v.Ontology, v.Version, v.GitCommit, v.Checksum, compiled, changeset, StatusPending, v.PublishedBy)
+INSERT INTO oms.ontology_version (ontology, branch, version, git_commit, checksum, compiled, changeset, status, published_by)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		v.Ontology, MainBranch, v.Version, v.GitCommit, v.Checksum, compiled, changeset, StatusPending, v.PublishedBy)
 	return err
 }
 
@@ -200,13 +207,13 @@ type RIDItem struct{ Kind, APIName string }
 // Activate makes version the active one and supersedes the previous active version.
 func (s *Store) Activate(ctx context.Context, tx DB, apiName string, version int64) error {
 	if _, err := tx.Exec(ctx,
-		`UPDATE oms.ontology_version SET status = $1 WHERE ontology = $2 AND status = $3`,
-		StatusSuperseded, apiName, StatusActive); err != nil {
+		`UPDATE oms.ontology_version SET status = $1 WHERE ontology = $2 AND branch = $3 AND status = $4`,
+		StatusSuperseded, apiName, MainBranch, StatusActive); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx,
-		`UPDATE oms.ontology_version SET status = $1 WHERE ontology = $2 AND version = $3`,
-		StatusActive, apiName, version); err != nil {
+		`UPDATE oms.ontology_version SET status = $1 WHERE ontology = $2 AND branch = $3 AND version = $4`,
+		StatusActive, apiName, MainBranch, version); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx,
@@ -225,17 +232,111 @@ func (s *Store) MarkStatus(ctx context.Context, apiName string, version int64, s
 		errJSON, _ = json.Marshal(errInfo)
 	}
 	_, err := s.db.Exec(ctx,
-		`UPDATE oms.ontology_version SET status = $1, error = $2 WHERE ontology = $3 AND version = $4`,
-		status, errJSON, apiName, version)
+		`UPDATE oms.ontology_version SET status = $1, error = $2 WHERE ontology = $3 AND branch = $4 AND version = $5`,
+		status, errJSON, apiName, MainBranch, version)
 	return err
 }
 
 // MarkDDLApplied records the DDL completion time.
 func (s *Store) MarkDDLApplied(ctx context.Context, apiName string, version int64) error {
 	_, err := s.db.Exec(ctx,
-		`UPDATE oms.ontology_version SET ddl_applied_at = now() WHERE ontology = $1 AND version = $2`, apiName, version)
+		`UPDATE oms.ontology_version SET ddl_applied_at = now() WHERE ontology = $1 AND branch = $2 AND version = $3`, apiName, MainBranch, version)
 	return err
 }
 
 // RawDB exposes the underlying DB for DDL execution by the service layer.
 func (s *Store) RawDB() DB { return s.db }
+
+// AppliedMigration is the record of a migration OMS executed during a publish.
+type AppliedMigration struct {
+	Key        string         `json:"key"`
+	Type       string         `json:"type"`
+	ObjectType string         `json:"objectType,omitempty"`
+	Version    int64          `json:"version"`
+	Status     string         `json:"status"`
+	AppliedBy  string         `json:"appliedBy"`
+	AppliedAt  time.Time      `json:"appliedAt"`
+	Details    map[string]any `json:"details,omitempty"`
+}
+
+// Applied-migration statuses: APPLIED changed data or schema; SKIPPED was recorded without effect
+// (a dropAllEdits declared before the object type had any data).
+const (
+	MigrationApplied = "APPLIED"
+	MigrationSkipped = "SKIPPED"
+)
+
+// AppliedMigrationKeys returns the keys of the migrations already recorded for the ontology.
+func (s *Store) AppliedMigrationKeys(ctx context.Context, tx DB, apiName string) (map[string]bool, error) {
+	rows, err := tx.Query(ctx, `SELECT migration_key FROM oms.applied_migration WHERE ontology = $1`, apiName)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		out[k] = true
+	}
+	return out, nil
+}
+
+// RecordMigration stores m and reports false when its key was already recorded (another publish
+// ran it first); the caller must then skip the migration.
+func (s *Store) RecordMigration(ctx context.Context, tx DB, apiName string, m AppliedMigration) (bool, error) {
+	details, err := json.Marshal(m.Details)
+	if err != nil {
+		return false, err
+	}
+	if m.Details == nil {
+		details = []byte("{}")
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO oms.applied_migration
+  (ontology, migration_key, kind, object_type, version, status, applied_by, details)
+VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, $7, $8)
+ON CONFLICT (ontology, migration_key) DO NOTHING`,
+		apiName, m.Key, m.Type, m.ObjectType, m.Version, m.Status, m.AppliedBy, details)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// UpdateMigrationDetails replaces the details of a recorded migration (filled in after it ran).
+func (s *Store) UpdateMigrationDetails(ctx context.Context, tx DB, apiName, key string, details map[string]any) error {
+	raw, err := json.Marshal(details)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE oms.applied_migration SET details = $3 WHERE ontology = $1 AND migration_key = $2`,
+		apiName, key, raw)
+	return err
+}
+
+// ListMigrations returns the recorded migrations, newest first. With afterVersion > 0 only those
+// recorded by later versions are returned.
+func (s *Store) ListMigrations(ctx context.Context, apiName string, afterVersion int64) ([]AppliedMigration, error) {
+	rows, err := s.db.Query(ctx, `
+SELECT migration_key, kind, COALESCE(object_type, ''), version, status, applied_by, applied_at, details
+FROM oms.applied_migration WHERE ontology = $1 AND version > $2
+ORDER BY version DESC, applied_at DESC, migration_key`, apiName, afterVersion)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AppliedMigration{}
+	for rows.Next() {
+		var m AppliedMigration
+		var details []byte
+		if err := rows.Scan(&m.Key, &m.Type, &m.ObjectType, &m.Version, &m.Status, &m.AppliedBy, &m.AppliedAt, &details); err != nil {
+			return nil, err
+		}
+		if len(details) > 0 {
+			_ = json.Unmarshal(details, &m.Details)
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}

@@ -187,3 +187,84 @@ func TestParseRuntimes(t *testing.T) {
 		}
 	}
 }
+
+// blockingRuntimeServer answers every request after the test signals it to, so the test can hold
+// exactly one call in flight while it tries a second one.
+func blockingRuntimeServer(hold chan struct{}, release chan struct{}) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hold <- struct{}{}
+		<-release
+		_, _ = w.Write([]byte(`{"edits":[]}`))
+	}))
+}
+
+func TestRemoteRuntimeConcurrencyLimit(t *testing.T) {
+	hold, release := make(chan struct{}), make(chan struct{})
+	srv := blockingRuntimeServer(hold, release)
+	defer srv.Close()
+	cb := NewFunctionCallbacks()
+	self := httptest.NewServer(http.StripPrefix("/internal/function-reads", cb.Handler()))
+	defer self.Close()
+	rt := &RemoteRuntime{Name: "python", URL: srv.URL, CallbackURL: self.URL, Callbacks: cb,
+		MaxConcurrency: 1, Timeout: 5 * time.Second}
+	fn := rt.Func(loadOntology(t), "f")
+
+	errCh := make(chan error, 1)
+	go func() { _, err := fn(context.Background(), FuncInput{}); errCh <- err }()
+	<-hold // the first call now holds the one concurrency slot
+
+	if _, err := fn(context.Background(), FuncInput{}); code(t, err) != "FUNCTION_RUNTIME_BUSY" {
+		t.Fatalf("second call: err = %v", err)
+	}
+	close(release)
+	if err := <-errCh; err != nil {
+		t.Fatalf("first call: %v", err)
+	}
+	// the slot is free again once the first call finished
+	if _, err := fn(context.Background(), FuncInput{}); err != nil {
+		t.Errorf("third call: %v", err)
+	}
+}
+
+func TestRemoteRuntimeBreakerOpensOnInfraFailureOnly(t *testing.T) {
+	cb := NewFunctionCallbacks()
+	self := httptest.NewServer(http.StripPrefix("/internal/function-reads", cb.Handler()))
+	defer self.Close()
+
+	// 422s (business rejections) must never trip the breaker, however many happen in a row.
+	rejectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"errorCode":"BUSY","message":"try later"}`))
+	}))
+	defer rejectSrv.Close()
+	rejectBreaker := &CircuitBreaker{Name: "reject-test", FailThreshold: 2}
+	rejectRT := &RemoteRuntime{Name: "python", URL: rejectSrv.URL, CallbackURL: self.URL, Callbacks: cb,
+		Breaker: rejectBreaker, Timeout: time.Second}
+	rejectFn := rejectRT.Func(loadOntology(t), "f")
+	for i := 0; i < 5; i++ {
+		if _, err := rejectFn(context.Background(), FuncInput{}); code(t, err) != "BUSY" {
+			t.Fatalf("call %d: %v", i, err)
+		}
+	}
+	if !rejectBreaker.Allow() {
+		t.Error("business rejections must not open the breaker")
+	}
+
+	// An unreachable runtime does trip it, after FailThreshold consecutive failures.
+	infraBreaker := &CircuitBreaker{Name: "infra-test", FailThreshold: 2, OpenFor: time.Hour}
+	infraRT := &RemoteRuntime{Name: "python", URL: "http://127.0.0.1:1", CallbackURL: self.URL, Callbacks: cb,
+		Breaker: infraBreaker, Timeout: 200 * time.Millisecond}
+	infraFn := infraRT.Func(loadOntology(t), "f")
+	for i := 0; i < 2; i++ {
+		if _, err := infraFn(context.Background(), FuncInput{}); code(t, err) != "FUNCTION_RUNTIME_UNAVAILABLE" {
+			t.Fatalf("call %d: %v", i, err)
+		}
+	}
+	if infraBreaker.Allow() {
+		t.Error("two consecutive infrastructure failures must open the breaker")
+	}
+	// Further calls are now short-circuited: the breaker, not the network, produces the error.
+	if _, err := infraFn(context.Background(), FuncInput{}); code(t, err) != "FUNCTION_RUNTIME_UNAVAILABLE" {
+		t.Fatalf("short-circuited call: %v", err)
+	}
+}

@@ -1,0 +1,109 @@
+package search
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/spec"
+)
+
+// IndexName is the OpenSearch index for one object type of one ontology.
+func IndexName(ontology, objectType string) string {
+	return "onto-" + strings.ToLower(ontology) + "-" + spec.ToSnake(objectType)
+}
+
+// textFieldSet returns ot.Search.TextFields as a set, or an empty one if ot.Search is nil.
+func textFieldSet(ot *spec.ObjectType) map[string]bool {
+	set := map[string]bool{}
+	if ot.Search != nil {
+		for _, f := range ot.Search.TextFields {
+			set[f] = true
+		}
+	}
+	return set
+}
+
+func analyzerOf(ot *spec.ObjectType) string {
+	if ot.Search != nil && ot.Search.Analyzer != "" {
+		return ot.Search.Analyzer
+	}
+	return "standard"
+}
+
+// VectorProperties returns ot's vector(N)+derivedFrom properties, in a stable order (by apiName).
+// These are the only vector properties this package embeds; a vector property without
+// derivedFrom has no text to embed from and is left out of the index entirely.
+func VectorProperties(ot *spec.ObjectType) []*spec.Property {
+	var out []*spec.Property
+	for _, name := range ot.PropertyOrder {
+		p := ot.Properties[name]
+		if p != nil && p.Type.Base == spec.TVector && p.DerivedFrom != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// BuildMapping returns the OpenSearch settings and mappings for ot's index. embedderDim is the
+// configured Embedder's output size (0 if none is configured, in which case a vector property is
+// mapped as unindexed/ignored rather than failing — see the caller in sink.go); every
+// vector(N)+derivedFrom property's N must equal it, checked here rather than discovered later
+// from a bulk-index error.
+func BuildMapping(ot *spec.ObjectType, embedderDim int) (settings, mappings map[string]any, err error) {
+	props := map[string]any{
+		"_pk":      map[string]any{"type": "keyword"},
+		"_version": map[string]any{"type": "long"},
+	}
+	texts := textFieldSet(ot)
+	hasVector := false
+	for _, name := range ot.PropertyOrder {
+		p := ot.Properties[name]
+		if p == nil || !p.Indexable() {
+			continue
+		}
+		col := objstore.ColumnName(p)
+		switch p.Type.Base {
+		case spec.TVector:
+			if p.DerivedFrom == "" {
+				continue
+			}
+			if embedderDim > 0 && p.Type.Dim != embedderDim {
+				return nil, nil, fmt.Errorf("%s.%s is vector(%d) but the configured embedder produces %d-dimensional vectors",
+					ot.APIName, name, p.Type.Dim, embedderDim)
+			}
+			props[col] = map[string]any{
+				"type": "knn_vector", "dimension": p.Type.Dim,
+				"method": map[string]any{"name": "hnsw", "engine": "lucene", "space_type": "cosinesimil"},
+			}
+			hasVector = true
+		case spec.TString, spec.TAttachment:
+			if texts[name] {
+				props[col] = map[string]any{
+					"type": "text", "analyzer": analyzerOf(ot),
+					"fields": map[string]any{"keyword": map[string]any{"type": "keyword", "ignore_above": 256}},
+				}
+			} else {
+				props[col] = map[string]any{"type": "keyword", "ignore_above": 1024}
+			}
+		case spec.TInteger, spec.TLong:
+			props[col] = map[string]any{"type": "long"}
+		case spec.TDouble, spec.TDecimal:
+			props[col] = map[string]any{"type": "double"}
+		case spec.TBoolean:
+			props[col] = map[string]any{"type": "boolean"}
+		case spec.TDate, spec.TTimestamp:
+			props[col] = map[string]any{"type": "date"}
+		case spec.TGeoPoint:
+			props[col] = map[string]any{"type": "geo_point"}
+			// TArray, TStruct: not indexed in this version (no stable OpenSearch shape has been
+			// worked out for an ontology array/struct yet); the column is simply left out of the
+			// index, not an error.
+		}
+	}
+	settings = map[string]any{"number_of_shards": 1, "number_of_replicas": 0}
+	if hasVector {
+		settings["index.knn"] = true
+	}
+	return settings, map[string]any{"properties": props}, nil
+}

@@ -1,0 +1,932 @@
+    // -----------------------------------------------------------------------
+    // Runtime (java.net.http, no dependencies; Java 17+)
+    // -----------------------------------------------------------------------
+
+    /** A property or navigation name of one object type (implemented by the generated enums). */
+    public interface Name {
+        /** The name used by the API. */
+        String apiName();
+    }
+
+    /** Parameters of one action type (implemented by the generated records). */
+    public interface Params {
+        /** The parameters as sent to the action service. */
+        Map<String, Object> toJson();
+    }
+
+    /** A non-2xx response. errorCode is stable (e.g. SUBMISSION_CRITERIA_FAILED, STALE_OBJECT). */
+    public static final class OntologyException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        /** HTTP status (0 when the service could not be reached). */
+        public final int status;
+        /** Stable error code. */
+        public final String errorCode;
+        /** Code-specific details. */
+        public final transient Map<String, Object> details;
+
+        OntologyException(int status, String errorCode, String message, Map<String, Object> details) {
+            super(errorCode + ": " + message);
+            this.status = status;
+            this.errorCode = errorCode;
+            this.details = details;
+        }
+    }
+
+    /** Minimal JSON reader and writer. */
+    static final class Json {
+        private final String src;
+        private int pos;
+
+        private Json(String src) {
+            this.src = src;
+        }
+
+        static Object parse(String text) {
+            Json j = new Json(text);
+            j.skipWs();
+            Object v = j.value();
+            j.skipWs();
+            if (j.pos != text.length()) {
+                throw j.error("trailing data");
+            }
+            return v;
+        }
+
+        private void skipWs() {
+            while (pos < src.length()) {
+                char c = src.charAt(pos);
+                if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
+                    return;
+                }
+                pos++;
+            }
+        }
+
+        private boolean peek(char c) {
+            return pos < src.length() && src.charAt(pos) == c;
+        }
+
+        private void expect(char c) {
+            if (!peek(c)) {
+                throw error("expected '" + c + "'");
+            }
+            pos++;
+        }
+
+        private IllegalArgumentException error(String msg) {
+            return new IllegalArgumentException("invalid JSON at offset " + pos + ": " + msg);
+        }
+
+        private Object value() {
+            if (pos >= src.length()) {
+                throw error("unexpected end");
+            }
+            char c = src.charAt(pos);
+            if (c == '{') {
+                return object();
+            }
+            if (c == '[') {
+                return array();
+            }
+            if (c == '"') {
+                return string();
+            }
+            if (src.startsWith("true", pos)) {
+                pos += 4;
+                return Boolean.TRUE;
+            }
+            if (src.startsWith("false", pos)) {
+                pos += 5;
+                return Boolean.FALSE;
+            }
+            if (src.startsWith("null", pos)) {
+                pos += 4;
+                return null;
+            }
+            return number();
+        }
+
+        private Map<String, Object> object() {
+            Map<String, Object> out = new LinkedHashMap<>();
+            pos++;
+            skipWs();
+            if (peek('}')) {
+                pos++;
+                return out;
+            }
+            while (true) {
+                skipWs();
+                if (!peek('"')) {
+                    throw error("expected a key");
+                }
+                String key = string();
+                skipWs();
+                expect(':');
+                skipWs();
+                out.put(key, value());
+                skipWs();
+                if (peek(',')) {
+                    pos++;
+                    continue;
+                }
+                expect('}');
+                return out;
+            }
+        }
+
+        private List<Object> array() {
+            List<Object> out = new ArrayList<>();
+            pos++;
+            skipWs();
+            if (peek(']')) {
+                pos++;
+                return out;
+            }
+            while (true) {
+                skipWs();
+                out.add(value());
+                skipWs();
+                if (peek(',')) {
+                    pos++;
+                    continue;
+                }
+                expect(']');
+                return out;
+            }
+        }
+
+        private String string() {
+            StringBuilder b = new StringBuilder();
+            pos++;
+            while (true) {
+                if (pos >= src.length()) {
+                    throw error("unterminated string");
+                }
+                char c = src.charAt(pos++);
+                if (c == '"') {
+                    return b.toString();
+                }
+                if (c != '\\') {
+                    b.append(c);
+                    continue;
+                }
+                if (pos >= src.length()) {
+                    throw error("unterminated escape");
+                }
+                char e = src.charAt(pos++);
+                switch (e) {
+                    case '"' -> b.append('"');
+                    case '\\' -> b.append('\\');
+                    case '/' -> b.append('/');
+                    case 'b' -> b.append('\b');
+                    case 'f' -> b.append('\f');
+                    case 'n' -> b.append('\n');
+                    case 'r' -> b.append('\r');
+                    case 't' -> b.append('\t');
+                    case 'u' -> {
+                        if (pos + 4 > src.length()) {
+                            throw error("short unicode escape");
+                        }
+                        b.append((char) Integer.parseInt(src.substring(pos, pos + 4), 16));
+                        pos += 4;
+                    }
+                    default -> throw error("invalid escape");
+                }
+            }
+        }
+
+        private Object number() {
+            int start = pos;
+            while (pos < src.length() && "+-0123456789.eE".indexOf(src.charAt(pos)) >= 0) {
+                pos++;
+            }
+            String n = src.substring(start, pos);
+            if (n.isEmpty()) {
+                throw error("unexpected character");
+            }
+            if (n.indexOf('.') < 0 && n.indexOf('e') < 0 && n.indexOf('E') < 0) {
+                try {
+                    return Long.valueOf(n);
+                } catch (NumberFormatException tooLarge) {
+                    // falls through to a double
+                }
+            }
+            try {
+                return Double.valueOf(n);
+            } catch (NumberFormatException bad) {
+                throw error("invalid number");
+            }
+        }
+
+        static String write(Object v) {
+            StringBuilder b = new StringBuilder();
+            write(b, v);
+            return b.toString();
+        }
+
+        private static void write(StringBuilder b, Object v) {
+            if (v == null) {
+                b.append("null");
+            } else if (v instanceof String text) {
+                quote(b, text);
+            } else if (v instanceof Boolean || v instanceof Long || v instanceof Integer || v instanceof Short) {
+                b.append(v);
+            } else if (v instanceof Number num) {
+                double d = num.doubleValue();
+                if (Double.isNaN(d) || Double.isInfinite(d)) {
+                    throw new IllegalArgumentException("NaN and Infinity are not valid JSON");
+                }
+                b.append(num);
+            } else if (v instanceof Name name) {
+                quote(b, name.apiName());
+            } else if (v instanceof Params params) {
+                write(b, params.toJson());
+            } else if (v instanceof Where<?> where) {
+                write(b, where.toJson());
+            } else if (v instanceof Map<?, ?> map) {
+                b.append('{');
+                boolean first = true;
+                for (Map.Entry<?, ?> e : map.entrySet()) {
+                    if (!first) {
+                        b.append(',');
+                    }
+                    first = false;
+                    quote(b, String.valueOf(e.getKey()));
+                    b.append(':');
+                    write(b, e.getValue());
+                }
+                b.append('}');
+            } else if (v instanceof Collection<?> items) {
+                b.append('[');
+                boolean first = true;
+                for (Object item : items) {
+                    if (!first) {
+                        b.append(',');
+                    }
+                    first = false;
+                    write(b, item);
+                }
+                b.append(']');
+            } else {
+                throw new IllegalArgumentException("cannot encode " + v.getClass().getName() + " as JSON");
+            }
+        }
+
+        private static void quote(StringBuilder b, String s) {
+            b.append('"');
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                switch (c) {
+                    case '"' -> b.append("\\\"");
+                    case '\\' -> b.append("\\\\");
+                    case '\n' -> b.append("\\n");
+                    case '\r' -> b.append("\\r");
+                    case '\t' -> b.append("\\t");
+                    default -> {
+                        if (c < 0x20) {
+                            b.append(String.format("\\u%04x", (int) c));
+                        } else {
+                            b.append(c);
+                        }
+                    }
+                }
+            }
+            b.append('"');
+        }
+
+        static String str(Object v) {
+            return v instanceof String text ? text : null;
+        }
+
+        static Long lng(Object v) {
+            return v instanceof Number num ? Long.valueOf(num.longValue()) : null;
+        }
+
+        static Double dbl(Object v) {
+            return v instanceof Number num ? Double.valueOf(num.doubleValue()) : null;
+        }
+
+        static Boolean bool(Object v) {
+            return v instanceof Boolean flag ? flag : null;
+        }
+
+        @SuppressWarnings("unchecked")
+        static Map<String, Object> obj(Object v) {
+            return v instanceof Map ? (Map<String, Object>) v : new LinkedHashMap<>();
+        }
+
+        @SuppressWarnings("unchecked")
+        static List<Object> list(Object v) {
+            return v instanceof List ? (List<Object>) v : new ArrayList<>();
+        }
+
+        static List<String> strList(Object v) {
+            if (!(v instanceof List<?> items)) {
+                return null;
+            }
+            List<String> out = new ArrayList<>();
+            for (Object item : items) {
+                out.add(item == null ? null : String.valueOf(item));
+            }
+            return out;
+        }
+
+        static List<Long> lngList(Object v) {
+            if (!(v instanceof List<?> items)) {
+                return null;
+            }
+            List<Long> out = new ArrayList<>();
+            for (Object item : items) {
+                out.add(lng(item));
+            }
+            return out;
+        }
+
+        static List<Double> dblList(Object v) {
+            if (!(v instanceof List<?> items)) {
+                return null;
+            }
+            List<Double> out = new ArrayList<>();
+            for (Object item : items) {
+                out.add(dbl(item));
+            }
+            return out;
+        }
+
+        static List<Object> anyList(Object v) {
+            return v instanceof List ? list(v) : null;
+        }
+
+        static Map<String, Object> anyObj(Object v) {
+            return v instanceof Map ? obj(v) : null;
+        }
+    }
+
+    /** An object-set filter; build it with the static methods, typed by the object type's fields. */
+    public static final class Where<F extends Name> {
+        private final Map<String, Object> raw;
+
+        private Where(Map<String, Object> raw) {
+            this.raw = raw;
+        }
+
+        /** The filter as sent to the query service. */
+        public Map<String, Object> toJson() {
+            return raw;
+        }
+
+        private static <F extends Name> Where<F> op(String op, Object operand) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put(op, operand);
+            return new Where<>(m);
+        }
+
+        private static Map<String, Object> cmp(Name field, Object value) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("field", field.apiName());
+            m.put("value", value);
+            return m;
+        }
+
+        public static <F extends Name> Where<F> eq(F field, Object value) {
+            return op("eq", cmp(field, value));
+        }
+
+        public static <F extends Name> Where<F> gt(F field, Object value) {
+            return op("gt", cmp(field, value));
+        }
+
+        public static <F extends Name> Where<F> gte(F field, Object value) {
+            return op("gte", cmp(field, value));
+        }
+
+        public static <F extends Name> Where<F> lt(F field, Object value) {
+            return op("lt", cmp(field, value));
+        }
+
+        public static <F extends Name> Where<F> lte(F field, Object value) {
+            return op("lte", cmp(field, value));
+        }
+
+        public static <F extends Name> Where<F> contains(F field, Object value) {
+            return op("contains", cmp(field, value));
+        }
+
+        public static <F extends Name> Where<F> startsWith(F field, String value) {
+            return op("startsWith", cmp(field, value));
+        }
+
+        public static <F extends Name> Where<F> in(F field, Collection<?> values) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("field", field.apiName());
+            m.put("values", new ArrayList<Object>(values));
+            return op("in", m);
+        }
+
+        public static <F extends Name> Where<F> isNull(F field) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("field", field.apiName());
+            return op("isNull", m);
+        }
+
+        @SafeVarargs
+        public static <F extends Name> Where<F> and(Where<F>... conds) {
+            List<Object> l = new ArrayList<>();
+            for (Where<F> c : conds) {
+                l.add(c.raw);
+            }
+            return op("and", l);
+        }
+
+        @SafeVarargs
+        public static <F extends Name> Where<F> or(Where<F>... conds) {
+            List<Object> l = new ArrayList<>();
+            for (Where<F> c : conds) {
+                l.add(c.raw);
+            }
+            return op("or", l);
+        }
+
+        public static <F extends Name> Where<F> not(Where<F> cond) {
+            return op("not", cond.raw);
+        }
+
+        /** Objects with at least one object linked through nav matching where (null: any). */
+        public static <F extends Name> Where<F> link(Name nav, Where<?> where) {
+            return linkPath(nav.apiName(), where);
+        }
+
+        /** Like link, for a dotted multi-hop path such as "aircraft.parts". */
+        public static <F extends Name> Where<F> linkPath(String path, Where<?> where) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("path", path);
+            if (where != null) {
+                m.put("where", where.raw);
+            }
+            return op("link", m);
+        }
+    }
+
+    /** A sort key. */
+    public record OrderBy<F extends Name>(F field, boolean descending) {
+        public static <F extends Name> OrderBy<F> asc(F field) {
+            return new OrderBy<>(field, false);
+        }
+
+        public static <F extends Name> OrderBy<F> desc(F field) {
+            return new OrderBy<>(field, true);
+        }
+
+        Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("field", field.apiName());
+            m.put("direction", descending ? "desc" : "asc");
+            return m;
+        }
+    }
+
+    /** An aggregation metric (count, sum, avg, min, max). */
+    public record Metric<F extends Name>(String op, F field, String name) {
+        public static <F extends Name> Metric<F> count() {
+            return new Metric<>("count", null, null);
+        }
+
+        public static <F extends Name> Metric<F> sum(F field) {
+            return new Metric<>("sum", field, null);
+        }
+
+        public static <F extends Name> Metric<F> avg(F field) {
+            return new Metric<>("avg", field, null);
+        }
+
+        public static <F extends Name> Metric<F> min(F field) {
+            return new Metric<>("min", field, null);
+        }
+
+        public static <F extends Name> Metric<F> max(F field) {
+            return new Metric<>("max", field, null);
+        }
+
+        /** The same metric under another result key. */
+        public Metric<F> as(String resultName) {
+            return new Metric<>(op, field, resultName);
+        }
+
+        Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("op", op);
+            if (field != null) {
+                m.put("field", field.apiName());
+            }
+            if (name != null) {
+                m.put("name", name);
+            }
+            return m;
+        }
+    }
+
+    /** An object as returned by the query service. Hidden properties are null and listed in redacted. */
+    public record OntologyObject<P>(String type, String pk, String rid, long version, P properties, List<String> redacted) {
+    }
+
+    /** One page of objects. visibility: none, pushdown or per_object. */
+    public record Page<T>(List<T> data, String nextPageToken, long ontologyVersion, String visibility, boolean scanLimited) {
+    }
+
+    /** One group of an aggregation. */
+    public record AggregateGroup(Map<String, Object> group, Map<String, Object> metrics) {
+    }
+
+    /** An aggregation result; truncated when there are more groups than the limit. */
+    public record AggregateResult(List<AggregateGroup> groups, boolean truncated, long ontologyVersion, String visibility) {
+    }
+
+    /** A reference to an object. */
+    public record ObjectRef(String type, String pk) {
+    }
+
+    /** The result of validate or apply. status: VALID, COMMITTED or WRITEBACK_PENDING. */
+    public record ActionResult(String actionRid, String status, long ontologyVersion, String validationResult,
+            List<Map<String, Object>> criteria, List<ObjectRef> created, List<ObjectRef> modified, List<ObjectRef> deleted,
+            List<Map<String, Object>> links, String consistencyToken) {
+    }
+
+    /** One item of applyBatch: a result or an error. */
+    public record BatchItem(int index, ActionResult result, OntologyException error) {
+    }
+
+    /** Connection settings. */
+    public static final class ClientOptions {
+        final String queryUrl;
+        String actionUrl;
+        Supplier<String> token;
+        final Map<String, String> headers = new LinkedHashMap<>();
+        Duration timeout = Duration.ofSeconds(30);
+        HttpClient http;
+
+        /** queryUrl: query-service base URL, e.g. https://ontology.example.com. */
+        public ClientOptions(String queryUrl) {
+            this.queryUrl = queryUrl;
+        }
+
+        /** action-service base URL (default: queryUrl). */
+        public ClientOptions actionUrl(String url) {
+            this.actionUrl = url;
+            return this;
+        }
+
+        /** Returns a bearer token (OIDC access token) for each request. */
+        public ClientOptions token(Supplier<String> supplier) {
+            this.token = supplier;
+            return this;
+        }
+
+        /** An extra header on every request (e.g. X-Actor for a development backend). */
+        public ClientOptions header(String name, String value) {
+            this.headers.put(name, value);
+            return this;
+        }
+
+        public ClientOptions timeout(Duration d) {
+            this.timeout = d;
+            return this;
+        }
+
+        public ClientOptions httpClient(HttpClient client) {
+            this.http = client;
+            return this;
+        }
+    }
+
+    /** HTTP transport shared by the object sets and actions. */
+    public static final class Transport {
+        private final String ontology;
+        private final ClientOptions options;
+        private final HttpClient http;
+
+        Transport(String ontology, ClientOptions options) {
+            this.ontology = ontology;
+            this.options = options;
+            this.http = options.http != null ? options.http : HttpClient.newBuilder().connectTimeout(options.timeout).build();
+        }
+
+        static String enc(String s) {
+            return URLEncoder.encode(s, StandardCharsets.UTF_8).replace("+", "%20");
+        }
+
+        private static String trim(String url) {
+            String u = url;
+            while (u.endsWith("/")) {
+                u = u.substring(0, u.length() - 1);
+            }
+            return u;
+        }
+
+        Map<String, Object> request(String service, String method, String path, Object body, Map<String, String> extra) {
+            String base = "action".equals(service) && options.actionUrl != null ? options.actionUrl : options.queryUrl;
+            HttpRequest.Builder rb = HttpRequest.newBuilder(URI.create(trim(base) + "/api/v1/ontologies/" + enc(ontology) + path))
+                    .timeout(options.timeout)
+                    .header("Accept", "application/json");
+            for (Map.Entry<String, String> h : options.headers.entrySet()) {
+                rb.header(h.getKey(), h.getValue());
+            }
+            if (extra != null) {
+                for (Map.Entry<String, String> h : extra.entrySet()) {
+                    rb.header(h.getKey(), h.getValue());
+                }
+            }
+            if (options.token != null) {
+                rb.header("Authorization", "Bearer " + options.token.get());
+            }
+            if (body == null) {
+                rb.method(method, HttpRequest.BodyPublishers.noBody());
+            } else {
+                rb.header("Content-Type", "application/json");
+                rb.method(method, HttpRequest.BodyPublishers.ofString(Json.write(body), StandardCharsets.UTF_8));
+            }
+            HttpResponse<String> resp;
+            try {
+                resp = http.send(rb.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                throw new OntologyException(0, "UNAVAILABLE", String.valueOf(e.getMessage()), new LinkedHashMap<>());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new OntologyException(0, "INTERRUPTED", "the request was interrupted", new LinkedHashMap<>());
+            }
+            String text = resp.body();
+            Object parsed = null;
+            if (text != null && !text.isEmpty()) {
+                try {
+                    parsed = Json.parse(text);
+                } catch (IllegalArgumentException notJson) {
+                    parsed = null;
+                }
+            }
+            int status = resp.statusCode();
+            if (status < 200 || status >= 300) {
+                throw Conv.error(status, parsed, text);
+            }
+            return Json.obj(parsed);
+        }
+    }
+
+    /** Converts responses to the typed records. */
+    static final class Conv {
+        private Conv() {
+        }
+
+        static OntologyException error(int status, Object body, String text) {
+            Map<String, Object> d = Json.obj(body);
+            String code = Json.str(d.get("errorCode"));
+            String message = Json.str(d.get("message"));
+            return new OntologyException(status, code != null ? code : "HTTP_" + status,
+                    message != null ? message : String.valueOf(text), Json.obj(d.get("details")));
+        }
+
+        static <P> OntologyObject<P> object(Map<String, Object> d, Function<Map<String, Object>, P> parse) {
+            List<String> redacted = Json.strList(d.get("__redacted"));
+            Long version = Json.lng(d.get("version"));
+            return new OntologyObject<>(String.valueOf(d.get("type")), String.valueOf(d.get("pk")), Json.str(d.get("rid")),
+                    version == null ? 0L : version.longValue(), parse.apply(Json.obj(d.get("properties"))),
+                    redacted == null ? new ArrayList<>() : redacted);
+        }
+
+        static <T> Page<T> page(Map<String, Object> d, Function<Map<String, Object>, T> item) {
+            List<T> data = new ArrayList<>();
+            for (Object x : Json.list(d.get("data"))) {
+                data.add(item.apply(Json.obj(x)));
+            }
+            Long version = Json.lng(d.get("ontologyVersion"));
+            String token = Json.str(d.get("nextPageToken"));
+            return new Page<>(data, token == null || token.isEmpty() ? null : token, version == null ? 0L : version.longValue(),
+                    Json.str(d.get("visibility")), Boolean.TRUE.equals(d.get("scanLimited")));
+        }
+
+        private static List<ObjectRef> refs(Object v) {
+            List<ObjectRef> out = new ArrayList<>();
+            for (Object x : Json.list(v)) {
+                Map<String, Object> r = Json.obj(x);
+                out.add(new ObjectRef(String.valueOf(r.get("type")), String.valueOf(r.get("pk"))));
+            }
+            return out;
+        }
+
+        private static List<Map<String, Object>> objs(Object v) {
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (Object x : Json.list(v)) {
+                out.add(Json.obj(x));
+            }
+            return out;
+        }
+
+        static ActionResult actionResult(Map<String, Object> d) {
+            Map<String, Object> v = Json.obj(d.get("validation"));
+            Map<String, Object> e = Json.obj(d.get("edits"));
+            Long version = Json.lng(d.get("ontologyVersion"));
+            return new ActionResult(Json.str(d.get("actionRid")), String.valueOf(d.get("status")),
+                    version == null ? 0L : version.longValue(), Json.str(v.get("result")), objs(v.get("criteria")),
+                    refs(e.get("created")), refs(e.get("modified")), refs(e.get("deleted")), objs(e.get("links")),
+                    Json.str(d.get("consistencyToken")));
+        }
+    }
+
+    /** Typed access to one object type. */
+    public static class ObjectSet<P, F extends Name, L extends Name> {
+        protected final Transport transport;
+        /** The object type's apiName. */
+        public final String type;
+        private final Function<Map<String, Object>, P> parse;
+
+        protected ObjectSet(Transport transport, String type, Function<Map<String, Object>, P> parse) {
+            this.transport = transport;
+            this.type = type;
+            this.parse = parse;
+        }
+
+        protected String path(String... parts) {
+            StringBuilder b = new StringBuilder("/objects/").append(Transport.enc(type));
+            for (String p : parts) {
+                b.append('/').append(Transport.enc(p));
+            }
+            return b.toString();
+        }
+
+        private OntologyObject<P> toObject(Map<String, Object> d) {
+            return Conv.object(d, parse);
+        }
+
+        /** One object; throws OntologyException (404 OBJECT_NOT_FOUND when missing or not visible). */
+        public OntologyObject<P> get(String pk) {
+            return toObject(transport.request("query", "GET", path(pk), null, null));
+        }
+
+        /** One object, or empty when it is missing or not visible. */
+        public Optional<OntologyObject<P>> find(String pk) {
+            try {
+                return Optional.of(get(pk));
+            } catch (OntologyException e) {
+                if (e.status == 404) {
+                    return Optional.empty();
+                }
+                throw e;
+            }
+        }
+
+        public Page<OntologyObject<P>> search(Where<F> where) {
+            return search(where, new ArrayList<>(), null, null);
+        }
+
+        /** where, orderBy, pageSize and pageToken may be null. */
+        public Page<OntologyObject<P>> search(Where<F> where, List<OrderBy<F>> orderBy, Integer pageSize, String pageToken) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            if (where != null) {
+                body.put("where", where.toJson());
+            }
+            if (orderBy != null && !orderBy.isEmpty()) {
+                List<Object> keys = new ArrayList<>();
+                for (OrderBy<F> o : orderBy) {
+                    keys.add(o.toJson());
+                }
+                body.put("orderBy", keys);
+            }
+            if (pageSize != null) {
+                body.put("pageSize", pageSize);
+            }
+            if (pageToken != null && !pageToken.isEmpty()) {
+                body.put("pageToken", pageToken);
+            }
+            return Conv.page(transport.request("query", "POST", path("search"), body, null), this::toObject);
+        }
+
+        /** Every matching object, fetching pages lazily. */
+        public Iterable<OntologyObject<P>> all(Where<F> where) {
+            return () -> new Iterator<OntologyObject<P>>() {
+                private Page<OntologyObject<P>> page = search(where, null, null, null);
+                private int next;
+
+                @Override
+                public boolean hasNext() {
+                    while (next >= page.data().size() && page.nextPageToken() != null) {
+                        page = search(where, null, null, page.nextPageToken());
+                        next = 0;
+                    }
+                    return next < page.data().size();
+                }
+
+                @Override
+                public OntologyObject<P> next() {
+                    if (!hasNext()) {
+                        throw new NoSuchElementException();
+                    }
+                    return page.data().get(next++);
+                }
+            };
+        }
+
+        /** where, groupBy and metrics may be null. */
+        public AggregateResult aggregate(Where<F> where, List<F> groupBy, List<Metric<F>> metrics) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            if (where != null) {
+                body.put("where", where.toJson());
+            }
+            if (groupBy != null && !groupBy.isEmpty()) {
+                List<Object> names = new ArrayList<>();
+                for (F f : groupBy) {
+                    names.add(f.apiName());
+                }
+                body.put("groupBy", names);
+            }
+            if (metrics != null && !metrics.isEmpty()) {
+                List<Object> ms = new ArrayList<>();
+                for (Metric<F> m : metrics) {
+                    ms.add(m.toJson());
+                }
+                body.put("metrics", ms);
+            }
+            Map<String, Object> d = transport.request("query", "POST", path("aggregate"), body, null);
+            List<AggregateGroup> groups = new ArrayList<>();
+            for (Object x : Json.list(d.get("groups"))) {
+                Map<String, Object> g = Json.obj(x);
+                groups.add(new AggregateGroup(Json.obj(g.get("group")), Json.obj(g.get("metrics"))));
+            }
+            Long version = Json.lng(d.get("ontologyVersion"));
+            return new AggregateResult(groups, Boolean.TRUE.equals(d.get("truncated")), version == null ? 0L : version.longValue(),
+                    Json.str(d.get("visibility")));
+        }
+
+        /** Objects linked through link (untyped; the generated linksXxx methods are typed). pageSize may be null. */
+        public Page<OntologyObject<Map<String, Object>>> links(String pk, L link, Integer pageSize) {
+            return linksOf(pk, link.apiName(), Json::obj, pageSize);
+        }
+
+        protected <T> Page<OntologyObject<T>> linksOf(String pk, String link, Function<Map<String, Object>, T> parser, Integer pageSize) {
+            String q = pageSize == null ? "" : "?pageSize=" + pageSize;
+            Map<String, Object> d = transport.request("query", "GET", path(pk, "links", link) + q, null, null);
+            return Conv.page(d, x -> Conv.object(x, parser));
+        }
+    }
+
+    /** Typed access to one action type. */
+    public static class Action<A extends Params> {
+        protected final Transport transport;
+        /** The action type's apiName. */
+        public final String apiName;
+
+        protected Action(Transport transport, String apiName) {
+            this.transport = transport;
+            this.apiName = apiName;
+        }
+
+        private String path(String op) {
+            return "/actions/" + Transport.enc(apiName) + "/" + op;
+        }
+
+        private ActionResult call(String op, A params, String idempotencyKey) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("parameters", params.toJson());
+            Map<String, String> headers = new LinkedHashMap<>();
+            if (idempotencyKey != null && !idempotencyKey.isEmpty()) {
+                headers.put("Idempotency-Key", idempotencyKey);
+            }
+            return Conv.actionResult(transport.request("action", "POST", path(op), body, headers));
+        }
+
+        /** Checks parameters, permissions and preconditions without writing anything. */
+        public ActionResult validate(A params) {
+            return call("validate", params, null);
+        }
+
+        /** Runs the action; throws OntologyException on rejection (422 criteria, 403 permission, 409 conflict). */
+        public ActionResult apply(A params) {
+            return call("apply", params, null);
+        }
+
+        /** Runs the action; retries with the same key return the first result. */
+        public ActionResult apply(A params, String idempotencyKey) {
+            return call("apply", params, idempotencyKey);
+        }
+
+        /** Runs the action for each parameter set; each item commits or fails independently. */
+        public List<BatchItem> applyBatch(List<A> items) {
+            List<Object> requests = new ArrayList<>();
+            for (A p : items) {
+                Map<String, Object> r = new LinkedHashMap<>();
+                r.put("parameters", p.toJson());
+                requests.add(r);
+            }
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("requests", requests);
+            Map<String, Object> d = transport.request("action", "POST", path("applyBatch"), body, null);
+            List<BatchItem> out = new ArrayList<>();
+            for (Object x : Json.list(d.get("results"))) {
+                Map<String, Object> item = Json.obj(x);
+                Long index = Json.lng(item.get("index"));
+                Object result = item.get("result");
+                Object error = item.get("error");
+                out.add(new BatchItem(index == null ? 0 : index.intValue(),
+                        result == null ? null : Conv.actionResult(Json.obj(result)),
+                        error == null ? null : Conv.error(0, error, "")));
+            }
+            return out;
+        }
+    }

@@ -1,0 +1,22 @@
+# Load-test copy of assignWorkOrder without side effects: measures the synchronous path
+# (parameters, criteria, permission checks, rules, one PostgreSQL transaction).
+actionType:
+  apiName: assignWorkOrderLocal
+  displayName: 指派工单（压测，无写回）
+  description: 与 assignWorkOrder 相同，但没有写回和通知，只走同步提交。
+  parameters:
+    workOrder:  { type: objectRef<WorkOrder>, required: true }
+    technician: { type: objectRef<Technician>, required: true }
+    note:       { type: string }
+  submissionCriteria:
+    - expr: 'workOrder.status == "OPEN"'
+      message: 只有 OPEN 状态的工单可以指派
+  rules:
+    - modifyObject:
+        object: "{{workOrder}}"
+        set:
+          technicianId: "{{technician.technicianId}}"
+          status: IN_PROGRESS
+  permission:
+    relation: can_assign
+    on: "{{workOrder}}"

@@ -211,7 +211,8 @@ func sortedUnion(a, b []string) []string {
 }
 
 // MigrationCoverage reports breaking changes that lack a declared migration.
-// This enforces Spec §3.6 / PUB002 at publish time.
+// This enforces Spec §3.6 / PUB002 at publish time. A renameProperty covers both halves of the
+// rename as seen by Diff: the dropped old name and the new name when it is required.
 func MigrationCoverage(cs ChangeSet, migrations []Migration) []Change {
 	covered := func(c Change) bool {
 		for _, m := range migrations {
@@ -220,12 +221,18 @@ func MigrationCoverage(cs ChangeSet, migrations []Migration) []Change {
 				if m.Type == MigDropProperty && pathHasProp(c.Path, m.ObjectType, m.Property) {
 					return true
 				}
+				if m.Type == MigRenameProperty && pathHasProp(c.Path, m.ObjectType, m.From) {
+					return true
+				}
 			case ChangePropertyType:
 				if m.Type == MigCastProperty && pathHasProp(c.Path, m.ObjectType, m.Property) {
 					return true
 				}
 			case AddRequiredProp:
-				if (m.Type == MigBackfill) && pathHasProp(c.Path, m.ObjectType, m.Property) {
+				if m.Type == MigBackfill && pathHasProp(c.Path, m.ObjectType, m.Property) {
+					return true
+				}
+				if m.Type == MigRenameProperty && pathHasProp(c.Path, m.ObjectType, m.To) {
 					return true
 				}
 			case DropObjectTypeC:

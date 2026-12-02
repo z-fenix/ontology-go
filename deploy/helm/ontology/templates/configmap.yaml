@@ -1,0 +1,45 @@
+{{- /*
+The shared config file. In-cluster URLs of the enabled components are defaults; anything in
+.Values.config overrides them.
+*/ -}}
+{{- $fullname := include "ontology.fullname" . -}}
+{{- $c := .Values.components -}}
+{{- $defaults := dict -}}
+{{- $oms := index $c "oms" -}}
+{{- if $oms.enabled }}
+{{- $_ := set $defaults "oms" (dict "url" (printf "http://%s-oms:%v" $fullname $oms.port)) }}
+{{- end }}
+{{- $query := index $c "query" -}}
+{{- if $query.enabled }}
+{{- $_ := set $defaults "queryUrl" (printf "http://%s-query:%v" $fullname $query.port) }}
+{{- end }}
+{{- $api := index $c "action-api" -}}
+{{- if $api.enabled }}
+{{- $_ := set $defaults "actionUrl" (printf "http://%s-action-api:%v" $fullname $api.port) }}
+{{- $runtimes := dict }}
+{{- range $rname, $rt := .Values.runtimes }}
+{{- if $rt.enabled }}
+{{- $_ := set $runtimes $rname (printf "http://%s-runtime-%s:%v" $fullname $rname $rt.port) }}
+{{- end }}
+{{- end }}
+{{- if $runtimes }}
+{{- $fn := dict "runtimes" $runtimes "callbackUrl" (printf "http://%s-action-api:%v" $fullname $api.callbackPort) "callbackAddr" (printf ":%v" $api.callbackPort) }}
+{{- /* Per-runtime concurrency cap and circuit breaker (Spec 5.3), action-service side. */ -}}
+{{- with .Values.function }}
+{{- if .maxConcurrency }}{{- $_ := set $fn "maxConcurrency" .maxConcurrency }}{{- end }}
+{{- if .circuitFailThreshold }}{{- $_ := set $fn "circuitFailThreshold" .circuitFailThreshold }}{{- end }}
+{{- if .circuitOpenFor }}{{- $_ := set $fn "circuitOpenFor" .circuitOpenFor }}{{- end }}
+{{- end }}
+{{- $_ := set $defaults "function" $fn }}
+{{- end }}
+{{- end }}
+{{- $cfg := mergeOverwrite $defaults (deepCopy (default (dict) .Values.config)) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fullname }}-config
+  labels:
+    {{- include "ontology.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    {{- toYaml $cfg | nindent 4 }}

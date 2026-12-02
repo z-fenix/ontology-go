@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: ontology
+    folder: Ontology
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards

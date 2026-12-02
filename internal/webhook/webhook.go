@@ -17,6 +17,7 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/clientcredentials"
 
+	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -79,7 +80,7 @@ func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastRe
 // NewExecutor builds an executor that refuses redirects (a redirect could bypass the allowlist).
 func NewExecutor(secrets SecretProvider, allowedHosts []string) *Executor {
 	return &Executor{Secrets: secrets, AllowedHosts: allowedHosts, MaxBodyLog: 8192,
-		Client: &http.Client{CheckRedirect: noRedirect}}
+		Client: &http.Client{CheckRedirect: noRedirect, Transport: obs.Transport(nil)}}
 }
 
 func (x *Executor) hostAllowed(host string) bool {
@@ -149,7 +150,7 @@ func (x *Executor) Do(ctx context.Context, req Request, idempotencyKey string) (
 	}
 	client := x.Client
 	if client == nil {
-		client = &http.Client{CheckRedirect: noRedirect}
+		client = &http.Client{CheckRedirect: noRedirect, Transport: obs.Transport(nil)}
 	}
 	resp, err := client.Do(hreq)
 	if err != nil {

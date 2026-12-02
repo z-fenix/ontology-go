@@ -2,13 +2,13 @@ GO ?= go
 COMPOSE ?= docker compose -f docker-compose.dev.yaml
 TEST_DSN ?= postgres://onto:onto@localhost:5432/ontology?sslmode=disable
 
-.PHONY: tidy fmt vet test test-integration build validate-example ddl-example lint dev-up dev-down dev-reset run-oms run-action publish-example run-action-fga fga-init fga-sync-once run-indexer run-query run-mcp sdk-example test-runtimes run-py-functions
+.PHONY: tidy fmt vet test test-integration build validate-example sarif-example diff-server ddl-example lint dev-up dev-down dev-reset run-oms run-action publish-example run-action-fga fga-init fga-sync-once run-indexer run-query run-mcp sdk-example test-runtimes run-py-functions obs-up obs-down docker-build helm-lint run-query-fga run-indexer-loop run-fga-sync-loop loadtest-ontology loadtest-seed loadtest-reopen loadtest-actions loadtest-actions-writeback loadtest-query loadtest-indexer run-graphql openapi-example openapi-lint sdk-example-python sdk-example-java ratelimit-up ratelimit-down search-up search-down functions-up functions-down
 
 tidy:
 	$(GO) mod tidy
 
 fmt:
-	gofmt -w ./cmd ./internal
+	gofmt -w ./cmd ./internal ./schemas
 
 vet:
 	$(GO) vet ./...
@@ -22,7 +22,7 @@ test:
 # concurrently. Without it, parallel CREATE TABLE on the same names races and fails with
 # "duplicate key value violates unique constraint pg_type_typname_nsp_index". CI passes -p 1 too.
 test-integration:
-	ONTO_TEST_DSN='$(TEST_DSN)' ONTO_TEST_TEMPORAL=$${ONTO_TEST_TEMPORAL-localhost:7233} $(GO) test -tags integration -count=1 -p 1 ./internal/objstore/... ./internal/oms/... ./internal/action/... ./internal/indexer/... ./internal/authz/... ./internal/e2e/...
+	ONTO_TEST_DSN='$(TEST_DSN)' ONTO_TEST_TEMPORAL=$${ONTO_TEST_TEMPORAL-localhost:7233} $(GO) test -tags integration -count=1 -p 1 ./internal/objstore/... ./internal/oms/... ./internal/action/... ./internal/indexer/... ./internal/authz/... ./internal/query/... ./internal/e2e/...
 
 run-oms: build
 	ONTO_DB_DSN='$(TEST_DSN)' ONTO_AUTH_DEV_HEADERS=true ./bin/oms
@@ -40,9 +40,21 @@ build:
 	$(GO) build -trimpath -o bin/query-service ./cmd/query-service
 	$(GO) build -trimpath -o bin/fga-sync ./cmd/fga-sync
 	$(GO) build -trimpath -o bin/mcp-server ./cmd/mcp-server
+	$(GO) build -trimpath -o bin/graphql-gateway ./cmd/graphql-gateway
+	$(GO) build -trimpath -o bin/automate-service ./cmd/automate-service
+	$(GO) build -trimpath -o bin/seed ./cmd/seed
 
 validate-example: build
-	./bin/ontoctl validate examples/ontology
+	./bin/ontoctl validate examples/ontology --schema
+
+# SARIF 2.1.0 of the example ontology's diagnostics (what CI uploads to code scanning).
+sarif-example: build
+	./bin/ontoctl validate examples/ontology --schema --format sarif > ontoctl.sarif || true
+	@echo wrote ontoctl.sarif
+
+# Compare examples/ontology with the active version on a running OMS (make run-oms).
+diff-server: build
+	./bin/ontoctl diff examples/ontology --against-server http://localhost:8080 --actor dev
 
 ddl-example: build
 	./bin/ontoctl ddl examples/ontology
@@ -75,6 +87,12 @@ publish-example: build
 run-indexer: build
 	ONTO_DB_DSN='$(TEST_DSN)' ONTO_SOURCE_MRO_DB_DSN='$(TEST_DSN)' ONTO_OMS_URL=http://localhost:8080 ./bin/indexer --once
 
+# Dev only: authorization disabled. Spec 7.2's Automate: polls edits.outbox for event triggers and
+# a cron scheduler for schedule triggers; set ONTO_METRICS_ADDR for /healthz and /metrics (it has
+# no business HTTP API of its own, see cmd/automate-service's doc comment).
+run-automate: build
+	ONTO_DB_DSN='$(TEST_DSN)' ONTO_OMS_URL=http://localhost:8080 ONTO_AUTHZ_ALLOW_ALL=true ONTO_METRICS_ADDR=:9099 ./bin/automate-service
+
 # Dev only: authorization disabled, dev identity headers. Example:
 #   curl -s -X POST localhost:8082/api/v1/ontologies/mro/objects/WorkOrder/search -H 'X-Actor: alice' -d '{"pageSize":10}'
 run-query: build
@@ -100,9 +118,127 @@ sdk-example: build
 	./bin/ontoctl sdk generate examples/ontology --out examples/sdk/mro.ts
 	npx --yes -p typescript@5.6 tsc -p examples/sdk/tsconfig.json
 
+# Python and Java SDKs for the example ontology, type-checked as in CI (needs mypy / a JDK 17+).
+sdk-example-python: build
+	./bin/ontoctl sdk generate examples/ontology --lang python --out examples/sdk/python/mro.py
+	cd examples/sdk/python && python3 -m mypy usage.py
+
+sdk-example-java: build
+	./bin/ontoctl sdk generate examples/ontology --lang java --out examples/sdk/java/MroOntology.java
+	javac -encoding UTF-8 -Xlint:all -d build/java-sdk examples/sdk/java/MroOntology.java examples/sdk/java/Usage.java
+
+# OpenAPI: the per-ontology document, and a lint of it plus the three service documents (needs Node 20.19+/22.12+).
+openapi-example: build
+	./bin/ontoctl openapi generate examples/ontology --out examples/openapi/mro.json
+
+openapi-lint: openapi-example
+	npx --yes @redocly/cli@2 lint --config api/openapi/redocly.yaml api/openapi/oms.yaml api/openapi/action.yaml api/openapi/query.yaml examples/openapi/mro.json
+
+# GraphQL at http://localhost:8084/graphql (needs run-oms, run-query, run-action). Example:
+#   curl -s localhost:8084/graphql -H 'Content-Type: application/json' -H 'X-Actor: alice' \
+#     -d '{"query":"{ workOrderSearch(pageSize: 5) { data { pk status aircraft { tailNumber } } } }"}'
+run-graphql: build
+	ONTO_OMS_URL=http://localhost:8080 ONTO_AUTH_DEV_HEADERS=true ./bin/graphql-gateway
+
 test-runtimes:
 	python3 runtimes/python/test_runtime.py
 	node --experimental-strip-types --test runtimes/typescript/runtime.test.ts
 
 run-py-functions:
 	python3 runtimes/python/example_functions.py
+
+# Optional local observability stack (OTel collector, Jaeger, Prometheus, Grafana on :3000).
+# Then run services with ONTO_OTEL_ENDPOINT=localhost:4317; indexer/fga-sync also need
+# ONTO_METRICS_ADDR=:9464 / :9465 to be scraped.
+obs-up:
+	$(COMPOSE) --profile observability up -d otel-collector jaeger prometheus grafana
+
+obs-down:
+	$(COMPOSE) --profile observability stop otel-collector jaeger prometheus grafana
+
+ratelimit-up:
+	$(COMPOSE) --profile ratelimit up -d redis
+
+ratelimit-down:
+	$(COMPOSE) --profile ratelimit stop redis
+
+search-up:
+	$(COMPOSE) --profile search up -d opensearch
+
+search-down:
+	$(COMPOSE) --profile search stop opensearch
+
+functions-up:
+	$(COMPOSE) --profile functions up -d --build py-functions ts-functions
+
+functions-down:
+	$(COMPOSE) --profile functions stop py-functions ts-functions
+
+IMAGE ?= ontology
+VERSION ?= dev
+
+# All service binaries in one image, plus the migration image and both function runtimes.
+docker-build:
+	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE):$(VERSION) .
+	docker build --target migrate -t $(IMAGE)-migrate:$(VERSION) .
+	docker build -t $(IMAGE)-runtime-python:$(VERSION) runtimes/python
+	docker build -t $(IMAGE)-runtime-typescript:$(VERSION) runtimes/typescript
+
+helm-lint:
+	helm lint deploy/helm/ontology --set secrets.existingSecret=ontology-secrets
+	helm template ontology deploy/helm/ontology --set secrets.existingSecret=ontology-secrets \
+	  --set networkPolicy.enabled=true --set metrics.serviceMonitor.enabled=true \
+	  --set runtimes.python.enabled=true --set runtimes.typescript.enabled=true > /dev/null
+
+# ---------- load tests (loadtest/README.md) ----------
+K6 ?= k6
+LOADTEST_ONTOLOGY := loadtest/.ontology
+SEED_ARGS ?=
+PROBE_ARGS ?=
+K6_ARGS ?=
+
+# Query service with real OpenFGA checks and permission push-down (ONTO_QUERY_PUSHDOWN=off to compare).
+run-query-fga: build
+	. ./.env.fga && ONTO_DB_DSN='$(TEST_DSN)' ONTO_OMS_URL=http://localhost:8080 ONTO_AUTH_DEV_HEADERS=true \
+	ONTO_CLEARANCE_GROUPS=finance=CONFIDENTIAL ./bin/query-service
+
+# Continuous indexer / fga-sync with short intervals, for latency measurements.
+run-indexer-loop: build
+	ONTO_DB_DSN='$(TEST_DSN)' ONTO_SOURCE_MRO_DB_DSN='$(TEST_DSN)' ONTO_OMS_URL=http://localhost:8080 \
+	ONTO_INDEXER_INTERVAL=1s ./bin/indexer
+
+run-fga-sync-loop: build
+	. ./.env.fga && ONTO_DB_DSN='$(TEST_DSN)' ONTO_OMS_URL=http://localhost:8080 ONTO_FGA_SYNC_INTERVAL=1s \
+	ONTO_FGA_FULL_INTERVAL=10s ./bin/fga-sync
+
+# Publish the example ontology plus the load-test action types (needs make run-oms).
+loadtest-ontology: build
+	rm -rf $(LOADTEST_ONTOLOGY) && mkdir -p $(LOADTEST_ONTOLOGY)
+	cp -R examples/ontology/. $(LOADTEST_ONTOLOGY)/
+	cp loadtest/ontology-overlay/action-types/*.yaml $(LOADTEST_ONTOLOGY)/action-types/
+	cp loadtest/ontology-overlay/webhooks-loadtest.yaml $(LOADTEST_ONTOLOGY)/
+	./bin/ontoctl validate $(LOADTEST_ONTOLOGY)
+	./bin/ontoctl publish $(LOADTEST_ONTOLOGY) --oms http://localhost:8080 --git-commit loadtest --actor dev@local
+
+# Source rows, FGA user tuples and loadtest/data/seed.json; then run-indexer and fga-sync-once.
+loadtest-seed: build
+	. ./.env.fga && ONTO_SOURCE_MRO_DB_DSN='$(TEST_DSN)' ./bin/seed data $(SEED_ARGS)
+
+loadtest-reopen: build
+	ONTO_SOURCE_MRO_DB_DSN='$(TEST_DSN)' ./bin/seed reopen
+	$(MAKE) run-indexer
+
+loadtest-actions:
+	mkdir -p loadtest/results
+	$(K6) run -e ACTION=assignWorkOrderLocal --summary-export loadtest/results/actions-local.json $(K6_ARGS) loadtest/k6/actions.js
+
+loadtest-actions-writeback:
+	mkdir -p loadtest/results
+	$(K6) run -e ACTION=assignWorkOrderMock --summary-export loadtest/results/actions-writeback.json $(K6_ARGS) loadtest/k6/actions.js
+
+loadtest-query:
+	mkdir -p loadtest/results
+	$(K6) run --summary-export loadtest/results/query.json $(K6_ARGS) loadtest/k6/query.js
+
+loadtest-indexer: build
+	ONTO_SOURCE_MRO_DB_DSN='$(TEST_DSN)' ./bin/seed indexer-probe $(PROBE_ARGS)

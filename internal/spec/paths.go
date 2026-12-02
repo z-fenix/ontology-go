@@ -157,6 +157,7 @@ func (o *CompiledOntology) ActionLinkPaths(at *ActionType) ([]LinkPath, error) {
 	}
 	for _, se := range at.SideEffects {
 		srcs = append(srcs, se.NotifyTo)
+		srcs = append(srcs, bodyStrings(se.Data)...)
 		if wh := o.Webhooks[se.Webhook]; wh != nil {
 			srcs = append(srcs, wh.URL)
 			srcs = append(srcs, bodyStrings(wh.Body)...)

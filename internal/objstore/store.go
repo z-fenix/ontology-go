@@ -21,6 +21,9 @@ var (
 	ErrAlreadyExists = errors.New("object already exists")
 	ErrInvalidEdit   = errors.New("invalid edit")
 	ErrUnknownType   = errors.New("unknown type")
+	// ErrPKReuseForbidden accompanies ErrAlreadyExists when a CREATE names the primary key of a
+	// deleted object and the object type sets pkReuse: forbid.
+	ErrPKReuseForbidden = errors.New("the primary key of a deleted object cannot be reused")
 )
 
 // DB is satisfied by *pgxpool.Pool, *pgx.Conn and pgx.Tx.
@@ -529,10 +532,94 @@ func applyCreate(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, change
 	var ver int64
 	err = tx.QueryRow(ctx, q, args...).Scan(&ver)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// Also covers soft-deleted rows: re-creating a deleted primary key is not allowed in S1.
+		return reuseDeleted(ctx, tx, m, ref, changes, all)
+	}
+	return ver, err
+}
+
+// reuseDeleted handles a CREATE whose primary key is already taken. A live object makes it fail
+// with ErrAlreadyExists. A soft-deleted one is replaced by a new object when the object type
+// allows primary key reuse (the default): new RID, every property from the create (the others
+// NULL), the version continuing from the deleted object so an edit prepared against the old
+// object can never match the new one. With pkReuse: forbid it fails with ErrPKReuseForbidden.
+func reuseDeleted(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, changes, all map[string]any) (int64, error) {
+	var deleted bool
+	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT "_deleted" FROM %s WHERE "_pk" = $1 FOR UPDATE`, m.ident), ref.PK).Scan(&deleted)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		// Deleted concurrently by a hard delete (dropAllEdits); report it like a lost race.
+		return 0, fmt.Errorf("%w: %s", ErrAlreadyExists, ref)
+	case err != nil:
+		return 0, err
+	case !deleted:
+		return 0, fmt.Errorf("%w: %s", ErrAlreadyExists, ref)
+	case !m.ot.AllowsPKReuse():
+		return 0, fmt.Errorf("%w: %w: %s", ErrAlreadyExists, ErrPKReuseForbidden, ref)
+	}
+	args := []any{ref.PK, newRID(), propNames(changes)}
+	sets := []string{
+		`"_rid" = $2`,
+		`"_deleted" = false`,
+		`"_version" = "_version" + 1`,
+		`"_source_ts" = NULL`,
+		`"_edit_ts" = now()`,
+		`"_created_at" = now()`,
+		`"_updated_at" = now()`,
+		`"_edited_props" = $3::text[]`,
+	}
+	for _, c := range m.cols {
+		v, given := all[c.prop.APIName]
+		if !given {
+			sets = append(sets, ident(c.name)+" = NULL")
+			continue
+		}
+		enc, err := encodeValue(c.prop, v)
+		if err != nil {
+			return 0, err
+		}
+		args = append(args, enc)
+		sets = append(sets, ident(c.name)+" = "+placeholder(c.prop, len(args)))
+	}
+	var ver int64
+	err = tx.QueryRow(ctx, fmt.Sprintf(`UPDATE %s SET %s WHERE "_pk" = $1 AND "_deleted" RETURNING "_version"`,
+		m.ident, strings.Join(sets, ", ")), args...).Scan(&ver)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, fmt.Errorf("%w: %s", ErrAlreadyExists, ref)
 	}
 	return ver, err
+}
+
+// GetDeleted returns the soft-deleted objects among refs (a CREATE of one of them reuses its
+// primary key; see reuseDeleted). Missing and live refs are absent from the map.
+func (s *Store) GetDeleted(ctx context.Context, ont *spec.CompiledOntology, refs []ObjectRef) (map[ObjectRef]*Object, error) {
+	byType := map[string][]string{}
+	for _, r := range refs {
+		byType[r.Type] = append(byType[r.Type], r.PK)
+	}
+	out := map[ObjectRef]*Object{}
+	for _, typ := range sortedKeys(byType) {
+		m, err := meta(ont, typ)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := s.db.Query(ctx, fmt.Sprintf(`SELECT %s FROM %s WHERE "_pk" = ANY($1) AND "_deleted"`, m.selectList(), m.ident), byType[typ])
+		if err != nil {
+			return nil, fmt.Errorf("query %s: %w", typ, err)
+		}
+		for rows.Next() {
+			o, err := m.scan(rows.Scan)
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[o.Ref] = o
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 const lockCond = `"_pk" = $1 AND NOT "_deleted" AND ($2::bigint = 0 OR "_version" = $2::bigint)`

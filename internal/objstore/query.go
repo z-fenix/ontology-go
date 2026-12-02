@@ -383,6 +383,9 @@ type SearchQuery struct {
 	OrderBy []OrderBy
 	Offset  int
 	Limit   int
+	// RestrictPKs, when non-nil, limits the search to those primary keys (permission push-down:
+	// the objects the caller may see). An empty, non-nil slice matches nothing.
+	RestrictPKs []string
 }
 
 // Search returns live objects matching q and whether more rows follow.
@@ -405,6 +408,9 @@ func (s *Store) Search(ctx context.Context, ont *spec.CompiledOntology, typ stri
 	where, err := b.cond(m, "t0", q.Where, 0)
 	if err != nil {
 		return nil, false, err
+	}
+	if q.RestrictPKs != nil {
+		where = "(" + where + ") AND " + ident("t0", "_pk") + " = ANY(" + b.raw(q.RestrictPKs, "::text[]") + ")"
 	}
 	order, err := b.order(m, "t0", q.OrderBy)
 	if err != nil {

@@ -9,8 +9,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import time
+import urllib.error
+import urllib.request
+
 import example_functions  # noqa: E402,F401  (registers groundAircraft)
-from ontology_runtime import invoke  # noqa: E402
+from ontology_runtime import _Handler, function, invoke  # noqa: E402
 
 
 class FakeReader(BaseHTTPRequestHandler):
@@ -80,3 +84,79 @@ class RuntimeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@function("sleep")
+def _sleep_function(ctx):
+    time.sleep(float(ctx.params.get("seconds", 0)))
+    return []
+
+
+def _post(port, body, path="/functions/sleep"):
+    req = urllib.request.Request("http://127.0.0.1:%d%s" % (port, path),
+                                 data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status, json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+class IsolationTest(unittest.TestCase):
+    """Exercises _Handler's concurrency limit and call timeout over a real HTTP server, the way
+    the Action Service actually calls this runtime (invoke() alone, used above, bypasses both).
+    """
+
+    def _serve(self, max_concurrency=0, call_timeout=0, isolate_process=False):
+        _Handler.semaphore = threading.Semaphore(max_concurrency) if max_concurrency > 0 else None
+        _Handler.call_timeout = call_timeout
+        _Handler.isolate_process = isolate_process
+        _Handler.cpu_seconds = 0
+        _Handler.max_memory_mb = 0
+        _Handler._executor = None
+        if call_timeout and not isolate_process:
+            from concurrent.futures import ThreadPoolExecutor
+            _Handler._executor = ThreadPoolExecutor(max_workers=max_concurrency or 8)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        return srv.server_address[1]
+
+    def test_concurrency_limit_rejects_the_second_call(self):
+        port = self._serve(max_concurrency=1)
+        results = []
+
+        def call(seconds):
+            results.append(_post(port, {"params": {"seconds": seconds}}))
+
+        t1 = threading.Thread(target=call, args=(0.3,))
+        t1.start()
+        time.sleep(0.05)  # let the first call acquire the one slot
+        status, body = _post(port, {"params": {"seconds": 0}})
+        t1.join()
+        self.assertEqual(status, 503, body)
+        self.assertEqual(results[0][0], 200)
+
+    def test_call_timeout_returns_504(self):
+        port = self._serve(call_timeout=0.2)
+        start = time.time()
+        status, body = _post(port, {"params": {"seconds": 2}})
+        self.assertEqual(status, 504, body)
+        self.assertLess(time.time() - start, 1.5)  # must not wait for the full 2s sleep
+
+    def test_isolated_process_timeout_actually_kills_the_worker(self):
+        port = self._serve(call_timeout=0.2, isolate_process=True)
+        status, body = _post(port, {"params": {"seconds": 5}})
+        self.assertEqual(status, 504, body)
+
+    def test_isolated_process_runs_normally_within_timeout(self):
+        port = self._serve(call_timeout=5, isolate_process=True)
+        status, body = _post(port, {"params": {"seconds": 0}})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["edits"], [])
+
+    def test_unlimited_by_default(self):
+        port = self._serve()
+        status, body = _post(port, {"params": {"seconds": 0}})
+        self.assertEqual(status, 200, body)

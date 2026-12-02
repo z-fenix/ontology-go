@@ -1,0 +1,266 @@
+# Default values for the ontology chart.
+#
+# External dependencies are not part of the chart: PostgreSQL, OpenFGA, Temporal and (optionally)
+# an OIDC provider, Vault and an OpenTelemetry collector. Point the services at them with
+# `config` (non-secret settings) and `secrets.existingSecret` (credentials).
+
+image:
+  # One image containing every binary (the Dockerfile's default target).
+  repository: ghcr.io/acme/ontology
+  # Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+# Name of an existing Secret whose keys are loaded as environment variables into every pod, e.g.
+# ONTO_DB_DSN, ONTO_OMS_TOKEN, ONTO_FGA_STORE_ID, ONTO_MCP_CONFIRM_SECRET,
+# ONTO_FUNCTION_RUNTIME_TOKEN, VAULT_TOKEN, ONTO_SOURCE_<CONNECTOR>_DSN.
+secrets:
+  existingSecret: ""
+
+# Contents of the shared config file (format: deploy/config/example.yaml), mounted at
+# /etc/ontology/config.yaml. In-cluster service URLs are filled in by default; values here win.
+# Environment variables (Secret, extraEnv) win over the file.
+config:
+  ontology: mro
+  log:
+    format: json
+  # temporal:
+  #   hostport: temporal-frontend.temporal:7233
+  # fga:
+  #   url: http://openfga.openfga:8080
+  #   # Must equal the OpenFGA server's OPENFGA_LIST_OBJECTS_MAX_RESULTS / _DEADLINE.
+  #   listMaxResults: 1000
+  #   listDeadline: 3s
+  # search:                              # Spec 4.2; indexer, query-service and mcp-server (via query-service)
+  #   url: http://opensearch.search:9200 # ONTO_SEARCH_URL; "" (default) disables indexing and /search/*
+  # embedder:
+  #   url: https://api.openai.com/v1/embeddings  # ONTO_EMBEDDER_URL; "" leaves vector(N)+derivedFrom properties unindexed
+  #   model: text-embedding-3-small
+  #   dimensions: 1536                   # must match every indexed vector(N) property
+  # query:
+  #   pushdown: "on"        # "off": one Check per candidate object
+  #   pushdownMaxIds: 10000
+  # oidc:
+  #   issuer: https://idp.example.com/realms/ontology
+  #   audience: ontology-api
+  # otel:
+  #   endpoint: otel-collector.observability:4317
+  # mcp:
+  #   # OAuth protected resource; set ONTO_MCP_CLIENT_SECRET in secrets.existingSecret.
+  #   resourceUrl: https://mcp.example.com/mcp
+  #   readScopes: [ontology.read]
+  #   writeScopes: [ontology.write]
+  #   tokenExchangeUrl: https://idp.example.com/realms/ontology/protocol/openid-connect/token
+  #   clientId: ontology-mcp
+  #   backendAudience: ontology-api
+  # graphql:
+  #   maxDepth: 10
+  #   maxComplexity: 5000
+
+# Extra environment variables for every pod (list of EnvVar).
+extraEnv: []
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+metrics:
+  # Every pod serves /metrics and /healthz on this port (ONTO_METRICS_ADDR).
+  port: 9090
+  serviceMonitor:
+    # Requires the Prometheus Operator CRDs.
+    enabled: false
+    interval: 30s
+    labels: {}
+
+# Database migrations run as a Helm hook before install and upgrade. The DSN is read from
+# key ONTO_DB_DSN of secrets.existingSecret and must be a postgres:// URL.
+migrations:
+  enabled: true
+  image:
+    repository: ghcr.io/acme/ontology-migrate
+    tag: ""
+  backoffLimit: 3
+
+networkPolicy:
+  # When enabled: the function read-callback port of action-api admits only the function runtimes,
+  # and the runtimes admit only action-api. API ports stay open within the cluster.
+  enabled: false
+
+# One Deployment (and Service) per component. port: 0 means no API port (metrics only).
+components:
+  oms:
+    enabled: true
+    command: ["/usr/local/bin/oms"]
+    args: []
+    port: 8080
+    replicas: 2
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { memory: 512Mi }
+    autoscaling: { enabled: false, minReplicas: 2, maxReplicas: 4, targetCPUUtilizationPercentage: 75 }
+    pdb: { enabled: true, minAvailable: 1 }
+    env: []
+
+  action-api:
+    enabled: true
+    command: ["/usr/local/bin/action-service"]
+    args: ["--role=api"]
+    port: 8081
+    # Separate listener for the TypeScript/Python function read callbacks (ONTO_FUNCTION_CALLBACK_ADDR).
+    callbackPort: 8091
+    replicas: 2
+    resources:
+      requests: { cpu: 200m, memory: 256Mi }
+      limits: { memory: 1Gi }
+    autoscaling: { enabled: true, minReplicas: 2, maxReplicas: 10, targetCPUUtilizationPercentage: 70 }
+    pdb: { enabled: true, minAvailable: 1 }
+    env: []
+
+  action-worker:
+    enabled: true
+    command: ["/usr/local/bin/action-service"]
+    args: ["--role=worker"]
+    port: 0
+    replicas: 2
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { memory: 1Gi }
+    autoscaling: { enabled: false, minReplicas: 2, maxReplicas: 6, targetCPUUtilizationPercentage: 70 }
+    pdb: { enabled: true, minAvailable: 1 }
+    env: []
+
+  query:
+    enabled: true
+    command: ["/usr/local/bin/query-service"]
+    args: []
+    port: 8082
+    replicas: 2
+    resources:
+      requests: { cpu: 200m, memory: 256Mi }
+      limits: { memory: 1Gi }
+    autoscaling: { enabled: true, minReplicas: 2, maxReplicas: 10, targetCPUUtilizationPercentage: 70 }
+    pdb: { enabled: true, minAvailable: 1 }
+    env: []
+
+  mcp:
+    enabled: true
+    command: ["/usr/local/bin/mcp-server"]
+    args: []
+    port: 8083
+    replicas: 1
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits: { memory: 256Mi }
+    autoscaling: { enabled: false, minReplicas: 1, maxReplicas: 4, targetCPUUtilizationPercentage: 75 }
+    pdb: { enabled: false, minAvailable: 1 }
+    env: []
+
+  # GraphQL API generated from the active ontology; resolvers call query and action-api with the
+  # caller's token (the backends must accept the token's audience).
+  graphql:
+    enabled: true
+    command: ["/usr/local/bin/graphql-gateway"]
+    args: []
+    port: 8084
+    replicas: 2
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { memory: 512Mi }
+    autoscaling: { enabled: false, minReplicas: 2, maxReplicas: 6, targetCPUUtilizationPercentage: 75 }
+    pdb: { enabled: true, minAvailable: 1 }
+    env: []
+
+  # The indexer and fga-sync keep cursors in the database; run exactly one replica of each.
+  indexer:
+    enabled: true
+    command: ["/usr/local/bin/indexer"]
+    args: []
+    port: 0
+    replicas: 1
+    strategy: { type: Recreate }
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { memory: 512Mi }
+    autoscaling: { enabled: false }
+    pdb: { enabled: false }
+    env: []
+
+  fga-sync:
+    enabled: true
+    command: ["/usr/local/bin/fga-sync"]
+    args: []
+    port: 0
+    replicas: 1
+    strategy: { type: Recreate }
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits: { memory: 256Mi }
+    autoscaling: { enabled: false }
+    pdb: { enabled: false }
+    env: []
+
+# Out-of-process function runtimes (runtimes/python, runtimes/typescript). When enabled, the
+# action-api is configured to call them (function.runtimes) and they call back on callbackPort.
+# Action Service side of Spec 5.3: per-runtime concurrency cap and circuit breaker. 0/""
+# keeps action-service's own defaults (unlimited concurrency; breaker at 5 failures / 30s).
+function:
+  maxConcurrency: 0
+  circuitFailThreshold: 0
+  circuitOpenFor: ""
+
+runtimes:
+  # isolation (Spec 5.3): per-call limits inside the runtime process itself, on top of the
+  # container-level securityContext/resources/networkPolicy below. 0/false keeps a runtime's own
+  # defaults (unlimited concurrency and call time; isolateProcess off).
+  python:
+    enabled: false
+    image:
+      repository: ghcr.io/acme/ontology-runtime-python
+      tag: ""
+    port: 9100
+    replicas: 1
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits: { memory: 256Mi }
+    isolation:
+      maxConcurrency: 8
+      callTimeoutSeconds: 10
+      isolateProcess: false   # true: each call forks its own subprocess (real OS-level isolation)
+      maxCpuSeconds: 5        # only enforced when isolateProcess is true
+      maxMemoryMb: 256
+  typescript:
+    enabled: false
+    image:
+      repository: ghcr.io/acme/ontology-runtime-typescript
+      tag: ""
+    port: 9200
+    replicas: 1
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits: { memory: 256Mi }
+    isolation:
+      maxConcurrency: 8
+      callTimeoutSeconds: 10
+      isolateProcess: false   # true: each call runs in its own worker_threads Worker
+      maxCpuSeconds: 0        # Python-only; ignored here
+      maxMemoryMb: 0          # use resources.limits.memory for TypeScript instead

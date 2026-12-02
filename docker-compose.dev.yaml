@@ -49,6 +49,9 @@ services:
       OPENFGA_DATASTORE_ENGINE: postgres
       OPENFGA_DATASTORE_URI: postgres://onto:onto@postgres:5432/openfga?sslmode=disable
       OPENFGA_PLAYGROUND_ENABLED: "false"
+      # Permission push-down mirrors these two (ONTO_FGA_LIST_MAX_RESULTS / ONTO_FGA_LIST_DEADLINE).
+      OPENFGA_LIST_OBJECTS_MAX_RESULTS: "1000"
+      OPENFGA_LIST_OBJECTS_DEADLINE: "3s"
     ports: ["8090:8080"]
 
   temporal:
@@ -73,6 +76,121 @@ services:
   mock-mro:          # stands in for the external MRO system (webhook write-back target)
     image: mockserver/mockserver:5.15.0
     ports: ["1080:1080"]
+    # Answers 200 to /api/work-orders/*/assign and /unassign (used by the load tests).
+    environment:
+      MOCKSERVER_INITIALIZATION_JSON_PATH: /config/expectations.json
+    volumes: ["./loadtest/mock-mro:/config:ro"]
+
+  # Optional function runtimes, hardened the way the Helm chart's runtimes.yaml hardens them
+  # (Spec 5.3): read-only root filesystem (hence the tmpfs /tmp), non-root, no Linux capabilities,
+  # no privilege escalation. docker compose -f docker-compose.dev.yaml --profile functions up -d
+  # (make functions-up). action-service runs on the host, not in this compose file, so point it
+  # at these containers with ONTO_FUNCTION_RUNTIMES=python=http://localhost:9100,typescript=http://localhost:9200
+  # and ONTO_FUNCTION_CALLBACK_URL=http://host.docker.internal:8081 (the reverse direction: these
+  # containers calling back to the host's action-service).
+  py-functions:
+    profiles: ["functions"]
+    build: { context: ./runtimes/python }
+    ports: ["9100:9100"]
+    read_only: true
+    user: "65532:65532"
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpus: 0.5
+    tmpfs: ["/tmp"]
+    environment:
+      ONTO_RUNTIME_MAX_CONCURRENCY: "8"
+
+  ts-functions:
+    profiles: ["functions"]
+    build: { context: ./runtimes/typescript }
+    ports: ["9200:9200"]
+    read_only: true
+    user: "65532:65532"
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpus: 0.5
+    tmpfs: ["/tmp"]
+    environment:
+      ONTO_RUNTIME_MAX_CONCURRENCY: "8"
+
+  # Optional shared rate limiting: docker compose -f docker-compose.dev.yaml --profile ratelimit up -d
+  # (make ratelimit-up). Point action-service at it with ONTO_RATE_LIMIT_STORE=redis and
+  # ONTO_REDIS_ADDR=localhost:6380 (the CI integration job instead runs a "redis" service with no
+  # profile, reachable at the default 6379, since it has no use for the observability-style
+  # opt-in and job services cannot be started by a profile flag).
+  redis:
+    profiles: ["ratelimit"]
+    image: redis:7.4-alpine
+    ports: ["6380:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  # Optional OpenSearch for full-text/semantic search (Spec 4.2):
+  # docker compose -f docker-compose.dev.yaml --profile search up -d (make search-up). Security
+  # plugin disabled — development only, never do this in a real deployment. Point the indexer and
+  # query-service at it with ONTO_SEARCH_URL=http://localhost:9200; embeddings need
+  # ONTO_EMBEDDER_URL separately (an OpenAI-compatible endpoint; FakeEmbedder is wired in only by
+  # tests, not by any cmd/*, so there is no "fake embeddings for local dev" switch here).
+  opensearch:
+    profiles: ["search"]
+    image: opensearchproject/opensearch:2.18.0
+    environment:
+      discovery.type: single-node
+      plugins.security.disabled: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+    ports: ["9200:9200"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=1s' > /dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # Optional observability stack: docker compose -f docker-compose.dev.yaml --profile observability up -d
+  # (make obs-up). Grafana http://localhost:3000 (anonymous admin), Jaeger http://localhost:16686,
+  # Prometheus http://localhost:9090. Point the services at the collector with ONTO_OTEL_ENDPOINT=localhost:4317.
+  otel-collector:
+    profiles: ["observability"]
+    image: otel/opentelemetry-collector:0.114.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes: ["./deploy/observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro"]
+    depends_on: [jaeger]
+    ports: ["4317:4317", "4318:4318"]
+
+  jaeger:
+    profiles: ["observability"]
+    image: jaegertracing/all-in-one:1.63.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports: ["16686:16686"]
+
+  prometheus:
+    profiles: ["observability"]
+    image: prom/prometheus:v2.55.1
+    command: ["--config.file=/etc/prometheus/prometheus.yaml"]
+    volumes: ["./deploy/observability/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports: ["9090:9090"]
+
+  grafana:
+    profiles: ["observability"]
+    image: grafana/grafana:11.3.1
+    depends_on: [prometheus, jaeger]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+    volumes:
+      - ./deploy/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3000:3000"]
 
 volumes:
   pgdata:

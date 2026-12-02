@@ -1,0 +1,32 @@
+[
+  {
+    "httpRequest": {
+      "method": "POST",
+      "path": "/api/work-orders/.*/assign"
+    },
+    "httpResponse": {
+      "statusCode": 200,
+      "headers": {
+        "Content-Type": [
+          "application/json"
+        ]
+      },
+      "body": "{\"ok\":true}"
+    }
+  },
+  {
+    "httpRequest": {
+      "method": "POST",
+      "path": "/api/work-orders/.*/unassign"
+    },
+    "httpResponse": {
+      "statusCode": 200,
+      "headers": {
+        "Content-Type": [
+          "application/json"
+        ]
+      },
+      "body": "{\"ok\":true}"
+    }
+  }
+]

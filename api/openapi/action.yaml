@@ -1,0 +1,947 @@
+# Hand-maintained. internal/apidocs checks that every chi route of the service is listed here.
+openapi: 3.1.0
+info:
+  title: Ontology Action Service
+  version: 1.0.0
+  description: Validates and runs actions (rules, Go/TypeScript/Python functions, write-back webhooks with compensation)
+    and serves the audit trail.
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+- url: http://localhost:8081
+  description: make run-action
+security:
+- bearerAuth: []
+tags:
+- name: actions
+  description: Run and validate actions.
+- name: audit
+  description: Action runs and their edits.
+- name: function-callbacks
+  description: 'Internal: read callbacks for out-of-process function runtimes.'
+- name: operations
+  description: Health and metrics endpoints (no authentication).
+paths:
+  /healthz:
+    get:
+      operationId: actionHealth
+      summary: Liveness check
+      tags:
+      - operations
+      security: []
+      responses:
+        '200':
+          description: The process is up.
+  /metrics:
+    get:
+      operationId: actionMetrics
+      summary: Prometheus metrics
+      tags:
+      - operations
+      security: []
+      description: Served on the API port unless ONTO_METRICS_ADDR moves it to a separate listener (or turns it
+        off).
+      responses:
+        '200':
+          description: Prometheus text exposition format.
+          content:
+            text/plain:
+              schema:
+                type: string
+  /api/v1/ontologies/{ont}/actions/{action}/validate:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: action
+      in: path
+      required: true
+      description: Action type apiName.
+      schema:
+        type: string
+    post:
+      operationId: validateAction
+      summary: Validate an action without running it
+      tags:
+      - actions
+      description: Checks parameters, permissions and submission criteria; writes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplyRequest'
+      responses:
+        '200':
+          description: Validation result (status VALID). Failed criteria are a 422.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplyResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '422':
+          description: SUBMISSION_CRITERIA_FAILED, EDIT_VALIDATION_FAILED or a function's own rejection code.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '424':
+          description: 'WRITEBACK_FAILED: the external system rejected the write-back; nothing was changed.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '501':
+          description: FUNCTION_RUNTIME_UNAVAILABLE / FUNCTION_NOT_REGISTERED, or write-back without a workflow
+            engine.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/ontologies/{ont}/actions/{action}/apply:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: action
+      in: path
+      required: true
+      description: Action type apiName.
+      schema:
+        type: string
+    post:
+      operationId: applyAction
+      summary: Run an action
+      tags:
+      - actions
+      description: Validates and commits the action's edits in one transaction. Actions with a WRITEBACK webhook
+        call the external system first; if that takes longer than ONTO_ACTION_SYNC_WAIT the result has status WRITEBACK_PENDING
+        and the run can be polled with GET actionRuns/{rid}.
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: false
+        description: 'Makes retries safe: the same key with the same parameters returns the first run''s result;
+          with different parameters it fails with IDEMPOTENCY_KEY_REUSED.'
+        schema:
+          type: string
+          maxLength: 200
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplyRequest'
+      responses:
+        '200':
+          description: COMMITTED, or WRITEBACK_PENDING while a write-back is still running.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplyResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '422':
+          description: SUBMISSION_CRITERIA_FAILED, EDIT_VALIDATION_FAILED or a function's own rejection code.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '424':
+          description: 'WRITEBACK_FAILED: the external system rejected the write-back; nothing was changed.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '501':
+          description: FUNCTION_RUNTIME_UNAVAILABLE / FUNCTION_NOT_REGISTERED, or write-back without a workflow
+            engine.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: 'WORKFLOW_UNAVAILABLE: the write-back workflow could not be started.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/ontologies/{ont}/actions/{action}/applyBatch:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: action
+      in: path
+      required: true
+      description: Action type apiName.
+      schema:
+        type: string
+    post:
+      operationId: applyActionBatch
+      summary: Run an action for several parameter sets
+      tags:
+      - actions
+      description: Each item commits or fails on its own. The rate limit is charged per item.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchRequest'
+      responses:
+        '200':
+          description: One result or error per item, in order.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /api/v1/ontologies/{ont}/actionRuns:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    get:
+      operationId: listActionRuns
+      summary: List action runs (audit)
+      tags:
+      - audit
+      description: Newest first. Members of ONTO_AUDIT_GROUPS see every run; everyone else sees their own runs and
+        runs agents made on their behalf.
+      parameters:
+      - name: actor
+        in: query
+        required: false
+        description: Only auditors may name another actor (else 403).
+        schema:
+          type: string
+      - name: actionType
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: status
+        in: query
+        required: false
+        schema:
+          $ref: '#/components/schemas/RunStatus'
+      - name: objectType
+        in: query
+        required: false
+        description: 'With objectPk: runs that edited this object.'
+        schema:
+          type: string
+      - name: objectPk
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: since
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - name: until
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - name: pageSize
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: pageToken
+        in: query
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: One page of runs.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '501':
+          description: 'AUDIT_UNAVAILABLE: audit queries are not configured.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/ontologies/{ont}/actionRuns/{rid}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: rid
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getActionRun
+      summary: Get one action run
+      tags:
+      - audit
+      responses:
+        '200':
+          description: The run and its side effects.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunRecord'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/actionRuns/{rid}/edits:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: rid
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listActionRunEdits
+      summary: List the object edits of a run
+      tags:
+      - audit
+      responses:
+        '200':
+          description: Edits in order.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunEdits'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '501':
+          description: AUDIT_UNAVAILABLE.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /internal/function-reads/{token}/get:
+    parameters:
+    - name: token
+      in: path
+      required: true
+      description: Per-invocation token from the function request's reader.url.
+      schema:
+        type: string
+    post:
+      operationId: functionReadGet
+      summary: 'Function read callback: get one object'
+      tags:
+      - function-callbacks
+      security: []
+      description: Called by TypeScript/Python function runtimes during an invocation. The token authorizes; reads
+        run with the invoking user's permissions. Expose only to the runtimes' network (ONTO_FUNCTION_CALLBACK_ADDR).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WireRef'
+      responses:
+        '200':
+          description: The object.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WireObject'
+        '400':
+          description: INVALID_BODY.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: INVOCATION_NOT_FOUND (unknown or finished invocation) or OBJECT_NOT_FOUND.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: FUNCTION_READ_FAILED (e.g. read limit exceeded).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /internal/function-reads/{token}/find:
+    parameters:
+    - name: token
+      in: path
+      required: true
+      description: Per-invocation token from the function request's reader.url.
+      schema:
+        type: string
+    post:
+      operationId: functionReadFind
+      summary: 'Function read callback: find objects'
+      tags:
+      - function-callbacks
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FindRequest'
+      responses:
+        '200':
+          description: Visible matching objects.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FindResponse'
+        '400':
+          description: INVALID_BODY, UNKNOWN_OBJECT_TYPE, UNKNOWN_PROPERTY, FIELD_NOT_FILTERABLE or INVALID_FILTER.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: INVOCATION_NOT_FOUND.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: FUNCTION_READ_FAILED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: OIDC access token (ONTO_OIDC_ISSUER / ONTO_OIDC_AUDIENCE). Development deployments with ONTO_AUTH_DEV_HEADERS=true
+        accept the X-Actor headers instead.
+  schemas:
+    Error:
+      type: object
+      required:
+      - errorCode
+      - message
+      properties:
+        errorCode:
+          type: string
+          description: Stable machine-readable code, e.g. OBJECT_NOT_FOUND, PERMISSION_DENIED, RATE_LIMITED.
+        message:
+          type: string
+          description: Human-readable explanation.
+        details:
+          type: object
+          additionalProperties: true
+          description: Code-specific details (e.g. problems, actionRid, retryAfterSeconds).
+    ObjectRef:
+      type: object
+      required:
+      - type
+      - pk
+      properties:
+        type:
+          type: string
+        pk:
+          type: string
+    ApplyRequest:
+      type: object
+      required:
+      - parameters
+      properties:
+        parameters:
+          type: object
+          additionalProperties: true
+          description: Action parameters by apiName. objectRef parameters take the primary key as a string; objectRefList
+            an array of keys.
+        ontologyVersion:
+          type: integer
+          format: int64
+          description: 'Pin an ontology version (default: active).'
+    BatchRequest:
+      type: object
+      required:
+      - requests
+      properties:
+        requests:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/ApplyRequest'
+    CriterionResult:
+      type: object
+      required:
+      - index
+      - passed
+      properties:
+        index:
+          type: integer
+        passed:
+          type: boolean
+        message:
+          type: string
+    Validation:
+      type: object
+      required:
+      - result
+      - criteria
+      properties:
+        result:
+          type: string
+          enum:
+          - VALID
+          - INVALID
+        criteria:
+          type: array
+          items:
+            $ref: '#/components/schemas/CriterionResult'
+    LinkEdit:
+      type: object
+      required:
+      - op
+      - linkType
+      - from
+      - to
+      properties:
+        op:
+          type: string
+          enum:
+          - LINK
+          - UNLINK
+        linkType:
+          type: string
+        from:
+          $ref: '#/components/schemas/ObjectRef'
+        to:
+          $ref: '#/components/schemas/ObjectRef'
+    EditSummary:
+      type: object
+      required:
+      - created
+      - modified
+      - deleted
+      - links
+      properties:
+        created:
+          type: array
+          items:
+            $ref: '#/components/schemas/ObjectRef'
+        modified:
+          type: array
+          items:
+            $ref: '#/components/schemas/ObjectRef'
+        deleted:
+          type: array
+          items:
+            $ref: '#/components/schemas/ObjectRef'
+        links:
+          type: array
+          items:
+            $ref: '#/components/schemas/LinkEdit'
+    ApplyResult:
+      type: object
+      required:
+      - status
+      - ontologyVersion
+      - validation
+      - edits
+      properties:
+        actionRid:
+          type: string
+          description: Set when the action ran (not for validate).
+        status:
+          type: string
+          enum:
+          - VALID
+          - COMMITTED
+          - WRITEBACK_PENDING
+          description: VALID (validate), COMMITTED, or WRITEBACK_PENDING (the external write-back is still running;
+            poll the run).
+        ontologyVersion:
+          type: integer
+          format: int64
+        validation:
+          $ref: '#/components/schemas/Validation'
+        edits:
+          $ref: '#/components/schemas/EditSummary'
+        consistencyToken:
+          type: string
+          description: Pass to reads that must see this write.
+    BatchItem:
+      type: object
+      required:
+      - index
+      properties:
+        index:
+          type: integer
+        result:
+          $ref: '#/components/schemas/ApplyResult'
+        error:
+          $ref: '#/components/schemas/Error'
+    BatchResponse:
+      type: object
+      required:
+      - results
+      properties:
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/BatchItem'
+    RunStatus:
+      type: string
+      enum:
+      - RECEIVED
+      - VALIDATED
+      - WRITEBACK_PENDING
+      - COMMITTED
+      - FAILED
+      - COMPENSATING
+      - COMPENSATED
+    SideEffectRecord:
+      type: object
+      required:
+      - kind
+      - name
+      - mode
+      - status
+      - attempt
+      properties:
+        kind:
+          type: string
+          enum:
+          - webhook
+          - notify
+        name:
+          type: string
+        mode:
+          type: string
+          enum:
+          - WRITEBACK
+          - SIDE_EFFECT
+          - COMPENSATE
+        status:
+          type: string
+          enum:
+          - PENDING
+          - SUCCEEDED
+          - FAILED
+        attempt:
+          type: integer
+    RunRecord:
+      type: object
+      required:
+      - actionRid
+      - actionType
+      - actor
+      - status
+      - sideEffects
+      properties:
+        actionRid:
+          type: string
+        actionType:
+          type: string
+        actor:
+          type: string
+        onBehalfOf:
+          type: string
+          description: 'For agent runs: the user the agent acted for.'
+        status:
+          $ref: '#/components/schemas/RunStatus'
+        result:
+          $ref: '#/components/schemas/ApplyResult'
+        error:
+          type: object
+          additionalProperties: true
+        sideEffects:
+          type: array
+          items:
+            $ref: '#/components/schemas/SideEffectRecord'
+    RunSummary:
+      type: object
+      required:
+      - actionRid
+      - actionType
+      - ontologyVersion
+      - actor
+      - actorKind
+      - status
+      - createdAt
+      properties:
+        actionRid:
+          type: string
+        actionType:
+          type: string
+        ontologyVersion:
+          type: integer
+          format: int64
+        actor:
+          type: string
+        actorKind:
+          type: string
+          enum:
+          - USER
+          - AGENT
+          - SERVICE
+        onBehalfOf:
+          type: string
+        status:
+          $ref: '#/components/schemas/RunStatus'
+        error:
+          type: object
+          additionalProperties: true
+        createdAt:
+          type: string
+          format: date-time
+        committedAt:
+          type: string
+          format: date-time
+    RunList:
+      type: object
+      required:
+      - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/RunSummary'
+        nextPageToken:
+          type: string
+          description: Empty when this is the last page.
+    EditRecord:
+      type: object
+      required:
+      - editId
+      - objectType
+      - objectPk
+      - op
+      - changes
+      - editedAt
+      properties:
+        editId:
+          type: integer
+          format: int64
+        objectType:
+          type: string
+        objectPk:
+          type: string
+        op:
+          type: string
+          enum:
+          - CREATE
+          - MODIFY
+          - DELETE
+          - LINK
+          - UNLINK
+        linkType:
+          type: string
+        changes:
+          type: object
+          additionalProperties: true
+        before:
+          type: object
+          additionalProperties: true
+          description: Property values before the edit (MODIFY, DELETE).
+        editedAt:
+          type: string
+          format: date-time
+    RunEdits:
+      type: object
+      required:
+      - actionRid
+      - edits
+      properties:
+        actionRid:
+          type: string
+        edits:
+          type: array
+          items:
+            $ref: '#/components/schemas/EditRecord'
+    WireRef:
+      type: object
+      required:
+      - type
+      - pk
+      properties:
+        type:
+          type: string
+        pk:
+          type: string
+    WireObject:
+      type: object
+      required:
+      - type
+      - pk
+      - version
+      - props
+      properties:
+        type:
+          type: string
+        pk:
+          type: string
+        version:
+          type: integer
+          format: int64
+        props:
+          type: object
+          additionalProperties: true
+    FindRequest:
+      type: object
+      required:
+      - type
+      properties:
+        type:
+          type: string
+        eq:
+          type: object
+          additionalProperties: true
+        in:
+          type: object
+          additionalProperties:
+            type: array
+            items: {}
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 10000
+          default: 1000
+    FindResponse:
+      type: object
+      required:
+      - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/WireObject'
+  responses:
+    BadRequest:
+      description: The request is malformed (INVALID_BODY, INVALID_QUERY, INVALID_VERSION, ...).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthenticated:
+      description: No valid credentials (UNAUTHENTICATED).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: The caller may not do this (PERMISSION_DENIED).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Not found, or not visible to the caller.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: Conflict with the current state.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Internal:
+      description: Unexpected server error (INTERNAL).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RateLimited:
+      description: 'RATE_LIMITED: too many requests for this actor and action type.'
+      headers:
+        Retry-After:
+          description: Seconds until a retry can succeed.
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'

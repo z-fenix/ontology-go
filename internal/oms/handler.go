@@ -20,7 +20,13 @@ type Handler struct {
 	store       *Store
 	auth        auth.Authenticator
 	ownerGroups []string
+	// dropEditsGroups, when set, may confirm dropAllEdits migrations (see SetDropEditsGroups).
+	dropEditsGroups []string
 }
+
+// SetDropEditsGroups restricts confirming dropAllEdits migrations (which discard user edits) to
+// members of groups, on top of the owner groups needed to publish at all. Empty: any publisher.
+func (h *Handler) SetDropEditsGroups(groups []string) { h.dropEditsGroups = groups }
 
 // NewHandler builds the OMS handler. Every /api/v1 call must authenticate; publishing and
 // activating versions additionally require membership in one of ownerGroups. An empty
@@ -73,8 +79,75 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/objectTypes/{apiName}", h.getObjectType)
 		r.Get("/actionTypes", h.listActionTypes)
 		r.Get("/actionTypes/{apiName}", h.getActionType)
+		r.Get("/migrations", h.listMigrations)
+		r.Post("/branches", h.requireOwner(h.createBranch))
+		r.Get("/branches", h.listBranches)
+		r.Post("/branches/{branch}/versions", h.requireOwner(h.publishBranch))
+		r.Get("/branches/{branch}/diff", h.diffBranch)
+		r.Post("/branches/{branch}/merge", h.requireOwner(h.mergeBranch))
 	})
 	return r
+}
+
+func (h *Handler) createBranch(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name string `json:"name"`
+	}
+	if err := httpx.DecodeJSON(r, &in); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	b, err := h.svc.CreateBranch(r.Context(), chi.URLParam(r, "ont"), in.Name, principalFrom(r).ID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, b)
+}
+
+func (h *Handler) listBranches(w http.ResponseWriter, r *http.Request) {
+	bs, err := h.store.ListBranches(r.Context(), chi.URLParam(r, "ont"))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"branches": bs})
+}
+
+func (h *Handler) publishBranch(w http.ResponseWriter, r *http.Request) {
+	var in PublishInput
+	if err := httpx.DecodeJSON(r, &in); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	res, err := h.svc.PublishBranch(r.Context(), chi.URLParam(r, "ont"), chi.URLParam(r, "branch"), in.Files, principalFrom(r).ID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, res)
+}
+
+func (h *Handler) diffBranch(w http.ResponseWriter, r *http.Request) {
+	cs, err := h.svc.DiffBranch(r.Context(), chi.URLParam(r, "ont"), chi.URLParam(r, "branch"))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, cs)
+}
+
+func (h *Handler) mergeBranch(w http.ResponseWriter, r *http.Request) {
+	res, err := h.svc.MergeBranch(r.Context(), chi.URLParam(r, "ont"), chi.URLParam(r, "branch"), principalFrom(r).ID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	status := http.StatusOK
+	if len(res.Conflicts) > 0 {
+		status = http.StatusConflict
+	}
+	httpx.WriteJSON(w, status, res)
 }
 
 func (h *Handler) publish(w http.ResponseWriter, r *http.Request) {
@@ -85,6 +158,11 @@ func (h *Handler) publish(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Ontology = chi.URLParam(r, "ont")
 	in.Actor = principalFrom(r).ID
+	if len(in.ConfirmDropAllEdits) > 0 && len(h.dropEditsGroups) > 0 && !auth.HasAnyGroup(principalFrom(r), h.dropEditsGroups) {
+		httpx.WriteError(w, r, apperr.New(http.StatusForbidden, "PERMISSION_DENIED",
+			"confirming dropAllEdits requires membership in one of %v", h.dropEditsGroups))
+		return
+	}
 	res, err := h.svc.Publish(r.Context(), in)
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -95,6 +173,26 @@ func (h *Handler) publish(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusOK
 	}
 	httpx.WriteJSON(w, status, res)
+}
+
+// listMigrations returns the audit records of executed migrations (?afterVersion=N for those of
+// later versions only).
+func (h *Handler) listMigrations(w http.ResponseWriter, r *http.Request) {
+	var after int64
+	if s := r.URL.Query().Get("afterVersion"); s != "" {
+		v, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || v < 0 {
+			httpx.WriteError(w, r, apperr.BadRequest("INVALID_QUERY", "afterVersion must be a non-negative integer"))
+			return
+		}
+		after = v
+	}
+	migs, err := h.store.ListMigrations(r.Context(), chi.URLParam(r, "ont"), after)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"migrations": migs})
 }
 
 func (h *Handler) listVersions(w http.ResponseWriter, r *http.Request) {

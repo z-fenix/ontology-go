@@ -1,0 +1,15 @@
+Ontology services for release {{ .Release.Name }}.
+
+In-cluster endpoints:
+{{- $fullname := include "ontology.fullname" . }}
+{{- range $name, $c := .Values.components }}
+{{- if and $c.enabled $c.port }}
+  {{ $name }}: http://{{ $fullname }}-{{ $name }}:{{ $c.port }}
+{{- end }}
+{{- end }}
+
+Every pod serves /metrics and /healthz on port {{ .Values.metrics.port }}.
+{{- if not .Values.secrets.existingSecret }}
+
+WARNING: secrets.existingSecret is empty. The services need at least ONTO_DB_DSN.
+{{- end }}

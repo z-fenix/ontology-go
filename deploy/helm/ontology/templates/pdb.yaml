@@ -1,0 +1,21 @@
+{{- $root := . -}}
+{{- $fullname := include "ontology.fullname" . -}}
+{{- range $name, $c := .Values.components }}
+{{- $pdb := default (dict) $c.pdb }}
+{{- if and $c.enabled $pdb.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fullname }}-{{ $name }}
+  labels:
+    {{- include "ontology.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+spec:
+  minAvailable: {{ $pdb.minAvailable | default 1 }}
+  selector:
+    matchLabels:
+      {{- include "ontology.selectorLabels" $root | nindent 6 }}
+      app.kubernetes.io/component: {{ $name }}
+{{- end }}
+{{- end }}

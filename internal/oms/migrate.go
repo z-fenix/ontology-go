@@ -1,0 +1,199 @@
+package oms
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+
+	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/spec"
+)
+
+// MigrationStep reports what a publish does (or, for a dry run, would do) with one declared
+// migration.
+type MigrationStep struct {
+	Key                  string             `json:"key"`
+	Type                 spec.MigrationKind `json:"type"`
+	ObjectType           string             `json:"objectType,omitempty"`
+	Status               string             `json:"status"`
+	RequiresConfirmation bool               `json:"requiresConfirmation,omitempty"`
+	Details              map[string]any     `json:"details,omitempty"`
+}
+
+// Migration step statuses: PENDING (dry run: would run), APPLIED (ran in this publish), SKIPPED
+// (nothing to do: already in the active version, or no stored data yet), ALREADY_APPLIED (a
+// dropAllEdits recorded by an earlier publish).
+const (
+	StepPending        = "PENDING"
+	StepApplied        = "APPLIED"
+	StepSkipped        = "SKIPPED"
+	StepAlreadyApplied = "ALREADY_APPLIED"
+)
+
+// recordKey is the oms.applied_migration key. dropAllEdits is keyed by the migration alone so it
+// runs once however many versions keep it in their sources; the other kinds happen when the diff
+// says so, and are recorded per version.
+func recordKey(m spec.Migration, version int64) string {
+	if m.Type == spec.MigDropAllEdits {
+		return m.Key()
+	}
+	return fmt.Sprintf("%s@%d", m.Key(), version)
+}
+
+// needsData reports whether a dropAllEdits can find edits to drop: the object type existed in the
+// active version. Declared together with a new object type it is recorded as SKIPPED.
+func needsData(active *spec.CompiledOntology, m spec.Migration) bool {
+	return active != nil && active.ObjectTypes[m.ObjectType] != nil
+}
+
+// planSteps lists every declared migration with what this publish does with it, and the object
+// types whose dropAllEdits needs explicit confirmation.
+func planSteps(active *spec.CompiledOntology, plan spec.MigrationPlan, done map[string]bool, confirmed []string) ([]MigrationStep, []string) {
+	ok := map[string]bool{}
+	for _, t := range confirmed {
+		ok[t] = true
+	}
+	var steps []MigrationStep
+	var unconfirmed []string
+	for _, m := range plan.Apply {
+		st := MigrationStep{Key: m.Key(), Type: m.Type, ObjectType: m.ObjectType, Status: StepPending}
+		if m.Type == spec.MigDropAllEdits {
+			switch {
+			case done[m.Key()]:
+				st.Status = StepAlreadyApplied
+			case !needsData(active, m):
+				st.Status = StepSkipped
+			default:
+				st.RequiresConfirmation = true
+				if !ok[m.ObjectType] {
+					unconfirmed = append(unconfirmed, m.ObjectType)
+				}
+			}
+		}
+		steps = append(steps, st)
+	}
+	for _, m := range plan.Skipped {
+		steps = append(steps, MigrationStep{Key: m.Key(), Type: m.Type, ObjectType: m.ObjectType, Status: StepSkipped})
+	}
+	sort.Strings(unconfirmed)
+	return steps, unconfirmed
+}
+
+// applySchema runs the DDL and the data steps of the planned migrations in one transaction, and
+// records each executed migration in oms.applied_migration (the audit record).
+func (s *Service) applySchema(ctx context.Context, active, next *spec.CompiledOntology, plan spec.MigrationPlan, actor string) ([]MigrationStep, error) {
+	stmts, err := objstore.PlanDDLWith(active, next, plan.Apply)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := s.store.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(ctx, stmt); err != nil {
+			return nil, fmt.Errorf("%w\n%s", err, stmt)
+		}
+	}
+	var steps []MigrationStep
+	for _, m := range plan.Apply {
+		st := MigrationStep{Key: m.Key(), Type: m.Type, ObjectType: m.ObjectType, Status: StepApplied}
+		rec := AppliedMigration{Key: recordKey(m, next.Version), Type: string(m.Type), ObjectType: m.ObjectType,
+			Version: next.Version, Status: MigrationApplied, AppliedBy: actor}
+		if m.Type == spec.MigDropAllEdits && !needsData(active, m) {
+			rec.Status, st.Status = MigrationSkipped, StepSkipped
+		}
+		fresh, err := s.store.RecordMigration(ctx, tx, next.APIName, rec)
+		if err != nil {
+			return nil, err
+		}
+		if !fresh {
+			st.Status = StepAlreadyApplied
+			steps = append(steps, st)
+			continue
+		}
+		if st.Status == StepApplied {
+			if st.Details, err = s.dataStep(ctx, tx, next, m); err != nil {
+				return nil, fmt.Errorf("migration %s: %w", m.Key(), err)
+			}
+			if err := s.store.UpdateMigrationDetails(ctx, tx, next.APIName, rec.Key, st.Details); err != nil {
+				return nil, err
+			}
+		}
+		steps = append(steps, st)
+	}
+	for _, m := range plan.Skipped {
+		steps = append(steps, MigrationStep{Key: m.Key(), Type: m.Type, ObjectType: m.ObjectType, Status: StepSkipped})
+	}
+	return steps, tx.Commit(ctx)
+}
+
+// dataStep runs the data part of one migration inside tx and returns what it changed.
+func (s *Service) dataStep(ctx context.Context, tx DB, next *spec.CompiledOntology, m spec.Migration) (map[string]any, error) {
+	switch m.Type {
+	case spec.MigRenameProperty:
+		markers, err := objstore.RenameEditedProperty(ctx, tx, next, m.ObjectType, m.From, m.To)
+		if err != nil {
+			return nil, err
+		}
+		history, err := renameEditHistory(ctx, tx, m.ObjectType, m.From, m.To)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"from": m.From, "to": m.To, "editMarkers": markers, "editHistory": history}, nil
+	case spec.MigBackfill:
+		n, err := objstore.BackfillProperty(ctx, tx, next, m.ObjectType, m.Property, m.Default)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"property": m.Property, "backfilled": n}, nil
+	case spec.MigDropAllEdits:
+		return dropAllEdits(ctx, tx, next, m)
+	case spec.MigCastProperty:
+		return map[string]any{"property": m.Property}, nil
+	}
+	// dropProperty and dropObjectType keep their columns and tables (soft delete).
+	return map[string]any{}, nil
+}
+
+// renameEditHistory renames the property in the stored edit records (changes and before) of typ,
+// so the audit trail reads with the current names.
+func renameEditHistory(ctx context.Context, tx DB, typ, from, to string) (int64, error) {
+	tag, err := tx.Exec(ctx, `UPDATE edits.object_edit SET
+  changes = CASE WHEN changes ? $2::text THEN (changes - $2::text) || jsonb_build_object($3::text, changes -> $2::text) ELSE changes END,
+  before = CASE WHEN before IS NOT NULL AND before ? $2::text THEN (before - $2::text) || jsonb_build_object($3::text, before -> $2::text) ELSE before END
+WHERE object_type = $1 AND (changes ? $2::text OR (before IS NOT NULL AND before ? $2::text))`, typ, from, to)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+// dropAllEdits discards the user edits of an object type (objstore.DropAllEdits), tells fga-sync
+// about deleted objects through the outbox, and makes the indexer resync the type from scratch.
+func dropAllEdits(ctx context.Context, tx DB, next *spec.CompiledOntology, m spec.Migration) (map[string]any, error) {
+	res, err := objstore.DropAllEdits(ctx, tx, next, m.ObjectType)
+	if err != nil {
+		return nil, err
+	}
+	if len(res.Deleted) > 0 {
+		payload, _ := json.Marshal(map[string]any{"op": "DELETE", "migration": m.Key(), "ontologyVersion": next.Version})
+		if _, err := tx.Exec(ctx, `INSERT INTO edits.outbox (aggregate, aggregate_id, event_type, payload)
+SELECT $1, pk, 'ObjectEdited', $2::jsonb FROM unnest($3::text[]) AS pk`, m.ObjectType, payload, res.Deleted); err != nil {
+			return nil, err
+		}
+	}
+	sources := []string{"object:" + m.ObjectType}
+	for _, lt := range objstore.LinkTypesTouching(next, m.ObjectType) {
+		sources = append(sources, "link:"+lt)
+	}
+	tag, err := tx.Exec(ctx, `UPDATE indexer.sync_state SET last_full_sync = NULL WHERE ontology = $1 AND source = ANY($2::text[])`,
+		next.APIName, sources)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"deleted": res.DeletedCount, "reverted": res.Reverted, "linkRows": res.LinkRows,
+		"indexerSourcesReset": tag.RowsAffected()}, nil
+}

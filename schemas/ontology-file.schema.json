@@ -1,0 +1,74 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "Ontology definition file",
+ "description": "Any ontology YAML file: exactly one top-level kind (G006, G007). Point editors here, e.g. with `# yaml-language-server: $schema=../schemas/ontology-file.schema.json`.",
+ "type": "object",
+ "minProperties": 1,
+ "maxProperties": 1,
+ "additionalProperties": false,
+ "properties": {
+  "ontology": {
+   "$ref": "ontology.schema.json#/$defs/ontology"
+  },
+  "valueTypes": {
+   "type": "array",
+   "items": {
+    "$ref": "value-types.schema.json#/$defs/valueType"
+   }
+  },
+  "objectType": {
+   "$ref": "object-type.schema.json#/$defs/objectType"
+  },
+  "objectTypes": {
+   "type": "array",
+   "items": {
+    "$ref": "object-type.schema.json#/$defs/objectType"
+   }
+  },
+  "linkTypes": {
+   "type": "array",
+   "items": {
+    "$ref": "link-types.schema.json#/$defs/linkType"
+   }
+  },
+  "actionType": {
+   "$ref": "action-type.schema.json#/$defs/actionType"
+  },
+  "actionTypes": {
+   "type": "array",
+   "items": {
+    "$ref": "action-type.schema.json#/$defs/actionType"
+   }
+  },
+  "webhooks": {
+   "type": "array",
+   "items": {
+    "$ref": "webhooks.schema.json#/$defs/webhook"
+   }
+  },
+  "migrations": {
+   "type": "array",
+   "items": {
+    "$ref": "migrations.schema.json#/$defs/migration"
+   }
+  },
+  "interfaceType": {
+   "$ref": "interface-types.schema.json#/$defs/interfaceType"
+  },
+  "interfaceTypes": {
+   "type": "array",
+   "items": {
+    "$ref": "interface-types.schema.json#/$defs/interfaceType"
+   }
+  },
+  "automationType": {
+   "$ref": "automation-types.schema.json#/$defs/automationType"
+  },
+  "automationTypes": {
+   "type": "array",
+   "items": {
+    "$ref": "automation-types.schema.json#/$defs/automationType"
+   }
+  }
+ }
+}

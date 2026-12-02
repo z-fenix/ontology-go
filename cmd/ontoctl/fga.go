@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -89,7 +90,17 @@ func newFGAInitCmd(stdout, stderr io.Writer) *cobra.Command {
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), time.Minute)
 			defer cancel()
-			admin := &authz.Admin{APIURL: apiURL, Token: os.Getenv("ONTO_FGA_TOKEN")}
+			// $ONTO_FGA_TOKEN (OpenFGA pre-shared key) wins; else the `ontoctl login` token, for an
+			// OpenFGA that authenticates with OIDC (an OpenFGA without authentication ignores it).
+			fgaToken := os.Getenv("ONTO_FGA_TOKEN")
+			if fgaToken == "" {
+				tok, err := bearerToken(ctx)
+				if err != nil && !errors.Is(err, errNotLoggedIn) {
+					return err
+				}
+				fgaToken = tok
+			}
+			admin := &authz.Admin{APIURL: apiURL, Token: fgaToken}
 			store, created, err := admin.EnsureStore(ctx, storeName)
 			if err != nil {
 				return err

@@ -152,7 +152,9 @@ VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, typ, pk, t.User, t.Relation, t.
 				}
 			}
 		}
-		return nil
+		// Delivered on commit: services caching visible sets (VisibleSets) drop them.
+		_, err := tx.Exec(ctx, `SELECT pg_notify($1, $2)`, TuplesChannel, ot.Authz.FGAType)
+		return err
 	})
 	return len(allW), len(allD), err
 }

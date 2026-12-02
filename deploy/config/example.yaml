@@ -1,0 +1,158 @@
+# Ontology services configuration (all keys optional).
+#
+# Every key maps to an environment variable, and environment variables always win, so this file
+# can hold the shared defaults while a deployment overrides single values with env vars.
+# Point a service at it with --config <file> or ONTO_CONFIG=<file>.
+# Secrets (DSN passwords, tokens, ONTO_MCP_CONFIRM_SECRET) belong in the environment, not here.
+
+ontology: mro                       # ONTO_ONTOLOGY
+
+db:
+  # dsn: postgres://...             # ONTO_DB_DSN  (put it in a Secret)
+
+oms:
+  url: http://localhost:8080        # ONTO_OMS_URL
+  # ownerGroups: [ontology-admins]  # ONTO_OMS_OWNER_GROUPS (oms): who may publish and activate
+  # dropEditsGroups: [ontology-admins]  # ONTO_OMS_DROP_EDITS_GROUPS (oms): who may confirm dropAllEdits
+
+queryUrl: http://localhost:8082     # ONTO_QUERY_URL  (mcp-server, graphql-gateway)
+actionUrl: http://localhost:8081    # ONTO_ACTION_URL (mcp-server, graphql-gateway)
+
+# oidc:
+#   issuer: https://idp.example.com/realms/ontology  # ONTO_OIDC_ISSUER
+#   audience: ontology-api                           # ONTO_OIDC_AUDIENCE
+#   groupsClaim: groups                              # ONTO_OIDC_GROUPS_CLAIM
+
+auth:
+  devHeaders: false                 # ONTO_AUTH_DEV_HEADERS (local development only)
+
+fga:
+  # url: http://localhost:8090      # ONTO_FGA_URL (unset: ONTO_AUTHZ_ALLOW_ALL=true for local dev)
+  # storeId / modelId come from `make fga-init` (ONTO_FGA_STORE_ID, ONTO_FGA_MODEL_ID)
+  syncInterval: 5s                  # ONTO_FGA_SYNC_INTERVAL (fga-sync)
+  fullInterval: 10m                 # ONTO_FGA_FULL_INTERVAL (fga-sync)
+  # ListObjects, used for permission push-down (query-service, action-service). The first two must
+  # equal the OpenFGA server's OPENFGA_LIST_OBJECTS_MAX_RESULTS / OPENFGA_LIST_OBJECTS_DEADLINE.
+  listMaxResults: 1000              # ONTO_FGA_LIST_MAX_RESULTS
+  listDeadline: 3s                  # ONTO_FGA_LIST_DEADLINE
+  listStreamed: false               # ONTO_FGA_LIST_STREAMED: streamed-list-objects (no result cap)
+  listCacheTtl: 10s                 # ONTO_FGA_LIST_CACHE_TTL: visible-set cache; 0 disables
+
+query:
+  pushdown: "on"                    # ONTO_QUERY_PUSHDOWN: on | off (off: one Check per candidate object)
+  pushdownMaxIds: 10000             # ONTO_QUERY_PUSHDOWN_MAX_IDS: larger visible sets use per-object checks
+
+clearanceGroups: {}                 # ONTO_CLEARANCE_GROUPS (query-service), e.g. {grp-finance: CONFIDENTIAL}
+
+temporal:
+  hostport: localhost:7233          # ONTO_TEMPORAL_HOSTPORT
+  namespace: default                # ONTO_TEMPORAL_NAMESPACE
+
+action:
+  syncWait: 10s                     # ONTO_ACTION_SYNC_WAIT
+
+sweep:
+  interval: 1m                      # ONTO_SWEEP_INTERVAL ("off" disables)
+  olderThan: 5m                     # ONTO_SWEEP_OLDER_THAN
+
+audit:
+  groups: []                        # ONTO_AUDIT_GROUPS, e.g. [auditors]
+
+rateLimit: ""                       # ONTO_RATE_LIMIT, e.g. "60/10"; empty = unlimited
+rateLimitAgent: ""                  # ONTO_RATE_LIMIT_AGENT
+rateLimitActions: {}                # ONTO_RATE_LIMIT_ACTIONS, e.g. {groundAircraft: "2"}
+rateLimitStore: memory              # ONTO_RATE_LIMIT_STORE: memory (per replica) | redis | postgres (shared across replicas)
+rateLimitFailClosed: false          # ONTO_RATE_LIMIT_FAIL_CLOSED: deny instead of allow when the shared store is unreachable
+
+# redis:
+#   addr: localhost:6379            # ONTO_REDIS_ADDR (action-service, only read when rateLimitStore: redis)
+
+webhook:
+  allowedHosts: []                  # ONTO_WEBHOOK_ALLOWED_HOSTS, e.g. [mro.internal]
+
+notify:
+  url: ""                           # ONTO_NOTIFY_URL: one generic webhook for the "notify" side effect; "" keeps the log-only notifier
+  # secret: env://ONTO_NOTIFY_SECRET  # ONTO_NOTIFY_SECRET: signs requests HMAC-SHA256 (env:// or vault://); see internal/webhook/README.md
+  timeout: 5s                       # ONTO_NOTIFY_TIMEOUT
+
+function:
+  runtimes: {}                      # ONTO_FUNCTION_RUNTIMES, e.g. {python: http://py-functions:9100}
+  callbackUrl: ""                   # ONTO_FUNCTION_CALLBACK_URL
+  callbackAddr: ""                  # ONTO_FUNCTION_CALLBACK_ADDR: separate listener for the read callbacks, e.g. ":8091"
+  timeout: 10s                      # ONTO_FUNCTION_TIMEOUT
+  maxConcurrency: 0                 # ONTO_FUNCTION_MAX_CONCURRENCY per runtime; 0 = unlimited
+  circuitFailThreshold: 5           # ONTO_FUNCTION_CIRCUIT_FAIL_THRESHOLD: consecutive infra failures that open the breaker
+  circuitOpenFor: 30s                # ONTO_FUNCTION_CIRCUIT_OPEN_FOR: how long a tripped runtime is short-circuited
+
+indexer:
+  interval: 30s                     # ONTO_INDEXER_INTERVAL
+  fullInterval: 1h                  # ONTO_INDEXER_FULL_INTERVAL
+
+# sources:                          # ONTO_SOURCE_<CONNECTOR>_DSN (indexer)
+#   mro_db:
+#     dsn: postgres://...
+
+search:
+  url: ""                           # ONTO_SEARCH_URL (indexer, query-service, mcp-server): OpenSearch base URL; "" disables indexing and /search/*
+  # username / password belong in the environment (ONTO_SEARCH_USERNAME / ONTO_SEARCH_PASSWORD), not here
+  insecureSkipVerify: false         # ONTO_SEARCH_INSECURE_SKIP_VERIFY: dev-only, self-signed certs
+
+embedder:
+  url: ""                           # ONTO_EMBEDDER_URL (indexer): OpenAI-compatible /v1/embeddings endpoint; "" leaves vector(N)+derivedFrom properties unindexed
+  model: ""                         # ONTO_EMBEDDER_MODEL
+  dimensions: 0                     # ONTO_EMBEDDER_DIMENSIONS: must match every indexed vector(N) property
+  # apiKey belongs in the environment (ONTO_EMBEDDER_API_KEY)
+
+mcp:
+  allowedOrigins: []                # ONTO_MCP_ALLOWED_ORIGINS
+  # OAuth protected resource (MCP authorization). Setting resourceUrl makes tokens need aud = this URI.
+  # resourceUrl: https://mcp.example.com/mcp        # ONTO_MCP_RESOURCE_URL
+  # authorizationServers: [https://idp.example.com/realms/ontology]  # ONTO_MCP_AUTHORIZATION_SERVERS (default oidc.issuer)
+  # scopesSupported: [ontology.read]                # ONTO_MCP_SCOPES_SUPPORTED
+  # readScopes: [ontology.read]                     # ONTO_MCP_READ_SCOPES: required for every request
+  # writeScopes: [ontology.write]                   # ONTO_MCP_WRITE_SCOPES: additionally for action tools
+  # resourceName: Ontology MCP                      # ONTO_MCP_RESOURCE_NAME
+  # Token exchange (RFC 8693): the backends get a token issued for them, never the MCP token.
+  # tokenExchangeUrl: https://idp.example.com/realms/ontology/protocol/openid-connect/token  # ONTO_MCP_TOKEN_EXCHANGE_URL
+  # clientId: ontology-mcp                          # ONTO_MCP_CLIENT_ID (ONTO_MCP_CLIENT_SECRET goes in a Secret)
+  # backendAudience: ontology-api                   # ONTO_MCP_BACKEND_AUDIENCE
+  # forwardTokens: false                            # ONTO_MCP_FORWARD_TOKENS: pass tokens unchanged (backends accept the MCP audience)
+  pollInterval: 10s                 # ONTO_MCP_POLL_INTERVAL: subscriptions/listen change detection
+  listenMax: 30m                    # ONTO_MCP_LISTEN_MAX: streams end gracefully after this long
+  maxSubscriptions: 100             # ONTO_MCP_MAX_SUBSCRIPTIONS: resources per stream
+
+graphql:
+  maxDepth: 10                      # ONTO_GRAPHQL_MAX_DEPTH
+  maxComplexity: 5000               # ONTO_GRAPHQL_MAX_COMPLEXITY: fields, multiplied by pageSize under list fields
+  defaultPageSize: 20               # ONTO_GRAPHQL_DEFAULT_PAGE_SIZE
+  introspection: true               # ONTO_GRAPHQL_INTROSPECTION
+
+log:
+  format: text                      # ONTO_LOG_FORMAT: text | json
+  level: info                       # ONTO_LOG_LEVEL: debug | info | warn | error
+
+metrics:
+  addr: ""                          # ONTO_METRICS_ADDR: "" = /metrics on the service port, "off", or ":9090"
+
+otel:
+  endpoint: ""                      # ONTO_OTEL_ENDPOINT, e.g. localhost:4317; empty disables tracing
+  protocol: grpc                    # ONTO_OTEL_PROTOCOL: grpc | http
+  insecure: true                    # ONTO_OTEL_INSECURE
+  sampleRatio: 1                    # ONTO_OTEL_SAMPLE_RATIO
+
+# vault:                            # VAULT_* (action-service webhooks)
+#   addr: https://vault.internal:8200
+#   kvMount: secret
+
+# Per-service overrides, applied on top of the shared keys above.
+services:
+  oms:
+    server: { addr: ":8080" }
+  action-service:
+    server: { addr: ":8081" }
+  query-service:
+    server: { addr: ":8082" }
+  mcp-server:
+    server: { addr: "127.0.0.1:8083" }
+  graphql-gateway:
+    server: { addr: ":8084" }

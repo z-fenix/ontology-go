@@ -112,8 +112,15 @@ func (r *scopedReader) Find(ctx context.Context, typ string, f objstore.Filter, 
 	if err := r.count(len(objs)); err != nil {
 		return nil, err
 	}
+	set := r.e.visibleSet(ctx, r.actor, r.ont.ObjectTypes[typ])
 	out := objs[:0]
 	for _, o := range objs {
+		if set != nil {
+			if set.Has(o.Ref.PK) {
+				out = append(out, o)
+			}
+			continue
+		}
 		ok, err := r.visible(ctx, o)
 		if err != nil {
 			return nil, err

@@ -26,6 +26,9 @@ type PublishInput struct {
 	DryRun       bool         `json:"dryRun"`
 	Actor        string       `json:"-"`
 	AllowTighten bool         `json:"allowConstraintTightening"`
+	// ConfirmDropAllEdits lists the object types whose dropAllEdits migration may run in this
+	// publish. Dropping user edits is irreversible, so it is never implied.
+	ConfirmDropAllEdits []string `json:"confirmDropAllEdits,omitempty"`
 }
 
 // SourceFile is one YAML source as sent by ontoctl.
@@ -41,6 +44,7 @@ type PublishResult struct {
 	ChangeSet   spec.ChangeSet   `json:"changeset"`
 	Diagnostics spec.Diagnostics `json:"diagnostics,omitempty"`
 	Reused      bool             `json:"reused"`
+	Migrations  []MigrationStep  `json:"migrations,omitempty"`
 }
 
 // Publish runs the full state machine. The server re-compiles and re-validates — it never trusts
@@ -101,9 +105,30 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*PublishResult,
 				WithDetails(map[string]any{"missingMigrations": blocking})
 	}
 
+	// [4b] declared migrations must match the change (MG001); dropAllEdits needs confirmation
+	plan := spec.PlanMigrations(oldOnt, ont)
+	if plan.Diagnostics.HasErrors(false) {
+		errs, _ := plan.Diagnostics.Count()
+		return &PublishResult{Status: StatusFailed, ChangeSet: cs, Diagnostics: plan.Diagnostics},
+			apperr.Conflict("MG001", "%d migration(s) do not match the change from the active version", errs).
+				WithDetails(map[string]any{"diagnostics": plan.Diagnostics})
+	}
+	done, err := s.store.AppliedMigrationKeys(ctx, tx, ont.APIName)
+	if err != nil {
+		return nil, err
+	}
+	steps, unconfirmed := planSteps(oldOnt, plan, done, in.ConfirmDropAllEdits)
+
 	if in.DryRun {
 		_ = tx.Rollback(ctx)
-		return &PublishResult{Version: derefOr(activeVer, 0), Status: "DRY_RUN", ChangeSet: cs}, nil
+		return &PublishResult{Version: derefOr(activeVer, 0), Status: "DRY_RUN", ChangeSet: cs,
+			Diagnostics: plan.Diagnostics, Migrations: steps}, nil
+	}
+	if len(unconfirmed) > 0 {
+		return &PublishResult{Status: StatusFailed, ChangeSet: cs, Migrations: steps},
+			apperr.Conflict("MIGRATION_CONFIRMATION_REQUIRED",
+				"dropAllEdits permanently discards the user edits of %v; publish again confirming these object types", unconfirmed).
+				WithDetails(map[string]any{"dropAllEdits": unconfirmed})
 	}
 
 	// [5] assign version + RIDs, persist PENDING
@@ -124,13 +149,20 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*PublishResult,
 	}); err != nil {
 		return nil, err
 	}
+	// Saved so a branch (Spec 7.2) can later fork from this version; branching was added after
+	// this table, so only versions published from here on can be forked from.
+	if err := s.store.SaveFiles(ctx, tx, ont.APIName, MainBranch, version, in.Files); err != nil {
+		return nil, err
+	}
 	// [6] commit the PENDING row so DDL runs against a durable version
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 
-	// [7] apply DDL in its own transaction
-	if err := s.applyDDL(ctx, oldOnt, ont); err != nil {
+	// [7] apply DDL and the migrations' data steps in one transaction (recorded in
+	// oms.applied_migration, so a retried or repeated publish never runs a migration twice)
+	applied, err := s.applySchema(ctx, oldOnt, ont, plan, in.Actor)
+	if err != nil {
 		_ = s.store.MarkStatus(ctx, ont.APIName, version, StatusFailed, map[string]any{"ddl": err.Error()})
 		return &PublishResult{Version: version, Status: StatusFailed},
 			apperr.New(http.StatusInternalServerError, "PUB003", "failed to apply DDL").Wrap(err)
@@ -141,25 +173,8 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*PublishResult,
 	if err := s.activate(ctx, ont.APIName, version); err != nil {
 		return nil, err
 	}
-	return &PublishResult{Version: version, Status: StatusActive, ChangeSet: cs}, nil
-}
-
-func (s *Service) applyDDL(ctx context.Context, old, new *spec.CompiledOntology) error {
-	stmts, err := objstore.PlanDDL(old, new)
-	if err != nil {
-		return err
-	}
-	tx, err := s.store.db.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	for _, stmt := range stmts {
-		if _, err := tx.Exec(ctx, stmt); err != nil {
-			return err
-		}
-	}
-	return tx.Commit(ctx)
+	return &PublishResult{Version: version, Status: StatusActive, ChangeSet: cs, Diagnostics: plan.Diagnostics,
+		Migrations: applied}, nil
 }
 
 func (s *Service) activate(ctx context.Context, apiName string, version int64) error {
@@ -191,6 +206,18 @@ func (s *Service) ActivateVersion(ctx context.Context, apiName string, version i
 	// rollback must not need destructive DDL
 	if _, err := objstore.PlanDDL(active, target); err != nil {
 		return apperr.Conflict("ROLLBACK_INCOMPATIBLE", "cannot activate: %v", err)
+	}
+	// renamed and retyped columns no longer match an older version
+	later, err := s.store.ListMigrations(ctx, apiName, version)
+	if err != nil {
+		return err
+	}
+	for _, m := range later {
+		if m.Type == string(spec.MigRenameProperty) || m.Type == string(spec.MigCastProperty) {
+			return apperr.Conflict("ROLLBACK_INCOMPATIBLE",
+				"cannot activate version %d: version %d applied %s %s, which changed the stored columns", version, m.Version, m.Type, m.Key).
+				WithDetails(map[string]any{"migration": m})
+		}
 	}
 	return s.activate(ctx, apiName, version)
 }

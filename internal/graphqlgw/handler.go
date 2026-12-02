@@ -1,0 +1,322 @@
+package graphqlgw
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+
+	gql "github.com/graphql-go/graphql"
+	"github.com/graphql-go/graphql/language/ast"
+	"github.com/graphql-go/graphql/language/parser"
+
+	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/spec"
+)
+
+// OntologySource returns the active compiled ontology (satisfied by *omsclient.Cache).
+type OntologySource interface {
+	Active(ctx context.Context) (*spec.CompiledOntology, error)
+}
+
+// Limits bound the work one request can cause. Zero values mean the defaults.
+type Limits struct {
+	// MaxDepth is the deepest field nesting (default 10). Introspection fields are not counted.
+	MaxDepth int
+	// MaxComplexity bounds the estimated number of resolved fields (default 5000): every field
+	// costs 1, and the selections under a list field are multiplied by its pageSize.
+	MaxComplexity int
+	// DefaultPageSize is used for list fields without a pageSize argument (default 20).
+	DefaultPageSize int
+	// MaxBody is the largest request body in bytes (default 1 MiB).
+	MaxBody int64
+	// DisableIntrospection rejects __schema and __type queries.
+	DisableIntrospection bool
+}
+
+func (l Limits) withDefaults() Limits {
+	if l.MaxDepth <= 0 {
+		l.MaxDepth = 10
+	}
+	if l.MaxComplexity <= 0 {
+		l.MaxComplexity = 5000
+	}
+	if l.DefaultPageSize <= 0 {
+		l.DefaultPageSize = 20
+	}
+	if l.MaxBody <= 0 {
+		l.MaxBody = 1 << 20
+	}
+	return l
+}
+
+// Gateway serves POST /graphql (and GET /graphql for queries).
+type Gateway struct {
+	Ontologies OntologySource
+	Backend    Backend
+	// Auth, when set, rejects unauthenticated requests before any backend call. The backends
+	// authenticate and authorize every call again with the forwarded credentials.
+	Auth   auth.Authenticator
+	Limits Limits
+
+	mu       sync.Mutex
+	checksum string
+	cached   *built
+}
+
+// forwardedHeaders carry the caller's identity and consistency preference to the backends.
+var forwardedHeaders = []string{"Authorization", "X-Actor", "X-Actor-Kind", "X-On-Behalf-Of", "X-Actor-Groups", "X-Onto-Consistency"}
+
+// Routes mounts /graphql and /healthz.
+func (g *Gateway) Routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("/graphql", g.serve)
+	return mux
+}
+
+// schemaFor returns the schema of ont, rebuilding it when the ontology changed.
+func (g *Gateway) schemaFor(ont *spec.CompiledOntology) (*built, error) {
+	key := ont.Checksum + "/" + strconv.FormatInt(ont.Version, 10)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.cached != nil && g.checksum == key {
+		return g.cached, nil
+	}
+	b, err := buildSchema(ont, g.Backend, g.Limits.withDefaults().DefaultPageSize)
+	if err != nil {
+		return nil, err
+	}
+	g.cached, g.checksum = b, key
+	return b, nil
+}
+
+type request struct {
+	Query         string         `json:"query"`
+	Variables     map[string]any `json:"variables"`
+	OperationName string         `json:"operationName"`
+}
+
+type gqlErr struct {
+	Message    string         `json:"message"`
+	Extensions map[string]any `json:"extensions,omitempty"`
+}
+
+func writeErrors(w http.ResponseWriter, status int, code, format string, args ...any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"errors": []gqlErr{{
+		Message: fmt.Sprintf(format, args...), Extensions: map[string]any{"code": code}}}})
+}
+
+func (g *Gateway) serve(w http.ResponseWriter, r *http.Request) {
+	lim := g.Limits.withDefaults()
+	var req request
+	switch r.Method {
+	case http.MethodPost:
+		// Only JSON bodies: a form post from another site cannot reach the resolvers (CSRF).
+		mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if mt != "application/json" && mt != "application/graphql-response+json" {
+			writeErrors(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json")
+			return
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, lim.MaxBody))
+		if err != nil {
+			writeErrors(w, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE", "the request body exceeds %d bytes", lim.MaxBody)
+			return
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			writeErrors(w, http.StatusBadRequest, "INVALID_BODY", "invalid JSON body: %v", err)
+			return
+		}
+	case http.MethodGet:
+		q := r.URL.Query()
+		req.Query, req.OperationName = q.Get("query"), q.Get("operationName")
+		if v := q.Get("variables"); v != "" {
+			if err := json.Unmarshal([]byte(v), &req.Variables); err != nil {
+				writeErrors(w, http.StatusBadRequest, "INVALID_VARIABLES", "variables must be a JSON object")
+				return
+			}
+		}
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		writeErrors(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use POST (or GET for queries)")
+		return
+	}
+	if strings.TrimSpace(req.Query) == "" {
+		writeErrors(w, http.StatusBadRequest, "QUERY_REQUIRED", "query is required")
+		return
+	}
+
+	if g.Auth != nil {
+		if _, err := g.Auth.Authenticate(r); err != nil {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="ontology-graphql"`)
+			writeErrors(w, http.StatusUnauthorized, "UNAUTHENTICATED", "authentication required")
+			return
+		}
+	}
+
+	doc, err := parser.Parse(parser.ParseParams{Source: req.Query})
+	if err != nil {
+		writeErrors(w, http.StatusBadRequest, "GRAPHQL_PARSE_FAILED", "%v", err)
+		return
+	}
+	ont, err := g.Ontologies.Active(r.Context())
+	if err != nil {
+		slog.ErrorContext(r.Context(), "graphql: ontology unavailable", "err", err)
+		writeErrors(w, http.StatusServiceUnavailable, "ONTOLOGY_UNAVAILABLE", "the ontology is not available")
+		return
+	}
+	b, err := g.schemaFor(ont)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "graphql: schema generation failed", "err", err)
+		writeErrors(w, http.StatusInternalServerError, "SCHEMA_UNAVAILABLE", "cannot build the GraphQL schema: %v", err)
+		return
+	}
+	a := analyze(doc, req.Variables, b.listFields, lim)
+	switch {
+	case r.Method == http.MethodGet && a.mutation:
+		writeErrors(w, http.StatusMethodNotAllowed, "MUTATION_OVER_GET", "mutations need POST")
+		return
+	case a.introspection && lim.DisableIntrospection:
+		writeErrors(w, http.StatusBadRequest, "INTROSPECTION_DISABLED", "introspection is disabled")
+		return
+	case a.depth > lim.MaxDepth:
+		writeErrors(w, http.StatusBadRequest, "QUERY_TOO_DEEP", "query depth %d exceeds %d", a.depth, lim.MaxDepth)
+		return
+	case a.cost > lim.MaxComplexity:
+		writeErrors(w, http.StatusBadRequest, "QUERY_TOO_COMPLEX", "estimated cost %d exceeds %d (lower pageSize or select fewer nested fields)",
+			a.cost, lim.MaxComplexity)
+		return
+	}
+
+	h := http.Header{}
+	for _, k := range forwardedHeaders {
+		if v := r.Header.Get(k); v != "" {
+			h.Set(k, v)
+		}
+	}
+	res := gql.Do(gql.Params{
+		Schema:         b.schema,
+		RequestString:  req.Query,
+		VariableValues: req.Variables,
+		OperationName:  req.OperationName,
+		Context:        withHeaders(r.Context(), h),
+	})
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(res)
+}
+
+// analysis is the static cost estimate of a document.
+type analysis struct {
+	depth         int
+	cost          int
+	mutation      bool
+	introspection bool
+}
+
+type analyzer struct {
+	fragments  map[string]*ast.FragmentDefinition
+	vars       map[string]any
+	listFields map[string]bool
+	defPage    int
+	res        *analysis
+}
+
+// analyze estimates depth and cost of every operation in doc (the worst one counts).
+func analyze(doc *ast.Document, vars map[string]any, listFields map[string]bool, lim Limits) analysis {
+	res := &analysis{}
+	a := &analyzer{fragments: map[string]*ast.FragmentDefinition{}, vars: vars, listFields: listFields, defPage: lim.DefaultPageSize, res: res}
+	for _, d := range doc.Definitions {
+		if f, ok := d.(*ast.FragmentDefinition); ok && f.Name != nil {
+			a.fragments[f.Name.Value] = f
+		}
+	}
+	for _, d := range doc.Definitions {
+		op, ok := d.(*ast.OperationDefinition)
+		if !ok {
+			continue
+		}
+		if op.Operation == ast.OperationTypeMutation {
+			res.mutation = true
+		}
+		depth, cost := a.selections(op.SelectionSet, 0, map[string]bool{})
+		res.depth = max(res.depth, depth)
+		res.cost = max(res.cost, cost)
+	}
+	return *res
+}
+
+func (a *analyzer) pageSize(f *ast.Field) int {
+	for _, arg := range f.Arguments {
+		if arg.Name == nil || arg.Name.Value != "pageSize" {
+			continue
+		}
+		switch v := arg.Value.(type) {
+		case *ast.IntValue:
+			if n, err := strconv.Atoi(v.Value); err == nil && n > 0 {
+				return n
+			}
+		case *ast.Variable:
+			if v.Name != nil {
+				if n, ok := a.vars[v.Name.Value].(float64); ok && n > 0 {
+					return int(n)
+				}
+			}
+		}
+	}
+	return a.defPage
+}
+
+// selections returns the maximum depth reached and the cost of a selection set at depth.
+func (a *analyzer) selections(ss *ast.SelectionSet, depth int, visiting map[string]bool) (int, int) {
+	if ss == nil {
+		return depth, 0
+	}
+	maxDepth, cost := depth, 0
+	for _, sel := range ss.Selections {
+		switch s := sel.(type) {
+		case *ast.Field:
+			if s.Name == nil {
+				continue
+			}
+			if strings.HasPrefix(s.Name.Value, "__") {
+				if s.Name.Value != "__typename" {
+					a.res.introspection = true
+				}
+				continue // introspection reads the schema only
+			}
+			d, c := a.selections(s.SelectionSet, depth+1, visiting)
+			mult := 1
+			if a.listFields[s.Name.Value] {
+				mult = a.pageSize(s)
+			}
+			cost += 1 + mult*c
+			maxDepth = max(maxDepth, d)
+		case *ast.InlineFragment:
+			d, c := a.selections(s.SelectionSet, depth, visiting)
+			cost += c
+			maxDepth = max(maxDepth, d)
+		case *ast.FragmentSpread:
+			if s.Name == nil || visiting[s.Name.Value] {
+				continue // a fragment cycle is rejected by validation anyway
+			}
+			f := a.fragments[s.Name.Value]
+			if f == nil {
+				continue
+			}
+			visiting[s.Name.Value] = true
+			d, c := a.selections(f.SelectionSet, depth, visiting)
+			delete(visiting, s.Name.Value)
+			cost += c
+			maxDepth = max(maxDepth, d)
+		}
+	}
+	return maxDepth, cost
+}

@@ -1,0 +1,87 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "Ontology definitions: interface types",
+ "description": "An `interfaceType:` file, or an `interfaceTypes:` list (Spec 7.2).",
+ "type": "object",
+ "additionalProperties": false,
+ "minProperties": 1,
+ "maxProperties": 1,
+ "properties": {
+  "interfaceType": {
+   "$ref": "interface-types.schema.json#/$defs/interfaceType"
+  },
+  "interfaceTypes": {
+   "type": "array",
+   "items": {
+    "$ref": "interface-types.schema.json#/$defs/interfaceType"
+   }
+  }
+ },
+ "$defs": {
+  "interfaceType": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "apiName",
+    "properties"
+   ],
+   "properties": {
+    "apiName": {
+     "$ref": "common.schema.json#/$defs/typeName"
+    },
+    "displayName": {
+     "type": "string"
+    },
+    "properties": {
+     "type": "object",
+     "minProperties": 1,
+     "propertyNames": {
+      "$ref": "common.schema.json#/$defs/memberName"
+     },
+     "additionalProperties": {
+      "$ref": "interface-types.schema.json#/$defs/property"
+     }
+    }
+   }
+  },
+  "property": {
+   "description": "A scalar property: `name: <type>` shorthand or a definition object (IF002: no objectRef, array, struct or derivedFrom).",
+   "if": {
+    "type": "string"
+   },
+   "then": {
+    "$ref": "common.schema.json#/$defs/propertyType"
+   },
+   "else": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "type"
+    ],
+    "properties": {
+     "type": {
+      "$ref": "common.schema.json#/$defs/propertyType"
+     },
+     "required": {
+      "type": "boolean"
+     },
+     "valueType": {
+      "$ref": "common.schema.json#/$defs/typeName"
+     },
+     "constraints": {
+      "$ref": "common.schema.json#/$defs/constraints"
+     },
+     "sensitivity": {
+      "type": "string",
+      "enum": [
+       "PUBLIC",
+       "INTERNAL",
+       "CONFIDENTIAL",
+       "RESTRICTED"
+      ]
+     }
+    }
+   }
+  }
+ }
+}

@@ -1,0 +1,1150 @@
+# Hand-maintained. internal/apidocs checks that every chi route of the service is listed here.
+openapi: 3.1.0
+info:
+  title: Ontology Metadata Service (OMS)
+  version: 1.0.0
+  description: Publishes, versions and serves ontology definitions.
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+- url: http://localhost:8080
+  description: make run-oms
+security:
+- bearerAuth: []
+tags:
+- name: versions
+  description: Publishing and activation.
+- name: branches
+  description: 'Named branches (Spec 7.2): publish and validate drafts without touching main, then merge.'
+- name: metadata
+  description: Read the compiled ontology.
+- name: operations
+  description: Health and metrics endpoints (no authentication).
+paths:
+  /healthz:
+    get:
+      operationId: omsHealth
+      summary: Liveness check
+      tags:
+      - operations
+      security: []
+      responses:
+        '200':
+          description: The process is up.
+  /metrics:
+    get:
+      operationId: omsMetrics
+      summary: Prometheus metrics
+      tags:
+      - operations
+      security: []
+      description: Served on the API port unless ONTO_METRICS_ADDR moves it to a separate listener (or turns it
+        off).
+      responses:
+        '200':
+          description: Prometheus text exposition format.
+          content:
+            text/plain:
+              schema:
+                type: string
+  /api/v1/ontologies/{ont}/versions:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    post:
+      operationId: publishVersion
+      summary: Publish a new version
+      tags:
+      - versions
+      description: Recompiles the sources server-side, diffs against the active version (breaking changes need a
+        migration, PUB002; declared migrations must match the change, MG001), applies the DDL and the migrations'
+        data steps in one transaction and records the version. Idempotent by checksum. dryRun only compiles, diffs
+        and lists the migrations. A dropAllEdits needs confirmDropAllEdits (409 MIGRATION_CONFIRMATION_REQUIRED
+        otherwise; 403 when ONTO_OMS_DROP_EDITS_GROUPS is set and the caller is not a member).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublishInput'
+      responses:
+        '201':
+          description: Published.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublishResult'
+        '200':
+          description: Identical to an existing version (reused), or a dry run.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublishResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '403':
+          description: 'PERMISSION_DENIED: publishing and activating require membership in ONTO_OMS_OWNER_GROUPS.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Compilation or compatibility errors (diagnostics in details).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    get:
+      operationId: listVersions
+      summary: List versions
+      tags:
+      - versions
+      responses:
+        '200':
+          description: Newest first (at most 100).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VersionList'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/versions/{v}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: v
+      in: path
+      required: true
+      description: Version number.
+      schema:
+        type: integer
+        format: int64
+    get:
+      operationId: getVersion
+      summary: Get a compiled version
+      tags:
+      - versions
+      responses:
+        '200':
+          description: The compiled ontology.
+          headers:
+            X-Ontology-Version:
+              description: Ontology version the response was computed against.
+              schema:
+                type: integer
+                format: int64
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompiledOntology'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/versions/{v}/activate:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: v
+      in: path
+      required: true
+      description: Version number.
+      schema:
+        type: integer
+        format: int64
+    post:
+      operationId: activateVersion
+      summary: Activate (or roll back to) a version
+      tags:
+      - versions
+      description: Notifies the services (NOTIFY oms_version). Rolling back is refused when the target is incompatible
+        with the current data.
+      responses:
+        '200':
+          description: Activated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Activated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '403':
+          description: 'PERMISSION_DENIED: publishing and activating require membership in ONTO_OMS_OWNER_GROUPS.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/ontologies/{ont}/compiled:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    get:
+      operationId: getCompiled
+      summary: Get the active (or a given) compiled ontology
+      tags:
+      - metadata
+      parameters:
+      - name: version
+        in: query
+        required: false
+        description: Read this version instead of the active one.
+        schema:
+          type: integer
+          format: int64
+      - name: If-None-Match
+        in: header
+        required: false
+        description: The ETag (checksum) of a cached copy.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The compiled ontology.
+          headers:
+            X-Ontology-Version:
+              description: Ontology version the response was computed against.
+              schema:
+                type: integer
+                format: int64
+            ETag:
+              description: Quoted checksum.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompiledOntology'
+        '304':
+          description: Not modified.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/migrations:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    get:
+      operationId: listMigrations
+      summary: List executed migrations
+      tags:
+      - versions
+      description: Audit records of the migrations publishes executed (renameProperty, castProperty, backfill,
+        dropAllEdits, ...), newest first, with what each changed.
+      parameters:
+      - name: afterVersion
+        in: query
+        required: false
+        description: Only migrations recorded by versions after this one.
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      responses:
+        '200':
+          description: Executed migrations.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppliedMigrationList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/branches:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    post:
+      operationId: createBranch
+      summary: Create a branch (Spec 7.2)
+      tags:
+      - branches
+      description: Forks a new branch from main's current active version. A branch is its own version sequence;
+        publishing to it never applies DDL or activates anything (see POST .../branches/{branch}/versions). Needs
+        ONTO_OMS_OWNER_GROUPS membership, like publishing to main.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateBranchInput'
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Branch'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          description: 'PERMISSION_DENIED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: 'BRANCH_EXISTS, or NO_BRANCH_SOURCE when the forked-from version has no stored source files
+            (branching only works for versions published after this feature shipped).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/Internal'
+    get:
+      operationId: listBranches
+      summary: List branches
+      tags:
+      - branches
+      responses:
+        '200':
+          description: Branches, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BranchList'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/branches/{branch}/versions:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: branch
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: publishBranch
+      summary: Publish to a branch
+      tags:
+      - branches
+      description: Compiles and validates the files and stores them as the branch's new head. Unlike POST
+        .../versions this never applies DDL, runs migrations, or activates anything — a branch is a draft until
+        POST .../branches/{branch}/merge succeeds.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublishInput'
+      responses:
+        '201':
+          description: Stored as the branch's new head.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublishResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          description: 'PERMISSION_DENIED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 'BRANCH_NOT_OPEN: the branch was already merged or closed.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Compilation errors (diagnostics in details).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/branches/{branch}/diff:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: branch
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: diffBranch
+      summary: Preview a branch's changes against main
+      tags:
+      - branches
+      description: Diffs the branch's head against main's CURRENT active version, which may have moved on since
+        the branch was created or last published.
+      responses:
+        '200':
+          description: Changeset.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChangeSet'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/branches/{branch}/merge:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: branch
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: mergeBranch
+      summary: Merge a branch into main
+      tags:
+      - branches
+      description: Three-way-merges the branch's files (base - the branch's fork point; theirs - the branch's head;
+        ours - main's current files) file by file. A file both sides changed differently since the base is a
+        conflict, so nothing is published and the branch stays OPEN. Otherwise the merged files are published to
+        main through the ordinary publish pipeline (migrations, DDL and activation all apply as normal) and the
+        branch is marked MERGED.
+      responses:
+        '200':
+          description: Merged and published (see result.publish), or conflicts were found (see result.conflicts)
+            and nothing changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MergeResult'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          description: 'PERMISSION_DENIED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Conflicts found, or the branch was not OPEN; see MergeResult.conflicts for the first case.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MergeResult'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/objectTypes:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    get:
+      operationId: listObjectTypes
+      summary: List object types
+      tags:
+      - metadata
+      parameters:
+      - name: version
+        in: query
+        required: false
+        description: Read this version instead of the active one.
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          description: Object types by apiName.
+          headers:
+            X-Ontology-Version:
+              description: Ontology version the response was computed against.
+              schema:
+                type: integer
+                format: int64
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObjectTypeList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/objectTypes/{apiName}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: apiName
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getObjectType
+      summary: Get an object type
+      tags:
+      - metadata
+      parameters:
+      - name: version
+        in: query
+        required: false
+        description: Read this version instead of the active one.
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          description: The object type.
+          headers:
+            X-Ontology-Version:
+              description: Ontology version the response was computed against.
+              schema:
+                type: integer
+                format: int64
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObjectType'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/actionTypes:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    get:
+      operationId: listActionTypes
+      summary: List action types
+      tags:
+      - metadata
+      parameters:
+      - name: version
+        in: query
+        required: false
+        description: Read this version instead of the active one.
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          description: Action types by apiName.
+          headers:
+            X-Ontology-Version:
+              description: Ontology version the response was computed against.
+              schema:
+                type: integer
+                format: int64
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActionTypeList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/actionTypes/{apiName}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: apiName
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getActionType
+      summary: Get an action type with its parameter schema
+      tags:
+      - metadata
+      parameters:
+      - name: version
+        in: query
+        required: false
+        description: Read this version instead of the active one.
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          description: The action type.
+          headers:
+            X-Ontology-Version:
+              description: Ontology version the response was computed against.
+              schema:
+                type: integer
+                format: int64
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActionTypeDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: OIDC access token (ONTO_OIDC_ISSUER / ONTO_OIDC_AUDIENCE). Development deployments with ONTO_AUTH_DEV_HEADERS=true
+        accept the X-Actor headers instead.
+  schemas:
+    Error:
+      type: object
+      required:
+      - errorCode
+      - message
+      properties:
+        errorCode:
+          type: string
+          description: Stable machine-readable code, e.g. OBJECT_NOT_FOUND, PERMISSION_DENIED, RATE_LIMITED.
+        message:
+          type: string
+          description: Human-readable explanation.
+        details:
+          type: object
+          additionalProperties: true
+          description: Code-specific details (e.g. problems, actionRid, retryAfterSeconds).
+    SourceFile:
+      type: object
+      required:
+      - path
+      - content
+      properties:
+        path:
+          type: string
+        content:
+          type: string
+          description: YAML source.
+    CreateBranchInput:
+      type: object
+      required:
+      - name
+      properties:
+        name:
+          type: string
+          description: Must not be "main".
+    Branch:
+      type: object
+      properties:
+        ontology:
+          type: string
+        name:
+          type: string
+        parentBranch:
+          type: string
+        baseVersion:
+          type: integer
+          format: int64
+        headVersion:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum:
+          - OPEN
+          - MERGED
+          - CLOSED
+        mergedVersion:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        createdBy:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    BranchList:
+      type: object
+      properties:
+        branches:
+          type: array
+          items:
+            $ref: '#/components/schemas/Branch'
+    MergeConflict:
+      type: object
+      description: One file both main and the branch changed, differently, since the branch's base.
+      properties:
+        path:
+          type: string
+        base:
+          type:
+          - string
+          - 'null'
+        ours:
+          type:
+          - string
+          - 'null'
+        theirs:
+          type:
+          - string
+          - 'null'
+    MergeResult:
+      type: object
+      properties:
+        conflicts:
+          type:
+          - array
+          - 'null'
+          items:
+            $ref: '#/components/schemas/MergeConflict'
+        publish:
+          $ref: '#/components/schemas/PublishResult'
+    PublishInput:
+
+      type: object
+      required:
+      - files
+      properties:
+        ontology:
+          type: string
+          description: Ignored; taken from the path.
+        gitCommit:
+          type: string
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/SourceFile'
+        dryRun:
+          type: boolean
+          default: false
+        allowConstraintTightening:
+          type: boolean
+          default: false
+        confirmDropAllEdits:
+          type: array
+          items:
+            type: string
+          description: Object types whose dropAllEdits migration may run in this publish. Without it the publish
+            is rejected with MIGRATION_CONFIRMATION_REQUIRED (409).
+    Diagnostic:
+      type: object
+      required:
+      - code
+      - severity
+      - message
+      properties:
+        code:
+          type: string
+        severity:
+          type: string
+        message:
+          type: string
+        path:
+          type: string
+        pos:
+          type: object
+          additionalProperties: true
+    Change:
+      type: object
+      required:
+      - kind
+      - path
+      - breaking
+      properties:
+        kind:
+          type: string
+        path:
+          type: string
+        breaking:
+          type: boolean
+        detail:
+          type: string
+    ChangeSet:
+      type: object
+      properties:
+        changes:
+          type:
+          - array
+          - 'null'
+          items:
+            $ref: '#/components/schemas/Change'
+    PublishResult:
+      type: object
+      required:
+      - version
+      - status
+      - changeset
+      - reused
+      properties:
+        version:
+          type: integer
+          format: int64
+        status:
+          type: string
+        changeset:
+          $ref: '#/components/schemas/ChangeSet'
+        diagnostics:
+          type: array
+          items:
+            $ref: '#/components/schemas/Diagnostic'
+        reused:
+          type: boolean
+          description: Same checksum as an existing version (200 instead of 201).
+        migrations:
+          type: array
+          items:
+            $ref: '#/components/schemas/MigrationStep'
+          description: What the publish did (or, for a dry run, would do) with each declared migration.
+    MigrationStep:
+      type: object
+      required:
+      - key
+      - type
+      - status
+      properties:
+        key:
+          type: string
+        type:
+          type: string
+          enum:
+          - renameProperty
+          - dropProperty
+          - castProperty
+          - backfill
+          - dropObjectType
+          - dropAllEdits
+        objectType:
+          type: string
+        status:
+          type: string
+          enum:
+          - PENDING
+          - APPLIED
+          - SKIPPED
+          - ALREADY_APPLIED
+        requiresConfirmation:
+          type: boolean
+        details:
+          type: object
+          additionalProperties: true
+    AppliedMigration:
+      type: object
+      required:
+      - key
+      - type
+      - version
+      - status
+      - appliedBy
+      - appliedAt
+      properties:
+        key:
+          type: string
+        type:
+          type: string
+        objectType:
+          type: string
+        version:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum:
+          - APPLIED
+          - SKIPPED
+        appliedBy:
+          type: string
+        appliedAt:
+          type: string
+          format: date-time
+        details:
+          type: object
+          additionalProperties: true
+    AppliedMigrationList:
+      type: object
+      required:
+      - migrations
+      properties:
+        migrations:
+          type: array
+          items:
+            $ref: '#/components/schemas/AppliedMigration'
+    Version:
+      type: object
+      required:
+      - ontology
+      - version
+      - checksum
+      - status
+      properties:
+        ontology:
+          type: string
+        version:
+          type: integer
+          format: int64
+        gitCommit:
+          type: string
+        checksum:
+          type: string
+        status:
+          type: string
+        compiled:
+          $ref: '#/components/schemas/CompiledOntology'
+        changeset:
+          $ref: '#/components/schemas/ChangeSet'
+        publishedBy:
+          type: string
+        publishedAt:
+          type: string
+          format: date-time
+    VersionList:
+      type: object
+      required:
+      - versions
+      properties:
+        versions:
+          type: array
+          items:
+            $ref: '#/components/schemas/Version'
+    CompiledOntology:
+      type: object
+      description: The compiled ontology (see internal/spec CompiledOntology).
+      required:
+      - apiName
+      - version
+      - objectTypes
+      - linkTypes
+      - actionTypes
+      properties:
+        apiName:
+          type: string
+        displayName:
+          type: string
+        version:
+          type: integer
+          format: int64
+        checksum:
+          type: string
+        objectTypes:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/ObjectType'
+        linkTypes:
+          type: object
+          additionalProperties: true
+        actionTypes:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/ActionType'
+        valueTypes:
+          type: object
+          additionalProperties: true
+      additionalProperties: true
+    ObjectType:
+      type: object
+      required:
+      - apiName
+      - primaryKey
+      - properties
+      properties:
+        apiName:
+          type: string
+        displayName:
+          type: string
+        primaryKey:
+          type: string
+        titleProperty:
+          type: string
+        properties:
+          type: object
+          additionalProperties: true
+        propertyOrder:
+          type: array
+          items:
+            type: string
+      additionalProperties: true
+    ActionType:
+      type: object
+      required:
+      - apiName
+      - parameters
+      properties:
+        apiName:
+          type: string
+        displayName:
+          type: string
+        description:
+          type: string
+        parameters:
+          type: object
+          additionalProperties: true
+        paramOrder:
+          type: array
+          items:
+            type: string
+      additionalProperties: true
+    ActionTypeDetail:
+      type: object
+      required:
+      - actionType
+      - parametersSchema
+      properties:
+        actionType:
+          $ref: '#/components/schemas/ActionType'
+        parametersSchema:
+          type: object
+          additionalProperties: true
+          description: 'The parameters as a JSON Schema object (objectRef: string with x-object-type).'
+    ObjectTypeList:
+      type: object
+      required:
+      - objectTypes
+      properties:
+        objectTypes:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/ObjectType'
+    ActionTypeList:
+      type: object
+      required:
+      - actionTypes
+      properties:
+        actionTypes:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/ActionType'
+    Activated:
+      type: object
+      required:
+      - ontology
+      - activeVersion
+      properties:
+        ontology:
+          type: string
+        activeVersion:
+          type: integer
+          format: int64
+  responses:
+    BadRequest:
+      description: The request is malformed (INVALID_BODY, INVALID_QUERY, INVALID_VERSION, ...).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthenticated:
+      description: No valid credentials (UNAUTHENTICATED).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Not found, or not visible to the caller.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: Conflict with the current state.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Internal:
+      description: Unexpected server error (INTERNAL).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'

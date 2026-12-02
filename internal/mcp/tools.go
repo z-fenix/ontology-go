@@ -5,18 +5,20 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/spec"
 )
 
 // Read-only tool names.
 const (
-	ToolDescribe  = "ontology_describe"
-	ToolGet       = "objects_get"
-	ToolLinks     = "objects_links"
-	ToolSearch    = "objects_search"
-	ToolAggregate = "objects_aggregate"
-	ToolValidate  = "action_validate"
-	actionPrefix  = "action_"
+	ToolDescribe       = "ontology_describe"
+	ToolGet            = "objects_get"
+	ToolLinks          = "objects_links"
+	ToolSearch         = "objects_search"
+	ToolAggregate      = "objects_aggregate"
+	ToolSemanticSearch = "objects_semantic_search"
+	ToolValidate       = "action_validate"
+	actionPrefix       = "action_"
 )
 
 func readOnly(title string) map[string]any {
@@ -102,6 +104,32 @@ func readTools(ont *spec.CompiledOntology) []Tool {
 				"objectType"),
 			Annotations: readOnly("Aggregate objects")},
 	}
+}
+
+// semanticSearchTypes returns the object types a vector (k-NN) query can target: search enabled
+// and at least one vector(N)+derivedFrom property.
+func semanticSearchTypes(ont *spec.CompiledOntology) []string {
+	var out []string
+	for name := range ont.ObjectTypes {
+		ot := ont.ObjectTypes[name]
+		if ot.Search != nil && ot.Search.Enabled && len(search.VectorProperties(ot)) > 0 {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// semanticSearchTool, when at least one object type supports it (see semanticSearchTypes), lets
+// an agent search by meaning rather than exact text. Not advertised at all otherwise, so a server
+// without any such object type (every example and test ontology, today) behaves exactly as before.
+func semanticSearchTool(types []string) Tool {
+	objType := map[string]any{"type": "string", "enum": types, "description": "Object type apiName"}
+	return Tool{Name: ToolSemanticSearch, Title: "Semantic search",
+		Description: "Find objects of one type by meaning rather than exact words (embeds query, then a vector/k-NN search).",
+		InputSchema: schema(map[string]any{"objectType": objType, "query": map[string]any{"type": "string"},
+			"k": map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 10}}, "objectType", "query"),
+		Annotations: readOnly("Semantic search")}
 }
 
 // exposedActions returns the actions marked ai.exposeToAgents, sorted by name.
@@ -235,10 +263,14 @@ func validateTool(actions []*spec.ActionType) Tool {
 		Annotations: readOnly("Validate an action")}
 }
 
-// BuildTools returns the tool list in deterministic order: read tools, then one tool per exposed
-// action. action_validate is included only when at least one action is exposed.
+// BuildTools returns the tool list in deterministic order: read tools, objects_semantic_search
+// (only if the ontology has a type that supports it), then one tool per exposed action.
+// action_validate is included only when at least one action is exposed.
 func BuildTools(ont *spec.CompiledOntology) []Tool {
 	tools := readTools(ont)
+	if types := semanticSearchTypes(ont); len(types) > 0 {
+		tools = append(tools, semanticSearchTool(types))
+	}
 	actions := exposedActions(ont)
 	if len(actions) > 0 {
 		tools = append(tools, validateTool(actions))

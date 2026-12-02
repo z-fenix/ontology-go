@@ -246,11 +246,20 @@ WHERE action_rid=$1`, in.ActionRID, resJSON); err != nil {
 }
 
 // effectRequest is the audit form of an effect (no secrets: auth holds only the secret reference).
+// notifyRequest is how a notification is stored in edits.side_effect_run.request. Rows written
+// before notifications carried data have only notifyTo and template, which still decode.
+type notifyRequest struct {
+	NotifyTo   string         `json:"notifyTo"`
+	Template   string         `json:"template"`
+	ActionType string         `json:"actionType,omitempty"`
+	Data       map[string]any `json:"data,omitempty"`
+}
+
 func effectRequest(ef PlannedEffect) any {
 	if ef.Request != nil {
 		return ef.Request
 	}
-	return map[string]string{"notifyTo": ef.NotifyTo, "template": ef.Template}
+	return notifyRequest{NotifyTo: ef.NotifyTo, Template: ef.Template, ActionType: ef.ActionType, Data: ef.NotifyData}
 }
 
 // LoadPlan returns a reserved or committed run's plan.
@@ -289,9 +298,9 @@ WHERE action_rid = $1 AND mode = 'SIDE_EFFECT' ORDER BY id`, actionRID)
 				return nil, err
 			}
 		} else if len(req) > 0 {
-			var n struct{ NotifyTo, Template string }
+			var n notifyRequest
 			_ = json.Unmarshal(req, &n)
-			ef.NotifyTo, ef.Template = n.NotifyTo, n.Template
+			ef.NotifyTo, ef.Template, ef.ActionType, ef.NotifyData = n.NotifyTo, n.Template, n.ActionType, n.Data
 		}
 		out = append(out, ef)
 	}

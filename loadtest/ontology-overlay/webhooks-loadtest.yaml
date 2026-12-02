@@ -1,0 +1,13 @@
+webhooks:
+  - name: mro_assign_loadtest
+    method: POST
+    url: "http://localhost:1080/api/work-orders/{{workOrder.workOrderId}}/assign"
+    auth: { type: none }
+    body:
+      technician: "{{technician.technicianId}}"
+      note: "{{note}}"
+    timeoutMs: 2000
+    retry: { max: 1 }
+    compensate:
+      method: POST
+      url: "http://localhost:1080/api/work-orders/{{workOrder.workOrderId}}/unassign"

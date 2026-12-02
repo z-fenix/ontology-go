@@ -77,6 +77,19 @@ func (f *fakeStore) Links(_ context.Context, _ *spec.CompiledOntology, from objs
 
 func (f *fakeStore) Search(_ context.Context, _ *spec.CompiledOntology, typ string, q objstore.SearchQuery) ([]*objstore.Object, bool, error) {
 	all := f.ofType(typ)
+	if q.RestrictPKs != nil {
+		keep := map[string]bool{}
+		for _, pk := range q.RestrictPKs {
+			keep[pk] = true
+		}
+		var in []*objstore.Object
+		for _, o := range all {
+			if keep[o.Ref.PK] {
+				in = append(in, o)
+			}
+		}
+		all = in
+	}
 	if q.Offset >= len(all) {
 		return nil, false, nil
 	}

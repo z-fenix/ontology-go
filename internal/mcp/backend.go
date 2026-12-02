@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/acme/ontology/internal/platform/obs"
 )
 
 // forwardedHeaders carry the caller's identity to the backend services, which perform all
@@ -23,6 +25,10 @@ type Backend struct {
 	ActionURL string
 	Ontology  string
 	HTTP      *http.Client
+	// Exchange, when set, replaces the caller's bearer token with one issued for the backends
+	// (RFC 8693). Without it the caller's Authorization header is forwarded as is, which is only
+	// correct when the backends accept the token's audience (development, or one shared audience).
+	Exchange *TokenExchange
 }
 
 // BackendError is a non-2xx response from a backend service.
@@ -59,12 +65,21 @@ func (b *Backend) call(ctx context.Context, from http.Header, method, base, path
 			req.Header.Set(h, v)
 		}
 	}
+	if b.Exchange != nil {
+		if tok := bearerToken(from.Get("Authorization")); tok != "" {
+			backendToken, err := b.Exchange.Exchange(ctx, tok)
+			if err != nil {
+				return nil, &BackendError{Status: http.StatusUnauthorized, Code: "TOKEN_EXCHANGE_FAILED", Message: err.Error()}
+			}
+			req.Header.Set("Authorization", "Bearer "+backendToken)
+		}
+	}
 	for k, v := range extra {
 		req.Header.Set(k, v)
 	}
 	client := b.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = obs.Client(30 * time.Second)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -125,6 +140,11 @@ func (b *Backend) Search(ctx context.Context, h http.Header, typ string, body ma
 // Aggregate runs an aggregation.
 func (b *Backend) Aggregate(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error) {
 	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectsPath(typ, "aggregate"), body, nil)
+}
+
+// SemanticSearch runs a vector (k-NN) search (Spec 4.2).
+func (b *Backend) SemanticSearch(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectsPath(typ, "search", "semantic"), body, nil)
 }
 
 // Validate checks an action's parameters and submission criteria without writing anything.

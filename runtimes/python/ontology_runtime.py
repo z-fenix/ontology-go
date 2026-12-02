@@ -20,12 +20,21 @@ any other exception is reported as FUNCTION_FAILED.
 
 import json
 import os
+import threading
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 _FUNCTIONS = {}
 MAX_REQUEST = 8 << 20
+
+# Per-call isolation (Spec 5.3). All four are read once by serve(); see runtimes/README.md.
+#   ONTO_RUNTIME_MAX_CONCURRENCY   calls in flight at once, 0 = unlimited (default 0)
+#   ONTO_RUNTIME_CALL_TIMEOUT      seconds before a call is abandoned and 504 returned (default 0 = unlimited)
+#   ONTO_RUNTIME_ISOLATE_PROCESS   "true": run each call in its own forked subprocess with
+#                                   resource limits, instead of the request-handling thread
+#   ONTO_RUNTIME_MAX_CPU_SECONDS / ONTO_RUNTIME_MAX_MEMORY_MB  only used in that process-isolated mode
 
 
 class Rejected(Exception):
@@ -159,8 +168,53 @@ def invoke(req):
     return 200, {"edits": list(edits or [])}
 
 
+def _isolated_invoke(req, cpu_seconds, max_memory_mb):
+    """Runs invoke(req) in a fresh forked subprocess with resource limits, for
+    ONTO_RUNTIME_ISOLATE_PROCESS=true. Only available on platforms with fork (Linux/macOS, i.e.
+    every container this runtime ships for); import is deferred so the module still loads on
+    platforms without it.
+    """
+    import multiprocessing
+
+    def _worker(conn):
+        try:
+            import resource
+
+            if cpu_seconds > 0:
+                resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds))
+            if max_memory_mb > 0:
+                limit = max_memory_mb * 1024 * 1024
+                resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+        except (ImportError, ValueError, OSError):
+            pass  # resource limits are best-effort; still run the call unconstrained
+        try:
+            conn.send(invoke(req))
+        except Exception as e:  # noqa: BLE001 - must not leave the parent waiting forever
+            conn.send((500, {"message": "isolated call failed: %s: %s" % (type(e).__name__, e)}))
+        finally:
+            conn.close()
+
+    ctx = multiprocessing.get_context("fork")
+    parent_conn, child_conn = ctx.Pipe(duplex=False)
+    proc = ctx.Process(target=_worker, args=(child_conn,), daemon=True)
+    proc.start()
+    child_conn.close()
+    return proc, parent_conn
+
+
 class _Handler(BaseHTTPRequestHandler):
     token = ""
+    # Configured once by serve(); see the ONTO_RUNTIME_* constants documented at the top.
+    semaphore = None
+    call_timeout = 0
+    isolate_process = False
+    cpu_seconds = 0
+    max_memory_mb = 0
+    # Reused across calls in the (default) non-isolated mode, so a timed-out call's thread is
+    # abandoned rather than the pool being recreated; Python gives no safe way to kill a thread,
+    # so an abandoned call keeps running until it finishes on its own. The isolated-process mode
+    # does not have this limitation: a timed-out subprocess is terminated outright.
+    _executor = None
 
     def _send(self, status, body):
         raw = json.dumps(body, default=str).encode()
@@ -175,6 +229,32 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, {"functions": sorted(_FUNCTIONS)})
         else:
             self._send(404, {"message": "not found"})
+
+    def _dispatch(self, req):
+        """Runs req through invoke(), honouring the configured concurrency limit, call timeout
+        and (optionally) process isolation. Always returns a (status, body) pair.
+        """
+        if self.isolate_process:
+            proc, conn = _isolated_invoke(req, self.cpu_seconds, self.max_memory_mb)
+            try:
+                if conn.poll(self.call_timeout or None):
+                    return conn.recv()
+                proc.terminate()
+                proc.join(1)
+                return 504, {"message": "function exceeded ONTO_RUNTIME_CALL_TIMEOUT (%ss)" % self.call_timeout}
+            finally:
+                conn.close()
+                if proc.is_alive():
+                    proc.kill()
+        if not self.call_timeout:
+            return invoke(req)
+        future = self._executor.submit(invoke, req)
+        try:
+            return future.result(timeout=self.call_timeout)
+        except FutureTimeoutError:
+            return 504, {"message": "function exceeded ONTO_RUNTIME_CALL_TIMEOUT (%ss); it keeps "
+                                     "running in the background (Python cannot kill a thread) but "
+                                     "its result is discarded" % self.call_timeout}
 
     def do_POST(self):
         if self.token and self.headers.get("Authorization") != "Bearer " + self.token:
@@ -193,16 +273,45 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(400, {"message": "invalid JSON"})
             return
         req["ref"] = urllib.request.unquote(self.path[len("/functions/"):])
-        self._send(*invoke(req))
+
+        if self.semaphore is not None and not self.semaphore.acquire(blocking=False):
+            self._send(503, {"message": "at ONTO_RUNTIME_MAX_CONCURRENCY; try again shortly"})
+            return
+        try:
+            self._send(*self._dispatch(req))
+        finally:
+            if self.semaphore is not None:
+                self.semaphore.release()
 
     def log_message(self, fmt, *args):  # quieter than the default stderr access log
         if os.environ.get("ONTO_RUNTIME_ACCESS_LOG"):
             super().log_message(fmt, *args)
 
 
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
 def serve(host="0.0.0.0", port=9100, token=None):
-    """Serves registered functions. token defaults to ONTO_FUNCTION_RUNTIME_TOKEN."""
+    """Serves registered functions. token defaults to ONTO_FUNCTION_RUNTIME_TOKEN. The isolation
+    settings (concurrency, call timeout, process isolation) default to the ONTO_RUNTIME_*
+    environment variables documented at the top of this module; pass them explicitly to
+    override.
+    """
     _Handler.token = token if token is not None else os.environ.get("ONTO_FUNCTION_RUNTIME_TOKEN", "")
+    max_concurrency = _env_int("ONTO_RUNTIME_MAX_CONCURRENCY", 0)
+    _Handler.semaphore = threading.Semaphore(max_concurrency) if max_concurrency > 0 else None
+    _Handler.call_timeout = _env_int("ONTO_RUNTIME_CALL_TIMEOUT", 0)
+    _Handler.isolate_process = os.environ.get("ONTO_RUNTIME_ISOLATE_PROCESS", "").lower() == "true"
+    _Handler.cpu_seconds = _env_int("ONTO_RUNTIME_MAX_CPU_SECONDS", 0)
+    _Handler.max_memory_mb = _env_int("ONTO_RUNTIME_MAX_MEMORY_MB", 0)
+    if _Handler.call_timeout and not _Handler.isolate_process:
+        _Handler._executor = ThreadPoolExecutor(max_workers=max_concurrency if max_concurrency > 0 else 8)
     srv = ThreadingHTTPServer((host, port), _Handler)
-    print("python function runtime on %s:%d: %s" % (host, port, ", ".join(sorted(_FUNCTIONS)) or "(none)"))
+    print("python function runtime on %s:%d: %s (maxConcurrency=%s callTimeout=%ss isolateProcess=%s)" % (
+        host, port, ", ".join(sorted(_FUNCTIONS)) or "(none)",
+        max_concurrency or "unlimited", _Handler.call_timeout or "unlimited", _Handler.isolate_process))
     srv.serve_forever()

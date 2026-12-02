@@ -1,0 +1,5 @@
+interfaceType:
+  apiName: StatusTracked
+  displayName: 有状态跟踪的对象
+  properties:
+    status: { type: string }

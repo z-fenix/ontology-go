@@ -6,6 +6,7 @@
 // to { runtime: typescript, ref: groundAircraft }.
 
 import { randomUUID } from "node:crypto";
+import { isMainThread } from "node:worker_threads";
 import { edit, register, Rejected, serve, type Edit } from "./runtime.ts";
 
 register("groundAircraft", async (ctx) => {
@@ -21,6 +22,9 @@ register("groundAircraft", async (ctx) => {
   return edits;
 });
 
-if (process.argv[1]?.endsWith("example_functions.ts")) {
+// isMainThread is false when ONTO_RUNTIME_ISOLATE_WORKER=true re-imports this file inside a
+// worker_bootstrap.ts Worker to pick up the register() call above; that worker must not also
+// try to bind this HTTP server, hence the guard (see worker_bootstrap.ts).
+if (isMainThread && process.argv[1]?.endsWith("example_functions.ts")) {
   serve({ port: Number(process.env.PORT ?? 9200) });
 }

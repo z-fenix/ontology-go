@@ -1,0 +1,123 @@
+{{- $root := . -}}
+{{- $fullname := include "ontology.fullname" . -}}
+{{- range $rname, $rt := .Values.runtimes }}
+{{- if $rt.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-runtime-{{ $rname }}
+  labels:
+    {{- include "ontology.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: runtime-{{ $rname }}
+    app.kubernetes.io/part-of: ontology-function-runtime
+spec:
+  replicas: {{ $rt.replicas | default 1 }}
+  selector:
+    matchLabels:
+      {{- include "ontology.selectorLabels" $root | nindent 6 }}
+      app.kubernetes.io/component: runtime-{{ $rname }}
+  template:
+    metadata:
+      labels:
+        {{- include "ontology.selectorLabels" $root | nindent 8 }}
+        app.kubernetes.io/component: runtime-{{ $rname }}
+        app.kubernetes.io/part-of: ontology-function-runtime
+    spec:
+      # Function code needs no Kubernetes API access.
+      automountServiceAccountToken: false
+      {{- with $root.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml $root.Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: runtime
+          image: "{{ $rt.image.repository }}:{{ default $root.Chart.AppVersion $rt.image.tag }}"
+          env:
+            - name: PORT
+              value: {{ $rt.port | quote }}
+            {{- with $root.Values.secrets.existingSecret }}
+            # Only the runtime token, never the whole Secret: runtimes run user code.
+            - name: ONTO_FUNCTION_RUNTIME_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: ONTO_FUNCTION_RUNTIME_TOKEN
+                  optional: true
+            {{- end }}
+            {{- /* Per-call isolation (Spec 5.3); unset values keep the runtime's own defaults. */}}
+            {{- with $rt.isolation }}
+            {{- if .maxConcurrency }}
+            - name: ONTO_RUNTIME_MAX_CONCURRENCY
+              value: {{ .maxConcurrency | quote }}
+            {{- end }}
+            {{- if .callTimeoutSeconds }}
+            # Python reads seconds, TypeScript reads milliseconds; setting both is harmless since
+            # each runtime only looks at the one it understands.
+            - name: ONTO_RUNTIME_CALL_TIMEOUT
+              value: {{ .callTimeoutSeconds | quote }}
+            - name: ONTO_RUNTIME_CALL_TIMEOUT_MS
+              value: {{ mul (.callTimeoutSeconds | int) 1000 | quote }}
+            {{- end }}
+            {{- if .isolateProcess }}
+            - name: ONTO_RUNTIME_ISOLATE_PROCESS
+              value: "true"
+            - name: ONTO_RUNTIME_ISOLATE_WORKER
+              value: "true"
+            {{- end }}
+            {{- if .maxCpuSeconds }}
+            - name: ONTO_RUNTIME_MAX_CPU_SECONDS
+              value: {{ .maxCpuSeconds | quote }}
+            {{- end }}
+            {{- if .maxMemoryMb }}
+            - name: ONTO_RUNTIME_MAX_MEMORY_MB
+              value: {{ .maxMemoryMb | quote }}
+            {{- end }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ $rt.port }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          {{- with $rt.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml $root.Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-runtime-{{ $rname }}
+  labels:
+    {{- include "ontology.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: runtime-{{ $rname }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "ontology.selectorLabels" $root | nindent 4 }}
+    app.kubernetes.io/component: runtime-{{ $rname }}
+  ports:
+    - name: http
+      port: {{ $rt.port }}
+      targetPort: http
+{{- end }}
+{{- end }}

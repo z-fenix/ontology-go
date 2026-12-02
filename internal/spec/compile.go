@@ -14,7 +14,8 @@ import (
 const MaxPropertiesPerObjectType = 500
 
 var knownKinds = []string{"ontology", "valueTypes", "objectType", "objectTypes", "linkTypes",
-	"actionType", "actionTypes", "webhooks", "migrations"}
+	"actionType", "actionTypes", "webhooks", "migrations", "interfaceType", "interfaceTypes",
+	"automationType", "automationTypes"}
 
 type located[T any] struct {
 	v    T
@@ -59,6 +60,16 @@ type rawObjectType struct {
 	TitleProperty string         `yaml:"titleProperty"`
 	Datasource    *rawDatasource `yaml:"datasource"`
 	Authz         *ObjectAuthz   `yaml:"authz"`
+	PKReuse       string         `yaml:"pkReuse"`
+	Search        *SearchConfig  `yaml:"search"`
+	// Implements lists the interface types (Spec 7.2) this object type satisfies.
+	Implements []string `yaml:"implements"`
+}
+
+// rawInterfaceType is the YAML shape of an `interfaceType`/`interfaceTypes` block.
+type rawInterfaceType struct {
+	APIName     string `yaml:"apiName"`
+	DisplayName string `yaml:"displayName"`
 }
 
 type rawLinkSide struct {
@@ -86,6 +97,12 @@ type compiler struct {
 	migrations  []located[Migration]
 	linkNames   map[string]map[string]string // objectType -> navigation name -> link apiName
 	out         *CompiledOntology
+	// interfaceTypes holds interfaceType/interfaceTypes blocks, compiled before object types so
+	// that an object type's `implements` list can be checked against known interfaces.
+	interfaceTypes []located[rawInterfaceType]
+	// automationTypes holds automationType/automationTypes blocks, compiled last (after action
+	// types) so action.type can be checked against known action types.
+	automationTypes []located[rawAutomationType]
 }
 
 // Compile turns loaded files into a CompiledOntology, collecting all diagnostics.
@@ -94,12 +111,14 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 	c := &compiler{
 		linkNames: map[string]map[string]string{},
 		out: &CompiledOntology{
-			Connectors:  map[string]Connector{},
-			ValueTypes:  map[string]*ValueType{},
-			ObjectTypes: map[string]*ObjectType{},
-			LinkTypes:   map[string]*LinkType{},
-			ActionTypes: map[string]*ActionType{},
-			Webhooks:    map[string]*Webhook{},
+			Connectors:     map[string]Connector{},
+			ValueTypes:     map[string]*ValueType{},
+			ObjectTypes:    map[string]*ObjectType{},
+			InterfaceTypes: map[string]*InterfaceType{},
+			LinkTypes:      map[string]*LinkType{},
+			ActionTypes:    map[string]*ActionType{},
+			Webhooks:       map[string]*Webhook{},
+			Automations:    map[string]*AutomationType{},
 		},
 	}
 	for _, f := range files {
@@ -108,6 +127,9 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 	c.compileOntology()
 	for _, l := range c.valueTypes {
 		c.compileValueType(l)
+	}
+	for _, l := range c.interfaceTypes {
+		c.compileInterfaceType(l)
 	}
 	for _, l := range c.objectTypes {
 		c.compileObjectType(l)
@@ -121,8 +143,11 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 	for _, l := range c.actionTypes {
 		c.compileActionType(l)
 	}
-	for _, l := range c.migrations {
-		c.compileMigration(l)
+	for _, l := range c.automationTypes {
+		c.compileAutomationType(l)
+	}
+	for i, l := range c.migrations {
+		c.compileMigration(l, i)
 	}
 	if !c.diags.HasErrors(false) {
 		sum, err := checksum(c.out)
@@ -193,6 +218,14 @@ func (c *compiler) collect(f *File) {
 		c.addObjectType(f, val)
 	case "objectTypes":
 		c.eachItem(f, val, "objectTypes", func(n *yaml.Node) { c.addObjectType(f, n) })
+	case "interfaceType":
+		c.addInterfaceType(f, val)
+	case "interfaceTypes":
+		c.eachItem(f, val, "interfaceTypes", func(n *yaml.Node) { c.addInterfaceType(f, n) })
+	case "automationType":
+		c.addAutomationType(f, val)
+	case "automationTypes":
+		c.eachItem(f, val, "automationTypes", func(n *yaml.Node) { c.addAutomationType(f, n) })
 	case "linkTypes":
 		c.eachItem(f, val, "linkTypes", func(n *yaml.Node) {
 			var r rawLinkType
@@ -235,6 +268,20 @@ func (c *compiler) addObjectType(f *File, n *yaml.Node) {
 	var r rawObjectType
 	if c.decode(f.Path, n, &r, "objectType") {
 		c.objectTypes = append(c.objectTypes, located[rawObjectType]{r, n, f.Path})
+	}
+}
+
+func (c *compiler) addInterfaceType(f *File, n *yaml.Node) {
+	var r rawInterfaceType
+	if c.decode(f.Path, n, &r, "interfaceType") {
+		c.interfaceTypes = append(c.interfaceTypes, located[rawInterfaceType]{r, n, f.Path})
+	}
+}
+
+func (c *compiler) addAutomationType(f *File, n *yaml.Node) {
+	var r rawAutomationType
+	if c.decode(f.Path, n, &r, "automationType") {
+		c.automationTypes = append(c.automationTypes, located[rawAutomationType]{r, n, f.Path})
 	}
 }
 
@@ -299,7 +346,7 @@ func (c *compiler) compileValueType(l located[rawValueType]) {
 func (c *compiler) compileObjectType(l located[rawObjectType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "objectTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "primaryKey", "titleProperty", "properties", "datasource", "authz")
+	c.checkKeys(f, n, p, "apiName", "displayName", "primaryKey", "titleProperty", "properties", "datasource", "authz", "pkReuse", "search", "implements")
 	if !reTypeName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "object type apiName %q must match %s", r.APIName, reTypeName)
 	}
@@ -314,11 +361,20 @@ func (c *compiler) compileObjectType(l located[rawObjectType]) {
 		TitleProperty: r.TitleProperty,
 		Properties:    map[string]*Property{},
 		Authz:         r.Authz,
+		PKReuse:       PKReuse(r.PKReuse),
+		Search:        r.Search,
 		TableName:     "obj." + ToSnake(r.APIName),
 		Pos:           posOf(f, n),
+		// Implements is also kept on raw r so checkImplements can report precise field positions.
+		Implements: r.Implements,
 	}
 	if ot.DisplayName == "" {
 		ot.DisplayName = r.APIName
+	}
+	switch ot.PKReuse {
+	case "", PKReuseAllow, PKReuseForbid:
+	default:
+		c.errf("OT016", fieldPos(f, n, "pkReuse"), p+".pkReuse", "pkReuse must be allow or forbid; got %q", ot.PKReuse)
 	}
 	c.out.ObjectTypes[r.APIName] = ot
 
@@ -327,6 +383,41 @@ func (c *compiler) compileObjectType(l located[rawObjectType]) {
 	c.assignColumns(p, ot)
 	c.checkPrimaryKeyAndTitle(f, n, p, ot)
 	c.checkAuthz(f, n, p, ot)
+	c.checkSearch(f, n, p, ot)
+	c.checkImplements(f, n, p, ot, r.Implements)
+}
+
+// checkSearch validates search.textFields (Spec 4.2): each must be an existing string property
+// that is not excluded from the index by sensitivity (see Property.Indexable), and a disabled
+// search block (or none at all) must not declare them — a leftover textFields entry would
+// silently do nothing, which is exactly the kind of mistake OT017 exists to catch.
+func (c *compiler) checkSearch(f string, n *yaml.Node, p string, ot *ObjectType) {
+	if ot.Search == nil {
+		return
+	}
+	sp := p + ".search"
+	pos := fieldPos(f, n, "search")
+	if !ot.Search.Enabled && len(ot.Search.TextFields) > 0 {
+		c.errf("OT017", pos, sp+".textFields", "textFields is set but search.enabled is false")
+		return
+	}
+	seen := map[string]bool{}
+	for _, name := range ot.Search.TextFields {
+		if seen[name] {
+			c.errf("OT017", pos, sp+".textFields", "textFields lists %q more than once", name)
+			continue
+		}
+		seen[name] = true
+		prop := ot.Properties[name]
+		switch {
+		case prop == nil:
+			c.errf("OT017", pos, sp+".textFields", "%s has no property %q%s", ot.APIName, name, didYouMean(name, ot.PropertyOrder))
+		case prop.Type.Base != TString:
+			c.errf("OT017", pos, sp+".textFields", "%s.%s is %s, not string; only string properties can be full-text indexed", ot.APIName, name, prop.Type.Base)
+		case !prop.Indexable():
+			c.errf("OT017", pos, sp+".textFields", "%s.%s has sensitivity %s, which is never indexed (max is %s)", ot.APIName, name, prop.Sensitivity, IndexSensitivityMax)
+		}
+	}
 }
 
 func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *ObjectType) {

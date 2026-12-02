@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ontology definitions: shared definitions",
+  "description": "Shared building blocks referenced by the other ontology schemas.",
+  "$defs": {
+    "typeName": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Za-z0-9]{1,63}$",
+      "description": "Object or value type apiName (PascalCase, G003)."
+    },
+    "memberName": {
+      "type": "string",
+      "pattern": "^[a-z][A-Za-z0-9]{1,63}$",
+      "description": "Property, link, parameter or action apiName (camelCase, G003)."
+    },
+    "ontologyName": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{1,63}$",
+      "description": "Ontology apiName (G003)."
+    },
+    "propertyType": {
+      "type": "string",
+      "description": "Property type: a scalar, decimal(p,s), vector(n) or array<T>.",
+      "pattern": "^\\s*(string|integer|long|double|decimal|boolean|date|timestamp|geopoint|attachment|struct|decimal\\(\\s*\\d+\\s*,\\s*\\d+\\s*\\)|vector\\(\\s*\\d+\\s*\\)|array<.+>)\\s*$"
+    },
+    "scalarType": {
+      "type": "string",
+      "enum": [
+        "string",
+        "integer",
+        "long",
+        "double",
+        "decimal",
+        "boolean",
+        "date",
+        "timestamp"
+      ]
+    },
+    "constraints": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Value constraints (VT002).",
+      "properties": {
+        "regex": {
+          "type": "string"
+        },
+        "enum": {
+          "type": "array",
+          "items": {
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "minItems": 1
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "minLength": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxLength": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "secretRef": {
+      "type": "string",
+      "pattern": "^(vault|env)://.+",
+      "description": "Secret reference (WH002)."
+    },
+    "template": {
+      "type": "string",
+      "description": "Literal or {{template}} expression."
+    },
+    "literal": {
+      "type": [
+        "string",
+        "number",
+        "integer",
+        "boolean"
+      ]
+    }
+  }
+}

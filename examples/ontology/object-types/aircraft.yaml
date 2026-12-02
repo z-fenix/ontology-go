@@ -3,6 +3,7 @@ objectType:
   displayName: 飞机
   primaryKey: tailNumber
   titleProperty: tailNumber
+  implements: [StatusTracked]
   properties:
     tailNumber:  { type: string, valueType: TailNumber, required: true }
     model:       { type: string }

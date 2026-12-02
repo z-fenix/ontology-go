@@ -16,17 +16,21 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/omsclient"
+	"github.com/acme/ontology/internal/platform/config"
+	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/spec"
 )
 
+const service = "fga-sync"
+
 func main() {
+	cfgPath := config.Flag(flag.CommandLine)
 	once := flag.Bool("once", false, "run one full reconcile and exit")
 	flag.Parse()
+	config.MustLoad(service, *cfgPath)
 	if err := run(*once); err != nil {
 		slog.Error("fga-sync", "err", err)
 		os.Exit(1)
@@ -36,11 +40,19 @@ func main() {
 func run(once bool) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	shutdown, err := obs.Setup(ctx, service)
+	if err != nil {
+		return err
+	}
+	defer obs.Flush(shutdown)
+	if !once {
+		obs.StartMetricsServer(ctx)
+	}
 	dsn, fgaURL, store := os.Getenv("ONTO_DB_DSN"), os.Getenv("ONTO_FGA_URL"), os.Getenv("ONTO_FGA_STORE_ID")
 	if dsn == "" || fgaURL == "" || store == "" {
 		return fmt.Errorf("ONTO_DB_DSN, ONTO_FGA_URL and ONTO_FGA_STORE_ID are required")
 	}
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := obs.NewPool(ctx, dsn)
 	if err != nil {
 		return err
 	}

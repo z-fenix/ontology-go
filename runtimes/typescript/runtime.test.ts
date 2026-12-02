@@ -4,8 +4,28 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { invoke, type InvocationRequest } from "./runtime.ts";
+import { fileURLToPath } from "node:url";
+import { invoke, serve, type InvocationRequest } from "./runtime.ts";
 import "./example_functions.ts";
+import "./isolation_fixture.ts";
+
+const isolationFixture = fileURLToPath(new URL("./isolation_fixture.ts", import.meta.url));
+
+async function startIsolated(opts: Parameters<typeof serve>[0]): Promise<{ port: number; close: () => void }> {
+  const server = serve({ port: 0, host: "127.0.0.1", ...opts });
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const port = (server.address() as AddressInfo).port;
+  return { port, close: () => server.close() };
+}
+
+async function postSleep(port: number, seconds: number): Promise<{ status: number; body: any }> {
+  const resp = await fetch(`http://127.0.0.1:${port}/functions/sleep`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ params: { seconds } }),
+  });
+  return { status: resp.status, body: await resp.json() };
+}
 
 let reader: Server;
 let readerURL = "";
@@ -65,4 +85,50 @@ test("a failing read is reported as a failure", async () => {
   const [status, body] = (await invoke({ ...request(), reader: { url: "http://127.0.0.1:1/x" } })) as [number, any];
   assert.equal(status, 500);
   assert.ok(body.message);
+});
+
+test("concurrency limit rejects a call beyond the configured maximum", async () => {
+  const { port, close } = await startIsolated({ isolation: { maxConcurrency: 1 } });
+  try {
+    const first = postSleep(port, 0.3);
+    await new Promise((r) => setTimeout(r, 50)); // let the first call take the one slot
+    const second = await postSleep(port, 0);
+    assert.equal(second.status, 503);
+    assert.equal((await first).status, 200);
+  } finally {
+    close();
+  }
+});
+
+test("call timeout returns 504 without waiting for the call to finish", async () => {
+  const { port, close } = await startIsolated({ isolation: { callTimeoutMs: 200 } });
+  try {
+    const start = Date.now();
+    const { status, body } = await postSleep(port, 2);
+    assert.equal(status, 504, JSON.stringify(body));
+    assert.ok(Date.now() - start < 1500, "must not wait for the full 2s sleep");
+  } finally {
+    close();
+  }
+});
+
+test("Worker isolation runs the function in a worker and returns its result", async () => {
+  const { port, close } = await startIsolated({ isolation: { isolateWorker: true, entryFile: isolationFixture, callTimeoutMs: 5000 } });
+  try {
+    const { status, body } = await postSleep(port, 0);
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.deepEqual(body.edits, []);
+  } finally {
+    close();
+  }
+});
+
+test("Worker isolation times out and terminates the worker", async () => {
+  const { port, close } = await startIsolated({ isolation: { isolateWorker: true, entryFile: isolationFixture, callTimeoutMs: 200 } });
+  try {
+    const { status, body } = await postSleep(port, 5);
+    assert.equal(status, 504, JSON.stringify(body));
+  } finally {
+    close();
+  }
 });

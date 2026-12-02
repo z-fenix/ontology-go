@@ -10,6 +10,9 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/acme/ontology/internal/platform/metrics"
+	"github.com/acme/ontology/internal/platform/obs"
 )
 
 // ErrUnavailable means the authorization backend could not answer; callers MUST fail closed.
@@ -33,11 +36,25 @@ type OpenFGA struct {
 	StoreID string
 	ModelID string // optional; empty uses the store's latest model
 	HTTP    *http.Client
+
+	// ListMaxResults must equal the server's OPENFGA_LIST_OBJECTS_MAX_RESULTS (default 1000): a
+	// ListObjects result of that size is treated as possibly incomplete.
+	ListMaxResults int
+
+	// ListDeadline must equal the server's OPENFGA_LIST_OBJECTS_DEADLINE (default 3s): a call that
+	// takes 90% of it is treated as possibly incomplete.
+	ListDeadline time.Duration
+
+	// ListStreamed uses streamed-list-objects, which is limited by the deadline only.
+	ListStreamed bool
+
+	// ListHTTP is the client for ListObjects (default: ListDeadline plus 2s timeout).
+	ListHTTP *http.Client
 }
 
 // NewOpenFGA builds a client with a short timeout.
 func NewOpenFGA(apiURL, storeID, modelID string) *OpenFGA {
-	return &OpenFGA{APIURL: apiURL, StoreID: storeID, ModelID: modelID, HTTP: &http.Client{Timeout: 3 * time.Second}}
+	return &OpenFGA{APIURL: apiURL, StoreID: storeID, ModelID: modelID, HTTP: obs.Client(3 * time.Second)}
 }
 
 type tupleKey struct {
@@ -49,11 +66,20 @@ type tupleKey struct {
 type checkRequest struct {
 	TupleKey             tupleKey `json:"tuple_key"`
 	AuthorizationModelID string   `json:"authorization_model_id,omitempty"`
+	Consistency          string   `json:"consistency,omitempty"`
 }
 
-// Check calls POST /stores/{store_id}/check.
+// Check calls POST /stores/{store_id}/check and records its latency.
 func (f *OpenFGA) Check(ctx context.Context, user, relation, object string) (bool, error) {
-	body, err := json.Marshal(checkRequest{TupleKey: tupleKey{user, relation, object}, AuthorizationModelID: f.ModelID})
+	start := time.Now()
+	ok, err := f.check(ctx, user, relation, object)
+	metrics.ObserveFGACheck(ok, err, time.Since(start))
+	return ok, err
+}
+
+func (f *OpenFGA) check(ctx context.Context, user, relation, object string) (bool, error) {
+	body, err := json.Marshal(checkRequest{TupleKey: tupleKey{user, relation, object}, AuthorizationModelID: f.ModelID,
+		Consistency: consistency(ctx)})
 	if err != nil {
 		return false, err
 	}

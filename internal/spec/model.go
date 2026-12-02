@@ -119,6 +119,19 @@ type Property struct {
 }
 
 // Datasource maps an object type to a source table.
+// InterfaceType is a shared property contract an object type may implement (Spec 7.2). Unlike an
+// ObjectType it has no primary key, datasource, or authz of its own: it exists only so that
+// queries and action parameters can refer to "any object with these properties" instead of one
+// concrete type. internal/query's interface search and internal/action's objectRef<@Interface>
+// parameters are the two consumers.
+type InterfaceType struct {
+	APIName       string               `json:"apiName"`
+	DisplayName   string               `json:"displayName"`
+	Properties    map[string]*Property `json:"properties"`
+	PropertyOrder []string             `json:"propertyOrder"`
+	Pos           SourcePos            `json:"-"`
+}
+
 type Datasource struct {
 	Connector        string            `json:"connector"`
 	Table            string            `json:"table"`
@@ -139,8 +152,40 @@ type ObjectAuthz struct {
 	Tuples  []AuthzTuple `yaml:"tuples" json:"tuples"`
 }
 
+// PKReuse says whether an action may create an object with the primary key of a deleted one.
+// "allow" (the default, also when empty) makes the create a new object: new RID, all properties
+// from the create, the deleted object's values kept in the audit record. "forbid" rejects the
+// create with PK_REUSE_FORBIDDEN. Objects deleted by their datasource come back when the source
+// row reappears, whatever this setting.
+type PKReuse string
+
+const (
+	PKReuseAllow  PKReuse = "allow"
+	PKReuseForbid PKReuse = "forbid"
+)
+
+// AllowsPKReuse reports whether new objects may reuse the primary keys of deleted ones.
+func (ot *ObjectType) AllowsPKReuse() bool { return ot.PKReuse != PKReuseForbid }
+
+// ImplementsInterface reports whether ot declares name in its implements list.
+func (ot *ObjectType) ImplementsInterface(name string) bool {
+	for _, n := range ot.Implements {
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
+
+// implementsInterface is the package-local function form, for callers that only have *ObjectType.
+func implementsInterface(ot *ObjectType, name string) bool { return ot.ImplementsInterface(name) }
+
 // ObjectType is a business entity type.
 type ObjectType struct {
+	// Implements lists the interface types (Spec 7.2) this object type satisfies. Every property
+	// an interface declares must exist here with the same base type, dimension, and (if the
+	// interface requires it) be required too; see IM002.
+	Implements    []string             `json:"implements,omitempty"`
 	RID           string               `json:"rid,omitempty"`
 	APIName       string               `json:"apiName"`
 	DisplayName   string               `json:"displayName"`
@@ -150,8 +195,41 @@ type ObjectType struct {
 	PropertyOrder []string             `json:"propertyOrder"`
 	Datasource    *Datasource          `json:"datasource,omitempty"`
 	Authz         *ObjectAuthz         `json:"authz,omitempty"`
-	TableName     string               `json:"tableName"`
-	Pos           SourcePos            `json:"-"`
+	PKReuse       PKReuse              `json:"pkReuse,omitempty"`
+	// Search configures OpenSearch indexing (Spec 4.2). nil means this type is never indexed.
+	// Vector fields need no entry here: they are ordinary vector(N) properties with derivedFrom
+	// (see TVector) — this only covers full-text.
+	Search    *SearchConfig `json:"search,omitempty"`
+	TableName string        `json:"tableName"`
+	Pos       SourcePos     `json:"-"`
+}
+
+// SearchConfig turns on OpenSearch indexing for an object type (Spec 4.2).
+type SearchConfig struct {
+	Enabled bool `yaml:"enabled" json:"enabled"`
+	// TextFields are string properties to analyze for full-text search; order does not matter.
+	// A property not listed here is still stored in the index (for exact filtering alongside a
+	// full-text or vector query) unless its sensitivity excludes it — see IndexSensitivityMax.
+	TextFields []string `yaml:"textFields,omitempty" json:"textFields,omitempty"`
+	// Analyzer is the OpenSearch analyzer applied to TextFields (default "standard").
+	Analyzer string `yaml:"analyzer,omitempty" json:"analyzer,omitempty"`
+}
+
+// IndexSensitivityMax is the highest Sensitivity a property may have and still be written to
+// OpenSearch; CONFIDENTIAL and RESTRICTED properties are never indexed, full-text or otherwise,
+// so a search result cannot leak one even to a caller OpenFGA would otherwise let read it. This
+// mirrors internal/authz's redaction threshold for query results but is deliberately not
+// configurable: it is the ceiling query-time redaction and clearances work under, not an
+// independent knob that could be set looser than them by mistake.
+const IndexSensitivityMax = SensInternal
+
+// Indexable reports whether p may be written to the search index at all.
+func (p *Property) Indexable() bool {
+	switch p.Sensitivity {
+	case "", SensPublic, SensInternal:
+		return true
+	}
+	return false
 }
 
 // Cardinality of one side of a link.
@@ -208,4 +286,59 @@ type CompiledOntology struct {
 	Webhooks    map[string]*Webhook    `json:"webhooks"`
 	Migrations  []Migration            `json:"migrations,omitempty"`
 	Checksum    string                 `json:"checksum,omitempty"`
+	// InterfaceTypes holds the interface types object types may implement (Spec 7.2).
+	InterfaceTypes map[string]*InterfaceType `json:"interfaceTypes,omitempty"`
+	// Automations holds event- and schedule-triggered rules (Spec 7.2's Automate).
+	Automations map[string]*AutomationType `json:"automations,omitempty"`
+}
+
+// AutomationTrigger fires an AutomationType either on an object event or on a schedule; exactly
+// one of Event and Schedule must be set (AU001).
+type AutomationTrigger struct {
+	Event    *AutomationEvent    `json:"event,omitempty"`
+	Schedule *AutomationSchedule `json:"schedule,omitempty"`
+}
+
+// AutomationEvent matches an edits.outbox row: ObjectType and On (CREATE, MODIFY or DELETE)
+// select which edits are candidates; Condition, when set, is a CEL expression evaluated against
+// `object` (the edited object's current properties) and must return bool. Condition is checked
+// only by internal/automate at runtime, not by this package: CEL compilation lives in
+// internal/expr, which already imports internal/spec, so the reverse import is not available
+// here (same reason internal/action's submissionCriteria are only CEL-checked at the call site
+// that already has internal/expr, not inside Compile). compileAutomation only checks that
+// Condition's {{ }} markers, if any are mistakenly used (CEL does not use them), are balanced.
+type AutomationEvent struct {
+	ObjectType string `json:"objectType"`
+	On         string `json:"on"` // CREATE | MODIFY | DELETE
+	Condition  string `json:"condition,omitempty"`
+}
+
+// AutomationSchedule runs an AutomationType on a cron schedule (standard 5-field cron syntax).
+type AutomationSchedule struct {
+	Cron     string `json:"cron"`
+	Timezone string `json:"timezone,omitempty"` // IANA zone name; empty means UTC
+}
+
+// AutomationAction names the ActionType an AutomationType invokes, and how to fill its
+// parameters. Parameter values are templates: for an event trigger, `{{object.<property>}}`
+// reads the triggering object (also `{{objectType}}`, `{{pk}}`, `{{on}}`); for a schedule
+// trigger, only `{{now}}` (RFC 3339) is available. Rendering and the real variable names are
+// internal/automate's job; this package only checks that `{{ }}` markers are balanced (AU005).
+type AutomationAction struct {
+	Type       string            `json:"type"`
+	Parameters map[string]string `json:"parameters,omitempty"`
+}
+
+// AutomationType is an event- or schedule-triggered rule that runs an action without a human or
+// agent initiating it (Spec 7.2's Automate). Unlike ActionType it has no caller: it runs as a
+// SERVICE actor, so its target action must not require a permission a service actor cannot hold,
+// or every run will fail PERMISSION_DENIED (checked only at runtime, since authz is per-caller).
+type AutomationType struct {
+	APIName     string            `json:"apiName"`
+	DisplayName string            `json:"displayName"`
+	Description string            `json:"description,omitempty"`
+	Enabled     bool              `json:"enabled"`
+	Trigger     AutomationTrigger `json:"trigger"`
+	Action      AutomationAction  `json:"action"`
+	Pos         SourcePos         `json:"-"`
 }

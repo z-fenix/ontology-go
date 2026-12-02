@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -23,7 +24,7 @@ type HTTPLoader struct {
 
 // NewHTTPLoader builds an HTTPLoader with a default client.
 func NewHTTPLoader(baseURL, ontology string) *HTTPLoader {
-	return &HTTPLoader{BaseURL: baseURL, Ontology: ontology, Client: http.DefaultClient}
+	return &HTTPLoader{BaseURL: baseURL, Ontology: ontology, Client: obs.Client(0)}
 }
 
 func (l *HTTPLoader) fetch(ctx context.Context, query string) (*spec.CompiledOntology, error) {

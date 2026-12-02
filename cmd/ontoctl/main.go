@@ -1,4 +1,4 @@
-// Command ontoctl validates and (later) publishes Ontology definitions.
+// Command ontoctl validates, diffs and publishes Ontology definitions.
 package main
 
 import (
@@ -13,6 +13,7 @@ import (
 
 	_ "github.com/acme/ontology/internal/expr" // registers CEL validators with spec via init
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/schemacheck"
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -39,7 +40,12 @@ func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 	}
 	root.SetOut(stdout)
 	root.SetErr(stderr)
+	root.PersistentFlags().StringVar(&profileName, "profile", "",
+		"login profile for OMS and OpenFGA calls (default $ONTOCTL_PROFILE or \"default\")")
 	root.AddCommand(
+		newLoginCmd(stdout, stderr),
+		newLogoutCmd(stdout),
+		newWhoamiCmd(stdout),
 		newValidateCmd(stdout),
 		newExportCmd(stdout, stderr),
 		newDDLCmd(stdout, stderr),
@@ -47,6 +53,7 @@ func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 		newPublishCmd(stdout, stderr),
 		newFGACmd(stdout, stderr),
 		newSDKCmd(stdout, stderr),
+		newOpenAPICmd(stdout, stderr),
 		&cobra.Command{
 			Use:   "version",
 			Short: "Print version",
@@ -64,23 +71,49 @@ func dirArg(args []string) string {
 }
 
 func compileDir(dir string) (*spec.CompiledOntology, spec.Diagnostics) {
+	ont, diags, _ := loadAndCompile(dir, false)
+	return ont, diags
+}
+
+// loadAndCompile loads and compiles dir; with schema it also checks every file against the JSON
+// Schemas (SCH001). It returns the loaded files for callers that report locations.
+func loadAndCompile(dir string, schema bool) (*spec.CompiledOntology, spec.Diagnostics, []*spec.File) {
 	files, diags := spec.LoadFS(os.DirFS(dir), filepath.ToSlash(filepath.Clean(dir)))
 	ont, cdiags := spec.Compile(files)
 	all := append(diags, cdiags...)
+	if schema {
+		v, err := schemacheck.New()
+		if err != nil {
+			all = append(all, spec.Diagnostic{Code: schemacheck.Code, Severity: spec.SevError,
+				Message: "cannot compile the embedded JSON Schemas: " + err.Error()})
+		} else {
+			all = append(all, v.Check(files)...)
+		}
+	}
 	all.Sort()
-	return ont, all
+	return ont, all, files
 }
 
 func newValidateCmd(out io.Writer) *cobra.Command {
 	var format string
-	var strict bool
+	var strict, schema bool
 	cmd := &cobra.Command{
 		Use:   "validate [dir]",
 		Short: "Compile and validate ontology YAML (exit 1 on errors)",
-		Args:  cobra.MaximumNArgs(1),
+		Long: "Compile and validate ontology YAML (exit 1 on errors).\n\n" +
+			"--schema also checks every file against the JSON Schemas in schemas/ (SCH001).\n" +
+			"--format sarif writes SARIF 2.1.0 for GitHub code scanning.",
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
-			_, diags := compileDir(dirArg(args))
-			if err := printDiagnostics(out, diags, format); err != nil {
+			dir := dirArg(args)
+			_, diags, files := loadAndCompile(dir, schema)
+			var err error
+			if format == "sarif" {
+				err = writeSARIF(out, diags, sarifFallback(dir, files))
+			} else {
+				err = printDiagnostics(out, diags, format)
+			}
+			if err != nil {
 				return err
 			}
 			if diags.HasErrors(strict) {
@@ -89,8 +122,9 @@ func newValidateCmd(out io.Writer) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&format, "format", "text", "output format: text|json")
+	cmd.Flags().StringVar(&format, "format", "text", "output format: text|json|sarif")
 	cmd.Flags().BoolVar(&strict, "strict", false, "treat warnings as errors")
+	cmd.Flags().BoolVar(&schema, "schema", false, "also validate every file against the JSON Schemas (schemas/*.schema.json)")
 	return cmd
 }
 
@@ -141,14 +175,19 @@ func newDDLCmd(stdout, stderr io.Writer) *cobra.Command {
 }
 
 func newDiffCmd(stdout, stderr io.Writer) *cobra.Command {
-	var against string
-	var format string
+	var against, againstServer, format, actor string
 	var allowTighten bool
+	var serverVersion int64
 	cmd := &cobra.Command{
 		Use:   "diff [dir]",
-		Short: "Diff an ontology against a previous compiled JSON (--against file.json)",
-		Args:  cobra.MaximumNArgs(1),
-		RunE: func(_ *cobra.Command, args []string) error {
+		Short: "Diff an ontology against a compiled baseline (--against file.json or --against-server OMS)",
+		Long: "Diff an ontology against a compiled baseline and check its migrations.\n\n" +
+			"The baseline is a compiled JSON file (--against, from `ontoctl export`) or the active (or\n" +
+			"--version) version on an OMS (--against-server, authenticated with ONTO_TOKEN or the\n" +
+			"`ontoctl login` profile). Exit 1 when a breaking change lacks a migration (PUB002) or a\n" +
+			"declared migration does not match the change (MG001).",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
 			newOnt, diags := compileDir(dirArg(args))
 			if diags.HasErrors(false) {
 				if err := printDiagnostics(stderr, diags, "text"); err != nil {
@@ -156,8 +195,12 @@ func newDiffCmd(stdout, stderr io.Writer) *cobra.Command {
 				}
 				return errFailed
 			}
+			if against != "" && againstServer != "" {
+				return fmt.Errorf("use either --against or --against-server")
+			}
 			var oldOnt *spec.CompiledOntology
-			if against != "" {
+			switch {
+			case against != "":
 				data, err := os.ReadFile(against)
 				if err != nil {
 					return fmt.Errorf("read --against: %w", err)
@@ -166,13 +209,23 @@ func newDiffCmd(stdout, stderr io.Writer) *cobra.Command {
 				if err := json.Unmarshal(data, oldOnt); err != nil {
 					return fmt.Errorf("parse --against JSON: %w", err)
 				}
+			case againstServer != "":
+				var err error
+				oldOnt, err = fetchCompiled(cmd.Context(), againstServer, newOnt.APIName, serverVersion, actor)
+				if err != nil {
+					return err
+				}
+				if oldOnt == nil {
+					fmt.Fprintf(stderr, "%s has no active version on %s: comparing against an empty ontology\n", newOnt.APIName, againstServer)
+				}
 			}
 			cs := spec.Diff(oldOnt, newOnt)
 			missing := spec.MigrationCoverage(cs, newOnt.Migrations)
-			if err := printChangeSet(stdout, cs, missing, format); err != nil {
+			plan := spec.PlanMigrations(oldOnt, newOnt)
+			if err := printChangeSet(stdout, cs, missing, plan, format); err != nil {
 				return err
 			}
-			// PUB002: breaking changes without migrations fail the command (CI gate).
+			// PUB002: breaking changes without migrations fail the command (CI gate); so do MG001.
 			blocking := 0
 			for _, c := range missing {
 				if c.Kind == spec.TightenConstraint && allowTighten {
@@ -180,27 +233,31 @@ func newDiffCmd(stdout, stderr io.Writer) *cobra.Command {
 				}
 				blocking++
 			}
-			if blocking > 0 {
+			if blocking > 0 || plan.Diagnostics.HasErrors(false) {
 				return errFailed
 			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&against, "against", "", "path to a previously compiled ontology JSON (from `ontoctl export`)")
+	cmd.Flags().StringVar(&againstServer, "against-server", "", "OMS base URL: compare with its active version (or --version)")
+	cmd.Flags().Int64Var(&serverVersion, "version", 0, "with --against-server: compare with this version instead of the active one")
+	cmd.Flags().StringVar(&actor, "actor", "", "identity for a development OMS (X-Actor; default $ONTO_ACTOR)")
 	cmd.Flags().StringVar(&format, "format", "text", "output format: text|json|markdown")
 	cmd.Flags().BoolVar(&allowTighten, "allow-constraint-tightening", false, "do not fail on tightened constraints")
 	return cmd
 }
 
-func printChangeSet(w io.Writer, cs spec.ChangeSet, missing []spec.Change, format string) error {
+func printChangeSet(w io.Writer, cs spec.ChangeSet, missing []spec.Change, plan spec.MigrationPlan, format string) error {
 	switch format {
 	case "json":
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
 		return enc.Encode(struct {
-			Changes        []spec.Change `json:"changes"`
-			MissingMigrate []spec.Change `json:"missingMigrations"`
-		}{cs.Changes, missing})
+			Changes        []spec.Change      `json:"changes"`
+			MissingMigrate []spec.Change      `json:"missingMigrations"`
+			Migrations     spec.MigrationPlan `json:"migrations"`
+		}{cs.Changes, missing, plan})
 	case "markdown":
 		fmt.Fprintln(w, "| Change | Path | Breaking |")
 		fmt.Fprintln(w, "|---|---|---|")
@@ -212,6 +269,15 @@ func printChangeSet(w io.Writer, cs spec.ChangeSet, missing []spec.Change, forma
 			for _, c := range missing {
 				fmt.Fprintf(w, "- %s %s: %s\n", c.Kind, c.Path, c.Detail)
 			}
+		}
+		if len(plan.Apply) > 0 {
+			fmt.Fprintln(w, "\n**Migrations applied by this version:**")
+			for _, m := range plan.Apply {
+				fmt.Fprintf(w, "- %s\n", describeMigration(m))
+			}
+		}
+		for _, d := range plan.Diagnostics {
+			fmt.Fprintf(w, "- %s %s: %s\n", d.Code, d.Path, d.Message)
 		}
 		return nil
 	case "text":
@@ -232,10 +298,35 @@ func printChangeSet(w io.Writer, cs spec.ChangeSet, missing []spec.Change, forma
 				fmt.Fprintf(w, "  PUB002 %s %s\n", c.Kind, c.Path)
 			}
 		}
+		if len(plan.Apply) > 0 {
+			fmt.Fprintln(w, "\nmigrations applied by this version:")
+			for _, m := range plan.Apply {
+				fmt.Fprintf(w, "  %s\n", describeMigration(m))
+			}
+		}
+		for _, d := range plan.Diagnostics {
+			fmt.Fprintf(w, "  %s %s %s: %s\n", d.Severity, d.Code, d.Path, d.Message)
+		}
 		return nil
 	default:
 		return fmt.Errorf("unsupported format %q (want text|json|markdown)", format)
 	}
+}
+
+// describeMigration renders a migration on one line, e.g. "renameProperty WorkOrder.tailNo -> tailNumber".
+func describeMigration(m spec.Migration) string {
+	switch m.Type {
+	case spec.MigRenameProperty:
+		return fmt.Sprintf("%s %s.%s -> %s", m.Type, m.ObjectType, m.From, m.To)
+	case spec.MigDropObjectType, spec.MigDropAllEdits:
+		if m.ID != "" {
+			return fmt.Sprintf("%s %s (id %s)", m.Type, m.ObjectType, m.ID)
+		}
+		return fmt.Sprintf("%s %s", m.Type, m.ObjectType)
+	case spec.MigBackfill:
+		return fmt.Sprintf("%s %s.%s = %v", m.Type, m.ObjectType, m.Property, m.Default)
+	}
+	return fmt.Sprintf("%s %s.%s", m.Type, m.ObjectType, m.Property)
 }
 
 func printDiagnostics(w io.Writer, diags spec.Diagnostics, format string) error {

@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ontology definitions: value types",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "valueTypes"
+  ],
+  "properties": {
+    "valueTypes": {
+      "type": "array",
+      "items": {
+        "$ref": "value-types.schema.json#/$defs/valueType"
+      }
+    }
+  },
+  "$defs": {
+    "valueType": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "apiName",
+        "baseType"
+      ],
+      "properties": {
+        "apiName": {
+          "$ref": "common.schema.json#/$defs/typeName"
+        },
+        "baseType": {
+          "$ref": "common.schema.json#/$defs/scalarType"
+        },
+        "constraints": {
+          "$ref": "common.schema.json#/$defs/constraints"
+        }
+      }
+    }
+  }
+}

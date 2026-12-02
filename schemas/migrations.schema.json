@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ontology definitions: migrations",
+  "description": "Intentional breaking changes between versions (Spec §3.6, MG001).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "migrations"
+  ],
+  "properties": {
+    "migrations": {
+      "type": "array",
+      "items": {
+        "$ref": "migrations.schema.json#/$defs/migration"
+      }
+    }
+  },
+  "$defs": {
+    "migration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "objectType"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "renameProperty",
+            "dropProperty",
+            "castProperty",
+            "backfill",
+            "dropObjectType",
+            "dropAllEdits"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "description": "Optional key; a dropAllEdits with a new id runs again."
+        },
+        "objectType": {
+          "$ref": "common.schema.json#/$defs/typeName"
+        },
+        "from": {
+          "$ref": "common.schema.json#/$defs/memberName"
+        },
+        "to": {
+          "$ref": "common.schema.json#/$defs/memberName"
+        },
+        "property": {
+          "$ref": "common.schema.json#/$defs/memberName"
+        },
+        "default": {
+          "$ref": "common.schema.json#/$defs/literal"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "renameProperty"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "from",
+              "to"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "dropProperty",
+                  "castProperty"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "property"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "backfill"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "property",
+              "default"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

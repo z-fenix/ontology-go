@@ -1,0 +1,416 @@
+// Package metrics holds the Prometheus metrics of all services in one registry. Domain packages
+// record through the helper functions; obs serves the registry at /metrics.
+package metrics
+
+import (
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+)
+
+// Registry holds every metric below plus the Go runtime and process collectors.
+var Registry = prometheus.NewRegistry()
+
+// Buckets for durations from 1ms to ~30s.
+var durationBuckets = []float64{.001, .0025, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30}
+
+var (
+	// HTTPRequests counts served requests by route template (never the raw path).
+	HTTPRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_http_requests_total",
+		Help: "HTTP requests served, by method, route template and status code.",
+	}, []string{"method", "route", "code"})
+
+	// HTTPDuration observes request latency by route template.
+	HTTPDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "onto_http_request_duration_seconds",
+		Help:    "HTTP request latency, by method and route template.",
+		Buckets: durationBuckets,
+	}, []string{"method", "route"})
+
+	// HTTPClientRequests counts outgoing requests by target host.
+	HTTPClientRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_http_client_requests_total",
+		Help: "Outgoing HTTP requests, by target host, method and status code (\"error\" when no response).",
+	}, []string{"host", "method", "code"})
+
+	// HTTPClientDuration observes outgoing request latency by target host.
+	HTTPClientDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "onto_http_client_request_duration_seconds",
+		Help:    "Outgoing HTTP request latency, by target host.",
+		Buckets: durationBuckets,
+	}, []string{"host"})
+
+	// DBQueryDuration observes PostgreSQL statement latency by SQL operation.
+	DBQueryDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "onto_db_query_duration_seconds",
+		Help:    "PostgreSQL statement latency, by operation (SELECT, INSERT, ...) and result.",
+		Buckets: durationBuckets,
+	}, []string{"operation", "result"})
+
+	// ActionRuns counts action invocations by outcome: the run status (COMMITTED, VALID,
+	// WRITEBACK_PENDING) or the error code.
+	ActionRuns = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_action_runs_total",
+		Help: "Action invocations, by action type, mode (apply|validate) and outcome (status or error code).",
+	}, []string{"action_type", "mode", "outcome"})
+
+	// ActionDuration observes how long an invocation took in the engine (including the synchronous
+	// wait for a write-back workflow).
+	ActionDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "onto_action_duration_seconds",
+		Help:    "Action invocation latency in the engine, by action type and mode.",
+		Buckets: durationBuckets,
+	}, []string{"action_type", "mode"})
+
+	// EffectDuration observes write-back, compensation and side-effect calls.
+	EffectDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "onto_action_effect_duration_seconds",
+		Help:    "Duration of one effect attempt, by kind (webhook|notify), mode (WRITEBACK|COMPENSATE|SIDE_EFFECT) and result.",
+		Buckets: durationBuckets,
+	}, []string{"kind", "mode", "result"})
+
+	// SweeperItems counts what the stuck-run sweeper handled.
+	SweeperItems = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_sweeper_items_total",
+		Help: "Runs handled by the stuck-run sweeper, by kind (writeback|resolved|side_effects|error).",
+	}, []string{"kind"})
+
+	// RateLimited counts requests rejected with 429.
+	RateLimited = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_rate_limited_total",
+		Help: "Action requests rejected by the rate limiter, by action type.",
+	}, []string{"action_type"})
+
+	// IndexerSyncDuration observes one source sync.
+	IndexerSyncDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "onto_indexer_sync_duration_seconds",
+		Help:    "Duration of one indexer source sync, by source, mode (incremental|full) and result.",
+		Buckets: prometheus.ExponentialBuckets(0.01, 3, 10),
+	}, []string{"source", "mode", "result"})
+
+	// IndexerRows counts rows applied per source and operation.
+	IndexerRows = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_indexer_rows_total",
+		Help: "Source rows processed by the indexer, by source and operation (inserted|updated|unchanged|skipped|deleted).",
+	}, []string{"source", "op"})
+
+	// IndexerCursorLag is how far the incremental cursor trails the source: the age of the last
+	// change applied while a backlog remains, 0 once the indexer has caught up.
+	IndexerCursorLag = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "onto_indexer_cursor_lag_seconds",
+		Help: "Age of the last applied source change while a backlog remains (0 when caught up), by source.",
+	}, []string{"source"})
+
+	// IndexerLastSuccess is the Unix time of the last successful sync per source.
+	IndexerLastSuccess = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "onto_indexer_last_success_timestamp_seconds",
+		Help: "Unix time of the last successful sync, by source.",
+	}, []string{"source"})
+
+	// FGACheckDuration observes OpenFGA Check calls.
+	FGACheckDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "onto_fga_check_duration_seconds",
+		Help:    "OpenFGA Check latency, by result (allowed|denied|error).",
+		Buckets: durationBuckets,
+	}, []string{"result"})
+
+	// QueryScanned observes how many candidate objects a query read to fill one response.
+	QueryScanned = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "onto_query_scanned_objects",
+		Help:    "Candidate objects read per query (permission filtering reads more than it returns), by operation and object type.",
+		Buckets: prometheus.ExponentialBuckets(1, 4, 9),
+	}, []string{"operation", "object_type"})
+
+	// QueryVisibility counts how permission filtering was done: none (type without authz),
+	// pushdown (visible set from ListObjects, filtered in SQL) or per_object (one Check per row).
+	QueryVisibility = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_query_visibility_total",
+		Help: "Permission-filtered reads, by operation and strategy (none|pushdown|per_object).",
+	}, []string{"operation", "strategy"})
+
+	// QueryPushdownFallbacks counts reads that could not use push-down, by reason.
+	QueryPushdownFallbacks = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_query_pushdown_fallbacks_total",
+		Help: "Reads that fell back to per-object checks, by reason (truncated|too_many|error|page_token).",
+	}, []string{"reason"})
+
+	// FGAListDuration observes OpenFGA ListObjects latency.
+	FGAListDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "onto_fga_list_objects_duration_seconds",
+		Help:    "OpenFGA ListObjects latency, by result (complete|incomplete|error).",
+		Buckets: durationBuckets,
+	}, []string{"result"})
+
+	// FGAListResults observes how many objects ListObjects returned.
+	FGAListResults = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name:    "onto_fga_list_objects_results",
+		Help:    "Objects returned by one OpenFGA ListObjects call.",
+		Buckets: prometheus.ExponentialBuckets(1, 4, 10),
+	})
+
+	// FGAListCache counts visible-set cache lookups.
+	FGAListCache = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_fga_list_cache_total",
+		Help: "Visible-set cache lookups, by result (hit|miss).",
+	}, []string{"result"})
+
+	// RateLimitStoreErrors counts a shared rate limit store (Redis or PostgreSQL) failing a
+	// check, by store and the outcome applied (fail_open|fail_closed).
+	RateLimitStoreErrors = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_ratelimit_store_errors_total",
+		Help: "Shared rate limit store failures, by store (redis|postgres) and outcome (fail_open|fail_closed).",
+	}, []string{"store", "outcome"})
+
+	// RuntimeCallDuration observes one out-of-process function runtime call.
+	RuntimeCallDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "onto_function_runtime_call_duration_seconds",
+		Help:    "Out-of-process function runtime call latency, by runtime and result.",
+		Buckets: durationBuckets,
+	}, []string{"runtime", "result"})
+
+	// RuntimeRejections counts calls a runtime never received because this process turned them
+	// away first, by runtime and reason (concurrency_limit|circuit_open).
+	RuntimeRejections = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_function_runtime_rejections_total",
+		Help: "Function runtime calls rejected before being sent, by runtime and reason (concurrency_limit|circuit_open).",
+	}, []string{"runtime", "reason"})
+
+	// RuntimeCircuitOpen is 1 while a runtime's circuit breaker is open (calls short-circuited
+	// without being sent), else 0.
+	RuntimeCircuitOpen = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "onto_function_runtime_circuit_open",
+		Help: "1 while the circuit breaker for a function runtime is open, else 0.",
+	}, []string{"runtime"})
+
+	// SearchDuration observes one OpenSearch query.
+	SearchDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "onto_search_duration_seconds",
+		Help:    "OpenSearch query latency, by mode (text|semantic) and result.",
+		Buckets: durationBuckets,
+	}, []string{"mode", "result"})
+
+	// EmbeddingDuration observes one embedding provider call.
+	EmbeddingDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "onto_embedding_duration_seconds",
+		Help:    "Embedding provider call latency, by result.",
+		Buckets: durationBuckets,
+	}, []string{"result"})
+)
+
+func init() {
+	Registry.MustRegister(
+		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+		HTTPRequests, HTTPDuration, HTTPClientRequests, HTTPClientDuration, DBQueryDuration,
+		ActionRuns, ActionDuration, EffectDuration, SweeperItems, RateLimited,
+		IndexerSyncDuration, IndexerRows, IndexerCursorLag, IndexerLastSuccess,
+		FGACheckDuration, QueryScanned,
+		QueryVisibility, QueryPushdownFallbacks, FGAListDuration, FGAListResults, FGAListCache,
+		RateLimitStoreErrors, RuntimeCallDuration, RuntimeRejections, RuntimeCircuitOpen,
+		SearchDuration, EmbeddingDuration,
+	)
+}
+
+// maxLabelValues bounds the distinct values of a caller-influenced label (action types, object
+// types); further values are reported as "other".
+const maxLabelValues = 200
+
+type labelSet struct {
+	mu   sync.Mutex
+	seen map[string]bool
+}
+
+func (s *labelSet) bound(v string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seen == nil {
+		s.seen = map[string]bool{}
+	}
+	if s.seen[v] {
+		return v
+	}
+	if len(s.seen) >= maxLabelValues {
+		return "other"
+	}
+	s.seen[v] = true
+	return v
+}
+
+var (
+	actionTypes labelSet
+	objectTypes labelSet
+)
+
+func result(err error) string {
+	if err != nil {
+		return "error"
+	}
+	return "ok"
+}
+
+// ObserveHTTP records one served request.
+func ObserveHTTP(method, route string, status int, d time.Duration) {
+	HTTPRequests.WithLabelValues(method, route, strconv.Itoa(status)).Inc()
+	HTTPDuration.WithLabelValues(method, route).Observe(d.Seconds())
+}
+
+// ObserveHTTPClient records one outgoing request; status 0 means no response was received.
+func ObserveHTTPClient(host, method string, status int, d time.Duration) {
+	code := "error"
+	if status > 0 {
+		code = strconv.Itoa(status)
+	}
+	HTTPClientRequests.WithLabelValues(host, method, code).Inc()
+	HTTPClientDuration.WithLabelValues(host).Observe(d.Seconds())
+}
+
+// ObserveDBQuery records one PostgreSQL statement.
+func ObserveDBQuery(operation string, err error, d time.Duration) {
+	DBQueryDuration.WithLabelValues(operation, result(err)).Observe(d.Seconds())
+}
+
+// ObserveAction records one engine invocation.
+func ObserveAction(actionType, mode, outcome string, d time.Duration) {
+	actionType = actionTypes.bound(actionType)
+	ActionRuns.WithLabelValues(actionType, mode, outcome).Inc()
+	ActionDuration.WithLabelValues(actionType, mode).Observe(d.Seconds())
+}
+
+// ObserveEffect records one effect attempt.
+func ObserveEffect(kind, mode string, err error, d time.Duration) {
+	EffectDuration.WithLabelValues(kind, mode, result(err)).Observe(d.Seconds())
+}
+
+// AddSweep records one sweep's counts.
+func AddSweep(writebacks, resolved, sideEffects, errs int) {
+	SweeperItems.WithLabelValues("writeback").Add(float64(writebacks))
+	SweeperItems.WithLabelValues("resolved").Add(float64(resolved))
+	SweeperItems.WithLabelValues("side_effects").Add(float64(sideEffects))
+	SweeperItems.WithLabelValues("error").Add(float64(errs))
+}
+
+// IndexerRowCounts is the subset of objstore.SyncStats the indexer reports (kept here so this
+// package does not import objstore).
+type IndexerRowCounts struct {
+	Inserted, Updated, Unchanged, Skipped, Deleted int
+}
+
+// ObserveIndexerSync records one source sync.
+func ObserveIndexerSync(source, mode string, rows IndexerRowCounts, err error, d time.Duration) {
+	IndexerSyncDuration.WithLabelValues(source, mode, result(err)).Observe(d.Seconds())
+	add := func(op string, n int) {
+		if n > 0 {
+			IndexerRows.WithLabelValues(source, op).Add(float64(n))
+		}
+	}
+	add("inserted", rows.Inserted)
+	add("updated", rows.Updated)
+	add("unchanged", rows.Unchanged)
+	add("skipped", rows.Skipped)
+	add("deleted", rows.Deleted)
+	if err == nil {
+		IndexerLastSuccess.WithLabelValues(source).SetToCurrentTime()
+	}
+}
+
+// SetIndexerLag sets the cursor lag of source (0 when caught up).
+func SetIndexerLag(source string, lag time.Duration) {
+	if lag < 0 {
+		lag = 0
+	}
+	IndexerCursorLag.WithLabelValues(source).Set(lag.Seconds())
+}
+
+// CountRateLimited records one rejected request.
+func CountRateLimited(actionType string) {
+	RateLimited.WithLabelValues(actionTypes.bound(actionType)).Inc()
+}
+
+// ObserveFGACheck records one OpenFGA Check.
+func ObserveFGACheck(allowed bool, err error, d time.Duration) {
+	label := "denied"
+	switch {
+	case err != nil:
+		label = "error"
+	case allowed:
+		label = "allowed"
+	}
+	FGACheckDuration.WithLabelValues(label).Observe(d.Seconds())
+}
+
+// ObserveQueryScan records how many candidates one query read.
+func ObserveQueryScan(operation, objectType string, scanned int) {
+	QueryScanned.WithLabelValues(operation, objectTypes.bound(objectType)).Observe(float64(scanned))
+}
+
+// CountQueryVisibility records the permission-filtering strategy of one read.
+func CountQueryVisibility(operation, strategy string) {
+	QueryVisibility.WithLabelValues(operation, strategy).Inc()
+}
+
+// CountPushdownFallback records one read that could not use push-down.
+func CountPushdownFallback(reason string) {
+	QueryPushdownFallbacks.WithLabelValues(reason).Inc()
+}
+
+// ObserveFGAList records one OpenFGA ListObjects call.
+func ObserveFGAList(results int, complete bool, err error, d time.Duration) {
+	label := "complete"
+	switch {
+	case err != nil:
+		label = "error"
+	case !complete:
+		label = "incomplete"
+	}
+	FGAListDuration.WithLabelValues(label).Observe(d.Seconds())
+	if err == nil {
+		FGAListResults.Observe(float64(results))
+	}
+}
+
+// CountFGAListCache records one visible-set cache lookup.
+func CountFGAListCache(hit bool) {
+	if hit {
+		FGAListCache.WithLabelValues("hit").Inc()
+		return
+	}
+	FGAListCache.WithLabelValues("miss").Inc()
+}
+
+// CountRateLimitStoreError records a shared rate limit store failure.
+func CountRateLimitStoreError(store, outcome string) {
+	RateLimitStoreErrors.WithLabelValues(store, outcome).Inc()
+}
+
+// ObserveRuntimeCall records one out-of-process function call that was actually sent.
+func ObserveRuntimeCall(runtime string, err error, d time.Duration) {
+	RuntimeCallDuration.WithLabelValues(runtime, result(err)).Observe(d.Seconds())
+}
+
+// CountRuntimeRejection records one call turned away before it was sent.
+func CountRuntimeRejection(runtime, reason string) {
+	RuntimeRejections.WithLabelValues(runtime, reason).Inc()
+}
+
+// SetRuntimeCircuitOpen sets whether a runtime's circuit breaker is open.
+func SetRuntimeCircuitOpen(runtime string, open bool) {
+	v := 0.0
+	if open {
+		v = 1
+	}
+	RuntimeCircuitOpen.WithLabelValues(runtime).Set(v)
+}
+
+// ObserveSearch records one OpenSearch query.
+func ObserveSearch(mode string, err error, d time.Duration) {
+	SearchDuration.WithLabelValues(mode, result(err)).Observe(d.Seconds())
+}
+
+// ObserveEmbedding records one embedding provider call.
+func ObserveEmbedding(err error, d time.Duration) {
+	EmbeddingDuration.WithLabelValues(result(err)).Observe(d.Seconds())
+}

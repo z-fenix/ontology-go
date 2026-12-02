@@ -1,0 +1,14 @@
+# Keep the build context small and free of local state.
+.git
+.github
+bin
+coverage.out
+*.log
+.env
+.env.*
+examples/sdk/mro.ts
+**/__pycache__
+**/*.pyc
+**/node_modules
+deploy/helm
+docs

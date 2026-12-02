@@ -1,0 +1,111 @@
+{{- $root := . -}}
+{{- $fullname := include "ontology.fullname" . -}}
+{{- range $name, $c := .Values.components }}
+{{- if $c.enabled }}
+{{- $hpa := default (dict) $c.autoscaling }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-{{ $name }}
+  labels:
+    {{- include "ontology.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+spec:
+  {{- if not $hpa.enabled }}
+  replicas: {{ $c.replicas | default 1 }}
+  {{- end }}
+  {{- with $c.strategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "ontology.selectorLabels" $root | nindent 6 }}
+      app.kubernetes.io/component: {{ $name }}
+  template:
+    metadata:
+      labels:
+        {{- include "ontology.selectorLabels" $root | nindent 8 }}
+        app.kubernetes.io/component: {{ $name }}
+      annotations:
+        checksum/config: {{ include (print $root.Template.BasePath "/configmap.yaml") $root | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "ontology.serviceAccountName" $root }}
+      {{- with $root.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml $root.Values.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: {{ $name }}
+          image: {{ include "ontology.image" $root | quote }}
+          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          command: {{ toJson $c.command }}
+          {{- with $c.args }}
+          args: {{ toJson . }}
+          {{- end }}
+          env:
+            - name: ONTO_CONFIG
+              value: /etc/ontology/config.yaml
+            - name: ONTO_METRICS_ADDR
+              value: {{ printf ":%v" $root.Values.metrics.port | quote }}
+            {{- if $c.port }}
+            - name: ONTO_SERVER_ADDR
+              value: {{ printf ":%v" $c.port | quote }}
+            {{- end }}
+            {{- with $root.Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+            {{- with $c.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with $root.Values.secrets.existingSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ . }}
+          {{- end }}
+          ports:
+            {{- if $c.port }}
+            - name: http
+              containerPort: {{ $c.port }}
+            {{- end }}
+            {{- if $c.callbackPort }}
+            - name: callbacks
+              containerPort: {{ $c.callbackPort }}
+            {{- end }}
+            - name: metrics
+              containerPort: {{ $root.Values.metrics.port }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ if $c.port }}http{{ else }}metrics{{ end }}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ if $c.port }}http{{ else }}metrics{{ end }}
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          {{- with $c.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml $root.Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/ontology
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $fullname }}-config
+        - name: tmp
+          emptyDir: {}
+{{- end }}
+{{- end }}

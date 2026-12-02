@@ -9,6 +9,8 @@ import (
 )
 
 func run(args ...string) (string, error) {
+	previousProfile := profileName
+	defer func() { profileName = previousProfile }()
 	var out, errBuf bytes.Buffer
 	root := newRootCmd(&out, &errBuf)
 	root.SetArgs(args)

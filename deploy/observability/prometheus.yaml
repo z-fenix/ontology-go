@@ -1,0 +1,17 @@
+# Prometheus for local development. The services run on the host (make run-*), so targets are
+# reached through host.docker.internal. Processes without an API port need ONTO_METRICS_ADDR,
+# e.g. ONTO_METRICS_ADDR=:9464 for the indexer and :9465 for fga-sync (see README).
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: oms
+    static_configs: [{ targets: ["host.docker.internal:8080"] }]
+  - job_name: action-service
+    static_configs: [{ targets: ["host.docker.internal:8081"] }]
+  - job_name: query-service
+    static_configs: [{ targets: ["host.docker.internal:8082"] }]
+  - job_name: indexer
+    static_configs: [{ targets: ["host.docker.internal:9464"] }]
+  - job_name: fga-sync
+    static_configs: [{ targets: ["host.docker.internal:9465"] }]
