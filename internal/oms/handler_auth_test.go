@@ -36,6 +36,8 @@ func TestHandlerAuthentication(t *testing.T) {
 		{http.MethodPost, "/api/v1/ontologies/mro/versions", "bob", http.StatusForbidden},
 		{http.MethodPost, "/api/v1/ontologies/mro/versions/1/activate", "bob", http.StatusForbidden},
 		{http.MethodGet, "/api/v1/ontologies/mro/compiled", "", http.StatusUnauthorized},
+		{http.MethodDelete, "/api/v1/ontologies/mro/branches/x", "bob", http.StatusForbidden},
+		{http.MethodPost, "/api/v1/ontologies/mro/branches/x/merge", "bob", http.StatusForbidden},
 	}
 	for _, c := range cases {
 		if got := do(c.method, c.path, c.actor); got != c.want {

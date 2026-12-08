@@ -92,6 +92,14 @@ jobs:
           ./bin/ontoctl sdk generate examples/ontology --out examples/sdk/mro.ts --header "commit ${GITHUB_SHA}"
           npx --yes -p typescript@5.6 tsc -p examples/sdk/tsconfig.json
 
+      # The MRO demo frontend: type-check (strict) and a production build. No lockfile is committed.
+      - name: MRO frontend
+        working-directory: web/mro-app
+        run: |
+          npm install --no-audit --no-fund --no-package-lock
+          npx tsc --noEmit -p tsconfig.json
+          npx vite build
+
       # The three service OpenAPI documents (internal/apidocs checks they list every route) and the
       # typed per-ontology document generated from examples/ontology.
       - name: OpenAPI
@@ -211,4 +219,4 @@ jobs:
         timeout-minutes: 15
         run: |
           export TEMPORAL_CLI_DIR="$HOME/.cache/temporal-cli"
-          go test -tags integration -count=1 -p 1 -timeout 10m ./internal/objstore/... ./internal/oms/... ./internal/action/... ./internal/indexer/... ./internal/authz/... ./internal/query/... ./internal/e2e/...
+          go test -tags integration -count=1 -p 1 -timeout 10m ./internal/objstore/... ./internal/oms/... ./internal/action/... ./internal/indexer/... ./internal/authz/... ./internal/query/... ./internal/automate/... ./internal/e2e/...

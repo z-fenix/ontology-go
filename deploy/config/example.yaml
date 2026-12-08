@@ -51,6 +51,11 @@ temporal:
 action:
   syncWait: 10s                     # ONTO_ACTION_SYNC_WAIT
 
+automate:                           # automate-service (Spec 7.2)
+  pollInterval: 2s                  # ONTO_AUTOMATE_POLL_INTERVAL: edits.outbox poll interval when caught up
+  scheduleTick: 1m                  # ONTO_AUTOMATE_SCHEDULE_TICK
+  syncWait: 5s                      # ONTO_AUTOMATE_SYNC_WAIT: wait for a write-back before recording PENDING
+
 sweep:
   interval: 1m                      # ONTO_SWEEP_INTERVAL ("off" disables)
   olderThan: 5m                     # ONTO_SWEEP_OLDER_THAN

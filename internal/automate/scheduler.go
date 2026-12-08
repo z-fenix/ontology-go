@@ -116,13 +116,7 @@ func (s *Scheduler) fire(ctx context.Context, at *spec.AutomationType, when time
 		return
 	}
 	res, err := Run(ctx, s.Applier, at, params)
-	out := RunOutcome{Automation: at.APIName, Trigger: trigger}
-	switch {
-	case err != nil:
-		out.Status, out.Error = "FAILED", err.Error()
-	default:
-		out.Status, out.ActionRID = res.Status, res.ActionRID
-	}
+	out := outcomeOf(at, trigger, res, err)
 	if err := s.Store.RecordRun(ctx, out); err != nil {
 		slog.ErrorContext(ctx, "automate: recording run failed", "automation", at.APIName, "err", err)
 	}

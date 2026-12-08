@@ -1,9 +1,13 @@
 // Command automate-service runs AutomationType rules (Spec 7.2's Automate): polls edits.outbox
 // for event triggers, and a cron-driven scheduler for schedule triggers. Both invoke their
-// target action as a SERVICE actor through the same action.Engine action-service uses, minus the
-// Temporal dispatcher — a WRITEBACK action type run from an automation gets 501
-// FUNCTION_RUNTIME_UNAVAILABLE-style "not configured" behaviour (recorded as a FAILED run, not a
-// crash); give automations only rule/function-backed, non-writeback actions to invoke.
+// target action as a SERVICE actor through the same action.Engine action-service uses.
+//
+// Write-back actions: when ONTO_TEMPORAL_HOSTPORT is set, the engine dispatches them to Temporal
+// on the same task queue action-service uses. This process registers no worker: the workflows
+// run on action-service's worker (--role=worker or --role=all), which must be running. The engine
+// waits up to ONTO_AUTOMATE_SYNC_WAIT (default 5s) for the outcome; a write-back still in flight
+// after that is recorded as a PENDING run, whose final status is in edits.action_run. Without
+// ONTO_TEMPORAL_HOSTPORT, write-back actions fail (recorded as FAILED runs, not a crash).
 //
 // There is no HTTP business API; /healthz and /metrics come from the shared metrics server
 // (ONTO_METRICS_ADDR), same as the indexer and fga-sync.
@@ -18,14 +22,18 @@ import (
 	"syscall"
 	"time"
 
+	"go.temporal.io/sdk/client"
+
 	"github.com/acme/ontology/internal/action"
 	"github.com/acme/ontology/internal/action/functions"
+	"github.com/acme/ontology/internal/action/workflow"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/automate"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/obs"
+	"github.com/acme/ontology/internal/platform/obs/obstemporal"
 )
 
 const service = "automate-service"
@@ -67,6 +75,27 @@ func run() error {
 	registry := action.NewFunctionRegistry()
 	functions.Register(registry)
 	engine := &action.Engine{Ontologies: cache, Objects: store, Authz: mustAuthorizer(), Committer: committer, Functions: registry}
+	if hostport := os.Getenv("ONTO_TEMPORAL_HOSTPORT"); hostport != "" {
+		interceptors, err := obstemporal.ClientInterceptors()
+		if err != nil {
+			return err
+		}
+		tc, err := client.Dial(client.Options{
+			HostPort:     hostport,
+			Namespace:    envOr("ONTO_TEMPORAL_NAMESPACE", "default"),
+			Interceptors: interceptors,
+		})
+		if err != nil {
+			return err
+		}
+		defer tc.Close()
+		engine.Dispatcher = &workflow.Dispatcher{Client: tc}
+		engine.SyncWait = envDuration("ONTO_AUTOMATE_SYNC_WAIT", 5*time.Second)
+		slog.Info("write-back actions enabled; their workflows run on action-service's worker",
+			"temporal", hostport, "taskQueue", workflow.TaskQueue, "syncWait", engine.SyncWait)
+	} else {
+		slog.Warn("ONTO_TEMPORAL_HOSTPORT is not set: automations that invoke write-back actions will fail")
+	}
 
 	as := &automate.Store{Pool: pool}
 	poller := &automate.Poller{Store: as, Objects: store, Ontologies: cache, Applier: engine, Interval: envDuration("ONTO_AUTOMATE_POLL_INTERVAL", 2*time.Second)}

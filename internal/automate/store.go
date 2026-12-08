@@ -38,7 +38,7 @@ type RunOutcome struct {
 	Automation string
 	Trigger    string // "event:<objectType>:<pk>:<op>" | "schedule"
 	ActionRID  string
-	Status     string // COMMITTED | FAILED | SKIPPED
+	Status     string // COMMITTED | PENDING | FAILED | SKIPPED
 	Error      string
 }
 

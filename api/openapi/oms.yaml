@@ -362,6 +362,69 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '500':
           $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/branches/{branch}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: branch
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getBranch
+      summary: Get a branch
+      tags:
+      - branches
+      responses:
+        '200':
+          description: The branch.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Branch'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+    delete:
+      operationId: closeBranch
+      summary: Close (abandon) a branch
+      tags:
+      - branches
+      description: "Marks an OPEN branch CLOSED. Its versions and stored files are kept for audit; a closed
+        branch accepts no further publishes or merges. Needs ONTO_OMS_OWNER_GROUPS membership."
+      responses:
+        '200':
+          description: The closed branch.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Branch'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          description: 'PERMISSION_DENIED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: 'BRANCH_NOT_OPEN: the branch is already MERGED or CLOSED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/Internal'
   /api/v1/ontologies/{ont}/branches/{branch}/versions:
     parameters:
     - name: ont

@@ -147,13 +147,7 @@ func (p *Poller) invoke(ctx context.Context, at *spec.AutomationType, vars map[s
 		return
 	}
 	res, err := Run(ctx, p.Applier, at, params)
-	out := RunOutcome{Automation: at.APIName, Trigger: trigger}
-	switch {
-	case err != nil:
-		out.Status, out.Error = "FAILED", err.Error()
-	default:
-		out.Status, out.ActionRID = res.Status, res.ActionRID
-	}
+	out := outcomeOf(at, trigger, res, err)
 	if err := p.Store.RecordRun(ctx, out); err != nil {
 		slog.ErrorContext(ctx, "automate: recording run failed", "automation", at.APIName, "err", err)
 	}

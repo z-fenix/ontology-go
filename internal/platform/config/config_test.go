@@ -169,7 +169,7 @@ func TestExampleConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, svc := range []string{"oms", "action-service", "query-service", "indexer", "mcp-server", "fga-sync", "graphql-gateway"} {
+	for _, svc := range []string{"oms", "action-service", "query-service", "indexer", "mcp-server", "fga-sync", "graphql-gateway", "automate-service"} {
 		vars, err := Parse(raw, svc)
 		if err != nil {
 			t.Fatalf("%s: %v", svc, err)

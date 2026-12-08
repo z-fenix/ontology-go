@@ -78,6 +78,30 @@ func (cc *conditionCache) eval(automationName, expr string, object map[string]an
 
 // matchesEvent reports whether at's event trigger fires for ev (object type and op match; the
 // condition, if any, is left to the caller since it needs a conditionCache).
+// outcomeOf turns an action result into an automate.run row: a write-back still in flight when
+// the dispatch wait ended is PENDING (its final status is in edits.action_run), anything other
+// than COMMITTED or PENDING is recorded as FAILED so the row always satisfies run_status_check.
+func outcomeOf(at *spec.AutomationType, trigger string, res *action.ApplyResult, err error) RunOutcome {
+	out := RunOutcome{Automation: at.APIName, Trigger: trigger}
+	switch {
+	case err != nil:
+		out.Status, out.Error = "FAILED", err.Error()
+	case res == nil:
+		out.Status, out.Error = "FAILED", "action returned no result"
+	default:
+		out.ActionRID = res.ActionRID
+		switch res.Status {
+		case action.StatusCommitted:
+			out.Status = "COMMITTED"
+		case action.StatusWritebackPending:
+			out.Status = "PENDING"
+		default:
+			out.Status, out.Error = "FAILED", "unexpected action status "+res.Status
+		}
+	}
+	return out
+}
+
 func matchesEvent(at *spec.AutomationType, ev Event) bool {
 	tr := at.Trigger.Event
 	return tr != nil && tr.ObjectType == ev.ObjectType && strings.EqualFold(tr.On, ev.Op)

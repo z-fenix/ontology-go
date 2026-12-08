@@ -82,6 +82,8 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/migrations", h.listMigrations)
 		r.Post("/branches", h.requireOwner(h.createBranch))
 		r.Get("/branches", h.listBranches)
+		r.Get("/branches/{branch}", h.getBranch)
+		r.Delete("/branches/{branch}", h.requireOwner(h.closeBranch))
 		r.Post("/branches/{branch}/versions", h.requireOwner(h.publishBranch))
 		r.Get("/branches/{branch}/diff", h.diffBranch)
 		r.Post("/branches/{branch}/merge", h.requireOwner(h.mergeBranch))
@@ -112,6 +114,25 @@ func (h *Handler) listBranches(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"branches": bs})
+}
+
+func (h *Handler) getBranch(w http.ResponseWriter, r *http.Request) {
+	b, err := h.svc.GetBranch(r.Context(), chi.URLParam(r, "ont"), chi.URLParam(r, "branch"))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, b)
+}
+
+// closeBranch abandons a branch: it is marked CLOSED, its versions are kept.
+func (h *Handler) closeBranch(w http.ResponseWriter, r *http.Request) {
+	b, err := h.svc.CloseBranch(r.Context(), chi.URLParam(r, "ont"), chi.URLParam(r, "branch"))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, b)
 }
 
 func (h *Handler) publishBranch(w http.ResponseWriter, r *http.Request) {

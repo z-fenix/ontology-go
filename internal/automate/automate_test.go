@@ -109,3 +109,29 @@ func TestRunUsesServiceActor(t *testing.T) {
 		t.Errorf("request = %+v", fa.lastReq)
 	}
 }
+
+func TestOutcomeOf(t *testing.T) {
+	at := &spec.AutomationType{APIName: "a"}
+	cases := []struct {
+		name   string
+		res    *action.ApplyResult
+		err    error
+		status string
+		rid    string
+	}{
+		{"committed", &action.ApplyResult{ActionRID: "r1", Status: action.StatusCommitted}, nil, "COMMITTED", "r1"},
+		{"write-back in flight", &action.ApplyResult{ActionRID: "r2", Status: action.StatusWritebackPending}, nil, "PENDING", "r2"},
+		{"error", nil, context.Canceled, "FAILED", ""},
+		{"no result", nil, nil, "FAILED", ""},
+		{"unexpected status", &action.ApplyResult{ActionRID: "r3", Status: "VALID"}, nil, "FAILED", "r3"},
+	}
+	for _, tc := range cases {
+		out := outcomeOf(at, "schedule:x", tc.res, tc.err)
+		if out.Status != tc.status || out.ActionRID != tc.rid || out.Automation != "a" || out.Trigger != "schedule:x" {
+			t.Errorf("%s: outcome = %+v", tc.name, out)
+		}
+		if tc.status == "FAILED" && out.Error == "" {
+			t.Errorf("%s: a failed outcome needs an error message", tc.name)
+		}
+	}
+}

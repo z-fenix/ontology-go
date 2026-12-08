@@ -8,8 +8,10 @@
 // service) rather than a real OIDC token — this app is a demo, not a production client; see
 // README.md for swapping in a real bearer token.
 
-const GRAPHQL_URL = import.meta.env.VITE_GRAPHQL_URL || "http://localhost:8084/graphql";
-const QUERY_URL = import.meta.env.VITE_QUERY_URL || "http://localhost:8082";
+// Same-origin by default: vite.config.ts proxies these paths, because the Go services do not
+// send CORS headers. Set absolute URLs only when the backends are behind a CORS-aware proxy.
+const GRAPHQL_URL = import.meta.env.VITE_GRAPHQL_URL || "/graphql";
+const QUERY_URL = import.meta.env.VITE_QUERY_URL || "/query";
 const ACTOR = import.meta.env.VITE_ACTOR || "alice";
 const ACTOR_GROUPS = import.meta.env.VITE_ACTOR_GROUPS || "";
 

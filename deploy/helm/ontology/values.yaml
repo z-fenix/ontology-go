@@ -219,6 +219,23 @@ components:
     pdb: { enabled: false }
     env: []
 
+  # Automations (Spec 7.2). Disabled by default. The event poller has a single shared cursor and
+  # no cross-replica locking, so run exactly one replica. Write-back actions are dispatched to
+  # Temporal (config.temporal.hostport) and executed by action-worker, which must be enabled.
+  automate:
+    enabled: false
+    command: ["/usr/local/bin/automate-service"]
+    args: []
+    port: 0
+    replicas: 1
+    strategy: { type: Recreate }
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits: { memory: 256Mi }
+    autoscaling: { enabled: false }
+    pdb: { enabled: false }
+    env: []
+
 # Out-of-process function runtimes (runtimes/python, runtimes/typescript). When enabled, the
 # action-api is configured to call them (function.runtimes) and they call back on callbackPort.
 # Action Service side of Spec 5.3: per-runtime concurrency cap and circuit breaker. 0/""

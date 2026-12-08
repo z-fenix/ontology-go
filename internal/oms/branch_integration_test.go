@@ -119,3 +119,40 @@ func TestBranchNoStoredSource(t *testing.T) {
 		t.Error("branching from a version with no stored files must fail")
 	}
 }
+
+// TestBranchClose: a closed branch keeps its history but accepts no publish, merge or second close.
+func TestBranchClose(t *testing.T) {
+	ctx, _, svc, _ := setup(t)
+	if _, err := svc.Publish(ctx, PublishInput{Ontology: "mro", GitCommit: "c1", Actor: "u", Files: files(woYAML(""))}); err != nil {
+		t.Fatalf("publish v1: %v", err)
+	}
+	if _, err := svc.CreateBranch(ctx, "mro", "abandon-me", "alice"); err != nil {
+		t.Fatalf("create branch: %v", err)
+	}
+	got, err := svc.GetBranch(ctx, "mro", "abandon-me")
+	if err != nil || got.Status != "OPEN" {
+		t.Fatalf("get branch = %+v, %v", got, err)
+	}
+	closed, err := svc.CloseBranch(ctx, "mro", "abandon-me")
+	if err != nil || closed.Status != "CLOSED" {
+		t.Fatalf("close = %+v, %v", closed, err)
+	}
+	if again, _ := svc.GetBranch(ctx, "mro", "abandon-me"); again == nil || again.Status != "CLOSED" || again.HeadVersion != 1 {
+		t.Errorf("after close = %+v", again)
+	}
+	if _, err := svc.CloseBranch(ctx, "mro", "abandon-me"); err == nil {
+		t.Error("closing a closed branch must fail (BRANCH_NOT_OPEN)")
+	}
+	if _, err := svc.PublishBranch(ctx, "mro", "abandon-me", files(woYAML("    note: { type: string }\n")), "alice"); err == nil {
+		t.Error("a closed branch must not accept publishes")
+	}
+	if _, err := svc.MergeBranch(ctx, "mro", "abandon-me", "alice"); err == nil {
+		t.Error("a closed branch must not merge")
+	}
+	if _, err := svc.GetBranch(ctx, "mro", "nope"); err == nil {
+		t.Error("an unknown branch must be NOT_FOUND")
+	}
+	if _, err := svc.CloseBranch(ctx, "mro", "nope"); err == nil {
+		t.Error("closing an unknown branch must be NOT_FOUND")
+	}
+}

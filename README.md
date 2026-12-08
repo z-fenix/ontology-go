@@ -913,3 +913,35 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 
 ### SARIF（GitHub code scanning）
 `ontoctl validate <dir> --format sarif` 输出 SARIF 2.1.0：每个规则码一条规则（说明来自规则码表），每条诊断一个结果，位置是文件和行列。CI 用 `github/codeql-action/upload-sarif@v4` 上传示例本体的结果（`security-events: write`，上传失败不影响构建；需要公开仓库或开通 GitHub Advanced Security）。本地生成：`make sarif-example`。路径按命令行给的目录写，所以要在仓库根目录用相对路径运行。
+
+## 自动化规则（automate-service）
+
+`cmd/automate-service` 执行本体里的 `automationType`：事件触发的规则轮询 `edits.outbox`，定时触发的规则按 5 段 cron 每分钟检查一次（`automate.schedule_tick` 的唯一约束保证同一时刻只执行一次，多实例也一样）。触发后以 SERVICE 身份调用目标动作，每次执行记一行 `automate.run`。
+
+| 环境变量 | 默认 | 说明 |
+|---|---|---|
+| `ONTO_AUTOMATE_POLL_INTERVAL` | `2s` | outbox 追平后的轮询间隔 |
+| `ONTO_AUTOMATE_SCHEDULE_TICK` | `1m` | 定时规则的检查间隔 |
+| `ONTO_TEMPORAL_HOSTPORT` | 不设 | 设了才能触发写回动作 |
+| `ONTO_AUTOMATE_SYNC_WAIT` | `5s` | 等待写回结果的时间 |
+
+**写回动作**：设置 `ONTO_TEMPORAL_HOSTPORT` 后，写回动作的工作流投递到和 action-service 相同的任务队列，由 action-service 的 worker 执行，所以 worker 必须在运行。自动化服务最多等 `ONTO_AUTOMATE_SYNC_WAIT`，写回还没结束就把这次执行记为 `PENDING`（需要迁移脚本 000010），最终结果看 `edits.action_run`。不设 `ONTO_TEMPORAL_HOSTPORT` 时，写回动作的执行记为 `FAILED`。
+
+**限制**：事件轮询器只有一个共享游标，多个实例会重复处理同一批事件，所以只跑一个副本（Helm 组件 `automate` 默认关闭，开启后是单副本、Recreate 策略）。本地用 `make run-automate`，需要先 `make run-action`。
+
+## 本体分支命令行（ontoctl branch）
+
+分支是 OMS 上的草稿：往分支发布只编译和校验，不改表结构、不切换激活版本；合并时和主干做三方比较，没有冲突才走正常的发布流程（迁移、DDL、激活）。认证方式和 `ontoctl publish` 相同（`ONTO_TOKEN` 或 `ontoctl login` 的令牌；开发环境可用 `--actor`）。
+
+| 命令 | 作用 |
+|---|---|
+| `ontoctl branch create <name>` | 从主干当前激活版本创建分支 |
+| `ontoctl branch list` | 列出分支（最新的在前） |
+| `ontoctl branch show <name>` | 分支信息，以及相对主干当前激活版本的变更 |
+| `ontoctl branch publish <name> [dir]` | 先本地校验，再把目录里的源文件发布为分支的新版本 |
+| `ontoctl branch merge <name>` | 合并回主干并发布；有冲突时列出冲突文件并以退出码 1 结束，什么都不发布 |
+| `ontoctl branch delete <name>` | 关闭（放弃）分支，历史版本保留在 OMS 上 |
+
+公共参数：`--oms`（默认 `$ONTO_OMS_URL`）、`--ontology`（默认 `$ONTO_ONTOLOGY`，再默认 `mro`；`publish` 默认取本地本体的 apiName）、`--format text|json`、`--actor`、`--timeout`。
+
+为了支持 `show` 和 `delete`，OMS 新增了两个接口：`GET /api/v1/ontologies/{ont}/branches/{branch}` 和 `DELETE /api/v1/ontologies/{ont}/branches/{branch}`（后者把 OPEN 分支标为 CLOSED，需要 `ONTO_OMS_OWNER_GROUPS` 成员身份；已合并或已关闭的分支返回 409 `BRANCH_NOT_OPEN`）。

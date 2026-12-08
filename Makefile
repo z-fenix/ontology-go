@@ -2,7 +2,7 @@ GO ?= go
 COMPOSE ?= docker compose -f docker-compose.dev.yaml
 TEST_DSN ?= postgres://onto:onto@localhost:5432/ontology?sslmode=disable
 
-.PHONY: tidy fmt vet test test-integration build validate-example sarif-example diff-server ddl-example lint dev-up dev-down dev-reset run-oms run-action publish-example run-action-fga fga-init fga-sync-once run-indexer run-query run-mcp sdk-example test-runtimes run-py-functions obs-up obs-down docker-build helm-lint run-query-fga run-indexer-loop run-fga-sync-loop loadtest-ontology loadtest-seed loadtest-reopen loadtest-actions loadtest-actions-writeback loadtest-query loadtest-indexer run-graphql openapi-example openapi-lint sdk-example-python sdk-example-java ratelimit-up ratelimit-down search-up search-down functions-up functions-down
+.PHONY: web-install web-build web-dev tidy fmt vet test test-integration build validate-example sarif-example diff-server ddl-example lint dev-up dev-down dev-reset run-oms run-action publish-example run-action-fga fga-init fga-sync-once run-indexer run-query run-mcp sdk-example test-runtimes run-py-functions obs-up obs-down docker-build helm-lint run-query-fga run-indexer-loop run-fga-sync-loop loadtest-ontology loadtest-seed loadtest-reopen loadtest-actions loadtest-actions-writeback loadtest-query loadtest-indexer run-graphql openapi-example openapi-lint sdk-example-python sdk-example-java ratelimit-up ratelimit-down search-up search-down functions-up functions-down
 
 tidy:
 	$(GO) mod tidy
@@ -22,7 +22,7 @@ test:
 # concurrently. Without it, parallel CREATE TABLE on the same names races and fails with
 # "duplicate key value violates unique constraint pg_type_typname_nsp_index". CI passes -p 1 too.
 test-integration:
-	ONTO_TEST_DSN='$(TEST_DSN)' ONTO_TEST_TEMPORAL=$${ONTO_TEST_TEMPORAL-localhost:7233} $(GO) test -tags integration -count=1 -p 1 ./internal/objstore/... ./internal/oms/... ./internal/action/... ./internal/indexer/... ./internal/authz/... ./internal/query/... ./internal/e2e/...
+	ONTO_TEST_DSN='$(TEST_DSN)' ONTO_TEST_TEMPORAL=$${ONTO_TEST_TEMPORAL-localhost:7233} $(GO) test -tags integration -count=1 -p 1 ./internal/objstore/... ./internal/oms/... ./internal/action/... ./internal/indexer/... ./internal/authz/... ./internal/query/... ./internal/automate/... ./internal/e2e/...
 
 run-oms: build
 	ONTO_DB_DSN='$(TEST_DSN)' ONTO_AUTH_DEV_HEADERS=true ./bin/oms
@@ -89,9 +89,11 @@ run-indexer: build
 
 # Dev only: authorization disabled. Spec 7.2's Automate: polls edits.outbox for event triggers and
 # a cron scheduler for schedule triggers; set ONTO_METRICS_ADDR for /healthz and /metrics (it has
-# no business HTTP API of its own, see cmd/automate-service's doc comment).
+# no business HTTP API of its own, see cmd/automate-service's doc comment). Write-back actions run
+# on action-service's Temporal worker, so start `make run-action` first.
 run-automate: build
-	ONTO_DB_DSN='$(TEST_DSN)' ONTO_OMS_URL=http://localhost:8080 ONTO_AUTHZ_ALLOW_ALL=true ONTO_METRICS_ADDR=:9099 ./bin/automate-service
+	ONTO_DB_DSN='$(TEST_DSN)' ONTO_OMS_URL=http://localhost:8080 ONTO_AUTHZ_ALLOW_ALL=true ONTO_METRICS_ADDR=:9099 \
+	ONTO_TEMPORAL_HOSTPORT=localhost:7233 ./bin/automate-service
 
 # Dev only: authorization disabled, dev identity headers. Example:
 #   curl -s -X POST localhost:8082/api/v1/ontologies/mro/objects/WorkOrder/search -H 'X-Actor: alice' -d '{"pageSize":10}'
@@ -188,7 +190,8 @@ helm-lint:
 	helm lint deploy/helm/ontology --set secrets.existingSecret=ontology-secrets
 	helm template ontology deploy/helm/ontology --set secrets.existingSecret=ontology-secrets \
 	  --set networkPolicy.enabled=true --set metrics.serviceMonitor.enabled=true \
-	  --set runtimes.python.enabled=true --set runtimes.typescript.enabled=true > /dev/null
+	  --set runtimes.python.enabled=true --set runtimes.typescript.enabled=true \
+	  --set components.automate.enabled=true > /dev/null
 
 # ---------- load tests (loadtest/README.md) ----------
 K6 ?= k6
@@ -242,3 +245,13 @@ loadtest-query:
 
 loadtest-indexer: build
 	ONTO_SOURCE_MRO_DB_DSN='$(TEST_DSN)' ./bin/seed indexer-probe $(PROBE_ARGS)
+
+# MRO demo frontend (web/mro-app). web-dev proxies /graphql and /query to the local services.
+web-install:
+	cd web/mro-app && npm install --no-audit --no-fund --no-package-lock
+
+web-build: web-install
+	cd web/mro-app && npx tsc --noEmit -p tsconfig.json && npx vite build
+
+web-dev: web-install
+	cd web/mro-app && npx vite

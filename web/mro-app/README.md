@@ -2,7 +2,7 @@
 
 一个真实调用后端接口的航空维修 Web 应用：工单看板、指派技师、停场飞机、语义搜索。用普通的 Vite + React + TypeScript 写的，没有引入状态管理库或 UI 框架，保持依赖最少。
 
-**这份代码从来没有跑过 `npm install`、`npm run build` 或 `npm run dev`**——沙箱里没有 Node 环境，所有 GraphQL 查询和接口契约都是对照 `internal/graphqlgw/schema.go`、`internal/query/search.go`、`examples/ontology/` 的源码手工核对写的，但没有端到端跑过。按下面步骤验证时，`npm run build`（跑 `tsc -b`）是第一道关卡。
+类型检查和生产构建在 CI 的 "MRO frontend" 步骤里跑（`tsc --noEmit` 加 `vite build`）。`.claude/skills/run-ontology-go/` 是在真实环境跑通过的本地启动脚本，会起全套服务和示例数据。
 
 ## 需要先启动哪些服务
 
@@ -21,10 +21,21 @@ make run-graphql               # 另开终端，GraphQL 网关 :8084（批次 C�
 
 ```
 cd web/mro-app
-cp .env.example .env.local   # 按需修改地址和身份
+cp .env.example .env.local   # 按需修改代理目标和身份
 npm install
 npm run dev                   # http://localhost:5173
 ```
+
+也可以在仓库根目录用 `make web-dev`。
+
+**为什么要代理**：Go 服务不返回 CORS 头，浏览器直接跨域调用会被拦截。所以前端默认请求同源的 `/graphql` 和 `/query/...`，由 Vite 开发服务器转发：
+
+| 浏览器路径 | 转发到 | 配置项 |
+|---|---|---|
+| `/graphql` | GraphQL 网关 | `VITE_GRAPHQL_TARGET`，默认 `http://localhost:8084` |
+| `/query/api/v1/...` | 查询服务（去掉 `/query` 前缀） | `VITE_QUERY_TARGET`，默认 `http://localhost:8082` |
+
+想一键起全套本地服务（数据库、Temporal、各服务、示例数据和前端），用仓库里的 `.claude/skills/run-ontology-go/run.sh start`。
 
 ## 看板（Trello 风格）
 
@@ -43,7 +54,7 @@ npm run dev                   # http://localhost:5173
 |---|---|---|
 | 看板 | GraphQL `workOrderSearch`，一次取 200 条 | 每 8 秒轮询，不是推送；没有翻页；同一列表内不能拖动排序，卡片按优先级排列（本体里没有排序字段） |
 | 改状态 | GraphQL `updateWorkOrderStatus` / `assignWorkOrder` | 需要重新发布示例本体，新动作类型才会出现在网关里 |
-| 指派技师 | GraphQL `assignWorkOrder` | 技师列表是前端写死的 3 个人（T-1/T-2/T-3） |
+| 指派技师 | GraphQL `technicianSearch` 列出技师（按姓名排序，最多 100 人），`assignWorkOrder` 提交 | 没有按基地或资质筛选技师 |
 | 停场飞机 | GraphQL `groundAircraft` | 无 |
 | 语义搜索 | 直接调查询服务的 `POST .../objects/WorkOrder/search/semantic` | 默认报 `SEARCH_NOT_CONFIGURED`，需要先打开 `WorkOrder` 的 `search.enabled`、起 OpenSearch 并跑一次 indexer，见仓库根 README |
 
@@ -54,7 +65,7 @@ npm run dev                   # http://localhost:5173
 ```
 cd web/mro-app
 npm install
-npx tsc -b --noEmit   # 类型检查；也是 build 脚本的第一步
+npx tsc --noEmit -p tsconfig.json   # 类型检查；也是 build 脚本的第一步
 npm run build
 npm run dev
 ```

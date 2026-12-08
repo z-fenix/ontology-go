@@ -116,6 +116,18 @@ FROM oms.branch WHERE ontology = $1 ORDER BY created_at DESC`, ontology)
 	return out, rows.Err()
 }
 
+// CloseBranch marks an OPEN branch CLOSED and reports whether it did (false: the branch does not
+// exist or is not OPEN). Its versions and files stay, for audit; a closed branch accepts no
+// further publishes or merges, exactly like a MERGED one.
+func (s *Store) CloseBranch(ctx context.Context, ontology, name string) (bool, error) {
+	tag, err := s.db.Exec(ctx, `UPDATE oms.branch SET status = 'CLOSED', updated_at = now()
+WHERE ontology = $1 AND name = $2 AND status = 'OPEN'`, ontology, name)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // NextBranchVersion returns max(version)+1 for one branch (1 when the branch has none yet, which
 // never happens for a branch created through CreateBranch, since that inserts version 1 itself).
 func (s *Store) NextBranchVersion(ctx context.Context, tx DB, ontology, branch string) (int64, error) {
@@ -288,6 +300,37 @@ func (s *Service) DiffBranch(ctx context.Context, ontology, branch string) (spec
 		return spec.ChangeSet{}, err
 	}
 	return spec.Diff(mainOnt, branchOnt), nil
+}
+
+// GetBranch returns one branch (404 when it does not exist).
+func (s *Service) GetBranch(ctx context.Context, ontology, name string) (*Branch, error) {
+	b, err := s.store.GetBranch(ctx, ontology, name)
+	if err != nil || b == nil {
+		return nil, errOrNotFound(err, name)
+	}
+	return b, nil
+}
+
+// CloseBranch abandons an OPEN branch (409 BRANCH_NOT_OPEN when it is MERGED or already CLOSED).
+func (s *Service) CloseBranch(ctx context.Context, ontology, name string) (*Branch, error) {
+	b, err := s.store.GetBranch(ctx, ontology, name)
+	if err != nil || b == nil {
+		return nil, errOrNotFound(err, name)
+	}
+	closed, err := s.store.CloseBranch(ctx, ontology, name)
+	if err != nil {
+		return nil, err
+	}
+	if !closed {
+		// Either it was not OPEN to begin with, or a concurrent merge or close won.
+		cur, err := s.store.GetBranch(ctx, ontology, name)
+		if err != nil || cur == nil {
+			return nil, errOrNotFound(err, name)
+		}
+		return nil, apperr.Conflict("BRANCH_NOT_OPEN", "branch %q is %s, not OPEN", name, cur.Status)
+	}
+	b.Status = "CLOSED"
+	return b, nil
 }
 
 func errOrNotFound(err error, branch string) error {
