@@ -1,7 +1,6 @@
 // Shapes returned by the GraphQL gateway and query-service's REST semantic search. These mirror
-// the ontology by hand (there is no generated SDK checked in: `ontoctl sdk generate` writes one
-// as a build artifact, see examples/sdk/ and runtimes/README.md) — if the example ontology
-// changes, these need to change with it.
+// the example ontology by hand (no generated SDK is checked in) — if examples/ontology changes,
+// these need to change with it.
 
 export type WorkOrderStatus = "OPEN" | "IN_PROGRESS" | "DONE" | "CANCELLED";
 

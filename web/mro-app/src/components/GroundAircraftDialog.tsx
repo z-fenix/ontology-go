@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { gql, ApiError } from "../api";
+import { gql } from "../api";
 import type { ActionResult } from "../types";
+import { errorText } from "../board/model";
 
 const GROUND_MUTATION = `
 mutation Ground($params: GroundAircraftInput!) {
@@ -11,9 +12,8 @@ mutation Ground($params: GroundAircraftInput!) {
   }
 }`;
 
-// groundAircraft is function-backed (internal/action/functions/ground_aircraft.go): it also
-// raises the priority of the aircraft's open work orders and opens an inspection work order, all
-// in one transaction (acceptance case E14) — the board refetches afterwards to show that.
+// groundAircraft is function-backed: it also raises the priority of the aircraft's open work
+// orders and opens an inspection work order, all in one transaction (acceptance case E14).
 export default function GroundAircraftDialog(props: { tailNumber: string; onClose: () => void; onDone: () => void }) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -32,25 +32,29 @@ export default function GroundAircraftDialog(props: { tailNumber: string; onClos
       });
       props.onDone();
     } catch (e) {
-      setError(e instanceof ApiError ? `${e.code ? `[${e.code}] ` : ""}${e.message}` : String(e));
+      setError(errorText(e));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <div className="modal-backdrop" onClick={props.onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <h3>停场飞机 {props.tailNumber}</h3>
+    <div className="modal-backdrop" onClick={busy ? undefined : props.onClose}>
+      <div className="modal modal-danger" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+        <h3>✈ 停场飞机 {props.tailNumber}</h3>
         {error && <div className="err">{error}</div>}
-        <label>原因</label>
-        <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={3} placeholder="例如：鸟击" />
-        <p className="hint">会把该飞机状态置为 GROUNDED，把它所有 OPEN 工单的优先级提到最高，并新建一张检查工单。</p>
+        <label>停场原因</label>
+        <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={3} placeholder="例如：鸟击" autoFocus />
+        <ul className="consequences">
+          <li>飞机状态改为 GROUNDED</li>
+          <li>该飞机所有待处理工单的优先级提到最高</li>
+          <li>新建一张停场检查工单</li>
+        </ul>
         <div className="actions">
-          <button onClick={props.onClose} disabled={busy}>
+          <button className="btn" onClick={props.onClose} disabled={busy}>
             取消
           </button>
-          <button onClick={submit} disabled={busy}>
+          <button className="btn btn-danger" onClick={submit} disabled={busy}>
             {busy ? "提交中…" : "确认停场"}
           </button>
         </div>

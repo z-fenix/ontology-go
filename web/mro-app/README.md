@@ -26,16 +26,28 @@ npm install
 npm run dev                   # http://localhost:5173
 ```
 
+## 看板（Trello 风格）
+
+- **四个列表**：待处理、处理中、已完成、已取消。列表可以点标题收起；计数在筛选时显示"筛选后/总数"。
+- **卡片**：优先级色块标签（P1 紧急到 P5 最低）、工单号、机号、截止时间（逾期红色、24 小时内黄色）、有描述的标记、负责人头像。停场飞机的卡片左侧有红色竖条。
+- **拖拽改状态**：拖动时，可以放下的列表高亮，不允许的列表变淡并提示原因。放下后立即移动卡片（乐观更新），后端拒绝时自动退回并弹出错误提示。拖动或提交期间暂停轮询，不会把卡片弹回原处。
+  - 待处理 → 处理中：需要技师，所以会弹出"指派技师"，走 `assignWorkOrder`。
+  - 其他流转走新增的动作类型 `updateWorkOrderStatus`：待处理 → 已取消；处理中 → 待处理 / 已完成 / 已取消；已完成 → 处理中（重开）；已取消 → 待处理。前端的规则和动作的提交条件一致，后端仍会再校验一次。
+- **卡片详情**：点卡片打开，显示优先级、负责人、截止时间、描述和飞机信息；右侧有"指派技师""停场飞机"和"移动到"操作。按 Esc 关闭。
+- **筛选**：按关键字（工单号、摘要、描述、机号、技师）、优先级、只看停场飞机、只看未指派。
+- **其他**：顶部统计紧急工单数和停场飞机数，显示本次查询的权限策略和上次同步时间；加载时显示骨架屏；操作结果用左下角提示条反馈；支持键盘打开卡片；尊重系统的"减少动态效果"设置。
+
 ## 功能和已知限制
 
 | 功能 | 实现方式 | 限制 |
 |---|---|---|
-| 工单看板 | GraphQL `workOrderSearch`，按状态分 4 列 | 每 8 秒轮询刷新，不是推送；最多取 100 条，没做翻页 |
-| 指派技师 | GraphQL `assignWorkOrder` mutation | 技师列表是前端写死的 3 个人（T-1/T-2/T-3），不是查询出来的——示例本体里 Technician 没有自己的搜索场景 |
-| 停场飞机 | GraphQL `groundAircraft` mutation | 无 |
-| 语义搜索 | 直接调查询服务的 `POST .../objects/WorkOrder/search/semantic`（GraphQL 网关不转发这个接口） | 默认报 `SEARCH_NOT_CONFIGURED`：示例本体的 `WorkOrder.descriptionEmbedding` 向量属性是现成的，但对象类型级别的 `search.enabled` 默认关着；需要先改 `examples/ontology/object-types/work-order.yaml` 打开 `search: { enabled: true }`，重新发布，起 OpenSearch（`make search-up`）并跑一次 indexer（`make run-indexer`），参见仓库根 README 的"OpenSearch 全文与向量检索"一节 |
+| 看板 | GraphQL `workOrderSearch`，一次取 200 条 | 每 8 秒轮询，不是推送；没有翻页；同一列表内不能拖动排序，卡片按优先级排列（本体里没有排序字段） |
+| 改状态 | GraphQL `updateWorkOrderStatus` / `assignWorkOrder` | 需要重新发布示例本体，新动作类型才会出现在网关里 |
+| 指派技师 | GraphQL `assignWorkOrder` | 技师列表是前端写死的 3 个人（T-1/T-2/T-3） |
+| 停场飞机 | GraphQL `groundAircraft` | 无 |
+| 语义搜索 | 直接调查询服务的 `POST .../objects/WorkOrder/search/semantic` | 默认报 `SEARCH_NOT_CONFIGURED`，需要先打开 `WorkOrder` 的 `search.enabled`、起 OpenSearch 并跑一次 indexer，见仓库根 README |
 
-没有做的事：没有登录页（身份是 `.env` 里写死的头部）、没有错误重试、没有乐观更新（提交后等轮询或手动刷新才会看到结果）、没有使用 `ontoctl sdk generate` 产出的 TypeScript SDK（那是构建产物，不入库；这里直接拼 GraphQL 查询字符串，省去了生成步骤，但也失去了 SDK 的编译期类型检查）。
+没有做的事：登录页（身份来自 `.env` 里的开发头部）、自定义背景、卡片评论和附件、在线协作光标。
 
 ## 验证命令
 

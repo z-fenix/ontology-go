@@ -1,7 +1,8 @@
 import { useState } from "react";
-import type { Technician, WorkOrder } from "../types";
-import { gql, ApiError } from "../api";
-import type { ActionResult } from "../types";
+import type { ActionResult, Technician, WorkOrder } from "../types";
+import { gql } from "../api";
+import Avatar from "../board/Avatar.tsx";
+import { errorText } from "../board/model";
 
 const ASSIGN_MUTATION = `
 mutation Assign($params: AssignWorkOrderInput!) {
@@ -12,9 +13,8 @@ mutation Assign($params: AssignWorkOrderInput!) {
 }`;
 
 // TECHNICIANS is a small, hand-picked list rather than a live technicianSearch query: the example
-// ontology's Technician type has no authz block of its own, so listing every technician would
-// need a dedicated query — out of scope for this demo. Replace with technicianSearch once that
-// object type gets one.
+// ontology's Technician type has no listing scenario of its own. Replace with technicianSearch
+// once it gets one.
 const TECHNICIANS: Pick<Technician, "technicianId" | "name">[] = [
   { technicianId: "T-1", name: "Lee" },
   { technicianId: "T-2", name: "Chen" },
@@ -22,7 +22,7 @@ const TECHNICIANS: Pick<Technician, "technicianId" | "name">[] = [
 ];
 
 export default function AssignDialog(props: { workOrder: WorkOrder; onClose: () => void; onDone: () => void }) {
-  const [technicianId, setTechnicianId] = useState(TECHNICIANS[0].technicianId);
+  const [technicianId, setTechnicianId] = useState(props.workOrder.technicianId ?? TECHNICIANS[0].technicianId);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -31,41 +31,52 @@ export default function AssignDialog(props: { workOrder: WorkOrder; onClose: () 
     setBusy(true);
     setError(null);
     try {
-      const data = await gql<{ assignWorkOrder: ActionResult }>(ASSIGN_MUTATION, {
+      // assignWorkOrder has a WRITEBACK side effect, so a slow write-back target can make this
+      // take a few seconds; onDone() refetches the board either way.
+      await gql<{ assignWorkOrder: ActionResult }>(ASSIGN_MUTATION, {
         params: { workOrder: props.workOrder.workOrderId, technician: technicianId, note: note || null },
       });
-      // assignWorkOrder has a WRITEBACK side effect (internal/webhook), so a slow write-back
-      // target can make this take a few seconds, or the status can come back other than
-      // COMMITTED while it is still in flight — onDone() just refetches the board either way.
-      void data.assignWorkOrder.status;
       props.onDone();
     } catch (e) {
-      setError(e instanceof ApiError ? `${e.code ? `[${e.code}] ` : ""}${e.message}` : String(e));
+      setError(errorText(e));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <div className="modal-backdrop" onClick={props.onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <h3>指派工单 {props.workOrder.workOrderId}</h3>
+    <div className="modal-backdrop" onClick={busy ? undefined : props.onClose}>
+      <div className="modal" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+        <h3>指派技师</h3>
+        <p className="modal-sub">
+          {props.workOrder.workOrderId} · {props.workOrder.summary}
+        </p>
         {error && <div className="err">{error}</div>}
-        <label>技师</label>
-        <select value={technicianId} onChange={(e) => setTechnicianId(e.target.value)}>
+        <div className="pick-list" role="radiogroup" aria-label="技师">
           {TECHNICIANS.map((t) => (
-            <option key={t.technicianId} value={t.technicianId}>
-              {t.name} ({t.technicianId})
-            </option>
+            <button
+              key={t.technicianId}
+              role="radio"
+              aria-checked={technicianId === t.technicianId}
+              className={technicianId === t.technicianId ? "pick pick-on" : "pick"}
+              onClick={() => setTechnicianId(t.technicianId)}
+            >
+              <Avatar id={t.technicianId} name={t.name} size={30} />
+              <span>
+                {t.name}
+                <span className="muted"> {t.technicianId}</span>
+              </span>
+            </button>
           ))}
-        </select>
+        </div>
         <label>备注（可选）</label>
-        <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} />
+        <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} maxLength={500} />
+        <p className="hint">指派后工单进入「处理中」，并同步到维修系统、通知技师。</p>
         <div className="actions">
-          <button onClick={props.onClose} disabled={busy}>
+          <button className="btn" onClick={props.onClose} disabled={busy}>
             取消
           </button>
-          <button onClick={submit} disabled={busy}>
+          <button className="btn btn-primary" onClick={submit} disabled={busy}>
             {busy ? "提交中…" : "确认指派"}
           </button>
         </div>

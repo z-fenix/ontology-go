@@ -1,0 +1,24 @@
+actionType:
+  apiName: updateWorkOrderStatus
+  displayName: 变更工单状态
+  description: 在看板上拖动工单卡片时使用。开始处理（OPEN → IN_PROGRESS）必须走"指派工单"，这里只处理其余流转。
+  parameters:
+    workOrder: { type: objectRef<WorkOrder>, required: true }
+    status:    { type: string, required: true }
+  submissionCriteria:
+    - expr: 'status != workOrder.status'
+      message: 工单已经是这个状态
+    - expr: >-
+        (workOrder.status == "OPEN" && status == "CANCELLED") ||
+        (workOrder.status == "IN_PROGRESS" && status in ["OPEN", "DONE", "CANCELLED"]) ||
+        (workOrder.status == "DONE" && status == "IN_PROGRESS") ||
+        (workOrder.status == "CANCELLED" && status == "OPEN")
+      message: 不允许的状态流转（开始处理请使用"指派工单"）
+  rules:
+    - modifyObject:
+        object: "{{workOrder}}"
+        set:
+          status: "{{status}}"
+  permission:
+    relation: can_update
+    on: "{{workOrder}}"

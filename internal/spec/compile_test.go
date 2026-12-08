@@ -82,8 +82,8 @@ func TestExampleOntologyIsValid(t *testing.T) {
 	if got := len(ont.LinkTypes); got != 3 {
 		t.Errorf("link types = %d, want 3", got)
 	}
-	if got := len(ont.ActionTypes); got != 2 {
-		t.Errorf("action types = %d, want 2", got)
+	if got := len(ont.ActionTypes); got != 3 {
+		t.Errorf("action types = %d, want 3", got)
 	}
 	if got := len(ont.Webhooks); got != 1 {
 		t.Errorf("webhooks = %d, want 1", got)
