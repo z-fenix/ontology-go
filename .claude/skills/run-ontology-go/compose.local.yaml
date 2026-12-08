@@ -1,0 +1,5 @@
+services:
+  postgres:
+    ports: !override ["127.0.0.1:${MRO_DB_PORT}:5432"]
+  temporal:
+    ports: !override ["127.0.0.1:${MRO_TEMPORAL_PORT}:7233"]
