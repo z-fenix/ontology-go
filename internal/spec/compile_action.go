@@ -67,6 +67,7 @@ type rawActionType struct {
 	SideEffects        []map[string]any           `yaml:"sideEffects"`
 	Permission         *ActionPermission          `yaml:"permission"`
 	AI                 ActionAI                   `yaml:"ai"`
+	ActionLog          bool                       `yaml:"actionLog"`
 }
 
 // ParamRef returns the parameter name in a bare "{{param}}" reference, or "" otherwise.
@@ -86,7 +87,7 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "actionTypes." + r.APIName
 	c.checkKeys(f, n, p, "apiName", "displayName", "description", "parameters",
-		"submissionCriteria", "rules", "function", "sideEffects", "permission", "ai")
+		"submissionCriteria", "rules", "function", "sideEffects", "permission", "ai", "actionLog")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "action type apiName %q must match %s", r.APIName, reMemberName)
 	}
@@ -97,7 +98,7 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 	at := &ActionType{
 		APIName: r.APIName, DisplayName: r.DisplayName, Description: r.Description,
 		Parameters: map[string]*ActionParam{}, SubmissionCriteria: r.SubmissionCriteria,
-		Function: r.Function, Permission: r.Permission, AI: r.AI, Pos: posOf(f, n),
+		Function: r.Function, Permission: r.Permission, AI: r.AI, ActionLog: r.ActionLog, Pos: posOf(f, n),
 	}
 	if at.DisplayName == "" {
 		at.DisplayName = r.APIName
@@ -114,6 +115,13 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 	}
 	if hasFn && at.Function.Runtime != "typescript" && at.Function.Runtime != "python" && at.Function.Runtime != "go" {
 		c.errf("AT001", fieldPos(f, n, "function"), p+".function.runtime", "function runtime must be typescript, python or go; got %q", at.Function.Runtime)
+	}
+	if hasFn {
+		for _, wh := range at.Function.Webhooks {
+			if c.out.Webhooks[wh] == nil {
+				c.errf("AT007", fieldPos(f, n, "function"), p+".function.webhooks", "unknown webhook %q%s", wh, didYouMean(wh, keys(c.out.Webhooks)))
+			}
+		}
 	}
 
 	// AT003: submission criteria must compile to bool.
@@ -252,8 +260,13 @@ func (c *compiler) compileActionRules(f string, n *yaml.Node, p string, at *Acti
 		}
 		assigned := map[string]bool{}
 		for _, prop := range keys(set) {
-			if _, ok := ot.Properties[prop]; !ok {
+			pr, ok := ot.Properties[prop]
+			if !ok {
 				c.errf("AT004", posOf(f, n), ppath+"."+prop, "property %q not found on %s%s", prop, objType, didYouMean(prop, ot.PropertyOrder))
+				continue
+			}
+			if pr.IsDerived() {
+				c.errf("AT004", posOf(f, n), ppath+"."+prop, "derived property %s.%s is read-only and cannot be set by an action", objType, prop)
 				continue
 			}
 			assigned[prop] = true

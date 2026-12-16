@@ -57,8 +57,17 @@ func TestSemanticSearchToolAdvertisedWhenConfigured(t *testing.T) {
 	delete(wo.Properties, "descriptionEmbedding")
 	ont2.ObjectTypes["WorkOrder"] = &wo
 	for _, name := range toolNames(ont2) {
-		if name == ToolSemanticSearch {
-			t.Fatal("text-only search must not advertise objects_semantic_search")
+		if name == ToolSemanticSearch || name == ToolHybridSearch {
+			t.Fatalf("text-only search must not advertise %s", name)
 		}
+	}
+	var sawText bool
+	for _, name := range toolNames(ont2) {
+		if name == ToolTextSearch {
+			sawText = true
+		}
+	}
+	if !sawText {
+		t.Fatal("text-only search must advertise objects_text_search")
 	}
 }

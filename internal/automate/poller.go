@@ -2,15 +2,20 @@ package automate
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
 )
 
-// Poller drives event-triggered automations from edits.outbox.
+// Poller drives event-triggered automations from edits.outbox using leased virtual partitions.
 type Poller struct {
 	Store      *Store
 	Objects    *objstore.Store
@@ -20,8 +25,43 @@ type Poller struct {
 	Interval time.Duration
 	// BatchSize is the most outbox rows read per poll (default 200).
 	BatchSize int
+	// Partitions is the number of virtual hash partitions across edits.outbox (default 16).
+	Partitions int
+	// MaxPartitions caps how many partitions this replica claims (0 = all available).
+	MaxPartitions int
+	// LeaseDuration is how long a partition lease stays valid without renewal (default 15s).
+	LeaseDuration time.Duration
+	// InstanceID uniquely identifies this replica in automate.partition_cursor.lease_owner.
+	InstanceID string
+	// MaxDepth bounds recursive automation chains (default DefaultMaxCausalDepth = 5).
+	MaxDepth int
 
 	cond *conditionCache
+}
+
+func (p *Poller) ownerID() string {
+	if p.InstanceID != "" {
+		return p.InstanceID
+	}
+	host, _ := os.Hostname()
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	p.InstanceID = fmt.Sprintf("%s:%d:%s", host, os.Getpid(), hex.EncodeToString(b[:]))
+	return p.InstanceID
+}
+
+func (p *Poller) numPartitions() int {
+	if p.Partitions <= 0 {
+		return DefaultPartitions
+	}
+	return p.Partitions
+}
+
+func (p *Poller) maxDepth() int {
+	if p.MaxDepth <= 0 {
+		return DefaultMaxCausalDepth
+	}
+	return p.MaxDepth
 }
 
 // Run polls until ctx is cancelled.
@@ -54,7 +94,7 @@ func (p *Poller) Run(ctx context.Context) {
 	}
 }
 
-// pollOnce processes up to batch outbox rows and returns how many it read.
+// pollOnce claims/renews partition leases, processes up to batch outbox rows, and returns how many it read.
 func (p *Poller) pollOnce(ctx context.Context, batch int) (int, error) {
 	ont, err := p.Ontologies.Active(ctx)
 	if err != nil {
@@ -66,12 +106,17 @@ func (p *Poller) pollOnce(ctx context.Context, batch int) (int, error) {
 			return 0, err
 		}
 	}
-	types := eventObjectTypes(ont)
-	cursor, err := p.Store.Cursor(ctx)
-	if err != nil {
+	numParts := p.numPartitions()
+	if _, err := p.Store.EnsurePartitions(ctx, numParts); err != nil {
 		return 0, err
 	}
-	rows, err := p.Store.PollOutbox(ctx, cursor, types, batch)
+	owner := p.ownerID()
+	owned, err := p.Store.ClaimPartitions(ctx, owner, numParts, p.MaxPartitions, p.LeaseDuration)
+	if err != nil || len(owned) == 0 {
+		return 0, err
+	}
+	types := eventObjectTypes(ont)
+	rows, err := p.Store.PollPartitionedOutbox(ctx, owner, numParts, types, batch)
 	if err != nil {
 		return 0, err
 	}
@@ -80,7 +125,7 @@ func (p *Poller) pollOnce(ctx context.Context, batch int) (int, error) {
 			slog.ErrorContext(ctx, "automate: handling outbox row failed; advancing past it anyway",
 				"outboxId", row.ID, "objectType", row.ObjectType, "pk", row.PK, "err", err)
 		}
-		if err := p.Store.AdvanceCursor(ctx, row.ID); err != nil {
+		if err := p.Store.AdvancePartitionCursor(ctx, owner, row.PartitionID, row.ID); err != nil {
 			return len(rows), err
 		}
 	}
@@ -100,27 +145,37 @@ func eventObjectTypes(ont *spec.CompiledOntology) []string {
 	return out
 }
 
-// handle evaluates every matching automation against one outbox row (a DELETE's object is no
-// longer in obj.*, so Event.Object is empty for it: conditions and {{object.*}} templates do not
-// resolve past the top level, which lookupPath reports as a normal render error, recorded as a
-// SKIPPED run rather than failing the poll).
+// handle evaluates every matching automation against one outbox row.
 func (p *Poller) handle(ctx context.Context, ont *spec.CompiledOntology, row outboxRow) error {
-	ev := Event{ObjectType: row.ObjectType, PK: row.PK, Op: strings.ToUpper(row.Op)}
+	ev := Event{
+		ObjectType:    row.ObjectType,
+		PK:            row.PK,
+		Op:            strings.ToUpper(row.Op),
+		Source:        row.Source,
+		InitialSync:   row.InitialSync,
+		CausalDepth:   row.CausalDepth,
+		Previous:      row.Before,
+		ChangedFields: row.ChangedFields,
+	}
 	if ev.Op != "DELETE" {
 		obj, err := p.Objects.Get(ctx, ont, objstore.ObjectRef{Type: row.ObjectType, PK: row.PK})
-		if err == nil { // a since-deleted or since-renamed-type object just means an empty Object
+		if err == nil {
 			ev.Object = obj.Props
 		}
 	}
 	if ev.Object == nil {
 		ev.Object = map[string]any{}
 	}
+	if ev.Previous == nil {
+		ev.Previous = map[string]any{}
+	}
 	trigger := "event:" + ev.ObjectType + ":" + ev.PK + ":" + ev.Op
+	maxDepth := p.maxDepth()
 	for _, at := range ont.Automations {
 		if !at.Enabled || !matchesEvent(at, ev) {
 			continue
 		}
-		ok, err := p.cond.eval(at.APIName, condOf(at), ev.Object)
+		ok, err := p.cond.evalEvent(at.APIName, at.Trigger.Event.Condition, ev)
 		if err != nil {
 			_ = p.Store.RecordRun(ctx, RunOutcome{Automation: at.APIName, Trigger: trigger, Status: "SKIPPED", Error: err.Error()})
 			continue
@@ -128,27 +183,25 @@ func (p *Poller) handle(ctx context.Context, ont *spec.CompiledOntology, row out
 		if !ok {
 			continue
 		}
-		p.invoke(ctx, at, eventVars(ev), trigger)
+		if ev.CausalDepth >= maxDepth {
+			metrics.CountAutomateCycleBreak(at.APIName)
+			_ = p.Store.RecordRun(ctx, RunOutcome{
+				Automation: at.APIName,
+				Trigger:    trigger,
+				Status:     "FAILED",
+				Error:      fmt.Sprintf("CYCLE_LIMIT_EXCEEDED: causal depth %d reached maxDepth %d", ev.CausalDepth, maxDepth),
+			})
+			continue
+		}
+		params, err := renderParams(at.Action.Parameters, eventVars(ev))
+		if err != nil {
+			_ = p.Store.RecordRun(ctx, RunOutcome{Automation: at.APIName, Trigger: trigger, Status: "SKIPPED", Error: err.Error()})
+			continue
+		}
+		res, err := RunWithDepth(ctx, p.Applier, at, params, ev.CausalDepth+1)
+		if recErr := p.Store.RecordRun(ctx, outcomeOf(at, trigger, res, err)); recErr != nil {
+			return recErr
+		}
 	}
 	return nil
-}
-
-func condOf(at *spec.AutomationType) string {
-	if at.Trigger.Event == nil {
-		return ""
-	}
-	return at.Trigger.Event.Condition
-}
-
-func (p *Poller) invoke(ctx context.Context, at *spec.AutomationType, vars map[string]any, trigger string) {
-	params, err := renderParams(at.Action.Parameters, vars)
-	if err != nil {
-		_ = p.Store.RecordRun(ctx, RunOutcome{Automation: at.APIName, Trigger: trigger, Status: "SKIPPED", Error: err.Error()})
-		return
-	}
-	res, err := Run(ctx, p.Applier, at, params)
-	out := outcomeOf(at, trigger, res, err)
-	if err := p.Store.RecordRun(ctx, out); err != nil {
-		slog.ErrorContext(ctx, "automate: recording run failed", "automation", at.APIName, "err", err)
-	}
 }

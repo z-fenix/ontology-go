@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -103,6 +104,17 @@ func coerce(base spec.BaseType, v any) (any, error) {
 			return t, nil
 		}
 		return nil, fmt.Errorf("expected date string, got %T", v)
+	case spec.TGeoPoint:
+		gp, err := objstore.ParseGeoPointValue(v)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"lat": gp.Lat, "lon": gp.Lon}, nil
+	case spec.TStruct:
+		if m, ok := v.(map[string]any); ok {
+			return m, nil
+		}
+		return nil, fmt.Errorf("expected struct object, got %T", v)
 	}
 	return nil, fmt.Errorf("unsupported parameter type %s", base)
 }
@@ -197,8 +209,21 @@ func checkConstraints(c spec.Constraints, v any) error {
 	return nil
 }
 
-// checkProperty validates v against a property's own and value-type constraints.
+// checkProperty validates v against a property's own, struct/geopoint, and value-type constraints.
 func checkProperty(ont *spec.CompiledOntology, p *spec.Property, v any) error {
+	if v == nil {
+		return nil
+	}
+	switch p.Type.Base {
+	case spec.TGeoPoint:
+		if _, err := objstore.ParseGeoPointValue(v); err != nil {
+			return err
+		}
+	case spec.TStruct:
+		if _, err := objstore.ValidateStructValue(ont, p.Fields, v); err != nil {
+			return err
+		}
+	}
 	if err := checkConstraints(p.Constraints, v); err != nil {
 		return err
 	}

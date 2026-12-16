@@ -15,13 +15,18 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sort"
+	"sync"
 
+	"github.com/acme/ontology/internal/action"
+	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/webhook"
 )
 
 // Limits.
@@ -56,6 +61,17 @@ type Store interface {
 	Aggregate(ctx context.Context, ont *spec.CompiledOntology, typ string, q objstore.AggQuery) ([]objstore.AggRow, bool, error)
 }
 
+// SetStore is the M2 SQL-native extension implemented by *objstore.Store (scoped derived reads,
+// UNION ALL interface queries, and composable ObjectSet algebra).
+type SetStore interface {
+	GetManyScoped(ctx context.Context, ont *spec.CompiledOntology, refs []objstore.ObjectRef, vis objstore.VisMap) (map[objstore.ObjectRef]*objstore.Object, error)
+	LinksScoped(ctx context.Context, ont *spec.CompiledOntology, from objstore.ObjectRef, nav string, limit int, vis objstore.VisMap) ([]*objstore.Object, error)
+	InterfaceSearch(ctx context.Context, ont *spec.CompiledOntology, iface string, q objstore.InterfaceSearchQuery) ([]*objstore.Object, bool, error)
+	InterfaceAggregate(ctx context.Context, ont *spec.CompiledOntology, iface string, q objstore.InterfaceAggQuery) ([]objstore.AggRow, bool, error)
+	ObjectSetSearch(ctx context.Context, ont *spec.CompiledOntology, q objstore.ObjectSetSearchQuery) ([]*objstore.Object, bool, error)
+	ObjectSetAggregate(ctx context.Context, ont *spec.CompiledOntology, q objstore.ObjectSetAggQuery) ([]objstore.AggRow, bool, error)
+}
+
 // Service answers object queries.
 type Service struct {
 	Ontologies OntologySource
@@ -66,10 +82,36 @@ type Service struct {
 	// Visible enables permission push-down (nil: one Check per candidate object).
 	Visible *authz.VisibleSets
 
-	// OpenSearch and Embedder enable TextSearch/SemanticSearch (Spec 4.2); nil disables them
+	// FGAModel and DirectTuples enable two-phase relational OpenFGA scope push-down in SQL (Spec M2),
+	// eliminating the 10k ListObjects ceiling when permissions derive from upper scopes such as bases.
+	FGAModel     *authz.Model
+	DirectTuples authz.DirectTupleReader
+
+	// AuditGroups see all zero-copy virtual [Log] action run objects; everyone else sees only their own.
+	AuditGroups []string
+
+	// ObjectSets stores temporary 24h-TTL ObjectSet handles (lazy-defaults to in-memory when nil).
+	ObjectSets ObjectSetStore
+	memSetsMu  sync.Mutex
+	memSets    *MemObjectSetStore
+
+	// OpenSearch and Embedder enable TextSearch/SemanticSearch/HybridSearch (Spec 4.2); nil disables them
 	// with a 501, same as every other optional backend this service has.
 	OpenSearch *search.Client
 	Embedder   search.Embedder
+
+	// Attachments serves two-phase S3 attachment upload presigning and authorization-gated downloads (Spec M3).
+	Attachments *attachment.Manager
+
+	// Scenarios resolves X-Onto-Scenario Copy-on-Write overlays for read/search/aggregate requests (Spec M3).
+	Scenarios objstore.ScenarioStore
+	// ApproverGroups may query PENDING_APPROVAL scenarios created by other principals.
+	ApproverGroups []string
+
+	// Functions, Runtimes, and Webhooks serve governed read-only FunctionType executions (Spec M3).
+	Functions *QueryFunctionRegistry
+	Runtimes  map[string]*action.RemoteRuntime
+	Webhooks  *webhook.Executor
 }
 
 // ObjectView is an object as returned to a caller.
@@ -144,12 +186,121 @@ func (s *Service) visible(ctx context.Context, c Caller, ot *spec.ObjectType, pk
 	return check(c.OnBehalfOf)
 }
 
+func (s *Service) visibleObject(ctx context.Context, c Caller, ot *spec.ObjectType, o *objstore.Object) (bool, error) {
+	if ot.IsVirtual() && ot.Virtual.Kind == spec.VirtualActionLog {
+		if s.isAuditor(c) {
+			return true, nil
+		}
+		actorID, _ := o.Props["actorId"].(string)
+		obo, _ := o.Props["onBehalfOf"].(string)
+		return actorID == c.ID || (obo != "" && obo == c.ID), nil
+	}
+	return s.visible(ctx, c, ot, o.Ref.PK)
+}
+
 func (s *Service) view(c Caller, ot *spec.ObjectType, o *objstore.Object) ObjectView {
 	props, red := authz.Redact(ot, o.Props, s.Clearances.Level(c.Groups))
 	return ObjectView{Type: o.Ref.Type, PK: o.Ref.PK, RID: o.RID, Version: o.Version, Properties: props, Redacted: red}
 }
 
-// checkFields rejects queries that read properties above the caller's clearance.
+// views applies static clearance redaction, dynamic visibleToRelation property unlocking, and
+// security-trimmed derived-property redaction across a batch of objects.
+func (s *Service) views(ctx context.Context, c Caller, ont *spec.CompiledOntology, objs []*objstore.Object) ([]ObjectView, error) {
+	if len(objs) == 0 {
+		return []ObjectView{}, nil
+	}
+	level := s.Clearances.Level(c.Groups)
+	users, usersOK := callerUsers(c)
+
+	type relKey struct{ typ, rel string }
+	needCheck := map[relKey][]string{}
+	for _, o := range objs {
+		ot := ont.ObjectTypes[o.Ref.Type]
+		if ot == nil || ot.Authz == nil || !usersOK {
+			continue
+		}
+		for _, pn := range ot.PropertyOrder {
+			p := ot.Properties[pn]
+			if authz.NeedsRedaction(p, level) && p.VisibleToRelation != "" {
+				k := relKey{ot.APIName, p.VisibleToRelation}
+				needCheck[k] = append(needCheck[k], o.Ref.PK)
+			}
+		}
+	}
+
+	allowedByRel := map[relKey]map[string]bool{}
+	for k, pks := range needCheck {
+		ot := ont.ObjectTypes[k.typ]
+		allowed, err := authz.BatchAllowed(ctx, s.Authz, s.Visible, users, k.rel, ot.Authz.FGAType, pks)
+		if err != nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, "AUTHZ_UNAVAILABLE", "authorization check failed").Wrap(err)
+		}
+		allowedByRel[k] = allowed
+	}
+
+	out := make([]ObjectView, 0, len(objs))
+	for _, o := range objs {
+		ot := ont.ObjectTypes[o.Ref.Type]
+		if ot == nil {
+			continue
+		}
+		var unlocked map[string]bool
+		for _, pn := range ot.PropertyOrder {
+			p := ot.Properties[pn]
+			if authz.NeedsRedaction(p, level) && p.VisibleToRelation != "" {
+				if allowedByRel[relKey{ot.APIName, p.VisibleToRelation}][o.Ref.PK] {
+					if unlocked == nil {
+						unlocked = map[string]bool{}
+					}
+					unlocked[pn] = true
+				}
+			}
+		}
+		props, red := authz.RedactWithUnlocked(ot, o.Props, level, unlocked)
+
+		// Security-trimmed derived properties: if any underlying source property exceeds clearance
+		// (and was not dynamically unlocked on this object), redact the derived property too.
+		redSet := make(map[string]bool, len(red))
+		for _, r := range red {
+			redSet[r] = true
+		}
+		for _, pn := range ot.PropertyOrder {
+			dp := ot.Properties[pn]
+			if !dp.IsDerived() || redSet[pn] {
+				continue
+			}
+			refs, _ := ont.DerivedSources(ot.APIName, pn)
+			for _, ref := range refs {
+				srcOT := ont.ObjectTypes[ref.Type]
+				if srcOT == nil {
+					continue
+				}
+				srcProp := srcOT.Properties[ref.Field]
+				if !authz.NeedsRedaction(srcProp, level) {
+					continue
+				}
+				if ref.Type == ot.APIName && unlocked[ref.Field] {
+					continue
+				}
+				if _, present := props[pn]; present {
+					props[pn] = nil
+					redSet[pn] = true
+					red = append(red, pn)
+				}
+				break
+			}
+		}
+		if len(red) > 1 {
+			sort.Strings(red)
+		}
+		out = append(out, ObjectView{
+			Type: o.Ref.Type, PK: o.Ref.PK, RID: o.RID, Version: o.Version, Properties: props, Redacted: red,
+		})
+	}
+	return out, nil
+}
+
+// checkFields rejects queries that read properties above the caller's static clearance (used by OpenSearch).
 func (s *Service) checkFields(c Caller, ont *spec.CompiledOntology, fields []objstore.QueryField) error {
 	level := s.Clearances.Level(c.Groups)
 	for _, f := range fields {
@@ -161,12 +312,171 @@ func (s *Service) checkFields(c Caller, ont *spec.CompiledOntology, fields []obj
 		if p == nil {
 			continue
 		}
-		if _, red := authz.Redact(ot, map[string]any{f.Field: true}, level); len(red) > 0 {
+		if authz.NeedsRedaction(p, level) {
 			return apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
 				"filtering, sorting or aggregating on %s.%s (%s) requires a higher clearance", f.Type, f.Field, p.Sensitivity)
 		}
 	}
 	return nil
+}
+
+// checkFieldsWithScope enforces field clearances for SQL queries: when static clearance is too low,
+// a property with visibleToRelation is permitted ONLY when visibleToRelation can be compiled into
+// a SQL row-scope restriction (ANDed into the returned VisMap to prevent filter/sort/aggregate side channels).
+func (s *Service) checkFieldsWithScope(ctx context.Context, c Caller, ont *spec.CompiledOntology, fields []objstore.QueryField) (objstore.VisMap, error) {
+	level := s.Clearances.Level(c.Groups)
+	users, usersOK := callerUsers(c)
+	_, hasSetStore := s.Store.(SetStore)
+	var extra objstore.VisMap
+
+	deny := func(f objstore.QueryField, p *spec.Property) error {
+		return apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
+			"filtering, sorting or aggregating on %s.%s (%s) requires a higher clearance", f.Type, f.Field, p.Sensitivity)
+	}
+
+	for _, f := range fields {
+		ot := ont.ObjectTypes[f.Type]
+		if ot == nil {
+			continue
+		}
+		p := ot.Properties[f.Field]
+		if p == nil || !authz.NeedsRedaction(p, level) {
+			continue
+		}
+		if p.VisibleToRelation == "" || ot.Authz == nil || !usersOK || s.Visible == nil {
+			return nil, deny(f, p)
+		}
+		var fieldScope *objstore.RowScope
+		var fieldPKs []string
+		if s.FGAModel != nil && hasSetStore {
+			sr := &authz.ScopeResolver{Model: s.FGAModel, Visible: s.Visible, Direct: s.DirectTuples}
+			if pred, ok, err := sr.Resolve(ctx, ont, ot, p.VisibleToRelation, users); err == nil && ok {
+				fieldScope = &pred
+			}
+		}
+		if fieldScope == nil {
+			set, err := s.Visible.For(ctx, users, p.VisibleToRelation, ot.Authz.FGAType)
+			if err != nil || !set.Complete {
+				return nil, deny(f, p)
+			}
+			fieldPKs = set.IDs
+		}
+		if extra == nil {
+			extra = objstore.VisMap{}
+		}
+		extra[ot.APIName] = mergeTypeAccess(extra[ot.APIName], objstore.TypeAccess{PKs: fieldPKs, Scope: fieldScope})
+	}
+	return extra, nil
+}
+
+func mergeTypeAccess(a, b objstore.TypeAccess) objstore.TypeAccess {
+	if a.PKs == nil && a.Scope == nil {
+		return b
+	}
+	if b.PKs == nil && b.Scope == nil {
+		return a
+	}
+	var out objstore.TypeAccess
+	switch {
+	case a.PKs != nil && b.PKs != nil:
+		keep := make(map[string]bool, len(b.PKs))
+		for _, id := range b.PKs {
+			keep[id] = true
+		}
+		inter := []string{}
+		for _, id := range a.PKs {
+			if keep[id] {
+				inter = append(inter, id)
+			}
+		}
+		out.PKs = inter
+	case a.PKs != nil:
+		out.PKs = a.PKs
+	case b.PKs != nil:
+		out.PKs = b.PKs
+	}
+	switch {
+	case a.Scope != nil && b.Scope != nil:
+		out.Scope = &objstore.RowScope{And: []objstore.RowScope{*a.Scope, *b.Scope}}
+	case a.Scope != nil:
+		out.Scope = a.Scope
+	case b.Scope != nil:
+		out.Scope = b.Scope
+	}
+	return out
+}
+
+// derivedVisFor resolves SQL visibility for any linked ObjectTypes traversed by derived properties on ot.
+func (s *Service) derivedVisFor(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType, base objstore.VisMap) (objstore.VisMap, error) {
+	if _, ok := s.Store.(SetStore); !ok {
+		return base, nil
+	}
+	needed := map[string]bool{}
+	for _, pn := range ot.PropertyOrder {
+		if ot.Properties[pn].IsDerived() {
+			_, tr := ont.DerivedSources(ot.APIName, pn)
+			for _, t := range tr {
+				needed[t] = true
+			}
+		}
+	}
+	if len(needed) == 0 {
+		return base, nil
+	}
+	out := objstore.VisMap{}
+	for k, v := range base {
+		out[k] = v
+	}
+	for t := range needed {
+		if _, exists := out[t]; exists {
+			continue
+		}
+		tot := ont.ObjectTypes[t]
+		if tot == nil {
+			continue
+		}
+		vis := s.sqlVisibilityFor(ctx, c, ont, tot)
+		if ta, ok := vis.toTypeAccess(); ok {
+			out[t] = ta
+			continue
+		}
+		pks, err := s.listVisiblePKsPerObject(ctx, c, ont, tot)
+		if err != nil {
+			return nil, err
+		}
+		out[t] = objstore.TypeAccess{PKs: pks}
+	}
+	return out, nil
+}
+
+func (s *Service) listVisiblePKsPerObject(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType) ([]string, error) {
+	visible := []string{}
+	offset := 0
+	for {
+		objs, more, err := s.storeFor(ctx).Search(ctx, ont, ot.APIName, objstore.SearchQuery{Offset: offset, Limit: MaxPageSize})
+		if err != nil {
+			return nil, queryErr(err)
+		}
+		for _, o := range objs {
+			ok, err := s.visibleObject(ctx, c, ot, o)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				visible = append(visible, o.Ref.PK)
+			}
+		}
+		offset += len(objs)
+		if !more {
+			break
+		}
+		if offset >= MaxAggregateObjects {
+			return nil, apperr.New(http.StatusUnprocessableEntity, "AGGREGATION_TOO_LARGE",
+				"querying %s without push-down is limited to %d objects; enable OpenFGA push-down or narrow the filter",
+				ot.APIName, MaxAggregateObjects)
+		}
+	}
+	return visible, nil
 }
 
 func queryErr(err error) error {
@@ -194,8 +504,18 @@ func (s *Service) Get(ctx context.Context, c Caller, version *int64, typ, pk str
 	if err != nil {
 		return nil, 0, err
 	}
+	visMap, err := s.derivedVisFor(ctx, c, ont, ot, nil)
+	if err != nil {
+		return nil, 0, err
+	}
 	ref := objstore.ObjectRef{Type: typ, PK: pk}
-	found, err := s.Store.GetMany(ctx, ont, []objstore.ObjectRef{ref})
+	var found map[objstore.ObjectRef]*objstore.Object
+	store := s.storeFor(ctx)
+	if ss, ok := store.(SetStore); ok && len(visMap) > 0 {
+		found, err = ss.GetManyScoped(ctx, ont, []objstore.ObjectRef{ref}, visMap)
+	} else {
+		found, err = store.GetMany(ctx, ont, []objstore.ObjectRef{ref})
+	}
 	if err != nil {
 		return nil, 0, queryErr(err)
 	}
@@ -203,15 +523,18 @@ func (s *Service) Get(ctx context.Context, c Caller, version *int64, typ, pk str
 	if o == nil {
 		return nil, 0, notFound(ref)
 	}
-	ok, err := s.visible(ctx, c, ot, pk)
+	ok, err := s.visibleObject(ctx, c, ot, o)
 	if err != nil {
 		return nil, 0, err
 	}
 	if !ok {
 		return nil, 0, notFound(ref)
 	}
-	v := s.view(c, ot, o)
-	return &v, ont.Version, nil
+	vs, err := s.views(ctx, c, ont, []*objstore.Object{o})
+	if err != nil {
+		return nil, 0, err
+	}
+	return &vs[0], ont.Version, nil
 }
 
 // Links returns the objects linked to (typ, pk) through navigation name nav.
@@ -226,12 +549,27 @@ func (s *Service) Links(ctx context.Context, c Caller, version *int64, typ, pk, 
 	if limit <= 0 || limit > MaxPageSize {
 		limit = MaxPageSize
 	}
-	objs, err := s.Store.Links(ctx, ont, objstore.ObjectRef{Type: typ, PK: pk}, nav, limit)
+	var visMap objstore.VisMap
+	if n, ok := ont.Navigate(typ, nav); ok {
+		if tgt := ont.ObjectTypes[n.Target]; tgt != nil {
+			if visMap, err = s.derivedVisFor(ctx, c, ont, tgt, nil); err != nil {
+				return nil, err
+			}
+		}
+	}
+	var objs []*objstore.Object
+	store := s.storeFor(ctx)
+	if ss, ok := store.(SetStore); ok {
+		objs, err = ss.LinksScoped(ctx, ont, objstore.ObjectRef{Type: typ, PK: pk}, nav, limit, visMap)
+	} else {
+		objs, err = store.Links(ctx, ont, objstore.ObjectRef{Type: typ, PK: pk}, nav, limit)
+	}
 	if err != nil {
 		return nil, queryErr(err)
 	}
 	page := &Page{Data: []ObjectView{}, OntologyVersion: ont.Version, Visibility: VisibilityNone}
 	byType := map[string]visibility{}
+	var keep []*objstore.Object
 	for _, o := range objs {
 		ot := ont.ObjectTypes[o.Ref.Type]
 		vis, seen := byType[o.Ref.Type]
@@ -248,14 +586,19 @@ func (s *Service) Links(ctx context.Context, c Caller, version *int64, typ, pk, 
 		case VisibilityPushdown:
 			ok = vis.set.Has(o.Ref.PK)
 		case VisibilityPerObject:
-			if ok, err = s.visible(ctx, c, ot, o.Ref.PK); err != nil {
+			if ok, err = s.visibleObject(ctx, c, ot, o); err != nil {
 				return nil, err
 			}
 		}
 		if ok {
-			page.Data = append(page.Data, s.view(c, ot, o))
+			keep = append(keep, o)
 		}
 	}
+	vs, err := s.views(ctx, c, ont, keep)
+	if err != nil {
+		return nil, err
+	}
+	page.Data = vs
 	return page, nil
 }
 
@@ -286,7 +629,12 @@ func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRe
 	if err != nil {
 		return nil, queryErr(err)
 	}
-	if err := s.checkFields(c, ont, fields); err != nil {
+	extraVis, err := s.checkFieldsWithScope(ctx, c, ont, fields)
+	if err != nil {
+		return nil, err
+	}
+	visMap, err := s.derivedVisFor(ctx, c, ont, ot, extraVis)
+	if err != nil {
 		return nil, err
 	}
 	size := req.PageSize
@@ -301,12 +649,11 @@ func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRe
 		return nil, err
 	}
 	vis := visibility{strategy: VisibilityNone}
-	if ot.Authz != nil {
+	if ot.Authz != nil || ot.IsVirtual() {
 		if mode == VisibilityPerObject {
-			// Continue the way the first page was read: offsets count per-object candidates.
 			vis = visibility{strategy: VisibilityPerObject}
 		} else {
-			vis = s.visibilityFor(ctx, c, ot)
+			vis = s.sqlVisibilityFor(ctx, c, ont, ot)
 			if mode == VisibilityPushdown && vis.strategy != VisibilityPushdown {
 				metrics.CountPushdownFallback("page_token")
 				return nil, apperr.New(http.StatusConflict, "PAGE_TOKEN_EXPIRED",
@@ -314,34 +661,40 @@ func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRe
 			}
 		}
 	}
+	if extra, hasExtra := visMap[typ]; hasExtra && vis.strategy == VisibilityNone {
+		vis = visibility{strategy: VisibilityPushdown, scope: extra.Scope}
+		if extra.PKs != nil {
+			vis.set = authz.NewVisible(extra.PKs)
+		}
+	}
 	metrics.CountQueryVisibility("search", vis.strategy)
 	if vis.strategy == VisibilityPushdown {
-		return s.searchPushdown(ctx, c, ont, ot, typ, req, size, offset, vis)
+		return s.searchPushdown(ctx, c, ont, ot, typ, req, size, offset, vis, visMap)
 	}
 	page := &Page{Data: []ObjectView{}, OntologyVersion: ont.Version, Visibility: vis.strategy}
-	// Read candidates in chunks; keep the visible ones. The page token is the offset of the next
-	// unread candidate, so filtered-out objects never shift later pages.
+	var visibleObjs []*objstore.Object
 	scanned := 0
-	for len(page.Data) < size {
-		chunk := size - len(page.Data)
-		if ot.Authz != nil && chunk < 100 {
-			chunk = 100 // over-fetch: some candidates may be invisible
+	for len(visibleObjs) < size {
+		chunk := size - len(visibleObjs)
+		if (ot.Authz != nil || ot.IsVirtual()) && chunk < 100 {
+			chunk = 100
 		}
-		objs, more, err := s.Store.Search(ctx, ont, typ, objstore.SearchQuery{Where: req.Where, OrderBy: req.OrderBy,
-			Offset: offset, Limit: chunk})
+		objs, more, err := s.storeFor(ctx).Search(ctx, ont, typ, objstore.SearchQuery{
+			Where: req.Where, OrderBy: req.OrderBy, Offset: offset, Limit: chunk, Vis: visMap,
+		})
 		if err != nil {
 			return nil, queryErr(err)
 		}
 		consumed := 0
 		for _, o := range objs {
 			consumed++
-			ok, err := s.visible(ctx, c, ot, o.Ref.PK)
+			ok, err := s.visibleObject(ctx, c, ot, o)
 			if err != nil {
 				return nil, err
 			}
 			if ok {
-				page.Data = append(page.Data, s.view(c, ot, o))
-				if len(page.Data) == size {
+				visibleObjs = append(visibleObjs, o)
+				if len(visibleObjs) == size {
 					break
 				}
 			}
@@ -353,36 +706,61 @@ func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRe
 		} else {
 			page.NextPageToken = ""
 		}
-		if !more || consumed < len(objs) || len(page.Data) == size {
+		if !more || consumed < len(objs) || len(visibleObjs) == size {
 			break
 		}
 		if scanned >= MaxScan {
-			page.ScanLimited = len(page.Data) < size
-			break // return what we have; the token continues the scan
+			page.ScanLimited = len(visibleObjs) < size
+			break
 		}
 	}
+	vs, err := s.views(ctx, c, ont, visibleObjs)
+	if err != nil {
+		return nil, err
+	}
+	page.Data = vs
 	metrics.ObserveQueryScan("search", typ, scanned)
 	return page, nil
 }
 
-// searchPushdown reads one page restricted to the caller's visible set in SQL. Every row read is
-// returned, so offsets count visible objects and MaxScan does not apply.
+// searchPushdown reads one page restricted to the caller's visible set or 2-phase SQL scope.
 func (s *Service) searchPushdown(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType, typ string,
-	req SearchRequest, size, offset int, vis visibility) (*Page, error) {
+	req SearchRequest, size, offset int, vis visibility, visMap objstore.VisMap) (*Page, error) {
 	page := &Page{Data: []ObjectView{}, OntologyVersion: ont.Version, Visibility: VisibilityPushdown}
-	ids := vis.ids()
-	if len(ids) == 0 {
-		metrics.ObserveQueryScan("search", typ, 0)
-		return page, nil
+	sq := objstore.SearchQuery{Where: req.Where, OrderBy: req.OrderBy, Offset: offset, Limit: size, Vis: visMap}
+	if vis.scope != nil {
+		if vis.scope.None {
+			metrics.ObserveQueryScan("search", typ, 0)
+			return page, nil
+		}
+		sq.Scope = vis.scope
+		if extra, has := visMap[typ]; has {
+			merged := mergeTypeAccess(objstore.TypeAccess{Scope: vis.scope}, extra)
+			sq.Scope = merged.Scope
+			sq.RestrictPKs = merged.PKs
+		}
+	} else {
+		ids := vis.ids()
+		if extra, has := visMap[typ]; has {
+			merged := mergeTypeAccess(objstore.TypeAccess{PKs: ids}, extra)
+			ids = merged.PKs
+			sq.Scope = merged.Scope
+		}
+		if ids != nil && len(ids) == 0 {
+			metrics.ObserveQueryScan("search", typ, 0)
+			return page, nil
+		}
+		sq.RestrictPKs = ids
 	}
-	objs, more, err := s.Store.Search(ctx, ont, typ, objstore.SearchQuery{Where: req.Where, OrderBy: req.OrderBy,
-		Offset: offset, Limit: size, RestrictPKs: ids})
+	objs, more, err := s.storeFor(ctx).Search(ctx, ont, typ, sq)
 	if err != nil {
 		return nil, queryErr(err)
 	}
-	for _, o := range objs {
-		page.Data = append(page.Data, s.view(c, ot, o))
+	vs, err := s.views(ctx, c, ont, objs)
+	if err != nil {
+		return nil, err
 	}
+	page.Data = vs
 	if more {
 		page.NextPageToken = encodeToken(offset+len(objs), ont.Version, queryHash(typ, req), VisibilityPushdown)
 	}
@@ -430,26 +808,40 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 	if err != nil {
 		return nil, queryErr(err)
 	}
-	if err := s.checkFields(c, ont, fields); err != nil {
+	extraVis, err := s.checkFieldsWithScope(ctx, c, ont, fields)
+	if err != nil {
 		return nil, err
 	}
-	q := objstore.AggQuery{Where: req.Where, GroupBy: req.GroupBy, Metrics: req.Metrics, Limit: req.Limit}
-	vis := s.visibilityFor(ctx, c, ot)
+	visMap, err := s.derivedVisFor(ctx, c, ont, ot, extraVis)
+	if err != nil {
+		return nil, err
+	}
+	q := objstore.AggQuery{Where: req.Where, GroupBy: req.GroupBy, Metrics: req.Metrics, Limit: req.Limit, Vis: visMap}
+	vis := s.sqlVisibilityFor(ctx, c, ont, ot)
 	metrics.CountQueryVisibility("aggregate", vis.strategy)
 	switch vis.strategy {
+	case VisibilityNone:
+		if extraTA, has := visMap[typ]; has {
+			q.RestrictPKs = extraTA.PKs
+			q.Scope = extraTA.Scope
+		}
 	case VisibilityPushdown:
-		q.RestrictPKs = vis.ids()
+		baseTA, _ := vis.toTypeAccess()
+		if extraTA, has := visMap[typ]; has {
+			baseTA = mergeTypeAccess(baseTA, extraTA)
+		}
+		q.RestrictPKs = baseTA.PKs
+		q.Scope = baseTA.Scope
 	case VisibilityPerObject:
-		// Aggregate only visible objects: list matching primary keys, filter them, then restrict.
 		visible := []string{}
 		offset := 0
 		for {
-			objs, more, err := s.Store.Search(ctx, ont, typ, objstore.SearchQuery{Where: req.Where, Offset: offset, Limit: MaxPageSize})
+			objs, more, err := s.storeFor(ctx).Search(ctx, ont, typ, objstore.SearchQuery{Where: req.Where, Offset: offset, Limit: MaxPageSize, Vis: visMap})
 			if err != nil {
 				return nil, queryErr(err)
 			}
 			for _, o := range objs {
-				ok, err := s.visible(ctx, c, ot, o.Ref.PK)
+				ok, err := s.visibleObject(ctx, c, ot, o)
 				if err != nil {
 					return nil, err
 				}
@@ -466,10 +858,12 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 					"aggregations over %s are limited to %d matching objects; narrow the filter", typ, MaxAggregateObjects)
 			}
 		}
-		q.RestrictPKs = visible
+		merged := mergeTypeAccess(objstore.TypeAccess{PKs: visible}, visMap[typ])
+		q.RestrictPKs = merged.PKs
+		q.Scope = merged.Scope
 		metrics.ObserveQueryScan("aggregate", typ, offset)
 	}
-	rows, more, err := s.Store.Aggregate(ctx, ont, typ, q)
+	rows, more, err := s.storeFor(ctx).Aggregate(ctx, ont, typ, q)
 	if err != nil {
 		return nil, queryErr(err)
 	}

@@ -47,12 +47,14 @@ func withAction(extra map[string]string) map[string]string {
 }
 
 func TestAutomationCompileOK(t *testing.T) {
-	ont, diags := compileMap(t, withOntology(withAction(map[string]string{"auto.yaml": automationOK})))
+	srcYAML := replace(automationOK, "on: MODIFY,", "on: MODIFY, sources: [DATASOURCE], includeInitialSync: true,")
+	ont, diags := compileMap(t, withOntology(withAction(map[string]string{"auto.yaml": srcYAML})))
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %v", diags.Codes())
 	}
 	at := ont.Automations["notifyGrounded"]
 	if at == nil || !at.Enabled || at.Trigger.Event == nil || at.Trigger.Event.ObjectType != "Aircraft" ||
+		len(at.Trigger.Event.Sources) != 1 || at.Trigger.Event.Sources[0] != "DATASOURCE" || !at.Trigger.Event.IncludeInitialSync ||
 		at.Action.Type != "groundAircraft" || at.Action.Parameters["reason"] != "grounded via automation" {
 		t.Fatalf("automation = %+v", at)
 	}
@@ -98,6 +100,12 @@ func TestAutomationDiagnostics(t *testing.T) {
 		}), "AU002"},
 		{"AU002 bad on", withAction(map[string]string{
 			"auto.yaml": replace(automationOK, "on: MODIFY", "on: UPDATE"),
+		}), "AU002"},
+		{"AU002 bad source", withAction(map[string]string{
+			"auto.yaml": replace(automationOK, "on: MODIFY", "on: MODIFY, sources: [KAFKA]"),
+		}), "AU002"},
+		{"AU002 empty sources", withAction(map[string]string{
+			"auto.yaml": replace(automationOK, "on: MODIFY", "on: MODIFY, sources: []"),
 		}), "AU002"},
 		{"AU003 bad cron", withAction(map[string]string{
 			"auto.yaml": replace(scheduleOK, `cron: "0 2 * * *"`, `cron: "not a cron"`),

@@ -11,6 +11,8 @@ var Known = []string{
 	"ONTO_AUDIT_GROUPS",
 	"ONTO_AUTHZ_ALLOW_ALL",
 	"ONTO_AUTH_DEV_HEADERS",
+	"ONTO_AUTOMATE_MAX_DEPTH",
+	"ONTO_AUTOMATE_PARTITIONS",
 	"ONTO_AUTOMATE_POLL_INTERVAL",
 	"ONTO_AUTOMATE_SCHEDULE_TICK",
 	"ONTO_AUTOMATE_SYNC_WAIT",
@@ -84,6 +86,7 @@ var Known = []string{
 	"ONTO_OTEL_INSECURE",
 	"ONTO_OTEL_PROTOCOL",
 	"ONTO_OTEL_SAMPLE_RATIO",
+	"ONTO_POSTGIS",
 	"ONTO_QUERY_PUSHDOWN",
 	"ONTO_QUERY_PUSHDOWN_MAX_IDS",
 	"ONTO_QUERY_URL",
@@ -93,6 +96,14 @@ var Known = []string{
 	"ONTO_RATE_LIMIT_FAIL_CLOSED",
 	"ONTO_RATE_LIMIT_STORE",
 	"ONTO_REDIS_ADDR",
+	"ONTO_S3_ACCESS_KEY",
+	"ONTO_S3_BUCKET",
+	"ONTO_S3_ENDPOINT",
+	"ONTO_S3_PATH_STYLE",
+	"ONTO_S3_REGION",
+	"ONTO_S3_SECRET_KEY",
+	"ONTO_S3_SESSION_TOKEN",
+	"ONTO_SCENARIO_APPROVER_GROUPS",
 	"ONTO_SEARCH_INSECURE_SKIP_VERIFY",
 	"ONTO_SEARCH_PASSWORD",
 	"ONTO_SEARCH_URL",
@@ -102,12 +113,18 @@ var Known = []string{
 	"ONTO_SWEEP_OLDER_THAN",
 	"ONTO_TEMPORAL_HOSTPORT",
 	"ONTO_TEMPORAL_NAMESPACE",
+	"ONTO_TEXT_EXTRACTOR_API_KEY",
+	"ONTO_TEXT_EXTRACTOR_URL",
 	"ONTO_WEBHOOK_ALLOWED_HOSTS",
 }
 
 func isKnown(name string) bool {
-	if strings.HasPrefix(name, "ONTO_SOURCE_") && strings.HasSuffix(name, "_DSN") {
-		return true
+	if strings.HasPrefix(name, "ONTO_SOURCE_") {
+		for _, sfx := range []string{"_DSN", "_BROKERS", "_ENDPOINT", "_ACCESS_KEY", "_SECRET_KEY", "_REGION"} {
+			if strings.HasSuffix(name, sfx) {
+				return true
+			}
+		}
 	}
 	for _, k := range Known {
 		if k == name {

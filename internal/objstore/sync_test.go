@@ -10,10 +10,10 @@ import (
 
 func TestPlanMerge(t *testing.T) {
 	t0 := time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)
-	edited := func(props ...string) map[string]bool {
-		m := map[string]bool{}
+	editedAt := func(ts time.Time, props ...string) map[string]time.Time {
+		m := map[string]time.Time{}
 		for _, p := range props {
-			m[p] = true
+			m[p] = ts
 		}
 		return m
 	}
@@ -31,15 +31,22 @@ func TestPlanMerge(t *testing.T) {
 	}{
 		{"new object", spec.ApplyUserEdits, row(t0), nil, []string{"model", "status"}, nil, false},
 		{"edits win", spec.ApplyUserEdits, row(t0.Add(time.Hour)),
-			&currentState{edited: edited("status"), editTS: &t0}, []string{"model"}, nil, false},
+			&currentState{edited: editedAt(t0, "status"), editTS: &t0}, []string{"model"}, nil, false},
 		{"older source keeps edit", spec.MostRecentValue, row(t0.Add(-time.Hour)),
-			&currentState{edited: edited("status"), editTS: &t0}, []string{"model"}, nil, false},
+			&currentState{edited: editedAt(t0, "status"), editTS: &t0}, []string{"model"}, nil, false},
 		{"newer source wins", spec.MostRecentValue, row(t0.Add(time.Hour)),
-			&currentState{edited: edited("status"), editTS: &t0}, []string{"model", "status"}, []string{"status"}, false},
+			&currentState{edited: editedAt(t0, "status"), editTS: &t0}, []string{"model", "status"}, []string{"status"}, false},
+		{"per-property timestamps: older prop overwritten, newer prop kept", spec.MostRecentValue, row(t0.Add(15 * time.Minute)),
+			&currentState{
+				edited: map[string]time.Time{
+					"status": t0,                       // edited before row.TS -> source wins
+					"model":  t0.Add(30 * time.Minute), // edited after row.TS -> user edit kept
+				},
+			}, []string{"status"}, []string{"status"}, false},
 		{"user delete sticks", spec.MostRecentValue, row(t0.Add(time.Hour)),
-			&currentState{edited: edited(UserDeletedMarker), editTS: &t0, deleted: true}, nil, nil, true},
+			&currentState{edited: editedAt(t0, UserDeletedMarker), editTS: &t0, deleted: true}, nil, nil, true},
 		{"source delete is undone", spec.ApplyUserEdits, row(t0),
-			&currentState{edited: edited(), deleted: true}, []string{"model", "status"}, nil, false},
+			&currentState{edited: map[string]time.Time{}, deleted: true}, []string{"model", "status"}, nil, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -57,5 +64,23 @@ func TestPlanMerge(t *testing.T) {
 				t.Errorf("clear = %v, want %v", p.clear, c.wantClear)
 			}
 		})
+	}
+}
+
+func TestDecodeEditedPropsAndChangedFields(t *testing.T) {
+	keys, at := decodeEditedProps(`{"priority":"2026-12-16T03:00:00Z","status":"2026-12-16T04:00:00Z"}`)
+	if !reflect.DeepEqual(keys, []string{"priority", "status"}) {
+		t.Fatalf("keys = %v", keys)
+	}
+	if at["priority"].IsZero() || !at["status"].After(at["priority"]) {
+		t.Fatalf("timestamps = %v", at)
+	}
+
+	cf := ChangedFields(
+		map[string]any{"status": "OPEN", "priority": int64(2)},
+		map[string]any{"status": "OPEN", "priority": 5, "summary": "new"},
+	)
+	if !reflect.DeepEqual(cf, []string{"priority", "summary"}) {
+		t.Fatalf("ChangedFields = %v", cf)
 	}
 }

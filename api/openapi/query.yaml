@@ -18,8 +18,14 @@ tags:
   description: Object reads.
 - name: interfaces
   description: Queries scoped to an interface type instead of one concrete object type (Spec 7.2).
+- name: objectSets
+  description: Composable relational ObjectSet algebra (base, filter, searchAround, union, intersect, subtract) and 24h-TTL temporary handles (Spec M2).
 - name: search
   description: Full-text and semantic (vector) search, backed by OpenSearch (Spec 4.2).
+- name: attachments
+  description: Two-phase S3 attachment staging and parent-object authorization-gated presigned downloads (Spec M3).
+- name: functions
+  description: Read-only governed FunctionType executions over Ontology objects, ObjectSets, and declared webhooks (Spec M3).
 - name: operations
   description: Health and metrics endpoints (no authentication).
 paths:
@@ -255,9 +261,8 @@ paths:
       summary: Aggregate objects of any type implementing an interface
       tags:
       - interfaces
-      description: Aggregates each implementing type separately and merges the results (count and sum add, min/max
-        combine, avg is the arithmetic mean across types). groupBy is not supported here; aggregate one object type
-        at a time for that.
+      description: Aggregates across all implementing object types via a single SQL UNION ALL query (with per-type row-level
+        visibility applied), supporting cross-type groupBy on interface properties and exact weighted averages.
       requestBody:
         required: false
         content:
@@ -273,6 +278,235 @@ paths:
               schema:
                 type: integer
                 format: int64
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AggregateResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/objectSets:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    post:
+      operationId: createObjectSet
+      summary: Register a temporary 24h-TTL ObjectSet handle
+      tags:
+      - objectSets
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateObjectSetRequest'
+      responses:
+        '201':
+          description: Registered temporary ObjectSet handle.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObjectSetHandle'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/objectSets/search:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    post:
+      operationId: searchObjectSet
+      summary: Search a composable ObjectSet AST
+      tags:
+      - objectSets
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ObjectSetSearchRequest'
+      responses:
+        '200':
+          description: One page of matching objects.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/objectSets/aggregate:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    post:
+      operationId: aggregateObjectSet
+      summary: Aggregate a composable ObjectSet AST
+      tags:
+      - objectSets
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ObjectSetAggregateRequest'
+      responses:
+        '200':
+          description: Aggregation result over the ObjectSet.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AggregateResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/objectSets/{objectSetId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: objectSetId
+      in: path
+      required: true
+      description: Registered temporary ObjectSet ID.
+      schema:
+        type: string
+    get:
+      operationId: getObjectSet
+      summary: Inspect a registered temporary ObjectSet handle
+      tags:
+      - objectSets
+      parameters:
+      - name: ontologyVersion
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          description: The stored ObjectSet definition and expiry metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ObjectSetHandle'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/objectSets/{objectSetId}/search:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: objectSetId
+      in: path
+      required: true
+      description: Registered temporary ObjectSet ID.
+      schema:
+        type: string
+    post:
+      operationId: searchObjectSetById
+      summary: Search objects belonging to a registered ObjectSet handle
+      tags:
+      - objectSets
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchRequest'
+      responses:
+        '200':
+          description: One page of matching objects.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/objectSets/{objectSetId}/aggregate:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: objectSetId
+      in: path
+      required: true
+      description: Registered temporary ObjectSet ID.
+      schema:
+        type: string
+    post:
+      operationId: aggregateObjectSetById
+      summary: Aggregate objects belonging to a registered ObjectSet handle
+      tags:
+      - objectSets
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AggregateRequest'
+      responses:
+        '200':
+          description: Aggregation result.
           content:
             application/json:
               schema:
@@ -404,6 +638,79 @@ paths:
         '200':
           description: Matching objects, most similar first. There is no pagination token in this version; at most
             k results come back in one page.
+          headers:
+            X-Ontology-Version:
+              description: Ontology version the response was computed against.
+              schema:
+                type: integer
+                format: int64
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResultPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '501':
+          description: 'SEARCH_UNAVAILABLE: no OpenSearch or Embedder is configured on this service instance.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: 'SEARCH_FAILED or EMBEDDING_FAILED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/ontologies/{ont}/objects/{type}/search/hybrid:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      description: Object type apiName.
+      schema:
+        type: string
+    post:
+      operationId: hybridSearchObjects
+      summary: Hybrid full-text + semantic search via Reciprocal Rank Fusion (RRF)
+      tags:
+      - search
+      description: Runs BM25 full-text search over search.textFields and k-NN vector search over the type's
+        vector(N)+derivedFrom property concurrently (with optional scalar pre-filter where), fuses rankings with
+        Reciprocal Rank Fusion (RRF), and resolves and redacts visible objects from authoritative storage.
+      parameters:
+      - name: X-Onto-Consistency
+        in: header
+        required: false
+        description: HIGHER_CONSISTENCY bypasses the visible-set cache and asks OpenFGA for read-your-writes after
+          a permission change.
+        schema:
+          type: string
+          enum:
+          - HIGHER_CONSISTENCY
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HybridSearchRequest'
+      responses:
+        '200':
+          description: Matching objects ranked by RRF score, most relevant first.
           headers:
             X-Ontology-Version:
               description: Ontology version the response was computed against.
@@ -575,6 +882,203 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/attachments/upload:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    post:
+      operationId: uploadAttachment
+      summary: Initiate a two-phase STAGING S3 attachment upload (24h TTL)
+      tags:
+      - attachments
+      parameters:
+      - name: ontologyVersion
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AttachmentUploadRequest'
+      responses:
+        '201':
+          description: Presigned S3 PUT details and staging attachmentId.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentUploadResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '501':
+          description: ATTACHMENTS_NOT_CONFIGURED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/ontologies/{ont}/attachments/{attachmentId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: attachmentId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getAttachment
+      summary: Read attachment metadata (gated by parent object viewer & property clearance once BOUND)
+      tags:
+      - attachments
+      parameters:
+      - name: ontologyVersion
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          description: Verified attachment metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentRecord'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/attachments/{attachmentId}/download:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: attachmentId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: downloadAttachment
+      summary: Issue a presigned S3 GET download URL after verifying parent object OpenFGA viewer and property redaction
+      tags:
+      - attachments
+      parameters:
+      - name: ontologyVersion
+        in: query
+        required: false
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          description: Presigned S3 GET download URL.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentDownloadResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: ATTACHMENT_NOT_BOUND.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/functions/{function}/execute:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: function
+      in: path
+      required: true
+      description: FunctionType apiName.
+      schema:
+        type: string
+    post:
+      operationId: executeFunction
+      summary: Execute a governed read-only FunctionType
+      tags:
+      - functions
+      parameters:
+      - name: X-Onto-Scenario
+        in: header
+        required: false
+        description: Optional Scenario ID (ri.scenario.*) so function reads and internal OSDK calls evaluate against the Copy-on-Write sandbox overlay.
+        schema:
+          type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExecuteFunctionRequest'
+      responses:
+        '200':
+          description: Validated typed function output.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecuteFunctionResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: Business rejection raised by the function.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '501':
+          description: FUNCTION_RUNTIME_UNAVAILABLE or FUNCTION_NOT_REGISTERED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: FUNCTION_FAILED or FUNCTION_INVALID_OUTPUT.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 components:
   securitySchemes:
     bearerAuth:
@@ -668,6 +1172,8 @@ components:
       properties:
         query:
           type: string
+        where:
+          $ref: '#/components/schemas/Where'
         pageSize:
           type: integer
           description: Default 10.
@@ -682,9 +1188,38 @@ components:
         query:
           type: string
           description: Embedded with the service's configured Embedder, then matched by k-NN.
+        where:
+          $ref: '#/components/schemas/Where'
         k:
           type: integer
           description: Nearest neighbours to return. Default 10.
+        ontologyVersion:
+          type: integer
+          format: int64
+    HybridSearchRequest:
+      type: object
+      required:
+      - query
+      properties:
+        query:
+          type: string
+          description: Matched against search.textFields (BM25) and embedded for k-NN vector search, fused with RRF.
+        where:
+          $ref: '#/components/schemas/Where'
+        pageSize:
+          type: integer
+          description: Results to return. Default 10.
+        k:
+          type: integer
+          description: Candidate pool size per branch before RRF fusion (defaults to max(2*pageSize, 20)).
+        textWeight:
+          type: number
+          format: double
+          description: RRF weight for full-text ranking (default 1.0).
+        vectorWeight:
+          type: number
+          format: double
+          description: RRF weight for vector similarity ranking (default 1.0).
         ontologyVersion:
           type: integer
           format: int64
@@ -733,6 +1268,150 @@ components:
           format: int64
         visibility:
           $ref: '#/components/schemas/Visibility'
+    ObjectSetDef:
+      type: object
+      minProperties: 1
+      maxProperties: 1
+      additionalProperties: false
+      description: Composable ObjectSet AST node; set exactly one operator.
+      properties:
+        base:
+          type: object
+          minProperties: 1
+          maxProperties: 1
+          additionalProperties: false
+          properties:
+            objectType:
+              type: string
+            interfaceType:
+              type: string
+        ref:
+          type: object
+          required:
+          - objectSetId
+          additionalProperties: false
+          properties:
+            objectSetId:
+              type: string
+        filter:
+          type: object
+          required:
+          - from
+          additionalProperties: false
+          properties:
+            from:
+              $ref: '#/components/schemas/ObjectSetDef'
+            where:
+              $ref: '#/components/schemas/Where'
+        searchAround:
+          type: object
+          required:
+          - from
+          - link
+          additionalProperties: false
+          properties:
+            from:
+              $ref: '#/components/schemas/ObjectSetDef'
+            link:
+              type: string
+        union:
+          type: array
+          minItems: 2
+          maxItems: 16
+          items:
+            $ref: '#/components/schemas/ObjectSetDef'
+        intersect:
+          type: array
+          minItems: 2
+          maxItems: 16
+          items:
+            $ref: '#/components/schemas/ObjectSetDef'
+        subtract:
+          type: object
+          required:
+          - left
+          - right
+          additionalProperties: false
+          properties:
+            left:
+              $ref: '#/components/schemas/ObjectSetDef'
+            right:
+              $ref: '#/components/schemas/ObjectSetDef'
+    CreateObjectSetRequest:
+      type: object
+      required:
+      - objectSet
+      additionalProperties: false
+      properties:
+        objectSet:
+          $ref: '#/components/schemas/ObjectSetDef'
+        ontologyVersion:
+          type: integer
+          format: int64
+    ObjectSetHandle:
+      type: object
+      required:
+      - objectSetId
+      - expiresAt
+      properties:
+        objectSetId:
+          type: string
+        objectType:
+          type: string
+        interfaceType:
+          type: string
+        objectSet:
+          $ref: '#/components/schemas/ObjectSetDef'
+        ontologyVersion:
+          type: integer
+          format: int64
+        expiresAt:
+          type: string
+          format: date-time
+    ObjectSetSearchRequest:
+      type: object
+      required:
+      - objectSet
+      additionalProperties: false
+      properties:
+        objectSet:
+          $ref: '#/components/schemas/ObjectSetDef'
+        orderBy:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderBy'
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        pageToken:
+          type: string
+        ontologyVersion:
+          type: integer
+          format: int64
+    ObjectSetAggregateRequest:
+      type: object
+      required:
+      - objectSet
+      additionalProperties: false
+      properties:
+        objectSet:
+          $ref: '#/components/schemas/ObjectSetDef'
+        groupBy:
+          type: array
+          items:
+            type: string
+        metrics:
+          type: array
+          items:
+            $ref: '#/components/schemas/Metric'
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 10000
+        ontologyVersion:
+          type: integer
+          format: int64
     Cmp:
       type: object
       required:
@@ -770,9 +1449,56 @@ components:
           description: Navigation name, or up to three joined with dots (e.g. aircraft.parts).
         where:
           $ref: '#/components/schemas/Where'
+    GeoPoint:
+      type: object
+      required:
+      - lat
+      - lon
+      additionalProperties: false
+      properties:
+        lat:
+          type: number
+          format: double
+          minimum: -90
+          maximum: 90
+        lon:
+          type: number
+          format: double
+          minimum: -180
+          maximum: 180
+    WithinDistanceCmp:
+      type: object
+      required:
+      - field
+      - center
+      - distanceMeters
+      additionalProperties: false
+      properties:
+        field:
+          type: string
+        center:
+          $ref: '#/components/schemas/GeoPoint'
+        distanceMeters:
+          type: number
+          format: double
+          exclusiveMinimum: 0
+    WithinBoundingBoxCmp:
+      type: object
+      required:
+      - field
+      - topLeft
+      - bottomRight
+      additionalProperties: false
+      properties:
+        field:
+          type: string
+        topLeft:
+          $ref: '#/components/schemas/GeoPoint'
+        bottomRight:
+          $ref: '#/components/schemas/GeoPoint'
     Where:
       type: object
-      description: Object-set filter. Exactly one operator per object; combine with and/or/not.
+      description: Object-set filter. Exactly one operator per object; combine with and/or/not. Supports dotted struct subfields and spatial geopoint predicates.
       minProperties: 1
       maxProperties: 1
       properties:
@@ -804,6 +1530,10 @@ components:
           $ref: '#/components/schemas/InCmp'
         isNull:
           $ref: '#/components/schemas/FieldRef'
+        withinDistance:
+          $ref: '#/components/schemas/WithinDistanceCmp'
+        withinBoundingBox:
+          $ref: '#/components/schemas/WithinBoundingBoxCmp'
         link:
           $ref: '#/components/schemas/LinkCmp'
     OrderBy:
@@ -905,6 +1635,138 @@ components:
           format: int64
         visibility:
           $ref: '#/components/schemas/Visibility'
+    AttachmentUploadRequest:
+      type: object
+      required:
+      - filename
+      additionalProperties: false
+      properties:
+        filename:
+          type: string
+        contentType:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        sha256:
+          type: string
+    AttachmentUploadResponse:
+      type: object
+      required:
+      - attachmentId
+      - uploadUrl
+      - method
+      - expiresAt
+      properties:
+        attachmentId:
+          type: string
+        uploadUrl:
+          type: string
+        method:
+          type: string
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+        expiresAt:
+          type: string
+          format: date-time
+    AttachmentRecord:
+      type: object
+      required:
+      - attachmentId
+      - ontology
+      - filename
+      - contentType
+      - sizeBytes
+      - status
+      - uploaderId
+      - createdAt
+      - expiresAt
+      properties:
+        attachmentId:
+          type: string
+        ontology:
+          type: string
+        filename:
+          type: string
+        contentType:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        sha256:
+          type: string
+        status:
+          type: string
+          enum:
+          - STAGING
+          - BOUND
+          - DELETED
+        uploaderId:
+          type: string
+        boundObjectType:
+          type: string
+        boundObjectPk:
+          type: string
+        boundProperty:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        boundAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+    AttachmentDownloadResponse:
+      type: object
+      required:
+      - attachmentId
+      - filename
+      - contentType
+      - sizeBytes
+      - downloadUrl
+      - expiresAt
+      properties:
+        attachmentId:
+          type: string
+        filename:
+          type: string
+        contentType:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        downloadUrl:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+    ExecuteFunctionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        parameters:
+          type: object
+          additionalProperties: true
+        ontologyVersion:
+          type: integer
+          format: int64
+    ExecuteFunctionResult:
+      type: object
+      required:
+      - function
+      - output
+      - ontologyVersion
+      properties:
+        function:
+          type: string
+        output: {}
+        ontologyVersion:
+          type: integer
+          format: int64
   responses:
     BadRequest:
       description: The request is malformed (INVALID_BODY, INVALID_QUERY, INVALID_VERSION, ...).

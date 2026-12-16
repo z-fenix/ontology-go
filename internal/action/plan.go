@@ -68,13 +68,14 @@ type Plan struct {
 	Before          []BeforeSnapshot `json:"before,omitempty"`
 	Effects         []PlannedEffect  `json:"effects,omitempty"`
 	Result          ApplyResult      `json:"result"`
+	CausalDepth     int              `json:"causalDepth,omitempty"`
 }
 
 // NewPlan captures a commit input.
 func NewPlan(in *CommitInput) *Plan {
 	p := &Plan{ActionType: in.ActionType, OntologyVersion: in.Ontology.Version, Actor: in.Actor,
 		IdempotencyKey: in.IdempotencyKey, RequestHash: in.RequestHash, Parameters: in.Parameters,
-		Edits: in.Edits, Effects: in.Effects, Result: *in.Result}
+		Edits: in.Edits, Effects: in.Effects, Result: *in.Result, CausalDepth: in.CausalDepth}
 	for ref, props := range in.Before {
 		p.Before = append(p.Before, BeforeSnapshot{Ref: ref, Props: props})
 	}
@@ -90,7 +91,7 @@ func (p *Plan) CommitInput(ont *spec.CompiledOntology, actionRID string) *Commit
 	res := p.Result
 	return &CommitInput{Ontology: ont, ActionRID: actionRID, ActionType: p.ActionType, Actor: p.Actor,
 		IdempotencyKey: p.IdempotencyKey, RequestHash: p.RequestHash, Parameters: p.Parameters,
-		Edits: p.Edits, Before: before, Effects: p.Effects, Result: &res}
+		Edits: p.Edits, Before: before, Effects: p.Effects, Result: &res, CausalDepth: p.CausalDepth}
 }
 
 // Effect returns the effect with name and mode. COMPENSATE resolves to the write-back's inverse call.

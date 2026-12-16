@@ -22,10 +22,35 @@ import (
 	"github.com/acme/ontology/internal/spec"
 )
 
-// Querier is the read side of a source database (satisfied by *pgxpool.Pool).
+// Querier is the read side of a PostgreSQL source database (satisfied by *pgxpool.Pool).
 type Querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// RowSource is a dialect-neutral tabular datasource reader (implemented by PostgresSource,
+// MySQLSource, and ParquetSource in Spec M3).
+type RowSource interface {
+	ReadChanges(ctx context.Context, p *sourcePlan, afterTS *time.Time, afterPK string, limit int) ([]objstore.SourceRow, error)
+	ReadPage(ctx context.Context, p *sourcePlan, afterPK string, limit int) ([]objstore.SourceRow, error)
+	ReadJoinPairs(ctx context.Context, jt *spec.JoinTable) ([]string, []string, error)
+}
+
+// PostgresSource adapts a pgx Querier to RowSource.
+type PostgresSource struct {
+	Q Querier
+}
+
+func (s PostgresSource) ReadChanges(ctx context.Context, p *sourcePlan, afterTS *time.Time, afterPK string, limit int) ([]objstore.SourceRow, error) {
+	return ReadChanges(ctx, s.Q, p, afterTS, afterPK, limit)
+}
+
+func (s PostgresSource) ReadPage(ctx context.Context, p *sourcePlan, afterPK string, limit int) ([]objstore.SourceRow, error) {
+	return ReadPage(ctx, s.Q, p, afterPK, limit)
+}
+
+func (s PostgresSource) ReadJoinPairs(ctx context.Context, jt *spec.JoinTable) ([]string, []string, error) {
+	return ReadJoinPairs(ctx, s.Q, jt)
 }
 
 func ident(parts ...string) string { return pgx.Identifier(parts).Sanitize() }

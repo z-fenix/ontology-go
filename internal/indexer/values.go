@@ -47,6 +47,8 @@ func normalize(base spec.BaseType, v any) (any, error) {
 		switch x := v.(type) {
 		case bool:
 			return x, nil
+		case int, int32, int64:
+			return fmt.Sprint(x) != "0", nil
 		case string:
 			return strconv.ParseBool(x)
 		}
@@ -55,12 +57,31 @@ func normalize(base spec.BaseType, v any) (any, error) {
 		switch x := v.(type) {
 		case time.Time:
 			return x.UTC(), nil
-		case string:
-			t, err := time.Parse(time.RFC3339Nano, x)
-			if err != nil {
-				return nil, fmt.Errorf("timestamp %q: %w", x, err)
+		case int64:
+			// Heuristic: > 1e14 is microseconds, else milliseconds.
+			if x > 1e14 || x < -1e14 {
+				return time.UnixMicro(x).UTC(), nil
 			}
-			return t.UTC(), nil
+			return time.UnixMilli(x).UTC(), nil
+		case json.Number:
+			if n, err := x.Int64(); err == nil {
+				if n > 1e14 || n < -1e14 {
+					return time.UnixMicro(n).UTC(), nil
+				}
+				return time.UnixMilli(n).UTC(), nil
+			}
+		case string:
+			for _, layout := range []string{
+				time.RFC3339Nano,
+				"2006-01-02 15:04:05.999999999Z07:00",
+				"2006-01-02 15:04:05.999999999",
+				time.DateOnly,
+			} {
+				if t, err := time.Parse(layout, x); err == nil {
+					return t.UTC(), nil
+				}
+			}
+			return nil, fmt.Errorf("timestamp %q: unsupported format", x)
 		}
 		return nil, fmt.Errorf("cannot convert %T to timestamp", v)
 	case spec.TDate:

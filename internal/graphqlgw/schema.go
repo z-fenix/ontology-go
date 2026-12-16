@@ -20,6 +20,7 @@ import (
 	"github.com/graphql-go/graphql/language/ast"
 
 	"github.com/acme/ontology/internal/mcp"
+	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -29,6 +30,15 @@ type Backend interface {
 	Links(ctx context.Context, h http.Header, typ, pk, link string, pageSize int) (map[string]any, error)
 	Search(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error)
 	Aggregate(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error)
+	TextSearch(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error)
+	SemanticSearch(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error)
+	HybridSearch(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error)
+	InterfaceSearch(ctx context.Context, h http.Header, iface string, body map[string]any) (map[string]any, error)
+	InterfaceAggregate(ctx context.Context, h http.Header, iface string, body map[string]any) (map[string]any, error)
+	GetObjectSet(ctx context.Context, h http.Header, id string) (map[string]any, error)
+	ObjectSetSearch(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
+	ObjectSetAggregate(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
+	ExecuteFunction(ctx context.Context, h http.Header, fn string, params map[string]any) (map[string]any, error)
 	Validate(ctx context.Context, h http.Header, action string, params map[string]any) (map[string]any, error)
 	Apply(ctx context.Context, h http.Header, action string, params map[string]any, idemKey string) (map[string]any, error)
 }
@@ -188,6 +198,8 @@ var reservedTypes = map[string]bool{
 	"Query": true, "Mutation": true, "Subscription": true, "String": true, "Int": true, "Float": true, "Boolean": true,
 	"ID": true, "JSON": true, "Long": true, "AggregateResult": true, "AggregateGroup": true, "MetricInput": true,
 	"MetricOp": true, "SortDirection": true, "ActionResult": true, "Validation": true, "Criterion": true, "OntologyInfo": true,
+	"ObjectSetObject": true, "ObjectSetPage": true, "ObjectSetOrderBy": true, "OntologyObject": true,
+	"GeoPoint": true, "GeoPointInput": true, "InterfaceObjectRef": true, "InterfaceObjectRefInput": true,
 }
 
 // built is a generated schema plus what the query analyzer needs.
@@ -272,6 +284,22 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		"version":  &gql.Field{Type: longScalar},
 		"checksum": &gql.Field{Type: gql.String},
 	}})
+	geoPointObj := gql.NewObject(gql.ObjectConfig{Name: "GeoPoint", Description: "WGS84 geographic coordinate.", Fields: gql.Fields{
+		"lat": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("lat")},
+		"lon": &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("lon")},
+	}})
+	geoPointInput := gql.NewInputObject(gql.InputObjectConfig{Name: "GeoPointInput", Description: "WGS84 geographic coordinate.", Fields: gql.InputObjectConfigFieldMap{
+		"lat": &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.Float)},
+		"lon": &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.Float)},
+	}})
+	ifaceRefObj := gql.NewObject(gql.ObjectConfig{Name: "InterfaceObjectRef", Fields: gql.Fields{
+		"type": &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("type")},
+		"pk":   &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
+	}})
+	ifaceRefInput := gql.NewInputObject(gql.InputObjectConfig{Name: "InterfaceObjectRefInput", Fields: gql.InputObjectConfigFieldMap{
+		"type": &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String)},
+		"pk":   &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.ID)},
+	}})
 
 	types := sortedKeys(ont.ObjectTypes)
 	objects := map[string]*gql.Object{}
@@ -312,7 +340,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				if p.Sensitivity == spec.SensConfidential || p.Sensitivity == spec.SensRestricted {
 					desc = string(p.Sensitivity) + ": null when your clearance is lower."
 				}
-				fields[fname] = &gql.Field{Type: propType(ont, tn, pn, p, names), Description: desc, Resolve: propField(pn)}
+				fields[fname] = &gql.Field{Type: propType(ont, tn, pn, p, names, geoPointObj), Description: desc, Resolve: propField(pn)}
 			}
 			for _, nav := range ont.NavigationNames(name) {
 				n, ok := ont.Navigate(name, nav)
@@ -461,6 +489,447 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				return out, nil
 			},
 		}
+
+		// OpenSearch full-text, semantic, and hybrid search queries (only exposed when enabled on the type).
+		if ot.Search != nil && ot.Search.Enabled {
+			hasText := len(ot.Search.TextFields) > 0
+			hasVec := len(search.VectorProperties(ot)) > 0
+			if hasText || hasVec {
+				for _, n := range []string{tn + "SearchHit", tn + "SearchResultPage"} {
+					if err := names.take(n, "object type "+name+" search"); err != nil {
+						return nil, err
+					}
+				}
+				hitObj := gql.NewObject(gql.ObjectConfig{Name: tn + "SearchHit", Fields: gql.Fields{
+					"object": &gql.Field{Type: gql.NewNonNull(obj), Resolve: func(p gql.ResolveParams) (any, error) { return p.Source, nil }},
+					"score":  &gql.Field{Type: gql.NewNonNull(gql.Float), Resolve: srcField("score")},
+				}})
+				hitPage := gql.NewObject(gql.ObjectConfig{Name: tn + "SearchResultPage", Fields: gql.Fields{
+					"data":            &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(hitObj)))},
+					"ontologyVersion": &gql.Field{Type: longScalar},
+					"visibility":      &gql.Field{Type: gql.String},
+				}})
+				if hasText {
+					qf := base + "TextSearch"
+					if _, dup := query[qf]; dup {
+						return nil, fmt.Errorf("object type %s: query field %q is already taken", name, qf)
+					}
+					res.listFields[qf] = true
+					query[qf] = &gql.Field{
+						Type:        gql.NewNonNull(hitPage),
+						Description: "Full-text BM25 search over " + name + " textFields.",
+						Args: gql.FieldConfigArgument{
+							"query":    &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+							"where":    &gql.ArgumentConfig{Type: jsonScalar},
+							"pageSize": &gql.ArgumentConfig{Type: gql.Int, DefaultValue: 10},
+						},
+						Resolve: func(p gql.ResolveParams) (any, error) {
+							body := map[string]any{"query": p.Args["query"]}
+							if w := p.Args["where"]; w != nil {
+								body["where"] = w
+							}
+							if n, ok := p.Args["pageSize"].(int); ok && n > 0 {
+								body["pageSize"] = n
+							}
+							out, err := be.TextSearch(p.Context, headersFrom(p.Context), name, body)
+							if err != nil {
+								return nil, toGraphQLError(err)
+							}
+							return out, nil
+						},
+					}
+				}
+				if hasVec {
+					qf := base + "SemanticSearch"
+					if _, dup := query[qf]; dup {
+						return nil, fmt.Errorf("object type %s: query field %q is already taken", name, qf)
+					}
+					res.listFields[qf] = true
+					query[qf] = &gql.Field{
+						Type:        gql.NewNonNull(hitPage),
+						Description: "Semantic vector (k-NN) search over " + name + ".",
+						Args: gql.FieldConfigArgument{
+							"query": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+							"where": &gql.ArgumentConfig{Type: jsonScalar},
+							"k":     &gql.ArgumentConfig{Type: gql.Int, DefaultValue: 10},
+						},
+						Resolve: func(p gql.ResolveParams) (any, error) {
+							body := map[string]any{"query": p.Args["query"]}
+							if w := p.Args["where"]; w != nil {
+								body["where"] = w
+							}
+							if k, ok := p.Args["k"].(int); ok && k > 0 {
+								body["k"] = k
+							}
+							out, err := be.SemanticSearch(p.Context, headersFrom(p.Context), name, body)
+							if err != nil {
+								return nil, toGraphQLError(err)
+							}
+							return out, nil
+						},
+					}
+				}
+				if hasText && hasVec {
+					qf := base + "HybridSearch"
+					if _, dup := query[qf]; dup {
+						return nil, fmt.Errorf("object type %s: query field %q is already taken", name, qf)
+					}
+					res.listFields[qf] = true
+					query[qf] = &gql.Field{
+						Type:        gql.NewNonNull(hitPage),
+						Description: "Hybrid full-text + vector RRF search over " + name + ".",
+						Args: gql.FieldConfigArgument{
+							"query":        &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String)},
+							"where":        &gql.ArgumentConfig{Type: jsonScalar},
+							"pageSize":     &gql.ArgumentConfig{Type: gql.Int, DefaultValue: 10},
+							"k":            &gql.ArgumentConfig{Type: gql.Int},
+							"textWeight":   &gql.ArgumentConfig{Type: gql.Float},
+							"vectorWeight": &gql.ArgumentConfig{Type: gql.Float},
+						},
+						Resolve: func(p gql.ResolveParams) (any, error) {
+							body := map[string]any{"query": p.Args["query"]}
+							for _, k := range []string{"where", "textWeight", "vectorWeight"} {
+								if v := p.Args[k]; v != nil {
+									body[k] = v
+								}
+							}
+							if n, ok := p.Args["pageSize"].(int); ok && n > 0 {
+								body["pageSize"] = n
+							}
+							if k, ok := p.Args["k"].(int); ok && k > 0 {
+								body["k"] = k
+							}
+							out, err := be.HybridSearch(p.Context, headersFrom(p.Context), name, body)
+							if err != nil {
+								return nil, toGraphQLError(err)
+							}
+							return out, nil
+						},
+					}
+				}
+			}
+		}
+	}
+
+	// Interface queries: polymorphic search and aggregate over shared properties, plus a union
+	// `object` field for inline fragments on concrete implementing types.
+	for _, iname := range sortedKeys(ont.InterfaceTypes) {
+		iname := iname
+		it := ont.InterfaceTypes[iname]
+		itn := gqlName(iname)
+		for _, n := range []string{itn + "Object", itn + "Page", itn + "Field", itn + "OrderBy"} {
+			if err := names.take(n, "interface type "+iname); err != nil {
+				return nil, err
+			}
+		}
+		var impls []*gql.Object
+		for _, tname := range types {
+			if ont.ObjectTypes[tname].ImplementsInterface(iname) && objects[tname] != nil {
+				impls = append(impls, objects[tname])
+			}
+		}
+		var memberUnion *gql.Union
+		if len(impls) > 0 {
+			if err := names.take(itn+"Member", "interface type "+iname); err != nil {
+				return nil, err
+			}
+			memberUnion = gql.NewUnion(gql.UnionConfig{
+				Name:  itn + "Member",
+				Types: impls,
+				ResolveType: func(p gql.ResolveTypeParams) *gql.Object {
+					src, _ := p.Value.(map[string]any)
+					typ, _ := src["type"].(string)
+					return objects[typ]
+				},
+			})
+		}
+		ifields := gql.Fields{
+			"type":     &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("type")},
+			"pk":       &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
+			"rid":      &gql.Field{Type: gql.String, Resolve: srcField("rid")},
+			"version":  &gql.Field{Type: longScalar, Resolve: srcField("version")},
+			"redacted": &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.String))), Resolve: redacted},
+		}
+		if memberUnion != nil {
+			ifields["object"] = &gql.Field{
+				Type:        memberUnion,
+				Description: "Concrete implementing object (use inline fragments such as `... on WorkOrder`).",
+				Resolve:     func(p gql.ResolveParams) (any, error) { return p.Source, nil },
+			}
+		}
+		fieldValues := gql.EnumValueConfigMap{}
+		for _, pn := range it.PropertyOrder {
+			p := it.Properties[pn]
+			fname := gqlName(pn)
+			if _, clash := ifields[fname]; clash {
+				fname = "prop_" + fname
+			}
+			ifields[fname] = &gql.Field{Type: propType(ont, itn, pn, p, names, geoPointObj), Resolve: propField(pn)}
+			if ev := enumValueName(pn); ev != "" {
+				fieldValues[ev] = &gql.EnumValueConfig{Value: pn}
+			}
+		}
+		iobj := gql.NewObject(gql.ObjectConfig{Name: itn + "Object", Description: it.DisplayName, Fields: ifields})
+		ipage := gql.NewObject(gql.ObjectConfig{Name: itn + "Page", Fields: gql.Fields{
+			"data":            &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(iobj)))},
+			"nextPageToken":   &gql.Field{Type: gql.String},
+			"ontologyVersion": &gql.Field{Type: longScalar},
+			"visibility":      &gql.Field{Type: gql.String},
+			"scanLimited":     &gql.Field{Type: gql.Boolean},
+		}})
+		base := lowerFirst(itn)
+		for _, qf := range []string{base + "Search", base + "Aggregate"} {
+			if _, dup := query[qf]; dup {
+				return nil, fmt.Errorf("interface type %s: query field %q is already taken", iname, qf)
+			}
+		}
+		searchArgs := gql.FieldConfigArgument{
+			"where":     &gql.ArgumentConfig{Type: jsonScalar},
+			"pageSize":  &gql.ArgumentConfig{Type: gql.Int, DefaultValue: defaultPage},
+			"pageToken": &gql.ArgumentConfig{Type: gql.String},
+		}
+		aggArgs := gql.FieldConfigArgument{
+			"where":   &gql.ArgumentConfig{Type: jsonScalar},
+			"metrics": &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(metricInput))},
+			"limit":   &gql.ArgumentConfig{Type: gql.Int},
+		}
+		if len(fieldValues) > 0 {
+			ifieldEnum := gql.NewEnum(gql.EnumConfig{Name: itn + "Field", Values: fieldValues})
+			iorderBy := gql.NewInputObject(gql.InputObjectConfig{Name: itn + "OrderBy", Fields: gql.InputObjectConfigFieldMap{
+				"field":     &gql.InputObjectFieldConfig{Type: gql.NewNonNull(ifieldEnum)},
+				"direction": &gql.InputObjectFieldConfig{Type: sortDir, DefaultValue: "asc"},
+			}})
+			searchArgs["orderBy"] = &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(iorderBy))}
+			aggArgs["groupBy"] = &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(ifieldEnum))}
+		}
+		res.listFields[base+"Search"] = true
+		query[base+"Search"] = &gql.Field{
+			Type:        gql.NewNonNull(ipage),
+			Description: "Search across object types implementing interface " + iname + ".",
+			Args:        searchArgs,
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				body := map[string]any{}
+				if w := p.Args["where"]; w != nil {
+					body["where"] = w
+				}
+				if ob, ok := p.Args["orderBy"].([]any); ok && len(ob) > 0 {
+					body["orderBy"] = ob
+				}
+				if n, ok := p.Args["pageSize"].(int); ok && n > 0 {
+					body["pageSize"] = n
+				}
+				if tok, ok := p.Args["pageToken"].(string); ok && tok != "" {
+					body["pageToken"] = tok
+				}
+				out, err := be.InterfaceSearch(p.Context, headersFrom(p.Context), iname, body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+		query[base+"Aggregate"] = &gql.Field{
+			Type:        gql.NewNonNull(aggResult),
+			Description: "Aggregate across object types implementing interface " + iname + ".",
+			Args:        aggArgs,
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				body := map[string]any{}
+				if w := p.Args["where"]; w != nil {
+					body["where"] = w
+				}
+				if g, ok := p.Args["groupBy"].([]any); ok && len(g) > 0 {
+					body["groupBy"] = g
+				}
+				if ms, ok := p.Args["metrics"].([]any); ok && len(ms) > 0 {
+					body["metrics"] = ms
+				}
+				if n, ok := p.Args["limit"].(int); ok && n > 0 {
+					body["limit"] = n
+				}
+				out, err := be.InterfaceAggregate(p.Context, headersFrom(p.Context), iname, body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+
+	// Composable ObjectSet queries: multi-hop searchAround, set algebra (union/intersect/subtract),
+	// and reusable 24h-TTL handles ({ref: {objectSetId}}).
+	var allImpls []*gql.Object
+	for _, tname := range types {
+		if objects[tname] != nil {
+			allImpls = append(allImpls, objects[tname])
+		}
+	}
+	var ontologyUnion *gql.Union
+	if len(allImpls) > 0 {
+		ontologyUnion = gql.NewUnion(gql.UnionConfig{
+			Name:  "OntologyObject",
+			Types: allImpls,
+			ResolveType: func(p gql.ResolveTypeParams) *gql.Object {
+				src, _ := p.Value.(map[string]any)
+				typ, _ := src["type"].(string)
+				return objects[typ]
+			},
+		})
+	}
+	osOrderBy := gql.NewInputObject(gql.InputObjectConfig{Name: "ObjectSetOrderBy", Fields: gql.InputObjectConfigFieldMap{
+		"field":     &gql.InputObjectFieldConfig{Type: gql.NewNonNull(gql.String)},
+		"direction": &gql.InputObjectFieldConfig{Type: sortDir, DefaultValue: "asc"},
+	}})
+	osObjFields := gql.Fields{
+		"type":       &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("type")},
+		"pk":         &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
+		"rid":        &gql.Field{Type: gql.String, Resolve: srcField("rid")},
+		"version":    &gql.Field{Type: longScalar, Resolve: srcField("version")},
+		"properties": &gql.Field{Type: jsonScalar, Resolve: srcField("properties")},
+		"redacted":   &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.String))), Resolve: redacted},
+	}
+	if ontologyUnion != nil {
+		osObjFields["object"] = &gql.Field{
+			Type:        ontologyUnion,
+			Description: "Concrete object (use inline fragments such as `... on WorkOrder`).",
+			Resolve:     func(p gql.ResolveParams) (any, error) { return p.Source, nil },
+		}
+	}
+	osObj := gql.NewObject(gql.ObjectConfig{Name: "ObjectSetObject", Fields: osObjFields})
+	osPage := gql.NewObject(gql.ObjectConfig{Name: "ObjectSetPage", Fields: gql.Fields{
+		"data":            &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(osObj)))},
+		"nextPageToken":   &gql.Field{Type: gql.String},
+		"ontologyVersion": &gql.Field{Type: longScalar},
+		"visibility":      &gql.Field{Type: gql.String},
+		"scanLimited":     &gql.Field{Type: gql.Boolean},
+	}})
+	if _, dup := query["objectSet"]; !dup {
+		query["objectSet"] = &gql.Field{
+			Type:        jsonScalar,
+			Description: "Read a registered 24h-TTL ObjectSet handle by ID (null when missing or expired).",
+			Args:        gql.FieldConfigArgument{"id": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.ID)}},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				id, _ := p.Args["id"].(string)
+				out, err := be.GetObjectSet(p.Context, headersFrom(p.Context), id)
+				if err != nil {
+					if isNotFound(err) {
+						return nil, nil
+					}
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+	if _, dup := query["objectSetSearch"]; !dup {
+		res.listFields["objectSetSearch"] = true
+		query["objectSetSearch"] = &gql.Field{
+			Type:        gql.NewNonNull(osPage),
+			Description: "Search over a composable ObjectSet AST (base, ref, filter, searchAround, union, intersect, subtract).",
+			Args: gql.FieldConfigArgument{
+				"objectSet": &gql.ArgumentConfig{Type: gql.NewNonNull(jsonScalar)},
+				"orderBy":   &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(osOrderBy))},
+				"pageSize":  &gql.ArgumentConfig{Type: gql.Int, DefaultValue: defaultPage},
+				"pageToken": &gql.ArgumentConfig{Type: gql.String},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				body := map[string]any{"objectSet": p.Args["objectSet"]}
+				if ob, ok := p.Args["orderBy"].([]any); ok && len(ob) > 0 {
+					body["orderBy"] = ob
+				}
+				if n, ok := p.Args["pageSize"].(int); ok && n > 0 {
+					body["pageSize"] = n
+				}
+				if tok, ok := p.Args["pageToken"].(string); ok && tok != "" {
+					body["pageToken"] = tok
+				}
+				out, err := be.ObjectSetSearch(p.Context, headersFrom(p.Context), body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+	if _, dup := query["objectSetAggregate"]; !dup {
+		query["objectSetAggregate"] = &gql.Field{
+			Type:        gql.NewNonNull(aggResult),
+			Description: "Aggregate over a composable ObjectSet AST.",
+			Args: gql.FieldConfigArgument{
+				"objectSet": &gql.ArgumentConfig{Type: gql.NewNonNull(jsonScalar)},
+				"groupBy":   &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(gql.String))},
+				"metrics":   &gql.ArgumentConfig{Type: gql.NewList(gql.NewNonNull(metricInput))},
+				"limit":     &gql.ArgumentConfig{Type: gql.Int},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				body := map[string]any{"objectSet": p.Args["objectSet"]}
+				if g, ok := p.Args["groupBy"].([]any); ok && len(g) > 0 {
+					body["groupBy"] = g
+				}
+				if ms, ok := p.Args["metrics"].([]any); ok && len(ms) > 0 {
+					body["metrics"] = ms
+				}
+				if n, ok := p.Args["limit"].(int); ok && n > 0 {
+					body["limit"] = n
+				}
+				out, err := be.ObjectSetAggregate(p.Context, headersFrom(p.Context), body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+
+	// Read-only FunctionTypes (Spec M3): exposed as typed Query fields.
+	for _, fname := range sortedKeys(ont.FunctionTypes) {
+		fname := fname
+		ft := ont.FunctionTypes[fname]
+		qf := lowerFirst(gqlName(fname))
+		if _, dup := query[qf]; dup {
+			qf = "fn_" + gqlName(fname)
+			if _, dup2 := query[qf]; dup2 {
+				return nil, fmt.Errorf("function type %s: query field %q is already taken", fname, qf)
+			}
+		}
+		prefix := gqlName(upperFirst(fname))
+		args := gql.FieldConfigArgument{}
+		wireArgs := map[string]string{}
+		for _, pn := range ft.ParamOrder {
+			fp := ft.Parameters[pn]
+			aname := gqlName(pn)
+			wireArgs[aname] = pn
+			inType, err := fnInputType(prefix+upperFirst(aname), fp.Type, fp.Fields, fp.FieldOrder, names, geoPointInput, ifaceRefInput)
+			if err != nil {
+				return nil, err
+			}
+			if fp.Required && fp.Default == nil {
+				inType = gql.NewNonNull(inType)
+			}
+			args[aname] = &gql.ArgumentConfig{Type: inType, DefaultValue: fp.Default}
+		}
+		outType, err := fnOutputType(ont, prefix+"Output", ft.Output, names, geoPointObj, ifaceRefObj)
+		if err != nil {
+			return nil, err
+		}
+		desc := strings.TrimSpace(ft.DisplayName + ". " + ft.Description)
+		query[qf] = &gql.Field{
+			Type:        outType,
+			Description: desc,
+			Args:        args,
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				params := map[string]any{}
+				for k, v := range p.Args {
+					if w, ok := wireArgs[k]; ok {
+						params[w] = v
+					}
+				}
+				out, err := be.ExecuteFunction(p.Context, headersFrom(p.Context), fname, params)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out["output"], nil
+			},
+		}
 	}
 
 	cfg := gql.SchemaConfig{Query: gql.NewObject(gql.ObjectConfig{Name: "Query", Fields: query})}
@@ -578,13 +1047,50 @@ func scalarFor(b spec.BaseType) gql.Input {
 	return jsonScalar
 }
 
-// propType maps a property to an output type; string enums become GraphQL enums.
-func propType(ont *spec.CompiledOntology, tn, pn string, p *spec.Property, names *namer) gql.Output {
-	switch p.Type.Base {
+// propType maps a property to an output type; string enums become GraphQL enums, geopoints become GeoPoint,
+// and typed structs (with declared fields) become strongly-typed GraphQL Objects.
+func propType(ont *spec.CompiledOntology, tn, pn string, p *spec.Property, names *namer, geoPointObj *gql.Object) gql.Output {
+	return typeRefOutput(ont, tn+upperFirst(gqlName(pn)), p.Type, p.ValueType, p.Constraints, p.Fields, p.FieldOrder, names, geoPointObj)
+}
+
+func typeRefOutput(ont *spec.CompiledOntology, typePrefix string, tr spec.TypeRef, valueType string, c spec.Constraints,
+	fields map[string]*spec.StructField, fieldOrder []string, names *namer, geoPointObj *gql.Object) gql.Output {
+
+	switch tr.Base {
+	case spec.TGeoPoint:
+		return geoPointObj
+	case spec.TStruct:
+		if len(fields) == 0 {
+			return jsonScalar
+		}
+		if names.take(typePrefix, typePrefix) != nil {
+			return jsonScalar
+		}
+		order := fieldOrder
+		if len(order) == 0 {
+			order = sortedKeys(fields)
+		}
+		gfields := gql.Fields{}
+		for _, fn := range order {
+			sf := fields[fn]
+			if sf == nil {
+				continue
+			}
+			gname := gqlName(fn)
+			if _, clash := gfields[gname]; clash {
+				gname = "field_" + gname
+			}
+			ft := typeRefOutput(ont, typePrefix+upperFirst(gname), sf.Type, sf.ValueType, sf.Constraints, sf.Fields, sf.FieldOrder, names, geoPointObj)
+			if sf.Required {
+				ft = gql.NewNonNull(ft)
+			}
+			gfields[gname] = &gql.Field{Type: ft, Resolve: structSubField(fn)}
+		}
+		return gql.NewObject(gql.ObjectConfig{Name: typePrefix, Fields: gfields})
 	case spec.TString:
-		enum := p.Constraints.Enum
-		if len(enum) == 0 && p.ValueType != "" {
-			if vt := ont.ValueTypes[p.ValueType]; vt != nil {
+		enum := c.Enum
+		if len(enum) == 0 && valueType != "" {
+			if vt := ont.ValueTypes[valueType]; vt != nil {
 				enum = vt.Constraints.Enum
 			}
 		}
@@ -597,24 +1103,121 @@ func propType(ont *spec.CompiledOntology, tn, pn string, p *spec.Property, names
 				}
 				values[ev] = &gql.EnumValueConfig{Value: v}
 			}
-			name := tn + upperFirst(gqlName(pn))
-			if names.take(name, tn+"."+pn) == nil {
-				return gql.NewEnum(gql.EnumConfig{Name: name, Values: values})
+			if names.take(typePrefix, typePrefix) == nil {
+				return gql.NewEnum(gql.EnumConfig{Name: typePrefix, Values: values})
 			}
 		}
 		return gql.String
 	case spec.TArray:
-		if p.Type.Elem != nil {
-			if t, ok := scalarFor(p.Type.Elem.Base).(gql.Output); ok {
-				return gql.NewList(t)
-			}
+		if tr.Elem != nil {
+			elem := typeRefOutput(ont, typePrefix+"Item", *tr.Elem, "", spec.Constraints{}, nil, nil, names, geoPointObj)
+			return gql.NewList(elem)
 		}
 		return jsonScalar
 	}
-	if t, ok := scalarFor(p.Type.Base).(gql.Output); ok {
+	if t, ok := scalarFor(tr.Base).(gql.Output); ok {
 		return t
 	}
 	return jsonScalar
+}
+
+func structSubField(wireKey string) gql.FieldResolveFn {
+	return func(p gql.ResolveParams) (any, error) {
+		src, _ := p.Source.(map[string]any)
+		if src == nil {
+			return nil, nil
+		}
+		return src[wireKey], nil
+	}
+}
+
+func fnInputType(typePrefix string, dt spec.FunctionDataType, fields map[string]*spec.StructField, fieldOrder []string,
+	names *namer, geoPointInput, ifaceRefInput *gql.InputObject) (gql.Input, error) {
+
+	switch dt.Kind {
+	case spec.FKindObjectRef:
+		if dt.Interface != "" {
+			return ifaceRefInput, nil
+		}
+		return gql.ID, nil
+	case spec.FKindObjectRefList:
+		if dt.Interface != "" {
+			return gql.NewList(gql.NewNonNull(ifaceRefInput)), nil
+		}
+		return gql.NewList(gql.NewNonNull(gql.ID)), nil
+	case spec.FKindObjectSet:
+		return jsonScalar, nil
+	default:
+		return typeRefInput(typePrefix, dt.Value, fields, fieldOrder, names, geoPointInput)
+	}
+}
+
+func typeRefInput(typePrefix string, tr spec.TypeRef, fields map[string]*spec.StructField, fieldOrder []string,
+	names *namer, geoPointInput *gql.InputObject) (gql.Input, error) {
+
+	switch tr.Base {
+	case spec.TGeoPoint:
+		return geoPointInput, nil
+	case spec.TStruct:
+		if len(fields) == 0 {
+			return jsonScalar, nil
+		}
+		inName := typePrefix + "Input"
+		if err := names.take(inName, "function struct input "+inName); err != nil {
+			return nil, err
+		}
+		order := fieldOrder
+		if len(order) == 0 {
+			order = sortedKeys(fields)
+		}
+		ifields := gql.InputObjectConfigFieldMap{}
+		for _, fn := range order {
+			sf := fields[fn]
+			if sf == nil {
+				continue
+			}
+			gname := gqlName(fn)
+			ft, err := typeRefInput(typePrefix+upperFirst(gname), sf.Type, sf.Fields, sf.FieldOrder, names, geoPointInput)
+			if err != nil {
+				return nil, err
+			}
+			if sf.Required {
+				ft = gql.NewNonNull(ft)
+			}
+			ifields[gname] = &gql.InputObjectFieldConfig{Type: ft}
+		}
+		return gql.NewInputObject(gql.InputObjectConfig{Name: inName, Fields: ifields}), nil
+	case spec.TArray:
+		if tr.Elem != nil {
+			elem, err := typeRefInput(typePrefix+"Item", *tr.Elem, nil, nil, names, geoPointInput)
+			if err != nil {
+				return nil, err
+			}
+			return gql.NewList(gql.NewNonNull(elem)), nil
+		}
+		return jsonScalar, nil
+	}
+	return scalarFor(tr.Base), nil
+}
+
+func fnOutputType(ont *spec.CompiledOntology, typePrefix string, out spec.FunctionOutput,
+	names *namer, geoPointObj, ifaceRefObj *gql.Object) (gql.Output, error) {
+
+	switch out.Type.Kind {
+	case spec.FKindObjectRef:
+		if out.Type.Interface != "" {
+			return gql.NewNonNull(ifaceRefObj), nil
+		}
+		return gql.NewNonNull(gql.ID), nil
+	case spec.FKindObjectRefList:
+		if out.Type.Interface != "" {
+			return gql.NewNonNull(gql.NewList(gql.NewNonNull(ifaceRefObj))), nil
+		}
+		return gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.ID))), nil
+	default:
+		t := typeRefOutput(ont, typePrefix, out.Type.Value, "", spec.Constraints{}, out.Fields, out.FieldOrder, names, geoPointObj)
+		return gql.NewNonNull(t), nil
+	}
 }
 
 func srcField(key string) gql.FieldResolveFn {

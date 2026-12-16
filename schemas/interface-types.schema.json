@@ -22,8 +22,7 @@
    "type": "object",
    "additionalProperties": false,
    "required": [
-    "apiName",
-    "properties"
+    "apiName"
    ],
    "properties": {
     "apiName": {
@@ -34,18 +33,45 @@
     },
     "properties": {
      "type": "object",
-     "minProperties": 1,
      "propertyNames": {
       "$ref": "common.schema.json#/$defs/memberName"
      },
      "additionalProperties": {
       "$ref": "interface-types.schema.json#/$defs/property"
      }
+    },
+    "links": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "apiName",
+       "target",
+       "cardinality"
+      ],
+      "properties": {
+       "apiName": {
+        "$ref": "common.schema.json#/$defs/memberName"
+       },
+       "target": {
+        "type": "string",
+        "pattern": "^@?[A-Z][A-Za-z0-9]{1,63}$"
+       },
+       "cardinality": {
+        "type": "string",
+        "enum": [
+         "ONE",
+         "MANY"
+        ]
+       }
+      }
+     }
     }
    }
   },
   "property": {
-   "description": "A scalar property: `name: <type>` shorthand or a definition object (IF002: no objectRef, array, struct or derivedFrom).",
+   "description": "An interface property: `name: <type>` shorthand or a definition object.",
    "if": {
     "type": "string"
    },
@@ -55,8 +81,17 @@
    "else": {
     "type": "object",
     "additionalProperties": false,
-    "required": [
-     "type"
+    "anyOf": [
+     {
+      "required": [
+       "type"
+      ]
+     },
+     {
+      "required": [
+       "sharedProperty"
+      ]
+     }
     ],
     "properties": {
      "type": {
@@ -64,6 +99,9 @@
      },
      "required": {
       "type": "boolean"
+     },
+     "sharedProperty": {
+      "$ref": "common.schema.json#/$defs/memberName"
      },
      "valueType": {
       "$ref": "common.schema.json#/$defs/typeName"
@@ -79,6 +117,9 @@
        "CONFIDENTIAL",
        "RESTRICTED"
       ]
+     },
+     "fields": {
+      "$ref": "common.schema.json#/$defs/structFields"
      }
     }
    }

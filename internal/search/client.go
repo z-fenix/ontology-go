@@ -18,6 +18,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/acme/ontology/internal/platform/obs"
@@ -34,18 +35,23 @@ type Client struct {
 	InsecureSkipVerify bool
 	// HTTPClient defaults to a client with obs.Transport (tracing) and InsecureSkipVerify applied.
 	HTTPClient *http.Client
+
+	defaultOnce   sync.Once
+	defaultClient *http.Client
 }
 
 func (c *Client) client() *http.Client {
 	if c.HTTPClient != nil {
 		return c.HTTPClient
 	}
-	var base http.RoundTripper
-	if c.InsecureSkipVerify {
-		base = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec // opt-in, development only
-	}
-	c.HTTPClient = &http.Client{Transport: obs.Transport(base), Timeout: 30 * time.Second}
-	return c.HTTPClient
+	c.defaultOnce.Do(func() {
+		var base http.RoundTripper
+		if c.InsecureSkipVerify {
+			base = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec // opt-in, development only
+		}
+		c.defaultClient = &http.Client{Transport: obs.Transport(base), Timeout: 30 * time.Second}
+	})
+	return c.defaultClient
 }
 
 // OpenSearchError is a non-2xx response, with the cluster's own error body for diagnosis.
@@ -223,4 +229,85 @@ func (c *Client) Search(ctx context.Context, index string, query map[string]any)
 func (c *Client) Ping(ctx context.Context) error {
 	_, err := c.do(ctx, http.MethodGet, "/", "", nil)
 	return err
+}
+
+// UpdateMapping applies additive mapping updates in place (PUT /{index}/_mapping). Incompatible
+// changes (such as changing an existing field's type or analyzer) return an *OpenSearchError (400).
+func (c *Client) UpdateMapping(ctx context.Context, index string, mappings map[string]any) error {
+	body, err := json.Marshal(mappings)
+	if err != nil {
+		return err
+	}
+	_, err = c.do(ctx, http.MethodPut, "/"+index+"/_mapping", "application/json", body)
+	return err
+}
+
+// DeleteIndex deletes a physical index, ignoring 404.
+func (c *Client) DeleteIndex(ctx context.Context, index string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/"+index, "", nil)
+	if e, ok := err.(*OpenSearchError); ok && e.Status == http.StatusNotFound {
+		return nil
+	}
+	return err
+}
+
+// AliasTargets returns the physical index names currently pointed to by alias. If alias does not
+// exist or is a concrete bare index rather than an alias, it returns (nil, false, nil) when bare
+// or missing so callers can distinguish alias swaps from bare-index replacement.
+func (c *Client) AliasTargets(ctx context.Context, alias string) (targets []string, isBareIndex bool, err error) {
+	raw, err := c.do(ctx, http.MethodGet, "/_alias/"+alias, "", nil)
+	if err != nil {
+		if e, ok := err.(*OpenSearchError); ok && (e.Status == http.StatusNotFound || e.Status == http.StatusBadRequest) {
+			// Check whether a bare index with that exact name exists.
+			if _, herr := c.do(ctx, http.MethodHead, "/"+alias, "", nil); herr == nil {
+				return nil, true, nil
+			}
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	var parsed map[string]struct {
+		Aliases map[string]any `json:"aliases"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, false, fmt.Errorf("opensearch: invalid _alias response: %w", err)
+	}
+	for idx, entry := range parsed {
+		if _, ok := entry.Aliases[alias]; ok {
+			targets = append(targets, idx)
+		} else if idx == alias {
+			isBareIndex = true
+		}
+	}
+	return targets, isBareIndex, nil
+}
+
+// SwapAlias points alias to newIndex, atomically removing oldTargets (and deleting a bare index of
+// the same name first if isBareIndex is true), then deletes superseded oldTargets.
+func (c *Client) SwapAlias(ctx context.Context, alias, newIndex string, oldTargets []string, isBareIndex bool) error {
+	if isBareIndex && alias != newIndex {
+		if err := c.DeleteIndex(ctx, alias); err != nil {
+			return err
+		}
+	}
+	var actions []map[string]any
+	for _, old := range oldTargets {
+		if old != newIndex {
+			actions = append(actions, map[string]any{"remove": map[string]any{"index": old, "alias": alias}})
+		}
+	}
+	actions = append(actions, map[string]any{"add": map[string]any{"index": newIndex, "alias": alias}})
+	body, err := json.Marshal(map[string]any{"actions": actions})
+	if err != nil {
+		return err
+	}
+	if _, err := c.do(ctx, http.MethodPost, "/_aliases", "application/json", body); err != nil {
+		return err
+	}
+	for _, old := range oldTargets {
+		if old != newIndex {
+			_ = c.DeleteIndex(ctx, old)
+		}
+	}
+	return nil
 }

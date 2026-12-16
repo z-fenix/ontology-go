@@ -129,6 +129,13 @@ func CheckModel(ont *spec.CompiledOntology, m *Model) []Problem {
 				add(tp, "relation %s#%s does not accept %q (allowed: %s)", fga, t.Relation, userType, strings.Join(allowed, ", "))
 			}
 		}
+		for _, pname := range ot.PropertyOrder {
+			prop := ot.Properties[pname]
+			if prop != nil && prop.VisibleToRelation != "" && !hasRel(fga, prop.VisibleToRelation) {
+				add("objectTypes."+name+".properties."+pname+".visibleToRelation",
+					"relation %q is not defined on type %q", prop.VisibleToRelation, fga)
+			}
+		}
 	}
 	for _, name := range sortedKeys(ont.ActionTypes) {
 		at := ont.ActionTypes[name]

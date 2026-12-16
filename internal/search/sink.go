@@ -17,20 +17,18 @@ import (
 // DefaultBatchSize is Sink.BatchSize's default.
 const DefaultBatchSize = 500
 
-// Sink keeps OpenSearch in sync with the materialized obj.* tables (Spec 4.2). It runs
-// independently of (and after) the datasource -> obj.* sync in internal/indexer: it reads
-// obj.<table>'s own "_updated_at"/"_pk" cursor, which every write path (datasource sync, user
-// edits, soft deletes) already bumps, so a row changed by either path is picked up the same way.
+// AttachmentTextReader extracts indexable text from a bound S3 attachment (Spec M3).
+type AttachmentTextReader interface {
+	ExtractAttachmentText(ctx context.Context, ontology, attachmentID string) (string, error)
+}
+
+// Sink keeps OpenSearch in sync with the materialized obj.* tables (Spec 4.2).
 type Sink struct {
-	// DB is the ontology database (obj.* tables plus indexer.search_state).
-	DB *pgxpool.Pool
-	// Client talks to OpenSearch.
-	Client *Client
-	// Embedder computes vector(N)+derivedFrom properties. nil: those properties are left out of
-	// both the mapping and the documents, so a type with only a vector property but no text
-	// fields effectively does not get indexed (that combination is unusual, not a crash).
-	Embedder  Embedder
-	BatchSize int
+	DB          *pgxpool.Pool
+	Client      *Client
+	Embedder    Embedder
+	Attachments AttachmentTextReader
+	BatchSize   int
 }
 
 func (s *Sink) batch() int {
@@ -52,24 +50,29 @@ type SyncResult struct {
 	ObjectType string `json:"objectType"`
 	Indexed    int    `json:"indexed"`
 	Deleted    int    `json:"deleted"`
+	Rebuilt    bool   `json:"rebuilt,omitempty"`
 	Error      string `json:"error,omitempty"`
 }
 
 type searchCursor struct {
-	ts *time.Time
-	pk string
+	ts          *time.Time
+	pk          string
+	mappingHash string
 }
 
 func (s *Sink) loadCursor(ctx context.Context, ont, typ string) (searchCursor, error) {
 	var c searchCursor
-	var pk *string
-	err := s.DB.QueryRow(ctx, `SELECT cursor_ts, cursor_pk FROM indexer.search_state WHERE ontology = $1 AND object_type = $2`,
-		ont, typ).Scan(&c.ts, &pk)
+	var pk, hash *string
+	err := s.DB.QueryRow(ctx, `SELECT cursor_ts, cursor_pk, mapping_hash FROM indexer.search_state WHERE ontology = $1 AND object_type = $2`,
+		ont, typ).Scan(&c.ts, &pk, &hash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return searchCursor{}, nil
 	}
 	if pk != nil {
 		c.pk = *pk
+	}
+	if hash != nil {
+		c.mappingHash = *hash
 	}
 	return c, err
 }
@@ -80,11 +83,20 @@ func (s *Sink) saveCursor(ctx context.Context, ont, typ string, c searchCursor, 
 		m := runErr.Error()
 		msg = &m
 	}
+	var hash *string
+	if c.mappingHash != "" {
+		h := c.mappingHash
+		hash = &h
+	}
 	_, err := s.DB.Exec(ctx, `
-INSERT INTO indexer.search_state (ontology, object_type, cursor_ts, cursor_pk, last_run_at, last_error)
-VALUES ($1, $2, $3, $4, now(), $5)
-ON CONFLICT (ontology, object_type) DO UPDATE SET cursor_ts = EXCLUDED.cursor_ts, cursor_pk = EXCLUDED.cursor_pk,
-  last_run_at = now(), last_error = EXCLUDED.last_error`, ont, typ, c.ts, c.pk, msg)
+INSERT INTO indexer.search_state (ontology, object_type, cursor_ts, cursor_pk, mapping_hash, last_run_at, last_error)
+VALUES ($1, $2, $3, $4, $5, now(), $6)
+ON CONFLICT (ontology, object_type) DO UPDATE SET
+  cursor_ts = EXCLUDED.cursor_ts,
+  cursor_pk = EXCLUDED.cursor_pk,
+  mapping_hash = COALESCE(EXCLUDED.mapping_hash, indexer.search_state.mapping_hash),
+  last_run_at = now(),
+  last_error = EXCLUDED.last_error`, ont, typ, c.ts, c.pk, hash, msg)
 	return err
 }
 
@@ -100,16 +112,15 @@ func indexableColumns(ot *spec.ObjectType) (cols []string, vectors []*spec.Prope
 			if p.DerivedFrom != "" {
 				vectors = append(vectors, p)
 			}
-			continue // vectors are never themselves a stored column (objstore.Stored)
+			continue
 		}
 		cols = append(cols, objstore.ColumnName(p))
 	}
 	return cols, vectors
 }
 
-// SyncObjectType indexes every obj.<table> row of typ changed since the last sync. A type with no
-// search config, or search.enabled: false, is skipped — not an error, so SyncAll can call this on
-// every object type unconditionally.
+// SyncObjectType indexes every obj.<table> row of typ changed since the last sync, automatically
+// evolving mappings (in-place when additive, blue-green physical index + alias swap when breaking).
 func (s *Sink) SyncObjectType(ctx context.Context, ont *spec.CompiledOntology, typ string) (res SyncResult, err error) {
 	res = SyncResult{ObjectType: typ}
 	ot := ont.ObjectTypes[typ]
@@ -121,18 +132,59 @@ func (s *Sink) SyncObjectType(ctx context.Context, ont *spec.CompiledOntology, t
 		metrics.ObserveIndexerSync("search:"+typ, "incremental", metrics.IndexerRowCounts{Inserted: res.Indexed, Deleted: res.Deleted}, err, time.Since(start))
 	}()
 
-	index := IndexName(ont.APIName, typ)
+	alias := IndexName(ont.APIName, typ)
 	settings, mappings, err := BuildMapping(ot, s.embedderDim())
 	if err != nil {
 		return res, err
 	}
-	if err := s.Client.EnsureIndex(ctx, index, settings, mappings); err != nil {
-		return res, fmt.Errorf("ensure index %s: %w", index, err)
+	wantHash, err := MappingHash(settings, mappings)
+	if err != nil {
+		return res, err
 	}
 	cur, err := s.loadCursor(ctx, ont.APIName, typ)
 	if err != nil {
 		return res, err
 	}
+
+	targetIndex := alias
+	needSwap := false
+	var oldTargets []string
+	var isBare bool
+
+	switch {
+	case cur.mappingHash == "":
+		if err := s.Client.EnsureIndex(ctx, alias, settings, mappings); err != nil {
+			return res, fmt.Errorf("ensure index %s: %w", alias, err)
+		}
+		cur.mappingHash = wantHash
+	case cur.mappingHash == wantHash:
+		if err := s.Client.EnsureIndex(ctx, alias, settings, mappings); err != nil {
+			return res, fmt.Errorf("ensure index %s: %w", alias, err)
+		}
+	default:
+		// Schema/search config changed since last sync: try additive _mapping update first.
+		if uerr := s.Client.UpdateMapping(ctx, alias, mappings); uerr == nil {
+			// Reset cursor so existing objects backfill any newly added indexable columns.
+			cur = searchCursor{mappingHash: wantHash}
+		} else {
+			// Incompatible mapping change (e.g. analyzer or keyword->text): blue-green rebuild.
+			oldTargets, isBare, err = s.Client.AliasTargets(ctx, alias)
+			if err != nil {
+				return res, fmt.Errorf("inspect alias %s: %w", alias, err)
+			}
+			targetIndex = PhysicalIndexName(alias, wantHash)
+			if err := s.Client.DeleteIndex(ctx, targetIndex); err != nil {
+				return res, fmt.Errorf("reset staging index %s: %w", targetIndex, err)
+			}
+			if err := s.Client.EnsureIndex(ctx, targetIndex, settings, mappings); err != nil {
+				return res, fmt.Errorf("create staging index %s: %w", targetIndex, err)
+			}
+			cur = searchCursor{mappingHash: wantHash}
+			needSwap = true
+			res.Rebuilt = true
+		}
+	}
+
 	cols, vectors := indexableColumns(ot)
 	for {
 		rows, next, rerr := s.readBatch(ctx, ot, cols, cur, s.batch())
@@ -143,38 +195,55 @@ func (s *Sink) SyncObjectType(ctx context.Context, ont *spec.CompiledOntology, t
 		if len(rows) == 0 {
 			break
 		}
-		ops, ierr := s.buildOps(ctx, ot, index, vectors, rows)
+		next.mappingHash = wantHash
+		ops, ierr := s.buildOps(ctx, ont.APIName, ot, targetIndex, vectors, rows, needSwap)
 		if ierr != nil {
 			err = ierr
 			break
 		}
-		results, berr := s.Client.Bulk(ctx, ops)
-		if berr != nil {
-			err = berr
-			break
-		}
-		for _, r := range results {
-			if r.Error != "" {
-				continue // logged by the caller via SyncAll; one bad document must not stop the batch
+		if len(ops) > 0 {
+			results, berr := s.Client.Bulk(ctx, ops)
+			if berr != nil {
+				err = berr
+				break
+			}
+			for _, r := range results {
+				if r.Error != "" {
+					continue
+				}
 			}
 		}
 		for _, r := range rows {
 			if r.deleted {
-				res.Deleted++
+				if !needSwap {
+					res.Deleted++
+				}
 			} else {
 				res.Indexed++
 			}
 		}
 		cur = next
-		if serr := s.saveCursor(ctx, ont.APIName, typ, cur, nil); serr != nil {
-			err = serr
-			break
+		if !needSwap {
+			if serr := s.saveCursor(ctx, ont.APIName, typ, cur, nil); serr != nil {
+				err = serr
+				break
+			}
 		}
 		if len(rows) < s.batch() {
 			break
 		}
 	}
-	if err != nil {
+	if err == nil && needSwap {
+		if serr := s.Client.SwapAlias(ctx, alias, targetIndex, oldTargets, isBare); serr != nil {
+			err = fmt.Errorf("swap alias %s -> %s: %w", alias, targetIndex, serr)
+		} else {
+			err = s.saveCursor(ctx, ont.APIName, typ, cur, nil)
+		}
+	} else if err == nil && cur.ts == nil {
+		// Table was empty, still persist mapping_hash so we know the index matches wantHash.
+		err = s.saveCursor(ctx, ont.APIName, typ, cur, nil)
+	}
+	if err != nil && !needSwap {
 		_ = s.saveCursor(ctx, ont.APIName, typ, cur, err)
 	}
 	return res, err
@@ -240,7 +309,7 @@ func (s *Sink) readBatch(ctx context.Context, ot *spec.ObjectType, cols []string
 			r.values[c] = vals[4+i]
 		}
 		out = append(out, r)
-		next = searchCursor{ts: &r.ts, pk: r.pk}
+		next = searchCursor{ts: &r.ts, pk: r.pk, mappingHash: cur.mappingHash}
 	}
 	return out, next, rows.Err()
 }
@@ -253,39 +322,59 @@ func joinComma(ss []string) string {
 	return out
 }
 
-// buildOps converts a batch of rows into bulk operations, computing vector embeddings for any
-// derivedFrom vector properties (one Embed call per vector property per batch, not per row).
-func (s *Sink) buildOps(ctx context.Context, ot *spec.ObjectType, index string, vectors []*spec.Property, rows []objRow) ([]BulkOp, error) {
-	ops := make([]BulkOp, len(rows))
-	for i, r := range rows {
+func (s *Sink) buildOps(ctx context.Context, ontology string, ot *spec.ObjectType, index string, vectors []*spec.Property, rows []objRow, skipDeletes bool) ([]BulkOp, error) {
+	var ops []BulkOp
+	var liveRows []objRow
+	for _, r := range rows {
 		if r.deleted {
-			ops[i] = BulkOp{Index: index, ID: r.pk, Delete: true}
+			if !skipDeletes {
+				ops = append(ops, BulkOp{Index: index, ID: r.pk, Delete: true})
+			}
 			continue
 		}
 		doc := map[string]any{"_pk": r.pk, "_version": r.version}
 		for col, v := range r.values {
 			doc[col] = jsonable(v)
 		}
-		ops[i] = BulkOp{Index: index, ID: r.pk, Doc: doc}
+		ops = append(ops, BulkOp{Index: index, ID: r.pk, Doc: doc})
+		liveRows = append(liveRows, r)
 	}
-	if s.Embedder == nil {
+	if s.Embedder == nil || len(liveRows) == 0 {
 		return ops, nil
 	}
+	// Map liveRows indices back to ops indices where !op.Delete.
+	liveOpIdx := make([]int, 0, len(liveRows))
+	for i := range ops {
+		if !ops[i].Delete {
+			liveOpIdx = append(liveOpIdx, i)
+		}
+	}
 	for _, vp := range vectors {
-		srcCol := objstore.ColumnName(ot.Properties[vp.DerivedFrom])
+		srcProp := ot.Properties[vp.DerivedFrom]
+		srcCol := objstore.ColumnName(srcProp)
 		vecCol := objstore.ColumnName(vp)
 		var texts []string
-		var idx []int
-		for i, r := range rows {
-			if r.deleted {
-				continue
-			}
+		var opTargets []int
+		for li, r := range liveRows {
 			text, _ := r.values[srcCol].(string)
 			if text == "" {
-				continue // nothing to embed; the document simply has no vector for this field
+				continue
+			}
+			if srcProp != nil && srcProp.Type.Base == spec.TAttachment {
+				if s.Attachments == nil {
+					continue
+				}
+				extracted, err := s.Attachments.ExtractAttachmentText(ctx, ontology, text)
+				if err != nil {
+					return nil, fmt.Errorf("extract attachment %s for %s.%s: %w", text, ot.APIName, vp.APIName, err)
+				}
+				if extracted == "" {
+					continue
+				}
+				text = extracted
 			}
 			texts = append(texts, text)
-			idx = append(idx, i)
+			opTargets = append(opTargets, liveOpIdx[li])
 		}
 		if len(texts) == 0 {
 			continue
@@ -294,17 +383,13 @@ func (s *Sink) buildOps(ctx context.Context, ot *spec.ObjectType, index string, 
 		if err != nil {
 			return nil, fmt.Errorf("embed %s.%s: %w", ot.APIName, vp.APIName, err)
 		}
-		for j, i := range idx {
-			ops[i].Doc[vecCol] = vecs[j]
+		for j, target := range opTargets {
+			ops[target].Doc[vecCol] = vecs[j]
 		}
 	}
 	return ops, nil
 }
 
-// jsonable converts a pgx scan value to something encoding/json (and OpenSearch's date parser)
-// accepts: time.Time becomes RFC 3339, everything else passes through unchanged (pgx already
-// decodes JSONB into map[string]any/[]any, which is what geo_point and (unindexed) array/struct
-// columns need).
 func jsonable(v any) any {
 	if t, ok := v.(time.Time); ok {
 		return t.UTC().Format(time.RFC3339Nano)

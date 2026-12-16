@@ -23,6 +23,7 @@ import (
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/webhook"
 )
 
 // Remote function runtimes (TypeScript, Python) run as separate services. For each invocation the
@@ -84,16 +85,21 @@ type wireActor struct {
 }
 
 type wireReader struct {
-	URL string `json:"url"`
+	URL     string `json:"url"`
+	OSDKURL string `json:"osdkUrl,omitempty"`
 }
 
 type functionRequest struct {
-	Ref     string                   `json:"ref"`
-	Actor   wireActor                `json:"actor"`
-	Params  map[string]any           `json:"params"`
-	Objects map[string]*wireObject   `json:"objects"`
-	Lists   map[string][]*wireObject `json:"lists"`
-	Reader  wireReader               `json:"reader"`
+	Ref        string                   `json:"ref"`
+	Kind       string                   `json:"kind,omitempty"` // "action" (default) | "query"
+	Ontology   string                   `json:"ontology,omitempty"`
+	ScenarioID string                   `json:"scenarioId,omitempty"`
+	Actor      wireActor                `json:"actor"`
+	Params     map[string]any           `json:"params"`
+	Objects    map[string]*wireObject   `json:"objects"`
+	Lists      map[string][]*wireObject `json:"lists"`
+	ObjectSets map[string]any           `json:"objectSets,omitempty"`
+	Reader     wireReader               `json:"reader"`
 }
 
 type wireEdit struct {
@@ -107,7 +113,30 @@ type wireEdit struct {
 }
 
 type functionResponse struct {
-	Edits []wireEdit `json:"edits"`
+	Edits  []wireEdit `json:"edits"`
+	Output any        `json:"output"`
+}
+
+// QueryActor identifies the caller bound to a FunctionCallbacks token.
+type QueryActor struct {
+	ID            string
+	Kind          string
+	OnBehalfOf    string
+	Groups        []string
+	RawAuthHeader string
+}
+
+// QueryInvokeInput is one out-of-process read-only FunctionType invocation (Spec M3).
+type QueryInvokeInput struct {
+	Ontology        string
+	ScenarioID      string
+	Actor           QueryActor
+	Params          map[string]any
+	Objects         map[string]*objstore.Object
+	Lists           map[string][]*objstore.Object
+	ObjectSets      map[string]any
+	Reader          Reader
+	AllowedWebhooks []string
 }
 
 type functionError struct {
@@ -122,16 +151,31 @@ type findRequest struct {
 	Limit int              `json:"limit,omitempty"`
 }
 
-// FunctionCallbacks serves the read callbacks of running remote invocations.
+// FunctionCallbacks serves read callbacks, declarative webhook egress, and the unified internal
+// OSDK query proxy for running remote function invocations (Spec §7 & M3).
 type FunctionCallbacks struct {
+	// Webhooks executes outbound HTTP calls declared in the function's webhooks allowlist.
+	Webhooks *webhook.Executor
+	// OSDKHandler dispatches internal /{token}/osdk/* requests in-process (used by query-service).
+	OSDKHandler http.Handler
+	// OSDKPrepare optionally attaches trusted caller context before dispatching to OSDKHandler.
+	OSDKPrepare func(ctx context.Context, actor QueryActor, scenarioID string) context.Context
+	// OSDKBaseURL forwards internal /{token}/osdk/* requests over HTTP (used by action-service -> query-service).
+	OSDKBaseURL string
+	// OSDKClient is the HTTP client used when OSDKBaseURL is set.
+	OSDKClient *http.Client
+
 	mu   sync.Mutex
 	live map[string]*invocation
 }
 
 type invocation struct {
-	ctx    context.Context
-	ont    *spec.CompiledOntology
-	reader Reader
+	ctx             context.Context
+	ont             *spec.CompiledOntology
+	reader          Reader
+	actor           QueryActor
+	scenarioID      string
+	allowedWebhooks map[string]bool
 }
 
 // NewFunctionCallbacks builds an empty callback registry.
@@ -163,11 +207,15 @@ func (c *FunctionCallbacks) get(token string) *invocation {
 	return c.live[token]
 }
 
-// Handler serves POST /{token}/get and POST /{token}/find; mount it at /internal/function-reads.
+// Handler serves POST /{token}/get, POST /{token}/find, POST /{token}/webhooks/{webhook},
+// and GET/POST /{token}/osdk/*; mount it at /internal/function-reads.
 func (c *FunctionCallbacks) Handler() http.Handler {
 	r := chi.NewRouter()
 	r.Post("/{token}/get", c.readGet)
 	r.Post("/{token}/find", c.readFind)
+	r.Post("/{token}/webhooks/{webhook}", c.callWebhook)
+	r.Get("/{token}/osdk/*", c.proxyOSDK)
+	r.Post("/{token}/osdk/*", c.proxyOSDK)
 	return r
 }
 
@@ -205,6 +253,10 @@ func (c *FunctionCallbacks) readGet(w http.ResponseWriter, r *http.Request) {
 	var ref wireRef
 	if err := httpx.DecodeJSON(r, &ref); err != nil {
 		httpx.WriteError(w, r, err)
+		return
+	}
+	if inv.reader == nil {
+		httpx.WriteError(w, r, apperr.New(http.StatusNotImplemented, "READER_UNAVAILABLE", "legacy reader is not configured"))
 		return
 	}
 	o, err := inv.reader.Get(inv.ctx, objstore.ObjectRef{Type: ref.Type, PK: ref.PK})
@@ -256,6 +308,10 @@ func (c *FunctionCallbacks) readFind(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 || limit > 10000 {
 		limit = 1000
 	}
+	if inv.reader == nil {
+		httpx.WriteError(w, r, apperr.New(http.StatusNotImplemented, "READER_UNAVAILABLE", "legacy reader is not configured"))
+		return
+	}
 	objs, err := inv.reader.Find(inv.ctx, req.Type, f, limit)
 	if err != nil {
 		httpx.WriteError(w, r, readError(err))
@@ -266,6 +322,214 @@ func (c *FunctionCallbacks) readFind(w http.ResponseWriter, r *http.Request) {
 		out = append(out, toWire(o))
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"data": out})
+}
+
+type webhookProxyRequest struct {
+	PathSuffix string            `json:"pathSuffix,omitempty"`
+	Query      map[string]string `json:"query,omitempty"`
+	Headers    map[string]string `json:"headers,omitempty"`
+	Body       map[string]any    `json:"body,omitempty"`
+}
+
+func (c *FunctionCallbacks) callWebhook(w http.ResponseWriter, r *http.Request) {
+	inv := c.lookup(w, r)
+	if inv == nil {
+		return
+	}
+	name := chi.URLParam(r, "webhook")
+	if !inv.allowedWebhooks[name] {
+		httpx.WriteError(w, r, apperr.New(http.StatusForbidden, "WEBHOOK_NOT_DECLARED",
+			"webhook %q is not declared in this function's webhooks allowlist", name))
+		return
+	}
+	wh := inv.ont.Webhooks[name]
+	if wh == nil {
+		httpx.WriteError(w, r, apperr.New(http.StatusNotFound, "WEBHOOK_NOT_FOUND",
+			"webhook %q is not defined in ontology %q", name, inv.ont.APIName))
+		return
+	}
+	if c.Webhooks == nil {
+		httpx.WriteError(w, r, apperr.New(http.StatusNotImplemented, "WEBHOOK_UNAVAILABLE",
+			"webhook egress executor is not configured on this service"))
+		return
+	}
+	var req webhookProxyRequest
+	if r.ContentLength != 0 {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			httpx.WriteError(w, r, apperr.BadRequest("INVALID_BODY", "cannot read body: %v", err))
+			return
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			dec.UseNumber()
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&req); err != nil {
+				httpx.WriteError(w, r, apperr.BadRequest("INVALID_BODY", "invalid webhook request body: %v", err))
+				return
+			}
+		}
+	}
+	u, err := url.Parse(wh.URL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		httpx.WriteError(w, r, apperr.BadRequest("INVALID_WEBHOOK_URL", "webhook %q URL cannot be statically resolved without action template variables", name))
+		return
+	}
+	if sfx := strings.TrimSpace(req.PathSuffix); sfx != "" {
+		if strings.Contains(sfx, "..") || strings.HasPrefix(sfx, "//") || strings.Contains(sfx, "://") {
+			httpx.WriteError(w, r, apperr.BadRequest("INVALID_WEBHOOK_PATH", "invalid pathSuffix %q", sfx))
+			return
+		}
+		u.Path = strings.TrimRight(u.Path, "/") + "/" + strings.TrimLeft(sfx, "/")
+	}
+	if len(req.Query) > 0 {
+		q := u.Query()
+		for k, v := range req.Query {
+			q.Set(k, v)
+		}
+		u.RawQuery = q.Encode()
+	}
+	cleanHeaders := map[string]string{}
+	for k, v := range req.Headers {
+		kl := strings.ToLower(strings.TrimSpace(k))
+		if kl == "authorization" || kl == "host" {
+			continue
+		}
+		cleanHeaders[k] = v
+	}
+	body := req.Body
+	if body == nil {
+		body = wh.Body
+	}
+	resp, err := c.Webhooks.Do(inv.ctx, webhook.Request{
+		Name:      wh.Name,
+		Method:    wh.Method,
+		URL:       u.String(),
+		Headers:   cleanHeaders,
+		Body:      body,
+		TimeoutMs: wh.TimeoutMs,
+		Retry:     wh.Retry,
+		Auth:      wh.Auth,
+	}, "")
+	if err != nil {
+		ae := apperr.New(http.StatusBadGateway, "WEBHOOK_CALL_FAILED", "webhook %s failed: %v", name, err)
+		if resp != nil {
+			ae = ae.WithDetails(map[string]any{"status": resp.Status, "body": resp.Body})
+		}
+		httpx.WriteError(w, r, ae)
+		return
+	}
+	out := map[string]any{"status": resp.Status, "body": resp.Body}
+	var parsed any
+	if resp.Body != "" && json.Unmarshal([]byte(resp.Body), &parsed) == nil {
+		out["json"] = parsed
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+func (c *FunctionCallbacks) proxyOSDK(w http.ResponseWriter, r *http.Request) {
+	inv := c.lookup(w, r)
+	if inv == nil {
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		httpx.WriteError(w, r, apperr.New(http.StatusMethodNotAllowed, "OSDK_METHOD_NOT_ALLOWED", "internal OSDK proxy only allows GET and POST"))
+		return
+	}
+	subPath := "/" + strings.TrimLeft(chi.URLParam(r, "*"), "/")
+	wantPrefix := "/api/v1/ontologies/" + inv.ont.APIName + "/"
+	if !strings.HasPrefix(subPath, wantPrefix) {
+		httpx.WriteError(w, r, apperr.New(http.StatusForbidden, "OSDK_PATH_FORBIDDEN",
+			"internal OSDK proxy only allows queries on ontology %q", inv.ont.APIName))
+		return
+	}
+	rel := strings.TrimPrefix(subPath, wantPrefix)
+	if strings.HasPrefix(rel, "actions/") || rel == "actions" ||
+		strings.HasPrefix(rel, "scenarios") || strings.HasPrefix(rel, "attachments/upload") {
+		httpx.WriteError(w, r, apperr.New(http.StatusForbidden, "OSDK_WRITE_FORBIDDEN",
+			"internal OSDK proxy is strictly read-only (%s is not allowed)", rel))
+		return
+	}
+
+	applyBoundHeaders := func(h http.Header) {
+		h.Del("Authorization")
+		h.Del("X-Actor")
+		h.Del("X-Actor-Kind")
+		h.Del("X-On-Behalf-Of")
+		h.Del("X-Actor-Groups")
+		h.Del("X-Onto-Scenario")
+		if inv.actor.RawAuthHeader != "" {
+			h.Set("Authorization", inv.actor.RawAuthHeader)
+		}
+		if inv.actor.ID != "" {
+			h.Set("X-Actor", inv.actor.ID)
+		}
+		if inv.actor.Kind != "" {
+			h.Set("X-Actor-Kind", inv.actor.Kind)
+		}
+		if inv.actor.OnBehalfOf != "" {
+			h.Set("X-On-Behalf-Of", inv.actor.OnBehalfOf)
+		}
+		if len(inv.actor.Groups) > 0 {
+			h.Set("X-Actor-Groups", strings.Join(inv.actor.Groups, ","))
+		}
+		if inv.scenarioID != "" {
+			h.Set(ScenarioHeader, inv.scenarioID)
+		}
+	}
+
+	if c.OSDKHandler != nil {
+		pctx := inv.ctx
+		if c.OSDKPrepare != nil {
+			pctx = c.OSDKPrepare(pctx, inv.actor, inv.scenarioID)
+		}
+		subReq := r.Clone(pctx)
+		subReq.RequestURI = ""
+		subReq.URL.Path = subPath
+		subReq.URL.RawPath = ""
+		applyBoundHeaders(subReq.Header)
+		c.OSDKHandler.ServeHTTP(w, subReq)
+		return
+	}
+
+	if c.OSDKBaseURL == "" {
+		httpx.WriteError(w, r, apperr.New(http.StatusNotImplemented, "OSDK_PROXY_UNAVAILABLE",
+			"internal OSDK query proxy is not configured on this service"))
+		return
+	}
+	targetURL := strings.TrimRight(c.OSDKBaseURL, "/") + subPath
+	if r.URL.RawQuery != "" {
+		targetURL += "?" + r.URL.RawQuery
+	}
+	upReq, err := http.NewRequestWithContext(inv.ctx, r.Method, targetURL, r.Body)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	for k, vv := range r.Header {
+		for _, v := range vv {
+			upReq.Header.Add(k, v)
+		}
+	}
+	applyBoundHeaders(upReq.Header)
+	client := c.OSDKClient
+	if client == nil {
+		client = obs.Client(0)
+	}
+	resp, err := client.Do(upReq)
+	if err != nil {
+		httpx.WriteError(w, r, apperr.New(http.StatusBadGateway, "OSDK_PROXY_FAILED", "query service unreachable").Wrap(err))
+		return
+	}
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	if ver := resp.Header.Get("X-Ontology-Version"); ver != "" {
+		w.Header().Set("X-Ontology-Version", ver)
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, io.LimitReader(resp.Body, MaxFunctionResponse))
 }
 
 func filterValue(ot *spec.ObjectType, prop string, v any) (any, error) {
@@ -293,31 +557,52 @@ func scalarBase(b spec.BaseType) bool {
 }
 
 // Func returns a Func that invokes ref in this runtime.
-func (rt *RemoteRuntime) Func(ont *spec.CompiledOntology, ref string) Func {
+func (rt *RemoteRuntime) Func(ont *spec.CompiledOntology, ref string, allowedWebhooks ...string) Func {
 	return func(ctx context.Context, in FuncInput) ([]objstore.Edit, error) {
-		if rt.Breaker != nil && !rt.Breaker.Allow() {
-			metrics.CountRuntimeRejection(rt.Name, "circuit_open")
-			return nil, apperr.New(http.StatusServiceUnavailable, "FUNCTION_RUNTIME_UNAVAILABLE",
-				"the %s function runtime is temporarily unavailable (circuit open after repeated failures)", rt.Name)
-		}
-		if sem := rt.semaphore(); sem != nil {
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			default:
-				metrics.CountRuntimeRejection(rt.Name, "concurrency_limit")
-				return nil, apperr.New(http.StatusServiceUnavailable, "FUNCTION_RUNTIME_BUSY",
-					"the %s function runtime is at its concurrency limit (%d)", rt.Name, rt.MaxConcurrency)
-			}
-		}
-		start := time.Now()
-		edits, err := rt.call(ctx, ont, ref, in)
-		if rt.Breaker != nil {
-			rt.Breaker.RecordResult(!isRuntimeInfraError(err))
-		}
-		metrics.ObserveRuntimeCall(rt.Name, err, time.Since(start))
+		var edits []objstore.Edit
+		err := rt.withAdmission(func() error {
+			var cerr error
+			edits, cerr = rt.call(ctx, ont, ref, in, allowedWebhooks)
+			return cerr
+		})
 		return edits, err
 	}
+}
+
+// CallQuery invokes a read-only FunctionType in this runtime and returns its decoded JSON output (Spec M3).
+func (rt *RemoteRuntime) CallQuery(ctx context.Context, ont *spec.CompiledOntology, ref string, in QueryInvokeInput) (any, error) {
+	var out any
+	err := rt.withAdmission(func() error {
+		var cerr error
+		out, cerr = rt.callQuery(ctx, ont, ref, in)
+		return cerr
+	})
+	return out, err
+}
+
+func (rt *RemoteRuntime) withAdmission(run func() error) error {
+	if rt.Breaker != nil && !rt.Breaker.Allow() {
+		metrics.CountRuntimeRejection(rt.Name, "circuit_open")
+		return apperr.New(http.StatusServiceUnavailable, "FUNCTION_RUNTIME_UNAVAILABLE",
+			"the %s function runtime is temporarily unavailable (circuit open after repeated failures)", rt.Name)
+	}
+	if sem := rt.semaphore(); sem != nil {
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		default:
+			metrics.CountRuntimeRejection(rt.Name, "concurrency_limit")
+			return apperr.New(http.StatusServiceUnavailable, "FUNCTION_RUNTIME_BUSY",
+				"the %s function runtime is at its concurrency limit (%d)", rt.Name, rt.MaxConcurrency)
+		}
+	}
+	start := time.Now()
+	err := run()
+	if rt.Breaker != nil {
+		rt.Breaker.RecordResult(!isRuntimeInfraError(err))
+	}
+	metrics.ObserveRuntimeCall(rt.Name, err, time.Since(start))
+	return err
 }
 
 // semaphore lazily creates the concurrency-limiting channel the first time it is needed; a nil
@@ -342,9 +627,98 @@ func isRuntimeInfraError(err error) bool {
 	return !errors.As(err, &ae) || ae.HTTPStatus != http.StatusUnprocessableEntity
 }
 
+func makeWebhookSet(names []string) map[string]bool {
+	if len(names) == 0 {
+		return nil
+	}
+	m := make(map[string]bool, len(names))
+	for _, n := range names {
+		if n = strings.TrimSpace(n); n != "" {
+			m[n] = true
+		}
+	}
+	return m
+}
+
 // call is RemoteRuntime.Func without admission control or metrics, split out so those concerns
 // do not clutter the wire protocol itself.
-func (rt *RemoteRuntime) call(ctx context.Context, ont *spec.CompiledOntology, ref string, in FuncInput) ([]objstore.Edit, error) {
+func (rt *RemoteRuntime) call(ctx context.Context, ont *spec.CompiledOntology, ref string, in FuncInput, allowedWebhooks []string) ([]objstore.Edit, error) {
+	scenarioID := ""
+	if ov := objstore.ScenarioOverlayFromContext(ctx); ov != nil {
+		scenarioID = ov.ScenarioID
+	}
+	inv := &invocation{
+		ont:    ont,
+		reader: in.Reader,
+		actor: QueryActor{
+			ID:         in.Actor.ID,
+			Kind:       string(in.Actor.Kind),
+			OnBehalfOf: in.Actor.OnBehalfOf,
+			Groups:     in.Actor.Groups,
+		},
+		scenarioID:      scenarioID,
+		allowedWebhooks: makeWebhookSet(allowedWebhooks),
+	}
+	req := functionRequest{
+		Ref:        ref,
+		Kind:       "action",
+		Ontology:   ont.APIName,
+		ScenarioID: scenarioID,
+		Actor:      wireActor{ID: in.Actor.ID, Kind: string(in.Actor.Kind), OnBehalfOf: in.Actor.OnBehalfOf},
+		Params:     in.Params,
+		Objects:    map[string]*wireObject{},
+		Lists:      map[string][]*wireObject{},
+	}
+	for name, o := range in.Objects {
+		req.Objects[name] = toWire(o)
+	}
+	for name, list := range in.Lists {
+		for _, o := range list {
+			req.Lists[name] = append(req.Lists[name], toWire(o))
+		}
+	}
+	out, err := rt.doInvoke(ctx, ref, inv, req)
+	if err != nil {
+		return nil, err
+	}
+	return decodeEdits(ont, out.Edits)
+}
+
+func (rt *RemoteRuntime) callQuery(ctx context.Context, ont *spec.CompiledOntology, ref string, in QueryInvokeInput) (any, error) {
+	inv := &invocation{
+		ont:             ont,
+		reader:          in.Reader,
+		actor:           in.Actor,
+		scenarioID:      in.ScenarioID,
+		allowedWebhooks: makeWebhookSet(in.AllowedWebhooks),
+	}
+	req := functionRequest{
+		Ref:        ref,
+		Kind:       "query",
+		Ontology:   ont.APIName,
+		ScenarioID: in.ScenarioID,
+		Actor:      wireActor{ID: in.Actor.ID, Kind: in.Actor.Kind, OnBehalfOf: in.Actor.OnBehalfOf},
+		Params:     in.Params,
+		Objects:    map[string]*wireObject{},
+		Lists:      map[string][]*wireObject{},
+		ObjectSets: in.ObjectSets,
+	}
+	for name, o := range in.Objects {
+		req.Objects[name] = toWire(o)
+	}
+	for name, list := range in.Lists {
+		for _, o := range list {
+			req.Lists[name] = append(req.Lists[name], toWire(o))
+		}
+	}
+	out, err := rt.doInvoke(ctx, ref, inv, req)
+	if err != nil {
+		return nil, err
+	}
+	return out.Output, nil
+}
+
+func (rt *RemoteRuntime) doInvoke(ctx context.Context, ref string, inv *invocation, req functionRequest) (*functionResponse, error) {
 	if rt.Callbacks == nil || rt.CallbackURL == "" {
 		return nil, apperr.New(http.StatusNotImplemented, "FUNCTION_RUNTIME_UNAVAILABLE",
 			"runtime %s has no callback URL configured", rt.Name)
@@ -355,28 +729,15 @@ func (rt *RemoteRuntime) call(ctx context.Context, ont *spec.CompiledOntology, r
 	}
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	token, err := rt.Callbacks.add(&invocation{ctx: cctx, ont: ont, reader: in.Reader})
+	inv.ctx = cctx
+	token, err := rt.Callbacks.add(inv)
 	if err != nil {
 		return nil, err
 	}
 	defer rt.Callbacks.remove(token)
 
-	req := functionRequest{
-		Ref:     ref,
-		Actor:   wireActor{ID: in.Actor.ID, Kind: string(in.Actor.Kind), OnBehalfOf: in.Actor.OnBehalfOf},
-		Params:  in.Params,
-		Objects: map[string]*wireObject{},
-		Lists:   map[string][]*wireObject{},
-		Reader:  wireReader{URL: strings.TrimRight(rt.CallbackURL, "/") + "/internal/function-reads/" + token},
-	}
-	for name, o := range in.Objects {
-		req.Objects[name] = toWire(o)
-	}
-	for name, list := range in.Lists {
-		for _, o := range list {
-			req.Lists[name] = append(req.Lists[name], toWire(o))
-		}
-	}
+	cbBase := strings.TrimRight(rt.CallbackURL, "/") + "/internal/function-reads/" + token
+	req.Reader = wireReader{URL: cbBase, OSDKURL: cbBase + "/osdk"}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
@@ -425,7 +786,7 @@ func (rt *RemoteRuntime) call(ctx context.Context, ont *spec.CompiledOntology, r
 	if err := dec.Decode(&out); err != nil {
 		return nil, apperr.New(http.StatusBadGateway, "FUNCTION_FAILED", "function %s returned an invalid response: %v", ref, err)
 	}
-	return decodeEdits(ont, out.Edits)
+	return &out, nil
 }
 
 // decodeEdits converts wire edits, coercing changed values to their property types.

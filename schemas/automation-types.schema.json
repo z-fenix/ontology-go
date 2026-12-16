@@ -75,7 +75,24 @@
       },
       "condition": {
        "type": "string",
-       "description": "A CEL expression over `object`; checked only at runtime (AU005 just balances {{ }} if mistakenly used)."
+       "description": "A CEL expression over `object`, `previous`, `changedFields`, and `changed(field)`; checked only at runtime (AU005 just balances {{ }} if mistakenly used)."
+      },
+      "sources": {
+       "type": "array",
+       "minItems": 1,
+       "uniqueItems": true,
+       "items": {
+        "type": "string",
+        "enum": [
+         "ACTION",
+         "DATASOURCE"
+        ]
+       },
+       "description": "Filter which edit sources fire this trigger (default: both ACTION and DATASOURCE)."
+      },
+      "includeInitialSync": {
+       "type": "boolean",
+       "description": "Whether initial baseline datasource sync batches may trigger this rule (default false)."
       }
      }
     },

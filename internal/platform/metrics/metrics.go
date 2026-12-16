@@ -199,6 +199,12 @@ var (
 		Help:    "Embedding provider call latency, by result.",
 		Buckets: durationBuckets,
 	}, []string{"result"})
+
+	// AutomateCycleBreaks counts automations halted by the causal recursion depth guard.
+	AutomateCycleBreaks = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_automate_cycle_breaks_total",
+		Help: "Automation triggers halted because causalDepth reached maxDepth, by automation.",
+	}, []string{"automation"})
 )
 
 func init() {
@@ -211,7 +217,7 @@ func init() {
 		FGACheckDuration, QueryScanned,
 		QueryVisibility, QueryPushdownFallbacks, FGAListDuration, FGAListResults, FGAListCache,
 		RateLimitStoreErrors, RuntimeCallDuration, RuntimeRejections, RuntimeCircuitOpen,
-		SearchDuration, EmbeddingDuration,
+		SearchDuration, EmbeddingDuration, AutomateCycleBreaks,
 	)
 }
 
@@ -413,4 +419,9 @@ func ObserveSearch(mode string, err error, d time.Duration) {
 // ObserveEmbedding records one embedding provider call.
 func ObserveEmbedding(err error, d time.Duration) {
 	EmbeddingDuration.WithLabelValues(result(err)).Observe(d.Seconds())
+}
+
+// CountAutomateCycleBreak records one automation trigger halted by the recursion depth guard.
+func CountAutomateCycleBreak(automation string) {
+	AutomateCycleBreaks.WithLabelValues(actionTypes.bound(automation)).Inc()
 }

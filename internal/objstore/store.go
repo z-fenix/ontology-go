@@ -3,10 +3,12 @@ package objstore
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -45,6 +47,7 @@ type Object struct {
 	Version     int64
 	Props       map[string]any // keyed by property apiName
 	EditedProps []string
+	EditedAt    map[string]time.Time
 	Deleted     bool
 }
 
@@ -104,7 +107,12 @@ const (
 )
 
 // Store reads and writes object tables.
-type Store struct{ db DB }
+type Store struct {
+	db DB
+	// PostGIS, when true, compiles geopoint spatial predicates using PostGIS GEOGRAPHY(Point, 4326)
+	// functions (ST_DWithin) instead of standalone WGS84 spherical Haversine SQL.
+	PostGIS bool
+}
 
 // New returns a Store using db for reads.
 func New(db DB) *Store { return &Store{db: db} }
@@ -148,23 +156,49 @@ func (m *tableMeta) lookup(name string) (column, error) {
 }
 
 func (m *tableMeta) selectList() string {
-	parts := []string{`"_pk"`, `"_rid"`, `"_version"`, `"_edited_props"`, `"_deleted"`}
+	parts := []string{`"_pk"`, `"_rid"`, `"_version"`, `"_edited_props"::text`, `"_deleted"`}
 	for _, c := range m.cols {
 		parts = append(parts, selectExpr(c))
 	}
 	return strings.Join(parts, ", ")
 }
 
+func decodeEditedProps(raw string) ([]string, map[string]time.Time) {
+	if raw == "" || raw == "{}" {
+		return nil, map[string]time.Time{}
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(raw), &m); err != nil || len(m) == 0 {
+		return nil, map[string]time.Time{}
+	}
+	keys := make([]string, 0, len(m))
+	at := make(map[string]time.Time, len(m))
+	for k, v := range m {
+		keys = append(keys, k)
+		if s, ok := v.(string); ok {
+			if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+				at[k] = t.UTC()
+				continue
+			}
+		}
+		at[k] = time.Time{}
+	}
+	sort.Strings(keys)
+	return keys, at
+}
+
 func (m *tableMeta) scan(scan func(dest ...any) error) (*Object, error) {
 	o := &Object{Props: make(map[string]any, len(m.cols))}
+	var rawEdited string
 	vals := make([]any, len(m.cols))
-	dest := []any{&o.Ref.PK, &o.RID, &o.Version, &o.EditedProps, &o.Deleted}
+	dest := []any{&o.Ref.PK, &o.RID, &o.Version, &rawEdited, &o.Deleted}
 	for i := range vals {
 		dest = append(dest, &vals[i])
 	}
 	if err := scan(dest...); err != nil {
 		return nil, err
 	}
+	o.EditedProps, o.EditedAt = decodeEditedProps(rawEdited)
 	o.Ref.Type = m.ot.APIName
 	for i, c := range m.cols {
 		o.Props[c.prop.APIName] = decodeValue(c.prop, vals[i])
@@ -193,10 +227,19 @@ func getOne(ctx context.Context, db DB, ont *spec.CompiledOntology, ref ObjectRe
 
 // GetMany returns the live objects found; missing refs are absent from the map.
 func (s *Store) GetMany(ctx context.Context, ont *spec.CompiledOntology, refs []ObjectRef) (map[ObjectRef]*Object, error) {
-	return getMany(ctx, s.db, ont, refs)
+	return getManyScoped(ctx, s.db, ont, refs, nil)
+}
+
+// GetManyScoped is GetMany where any query-time derived properties trim linked objects according to vis.
+func (s *Store) GetManyScoped(ctx context.Context, ont *spec.CompiledOntology, refs []ObjectRef, vis VisMap) (map[ObjectRef]*Object, error) {
+	return getManyScoped(ctx, s.db, ont, refs, vis)
 }
 
 func getMany(ctx context.Context, db DB, ont *spec.CompiledOntology, refs []ObjectRef) (map[ObjectRef]*Object, error) {
+	return getManyScoped(ctx, db, ont, refs, nil)
+}
+
+func getManyScoped(ctx context.Context, db DB, ont *spec.CompiledOntology, refs []ObjectRef, vis VisMap) (map[ObjectRef]*Object, error) {
 	byType := map[string][]string{}
 	for _, r := range refs {
 		byType[r.Type] = append(byType[r.Type], r.PK)
@@ -207,13 +250,24 @@ func getMany(ctx context.Context, db DB, ont *spec.CompiledOntology, refs []Obje
 		if err != nil {
 			return nil, err
 		}
-		q := fmt.Sprintf(`SELECT %s FROM %s WHERE "_pk" = ANY($1) AND NOT "_deleted"`, m.selectList(), m.ident)
-		rows, err := db.Query(ctx, q, byType[typ])
+		b := &builder{ont: ont, vis: vis, overlay: ScenarioOverlayFromContext(ctx)}
+		rel, err := b.relationFrom(m)
+		if err != nil {
+			return nil, err
+		}
+		sel, scanFn, err := b.selectObjectList(m, "t0")
+		if err != nil {
+			return nil, err
+		}
+		pkArg := b.raw(byType[typ], "::text[]")
+		q := fmt.Sprintf(`SELECT %s FROM %s %s WHERE %s = ANY(%s) AND NOT %s`,
+			sel, rel, ident("t0"), ident("t0", "_pk"), pkArg, ident("t0", "_deleted"))
+		rows, err := db.Query(ctx, q, b.args...)
 		if err != nil {
 			return nil, fmt.Errorf("query %s: %w", typ, err)
 		}
 		for rows.Next() {
-			o, err := m.scan(rows.Scan)
+			o, err := scanFn(rows.Scan)
 			if err != nil {
 				rows.Close()
 				return nil, err
@@ -230,7 +284,53 @@ func getMany(ctx context.Context, db DB, ont *spec.CompiledOntology, refs []Obje
 
 // Find returns live objects matching f, ordered by primary key, and the next page token ("" at the end).
 func (s *Store) Find(ctx context.Context, ont *spec.CompiledOntology, typ string, f Filter, page Page) ([]*Object, string, error) {
+	if ScenarioOverlayFromContext(ctx) != nil {
+		return s.findWithOverlay(ctx, ont, typ, f, page)
+	}
 	return find(ctx, s.db, ont, typ, f, page)
+}
+
+func (s *Store) findWithOverlay(ctx context.Context, ont *spec.CompiledOntology, typ string, f Filter, page Page) ([]*Object, string, error) {
+	ot := ont.ObjectTypes[typ]
+	if ot == nil {
+		return nil, "", fmt.Errorf("%w: object type %q", ErrUnknownType, typ)
+	}
+	size := page.Size
+	if size <= 0 {
+		size = defaultPageSize
+	}
+	if size > maxPageSize {
+		size = maxPageSize
+	}
+	var conds []Where
+	for _, name := range sortedKeys(f.Eq) {
+		conds = append(conds, Where{Eq: &Cmp{Field: name, Value: f.Eq[name]}})
+	}
+	for _, name := range sortedKeys(f.In) {
+		conds = append(conds, Where{In: &InCmp{Field: name, Values: f.In[name]}})
+	}
+	if page.Token != "" {
+		pv, err := pkToValue(ot.Properties[ot.PrimaryKey], page.Token)
+		if err != nil {
+			return nil, "", err
+		}
+		conds = append(conds, Where{Gt: &Cmp{Field: ot.PrimaryKey, Value: pv}})
+	}
+	var w *Where
+	if len(conds) == 1 {
+		w = &conds[0]
+	} else if len(conds) > 1 {
+		w = &Where{And: conds}
+	}
+	objs, more, err := s.Search(ctx, ont, typ, SearchQuery{Where: w, Limit: size})
+	if err != nil {
+		return nil, "", err
+	}
+	next := ""
+	if more && len(objs) > 0 {
+		next = objs[len(objs)-1].Ref.PK
+	}
+	return objs, next, nil
 }
 
 func find(ctx context.Context, db DB, ont *spec.CompiledOntology, typ string, f Filter, page Page) ([]*Object, string, error) {
@@ -345,6 +445,12 @@ func fkHolderIsFrom(lt *spec.LinkType) bool {
 
 // Links traverses the navigation name nav from object from (e.g. Aircraft "workOrders").
 func (s *Store) Links(ctx context.Context, ont *spec.CompiledOntology, from ObjectRef, nav string, limit int) ([]*Object, error) {
+	return s.LinksScoped(ctx, ont, from, nav, limit, nil)
+}
+
+// LinksScoped is Links with caller visibility applied to any derived properties on returned objects
+// and supporting zero-copy virtual [Log] links.
+func (s *Store) LinksScoped(ctx context.Context, ont *spec.CompiledOntology, from ObjectRef, nav string, limit int, vis VisMap) ([]*Object, error) {
 	rl, err := resolveLink(ont, from.Type, nav)
 	if err != nil {
 		return nil, err
@@ -352,14 +458,22 @@ func (s *Store) Links(ctx context.Context, ont *spec.CompiledOntology, from Obje
 	if limit <= 0 {
 		limit = defaultPageSize
 	}
-	if isManyToMany(rl.lt) {
-		self, other := "from_pk", "to_pk"
-		if !rl.fromSide {
-			self, other = other, self
+	if rl.lt.IsVirtual() && rl.lt.Virtual.Kind == spec.VirtualActionLog {
+		var q string
+		var args []any
+		if rl.fromSide {
+			// From <Action>Log -> concrete TargetOT via edits.object_edit.
+			q = fmt.Sprintf(`SELECT DISTINCT object_pk FROM edits.object_edit WHERE action_rid = $1 AND object_type = $2 ORDER BY 1 LIMIT %d`, limit)
+			args = []any{from.PK, rl.lt.Virtual.ObjectType}
+		} else {
+			// From concrete TargetOT -> <Action>Log via edits.object_edit JOIN edits.action_run.
+			q = fmt.Sprintf(`SELECT DISTINCT e.action_rid FROM edits.object_edit e
+JOIN edits.action_run r ON r.action_rid = e.action_rid
+WHERE r.ontology = $1 AND r.action_type = $2 AND e.object_type = $3 AND e.object_pk = $4
+ORDER BY 1 LIMIT %d`, limit)
+			args = []any{ont.APIName, rl.lt.Virtual.ActionType, from.Type, from.PK}
 		}
-		q := fmt.Sprintf(`SELECT %s FROM %s WHERE %s = $1 AND NOT "_deleted" ORDER BY 1 LIMIT %d`,
-			ident(other), tableIdent(LinkTableName(rl.lt)), ident(self), limit)
-		rows, err := s.db.Query(ctx, q, from.PK)
+		rows, err := s.db.Query(ctx, q, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -367,7 +481,27 @@ func (s *Store) Links(ctx context.Context, ont *spec.CompiledOntology, from Obje
 		if err != nil {
 			return nil, err
 		}
-		return s.orderedGet(ctx, ont, rl.target, pks)
+		return s.orderedGetScoped(ctx, ont, rl.target, pks, vis)
+	}
+	if isManyToMany(rl.lt) {
+		self, other := "from_pk", "to_pk"
+		if !rl.fromSide {
+			self, other = other, self
+		}
+		b := &builder{ont: ont, vis: vis, overlay: ScenarioOverlayFromContext(ctx), postGIS: s.PostGIS}
+		linkRel := b.linkRelationFrom(rl.lt)
+		fromArg := b.raw(from.PK, "::text")
+		q := fmt.Sprintf(`SELECT %s FROM %s l WHERE l.%s = %s AND NOT l."_deleted" ORDER BY 1 LIMIT %d`,
+			ident("l", other), linkRel, ident(self), fromArg, limit)
+		rows, err := s.db.Query(ctx, q, b.args...)
+		if err != nil {
+			return nil, err
+		}
+		pks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, err
+		}
+		return s.orderedGetScoped(ctx, ont, rl.target, pks, vis)
 	}
 
 	fk := rl.lt.ForeignKey
@@ -381,7 +515,7 @@ func (s *Store) Links(ctx context.Context, ont *spec.CompiledOntology, from Obje
 		if v == nil {
 			return nil, nil
 		}
-		return s.orderedGet(ctx, ont, rl.target, []string{pkString(v)})
+		return s.orderedGetScoped(ctx, ont, rl.target, []string{pkString(v)}, vis)
 	}
 	holder, err := meta(ont, rl.target)
 	if err != nil {
@@ -391,16 +525,20 @@ func (s *Store) Links(ctx context.Context, ont *spec.CompiledOntology, from Obje
 	if err != nil {
 		return nil, err
 	}
-	objs, _, err := s.Find(ctx, ont, rl.target, Filter{Eq: map[string]any{fk.Property: pv}}, Page{Size: limit})
+	objs, _, err := s.Search(ctx, ont, rl.target, SearchQuery{
+		Where: &Where{Eq: &Cmp{Field: fk.Property, Value: pv}},
+		Limit: limit,
+		Vis:   vis,
+	})
 	return objs, err
 }
 
-func (s *Store) orderedGet(ctx context.Context, ont *spec.CompiledOntology, typ string, pks []string) ([]*Object, error) {
+func (s *Store) orderedGetScoped(ctx context.Context, ont *spec.CompiledOntology, typ string, pks []string, vis VisMap) ([]*Object, error) {
 	refs := make([]ObjectRef, len(pks))
 	for i, pk := range pks {
 		refs[i] = ObjectRef{Type: typ, PK: pk}
 	}
-	found, err := s.GetMany(ctx, ont, refs)
+	found, err := s.GetManyScoped(ctx, ont, refs, vis)
 	if err != nil {
 		return nil, err
 	}
@@ -512,7 +650,7 @@ func applyCreate(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, change
 	all[m.ot.PrimaryKey] = pkVal
 
 	cols := []string{`"_pk"`, `"_rid"`, `"_edit_ts"`, `"_edited_props"`}
-	vals := []string{"$1", "$2", "now()", "$3::text[]"}
+	vals := []string{"$1", "$2", "now()", `(SELECT COALESCE(jsonb_object_agg(p, to_jsonb(now())), '{}'::jsonb) FROM unnest($3::text[]) AS p)`}
 	args := []any{ref.PK, newRID(), propNames(changes)}
 	for _, name := range propNames(all) {
 		c, err := m.lookup(name)
@@ -565,7 +703,7 @@ func reuseDeleted(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, chang
 		`"_edit_ts" = now()`,
 		`"_created_at" = now()`,
 		`"_updated_at" = now()`,
-		`"_edited_props" = $3::text[]`,
+		`"_edited_props" = (SELECT COALESCE(jsonb_object_agg(p, to_jsonb(now())), '{}'::jsonb) FROM unnest($3::text[]) AS p)`,
 	}
 	for _, c := range m.cols {
 		v, given := all[c.prop.APIName]
@@ -655,7 +793,7 @@ func applyModify(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, change
 		`"_version" = "_version" + 1`,
 		`"_edit_ts" = now()`,
 		`"_updated_at" = now()`,
-		`"_edited_props" = ARRAY(SELECT DISTINCT p FROM unnest("_edited_props" || $3::text[]) AS p ORDER BY p)`,
+		`"_edited_props" = "_edited_props" || (SELECT COALESCE(jsonb_object_agg(p, to_jsonb(now())), '{}'::jsonb) FROM unnest($3::text[]) AS p)`,
 	)
 	q := fmt.Sprintf(`UPDATE %s SET %s WHERE %s RETURNING "_version"`, m.ident, strings.Join(sets, ", "), lockCond)
 	var ver int64
@@ -668,7 +806,7 @@ func applyModify(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, change
 
 func applyDelete(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, expected int64) (int64, error) {
 	q := fmt.Sprintf(`UPDATE %s SET "_deleted" = true, "_version" = "_version" + 1, "_edit_ts" = now(), "_updated_at" = now(),
-  "_edited_props" = ARRAY(SELECT DISTINCT p FROM unnest("_edited_props" || ARRAY['%s']) AS p ORDER BY p)
+  "_edited_props" = "_edited_props" || jsonb_build_object('%s', to_jsonb(now()))
 WHERE %s RETURNING "_version"`, m.ident, UserDeletedMarker, lockCond)
 	var ver int64
 	err := tx.QueryRow(ctx, q, ref.PK, expected).Scan(&ver)

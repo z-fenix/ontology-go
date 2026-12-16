@@ -169,6 +169,8 @@ func (c *PGCommitter) applyAndFinish(ctx context.Context, tx pgx.Tx, in *CommitI
 	var maxEdit int64
 	for _, ed := range in.Edits {
 		var changes, before any
+		var beforeMap map[string]any
+		var changedFields []string
 		var linkType string
 		switch ed.Op {
 		case objstore.OpLink, objstore.OpUnlink:
@@ -182,6 +184,16 @@ func (c *PGCommitter) applyAndFinish(ctx context.Context, tx pgx.Tx, in *CommitI
 			changes = ch
 			if b, ok := in.Before[ed.Ref]; ok {
 				before = b
+				beforeMap = b
+			}
+			switch ed.Op {
+			case objstore.OpCreate:
+				changedFields = objstore.ChangedFields(nil, ch)
+				beforeMap = nil
+			case objstore.OpModify:
+				changedFields = objstore.ChangedFields(beforeMap, ch)
+			case objstore.OpDelete:
+				changedFields = objstore.ChangedFields(nil, beforeMap)
 			}
 		}
 		cj, err := marshal(changes)
@@ -202,10 +214,16 @@ VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING edit_id`,
 		if id > maxEdit {
 			maxEdit = id
 		}
-		payload, _ := json.Marshal(map[string]any{"actionRid": in.ActionRID, "op": ed.Op, "editId": id,
-			"ontologyVersion": in.Ontology.Version})
-		if _, err := tx.Exec(ctx, `INSERT INTO edits.outbox (aggregate, aggregate_id, event_type, payload)
-VALUES ($1,$2,'ObjectEdited',$3)`, ed.Ref.Type, ed.Ref.PK, payload); err != nil {
+		if err := objstore.EmitObjectEdited(ctx, tx, ed.Ref.Type, ed.Ref.PK, objstore.ObjectEditedPayload{
+			Source:          objstore.OutboxSourceAction,
+			Op:              ed.Op,
+			OntologyVersion: in.Ontology.Version,
+			ActionRID:       in.ActionRID,
+			EditID:          id,
+			ChangedFields:   changedFields,
+			Before:          beforeMap,
+			CausalDepth:     in.CausalDepth,
+		}); err != nil {
 			return nil, err
 		}
 	}

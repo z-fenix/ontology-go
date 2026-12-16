@@ -1,0 +1,649 @@
+package spec
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+type rawSharedProperty struct {
+	APIName     string      `yaml:"apiName"`
+	DisplayName string      `yaml:"displayName"`
+	Description string      `yaml:"description"`
+	Type        string      `yaml:"type"`
+	ValueType   string      `yaml:"valueType"`
+	Constraints Constraints `yaml:"constraints"`
+	Sensitivity string      `yaml:"sensitivity"`
+}
+
+func (c *compiler) compileSharedProperty(l located[rawSharedProperty]) {
+	r, f, n := l.v, l.file, l.node
+	p := "sharedProperties." + r.APIName
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "type", "valueType", "constraints", "sensitivity", "fields")
+	if !reMemberName.MatchString(r.APIName) {
+		c.errf("SP001", fieldPos(f, n, "apiName"), p+".apiName", "shared property apiName %q must match %s", r.APIName, reMemberName)
+	}
+	if c.out.SharedProperties == nil {
+		c.out.SharedProperties = map[string]*SharedProperty{}
+	}
+	if prev, dup := c.out.SharedProperties[r.APIName]; dup {
+		c.errf("SP001", posOf(f, n), p, "duplicate shared property %q (first defined at %s)", r.APIName, prev.Pos)
+		return
+	}
+	sp := &SharedProperty{
+		APIName:     r.APIName,
+		DisplayName: r.DisplayName,
+		Description: r.Description,
+		ValueType:   r.ValueType,
+		Constraints: r.Constraints,
+		Sensitivity: Sensitivity(r.Sensitivity),
+		Pos:         posOf(f, n),
+	}
+	if sp.Sensitivity == "" {
+		sp.Sensitivity = SensInternal
+	} else if !sp.Sensitivity.Valid() {
+		c.errf("OT012", fieldPos(f, n, "sensitivity"), p+".sensitivity", "sensitivity must be one of PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED; got %q", sp.Sensitivity)
+	}
+	tr, err := ParseTypeRef(r.Type)
+	switch {
+	case err != nil:
+		c.errf("SP001", fieldPos(f, n, "type"), p+".type", "invalid shared property type: %v", err)
+	case tr.Base == TVector:
+		c.errf("SP001", fieldPos(f, n, "type"), p+".type", "shared properties cannot have vector type %q", r.Type)
+	default:
+		sp.Type = tr
+		if sp.ValueType != "" {
+			vt, ok := c.out.ValueTypes[sp.ValueType]
+			switch {
+			case !ok:
+				c.errf("OT003", fieldPos(f, n, "valueType"), p+".valueType", "valueType %q not found%s", sp.ValueType, didYouMean(sp.ValueType, keys(c.out.ValueTypes)))
+			case vt.BaseType != tr.Base:
+				c.errf("OT003", fieldPos(f, n, "valueType"), p+".valueType", "valueType %q has baseType %s but shared property type is %s", sp.ValueType, vt.BaseType, tr)
+			}
+		}
+		for _, is := range checkConstraints(tr.Base, r.Constraints) {
+			c.errf(is.code, fieldPos(f, n, "constraints"), p+".constraints", "%s", is.msg)
+		}
+		if fieldNode(n, "fields") != nil {
+			sp.Fields, sp.FieldOrder = c.compileStructFields(f, n, p, tr.Base, 1)
+		}
+	}
+	c.out.SharedProperties[r.APIName] = sp
+}
+
+// resolveSharedProperty merges inherited defaults from rp.SharedProperty into prop and reports
+// whether a valid TypeRef is already populated on prop.
+func (c *compiler) resolveSharedProperty(f string, valNode *yaml.Node, pp string, rp *rawProperty, prop *Property) (hasType bool) {
+	if rp.SharedProperty == "" {
+		return false
+	}
+	sp, ok := c.out.SharedProperties[rp.SharedProperty]
+	if !ok {
+		c.errf("SP002", fieldPos(f, valNode, "sharedProperty"), pp+".sharedProperty",
+			"sharedProperty %q not found%s", rp.SharedProperty, didYouMean(rp.SharedProperty, keys(c.out.SharedProperties)))
+		return false
+	}
+	prop.SharedProperty = sp.APIName
+	if rp.Type == "" {
+		prop.Type = sp.Type
+		hasType = true
+	} else {
+		tr, err := ParseTypeRef(rp.Type)
+		if err != nil {
+			c.errf("SP002", fieldPos(f, valNode, "type"), pp+".type", "invalid property type: %v", err)
+		} else if tr.String() != sp.Type.String() {
+			c.errf("SP002", fieldPos(f, valNode, "type"), pp+".type",
+				"property specifies type %s, which conflicts with sharedProperty %q (%s)", tr, sp.APIName, sp.Type)
+		} else {
+			prop.Type = tr
+		}
+		hasType = true
+	}
+	if prop.ValueType == "" {
+		prop.ValueType = sp.ValueType
+	} else if sp.ValueType != "" && prop.ValueType != sp.ValueType {
+		c.errf("SP002", fieldPos(f, valNode, "valueType"), pp+".valueType",
+			"property specifies valueType %q, which conflicts with sharedProperty %q (%q)", prop.ValueType, sp.APIName, sp.ValueType)
+	}
+	if prop.Constraints.IsZero() {
+		prop.Constraints = sp.Constraints
+	}
+	if rp.Sensitivity == "" {
+		prop.Sensitivity = sp.Sensitivity
+	}
+	if len(sp.Fields) > 0 && len(prop.Fields) == 0 {
+		prop.Fields, prop.FieldOrder = cloneStructFields(sp.Fields, sp.FieldOrder)
+	}
+	return hasType
+}
+
+// checkDerivedProperties validates every query-time SQL derived property after link types are compiled.
+func (c *compiler) checkDerivedProperties() {
+	for _, otName := range keys(c.out.ObjectTypes) {
+		ot := c.out.ObjectTypes[otName]
+		for _, propName := range ot.PropertyOrder {
+			prop := ot.Properties[propName]
+			if !prop.IsDerived() {
+				continue
+			}
+			c.checkOneDerived(ot, prop)
+		}
+	}
+	c.checkDerivedCycles()
+}
+
+func (c *compiler) checkOneDerived(ot *ObjectType, prop *Property) {
+	pp := "objectTypes." + ot.APIName + ".properties." + prop.APIName + ".derived"
+	d := prop.Derived
+	if prop.Required {
+		c.errf("OT019", prop.Pos, pp, "derived property %s.%s is read-only and cannot set required: true", ot.APIName, prop.APIName)
+	}
+	if prop.DerivedFrom != "" {
+		c.errf("OT019", prop.Pos, pp, "property %s.%s cannot set both derived and derivedFrom", ot.APIName, prop.APIName)
+	}
+	if prop.Type.Base == TVector {
+		c.errf("OT019", prop.Pos, pp, "derived SQL properties cannot have vector type (use derivedFrom for embeddings)")
+		return
+	}
+	kinds := 0
+	if d.Select != nil {
+		kinds++
+	}
+	if d.Aggregate != nil {
+		kinds++
+	}
+	if d.Expr != nil {
+		kinds++
+	}
+	if kinds != 1 {
+		c.errf("OT019", prop.Pos, pp, "derived must set exactly one of select, aggregate or expr")
+		return
+	}
+
+	if d.Select != nil {
+		targetOT, ok := c.walkDerivedLink(ot, prop.Pos, pp+".select.link", d.Select.Link, true)
+		if !ok {
+			return
+		}
+		tp := targetOT.Properties[d.Select.Property]
+		switch {
+		case tp == nil:
+			c.errf("OT019", prop.Pos, pp+".select.property", "target object type %s has no property %q%s",
+				targetOT.APIName, d.Select.Property, didYouMean(d.Select.Property, targetOT.PropertyOrder))
+		case tp.Type.Base == TVector:
+			c.errf("OT019", prop.Pos, pp+".select.property", "cannot derive from vector property %s.%s", targetOT.APIName, tp.APIName)
+		case tp.Type.String() != prop.Type.String():
+			c.errf("OT019", prop.Pos, pp+".select.property", "derived property %s.%s is %s, but %s.%s is %s",
+				ot.APIName, prop.APIName, prop.Type, targetOT.APIName, tp.APIName, tp.Type)
+		}
+		return
+	}
+
+	if d.Aggregate != nil {
+		targetOT, ok := c.walkDerivedLink(ot, prop.Pos, pp+".aggregate.link", d.Aggregate.Link, false)
+		if !ok {
+			return
+		}
+		op := strings.ToLower(strings.TrimSpace(d.Aggregate.Op))
+		d.Aggregate.Op = op
+		switch op {
+		case "count":
+			if prop.Type.Base != TLong && prop.Type.Base != TInteger {
+				c.errf("OT019", prop.Pos, pp+".aggregate.op", "count derived property %s.%s must have type integer or long; got %s", ot.APIName, prop.APIName, prop.Type)
+			}
+			if d.Aggregate.Property != "" {
+				if tp := targetOT.Properties[d.Aggregate.Property]; tp == nil || tp.Type.Base == TVector {
+					c.errf("OT019", prop.Pos, pp+".aggregate.property", "target %s has no queryable property %q", targetOT.APIName, d.Aggregate.Property)
+				}
+			}
+		case "sum", "avg":
+			tp := targetOT.Properties[d.Aggregate.Property]
+			switch {
+			case d.Aggregate.Property == "" || tp == nil:
+				c.errf("OT019", prop.Pos, pp+".aggregate.property", "%s requires a valid numeric property on %s", op, targetOT.APIName)
+			case !tp.Type.Base.IsNumeric():
+				c.errf("OT019", prop.Pos, pp+".aggregate.property", "%s requires a numeric property; %s.%s is %s", op, targetOT.APIName, tp.APIName, tp.Type)
+			case !prop.Type.Base.IsNumeric():
+				c.errf("OT019", prop.Pos, pp+".aggregate.op", "%s derived property %s.%s must have a numeric type; got %s", op, ot.APIName, prop.APIName, prop.Type)
+			}
+		case "min", "max":
+			tp := targetOT.Properties[d.Aggregate.Property]
+			switch {
+			case d.Aggregate.Property == "" || tp == nil:
+				c.errf("OT019", prop.Pos, pp+".aggregate.property", "%s requires a valid property on %s", op, targetOT.APIName)
+			case !tp.Type.Base.IsScalar() || tp.Type.Base == TBoolean:
+				c.errf("OT019", prop.Pos, pp+".aggregate.property", "%s requires an orderable scalar property; %s.%s is %s", op, targetOT.APIName, tp.APIName, tp.Type)
+			case prop.Type.Base != tp.Type.Base:
+				c.errf("OT019", prop.Pos, pp+".aggregate.property", "%s derived property %s.%s has base type %s, want %s", op, ot.APIName, prop.APIName, prop.Type.Base, tp.Type.Base)
+			}
+		default:
+			c.errf("OT019", prop.Pos, pp+".aggregate.op", "aggregate.op must be count, sum, avg, min or max; got %q", d.Aggregate.Op)
+		}
+		if w := d.Aggregate.Where; w != nil {
+			wp := targetOT.Properties[w.Field]
+			if w.Field == "" || wp == nil || wp.Type.Base == TVector {
+				c.errf("OT019", prop.Pos, pp+".aggregate.where", "aggregate.where references unknown property %q on %s", w.Field, targetOT.APIName)
+			}
+			if (w.Eq == nil) == (len(w.In) == 0) {
+				c.errf("OT019", prop.Pos, pp+".aggregate.where", "aggregate.where must set either eq or non-empty in")
+			}
+		}
+		return
+	}
+
+	if d.Expr != nil {
+		op := strings.ToLower(strings.TrimSpace(d.Expr.Op))
+		d.Expr.Op = op
+		if len(d.Expr.Args) < 2 {
+			c.errf("OT019", prop.Pos, pp+".expr.args", "expr.args must have at least 2 operands")
+			return
+		}
+		switch op {
+		case "add", "sub", "mul", "div":
+			if !prop.Type.Base.IsNumeric() {
+				c.errf("OT019", prop.Pos, pp+".expr.op", "arithmetic derived property %s.%s must have numeric type; got %s", ot.APIName, prop.APIName, prop.Type)
+			}
+			if (op == "sub" || op == "div") && len(d.Expr.Args) != 2 {
+				c.errf("OT019", prop.Pos, pp+".expr.args", "%s requires exactly 2 operands", op)
+			}
+		case "concat":
+			if prop.Type.Base != TString {
+				c.errf("OT019", prop.Pos, pp+".expr.op", "concat derived property %s.%s must have type string; got %s", ot.APIName, prop.APIName, prop.Type)
+			}
+		case "coalesce":
+		default:
+			c.errf("OT019", prop.Pos, pp+".expr.op", "expr.op must be add, sub, mul, div, concat or coalesce; got %q", d.Expr.Op)
+			return
+		}
+		for i, arg := range d.Expr.Args {
+			ap := fmt.Sprintf("%s.expr.args[%d]", pp, i)
+			if (arg.Property != "") == (arg.Literal != nil) {
+				c.errf("OT019", prop.Pos, ap, "each expr operand must set either property or literal (not both)")
+				continue
+			}
+			if arg.Property != "" {
+				sp := ot.Properties[arg.Property]
+				if sp == nil || sp.Type.Base == TVector {
+					c.errf("OT019", prop.Pos, ap, "%s has no queryable property %q", ot.APIName, arg.Property)
+					continue
+				}
+				switch op {
+				case "add", "sub", "mul", "div":
+					if !sp.Type.Base.IsNumeric() {
+						c.errf("OT019", prop.Pos, ap, "arithmetic operand %s.%s must be numeric; got %s", ot.APIName, arg.Property, sp.Type)
+					}
+				case "coalesce":
+					if sp.Type.Base != prop.Type.Base {
+						c.errf("OT019", prop.Pos, ap, "coalesce operand %s.%s is %s, want %s", ot.APIName, arg.Property, sp.Type.Base, prop.Type.Base)
+					}
+				}
+			} else if op == "add" || op == "sub" || op == "mul" || op == "div" {
+				switch arg.Literal.(type) {
+				case int, int64, float64:
+				default:
+					c.errf("OT019", prop.Pos, ap, "arithmetic literal must be a number; got %T", arg.Literal)
+				}
+			}
+		}
+	}
+}
+
+func (c *compiler) walkDerivedLink(ot *ObjectType, pos SourcePos, path, linkPath string, requireSingle bool) (*ObjectType, bool) {
+	if strings.TrimSpace(linkPath) == "" {
+		c.errf("OT019", pos, path, "link path is required")
+		return nil, false
+	}
+	hops := strings.Split(linkPath, ".")
+	if len(hops) > MaxLinkHops {
+		c.errf("OT019", pos, path, "link path %q exceeds %d hops", linkPath, MaxLinkHops)
+		return nil, false
+	}
+	cur := ot
+	for _, hop := range hops {
+		nav, ok := c.out.Navigate(cur.APIName, hop)
+		if !ok {
+			c.errf("OT019", pos, path, "%s has no link %q%s", cur.APIName, hop, didYouMean(hop, c.out.NavigationNames(cur.APIName)))
+			return nil, false
+		}
+		if requireSingle && nav.Many {
+			c.errf("OT019", pos, path, "derived.select requires single-valued (ONE) links, but %s.%s has cardinality MANY", cur.APIName, hop)
+			return nil, false
+		}
+		next := c.out.ObjectTypes[nav.Target]
+		if next == nil {
+			return nil, false
+		}
+		cur = next
+	}
+	return cur, true
+}
+
+type propNode struct{ typ, prop string }
+
+func (c *compiler) derivedDeps(n propNode) []propNode {
+	ot := c.out.ObjectTypes[n.typ]
+	if ot == nil {
+		return nil
+	}
+	p := ot.Properties[n.prop]
+	if !p.IsDerived() {
+		return nil
+	}
+	resolveTarget := func(linkPath string) string {
+		cur := n.typ
+		for _, hop := range strings.Split(linkPath, ".") {
+			nav, ok := c.out.Navigate(cur, hop)
+			if !ok {
+				return ""
+			}
+			cur = nav.Target
+		}
+		return cur
+	}
+	var out []propNode
+	d := p.Derived
+	if d.Select != nil {
+		if tgt := resolveTarget(d.Select.Link); tgt != "" && d.Select.Property != "" {
+			out = append(out, propNode{tgt, d.Select.Property})
+		}
+	}
+	if d.Aggregate != nil {
+		if tgt := resolveTarget(d.Aggregate.Link); tgt != "" {
+			if d.Aggregate.Property != "" {
+				out = append(out, propNode{tgt, d.Aggregate.Property})
+			}
+			if d.Aggregate.Where != nil && d.Aggregate.Where.Field != "" {
+				out = append(out, propNode{tgt, d.Aggregate.Where.Field})
+			}
+		}
+	}
+	if d.Expr != nil {
+		for _, arg := range d.Expr.Args {
+			if arg.Property != "" {
+				out = append(out, propNode{n.typ, arg.Property})
+			}
+		}
+	}
+	return out
+}
+
+func (c *compiler) checkDerivedCycles() {
+	state := map[propNode]int{} // 0=unvisited, 1=visiting, 2=done
+	var visit func(propNode) bool
+	visit = func(u propNode) bool {
+		state[u] = 1
+		for _, v := range c.derivedDeps(u) {
+			if state[v] == 1 {
+				ot := c.out.ObjectTypes[u.typ]
+				prop := ot.Properties[u.prop]
+				c.errf("OT019", prop.Pos, "objectTypes."+u.typ+".properties."+u.prop+".derived",
+					"circular derived property dependency involving %s.%s and %s.%s", u.typ, u.prop, v.typ, v.prop)
+				state[u] = 2
+				return true
+			}
+			if state[v] == 0 {
+				visit(v)
+			}
+		}
+		state[u] = 2
+		return false
+	}
+	for _, otName := range keys(c.out.ObjectTypes) {
+		for _, pName := range c.out.ObjectTypes[otName].PropertyOrder {
+			u := propNode{otName, pName}
+			if state[u] == 0 && c.out.ObjectTypes[otName].Properties[pName].IsDerived() {
+				visit(u)
+			}
+		}
+	}
+}
+
+// DerivedRef names a concrete (ObjectType, Property) read by a derived property.
+type DerivedRef struct {
+	Type  string
+	Field string
+}
+
+// DerivedSources returns every underlying stored property transitively read by (typ, propName),
+// plus every intermediate ObjectType traversed along link hops. Used for security-trimmed
+// redaction and field-clearance enforcement.
+func (o *CompiledOntology) DerivedSources(typ, propName string) (fields []DerivedRef, traversedTypes []string) {
+	seen := map[propNode]bool{}
+	seenTypes := map[string]bool{}
+	var walk func(propNode)
+	walk = func(u propNode) {
+		if seen[u] {
+			return
+		}
+		seen[u] = true
+		ot := o.ObjectTypes[u.typ]
+		if ot == nil {
+			return
+		}
+		p := ot.Properties[u.prop]
+		if p == nil {
+			return
+		}
+		if !p.IsDerived() {
+			fields = append(fields, DerivedRef{Type: u.typ, Field: u.prop})
+			return
+		}
+		walkLink := func(linkPath string) string {
+			cur := u.typ
+			for _, hop := range strings.Split(linkPath, ".") {
+				nav, ok := o.Navigate(cur, hop)
+				if !ok {
+					return ""
+				}
+				cur = nav.Target
+				if !seenTypes[cur] {
+					seenTypes[cur] = true
+					traversedTypes = append(traversedTypes, cur)
+				}
+			}
+			return cur
+		}
+		d := p.Derived
+		if d.Select != nil {
+			if tgt := walkLink(d.Select.Link); tgt != "" {
+				walk(propNode{tgt, d.Select.Property})
+			}
+		}
+		if d.Aggregate != nil {
+			if tgt := walkLink(d.Aggregate.Link); tgt != "" {
+				if d.Aggregate.Property != "" {
+					walk(propNode{tgt, d.Aggregate.Property})
+				}
+				if d.Aggregate.Where != nil && d.Aggregate.Where.Field != "" {
+					walk(propNode{tgt, d.Aggregate.Where.Field})
+				}
+			}
+		}
+		if d.Expr != nil {
+			for _, arg := range d.Expr.Args {
+				if arg.Property != "" {
+					walk(propNode{u.typ, arg.Property})
+				}
+			}
+		}
+	}
+	walk(propNode{typ, propName})
+	sort.Strings(traversedTypes)
+	return fields, traversedTypes
+}
+
+// ActionLogInterfaceName is the shared interface implemented by every synthesized [Log] ObjectType.
+const ActionLogInterfaceName = "ActionLog"
+
+func actionLogProperties() ([]string, map[string]*Property) {
+	defs := []struct {
+		name string
+		base BaseType
+		req  bool
+	}{
+		{"actionRid", TString, true},
+		{"actionType", TString, true},
+		{"actorId", TString, true},
+		{"actorKind", TString, true},
+		{"onBehalfOf", TString, false},
+		{"status", TString, true},
+		{"ontologyVersion", TLong, false},
+		{"createdAt", TTimestamp, false},
+		{"committedAt", TTimestamp, false},
+	}
+	order := make([]string, 0, len(defs))
+	props := make(map[string]*Property, len(defs))
+	for _, d := range defs {
+		order = append(order, d.name)
+		props[d.name] = &Property{
+			APIName:     d.name,
+			Type:        TypeRef{Base: d.base},
+			Required:    d.req,
+			Sensitivity: SensInternal,
+			Column:      ToSnake(d.name),
+		}
+	}
+	return order, props
+}
+
+// synthesizeActionLogs registers zero-copy virtual [<Action>Log] ObjectTypes, the ActionLog
+// interface, and virtual M:N links to touched concrete ObjectTypes for actions with actionLog enabled.
+func (c *compiler) synthesizeActionLogs() {
+	var enabled []*ActionType
+	for _, name := range keys(c.out.ActionTypes) {
+		at := c.out.ActionTypes[name]
+		if at.ActionLog || c.out.ActionLogs {
+			enabled = append(enabled, at)
+		}
+	}
+	if len(enabled) == 0 {
+		return
+	}
+
+	if _, exists := c.out.InterfaceTypes[ActionLogInterfaceName]; !exists {
+		order, props := actionLogProperties()
+		c.out.InterfaceTypes[ActionLogInterfaceName] = &InterfaceType{
+			APIName:       ActionLogInterfaceName,
+			DisplayName:   "Action Execution Log",
+			Properties:    props,
+			PropertyOrder: order,
+		}
+	}
+
+	concreteTypes := make([]string, 0, len(c.out.ObjectTypes))
+	for _, name := range keys(c.out.ObjectTypes) {
+		if !c.out.ObjectTypes[name].IsVirtual() {
+			concreteTypes = append(concreteTypes, name)
+		}
+	}
+
+	for _, at := range enabled {
+		logType := strings.ToUpper(at.APIName[:1]) + at.APIName[1:] + "Log"
+		if _, clash := c.out.ObjectTypes[logType]; clash {
+			c.errf("G002", at.Pos, "actionTypes."+at.APIName+".actionLog",
+				"synthesized action log object type %q conflicts with an existing objectType", logType)
+			continue
+		}
+		order, props := actionLogProperties()
+		order = append(order, "parameters")
+		props["parameters"] = &Property{
+			APIName:     "parameters",
+			Type:        TypeRef{Base: TStruct},
+			Sensitivity: SensInternal,
+			Column:      "parameters",
+		}
+		c.out.ObjectTypes[logType] = &ObjectType{
+			APIName:       logType,
+			DisplayName:   "[Log] " + at.DisplayName,
+			PrimaryKey:    "actionRid",
+			TitleProperty: "actionRid",
+			Implements:    []string{ActionLogInterfaceName},
+			Properties:    props,
+			PropertyOrder: order,
+			Virtual:       &VirtualObject{Kind: VirtualActionLog, ActionType: at.APIName},
+			TableName:     "edits.action_run",
+			Pos:           at.Pos,
+		}
+
+		touched := c.actionTouchedTypes(at, concreteTypes)
+		for _, tgt := range touched {
+			tgtOT := c.out.ObjectTypes[tgt]
+			if tgtOT == nil {
+				continue
+			}
+			ltName := at.APIName + "Log" + tgt
+			fromNav := "edited" + tgt + "s"
+			toNav := at.APIName + "Logs"
+			if _, exists := c.out.LinkTypes[ltName]; exists {
+				continue
+			}
+			if _, clash := tgtOT.Properties[toNav]; clash {
+				continue
+			}
+			if c.linkNames[tgt] != nil && c.linkNames[tgt][toNav] != "" {
+				continue
+			}
+			if c.linkNames[tgt] == nil {
+				c.linkNames[tgt] = map[string]string{}
+			}
+			c.linkNames[tgt][toNav] = ltName
+			if c.linkNames[logType] == nil {
+				c.linkNames[logType] = map[string]string{}
+			}
+			c.linkNames[logType][fromNav] = ltName
+			c.out.LinkTypes[ltName] = &LinkType{
+				APIName: ltName,
+				From:    LinkSide{ObjectType: logType, APIName: fromNav, Cardinality: CardMany},
+				To:      LinkSide{ObjectType: tgt, APIName: toNav, Cardinality: CardMany},
+				Virtual: &VirtualLink{Kind: VirtualActionLog, ActionType: at.APIName, ObjectType: tgt},
+				Pos:     at.Pos,
+			}
+		}
+	}
+}
+
+func (c *compiler) actionTouchedTypes(at *ActionType, allConcrete []string) []string {
+	set := map[string]bool{}
+	for _, p := range at.Parameters {
+		if p.Type.Kind != KindObjectRef && p.Type.Kind != KindObjectRefList {
+			continue
+		}
+		if p.Type.ObjectType != "" {
+			set[p.Type.ObjectType] = true
+		} else if p.Type.Interface != "" {
+			for _, name := range allConcrete {
+				if c.out.ObjectTypes[name].ImplementsInterface(p.Type.Interface) {
+					set[name] = true
+				}
+			}
+		}
+	}
+	for _, r := range at.Rules {
+		switch r.Kind {
+		case RuleCreate:
+			if r.ObjectType != "" {
+				set[r.ObjectType] = true
+			}
+		case RuleLink, RuleUnlink:
+			if lt := c.out.LinkTypes[r.LinkType]; lt != nil {
+				set[lt.From.ObjectType] = true
+				set[lt.To.ObjectType] = true
+			}
+		}
+	}
+	if len(set) == 0 && at.Function != nil {
+		for _, name := range allConcrete {
+			set[name] = true
+		}
+	}
+	out := make([]string, 0, len(set))
+	for name := range set {
+		if ot := c.out.ObjectTypes[name]; ot != nil && !ot.IsVirtual() {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}

@@ -172,7 +172,27 @@ func encodeValue(p *spec.Property, v any) (any, error) {
 			return t.UTC(), nil
 		}
 		return nil, invalid(p, v, "timestamp")
-	case spec.TGeoPoint, spec.TArray, spec.TStruct:
+	case spec.TGeoPoint:
+		gp, err := ParseGeoPointValue(v)
+		if err != nil {
+			return nil, fmt.Errorf("%w: property %q: %v", ErrInvalidValue, p.APIName, err)
+		}
+		b, err := json.Marshal(gp)
+		if err != nil {
+			return nil, fmt.Errorf("%w: property %q: %v", ErrInvalidValue, p.APIName, err)
+		}
+		return string(b), nil
+	case spec.TStruct:
+		m, err := ValidateStructValue(nil, p.Fields, v)
+		if err != nil {
+			return nil, fmt.Errorf("%w: property %q: %v", ErrInvalidValue, p.APIName, err)
+		}
+		b, err := json.Marshal(m)
+		if err != nil {
+			return nil, fmt.Errorf("%w: property %q: %v", ErrInvalidValue, p.APIName, err)
+		}
+		return string(b), nil
+	case spec.TArray:
 		b, err := json.Marshal(v)
 		if err != nil {
 			return nil, fmt.Errorf("%w: property %q: %v", ErrInvalidValue, p.APIName, err)

@@ -1,6 +1,6 @@
 // Type-checked in CI against the SDK generated from examples/ontology (see ci.yml).
 // It is also a usage example.
-import { createClient, OntologyError, type WorkOrder } from "./mro";
+import { createClient, OntologyError, type WorkOrder, type WorkOrderProperties } from "./mro";
 
 async function main(): Promise<void> {
   const client = createClient({
@@ -37,6 +37,59 @@ async function main(): Promise<void> {
   const stats = await client.objects.WorkOrder.aggregate({ groupBy: ["tailNumber"], metrics: [{ op: "count" }] });
   console.log(stats.groups.length);
 
+  // Full-text, semantic, and hybrid RRF search with typed scalar pre-filters.
+  const hits = await client.objects.WorkOrder.hybridSearch({
+    query: "hydraulic leak",
+    where: { eq: { field: "status", value: "OPEN" } },
+    pageSize: 10,
+  });
+  for (const hit of hits.data) {
+    console.log(hit.pk, hit.score, hit.properties.summary);
+  }
+
+  // Polymorphic interface search across Aircraft and WorkOrder.
+  const tracked = await client.interfaces.StatusTracked.search({
+    where: { eq: { field: "status", value: "OPEN" } },
+    pageSize: 10,
+  });
+  for (const item of tracked.data) {
+    const t: "Aircraft" | "WorkOrder" = item.type;
+    console.log(t, item.pk, item.properties.status);
+  }
+
+  // Interface GROUP BY aggregation (Interfaces v2 UNION ALL).
+  const trackedAgg = await client.interfaces.StatusTracked.aggregate({
+    groupBy: ["status"],
+    metrics: [{ op: "count" }],
+  });
+  console.log(trackedAgg.groups.length);
+
+  // Composable ObjectSet algebra: multi-hop searchAround + set operations + 24h-TTL handle.
+  const sinWorkOrders = client.objects.Aircraft.asExpr()
+    .filter({ eq: { field: "baseAirport", value: "SIN" } })
+    .searchAround<"WorkOrder", WorkOrderProperties>("workOrders")
+    .filter({ eq: { field: "status", value: "OPEN" } });
+  const handle = await sinWorkOrders.register();
+  const osPage = await client.objectSets
+    .fromRef<"WorkOrder", WorkOrderProperties>(handle.objectSetId)
+    .search({ orderBy: [{ field: "priority", direction: "desc" }], pageSize: 10 });
+  console.log(handle.objectSetId, osPage.data.length);
+
+  // Copy-on-Write Scenario sandbox + two-phase S3 attachment staging.
+  const scenario = await client.scenarios.create({ name: "Night Shift Plan" });
+  const sandbox = client.withScenario(scenario.scenarioId);
+  await sandbox.actions.assignWorkOrder.apply({ workOrder: "WO-1", technician: "T-1" });
+  const sandboxWo = await sandbox.objects.WorkOrder.get("WO-1");
+  console.log(scenario.scenarioId, sandboxWo.properties.technicianId);
+  await client.scenarios.discard(scenario.scenarioId);
+
+  const staged = await client.attachments.upload("inspection report", {
+    filename: "report.txt",
+    contentType: "text/plain",
+  });
+  const dl = await client.attachments.download(staged.attachmentId);
+  console.log(staged.attachmentId, dl.downloadUrl);
+
   try {
     const res = await client.actions.assignWorkOrder.apply(
       { workOrder: "WO-1", technician: "T-1", note: "night shift" },
@@ -56,6 +109,10 @@ void main;
 
 // @ts-expect-error unknown property name must not type-check
 void (() => createClient({ queryUrl: "" }).objects.WorkOrder.search({ where: { eq: { field: "nope", value: 1 } } }));
+// @ts-expect-error target Where inside link must check against AircraftProperties, not WorkOrderProperties
+void (() => createClient({ queryUrl: "" }).objects.WorkOrder.search({ where: { link: { path: "aircraft", where: { eq: { field: "priority", value: 1 } } } } }));
+// @ts-expect-error interface search only allows properties declared on StatusTracked
+void (() => createClient({ queryUrl: "" }).interfaces.StatusTracked.search({ where: { eq: { field: "tailNumber", value: "B-1" } } }));
 // @ts-expect-error required action parameter "technician" is missing
 void (() => createClient({ queryUrl: "" }).actions.assignWorkOrder.apply({ workOrder: "WO-1" }));
 // @ts-expect-error unknown link name

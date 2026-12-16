@@ -30,13 +30,30 @@ export interface Edit {
   target?: { type: string; pk: string };
 }
 
+export interface WebhookCallOptions {
+  pathSuffix?: string;
+  query?: Record<string, string>;
+  headers?: Record<string, string>;
+  body?: Record<string, unknown>;
+}
+
+export interface WebhookCallResult {
+  status: number;
+  body: string;
+  json?: unknown;
+}
+
 export interface InvocationRequest {
   ref: string;
+  kind?: "action" | "query";
+  ontology?: string;
+  scenarioId?: string;
   actor: { id: string; kind: string; onBehalfOf?: string };
   params: Record<string, unknown>;
   objects: Record<string, Obj | null>;
   lists: Record<string, Obj[]>;
-  reader: { url: string };
+  objectSets?: Record<string, unknown>;
+  reader: { url: string; osdkUrl?: string };
 }
 
 export class Rejected extends Error {
@@ -51,14 +68,21 @@ export class ReadError extends Error {}
 
 export class Context {
   ref: string;
+  ontology: string;
+  scenarioId: string;
   actor: InvocationRequest["actor"];
   params: Record<string, unknown>;
   objects: Record<string, Obj>;
   lists: Record<string, Obj[]>;
+  objectSets: Record<string, unknown>;
+  /** Base URL for passing directly into generated OSDK clients (`new MroClient({ baseUrl: ctx.osdkUrl })`). */
+  osdkUrl: string;
   private readerURL: string;
 
   constructor(req: InvocationRequest) {
     this.ref = req.ref;
+    this.ontology = req.ontology ?? "";
+    this.scenarioId = req.scenarioId ?? "";
     this.actor = req.actor ?? { id: "", kind: "" };
     this.params = req.params ?? {};
     this.objects = {};
@@ -66,7 +90,9 @@ export class Context {
       if (v) this.objects[k] = v;
     }
     this.lists = req.lists ?? {};
+    this.objectSets = req.objectSets ?? {};
     this.readerURL = req.reader?.url ?? "";
+    this.osdkUrl = req.reader?.osdkUrl ?? (this.readerURL ? `${this.readerURL}/osdk` : "");
   }
 
   private async call(op: string, body: unknown): Promise<any> {
@@ -90,6 +116,25 @@ export class Context {
   async find(type: string, opts: { eq?: Record<string, unknown>; in?: Record<string, unknown[]>; limit?: number } = {}): Promise<Obj[]> {
     const out = await this.call("find", { type, eq: opts.eq, in: opts.in, limit: opts.limit ?? 1000 });
     return out.data ?? [];
+  }
+
+  /** Calls a declarative webhook declared in this function's `webhooks` allowlist via the host egress proxy. */
+  webhook(name: string, opts: WebhookCallOptions = {}): Promise<WebhookCallResult> {
+    return this.call(`webhooks/${encodeURIComponent(name)}`, opts);
+  }
+
+  /** Issues a read-only request against the caller- and scenario-bound internal OSDK query proxy. */
+  async osdkFetch<T = unknown>(path: string, init: { method?: "GET" | "POST"; body?: unknown } = {}): Promise<T> {
+    const rel = path.startsWith("/") ? path : `/${path}`;
+    const resp = await fetch(`${this.osdkUrl}${rel}`, {
+      method: init.method ?? (init.body !== undefined ? "POST" : "GET"),
+      headers: init.body !== undefined ? { "Content-Type": "application/json" } : undefined,
+      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      signal: AbortSignal.timeout(10_000),
+    });
+    const data: any = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new ReadError(`osdk ${rel} failed (HTTP ${resp.status}): ${data.message ?? ""}`);
+    return data as T;
   }
 }
 
@@ -118,11 +163,18 @@ export const edit = {
 };
 
 export type Fn = (ctx: Context) => Edit[] | Promise<Edit[]>;
+export type QueryFn<T = unknown> = (ctx: Context) => T | Promise<T>;
 
 const functions = new Map<string, Fn>();
+const queryFunctions = new Map<string, QueryFn>();
 
 export function register(ref: string, fn: Fn): void {
   functions.set(ref, fn);
+}
+
+/** Registers a read-only FunctionType handler returning a typed value (`{ output }`). */
+export function registerQuery<T = unknown>(ref: string, fn: QueryFn<T>): void {
+  queryFunctions.set(ref, fn);
 }
 
 // Per-call isolation (Spec 5.3). Configured once by serve() from the ONTO_RUNTIME_* environment
@@ -222,10 +274,22 @@ function invokeIsolated(req: InvocationRequest): Promise<[number, unknown]> {
 
 /** Runs one invocation and returns [status, body]. Exposed for tests. */
 export async function invoke(req: InvocationRequest): Promise<[number, unknown]> {
+  const qfn = queryFunctions.get(req.ref);
+  if (qfn && req.kind !== "action") {
+    try {
+      return [200, { output: await qfn(new Context(req)) }];
+    } catch (e) {
+      if (e instanceof Rejected) return [422, { errorCode: e.code, message: e.message }];
+      const err = e as Error;
+      return [500, { message: `${err?.name ?? "Error"}: ${err?.message ?? String(e)}` }];
+    }
+  }
   const fn = functions.get(req.ref);
   if (!fn) return [404, { errorCode: "FUNCTION_NOT_REGISTERED", message: `function "${req.ref}" is not registered` }];
   try {
-    return [200, { edits: (await fn(new Context(req))) ?? [] }];
+    const out = await fn(new Context(req));
+    if (req.kind === "query") return [200, { output: out }];
+    return [200, { edits: out ?? [] }];
   } catch (e) {
     if (e instanceof Rejected) return [422, { errorCode: e.code, message: e.message }];
     const err = e as Error;
@@ -304,7 +368,10 @@ export function serve(opts: { port?: number; host?: string; token?: string; isol
   semaphore = isolation.maxConcurrency > 0 ? new Semaphore(isolation.maxConcurrency) : null;
 
   const server = createServer(async (req, res) => {
-    if (req.method === "GET" && req.url === "/healthz") return send(res, 200, { functions: [...functions.keys()].sort() });
+    if (req.method === "GET" && req.url === "/healthz") {
+      const all = new Set<string>([...functions.keys(), ...queryFunctions.keys()]);
+      return send(res, 200, { functions: [...all].sort() });
+    }
     if (req.method !== "POST" || !req.url?.startsWith("/functions/")) return send(res, 404, { message: "not found" });
     if (token && req.headers.authorization !== `Bearer ${token}`) return send(res, 401, { message: "unauthorized" });
     let body: InvocationRequest;

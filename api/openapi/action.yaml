@@ -16,6 +16,8 @@ security:
 tags:
 - name: actions
   description: Run and validate actions.
+- name: scenarios
+  description: Copy-on-Write Scenario sandboxes for isolated multi-step simulation, review, and atomic commit (Spec M3).
 - name: audit
   description: Action runs and their edits.
 - name: function-callbacks
@@ -146,6 +148,12 @@ paths:
         schema:
           type: string
           maxLength: 200
+      - name: X-Onto-Scenario
+        in: header
+        required: false
+        description: Optional Scenario ID (ri.scenario.*) to execute this action inside an isolated Copy-on-Write sandbox without mutating baseline tables or firing external WRITEBACK webhooks.
+        schema:
+          type: string
       requestBody:
         required: true
         content:
@@ -400,6 +408,196 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/v1/ontologies/{ont}/scenarios:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    post:
+      operationId: createScenario
+      summary: Create a Copy-on-Write Scenario sandbox
+      tags:
+      - scenarios
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateScenarioRequest'
+      responses:
+        '201':
+          description: Newly opened Scenario sandbox.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScenarioMeta'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+    get:
+      operationId: listScenarios
+      summary: List Scenarios visible to the caller
+      tags:
+      - scenarios
+      responses:
+        '200':
+          description: Scenarios created by the caller (or all Scenarios for approvers).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScenarioList'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/scenarios/{scenarioId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: scenarioId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getScenario
+      summary: Inspect Scenario metadata, simulated steps, coalesced overlays, and queued side effects
+      tags:
+      - scenarios
+      responses:
+        '200':
+          description: Full Scenario detail and overlay diff.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScenarioDetail'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/scenarios/{scenarioId}/propose:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: scenarioId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: proposeScenario
+      summary: Propose an OPEN Scenario for human approval (OPEN -> PENDING_APPROVAL)
+      tags:
+      - scenarios
+      responses:
+        '200':
+          description: Updated Scenario metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScenarioMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/scenarios/{scenarioId}/commit:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: scenarioId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: commitScenario
+      summary: Verify optimistic locks and schema compatibility, replay writebacks, and commit Scenario atomically
+      tags:
+      - scenarios
+      responses:
+        '200':
+          description: Committed Scenario and resulting baseline ApplyResult.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommitScenarioResult'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: STALE_OBJECT, SCENARIO_SCHEMA_OUTDATED, SCENARIO_STATE_CONFLICT, or compensated WRITEBACK_FAILED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '424':
+          description: WRITEBACK_FAILED on first external write-back.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/scenarios/{scenarioId}/discard:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: scenarioId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: discardScenario
+      summary: Discard an uncommitted Scenario without mutating baseline data
+      tags:
+      - scenarios
+      responses:
+        '200':
+          description: Discarded Scenario metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScenarioMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/Internal'
   /internal/function-reads/{token}/get:
     parameters:
     - name: token
@@ -492,6 +690,103 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /internal/function-reads/{token}/webhooks/{webhook}:
+    parameters:
+    - name: token
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: webhook
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: functionCallWebhook
+      summary: 'Function egress callback: invoke a declared webhook'
+      tags:
+      - function-callbacks
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookProxyRequest'
+      responses:
+        '200':
+          description: Upstream webhook response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookProxyResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          description: WEBHOOK_NOT_DECLARED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          description: WEBHOOK_CALL_FAILED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /internal/function-reads/{token}/osdk:
+    parameters:
+    - name: token
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: functionOsdkGet
+      summary: 'Function internal OSDK proxy: read-only GET queries bound to caller and Scenario'
+      tags:
+      - function-callbacks
+      security: []
+      responses:
+        '200':
+          description: Proxied query-service JSON response.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: functionOsdkPost
+      summary: 'Function internal OSDK proxy: read-only POST queries bound to caller and Scenario'
+      tags:
+      - function-callbacks
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Proxied query-service JSON response.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
 components:
   securitySchemes:
     bearerAuth:
@@ -633,12 +928,16 @@ components:
         actionRid:
           type: string
           description: Set when the action ran (not for validate).
+        scenarioId:
+          type: string
+          description: Set when the action was simulated inside or committed from a Scenario.
         status:
           type: string
           enum:
           - VALID
           - COMMITTED
           - WRITEBACK_PENDING
+          - SCENARIO_APPLIED
           description: VALID (validate), COMMITTED, or WRITEBACK_PENDING (the external write-back is still running;
             poll the run).
         ontologyVersion:
@@ -897,6 +1196,227 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/WireObject'
+    WebhookProxyRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        pathSuffix:
+          type: string
+        query:
+          type: object
+          additionalProperties:
+            type: string
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+        body:
+          type: object
+          additionalProperties: true
+    WebhookProxyResponse:
+      type: object
+      required:
+      - status
+      - body
+      properties:
+        status:
+          type: integer
+        body:
+          type: string
+        json: {}
+    CreateScenarioRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        ontologyVersion:
+          type: integer
+          format: int64
+    ScenarioStatus:
+      type: string
+      enum:
+      - OPEN
+      - PENDING_APPROVAL
+      - COMMITTED
+      - DISCARDED
+      - SCHEMA_OUTDATED
+    ScenarioMeta:
+      type: object
+      required:
+      - scenarioId
+      - ontology
+      - baseOntologyVersion
+      - name
+      - status
+      - createdBy
+      - createdAt
+      - updatedAt
+      properties:
+        scenarioId:
+          type: string
+        ontology:
+          type: string
+        baseOntologyVersion:
+          type: integer
+          format: int64
+        name:
+          type: string
+        description:
+          type: string
+        status:
+          $ref: '#/components/schemas/ScenarioStatus'
+        createdBy:
+          type: string
+        approvedBy:
+          type: string
+        commitActionRid:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        committedAt:
+          type: string
+          format: date-time
+    ScenarioList:
+      type: object
+      required:
+      - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScenarioMeta'
+    ScenarioObjectOverlay:
+      type: object
+      required:
+      - objectType
+      - objectPk
+      - baseVersion
+      - simVersion
+      - op
+      - deleted
+      properties:
+        objectType:
+          type: string
+        objectPk:
+          type: string
+        baseVersion:
+          type: integer
+          format: int64
+        simVersion:
+          type: integer
+          format: int64
+        op:
+          type: string
+          enum:
+          - CREATE
+          - MODIFY
+          - DELETE
+        propsDelta:
+          type: object
+          additionalProperties: true
+        fullProps:
+          type: object
+          additionalProperties: true
+        deleted:
+          type: boolean
+    ScenarioLinkOverlay:
+      type: object
+      required:
+      - linkType
+      - fromPk
+      - toPk
+      - op
+      properties:
+        linkType:
+          type: string
+        fromPk:
+          type: string
+        toPk:
+          type: string
+        op:
+          type: string
+          enum:
+          - LINK
+          - UNLINK
+    ScenarioStepView:
+      type: object
+      required:
+      - seq
+      - actionRid
+      - actionType
+      - actorId
+      - parameters
+      - edits
+      - createdAt
+      properties:
+        seq:
+          type: integer
+          format: int64
+        actionRid:
+          type: string
+        actionType:
+          type: string
+        actorId:
+          type: string
+        parameters:
+          type: object
+          additionalProperties: true
+        edits:
+          $ref: '#/components/schemas/EditSummary'
+        plannedEffects:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        createdAt:
+          type: string
+          format: date-time
+    ScenarioDetail:
+      allOf:
+      - $ref: '#/components/schemas/ScenarioMeta'
+      - type: object
+        required:
+        - steps
+        - objects
+        - links
+        - summary
+        properties:
+          steps:
+            type: array
+            items:
+              $ref: '#/components/schemas/ScenarioStepView'
+          objects:
+            type: array
+            items:
+              $ref: '#/components/schemas/ScenarioObjectOverlay'
+          links:
+            type: array
+            items:
+              $ref: '#/components/schemas/ScenarioLinkOverlay'
+          summary:
+            $ref: '#/components/schemas/EditSummary'
+          pendingEffects:
+            type: array
+            items:
+              type: object
+              additionalProperties: true
+    CommitScenarioResult:
+      type: object
+      required:
+      - scenario
+      - commit
+      properties:
+        scenario:
+          $ref: '#/components/schemas/ScenarioMeta'
+        commit:
+          $ref: '#/components/schemas/ApplyResult'
   responses:
     BadRequest:
       description: The request is malformed (INVALID_BODY, INVALID_QUERY, INVALID_VERSION, ...).

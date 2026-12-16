@@ -37,7 +37,7 @@ func (e *Engine) resolveHop(ctx context.Context, ont *spec.CompiledOntology, act
 		ref = objstore.ObjectRef{Type: nav.Target, PK: pk}
 	case lt.ForeignKey != nil:
 		// The target holds the key and the navigation is single-valued (1:1 seen from the other side).
-		objs, _, err := e.Objects.Find(ctx, ont, nav.Target, objstore.Filter{Eq: map[string]any{lt.ForeignKey.Property: o.Ref.PK}}, objstore.Page{Size: 2})
+		objs, _, err := e.loader(ctx).Find(ctx, ont, nav.Target, objstore.Filter{Eq: map[string]any{lt.ForeignKey.Property: o.Ref.PK}}, objstore.Page{Size: 2})
 		if err != nil || len(objs) == 0 {
 			return nil, err
 		}
@@ -49,7 +49,7 @@ func (e *Engine) resolveHop(ctx context.Context, ont *spec.CompiledOntology, act
 	default:
 		return nil, fmt.Errorf("link %s cannot be followed in expressions", lt.APIName)
 	}
-	found, err := e.Objects.GetMany(ctx, ont, []objstore.ObjectRef{ref})
+	found, err := e.loader(ctx).GetMany(ctx, ont, []objstore.ObjectRef{ref})
 	if err != nil {
 		return nil, err
 	}

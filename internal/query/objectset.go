@@ -1,0 +1,433 @@
+package query
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/platform/apperr"
+)
+
+// DefaultObjectSetTTL is the lifetime of a registered temporary ObjectSet handle (Spec M2).
+const DefaultObjectSetTTL = 24 * time.Hour
+
+// StoredObjectSet is a persisted 24h-TTL ObjectSet AST handle. It intentionally stores only the
+// AST definition (never materialized primary keys), so every subsequent read evaluates live rows
+// under the requesting caller's own authorization and clearance rules.
+type StoredObjectSet struct {
+	ID         string                 `json:"objectSetId"`
+	Ontology   string                 `json:"-"`
+	ObjectSet  objstore.ObjectSetDef  `json:"objectSet"`
+	ResultKind objstore.SetTargetKind `json:"-"`
+	ResultType string                 `json:"-"`
+	CreatedBy  string                 `json:"createdBy,omitempty"`
+	CreatedAt  time.Time              `json:"createdAt"`
+	ExpiresAt  time.Time              `json:"expiresAt"`
+}
+
+// ObjectSetHandle is returned by CreateObjectSet and GetObjectSet.
+type ObjectSetHandle struct {
+	ObjectSetID     string                 `json:"objectSetId"`
+	ObjectType      string                 `json:"objectType,omitempty"`
+	InterfaceType   string                 `json:"interfaceType,omitempty"`
+	ObjectSet       *objstore.ObjectSetDef `json:"objectSet,omitempty"`
+	OntologyVersion int64                  `json:"ontologyVersion,omitempty"`
+	ExpiresAt       time.Time              `json:"expiresAt"`
+}
+
+// ObjectSetStore persists temporary 24h-TTL ObjectSet handles.
+type ObjectSetStore interface {
+	SaveObjectSet(ctx context.Context, rec StoredObjectSet) error
+	LoadObjectSet(ctx context.Context, ontology, id string, now time.Time) (*StoredObjectSet, error)
+}
+
+// MemObjectSetStore is an in-memory ObjectSetStore with TTL expiry (used when no DB store is wired).
+type MemObjectSetStore struct {
+	mu    sync.Mutex
+	items map[string]StoredObjectSet
+}
+
+// NewMemObjectSetStore creates an empty in-memory ObjectSetStore.
+func NewMemObjectSetStore() *MemObjectSetStore {
+	return &MemObjectSetStore{items: map[string]StoredObjectSet{}}
+}
+
+func (m *MemObjectSetStore) SaveObjectSet(_ context.Context, rec StoredObjectSet) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	for k, v := range m.items {
+		if !now.Before(v.ExpiresAt) {
+			delete(m.items, k)
+		}
+	}
+	m.items[rec.Ontology+"\x00"+rec.ID] = rec
+	return nil
+}
+
+func (m *MemObjectSetStore) LoadObjectSet(_ context.Context, ontology, id string, now time.Time) (*StoredObjectSet, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.items[ontology+"\x00"+id]
+	if !ok || !now.Before(rec.ExpiresAt) {
+		delete(m.items, ontology+"\x00"+id)
+		return nil, nil
+	}
+	cp := rec
+	return &cp, nil
+}
+
+// PGObjectSetStore persists temporary ObjectSet handles in table query.object_set (migration 000012).
+type PGObjectSetStore struct {
+	DB objstore.DB
+}
+
+func (p *PGObjectSetStore) SaveObjectSet(ctx context.Context, rec StoredObjectSet) error {
+	raw, err := json.Marshal(rec.ObjectSet)
+	if err != nil {
+		return err
+	}
+	// Opportunistically sweep expired handles (bounded, index-backed).
+	_, _ = p.DB.Exec(ctx, `DELETE FROM query.object_set WHERE expires_at <= now()`)
+	_, err = p.DB.Exec(ctx, `INSERT INTO query.object_set (id, ontology, definition, result_kind, result_type, created_by, created_at, expires_at)
+VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8)`,
+		rec.ID, rec.Ontology, string(raw), string(rec.ResultKind), rec.ResultType, rec.CreatedBy, rec.CreatedAt, rec.ExpiresAt)
+	return err
+}
+
+func (p *PGObjectSetStore) LoadObjectSet(ctx context.Context, ontology, id string, now time.Time) (*StoredObjectSet, error) {
+	var raw string
+	var kind string
+	var rec StoredObjectSet
+	rec.ID, rec.Ontology = id, ontology
+	err := p.DB.QueryRow(ctx, `SELECT definition::text, result_kind, result_type, created_by, created_at, expires_at
+FROM query.object_set WHERE ontology = $1 AND id = $2 AND expires_at > $3`, ontology, id, now).
+		Scan(&raw, &kind, &rec.ResultType, &rec.CreatedBy, &rec.CreatedAt, &rec.ExpiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rec.ResultKind = objstore.SetTargetKind(kind)
+	if err := json.Unmarshal([]byte(raw), &rec.ObjectSet); err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+func (s *Service) objectSetStore() ObjectSetStore {
+	if s.ObjectSets != nil {
+		return s.ObjectSets
+	}
+	s.memSetsMu.Lock()
+	defer s.memSetsMu.Unlock()
+	if s.memSets == nil {
+		s.memSets = NewMemObjectSetStore()
+	}
+	return s.memSets
+}
+
+func newObjectSetID() string {
+	var b [12]byte
+	_, _ = rand.Read(b[:])
+	return "os_" + hex.EncodeToString(b[:])
+}
+
+func (s *Service) expandObjectSet(ctx context.Context, ontName string, def *objstore.ObjectSetDef, depth int, seen map[string]bool) (*objstore.ObjectSetDef, error) {
+	if def == nil {
+		return nil, apperr.BadRequest("INVALID_QUERY", "objectSet is required")
+	}
+	if depth > objstore.MaxObjectSetDepth {
+		return nil, apperr.BadRequest("INVALID_QUERY", "objectSet exceeds maximum nesting depth %d", objstore.MaxObjectSetDepth)
+	}
+	if def.Ref != nil {
+		if def.Base != nil || def.Filter != nil || def.SearchAround != nil || def.Union != nil || def.Intersect != nil || def.Subtract != nil {
+			return nil, apperr.BadRequest("INVALID_QUERY", "ref cannot be combined with other objectSet operators in the same node")
+		}
+		id := def.Ref.ObjectSetID
+		if id == "" {
+			return nil, apperr.BadRequest("INVALID_QUERY", "ref.objectSetId is required")
+		}
+		if seen[id] {
+			return nil, apperr.BadRequest("INVALID_QUERY", "circular objectSet reference %q", id)
+		}
+		rec, err := s.objectSetStore().LoadObjectSet(ctx, ontName, id, time.Now().UTC())
+		if err != nil {
+			return nil, err
+		}
+		if rec == nil {
+			return nil, apperr.New(http.StatusNotFound, "OBJECT_SET_NOT_FOUND", "objectSet %q not found or expired", id)
+		}
+		nextSeen := make(map[string]bool, len(seen)+1)
+		for k := range seen {
+			nextSeen[k] = true
+		}
+		nextSeen[id] = true
+		return s.expandObjectSet(ctx, ontName, &rec.ObjectSet, depth+1, nextSeen)
+	}
+	out := *def
+	if def.Filter != nil {
+		from, err := s.expandObjectSet(ctx, ontName, &def.Filter.From, depth+1, seen)
+		if err != nil {
+			return nil, err
+		}
+		out.Filter = &objstore.FilterObjectSet{From: *from, Where: def.Filter.Where}
+	}
+	if def.SearchAround != nil {
+		from, err := s.expandObjectSet(ctx, ontName, &def.SearchAround.From, depth+1, seen)
+		if err != nil {
+			return nil, err
+		}
+		out.SearchAround = &objstore.SearchAroundObjectSet{From: *from, Link: def.SearchAround.Link}
+	}
+	if def.Union != nil {
+		out.Union = make([]objstore.ObjectSetDef, len(def.Union))
+		for i := range def.Union {
+			ch, err := s.expandObjectSet(ctx, ontName, &def.Union[i], depth+1, seen)
+			if err != nil {
+				return nil, err
+			}
+			out.Union[i] = *ch
+		}
+	}
+	if def.Intersect != nil {
+		out.Intersect = make([]objstore.ObjectSetDef, len(def.Intersect))
+		for i := range def.Intersect {
+			ch, err := s.expandObjectSet(ctx, ontName, &def.Intersect[i], depth+1, seen)
+			if err != nil {
+				return nil, err
+			}
+			out.Intersect[i] = *ch
+		}
+	}
+	if def.Subtract != nil {
+		l, err := s.expandObjectSet(ctx, ontName, &def.Subtract.Left, depth+1, seen)
+		if err != nil {
+			return nil, err
+		}
+		r, err := s.expandObjectSet(ctx, ontName, &def.Subtract.Right, depth+1, seen)
+		if err != nil {
+			return nil, err
+		}
+		out.Subtract = &objstore.SubtractObjectSet{Left: *l, Right: *r}
+	}
+	return &out, nil
+}
+
+// CreateObjectSetRequest registers a temporary 24h-TTL ObjectSet handle.
+type CreateObjectSetRequest struct {
+	ObjectSet       objstore.ObjectSetDef `json:"objectSet"`
+	OntologyVersion *int64                `json:"ontologyVersion,omitempty"`
+}
+
+// CreateObjectSet validates an ObjectSet AST and registers a 24-hour temporary handle.
+func (s *Service) CreateObjectSet(ctx context.Context, c Caller, req CreateObjectSetRequest) (*ObjectSetHandle, error) {
+	ont, err := s.ontology(ctx, req.OntologyVersion)
+	if err != nil {
+		return nil, err
+	}
+	expanded, err := s.expandObjectSet(ctx, ont.APIName, &req.ObjectSet, 0, nil)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := objstore.InspectObjectSet(ont, expanded, nil)
+	if err != nil {
+		return nil, queryErr(err)
+	}
+	now := time.Now().UTC()
+	rec := StoredObjectSet{
+		ID:         newObjectSetID(),
+		Ontology:   ont.APIName,
+		ObjectSet:  *expanded,
+		ResultKind: plan.Target.Kind,
+		ResultType: plan.Target.Name,
+		CreatedBy:  c.ID,
+		CreatedAt:  now,
+		ExpiresAt:  now.Add(DefaultObjectSetTTL),
+	}
+	if err := s.objectSetStore().SaveObjectSet(ctx, rec); err != nil {
+		return nil, err
+	}
+	h := &ObjectSetHandle{
+		ObjectSetID:     rec.ID,
+		OntologyVersion: ont.Version,
+		ExpiresAt:       rec.ExpiresAt,
+	}
+	if rec.ResultKind == objstore.SetTargetObject {
+		h.ObjectType = rec.ResultType
+	} else {
+		h.InterfaceType = rec.ResultType
+	}
+	return h, nil
+}
+
+// GetObjectSet returns a previously registered temporary ObjectSet handle, or 404 when missing/expired.
+func (s *Service) GetObjectSet(ctx context.Context, _ Caller, version *int64, id string) (*ObjectSetHandle, error) {
+	ont, err := s.ontology(ctx, version)
+	if err != nil {
+		return nil, err
+	}
+	rec, err := s.objectSetStore().LoadObjectSet(ctx, ont.APIName, id, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	if rec == nil {
+		return nil, apperr.New(http.StatusNotFound, "OBJECT_SET_NOT_FOUND", "objectSet %q not found or expired", id)
+	}
+	def := rec.ObjectSet
+	h := &ObjectSetHandle{
+		ObjectSetID:     rec.ID,
+		ObjectSet:       &def,
+		OntologyVersion: ont.Version,
+		ExpiresAt:       rec.ExpiresAt,
+	}
+	if rec.ResultKind == objstore.SetTargetObject {
+		h.ObjectType = rec.ResultType
+	} else {
+		h.InterfaceType = rec.ResultType
+	}
+	return h, nil
+}
+
+// ObjectSetSearchRequest searches an inline or handle-referenced ObjectSet AST.
+type ObjectSetSearchRequest struct {
+	ObjectSet       objstore.ObjectSetDef `json:"objectSet"`
+	OrderBy         []objstore.OrderBy    `json:"orderBy,omitempty"`
+	PageSize        int                   `json:"pageSize,omitempty"`
+	PageToken       string                `json:"pageToken,omitempty"`
+	OntologyVersion *int64                `json:"ontologyVersion,omitempty"`
+}
+
+// ObjectSetAggregateRequest aggregates an inline or handle-referenced ObjectSet AST.
+type ObjectSetAggregateRequest struct {
+	ObjectSet       objstore.ObjectSetDef `json:"objectSet"`
+	GroupBy         []string              `json:"groupBy,omitempty"`
+	Metrics         []objstore.Metric     `json:"metrics,omitempty"`
+	Limit           int                   `json:"limit,omitempty"`
+	OntologyVersion *int64                `json:"ontologyVersion,omitempty"`
+}
+
+func objectSetHash(def *objstore.ObjectSetDef, ob []objstore.OrderBy) string {
+	b, _ := json.Marshal(struct {
+		S any
+		O any
+	}{def, ob})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
+}
+
+// ObjectSetSearch evaluates a composable ObjectSet AST with full row-level visibility and field redaction.
+func (s *Service) ObjectSetSearch(ctx context.Context, c Caller, req ObjectSetSearchRequest) (*Page, error) {
+	ss, ok := s.Store.(SetStore)
+	if !ok {
+		return nil, apperr.New(http.StatusNotImplemented, "OBJECT_SET_UNAVAILABLE", "objectSet queries require a SQL store")
+	}
+	ont, err := s.ontology(ctx, req.OntologyVersion)
+	if err != nil {
+		return nil, err
+	}
+	expanded, err := s.expandObjectSet(ctx, ont.APIName, &req.ObjectSet, 0, nil)
+	if err != nil {
+		return nil, err
+	}
+	var sortFields []string
+	for _, ob := range req.OrderBy {
+		sortFields = append(sortFields, ob.Field)
+	}
+	plan, err := objstore.InspectObjectSet(ont, expanded, sortFields)
+	if err != nil {
+		return nil, queryErr(err)
+	}
+	extraVis, err := s.checkFieldsWithScope(ctx, c, ont, plan.Fields)
+	if err != nil {
+		return nil, err
+	}
+	visMap, vis, err := s.resolveTypesVisMap(ctx, c, ont, plan.Types, extraVis)
+	if err != nil {
+		return nil, err
+	}
+	size := req.PageSize
+	if size <= 0 {
+		size = 100
+	}
+	if size > MaxPageSize {
+		size = MaxPageSize
+	}
+	hash := objectSetHash(expanded, req.OrderBy)
+	offset, _, err := decodeToken(req.PageToken, ont.Version, hash)
+	if err != nil {
+		return nil, err
+	}
+	objs, more, err := ss.ObjectSetSearch(ctx, ont, objstore.ObjectSetSearchQuery{
+		Set: expanded, OrderBy: req.OrderBy, Offset: offset, Limit: size, Vis: visMap,
+	})
+	if err != nil {
+		return nil, queryErr(err)
+	}
+	vs, err := s.views(ctx, c, ont, objs)
+	if err != nil {
+		return nil, err
+	}
+	if plan.Target.Kind == objstore.SetTargetInterface {
+		vis = VisibilityScatter
+	}
+	page := &Page{Data: vs, OntologyVersion: ont.Version, Visibility: vis}
+	if more {
+		page.NextPageToken = encodeToken(offset+len(objs), ont.Version, hash, vis)
+	}
+	return page, nil
+}
+
+// ObjectSetAggregate computes metrics over a composable ObjectSet AST.
+func (s *Service) ObjectSetAggregate(ctx context.Context, c Caller, req ObjectSetAggregateRequest) (*AggregateResult, error) {
+	ss, ok := s.Store.(SetStore)
+	if !ok {
+		return nil, apperr.New(http.StatusNotImplemented, "OBJECT_SET_UNAVAILABLE", "objectSet queries require a SQL store")
+	}
+	ont, err := s.ontology(ctx, req.OntologyVersion)
+	if err != nil {
+		return nil, err
+	}
+	expanded, err := s.expandObjectSet(ctx, ont.APIName, &req.ObjectSet, 0, nil)
+	if err != nil {
+		return nil, err
+	}
+	extraFields := append([]string(nil), req.GroupBy...)
+	for _, m := range req.Metrics {
+		if m.Field != "" {
+			extraFields = append(extraFields, m.Field)
+		}
+	}
+	plan, err := objstore.InspectObjectSet(ont, expanded, extraFields)
+	if err != nil {
+		return nil, queryErr(err)
+	}
+	extraVis, err := s.checkFieldsWithScope(ctx, c, ont, plan.Fields)
+	if err != nil {
+		return nil, err
+	}
+	visMap, vis, err := s.resolveTypesVisMap(ctx, c, ont, plan.Types, extraVis)
+	if err != nil {
+		return nil, err
+	}
+	rows, truncated, err := ss.ObjectSetAggregate(ctx, ont, objstore.ObjectSetAggQuery{
+		Set: expanded, GroupBy: req.GroupBy, Metrics: req.Metrics, Limit: req.Limit, Vis: visMap,
+	})
+	if err != nil {
+		return nil, queryErr(err)
+	}
+	if rows == nil {
+		rows = []objstore.AggRow{}
+	}
+	return &AggregateResult{Groups: rows, Truncated: truncated, OntologyVersion: ont.Version, Visibility: vis}, nil
+}

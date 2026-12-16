@@ -6,32 +6,50 @@ import (
 	"time"
 
 	"github.com/acme/ontology/internal/action"
+	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/spec"
 )
 
 func TestMatchesEvent(t *testing.T) {
 	at := &spec.AutomationType{Trigger: spec.AutomationTrigger{Event: &spec.AutomationEvent{ObjectType: "Aircraft", On: "MODIFY"}}}
 	cases := []struct {
-		typ, on string
-		want    bool
+		name string
+		ev   Event
+		want bool
 	}{
-		{"Aircraft", "MODIFY", true},
-		{"Aircraft", "modify", true}, // on is matched case-insensitively
-		{"Aircraft", "CREATE", false},
-		{"WorkOrder", "MODIFY", false},
+		{"exact match", Event{ObjectType: "Aircraft", Op: "MODIFY"}, true},
+		{"case insensitive op", Event{ObjectType: "Aircraft", Op: "modify"}, true},
+		{"datasource matches by default", Event{ObjectType: "Aircraft", Op: "MODIFY", Source: objstore.OutboxSourceDatasource}, true},
+		{"initialSync suppressed by default", Event{ObjectType: "Aircraft", Op: "MODIFY", Source: objstore.OutboxSourceDatasource, InitialSync: true}, false},
+		{"wrong op", Event{ObjectType: "Aircraft", Op: "CREATE"}, false},
+		{"wrong type", Event{ObjectType: "WorkOrder", Op: "MODIFY"}, false},
 	}
 	for _, tc := range cases {
-		got := matchesEvent(at, Event{ObjectType: tc.typ, Op: tc.on})
+		got := matchesEvent(at, tc.ev)
 		if got != tc.want {
-			t.Errorf("matchesEvent(%s,%s) = %v, want %v", tc.typ, tc.on, got, tc.want)
+			t.Errorf("%s: matchesEvent = %v, want %v", tc.name, got, tc.want)
 		}
 	}
+
+	dsOnly := &spec.AutomationType{Trigger: spec.AutomationTrigger{Event: &spec.AutomationEvent{
+		ObjectType:         "Aircraft",
+		On:                 "CREATE",
+		Sources:            []string{"DATASOURCE"},
+		IncludeInitialSync: true,
+	}}}
+	if !matchesEvent(dsOnly, Event{ObjectType: "Aircraft", Op: "CREATE", Source: "DATASOURCE", InitialSync: true}) {
+		t.Error("expected DATASOURCE initialSync event to match when IncludeInitialSync=true")
+	}
+	if matchesEvent(dsOnly, Event{ObjectType: "Aircraft", Op: "CREATE", Source: "ACTION"}) {
+		t.Error("expected ACTION event to be filtered out when Sources=[DATASOURCE]")
+	}
+
 	if matchesEvent(&spec.AutomationType{Trigger: spec.AutomationTrigger{Schedule: &spec.AutomationSchedule{}}}, Event{ObjectType: "Aircraft", Op: "MODIFY"}) {
 		t.Error("a schedule trigger must never match an event")
 	}
 }
 
-func TestConditionCache(t *testing.T) {
+func TestConditionCacheAndEdgeTriggers(t *testing.T) {
 	cc, err := newConditionCache()
 	if err != nil {
 		t.Fatal(err)
@@ -43,6 +61,30 @@ func TestConditionCache(t *testing.T) {
 	ok, err = cc.eval("a", `object.status == "GROUNDED"`, map[string]any{"status": "ACTIVE"})
 	if err != nil || ok {
 		t.Fatalf("eval = %v, %v", ok, err)
+	}
+	// Edge trigger using changed("status") and previous.status.
+	edgeExpr := `changed("status") && previous.status == "ACTIVE" && object.status == "GROUNDED"`
+	ok, err = cc.evalEvent("edge", edgeExpr, Event{
+		Object:        map[string]any{"status": "GROUNDED"},
+		Previous:      map[string]any{"status": "ACTIVE"},
+		ChangedFields: []string{"status"},
+		Source:        objstore.OutboxSourceDatasource,
+	})
+	if err != nil || !ok {
+		t.Fatalf("edge trigger should match: ok=%v err=%v", ok, err)
+	}
+	ok, err = cc.evalEvent("edge", edgeExpr, Event{
+		Object:        map[string]any{"status": "GROUNDED"},
+		Previous:      map[string]any{"status": "GROUNDED"},
+		ChangedFields: []string{"flightHours"},
+	})
+	if err != nil || ok {
+		t.Fatalf("edge trigger must not match when status did not change: ok=%v err=%v", ok, err)
+	}
+	// Verify expression change under the same automation name recompiles rather than serving stale AST.
+	ok, err = cc.eval("a", `object.status == "ACTIVE"`, map[string]any{"status": "ACTIVE"})
+	if err != nil || !ok {
+		t.Fatalf("updated expression failed: %v, %v", ok, err)
 	}
 	if ok, err := cc.eval("b", "", map[string]any{}); err != nil || !ok {
 		t.Errorf("an empty condition must always pass: %v, %v", ok, err)
@@ -56,10 +98,17 @@ func TestConditionCache(t *testing.T) {
 }
 
 func TestRenderParams(t *testing.T) {
-	vars := map[string]any{"object": map[string]any{"status": "GROUNDED", "priority": int64(3)}, "objectType": "Aircraft", "pk": "B-1234", "on": "MODIFY"}
+	vars := eventVars(Event{
+		ObjectType: "Aircraft",
+		PK:         "B-1234",
+		Op:         "MODIFY",
+		Source:     "DATASOURCE",
+		Object:     map[string]any{"status": "GROUNDED", "priority": int64(3)},
+		Previous:   map[string]any{"status": "ACTIVE"},
+	})
 	out, err := renderParams(map[string]string{
 		"aircraft": "{{pk}}",
-		"note":     "status is now {{object.status}} for {{objectType}} {{pk}}",
+		"note":     "status changed {{previous.status}} -> {{object.status}} via {{source}} for {{objectType}} {{pk}}",
 		"priority": "{{object.priority}}",
 	}, vars)
 	if err != nil {
@@ -68,11 +117,11 @@ func TestRenderParams(t *testing.T) {
 	if out["aircraft"] != "B-1234" {
 		t.Errorf("aircraft = %v", out["aircraft"])
 	}
-	if out["note"] != "status is now GROUNDED for Aircraft B-1234" {
+	if out["note"] != "status changed ACTIVE -> GROUNDED via DATASOURCE for Aircraft B-1234" {
 		t.Errorf("note = %v", out["note"])
 	}
 	if out["priority"] != int64(3) {
-		t.Errorf("priority = %v (%T), want int64(3) (a sole {{path}} template keeps its type)", out["priority"], out["priority"])
+		t.Errorf("priority = %v (%T), want int64(3)", out["priority"], out["priority"])
 	}
 	if _, err := renderParams(map[string]string{"x": "{{object.nope}}"}, vars); err == nil {
 		t.Error("an unresolvable path must error")
@@ -97,16 +146,25 @@ func (f *fakeApplier) Apply(_ context.Context, req action.ApplyRequest) (*action
 	return f.res, f.err
 }
 
-func TestRunUsesServiceActor(t *testing.T) {
+func TestRunUsesServiceActorAndCausalDepth(t *testing.T) {
 	fa := &fakeApplier{res: &action.ApplyResult{ActionRID: "r1", Status: action.StatusCommitted}}
 	at := &spec.AutomationType{APIName: "notifyGrounded", Action: spec.AutomationAction{Type: "groundAircraft"}}
-	res, err := Run(context.Background(), fa, at, map[string]any{"reason": "bird strike"})
+	res, err := RunWithDepth(context.Background(), fa, at, map[string]any{"reason": "bird strike"}, 3)
 	if err != nil || res.ActionRID != "r1" {
 		t.Fatalf("res = %+v, err = %v", res, err)
 	}
 	if fa.lastReq.ActionType != "groundAircraft" || fa.lastReq.Actor.Kind != action.ActorService ||
-		fa.lastReq.Actor.ID != "automate:notifyGrounded" || fa.lastReq.Mode != action.ModeApply {
+		fa.lastReq.Actor.ID != "automate:notifyGrounded" || fa.lastReq.Mode != action.ModeApply || fa.lastReq.CausalDepth != 3 {
 		t.Errorf("request = %+v", fa.lastReq)
+	}
+}
+
+func TestDecodeOutboxPayloadDefaults(t *testing.T) {
+	var r outboxRow
+	decodeOutboxPayload([]byte(`{"op":"MODIFY","initialSync":true,"causalDepth":4,"changedFields":["status"],"before":{"status":"ACTIVE"}}`), &r)
+	if r.Op != "MODIFY" || r.Source != objstore.OutboxSourceAction || !r.InitialSync || r.CausalDepth != 4 ||
+		len(r.ChangedFields) != 1 || r.Before["status"] != "ACTIVE" {
+		t.Fatalf("decoded = %+v", r)
 	}
 }
 

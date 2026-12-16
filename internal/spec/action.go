@@ -95,8 +95,9 @@ type ActionPermission struct {
 
 // ActionFunction references a function-backed implementation.
 type ActionFunction struct {
-	Runtime string `yaml:"runtime" json:"runtime"` // typescript | python | go
-	Ref     string `yaml:"ref" json:"ref"`
+	Runtime  string   `yaml:"runtime" json:"runtime"` // typescript | python | go
+	Ref      string   `yaml:"ref" json:"ref"`
+	Webhooks []string `yaml:"webhooks,omitempty" json:"webhooks,omitempty"`
 }
 
 // ActionType is a governed write operation.
@@ -113,7 +114,10 @@ type ActionType struct {
 	SideEffects        []SideEffect            `json:"sideEffects,omitempty"`
 	Permission         *ActionPermission       `json:"permission,omitempty"`
 	AI                 ActionAI                `json:"ai"`
-	Pos                SourcePos               `json:"-"`
+	// ActionLog synthesizes a zero-copy virtual [<Action>Log] ObjectType and ActionLog interface
+	// backed directly by edits.action_run / edits.object_edit (Spec M2).
+	ActionLog bool      `json:"actionLog,omitempty"`
+	Pos       SourcePos `json:"-"`
 }
 
 // WebhookRetry configures webhook retry behavior.

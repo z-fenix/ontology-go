@@ -1,0 +1,895 @@
+package action
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/platform/httpx"
+	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/webhook"
+)
+
+// ScenarioHeader selects a Copy-on-Write Scenario sandbox on action and query requests.
+const ScenarioHeader = "X-Onto-Scenario"
+
+// CreateScenarioRequest creates a new OPEN Copy-on-Write Scenario sandbox.
+type CreateScenarioRequest struct {
+	Name            string `json:"name"`
+	Description     string `json:"description,omitempty"`
+	OntologyVersion *int64 `json:"ontologyVersion,omitempty"`
+}
+
+// ScenarioStepView summarizes one simulated action step inside a Scenario.
+type ScenarioStepView struct {
+	Seq            int64           `json:"seq"`
+	ActionRID      string          `json:"actionRid"`
+	ActionType     string          `json:"actionType"`
+	ActorID        string          `json:"actorId"`
+	Parameters     map[string]any  `json:"parameters"`
+	Edits          EditSummary     `json:"edits"`
+	PlannedEffects []PlannedEffect `json:"plannedEffects,omitempty"`
+	CreatedAt      time.Time       `json:"createdAt"`
+}
+
+// ScenarioDetail returns full Scenario state, simulated steps, coalesced overlays, and queued side effects.
+type ScenarioDetail struct {
+	objstore.ScenarioMeta
+	Steps          []ScenarioStepView               `json:"steps"`
+	Objects        []objstore.ScenarioObjectOverlay `json:"objects"`
+	Links          []objstore.ScenarioLinkOverlay   `json:"links"`
+	Summary        EditSummary                      `json:"summary"`
+	PendingEffects []PlannedEffect                  `json:"pendingEffects,omitempty"`
+}
+
+// CommitScenarioResult is returned when a Scenario is atomically committed to baseline obj.*.
+type CommitScenarioResult struct {
+	Scenario objstore.ScenarioMeta `json:"scenario"`
+	Commit   *ApplyResult          `json:"commit"`
+}
+
+func (e *Engine) requireScenarios() (objstore.ScenarioStore, error) {
+	if e.Scenarios == nil {
+		return nil, apperr.New(http.StatusNotImplemented, "SCENARIOS_UNAVAILABLE", "scenarios are not configured on this service")
+	}
+	return e.Scenarios, nil
+}
+
+func (e *Engine) isScenarioApprover(actor Actor) bool {
+	for _, g := range actor.Groups {
+		for _, ag := range e.ApproverGroups {
+			if g == ag {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (e *Engine) canAccessScenario(actor Actor, meta objstore.ScenarioMeta) bool {
+	if actor.ID != "" && meta.CreatedBy == actor.ID {
+		return true
+	}
+	if actor.Kind == ActorAgent && actor.OnBehalfOf != "" && meta.CreatedBy == actor.OnBehalfOf {
+		return true
+	}
+	return e.isScenarioApprover(actor)
+}
+
+func mapScenarioErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	var ae *apperr.Error
+	if errors.As(err, &ae) {
+		return ae
+	}
+	if errors.Is(err, objstore.ErrScenarioNotFound) {
+		return apperr.New(http.StatusNotFound, "SCENARIO_NOT_FOUND", "scenario not found")
+	}
+	if errors.Is(err, objstore.ErrScenarioState) {
+		return apperr.New(http.StatusConflict, "SCENARIO_STATE_CONFLICT", "%v", err)
+	}
+	return mapCommitErr(err)
+}
+
+// CreateScenario opens a new Copy-on-Write Scenario sandbox pinned to the current (or requested) ontology version.
+func (e *Engine) CreateScenario(ctx context.Context, actor Actor, req CreateScenarioRequest) (*objstore.ScenarioMeta, error) {
+	st, err := e.requireScenarios()
+	if err != nil {
+		return nil, err
+	}
+	if actor.ID == "" {
+		return nil, apperr.New(http.StatusUnauthorized, "UNAUTHENTICATED", "missing actor")
+	}
+	ont, err := e.resolveOntology(ctx, req.OntologyVersion)
+	if err != nil {
+		return nil, err
+	}
+	owner := actor.ID
+	if actor.Kind == ActorAgent && actor.OnBehalfOf != "" {
+		owner = actor.OnBehalfOf
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = "Scenario"
+	}
+	return st.CreateScenario(ctx, objstore.ScenarioMeta{
+		Ontology:        ont.APIName,
+		BaseOntologyVer: ont.Version,
+		Name:            name,
+		Description:     strings.TrimSpace(req.Description),
+		Status:          objstore.ScenarioOpen,
+		CreatedBy:       owner,
+	})
+}
+
+// ListScenarios returns scenarios visible to actor (approvers see all; others see their own).
+func (e *Engine) ListScenarios(ctx context.Context, ontology string, actor Actor) ([]objstore.ScenarioMeta, error) {
+	st, err := e.requireScenarios()
+	if err != nil {
+		return nil, err
+	}
+	createdBy := actor.ID
+	if actor.Kind == ActorAgent && actor.OnBehalfOf != "" {
+		createdBy = actor.OnBehalfOf
+	}
+	if e.isScenarioApprover(actor) {
+		createdBy = ""
+	}
+	return st.ListScenarios(ctx, ontology, createdBy)
+}
+
+// GetScenarioDetail loads full Scenario metadata, steps, object/link diffs, and pending side effects.
+func (e *Engine) GetScenarioDetail(ctx context.Context, ontology, scenarioID string, actor Actor) (*ScenarioDetail, error) {
+	st, err := e.requireScenarios()
+	if err != nil {
+		return nil, err
+	}
+	rec, err := st.GetScenario(ctx, ontology, scenarioID)
+	if err != nil {
+		return nil, mapScenarioErr(err)
+	}
+	if !e.canAccessScenario(actor, rec.Meta) {
+		return nil, apperr.New(http.StatusNotFound, "SCENARIO_NOT_FOUND", "scenario not found")
+	}
+	ont, err := e.Ontologies.Active(ctx)
+	if err != nil {
+		ont, err = e.Ontologies.Get(ctx, rec.Meta.BaseOntologyVer)
+		if err != nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, "ONTOLOGY_UNAVAILABLE", "ontology unavailable").Wrap(err)
+		}
+	}
+	return buildScenarioDetail(ont, rec), nil
+}
+
+func buildScenarioDetail(ont *spec.CompiledOntology, rec *objstore.ScenarioRecord) *ScenarioDetail {
+	steps := make([]ScenarioStepView, 0, len(rec.Actions))
+	var pending []PlannedEffect
+	for _, a := range rec.Actions {
+		var efs []PlannedEffect
+		if len(a.PlannedEffects) > 0 {
+			_ = json.Unmarshal(a.PlannedEffects, &efs)
+		}
+		pending = append(pending, efs...)
+		steps = append(steps, ScenarioStepView{
+			Seq:            a.Seq,
+			ActionRID:      a.ActionRID,
+			ActionType:     a.ActionType,
+			ActorID:        a.ActorID,
+			Parameters:     a.Parameters,
+			Edits:          summarize(a.Edits),
+			PlannedEffects: efs,
+			CreatedAt:      a.CreatedAt,
+		})
+	}
+	var objs []objstore.ScenarioObjectOverlay
+	if rec.Overlay != nil {
+		for _, typ := range rec.Overlay.TouchedTypes() {
+			byPK := rec.Overlay.Objects[typ]
+			pks := make([]string, 0, len(byPK))
+			for pk := range byPK {
+				pks = append(pks, pk)
+			}
+			sort.Strings(pks)
+			for _, pk := range pks {
+				objs = append(objs, byPK[pk])
+			}
+		}
+	}
+	if objs == nil {
+		objs = []objstore.ScenarioObjectOverlay{}
+	}
+	var links []objstore.ScenarioLinkOverlay
+	if rec.Overlay != nil {
+		for _, lt := range rec.Overlay.TouchedLinks() {
+			links = append(links, rec.Overlay.Links[lt]...)
+		}
+	}
+	if links == nil {
+		links = []objstore.ScenarioLinkOverlay{}
+	}
+	coalesced := objstore.CoalesceScenarioEdits(ont, rec.Overlay)
+	return &ScenarioDetail{
+		ScenarioMeta:   rec.Meta,
+		Steps:          steps,
+		Objects:        objs,
+		Links:          links,
+		Summary:        summarize(coalesced),
+		PendingEffects: pending,
+	}
+}
+
+// ProposeScenario transitions an OPEN scenario to PENDING_APPROVAL for human review.
+func (e *Engine) ProposeScenario(ctx context.Context, ontology, scenarioID string, actor Actor) (*objstore.ScenarioMeta, error) {
+	st, err := e.requireScenarios()
+	if err != nil {
+		return nil, err
+	}
+	rec, err := st.GetScenario(ctx, ontology, scenarioID)
+	if err != nil {
+		return nil, mapScenarioErr(err)
+	}
+	if !e.canAccessScenario(actor, rec.Meta) {
+		return nil, apperr.New(http.StatusNotFound, "SCENARIO_NOT_FOUND", "scenario not found")
+	}
+	meta, err := st.UpdateScenarioStatus(ctx, ontology, scenarioID, []string{objstore.ScenarioOpen}, objstore.ScenarioPendingApproval, "", "")
+	return meta, mapScenarioErr(err)
+}
+
+// DiscardScenario discards an uncommitted Scenario without mutating baseline data or external systems.
+func (e *Engine) DiscardScenario(ctx context.Context, ontology, scenarioID string, actor Actor) (*objstore.ScenarioMeta, error) {
+	st, err := e.requireScenarios()
+	if err != nil {
+		return nil, err
+	}
+	rec, err := st.GetScenario(ctx, ontology, scenarioID)
+	if err != nil {
+		return nil, mapScenarioErr(err)
+	}
+	if !e.canAccessScenario(actor, rec.Meta) {
+		return nil, apperr.New(http.StatusNotFound, "SCENARIO_NOT_FOUND", "scenario not found")
+	}
+	meta, err := st.UpdateScenarioStatus(ctx, ontology, scenarioID,
+		[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval, objstore.ScenarioSchemaOutdated},
+		objstore.ScenarioDiscarded, "", "")
+	return meta, mapScenarioErr(err)
+}
+
+// checkScenarioSchemaCompat verifies that no breaking change or destructive migration between
+// baseOntologyVer and activeOnt touched any ObjectType or LinkType in rec.Overlay.
+// Additive changes roll forward transparently; breaking changes transition the scenario to SCHEMA_OUTDATED.
+func (e *Engine) checkScenarioSchemaCompat(ctx context.Context, activeOnt *spec.CompiledOntology, rec *objstore.ScenarioRecord) error {
+	if activeOnt.Version == rec.Meta.BaseOntologyVer || rec.Overlay == nil {
+		return nil
+	}
+	touchedTypes := map[string]bool{}
+	for _, t := range rec.Overlay.TouchedTypes() {
+		touchedTypes[t] = true
+	}
+	touchedLinks := map[string]bool{}
+	for _, l := range rec.Overlay.TouchedLinks() {
+		touchedLinks[l] = true
+	}
+	if len(touchedTypes) == 0 && len(touchedLinks) == 0 {
+		return nil
+	}
+
+	baseOnt, err := e.Ontologies.Get(ctx, rec.Meta.BaseOntologyVer)
+	if err != nil {
+		_, _ = e.Scenarios.UpdateScenarioStatus(ctx, rec.Meta.Ontology, rec.Meta.ScenarioID,
+			[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval}, objstore.ScenarioSchemaOutdated, "", "")
+		return apperr.New(http.StatusConflict, "SCENARIO_SCHEMA_OUTDATED",
+			"base ontology version %d is no longer available", rec.Meta.BaseOntologyVer).Wrap(err)
+	}
+
+	cs := spec.Diff(baseOnt, activeOnt)
+	var conflicts []string
+	for _, ch := range cs.Changes {
+		if !ch.Breaking {
+			continue
+		}
+		if strings.HasPrefix(ch.Path, "objectTypes.") {
+			rest := strings.TrimPrefix(ch.Path, "objectTypes.")
+			typ, _, _ := strings.Cut(rest, ".")
+			if touchedTypes[typ] {
+				conflicts = append(conflicts, fmt.Sprintf("%s (%s)", ch.Path, ch.Kind))
+			}
+		} else if strings.HasPrefix(ch.Path, "linkTypes.") {
+			rest := strings.TrimPrefix(ch.Path, "linkTypes.")
+			lt, _, _ := strings.Cut(rest, ".")
+			if touchedLinks[lt] {
+				conflicts = append(conflicts, fmt.Sprintf("%s (%s)", ch.Path, ch.Kind))
+			}
+		} else if strings.HasPrefix(ch.Path, "valueTypes.") {
+			vt := strings.TrimPrefix(ch.Path, "valueTypes.")
+			for typ := range touchedTypes {
+				if ot := baseOnt.ObjectTypes[typ]; ot != nil {
+					for _, p := range ot.Properties {
+						if p.ValueType == vt {
+							conflicts = append(conflicts, fmt.Sprintf("%s used by %s.%s", ch.Path, typ, p.APIName))
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, mig := range activeOnt.Migrations {
+		if mig.ObjectType != "" && touchedTypes[mig.ObjectType] {
+			conflicts = append(conflicts, fmt.Sprintf("migration %s on %s", mig.Type, mig.ObjectType))
+		}
+	}
+	// Also verify every touched property in PropsDelta/FullProps still exists with compatible type on activeOnt.
+	for typ := range touchedTypes {
+		activeOT := activeOnt.ObjectTypes[typ]
+		if activeOT == nil {
+			conflicts = append(conflicts, fmt.Sprintf("objectType %s removed", typ))
+			continue
+		}
+		for _, item := range rec.Overlay.Objects[typ] {
+			if item.Deleted {
+				continue
+			}
+			for propName, val := range item.PropsDelta {
+				p := activeOT.Properties[propName]
+				if p == nil || p.IsDerived() {
+					conflicts = append(conflicts, fmt.Sprintf("%s.%s removed", typ, propName))
+					continue
+				}
+				if err := checkProperty(activeOnt, p, val); err != nil {
+					conflicts = append(conflicts, fmt.Sprintf("%s.%s incompatible: %v", typ, propName, err))
+				}
+			}
+		}
+	}
+
+	if len(conflicts) > 0 {
+		_, _ = e.Scenarios.UpdateScenarioStatus(ctx, rec.Meta.Ontology, rec.Meta.ScenarioID,
+			[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval}, objstore.ScenarioSchemaOutdated, "", "")
+		return apperr.New(http.StatusConflict, "SCENARIO_SCHEMA_OUTDATED",
+			"ontology advanced from v%d to v%d with breaking changes on scenario types: %s",
+			rec.Meta.BaseOntologyVer, activeOnt.Version, strings.Join(conflicts, "; "))
+	}
+	return nil
+}
+
+// CommitScenario validates schema compatibility and baseline _version optimistic locks, replays
+// queued WRITEBACK webhooks (with reverse compensation on failure), atomically commits coalesced
+// edits to obj.* + edits.outbox, binds staged attachments, and marks the Scenario COMMITTED.
+func (e *Engine) CommitScenario(ctx context.Context, ontology, scenarioID string, actor Actor) (*CommitScenarioResult, error) {
+	st, err := e.requireScenarios()
+	if err != nil {
+		return nil, err
+	}
+	if actor.ID == "" {
+		return nil, apperr.New(http.StatusUnauthorized, "UNAUTHENTICATED", "missing actor")
+	}
+	if actor.Kind == ActorAgent {
+		return nil, apperr.New(http.StatusForbidden, "AGENT_COMMIT_FORBIDDEN",
+			"AI agents must propose scenarios for human approval rather than committing directly")
+	}
+	rec, err := st.GetScenario(ctx, ontology, scenarioID)
+	if err != nil {
+		return nil, mapScenarioErr(err)
+	}
+	if !e.canAccessScenario(actor, rec.Meta) {
+		return nil, apperr.New(http.StatusNotFound, "SCENARIO_NOT_FOUND", "scenario not found")
+	}
+	if rec.Meta.Status == objstore.ScenarioSchemaOutdated {
+		return nil, apperr.New(http.StatusConflict, "SCENARIO_SCHEMA_OUTDATED",
+			"scenario %s is outdated due to breaking ontology schema changes", scenarioID)
+	}
+	if rec.Meta.Status != objstore.ScenarioOpen && rec.Meta.Status != objstore.ScenarioPendingApproval {
+		return nil, apperr.New(http.StatusConflict, "SCENARIO_STATE_CONFLICT",
+			"scenario %s is %s; only OPEN or PENDING_APPROVAL scenarios can be committed", scenarioID, rec.Meta.Status)
+	}
+
+	activeOnt, err := e.resolveOntology(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := e.checkScenarioSchemaCompat(ctx, activeOnt, rec); err != nil {
+		return nil, err
+	}
+
+	// Load untouched baseline objects (guaranteeing no scenario overlay on baseCtx).
+	var touchedRefs []objstore.ObjectRef
+	for _, typ := range rec.Overlay.TouchedTypes() {
+		for pk := range rec.Overlay.Objects[typ] {
+			touchedRefs = append(touchedRefs, objstore.ObjectRef{Type: typ, PK: pk})
+		}
+	}
+	baselineObjs, err := e.Objects.GetMany(ctx, activeOnt, touchedRefs)
+	if err != nil {
+		return nil, err
+	}
+
+	// Optimistic concurrency check: every touched object's baseline _version must match BaseVersion.
+	for _, typ := range rec.Overlay.TouchedTypes() {
+		for pk, item := range rec.Overlay.Objects[typ] {
+			ref := objstore.ObjectRef{Type: typ, PK: pk}
+			base := baselineObjs[ref]
+			if item.BaseVersion == 0 {
+				if base != nil && !base.Deleted {
+					return nil, apperr.New(http.StatusConflict, "STALE_OBJECT",
+						"object %s was created concurrently in baseline (version %d)", ref, base.Version).
+						WithDetails(map[string]any{"object": ref.String(), "expectedVersion": 0, "actualVersion": base.Version})
+				}
+			} else {
+				if base == nil || base.Deleted {
+					return nil, apperr.New(http.StatusConflict, "STALE_OBJECT",
+						"object %s was deleted concurrently in baseline (expected version %d)", ref, item.BaseVersion).
+						WithDetails(map[string]any{"object": ref.String(), "expectedVersion": item.BaseVersion})
+				}
+				if base.Version != item.BaseVersion {
+					return nil, apperr.New(http.StatusConflict, "STALE_OBJECT",
+						"object %s changed concurrently in baseline (expected version %d, actual %d)",
+						ref, item.BaseVersion, base.Version).
+						WithDetails(map[string]any{"object": ref.String(), "expectedVersion": item.BaseVersion, "actualVersion": base.Version})
+				}
+			}
+		}
+	}
+
+	edits := objstore.CoalesceScenarioEdits(activeOnt, rec.Overlay)
+	commitRID := newActionRID()
+	if len(edits) == 0 && len(rec.Actions) == 0 {
+		meta, err := st.UpdateScenarioStatus(ctx, ontology, scenarioID,
+			[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval},
+			objstore.ScenarioCommitted, actor.ID, commitRID)
+		if err != nil {
+			return nil, mapScenarioErr(err)
+		}
+		return &CommitScenarioResult{
+			Scenario: *meta,
+			Commit: &ApplyResult{
+				ActionRID:       commitRID,
+				ScenarioID:      scenarioID,
+				Status:          StatusCommitted,
+				OntologyVersion: activeOnt.Version,
+				Validation:      Validation{Result: StatusValid, Criteria: []CriterionResult{}},
+				Edits:           summarize(nil),
+			},
+		}, nil
+	}
+
+	before, err := e.checkEdits(ctx, activeOnt, edits, baselineObjs)
+	if err != nil {
+		return nil, err
+	}
+	if e.Attachments != nil {
+		if err := e.Attachments.ValidateEdits(ctx, activeOnt, rec.Meta.CreatedBy, edits); err != nil {
+			return nil, err
+		}
+	}
+
+	// Collect ordered writebacks and post-commit side effects across all scenario steps, ensuring unique names.
+	var writebacks, postEffects []PlannedEffect
+	for _, step := range rec.Actions {
+		if len(step.PlannedEffects) == 0 {
+			continue
+		}
+		var stepEffects []PlannedEffect
+		if err := json.Unmarshal(step.PlannedEffects, &stepEffects); err != nil {
+			return nil, fmt.Errorf("decode scenario step %d effects: %w", step.Seq, err)
+		}
+		for _, ef := range stepEffects {
+			ef.Name = fmt.Sprintf("step%d:%s", step.Seq, ef.Name)
+			if ef.Mode == ModeWriteback {
+				writebacks = append(writebacks, ef)
+			} else {
+				postEffects = append(postEffects, ef)
+			}
+		}
+	}
+
+	actionTypeName := "scenario.commit"
+	if len(rec.Actions) == 1 {
+		actionTypeName = rec.Actions[0].ActionType
+	}
+	res := &ApplyResult{
+		ActionRID:       commitRID,
+		ScenarioID:      scenarioID,
+		Status:          StatusCommitted,
+		OntologyVersion: activeOnt.Version,
+		Validation:      Validation{Result: StatusValid, Criteria: []CriterionResult{}},
+		Edits:           summarize(edits),
+	}
+	params := map[string]any{"scenarioId": scenarioID, "steps": len(rec.Actions)}
+	in := &CommitInput{
+		Ontology:    activeOnt,
+		ActionRID:   commitRID,
+		ActionType:  actionTypeName,
+		Actor:       actor,
+		RequestHash: requestHash(actionTypeName, params),
+		Parameters:  params,
+		Edits:       edits,
+		Before:      before,
+		Effects:     postEffects,
+		Result:      res,
+	}
+
+	var committed *ApplyResult
+	switch {
+	case len(writebacks) > 0 && e.Webhooks != nil:
+		// Synchronous replay of queued WRITEBACK webhooks with reverse compensation on failure.
+		if err := e.replayScenarioWritebacks(ctx, commitRID, writebacks); err != nil {
+			return nil, err
+		}
+		committed, err = e.Committer.Commit(ctx, in)
+		if err != nil {
+			compErr := e.compensateScenarioWritebacks(ctx, commitRID, writebacks)
+			mapped := mapCommitErr(err)
+			if compErr != nil {
+				return nil, apperr.New(http.StatusConflict, "WRITEBACK_INCONSISTENT",
+					"commit failed (%v) and compensation failed (%v)", mapped, compErr)
+			}
+			return nil, mapped
+		}
+		e.dispatchSideEffects(ctx, committed.ActionRID, len(postEffects))
+
+	case len(writebacks) > 0 && e.Dispatcher != nil:
+		allEffects := make([]PlannedEffect, 0, len(writebacks)+len(postEffects))
+		allEffects = append(allEffects, writebacks...)
+		allEffects = append(allEffects, postEffects...)
+		in.Effects = allEffects
+		committed, err = e.applyWriteback(ctx, in)
+		if err != nil {
+			return nil, mapCommitErr(err)
+		}
+
+	case len(writebacks) > 0:
+		return nil, apperr.New(http.StatusNotImplemented, "WRITEBACK_NOT_SUPPORTED",
+			"scenario %s has %d queued WRITEBACK webhook(s) but no webhook executor or workflow dispatcher is configured",
+			scenarioID, len(writebacks))
+
+	default:
+		committed, err = e.Committer.Commit(ctx, in)
+		if err != nil {
+			return nil, mapCommitErr(err)
+		}
+		e.dispatchSideEffects(ctx, committed.ActionRID, len(postEffects))
+	}
+
+	committed.ScenarioID = scenarioID
+	if e.Attachments != nil {
+		_ = e.Attachments.BindEdits(ctx, activeOnt, rec.Meta.CreatedBy, edits)
+	}
+	meta, err := st.UpdateScenarioStatus(ctx, ontology, scenarioID,
+		[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval},
+		objstore.ScenarioCommitted, actor.ID, committed.ActionRID)
+	if err != nil {
+		return nil, mapScenarioErr(err)
+	}
+	return &CommitScenarioResult{Scenario: *meta, Commit: committed}, nil
+}
+
+func (e *Engine) replayScenarioWritebacks(ctx context.Context, commitRID string, writebacks []PlannedEffect) error {
+	for i, wb := range writebacks {
+		if wb.Request == nil {
+			continue
+		}
+		_, err := doWebhookWithRetry(ctx, e.Webhooks, *wb.Request, commitRID+":"+wb.Name+":WRITEBACK")
+		if err != nil {
+			compErr := e.compensateScenarioWritebacks(ctx, commitRID, writebacks[:i])
+			if compErr != nil {
+				return apperr.New(http.StatusConflict, "WRITEBACK_INCONSISTENT",
+					"write-back %s failed (%v) and compensation failed (%v)", wb.Name, err, compErr)
+			}
+			if i > 0 {
+				return apperr.New(http.StatusConflict, "WRITEBACK_FAILED",
+					"write-back %s failed (%v); %d earlier write-back(s) were compensated", wb.Name, err, i).
+					WithDetails(map[string]any{"actionRid": commitRID, "status": StatusCompensated})
+			}
+			return apperr.New(http.StatusFailedDependency, "WRITEBACK_FAILED",
+				"write-back %s failed: %v", wb.Name, err).
+				WithDetails(map[string]any{"actionRid": commitRID})
+		}
+	}
+	return nil
+}
+
+func (e *Engine) compensateScenarioWritebacks(ctx context.Context, commitRID string, completed []PlannedEffect) error {
+	for i := len(completed) - 1; i >= 0; i-- {
+		wb := completed[i]
+		if wb.Compensate == nil {
+			return fmt.Errorf("effect %s has no compensate call", wb.Name)
+		}
+		if _, err := doWebhookWithRetry(ctx, e.Webhooks, *wb.Compensate, commitRID+":"+wb.Name+":COMPENSATE"); err != nil {
+			return fmt.Errorf("compensate %s: %w", wb.Name, err)
+		}
+	}
+	return nil
+}
+
+func doWebhookWithRetry(ctx context.Context, exec *webhook.Executor, req webhook.Request, idemKey string) (*webhook.Response, error) {
+	maxAttempts := req.Retry.Max
+	if maxAttempts <= 0 {
+		maxAttempts = 1
+	}
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		resp, err := exec.Do(ctx, req, idemKey)
+		if err == nil {
+			return resp, nil
+		}
+		lastErr = err
+		if webhook.IsPermanent(err) {
+			return resp, err
+		}
+	}
+	return nil, lastErr
+}
+
+// overlayObjectLoader wraps a non-SQL ObjectLoader so in-memory tests merge ScenarioOverlay reads.
+type overlayObjectLoader struct {
+	base ObjectLoader
+	ov   *objstore.ScenarioOverlay
+}
+
+func (e *Engine) loaderForOverlay(ov *objstore.ScenarioOverlay) ObjectLoader {
+	if ov == nil {
+		return e.Objects
+	}
+	if _, isPG := e.Objects.(*objstore.Store); isPG {
+		return e.Objects // *objstore.Store reads ScenarioOverlay directly from ctx in SQL
+	}
+	return &overlayObjectLoader{base: e.Objects, ov: ov}
+}
+
+func (l *overlayObjectLoader) GetMany(ctx context.Context, ont *spec.CompiledOntology, refs []objstore.ObjectRef) (map[objstore.ObjectRef]*objstore.Object, error) {
+	base, err := l.base.GetMany(ctx, ont, refs)
+	if err != nil {
+		return nil, err
+	}
+	return objstore.OverlayGetMany(base, l.ov, refs), nil
+}
+
+func (l *overlayObjectLoader) Find(ctx context.Context, ont *spec.CompiledOntology, typ string, f objstore.Filter, page objstore.Page) ([]*objstore.Object, string, error) {
+	// Fetch unfiltered baseline objects of typ and apply overlay + filter in memory.
+	var all []*objstore.Object
+	tok := ""
+	for {
+		chunk, next, err := l.base.Find(ctx, ont, typ, objstore.Filter{}, objstore.Page{Size: 1000, Token: tok})
+		if err != nil {
+			return nil, "", err
+		}
+		all = append(all, chunk...)
+		if next == "" {
+			break
+		}
+		tok = next
+	}
+	merged := objstore.OverlaySlice(all, l.ov, typ)
+	ot := ont.ObjectTypes[typ]
+	var conds []objstore.Where
+	for k, v := range f.Eq {
+		conds = append(conds, objstore.Where{Eq: &objstore.Cmp{Field: k, Value: v}})
+	}
+	for k, vs := range f.In {
+		conds = append(conds, objstore.Where{In: &objstore.InCmp{Field: k, Values: vs}})
+	}
+	var w *objstore.Where
+	if len(conds) == 1 {
+		w = &conds[0]
+	} else if len(conds) > 1 {
+		w = &objstore.Where{And: conds}
+	}
+	size := page.Size
+	if size <= 0 {
+		size = 100
+	}
+	var matched []*objstore.Object
+	for _, o := range merged {
+		if page.Token != "" && o.Ref.PK <= page.Token {
+			continue
+		}
+		if w != nil && ot != nil {
+			ok, err := objstore.EvalWhere(ot, o.Props, w)
+			if err != nil {
+				return nil, "", err
+			}
+			if !ok {
+				continue
+			}
+		}
+		matched = append(matched, o)
+	}
+	nextTok := ""
+	if len(matched) > size {
+		matched = matched[:size]
+		nextTok = matched[size-1].Ref.PK
+	}
+	return matched, nextTok, nil
+}
+
+func (e *Engine) loadScenarioForApply(ctx context.Context, ont *spec.CompiledOntology, req ApplyRequest) (*objstore.ScenarioRecord, error) {
+	st, err := e.requireScenarios()
+	if err != nil {
+		return nil, err
+	}
+	rec, err := st.GetScenario(ctx, ont.APIName, req.ScenarioID)
+	if err != nil {
+		return nil, mapScenarioErr(err)
+	}
+	if !e.canAccessScenario(req.Actor, rec.Meta) {
+		return nil, apperr.New(http.StatusNotFound, "SCENARIO_NOT_FOUND", "scenario not found")
+	}
+	if req.Mode == ModeApply && rec.Meta.Status != objstore.ScenarioOpen {
+		if rec.Meta.Status == objstore.ScenarioSchemaOutdated {
+			return nil, apperr.New(http.StatusConflict, "SCENARIO_SCHEMA_OUTDATED",
+				"scenario %s is outdated due to breaking ontology schema changes", req.ScenarioID)
+		}
+		return nil, apperr.New(http.StatusConflict, "SCENARIO_NOT_OPEN",
+			"scenario %s is %s; only OPEN scenarios accept actions", req.ScenarioID, rec.Meta.Status)
+	}
+	if err := e.checkScenarioSchemaCompat(ctx, ont, rec); err != nil {
+		return nil, err
+	}
+	return rec, nil
+}
+
+func (e *Engine) applyToScenario(baseCtx context.Context, ont *spec.CompiledOntology, at *spec.ActionType,
+	req ApplyRequest, rec *objstore.ScenarioRecord, val Validation, edits []objstore.Edit, effects []PlannedEffect) (*ApplyResult, error) {
+
+	// Collect untouched baseline object references needed to capture their true baseline _version.
+	var untouched []objstore.ObjectRef
+	seen := map[objstore.ObjectRef]bool{}
+	note := func(r objstore.ObjectRef) {
+		if r.Type == "" || r.PK == "" || seen[r] {
+			return
+		}
+		if rec.Overlay != nil {
+			if _, already := rec.Overlay.Objects[r.Type][r.PK]; already {
+				return
+			}
+		}
+		seen[r] = true
+		untouched = append(untouched, r)
+	}
+	for _, ed := range edits {
+		note(ed.Ref)
+		if ed.Op == objstore.OpLink || ed.Op == objstore.OpUnlink {
+			note(ed.Target)
+		}
+	}
+	var baseline map[objstore.ObjectRef]*objstore.Object
+	if len(untouched) > 0 {
+		loaded, err := e.Objects.GetMany(baseCtx, ont, untouched)
+		if err != nil {
+			return nil, err
+		}
+		baseline = loaded
+	}
+
+	dirtyObjs, dirtyLinks, _, err := objstore.FoldScenarioEdits(ont, rec.Overlay, edits, baseline)
+	if err != nil {
+		return nil, mapCommitErr(err)
+	}
+
+	var effectsRaw json.RawMessage
+	if len(effects) > 0 {
+		b, err := json.Marshal(effects)
+		if err != nil {
+			return nil, err
+		}
+		effectsRaw = b
+	}
+	actionRID := newActionRID()
+	entry := objstore.ScenarioActionEntry{
+		ScenarioID:     req.ScenarioID,
+		ActionRID:      actionRID,
+		ActionType:     at.APIName,
+		ActorID:        req.Actor.ID,
+		Parameters:     req.Parameters,
+		Edits:          edits,
+		PlannedEffects: effectsRaw,
+	}
+	if _, err := e.Scenarios.AppendScenarioAction(baseCtx, ont.APIName, req.ScenarioID, entry, dirtyObjs, dirtyLinks); err != nil {
+		return nil, mapScenarioErr(err)
+	}
+	return &ApplyResult{
+		ActionRID:       actionRID,
+		ScenarioID:      req.ScenarioID,
+		Status:          StatusScenarioApplied,
+		OntologyVersion: ont.Version,
+		Validation:      val,
+		Edits:           summarize(edits),
+	}, nil
+}
+
+// ---------- Scenario HTTP Handlers ----------
+
+func (h *Handler) createScenario(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.prepare(w, r)
+	if !ok {
+		return
+	}
+	var req CreateScenarioRequest
+	if r.ContentLength != 0 {
+		if err := decode(w, r, &req); err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+	}
+	meta, err := h.Engine.CreateScenario(r.Context(), actor, req)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, meta)
+}
+
+func (h *Handler) listScenarios(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.prepare(w, r)
+	if !ok {
+		return
+	}
+	list, err := h.Engine.ListScenarios(r.Context(), h.Ontology, actor)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"data": list})
+}
+
+func (h *Handler) getScenario(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.prepare(w, r)
+	if !ok {
+		return
+	}
+	detail, err := h.Engine.GetScenarioDetail(r.Context(), h.Ontology, chi.URLParam(r, "scenarioId"), actor)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, detail)
+}
+
+func (h *Handler) proposeScenario(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.prepare(w, r)
+	if !ok {
+		return
+	}
+	meta, err := h.Engine.ProposeScenario(r.Context(), h.Ontology, chi.URLParam(r, "scenarioId"), actor)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, meta)
+}
+
+func (h *Handler) commitScenario(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.prepare(w, r)
+	if !ok {
+		return
+	}
+	res, err := h.Engine.CommitScenario(r.Context(), h.Ontology, chi.URLParam(r, "scenarioId"), actor)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) discardScenario(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.prepare(w, r)
+	if !ok {
+		return
+	}
+	meta, err := h.Engine.DiscardScenario(r.Context(), h.Ontology, chi.URLParam(r, "scenarioId"), actor)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, meta)
+}

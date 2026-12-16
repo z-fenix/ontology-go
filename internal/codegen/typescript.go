@@ -64,8 +64,14 @@ func union(values []string) string {
 }
 
 // tsType maps a property or parameter base type to TypeScript. Decimals are strings (exact),
-// dates/timestamps are ISO strings, arrays/structs are JSON.
+// dates/timestamps are ISO strings, geopoints are GeoPoint, and typed structs render inline fields.
 func tsType(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Constraints, valueType string) string {
+	return tsTypeWithFields(ont, t, c, valueType, nil, nil, false)
+}
+
+func tsTypeWithFields(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Constraints, valueType string,
+	fields map[string]*spec.StructField, fieldOrder []string, isInput bool) string {
+
 	if len(c.Enum) == 0 && valueType != "" {
 		if vt := ont.ValueTypes[valueType]; vt != nil {
 			c = vt.Constraints
@@ -89,7 +95,31 @@ func tsType(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Constraints, valu
 	case spec.TBoolean:
 		return "boolean"
 	case spec.TGeoPoint:
-		return "{ lat: number; lon: number }"
+		return "GeoPoint"
+	case spec.TStruct:
+		if len(fields) == 0 {
+			return "Record<string, unknown>"
+		}
+		order := fieldOrder
+		if len(order) == 0 {
+			order = sortedKeys(fields)
+		}
+		var parts []string
+		for _, fn := range order {
+			sf := fields[fn]
+			if sf == nil {
+				continue
+			}
+			ft := tsTypeWithFields(ont, sf.Type, sf.Constraints, sf.ValueType, sf.Fields, sf.FieldOrder, isInput)
+			if sf.Required {
+				parts = append(parts, fmt.Sprintf("%s: %s", key(fn), ft))
+			} else if isInput {
+				parts = append(parts, fmt.Sprintf("%s?: %s", key(fn), ft))
+			} else {
+				parts = append(parts, fmt.Sprintf("%s?: %s | null", key(fn), ft))
+			}
+		}
+		return "{ " + strings.Join(parts, "; ") + " }"
 	case spec.TArray:
 		if t.Elem != nil {
 			el := tsType(ont, *t.Elem, spec.Constraints{}, "")
@@ -103,6 +133,35 @@ func tsType(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Constraints, valu
 		return "number[]"
 	}
 	return "unknown"
+}
+
+func tsFunctionDataType(ont *spec.CompiledOntology, dt spec.FunctionDataType, c spec.Constraints, valueType string,
+	fields map[string]*spec.StructField, fieldOrder []string, ifaceImplUnion map[string]string, isInput bool) string {
+
+	switch dt.Kind {
+	case spec.FKindObjectRef:
+		if dt.Interface != "" {
+			u := ifaceImplUnion[dt.Interface]
+			if u == "" {
+				u = "string"
+			}
+			return "ObjectRef<" + u + ">"
+		}
+		return "PK"
+	case spec.FKindObjectRefList:
+		if dt.Interface != "" {
+			u := ifaceImplUnion[dt.Interface]
+			if u == "" {
+				u = "string"
+			}
+			return "Array<ObjectRef<" + u + ">>"
+		}
+		return "PK[]"
+	case spec.FKindObjectSet:
+		return "ObjectSetDef | ObjectSetExpr<any, any>"
+	default:
+		return tsTypeWithFields(ont, dt.Value, c, valueType, fields, fieldOrder, isInput)
+	}
 }
 
 func doc(b *bytes.Buffer, indent string, lines ...string) {
@@ -153,6 +212,7 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		quote(ont.APIName), ont.Version, quote(ont.Checksum))
 
 	seen := map[string]string{}
+	typeNameOf := map[string]string{}
 	types := sortedKeys(ont.ObjectTypes)
 	for _, name := range types {
 		tn := typeName(name)
@@ -160,6 +220,10 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			return nil, fmt.Errorf("object types %q and %q map to the same TypeScript name %q", prev, name, tn)
 		}
 		seen[tn] = name
+		typeNameOf[name] = tn
+	}
+	for _, name := range types {
+		tn := typeNameOf[name]
 		ot := ont.ObjectTypes[name]
 		doc(&b, "", ot.DisplayName, "Primary key: "+ot.PrimaryKey+".")
 		fmt.Fprintf(&b, "export interface %sProperties {\n", tn)
@@ -179,16 +243,90 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 				notes = append(notes, "RFC 3339 timestamp.")
 			}
 			doc(&b, "  ", notes...)
-			fmt.Fprintf(&b, "  %s: %s | null;\n", key(pn), tsType(ont, p.Type, p.Constraints, p.ValueType))
+			fmt.Fprintf(&b, "  %s: %s | null;\n", key(pn), tsTypeWithFields(ont, p.Type, p.Constraints, p.ValueType, p.Fields, p.FieldOrder, false))
 		}
 		b.WriteString("}\n")
+		var dottedPaths []string
+		for _, pn := range ot.PropertyOrder {
+			p := ot.Properties[pn]
+			dottedPaths = appendFieldNames(dottedPaths, pn, p.Fields, p.FieldOrder)
+		}
 		navs := ont.NavigationNames(name)
 		linkType := "never"
 		if len(navs) > 0 {
 			linkType = union(navs)
 		}
 		fmt.Fprintf(&b, "export type %sLink = %s;\n", tn, linkType)
+		var linkBranches []string
+		for _, nav := range navs {
+			n, ok := ont.Navigate(name, nav)
+			if !ok || typeNameOf[n.Target] == "" {
+				continue
+			}
+			linkBranches = append(linkBranches, fmt.Sprintf("{ path: %s; where?: %sWhere }", quote(nav), typeNameOf[n.Target]))
+		}
+		fieldExpr := "keyof " + tn + "Properties & string"
+		if len(dottedPaths) > 0 {
+			fmt.Fprintf(&b, "export type %sField = (%s) | %s;\n", tn, fieldExpr, union(dottedPaths))
+			fieldExpr = tn + "Field"
+		}
+		fmt.Fprintf(&b, "export type %sWhere =\n  | ScalarWhere<%s>\n  | { and: %sWhere[] }\n  | { or: %sWhere[] }\n  | { not: %sWhere }",
+			tn, fieldExpr, tn, tn, tn)
+		if len(linkBranches) > 0 {
+			fmt.Fprintf(&b, "\n  | { link: %s }", strings.Join(linkBranches, " | "))
+		}
+		b.WriteString(";\n")
 		fmt.Fprintf(&b, "export type %s = OntologyObject<%s, %sProperties>;\n\n", tn, quote(name), tn)
+	}
+
+	ifaces := sortedKeys(ont.InterfaceTypes)
+	ifaceTypeOf := map[string]string{}
+	ifaceImplUnion := map[string]string{}
+	for _, iname := range ifaces {
+		it := ont.InterfaceTypes[iname]
+		itn := typeName(iname)
+		if _, dup := seen[itn]; dup {
+			itn = typeName("Interface_" + iname)
+		}
+		if prev, dup := seen[itn]; dup {
+			return nil, fmt.Errorf("interface types %q and %q map to the same TypeScript name %q", prev, iname, itn)
+		}
+		seen[itn] = iname
+		ifaceTypeOf[iname] = itn
+		var impls []string
+		for _, otName := range types {
+			if ont.ObjectTypes[otName].ImplementsInterface(iname) {
+				impls = append(impls, otName)
+			}
+		}
+		if len(impls) > 0 {
+			ifaceImplUnion[iname] = union(impls)
+		} else {
+			ifaceImplUnion[iname] = "string"
+		}
+		doc(&b, "", it.DisplayName, "Interface "+iname+".")
+		fmt.Fprintf(&b, "export interface %sProperties {\n", itn)
+		for _, pn := range it.PropertyOrder {
+			p := it.Properties[pn]
+			if p.Type.Base == spec.TVector {
+				continue
+			}
+			fmt.Fprintf(&b, "  %s: %s | null;\n", key(pn), tsTypeWithFields(ont, p.Type, p.Constraints, p.ValueType, p.Fields, p.FieldOrder, false))
+		}
+		b.WriteString("}\n")
+		var dottedPaths []string
+		for _, pn := range it.PropertyOrder {
+			p := it.Properties[pn]
+			dottedPaths = appendFieldNames(dottedPaths, pn, p.Fields, p.FieldOrder)
+		}
+		ifFieldExpr := "keyof " + itn + "Properties & string"
+		if len(dottedPaths) > 0 {
+			fmt.Fprintf(&b, "export type %sField = (%s) | %s;\n", itn, ifFieldExpr, union(dottedPaths))
+			ifFieldExpr = itn + "Field"
+		}
+		fmt.Fprintf(&b, "export type %sWhere =\n  | ScalarWhere<%s>\n  | { and: %sWhere[] }\n  | { or: %sWhere[] }\n  | { not: %sWhere };\n",
+			itn, ifFieldExpr, itn, itn, itn)
+		fmt.Fprintf(&b, "export type %s = OntologyObject<%s, %sProperties>;\n\n", itn, ifaceImplUnion[iname], itn)
 	}
 
 	actions := sortedKeys(ont.ActionTypes)
@@ -229,30 +367,78 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		b.WriteString("}\n\n")
 	}
 
+	functions := sortedKeys(ont.FunctionTypes)
+	fnTypeOf := map[string]string{}
+	for _, fname := range functions {
+		ft := ont.FunctionTypes[fname]
+		fn := typeName("Fn_" + strings.ToUpper(fname[:1]) + fname[1:])
+		if prev, dup := seen[fn+"Params"]; dup {
+			return nil, fmt.Errorf("function types %q and %q map to the same TypeScript name %q", prev, fname, fn+"Params")
+		}
+		seen[fn+"Params"] = fname
+		fnTypeOf[fname] = fn
+		doc(&b, "", ft.DisplayName, ft.Description)
+		fmt.Fprintf(&b, "export interface %sParams {\n", fn)
+		for _, pn := range ft.ParamOrder {
+			fp := ft.Parameters[pn]
+			opt := "?"
+			if fp.Required && fp.Default == nil {
+				opt = ""
+			}
+			t := tsFunctionDataType(ont, fp.Type, fp.Constraints, fp.ValueType, fp.Fields, fp.FieldOrder, ifaceImplUnion, true)
+			fmt.Fprintf(&b, "  %s%s: %s;\n", key(pn), opt, t)
+		}
+		b.WriteString("}\n")
+		outT := tsFunctionDataType(ont, ft.Output.Type, spec.Constraints{}, "", ft.Output.Fields, ft.Output.FieldOrder, ifaceImplUnion, false)
+		fmt.Fprintf(&b, "export type %sOutput = %s;\n\n", fn, outT)
+	}
+
 	b.WriteString("export interface OntologyClient {\n  readonly objects: {\n")
 	for _, name := range types {
-		tn := typeName(name)
-		fmt.Fprintf(&b, "    readonly %s: ObjectSet<%s, %sProperties, %sLink>;\n", key(name), quote(name), tn, tn)
+		tn := typeNameOf[name]
+		fmt.Fprintf(&b, "    readonly %s: ObjectSet<%s, %sProperties, %sLink, %sWhere>;\n", key(name), quote(name), tn, tn, tn)
+	}
+	b.WriteString("  };\n  readonly interfaces: {\n")
+	for _, iname := range ifaces {
+		itn := ifaceTypeOf[iname]
+		fmt.Fprintf(&b, "    readonly %s: InterfaceSet<%sProperties, %sWhere, %s>;\n", key(iname), itn, itn, ifaceImplUnion[iname])
+	}
+	b.WriteString("  };\n  readonly objectSets: ObjectSetClient;\n  readonly scenarios: ScenarioClient;\n  readonly attachments: AttachmentClient;\n  readonly functions: {\n")
+	for _, fname := range functions {
+		fn := fnTypeOf[fname]
+		fmt.Fprintf(&b, "    readonly %s: QueryFunction<%sParams, %sOutput>;\n", key(fname), fn, fn)
 	}
 	b.WriteString("  };\n  readonly actions: {\n")
 	for _, name := range actions {
 		an := typeName(strings.ToUpper(name[:1]) + name[1:])
 		fmt.Fprintf(&b, "    readonly %s: Action<%sParams>;\n", key(name), an)
 	}
-	b.WriteString("  };\n}\n\n")
+	b.WriteString("  };\n  /** Returns a client whose reads, function executions, and action applies run inside Copy-on-Write scenarioId. */\n  withScenario(scenarioId: string): OntologyClient;\n}\n\n")
 
-	b.WriteString("/** Creates a typed client for this ontology. */\n")
-	b.WriteString("export function createClient(options: ClientOptions): OntologyClient {\n")
-	b.WriteString("  const t = new Transport(options, ONTOLOGY);\n  return {\n    objects: {\n")
+	b.WriteString("function buildClient(t: Transport): OntologyClient {\n  return {\n    objects: {\n")
 	for _, name := range types {
-		tn := typeName(name)
-		fmt.Fprintf(&b, "      %s: new ObjectSet<%s, %sProperties, %sLink>(t, %s),\n", key(name), quote(name), tn, tn, quote(name))
+		tn := typeNameOf[name]
+		fmt.Fprintf(&b, "      %s: new ObjectSet<%s, %sProperties, %sLink, %sWhere>(t, %s),\n", key(name), quote(name), tn, tn, tn, quote(name))
+	}
+	b.WriteString("    },\n    interfaces: {\n")
+	for _, iname := range ifaces {
+		itn := ifaceTypeOf[iname]
+		fmt.Fprintf(&b, "      %s: new InterfaceSet<%sProperties, %sWhere, %s>(t, %s),\n", key(iname), itn, itn, ifaceImplUnion[iname], quote(iname))
+	}
+	b.WriteString("    },\n    objectSets: new ObjectSetClient(t),\n    scenarios: new ScenarioClient(t),\n    attachments: new AttachmentClient(t),\n    functions: {\n")
+	for _, fname := range functions {
+		fn := fnTypeOf[fname]
+		fmt.Fprintf(&b, "      %s: new QueryFunction<%sParams, %sOutput>(t, %s),\n", key(fname), fn, fn, quote(fname))
 	}
 	b.WriteString("    },\n    actions: {\n")
 	for _, name := range actions {
 		an := typeName(strings.ToUpper(name[:1]) + name[1:])
 		fmt.Fprintf(&b, "      %s: new Action<%sParams>(t, %s),\n", key(name), an, quote(name))
 	}
-	b.WriteString("    },\n  };\n}\n")
+	b.WriteString("    },\n    withScenario: (scenarioId: string) => buildClient(t.withScenario(scenarioId)),\n  };\n}\n\n")
+
+	b.WriteString("/** Creates a typed client for this ontology. */\n")
+	b.WriteString("export function createClient(options: ClientOptions): OntologyClient {\n")
+	b.WriteString("  return buildClient(new Transport(options, ONTOLOGY));\n}\n")
 	return b.Bytes(), nil
 }

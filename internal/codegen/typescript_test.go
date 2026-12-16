@@ -43,18 +43,26 @@ func TestTypeScriptTypes(t *testing.T) {
 		"certifications: string[] | null;",
 		"priority: number | null;",
 		"CONFIDENTIAL: null when your clearance is lower.",
-		// links
+		// links & typed recursive Where
 		`export type WorkOrderLink = "aircraft" | "technician";`,
 		`export type AircraftLink = "parts" | "workOrders";`,
+		`| { link: { path: "aircraft"; where?: AircraftWhere } | { path: "technician"; where?: TechnicianWhere } };`,
 		`export type WorkOrder = OntologyObject<"WorkOrder", WorkOrderProperties>;`,
+		// interfaces
+		"export interface StatusTrackedProperties {",
+		`export type StatusTracked = OntologyObject<"Aircraft" | "WorkOrder", StatusTrackedProperties>;`,
 		// actions: required vs optional, objectRef as PK
 		"export interface AssignWorkOrderParams {",
 		"  workOrder: PK;",
 		"  note?: string;",
 		"export interface GroundAircraftParams {",
 		"Precondition: 只有 OPEN 状态的工单可以指派",
-		// client wiring
-		`WorkOrder: new ObjectSet<"WorkOrder", WorkOrderProperties, WorkOrderLink>(t, "WorkOrder"),`,
+		// client wiring + search methods
+		"hybridSearch(req: HybridSearchRequest<W>): Promise<SearchResultPage<T, P>>",
+		`WorkOrder: new ObjectSet<"WorkOrder", WorkOrderProperties, WorkOrderLink, WorkOrderWhere>(t, "WorkOrder"),`,
+		`StatusTracked: new InterfaceSet<StatusTrackedProperties, StatusTrackedWhere, "Aircraft" | "WorkOrder">(t, "StatusTracked"),`,
+		"objectSets: new ObjectSetClient(t),",
+		"export class ObjectSetExpr<T extends string = string, P = Record<string, unknown>> {",
 		"assignWorkOrder: new Action<AssignWorkOrderParams>(t, \"assignWorkOrder\"),",
 		"export function createClient(options: ClientOptions): OntologyClient {",
 	} {
@@ -82,5 +90,66 @@ func TestNamesAreSanitized(t *testing.T) {
 	}
 	if key("tail-no") != `"tail-no"` || key("tailNo") != "tailNo" {
 		t.Errorf("key: %q %q", key("tail-no"), key("tailNo"))
+	}
+}
+
+func TestTypeScriptM3Features(t *testing.T) {
+	ont := example(t)
+	ont.ObjectTypes["Aircraft"].Properties["location"] = &spec.Property{
+		APIName:     "location",
+		Type:        spec.TypeRef{Base: spec.TGeoPoint},
+		Sensitivity: spec.SensInternal,
+	}
+	ont.ObjectTypes["Aircraft"].Properties["hangarSpec"] = &spec.Property{
+		APIName:     "hangarSpec",
+		Type:        spec.TypeRef{Base: spec.TStruct},
+		Sensitivity: spec.SensInternal,
+		FieldOrder:  []string{"bay", "maxSpanM"},
+		Fields: map[string]*spec.StructField{
+			"bay":      {APIName: "bay", Type: spec.TypeRef{Base: spec.TString}, Required: true},
+			"maxSpanM": {APIName: "maxSpanM", Type: spec.TypeRef{Base: spec.TDouble}},
+		},
+	}
+	ont.ObjectTypes["Aircraft"].PropertyOrder = append(ont.ObjectTypes["Aircraft"].PropertyOrder, "location", "hangarSpec")
+	ont.FunctionTypes = map[string]*spec.FunctionType{
+		"estimateFleetCost": {
+			APIName:    "estimateFleetCost",
+			ParamOrder: []string{"orders", "center"},
+			Parameters: map[string]*spec.FunctionParam{
+				"orders": {APIName: "orders", Type: spec.FunctionDataType{Kind: spec.FKindObjectSet, ObjectType: "WorkOrder"}, Required: true},
+				"center": {APIName: "center", Type: spec.FunctionDataType{Kind: spec.FKindValue, Value: spec.TypeRef{Base: spec.TGeoPoint}}},
+			},
+			Output: spec.FunctionOutput{
+				Type:       spec.FunctionDataType{Kind: spec.FKindValue, Value: spec.TypeRef{Base: spec.TStruct}},
+				FieldOrder: []string{"totalUsd"},
+				Fields: map[string]*spec.StructField{
+					"totalUsd": {APIName: "totalUsd", Type: spec.TypeRef{Base: spec.TDouble}, Required: true},
+				},
+			},
+		},
+	}
+	raw, err := TypeScript(ont, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := string(raw)
+	for _, want := range []string{
+		"location: GeoPoint | null;",
+		"hangarSpec: { bay: string; maxSpanM?: number | null } | null;",
+		`export type AircraftField = (keyof AircraftProperties & string) | "hangarSpec.bay" | "hangarSpec.maxSpanM";`,
+		"withinDistance: { field: F; center: GeoPoint; distanceMeters: number }",
+		"withinBoundingBox: { field: F; topLeft: GeoPoint; bottomRight: GeoPoint }",
+		"export interface Fn_EstimateFleetCostParams {",
+		"orders: ObjectSetDef | ObjectSetExpr<any, any>;",
+		"center?: GeoPoint;",
+		"export type Fn_EstimateFleetCostOutput = { totalUsd: number };",
+		`estimateFleetCost: new QueryFunction<Fn_EstimateFleetCostParams, Fn_EstimateFleetCostOutput>(t, "estimateFleetCost"),`,
+		"scenarios: new ScenarioClient(t),",
+		"attachments: new AttachmentClient(t),",
+		"withScenario(scenarioId: string): OntologyClient;",
+	} {
+		if !strings.Contains(ts, want) {
+			t.Errorf("generated TS M3 SDK lacks:\n  %s", want)
+		}
 	}
 }

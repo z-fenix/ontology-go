@@ -24,7 +24,7 @@ var systemColumns = []string{
 	`"_version" BIGINT NOT NULL DEFAULT 1`,
 	`"_source_ts" TIMESTAMPTZ`,
 	`"_edit_ts" TIMESTAMPTZ`,
-	`"_edited_props" TEXT[] NOT NULL DEFAULT '{}'`,
+	`"_edited_props" JSONB NOT NULL DEFAULT '{}'::jsonb`,
 	`"_deleted" BOOLEAN NOT NULL DEFAULT false`,
 	`"_created_at" TIMESTAMPTZ NOT NULL DEFAULT now()`,
 	`"_updated_at" TIMESTAMPTZ NOT NULL DEFAULT now()`,
@@ -48,8 +48,9 @@ func tableIdent(name string) string {
 // Note: spec.Property.Column is the column in the *source* table, not this one.
 func ColumnName(p *spec.Property) string { return spec.ToSnake(p.APIName) }
 
-// Stored reports whether a property is materialized in PostgreSQL (vectors live only in the search index).
-func Stored(p *spec.Property) bool { return p.Type.Base != spec.TVector }
+// Stored reports whether a property is materialized in PostgreSQL (vectors live only in the search index,
+// and derived properties are computed at query time).
+func Stored(p *spec.Property) bool { return p.Type.Base != spec.TVector && !p.IsDerived() }
 
 // PGType maps an ontology type to a PostgreSQL column type.
 func PGType(t spec.TypeRef) (string, error) {
@@ -158,6 +159,9 @@ func linkDDL(ont *spec.CompiledOntology) ([]string, error) {
 	var stmts []string
 	for _, name := range sortedKeys(ont.LinkTypes) {
 		lt := ont.LinkTypes[name]
+		if lt.IsVirtual() {
+			continue
+		}
 		if isManyToMany(lt) {
 			stmts = append(stmts, createLinkTable(lt)...)
 			continue
@@ -216,8 +220,11 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 	stmts := []string{"CREATE SCHEMA IF NOT EXISTS " + ident(Schema)}
 	for _, name := range sortedKeys(new.ObjectTypes) {
 		ot := new.ObjectTypes[name]
+		if ot.IsVirtual() {
+			continue
+		}
 		var prev *spec.ObjectType
-		if old != nil {
+		if old != nil && !old.ObjectTypes[name].IsVirtual() {
 			prev = old.ObjectTypes[name]
 		}
 		if prev == nil {

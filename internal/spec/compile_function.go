@@ -1,0 +1,347 @@
+package spec
+
+import (
+	"fmt"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+type rawStructField struct {
+	Type        string      `yaml:"type"`
+	Required    bool        `yaml:"required"`
+	ValueType   string      `yaml:"valueType"`
+	Constraints Constraints `yaml:"constraints"`
+}
+
+// compileStructFields parses and validates `fields:` on a struct property, parameter, or output (OT020).
+func (c *compiler) compileStructFields(f string, parentNode *yaml.Node, p string, base BaseType, depth int) (map[string]*StructField, []string) {
+	fieldsNode := fieldNode(parentNode, "fields")
+	if fieldsNode == nil {
+		return nil, nil
+	}
+	if base != TStruct {
+		c.errf("OT020", fieldPos(f, parentNode, "fields"), p+".fields", "fields can only be declared when type is struct (got %s)", base)
+		return nil, nil
+	}
+	if depth > MaxStructDepth {
+		c.errf("OT020", posOf(f, fieldsNode), p+".fields", "struct fields exceed maximum nesting depth %d", MaxStructDepth)
+		return nil, nil
+	}
+	if fieldsNode.Kind != yaml.MappingNode || len(fieldsNode.Content) == 0 {
+		c.errf("OT020", posOf(f, fieldsNode), p+".fields", "fields must be a non-empty mapping of fieldName -> definition")
+		return nil, nil
+	}
+	fields := map[string]*StructField{}
+	var order []string
+	for _, e := range mapEntries(fieldsNode) {
+		name := e.key.Value
+		fp := p + ".fields." + name
+		if !reMemberName.MatchString(name) {
+			c.errf("OT020", posOf(f, e.key), fp, "struct field name %q must match %s", name, reMemberName)
+			continue
+		}
+		if _, dup := fields[name]; dup {
+			c.errf("G002", posOf(f, e.key), fp, "duplicate struct field %q", name)
+			continue
+		}
+		var rf rawStructField
+		if e.val.Kind == yaml.ScalarNode {
+			rf.Type = e.val.Value
+		} else {
+			c.checkKeys(f, e.val, fp, "type", "required", "valueType", "constraints", "fields")
+			if !c.decode(f, e.val, &rf, fp) {
+				continue
+			}
+		}
+		tr, err := ParseTypeRef(rf.Type)
+		if err != nil || tr.Base == TVector {
+			if err != nil {
+				c.errf("OT020", posOf(f, e.val), fp+".type", "invalid struct field type: %v", err)
+			} else {
+				c.errf("OT020", posOf(f, e.val), fp+".type", "struct fields cannot have vector type %q", rf.Type)
+			}
+			continue
+		}
+		if rf.ValueType != "" {
+			vt, ok := c.out.ValueTypes[rf.ValueType]
+			switch {
+			case !ok:
+				c.errf("OT003", fieldPos(f, e.val, "valueType"), fp+".valueType", "valueType %q not found%s", rf.ValueType, didYouMean(rf.ValueType, keys(c.out.ValueTypes)))
+			case vt.BaseType != tr.Base:
+				c.errf("OT003", fieldPos(f, e.val, "valueType"), fp+".valueType", "valueType %q has baseType %s but field type is %s", rf.ValueType, vt.BaseType, tr)
+			}
+		}
+		for _, is := range checkConstraints(tr.Base, rf.Constraints) {
+			c.errf(is.code, fieldPos(f, e.val, "constraints"), fp+".constraints", "%s", is.msg)
+		}
+		sf := &StructField{
+			APIName:     name,
+			Type:        tr,
+			Required:    rf.Required,
+			ValueType:   rf.ValueType,
+			Constraints: rf.Constraints,
+		}
+		if e.val.Kind == yaml.MappingNode {
+			sf.Fields, sf.FieldOrder = c.compileStructFields(f, e.val, fp, tr.Base, depth+1)
+		}
+		fields[name] = sf
+		order = append(order, name)
+	}
+	return fields, order
+}
+
+// cloneStructFields makes a deep copy of a StructField map (used when inheriting from SharedProperty).
+func cloneStructFields(in map[string]*StructField, order []string) (map[string]*StructField, []string) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]*StructField, len(in))
+	for k, v := range in {
+		cp := *v
+		cp.Fields, cp.FieldOrder = cloneStructFields(v.Fields, v.FieldOrder)
+		out[k] = &cp
+	}
+	ord := append([]string(nil), order...)
+	return out, ord
+}
+
+// structFieldsCompatible checks whether impl satisfies iface's declared struct fields (IM002).
+func structFieldsCompatible(iface, impl map[string]*StructField) error {
+	if len(iface) == 0 {
+		return nil // interface left struct untyped
+	}
+	if len(impl) == 0 {
+		return fmt.Errorf("interface declares typed struct fields, so implementing property must also declare matching fields")
+	}
+	for fname, ifield := range iface {
+		of := impl[fname]
+		if of == nil {
+			return fmt.Errorf("missing struct field %q", fname)
+		}
+		if of.Type.String() != ifield.Type.String() {
+			return fmt.Errorf("struct field %q has type %s, want %s", fname, of.Type, ifield.Type)
+		}
+		if ifield.Required && !of.Required {
+			return fmt.Errorf("struct field %q must be required", fname)
+		}
+		if err := structFieldsCompatible(ifield.Fields, of.Fields); err != nil {
+			return fmt.Errorf("struct field %q: %w", fname, err)
+		}
+	}
+	return nil
+}
+
+type rawFunctionParam struct {
+	Type        string      `yaml:"type"`
+	Required    bool        `yaml:"required"`
+	Default     any         `yaml:"default"`
+	ValueType   string      `yaml:"valueType"`
+	Constraints Constraints `yaml:"constraints"`
+}
+
+type rawFunctionOutput struct {
+	Type string `yaml:"type"`
+}
+
+type rawFunctionType struct {
+	APIName     string          `yaml:"apiName"`
+	DisplayName string          `yaml:"displayName"`
+	Description string          `yaml:"description"`
+	Function    *ActionFunction `yaml:"function"`
+	Webhooks    []string        `yaml:"webhooks"`
+	AI          FunctionAI      `yaml:"ai"`
+}
+
+func (c *compiler) addFunctionType(f *File, n *yaml.Node) {
+	var r rawFunctionType
+	if c.decode(f.Path, n, &r, "functionType") {
+		c.functionTypes = append(c.functionTypes, located[rawFunctionType]{r, n, f.Path})
+	}
+}
+
+func (c *compiler) parseFunctionDataType(raw string, allowObjectSet bool) (FunctionDataType, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return FunctionDataType{}, fmt.Errorf("type is required")
+	}
+	parseTarget := func(kind FunctionDataKind, inner string) (FunctionDataType, error) {
+		inner = strings.TrimSpace(inner)
+		if strings.HasPrefix(inner, "@") {
+			iname := inner[1:]
+			if c.out.InterfaceTypes[iname] == nil {
+				return FunctionDataType{}, fmt.Errorf("unknown interface type %q%s", iname, didYouMean(iname, keys(c.out.InterfaceTypes)))
+			}
+			return FunctionDataType{Kind: kind, Interface: iname}, nil
+		}
+		if c.out.ObjectTypes[inner] == nil {
+			return FunctionDataType{}, fmt.Errorf("unknown object type %q%s", inner, didYouMean(inner, keys(c.out.ObjectTypes)))
+		}
+		return FunctionDataType{Kind: kind, ObjectType: inner}, nil
+	}
+	switch {
+	case strings.HasPrefix(s, "objectRef<") && strings.HasSuffix(s, ">"):
+		return parseTarget(FKindObjectRef, s[len("objectRef<"):len(s)-1])
+	case strings.HasPrefix(s, "objectRefList<") && strings.HasSuffix(s, ">"):
+		return parseTarget(FKindObjectRefList, s[len("objectRefList<"):len(s)-1])
+	case strings.HasPrefix(s, "objectSet<") && strings.HasSuffix(s, ">"):
+		if !allowObjectSet {
+			return FunctionDataType{}, fmt.Errorf("objectSet<...> is only valid as a function parameter, not as an output type")
+		}
+		return parseTarget(FKindObjectSet, s[len("objectSet<"):len(s)-1])
+	}
+	tr, err := ParseTypeRef(s)
+	if err != nil {
+		return FunctionDataType{}, err
+	}
+	if tr.Base == TVector {
+		return FunctionDataType{}, fmt.Errorf("vector types are not permitted in function signatures")
+	}
+	return FunctionDataType{Kind: FKindValue, Value: tr}, nil
+}
+
+func (c *compiler) compileFunctionType(l located[rawFunctionType]) {
+	r, f, n := l.v, l.file, l.node
+	p := "functionTypes." + r.APIName
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "parameters", "output", "function", "webhooks", "ai")
+	if !reMemberName.MatchString(r.APIName) {
+		c.errf("FT001", fieldPos(f, n, "apiName"), p+".apiName", "functionType apiName %q must match %s", r.APIName, reMemberName)
+	}
+	if c.out.FunctionTypes == nil {
+		c.out.FunctionTypes = map[string]*FunctionType{}
+	}
+	if prev, dup := c.out.FunctionTypes[r.APIName]; dup {
+		c.errf("FT001", posOf(f, n), p, "duplicate functionType %q (first defined at %s)", r.APIName, prev.Pos)
+		return
+	}
+	if r.Function == nil {
+		c.errf("FT001", posOf(f, n), p+".function", "functionType %q requires a function block (runtime and ref)", r.APIName)
+	} else {
+		fnNode := fieldNode(n, "function")
+		if fnNode != nil {
+			c.checkKeys(f, fnNode, p+".function", "runtime", "ref", "webhooks")
+		}
+		if r.Function.Runtime != "go" && r.Function.Runtime != "typescript" && r.Function.Runtime != "python" {
+			c.errf("FT001", fieldPos(f, n, "function"), p+".function.runtime", "function runtime must be go, typescript or python; got %q", r.Function.Runtime)
+		}
+		if strings.TrimSpace(r.Function.Ref) == "" {
+			c.errf("FT001", fieldPos(f, n, "function"), p+".function.ref", "function.ref is required")
+		}
+	}
+
+	ft := &FunctionType{
+		APIName:     r.APIName,
+		DisplayName: r.DisplayName,
+		Description: r.Description,
+		Parameters:  map[string]*FunctionParam{},
+		Webhooks:    r.Webhooks,
+		AI:          r.AI,
+		Pos:         posOf(f, n),
+	}
+	if ft.DisplayName == "" {
+		ft.DisplayName = r.APIName
+	}
+	if r.Function != nil {
+		ft.Function = *r.Function
+	}
+
+	// Parameters (in YAML declaration order).
+	if paramsNode := fieldNode(n, "parameters"); paramsNode != nil {
+		if paramsNode.Kind != yaml.MappingNode {
+			c.errf("G005", posOf(f, paramsNode), p+".parameters", "parameters must be a mapping")
+		} else {
+			for _, e := range mapEntries(paramsNode) {
+				pname := e.key.Value
+				pp := p + ".parameters." + pname
+				if !reMemberName.MatchString(pname) {
+					c.errf("G003", posOf(f, e.key), pp, "parameter name %q must match %s", pname, reMemberName)
+					continue
+				}
+				var rp rawFunctionParam
+				if e.val.Kind == yaml.ScalarNode {
+					rp.Type = e.val.Value
+				} else {
+					c.checkKeys(f, e.val, pp, "type", "required", "default", "valueType", "constraints", "fields")
+					if !c.decode(f, e.val, &rp, pp) {
+						continue
+					}
+				}
+				dt, err := c.parseFunctionDataType(rp.Type, true)
+				if err != nil {
+					c.errf("FT002", posOf(f, e.val), pp+".type", "invalid parameter type %q: %v", rp.Type, err)
+					continue
+				}
+				fp := &FunctionParam{
+					APIName:     pname,
+					Type:        dt,
+					Required:    rp.Required,
+					Default:     rp.Default,
+					ValueType:   rp.ValueType,
+					Constraints: rp.Constraints,
+					Pos:         posOf(f, e.key),
+				}
+				if dt.Kind == FKindValue {
+					if fp.ValueType != "" {
+						vt, ok := c.out.ValueTypes[fp.ValueType]
+						if !ok || vt.BaseType != dt.Value.Base {
+							c.errf("OT003", fieldPos(f, e.val, "valueType"), pp+".valueType", "valueType %q not found or baseType mismatch", fp.ValueType)
+						}
+					}
+					for _, is := range checkConstraints(dt.Value.Base, fp.Constraints) {
+						c.errf(is.code, fieldPos(f, e.val, "constraints"), pp+".constraints", "%s", is.msg)
+					}
+					if e.val.Kind == yaml.MappingNode {
+						fp.Fields, fp.FieldOrder = c.compileStructFields(f, e.val, pp, dt.Value.Base, 1)
+					}
+				} else if e.val.Kind == yaml.MappingNode && fieldNode(e.val, "fields") != nil {
+					c.errf("OT020", fieldPos(f, e.val, "fields"), pp+".fields", "fields can only be declared when type is struct")
+				}
+				ft.Parameters[pname] = fp
+				ft.ParamOrder = append(ft.ParamOrder, pname)
+			}
+		}
+	}
+
+	// Output (required).
+	outNode := fieldNode(n, "output")
+	if outNode == nil {
+		c.errf("FT003", posOf(f, n), p+".output", "functionType %q requires an output block", r.APIName)
+	} else if outNode.Kind == yaml.ScalarNode {
+		dt, err := c.parseFunctionDataType(outNode.Value, false)
+		if err != nil {
+			c.errf("FT003", posOf(f, outNode), p+".output", "invalid output type %q: %v", outNode.Value, err)
+		} else {
+			ft.Output = FunctionOutput{Type: dt}
+		}
+	} else {
+		c.checkKeys(f, outNode, p+".output", "type", "fields")
+		var ro rawFunctionOutput
+		if c.decode(f, outNode, &ro, p+".output") {
+			dt, err := c.parseFunctionDataType(ro.Type, false)
+			if err != nil {
+				c.errf("FT003", fieldPos(f, outNode, "type"), p+".output.type", "invalid output type %q: %v", ro.Type, err)
+			} else {
+				ft.Output = FunctionOutput{Type: dt}
+				if dt.Kind == FKindValue {
+					ft.Output.Fields, ft.Output.FieldOrder = c.compileStructFields(f, outNode, p+".output", dt.Value.Base, 1)
+				} else if fieldNode(outNode, "fields") != nil {
+					c.errf("OT020", fieldPos(f, outNode, "fields"), p+".output.fields", "fields can only be declared when output.type is struct")
+				}
+			}
+		}
+	}
+
+	// FT004: declared webhooks must exist.
+	for _, wh := range ft.AllowedWebhooks() {
+		if c.out.Webhooks[wh] == nil {
+			c.errf("FT004", fieldPos(f, n, "webhooks"), p+".webhooks", "unknown webhook %q%s", wh, didYouMean(wh, keys(c.out.Webhooks)))
+		}
+	}
+
+	// FT005: agent-exposed function should have a description.
+	if ft.AI.ExposeToAgents && strings.TrimSpace(ft.Description) == "" {
+		c.warnf("FT005", fieldPos(f, n, "ai"), p+".description", "functionType %q has ai.exposeToAgents=true and should include a description", ft.APIName)
+	}
+
+	c.out.FunctionTypes[r.APIName] = ft
+}

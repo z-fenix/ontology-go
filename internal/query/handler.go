@@ -8,7 +8,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 )
@@ -30,6 +32,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/aggregate", h.aggregate)
 		r.Post("/search/text", h.textSearch)
 		r.Post("/search/semantic", h.semanticSearch)
+		r.Post("/search/hybrid", h.hybridSearch)
 		r.Get("/{pk}", h.get)
 		r.Get("/{pk}/links/{link}", h.links)
 	})
@@ -37,6 +40,20 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/search", h.interfaceSearch)
 		r.Post("/aggregate", h.interfaceAggregate)
 	})
+	r.Route("/api/v1/ontologies/{ont}/objectSets", func(r chi.Router) {
+		r.Post("/", h.createObjectSet)
+		r.Post("/search", h.objectSetSearch)
+		r.Post("/aggregate", h.objectSetAggregate)
+		r.Get("/{objectSetId}", h.getObjectSet)
+		r.Post("/{objectSetId}/search", h.objectSetHandleSearch)
+		r.Post("/{objectSetId}/aggregate", h.objectSetHandleAggregate)
+	})
+	r.Route("/api/v1/ontologies/{ont}/attachments", func(r chi.Router) {
+		r.Post("/upload", h.uploadAttachment)
+		r.Get("/{attachmentId}", h.getAttachment)
+		r.Get("/{attachmentId}/download", h.downloadAttachment)
+	})
+	r.Post("/api/v1/ontologies/{ont}/functions/{function}/execute", h.executeFunction)
 	return r
 }
 
@@ -45,12 +62,26 @@ func (h *Handler) caller(w http.ResponseWriter, r *http.Request) (Caller, bool) 
 		httpx.WriteError(w, r, apperr.New(http.StatusNotFound, "ONTOLOGY_NOT_FOUND", "ontology %q is not served here", ont))
 		return Caller{}, false
 	}
-	p, err := h.Auth.Authenticate(r)
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return Caller{}, false
+	var c Caller
+	if tc, ok := trustedCallerFromContext(r.Context()); ok {
+		c = tc
+	} else {
+		p, err := h.Auth.Authenticate(r)
+		if err != nil {
+			httpx.WriteError(w, r, err)
+			return Caller{}, false
+		}
+		c = Caller{ID: p.ID, Kind: p.Kind, OnBehalfOf: p.OnBehalfOf, Groups: p.Groups}
 	}
-	return Caller{ID: p.ID, Kind: p.Kind, OnBehalfOf: p.OnBehalfOf, Groups: p.Groups}, true
+	if sc := r.Header.Get(ScenarioHeader); sc != "" {
+		ctx, serr := h.Service.WithScenario(r.Context(), h.Ontology, sc, c)
+		if serr != nil {
+			httpx.WriteError(w, r, serr)
+			return Caller{}, false
+		}
+		*r = *r.WithContext(ctx)
+	}
+	return c, true
 }
 
 func versionParam(r *http.Request) (*int64, error) {
@@ -201,6 +232,25 @@ func (h *Handler) semanticSearch(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, page)
 }
 
+func (h *Handler) hybridSearch(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	var req HybridSearchRequest
+	if err := decode(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	page, err := h.Service.HybridSearch(r.Context(), c, chi.URLParam(r, "type"), req)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	setVersion(w, page.OntologyVersion)
+	httpx.WriteJSON(w, http.StatusOK, page)
+}
+
 func (h *Handler) interfaceSearch(w http.ResponseWriter, r *http.Request) {
 	c, ok := h.caller(w, r)
 	if !ok {
@@ -231,6 +281,223 @@ func (h *Handler) interfaceAggregate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := h.Service.InterfaceAggregate(r.Context(), c, chi.URLParam(r, "iface"), req)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	setVersion(w, res.OntologyVersion)
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) createObjectSet(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	var req CreateObjectSetRequest
+	if err := decode(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	out, err := h.Service.CreateObjectSet(r.Context(), c, req)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	setVersion(w, out.OntologyVersion)
+	httpx.WriteJSON(w, http.StatusCreated, out)
+}
+
+func (h *Handler) getObjectSet(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	v, err := versionParam(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	out, err := h.Service.GetObjectSet(r.Context(), c, v, chi.URLParam(r, "objectSetId"))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	setVersion(w, out.OntologyVersion)
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+func (h *Handler) objectSetSearch(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	var req ObjectSetSearchRequest
+	if err := decode(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	page, err := h.Service.ObjectSetSearch(r.Context(), c, req)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	setVersion(w, page.OntologyVersion)
+	httpx.WriteJSON(w, http.StatusOK, page)
+}
+
+func (h *Handler) objectSetAggregate(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	var req ObjectSetAggregateRequest
+	if err := decode(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	res, err := h.Service.ObjectSetAggregate(r.Context(), c, req)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	setVersion(w, res.OntologyVersion)
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) objectSetHandleSearch(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		OrderBy         []objstore.OrderBy `json:"orderBy,omitempty"`
+		PageSize        int                `json:"pageSize,omitempty"`
+		PageToken       string             `json:"pageToken,omitempty"`
+		OntologyVersion *int64             `json:"ontologyVersion,omitempty"`
+	}
+	if err := decode(w, r, &body); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	page, err := h.Service.ObjectSetSearch(r.Context(), c, ObjectSetSearchRequest{
+		ObjectSet:       objstore.ObjectSetDef{Ref: &objstore.RefObjectSet{ObjectSetID: chi.URLParam(r, "objectSetId")}},
+		OrderBy:         body.OrderBy,
+		PageSize:        body.PageSize,
+		PageToken:       body.PageToken,
+		OntologyVersion: body.OntologyVersion,
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	setVersion(w, page.OntologyVersion)
+	httpx.WriteJSON(w, http.StatusOK, page)
+}
+
+func (h *Handler) objectSetHandleAggregate(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		GroupBy         []string          `json:"groupBy,omitempty"`
+		Metrics         []objstore.Metric `json:"metrics,omitempty"`
+		Limit           int               `json:"limit,omitempty"`
+		OntologyVersion *int64            `json:"ontologyVersion,omitempty"`
+	}
+	if err := decode(w, r, &body); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	res, err := h.Service.ObjectSetAggregate(r.Context(), c, ObjectSetAggregateRequest{
+		ObjectSet:       objstore.ObjectSetDef{Ref: &objstore.RefObjectSet{ObjectSetID: chi.URLParam(r, "objectSetId")}},
+		GroupBy:         body.GroupBy,
+		Metrics:         body.Metrics,
+		Limit:           body.Limit,
+		OntologyVersion: body.OntologyVersion,
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	setVersion(w, res.OntologyVersion)
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) uploadAttachment(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	v, err := versionParam(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	var req attachment.UploadRequest
+	if err := decode(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	res, ver, err := h.Service.InitiateAttachmentUpload(r.Context(), c, v, req)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	setVersion(w, ver)
+	httpx.WriteJSON(w, http.StatusCreated, res)
+}
+
+func (h *Handler) getAttachment(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	v, err := versionParam(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	rec, ver, err := h.Service.GetAttachment(r.Context(), c, v, chi.URLParam(r, "attachmentId"))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	setVersion(w, ver)
+	httpx.WriteJSON(w, http.StatusOK, rec)
+}
+
+func (h *Handler) downloadAttachment(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	v, err := versionParam(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	res, ver, err := h.Service.DownloadAttachment(r.Context(), c, v, chi.URLParam(r, "attachmentId"))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	setVersion(w, ver)
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) executeFunction(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	var req ExecuteFunctionRequest
+	if err := decode(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	res, err := h.Service.ExecuteFunction(r.Context(), c, chi.URLParam(r, "function"), req)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return

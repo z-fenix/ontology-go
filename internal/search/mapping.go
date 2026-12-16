@@ -1,6 +1,9 @@
 package search
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -8,9 +11,29 @@ import (
 	"github.com/acme/ontology/internal/spec"
 )
 
-// IndexName is the OpenSearch index for one object type of one ontology.
+// IndexName is the OpenSearch index (or alias) for one object type of one ontology.
 func IndexName(ontology, objectType string) string {
 	return "onto-" + strings.ToLower(ontology) + "-" + spec.ToSnake(objectType)
+}
+
+// PhysicalIndexName returns a versioned physical index name for blue-green alias swaps.
+func PhysicalIndexName(baseIndex, hash string) string {
+	short := hash
+	if len(short) > 12 {
+		short = short[:12]
+	}
+	return baseIndex + "-" + short
+}
+
+// MappingHash computes a deterministic SHA-256 hex digest of an index's settings and mappings.
+// encoding/json sorts map keys lexicographically, so equal settings+mappings yield equal hashes.
+func MappingHash(settings, mappings map[string]any) (string, error) {
+	raw, err := json.Marshal(map[string]any{"settings": settings, "mappings": mappings})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // textFieldSet returns ot.Search.TextFields as a set, or an empty one if ot.Search is nil.
@@ -96,9 +119,12 @@ func BuildMapping(ot *spec.ObjectType, embedderDim int) (settings, mappings map[
 			props[col] = map[string]any{"type": "date"}
 		case spec.TGeoPoint:
 			props[col] = map[string]any{"type": "geo_point"}
-			// TArray, TStruct: not indexed in this version (no stable OpenSearch shape has been
-			// worked out for an ontology array/struct yet); the column is simply left out of the
-			// index, not an error.
+		case spec.TStruct:
+			if len(p.Fields) > 0 {
+				if sub := buildStructMapping(p.Fields); len(sub) > 0 {
+					props[col] = map[string]any{"type": "object", "dynamic": false, "properties": sub}
+				}
+			}
 		}
 	}
 	settings = map[string]any{"number_of_shards": 1, "number_of_replicas": 0}
@@ -106,4 +132,29 @@ func BuildMapping(ot *spec.ObjectType, embedderDim int) (settings, mappings map[
 		settings["index.knn"] = true
 	}
 	return settings, map[string]any{"properties": props}, nil
+}
+
+func buildStructMapping(fields map[string]*spec.StructField) map[string]any {
+	props := map[string]any{}
+	for name, sf := range fields {
+		switch sf.Type.Base {
+		case spec.TString, spec.TAttachment:
+			props[name] = map[string]any{"type": "keyword", "ignore_above": 1024}
+		case spec.TInteger, spec.TLong:
+			props[name] = map[string]any{"type": "long"}
+		case spec.TDouble, spec.TDecimal:
+			props[name] = map[string]any{"type": "double"}
+		case spec.TBoolean:
+			props[name] = map[string]any{"type": "boolean"}
+		case spec.TDate, spec.TTimestamp:
+			props[name] = map[string]any{"type": "date"}
+		case spec.TGeoPoint:
+			props[name] = map[string]any{"type": "geo_point"}
+		case spec.TStruct:
+			if sub := buildStructMapping(sf.Fields); len(sub) > 0 {
+				props[name] = map[string]any{"type": "object", "dynamic": false, "properties": sub}
+			}
+		}
+	}
+	return props
 }

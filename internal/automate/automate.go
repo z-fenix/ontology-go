@@ -8,13 +8,20 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/cel-go/cel"
+	"github.com/google/cel-go/common/ast"
+	"github.com/google/cel-go/common/operators"
 
 	"github.com/acme/ontology/internal/action"
+	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/spec"
 )
+
+// DefaultMaxCausalDepth bounds recursive automation -> action -> outbox -> automation chains.
+const DefaultMaxCausalDepth = 5
 
 // Applier runs one action invocation (implemented by *action.Engine; a fake in tests).
 type Applier interface {
@@ -28,20 +35,35 @@ type OntologySource interface {
 
 // Event is one edits.outbox row translated into automation-matching shape.
 type Event struct {
-	ObjectType string
-	PK         string
-	Op         string // CREATE | MODIFY | DELETE (object_edit.op, upper-cased)
-	Object     map[string]any
+	ObjectType    string
+	PK            string
+	Op            string // CREATE | MODIFY | DELETE (upper-cased)
+	Source        string // ACTION | DATASOURCE
+	InitialSync   bool
+	CausalDepth   int
+	Object        map[string]any
+	Previous      map[string]any
+	ChangedFields []string
 }
 
 // conditionCache compiles each automation's CEL condition once and reuses the program.
 type conditionCache struct {
 	env  *cel.Env
-	cols map[string]cel.Program // automation apiName -> compiled condition
+	mu   sync.RWMutex
+	cols map[string]cel.Program // "automation\x00expr" -> compiled condition
 }
 
 func newConditionCache() (*conditionCache, error) {
-	env, err := cel.NewEnv(cel.Variable("object", cel.MapType(cel.StringType, cel.DynType)))
+	changedMacro := cel.GlobalMacro("changed", 1, func(eh cel.MacroExprFactory, _ ast.Expr, args []ast.Expr) (ast.Expr, *cel.Error) {
+		return eh.NewCall(operators.In, args[0], eh.NewIdent("changedFields")), nil
+	})
+	env, err := cel.NewEnv(
+		cel.Variable("object", cel.MapType(cel.StringType, cel.DynType)),
+		cel.Variable("previous", cel.MapType(cel.StringType, cel.DynType)),
+		cel.Variable("changedFields", cel.ListType(cel.StringType)),
+		cel.Variable("source", cel.StringType),
+		cel.Macros(changedMacro),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("build automation CEL env: %w", err)
 	}
@@ -49,23 +71,53 @@ func newConditionCache() (*conditionCache, error) {
 }
 
 func (cc *conditionCache) eval(automationName, expr string, object map[string]any) (bool, error) {
+	return cc.evalEvent(automationName, expr, Event{Object: object})
+}
+
+func (cc *conditionCache) evalEvent(automationName, expr string, ev Event) (bool, error) {
 	if expr == "" {
 		return true, nil
 	}
-	prg, ok := cc.cols[automationName]
+	cacheKey := automationName + "\x00" + expr
+	cc.mu.RLock()
+	prg, ok := cc.cols[cacheKey]
+	cc.mu.RUnlock()
 	if !ok {
-		ast, iss := cc.env.Compile(expr)
+		astNode, iss := cc.env.Compile(expr)
 		if iss != nil && iss.Err() != nil {
 			return false, fmt.Errorf("automation %s: condition %q does not compile: %w", automationName, expr, iss.Err())
 		}
-		p, err := cc.env.Program(ast)
+		p, err := cc.env.Program(astNode)
 		if err != nil {
 			return false, fmt.Errorf("automation %s: condition %q: %w", automationName, expr, err)
 		}
 		prg = p
-		cc.cols[automationName] = prg
+		cc.mu.Lock()
+		cc.cols[cacheKey] = prg
+		cc.mu.Unlock()
 	}
-	out, _, err := prg.Eval(map[string]any{"object": object})
+	obj := ev.Object
+	if obj == nil {
+		obj = map[string]any{}
+	}
+	prev := ev.Previous
+	if prev == nil {
+		prev = map[string]any{}
+	}
+	cf := ev.ChangedFields
+	if cf == nil {
+		cf = []string{}
+	}
+	src := ev.Source
+	if src == "" {
+		src = objstore.OutboxSourceAction
+	}
+	out, _, err := prg.Eval(map[string]any{
+		"object":        obj,
+		"previous":      prev,
+		"changedFields": cf,
+		"source":        src,
+	})
 	if err != nil {
 		return false, fmt.Errorf("automation %s: evaluating condition: %w", automationName, err)
 	}
@@ -76,8 +128,6 @@ func (cc *conditionCache) eval(automationName, expr string, object map[string]an
 	return b, nil
 }
 
-// matchesEvent reports whether at's event trigger fires for ev (object type and op match; the
-// condition, if any, is left to the caller since it needs a conditionCache).
 // outcomeOf turns an action result into an automate.run row: a write-back still in flight when
 // the dispatch wait ended is PENDING (its final status is in edits.action_run), anything other
 // than COMMITTED or PENDING is recorded as FAILED so the row always satisfies run_status_check.
@@ -104,15 +154,37 @@ func outcomeOf(at *spec.AutomationType, trigger string, res *action.ApplyResult,
 
 func matchesEvent(at *spec.AutomationType, ev Event) bool {
 	tr := at.Trigger.Event
-	return tr != nil && tr.ObjectType == ev.ObjectType && strings.EqualFold(tr.On, ev.Op)
+	if tr == nil || tr.ObjectType != ev.ObjectType || !strings.EqualFold(tr.On, ev.Op) {
+		return false
+	}
+	if ev.InitialSync && !tr.IncludeInitialSync {
+		return false
+	}
+	if len(tr.Sources) > 0 {
+		src := ev.Source
+		if src == "" {
+			src = objstore.OutboxSourceAction
+		}
+		matched := false
+		for _, want := range tr.Sources {
+			if strings.EqualFold(want, src) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
 }
 
 // templateRe matches {{path.to.value}}; path segments are letters, digits, underscore and dot.
 var templateRe = regexp.MustCompile(`\{\{\s*([\w.]+)\s*\}\}`)
 
 // renderParams fills at.Action.Parameters's templates. vars supplies the dotted paths the
-// templates may reference (e.g. "object.status", "now", "pk", "objectType", "on"); vars["object"]
-// is itself a map, so "object.status" means vars["object"].(map[string]any)["status"].
+// templates may reference (e.g. "object.status", "previous.status", "source", "now", "pk",
+// "objectType", "on").
 func renderParams(params map[string]string, vars map[string]any) (map[string]any, error) {
 	out := make(map[string]any, len(params))
 	for name, tmpl := range params {
@@ -163,7 +235,26 @@ func lookupPath(vars map[string]any, path string) (any, error) {
 
 // eventVars builds the template variables an event-triggered automation may use.
 func eventVars(ev Event) map[string]any {
-	return map[string]any{"object": ev.Object, "objectType": ev.ObjectType, "pk": ev.PK, "on": ev.Op}
+	src := ev.Source
+	if src == "" {
+		src = objstore.OutboxSourceAction
+	}
+	prev := ev.Previous
+	if prev == nil {
+		prev = map[string]any{}
+	}
+	obj := ev.Object
+	if obj == nil {
+		obj = map[string]any{}
+	}
+	return map[string]any{
+		"object":     obj,
+		"previous":   prev,
+		"source":     src,
+		"objectType": ev.ObjectType,
+		"pk":         ev.PK,
+		"on":         ev.Op,
+	}
 }
 
 // scheduleVars builds the template variables a schedule-triggered automation may use.
@@ -171,12 +262,18 @@ func scheduleVars(now time.Time) map[string]any {
 	return map[string]any{"now": now.UTC().Format(time.RFC3339)}
 }
 
-// Run invokes at's action with params, as a SERVICE actor, and returns the ApplyResult or error
-// (both are also what the caller should record for audit, alongside at.APIName and a trigger
-// description).
+// Run invokes at's action with params, as a SERVICE actor (causalDepth = 1).
 func Run(ctx context.Context, applier Applier, at *spec.AutomationType, params map[string]any) (*action.ApplyResult, error) {
+	return RunWithDepth(ctx, applier, at, params, 1)
+}
+
+// RunWithDepth invokes at's action with params and explicit causal recursion depth.
+func RunWithDepth(ctx context.Context, applier Applier, at *spec.AutomationType, params map[string]any, causalDepth int) (*action.ApplyResult, error) {
 	return applier.Apply(ctx, action.ApplyRequest{
-		ActionType: at.Action.Type, Parameters: params, Mode: action.ModeApply,
-		Actor: action.Actor{ID: "automate:" + at.APIName, Kind: action.ActorService},
+		ActionType:  at.Action.Type,
+		Parameters:  params,
+		Mode:        action.ModeApply,
+		Actor:       action.Actor{ID: "automate:" + at.APIName, Kind: action.ActorService},
+		CausalDepth: causalDepth,
 	})
 }

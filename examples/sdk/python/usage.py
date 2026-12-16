@@ -42,6 +42,40 @@ def main() -> None:
     stats = wo.aggregate(group_by=["tailNumber"], metrics=[wo.count()])
     print(len(stats.groups))
 
+    hits = wo.hybrid_search("hydraulic leak", where=wo.eq("status", "OPEN"), page_size=10)
+    for hit in hits.data:
+        print(hit.pk, hit.score, hit.properties.summary)
+
+    tracked = client.interfaces.StatusTracked
+    tracked_page = tracked.search(where=tracked.eq("status", "OPEN"), page_size=10)
+    for item in tracked_page.data:
+        print(item.type, item.pk, item.properties.status)
+    tracked_agg = tracked.aggregate(group_by=["status"], metrics=[tracked.count()])
+    print(len(tracked_agg.groups))
+
+    # Composable ObjectSet algebra: multi-hop searchAround + 24h-TTL handle.
+    sin_wos = (
+        aircraft.as_expr()
+        .filter(aircraft.eq("baseAirport", "SIN"))
+        .search_around("workOrders")
+        .filter(wo.eq("status", "OPEN"))
+    )
+    handle = sin_wos.register()
+    os_page = client.object_sets.from_ref(handle.object_set_id).search(order_by=[wo.desc("priority")], page_size=10)
+    print(handle.object_set_id, len(os_page.data))
+
+    # Copy-on-Write Scenario sandbox + two-phase S3 attachment staging.
+    scenario = client.scenarios.create("Night Shift Plan")
+    sandbox = client.with_scenario(scenario.scenario_id)
+    sandbox.actions.assignWorkOrder.apply(workOrder="WO-1", technician="T-1")
+    sandbox_wo = sandbox.objects.WorkOrder.get("WO-1")
+    print(scenario.scenario_id, sandbox_wo.properties.technicianId)
+    client.scenarios.discard(scenario.scenario_id)
+
+    staged = client.attachments.upload(b"inspection report", filename="report.txt", content_type="text/plain")
+    dl = client.attachments.download(staged.attachment_id)
+    print(staged.attachment_id, dl.download_url)
+
     try:
         res = client.actions.assignWorkOrder.apply(
             workOrder="WO-1", technician="T-1", note="night shift", idempotency_key="assign-WO-1-T-1")
@@ -58,6 +92,8 @@ def wrong_names_do_not_type_check() -> None:
     client = create_client("")
     wo = client.objects.WorkOrder
     wo.search(where=wo.eq("nope", 1))  # type: ignore[arg-type]
+    client.objects.Part.link("installedOn", wo.eq("priority", 1))  # type: ignore[arg-type]
+    client.interfaces.StatusTracked.eq("tailNumber", "B-1")  # type: ignore[arg-type]
     client.actions.assignWorkOrder.apply(workOrder="WO-1")  # type: ignore[call-arg]
     client.objects.Aircraft.links("B-1", "engines")  # type: ignore[arg-type]
 

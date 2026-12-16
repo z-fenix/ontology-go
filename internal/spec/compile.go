@@ -13,8 +13,8 @@ import (
 // MaxPropertiesPerObjectType is the MVP limit (OT004).
 const MaxPropertiesPerObjectType = 500
 
-var knownKinds = []string{"ontology", "valueTypes", "objectType", "objectTypes", "linkTypes",
-	"actionType", "actionTypes", "webhooks", "migrations", "interfaceType", "interfaceTypes",
+var knownKinds = []string{"ontology", "valueTypes", "sharedProperties", "objectType", "objectTypes", "linkTypes",
+	"actionType", "actionTypes", "functionType", "functionTypes", "webhooks", "migrations", "interfaceType", "interfaceTypes",
 	"automationType", "automationTypes"}
 
 type located[T any] struct {
@@ -26,6 +26,7 @@ type located[T any] struct {
 type rawOntology struct {
 	APIName     string               `yaml:"apiName"`
 	DisplayName string               `yaml:"displayName"`
+	ActionLogs  bool                 `yaml:"actionLogs"`
 	Connectors  map[string]Connector `yaml:"connectors"`
 }
 
@@ -36,12 +37,15 @@ type rawValueType struct {
 }
 
 type rawProperty struct {
-	Type        string      `yaml:"type"`
-	Required    bool        `yaml:"required"`
-	ValueType   string      `yaml:"valueType"`
-	Constraints Constraints `yaml:"constraints"`
-	Sensitivity string      `yaml:"sensitivity"`
-	DerivedFrom string      `yaml:"derivedFrom"`
+	Type              string       `yaml:"type"`
+	Required          bool         `yaml:"required"`
+	SharedProperty    string       `yaml:"sharedProperty"`
+	ValueType         string       `yaml:"valueType"`
+	Constraints       Constraints  `yaml:"constraints"`
+	Sensitivity       string       `yaml:"sensitivity"`
+	VisibleToRelation string       `yaml:"visibleToRelation"`
+	DerivedFrom       string       `yaml:"derivedFrom"`
+	Derived           *DerivedSpec `yaml:"derived"`
 }
 
 type rawDatasource struct {
@@ -68,8 +72,9 @@ type rawObjectType struct {
 
 // rawInterfaceType is the YAML shape of an `interfaceType`/`interfaceTypes` block.
 type rawInterfaceType struct {
-	APIName     string `yaml:"apiName"`
-	DisplayName string `yaml:"displayName"`
+	APIName     string          `yaml:"apiName"`
+	DisplayName string          `yaml:"displayName"`
+	Links       []InterfaceLink `yaml:"links"`
 }
 
 type rawLinkSide struct {
@@ -87,22 +92,25 @@ type rawLinkType struct {
 }
 
 type compiler struct {
-	diags       Diagnostics
-	ontologies  []located[rawOntology]
-	valueTypes  []located[rawValueType]
-	objectTypes []located[rawObjectType]
-	linkTypes   []located[rawLinkType]
-	actionTypes []located[rawActionType]
-	webhooks    []located[Webhook]
-	migrations  []located[Migration]
-	linkNames   map[string]map[string]string // objectType -> navigation name -> link apiName
-	out         *CompiledOntology
+	diags            Diagnostics
+	ontologies       []located[rawOntology]
+	valueTypes       []located[rawValueType]
+	sharedProperties []located[rawSharedProperty]
+	objectTypes      []located[rawObjectType]
+	linkTypes        []located[rawLinkType]
+	actionTypes      []located[rawActionType]
+	webhooks         []located[Webhook]
+	migrations       []located[Migration]
+	linkNames        map[string]map[string]string // objectType -> navigation name -> link apiName
+	out              *CompiledOntology
 	// interfaceTypes holds interfaceType/interfaceTypes blocks, compiled before object types so
 	// that an object type's `implements` list can be checked against known interfaces.
 	interfaceTypes []located[rawInterfaceType]
 	// automationTypes holds automationType/automationTypes blocks, compiled last (after action
 	// types) so action.type can be checked against known action types.
 	automationTypes []located[rawAutomationType]
+	// functionTypes holds read-only functionType/functionTypes blocks (Spec M3).
+	functionTypes []located[rawFunctionType]
 }
 
 // Compile turns loaded files into a CompiledOntology, collecting all diagnostics.
@@ -111,14 +119,16 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 	c := &compiler{
 		linkNames: map[string]map[string]string{},
 		out: &CompiledOntology{
-			Connectors:     map[string]Connector{},
-			ValueTypes:     map[string]*ValueType{},
-			ObjectTypes:    map[string]*ObjectType{},
-			InterfaceTypes: map[string]*InterfaceType{},
-			LinkTypes:      map[string]*LinkType{},
-			ActionTypes:    map[string]*ActionType{},
-			Webhooks:       map[string]*Webhook{},
-			Automations:    map[string]*AutomationType{},
+			Connectors:       map[string]Connector{},
+			ValueTypes:       map[string]*ValueType{},
+			SharedProperties: map[string]*SharedProperty{},
+			ObjectTypes:      map[string]*ObjectType{},
+			InterfaceTypes:   map[string]*InterfaceType{},
+			LinkTypes:        map[string]*LinkType{},
+			ActionTypes:      map[string]*ActionType{},
+			FunctionTypes:    map[string]*FunctionType{},
+			Webhooks:         map[string]*Webhook{},
+			Automations:      map[string]*AutomationType{},
 		},
 	}
 	for _, f := range files {
@@ -127,6 +137,9 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 	c.compileOntology()
 	for _, l := range c.valueTypes {
 		c.compileValueType(l)
+	}
+	for _, l := range c.sharedProperties {
+		c.compileSharedProperty(l)
 	}
 	for _, l := range c.interfaceTypes {
 		c.compileInterfaceType(l)
@@ -137,12 +150,23 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 	for _, l := range c.linkTypes {
 		c.compileLinkType(l)
 	}
+	c.checkInterfaceLinks()
+	for _, l := range c.objectTypes {
+		if ot := c.out.ObjectTypes[l.v.APIName]; ot != nil {
+			c.checkImplements(l.file, l.node, "objectTypes."+l.v.APIName, ot, l.v.Implements)
+		}
+	}
+	c.checkDerivedProperties()
 	for _, l := range c.webhooks {
 		c.compileWebhook(l)
+	}
+	for _, l := range c.functionTypes {
+		c.compileFunctionType(l)
 	}
 	for _, l := range c.actionTypes {
 		c.compileActionType(l)
 	}
+	c.synthesizeActionLogs()
 	for _, l := range c.automationTypes {
 		c.compileAutomationType(l)
 	}
@@ -214,6 +238,13 @@ func (c *compiler) collect(f *File) {
 				c.valueTypes = append(c.valueTypes, located[rawValueType]{r, n, f.Path})
 			}
 		})
+	case "sharedProperties":
+		c.eachItem(f, val, "sharedProperties", func(n *yaml.Node) {
+			var r rawSharedProperty
+			if c.decode(f.Path, n, &r, "sharedProperties") {
+				c.sharedProperties = append(c.sharedProperties, located[rawSharedProperty]{r, n, f.Path})
+			}
+		})
 	case "objectType":
 		c.addObjectType(f, val)
 	case "objectTypes":
@@ -226,6 +257,10 @@ func (c *compiler) collect(f *File) {
 		c.addAutomationType(f, val)
 	case "automationTypes":
 		c.eachItem(f, val, "automationTypes", func(n *yaml.Node) { c.addAutomationType(f, n) })
+	case "functionType":
+		c.addFunctionType(f, val)
+	case "functionTypes":
+		c.eachItem(f, val, "functionTypes", func(n *yaml.Node) { c.addFunctionType(f, n) })
 	case "linkTypes":
 		c.eachItem(f, val, "linkTypes", func(n *yaml.Node) {
 			var r rawLinkType
@@ -306,12 +341,13 @@ func (c *compiler) compileOntology() {
 	for _, o := range c.ontologies[1:] {
 		c.errf("G001", posOf(o.file, o.node), "ontology", "duplicate `ontology` definition (first defined at %s)", posOf(first.file, first.node))
 	}
-	c.checkKeys(first.file, first.node, "ontology", "apiName", "displayName", "connectors")
+	c.checkKeys(first.file, first.node, "ontology", "apiName", "displayName", "actionLogs", "connectors")
 	if !reOntologyName.MatchString(first.v.APIName) {
 		c.errf("G003", fieldPos(first.file, first.node, "apiName"), "ontology.apiName", "ontology apiName %q must match %s", first.v.APIName, reOntologyName)
 	}
 	c.out.APIName = first.v.APIName
 	c.out.DisplayName = first.v.DisplayName
+	c.out.ActionLogs = first.v.ActionLogs
 	for k, v := range first.v.Connectors {
 		c.out.Connectors[k] = v
 	}
@@ -384,7 +420,6 @@ func (c *compiler) compileObjectType(l located[rawObjectType]) {
 	c.checkPrimaryKeyAndTitle(f, n, p, ot)
 	c.checkAuthz(f, n, p, ot)
 	c.checkSearch(f, n, p, ot)
-	c.checkImplements(f, n, p, ot, r.Implements)
 }
 
 // checkSearch validates search.textFields (Spec 4.2): each must be an existing string property
@@ -448,42 +483,63 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 		if e.val.Kind == yaml.ScalarNode { // shorthand: `name: string`
 			rp.Type = e.val.Value
 		} else {
-			c.checkKeys(f, e.val, pp, "type", "required", "valueType", "constraints", "sensitivity", "derivedFrom")
+			c.checkKeys(f, e.val, pp, "type", "required", "sharedProperty", "valueType", "constraints", "sensitivity", "visibleToRelation", "derivedFrom", "derived", "fields")
 			if !c.decode(f, e.val, &rp, pp) {
 				continue
 			}
 		}
 		prop := &Property{
-			APIName:     name,
-			Required:    rp.Required,
-			ValueType:   rp.ValueType,
-			Constraints: rp.Constraints,
-			Sensitivity: Sensitivity(rp.Sensitivity),
-			DerivedFrom: rp.DerivedFrom,
-			Pos:         posOf(f, e.key),
+			APIName:           name,
+			Required:          rp.Required,
+			ValueType:         rp.ValueType,
+			Constraints:       rp.Constraints,
+			Sensitivity:       Sensitivity(rp.Sensitivity),
+			VisibleToRelation: rp.VisibleToRelation,
+			DerivedFrom:       rp.DerivedFrom,
+			Derived:           rp.Derived,
+			Pos:               posOf(f, e.key),
 		}
+		hasSharedType := c.resolveSharedProperty(f, e.val, pp, &rp, prop)
 		if prop.Sensitivity == "" {
 			prop.Sensitivity = SensInternal
 		} else if !prop.Sensitivity.Valid() {
 			c.errf("OT012", fieldPos(f, e.val, "sensitivity"), pp+".sensitivity", "sensitivity must be one of PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED; got %q", prop.Sensitivity)
 		}
-		tr, err := ParseTypeRef(rp.Type)
-		if err != nil {
-			c.errf("OT011", fieldPos(f, e.val, "type"), pp+".type", "invalid property type: %v", err)
-		} else {
-			prop.Type = tr
+		if prop.VisibleToRelation != "" {
+			if ot.Authz == nil {
+				c.errf("OT018", fieldPos(f, e.val, "visibleToRelation"), pp+".visibleToRelation",
+					"visibleToRelation %q requires an authz block on object type %q", prop.VisibleToRelation, ot.APIName)
+			} else if strings.TrimSpace(prop.VisibleToRelation) != prop.VisibleToRelation {
+				c.errf("OT018", fieldPos(f, e.val, "visibleToRelation"), pp+".visibleToRelation",
+					"visibleToRelation %q must not contain leading or trailing whitespace", prop.VisibleToRelation)
+			}
+		}
+		if !hasSharedType {
+			tr, err := ParseTypeRef(rp.Type)
+			if err != nil {
+				c.errf("OT011", fieldPos(f, e.val, "type"), pp+".type", "invalid property type: %v", err)
+			} else {
+				prop.Type = tr
+			}
+		}
+		if prop.Type.Base != "" {
 			if prop.ValueType != "" {
 				vt, ok := c.out.ValueTypes[prop.ValueType]
 				switch {
 				case !ok:
 					c.errf("OT003", fieldPos(f, e.val, "valueType"), pp, "valueType %q not found%s", prop.ValueType, didYouMean(prop.ValueType, keys(c.out.ValueTypes)))
-				case vt.BaseType != tr.Base:
-					c.errf("OT003", fieldPos(f, e.val, "valueType"), pp, "valueType %q has baseType %s but the property type is %s", prop.ValueType, vt.BaseType, tr)
+				case vt.BaseType != prop.Type.Base:
+					c.errf("OT003", fieldPos(f, e.val, "valueType"), pp, "valueType %q has baseType %s but the property type is %s", prop.ValueType, vt.BaseType, prop.Type)
 				}
 			}
-			for _, is := range checkConstraints(tr.Base, rp.Constraints) {
+			for _, is := range checkConstraints(prop.Type.Base, prop.Constraints) {
 				c.errf(is.code, fieldPos(f, e.val, "constraints"), pp+".constraints", "%s", is.msg)
 			}
+			if e.val.Kind == yaml.MappingNode && fieldNode(e.val, "fields") != nil {
+				prop.Fields, prop.FieldOrder = c.compileStructFields(f, e.val, pp, prop.Type.Base, 1)
+			}
+		} else if e.val.Kind == yaml.MappingNode && fieldNode(e.val, "fields") != nil {
+			c.errf("OT020", fieldPos(f, e.val, "fields"), pp+".fields", "fields can only be declared when type is struct")
 		}
 		ot.Properties[name] = prop
 		ot.PropertyOrder = append(ot.PropertyOrder, name)
@@ -495,9 +551,9 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 			continue
 		}
 		src, ok := ot.Properties[prop.DerivedFrom]
-		if prop.Type.Base != TVector || !ok || src.Type.Base != TString {
+		if prop.Type.Base != TVector || !ok || (src.Type.Base != TString && src.Type.Base != TAttachment) {
 			c.errf("OT008", prop.Pos, p+".properties."+name+".derivedFrom",
-				"derivedFrom requires a vector property referencing a string property of the same object type; got %q%s",
+				"derivedFrom requires a vector property referencing a string or attachment property of the same object type; got %q%s",
 				prop.DerivedFrom, didYouMean(prop.DerivedFrom, ot.PropertyOrder))
 		}
 	}
@@ -534,8 +590,12 @@ func (c *compiler) compileDatasource(f string, n *yaml.Node, p string, ot *Objec
 		c.errf("OT006", fieldPos(f, dn, "conflictStrategy"), dp+".timestampColumn", "timestampColumn is required when conflictStrategy is MOST_RECENT_VALUE")
 	}
 	for _, prop := range keys(ds.ColumnMapping) {
-		if _, ok := ot.Properties[prop]; !ok {
+		pr, ok := ot.Properties[prop]
+		switch {
+		case !ok:
 			c.errf("OT015", fieldPos(f, dn, "columnMapping"), dp+".columnMapping."+prop, "columnMapping references unknown property %q%s", prop, didYouMean(prop, ot.PropertyOrder))
+		case pr.IsDerived():
+			c.errf("OT019", fieldPos(f, dn, "columnMapping"), dp+".columnMapping."+prop, "derived property %q has no source column", prop)
 		}
 	}
 	ot.Datasource = ds
@@ -545,6 +605,9 @@ func (c *compiler) assignColumns(p string, ot *ObjectType) {
 	owner := map[string]string{}
 	for _, name := range ot.PropertyOrder {
 		prop := ot.Properties[name]
+		if prop.IsDerived() {
+			continue
+		}
 		col := ToSnake(name)
 		if ot.Datasource != nil {
 			if m := ot.Datasource.ColumnMapping[name]; m != "" {
@@ -568,6 +631,8 @@ func (c *compiler) checkPrimaryKeyAndTitle(f string, n *yaml.Node, p string, ot 
 		c.errf("OT001", pkPos, p+".primaryKey", "primaryKey is required")
 	case !ok:
 		c.errf("OT001", pkPos, p+".primaryKey", "primaryKey %q is not a declared property%s", ot.PrimaryKey, didYouMean(ot.PrimaryKey, ot.PropertyOrder))
+	case pk.IsDerived():
+		c.errf("OT019", pkPos, p+".primaryKey", "primary key property %q cannot be a derived property", ot.PrimaryKey)
 	case pk.Type.Base != TString && pk.Type.Base != TInteger && pk.Type.Base != TLong:
 		c.errf("OT001", pkPos, p+".primaryKey", "primary key property %q must be string, integer or long; got %s", ot.PrimaryKey, pk.Type)
 	case !pk.Required:

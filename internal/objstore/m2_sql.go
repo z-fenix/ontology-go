@@ -1,0 +1,949 @@
+package objstore
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/acme/ontology/internal/spec"
+)
+
+func (b *builder) relationFrom(m *tableMeta) (string, error) {
+	if !m.ot.IsVirtual() {
+		if b.overlay != nil && len(b.overlay.Objects[m.ot.APIName]) > 0 {
+			return b.overlayRelationSQL(m)
+		}
+		return m.ident, nil
+	}
+	if m.ot.Virtual.Kind == spec.VirtualActionLog {
+		ontArg := b.raw(b.ont.APIName, "::text")
+		actArg := b.raw(m.ot.Virtual.ActionType, "::text")
+		r := b.alias()
+		return fmt.Sprintf(`(SELECT %[1]s.action_rid AS "_pk", %[1]s.action_rid AS "_rid", 1::bigint AS "_version", '{}'::jsonb AS "_edited_props", false AS "_deleted", `+
+			`%[1]s.action_rid AS "action_rid", %[1]s.action_type AS "action_type", %[1]s.actor_id AS "actor_id", %[1]s.actor_kind AS "actor_kind", `+
+			`%[1]s.on_behalf_of AS "on_behalf_of", %[1]s.status AS "status", %[1]s.ontology_ver AS "ontology_version", `+
+			`%[1]s.created_at AS "created_at", %[1]s.committed_at AS "committed_at", %[1]s.parameters AS "parameters" `+
+			`FROM edits.action_run %[1]s WHERE %[1]s.ontology = %[2]s AND %[1]s.action_type = %[3]s)`,
+			ident(r), ontArg, actArg), nil
+	}
+	return "", fmt.Errorf("%w: unsupported virtual object kind %q", ErrUnknownType, m.ot.Virtual.Kind)
+}
+
+func (b *builder) overlayRelationSQL(m *tableMeta) (string, error) {
+	byPK := b.overlay.Objects[m.ot.APIName]
+	pks := sortedKeys(byPK)
+	baseAlias := b.alias()
+	baseCols := []string{
+		ident(baseAlias, "_pk"),
+		ident(baseAlias, "_rid"),
+		ident(baseAlias, "_version"),
+		ident(baseAlias, "_edited_props"),
+		ident(baseAlias, "_deleted"),
+	}
+	for _, c := range m.cols {
+		baseCols = append(baseCols, ident(baseAlias, c.name))
+	}
+	touchedArg := b.raw(pks, "::text[]")
+	branches := []string{
+		fmt.Sprintf(`SELECT %s FROM %s %s WHERE NOT (%s = ANY(%s))`,
+			strings.Join(baseCols, ", "), m.ident, ident(baseAlias), ident(baseAlias, "_pk"), touchedArg),
+	}
+	for _, pk := range pks {
+		item := byPK[pk]
+		if item.Deleted {
+			continue
+		}
+		ovCols := []string{
+			b.raw(item.ObjectPK, "::text") + ` AS "_pk"`,
+			b.raw(fmt.Sprintf("ri.scenario-object.%s.%s", item.ObjectType, item.ObjectPK), "::text") + ` AS "_rid"`,
+			b.raw(item.SimVersion, "::bigint") + ` AS "_version"`,
+			`'{}'::jsonb AS "_edited_props"`,
+			`false AS "_deleted"`,
+		}
+		for _, c := range m.cols {
+			pgTyp, err := PGType(c.prop.Type)
+			if err != nil {
+				return "", err
+			}
+			val := item.FullProps[c.prop.APIName]
+			if val == nil {
+				ovCols = append(ovCols, fmt.Sprintf("NULL::%s AS %s", pgTyp, ident(c.name)))
+				continue
+			}
+			ph, err := b.bind(c.prop, val)
+			if err != nil {
+				return "", err
+			}
+			ovCols = append(ovCols, fmt.Sprintf("(%s)::%s AS %s", ph, pgTyp, ident(c.name)))
+		}
+		branches = append(branches, "SELECT "+strings.Join(ovCols, ", "))
+	}
+	return "(" + strings.Join(branches, " UNION ALL ") + ")", nil
+}
+
+func (b *builder) linkRelationFrom(lt *spec.LinkType) string {
+	tbl := tableIdent(LinkTableName(lt))
+	if b.overlay == nil || len(b.overlay.Links[lt.APIName]) == 0 {
+		return tbl
+	}
+	lovs := b.overlay.Links[lt.APIName]
+	la := b.alias()
+	excl := make([]string, 0, len(lovs))
+	for _, lov := range lovs {
+		fArg := b.raw(lov.FromPK, "::text")
+		tArg := b.raw(lov.ToPK, "::text")
+		excl = append(excl, fmt.Sprintf("(%s = %s AND %s = %s)", ident(la, "from_pk"), fArg, ident(la, "to_pk"), tArg))
+	}
+	branches := []string{
+		fmt.Sprintf(`SELECT %[1]s."from_pk", %[1]s."to_pk", %[1]s."_deleted" FROM %[2]s %[1]s WHERE NOT (%[3]s)`,
+			ident(la), tbl, strings.Join(excl, " OR ")),
+	}
+	for _, lov := range lovs {
+		if lov.Op == OpLink {
+			fArg := b.raw(lov.FromPK, "::text")
+			tArg := b.raw(lov.ToPK, "::text")
+			branches = append(branches, fmt.Sprintf(`SELECT %s AS "from_pk", %s AS "to_pk", false AS "_deleted"`, fArg, tArg))
+		}
+	}
+	return "(" + strings.Join(branches, " UNION ALL ") + ")"
+}
+
+func (b *builder) selectObjectList(m *tableMeta, alias string) (string, func(func(...any) error) (*Object, error), error) {
+	parts := []string{
+		ident(alias, "_pk"),
+		ident(alias, "_rid"),
+		ident(alias, "_version"),
+		ident(alias, "_edited_props") + "::text",
+		ident(alias, "_deleted"),
+	}
+	props := make([]*spec.Property, 0, len(m.cols)+4)
+	for _, c := range m.cols {
+		parts = append(parts, exprCastForRead(ident(alias, c.name), c.prop))
+		props = append(props, c.prop)
+	}
+	for _, pname := range m.ot.PropertyOrder {
+		p := m.ot.Properties[pname]
+		if !p.IsDerived() {
+			continue
+		}
+		dexpr, err := b.derivedExpr(m, alias, p, 0)
+		if err != nil {
+			return "", nil, err
+		}
+		parts = append(parts, exprCastForRead(dexpr, p))
+		props = append(props, p)
+	}
+	scanFn := func(scan func(dest ...any) error) (*Object, error) {
+		o := &Object{Props: make(map[string]any, len(props))}
+		var rawEdited string
+		vals := make([]any, len(props))
+		dest := []any{&o.Ref.PK, &o.RID, &o.Version, &rawEdited, &o.Deleted}
+		for i := range vals {
+			dest = append(dest, &vals[i])
+		}
+		if err := scan(dest...); err != nil {
+			return nil, err
+		}
+		o.EditedProps, o.EditedAt = decodeEditedProps(rawEdited)
+		o.Ref.Type = m.ot.APIName
+		for i, pr := range props {
+			o.Props[pr.APIName] = decodeValue(pr, vals[i])
+		}
+		return o, nil
+	}
+	return strings.Join(parts, ", "), scanFn, nil
+}
+
+func (b *builder) accessCond(m *tableMeta, alias string) (string, error) {
+	if len(b.vis) == 0 {
+		return "TRUE", nil
+	}
+	ta, ok := b.vis[m.ot.APIName]
+	if !ok || ta.All {
+		return "TRUE", nil
+	}
+	var conds []string
+	if ta.PKs != nil {
+		if len(ta.PKs) == 0 {
+			return "FALSE", nil
+		}
+		conds = append(conds, ident(alias, "_pk")+" = ANY("+b.raw(ta.PKs, "::text[]")+")")
+	}
+	if ta.Scope != nil {
+		sc, err := b.scopeCond(m, alias, *ta.Scope)
+		if err != nil {
+			return "", err
+		}
+		if sc == "FALSE" {
+			return "FALSE", nil
+		}
+		if sc != "TRUE" {
+			conds = append(conds, sc)
+		}
+	}
+	if len(conds) == 0 {
+		return "TRUE", nil
+	}
+	return strings.Join(conds, " AND "), nil
+}
+
+func (b *builder) scopeCond(m *tableMeta, alias string, sc RowScope) (string, error) {
+	switch {
+	case sc.All:
+		return "TRUE", nil
+	case sc.None:
+		return "FALSE", nil
+	case len(sc.Or) > 0:
+		parts := make([]string, 0, len(sc.Or))
+		for _, ch := range sc.Or {
+			s, err := b.scopeCond(m, alias, ch)
+			if err != nil {
+				return "", err
+			}
+			if s == "TRUE" {
+				return "TRUE", nil
+			}
+			if s != "FALSE" {
+				parts = append(parts, "("+s+")")
+			}
+		}
+		if len(parts) == 0 {
+			return "FALSE", nil
+		}
+		return strings.Join(parts, " OR "), nil
+	case len(sc.And) > 0:
+		parts := make([]string, 0, len(sc.And))
+		for _, ch := range sc.And {
+			s, err := b.scopeCond(m, alias, ch)
+			if err != nil {
+				return "", err
+			}
+			if s == "FALSE" {
+				return "FALSE", nil
+			}
+			if s != "TRUE" {
+				parts = append(parts, "("+s+")")
+			}
+		}
+		if len(parts) == 0 {
+			return "TRUE", nil
+		}
+		return strings.Join(parts, " AND "), nil
+	case sc.Not != nil:
+		s, err := b.scopeCond(m, alias, *sc.Not)
+		if err != nil {
+			return "", err
+		}
+		return "NOT COALESCE((" + s + "), FALSE)", nil
+	case sc.PKIn != nil:
+		if len(sc.PKIn.PKs) == 0 {
+			return "FALSE", nil
+		}
+		return ident(alias, "_pk") + " = ANY(" + b.raw(sc.PKIn.PKs, "::text[]") + ")", nil
+	case sc.PropIn != nil:
+		if len(sc.PropIn.Values) == 0 {
+			return "FALSE", nil
+		}
+		c, ok := m.byProp[sc.PropIn.Property]
+		if !ok {
+			return "", fmt.Errorf("%w: scope property %s.%s is not stored", ErrInvalidQuery, m.ot.APIName, sc.PropIn.Property)
+		}
+		col := ident(alias, c.name)
+		if c.prop.Type.Base != spec.TString && c.prop.Type.Base != spec.TAttachment {
+			col += "::text"
+		}
+		return col + " = ANY(" + b.raw(sc.PropIn.Values, "::text[]") + ")", nil
+	case sc.Parent != nil:
+		fc, ok := m.byProp[sc.Parent.FKProperty]
+		if !ok {
+			return "", fmt.Errorf("%w: scope foreign key %s.%s is not stored", ErrInvalidQuery, m.ot.APIName, sc.Parent.FKProperty)
+		}
+		pm, err := meta(b.ont, sc.Parent.ParentType)
+		if err != nil {
+			return "", err
+		}
+		pRel, err := b.relationFrom(pm)
+		if err != nil {
+			return "", err
+		}
+		pAlias := b.alias()
+		pCond, err := b.scopeCond(pm, pAlias, sc.Parent.Pred)
+		if err != nil {
+			return "", err
+		}
+		if pCond == "FALSE" {
+			return "FALSE", nil
+		}
+		return fmt.Sprintf("EXISTS (SELECT 1 FROM %s %s WHERE NOT %s AND %s = %s::text AND (%s))",
+			pRel, ident(pAlias), ident(pAlias, "_deleted"), ident(pAlias, "_pk"), ident(alias, fc.name), pCond), nil
+	}
+	return "TRUE", nil
+}
+
+func (b *builder) linkJoinCond(srcMeta *tableMeta, srcAlias string, rl *resolvedLink, tgtMeta *tableMeta, tgtAlias string) (extraFrom, joinWhere string, err error) {
+	if rl.lt.IsVirtual() && rl.lt.Virtual.Kind == spec.VirtualActionLog {
+		j := b.alias()
+		tgtArg := b.raw(rl.lt.Virtual.ObjectType, "::text")
+		extraFrom = "edits.object_edit " + ident(j)
+		if rl.fromSide {
+			// src is <Action>Log, tgt is concrete TargetOT
+			joinWhere = fmt.Sprintf("%s.action_rid = %s AND %s.object_type = %s AND %s = %s.object_pk",
+				ident(j), ident(srcAlias, "_pk"), ident(j), tgtArg, ident(tgtAlias, "_pk"), ident(j))
+		} else {
+			// src is concrete TargetOT, tgt is <Action>Log
+			joinWhere = fmt.Sprintf("%s.object_pk = %s AND %s.object_type = %s AND %s = %s.action_rid",
+				ident(j), ident(srcAlias, "_pk"), ident(j), tgtArg, ident(tgtAlias, "_pk"), ident(j))
+		}
+		return extraFrom, joinWhere, nil
+	}
+	if isManyToMany(rl.lt) {
+		self, other := "from_pk", "to_pk"
+		if !rl.fromSide {
+			self, other = other, self
+		}
+		j := b.alias()
+		extraFrom = b.linkRelationFrom(rl.lt) + " " + ident(j)
+		joinWhere = fmt.Sprintf("%s = %s AND %s = %s AND NOT %s",
+			ident(j, self), ident(srcAlias, "_pk"), ident(tgtAlias, "_pk"), ident(j, other), ident(j, "_deleted"))
+		return extraFrom, joinWhere, nil
+	}
+	fk := rl.lt.ForeignKey
+	if rl.fromSide == fkHolderIsFrom(rl.lt) {
+		fc, ok := srcMeta.byProp[fk.Property]
+		if !ok {
+			return "", "", fmt.Errorf("%w: foreign key %s.%s is not stored", ErrInvalidQuery, srcMeta.ot.APIName, fk.Property)
+		}
+		return "", fmt.Sprintf("%s = %s::text", ident(tgtAlias, "_pk"), ident(srcAlias, fc.name)), nil
+	}
+	fc, ok := tgtMeta.byProp[fk.Property]
+	if !ok {
+		return "", "", fmt.Errorf("%w: foreign key %s.%s is not stored", ErrInvalidQuery, tgtMeta.ot.APIName, fk.Property)
+	}
+	return "", fmt.Sprintf("%s::text = %s", ident(tgtAlias, fc.name), ident(srcAlias, "_pk")), nil
+}
+
+func (b *builder) linkExistsSQL(m *tableMeta, alias string, rl *resolvedLink, tm *tableMeta, t string, sub string) (string, error) {
+	tRel, err := b.relationFrom(tm)
+	if err != nil {
+		return "", err
+	}
+	live := "NOT " + ident(t, "_deleted")
+	if rl.lt.IsVirtual() && rl.lt.Virtual.Kind == spec.VirtualActionLog {
+		j := b.alias()
+		tgtArg := b.raw(rl.lt.Virtual.ObjectType, "::text")
+		if rl.fromSide {
+			return fmt.Sprintf("EXISTS (SELECT 1 FROM edits.object_edit %s JOIN %s %s ON %s = %s.object_pk WHERE %s.action_rid = %s AND %s.object_type = %s AND %s AND (%s))",
+				ident(j), tRel, ident(t), ident(t, "_pk"), ident(j), ident(j), ident(alias, "_pk"), ident(j), tgtArg, live, sub), nil
+		}
+		return fmt.Sprintf("EXISTS (SELECT 1 FROM edits.object_edit %s JOIN %s %s ON %s = %s.action_rid WHERE %s.object_pk = %s AND %s.object_type = %s AND %s AND (%s))",
+			ident(j), tRel, ident(t), ident(t, "_pk"), ident(j), ident(j), ident(alias, "_pk"), ident(j), tgtArg, live, sub), nil
+	}
+	if isManyToMany(rl.lt) {
+		self, other := "from_pk", "to_pk"
+		if !rl.fromSide {
+			self, other = other, self
+		}
+		j := b.alias()
+		return fmt.Sprintf("EXISTS (SELECT 1 FROM %s %s JOIN %s %s ON %s = %s WHERE %s = %s AND NOT %s AND %s AND (%s))",
+			b.linkRelationFrom(rl.lt), ident(j), tRel, ident(t), ident(t, "_pk"), ident(j, other),
+			ident(j, self), ident(alias, "_pk"), ident(j, "_deleted"), live, sub), nil
+	}
+	extraFrom, joinWhere, err := b.linkJoinCond(m, alias, rl, tm, t)
+	if err != nil {
+		return "", err
+	}
+	fromClause := fmt.Sprintf("%s %s", tRel, ident(t))
+	if extraFrom != "" {
+		fromClause = extraFrom + ", " + fromClause
+	}
+	return fmt.Sprintf("EXISTS (SELECT 1 FROM %s WHERE %s AND %s AND (%s))",
+		fromClause, joinWhere, live, sub), nil
+}
+
+func (b *builder) derivedExpr(m *tableMeta, alias string, p *spec.Property, depth int) (string, error) {
+	if depth > 4 {
+		return "", fmt.Errorf("%w: derived property nesting exceeds limit on %s.%s", ErrInvalidQuery, m.ot.APIName, p.APIName)
+	}
+	d := p.Derived
+	if d == nil {
+		return "", fmt.Errorf("%w: %s.%s is not a derived property", ErrInvalidQuery, m.ot.APIName, p.APIName)
+	}
+	switch {
+	case d.Select != nil:
+		fromClause, whereClause, finalMeta, finalAlias, err := b.derivedHopJoin(m, alias, d.Select.Link)
+		if err != nil {
+			return "", err
+		}
+		valSQL, err := b.propExprAtDepth(finalMeta, finalAlias, d.Select.Property, depth+1)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("(SELECT %s FROM %s WHERE %s LIMIT 1)", valSQL, fromClause, whereClause), nil
+
+	case d.Aggregate != nil:
+		fromClause, whereClause, finalMeta, finalAlias, err := b.derivedHopJoin(m, alias, d.Aggregate.Link)
+		if err != nil {
+			return "", err
+		}
+		if w := d.Aggregate.Where; w != nil {
+			var wc *Where
+			if len(w.In) > 0 {
+				wc = &Where{In: &InCmp{Field: w.Field, Values: w.In}}
+			} else {
+				wc = &Where{Eq: &Cmp{Field: w.Field, Value: w.Eq}}
+			}
+			wSQL, err := b.cond(finalMeta, finalAlias, wc, 0)
+			if err != nil {
+				return "", err
+			}
+			whereClause += " AND (" + wSQL + ")"
+		}
+		op := strings.ToLower(d.Aggregate.Op)
+		switch op {
+		case "count":
+			aggArg := "*"
+			if d.Aggregate.Property != "" {
+				colSQL, err := b.propExprAtDepth(finalMeta, finalAlias, d.Aggregate.Property, depth+1)
+				if err != nil {
+					return "", err
+				}
+				aggArg = colSQL
+			}
+			cast := "::bigint"
+			if p.Type.Base == spec.TInteger {
+				cast = "::integer"
+			}
+			return fmt.Sprintf("COALESCE((SELECT count(%s) FROM %s WHERE %s), 0)%s", aggArg, fromClause, whereClause, cast), nil
+		case "sum", "avg", "min", "max":
+			colSQL, err := b.propExprAtDepth(finalMeta, finalAlias, d.Aggregate.Property, depth+1)
+			if err != nil {
+				return "", err
+			}
+			cast := ""
+			switch p.Type.Base {
+			case spec.TInteger:
+				cast = "::integer"
+			case spec.TLong:
+				cast = "::bigint"
+			case spec.TDouble:
+				cast = "::double precision"
+			case spec.TDecimal:
+				cast = "::numeric"
+			}
+			return fmt.Sprintf("(SELECT (%s(%s))%s FROM %s WHERE %s)", op, colSQL, cast, fromClause, whereClause), nil
+		default:
+			return "", fmt.Errorf("%w: unsupported derived aggregate op %q", ErrInvalidQuery, op)
+		}
+
+	case d.Expr != nil:
+		op := strings.ToLower(d.Expr.Op)
+		args := make([]string, 0, len(d.Expr.Args))
+		for _, arg := range d.Expr.Args {
+			if arg.Property != "" {
+				s, err := b.propExprAtDepth(m, alias, arg.Property, depth+1)
+				if err != nil {
+					return "", err
+				}
+				args = append(args, "("+s+")")
+			} else {
+				litSQL, err := b.derivedLiteral(p, op, arg.Literal)
+				if err != nil {
+					return "", err
+				}
+				args = append(args, litSQL)
+			}
+		}
+		switch op {
+		case "add":
+			return "(" + strings.Join(args, " + ") + ")", nil
+		case "sub":
+			return "(" + args[0] + " - " + args[1] + ")", nil
+		case "mul":
+			return "(" + strings.Join(args, " * ") + ")", nil
+		case "div":
+			return fmt.Sprintf("(CASE WHEN %s = 0 THEN NULL ELSE (%s::double precision / %s) END)", args[1], args[0], args[1]), nil
+		case "concat":
+			return "concat(" + strings.Join(args, ", ") + ")", nil
+		case "coalesce":
+			return "COALESCE(" + strings.Join(args, ", ") + ")", nil
+		default:
+			return "", fmt.Errorf("%w: unsupported derived expr op %q", ErrInvalidQuery, op)
+		}
+	}
+	return "", fmt.Errorf("%w: empty derived spec on %s.%s", ErrInvalidQuery, m.ot.APIName, p.APIName)
+}
+
+func (b *builder) propExprAtDepth(m *tableMeta, alias, field string, depth int) (string, error) {
+	if c, ok := m.byProp[field]; ok {
+		b.fields = append(b.fields, QueryField{Type: m.ot.APIName, Field: field})
+		return ident(alias, c.name), nil
+	}
+	if p := m.ot.Properties[field]; p != nil && p.IsDerived() {
+		b.fields = append(b.fields, QueryField{Type: m.ot.APIName, Field: field})
+		return b.derivedExpr(m, alias, p, depth)
+	}
+	return "", fmt.Errorf("%w: unknown property %s.%s", ErrInvalidQuery, m.ot.APIName, field)
+}
+
+func (b *builder) derivedLiteral(targetProp *spec.Property, op string, lit any) (string, error) {
+	if op == "concat" {
+		return b.raw(fmt.Sprint(lit), "::text"), nil
+	}
+	if op == "coalesce" {
+		return b.bind(targetProp, lit)
+	}
+	if n, ok := toInt64(lit); ok {
+		return b.raw(n, "::bigint"), nil
+	}
+	if f, ok := toFloat64(lit); ok {
+		return b.raw(f, "::double precision"), nil
+	}
+	return "", fmt.Errorf("%w: invalid arithmetic literal %v", ErrInvalidQuery, lit)
+}
+
+func (b *builder) derivedHopJoin(rootMeta *tableMeta, rootAlias, linkPath string) (fromClause, whereClause string, finalMeta *tableMeta, finalAlias string, err error) {
+	hops := strings.Split(linkPath, ".")
+	var froms, wheres []string
+	curMeta, curAlias := rootMeta, rootAlias
+	for _, hop := range hops {
+		rl, rerr := resolveLink(b.ont, curMeta.ot.APIName, hop)
+		if rerr != nil {
+			return "", "", nil, "", rerr
+		}
+		tm, merr := meta(b.ont, rl.target)
+		if merr != nil {
+			return "", "", nil, "", merr
+		}
+		tRel, terr := b.relationFrom(tm)
+		if terr != nil {
+			return "", "", nil, "", terr
+		}
+		tAlias := b.alias()
+		extraFrom, joinWhere, jerr := b.linkJoinCond(curMeta, curAlias, rl, tm, tAlias)
+		if jerr != nil {
+			return "", "", nil, "", jerr
+		}
+		if extraFrom != "" {
+			froms = append(froms, extraFrom)
+		}
+		froms = append(froms, fmt.Sprintf("%s %s", tRel, ident(tAlias)))
+		wheres = append(wheres, joinWhere, "NOT "+ident(tAlias, "_deleted"))
+		acc, aerr := b.accessCond(tm, tAlias)
+		if aerr != nil {
+			return "", "", nil, "", aerr
+		}
+		if acc != "TRUE" {
+			wheres = append(wheres, "("+acc+")")
+		}
+		curMeta, curAlias = tm, tAlias
+	}
+	return strings.Join(froms, ", "), strings.Join(wheres, " AND "), curMeta, curAlias, nil
+}
+
+// CompileSearchSQL builds the parameterized SQL statement for SearchQuery (exported for SQL plan unit tests).
+func CompileSearchSQL(ont *spec.CompiledOntology, typ string, q SearchQuery) (string, []any, func(func(...any) error) (*Object, error), int, error) {
+	return CompileSearchSQLWithOpts(ont, typ, q, nil, false)
+}
+
+// CompileSearchSQLWithOpts builds the parameterized SQL statement for SearchQuery with optional ScenarioOverlay and PostGIS flags.
+func CompileSearchSQLWithOpts(ont *spec.CompiledOntology, typ string, q SearchQuery, ov *ScenarioOverlay, postGIS bool) (string, []any, func(func(...any) error) (*Object, error), int, error) {
+	m, err := meta(ont, typ)
+	if err != nil {
+		return "", nil, nil, 0, err
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = defaultPageSize
+	}
+	if limit > MaxSearchLimit {
+		limit = MaxSearchLimit
+	}
+	if q.Offset < 0 {
+		return "", nil, nil, 0, fmt.Errorf("%w: negative offset", ErrInvalidQuery)
+	}
+	b := &builder{ont: ont, vis: q.Vis, overlay: ov, postGIS: postGIS}
+	rel, err := b.relationFrom(m)
+	if err != nil {
+		return "", nil, nil, 0, err
+	}
+	sel, scanFn, err := b.selectObjectList(m, "t0")
+	if err != nil {
+		return "", nil, nil, 0, err
+	}
+	where, err := b.cond(m, "t0", q.Where, 0)
+	if err != nil {
+		return "", nil, nil, 0, err
+	}
+	if q.RestrictPKs != nil {
+		where = "(" + where + ") AND " + ident("t0", "_pk") + " = ANY(" + b.raw(q.RestrictPKs, "::text[]") + ")"
+	}
+	if q.Scope != nil {
+		sc, err := b.scopeCond(m, "t0", *q.Scope)
+		if err != nil {
+			return "", nil, nil, 0, err
+		}
+		where = "(" + where + ") AND (" + sc + ")"
+	}
+	if acc, err := b.accessCond(m, "t0"); err != nil {
+		return "", nil, nil, 0, err
+	} else if acc != "TRUE" && q.RestrictPKs == nil && q.Scope == nil {
+		where = "(" + where + ") AND (" + acc + ")"
+	}
+	order, err := b.order(m, "t0", q.OrderBy)
+	if err != nil {
+		return "", nil, nil, 0, err
+	}
+	sql := fmt.Sprintf(`SELECT %s FROM %s %s WHERE NOT %s AND (%s) ORDER BY %s LIMIT %d OFFSET %d`,
+		sel, rel, ident("t0"), ident("t0", "_deleted"), where, order, limit+1, q.Offset)
+	return sql, b.args, scanFn, limit, nil
+}
+
+func buildMetricSelect(b *builder, resolveProp func(field string) (string, *spec.Property, error), groupBy []string, reqMetrics []Metric) (sel []string, groups []*spec.Property, metrics []metricCol, err error) {
+	if len(reqMetrics) == 0 {
+		reqMetrics = []Metric{{Op: "count"}}
+	}
+	for _, g := range groupBy {
+		colSQL, prop, gerr := resolveProp(g)
+		if gerr != nil {
+			return nil, nil, nil, gerr
+		}
+		groups = append(groups, prop)
+		sel = append(sel, exprCastForRead(colSQL, prop))
+	}
+	seen := map[string]bool{}
+	for _, mt := range reqMetrics {
+		name := MetricName(mt)
+		if seen[name] {
+			return nil, nil, nil, fmt.Errorf("%w: duplicate metric name %q", ErrInvalidQuery, name)
+		}
+		seen[name] = true
+		op := strings.ToLower(mt.Op)
+		mc := metricCol{name: name, op: op}
+		var expr string
+		switch op {
+		case "count":
+			expr = "count(*)"
+			if mt.Field != "" {
+				colSQL, _, cerr := resolveProp(mt.Field)
+				if cerr != nil {
+					return nil, nil, nil, cerr
+				}
+				expr = "count(" + colSQL + ")"
+			}
+		case "sum", "avg", "min", "max":
+			if mt.Field == "" {
+				return nil, nil, nil, fmt.Errorf("%w: %s needs a field", ErrInvalidQuery, op)
+			}
+			colSQL, prop, cerr := resolveProp(mt.Field)
+			if cerr != nil {
+				return nil, nil, nil, cerr
+			}
+			mc.prop = prop
+			base := prop.Type.Base
+			if op == "sum" || op == "avg" {
+				if !numeric(base) {
+					return nil, nil, nil, fmt.Errorf("%w: %s needs a numeric field, %s is %s", ErrInvalidQuery, op, mt.Field, prop.Type)
+				}
+				cast := "::double precision"
+				if base == spec.TDecimal {
+					cast = "::text"
+				}
+				expr = op + "(" + colSQL + ")" + cast
+			} else {
+				if !orderable(base) {
+					return nil, nil, nil, fmt.Errorf("%w: %s is not supported on %s (%s)", ErrInvalidQuery, op, mt.Field, prop.Type)
+				}
+				expr = op + "(" + colSQL + ")"
+				if base == spec.TDecimal || base == spec.TDate {
+					expr += "::text"
+				}
+			}
+		default:
+			return nil, nil, nil, fmt.Errorf("%w: unknown metric %q (count, sum, avg, min, max)", ErrInvalidQuery, mt.Op)
+		}
+		metrics = append(metrics, mc)
+		sel = append(sel, expr)
+	}
+	return sel, groups, metrics, nil
+}
+
+// CompileAggregateSQL builds the parameterized SQL statement for AggQuery.
+func CompileAggregateSQL(ont *spec.CompiledOntology, typ string, q AggQuery) (string, []any, []*spec.Property, []metricCol, int, error) {
+	return CompileAggregateSQLWithOpts(ont, typ, q, nil, false)
+}
+
+// CompileAggregateSQLWithOpts builds the parameterized SQL statement for AggQuery with optional ScenarioOverlay and PostGIS flags.
+func CompileAggregateSQLWithOpts(ont *spec.CompiledOntology, typ string, q AggQuery, ov *ScenarioOverlay, postGIS bool) (string, []any, []*spec.Property, []metricCol, int, error) {
+	m, err := meta(ont, typ)
+	if err != nil {
+		return "", nil, nil, nil, 0, err
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = DefaultAggLimit
+	}
+	if limit > MaxAggLimit {
+		limit = MaxAggLimit
+	}
+	b := &builder{ont: ont, vis: q.Vis, overlay: ov, postGIS: postGIS}
+	rel, err := b.relationFrom(m)
+	if err != nil {
+		return "", nil, nil, nil, 0, err
+	}
+	where, err := b.cond(m, "t0", q.Where, 0)
+	if err != nil {
+		return "", nil, nil, nil, 0, err
+	}
+	if q.RestrictPKs != nil {
+		where = "(" + where + ") AND " + ident("t0", "_pk") + " = ANY(" + b.raw(q.RestrictPKs, "::text[]") + ")"
+	}
+	if q.Scope != nil {
+		sc, err := b.scopeCond(m, "t0", *q.Scope)
+		if err != nil {
+			return "", nil, nil, nil, 0, err
+		}
+		where = "(" + where + ") AND (" + sc + ")"
+	}
+	if acc, err := b.accessCond(m, "t0"); err != nil {
+		return "", nil, nil, nil, 0, err
+	} else if acc != "TRUE" && q.RestrictPKs == nil && q.Scope == nil {
+		where = "(" + where + ") AND (" + acc + ")"
+	}
+	sel, groups, metrics, err := buildMetricSelect(b, func(field string) (string, *spec.Property, error) {
+		return b.propExpr(m, "t0", field)
+	}, q.GroupBy, q.Metrics)
+	if err != nil {
+		return "", nil, nil, nil, 0, err
+	}
+	clause := ""
+	if len(groups) > 0 {
+		pos := make([]string, len(groups))
+		for i := range groups {
+			pos[i] = fmt.Sprint(i + 1)
+		}
+		clause = " GROUP BY " + strings.Join(pos, ", ") + " ORDER BY " + strings.Join(pos, ", ")
+	}
+	sql := fmt.Sprintf(`SELECT %s FROM %s %s WHERE NOT %s AND (%s)%s LIMIT %d`,
+		strings.Join(sel, ", "), rel, ident("t0"), ident("t0", "_deleted"), where, clause, limit+1)
+	return sql, b.args, groups, metrics, limit, nil
+}
+
+// ---------- Interfaces v2: UNION ALL SQL Search & GroupBy Aggregate ----------
+
+// InterfaceSearchQuery searches across all implementing types of an interface via UNION ALL.
+type InterfaceSearchQuery struct {
+	Types   []string
+	Where   *Where
+	OrderBy []OrderBy
+	Offset  int
+	Limit   int
+	Vis     VisMap
+}
+
+// InterfaceAggQuery aggregates across all implementing types of an interface via UNION ALL (with GroupBy).
+type InterfaceAggQuery struct {
+	Types   []string
+	Where   *Where
+	GroupBy []string
+	Metrics []Metric
+	Limit   int
+	Vis     VisMap
+}
+
+func buildInterfaceUnionSQL(b *builder, it *spec.InterfaceType, types []string, w *Where) (string, error) {
+	if len(types) == 0 {
+		return "", fmt.Errorf("%w: interface %q has no implementing types", ErrInvalidQuery, it.APIName)
+	}
+	branches := make([]string, 0, len(types))
+	for _, typ := range types {
+		m, err := meta(b.ont, typ)
+		if err != nil {
+			return "", err
+		}
+		rel, err := b.relationFrom(m)
+		if err != nil {
+			return "", err
+		}
+		a := b.alias()
+		acc, err := b.accessCond(m, a)
+		if err != nil {
+			return "", err
+		}
+		wc, err := b.cond(m, a, w, 0)
+		if err != nil {
+			return "", err
+		}
+		cols := []string{
+			b.raw(typ, "::text") + ` AS "_type"`,
+			ident(a, "_pk") + ` AS "_pk"`,
+		}
+		for _, pn := range it.PropertyOrder {
+			ip := it.Properties[pn]
+			pgTyp, err := PGType(ip.Type)
+			if err != nil {
+				return "", err
+			}
+			expr, _, err := b.propExpr(m, a, pn)
+			if err != nil {
+				return "", err
+			}
+			cols = append(cols, fmt.Sprintf("(%s)::%s AS %s", expr, pgTyp, ident(ColumnName(ip))))
+		}
+		branches = append(branches, fmt.Sprintf(`SELECT %s FROM %s %s WHERE NOT %s AND (%s) AND (%s)`,
+			strings.Join(cols, ", "), rel, ident(a), ident(a, "_deleted"), acc, wc))
+	}
+	return "(" + strings.Join(branches, " UNION ALL ") + ")", nil
+}
+
+// CompileInterfaceSearchSQL builds the UNION ALL query returning globally sorted (_type, _pk) pairs.
+func CompileInterfaceSearchSQL(ont *spec.CompiledOntology, iface string, q InterfaceSearchQuery) (string, []any, int, error) {
+	return CompileInterfaceSearchSQLWithOpts(ont, iface, q, nil, false)
+}
+
+// CompileInterfaceSearchSQLWithOpts builds the interface search SQL with optional ScenarioOverlay and PostGIS flags.
+func CompileInterfaceSearchSQLWithOpts(ont *spec.CompiledOntology, iface string, q InterfaceSearchQuery, ov *ScenarioOverlay, postGIS bool) (string, []any, int, error) {
+	it := ont.InterfaceTypes[iface]
+	if it == nil {
+		return "", nil, 0, fmt.Errorf("%w: interface type %q", ErrUnknownType, iface)
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = defaultPageSize
+	}
+	if limit > MaxSearchLimit {
+		limit = MaxSearchLimit
+	}
+	if q.Offset < 0 {
+		return "", nil, 0, fmt.Errorf("%w: negative offset", ErrInvalidQuery)
+	}
+	b := &builder{ont: ont, vis: q.Vis, overlay: ov, postGIS: postGIS}
+	unionSQL, err := buildInterfaceUnionSQL(b, it, q.Types, q.Where)
+	if err != nil {
+		return "", nil, 0, err
+	}
+	var orderParts []string
+	for _, ob := range q.OrderBy {
+		ip, ok := it.Properties[ob.Field]
+		if !ok {
+			return "", nil, 0, fmt.Errorf("%w: %q is not a property of interface %q", ErrInvalidQuery, ob.Field, iface)
+		}
+		if !orderable(ip.Type.Base) && ip.Type.Base != spec.TBoolean {
+			return "", nil, 0, fmt.Errorf("%w: cannot sort by %s (%s)", ErrInvalidQuery, ob.Field, ip.Type)
+		}
+		dir := strings.ToUpper(ob.Direction)
+		if dir == "" {
+			dir = "ASC"
+		}
+		if dir != "ASC" && dir != "DESC" {
+			return "", nil, 0, fmt.Errorf("%w: direction must be asc or desc", ErrInvalidQuery)
+		}
+		orderParts = append(orderParts, ident("u", ColumnName(ip))+" "+dir+" NULLS LAST")
+	}
+	orderParts = append(orderParts, ident("u", "_type")+" ASC", ident("u", "_pk")+" ASC")
+	sql := fmt.Sprintf(`SELECT %s, %s FROM %s %s ORDER BY %s LIMIT %d OFFSET %d`,
+		ident("u", "_type"), ident("u", "_pk"), unionSQL, ident("u"), strings.Join(orderParts, ", "), limit+1, q.Offset)
+	return sql, b.args, limit, nil
+}
+
+// InterfaceSearch executes a globally sorted UNION ALL search across iface's implementing types and hydrates full objects.
+func (s *Store) InterfaceSearch(ctx context.Context, ont *spec.CompiledOntology, iface string, q InterfaceSearchQuery) ([]*Object, bool, error) {
+	sql, args, limit, err := CompileInterfaceSearchSQLWithOpts(ont, iface, q, ScenarioOverlayFromContext(ctx), s.PostGIS)
+	if err != nil {
+		return nil, false, err
+	}
+	rows, err := s.db.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, false, fmt.Errorf("interface search %s: %w", iface, err)
+	}
+	var refs []ObjectRef
+	for rows.Next() {
+		var r ObjectRef
+		if err := rows.Scan(&r.Type, &r.PK); err != nil {
+			rows.Close()
+			return nil, false, err
+		}
+		refs = append(refs, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	more := len(refs) > limit
+	if more {
+		refs = refs[:limit]
+	}
+	if len(refs) == 0 {
+		return nil, false, nil
+	}
+	found, err := s.GetManyScoped(ctx, ont, refs, q.Vis)
+	if err != nil {
+		return nil, false, err
+	}
+	out := make([]*Object, 0, len(refs))
+	for _, r := range refs {
+		if o, ok := found[r]; ok {
+			out = append(out, o)
+		}
+	}
+	return out, more, nil
+}
+
+// CompileInterfaceAggregateSQL builds a UNION ALL aggregation query supporting cross-type groupBy and weighted avg.
+func CompileInterfaceAggregateSQL(ont *spec.CompiledOntology, iface string, q InterfaceAggQuery) (string, []any, []*spec.Property, []metricCol, int, error) {
+	return CompileInterfaceAggregateSQLWithOpts(ont, iface, q, nil, false)
+}
+
+// CompileInterfaceAggregateSQLWithOpts builds a UNION ALL interface aggregation query with optional ScenarioOverlay and PostGIS flags.
+func CompileInterfaceAggregateSQLWithOpts(ont *spec.CompiledOntology, iface string, q InterfaceAggQuery, ov *ScenarioOverlay, postGIS bool) (string, []any, []*spec.Property, []metricCol, int, error) {
+	it := ont.InterfaceTypes[iface]
+	if it == nil {
+		return "", nil, nil, nil, 0, fmt.Errorf("%w: interface type %q", ErrUnknownType, iface)
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = DefaultAggLimit
+	}
+	if limit > MaxAggLimit {
+		limit = MaxAggLimit
+	}
+	b := &builder{ont: ont, vis: q.Vis, overlay: ov, postGIS: postGIS}
+	unionSQL, err := buildInterfaceUnionSQL(b, it, q.Types, q.Where)
+	if err != nil {
+		return "", nil, nil, nil, 0, err
+	}
+	sel, groups, metrics, err := buildMetricSelect(b, func(field string) (string, *spec.Property, error) {
+		ip, ok := it.Properties[field]
+		if !ok {
+			return "", nil, fmt.Errorf("%w: %q is not a property of interface %q", ErrInvalidQuery, field, iface)
+		}
+		return ident("u", ColumnName(ip)), ip, nil
+	}, q.GroupBy, q.Metrics)
+	if err != nil {
+		return "", nil, nil, nil, 0, err
+	}
+	clause := ""
+	if len(groups) > 0 {
+		pos := make([]string, len(groups))
+		for i := range groups {
+			pos[i] = fmt.Sprint(i + 1)
+		}
+		clause = " GROUP BY " + strings.Join(pos, ", ") + " ORDER BY " + strings.Join(pos, ", ")
+	}
+	sql := fmt.Sprintf(`SELECT %s FROM %s %s%s LIMIT %d`,
+		strings.Join(sel, ", "), unionSQL, ident("u"), clause, limit+1)
+	return sql, b.args, groups, metrics, limit, nil
+}
+
+// InterfaceAggregate executes a single-pass SQL UNION ALL aggregation across implementing types.
+func (s *Store) InterfaceAggregate(ctx context.Context, ont *spec.CompiledOntology, iface string, q InterfaceAggQuery) ([]AggRow, bool, error) {
+	sql, args, groups, metrics, limit, err := CompileInterfaceAggregateSQLWithOpts(ont, iface, q, ScenarioOverlayFromContext(ctx), s.PostGIS)
+	if err != nil {
+		return nil, false, err
+	}
+	rows, err := s.db.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, false, fmt.Errorf("interface aggregate %s: %w", iface, err)
+	}
+	defer rows.Close()
+	return scanAggRows(rows, groups, metrics, limit)
+}

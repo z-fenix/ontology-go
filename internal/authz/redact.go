@@ -51,16 +51,27 @@ func (c Clearances) Level(groups []string) spec.Sensitivity {
 	return level
 }
 
+// NeedsRedaction reports whether p's static sensitivity exceeds level.
+func NeedsRedaction(p *spec.Property, level spec.Sensitivity) bool {
+	return p != nil && rank(p.Sensitivity) > rank(level)
+}
+
 // Redact returns a copy of props in which every property more sensitive than level is set to
 // nil, plus the sorted names of the redacted properties (reported to clients as __redacted).
 func Redact(ot *spec.ObjectType, props map[string]any, level spec.Sensitivity) (map[string]any, []string) {
+	return RedactWithUnlocked(ot, props, level, nil)
+}
+
+// RedactWithUnlocked is Redact where unlocked names properties dynamically permitted for this
+// specific object instance (via Property.VisibleToRelation or security-trimmed derived sources).
+func RedactWithUnlocked(ot *spec.ObjectType, props map[string]any, level spec.Sensitivity, unlocked map[string]bool) (map[string]any, []string) {
 	out := make(map[string]any, len(props))
 	for k, v := range props {
 		out[k] = v
 	}
 	var redacted []string
 	for name, p := range ot.Properties {
-		if _, present := out[name]; present && rank(p.Sensitivity) > rank(level) {
+		if _, present := out[name]; present && rank(p.Sensitivity) > rank(level) && !unlocked[name] {
 			out[name] = nil
 			redacted = append(redacted, name)
 		}

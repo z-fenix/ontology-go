@@ -40,8 +40,10 @@ type ApplyRequest struct {
 	Parameters      map[string]any
 	OntologyVersion *int64
 	IdempotencyKey  string
+	ScenarioID      string
 	Actor           Actor
 	Mode            Mode
+	CausalDepth     int
 }
 
 // CriterionResult is the outcome of one submission criterion.
@@ -82,6 +84,7 @@ type EditSummary struct {
 // ApplyResult is returned to clients and stored in action_run.result.
 type ApplyResult struct {
 	ActionRID        string      `json:"actionRid,omitempty"`
+	ScenarioID       string      `json:"scenarioId,omitempty"`
 	Status           string      `json:"status"`
 	OntologyVersion  int64       `json:"ontologyVersion"`
 	Validation       Validation  `json:"validation"`
@@ -89,10 +92,11 @@ type ApplyResult struct {
 	ConsistencyToken string      `json:"consistencyToken,omitempty"`
 }
 
-// Run status values (Spec §7.2).
+// Run status values (Spec §7.2 & M3).
 const (
-	StatusValid     = "VALID"
-	StatusCommitted = "COMMITTED"
+	StatusValid           = "VALID"
+	StatusCommitted       = "COMMITTED"
+	StatusScenarioApplied = "SCENARIO_APPLIED"
 )
 
 // OntologySource resolves compiled ontologies (satisfied by *omsclient.Cache).
@@ -120,6 +124,7 @@ type CommitInput struct {
 	Before         map[objstore.ObjectRef]map[string]any
 	Effects        []PlannedEffect // rendered side effects; recorded as PENDING side_effect_run rows
 	Result         *ApplyResult    // committer fills ConsistencyToken and stores it
+	CausalDepth    int
 }
 
 // PriorRun is an earlier run found by idempotency key.

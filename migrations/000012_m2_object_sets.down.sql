@@ -1,0 +1,2 @@
+DROP TABLE IF EXISTS query.object_set;
+DROP SCHEMA IF EXISTS query;

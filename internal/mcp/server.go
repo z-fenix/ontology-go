@@ -389,21 +389,89 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 			return backendResult(s.Backend.Search(ctx, h, str(args, "objectType"), body)), nil
 		}
 		return backendResult(s.Backend.Aggregate(ctx, h, str(args, "objectType"), body)), nil
-	case ToolSemanticSearch:
-		if e := need("objectType"); e != nil {
+	case ToolInterfaceSearch, ToolInterfaceAggregate:
+		if e := need("interfaceType"); e != nil {
 			return nil, e
 		}
-		if e := need("query"); e != nil {
+		iface := str(args, "interfaceType")
+		if ont.InterfaceTypes[iface] == nil {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: fmt.Sprintf("unknown interfaceType %q", iface)}
+		}
+		body := map[string]any{}
+		for k, v := range args {
+			if k != "interfaceType" {
+				body[k] = v
+			}
+		}
+		if name == ToolInterfaceSearch {
+			if n := intArg(args, "pageSize"); n == 0 {
+				body["pageSize"] = 20
+			} else if n > 100 {
+				body["pageSize"] = 100
+			}
+			return backendResult(s.Backend.InterfaceSearch(ctx, h, iface, body)), nil
+		}
+		return backendResult(s.Backend.InterfaceAggregate(ctx, h, iface, body)), nil
+	case ToolObjectSetCreate, ToolObjectSetSearch, ToolObjectSetAggregate:
+		osDef, ok := args["objectSet"].(map[string]any)
+		if !ok || len(osDef) == 0 {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: `argument "objectSet" is required`}
+		}
+		switch name {
+		case ToolObjectSetCreate:
+			return backendResult(s.Backend.CreateObjectSet(ctx, h, map[string]any{"objectSet": osDef})), nil
+		case ToolObjectSetSearch:
+			body := map[string]any{}
+			for k, v := range args {
+				body[k] = v
+			}
+			if n := intArg(args, "pageSize"); n == 0 {
+				body["pageSize"] = 20
+			} else if n > 100 {
+				body["pageSize"] = 100
+			}
+			return backendResult(s.Backend.ObjectSetSearch(ctx, h, body)), nil
+		default:
+			body := map[string]any{}
+			for k, v := range args {
+				body[k] = v
+			}
+			return backendResult(s.Backend.ObjectSetAggregate(ctx, h, body)), nil
+		}
+	case ToolTextSearch, ToolSemanticSearch, ToolHybridSearch:
+		if e := need("objectType", "query"); e != nil {
 			return nil, e
 		}
 		if e := typeOK(); e != nil {
 			return nil, e
 		}
 		body := map[string]any{"query": str(args, "query")}
-		if k := intArg(args, "k"); k > 0 {
-			body["k"] = k
+		if w, ok := args["where"].(map[string]any); ok && w != nil {
+			body["where"] = w
 		}
-		return backendResult(s.Backend.SemanticSearch(ctx, h, str(args, "objectType"), body)), nil
+		switch name {
+		case ToolTextSearch:
+			if n := intArg(args, "pageSize"); n > 0 {
+				body["pageSize"] = n
+			}
+			return backendResult(s.Backend.TextSearch(ctx, h, str(args, "objectType"), body)), nil
+		case ToolSemanticSearch:
+			if k := intArg(args, "k"); k > 0 {
+				body["k"] = k
+			}
+			return backendResult(s.Backend.SemanticSearch(ctx, h, str(args, "objectType"), body)), nil
+		default:
+			if n := intArg(args, "pageSize"); n > 0 {
+				body["pageSize"] = n
+			}
+			if tw, ok := args["textWeight"]; ok {
+				body["textWeight"] = tw
+			}
+			if vw, ok := args["vectorWeight"]; ok {
+				body["vectorWeight"] = vw
+			}
+			return backendResult(s.Backend.HybridSearch(ctx, h, str(args, "objectType"), body)), nil
+		}
 	case ToolValidate:
 		at := ont.ActionTypes[str(args, "action")]
 		if at == nil || !at.AI.ExposeToAgents {
@@ -414,6 +482,12 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 			params = map[string]any{}
 		}
 		return backendResult(s.Backend.Validate(ctx, h, at.APIName, params)), nil
+	}
+	if strings.HasPrefix(name, functionPrefix) {
+		ft := ont.FunctionTypes[strings.TrimPrefix(name, functionPrefix)]
+		if ft != nil && ft.AI.ExposeToAgents {
+			return backendResult(s.Backend.ExecuteFunction(ctx, h, ft.APIName, args)), nil
+		}
 	}
 	if strings.HasPrefix(name, actionPrefix) {
 		at := ont.ActionTypes[strings.TrimPrefix(name, actionPrefix)]

@@ -18,9 +18,8 @@ func RenameEditedProperty(ctx context.Context, tx DB, ont *spec.CompiledOntology
 	if err != nil {
 		return 0, err
 	}
-	tag, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET "_edited_props" = ARRAY(
-  SELECT DISTINCT CASE WHEN p = $1 THEN $2 ELSE p END FROM unnest("_edited_props") AS p ORDER BY 1)
-WHERE $1 = ANY("_edited_props")`, m.ident), from, to)
+	tag, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET "_edited_props" = ("_edited_props" - $1::text) || jsonb_build_object($2::text, "_edited_props" -> $1::text)
+WHERE "_edited_props" ? $1::text`, m.ident), from, to)
 	if err != nil {
 		return 0, err
 	}
@@ -99,9 +98,9 @@ func DropAllEdits(ctx context.Context, tx DB, ont *spec.CompiledOntology, typ st
 		return res, err
 	}
 	res.DeletedCount = len(res.Deleted)
-	tag, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET "_edited_props" = '{}', "_edit_ts" = NULL,
+	tag, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET "_edited_props" = '{}'::jsonb, "_edit_ts" = NULL,
   "_version" = "_version" + 1, "_updated_at" = now()
-WHERE cardinality("_edited_props") > 0 OR "_edit_ts" IS NOT NULL`, m.ident))
+WHERE "_edited_props" <> '{}'::jsonb OR "_edit_ts" IS NOT NULL`, m.ident))
 	if err != nil {
 		return res, err
 	}

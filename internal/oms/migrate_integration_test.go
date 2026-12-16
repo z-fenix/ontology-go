@@ -50,7 +50,7 @@ func TestPublishRunsMigrations(t *testing.T) {
 	}
 	// An edited object and its audit record under the old property name.
 	for _, stmt := range []string{
-		`INSERT INTO obj.work_order ("_pk", "_rid", "id", "status", "_edited_props") VALUES ('WO-1', 'ri.1', 'WO-1', 'OPEN', '{status}')`,
+		`INSERT INTO obj.work_order ("_pk", "_rid", "id", "status", "_edited_props") VALUES ('WO-1', 'ri.1', 'WO-1', 'OPEN', '{"status":"2026-12-16T00:00:00Z"}'::jsonb)`,
 		`INSERT INTO edits.action_run (action_rid, ontology, ontology_ver, action_type, actor_id, actor_kind, request_hash, parameters, status)
 VALUES ('ri.action.1', 'mro', 1, 'x', 'u', 'USER', 'h', '{}', 'COMMITTED')`,
 		`INSERT INTO edits.object_edit (action_rid, object_type, object_pk, op, changes, before)
@@ -81,11 +81,11 @@ VALUES ('ri.action.1', 'WorkOrder', 'WO-1', 'MODIFY', '{"status": "OPEN"}', '{"s
 		t.Fatalf("result = %+v", res)
 	}
 	var state, shift string
-	var edited []string
+	var edited map[string]any
 	if err := pool.QueryRow(ctx, `SELECT "state", "shift", "_edited_props" FROM obj.work_order WHERE "_pk" = 'WO-1'`).Scan(&state, &shift, &edited); err != nil {
 		t.Fatal(err)
 	}
-	if state != "OPEN" || shift != "DAY" || len(edited) != 1 || edited[0] != "state" {
+	if state != "OPEN" || shift != "DAY" || len(edited) != 1 || edited["state"] == nil {
 		t.Errorf("row after migration: state=%q shift=%q edited=%v", state, shift, edited)
 	}
 	var changes, before string
@@ -128,7 +128,7 @@ func TestDropAllEditsNeedsConfirmationAndRunsOnce(t *testing.T) {
 	}
 	for _, stmt := range []string{
 		`INSERT INTO obj.work_order ("_pk", "_rid", "id", "status", "_source_ts") VALUES ('WO-S', 'ri.s', 'WO-S', 'OPEN', now())`,
-		`UPDATE obj.work_order SET "status" = 'EDITED', "_edited_props" = '{status}', "_edit_ts" = now() WHERE "_pk" = 'WO-S'`,
+		`UPDATE obj.work_order SET "status" = 'EDITED', "_edited_props" = '{"status":"2026-12-16T00:00:00Z"}'::jsonb, "_edit_ts" = now() WHERE "_pk" = 'WO-S'`,
 		`INSERT INTO obj.work_order ("_pk", "_rid", "id", "status") VALUES ('WO-A', 'ri.a', 'WO-A', 'OPEN')`,
 		`INSERT INTO indexer.sync_state (ontology, source, last_full_sync) VALUES ('mro', 'object:WorkOrder', now())
 ON CONFLICT (ontology, source) DO UPDATE SET last_full_sync = now()`,
@@ -154,7 +154,7 @@ ON CONFLICT (ontology, source) DO UPDATE SET last_full_sync = now()`,
 	}
 	var n int
 	pool.QueryRow(ctx, `SELECT count(*) FROM obj.work_order WHERE "_pk" = 'WO-A'`).Scan(&n)
-	var edited []string
+	var edited map[string]any
 	pool.QueryRow(ctx, `SELECT "_edited_props" FROM obj.work_order WHERE "_pk" = 'WO-S'`).Scan(&edited)
 	var reset bool
 	pool.QueryRow(ctx, `SELECT last_full_sync IS NULL FROM indexer.sync_state WHERE ontology = 'mro' AND source = 'object:WorkOrder'`).Scan(&reset)

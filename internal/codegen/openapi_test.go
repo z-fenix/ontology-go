@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/acme/ontology/internal/spec"
 	"gopkg.in/yaml.v3"
 )
 
@@ -48,6 +49,20 @@ func TestOpenAPIPathsAndSchemas(t *testing.T) {
 		"/api/v1/ontologies/mro/objects/WorkOrder/{pk}",
 		"/api/v1/ontologies/mro/objects/WorkOrder/{pk}/links/aircraft",
 		"/api/v1/ontologies/mro/objects/Aircraft/{pk}/links/workOrders",
+		"/api/v1/ontologies/mro/interfaces/StatusTracked/search",
+		"/api/v1/ontologies/mro/interfaces/StatusTracked/aggregate",
+		"/api/v1/ontologies/mro/objectSets",
+		"/api/v1/ontologies/mro/objectSets/{objectSetId}",
+		"/api/v1/ontologies/mro/objectSets/search",
+		"/api/v1/ontologies/mro/objectSets/aggregate",
+		"/api/v1/ontologies/mro/attachments/upload",
+		"/api/v1/ontologies/mro/attachments/{attachmentId}",
+		"/api/v1/ontologies/mro/attachments/{attachmentId}/download",
+		"/api/v1/ontologies/mro/scenarios",
+		"/api/v1/ontologies/mro/scenarios/{scenarioId}",
+		"/api/v1/ontologies/mro/scenarios/{scenarioId}/propose",
+		"/api/v1/ontologies/mro/scenarios/{scenarioId}/commit",
+		"/api/v1/ontologies/mro/scenarios/{scenarioId}/discard",
 		"/api/v1/ontologies/mro/actions/assignWorkOrder/apply",
 		"/api/v1/ontologies/mro/actions/groundAircraft/validate",
 	} {
@@ -99,6 +114,45 @@ func TestOpenAPIPathsAndSchemas(t *testing.T) {
 	if whereField != "#/components/schemas/WorkOrderField" {
 		t.Errorf("filters must be typed by field: %v", whereField)
 	}
+	if _, hasLink := dig(t, schemas, "Interface_StatusTrackedWhere", "properties").(map[string]any)["link"]; hasLink {
+		t.Error("interface Where schema must not allow link traversal")
+	}
+	if _, hasGroupBy := dig(t, schemas, "Interface_StatusTrackedAggregateRequest", "properties").(map[string]any)["groupBy"]; !hasGroupBy {
+		t.Error("interface AggregateRequest schema must support groupBy")
+	}
+	if _, hasOS := schemas["ObjectSetDef"]; !hasOS {
+		t.Error("ObjectSetDef schema must be emitted")
+	}
+}
+
+func TestOpenAPISearchEndpointsWhenEnabled(t *testing.T) {
+	ont := example(t)
+	ont.ObjectTypes["WorkOrder"].Search = &spec.SearchConfig{
+		Enabled:    true,
+		TextFields: []string{"summary", "description"},
+	}
+	raw, err := OpenAPI(ont, OpenAPIOptions{}, "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	paths := doc["paths"].(map[string]any)
+	for _, p := range []string{
+		"/api/v1/ontologies/mro/objects/WorkOrder/search/text",
+		"/api/v1/ontologies/mro/objects/WorkOrder/search/semantic",
+		"/api/v1/ontologies/mro/objects/WorkOrder/search/hybrid",
+	} {
+		if _, ok := paths[p]; !ok {
+			t.Errorf("missing search path %s", p)
+		}
+	}
+	// Aircraft has no search enabled, so search/text must not be emitted for it.
+	if _, ok := paths["/api/v1/ontologies/mro/objects/Aircraft/search/text"]; ok {
+		t.Error("Aircraft should not have /search/text when Search.Enabled is false")
+	}
 }
 
 func TestOpenAPIYAMLAndDeterminism(t *testing.T) {
@@ -119,5 +173,63 @@ func TestOpenAPIYAMLAndDeterminism(t *testing.T) {
 	}
 	if _, err := OpenAPI(example(t), OpenAPIOptions{}, "xml"); err == nil {
 		t.Error("an unknown format must be rejected")
+	}
+}
+
+func TestOpenAPIFunctionTypesStructAndSpatial(t *testing.T) {
+	ont := example(t)
+	ont.ObjectTypes["Aircraft"].Properties["location"] = &spec.Property{
+		APIName:     "location",
+		Type:        spec.TypeRef{Base: spec.TGeoPoint},
+		Sensitivity: spec.SensInternal,
+	}
+	ont.ObjectTypes["Aircraft"].Properties["hangarSpec"] = &spec.Property{
+		APIName:     "hangarSpec",
+		Type:        spec.TypeRef{Base: spec.TStruct},
+		Sensitivity: spec.SensInternal,
+		FieldOrder:  []string{"bay"},
+		Fields: map[string]*spec.StructField{
+			"bay": {APIName: "bay", Type: spec.TypeRef{Base: spec.TString}, Required: true},
+		},
+	}
+	ont.ObjectTypes["Aircraft"].PropertyOrder = append(ont.ObjectTypes["Aircraft"].PropertyOrder, "location", "hangarSpec")
+	ont.FunctionTypes = map[string]*spec.FunctionType{
+		"estimateCost": {
+			APIName:    "estimateCost",
+			ParamOrder: []string{"orders"},
+			Parameters: map[string]*spec.FunctionParam{
+				"orders": {APIName: "orders", Type: spec.FunctionDataType{Kind: spec.FKindObjectSet, ObjectType: "WorkOrder"}, Required: true},
+			},
+			Output: spec.FunctionOutput{
+				Type:       spec.FunctionDataType{Kind: spec.FKindValue, Value: spec.TypeRef{Base: spec.TStruct}},
+				FieldOrder: []string{"total"},
+				Fields: map[string]*spec.StructField{
+					"total": {APIName: "total", Type: spec.TypeRef{Base: spec.TDouble}, Required: true},
+				},
+			},
+		},
+	}
+	doc, err := OpenAPIDocument(ont, OpenAPIOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := doc["paths"].(map[string]any)
+	if _, ok := paths["/api/v1/ontologies/mro/functions/estimateCost/execute"]; !ok {
+		t.Fatal("missing function execute path")
+	}
+	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
+	whereProps := schemas["AircraftWhere"].(map[string]any)["properties"].(map[string]any)
+	if whereProps["withinDistance"] == nil || whereProps["withinBoundingBox"] == nil {
+		t.Errorf("AircraftWhere missing spatial operators: %v", whereProps)
+	}
+	fieldEnum := schemas["AircraftField"].(map[string]any)["enum"].([]string)
+	var hasDotted bool
+	for _, f := range fieldEnum {
+		if f == "hangarSpec.bay" {
+			hasDotted = true
+		}
+	}
+	if !hasDotted {
+		t.Errorf("AircraftField enum missing dotted struct path hangarSpec.bay: %v", fieldEnum)
 	}
 }

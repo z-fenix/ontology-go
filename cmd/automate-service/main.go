@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -98,7 +99,15 @@ func run() error {
 	}
 
 	as := &automate.Store{Pool: pool}
-	poller := &automate.Poller{Store: as, Objects: store, Ontologies: cache, Applier: engine, Interval: envDuration("ONTO_AUTOMATE_POLL_INTERVAL", 2*time.Second)}
+	poller := &automate.Poller{
+		Store:      as,
+		Objects:    store,
+		Ontologies: cache,
+		Applier:    engine,
+		Interval:   envDuration("ONTO_AUTOMATE_POLL_INTERVAL", 2*time.Second),
+		Partitions: envInt("ONTO_AUTOMATE_PARTITIONS", automate.DefaultPartitions),
+		MaxDepth:   envInt("ONTO_AUTOMATE_MAX_DEPTH", automate.DefaultMaxCausalDepth),
+	}
 	sched := &automate.Scheduler{Store: as, Ontologies: cache, Applier: engine, Tick: envDuration("ONTO_AUTOMATE_SCHEDULE_TICK", time.Minute)}
 
 	slog.Info("automate-service started", "ontology", loader.Ontology)
@@ -124,6 +133,15 @@ func envDuration(k string, d time.Duration) time.Duration {
 	if v := os.Getenv(k); v != "" {
 		if p, err := time.ParseDuration(v); err == nil {
 			return p
+		}
+	}
+	return d
+}
+
+func envInt(k string, d int) int {
+	if v := os.Getenv(k); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
 		}
 	}
 	return d

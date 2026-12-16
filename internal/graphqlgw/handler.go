@@ -70,8 +70,8 @@ type Gateway struct {
 	cached   *built
 }
 
-// forwardedHeaders carry the caller's identity and consistency preference to the backends.
-var forwardedHeaders = []string{"Authorization", "X-Actor", "X-Actor-Kind", "X-On-Behalf-Of", "X-Actor-Groups", "X-Onto-Consistency"}
+// forwardedHeaders carry the caller's identity, consistency preference, and scenario overlay ID to the backends.
+var forwardedHeaders = []string{"Authorization", "X-Actor", "X-Actor-Kind", "X-On-Behalf-Of", "X-Actor-Groups", "X-Onto-Consistency", "X-Onto-Scenario"}
 
 // Routes mounts /graphql and /healthz.
 func (g *Gateway) Routes() http.Handler {

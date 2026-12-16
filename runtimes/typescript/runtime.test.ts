@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
-import { invoke, serve, type InvocationRequest } from "./runtime.ts";
+import { invoke, registerQuery, serve, type InvocationRequest } from "./runtime.ts";
 import "./example_functions.ts";
 import "./isolation_fixture.ts";
 
@@ -36,7 +36,17 @@ before(async () => {
     let raw = "";
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
-      const body = JSON.parse(raw);
+      if (req.url?.includes("/webhooks/weatherApi")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: 200, body: "{\"windKnots\":28}", json: { windKnots: 28 } }));
+        return;
+      }
+      if (req.url?.includes("/osdk/api/v1/ontologies/mro/objectSets/aggregate")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ groups: [{ metrics: { count: 3 } }] }));
+        return;
+      }
+      const body = raw ? JSON.parse(raw) : {};
       const ok = req.url?.endsWith("/find") && body.type === "WorkOrder";
       const out = ok ? { data: [{ type: "WorkOrder", pk: "WO-1", version: 4, props: { status: "OPEN" } }] } : { message: "not visible" };
       res.writeHead(ok ? 200 : 404, { "Content-Type": "application/json" });
@@ -131,4 +141,31 @@ test("Worker isolation times out and terminates the worker", async () => {
   } finally {
     close();
   }
+});
+
+registerQuery("estimateTurnaround", async (ctx) => {
+  const weather = await ctx.webhook("weatherApi", { query: { station: "SIN" } });
+  const agg: any = await ctx.osdkFetch("/api/v1/ontologies/mro/objectSets/aggregate", {
+    body: { objectSet: ctx.objectSets.assets },
+  });
+  const wind = (weather.json as any)?.windKnots ?? 0;
+  const count = agg.groups?.[0]?.metrics?.count ?? 0;
+  return { delayMinutes: wind + count * 10, scenarioId: ctx.scenarioId };
+});
+
+test("registerQuery invokes webhook egress and OSDK proxy and returns output", async () => {
+  const [status, body] = (await invoke({
+    ref: "estimateTurnaround",
+    kind: "query",
+    ontology: "mro",
+    scenarioId: "ri.scenario.s1",
+    actor: { id: "alice", kind: "USER" },
+    params: {},
+    objects: {},
+    lists: {},
+    objectSets: { assets: { base: { interfaceType: "LocatedAsset" } } },
+    reader: { url: readerURL, osdkUrl: `${readerURL}/osdk` },
+  })) as [number, { output: any }];
+  assert.equal(status, 200);
+  assert.deepEqual(body.output, { delayMinutes: 58, scenarioId: "ri.scenario.s1" });
 });

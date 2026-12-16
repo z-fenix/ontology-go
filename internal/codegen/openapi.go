@@ -9,6 +9,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -37,8 +38,37 @@ func upperFirst(s string) string {
 	return strings.ToUpper(s[:1]) + s[1:]
 }
 
+// appendFieldNames collects property names and (for typed struct properties) dotted sub-paths up to MaxStructDepth.
+func appendFieldNames(dst []string, prefix string, fields map[string]*spec.StructField, order []string) []string {
+	if len(fields) == 0 {
+		return dst
+	}
+	keys := order
+	if len(keys) == 0 {
+		keys = sortedKeys(fields)
+	}
+	for _, k := range keys {
+		sf := fields[k]
+		if sf == nil {
+			continue
+		}
+		path := prefix + "." + k
+		dst = append(dst, path)
+		if sf.Type.Base == spec.TStruct && len(sf.Fields) > 0 {
+			dst = appendFieldNames(dst, path, sf.Fields, sf.FieldOrder)
+		}
+	}
+	return dst
+}
+
 // valueSchema maps a property or parameter type to a JSON Schema (without null).
 func valueSchema(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Constraints, valueType string) m {
+	return valueSchemaWithFields(ont, t, c, valueType, nil, nil)
+}
+
+func valueSchemaWithFields(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Constraints, valueType string,
+	fields map[string]*spec.StructField, fieldOrder []string) m {
+
 	if valueType != "" {
 		if vt := ont.ValueTypes[valueType]; vt != nil {
 			if len(c.Enum) == 0 {
@@ -93,9 +123,32 @@ func valueSchema(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Constraints,
 		s["type"] = "string"
 		s["format"] = "date-time"
 	case spec.TGeoPoint:
+		return ref("GeoPoint")
+	case spec.TStruct:
 		s["type"] = "object"
-		s["required"] = []string{"lat", "lon"}
-		s["properties"] = m{"lat": m{"type": "number"}, "lon": m{"type": "number"}}
+		if len(fields) > 0 {
+			order := fieldOrder
+			if len(order) == 0 {
+				order = sortedKeys(fields)
+			}
+			props := m{}
+			var req []string
+			for _, fn := range order {
+				sf := fields[fn]
+				if sf == nil {
+					continue
+				}
+				props[fn] = valueSchemaWithFields(ont, sf.Type, sf.Constraints, sf.ValueType, sf.Fields, sf.FieldOrder)
+				if sf.Required {
+					req = append(req, fn)
+				}
+			}
+			s["properties"] = props
+			s["additionalProperties"] = false
+			if len(req) > 0 {
+				s["required"] = req
+			}
+		}
 	case spec.TArray:
 		s["type"] = "array"
 		if t.Elem != nil {
@@ -120,6 +173,9 @@ func valueSchema(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Constraints,
 
 // nullable lets a schema also be null (properties are null when unset or hidden).
 func nullable(s m) m {
+	if _, hasRef := s["$ref"]; hasRef {
+		return m{"anyOf": []m{s, {"type": "null"}}}
+	}
 	out := m{}
 	for k, v := range s {
 		out[k] = v
@@ -156,8 +212,11 @@ func sharedSchemas() m {
 		"Error": m{"type": "object", "required": []string{"errorCode", "message"}, "properties": m{
 			"errorCode": m{"type": "string"}, "message": m{"type": "string"},
 			"details": m{"type": "object", "additionalProperties": true}}},
-		"ObjectRef":  objRef,
-		"Visibility": m{"type": "string", "enum": []string{"none", "pushdown", "per_object"}},
+		"ObjectRef": objRef,
+		"GeoPoint": m{"type": "object", "required": []string{"lat", "lon"}, "additionalProperties": false, "properties": m{
+			"lat": m{"type": "number", "format": "double", "minimum": -90, "maximum": 90},
+			"lon": m{"type": "number", "format": "double", "minimum": -180, "maximum": 180}}},
+		"Visibility": m{"type": "string", "enum": []string{"none", "pushdown", "per_object", "scatter"}},
 		"Where": m{"type": "object", "description": "Untyped object-set filter (used inside link conditions).", "minProperties": 1, "maxProperties": 1,
 			"additionalProperties": true},
 		"CriterionResult": m{"type": "object", "required": []string{"index", "passed"}, "properties": m{
@@ -171,7 +230,8 @@ func sharedSchemas() m {
 			"deleted": m{"type": "array", "items": ref("ObjectRef")}, "links": m{"type": "array", "items": ref("LinkEdit")}}},
 		"ApplyResult": m{"type": "object", "required": []string{"status", "ontologyVersion", "validation", "edits"}, "properties": m{
 			"actionRid":        m{"type": "string"},
-			"status":           m{"type": "string", "enum": []string{"VALID", "COMMITTED", "WRITEBACK_PENDING"}},
+			"scenarioId":       m{"type": "string"},
+			"status":           m{"type": "string", "enum": []string{"VALID", "COMMITTED", "WRITEBACK_PENDING", "SCENARIO_RECORDED"}},
 			"ontologyVersion":  m{"type": "integer", "format": "int64"},
 			"validation":       ref("Validation"),
 			"edits":            ref("EditSummary"),
@@ -185,6 +245,64 @@ func sharedSchemas() m {
 			"truncated":       m{"type": "boolean"},
 			"ontologyVersion": m{"type": "integer", "format": "int64"},
 			"visibility":      ref("Visibility")}},
+		"ScenarioStatus": m{"type": "string", "enum": []string{"OPEN", "PENDING_APPROVAL", "COMMITTED", "DISCARDED", "SCHEMA_OUTDATED"}},
+		"Scenario": m{"type": "object", "required": []string{"scenarioId", "ontology", "baseOntologyVersion", "name", "status", "createdBy", "createdAt", "updatedAt"},
+			"properties": m{
+				"scenarioId":          m{"type": "string"},
+				"ontology":            m{"type": "string"},
+				"baseOntologyVersion": m{"type": "integer", "format": "int64"},
+				"name":                m{"type": "string"},
+				"description":         m{"type": "string"},
+				"status":              ref("ScenarioStatus"),
+				"createdBy":           m{"type": "string"},
+				"createdAt":           m{"type": "string", "format": "date-time"},
+				"updatedAt":           m{"type": "string", "format": "date-time"},
+				"committedAt":         m{"type": "string", "format": "date-time"},
+				"editCount":           m{"type": "integer"},
+				"actionCount":         m{"type": "integer"},
+			}},
+		"ScenarioActionEntry": m{"type": "object", "required": []string{"seq", "actionType", "actor", "recordedAt"}, "properties": m{
+			"seq":        m{"type": "integer"},
+			"actionType": m{"type": "string"},
+			"parameters": m{"type": "object", "additionalProperties": true},
+			"actor":      m{"type": "string"},
+			"recordedAt": m{"type": "string", "format": "date-time"},
+		}},
+		"ScenarioDetail": m{"allOf": []m{ref("Scenario"), {"type": "object", "properties": m{
+			"edits":   ref("EditSummary"),
+			"actions": m{"type": "array", "items": ref("ScenarioActionEntry")},
+		}}}},
+		"ScenarioList": m{"type": "object", "required": []string{"data"}, "properties": m{
+			"data": m{"type": "array", "items": ref("Scenario")},
+		}},
+		"CreateScenarioRequest": m{"type": "object", "required": []string{"name"}, "additionalProperties": false, "properties": m{
+			"name": m{"type": "string", "minLength": 1}, "description": m{"type": "string"},
+		}},
+		"Attachment": m{"type": "object", "required": []string{"attachmentId", "ontology", "filename", "contentType", "sizeBytes", "sha256", "status", "uploadedBy", "createdAt"},
+			"properties": m{
+				"attachmentId": m{"type": "string"},
+				"ontology":     m{"type": "string"},
+				"filename":     m{"type": "string"},
+				"contentType":  m{"type": "string"},
+				"sizeBytes":    m{"type": "integer", "format": "int64"},
+				"sha256":       m{"type": "string"},
+				"status":       m{"type": "string", "enum": []string{"STAGING", "BOUND"}},
+				"objectType":   m{"type": "string"},
+				"objectPk":     m{"type": "string"},
+				"property":     m{"type": "string"},
+				"uploadedBy":   m{"type": "string"},
+				"createdAt":    m{"type": "string", "format": "date-time"},
+				"expiresAt":    m{"type": "string", "format": "date-time"},
+			}},
+		"AttachmentDownload": m{"type": "object", "required": []string{"attachmentId", "filename", "contentType", "sizeBytes", "downloadUrl", "expiresAt"},
+			"properties": m{
+				"attachmentId": m{"type": "string"},
+				"filename":     m{"type": "string"},
+				"contentType":  m{"type": "string"},
+				"sizeBytes":    m{"type": "integer", "format": "int64"},
+				"downloadUrl":  m{"type": "string", "format": "uri"},
+				"expiresAt":    m{"type": "string", "format": "date-time"},
+			}},
 	}
 }
 
@@ -194,6 +312,10 @@ func whereSchemas(schemas m, tn string) {
 	schemas[tn+"Cmp"] = m{"type": "object", "required": []string{"field", "value"}, "properties": m{"field": field, "value": m{}}}
 	schemas[tn+"InCmp"] = m{"type": "object", "required": []string{"field", "values"}, "properties": m{"field": field, "values": m{"type": "array", "items": m{}}}}
 	schemas[tn+"FieldRef"] = m{"type": "object", "required": []string{"field"}, "properties": m{"field": field}}
+	schemas[tn+"WithinDistanceCmp"] = m{"type": "object", "required": []string{"field", "center", "distanceMeters"}, "additionalProperties": false,
+		"properties": m{"field": field, "center": ref("GeoPoint"), "distanceMeters": m{"type": "number", "format": "double", "minimum": 0}}}
+	schemas[tn+"WithinBoundingBoxCmp"] = m{"type": "object", "required": []string{"field", "topLeft", "bottomRight"}, "additionalProperties": false,
+		"properties": m{"field": field, "topLeft": ref("GeoPoint"), "bottomRight": ref("GeoPoint")}}
 	cmp := ref(tn + "Cmp")
 	self := ref(tn + "Where")
 	schemas[tn+"Where"] = m{"type": "object", "minProperties": 1, "maxProperties": 1, "additionalProperties": false,
@@ -202,6 +324,8 @@ func whereSchemas(schemas m, tn string) {
 			"and": m{"type": "array", "items": self}, "or": m{"type": "array", "items": self}, "not": self,
 			"eq": cmp, "gt": cmp, "gte": cmp, "lt": cmp, "lte": cmp, "contains": cmp, "startsWith": cmp,
 			"in": ref(tn + "InCmp"), "isNull": ref(tn + "FieldRef"),
+			"withinDistance":    ref(tn + "WithinDistanceCmp"),
+			"withinBoundingBox": ref(tn + "WithinBoundingBoxCmp"),
 			"link": m{"type": "object", "required": []string{"path"}, "properties": m{
 				"path": m{"type": "string", "description": "Navigation name, or up to three joined with dots."}, "where": ref("Where")}},
 		}}
@@ -253,12 +377,13 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 			if p.Type.Base == spec.TVector {
 				continue // not returned by the query service
 			}
-			s := nullable(valueSchema(ont, p.Type, p.Constraints, p.ValueType))
+			s := nullable(valueSchemaWithFields(ont, p.Type, p.Constraints, p.ValueType, p.Fields, p.FieldOrder))
 			if p.Sensitivity == spec.SensConfidential || p.Sensitivity == spec.SensRestricted {
 				s["description"] = string(p.Sensitivity) + ": null (and listed in __redacted) when the caller's clearance is lower."
 			}
 			props[pn] = s
 			fields = append(fields, pn)
+			fields = appendFieldNames(fields, pn, p.Fields, p.FieldOrder)
 		}
 		schemas[tn+"Properties"] = m{"type": "object", "properties": props, "additionalProperties": false}
 		schemas[tn+"Field"] = m{"type": "string", "enum": fields, "description": "A property of " + name + "."}
@@ -326,6 +451,302 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 				"responses":   mergeM(m{"200": okResponse("Linked objects visible to the caller.", ref(component(n.Target)+"Page"))}, stdErrors()),
 			}}
 		}
+		if ot.Search != nil && ot.Search.Enabled {
+			hasText := len(ot.Search.TextFields) > 0
+			hasVec := len(search.VectorProperties(ot)) > 0
+			if hasText || hasVec {
+				schemas[tn+"SearchHit"] = m{"type": "object", "required": []string{"type", "pk", "rid", "version", "properties", "score"},
+					"properties": m{
+						"type": m{"type": "string", "const": name}, "pk": m{"type": "string"}, "rid": m{"type": "string"},
+						"version": m{"type": "integer", "format": "int64"}, "properties": ref(tn + "Properties"),
+						"__redacted": m{"type": "array", "items": ref(tn + "Field")},
+						"score":      m{"type": "number", "format": "double"},
+					}}
+				schemas[tn+"SearchResultPage"] = m{"type": "object", "required": []string{"data", "ontologyVersion"}, "properties": m{
+					"data": m{"type": "array", "items": ref(tn + "SearchHit")}, "ontologyVersion": m{"type": "integer", "format": "int64"},
+					"visibility": ref("Visibility"),
+				}}
+			}
+			searchErrors := mergeM(stdErrors(), m{"403": errorResponse("FIELD_NOT_PERMITTED."), "501": errorResponse("SEARCH_UNAVAILABLE."), "502": errorResponse("SEARCH_FAILED.")})
+			if hasText {
+				schemas[tn+"TextSearchRequest"] = m{"type": "object", "required": []string{"query"}, "additionalProperties": false, "properties": m{
+					"query": m{"type": "string"}, "where": ref(tn + "Where"),
+					"pageSize": m{"type": "integer", "minimum": 1, "maximum": 500}, "ontologyVersion": m{"type": "integer", "format": "int64"},
+				}}
+				paths[objBase+"/search/text"] = m{"servers": querySrv, "post": m{
+					"operationId": "textSearch" + tn, "summary": "Full-text search " + name, "tags": []string{name},
+					"requestBody": jsonBody(ref(tn + "TextSearchRequest")),
+					"responses":   mergeM(m{"200": okResponse("Full-text hits.", ref(tn+"SearchResultPage"))}, searchErrors),
+				}}
+			}
+			if hasVec {
+				schemas[tn+"SemanticSearchRequest"] = m{"type": "object", "required": []string{"query"}, "additionalProperties": false, "properties": m{
+					"query": m{"type": "string"}, "where": ref(tn + "Where"),
+					"k": m{"type": "integer", "minimum": 1, "maximum": 500}, "ontologyVersion": m{"type": "integer", "format": "int64"},
+				}}
+				paths[objBase+"/search/semantic"] = m{"servers": querySrv, "post": m{
+					"operationId": "semanticSearch" + tn, "summary": "Semantic search " + name, "tags": []string{name},
+					"requestBody": jsonBody(ref(tn + "SemanticSearchRequest")),
+					"responses":   mergeM(m{"200": okResponse("Semantic hits.", ref(tn+"SearchResultPage"))}, searchErrors),
+				}}
+			}
+			if hasText && hasVec {
+				schemas[tn+"HybridSearchRequest"] = m{"type": "object", "required": []string{"query"}, "additionalProperties": false, "properties": m{
+					"query": m{"type": "string"}, "where": ref(tn + "Where"),
+					"pageSize": m{"type": "integer", "minimum": 1, "maximum": 500}, "k": m{"type": "integer", "minimum": 1, "maximum": 500},
+					"textWeight": m{"type": "number", "format": "double"}, "vectorWeight": m{"type": "number", "format": "double"},
+					"ontologyVersion": m{"type": "integer", "format": "int64"},
+				}}
+				paths[objBase+"/search/hybrid"] = m{"servers": querySrv, "post": m{
+					"operationId": "hybridSearch" + tn, "summary": "Hybrid RRF search " + name, "tags": []string{name},
+					"requestBody": jsonBody(ref(tn + "HybridSearchRequest")),
+					"responses":   mergeM(m{"200": okResponse("Hybrid RRF hits.", ref(tn+"SearchResultPage"))}, searchErrors),
+				}}
+			}
+		}
+	}
+
+	for _, iname := range sortedKeys(ont.InterfaceTypes) {
+		it := ont.InterfaceTypes[iname]
+		itn := component("Interface_" + iname)
+		props := m{}
+		var fields []string
+		for _, pn := range it.PropertyOrder {
+			p := it.Properties[pn]
+			props[pn] = nullable(valueSchemaWithFields(ont, p.Type, p.Constraints, p.ValueType, p.Fields, p.FieldOrder))
+			fields = append(fields, pn)
+			fields = appendFieldNames(fields, pn, p.Fields, p.FieldOrder)
+		}
+		schemas[itn+"Properties"] = m{"type": "object", "properties": props, "additionalProperties": true}
+		schemas[itn+"Field"] = m{"type": "string", "enum": fields, "description": "A property of interface " + iname + "."}
+		schemas[itn+"Object"] = m{"type": "object", "required": []string{"type", "pk", "rid", "version", "properties"},
+			"properties": m{
+				"type": m{"type": "string"}, "pk": m{"type": "string"}, "rid": m{"type": "string"},
+				"version": m{"type": "integer", "format": "int64"}, "properties": ref(itn + "Properties"),
+				"__redacted": m{"type": "array", "items": m{"type": "string"}},
+			}}
+		schemas[itn+"Page"] = m{"type": "object", "required": []string{"data", "ontologyVersion"}, "properties": m{
+			"data": m{"type": "array", "items": ref(itn + "Object")}, "nextPageToken": m{"type": "string"},
+			"ontologyVersion": m{"type": "integer", "format": "int64"}, "visibility": ref("Visibility"), "scanLimited": m{"type": "boolean"},
+		}}
+		whereSchemas(schemas, itn)
+		delete(schemas[itn+"Where"].(m)["properties"].(m), "link")
+		schemas[itn+"OrderBy"] = m{"type": "object", "required": []string{"field"}, "properties": m{
+			"field": ref(itn + "Field"), "direction": m{"type": "string", "enum": []string{"asc", "desc"}}}}
+		schemas[itn+"SearchRequest"] = m{"type": "object", "additionalProperties": false, "properties": m{
+			"where": ref(itn + "Where"), "orderBy": m{"type": "array", "items": ref(itn + "OrderBy")},
+			"pageSize": m{"type": "integer", "minimum": 1, "maximum": 1000}, "pageToken": m{"type": "string"},
+			"ontologyVersion": m{"type": "integer", "format": "int64"},
+		}}
+		schemas[itn+"AggregateRequest"] = m{"type": "object", "additionalProperties": false, "properties": m{
+			"where":   ref(itn + "Where"),
+			"groupBy": m{"type": "array", "items": ref(itn + "Field")},
+			"metrics": m{"type": "array", "items": m{"type": "object", "required": []string{"op"}, "properties": m{
+				"op": m{"type": "string", "enum": []string{"count", "sum", "avg", "min", "max"}}, "field": ref(itn + "Field"), "name": m{"type": "string"}}}},
+			"limit":           m{"type": "integer", "minimum": 1},
+			"ontologyVersion": m{"type": "integer", "format": "int64"},
+		}}
+		ifBase := base + "/interfaces/" + url.PathEscape(iname)
+		paths[ifBase+"/search"] = m{"servers": querySrv, "post": m{
+			"operationId": "searchInterface" + component(iname), "summary": "Search interface " + iname, "tags": []string{"interfaces"},
+			"requestBody": jsonBody(ref(itn + "SearchRequest")),
+			"responses":   mergeM(m{"200": okResponse("One page of objects implementing "+iname+".", ref(itn+"Page"))}, stdErrors()),
+		}}
+		paths[ifBase+"/aggregate"] = m{"servers": querySrv, "post": m{
+			"operationId": "aggregateInterface" + component(iname), "summary": "Aggregate interface " + iname, "tags": []string{"interfaces"},
+			"requestBody": jsonBody(ref(itn + "AggregateRequest")),
+			"responses":   mergeM(m{"200": okResponse("Merged aggregation across implementing types.", ref("AggregateResult"))}, stdErrors()),
+		}}
+	}
+
+	schemas["ObjectSetDef"] = m{"type": "object", "minProperties": 1, "maxProperties": 1, "additionalProperties": false,
+		"description": "Composable ObjectSet AST node; set exactly one operator.",
+		"properties": m{
+			"base": m{"type": "object", "minProperties": 1, "maxProperties": 1, "additionalProperties": false, "properties": m{
+				"objectType": m{"type": "string"}, "interfaceType": m{"type": "string"},
+			}},
+			"ref": m{"type": "object", "required": []string{"objectSetId"}, "additionalProperties": false, "properties": m{
+				"objectSetId": m{"type": "string"},
+			}},
+			"filter": m{"type": "object", "required": []string{"from"}, "additionalProperties": false, "properties": m{
+				"from": ref("ObjectSetDef"), "where": ref("Where"),
+			}},
+			"searchAround": m{"type": "object", "required": []string{"from", "link"}, "additionalProperties": false, "properties": m{
+				"from": ref("ObjectSetDef"), "link": m{"type": "string"},
+			}},
+			"union":     m{"type": "array", "minItems": 2, "maxItems": 16, "items": ref("ObjectSetDef")},
+			"intersect": m{"type": "array", "minItems": 2, "maxItems": 16, "items": ref("ObjectSetDef")},
+			"subtract": m{"type": "object", "required": []string{"left", "right"}, "additionalProperties": false, "properties": m{
+				"left": ref("ObjectSetDef"), "right": ref("ObjectSetDef"),
+			}},
+		}}
+	schemas["ObjectSetHandle"] = m{"type": "object", "required": []string{"objectSetId", "expiresAt"}, "properties": m{
+		"objectSetId": m{"type": "string"}, "objectType": m{"type": "string"}, "interfaceType": m{"type": "string"},
+		"objectSet": ref("ObjectSetDef"), "ontologyVersion": m{"type": "integer", "format": "int64"},
+		"expiresAt": m{"type": "string", "format": "date-time"},
+	}}
+	schemas["CreateObjectSetRequest"] = m{"type": "object", "required": []string{"objectSet"}, "additionalProperties": false, "properties": m{
+		"objectSet": ref("ObjectSetDef"), "ontologyVersion": m{"type": "integer", "format": "int64"},
+	}}
+	schemas["ObjectSetSearchRequest"] = m{"type": "object", "required": []string{"objectSet"}, "additionalProperties": false, "properties": m{
+		"objectSet": ref("ObjectSetDef"),
+		"orderBy": m{"type": "array", "items": m{"type": "object", "required": []string{"field"}, "properties": m{
+			"field": m{"type": "string"}, "direction": m{"type": "string", "enum": []string{"asc", "desc"}},
+		}}},
+		"pageSize": m{"type": "integer", "minimum": 1, "maximum": 1000}, "pageToken": m{"type": "string"},
+		"ontologyVersion": m{"type": "integer", "format": "int64"},
+	}}
+	schemas["ObjectSetAggregateRequest"] = m{"type": "object", "required": []string{"objectSet"}, "additionalProperties": false, "properties": m{
+		"objectSet": ref("ObjectSetDef"),
+		"groupBy":   m{"type": "array", "items": m{"type": "string"}},
+		"metrics": m{"type": "array", "items": m{"type": "object", "required": []string{"op"}, "properties": m{
+			"op": m{"type": "string", "enum": []string{"count", "sum", "avg", "min", "max"}}, "field": m{"type": "string"}, "name": m{"type": "string"},
+		}}},
+		"limit": m{"type": "integer", "minimum": 1}, "ontologyVersion": m{"type": "integer", "format": "int64"},
+	}}
+	schemas["GenericObject"] = m{"type": "object", "required": []string{"type", "pk", "rid", "version", "properties"}, "properties": m{
+		"type": m{"type": "string"}, "pk": m{"type": "string"}, "rid": m{"type": "string"},
+		"version": m{"type": "integer", "format": "int64"}, "properties": m{"type": "object", "additionalProperties": true},
+		"__redacted": m{"type": "array", "items": m{"type": "string"}},
+	}}
+	schemas["GenericPage"] = m{"type": "object", "required": []string{"data", "ontologyVersion"}, "properties": m{
+		"data": m{"type": "array", "items": ref("GenericObject")}, "nextPageToken": m{"type": "string"},
+		"ontologyVersion": m{"type": "integer", "format": "int64"}, "visibility": ref("Visibility"), "scanLimited": m{"type": "boolean"},
+	}}
+	paths[base+"/objectSets"] = m{"servers": querySrv, "post": m{
+		"operationId": "createObjectSet", "summary": "Register a temporary 24h-TTL ObjectSet handle", "tags": []string{"objectSets"},
+		"requestBody": jsonBody(ref("CreateObjectSetRequest")),
+		"responses":   mergeM(m{"201": okResponse("Registered ObjectSet handle.", ref("ObjectSetHandle"))}, stdErrors()),
+	}}
+	paths[base+"/objectSets/{objectSetId}"] = m{"servers": querySrv, "get": m{
+		"operationId": "getObjectSet", "summary": "Read a registered 24h-TTL ObjectSet handle", "tags": []string{"objectSets"},
+		"parameters": []m{{"name": "objectSetId", "in": "path", "required": true, "schema": m{"type": "string"}}},
+		"responses": mergeM(m{
+			"200": okResponse("Registered ObjectSet handle.", ref("ObjectSetHandle")),
+			"404": errorResponse("OBJECT_SET_NOT_FOUND (missing, expired, or owned by another principal)."),
+		}, stdErrors()),
+	}}
+	paths[base+"/objectSets/search"] = m{"servers": querySrv, "post": m{
+		"operationId": "searchObjectSet", "summary": "Search a composable ObjectSet AST", "tags": []string{"objectSets"},
+		"requestBody": jsonBody(ref("ObjectSetSearchRequest")),
+		"responses":   mergeM(m{"200": okResponse("One page of matching objects.", ref("GenericPage"))}, stdErrors()),
+	}}
+	paths[base+"/objectSets/aggregate"] = m{"servers": querySrv, "post": m{
+		"operationId": "aggregateObjectSet", "summary": "Aggregate a composable ObjectSet AST", "tags": []string{"objectSets"},
+		"requestBody": jsonBody(ref("ObjectSetAggregateRequest")),
+		"responses":   mergeM(m{"200": okResponse("Aggregation result.", ref("AggregateResult"))}, stdErrors()),
+	}}
+
+	// S3 Attachments (Spec M3).
+	attIDParam := m{"name": "attachmentId", "in": "path", "required": true, "schema": m{"type": "string"}}
+	paths[base+"/attachments/upload"] = m{"servers": querySrv, "post": m{
+		"operationId": "uploadAttachment", "summary": "Stage a binary attachment in S3", "tags": []string{"attachments"},
+		"parameters": []m{
+			{"name": "X-Attachment-Filename", "in": "header", "required": false, "schema": m{"type": "string"}},
+		},
+		"requestBody": m{"required": true, "content": m{"application/octet-stream": m{"schema": m{"type": "string", "format": "binary"}}}},
+		"responses":   mergeM(m{"201": okResponse("Staged attachment metadata.", ref("Attachment"))}, stdErrors()),
+	}}
+	paths[base+"/attachments/{attachmentId}"] = m{"servers": querySrv, "parameters": []m{attIDParam}, "get": m{
+		"operationId": "getAttachment", "summary": "Get attachment metadata", "tags": []string{"attachments"},
+		"responses": mergeM(m{"200": okResponse("Attachment metadata.", ref("Attachment"))}, stdErrors()),
+	}}
+	paths[base+"/attachments/{attachmentId}/download"] = m{"servers": querySrv, "parameters": []m{attIDParam}, "get": m{
+		"operationId": "downloadAttachment", "summary": "Get a presigned S3 download URL", "tags": []string{"attachments"},
+		"responses": mergeM(m{
+			"200": okResponse("Presigned download URL.", ref("AttachmentDownload")),
+			"403": errorResponse("PERMISSION_DENIED or PROPERTY_REDACTED."),
+		}, stdErrors()),
+	}}
+
+	// Copy-on-Write Scenarios (Spec M3).
+	scnIDParam := m{"name": "scenarioId", "in": "path", "required": true, "schema": m{"type": "string"}}
+	paths[base+"/scenarios"] = m{"servers": actionSrv,
+		"post": m{
+			"operationId": "createScenario", "summary": "Open a Copy-on-Write sandbox scenario", "tags": []string{"scenarios"},
+			"requestBody": jsonBody(ref("CreateScenarioRequest")),
+			"responses":   mergeM(m{"201": okResponse("Created scenario.", ref("Scenario"))}, stdErrors()),
+		},
+		"get": m{
+			"operationId": "listScenarios", "summary": "List Copy-on-Write scenarios", "tags": []string{"scenarios"},
+			"parameters": []m{{"name": "status", "in": "query", "required": false, "schema": ref("ScenarioStatus")}},
+			"responses":  mergeM(m{"200": okResponse("Visible scenarios.", ref("ScenarioList"))}, stdErrors()),
+		},
+	}
+	paths[base+"/scenarios/{scenarioId}"] = m{"servers": actionSrv, "parameters": []m{scnIDParam}, "get": m{
+		"operationId": "getScenario", "summary": "Get scenario metadata, edits, and recorded actions", "tags": []string{"scenarios"},
+		"responses": mergeM(m{"200": okResponse("Scenario detail.", ref("ScenarioDetail"))}, stdErrors()),
+	}}
+	paths[base+"/scenarios/{scenarioId}/propose"] = m{"servers": actionSrv, "parameters": []m{scnIDParam}, "post": m{
+		"operationId": "proposeScenario", "summary": "Submit an OPEN scenario for approval", "tags": []string{"scenarios"},
+		"responses": mergeM(m{
+			"200": okResponse("Pending approval.", ref("Scenario")),
+			"409": errorResponse("SCENARIO_NOT_OPEN."),
+		}, stdErrors()),
+	}}
+	paths[base+"/scenarios/{scenarioId}/commit"] = m{"servers": actionSrv, "parameters": []m{scnIDParam}, "post": m{
+		"operationId": "commitScenario", "summary": "Commit a scenario into the base store and replay side effects", "tags": []string{"scenarios"},
+		"responses": mergeM(m{
+			"200": okResponse("Committed scenario.", ref("Scenario")),
+			"403": errorResponse("PERMISSION_DENIED."),
+			"409": errorResponse("STALE_OBJECT or SCENARIO_SCHEMA_OUTDATED."),
+		}, stdErrors()),
+	}}
+	paths[base+"/scenarios/{scenarioId}/discard"] = m{"servers": actionSrv, "parameters": []m{scnIDParam}, "post": m{
+		"operationId": "discardScenario", "summary": "Discard an uncommitted scenario", "tags": []string{"scenarios"},
+		"responses": mergeM(m{
+			"200": okResponse("Discarded scenario.", ref("Scenario")),
+			"409": errorResponse("SCENARIO_ALREADY_FINAL."),
+		}, stdErrors()),
+	}}
+
+	// Read-only FunctionTypes (Spec M3).
+	for _, fname := range sortedKeys(ont.FunctionTypes) {
+		ft := ont.FunctionTypes[fname]
+		fnComp := component("Function_" + upperFirst(fname))
+		if prev, dup := seen[fnComp+"Params"]; dup {
+			return nil, fmt.Errorf("function types %q and %q map to the same component name %q", prev, fname, fnComp)
+		}
+		seen[fnComp+"Params"] = fname
+		props := m{}
+		var required []string
+		for _, pn := range ft.ParamOrder {
+			fp := ft.Parameters[pn]
+			s := functionDataSchema(ont, fp.Type, fp.Constraints, fp.ValueType, fp.Fields, fp.FieldOrder)
+			if fp.Default != nil {
+				s["default"] = fp.Default
+			}
+			props[pn] = s
+			if fp.Required && fp.Default == nil {
+				required = append(required, pn)
+			}
+		}
+		pSchema := m{"type": "object", "properties": props, "additionalProperties": false}
+		if len(required) > 0 {
+			pSchema["required"] = required
+		}
+		schemas[fnComp+"Params"] = pSchema
+		schemas[fnComp+"Request"] = m{"type": "object", "required": []string{"parameters"}, "additionalProperties": false, "properties": m{
+			"parameters": ref(fnComp + "Params"), "ontologyVersion": m{"type": "integer", "format": "int64"},
+		}}
+		schemas[fnComp+"Response"] = m{"type": "object", "required": []string{"function", "output", "ontologyVersion"}, "properties": m{
+			"function":        m{"type": "string", "const": fname},
+			"output":          functionDataSchema(ont, ft.Output.Type, spec.Constraints{}, "", ft.Output.Fields, ft.Output.FieldOrder),
+			"ontologyVersion": m{"type": "integer", "format": "int64"},
+		}}
+		fnBase := base + "/functions/" + url.PathEscape(fname) + "/execute"
+		paths[fnBase] = m{"servers": querySrv, "post": m{
+			"operationId": "execute" + component(upperFirst(fname)),
+			"summary":     "Execute read-only function " + fname,
+			"description": strings.TrimSpace(ft.DisplayName + ". " + ft.Description),
+			"tags":        []string{"functions"},
+			"parameters":  []m{{"name": "X-Onto-Scenario", "in": "header", "required": false, "schema": m{"type": "string"}}},
+			"requestBody": jsonBody(ref(fnComp + "Request")),
+			"responses": mergeM(m{
+				"200": okResponse("Function result.", ref(fnComp+"Response")),
+				"403": errorResponse("WEBHOOK_NOT_DECLARED or PERMISSION_DENIED."),
+			}, stdErrors()),
+		}}
 	}
 
 	for _, name := range sortedKeys(ont.ActionTypes) {
@@ -385,9 +806,12 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 		}}
 		paths[actBase+"/apply"] = m{"servers": actionSrv, "post": m{
 			"operationId": "apply" + an, "summary": "Run " + name, "description": desc, "tags": []string{"actions"},
-			"parameters":  []m{{"name": "Idempotency-Key", "in": "header", "required": false, "schema": m{"type": "string"}}},
+			"parameters": []m{
+				{"name": "Idempotency-Key", "in": "header", "required": false, "schema": m{"type": "string"}},
+				{"name": "X-Onto-Scenario", "in": "header", "required": false, "schema": m{"type": "string"}},
+			},
 			"requestBody": jsonBody(ref(an + "Request")),
-			"responses":   mergeM(m{"200": okResponse("COMMITTED or WRITEBACK_PENDING.", ref("ApplyResult"))}, actionErrors),
+			"responses":   mergeM(m{"200": okResponse("COMMITTED, WRITEBACK_PENDING, or SCENARIO_RECORDED.", ref("ApplyResult"))}, actionErrors),
 		}}
 		paths[actBase+"/applyBatch"] = m{"servers": actionSrv, "post": m{
 			"operationId": "applyBatch" + an, "summary": "Run " + name + " for several parameter sets", "tags": []string{"actions"},
@@ -400,6 +824,15 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 	for _, name := range sortedKeys(ont.ObjectTypes) {
 		ot := ont.ObjectTypes[name]
 		tags = append(tags, m{"name": name, "description": strings.TrimSpace(ot.DisplayName + " objects.")})
+	}
+	if len(ont.InterfaceTypes) > 0 {
+		tags = append(tags, m{"name": "interfaces", "description": "Polymorphic interface queries."})
+	}
+	tags = append(tags, m{"name": "objectSets", "description": "Composable ObjectSet algebra and 24h-TTL handles."})
+	tags = append(tags, m{"name": "attachments", "description": "Two-phase S3 attachments with parent-object ACL gating."})
+	tags = append(tags, m{"name": "scenarios", "description": "Copy-on-Write sandbox scenarios."})
+	if len(ont.FunctionTypes) > 0 {
+		tags = append(tags, m{"name": "functions", "description": "Read-only FunctionTypes."})
 	}
 	if len(ont.ActionTypes) > 0 {
 		tags = append(tags, m{"name": "actions", "description": "Action types."})
@@ -426,6 +859,27 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 			"schemas":         schemas,
 		},
 	}, nil
+}
+
+func functionDataSchema(ont *spec.CompiledOntology, dt spec.FunctionDataType, c spec.Constraints, valueType string,
+	fields map[string]*spec.StructField, fieldOrder []string) m {
+
+	switch dt.Kind {
+	case spec.FKindObjectRef:
+		if dt.Interface != "" {
+			return ref("ObjectRef")
+		}
+		return m{"type": "string", "description": "Primary key of a " + dt.ObjectType + ".", "x-object-type": dt.ObjectType}
+	case spec.FKindObjectRefList:
+		if dt.Interface != "" {
+			return m{"type": "array", "items": ref("ObjectRef")}
+		}
+		return m{"type": "array", "items": m{"type": "string"}, "description": "Primary keys of " + dt.ObjectType + " objects.", "x-object-type": dt.ObjectType}
+	case spec.FKindObjectSet:
+		return ref("ObjectSetDef")
+	default:
+		return valueSchemaWithFields(ont, dt.Value, c, valueType, fields, fieldOrder)
+	}
 }
 
 func mergeM(a, b m) m {

@@ -16,6 +16,12 @@
     "$ref": "value-types.schema.json#/$defs/valueType"
    }
   },
+  "sharedProperties": {
+   "type": "array",
+   "items": {
+    "$ref": "shared-properties.schema.json#/$defs/sharedProperty"
+   }
+  },
   "objectType": {
    "$ref": "object-type.schema.json#/$defs/objectType"
   },
@@ -38,6 +44,15 @@
    "type": "array",
    "items": {
     "$ref": "action-type.schema.json#/$defs/actionType"
+   }
+  },
+  "functionType": {
+   "$ref": "function-types.schema.json#/$defs/functionType"
+  },
+  "functionTypes": {
+   "type": "array",
+   "items": {
+    "$ref": "function-types.schema.json#/$defs/functionType"
    }
   },
   "webhooks": {

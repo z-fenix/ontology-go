@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ontology definitions: shared properties",
+  "description": "A `sharedProperties:` list of reusable semantic properties.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "sharedProperties"
+  ],
+  "properties": {
+    "sharedProperties": {
+      "type": "array",
+      "items": {
+        "$ref": "shared-properties.schema.json#/$defs/sharedProperty"
+      }
+    }
+  },
+  "$defs": {
+    "sharedProperty": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "apiName",
+        "type"
+      ],
+      "properties": {
+        "apiName": {
+          "$ref": "common.schema.json#/$defs/memberName"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "type": {
+          "$ref": "common.schema.json#/$defs/propertyType"
+        },
+        "valueType": {
+          "$ref": "common.schema.json#/$defs/typeName"
+        },
+        "constraints": {
+          "$ref": "common.schema.json#/$defs/constraints"
+        },
+        "sensitivity": {
+          "type": "string",
+          "enum": [
+            "PUBLIC",
+            "INTERNAL",
+            "CONFIDENTIAL",
+            "RESTRICTED"
+          ]
+        },
+        "fields": {
+          "$ref": "common.schema.json#/$defs/structFields"
+        }
+      }
+    }
+  }
+}

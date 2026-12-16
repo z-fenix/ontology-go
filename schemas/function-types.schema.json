@@ -1,0 +1,163 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ontology definitions: function types",
+  "description": "A `functionType:` file, or a `functionTypes:` list (Spec M3).",
+  "type": "object",
+  "additionalProperties": false,
+  "minProperties": 1,
+  "maxProperties": 1,
+  "properties": {
+    "functionType": {
+      "$ref": "function-types.schema.json#/$defs/functionType"
+    },
+    "functionTypes": {
+      "type": "array",
+      "items": {
+        "$ref": "function-types.schema.json#/$defs/functionType"
+      }
+    }
+  },
+  "$defs": {
+    "functionDataType": {
+      "type": "string",
+      "pattern": "^\\s*(string|integer|long|double|decimal|boolean|date|timestamp|geopoint|attachment|struct|decimal\\(\\s*\\d+\\s*,\\s*\\d+\\s*\\)|array<.+>|objectRef<@?[A-Za-z0-9]+>|objectRefList<@?[A-Za-z0-9]+>|objectSet<@?[A-Za-z0-9]+>)\\s*$"
+    },
+    "functionOutputType": {
+      "type": "string",
+      "pattern": "^\\s*(string|integer|long|double|decimal|boolean|date|timestamp|geopoint|attachment|struct|decimal\\(\\s*\\d+\\s*,\\s*\\d+\\s*\\)|array<.+>|objectRef<@?[A-Za-z0-9]+>|objectRefList<@?[A-Za-z0-9]+>)\\s*$"
+    },
+    "functionType": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "apiName",
+        "output",
+        "function"
+      ],
+      "properties": {
+        "apiName": {
+          "$ref": "common.schema.json#/$defs/memberName"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "parameters": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "common.schema.json#/$defs/memberName"
+          },
+          "additionalProperties": {
+            "$ref": "function-types.schema.json#/$defs/parameter"
+          }
+        },
+        "output": {
+          "if": {
+            "type": "string"
+          },
+          "then": {
+            "$ref": "function-types.schema.json#/$defs/functionOutputType"
+          },
+          "else": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "$ref": "function-types.schema.json#/$defs/functionOutputType"
+              },
+              "fields": {
+                "$ref": "common.schema.json#/$defs/structFields"
+              }
+            }
+          }
+        },
+        "function": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "runtime",
+            "ref"
+          ],
+          "properties": {
+            "runtime": {
+              "type": "string",
+              "enum": [
+                "go",
+                "typescript",
+                "python"
+              ]
+            },
+            "ref": {
+              "type": "string",
+              "minLength": 1
+            },
+            "webhooks": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "webhooks": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "ai": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "exposeToAgents": {
+              "type": "boolean"
+            },
+            "agentHint": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "parameter": {
+      "if": {
+        "type": "string"
+      },
+      "then": {
+        "$ref": "function-types.schema.json#/$defs/functionDataType"
+      },
+      "else": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "$ref": "function-types.schema.json#/$defs/functionDataType"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "default": {},
+          "valueType": {
+            "$ref": "common.schema.json#/$defs/typeName"
+          },
+          "constraints": {
+            "$ref": "common.schema.json#/$defs/constraints"
+          },
+          "fields": {
+            "$ref": "common.schema.json#/$defs/structFields"
+          }
+        }
+      }
+    }
+  }
+}

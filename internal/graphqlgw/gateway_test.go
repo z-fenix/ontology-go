@@ -35,9 +35,9 @@ type fixedOnt struct{ o *spec.CompiledOntology }
 func (f fixedOnt) Active(context.Context) (*spec.CompiledOntology, error) { return f.o, nil }
 
 type call struct {
-	op, typ, auth string
-	body          map[string]any
-	idem          string
+	op, typ, auth, scenario string
+	body                    map[string]any
+	idem                    string
 }
 
 type fakeBackend struct {
@@ -92,6 +92,70 @@ func (f *fakeBackend) Aggregate(_ context.Context, h http.Header, typ string, bo
 	f.record(call{op: "aggregate", typ: typ, body: body})
 	return map[string]any{"groups": []any{map[string]any{"group": map[string]any{"tailNumber": "B-1234"}, "metrics": map[string]any{"count": float64(2)}}},
 		"truncated": false, "ontologyVersion": float64(5), "visibility": "none"}, nil
+}
+
+func (f *fakeBackend) TextSearch(_ context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "textSearch", typ: typ, auth: h.Get("Authorization"), body: body})
+	hit := workOrder("WO-1")
+	hit["score"] = 2.5
+	return map[string]any{"data": []any{hit}, "ontologyVersion": float64(5), "visibility": "pushdown"}, nil
+}
+
+func (f *fakeBackend) SemanticSearch(_ context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "semanticSearch", typ: typ, auth: h.Get("Authorization"), body: body})
+	hit := workOrder("WO-1")
+	hit["score"] = 0.91
+	return map[string]any{"data": []any{hit}, "ontologyVersion": float64(5), "visibility": "pushdown"}, nil
+}
+
+func (f *fakeBackend) HybridSearch(_ context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "hybridSearch", typ: typ, auth: h.Get("Authorization"), body: body})
+	hit := workOrder("WO-1")
+	hit["score"] = 0.032
+	return map[string]any{"data": []any{hit}, "ontologyVersion": float64(5), "visibility": "pushdown"}, nil
+}
+
+func (f *fakeBackend) InterfaceSearch(_ context.Context, h http.Header, iface string, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "interfaceSearch", typ: iface, auth: h.Get("Authorization"), body: body})
+	return map[string]any{"data": []any{workOrder("WO-1")}, "ontologyVersion": float64(5), "visibility": "scatter"}, nil
+}
+
+func (f *fakeBackend) InterfaceAggregate(_ context.Context, _ http.Header, iface string, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "interfaceAggregate", typ: iface, body: body})
+	return map[string]any{"groups": []any{map[string]any{"group": map[string]any{"status": "OPEN"}, "metrics": map[string]any{"count": float64(4)}}},
+		"truncated": false, "ontologyVersion": float64(5), "visibility": "pushdown"}, nil
+}
+
+func (f *fakeBackend) GetObjectSet(_ context.Context, h http.Header, id string) (map[string]any, error) {
+	f.record(call{op: "getObjectSet", typ: id, auth: h.Get("Authorization")})
+	if id == "os-1" {
+		return map[string]any{"objectSetId": "os-1", "resultKind": "objectType", "objectType": "WorkOrder"}, nil
+	}
+	return nil, &mcp.BackendError{Status: http.StatusNotFound, Code: "OBJECT_SET_NOT_FOUND", Message: "not found"}
+}
+
+func (f *fakeBackend) ObjectSetSearch(_ context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "objectSetSearch", auth: h.Get("Authorization"), body: body})
+	return map[string]any{"data": []any{workOrder("WO-1")}, "nextPageToken": "os-t2", "ontologyVersion": float64(5), "visibility": "pushdown"}, nil
+}
+
+func (f *fakeBackend) ObjectSetAggregate(_ context.Context, _ http.Header, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "objectSetAggregate", body: body})
+	return map[string]any{"groups": []any{map[string]any{"group": map[string]any{"status": "OPEN"}, "metrics": map[string]any{"count": float64(2)}}},
+		"truncated": false, "ontologyVersion": float64(5), "visibility": "pushdown"}, nil
+}
+
+func (f *fakeBackend) ExecuteFunction(_ context.Context, h http.Header, fn string, params map[string]any) (map[string]any, error) {
+	f.record(call{op: "function:" + fn, auth: h.Get("Authorization"), scenario: h.Get("X-Onto-Scenario"), body: params})
+	return map[string]any{
+		"function": fn,
+		"output": map[string]any{
+			"totalUsd": 4200.5,
+			"count":    2,
+			"nearest":  map[string]any{"lat": 31.14, "lon": 121.8},
+		},
+		"ontologyVersion": float64(5),
+	}, nil
 }
 
 func (f *fakeBackend) Validate(_ context.Context, h http.Header, action string, params map[string]any) (map[string]any, error) {
@@ -312,7 +376,7 @@ func TestSchemaForExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"workOrderSearch", "workOrders", "parts"} {
+	for _, f := range []string{"workOrderSearch", "objectSetSearch", "workOrders", "parts"} {
 		if !b.listFields[f] {
 			t.Errorf("%s must count as a list field", f)
 		}
@@ -325,5 +389,230 @@ func TestSchemaForExample(t *testing.T) {
 	}
 	if b.schema.Type("WorkOrderStatus") == nil {
 		t.Error("value-type enums become GraphQL enums")
+	}
+}
+
+func TestInterfaceAndHybridSearchQueries(t *testing.T) {
+	ont := loadOntology(t)
+	ont.ObjectTypes["WorkOrder"].Search = &spec.SearchConfig{
+		Enabled:    true,
+		TextFields: []string{"summary", "description"},
+	}
+	be := &fakeBackend{}
+	g := &Gateway{Ontologies: fixedOnt{ont}, Backend: be}
+	srv := httptest.NewServer(g.Routes())
+	defer srv.Close()
+
+	// Interface search + inline fragment on concrete WorkOrder member + aggregate.
+	ifOut := do(t, srv.URL, `{
+		statusTrackedSearch(where: {eq: {field: "status", value: "OPEN"}}, orderBy: [{field: status, direction: ASC}], pageSize: 5) {
+			visibility
+			data {
+				type
+				pk
+				status
+				object {
+					... on WorkOrder { priority tailNumber }
+					... on Aircraft { flightHours }
+				}
+			}
+		}
+		statusTrackedAggregate(groupBy: [status], metrics: [{op: COUNT}], limit: 10) {
+			visibility
+			groups { group metrics }
+		}
+	}`, nil)
+	if ifOut.Status != 200 || len(ifOut.Errors) > 0 {
+		t.Fatalf("interface query: %d %+v", ifOut.Status, ifOut.Errors)
+	}
+	stPage := ifOut.Data["statusTrackedSearch"].(map[string]any)
+	if stPage["visibility"] != "scatter" {
+		t.Errorf("visibility = %v", stPage["visibility"])
+	}
+	first := stPage["data"].([]any)[0].(map[string]any)
+	if first["type"] != "WorkOrder" || first["pk"] != "WO-1" || first["status"] != "OPEN" {
+		t.Errorf("interface item = %v", first)
+	}
+	concrete := first["object"].(map[string]any)
+	if concrete["priority"] != float64(3) || concrete["tailNumber"] != "B-1234" {
+		t.Errorf("inline fragment = %v", concrete)
+	}
+
+	// Text, semantic, and hybrid RRF search with where filter.
+	hybOut := do(t, srv.URL, `query($w: JSON) {
+		workOrderTextSearch(query: "leak", where: $w, pageSize: 3) {
+			data { score object { pk status } }
+		}
+		workOrderSemanticSearch(query: "leak", where: $w, k: 4) {
+			data { score object { pk } }
+		}
+		workOrderHybridSearch(query: "leak", where: $w, pageSize: 5, k: 10, textWeight: 1.5, vectorWeight: 0.5) {
+			visibility
+			data { score object { pk priority } }
+		}
+	}`, map[string]any{"w": map[string]any{"eq": map[string]any{"field": "status", "value": "OPEN"}}})
+	if hybOut.Status != 200 || len(hybOut.Errors) > 0 {
+		t.Fatalf("search query: %d %+v", hybOut.Status, hybOut.Errors)
+	}
+	hybPage := hybOut.Data["workOrderHybridSearch"].(map[string]any)
+	hybHit := hybPage["data"].([]any)[0].(map[string]any)
+	if hybHit["score"] != 0.032 || hybHit["object"].(map[string]any)["pk"] != "WO-1" {
+		t.Errorf("hybrid hit = %v", hybHit)
+	}
+	last := be.last()
+	if last.op != "hybridSearch" || last.typ != "WorkOrder" || last.body["textWeight"] != 1.5 || last.body["vectorWeight"] != 0.5 {
+		t.Errorf("hybrid backend call = %+v", last)
+	}
+
+	// ObjectSet queries (handle lookup, inline/ref search with concrete fragment, aggregate).
+	osAst := map[string]any{
+		"searchAround": map[string]any{
+			"from": map[string]any{"base": map[string]any{"objectType": "Aircraft"}},
+			"link": "workOrders",
+		},
+	}
+	osOut := do(t, srv.URL, `query($os: JSON!) {
+		found: objectSet(id: "os-1")
+		missing: objectSet(id: "os-404")
+		objectSetSearch(objectSet: $os, orderBy: [{field: "priority", direction: DESC}], pageSize: 5) {
+			nextPageToken
+			visibility
+			data {
+				type
+				pk
+				properties
+				object {
+					... on WorkOrder { status priority }
+				}
+			}
+		}
+		objectSetAggregate(objectSet: $os, groupBy: ["status"], metrics: [{op: COUNT}], limit: 10) {
+			groups { group metrics }
+			visibility
+		}
+	}`, map[string]any{"os": osAst})
+	if osOut.Status != 200 || len(osOut.Errors) > 0 {
+		t.Fatalf("objectSet query: %d %+v", osOut.Status, osOut.Errors)
+	}
+	if osOut.Data["found"].(map[string]any)["objectSetId"] != "os-1" || osOut.Data["missing"] != nil {
+		t.Errorf("objectSet lookup = %v / %v", osOut.Data["found"], osOut.Data["missing"])
+	}
+	osPage := osOut.Data["objectSetSearch"].(map[string]any)
+	osItem := osPage["data"].([]any)[0].(map[string]any)
+	if osPage["nextPageToken"] != "os-t2" || osItem["pk"] != "WO-1" || osItem["object"].(map[string]any)["priority"] != float64(3) {
+		t.Errorf("objectSetSearch = %v", osPage)
+	}
+	osAgg := osOut.Data["objectSetAggregate"].(map[string]any)
+	if len(osAgg["groups"].([]any)) != 1 {
+		t.Errorf("objectSetAggregate = %v", osAgg)
+	}
+}
+
+func TestFunctionTypesStructGeoPointAndScenarioHeader(t *testing.T) {
+	ont := loadOntology(t)
+	ont.ObjectTypes["WorkOrder"].Properties["location"] = &spec.Property{
+		APIName:     "location",
+		Type:        spec.TypeRef{Base: spec.TGeoPoint},
+		Sensitivity: spec.SensInternal,
+	}
+	ont.ObjectTypes["WorkOrder"].Properties["hangarSpec"] = &spec.Property{
+		APIName:     "hangarSpec",
+		Type:        spec.TypeRef{Base: spec.TStruct},
+		Sensitivity: spec.SensInternal,
+		FieldOrder:  []string{"bay", "dimensions"},
+		Fields: map[string]*spec.StructField{
+			"bay": {APIName: "bay", Type: spec.TypeRef{Base: spec.TString}, Required: true},
+			"dimensions": {
+				APIName:    "dimensions",
+				Type:       spec.TypeRef{Base: spec.TStruct},
+				FieldOrder: []string{"spanM"},
+				Fields: map[string]*spec.StructField{
+					"spanM": {APIName: "spanM", Type: spec.TypeRef{Base: spec.TDouble}, Required: true},
+				},
+			},
+		},
+	}
+	ont.ObjectTypes["WorkOrder"].PropertyOrder = append(ont.ObjectTypes["WorkOrder"].PropertyOrder, "location", "hangarSpec")
+	ont.FunctionTypes = map[string]*spec.FunctionType{
+		"estimateFleetCost": {
+			APIName:     "estimateFleetCost",
+			DisplayName: "Estimate Fleet Cost",
+			ParamOrder:  []string{"orders", "center", "options"},
+			Parameters: map[string]*spec.FunctionParam{
+				"orders": {APIName: "orders", Type: spec.FunctionDataType{Kind: spec.FKindObjectSet, ObjectType: "WorkOrder"}, Required: true},
+				"center": {APIName: "center", Type: spec.FunctionDataType{Kind: spec.FKindValue, Value: spec.TypeRef{Base: spec.TGeoPoint}}},
+				"options": {
+					APIName:    "options",
+					Type:       spec.FunctionDataType{Kind: spec.FKindValue, Value: spec.TypeRef{Base: spec.TStruct}},
+					FieldOrder: []string{"markup"},
+					Fields: map[string]*spec.StructField{
+						"markup": {APIName: "markup", Type: spec.TypeRef{Base: spec.TDouble}, Required: true},
+					},
+				},
+			},
+			Output: spec.FunctionOutput{
+				Type:       spec.FunctionDataType{Kind: spec.FKindValue, Value: spec.TypeRef{Base: spec.TStruct}},
+				FieldOrder: []string{"totalUsd", "count", "nearest"},
+				Fields: map[string]*spec.StructField{
+					"totalUsd": {APIName: "totalUsd", Type: spec.TypeRef{Base: spec.TDouble}, Required: true},
+					"count":    {APIName: "count", Type: spec.TypeRef{Base: spec.TInteger}, Required: true},
+					"nearest":  {APIName: "nearest", Type: spec.TypeRef{Base: spec.TGeoPoint}},
+				},
+			},
+		},
+	}
+
+	be := &fakeBackend{}
+	g := &Gateway{Ontologies: fixedOnt{ont}, Backend: be}
+	srv := httptest.NewServer(g.Routes())
+	defer srv.Close()
+
+	q := `query($os: JSON!) {
+		estimateFleetCost(orders: $os, center: {lat: 31.14, lon: 121.8}, options: {markup: 1.15}) {
+			totalUsd
+			count
+			nearest { lat lon }
+		}
+	}`
+	body, _ := json.Marshal(map[string]any{
+		"query":     q,
+		"variables": map[string]any{"os": map[string]any{"base": map[string]any{"objectType": "WorkOrder"}}},
+	})
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/graphql", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer user-token")
+	req.Header.Set("X-Onto-Scenario", "scn-99")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out gqlResp
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if resp.StatusCode != 200 || len(out.Errors) > 0 {
+		t.Fatalf("status=%d errors=%+v", resp.StatusCode, out.Errors)
+	}
+	fnRes := out.Data["estimateFleetCost"].(map[string]any)
+	if fnRes["totalUsd"] != 4200.5 || fnRes["count"] != float64(2) {
+		t.Fatalf("estimateFleetCost = %v", fnRes)
+	}
+	if nearest := fnRes["nearest"].(map[string]any); nearest["lat"] != 31.14 || nearest["lon"] != 121.8 {
+		t.Errorf("nearest = %v", nearest)
+	}
+	last := be.last()
+	if last.op != "function:estimateFleetCost" || last.scenario != "scn-99" {
+		t.Fatalf("backend call = %+v", last)
+	}
+
+	// Verify typed struct & GeoPoint GraphQL object types were generated on WorkOrder.
+	built, err := g.schemaFor(ont)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if built.schema.Type("WorkOrderHangarSpec") == nil || built.schema.Type("WorkOrderHangarSpecDimensions") == nil {
+		t.Errorf("expected typed struct GraphQL types on WorkOrder")
+	}
+	if built.schema.Type("GeoPoint") == nil {
+		t.Errorf("expected GeoPoint GraphQL type")
 	}
 }

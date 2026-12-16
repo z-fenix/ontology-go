@@ -35,6 +35,10 @@
         "description": {
           "type": "string"
         },
+        "actionLog": {
+          "type": "boolean",
+          "description": "Synthesize a zero-copy virtual [<Action>Log] object type and ActionLog interface."
+        },
         "parameters": {
           "type": "object",
           "propertyNames": {
@@ -88,6 +92,13 @@
             },
             "ref": {
               "type": "string"
+            },
+            "webhooks": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
             }
           }
         },

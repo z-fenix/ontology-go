@@ -14,15 +14,30 @@ import urllib.error
 import urllib.request
 
 import example_functions  # noqa: E402,F401  (registers groundAircraft)
-from ontology_runtime import _Handler, function, invoke  # noqa: E402
+from ontology_runtime import _Handler, function, invoke, query_function  # noqa: E402
+
+
+@query_function("estimateTurnaround")
+def _estimate_turnaround(ctx):
+    weather = ctx.webhook("weatherApi", query={"station": "SIN"})
+    agg = ctx.osdk_request("/api/v1/ontologies/mro/objectSets/aggregate",
+                           body={"objectSet": ctx.object_sets.get("assets")})
+    wind = (weather.get("json") or {}).get("windKnots", 0)
+    count = agg["groups"][0]["metrics"]["count"]
+    return {"delayMinutes": wind + count * 10, "scenarioId": ctx.scenario_id}
 
 
 class FakeReader(BaseHTTPRequestHandler):
     """Plays the Action Service's read callback."""
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if self.path.endswith("/find") and body["type"] == "WorkOrder":
+        n = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(n)) if n else {}
+        if "/webhooks/weatherApi" in self.path:
+            out, status = {"status": 200, "body": '{"windKnots":28}', "json": {"windKnots": 28}}, 200
+        elif "/osdk/api/v1/ontologies/mro/objectSets/aggregate" in self.path:
+            out, status = {"groups": [{"metrics": {"count": 3}}]}, 200
+        elif self.path.endswith("/find") and body.get("type") == "WorkOrder":
             out = {"data": [{"type": "WorkOrder", "pk": "WO-1", "version": 4, "props": {"status": "OPEN"}}]}
             status = 200
         else:
@@ -80,6 +95,22 @@ class RuntimeTest(unittest.TestCase):
         status, body = invoke(req)
         self.assertEqual(status, 500)
         self.assertIn("message", body)
+
+    def test_query_function_webhook_and_osdk(self):
+        status, body = invoke({
+            "ref": "estimateTurnaround",
+            "kind": "query",
+            "ontology": "mro",
+            "scenarioId": "ri.scenario.s1",
+            "actor": {"id": "alice", "kind": "USER"},
+            "params": {},
+            "objects": {},
+            "lists": {},
+            "objectSets": {"assets": {"base": {"interfaceType": "LocatedAsset"}}},
+            "reader": {"url": self.reader, "osdkUrl": self.reader + "/osdk"},
+        })
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["output"], {"delayMinutes": 58, "scenarioId": "ri.scenario.s1"})
 
 
 if __name__ == "__main__":

@@ -47,9 +47,13 @@ func javaClassName(apiName string) string {
 		n = "T_" + n
 	}
 	switch n {
-	case "Name", "Params", "OntologyException", "Json", "Where", "OrderBy", "Metric", "OntologyObject", "Page", "AggregateGroup",
-		"AggregateResult", "ObjectRef", "ActionResult", "BatchItem", "ClientOptions", "Transport", "Conv", "ObjectSet", "Action",
-		"ObjectSets", "Actions", "Client", "Map", "List", "String", "Object", "Optional", "Long", "Double", "Boolean":
+	case "Name", "Params", "OntologyException", "Json", "Where", "OrderBy", "Metric", "OntologyObject", "Page", "SearchHit",
+		"SearchResultPage", "AggregateGroup", "AggregateResult", "ObjectSetHandle", "ObjectSetExpr", "ObjectSetApi",
+		"GeoPoint", "Scenario", "ScenarioActionEntry", "ScenarioDetail", "ScenarioApi",
+		"Attachment", "AttachmentDownload", "AttachmentApi", "FunctionResult", "QueryFunction",
+		"ObjectRef", "ActionResult", "BatchItem", "ClientOptions",
+		"Transport", "Conv", "ObjectSet", "InterfaceSet", "Action", "ObjectSets", "Interfaces", "Functions", "Actions", "Client",
+		"Map", "List", "String", "Object", "Optional", "Long", "Double", "Boolean":
 		n = "T_" + n
 	}
 	return n
@@ -108,6 +112,8 @@ func javaType(t spec.TypeRef) (typ, conv string) {
 		return "Double", "Json.dbl"
 	case spec.TBoolean:
 		return "Boolean", "Json.bool"
+	case spec.TGeoPoint:
+		return "GeoPoint", "GeoPoint.fromJson"
 	case spec.TArray:
 		if t.Elem != nil {
 			switch t.Elem.Base {
@@ -117,6 +123,8 @@ func javaType(t spec.TypeRef) (typ, conv string) {
 				return "List<Long>", "Json.lngList"
 			case spec.TDouble:
 				return "List<Double>", "Json.dblList"
+			case spec.TGeoPoint:
+				return "List<GeoPoint>", "Json.geoList"
 			}
 		}
 		return "List<Object>", "Json.anyList"
@@ -124,6 +132,98 @@ func javaType(t spec.TypeRef) (typ, conv string) {
 		return "List<Double>", "Json.dblList"
 	}
 	return "Map<String, Object>", "Json.anyObj"
+}
+
+func emitJavaStruct(b *bytes.Buffer, typePrefix string, fields map[string]*spec.StructField, fieldOrder []string,
+	seen map[string]string) (typ, conv string) {
+
+	if len(fields) == 0 {
+		return "Map<String, Object>", "Json.anyObj"
+	}
+	recName := javaClassName(typePrefix)
+	for seen[recName] != "" {
+		recName += "_"
+	}
+	seen[recName] = typePrefix
+
+	order := fieldOrder
+	if len(order) == 0 {
+		order = sortedKeys(fields)
+	}
+	type subF struct {
+		api, name, typ, conv string
+		required             bool
+	}
+	taken := map[string]bool{}
+	var subs []subF
+	for _, fn := range order {
+		sf := fields[fn]
+		if sf == nil {
+			continue
+		}
+		var st, sc string
+		if sf.Type.Base == spec.TStruct && len(sf.Fields) > 0 {
+			st, sc = emitJavaStruct(b, recName+upperFirst(fn), sf.Fields, sf.FieldOrder, seen)
+		} else {
+			st, sc = javaType(sf.Type)
+		}
+		jn := javaName(fn, taken)
+		taken[jn] = true
+		subs = append(subs, subF{api: fn, name: jn, typ: st, conv: sc, required: sf.Required})
+	}
+	fmt.Fprintf(b, "\n    /** Typed struct %s. */\n", javaDoc(recName))
+	fmt.Fprintf(b, "    public record %s(", recName)
+	for i, s := range subs {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		fmt.Fprintf(b, "%s %s", s.typ, s.name)
+	}
+	b.WriteString(") implements Params {\n")
+	b.WriteString("        @Override\n        public Map<String, Object> toJson() {\n")
+	b.WriteString("            Map<String, Object> m = new LinkedHashMap<>();\n")
+	for _, s := range subs {
+		fmt.Fprintf(b, "            if (%s != null) {\n                m.put(%s, %s);\n            }\n", s.name, javaString(s.api), s.name)
+	}
+	b.WriteString("            return m;\n        }\n\n")
+	fmt.Fprintf(b, "        static %s fromJson(Object raw) {\n", recName)
+	b.WriteString("            if (!(raw instanceof Map<?, ?>)) {\n                return null;\n            }\n")
+	b.WriteString("            Map<String, Object> m = Json.obj(raw);\n")
+	fmt.Fprintf(b, "            return new %s(", recName)
+	for i, s := range subs {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		fmt.Fprintf(b, "%s(m.get(%s))", s.conv, javaString(s.api))
+	}
+	b.WriteString(");\n        }\n    }\n")
+	return recName, recName + ".fromJson"
+}
+
+func javaFunctionDataType(b *bytes.Buffer, typePrefix string, dt spec.FunctionDataType,
+	fields map[string]*spec.StructField, fieldOrder []string, seen map[string]string) (typ, methodRef string) {
+
+	switch dt.Kind {
+	case spec.FKindObjectRef:
+		if dt.Interface != "" {
+			return "ObjectRef", "Json::refObj"
+		}
+		return "String", "Json::str"
+	case spec.FKindObjectRefList:
+		if dt.Interface != "" {
+			return "List<ObjectRef>", "Json::refList"
+		}
+		return "List<String>", "Json::strList"
+	case spec.FKindObjectSet:
+		return "ObjectSetExpr", ""
+	default:
+		if dt.Value.Base == spec.TStruct && len(fields) > 0 {
+			rec, _ := emitJavaStruct(b, typePrefix, fields, fieldOrder, seen)
+			return rec, rec + "::fromJson"
+		}
+		t, c := javaType(dt.Value)
+		return t, strings.Replace(c, ".", "::", 1)
+	}
 }
 
 var reJavaPackage = regexp.MustCompile(`^[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)*$`)
@@ -221,12 +321,21 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		cn := classOf[name]
 		ot := ont.ObjectTypes[name]
 		var fields []string
+		var enumFields []string
+		structTypes := map[string][2]string{}
 		for _, pn := range ot.PropertyOrder {
-			if ot.Properties[pn].Type.Base != spec.TVector {
+			p := ot.Properties[pn]
+			if p.Type.Base != spec.TVector {
 				fields = append(fields, pn)
+				enumFields = append(enumFields, pn)
+				enumFields = appendFieldNames(enumFields, pn, p.Fields, p.FieldOrder)
+				if p.Type.Base == spec.TStruct && len(p.Fields) > 0 {
+					st, sc := emitJavaStruct(&b, cn+upperFirst(pn), p.Fields, p.FieldOrder, seen)
+					structTypes[pn] = [2]string{st, sc}
+				}
 			}
 		}
-		enum(cn+"Field", javaDoc("Properties of "+name+"."), fields)
+		enum(cn+"Field", javaDoc("Properties of "+name+"."), enumFields)
 		enum(cn+"Link", javaDoc("Navigation names of "+name+"."), ont.NavigationNames(name))
 
 		fmt.Fprintf(&b, "\n    /** %s */\n", javaDoc(ot.DisplayName, "Primary key: "+ot.PrimaryKey+".", "Hidden properties are null."))
@@ -238,7 +347,12 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			p := ot.Properties[pn]
 			n := javaName(pn, taken)
 			taken[n] = true
-			typ, conv := javaType(p.Type)
+			var typ, conv string
+			if st, ok := structTypes[pn]; ok {
+				typ, conv = st[0], st[1]
+			} else {
+				typ, conv = javaType(p.Type)
+			}
 			jfs = append(jfs, jf{pn, n, typ, conv})
 		}
 		for i, f := range jfs {
@@ -264,20 +378,168 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		fmt.Fprintf(&b, "\n    /** %s */\n", javaDoc("Object set of "+name+"."))
 		fmt.Fprintf(&b, "    public static final class %sSet extends ObjectSet<%sProperties, %sField, %sLink> {\n", cn, cn, cn, cn)
 		fmt.Fprintf(&b, "        %sSet(Transport t) {\n            super(t, %s, %sProperties::fromJson);\n        }\n", cn, javaString(name), cn)
-		taken := map[string]bool{"links": true, "linksOf": true}
+		taken := map[string]bool{
+			"get": true, "find": true, "search": true, "all": true, "aggregate": true,
+			"textSearch": true, "semanticSearch": true, "hybridSearch": true,
+			"links": true, "linksOf": true, "path": true, "asExpr": true,
+		}
 		for _, nav := range ont.NavigationNames(name) {
 			n, ok := ont.Navigate(name, nav)
 			if !ok || classOf[n.Target] == "" {
 				continue
 			}
 			target := classOf[n.Target]
-			mname := javaName("links"+strings.ToUpper(nav[:1])+nav[1:], taken)
+			up := strings.ToUpper(nav[:1]) + nav[1:]
+			mname := javaName("links"+up, taken)
 			taken[mname] = true
 			fmt.Fprintf(&b, "\n        /** %s */\n", javaDoc(n.Target+" objects linked through "+nav+"."))
 			fmt.Fprintf(&b, "        public Page<OntologyObject<%sProperties>> %s(String pk) {\n", target, mname)
 			fmt.Fprintf(&b, "            return linksOf(pk, %s, %sProperties::fromJson, null);\n        }\n", javaString(nav), target)
+
+			wname := javaName("link"+up, taken)
+			taken[wname] = true
+			fmt.Fprintf(&b, "\n        /** %s */\n", javaDoc("Filter matching "+name+" objects with at least one linked "+n.Target+" through "+nav+" matching where (null: any)."))
+			fmt.Fprintf(&b, "        public Where<%sField> %s(Where<%sField> where) {\n", cn, wname, target)
+			fmt.Fprintf(&b, "            return Where.linkPath(%s, where);\n        }\n", javaString(nav))
 		}
 		b.WriteString("    }\n")
+	}
+
+	ifaces := sortedKeys(ont.InterfaceTypes)
+	ifaceClassOf := map[string]string{}
+	for _, iname := range ifaces {
+		it := ont.InterfaceTypes[iname]
+		icn := javaClassName(iname)
+		if seen[icn+"Field"] != "" || seen[icn+"Properties"] != "" || seen[icn+"InterfaceSet"] != "" {
+			icn = javaClassName("Interface_" + iname)
+		}
+		for _, suffix := range []string{"Field", "Properties", "InterfaceSet"} {
+			if prev, dup := seen[icn+suffix]; dup {
+				return nil, fmt.Errorf("interface types %q and %q map to the same Java name %q", prev, iname, icn+suffix)
+			}
+			seen[icn+suffix] = iname
+		}
+		ifaceClassOf[iname] = icn
+
+		var fields []string
+		var enumFields []string
+		ifStructTypes := map[string][2]string{}
+		for _, pn := range it.PropertyOrder {
+			p := it.Properties[pn]
+			if p.Type.Base != spec.TVector {
+				fields = append(fields, pn)
+				enumFields = append(enumFields, pn)
+				enumFields = appendFieldNames(enumFields, pn, p.Fields, p.FieldOrder)
+				if p.Type.Base == spec.TStruct && len(p.Fields) > 0 {
+					st, sc := emitJavaStruct(&b, icn+upperFirst(pn), p.Fields, p.FieldOrder, seen)
+					ifStructTypes[pn] = [2]string{st, sc}
+				}
+			}
+		}
+		enum(icn+"Field", javaDoc("Properties of interface "+iname+"."), enumFields)
+
+		fmt.Fprintf(&b, "\n    /** %s */\n", javaDoc(it.DisplayName, "Interface "+iname+"."))
+		fmt.Fprintf(&b, "    public record %sProperties(", icn)
+		taken := map[string]bool{}
+		type jf struct{ api, name, typ, conv string }
+		var jfs []jf
+		for _, pn := range fields {
+			p := it.Properties[pn]
+			n := javaName(pn, taken)
+			taken[n] = true
+			var typ, conv string
+			if st, ok := ifStructTypes[pn]; ok {
+				typ, conv = st[0], st[1]
+			} else {
+				typ, conv = javaType(p.Type)
+			}
+			jfs = append(jfs, jf{pn, n, typ, conv})
+		}
+		for i, f := range jfs {
+			if i > 0 {
+				b.WriteString(",")
+			}
+			fmt.Fprintf(&b, "\n            %s %s", f.typ, f.name)
+		}
+		b.WriteString(") {\n\n")
+		fmt.Fprintf(&b, "        static %sProperties fromJson(Map<String, Object> m) {\n", icn)
+		fmt.Fprintf(&b, "            return new %sProperties(", icn)
+		for i, f := range jfs {
+			if i > 0 {
+				b.WriteString(",")
+			}
+			fmt.Fprintf(&b, "\n                    %s(m.get(%s))", f.conv, javaString(f.api))
+		}
+		b.WriteString(");\n        }\n    }\n")
+
+		fmt.Fprintf(&b, "\n    /** %s */\n", javaDoc("Interface set of "+iname+"."))
+		fmt.Fprintf(&b, "    public static final class %sInterfaceSet extends InterfaceSet<%sProperties, %sField> {\n", icn, icn, icn)
+		fmt.Fprintf(&b, "        %sInterfaceSet(Transport t) {\n            super(t, %s, %sProperties::fromJson);\n        }\n    }\n", icn, javaString(iname), icn)
+	}
+
+	functions := sortedKeys(ont.FunctionTypes)
+	fnClassOf := map[string]string{}
+	for _, fname := range functions {
+		ft := ont.FunctionTypes[fname]
+		fcn := javaClassName("Fn_" + strings.ToUpper(fname[:1]) + fname[1:])
+		for _, suffix := range []string{"Params", "Function"} {
+			if prev, dup := seen[fcn+suffix]; dup {
+				return nil, fmt.Errorf("function types %q and %q map to the same Java name %q", prev, fname, fcn+suffix)
+			}
+			seen[fcn+suffix] = fname
+		}
+		fnClassOf[fname] = fcn
+		taken := map[string]bool{}
+		type jp struct {
+			api, name, typ string
+			required       bool
+		}
+		var params []jp
+		for _, pn := range ft.ParamOrder {
+			fp := ft.Parameters[pn]
+			pt, _ := javaFunctionDataType(&b, fcn+upperFirst(pn), fp.Type, fp.Fields, fp.FieldOrder, seen)
+			n := javaName(pn, taken)
+			taken[n] = true
+			params = append(params, jp{api: pn, name: n, typ: pt, required: fp.Required && fp.Default == nil})
+		}
+		outTyp, outRef := javaFunctionDataType(&b, fcn+"Output", ft.Output.Type, ft.Output.Fields, ft.Output.FieldOrder, seen)
+		var req []string
+		for _, p := range params {
+			if p.required {
+				req = append(req, p.name)
+			}
+		}
+		fdoc := javaDoc(ft.DisplayName+".", ft.Description)
+		if fdoc == "" {
+			fdoc = "Parameters of " + fname + "."
+		}
+		fmt.Fprintf(&b, "\n    /** %s */\n", fdoc)
+		fmt.Fprintf(&b, "    public record %sParams(", fcn)
+		for i, p := range params {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			fmt.Fprintf(&b, "%s %s", p.typ, p.name)
+		}
+		b.WriteString(") implements Params {\n")
+		if len(req) > 0 {
+			fmt.Fprintf(&b, "        public %sParams {\n", fcn)
+			for _, p := range params {
+				if p.required {
+					fmt.Fprintf(&b, "            java.util.Objects.requireNonNull(%s, %s);\n", p.name, javaString(p.api+" is required"))
+				}
+			}
+			b.WriteString("        }\n\n")
+		}
+		b.WriteString("        @Override\n        public Map<String, Object> toJson() {\n")
+		b.WriteString("            Map<String, Object> m = new LinkedHashMap<>();\n")
+		for _, p := range params {
+			fmt.Fprintf(&b, "            if (%s != null) {\n                m.put(%s, %s);\n            }\n", p.name, javaString(p.api), p.name)
+		}
+		b.WriteString("            return m;\n        }\n    }\n")
+		fmt.Fprintf(&b, "\n    /** %s */\n", fdoc)
+		fmt.Fprintf(&b, "    public static final class %sFunction extends QueryFunction<%sParams, %s> {\n", fcn, fcn, outTyp)
+		fmt.Fprintf(&b, "        %sFunction(Transport t) {\n            super(t, %s, %s);\n        }\n    }\n", fcn, javaString(fname), outRef)
 	}
 
 	actions := sortedKeys(ont.ActionTypes)
@@ -373,6 +635,36 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	}
 	b.WriteString("        }\n    }\n")
 
+	b.WriteString("\n    /** Interface sets by interface type. */\n    public static final class Interfaces {\n")
+	taken = map[string]bool{}
+	attrOf = map[string]string{}
+	for _, iname := range ifaces {
+		a := javaName(iname, taken)
+		taken[a] = true
+		attrOf[iname] = a
+		fmt.Fprintf(&b, "        public final %sInterfaceSet %s;\n", ifaceClassOf[iname], a)
+	}
+	b.WriteString("\n        Interfaces(Transport t) {\n")
+	for _, iname := range ifaces {
+		fmt.Fprintf(&b, "            this.%s = new %sInterfaceSet(t);\n", attrOf[iname], ifaceClassOf[iname])
+	}
+	b.WriteString("        }\n    }\n")
+
+	b.WriteString("\n    /** Read-only FunctionTypes by apiName. */\n    public static final class Functions {\n")
+	taken = map[string]bool{}
+	attrOf = map[string]string{}
+	for _, fname := range functions {
+		a := javaName(fname, taken)
+		taken[a] = true
+		attrOf[fname] = a
+		fmt.Fprintf(&b, "        public final %sFunction %s;\n", fnClassOf[fname], a)
+	}
+	b.WriteString("\n        Functions(Transport t) {\n")
+	for _, fname := range functions {
+		fmt.Fprintf(&b, "            this.%s = new %sFunction(t);\n", attrOf[fname], fnClassOf[fname])
+	}
+	b.WriteString("        }\n    }\n")
+
 	b.WriteString("\n    /** Actions by action type. */\n    public static final class Actions {\n")
 	taken = map[string]bool{}
 	attrOf = map[string]string{}
@@ -389,14 +681,31 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	b.WriteString("        }\n    }\n")
 
 	b.WriteString(`
-    /** Typed client: objects.<ObjectType> and actions.<actionType>. */
+    /** Typed client: objects.<ObjectType>, interfaces.<InterfaceType>, objectSets, scenarios, attachments, functions.<fn> and actions.<actionType>. */
     public static final class Client {
+        private final Transport transport;
         public final ObjectSets objects;
+        public final Interfaces interfaces;
+        public final ObjectSetApi objectSets;
+        public final ScenarioApi scenarios;
+        public final AttachmentApi attachments;
+        public final Functions functions;
         public final Actions actions;
 
         Client(Transport t) {
+            this.transport = t;
             this.objects = new ObjectSets(t);
+            this.interfaces = new Interfaces(t);
+            this.objectSets = new ObjectSetApi(t);
+            this.scenarios = new ScenarioApi(t);
+            this.attachments = new AttachmentApi(t);
+            this.functions = new Functions(t);
             this.actions = new Actions(t);
+        }
+
+        /** Returns a client whose reads, function executions, and action applies run inside Copy-on-Write scenarioId. */
+        public Client withScenario(String scenarioId) {
+            return new Client(transport.withScenario(scenarioId));
         }
     }
 

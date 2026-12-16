@@ -179,7 +179,13 @@ func dropAllEdits(ctx context.Context, tx DB, next *spec.CompiledOntology, m spe
 		return nil, err
 	}
 	if len(res.Deleted) > 0 {
-		payload, _ := json.Marshal(map[string]any{"op": "DELETE", "migration": m.Key(), "ontologyVersion": next.Version})
+		payload, _ := json.Marshal(map[string]any{
+			"source":          objstore.OutboxSourceDatasource,
+			"op":              "DELETE",
+			"initialSync":     true,
+			"migration":       m.Key(),
+			"ontologyVersion": next.Version,
+		})
 		if _, err := tx.Exec(ctx, `INSERT INTO edits.outbox (aggregate, aggregate_id, event_type, payload)
 SELECT $1, pk, 'ObjectEdited', $2::jsonb FROM unnest($3::text[]) AS pk`, m.ObjectType, payload, res.Deleted); err != nil {
 			return nil, err

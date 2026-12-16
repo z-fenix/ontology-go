@@ -47,9 +47,12 @@ func pyClassName(apiName string) string {
 		n = "T_" + n
 	}
 	switch n {
-	case "Where", "OrderBy", "Metric", "Page", "Transport", "ObjectSet", "Action", "OntologyObject", "OntologyError",
-		"ActionResult", "AggregateResult", "AggregateGroup", "ObjectRef", "LinkEdit", "EditSummary", "CriterionResult",
-		"BatchItem", "ObjectSets", "Actions", "OntologyClient":
+	case "Where", "OrderBy", "Metric", "Page", "SearchHit", "SearchResultPage", "Transport", "ObjectSet", "InterfaceSet",
+		"ObjectSetHandle", "ObjectSetExpr", "ObjectSetsAPI", "GeoPoint",
+		"Scenario", "ScenarioActionEntry", "ScenarioDetail", "ScenariosAPI",
+		"Attachment", "AttachmentDownload", "AttachmentsAPI", "FunctionResult", "QueryFunction",
+		"Action", "OntologyObject", "OntologyError", "ActionResult", "AggregateResult", "AggregateGroup", "ObjectRef",
+		"LinkEdit", "EditSummary", "CriterionResult", "BatchItem", "ObjectSets", "Interfaces", "Functions", "Actions", "OntologyClient":
 		n = "T_" + n
 	}
 	return n
@@ -104,7 +107,7 @@ func pyType(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Constraints, valu
 	case spec.TBoolean:
 		return "bool"
 	case spec.TGeoPoint:
-		return "Dict[str, float]"
+		return "GeoPoint"
 	case spec.TArray:
 		if t.Elem != nil {
 			return "List[" + pyType(ont, *t.Elem, spec.Constraints{}, "") + "]"
@@ -114,6 +117,119 @@ func pyType(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Constraints, valu
 		return "List[float]"
 	}
 	return "JSONObject"
+}
+
+// emitPyStruct emits a TypedDict (and any nested TypedDicts) when fields is non-empty, returning the annotation name.
+func emitPyStruct(b *bytes.Buffer, ont *spec.CompiledOntology, typePrefix string,
+	fields map[string]*spec.StructField, fieldOrder []string, seen map[string]string) string {
+
+	if len(fields) == 0 {
+		return "JSONObject"
+	}
+	order := fieldOrder
+	if len(order) == 0 {
+		order = sortedKeys(fields)
+	}
+	for _, fn := range order {
+		if !rePyIdent.MatchString(fn) || pyReserved[fn] {
+			return "JSONObject"
+		}
+	}
+	tdName := pyClassName(typePrefix)
+	for seen[tdName] != "" || seen["_"+tdName+"Req"] != "" {
+		tdName += "_"
+	}
+	seen[tdName] = typePrefix
+
+	type subEntry struct {
+		name, typ string
+		required  bool
+	}
+	var subs []subEntry
+	var hasReq, hasOpt bool
+	for _, fn := range order {
+		sf := fields[fn]
+		if sf == nil {
+			continue
+		}
+		var st string
+		if sf.Type.Base == spec.TStruct && len(sf.Fields) > 0 {
+			st = emitPyStruct(b, ont, tdName+upperFirst(fn), sf.Fields, sf.FieldOrder, seen)
+		} else {
+			st = pyType(ont, sf.Type, sf.Constraints, sf.ValueType)
+		}
+		subs = append(subs, subEntry{name: fn, typ: st, required: sf.Required})
+		if sf.Required {
+			hasReq = true
+		} else {
+			hasOpt = true
+		}
+	}
+	if len(subs) == 0 {
+		return "JSONObject"
+	}
+	switch {
+	case hasReq && !hasOpt:
+		fmt.Fprintf(b, "\n\nclass %s(TypedDict):\n", tdName)
+		for _, s := range subs {
+			fmt.Fprintf(b, "    %s: %s\n", s.name, s.typ)
+		}
+	case !hasReq && hasOpt:
+		fmt.Fprintf(b, "\n\nclass %s(TypedDict, total=False):\n", tdName)
+		for _, s := range subs {
+			fmt.Fprintf(b, "    %s: Optional[%s]\n", s.name, s.typ)
+		}
+	default:
+		reqBase := "_" + tdName + "Req"
+		seen[reqBase] = typePrefix + "_req"
+		fmt.Fprintf(b, "\n\nclass %s(TypedDict):\n", reqBase)
+		for _, s := range subs {
+			if s.required {
+				fmt.Fprintf(b, "    %s: %s\n", s.name, s.typ)
+			}
+		}
+		fmt.Fprintf(b, "\n\nclass %s(%s, total=False):\n", tdName, reqBase)
+		for _, s := range subs {
+			if !s.required {
+				fmt.Fprintf(b, "    %s: Optional[%s]\n", s.name, s.typ)
+			}
+		}
+	}
+	return tdName
+}
+
+func pyFunctionDataType(b *bytes.Buffer, ont *spec.CompiledOntology, typePrefix string, dt spec.FunctionDataType,
+	c spec.Constraints, valueType string, fields map[string]*spec.StructField, fieldOrder []string,
+	seen map[string]string, isInput bool) string {
+
+	switch dt.Kind {
+	case spec.FKindObjectRef:
+		if dt.Interface != "" {
+			if isInput {
+				return "Union[ObjectRef, JSONObject]"
+			}
+			return "ObjectRef"
+		}
+		return "str"
+	case spec.FKindObjectRefList:
+		if dt.Interface != "" {
+			if isInput {
+				return "Sequence[Union[ObjectRef, JSONObject]]"
+			}
+			return "List[ObjectRef]"
+		}
+		if isInput {
+			return "Sequence[str]"
+		}
+		return "List[str]"
+	case spec.FKindObjectSet:
+		return "Union[ObjectSetExpr, JSONObject]"
+	default:
+		if dt.Value.Base == spec.TStruct && len(fields) > 0 {
+			return emitPyStruct(b, ont, typePrefix, fields, fieldOrder, seen)
+		}
+		return pyType(ont, dt.Value, c, valueType)
+	}
 }
 
 type pyParam struct {
@@ -155,12 +271,20 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		cn := classOf[name]
 		ot := ont.ObjectTypes[name]
 		var fields []string
+		var literalFields []string
+		structTypes := map[string]string{}
 		for _, pn := range ot.PropertyOrder {
-			if ot.Properties[pn].Type.Base != spec.TVector {
+			p := ot.Properties[pn]
+			if p.Type.Base != spec.TVector {
 				fields = append(fields, pn)
+				literalFields = append(literalFields, pn)
+				literalFields = appendFieldNames(literalFields, pn, p.Fields, p.FieldOrder)
+				if p.Type.Base == spec.TStruct && len(p.Fields) > 0 {
+					structTypes[pn] = emitPyStruct(&b, ont, cn+upperFirst(pn), p.Fields, p.FieldOrder, seen)
+				}
 			}
 		}
-		fmt.Fprintf(&b, "\n%sField = %s\n", cn, pyLiteral(fields, false))
+		fmt.Fprintf(&b, "\n%sField = %s\n", cn, pyLiteral(literalFields, false))
 		navs := ont.NavigationNames(name)
 		if len(navs) == 0 {
 			navs = []string{"__no_links__"}
@@ -177,7 +301,10 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			p := ot.Properties[pn]
 			fname := pyName(pn, taken)
 			taken[fname] = true
-			typ := pyType(ont, p.Type, p.Constraints, p.ValueType)
+			typ := structTypes[pn]
+			if typ == "" {
+				typ = pyType(ont, p.Type, p.Constraints, p.ValueType)
+			}
 			pf = append(pf, pyField{pn, fname, typ})
 			fmt.Fprintf(&b, "    %s: Optional[%s] = None\n", fname, typ)
 			var notes []string
@@ -207,12 +334,14 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		fmt.Fprintf(&b, "%s = OntologyObject[%sProperties]\n", cn, cn)
 	}
 
-	// Object sets with typed link helpers.
+	// Object sets with typed link helpers and compile-time typed link() filters.
 	for _, name := range types {
 		cn := classOf[name]
 		fmt.Fprintf(&b, "\n\nclass %sSet(ObjectSet[%sProperties, %sField, %sLink]):\n", cn, cn, cn, cn)
 		fmt.Fprintf(&b, "    \"\"\"%s\"\"\"\n", pyDoc("Object set of "+name+"."))
-		taken := map[string]bool{}
+		taken := map[string]bool{"link": true, "link_path": true, "text_search": true, "semantic_search": true, "hybrid_search": true, "as_expr": true}
+		type linkPair struct{ nav, target string }
+		var validLinks []linkPair
 		for _, nav := range ont.NavigationNames(name) {
 			n, ok := ont.Navigate(name, nav)
 			if !ok {
@@ -222,14 +351,157 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			if target == "" {
 				continue
 			}
+			validLinks = append(validLinks, linkPair{nav: nav, target: target})
 			mname := pyName("links_"+nav, taken)
 			taken[mname] = true
 			fmt.Fprintf(&b, "\n    def %s(self, pk: str, page_size: Optional[int] = None) -> Page[%s]:\n", mname, target)
 			fmt.Fprintf(&b, "        \"\"\"%s\"\"\"\n", pyDoc(n.Target+" objects linked through "+nav+"."))
 			fmt.Fprintf(&b, "        return self._links(pk, %s, %sProperties.from_json, page_size)\n", quote(nav), target)
 		}
-		if len(taken) == 0 {
+		switch len(validLinks) {
+		case 0:
 			b.WriteString("\n    pass\n")
+		case 1:
+			lp := validLinks[0]
+			fmt.Fprintf(&b, "\n    def link(self, nav: Literal[%s], where: Optional[Where[%sField]] = None) -> Where[%sField]:\n",
+				quote(lp.nav), lp.target, cn)
+			b.WriteString("        \"\"\"Objects with at least one linked object (through nav) matching where.\"\"\"\n")
+			b.WriteString("        return self.link_path(nav, where)\n")
+		default:
+			for _, lp := range validLinks {
+				fmt.Fprintf(&b, "\n    @overload\n    def link(self, nav: Literal[%s], where: Optional[Where[%sField]] = None) -> Where[%sField]: ...\n",
+					quote(lp.nav), lp.target, cn)
+			}
+			fmt.Fprintf(&b, "\n    def link(self, nav: %sLink, where: Optional[Where[Any]] = None) -> Where[%sField]:\n", cn, cn)
+			b.WriteString("        \"\"\"Objects with at least one linked object (through nav) matching where.\"\"\"\n")
+			b.WriteString("        return self.link_path(nav, where)\n")
+		}
+	}
+
+	// Interface types.
+	ifaces := sortedKeys(ont.InterfaceTypes)
+	ifaceClassOf := map[string]string{}
+	for _, iname := range ifaces {
+		it := ont.InterfaceTypes[iname]
+		icn := pyClassName(iname)
+		if _, dup := seen[icn]; dup {
+			icn = pyClassName("Interface_" + iname)
+		}
+		if prev, dup := seen[icn]; dup {
+			return nil, fmt.Errorf("interface types %q and %q map to the same Python name %q", prev, iname, icn)
+		}
+		seen[icn] = iname
+		ifaceClassOf[iname] = icn
+
+		var fields []string
+		var literalFields []string
+		ifStructTypes := map[string]string{}
+		for _, pn := range it.PropertyOrder {
+			p := it.Properties[pn]
+			if p.Type.Base != spec.TVector {
+				fields = append(fields, pn)
+				literalFields = append(literalFields, pn)
+				literalFields = appendFieldNames(literalFields, pn, p.Fields, p.FieldOrder)
+				if p.Type.Base == spec.TStruct && len(p.Fields) > 0 {
+					ifStructTypes[pn] = emitPyStruct(&b, ont, icn+upperFirst(pn), p.Fields, p.FieldOrder, seen)
+				}
+			}
+		}
+		fieldLit := `Literal["__no_fields__"]`
+		if len(literalFields) > 0 {
+			fieldLit = pyLiteral(literalFields, false)
+		}
+		fmt.Fprintf(&b, "\n\n%sField = %s\n\n\n", icn, fieldLit)
+		b.WriteString("@dataclass(frozen=True)\n")
+		fmt.Fprintf(&b, "class %sProperties:\n", icn)
+		fmt.Fprintf(&b, "    \"\"\"%s\"\"\"\n\n", pyDoc(it.DisplayName, "Interface "+iname+"."))
+		taken := map[string]bool{}
+		type pyField struct{ api, name, typ string }
+		var pf []pyField
+		for _, pn := range fields {
+			p := it.Properties[pn]
+			fname := pyName(pn, taken)
+			taken[fname] = true
+			typ := ifStructTypes[pn]
+			if typ == "" {
+				typ = pyType(ont, p.Type, p.Constraints, p.ValueType)
+			}
+			pf = append(pf, pyField{pn, fname, typ})
+			fmt.Fprintf(&b, "    %s: Optional[%s] = None\n", fname, typ)
+		}
+		if len(pf) == 0 {
+			b.WriteString("    pass\n")
+		}
+		b.WriteString("\n    @staticmethod\n")
+		fmt.Fprintf(&b, "    def from_json(d: Mapping[str, Any]) -> %sProperties:\n", icn)
+		fmt.Fprintf(&b, "        return %sProperties(\n", icn)
+		for _, f := range pf {
+			fmt.Fprintf(&b, "            %s=cast(Optional[%s], d.get(%s)),\n", f.name, f.typ, quote(f.api))
+		}
+		b.WriteString("        )\n\n\n")
+		fmt.Fprintf(&b, "%s = OntologyObject[%sProperties]\n", icn, icn)
+	}
+
+	// Read-only FunctionTypes (Spec M3).
+	functions := sortedKeys(ont.FunctionTypes)
+	fnClassOf := map[string]string{}
+	for _, fname := range functions {
+		ft := ont.FunctionTypes[fname]
+		fcn := pyClassName("Fn_" + strings.ToUpper(fname[:1]) + fname[1:])
+		if prev, dup := seen[fcn+"Function"]; dup {
+			return nil, fmt.Errorf("function types %q and %q map to the same Python name %q", prev, fname, fcn)
+		}
+		seen[fcn+"Function"] = fname
+		fnClassOf[fname] = fcn
+
+		taken := map[string]bool{"ontology_version": true}
+		var params []pyParam
+		for _, pn := range ft.ParamOrder {
+			fp := ft.Parameters[pn]
+			typ := pyFunctionDataType(&b, ont, fcn+upperFirst(pn), fp.Type, fp.Constraints, fp.ValueType, fp.Fields, fp.FieldOrder, seen, true)
+			pname := pyName(pn, taken)
+			taken[pname] = true
+			params = append(params, pyParam{api: pn, name: pname, typ: typ, required: fp.Required && fp.Default == nil})
+		}
+		sort.SliceStable(params, func(i, j int) bool { return params[i].required && !params[j].required })
+		outTyp := pyFunctionDataType(&b, ont, fcn+"Output", ft.Output.Type, spec.Constraints{}, "", ft.Output.Fields, ft.Output.FieldOrder, seen, false)
+
+		sigParts := []string{"self", "*"}
+		for _, p := range params {
+			if p.required {
+				sigParts = append(sigParts, p.name+": "+p.typ)
+			}
+		}
+		for _, p := range params {
+			if !p.required {
+				sigParts = append(sigParts, p.name+": Optional["+p.typ+"] = None")
+			}
+		}
+		sigParts = append(sigParts, "ontology_version: Optional[int] = None")
+
+		fdoc := pyDoc(ft.DisplayName+".", ft.Description)
+		if fdoc == "" {
+			fdoc = "Read-only FunctionType " + fname + "."
+		}
+		fmt.Fprintf(&b, "\n\nclass %sFunction(QueryFunction):\n", fcn)
+		fmt.Fprintf(&b, "    \"\"\"%s\"\"\"\n", fdoc)
+		fmt.Fprintf(&b, "\n    def execute(%s) -> FunctionResult[%s]:\n", strings.Join(sigParts, ", "), outTyp)
+		if len(params) == 0 {
+			b.WriteString("        params: JSONObject = {}\n")
+		} else {
+			b.WriteString("        params = _drop_none({\n")
+			for _, p := range params {
+				fmt.Fprintf(&b, "            %s: %s,\n", quote(p.api), p.name)
+			}
+			b.WriteString("        })\n")
+		}
+		switch {
+		case ft.Output.Type.Kind == spec.FKindObjectRef && ft.Output.Type.Interface != "":
+			b.WriteString("        return self._execute(params, _ref, ontology_version)\n")
+		case ft.Output.Type.Kind == spec.FKindObjectRefList && ft.Output.Type.Interface != "":
+			b.WriteString("        return self._execute(params, lambda v: [_ref(x) for x in _list(v)], ontology_version)\n")
+		default:
+			fmt.Fprintf(&b, "        return self._execute(params, lambda v: cast(%s, v), ontology_version)\n", outTyp)
 		}
 	}
 
@@ -346,6 +618,30 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	if len(types) == 0 {
 		b.WriteString("        pass\n")
 	}
+	b.WriteString("\n\nclass Interfaces:\n    \"\"\"Interface sets by interface type.\"\"\"\n\n    def __init__(self, t: Transport) -> None:\n")
+	taken = map[string]bool{}
+	for _, iname := range ifaces {
+		icn := ifaceClassOf[iname]
+		attr := pyName(iname, taken)
+		taken[attr] = true
+		fmt.Fprintf(&b, "        self.%s: InterfaceSet[%sProperties, %sField] = InterfaceSet(t, %s, %sProperties.from_json)\n",
+			attr, icn, icn, quote(iname), icn)
+	}
+	if len(ifaces) == 0 {
+		b.WriteString("        pass\n")
+	}
+
+	b.WriteString("\n\nclass Functions:\n    \"\"\"Read-only FunctionTypes by apiName.\"\"\"\n\n    def __init__(self, t: Transport) -> None:\n")
+	taken = map[string]bool{}
+	for _, fname := range functions {
+		attr := pyName(fname, taken)
+		taken[attr] = true
+		fmt.Fprintf(&b, "        self.%s = %sFunction(t, %s)\n", attr, fnClassOf[fname], quote(fname))
+	}
+	if len(functions) == 0 {
+		b.WriteString("        pass\n")
+	}
+
 	b.WriteString("\n\nclass Actions:\n    \"\"\"Actions by action type.\"\"\"\n\n    def __init__(self, t: Transport) -> None:\n")
 	taken = map[string]bool{}
 	for _, name := range actions {
@@ -359,19 +655,29 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	b.WriteString(`
 
 class OntologyClient:
-    """Typed client: objects.<ObjectType> and actions.<actionType>."""
+    """Typed client: objects.<ObjectType>, interfaces.<InterfaceType>, scenarios, attachments, functions.<fn> and actions.<actionType>."""
 
     def __init__(self, t: Transport) -> None:
         self.transport = t
         self.objects = ObjectSets(t)
+        self.interfaces = Interfaces(t)
+        self.object_sets = ObjectSetsAPI(t)
+        self.scenarios = ScenariosAPI(t)
+        self.attachments = AttachmentsAPI(t)
+        self.functions = Functions(t)
         self.actions = Actions(t)
+
+    def with_scenario(self, scenario_id: str) -> OntologyClient:
+        """Returns a client whose reads, function executions, and action applies run inside Copy-on-Write scenario_id."""
+        return OntologyClient(self.transport.with_scenario(scenario_id))
 
 
 def create_client(query_url: str, action_url: Optional[str] = None, token: Optional[Callable[[], str]] = None,
-                  headers: Optional[Mapping[str, str]] = None, timeout: float = 30.0) -> OntologyClient:
+                  headers: Optional[Mapping[str, str]] = None, timeout: float = 30.0,
+                  scenario_id: Optional[str] = None) -> OntologyClient:
     """Creates a client. token returns a bearer token per request; headers are added to every request
     (e.g. {"X-Actor": "alice"} for a development backend)."""
-    return OntologyClient(Transport(ONTOLOGY, query_url, action_url, token, headers, timeout))
+    return OntologyClient(Transport(ONTOLOGY, query_url, action_url, token, headers, timeout, scenario_id))
 `)
 	return b.Bytes(), nil
 }

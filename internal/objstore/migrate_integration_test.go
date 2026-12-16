@@ -28,11 +28,12 @@ func sourceRow(pk string, prio int) SourceRow {
 
 func editedProps(t *testing.T, ctx context.Context, pool *pgxpool.Pool, pk string) []string {
 	t.Helper()
-	var out []string
-	if err := pool.QueryRow(ctx, `SELECT "_edited_props" FROM obj.work_order WHERE "_pk" = $1`, pk).Scan(&out); err != nil {
+	var raw string
+	if err := pool.QueryRow(ctx, `SELECT "_edited_props"::text FROM obj.work_order WHERE "_pk" = $1`, pk).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
-	return out
+	keys, _ := decodeEditedProps(raw)
+	return keys
 }
 
 func TestReuseDeletedPrimaryKey(t *testing.T) {

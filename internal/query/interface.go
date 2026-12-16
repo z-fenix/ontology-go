@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
@@ -55,9 +56,13 @@ func interfaceType(ont *spec.CompiledOntology, iface string) (*spec.InterfaceTyp
 // type has would behave inconsistently (match on that type, error on every other).
 func checkInterfaceWhere(it *spec.InterfaceType, w *objstore.Where, orderBy []objstore.OrderBy) error {
 	allowed := func(field string) error {
-		if _, ok := it.Properties[field]; !ok {
+		root := field
+		if head, _, dotted := strings.Cut(field, "."); dotted {
+			root = head
+		}
+		if _, ok := it.Properties[root]; !ok {
 			return apperr.New(http.StatusBadRequest, "FIELD_NOT_PERMITTED",
-				"%q is not a property of interface %q; interface queries can only filter and sort on the interface's own properties", field, it.APIName)
+				"%q is not a property of interface %q; interface queries can only filter and sort on the interface's own properties", root, it.APIName)
 		}
 		return nil
 	}
@@ -96,6 +101,16 @@ func checkInterfaceWhere(it *spec.InterfaceType, w *objstore.Where, orderBy []ob
 		}
 		if w.IsNull != nil {
 			if err := allowed(w.IsNull.Field); err != nil {
+				return err
+			}
+		}
+		if w.WithinDistance != nil {
+			if err := allowed(w.WithinDistance.Field); err != nil {
+				return err
+			}
+		}
+		if w.WithinBoundingBox != nil {
+			if err := allowed(w.WithinBoundingBox.Field); err != nil {
 				return err
 			}
 		}
@@ -142,9 +157,87 @@ func decodeScatterToken(s string) (scatterToken, error) {
 	return t, nil
 }
 
-// InterfaceSearch returns one page of objects of any type implementing iface, scanning the
-// implementing types in a fixed order and moving to the next one each time the current type's
-// own Search reports no further page.
+func interfaceQueryFields(types []string, w *objstore.Where, extra []string) []objstore.QueryField {
+	set := map[string]bool{}
+	var walk func(*objstore.Where)
+	walk = func(w *objstore.Where) {
+		if w == nil {
+			return
+		}
+		for i := range w.And {
+			walk(&w.And[i])
+		}
+		for i := range w.Or {
+			walk(&w.Or[i])
+		}
+		walk(w.Not)
+		for _, c := range []*objstore.Cmp{w.Eq, w.Gt, w.Gte, w.Lt, w.Lte, w.Contains, w.StartsWith} {
+			if c != nil && c.Field != "" {
+				set[c.Field] = true
+			}
+		}
+		if w.In != nil && w.In.Field != "" {
+			set[w.In.Field] = true
+		}
+		if w.IsNull != nil && w.IsNull.Field != "" {
+			set[w.IsNull.Field] = true
+		}
+	}
+	walk(w)
+	for _, f := range extra {
+		if f != "" {
+			set[f] = true
+		}
+	}
+	var out []objstore.QueryField
+	for _, t := range types {
+		for f := range set {
+			out = append(out, objstore.QueryField{Type: t, Field: f})
+		}
+	}
+	return out
+}
+
+func (s *Service) resolveTypesVisMap(ctx context.Context, c Caller, ont *spec.CompiledOntology, types []string, extra objstore.VisMap) (objstore.VisMap, string, error) {
+	visMap := objstore.VisMap{}
+	for k, v := range extra {
+		visMap[k] = v
+	}
+	visibilities := map[string]bool{}
+	for _, typ := range types {
+		ot := ont.ObjectTypes[typ]
+		if ot == nil {
+			continue
+		}
+		var err error
+		visMap, err = s.derivedVisFor(ctx, c, ont, ot, visMap)
+		if err != nil {
+			return nil, "", err
+		}
+		vis := s.sqlVisibilityFor(ctx, c, ont, ot)
+		visibilities[vis.strategy] = true
+		if ta, ok := vis.toTypeAccess(); ok {
+			visMap[typ] = mergeTypeAccess(ta, visMap[typ])
+			continue
+		}
+		pks, err := s.listVisiblePKsPerObject(ctx, c, ont, ot)
+		if err != nil {
+			return nil, "", err
+		}
+		visMap[typ] = mergeTypeAccess(objstore.TypeAccess{PKs: pks}, visMap[typ])
+	}
+	combined := VisibilityScatter
+	if len(visibilities) == 1 {
+		for v := range visibilities {
+			combined = v
+		}
+	}
+	return visMap, combined, nil
+}
+
+// InterfaceSearch returns one page of objects of any type implementing iface. When backed by a SQL
+// SetStore (*objstore.Store), it compiles a single UNION ALL query with exact cross-type ORDER BY;
+// otherwise it falls back to per-type scatter pagination.
 func (s *Service) InterfaceSearch(ctx context.Context, c Caller, iface string, req SearchRequest) (*Page, error) {
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
@@ -157,12 +250,13 @@ func (s *Service) InterfaceSearch(ctx context.Context, c Caller, iface string, r
 	if err := checkInterfaceWhere(it, req.Where, req.OrderBy); err != nil {
 		return nil, err
 	}
-	tok, err := decodeScatterToken(req.PageToken)
+	var sortFields []string
+	for _, ob := range req.OrderBy {
+		sortFields = append(sortFields, ob.Field)
+	}
+	extraVis, err := s.checkFieldsWithScope(ctx, c, ont, interfaceQueryFields(types, req.Where, sortFields))
 	if err != nil {
 		return nil, err
-	}
-	if tok.Idx >= len(types) {
-		return nil, apperr.BadRequest("INVALID_PAGE_TOKEN", "pageToken no longer matches this interface's implementing types")
 	}
 	size := req.PageSize
 	if size <= 0 {
@@ -170,6 +264,40 @@ func (s *Service) InterfaceSearch(ctx context.Context, c Caller, iface string, r
 	}
 	if size > MaxPageSize {
 		size = MaxPageSize
+	}
+
+	if ss, ok := s.Store.(SetStore); ok {
+		visMap, _, verr := s.resolveTypesVisMap(ctx, c, ont, types, extraVis)
+		if verr == nil {
+			hash := queryHash("@"+iface, req)
+			offset, _, terr := decodeToken(req.PageToken, ont.Version, hash)
+			if terr != nil {
+				return nil, terr
+			}
+			objs, more, qerr := ss.InterfaceSearch(ctx, ont, iface, objstore.InterfaceSearchQuery{
+				Types: types, Where: req.Where, OrderBy: req.OrderBy, Offset: offset, Limit: size, Vis: visMap,
+			})
+			if qerr != nil {
+				return nil, queryErr(qerr)
+			}
+			vs, verr := s.views(ctx, c, ont, objs)
+			if verr != nil {
+				return nil, verr
+			}
+			page := &Page{Data: vs, OntologyVersion: ont.Version, Visibility: VisibilityScatter}
+			if more {
+				page.NextPageToken = encodeToken(offset+len(objs), ont.Version, hash, VisibilityScatter)
+			}
+			return page, nil
+		}
+	}
+
+	tok, err := decodeScatterToken(req.PageToken)
+	if err != nil {
+		return nil, err
+	}
+	if tok.Idx >= len(types) {
+		return nil, apperr.BadRequest("INVALID_PAGE_TOKEN", "pageToken no longer matches this interface's implementing types")
 	}
 	page := &Page{Data: []ObjectView{}, OntologyVersion: ont.Version, Visibility: VisibilityScatter}
 	idx, inner := tok.Idx, tok.Inner
@@ -198,9 +326,8 @@ func (s *Service) InterfaceSearch(ctx context.Context, c Caller, iface string, r
 	return page, nil
 }
 
-// InterfaceAggregate merges per-implementing-type Aggregate results. GroupBy is not supported
-// across an interface (each implementing type would need its own group set); use InterfaceSearch
-// with a Where clause and count the page instead, or aggregate one concrete type at a time.
+// InterfaceAggregate aggregates across all object types implementing iface, supporting cross-type
+// GroupBy and weighted averages via SQL UNION ALL when backed by a SetStore.
 func (s *Service) InterfaceAggregate(ctx context.Context, c Caller, iface string, req AggregateRequest) (*AggregateResult, error) {
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
@@ -210,18 +337,60 @@ func (s *Service) InterfaceAggregate(ctx context.Context, c Caller, iface string
 	if err != nil {
 		return nil, err
 	}
-	if len(req.GroupBy) > 0 {
-		return nil, apperr.New(http.StatusBadRequest, "INTERFACE_GROUP_BY_UNSUPPORTED",
-			"interface aggregation does not support groupBy; aggregate one object type at a time instead")
-	}
 	if err := checkInterfaceWhere(it, req.Where, nil); err != nil {
 		return nil, err
 	}
-	merged := map[string]any{}
-	counts := map[string]float64{} // metric name -> total count, for a weighted avg
-	sawAvg := map[string]bool{}
+	var extraFields []string
+	for _, g := range req.GroupBy {
+		if _, ok := it.Properties[g]; !ok {
+			return nil, apperr.New(http.StatusBadRequest, "FIELD_NOT_PERMITTED",
+				"%q is not a property of interface %q; interface aggregations can only group on the interface's own properties", g, it.APIName)
+		}
+		extraFields = append(extraFields, g)
+	}
+	for _, m := range req.Metrics {
+		if m.Field != "" {
+			if _, ok := it.Properties[m.Field]; !ok {
+				return nil, apperr.New(http.StatusBadRequest, "FIELD_NOT_PERMITTED",
+					"%q is not a property of interface %q", m.Field, it.APIName)
+			}
+			extraFields = append(extraFields, m.Field)
+		}
+	}
+	extraVis, err := s.checkFieldsWithScope(ctx, c, ont, interfaceQueryFields(types, req.Where, extraFields))
+	if err != nil {
+		return nil, err
+	}
+
+	if ss, ok := s.Store.(SetStore); ok {
+		visMap, vis, err := s.resolveTypesVisMap(ctx, c, ont, types, extraVis)
+		if err != nil {
+			return nil, err
+		}
+		rows, truncated, err := ss.InterfaceAggregate(ctx, ont, iface, objstore.InterfaceAggQuery{
+			Types: types, Where: req.Where, GroupBy: req.GroupBy, Metrics: req.Metrics, Limit: req.Limit, Vis: visMap,
+		})
+		if err != nil {
+			return nil, queryErr(err)
+		}
+		if rows == nil {
+			rows = []objstore.AggRow{}
+		}
+		return &AggregateResult{Groups: rows, Truncated: truncated, OntologyVersion: ont.Version, Visibility: vis}, nil
+	}
+
+	// Fallback merger for non-SQL fakeStore unit tests (supports both ungrouped and groupBy).
+	type groupBucket struct {
+		group  map[string]any
+		merged map[string]any
+		counts map[string]float64
+		sawAvg map[string]bool
+	}
+	var bucketOrder []string
+	buckets := map[string]*groupBucket{}
 	visibilities := map[string]bool{}
 	truncated := false
+
 	for _, typ := range types {
 		res, err := s.Aggregate(ctx, c, typ, req)
 		if err != nil {
@@ -229,32 +398,47 @@ func (s *Service) InterfaceAggregate(ctx context.Context, c Caller, iface string
 		}
 		truncated = truncated || res.Truncated
 		visibilities[res.Visibility] = true
-		if len(res.Groups) == 0 {
-			continue
-		}
-		for name, v := range res.Groups[0].Metrics {
-			f, _ := toFloat64(v)
-			mt := metricOf(req.Metrics, name)
-			switch mt {
-			case "count", "sum":
-				merged[name] = addFloat(merged[name], f)
-			case "min":
-				merged[name] = minFloat(merged[name], f)
-			case "max":
-				merged[name] = maxFloat(merged[name], f)
-			case "avg":
-				sawAvg[name] = true
-				merged[name] = addFloat(merged[name], f) // finished below: arithmetic mean across types
-				counts[name]++
-			default:
-				merged[name] = v
+		for _, gr := range res.Groups {
+			keyBytes, _ := json.Marshal(gr.Group)
+			k := string(keyBytes)
+			b, exists := buckets[k]
+			if !exists {
+				b = &groupBucket{group: gr.Group, merged: map[string]any{}, counts: map[string]float64{}, sawAvg: map[string]bool{}}
+				buckets[k] = b
+				bucketOrder = append(bucketOrder, k)
+			}
+			for name, v := range gr.Metrics {
+				f, _ := toFloat64(v)
+				switch metricOf(req.Metrics, name) {
+				case "count", "sum":
+					b.merged[name] = addFloat(b.merged[name], f)
+				case "min":
+					b.merged[name] = minFloat(b.merged[name], f)
+				case "max":
+					b.merged[name] = maxFloat(b.merged[name], f)
+				case "avg":
+					b.sawAvg[name] = true
+					b.merged[name] = addFloat(b.merged[name], f)
+					b.counts[name]++
+				default:
+					b.merged[name] = v
+				}
 			}
 		}
 	}
-	for name := range sawAvg {
-		if n := counts[name]; n > 0 {
-			merged[name] = merged[name].(float64) / n
+	sort.Strings(bucketOrder)
+	groups := make([]objstore.AggRow, 0, len(bucketOrder))
+	for _, k := range bucketOrder {
+		b := buckets[k]
+		for name := range b.sawAvg {
+			if n := b.counts[name]; n > 0 {
+				b.merged[name] = b.merged[name].(float64) / n
+			}
 		}
+		groups = append(groups, objstore.AggRow{Group: b.group, Metrics: b.merged})
+	}
+	if len(groups) == 0 && len(req.GroupBy) == 0 {
+		groups = []objstore.AggRow{{Metrics: map[string]any{}}}
 	}
 	vis := VisibilityScatter
 	if len(visibilities) == 1 {
@@ -262,8 +446,7 @@ func (s *Service) InterfaceAggregate(ctx context.Context, c Caller, iface string
 			vis = v
 		}
 	}
-	return &AggregateResult{Groups: []objstore.AggRow{{Metrics: merged}}, Truncated: truncated,
-		OntologyVersion: ont.Version, Visibility: vis}, nil
+	return &AggregateResult{Groups: groups, Truncated: truncated, OntologyVersion: ont.Version, Visibility: vis}, nil
 }
 
 func metricOf(metrics []objstore.Metric, name string) string {

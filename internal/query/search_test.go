@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/spec"
@@ -246,4 +247,93 @@ func TestSearchHitWithNoLongerExistingObjectIsSkipped(t *testing.T) {
 func isCode(err error, code string) bool {
 	var ae *apperr.Error
 	return errors.As(err, &ae) && ae.Code == code
+}
+
+func TestSearchWherePreFilterAndClearanceGuard(t *testing.T) {
+	var captured map[string]any
+	s, _ := fixture(t)
+	withSearch(s.Ontologies.(fakeOnt).o)
+	srv := fakeOpenSearchServer(t, []string{"WO-1"}, &captured)
+	defer srv.Close()
+	s.OpenSearch = &search.Client{URL: srv.URL}
+
+	// Unauthorized caller filtering on CONFIDENTIAL estimatedCost must receive 403 FIELD_NOT_PERMITTED.
+	_, err := s.TextSearch(context.Background(), alice, "WorkOrder", TextSearchRequest{
+		Query: "brakes",
+		Where: &objstore.Where{Gt: &objstore.Cmp{Field: "estimatedCost", Value: 100}},
+	})
+	if !isCode(err, "FIELD_NOT_PERMITTED") {
+		t.Fatalf("expected FIELD_NOT_PERMITTED on confidential filter, got %v", err)
+	}
+
+	// Authorized finance caller filtering on CONFIDENTIAL estimatedCost gets 400 FIELD_NOT_INDEXED.
+	finance := Caller{ID: "fin", Groups: []string{"finance"}}
+	_, err = s.TextSearch(context.Background(), finance, "WorkOrder", TextSearchRequest{
+		Query: "brakes",
+		Where: &objstore.Where{Gt: &objstore.Cmp{Field: "estimatedCost", Value: 100}},
+	})
+	if !isCode(err, "FIELD_NOT_INDEXED") {
+		t.Fatalf("expected FIELD_NOT_INDEXED for unindexed confidential field, got %v", err)
+	}
+
+	// Valid scalar Where pushes down into OpenSearch bool.filter.
+	_, err = s.TextSearch(context.Background(), alice, "WorkOrder", TextSearchRequest{
+		Query: "brakes",
+		Where: &objstore.Where{Eq: &objstore.Cmp{Field: "status", Value: "OPEN"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, _ := captured["query"].(map[string]any)
+	b, _ := q["bool"].(map[string]any)
+	if b["filter"] == nil || b["must"] == nil {
+		t.Fatalf("expected bool.must + bool.filter, got %v", captured)
+	}
+}
+
+func TestHybridSearchRRFFusion(t *testing.T) {
+	s, _ := fixture(t)
+	withSearch(s.Ontologies.(fakeOnt).o)
+	s.Embedder = search.FakeEmbedder{Dim: embedDim}
+	// Fake server returning different orders for multi_match vs knn:
+	// text: [WO-1, WO-3]
+	// knn:  [WO-3]
+	// -> WO-3 appears in BOTH (rank 2 in text + rank 1 in knn) so RRF puts WO-3 ahead of WO-1!
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		raw, _ := json.Marshal(body)
+		var hits []map[string]any
+		if string(raw) != "" && containsJSONKey(string(raw), `"knn"`) {
+			hits = []map[string]any{{"_id": "WO-3", "_score": 0.95, "_source": map[string]any{}}}
+		} else {
+			hits = []map[string]any{
+				{"_id": "WO-1", "_score": 5.0, "_source": map[string]any{}},
+				{"_id": "WO-3", "_score": 3.0, "_source": map[string]any{}},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"hits": map[string]any{"total": map[string]any{"value": len(hits)}, "hits": hits}})
+	}))
+	defer srv.Close()
+	s.OpenSearch = &search.Client{URL: srv.URL}
+
+	page, err := s.HybridSearch(context.Background(), alice, "WorkOrder", HybridSearchRequest{Query: "brake vibration", PageSize: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Data) != 2 || page.Data[0].PK != "WO-3" || page.Data[1].PK != "WO-1" {
+		t.Fatalf("expected RRF to rank WO-3 above WO-1, got %+v", page.Data)
+	}
+	if page.Data[0].Score <= page.Data[1].Score {
+		t.Errorf("scores not descending: %v vs %v", page.Data[0].Score, page.Data[1].Score)
+	}
+}
+
+func containsJSONKey(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
 }

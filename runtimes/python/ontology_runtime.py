@@ -27,6 +27,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 _FUNCTIONS = {}
+_QUERY_FUNCTIONS = {}
 MAX_REQUEST = 8 << 20
 
 # Per-call isolation (Spec 5.3). All four are read once by serve(); see runtimes/README.md.
@@ -69,11 +70,16 @@ class Obj:
 class Context:
     def __init__(self, req, timeout=10):
         self.ref = req["ref"]
+        self.ontology = req.get("ontology") or ""
+        self.scenario_id = req.get("scenarioId") or ""
         self.actor = req.get("actor") or {}
         self.params = req.get("params") or {}
         self.objects = {k: Obj(v) for k, v in (req.get("objects") or {}).items() if v}
         self.lists = {k: [Obj(o) for o in v or []] for k, v in (req.get("lists") or {}).items()}
-        self._reader = (req.get("reader") or {}).get("url", "")
+        self.object_sets = req.get("objectSets") or {}
+        reader = req.get("reader") or {}
+        self._reader = reader.get("url", "")
+        self.osdk_url = reader.get("osdkUrl") or ((self._reader + "/osdk") if self._reader else "")
         self._timeout = timeout
 
     def _call(self, op, body):
@@ -102,6 +108,36 @@ class Context:
         if in_:
             body["in"] = in_
         return [Obj(o) for o in self._call("find", body).get("data", [])]
+
+    def webhook(self, name, path_suffix="", query=None, headers=None, body=None):
+        """Calls a declarative webhook declared in this function's `webhooks` allowlist."""
+        payload = {}
+        if path_suffix:
+            payload["pathSuffix"] = path_suffix
+        if query:
+            payload["query"] = query
+        if headers:
+            payload["headers"] = headers
+        if body is not None:
+            payload["body"] = body
+        return self._call("webhooks/" + urllib.request.quote(name, safe=""), payload)
+
+    def osdk_request(self, path, method=None, body=None):
+        """Issues a read-only request against the caller- and scenario-bound internal OSDK proxy."""
+        rel = path if path.startswith("/") else "/" + path
+        data = json.dumps(body).encode() if body is not None else None
+        m = method or ("POST" if body is not None else "GET")
+        hdrs = {"Content-Type": "application/json"} if data is not None else {}
+        r = urllib.request.Request(self.osdk_url + rel, data=data, method=m, headers=hdrs)
+        try:
+            with urllib.request.urlopen(r, timeout=self._timeout) as resp:
+                return json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            try:
+                msg = json.loads(e.read()).get("message", "")
+            except Exception:
+                msg = ""
+            raise ReadError("osdk %s failed (HTTP %d): %s" % (rel, e.code, msg)) from None
 
 
 def _ref(o):
@@ -154,18 +190,42 @@ def function(ref):
     return deco
 
 
+def query_function(ref):
+    """Registers a read-only FunctionType handler fn(ctx) -> output under ref."""
+
+    def deco(fn):
+        _QUERY_FUNCTIONS[ref] = fn
+        return fn
+
+    return deco
+
+
 def invoke(req):
     """Runs one invocation request and returns (status, body). Exposed for tests."""
-    fn = _FUNCTIONS.get(req.get("ref", ""))
+    ref = req.get("ref", "")
+    kind = req.get("kind", "")
+    qfn = _QUERY_FUNCTIONS.get(ref)
+    if qfn is not None and kind != "action":
+        try:
+            out = qfn(Context(req))
+        except Rejected as r:
+            return 422, {"errorCode": r.code, "message": r.message}
+        except Exception as e:  # noqa: BLE001
+            return 500, {"message": "%s: %s" % (type(e).__name__, e)}
+        return 200, {"output": out}
+
+    fn = _FUNCTIONS.get(ref)
     if fn is None:
-        return 404, {"errorCode": "FUNCTION_NOT_REGISTERED", "message": "function %r is not registered" % req.get("ref")}
+        return 404, {"errorCode": "FUNCTION_NOT_REGISTERED", "message": "function %r is not registered" % ref}
     try:
-        edits = fn(Context(req))
+        out = fn(Context(req))
     except Rejected as r:
         return 422, {"errorCode": r.code, "message": r.message}
     except Exception as e:  # noqa: BLE001 - reported to the Action Service as FUNCTION_FAILED
         return 500, {"message": "%s: %s" % (type(e).__name__, e)}
-    return 200, {"edits": list(edits or [])}
+    if kind == "query":
+        return 200, {"output": out}
+    return 200, {"edits": list(out or [])}
 
 
 def _isolated_invoke(req, cpu_seconds, max_memory_mb):
@@ -226,7 +286,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/healthz":
-            self._send(200, {"functions": sorted(_FUNCTIONS)})
+            self._send(200, {"functions": sorted(set(_FUNCTIONS) | set(_QUERY_FUNCTIONS))})
         else:
             self._send(404, {"message": "not found"})
 

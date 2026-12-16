@@ -54,11 +54,14 @@ func (a *Activities) Summarize(ctx context.Context, rid string) (PlanSummary, er
 	for _, ef := range p.Effects {
 		switch ef.Mode {
 		case action.ModeWriteback:
-			s.Writeback = ef.Name
-			s.HasCompensate = ef.Compensate != nil
+			step := WritebackStep{Name: ef.Name, HasCompensate: ef.Compensate != nil}
 			if ef.Request != nil {
-				s.RetryMax, s.TimeoutMs = ef.Request.Retry.Max, ef.Request.TimeoutMs
+				step.RetryMax, step.TimeoutMs = ef.Request.Retry.Max, ef.Request.TimeoutMs
 			}
+			s.Writebacks = append(s.Writebacks, step)
+			s.Writeback = ef.Name
+			s.HasCompensate = step.HasCompensate
+			s.RetryMax, s.TimeoutMs = step.RetryMax, step.TimeoutMs
 		case action.ModeSideEffect:
 			s.SideEffectCount++
 			s.SideEffectNames = append(s.SideEffectNames, ef.Name)

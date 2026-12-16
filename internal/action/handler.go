@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -61,6 +62,12 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/actionRuns", h.listRuns)
 		r.Get("/actionRuns/{rid}", h.getRun)
 		r.Get("/actionRuns/{rid}/edits", h.getRunEdits)
+		r.Post("/scenarios", h.createScenario)
+		r.Get("/scenarios", h.listScenarios)
+		r.Get("/scenarios/{scenarioId}", h.getScenario)
+		r.Post("/scenarios/{scenarioId}/propose", h.proposeScenario)
+		r.Post("/scenarios/{scenarioId}/commit", h.commitScenario)
+		r.Post("/scenarios/{scenarioId}/discard", h.discardScenario)
 	})
 	return r
 }
@@ -97,6 +104,18 @@ func (h *Handler) prepare(w http.ResponseWriter, r *http.Request) (Actor, bool) 
 	return actor, true
 }
 
+func causalDepthHeader(r *http.Request, actor Actor) int {
+	if actor.Kind != ActorService {
+		return 0
+	}
+	if s := strings.TrimSpace(r.Header.Get("X-Onto-Causal-Depth")); s != "" {
+		if n, err := strconv.Atoi(s); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
 func (h *Handler) run(mode Mode) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		actor, ok := h.prepare(w, r)
@@ -117,7 +136,10 @@ func (h *Handler) run(mode Mode) http.HandlerFunc {
 		}
 		res, err := h.Engine.Apply(r.Context(), ApplyRequest{
 			ActionType: chi.URLParam(r, "action"), Parameters: body.Parameters, OntologyVersion: body.OntologyVersion,
-			IdempotencyKey: r.Header.Get("Idempotency-Key"), Actor: actor, Mode: mode,
+			IdempotencyKey: r.Header.Get("Idempotency-Key"),
+			ScenarioID:     strings.TrimSpace(r.Header.Get(ScenarioHeader)),
+			Actor:          actor, Mode: mode,
+			CausalDepth: causalDepthHeader(r, actor),
 		})
 		if err != nil {
 			httpx.WriteError(w, r, err)
@@ -164,7 +186,9 @@ func (h *Handler) applyBatch(w http.ResponseWriter, r *http.Request) {
 			item.Parameters = map[string]any{}
 		}
 		res, err := h.Engine.Apply(r.Context(), ApplyRequest{ActionType: chi.URLParam(r, "action"),
-			Parameters: item.Parameters, OntologyVersion: item.OntologyVersion, Actor: actor, Mode: ModeApply})
+			Parameters: item.Parameters, OntologyVersion: item.OntologyVersion,
+			ScenarioID: strings.TrimSpace(r.Header.Get(ScenarioHeader)),
+			Actor:      actor, Mode: ModeApply})
 		bi := batchItem{Index: i, Result: res}
 		if err != nil {
 			bi.Error = apperr.As(err)

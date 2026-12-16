@@ -25,6 +25,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/indexer"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/omsclient"
@@ -80,13 +81,13 @@ func run(once, full, force bool) error {
 	if err != nil {
 		return fmt.Errorf("load ontology from OMS: %w", err)
 	}
-	sources, closeSources, err := openSources(ctx, ont)
+	sources, rowSources, kafkaSources, closeSources, err := openSources(ctx, ont)
 	if err != nil {
 		return err
 	}
 	defer closeSources()
 
-	ix := &indexer.Indexer{DB: pool, Store: objstore.New(pool), Sources: sources, Force: force,
+	ix := &indexer.Indexer{DB: pool, Store: objstore.New(pool), Sources: sources, RowSources: rowSources, Kafka: kafkaSources, Force: force,
 		FullInterval: envDuration("ONTO_INDEXER_FULL_INTERVAL", indexer.DefaultFullInterval)}
 	if sink := mustSearchSink(pool); sink != nil {
 		ix.Search = &searchAdapter{sink}
@@ -110,8 +111,10 @@ func run(once, full, force bool) error {
 	return nil
 }
 
-func openSources(ctx context.Context, ont *spec.CompiledOntology) (map[string]indexer.Querier, func(), error) {
-	out := map[string]indexer.Querier{}
+func openSources(ctx context.Context, ont *spec.CompiledOntology) (map[string]indexer.Querier, map[string]indexer.RowSource, map[string]*indexer.KafkaSource, func(), error) {
+	pgOut := map[string]indexer.Querier{}
+	rowOut := map[string]indexer.RowSource{}
+	kafkaOut := map[string]*indexer.KafkaSource{}
 	var pools []*pgxpool.Pool
 	closeAll := func() {
 		for _, p := range pools {
@@ -119,25 +122,85 @@ func openSources(ctx context.Context, ont *spec.CompiledOntology) (map[string]in
 		}
 	}
 	for name, c := range ont.Connectors {
-		env := "ONTO_SOURCE_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_DSN"
-		dsn := os.Getenv(env)
-		if dsn == "" {
-			slog.Warn("connector has no source DSN; its object types are skipped", "connector", name, "env", env)
-			continue
+		envPrefix := "ONTO_SOURCE_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
+		dsn := os.Getenv(envPrefix + "_DSN")
+		kind := c.Kind
+		if kind == "" {
+			kind = "postgres"
 		}
-		if c.Kind != "" && c.Kind != "postgres" {
+		switch kind {
+		case "postgres":
+			if dsn == "" {
+				slog.Warn("connector has no source DSN; its object types are skipped", "connector", name, "env", envPrefix+"_DSN")
+				continue
+			}
+			p, err := obs.NewPool(ctx, dsn)
+			if err != nil {
+				closeAll()
+				return nil, nil, nil, nil, fmt.Errorf("connector %s: %w", name, err)
+			}
+			pools = append(pools, p)
+			pgOut[name] = p
+			rowOut[name] = indexer.PostgresSource{Q: p}
+
+		case "mysql":
+			if dsn == "" {
+				slog.Warn("mysql connector has no source DSN; its object types are skipped", "connector", name, "env", envPrefix+"_DSN")
+				continue
+			}
+			ms, err := indexer.NewMySQLSource(dsn)
+			if err != nil {
+				closeAll()
+				return nil, nil, nil, nil, fmt.Errorf("connector %s: %w", name, err)
+			}
+			rowOut[name] = ms
+
+		case "kafka":
+			if dsn == "" {
+				slog.Warn("kafka connector has no broker DSN; skipped", "connector", name, "env", envPrefix+"_DSN")
+				continue
+			}
+			brokers := indexer.ParseKafkaBrokers(dsn)
+			if len(brokers) == 0 {
+				closeAll()
+				return nil, nil, nil, nil, fmt.Errorf("connector %s: no kafka brokers in %q", name, dsn)
+			}
+			topic := c.Topic
+			if t := os.Getenv(envPrefix + "_TOPIC"); t != "" {
+				topic = t
+			}
+			kafkaOut[name] = &indexer.KafkaSource{Brokers: brokers, Topic: topic, ClientID: "ontology-indexer-" + name}
+
+		case "s3_parquet":
+			endpoint := envOr(envPrefix+"_ENDPOINT", os.Getenv("ONTO_S3_ENDPOINT"))
+			bucket := c.Bucket
+			if b := os.Getenv(envPrefix + "_BUCKET"); b != "" {
+				bucket = b
+			}
+			if endpoint == "" || bucket == "" {
+				slog.Warn("s3_parquet connector missing endpoint or bucket; skipped", "connector", name)
+				continue
+			}
+			region := c.Region
+			if r := os.Getenv(envPrefix + "_REGION"); r != "" {
+				region = r
+			}
+			s3 := &attachment.S3Client{
+				Endpoint:        endpoint,
+				Region:          region,
+				Bucket:          bucket,
+				AccessKeyID:     envOr(envPrefix+"_ACCESS_KEY", os.Getenv("ONTO_S3_ACCESS_KEY")),
+				SecretAccessKey: envOr(envPrefix+"_SECRET_KEY", os.Getenv("ONTO_S3_SECRET_KEY")),
+				PathStyle:       os.Getenv(envPrefix+"_PATH_STYLE") != "false",
+			}
+			rowOut[name] = indexer.NewS3ParquetSource(s3, c.Prefix)
+
+		default:
 			closeAll()
-			return nil, nil, fmt.Errorf("connector %s: kind %q is not supported (postgres only)", name, c.Kind)
+			return nil, nil, nil, nil, fmt.Errorf("connector %s: kind %q is not supported", name, c.Kind)
 		}
-		p, err := obs.NewPool(ctx, dsn)
-		if err != nil {
-			closeAll()
-			return nil, nil, fmt.Errorf("connector %s: %w", name, err)
-		}
-		pools = append(pools, p)
-		out[name] = p
 	}
-	return out, closeAll, nil
+	return pgOut, rowOut, kafkaOut, closeAll, nil
 }
 
 func envOr(k, d string) string {
@@ -180,6 +243,14 @@ func mustSearchSink(pool *pgxpool.Pool) *search.Sink {
 	client := &search.Client{URL: url, Username: os.Getenv("ONTO_SEARCH_USERNAME"), Password: os.Getenv("ONTO_SEARCH_PASSWORD"),
 		InsecureSkipVerify: os.Getenv("ONTO_SEARCH_INSECURE_SKIP_VERIFY") == "true"}
 	sink := &search.Sink{DB: pool, Client: client}
+	if attMgr := attachment.FromEnv(pool); attMgr != nil {
+		sink.Attachments = &attachment.TextExtractor{
+			Store:        attMgr.Store,
+			Blobs:        attMgr.Blobs,
+			ExtractorURL: attMgr.ExtractorURL,
+			APIKey:       attMgr.ExtractorKey,
+		}
+	}
 	if embURL := os.Getenv("ONTO_EMBEDDER_URL"); embURL != "" {
 		dim, _ := strconv.Atoi(os.Getenv("ONTO_EMBEDDER_DIMENSIONS"))
 		sink.Embedder = &search.OpenAIEmbedder{URL: embURL, APIKey: os.Getenv("ONTO_EMBEDDER_API_KEY"),

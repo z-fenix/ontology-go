@@ -13,12 +13,14 @@ import (
 	"sort"
 	"time"
 
+	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/expr"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/webhook"
 )
 
 // MaxEditedObjects bounds the objects one action may edit (Spec §7.3 step 9).
@@ -43,6 +45,19 @@ type Engine struct {
 	// Visible, when set, lets function reads filter Find results by the actor's visible set
 	// (OpenFGA ListObjects) instead of one Check per object.
 	Visible *authz.VisibleSets
+	// Attachments, when set, validates and transitions STAGING S3 attachments to BOUND on commit (Spec M3).
+	Attachments *attachment.Manager
+	// Scenarios, when set, enables Copy-on-Write Scenario sandboxes (X-Onto-Scenario & /scenarios, Spec M3).
+	Scenarios objstore.ScenarioStore
+	// ApproverGroups may inspect, commit, or discard PENDING_APPROVAL scenarios created by other principals.
+	ApproverGroups []string
+	// Webhooks, when set, replays queued WRITEBACK webhooks during Scenario Commit (with reverse compensation)
+	// and serves declarative webhook egress callbacks for read-only FunctionTypes (Spec M3).
+	Webhooks *webhook.Executor
+}
+
+func (e *Engine) loader(ctx context.Context) ObjectLoader {
+	return e.loaderForOverlay(objstore.ScenarioOverlayFromContext(ctx))
 }
 
 func newActionRID() string {
@@ -155,11 +170,22 @@ func (e *Engine) apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	}
 	hash := requestHash(req.ActionType, req.Parameters)
 
-	// 2. idempotency
-	if req.Mode == ModeApply && req.IdempotencyKey != "" {
+	// 2. idempotency (baseline commits only; scenario steps are isolated inside the sandbox)
+	if req.ScenarioID == "" && req.Mode == ModeApply && req.IdempotencyKey != "" {
 		if res, err := e.replay(ctx, req, hash); res != nil || err != nil {
 			return res, err
 		}
+	}
+
+	var scenarioRec *objstore.ScenarioRecord
+	baseCtx := ctx
+	if req.ScenarioID != "" {
+		rec, err := e.loadScenarioForApply(baseCtx, ont, req)
+		if err != nil {
+			return nil, err
+		}
+		scenarioRec = rec
+		ctx = objstore.WithScenarioOverlay(baseCtx, rec.Overlay)
 	}
 
 	// 3. parameters
@@ -183,12 +209,12 @@ func (e *Engine) apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 		retries = 1
 	}
 	for attempt := 0; ; attempt++ {
-		res, err := e.attempt(ctx, req, ont, at, env, criteria, rp, hash)
-		if errors.Is(err, objstore.ErrStale) && attempt < retries {
+		res, err := e.attempt(baseCtx, ctx, req, ont, at, env, criteria, rp, hash, scenarioRec)
+		if errors.Is(err, objstore.ErrStale) && attempt < retries && req.ScenarioID == "" {
 			continue // re-read objects (step 4) and try again
 		}
-		if errors.Is(err, ErrIdempotencyRace) {
-			if r, rerr := e.replay(ctx, req, hash); r != nil || rerr != nil {
+		if errors.Is(err, ErrIdempotencyRace) && req.ScenarioID == "" {
+			if r, rerr := e.replay(baseCtx, req, hash); r != nil || rerr != nil {
 				return r, rerr
 			}
 		}
@@ -219,12 +245,12 @@ func (e *Engine) replay(ctx context.Context, req ApplyRequest, hash string) (*Ap
 	return &ApplyResult{ActionRID: prior.ActionRID, Status: prior.Status}, nil
 }
 
-func (e *Engine) attempt(ctx context.Context, req ApplyRequest, ont *spec.CompiledOntology, at *spec.ActionType,
-	env *expr.Env, criteria []*expr.Program, rp *resolvedParams, hash string) (*ApplyResult, error) {
+func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *spec.CompiledOntology, at *spec.ActionType,
+	env *expr.Env, criteria []*expr.Program, rp *resolvedParams, hash string, scenarioRec *objstore.ScenarioRecord) (*ApplyResult, error) {
 
 	// 4. load referenced objects; missing or invisible ones are reported identically
 	refs := rp.allRefs()
-	objs, err := e.Objects.GetMany(ctx, ont, refs)
+	objs, err := e.loader(ctx).GetMany(ctx, ont, refs)
 	if err != nil {
 		return nil, err
 	}
@@ -295,11 +321,19 @@ func (e *Engine) attempt(ctx context.Context, req ApplyRequest, ont *spec.Compil
 	if err != nil {
 		return nil, err
 	}
+	if e.Attachments != nil {
+		if err := e.Attachments.ValidateEdits(ctx, ont, req.Actor.ID, edits); err != nil {
+			return nil, err
+		}
+	}
 
 	// 10. render side effects now, against the objects that were validated
 	effects, err := planEffects(ont, at, env, vars)
 	if err != nil {
 		return nil, err
+	}
+	if scenarioRec != nil {
+		return e.applyToScenario(baseCtx, ont, at, req, scenarioRec, val, edits, effects)
 	}
 	writeback := hasWriteback(at)
 	if writeback && e.Dispatcher == nil {
@@ -310,16 +344,19 @@ func (e *Engine) attempt(ctx context.Context, req ApplyRequest, ont *spec.Compil
 	in := &CommitInput{
 		Ontology: ont, ActionRID: newActionRID(), ActionType: at.APIName, Actor: req.Actor,
 		IdempotencyKey: req.IdempotencyKey, RequestHash: hash, Parameters: req.Parameters,
-		Edits: edits, Before: before, Effects: effects, Result: res,
+		Edits: edits, Before: before, Effects: effects, Result: res, CausalDepth: req.CausalDepth,
 	}
 	if writeback {
 		return e.applyWriteback(ctx, in)
 	}
 
-	// 11. commit synchronously, then dispatch side effects (at-least-once)
+	// 11. commit synchronously, then bind attachments and dispatch side effects
 	committed, err := e.Committer.Commit(ctx, in)
 	if err != nil {
 		return nil, err
+	}
+	if e.Attachments != nil {
+		_ = e.Attachments.BindEdits(ctx, ont, req.Actor.ID, edits)
 	}
 	e.dispatchSideEffects(ctx, committed.ActionRID, len(effects))
 	return committed, nil
@@ -343,6 +380,9 @@ func (e *Engine) applyWriteback(ctx context.Context, in *CommitInput) (*ApplyRes
 	if out == nil {
 		return &ApplyResult{ActionRID: in.ActionRID, Status: StatusWritebackPending,
 			OntologyVersion: in.Ontology.Version, Validation: in.Result.Validation, Edits: in.Result.Edits}, nil
+	}
+	if out.Status == StatusCommitted && e.Attachments != nil {
+		_ = e.Attachments.BindEdits(ctx, in.Ontology, in.Actor.ID, in.Edits)
 	}
 	return writebackResult(in.ActionRID, out)
 }
@@ -394,14 +434,14 @@ func (e *Engine) buildEdits(ctx context.Context, ont *spec.CompiledOntology, at 
 		}
 		fn = f
 	case rt != nil:
-		fn = rt.Func(ont, at.Function.Ref)
+		fn = rt.Func(ont, at.Function.Ref, at.Function.Webhooks...)
 	default:
 		return nil, apperr.New(http.StatusNotImplemented, "FUNCTION_RUNTIME_UNAVAILABLE",
 			"function runtime %q is not configured", at.Function.Runtime)
 	}
 	in := FuncInput{
 		Params: rp.values, Objects: map[string]*objstore.Object{}, Lists: map[string][]*objstore.Object{},
-		Reader: &scopedReader{ont: ont, loader: e.Objects, e: e, actor: actor}, Actor: actor,
+		Reader: &scopedReader{ont: ont, loader: e.loader(ctx), e: e, actor: actor}, Actor: actor,
 	}
 	for name, ref := range rp.refs {
 		in.Objects[name] = objs[ref]
@@ -452,7 +492,7 @@ func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, edi
 		current[k] = v
 	}
 	if len(missing) > 0 { // objects first touched by a function
-		loaded, err := e.Objects.GetMany(ctx, ont, missing)
+		loaded, err := e.loader(ctx).GetMany(ctx, ont, missing)
 		if err != nil {
 			return nil, err
 		}
@@ -602,10 +642,6 @@ type DeletedLoader interface {
 
 // deletedTargets returns the soft-deleted objects whose primary keys CREATE edits would reuse.
 func (e *Engine) deletedTargets(ctx context.Context, ont *spec.CompiledOntology, edits []objstore.Edit) (map[objstore.ObjectRef]*objstore.Object, error) {
-	dl, ok := e.Objects.(DeletedLoader)
-	if !ok {
-		return nil, nil
-	}
 	var refs []objstore.ObjectRef
 	for _, ed := range edits {
 		if _, known := ont.ObjectTypes[ed.Ref.Type]; ed.Op == objstore.OpCreate && known {
@@ -615,7 +651,28 @@ func (e *Engine) deletedTargets(ctx context.Context, ont *spec.CompiledOntology,
 	if len(refs) == 0 {
 		return nil, nil
 	}
-	return dl.GetDeleted(ctx, ont, refs)
+	out := map[objstore.ObjectRef]*objstore.Object{}
+	if dl, ok := e.Objects.(DeletedLoader); ok {
+		base, err := dl.GetDeleted(ctx, ont, refs)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range base {
+			out[k] = v
+		}
+	}
+	if ov := objstore.ScenarioOverlayFromContext(ctx); ov != nil {
+		for _, r := range refs {
+			if item, touched := ov.Objects[r.Type][r.PK]; touched {
+				if item.Deleted {
+					out[r] = &objstore.Object{Ref: r, RID: "ri.scenario-deleted." + r.String(), Version: item.SimVersion, Props: item.FullProps, Deleted: true}
+				} else {
+					delete(out, r)
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 // mapCommitErr converts storage errors into API errors (Spec §7.9).

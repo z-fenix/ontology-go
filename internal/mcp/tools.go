@@ -11,14 +11,22 @@ import (
 
 // Read-only tool names.
 const (
-	ToolDescribe       = "ontology_describe"
-	ToolGet            = "objects_get"
-	ToolLinks          = "objects_links"
-	ToolSearch         = "objects_search"
-	ToolAggregate      = "objects_aggregate"
-	ToolSemanticSearch = "objects_semantic_search"
-	ToolValidate       = "action_validate"
-	actionPrefix       = "action_"
+	ToolDescribe           = "ontology_describe"
+	ToolGet                = "objects_get"
+	ToolLinks              = "objects_links"
+	ToolSearch             = "objects_search"
+	ToolAggregate          = "objects_aggregate"
+	ToolObjectSetCreate    = "object_sets_create"
+	ToolObjectSetSearch    = "object_sets_search"
+	ToolObjectSetAggregate = "object_sets_aggregate"
+	ToolInterfaceSearch    = "interfaces_search"
+	ToolInterfaceAggregate = "interfaces_aggregate"
+	ToolTextSearch         = "objects_text_search"
+	ToolSemanticSearch     = "objects_semantic_search"
+	ToolHybridSearch       = "objects_hybrid_search"
+	ToolValidate           = "action_validate"
+	actionPrefix           = "action_"
+	functionPrefix         = "function_"
 )
 
 func readOnly(title string) map[string]any {
@@ -39,11 +47,17 @@ func typeEnum(ont *spec.CompiledOntology) []string {
 func whereSchema() map[string]any {
 	cmp := map[string]any{"type": "object", "properties": map[string]any{"field": map[string]any{"type": "string"}, "value": map[string]any{}},
 		"required": []string{"field"}}
+	geoPt := map[string]any{"type": "object", "properties": map[string]any{
+		"lat": map[string]any{"type": "number"}, "lon": map[string]any{"type": "number"}},
+		"required": []string{"lat", "lon"}}
 	return map[string]any{
 		"type": "object",
 		"description": "Filter. Exactly one operator per condition: and/or (arrays of conditions), not (condition), " +
 			"eq/gt/gte/lt/lte/contains/startsWith ({field, value}), in ({field, values}), isNull ({field}), " +
-			"link ({path: <link name>, where: <condition>}, at most 3 levels).",
+			"withinDistance ({field, center: {lat, lon}, distanceMeters}), " +
+			"withinBoundingBox ({field, topLeft: {lat, lon}, bottomRight: {lat, lon}}), " +
+			"link ({path: <link name>, where: <condition>}, at most 3 levels). " +
+			"field accepts dotted paths (up to depth 3) on typed struct properties.",
 		"properties": map[string]any{
 			"and": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
 			"or":  map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
@@ -52,6 +66,13 @@ func whereSchema() map[string]any {
 			"in": map[string]any{"type": "object", "properties": map[string]any{"field": map[string]any{"type": "string"},
 				"values": map[string]any{"type": "array"}}, "required": []string{"field", "values"}},
 			"isNull": map[string]any{"type": "object", "properties": map[string]any{"field": map[string]any{"type": "string"}}, "required": []string{"field"}},
+			"withinDistance": map[string]any{"type": "object", "properties": map[string]any{
+				"field": map[string]any{"type": "string"}, "center": geoPt,
+				"distanceMeters": map[string]any{"type": "number", "minimum": 0}},
+				"required": []string{"field", "center", "distanceMeters"}},
+			"withinBoundingBox": map[string]any{"type": "object", "properties": map[string]any{
+				"field": map[string]any{"type": "string"}, "topLeft": geoPt, "bottomRight": geoPt},
+				"required": []string{"field", "topLeft", "bottomRight"}},
 			"link": map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"},
 				"where": map[string]any{"type": "object"}}, "required": []string{"path"}},
 		},
@@ -66,12 +87,56 @@ func schema(props map[string]any, required ...string) map[string]any {
 	return s
 }
 
+func objectSetSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"description": "Composable ObjectSet AST. Exactly one operator: base ({objectType} or {interfaceType}), " +
+			"ref ({objectSetId}), filter ({from, where}), searchAround ({from, link}), " +
+			"union ([set, ...]), intersect ([set, ...]), or subtract ({left, right}).",
+		"properties": map[string]any{
+			"base": map[string]any{"type": "object", "properties": map[string]any{
+				"objectType":    map[string]any{"type": "string"},
+				"interfaceType": map[string]any{"type": "string"},
+			}},
+			"ref": map[string]any{"type": "object", "properties": map[string]any{
+				"objectSetId": map[string]any{"type": "string"},
+			}, "required": []string{"objectSetId"}},
+			"filter": map[string]any{"type": "object", "properties": map[string]any{
+				"from":  map[string]any{"type": "object"},
+				"where": whereSchema(),
+			}, "required": []string{"from"}},
+			"searchAround": map[string]any{"type": "object", "properties": map[string]any{
+				"from": map[string]any{"type": "object"},
+				"link": map[string]any{"type": "string"},
+			}, "required": []string{"from", "link"}},
+			"union":     map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+			"intersect": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+			"subtract": map[string]any{"type": "object", "properties": map[string]any{
+				"left":  map[string]any{"type": "object"},
+				"right": map[string]any{"type": "object"},
+			}, "required": []string{"left", "right"}},
+		},
+	}
+}
+
+func metricArraySchema() map[string]any {
+	return map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{
+		"op":    map[string]any{"type": "string", "enum": []string{"count", "sum", "avg", "min", "max"}},
+		"field": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}}, "required": []string{"op"}}}
+}
+
+func orderByArraySchema() map[string]any {
+	return map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{
+		"field": map[string]any{"type": "string"}, "direction": map[string]any{"type": "string", "enum": []string{"asc", "desc"}}},
+		"required": []string{"field"}}}
+}
+
 func readTools(ont *spec.CompiledOntology) []Tool {
 	types := typeEnum(ont)
 	objType := map[string]any{"type": "string", "enum": types, "description": "Object type apiName"}
 	return []Tool{
 		{Name: ToolDescribe, Title: "Describe the ontology",
-			Description: "List object types with their properties and links, and the actions you may run. Call this first to learn names.",
+			Description: "List object types with their properties and links, interfaces, and the actions you may run. Call this first to learn names.",
 			InputSchema: schema(map[string]any{"objectType": map[string]any{"type": "string", "enum": types,
 				"description": "Limit the description to one object type"}}),
 			Annotations: readOnly("Describe the ontology")},
@@ -88,9 +153,7 @@ func readTools(ont *spec.CompiledOntology) []Tool {
 		{Name: ToolSearch, Title: "Search objects",
 			Description: "Find objects of one type with a filter, sort and pagination. Pass nextPageToken back as pageToken for more.",
 			InputSchema: schema(map[string]any{"objectType": objType, "where": whereSchema(),
-				"orderBy": map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{
-					"field": map[string]any{"type": "string"}, "direction": map[string]any{"type": "string", "enum": []string{"asc", "desc"}}},
-					"required": []string{"field"}}},
+				"orderBy":   orderByArraySchema(),
 				"pageSize":  map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
 				"pageToken": map[string]any{"type": "string"}}, "objectType"),
 			Annotations: readOnly("Search objects")},
@@ -98,12 +161,41 @@ func readTools(ont *spec.CompiledOntology) []Tool {
 			Description: "Count, sum, avg, min or max over objects of one type, optionally grouped by properties.",
 			InputSchema: schema(map[string]any{"objectType": objType, "where": whereSchema(),
 				"groupBy": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"metrics": map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{
-					"op":    map[string]any{"type": "string", "enum": []string{"count", "sum", "avg", "min", "max"}},
-					"field": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}}, "required": []string{"op"}}}},
+				"metrics": metricArraySchema(),
+				"limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 1000}},
 				"objectType"),
 			Annotations: readOnly("Aggregate objects")},
+		{Name: ToolObjectSetCreate, Title: "Register an ObjectSet handle",
+			Description: "Save a composable ObjectSet AST (base, filter, searchAround, union, intersect, subtract) as a 24h-TTL handle reusable via {ref: {objectSetId}}.",
+			InputSchema: schema(map[string]any{"objectSet": objectSetSchema()}, "objectSet"),
+			Annotations: readOnly("Register an ObjectSet handle")},
+		{Name: ToolObjectSetSearch, Title: "Search an ObjectSet",
+			Description: "Evaluate a composable ObjectSet AST (including multi-hop searchAround and set algebra) with sorting and pagination.",
+			InputSchema: schema(map[string]any{"objectSet": objectSetSchema(),
+				"orderBy":   orderByArraySchema(),
+				"pageSize":  map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+				"pageToken": map[string]any{"type": "string"}}, "objectSet"),
+			Annotations: readOnly("Search an ObjectSet")},
+		{Name: ToolObjectSetAggregate, Title: "Aggregate an ObjectSet",
+			Description: "Count, sum, avg, min or max over a composable ObjectSet AST, optionally grouped by properties.",
+			InputSchema: schema(map[string]any{"objectSet": objectSetSchema(),
+				"groupBy": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"metrics": metricArraySchema(),
+				"limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 1000}}, "objectSet"),
+			Annotations: readOnly("Aggregate an ObjectSet")},
 	}
+}
+
+// textSearchTypes returns object types with full-text search enabled (search.enabled && non-empty textFields).
+func textSearchTypes(ont *spec.CompiledOntology) []string {
+	var out []string
+	for name, ot := range ont.ObjectTypes {
+		if ot.Search != nil && ot.Search.Enabled && len(ot.Search.TextFields) > 0 {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // semanticSearchTypes returns the object types a vector (k-NN) query can target: search enabled
@@ -120,16 +212,91 @@ func semanticSearchTypes(ont *spec.CompiledOntology) []string {
 	return out
 }
 
-// semanticSearchTool, when at least one object type supports it (see semanticSearchTypes), lets
-// an agent search by meaning rather than exact text. Not advertised at all otherwise, so a server
-// without any such object type (every example and test ontology, today) behaves exactly as before.
+// hybridSearchTypes returns object types supporting both full-text and vector search (RRF fusion).
+func hybridSearchTypes(ont *spec.CompiledOntology) []string {
+	var out []string
+	for name, ot := range ont.ObjectTypes {
+		if ot.Search != nil && ot.Search.Enabled && len(ot.Search.TextFields) > 0 && len(search.VectorProperties(ot)) > 0 {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func interfaceEnum(ont *spec.CompiledOntology) []string {
+	var out []string
+	for name := range ont.InterfaceTypes {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func interfaceSearchTool(ifaces []string) Tool {
+	ifaceType := map[string]any{"type": "string", "enum": ifaces, "description": "Interface type apiName"}
+	return Tool{Name: ToolInterfaceSearch, Title: "Search by interface",
+		Description: "Find objects of any concrete type implementing an interface, filtered and sorted on the interface's shared properties.",
+		InputSchema: schema(map[string]any{"interfaceType": ifaceType, "where": whereSchema(),
+			"orderBy":   orderByArraySchema(),
+			"pageSize":  map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+			"pageToken": map[string]any{"type": "string"}}, "interfaceType"),
+		Annotations: readOnly("Search by interface")}
+}
+
+func interfaceAggregateTool(ifaces []string) Tool {
+	ifaceType := map[string]any{"type": "string", "enum": ifaces, "description": "Interface type apiName"}
+	return Tool{Name: ToolInterfaceAggregate, Title: "Aggregate by interface",
+		Description: "Count, sum, avg, min or max across every concrete type implementing an interface, optionally grouped by interface properties.",
+		InputSchema: schema(map[string]any{"interfaceType": ifaceType, "where": whereSchema(),
+			"groupBy": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"metrics": metricArraySchema(),
+			"limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 1000}}, "interfaceType"),
+		Annotations: readOnly("Aggregate by interface")}
+}
+
+func textSearchTool(types []string) Tool {
+	objType := map[string]any{"type": "string", "enum": types, "description": "Object type apiName"}
+	return Tool{Name: ToolTextSearch, Title: "Full-text search",
+		Description: "Match keywords against an object type's indexed text fields (BM25), with an optional scalar where filter.",
+		InputSchema: schema(map[string]any{"objectType": objType, "query": map[string]any{"type": "string"},
+			"where":    whereSchema(),
+			"pageSize": map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 10}}, "objectType", "query"),
+		Annotations: readOnly("Full-text search")}
+}
+
 func semanticSearchTool(types []string) Tool {
 	objType := map[string]any{"type": "string", "enum": types, "description": "Object type apiName"}
 	return Tool{Name: ToolSemanticSearch, Title: "Semantic search",
-		Description: "Find objects of one type by meaning rather than exact words (embeds query, then a vector/k-NN search).",
+		Description: "Find objects of one type by meaning rather than exact words (embeds query, then a vector/k-NN search), with an optional scalar where filter.",
 		InputSchema: schema(map[string]any{"objectType": objType, "query": map[string]any{"type": "string"},
-			"k": map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 10}}, "objectType", "query"),
+			"where": whereSchema(),
+			"k":     map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 10}}, "objectType", "query"),
 		Annotations: readOnly("Semantic search")}
+}
+
+func hybridSearchTool(types []string) Tool {
+	objType := map[string]any{"type": "string", "enum": types, "description": "Object type apiName"}
+	return Tool{Name: ToolHybridSearch, Title: "Hybrid full-text + semantic search",
+		Description: "Combine BM25 keyword matching and vector similarity via Reciprocal Rank Fusion (RRF), with an optional scalar where filter.",
+		InputSchema: schema(map[string]any{"objectType": objType, "query": map[string]any{"type": "string"},
+			"where":        whereSchema(),
+			"pageSize":     map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 10},
+			"textWeight":   map[string]any{"type": "number", "minimum": 0},
+			"vectorWeight": map[string]any{"type": "number", "minimum": 0}}, "objectType", "query"),
+		Annotations: readOnly("Hybrid search")}
+}
+
+// exposedFunctions returns the read-only FunctionTypes marked ai.exposeToAgents, sorted by name.
+func exposedFunctions(ont *spec.CompiledOntology) []*spec.FunctionType {
+	var out []*spec.FunctionType
+	for _, ft := range ont.FunctionTypes {
+		if ft.AI.ExposeToAgents {
+			out = append(out, ft)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].APIName < out[j].APIName })
+	return out
 }
 
 // exposedActions returns the actions marked ai.exposeToAgents, sorted by name.
@@ -156,6 +323,89 @@ func jsonType(b spec.BaseType) string {
 	return "string" // decimal (keeps precision), date, timestamp, string
 }
 
+func typeRefSchema(ont *spec.CompiledOntology, tr spec.TypeRef, valueType string, c spec.Constraints,
+	fields map[string]*spec.StructField, fieldOrder []string) map[string]any {
+
+	switch tr.Base {
+	case spec.TGeoPoint:
+		return map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"lat": map[string]any{"type": "number", "minimum": -90, "maximum": 90},
+				"lon": map[string]any{"type": "number", "minimum": -180, "maximum": 180},
+			},
+			"required":             []string{"lat", "lon"},
+			"additionalProperties": false,
+		}
+	case spec.TStruct:
+		if len(fields) == 0 {
+			return map[string]any{"type": "object"}
+		}
+		order := fieldOrder
+		if len(order) == 0 {
+			for k := range fields {
+				order = append(order, k)
+			}
+			sort.Strings(order)
+		}
+		props := map[string]any{}
+		var req []string
+		for _, fn := range order {
+			sf := fields[fn]
+			if sf == nil {
+				continue
+			}
+			props[fn] = typeRefSchema(ont, sf.Type, sf.ValueType, sf.Constraints, sf.Fields, sf.FieldOrder)
+			if sf.Required {
+				req = append(req, fn)
+			}
+		}
+		return schema(props, req...)
+	case spec.TArray:
+		elem := map[string]any{}
+		if tr.Elem != nil {
+			elem = typeRefSchema(ont, *tr.Elem, "", spec.Constraints{}, nil, nil)
+		}
+		return map[string]any{"type": "array", "items": elem}
+	}
+
+	s := map[string]any{"type": jsonType(tr.Base)}
+	switch tr.Base {
+	case spec.TTimestamp:
+		s["format"] = "date-time"
+	case spec.TDate:
+		s["format"] = "date"
+	case spec.TDecimal:
+		s["description"] = "Decimal number as a string, e.g. \"12.50\""
+	case spec.TAttachment:
+		s["description"] = "Attachment ID"
+	}
+	if valueType != "" {
+		if vt := ont.ValueTypes[valueType]; vt != nil && c.IsZero() {
+			c = vt.Constraints
+		}
+	}
+	if len(c.Enum) > 0 {
+		s["enum"] = c.Enum
+	}
+	if c.Regex != nil {
+		s["pattern"] = *c.Regex
+	}
+	if c.Min != nil {
+		s["minimum"] = *c.Min
+	}
+	if c.Max != nil {
+		s["maximum"] = *c.Max
+	}
+	if c.MinLen != nil {
+		s["minLength"] = *c.MinLen
+	}
+	if c.MaxLen != nil {
+		s["maxLength"] = *c.MaxLen
+	}
+	return s
+}
+
 func paramSchema(ont *spec.CompiledOntology, p *spec.ActionParam) map[string]any {
 	var s map[string]any
 	switch p.Type.Kind {
@@ -165,44 +415,94 @@ func paramSchema(ont *spec.CompiledOntology, p *spec.ActionParam) map[string]any
 		s = map[string]any{"type": "array", "items": map[string]any{"type": "string"},
 			"description": "Primary keys of " + p.Type.ObjectType + " objects"}
 	default:
-		s = map[string]any{"type": jsonType(p.Type.Base)}
-		switch p.Type.Base {
-		case spec.TTimestamp:
-			s["format"] = "date-time"
-		case spec.TDate:
-			s["format"] = "date"
-		case spec.TDecimal:
-			s["description"] = "Decimal number as a string, e.g. \"12.50\""
-		}
-		c := p.Constraints
-		if p.ValueType != "" {
-			if vt := ont.ValueTypes[p.ValueType]; vt != nil && c.IsZero() {
-				c = vt.Constraints
-			}
-		}
-		if len(c.Enum) > 0 {
-			s["enum"] = c.Enum
-		}
-		if c.Regex != nil {
-			s["pattern"] = *c.Regex
-		}
-		if c.Min != nil {
-			s["minimum"] = *c.Min
-		}
-		if c.Max != nil {
-			s["maximum"] = *c.Max
-		}
-		if c.MinLen != nil {
-			s["minLength"] = *c.MinLen
-		}
-		if c.MaxLen != nil {
-			s["maxLength"] = *c.MaxLen
-		}
+		s = typeRefSchema(ont, spec.TypeRef{Base: p.Type.Base}, p.ValueType, p.Constraints, nil, nil)
 	}
 	if p.Default != nil {
 		s["default"] = p.Default
 	}
 	return s
+}
+
+func functionParamSchema(ont *spec.CompiledOntology, p *spec.FunctionParam) map[string]any {
+	var s map[string]any
+	switch p.Type.Kind {
+	case spec.FKindObjectRef:
+		if p.Type.Interface != "" {
+			s = map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"type": map[string]any{"type": "string", "description": "Concrete object type implementing @" + p.Type.Interface},
+					"pk":   map[string]any{"type": "string"},
+				},
+				"required":             []string{"type", "pk"},
+				"additionalProperties": false,
+			}
+		} else {
+			s = map[string]any{"type": "string", "description": "Primary key of a " + p.Type.ObjectType}
+		}
+	case spec.FKindObjectRefList:
+		if p.Type.Interface != "" {
+			s = map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"type": map[string]any{"type": "string"},
+						"pk":   map[string]any{"type": "string"},
+					},
+					"required":             []string{"type", "pk"},
+					"additionalProperties": false,
+				},
+				"description": "Object references implementing @" + p.Type.Interface,
+			}
+		} else {
+			s = map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+				"description": "Primary keys of " + p.Type.ObjectType + " objects"}
+		}
+	case spec.FKindObjectSet:
+		s = objectSetSchema()
+	default:
+		s = typeRefSchema(ont, p.Type.Value, p.ValueType, p.Constraints, p.Fields, p.FieldOrder)
+	}
+	if p.Default != nil {
+		s["default"] = p.Default
+	}
+	return s
+}
+
+// functionTool turns an exposed read-only FunctionType into an MCP tool.
+func functionTool(ont *spec.CompiledOntology, ft *spec.FunctionType) Tool {
+	props := map[string]any{}
+	var required []string
+	for _, name := range ft.ParamOrder {
+		p := ft.Parameters[name]
+		props[name] = functionParamSchema(ont, p)
+		if p.Required && p.Default == nil {
+			required = append(required, name)
+		}
+	}
+	desc := strings.TrimSpace(ft.Description)
+	if desc == "" {
+		desc = "Read-only Ontology FunctionType returning " + ft.Output.Type.String() + "."
+	}
+	if ft.AI.AgentHint != "" {
+		desc += "\n\nGuidance: " + ft.AI.AgentHint
+	}
+	title := ft.DisplayName
+	if title == "" {
+		title = ft.APIName
+	}
+	ann := readOnly(title)
+	if len(ft.AllowedWebhooks()) > 0 {
+		ann["openWorldHint"] = true
+	}
+	return Tool{
+		Name:        functionPrefix + ft.APIName,
+		Title:       title,
+		Description: desc,
+		InputSchema: schema(props, required...),
+		Annotations: ann,
+	}
 }
 
 // actionTool turns an exposed action type into an MCP tool.
@@ -263,13 +563,25 @@ func validateTool(actions []*spec.ActionType) Tool {
 		Annotations: readOnly("Validate an action")}
 }
 
-// BuildTools returns the tool list in deterministic order: read tools, objects_semantic_search
-// (only if the ontology has a type that supports it), then one tool per exposed action.
-// action_validate is included only when at least one action is exposed.
+// BuildTools returns the tool list in deterministic order: core read tools, optional interface /
+// full-text / semantic / hybrid search tools (only when supported by the active ontology), then
+// action_validate and one tool per exposed action.
 func BuildTools(ont *spec.CompiledOntology) []Tool {
 	tools := readTools(ont)
+	if ifaces := interfaceEnum(ont); len(ifaces) > 0 {
+		tools = append(tools, interfaceSearchTool(ifaces), interfaceAggregateTool(ifaces))
+	}
+	if types := textSearchTypes(ont); len(types) > 0 {
+		tools = append(tools, textSearchTool(types))
+	}
 	if types := semanticSearchTypes(ont); len(types) > 0 {
 		tools = append(tools, semanticSearchTool(types))
+	}
+	if types := hybridSearchTypes(ont); len(types) > 0 {
+		tools = append(tools, hybridSearchTool(types))
+	}
+	for _, ft := range exposedFunctions(ont) {
+		tools = append(tools, functionTool(ont, ft))
 	}
 	actions := exposedActions(ont)
 	if len(actions) > 0 {
@@ -281,8 +593,8 @@ func BuildTools(ont *spec.CompiledOntology) []Tool {
 	return tools
 }
 
-// Describe renders the ontology for an agent: types, properties (with sensitivity), links and
-// exposed actions. It contains schema only, never data.
+// Describe renders the ontology for an agent: types, properties (with sensitivity & derived info),
+// links, interfaces, and exposed actions. It contains schema only, never data.
 func Describe(ont *spec.CompiledOntology, only string) (map[string]any, string) {
 	var b strings.Builder
 	types := []map[string]any{}
@@ -292,17 +604,34 @@ func Describe(ont *spec.CompiledOntology, only string) (map[string]any, string) 
 		}
 		ot := ont.ObjectTypes[name]
 		props := []map[string]any{}
-		fmt.Fprintf(&b, "%s (%s), primary key %s\n", name, ot.DisplayName, ot.PrimaryKey)
+		fmt.Fprintf(&b, "%s (%s), primary key %s", name, ot.DisplayName, ot.PrimaryKey)
+		if ot.Virtual != nil {
+			fmt.Fprintf(&b, " [virtual: %s]", ot.Virtual.Kind)
+		}
+		b.WriteString("\n")
 		for _, pn := range ot.PropertyOrder {
 			p := ot.Properties[pn]
 			entry := map[string]any{"name": pn, "type": p.Type.String(), "required": p.Required, "sensitivity": string(p.Sensitivity)}
+			if p.Derived != nil {
+				entry["derived"] = true
+				entry["readOnly"] = true
+			}
+			if p.VisibleToRelation != "" {
+				entry["visibleToRelation"] = p.VisibleToRelation
+			}
 			if len(p.Constraints.Enum) > 0 {
 				entry["enum"] = p.Constraints.Enum
 			} else if vt := ont.ValueTypes[p.ValueType]; vt != nil && len(vt.Constraints.Enum) > 0 {
 				entry["enum"] = vt.Constraints.Enum
 			}
+			if len(p.Fields) > 0 {
+				entry["fields"] = describeStructFields(p.Fields, p.FieldOrder)
+			}
 			props = append(props, entry)
 			fmt.Fprintf(&b, "  - %s: %s", pn, p.Type.String())
+			if p.Derived != nil {
+				b.WriteString(" (derived)")
+			}
 			if e, ok := entry["enum"]; ok {
 				fmt.Fprintf(&b, " %v", e)
 			}
@@ -318,16 +647,75 @@ func Describe(ont *spec.CompiledOntology, only string) (map[string]any, string) 
 			}
 			fmt.Fprintf(&b, "  → %s: %s (%s)\n", nav, n.Target, card)
 		}
-		types = append(types, map[string]any{"name": name, "displayName": ot.DisplayName, "primaryKey": ot.PrimaryKey,
-			"properties": props, "links": links})
+		tEntry := map[string]any{"name": name, "displayName": ot.DisplayName, "primaryKey": ot.PrimaryKey,
+			"properties": props, "links": links}
+		if ot.Virtual != nil {
+			tEntry["virtual"] = string(ot.Virtual.Kind)
+		}
+		if len(ot.Implements) > 0 {
+			tEntry["implements"] = ot.Implements
+		}
+		types = append(types, tEntry)
 	}
+	ifaces := []map[string]any{}
+	functions := []map[string]any{}
 	actions := []map[string]any{}
 	if only == "" {
+		for _, iname := range interfaceEnum(ont) {
+			it := ont.InterfaceTypes[iname]
+			iprops := []map[string]any{}
+			for _, pn := range it.PropertyOrder {
+				p := it.Properties[pn]
+				iprops = append(iprops, map[string]any{"name": pn, "type": p.Type.String(), "required": p.Required})
+			}
+			ilinks := []map[string]any{}
+			for _, l := range it.Links {
+				ilinks = append(ilinks, map[string]any{"name": l.APIName, "target": l.Target, "cardinality": string(l.Cardinality)})
+			}
+			ifaces = append(ifaces, map[string]any{"name": iname, "displayName": it.DisplayName, "properties": iprops, "links": ilinks})
+		}
+		for _, ft := range exposedFunctions(ont) {
+			functions = append(functions, map[string]any{
+				"tool":        functionPrefix + ft.APIName,
+				"description": ft.Description,
+				"output":      ft.Output.Type.String(),
+			})
+			fmt.Fprintf(&b, "function %s%s -> %s: %s\n", functionPrefix, ft.APIName, ft.Output.Type.String(), ft.Description)
+		}
 		for _, at := range exposedActions(ont) {
 			actions = append(actions, map[string]any{"tool": actionPrefix + at.APIName, "description": at.Description,
 				"requiresConfirmation": at.AI.RequireHumanConfirmation})
 			fmt.Fprintf(&b, "action %s%s: %s\n", actionPrefix, at.APIName, at.Description)
 		}
 	}
-	return map[string]any{"ontology": ont.APIName, "version": ont.Version, "objectTypes": types, "actions": actions}, b.String()
+	res := map[string]any{"ontology": ont.APIName, "version": ont.Version, "objectTypes": types, "actions": actions}
+	if len(ifaces) > 0 {
+		res["interfaces"] = ifaces
+	}
+	if len(functions) > 0 {
+		res["functions"] = functions
+	}
+	return res, b.String()
+}
+
+func describeStructFields(fields map[string]*spec.StructField, order []string) []map[string]any {
+	if len(order) == 0 {
+		for k := range fields {
+			order = append(order, k)
+		}
+		sort.Strings(order)
+	}
+	out := make([]map[string]any, 0, len(order))
+	for _, k := range order {
+		sf := fields[k]
+		if sf == nil {
+			continue
+		}
+		e := map[string]any{"name": sf.APIName, "type": sf.Type.String(), "required": sf.Required}
+		if len(sf.Fields) > 0 {
+			e["fields"] = describeStructFields(sf.Fields, sf.FieldOrder)
+		}
+		out = append(out, e)
+	}
+	return out
 }

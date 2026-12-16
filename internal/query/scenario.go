@@ -1,0 +1,605 @@
+package query
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"sort"
+	"strings"
+	"unicode"
+
+	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/search"
+	"github.com/acme/ontology/internal/spec"
+)
+
+// ScenarioHeader selects a Copy-on-Write Scenario overlay for read/search/aggregate requests.
+const ScenarioHeader = "X-Onto-Scenario"
+
+func (s *Service) isScenarioApprover(c Caller) bool {
+	if s.isAuditor(c) {
+		return true
+	}
+	for _, g := range c.Groups {
+		for _, ag := range s.ApproverGroups {
+			if g == ag {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// WithScenario resolves scenarioID, checks caller access and lifecycle state, and returns a
+// context carrying the Scenario's Copy-on-Write overlay.
+func (s *Service) WithScenario(ctx context.Context, ontology, scenarioID string, c Caller) (context.Context, error) {
+	scenarioID = strings.TrimSpace(scenarioID)
+	if scenarioID == "" {
+		return ctx, nil
+	}
+	if existing := objstore.ScenarioOverlayFromContext(ctx); existing != nil && existing.ScenarioID == scenarioID {
+		return ctx, nil
+	}
+	if s.Scenarios == nil {
+		return nil, apperr.New(http.StatusNotImplemented, "SCENARIOS_UNAVAILABLE", "scenarios are not configured on this service")
+	}
+	rec, err := s.Scenarios.GetScenario(ctx, ontology, scenarioID)
+	if err != nil {
+		if errors.Is(err, objstore.ErrScenarioNotFound) {
+			return nil, apperr.New(http.StatusNotFound, "SCENARIO_NOT_FOUND", "scenario not found")
+		}
+		return nil, err
+	}
+	allowed := (c.ID != "" && rec.Meta.CreatedBy == c.ID) ||
+		(c.Kind == "AGENT" && c.OnBehalfOf != "" && rec.Meta.CreatedBy == c.OnBehalfOf) ||
+		s.isScenarioApprover(c)
+	if !allowed {
+		return nil, apperr.New(http.StatusNotFound, "SCENARIO_NOT_FOUND", "scenario not found")
+	}
+	switch rec.Meta.Status {
+	case objstore.ScenarioOpen, objstore.ScenarioPendingApproval:
+		return objstore.WithScenarioOverlay(ctx, rec.Overlay), nil
+	case objstore.ScenarioCommitted:
+		// Edits are already materialized in baseline obj.*; read baseline directly to avoid double-applying.
+		return ctx, nil
+	case objstore.ScenarioSchemaOutdated:
+		return nil, apperr.New(http.StatusConflict, "SCENARIO_SCHEMA_OUTDATED",
+			"scenario %s is outdated due to breaking ontology schema changes", scenarioID)
+	default:
+		return nil, apperr.New(http.StatusConflict, "SCENARIO_STATE_CONFLICT",
+			"scenario %s is %s and cannot be queried", scenarioID, rec.Meta.Status)
+	}
+}
+
+// storeFor returns s.Store directly for SQL-backed *objstore.Store (which rewrites SQL using
+// ScenarioOverlayFromContext(ctx)), or wraps in-memory fake Store implementations with an overlay merger.
+func (s *Service) storeFor(ctx context.Context) Store {
+	ov := objstore.ScenarioOverlayFromContext(ctx)
+	if ov == nil {
+		return s.Store
+	}
+	if _, isPG := s.Store.(*objstore.Store); isPG {
+		return s.Store
+	}
+	return &memOverlayStore{base: s.Store, ov: ov}
+}
+
+type memOverlayStore struct {
+	base Store
+	ov   *objstore.ScenarioOverlay
+}
+
+func (m *memOverlayStore) GetMany(ctx context.Context, ont *spec.CompiledOntology, refs []objstore.ObjectRef) (map[objstore.ObjectRef]*objstore.Object, error) {
+	base, err := m.base.GetMany(ctx, ont, refs)
+	if err != nil {
+		return nil, err
+	}
+	return objstore.OverlayGetMany(base, m.ov, refs), nil
+}
+
+func (m *memOverlayStore) Links(ctx context.Context, ont *spec.CompiledOntology, from objstore.ObjectRef, nav string, limit int) ([]*objstore.Object, error) {
+	n, ok := ont.Navigate(from.Type, nav)
+	if !ok {
+		return m.base.Links(ctx, ont, from, nav, limit)
+	}
+	lt := n.Link
+	if lt.ForeignKey != nil {
+		fkProp := lt.ForeignKey.Property
+		srcHoldsFK := n.FromSide == objstore.FKHolderIsFrom(lt)
+		if srcHoldsFK {
+			found, err := m.GetMany(ctx, ont, []objstore.ObjectRef{from})
+			if err != nil {
+				return nil, err
+			}
+			src := found[from]
+			if src == nil || src.Props[fkProp] == nil {
+				return nil, nil
+			}
+			tRef := objstore.ObjectRef{Type: n.Target, PK: fmt.Sprint(src.Props[fkProp])}
+			tf, err := m.GetMany(ctx, ont, []objstore.ObjectRef{tRef})
+			if err != nil {
+				return nil, err
+			}
+			if o := tf[tRef]; o != nil {
+				return []*objstore.Object{o}, nil
+			}
+			return nil, nil
+		}
+		objs, _, err := m.Search(ctx, ont, n.Target, objstore.SearchQuery{
+			Where: &objstore.Where{Eq: &objstore.Cmp{Field: fkProp, Value: from.PK}},
+			Limit: limit,
+		})
+		return objs, err
+	}
+	base, err := m.base.Links(ctx, ont, from, nav, limit)
+	if err != nil {
+		return nil, err
+	}
+	lovs := m.ov.Links[lt.APIName]
+	if len(lovs) == 0 {
+		return objstore.OverlaySlice(base, m.ov, n.Target), nil
+	}
+	pks := map[string]bool{}
+	for _, o := range base {
+		pks[o.Ref.PK] = true
+	}
+	for _, lov := range lovs {
+		self, other := lov.FromPK, lov.ToPK
+		if !n.FromSide {
+			self, other = other, self
+		}
+		if self != from.PK {
+			continue
+		}
+		if lov.Op == objstore.OpLink {
+			pks[other] = true
+		} else {
+			delete(pks, other)
+		}
+	}
+	var refs []objstore.ObjectRef
+	for pk := range pks {
+		refs = append(refs, objstore.ObjectRef{Type: n.Target, PK: pk})
+	}
+	sort.Slice(refs, func(i, j int) bool { return refs[i].PK < refs[j].PK })
+	if limit > 0 && len(refs) > limit {
+		refs = refs[:limit]
+	}
+	found, err := m.GetMany(ctx, ont, refs)
+	if err != nil {
+		return nil, err
+	}
+	var out []*objstore.Object
+	for _, r := range refs {
+		if o := found[r]; o != nil {
+			out = append(out, o)
+		}
+	}
+	return out, nil
+}
+
+func (m *memOverlayStore) allMerged(ctx context.Context, ont *spec.CompiledOntology, typ string, restrict []string, w *objstore.Where) ([]*objstore.Object, error) {
+	var baseAll []*objstore.Object
+	offset := 0
+	for {
+		chunk, more, err := m.base.Search(ctx, ont, typ, objstore.SearchQuery{Offset: offset, Limit: 1000})
+		if err != nil {
+			return nil, err
+		}
+		baseAll = append(baseAll, chunk...)
+		if !more || len(chunk) == 0 {
+			break
+		}
+		offset += len(chunk)
+	}
+	merged := objstore.OverlaySlice(baseAll, m.ov, typ)
+	var allow map[string]bool
+	if restrict != nil {
+		allow = make(map[string]bool, len(restrict))
+		for _, pk := range restrict {
+			allow[pk] = true
+		}
+	}
+	ot := ont.ObjectTypes[typ]
+	var out []*objstore.Object
+	for _, o := range merged {
+		if allow != nil && !allow[o.Ref.PK] {
+			continue
+		}
+		if w != nil && ot != nil {
+			ok, err := objstore.EvalWhere(ot, o.Props, w)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+		}
+		out = append(out, o)
+	}
+	return out, nil
+}
+
+func (m *memOverlayStore) Search(ctx context.Context, ont *spec.CompiledOntology, typ string, q objstore.SearchQuery) ([]*objstore.Object, bool, error) {
+	matched, err := m.allMerged(ctx, ont, typ, q.RestrictPKs, q.Where)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(q.OrderBy) > 0 {
+		sort.SliceStable(matched, func(i, j int) bool {
+			for _, ob := range q.OrderBy {
+				vi := nestedFieldVal(matched[i].Props, ob.Field)
+				vj := nestedFieldVal(matched[j].Props, ob.Field)
+				cmp := compareAny(vi, vj)
+				if cmp == 0 {
+					continue
+				}
+				if strings.EqualFold(ob.Direction, "desc") {
+					return cmp > 0
+				}
+				return cmp < 0
+			}
+			return matched[i].Ref.PK < matched[j].Ref.PK
+		})
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	if q.Offset >= len(matched) {
+		return nil, false, nil
+	}
+	end := q.Offset + limit
+	more := end < len(matched)
+	if !more {
+		end = len(matched)
+	}
+	return matched[q.Offset:end], more, nil
+}
+
+func (m *memOverlayStore) Aggregate(ctx context.Context, ont *spec.CompiledOntology, typ string, q objstore.AggQuery) ([]objstore.AggRow, bool, error) {
+	matched, err := m.allMerged(ctx, ont, typ, q.RestrictPKs, q.Where)
+	if err != nil {
+		return nil, false, err
+	}
+	reqMetrics := q.Metrics
+	if len(reqMetrics) == 0 {
+		reqMetrics = []objstore.Metric{{Op: "count"}}
+	}
+	type bucket struct {
+		key   string
+		group map[string]any
+		objs  []*objstore.Object
+	}
+	buckets := map[string]*bucket{}
+	var order []string
+	for _, o := range matched {
+		var grp map[string]any
+		key := ""
+		if len(q.GroupBy) > 0 {
+			grp = make(map[string]any, len(q.GroupBy))
+			parts := make([]string, len(q.GroupBy))
+			for i, g := range q.GroupBy {
+				v := nestedFieldVal(o.Props, g)
+				grp[g] = v
+				parts[i] = fmt.Sprintf("%v", v)
+			}
+			key = strings.Join(parts, "\x00")
+		}
+		b := buckets[key]
+		if b == nil {
+			b = &bucket{key: key, group: grp}
+			buckets[key] = b
+			order = append(order, key)
+		}
+		b.objs = append(b.objs, o)
+	}
+	if len(q.GroupBy) == 0 && len(order) == 0 {
+		buckets[""] = &bucket{}
+		order = []string{""}
+	}
+	sort.Strings(order)
+	limit := q.Limit
+	if limit <= 0 {
+		limit = objstore.DefaultAggLimit
+	}
+	more := len(order) > limit
+	if more {
+		order = order[:limit]
+	}
+	rows := make([]objstore.AggRow, 0, len(order))
+	for _, k := range order {
+		b := buckets[k]
+		metricsMap := make(map[string]any, len(reqMetrics))
+		for _, mt := range reqMetrics {
+			name := objstore.MetricName(mt)
+			op := strings.ToLower(mt.Op)
+			switch op {
+			case "count":
+				if mt.Field == "" {
+					metricsMap[name] = int64(len(b.objs))
+				} else {
+					var cnt int64
+					for _, o := range b.objs {
+						if nestedFieldVal(o.Props, mt.Field) != nil {
+							cnt++
+						}
+					}
+					metricsMap[name] = cnt
+				}
+			case "sum", "avg":
+				var sum float64
+				var cnt int64
+				for _, o := range b.objs {
+					if f, ok := asFloat(nestedFieldVal(o.Props, mt.Field)); ok {
+						sum += f
+						cnt++
+					}
+				}
+				if cnt == 0 {
+					metricsMap[name] = nil
+				} else if op == "sum" {
+					metricsMap[name] = sum
+				} else {
+					metricsMap[name] = sum / float64(cnt)
+				}
+			case "min", "max":
+				var best any
+				for _, o := range b.objs {
+					v := nestedFieldVal(o.Props, mt.Field)
+					if v == nil {
+						continue
+					}
+					if best == nil || (op == "min" && compareAny(v, best) < 0) || (op == "max" && compareAny(v, best) > 0) {
+						best = v
+					}
+				}
+				metricsMap[name] = best
+			}
+		}
+		rows = append(rows, objstore.AggRow{Group: b.group, Metrics: metricsMap})
+	}
+	return rows, more, nil
+}
+
+func nestedFieldVal(props map[string]any, field string) any {
+	cur := any(props)
+	for _, part := range strings.Split(field, ".") {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil
+		}
+		cur = m[part]
+	}
+	return cur
+}
+
+func asFloat(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case float32:
+		return float64(x), true
+	case int:
+		return float64(x), true
+	case int64:
+		return float64(x), true
+	case int32:
+		return float64(x), true
+	}
+	return 0, false
+}
+
+func compareAny(a, b any) int {
+	if a == nil && b == nil {
+		return 0
+	}
+	if a == nil {
+		return 1
+	}
+	if b == nil {
+		return -1
+	}
+	if fa, oka := asFloat(a); oka {
+		if fb, okb := asFloat(b); okb {
+			switch {
+			case fa < fb:
+				return -1
+			case fa > fb:
+				return 1
+			default:
+				return 0
+			}
+		}
+	}
+	sa, sb := fmt.Sprint(a), fmt.Sprint(b)
+	switch {
+	case sa < sb:
+		return -1
+	case sa > sb:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// ---------- OpenSearch Scenario Overlay Patching ----------
+
+func (s *Service) patchTextSearchHits(ctx context.Context, ot *spec.ObjectType, typ string, hits []search.Hit,
+	where *objstore.Where, queryText string, vis visibility) ([]search.Hit, error) {
+	ov := objstore.ScenarioOverlayFromContext(ctx)
+	if ov == nil || len(ov.Objects[typ]) == 0 {
+		return hits, nil
+	}
+	touched := ov.Objects[typ]
+	var out []search.Hit
+	maxBaseScore := 1.0
+	for _, h := range hits {
+		if h.Score > maxBaseScore {
+			maxBaseScore = h.Score
+		}
+		if _, dirty := touched[h.ID]; !dirty {
+			out = append(out, h)
+		}
+	}
+	tokens := tokenizeSearch(queryText)
+	if len(tokens) == 0 {
+		return out, nil
+	}
+	for pk, item := range touched {
+		if item.Deleted {
+			continue
+		}
+		if vis.strategy == VisibilityPushdown && !vis.set.Has(pk) {
+			continue
+		}
+		if where != nil {
+			ok, err := objstore.EvalWhere(ot, item.FullProps, where)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+		}
+		matched := matchTextTokens(ot, item.FullProps, tokens)
+		if matched == 0 {
+			continue
+		}
+		ratio := float64(matched) / float64(len(tokens))
+		out = append(out, search.Hit{ID: pk, Score: maxBaseScore*(0.5+0.6*ratio) + ratio})
+	}
+	sortSearchHits(out)
+	return out, nil
+}
+
+func (s *Service) patchVectorSearchHits(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType, typ string, hits []search.Hit,
+	where *objstore.Where, vecProp *spec.Property, queryVec []float32, vis visibility) ([]search.Hit, error) {
+	ov := objstore.ScenarioOverlayFromContext(ctx)
+	if ov == nil || len(ov.Objects[typ]) == 0 {
+		return hits, nil
+	}
+	touched := ov.Objects[typ]
+	var out []search.Hit
+	for _, h := range hits {
+		if _, dirty := touched[h.ID]; !dirty {
+			out = append(out, h)
+		}
+	}
+	for pk, item := range touched {
+		if item.Deleted {
+			continue
+		}
+		if vis.strategy == VisibilityPushdown && !vis.set.Has(pk) {
+			continue
+		}
+		if where != nil {
+			ok, err := objstore.EvalWhere(ot, item.FullProps, where)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+		}
+		srcText := s.extractOverlaySourceText(ctx, ont.APIName, ot, vecProp, item.FullProps)
+		if srcText == "" || s.Embedder == nil {
+			continue
+		}
+		vecs, err := s.Embedder.Embed(ctx, []string{srcText})
+		if err != nil || len(vecs) == 0 {
+			continue
+		}
+		score := (cosineSimilarity(queryVec, vecs[0]) + 1.0) / 2.0
+		out = append(out, search.Hit{ID: pk, Score: score})
+	}
+	sortSearchHits(out)
+	return out, nil
+}
+
+func (s *Service) extractOverlaySourceText(ctx context.Context, ontology string, ot *spec.ObjectType, vecProp *spec.Property, props map[string]any) string {
+	if vecProp == nil || vecProp.DerivedFrom == "" {
+		return ""
+	}
+	raw, _ := props[vecProp.DerivedFrom].(string)
+	if raw == "" {
+		return ""
+	}
+	srcProp := ot.Properties[vecProp.DerivedFrom]
+	if srcProp != nil && srcProp.Type.Base == spec.TAttachment {
+		if s.Attachments == nil {
+			return ""
+		}
+		txt, _ := s.Attachments.ExtractText(ctx, ontology, raw, true)
+		return strings.TrimSpace(txt)
+	}
+	return strings.TrimSpace(raw)
+}
+
+func tokenizeSearch(q string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, tok := range strings.FieldsFunc(strings.ToLower(q), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
+	}) {
+		if tok != "" && !seen[tok] {
+			seen[tok] = true
+			out = append(out, tok)
+		}
+	}
+	return out
+}
+
+func matchTextTokens(ot *spec.ObjectType, props map[string]any, tokens []string) int {
+	if ot == nil || ot.Search == nil {
+		return 0
+	}
+	var sb strings.Builder
+	for _, f := range ot.Search.TextFields {
+		if v := props[f]; v != nil {
+			sb.WriteString(strings.ToLower(fmt.Sprint(v)))
+			sb.WriteByte(' ')
+		}
+	}
+	corpus := sb.String()
+	matched := 0
+	for _, tok := range tokens {
+		if strings.Contains(corpus, tok) {
+			matched++
+		}
+	}
+	return matched
+}
+
+func cosineSimilarity(a, b []float32) float64 {
+	n := len(a)
+	if len(b) < n {
+		n = len(b)
+	}
+	if n == 0 {
+		return 0
+	}
+	var dot, na, nb float64
+	for i := 0; i < n; i++ {
+		fa, fb := float64(a[i]), float64(b[i])
+		dot += fa * fb
+		na += fa * fa
+		nb += fb * fb
+	}
+	if na == 0 || nb == 0 {
+		return 0
+	}
+	return dot / (math.Sqrt(na) * math.Sqrt(nb))
+}
+
+func sortSearchHits(hits []search.Hit) {
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].Score != hits[j].Score {
+			return hits[i].Score > hits[j].Score
+		}
+		return hits[i].ID < hits[j].ID
+	})
+}

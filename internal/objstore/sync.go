@@ -24,6 +24,16 @@ type SourceRow struct {
 	TS    time.Time // value of the datasource timestampColumn, or the read time when there is none
 }
 
+// SyncOptions controls side effects of datasource synchronization (such as unified outbox events).
+type SyncOptions struct {
+	// EmitOutbox writes ObjectEdited events into edits.outbox inside the same transaction for
+	// every inserted, effectively modified, resurrected, or soft-deleted row.
+	EmitOutbox bool
+	// InitialSync marks emitted outbox events as part of an object type's initial baseline load,
+	// allowing automate-service to suppress historical event storms by default.
+	InitialSync bool
+}
+
 // SyncStats counts what a sync did.
 type SyncStats struct {
 	Inserted  int `json:"inserted"`
@@ -43,8 +53,9 @@ func (s *SyncStats) Add(b SyncStats) {
 }
 
 type currentState struct {
-	edited  map[string]bool
+	edited  map[string]time.Time
 	editTS  *time.Time
+	props   map[string]any
 	deleted bool
 }
 
@@ -57,28 +68,37 @@ type mergePlan struct {
 // planMerge applies the object type's conflict strategy (Spec §5.2):
 //
 //	APPLY_USER_EDITS  — an edited property keeps the user's value; the source updates the rest.
-//	MOST_RECENT_VALUE — when the source row is newer than the object's last edit, the source
-//	                    overwrites edited properties too (and they stop counting as edited).
+//	MOST_RECENT_VALUE — for each property, when the source row is newer than that property's edit
+//	                    timestamp (falling back to _edit_ts if unset), the source overwrites it
+//	                    and clears its edit marker; properties edited more recently keep user values.
 //
-// An object deleted by a user stays deleted under both strategies. Edit times are tracked per
-// object (_edit_ts), not per property, so MOST_RECENT_VALUE compares against the latest edit.
+// An object deleted by a user stays deleted under both strategies.
 func planMerge(strategy spec.ConflictStrategy, row SourceRow, cur *currentState) mergePlan {
 	if cur == nil {
 		return mergePlan{write: row.Props}
 	}
-	if cur.deleted && cur.edited[UserDeletedMarker] {
-		return mergePlan{skip: true}
+	if cur.deleted {
+		if _, userDeleted := cur.edited[UserDeletedMarker]; userDeleted {
+			return mergePlan{skip: true}
+		}
 	}
-	sourceNewer := strategy == spec.MostRecentValue && cur.editTS != nil && row.TS.After(*cur.editTS)
 	p := mergePlan{write: map[string]any{}}
 	for k, v := range row.Props {
-		if cur.edited[k] && !sourceNewer {
-			continue
-		}
-		p.write[k] = v
-		if cur.edited[k] {
+		editAt, isEdited := cur.edited[k]
+		if isEdited {
+			if strategy != spec.MostRecentValue {
+				continue
+			}
+			ts := editAt
+			if ts.IsZero() && cur.editTS != nil {
+				ts = *cur.editTS
+			}
+			if ts.IsZero() || !row.TS.After(ts) {
+				continue
+			}
 			p.clear = append(p.clear, k)
 		}
+		p.write[k] = v
 	}
 	sort.Strings(p.clear)
 	return p
@@ -95,24 +115,59 @@ func sourceMeta(ont *spec.CompiledOntology, typ string) (*tableMeta, error) {
 	return m, nil
 }
 
-func loadState(ctx context.Context, tx DB, m *tableMeta, pks []string) (map[string]*currentState, error) {
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT "_pk", "_edited_props", "_edit_ts", "_deleted" FROM %s WHERE "_pk" = ANY($1)`, m.ident), pks)
+func loadState(ctx context.Context, tx DB, m *tableMeta, pks []string, withProps bool) (map[string]*currentState, error) {
+	out := map[string]*currentState{}
+	if len(pks) == 0 {
+		return out, nil
+	}
+	if !withProps {
+		rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT "_pk", "_edited_props"::text, "_edit_ts", "_deleted" FROM %s WHERE "_pk" = ANY($1)`, m.ident), pks)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var pk, rawEdited string
+			st := &currentState{}
+			if err := rows.Scan(&pk, &rawEdited, &st.editTS, &st.deleted); err != nil {
+				return nil, err
+			}
+			_, st.edited = decodeEditedProps(rawEdited)
+			out[pk] = st
+		}
+		return out, rows.Err()
+	}
+
+	q := fmt.Sprintf(`SELECT "_edit_ts", %s FROM %s WHERE "_pk" = ANY($1)`, m.selectList(), m.ident)
+	rows, err := tx.Query(ctx, q, pks)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]*currentState{}
 	for rows.Next() {
-		var pk string
-		var edited []string
-		st := &currentState{edited: map[string]bool{}}
-		if err := rows.Scan(&pk, &edited, &st.editTS, &st.deleted); err != nil {
+		var editTS *time.Time
+		vals := make([]any, len(m.cols))
+		var pk, rid, rawEdited string
+		var ver int64
+		var deleted bool
+		dest := []any{&editTS, &pk, &rid, &ver, &rawEdited, &deleted}
+		for i := range vals {
+			dest = append(dest, &vals[i])
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
-		for _, e := range edited {
-			st.edited[e] = true
+		_, editedAt := decodeEditedProps(rawEdited)
+		props := make(map[string]any, len(m.cols))
+		for i, c := range m.cols {
+			props[c.prop.APIName] = decodeValue(c.prop, vals[i])
 		}
-		out[pk] = st
+		out[pk] = &currentState{
+			edited:  editedAt,
+			editTS:  editTS,
+			props:   props,
+			deleted: deleted,
+		}
 	}
 	return out, rows.Err()
 }
@@ -133,10 +188,27 @@ func storedProps(m *tableMeta, row SourceRow) (map[string]any, error) {
 	return out, nil
 }
 
-// UpsertFromSource merges datasource rows into the object table inside tx. A changed object gets
-// a new _version, so actions that read it earlier fail with STALE_OBJECT and re-read; an object
-// whose values did not change keeps its version.
+func cloneMap(in map[string]any) map[string]any {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// UpsertFromSource merges datasource rows into the object table inside tx without emitting outbox
+// events (for direct store callers). Indexer uses UpsertFromSourceWith with EmitOutbox: true.
 func (s *Store) UpsertFromSource(ctx context.Context, tx DB, ont *spec.CompiledOntology, typ string, rows []SourceRow) (SyncStats, error) {
+	return s.UpsertFromSourceWith(ctx, tx, ont, typ, rows, SyncOptions{})
+}
+
+// UpsertFromSourceWith merges datasource rows into the object table inside tx. A changed object
+// gets a new _version, so actions that read it earlier fail with STALE_OBJECT and re-read; an
+// object whose values did not change keeps its version.
+func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.CompiledOntology, typ string, rows []SourceRow, opts SyncOptions) (SyncStats, error) {
 	var st SyncStats
 	m, err := sourceMeta(ont, typ)
 	if err != nil {
@@ -147,7 +219,7 @@ func (s *Store) UpsertFromSource(ctx context.Context, tx DB, ont *spec.CompiledO
 	for _, r := range rows {
 		pks = append(pks, r.PK)
 	}
-	cur, err := loadState(ctx, tx, m, pks)
+	cur, err := loadState(ctx, tx, m, pks, opts.EmitOutbox)
 	if err != nil {
 		return st, err
 	}
@@ -169,10 +241,21 @@ func (s *Store) UpsertFromSource(ctx context.Context, tx DB, ont *spec.CompiledO
 			}
 			if ok {
 				st.Inserted++
+				if opts.EmitOutbox {
+					if err := EmitObjectEdited(ctx, tx, typ, r.PK, ObjectEditedPayload{
+						Source:          OutboxSourceDatasource,
+						Op:              OpCreate,
+						OntologyVersion: ont.Version,
+						InitialSync:     opts.InitialSync,
+						ChangedFields:   ChangedFields(nil, props),
+					}); err != nil {
+						return st, err
+					}
+				}
+				cur[r.PK] = &currentState{edited: map[string]time.Time{}, props: cloneMap(props)}
 			} else {
 				st.Skipped++ // created concurrently (e.g. by an action); merged on the next run
 			}
-			cur[r.PK] = &currentState{edited: map[string]bool{}}
 			continue
 		}
 		plan := planMerge(strategy, row, state)
@@ -180,6 +263,8 @@ func (s *Store) UpsertFromSource(ctx context.Context, tx DB, ont *spec.CompiledO
 			st.Skipped++
 			continue
 		}
+		wasDeleted := state.deleted
+		before := cloneMap(state.props)
 		changed, err := updateSource(ctx, tx, m, row, plan, strategy == spec.MostRecentValue)
 		if err != nil {
 			return st, fmt.Errorf("%s/%s: %w", typ, r.PK, err)
@@ -187,6 +272,38 @@ func (s *Store) UpsertFromSource(ctx context.Context, tx DB, ont *spec.CompiledO
 		if changed {
 			st.Updated++
 			state.deleted = false
+			for _, clr := range plan.clear {
+				delete(state.edited, clr)
+			}
+			if state.props != nil {
+				for k, v := range plan.write {
+					state.props[k] = v
+				}
+			}
+			if opts.EmitOutbox {
+				if wasDeleted {
+					if err := EmitObjectEdited(ctx, tx, typ, r.PK, ObjectEditedPayload{
+						Source:          OutboxSourceDatasource,
+						Op:              OpCreate,
+						OntologyVersion: ont.Version,
+						InitialSync:     opts.InitialSync,
+						ChangedFields:   ChangedFields(nil, state.props),
+					}); err != nil {
+						return st, err
+					}
+				} else if cf := ChangedFields(before, plan.write); len(cf) > 0 {
+					if err := EmitObjectEdited(ctx, tx, typ, r.PK, ObjectEditedPayload{
+						Source:          OutboxSourceDatasource,
+						Op:              OpModify,
+						OntologyVersion: ont.Version,
+						InitialSync:     opts.InitialSync,
+						Before:          before,
+						ChangedFields:   cf,
+					}); err != nil {
+						return st, err
+					}
+				}
+			}
 		} else {
 			st.Unchanged++
 		}
@@ -241,13 +358,13 @@ func updateSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow, plan 
 		sets = append(sets, ident(c.name)+" = "+ph)
 		diffs = append(diffs, ident(c.name)+" IS DISTINCT FROM "+ph)
 	}
-	diffs = append(diffs, `"_deleted"`, `cardinality($3::text[]) > 0`)
+	diffs = append(diffs, `"_deleted"`, `EXISTS (SELECT 1 FROM unnest($3::text[]) AS k WHERE "_edited_props" ? k)`)
 	sets = append(sets,
 		`"_source_ts" = $2`,
 		`"_deleted" = false`,
 		`"_version" = "_version" + 1`,
 		`"_updated_at" = now()`,
-		`"_edited_props" = ARRAY(SELECT p FROM unnest("_edited_props") AS p WHERE NOT (p = ANY($3::text[])) ORDER BY p)`,
+		`"_edited_props" = "_edited_props" - $3::text[]`,
 	)
 	q := fmt.Sprintf(`UPDATE %s SET %s WHERE "_pk" = $1 AND (%s)`, m.ident, strings.Join(sets, ", "), strings.Join(diffs, " OR "))
 	tag, err := tx.Exec(ctx, q, args...)
@@ -271,31 +388,72 @@ WHERE "_source_ts" IS NOT NULL AND NOT "_deleted" AND %s`
 // DeleteFromSource soft-deletes objects whose source rows were deleted. Objects created only by
 // actions (no source timestamp) are never touched.
 func (s *Store) DeleteFromSource(ctx context.Context, tx DB, ont *spec.CompiledOntology, typ string, pks []string) (int, error) {
-	m, err := sourceMeta(ont, typ)
-	if err != nil {
-		return 0, err
-	}
-	tag, err := tx.Exec(ctx, fmt.Sprintf(deleteFromSource, m.ident, `"_pk" = ANY($1::text[])`), pks)
-	if err != nil {
-		return 0, err
-	}
-	return int(tag.RowsAffected()), nil
+	return s.DeleteFromSourceWith(ctx, tx, ont, typ, pks, SyncOptions{})
+}
+
+// DeleteFromSourceWith soft-deletes objects whose source rows were deleted, optionally emitting
+// unified ObjectEdited(DELETE) outbox events with before snapshots.
+func (s *Store) DeleteFromSourceWith(ctx context.Context, tx DB, ont *spec.CompiledOntology, typ string, pks []string, opts SyncOptions) (int, error) {
+	return s.deleteWhere(ctx, tx, ont, typ, `"_pk" = ANY($1::text[])`, pks, opts)
 }
 
 // MarkMissingFromSource soft-deletes source-backed objects absent from a full snapshot.
 func (s *Store) MarkMissingFromSource(ctx context.Context, tx DB, ont *spec.CompiledOntology, typ string, present []string) (int, error) {
+	return s.MarkMissingFromSourceWith(ctx, tx, ont, typ, present, SyncOptions{})
+}
+
+// MarkMissingFromSourceWith soft-deletes source-backed objects absent from a full snapshot,
+// optionally emitting unified ObjectEdited(DELETE) outbox events with before snapshots.
+func (s *Store) MarkMissingFromSourceWith(ctx context.Context, tx DB, ont *spec.CompiledOntology, typ string, present []string, opts SyncOptions) (int, error) {
+	if present == nil {
+		present = []string{}
+	}
+	return s.deleteWhere(ctx, tx, ont, typ, `NOT ("_pk" = ANY($1::text[]))`, present, opts)
+}
+
+func (s *Store) deleteWhere(ctx context.Context, tx DB, ont *spec.CompiledOntology, typ, cond string, pks []string, opts SyncOptions) (int, error) {
 	m, err := sourceMeta(ont, typ)
 	if err != nil {
 		return 0, err
 	}
-	if present == nil {
-		present = []string{}
+	if !opts.EmitOutbox {
+		tag, err := tx.Exec(ctx, fmt.Sprintf(deleteFromSource, m.ident, cond), pks)
+		if err != nil {
+			return 0, err
+		}
+		return int(tag.RowsAffected()), nil
 	}
-	tag, err := tx.Exec(ctx, fmt.Sprintf(deleteFromSource, m.ident, `NOT ("_pk" = ANY($1::text[]))`), present)
+	q := fmt.Sprintf(deleteFromSource+" RETURNING %s", m.ident, cond, m.selectList())
+	rows, err := tx.Query(ctx, q, pks)
 	if err != nil {
 		return 0, err
 	}
-	return int(tag.RowsAffected()), nil
+	var deleted []*Object
+	for rows.Next() {
+		o, err := m.scan(rows.Scan)
+		if err != nil {
+			rows.Close()
+			return 0, err
+		}
+		deleted = append(deleted, o)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, o := range deleted {
+		if err := EmitObjectEdited(ctx, tx, typ, o.Ref.PK, ObjectEditedPayload{
+			Source:          OutboxSourceDatasource,
+			Op:              OpDelete,
+			OntologyVersion: ont.Version,
+			InitialSync:     opts.InitialSync,
+			Before:          o.Props,
+			ChangedFields:   propNames(o.Props),
+		}); err != nil {
+			return 0, err
+		}
+	}
+	return len(deleted), nil
 }
 
 // CountSourced returns how many live objects of typ came from the datasource.

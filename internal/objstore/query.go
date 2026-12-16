@@ -46,19 +46,21 @@ type LinkCmp struct {
 
 // Where is the object-set filter DSL (Spec §8.3). Exactly one operator must be set.
 type Where struct {
-	And        []Where   `json:"and,omitempty"`
-	Or         []Where   `json:"or,omitempty"`
-	Not        *Where    `json:"not,omitempty"`
-	Eq         *Cmp      `json:"eq,omitempty"`
-	Gt         *Cmp      `json:"gt,omitempty"`
-	Gte        *Cmp      `json:"gte,omitempty"`
-	Lt         *Cmp      `json:"lt,omitempty"`
-	Lte        *Cmp      `json:"lte,omitempty"`
-	In         *InCmp    `json:"in,omitempty"`
-	Contains   *Cmp      `json:"contains,omitempty"`
-	StartsWith *Cmp      `json:"startsWith,omitempty"`
-	IsNull     *FieldRef `json:"isNull,omitempty"`
-	Link       *LinkCmp  `json:"link,omitempty"`
+	And               []Where               `json:"and,omitempty"`
+	Or                []Where               `json:"or,omitempty"`
+	Not               *Where                `json:"not,omitempty"`
+	Eq                *Cmp                  `json:"eq,omitempty"`
+	Gt                *Cmp                  `json:"gt,omitempty"`
+	Gte               *Cmp                  `json:"gte,omitempty"`
+	Lt                *Cmp                  `json:"lt,omitempty"`
+	Lte               *Cmp                  `json:"lte,omitempty"`
+	In                *InCmp                `json:"in,omitempty"`
+	Contains          *Cmp                  `json:"contains,omitempty"`
+	StartsWith        *Cmp                  `json:"startsWith,omitempty"`
+	IsNull            *FieldRef             `json:"isNull,omitempty"`
+	WithinDistance    *WithinDistanceCmp    `json:"withinDistance,omitempty"`
+	WithinBoundingBox *WithinBoundingBoxCmp `json:"withinBoundingBox,omitempty"`
+	Link              *LinkCmp              `json:"link,omitempty"`
 }
 
 func (w *Where) op() (string, error) {
@@ -80,6 +82,8 @@ func (w *Where) op() (string, error) {
 	add(w.Contains != nil, "contains")
 	add(w.StartsWith != nil, "startsWith")
 	add(w.IsNull != nil, "isNull")
+	add(w.WithinDistance != nil, "withinDistance")
+	add(w.WithinBoundingBox != nil, "withinBoundingBox")
 	add(w.Link != nil, "link")
 	if len(ops) != 1 {
 		return "", fmt.Errorf("%w: each condition needs exactly one operator, got %v", ErrInvalidQuery, ops)
@@ -94,15 +98,44 @@ type QueryField struct {
 }
 
 type builder struct {
-	ont    *spec.CompiledOntology
-	args   []any
-	n      int
-	fields []QueryField
+	ont     *spec.CompiledOntology
+	vis     VisMap
+	overlay *ScenarioOverlay
+	postGIS bool
+	args    []any
+	n       int
+	fields  []QueryField
 }
 
 func (b *builder) alias() string {
 	b.n++
 	return fmt.Sprintf("t%d", b.n)
+}
+
+func (b *builder) propExpr(m *tableMeta, alias, field string) (string, *spec.Property, error) {
+	if head, tail, dotted := strings.Cut(field, "."); dotted {
+		return b.structFieldExpr(m, alias, head, tail)
+	}
+	if c, ok := m.byProp[field]; ok {
+		b.fields = append(b.fields, QueryField{Type: m.ot.APIName, Field: field})
+		return ident(alias, c.name), c.prop, nil
+	}
+	if p := m.ot.Properties[field]; p != nil && p.IsDerived() {
+		b.fields = append(b.fields, QueryField{Type: m.ot.APIName, Field: field})
+		refs, _ := b.ont.DerivedSources(m.ot.APIName, field)
+		for _, r := range refs {
+			b.fields = append(b.fields, QueryField{Type: r.Type, Field: r.Field})
+		}
+		expr, err := b.derivedExpr(m, alias, p, 0)
+		if err != nil {
+			return "", nil, err
+		}
+		return expr, p, nil
+	}
+	if _, exists := m.ot.Properties[field]; exists {
+		return "", nil, fmt.Errorf("%w: property %s.%s cannot be queried", ErrInvalidQuery, m.ot.APIName, field)
+	}
+	return "", nil, fmt.Errorf("%w: unknown property %s.%s", ErrInvalidQuery, m.ot.APIName, field)
 }
 
 func (b *builder) column(m *tableMeta, field string) (column, error) {
@@ -182,13 +215,13 @@ func (b *builder) cond(m *tableMeta, alias string, w *Where, depth int) (string,
 		}
 		return "NOT COALESCE((" + s + "), FALSE)", nil // NULL comparisons count as "not matching"
 	case "isNull":
-		c, err := b.column(m, w.IsNull.Field)
+		col, _, err := b.propExpr(m, alias, w.IsNull.Field)
 		if err != nil {
 			return "", err
 		}
-		return ident(alias, c.name) + " IS NULL", nil
+		return col + " IS NULL", nil
 	case "in":
-		c, err := b.column(m, w.In.Field)
+		col, prop, err := b.propExpr(m, alias, w.In.Field)
 		if err != nil {
 			return "", err
 		}
@@ -200,15 +233,19 @@ func (b *builder) cond(m *tableMeta, alias string, w *Where, depth int) (string,
 			if v == nil {
 				return "", fmt.Errorf("%w: in() values must not be null (use isNull)", ErrInvalidQuery)
 			}
-			ph, err := b.bind(c.prop, v)
+			ph, err := b.bind(prop, v)
 			if err != nil {
 				return "", err
 			}
 			phs = append(phs, ph)
 		}
-		return ident(alias, c.name) + " IN (" + strings.Join(phs, ", ") + ")", nil
+		return col + " IN (" + strings.Join(phs, ", ") + ")", nil
 	case "link":
 		return b.link(m, alias, w.Link, depth)
+	case "withinDistance":
+		return b.geoWithinDistanceSQL(m, alias, w.WithinDistance)
+	case "withinBoundingBox":
+		return b.geoWithinBoundingBoxSQL(m, alias, w.WithinBoundingBox)
 	}
 
 	var cmp *Cmp
@@ -229,18 +266,17 @@ func (b *builder) cond(m *tableMeta, alias string, w *Where, depth int) (string,
 	case "startsWith":
 		cmp = w.StartsWith
 	}
-	c, err := b.column(m, cmp.Field)
+	col, prop, err := b.propExpr(m, alias, cmp.Field)
 	if err != nil {
 		return "", err
 	}
-	col := ident(alias, c.name)
-	base := c.prop.Type.Base
+	base := prop.Type.Base
 	switch op {
 	case "eq":
 		if cmp.Value == nil {
 			return col + " IS NULL", nil
 		}
-		ph, err := b.bind(c.prop, cmp.Value)
+		ph, err := b.bind(prop, cmp.Value)
 		if err != nil {
 			return "", err
 		}
@@ -272,12 +308,12 @@ func (b *builder) cond(m *tableMeta, alias string, w *Where, depth int) (string,
 		return col + " LIKE " + b.raw(likeEscaper.Replace(s)+"%", "") + ` ESCAPE '\'`, nil
 	}
 	if !orderable(base) {
-		return "", fmt.Errorf("%w: %s is not supported on %s (%s)", ErrInvalidQuery, op, cmp.Field, c.prop.Type)
+		return "", fmt.Errorf("%w: %s is not supported on %s (%s)", ErrInvalidQuery, op, cmp.Field, prop.Type)
 	}
 	if cmp.Value == nil {
 		return "", fmt.Errorf("%w: %s needs a value", ErrInvalidQuery, op)
 	}
-	ph, err := b.bind(c.prop, cmp.Value)
+	ph, err := b.bind(prop, cmp.Value)
 	if err != nil {
 		return "", err
 	}
@@ -287,6 +323,11 @@ func (b *builder) cond(m *tableMeta, alias string, w *Where, depth int) (string,
 func (b *builder) link(m *tableMeta, alias string, l *LinkCmp, depth int) (string, error) {
 	if depth >= MaxLinkDepth {
 		return "", fmt.Errorf("%w: link filters may be nested at most %d deep", ErrInvalidQuery, MaxLinkDepth)
+	}
+	// Support multi-hop dotted paths up to MaxLinkDepth (e.g. "aircraft.parts").
+	if head, tail, dotted := strings.Cut(l.Path, "."); dotted {
+		nested := &Where{Link: &LinkCmp{Path: tail, Where: l.Where}}
+		return b.link(m, alias, &LinkCmp{Path: head, Where: nested}, depth+1)
 	}
 	rl, err := resolveLink(b.ont, m.ot.APIName, l.Path)
 	if err != nil {
@@ -301,32 +342,14 @@ func (b *builder) link(m *tableMeta, alias string, l *LinkCmp, depth int) (strin
 	if err != nil {
 		return "", err
 	}
-	live := "NOT " + ident(t, "_deleted")
-	if isManyToMany(rl.lt) {
-		self, other := "from_pk", "to_pk"
-		if !rl.fromSide {
-			self, other = other, self
-		}
-		j := b.alias()
-		return fmt.Sprintf("EXISTS (SELECT 1 FROM %s %s JOIN %s %s ON %s = %s WHERE %s = %s AND NOT %s AND %s AND (%s))",
-			tableIdent(LinkTableName(rl.lt)), ident(j), tm.ident, ident(t), ident(t, "_pk"), ident(j, other),
-			ident(j, self), ident(alias, "_pk"), ident(j, "_deleted"), live, sub), nil
+	access, err := b.accessCond(tm, t)
+	if err != nil {
+		return "", err
 	}
-	fk := rl.lt.ForeignKey
-	if rl.fromSide == fkHolderIsFrom(rl.lt) { // this object holds the foreign key
-		fc, ok := m.byProp[fk.Property]
-		if !ok {
-			return "", fmt.Errorf("%w: foreign key %s.%s is not stored", ErrInvalidQuery, m.ot.APIName, fk.Property)
-		}
-		return fmt.Sprintf("EXISTS (SELECT 1 FROM %s %s WHERE %s = %s::text AND %s AND (%s))",
-			tm.ident, ident(t), ident(t, "_pk"), ident(alias, fc.name), live, sub), nil
+	if access != "TRUE" {
+		sub = "(" + sub + ") AND (" + access + ")"
 	}
-	fc, ok := tm.byProp[fk.Property]
-	if !ok {
-		return "", fmt.Errorf("%w: foreign key %s.%s is not stored", ErrInvalidQuery, tm.ot.APIName, fk.Property)
-	}
-	return fmt.Sprintf("EXISTS (SELECT 1 FROM %s %s WHERE %s::text = %s AND %s AND (%s))",
-		tm.ident, ident(t), ident(t, fc.name), ident(alias, "_pk"), live, sub), nil
+	return b.linkExistsSQL(m, alias, rl, tm, t, sub)
 }
 
 // OrderBy sorts search results.
@@ -338,12 +361,12 @@ type OrderBy struct {
 func (b *builder) order(m *tableMeta, alias string, ob []OrderBy) (string, error) {
 	parts := make([]string, 0, len(ob)+1)
 	for _, o := range ob {
-		c, err := b.column(m, o.Field)
+		col, prop, err := b.propExpr(m, alias, o.Field)
 		if err != nil {
 			return "", err
 		}
-		if !orderable(c.prop.Type.Base) && c.prop.Type.Base != spec.TBoolean {
-			return "", fmt.Errorf("%w: cannot sort by %s (%s)", ErrInvalidQuery, o.Field, c.prop.Type)
+		if !orderable(prop.Type.Base) && prop.Type.Base != spec.TBoolean {
+			return "", fmt.Errorf("%w: cannot sort by %s (%s)", ErrInvalidQuery, o.Field, prop.Type)
 		}
 		dir := strings.ToUpper(o.Direction)
 		if dir == "" {
@@ -352,14 +375,14 @@ func (b *builder) order(m *tableMeta, alias string, ob []OrderBy) (string, error
 		if dir != "ASC" && dir != "DESC" {
 			return "", fmt.Errorf("%w: direction must be asc or desc", ErrInvalidQuery)
 		}
-		parts = append(parts, ident(alias, c.name)+" "+dir+" NULLS LAST")
+		parts = append(parts, col+" "+dir+" NULLS LAST")
 	}
 	parts = append(parts, ident(alias, "_pk")+" ASC") // deterministic pagination
 	return strings.Join(parts, ", "), nil
 }
 
 // QueryFields validates a filter (plus extra root-type fields) and lists every property it reads,
-// including properties of linked object types.
+// including properties of linked object types and underlying sources of derived properties.
 func QueryFields(ont *spec.CompiledOntology, typ string, w *Where, extra []string) ([]QueryField, error) {
 	m, err := meta(ont, typ)
 	if err != nil {
@@ -370,7 +393,7 @@ func QueryFields(ont *spec.CompiledOntology, typ string, w *Where, extra []strin
 		return nil, err
 	}
 	for _, f := range extra {
-		if _, err := b.column(m, f); err != nil {
+		if _, _, err := b.propExpr(m, "t0", f); err != nil {
 			return nil, err
 		}
 	}
@@ -383,49 +406,28 @@ type SearchQuery struct {
 	OrderBy []OrderBy
 	Offset  int
 	Limit   int
-	// RestrictPKs, when non-nil, limits the search to those primary keys (permission push-down:
-	// the objects the caller may see). An empty, non-nil slice matches nothing.
+	// RestrictPKs, when non-nil, limits the search to those primary keys (1-phase push-down).
 	RestrictPKs []string
+	// Scope, when non-nil, limits the search by a 2-phase relational scope predicate.
+	Scope *RowScope
+	// Vis carries row-level visibility for any linked types referenced by derived properties or link filters.
+	Vis VisMap
 }
 
 // Search returns live objects matching q and whether more rows follow.
 func (s *Store) Search(ctx context.Context, ont *spec.CompiledOntology, typ string, q SearchQuery) ([]*Object, bool, error) {
-	m, err := meta(ont, typ)
+	sql, args, scanFn, limit, err := CompileSearchSQLWithOpts(ont, typ, q, ScenarioOverlayFromContext(ctx), s.PostGIS)
 	if err != nil {
 		return nil, false, err
 	}
-	limit := q.Limit
-	if limit <= 0 {
-		limit = defaultPageSize
-	}
-	if limit > MaxSearchLimit {
-		limit = MaxSearchLimit
-	}
-	if q.Offset < 0 {
-		return nil, false, fmt.Errorf("%w: negative offset", ErrInvalidQuery)
-	}
-	b := &builder{ont: ont}
-	where, err := b.cond(m, "t0", q.Where, 0)
-	if err != nil {
-		return nil, false, err
-	}
-	if q.RestrictPKs != nil {
-		where = "(" + where + ") AND " + ident("t0", "_pk") + " = ANY(" + b.raw(q.RestrictPKs, "::text[]") + ")"
-	}
-	order, err := b.order(m, "t0", q.OrderBy)
-	if err != nil {
-		return nil, false, err
-	}
-	sql := fmt.Sprintf(`SELECT %s FROM %s %s WHERE NOT %s AND (%s) ORDER BY %s LIMIT %d OFFSET %d`,
-		m.selectList(), m.ident, ident("t0"), ident("t0", "_deleted"), where, order, limit+1, q.Offset)
-	rows, err := s.db.Query(ctx, sql, b.args...)
+	rows, err := s.db.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, false, fmt.Errorf("search %s: %w", typ, err)
 	}
 	defer rows.Close()
 	var out []*Object
 	for rows.Next() {
-		o, err := m.scan(rows.Scan)
+		o, err := scanFn(rows.Scan)
 		if err != nil {
 			return nil, false, err
 		}
@@ -459,14 +461,15 @@ func MetricName(mt Metric) string {
 	return strings.ToLower(mt.Op) + "_" + mt.Field
 }
 
-// AggQuery aggregates live objects matching Where. RestrictPKs, when non-nil, limits the
-// aggregation to those primary keys (used to aggregate only objects the caller may see).
+// AggQuery aggregates live objects matching Where.
 type AggQuery struct {
 	Where       *Where
 	GroupBy     []string
 	Metrics     []Metric
 	Limit       int
 	RestrictPKs []string
+	Scope       *RowScope
+	Vis         VisMap
 }
 
 // AggRow is one aggregation group.
@@ -475,12 +478,16 @@ type AggRow struct {
 	Metrics map[string]any `json:"metrics"`
 }
 
-func valueExpr(alias string, c column) string {
+func exprCastForRead(expr string, p *spec.Property) string {
 	switch {
-	case c.prop.Type.Base == spec.TDecimal, c.prop.Type.Base == spec.TDate, isJSONType(c.prop.Type):
-		return ident(alias, c.name) + "::text"
+	case p.Type.Base == spec.TDecimal, p.Type.Base == spec.TDate, isJSONType(p.Type):
+		return "(" + expr + ")::text"
 	}
-	return ident(alias, c.name)
+	return expr
+}
+
+func valueExpr(alias string, c column) string {
+	return exprCastForRead(ident(alias, c.name), c.prop)
 }
 
 type metricCol struct {
@@ -491,112 +498,28 @@ type metricCol struct {
 
 // Aggregate computes metrics per group; the bool reports that more groups than Limit exist.
 func (s *Store) Aggregate(ctx context.Context, ont *spec.CompiledOntology, typ string, q AggQuery) ([]AggRow, bool, error) {
-	m, err := meta(ont, typ)
+	sql, args, groups, metrics, limit, err := CompileAggregateSQLWithOpts(ont, typ, q, ScenarioOverlayFromContext(ctx), s.PostGIS)
 	if err != nil {
 		return nil, false, err
 	}
-	if len(q.Metrics) == 0 {
-		q.Metrics = []Metric{{Op: "count"}}
-	}
-	limit := q.Limit
-	if limit <= 0 {
-		limit = DefaultAggLimit
-	}
-	if limit > MaxAggLimit {
-		limit = MaxAggLimit
-	}
-	b := &builder{ont: ont}
-	where, err := b.cond(m, "t0", q.Where, 0)
-	if err != nil {
-		return nil, false, err
-	}
-	if q.RestrictPKs != nil {
-		where = "(" + where + ") AND " + ident("t0", "_pk") + " = ANY(" + b.raw(q.RestrictPKs, "::text[]") + ")"
-	}
-	var sel []string
-	groups := make([]column, 0, len(q.GroupBy))
-	for _, g := range q.GroupBy {
-		c, err := b.column(m, g)
-		if err != nil {
-			return nil, false, err
-		}
-		groups = append(groups, c)
-		sel = append(sel, valueExpr("t0", c))
-	}
-	metrics := make([]metricCol, 0, len(q.Metrics))
-	seen := map[string]bool{}
-	for _, mt := range q.Metrics {
-		name := MetricName(mt)
-		if seen[name] {
-			return nil, false, fmt.Errorf("%w: duplicate metric name %q", ErrInvalidQuery, name)
-		}
-		seen[name] = true
-		op := strings.ToLower(mt.Op)
-		mc := metricCol{name: name, op: op}
-		var expr string
-		switch op {
-		case "count":
-			expr = "count(*)"
-			if mt.Field != "" {
-				c, err := b.column(m, mt.Field)
-				if err != nil {
-					return nil, false, err
-				}
-				expr = "count(" + ident("t0", c.name) + ")"
-			}
-		case "sum", "avg", "min", "max":
-			if mt.Field == "" {
-				return nil, false, fmt.Errorf("%w: %s needs a field", ErrInvalidQuery, op)
-			}
-			c, err := b.column(m, mt.Field)
-			if err != nil {
-				return nil, false, err
-			}
-			mc.prop = c.prop
-			base := c.prop.Type.Base
-			if op == "sum" || op == "avg" {
-				if !numeric(base) {
-					return nil, false, fmt.Errorf("%w: %s needs a numeric field, %s is %s", ErrInvalidQuery, op, mt.Field, c.prop.Type)
-				}
-				cast := "::double precision"
-				if base == spec.TDecimal {
-					cast = "::text" // keep decimal precision
-				}
-				expr = op + "(" + ident("t0", c.name) + ")" + cast
-			} else {
-				if !orderable(base) {
-					return nil, false, fmt.Errorf("%w: %s is not supported on %s (%s)", ErrInvalidQuery, op, mt.Field, c.prop.Type)
-				}
-				expr = op + "(" + ident("t0", c.name) + ")"
-				if base == spec.TDecimal || base == spec.TDate {
-					expr += "::text"
-				}
-			}
-		default:
-			return nil, false, fmt.Errorf("%w: unknown metric %q (count, sum, avg, min, max)", ErrInvalidQuery, mt.Op)
-		}
-		metrics = append(metrics, mc)
-		sel = append(sel, expr)
-	}
-	clause := ""
-	if len(groups) > 0 {
-		pos := make([]string, len(groups))
-		for i := range groups {
-			pos[i] = fmt.Sprint(i + 1)
-		}
-		clause = " GROUP BY " + strings.Join(pos, ", ") + " ORDER BY " + strings.Join(pos, ", ")
-	}
-	sql := fmt.Sprintf(`SELECT %s FROM %s %s WHERE NOT %s AND (%s)%s LIMIT %d`,
-		strings.Join(sel, ", "), m.ident, ident("t0"), ident("t0", "_deleted"), where, clause, limit+1)
-	rows, err := s.db.Query(ctx, sql, b.args...)
+	rows, err := s.db.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, false, fmt.Errorf("aggregate %s: %w", typ, err)
 	}
 	defer rows.Close()
+	return scanAggRows(rows, groups, metrics, limit)
+}
+
+func scanAggRows(rows interface {
+	Next() bool
+	Scan(dest ...any) error
+	Err() error
+}, groups []*spec.Property, metrics []metricCol, limit int) ([]AggRow, bool, error) {
+	nCols := len(groups) + len(metrics)
 	var out []AggRow
 	for rows.Next() {
-		vals := make([]any, len(sel))
-		dest := make([]any, len(sel))
+		vals := make([]any, nCols)
+		dest := make([]any, nCols)
 		for i := range vals {
 			dest[i] = &vals[i]
 		}
@@ -607,7 +530,7 @@ func (s *Store) Aggregate(ctx context.Context, ont *spec.CompiledOntology, typ s
 		if len(groups) > 0 {
 			row.Group = make(map[string]any, len(groups))
 			for i, g := range groups {
-				row.Group[g.prop.APIName] = decodeValue(g.prop, vals[i])
+				row.Group[g.APIName] = decodeValue(g, vals[i])
 			}
 		}
 		for j, mc := range metrics {

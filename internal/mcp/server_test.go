@@ -36,8 +36,8 @@ type fixedOnt struct{ o *spec.CompiledOntology }
 func (f fixedOnt) Active(context.Context) (*spec.CompiledOntology, error) { return f.o, nil }
 
 type call struct {
-	Method, Path, Actor, Idem string
-	Body                      map[string]any
+	Method, Path, Actor, Idem, Scenario string
+	Body                                map[string]any
 }
 
 // fakeBackend stands in for query-service and action-service.
@@ -53,7 +53,7 @@ func (f *fakeBackend) handler() http.Handler {
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &body)
 		f.mu.Lock()
-		f.calls = append(f.calls, call{r.Method, r.URL.Path, r.Header.Get("X-Actor"), r.Header.Get("Idempotency-Key"), body})
+		f.calls = append(f.calls, call{r.Method, r.URL.Path, r.Header.Get("X-Actor"), r.Header.Get("Idempotency-Key"), r.Header.Get("X-Onto-Scenario"), body})
 		failValid := f.failValid
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
@@ -68,6 +68,14 @@ func (f *fakeBackend) handler() http.Handler {
 		case strings.Contains(r.URL.Path, "/objects/WorkOrder/WO-404"):
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"errorCode":"OBJECT_NOT_FOUND","message":"object WorkOrder/WO-404 not found"}`))
+		case strings.HasSuffix(r.URL.Path, "/objectSets"):
+			_, _ = w.Write([]byte(`{"objectSetId":"os-123","resultKind":"objectType","objectType":"WorkOrder","expiresAt":"2026-11-26T07:00:00Z"}`))
+		case strings.HasSuffix(r.URL.Path, "/objectSets/search"):
+			_, _ = w.Write([]byte(`{"data":[{"type":"WorkOrder","pk":"WO-1","properties":{"status":"OPEN"}}],"ontologyVersion":3}`))
+		case strings.HasSuffix(r.URL.Path, "/objectSets/aggregate"), strings.HasSuffix(r.URL.Path, "/interfaces/StatusTracked/aggregate"):
+			_, _ = w.Write([]byte(`{"groups":[{"group":{"status":"OPEN"},"metrics":{"count":2}}],"truncated":false,"ontologyVersion":3}`))
+		case strings.HasSuffix(r.URL.Path, "/functions/estimateFleetCost/execute"):
+			_, _ = w.Write([]byte(`{"function":"estimateFleetCost","output":{"totalUsd":4200.5,"count":2},"ontologyVersion":3}`))
 		default:
 			_, _ = w.Write([]byte(`{"type":"WorkOrder","pk":"WO-1","properties":{"status":"OPEN","estimatedCost":null},"__redacted":["estimatedCost"]}`))
 		}
@@ -227,7 +235,7 @@ func TestToolsListIsGeneratedAndDeterministic(t *testing.T) {
 	for _, x := range tools {
 		names = append(names, x.(map[string]any)["name"].(string))
 	}
-	want := "ontology_describe,objects_get,objects_links,objects_search,objects_aggregate,action_validate,action_assignWorkOrder"
+	want := "ontology_describe,objects_get,objects_links,objects_search,objects_aggregate,object_sets_create,object_sets_search,object_sets_aggregate,interfaces_search,interfaces_aggregate,action_validate,action_assignWorkOrder"
 	if strings.Join(names, ",") != want {
 		t.Fatalf("tools = %v (groundAircraft is not exposed to agents)", names)
 	}
@@ -283,6 +291,49 @@ func TestReadTools(t *testing.T) {
 	}
 	if last.Body["pageSize"] != float64(100) || last.Body["objectType"] != nil || last.Body["where"] == nil {
 		t.Errorf("search body = %v (pageSize capped, objectType stripped)", last.Body)
+	}
+
+	// M2: interfaces_aggregate & object_sets_* tools
+	ifAgg := h.tool(ToolInterfaceAggregate, map[string]any{"interfaceType": "StatusTracked",
+		"groupBy": []any{"status"}, "metrics": []any{map[string]any{"op": "count"}}}, nil)
+	if ifAgg.Result["isError"] != false {
+		t.Fatalf("interfaces_aggregate = %+v", ifAgg)
+	}
+	last = h.backend.calls[len(h.backend.calls)-1]
+	if !strings.HasSuffix(last.Path, "/interfaces/StatusTracked/aggregate") || last.Body["interfaceType"] != nil || last.Body["groupBy"] == nil {
+		t.Errorf("interface aggregate call = %+v", last)
+	}
+
+	osAst := map[string]any{"searchAround": map[string]any{
+		"from": map[string]any{"base": map[string]any{"objectType": "Aircraft"}},
+		"link": "workOrders",
+	}}
+	osCreate := h.tool(ToolObjectSetCreate, map[string]any{"objectSet": osAst}, nil)
+	if osCreate.Result["isError"] != false || osCreate.Result["structuredContent"].(map[string]any)["objectSetId"] != "os-123" {
+		t.Fatalf("object_sets_create = %+v", osCreate)
+	}
+	osSearch := h.tool(ToolObjectSetSearch, map[string]any{
+		"objectSet": map[string]any{"ref": map[string]any{"objectSetId": "os-123"}},
+		"pageSize":  250,
+	}, nil)
+	if osSearch.Result["isError"] != false {
+		t.Fatalf("object_sets_search = %+v", osSearch)
+	}
+	last = h.backend.calls[len(h.backend.calls)-1]
+	if !strings.HasSuffix(last.Path, "/objectSets/search") || last.Body["pageSize"] != float64(100) {
+		t.Errorf("object_sets_search call = %+v", last)
+	}
+	osAgg := h.tool(ToolObjectSetAggregate, map[string]any{
+		"objectSet": osAst,
+		"groupBy":   []any{"status"},
+		"metrics":   []any{map[string]any{"op": "count"}},
+	}, nil)
+	if osAgg.Result["isError"] != false {
+		t.Fatalf("object_sets_aggregate = %+v", osAgg)
+	}
+	last = h.backend.calls[len(h.backend.calls)-1]
+	if !strings.HasSuffix(last.Path, "/objectSets/aggregate") || last.Body["groupBy"] == nil {
+		t.Errorf("object_sets_aggregate call = %+v", last)
 	}
 }
 
@@ -384,5 +435,112 @@ func TestConfirmationNeedsElicitationCapability(t *testing.T) {
 	}
 	if len(h.backend.applies()) != 0 {
 		t.Fatal("nothing may run")
+	}
+}
+
+func TestFunctionTypeToolsAndScenarioHeaderForwarding(t *testing.T) {
+	ont := loadOntology(t)
+	ont.ObjectTypes["Aircraft"].Properties["hangarSpec"] = &spec.Property{
+		APIName:     "hangarSpec",
+		Type:        spec.TypeRef{Base: spec.TStruct},
+		Sensitivity: spec.SensInternal,
+		FieldOrder:  []string{"bay", "maxSpanM"},
+		Fields: map[string]*spec.StructField{
+			"bay":      {APIName: "bay", Type: spec.TypeRef{Base: spec.TString}, Required: true},
+			"maxSpanM": {APIName: "maxSpanM", Type: spec.TypeRef{Base: spec.TDouble}},
+		},
+	}
+	ont.ObjectTypes["Aircraft"].PropertyOrder = append(ont.ObjectTypes["Aircraft"].PropertyOrder, "hangarSpec")
+	ont.FunctionTypes = map[string]*spec.FunctionType{
+		"estimateFleetCost": {
+			APIName:     "estimateFleetCost",
+			DisplayName: "Estimate Fleet Cost",
+			Description: "Compute estimated cost across a work order set.",
+			ParamOrder:  []string{"orders", "center", "markup"},
+			Parameters: map[string]*spec.FunctionParam{
+				"orders": {APIName: "orders", Type: spec.FunctionDataType{Kind: spec.FKindObjectSet, ObjectType: "WorkOrder"}, Required: true},
+				"center": {APIName: "center", Type: spec.FunctionDataType{Kind: spec.FKindValue, Value: spec.TypeRef{Base: spec.TGeoPoint}}},
+				"markup": {APIName: "markup", Type: spec.FunctionDataType{Kind: spec.FKindValue, Value: spec.TypeRef{Base: spec.TDouble}}},
+			},
+			Output: spec.FunctionOutput{
+				Type:       spec.FunctionDataType{Kind: spec.FKindValue, Value: spec.TypeRef{Base: spec.TStruct}},
+				FieldOrder: []string{"totalUsd", "count"},
+				Fields: map[string]*spec.StructField{
+					"totalUsd": {APIName: "totalUsd", Type: spec.TypeRef{Base: spec.TDouble}, Required: true},
+					"count":    {APIName: "count", Type: spec.TypeRef{Base: spec.TInteger}, Required: true},
+				},
+			},
+			AI: spec.FunctionAI{ExposeToAgents: true, AgentHint: "Pass an open WorkOrder objectSet."},
+		},
+		"internalOnlyFn": {
+			APIName: "internalOnlyFn",
+			Output:  spec.FunctionOutput{Type: spec.FunctionDataType{Kind: spec.FKindValue, Value: spec.TypeRef{Base: spec.TBoolean}}},
+			AI:      spec.FunctionAI{ExposeToAgents: false},
+		},
+	}
+
+	be := &fakeBackend{}
+	beSrv := httptest.NewServer(be.handler())
+	t.Cleanup(beSrv.Close)
+	s := &Server{
+		Ontologies:    fixedOnt{ont},
+		Backend:       &Backend{QueryURL: beSrv.URL, ActionURL: beSrv.URL, Ontology: "mro"},
+		Auth:          auth.HeaderAuthenticator{},
+		ConfirmSecret: []byte("0123456789abcdef0123456789abcdef"),
+	}
+	srv := httptest.NewServer(s.Routes())
+	t.Cleanup(srv.Close)
+	h := &harness{t: t, srv: srv, backend: be, now: time.Now()}
+
+	// tools/list exposes function_estimateFleetCost (readOnlyHint=true) and hides internalOnlyFn.
+	listOut := h.send("tools/list", nil, nil)
+	var foundFn bool
+	for _, x := range listOut.Result["tools"].([]any) {
+		tm := x.(map[string]any)
+		name := tm["name"].(string)
+		if name == "function_internalOnlyFn" {
+			t.Fatalf("unexposed function must not be listed")
+		}
+		if name == "function_estimateFleetCost" {
+			foundFn = true
+			if tm["annotations"].(map[string]any)["readOnlyHint"] != true {
+				t.Errorf("function tool must be read-only: %v", tm["annotations"])
+			}
+		}
+	}
+	if !foundFn {
+		t.Fatalf("function_estimateFleetCost missing from tools/list")
+	}
+
+	// ontology_describe includes functions and struct subfields.
+	descOut := h.tool(ToolDescribe, map[string]any{}, nil)
+	sc := descOut.Result["structuredContent"].(map[string]any)
+	if fns, _ := sc["functions"].([]any); len(fns) != 1 {
+		t.Fatalf("describe functions = %v", sc["functions"])
+	}
+
+	// Calling function_estimateFleetCost with X-Onto-Scenario forwards the header to query-service.
+	callArgs := map[string]any{
+		"orders": map[string]any{"base": map[string]any{"objectType": "WorkOrder"}},
+		"center": map[string]any{"lat": 31.14, "lon": 121.8},
+		"markup": 1.15,
+	}
+	fnOut := h.send("tools/call", map[string]any{"name": "function_estimateFleetCost", "arguments": callArgs},
+		map[string]string{"X-Onto-Scenario": "scn-77"})
+	if fnOut.Status != 200 || fnOut.Error != nil || fnOut.Result["isError"] != false {
+		t.Fatalf("function call = %+v", fnOut)
+	}
+	last := be.calls[len(be.calls)-1]
+	if last.Path != "/api/v1/ontologies/mro/functions/estimateFleetCost/execute" || last.Scenario != "scn-77" {
+		t.Fatalf("backend call = %+v", last)
+	}
+	if params, _ := last.Body["parameters"].(map[string]any); params["markup"] != 1.15 {
+		t.Errorf("function body = %v", last.Body)
+	}
+
+	// Calling an unexposed FunctionType returns CodeInvalidParams.
+	badOut := h.tool("function_internalOnlyFn", map[string]any{}, nil)
+	if badOut.Error == nil || badOut.Error.Code != CodeInvalidParams {
+		t.Fatalf("unexposed function call must fail: %+v", badOut)
 	}
 }

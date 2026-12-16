@@ -110,7 +110,7 @@ func setup(t *testing.T) *fixture {
 	reset := append([]string{`DROP SCHEMA IF EXISTS obj CASCADE`}, ddl...)
 	reset = append(reset,
 		`TRUNCATE edits.side_effect_run, edits.outbox, edits.object_edit, edits.action_run`,
-		`TRUNCATE automate.cursor, automate.schedule_tick, automate.run`)
+		`TRUNCATE automate.partition_cursor, automate.cursor, automate.schedule_tick, automate.run`)
 	for _, s := range reset {
 		if _, err := pool.Exec(ctx, s); err != nil {
 			t.Fatalf("%v\n%s", err, s)

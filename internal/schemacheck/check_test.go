@@ -91,3 +91,30 @@ func TestMessagesAreReadable(t *testing.T) {
 		t.Errorf("diagnostics = %v", diags)
 	}
 }
+
+func TestM2Schemas(t *testing.T) {
+	valid := []string{
+		"sharedProperties:\n  - { apiName: baseAirport, type: string, sensitivity: INTERNAL }\n",
+		"interfaceType:\n  apiName: BaseAsset\n  properties:\n    baseAirport: { sharedProperty: baseAirport, required: true }\n  links:\n    - { apiName: orders, target: WorkOrder, cardinality: MANY }\n",
+		"objectType:\n  apiName: Aircraft\n  primaryKey: tailNumber\n  titleProperty: tailNumber\n  properties:\n    tailNumber: { type: string, required: true }\n    baseAirport: { sharedProperty: baseAirport }\n    secret: { type: string, sensitivity: CONFIDENTIAL, visibleToRelation: can_ground }\n    cnt:\n      type: long\n      derived:\n        aggregate: { link: orders, op: count, where: { field: status, eq: OPEN } }\n",
+		"actionType:\n  apiName: closeOrder\n  actionLog: true\n  rules:\n    - deleteObject: { object: \"{{wo}}\" }\n",
+	}
+	for i, doc := range valid {
+		if diags := check(t, doc); len(diags) != 0 {
+			t.Errorf("valid #%d failed schema check: %v", i, diags)
+		}
+	}
+}
+
+func TestM3Schemas(t *testing.T) {
+	valid := []string{
+		"ontology:\n  apiName: mro\n  connectors:\n    cdc: { kind: kafka, dsnRef: env://KAFKA, topic: mro.events, group: ix }\n    lake: { kind: s3_parquet, bucket: mro, prefix: p/, region: us-east-1 }\n",
+		"objectType:\n  apiName: ManualDoc\n  primaryKey: docId\n  titleProperty: docId\n  properties:\n    docId: { type: string, required: true }\n    meta:\n      type: struct\n      fields:\n        hangar: { type: string, required: true }\n        coords: geopoint\n",
+		"functionType:\n  apiName: calcDelay\n  description: Compute delay\n  webhooks: [weather]\n  ai: { exposeToAgents: true }\n  parameters:\n    docs: { type: \"objectSet<ManualDoc>\", required: true }\n  output:\n    type: struct\n    fields:\n      minutes: { type: integer, required: true }\n  function: { runtime: python, ref: calc_delay }\n",
+	}
+	for i, doc := range valid {
+		if diags := check(t, doc); len(diags) != 0 {
+			t.Errorf("M3 valid #%d failed schema check: %v", i, diags)
+		}
+	}
+}

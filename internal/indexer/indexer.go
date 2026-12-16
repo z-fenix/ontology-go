@@ -31,9 +31,11 @@ var ErrDeleteGuard = errors.New("full sync would delete too many objects")
 
 // Indexer syncs datasource rows into object tables.
 type Indexer struct {
-	DB      *pgxpool.Pool // ontology database (object tables + indexer.sync_state)
-	Store   *objstore.Store
-	Sources map[string]Querier // connector name -> source database
+	DB         *pgxpool.Pool           // ontology database (object tables + indexer.sync_state)
+	Store      *objstore.Store         // object table writer
+	Sources    map[string]Querier      // connector name -> PostgreSQL source database (legacy / PG shorthand)
+	RowSources map[string]RowSource    // connector name -> dialect-neutral RowSource (postgres, mysql, s3_parquet)
+	Kafka      map[string]*KafkaSource // connector name -> pure-Go Kafka / Redpanda Debezium CDC consumer (Spec M3)
 	// FullInterval is how often a type with a timestampColumn also gets a full snapshot
 	// (to catch hard deletes). Types without a timestampColumn always sync fully.
 	FullInterval time.Duration
@@ -121,12 +123,14 @@ ON CONFLICT (ontology, source) DO UPDATE SET last_run_at = now(), last_error = E
 	}
 }
 
-func (ix *Indexer) source(connector string) (Querier, error) {
-	q, ok := ix.Sources[connector]
-	if !ok {
-		return nil, fmt.Errorf("connector %q has no source connection configured", connector)
+func (ix *Indexer) rowSource(connector string) (RowSource, error) {
+	if rs, ok := ix.RowSources[connector]; ok && rs != nil {
+		return rs, nil
 	}
-	return q, nil
+	if q, ok := ix.Sources[connector]; ok && q != nil {
+		return PostgresSource{Q: q}, nil
+	}
+	return nil, fmt.Errorf("connector %q has no source connection configured", connector)
 }
 
 // SyncObjectType syncs one object type: incrementally when it has a timestamp column and a full
@@ -144,7 +148,7 @@ func (ix *Indexer) SyncObjectType(ctx context.Context, ont *spec.CompiledOntolog
 	if err != nil {
 		return res, err
 	}
-	q, err := ix.source(ot.Datasource.Connector)
+	q, err := ix.rowSource(ot.Datasource.Connector)
 	if err != nil {
 		return res, err
 	}
@@ -156,16 +160,17 @@ func (ix *Indexer) SyncObjectType(ctx context.Context, ont *spec.CompiledOntolog
 	if interval <= 0 {
 		interval = DefaultFullInterval
 	}
+	initialSync := cur.lastFull == nil && cur.ts == nil
 	full := forceFull || plan.tsCol == "" || cur.lastFull == nil || time.Since(*cur.lastFull) > interval
 	if full {
 		res.Mode = "full"
-		res.Stats, err = ix.fullSync(ctx, ont, plan, q, source)
+		res.Stats, err = ix.fullSync(ctx, ont, plan, q, source, initialSync)
 		if err == nil {
 			metrics.SetIndexerLag(source, 0)
 		}
 	} else {
 		res.Mode = "incremental"
-		res.Stats, err = ix.incremental(ctx, ont, plan, q, source, cur)
+		res.Stats, err = ix.incremental(ctx, ont, plan, q, source, cur, initialSync)
 	}
 	ix.recordRun(ctx, ont.APIName, source, res.Stats, err)
 	if err != nil {
@@ -174,10 +179,11 @@ func (ix *Indexer) SyncObjectType(ctx context.Context, ont *spec.CompiledOntolog
 	return res, err
 }
 
-func (ix *Indexer) incremental(ctx context.Context, ont *spec.CompiledOntology, p *sourcePlan, q Querier, source string, cur cursor) (objstore.SyncStats, error) {
+func (ix *Indexer) incremental(ctx context.Context, ont *spec.CompiledOntology, p *sourcePlan, q RowSource, source string, cur cursor, initialSync bool) (objstore.SyncStats, error) {
 	var total objstore.SyncStats
+	opts := objstore.SyncOptions{EmitOutbox: true, InitialSync: initialSync}
 	for {
-		rows, err := ReadChanges(ctx, q, p, cur.ts, cur.pk, ix.batch())
+		rows, err := q.ReadChanges(ctx, p, cur.ts, cur.pk, ix.batch())
 		if err != nil || len(rows) == 0 {
 			if err == nil {
 				metrics.SetIndexerLag(source, 0) // caught up
@@ -187,7 +193,7 @@ func (ix *Indexer) incremental(ctx context.Context, ont *spec.CompiledOntology, 
 		last := rows[len(rows)-1]
 		next := cursor{ts: &last.TS, pk: last.PK}
 		err = pgx.BeginFunc(ctx, ix.DB, func(tx pgx.Tx) error {
-			st, err := ix.Store.UpsertFromSource(ctx, tx, ont, p.ot.APIName, rows)
+			st, err := ix.Store.UpsertFromSourceWith(ctx, tx, ont, p.ot.APIName, rows, opts)
 			if err != nil {
 				return err
 			}
@@ -208,22 +214,23 @@ func (ix *Indexer) incremental(ctx context.Context, ont *spec.CompiledOntology, 
 
 // fullSync reads every source row, merges it, and soft-deletes source-backed objects that are
 // gone. The whole snapshot commits in one transaction so readers never see a half-applied view.
-func (ix *Indexer) fullSync(ctx context.Context, ont *spec.CompiledOntology, p *sourcePlan, q Querier, source string) (objstore.SyncStats, error) {
+func (ix *Indexer) fullSync(ctx context.Context, ont *spec.CompiledOntology, p *sourcePlan, q RowSource, source string, initialSync bool) (objstore.SyncStats, error) {
 	var total objstore.SyncStats
 	var maxTS *time.Time
 	var maxPK string
 	present := []string{}
+	opts := objstore.SyncOptions{EmitOutbox: true, InitialSync: initialSync}
 	err := pgx.BeginFunc(ctx, ix.DB, func(tx pgx.Tx) error {
 		after := ""
 		for {
-			rows, err := ReadPage(ctx, q, p, after, ix.batch())
+			rows, err := q.ReadPage(ctx, p, after, ix.batch())
 			if err != nil {
 				return err
 			}
 			if len(rows) == 0 {
 				break
 			}
-			st, err := ix.Store.UpsertFromSource(ctx, tx, ont, p.ot.APIName, rows)
+			st, err := ix.Store.UpsertFromSourceWith(ctx, tx, ont, p.ot.APIName, rows, opts)
 			if err != nil {
 				return err
 			}
@@ -249,7 +256,7 @@ func (ix *Indexer) fullSync(ctx context.Context, ont *spec.CompiledOntology, p *
 			return fmt.Errorf("%w: %d of %d %s objects are missing from the source; rerun with force after checking it",
 				ErrDeleteGuard, gone, existing, p.ot.APIName)
 		}
-		deleted, err := ix.Store.MarkMissingFromSource(ctx, tx, ont, p.ot.APIName, present)
+		deleted, err := ix.Store.MarkMissingFromSourceWith(ctx, tx, ont, p.ot.APIName, present, opts)
 		if err != nil {
 			return err
 		}
@@ -269,11 +276,11 @@ func (ix *Indexer) SyncLinkType(ctx context.Context, ont *spec.CompiledOntology,
 	if lt == nil || lt.JoinTable == nil {
 		return res, fmt.Errorf("link type %q has no join table", name)
 	}
-	q, err := ix.source(lt.JoinTable.Connector)
+	q, err := ix.rowSource(lt.JoinTable.Connector)
 	if err != nil {
 		return res, err
 	}
-	from, to, err := ReadJoinPairs(ctx, q, lt.JoinTable)
+	from, to, err := q.ReadJoinPairs(ctx, lt.JoinTable)
 	if err == nil {
 		err = pgx.BeginFunc(ctx, ix.DB, func(tx pgx.Tx) error {
 			st, err := ix.Store.SyncLinkPairs(ctx, tx, lt, from, to, true)
@@ -291,13 +298,24 @@ func (ix *Indexer) SyncLinkType(ctx context.Context, ont *spec.CompiledOntology,
 	return res, err
 }
 
-// SyncAll syncs every datasource-backed object type, then every join table, then (if Search is
-// set) OpenSearch. A failing source is reported and does not stop the others.
+// SyncAll syncs every Kafka CDC stream connector, every tabular datasource-backed object type,
+// then every join table, then (if Search is set) OpenSearch. A failing source is reported and does not stop the others.
 func (ix *Indexer) SyncAll(ctx context.Context, ont *spec.CompiledOntology, forceFull bool) []Result {
 	var out []Result
+	for _, cname := range sortedKeys(ix.Kafka) {
+		r, err := ix.SyncKafkaConnector(ctx, ont, cname)
+		if err != nil {
+			slog.ErrorContext(ctx, "indexer: kafka cdc sync failed", "connector", cname, "err", err)
+		}
+		out = append(out, r)
+	}
 	for _, name := range sortedKeys(ont.ObjectTypes) {
-		if ont.ObjectTypes[name].Datasource == nil {
+		ot := ont.ObjectTypes[name]
+		if ot.Datasource == nil {
 			continue
+		}
+		if ont.Connectors[ot.Datasource.Connector].Kind == "kafka" {
+			continue // synced via ix.Kafka CDC stream above
 		}
 		r, err := ix.SyncObjectType(ctx, ont, name, forceFull)
 		if err != nil {

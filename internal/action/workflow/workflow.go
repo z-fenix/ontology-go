@@ -45,14 +45,23 @@ type EffectInput struct {
 	Mode      string `json:"mode"`
 }
 
+// WritebackStep describes one ordered WRITEBACK call inside a plan (1 for a single action, N for a Scenario commit).
+type WritebackStep struct {
+	Name          string `json:"name"`
+	HasCompensate bool   `json:"hasCompensate"`
+	RetryMax      int    `json:"retryMax"`
+	TimeoutMs     int    `json:"timeoutMs"`
+}
+
 // PlanSummary is what the workflow needs from the plan (kept small: it lands in history).
 type PlanSummary struct {
-	Writeback       string   `json:"writeback"`
-	HasCompensate   bool     `json:"hasCompensate"`
-	RetryMax        int      `json:"retryMax"`
-	TimeoutMs       int      `json:"timeoutMs"`
-	SideEffectCount int      `json:"sideEffectCount"`
-	SideEffectNames []string `json:"sideEffectNames"`
+	Writeback       string          `json:"writeback"`
+	HasCompensate   bool            `json:"hasCompensate"`
+	RetryMax        int             `json:"retryMax"`
+	TimeoutMs       int             `json:"timeoutMs"`
+	Writebacks      []WritebackStep `json:"writebacks,omitempty"`
+	SideEffectCount int             `json:"sideEffectCount"`
+	SideEffectNames []string        `json:"sideEffectNames"`
 }
 
 // WorkflowID returns the workflow ID for a write-back run.
@@ -112,12 +121,50 @@ func ActionWorkflow(ctx workflow.Context, in Input) (action.WritebackOutcome, er
 		return fail(ctx, rid, action.StatusFailed, "PLAN_UNAVAILABLE", err.Error())
 	}
 
-	// 1. write-back (external system first; failure leaves the ontology untouched)
-	if sum.Writeback != "" {
-		wctx := workflow.WithActivityOptions(ctx, webhookOptions(sum.RetryMax, sum.TimeoutMs))
-		err := workflow.ExecuteActivity(wctx, a.ExecuteEffect, EffectInput{rid, sum.Writeback, action.ModeWriteback}).Get(ctx, nil)
+	steps := sum.Writebacks
+	if len(steps) == 0 && sum.Writeback != "" {
+		steps = []WritebackStep{{
+			Name:          sum.Writeback,
+			HasCompensate: sum.HasCompensate,
+			RetryMax:      sum.RetryMax,
+			TimeoutMs:     sum.TimeoutMs,
+		}}
+	}
+
+	compensateReverse := func(count int, code, msg string) (action.WritebackOutcome, error) {
+		if count == 0 {
+			return fail(ctx, rid, action.StatusFailed, code, msg)
+		}
+		for i := count - 1; i >= 0; i-- {
+			if !steps[i].HasCompensate {
+				workflow.GetLogger(ctx).Error("WRITEBACK_INCONSISTENT: failure after write-back and no compensate call is defined",
+					"actionRid", rid, "webhook", steps[i].Name, "err", msg)
+				return fail(ctx, rid, action.StatusFailed, "WRITEBACK_INCONSISTENT", msg)
+			}
+		}
+		_ = workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, dbOptions), a.MarkRun, rid,
+			action.StatusCompensating, code, msg).Get(ctx, nil)
+		for i := count - 1; i >= 0; i-- {
+			st := steps[i]
+			compCtx := workflow.WithActivityOptions(ctx, webhookOptions(st.RetryMax*2, st.TimeoutMs))
+			if err := workflow.ExecuteActivity(compCtx, a.ExecuteEffect, EffectInput{rid, st.Name, action.ModeCompensate}).Get(ctx, nil); err != nil {
+				workflow.GetLogger(ctx).Error("WRITEBACK_INCONSISTENT: compensation failed", "actionRid", rid, "webhook", st.Name, "err", err)
+				return fail(ctx, rid, action.StatusFailed, "WRITEBACK_INCONSISTENT", fmt.Sprintf("failed (%s) and compensation of %s failed (%v)", msg, st.Name, err))
+			}
+		}
+		return fail(ctx, rid, action.StatusCompensated, code, msg)
+	}
+
+	// 1. write-back (external systems first; failure leaves the ontology untouched and compensates any prior steps)
+	for i, st := range steps {
+		wctx := workflow.WithActivityOptions(ctx, webhookOptions(st.RetryMax, st.TimeoutMs))
+		err := workflow.ExecuteActivity(wctx, a.ExecuteEffect, EffectInput{rid, st.Name, action.ModeWriteback}).Get(ctx, nil)
 		if err != nil {
-			return fail(ctx, rid, action.StatusFailed, ErrWritebackFailed, fmt.Sprintf("write-back %s failed: %v", sum.Writeback, err))
+			msg := fmt.Sprintf("write-back %s failed: %v", st.Name, err)
+			if i == 0 {
+				return fail(ctx, rid, action.StatusFailed, ErrWritebackFailed, msg)
+			}
+			return compensateReverse(i, ErrWritebackFailed, msg)
 		}
 	}
 
@@ -132,23 +179,8 @@ func ActionWorkflow(ctx workflow.Context, in Input) (action.WritebackOutcome, er
 	}
 	code := errorCode(cerr, ErrCommitFailed)
 
-	// 3. the external system changed but the ontology did not: compensate
-	if sum.Writeback == "" {
-		return fail(ctx, rid, action.StatusFailed, code, cerr.Error())
-	}
-	if !sum.HasCompensate {
-		workflow.GetLogger(ctx).Error("WRITEBACK_INCONSISTENT: commit failed after write-back and no compensate call is defined",
-			"actionRid", rid, "webhook", sum.Writeback, "err", cerr)
-		return fail(ctx, rid, action.StatusFailed, "WRITEBACK_INCONSISTENT", cerr.Error())
-	}
-	_ = workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, dbOptions), a.MarkRun, rid,
-		action.StatusCompensating, code, cerr.Error()).Get(ctx, nil)
-	compCtx := workflow.WithActivityOptions(ctx, webhookOptions(sum.RetryMax*2, sum.TimeoutMs))
-	if err := workflow.ExecuteActivity(compCtx, a.ExecuteEffect, EffectInput{rid, sum.Writeback, action.ModeCompensate}).Get(ctx, nil); err != nil {
-		workflow.GetLogger(ctx).Error("WRITEBACK_INCONSISTENT: compensation failed", "actionRid", rid, "err", err)
-		return fail(ctx, rid, action.StatusFailed, "WRITEBACK_INCONSISTENT", fmt.Sprintf("commit failed (%v) and compensation failed (%v)", cerr, err))
-	}
-	return fail(ctx, rid, action.StatusCompensated, code, cerr.Error())
+	// 3. external systems changed but the ontology did not: compensate all write-backs in reverse
+	return compensateReverse(len(steps), code, cerr.Error())
 }
 
 // startSideEffects starts the side-effect workflow as an abandoned child so it outlives this one.

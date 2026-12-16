@@ -22,6 +22,9 @@ const (
 	AddActionType      ChangeKind = "add_action_type"
 	DropActionType     ChangeKind = "drop_action_type"
 	ChangeActionParams ChangeKind = "change_action_params"
+	AddFunctionType    ChangeKind = "add_function_type"
+	DropFunctionType   ChangeKind = "drop_function_type"
+	ChangeFunctionSig  ChangeKind = "change_function_signature"
 	AddValueType       ChangeKind = "add_value_type"
 	DropValueType      ChangeKind = "drop_value_type"
 )
@@ -71,9 +74,18 @@ func Diff(old, new *CompiledOntology) ChangeSet {
 		func(name string) { add(AddValueType, "valueTypes."+name, false, "") },
 		func(name string) { add(DropValueType, "valueTypes."+name, true, "value type removed") })
 
-	// Object types.
+	// Object types (skip synthesized virtual types, which hold no physical obj.* tables).
 	for _, name := range sortedUnion(keys(old.ObjectTypes), keys(new.ObjectTypes)) {
 		o, no := old.ObjectTypes[name], new.ObjectTypes[name]
+		if o.IsVirtual() {
+			o = nil
+		}
+		if no.IsVirtual() {
+			no = nil
+		}
+		if o == nil && no == nil {
+			continue
+		}
 		path := "objectTypes." + name
 		switch {
 		case o == nil:
@@ -85,9 +97,22 @@ func Diff(old, new *CompiledOntology) ChangeSet {
 		}
 	}
 
-	diffMapKeys(old.LinkTypes, new.LinkTypes,
-		func(name string) { add(AddLinkType, "linkTypes."+name, false, "") },
-		func(name string) { add(DropLinkType, "linkTypes."+name, true, "link type removed") })
+	// Link types (skip synthesized virtual links).
+	for _, name := range sortedUnion(keys(old.LinkTypes), keys(new.LinkTypes)) {
+		ol, nl := old.LinkTypes[name], new.LinkTypes[name]
+		if ol.IsVirtual() {
+			ol = nil
+		}
+		if nl.IsVirtual() {
+			nl = nil
+		}
+		switch {
+		case ol == nil && nl != nil:
+			add(AddLinkType, "linkTypes."+name, false, "")
+		case ol != nil && nl == nil:
+			add(DropLinkType, "linkTypes."+name, true, "link type removed")
+		}
+	}
 
 	// Action types: add/drop non-breaking (actions hold no stored data); param changes are a warning-level change.
 	for _, name := range sortedUnion(keys(old.ActionTypes), keys(new.ActionTypes)) {
@@ -104,7 +129,35 @@ func Diff(old, new *CompiledOntology) ChangeSet {
 			}
 		}
 	}
+	// Function types: read-only compute functions hold no stored data, so changes are non-breaking.
+	for _, name := range sortedUnion(keys(old.FunctionTypes), keys(new.FunctionTypes)) {
+		o, no := old.FunctionTypes[name], new.FunctionTypes[name]
+		path := "functionTypes." + name
+		switch {
+		case o == nil:
+			add(AddFunctionType, path, false, "")
+		case no == nil:
+			add(DropFunctionType, path, false, "function type removed")
+		default:
+			if !sameFunctionSig(o, no) {
+				add(ChangeFunctionSig, path, false, "function signature changed")
+			}
+		}
+	}
 	return cs
+}
+
+func sameFunctionSig(o, no *FunctionType) bool {
+	if o.Output.Type.String() != no.Output.Type.String() || len(o.Parameters) != len(no.Parameters) {
+		return false
+	}
+	for name, p := range o.Parameters {
+		q, ok := no.Parameters[name]
+		if !ok || p.Type.String() != q.Type.String() || p.Required != q.Required {
+			return false
+		}
+	}
+	return true
 }
 
 func diffObjectType(o, no *ObjectType, path string, add func(ChangeKind, string, bool, string)) {
@@ -123,10 +176,11 @@ func diffObjectType(o, no *ObjectType, path string, add func(ChangeKind, string,
 				add(AddProperty, pp, false, "")
 			}
 		case np == nil:
-			add(DropProperty, pp, true, "property removed")
+			// Dropping a query-time derived property loses no stored user edits.
+			add(DropProperty, pp, !op.IsDerived(), "property removed")
 		default:
 			if op.Type.String() != np.Type.String() {
-				breaking := true
+				breaking := !op.IsDerived() && !np.IsDerived()
 				detail := fmt.Sprintf("type changed %s -> %s", op.Type, np.Type)
 				if numericWidening[op.Type.Base][np.Type.Base] {
 					detail += " (widening; needs castProperty migration)"
@@ -135,6 +189,9 @@ func diffObjectType(o, no *ObjectType, path string, add func(ChangeKind, string,
 			}
 			if tightened(op.Constraints, np.Constraints) {
 				add(TightenConstraint, pp, true, "constraint tightened")
+			}
+			if op.Type.Base == TStruct && np.Type.Base == TStruct && structTightened(op.Fields, np.Fields) {
+				add(TightenConstraint, pp+".fields", true, "struct field contract tightened")
 			}
 		}
 	}
@@ -163,6 +220,37 @@ func tightened(o, n Constraints) bool {
 			if !set[e] {
 				return true // a previously allowed value is no longer permitted
 			}
+		}
+	}
+	return false
+}
+
+func structTightened(o, n map[string]*StructField) bool {
+	if len(n) == 0 {
+		return false
+	}
+	if len(o) == 0 {
+		// Adding required subfields to an previously untyped struct rejects existing rows missing them.
+		for _, nf := range n {
+			if nf.Required {
+				return true
+			}
+		}
+		return false
+	}
+	for name, nf := range n {
+		of, ok := o[name]
+		if !ok {
+			if nf.Required {
+				return true
+			}
+			continue
+		}
+		if of.Type.String() != nf.Type.String() || (!of.Required && nf.Required) || tightened(of.Constraints, nf.Constraints) {
+			return true
+		}
+		if structTightened(of.Fields, nf.Fields) {
+			return true
 		}
 	}
 	return false

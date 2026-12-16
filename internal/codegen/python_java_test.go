@@ -3,6 +3,8 @@ package codegen
 import (
 	"strings"
 	"testing"
+
+	"github.com/acme/ontology/internal/spec"
 )
 
 func TestPythonSDK(t *testing.T) {
@@ -29,6 +31,14 @@ func TestPythonSDK(t *testing.T) {
 		"class WorkOrderSet(ObjectSet[WorkOrderProperties, WorkOrderField, WorkOrderLink]):",
 		"    def links_aircraft(self, pk: str, page_size: Optional[int] = None) -> Page[Aircraft]:",
 		`        return self._links(pk, "aircraft", AircraftProperties.from_json, page_size)`,
+		`    @overload` + "\n" + `    def link(self, nav: Literal["aircraft"], where: Optional[Where[AircraftField]] = None) -> Where[WorkOrderField]: ...`,
+		`    def link(self, nav: Literal["installedOn"], where: Optional[Where[AircraftField]] = None) -> Where[PartField]:`,
+		"    def hybrid_search(self, query: str, where: Optional[Where[F]] = None,",
+		`StatusTrackedField = Literal["status"]`,
+		`        self.StatusTracked: InterfaceSet[StatusTrackedProperties, StatusTrackedField] = InterfaceSet(t, "StatusTracked", StatusTrackedProperties.from_json)`,
+		"        self.interfaces = Interfaces(t)",
+		"        self.object_sets = ObjectSetsAPI(t)",
+		"class ObjectSetExpr:",
 		// required parameters are keyword-only without defaults, optional ones default to None
 		"    def apply(self, *, workOrder: str, technician: str, note: Optional[str] = None, idempotency_key: Optional[str] = None, ontology_version: Optional[int] = None) -> ActionResult:",
 		"class AssignWorkOrderParams:",
@@ -107,6 +117,13 @@ func TestJavaSDK(t *testing.T) {
 		`                    Json.lng(m.get("priority"))`,
 		"    public static final class WorkOrderSet extends ObjectSet<WorkOrderProperties, WorkOrderField, WorkOrderLink> {",
 		"        public Page<OntologyObject<AircraftProperties>> linksAircraft(String pk) {",
+		"        public Where<WorkOrderField> linkAircraft(Where<AircraftField> where) {",
+		"        public SearchResultPage<P> hybridSearch(String query, Where<F> where, Integer pageSize, Integer k, Double textWeight, Double vectorWeight) {",
+		"    public enum StatusTrackedField implements Name {",
+		"    public static final class StatusTrackedInterfaceSet extends InterfaceSet<StatusTrackedProperties, StatusTrackedField> {",
+		"        public final Interfaces interfaces;",
+		"        public final ObjectSetApi objectSets;",
+		"    public static final class ObjectSetExpr {",
 		"    public record AssignWorkOrderParams(String workOrder, String technician, String note) implements Params {",
 		`            java.util.Objects.requireNonNull(workOrder, "workOrder is required");`,
 		"    public static final class AssignWorkOrderAction extends Action<AssignWorkOrderParams> {",
@@ -150,5 +167,89 @@ func TestJavaNamesAndStrings(t *testing.T) {
 	}
 	if JavaClassName(example(t)) != "MroOntology" {
 		t.Errorf("JavaClassName = %s", JavaClassName(example(t)))
+	}
+}
+
+func TestPythonAndJavaM3Features(t *testing.T) {
+	ont := example(t)
+	ont.ObjectTypes["Aircraft"].Properties["location"] = &spec.Property{
+		APIName:     "location",
+		Type:        spec.TypeRef{Base: spec.TGeoPoint},
+		Sensitivity: spec.SensInternal,
+	}
+	ont.ObjectTypes["Aircraft"].Properties["hangarSpec"] = &spec.Property{
+		APIName:     "hangarSpec",
+		Type:        spec.TypeRef{Base: spec.TStruct},
+		Sensitivity: spec.SensInternal,
+		FieldOrder:  []string{"bay", "maxSpanM"},
+		Fields: map[string]*spec.StructField{
+			"bay":      {APIName: "bay", Type: spec.TypeRef{Base: spec.TString}, Required: true},
+			"maxSpanM": {APIName: "maxSpanM", Type: spec.TypeRef{Base: spec.TDouble}},
+		},
+	}
+	ont.ObjectTypes["Aircraft"].PropertyOrder = append(ont.ObjectTypes["Aircraft"].PropertyOrder, "location", "hangarSpec")
+	ont.FunctionTypes = map[string]*spec.FunctionType{
+		"estimateFleetCost": {
+			APIName:    "estimateFleetCost",
+			ParamOrder: []string{"orders", "center"},
+			Parameters: map[string]*spec.FunctionParam{
+				"orders": {APIName: "orders", Type: spec.FunctionDataType{Kind: spec.FKindObjectSet, ObjectType: "WorkOrder"}, Required: true},
+				"center": {APIName: "center", Type: spec.FunctionDataType{Kind: spec.FKindValue, Value: spec.TypeRef{Base: spec.TGeoPoint}}},
+			},
+			Output: spec.FunctionOutput{
+				Type:       spec.FunctionDataType{Kind: spec.FKindValue, Value: spec.TypeRef{Base: spec.TStruct}},
+				FieldOrder: []string{"totalUsd"},
+				Fields: map[string]*spec.StructField{
+					"totalUsd": {APIName: "totalUsd", Type: spec.TypeRef{Base: spec.TDouble}, Required: true},
+				},
+			},
+		},
+	}
+
+	pyBytes, err := Python(ont, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	py := string(pyBytes)
+	for _, want := range []string{
+		"class _AircraftHangarSpecReq(TypedDict):",
+		"class AircraftHangarSpec(_AircraftHangarSpecReq, total=False):",
+		`"hangarSpec.bay"`,
+		"location: Optional[GeoPoint] = None",
+		"hangarSpec: Optional[AircraftHangarSpec] = None",
+		"def within_distance(self, field: F, *, lat: float, lon: float, distance_meters: float) -> Where[F]:",
+		"class Fn_EstimateFleetCostFunction(QueryFunction):",
+		"def execute(self, *, orders: Union[ObjectSetExpr, JSONObject], center: Optional[GeoPoint] = None, ontology_version: Optional[int] = None) -> FunctionResult[Fn_EstimateFleetCostOutput]:",
+		"self.scenarios = ScenariosAPI(t)",
+		"self.attachments = AttachmentsAPI(t)",
+		"self.functions = Functions(t)",
+		"def with_scenario(self, scenario_id: str) -> OntologyClient:",
+	} {
+		if !strings.Contains(py, want) {
+			t.Errorf("generated Python M3 SDK lacks:\n  %s", want)
+		}
+	}
+
+	javaBytes, err := Java(ont, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	java := string(javaBytes)
+	for _, want := range []string{
+		`hangarSpec_bay("hangarSpec.bay")`,
+		"public record AircraftHangarSpec(String bay, Double maxSpanM) implements Params {",
+		"GeoPoint location",
+		"AircraftHangarSpec hangarSpec",
+		"public static <F extends Name> Where<F> withinDistance(F field, GeoPoint center, double distanceMeters)",
+		"public record Fn_EstimateFleetCostParams(ObjectSetExpr orders, GeoPoint center) implements Params {",
+		"public static final class Fn_EstimateFleetCostFunction extends QueryFunction<Fn_EstimateFleetCostParams, Fn_EstimateFleetCostOutput> {",
+		"public final ScenarioApi scenarios;",
+		"public final AttachmentApi attachments;",
+		"public final Functions functions;",
+		"public Client withScenario(String scenarioId) {",
+	} {
+		if !strings.Contains(java, want) {
+			t.Errorf("generated Java M3 SDK lacks:\n  %s", want)
+		}
 	}
 }

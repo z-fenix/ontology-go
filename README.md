@@ -916,18 +916,44 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 
 ## 自动化规则（automate-service）
 
-`cmd/automate-service` 执行本体里的 `automationType`：事件触发的规则轮询 `edits.outbox`，定时触发的规则按 5 段 cron 每分钟检查一次（`automate.schedule_tick` 的唯一约束保证同一时刻只执行一次，多实例也一样）。触发后以 SERVICE 身份调用目标动作，每次执行记一行 `automate.run`。
+`cmd/automate-service` 执行本体里的 `automationType`：事件触发的规则消费统一的 `edits.outbox`（同时覆盖 Action 提交与 Indexer / Debezium 源数据变更），定时触发的规则按 5 段 cron 每分钟检查一次（`automate.schedule_tick` 的唯一约束保证同一时刻只执行一次，多实例也一样）。触发后以 SERVICE 身份调用目标动作，每次执行记一行 `automate.run`。
 
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
 | `ONTO_AUTOMATE_POLL_INTERVAL` | `2s` | outbox 追平后的轮询间隔 |
 | `ONTO_AUTOMATE_SCHEDULE_TICK` | `1m` | 定时规则的检查间隔 |
+| `ONTO_AUTOMATE_PARTITIONS` | `16` | 虚拟分区数（按 `aggregate:aggregate_id` 哈希，跨副本租约认领） |
+| `ONTO_AUTOMATE_MAX_DEPTH` | `5` | 因果链最大递归深度，超限记 `FAILED`（`CYCLE_LIMIT_EXCEEDED`） |
 | `ONTO_TEMPORAL_HOSTPORT` | 不设 | 设了才能触发写回动作 |
 | `ONTO_AUTOMATE_SYNC_WAIT` | `5s` | 等待写回结果的时间 |
 
-**写回动作**：设置 `ONTO_TEMPORAL_HOSTPORT` 后，写回动作的工作流投递到和 action-service 相同的任务队列，由 action-service 的 worker 执行，所以 worker 必须在运行。自动化服务最多等 `ONTO_AUTOMATE_SYNC_WAIT`，写回还没结束就把这次执行记为 `PENDING`（需要迁移脚本 000010），最终结果看 `edits.action_run`。不设 `ONTO_TEMPORAL_HOSTPORT` 时，写回动作的执行记为 `FAILED`。
+- **风暴抑制与边沿触发**：`trigger.event` 支持 `sources: [ACTION, DATASOURCE]` 过滤来源，以及 `includeInitialSync`（默认 `false`，跳过新对象类型首次全量同步）。`condition` CEL 环境提供 `object`、`previous`、`changedFields`、`source` 与 `changed("field")` 宏（如 `changed("status") && previous.status == "ACTIVE" && object.status == "GROUNDED"`）。
+- **多副本与防死循环**：事件轮询基于 `automate.partition_cursor` 分区租约，支持多副本水平扩展且严格保持单对象事件顺序；通过 `X-Onto-Causal-Depth` 追踪自动化级联深度，达到 `ONTO_AUTOMATE_MAX_DEPTH` 自动熔断。
+- **写回动作**：设置 `ONTO_TEMPORAL_HOSTPORT` 后，写回动作的工作流投递到和 action-service 相同的任务队列，由 action-service 的 worker 执行，所以 worker 必须在运行。自动化服务最多等 `ONTO_AUTOMATE_SYNC_WAIT`，写回还没结束就把这次执行记为 `PENDING`，最终结果看 `edits.action_run`。不设 `ONTO_TEMPORAL_HOSTPORT` 时，写回动作的执行记为 `FAILED`。本地用 `make run-automate`，需要先 `make run-action`。
 
-**限制**：事件轮询器只有一个共享游标，多个实例会重复处理同一批事件，所以只跑一个副本（Helm 组件 `automate` 默认关闭，开启后是单副本、Recreate 策略）。本地用 `make run-automate`，需要先 `make run-action`。
+## M1：数据漏斗闭环、混合检索与多端 SDK 对齐
+
+- **属性级时间戳合并（`_edited_props` JSONB）**：迁移 `000011` 将 `obj.*._edited_props` 升级为 `{"prop": "<RFC3339>"}` JSONB，`MOST_RECENT_VALUE` 按单属性粒度比较源表时间戳与人工编辑时间，互不误覆盖。
+- **统一 `edits.outbox` 变更流**：`action-service` 与 `indexer`（含轮询同步与 Debezium CDC）统一发出携带 `source`、`initialSync`、`op`、`before`、`changedFields`、`causalDepth` 的 `ObjectEdited` 事件。
+- **OpenSearch 蓝绿别名演进与 RRF 混合检索**：基于 `mapping_hash` 自动识别新增字段（原地 `_mapping` 升级并回放索引）与破坏性检索变更（新建物理索引并原子切换 `_aliases`）；全文/语义检索支持标量 `where` 下推（带脱敏权限前置校验），新增 `POST /api/v1/ontologies/{ont}/objects/{type}/search/hybrid`（BM25 + k-NN 并发召回与 RRF 融合）。
+- **OpenAPI / GraphQL / MCP / 多语言 SDK 全面对齐**：TypeScript、Python、Java SDK 均支持 `textSearch` / `semanticSearch` / `hybridSearch`、`interfaces.<Interface>` 多态查询聚合以及编译期强类型的 `link.where` 目标对象字段校验；GraphQL 网关暴露 `<type>TextSearch|SemanticSearch|HybridSearch` 与 `<iface>Search|Aggregate`（含 `<Iface>Member` 联合类型内联片段）；MCP Server 补齐 `interfaces_search`、`objects_text_search`、`objects_hybrid_search`。
+
+## M2：组合式图谱语义、两阶段权限下推与零拷贝动作日志
+
+- **共享属性与 `Interfaces v2`（`UNION ALL` 全局排序与聚合）**：新增顶层 `sharedProperties` 复用属性类型、约束与敏感度（规则 `SP001`/`SP002`）；`InterfaceType` 放宽支持非标量属性与接口级 `links` 契约（`IF004`/`IM002`）。`InterfaceSearch` 与 `InterfaceAggregate` 在 PostgreSQL 内编译为参数化跨表 `UNION ALL` 查询，原生支持全局精确 `orderBy` 与跨实现类型 `groupBy` / 加权 `avg`。
+- **按调用者裁剪的查询期派生属性（Security-Trimmed `derived`）**：对象类型支持只读 `derived` 属性（1–3 跳单值关系 `select`、一对多/多对多 `aggregate` 指标、行内 `expr` 算术/字符串表达式，含环检测 `OT019` 与写保护 `AT004`）。SQL 编译器自动将目标对象的行级可见性谓词织入关联子查询，并对敏感源字段继承脱敏策略。
+- **两阶段 OpenFGA 作用域 SQL 下推与 `visibleToRelation` 动态解锁**：`authz.ScopeResolver` 静态分析 OpenFGA 授权模型与 `authz.tuples`（支持直接属性模板与 1 跳父对象外键关联），仅列举上层作用域实例并编译为关系型 SQL 谓词（`PropIn` / `PKIn` / `EXISTS`），突破 `ListObjects` 1 万 ID 上限；属性支持 `visibleToRelation` 动态关系解锁（`OT018`），并对过滤/排序/聚合自动执行防侧信道 SQL 作用域收窄。
+- **零拷贝虚拟 `[Log]` 动作日志对象**：设置 `actionLogs: true`（本体级）或 `actionLog: true`（动作级）后，编译器自动合成只读虚拟对象类型 `<Action>Log`、公共接口 `ActionLog` 及指向被修改实体类型的多对多虚拟关系，零物理冗余表直接查询 `edits.action_run` / `edits.object_edit`，严格执行审计组与发起人可见性。
+- **`ObjectSet` 集合代数与 24h TTL 句柄（迁移 `000012`）**：新增 `/api/v1/ontologies/{ont}/objectSets`（`POST` 注册 24h 临时句柄、`GET /{id}`、`POST /search`、`POST /aggregate`），支持递归 JSON AST（`base`、`ref`、`filter`、多跳与接口级 `searchAround`、`union`、`intersect`、`subtract`），并同步暴露至 OpenAPI、TypeScript/Python/Java SDK（`ObjectSetExpr` + `client.objectSets` / `client.object_sets`）、GraphQL 网关（`objectSet` / `objectSetSearch` / `objectSetAggregate`）与 MCP Server（`interfaces_aggregate`、`object_sets_create` / `search` / `aggregate`）。
+
+## M3：Copy-on-Write 推演沙箱、只读 FunctionType、多模态属性与纯 Go 连接器
+
+- **Copy-on-Write `Scenarios` 数据推演沙箱（迁移 `000013`）**：新增 `/api/v1/ontologies/{ont}/scenarios`（`POST` 创建、`GET` 列表/详情、`POST /{id}/propose`、`POST /{id}/commit`、`POST /{id}/discard`）与 `X-Onto-Scenario` 请求头。沙箱内执行 Action 拦截全部外部 `WRITEBACK` 与 `SIDE_EFFECT` 副作用，仅写入 `edits.scenario_object_overlay`、`edits.scenario_link_overlay` 与 `edits.scenario_action`；读侧在 SQL 编译期通过 `UNION ALL` Overlay 零拷贝融合基线与沙箱增量，OpenSearch 全文/语义/混合检索自动剔除沙箱已删或失配对象并补齐脏对象匹配；`Commit` 严格校验基线 `_version` 乐观锁（冲突报 `409 STALE_OBJECT`）与跨版本破坏性 Schema 变更（报 `409 SCENARIO_SCHEMA_OUTDATED`，增量版本透明前移），通过后在 Temporal 工作流中按序重放多步写回（失败逆向补偿）并原子提交至主库。
+- **只读计算函数（`FunctionType`）与受控 Webhook / 内部 OSDK 代理**：新增顶层 `functionTypes` 元模型（规则 `FT001`–`FT005`，支持标量、`struct`、`geopoint`、`array`、`objectRef<T|@Iface>`、`objectRefList`、`objectSet` 入参与强类型返回）及 `POST /api/v1/ontologies/{ont}/functions/{function}/execute`。Go、TypeScript（`registerQuery`）与 Python（`@query_function`）运行时通过单次回调令牌访问宿主声明式 Webhook 代理（未在 `webhooks:` 白名单声明一律返回 `403 WEBHOOK_NOT_DECLARED`）以及绑定当前调用者身份与 `X-Onto-Scenario` 的内部只读 OSDK 代理。
+- **两阶段 S3 附件（`attachment`）与文本抽取向量化**：新增 `POST /attachments/upload`（`staging/{uploader}/{id}` 暂存与 24h 孤儿自动清扫）、`GET /attachments/{id}` 与 `GET /attachments/{id}/download`；Action 提交引用后原子绑定至 `(object_type, pk, property)`，预签名下载 URL 严格受父对象 OpenFGA `viewer` 与属性敏感度脱敏双重门禁保护。`OT008` 扩展支持 `vector(N)` 从 `attachment` 派生（内置纯文本抽取，可选 `ONTO_TEXT_EXTRACTOR_URL` 对接 PDF/OCR）。
+- **强类型 `struct` 与空间 `geopoint`**：`struct` 支持最多 3 层强类型 `fields` 嵌套 schema 校验（`OT020`）以及 `where` / `orderBy` / `groupBy` 点号路径下推；`geopoint` 原生支持 `withinDistance` 与 `withinBoundingBox`（兼容 PostGIS `ST_DWithin`、无扩展纯 SQL WGS84 Haversine、OpenSearch `geo_distance` / `geo_bounding_box` 与内存求值器）。
+- **纯 Go 零 CGO 数据源连接器**：`indexer` 新增纯 Go TCP 协议实现的 **Kafka / Redpanda Debezium CDC 消费者**（`READ_COMMITTED` + 块级 Snappy/Gzip + `indexer.kafka_offset` 原子位点）、**MySQL 8.0 连接器**（`mysql_native_password` / `caching_sha2_password`）与 **S3 Apache Parquet 批同步连接器**（内置 Thrift Compact 页解码器），零新增第三方依赖（`go.mod` / `go.sum` 零变更）。
+- **OpenAPI / SDK / GraphQL / MCP 全栈对齐**：OpenAPI、TypeScript/Python/Java SDK（`client.scenarios`、`client.withScenario`、`client.attachments`、`client.functions.<fn>`、空间过滤算子与强类型 `struct`）、GraphQL 网关（`GeoPoint`、强类型 `struct` Object、`FunctionType` Query 字段及 `X-Onto-Scenario` 透传）与 MCP Server（`function_<apiName>` 只读工具与 `X-Onto-Scenario` 透传）全部对齐。
 
 ## 本体分支命令行（ontoctl branch）
 

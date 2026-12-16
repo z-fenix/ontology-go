@@ -219,8 +219,9 @@ components:
     pdb: { enabled: false }
     env: []
 
-  # Automations (Spec 7.2). Disabled by default. The event poller has a single shared cursor and
-  # no cross-replica locking, so run exactly one replica. Write-back actions are dispatched to
+  # Automations (Spec 7.2). Disabled by default. Outbox consumption uses leased virtual partitions
+  # (automate.partition_cursor) and schedule ticks use unique claims, so multiple replicas can run
+  # active-active while preserving per-object event order. Write-back actions are dispatched to
   # Temporal (config.temporal.hostport) and executed by action-worker, which must be enabled.
   automate:
     enabled: false
@@ -228,7 +229,7 @@ components:
     args: []
     port: 0
     replicas: 1
-    strategy: { type: Recreate }
+    strategy: { type: RollingUpdate }
     resources:
       requests: { cpu: 50m, memory: 64Mi }
       limits: { memory: 256Mi }

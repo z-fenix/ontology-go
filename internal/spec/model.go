@@ -93,8 +93,13 @@ const (
 
 // Connector is a named source system declared in ontology.yaml.
 type Connector struct {
-	Kind   string `yaml:"kind" json:"kind"`
-	DSNRef string `yaml:"dsnRef" json:"dsnRef"`
+	Kind   string `yaml:"kind" json:"kind"` // postgres | mysql | kafka | s3_parquet
+	DSNRef string `yaml:"dsnRef,omitempty" json:"dsnRef,omitempty"`
+	Topic  string `yaml:"topic,omitempty" json:"topic,omitempty"`
+	Group  string `yaml:"group,omitempty" json:"group,omitempty"`
+	Bucket string `yaml:"bucket,omitempty" json:"bucket,omitempty"`
+	Prefix string `yaml:"prefix,omitempty" json:"prefix,omitempty"`
+	Region string `yaml:"region,omitempty" json:"region,omitempty"`
 }
 
 // ValueType is a reusable constrained semantic type.
@@ -105,30 +110,99 @@ type ValueType struct {
 	Pos         SourcePos   `json:"-"`
 }
 
-// Property of an object type.
-type Property struct {
-	APIName     string      `json:"apiName"`
-	Type        TypeRef     `json:"type"`
-	Required    bool        `json:"required"`
-	ValueType   string      `json:"valueType,omitempty"`
-	Constraints Constraints `json:"constraints"`
-	Sensitivity Sensitivity `json:"sensitivity"`
-	DerivedFrom string      `json:"derivedFrom,omitempty"`
-	Column      string      `json:"column"`
-	Pos         SourcePos   `json:"-"`
+// SharedProperty is a reusable semantic property contract shared across object types and interfaces.
+type SharedProperty struct {
+	APIName     string                  `json:"apiName"`
+	DisplayName string                  `json:"displayName,omitempty"`
+	Description string                  `json:"description,omitempty"`
+	Type        TypeRef                 `json:"type"`
+	ValueType   string                  `json:"valueType,omitempty"`
+	Constraints Constraints             `json:"constraints"`
+	Sensitivity Sensitivity             `json:"sensitivity"`
+	Fields      map[string]*StructField `json:"fields,omitempty"`
+	FieldOrder  []string                `json:"fieldOrder,omitempty"`
+	Pos         SourcePos               `json:"-"`
 }
 
-// Datasource maps an object type to a source table.
-// InterfaceType is a shared property contract an object type may implement (Spec 7.2). Unlike an
-// ObjectType it has no primary key, datasource, or authz of its own: it exists only so that
-// queries and action parameters can refer to "any object with these properties" instead of one
-// concrete type. internal/query's interface search and internal/action's objectRef<@Interface>
-// parameters are the two consumers.
+// DerivedSpec computes a read-only property at query time in SQL (Spec M2).
+// Exactly one of Select, Aggregate, or Expr must be set (OT019).
+type DerivedSpec struct {
+	Select    *DerivedSelect    `yaml:"select,omitempty" json:"select,omitempty"`
+	Aggregate *DerivedAggregate `yaml:"aggregate,omitempty" json:"aggregate,omitempty"`
+	Expr      *DerivedExpr      `yaml:"expr,omitempty" json:"expr,omitempty"`
+}
+
+// DerivedSelect pulls a property across 1..3 single-valued (ONE) link hops (e.g. "aircraft").
+type DerivedSelect struct {
+	Link     string `yaml:"link" json:"link"`
+	Property string `yaml:"property" json:"property"`
+}
+
+// DerivedWhere is a scalar filter inside a DerivedAggregate.
+type DerivedWhere struct {
+	Field string `yaml:"field" json:"field"`
+	Eq    any    `yaml:"eq,omitempty" json:"eq,omitempty"`
+	In    []any  `yaml:"in,omitempty" json:"in,omitempty"`
+}
+
+// DerivedAggregate computes an aggregate metric over linked objects (1:N or M:N).
+type DerivedAggregate struct {
+	Link     string        `yaml:"link" json:"link"`
+	Op       string        `yaml:"op" json:"op"` // count | sum | avg | min | max
+	Property string        `yaml:"property,omitempty" json:"property,omitempty"`
+	Where    *DerivedWhere `yaml:"where,omitempty" json:"where,omitempty"`
+}
+
+// DerivedExpr evaluates a deterministic SQL scalar arithmetic or string operation over same-row properties and literals.
+type DerivedExpr struct {
+	Op   string           `yaml:"op" json:"op"` // add | sub | mul | div | concat | coalesce
+	Args []DerivedOperand `yaml:"args" json:"args"`
+}
+
+// DerivedOperand is either a same-row property reference or a scalar literal.
+type DerivedOperand struct {
+	Property string `yaml:"property,omitempty" json:"property,omitempty"`
+	Literal  any    `yaml:"literal,omitempty" json:"literal,omitempty"`
+}
+
+// Property of an object type or interface type.
+type Property struct {
+	APIName           string                  `json:"apiName"`
+	Type              TypeRef                 `json:"type"`
+	Required          bool                    `json:"required"`
+	SharedProperty    string                  `json:"sharedProperty,omitempty"`
+	ValueType         string                  `json:"valueType,omitempty"`
+	Constraints       Constraints             `json:"constraints"`
+	Sensitivity       Sensitivity             `json:"sensitivity"`
+	VisibleToRelation string                  `json:"visibleToRelation,omitempty"`
+	DerivedFrom       string                  `json:"derivedFrom,omitempty"`
+	Derived           *DerivedSpec            `json:"derived,omitempty"`
+	Fields            map[string]*StructField `json:"fields,omitempty"`
+	FieldOrder        []string                `json:"fieldOrder,omitempty"`
+	Column            string                  `json:"column"`
+	Pos               SourcePos               `json:"-"`
+}
+
+// IsDerived reports whether p is a query-time SQL derived property (not materialized in obj.*).
+func (p *Property) IsDerived() bool { return p != nil && p.Derived != nil }
+
+// InterfaceLink is a relationship requirement declared on an InterfaceType (Interfaces v2).
+// Target is either a concrete ObjectType name or "@<InterfaceName>".
+type InterfaceLink struct {
+	APIName     string      `yaml:"apiName" json:"apiName"`
+	Target      string      `yaml:"target" json:"target"`
+	Cardinality Cardinality `yaml:"cardinality" json:"cardinality"`
+}
+
+// InterfaceType is a shared property and link contract an object type may implement (Spec 7.2).
+// Unlike an ObjectType it has no primary key, datasource, or authz of its own: it exists only so
+// that queries, object sets, and action parameters can refer to "any object satisfying this contract".
 type InterfaceType struct {
 	APIName       string               `json:"apiName"`
 	DisplayName   string               `json:"displayName"`
 	Properties    map[string]*Property `json:"properties"`
 	PropertyOrder []string             `json:"propertyOrder"`
+	Links         []InterfaceLink      `json:"links,omitempty"`
 	Pos           SourcePos            `json:"-"`
 }
 
@@ -180,6 +254,33 @@ func (ot *ObjectType) ImplementsInterface(name string) bool {
 // implementsInterface is the package-local function form, for callers that only have *ObjectType.
 func implementsInterface(ot *ObjectType, name string) bool { return ot.ImplementsInterface(name) }
 
+// VirtualKind identifies how a read-only virtual ObjectType or LinkType is backed in SQL.
+type VirtualKind string
+
+const (
+	// VirtualActionLog maps an ObjectType or LinkType directly onto edits.action_run / edits.object_edit.
+	VirtualActionLog VirtualKind = "action_log"
+)
+
+// VirtualObject marks a compiler-synthesized read-only ObjectType (e.g. [Log] AssignWorkOrderLog).
+type VirtualObject struct {
+	Kind       VirtualKind `json:"kind"`
+	ActionType string      `json:"actionType,omitempty"`
+}
+
+// VirtualLink marks a compiler-synthesized read-only LinkType (e.g. AssignWorkOrderLog <-> WorkOrder).
+type VirtualLink struct {
+	Kind       VirtualKind `json:"kind"`
+	ActionType string      `json:"actionType,omitempty"`
+	ObjectType string      `json:"objectType,omitempty"`
+}
+
+// IsVirtual reports whether ot is a synthesized read-only virtual object type (no physical obj.* table).
+func (ot *ObjectType) IsVirtual() bool { return ot != nil && ot.Virtual != nil }
+
+// IsVirtual reports whether lt is a synthesized read-only virtual link type (no physical link table).
+func (lt *LinkType) IsVirtual() bool { return lt != nil && lt.Virtual != nil }
+
 // ObjectType is a business entity type.
 type ObjectType struct {
 	// Implements lists the interface types (Spec 7.2) this object type satisfies. Every property
@@ -199,9 +300,10 @@ type ObjectType struct {
 	// Search configures OpenSearch indexing (Spec 4.2). nil means this type is never indexed.
 	// Vector fields need no entry here: they are ordinary vector(N) properties with derivedFrom
 	// (see TVector) — this only covers full-text.
-	Search    *SearchConfig `json:"search,omitempty"`
-	TableName string        `json:"tableName"`
-	Pos       SourcePos     `json:"-"`
+	Search    *SearchConfig  `json:"search,omitempty"`
+	Virtual   *VirtualObject `json:"virtual,omitempty"`
+	TableName string         `json:"tableName"`
+	Pos       SourcePos      `json:"-"`
 }
 
 // SearchConfig turns on OpenSearch indexing for an object type (Spec 4.2).
@@ -225,6 +327,9 @@ const IndexSensitivityMax = SensInternal
 
 // Indexable reports whether p may be written to the search index at all.
 func (p *Property) Indexable() bool {
+	if p.IsDerived() {
+		return false
+	}
 	switch p.Sensitivity {
 	case "", SensPublic, SensInternal:
 		return true
@@ -263,31 +368,36 @@ type JoinTable struct {
 
 // LinkType is a relationship between two object types.
 type LinkType struct {
-	RID        string      `json:"rid,omitempty"`
-	APIName    string      `json:"apiName"`
-	From       LinkSide    `json:"from"`
-	To         LinkSide    `json:"to"`
-	ForeignKey *ForeignKey `json:"foreignKey,omitempty"`
-	JoinTable  *JoinTable  `json:"joinTable,omitempty"`
-	Pos        SourcePos   `json:"-"`
+	RID        string       `json:"rid,omitempty"`
+	APIName    string       `json:"apiName"`
+	From       LinkSide     `json:"from"`
+	To         LinkSide     `json:"to"`
+	ForeignKey *ForeignKey  `json:"foreignKey,omitempty"`
+	JoinTable  *JoinTable   `json:"joinTable,omitempty"`
+	Virtual    *VirtualLink `json:"virtual,omitempty"`
+	Pos        SourcePos    `json:"-"`
 }
 
 // CompiledOntology is the unit stored and distributed by OMS.
 type CompiledOntology struct {
-	APIName     string                 `json:"apiName"`
-	DisplayName string                 `json:"displayName"`
-	Version     int64                  `json:"version"`
-	GitCommit   string                 `json:"gitCommit,omitempty"`
-	Connectors  map[string]Connector   `json:"connectors"`
-	ValueTypes  map[string]*ValueType  `json:"valueTypes"`
-	ObjectTypes map[string]*ObjectType `json:"objectTypes"`
-	LinkTypes   map[string]*LinkType   `json:"linkTypes"`
-	ActionTypes map[string]*ActionType `json:"actionTypes"`
-	Webhooks    map[string]*Webhook    `json:"webhooks"`
-	Migrations  []Migration            `json:"migrations,omitempty"`
-	Checksum    string                 `json:"checksum,omitempty"`
+	APIName          string                     `json:"apiName"`
+	DisplayName      string                     `json:"displayName"`
+	Version          int64                      `json:"version"`
+	GitCommit        string                     `json:"gitCommit,omitempty"`
+	ActionLogs       bool                       `json:"actionLogs,omitempty"`
+	Connectors       map[string]Connector       `json:"connectors"`
+	ValueTypes       map[string]*ValueType      `json:"valueTypes"`
+	SharedProperties map[string]*SharedProperty `json:"sharedProperties,omitempty"`
+	ObjectTypes      map[string]*ObjectType     `json:"objectTypes"`
+	LinkTypes        map[string]*LinkType       `json:"linkTypes"`
+	ActionTypes      map[string]*ActionType     `json:"actionTypes"`
+	Webhooks         map[string]*Webhook        `json:"webhooks"`
+	Migrations       []Migration                `json:"migrations,omitempty"`
+	Checksum         string                     `json:"checksum,omitempty"`
 	// InterfaceTypes holds the interface types object types may implement (Spec 7.2).
 	InterfaceTypes map[string]*InterfaceType `json:"interfaceTypes,omitempty"`
+	// FunctionTypes holds read-only compute functions (Spec M3).
+	FunctionTypes map[string]*FunctionType `json:"functionTypes,omitempty"`
 	// Automations holds event- and schedule-triggered rules (Spec 7.2's Automate).
 	Automations map[string]*AutomationType `json:"automations,omitempty"`
 }
@@ -308,9 +418,11 @@ type AutomationTrigger struct {
 // that already has internal/expr, not inside Compile). compileAutomation only checks that
 // Condition's {{ }} markers, if any are mistakenly used (CEL does not use them), are balanced.
 type AutomationEvent struct {
-	ObjectType string `json:"objectType" yaml:"objectType"`
-	On         string `json:"on"` // CREATE | MODIFY | DELETE
-	Condition  string `json:"condition,omitempty"`
+	ObjectType         string   `json:"objectType" yaml:"objectType"`
+	On                 string   `json:"on"` // CREATE | MODIFY | DELETE
+	Condition          string   `json:"condition,omitempty"`
+	Sources            []string `json:"sources,omitempty" yaml:"sources,omitempty"` // ACTION | DATASOURCE (empty = both)
+	IncludeInitialSync bool     `json:"includeInitialSync,omitempty" yaml:"includeInitialSync,omitempty"`
 }
 
 // AutomationSchedule runs an AutomationType on a cron schedule (standard 5-field cron syntax).

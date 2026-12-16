@@ -130,19 +130,20 @@ func (ix *Indexer) ApplyEvent(ctx context.Context, ont *spec.CompiledOntology, c
 			return false, err
 		}
 		return true, pgx.BeginFunc(ctx, ix.DB, func(tx pgx.Tx) error {
+			opts := objstore.SyncOptions{EmitOutbox: true, InitialSync: ev.Op == "r"}
 			if ev.Op == "d" {
 				r, err := rowFromColumns(p, ev.Before, ev.TS)
 				if err != nil {
 					return err
 				}
-				_, err = ix.Store.DeleteFromSource(ctx, tx, ont, name, []string{r.PK})
+				_, err = ix.Store.DeleteFromSourceWith(ctx, tx, ont, name, []string{r.PK}, opts)
 				return err
 			}
 			r, err := rowFromColumns(p, ev.After, ev.TS)
 			if err != nil {
 				return err
 			}
-			_, err = ix.Store.UpsertFromSource(ctx, tx, ont, name, []objstore.SourceRow{r})
+			_, err = ix.Store.UpsertFromSourceWith(ctx, tx, ont, name, []objstore.SourceRow{r}, opts)
 			return err
 		})
 	}

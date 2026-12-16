@@ -14,10 +14,18 @@ import (
 	"github.com/acme/ontology/internal/platform/obs"
 )
 
-// forwardedHeaders carry the caller's identity to the backend services, which perform all
-// authentication and authorization. Authorization holds an OIDC bearer token in production;
-// the X-Actor headers are honored only by backends running with ONTO_AUTH_DEV_HEADERS.
-var forwardedHeaders = []string{"Authorization", "X-Actor", "X-Actor-Kind", "X-On-Behalf-Of", "X-Actor-Groups"}
+// forwardedHeaders carry the caller's identity and read/sandbox context to the backend services,
+// which perform all authentication and authorization. Authorization holds an OIDC bearer token in
+// production; the X-Actor headers are honored only by backends running with ONTO_AUTH_DEV_HEADERS.
+var forwardedHeaders = []string{
+	"Authorization",
+	"X-Actor",
+	"X-Actor-Kind",
+	"X-On-Behalf-Of",
+	"X-Actor-Groups",
+	"X-Onto-Scenario",
+	"X-Onto-Consistency",
+}
 
 // Backend calls query-service and action-service on behalf of the MCP caller.
 type Backend struct {
@@ -114,8 +122,44 @@ func (b *Backend) objectsPath(parts ...string) string {
 	return p
 }
 
+func (b *Backend) interfacesPath(parts ...string) string {
+	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/interfaces"
+	for _, s := range parts {
+		p += "/" + url.PathEscape(s)
+	}
+	return p
+}
+
+func (b *Backend) objectSetsPath(parts ...string) string {
+	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/objectSets"
+	for _, s := range parts {
+		p += "/" + url.PathEscape(s)
+	}
+	return p
+}
+
 func (b *Backend) actionPath(action, op string) string {
 	return "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/actions/" + url.PathEscape(action) + "/" + op
+}
+
+func (b *Backend) functionPath(fn string) string {
+	return "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/functions/" + url.PathEscape(fn) + "/execute"
+}
+
+func (b *Backend) scenariosPath(parts ...string) string {
+	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/scenarios"
+	for _, s := range parts {
+		p += "/" + url.PathEscape(s)
+	}
+	return p
+}
+
+func (b *Backend) attachmentsPath(parts ...string) string {
+	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/attachments"
+	for _, s := range parts {
+		p += "/" + url.PathEscape(s)
+	}
+	return p
 }
 
 // GetObject reads one object.
@@ -142,9 +186,49 @@ func (b *Backend) Aggregate(ctx context.Context, h http.Header, typ string, body
 	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectsPath(typ, "aggregate"), body, nil)
 }
 
+// TextSearch runs a full-text search over search.textFields (Spec 4.2).
+func (b *Backend) TextSearch(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectsPath(typ, "search", "text"), body, nil)
+}
+
 // SemanticSearch runs a vector (k-NN) search (Spec 4.2).
 func (b *Backend) SemanticSearch(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error) {
 	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectsPath(typ, "search", "semantic"), body, nil)
+}
+
+// HybridSearch runs a combined BM25 + vector k-NN search fused via RRF.
+func (b *Backend) HybridSearch(ctx context.Context, h http.Header, typ string, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectsPath(typ, "search", "hybrid"), body, nil)
+}
+
+// InterfaceSearch searches across every object type implementing iface.
+func (b *Backend) InterfaceSearch(ctx context.Context, h http.Header, iface string, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.interfacesPath(iface, "search"), body, nil)
+}
+
+// InterfaceAggregate aggregates across every object type implementing iface.
+func (b *Backend) InterfaceAggregate(ctx context.Context, h http.Header, iface string, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.interfacesPath(iface, "aggregate"), body, nil)
+}
+
+// CreateObjectSet registers a composable ObjectSet AST and returns a 24h-TTL handle.
+func (b *Backend) CreateObjectSet(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectSetsPath(), body, nil)
+}
+
+// GetObjectSet reads a registered 24h-TTL ObjectSet handle.
+func (b *Backend) GetObjectSet(ctx context.Context, h http.Header, id string) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodGet, b.QueryURL, b.objectSetsPath(id), nil, nil)
+}
+
+// ObjectSetSearch executes a search over an inline or handle-referenced ObjectSet AST.
+func (b *Backend) ObjectSetSearch(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectSetsPath("search"), body, nil)
+}
+
+// ObjectSetAggregate executes an aggregation over an inline or handle-referenced ObjectSet AST.
+func (b *Backend) ObjectSetAggregate(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectSetsPath("aggregate"), body, nil)
 }
 
 // Validate checks an action's parameters and submission criteria without writing anything.
@@ -159,4 +243,53 @@ func (b *Backend) Apply(ctx context.Context, h http.Header, action string, param
 		extra["Idempotency-Key"] = idemKey
 	}
 	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.actionPath(action, "apply"), map[string]any{"parameters": params}, extra)
+}
+
+// ExecuteFunction invokes a read-only FunctionType on query-service.
+func (b *Backend) ExecuteFunction(ctx context.Context, h http.Header, fn string, params map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.functionPath(fn), map[string]any{"parameters": params}, nil)
+}
+
+// CreateScenario opens a Copy-on-Write sandbox scenario on action-service.
+func (b *Backend) CreateScenario(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.scenariosPath(), body, nil)
+}
+
+// ListScenarios lists Copy-on-Write scenarios visible to the caller, optionally filtered by status.
+func (b *Backend) ListScenarios(ctx context.Context, h http.Header, status string) (map[string]any, error) {
+	p := b.scenariosPath()
+	if status != "" {
+		p += "?status=" + url.QueryEscape(status)
+	}
+	return b.call(ctx, h, http.MethodGet, b.ActionURL, p, nil, nil)
+}
+
+// GetScenario reads a scenario's metadata, accumulated CoW edits, and recorded actions.
+func (b *Backend) GetScenario(ctx context.Context, h http.Header, id string) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodGet, b.ActionURL, b.scenariosPath(id), nil, nil)
+}
+
+// ProposeScenario transitions an OPEN scenario into PENDING_APPROVAL.
+func (b *Backend) ProposeScenario(ctx context.Context, h http.Header, id string) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.scenariosPath(id, "propose"), map[string]any{}, nil)
+}
+
+// CommitScenario merges a scenario's CoW delta into the base store and replays deferred side effects.
+func (b *Backend) CommitScenario(ctx context.Context, h http.Header, id string) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.scenariosPath(id, "commit"), map[string]any{}, nil)
+}
+
+// DiscardScenario discards an uncommitted scenario without altering the base store.
+func (b *Backend) DiscardScenario(ctx context.Context, h http.Header, id string) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.scenariosPath(id, "discard"), map[string]any{}, nil)
+}
+
+// GetAttachment reads attachment metadata from query-service.
+func (b *Backend) GetAttachment(ctx context.Context, h http.Header, id string) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodGet, b.QueryURL, b.attachmentsPath(id), nil, nil)
+}
+
+// DownloadAttachment obtains a short-lived presigned S3 download URL gated on parent-object visibility.
+func (b *Backend) DownloadAttachment(ctx context.Context, h http.Header, id string) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodGet, b.QueryURL, b.attachmentsPath(id, "download"), nil, nil)
 }

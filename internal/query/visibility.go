@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
 )
@@ -14,10 +15,10 @@ import (
 // Permission-filtering strategies, reported as "visibility" in responses and in metrics.
 //
 //   - none: the object type has no authz block; nothing is filtered.
-//   - pushdown: the caller's visible set came from OpenFGA ListObjects and is applied in SQL
-//     (pk = ANY(...)), so pagination, sorting and aggregation are exact and unbounded by MaxScan.
+//   - pushdown: the caller's visible set or 2-phase relational scope came from OpenFGA and is
+//     applied directly in SQL, so pagination, sorting and aggregation are exact and unbounded by MaxScan.
 //   - per_object: one Check per candidate row (ListObjects unavailable, or its result too large or
-//     possibly truncated); searches read at most MaxScan candidates per page.
+//     possibly truncated and no static 2-phase scope reduction applies); searches read at most MaxScan candidates per page.
 const (
 	VisibilityNone      = "none"
 	VisibilityPushdown  = "pushdown"
@@ -27,8 +28,10 @@ const (
 // visibility is the strategy chosen for one read.
 type visibility struct {
 	strategy string
-	// set is the caller's visible set (pushdown only).
+	// set is the caller's visible PK set (1-phase pushdown).
 	set *authz.Visible
+	// scope is a 2-phase relational SQL scope predicate (or virtual [Log] audit predicate).
+	scope *objstore.RowScope
 }
 
 // ids returns the visible primary keys (non-nil, so an empty set matches nothing in SQL).
@@ -39,27 +42,100 @@ func (v visibility) ids() []string {
 	return v.set.IDs
 }
 
-// visibilityFor picks the strategy for reading objects of ot. Agents see the intersection of
-// what they and the user they act for may see (Spec §8.2); an agent acting for nobody sees
-// nothing protected.
+func (v visibility) toTypeAccess() (objstore.TypeAccess, bool) {
+	switch v.strategy {
+	case VisibilityNone:
+		return objstore.TypeAccess{All: true}, true
+	case VisibilityPushdown:
+		if v.scope != nil {
+			return objstore.TypeAccess{Scope: v.scope}, true
+		}
+		return objstore.TypeAccess{PKs: v.ids()}, true
+	default:
+		return objstore.TypeAccess{}, false
+	}
+}
+
+func callerUsers(c Caller) ([]string, bool) {
+	if c.Kind == "AGENT" {
+		if c.OnBehalfOf == "" {
+			return nil, false
+		}
+		return []string{"user:" + c.ID, "user:" + c.OnBehalfOf}, true
+	}
+	return []string{"user:" + c.ID}, true
+}
+
+func (s *Service) isAuditor(c Caller) bool {
+	for _, g := range c.Groups {
+		for _, ag := range s.AuditGroups {
+			if g == ag {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Service) virtualLogScope(c Caller) visibility {
+	if s.isAuditor(c) {
+		return visibility{strategy: VisibilityNone}
+	}
+	sc := objstore.RowScope{
+		Or: []objstore.RowScope{
+			{PropIn: &objstore.PropInScope{Property: "actorId", Values: []string{c.ID}}},
+			{PropIn: &objstore.PropInScope{Property: "onBehalfOf", Values: []string{c.ID}}},
+		},
+	}
+	return visibility{strategy: VisibilityPushdown, scope: &sc}
+}
+
+// sqlVisibilityFor picks the SQL filtering strategy for ot: virtual [Log] audit rules first, then
+// 2-phase relational OpenFGA scope pushdown (unbounded by MaxIDs), then 1-phase ListObjects PK
+// pushdown, and finally per_object.
+func (s *Service) sqlVisibilityFor(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType) visibility {
+	if ot.IsVirtual() && ot.Virtual.Kind == spec.VirtualActionLog {
+		return s.virtualLogScope(c)
+	}
+	if ot.Authz == nil {
+		return visibility{strategy: VisibilityNone}
+	}
+	if s.Visible != nil && s.FGAModel != nil {
+		users, ok := callerUsers(c)
+		if !ok {
+			none := objstore.RowScope{None: true}
+			return visibility{strategy: VisibilityPushdown, scope: &none}
+		}
+		sr := &authz.ScopeResolver{Model: s.FGAModel, Visible: s.Visible, Direct: s.DirectTuples}
+		if pred, resolved, err := sr.Resolve(ctx, ont, ot, "viewer", users); err == nil && resolved {
+			return visibility{strategy: VisibilityPushdown, scope: &pred}
+		}
+	}
+	return s.visibilityFor(ctx, c, ot)
+}
+
+// visibilityFor picks the 1-phase PK pushdown or per_object strategy (used by OpenSearch and when
+// no OpenFGA model is loaded for 2-phase SQL scope compilation).
 func (s *Service) visibilityFor(ctx context.Context, c Caller, ot *spec.ObjectType) visibility {
+	if ot.IsVirtual() && ot.Virtual.Kind == spec.VirtualActionLog {
+		if s.isAuditor(c) {
+			return visibility{strategy: VisibilityNone}
+		}
+		return visibility{strategy: VisibilityPerObject}
+	}
 	if ot.Authz == nil {
 		return visibility{strategy: VisibilityNone}
 	}
 	if s.Visible == nil {
 		return visibility{strategy: VisibilityPerObject}
 	}
-	users := []string{"user:" + c.ID}
-	if c.Kind == "AGENT" {
-		if c.OnBehalfOf == "" {
-			return visibility{strategy: VisibilityPushdown, set: authz.NewVisible(nil)}
-		}
-		users = append(users, "user:"+c.OnBehalfOf)
+	users, ok := callerUsers(c)
+	if !ok {
+		return visibility{strategy: VisibilityPushdown, set: authz.NewVisible(nil)}
 	}
 	set, err := s.Visible.For(ctx, users, "viewer", ot.Authz.FGAType)
 	switch {
 	case err != nil:
-		// Per-object checks hit the same backend and fail closed if it is really down.
 		slog.WarnContext(ctx, "list objects failed; checking objects one by one", "type", ot.APIName, "err", err)
 		metrics.CountPushdownFallback("error")
 		return visibility{strategy: VisibilityPerObject}

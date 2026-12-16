@@ -26,6 +26,10 @@
         "displayName": {
           "type": "string"
         },
+        "actionLogs": {
+          "type": "boolean",
+          "description": "Synthesize zero-copy virtual [<Action>Log] object types and ActionLog interface for all action types."
+        },
         "connectors": {
           "type": "object",
           "description": "Datasource connectors by name.",
@@ -39,11 +43,29 @@
               "kind": {
                 "type": "string",
                 "examples": [
-                  "postgres"
+                  "postgres",
+                  "mysql",
+                  "kafka",
+                  "s3_parquet"
                 ]
               },
               "dsnRef": {
                 "$ref": "common.schema.json#/$defs/secretRef"
+              },
+              "topic": {
+                "type": "string"
+              },
+              "group": {
+                "type": "string"
+              },
+              "bucket": {
+                "type": "string"
+              },
+              "prefix": {
+                "type": "string"
+              },
+              "region": {
+                "type": "string"
               }
             }
           }

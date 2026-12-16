@@ -9,11 +9,14 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/acme/ontology/internal/action"
+	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
@@ -23,6 +26,7 @@ import (
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/query"
 	"github.com/acme/ontology/internal/search"
+	"github.com/acme/ontology/internal/webhook"
 )
 
 const service = "query-service"
@@ -62,9 +66,18 @@ func main() {
 		fatal("ONTO_CLEARANCE_GROUPS", err)
 	}
 	var az authz.Authorizer
+	var fgaModel *authz.Model
+	var directTuples authz.DirectTupleReader
 	switch {
 	case os.Getenv("ONTO_FGA_URL") != "":
-		az = authz.NewOpenFGA(os.Getenv("ONTO_FGA_URL"), mustEnv("ONTO_FGA_STORE_ID"), os.Getenv("ONTO_FGA_MODEL_ID"))
+		fga := authz.NewOpenFGA(os.Getenv("ONTO_FGA_URL"), mustEnv("ONTO_FGA_STORE_ID"), os.Getenv("ONTO_FGA_MODEL_ID"))
+		if m, err := fga.LoadModel(ctx); err != nil {
+			slog.Warn("cannot load OpenFGA model for 2-phase SQL scope push-down; using 1-phase ListObjects", "err", err)
+		} else {
+			fgaModel = m
+			directTuples = fga
+		}
+		az = fga
 	case os.Getenv("ONTO_AUTHZ_ALLOW_ALL") == "true":
 		slog.Warn("authorization disabled (ONTO_AUTHZ_ALLOW_ALL=true); development only")
 		az = authz.AllowAll{}
@@ -79,16 +92,80 @@ func main() {
 	}
 	if visible != nil {
 		go authz.ListenInvalidations(ctx, func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }, visible)
-		slog.Info("permission push-down enabled", "maxIds", visible.MaxIDs, "cacheTtl", visible.TTL)
+		slog.Info("permission push-down enabled", "maxIds", visible.MaxIDs, "cacheTtl", visible.TTL, "twoPhaseScope", fgaModel != nil)
 	}
 
+	var auditGroups []string
+	for _, g := range strings.Split(os.Getenv("ONTO_AUDIT_GROUPS"), ",") {
+		if g = strings.TrimSpace(g); g != "" {
+			auditGroups = append(auditGroups, g)
+		}
+	}
+
+	store := objstore.New(pool)
+	store.PostGIS = os.Getenv("ONTO_POSTGIS") == "true"
+	var approverGroups []string
+	for _, g := range strings.Split(os.Getenv("ONTO_SCENARIO_APPROVER_GROUPS"), ",") {
+		if g = strings.TrimSpace(g); g != "" {
+			approverGroups = append(approverGroups, g)
+		}
+	}
+	attMgr := attachment.FromEnv(pool)
+	if attMgr != nil {
+		go func() {
+			t := time.NewTicker(time.Hour)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					_, _ = attMgr.SweepOrphans(ctx, 200)
+				}
+			}
+		}()
+	}
+
+	var webhookHosts []string
+	for _, h := range strings.Split(os.Getenv("ONTO_WEBHOOK_ALLOWED_HOSTS"), ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			webhookHosts = append(webhookHosts, h)
+		}
+	}
+	webhookExec := webhook.NewExecutor(mustSecrets(), webhookHosts)
+	runtimes, callbacks := mustRuntimes()
+
 	h := &query.Handler{
-		Service: &query.Service{Ontologies: cache, Store: objstore.New(pool), Authz: az, Clearances: clearances,
-			Visible: visible, OpenSearch: searchClient(), Embedder: searchEmbedder()},
+		Service: &query.Service{
+			Ontologies:     cache,
+			Store:          store,
+			Authz:          az,
+			Clearances:     clearances,
+			Visible:        visible,
+			FGAModel:       fgaModel,
+			DirectTuples:   directTuples,
+			AuditGroups:    auditGroups,
+			ApproverGroups: approverGroups,
+			ObjectSets:     &query.PGObjectSetStore{DB: pool},
+			OpenSearch:     searchClient(),
+			Embedder:       searchEmbedder(),
+			Attachments:    attMgr,
+			Scenarios:      &objstore.PGScenarioStore{DB: pool},
+			Functions:      query.NewQueryFunctionRegistry(),
+			Runtimes:       runtimes,
+			Webhooks:       webhookExec,
+		},
 		Ontology: ontology,
 		Auth:     authn,
 	}
-	srv := &http.Server{Addr: addr, Handler: obs.Handler(h.Routes()), ReadHeaderTimeout: 10 * time.Second}
+	routes := http.NewServeMux()
+	routes.Handle("/", h.Routes())
+	if callbacks != nil {
+		callbacks.Webhooks = webhookExec
+		h.ConfigureOSDKCallbacks(callbacks)
+		routes.Handle("/internal/function-reads/", http.StripPrefix("/internal/function-reads", callbacks.Handler()))
+	}
+	srv := &http.Server{Addr: addr, Handler: obs.Handler(routes), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		slog.Info("query-service listening", "addr", addr, "ontology", ontology)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -149,4 +226,40 @@ func searchEmbedder() search.Embedder {
 		}
 	}
 	return &search.OpenAIEmbedder{URL: url, APIKey: os.Getenv("ONTO_EMBEDDER_API_KEY"), Model: os.Getenv("ONTO_EMBEDDER_MODEL"), Dim: dim}
+}
+
+func mustSecrets() webhook.SecretProvider {
+	v, err := webhook.VaultFromEnv()
+	if err != nil {
+		fatal("vault configuration", err)
+	}
+	if v == nil {
+		return webhook.Secrets{}
+	}
+	return webhook.Secrets{Vault: v}
+}
+
+func mustRuntimes() (map[string]*action.RemoteRuntime, *action.FunctionCallbacks) {
+	urls, err := action.ParseRuntimes(os.Getenv("ONTO_FUNCTION_RUNTIMES"))
+	if err != nil {
+		fatal("ONTO_FUNCTION_RUNTIMES", err)
+	}
+	if len(urls) == 0 {
+		return nil, nil
+	}
+	cb := action.NewFunctionCallbacks()
+	out := map[string]*action.RemoteRuntime{}
+	cbURL := os.Getenv("ONTO_FUNCTION_CALLBACK_URL")
+	for name, u := range urls {
+		out[name] = &action.RemoteRuntime{
+			Name:        name,
+			URL:         u,
+			CallbackURL: cbURL,
+			Token:       os.Getenv("ONTO_FUNCTION_RUNTIME_TOKEN"),
+			Timeout:     10 * time.Second,
+			Callbacks:   cb,
+			Breaker:     &action.CircuitBreaker{Name: name},
+		}
+	}
+	return out, cb
 }

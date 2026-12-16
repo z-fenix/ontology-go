@@ -26,6 +26,7 @@ import (
 	"github.com/acme/ontology/internal/action"
 	"github.com/acme/ontology/internal/action/functions"
 	"github.com/acme/ontology/internal/action/workflow"
+	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
@@ -127,7 +128,12 @@ func main() {
 		}
 		registry := action.NewFunctionRegistry()
 		functions.Register(registry)
+		webhookExec := webhook.NewExecutor(mustSecrets(), splitList(os.Getenv("ONTO_WEBHOOK_ALLOWED_HOSTS")))
 		runtimes, callbacks := mustRuntimes()
+		if callbacks != nil {
+			callbacks.Webhooks = webhookExec
+			callbacks.OSDKBaseURL = os.Getenv("ONTO_QUERY_URL")
+		}
 		visible, err := authz.VisibleSetsFromEnv(az)
 		if err != nil {
 			slog.Error("permission push-down", "err", err)
@@ -136,10 +142,19 @@ func main() {
 		if visible != nil {
 			go authz.ListenInvalidations(ctx, func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }, visible)
 		}
+		auditGroups := splitList(os.Getenv("ONTO_AUDIT_GROUPS"))
+		approverGroups := splitList(os.Getenv("ONTO_SCENARIO_APPROVER_GROUPS"))
+		if len(approverGroups) == 0 {
+			approverGroups = auditGroups
+		}
 		h := &action.Handler{
 			Engine: &action.Engine{Ontologies: cache, Objects: store, Authz: az, Committer: committer,
 				Functions: registry, Dispatcher: &workflow.Dispatcher{Client: tc},
-				SyncWait: envDuration("ONTO_ACTION_SYNC_WAIT", 10*time.Second), Runtimes: runtimes, Visible: visible},
+				SyncWait: envDuration("ONTO_ACTION_SYNC_WAIT", 10*time.Second), Runtimes: runtimes, Visible: visible,
+				Attachments:    attachment.FromEnv(pool),
+				Scenarios:      &objstore.PGScenarioStore{DB: pool},
+				ApproverGroups: approverGroups,
+				Webhooks:       webhookExec},
 			Committer: committer,
 			Ontology:  ontology,
 			Identity:  action.IdentityFrom(authn),
@@ -147,7 +162,7 @@ func main() {
 			Audit:     committer,
 			Limiter:   mustLimiter(pool),
 		}
-		h.AuditGroups = splitList(os.Getenv("ONTO_AUDIT_GROUPS"))
+		h.AuditGroups = auditGroups
 		routes := http.NewServeMux()
 		routes.Handle("/", h.Routes())
 		if callbacks != nil {
