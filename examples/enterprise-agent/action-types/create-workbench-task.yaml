@@ -1,0 +1,30 @@
+actionType:
+  apiName: createWorkbenchTask
+  displayName: 新建业务任务 (F01/W01/T08)
+  description: 按选定应用、核对期间或目标主体创建业务任务，支持幂等防重（Idempotency-Key）与 L4 核心级外发拦截。
+  actionLog: true
+  parameters:
+    title:              { type: string, required: true }
+    app:                { type: "objectRef<WorkbenchApp>", required: true }
+    period:             { type: string }
+    entityCode:         { type: string, default: "MEIJIA_MED" }
+    targetLang:         { type: string, default: "zh" }
+    dataClassification: { type: string, valueType: DataClassification, default: "L3_SENSITIVE" }
+    department:         { type: string, default: "财务部" }
+    reviewerId:         { type: string, default: "reviewer_chen" }
+    ruleId:             { type: string }
+    templateId:         { type: string }
+    kbIds:              { type: string }
+    l4Approved:         { type: boolean, default: false }
+  submissionCriteria:
+    - expr: 'app.status == "ACTIVE"'
+      message: 该岗位应用当前已暂停或未发布，无法新建任务
+    - expr: 'dataClassification != "L4_CORE" || l4Approved == true'
+      message: D01 拦截：L4 核心级机密数据默认禁止交由智能体处理，必须单独审批后才可提交
+  function:
+    runtime: go
+    ref: createWorkbenchTask
+  ai:
+    exposeToAgents: true
+    requireHumanConfirmation: true
+    agentHint: Create a governed finance reconciliation or customer questionnaire task with Idempotency-Key.

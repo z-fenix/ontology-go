@@ -1,0 +1,20 @@
+actionType:
+  apiName: impactRecheckTask
+  displayName: 局部重跑与依赖失效计算 (R03/T05/T07/T16)
+  description: 当知识条目更新、核对规则切换或文件替换时，精确计算受影响项与可保留项：仅将受影响项标记为 NEEDS_RECHECK，保留无关已审结果。
+  actionLog: true
+  parameters:
+    task:             { type: "objectRef<WorkbenchTask>", required: true }
+    triggerKind:      { type: string, required: true, constraints: { enum: [KNOWLEDGE_UPDATED, RULE_CHANGED, FILE_REPLACED] } }
+    changedEntryId:   { type: string }
+    newRuleId:        { type: string }
+    forceExpandAll:   { type: boolean, default: false }
+  function:
+    runtime: go
+    ref: impactRecheckTask
+  permission:
+    relation: viewer
+    on: "{{task}}"
+  ai:
+    exposeToAgents: true
+    agentHint: Compute exact affected vs preserved items on knowledge update or rule change.

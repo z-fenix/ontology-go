@@ -1,0 +1,17 @@
+actionType:
+  apiName: markNotificationRead
+  displayName: 标记站内消息已读 (U19)
+  description: 将当前用户的站内通知标记为已读。
+  actionLog: false
+  parameters:
+    notice: { type: "objectRef<WorkbenchNotification>", required: true }
+  rules:
+    - modifyObject:
+        object: "{{notice}}"
+        set:
+          isRead: "true"
+  permission:
+    relation: viewer
+    on: "{{notice}}"
+  ai:
+    exposeToAgents: false

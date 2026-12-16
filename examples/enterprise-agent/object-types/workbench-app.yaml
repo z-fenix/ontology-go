@@ -1,0 +1,29 @@
+objectType:
+  apiName: WorkbenchApp
+  displayName: 岗位应用 (U03/U04/A04)
+  primaryKey: appId
+  titleProperty: appName
+  properties:
+    appId:              { type: string, required: true }
+    appName:            { type: string, required: true }
+    category:           { type: string, valueType: AppCategory, required: true }
+    description:        { type: string, required: true }
+    ownerDept:          { type: string, required: true }
+    ownerName:          { type: string, required: true }
+    versionLabel:       { type: string, required: true }
+    status:             { type: string, required: true, constraints: { enum: [ACTIVE, PAUSED, TESTING] } }
+    dataClassification: { sharedProperty: dataClassification, required: true }
+    dataPolicySummary:  { type: string }
+    modelBindingId:     { type: string }
+    sampleHint:         { type: string }
+    favoriteCount:      { type: integer, constraints: { min: 0 } }
+    taskCount:
+      type: long
+      derived:
+        aggregate:
+          link: tasks
+          op: count
+  datasource:
+    connector: workbench_db
+    table: public.ea_apps
+    conflictStrategy: APPLY_USER_EDITS

@@ -1,0 +1,223 @@
+import type { ObjectView, Persona, PlatformMetricsOutput } from "./types";
+
+const QUERY_URL = "/query";
+const ACTION_URL = "/action";
+const WB_URL = "/wb";
+export const ONTOLOGY = "enterprise_agent";
+
+export function authHeaders(persona: Persona, extra?: Record<string, string>): Record<string, string> {
+  const h: Record<string, string> = {
+    Accept: "application/json",
+    "X-Actor": persona.userId,
+  };
+  if (persona.groups) h["X-Actor-Groups"] = persona.groups;
+  if (extra) Object.assign(h, extra);
+  return h;
+}
+
+async function reqJson<T>(
+  base: string,
+  path: string,
+  persona: Persona,
+  opts: { method?: string; body?: unknown; headers?: Record<string, string> } = {},
+): Promise<T> {
+  const headers = authHeaders(persona, opts.headers);
+  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  const resp = await fetch(`${base}${path}`, {
+    method: opts.method ?? "GET",
+    headers,
+    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+  });
+  const text = await resp.text();
+  let parsed: Record<string, unknown> | undefined;
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      parsed = undefined;
+    }
+  }
+  if (!resp.ok) {
+    const code = typeof parsed?.errorCode === "string" ? parsed.errorCode : `HTTP_${resp.status}`;
+    const msg = typeof parsed?.message === "string" ? parsed.message : text || resp.statusText;
+    throw new Error(`${code}: ${msg}`);
+  }
+  return (parsed ?? ({} as unknown)) as T;
+}
+
+export async function searchObjects<P>(
+  persona: Persona,
+  objectType: string,
+  where?: Record<string, unknown>,
+): Promise<ObjectView<P>[]> {
+  const res = await reqJson<{ data?: ObjectView<P>[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${ONTOLOGY}/objects/${encodeURIComponent(objectType)}/search`,
+    persona,
+    { method: "POST", body: { where, pageSize: 200 } },
+  );
+  return res.data ?? [];
+}
+
+export function getObject<P>(persona: Persona, objectType: string, pk: string): Promise<ObjectView<P>> {
+  return reqJson<ObjectView<P>>(
+    QUERY_URL,
+    `/api/v1/ontologies/${ONTOLOGY}/objects/${encodeURIComponent(objectType)}/${encodeURIComponent(pk)}`,
+    persona,
+  );
+}
+
+export function applyAction(
+  persona: Persona,
+  actionName: string,
+  parameters: Record<string, unknown>,
+  idempotencyKey?: string,
+) {
+  const headers: Record<string, string> = {};
+  if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
+  return reqJson<Record<string, unknown>>(
+    ACTION_URL,
+    `/api/v1/ontologies/${ONTOLOGY}/actions/${encodeURIComponent(actionName)}/apply`,
+    persona,
+    { method: "POST", body: { parameters }, headers },
+  );
+}
+
+export async function listActionRuns(persona: Persona, limit = 30) {
+  const res = await reqJson<{ runs?: Array<Record<string, unknown>>; data?: Array<Record<string, unknown>> }>(
+    ACTION_URL,
+    `/api/v1/ontologies/${ONTOLOGY}/actionRuns?pageSize=${limit}`,
+    persona,
+  );
+  return res.runs ?? res.data ?? [];
+}
+
+export async function getAttachmentDownloadUrl(persona: Persona, attachmentId: string) {
+  return reqJson<{ attachmentId: string; filename: string; downloadUrl: string; expiresAt: string }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${ONTOLOGY}/attachments/${encodeURIComponent(attachmentId)}/download`,
+    persona,
+  );
+}
+
+export async function executePlatformMetrics(persona: Persona): Promise<PlatformMetricsOutput> {
+  const res = await reqJson<{ output: PlatformMetricsOutput }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${ONTOLOGY}/functions/computePlatformMetrics/execute`,
+    persona,
+    { method: "POST", body: { parameters: { department: "ALL" } } },
+  );
+  return res.output;
+}
+
+// ---------- Companion Workbench Service (.xlsx, R07 Assistant, Live OpenFGA Admin) ----------
+
+export async function parseReconExcel(persona: Persona, file: File, side: "INBOUND" | "CONSUMPTION", headerRow?: number) {
+  const fd = new FormData();
+  fd.append("file", file);
+  fd.append("side", side);
+  if (headerRow && headerRow > 0) fd.append("headerRow", String(headerRow));
+  const resp = await fetch(`${WB_URL}/api/workbench/recon/parse`, {
+    method: "POST",
+    headers: authHeaders(persona),
+    body: fd,
+  });
+  const data = await resp.json();
+  if (!resp.ok) throw new Error(`${data.errorCode || resp.status}: ${data.message || resp.statusText}`);
+  return data;
+}
+
+export function computeRecon(persona: Persona, body: Record<string, unknown>) {
+  return reqJson<Record<string, unknown>>(WB_URL, `/api/workbench/recon/compute`, persona, { method: "POST", body });
+}
+
+export function exportReconReport(
+  persona: Persona,
+  taskId: string,
+  deliveryKind: "DRAFT" | "OFFICIAL",
+  allowGapException = false,
+  exceptionNote = "",
+) {
+  return reqJson<{ fileName: string; attachmentId: string; reportBanner: string; sizeBytes: number }>(
+    WB_URL,
+    `/api/workbench/recon/export`,
+    persona,
+    { method: "POST", body: { taskId, deliveryKind, allowGapException, exceptionNote } },
+  );
+}
+
+export async function parseQuestionnaireExcel(
+  persona: Persona,
+  opts: { file?: File; useSample?: boolean; entityCode: string; targetLang: string; taskId?: string },
+) {
+  const fd = new FormData();
+  if (opts.file) fd.append("file", opts.file);
+  if (opts.useSample) fd.append("useSample", "true");
+  fd.append("entityCode", opts.entityCode);
+  fd.append("targetLang", opts.targetLang);
+  if (opts.taskId) fd.append("taskId", opts.taskId);
+  const resp = await fetch(`${WB_URL}/api/workbench/questionnaire/parse`, {
+    method: "POST",
+    headers: authHeaders(persona),
+    body: fd,
+  });
+  const data = await resp.json();
+  if (!resp.ok) throw new Error(`${data.errorCode || resp.status}: ${data.message || resp.statusText}`);
+  return data;
+}
+
+export function exportQuestionnaire(
+  persona: Persona,
+  taskId: string,
+  deliveryKind: "DRAFT" | "OFFICIAL",
+  allowGapException = false,
+  exceptionNote = "",
+) {
+  return reqJson<{ fileName: string; attachmentId: string; directWritten: number; fallbackCount: number }>(
+    WB_URL,
+    `/api/workbench/questionnaire/export`,
+    persona,
+    { method: "POST", body: { taskId, deliveryKind, allowGapException, exceptionNote } },
+  );
+}
+
+export function askInTaskAssistant(persona: Persona, taskId: string, prompt: string, itemId = "") {
+  return reqJson<{
+    assistant: {
+      mode: string;
+      dataLevel: string;
+      externalAllowed: boolean;
+      summary: string;
+      suggestedNote?: string;
+      evidenceCount: number;
+      degradedNotice?: string;
+    };
+    llmEnhancement?: string;
+    contextTokens?: number;
+    contextNodes?: number;
+  }>(WB_URL, `/api/workbench/assistant/ask`, persona, {
+    method: "POST",
+    body: { taskId, prompt, itemId },
+  });
+}
+
+export function checkLivePermissions(persona: Persona, userId: string) {
+  return reqJson<{
+    fgaEnabled: boolean;
+    userId: string;
+    checks: Array<{ label: string; relation: string; object: string; allowed: boolean }>;
+  }>(WB_URL, `/api/workbench/admin/permissions/check?userId=${encodeURIComponent(userId)}`, persona);
+}
+
+export function mutatePermission(
+  persona: Persona,
+  op: "grant" | "revoke",
+  userId: string,
+  relation: string,
+  object: string,
+) {
+  return reqJson<Record<string, unknown>>(WB_URL, `/api/workbench/admin/permissions`, persona, {
+    method: "POST",
+    body: { op, userId, relation, object },
+  });
+}

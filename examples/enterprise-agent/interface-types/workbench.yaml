@@ -1,0 +1,16 @@
+interfaceTypes:
+  - apiName: GovernedTask
+    displayName: 受控任务
+    properties:
+      taskId:             { type: string, required: true }
+      title:              { type: string, required: true }
+      status:             { sharedProperty: taskStatus, required: true }
+      dataClassification: { sharedProperty: dataClassification, required: true }
+      ownerId:            { type: string, required: true }
+
+  - apiName: ReviewableItem
+    displayName: 待审核明细项
+    properties:
+      taskId:       { type: string, required: true }
+      reviewStatus: { sharedProperty: reviewStatus, required: true }
+      reviewerId:   { type: string }

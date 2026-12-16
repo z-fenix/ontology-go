@@ -1,0 +1,29 @@
+objectType:
+  apiName: TaskDelivery
+  displayName: 任务交付版本 (F08/W05/R04-R06/U14)
+  primaryKey: deliveryId
+  titleProperty: versionLabel
+  properties:
+    deliveryId:        { type: string, required: true }
+    taskId:            { type: string, required: true }
+    versionLabel:      { type: string, required: true }
+    deliveryKind:      { type: string, valueType: DeliveryKind, required: true }
+    fileAttachmentId:  { type: attachment }
+    fileName:          { type: string, required: true }
+    hasUnresolvedGaps: { type: boolean, required: true }
+    reportBanner:      { type: string, required: true }
+    summaryMetrics:    { type: string }
+    confirmedBy:       { type: string }
+    createdBy:         { type: string, required: true }
+    createdAt:         { type: string }
+    isLocked:          { type: boolean }
+    isExpired:         { type: boolean }
+    fallbackUsed:      { type: boolean }
+  datasource:
+    connector: workbench_db
+    table: public.ea_task_deliveries
+    conflictStrategy: APPLY_USER_EDITS
+  authz:
+    fgaType: task_delivery
+    tuples:
+      - { relation: task, target: "wb_task:{{taskId}}" }

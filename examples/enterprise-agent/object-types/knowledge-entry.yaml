@@ -1,0 +1,40 @@
+objectType:
+  apiName: KnowledgeEntry
+  displayName: 标准知识条目 (K01/K02/P02/U16)
+  primaryKey: entryId
+  titleProperty: standardQuestion
+  properties:
+    entryId:            { type: string, required: true }
+    kbId:               { type: string, required: true }
+    standardQuestion:   { type: string, required: true }
+    aliases:            { type: string }
+    entityCode:         { sharedProperty: entityCode, required: true }
+    productScope:       { type: string, required: true }
+    approvedZh:         { type: string }
+    approvedEn:         { type: string }
+    sourceSummary:      { type: string, required: true, sensitivity: PUBLIC }
+    sourceAttachmentId: { type: attachment, sensitivity: RESTRICTED, visibleToRelation: can_view_source }
+    ownerDept:          { type: string, required: true }
+    maintainerId:       { type: string, required: true }
+    reviewerId:         { type: string, required: true }
+    visibleScope:       { type: string, required: true }
+    allowExternal:      { type: boolean, required: true }
+    effectiveFrom:      { type: string, required: true }
+    effectiveTo:        { type: string, required: true }
+    status:             { type: string, valueType: KnowledgeStatus, required: true }
+    versionNumber:      { type: integer, required: true, constraints: { min: 1 } }
+    previousEntryId:    { type: string }
+    updateReason:       { type: string }
+    kbName:
+      type: string
+      derived:
+        select: { link: knowledgeBase, property: kbName }
+  datasource:
+    connector: workbench_db
+    table: public.ea_knowledge_entries
+    conflictStrategy: APPLY_USER_EDITS
+  authz:
+    fgaType: kb_entry
+    tuples:
+      - { relation: kb, target: "kb_space:{{kbId}}" }
+      - { relation: source_owner, target: "user:{{maintainerId}}" }

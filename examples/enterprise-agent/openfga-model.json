@@ -1,0 +1,204 @@
+{
+  "schema_version": "1.1",
+  "type_definitions": [
+    { "type": "user" },
+    {
+      "type": "group",
+      "relations": { "member": { "this": {} } },
+      "metadata": {
+        "relations": {
+          "member": { "directly_related_user_types": [{ "type": "user" }, { "type": "group", "relation": "member" }] }
+        }
+      }
+    },
+    {
+      "type": "base",
+      "relations": {
+        "manager": { "this": {} },
+        "engineer": { "union": { "child": [{ "this": {} }, { "computedUserset": { "object": "", "relation": "manager" } }] } }
+      },
+      "metadata": {
+        "relations": {
+          "manager": { "directly_related_user_types": [{ "type": "user" }, { "type": "group", "relation": "member" }] },
+          "engineer": { "directly_related_user_types": [{ "type": "user" }, { "type": "group", "relation": "member" }] }
+        }
+      }
+    },
+    {
+      "type": "aircraft",
+      "relations": {
+        "base": { "this": {} },
+        "viewer": { "tupleToUserset": { "tupleset": { "object": "", "relation": "base" }, "computedUserset": { "object": "", "relation": "engineer" } } },
+        "can_ground": { "tupleToUserset": { "tupleset": { "object": "", "relation": "base" }, "computedUserset": { "object": "", "relation": "manager" } } }
+      },
+      "metadata": { "relations": { "base": { "directly_related_user_types": [{ "type": "base" }] } } }
+    },
+    {
+      "type": "work_order",
+      "relations": {
+        "aircraft": { "this": {} },
+        "assignee": { "this": {} },
+        "viewer": {
+          "union": {
+            "child": [
+              { "computedUserset": { "object": "", "relation": "assignee" } },
+              { "tupleToUserset": { "tupleset": { "object": "", "relation": "aircraft" }, "computedUserset": { "object": "", "relation": "viewer" } } }
+            ]
+          }
+        },
+        "can_assign": { "tupleToUserset": { "tupleset": { "object": "", "relation": "aircraft" }, "computedUserset": { "object": "", "relation": "can_ground" } } },
+        "can_update": {
+          "union": {
+            "child": [
+              { "computedUserset": { "object": "", "relation": "assignee" } },
+              { "computedUserset": { "object": "", "relation": "can_assign" } }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "relations": {
+          "aircraft": { "directly_related_user_types": [{ "type": "aircraft" }] },
+          "assignee": { "directly_related_user_types": [{ "type": "user" }] }
+        }
+      }
+    },
+    {
+      "type": "wb_task",
+      "relations": {
+        "owner": { "this": {} },
+        "reviewer": { "this": {} },
+        "viewer": {
+          "union": {
+            "child": [
+              { "computedUserset": { "object": "", "relation": "owner" } },
+              { "computedUserset": { "object": "", "relation": "reviewer" } }
+            ]
+          }
+        },
+        "can_review": { "computedUserset": { "object": "", "relation": "reviewer" } }
+      },
+      "metadata": {
+        "relations": {
+          "owner": { "directly_related_user_types": [{ "type": "user" }] },
+          "reviewer": { "directly_related_user_types": [{ "type": "user" }] }
+        }
+      }
+    },
+    {
+      "type": "recon_item",
+      "relations": {
+        "task": { "this": {} },
+        "viewer": { "tupleToUserset": { "tupleset": { "object": "", "relation": "task" }, "computedUserset": { "object": "", "relation": "viewer" } } },
+        "can_review": { "tupleToUserset": { "tupleset": { "object": "", "relation": "task" }, "computedUserset": { "object": "", "relation": "can_review" } } }
+      },
+      "metadata": { "relations": { "task": { "directly_related_user_types": [{ "type": "wb_task" }] } } }
+    },
+    {
+      "type": "question_item",
+      "relations": {
+        "task": { "this": {} },
+        "collaborator": { "this": {} },
+        "viewer": {
+          "union": {
+            "child": [
+              { "computedUserset": { "object": "", "relation": "collaborator" } },
+              { "tupleToUserset": { "tupleset": { "object": "", "relation": "task" }, "computedUserset": { "object": "", "relation": "viewer" } } }
+            ]
+          }
+        },
+        "can_review": { "tupleToUserset": { "tupleset": { "object": "", "relation": "task" }, "computedUserset": { "object": "", "relation": "can_review" } } },
+        "can_reply": { "computedUserset": { "object": "", "relation": "collaborator" } }
+      },
+      "metadata": {
+        "relations": {
+          "task": { "directly_related_user_types": [{ "type": "wb_task" }] },
+          "collaborator": { "directly_related_user_types": [{ "type": "user" }] }
+        }
+      }
+    },
+    {
+      "type": "collab_req",
+      "relations": {
+        "requester": { "this": {} },
+        "assignee": { "this": {} },
+        "viewer": {
+          "union": {
+            "child": [
+              { "computedUserset": { "object": "", "relation": "requester" } },
+              { "computedUserset": { "object": "", "relation": "assignee" } }
+            ]
+          }
+        },
+        "can_respond": { "computedUserset": { "object": "", "relation": "assignee" } }
+      },
+      "metadata": {
+        "relations": {
+          "requester": { "directly_related_user_types": [{ "type": "user" }] },
+          "assignee": { "directly_related_user_types": [{ "type": "user" }] }
+        }
+      }
+    },
+    {
+      "type": "kb_space",
+      "relations": {
+        "reader": { "this": {} },
+        "source_reader": { "this": {} },
+        "maintainer": { "this": {} }
+      },
+      "metadata": {
+        "relations": {
+          "reader": { "directly_related_user_types": [{ "type": "user" }, { "type": "group", "relation": "member" }] },
+          "source_reader": { "directly_related_user_types": [{ "type": "user" }, { "type": "group", "relation": "member" }] },
+          "maintainer": { "directly_related_user_types": [{ "type": "user" }, { "type": "group", "relation": "member" }] }
+        }
+      }
+    },
+    {
+      "type": "kb_entry",
+      "relations": {
+        "kb": { "this": {} },
+        "source_owner": { "this": {} },
+        "viewer": {
+          "union": {
+            "child": [
+              { "computedUserset": { "object": "", "relation": "source_owner" } },
+              { "tupleToUserset": { "tupleset": { "object": "", "relation": "kb" }, "computedUserset": { "object": "", "relation": "reader" } } },
+              { "tupleToUserset": { "tupleset": { "object": "", "relation": "kb" }, "computedUserset": { "object": "", "relation": "maintainer" } } }
+            ]
+          }
+        },
+        "can_view_source": {
+          "union": {
+            "child": [
+              { "computedUserset": { "object": "", "relation": "source_owner" } },
+              { "tupleToUserset": { "tupleset": { "object": "", "relation": "kb" }, "computedUserset": { "object": "", "relation": "source_reader" } } }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "relations": {
+          "kb": { "directly_related_user_types": [{ "type": "kb_space" }] },
+          "source_owner": { "directly_related_user_types": [{ "type": "user" }] }
+        }
+      }
+    },
+    {
+      "type": "task_delivery",
+      "relations": {
+        "task": { "this": {} },
+        "viewer": { "tupleToUserset": { "tupleset": { "object": "", "relation": "task" }, "computedUserset": { "object": "", "relation": "viewer" } } }
+      },
+      "metadata": { "relations": { "task": { "directly_related_user_types": [{ "type": "wb_task" }] } } }
+    },
+    {
+      "type": "wb_notice",
+      "relations": {
+        "recipient": { "this": {} },
+        "viewer": { "computedUserset": { "object": "", "relation": "recipient" } }
+      },
+      "metadata": { "relations": { "recipient": { "directly_related_user_types": [{ "type": "user" }] } } }
+    }
+  ]
+}

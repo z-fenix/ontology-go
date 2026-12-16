@@ -1,0 +1,30 @@
+{
+  "tuples": [
+    { "user": "user:alice", "relation": "manager", "object": "base:SIN" },
+    { "user": "user:bob", "relation": "engineer", "object": "base:SIN" },
+    { "user": "user:carol", "relation": "manager", "object": "base:PEK" },
+    { "user": "user:action-service", "relation": "manager", "object": "base:SIN" },
+
+    { "user": "user:finance_zhang", "relation": "reader", "object": "kb_space:KB-ENT-01" },
+    { "user": "user:sales_li", "relation": "reader", "object": "kb_space:KB-ENT-01" },
+    { "user": "user:reviewer_chen", "relation": "reader", "object": "kb_space:KB-ENT-01" },
+    { "user": "user:kb_admin_zhao", "relation": "maintainer", "object": "kb_space:KB-ENT-01" },
+    { "user": "user:kb_admin_zhao", "relation": "source_reader", "object": "kb_space:KB-ENT-01" },
+    { "user": "user:reviewer_chen", "relation": "source_reader", "object": "kb_space:KB-ENT-01" },
+    { "user": "user:alice", "relation": "reader", "object": "kb_space:KB-ENT-01" },
+    { "user": "user:alice", "relation": "source_reader", "object": "kb_space:KB-ENT-01" },
+
+    { "user": "user:sales_li", "relation": "reader", "object": "kb_space:KB-DEPT-QA" },
+    { "user": "user:reviewer_chen", "relation": "reader", "object": "kb_space:KB-DEPT-QA" },
+    { "user": "user:kb_admin_zhao", "relation": "maintainer", "object": "kb_space:KB-DEPT-QA" },
+    { "user": "user:kb_admin_zhao", "relation": "source_reader", "object": "kb_space:KB-DEPT-QA" },
+    { "user": "user:alice", "relation": "reader", "object": "kb_space:KB-DEPT-QA" },
+
+    { "user": "user:alice", "relation": "owner", "object": "wb_task:TASK-FIN-202611" },
+    { "user": "user:alice", "relation": "reviewer", "object": "wb_task:TASK-FIN-202611" },
+    { "user": "user:alice", "relation": "owner", "object": "wb_task:TASK-QST-202612" },
+    { "user": "user:alice", "relation": "reviewer", "object": "wb_task:TASK-QST-202612" },
+    { "user": "user:alice", "relation": "owner", "object": "wb_task:TASK-FIN-EXPIRED" },
+    { "user": "user:alice", "relation": "reviewer", "object": "wb_task:TASK-FIN-EXPIRED" }
+  ]
+}

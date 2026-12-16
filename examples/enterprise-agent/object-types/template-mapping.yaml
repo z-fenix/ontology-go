@@ -1,0 +1,28 @@
+objectType:
+  apiName: TemplateMapping
+  displayName: 模板字段映射方案 (F02/A05/U20)
+  primaryKey: templateId
+  titleProperty: templateName
+  properties:
+    templateId:        { type: string, required: true }
+    templateName:      { type: string, required: true }
+    appCategory:       { type: string, valueType: AppCategory, required: true }
+    versionNumber:     { type: integer, required: true, constraints: { min: 1 } }
+    headerRow:         { type: integer, required: true, constraints: { min: 1 } }
+    compatiblePattern: { type: string }
+    isDefaultPreset:   { type: boolean }
+    maintainerId:      { type: string, required: true }
+    status:            { type: string, required: true }
+    mappingSpec:
+      type: struct
+      fields:
+        periodCol:      { type: string }
+        workshopCol:    { type: string }
+        productCodeCol: { type: string }
+        batchNoCol:     { type: string }
+        quantityCol:    { type: string }
+        unitCol:        { type: string }
+  datasource:
+    connector: workbench_db
+    table: public.ea_template_mappings
+    conflictStrategy: APPLY_USER_EDITS

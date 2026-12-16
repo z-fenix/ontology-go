@@ -1,0 +1,21 @@
+actionType:
+  apiName: submitCollaborationReply
+  displayName: 提交跨部门协作答复 (C01/C02/T14)
+  description: 协作接收人仅针对分派给自己的单题提交补充答复与依据，或退回说明原因；答复先回到草稿待审核，不自动发布到企业知识库。
+  actionLog: true
+  parameters:
+    collab:            { type: "objectRef<CollaborationRequest>", required: true }
+    decision:          { type: string, required: true, constraints: { enum: [ANSWERED, RETURNED] } }
+    replyText:         { type: string }
+    evidenceNote:      { type: string }
+    returnReason:      { type: string }
+    proposeKnowledge:  { type: boolean, default: false }
+  function:
+    runtime: go
+    ref: submitCollaborationReply
+  permission:
+    relation: can_respond
+    on: "{{collab}}"
+  ai:
+    exposeToAgents: false
+    agentHint: Collaborator-only response for an assigned question.

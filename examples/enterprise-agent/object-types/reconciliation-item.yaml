@@ -1,0 +1,41 @@
+objectType:
+  apiName: ReconciliationItem
+  displayName: 财务核对明细项 (F06/F07/U08)
+  primaryKey: itemId
+  titleProperty: batchNo
+  implements: [ReviewableItem]
+  properties:
+    itemId:          { type: string, required: true }
+    taskId:          { type: string, required: true }
+    period:          { type: string, required: true }
+    workshop:        { type: string, required: true }
+    productCode:     { type: string, required: true }
+    batchNo:         { type: string, required: true }
+    inboundQty:      { type: double }
+    inboundUnit:     { type: string }
+    consumptionQty:  { type: double }
+    consumptionUnit: { type: string }
+    diffQty:         { type: double }
+    conclusion:      { type: string, valueType: ReconConclusion, required: true }
+    reasonDetail:    { type: string, required: true }
+    reviewStatus:    { sharedProperty: reviewStatus, required: true }
+    reviewerId:      { type: string }
+    dispositionNote: { type: string }
+    ruleVersion:     { type: integer, required: true }
+    inboundLineCount:     { type: integer }
+    consumptionLineCount: { type: integer }
+    sourceTrace:
+      type: struct
+      fields:
+        inboundDetail:     { type: string }
+        consumptionDetail: { type: string }
+        calcFormula:       { type: string }
+        rawNote:           { type: string }
+  datasource:
+    connector: workbench_db
+    table: public.ea_recon_items
+    conflictStrategy: APPLY_USER_EDITS
+  authz:
+    fgaType: recon_item
+    tuples:
+      - { relation: task, target: "wb_task:{{taskId}}" }

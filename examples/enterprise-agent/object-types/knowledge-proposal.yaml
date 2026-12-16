@@ -1,0 +1,28 @@
+objectType:
+  apiName: KnowledgeProposal
+  displayName: 知识发布与改善建议 (K02/C02/A09/A14)
+  primaryKey: proposalId
+  titleProperty: standardQuestion
+  properties:
+    proposalId:       { type: string, required: true }
+    proposalKind:     { type: string, required: true, constraints: { enum: [NEW_KNOWLEDGE, REVISION, IMPROVEMENT_FEEDBACK] } }
+    kbId:             { type: string, required: true }
+    targetEntryId:    { type: string }
+    sourceTaskId:     { type: string }
+    sourceItemId:     { type: string }
+    standardQuestion: { type: string, required: true }
+    entityCode:       { sharedProperty: entityCode, required: true }
+    proposedZh:       { type: string }
+    proposedEn:       { type: string }
+    sourceSummary:    { type: string }
+    effectiveFrom:    { type: string }
+    effectiveTo:      { type: string }
+    proposerId:       { type: string, required: true }
+    reviewerId:       { type: string }
+    status:           { type: string, required: true, constraints: { enum: [PENDING_APPROVAL, APPROVED, REJECTED] } }
+    reviewComment:    { type: string }
+    createdAt:        { type: string }
+  datasource:
+    connector: workbench_db
+    table: public.ea_knowledge_proposals
+    conflictStrategy: APPLY_USER_EDITS

@@ -1,0 +1,19 @@
+actionType:
+  apiName: reviewKnowledgeProposal
+  displayName: 审批知识发布或改善建议 (K02/C02/A09/T15)
+  description: 业务审核人批准或退回知识发布申请。退回时保留原任务审核痕迹但严禁进入已发布知识库；批准后生成新版 PUBLISHED 条目并保留历史版本关联。
+  actionLog: true
+  parameters:
+    proposal:      { type: "objectRef<KnowledgeProposal>", required: true }
+    decision:      { type: string, required: true, constraints: { enum: [APPROVED, REJECTED] } }
+    reviewComment: { type: string, required: true }
+  submissionCriteria:
+    - expr: 'proposal.status == "PENDING_APPROVAL"'
+      message: 仅 PENDING_APPROVAL 状态的知识申请可审批
+  function:
+    runtime: go
+    ref: reviewKnowledgeProposal
+  ai:
+    exposeToAgents: false
+    requireHumanConfirmation: true
+    agentHint: Independent business reviewer approval for knowledge publishing.

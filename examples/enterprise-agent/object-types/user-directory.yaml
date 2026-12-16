@@ -1,0 +1,20 @@
+objectType:
+  apiName: UserDirectory
+  displayName: 组织角色与账号台账 (P01/A02/A03)
+  primaryKey: userId
+  titleProperty: displayName
+  properties:
+    userId:          { type: string, required: true }
+    displayName:     { type: string, required: true }
+    department:      { type: string, required: true }
+    role:            { type: string, valueType: UserRole, required: true }
+    clearanceGroups: { type: string }
+    authorizedApps:  { type: string }
+    authorizedKbs:   { type: string }
+    canViewSource:   { type: boolean }
+    active:          { type: boolean, required: true }
+    permissionNote:  { type: string }
+  datasource:
+    connector: workbench_db
+    table: public.ea_user_directory
+    conflictStrategy: APPLY_USER_EDITS

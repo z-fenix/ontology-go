@@ -1,0 +1,31 @@
+objectType:
+  apiName: TaskRun
+  displayName: 任务运行批次 (02/T09/A11)
+  primaryKey: runId
+  titleProperty: runId
+  properties:
+    runId:          { type: string, required: true }
+    taskId:         { type: string, required: true }
+    runNumber:      { type: integer, required: true, constraints: { min: 1 } }
+    triggerKind:    { type: string, required: true }
+    status:         { type: string, required: true }
+    ruleVersion:    { type: integer }
+    modelVersion:   { type: string }
+    failedStep:     { type: string }
+    errorDetail:    { type: string }
+    costCny:        { type: double }
+    operatorId:     { type: string, required: true }
+    startedAt:      { type: string }
+    finishedAt:     { type: string }
+    transparencyLog:
+      type: struct
+      fields:
+        filesRead:      { type: string }
+        searchScope:    { type: string }
+        citedEntries:   { type: string }
+        modelFields:    { type: string }
+        serviceEnv:     { type: string }
+  datasource:
+    connector: workbench_db
+    table: public.ea_task_runs
+    conflictStrategy: APPLY_USER_EDITS

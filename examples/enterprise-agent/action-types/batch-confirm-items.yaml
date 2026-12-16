@@ -1,0 +1,19 @@
+actionType:
+  apiName: batchConfirmItems
+  displayName: 批量确认合规项 (R01/T10/T12)
+  description: 提交时在服务端逐项重检资格：仅允许财务一致项（MATCHED）或主体明确、有效、无冲突且单元格未被阻断的标准答案（AUTO_FILLED）批量确认，自动排除异常、冲突、过期及缺文件项。
+  actionLog: true
+  parameters:
+    task:    { type: "objectRef<WorkbenchTask>", required: true }
+    itemIds: { type: string, required: true }
+    note:    { type: string, default: "批量确认符合规则的标准一致项" }
+  function:
+    runtime: go
+    ref: batchConfirmItems
+  permission:
+    relation: can_review
+    on: "{{task}}"
+  ai:
+    exposeToAgents: false
+    requireHumanConfirmation: true
+    agentHint: Strictly human reviewer action with server-side eligibility re-verification.

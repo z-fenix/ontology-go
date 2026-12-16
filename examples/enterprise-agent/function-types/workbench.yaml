@@ -1,0 +1,54 @@
+functionTypes:
+  - apiName: explainTaskContext
+    displayName: 任务内助手解释器 (R07)
+    description: 仅基于当前任务与已授权依据，确定性解释差异计算过程、定位原始行与知识出处、汇总异常或起草处置说明（权限不扩大，模型不可用时照常运行）。
+    ai:
+      exposeToAgents: true
+      agentHint: Call for R07 in-task discrepancy explanation, citation tracing, or draft note generation without escalating privileges.
+    parameters:
+      task:   { type: "objectRef<WorkbenchTask>", required: true }
+      prompt: { type: string, default: "汇总当前任务异常与待处理项" }
+      itemId: { type: string, default: "" }
+    output:
+      type: struct
+      fields:
+        mode:             { type: string, required: true }
+        dataLevel:        { type: string, required: true }
+        externalAllowed:  { type: boolean, required: true }
+        summary:          { type: string, required: true }
+        suggestedNote:    { type: string }
+        evidenceCount:    { type: integer, required: true }
+        degradedNotice:   { type: string }
+    function:
+      runtime: go
+      ref: explainTaskContext
+
+  - apiName: computePlatformMetrics
+    displayName: 运营与验收指标统计 (A01/A13)
+    description: 实时统计任务完成/失败、财务差异与无法核对分布、问卷首次准确率与覆盖率、知识过期提醒及按有效任务分摊成本（重试计入原任务不重复计量）。
+    ai:
+      exposeToAgents: true
+      agentHint: Call for A01 Operations Overview and A13 Cost & Usage dashboard metrics.
+    parameters:
+      department: { type: string, default: "ALL" }
+    output:
+      type: struct
+      fields:
+        totalTasks:               { type: integer, required: true }
+        completedTasks:           { type: integer, required: true }
+        pendingReviewTasks:       { type: integer, required: true }
+        failedOrCancelledTasks:   { type: integer, required: true }
+        reconMatchedCount:        { type: integer, required: true }
+        reconExceptionCount:      { type: integer, required: true }
+        reconUnableCount:         { type: integer, required: true }
+        questionnaireTotal:       { type: integer, required: true }
+        questionnaireAutoFilled:  { type: integer, required: true }
+        questionnaireCoveragePct: { type: double, required: true }
+        expiredKnowledgeCount:    { type: integer, required: true }
+        openProposalsCount:       { type: integer, required: true }
+        totalCostCny:             { type: double, required: true }
+        avgCostPerEffectiveTask:  { type: double, required: true }
+        totalRetryRuns:           { type: integer, required: true }
+    function:
+      runtime: go
+      ref: computePlatformMetrics

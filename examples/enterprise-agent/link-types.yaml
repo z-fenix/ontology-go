@@ -1,0 +1,60 @@
+linkTypes:
+  - apiName: appTasks
+    from: { objectType: WorkbenchApp, apiName: tasks, cardinality: MANY }
+    to:   { objectType: WorkbenchTask, apiName: app, cardinality: ONE }
+    foreignKey: { on: WorkbenchTask, property: appId }
+
+  - apiName: appModelBinding
+    from: { objectType: WorkbenchApp, apiName: modelBinding, cardinality: ONE }
+    to:   { objectType: ModelBinding, apiName: apps, cardinality: MANY }
+    foreignKey: { on: WorkbenchApp, property: modelBindingId }
+
+  - apiName: taskRuns
+    from: { objectType: WorkbenchTask, apiName: runs, cardinality: MANY }
+    to:   { objectType: TaskRun, apiName: task, cardinality: ONE }
+    foreignKey: { on: TaskRun, property: taskId }
+
+  - apiName: taskReconItems
+    from: { objectType: WorkbenchTask, apiName: reconItems, cardinality: MANY }
+    to:   { objectType: ReconciliationItem, apiName: task, cardinality: ONE }
+    foreignKey: { on: ReconciliationItem, property: taskId }
+
+  - apiName: taskQuestionItems
+    from: { objectType: WorkbenchTask, apiName: questionItems, cardinality: MANY }
+    to:   { objectType: QuestionItem, apiName: task, cardinality: ONE }
+    foreignKey: { on: QuestionItem, property: taskId }
+
+  - apiName: taskDeliveries
+    from: { objectType: WorkbenchTask, apiName: deliveries, cardinality: MANY }
+    to:   { objectType: TaskDelivery, apiName: task, cardinality: ONE }
+    foreignKey: { on: TaskDelivery, property: taskId }
+
+  - apiName: taskRule
+    from: { objectType: WorkbenchTask, apiName: rule, cardinality: ONE }
+    to:   { objectType: ReconciliationRule, apiName: tasks, cardinality: MANY }
+    foreignKey: { on: WorkbenchTask, property: ruleId }
+
+  - apiName: taskTemplate
+    from: { objectType: WorkbenchTask, apiName: template, cardinality: ONE }
+    to:   { objectType: TemplateMapping, apiName: tasks, cardinality: MANY }
+    foreignKey: { on: WorkbenchTask, property: templateId }
+
+  - apiName: kbEntries
+    from: { objectType: KnowledgeBase, apiName: entries, cardinality: MANY }
+    to:   { objectType: KnowledgeEntry, apiName: knowledgeBase, cardinality: ONE }
+    foreignKey: { on: KnowledgeEntry, property: kbId }
+
+  - apiName: questionKnowledge
+    from: { objectType: QuestionItem, apiName: matchedKnowledge, cardinality: ONE }
+    to:   { objectType: KnowledgeEntry, apiName: citedQuestions, cardinality: MANY }
+    foreignKey: { on: QuestionItem, property: matchedEntryId }
+
+  - apiName: questionCollaborations
+    from: { objectType: QuestionItem, apiName: collaborations, cardinality: MANY }
+    to:   { objectType: CollaborationRequest, apiName: questionItem, cardinality: ONE }
+    foreignKey: { on: CollaborationRequest, property: questionItemId }
+
+  - apiName: entryProposals
+    from: { objectType: KnowledgeEntry, apiName: proposals, cardinality: MANY }
+    to:   { objectType: KnowledgeProposal, apiName: targetEntry, cardinality: ONE }
+    foreignKey: { on: KnowledgeProposal, property: targetEntryId }

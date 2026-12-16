@@ -58,6 +58,7 @@ const APP_META: Record<FoundryAppKey, { label: string; short: string; icon: Icon
 };
 
 const SUPPLY_CHAIN_APP_URL = import.meta.env.VITE_SUPPLY_CHAIN_APP_URL || "http://127.0.0.1:5175/";
+const ENTERPRISE_WORKBENCH_URL = import.meta.env.VITE_ENTERPRISE_WORKBENCH_URL || "http://127.0.0.1:5176/";
 const MRO_APP_URL = import.meta.env.VITE_MRO_APP_URL || "http://127.0.0.1:5173/";
 
 export function FoundryShell({
@@ -138,6 +139,17 @@ export function FoundryShell({
           >
             <Icon icon="globe-network" size={15} color="#4c90f0" />
             {!collapsed && <span>Supply Chain Tower</span>}
+            {!collapsed && <Icon icon="share" size={11} style={{ marginLeft: "auto", opacity: 0.6 }} />}
+          </a>
+          <a
+            className="foundry-nav-btn"
+            href={ENTERPRISE_WORKBENCH_URL}
+            target="_blank"
+            rel="noreferrer"
+            title="Open Enterprise Agent Workbench (Finance Recon & Customer Questionnaire)"
+          >
+            <Icon icon="briefcase" size={15} color="#72ca9b" />
+            {!collapsed && <span>Enterprise Workbench</span>}
             {!collapsed && <Icon icon="share" size={11} style={{ marginLeft: "auto", opacity: 0.6 }} />}
           </a>
           <a

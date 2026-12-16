@@ -1,0 +1,65 @@
+objectType:
+  apiName: WorkbenchTask
+  displayName: 业务交付任务 (02/U12/U13)
+  primaryKey: taskId
+  titleProperty: title
+  implements: [GovernedTask]
+  properties:
+    taskId:               { type: string, required: true }
+    title:                { type: string, required: true }
+    appId:                { type: string, required: true }
+    taskType:             { type: string, valueType: AppCategory, required: true }
+    status:               { sharedProperty: taskStatus, required: true }
+    period:               { type: string }
+    entityCode:           { sharedProperty: entityCode }
+    targetLang:           { type: string }
+    dataClassification:   { sharedProperty: dataClassification, required: true }
+    department:           { type: string, required: true }
+    ownerId:              { type: string, required: true }
+    reviewerId:           { type: string }
+    ruleId:               { type: string }
+    ruleVersion:          { type: integer }
+    templateId:           { type: string }
+    templateVersion:      { type: integer }
+    modelBindingId:       { type: string }
+    kbIds:                { type: string }
+    sourceAttachmentId:   { type: attachment }
+    secondaryAttachmentId: { type: attachment }
+    currentStep:          { type: string }
+    processedCount:       { type: integer, constraints: { min: 0 } }
+    totalCount:           { type: integer, constraints: { min: 0 } }
+    failureReason:        { type: string }
+    recoveryHint:         { type: string }
+    sourceTaskId:         { type: string }
+    revisionNumber:       { type: integer, constraints: { min: 1 } }
+    lockedBy:             { type: string }
+    lockedAt:             { type: string }
+    retentionExpiresAt:   { type: string }
+    attachmentExpired:    { type: boolean }
+    scopeSummary:
+      type: struct
+      fields:
+        workshops:        { type: string }
+        missingFiles:     { type: string }
+        environmentNote:  { type: string }
+        externalCallUsed: { type: boolean }
+    costSummary:
+      type: struct
+      fields:
+        runCount:         { type: integer }
+        retryCount:       { type: integer }
+        totalCostCny:     { type: double }
+        savedMinutes:     { type: integer }
+    appName:
+      type: string
+      derived:
+        select: { link: app, property: appName }
+  datasource:
+    connector: workbench_db
+    table: public.ea_tasks
+    conflictStrategy: APPLY_USER_EDITS
+  authz:
+    fgaType: wb_task
+    tuples:
+      - { relation: owner, target: "user:{{ownerId}}" }
+      - { relation: reviewer, target: "user:{{reviewerId}}" }

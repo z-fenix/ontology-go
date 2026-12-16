@@ -2,7 +2,7 @@ GO ?= go
 COMPOSE ?= docker compose -f docker-compose.dev.yaml
 TEST_DSN ?= postgres://onto:onto@localhost:5432/ontology?sslmode=disable
 
-.PHONY: web-install web-build web-dev console-install console-build console-dev supply-chain-install supply-chain-build supply-chain-dev validate-supply-chain publish-supply-chain tidy fmt vet test test-integration build validate-example sarif-example diff-server ddl-example lint dev-up dev-down dev-reset run-oms run-action publish-example run-action-fga fga-init fga-sync-once run-indexer run-query run-mcp sdk-example test-runtimes run-py-functions obs-up obs-down docker-build helm-lint run-query-fga run-indexer-loop run-fga-sync-loop loadtest-ontology loadtest-seed loadtest-reopen loadtest-actions loadtest-actions-writeback loadtest-query loadtest-indexer run-graphql openapi-example openapi-lint sdk-example-python sdk-example-java ratelimit-up ratelimit-down search-up search-down functions-up functions-down
+.PHONY: web-install web-build web-dev console-install console-build console-dev supply-chain-install supply-chain-build supply-chain-dev enterprise-workbench-install enterprise-workbench-build enterprise-workbench-dev validate-supply-chain publish-supply-chain validate-enterprise-agent publish-enterprise-agent tidy fmt vet test test-integration build validate-example sarif-example diff-server ddl-example lint dev-up dev-down dev-reset run-oms run-action publish-example run-action-fga fga-init fga-sync-once run-indexer run-query run-mcp sdk-example test-runtimes run-py-functions obs-up obs-down docker-build helm-lint run-query-fga run-indexer-loop run-fga-sync-loop loadtest-ontology loadtest-seed loadtest-reopen loadtest-actions loadtest-actions-writeback loadtest-query loadtest-indexer run-graphql openapi-example openapi-lint sdk-example-python sdk-example-java ratelimit-up ratelimit-down search-up search-down functions-up functions-down
 
 tidy:
 	$(GO) mod tidy
@@ -42,6 +42,7 @@ build:
 	$(GO) build -trimpath -o bin/mcp-server ./cmd/mcp-server
 	$(GO) build -trimpath -o bin/graphql-gateway ./cmd/graphql-gateway
 	$(GO) build -trimpath -o bin/automate-service ./cmd/automate-service
+	$(GO) build -trimpath -o bin/workbench-service ./cmd/workbench-service
 	$(GO) build -trimpath -o bin/seed ./cmd/seed
 
 validate-example: build
@@ -52,6 +53,12 @@ validate-supply-chain: build
 
 publish-supply-chain: build
 	./bin/ontoctl publish examples/supply-chain --oms http://localhost:8080 --git-commit $$(git rev-parse HEAD 2>/dev/null || echo dev) --actor dev@local
+
+validate-enterprise-agent: build
+	./bin/ontoctl validate examples/enterprise-agent --schema
+
+publish-enterprise-agent: build
+	./bin/ontoctl publish examples/enterprise-agent --oms http://localhost:8080 --git-commit $$(git rev-parse HEAD 2>/dev/null || echo dev) --actor dev@local
 
 # SARIF 2.1.0 of the example ontology's diagnostics (what CI uploads to code scanning).
 sarif-example: build
@@ -281,3 +288,13 @@ supply-chain-build: supply-chain-install
 
 supply-chain-dev: supply-chain-install
 	cd web/supply-chain-app && npx vite
+
+# Enterprise Agent Workbench frontend (web/enterprise-workbench).
+enterprise-workbench-install:
+	cd web/enterprise-workbench && npm install --no-audit --no-fund --no-package-lock
+
+enterprise-workbench-build: enterprise-workbench-install
+	cd web/enterprise-workbench && npx tsc --noEmit -p tsconfig.json && npx vite build
+
+enterprise-workbench-dev: enterprise-workbench-install
+	cd web/enterprise-workbench && npx vite

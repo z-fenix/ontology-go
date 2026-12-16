@@ -1,0 +1,17 @@
+objectType:
+  apiName: RetentionPolicy
+  displayName: 数据保留与归档策略 (D03/A15/T20)
+  primaryKey: policyId
+  titleProperty: objectCategory
+  properties:
+    policyId:        { type: string, required: true }
+    objectCategory:  { type: string, required: true }
+    retentionDays:   { type: integer, required: true, constraints: { min: 0 } }
+    remindBeforeDays: { type: integer, constraints: { min: 0 } }
+    cleanupAction:   { type: string, required: true }
+    traceabilityNote: { type: string, required: true }
+    enabled:         { type: boolean, required: true }
+  datasource:
+    connector: workbench_db
+    table: public.ea_retention_policies
+    conflictStrategy: APPLY_USER_EDITS

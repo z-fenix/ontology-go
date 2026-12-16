@@ -1,0 +1,22 @@
+objectType:
+  apiName: ModelBinding
+  displayName: 模型版本与环境绑定 (A10/D01/T08/T18)
+  primaryKey: bindingId
+  titleProperty: displayName
+  properties:
+    bindingId:          { type: string, required: true }
+    displayName:        { type: string, required: true }
+    provider:           { type: string, required: true }
+    modelVersion:       { type: string, required: true }
+    deploymentEnv:      { type: string, required: true }
+    endpointUrl:        { type: string }
+    isExternalService:  { type: boolean, required: true }
+    maxAllowedLevel:    { sharedProperty: dataClassification, required: true }
+    status:             { type: string, required: true, constraints: { enum: [ACTIVE, UNAVAILABLE, PAUSED] } }
+    fallbackBehavior:   { type: string, required: true }
+    verifiedBy:         { type: string }
+    monthlyBudgetCny:   { type: double }
+  datasource:
+    connector: workbench_db
+    table: public.ea_model_bindings
+    conflictStrategy: APPLY_USER_EDITS

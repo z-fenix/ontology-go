@@ -1,0 +1,8 @@
+ontology:
+  apiName: enterprise_agent
+  displayName: 企业智能体应用平台
+  actionLogs: true
+  connectors:
+    workbench_db:
+      kind: postgres
+      dsnRef: env://WORKBENCH_DSN

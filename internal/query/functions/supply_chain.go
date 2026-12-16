@@ -25,6 +25,7 @@ func Register(r *query.QueryFunctionRegistry) {
 	}
 	r.Register(AssessDisruptionImpactRef, AssessDisruptionImpact)
 	r.Register(SimulateNetworkResilienceRef, SimulateNetworkResilience)
+	RegisterEnterpriseAgent(r)
 }
 
 // AssessDisruptionImpact inspects a SupplyAlert, its linked Order/Shipment/Material, and all

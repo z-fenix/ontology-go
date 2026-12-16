@@ -1,0 +1,22 @@
+actionType:
+  apiName: assignQuestionCollaboration
+  displayName: 分派单题跨部门协作 (C01/T14)
+  description: 仅向指定协作接收人开放所选题目与共享预览上下文，严禁暴露整份客户问卷与其他无关题目。
+  actionLog: true
+  parameters:
+    item:          { type: "objectRef<QuestionItem>", required: true }
+    assigneeId:    { type: string, required: true }
+    assigneeDept:  { type: string, required: true }
+    sharedPreview: { type: string, required: true }
+  function:
+    runtime: go
+    ref: assignQuestionCollaboration
+  permission:
+    relation: viewer
+    on: "{{item}}"
+  sideEffects:
+    - { notifyTo: "{{assigneeId}}", template: collab_assigned }
+  ai:
+    exposeToAgents: true
+    requireHumanConfirmation: true
+    agentHint: Assign only one unresolved questionnaire item to a qualified department collaborator.

@@ -1,0 +1,20 @@
+actionType:
+  apiName: transitionTaskState
+  displayName: 变更任务运行状态 / 重试 / 取消 (02/T09)
+  description: 执行任务排队、失败记录、重试（保留原任务号并追加运行批次）或取消（迟到运行结果不得覆盖已取消状态）。
+  actionLog: true
+  parameters:
+    task:          { type: "objectRef<WorkbenchTask>", required: true }
+    operation:     { type: string, required: true, constraints: { enum: [QUEUE, START, MARK_NEEDS_INPUT, READY_FOR_REVIEW, MARK_FAILED, RETRY, CANCEL] } }
+    stepName:      { type: string }
+    failureReason: { type: string }
+    recoveryHint:  { type: string }
+  function:
+    runtime: go
+    ref: transitionTaskState
+  permission:
+    relation: viewer
+    on: "{{task}}"
+  ai:
+    exposeToAgents: true
+    agentHint: Transition task lifecycle state, enqueue retry preserving original taskId, or cancel safely.

@@ -1,0 +1,14 @@
+automationTypes:
+  - apiName: scheduledRetentionCleanupCheck
+    displayName: 每日临时文件保留期清理巡检 (D03)
+    description: 按 D03 数据保留策略每日巡检过期任务临时文件，需由管理员启用并绑定目标任务。
+    enabled: false
+    trigger:
+      schedule:
+        cron: "0 2 * * *"
+        timezone: "Asia/Shanghai"
+    action:
+      type: runRetentionCleanup
+      parameters:
+        task: "TASK-FIN-EXPIRED"
+        note: "每日凌晨保留期巡检自动清理过期临时源文件"

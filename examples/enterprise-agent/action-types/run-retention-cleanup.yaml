@@ -1,0 +1,15 @@
+actionType:
+  apiName: runRetentionCleanup
+  displayName: 执行数据保留期清理与归档提醒 (D03/A15/T20)
+  description: 按数据保留策略清理到期任务的临时源文件引用，保留审计轨迹与任务成本，并明确标示历史溯源限制。
+  actionLog: true
+  parameters:
+    task: { type: "objectRef<WorkbenchTask>", required: true }
+    note: { type: string, default: "保留期届满，已按 D03 策略提醒归档并清理临时源文件引用" }
+  function:
+    runtime: go
+    ref: runRetentionCleanup
+  ai:
+    exposeToAgents: false
+    requireHumanConfirmation: true
+    agentHint: Enforce retention policy cleanup on expired temporary uploads while retaining audit records.

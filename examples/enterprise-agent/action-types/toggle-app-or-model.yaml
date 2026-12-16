@@ -1,0 +1,16 @@
+actionType:
+  apiName: toggleAppOrModel
+  displayName: 暂停/恢复岗位应用或切换模型状态 (A04/A10/T08/T18)
+  description: 支持两项岗位应用独立暂停/恢复，以及维护/降级模型绑定状态（模拟模型不可用验证规则核对与人工编辑不中断）。
+  actionLog: true
+  parameters:
+    targetKind: { type: string, required: true, constraints: { enum: [APP, MODEL] } }
+    targetId:   { type: string, required: true }
+    newStatus:  { type: string, required: true, constraints: { enum: [ACTIVE, PAUSED, UNAVAILABLE, TESTING] } }
+  function:
+    runtime: go
+    ref: toggleAppOrModel
+  ai:
+    exposeToAgents: false
+    requireHumanConfirmation: true
+    agentHint: AppAdmin / SysAdmin governance toggle for apps and approved model bindings.

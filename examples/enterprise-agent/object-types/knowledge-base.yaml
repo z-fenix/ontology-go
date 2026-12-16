@@ -1,0 +1,32 @@
+objectType:
+  apiName: KnowledgeBase
+  displayName: 企业知识库 (06/U15/A07)
+  primaryKey: kbId
+  titleProperty: kbName
+  properties:
+    kbId:          { type: string, required: true }
+    kbName:        { type: string, required: true }
+    tier:          { type: string, required: true, constraints: { enum: [ENTERPRISE, DEPARTMENT, PERSONAL_TEMP] } }
+    ownerDept:     { type: string, required: true }
+    maintainerId:  { type: string, required: true }
+    reviewerId:    { type: string, required: true }
+    visibleScope:  { type: string, required: true }
+    applicableEntities: { type: string }
+    updateCadence: { type: string }
+    entryCount:
+      type: long
+      derived:
+        aggregate:
+          link: entries
+          op: count
+    publishedEntryCount:
+      type: long
+      derived:
+        aggregate:
+          link: entries
+          op: count
+          where: { field: status, eq: PUBLISHED }
+  datasource:
+    connector: workbench_db
+    table: public.ea_knowledge_bases
+    conflictStrategy: APPLY_USER_EDITS

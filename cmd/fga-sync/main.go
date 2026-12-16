@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"sort"
+	"sync"
 	"syscall"
 	"time"
 
@@ -57,36 +58,62 @@ func run(once bool) error {
 		return err
 	}
 	defer pool.Close()
-	loader := omsclient.NewHTTPLoader(envOr("ONTO_OMS_URL", "http://localhost:8080"), envOr("ONTO_ONTOLOGY", "mro"))
-	loader.Token = os.Getenv("ONTO_OMS_TOKEN")
-	loader.Actor = envOr("ONTO_OMS_ACTOR", "fga-sync")
-	cache := omsclient.New(loader, 2)
-	s := &authz.FGASync{DB: pool, Store: objstore.New(pool), Writer: authz.NewOpenFGA(fgaURL, store, os.Getenv("ONTO_FGA_MODEL_ID"))}
+	omsURL := envOr("ONTO_OMS_URL", "http://localhost:8080")
+	omsToken := os.Getenv("ONTO_OMS_TOKEN")
+	omsActor := envOr("ONTO_OMS_ACTOR", "fga-sync")
+	defaultOnt := envOr("ONTO_ONTOLOGY", "mro")
+	allowedOnts, _ := omsclient.ParseOntologyList(os.Getenv("ONTO_ONTOLOGIES"), defaultOnt)
+	if len(allowedOnts) == 0 {
+		allowedOnts = []string{defaultOnt}
+	}
+	writer := authz.NewOpenFGA(fgaURL, store, os.Getenv("ONTO_FGA_MODEL_ID"))
+	objStore := objstore.New(pool)
 
 	if once {
-		ont, err := cache.Active(ctx)
-		if err != nil {
-			return err
-		}
-		types := make([]string, 0, len(ont.ObjectTypes))
-		for name, ot := range ont.ObjectTypes {
-			if ot.Authz != nil {
-				types = append(types, name)
-			}
-		}
-		sort.Strings(types)
-		for _, typ := range types {
-			w, d, err := s.FullSync(ctx, ont, typ, 0)
+		for _, ontName := range allowedOnts {
+			loader := omsclient.NewHTTPLoader(omsURL, ontName)
+			loader.Token = omsToken
+			loader.Actor = omsActor
+			cache := omsclient.New(loader, 2)
+			s := &authz.FGASync{DB: pool, Store: objStore, Writer: writer}
+			ont, err := cache.Active(ctx)
 			if err != nil {
-				return fmt.Errorf("%s: %w", typ, err)
+				return fmt.Errorf("%s: %w", ontName, err)
 			}
-			fmt.Printf("%s: %d written, %d deleted\n", typ, w, d)
+			types := make([]string, 0, len(ont.ObjectTypes))
+			for name, ot := range ont.ObjectTypes {
+				if ot.Authz != nil {
+					types = append(types, name)
+				}
+			}
+			sort.Strings(types)
+			for _, typ := range types {
+				w, d, err := s.FullSync(ctx, ont, typ, 0)
+				if err != nil {
+					return fmt.Errorf("%s.%s: %w", ontName, typ, err)
+				}
+				fmt.Printf("%s.%s: %d written, %d deleted\n", ontName, typ, w, d)
+			}
 		}
 		return nil
 	}
-	slog.Info("fga-sync started")
-	s.Run(ctx, envDuration("ONTO_FGA_SYNC_INTERVAL", 5*time.Second), envDuration("ONTO_FGA_FULL_INTERVAL", 10*time.Minute),
-		func(ctx context.Context) (*spec.CompiledOntology, error) { return cache.Active(ctx) })
+
+	var wg sync.WaitGroup
+	for _, ontName := range allowedOnts {
+		loader := omsclient.NewHTTPLoader(omsURL, ontName)
+		loader.Token = omsToken
+		loader.Actor = omsActor
+		cache := omsclient.New(loader, 2)
+		s := &authz.FGASync{DB: pool, Store: objStore, Writer: writer}
+		slog.Info("fga-sync runner started", "ontology", ontName)
+		wg.Add(1)
+		go func(syncer *authz.FGASync, c *omsclient.Cache) {
+			defer wg.Done()
+			syncer.Run(ctx, envDuration("ONTO_FGA_SYNC_INTERVAL", 5*time.Second), envDuration("ONTO_FGA_FULL_INTERVAL", 10*time.Minute),
+				func(ctx context.Context) (*spec.CompiledOntology, error) { return c.Active(ctx) })
+		}(s, cache)
+	}
+	wg.Wait()
 	return nil
 }
 

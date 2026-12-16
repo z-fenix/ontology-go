@@ -51,4 +51,5 @@ func GroundAircraft(ctx context.Context, in action.FuncInput) ([]objstore.Edit, 
 func Register(r *action.FunctionRegistry) {
 	r.Register(GroundAircraftRef, GroundAircraft)
 	r.Register(ReallocateWarehouseStockRef, ReallocateWarehouseStock)
+	RegisterEnterpriseAgent(r)
 }

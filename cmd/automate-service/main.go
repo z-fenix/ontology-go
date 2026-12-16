@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -66,16 +67,21 @@ func run() error {
 	}
 	defer pool.Close()
 
-	loader := omsclient.NewHTTPLoader(envOr("ONTO_OMS_URL", "http://localhost:8080"), envOr("ONTO_ONTOLOGY", "mro"))
-	loader.Token = os.Getenv("ONTO_OMS_TOKEN")
-	loader.Actor = envOr("ONTO_OMS_ACTOR", "automate-service")
-	cache := omsclient.New(loader, 2)
+	omsURL := envOr("ONTO_OMS_URL", "http://localhost:8080")
+	omsToken := os.Getenv("ONTO_OMS_TOKEN")
+	omsActor := envOr("ONTO_OMS_ACTOR", "automate-service")
+	defaultOnt := envOr("ONTO_ONTOLOGY", "mro")
+	allowedOnts, _ := omsclient.ParseOntologyList(os.Getenv("ONTO_ONTOLOGIES"), defaultOnt)
+	if len(allowedOnts) == 0 {
+		allowedOnts = []string{defaultOnt}
+	}
 
 	store := objstore.New(pool)
 	committer := action.NewPGCommitter(pool, store)
 	registry := action.NewFunctionRegistry()
 	functions.Register(registry)
-	engine := &action.Engine{Ontologies: cache, Objects: store, Authz: mustAuthorizer(), Committer: committer, Functions: registry}
+	az := mustAuthorizer()
+	var dispatcher action.Dispatcher
 	if hostport := os.Getenv("ONTO_TEMPORAL_HOSTPORT"); hostport != "" {
 		interceptors, err := obstemporal.ClientInterceptors()
 		if err != nil {
@@ -90,29 +96,56 @@ func run() error {
 			return err
 		}
 		defer tc.Close()
-		engine.Dispatcher = &workflow.Dispatcher{Client: tc}
-		engine.SyncWait = envDuration("ONTO_AUTOMATE_SYNC_WAIT", 5*time.Second)
+		dispatcher = &workflow.Dispatcher{Client: tc}
 		slog.Info("write-back actions enabled; their workflows run on action-service's worker",
-			"temporal", hostport, "taskQueue", workflow.TaskQueue, "syncWait", engine.SyncWait)
+			"temporal", hostport, "taskQueue", workflow.TaskQueue, "syncWait", envDuration("ONTO_AUTOMATE_SYNC_WAIT", 5*time.Second))
 	} else {
 		slog.Warn("ONTO_TEMPORAL_HOSTPORT is not set: automations that invoke write-back actions will fail")
 	}
 
 	as := &automate.Store{Pool: pool}
-	poller := &automate.Poller{
-		Store:      as,
-		Objects:    store,
-		Ontologies: cache,
-		Applier:    engine,
-		Interval:   envDuration("ONTO_AUTOMATE_POLL_INTERVAL", 2*time.Second),
-		Partitions: envInt("ONTO_AUTOMATE_PARTITIONS", automate.DefaultPartitions),
-		MaxDepth:   envInt("ONTO_AUTOMATE_MAX_DEPTH", automate.DefaultMaxCausalDepth),
+	var wg sync.WaitGroup
+	for _, ont := range allowedOnts {
+		loader := omsclient.NewHTTPLoader(omsURL, ont)
+		loader.Token = omsToken
+		loader.Actor = omsActor
+		cache := omsclient.New(loader, 2)
+		engine := &action.Engine{
+			Ontologies: cache,
+			Objects:    store,
+			Authz:      az,
+			Committer:  committer,
+			Functions:  registry,
+			Dispatcher: dispatcher,
+			SyncWait:   envDuration("ONTO_AUTOMATE_SYNC_WAIT", 5*time.Second),
+		}
+		poller := &automate.Poller{
+			Store:      as,
+			Objects:    store,
+			Ontologies: cache,
+			Applier:    engine,
+			Interval:   envDuration("ONTO_AUTOMATE_POLL_INTERVAL", 2*time.Second),
+			Partitions: envInt("ONTO_AUTOMATE_PARTITIONS", automate.DefaultPartitions),
+			MaxDepth:   envInt("ONTO_AUTOMATE_MAX_DEPTH", automate.DefaultMaxCausalDepth),
+		}
+		sched := &automate.Scheduler{
+			Store:      as,
+			Ontologies: cache,
+			Applier:    engine,
+			Tick:       envDuration("ONTO_AUTOMATE_SCHEDULE_TICK", time.Minute),
+		}
+		slog.Info("automate-service runner started", "ontology", ont)
+		wg.Add(2)
+		go func(p *automate.Poller) {
+			defer wg.Done()
+			p.Run(ctx)
+		}(poller)
+		go func(s *automate.Scheduler) {
+			defer wg.Done()
+			s.Run(ctx)
+		}(sched)
 	}
-	sched := &automate.Scheduler{Store: as, Ontologies: cache, Applier: engine, Tick: envDuration("ONTO_AUTOMATE_SCHEDULE_TICK", time.Minute)}
-
-	slog.Info("automate-service started", "ontology", loader.Ontology)
-	go poller.Run(ctx)
-	sched.Run(ctx) // blocks until ctx is cancelled
+	wg.Wait()
 	return nil
 }
 

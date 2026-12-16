@@ -1,0 +1,30 @@
+objectType:
+  apiName: CollaborationRequest
+  displayName: 跨部门协作事项 (C01/C02/U18/T14)
+  primaryKey: collabId
+  titleProperty: questionSummary
+  properties:
+    collabId:        { type: string, required: true }
+    taskId:          { type: string, required: true }
+    questionItemId:  { type: string, required: true }
+    questionNo:      { type: string, required: true }
+    questionSummary: { type: string, required: true }
+    sharedPreview:   { type: string, required: true }
+    requesterId:     { type: string, required: true }
+    assigneeId:      { type: string, required: true }
+    assigneeDept:    { type: string, required: true }
+    status:          { type: string, valueType: CollabStatus, required: true }
+    replyText:       { type: string }
+    evidenceNote:    { type: string }
+    returnReason:    { type: string }
+    createdAt:       { type: string }
+    updatedAt:       { type: string }
+  datasource:
+    connector: workbench_db
+    table: public.ea_collaborations
+    conflictStrategy: APPLY_USER_EDITS
+  authz:
+    fgaType: collab_req
+    tuples:
+      - { relation: requester, target: "user:{{requesterId}}" }
+      - { relation: assignee, target: "user:{{assigneeId}}" }

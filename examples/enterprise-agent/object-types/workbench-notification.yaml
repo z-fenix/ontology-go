@@ -1,0 +1,23 @@
+objectType:
+  apiName: WorkbenchNotification
+  displayName: 站内通知消息 (02/U19/T17)
+  primaryKey: noticeId
+  titleProperty: title
+  properties:
+    noticeId:    { type: string, required: true }
+    recipientId: { type: string, required: true }
+    category:    { type: string, required: true, constraints: { enum: [TASK_DONE, TASK_FAILED, COLLAB_ASSIGNED, RETURNED, KNOWLEDGE_EXPIRING, RETENTION_REMINDER] } }
+    title:       { type: string, required: true }
+    body:        { type: string, required: true }
+    targetType:  { type: string, required: true }
+    targetPk:    { type: string, required: true }
+    isRead:      { type: boolean, required: true }
+    createdAt:   { type: string }
+  datasource:
+    connector: workbench_db
+    table: public.ea_notifications
+    conflictStrategy: APPLY_USER_EDITS
+  authz:
+    fgaType: wb_notice
+    tuples:
+      - { relation: recipient, target: "user:{{recipientId}}" }

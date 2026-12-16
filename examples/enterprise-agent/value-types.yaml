@@ -1,0 +1,50 @@
+valueTypes:
+  - apiName: TaskStatus
+    baseType: string
+    constraints:
+      enum: [DRAFT, QUEUED, RUNNING, NEEDS_INPUT, PENDING_REVIEW, COMPLETED, FAILED, CANCELLED]
+
+  - apiName: AppCategory
+    baseType: string
+    constraints:
+      enum: [FINANCE_RECON, QUESTIONNAIRE]
+
+  - apiName: DataClassification
+    baseType: string
+    constraints:
+      enum: [L1_PUBLIC, L2_INTERNAL, L3_SENSITIVE, L4_CORE]
+
+  - apiName: ReconConclusion
+    baseType: string
+    constraints:
+      enum: [MATCHED, QTY_DIFF, SUSPECTED_MISSING, UNABLE_TO_RECONCILE, CONSUMPTION_ONLY]
+
+  - apiName: ReviewStatus
+    baseType: string
+    constraints:
+      enum: [PENDING, CONFIRMED, MODIFIED, COLLABORATING, RETURNED, NEEDS_RECHECK]
+
+  - apiName: KnowledgeStatus
+    baseType: string
+    constraints:
+      enum: [DRAFT, PENDING_APPROVAL, PUBLISHED, EXPIRED, RETIRED]
+
+  - apiName: MatchStatus
+    baseType: string
+    constraints:
+      enum: [AUTO_FILLED, NO_MATCH, CONFLICT, EXPIRED, MISSING_TRANSLATION, ENTITY_MISMATCH, CELL_BLOCKED]
+
+  - apiName: DeliveryKind
+    baseType: string
+    constraints:
+      enum: [DRAFT, OFFICIAL]
+
+  - apiName: CollabStatus
+    baseType: string
+    constraints:
+      enum: [OPEN, ANSWERED, RETURNED, ACCEPTED]
+
+  - apiName: UserRole
+    baseType: string
+    constraints:
+      enum: [BUSINESS_USER, COLLABORATOR, REVIEWER, KNOWLEDGE_ADMIN, APP_ADMIN, SYS_ADMIN]
