@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/omsclient"
+	"github.com/acme/ontology/internal/spec"
 )
 
 // PGCommitter writes action_run, object edits, outbox events and side-effect rows (Spec §7.4).
@@ -32,14 +34,23 @@ func isIdemViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == idemConstraint
 }
 
-// FindByIdempotency looks up an earlier run by (actor, action type, key).
+// FindByIdempotency looks up an earlier run by (ontology, actor, action type, key).
 func (c *PGCommitter) FindByIdempotency(ctx context.Context, actorID, actionType, key string) (*PriorRun, error) {
 	var pr PriorRun
 	var result []byte
-	err := c.Pool.QueryRow(ctx, `
+	ont := omsclient.OntologyFromContext(ctx)
+	var err error
+	if ont != "" {
+		err = c.Pool.QueryRow(ctx, `
+SELECT action_rid, request_hash, status, result FROM edits.action_run
+WHERE ontology = $1 AND actor_id = $2 AND action_type = $3 AND idempotency_key = $4`, ont, actorID, actionType, key).
+			Scan(&pr.ActionRID, &pr.RequestHash, &pr.Status, &result)
+	} else {
+		err = c.Pool.QueryRow(ctx, `
 SELECT action_rid, request_hash, status, result FROM edits.action_run
 WHERE actor_id = $1 AND action_type = $2 AND idempotency_key = $3`, actorID, actionType, key).
-		Scan(&pr.ActionRID, &pr.RequestHash, &pr.Status, &result)
+			Scan(&pr.ActionRID, &pr.RequestHash, &pr.Status, &result)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -206,15 +217,16 @@ func (c *PGCommitter) applyAndFinish(ctx context.Context, tx pgx.Tx, in *CommitI
 		}
 		var id int64
 		if err := tx.QueryRow(ctx, `
-INSERT INTO edits.object_edit (action_rid, object_type, object_pk, op, changes, before, link_type)
-VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING edit_id`,
-			in.ActionRID, ed.Ref.Type, ed.Ref.PK, string(ed.Op), cj, bj, nullable(linkType)).Scan(&id); err != nil {
+INSERT INTO edits.object_edit (ontology, action_rid, object_type, object_pk, op, changes, before, link_type)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING edit_id`,
+			in.Ontology.APIName, in.ActionRID, ed.Ref.Type, ed.Ref.PK, string(ed.Op), cj, bj, nullable(linkType)).Scan(&id); err != nil {
 			return nil, err
 		}
 		if id > maxEdit {
 			maxEdit = id
 		}
 		if err := objstore.EmitObjectEdited(ctx, tx, ed.Ref.Type, ed.Ref.PK, objstore.ObjectEditedPayload{
+			Ontology:        in.Ontology.APIName,
 			Source:          objstore.OutboxSourceAction,
 			Op:              ed.Op,
 			OntologyVersion: in.Ontology.Version,
@@ -228,6 +240,12 @@ VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING edit_id`,
 		}
 	}
 
+	// Atomically bind any STAGING attachments referenced by these edits inside tx so both
+	// synchronous commits and Temporal async write-backs never leave committed attachments STAGING.
+	if err := bindAttachmentsTx(ctx, tx, in.Ontology, in.Edits); err != nil {
+		return nil, err
+	}
+
 	res := *in.Result
 	res.ActionRID = in.ActionRID
 	res.Status = StatusCommitted
@@ -238,8 +256,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING edit_id`,
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO edits.outbox (aggregate, aggregate_id, event_type, payload)
-VALUES ('action_run',$1,'ActionCommitted',$2)`, in.ActionRID, resJSON); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO edits.outbox (ontology, aggregate, aggregate_id, event_type, payload)
+VALUES ($1,'action_run',$2,'ActionCommitted',$3)`, in.Ontology.APIName, in.ActionRID, resJSON); err != nil {
 		return nil, err
 	}
 	for _, ef := range in.Effects {
@@ -260,7 +278,53 @@ VALUES ($1,$2,$3,$4,'PENDING',$5) ON CONFLICT (action_rid, name, mode) DO NOTHIN
 WHERE action_rid=$1`, in.ActionRID, resJSON); err != nil {
 		return nil, err
 	}
+	if in.ScenarioID != "" {
+		tag, err := tx.Exec(ctx, `
+UPDATE edits.scenario
+SET status = 'COMMITTED', committed_by = $3, committed_action_rid = $4, updated_at = now()
+WHERE ontology = $1 AND scenario_id = $2 AND status IN ('OPEN', 'PENDING_APPROVAL')`,
+			in.Ontology.APIName, in.ScenarioID, in.ScenarioActor, in.ActionRID)
+		if err != nil {
+			return nil, err
+		}
+		if tag.RowsAffected() == 0 {
+			return nil, objstore.ErrScenarioState
+		}
+	}
 	return &res, nil
+}
+
+func bindAttachmentsTx(ctx context.Context, tx pgx.Tx, ont *spec.CompiledOntology, edits []objstore.Edit) error {
+	if ont == nil {
+		return nil
+	}
+	for _, ed := range edits {
+		if ed.Op != objstore.OpCreate && ed.Op != objstore.OpModify {
+			continue
+		}
+		ot := ont.ObjectTypes[ed.Ref.Type]
+		if ot == nil {
+			continue
+		}
+		for propName, val := range ed.Changes {
+			p := ot.Properties[propName]
+			if p == nil || p.Type.Base != spec.TAttachment {
+				continue
+			}
+			attID, ok := val.(string)
+			if !ok || attID == "" {
+				continue
+			}
+			if _, err := tx.Exec(ctx, `
+UPDATE edits.attachment
+SET status = 'BOUND', bound_object_type = $3, bound_object_pk = $4, bound_property = $5, bound_at = now()
+WHERE ontology = $1 AND attachment_id = $2 AND status = 'STAGING'`,
+				ont.APIName, attID, ed.Ref.Type, ed.Ref.PK, propName); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // effectRequest is the audit form of an effect (no secrets: auth holds only the secret reference).
@@ -375,8 +439,8 @@ WHERE action_rid=$1 AND status <> 'COMMITTED'`, actionRID, status, errJSON)
 func (c *PGCommitter) GetRun(ctx context.Context, actionRID string) (*RunRecord, error) {
 	var rr RunRecord
 	var result, errJSON []byte
-	err := c.Pool.QueryRow(ctx, `SELECT action_rid, action_type, actor_id, COALESCE(on_behalf_of, ''), status, result, error
-FROM edits.action_run WHERE action_rid = $1`, actionRID).Scan(&rr.ActionRID, &rr.ActionType, &rr.ActorID, &rr.OnBehalfOf,
+	err := c.Pool.QueryRow(ctx, `SELECT action_rid, ontology, action_type, actor_id, COALESCE(on_behalf_of, ''), status, result, error
+FROM edits.action_run WHERE action_rid = $1`, actionRID).Scan(&rr.ActionRID, &rr.Ontology, &rr.ActionType, &rr.ActorID, &rr.OnBehalfOf,
 		&rr.Status, &result, &errJSON)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

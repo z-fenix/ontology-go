@@ -14,6 +14,7 @@ import (
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/platform/config"
+	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
 )
 
@@ -59,7 +60,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           obs.Handler(h.Routes()),
+		Handler:           obs.Handler(httpx.CORS(h.Routes())),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {

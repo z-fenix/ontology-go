@@ -20,7 +20,7 @@ functionTypes:
         evidenceCount:    { type: integer, required: true }
         degradedNotice:   { type: string }
     function:
-      runtime: go
+      runtime: enterprise_fn
       ref: explainTaskContext
 
   - apiName: computePlatformMetrics
@@ -50,5 +50,5 @@ functionTypes:
         avgCostPerEffectiveTask:  { type: double, required: true }
         totalRetryRuns:           { type: integer, required: true }
     function:
-      runtime: go
+      runtime: enterprise_fn
       ref: computePlatformMetrics

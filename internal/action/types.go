@@ -20,10 +20,11 @@ const (
 
 // Actor is the authenticated caller.
 type Actor struct {
-	ID         string
-	Kind       ActorKind
-	OnBehalfOf string // required for agents (the user the agent acts for)
-	Groups     []string
+	ID            string
+	Kind          ActorKind
+	OnBehalfOf    string // required for agents (the user the agent acts for)
+	Groups        []string
+	RawAuthHeader string // verified Authorization header forwarded to remote OSDK callbacks
 }
 
 // Mode selects apply vs validate-only.
@@ -125,6 +126,8 @@ type CommitInput struct {
 	Effects        []PlannedEffect // rendered side effects; recorded as PENDING side_effect_run rows
 	Result         *ApplyResult    // committer fills ConsistencyToken and stores it
 	CausalDepth    int
+	ScenarioID     string // when set, atomically marks edits.scenario COMMITTED in the same tx
+	ScenarioActor  string // actor credited on edits.scenario.committed_by
 }
 
 // PriorRun is an earlier run found by idempotency key.
@@ -147,6 +150,7 @@ type SideEffectRecord struct {
 // RunRecord is an action_run row for GET /actionRuns/{rid}.
 type RunRecord struct {
 	ActionRID   string             `json:"actionRid"`
+	Ontology    string             `json:"ontology,omitempty"`
 	ActionType  string             `json:"actionType"`
 	ActorID     string             `json:"actor"`
 	OnBehalfOf  string             `json:"onBehalfOf,omitempty"`

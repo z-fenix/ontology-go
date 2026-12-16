@@ -17,10 +17,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/mcp"
+	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/config"
+	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
 )
 
@@ -36,6 +40,10 @@ func main() {
 
 	addr := envOr("ONTO_SERVER_ADDR", "127.0.0.1:8083") // spec: bind to localhost when run locally
 	ontology := envOr("ONTO_ONTOLOGY", "mro")
+	allowedOnts, allowAnyOnt := omsclient.ParseOntologyList(os.Getenv("ONTO_ONTOLOGIES"), ontology)
+	if len(allowedOnts) > 0 && os.Getenv("ONTO_ONTOLOGY") == "" {
+		ontology = allowedOnts[0]
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	defer obs.Flush(obs.MustSetup(ctx, service))
@@ -50,17 +58,36 @@ func main() {
 		slog.Warn("ONTO_MCP_CONFIRM_SECRET is not a hex string of at least 16 bytes; actions that need human confirmation will be refused")
 		secret = nil
 	}
-	loader := omsclient.NewHTTPLoader(envOr("ONTO_OMS_URL", "http://localhost:8080"), ontology)
-	loader.Token = os.Getenv("ONTO_OMS_TOKEN")
-	loader.Actor = envOr("ONTO_OMS_ACTOR", "mcp-server")
+	omsURL := envOr("ONTO_OMS_URL", "http://localhost:8080")
+	omsToken := os.Getenv("ONTO_OMS_TOKEN")
+	omsActor := envOr("ONTO_OMS_ACTOR", "mcp-server")
+	queryURL := envOr("ONTO_QUERY_URL", "http://localhost:8082")
+	actionURL := envOr("ONTO_ACTION_URL", "http://localhost:8081")
+	reg := omsclient.NewRegistry(ontology, allowedOnts, allowAnyOnt, 2, func(ont string) omsclient.Loader {
+		loader := omsclient.NewHTTPLoader(omsURL, ont)
+		loader.Token = omsToken
+		loader.Actor = omsActor
+		return loader
+	}, nil)
+	if dsn := os.Getenv("ONTO_DB_DSN"); dsn != "" {
+		go oms.ListenAllVersions(ctx, func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }, reg.OnVersionChange)
+	}
 
 	s := &mcp.Server{
-		Ontologies: omsclient.New(loader, 2),
+		Ontologies: reg,
 		Backend: &mcp.Backend{
-			QueryURL:  envOr("ONTO_QUERY_URL", "http://localhost:8082"),
-			ActionURL: envOr("ONTO_ACTION_URL", "http://localhost:8081"),
+			QueryURL:  queryURL,
+			ActionURL: actionURL,
 			Ontology:  ontology,
 			Exchange:  exchange,
+		},
+		BackendFor: func(ont string) *mcp.Backend {
+			return &mcp.Backend{
+				QueryURL:  queryURL,
+				ActionURL: actionURL,
+				Ontology:  ont,
+				Exchange:  exchange,
+			}
 		},
 		Auth:           authn,
 		AllowedOrigins: auth.SplitList(os.Getenv("ONTO_MCP_ALLOWED_ORIGINS")),
@@ -74,9 +101,9 @@ func main() {
 			MaxResources: envInt("ONTO_MCP_MAX_SUBSCRIPTIONS", 100),
 		},
 	}
-	srv := &http.Server{Addr: addr, Handler: obs.Handler(s.Routes()), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: addr, Handler: obs.Handler(httpx.CORS(s.Routes())), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
-		slog.Info("mcp-server listening", "addr", addr, "endpoint", "/mcp", "protocol", mcp.ProtocolVersion)
+		slog.Info("mcp-server listening", "addr", addr, "endpoint", "/mcp", "multiOntology", "/api/v1/ontologies/{ont}/mcp", "protocol", mcp.ProtocolVersion)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			slog.Error("server error", "err", err)
 			stop()

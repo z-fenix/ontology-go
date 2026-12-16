@@ -75,8 +75,8 @@ func notification(method string, id json.RawMessage, params map[string]any) map[
 }
 
 // objectState fingerprints a watched object: its version, or that it is missing or hidden.
-func (s *Server) objectState(ctx context.Context, h http.Header, ref resourceRef) (string, int) {
-	obj, err := s.Backend.GetObject(ctx, h, ref.typ, ref.pk)
+func (s *Server) objectState(ctx context.Context, ont *spec.CompiledOntology, h http.Header, ref resourceRef) (string, int) {
+	obj, err := s.backendFor(ont).GetObject(ctx, h, ref.typ, ref.pk)
 	if err != nil {
 		var be *BackendError
 		if errors.As(err, &be) {
@@ -130,7 +130,7 @@ func (s *Server) listen(w http.ResponseWriter, r *http.Request, id json.RawMessa
 	states := map[string]string{}
 	for uri, ref := range watched {
 		if ref.kind == resObject {
-			states[uri], _ = s.objectState(ctx, h, ref)
+			states[uri], _ = s.objectState(ctx, ont, h, ref)
 		}
 	}
 
@@ -188,7 +188,7 @@ func (s *Server) listen(w http.ResponseWriter, r *http.Request, id json.RawMessa
 				if ref.kind != resObject {
 					continue
 				}
-				st, status := s.objectState(ctx, h, ref)
+				st, status := s.objectState(ctx, ont, h, ref)
 				if status == http.StatusUnauthorized || status == http.StatusForbidden {
 					// The credentials of the stream expired or were revoked: end it; the client
 					// reconnects with a fresh token.

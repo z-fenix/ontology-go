@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/metrics"
 )
 
@@ -175,7 +176,8 @@ func (s *VisibleSets) For(ctx context.Context, users []string, relation, fgaType
 }
 
 func (s *VisibleSets) one(ctx context.Context, user, relation, fgaType string) (*Visible, error) {
-	key := strings.Join([]string{user, relation, fgaType, s.ModelID}, "\x00")
+	ont := omsclient.OntologyFromContext(ctx)
+	key := strings.Join([]string{ont, user, relation, fgaType, s.ModelID}, "\x00")
 	fresh := HigherConsistency(ctx)
 	s.mu.Lock()
 	if !fresh {

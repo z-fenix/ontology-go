@@ -195,7 +195,7 @@ func (s *Store) GetOpsStatus(ctx context.Context, ontology string) (*OpsStatus, 
 	st.Writebacks.SideEffectCounts = map[string]int64{}
 	st.Writebacks.RecentAttention = []ActionWritebackSummary{}
 
-	_ = s.db.QueryRow(ctx, `SELECT COALESCE(MAX(id), 0), COUNT(*) FROM edits.outbox`).Scan(&st.Outbox.HeadID, &st.Outbox.TotalEvents)
+	_ = s.db.QueryRow(ctx, `SELECT COALESCE(MAX(id), 0), COUNT(*) FROM edits.outbox WHERE ontology = $1 OR ontology = ''`, ontology).Scan(&st.Outbox.HeadID, &st.Outbox.TotalEvents)
 
 	if rows, err := s.db.Query(ctx, `
 SELECT source, cursor_ts, cursor_pk, last_full_sync, last_run_at, last_error, stats
@@ -237,7 +237,7 @@ FROM indexer.kafka_offset WHERE ontology = $1 ORDER BY connector, topic, partiti
 		rows.Close()
 	}
 
-	if rows, err := s.db.Query(ctx, `SELECT name, last_id, updated_at FROM authz.sync_cursor ORDER BY name`); err == nil {
+	if rows, err := s.db.Query(ctx, `SELECT name, last_id, updated_at FROM authz.sync_cursor WHERE name = $1 OR name = 'fga' ORDER BY name`, "fga:"+ontology); err == nil {
 		for rows.Next() {
 			var it FGACursorStatus
 			if rows.Scan(&it.Name, &it.LastID, &it.UpdatedAt) == nil {
@@ -248,7 +248,7 @@ FROM indexer.kafka_offset WHERE ontology = $1 ORDER BY connector, topic, partiti
 		rows.Close()
 	}
 
-	if rows, err := s.db.Query(ctx, `SELECT object_type, COUNT(*) FROM authz.derived_tuple GROUP BY object_type ORDER BY object_type`); err == nil {
+	if rows, err := s.db.Query(ctx, `SELECT object_type, COUNT(*) FROM authz.derived_tuple WHERE ontology = $1 GROUP BY object_type ORDER BY object_type`, ontology); err == nil {
 		for rows.Next() {
 			var ot string
 			var cnt int64
@@ -262,7 +262,7 @@ FROM indexer.kafka_offset WHERE ontology = $1 ORDER BY connector, topic, partiti
 
 	if rows, err := s.db.Query(ctx, `
 SELECT partition_id, last_outbox_id, lease_owner, lease_until, updated_at
-FROM automate.partition_cursor ORDER BY partition_id`); err == nil {
+FROM automate.partition_cursor WHERE ontology = $1 ORDER BY partition_id`, ontology); err == nil {
 		for rows.Next() {
 			var it AutomatePartitionStatus
 			if rows.Scan(&it.PartitionID, &it.LastOutboxID, &it.LeaseOwner, &it.LeaseUntil, &it.UpdatedAt) == nil {
@@ -273,7 +273,7 @@ FROM automate.partition_cursor ORDER BY partition_id`); err == nil {
 		rows.Close()
 	}
 
-	if rows, err := s.db.Query(ctx, `SELECT status, COUNT(*) FROM automate.run GROUP BY status`); err == nil {
+	if rows, err := s.db.Query(ctx, `SELECT status, COUNT(*) FROM automate.run WHERE ontology = $1 GROUP BY status`, ontology); err == nil {
 		for rows.Next() {
 			var sname string
 			var cnt int64
@@ -286,7 +286,7 @@ FROM automate.partition_cursor ORDER BY partition_id`); err == nil {
 
 	if rows, err := s.db.Query(ctx, `
 SELECT id, automation, trigger, action_rid, status, error, ran_at
-FROM automate.run ORDER BY id DESC LIMIT 20`); err == nil {
+FROM automate.run WHERE ontology = $1 ORDER BY id DESC LIMIT 20`, ontology); err == nil {
 		for rows.Next() {
 			var it AutomateRunSummary
 			if rows.Scan(&it.ID, &it.Automation, &it.Trigger, &it.ActionRID, &it.Status, &it.Error, &it.RanAt) == nil {

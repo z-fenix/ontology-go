@@ -1,0 +1,532 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/acme/ontology/internal/mcp"
+	"github.com/acme/ontology/internal/spec"
+)
+
+// BuildToolsForSession returns the exact, permission-scoped tool catalog exposed to the model.
+// Invariants enforced here:
+//   - Actions with exposeToAgents == false are NEVER added.
+//   - Subagents (sess.ParentSessionID != "") NEVER receive subagent_run (max depth = 1).
+//   - explorer & auditor subagents NEVER receive write/mutation tools.
+//   - Dev workspace tools are ONLY added when sess.ToolDomain == DomainDev and rt.Workspace != nil.
+func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Session) []ToolDef {
+	readOnlyRole := sess.PermissionMode == ModePlan || sess.SubagentRole == "explorer" || sess.SubagentRole == "auditor"
+	var tools []ToolDef
+
+	// 1. Core Ontology Read Tools (always safe, parallelizable)
+	tools = append(tools,
+		ToolDef{
+			Name:        "ontology_describe",
+			Description: "Inspect ontology schema overview or full properties, links, and constraints of one ObjectType.",
+			ReadOnly:    true, Category: "ontology",
+			InputSchema: objSchema(map[string]any{
+				"objectType": propStr("Optional ObjectType apiName; omit for concise catalog."),
+			}),
+		},
+		ToolDef{
+			Name:        "ontology_get",
+			Description: "Fetch one ontology object by ObjectType and primary key under the caller's OpenFGA permissions.",
+			ReadOnly:    true, Category: "ontology",
+			InputSchema: objSchema(map[string]any{
+				"objectType": propStr("ObjectType apiName (e.g. WorkbenchTask, SupplyAlert, Aircraft)."),
+				"pk":         propStr("Primary key of the object."),
+			}, "objectType", "pk"),
+		},
+		ToolDef{
+			Name:        "ontology_search",
+			Description: "Search objects of an ObjectType with optional structured Where filters and pageSize (max 100).",
+			ReadOnly:    true, Category: "ontology",
+			InputSchema: objSchema(map[string]any{
+				"objectType": propStr("ObjectType apiName."),
+				"where":      map[string]any{"type": "object", "description": "Filter DSL (eq, in, gt, gte, lt, lte, contains, and, or, not)."},
+				"pageSize":   map[string]any{"type": "integer", "description": "Page size (default 20, max 100)."},
+			}, "objectType"),
+		},
+		ToolDef{
+			Name:        "ontology_aggregate",
+			Description: "Compute SQL-pushed count/sum/avg/min/max aggregations grouped by properties.",
+			ReadOnly:    true, Category: "ontology",
+			InputSchema: objSchema(map[string]any{
+				"objectType": propStr("ObjectType apiName."),
+				"where":      map[string]any{"type": "object"},
+				"groupBy":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"metrics":    map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+			}, "objectType"),
+		},
+		ToolDef{
+			Name:        "ontology_links",
+			Description: "Traverse a named LinkType from one object to its related objects.",
+			ReadOnly:    true, Category: "ontology",
+			InputSchema: objSchema(map[string]any{
+				"objectType": propStr("Source ObjectType apiName."),
+				"pk":         propStr("Source primary key."),
+				"link":       propStr("Link apiName."),
+				"pageSize":   map[string]any{"type": "integer"},
+			}, "objectType", "pk", "link"),
+		},
+		ToolDef{
+			Name:        "ontology_context",
+			Description: "Assemble a deterministic, permission-filtered, token-budgeted knowledge subgraph around seed objects.",
+			ReadOnly:    true, Category: "ontology",
+			InputSchema: objSchema(map[string]any{
+				"seeds":       map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+				"maxHops":     map[string]any{"type": "integer"},
+				"maxTokens":   map[string]any{"type": "integer"},
+				"includeLogs": map[string]any{"type": "boolean"},
+			}, "seeds"),
+		},
+		ToolDef{
+			Name:        "scenario_list",
+			Description: "List Copy-on-Write sandbox Scenarios visible to the caller.",
+			ReadOnly:    true, Category: "scenario",
+			InputSchema: objSchema(map[string]any{"status": propStr("Optional status filter: OPEN, PENDING_APPROVAL, COMMITTED.")}),
+		},
+		ToolDef{
+			Name:        "scenario_diff",
+			Description: "Inspect accumulated CoW Scenario edits, steps, and deferred side effects.",
+			ReadOnly:    true, Category: "scenario",
+			InputSchema: objSchema(map[string]any{"scenarioId": propStr("Scenario ID.")}, "scenarioId"),
+		},
+	)
+
+	// 2. Exposed Read-Only FunctionTypes
+	if ont != nil {
+		var fnNames []string
+		for k, ft := range ont.FunctionTypes {
+			if ft.AI.ExposeToAgents {
+				fnNames = append(fnNames, k)
+			}
+		}
+		sort.Strings(fnNames)
+		for _, k := range fnNames {
+			ft := ont.FunctionTypes[k]
+			props := map[string]any{}
+			var req []string
+			for _, pn := range ft.ParamOrder {
+				p := ft.Parameters[pn]
+				props[pn] = funcParamSchema(p)
+				if p.Required {
+					req = append(req, pn)
+				}
+			}
+			desc := ft.Description
+			if ft.AI.AgentHint != "" {
+				desc += " " + ft.AI.AgentHint
+			}
+			tools = append(tools, ToolDef{
+				Name:         "fn_" + ft.APIName,
+				Description:  strings.TrimSpace(desc),
+				InputSchema:  objSchema(props, req...),
+				ReadOnly:     true,
+				FunctionName: ft.APIName,
+				Category:     "function",
+			})
+		}
+	}
+
+	// 3. Exposed Mutating ActionTypes (ONLY when not strictly read-only role)
+	if ont != nil && !readOnlyRole {
+		var actNames []string
+		for k, at := range ont.ActionTypes {
+			if at.AI.ExposeToAgents {
+				actNames = append(actNames, k)
+			}
+		}
+		sort.Strings(actNames)
+		for _, k := range actNames {
+			at := ont.ActionTypes[k]
+			props := map[string]any{}
+			var req []string
+			for _, pn := range at.ParamOrder {
+				p := at.Parameters[pn]
+				props[pn] = paramSchema(p)
+				if p.Required {
+					req = append(req, pn)
+				}
+			}
+			desc := at.Description
+			if at.AI.AgentHint != "" {
+				desc += " " + at.AI.AgentHint
+			}
+			tools = append(tools, ToolDef{
+				Name:                     "action_" + at.APIName,
+				Description:              strings.TrimSpace(desc),
+				InputSchema:              objSchema(props, req...),
+				ReadOnly:                 false,
+				RequireHumanConfirmation: at.AI.RequireHumanConfirmation,
+				ActionName:               at.APIName,
+				Category:                 "action",
+			})
+		}
+
+		// Scenario management tools
+		tools = append(tools,
+			ToolDef{
+				Name:        "scenario_create",
+				Description: "Create an isolated Copy-on-Write Scenario sandbox for safe multi-step simulation.",
+				ReadOnly:    false, Category: "scenario",
+				InputSchema: objSchema(map[string]any{
+					"name":        propStr("Human-readable scenario title."),
+					"description": propStr("Purpose of this simulation."),
+				}, "name"),
+			},
+			ToolDef{
+				Name:                     "scenario_commit",
+				Description:              "Propose and commit a Copy-on-Write Scenario into live baseline data (requires human approval).",
+				ReadOnly:                 false,
+				RequireHumanConfirmation: true,
+				Category:                 "scenario",
+				InputSchema:              objSchema(map[string]any{"scenarioId": propStr("Scenario ID to commit.")}, "scenarioId"),
+			},
+		)
+	}
+
+	// 4. Meta Tools (Skills, Spill Reader, Memory, and depth-1 Subagent)
+	tools = append(tools,
+		ToolDef{
+			Name:        "skill_load",
+			Description: "Load the full instructions of a domain SKILL.md playbook by name.",
+			ReadOnly:    true, Category: "meta",
+			InputSchema: objSchema(map[string]any{"name": propStr("Skill name from the Available Domain Skills list.")}, "name"),
+		},
+		ToolDef{
+			Name:        "tool_output_read",
+			Description: "Read a byte window from an oversized spilled tool output (spillRef).",
+			ReadOnly:    true, Category: "meta",
+			InputSchema: objSchema(map[string]any{
+				"spillId": propStr("The spillRef ID returned in a truncated tool output."),
+				"offset":  map[string]any{"type": "integer", "description": "Byte offset (default 0)."},
+				"limit":   map[string]any{"type": "integer", "description": "Max bytes to read (default 4096, max 12288)."},
+			}, "spillId"),
+		},
+		ToolDef{
+			Name:        "memory_save",
+			Description: "Persist a concise user/ontology preference or convention across future sessions.",
+			ReadOnly:    true, Category: "meta",
+			InputSchema: objSchema(map[string]any{
+				"key":     propStr("Short semantic key."),
+				"content": propStr("Concise memory note."),
+			}, "key", "content"),
+		},
+	)
+	if sess.ParentSessionID == "" {
+		tools = append(tools, ToolDef{
+			Name:        "subagent_run",
+			Description: "Spawn an isolated child agent (explorer, scenario_planner, or auditor) under the caller's exact permissions (max depth=1).",
+			ReadOnly:    true, Category: "meta",
+			InputSchema: objSchema(map[string]any{
+				"role":   map[string]any{"type": "string", "enum": []string{"explorer", "scenario_planner", "auditor"}, "description": "Specialized subagent role."},
+				"prompt": propStr("Self-contained research, planning, or audit prompt."),
+			}, "role", "prompt"),
+		})
+	}
+
+	// 5. Dev-mode Workspace Jail Tools (CLI / explicit Dev domain ONLY)
+	if sess.ToolDomain == DomainDev && rt.Workspace != nil {
+		tools = append(tools,
+			ToolDef{
+				Name:        "fs_read",
+				Description: "Read lines from a file inside the jailed workspace (required before fs_edit).",
+				ReadOnly:    true, Category: "dev",
+				InputSchema: objSchema(map[string]any{
+					"path":      propStr("Relative path inside workspace."),
+					"startLine": map[string]any{"type": "integer"},
+					"endLine":   map[string]any{"type": "integer"},
+				}, "path"),
+			},
+			ToolDef{
+				Name:        "fs_glob",
+				Description: "Find files matching a glob pattern inside the workspace.",
+				ReadOnly:    true, Category: "dev",
+				InputSchema: objSchema(map[string]any{"pattern": propStr("Glob pattern, e.g. *.yaml or **/*.go.")}, "pattern"),
+			},
+			ToolDef{
+				Name:        "fs_grep",
+				Description: "Search text files in the workspace matching a regular expression.",
+				ReadOnly:    true, Category: "dev",
+				InputSchema: objSchema(map[string]any{
+					"pattern": propStr("Go regular expression."),
+					"dir":     propStr("Optional relative subdirectory."),
+				}, "pattern"),
+			},
+		)
+		if !readOnlyRole {
+			tools = append(tools,
+				ToolDef{
+					Name:                     "fs_edit",
+					Description:              "Edit a file inside the workspace using exact string replacement (requires prior fs_read and human Unified Diff approval).",
+					ReadOnly:                 false,
+					RequireHumanConfirmation: true,
+					Category:                 "dev",
+					InputSchema: objSchema(map[string]any{
+						"path":       propStr("Relative path inside workspace."),
+						"old_string": propStr("Exact text to replace (must occur once)."),
+						"new_string": propStr("Replacement text."),
+					}, "path", "old_string", "new_string"),
+				},
+				ToolDef{
+					Name:                     "fs_write",
+					Description:              "Create or overwrite a file inside the workspace (requires human Unified Diff approval).",
+					ReadOnly:                 false,
+					RequireHumanConfirmation: true,
+					Category:                 "dev",
+					InputSchema: objSchema(map[string]any{
+						"path":    propStr("Relative path inside workspace."),
+						"content": propStr("Full file contents."),
+					}, "path", "content"),
+				},
+				ToolDef{
+					Name:        "bash_exec",
+					Description: "Run a shell command in the workspace root (read-only allowlist auto-runs in auto_safe mode; all other commands require human approval).",
+					ReadOnly:    false,
+					Category:    "dev",
+					InputSchema: objSchema(map[string]any{
+						"command": propStr("Command to execute."),
+					}, "command"),
+				},
+			)
+		}
+	}
+
+	// 6. External MCP Tools
+	if rt.ExternalMCP != nil {
+		for _, mt := range rt.ExternalMCP.Tools() {
+			if readOnlyRole && !mt.ReadOnly {
+				continue
+			}
+			tools = append(tools, mt)
+		}
+	}
+
+	return tools
+}
+
+// executeReadOnlyTool runs any read-only tool and returns (outputText, isError).
+func (rt *Runtime) executeReadOnlyTool(ctx context.Context, ont *spec.CompiledOntology, sess *Session, caller Caller, tool ToolDef, args map[string]any) (string, bool) {
+	backend := rt.backendFor(sess.Ontology)
+	hdrs := caller.Headers(sess.ActiveScenarioID)
+
+	switch tool.Name {
+	case "ontology_describe":
+		_, md := mcp.Describe(ont, strArg(args, "objectType"))
+		return md, false
+
+	case "ontology_get":
+		out, err := backend.GetObject(ctx, hdrs, strArg(args, "objectType"), strArg(args, "pk"))
+		return formatBackendOut(out, err)
+
+	case "ontology_search":
+		body := map[string]any{}
+		if w, ok := args["where"].(map[string]any); ok && w != nil {
+			body["where"] = w
+		}
+		ps := intArgVal(args, "pageSize")
+		if ps <= 0 {
+			ps = 20
+		} else if ps > 100 {
+			ps = 100
+		}
+		body["pageSize"] = ps
+		out, err := backend.Search(ctx, hdrs, strArg(args, "objectType"), body)
+		return formatBackendOut(out, err)
+
+	case "ontology_aggregate":
+		body := map[string]any{}
+		for _, k := range []string{"where", "groupBy", "metrics", "limit"} {
+			if v, ok := args[k]; ok {
+				body[k] = v
+			}
+		}
+		out, err := backend.Aggregate(ctx, hdrs, strArg(args, "objectType"), body)
+		return formatBackendOut(out, err)
+
+	case "ontology_links":
+		out, err := backend.Links(ctx, hdrs, strArg(args, "objectType"), strArg(args, "pk"), strArg(args, "link"), intArgVal(args, "pageSize"))
+		return formatBackendOut(out, err)
+
+	case "ontology_context":
+		out, err := backend.ObjectsContext(ctx, hdrs, args)
+		if err != nil {
+			return formatBackendOut(out, err)
+		}
+		if md, ok := out["markdown"].(string); ok && md != "" {
+			return md, false
+		}
+		return formatBackendOut(out, nil)
+
+	case "scenario_list":
+		out, err := backend.ListScenarios(ctx, hdrs, strArg(args, "status"))
+		return formatBackendOut(out, err)
+
+	case "scenario_diff":
+		out, err := backend.GetScenario(ctx, hdrs, strArg(args, "scenarioId"))
+		return formatBackendOut(out, err)
+
+	case "skill_load":
+		if rt.Skills == nil {
+			return "skill registry not configured", true
+		}
+		sk, ok := rt.Skills.Load(strArg(args, "name"))
+		if !ok {
+			return fmt.Sprintf("skill %q not found", strArg(args, "name")), true
+		}
+		return fmt.Sprintf("# Skill: %s\n%s\n\n%s", sk.Name, sk.Description, sk.Body), false
+
+	case "tool_output_read":
+		sp, err := rt.Store.GetSpill(ctx, strArg(args, "spillId"))
+		if err != nil || sp.SessionID != sess.SessionID {
+			return fmt.Sprintf("spill %q not found in this session", strArg(args, "spillId")), true
+		}
+		off := intArgVal(args, "offset")
+		lim := intArgVal(args, "limit")
+		if off < 0 {
+			off = 0
+		}
+		if lim <= 0 || lim > ToolSpillThresholdBytes {
+			lim = 4096
+		}
+		if off >= len(sp.Content) {
+			return fmt.Sprintf("offset %d >= total length %d", off, len(sp.Content)), false
+		}
+		end := min(len(sp.Content), off+lim)
+		return fmt.Sprintf("[spill %s bytes %d..%d of %d]\n%s", sp.SpillID, off, end, len(sp.Content), sp.Content[off:end]), false
+
+	case "memory_save":
+		k := strings.TrimSpace(strArg(args, "key"))
+		v := strings.TrimSpace(strArg(args, "content"))
+		if k == "" || v == "" {
+			return "key and content are required", true
+		}
+		if err := rt.Store.UpsertMemory(ctx, MemoryEntry{
+			UserID: caller.ID, Ontology: sess.Ontology, Scope: "user", Key: k, Content: v,
+		}); err != nil {
+			return err.Error(), true
+		}
+		return fmt.Sprintf(`{"saved":true,"key":%q}`, k), false
+
+	case "subagent_run":
+		return rt.runSubagentTool(ctx, sess, caller, strArg(args, "role"), strArg(args, "prompt"))
+
+	case "fs_read":
+		if rt.Workspace == nil {
+			return "dev workspace is not enabled", true
+		}
+		txt, err := rt.Workspace.Read(sess.SessionID, strArg(args, "path"), intArgVal(args, "startLine"), intArgVal(args, "endLine"))
+		if err != nil {
+			return err.Error(), true
+		}
+		return txt, false
+
+	case "fs_glob":
+		if rt.Workspace == nil {
+			return "dev workspace is not enabled", true
+		}
+		files, err := rt.Workspace.Glob(strArg(args, "pattern"), 100)
+		if err != nil {
+			return err.Error(), true
+		}
+		b, _ := json.MarshalIndent(map[string]any{"count": len(files), "files": files}, "", "  ")
+		return string(b), false
+
+	case "fs_grep":
+		if rt.Workspace == nil {
+			return "dev workspace is not enabled", true
+		}
+		hits, err := rt.Workspace.Grep(strArg(args, "pattern"), strArg(args, "dir"), 80)
+		if err != nil {
+			return err.Error(), true
+		}
+		b, _ := json.MarshalIndent(map[string]any{"count": len(hits), "matches": hits}, "", "  ")
+		return string(b), false
+	}
+
+	if tool.FunctionName != "" {
+		out, err := backend.ExecuteFunction(ctx, hdrs, tool.FunctionName, args)
+		return formatBackendOut(out, err)
+	}
+	if strings.HasPrefix(tool.Name, "mcp__") && rt.ExternalMCP != nil {
+		return rt.ExternalMCP.Call(ctx, caller, tool.Name, args)
+	}
+	return fmt.Sprintf("unknown read-only tool %q", tool.Name), true
+}
+
+func formatBackendOut(out map[string]any, err error) (string, bool) {
+	if err != nil {
+		return err.Error(), true
+	}
+	b, _ := json.MarshalIndent(out, "", "  ")
+	return string(b), false
+}
+
+func objSchema(props map[string]any, required ...string) map[string]any {
+	s := map[string]any{"type": "object", "properties": props}
+	if len(required) > 0 {
+		s["required"] = required
+	}
+	return s
+}
+
+func propStr(desc string) map[string]any {
+	return map[string]any{"type": "string", "description": desc}
+}
+
+func paramSchema(p *spec.ActionParam) map[string]any {
+	return baseTypeSchema(p.Type.Base, p.Type.ObjectType)
+}
+
+func funcParamSchema(p *spec.FunctionParam) map[string]any {
+	return baseTypeSchema(p.Type.Value.Base, p.Type.ObjectType)
+}
+
+func baseTypeSchema(base spec.BaseType, objectType string) map[string]any {
+	m := map[string]any{}
+	switch base {
+	case spec.TInteger, spec.TLong:
+		m["type"] = "integer"
+	case spec.TDouble, spec.TDecimal:
+		m["type"] = "number"
+	case spec.TBoolean:
+		m["type"] = "boolean"
+	default:
+		m["type"] = "string"
+	}
+	if objectType != "" {
+		m["description"] = "Primary key of " + objectType
+	}
+	return m
+}
+
+func strArg(m map[string]any, k string) string {
+	if m == nil {
+		return ""
+	}
+	s, _ := m[k].(string)
+	return s
+}
+
+func intArgVal(m map[string]any, k string) int {
+	if m == nil {
+		return 0
+	}
+	switch x := m[k].(type) {
+	case int:
+		return x
+	case int64:
+		return int(x)
+	case float64:
+		return int(x)
+	case json.Number:
+		v, _ := x.Int64()
+		return int(v)
+	default:
+		return 0
+	}
+}

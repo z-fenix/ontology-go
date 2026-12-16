@@ -8,7 +8,7 @@ tidy:
 	$(GO) mod tidy
 
 fmt:
-	gofmt -w ./cmd ./internal ./schemas
+	gofmt -w ./cmd ./internal ./pkg ./examples ./schemas
 
 vet:
 	$(GO) vet ./...
@@ -43,6 +43,11 @@ build:
 	$(GO) build -trimpath -o bin/graphql-gateway ./cmd/graphql-gateway
 	$(GO) build -trimpath -o bin/automate-service ./cmd/automate-service
 	$(GO) build -trimpath -o bin/workbench-service ./cmd/workbench-service
+	$(GO) build -trimpath -o bin/agent-service ./cmd/agent-service
+	$(GO) build -trimpath -o bin/onto-agent ./cmd/onto-agent
+	$(GO) build -trimpath -o bin/mro-functions ./examples/ontology/functions
+	$(GO) build -trimpath -o bin/supply-chain-functions ./examples/supply-chain/functions
+	$(GO) build -trimpath -o bin/enterprise-agent-functions ./examples/enterprise-agent/functions
 	$(GO) build -trimpath -o bin/seed ./cmd/seed
 
 validate-example: build

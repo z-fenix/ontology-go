@@ -107,25 +107,25 @@ func (p *Poller) pollOnce(ctx context.Context, batch int) (int, error) {
 		}
 	}
 	numParts := p.numPartitions()
-	if _, err := p.Store.EnsurePartitions(ctx, numParts); err != nil {
+	if _, err := p.Store.EnsurePartitions(ctx, ont.APIName, numParts); err != nil {
 		return 0, err
 	}
 	owner := p.ownerID()
-	owned, err := p.Store.ClaimPartitions(ctx, owner, numParts, p.MaxPartitions, p.LeaseDuration)
+	owned, err := p.Store.ClaimPartitions(ctx, ont.APIName, owner, numParts, p.MaxPartitions, p.LeaseDuration)
 	if err != nil || len(owned) == 0 {
 		return 0, err
 	}
 	types := eventObjectTypes(ont)
-	rows, err := p.Store.PollPartitionedOutbox(ctx, owner, numParts, types, batch)
+	rows, err := p.Store.PollPartitionedOutbox(ctx, ont.APIName, owner, numParts, types, batch)
 	if err != nil {
 		return 0, err
 	}
 	for _, row := range rows {
 		if err := p.handle(ctx, ont, row); err != nil {
 			slog.ErrorContext(ctx, "automate: handling outbox row failed; advancing past it anyway",
-				"outboxId", row.ID, "objectType", row.ObjectType, "pk", row.PK, "err", err)
+				"ontology", ont.APIName, "outboxId", row.ID, "objectType", row.ObjectType, "pk", row.PK, "err", err)
 		}
-		if err := p.Store.AdvancePartitionCursor(ctx, owner, row.PartitionID, row.ID); err != nil {
+		if err := p.Store.AdvancePartitionCursor(ctx, ont.APIName, owner, row.PartitionID, row.ID); err != nil {
 			return len(rows), err
 		}
 	}
@@ -177,7 +177,7 @@ func (p *Poller) handle(ctx context.Context, ont *spec.CompiledOntology, row out
 		}
 		ok, err := p.cond.evalEvent(at.APIName, at.Trigger.Event.Condition, ev)
 		if err != nil {
-			_ = p.Store.RecordRun(ctx, RunOutcome{Automation: at.APIName, Trigger: trigger, Status: "SKIPPED", Error: err.Error()})
+			_ = p.Store.RecordRun(ctx, RunOutcome{Ontology: ont.APIName, Automation: at.APIName, Trigger: trigger, Status: "SKIPPED", Error: err.Error()})
 			continue
 		}
 		if !ok {
@@ -186,6 +186,7 @@ func (p *Poller) handle(ctx context.Context, ont *spec.CompiledOntology, row out
 		if ev.CausalDepth >= maxDepth {
 			metrics.CountAutomateCycleBreak(at.APIName)
 			_ = p.Store.RecordRun(ctx, RunOutcome{
+				Ontology:   ont.APIName,
 				Automation: at.APIName,
 				Trigger:    trigger,
 				Status:     "FAILED",
@@ -195,11 +196,13 @@ func (p *Poller) handle(ctx context.Context, ont *spec.CompiledOntology, row out
 		}
 		params, err := renderParams(at.Action.Parameters, eventVars(ev))
 		if err != nil {
-			_ = p.Store.RecordRun(ctx, RunOutcome{Automation: at.APIName, Trigger: trigger, Status: "SKIPPED", Error: err.Error()})
+			_ = p.Store.RecordRun(ctx, RunOutcome{Ontology: ont.APIName, Automation: at.APIName, Trigger: trigger, Status: "SKIPPED", Error: err.Error()})
 			continue
 		}
 		res, err := RunWithDepth(ctx, p.Applier, at, params, ev.CausalDepth+1)
-		if recErr := p.Store.RecordRun(ctx, outcomeOf(at, trigger, res, err)); recErr != nil {
+		out := outcomeOf(at, trigger, res, err)
+		out.Ontology = ont.APIName
+		if recErr := p.Store.RecordRun(ctx, out); recErr != nil {
 			return recErr
 		}
 	}

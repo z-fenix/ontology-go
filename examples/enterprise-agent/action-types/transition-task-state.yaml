@@ -10,7 +10,7 @@ actionType:
     failureReason: { type: string }
     recoveryHint:  { type: string }
   function:
-    runtime: go
+    runtime: enterprise_fn
     ref: transitionTaskState
   permission:
     relation: viewer

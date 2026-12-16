@@ -136,7 +136,8 @@ func (h *Handler) getRunEdits(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	if rr == nil || !h.canSeeRun(actor, rr.ActorID, rr.OnBehalfOf) {
+	reqOnt := h.requestOntology(r)
+	if rr == nil || (rr.Ontology != "" && rr.Ontology != reqOnt) || !h.canSeeRun(actor, rr.ActorID, rr.OnBehalfOf) {
 		httpx.WriteError(w, r, apperr.New(http.StatusNotFound, "ACTION_RUN_NOT_FOUND", "action run not found"))
 		return
 	}

@@ -207,10 +207,15 @@ func (s *Sink) SyncObjectType(ctx context.Context, ont *spec.CompiledOntology, t
 				err = berr
 				break
 			}
+			var failed []string
 			for _, r := range results {
-				if r.Error != "" {
-					continue
+				if r.Error != "" && r.Status != 404 {
+					failed = append(failed, fmt.Sprintf("%s(status=%d): %s", r.ID, r.Status, r.Error))
 				}
+			}
+			if len(failed) > 0 {
+				err = fmt.Errorf("opensearch bulk failed for %d doc(s) (first: %s)", len(failed), failed[0])
+				break
 			}
 		}
 		for _, r := range rows {

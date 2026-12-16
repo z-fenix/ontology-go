@@ -37,7 +37,7 @@ func TestCompileForeignKeyLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustContain(t, sql, `"t0"."status" = $1`,
-		`EXISTS (SELECT 1 FROM "obj"."aircraft" "t1" WHERE "t1"."_pk" = "t0"."tail_number"::text`,
+		`EXISTS (SELECT 1 FROM "obj"."mro__aircraft" "t1" WHERE "t1"."_pk" = "t0"."tail_number"::text`,
 		`"t1"."base_airport" = $2`, `NOT "t1"."_deleted"`)
 	if !reflect.DeepEqual(args, []any{"OPEN", "SIN"}) {
 		t.Errorf("args = %v", args)
@@ -54,14 +54,14 @@ func TestCompileReverseAndManyToManyLinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustContain(t, sql, `FROM "obj"."work_order" "t1" WHERE "t1"."tail_number"::text = "t0"."_pk"`)
+	mustContain(t, sql, `FROM "obj"."mro__work_order" "t1" WHERE "t1"."tail_number"::text = "t0"."_pk"`)
 
 	sql, _, _, err = compile(t, "Aircraft", &Where{Link: &LinkCmp{Path: "parts",
 		Where: &Where{Eq: &Cmp{Field: "partNumber", Value: "PN-1"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustContain(t, sql, `FROM "obj"."link_aircraft_parts" "t2" JOIN "obj"."part" "t1" ON "t1"."_pk" = "t2"."to_pk"`,
+	mustContain(t, sql, `FROM "obj"."mro__link_aircraft_parts" "t2" JOIN "obj"."mro__part" "t1" ON "t1"."_pk" = "t2"."to_pk"`,
 		`WHERE "t2"."from_pk" = "t0"."_pk" AND NOT "t2"."_deleted"`)
 }
 

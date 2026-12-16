@@ -16,6 +16,7 @@ const (
 // ObjectEditedPayload is the unified payload written to edits.outbox for every effective object
 // mutation, whether initiated by an Action (PGCommitter) or by a Datasource sync (Indexer).
 type ObjectEditedPayload struct {
+	Ontology        string         `json:"ontology,omitempty"`
 	Source          string         `json:"source"`
 	Op              EditOp         `json:"op"`
 	OntologyVersion int64          `json:"ontologyVersion"`
@@ -33,8 +34,8 @@ func EmitObjectEdited(ctx context.Context, tx DB, objectType, pk string, p Objec
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO edits.outbox (aggregate, aggregate_id, event_type, payload)
-VALUES ($1, $2, 'ObjectEdited', $3)`, objectType, pk, raw)
+	_, err = tx.Exec(ctx, `INSERT INTO edits.outbox (ontology, aggregate, aggregate_id, event_type, payload)
+VALUES ($1, $2, $3, 'ObjectEdited', $4)`, p.Ontology, objectType, pk, raw)
 	return err
 }
 

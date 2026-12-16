@@ -7,7 +7,7 @@ actionType:
     task: { type: "objectRef<WorkbenchTask>", required: true }
     note: { type: string, default: "保留期届满，已按 D03 策略提醒归档并清理临时源文件引用" }
   function:
-    runtime: go
+    runtime: enterprise_fn
     ref: runRetentionCleanup
   ai:
     exposeToAgents: false

@@ -63,7 +63,7 @@ func TestDDL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ddl failed: %v", err)
 	}
-	if !strings.Contains(out, `CREATE TABLE IF NOT EXISTS "obj"."work_order"`) {
+	if !strings.Contains(out, `CREATE TABLE IF NOT EXISTS "obj"."mro__work_order"`) {
 		t.Errorf("unexpected ddl output:\n%s", out)
 	}
 }

@@ -460,13 +460,13 @@ func (s *Store) LinksScoped(ctx context.Context, ont *spec.CompiledOntology, fro
 		var args []any
 		if rl.fromSide {
 			// From <Action>Log -> concrete TargetOT via edits.object_edit.
-			q = fmt.Sprintf(`SELECT DISTINCT object_pk FROM edits.object_edit WHERE action_rid = $1 AND object_type = $2 ORDER BY 1 LIMIT %d`, limit)
-			args = []any{from.PK, rl.lt.Virtual.ObjectType}
+			q = fmt.Sprintf(`SELECT DISTINCT object_pk FROM edits.object_edit WHERE ontology = $1 AND action_rid = $2 AND object_type = $3 ORDER BY 1 LIMIT %d`, limit)
+			args = []any{ont.APIName, from.PK, rl.lt.Virtual.ObjectType}
 		} else {
 			// From concrete TargetOT -> <Action>Log via edits.object_edit JOIN edits.action_run.
 			q = fmt.Sprintf(`SELECT DISTINCT e.action_rid FROM edits.object_edit e
 JOIN edits.action_run r ON r.action_rid = e.action_rid
-WHERE r.ontology = $1 AND r.action_type = $2 AND e.object_type = $3 AND e.object_pk = $4
+WHERE r.ontology = $1 AND e.ontology = $1 AND r.action_type = $2 AND e.object_type = $3 AND e.object_pk = $4
 ORDER BY 1 LIMIT %d`, limit)
 			args = []any{ont.APIName, rl.lt.Virtual.ActionType, from.Type, from.PK}
 		}

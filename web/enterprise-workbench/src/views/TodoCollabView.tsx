@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Button,
   Callout,
@@ -9,7 +9,7 @@ import {
   Tag,
   TextArea,
 } from "@blueprintjs/core";
-import { applyAction } from "../api";
+import { applyAction, decideAgentApproval, listAgentApprovals, type AgentApproval } from "../api";
 import { TaskStatusTag } from "../components/StatusTags";
 import type {
   CollaborationProps,
@@ -40,7 +40,46 @@ export function TodoCollabView({
 }: Props) {
   const [replyMap, setReplyMap] = useState<Record<string, { text: string; evidence: string; propose: boolean }>>({});
   const [commentMap, setCommentMap] = useState<Record<string, string>>({});
+  const [agentApprovals, setAgentApprovals] = useState<AgentApproval[]>([]);
+  const [approvalNoteMap, setApprovalNoteMap] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  const loadApprovals = useCallback(async () => {
+    try {
+      const list = await listAgentApprovals(persona, "PENDING");
+      setAgentApprovals(list);
+    } catch {
+      setAgentApprovals([]);
+    }
+  }, [persona]);
+
+  useEffect(() => {
+    void loadApprovals();
+  }, [loadApprovals]);
+
+  async function handleAgentApproval(app: AgentApproval, approve: boolean) {
+    setBusyId(app.approvalId);
+    try {
+      await decideAgentApproval(
+        persona,
+        app.approvalId,
+        approve,
+        approvalNoteMap[app.approvalId]?.trim() || (approve ? "授权审核人跨角色审批通过" : "暂不批准执行"),
+      );
+      await loadApprovals();
+      await onRefresh();
+      onNotice(
+        approve
+          ? `已跨角色批准智能体审批单 ${app.approvalId}，系统已执行并自动恢复发起人会话`
+          : `已拒绝智能体审批单 ${app.approvalId}`,
+        approve ? Intent.SUCCESS : Intent.WARNING,
+      );
+    } catch (e) {
+      onNotice(e instanceof Error ? e.message : String(e), Intent.DANGER);
+    } finally {
+      setBusyId(null);
+    }
+  }
 
   const actionableCollabs = collabs.filter(
     (c) => c.properties.assigneeId === persona.userId || c.properties.requesterId === persona.userId,
@@ -116,6 +155,71 @@ export function TodoCollabView({
           您当前可见业务任务数为 <strong>{tasks.length}</strong>（整份问卷与无关题目已被 OpenFGA 严格隐藏），仅可见下方分派给您的单题协作请求。
         </Callout>
       )}
+
+      {/* Section 0: Cross-Role AI Agent Approvals (agent.approval) */}
+      <div className="ea-card" style={{ borderColor: agentApprovals.length > 0 ? "#f0b726" : undefined }}>
+        <div className="ea-card-title">
+          <span>AI 智能体跨角色审批队列 ({agentApprovals.length})</span>
+          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            <Tag minimal intent={Intent.PRIMARY}>CoW Scenario / Action 门禁</Tag>
+            <Button small minimal icon="refresh" onClick={() => void loadApprovals()} />
+          </div>
+        </div>
+        {agentApprovals.length === 0 ? (
+          <div className="ea-muted">当前无待处理的 AI 智能体审批事项。</div>
+        ) : (
+          agentApprovals.map((app) => (
+            <div
+              key={app.approvalId}
+              style={{ border: "1px solid #f2d28b", background: "#fffcf5", borderRadius: 4, padding: 11, marginBottom: 9 }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                <div>
+                  <Tag minimal intent={Intent.WARNING}>{app.kind}</Tag>{" "}
+                  <strong className="ea-mono">{app.approvalId}</strong> · <strong>{app.title}</strong>
+                </div>
+                <Tag minimal>发起人：{app.requesterId}</Tag>
+              </div>
+              <div style={{ fontSize: 12, marginBottom: 6 }}>
+                <div>{app.summary}</div>
+                <div className="ea-muted" style={{ marginTop: 3 }}>
+                  会话：<span className="ea-mono">{app.sessionId}</span>
+                  {app.taskId ? ` · 任务：${app.taskId}` : ""}
+                  {app.requiredApproverRole ? ` · 要求审批角色组：${app.requiredApproverRole}` : ""}
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <InputGroup
+                  small
+                  placeholder="填写审批意见..."
+                  value={approvalNoteMap[app.approvalId] ?? ""}
+                  onChange={(e) => setApprovalNoteMap((m) => ({ ...m, [app.approvalId]: e.target.value }))}
+                  style={{ flex: 1, minWidth: 200 }}
+                />
+                <Button
+                  small
+                  intent={Intent.SUCCESS}
+                  icon="tick"
+                  loading={busyId === app.approvalId}
+                  onClick={() => void handleAgentApproval(app, true)}
+                >
+                  批准并执行落地
+                </Button>
+                <Button
+                  small
+                  intent={Intent.DANGER}
+                  outlined
+                  icon="cross"
+                  loading={busyId === app.approvalId}
+                  onClick={() => void handleAgentApproval(app, false)}
+                >
+                  拒绝
+                </Button>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
 
       {/* Section 1: Single-Question Collaboration Requests */}
       <div className="ea-card">

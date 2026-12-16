@@ -23,9 +23,10 @@ import (
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/config"
+	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/query"
-	queryfuncs "github.com/acme/ontology/internal/query/functions"
+	"github.com/acme/ontology/internal/runtimeclient"
 	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/webhook"
 )
@@ -56,6 +57,7 @@ func main() {
 	}
 	defer pool.Close()
 
+	pgConnect := func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }
 	omsURL := envOr("ONTO_OMS_URL", "http://localhost:8080")
 	omsToken := os.Getenv("ONTO_OMS_TOKEN")
 	omsActor := envOr("ONTO_OMS_ACTOR", "query-service")
@@ -64,9 +66,8 @@ func main() {
 		loader.Token = omsToken
 		loader.Actor = omsActor
 		return loader
-	}, func(ont string, c *omsclient.Cache) {
-		go oms.ListenVersions(ctx, func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }, ont, c)
-	})
+	}, nil)
+	go oms.ListenAllVersions(ctx, pgConnect, reg.OnVersionChange)
 	for _, ont := range allowedOnts {
 		_, _ = reg.CacheFor(ont)
 	}
@@ -105,7 +106,7 @@ func main() {
 		fatal("permission push-down", err)
 	}
 	if visible != nil {
-		go authz.ListenInvalidations(ctx, func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }, visible)
+		go authz.ListenInvalidations(ctx, pgConnect, visible)
 		slog.Info("permission push-down enabled", "maxIds", visible.MaxIDs, "cacheTtl", visible.TTL, "twoPhaseScope", fgaModel != nil)
 	}
 
@@ -146,44 +147,43 @@ func main() {
 		}
 	}
 	webhookExec := webhook.NewExecutor(mustSecrets(), webhookHosts)
-	runtimes, callbacks := mustRuntimes()
+	callbacks := action.NewFunctionCallbacks()
+	callbacks.Webhooks = webhookExec
+	rtReg := runtimeclient.New(runtimeclient.OptionsFromEnv(omsURL, omsToken, omsActor, defaultCallbackURL(addr), callbacks))
+	go rtReg.Watch(ctx, pgConnect)
 
 	qFuncs := query.NewQueryFunctionRegistry()
-	queryfuncs.Register(qFuncs)
 
 	h := &query.Handler{
 		Service: &query.Service{
-			Ontologies:     reg,
-			Store:          store,
-			Authz:          az,
-			Clearances:     clearances,
-			Visible:        visible,
-			FGAModel:       fgaModel,
-			DirectTuples:   directTuples,
-			AuditGroups:    auditGroups,
-			ApproverGroups: approverGroups,
-			ObjectSets:     &query.PGObjectSetStore{DB: pool},
-			OpenSearch:     searchClient(),
-			Embedder:       searchEmbedder(),
-			Attachments:    attMgr,
-			Scenarios:      &objstore.PGScenarioStore{DB: pool},
-			Functions:      qFuncs,
-			Runtimes:       runtimes,
-			Webhooks:       webhookExec,
+			Ontologies:      reg,
+			Store:           store,
+			Authz:           az,
+			Clearances:      clearances,
+			Visible:         visible,
+			FGAModel:        fgaModel,
+			DirectTuples:    directTuples,
+			AuditGroups:     auditGroups,
+			ApproverGroups:  approverGroups,
+			ObjectSets:      &query.PGObjectSetStore{DB: pool},
+			OpenSearch:      searchClient(),
+			Embedder:        searchEmbedder(),
+			Attachments:     attMgr,
+			Scenarios:       &objstore.PGScenarioStore{DB: pool},
+			Functions:       qFuncs,
+			RuntimeResolver: rtReg.Resolve,
+			Webhooks:        webhookExec,
 		},
 		Ontology:          ontology,
 		AllowedOntologies: reg.AllowedMap(),
 		AllowAnyOntology:  reg.AllowAny(),
 		Auth:              authn,
 	}
+	h.ConfigureOSDKCallbacks(callbacks)
 	routes := http.NewServeMux()
 	routes.Handle("/", h.Routes())
-	if callbacks != nil {
-		callbacks.Webhooks = webhookExec
-		h.ConfigureOSDKCallbacks(callbacks)
-		routes.Handle("/internal/function-reads/", http.StripPrefix("/internal/function-reads", callbacks.Handler()))
-	}
-	srv := &http.Server{Addr: addr, Handler: obs.Handler(routes), ReadHeaderTimeout: 10 * time.Second}
+	routes.Handle("/internal/function-reads/", http.StripPrefix("/internal/function-reads", callbacks.Handler()))
+	srv := &http.Server{Addr: addr, Handler: obs.Handler(httpx.CORS(routes)), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		slog.Info("query-service listening", "addr", addr, "ontology", ontology)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -257,27 +257,12 @@ func mustSecrets() webhook.SecretProvider {
 	return webhook.Secrets{Vault: v}
 }
 
-func mustRuntimes() (map[string]*action.RemoteRuntime, *action.FunctionCallbacks) {
-	urls, err := action.ParseRuntimes(os.Getenv("ONTO_FUNCTION_RUNTIMES"))
-	if err != nil {
-		fatal("ONTO_FUNCTION_RUNTIMES", err)
+func defaultCallbackURL(listenAddr string) string {
+	if strings.HasPrefix(listenAddr, ":") {
+		return "http://127.0.0.1" + listenAddr
 	}
-	if len(urls) == 0 {
-		return nil, nil
+	if strings.HasPrefix(listenAddr, "0.0.0.0:") {
+		return "http://127.0.0.1:" + strings.TrimPrefix(listenAddr, "0.0.0.0:")
 	}
-	cb := action.NewFunctionCallbacks()
-	out := map[string]*action.RemoteRuntime{}
-	cbURL := os.Getenv("ONTO_FUNCTION_CALLBACK_URL")
-	for name, u := range urls {
-		out[name] = &action.RemoteRuntime{
-			Name:        name,
-			URL:         u,
-			CallbackURL: cbURL,
-			Token:       os.Getenv("ONTO_FUNCTION_RUNTIME_TOKEN"),
-			Timeout:     10 * time.Second,
-			Callbacks:   cb,
-			Breaker:     &action.CircuitBreaker{Name: name},
-		}
-	}
-	return out, cb
+	return "http://" + listenAddr
 }

@@ -5,7 +5,7 @@ actionType:
   parameters:
     aircraft: { type: objectRef<Aircraft>, required: true }
     reason:   { type: string, required: true }
-  function: { runtime: go, ref: groundAircraft }
+  function: { runtime: mro_fn, ref: groundAircraft }
   permission:
     relation: can_ground
     on: "{{aircraft}}"

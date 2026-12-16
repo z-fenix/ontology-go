@@ -243,6 +243,7 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 				st.Inserted++
 				if opts.EmitOutbox {
 					if err := EmitObjectEdited(ctx, tx, typ, r.PK, ObjectEditedPayload{
+						Ontology:        ont.APIName,
 						Source:          OutboxSourceDatasource,
 						Op:              OpCreate,
 						OntologyVersion: ont.Version,
@@ -283,6 +284,7 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 			if opts.EmitOutbox {
 				if wasDeleted {
 					if err := EmitObjectEdited(ctx, tx, typ, r.PK, ObjectEditedPayload{
+						Ontology:        ont.APIName,
 						Source:          OutboxSourceDatasource,
 						Op:              OpCreate,
 						OntologyVersion: ont.Version,
@@ -293,6 +295,7 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 					}
 				} else if cf := ChangedFields(before, plan.write); len(cf) > 0 {
 					if err := EmitObjectEdited(ctx, tx, typ, r.PK, ObjectEditedPayload{
+						Ontology:        ont.APIName,
 						Source:          OutboxSourceDatasource,
 						Op:              OpModify,
 						OntologyVersion: ont.Version,
@@ -443,6 +446,7 @@ func (s *Store) deleteWhere(ctx context.Context, tx DB, ont *spec.CompiledOntolo
 	}
 	for _, o := range deleted {
 		if err := EmitObjectEdited(ctx, tx, typ, o.Ref.PK, ObjectEditedPayload{
+			Ontology:        ont.APIName,
 			Source:          OutboxSourceDatasource,
 			Op:              OpDelete,
 			OntologyVersion: ont.Version,

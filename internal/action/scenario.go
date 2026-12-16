@@ -535,7 +535,7 @@ func (e *Engine) CommitScenario(ctx context.Context, ontology, scenarioID string
 		}, nil
 	}
 
-	before, err := e.checkEdits(ctx, activeOnt, edits, baselineObjs)
+	before, err := e.checkEdits(ctx, activeOnt, edits, baselineObjs, actor)
 	if err != nil {
 		return nil, err
 	}
@@ -579,22 +579,34 @@ func (e *Engine) CommitScenario(ctx context.Context, ontology, scenarioID string
 	}
 	params := map[string]any{"scenarioId": scenarioID, "steps": len(rec.Actions)}
 	in := &CommitInput{
-		Ontology:    activeOnt,
-		ActionRID:   commitRID,
-		ActionType:  actionTypeName,
-		Actor:       actor,
-		RequestHash: requestHash(actionTypeName, params),
-		Parameters:  params,
-		Edits:       edits,
-		Before:      before,
-		Effects:     postEffects,
-		Result:      res,
+		Ontology:      activeOnt,
+		ActionRID:     commitRID,
+		ActionType:    actionTypeName,
+		Actor:         actor,
+		RequestHash:   requestHash(actionTypeName, params),
+		Parameters:    params,
+		Edits:         edits,
+		Before:        before,
+		Effects:       postEffects,
+		Result:        res,
+		ScenarioID:    scenarioID,
+		ScenarioActor: actor.ID,
 	}
 
 	var committed *ApplyResult
 	switch {
+	case len(writebacks) > 0 && e.Dispatcher != nil:
+		allEffects := make([]PlannedEffect, 0, len(writebacks)+len(postEffects))
+		allEffects = append(allEffects, writebacks...)
+		allEffects = append(allEffects, postEffects...)
+		in.Effects = allEffects
+		committed, err = e.applyWriteback(ctx, in)
+		if err != nil {
+			return nil, mapCommitErr(err)
+		}
+
 	case len(writebacks) > 0 && e.Webhooks != nil:
-		// Synchronous replay of queued WRITEBACK webhooks with reverse compensation on failure.
+		// Synchronous replay fallback when Temporal dispatcher is not configured (e.g. unit tests).
 		if err := e.replayScenarioWritebacks(ctx, commitRID, writebacks); err != nil {
 			return nil, err
 		}
@@ -610,16 +622,6 @@ func (e *Engine) CommitScenario(ctx context.Context, ontology, scenarioID string
 		}
 		e.dispatchSideEffects(ctx, committed.ActionRID, len(postEffects))
 
-	case len(writebacks) > 0 && e.Dispatcher != nil:
-		allEffects := make([]PlannedEffect, 0, len(writebacks)+len(postEffects))
-		allEffects = append(allEffects, writebacks...)
-		allEffects = append(allEffects, postEffects...)
-		in.Effects = allEffects
-		committed, err = e.applyWriteback(ctx, in)
-		if err != nil {
-			return nil, mapCommitErr(err)
-		}
-
 	case len(writebacks) > 0:
 		return nil, apperr.New(http.StatusNotImplemented, "WRITEBACK_NOT_SUPPORTED",
 			"scenario %s has %d queued WRITEBACK webhook(s) but no webhook executor or workflow dispatcher is configured",
@@ -634,14 +636,24 @@ func (e *Engine) CommitScenario(ctx context.Context, ontology, scenarioID string
 	}
 
 	committed.ScenarioID = scenarioID
-	if e.Attachments != nil {
+	_, isPG := e.Committer.(*PGCommitter)
+	if !isPG && e.Attachments != nil {
 		_ = e.Attachments.BindEdits(ctx, activeOnt, rec.Meta.CreatedBy, edits)
 	}
-	meta, err := st.UpdateScenarioStatus(ctx, ontology, scenarioID,
-		[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval},
-		objstore.ScenarioCommitted, actor.ID, committed.ActionRID)
-	if err != nil {
-		return nil, mapScenarioErr(err)
+	var meta *objstore.ScenarioMeta
+	if isPG {
+		if latest, gerr := st.GetScenario(ctx, ontology, scenarioID); gerr == nil && latest != nil && latest.Meta.Status == objstore.ScenarioCommitted {
+			m := latest.Meta
+			meta = &m
+		}
+	}
+	if meta == nil {
+		meta, err = st.UpdateScenarioStatus(ctx, ontology, scenarioID,
+			[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval},
+			objstore.ScenarioCommitted, actor.ID, committed.ActionRID)
+		if err != nil {
+			return nil, mapScenarioErr(err)
+		}
 	}
 	return &CommitScenarioResult{Scenario: *meta, Commit: committed}, nil
 }

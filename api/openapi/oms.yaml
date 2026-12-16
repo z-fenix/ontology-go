@@ -245,6 +245,133 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '500':
           $ref: '#/components/responses/Internal'
+  /api/v1/runtimes:
+    get:
+      operationId: listAllFunctionRuntimes
+      summary: List all registered pluggable function runtimes across every ontology
+      tags:
+      - operations
+      responses:
+        '200':
+          description: Registered pluggable function runtimes.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  runtimes:
+                    type: array
+                    items:
+                      type: object
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/runtimes:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName.
+      schema:
+        type: string
+    get:
+      operationId: listOntologyFunctionRuntimes
+      summary: List pluggable function runtimes registered for an ontology
+      tags:
+      - operations
+      responses:
+        '200':
+          description: Registered runtimes for this ontology.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  runtimes:
+                    type: array
+                    items:
+                      type: object
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/runtimes/{name}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName.
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      description: Logical function runtime name (e.g. mro_fn, supply_chain_fn, enterprise_fn).
+      schema:
+        type: string
+    put:
+      operationId: upsertOntologyFunctionRuntime
+      summary: Register or update a pluggable function runtime for an ontology
+      tags:
+      - operations
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [baseUrl]
+              properties:
+                baseUrl: { type: string }
+                timeoutMs: { type: integer }
+                maxConcurrency: { type: integer }
+                status: { type: string, enum: [ACTIVE, DRAINING, DISABLED] }
+                tokenSecretRef: { type: string }
+                probeManifest: { type: boolean }
+      responses:
+        '200':
+          description: Registered runtime record.
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          description: Owner group required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/Internal'
+    delete:
+      operationId: deleteOntologyFunctionRuntime
+      summary: Unregister a pluggable function runtime from an ontology
+      tags:
+      - operations
+      responses:
+        '200':
+          description: Deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          description: Owner group required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
   /api/v1/ontologies/{ont}/versions/{v}/activate:
     parameters:
     - name: ont

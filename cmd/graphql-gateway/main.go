@@ -19,6 +19,7 @@ import (
 	"github.com/acme/ontology/internal/mcp"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/config"
+	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
 )
 
@@ -84,7 +85,7 @@ func main() {
 			DisableIntrospection: os.Getenv("ONTO_GRAPHQL_INTROSPECTION") == "false",
 		},
 	}
-	srv := &http.Server{Addr: addr, Handler: obs.Handler(g.Routes()), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: addr, Handler: obs.Handler(httpx.CORS(g.Routes())), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		slog.Info("graphql-gateway listening", "addr", addr, "endpoint", "/graphql", "ontology", ontology)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {

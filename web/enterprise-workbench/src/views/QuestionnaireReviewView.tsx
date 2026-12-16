@@ -23,6 +23,7 @@ import {
   ReviewStatusTag,
   TaskStatusTag,
 } from "../components/StatusTags";
+import { TaskAgentPanel } from "../components/TaskAgentPanel";
 import type { DeliveryProps, ObjectView, Persona, QuestionItemProps, WorkbenchTaskProps } from "../types";
 
 interface Props {
@@ -502,6 +503,19 @@ export function QuestionnaireReviewView({ persona, task, onBack, onRefreshParent
               </div>
             )}
           </div>
+
+          <TaskAgentPanel
+            persona={persona}
+            taskId={task.pk}
+            taskType="QUESTIONNAIRE"
+            selectedItemLabel={selected ? `${selected.properties.questionNo} (${selected.pk})` : undefined}
+            onApplySuggestedNote={(s) => setEditReason(s)}
+            onDataMutated={async () => {
+              await loadTaskData();
+              await onRefreshParent();
+            }}
+            onNotice={onNotice}
+          />
 
           {/* W05 Lossless Workbook Copy Export */}
           <div className="ea-card">

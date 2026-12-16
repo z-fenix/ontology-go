@@ -374,6 +374,7 @@ type LinkType struct {
 	To         LinkSide     `json:"to"`
 	ForeignKey *ForeignKey  `json:"foreignKey,omitempty"`
 	JoinTable  *JoinTable   `json:"joinTable,omitempty"`
+	TableName  string       `json:"tableName,omitempty"`
 	Virtual    *VirtualLink `json:"virtual,omitempty"`
 	Pos        SourcePos    `json:"-"`
 }

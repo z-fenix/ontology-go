@@ -187,7 +187,7 @@ objectType:
 functionType:
   apiName: calcRisk
   output: integer
-  function: { runtime: ruby, ref: calc }
+  function: { runtime: "Bad Runtime!", ref: calc }
 `,
 		},
 		{

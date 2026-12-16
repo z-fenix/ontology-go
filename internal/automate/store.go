@@ -43,27 +43,25 @@ func (s *Store) AdvanceCursor(ctx context.Context, id int64) error {
 	return err
 }
 
-// EnsurePartitions seeds automate.partition_cursor (0..numPartitions-1) from the existing
-// automate.cursor watermark (or current edits.outbox tail on a fresh deployment).
-func (s *Store) EnsurePartitions(ctx context.Context, numPartitions int) (int64, error) {
+// EnsurePartitions seeds automate.partition_cursor (0..numPartitions-1) for one ontology from the
+// current edits.outbox tail on a fresh deployment.
+func (s *Store) EnsurePartitions(ctx context.Context, ontology string, numPartitions int) (int64, error) {
 	if numPartitions <= 0 {
 		numPartitions = DefaultPartitions
 	}
-	seed, err := s.Cursor(ctx)
-	if err != nil {
-		return 0, err
-	}
-	_, err = s.Pool.Exec(ctx, `
-INSERT INTO automate.partition_cursor (partition_id, last_outbox_id)
-SELECT p, $2
-FROM generate_series(0, $1 - 1) AS p
-ON CONFLICT (partition_id) DO NOTHING`, numPartitions, seed)
+	var seed int64
+	_ = s.Pool.QueryRow(ctx, `SELECT COALESCE(MAX(id), 0) FROM edits.outbox WHERE ontology = $1 OR ontology = ''`, ontology).Scan(&seed)
+	_, err := s.Pool.Exec(ctx, `
+INSERT INTO automate.partition_cursor (ontology, partition_id, last_outbox_id)
+SELECT $1, p, $3
+FROM generate_series(0, $2 - 1) AS p
+ON CONFLICT (ontology, partition_id) DO NOTHING`, ontology, numPartitions, seed)
 	return seed, err
 }
 
-// ClaimPartitions renews existing leases for owner and claims up to maxClaim free or expired
-// partitions among 0..numPartitions-1, returning the sorted partition IDs now owned by owner.
-func (s *Store) ClaimPartitions(ctx context.Context, owner string, numPartitions, maxClaim int, leaseTTL time.Duration) ([]int, error) {
+// ClaimPartitions renews existing leases for owner within ontology and claims up to maxClaim free
+// or expired partitions among 0..numPartitions-1, returning the sorted partition IDs now owned by owner.
+func (s *Store) ClaimPartitions(ctx context.Context, ontology, owner string, numPartitions, maxClaim int, leaseTTL time.Duration) ([]int, error) {
 	if numPartitions <= 0 {
 		numPartitions = DefaultPartitions
 	}
@@ -79,17 +77,18 @@ func (s *Store) ClaimPartitions(ctx context.Context, owner string, numPartitions
 WITH candidates AS (
   SELECT partition_id
   FROM automate.partition_cursor
-  WHERE partition_id < $1
-    AND (lease_owner = $2 OR lease_owner IS NULL OR lease_until < now())
-  ORDER BY (lease_owner = $2) DESC, partition_id ASC
-  LIMIT $3
+  WHERE ontology = $1
+    AND partition_id < $2
+    AND (lease_owner = $3 OR lease_owner IS NULL OR lease_until < now())
+  ORDER BY (lease_owner = $3) DESC, partition_id ASC
+  LIMIT $4
   FOR UPDATE SKIP LOCKED
 )
 UPDATE automate.partition_cursor pc
-SET lease_owner = $2, lease_until = $4, updated_at = now()
+SET lease_owner = $3, lease_until = $5, updated_at = now()
 FROM candidates c
-WHERE pc.partition_id = c.partition_id
-RETURNING pc.partition_id`, numPartitions, owner, maxClaim, until)
+WHERE pc.ontology = $1 AND pc.partition_id = c.partition_id
+RETURNING pc.partition_id`, ontology, numPartitions, owner, maxClaim, until)
 	if err != nil {
 		return nil, err
 	}
@@ -105,12 +104,12 @@ RETURNING pc.partition_id`, numPartitions, owner, maxClaim, until)
 	return owned, rows.Err()
 }
 
-// AdvancePartitionCursor moves one leased partition's cursor forward and updates the global watermark.
-func (s *Store) AdvancePartitionCursor(ctx context.Context, owner string, partitionID int, id int64) error {
+// AdvancePartitionCursor moves one leased partition's cursor forward for ontology.
+func (s *Store) AdvancePartitionCursor(ctx context.Context, ontology, owner string, partitionID int, id int64) error {
 	if _, err := s.Pool.Exec(ctx, `
 UPDATE automate.partition_cursor
-SET last_outbox_id = GREATEST(last_outbox_id, $3), updated_at = now()
-WHERE partition_id = $1 AND lease_owner = $2`, partitionID, owner, id); err != nil {
+SET last_outbox_id = GREATEST(last_outbox_id, $4), updated_at = now()
+WHERE ontology = $1 AND partition_id = $2 AND lease_owner = $3`, ontology, partitionID, owner, id); err != nil {
 		return err
 	}
 	return s.AdvanceCursor(ctx, id)
@@ -118,6 +117,7 @@ WHERE partition_id = $1 AND lease_owner = $2`, partitionID, owner, id); err != n
 
 // RunOutcome is one automation invocation, for automate.run.
 type RunOutcome struct {
+	Ontology   string
 	Automation string
 	Trigger    string // "event:<objectType>:<pk>:<op>" | "schedule:<ts>"
 	ActionRID  string
@@ -128,8 +128,8 @@ type RunOutcome struct {
 // RecordRun appends to automate.run.
 func (s *Store) RecordRun(ctx context.Context, o RunOutcome) error {
 	_, err := s.Pool.Exec(ctx, `
-INSERT INTO automate.run (automation, trigger, action_rid, status, error) VALUES ($1,$2,$3,$4,$5)`,
-		o.Automation, o.Trigger, nullable(o.ActionRID), o.Status, nullable(o.Error))
+INSERT INTO automate.run (ontology, automation, trigger, action_rid, status, error) VALUES ($1,$2,$3,$4,$5,$6)`,
+		o.Ontology, o.Automation, o.Trigger, nullable(o.ActionRID), o.Status, nullable(o.Error))
 	return err
 }
 
@@ -173,9 +173,9 @@ func decodeOutboxPayload(raw []byte, r *outboxRow) {
 	r.ChangedFields = p.ChangedFields
 }
 
-// PollPartitionedOutbox returns outbox rows belonging to partitions currently leased by owner,
+// PollPartitionedOutbox returns outbox rows for ontology belonging to partitions currently leased by owner,
 // strictly ordered by outbox id so per-object causal order is preserved across replicas.
-func (s *Store) PollPartitionedOutbox(ctx context.Context, owner string, numPartitions int, objectTypes []string, limit int) ([]outboxRow, error) {
+func (s *Store) PollPartitionedOutbox(ctx context.Context, ontology, owner string, numPartitions int, objectTypes []string, limit int) ([]outboxRow, error) {
 	if len(objectTypes) == 0 {
 		return nil, nil
 	}
@@ -184,20 +184,22 @@ func (s *Store) PollPartitionedOutbox(ctx context.Context, owner string, numPart
 	}
 	rows, err := s.Pool.Query(ctx, `
 SELECT o.id,
-       mod(abs(hashtext(o.aggregate || ':' || o.aggregate_id)::bigint), $2)::int AS part_id,
+       mod(abs(hashtext(o.aggregate || ':' || o.aggregate_id)::bigint), $3)::int AS part_id,
        o.aggregate,
        o.aggregate_id,
        o.payload
 FROM edits.outbox o
 JOIN automate.partition_cursor pc
-  ON pc.partition_id = mod(abs(hashtext(o.aggregate || ':' || o.aggregate_id)::bigint), $2)::int
-WHERE pc.lease_owner = $1
+  ON pc.ontology = $1
+ AND pc.partition_id = mod(abs(hashtext(o.aggregate || ':' || o.aggregate_id)::bigint), $3)::int
+WHERE pc.lease_owner = $2
   AND pc.lease_until > now()
   AND o.id > pc.last_outbox_id
+  AND (o.ontology = $1 OR o.ontology = '')
   AND o.event_type = 'ObjectEdited'
-  AND o.aggregate = ANY($3::text[])
+  AND o.aggregate = ANY($4::text[])
 ORDER BY o.id
-LIMIT $4`, owner, numPartitions, objectTypes, limit)
+LIMIT $5`, ontology, owner, numPartitions, objectTypes, limit)
 	if err != nil {
 		return nil, err
 	}

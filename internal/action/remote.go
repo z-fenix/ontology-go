@@ -79,9 +79,10 @@ type wireObject struct {
 }
 
 type wireActor struct {
-	ID         string `json:"id"`
-	Kind       string `json:"kind"`
-	OnBehalfOf string `json:"onBehalfOf,omitempty"`
+	ID         string   `json:"id"`
+	Kind       string   `json:"kind"`
+	OnBehalfOf string   `json:"onBehalfOf,omitempty"`
+	Groups     []string `json:"groups,omitempty"`
 }
 
 type wireReader struct {
@@ -483,7 +484,8 @@ func (c *FunctionCallbacks) proxyOSDK(w http.ResponseWriter, r *http.Request) {
 		if c.OSDKPrepare != nil {
 			pctx = c.OSDKPrepare(pctx, inv.actor, inv.scenarioID)
 		}
-		subReq := r.Clone(pctx)
+		// Clear any outer chi.RouteContext carried by inv.ctx so nested in-process OSDK routing starts clean.
+		subReq := r.Clone(context.WithValue(pctx, chi.RouteCtxKey, nil))
 		subReq.RequestURI = ""
 		subReq.URL.Path = subPath
 		subReq.URL.RawPath = ""
@@ -624,7 +626,10 @@ func isRuntimeInfraError(err error) bool {
 		return false
 	}
 	var ae *apperr.Error
-	return !errors.As(err, &ae) || ae.HTTPStatus != http.StatusUnprocessableEntity
+	if errors.As(err, &ae) && (ae.HTTPStatus == http.StatusUnprocessableEntity || ae.HTTPStatus == http.StatusForbidden) {
+		return false
+	}
+	return true
 }
 
 func makeWebhookSet(names []string) map[string]bool {
@@ -651,10 +656,11 @@ func (rt *RemoteRuntime) call(ctx context.Context, ont *spec.CompiledOntology, r
 		ont:    ont,
 		reader: in.Reader,
 		actor: QueryActor{
-			ID:         in.Actor.ID,
-			Kind:       string(in.Actor.Kind),
-			OnBehalfOf: in.Actor.OnBehalfOf,
-			Groups:     in.Actor.Groups,
+			ID:            in.Actor.ID,
+			Kind:          string(in.Actor.Kind),
+			OnBehalfOf:    in.Actor.OnBehalfOf,
+			Groups:        in.Actor.Groups,
+			RawAuthHeader: in.Actor.RawAuthHeader,
 		},
 		scenarioID:      scenarioID,
 		allowedWebhooks: makeWebhookSet(allowedWebhooks),
@@ -664,7 +670,7 @@ func (rt *RemoteRuntime) call(ctx context.Context, ont *spec.CompiledOntology, r
 		Kind:       "action",
 		Ontology:   ont.APIName,
 		ScenarioID: scenarioID,
-		Actor:      wireActor{ID: in.Actor.ID, Kind: string(in.Actor.Kind), OnBehalfOf: in.Actor.OnBehalfOf},
+		Actor:      wireActor{ID: in.Actor.ID, Kind: string(in.Actor.Kind), OnBehalfOf: in.Actor.OnBehalfOf, Groups: in.Actor.Groups},
 		Params:     in.Params,
 		Objects:    map[string]*wireObject{},
 		Lists:      map[string][]*wireObject{},
@@ -697,7 +703,7 @@ func (rt *RemoteRuntime) callQuery(ctx context.Context, ont *spec.CompiledOntolo
 		Kind:       "query",
 		Ontology:   ont.APIName,
 		ScenarioID: in.ScenarioID,
-		Actor:      wireActor{ID: in.Actor.ID, Kind: in.Actor.Kind, OnBehalfOf: in.Actor.OnBehalfOf},
+		Actor:      wireActor{ID: in.Actor.ID, Kind: in.Actor.Kind, OnBehalfOf: in.Actor.OnBehalfOf, Groups: in.Actor.Groups},
 		Params:     in.Params,
 		Objects:    map[string]*wireObject{},
 		Lists:      map[string][]*wireObject{},
@@ -771,11 +777,15 @@ func (rt *RemoteRuntime) doInvoke(ctx context.Context, ref string, inv *invocati
 	if resp.StatusCode != http.StatusOK {
 		var fe functionError
 		_ = json.Unmarshal(raw, &fe)
-		if resp.StatusCode == http.StatusUnprocessableEntity {
+		if resp.StatusCode == http.StatusUnprocessableEntity || resp.StatusCode == http.StatusForbidden {
 			if fe.Code == "" {
-				fe.Code = "FUNCTION_REJECTED"
+				if resp.StatusCode == http.StatusForbidden {
+					fe.Code = "FUNCTION_FORBIDDEN"
+				} else {
+					fe.Code = "FUNCTION_REJECTED"
+				}
 			}
-			return nil, apperr.New(http.StatusUnprocessableEntity, fe.Code, "%s", fe.Message)
+			return nil, apperr.New(resp.StatusCode, fe.Code, "%s", fe.Message)
 		}
 		return nil, apperr.New(http.StatusBadGateway, "FUNCTION_FAILED",
 			"function %s failed in the %s runtime (HTTP %d): %s", ref, rt.Name, resp.StatusCode, fe.Message)
@@ -837,7 +847,7 @@ func decodeEdits(ont *spec.CompiledOntology, in []wireEdit) ([]objstore.Edit, er
 	return out, nil
 }
 
-// ParseRuntimes parses "python=http://py:9100,typescript=http://ts:9200".
+// ParseRuntimes parses "mro_fn=http://127.0.0.1:9101,python=http://py:9100".
 func ParseRuntimes(s string) (map[string]string, error) {
 	out := map[string]string{}
 	for _, part := range strings.Split(s, ",") {
@@ -846,8 +856,8 @@ func ParseRuntimes(s string) (map[string]string, error) {
 		}
 		name, u, ok := strings.Cut(part, "=")
 		name, u = strings.TrimSpace(name), strings.TrimSpace(u)
-		if !ok || (name != "python" && name != "typescript") {
-			return nil, fmt.Errorf("invalid function runtime %q: want python=<url> or typescript=<url>", part)
+		if !ok || !spec.ValidRuntimeName(name) || name == "go" {
+			return nil, fmt.Errorf("invalid function runtime %q: want <runtime-name>=<url>", part)
 		}
 		if pu, err := url.Parse(u); err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" {
 			return nil, fmt.Errorf("invalid URL for runtime %s: %q", name, u)

@@ -8,6 +8,7 @@ const omsTarget = env.VITE_OMS_TARGET || "http://localhost:8080";
 const actionTarget = env.VITE_ACTION_TARGET || "http://localhost:8081";
 const queryTarget = env.VITE_QUERY_TARGET || "http://localhost:8082";
 const graphqlTarget = env.VITE_GRAPHQL_TARGET || "http://localhost:8084";
+const agentTarget = env.VITE_AGENT_TARGET || "http://127.0.0.1:8086";
 
 export default defineConfig({
   plugins: [react()],
@@ -32,6 +33,11 @@ export default defineConfig({
       "/graphql": {
         target: graphqlTarget,
         changeOrigin: true,
+      },
+      "/agent": {
+        target: agentTarget,
+        changeOrigin: true,
+        rewrite: (path: string) => path.slice("/agent".length),
       },
     },
   },

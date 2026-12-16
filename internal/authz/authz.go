@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"strings"
 	"time"
 
+	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/platform/obs"
 )
@@ -35,7 +38,13 @@ type OpenFGA struct {
 	APIURL  string // e.g. http://openfga:8080
 	StoreID string
 	ModelID string // optional; empty uses the store's latest model
+	Token   string // optional bearer token (ONTO_FGA_TOKEN) for authenticated OpenFGA servers
 	HTTP    *http.Client
+
+	// StoreOverrides maps ontology apiName -> per-ontology OpenFGA store ID (ONTO_FGA_STORES).
+	StoreOverrides map[string]string
+	// ModelOverrides maps ontology apiName -> per-ontology OpenFGA model ID (optional).
+	ModelOverrides map[string]string
 
 	// ListMaxResults must equal the server's OPENFGA_LIST_OBJECTS_MAX_RESULTS (default 1000): a
 	// ListObjects result of that size is treated as possibly incomplete.
@@ -52,9 +61,54 @@ type OpenFGA struct {
 	ListHTTP *http.Client
 }
 
-// NewOpenFGA builds a client with a short timeout.
+// NewOpenFGA builds a client with a short timeout, honoring ONTO_FGA_TOKEN and ONTO_FGA_STORES.
 func NewOpenFGA(apiURL, storeID, modelID string) *OpenFGA {
-	return &OpenFGA{APIURL: apiURL, StoreID: storeID, ModelID: modelID, HTTP: obs.Client(3 * time.Second)}
+	f := &OpenFGA{
+		APIURL:  apiURL,
+		StoreID: storeID,
+		ModelID: modelID,
+		Token:   strings.TrimSpace(os.Getenv("ONTO_FGA_TOKEN")),
+		HTTP:    obs.Client(3 * time.Second),
+	}
+	if raw := strings.TrimSpace(os.Getenv("ONTO_FGA_STORES")); raw != "" {
+		f.StoreOverrides = map[string]string{}
+		f.ModelOverrides = map[string]string{}
+		for _, part := range strings.Split(raw, ",") {
+			ont, val, ok := strings.Cut(strings.TrimSpace(part), "=")
+			if !ok {
+				continue
+			}
+			ont = strings.TrimSpace(ont)
+			val = strings.TrimSpace(val)
+			if ont == "" || val == "" {
+				continue
+			}
+			if sid, mid, hasModel := strings.Cut(val, ":"); hasModel {
+				f.StoreOverrides[ont] = strings.TrimSpace(sid)
+				f.ModelOverrides[ont] = strings.TrimSpace(mid)
+			} else {
+				f.StoreOverrides[ont] = val
+			}
+		}
+	}
+	return f
+}
+
+func (f *OpenFGA) storeAndModelFor(ctx context.Context) (storeID, modelID string) {
+	storeID, modelID = f.StoreID, f.ModelID
+	if ont := omsclient.OntologyFromContext(ctx); ont != "" && len(f.StoreOverrides) > 0 {
+		if sid, ok := f.StoreOverrides[ont]; ok && sid != "" {
+			storeID = sid
+			modelID = f.ModelOverrides[ont]
+		}
+	}
+	return storeID, modelID
+}
+
+func (f *OpenFGA) setAuth(req *http.Request) {
+	if f.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+f.Token)
+	}
 }
 
 type tupleKey struct {
@@ -78,17 +132,19 @@ func (f *OpenFGA) Check(ctx context.Context, user, relation, object string) (boo
 }
 
 func (f *OpenFGA) check(ctx context.Context, user, relation, object string) (bool, error) {
-	body, err := json.Marshal(checkRequest{TupleKey: tupleKey{user, relation, object}, AuthorizationModelID: f.ModelID,
+	storeID, modelID := f.storeAndModelFor(ctx)
+	body, err := json.Marshal(checkRequest{TupleKey: tupleKey{user, relation, object}, AuthorizationModelID: modelID,
 		Consistency: consistency(ctx)})
 	if err != nil {
 		return false, err
 	}
-	url := fmt.Sprintf("%s/stores/%s/check", f.APIURL, f.StoreID)
+	url := fmt.Sprintf("%s/stores/%s/check", f.APIURL, storeID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	f.setAuth(req)
 	resp, err := f.HTTP.Do(req)
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", ErrUnavailable, err)

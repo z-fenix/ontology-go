@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/metrics"
 )
@@ -105,6 +106,9 @@ func (l *Limiter) AllowContext(ctx context.Context, actor Actor, actionType stri
 	}
 	rate := rl.PerMinute / 60 // tokens per second
 	key := actor.ID + "\x00" + actionType
+	if ont := omsclient.OntologyFromContext(ctx); ont != "" {
+		key = ont + "\x00" + key
+	}
 
 	var wait time.Duration
 	if l.Store != nil {

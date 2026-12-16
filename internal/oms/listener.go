@@ -18,8 +18,18 @@ type VersionSink interface {
 // ListenVersions LISTENs on the oms_version channel and forwards notifications to sink.
 // It reconnects on error with a short backoff. Spec §5.1 / §5.6.
 func ListenVersions(ctx context.Context, connect func(context.Context) (*pgx.Conn, error), ontology string, sink VersionSink) {
+	ListenAllVersions(ctx, connect, func(name string, version int64) {
+		if ontology == "" || name == ontology {
+			sink.OnVersionChange(version)
+		}
+	})
+}
+
+// ListenAllVersions maintains ONE multiplexed PostgreSQL LISTEN connection per process and
+// dispatches every oms_version notification (<ontology>:<version>) to dispatch.
+func ListenAllVersions(ctx context.Context, connect func(context.Context) (*pgx.Conn, error), dispatch func(ontology string, version int64)) {
 	for ctx.Err() == nil {
-		if err := listenOnce(ctx, connect, ontology, sink); err != nil {
+		if err := listenAllOnce(ctx, connect, dispatch); err != nil {
 			slog.WarnContext(ctx, "oms listener error, reconnecting", "err", err)
 			select {
 			case <-ctx.Done():
@@ -30,7 +40,7 @@ func ListenVersions(ctx context.Context, connect func(context.Context) (*pgx.Con
 	}
 }
 
-func listenOnce(ctx context.Context, connect func(context.Context) (*pgx.Conn, error), ontology string, sink VersionSink) error {
+func listenAllOnce(ctx context.Context, connect func(context.Context) (*pgx.Conn, error), dispatch func(ontology string, version int64)) error {
 	conn, err := connect(ctx)
 	if err != nil {
 		return err
@@ -45,11 +55,11 @@ func listenOnce(ctx context.Context, connect func(context.Context) (*pgx.Conn, e
 			return err
 		}
 		name, verStr, ok := strings.Cut(n.Payload, ":")
-		if !ok || (ontology != "" && name != ontology) {
+		if !ok || name == "" {
 			continue
 		}
 		if v, err := strconv.ParseInt(verStr, 10, 64); err == nil {
-			sink.OnVersionChange(v)
+			dispatch(name, v)
 		}
 	}
 	return ctx.Err()

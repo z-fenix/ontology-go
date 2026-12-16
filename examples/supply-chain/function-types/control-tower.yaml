@@ -21,7 +21,7 @@ functionTypes:
         estimatedRecoveryHours:  { type: integer, required: true }
         recommendedAction:       { type: string, required: true }
     function:
-      runtime: go
+      runtime: supply_chain_fn
       ref: assessDisruptionImpact
 
   - apiName: simulateNetworkResilience
@@ -45,5 +45,5 @@ functionTypes:
         totalRevenueAtRiskUsd: { type: double, required: true }
         networkFillRatePct:    { type: double, required: true }
     function:
-      runtime: go
+      runtime: supply_chain_fn
       ref: simulateNetworkResilience

@@ -84,11 +84,7 @@
           "properties": {
             "runtime": {
               "type": "string",
-              "enum": [
-                "go",
-                "typescript",
-                "python"
-              ]
+              "pattern": "^[a-z][a-z0-9_-]{0,63}$"
             },
             "ref": {
               "type": "string"

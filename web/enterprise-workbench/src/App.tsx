@@ -31,6 +31,9 @@ import { TaskCenterView } from "./views/TaskCenterView";
 import { TodoCollabView } from "./views/TodoCollabView";
 import { WorkbenchHomeView } from "./views/WorkbenchHomeView";
 
+const CONSOLE_URL = import.meta.env.VITE_CONSOLE_URL || "http://127.0.0.1:5174/";
+const SUPPLY_CHAIN_URL = import.meta.env.VITE_SUPPLY_CHAIN_URL || "http://127.0.0.1:5175/";
+
 type NavKey = "home" | "apps" | "tasks" | "knowledge" | "todo";
 
 export function App() {
@@ -222,10 +225,10 @@ export function App() {
 
         <div style={{ marginTop: "auto", padding: "10px 8px", borderTop: "1px solid var(--ent-rail-border)" }}>
           <div className="ea-nav-label">跨应用门户</div>
-          <a className="ea-nav-btn" href="http://127.0.0.1:5174/" target="_blank" rel="noreferrer">
+          <a className="ea-nav-btn" href={CONSOLE_URL} target="_blank" rel="noreferrer">
             <Icon icon="diagram-tree" size={14} /> Foundry 本体控制台 (:5174)
           </a>
-          <a className="ea-nav-btn" href="http://127.0.0.1:5175/" target="_blank" rel="noreferrer">
+          <a className="ea-nav-btn" href={SUPPLY_CHAIN_URL} target="_blank" rel="noreferrer">
             <Icon icon="globe-network" size={14} /> 供应链控制塔 (:5175)
           </a>
         </div>

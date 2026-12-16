@@ -30,8 +30,6 @@ func (b *builder) relationFrom(m *tableMeta) (string, error) {
 }
 
 func (b *builder) overlayRelationSQL(m *tableMeta) (string, error) {
-	byPK := b.overlay.Objects[m.ot.APIName]
-	pks := sortedKeys(byPK)
 	baseAlias := b.alias()
 	baseCols := []string{
 		ident(baseAlias, "_pk"),
@@ -43,6 +41,43 @@ func (b *builder) overlayRelationSQL(m *tableMeta) (string, error) {
 	for _, c := range m.cols {
 		baseCols = append(baseCols, ident(baseAlias, c.name))
 	}
+
+	// O(1) SQL parameter path backed directly by edits.scenario_object_overlay when ScenarioID is set,
+	// avoiding PostgreSQL's 65,535 bind-parameter limit on large scenarios.
+	if b.overlay.ScenarioID != "" {
+		scenArg := b.raw(b.overlay.ScenarioID, "::text")
+		typeArg := b.raw(m.ot.APIName, "::text")
+		ovAlias := b.alias()
+		exclAlias := b.alias()
+		ovCols := []string{
+			ident(ovAlias, "object_pk") + ` AS "_pk"`,
+			fmt.Sprintf(`('ri.scenario-object.' || %s || '.' || %s) AS "_rid"`, ident(ovAlias, "object_type"), ident(ovAlias, "object_pk")),
+			ident(ovAlias, "sim_version") + ` AS "_version"`,
+			`'{}'::jsonb AS "_edited_props"`,
+			`false AS "_deleted"`,
+		}
+		for _, c := range m.cols {
+			expr, err := overlayJSONBColumnExpr(ovAlias, c)
+			if err != nil {
+				return "", err
+			}
+			ovCols = append(ovCols, fmt.Sprintf("%s AS %s", expr, ident(c.name)))
+		}
+		baseBranch := fmt.Sprintf(
+			`SELECT %s FROM %s %s WHERE NOT EXISTS (SELECT 1 FROM edits.scenario_object_overlay %s WHERE %s.scenario_id = %s AND %s.object_type = %s AND %s.object_pk = %s)`,
+			strings.Join(baseCols, ", "), m.ident, ident(baseAlias),
+			ident(exclAlias), ident(exclAlias), scenArg, ident(exclAlias), typeArg, ident(exclAlias), ident(baseAlias, "_pk"),
+		)
+		ovBranch := fmt.Sprintf(
+			`SELECT %s FROM edits.scenario_object_overlay %s WHERE %s.scenario_id = %s AND %s.object_type = %s AND NOT %s.deleted`,
+			strings.Join(ovCols, ", "), ident(ovAlias), ident(ovAlias), scenArg, ident(ovAlias), typeArg, ident(ovAlias),
+		)
+		return "(" + baseBranch + " UNION ALL " + ovBranch + ")", nil
+	}
+
+	// Fallback for in-memory ScenarioOverlay instances without a persisted ScenarioID.
+	byPK := b.overlay.Objects[m.ot.APIName]
+	pks := sortedKeys(byPK)
 	touchedArg := b.raw(pks, "::text[]")
 	branches := []string{
 		fmt.Sprintf(`SELECT %s FROM %s %s WHERE NOT (%s = ANY(%s))`,
@@ -79,6 +114,26 @@ func (b *builder) overlayRelationSQL(m *tableMeta) (string, error) {
 		branches = append(branches, "SELECT "+strings.Join(ovCols, ", "))
 	}
 	return "(" + strings.Join(branches, " UNION ALL ") + ")", nil
+}
+
+func overlayJSONBColumnExpr(ovAlias string, c column) (string, error) {
+	pgTyp, err := PGType(c.prop.Type)
+	if err != nil {
+		return "", err
+	}
+	keyLit := "'" + strings.ReplaceAll(c.prop.APIName, "'", "''") + "'"
+	fp := ident(ovAlias, "full_props")
+	switch c.prop.Type.Base {
+	case spec.TArray, spec.TStruct:
+		return fmt.Sprintf("CASE WHEN %s ? %s AND %s -> %s <> 'null'::jsonb THEN %s -> %s ELSE NULL::jsonb END", fp, keyLit, fp, keyLit, fp, keyLit), nil
+	case spec.TGeoPoint:
+		return fmt.Sprintf(
+			"CASE WHEN %[1]s ? %[2]s AND %[1]s -> %[2]s <> 'null'::jsonb THEN ST_SetSRID(ST_MakePoint((%[1]s -> %[2]s ->> 'lon')::double precision, (%[1]s -> %[2]s ->> 'lat')::double precision), 4326)::geography ELSE NULL::GEOGRAPHY(Point, 4326) END",
+			fp, keyLit,
+		), nil
+	default:
+		return fmt.Sprintf("(%s ->> %s)::%s", fp, keyLit, pgTyp), nil
+	}
 }
 
 func (b *builder) linkRelationFrom(lt *spec.LinkType) string {
@@ -283,16 +338,17 @@ func (b *builder) scopeCond(m *tableMeta, alias string, sc RowScope) (string, er
 func (b *builder) linkJoinCond(srcMeta *tableMeta, srcAlias string, rl *resolvedLink, tgtMeta *tableMeta, tgtAlias string) (extraFrom, joinWhere string, err error) {
 	if rl.lt.IsVirtual() && rl.lt.Virtual.Kind == spec.VirtualActionLog {
 		j := b.alias()
+		ontArg := b.raw(b.ont.APIName, "::text")
 		tgtArg := b.raw(rl.lt.Virtual.ObjectType, "::text")
 		extraFrom = "edits.object_edit " + ident(j)
 		if rl.fromSide {
 			// src is <Action>Log, tgt is concrete TargetOT
-			joinWhere = fmt.Sprintf("%s.action_rid = %s AND %s.object_type = %s AND %s = %s.object_pk",
-				ident(j), ident(srcAlias, "_pk"), ident(j), tgtArg, ident(tgtAlias, "_pk"), ident(j))
+			joinWhere = fmt.Sprintf("%s.ontology = %s AND %s.action_rid = %s AND %s.object_type = %s AND %s = %s.object_pk",
+				ident(j), ontArg, ident(j), ident(srcAlias, "_pk"), ident(j), tgtArg, ident(tgtAlias, "_pk"), ident(j))
 		} else {
 			// src is concrete TargetOT, tgt is <Action>Log
-			joinWhere = fmt.Sprintf("%s.object_pk = %s AND %s.object_type = %s AND %s = %s.action_rid",
-				ident(j), ident(srcAlias, "_pk"), ident(j), tgtArg, ident(tgtAlias, "_pk"), ident(j))
+			joinWhere = fmt.Sprintf("%s.ontology = %s AND %s.object_pk = %s AND %s.object_type = %s AND %s = %s.action_rid",
+				ident(j), ontArg, ident(j), ident(srcAlias, "_pk"), ident(j), tgtArg, ident(tgtAlias, "_pk"), ident(j))
 		}
 		return extraFrom, joinWhere, nil
 	}
@@ -330,13 +386,14 @@ func (b *builder) linkExistsSQL(m *tableMeta, alias string, rl *resolvedLink, tm
 	live := "NOT " + ident(t, "_deleted")
 	if rl.lt.IsVirtual() && rl.lt.Virtual.Kind == spec.VirtualActionLog {
 		j := b.alias()
+		ontArg := b.raw(b.ont.APIName, "::text")
 		tgtArg := b.raw(rl.lt.Virtual.ObjectType, "::text")
 		if rl.fromSide {
-			return fmt.Sprintf("EXISTS (SELECT 1 FROM edits.object_edit %s JOIN %s %s ON %s = %s.object_pk WHERE %s.action_rid = %s AND %s.object_type = %s AND %s AND (%s))",
-				ident(j), tRel, ident(t), ident(t, "_pk"), ident(j), ident(j), ident(alias, "_pk"), ident(j), tgtArg, live, sub), nil
+			return fmt.Sprintf("EXISTS (SELECT 1 FROM edits.object_edit %s JOIN %s %s ON %s = %s.object_pk WHERE %s.ontology = %s AND %s.action_rid = %s AND %s.object_type = %s AND %s AND (%s))",
+				ident(j), tRel, ident(t), ident(t, "_pk"), ident(j), ident(j), ontArg, ident(j), ident(alias, "_pk"), ident(j), tgtArg, live, sub), nil
 		}
-		return fmt.Sprintf("EXISTS (SELECT 1 FROM edits.object_edit %s JOIN %s %s ON %s = %s.action_rid WHERE %s.object_pk = %s AND %s.object_type = %s AND %s AND (%s))",
-			ident(j), tRel, ident(t), ident(t, "_pk"), ident(j), ident(j), ident(alias, "_pk"), ident(j), tgtArg, live, sub), nil
+		return fmt.Sprintf("EXISTS (SELECT 1 FROM edits.object_edit %s JOIN %s %s ON %s = %s.action_rid WHERE %s.ontology = %s AND %s.object_pk = %s AND %s.object_type = %s AND %s AND (%s))",
+			ident(j), tRel, ident(t), ident(t, "_pk"), ident(j), ident(j), ontArg, ident(j), ident(alias, "_pk"), ident(j), tgtArg, live, sub), nil
 	}
 	if isManyToMany(rl.lt) {
 		self, other := "from_pk", "to_pk"

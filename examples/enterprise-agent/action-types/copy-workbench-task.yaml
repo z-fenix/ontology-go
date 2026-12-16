@@ -8,7 +8,7 @@ actionType:
     newTitle:   { type: string, required: true }
     newPeriod:  { type: string }
   function:
-    runtime: go
+    runtime: enterprise_fn
     ref: copyWorkbenchTask
   permission:
     relation: viewer

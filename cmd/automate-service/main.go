@@ -17,6 +17,8 @@ import (
 	"context"
 	"flag"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -24,18 +26,20 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"go.temporal.io/sdk/client"
 
 	"github.com/acme/ontology/internal/action"
-	"github.com/acme/ontology/internal/action/functions"
 	"github.com/acme/ontology/internal/action/workflow"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/automate"
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/platform/obs/obstemporal"
+	"github.com/acme/ontology/internal/runtimeclient"
 )
 
 const service = "automate-service"
@@ -79,8 +83,40 @@ func run() error {
 	store := objstore.New(pool)
 	committer := action.NewPGCommitter(pool, store)
 	registry := action.NewFunctionRegistry()
-	functions.Register(registry)
 	az := mustAuthorizer()
+	clearances, err := authz.ParseClearances(os.Getenv("ONTO_CLEARANCE_GROUPS"))
+	if err != nil {
+		return err
+	}
+	pgConnect := func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }
+
+	// Ephemeral loopback callback listener so automations can invoke pluggable function runtimes too.
+	callbacks := action.NewFunctionCallbacks()
+	callbacks.OSDKBaseURL = os.Getenv("ONTO_QUERY_URL")
+	cbAddr := envOr("ONTO_FUNCTION_CALLBACK_ADDR", "127.0.0.1:0")
+	cbLn, err := net.Listen("tcp", cbAddr)
+	if err != nil {
+		return err
+	}
+	cbMux := http.NewServeMux()
+	cbMux.Handle("/internal/function-reads/", http.StripPrefix("/internal/function-reads", callbacks.Handler()))
+	cbSrv := &http.Server{Handler: obs.Middleware(cbMux), ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = cbSrv.Serve(cbLn) }()
+	defer func() {
+		shut, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = cbSrv.Shutdown(shut)
+	}()
+	rtReg := runtimeclient.New(runtimeclient.OptionsFromEnv(omsURL, omsToken, omsActor, "http://"+cbLn.Addr().String(), callbacks))
+	go rtReg.Watch(ctx, pgConnect)
+
+	ontReg := omsclient.NewRegistry(defaultOnt, allowedOnts, false, 2, func(ont string) omsclient.Loader {
+		loader := omsclient.NewHTTPLoader(omsURL, ont)
+		loader.Token = omsToken
+		loader.Actor = omsActor
+		return loader
+	}, nil)
+	go oms.ListenAllVersions(ctx, pgConnect, ontReg.OnVersionChange)
 	var dispatcher action.Dispatcher
 	if hostport := os.Getenv("ONTO_TEMPORAL_HOSTPORT"); hostport != "" {
 		interceptors, err := obstemporal.ClientInterceptors()
@@ -106,18 +142,20 @@ func run() error {
 	as := &automate.Store{Pool: pool}
 	var wg sync.WaitGroup
 	for _, ont := range allowedOnts {
-		loader := omsclient.NewHTTPLoader(omsURL, ont)
-		loader.Token = omsToken
-		loader.Actor = omsActor
-		cache := omsclient.New(loader, 2)
+		cache, err := ontReg.CacheFor(ont)
+		if err != nil {
+			return err
+		}
 		engine := &action.Engine{
-			Ontologies: cache,
-			Objects:    store,
-			Authz:      az,
-			Committer:  committer,
-			Functions:  registry,
-			Dispatcher: dispatcher,
-			SyncWait:   envDuration("ONTO_AUTOMATE_SYNC_WAIT", 5*time.Second),
+			Ontologies:      cache,
+			Objects:         store,
+			Authz:           az,
+			Clearances:      clearances,
+			Committer:       committer,
+			Functions:       registry,
+			RuntimeResolver: rtReg.Resolve,
+			Dispatcher:      dispatcher,
+			SyncWait:        envDuration("ONTO_AUTOMATE_SYNC_WAIT", 5*time.Second),
 		}
 		poller := &automate.Poller{
 			Store:      as,

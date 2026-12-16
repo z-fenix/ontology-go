@@ -138,7 +138,7 @@ func (s *Service) dataStep(ctx context.Context, tx DB, next *spec.CompiledOntolo
 		if err != nil {
 			return nil, err
 		}
-		history, err := renameEditHistory(ctx, tx, m.ObjectType, m.From, m.To)
+		history, err := renameEditHistory(ctx, tx, next.APIName, m.ObjectType, m.From, m.To)
 		if err != nil {
 			return nil, err
 		}
@@ -160,11 +160,11 @@ func (s *Service) dataStep(ctx context.Context, tx DB, next *spec.CompiledOntolo
 
 // renameEditHistory renames the property in the stored edit records (changes and before) of typ,
 // so the audit trail reads with the current names.
-func renameEditHistory(ctx context.Context, tx DB, typ, from, to string) (int64, error) {
+func renameEditHistory(ctx context.Context, tx DB, ontology, typ, from, to string) (int64, error) {
 	tag, err := tx.Exec(ctx, `UPDATE edits.object_edit SET
-  changes = CASE WHEN changes ? $2::text THEN (changes - $2::text) || jsonb_build_object($3::text, changes -> $2::text) ELSE changes END,
-  before = CASE WHEN before IS NOT NULL AND before ? $2::text THEN (before - $2::text) || jsonb_build_object($3::text, before -> $2::text) ELSE before END
-WHERE object_type = $1 AND (changes ? $2::text OR (before IS NOT NULL AND before ? $2::text))`, typ, from, to)
+  changes = CASE WHEN changes ? $3::text THEN (changes - $3::text) || jsonb_build_object($4::text, changes -> $3::text) ELSE changes END,
+  before = CASE WHEN before IS NOT NULL AND before ? $3::text THEN (before - $3::text) || jsonb_build_object($4::text, before -> $3::text) ELSE before END
+WHERE ontology = $1 AND object_type = $2 AND (changes ? $3::text OR (before IS NOT NULL AND before ? $3::text))`, ontology, typ, from, to)
 	if err != nil {
 		return 0, err
 	}
@@ -186,8 +186,8 @@ func dropAllEdits(ctx context.Context, tx DB, next *spec.CompiledOntology, m spe
 			"migration":       m.Key(),
 			"ontologyVersion": next.Version,
 		})
-		if _, err := tx.Exec(ctx, `INSERT INTO edits.outbox (aggregate, aggregate_id, event_type, payload)
-SELECT $1, pk, 'ObjectEdited', $2::jsonb FROM unnest($3::text[]) AS pk`, m.ObjectType, payload, res.Deleted); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO edits.outbox (ontology, aggregate, aggregate_id, event_type, payload)
+SELECT $1, $2, pk, 'ObjectEdited', $3::jsonb FROM unnest($4::text[]) AS pk`, next.APIName, m.ObjectType, payload, res.Deleted); err != nil {
 			return nil, err
 		}
 	}

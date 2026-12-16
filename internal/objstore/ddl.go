@@ -83,7 +83,12 @@ func PGType(t spec.TypeRef) (string, error) {
 }
 
 // LinkTableName is the materialized table of a many-to-many link type.
-func LinkTableName(lt *spec.LinkType) string { return Schema + ".link_" + spec.ToSnake(lt.APIName) }
+func LinkTableName(lt *spec.LinkType) string {
+	if lt != nil && lt.TableName != "" {
+		return lt.TableName
+	}
+	return Schema + ".link_" + spec.ToSnake(lt.APIName)
+}
 
 func isManyToMany(lt *spec.LinkType) bool { return lt.JoinTable != nil }
 

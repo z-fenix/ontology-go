@@ -1,0 +1,1128 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/acme/ontology/internal/mcp"
+	"github.com/acme/ontology/internal/omsclient"
+	"github.com/acme/ontology/internal/spec"
+)
+
+// OntologySource resolves the active compiled ontology for ctx.
+type OntologySource interface {
+	Active(ctx context.Context) (*spec.CompiledOntology, error)
+}
+
+// RuntimeConfig tunes the Agent Runtime budgets and backend URLs.
+type RuntimeConfig struct {
+	QueryURL          string
+	ActionURL         string
+	WorkbenchURL      string
+	WorkspaceRoot     string
+	MaxTurns          int
+	MaxCostCNY        float64
+	CompactionBudget  int64
+	HTTPClient        *http.Client
+	AllowDevWorkspace bool
+}
+
+// Runtime orchestrates persistent multi-turn agent sessions, parallel read-only tool batches,
+// CoW Scenario staging, cross-role async approvals, subagent fan-out, and SSE event streaming.
+type Runtime struct {
+	Store       Store
+	Ontologies  OntologySource
+	Providers   *ProviderRouter
+	Skills      *SkillRegistry
+	Hooks       *HookChain
+	ExternalMCP *ExternalMCPManager
+	Workspace   *DevWorkspace
+	Config      RuntimeConfig
+
+	mu      sync.Mutex
+	cancels map[string]context.CancelFunc
+	subs    map[string]map[chan StreamEvent]struct{}
+}
+
+// NewRuntime initializes a complete Agent Runtime.
+func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg RuntimeConfig) *Runtime {
+	if cfg.MaxTurns <= 0 {
+		cfg.MaxTurns = 15
+	}
+	if cfg.MaxCostCNY <= 0 {
+		cfg.MaxCostCNY = 20.0
+	}
+	if cfg.CompactionBudget <= 0 {
+		cfg.CompactionBudget = DefaultCompactionTokenBudget
+	}
+	if providers == nil {
+		providers = NewProviderRouterFromEnv()
+	}
+	var ws *DevWorkspace
+	if cfg.AllowDevWorkspace && cfg.WorkspaceRoot != "" {
+		ws, _ = NewDevWorkspace(cfg.WorkspaceRoot)
+	}
+	return &Runtime{
+		Store:      store,
+		Ontologies: ont,
+		Providers:  providers,
+		Skills:     NewSkillRegistry(".ontology/skills", "examples/*/skills"),
+		Hooks:      NewDefaultHookChain(),
+		Workspace:  ws,
+		Config:     cfg,
+		cancels:    map[string]context.CancelFunc{},
+		subs:       map[string]map[chan StreamEvent]struct{}{},
+	}
+}
+
+func (rt *Runtime) backendFor(ontology string) *mcp.Backend {
+	return &mcp.Backend{
+		QueryURL:  rt.Config.QueryURL,
+		ActionURL: rt.Config.ActionURL,
+		Ontology:  ontology,
+		HTTP:      rt.Config.HTTPClient,
+	}
+}
+
+// ---------- Live SSE Event Bus + Persisted Replay ----------
+
+func (rt *Runtime) emit(ctx context.Context, sessionID, eventType string, payload map[string]any) StreamEvent {
+	ev, err := rt.Store.AppendEvent(ctx, sessionID, eventType, payload)
+	if err != nil {
+		ev = StreamEvent{SessionID: sessionID, Type: eventType, Payload: payload, CreatedAt: time.Now().UTC()}
+	}
+	rt.mu.Lock()
+	for ch := range rt.subs[sessionID] {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+	rt.mu.Unlock()
+	return ev
+}
+
+// Subscribe replays persisted events after afterEventID and streams live events until ctx is canceled.
+func (rt *Runtime) Subscribe(ctx context.Context, sessionID string, afterEventID int64) (<-chan StreamEvent, error) {
+	past, err := rt.Store.ListEventsAfter(ctx, sessionID, afterEventID)
+	if err != nil {
+		return nil, err
+	}
+	live := make(chan StreamEvent, 128)
+	rt.mu.Lock()
+	if rt.subs[sessionID] == nil {
+		rt.subs[sessionID] = map[chan StreamEvent]struct{}{}
+	}
+	rt.subs[sessionID][live] = struct{}{}
+	rt.mu.Unlock()
+
+	out := make(chan StreamEvent, 128)
+	go func() {
+		defer func() {
+			rt.mu.Lock()
+			delete(rt.subs[sessionID], live)
+			rt.mu.Unlock()
+			close(out)
+		}()
+		var lastSent int64 = afterEventID
+		for _, ev := range past {
+			select {
+			case out <- ev:
+				if ev.EventID > lastSent {
+					lastSent = ev.EventID
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case ev := <-live:
+				if ev.EventID > 0 && ev.EventID <= lastSent {
+					continue
+				}
+				select {
+				case out <- ev:
+					if ev.EventID > lastSent {
+						lastSent = ev.EventID
+					}
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	return out, nil
+}
+
+// ---------- Session Lifecycle ----------
+
+type CreateSessionInput struct {
+	Ontology       string
+	TaskID         string
+	Surface        Surface
+	ToolDomain     ToolDomain
+	PermissionMode PermissionMode
+	Provider       string
+	Model          string
+	Title          string
+}
+
+func (rt *Runtime) CreateSession(ctx context.Context, caller Caller, in CreateSessionInput) (*Session, error) {
+	if in.Ontology == "" {
+		in.Ontology = "enterprise_agent"
+	}
+	if in.Surface == "" {
+		in.Surface = SurfaceWebConsole
+	}
+	if in.ToolDomain == "" {
+		in.ToolDomain = DomainBusiness
+	}
+	if in.ToolDomain == DomainDev && rt.Workspace == nil {
+		in.ToolDomain = DomainBusiness
+	}
+	if in.PermissionMode == "" {
+		in.PermissionMode = ModeDefault
+	}
+	prov, model := rt.Providers.Select(in.Provider, in.Model)
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		if in.TaskID != "" {
+			title = fmt.Sprintf("任务 %s 智能助手", in.TaskID)
+		} else {
+			title = fmt.Sprintf("%s Agent 会话", in.Ontology)
+		}
+	}
+	sess := &Session{
+		SessionID:      "ags-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12],
+		Ontology:       in.Ontology,
+		TaskID:         in.TaskID,
+		ActorID:        caller.ID,
+		ActorGroups:    caller.Groups,
+		Surface:        in.Surface,
+		ToolDomain:     in.ToolDomain,
+		PermissionMode: in.PermissionMode,
+		ProviderName:   prov.Name(),
+		ModelName:      model,
+		Status:         SessionIdle,
+		Title:          title,
+	}
+	if err := rt.Store.CreateSession(ctx, sess); err != nil {
+		return nil, err
+	}
+	rt.emit(ctx, sess.SessionID, "session.created", map[string]any{
+		"sessionId": sess.SessionID, "ontology": sess.Ontology, "taskId": sess.TaskID,
+		"permissionMode": sess.PermissionMode, "provider": sess.ProviderName, "model": sess.ModelName,
+	})
+	return sess, nil
+}
+
+// SendMessage appends a user prompt and runs the agentic loop (either synchronously or asynchronously).
+func (rt *Runtime) SendMessage(ctx context.Context, caller Caller, sessionID, text string, modeOverride PermissionMode, providerOverride, modelOverride string, async bool) (*Session, error) {
+	sess, err := rt.Store.GetSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if sess.ActorID != caller.ID && !caller.HasGroup("auditors") && !caller.HasGroup("approvers") {
+		return nil, fmt.Errorf("FORBIDDEN: session belongs to %s", sess.ActorID)
+	}
+	if modeOverride != "" {
+		sess.PermissionMode = modeOverride
+	}
+	if providerOverride != "" || modelOverride != "" {
+		prov, model := rt.Providers.Select(providerOverride, modelOverride)
+		sess.ProviderName = prov.Name()
+		sess.ModelName = model
+	}
+
+	userMsg := &Message{
+		SessionID: sess.SessionID,
+		Role:      "user",
+		Content:   []ContentBlock{{Type: "text", Text: text}},
+	}
+	if err := rt.Store.AppendMessage(ctx, userMsg); err != nil {
+		return nil, err
+	}
+	rt.emit(ctx, sess.SessionID, "message.user", map[string]any{
+		"messageId": userMsg.MessageID, "seq": userMsg.Seq, "text": text,
+	})
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	if !async {
+		runCtx, cancel = context.WithCancel(ctx)
+	}
+	rt.mu.Lock()
+	if prev := rt.cancels[sess.SessionID]; prev != nil {
+		prev() // Steering / abort previous in-flight run before starting new prompt
+	}
+	rt.cancels[sess.SessionID] = cancel
+	rt.mu.Unlock()
+
+	if async {
+		go func() {
+			defer cancel()
+			_ = rt.runLoop(runCtx, sess, caller)
+		}()
+		return sess, nil
+	}
+	defer cancel()
+	err = rt.runLoop(runCtx, sess, caller)
+	updated, _ := rt.Store.GetSession(ctx, sess.SessionID)
+	if updated != nil {
+		return updated, err
+	}
+	return sess, err
+}
+
+// AbortSession cancels any running turn for sessionID.
+func (rt *Runtime) AbortSession(ctx context.Context, sessionID string) error {
+	rt.mu.Lock()
+	cancel := rt.cancels[sessionID]
+	delete(rt.cancels, sessionID)
+	rt.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	sess, err := rt.Store.GetSession(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	sess.Status = SessionAborted
+	_ = rt.Store.UpdateSession(ctx, sess)
+	rt.emit(ctx, sessionID, "session.aborted", map[string]any{"sessionId": sessionID})
+	return nil
+}
+
+// CompactSession triggers an explicit /compact summary boundary.
+func (rt *Runtime) CompactSession(ctx context.Context, sessionID, reason string) (*Message, error) {
+	sess, err := rt.Store.GetSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	msgs, err := rt.Store.ListMessages(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if reason == "" {
+		reason = "manual /compact"
+	}
+	cp, err := CompactHistory(ctx, rt.Store, sess, msgs, reason)
+	if err != nil {
+		return nil, err
+	}
+	rt.emit(ctx, sessionID, "session.compacted", map[string]any{
+		"messageId": cp.MessageID, "seq": cp.Seq, "reason": reason,
+	})
+	return cp, nil
+}
+
+// ---------- Core Agentic Loop ----------
+
+func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) error {
+	sess.Status = SessionRunning
+	_ = rt.Store.UpdateSession(ctx, sess)
+
+	ontCtx := omsclient.WithOntology(ctx, sess.Ontology)
+	ont, err := rt.Ontologies.Active(ontCtx)
+	if err != nil {
+		sess.Status = SessionFailed
+		_ = rt.Store.UpdateSession(ctx, sess)
+		rt.emit(ctx, sess.SessionID, "session.error", map[string]any{"error": "ontology unavailable: " + err.Error()})
+		return err
+	}
+
+	// Determine task data classification (D01/T18) when anchored to a task in enterprise_agent.
+	dataLevel := rt.resolveDataLevel(ctx, sess, caller)
+	tools := rt.BuildToolsForSession(ont, sess)
+	toolMap := make(map[string]ToolDef, len(tools))
+	for _, t := range tools {
+		toolMap[t.Name] = t
+	}
+	skills := []Skill{}
+	if rt.Skills != nil {
+		skills = rt.Skills.List(sess.Ontology)
+	}
+	memories, _ := rt.Store.ListMemory(ctx, caller.ID, sess.Ontology)
+
+	turns, _ := rt.Store.ListTurns(ctx, sess.SessionID)
+	turnNum := len(turns)
+	lastToolSig := ""
+	repeatCount := 0
+
+	for step := 0; step < rt.Config.MaxTurns; step++ {
+		if ctx.Err() != nil {
+			sess.Status = SessionAborted
+			_ = rt.Store.UpdateSession(ctx, sess)
+			return ctx.Err()
+		}
+		if sess.TotalCostCNY >= rt.Config.MaxCostCNY {
+			sess.Status = SessionCompleted
+			_ = rt.Store.UpdateSession(ctx, sess)
+			rt.emit(ctx, sess.SessionID, "budget.reached", map[string]any{"costCny": sess.TotalCostCNY, "maxCostCny": rt.Config.MaxCostCNY})
+			return nil
+		}
+
+		msgs, err := rt.Store.ListMessages(ctx, sess.SessionID)
+		if err != nil {
+			return err
+		}
+		// Auto-compaction at 80% token window.
+		if EstimateTokens(msgs) > (rt.Config.CompactionBudget*80)/100 {
+			if cp, cerr := CompactHistory(ctx, rt.Store, sess, msgs, "auto 80% context window"); cerr == nil {
+				rt.emit(ctx, sess.SessionID, "session.compacted", map[string]any{"messageId": cp.MessageID, "reason": "auto"})
+				msgs, _ = rt.Store.ListMessages(ctx, sess.SessionID)
+			}
+		}
+
+		prov, model := rt.Providers.Select(sess.ProviderName, sess.ModelName)
+		degradedReason := ""
+		// PreModelCall Hook (enforces D01/T18 L3/L4 cloud-egress block).
+		if rt.Hooks != nil {
+			hdec := rt.Hooks.Run(ctx, HookInput{
+				Phase: HookPreModelCall, Session: sess, Caller: caller,
+				DataLevel: dataLevel, ProviderIsCloud: prov.IsCloud(),
+			})
+			if !hdec.Allow {
+				degradedReason = hdec.BlockReason
+				prov = rt.Providers.Planner
+				model = prov.DefaultModel()
+				rt.emit(ctx, sess.SessionID, "hook.notice", map[string]any{"phase": HookPreModelCall, "message": degradedReason})
+			}
+		}
+
+		turnNum++
+		turn := &Turn{
+			TurnID:     "trn-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10],
+			SessionID:  sess.SessionID,
+			TurnNumber: turnNum,
+			Status:     "RUNNING",
+			Provider:   prov.Name(),
+			Model:      model,
+			StartedAt:  time.Now().UTC(),
+		}
+		_ = rt.Store.CreateTurn(ctx, turn)
+		rt.emit(ctx, sess.SessionID, "turn.started", map[string]any{
+			"turnId": turn.TurnID, "turnNumber": turn.TurnNumber, "provider": prov.Name(), "model": model,
+		})
+
+		sysBlocks := BuildSystemBlocks(ont, sess, caller, skills, memories, rt.Config.WorkspaceRoot)
+		resp, err := prov.Stream(ctx, ProviderRequest{
+			SystemBlocks:   sysBlocks,
+			Messages:       EffectiveHistory(msgs),
+			Tools:          tools,
+			Model:          model,
+			MaxTokens:      4096,
+			Thinking:       prov.Name() == "anthropic",
+			Ontology:       sess.Ontology,
+			TaskID:         sess.TaskID,
+			PermissionMode: sess.PermissionMode,
+			ActiveScenario: sess.ActiveScenarioID,
+			DataLevel:      dataLevel,
+			DegradedReason: degradedReason,
+		}, func(d ProviderDelta) {
+			switch d.Kind {
+			case "thinking":
+				rt.emit(ctx, sess.SessionID, "thinking.delta", map[string]any{"turnId": turn.TurnID, "delta": d.Text})
+			case "text":
+				rt.emit(ctx, sess.SessionID, "text.delta", map[string]any{"turnId": turn.TurnID, "delta": d.Text})
+			case "tool_use_start":
+				rt.emit(ctx, sess.SessionID, "tool.proposed", map[string]any{"turnId": turn.TurnID, "callId": d.ToolUseID, "toolName": d.ToolName})
+			}
+		})
+		if err != nil {
+			now := time.Now().UTC()
+			turn.Status = "FAILED"
+			turn.ErrorMessage = err.Error()
+			turn.FinishedAt = &now
+			_ = rt.Store.UpdateTurn(ctx, turn)
+			sess.Status = SessionFailed
+			_ = rt.Store.UpdateSession(ctx, sess)
+			rt.emit(ctx, sess.SessionID, "session.error", map[string]any{"turnId": turn.TurnID, "error": err.Error()})
+			return err
+		}
+
+		// Record token/cost usage & append assistant message.
+		turn.InputTokens = resp.Usage.InputTokens
+		turn.OutputTokens = resp.Usage.OutputTokens
+		turn.CacheReadTokens = resp.Usage.CacheReadTokens
+		turn.CostCNY = resp.Usage.CostCNY
+		sess.TotalInputTokens += resp.Usage.InputTokens
+		sess.TotalOutputTokens += resp.Usage.OutputTokens
+		sess.TotalCacheReadTokens += resp.Usage.CacheReadTokens
+		sess.TotalCostCNY += resp.Usage.CostCNY
+
+		asstMsg := &Message{
+			SessionID: sess.SessionID,
+			TurnID:    turn.TurnID,
+			Role:      "assistant",
+			Content:   resp.Blocks,
+		}
+		_ = rt.Store.AppendMessage(ctx, asstMsg)
+
+		// Extract tool_use blocks.
+		var toolCalls []ContentBlock
+		for _, blk := range resp.Blocks {
+			if blk.Type == "tool_use" {
+				toolCalls = append(toolCalls, blk)
+			}
+		}
+
+		// If no tool calls, turn is complete!
+		if len(toolCalls) == 0 {
+			now := time.Now().UTC()
+			turn.Status = "COMPLETED"
+			turn.FinishedAt = &now
+			_ = rt.Store.UpdateTurn(ctx, turn)
+			sess.Status = SessionCompleted
+			_ = rt.Store.UpdateSession(ctx, sess)
+			rt.emit(ctx, sess.SessionID, "turn.completed", map[string]any{
+				"turnId": turn.TurnID, "usage": resp.Usage, "totalCostCny": sess.TotalCostCNY,
+			})
+			rt.emit(ctx, sess.SessionID, "session.completed", map[string]any{
+				"sessionId": sess.SessionID, "status": sess.Status,
+			})
+			return nil
+		}
+
+		// Doom-loop guard: detect 3 consecutive identical tool call signatures.
+		sig := string(mustJSON(toolCalls))
+		if sig == lastToolSig {
+			repeatCount++
+			if repeatCount >= 2 {
+				now := time.Now().UTC()
+				turn.Status = "FAILED"
+				turn.ErrorMessage = "doom-loop guard triggered: identical tool calls repeated 3 times"
+				turn.FinishedAt = &now
+				_ = rt.Store.UpdateTurn(ctx, turn)
+				sess.Status = SessionCompleted
+				_ = rt.Store.UpdateSession(ctx, sess)
+				rt.emit(ctx, sess.SessionID, "doom_loop.stopped", map[string]any{"turnId": turn.TurnID, "message": turn.ErrorMessage})
+				return nil
+			}
+		} else {
+			lastToolSig = sig
+			repeatCount = 0
+		}
+
+		// Partition tool calls into parallel read-only batch vs sequential mutating/gated calls.
+		var readBatch, writeBatch []ContentBlock
+		for _, tc := range toolCalls {
+			if td, ok := toolMap[tc.ToolName]; ok && td.ReadOnly {
+				readBatch = append(readBatch, tc)
+			} else {
+				writeBatch = append(writeBatch, tc)
+			}
+		}
+
+		resultsByID := make(map[string]ContentBlock, len(toolCalls))
+
+		// Execute read-only tools CONCURRENTLY!
+		if len(readBatch) > 0 {
+			var wg sync.WaitGroup
+			var rmu sync.Mutex
+			for _, tc := range readBatch {
+				wg.Add(1)
+				go func(call ContentBlock) {
+					defer wg.Done()
+					td := toolMap[call.ToolName]
+					res := rt.runReadToolWithHooks(ctx, ont, sess, turn.TurnID, caller, td, call)
+					rmu.Lock()
+					resultsByID[call.ToolUseID] = res
+					rmu.Unlock()
+				}(tc)
+			}
+			wg.Wait()
+		}
+
+		// Execute mutating tools SEQUENTIALLY with PermissionMode + CoW Scenario + Approval gates.
+		pausedForApproval := false
+		for _, call := range writeBatch {
+			td, exists := toolMap[call.ToolName]
+			if !exists {
+				resultsByID[call.ToolUseID] = ContentBlock{
+					Type: "tool_result", ToolUseID: call.ToolUseID, ToolName: call.ToolName,
+					ToolOutput: fmt.Sprintf("tool %q is not available in current mode (%s)", call.ToolName, sess.PermissionMode),
+					IsError:    true,
+				}
+				continue
+			}
+			res, paused := rt.runWriteToolWithGates(ctx, ont, sess, turn.TurnID, caller, td, call)
+			if paused {
+				pausedForApproval = true
+				break
+			}
+			resultsByID[call.ToolUseID] = res
+		}
+
+		// Persist all completed tool_results (in original toolCalls order).
+		var resultBlocks []ContentBlock
+		for _, tc := range toolCalls {
+			if res, ok := resultsByID[tc.ToolUseID]; ok {
+				resultBlocks = append(resultBlocks, res)
+			}
+		}
+		if len(resultBlocks) > 0 {
+			_ = rt.Store.AppendMessage(ctx, &Message{
+				SessionID: sess.SessionID,
+				TurnID:    turn.TurnID,
+				Role:      "tool",
+				Content:   resultBlocks,
+			})
+		}
+
+		if pausedForApproval {
+			turn.Status = "WAITING_APPROVAL"
+			_ = rt.Store.UpdateTurn(ctx, turn)
+			sess.Status = SessionWaitingApproval
+			_ = rt.Store.UpdateSession(ctx, sess)
+			return nil
+		}
+
+		now := time.Now().UTC()
+		turn.Status = "COMPLETED"
+		turn.FinishedAt = &now
+		_ = rt.Store.UpdateTurn(ctx, turn)
+		_ = rt.Store.UpdateSession(ctx, sess)
+		rt.emit(ctx, sess.SessionID, "turn.completed", map[string]any{
+			"turnId": turn.TurnID, "usage": resp.Usage, "totalCostCny": sess.TotalCostCNY,
+		})
+	}
+
+	sess.Status = SessionCompleted
+	_ = rt.Store.UpdateSession(ctx, sess)
+	rt.emit(ctx, sess.SessionID, "budget.reached", map[string]any{"maxTurns": rt.Config.MaxTurns})
+	return nil
+}
+
+func (rt *Runtime) runReadToolWithHooks(ctx context.Context, ont *spec.CompiledOntology, sess *Session, turnID string, caller Caller, td ToolDef, call ContentBlock) ContentBlock {
+	start := time.Now()
+	rec := &ToolCallRecord{
+		CallID: call.ToolUseID, SessionID: sess.SessionID, TurnID: turnID,
+		ToolName: call.ToolName, Arguments: call.ToolInput, Decision: "AUTO_ALLOW", Status: "RUNNING",
+	}
+	_ = rt.Store.SaveToolCall(ctx, rec)
+	rt.emit(ctx, sess.SessionID, "tool.started", map[string]any{"callId": call.ToolUseID, "toolName": call.ToolName, "arguments": call.ToolInput, "readOnly": true})
+
+	if rt.Hooks != nil {
+		pre := rt.Hooks.Run(ctx, HookInput{Phase: HookPreToolUse, Session: sess, Caller: caller, Tool: &td, ToolCallID: call.ToolUseID, Arguments: call.ToolInput})
+		if !pre.Allow {
+			rec.Decision = "BLOCKED_BY_HOOK"
+			rec.Status = "DENIED"
+			rec.ResultSummary = pre.BlockReason
+			rec.DurationMs = time.Since(start).Milliseconds()
+			_ = rt.Store.SaveToolCall(ctx, rec)
+			rt.emit(ctx, sess.SessionID, "tool.finished", map[string]any{"callId": call.ToolUseID, "toolName": call.ToolName, "isError": true, "summary": pre.BlockReason})
+			return ContentBlock{Type: "tool_result", ToolUseID: call.ToolUseID, ToolName: call.ToolName, ToolOutput: pre.BlockReason, IsError: true}
+		}
+	}
+
+	out, isErr := rt.executeReadOnlyTool(ctx, ont, sess, caller, td, call.ToolInput)
+	if rt.Hooks != nil {
+		post := rt.Hooks.Run(ctx, HookInput{Phase: HookPostToolUse, Session: sess, Caller: caller, Tool: &td, ToolCallID: call.ToolUseID, OutputText: out})
+		if post.MutatedText != "" {
+			out = post.MutatedText
+		}
+	}
+
+	// Tier-1 12KB tool output spill compression!
+	spillRef := ""
+	if len(out) > ToolSpillThresholdBytes {
+		spillRef = "spl-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10]
+		_ = rt.Store.PutSpill(ctx, &ToolSpill{
+			SpillID: spillRef, SessionID: sess.SessionID, ToolName: call.ToolName,
+			Content: out, ByteLength: len(out),
+		})
+		head := out[:3072]
+		out = fmt.Sprintf("%s\n\n...[Output truncated: %d bytes spilled to spillRef=%q. Call tool_output_read(spillId=%q, offset=3072, limit=4096) to read more.]", head, len(out), spillRef, spillRef)
+	}
+
+	rec.Status = "SUCCEEDED"
+	if isErr {
+		rec.Status = "FAILED"
+	}
+	rec.SpillRef = spillRef
+	rec.ResultSummary = truncateStr(out, 240)
+	rec.DurationMs = time.Since(start).Milliseconds()
+	_ = rt.Store.SaveToolCall(ctx, rec)
+	rt.emit(ctx, sess.SessionID, "tool.finished", map[string]any{
+		"callId": call.ToolUseID, "toolName": call.ToolName, "isError": isErr,
+		"durationMs": rec.DurationMs, "spillRef": spillRef, "summary": rec.ResultSummary,
+	})
+	return ContentBlock{Type: "tool_result", ToolUseID: call.ToolUseID, ToolName: call.ToolName, ToolOutput: out, IsError: isErr, SpillRef: spillRef}
+}
+
+func (rt *Runtime) runWriteToolWithGates(ctx context.Context, ont *spec.CompiledOntology, sess *Session, turnID string, caller Caller, td ToolDef, call ContentBlock) (ContentBlock, bool) {
+	start := time.Now()
+	if sess.PermissionMode == ModePlan {
+		msg := fmt.Sprintf("PLAN_MODE_READONLY: mutating tool %q blocked in plan mode; switch to default or auto_safe mode to stage changes.", call.ToolName)
+		return ContentBlock{Type: "tool_result", ToolUseID: call.ToolUseID, ToolName: call.ToolName, ToolOutput: msg, IsError: true}, false
+	}
+
+	// PreToolUse hooks
+	if rt.Hooks != nil {
+		pre := rt.Hooks.Run(ctx, HookInput{Phase: HookPreToolUse, Session: sess, Caller: caller, Tool: &td, ToolCallID: call.ToolUseID, Arguments: call.ToolInput})
+		if !pre.Allow {
+			return ContentBlock{Type: "tool_result", ToolUseID: call.ToolUseID, ToolName: call.ToolName, ToolOutput: pre.BlockReason, IsError: true}, false
+		}
+	}
+
+	backend := rt.backendFor(sess.Ontology)
+	hdrs := caller.Headers(sess.ActiveScenarioID)
+
+	// 1. Safe non-destructive scenario_create auto-executes in default & auto_safe
+	if td.Name == "scenario_create" {
+		out, err := backend.CreateScenario(ctx, hdrs, call.ToolInput)
+		if err == nil {
+			if sid, _ := out["scenarioId"].(string); sid != "" {
+				sess.ActiveScenarioID = sid
+				_ = rt.Store.UpdateSession(ctx, sess)
+			}
+		}
+		txt, isErr := formatBackendOut(out, err)
+		rt.recordDoneToolCall(ctx, sess.SessionID, turnID, call, "AUTO_ALLOW", txt, isErr, time.Since(start))
+		return ContentBlock{Type: "tool_result", ToolUseID: call.ToolUseID, ToolName: call.ToolName, ToolOutput: txt, IsError: isErr}, false
+	}
+
+	// 2. Dev-mode Workspace Jail tools
+	if td.Category == "dev" && rt.Workspace != nil {
+		if td.Name == "bash_exec" {
+			cmdStr := strArg(call.ToolInput, "command")
+			if sess.PermissionMode == ModeAutoSafe && IsSafeBashCommand(cmdStr) {
+				out, code, err := rt.Workspace.ExecBash(ctx, cmdStr, 30*time.Second)
+				txt := fmt.Sprintf("exit_code=%d\n%s", code, out)
+				if err != nil {
+					txt = err.Error() + "\n" + txt
+				}
+				rt.recordDoneToolCall(ctx, sess.SessionID, turnID, call, "AUTO_ALLOW", txt, code != 0 || err != nil, time.Since(start))
+				return ContentBlock{Type: "tool_result", ToolUseID: call.ToolUseID, ToolName: call.ToolName, ToolOutput: txt, IsError: code != 0 || err != nil}, false
+			}
+			// Request approval for non-allowlisted bash command
+			return rt.pauseForApproval(ctx, sess, turnID, caller, call, ApprovalDevBash,
+				fmt.Sprintf("审批执行命令: %s", truncateStr(cmdStr, 60)),
+				fmt.Sprintf("Agent 请求在工作区根目录执行命令：`%s`", cmdStr),
+				"", map[string]any{"toolName": td.Name, "arguments": call.ToolInput},
+				map[string]any{"command": cmdStr, "safeAllowlisted": IsSafeBashCommand(cmdStr)}), true
+		}
+
+		if td.Name == "fs_edit" {
+			diff, _, _, err := rt.Workspace.PreviewEdit(sess.SessionID, strArg(call.ToolInput, "path"), strArg(call.ToolInput, "old_string"), strArg(call.ToolInput, "new_string"))
+			if err != nil {
+				rt.recordDoneToolCall(ctx, sess.SessionID, turnID, call, "AUTO_ALLOW", err.Error(), true, time.Since(start))
+				return ContentBlock{Type: "tool_result", ToolUseID: call.ToolUseID, ToolName: call.ToolName, ToolOutput: err.Error(), IsError: true}, false
+			}
+			return rt.pauseForApproval(ctx, sess, turnID, caller, call, ApprovalDevFileEdit,
+				fmt.Sprintf("审批编辑文件: %s", strArg(call.ToolInput, "path")),
+				"请审阅以下 Unified Diff 确认落盘修改。",
+				"", map[string]any{"toolName": td.Name, "arguments": call.ToolInput},
+				map[string]any{"path": strArg(call.ToolInput, "path"), "unifiedDiff": diff}), true
+		}
+
+		if td.Name == "fs_write" {
+			p := strArg(call.ToolInput, "path")
+			if _, err := rt.Workspace.ResolvePath(p); err != nil {
+				return ContentBlock{Type: "tool_result", ToolUseID: call.ToolUseID, ToolName: call.ToolName, ToolOutput: err.Error(), IsError: true}, false
+			}
+			return rt.pauseForApproval(ctx, sess, turnID, caller, call, ApprovalDevFileEdit,
+				fmt.Sprintf("审批写入文件: %s", p),
+				fmt.Sprintf("Agent 请求写入 %d 字节至 `%s`", len(strArg(call.ToolInput, "content")), p),
+				"", map[string]any{"toolName": td.Name, "arguments": call.ToolInput},
+				map[string]any{"path": p, "bytes": len(strArg(call.ToolInput, "content"))}), true
+		}
+	}
+
+	// 3. Explicit Scenario Commit -> Always requires approval
+	if td.Name == "scenario_commit" {
+		sid := strArg(call.ToolInput, "scenarioId")
+		detail, _ := backend.GetScenario(ctx, hdrs, sid)
+		return rt.pauseForApproval(ctx, sess, turnID, caller, call, ApprovalScenarioPromote,
+			fmt.Sprintf("审批合并 CoW Scenario: %s", sid),
+			"将沙箱推演的所有对象变更原子合并至生产基线并触发外部写回。",
+			"approvers", map[string]any{"toolName": td.Name, "scenarioId": sid}, detail), true
+	}
+
+	// 4. Ontology ActionType Execution:
+	//    - In auto_safe mode WITHOUT requireHumanConfirmation: execute directly via action-service.
+	//    - In default mode (OR requireHumanConfirmation == true): validate + auto-stage inside a CoW Scenario
+	//      so the human/reviewer sees the EXACT simulated diff before approving!
+	if td.ActionName != "" {
+		if sess.PermissionMode == ModeAutoSafe && !td.RequireHumanConfirmation {
+			out, err := backend.Apply(ctx, hdrs, td.ActionName, call.ToolInput, "agent-"+sess.SessionID+"-"+call.ToolUseID)
+			txt, isErr := formatBackendOut(out, err)
+			rt.recordDoneToolCall(ctx, sess.SessionID, turnID, call, "AUTO_ALLOW", txt, isErr, time.Since(start))
+			return ContentBlock{Type: "tool_result", ToolUseID: call.ToolUseID, ToolName: call.ToolName, ToolOutput: txt, IsError: isErr}, false
+		}
+
+		// Try CoW Scenario auto-staging first so reviewers see exact simulated object diff!
+		scenarioID := sess.ActiveScenarioID
+		if scenarioID == "" {
+			if sc, serr := backend.CreateScenario(ctx, hdrs, map[string]any{
+				"name":        fmt.Sprintf("Agent Sandbox (%s)", td.ActionName),
+				"description": fmt.Sprintf("Auto-staged by Agent Session %s for action %s", sess.SessionID, td.ActionName),
+			}); serr == nil {
+				if sid, _ := sc["scenarioId"].(string); sid != "" {
+					scenarioID = sid
+					sess.ActiveScenarioID = sid
+					_ = rt.Store.UpdateSession(ctx, sess)
+				}
+			}
+		}
+
+		if scenarioID != "" {
+			staged, serr := backend.ApplyInScenario(ctx, hdrs, scenarioID, td.ActionName, call.ToolInput)
+			if serr == nil {
+				diffDetail, _ := backend.GetScenario(ctx, hdrs, scenarioID)
+				if diffDetail == nil {
+					diffDetail = staged
+				}
+				reqRole := ""
+				if td.RequireHumanConfirmation {
+					reqRole = "approvers"
+				}
+				return rt.pauseForApproval(ctx, sess, turnID, caller, call, ApprovalScenarioPromote,
+					fmt.Sprintf("审批沙箱推演并落地：%s", td.ActionName),
+					fmt.Sprintf("已在 CoW Scenario `%s` 完成沙箱模拟（未修改生产基线）。审批通过后将原子合并至生产数据。", scenarioID),
+					reqRole,
+					map[string]any{"toolName": td.Name, "actionName": td.ActionName, "scenarioId": scenarioID, "parameters": call.ToolInput},
+					diffDetail), true
+			}
+			// If validation/permission failed (422/403), return the real governance error to the model immediately rather than pausing!
+			if be, ok := serr.(*mcp.BackendError); ok && (be.Status == http.StatusUnprocessableEntity || be.Status == http.StatusBadRequest) {
+				rt.recordDoneToolCall(ctx, sess.SessionID, turnID, call, "SCENARIO_STAGED", serr.Error(), true, time.Since(start))
+				return ContentBlock{Type: "tool_result", ToolUseID: call.ToolUseID, ToolName: call.ToolName, ToolOutput: serr.Error(), IsError: true}, false
+			}
+		}
+
+		// Fallback to direct ACTION_EXECUTION approval (e.g. when requester lacks direct write permission and needs cross-role reviewer approval!)
+		reqRole := "approvers"
+		if at := ont.ActionTypes[td.ActionName]; at != nil && at.Permission != nil && at.Permission.Relation == "can_review" {
+			reqRole = "approvers"
+		}
+		return rt.pauseForApproval(ctx, sess, turnID, caller, call, ApprovalActionExecution,
+			fmt.Sprintf("审批执行受控动作：%s", td.ActionName),
+			fmt.Sprintf("Agent 提请执行 `%s`（参数：%s），需授权审批人确认后以审批人身份提交至 Action Service。", td.ActionName, string(mustJSON(call.ToolInput))),
+			reqRole,
+			map[string]any{"toolName": td.Name, "actionName": td.ActionName, "parameters": call.ToolInput},
+			map[string]any{"actionName": td.ActionName, "parameters": call.ToolInput}), true
+	}
+
+	// 5. External MCP mutating tool -> request approval
+	return rt.pauseForApproval(ctx, sess, turnID, caller, call, ApprovalActionExecution,
+		fmt.Sprintf("审批外部 MCP 工具：%s", td.Name),
+		fmt.Sprintf("Agent 请求调用外部 MCP 写工具 `%s`。", td.Name),
+		"", map[string]any{"toolName": td.Name, "arguments": call.ToolInput}, map[string]any{"arguments": call.ToolInput}), true
+}
+
+func (rt *Runtime) pauseForApproval(ctx context.Context, sess *Session, turnID string, caller Caller, call ContentBlock,
+	kind ApprovalKind, title, summary, reqRole string, payload, diff map[string]any) ContentBlock {
+
+	app := &Approval{
+		ApprovalID:           "apr-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10],
+		SessionID:            sess.SessionID,
+		TurnID:               turnID,
+		CallID:               call.ToolUseID,
+		Ontology:             sess.Ontology,
+		TaskID:               sess.TaskID,
+		RequesterID:          caller.ID,
+		RequiredApproverRole: reqRole,
+		Kind:                 kind,
+		Title:                title,
+		Summary:              summary,
+		Payload:              payload,
+		Diff:                 diff,
+		Status:               ApprovalPending,
+	}
+	_ = rt.Store.CreateApproval(ctx, app)
+	_ = rt.Store.SaveToolCall(ctx, &ToolCallRecord{
+		CallID: call.ToolUseID, SessionID: sess.SessionID, TurnID: turnID,
+		ToolName: call.ToolName, Arguments: call.ToolInput,
+		Decision: "PENDING_APPROVAL", Status: "PENDING", ResultSummary: title,
+	})
+	rt.emit(ctx, sess.SessionID, "approval.requested", map[string]any{
+		"approvalId": app.ApprovalID, "kind": app.Kind, "title": app.Title,
+		"summary": app.Summary, "requiredApproverRole": app.RequiredApproverRole,
+		"diff": app.Diff, "payload": app.Payload,
+	})
+	return ContentBlock{}
+}
+
+// DecideApproval approves or rejects a pending approval, executes the staged action/scenario/edit under
+// the decider's exact credentials, feeds the tool_result back into the session, and resumes the loop!
+func (rt *Runtime) DecideApproval(ctx context.Context, decider Caller, approvalID string, approve bool, note string, asyncResume bool) (*Approval, map[string]any, error) {
+	app, err := rt.Store.GetApproval(ctx, approvalID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if app.Status != ApprovalPending {
+		return nil, nil, fmt.Errorf("approval %s is already %s", approvalID, app.Status)
+	}
+	if app.RequiredApproverRole != "" && approve {
+		if !decider.HasGroup(app.RequiredApproverRole) && !decider.HasGroup("approvers") && !decider.HasGroup("sys_admin") {
+			return nil, nil, fmt.Errorf("FORBIDDEN: approval %s requires group %q (caller %s has %v)", approvalID, app.RequiredApproverRole, decider.ID, decider.Groups)
+		}
+	}
+
+	status := ApprovalRejected
+	if approve {
+		status = ApprovalApproved
+	}
+	updated, err := rt.Store.DecideApproval(ctx, approvalID, status, decider.ID, note)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	sess, err := rt.Store.GetSession(ctx, app.SessionID)
+	if err != nil {
+		return updated, nil, err
+	}
+
+	var resultText string
+	var execPayload map[string]any
+	isErr := false
+	decisionTag := "DENIED"
+	toolName := strArg(app.Payload, "toolName")
+
+	if !approve {
+		isErr = true
+		execPayload = map[string]any{
+			"approvalId": app.ApprovalID, "approvalStatus": "REJECTED",
+			"decidedBy": decider.ID, "message": fmt.Sprintf("审批人 %s 已拒绝此操作：%s", decider.ID, note),
+		}
+		resultText = string(mustJSON(execPayload))
+	} else {
+		decisionTag = "APPROVED"
+		backend := rt.backendFor(sess.Ontology)
+		hdrs := decider.Headers("")
+
+		switch app.Kind {
+		case ApprovalScenarioPromote:
+			sid := strArg(app.Payload, "scenarioId")
+			_, _ = backend.ProposeScenario(ctx, hdrs, sid)
+			commitOut, cerr := backend.CommitScenario(ctx, hdrs, sid)
+			if cerr != nil {
+				isErr = true
+				execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "FAILED", "error": cerr.Error()}
+			} else {
+				sess.ActiveScenarioID = ""
+				_ = rt.Store.UpdateSession(ctx, sess)
+				execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "COMMITTED", "scenarioId": sid, "decidedBy": decider.ID, "result": commitOut, "message": fmt.Sprintf("CoW Scenario %s 已由 %s 审批并原子合并至生产基线。", sid, decider.ID)}
+			}
+			resultText = string(mustJSON(execPayload))
+
+		case ApprovalActionExecution:
+			if strings.HasPrefix(toolName, "mcp__") && rt.ExternalMCP != nil {
+				args, _ := app.Payload["arguments"].(map[string]any)
+				txt, errFlag := rt.ExternalMCP.Call(ctx, decider, toolName, args)
+				isErr = errFlag
+				resultText = txt
+				execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "EXECUTED", "output": txt}
+			} else {
+				actName := strArg(app.Payload, "actionName")
+				params, _ := app.Payload["parameters"].(map[string]any)
+				applyOut, aerr := backend.Apply(ctx, hdrs, actName, params, "apr-"+app.ApprovalID)
+				if aerr != nil {
+					isErr = true
+					execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "FAILED", "error": aerr.Error()}
+				} else {
+					execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "COMMITTED", "actionName": actName, "decidedBy": decider.ID, "result": applyOut, "message": fmt.Sprintf("受控动作 %s 已由 %s 审批并成功提交。", actName, decider.ID)}
+				}
+				resultText = string(mustJSON(execPayload))
+			}
+
+		case ApprovalDevFileEdit:
+			args, _ := app.Payload["arguments"].(map[string]any)
+			var diff string
+			var werr error
+			if toolName == "fs_edit" {
+				diff, werr = rt.Workspace.ApplyEdit(sess.SessionID, strArg(args, "path"), strArg(args, "old_string"), strArg(args, "new_string"))
+			} else {
+				diff, werr = rt.Workspace.WriteFile(strArg(args, "path"), strArg(args, "content"))
+			}
+			if werr != nil {
+				isErr = true
+				execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "FAILED", "error": werr.Error()}
+			} else {
+				execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "APPLIED", "unifiedDiff": diff, "message": "文件修改已审批落盘"}
+			}
+			resultText = string(mustJSON(execPayload))
+
+		case ApprovalDevBash:
+			args, _ := app.Payload["arguments"].(map[string]any)
+			out, code, berr := rt.Workspace.ExecBash(ctx, strArg(args, "command"), 60*time.Second)
+			isErr = code != 0 || berr != nil
+			execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "EXECUTED", "exitCode": code, "output": out}
+			if berr != nil {
+				execPayload["error"] = berr.Error()
+			}
+			resultText = string(mustJSON(execPayload))
+		}
+	}
+
+	_ = rt.Store.SaveToolCall(ctx, &ToolCallRecord{
+		CallID: app.CallID, SessionID: sess.SessionID, TurnID: app.TurnID,
+		ToolName: toolName, Arguments: app.Payload,
+		Decision: decisionTag, Status: statusFromErr(isErr, approve),
+		ResultSummary: truncateStr(resultText, 240),
+	})
+	_ = rt.Store.AppendMessage(ctx, &Message{
+		SessionID: sess.SessionID,
+		TurnID:    app.TurnID,
+		Role:      "tool",
+		Content: []ContentBlock{{
+			Type: "tool_result", ToolUseID: app.CallID, ToolName: toolName,
+			ToolOutput: resultText, IsError: isErr,
+		}},
+	})
+	rt.emit(ctx, sess.SessionID, "approval.resolved", map[string]any{
+		"approvalId": app.ApprovalID, "status": updated.Status, "decidedBy": decider.ID,
+		"note": note, "result": execPayload,
+	})
+
+	// Resume the agent loop to generate the post-approval summary!
+	if asyncResume {
+		go func() {
+			rctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			_ = rt.runLoop(rctx, sess, decider)
+		}()
+	} else {
+		_ = rt.runLoop(ctx, sess, decider)
+	}
+	return updated, execPayload, nil
+}
+
+// runSubagentTool spawns a depth-1 isolated child session inheriting the caller's exact OpenFGA identity
+// and capped to a strict permission ceiling (explorer/auditor -> ModePlan read-only; scenario_planner -> ModeDefault).
+func (rt *Runtime) runSubagentTool(ctx context.Context, parent *Session, caller Caller, role, prompt string) (string, bool) {
+	if parent.ParentSessionID != "" {
+		return "SUBAGENT_MAX_DEPTH: subagents cannot spawn nested subagents (max depth=1)", true
+	}
+	switch role {
+	case "explorer", "scenario_planner", "auditor":
+	default:
+		role = "explorer"
+	}
+	childMode := ModePlan
+	if role == "scenario_planner" && parent.PermissionMode != ModePlan {
+		childMode = ModeDefault
+	}
+	child := &Session{
+		SessionID:       "sub-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10],
+		ParentSessionID: parent.SessionID,
+		Ontology:        parent.Ontology,
+		TaskID:          parent.TaskID,
+		ActorID:         caller.ID,
+		ActorGroups:     caller.Groups,
+		Surface:         SurfaceSubagent,
+		ToolDomain:      DomainBusiness, // subagents never get local shell/file write privileges
+		PermissionMode:  childMode,
+		SubagentRole:    role,
+		ProviderName:    parent.ProviderName,
+		ModelName:       parent.ModelName,
+		Status:          SessionRunning,
+		Title:           fmt.Sprintf("Subagent [%s]: %s", role, truncateStr(prompt, 40)),
+	}
+	if err := rt.Store.CreateSession(ctx, child); err != nil {
+		return err.Error(), true
+	}
+	rt.emit(ctx, parent.SessionID, "subagent.started", map[string]any{
+		"childSessionId": child.SessionID, "role": role, "prompt": truncateStr(prompt, 120),
+	})
+
+	_ = rt.Store.AppendMessage(ctx, &Message{
+		SessionID: child.SessionID,
+		Role:      "user",
+		Content:   []ContentBlock{{Type: "text", Text: prompt}},
+	})
+	_ = rt.runLoop(ctx, child, caller)
+
+	finalChild, _ := rt.Store.GetSession(ctx, child.SessionID)
+	childMsgs, _ := rt.Store.ListMessages(ctx, child.SessionID)
+	answer := lastAssistantText(childMsgs)
+	if finalChild != nil {
+		parent.TotalInputTokens += finalChild.TotalInputTokens
+		parent.TotalOutputTokens += finalChild.TotalOutputTokens
+		parent.TotalCostCNY += finalChild.TotalCostCNY
+		_ = rt.Store.UpdateSession(ctx, parent)
+	}
+	rt.emit(ctx, parent.SessionID, "subagent.finished", map[string]any{
+		"childSessionId": child.SessionID, "role": role, "status": child.Status,
+	})
+	out := map[string]any{
+		"childSessionId": child.SessionID,
+		"subagentRole":   role,
+		"answer":         answer,
+	}
+	return string(mustJSON(out)), false
+}
+
+func (rt *Runtime) resolveDataLevel(ctx context.Context, sess *Session, caller Caller) string {
+	if sess.Ontology != "enterprise_agent" || sess.TaskID == "" || rt.Config.QueryURL == "" {
+		return ""
+	}
+	obj, err := rt.backendFor(sess.Ontology).GetObject(ctx, caller.Headers(""), "WorkbenchTask", sess.TaskID)
+	if err != nil || obj == nil {
+		return ""
+	}
+	props, _ := obj["properties"].(map[string]any)
+	lvl, _ := props["dataClassification"].(string)
+	return lvl
+}
+
+func (rt *Runtime) recordDoneToolCall(ctx context.Context, sessionID, turnID string, call ContentBlock, decision, out string, isErr bool, dur time.Duration) {
+	status := "SUCCEEDED"
+	if isErr {
+		status = "FAILED"
+	}
+	_ = rt.Store.SaveToolCall(ctx, &ToolCallRecord{
+		CallID: call.ToolUseID, SessionID: sessionID, TurnID: turnID,
+		ToolName: call.ToolName, Arguments: call.ToolInput,
+		Decision: decision, Status: status, ResultSummary: truncateStr(out, 240), DurationMs: dur.Milliseconds(),
+	})
+	rt.emit(ctx, sessionID, "tool.finished", map[string]any{
+		"callId": call.ToolUseID, "toolName": call.ToolName, "isError": isErr,
+		"durationMs": dur.Milliseconds(), "summary": truncateStr(out, 240),
+	})
+}
+
+func statusFromErr(isErr, approved bool) string {
+	if !approved {
+		return "DENIED"
+	}
+	if isErr {
+		return "FAILED"
+	}
+	return "SUCCEEDED"
+}
+
+func lastAssistantText(msgs []Message) string {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == "assistant" {
+			var parts []string
+			for _, b := range msgs[i].Content {
+				if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
+					parts = append(parts, b.Text)
+				}
+			}
+			if len(parts) > 0 {
+				return strings.Join(parts, "\n")
+			}
+		}
+	}
+	return ""
+}
+
+func truncateStr(s string, n int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= n {
+		return string(r)
+	}
+	return string(r[:n]) + "…"
+}

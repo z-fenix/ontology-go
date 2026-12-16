@@ -11,7 +11,7 @@ actionType:
     - expr: 'size(dispositionNote) >= 2'
       message: 审核差异或退回必须填写明确的处置说明
   function:
-    runtime: go
+    runtime: enterprise_fn
     ref: reviewReconciliationItem
   permission:
     relation: can_review

@@ -15,21 +15,27 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 )
 
 // Server exposes Excel (.xlsx) ingestion/writeback/report export, R07 in-task assistant
 // (with optional OpenAI-compatible gateway gated by A10 ModelBinding & D01 L1-L4 policy),
 // and live OpenFGA grant/revoke endpoints for the Enterprise Agent Workbench.
+// All ontology state mutations flow strictly through governed action-service actions (zero direct DB writes).
 type Server struct {
 	QueryURL  string
 	ActionURL string
 	Ontology  string
-	DB        *pgxpool.Pool
+	Auth      auth.Authenticator
 	FGA       *authz.OpenFGA
 	HTTP      *http.Client
+
+	// AdminGroups lists groups permitted to manage live OpenFGA tuples (defaults to ["sys_admin"]).
+	AdminGroups []string
+	// NotifyInvalidation optionally publishes a cache invalidation event to authz.TuplesChannel ("fga_tuples").
+	NotifyInvalidation func(ctx context.Context, payload string)
 
 	// Optional approved OpenAI-compatible LLM endpoint (only called when ModelBinding is ACTIVE and D01 policy permits).
 	LLMURL    string
@@ -51,6 +57,53 @@ func (s *Server) ont() string {
 	return "enterprise_agent"
 }
 
+type principalKey struct{}
+
+func principalFrom(ctx context.Context) auth.Principal {
+	p, _ := ctx.Value(principalKey{}).(auth.Principal)
+	return p
+}
+
+func (s *Server) isAdmin(p auth.Principal) bool {
+	groups := s.AdminGroups
+	if len(groups) == 0 {
+		groups = []string{"sys_admin"}
+	}
+	for _, want := range groups {
+		for _, g := range p.Groups {
+			if g == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.Auth != nil {
+			p, err := s.Auth.Authenticate(r)
+			if err != nil {
+				writeErr(w, http.StatusUnauthorized, "UNAUTHENTICATED", "authentication required")
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), principalKey{}, p))
+		} else {
+			// Fallback when Auth is not injected in unit tests: parse headers without fabricating a default user.
+			p := auth.Principal{
+				ID:     strings.TrimSpace(r.Header.Get("X-Actor")),
+				Groups: auth.SplitList(r.Header.Get("X-Actor-Groups")),
+			}
+			if p.ID == "" && r.Header.Get("Authorization") == "" {
+				writeErr(w, http.StatusUnauthorized, "UNAUTHENTICATED", "authentication required")
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), principalKey{}, p))
+		}
+		next(w, r)
+	}
+}
+
 // Routes mounts all companion workbench endpoints.
 func (s *Server) Routes() http.Handler {
 	r := chi.NewRouter()
@@ -58,27 +111,24 @@ func (s *Server) Routes() http.Handler {
 
 	r.Route("/api/workbench", func(r chi.Router) {
 		r.Get("/samples/{name}", s.downloadSample)
-		r.Post("/recon/parse", s.parseReconExcel)
-		r.Post("/recon/compute", s.computeAndSaveRecon)
-		r.Post("/recon/export", s.exportReconReport)
-		r.Post("/questionnaire/parse", s.parseQuestionnaireExcel)
-		r.Post("/questionnaire/export", s.exportQuestionnaire)
-		r.Post("/assistant/ask", s.askAssistant)
-		r.Post("/admin/permissions", s.managePermission)
-		r.Get("/admin/permissions/check", s.checkPermissions)
-		r.Post("/admin/seed-source-attachment", s.seedSourceAttachment)
+		r.Post("/recon/parse", s.requireAuth(s.parseReconExcel))
+		r.Post("/recon/compute", s.requireAuth(s.computeAndSaveRecon))
+		r.Post("/recon/export", s.requireAuth(s.exportReconReport))
+		r.Post("/questionnaire/parse", s.requireAuth(s.parseQuestionnaireExcel))
+		r.Post("/questionnaire/export", s.requireAuth(s.exportQuestionnaire))
+		r.Post("/assistant/ask", s.requireAuth(s.askAssistant))
+		r.Post("/admin/permissions", s.requireAuth(s.managePermission))
+		r.Get("/admin/permissions/check", s.requireAuth(s.checkPermissions))
+		r.Post("/admin/seed-source-attachment", s.requireAuth(s.seedSourceAttachment))
 	})
 	return r
 }
 
 func forwardIdentity(dst *http.Request, src *http.Request) {
-	for _, h := range []string{"Authorization", "X-Actor", "X-Actor-Kind", "X-Actor-Groups", "X-Onto-Scenario", "Idempotency-Key"} {
+	for _, h := range []string{"Authorization", "X-Actor", "X-Actor-Kind", "X-On-Behalf-Of", "X-Actor-Groups", "X-Onto-Scenario", "Idempotency-Key"} {
 		if v := src.Header.Get(h); v != "" {
 			dst.Header.Set(h, v)
 		}
-	}
-	if dst.Header.Get("X-Actor") == "" && dst.Header.Get("Authorization") == "" {
-		dst.Header.Set("X-Actor", "finance_zhang")
 	}
 }
 
@@ -305,15 +355,15 @@ func (s *Server) computeAndSaveRecon(w http.ResponseWriter, r *http.Request) {
 
 	items, summary := ComputeReconciliation(req.InboundLines, req.ConsumptionLines, req.Scopes, req.Rule)
 
-	// Persist computed items to PostgreSQL + sync OpenFGA task link when taskId is supplied and caller has access.
-	if req.TaskID != "" && s.DB != nil {
-		if code, raw, err := s.doJSON(r.Context(), r, http.MethodGet,
-			fmt.Sprintf("%s/api/v1/ontologies/%s/objects/WorkbenchTask/%s", s.QueryURL, s.ont(), url.PathEscape(req.TaskID)), nil); err != nil || code != http.StatusOK {
-			writeErr(w, http.StatusForbidden, "TASK_ACCESS_DENIED", fmt.Sprintf("cannot access task %s: %s", req.TaskID, string(raw)))
+	// Persist computed items strictly via governed action-service Action (upsertReconciliationItems).
+	if req.TaskID != "" && s.ActionURL != "" {
+		if code, raw, err := s.persistReconItems(r.Context(), r, req.TaskID, items); err != nil {
+			writeErr(w, http.StatusBadGateway, "PERSIST_FAILED", err.Error())
 			return
-		}
-		if err := s.persistReconItems(r.Context(), req.TaskID, items); err != nil {
-			writeErr(w, http.StatusInternalServerError, "PERSIST_FAILED", err.Error())
+		} else if code < 200 || code >= 300 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(code)
+			_, _ = w.Write(raw)
 			return
 		}
 	}
@@ -325,60 +375,55 @@ func (s *Server) computeAndSaveRecon(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) persistReconItems(ctx context.Context, taskID string, items []ReconciliationResultItem) error {
+func (s *Server) persistReconItems(ctx context.Context, srcReq *http.Request, taskID string, items []ReconciliationResultItem) (int, []byte, error) {
+	payload := make([]map[string]any, 0, len(items))
 	var fgaTuples []authz.Tuple
 	for i, it := range items {
 		pk := fmt.Sprintf("REC-%s-%02d", shortSafeID(taskID), i+1)
-		rid := fmt.Sprintf("ri.%s.reconciliation_item.%s", s.ont(), pk)
-		inDesc := formatTraceLines(it.InboundLines)
-		outDesc := formatTraceLines(it.ConsumptionLines)
-		traceJSON, _ := json.Marshal(map[string]any{
-			"inboundDetail":     inDesc,
-			"consumptionDetail": outDesc,
-			"calcFormula":       it.ReasonDetail,
-			"rawNote":           fmt.Sprintf("rule v%d", it.RuleVersion),
+		payload = append(payload, map[string]any{
+			"itemId":               pk,
+			"period":               it.Period,
+			"workshop":             it.Workshop,
+			"productCode":          it.ProductCode,
+			"batchNo":              it.BatchNo,
+			"inboundQty":           it.InboundQty,
+			"inboundUnit":          it.InboundUnit,
+			"consumptionQty":       it.ConsumptionQty,
+			"consumptionUnit":      it.ConsumptionUnit,
+			"diffQty":              it.DiffQty,
+			"conclusion":           it.Conclusion,
+			"reasonDetail":         it.ReasonDetail,
+			"ruleVersion":          it.RuleVersion,
+			"inboundLineCount":     len(it.InboundLines),
+			"consumptionLineCount": len(it.ConsumptionLines),
+			"sourceTrace": map[string]any{
+				"inboundDetail":     formatTraceLines(it.InboundLines),
+				"consumptionDetail": formatTraceLines(it.ConsumptionLines),
+				"calcFormula":       it.ReasonDetail,
+				"rawNote":           fmt.Sprintf("rule v%d", it.RuleVersion),
+			},
 		})
-		_, err := s.DB.Exec(ctx, `
-INSERT INTO obj.reconciliation_item (
-  "_pk", "_rid", "_version", "_deleted", "_source_ts",
-  "item_id", "task_id", "period", "workshop", "product_code", "batch_no",
-  "inbound_qty", "inbound_unit", "consumption_qty", "consumption_unit", "diff_qty",
-  "conclusion", "reason_detail", "review_status", "reviewer_id", "disposition_note",
-  "rule_version", "inbound_line_count", "consumption_line_count", "source_trace"
-) VALUES (
-  $1, $2, 1, false, now(),
-  $1, $3, $4, $5, $6, $7,
-  $8, $9, $10, $11, $12,
-  $13, $14, 'PENDING', '', '',
-  $15, $16, $17, $18::jsonb
-) ON CONFLICT ("_pk") DO UPDATE SET
-  "inbound_qty" = EXCLUDED."inbound_qty",
-  "consumption_qty" = EXCLUDED."consumption_qty",
-  "diff_qty" = EXCLUDED."diff_qty",
-  "conclusion" = EXCLUDED."conclusion",
-  "reason_detail" = EXCLUDED."reason_detail",
-  "rule_version" = EXCLUDED."rule_version",
-  "source_trace" = EXCLUDED."source_trace",
-  "_version" = obj.reconciliation_item."_version" + 1,
-  "_deleted" = false`,
-			pk, rid, taskID, it.Period, it.Workshop, it.ProductCode, it.BatchNo,
-			it.InboundQty, it.InboundUnit, it.ConsumptionQty, it.ConsumptionUnit, it.DiffQty,
-			it.Conclusion, it.ReasonDetail, it.RuleVersion, len(it.InboundLines), len(it.ConsumptionLines), string(traceJSON))
-		if err != nil {
-			return err
-		}
 		fgaTuples = append(fgaTuples, authz.Tuple{
 			User:     "wb_task:" + taskID,
 			Relation: "task",
 			Object:   "recon_item:" + pk,
 		})
 	}
-	_, _ = s.DB.Exec(ctx, `UPDATE obj.workbench_task SET "status" = 'PENDING_REVIEW', "processed_count" = $2, "total_count" = $2, "current_step" = $3, "_version" = "_version" + 1 WHERE "_pk" = $1`,
-		taskID, len(items), fmt.Sprintf("确定性核对完成：共 %d 个核对对象，待审核确认", len(items)))
-	if s.FGA != nil && len(fgaTuples) > 0 {
+	itemsJSON, _ := json.Marshal(payload)
+	code, raw, err := s.doJSON(ctx, srcReq, http.MethodPost,
+		fmt.Sprintf("%s/api/v1/ontologies/%s/actions/upsertReconciliationItems/apply", s.ActionURL, s.ont()),
+		map[string]any{
+			"parameters": map[string]any{
+				"task":        taskID,
+				"itemsJson":   string(itemsJSON),
+				"stepSummary": fmt.Sprintf("确定性核对完成：共 %d 个核对对象，待审核确认", len(items)),
+			},
+		})
+	if err == nil && code >= 200 && code < 300 && s.FGA != nil && len(fgaTuples) > 0 {
 		_ = s.FGA.WriteTuples(ctx, fgaTuples, nil)
+		s.notifyTupleChange(ctx, "wb_task:"+taskID)
 	}
-	return nil
+	return code, raw, err
 }
 
 func (s *Server) exportReconReport(w http.ResponseWriter, r *http.Request) {
@@ -622,53 +667,66 @@ func (s *Server) parseQuestionnaireExcel(w http.ResponseWriter, r *http.Request)
 	attID, _ := s.uploadAttachmentToS3(r.Context(), r, fileName, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data)
 
 	taskID := strings.TrimSpace(r.FormValue("taskId"))
-	if taskID != "" && s.DB != nil {
+	if taskID != "" && s.ActionURL != "" {
+		payload := make([]map[string]any, 0, len(results))
 		var fgaTuples []authz.Tuple
 		for i, mr := range results {
 			pk := fmt.Sprintf("QIT-%s-%02d", shortSafeID(taskID), i+1)
-			rid := fmt.Sprintf("ri.%s.question_item.%s", s.ont(), pk)
 			curAns := mr.Decision.PrefillAnswer
 			if mr.Decision.MatchStatus == "CELL_BLOCKED" {
 				curAns = mr.Parsed.ExistingCellValue
 			}
-			_, _ = s.DB.Exec(r.Context(), `
-INSERT INTO obj.question_item (
-  "_pk", "_rid", "_version", "_deleted", "_source_ts",
-  "item_id", "task_id", "sheet_name", "question_no", "question_cell", "answer_cell",
-  "question_text", "target_lang", "entity_code", "existing_cell_value",
-  "has_formula", "is_protected", "is_merged",
-  "prefill_answer", "current_answer", "matched_entry_id", "matched_entry_version",
-  "source_citation", "match_status", "match_reason", "review_status",
-  "assigned_collaborator_id", "writeback_mode"
-) VALUES (
-  $1, $2, 1, false, now(),
-  $1, $3, $4, $5, $6, $7,
-  $8, $9, $10, $11,
-  $12, $13, $14,
-  $15, $16, $17, $18,
-  $19, $20, $21, 'PENDING', '', $22
-) ON CONFLICT ("_pk") DO UPDATE SET
-  "prefill_answer" = EXCLUDED."prefill_answer",
-  "current_answer" = EXCLUDED."current_answer",
-  "match_status" = EXCLUDED."match_status",
-  "match_reason" = EXCLUDED."match_reason",
-  "_version" = obj.question_item."_version" + 1,
-  "_deleted" = false`,
-				pk, rid, taskID, mr.Parsed.SheetName, mr.Parsed.QuestionNo, mr.Parsed.QuestionCell, mr.Parsed.AnswerCell,
-				mr.Parsed.QuestionText, targetLang, entityCode, mr.Parsed.ExistingCellValue,
-				mr.Parsed.HasFormula, mr.Parsed.IsProtected, mr.Parsed.IsMerged,
-				mr.Decision.PrefillAnswer, curAns, mr.Decision.MatchedEntryID, mr.Decision.MatchedEntryVersion,
-				mr.Decision.SourceCitation, mr.Decision.MatchStatus, mr.Decision.Reason, mr.Parsed.WritebackMode)
+			payload = append(payload, map[string]any{
+				"itemId":              pk,
+				"sheetName":           mr.Parsed.SheetName,
+				"questionNo":          mr.Parsed.QuestionNo,
+				"questionCell":        mr.Parsed.QuestionCell,
+				"answerCell":          mr.Parsed.AnswerCell,
+				"questionText":        mr.Parsed.QuestionText,
+				"targetLang":          targetLang,
+				"entityCode":          entityCode,
+				"existingCellValue":   mr.Parsed.ExistingCellValue,
+				"hasFormula":          mr.Parsed.HasFormula,
+				"isProtected":         mr.Parsed.IsProtected,
+				"isMerged":            mr.Parsed.IsMerged,
+				"prefillAnswer":       mr.Decision.PrefillAnswer,
+				"currentAnswer":       curAns,
+				"matchedEntryId":      mr.Decision.MatchedEntryID,
+				"matchedEntryVersion": mr.Decision.MatchedEntryVersion,
+				"sourceCitation":      mr.Decision.SourceCitation,
+				"matchStatus":         mr.Decision.MatchStatus,
+				"matchReason":         mr.Decision.Reason,
+				"writebackMode":       mr.Parsed.WritebackMode,
+			})
 			fgaTuples = append(fgaTuples, authz.Tuple{
 				User:     "wb_task:" + taskID,
 				Relation: "task",
 				Object:   "question_item:" + pk,
 			})
 		}
-		_, _ = s.DB.Exec(r.Context(), `UPDATE obj.workbench_task SET "status" = 'PENDING_REVIEW', "processed_count" = $2, "total_count" = $2, "current_step" = $3, "_version" = "_version" + 1 WHERE "_pk" = $1`,
-			taskID, len(results), fmt.Sprintf("双语问卷解析与匹配完成：共 %d 题，待人工审核确认", len(results)))
+		itemsJSON, _ := json.Marshal(payload)
+		actCode, actRaw, err := s.doJSON(r.Context(), r, http.MethodPost,
+			fmt.Sprintf("%s/api/v1/ontologies/%s/actions/upsertQuestionItems/apply", s.ActionURL, s.ont()),
+			map[string]any{
+				"parameters": map[string]any{
+					"task":        taskID,
+					"itemsJson":   string(itemsJSON),
+					"stepSummary": fmt.Sprintf("双语问卷解析与匹配完成：共 %d 题，待人工审核确认", len(results)),
+				},
+			})
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, "PERSIST_FAILED", err.Error())
+			return
+		}
+		if actCode < 200 || actCode >= 300 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(actCode)
+			_, _ = w.Write(actRaw)
+			return
+		}
 		if s.FGA != nil && len(fgaTuples) > 0 {
 			_ = s.FGA.WriteTuples(r.Context(), fgaTuples, nil)
+			s.notifyTupleChange(r.Context(), "wb_task:"+taskID)
 		}
 	}
 
@@ -907,10 +965,16 @@ func (s *Server) callApprovedLLM(ctx context.Context, prompt, contextMD string) 
 
 // ---------- 5. A03 / P03 / T17 Live OpenFGA Permission Grant/Revoke & P02 MinIO Source Seed ----------
 
+func (s *Server) notifyTupleChange(ctx context.Context, payload string) {
+	if s.NotifyInvalidation != nil {
+		s.NotifyInvalidation(ctx, payload)
+	}
+}
+
 func (s *Server) managePermission(w http.ResponseWriter, r *http.Request) {
-	actor := r.Header.Get("X-Actor")
-	if actor != "sys_admin_lin" && actor != "alice" {
-		writeErr(w, http.StatusForbidden, "ADMIN_ONLY", "P01 权限隔离：仅系统管理员（sys_admin_lin）可执行组织角色授权与撤权操作")
+	p := principalFrom(r.Context())
+	if !s.isAdmin(p) {
+		writeErr(w, http.StatusForbidden, "ADMIN_ONLY", "P01 权限隔离：仅系统管理员角色组（sys_admin）可执行组织角色授权与撤权操作")
 		return
 	}
 	if s.FGA == nil {
@@ -938,10 +1002,8 @@ func (s *Server) managePermission(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, "FGA_WRITE_FAILED", err.Error())
 		return
 	}
-	// Notify query-service/action-service visible-set cache invalidation channel if PG is connected.
-	if s.DB != nil {
-		_, _ = s.DB.Exec(r.Context(), `SELECT pg_notify('onto_fga_invalidation', $1)`, "user:"+req.UserID)
-	}
+	// Publish invalidation on authz.TuplesChannel ("fga_tuples") so query-service & action-service drop cached VisibleSets immediately.
+	s.notifyTupleChange(r.Context(), "user:"+req.UserID)
 	writeJSON(w, http.StatusOK, map[string]any{"status": "OK", "op": req.Op, "tuple": tup})
 }
 
@@ -952,7 +1014,7 @@ func (s *Server) checkPermissions(w http.ResponseWriter, r *http.Request) {
 	}
 	userID := r.URL.Query().Get("userId")
 	if userID == "" {
-		userID = r.Header.Get("X-Actor")
+		userID = principalFrom(r.Context()).ID
 	}
 	targets := []struct {
 		Label    string
@@ -981,7 +1043,8 @@ func (s *Server) checkPermissions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"fgaEnabled": true, "userId": userID, "checks": out})
 }
 
-// seedSourceAttachment uploads a real MinIO S3 source evidence file and binds it to KE-001.sourceAttachmentId (P02/T17).
+// seedSourceAttachment uploads a real MinIO S3 source evidence file and binds it to KE-001.sourceAttachmentId
+// via the governed bindKnowledgeSourceAttachment Action (P02/T17; atomic attachment binding, zero direct SQL).
 func (s *Server) seedSourceAttachment(w http.ResponseWriter, r *http.Request) {
 	content := []byte("MEIJIA MEDTECH FY2026 PRODUCTION CAPACITY AUDIT EVIDENCE\nSite: Suzhou GMP Facility\nApproved Annual Capacity: 120,000,000 units\nClassification: RESTRICTED (Original Production Source — P02 Source-Separated from Public Answer)\nSigned: Production Ops & QA Compliance\n")
 	attID, err := s.uploadAttachmentToS3(r.Context(), r, "FY2026_Production_Capacity_Original_Evidence.txt", "text/plain; charset=utf-8", content)
@@ -993,19 +1056,29 @@ func (s *Server) seedSourceAttachment(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotImplemented, "S3_NOT_CONFIGURED", "MinIO S3 attachment manager is not enabled on query-service")
 		return
 	}
-	if s.DB != nil {
-		_, err = s.DB.Exec(r.Context(), `UPDATE edits.attachment SET status = 'BOUND', bound_object_type = 'KnowledgeEntry', bound_object_pk = 'KE-001', bound_property = 'sourceAttachmentId', bound_at = now() WHERE attachment_id = $1`, attID)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "BIND_FAILED", err.Error())
-			return
-		}
-		_, err = s.DB.Exec(r.Context(), `UPDATE obj.knowledge_entry SET source_attachment_id = $1, _version = _version + 1 WHERE _pk = 'KE-001'`, attID)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "UPDATE_ENTRY_FAILED", err.Error())
-			return
-		}
+	actCode, actRaw, err := s.doJSON(r.Context(), r, http.MethodPost,
+		fmt.Sprintf("%s/api/v1/ontologies/%s/actions/bindKnowledgeSourceAttachment/apply", s.ActionURL, s.ont()),
+		map[string]any{
+			"parameters": map[string]any{
+				"entry":        "KE-001",
+				"attachmentId": attID,
+			},
+		})
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "ACTION_ERROR", err.Error())
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"attachmentId": attID, "boundTo": "KnowledgeEntry/KE-001.sourceAttachmentId"})
+	if actCode < 200 || actCode >= 300 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(actCode)
+		_, _ = w.Write(actRaw)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"attachmentId": attID,
+		"boundTo":      "KnowledgeEntry/KE-001.sourceAttachmentId",
+		"actionResult": json.RawMessage(actRaw),
+	})
 }
 
 func (s *Server) syncCreatedDeliveryTuple(ctx context.Context, actRaw []byte, taskID string) {

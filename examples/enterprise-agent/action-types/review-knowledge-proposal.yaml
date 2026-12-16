@@ -11,7 +11,7 @@ actionType:
     - expr: 'proposal.status == "PENDING_APPROVAL"'
       message: 仅 PENDING_APPROVAL 状态的知识申请可审批
   function:
-    runtime: go
+    runtime: enterprise_fn
     ref: reviewKnowledgeProposal
   ai:
     exposeToAgents: false

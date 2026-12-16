@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"sort"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
@@ -60,6 +62,22 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*PublishResult,
 		return nil, apperr.BadRequest("ONTOLOGY_MISMATCH", "request ontology %q does not match compiled apiName %q", in.Ontology, ont.APIName)
 	}
 	ont.GitCommit = in.GitCommit
+
+	// Hold a per-ontology session advisory lock across PENDING -> DDL -> ACTIVE so concurrent
+	// publishes for the same ontology never interleave diff/DDL/activation.
+	if pool, ok := s.store.db.(*pgxpool.Pool); ok {
+		lockConn, lerr := pool.Acquire(ctx)
+		if lerr != nil {
+			return nil, lerr
+		}
+		defer lockConn.Release()
+		if _, lerr := lockConn.Exec(ctx, `SELECT pg_advisory_lock(hashtext('oms_publish:' || $1))`, ont.APIName); lerr != nil {
+			return nil, lerr
+		}
+		defer func() {
+			_, _ = lockConn.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtext('oms_publish:' || $1))`, ont.APIName)
+		}()
+	}
 
 	tx, err := s.store.db.Begin(ctx)
 	if err != nil {

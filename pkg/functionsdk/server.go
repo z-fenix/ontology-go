@@ -1,0 +1,612 @@
+// Package functionsdk provides a zero-internal-dependency Go SDK for authoring standalone,
+// ontology-owned Action and Query function runtime services. Domain teams compile and deploy
+// their own binaries using functionsdk and register them dynamically with OMS — core platform
+// services (action-service, query-service) never statically import domain business logic.
+package functionsdk
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// EditOp matches the ontology write protocol edit operations.
+type EditOp string
+
+const (
+	OpCreate EditOp = "CREATE"
+	OpModify EditOp = "MODIFY"
+	OpDelete EditOp = "DELETE"
+	OpLink   EditOp = "LINK"
+	OpUnlink EditOp = "UNLINK"
+)
+
+// Actor represents the authenticated principal passed by action-service or query-service.
+type Actor struct {
+	ID         string   `json:"id"`
+	Kind       string   `json:"kind"`
+	OnBehalfOf string   `json:"onBehalfOf,omitempty"`
+	Groups     []string `json:"groups,omitempty"`
+}
+
+// HasGroup reports whether actor belongs to group.
+func (a Actor) HasGroup(group string) bool {
+	for _, g := range a.Groups {
+		if g == group {
+			return true
+		}
+	}
+	return false
+}
+
+// Object is a typed ontology object snapshot (already visibility-checked and redacted for Actor).
+type Object struct {
+	Type    string         `json:"type"`
+	PK      string         `json:"pk"`
+	Version int64          `json:"version"`
+	Props   map[string]any `json:"props"`
+}
+
+// TargetRef identifies the target of a LINK or UNLINK edit.
+type TargetRef struct {
+	Type string `json:"type"`
+	PK   string `json:"pk"`
+}
+
+// Edit is a single atomic edit returned by an ActionFunc. Functions never write to the DB directly.
+type Edit struct {
+	Op              EditOp         `json:"op"`
+	Type            string         `json:"type"`
+	PK              string         `json:"pk"`
+	ExpectedVersion *int64         `json:"expectedVersion,omitempty"`
+	Changes         map[string]any `json:"changes,omitempty"`
+	LinkType        string         `json:"linkType,omitempty"`
+	Target          *TargetRef     `json:"target,omitempty"`
+}
+
+// BusinessError returns a deterministic HTTP 422 (or custom 4xx) business rule rejection to callers.
+type BusinessError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *BusinessError) Error() string { return e.Code + ": " + e.Message }
+
+// Reject creates a 422 Unprocessable Entity business rule rejection.
+func Reject(code, format string, args ...any) error {
+	return &BusinessError{Status: http.StatusUnprocessableEntity, Code: code, Message: fmt.Sprintf(format, args...)}
+}
+
+// Forbidden creates a 403 Forbidden governance rejection (mapped as structured rejection).
+func Forbidden(code, format string, args ...any) error {
+	return &BusinessError{Status: http.StatusForbidden, Code: code, Message: fmt.Sprintf(format, args...)}
+}
+
+// Request is the invocation payload handed to both ActionFunc and QueryFunc handlers.
+type Request struct {
+	Ref        string               `json:"ref"`
+	Kind       string               `json:"kind"`
+	Ontology   string               `json:"ontology"`
+	ScenarioID string               `json:"scenarioId,omitempty"`
+	Actor      Actor                `json:"actor"`
+	Params     map[string]any       `json:"params"`
+	Objects    map[string]*Object   `json:"objects"`
+	Lists      map[string][]*Object `json:"lists"`
+	ObjectSets map[string]any       `json:"objectSets,omitempty"`
+
+	// Reader calls back to the platform's per-invocation scoped read endpoint (/get, /find).
+	Reader *Reader `json:"-"`
+	// OSDK calls back to the platform's per-invocation read-only query API (/objects/*/search, /aggregate).
+	OSDK *OSDKClient `json:"-"`
+}
+
+// ActionFunc computes atomic edits from a validated ActionRequest without mutating external state.
+type ActionFunc func(ctx context.Context, req *Request) ([]Edit, error)
+
+// QueryFunc computes a read-only output from a validated QueryRequest.
+type QueryFunc func(ctx context.Context, req *Request) (any, error)
+
+// ManifestEntry advertises one registered function via GET /functions.
+type ManifestEntry struct {
+	Ref         string `json:"ref"`
+	Kind        string `json:"kind"` // action | query
+	Description string `json:"description,omitempty"`
+}
+
+// Options configures a standalone function runtime HTTP server.
+type Options struct {
+	Token          string
+	MaxConcurrency int
+	HTTPClient     *http.Client
+}
+
+type regEntry struct {
+	kind   string
+	desc   string
+	action ActionFunc
+	query  QueryFunc
+}
+
+// Server serves registered ActionFunc and QueryFunc handlers over the ontology runtime protocol.
+type Server struct {
+	opts   Options
+	client *http.Client
+	sem    chan struct{}
+
+	mu   sync.RWMutex
+	regs map[string]regEntry
+}
+
+// NewServer creates a new standalone pluggable function runtime server.
+func NewServer(opts Options) *Server {
+	c := opts.HTTPClient
+	if c == nil {
+		c = &http.Client{Timeout: 15 * time.Second}
+	}
+	s := &Server{
+		opts:   opts,
+		client: c,
+		regs:   map[string]regEntry{},
+	}
+	if opts.MaxConcurrency > 0 {
+		s.sem = make(chan struct{}, opts.MaxConcurrency)
+	}
+	return s
+}
+
+// RegisterAction registers a domain Action function by ref.
+func (s *Server) RegisterAction(ref, description string, fn ActionFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.regs["action:"+ref] = regEntry{kind: "action", desc: description, action: fn}
+}
+
+// RegisterQuery registers a domain read-only Query function by ref.
+func (s *Server) RegisterQuery(ref, description string, fn QueryFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.regs["query:"+ref] = regEntry{kind: "query", desc: description, query: fn}
+}
+
+// Manifest returns the sorted list of all registered functions.
+func (s *Server) Manifest() []ManifestEntry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]ManifestEntry, 0, len(s.regs))
+	for k, e := range s.regs {
+		_, ref, _ := strings.Cut(k, ":")
+		out = append(out, ManifestEntry{Ref: ref, Kind: e.kind, Description: e.desc})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Kind != out[j].Kind {
+			return out[i].Kind < out[j].Kind
+		}
+		return out[i].Ref < out[j].Ref
+	})
+	return out
+}
+
+// Handler returns an http.Handler serving /healthz, /functions, and POST /functions/{ref}.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/functions", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"sdk":       "ontology-go/functionsdk/v1",
+			"functions": s.Manifest(),
+		})
+	})
+	mux.HandleFunc("/functions/", s.handleInvoke)
+	return mux
+}
+
+func (s *Server) handleInvoke(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if s.opts.Token != "" && r.Header.Get("Authorization") != "Bearer "+s.opts.Token {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"errorCode": "UNAUTHORIZED", "message": "invalid runtime token"})
+		return
+	}
+	if s.sem != nil {
+		select {
+		case s.sem <- struct{}{}:
+			defer func() { <-s.sem }()
+		default:
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"errorCode": "RUNTIME_BUSY", "message": "max concurrency reached"})
+			return
+		}
+	}
+
+	ref := strings.TrimPrefix(r.URL.Path, "/functions/")
+	if ref == "" || strings.Contains(ref, "/") {
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "FUNCTION_NOT_FOUND", "message": "invalid function ref"})
+		return
+	}
+
+	var wire struct {
+		Ref        string               `json:"ref"`
+		Kind       string               `json:"kind"`
+		Ontology   string               `json:"ontology"`
+		ScenarioID string               `json:"scenarioId"`
+		Actor      Actor                `json:"actor"`
+		Params     map[string]any       `json:"params"`
+		Objects    map[string]*Object   `json:"objects"`
+		Lists      map[string][]*Object `json:"lists"`
+		ObjectSets map[string]any       `json:"objectSets"`
+		Reader     *struct {
+			URL     string `json:"url"`
+			OSDKURL string `json:"osdkUrl"`
+		} `json:"reader"`
+	}
+	dec := json.NewDecoder(io.LimitReader(r.Body, 16<<20))
+	dec.UseNumber()
+	if err := dec.Decode(&wire); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_REQUEST", "message": err.Error()})
+		return
+	}
+	kind := wire.Kind
+	if kind == "" {
+		kind = "action"
+	}
+	s.mu.RLock()
+	entry, ok := s.regs[kind+":"+ref]
+	s.mu.RUnlock()
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "FUNCTION_NOT_REGISTERED", "message": fmt.Sprintf("%s function %q is not registered", kind, ref)})
+		return
+	}
+
+	req := &Request{
+		Ref:        ref,
+		Kind:       kind,
+		Ontology:   wire.Ontology,
+		ScenarioID: wire.ScenarioID,
+		Actor:      wire.Actor,
+		Params:     wire.Params,
+		Objects:    wire.Objects,
+		Lists:      wire.Lists,
+		ObjectSets: wire.ObjectSets,
+	}
+	if req.Params == nil {
+		req.Params = map[string]any{}
+	}
+	if req.Objects == nil {
+		req.Objects = map[string]*Object{}
+	}
+	if req.Lists == nil {
+		req.Lists = map[string][]*Object{}
+	}
+	if wire.Reader != nil {
+		if wire.Reader.URL != "" {
+			req.Reader = &Reader{baseURL: strings.TrimRight(wire.Reader.URL, "/"), http: s.client}
+		}
+		if wire.Reader.OSDKURL != "" {
+			req.OSDK = &OSDKClient{baseURL: strings.TrimRight(wire.Reader.OSDKURL, "/"), ontology: wire.Ontology, http: s.client}
+		}
+	}
+
+	if kind == "query" {
+		out, err := entry.query(r.Context(), req)
+		if err != nil {
+			writeFuncErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"output": out})
+		return
+	}
+	edits, err := entry.action(r.Context(), req)
+	if err != nil {
+		writeFuncErr(w, err)
+		return
+	}
+	if edits == nil {
+		edits = []Edit{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"edits": edits})
+}
+
+func writeFuncErr(w http.ResponseWriter, err error) {
+	var be *BusinessError
+	if errors.As(err, &be) {
+		st := be.Status
+		if st == 0 {
+			st = http.StatusUnprocessableEntity
+		}
+		writeJSON(w, st, map[string]any{"errorCode": be.Code, "message": be.Message})
+		return
+	}
+	writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"errorCode": "FUNCTION_REJECTED", "message": err.Error()})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// Reader calls back to the platform's scoped /get and /find endpoints.
+type Reader struct {
+	baseURL string
+	http    *http.Client
+}
+
+// Get loads one object by type and primary key under the caller's OpenFGA permissions.
+func (r *Reader) Get(ctx context.Context, objectType, pk string) (*Object, error) {
+	if r == nil {
+		return nil, fmt.Errorf("reader callback unavailable")
+	}
+	var obj Object
+	code, raw, err := postJSON(ctx, r.http, r.baseURL+"/get", map[string]any{"type": objectType, "pk": pk})
+	if err != nil {
+		return nil, err
+	}
+	if code == http.StatusNotFound {
+		return nil, nil
+	}
+	if code != http.StatusOK {
+		return nil, fmt.Errorf("reader get HTTP %d: %s", code, string(raw))
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&obj); err != nil {
+		return nil, err
+	}
+	if obj.PK == "" {
+		return nil, nil
+	}
+	return &obj, nil
+}
+
+// Find queries objects of objectType matching eq/in filters under the caller's OpenFGA permissions.
+func (r *Reader) Find(ctx context.Context, objectType string, eq map[string]any, limit int) ([]*Object, error) {
+	if r == nil {
+		return nil, fmt.Errorf("reader callback unavailable")
+	}
+	payload := map[string]any{"type": objectType}
+	if len(eq) > 0 {
+		payload["eq"] = eq
+	}
+	if limit > 0 {
+		payload["limit"] = limit
+	}
+	code, raw, err := postJSON(ctx, r.http, r.baseURL+"/find", payload)
+	if err != nil {
+		return nil, err
+	}
+	if code != http.StatusOK {
+		return nil, fmt.Errorf("reader find HTTP %d: %s", code, string(raw))
+	}
+	var out struct {
+		Data    []*Object `json:"data"`
+		Objects []*Object `json:"objects"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&out); err != nil {
+		return nil, err
+	}
+	if len(out.Data) > 0 {
+		return out.Data, nil
+	}
+	return out.Objects, nil
+}
+
+// OSDKClient calls back to the platform's read-only OSDK query API (/objects/*/search, /aggregate).
+type OSDKClient struct {
+	baseURL  string
+	ontology string
+	http     *http.Client
+}
+
+// Search executes POST /api/v1/ontologies/{ont}/objects/{type}/search through the scoped OSDK proxy.
+func (c *OSDKClient) Search(ctx context.Context, objectType string, body map[string]any) ([]*Object, error) {
+	if c == nil {
+		return nil, fmt.Errorf("osdk callback unavailable")
+	}
+	if body == nil {
+		body = map[string]any{}
+	}
+	u := fmt.Sprintf("%s/api/v1/ontologies/%s/objects/%s/search", c.baseURL, url.PathEscape(c.ontology), url.PathEscape(objectType))
+	code, raw, err := postJSON(ctx, c.http, u, body)
+	if err != nil {
+		return nil, err
+	}
+	if code != http.StatusOK {
+		return nil, fmt.Errorf("osdk search HTTP %d: %s", code, string(raw))
+	}
+	var page struct {
+		Data []struct {
+			Type       string         `json:"type"`
+			PK         string         `json:"pk"`
+			Version    int64          `json:"version"`
+			Properties map[string]any `json:"properties"`
+		} `json:"data"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&page); err != nil {
+		return nil, err
+	}
+	out := make([]*Object, 0, len(page.Data))
+	for _, d := range page.Data {
+		out = append(out, &Object{Type: d.Type, PK: d.PK, Version: d.Version, Props: d.Properties})
+	}
+	return out, nil
+}
+
+// AggGroup represents one aggregation bucket returned by POST /objects/{type}/aggregate.
+type AggGroup struct {
+	Group   map[string]any `json:"group,omitempty"`
+	Metrics map[string]any `json:"metrics"`
+}
+
+// Get executes GET /api/v1/ontologies/{ont}/objects/{type}/{pk} through the scoped OSDK proxy.
+func (c *OSDKClient) Get(ctx context.Context, objectType, pk string) (*Object, error) {
+	if c == nil {
+		return nil, fmt.Errorf("osdk callback unavailable")
+	}
+	u := fmt.Sprintf("%s/api/v1/ontologies/%s/objects/%s/%s", c.baseURL, url.PathEscape(c.ontology), url.PathEscape(objectType), url.PathEscape(pk))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("osdk get HTTP %d: %s", resp.StatusCode, string(raw))
+	}
+	var view struct {
+		Type       string         `json:"type"`
+		PK         string         `json:"pk"`
+		Version    int64          `json:"version"`
+		Properties map[string]any `json:"properties"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&view); err != nil {
+		return nil, err
+	}
+	if view.PK == "" {
+		return nil, nil
+	}
+	return &Object{Type: view.Type, PK: view.PK, Version: view.Version, Props: view.Properties}, nil
+}
+
+// Aggregate executes POST /api/v1/ontologies/{ont}/objects/{type}/aggregate through the scoped OSDK proxy.
+func (c *OSDKClient) Aggregate(ctx context.Context, objectType string, body map[string]any) ([]AggGroup, error) {
+	if c == nil {
+		return nil, fmt.Errorf("osdk callback unavailable")
+	}
+	if body == nil {
+		body = map[string]any{}
+	}
+	u := fmt.Sprintf("%s/api/v1/ontologies/%s/objects/%s/aggregate", c.baseURL, url.PathEscape(c.ontology), url.PathEscape(objectType))
+	code, raw, err := postJSON(ctx, c.http, u, body)
+	if err != nil {
+		return nil, err
+	}
+	if code != http.StatusOK {
+		return nil, fmt.Errorf("osdk aggregate HTTP %d: %s", code, string(raw))
+	}
+	var res struct {
+		Groups []AggGroup `json:"groups"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&res); err != nil {
+		return nil, err
+	}
+	return res.Groups, nil
+}
+
+func postJSON(ctx context.Context, client *http.Client, targetURL string, body any) (int, []byte, error) {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return 0, nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(b))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	return resp.StatusCode, raw, err
+}
+
+// Helpers for decoding typed values from JSON-number-decoded maps.
+
+func StringVal(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	v, _ := m[key].(string)
+	return v
+}
+
+func BoolVal(m map[string]any, key string) bool {
+	if m == nil {
+		return false
+	}
+	v, _ := m[key].(bool)
+	return v
+}
+
+func FloatVal(m map[string]any, key string) float64 {
+	if m == nil {
+		return 0
+	}
+	switch x := m[key].(type) {
+	case json.Number:
+		f, _ := x.Float64()
+		return f
+	case float64:
+		return x
+	case int64:
+		return float64(x)
+	case int:
+		return float64(x)
+	default:
+		return 0
+	}
+}
+
+func Int64Val(m map[string]any, key string) int64 {
+	if m == nil {
+		return 0
+	}
+	switch x := m[key].(type) {
+	case json.Number:
+		i, err := x.Int64()
+		if err == nil {
+			return i
+		}
+		f, _ := x.Float64()
+		return int64(f)
+	case int64:
+		return x
+	case int:
+		return int64(x)
+	case float64:
+		return int64(x)
+	default:
+		return 0
+	}
+}
+
+// Ptr returns a pointer to v (useful for Edit.ExpectedVersion).
+func Ptr[T any](v T) *T { return &v }

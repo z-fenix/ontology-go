@@ -67,7 +67,7 @@ func (s *Scheduler) checkOnce(ctx context.Context) {
 			continue
 		}
 		for _, when := range due {
-			s.fire(ctx, at, when)
+			s.fire(ctx, ont.APIName, at, when)
 		}
 	}
 }
@@ -100,10 +100,10 @@ func dueTimes(sc *spec.AutomationSchedule, from, to time.Time) ([]time.Time, err
 	}
 }
 
-func (s *Scheduler) fire(ctx context.Context, at *spec.AutomationType, when time.Time) {
-	claimed, err := s.claim(ctx, at.APIName, when)
+func (s *Scheduler) fire(ctx context.Context, ontology string, at *spec.AutomationType, when time.Time) {
+	claimed, err := s.claim(ctx, ontology, at.APIName, when)
 	if err != nil {
-		slog.WarnContext(ctx, "automate: claiming schedule tick failed", "automation", at.APIName, "err", err)
+		slog.WarnContext(ctx, "automate: claiming schedule tick failed", "ontology", ontology, "automation", at.APIName, "err", err)
 		return
 	}
 	if !claimed {
@@ -112,22 +112,23 @@ func (s *Scheduler) fire(ctx context.Context, at *spec.AutomationType, when time
 	params, err := renderParams(at.Action.Parameters, scheduleVars(when))
 	trigger := "schedule:" + when.Format(time.RFC3339)
 	if err != nil {
-		_ = s.Store.RecordRun(ctx, RunOutcome{Automation: at.APIName, Trigger: trigger, Status: "SKIPPED", Error: err.Error()})
+		_ = s.Store.RecordRun(ctx, RunOutcome{Ontology: ontology, Automation: at.APIName, Trigger: trigger, Status: "SKIPPED", Error: err.Error()})
 		return
 	}
 	res, err := Run(ctx, s.Applier, at, params)
 	out := outcomeOf(at, trigger, res, err)
+	out.Ontology = ontology
 	if err := s.Store.RecordRun(ctx, out); err != nil {
-		slog.ErrorContext(ctx, "automate: recording run failed", "automation", at.APIName, "err", err)
+		slog.ErrorContext(ctx, "automate: recording run failed", "ontology", ontology, "automation", at.APIName, "err", err)
 	}
 }
 
-// claim reports whether this call is the one that gets to run (automation, when): true only for
+// claim reports whether this call is the one that gets to run (ontology, automation, when): true only for
 // the first INSERT across every scheduler instance and every retry.
-func (s *Scheduler) claim(ctx context.Context, automation string, when time.Time) (bool, error) {
+func (s *Scheduler) claim(ctx context.Context, ontology, automation string, when time.Time) (bool, error) {
 	tag, err := s.Store.Pool.Exec(ctx, `
-INSERT INTO automate.schedule_tick (automation, scheduled_at) VALUES ($1, $2)
-ON CONFLICT (automation, scheduled_at) DO NOTHING`, automation, when)
+INSERT INTO automate.schedule_tick (ontology, automation, scheduled_at) VALUES ($1, $2, $3)
+ON CONFLICT (ontology, automation, scheduled_at) DO NOTHING`, ontology, automation, when)
 	if err != nil {
 		return false, err
 	}

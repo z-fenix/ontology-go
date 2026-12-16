@@ -79,9 +79,9 @@ type FGASync struct {
 // ErrNoAuthz means the object type has no authz block.
 var ErrNoAuthz = errors.New("object type has no authz block")
 
-func (s *FGASync) stored(ctx context.Context, typ string, pks []string) (map[string][]Tuple, error) {
+func (s *FGASync) stored(ctx context.Context, ontology, typ string, pks []string) (map[string][]Tuple, error) {
 	rows, err := s.DB.Query(ctx, `SELECT object_pk, fga_user, relation, fga_object FROM authz.derived_tuple
-WHERE object_type = $1 AND object_pk = ANY($2::text[])`, typ, pks)
+WHERE ontology = $1 AND object_type = $2 AND object_pk = ANY($3::text[])`, ontology, typ, pks)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +120,7 @@ func (s *FGASync) SyncObjects(ctx context.Context, ont *spec.CompiledOntology, t
 	if err != nil {
 		return 0, 0, err
 	}
-	have, err := s.stored(ctx, typ, pks)
+	have, err := s.stored(ctx, ont.APIName, typ, pks)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -141,13 +141,13 @@ func (s *FGASync) SyncObjects(ctx context.Context, ont *spec.CompiledOntology, t
 		return 0, 0, err
 	}
 	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `DELETE FROM authz.derived_tuple WHERE object_type = $1 AND object_pk = ANY($2::text[])`, typ, pks); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM authz.derived_tuple WHERE ontology = $1 AND object_type = $2 AND object_pk = ANY($3::text[])`, ont.APIName, typ, pks); err != nil {
 			return err
 		}
 		for pk, ts := range want {
 			for _, t := range ts {
-				if _, err := tx.Exec(ctx, `INSERT INTO authz.derived_tuple (object_type, object_pk, fga_user, relation, fga_object)
-VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, typ, pk, t.User, t.Relation, t.Object); err != nil {
+				if _, err := tx.Exec(ctx, `INSERT INTO authz.derived_tuple (ontology, object_type, object_pk, fga_user, relation, fga_object)
+VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, ont.APIName, typ, pk, t.User, t.Relation, t.Object); err != nil {
 					return err
 				}
 			}
@@ -178,11 +178,11 @@ func (s *FGASync) FullSync(ctx context.Context, ont *spec.CompiledOntology, typ 
 	schema, name, _ := strings.Cut(table, ".")
 	q := fmt.Sprintf(`SELECT pk FROM (
   SELECT "_pk" AS pk FROM %s
-  UNION SELECT object_pk FROM authz.derived_tuple WHERE object_type = $1
-) all_pks WHERE pk > $2 ORDER BY pk LIMIT %d`, pgx.Identifier{schema, name}.Sanitize(), batch)
+  UNION SELECT object_pk FROM authz.derived_tuple WHERE ontology = $1 AND object_type = $2
+) all_pks WHERE pk > $3 ORDER BY pk LIMIT %d`, pgx.Identifier{schema, name}.Sanitize(), batch)
 	after := ""
 	for {
-		rows, err := s.DB.Query(ctx, q, typ, after)
+		rows, err := s.DB.Query(ctx, q, ont.APIName, typ, after)
 		if err != nil {
 			return writes, deletes, err
 		}
@@ -217,7 +217,7 @@ func (s *FGASync) ProcessOutbox(ctx context.Context, ont *spec.CompiledOntology,
 		return 0, err
 	}
 	rows, err := s.DB.Query(ctx, `SELECT id, aggregate, aggregate_id FROM edits.outbox
-WHERE id > $1 AND event_type = 'ObjectEdited' ORDER BY id LIMIT $2`, last, limit)
+WHERE id > $1 AND (ontology = $2 OR ontology = '') AND event_type = 'ObjectEdited' ORDER BY id LIMIT $3`, last, ont.APIName, limit)
 	if err != nil {
 		return 0, err
 	}
@@ -288,8 +288,9 @@ func (s *FGASync) Run(ctx context.Context, interval, fullInterval time.Duration,
 				}
 				lastFull = time.Now()
 			}
+			cursorName := "fga:" + ont.APIName
 			for {
-				n, err := s.ProcessOutbox(ctx, ont, "fga", 1000)
+				n, err := s.ProcessOutbox(ctx, ont, cursorName, 1000)
 				if err != nil {
 					slog.ErrorContext(ctx, "fga sync: outbox", "err", err)
 				}

@@ -31,8 +31,11 @@
       "additionalProperties": false,
       "required": [
         "apiName",
-        "output",
-        "function"
+        "output"
+      ],
+      "oneOf": [
+        { "required": ["function"] },
+        { "required": ["expression"] }
       ],
       "properties": {
         "apiName": {
@@ -86,11 +89,7 @@
           "properties": {
             "runtime": {
               "type": "string",
-              "enum": [
-                "go",
-                "typescript",
-                "python"
-              ]
+              "pattern": "^[a-z][a-z0-9_-]{0,63}$"
             },
             "ref": {
               "type": "string",
@@ -104,6 +103,11 @@
               }
             }
           }
+        },
+        "expression": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Declarative CEL expression evaluated in-process without an external runtime."
         },
         "webhooks": {
           "type": "array",

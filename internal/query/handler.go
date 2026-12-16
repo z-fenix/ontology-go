@@ -30,36 +30,41 @@ func (h *Handler) Routes() http.Handler {
 	r := chi.NewRouter()
 	r.Use(consistencyMiddleware)
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	r.Route("/api/v1/ontologies/{ont}/objects", func(r chi.Router) {
-		r.Post("/context", h.objectsContext)
-		r.Route("/{type}", func(r chi.Router) {
-			r.Post("/search", h.search)
-			r.Post("/aggregate", h.aggregate)
-			r.Post("/search/text", h.textSearch)
-			r.Post("/search/semantic", h.semanticSearch)
-			r.Post("/search/hybrid", h.hybridSearch)
-			r.Get("/{pk}", h.get)
-			r.Get("/{pk}/links/{link}", h.links)
+	wrap := func(fn http.HandlerFunc) http.HandlerFunc {
+		return h.withOntologyAndScenario(fn)
+	}
+	r.Route("/api/v1/ontologies/{ont}", func(r chi.Router) {
+		r.Route("/objects", func(r chi.Router) {
+			r.Post("/context", wrap(h.objectsContext))
+			r.Route("/{type}", func(r chi.Router) {
+				r.Post("/search", wrap(h.search))
+				r.Post("/aggregate", wrap(h.aggregate))
+				r.Post("/search/text", wrap(h.textSearch))
+				r.Post("/search/semantic", wrap(h.semanticSearch))
+				r.Post("/search/hybrid", wrap(h.hybridSearch))
+				r.Get("/{pk}", wrap(h.get))
+				r.Get("/{pk}/links/{link}", wrap(h.links))
+			})
 		})
+		r.Route("/interfaces/{iface}", func(r chi.Router) {
+			r.Post("/search", wrap(h.interfaceSearch))
+			r.Post("/aggregate", wrap(h.interfaceAggregate))
+		})
+		r.Route("/objectSets", func(r chi.Router) {
+			r.Post("/", wrap(h.createObjectSet))
+			r.Post("/search", wrap(h.objectSetSearch))
+			r.Post("/aggregate", wrap(h.objectSetAggregate))
+			r.Get("/{objectSetId}", wrap(h.getObjectSet))
+			r.Post("/{objectSetId}/search", wrap(h.objectSetHandleSearch))
+			r.Post("/{objectSetId}/aggregate", wrap(h.objectSetHandleAggregate))
+		})
+		r.Route("/attachments", func(r chi.Router) {
+			r.Post("/upload", wrap(h.uploadAttachment))
+			r.Get("/{attachmentId}", wrap(h.getAttachment))
+			r.Get("/{attachmentId}/download", wrap(h.downloadAttachment))
+		})
+		r.Post("/functions/{function}/execute", wrap(h.executeFunction))
 	})
-	r.Route("/api/v1/ontologies/{ont}/interfaces/{iface}", func(r chi.Router) {
-		r.Post("/search", h.interfaceSearch)
-		r.Post("/aggregate", h.interfaceAggregate)
-	})
-	r.Route("/api/v1/ontologies/{ont}/objectSets", func(r chi.Router) {
-		r.Post("/", h.createObjectSet)
-		r.Post("/search", h.objectSetSearch)
-		r.Post("/aggregate", h.objectSetAggregate)
-		r.Get("/{objectSetId}", h.getObjectSet)
-		r.Post("/{objectSetId}/search", h.objectSetHandleSearch)
-		r.Post("/{objectSetId}/aggregate", h.objectSetHandleAggregate)
-	})
-	r.Route("/api/v1/ontologies/{ont}/attachments", func(r chi.Router) {
-		r.Post("/upload", h.uploadAttachment)
-		r.Get("/{attachmentId}", h.getAttachment)
-		r.Get("/{attachmentId}/download", h.downloadAttachment)
-	})
-	r.Post("/api/v1/ontologies/{ont}/functions/{function}/execute", h.executeFunction)
 	return r
 }
 
@@ -76,33 +81,53 @@ func (h *Handler) servesOntology(ont string) bool {
 	return ont == h.Ontology
 }
 
+func (h *Handler) withOntologyAndScenario(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ont := chi.URLParam(r, "ont")
+		if !h.servesOntology(ont) {
+			httpx.WriteError(w, r, apperr.New(http.StatusNotFound, "ONTOLOGY_NOT_FOUND", "ontology %q is not served here", ont))
+			return
+		}
+		ctx := omsclient.WithOntology(r.Context(), ont)
+		var c Caller
+		if tc, ok := trustedCallerFromContext(ctx); ok {
+			c = tc
+		} else {
+			p, err := h.Auth.Authenticate(r)
+			if err != nil {
+				httpx.WriteError(w, r, err)
+				return
+			}
+			c = Caller{ID: p.ID, Kind: p.Kind, OnBehalfOf: p.OnBehalfOf, Groups: p.Groups}
+			ctx = withTrustedCaller(ctx, c)
+		}
+		if sc := r.Header.Get(ScenarioHeader); sc != "" {
+			sctx, serr := h.Service.WithScenario(ctx, ont, sc, c)
+			if serr != nil {
+				httpx.WriteError(w, r, serr)
+				return
+			}
+			ctx = sctx
+		}
+		next(w, r.WithContext(ctx))
+	}
+}
+
 func (h *Handler) caller(w http.ResponseWriter, r *http.Request) (Caller, bool) {
+	if tc, ok := trustedCallerFromContext(r.Context()); ok {
+		return tc, true
+	}
 	ont := chi.URLParam(r, "ont")
 	if !h.servesOntology(ont) {
 		httpx.WriteError(w, r, apperr.New(http.StatusNotFound, "ONTOLOGY_NOT_FOUND", "ontology %q is not served here", ont))
 		return Caller{}, false
 	}
-	*r = *r.WithContext(omsclient.WithOntology(r.Context(), ont))
-	var c Caller
-	if tc, ok := trustedCallerFromContext(r.Context()); ok {
-		c = tc
-	} else {
-		p, err := h.Auth.Authenticate(r)
-		if err != nil {
-			httpx.WriteError(w, r, err)
-			return Caller{}, false
-		}
-		c = Caller{ID: p.ID, Kind: p.Kind, OnBehalfOf: p.OnBehalfOf, Groups: p.Groups}
+	p, err := h.Auth.Authenticate(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return Caller{}, false
 	}
-	if sc := r.Header.Get(ScenarioHeader); sc != "" {
-		ctx, serr := h.Service.WithScenario(r.Context(), ont, sc, c)
-		if serr != nil {
-			httpx.WriteError(w, r, serr)
-			return Caller{}, false
-		}
-		*r = *r.WithContext(ctx)
-	}
-	return c, true
+	return Caller{ID: p.ID, Kind: p.Kind, OnBehalfOf: p.OnBehalfOf, Groups: p.Groups}, true
 }
 
 func versionParam(r *http.Request) (*int64, error) {

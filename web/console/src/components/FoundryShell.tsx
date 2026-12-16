@@ -14,7 +14,7 @@ import { useState, type ReactNode } from "react";
 import type { SessionConfig } from "../api";
 import type { CompiledOntology, OntologySummary, ScenarioMeta } from "../types";
 
-export type FoundryAppKey = "ontology-manager" | "object-explorer" | "vertex" | "platform-monitor";
+export type FoundryAppKey = "ontology-manager" | "object-explorer" | "vertex" | "agent-studio" | "platform-monitor";
 
 interface FoundryShellProps {
   activeApp: FoundryAppKey;
@@ -48,6 +48,12 @@ const APP_META: Record<FoundryAppKey, { label: string; short: string; icon: Icon
     short: "Vertex",
     icon: "graph",
     subtitle: "Object Graph · CoW What-If · AIP Approvals",
+  },
+  "agent-studio": {
+    label: "AIP Agent Studio",
+    short: "AIP Agent",
+    icon: "predictive-analysis",
+    subtitle: "Multi-Turn SSE · Subagents · Skills · Hooks · CoW Sandbox",
   },
   "platform-monitor": {
     label: "Platform Monitor",

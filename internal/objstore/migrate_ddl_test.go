@@ -32,9 +32,9 @@ func TestPlanDDLRenameProperty(t *testing.T) {
 	}
 	stmt := findStmt(stmts, "RENAME COLUMN")
 	for _, want := range []string{
-		`ALTER TABLE "obj"."work_order" RENAME COLUMN "summary" TO "headline"`,
-		`table_name = 'work_order' AND column_name = 'summary'`,
-		`NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'obj' AND table_name = 'work_order' AND column_name = 'headline')`,
+		`ALTER TABLE "obj"."mro__work_order" RENAME COLUMN "summary" TO "headline"`,
+		`table_name = 'mro__work_order' AND column_name = 'summary'`,
+		`NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'obj' AND table_name = 'mro__work_order' AND column_name = 'headline')`,
 	} {
 		if !strings.Contains(stmt, want) {
 			t.Errorf("rename statement lacks %q:\n%s", want, stmt)
@@ -65,7 +65,7 @@ func TestPlanDDLCastProperty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `ALTER TABLE "obj"."work_order" ALTER COLUMN "priority" TYPE BIGINT USING "priority"::BIGINT`
+	want := `ALTER TABLE "obj"."mro__work_order" ALTER COLUMN "priority" TYPE BIGINT USING "priority"::BIGINT`
 	if findStmt(stmts, want) == "" {
 		t.Errorf("missing %q in %v", want, stmts)
 	}

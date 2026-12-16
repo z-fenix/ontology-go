@@ -1,0 +1,17 @@
+actionType:
+  apiName: bindKnowledgeSourceAttachment
+  displayName: 绑定知识条目原件底稿附件 (P02)
+  description: 通过受控 Action 事务将已上传至对象存储的原始证明底稿绑定到 KnowledgeEntry.sourceAttachmentId，受 can_view_source 权限与 RESTRICTED 密级保护。
+  actionLog: true
+  parameters:
+    entry:        { type: "objectRef<KnowledgeEntry>", required: true }
+    attachmentId: { type: string, required: true }
+  function:
+    runtime: enterprise_fn
+    ref: bindKnowledgeSourceAttachment
+  permission:
+    relation: can_view_source
+    on: "{{entry}}"
+  ai:
+    exposeToAgents: false
+    agentHint: Restricted source-attachment custody action; requires can_view_source relation.

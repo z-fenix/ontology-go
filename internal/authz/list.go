@@ -115,7 +115,8 @@ func (f *OpenFGA) ListObjects(ctx context.Context, user, relation, objectType st
 }
 
 func (f *OpenFGA) listObjects(ctx context.Context, user, relation, objectType string) (ListResult, error) {
-	body, err := json.Marshal(listRequest{AuthorizationModelID: f.ModelID, Type: objectType, Relation: relation,
+	storeID, modelID := f.storeAndModelFor(ctx)
+	body, err := json.Marshal(listRequest{AuthorizationModelID: modelID, Type: objectType, Relation: relation,
 		User: user, Consistency: consistency(ctx)})
 	if err != nil {
 		return ListResult{}, err
@@ -124,12 +125,13 @@ func (f *OpenFGA) listObjects(ctx context.Context, user, relation, objectType st
 	if f.ListStreamed {
 		endpoint = "streamed-list-objects"
 	}
-	url := fmt.Sprintf("%s/stores/%s/%s", f.APIURL, f.StoreID, endpoint)
+	url := fmt.Sprintf("%s/stores/%s/%s", f.APIURL, storeID, endpoint)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return ListResult{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	f.setAuth(req)
 	start := time.Now()
 	resp, err := f.listClient().Do(req)
 	if err != nil {

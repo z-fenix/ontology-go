@@ -2,7 +2,7 @@
 -- Run after publishing `examples/supply-chain` to OMS (which creates the PostGIS obj.* tables).
 
 -- 1. Manufacturing Plants (4 global plants with native PostGIS GEOGRAPHY(Point, 4326))
-INSERT INTO obj.plant (
+INSERT INTO obj.supply_chain__plant (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "plant_id", "facility_name", "region", "country", "city", "location",
   "status", "utilization_pct", "daily_output_target", "telemetry"
@@ -32,7 +32,7 @@ ON CONFLICT ("_pk") DO UPDATE SET
   "_deleted" = false;
 
 -- 2. Distribution Warehouses (5 strategic safety-stock hubs)
-INSERT INTO obj.warehouse (
+INSERT INTO obj.supply_chain__warehouse (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "warehouse_id", "facility_name", "region", "country", "city", "location",
   "status", "capacity_sqft", "hub_tier", "manager_email", "operating_cost_usd"
@@ -65,7 +65,7 @@ ON CONFLICT ("_pk") DO UPDATE SET
   "_deleted" = false;
 
 -- 3. Critical Parts / Materials (5 Tier-1 & Tier-2 BOM components)
-INSERT INTO obj.material (
+INSERT INTO obj.supply_chain__material (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "material_id", "sku", "material_name", "category", "criticality_tier",
   "lead_time_days", "unit_cost_usd", "spec_sheet"
@@ -91,7 +91,7 @@ ON CONFLICT ("_pk") DO UPDATE SET
   "_deleted" = false;
 
 -- 4. Multi-Warehouse Inventory Positions (12 ledgers; derived available_qty = on_hand_qty - allocated_qty)
-INSERT INTO obj.inventory_position (
+INSERT INTO obj.supply_chain__inventory_position (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "position_id", "warehouse_id", "material_id", "on_hand_qty", "allocated_qty", "safety_stock_qty", "reorder_point"
 ) VALUES
@@ -113,7 +113,7 @@ ON CONFLICT ("_pk") DO UPDATE SET
   "_deleted" = false;
 
 -- 5. Supply Orders (8 production & commercial fulfillment orders)
-INSERT INTO obj.supply_order (
+INSERT INTO obj.supply_chain__supply_order (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "order_id", "order_number", "customer_name", "plant_id", "material_id",
   "requested_qty", "requested_date", "priority", "status", "shortage_risk_score", "total_value_usd"
@@ -148,7 +148,7 @@ ON CONFLICT ("_pk") DO UPDATE SET
   "_deleted" = false;
 
 -- 6. In-Transit Shipments (7 global movements with PostGIS coordinates)
-INSERT INTO obj.shipment (
+INSERT INTO obj.supply_chain__shipment (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "shipment_id", "tracking_number", "carrier_name", "transport_mode", "status",
   "region", "location", "origin_warehouse_id", "destination_plant_id",
@@ -197,7 +197,7 @@ ON CONFLICT ("_pk") DO UPDATE SET
   "_deleted" = false;
 
 -- 7. Active Supply Alerts (6 realistic Palantir Control Tower Disruption Triage Alerts)
-INSERT INTO obj.supply_alert (
+INSERT INTO obj.supply_chain__supply_alert (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "alert_id", "title", "disruption_type", "severity", "status", "region",
   "plant_id", "order_id", "shipment_id", "material_id",

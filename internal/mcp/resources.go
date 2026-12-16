@@ -32,26 +32,31 @@ type resourceRef struct {
 	pk   string
 }
 
-func (s *Server) ontologyName() string {
+func (s *Server) ontologyNameFor(ont *spec.CompiledOntology) string {
+	if ont != nil && ont.APIName != "" {
+		return ont.APIName
+	}
 	if s.Backend != nil && s.Backend.Ontology != "" {
 		return s.Backend.Ontology
 	}
 	return "ontology"
 }
 
-func (s *Server) schemaURI() string { return resourceScheme + s.ontologyName() + "/schema" }
-
-func (s *Server) objectTypeURI(t string) string {
-	return resourceScheme + s.ontologyName() + "/object-types/" + url.PathEscape(t)
+func (s *Server) schemaURI(ont *spec.CompiledOntology) string {
+	return resourceScheme + s.ontologyNameFor(ont) + "/schema"
 }
 
-func (s *Server) objectURI(t, pk string) string {
-	return resourceScheme + s.ontologyName() + "/objects/" + url.PathEscape(t) + "/" + url.PathEscape(pk)
+func (s *Server) objectTypeURI(ont *spec.CompiledOntology, t string) string {
+	return resourceScheme + s.ontologyNameFor(ont) + "/object-types/" + url.PathEscape(t)
+}
+
+func (s *Server) objectURI(ont *spec.CompiledOntology, t, pk string) string {
+	return resourceScheme + s.ontologyNameFor(ont) + "/objects/" + url.PathEscape(t) + "/" + url.PathEscape(pk)
 }
 
 // parseResource validates a resource URI against the active ontology.
 func (s *Server) parseResource(ont *spec.CompiledOntology, uri string) (resourceRef, bool) {
-	rest, ok := strings.CutPrefix(uri, resourceScheme+s.ontologyName()+"/")
+	rest, ok := strings.CutPrefix(uri, resourceScheme+s.ontologyNameFor(ont)+"/")
 	if !ok {
 		return resourceRef{}, false
 	}
@@ -75,29 +80,30 @@ func (s *Server) parseResource(ont *spec.CompiledOntology, uri string) (resource
 }
 
 func (s *Server) listResources(ont *spec.CompiledOntology) map[string]any {
+	name := s.ontologyNameFor(ont)
 	res := []map[string]any{{
-		"uri": s.schemaURI(), "name": "schema", "title": "Ontology " + s.ontologyName(),
+		"uri": s.schemaURI(ont), "name": "schema", "title": "Ontology " + name,
 		"description": "Object types, properties, links and actions of the ontology.",
 		"mimeType":    "text/markdown",
 		"annotations": map[string]any{"audience": []string{"assistant"}, "priority": 0.9},
 	}}
-	for _, name := range typeEnum(ont) {
-		ot := ont.ObjectTypes[name]
-		title := name
+	for _, typeName := range typeEnum(ont) {
+		ot := ont.ObjectTypes[typeName]
+		title := typeName
 		if ot.DisplayName != "" {
-			title = ot.DisplayName + " (" + name + ")"
+			title = ot.DisplayName + " (" + typeName + ")"
 		}
 		res = append(res, map[string]any{
-			"uri": s.objectTypeURI(name), "name": "object-type-" + name, "title": title,
-			"description": "Properties and links of " + name + ".", "mimeType": "application/json",
+			"uri": s.objectTypeURI(ont, typeName), "name": "object-type-" + typeName, "title": title,
+			"description": "Properties and links of " + typeName + ".", "mimeType": "application/json",
 		})
 	}
 	return map[string]any{"resultType": "complete", "resources": res, "ttlMs": 60000, "cacheScope": "public"}
 }
 
-func (s *Server) listResourceTemplates() map[string]any {
+func (s *Server) listResourceTemplates(ont *spec.CompiledOntology) map[string]any {
 	return map[string]any{"resultType": "complete", "resourceTemplates": []map[string]any{{
-		"uriTemplate": resourceScheme + s.ontologyName() + "/objects/{objectType}/{pk}",
+		"uriTemplate": resourceScheme + s.ontologyNameFor(ont) + "/objects/{objectType}/{pk}",
 		"name":        "object",
 		"title":       "Ontology object",
 		"description": "One object by type and primary key, with your permissions applied (hidden properties are in __redacted).",
@@ -124,7 +130,7 @@ func (s *Server) readResource(ctx context.Context, h http.Header, ont *spec.Comp
 		content["mimeType"] = "application/json"
 		content["text"] = pretty(structured)
 	case resObject:
-		obj, err := s.Backend.GetObject(ctx, h, ref.typ, ref.pk)
+		obj, err := s.backendFor(ont).GetObject(ctx, h, ref.typ, ref.pk)
 		if err != nil {
 			var be *BackendError
 			if errors.As(err, &be) && be.Status == http.StatusNotFound {

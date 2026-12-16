@@ -13,7 +13,7 @@ actionType:
     exceptionNote:    { type: string }
     fallbackUsed:     { type: boolean, default: false }
   function:
-    runtime: go
+    runtime: enterprise_fn
     ref: finalizeTaskDelivery
   permission:
     relation: viewer

@@ -8,7 +8,7 @@ actionType:
     itemIds: { type: string, required: true }
     note:    { type: string, default: "批量确认符合规则的标准一致项" }
   function:
-    runtime: go
+    runtime: enterprise_fn
     ref: batchConfirmItems
   permission:
     relation: can_review

@@ -3,7 +3,7 @@
 -- Cross-Dept Collaboration, 6 Roles, 4-Tier Data Classification, Model Bindings, Retention & Audit).
 
 -- 1. Model Bindings (A10 / D01 / T08 / T18)
-INSERT INTO obj.model_binding (
+INSERT INTO obj.enterprise_agent__model_binding (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "binding_id", "display_name", "provider", "model_version", "deployment_env",
   "endpoint_url", "is_external_service", "max_allowed_level", "status",
@@ -20,7 +20,7 @@ INSERT INTO obj.model_binding (
 ON CONFLICT ("_pk") DO UPDATE SET "status" = EXCLUDED."status", "_deleted" = false;
 
 -- 2. Workbench Apps (U03 / U04 / A04)
-INSERT INTO obj.workbench_app (
+INSERT INTO obj.enterprise_agent__workbench_app (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "app_id", "app_name", "category", "description", "owner_dept", "owner_name",
   "version_label", "status", "data_classification", "data_policy_summary",
@@ -41,7 +41,7 @@ INSERT INTO obj.workbench_app (
 ON CONFLICT ("_pk") DO UPDATE SET "status" = EXCLUDED."status", "_deleted" = false;
 
 -- 3. Template Mappings (F02 / A05 / U20)
-INSERT INTO obj.template_mapping (
+INSERT INTO obj.enterprise_agent__template_mapping (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "template_id", "template_name", "app_category", "version_number", "header_row",
   "compatible_pattern", "is_default_preset", "maintainer_id", "status", "mapping_spec"
@@ -57,7 +57,7 @@ INSERT INTO obj.template_mapping (
 ON CONFLICT ("_pk") DO UPDATE SET "status" = EXCLUDED."status", "_deleted" = false;
 
 -- 4. Controlled Reconciliation Rules (F04 / A06 / U07 / T05 / T07)
-INSERT INTO obj.reconciliation_rule (
+INSERT INTO obj.enterprise_agent__reconciliation_rule (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "rule_id", "rule_name", "version_number", "status", "match_keys",
   "allow_line_merge", "tolerance", "diff_direction", "unit_policy",
@@ -84,7 +84,7 @@ INSERT INTO obj.reconciliation_rule (
 ON CONFLICT ("_pk") DO UPDATE SET "status" = EXCLUDED."status", "_deleted" = false;
 
 -- 5. Knowledge Bases (06 / U15 / A07)
-INSERT INTO obj.knowledge_base (
+INSERT INTO obj.enterprise_agent__knowledge_base (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "kb_id", "kb_name", "tier", "owner_dept", "maintainer_id", "reviewer_id",
   "visible_scope", "applicable_entities", "update_cadence"
@@ -100,7 +100,7 @@ INSERT INTO obj.knowledge_base (
 ON CONFLICT ("_pk") DO UPDATE SET "kb_name" = EXCLUDED."kb_name", "_deleted" = false;
 
 -- 6. Bilingual Standard Knowledge Entries (K01 / P02 / T11 / T12 / T16)
-INSERT INTO obj.knowledge_entry (
+INSERT INTO obj.enterprise_agent__knowledge_entry (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "entry_id", "kb_id", "standard_question", "aliases", "entity_code", "product_scope",
   "approved_zh", "approved_en", "source_summary", "source_attachment_id",
@@ -169,7 +169,7 @@ ON CONFLICT ("_pk") DO UPDATE SET
   "_deleted" = false;
 
 -- 7. Seed Tasks (Finance Reconciliation + Customer Questionnaire + Expired Retention Task)
-INSERT INTO obj.workbench_task (
+INSERT INTO obj.enterprise_agent__workbench_task (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "task_id", "title", "app_id", "task_type", "status", "period", "entity_code",
   "target_lang", "data_classification", "department", "owner_id", "reviewer_id",
@@ -207,7 +207,7 @@ ON CONFLICT ("_pk") DO UPDATE SET
   "_deleted" = false;
 
 -- 8. Task Runs (T09 / T20 / A11 / A13)
-INSERT INTO obj.task_run (
+INSERT INTO obj.enterprise_agent__task_run (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "run_id", "task_id", "run_number", "trigger_kind", "status",
   "rule_version", "model_version", "cost_cny", "operator_id", "started_at", "finished_at", "transparency_log"
@@ -231,7 +231,7 @@ INSERT INTO obj.task_run (
 ON CONFLICT ("_pk") DO UPDATE SET "status" = EXCLUDED."status", "_deleted" = false;
 
 -- 9. Financial Reconciliation Items (PRD F06 + T02–T07 + T10)
-INSERT INTO obj.reconciliation_item (
+INSERT INTO obj.enterprise_agent__reconciliation_item (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "item_id", "task_id", "period", "workshop", "product_code", "batch_no",
   "inbound_qty", "inbound_unit", "consumption_qty", "consumption_unit", "diff_qty",
@@ -307,7 +307,7 @@ INSERT INTO obj.reconciliation_item (
 ON CONFLICT ("_pk") DO UPDATE SET "review_status" = EXCLUDED."review_status", "_deleted" = false;
 
 -- 10. Customer Questionnaire Items (PRD W01–W05 + T11–T16)
-INSERT INTO obj.question_item (
+INSERT INTO obj.enterprise_agent__question_item (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "item_id", "task_id", "sheet_name", "question_no", "question_cell", "answer_cell",
   "question_text", "target_lang", "entity_code", "existing_cell_value",
@@ -363,7 +363,7 @@ INSERT INTO obj.question_item (
 ON CONFLICT ("_pk") DO UPDATE SET "review_status" = EXCLUDED."review_status", "_deleted" = false;
 
 -- 11. Scoped Single-Question Collaboration Request (C01 / T14)
-INSERT INTO obj.collaboration_request (
+INSERT INTO obj.enterprise_agent__collaboration_request (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "collab_id", "task_id", "question_item_id", "question_no", "question_summary",
   "shared_preview", "requester_id", "assignee_id", "assignee_dept", "status", "created_at", "updated_at"
@@ -376,7 +376,7 @@ INSERT INTO obj.collaboration_request (
 ON CONFLICT ("_pk") DO UPDATE SET "status" = EXCLUDED."status", "_deleted" = false;
 
 -- 12. Pending Knowledge Proposals (K02 / C02 / A09 / A14 / T15)
-INSERT INTO obj.knowledge_proposal (
+INSERT INTO obj.enterprise_agent__knowledge_proposal (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "proposal_id", "proposal_kind", "kb_id", "target_entry_id", "source_task_id", "source_item_id",
   "standard_question", "entity_code", "proposed_zh", "proposed_en",
@@ -392,7 +392,7 @@ INSERT INTO obj.knowledge_proposal (
 ON CONFLICT ("_pk") DO UPDATE SET "status" = EXCLUDED."status", "_deleted" = false;
 
 -- 13. Retention Policies (D03 / A15 / T20)
-INSERT INTO obj.retention_policy (
+INSERT INTO obj.enterprise_agent__retention_policy (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "policy_id", "object_category", "retention_days", "remind_before_days",
   "cleanup_action", "traceability_note", "enabled"
@@ -408,7 +408,7 @@ INSERT INTO obj.retention_policy (
 ON CONFLICT ("_pk") DO UPDATE SET "retention_days" = EXCLUDED."retention_days", "_deleted" = false;
 
 -- 14. In-App Notifications (02 / U19 / T17)
-INSERT INTO obj.workbench_notification (
+INSERT INTO obj.enterprise_agent__workbench_notification (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "notice_id", "recipient_id", "category", "title", "body",
   "target_type", "target_pk", "is_read", "created_at"
@@ -432,7 +432,7 @@ INSERT INTO obj.workbench_notification (
 ON CONFLICT ("_pk") DO UPDATE SET "is_read" = EXCLUDED."is_read", "_deleted" = false;
 
 -- 15. Organization & 6-Role User Directory (P01 / A02 / A03 / T17)
-INSERT INTO obj.user_directory (
+INSERT INTO obj.enterprise_agent__user_directory (
   "_pk", "_rid", "_version", "_deleted", "_source_ts",
   "user_id", "display_name", "department", "role", "clearance_groups",
   "authorized_apps", "authorized_kbs", "can_view_source", "active", "permission_note"

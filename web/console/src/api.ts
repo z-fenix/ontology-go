@@ -22,6 +22,7 @@ const OMS_URL = import.meta.env.VITE_OMS_URL || "/oms";
 const ACTION_URL = import.meta.env.VITE_ACTION_URL || "/action";
 const QUERY_URL = import.meta.env.VITE_QUERY_URL || "/query";
 const GRAPHQL_URL = import.meta.env.VITE_GRAPHQL_URL || "/graphql";
+const AGENT_URL = import.meta.env.VITE_AGENT_URL || "/agent";
 
 export interface SessionConfig {
   actor: string;
@@ -136,6 +137,25 @@ export async function diffBranch(cfg: SessionConfig, branch: string): Promise<Sp
 export async function listMigrations(cfg: SessionConfig): Promise<AppliedMigration[]> {
   const res = await requestJson<{ migrations?: AppliedMigration[] }>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/migrations`, cfg);
   return res.migrations ?? [];
+}
+
+export interface FunctionRuntimeRecord {
+  ontology: string;
+  runtimeName: string;
+  baseUrl: string;
+  timeoutMs: number;
+  maxConcurrency: number;
+  status: string;
+  healthStatus?: string;
+  discoveredFunctions?: Array<{ ref: string; kind: string; description?: string }>;
+  manifest?: Array<{ ref: string; kind: string; description?: string }>;
+  updatedAt?: string;
+}
+
+export async function listFunctionRuntimes(cfg: SessionConfig, all = false): Promise<FunctionRuntimeRecord[]> {
+  const path = all ? `/api/v1/runtimes` : `/api/v1/ontologies/${enc(cfg.ontology)}/runtimes`;
+  const res = await requestJson<{ runtimes?: FunctionRuntimeRecord[] }>(OMS_URL, path, cfg);
+  return res.runtimes ?? [];
 }
 
 export function getOpsStatus(cfg: SessionConfig): Promise<OpsStatus> {
@@ -369,10 +389,223 @@ export function transitionScenario(
 export async function listActionRuns(cfg: SessionConfig, limit = 25): Promise<ActionRunRecord[]> {
   const res = await requestJson<{ runs?: ActionRunRecord[]; data?: ActionRunRecord[] }>(
     ACTION_URL,
-    `/api/v1/ontologies/${enc(cfg.ontology)}/actionRuns?limit=${limit}`,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/actionRuns?pageSize=${limit}`,
     cfg,
   );
   return res.runs ?? res.data ?? [];
+}
+
+// ---------- AIP Agent Studio (:8086) ----------
+
+export interface AgentSession {
+  sessionId: string;
+  parentSessionId?: string;
+  forkedFromSessionId?: string;
+  ontology: string;
+  taskId?: string;
+  actorId: string;
+  permissionMode: "plan" | "default" | "auto_safe";
+  subagentRole?: string;
+  providerName?: string;
+  modelName?: string;
+  activeScenarioId?: string;
+  status: string;
+  title: string;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalCacheReadTokens: number;
+  totalCostCny: number;
+  updatedAt: string;
+}
+
+export interface AgentMessage {
+  messageId: string;
+  seq: number;
+  role: string;
+  content: Array<{
+    type: string;
+    text?: string;
+    thinking?: string;
+    toolUseId?: string;
+    toolName?: string;
+    toolInput?: Record<string, unknown>;
+    toolOutput?: string;
+    isError?: boolean;
+  }>;
+  isCompactionBoundary?: boolean;
+  createdAt: string;
+}
+
+export interface AgentApproval {
+  approvalId: string;
+  sessionId: string;
+  ontology: string;
+  taskId?: string;
+  requesterId: string;
+  requiredApproverRole?: string;
+  kind: string;
+  title: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  diff?: Record<string, unknown>;
+  status: string;
+  decidedBy?: string;
+  decisionNote?: string;
+  createdAt: string;
+}
+
+export interface AgentCapabilities {
+  actor: string;
+  groups: string[];
+  models: Array<{ provider: string; model: string; isCloud: boolean; available: boolean; label: string }>;
+  skills: Array<{ name: string; description: string; ontologies?: string[] }>;
+  hooks: string[];
+  mcpServers: string[];
+  devWorkspace: boolean;
+  maxTurns: number;
+  maxCostCny: number;
+}
+
+export interface AgentStreamEvent {
+  eventId: number;
+  sessionId: string;
+  type: string;
+  payload: Record<string, unknown>;
+}
+
+export function getAgentCapabilities(cfg: SessionConfig): Promise<AgentCapabilities> {
+  return requestJson<AgentCapabilities>(AGENT_URL, `/api/v1/agent/capabilities?ontology=${enc(cfg.ontology)}`, cfg);
+}
+
+export async function listAgentSessions(cfg: SessionConfig): Promise<AgentSession[]> {
+  const res = await requestJson<{ sessions?: AgentSession[] }>(
+    AGENT_URL,
+    `/api/v1/agent/sessions?ontology=${enc(cfg.ontology)}&all=true`,
+    cfg,
+  );
+  return res.sessions ?? [];
+}
+
+export function createAgentSession(
+  cfg: SessionConfig,
+  opts: { permissionMode: "plan" | "default" | "auto_safe"; provider?: string; model?: string; title?: string },
+): Promise<AgentSession> {
+  return requestJson<AgentSession>(AGENT_URL, `/api/v1/agent/sessions`, cfg, {
+    method: "POST",
+    body: {
+      ontology: cfg.ontology,
+      surface: "web_console",
+      toolDomain: "business",
+      permissionMode: opts.permissionMode,
+      provider: opts.provider ?? "",
+      model: opts.model ?? "",
+      title: opts.title ?? "",
+    },
+  });
+}
+
+export function getAgentSession(cfg: SessionConfig, sessionId: string) {
+  return requestJson<{
+    session: AgentSession;
+    messages: AgentMessage[];
+    toolCalls: Array<Record<string, unknown>>;
+    approvals: AgentApproval[];
+    subagents: AgentSession[];
+  }>(AGENT_URL, `/api/v1/agent/sessions/${enc(sessionId)}`, cfg);
+}
+
+export function sendAgentMessage(
+  cfg: SessionConfig,
+  sessionId: string,
+  text: string,
+  permissionMode: "plan" | "default" | "auto_safe",
+  provider = "",
+  model = "",
+) {
+  return requestJson<{ session: AgentSession; status: string }>(
+    AGENT_URL,
+    `/api/v1/agent/sessions/${enc(sessionId)}/messages`,
+    cfg,
+    { method: "POST", body: { text, permissionMode, provider, model, sync: false } },
+  );
+}
+
+export function abortAgentSession(cfg: SessionConfig, sessionId: string) {
+  return requestJson<Record<string, unknown>>(AGENT_URL, `/api/v1/agent/sessions/${enc(sessionId)}/abort`, cfg, {
+    method: "POST",
+    body: {},
+  });
+}
+
+export function compactAgentSession(cfg: SessionConfig, sessionId: string) {
+  return requestJson<Record<string, unknown>>(AGENT_URL, `/api/v1/agent/sessions/${enc(sessionId)}/compact`, cfg, {
+    method: "POST",
+    body: {},
+  });
+}
+
+export function forkAgentSession(cfg: SessionConfig, sessionId: string): Promise<AgentSession> {
+  return requestJson<AgentSession>(AGENT_URL, `/api/v1/agent/sessions/${enc(sessionId)}/fork`, cfg, {
+    method: "POST",
+    body: {},
+  });
+}
+
+export async function listAgentApprovals(cfg: SessionConfig, status = "PENDING"): Promise<AgentApproval[]> {
+  const q = new URLSearchParams({ ontology: cfg.ontology });
+  if (status) q.set("status", status);
+  const res = await requestJson<{ approvals?: AgentApproval[] }>(AGENT_URL, `/api/v1/agent/approvals?${q.toString()}`, cfg);
+  return res.approvals ?? [];
+}
+
+export function decideAgentApproval(cfg: SessionConfig, approvalId: string, approve: boolean, note = "") {
+  return requestJson<{ approval: AgentApproval; execution?: Record<string, unknown> }>(
+    AGENT_URL,
+    `/api/v1/agent/approvals/${enc(approvalId)}/decide`,
+    cfg,
+    { method: "POST", body: { approve, note, sync: false } },
+  );
+}
+
+export function streamAgentEvents(
+  cfg: SessionConfig,
+  sessionId: string,
+  onEvent: (ev: AgentStreamEvent) => void,
+): AbortController {
+  const ctrl = new AbortController();
+  const headers = buildHeaders(cfg, false, { Accept: "text/event-stream" });
+  void (async () => {
+    try {
+      const resp = await fetch(`${AGENT_URL}/api/v1/agent/sessions/${enc(sessionId)}/events`, {
+        headers,
+        signal: ctrl.signal,
+      });
+      if (!resp.ok || !resp.body) return;
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.startsWith("data:")) continue;
+          const raw = line.slice(5).trim();
+          if (!raw) continue;
+          try {
+            onEvent(JSON.parse(raw) as AgentStreamEvent);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    } catch {
+      // closed
+    }
+  })();
+  return ctrl;
 }
 
 // ---------- Service Liveness Probes ----------
@@ -383,6 +616,7 @@ export async function probeServiceHealth(): Promise<Record<string, { ok: boolean
     ["Action (:8081)", `${ACTION_URL}/healthz`],
     ["Query (:8082)", `${QUERY_URL}/healthz`],
     ["GraphQL (:8084)", GRAPHQL_URL],
+    ["Agent (:8086)", `${AGENT_URL}/healthz`],
   ];
   const out: Record<string, { ok: boolean; latencyMs: number }> = {};
   await Promise.all(

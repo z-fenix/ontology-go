@@ -24,6 +24,7 @@ import {
   ReviewStatusTag,
   TaskStatusTag,
 } from "../components/StatusTags";
+import { TaskAgentPanel } from "../components/TaskAgentPanel";
 import type { DeliveryProps, ObjectView, Persona, ReconItemProps, WorkbenchTaskProps } from "../types";
 
 interface Props {
@@ -556,6 +557,19 @@ export function FinanceReviewView({
               </div>
             )}
           </div>
+
+          <TaskAgentPanel
+            persona={persona}
+            taskId={task.pk}
+            taskType="FINANCE_RECON"
+            selectedItemLabel={selected ? `批号 ${selected.properties.batchNo} (${selected.pk})` : undefined}
+            onApplySuggestedNote={(s) => setNote(s)}
+            onDataMutated={async () => {
+              await loadTaskData();
+              await onRefreshParent();
+            }}
+            onNotice={onNotice}
+          />
 
           {/* Delivery & Real .xlsx Export (F08 / R04-R06 / U14) */}
           <div className="ea-card">

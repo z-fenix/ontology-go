@@ -1,0 +1,154 @@
+// Command agent-service runs the unified AI Agent Runtime HTTP & SSE API (:8086).
+// It orchestrates persistent multi-turn agent sessions across web/enterprise-workbench,
+// web/console, and cmd/onto-agent CLI, enforcing caller OpenFGA permissions, D01 L1-L4
+// data classification guards, CoW Scenario staging, cross-role approvals, and subagents.
+package main
+
+import (
+	"context"
+	"flag"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/acme/ontology/internal/agent"
+	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/oms"
+	"github.com/acme/ontology/internal/omsclient"
+	"github.com/acme/ontology/internal/platform/config"
+	"github.com/acme/ontology/internal/platform/httpx"
+	"github.com/acme/ontology/internal/platform/obs"
+)
+
+const service = "agent-service"
+
+func main() {
+	cfgPath := config.Flag(flag.CommandLine)
+	flag.Parse()
+	config.MustLoad(service, *cfgPath)
+
+	addr := envOr("ONTO_AGENT_ADDR", envOr("ONTO_SERVER_ADDR", ":8086"))
+	ontology := envOr("ONTO_ONTOLOGY", "enterprise_agent")
+	allowedOnts, allowAnyOnt := omsclient.ParseOntologyList(os.Getenv("ONTO_ONTOLOGIES"), ontology)
+	if len(allowedOnts) > 0 && os.Getenv("ONTO_ONTOLOGY") == "" {
+		ontology = allowedOnts[0]
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	defer obs.Flush(obs.MustSetup(ctx, service))
+	obs.StartMetricsServer(ctx)
+
+	authn, _, err := auth.FromEnv(ctx)
+	if err != nil {
+		slog.Error("authentication setup", "err", err)
+		os.Exit(1)
+	}
+
+	var store agent.Store
+	dsn := strings.TrimSpace(os.Getenv("ONTO_DB_DSN"))
+	if dsn != "" {
+		pool, err := obs.NewPool(ctx, dsn)
+		if err != nil {
+			slog.Error("connect db", "err", err)
+			os.Exit(1)
+		}
+		defer pool.Close()
+		store = agent.NewPGStore(pool)
+	} else {
+		slog.Warn("ONTO_DB_DSN is empty: agent-service running with ephemeral in-memory store")
+		store = agent.NewMemoryStore()
+	}
+
+	omsURL := envOr("ONTO_OMS_URL", "http://127.0.0.1:8080")
+	omsToken := os.Getenv("ONTO_OMS_TOKEN")
+	omsActor := envOr("ONTO_OMS_ACTOR", service)
+	reg := omsclient.NewRegistry(ontology, allowedOnts, allowAnyOnt, 3, func(ont string) omsclient.Loader {
+		loader := omsclient.NewHTTPLoader(omsURL, ont)
+		loader.Token = omsToken
+		loader.Actor = omsActor
+		return loader
+	}, nil)
+	if dsn != "" {
+		go oms.ListenAllVersions(ctx, func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }, reg.OnVersionChange)
+	}
+	for _, ont := range allowedOnts {
+		_, _ = reg.CacheFor(ont)
+	}
+
+	workspaceRoot := strings.TrimSpace(os.Getenv("ONTO_AGENT_WORKSPACE"))
+	if workspaceRoot == "" {
+		workspaceRoot, _ = os.Getwd()
+	}
+
+	rt := agent.NewRuntime(store, reg, agent.NewProviderRouterFromEnv(), agent.RuntimeConfig{
+		QueryURL:          envOr("ONTO_QUERY_URL", "http://127.0.0.1:8082"),
+		ActionURL:         envOr("ONTO_ACTION_URL", "http://127.0.0.1:8081"),
+		WorkbenchURL:      envOr("ONTO_WORKBENCH_URL", "http://127.0.0.1:8085"),
+		WorkspaceRoot:     workspaceRoot,
+		MaxTurns:          envInt("ONTO_AGENT_MAX_TURNS", 15),
+		MaxCostCNY:        envFloat("ONTO_AGENT_MAX_COST_CNY", 20.0),
+		AllowDevWorkspace: os.Getenv("ONTO_AGENT_DEV_ENABLED") == "true",
+	})
+
+	if extraSkills := strings.TrimSpace(os.Getenv("ONTO_AGENT_SKILLS_DIRS")); extraSkills != "" {
+		dirs := append([]string{".ontology/skills", "examples/*/skills"}, strings.Split(extraSkills, ",")...)
+		rt.Skills = agent.NewSkillRegistry(dirs...)
+	}
+	if mcpRaw := strings.TrimSpace(os.Getenv("ONTO_AGENT_MCP_SERVERS")); mcpRaw != "" {
+		rt.ExternalMCP = agent.NewExternalMCPManager(agent.ParseExternalMCPServers(mcpRaw))
+		go func() {
+			rt.ExternalMCP.Discover(ctx, agent.Caller{ID: omsActor, Kind: "SERVICE"})
+		}()
+	}
+
+	h := &agent.Handler{Runtime: rt, Auth: authn}
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           obs.Handler(httpx.CORS(h.Routes())),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		slog.Info("agent-service listening", "addr", addr, "ontologies", allowedOnts, "devWorkspace", rt.Workspace != nil)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			slog.Error("server error", "err", err)
+			stop()
+		}
+	}()
+	<-ctx.Done()
+	shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shut)
+}
+
+func envOr(k, d string) string {
+	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+		return v
+	}
+	return d
+}
+
+func envInt(k string, d int) int {
+	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return d
+}
+
+func envFloat(k string, d float64) float64 {
+	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
+			return f
+		}
+	}
+	return d
+}

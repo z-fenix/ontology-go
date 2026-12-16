@@ -1,0 +1,425 @@
+package agent
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	"github.com/acme/ontology/internal/auth"
+)
+
+// Handler exposes the REST + resumable SSE HTTP API for agent-service (:8086).
+type Handler struct {
+	Runtime *Runtime
+	Auth    auth.Authenticator
+}
+
+// Routes mounts all /api/v1/agent/* endpoints.
+func (h *Handler) Routes() http.Handler {
+	r := chi.NewRouter()
+	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+
+	r.Route("/api/v1/agent", func(r chi.Router) {
+		r.Get("/capabilities", h.requireAuth(h.capabilities))
+		r.Get("/sessions", h.requireAuth(h.listSessions))
+		r.Post("/sessions", h.requireAuth(h.createSession))
+		r.Get("/sessions/{id}", h.requireAuth(h.getSession))
+		r.Post("/sessions/{id}/messages", h.requireAuth(h.sendMessage))
+		r.Get("/sessions/{id}/events", h.requireAuth(h.streamEvents))
+		r.Post("/sessions/{id}/abort", h.requireAuth(h.abortSession))
+		r.Post("/sessions/{id}/compact", h.requireAuth(h.compactSession))
+		r.Post("/sessions/{id}/fork", h.requireAuth(h.forkSession))
+
+		r.Get("/approvals", h.requireAuth(h.listApprovals))
+		r.Post("/approvals/{id}/decide", h.requireAuth(h.decideApproval))
+
+		r.Get("/skills", h.requireAuth(h.listSkills))
+		r.Get("/memory", h.requireAuth(h.listMemory))
+		r.Put("/memory", h.requireAuth(h.putMemory))
+		r.Delete("/memory/{key}", h.requireAuth(h.deleteMemory))
+	})
+	return r
+}
+
+type authedHandler func(w http.ResponseWriter, r *http.Request, caller Caller)
+
+func (h *Handler) requireAuth(fn authedHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var caller Caller
+		if h.Auth != nil {
+			p, err := h.Auth.Authenticate(r)
+			if err != nil {
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"errorCode": "UNAUTHENTICATED", "message": "authentication required"})
+				return
+			}
+			caller = Caller{
+				ID:            p.ID,
+				Kind:          p.Kind,
+				Groups:        p.Groups,
+				RawAuthHeader: r.Header.Get("Authorization"),
+				RawHeaders:    r.Header.Clone(),
+			}
+		} else {
+			id := strings.TrimSpace(r.Header.Get("X-Actor"))
+			if id == "" {
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"errorCode": "UNAUTHENTICATED", "message": "authentication required"})
+				return
+			}
+			caller = Caller{
+				ID:            id,
+				Kind:          strings.TrimSpace(r.Header.Get("X-Actor-Kind")),
+				Groups:        auth.SplitList(r.Header.Get("X-Actor-Groups")),
+				RawAuthHeader: r.Header.Get("Authorization"),
+				RawHeaders:    r.Header.Clone(),
+			}
+		}
+		fn(w, r, caller)
+	}
+}
+
+func (h *Handler) capabilities(w http.ResponseWriter, r *http.Request, caller Caller) {
+	ont := r.URL.Query().Get("ontology")
+	skills := []Skill{}
+	if h.Runtime.Skills != nil {
+		skills = h.Runtime.Skills.List(ont)
+	}
+	hooks := []string{}
+	if h.Runtime.Hooks != nil {
+		hooks = h.Runtime.Hooks.Names()
+	}
+	mcpServers := []string{}
+	if h.Runtime.ExternalMCP != nil {
+		mcpServers = h.Runtime.ExternalMCP.ServerNames()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"actor":         caller.ID,
+		"groups":        caller.Groups,
+		"models":        h.Runtime.Providers.AvailableModels(),
+		"skills":        skills,
+		"hooks":         hooks,
+		"mcpServers":    mcpServers,
+		"devWorkspace":  h.Runtime.Workspace != nil,
+		"maxTurns":      h.Runtime.Config.MaxTurns,
+		"maxCostCny":    h.Runtime.Config.MaxCostCNY,
+		"spillBytes":    ToolSpillThresholdBytes,
+		"compactBudget": h.Runtime.Config.CompactionBudget,
+	})
+}
+
+func (h *Handler) createSession(w http.ResponseWriter, r *http.Request, caller Caller) {
+	var body struct {
+		Ontology       string         `json:"ontology"`
+		TaskID         string         `json:"taskId"`
+		Surface        Surface        `json:"surface"`
+		ToolDomain     ToolDomain     `json:"toolDomain"`
+		PermissionMode PermissionMode `json:"permissionMode"`
+		Provider       string         `json:"provider"`
+		Model          string         `json:"model"`
+		Title          string         `json:"title"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_JSON", "message": err.Error()})
+		return
+	}
+	sess, err := h.Runtime.CreateSession(r.Context(), caller, CreateSessionInput{
+		Ontology:       body.Ontology,
+		TaskID:         body.TaskID,
+		Surface:        body.Surface,
+		ToolDomain:     body.ToolDomain,
+		PermissionMode: body.PermissionMode,
+		Provider:       body.Provider,
+		Model:          body.Model,
+		Title:          body.Title,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "SESSION_CREATE_FAILED", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, sess)
+}
+
+func (h *Handler) listSessions(w http.ResponseWriter, r *http.Request, caller Caller) {
+	f := SessionFilter{
+		Ontology:        r.URL.Query().Get("ontology"),
+		TaskID:          r.URL.Query().Get("taskId"),
+		ParentSessionID: r.URL.Query().Get("parentSessionId"),
+		Limit:           50,
+	}
+	if r.URL.Query().Get("all") != "true" || (!caller.HasGroup("auditors") && !caller.HasGroup("approvers") && !caller.HasGroup("sys_admin")) {
+		f.ActorID = caller.ID
+	}
+	sessions, err := h.Runtime.Store.ListSessions(r.Context(), f)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "LIST_FAILED", "message": err.Error()})
+		return
+	}
+	if sessions == nil {
+		sessions = []*Session{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": sessions})
+}
+
+func (h *Handler) getSession(w http.ResponseWriter, r *http.Request, caller Caller) {
+	id := chi.URLParam(r, "id")
+	sess, err := h.Runtime.Store.GetSession(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "SESSION_NOT_FOUND", "message": "session not found"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "GET_FAILED", "message": err.Error()})
+		return
+	}
+	if sess.ActorID != caller.ID && !caller.HasGroup("auditors") && !caller.HasGroup("approvers") && !caller.HasGroup("sys_admin") {
+		writeJSON(w, http.StatusForbidden, map[string]any{"errorCode": "FORBIDDEN", "message": "cannot read another user's session"})
+		return
+	}
+	msgs, _ := h.Runtime.Store.ListMessages(r.Context(), id)
+	turns, _ := h.Runtime.Store.ListTurns(r.Context(), id)
+	calls, _ := h.Runtime.Store.ListToolCalls(r.Context(), id)
+	approvals, _ := h.Runtime.Store.ListApprovals(r.Context(), ApprovalFilter{SessionID: id, Limit: 50})
+	children, _ := h.Runtime.Store.ListSessions(r.Context(), SessionFilter{ParentSessionID: id, Limit: 20})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"session":   sess,
+		"messages":  msgs,
+		"turns":     turns,
+		"toolCalls": calls,
+		"approvals": approvals,
+		"subagents": children,
+	})
+}
+
+func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request, caller Caller) {
+	id := chi.URLParam(r, "id")
+	var body struct {
+		Text           string         `json:"text"`
+		PermissionMode PermissionMode `json:"permissionMode"`
+		Provider       string         `json:"provider"`
+		Model          string         `json:"model"`
+		Sync           bool           `json:"sync"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_JSON", "message": err.Error()})
+		return
+	}
+	if strings.TrimSpace(body.Text) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "EMPTY_MESSAGE", "message": "text is required"})
+		return
+	}
+	sess, err := h.Runtime.SendMessage(r.Context(), caller, id, body.Text, body.PermissionMode, body.Provider, body.Model, !body.Sync)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, ErrNotFound) {
+			status = http.StatusNotFound
+		} else if strings.HasPrefix(err.Error(), "FORBIDDEN") {
+			status = http.StatusForbidden
+		}
+		writeJSON(w, status, map[string]any{"errorCode": "SEND_FAILED", "message": err.Error()})
+		return
+	}
+	if body.Sync {
+		msgs, _ := h.Runtime.Store.ListMessages(r.Context(), id)
+		approvals, _ := h.Runtime.Store.ListApprovals(r.Context(), ApprovalFilter{SessionID: id, Status: ApprovalPending})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"session":   sess,
+			"answer":    lastAssistantText(msgs),
+			"messages":  msgs,
+			"approvals": approvals,
+		})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"session": sess, "status": "RUNNING"})
+}
+
+func (h *Handler) streamEvents(w http.ResponseWriter, r *http.Request, caller Caller) {
+	id := chi.URLParam(r, "id")
+	sess, err := h.Runtime.Store.GetSession(r.Context(), id)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "SESSION_NOT_FOUND", "message": "session not found"})
+		return
+	}
+	if sess.ActorID != caller.ID && !caller.HasGroup("auditors") && !caller.HasGroup("approvers") && !caller.HasGroup("sys_admin") {
+		writeJSON(w, http.StatusForbidden, map[string]any{"errorCode": "FORBIDDEN", "message": "cannot subscribe to another user's session"})
+		return
+	}
+	var afterID int64
+	if raw := strings.TrimSpace(r.Header.Get("Last-Event-ID")); raw != "" {
+		afterID, _ = strconv.ParseInt(raw, 10, 64)
+	} else if raw := strings.TrimSpace(r.URL.Query().Get("afterEventId")); raw != "" {
+		afterID, _ = strconv.ParseInt(raw, 10, 64)
+	}
+
+	ch, err := h.Runtime.Subscribe(r.Context(), id, afterID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "STREAM_FAILED", "message": err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	rc := http.NewResponseController(w)
+	_ = rc.Flush()
+
+	keepAlive := time.NewTicker(20 * time.Second)
+	defer keepAlive.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-keepAlive.C:
+			_, _ = fmt.Fprint(w, ": keepalive\n\n")
+			_ = rc.Flush()
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			b, _ := json.Marshal(ev)
+			_, _ = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.EventID, ev.Type, string(b))
+			_ = rc.Flush()
+		}
+	}
+}
+
+func (h *Handler) abortSession(w http.ResponseWriter, r *http.Request, _ Caller) {
+	id := chi.URLParam(r, "id")
+	if err := h.Runtime.AbortSession(r.Context(), id); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "SESSION_NOT_FOUND", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessionId": id, "status": "ABORTED"})
+}
+
+func (h *Handler) compactSession(w http.ResponseWriter, r *http.Request, _ Caller) {
+	id := chi.URLParam(r, "id")
+	cp, err := h.Runtime.CompactSession(r.Context(), id, "manual /compact")
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "COMPACT_FAILED", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"checkpoint": cp})
+}
+
+func (h *Handler) forkSession(w http.ResponseWriter, r *http.Request, caller Caller) {
+	id := chi.URLParam(r, "id")
+	var body struct {
+		AtSeq int `json:"atSeq"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body)
+	newID := "ags-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	forked, err := h.Runtime.Store.ForkSession(r.Context(), id, newID, caller.ID, body.AtSeq)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "FORK_FAILED", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, forked)
+}
+
+func (h *Handler) listApprovals(w http.ResponseWriter, r *http.Request, _ Caller) {
+	f := ApprovalFilter{
+		Ontology:  r.URL.Query().Get("ontology"),
+		SessionID: r.URL.Query().Get("sessionId"),
+		TaskID:    r.URL.Query().Get("taskId"),
+		Status:    ApprovalStatus(r.URL.Query().Get("status")),
+		Limit:     100,
+	}
+	list, err := h.Runtime.Store.ListApprovals(r.Context(), f)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "LIST_APPROVALS_FAILED", "message": err.Error()})
+		return
+	}
+	if list == nil {
+		list = []*Approval{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"approvals": list})
+}
+
+func (h *Handler) decideApproval(w http.ResponseWriter, r *http.Request, caller Caller) {
+	id := chi.URLParam(r, "id")
+	var body struct {
+		Approve bool   `json:"approve"`
+		Note    string `json:"note"`
+		Sync    bool   `json:"sync"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_JSON", "message": err.Error()})
+		return
+	}
+	app, execOut, err := h.Runtime.DecideApproval(r.Context(), caller, id, body.Approve, body.Note, !body.Sync)
+	if err != nil {
+		status := http.StatusBadRequest
+		if strings.HasPrefix(err.Error(), "FORBIDDEN") {
+			status = http.StatusForbidden
+		} else if errors.Is(err, ErrNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"errorCode": "APPROVAL_DECIDE_FAILED", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"approval": app, "execution": execOut})
+}
+
+func (h *Handler) listSkills(w http.ResponseWriter, r *http.Request, _ Caller) {
+	ont := r.URL.Query().Get("ontology")
+	var skills []Skill
+	if h.Runtime.Skills != nil {
+		skills = h.Runtime.Skills.List(ont)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"skills": skills})
+}
+
+func (h *Handler) listMemory(w http.ResponseWriter, r *http.Request, caller Caller) {
+	entries, err := h.Runtime.Store.ListMemory(r.Context(), caller.ID, r.URL.Query().Get("ontology"))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "MEMORY_FAILED", "message": err.Error()})
+		return
+	}
+	if entries == nil {
+		entries = []MemoryEntry{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+func (h *Handler) putMemory(w http.ResponseWriter, r *http.Request, caller Caller) {
+	var body struct {
+		Ontology string `json:"ontology"`
+		Scope    string `json:"scope"`
+		Key      string `json:"key"`
+		Content  string `json:"content"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil || body.Key == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_BODY", "message": "key and content are required"})
+		return
+	}
+	err := h.Runtime.Store.UpsertMemory(r.Context(), MemoryEntry{
+		UserID: caller.ID, Ontology: body.Ontology, Scope: body.Scope, Key: body.Key, Content: body.Content,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "MEMORY_SAVE_FAILED", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"saved": true, "key": body.Key})
+}
+
+func (h *Handler) deleteMemory(w http.ResponseWriter, r *http.Request, caller Caller) {
+	key := chi.URLParam(r, "key")
+	_ = h.Runtime.Store.DeleteMemory(r.Context(), caller.ID, r.URL.Query().Get("ontology"), r.URL.Query().Get("scope"), key)
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "key": key})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}

@@ -126,6 +126,16 @@ func (r *Registry) AllowedMap() map[string]bool {
 // AllowAny reports whether the registry accepts any published ontology dynamically.
 func (r *Registry) AllowAny() bool { return r.allowAny }
 
+// OnVersionChange forwards a multiplexed oms_version notification to the ontology's cache if loaded.
+func (r *Registry) OnVersionChange(ontology string, version int64) {
+	r.mu.RLock()
+	c := r.caches[ontology]
+	r.mu.RUnlock()
+	if c != nil {
+		c.OnVersionChange(version)
+	}
+}
+
 // CacheFor returns (creating if needed) the *Cache for ontology.
 func (r *Registry) CacheFor(ontology string) (*Cache, error) {
 	if ontology == "" {
@@ -145,6 +155,10 @@ func (r *Registry) CacheFor(ontology string) (*Cache, error) {
 	if c, ok = r.caches[ontology]; ok {
 		r.mu.Unlock()
 		return c, nil
+	}
+	if r.allowAny && len(r.caches) >= 256 {
+		r.mu.Unlock()
+		return nil, fmt.Errorf("ontology registry cache limit reached")
 	}
 	c = New(r.newLoader(ontology), r.maxItems)
 	r.caches[ontology] = c

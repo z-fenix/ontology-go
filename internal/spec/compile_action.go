@@ -113,8 +113,8 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 	if hasRules == hasFn {
 		c.errf("AT001", posOf(f, n), p, "an action type must have either rules or a function, but not both (and not neither)")
 	}
-	if hasFn && at.Function.Runtime != "typescript" && at.Function.Runtime != "python" && at.Function.Runtime != "go" {
-		c.errf("AT001", fieldPos(f, n, "function"), p+".function.runtime", "function runtime must be typescript, python or go; got %q", at.Function.Runtime)
+	if hasFn && !ValidRuntimeName(at.Function.Runtime) {
+		c.errf("AT001", fieldPos(f, n, "function"), p+".function.runtime", "invalid function runtime %q (must match ^[a-z][a-z0-9_-]{0,63}$)", at.Function.Runtime)
 	}
 	if hasFn {
 		for _, wh := range at.Function.Webhooks {

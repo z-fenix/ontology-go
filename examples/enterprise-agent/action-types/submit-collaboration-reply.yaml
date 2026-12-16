@@ -11,7 +11,7 @@ actionType:
     returnReason:      { type: string }
     proposeKnowledge:  { type: boolean, default: false }
   function:
-    runtime: go
+    runtime: enterprise_fn
     ref: submitCollaborationReply
   permission:
     relation: can_respond

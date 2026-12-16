@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -24,7 +23,6 @@ import (
 	"go.temporal.io/sdk/worker"
 
 	"github.com/acme/ontology/internal/action"
-	"github.com/acme/ontology/internal/action/functions"
 	"github.com/acme/ontology/internal/action/workflow"
 	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/auth"
@@ -33,8 +31,10 @@ import (
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/config"
+	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/platform/obs/obstemporal"
+	"github.com/acme/ontology/internal/runtimeclient"
 	"github.com/acme/ontology/internal/webhook"
 )
 
@@ -73,6 +73,7 @@ func main() {
 	}
 	defer pool.Close()
 
+	pgConnect := func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }
 	omsToken := os.Getenv("ONTO_OMS_TOKEN") // service token for reading metadata from OMS
 	omsActor := envOr("ONTO_OMS_ACTOR", "action-service")
 	reg := omsclient.NewRegistry(ontology, allowedOnts, allowAnyOnt, 3, func(ont string) omsclient.Loader {
@@ -80,9 +81,8 @@ func main() {
 		loader.Token = omsToken
 		loader.Actor = omsActor
 		return loader
-	}, func(ont string, c *omsclient.Cache) {
-		go oms.ListenVersions(ctx, func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }, ont, c)
-	})
+	}, nil)
+	go oms.ListenAllVersions(ctx, pgConnect, reg.OnVersionChange)
 	for _, ont := range allowedOnts {
 		_, _ = reg.CacheFor(ont)
 	}
@@ -138,21 +138,26 @@ func main() {
 			slog.Error("authentication setup", "err", err)
 			os.Exit(1)
 		}
-		registry := action.NewFunctionRegistry()
-		functions.Register(registry)
-		webhookExec := webhook.NewExecutor(mustSecrets(), splitList(os.Getenv("ONTO_WEBHOOK_ALLOWED_HOSTS")))
-		runtimes, callbacks := mustRuntimes()
-		if callbacks != nil {
-			callbacks.Webhooks = webhookExec
-			callbacks.OSDKBaseURL = os.Getenv("ONTO_QUERY_URL")
+		clearances, err := authz.ParseClearances(os.Getenv("ONTO_CLEARANCE_GROUPS"))
+		if err != nil {
+			slog.Error("ONTO_CLEARANCE_GROUPS", "err", err)
+			os.Exit(1)
 		}
+		registry := action.NewFunctionRegistry()
+		webhookExec := webhook.NewExecutor(mustSecrets(), splitList(os.Getenv("ONTO_WEBHOOK_ALLOWED_HOSTS")))
+		callbacks := action.NewFunctionCallbacks()
+		callbacks.Webhooks = webhookExec
+		callbacks.OSDKBaseURL = os.Getenv("ONTO_QUERY_URL")
+		rtOpts := runtimeclient.OptionsFromEnv(omsURL, omsToken, omsActor, defaultCallbackURL(addr), callbacks)
+		rtReg := runtimeclient.New(rtOpts)
+		go rtReg.Watch(ctx, pgConnect)
 		visible, err := authz.VisibleSetsFromEnv(az)
 		if err != nil {
 			slog.Error("permission push-down", "err", err)
 			os.Exit(1)
 		}
 		if visible != nil {
-			go authz.ListenInvalidations(ctx, func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }, visible)
+			go authz.ListenInvalidations(ctx, pgConnect, visible)
 		}
 		auditGroups := splitList(os.Getenv("ONTO_AUDIT_GROUPS"))
 		approverGroups := splitList(os.Getenv("ONTO_SCENARIO_APPROVER_GROUPS"))
@@ -160,13 +165,15 @@ func main() {
 			approverGroups = auditGroups
 		}
 		h := &action.Handler{
-			Engine: &action.Engine{Ontologies: reg, Objects: store, Authz: az, Committer: committer,
+			Engine: &action.Engine{Ontologies: reg, Objects: store, Authz: az, Clearances: clearances, Committer: committer,
 				Functions: registry, Dispatcher: &workflow.Dispatcher{Client: tc},
-				SyncWait: envDuration("ONTO_ACTION_SYNC_WAIT", 10*time.Second), Runtimes: runtimes, Visible: visible,
-				Attachments:    attachment.FromEnv(pool),
-				Scenarios:      &objstore.PGScenarioStore{DB: pool},
-				ApproverGroups: approverGroups,
-				Webhooks:       webhookExec},
+				SyncWait:        envDuration("ONTO_ACTION_SYNC_WAIT", 10*time.Second),
+				RuntimeResolver: rtReg.Resolve,
+				Visible:         visible,
+				Attachments:     attachment.FromEnv(pool),
+				Scenarios:       &objstore.PGScenarioStore{DB: pool},
+				ApproverGroups:  approverGroups,
+				Webhooks:        webhookExec},
 			Committer:         committer,
 			Ontology:          ontology,
 			AllowedOntologies: reg.AllowedMap(),
@@ -179,31 +186,28 @@ func main() {
 		h.AuditGroups = auditGroups
 		routes := http.NewServeMux()
 		routes.Handle("/", h.Routes())
-		if callbacks != nil {
-			// Read callbacks for TypeScript/Python functions. Each path carries a random per-invocation
-			// token. With ONTO_FUNCTION_CALLBACK_ADDR they get a listener of their own, so a network
-			// policy can admit only the runtimes to that port; otherwise they share the API port.
-			cbRoutes := http.NewServeMux()
-			cbRoutes.Handle("/internal/function-reads/", http.StripPrefix("/internal/function-reads", callbacks.Handler()))
-			if cbAddr := os.Getenv("ONTO_FUNCTION_CALLBACK_ADDR"); cbAddr != "" {
-				cbSrv := &http.Server{Addr: cbAddr, Handler: obs.Middleware(cbRoutes), ReadHeaderTimeout: 10 * time.Second}
-				go func() {
-					slog.Info("function read callbacks listening", "addr", cbAddr)
-					if err := cbSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-						slog.Error("callback server error", "err", err)
-						stop()
-					}
-				}()
-				defer func() {
-					shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-					defer cancel()
-					_ = cbSrv.Shutdown(shut)
-				}()
-			} else {
-				routes.Handle("/internal/function-reads/", cbRoutes)
-			}
+		// Read/OSDK callbacks for pluggable function runtimes. Each path carries a random per-invocation
+		// token. With ONTO_FUNCTION_CALLBACK_ADDR they get a listener of their own; otherwise they share the API port.
+		cbRoutes := http.NewServeMux()
+		cbRoutes.Handle("/internal/function-reads/", http.StripPrefix("/internal/function-reads", callbacks.Handler()))
+		if cbAddr := os.Getenv("ONTO_FUNCTION_CALLBACK_ADDR"); cbAddr != "" {
+			cbSrv := &http.Server{Addr: cbAddr, Handler: obs.Middleware(cbRoutes), ReadHeaderTimeout: 10 * time.Second}
+			go func() {
+				slog.Info("function read callbacks listening", "addr", cbAddr)
+				if err := cbSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+					slog.Error("callback server error", "err", err)
+					stop()
+				}
+			}()
+			defer func() {
+				shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				_ = cbSrv.Shutdown(shut)
+			}()
+		} else {
+			routes.Handle("/internal/function-reads/", cbRoutes)
 		}
-		srv := &http.Server{Addr: addr, Handler: obs.Handler(routes), ReadHeaderTimeout: 10 * time.Second}
+		srv := &http.Server{Addr: addr, Handler: obs.Handler(httpx.CORS(routes)), ReadHeaderTimeout: 10 * time.Second}
 		go func() {
 			slog.Info("action-service listening", "addr", addr, "ontology", ontology)
 			if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -267,43 +271,17 @@ func mustSecrets() webhook.SecretProvider {
 	return webhook.Secrets{Vault: v}
 }
 
-// mustRuntimes reads ONTO_FUNCTION_RUNTIMES ("python=<url>,typescript=<url>"), ONTO_FUNCTION_CALLBACK_URL
-// (this service as the runtimes reach it), ONTO_FUNCTION_RUNTIME_TOKEN and ONTO_FUNCTION_TIMEOUT.
-// Per-runtime isolation (Spec 5.3): ONTO_FUNCTION_MAX_CONCURRENCY caps calls in flight to each
-// runtime (0 = unlimited); ONTO_FUNCTION_CIRCUIT_FAIL_THRESHOLD and ONTO_FUNCTION_CIRCUIT_OPEN_FOR
-// configure the circuit breaker that short-circuits a runtime after repeated infrastructure
-// failures (defaults 5 and 30s; see action.CircuitBreaker).
-func mustRuntimes() (map[string]*action.RemoteRuntime, *action.FunctionCallbacks) {
-	urls, err := action.ParseRuntimes(os.Getenv("ONTO_FUNCTION_RUNTIMES"))
-	if err != nil {
-		slog.Error("ONTO_FUNCTION_RUNTIMES", "err", err)
-		os.Exit(1)
+func defaultCallbackURL(listenAddr string) string {
+	if cbAddr := strings.TrimSpace(os.Getenv("ONTO_FUNCTION_CALLBACK_ADDR")); cbAddr != "" {
+		listenAddr = cbAddr
 	}
-	if len(urls) == 0 {
-		return nil, nil
+	if strings.HasPrefix(listenAddr, ":") {
+		return "http://127.0.0.1" + listenAddr
 	}
-	maxConcurrency := envInt("ONTO_FUNCTION_MAX_CONCURRENCY", 0)
-	failThreshold := envInt("ONTO_FUNCTION_CIRCUIT_FAIL_THRESHOLD", 0)
-	openFor := envDuration("ONTO_FUNCTION_CIRCUIT_OPEN_FOR", 0)
-	cb := action.NewFunctionCallbacks()
-	out := map[string]*action.RemoteRuntime{}
-	for name, u := range urls {
-		out[name] = &action.RemoteRuntime{Name: name, URL: u, CallbackURL: mustEnv("ONTO_FUNCTION_CALLBACK_URL"),
-			Token: os.Getenv("ONTO_FUNCTION_RUNTIME_TOKEN"), Timeout: envDuration("ONTO_FUNCTION_TIMEOUT", 10*time.Second),
-			Callbacks: cb, MaxConcurrency: maxConcurrency,
-			Breaker: &action.CircuitBreaker{Name: name, FailThreshold: failThreshold, OpenFor: openFor}}
-		slog.Info("function runtime configured", "runtime", name, "url", u, "maxConcurrency", maxConcurrency)
+	if strings.HasPrefix(listenAddr, "0.0.0.0:") {
+		return "http://127.0.0.1:" + strings.TrimPrefix(listenAddr, "0.0.0.0:")
 	}
-	return out, cb
-}
-
-func envInt(k string, d int) int {
-	if v := os.Getenv(k); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			return n
-		}
-	}
-	return d
+	return "http://" + listenAddr
 }
 
 // mustLimiter reads ONTO_RATE_LIMIT ("<perMinute>[/<burst>]", default unlimited),

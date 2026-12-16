@@ -16,6 +16,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/cel-go/cel"
+
 	"github.com/acme/ontology/internal/action"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
@@ -219,62 +221,76 @@ func (s *Service) ExecuteFunction(ctx context.Context, c Caller, fnName string, 
 	allowedHooks := ft.AllowedWebhooks()
 
 	var rawOut any
-	switch rt := s.Runtimes[ft.Function.Runtime]; {
-	case ft.Function.Runtime == "go":
-		fn, ok := s.Functions.Lookup(ft.Function.Ref)
-		if !ok {
-			return nil, apperr.New(http.StatusNotImplemented, "FUNCTION_NOT_REGISTERED",
-				"function %q is not registered", ft.Function.Ref)
-		}
-		allowSet := map[string]bool{}
-		for _, w := range allowedHooks {
-			allowSet[w] = true
-		}
-		in := QueryFuncInput{
-			Caller:     c,
-			ScenarioID: scenarioID,
-			Params:     paramsOut,
-			Objects:    objectsOut,
-			Lists:      listsOut,
-			ObjectSets: setsOut,
-			Service:    s,
-			CallHook: func(hctx context.Context, name string, call FunctionWebhookCall) (*webhook.Response, error) {
-				return s.execDeclaredWebhook(hctx, ont, allowSet, name, call)
-			},
-		}
-		rawOut, err = fn(ctx, in)
+	if ft.Expression != "" {
+		rawOut, err = evalDeclarativeFunctionCEL(ft, paramsOut, objectsOut, listsOut, c)
 		if err != nil {
-			var ae *apperr.Error
-			if errors.As(err, &ae) {
-				return nil, ae
+			return nil, apperr.New(http.StatusUnprocessableEntity, "FUNCTION_EXPRESSION_FAILED", "expression for %s failed: %v", ft.APIName, err)
+		}
+	} else {
+		var rt *action.RemoteRuntime
+		if s.RuntimeResolver != nil {
+			rt = s.RuntimeResolver(ont.APIName, ft.Function.Runtime)
+		}
+		if rt == nil && s.Runtimes != nil {
+			rt = s.Runtimes[ft.Function.Runtime]
+		}
+		switch {
+		case ft.Function.Runtime == "go":
+			fn, ok := s.Functions.Lookup(ft.Function.Ref)
+			if !ok {
+				return nil, apperr.New(http.StatusNotImplemented, "FUNCTION_NOT_REGISTERED",
+					"function %q is not registered", ft.Function.Ref)
 			}
-			return nil, apperr.New(http.StatusInternalServerError, "FUNCTION_FAILED", "function %s failed", ft.Function.Ref).Wrap(err)
-		}
+			allowSet := map[string]bool{}
+			for _, w := range allowedHooks {
+				allowSet[w] = true
+			}
+			in := QueryFuncInput{
+				Caller:     c,
+				ScenarioID: scenarioID,
+				Params:     paramsOut,
+				Objects:    objectsOut,
+				Lists:      listsOut,
+				ObjectSets: setsOut,
+				Service:    s,
+				CallHook: func(hctx context.Context, name string, call FunctionWebhookCall) (*webhook.Response, error) {
+					return s.execDeclaredWebhook(hctx, ont, allowSet, name, call)
+				},
+			}
+			rawOut, err = fn(ctx, in)
+			if err != nil {
+				var ae *apperr.Error
+				if errors.As(err, &ae) {
+					return nil, ae
+				}
+				return nil, apperr.New(http.StatusInternalServerError, "FUNCTION_FAILED", "function %s failed", ft.Function.Ref).Wrap(err)
+			}
 
-	case rt != nil:
-		rawOut, err = rt.CallQuery(ctx, ont, ft.Function.Ref, action.QueryInvokeInput{
-			Ontology:   ont.APIName,
-			ScenarioID: scenarioID,
-			Actor: action.QueryActor{
-				ID:         c.ID,
-				Kind:       c.Kind,
-				OnBehalfOf: c.OnBehalfOf,
-				Groups:     c.Groups,
-			},
-			Params:          paramsOut,
-			Objects:         objectsOut,
-			Lists:           listsOut,
-			ObjectSets:      wireSets,
-			Reader:          &queryCallbackReader{svc: s, caller: c, version: req.OntologyVersion},
-			AllowedWebhooks: allowedHooks,
-		})
-		if err != nil {
-			return nil, err
-		}
+		case rt != nil:
+			rawOut, err = rt.CallQuery(ctx, ont, ft.Function.Ref, action.QueryInvokeInput{
+				Ontology:   ont.APIName,
+				ScenarioID: scenarioID,
+				Actor: action.QueryActor{
+					ID:         c.ID,
+					Kind:       c.Kind,
+					OnBehalfOf: c.OnBehalfOf,
+					Groups:     c.Groups,
+				},
+				Params:          paramsOut,
+				Objects:         objectsOut,
+				Lists:           listsOut,
+				ObjectSets:      wireSets,
+				Reader:          &queryCallbackReader{svc: s, caller: c, version: req.OntologyVersion},
+				AllowedWebhooks: allowedHooks,
+			})
+			if err != nil {
+				return nil, err
+			}
 
-	default:
-		return nil, apperr.New(http.StatusNotImplemented, "FUNCTION_RUNTIME_UNAVAILABLE",
-			"function runtime %q is not configured", ft.Function.Runtime)
+		default:
+			return nil, apperr.New(http.StatusNotImplemented, "FUNCTION_RUNTIME_UNAVAILABLE",
+				"function runtime %q is not configured for ontology %q", ft.Function.Runtime, ont.APIName)
+		}
 	}
 
 	checkedOut, err := s.validateFunctionOutput(ctx, c, req.OntologyVersion, ont, ft.APIName, ft.Output, rawOut)
@@ -286,6 +302,50 @@ func (s *Service) ExecuteFunction(ctx context.Context, c Caller, fnName string, 
 		Output:          checkedOut,
 		OntologyVersion: ont.Version,
 	}, nil
+}
+
+// evalDeclarativeFunctionCEL evaluates a read-only FunctionType declared with `expression: <CEL>`
+// without requiring any external function runtime process.
+func evalDeclarativeFunctionCEL(ft *spec.FunctionType, params map[string]any, objects map[string]*objstore.Object, lists map[string][]*objstore.Object, c Caller) (any, error) {
+	opts := []cel.EnvOption{
+		cel.Variable("caller", cel.MapType(cel.StringType, cel.DynType)),
+	}
+	vars := map[string]any{
+		"caller": map[string]any{"id": c.ID, "kind": c.Kind, "groups": c.Groups},
+	}
+	for _, pname := range ft.ParamOrder {
+		opts = append(opts, cel.Variable(pname, cel.DynType))
+		if obj, ok := objects[pname]; ok && obj != nil {
+			vars[pname] = obj.Props
+		} else if list, ok := lists[pname]; ok {
+			arr := make([]any, 0, len(list))
+			for _, o := range list {
+				if o != nil {
+					arr = append(arr, o.Props)
+				}
+			}
+			vars[pname] = arr
+		} else {
+			vars[pname] = params[pname]
+		}
+	}
+	env, err := cel.NewEnv(opts...)
+	if err != nil {
+		return nil, err
+	}
+	ast, iss := env.Compile(ft.Expression)
+	if iss != nil && iss.Err() != nil {
+		return nil, iss.Err()
+	}
+	prg, err := env.Program(ast)
+	if err != nil {
+		return nil, err
+	}
+	val, _, err := prg.Eval(vars)
+	if err != nil {
+		return nil, err
+	}
+	return val.Value(), nil
 }
 
 func (s *Service) execDeclaredWebhook(ctx context.Context, ont *spec.CompiledOntology, allow map[string]bool, name string, call FunctionWebhookCall) (*webhook.Response, error) {
@@ -321,8 +381,15 @@ func (s *Service) execDeclaredWebhook(ctx context.Context, ont *spec.CompiledOnt
 	if body == nil {
 		body = wh.Body
 	}
+	headers := map[string]string{}
+	for k, v := range call.Headers {
+		if strings.EqualFold(k, "authorization") || strings.EqualFold(k, "host") {
+			continue
+		}
+		headers[k] = v
+	}
 	return s.Webhooks.Do(ctx, webhook.Request{
-		Name: wh.Name, Method: wh.Method, URL: u.String(), Headers: call.Headers,
+		Name: wh.Name, Method: wh.Method, URL: u.String(), Headers: headers,
 		Body: body, TimeoutMs: wh.TimeoutMs, Retry: wh.Retry, Auth: wh.Auth,
 	}, "")
 }

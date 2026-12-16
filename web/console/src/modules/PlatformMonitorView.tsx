@@ -1,6 +1,6 @@
 import { Button, Callout, HTMLTable, Icon, Intent, Spinner, Tag } from "@blueprintjs/core";
 import { useCallback, useEffect, useState } from "react";
-import { getOpsStatus, listActionRuns, probeServiceHealth, type SessionConfig } from "../api";
+import { getOpsStatus, listActionRuns, listFunctionRuntimes, probeServiceHealth, type FunctionRuntimeRecord, type SessionConfig } from "../api";
 import type { ActionRunRecord, CompiledOntology, OpsStatus } from "../types";
 
 interface PlatformMonitorViewProps {
@@ -12,6 +12,7 @@ export function PlatformMonitorView({ ontology, session }: PlatformMonitorViewPr
   const [ops, setOps] = useState<OpsStatus | null>(null);
   const [probes, setProbes] = useState<Record<string, { ok: boolean; latencyMs: number }>>({});
   const [runs, setRuns] = useState<ActionRunRecord[]>([]);
+  const [runtimes, setRuntimes] = useState<FunctionRuntimeRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
 
@@ -19,14 +20,16 @@ export function PlatformMonitorView({ ontology, session }: PlatformMonitorViewPr
     setLoading(true);
     setErr("");
     try {
-      const [status, health, runList] = await Promise.all([
+      const [status, health, runList, rtList] = await Promise.all([
         getOpsStatus(session),
         probeServiceHealth(),
         listActionRuns(session, 25).catch(() => [] as ActionRunRecord[]),
+        listFunctionRuntimes(session, true).catch(() => [] as FunctionRuntimeRecord[]),
       ]);
       setOps(status);
       setProbes(health);
       setRuns(runList);
+      setRuntimes(rtList);
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -195,6 +198,57 @@ export function PlatformMonitorView({ ontology, session }: PlatformMonitorViewPr
                   </div>
                 )}
               </div>
+            </div>
+            <div className="f-panel" style={{ marginTop: 12 }}>
+              <div className="f-panel-header">
+                <div className="f-panel-title">
+                  <Icon icon="code-block" color="#2d72d2" /> Pluggable Function Runtime Registry ({runtimes.length})
+                </div>
+                <Tag minimal intent={Intent.PRIMARY}>OMS Dynamic Routing · Zero Core Domain Coupling</Tag>
+              </div>
+              {runtimes.length === 0 ? (
+                <div className="f-muted">No dynamic function runtimes registered in OMS yet (use <code>ontoctl runtime register</code>).</div>
+              ) : (
+                <div className="f-table-wrap">
+                  <HTMLTable compact striped style={{ width: "100%" }}>
+                    <thead>
+                      <tr>
+                        <th>Ontology</th>
+                        <th>Runtime Name</th>
+                        <th>Endpoint URL</th>
+                        <th>Status</th>
+                        <th>Timeout / Max Conc.</th>
+                        <th>Registered Functions (Manifest)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {runtimes.map((rt) => {
+                        const fns = rt.discoveredFunctions ?? rt.manifest ?? [];
+                        return (
+                          <tr key={`${rt.ontology}:${rt.runtimeName}`}>
+                            <td className="f-mono">{rt.ontology}</td>
+                            <td className="f-mono" style={{ fontWeight: 700 }}>{rt.runtimeName}</td>
+                            <td className="f-mono">{rt.baseUrl}</td>
+                            <td>
+                              <Tag minimal intent={rt.status === "ACTIVE" ? Intent.SUCCESS : Intent.WARNING}>
+                                {rt.status}{rt.healthStatus ? ` · ${rt.healthStatus}` : ""}
+                              </Tag>
+                            </td>
+                            <td className="f-mono">{rt.timeoutMs}ms / {rt.maxConcurrency || "∞"}</td>
+                            <td>
+                              {fns.length} fn(s):{" "}
+                              <span className="f-mono f-muted" style={{ fontSize: 11 }}>
+                                {fns.slice(0, 4).map((f) => f.ref).join(", ")}
+                                {fns.length > 4 ? "…" : ""}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </HTMLTable>
+                </div>
+              )}
             </div>
           </>
         )

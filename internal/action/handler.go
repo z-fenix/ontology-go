@@ -58,20 +58,23 @@ type Handler struct {
 func (h *Handler) Routes() http.Handler {
 	r := chi.NewRouter()
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	wrap := func(fn http.HandlerFunc) http.HandlerFunc {
+		return h.withOntology(fn)
+	}
 	r.Route("/api/v1/ontologies/{ont}", func(r chi.Router) {
-		r.Post("/actions/{action}/validate", h.run(ModeValidate))
-		r.Post("/actions/{action}/apply", h.run(ModeApply))
-		r.Post("/actions/{action}/applyBatch", h.applyBatch)
-		r.Get("/actionRuns", h.listRuns)
-		r.Get("/actionRuns/{rid}", h.getRun)
-		r.Get("/actionRuns/{rid}/edits", h.getRunEdits)
-		r.Post("/scenarios", h.createScenario)
-		r.Get("/scenarios", h.listScenarios)
-		r.Get("/scenarios/{scenarioId}", h.getScenario)
-		r.Post("/scenarios/{scenarioId}/propose", h.proposeScenario)
-		r.Post("/scenarios/{scenarioId}/commit", h.commitScenario)
-		r.Post("/scenarios/{scenarioId}/discard", h.discardScenario)
-		r.Post("/scenarios/{scenarioId}/upgrade", h.upgradeScenario)
+		r.Post("/actions/{action}/validate", wrap(h.run(ModeValidate)))
+		r.Post("/actions/{action}/apply", wrap(h.run(ModeApply)))
+		r.Post("/actions/{action}/applyBatch", wrap(h.applyBatch))
+		r.Get("/actionRuns", wrap(h.listRuns))
+		r.Get("/actionRuns/{rid}", wrap(h.getRun))
+		r.Get("/actionRuns/{rid}/edits", wrap(h.getRunEdits))
+		r.Post("/scenarios", wrap(h.createScenario))
+		r.Get("/scenarios", wrap(h.listScenarios))
+		r.Get("/scenarios/{scenarioId}", wrap(h.getScenario))
+		r.Post("/scenarios/{scenarioId}/propose", wrap(h.proposeScenario))
+		r.Post("/scenarios/{scenarioId}/commit", wrap(h.commitScenario))
+		r.Post("/scenarios/{scenarioId}/discard", wrap(h.discardScenario))
+		r.Post("/scenarios/{scenarioId}/upgrade", wrap(h.upgradeScenario))
 	})
 	return r
 }
@@ -115,13 +118,23 @@ func (h *Handler) requestOntology(r *http.Request) string {
 	return h.Ontology
 }
 
+func (h *Handler) withOntology(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ont := chi.URLParam(r, "ont")
+		if !h.servesOntology(ont) {
+			httpx.WriteError(w, r, apperr.New(http.StatusNotFound, "ONTOLOGY_NOT_FOUND", "ontology %q is not served here", ont))
+			return
+		}
+		next(w, r.WithContext(omsclient.WithOntology(r.Context(), ont)))
+	}
+}
+
 func (h *Handler) prepare(w http.ResponseWriter, r *http.Request) (Actor, bool) {
 	ont := chi.URLParam(r, "ont")
 	if !h.servesOntology(ont) {
 		httpx.WriteError(w, r, apperr.New(http.StatusNotFound, "ONTOLOGY_NOT_FOUND", "ontology %q is not served here", ont))
 		return Actor{}, false
 	}
-	*r = *r.WithContext(omsclient.WithOntology(r.Context(), ont))
 	actor, err := h.Identity(r)
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -235,7 +248,8 @@ func (h *Handler) getRun(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	if rr == nil || !h.canSeeRun(actor, rr.ActorID, rr.OnBehalfOf) {
+	reqOnt := h.requestOntology(r)
+	if rr == nil || (rr.Ontology != "" && rr.Ontology != reqOnt) || !h.canSeeRun(actor, rr.ActorID, rr.OnBehalfOf) {
 		httpx.WriteError(w, r, apperr.New(http.StatusNotFound, "ACTION_RUN_NOT_FOUND", "action run not found"))
 		return
 	}

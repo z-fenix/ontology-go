@@ -13,6 +13,12 @@ func IdentityFrom(a auth.Authenticator) IdentityFunc {
 		if err != nil {
 			return Actor{}, err
 		}
-		return Actor{ID: p.ID, Kind: ActorKind(p.Kind), OnBehalfOf: p.OnBehalfOf, Groups: p.Groups}, nil
+		return Actor{
+			ID:            p.ID,
+			Kind:          ActorKind(p.Kind),
+			OnBehalfOf:    p.OnBehalfOf,
+			Groups:        p.Groups,
+			RawAuthHeader: r.Header.Get("Authorization"),
+		}, nil
 	}
 }

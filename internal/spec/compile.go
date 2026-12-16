@@ -399,7 +399,7 @@ func (c *compiler) compileObjectType(l located[rawObjectType]) {
 		Authz:         r.Authz,
 		PKReuse:       PKReuse(r.PKReuse),
 		Search:        r.Search,
-		TableName:     "obj." + ToSnake(r.APIName),
+		TableName:     ObjectTableName(c.out.APIName, r.APIName),
 		Pos:           posOf(f, n),
 		// Implements is also kept on raw r so checkImplements can report precise field positions.
 		Implements: r.Implements,
@@ -689,6 +689,7 @@ func (c *compiler) compileLinkType(l located[rawLinkType]) {
 		To:         LinkSide{ObjectType: r.To.ObjectType, APIName: r.To.APIName, Cardinality: Cardinality(r.To.Cardinality)},
 		ForeignKey: r.ForeignKey,
 		JoinTable:  r.JoinTable,
+		TableName:  LinkTableName(c.out.APIName, r.APIName),
 		Pos:        posOf(f, n),
 	}
 	c.out.LinkTypes[r.APIName] = lt
@@ -798,6 +799,23 @@ func (c *compiler) compileLinkType(l located[rawLinkType]) {
 	if tgtPK, ok := tgt.Properties[tgt.PrimaryKey]; ok && fkProp.Type.Base != tgtPK.Type.Base {
 		c.errf("LT004", fieldPos(f, fn, "property"), fp+".property", "foreign key %s.%s is %s but %s.%s (primary key) is %s", fk.On, fk.Property, fkProp.Type, tgt.APIName, tgt.PrimaryKey, tgtPK.Type)
 	}
+}
+
+// ObjectTableName returns the ontology-namespaced PostgreSQL table for an object type so
+// distinct ontologies defining identically named object types never collide physically.
+func ObjectTableName(ontologyAPIName, objectAPIName string) string {
+	if ontologyAPIName == "" {
+		return "obj." + ToSnake(objectAPIName)
+	}
+	return "obj." + ToSnake(ontologyAPIName) + "__" + ToSnake(objectAPIName)
+}
+
+// LinkTableName returns the ontology-namespaced PostgreSQL join table for a many-to-many link type.
+func LinkTableName(ontologyAPIName, linkAPIName string) string {
+	if ontologyAPIName == "" {
+		return "obj.link_" + ToSnake(linkAPIName)
+	}
+	return "obj." + ToSnake(ontologyAPIName) + "__link_" + ToSnake(linkAPIName)
 }
 
 // checksum is the sha256 of the canonical JSON (map keys are sorted by encoding/json; positions excluded).

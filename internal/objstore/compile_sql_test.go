@@ -218,7 +218,7 @@ func TestCompileInterfaceUnionAllAndObjectSetAlgebra(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(osSQL, "edits.action_run") || !strings.Contains(osSQL, `"obj"."technician"`) || !strings.Contains(osSQL, `"obj"."work_order"`) || !strings.Contains(osSQL, `"obj"."aircraft"`) {
+	if !strings.Contains(osSQL, "edits.action_run") || !strings.Contains(osSQL, `"obj"."mro__technician"`) || !strings.Contains(osSQL, `"obj"."mro__work_order"`) || !strings.Contains(osSQL, `"obj"."mro__aircraft"`) {
 		t.Fatalf("3-hop ObjectSet SQL = %s", osSQL)
 	}
 

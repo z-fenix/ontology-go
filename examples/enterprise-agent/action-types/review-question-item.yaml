@@ -10,7 +10,7 @@ actionType:
     editReason:             { type: string }
     submitKnowledgeRequest: { type: boolean, default: false }
   function:
-    runtime: go
+    runtime: enterprise_fn
     ref: reviewQuestionItem
   permission:
     relation: viewer

@@ -1,0 +1,323 @@
+package agent
+
+import (
+	"encoding/json"
+	"net/http"
+	"time"
+)
+
+// PermissionMode controls tool gating and CoW Scenario staging.
+type PermissionMode string
+
+const (
+	ModePlan     PermissionMode = "plan"      // strictly read-only & scenario dry-run; blocks all mutations
+	ModeDefault  PermissionMode = "default"   // read auto, writes staged in CoW Scenario / require approval
+	ModeAutoSafe PermissionMode = "auto_safe" // safe exposed actions auto-run; destructive/requireHumanConfirmation/dev-write still require approval
+)
+
+// Surface identifies where an agent session originated.
+type Surface string
+
+const (
+	SurfaceWebWorkbench Surface = "web_workbench"
+	SurfaceWebConsole   Surface = "web_console"
+	SurfaceCLI          Surface = "cli"
+	SurfaceSubagent     Surface = "subagent"
+)
+
+// ToolDomain separates business-ontology tools from local developer workspace tools.
+type ToolDomain string
+
+const (
+	DomainBusiness ToolDomain = "business"
+	DomainDev      ToolDomain = "dev"
+)
+
+// SessionStatus tracks the persistent lifecycle of an agent session.
+type SessionStatus string
+
+const (
+	SessionIdle            SessionStatus = "IDLE"
+	SessionRunning         SessionStatus = "RUNNING"
+	SessionWaitingApproval SessionStatus = "WAITING_APPROVAL"
+	SessionAborted         SessionStatus = "ABORTED"
+	SessionCompleted       SessionStatus = "COMPLETED"
+	SessionFailed          SessionStatus = "FAILED"
+)
+
+// ApprovalKind classifies an async human-in-the-loop approval record.
+type ApprovalKind string
+
+const (
+	ApprovalActionExecution ApprovalKind = "ACTION_EXECUTION"
+	ApprovalScenarioPromote ApprovalKind = "SCENARIO_PROMOTE"
+	ApprovalDevFileEdit     ApprovalKind = "DEV_FILE_EDIT"
+	ApprovalDevBash         ApprovalKind = "DEV_BASH"
+)
+
+// ApprovalStatus tracks pending/decided approvals.
+type ApprovalStatus string
+
+const (
+	ApprovalPending  ApprovalStatus = "PENDING"
+	ApprovalApproved ApprovalStatus = "APPROVED"
+	ApprovalRejected ApprovalStatus = "REJECTED"
+	ApprovalExpired  ApprovalStatus = "EXPIRED"
+)
+
+// Caller carries the authenticated caller identity forwarded to all ontology services.
+type Caller struct {
+	ID            string
+	Kind          string
+	Groups        []string
+	RawAuthHeader string
+	RawHeaders    http.Header
+}
+
+// HasGroup reports whether the caller belongs to group.
+func (c Caller) HasGroup(group string) bool {
+	for _, g := range c.Groups {
+		if g == group {
+			return true
+		}
+	}
+	return false
+}
+
+// Headers returns an http.Header carrying the caller's exact identity for downstream calls.
+func (c Caller) Headers(scenarioID string) http.Header {
+	h := http.Header{}
+	if c.RawAuthHeader != "" {
+		h.Set("Authorization", c.RawAuthHeader)
+	}
+	if c.ID != "" {
+		h.Set("X-Actor", c.ID)
+	}
+	if c.Kind != "" {
+		h.Set("X-Actor-Kind", c.Kind)
+	} else {
+		h.Set("X-Actor-Kind", "USER")
+	}
+	if len(c.Groups) > 0 {
+		h.Set("X-Actor-Groups", joinComma(c.Groups))
+	}
+	if scenarioID != "" {
+		h.Set("X-Onto-Scenario", scenarioID)
+	}
+	return h
+}
+
+// Session is one persistent multi-turn Agent conversation (top-level or subagent child).
+type Session struct {
+	SessionID            string         `json:"sessionId"`
+	ParentSessionID      string         `json:"parentSessionId,omitempty"`
+	ForkedFromSessionID  string         `json:"forkedFromSessionId,omitempty"`
+	ForkedAtSeq          int            `json:"forkedAtSeq,omitempty"`
+	Ontology             string         `json:"ontology"`
+	TaskID               string         `json:"taskId,omitempty"`
+	ActorID              string         `json:"actorId"`
+	ActorGroups          []string       `json:"actorGroups,omitempty"`
+	Surface              Surface        `json:"surface"`
+	ToolDomain           ToolDomain     `json:"toolDomain"`
+	PermissionMode       PermissionMode `json:"permissionMode"`
+	SubagentRole         string         `json:"subagentRole,omitempty"`
+	ModelBindingID       string         `json:"modelBindingId,omitempty"`
+	ProviderName         string         `json:"providerName,omitempty"`
+	ModelName            string         `json:"modelName,omitempty"`
+	ActiveScenarioID     string         `json:"activeScenarioId,omitempty"`
+	Status               SessionStatus  `json:"status"`
+	Title                string         `json:"title"`
+	TotalInputTokens     int64          `json:"totalInputTokens"`
+	TotalOutputTokens    int64          `json:"totalOutputTokens"`
+	TotalCacheReadTokens int64          `json:"totalCacheReadTokens"`
+	TotalCostCNY         float64        `json:"totalCostCny"`
+	CreatedAt            time.Time      `json:"createdAt"`
+	UpdatedAt            time.Time      `json:"updatedAt"`
+}
+
+// Turn represents one model-inference + tool-execution cycle inside a session.
+type Turn struct {
+	TurnID          string     `json:"turnId"`
+	SessionID       string     `json:"sessionId"`
+	TurnNumber      int        `json:"turnNumber"`
+	Status          string     `json:"status"`
+	Provider        string     `json:"provider"`
+	Model           string     `json:"model"`
+	InputTokens     int64      `json:"inputTokens"`
+	OutputTokens    int64      `json:"outputTokens"`
+	CacheReadTokens int64      `json:"cacheReadTokens"`
+	CostCNY         float64    `json:"costCny"`
+	ErrorMessage    string     `json:"errorMessage,omitempty"`
+	StartedAt       time.Time  `json:"startedAt"`
+	FinishedAt      *time.Time `json:"finishedAt,omitempty"`
+}
+
+// ContentBlock represents a structured piece of a message (text, thinking, tool_use, tool_result).
+type ContentBlock struct {
+	Type       string         `json:"type"` // text | thinking | tool_use | tool_result
+	Text       string         `json:"text,omitempty"`
+	Thinking   string         `json:"thinking,omitempty"`
+	Signature  string         `json:"signature,omitempty"`
+	ToolUseID  string         `json:"toolUseId,omitempty"`
+	ToolName   string         `json:"toolName,omitempty"`
+	ToolInput  map[string]any `json:"toolInput,omitempty"`
+	ToolOutput string         `json:"toolOutput,omitempty"`
+	IsError    bool           `json:"isError,omitempty"`
+	SpillRef   string         `json:"spillRef,omitempty"`
+}
+
+// Message is one persisted conversation item ordered by Seq.
+type Message struct {
+	MessageID            string         `json:"messageId"`
+	SessionID            string         `json:"sessionId"`
+	TurnID               string         `json:"turnId,omitempty"`
+	Seq                  int            `json:"seq"`
+	Role                 string         `json:"role"` // system | user | assistant | tool | compaction
+	Content              []ContentBlock `json:"content"`
+	IsCompactionBoundary bool           `json:"isCompactionBoundary,omitempty"`
+	CreatedAt            time.Time      `json:"createdAt"`
+}
+
+// ToolCallRecord audits a single tool invocation inside a session.
+type ToolCallRecord struct {
+	CallID        string         `json:"callId"`
+	SessionID     string         `json:"sessionId"`
+	TurnID        string         `json:"turnId,omitempty"`
+	ToolName      string         `json:"toolName"`
+	Arguments     map[string]any `json:"arguments"`
+	Decision      string         `json:"decision"` // AUTO_ALLOW | PENDING_APPROVAL | APPROVED | DENIED | BLOCKED_BY_HOOK | SCENARIO_STAGED
+	Status        string         `json:"status"`   // PENDING | RUNNING | SUCCEEDED | FAILED | DENIED
+	ResultSummary string         `json:"resultSummary,omitempty"`
+	SpillRef      string         `json:"spillRef,omitempty"`
+	DurationMs    int64          `json:"durationMs"`
+	CreatedAt     time.Time      `json:"createdAt"`
+}
+
+// Approval is a persisted human-in-the-loop gate that supports same-role or cross-role async resolution.
+type Approval struct {
+	ApprovalID           string         `json:"approvalId"`
+	SessionID            string         `json:"sessionId"`
+	TurnID               string         `json:"turnId,omitempty"`
+	CallID               string         `json:"callId,omitempty"`
+	Ontology             string         `json:"ontology"`
+	TaskID               string         `json:"taskId,omitempty"`
+	RequesterID          string         `json:"requesterId"`
+	RequiredApproverRole string         `json:"requiredApproverRole,omitempty"`
+	Kind                 ApprovalKind   `json:"kind"`
+	Title                string         `json:"title"`
+	Summary              string         `json:"summary"`
+	Payload              map[string]any `json:"payload"`
+	Diff                 map[string]any `json:"diff,omitempty"`
+	Status               ApprovalStatus `json:"status"`
+	DecidedBy            string         `json:"decidedBy,omitempty"`
+	DecisionNote         string         `json:"decisionNote,omitempty"`
+	DecidedAt            *time.Time     `json:"decidedAt,omitempty"`
+	CreatedAt            time.Time      `json:"createdAt"`
+}
+
+// StreamEvent is one persisted SSE event supporting Last-Event-ID resumable replay.
+type StreamEvent struct {
+	EventID   int64          `json:"eventId"`
+	SessionID string         `json:"sessionId"`
+	Type      string         `json:"type"`
+	Payload   map[string]any `json:"payload"`
+	CreatedAt time.Time      `json:"createdAt"`
+}
+
+// ToolSpill holds oversized (>12KB) raw tool outputs for paginated retrieval via tool_output_read.
+type ToolSpill struct {
+	SpillID    string    `json:"spillId"`
+	SessionID  string    `json:"sessionId"`
+	ToolName   string    `json:"toolName"`
+	Content    string    `json:"content"`
+	ByteLength int       `json:"byteLength"`
+	CreatedAt  time.Time `json:"createdAt"`
+}
+
+// MemoryEntry is a user/ontology-scoped persisted preference or convention.
+type MemoryEntry struct {
+	UserID    string    `json:"userId"`
+	Ontology  string    `json:"ontology"`
+	Scope     string    `json:"scope"`
+	Key       string    `json:"key"`
+	Content   string    `json:"content"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// ToolDef describes one tool exposed to the LLM provider.
+type ToolDef struct {
+	Name                     string         `json:"name"`
+	Description              string         `json:"description"`
+	InputSchema              map[string]any `json:"inputSchema"`
+	ReadOnly                 bool           `json:"readOnly"`
+	Destructive              bool           `json:"destructive,omitempty"`
+	RequireHumanConfirmation bool           `json:"requireHumanConfirmation,omitempty"`
+	ActionName               string         `json:"actionName,omitempty"`   // when backed by an ontology ActionType
+	FunctionName             string         `json:"functionName,omitempty"` // when backed by an ontology FunctionType
+	Category                 string         `json:"category,omitempty"`     // ontology | scenario | action | function | workbench | dev | mcp | meta
+}
+
+// Usage captures token accounting and estimated cost for a single provider call.
+type Usage struct {
+	InputTokens         int64   `json:"inputTokens"`
+	OutputTokens        int64   `json:"outputTokens"`
+	CacheCreationTokens int64   `json:"cacheCreationTokens,omitempty"`
+	CacheReadTokens     int64   `json:"cacheReadTokens,omitempty"`
+	CostCNY             float64 `json:"costCny"`
+}
+
+// ProviderRequest is the provider-agnostic input to Stream().
+type ProviderRequest struct {
+	SystemBlocks []SystemBlock
+	Messages     []Message
+	Tools        []ToolDef
+	Model        string
+	MaxTokens    int64
+	Thinking     bool
+	// Context hints used by the built-in Deterministic Ontology Planner when no external LLM key is active.
+	Ontology       string
+	TaskID         string
+	PermissionMode PermissionMode
+	ActiveScenario string
+	DataLevel      string
+	DegradedReason string
+}
+
+// SystemBlock is a layered system prompt segment; CacheControl marks Anthropic ephemeral cache breakpoints.
+type SystemBlock struct {
+	Text         string
+	CacheControl bool
+}
+
+// ProviderDelta is a live streaming event emitted by a Provider.
+type ProviderDelta struct {
+	Kind      string // text | thinking | tool_use_start | tool_use_delta
+	Text      string
+	ToolUseID string
+	ToolName  string
+}
+
+// ProviderResponse is the accumulated assistant response from one model call.
+type ProviderResponse struct {
+	Provider   string
+	Model      string
+	StopReason string // end_turn | tool_use | max_tokens
+	Blocks     []ContentBlock
+	Usage      Usage
+}
+
+func joinComma(ss []string) string {
+	out := ""
+	for i, s := range ss {
+		if i > 0 {
+			out += ","
+		}
+		out += s
+	}
+	return out
+}
+
+func mustJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
+}

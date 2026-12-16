@@ -15,7 +15,7 @@ actionType:
     - expr: 'sourcePosition.onHandQty - sourcePosition.allocatedQty >= quantity'
       message: Insufficient unallocated stock in the selected warehouse position
   function:
-    runtime: go
+    runtime: supply_chain_fn
     ref: reallocateWarehouseStock
   sideEffects:
     - { notifyTo: "warehouse-ops@controltower.internal", template: stock_reallocated }

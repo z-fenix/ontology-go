@@ -51,9 +51,10 @@ func (f *OpenFGA) WriteTuples(ctx context.Context, writes, deletes []Tuple) erro
 }
 
 func (f *OpenFGA) write(ctx context.Context, writes, deletes []Tuple) error {
+	storeID, modelID := f.storeAndModelFor(ctx)
 	body := map[string]any{}
-	if f.ModelID != "" {
-		body["authorization_model_id"] = f.ModelID
+	if modelID != "" {
+		body["authorization_model_id"] = modelID
 	}
 	if len(writes) > 0 {
 		body["writes"] = map[string]any{"tuple_keys": writes, "on_duplicate": "ignore"}
@@ -65,11 +66,12 @@ func (f *OpenFGA) write(ctx context.Context, writes, deletes []Tuple) error {
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/stores/%s/write", f.APIURL, f.StoreID), bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/stores/%s/write", f.APIURL, storeID), bytes.NewReader(b))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	f.setAuth(req)
 	resp, err := f.HTTP.Do(req)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrUnavailable, err)

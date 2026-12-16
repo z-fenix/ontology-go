@@ -265,7 +265,7 @@ func TestIntegrationScheduleRunsOncePerTick(t *testing.T) {
 		wg.Add(1)
 		go func(s *Scheduler) {
 			defer wg.Done()
-			s.fire(f.ctx, at, when)
+			s.fire(f.ctx, f.ont.APIName, at, when)
 		}(s)
 	}
 	wg.Wait()
@@ -277,7 +277,7 @@ func TestIntegrationScheduleRunsOncePerTick(t *testing.T) {
 	}
 
 	// The next day's tick is a different key and runs.
-	a.fire(f.ctx, at, when.Add(24*time.Hour))
+	a.fire(f.ctx, f.ont.APIName, at, when.Add(24*time.Hour))
 	if app.count() != 2 {
 		t.Errorf("next tick: calls = %d, want 2", app.count())
 	}

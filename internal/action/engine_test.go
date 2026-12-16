@@ -160,6 +160,13 @@ func obj(typ, pk string, props map[string]any) *objstore.Object {
 
 func fixture(t *testing.T) (*Engine, *fakeCommitter, *fakeObjects) {
 	ont := loadOntology(t)
+	if ga := ont.ActionTypes["groundAircraft"]; ga != nil && ga.Function != nil {
+		cp := *ga
+		fn := *ga.Function
+		fn.Runtime = "go"
+		cp.Function = &fn
+		ont.ActionTypes["groundAircraft"] = &cp
+	}
 	objs := &fakeObjects{objs: map[objstore.ObjectRef]*objstore.Object{}}
 	for _, o := range []*objstore.Object{
 		obj("WorkOrder", "WO-1", map[string]any{"workOrderId": "WO-1", "summary": "s", "status": "OPEN", "tailNumber": "B-1234", "priority": int64(3)}),

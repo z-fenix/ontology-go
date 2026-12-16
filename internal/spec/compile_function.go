@@ -2,10 +2,19 @@ package spec
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 )
+
+var reRuntimeName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+
+// ValidRuntimeName reports whether runtime is a valid logical runtime identifier
+// (built-ins such as go/typescript/python or domain-scoped pluggable runtimes such as mro_fn).
+func ValidRuntimeName(runtime string) bool {
+	return reRuntimeName.MatchString(runtime)
+}
 
 type rawStructField struct {
 	Type        string      `yaml:"type"`
@@ -149,6 +158,7 @@ type rawFunctionType struct {
 	DisplayName string          `yaml:"displayName"`
 	Description string          `yaml:"description"`
 	Function    *ActionFunction `yaml:"function"`
+	Expression  string          `yaml:"expression"`
 	Webhooks    []string        `yaml:"webhooks"`
 	AI          FunctionAI      `yaml:"ai"`
 }
@@ -203,7 +213,7 @@ func (c *compiler) parseFunctionDataType(raw string, allowObjectSet bool) (Funct
 func (c *compiler) compileFunctionType(l located[rawFunctionType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "functionTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "parameters", "output", "function", "webhooks", "ai")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "parameters", "output", "function", "expression", "webhooks", "ai")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("FT001", fieldPos(f, n, "apiName"), p+".apiName", "functionType apiName %q must match %s", r.APIName, reMemberName)
 	}
@@ -214,15 +224,18 @@ func (c *compiler) compileFunctionType(l located[rawFunctionType]) {
 		c.errf("FT001", posOf(f, n), p, "duplicate functionType %q (first defined at %s)", r.APIName, prev.Pos)
 		return
 	}
-	if r.Function == nil {
-		c.errf("FT001", posOf(f, n), p+".function", "functionType %q requires a function block (runtime and ref)", r.APIName)
-	} else {
+	hasFn := r.Function != nil
+	hasExpr := strings.TrimSpace(r.Expression) != ""
+	if hasFn == hasExpr {
+		c.errf("FT001", posOf(f, n), p, "functionType %q must define exactly one of function (runtime+ref) or declarative CEL expression", r.APIName)
+	}
+	if hasFn {
 		fnNode := fieldNode(n, "function")
 		if fnNode != nil {
 			c.checkKeys(f, fnNode, p+".function", "runtime", "ref", "webhooks")
 		}
-		if r.Function.Runtime != "go" && r.Function.Runtime != "typescript" && r.Function.Runtime != "python" {
-			c.errf("FT001", fieldPos(f, n, "function"), p+".function.runtime", "function runtime must be go, typescript or python; got %q", r.Function.Runtime)
+		if !ValidRuntimeName(r.Function.Runtime) {
+			c.errf("FT001", fieldPos(f, n, "function"), p+".function.runtime", "invalid function runtime %q (must match ^[a-z][a-z0-9_-]{0,63}$)", r.Function.Runtime)
 		}
 		if strings.TrimSpace(r.Function.Ref) == "" {
 			c.errf("FT001", fieldPos(f, n, "function"), p+".function.ref", "function.ref is required")
@@ -234,6 +247,7 @@ func (c *compiler) compileFunctionType(l located[rawFunctionType]) {
 		DisplayName: r.DisplayName,
 		Description: r.Description,
 		Parameters:  map[string]*FunctionParam{},
+		Expression:  strings.TrimSpace(r.Expression),
 		Webhooks:    r.Webhooks,
 		AI:          r.AI,
 		Pos:         posOf(f, n),

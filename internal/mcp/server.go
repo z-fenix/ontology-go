@@ -12,10 +12,11 @@ import (
 	"time"
 
 	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/spec"
 )
 
-// OntologySource returns the active compiled ontology (satisfied by *omsclient.Cache).
+// OntologySource returns the active compiled ontology (satisfied by *omsclient.Cache and *omsclient.Registry).
 type OntologySource interface {
 	Active(ctx context.Context) (*spec.CompiledOntology, error)
 }
@@ -24,6 +25,9 @@ type OntologySource interface {
 type Server struct {
 	Ontologies OntologySource
 	Backend    *Backend
+	// BackendFor optionally returns a per-ontology Backend when serving /api/v1/ontologies/{ont}/mcp.
+	// When unset, Backend is shallow-copied with Ontology set to ont.APIName.
+	BackendFor func(ontology string) *Backend
 	// Auth identifies the caller; the backends re-verify the forwarded credentials.
 	Auth auth.Authenticator
 	// AllowedOrigins lists browser origins that may call the endpoint; requests without an
@@ -47,11 +51,34 @@ func (s *Server) now() time.Time {
 	return time.Now()
 }
 
-// Routes mounts the MCP endpoint at /mcp.
+func (s *Server) backendFor(ont *spec.CompiledOntology) *Backend {
+	if ont != nil && ont.APIName != "" {
+		if s.BackendFor != nil {
+			if b := s.BackendFor(ont.APIName); b != nil {
+				return b
+			}
+		}
+		if s.Backend != nil && s.Backend.Ontology != ont.APIName {
+			cp := *s.Backend
+			cp.Ontology = ont.APIName
+			return &cp
+		}
+	}
+	return s.Backend
+}
+
+// Routes mounts the default MCP endpoint at /mcp and per-ontology endpoints at /api/v1/ontologies/{ont}/mcp.
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/mcp", s.serve)
+	mux.HandleFunc("/api/v1/ontologies/{ont}/mcp", func(w http.ResponseWriter, r *http.Request) {
+		ont := strings.TrimSpace(r.PathValue("ont"))
+		if ont != "" {
+			r = r.WithContext(omsclient.WithOntology(r.Context(), ont))
+		}
+		s.serve(w, r)
+	})
 	// RFC 9728: at the root and with the resource path inserted (/.well-known/oauth-protected-resource/mcp).
 	mux.HandleFunc(wellKnownPrefix, s.serveMetadata)
 	mux.HandleFunc(wellKnownPrefix+"/", s.serveMetadata)
@@ -163,7 +190,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.reply(w, req.ID, s.listResources(ont))
 		return
 	case "resources/templates/list":
-		s.reply(w, req.ID, s.listResourceTemplates())
+		s.reply(w, req.ID, s.listResourceTemplates(ont))
 		return
 	case "resources/read":
 		res, perr := s.readResource(r.Context(), r.Header, ont, bp.URI)
@@ -346,6 +373,7 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 		}
 		return nil
 	}
+	backend := s.backendFor(ont)
 	switch name {
 	case ToolDescribe:
 		if t := str(args, "objectType"); t != "" && ont.ObjectTypes[t] == nil {
@@ -360,7 +388,7 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 		if e := typeOK(); e != nil {
 			return nil, e
 		}
-		return backendResult(s.Backend.GetObject(ctx, h, str(args, "objectType"), str(args, "pk"))), nil
+		return backendResult(backend.GetObject(ctx, h, str(args, "objectType"), str(args, "pk"))), nil
 	case ToolLinks:
 		if e := need("objectType", "pk", "link"); e != nil {
 			return nil, e
@@ -368,7 +396,7 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 		if e := typeOK(); e != nil {
 			return nil, e
 		}
-		return backendResult(s.Backend.Links(ctx, h, str(args, "objectType"), str(args, "pk"), str(args, "link"), intArg(args, "pageSize"))), nil
+		return backendResult(backend.Links(ctx, h, str(args, "objectType"), str(args, "pk"), str(args, "link"), intArg(args, "pageSize"))), nil
 	case ToolSearch, ToolAggregate:
 		if e := need("objectType"); e != nil {
 			return nil, e
@@ -388,15 +416,15 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 			} else if n > 100 {
 				body["pageSize"] = 100 // keep agent context small
 			}
-			return backendResult(s.Backend.Search(ctx, h, str(args, "objectType"), body)), nil
+			return backendResult(backend.Search(ctx, h, str(args, "objectType"), body)), nil
 		}
-		return backendResult(s.Backend.Aggregate(ctx, h, str(args, "objectType"), body)), nil
+		return backendResult(backend.Aggregate(ctx, h, str(args, "objectType"), body)), nil
 	case ToolContext:
 		seeds, ok := args["seeds"].([]any)
 		if !ok || len(seeds) == 0 {
 			return nil, &protoErr{Code: CodeInvalidParams, Message: `argument "seeds" must be a non-empty array`}
 		}
-		out, err := s.Backend.ObjectsContext(ctx, h, args)
+		out, err := backend.ObjectsContext(ctx, h, args)
 		if err != nil {
 			return backendResult(out, err), nil
 		}
@@ -412,9 +440,9 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 		if desc := str(args, "description"); desc != "" {
 			body["description"] = desc
 		}
-		return backendResult(s.Backend.CreateScenario(ctx, h, body)), nil
+		return backendResult(backend.CreateScenario(ctx, h, body)), nil
 	case ToolScenarioList:
-		return backendResult(s.Backend.ListScenarios(ctx, h, str(args, "status"))), nil
+		return backendResult(backend.ListScenarios(ctx, h, str(args, "status"))), nil
 	case ToolScenarioApplyAction:
 		if e := need("scenarioId", "action"); e != nil {
 			return nil, e
@@ -427,12 +455,12 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 		if params == nil {
 			params = map[string]any{}
 		}
-		return backendResult(s.Backend.ApplyInScenario(ctx, h, str(args, "scenarioId"), at.APIName, params)), nil
+		return backendResult(backend.ApplyInScenario(ctx, h, str(args, "scenarioId"), at.APIName, params)), nil
 	case ToolScenarioDiff:
 		if e := need("scenarioId"); e != nil {
 			return nil, e
 		}
-		detail, err := s.Backend.GetScenario(ctx, h, str(args, "scenarioId"))
+		detail, err := backend.GetScenario(ctx, h, str(args, "scenarioId"))
 		if err != nil {
 			return backendResult(detail, err), nil
 		}
@@ -441,17 +469,17 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 		if e := need("scenarioId"); e != nil {
 			return nil, e
 		}
-		return s.proposeScenario(ctx, h, p, name, args, inputs, state, caps)
+		return s.proposeScenario(ctx, backend, h, p, name, args, inputs, state, caps)
 	case ToolScenarioUpgrade:
 		if e := need("scenarioId"); e != nil {
 			return nil, e
 		}
-		return s.upgradeScenario(ctx, ont, h, p, name, args, inputs, state, caps)
+		return s.upgradeScenario(ctx, backend, ont, h, p, name, args, inputs, state, caps)
 	case ToolScenarioDiscard:
 		if e := need("scenarioId"); e != nil {
 			return nil, e
 		}
-		return backendResult(s.Backend.DiscardScenario(ctx, h, str(args, "scenarioId"))), nil
+		return backendResult(backend.DiscardScenario(ctx, h, str(args, "scenarioId"))), nil
 	case ToolInterfaceSearch, ToolInterfaceAggregate:
 		if e := need("interfaceType"); e != nil {
 			return nil, e
@@ -472,9 +500,9 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 			} else if n > 100 {
 				body["pageSize"] = 100
 			}
-			return backendResult(s.Backend.InterfaceSearch(ctx, h, iface, body)), nil
+			return backendResult(backend.InterfaceSearch(ctx, h, iface, body)), nil
 		}
-		return backendResult(s.Backend.InterfaceAggregate(ctx, h, iface, body)), nil
+		return backendResult(backend.InterfaceAggregate(ctx, h, iface, body)), nil
 	case ToolObjectSetCreate, ToolObjectSetSearch, ToolObjectSetAggregate:
 		osDef, ok := args["objectSet"].(map[string]any)
 		if !ok || len(osDef) == 0 {
@@ -482,7 +510,7 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 		}
 		switch name {
 		case ToolObjectSetCreate:
-			return backendResult(s.Backend.CreateObjectSet(ctx, h, map[string]any{"objectSet": osDef})), nil
+			return backendResult(backend.CreateObjectSet(ctx, h, map[string]any{"objectSet": osDef})), nil
 		case ToolObjectSetSearch:
 			body := map[string]any{}
 			for k, v := range args {
@@ -493,13 +521,13 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 			} else if n > 100 {
 				body["pageSize"] = 100
 			}
-			return backendResult(s.Backend.ObjectSetSearch(ctx, h, body)), nil
+			return backendResult(backend.ObjectSetSearch(ctx, h, body)), nil
 		default:
 			body := map[string]any{}
 			for k, v := range args {
 				body[k] = v
 			}
-			return backendResult(s.Backend.ObjectSetAggregate(ctx, h, body)), nil
+			return backendResult(backend.ObjectSetAggregate(ctx, h, body)), nil
 		}
 	case ToolTextSearch, ToolSemanticSearch, ToolHybridSearch:
 		if e := need("objectType", "query"); e != nil {
@@ -517,12 +545,12 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 			if n := intArg(args, "pageSize"); n > 0 {
 				body["pageSize"] = n
 			}
-			return backendResult(s.Backend.TextSearch(ctx, h, str(args, "objectType"), body)), nil
+			return backendResult(backend.TextSearch(ctx, h, str(args, "objectType"), body)), nil
 		case ToolSemanticSearch:
 			if k := intArg(args, "k"); k > 0 {
 				body["k"] = k
 			}
-			return backendResult(s.Backend.SemanticSearch(ctx, h, str(args, "objectType"), body)), nil
+			return backendResult(backend.SemanticSearch(ctx, h, str(args, "objectType"), body)), nil
 		default:
 			if n := intArg(args, "pageSize"); n > 0 {
 				body["pageSize"] = n
@@ -533,7 +561,7 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 			if vw, ok := args["vectorWeight"]; ok {
 				body["vectorWeight"] = vw
 			}
-			return backendResult(s.Backend.HybridSearch(ctx, h, str(args, "objectType"), body)), nil
+			return backendResult(backend.HybridSearch(ctx, h, str(args, "objectType"), body)), nil
 		}
 	case ToolValidate:
 		at := ont.ActionTypes[str(args, "action")]
@@ -544,18 +572,18 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 		if params == nil {
 			params = map[string]any{}
 		}
-		return backendResult(s.Backend.Validate(ctx, h, at.APIName, params)), nil
+		return backendResult(backend.Validate(ctx, h, at.APIName, params)), nil
 	}
 	if strings.HasPrefix(name, functionPrefix) {
 		ft := ont.FunctionTypes[strings.TrimPrefix(name, functionPrefix)]
 		if ft != nil && ft.AI.ExposeToAgents {
-			return backendResult(s.Backend.ExecuteFunction(ctx, h, ft.APIName, args)), nil
+			return backendResult(backend.ExecuteFunction(ctx, h, ft.APIName, args)), nil
 		}
 	}
 	if strings.HasPrefix(name, actionPrefix) {
 		at := ont.ActionTypes[strings.TrimPrefix(name, actionPrefix)]
 		if at != nil && at.AI.ExposeToAgents {
-			return s.runAction(ctx, h, p, at, name, args, inputs, state, caps)
+			return s.runAction(ctx, backend, h, p, at, name, args, inputs, state, caps)
 		}
 	}
 	return nil, &protoErr{Code: CodeInvalidParams, Message: "unknown tool: " + name}
@@ -567,11 +595,11 @@ const confirmKey = "confirm"
 // Round-Trip Request: the first call validates and returns an elicitation the client shows to the
 // user; the retry carries the user's answer plus the signed requestState, which binds the
 // confirmation to this caller, tool and exact arguments and doubles as the idempotency key.
-func (s *Server) runAction(ctx context.Context, h http.Header, p auth.Principal, at *spec.ActionType, tool string,
+func (s *Server) runAction(ctx context.Context, backend *Backend, h http.Header, p auth.Principal, at *spec.ActionType, tool string,
 	args map[string]any, inputs map[string]json.RawMessage, state string, caps map[string]json.RawMessage) (map[string]any, *protoErr) {
 
 	if !at.AI.RequireHumanConfirmation {
-		return backendResult(s.Backend.Apply(ctx, h, at.APIName, args, "")), nil
+		return backendResult(backend.Apply(ctx, h, at.APIName, args, "")), nil
 	}
 	if _, ok := caps["elicitation"]; !ok && state == "" {
 		return nil, &protoErr{Code: CodeMissingClientCapability,
@@ -583,7 +611,7 @@ func (s *Server) runAction(ctx context.Context, h http.Header, p auth.Principal,
 	}
 	if state == "" {
 		// Validate first so the user is never asked to approve something that would fail anyway.
-		if out, err := s.Backend.Validate(ctx, h, at.APIName, args); err != nil {
+		if out, err := backend.Validate(ctx, h, at.APIName, args); err != nil {
 			return backendResult(out, err), nil
 		}
 		token, _ := newState(s.ConfirmSecret, tool, args, p.ID, s.now())
@@ -618,7 +646,7 @@ func (s *Server) runAction(ctx context.Context, h http.Header, p auth.Principal,
 	if answer.Action != "accept" || !answer.Content.Confirm {
 		return textResult("The user did not confirm the action; nothing was changed.", map[string]any{"status": "DECLINED"}, false), nil
 	}
-	return backendResult(s.Backend.Apply(ctx, h, at.APIName, args, "mcp-"+st.Nonce)), nil
+	return backendResult(backend.Apply(ctx, h, at.APIName, args, "mcp-"+st.Nonce)), nil
 }
 
 func confirmMessage(at *spec.ActionType, args map[string]any) string {
@@ -640,13 +668,13 @@ func confirmMessage(at *spec.ActionType, args map[string]any) string {
 	return b.String()
 }
 
-func (s *Server) proposeScenario(ctx context.Context, h http.Header, p auth.Principal, tool string,
+func (s *Server) proposeScenario(ctx context.Context, backend *Backend, h http.Header, p auth.Principal, tool string,
 	args map[string]any, inputs map[string]json.RawMessage, state string, caps map[string]json.RawMessage) (map[string]any, *protoErr) {
 
 	scenarioID := str(args, "scenarioId")
 	commitNow, _ := args["commitNow"].(bool)
 	if !commitNow {
-		return backendResult(s.Backend.ProposeScenario(ctx, h, scenarioID)), nil
+		return backendResult(backend.ProposeScenario(ctx, h, scenarioID)), nil
 	}
 	if _, ok := caps["elicitation"]; !ok && state == "" {
 		return nil, &protoErr{Code: CodeMissingClientCapability,
@@ -657,12 +685,12 @@ func (s *Server) proposeScenario(ctx context.Context, h http.Header, p auth.Prin
 		return textResult("committing a scenario requires human confirmation, but the server has no confirmation secret configured", nil, true), nil
 	}
 	if state == "" {
-		detail, err := s.Backend.GetScenario(ctx, h, scenarioID)
+		detail, err := backend.GetScenario(ctx, h, scenarioID)
 		if err != nil {
 			return backendResult(detail, err), nil
 		}
 		if st, _ := detail["status"].(string); st == "OPEN" {
-			if propOut, perr := s.Backend.ProposeScenario(ctx, h, scenarioID); perr != nil {
+			if propOut, perr := backend.ProposeScenario(ctx, h, scenarioID); perr != nil {
 				return backendResult(propOut, perr), nil
 			}
 			detail["status"] = "PENDING_APPROVAL"
@@ -699,7 +727,7 @@ func (s *Server) proposeScenario(ctx context.Context, h http.Header, p auth.Prin
 		return textResult("The user did not approve committing the scenario; it remains PENDING_APPROVAL.",
 			map[string]any{"status": "DECLINED", "scenarioId": scenarioID}, false), nil
 	}
-	return backendResult(s.Backend.CommitScenario(ctx, h, scenarioID)), nil
+	return backendResult(backend.CommitScenario(ctx, h, scenarioID)), nil
 }
 
 func formatScenarioDiff(detail map[string]any) string {
@@ -747,7 +775,7 @@ func scenarioConfirmMessage(scenarioID string, detail map[string]any) string {
 	return "An AI agent proposes committing Scenario \"" + scenarioID + "\" to live baseline data.\n\n" + formatScenarioDiff(detail)
 }
 
-func (s *Server) upgradeScenario(ctx context.Context, ont *spec.CompiledOntology, h http.Header, p auth.Principal, tool string,
+func (s *Server) upgradeScenario(ctx context.Context, backend *Backend, ont *spec.CompiledOntology, h http.Header, p auth.Principal, tool string,
 	args map[string]any, inputs map[string]json.RawMessage, state string, caps map[string]json.RawMessage) (map[string]any, *protoErr) {
 
 	scenarioID := str(args, "scenarioId")
@@ -760,7 +788,7 @@ func (s *Server) upgradeScenario(ctx context.Context, ont *spec.CompiledOntology
 		return textResult("upgrading a scenario version requires human confirmation, but the server has no confirmation secret configured", nil, true), nil
 	}
 	if state == "" {
-		detail, err := s.Backend.GetScenario(ctx, h, scenarioID)
+		detail, err := backend.GetScenario(ctx, h, scenarioID)
 		if err != nil {
 			return backendResult(detail, err), nil
 		}
@@ -799,5 +827,5 @@ func (s *Server) upgradeScenario(ctx context.Context, ont *spec.CompiledOntology
 		return textResult("The user declined adapting the scenario to the newer ontology version.",
 			map[string]any{"status": "DECLINED", "scenarioId": scenarioID}, false), nil
 	}
-	return backendResult(s.Backend.UpgradeScenario(ctx, h, scenarioID)), nil
+	return backendResult(backend.UpgradeScenario(ctx, h, scenarioID)), nil
 }

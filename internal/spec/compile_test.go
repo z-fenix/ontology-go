@@ -96,8 +96,8 @@ func TestExampleOntologyIsValid(t *testing.T) {
 		t.Errorf("assignWorkOrder criteria = %d, want 2", len(assign.SubmissionCriteria))
 	}
 	ac := ont.ObjectTypes["Aircraft"]
-	if ac.TableName != "obj.aircraft" {
-		t.Errorf("table = %q", ac.TableName)
+	if ac.TableName != "obj.mro__aircraft" {
+		t.Errorf("table = %q, want obj.mro__aircraft", ac.TableName)
 	}
 	if col := ac.Properties["flightHours"].Column; col != "total_fh" {
 		t.Errorf("flightHours column = %q, want total_fh", col)

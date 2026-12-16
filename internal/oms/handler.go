@@ -69,8 +69,12 @@ func (h *Handler) Routes() http.Handler {
 	r := chi.NewRouter()
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	r.With(h.authenticate).Get("/api/v1/ontologies", h.listOntologies)
+	r.With(h.authenticate).Get("/api/v1/runtimes", h.listAllRuntimes)
 	r.Route("/api/v1/ontologies/{ont}", func(r chi.Router) {
 		r.Use(h.authenticate)
+		r.Get("/runtimes", h.listOntologyRuntimes)
+		r.Put("/runtimes/{name}", h.requireOwner(h.upsertRuntime))
+		r.Delete("/runtimes/{name}", h.requireOwner(h.deleteRuntime))
 		r.Post("/versions", h.requireOwner(h.publish))
 		r.Get("/versions", h.listVersions)
 		r.Get("/versions/{v}", h.getVersion)

@@ -22,7 +22,7 @@ actionType:
     - expr: 'dataClassification != "L4_CORE" || l4Approved == true'
       message: D01 拦截：L4 核心级机密数据默认禁止交由智能体处理，必须单独审批后才可提交
   function:
-    runtime: go
+    runtime: enterprise_fn
     ref: createWorkbenchTask
   ai:
     exposeToAgents: true

@@ -2,6 +2,7 @@ import { Callout, Intent, Spinner } from "@blueprintjs/core";
 import { useCallback, useEffect, useState } from "react";
 import { getCompiledOntology, listOntologies, listScenarios, type SessionConfig } from "./api";
 import { FoundryShell, type FoundryAppKey } from "./components/FoundryShell";
+import { AipAgentStudioView } from "./modules/AipAgentStudioView";
 import { ObjectExplorerView } from "./modules/ObjectExplorerView";
 import { OntologyManagerView } from "./modules/OntologyManagerView";
 import { PlatformMonitorView } from "./modules/PlatformMonitorView";
@@ -126,6 +127,17 @@ export function App() {
           initialSeed={vertexSeedHint}
           onActivateScenario={(scnId) => setSession((prev) => ({ ...prev, scenarioId: scnId }))}
           onScenariosChanged={setScenarios}
+        />
+      )}
+
+      {activeCompiled && activeApp === "agent-studio" && (
+        <AipAgentStudioView
+          ontology={activeCompiled}
+          session={session}
+          onActivateScenario={(scnId) => {
+            setSession((prev) => ({ ...prev, scenarioId: scnId }));
+            setActiveApp("vertex");
+          }}
         />
       )}
 

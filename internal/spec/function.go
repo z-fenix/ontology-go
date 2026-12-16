@@ -107,7 +107,8 @@ type FunctionType struct {
 	Parameters  map[string]*FunctionParam `json:"parameters"`
 	ParamOrder  []string                  `json:"paramOrder"`
 	Output      FunctionOutput            `json:"output"`
-	Function    ActionFunction            `json:"function"`
+	Function    ActionFunction            `json:"function,omitempty"`
+	Expression  string                    `json:"expression,omitempty"` // optional declarative CEL expression (mutually exclusive with Function)
 	Webhooks    []string                  `json:"webhooks,omitempty"`
 	AI          FunctionAI                `json:"ai"`
 	Pos         SourcePos                 `json:"-"`

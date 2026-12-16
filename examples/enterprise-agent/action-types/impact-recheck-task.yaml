@@ -10,7 +10,7 @@ actionType:
     newRuleId:        { type: string }
     forceExpandAll:   { type: boolean, default: false }
   function:
-    runtime: go
+    runtime: enterprise_fn
     ref: impactRecheckTask
   permission:
     relation: viewer

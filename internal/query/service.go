@@ -108,10 +108,11 @@ type Service struct {
 	// ApproverGroups may query PENDING_APPROVAL scenarios created by other principals.
 	ApproverGroups []string
 
-	// Functions, Runtimes, and Webhooks serve governed read-only FunctionType executions.
-	Functions *QueryFunctionRegistry
-	Runtimes  map[string]*action.RemoteRuntime
-	Webhooks  *webhook.Executor
+	// Functions, Runtimes, RuntimeResolver, and Webhooks serve governed read-only FunctionType executions.
+	Functions       *QueryFunctionRegistry
+	Runtimes        map[string]*action.RemoteRuntime
+	RuntimeResolver func(ontology, runtimeName string) *action.RemoteRuntime
+	Webhooks        *webhook.Executor
 }
 
 // ObjectView is an object as returned to a caller.

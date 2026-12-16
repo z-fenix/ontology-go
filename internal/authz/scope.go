@@ -91,12 +91,14 @@ func (f *OpenFGA) ReadDirectObjects(ctx context.Context, user, relation, objectT
 	if err != nil {
 		return nil, false, err
 	}
-	url := fmt.Sprintf("%s/stores/%s/read", strings.TrimRight(f.APIURL, "/"), f.StoreID)
+	storeID, _ := f.storeAndModelFor(ctx)
+	url := fmt.Sprintf("%s/stores/%s/read", strings.TrimRight(f.APIURL, "/"), storeID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(reqBody))
 	if err != nil {
 		return nil, false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	f.setAuth(req)
 	client := f.HTTP
 	if client == nil {
 		client = http.DefaultClient
@@ -130,31 +132,27 @@ func (f *OpenFGA) ReadDirectObjects(ctx context.Context, user, relation, objectT
 }
 
 // LoadModel fetches and parses the authorization model configured on f (or the store's latest model
-// when f.ModelID is empty, recording that ID on f.ModelID).
+// when f.ModelID is empty, without permanently pinning f.ModelID so model updates remain live).
 func (f *OpenFGA) LoadModel(ctx context.Context) (*Model, error) {
-	adm := &Admin{APIURL: f.APIURL, HTTP: f.HTTP}
-	if f.ModelID != "" {
+	storeID, modelID := f.storeAndModelFor(ctx)
+	adm := &Admin{APIURL: f.APIURL, Token: f.Token, HTTP: f.HTTP}
+	if modelID != "" {
 		var resp struct {
 			AuthorizationModel json.RawMessage `json:"authorization_model"`
 		}
-		if err := adm.do(ctx, http.MethodGet, "/stores/"+f.StoreID+"/authorization-models/"+f.ModelID, nil, &resp); err != nil {
+		if err := adm.do(ctx, http.MethodGet, "/stores/"+storeID+"/authorization-models/"+modelID, nil, &resp); err != nil {
 			return nil, err
 		}
 		return ParseModel(resp.AuthorizationModel)
 	}
-	id, raw, err := adm.LatestModel(ctx, f.StoreID)
+	_, raw, err := adm.LatestModel(ctx, storeID)
 	if err != nil {
 		return nil, err
 	}
 	if len(raw) == 0 {
-		return nil, fmt.Errorf("openfga store %s has no authorization model", f.StoreID)
+		return nil, fmt.Errorf("openfga store %s has no authorization model", storeID)
 	}
-	m, err := ParseModel(raw)
-	if err != nil {
-		return nil, err
-	}
-	f.ModelID = id
-	return m, nil
+	return ParseModel(raw)
 }
 
 // ScopeResolver compiles OpenFGA relations into SQL-ready ScopePred trees using upper-level scope

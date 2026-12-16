@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/acme/ontology/internal/attachment"
@@ -40,8 +41,10 @@ type Engine struct {
 	SyncWait time.Duration
 	// StaleRetries is how many times a STALE_OBJECT conflict is retried from step 4 (default 1).
 	StaleRetries int
-	// Runtimes holds out-of-process function runtimes by name (typescript, python).
+	// Runtimes holds static out-of-process function runtimes by name (typescript, python, etc.).
 	Runtimes map[string]*RemoteRuntime
+	// RuntimeResolver, when set, dynamically resolves (ontology, runtimeName) from OMS / env registry.
+	RuntimeResolver func(ontology, runtimeName string) *RemoteRuntime
 	// Visible, when set, lets function reads filter Find results by the actor's visible set
 	// (OpenFGA ListObjects) instead of one Check per object.
 	Visible *authz.VisibleSets
@@ -54,6 +57,43 @@ type Engine struct {
 	// Webhooks, when set, replays queued WRITEBACK webhooks during Scenario Commit (with reverse compensation)
 	// and serves declarative webhook egress callbacks for read-only FunctionTypes.
 	Webhooks *webhook.Executor
+	// Clearances enforces property-level sensitivity redaction before passing objects into action functions.
+	Clearances authz.Clearances
+
+	celMu    sync.RWMutex
+	celCache map[string]*compiledActionExpr
+}
+
+type compiledActionExpr struct {
+	env      *expr.Env
+	criteria []*expr.Program
+}
+
+func (e *Engine) compiledAction(ont *spec.CompiledOntology, at *spec.ActionType) (*expr.Env, []*expr.Program, error) {
+	key := fmt.Sprintf("%s/%d/%s/%s", ont.APIName, ont.Version, ont.Checksum, at.APIName)
+	e.celMu.RLock()
+	cached := e.celCache[key]
+	e.celMu.RUnlock()
+	if cached != nil {
+		return cached.env, cached.criteria, nil
+	}
+	env, err := expr.NewEnv(at)
+	if err != nil {
+		return nil, nil, err
+	}
+	criteria := make([]*expr.Program, len(at.SubmissionCriteria))
+	for i, c := range at.SubmissionCriteria {
+		if criteria[i], err = env.Compile(c.Expr); err != nil {
+			return nil, nil, fmt.Errorf("criterion %d of %s does not compile: %w", i, at.APIName, err)
+		}
+	}
+	e.celMu.Lock()
+	if e.celCache == nil {
+		e.celCache = map[string]*compiledActionExpr{}
+	}
+	e.celCache[key] = &compiledActionExpr{env: env, criteria: criteria}
+	e.celMu.Unlock()
+	return env, criteria, nil
 }
 
 func (e *Engine) loader(ctx context.Context) ObjectLoader {
@@ -193,15 +233,9 @@ func (e *Engine) apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	if err != nil {
 		return nil, err
 	}
-	env, err := expr.NewEnv(at)
+	env, criteria, err := e.compiledAction(ont, at)
 	if err != nil {
 		return nil, err
-	}
-	criteria := make([]*expr.Program, len(at.SubmissionCriteria))
-	for i, c := range at.SubmissionCriteria {
-		if criteria[i], err = env.Compile(c.Expr); err != nil {
-			return nil, fmt.Errorf("criterion %d of %s does not compile: %w", i, at.APIName, err)
-		}
 	}
 
 	retries := e.StaleRetries
@@ -317,7 +351,7 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 	}
 
 	// 9. post-edit validation
-	before, err := e.checkEdits(ctx, ont, edits, objs)
+	before, err := e.checkEdits(ctx, ont, edits, objs, req.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -350,12 +384,12 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 		return e.applyWriteback(ctx, in)
 	}
 
-	// 11. commit synchronously, then bind attachments and dispatch side effects
+	// 11. commit synchronously, then bind attachments (for non-PG test committers) and dispatch side effects
 	committed, err := e.Committer.Commit(ctx, in)
 	if err != nil {
 		return nil, err
 	}
-	if e.Attachments != nil {
+	if _, isPG := e.Committer.(*PGCommitter); !isPG && e.Attachments != nil {
 		_ = e.Attachments.BindEdits(ctx, ont, req.Actor.ID, edits)
 	}
 	e.dispatchSideEffects(ctx, committed.ActionRID, len(effects))
@@ -426,7 +460,14 @@ func (e *Engine) buildEdits(ctx context.Context, ont *spec.CompiledOntology, at 
 		return expandRules(ont, at, env, vars, rp, objs)
 	}
 	var fn Func
-	switch rt := e.Runtimes[at.Function.Runtime]; {
+	var rt *RemoteRuntime
+	if e.RuntimeResolver != nil {
+		rt = e.RuntimeResolver(ont.APIName, at.Function.Runtime)
+	}
+	if rt == nil && e.Runtimes != nil {
+		rt = e.Runtimes[at.Function.Runtime]
+	}
+	switch {
 	case at.Function.Runtime == "go" && e.Functions != nil:
 		f, ok := e.Functions.Lookup(at.Function.Ref)
 		if !ok {
@@ -437,18 +478,18 @@ func (e *Engine) buildEdits(ctx context.Context, ont *spec.CompiledOntology, at 
 		fn = rt.Func(ont, at.Function.Ref, at.Function.Webhooks...)
 	default:
 		return nil, apperr.New(http.StatusNotImplemented, "FUNCTION_RUNTIME_UNAVAILABLE",
-			"function runtime %q is not configured", at.Function.Runtime)
+			"function runtime %q is not configured for ontology %q", at.Function.Runtime, ont.APIName)
 	}
 	in := FuncInput{
 		Params: rp.values, Objects: map[string]*objstore.Object{}, Lists: map[string][]*objstore.Object{},
 		Reader: &scopedReader{ont: ont, loader: e.loader(ctx), e: e, actor: actor}, Actor: actor,
 	}
 	for name, ref := range rp.refs {
-		in.Objects[name] = objs[ref]
+		in.Objects[name] = e.redactObjectForActor(ctx, ont, actor, objs[ref])
 	}
 	for name, list := range rp.refLists {
 		for _, ref := range list {
-			in.Lists[name] = append(in.Lists[name], objs[ref])
+			in.Lists[name] = append(in.Lists[name], e.redactObjectForActor(ctx, ont, actor, objs[ref]))
 		}
 	}
 	edits, err := fn(ctx, in)
@@ -462,10 +503,10 @@ func (e *Engine) buildEdits(ctx context.Context, ont *spec.CompiledOntology, at 
 	return edits, nil
 }
 
-// checkEdits enforces types, constraints and required properties on the post-edit state, and
-// returns the pre-edit property snapshot of each modified/deleted object (for edits.object_edit.before).
+// checkEdits enforces types, constraints, target visibility, and required properties on the post-edit
+// state, and returns the pre-edit property snapshot of each modified/deleted object.
 func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, edits []objstore.Edit,
-	known map[objstore.ObjectRef]*objstore.Object) (map[objstore.ObjectRef]map[string]any, error) {
+	known map[objstore.ObjectRef]*objstore.Object, actor Actor) (map[objstore.ObjectRef]map[string]any, error) {
 
 	fail := func(format string, args ...any) error {
 		return apperr.New(http.StatusUnprocessableEntity, "EDIT_VALIDATION_FAILED", format, args...)
@@ -491,7 +532,19 @@ func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, edi
 	for k, v := range known {
 		current[k] = v
 	}
-	if len(missing) > 0 { // objects first touched by a function
+	if len(missing) > 0 { // objects first touched by a function — enforce caller authorization
+		for _, ref := range missing {
+			if ot := ont.ObjectTypes[ref.Type]; ot != nil && ot.Authz != nil && actor.ID != "" {
+				ok, aerr := e.allowed(ctx, actor, "viewer", ot.Authz.FGAType+":"+ref.PK)
+				if aerr != nil {
+					return nil, aerr
+				}
+				if !ok {
+					return nil, apperr.New(http.StatusForbidden, "PERMISSION_DENIED",
+						"not allowed to edit %s/%s", ref.Type, ref.PK)
+				}
+			}
+		}
 		loaded, err := e.loader(ctx).GetMany(ctx, ont, missing)
 		if err != nil {
 			return nil, err

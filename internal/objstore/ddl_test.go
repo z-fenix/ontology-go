@@ -35,7 +35,7 @@ func TestGenerateDDL(t *testing.T) {
 	if stmts[0] != `CREATE SCHEMA IF NOT EXISTS "obj"` {
 		t.Errorf("first statement = %q", stmts[0])
 	}
-	wo := findStmt(stmts, `CREATE TABLE IF NOT EXISTS "obj"."work_order"`)
+	wo := findStmt(stmts, `CREATE TABLE IF NOT EXISTS "obj"."mro__work_order"`)
 	if wo == "" {
 		t.Fatal("work_order table missing")
 	}
@@ -53,14 +53,14 @@ func TestGenerateDDL(t *testing.T) {
 	if strings.Contains(wo, "description_embedding") {
 		t.Error("vector property must not be stored in PostgreSQL")
 	}
-	tech := findStmt(stmts, `"obj"."technician" (`)
+	tech := findStmt(stmts, `"obj"."mro__technician" (`)
 	if !strings.Contains(tech, `"certifications" JSONB`) {
 		t.Errorf("array property should be JSONB:\n%s", tech)
 	}
-	if findStmt(stmts, `CREATE TABLE IF NOT EXISTS "obj"."link_aircraft_parts"`) == "" {
+	if findStmt(stmts, `CREATE TABLE IF NOT EXISTS "obj"."mro__link_aircraft_parts"`) == "" {
 		t.Error("M:N link table missing")
 	}
-	for _, idx := range []string{`"ix_work_order_tail_number"`, `"ix_work_order_technician_id"`, `"ix_link_aircraft_parts_to_pk"`} {
+	for _, idx := range []string{`"ix_mro__work_order_tail_number"`, `"ix_mro__work_order_technician_id"`, `"ix_mro__link_aircraft_parts_to_pk"`} {
 		if findStmt(stmts, idx) == "" {
 			t.Errorf("index %s missing", idx)
 		}
@@ -80,11 +80,11 @@ func TestPlanDDLAddColumn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `ALTER TABLE "obj"."aircraft" ADD COLUMN IF NOT EXISTS "registered_at" TIMESTAMPTZ`
+	want := `ALTER TABLE "obj"."mro__aircraft" ADD COLUMN IF NOT EXISTS "registered_at" TIMESTAMPTZ`
 	if findStmt(stmts, want) == "" {
 		t.Errorf("missing %q in %v", want, stmts)
 	}
-	if findStmt(stmts, "CREATE TABLE IF NOT EXISTS \"obj\".\"aircraft\"") != "" {
+	if findStmt(stmts, "CREATE TABLE IF NOT EXISTS \"obj\".\"mro__aircraft\"") != "" {
 		t.Error("existing table must not be re-created")
 	}
 }
@@ -120,7 +120,7 @@ func TestPostGISGeoPointDDLAndGiSTIndex(t *testing.T) {
 	if stmts[0] != "CREATE EXTENSION IF NOT EXISTS postgis" {
 		t.Fatalf("expected PostGIS extension statement first, got %q", stmts[0])
 	}
-	acTbl := findStmt(stmts, `CREATE TABLE IF NOT EXISTS "obj"."aircraft"`)
+	acTbl := findStmt(stmts, `CREATE TABLE IF NOT EXISTS "obj"."mro__aircraft"`)
 	if !strings.Contains(acTbl, `"coords" GEOGRAPHY(Point, 4326)`) {
 		t.Errorf("expected native GEOGRAPHY(Point, 4326) column, got:\n%s", acTbl)
 	}

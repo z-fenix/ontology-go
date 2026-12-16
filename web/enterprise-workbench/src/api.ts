@@ -3,6 +3,7 @@ import type { ObjectView, Persona, PlatformMetricsOutput } from "./types";
 const QUERY_URL = "/query";
 const ACTION_URL = "/action";
 const WB_URL = "/wb";
+const AGENT_URL = "/agent";
 export const ONTOLOGY = "enterprise_agent";
 
 export function authHeaders(persona: Persona, extra?: Record<string, string>): Record<string, string> {
@@ -220,4 +221,193 @@ export function mutatePermission(
     method: "POST",
     body: { op, userId, relation, object },
   });
+}
+
+// ---------- Unified AI Agent Runtime (:8086 — Multi-Turn SSE, CoW Scenario, Cross-Role Approvals) ----------
+
+export interface AgentSession {
+  sessionId: string;
+  parentSessionId?: string;
+  forkedFromSessionId?: string;
+  ontology: string;
+  taskId?: string;
+  actorId: string;
+  permissionMode: "plan" | "default" | "auto_safe";
+  providerName?: string;
+  modelName?: string;
+  activeScenarioId?: string;
+  status: string;
+  title: string;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalCacheReadTokens: number;
+  totalCostCny: number;
+  updatedAt: string;
+}
+
+export interface AgentContentBlock {
+  type: "text" | "thinking" | "tool_use" | "tool_result";
+  text?: string;
+  thinking?: string;
+  toolUseId?: string;
+  toolName?: string;
+  toolInput?: Record<string, unknown>;
+  toolOutput?: string;
+  isError?: boolean;
+  spillRef?: string;
+}
+
+export interface AgentMessage {
+  messageId: string;
+  seq: number;
+  role: string;
+  content: AgentContentBlock[];
+  isCompactionBoundary?: boolean;
+  createdAt: string;
+}
+
+export interface AgentApproval {
+  approvalId: string;
+  sessionId: string;
+  ontology: string;
+  taskId?: string;
+  requesterId: string;
+  requiredApproverRole?: string;
+  kind: string;
+  title: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  diff?: Record<string, unknown>;
+  status: "PENDING" | "APPROVED" | "REJECTED" | "EXPIRED";
+  decidedBy?: string;
+  decisionNote?: string;
+  createdAt: string;
+}
+
+export interface AgentStreamEvent {
+  eventId: number;
+  sessionId: string;
+  type: string;
+  payload: Record<string, unknown>;
+}
+
+export function createAgentSession(
+  persona: Persona,
+  opts: { taskId?: string; permissionMode?: "plan" | "default" | "auto_safe"; title?: string },
+): Promise<AgentSession> {
+  return reqJson<AgentSession>(AGENT_URL, `/api/v1/agent/sessions`, persona, {
+    method: "POST",
+    body: {
+      ontology: ONTOLOGY,
+      taskId: opts.taskId ?? "",
+      surface: "web_workbench",
+      toolDomain: "business",
+      permissionMode: opts.permissionMode ?? "default",
+      title: opts.title ?? "",
+    },
+  });
+}
+
+export async function listAgentSessions(persona: Persona, taskId?: string): Promise<AgentSession[]> {
+  const q = new URLSearchParams({ ontology: ONTOLOGY });
+  if (taskId) q.set("taskId", taskId);
+  const res = await reqJson<{ sessions?: AgentSession[] }>(AGENT_URL, `/api/v1/agent/sessions?${q.toString()}`, persona);
+  return res.sessions ?? [];
+}
+
+export function getAgentSession(persona: Persona, sessionId: string) {
+  return reqJson<{
+    session: AgentSession;
+    messages: AgentMessage[];
+    toolCalls: Array<Record<string, unknown>>;
+    approvals: AgentApproval[];
+    subagents: AgentSession[];
+  }>(AGENT_URL, `/api/v1/agent/sessions/${encodeURIComponent(sessionId)}`, persona);
+}
+
+export function sendAgentMessage(
+  persona: Persona,
+  sessionId: string,
+  text: string,
+  permissionMode: "plan" | "default" | "auto_safe",
+) {
+  return reqJson<{ session: AgentSession; status: string }>(
+    AGENT_URL,
+    `/api/v1/agent/sessions/${encodeURIComponent(sessionId)}/messages`,
+    persona,
+    { method: "POST", body: { text, permissionMode, sync: false } },
+  );
+}
+
+export function abortAgentSession(persona: Persona, sessionId: string) {
+  return reqJson<Record<string, unknown>>(AGENT_URL, `/api/v1/agent/sessions/${encodeURIComponent(sessionId)}/abort`, persona, {
+    method: "POST",
+    body: {},
+  });
+}
+
+export function compactAgentSession(persona: Persona, sessionId: string) {
+  return reqJson<Record<string, unknown>>(AGENT_URL, `/api/v1/agent/sessions/${encodeURIComponent(sessionId)}/compact`, persona, {
+    method: "POST",
+    body: {},
+  });
+}
+
+export async function listAgentApprovals(persona: Persona, status?: string): Promise<AgentApproval[]> {
+  const q = new URLSearchParams({ ontology: ONTOLOGY });
+  if (status) q.set("status", status);
+  const res = await reqJson<{ approvals?: AgentApproval[] }>(AGENT_URL, `/api/v1/agent/approvals?${q.toString()}`, persona);
+  return res.approvals ?? [];
+}
+
+export function decideAgentApproval(persona: Persona, approvalId: string, approve: boolean, note = "") {
+  return reqJson<{ approval: AgentApproval; execution?: Record<string, unknown> }>(
+    AGENT_URL,
+    `/api/v1/agent/approvals/${encodeURIComponent(approvalId)}/decide`,
+    persona,
+    { method: "POST", body: { approve, note, sync: false } },
+  );
+}
+
+export function streamAgentEvents(
+  persona: Persona,
+  sessionId: string,
+  onEvent: (ev: AgentStreamEvent) => void,
+  afterEventId = 0,
+): AbortController {
+  const ctrl = new AbortController();
+  const headers = authHeaders(persona, { Accept: "text/event-stream" });
+  if (afterEventId > 0) headers["Last-Event-ID"] = String(afterEventId);
+  void (async () => {
+    try {
+      const resp = await fetch(`${AGENT_URL}/api/v1/agent/sessions/${encodeURIComponent(sessionId)}/events`, {
+        headers,
+        signal: ctrl.signal,
+      });
+      if (!resp.ok || !resp.body) return;
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.startsWith("data:")) continue;
+          const raw = line.slice(5).trim();
+          if (!raw) continue;
+          try {
+            onEvent(JSON.parse(raw) as AgentStreamEvent);
+          } catch {
+            // ignore malformed frame
+          }
+        }
+      }
+    } catch {
+      // aborted or disconnected
+    }
+  })();
+  return ctrl;
 }

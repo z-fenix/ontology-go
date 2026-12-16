@@ -113,6 +113,13 @@ func (g *Gateway) schemaFor(ont *spec.CompiledOntology) (*built, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Evict superseded schema versions for this ontology so the cache stays bounded.
+	prefix := ont.APIName + "/"
+	for k := range g.cached {
+		if strings.HasPrefix(k, prefix) {
+			delete(g.cached, k)
+		}
+	}
 	g.cached[key] = b
 	return b, nil
 }
