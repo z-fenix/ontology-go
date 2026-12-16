@@ -17,7 +17,7 @@ tags:
 - name: actions
   description: Run and validate actions.
 - name: scenarios
-  description: Copy-on-Write Scenario sandboxes for isolated multi-step simulation, review, and atomic commit (Spec M3).
+  description: Copy-on-Write Scenario sandboxes for isolated multi-step simulation, review, and atomic commit.
 - name: audit
   description: Action runs and their edits.
 - name: function-callbacks
@@ -553,13 +553,51 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: STALE_OBJECT, SCENARIO_SCHEMA_OUTDATED, SCENARIO_STATE_CONFLICT, or compensated WRITEBACK_FAILED.
+          description: STALE_OBJECT, SCENARIO_VERSION_CHANGED, SCENARIO_SCHEMA_OUTDATED, SCENARIO_STATE_CONFLICT, or compensated WRITEBACK_FAILED.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
         '424':
           description: WRITEBACK_FAILED on first external write-back.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/scenarios/{scenarioId}/upgrade:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: scenarioId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: upgradeScenario
+      summary: Explicitly confirm adapting an OPEN or PENDING_APPROVAL Scenario to the active ontology version
+      tags:
+      - scenarios
+      responses:
+        '200':
+          description: Upgraded Scenario metadata pinned to the active ontology version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScenarioMeta'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: SCENARIO_SCHEMA_OUTDATED or SCENARIO_STATE_CONFLICT.
           content:
             application/json:
               schema:

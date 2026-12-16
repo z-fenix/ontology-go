@@ -3,17 +3,21 @@ package indexer
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/parquet-go/parquet-go"
+	"github.com/twmb/franz-go/pkg/kfake"
+	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/spec"
@@ -57,119 +61,52 @@ objectType:
 	return ont
 }
 
-func TestKafkaSourceDebeziumWireProtocol(t *testing.T) {
-	ts := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
-	batch0, err := EncodeKafkaRecordBatch(10, KafkaCodecSnappy, []KafkaRecord{
+func TestKafkaSourceDebeziumWithFranzGo(t *testing.T) {
+	cluster, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(1, "mro.cdc"))
+	if err != nil {
+		t.Fatalf("kfake.NewCluster: %v", err)
+	}
+	defer cluster.Close()
+
+	ctx := context.Background()
+	prod, err := kgo.NewClient(
+		kgo.SeedBrokers(cluster.ListenAddrs()...),
+		kgo.ProducerBatchCompression(kgo.SnappyCompression()),
+	)
+	if err != nil {
+		t.Fatalf("kgo producer: %v", err)
+	}
+	defer prod.Close()
+
+	records := []*kgo.Record{
 		{
-			Key:       []byte(`{"id":"P-1"}`),
-			Value:     []byte(`{"payload":{"op":"c","after":{"part_id":"P-1","name":"Turbine Blade","qty":5},"source":{"schema":"public","table":"parts","ts_ms":1765879200000}}}`),
-			Timestamp: ts,
+			Topic: "mro.cdc",
+			Key:   []byte(`{"id":"P-1"}`),
+			Value: []byte(`{"payload":{"op":"c","after":{"part_id":"P-1","name":"Turbine Blade","qty":5},"source":{"schema":"public","table":"parts","ts_ms":1765879200000}}}`),
 		},
 		{
-			Key:       []byte(`{"id":"P-1"}`),
-			Value:     nil, // Kafka tombstone -> must be skipped cleanly
-			Timestamp: ts,
+			Topic: "mro.cdc",
+			Key:   []byte(`{"id":"P-1"}`),
+			Value: nil, // Kafka tombstone -> skipped cleanly
 		},
-	})
-	if err != nil {
-		t.Fatalf("EncodeKafkaRecordBatch snappy: %v", err)
-	}
-	batch1, err := EncodeKafkaRecordBatch(12, KafkaCodecGzip, []KafkaRecord{
 		{
-			Key:       []byte(`{"id":"P-2"}`),
-			Value:     []byte(`{"op":"d","before":{"part_id":"P-2","name":"Old Seal"},"source":{"table":"parts","ts_ms":1765879260000}}`),
-			Timestamp: ts.Add(time.Minute),
+			Topic: "mro.cdc",
+			Key:   []byte(`{"id":"P-2"}`),
+			Value: []byte(`{"op":"d","before":{"part_id":"P-2","name":"Old Seal"},"source":{"table":"parts","ts_ms":1765879260000}}`),
 		},
-	})
-	if err != nil {
-		t.Fatalf("EncodeKafkaRecordBatch gzip: %v", err)
 	}
-	recordSet := append(append([]byte{}, batch0...), batch1...)
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	if err := prod.ProduceSync(ctx, records...).FirstErr(); err != nil {
+		t.Fatalf("ProduceSync: %v", err)
 	}
-	defer ln.Close()
-	host, portStr, _ := net.SplitHostPort(ln.Addr().String())
-	portNum, _ := strconv.Atoi(portStr)
 
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func(c net.Conn) {
-				defer c.Close()
-				var reqLen int32
-				if err := binary.Read(c, binary.BigEndian, &reqLen); err != nil {
-					return
-				}
-				buf := make([]byte, reqLen)
-				if _, err := io.ReadFull(c, buf); err != nil {
-					return
-				}
-				apiKey := int16(binary.BigEndian.Uint16(buf[0:2]))
-				corrID := int32(binary.BigEndian.Uint32(buf[4:8]))
-
-				var resp bytes.Buffer
-				_ = binary.Write(&resp, binary.BigEndian, corrID)
-				switch apiKey {
-				case 3: // Metadata v1
-					_ = binary.Write(&resp, binary.BigEndian, int32(1)) // 1 broker
-					_ = binary.Write(&resp, binary.BigEndian, int32(1)) // node_id = 1
-					writeKafkaString(&resp, host)
-					_ = binary.Write(&resp, binary.BigEndian, int32(portNum))
-					_ = binary.Write(&resp, binary.BigEndian, int16(-1)) // rack = null
-					_ = binary.Write(&resp, binary.BigEndian, int32(1))  // controller_id
-					_ = binary.Write(&resp, binary.BigEndian, int32(1))  // 1 topic
-					_ = binary.Write(&resp, binary.BigEndian, int16(0))  // err = 0
-					writeKafkaString(&resp, "mro.cdc")
-					resp.WriteByte(0)                                   // is_internal = false
-					_ = binary.Write(&resp, binary.BigEndian, int32(1)) // 1 partition
-					_ = binary.Write(&resp, binary.BigEndian, int16(0)) // partition err = 0
-					_ = binary.Write(&resp, binary.BigEndian, int32(0)) // partition 0
-					_ = binary.Write(&resp, binary.BigEndian, int32(1)) // leader = 1
-					_ = binary.Write(&resp, binary.BigEndian, int32(0)) // replicas
-					_ = binary.Write(&resp, binary.BigEndian, int32(0)) // isr
-
-				case 2: // ListOffsets v1
-					_ = binary.Write(&resp, binary.BigEndian, int32(1))
-					writeKafkaString(&resp, "mro.cdc")
-					_ = binary.Write(&resp, binary.BigEndian, int32(1))
-					_ = binary.Write(&resp, binary.BigEndian, int32(0))
-					_ = binary.Write(&resp, binary.BigEndian, int16(0))
-					_ = binary.Write(&resp, binary.BigEndian, int64(-1))
-					_ = binary.Write(&resp, binary.BigEndian, int64(10)) // earliest offset = 10
-
-				case 1: // Fetch v4
-					_ = binary.Write(&resp, binary.BigEndian, int32(0)) // throttle_time_ms
-					_ = binary.Write(&resp, binary.BigEndian, int32(1)) // 1 topic
-					writeKafkaString(&resp, "mro.cdc")
-					_ = binary.Write(&resp, binary.BigEndian, int32(1))  // 1 partition
-					_ = binary.Write(&resp, binary.BigEndian, int32(0))  // partition 0
-					_ = binary.Write(&resp, binary.BigEndian, int16(0))  // err = 0
-					_ = binary.Write(&resp, binary.BigEndian, int64(13)) // high_watermark
-					_ = binary.Write(&resp, binary.BigEndian, int64(13)) // last_stable_offset
-					_ = binary.Write(&resp, binary.BigEndian, int32(-1)) // aborted_transactions = null
-					_ = binary.Write(&resp, binary.BigEndian, int32(len(recordSet)))
-					resp.Write(recordSet)
-				}
-
-				var framed bytes.Buffer
-				_ = binary.Write(&framed, binary.BigEndian, int32(resp.Len()))
-				framed.Write(resp.Bytes())
-				_, _ = c.Write(framed.Bytes())
-			}(conn)
-		}
-	}()
-
-	ks := &KafkaSource{Brokers: ParseKafkaBrokers("kafka://" + ln.Addr().String()), Topic: "mro.cdc"}
+	ks := &KafkaSource{
+		Brokers: ParseKafkaBrokers("kafka://" + strings.Join(cluster.ListenAddrs(), ",")),
+		Topic:   "mro.cdc",
+	}
 	offsets := map[int32]int64{}
 	var gotEvents []*ChangeEvent
 
-	n, err := ks.PollDebezium(context.Background(),
+	n, err := ks.PollDebezium(ctx,
 		func(_ context.Context, p int32) (int64, bool, error) {
 			off, ok := offsets[p]
 			return off, ok, nil
@@ -192,16 +129,68 @@ func TestKafkaSourceDebeziumWireProtocol(t *testing.T) {
 	if gotEvents[1].Op != "d" || gotEvents[1].Before["part_id"] != "P-2" {
 		t.Fatalf("unexpected event[1]: %+v", gotEvents[1])
 	}
-	if offsets[0] != 13 {
-		t.Fatalf("checkpointed next_offset = %d, want 13", offsets[0])
+	if offsets[0] != 3 {
+		t.Fatalf("checkpointed next_offset = %d, want 3", offsets[0])
+	}
+
+	// Subsequent poll with caught-up offset returns 0 events.
+	n2, err := ks.PollDebezium(ctx,
+		func(_ context.Context, p int32) (int64, bool, error) { return offsets[p], true, nil },
+		func(_ context.Context, _ int32, _ int64, _ []*ChangeEvent) error {
+			t.Fatal("caught-up partition should not emit new events")
+			return nil
+		},
+	)
+	if err != nil || n2 != 0 {
+		t.Fatalf("second PollDebezium = (%d, %v), want (0, nil)", n2, err)
 	}
 }
 
-func TestMySQLSourceWireProtocol(t *testing.T) {
+func computeCachingSHA2(password string, scramble []byte) []byte {
+	h1 := sha256.Sum256([]byte(password))
+	h2 := sha256.Sum256(h1[:])
+	sh := sha256.New()
+	sh.Write(h2[:])
+	sh.Write(scramble)
+	h3 := sh.Sum(nil)
+	out := make([]byte, 32)
+	for i := 0; i < 32; i++ {
+		out[i] = h1[i] ^ h3[i]
+	}
+	return out
+}
+
+func encodeMySQLColumnDef(name string, colType byte) []byte {
+	var b bytes.Buffer
+	writeLV := func(s string) {
+		b.WriteByte(byte(len(s)))
+		b.WriteString(s)
+	}
+	writeLV("def")
+	writeLV("erp")
+	writeLV("parts")
+	writeLV("parts")
+	writeLV(name)
+	writeLV(name)
+	b.WriteByte(0x0c)                                      // length of fixed-length fields
+	_ = binary.Write(&b, binary.LittleEndian, uint16(45))  // utf8mb4
+	_ = binary.Write(&b, binary.LittleEndian, uint32(255)) // column length
+	b.WriteByte(colType)                                   // column type (0xfd = VAR_STRING)
+	_ = binary.Write(&b, binary.LittleEndian, uint16(0))   // flags
+	b.WriteByte(0)                                         // decimals
+	_ = binary.Write(&b, binary.LittleEndian, uint16(0))   // filler
+	return b.Bytes()
+}
+
+func TestMySQLSourceDriverEndToEnd(t *testing.T) {
 	ont := connectorTestOntology(t)
 	plan, err := planFor(ont.ObjectTypes["Part"])
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if cfg, err := ParseMySQLDriverConfig("mysql://erp_reader:pw@db.internal:3307/erp"); err != nil || cfg.Addr != "db.internal:3307" || cfg.DBName != "erp" {
+		t.Fatalf("ParseMySQLDriverConfig URL = %+v, err=%v", cfg, err)
 	}
 
 	scramble := []byte("12345678901234567890")
@@ -211,6 +200,13 @@ func TestMySQLSourceWireProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
+
+	const (
+		capProtocol41       uint32 = 0x00000200
+		capSecureConnection uint32 = 0x00008000
+		capPluginAuth       uint32 = 0x00080000
+		capConnectWithDB    uint32 = 0x00000008
+	)
 
 	writePkt := func(c net.Conn, seq byte, payload []byte) {
 		l := len(payload)
@@ -250,26 +246,24 @@ func TestMySQLSourceWireProtocol(t *testing.T) {
 			}
 			go func(c net.Conn) {
 				defer c.Close()
-				// Send Initial Handshake v10 with caching_sha2_password
 				var greet bytes.Buffer
-				greet.WriteByte(10) // protocol v10
+				greet.WriteByte(10)
 				greet.WriteString("8.0.36-ontology-mock\x00")
 				_ = binary.Write(&greet, binary.LittleEndian, uint32(42))
 				greet.Write(scramble[:8])
 				greet.WriteByte(0)
-				caps := mysqlCapProtocol41 | mysqlCapSecureConnection | mysqlCapPluginAuth | mysqlCapConnectWithDB
+				caps := capProtocol41 | capSecureConnection | capPluginAuth | capConnectWithDB
 				_ = binary.Write(&greet, binary.LittleEndian, uint16(caps&0xffff))
-				greet.WriteByte(45) // utf8mb4
+				greet.WriteByte(45)
 				_ = binary.Write(&greet, binary.LittleEndian, uint16(0x0002))
 				_ = binary.Write(&greet, binary.LittleEndian, uint16(caps>>16))
-				greet.WriteByte(21) // auth_plugin_data_len
+				greet.WriteByte(21)
 				greet.Write(make([]byte, 10))
 				greet.Write(scramble[8:20])
 				greet.WriteByte(0)
 				greet.WriteString("caching_sha2_password\x00")
 				writePkt(c, 0, greet.Bytes())
 
-				// Read HandshakeResponse41 and verify password hash!
 				resp, seq, err := readPkt(c)
 				if err != nil || len(resp) < 34 {
 					return
@@ -281,12 +275,11 @@ func TestMySQLSourceWireProtocol(t *testing.T) {
 				authLen := int(resp[pos])
 				pos++
 				gotAuth := resp[pos : pos+authLen]
-				wantAuth := computeMySQLAuth("caching_sha2_password", password, scramble)
+				wantAuth := computeCachingSHA2(password, scramble)
 				if user != "erp_reader" || !bytes.Equal(gotAuth, wantAuth) {
 					writePkt(c, seq+1, []byte{0xff, 0x15, 0x04, '#', '2', '8', '0', '0', '0', 'A', 'c', 'c', 'e', 's', 's', ' ', 'd', 'e', 'n', 'i', 'e', 'd'})
 					return
 				}
-				// Fast-auth success (0x01 0x03) followed by OK (0x00)
 				writePkt(c, seq+1, []byte{0x01, 0x03})
 				writePkt(c, seq+2, []byte{0x00, 0, 0, 2, 0, 0, 0})
 
@@ -295,18 +288,22 @@ func TestMySQLSourceWireProtocol(t *testing.T) {
 					if err != nil || len(cmd) == 0 || cmd[0] == 0x01 {
 						return
 					}
-					sql := string(cmd[1:])
-					if strings.HasPrefix(sql, "SET SESSION") {
+					if cmd[0] == 0x0e { // COM_PING
 						writePkt(c, cseq+1, []byte{0x00, 0, 0, 2, 0, 0, 0})
 						continue
 					}
-					if strings.Contains(sql, "aircraft_parts") {
+					sqlText := string(cmd[1:])
+					if strings.HasPrefix(strings.ToUpper(sqlText), "SET ") {
+						writePkt(c, cseq+1, []byte{0x00, 0, 0, 2, 0, 0, 0})
+						continue
+					}
+					if strings.Contains(sqlText, "aircraft_parts") {
 						s := cseq + 1
 						writePkt(c, s, []byte{2})
 						s++
-						writePkt(c, s, []byte("col1"))
+						writePkt(c, s, encodeMySQLColumnDef("tail_no", 0xfd))
 						s++
-						writePkt(c, s, []byte("col2"))
+						writePkt(c, s, encodeMySQLColumnDef("part_id", 0xfd))
 						s++
 						writePkt(c, s, []byte{0xfe, 0, 0, 2, 0})
 						s++
@@ -315,12 +312,11 @@ func TestMySQLSourceWireProtocol(t *testing.T) {
 						writePkt(c, s, []byte{0xfe, 0, 0, 2, 0})
 						continue
 					}
-					// 6 columns: part_id, name, qty, unit_price, active, updated_at
 					s := cseq + 1
 					writePkt(c, s, []byte{6})
 					s++
 					for i := 0; i < 6; i++ {
-						writePkt(c, s, []byte(fmt.Sprintf("c%d", i)))
+						writePkt(c, s, encodeMySQLColumnDef(fmt.Sprintf("c%d", i), 0xfd))
 						s++
 					}
 					writePkt(c, s, []byte{0xfe, 0, 0, 2, 0})
@@ -343,6 +339,8 @@ func TestMySQLSourceWireProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer ms.Close()
+
 	rows, err := ms.ReadPage(context.Background(), plan, "", 100)
 	if err != nil {
 		t.Fatalf("MySQL ReadPage: %v", err)
@@ -365,6 +363,28 @@ func TestMySQLSourceWireProtocol(t *testing.T) {
 	}
 }
 
+type testParquetPartRow struct {
+	PartID    string    `parquet:"part_id"`
+	Name      string    `parquet:"name"`
+	Qty       *int32    `parquet:"qty,optional"`
+	UnitPrice *float64  `parquet:"unit_price,optional"`
+	Active    bool      `parquet:"active"`
+	UpdatedAt time.Time `parquet:"updated_at,timestamp(millisecond)"`
+}
+
+func writeTestParquetFile(t *testing.T, rows []testParquetPartRow, opt parquet.WriterOption) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := parquet.NewGenericWriter[testParquetPartRow](&buf, opt)
+	if _, err := w.Write(rows); err != nil {
+		t.Fatalf("parquet write: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("parquet close: %v", err)
+	}
+	return buf.Bytes()
+}
+
 func TestS3ParquetSourceEndToEnd(t *testing.T) {
 	ont := connectorTestOntology(t)
 	plan, err := planFor(ont.ObjectTypes["Part"])
@@ -372,29 +392,19 @@ func TestS3ParquetSourceEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cols := []ParquetColumnDef{
-		{Name: "part_id", PhysType: ParquetByteArray},
-		{Name: "name", PhysType: ParquetByteArray},
-		{Name: "qty", PhysType: ParquetInt32, Optional: true},
-		{Name: "unit_price", PhysType: ParquetDouble, Optional: true},
-		{Name: "active", PhysType: ParquetBoolean},
-		{Name: "updated_at", PhysType: ParquetInt64, TimestampMs: true},
-	}
 	t1 := time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC)
 	t2 := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
-	part1Bytes, err := WriteParquetBytes(cols, []map[string]any{
-		{"part_id": "P-10", "name": "Landing Gear Strut", "qty": 4, "unit_price": 18500.25, "active": true, "updated_at": t1},
-		{"part_id": "P-20", "name": "Brake Assembly", "qty": nil, "unit_price": 3200.0, "active": false, "updated_at": t2},
-	}, ParquetSnappy)
-	if err != nil {
-		t.Fatalf("WriteParquetBytes snappy: %v", err)
-	}
-	part2Bytes, err := WriteParquetBytes(cols, []map[string]any{
-		{"part_id": "P-30", "name": "APU Starter", "qty": 2, "unit_price": 9400.0, "active": true, "updated_at": t2},
-	}, ParquetGzip)
-	if err != nil {
-		t.Fatalf("WriteParquetBytes gzip: %v", err)
-	}
+	i32 := func(v int32) *int32 { return &v }
+	f64 := func(v float64) *float64 { return &v }
+
+	part1Bytes := writeTestParquetFile(t, []testParquetPartRow{
+		{PartID: "P-10", Name: "Landing Gear Strut", Qty: i32(4), UnitPrice: f64(18500.25), Active: true, UpdatedAt: t1},
+		{PartID: "P-20", Name: "Brake Assembly", Qty: nil, UnitPrice: f64(3200.0), Active: false, UpdatedAt: t2},
+	}, parquet.Compression(&parquet.Snappy))
+
+	part2Bytes := writeTestParquetFile(t, []testParquetPartRow{
+		{PartID: "P-30", Name: "APU Starter", Qty: i32(2), UnitPrice: f64(9400.0), Active: true, UpdatedAt: t2},
+	}, parquet.Compression(&parquet.Gzip))
 
 	objects := map[string][]byte{
 		"snapshots/parts/part-0000.parquet": part1Bytes,
@@ -415,7 +425,7 @@ func TestS3ParquetSourceEndToEnd(t *testing.T) {
 					items.WriteString("<Contents><Key>" + k + "</Key></Contents>")
 				}
 			}
-			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><IsTruncated>false</IsTruncated>`+items.String()+`</ListBucketResult>`)
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated>`+items.String()+`</ListBucketResult>`)
 			return
 		}
 		key := strings.TrimPrefix(r.URL.Path, "/mro-lake/")
@@ -424,6 +434,7 @@ func TestS3ParquetSourceEndToEnd(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(b)))
 		_, _ = w.Write(b)
 	}))
 	defer s3Srv.Close()

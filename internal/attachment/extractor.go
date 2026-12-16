@@ -13,7 +13,7 @@ import (
 	"unicode/utf8"
 )
 
-// TextExtractor extracts indexable plain text from BOUND attachments for vector(N) derivedFrom (Spec M3).
+// TextExtractor extracts indexable plain text from BOUND attachments for vector(N) derivedFrom.
 // Plain-text formats (.txt, .md, .csv, .json, .yaml, .xml, .html, .log, or text/*) are decoded directly;
 // binary formats (.pdf, .docx, images) are forwarded to ExtractorURL (ONTO_TEXT_EXTRACTOR_URL) when set.
 type TextExtractor struct {

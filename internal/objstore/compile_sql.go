@@ -542,11 +542,11 @@ func (b *builder) derivedHopJoin(rootMeta *tableMeta, rootAlias, linkPath string
 
 // CompileSearchSQL builds the parameterized SQL statement for SearchQuery (exported for SQL plan unit tests).
 func CompileSearchSQL(ont *spec.CompiledOntology, typ string, q SearchQuery) (string, []any, func(func(...any) error) (*Object, error), int, error) {
-	return CompileSearchSQLWithOpts(ont, typ, q, nil, false)
+	return CompileSearchSQLWithOverlay(ont, typ, q, nil)
 }
 
-// CompileSearchSQLWithOpts builds the parameterized SQL statement for SearchQuery with optional ScenarioOverlay and PostGIS flags.
-func CompileSearchSQLWithOpts(ont *spec.CompiledOntology, typ string, q SearchQuery, ov *ScenarioOverlay, postGIS bool) (string, []any, func(func(...any) error) (*Object, error), int, error) {
+// CompileSearchSQLWithOverlay builds the parameterized SQL statement for SearchQuery with an optional ScenarioOverlay.
+func CompileSearchSQLWithOverlay(ont *spec.CompiledOntology, typ string, q SearchQuery, ov *ScenarioOverlay) (string, []any, func(func(...any) error) (*Object, error), int, error) {
 	m, err := meta(ont, typ)
 	if err != nil {
 		return "", nil, nil, 0, err
@@ -561,7 +561,7 @@ func CompileSearchSQLWithOpts(ont *spec.CompiledOntology, typ string, q SearchQu
 	if q.Offset < 0 {
 		return "", nil, nil, 0, fmt.Errorf("%w: negative offset", ErrInvalidQuery)
 	}
-	b := &builder{ont: ont, vis: q.Vis, overlay: ov, postGIS: postGIS}
+	b := &builder{ont: ont, vis: q.Vis, overlay: ov}
 	rel, err := b.relationFrom(m)
 	if err != nil {
 		return "", nil, nil, 0, err
@@ -669,11 +669,11 @@ func buildMetricSelect(b *builder, resolveProp func(field string) (string, *spec
 
 // CompileAggregateSQL builds the parameterized SQL statement for AggQuery.
 func CompileAggregateSQL(ont *spec.CompiledOntology, typ string, q AggQuery) (string, []any, []*spec.Property, []metricCol, int, error) {
-	return CompileAggregateSQLWithOpts(ont, typ, q, nil, false)
+	return CompileAggregateSQLWithOverlay(ont, typ, q, nil)
 }
 
-// CompileAggregateSQLWithOpts builds the parameterized SQL statement for AggQuery with optional ScenarioOverlay and PostGIS flags.
-func CompileAggregateSQLWithOpts(ont *spec.CompiledOntology, typ string, q AggQuery, ov *ScenarioOverlay, postGIS bool) (string, []any, []*spec.Property, []metricCol, int, error) {
+// CompileAggregateSQLWithOverlay builds the parameterized SQL statement for AggQuery with an optional ScenarioOverlay.
+func CompileAggregateSQLWithOverlay(ont *spec.CompiledOntology, typ string, q AggQuery, ov *ScenarioOverlay) (string, []any, []*spec.Property, []metricCol, int, error) {
 	m, err := meta(ont, typ)
 	if err != nil {
 		return "", nil, nil, nil, 0, err
@@ -685,7 +685,7 @@ func CompileAggregateSQLWithOpts(ont *spec.CompiledOntology, typ string, q AggQu
 	if limit > MaxAggLimit {
 		limit = MaxAggLimit
 	}
-	b := &builder{ont: ont, vis: q.Vis, overlay: ov, postGIS: postGIS}
+	b := &builder{ont: ont, vis: q.Vis, overlay: ov}
 	rel, err := b.relationFrom(m)
 	if err != nil {
 		return "", nil, nil, nil, 0, err
@@ -797,11 +797,11 @@ func buildInterfaceUnionSQL(b *builder, it *spec.InterfaceType, types []string, 
 
 // CompileInterfaceSearchSQL builds the UNION ALL query returning globally sorted (_type, _pk) pairs.
 func CompileInterfaceSearchSQL(ont *spec.CompiledOntology, iface string, q InterfaceSearchQuery) (string, []any, int, error) {
-	return CompileInterfaceSearchSQLWithOpts(ont, iface, q, nil, false)
+	return CompileInterfaceSearchSQLWithOverlay(ont, iface, q, nil)
 }
 
-// CompileInterfaceSearchSQLWithOpts builds the interface search SQL with optional ScenarioOverlay and PostGIS flags.
-func CompileInterfaceSearchSQLWithOpts(ont *spec.CompiledOntology, iface string, q InterfaceSearchQuery, ov *ScenarioOverlay, postGIS bool) (string, []any, int, error) {
+// CompileInterfaceSearchSQLWithOverlay builds the interface search SQL with an optional ScenarioOverlay.
+func CompileInterfaceSearchSQLWithOverlay(ont *spec.CompiledOntology, iface string, q InterfaceSearchQuery, ov *ScenarioOverlay) (string, []any, int, error) {
 	it := ont.InterfaceTypes[iface]
 	if it == nil {
 		return "", nil, 0, fmt.Errorf("%w: interface type %q", ErrUnknownType, iface)
@@ -816,7 +816,7 @@ func CompileInterfaceSearchSQLWithOpts(ont *spec.CompiledOntology, iface string,
 	if q.Offset < 0 {
 		return "", nil, 0, fmt.Errorf("%w: negative offset", ErrInvalidQuery)
 	}
-	b := &builder{ont: ont, vis: q.Vis, overlay: ov, postGIS: postGIS}
+	b := &builder{ont: ont, vis: q.Vis, overlay: ov}
 	unionSQL, err := buildInterfaceUnionSQL(b, it, q.Types, q.Where)
 	if err != nil {
 		return "", nil, 0, err
@@ -847,7 +847,7 @@ func CompileInterfaceSearchSQLWithOpts(ont *spec.CompiledOntology, iface string,
 
 // InterfaceSearch executes a globally sorted UNION ALL search across iface's implementing types and hydrates full objects.
 func (s *Store) InterfaceSearch(ctx context.Context, ont *spec.CompiledOntology, iface string, q InterfaceSearchQuery) ([]*Object, bool, error) {
-	sql, args, limit, err := CompileInterfaceSearchSQLWithOpts(ont, iface, q, ScenarioOverlayFromContext(ctx), s.PostGIS)
+	sql, args, limit, err := CompileInterfaceSearchSQLWithOverlay(ont, iface, q, ScenarioOverlayFromContext(ctx))
 	if err != nil {
 		return nil, false, err
 	}
@@ -890,11 +890,11 @@ func (s *Store) InterfaceSearch(ctx context.Context, ont *spec.CompiledOntology,
 
 // CompileInterfaceAggregateSQL builds a UNION ALL aggregation query supporting cross-type groupBy and weighted avg.
 func CompileInterfaceAggregateSQL(ont *spec.CompiledOntology, iface string, q InterfaceAggQuery) (string, []any, []*spec.Property, []metricCol, int, error) {
-	return CompileInterfaceAggregateSQLWithOpts(ont, iface, q, nil, false)
+	return CompileInterfaceAggregateSQLWithOverlay(ont, iface, q, nil)
 }
 
-// CompileInterfaceAggregateSQLWithOpts builds a UNION ALL interface aggregation query with optional ScenarioOverlay and PostGIS flags.
-func CompileInterfaceAggregateSQLWithOpts(ont *spec.CompiledOntology, iface string, q InterfaceAggQuery, ov *ScenarioOverlay, postGIS bool) (string, []any, []*spec.Property, []metricCol, int, error) {
+// CompileInterfaceAggregateSQLWithOverlay builds a UNION ALL interface aggregation query with an optional ScenarioOverlay.
+func CompileInterfaceAggregateSQLWithOverlay(ont *spec.CompiledOntology, iface string, q InterfaceAggQuery, ov *ScenarioOverlay) (string, []any, []*spec.Property, []metricCol, int, error) {
 	it := ont.InterfaceTypes[iface]
 	if it == nil {
 		return "", nil, nil, nil, 0, fmt.Errorf("%w: interface type %q", ErrUnknownType, iface)
@@ -906,7 +906,7 @@ func CompileInterfaceAggregateSQLWithOpts(ont *spec.CompiledOntology, iface stri
 	if limit > MaxAggLimit {
 		limit = MaxAggLimit
 	}
-	b := &builder{ont: ont, vis: q.Vis, overlay: ov, postGIS: postGIS}
+	b := &builder{ont: ont, vis: q.Vis, overlay: ov}
 	unionSQL, err := buildInterfaceUnionSQL(b, it, q.Types, q.Where)
 	if err != nil {
 		return "", nil, nil, nil, 0, err
@@ -936,7 +936,7 @@ func CompileInterfaceAggregateSQLWithOpts(ont *spec.CompiledOntology, iface stri
 
 // InterfaceAggregate executes a single-pass SQL UNION ALL aggregation across implementing types.
 func (s *Store) InterfaceAggregate(ctx context.Context, ont *spec.CompiledOntology, iface string, q InterfaceAggQuery) ([]AggRow, bool, error) {
-	sql, args, groups, metrics, limit, err := CompileInterfaceAggregateSQLWithOpts(ont, iface, q, ScenarioOverlayFromContext(ctx), s.PostGIS)
+	sql, args, groups, metrics, limit, err := CompileInterfaceAggregateSQLWithOverlay(ont, iface, q, ScenarioOverlayFromContext(ctx))
 	if err != nil {
 		return nil, false, err
 	}

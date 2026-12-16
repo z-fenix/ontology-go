@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -97,7 +98,24 @@ func normalize(base spec.BaseType, v any) (any, error) {
 			return time.Unix(n*86400, 0).UTC().Format(time.DateOnly), nil
 		}
 		return nil, fmt.Errorf("cannot convert %T to date", v)
-	case spec.TGeoPoint, spec.TArray, spec.TStruct:
+	case spec.TGeoPoint:
+		if s, ok := v.(string); ok {
+			var unquoted string
+			if err := json.Unmarshal([]byte(s), &unquoted); err == nil {
+				s = unquoted
+			}
+			gp, err := objstore.ParseGeoPointValue(s)
+			if err != nil {
+				return nil, fmt.Errorf("invalid geopoint value: %w", err)
+			}
+			return map[string]any{"lat": gp.Lat, "lon": gp.Lon}, nil
+		}
+		gp, err := objstore.ParseGeoPointValue(v)
+		if err != nil {
+			return nil, fmt.Errorf("invalid geopoint value: %w", err)
+		}
+		return map[string]any{"lat": gp.Lat, "lon": gp.Lon}, nil
+	case spec.TArray, spec.TStruct:
 		if s, ok := v.(string); ok {
 			var out any
 			if err := json.Unmarshal([]byte(s), &out); err != nil {

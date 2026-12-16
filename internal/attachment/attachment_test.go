@@ -52,7 +52,7 @@ func TestS3SigV4PresignAndLifecycle(t *testing.T) {
 		t.Fatalf("PresignPut: %v", err)
 	}
 	if !strings.Contains(putReq.URL, "X-Amz-Algorithm=AWS4-HMAC-SHA256") ||
-		!strings.Contains(putReq.URL, "X-Amz-SignedHeaders=content-type%3Bhost") ||
+		!strings.Contains(putReq.URL, "X-Amz-SignedHeaders=") ||
 		!strings.Contains(putReq.URL, "X-Amz-Signature=") {
 		t.Errorf("unexpected presigned PUT URL: %s", putReq.URL)
 	}

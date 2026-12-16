@@ -80,6 +80,8 @@ func (f *fakeBackend) handler() http.Handler {
 			_, _ = w.Write([]byte(`{"scenarioId":"ri.scenario.1","name":"Night Plan","status":"PENDING_APPROVAL"}`))
 		case strings.HasSuffix(r.URL.Path, "/scenarios/ri.scenario.1/commit"):
 			_, _ = w.Write([]byte(`{"scenario":{"scenarioId":"ri.scenario.1","status":"COMMITTED"},"commit":{"status":"COMMITTED","actionRid":"ri.action-run.commit-1"}}`))
+		case strings.HasSuffix(r.URL.Path, "/scenarios/ri.scenario.1/upgrade"):
+			_, _ = w.Write([]byte(`{"scenarioId":"ri.scenario.1","baseOntologyVersion":3,"status":"OPEN"}`))
 		case strings.HasSuffix(r.URL.Path, "/scenarios/ri.scenario.1/discard"):
 			_, _ = w.Write([]byte(`{"scenarioId":"ri.scenario.1","status":"DISCARDED"}`))
 		case strings.Contains(r.URL.Path, "/objects/WorkOrder/WO-404"):
@@ -252,7 +254,7 @@ func TestToolsListIsGeneratedAndDeterministic(t *testing.T) {
 	for _, x := range tools {
 		names = append(names, x.(map[string]any)["name"].(string))
 	}
-	want := "ontology_describe,objects_get,objects_links,objects_search,objects_aggregate,objects_context,object_sets_create,object_sets_search,object_sets_aggregate,interfaces_search,interfaces_aggregate,scenario_create,scenario_list,scenario_apply_action,scenario_diff,scenario_propose,scenario_discard,action_validate,action_assignWorkOrder"
+	want := "ontology_describe,objects_get,objects_links,objects_search,objects_aggregate,objects_context,object_sets_create,object_sets_search,object_sets_aggregate,interfaces_search,interfaces_aggregate,scenario_create,scenario_list,scenario_apply_action,scenario_diff,scenario_propose,scenario_upgrade,scenario_discard,action_validate,action_assignWorkOrder"
 	if strings.Join(names, ",") != want {
 		t.Fatalf("tools = %v (groundAircraft is not exposed to agents)", names)
 	}
@@ -310,7 +312,7 @@ func TestReadTools(t *testing.T) {
 		t.Errorf("search body = %v (pageSize capped, objectType stripped)", last.Body)
 	}
 
-	// M2: interfaces_aggregate & object_sets_* tools
+	// interfaces_aggregate & object_sets_* tools
 	ifAgg := h.tool(ToolInterfaceAggregate, map[string]any{"interfaceType": "StatusTracked",
 		"groupBy": []any{"status"}, "metrics": []any{map[string]any{"op": "count"}}}, nil)
 	if ifAgg.Result["isError"] != false {
@@ -652,5 +654,20 @@ func TestDualTrackScenarioProposalAndObjectsContext(t *testing.T) {
 	lastCall := h.backend.calls[len(h.backend.calls)-1]
 	if !strings.HasSuffix(lastCall.Path, "/scenarios/ri.scenario.1/commit") {
 		t.Errorf("expected commit call, got %+v", lastCall)
+	}
+
+	// Explicit ontology version adaptation (scenario_upgrade) MUST elicit human confirmation first.
+	upArgs := map[string]any{"scenarioId": scnID}
+	upPrompt := h.tool(ToolScenarioUpgrade, upArgs, nil)
+	if upPrompt.Result["resultType"] != "input_required" {
+		t.Fatalf("expected input_required for scenario_upgrade, got %+v", upPrompt)
+	}
+	upState := upPrompt.Result["requestState"].(string)
+	upAccepted := h.tool(ToolScenarioUpgrade, upArgs, map[string]any{"requestState": upState, "inputResponses": accept(true)})
+	if upAccepted.Error != nil || upAccepted.Result["isError"] != false {
+		t.Fatalf("scenario_upgrade accepted = %+v", upAccepted)
+	}
+	if !strings.HasSuffix(h.backend.calls[len(h.backend.calls)-1].Path, "/scenarios/ri.scenario.1/upgrade") {
+		t.Errorf("expected upgrade call, got %+v", h.backend.calls[len(h.backend.calls)-1])
 	}
 }

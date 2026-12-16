@@ -79,7 +79,7 @@
 - **存储模型**：`edits.scenario`（状态：`OPEN` | `PENDING_APPROVAL` | `COMMITTED` | `DISCARDED` | `SCHEMA_OUTDATED`）、`edits.scenario_object_overlay`（记录 `(scenario_id, object_type, pk, base_version, op, props_delta, deleted)`）与 `edits.scenario_link_overlay`。
 - **写回拦截**：沙箱内执行动作绝不触发真实外部 HTTP `WRITEBACK` 或 `notify`，仅渲染并保存待执行副作用计划。
 - **检索融合**：沙箱内 `text` / `semantic` 检索先召回基线 OpenSearch 候选，剔除 Overlay 中已删除或修改后失配的对象，并对沙箱内脏对象做补充匹配合并。
-- **提交与跨本体版本兼容**：`Commit` 时校验触碰对象的主库 `_version` 是否偏离基线，通过后触发真实 Temporal 写回并原子落盘；OMS 发布非破坏性增量版本时沙箱自动透明前移，若对沙箱已触碰对象类型执行了破坏性迁移，`Commit` 拒绝并返回 `409 SCENARIO_SCHEMA_OUTDATED`。
+- **提交与跨本体版本显式确认**：`Commit` 时校验触碰对象的主库 `_version` 是否偏离基线，通过后触发真实 Temporal 写回并原子落盘；OMS 发布新版本导致沙箱基线版本滞后时，系统默认阻断（破坏性迁移返回 `409 SCENARIO_SCHEMA_OUTDATED`，非破坏性增量版本返回 `409 SCENARIO_VERSION_CHANGED`），必须由用户在 API / `web/console`（或 MCP `scenario_upgrade` Elicitation）显式确认升级适配后才更新沙箱基线版本。
 
 ### 5. 只读计算函数（`FunctionType`）、多模态属性与纯 Go 连接器（M3）
 
@@ -90,7 +90,7 @@
 - **S3 附件、空间算子与纯 Go 连接器**：
   - **`attachment` 两阶段绑定**：`POST /attachments/upload` 生成 `staging/{uploader}/{id}` 预签名 PUT URL；仅在 Action 提交将该 ID 写入对象属性后转为 `BOUND(type, pk, prop)`，下载预签名 URL 严格校验父对象 OpenFGA `viewer` 与属性脱敏权限；24h 未绑定暂存文件自动清扫回收。扩展 `OT008` 支持 `vector(N)` 从 `attachment` 派生（内置 `.txt`/`.md` 读取，PDF/OCR 通过可选 `ONTO_TEXT_EXTRACTOR_URL` HTTP 服务抽取）。
   - **`struct` & `geopoint`**：支持 `struct` 强类型字段定义与点号路径过滤；`geopoint` 基于 PostGIS `GEOGRAPHY(Point, 4326)` 与 OpenSearch `geo_point` 支持 `withinDistance` / `withinBoundingBox`。
-  - **连接器扩展**：新增纯 Go **Kafka / Redpanda 消费者**（对接 `internal/indexer/debezium.go`）、**MySQL 源连接器**与 **S3 Parquet 批同步器**。
+  - **连接器扩展**：基于成熟纯 Go 生态库（`twmb/franz-go`、`go-sql-driver/mysql`、`parquet-go/parquet-go`、`aws-sdk-go-v2/service/s3`）新增 **Kafka / Redpanda Debezium CDC 消费者**、**MySQL 源连接器**与 **S3 Parquet 批同步器**。
 
 ### 6. AIP 双轨提案协同与通用控制台 `web/console`（M4）
 

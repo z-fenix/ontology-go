@@ -45,14 +45,14 @@ type Engine struct {
 	// Visible, when set, lets function reads filter Find results by the actor's visible set
 	// (OpenFGA ListObjects) instead of one Check per object.
 	Visible *authz.VisibleSets
-	// Attachments, when set, validates and transitions STAGING S3 attachments to BOUND on commit (Spec M3).
+	// Attachments, when set, validates and transitions STAGING S3 attachments to BOUND on commit.
 	Attachments *attachment.Manager
-	// Scenarios, when set, enables Copy-on-Write Scenario sandboxes (X-Onto-Scenario & /scenarios, Spec M3).
+	// Scenarios, when set, enables Copy-on-Write Scenario sandboxes (X-Onto-Scenario & /scenarios).
 	Scenarios objstore.ScenarioStore
 	// ApproverGroups may inspect, commit, or discard PENDING_APPROVAL scenarios created by other principals.
 	ApproverGroups []string
 	// Webhooks, when set, replays queued WRITEBACK webhooks during Scenario Commit (with reverse compensation)
-	// and serves declarative webhook egress callbacks for read-only FunctionTypes (Spec M3).
+	// and serves declarative webhook egress callbacks for read-only FunctionTypes.
 	Webhooks *webhook.Executor
 }
 

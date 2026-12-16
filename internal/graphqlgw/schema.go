@@ -927,7 +927,7 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 		}
 	}
 
-	// Read-only FunctionTypes (Spec M3): exposed as typed Query fields.
+	// Read-only FunctionTypes: exposed as typed Query fields.
 	for _, fname := range sortedKeys(ont.FunctionTypes) {
 		fname := fname
 		ft := ont.FunctionTypes[fname]

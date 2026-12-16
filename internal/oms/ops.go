@@ -80,7 +80,7 @@ func (s *Service) DiffVersions(ctx context.Context, ontology string, baseVer, ta
 	}, nil
 }
 
-// ---------- Operational Health Snapshot (Spec M4 Console Module 4) ----------
+// ---------- Operational Health Snapshot ----------
 
 type IndexerSourceStatus struct {
 	Source       string         `json:"source"`

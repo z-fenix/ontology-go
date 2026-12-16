@@ -157,7 +157,7 @@ func isWriteTool(tool string) bool {
 		return true
 	}
 	switch tool {
-	case ToolScenarioCreate, ToolScenarioApplyAction, ToolScenarioPropose, ToolScenarioDiscard:
+	case ToolScenarioCreate, ToolScenarioApplyAction, ToolScenarioPropose, ToolScenarioUpgrade, ToolScenarioDiscard:
 		return true
 	}
 	return false

@@ -9,7 +9,7 @@ import (
 	"github.com/acme/ontology/internal/spec"
 )
 
-func compileM2TestOntology(t *testing.T) *spec.CompiledOntology {
+func compileDerivedSQLTestOntology(t *testing.T) *spec.CompiledOntology {
 	t.Helper()
 	fs := fstest.MapFS{
 		"ontology.yaml": {Data: []byte(`ontology:
@@ -108,7 +108,7 @@ func compileM2TestOntology(t *testing.T) *spec.CompiledOntology {
 }
 
 func TestCompileDerivedAndScopeSQL(t *testing.T) {
-	ont := compileM2TestOntology(t)
+	ont := compileDerivedSQLTestOntology(t)
 	// Derived properties must NOT appear in physical CREATE TABLE DDL, and virtual [Log] types must be skipped.
 	stmts, err := GenerateDDL(ont)
 	if err != nil {
@@ -162,7 +162,7 @@ func TestCompileDerivedAndScopeSQL(t *testing.T) {
 }
 
 func TestCompileInterfaceUnionAllAndObjectSetAlgebra(t *testing.T) {
-	ont := compileM2TestOntology(t)
+	ont := compileDerivedSQLTestOntology(t)
 	// ActionLog interface is implemented by AssignWorkOrderLog; test UNION ALL groupBy aggregation.
 	aggSQL, _, groups, _, _, err := CompileInterfaceAggregateSQL(ont, "ActionLog", InterfaceAggQuery{
 		Types:   []string{"AssignWorkOrderLog"},

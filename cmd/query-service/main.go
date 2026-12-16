@@ -103,7 +103,6 @@ func main() {
 	}
 
 	store := objstore.New(pool)
-	store.PostGIS = os.Getenv("ONTO_POSTGIS") == "true"
 	var approverGroups []string
 	for _, g := range strings.Split(os.Getenv("ONTO_SCENARIO_APPROVER_GROUPS"), ",") {
 		if g = strings.TrimSpace(g); g != "" {

@@ -61,7 +61,7 @@ type Store interface {
 	Aggregate(ctx context.Context, ont *spec.CompiledOntology, typ string, q objstore.AggQuery) ([]objstore.AggRow, bool, error)
 }
 
-// SetStore is the M2 SQL-native extension implemented by *objstore.Store (scoped derived reads,
+// SetStore is the SQL-native extension implemented by *objstore.Store (scoped derived reads,
 // UNION ALL interface queries, and composable ObjectSet algebra).
 type SetStore interface {
 	GetManyScoped(ctx context.Context, ont *spec.CompiledOntology, refs []objstore.ObjectRef, vis objstore.VisMap) (map[objstore.ObjectRef]*objstore.Object, error)
@@ -82,7 +82,7 @@ type Service struct {
 	// Visible enables permission push-down (nil: one Check per candidate object).
 	Visible *authz.VisibleSets
 
-	// FGAModel and DirectTuples enable two-phase relational OpenFGA scope push-down in SQL (Spec M2),
+	// FGAModel and DirectTuples enable two-phase relational OpenFGA scope push-down in SQL,
 	// eliminating the 10k ListObjects ceiling when permissions derive from upper scopes such as bases.
 	FGAModel     *authz.Model
 	DirectTuples authz.DirectTupleReader
@@ -100,15 +100,15 @@ type Service struct {
 	OpenSearch *search.Client
 	Embedder   search.Embedder
 
-	// Attachments serves two-phase S3 attachment upload presigning and authorization-gated downloads (Spec M3).
+	// Attachments serves two-phase S3 attachment upload presigning and authorization-gated downloads.
 	Attachments *attachment.Manager
 
-	// Scenarios resolves X-Onto-Scenario Copy-on-Write overlays for read/search/aggregate requests (Spec M3).
+	// Scenarios resolves X-Onto-Scenario Copy-on-Write overlays for read/search/aggregate requests.
 	Scenarios objstore.ScenarioStore
 	// ApproverGroups may query PENDING_APPROVAL scenarios created by other principals.
 	ApproverGroups []string
 
-	// Functions, Runtimes, and Webhooks serve governed read-only FunctionType executions (Spec M3).
+	// Functions, Runtimes, and Webhooks serve governed read-only FunctionType executions.
 	Functions *QueryFunctionRegistry
 	Runtimes  map[string]*action.RemoteRuntime
 	Webhooks  *webhook.Executor

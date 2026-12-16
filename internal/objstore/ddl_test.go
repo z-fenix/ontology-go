@@ -106,3 +106,25 @@ func TestIndexNameTruncation(t *testing.T) {
 		t.Fatal("index name not deterministic")
 	}
 }
+
+func TestPostGISGeoPointDDLAndGiSTIndex(t *testing.T) {
+	ont := loadExample(t)
+	ac := ont.ObjectTypes["Aircraft"]
+	ac.Properties["coords"] = &spec.Property{APIName: "coords", Type: spec.TypeRef{Base: spec.TGeoPoint}}
+	ac.PropertyOrder = append(ac.PropertyOrder, "coords")
+
+	stmts, err := GenerateDDL(ont)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stmts[0] != "CREATE EXTENSION IF NOT EXISTS postgis" {
+		t.Fatalf("expected PostGIS extension statement first, got %q", stmts[0])
+	}
+	acTbl := findStmt(stmts, `CREATE TABLE IF NOT EXISTS "obj"."aircraft"`)
+	if !strings.Contains(acTbl, `"coords" GEOGRAPHY(Point, 4326)`) {
+		t.Errorf("expected native GEOGRAPHY(Point, 4326) column, got:\n%s", acTbl)
+	}
+	if findStmt(stmts, `USING GIST ("coords")`) == "" {
+		t.Errorf("expected GiST spatial index on coords in %v", stmts)
+	}
+}

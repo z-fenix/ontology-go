@@ -115,7 +115,7 @@ type ActionType struct {
 	Permission         *ActionPermission       `json:"permission,omitempty"`
 	AI                 ActionAI                `json:"ai"`
 	// ActionLog synthesizes a zero-copy virtual [<Action>Log] ObjectType and ActionLog interface
-	// backed directly by edits.action_run / edits.object_edit (Spec M2).
+	// backed directly by edits.action_run / edits.object_edit.
 	ActionLog bool      `json:"actionLog,omitempty"`
 	Pos       SourcePos `json:"-"`
 }

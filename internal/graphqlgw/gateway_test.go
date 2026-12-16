@@ -57,6 +57,17 @@ func (f *fakeBackend) last() call {
 	return f.calls[len(f.calls)-1]
 }
 
+func (f *fakeBackend) lastOp(op string) (call, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := len(f.calls) - 1; i >= 0; i-- {
+		if f.calls[i].op == op {
+			return f.calls[i], true
+		}
+	}
+	return call{}, false
+}
+
 func workOrder(pk string) map[string]any {
 	return map[string]any{"type": "WorkOrder", "pk": pk, "rid": "ri.wo." + pk, "version": float64(3),
 		"properties": map[string]any{"status": "OPEN", "priority": float64(3), "estimatedCost": nil, "tailNumber": "B-1234"},
@@ -473,9 +484,9 @@ func TestInterfaceAndHybridSearchQueries(t *testing.T) {
 	if hybHit["score"] != 0.032 || hybHit["object"].(map[string]any)["pk"] != "WO-1" {
 		t.Errorf("hybrid hit = %v", hybHit)
 	}
-	last := be.last()
-	if last.op != "hybridSearch" || last.typ != "WorkOrder" || last.body["textWeight"] != 1.5 || last.body["vectorWeight"] != 0.5 {
-		t.Errorf("hybrid backend call = %+v", last)
+	last, ok := be.lastOp("hybridSearch")
+	if !ok || last.typ != "WorkOrder" || last.body["textWeight"] != 1.5 || last.body["vectorWeight"] != 0.5 {
+		t.Errorf("hybrid backend call = %+v (found=%v)", last, ok)
 	}
 
 	// ObjectSet queries (handle lookup, inline/ref search with concrete fragment, aggregate).

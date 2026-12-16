@@ -1008,6 +1008,9 @@ class ScenariosAPI:
     def commit(self, scenario_id: str) -> Scenario:
         return _scenario(self._t.request("action", "POST", "/scenarios/" + _q(scenario_id) + "/commit", {}))
 
+    def upgrade(self, scenario_id: str) -> Scenario:
+        return _scenario(self._t.request("action", "POST", "/scenarios/" + _q(scenario_id) + "/upgrade", {}))
+
     def discard(self, scenario_id: str) -> Scenario:
         return _scenario(self._t.request("action", "POST", "/scenarios/" + _q(scenario_id) + "/discard", {}))
 

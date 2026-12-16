@@ -92,7 +92,7 @@ type ApplyResult struct {
 	ConsistencyToken string      `json:"consistencyToken,omitempty"`
 }
 
-// Run status values (Spec §7.2 & M3).
+// Run status values (Spec §7.2).
 const (
 	StatusValid           = "VALID"
 	StatusCommitted       = "COMMITTED"

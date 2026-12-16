@@ -30,6 +30,7 @@ const (
 	ToolScenarioApplyAction = "scenario_apply_action"
 	ToolScenarioDiff        = "scenario_diff"
 	ToolScenarioPropose     = "scenario_propose"
+	ToolScenarioUpgrade     = "scenario_upgrade"
 	ToolScenarioDiscard     = "scenario_discard"
 	ToolValidate            = "action_validate"
 	actionPrefix            = "action_"
@@ -631,6 +632,12 @@ func scenarioTools(actions []*spec.ActionType) []Tool {
 				"commitNow":  map[string]any{"type": "boolean", "default": false, "description": "When true, prompts the user once for aggregated confirmation and commits the scenario"},
 			}, "scenarioId"),
 			Annotations: map[string]any{"title": "Propose a Scenario", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}},
+		{Name: ToolScenarioUpgrade, Title: "Request human confirmation to adapt Scenario to active ontology version",
+			Description: "When the ontology version has changed since a Scenario was created (409 SCENARIO_VERSION_CHANGED), ask the user via MCP elicitation whether to upgrade/adapt the Scenario to the active ontology version.",
+			InputSchema: schema(map[string]any{
+				"scenarioId": map[string]any{"type": "string"},
+			}, "scenarioId"),
+			Annotations: sandboxAnn("Upgrade Scenario ontology version")},
 		{Name: ToolScenarioDiscard, Title: "Discard an uncommitted Scenario",
 			Description: "Abandon an OPEN or PENDING_APPROVAL Scenario sandbox without changing live baseline data.",
 			InputSchema: schema(map[string]any{

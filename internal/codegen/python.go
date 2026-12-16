@@ -443,7 +443,7 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		fmt.Fprintf(&b, "%s = OntologyObject[%sProperties]\n", icn, icn)
 	}
 
-	// Read-only FunctionTypes (Spec M3).
+	// Read-only FunctionTypes.
 	functions := sortedKeys(ont.FunctionTypes)
 	fnClassOf := map[string]string{}
 	for _, fname := range functions {

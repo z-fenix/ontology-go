@@ -5,7 +5,7 @@ import "strings"
 // MaxStructDepth bounds nested struct field definitions (OT020).
 const MaxStructDepth = 3
 
-// StructField is a typed member of a struct property or function payload (Spec M3).
+// StructField is a typed member of a struct property or function payload.
 type StructField struct {
 	APIName     string                  `json:"apiName"`
 	Type        TypeRef                 `json:"type"`
@@ -98,7 +98,7 @@ type FunctionAI struct {
 	AgentHint      string `yaml:"agentHint,omitempty" json:"agentHint,omitempty"`
 }
 
-// FunctionType is a governed read-only compute function over Ontology objects and declared webhooks (Spec M3).
+// FunctionType is a governed read-only compute function over Ontology objects and declared webhooks.
 type FunctionType struct {
 	RID         string                    `json:"rid,omitempty"`
 	APIName     string                    `json:"apiName"`

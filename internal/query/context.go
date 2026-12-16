@@ -13,7 +13,7 @@ import (
 	"github.com/acme/ontology/internal/spec"
 )
 
-// Limits and defaults for deterministic subgraph context assembly (Spec M4).
+// Limits and defaults for deterministic subgraph context assembly.
 const (
 	DefaultContextMaxHops     = 1
 	MaxContextHops            = 3
@@ -130,7 +130,7 @@ func EstimateTokens(s string) int {
 }
 
 // ObjectsContext assembles a deterministic, permission-filtered, token-budgeted subgraph around req.Seeds.
-// No LLM inference or non-deterministic sampling runs here (Spec M4 Non-Goal #4).
+// No LLM inference or non-deterministic sampling runs here.
 func (s *Service) ObjectsContext(ctx context.Context, c Caller, req ContextRequest) (*ContextResult, error) {
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {

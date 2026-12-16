@@ -93,7 +93,7 @@ func TestNamesAreSanitized(t *testing.T) {
 	}
 }
 
-func TestTypeScriptM3Features(t *testing.T) {
+func TestTypeScriptScenariosFunctionsAttachmentsAndSpatial(t *testing.T) {
 	ont := example(t)
 	ont.ObjectTypes["Aircraft"].Properties["location"] = &spec.Property{
 		APIName:     "location",
@@ -149,7 +149,7 @@ func TestTypeScriptM3Features(t *testing.T) {
 		"withScenario(scenarioId: string): OntologyClient;",
 	} {
 		if !strings.Contains(ts, want) {
-			t.Errorf("generated TS M3 SDK lacks:\n  %s", want)
+			t.Errorf("generated TS SDK lacks:\n  %s", want)
 		}
 	}
 }

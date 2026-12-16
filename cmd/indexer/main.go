@@ -116,9 +116,13 @@ func openSources(ctx context.Context, ont *spec.CompiledOntology) (map[string]in
 	rowOut := map[string]indexer.RowSource{}
 	kafkaOut := map[string]*indexer.KafkaSource{}
 	var pools []*pgxpool.Pool
+	var closers []func() error
 	closeAll := func() {
 		for _, p := range pools {
 			p.Close()
+		}
+		for _, fn := range closers {
+			_ = fn()
 		}
 	}
 	for name, c := range ont.Connectors {
@@ -153,6 +157,7 @@ func openSources(ctx context.Context, ont *spec.CompiledOntology) (map[string]in
 				closeAll()
 				return nil, nil, nil, nil, fmt.Errorf("connector %s: %w", name, err)
 			}
+			closers = append(closers, ms.Close)
 			rowOut[name] = ms
 
 		case "kafka":

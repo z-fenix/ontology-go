@@ -35,7 +35,7 @@ type Indexer struct {
 	Store      *objstore.Store         // object table writer
 	Sources    map[string]Querier      // connector name -> PostgreSQL source database (legacy / PG shorthand)
 	RowSources map[string]RowSource    // connector name -> dialect-neutral RowSource (postgres, mysql, s3_parquet)
-	Kafka      map[string]*KafkaSource // connector name -> pure-Go Kafka / Redpanda Debezium CDC consumer (Spec M3)
+	Kafka      map[string]*KafkaSource // connector name -> pure-Go Kafka / Redpanda Debezium CDC consumer
 	// FullInterval is how often a type with a timestampColumn also gets a full snapshot
 	// (to catch hard deletes). Types without a timestampColumn always sync fully.
 	FullInterval time.Duration

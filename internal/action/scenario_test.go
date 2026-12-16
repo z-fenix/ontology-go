@@ -367,9 +367,24 @@ func TestScenarioStaleObjectAndSchemaCompatibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	ontSrc.active = 2
+	// Case A: Even additive v1 -> v2 must NOT silently roll forward; Commit is blocked with 409 SCENARIO_VERSION_CHANGED
+	// until the user explicitly confirms adaptation via UpgradeScenario.
+	_, err = eng.CommitScenario(ctx, "mro", sc1.ScenarioID, alice)
+	if ae := apperr.As(err); ae == nil || ae.HTTPStatus != http.StatusConflict || ae.Code != "SCENARIO_VERSION_CHANGED" {
+		t.Fatalf("expected 409 SCENARIO_VERSION_CHANGED before explicit user confirmation, got %v", err)
+	}
+	// AI agent cannot silently call UpgradeScenario on behalf of the user.
+	if _, err := eng.UpgradeScenario(ctx, "mro", sc1.ScenarioID, Actor{ID: "bot", Kind: ActorAgent, OnBehalfOf: "alice"}); apperr.As(err) == nil || apperr.As(err).Code != "AGENT_UPGRADE_FORBIDDEN" {
+		t.Fatalf("expected 403 AGENT_UPGRADE_FORBIDDEN for agent upgrade, got %v", err)
+	}
+	// User explicitly confirms adapting sc1 to v2.
+	upgraded, err := eng.UpgradeScenario(ctx, "mro", sc1.ScenarioID, alice)
+	if err != nil || upgraded.BaseOntologyVer != 2 {
+		t.Fatalf("UpgradeScenario = %+v, err=%v", upgraded, err)
+	}
 	commitRes, err := eng.CommitScenario(ctx, "mro", sc1.ScenarioID, alice)
 	if err != nil {
-		t.Fatalf("expected transparent roll-forward from v1 to additive v2, got err: %v", err)
+		t.Fatalf("expected commit to succeed after explicit UpgradeScenario to v2, got err: %v", err)
 	}
 	if commitRes.Commit.OntologyVersion != 2 {
 		t.Fatalf("committed at ontologyVersion %d, want 2", commitRes.Commit.OntologyVersion)

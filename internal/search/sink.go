@@ -17,7 +17,7 @@ import (
 // DefaultBatchSize is Sink.BatchSize's default.
 const DefaultBatchSize = 500
 
-// AttachmentTextReader extracts indexable text from a bound S3 attachment (Spec M3).
+// AttachmentTextReader extracts indexable text from a bound S3 attachment.
 type AttachmentTextReader interface {
 	ExtractAttachmentText(ctx context.Context, ontology, attachmentID string) (string, error)
 }

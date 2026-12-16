@@ -2,7 +2,7 @@ package spec
 
 import "testing"
 
-func TestM2SharedPropertiesAndInterfacesV2(t *testing.T) {
+func TestSharedPropertiesDerivedAndVirtualActionLogs(t *testing.T) {
 	files := withOntology(map[string]string{
 		"sp.yaml": `sharedProperties:
   - apiName: baseAirport
@@ -134,7 +134,7 @@ func TestM2SharedPropertiesAndInterfacesV2(t *testing.T) {
 	}
 }
 
-func TestM2NegativeDiagnostics(t *testing.T) {
+func TestSharedPropertiesAndDerivedDiagnostics(t *testing.T) {
 	base := func(extra map[string]string) map[string]string {
 		m := withOntology(map[string]string{
 			"wo.yaml": `objectType:

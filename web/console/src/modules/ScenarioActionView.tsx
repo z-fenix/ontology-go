@@ -195,8 +195,14 @@ export function ScenarioActionView({ ontology, session, onPinScenario, onRefresh
     }
   };
 
-  const handleTransition = async (op: "propose" | "commit" | "discard") => {
+  const handleTransition = async (op: "propose" | "commit" | "discard" | "upgrade") => {
     if (!selectedScnId) return;
+    if (op === "upgrade") {
+      const ok = window.confirm(
+        `确认将沙箱 ${selectedScnId} 从基线版本 v${detail?.baseOntologyVersion ?? "?"} 升级适配至当前激活本体版本 v${ontology.version}？`,
+      );
+      if (!ok) return;
+    }
     setScnErr("");
     setScnMsg("");
     try {
@@ -209,7 +215,9 @@ export function ScenarioActionView({ ontology, session, onPinScenario, onRefresh
           ? "已提交为 PENDING_APPROVAL 待审批提案"
           : op === "commit"
             ? "已通过乐观锁校验、重放外部写回并原子合并至主库"
-            : "已丢弃沙箱变更，主库未受影响",
+            : op === "upgrade"
+              ? `已按用户确认将沙箱基线升级适配至本体版本 v${ontology.version}`
+              : "已丢弃沙箱变更，主库未受影响",
       );
       await refreshScenarios();
       await loadDetail(selectedScnId);
@@ -427,7 +435,14 @@ export function ScenarioActionView({ ontology, session, onPinScenario, onRefresh
                       <div className="muted mono">{s.scenarioId.slice(0, 22)}…</div>
                     </td>
                     <td><span className={`badge status-${s.status.toLowerCase()}`}>{s.status}</span></td>
-                    <td>v{s.baseOntologyVersion}</td>
+                    <td>
+                      v{s.baseOntologyVersion}
+                      {(s.status === "OPEN" || s.status === "PENDING_APPROVAL") && s.baseOntologyVersion !== ontology.version && (
+                        <span className="badge sens-confidential" style={{ marginLeft: 6 }} title="需显式确认版本升级适配">
+                          → v{ontology.version} 待确认
+                        </span>
+                      )}
+                    </td>
                     <td>{s.createdBy}</td>
                     <td>
                       <button
@@ -474,6 +489,19 @@ export function ScenarioActionView({ ontology, session, onPinScenario, onRefresh
                   )}
                 </div>
               </div>
+
+              {(detail.status === "OPEN" || detail.status === "PENDING_APPROVAL") &&
+                detail.baseOntologyVersion !== ontology.version && (
+                  <div className="alert-error" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+                    <div>
+                      <strong>本体版本已演进（沙箱基线 v{detail.baseOntologyVersion} → 当前激活 v{ontology.version}）</strong>：
+                      系统禁止静默跨版本前移（默认返回 <code>409 SCENARIO_VERSION_CHANGED</code>）。请确认兼容后显式升级适配至新版本。
+                    </div>
+                    <button className="btn-accent" onClick={() => void handleTransition("upgrade")}>
+                      确认升级适配至 v{ontology.version}
+                    </button>
+                  </div>
+                )}
 
               <div className="summary-strip">
                 <span>动作步数: <strong>{detail.steps?.length ?? 0}</strong></span>

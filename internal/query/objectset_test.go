@@ -18,9 +18,9 @@ import (
 	"github.com/acme/ontology/internal/spec"
 )
 
-// m2SetStore wraps fakeStore and implements SetStore so unit tests can exercise 2-phase SQL
+// scopedMemSetStore wraps fakeStore and implements SetStore so unit tests can exercise 2-phase SQL
 // RowScope pushdown, UNION ALL InterfaceAggregate(groupBy), and ObjectSet algebra without Postgres.
-type m2SetStore struct {
+type scopedMemSetStore struct {
 	*fakeStore
 	lastScope *objstore.RowScope
 	lastVis   objstore.VisMap
@@ -81,7 +81,7 @@ func evalScopeInMem(ont *spec.CompiledOntology, all []*objstore.Object, o *objst
 	return true
 }
 
-func (m *m2SetStore) filterVisible(ont *spec.CompiledOntology, typ string, pks []string, sc *objstore.RowScope, vis objstore.VisMap) []*objstore.Object {
+func (m *scopedMemSetStore) filterVisible(ont *spec.CompiledOntology, typ string, pks []string, sc *objstore.RowScope, vis objstore.VisMap) []*objstore.Object {
 	m.lastScope = sc
 	m.lastVis = vis
 	rows := m.ofType(typ)
@@ -112,7 +112,7 @@ func (m *m2SetStore) filterVisible(ont *spec.CompiledOntology, typ string, pks [
 	return out
 }
 
-func (m *m2SetStore) Search(_ context.Context, ont *spec.CompiledOntology, typ string, q objstore.SearchQuery) ([]*objstore.Object, bool, error) {
+func (m *scopedMemSetStore) Search(_ context.Context, ont *spec.CompiledOntology, typ string, q objstore.SearchQuery) ([]*objstore.Object, bool, error) {
 	all := m.filterVisible(ont, typ, q.RestrictPKs, q.Scope, q.Vis)
 	if q.Offset >= len(all) {
 		return nil, false, nil
@@ -129,20 +129,20 @@ func (m *m2SetStore) Search(_ context.Context, ont *spec.CompiledOntology, typ s
 	return all[q.Offset:end], more, nil
 }
 
-func (m *m2SetStore) Aggregate(_ context.Context, ont *spec.CompiledOntology, typ string, q objstore.AggQuery) ([]objstore.AggRow, bool, error) {
+func (m *scopedMemSetStore) Aggregate(_ context.Context, ont *spec.CompiledOntology, typ string, q objstore.AggQuery) ([]objstore.AggRow, bool, error) {
 	all := m.filterVisible(ont, typ, q.RestrictPKs, q.Scope, q.Vis)
 	return []objstore.AggRow{{Metrics: map[string]any{"count": int64(len(all))}}}, false, nil
 }
 
-func (m *m2SetStore) GetManyScoped(ctx context.Context, ont *spec.CompiledOntology, refs []objstore.ObjectRef, _ objstore.VisMap) (map[objstore.ObjectRef]*objstore.Object, error) {
+func (m *scopedMemSetStore) GetManyScoped(ctx context.Context, ont *spec.CompiledOntology, refs []objstore.ObjectRef, _ objstore.VisMap) (map[objstore.ObjectRef]*objstore.Object, error) {
 	return m.GetMany(ctx, ont, refs)
 }
 
-func (m *m2SetStore) LinksScoped(ctx context.Context, ont *spec.CompiledOntology, from objstore.ObjectRef, nav string, limit int, _ objstore.VisMap) ([]*objstore.Object, error) {
+func (m *scopedMemSetStore) LinksScoped(ctx context.Context, ont *spec.CompiledOntology, from objstore.ObjectRef, nav string, limit int, _ objstore.VisMap) ([]*objstore.Object, error) {
 	return m.Links(ctx, ont, from, nav, limit)
 }
 
-func (m *m2SetStore) InterfaceSearch(_ context.Context, ont *spec.CompiledOntology, _ string, q objstore.InterfaceSearchQuery) ([]*objstore.Object, bool, error) {
+func (m *scopedMemSetStore) InterfaceSearch(_ context.Context, ont *spec.CompiledOntology, _ string, q objstore.InterfaceSearchQuery) ([]*objstore.Object, bool, error) {
 	var all []*objstore.Object
 	for _, t := range q.Types {
 		all = append(all, m.filterVisible(ont, t, nil, nil, q.Vis)...)
@@ -158,7 +158,7 @@ func (m *m2SetStore) InterfaceSearch(_ context.Context, ont *spec.CompiledOntolo
 	return all[q.Offset:end], more, nil
 }
 
-func (m *m2SetStore) InterfaceAggregate(_ context.Context, ont *spec.CompiledOntology, _ string, q objstore.InterfaceAggQuery) ([]objstore.AggRow, bool, error) {
+func (m *scopedMemSetStore) InterfaceAggregate(_ context.Context, ont *spec.CompiledOntology, _ string, q objstore.InterfaceAggQuery) ([]objstore.AggRow, bool, error) {
 	var all []*objstore.Object
 	for _, t := range q.Types {
 		all = append(all, m.filterVisible(ont, t, nil, nil, q.Vis)...)
@@ -178,7 +178,7 @@ func (m *m2SetStore) InterfaceAggregate(_ context.Context, ont *spec.CompiledOnt
 	return rows, false, nil
 }
 
-func (m *m2SetStore) ObjectSetSearch(_ context.Context, ont *spec.CompiledOntology, q objstore.ObjectSetSearchQuery) ([]*objstore.Object, bool, error) {
+func (m *scopedMemSetStore) ObjectSetSearch(_ context.Context, ont *spec.CompiledOntology, q objstore.ObjectSetSearchQuery) ([]*objstore.Object, bool, error) {
 	plan, err := objstore.InspectObjectSet(ont, q.Set, nil)
 	if err != nil {
 		return nil, false, err
@@ -195,7 +195,7 @@ func (m *m2SetStore) ObjectSetSearch(_ context.Context, ont *spec.CompiledOntolo
 	return all[q.Offset:end], more, nil
 }
 
-func (m *m2SetStore) ObjectSetAggregate(_ context.Context, ont *spec.CompiledOntology, q objstore.ObjectSetAggQuery) ([]objstore.AggRow, bool, error) {
+func (m *scopedMemSetStore) ObjectSetAggregate(_ context.Context, ont *spec.CompiledOntology, q objstore.ObjectSetAggQuery) ([]objstore.AggRow, bool, error) {
 	plan, err := objstore.InspectObjectSet(ont, q.Set, nil)
 	if err != nil {
 		return nil, false, err
@@ -231,7 +231,7 @@ func loadFGAModel(t *testing.T) *authz.Model {
 
 func TestTwoPhaseScopePushdownBypasses10kCeiling(t *testing.T) {
 	ont := loadOntology(t)
-	st := &m2SetStore{fakeStore: &fakeStore{}}
+	st := &scopedMemSetStore{fakeStore: &fakeStore{}}
 	st.objs = append(st.objs,
 		&objstore.Object{Ref: objstore.ObjectRef{Type: "Aircraft", PK: "B-SIN"}, Props: map[string]any{"tailNumber": "B-SIN", "baseAirport": "SIN", "status": "ACTIVE"}},
 		&objstore.Object{Ref: objstore.ObjectRef{Type: "Aircraft", PK: "B-PEK"}, Props: map[string]any{"tailNumber": "B-PEK", "baseAirport": "PEK", "status": "ACTIVE"}},
@@ -267,7 +267,7 @@ func TestDynamicVisibleToRelationUnlockAndAntiSideChannel(t *testing.T) {
 	ont := loadOntology(t)
 	ont.ObjectTypes["WorkOrder"].Properties["estimatedCost"].VisibleToRelation = "can_assign"
 
-	st := &m2SetStore{fakeStore: &fakeStore{}}
+	st := &scopedMemSetStore{fakeStore: &fakeStore{}}
 	st.objs = append(st.objs,
 		&objstore.Object{Ref: objstore.ObjectRef{Type: "Aircraft", PK: "B-SIN"}, Props: map[string]any{"tailNumber": "B-SIN", "baseAirport": "SIN"}},
 		&objstore.Object{Ref: objstore.ObjectRef{Type: "Aircraft", PK: "B-HKG"}, Props: map[string]any{"tailNumber": "B-HKG", "baseAirport": "HKG"}},
@@ -347,7 +347,7 @@ func TestObjectSetEndpointsAndVirtualLogVisibility(t *testing.T) {
 		PropertyOrder: []string{"actionRid", "actorId", "onBehalfOf", "status"},
 	}
 
-	st := &m2SetStore{fakeStore: &fakeStore{}}
+	st := &scopedMemSetStore{fakeStore: &fakeStore{}}
 	st.objs = append(st.objs,
 		&objstore.Object{Ref: objstore.ObjectRef{Type: "AssignWorkOrderLog", PK: "run-alice"}, Version: 1, Props: map[string]any{"actionRid": "run-alice", "actorId": "alice", "status": "COMMITTED"}},
 		&objstore.Object{Ref: objstore.ObjectRef{Type: "AssignWorkOrderLog", PK: "run-bob"}, Version: 1, Props: map[string]any{"actionRid": "run-bob", "actorId": "bob", "status": "COMMITTED"}},
@@ -406,7 +406,7 @@ func TestObjectSetEndpointsAndVirtualLogVisibility(t *testing.T) {
 		t.Fatalf("handle search page = %+v", page)
 	}
 
-	// InterfaceAggregate with GroupBy now works in M2!
+	// InterfaceAggregate with GroupBy supported via SetStore.
 	st.objs = append(st.objs,
 		&objstore.Object{Ref: objstore.ObjectRef{Type: "Aircraft", PK: "B-1"}, Props: map[string]any{"tailNumber": "B-1", "status": "ACTIVE"}},
 		wo("WO-1", "B-1", "10.00"),

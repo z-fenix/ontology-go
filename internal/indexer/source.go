@@ -29,7 +29,7 @@ type Querier interface {
 }
 
 // RowSource is a dialect-neutral tabular datasource reader (implemented by PostgresSource,
-// MySQLSource, and ParquetSource in Spec M3).
+// MySQLSource, and ParquetSource).
 type RowSource interface {
 	ReadChanges(ctx context.Context, p *sourcePlan, afterTS *time.Time, afterPK string, limit int) ([]objstore.SourceRow, error)
 	ReadPage(ctx context.Context, p *sourcePlan, afterPK string, limit int) ([]objstore.SourceRow, error)

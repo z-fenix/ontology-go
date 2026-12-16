@@ -17,7 +17,7 @@ var ErrInvalidValue = errors.New("invalid property value")
 
 func isJSONType(t spec.TypeRef) bool {
 	switch t.Base {
-	case spec.TGeoPoint, spec.TArray, spec.TStruct:
+	case spec.TArray, spec.TStruct:
 		return true
 	}
 	return false
@@ -33,6 +33,8 @@ func placeholder(p *spec.Property, n int) string {
 		return fmt.Sprintf("$%d::text::date", n)
 	case p.Type.Base == spec.TTimestamp:
 		return fmt.Sprintf("$%d::timestamptz", n)
+	case p.Type.Base == spec.TGeoPoint:
+		return fmt.Sprintf("ST_GeogFromText($%d::text)", n)
 	case isJSONType(p.Type):
 		return fmt.Sprintf("$%d::text::jsonb", n)
 	}
@@ -41,11 +43,7 @@ func placeholder(p *spec.Property, n int) string {
 
 // selectExpr returns the column expression used when reading a property.
 func selectExpr(c column) string {
-	switch {
-	case c.prop.Type.Base == spec.TDecimal, c.prop.Type.Base == spec.TDate, isJSONType(c.prop.Type):
-		return ident(c.name) + "::text"
-	}
-	return ident(c.name)
+	return exprCastForRead(ident(c.name), c.prop)
 }
 
 func invalid(p *spec.Property, v any, want string) error {
@@ -177,11 +175,7 @@ func encodeValue(p *spec.Property, v any) (any, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: property %q: %v", ErrInvalidValue, p.APIName, err)
 		}
-		b, err := json.Marshal(gp)
-		if err != nil {
-			return nil, fmt.Errorf("%w: property %q: %v", ErrInvalidValue, p.APIName, err)
-		}
-		return string(b), nil
+		return fmt.Sprintf("SRID=4326;POINT(%.15g %.15g)", gp.Lon, gp.Lat), nil
 	case spec.TStruct:
 		m, err := ValidateStructValue(nil, p.Fields, v)
 		if err != nil {
@@ -207,7 +201,7 @@ func decodeValue(p *spec.Property, v any) any {
 	if v == nil {
 		return nil
 	}
-	if isJSONType(p.Type) {
+	if isJSONType(p.Type) || p.Type.Base == spec.TGeoPoint {
 		if s, ok := v.(string); ok {
 			var out any
 			if err := json.Unmarshal([]byte(s), &out); err == nil {

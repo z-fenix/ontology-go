@@ -55,7 +55,7 @@ type SubtractObjectSet struct {
 	Right ObjectSetDef `json:"right"`
 }
 
-// ObjectSetDef is the recursive composable ObjectSet JSON AST (Spec M2).
+// ObjectSetDef is the recursive composable ObjectSet JSON AST.
 // Exactly one operator must be set per node.
 type ObjectSetDef struct {
 	Base         *BaseObjectSet         `json:"base,omitempty"`
@@ -536,11 +536,11 @@ type ObjectSetAggQuery struct {
 
 // CompileObjectSetSearchSQL builds the parameterized SQL returning (_type, _pk) in requested order.
 func CompileObjectSetSearchSQL(ont *spec.CompiledOntology, q ObjectSetSearchQuery) (string, []any, SetTarget, int, error) {
-	return CompileObjectSetSearchSQLWithOpts(ont, q, nil, false)
+	return CompileObjectSetSearchSQLWithOverlay(ont, q, nil)
 }
 
-// CompileObjectSetSearchSQLWithOpts builds the ObjectSet search SQL with optional ScenarioOverlay and PostGIS flags.
-func CompileObjectSetSearchSQLWithOpts(ont *spec.CompiledOntology, q ObjectSetSearchQuery, ov *ScenarioOverlay, postGIS bool) (string, []any, SetTarget, int, error) {
+// CompileObjectSetSearchSQLWithOverlay builds the ObjectSet search SQL with an optional ScenarioOverlay.
+func CompileObjectSetSearchSQLWithOverlay(ont *spec.CompiledOntology, q ObjectSetSearchQuery, ov *ScenarioOverlay) (string, []any, SetTarget, int, error) {
 	limit := q.Limit
 	if limit <= 0 {
 		limit = defaultPageSize
@@ -551,7 +551,7 @@ func CompileObjectSetSearchSQLWithOpts(ont *spec.CompiledOntology, q ObjectSetSe
 	if q.Offset < 0 {
 		return "", nil, SetTarget{}, 0, fmt.Errorf("%w: negative offset", ErrInvalidQuery)
 	}
-	b := &builder{ont: ont, vis: q.Vis, overlay: ov, postGIS: postGIS}
+	b := &builder{ont: ont, vis: q.Vis, overlay: ov}
 	keysSQL, target, err := compileSetKeysSQL(b, q.Set, 0, nil)
 	if err != nil {
 		return "", nil, SetTarget{}, 0, err
@@ -611,7 +611,7 @@ func CompileObjectSetSearchSQLWithOpts(ont *spec.CompiledOntology, q ObjectSetSe
 
 // ObjectSetSearch executes q and hydrates matching objects in exact sorted order.
 func (s *Store) ObjectSetSearch(ctx context.Context, ont *spec.CompiledOntology, q ObjectSetSearchQuery) ([]*Object, bool, error) {
-	sql, args, _, limit, err := CompileObjectSetSearchSQLWithOpts(ont, q, ScenarioOverlayFromContext(ctx), s.PostGIS)
+	sql, args, _, limit, err := CompileObjectSetSearchSQLWithOverlay(ont, q, ScenarioOverlayFromContext(ctx))
 	if err != nil {
 		return nil, false, err
 	}
@@ -654,11 +654,11 @@ func (s *Store) ObjectSetSearch(ctx context.Context, ont *spec.CompiledOntology,
 
 // CompileObjectSetAggregateSQL builds the parameterized SQL statement for ObjectSetAggQuery.
 func CompileObjectSetAggregateSQL(ont *spec.CompiledOntology, q ObjectSetAggQuery) (string, []any, []*spec.Property, []metricCol, int, error) {
-	return CompileObjectSetAggregateSQLWithOpts(ont, q, nil, false)
+	return CompileObjectSetAggregateSQLWithOverlay(ont, q, nil)
 }
 
-// CompileObjectSetAggregateSQLWithOpts builds the ObjectSet aggregate SQL with optional ScenarioOverlay and PostGIS flags.
-func CompileObjectSetAggregateSQLWithOpts(ont *spec.CompiledOntology, q ObjectSetAggQuery, ov *ScenarioOverlay, postGIS bool) (string, []any, []*spec.Property, []metricCol, int, error) {
+// CompileObjectSetAggregateSQLWithOverlay builds the ObjectSet aggregate SQL with an optional ScenarioOverlay.
+func CompileObjectSetAggregateSQLWithOverlay(ont *spec.CompiledOntology, q ObjectSetAggQuery, ov *ScenarioOverlay) (string, []any, []*spec.Property, []metricCol, int, error) {
 	limit := q.Limit
 	if limit <= 0 {
 		limit = DefaultAggLimit
@@ -666,7 +666,7 @@ func CompileObjectSetAggregateSQLWithOpts(ont *spec.CompiledOntology, q ObjectSe
 	if limit > MaxAggLimit {
 		limit = MaxAggLimit
 	}
-	b := &builder{ont: ont, vis: q.Vis, overlay: ov, postGIS: postGIS}
+	b := &builder{ont: ont, vis: q.Vis, overlay: ov}
 	keysSQL, target, err := compileSetKeysSQL(b, q.Set, 0, nil)
 	if err != nil {
 		return "", nil, nil, nil, 0, err
@@ -735,7 +735,7 @@ func CompileObjectSetAggregateSQLWithOpts(ont *spec.CompiledOntology, q ObjectSe
 
 // ObjectSetAggregate executes an aggregation over q.
 func (s *Store) ObjectSetAggregate(ctx context.Context, ont *spec.CompiledOntology, q ObjectSetAggQuery) ([]AggRow, bool, error) {
-	sql, args, groups, metrics, limit, err := CompileObjectSetAggregateSQLWithOpts(ont, q, ScenarioOverlayFromContext(ctx), s.PostGIS)
+	sql, args, groups, metrics, limit, err := CompileObjectSetAggregateSQLWithOverlay(ont, q, ScenarioOverlayFromContext(ctx))
 	if err != nil {
 		return nil, false, err
 	}

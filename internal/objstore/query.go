@@ -101,7 +101,6 @@ type builder struct {
 	ont     *spec.CompiledOntology
 	vis     VisMap
 	overlay *ScenarioOverlay
-	postGIS bool
 	args    []any
 	n       int
 	fields  []QueryField
@@ -416,7 +415,7 @@ type SearchQuery struct {
 
 // Search returns live objects matching q and whether more rows follow.
 func (s *Store) Search(ctx context.Context, ont *spec.CompiledOntology, typ string, q SearchQuery) ([]*Object, bool, error) {
-	sql, args, scanFn, limit, err := CompileSearchSQLWithOpts(ont, typ, q, ScenarioOverlayFromContext(ctx), s.PostGIS)
+	sql, args, scanFn, limit, err := CompileSearchSQLWithOverlay(ont, typ, q, ScenarioOverlayFromContext(ctx))
 	if err != nil {
 		return nil, false, err
 	}
@@ -480,6 +479,8 @@ type AggRow struct {
 
 func exprCastForRead(expr string, p *spec.Property) string {
 	switch {
+	case p.Type.Base == spec.TGeoPoint:
+		return fmt.Sprintf("CASE WHEN (%[1]s) IS NULL THEN NULL ELSE jsonb_build_object('lat', ST_Y((%[1]s)::geometry), 'lon', ST_X((%[1]s)::geometry))::text END", expr)
 	case p.Type.Base == spec.TDecimal, p.Type.Base == spec.TDate, isJSONType(p.Type):
 		return "(" + expr + ")::text"
 	}
@@ -498,7 +499,7 @@ type metricCol struct {
 
 // Aggregate computes metrics per group; the bool reports that more groups than Limit exist.
 func (s *Store) Aggregate(ctx context.Context, ont *spec.CompiledOntology, typ string, q AggQuery) ([]AggRow, bool, error) {
-	sql, args, groups, metrics, limit, err := CompileAggregateSQLWithOpts(ont, typ, q, ScenarioOverlayFromContext(ctx), s.PostGIS)
+	sql, args, groups, metrics, limit, err := CompileAggregateSQLWithOverlay(ont, typ, q, ScenarioOverlayFromContext(ctx))
 	if err != nil {
 		return nil, false, err
 	}

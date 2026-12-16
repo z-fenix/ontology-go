@@ -126,7 +126,7 @@ type QueryActor struct {
 	RawAuthHeader string
 }
 
-// QueryInvokeInput is one out-of-process read-only FunctionType invocation (Spec M3).
+// QueryInvokeInput is one out-of-process read-only FunctionType invocation.
 type QueryInvokeInput struct {
 	Ontology        string
 	ScenarioID      string
@@ -152,7 +152,7 @@ type findRequest struct {
 }
 
 // FunctionCallbacks serves read callbacks, declarative webhook egress, and the unified internal
-// OSDK query proxy for running remote function invocations (Spec §7 & M3).
+// OSDK query proxy for running remote function invocations (Spec §7).
 type FunctionCallbacks struct {
 	// Webhooks executes outbound HTTP calls declared in the function's webhooks allowlist.
 	Webhooks *webhook.Executor
@@ -569,7 +569,7 @@ func (rt *RemoteRuntime) Func(ont *spec.CompiledOntology, ref string, allowedWeb
 	}
 }
 
-// CallQuery invokes a read-only FunctionType in this runtime and returns its decoded JSON output (Spec M3).
+// CallQuery invokes a read-only FunctionType in this runtime and returns its decoded JSON output.
 func (rt *RemoteRuntime) CallQuery(ctx context.Context, ont *spec.CompiledOntology, ref string, in QueryInvokeInput) (any, error) {
 	var out any
 	err := rt.withAdmission(func() error {

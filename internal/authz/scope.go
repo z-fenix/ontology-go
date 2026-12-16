@@ -25,7 +25,7 @@ type PKInPred = objstore.PKInScope
 type ParentPred = objstore.ParentScope
 
 // ScopePred is a database-agnostic relational predicate produced by two-phase OpenFGA scope
-// compilation (Spec M2), aliased directly to objstore.RowScope so SQL compilation requires zero copying.
+// compilation, aliased directly to objstore.RowScope so SQL compilation requires zero copying.
 type ScopePred = objstore.RowScope
 
 func predAll() ScopePred  { return ScopePred{All: true} }

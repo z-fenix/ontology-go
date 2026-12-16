@@ -290,6 +290,11 @@ func (b *Backend) CommitScenario(ctx context.Context, h http.Header, id string) 
 	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.scenariosPath(id, "commit"), map[string]any{}, nil)
 }
 
+// UpgradeScenario adapts a scenario's base ontology version to the active ontology version after human confirmation.
+func (b *Backend) UpgradeScenario(ctx context.Context, h http.Header, id string) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.scenariosPath(id, "upgrade"), map[string]any{}, nil)
+}
+
 // DiscardScenario discards an uncommitted scenario without altering the base store.
 func (b *Backend) DiscardScenario(ctx context.Context, h http.Header, id string) (map[string]any, error) {
 	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.scenariosPath(id, "discard"), map[string]any{}, nil)

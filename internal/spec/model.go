@@ -124,7 +124,7 @@ type SharedProperty struct {
 	Pos         SourcePos               `json:"-"`
 }
 
-// DerivedSpec computes a read-only property at query time in SQL (Spec M2).
+// DerivedSpec computes a read-only property at query time in SQL.
 // Exactly one of Select, Aggregate, or Expr must be set (OT019).
 type DerivedSpec struct {
 	Select    *DerivedSelect    `yaml:"select,omitempty" json:"select,omitempty"`
@@ -396,7 +396,7 @@ type CompiledOntology struct {
 	Checksum         string                     `json:"checksum,omitempty"`
 	// InterfaceTypes holds the interface types object types may implement (Spec 7.2).
 	InterfaceTypes map[string]*InterfaceType `json:"interfaceTypes,omitempty"`
-	// FunctionTypes holds read-only compute functions (Spec M3).
+	// FunctionTypes holds read-only compute functions.
 	FunctionTypes map[string]*FunctionType `json:"functionTypes,omitempty"`
 	// Automations holds event- and schedule-triggered rules (Spec 7.2's Automate).
 	Automations map[string]*AutomationType `json:"automations,omitempty"`

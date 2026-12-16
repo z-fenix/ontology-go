@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestM3FunctionTypesStructAndAttachmentVector(t *testing.T) {
+func TestFunctionTypesStructAndAttachmentVector(t *testing.T) {
 	ont, diags := compileMap(t, map[string]string{
 		"ontology.yaml": `
 ontology:
@@ -121,7 +121,7 @@ functionTypes:
 	}
 }
 
-func TestM3ValidationDiagnostics(t *testing.T) {
+func TestFunctionTypesAndStructDiagnostics(t *testing.T) {
 	base := `
 ontology:
   apiName: mro

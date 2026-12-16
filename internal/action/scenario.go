@@ -265,12 +265,11 @@ func (e *Engine) DiscardScenario(ctx context.Context, ontology, scenarioID strin
 	return meta, mapScenarioErr(err)
 }
 
-// checkScenarioSchemaCompat verifies that no breaking change or destructive migration between
+// inspectScenarioSchemaCompat checks whether breaking changes or destructive migrations between
 // baseOntologyVer and activeOnt touched any ObjectType or LinkType in rec.Overlay.
-// Additive changes roll forward transparently; breaking changes transition the scenario to SCHEMA_OUTDATED.
-func (e *Engine) checkScenarioSchemaCompat(ctx context.Context, activeOnt *spec.CompiledOntology, rec *objstore.ScenarioRecord) error {
+func (e *Engine) inspectScenarioSchemaCompat(ctx context.Context, activeOnt *spec.CompiledOntology, rec *objstore.ScenarioRecord) ([]string, error) {
 	if activeOnt.Version == rec.Meta.BaseOntologyVer || rec.Overlay == nil {
-		return nil
+		return nil, nil
 	}
 	touchedTypes := map[string]bool{}
 	for _, t := range rec.Overlay.TouchedTypes() {
@@ -281,14 +280,14 @@ func (e *Engine) checkScenarioSchemaCompat(ctx context.Context, activeOnt *spec.
 		touchedLinks[l] = true
 	}
 	if len(touchedTypes) == 0 && len(touchedLinks) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	baseOnt, err := e.Ontologies.Get(ctx, rec.Meta.BaseOntologyVer)
 	if err != nil {
 		_, _ = e.Scenarios.UpdateScenarioStatus(ctx, rec.Meta.Ontology, rec.Meta.ScenarioID,
 			[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval}, objstore.ScenarioSchemaOutdated, "", "")
-		return apperr.New(http.StatusConflict, "SCENARIO_SCHEMA_OUTDATED",
+		return nil, apperr.New(http.StatusConflict, "SCENARIO_SCHEMA_OUTDATED",
 			"base ontology version %d is no longer available", rec.Meta.BaseOntologyVer).Wrap(err)
 	}
 
@@ -328,7 +327,7 @@ func (e *Engine) checkScenarioSchemaCompat(ctx context.Context, activeOnt *spec.
 			conflicts = append(conflicts, fmt.Sprintf("migration %s on %s", mig.Type, mig.ObjectType))
 		}
 	}
-	// Also verify every touched property in PropsDelta/FullProps still exists with compatible type on activeOnt.
+	// Verify every touched property in PropsDelta still exists with compatible type on activeOnt.
 	for typ := range touchedTypes {
 		activeOT := activeOnt.ObjectTypes[typ]
 		if activeOT == nil {
@@ -351,7 +350,20 @@ func (e *Engine) checkScenarioSchemaCompat(ctx context.Context, activeOnt *spec.
 			}
 		}
 	}
+	return conflicts, nil
+}
 
+// checkScenarioSchemaCompat enforces that a Scenario's baseOntologyVer matches activeOnt.Version.
+// Breaking changes transition the Scenario to SCHEMA_OUTDATED; compatible version drift blocks with
+// 409 SCENARIO_VERSION_CHANGED until the user explicitly confirms adaptation via UpgradeScenario.
+func (e *Engine) checkScenarioSchemaCompat(ctx context.Context, activeOnt *spec.CompiledOntology, rec *objstore.ScenarioRecord) error {
+	if activeOnt.Version == rec.Meta.BaseOntologyVer {
+		return nil
+	}
+	conflicts, err := e.inspectScenarioSchemaCompat(ctx, activeOnt, rec)
+	if err != nil {
+		return err
+	}
 	if len(conflicts) > 0 {
 		_, _ = e.Scenarios.UpdateScenarioStatus(ctx, rec.Meta.Ontology, rec.Meta.ScenarioID,
 			[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval}, objstore.ScenarioSchemaOutdated, "", "")
@@ -359,7 +371,68 @@ func (e *Engine) checkScenarioSchemaCompat(ctx context.Context, activeOnt *spec.
 			"ontology advanced from v%d to v%d with breaking changes on scenario types: %s",
 			rec.Meta.BaseOntologyVer, activeOnt.Version, strings.Join(conflicts, "; "))
 	}
-	return nil
+	return apperr.New(http.StatusConflict, "SCENARIO_VERSION_CHANGED",
+		"scenario %s was created on ontology v%d while active version is v%d; explicit user confirmation via POST /scenarios/%s/upgrade is required before adapting to v%d",
+		rec.Meta.ScenarioID, rec.Meta.BaseOntologyVer, activeOnt.Version, rec.Meta.ScenarioID, activeOnt.Version).
+		WithDetails(map[string]any{
+			"scenarioId":            rec.Meta.ScenarioID,
+			"baseOntologyVersion":   rec.Meta.BaseOntologyVer,
+			"activeOntologyVersion": activeOnt.Version,
+			"compatible":            true,
+		})
+}
+
+// UpgradeScenario explicitly adapts an OPEN or PENDING_APPROVAL Scenario to the active ontology version
+// after verifying non-destructive schema compatibility. Direct AI agent calls are rejected so version
+// adaptation always requires explicit human confirmation.
+func (e *Engine) UpgradeScenario(ctx context.Context, ontology, scenarioID string, actor Actor) (*objstore.ScenarioMeta, error) {
+	st, err := e.requireScenarios()
+	if err != nil {
+		return nil, err
+	}
+	if actor.ID == "" {
+		return nil, apperr.New(http.StatusUnauthorized, "UNAUTHENTICATED", "missing actor")
+	}
+	if actor.Kind == ActorAgent {
+		return nil, apperr.New(http.StatusForbidden, "AGENT_UPGRADE_FORBIDDEN",
+			"adapting a scenario to a new ontology version requires explicit human confirmation")
+	}
+	rec, err := st.GetScenario(ctx, ontology, scenarioID)
+	if err != nil {
+		return nil, mapScenarioErr(err)
+	}
+	if !e.canAccessScenario(actor, rec.Meta) {
+		return nil, apperr.New(http.StatusNotFound, "SCENARIO_NOT_FOUND", "scenario not found")
+	}
+	if rec.Meta.Status == objstore.ScenarioSchemaOutdated {
+		return nil, apperr.New(http.StatusConflict, "SCENARIO_SCHEMA_OUTDATED",
+			"scenario %s is outdated due to breaking ontology schema changes", scenarioID)
+	}
+	if rec.Meta.Status != objstore.ScenarioOpen && rec.Meta.Status != objstore.ScenarioPendingApproval {
+		return nil, apperr.New(http.StatusConflict, "SCENARIO_STATE_CONFLICT",
+			"scenario %s is %s; only OPEN or PENDING_APPROVAL scenarios can be upgraded", scenarioID, rec.Meta.Status)
+	}
+	activeOnt, err := e.resolveOntology(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	if activeOnt.Version == rec.Meta.BaseOntologyVer {
+		cp := rec.Meta
+		return &cp, nil
+	}
+	conflicts, err := e.inspectScenarioSchemaCompat(ctx, activeOnt, rec)
+	if err != nil {
+		return nil, err
+	}
+	if len(conflicts) > 0 {
+		_, _ = st.UpdateScenarioStatus(ctx, rec.Meta.Ontology, rec.Meta.ScenarioID,
+			[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval}, objstore.ScenarioSchemaOutdated, "", "")
+		return nil, apperr.New(http.StatusConflict, "SCENARIO_SCHEMA_OUTDATED",
+			"ontology advanced from v%d to v%d with breaking changes on scenario types: %s",
+			rec.Meta.BaseOntologyVer, activeOnt.Version, strings.Join(conflicts, "; "))
+	}
+	updated, err := st.UpdateScenarioBaseVersion(ctx, ontology, scenarioID, rec.Meta.BaseOntologyVer, activeOnt.Version)
+	return updated, mapScenarioErr(err)
 }
 
 // CommitScenario validates schema compatibility and baseline _version optimistic locks, replays
@@ -887,6 +960,19 @@ func (h *Handler) discardScenario(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	meta, err := h.Engine.DiscardScenario(r.Context(), h.Ontology, chi.URLParam(r, "scenarioId"), actor)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, meta)
+}
+
+func (h *Handler) upgradeScenario(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.prepare(w, r)
+	if !ok {
+		return
+	}
+	meta, err := h.Engine.UpgradeScenario(r.Context(), h.Ontology, chi.URLParam(r, "scenarioId"), actor)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return

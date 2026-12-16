@@ -109,7 +109,7 @@ type compiler struct {
 	// automationTypes holds automationType/automationTypes blocks, compiled last (after action
 	// types) so action.type can be checked against known action types.
 	automationTypes []located[rawAutomationType]
-	// functionTypes holds read-only functionType/functionTypes blocks (Spec M3).
+	// functionTypes holds read-only functionType/functionTypes blocks.
 	functionTypes []located[rawFunctionType]
 }
 

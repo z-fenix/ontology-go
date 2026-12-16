@@ -442,6 +442,11 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 			return nil, e
 		}
 		return s.proposeScenario(ctx, h, p, name, args, inputs, state, caps)
+	case ToolScenarioUpgrade:
+		if e := need("scenarioId"); e != nil {
+			return nil, e
+		}
+		return s.upgradeScenario(ctx, ont, h, p, name, args, inputs, state, caps)
 	case ToolScenarioDiscard:
 		if e := need("scenarioId"); e != nil {
 			return nil, e
@@ -740,4 +745,59 @@ func formatScenarioDiff(detail map[string]any) string {
 
 func scenarioConfirmMessage(scenarioID string, detail map[string]any) string {
 	return "An AI agent proposes committing Scenario \"" + scenarioID + "\" to live baseline data.\n\n" + formatScenarioDiff(detail)
+}
+
+func (s *Server) upgradeScenario(ctx context.Context, ont *spec.CompiledOntology, h http.Header, p auth.Principal, tool string,
+	args map[string]any, inputs map[string]json.RawMessage, state string, caps map[string]json.RawMessage) (map[string]any, *protoErr) {
+
+	scenarioID := str(args, "scenarioId")
+	if _, ok := caps["elicitation"]; !ok && state == "" {
+		return nil, &protoErr{Code: CodeMissingClientCapability,
+			Message: "adapting a scenario to a newer ontology version requires explicit human confirmation; the client must declare the elicitation capability",
+			Data:    map[string]any{"requiredCapabilities": []string{"elicitation"}}}
+	}
+	if len(s.ConfirmSecret) < 16 {
+		return textResult("upgrading a scenario version requires human confirmation, but the server has no confirmation secret configured", nil, true), nil
+	}
+	if state == "" {
+		detail, err := s.Backend.GetScenario(ctx, h, scenarioID)
+		if err != nil {
+			return backendResult(detail, err), nil
+		}
+		baseVer := detail["baseOntologyVersion"]
+		msg := fmt.Sprintf("Ontology %q advanced from Scenario baseline v%v to active v%d.\nDo you want to adapt Scenario %q to ontology v%d?\n\n%s",
+			ont.APIName, baseVer, ont.Version, scenarioID, ont.Version, formatScenarioDiff(detail))
+		token, _ := newState(s.ConfirmSecret, tool, args, p.ID, s.now())
+		return map[string]any{
+			"resultType": "input_required",
+			"inputRequests": map[string]any{confirmKey: map[string]any{
+				"method": "elicitation/create",
+				"params": map[string]any{
+					"mode":    "form",
+					"message": msg,
+					"requestedSchema": map[string]any{"type": "object",
+						"properties": map[string]any{"confirm": map[string]any{"type": "boolean", "title": fmt.Sprintf("Adapt Scenario to ontology v%d", ont.Version)}},
+						"required":   []string{"confirm"}},
+				},
+			}},
+			"requestState": token,
+		}, nil
+	}
+	if _, err := verifyState(s.ConfirmSecret, state, tool, args, p.ID, s.now()); err != nil {
+		return textResult(err.Error(), nil, true), nil
+	}
+	var answer struct {
+		Action  string `json:"action"`
+		Content struct {
+			Confirm bool `json:"confirm"`
+		} `json:"content"`
+	}
+	if raw, ok := inputs[confirmKey]; !ok || json.Unmarshal(raw, &answer) != nil {
+		return nil, &protoErr{Code: CodeInvalidParams, Message: "inputResponses.confirm is required with requestState"}
+	}
+	if answer.Action != "accept" || !answer.Content.Confirm {
+		return textResult("The user declined adapting the scenario to the newer ontology version.",
+			map[string]any{"status": "DECLINED", "scenarioId": scenarioID}, false), nil
+	}
+	return backendResult(s.Backend.UpgradeScenario(ctx, h, scenarioID)), nil
 }

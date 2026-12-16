@@ -1,4 +1,4 @@
--- M3: Copy-on-Write Scenarios sandbox, S3 two-phase attachments, and Kafka CDC offsets.
+-- Copy-on-Write Scenarios sandbox, S3 two-phase attachments, and Kafka CDC offsets.
 
 CREATE TABLE IF NOT EXISTS edits.scenario (
     scenario_id       TEXT PRIMARY KEY,

@@ -17,7 +17,7 @@ import (
 	"github.com/acme/ontology/internal/platform/apperr"
 )
 
-// DefaultObjectSetTTL is the lifetime of a registered temporary ObjectSet handle (Spec M2).
+// DefaultObjectSetTTL is the lifetime of a registered temporary ObjectSet handle.
 const DefaultObjectSetTTL = 24 * time.Hour
 
 // StoredObjectSet is a persisted 24h-TTL ObjectSet AST handle. It intentionally stores only the

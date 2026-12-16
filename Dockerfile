@@ -9,7 +9,7 @@
 #
 # Images run as the distroless "nonroot" user (uid 65532) and contain no shell.
 
-ARG GO_VERSION=1.23
+ARG GO_VERSION=1.27
 
 FROM golang:${GO_VERSION} AS build
 WORKDIR /src

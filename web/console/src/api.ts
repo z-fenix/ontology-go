@@ -344,7 +344,7 @@ export function getScenarioDetail(cfg: SessionConfig, scenarioId: string): Promi
 export function transitionScenario(
   cfg: SessionConfig,
   scenarioId: string,
-  op: "propose" | "commit" | "discard",
+  op: "propose" | "commit" | "discard" | "upgrade",
 ): Promise<Record<string, unknown>> {
   return requestJson<Record<string, unknown>>(
     ACTION_URL,

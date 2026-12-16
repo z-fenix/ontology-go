@@ -620,6 +620,10 @@ export class ScenarioClient {
     return this.t.request("action", "POST", `/scenarios/${encodeURIComponent(scenarioId)}/commit`, {});
   }
 
+  upgrade(scenarioId: string): Promise<Scenario> {
+    return this.t.request("action", "POST", `/scenarios/${encodeURIComponent(scenarioId)}/upgrade`, {});
+  }
+
   discard(scenarioId: string): Promise<Scenario> {
     return this.t.request("action", "POST", `/scenarios/${encodeURIComponent(scenarioId)}/discard`, {});
   }

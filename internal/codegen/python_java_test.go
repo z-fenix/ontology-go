@@ -170,7 +170,7 @@ func TestJavaNamesAndStrings(t *testing.T) {
 	}
 }
 
-func TestPythonAndJavaM3Features(t *testing.T) {
+func TestPythonAndJavaScenariosFunctionsAttachmentsAndSpatial(t *testing.T) {
 	ont := example(t)
 	ont.ObjectTypes["Aircraft"].Properties["location"] = &spec.Property{
 		APIName:     "location",
@@ -226,7 +226,7 @@ func TestPythonAndJavaM3Features(t *testing.T) {
 		"def with_scenario(self, scenario_id: str) -> OntologyClient:",
 	} {
 		if !strings.Contains(py, want) {
-			t.Errorf("generated Python M3 SDK lacks:\n  %s", want)
+			t.Errorf("generated Python SDK lacks:\n  %s", want)
 		}
 	}
 
@@ -249,7 +249,7 @@ func TestPythonAndJavaM3Features(t *testing.T) {
 		"public Client withScenario(String scenarioId) {",
 	} {
 		if !strings.Contains(java, want) {
-			t.Errorf("generated Java M3 SDK lacks:\n  %s", want)
+			t.Errorf("generated Java SDK lacks:\n  %s", want)
 		}
 	}
 }

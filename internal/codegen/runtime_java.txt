@@ -1564,6 +1564,10 @@
             return Conv.scenario(transport.request("action", "POST", "/scenarios/" + Transport.enc(scenarioId) + "/commit", new LinkedHashMap<>(), null));
         }
 
+        public Scenario upgrade(String scenarioId) {
+            return Conv.scenario(transport.request("action", "POST", "/scenarios/" + Transport.enc(scenarioId) + "/upgrade", new LinkedHashMap<>(), null));
+        }
+
         public Scenario discard(String scenarioId) {
             return Conv.scenario(transport.request("action", "POST", "/scenarios/" + Transport.enc(scenarioId) + "/discard", new LinkedHashMap<>(), null));
         }

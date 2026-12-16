@@ -23,7 +23,7 @@ import (
 	"github.com/acme/ontology/internal/webhook"
 )
 
-// ExecuteFunctionRequest invokes a read-only FunctionType (Spec M3).
+// ExecuteFunctionRequest invokes a read-only FunctionType.
 type ExecuteFunctionRequest struct {
 	Parameters      map[string]any `json:"parameters"`
 	OntologyVersion *int64         `json:"ontologyVersion,omitempty"`

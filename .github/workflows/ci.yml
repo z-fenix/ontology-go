@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GO_VERSION: "1.23"
+  GO_VERSION: "1.27"
 
 jobs:
   unit:
@@ -174,7 +174,7 @@ jobs:
     needs: unit
     services:
       postgres:
-        image: postgres:16
+        image: postgis/postgis:19-3.7
         env:
           POSTGRES_USER: onto
           POSTGRES_PASSWORD: onto

@@ -1,4 +1,4 @@
--- Spec M2: Temporary 24h-TTL ObjectSet handle registry for composable ObjectSet ASTs.
+-- Temporary 24h-TTL ObjectSet handle registry for composable ObjectSet ASTs.
 CREATE SCHEMA IF NOT EXISTS query;
 
 CREATE TABLE IF NOT EXISTS query.object_set (

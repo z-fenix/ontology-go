@@ -19,13 +19,13 @@ tags:
 - name: interfaces
   description: Queries scoped to an interface type instead of one concrete object type (Spec 7.2).
 - name: objectSets
-  description: Composable relational ObjectSet algebra (base, filter, searchAround, union, intersect, subtract) and 24h-TTL temporary handles (Spec M2).
+  description: Composable relational ObjectSet algebra (base, filter, searchAround, union, intersect, subtract) and 24h-TTL temporary handles.
 - name: search
   description: Full-text and semantic (vector) search, backed by OpenSearch (Spec 4.2).
 - name: attachments
-  description: Two-phase S3 attachment staging and parent-object authorization-gated presigned downloads (Spec M3).
+  description: Two-phase S3 attachment staging and parent-object authorization-gated presigned downloads.
 - name: functions
-  description: Read-only governed FunctionType executions over Ontology objects, ObjectSets, and declared webhooks (Spec M3).
+  description: Read-only governed FunctionType executions over Ontology objects, ObjectSets, and declared webhooks.
 - name: operations
   description: Health and metrics endpoints (no authentication).
 paths:

@@ -52,8 +52,14 @@ func TestStructValidationSpatialSQLAndEvalWhere(t *testing.T) {
 	if _, err := ParseGeoPointValue(map[string]any{"lat": 95.0, "lon": 103.9}); err == nil {
 		t.Fatal("out-of-range latitude must be rejected")
 	}
+	if gp, err := ParseGeoPointValue("SRID=4326;POINT(103.9915 1.3644)"); err != nil || gp.Lat != 1.3644 || gp.Lon != 103.9915 {
+		t.Fatalf("ParseGeoPointValue(EWKT) = %+v, err=%v", gp, err)
+	}
+	if gp, err := ParseGeoPointValue(`{"type":"Point","coordinates":[103.9915,1.3644]}`); err != nil || gp.Lat != 1.3644 || gp.Lon != 103.9915 {
+		t.Fatalf("ParseGeoPointValue(GeoJSON) = %+v, err=%v", gp, err)
+	}
 
-	// 2. CompileSearchSQL with dotted struct subfield + withinDistance (both Haversine & PostGIS) + withinBoundingBox
+	// 2. CompileSearchSQL with dotted struct subfield + native PostGIS ST_DWithin & ST_MakeEnvelope
 	w := &Where{
 		And: []Where{
 			{Eq: &Cmp{Field: "meta.airport", Value: "SIN"}},
@@ -76,12 +82,12 @@ func TestStructValidationSpatialSQLAndEvalWhere(t *testing.T) {
 		OrderBy: []OrderBy{{Field: "meta.bay", Direction: "desc"}},
 		Limit:   10,
 	}
-	sqlHaversine, _, _, _, err := CompileSearchSQL(ont, "HangarAsset", q)
+	sqlPostGIS, _, _, _, err := CompileSearchSQL(ont, "HangarAsset", q)
 	if err != nil {
-		t.Fatalf("CompileSearchSQL (Haversine): %v", err)
+		t.Fatalf("CompileSearchSQL: %v", err)
 	}
-	if !strings.Contains(sqlHaversine, "#>>") || !strings.Contains(sqlHaversine, "asin(") {
-		t.Errorf("unexpected Haversine SQL:\n%s", sqlHaversine)
+	if !strings.Contains(sqlPostGIS, `ST_DWithin("t0"."coords"`) || !strings.Contains(sqlPostGIS, "ST_MakeEnvelope(") {
+		t.Errorf("expected native PostGIS ST_DWithin & ST_MakeEnvelope SQL, got:\n%s", sqlPostGIS)
 	}
 	fields, err := QueryFields(ont, "HangarAsset", w, []string{"meta.bay"})
 	if err != nil {
@@ -99,14 +105,6 @@ func TestStructValidationSpatialSQLAndEvalWhere(t *testing.T) {
 	}
 	if !sawMeta || !sawCoords {
 		t.Errorf("tracked fields = %+v", fields)
-	}
-
-	// PostGIS mode
-	m, _ := meta(ont, "HangarAsset")
-	bPG := &builder{ont: ont, postGIS: true}
-	pgCond, err := bPG.cond(m, "t0", w, 0)
-	if err != nil || !strings.Contains(pgCond, "ST_DWithin(") || !strings.Contains(pgCond, "::geography") {
-		t.Fatalf("PostGIS cond = %s, err=%v", pgCond, err)
 	}
 
 	// 3. In-memory EvalWhere matches Changi (~0m) and rejects Kuala Lumpur (~300km).
@@ -167,10 +165,10 @@ func TestScenarioOverlaySQLRewriteAndFolding(t *testing.T) {
 		t.Fatalf("H-1 overlay versions = base:%d sim:%d, want base:4 sim:6", got.BaseVersion, got.SimVersion)
 	}
 
-	sql, args, _, _, err := CompileSearchSQLWithOpts(ont, "HangarAsset", SearchQuery{
+	sql, args, _, _, err := CompileSearchSQLWithOverlay(ont, "HangarAsset", SearchQuery{
 		Where: &Where{Eq: &Cmp{Field: "meta.airport", Value: "SIN"}},
 		Limit: 10,
-	}, ov, true)
+	}, ov)
 	if err != nil {
 		t.Fatalf("CompileSearchSQLWithOpts: %v", err)
 	}

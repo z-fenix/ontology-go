@@ -15,7 +15,7 @@ import (
 	"github.com/acme/ontology/internal/spec"
 )
 
-// Scenario lifecycle statuses (Spec M3).
+// Scenario lifecycle statuses.
 const (
 	ScenarioOpen            = "OPEN"
 	ScenarioPendingApproval = "PENDING_APPROVAL"
@@ -60,7 +60,7 @@ type ScenarioActionEntry struct {
 	CreatedAt      time.Time       `json:"createdAt"`
 }
 
-// ScenarioObjectOverlay captures one simulated object state in a Copy-on-Write Scenario sandbox (Spec M3).
+// ScenarioObjectOverlay captures one simulated object state in a Copy-on-Write Scenario sandbox.
 type ScenarioObjectOverlay struct {
 	ObjectType  string         `json:"objectType"`
 	ObjectPK    string         `json:"objectPk"`
@@ -161,6 +161,7 @@ type ScenarioStore interface {
 	GetScenario(ctx context.Context, ontology, scenarioID string) (*ScenarioRecord, error)
 	AppendScenarioAction(ctx context.Context, ontology, scenarioID string, entry ScenarioActionEntry, objOverlays []ScenarioObjectOverlay, linkOverlays []ScenarioLinkOverlay) (*ScenarioActionEntry, error)
 	UpdateScenarioStatus(ctx context.Context, ontology, scenarioID string, expectStatuses []string, newStatus, approvedBy, commitActionRID string) (*ScenarioMeta, error)
+	UpdateScenarioBaseVersion(ctx context.Context, ontology, scenarioID string, expectVer, newVer int64) (*ScenarioMeta, error)
 }
 
 type scenarioOverlayCtxKey struct{}
@@ -910,6 +911,33 @@ func (s *PGScenarioStore) UpdateScenarioStatus(ctx context.Context, ontology, sc
 	return &meta, nil
 }
 
+// UpdateScenarioBaseVersion advances base_ontology_ver after explicit user confirmation.
+func (s *PGScenarioStore) UpdateScenarioBaseVersion(ctx context.Context, ontology, scenarioID string, expectVer, newVer int64) (*ScenarioMeta, error) {
+	meta, err := scanScenarioMeta(s.DB.QueryRow(ctx, `
+		UPDATE edits.scenario
+		SET base_ontology_ver = $4, updated_at = now()
+		WHERE ontology = $1 AND scenario_id = $2 AND base_ontology_ver = $3
+		  AND status IN ('OPEN', 'PENDING_APPROVAL')
+		RETURNING scenario_id, ontology, base_ontology_ver, name, description, status, created_by,
+		          approved_by, commit_action_rid, created_at, updated_at, committed_at`,
+		ontology, scenarioID, expectVer, newVer).Scan)
+	if errors.Is(err, pgx.ErrNoRows) {
+		var cur string
+		cerr := s.DB.QueryRow(ctx, `SELECT status FROM edits.scenario WHERE ontology = $1 AND scenario_id = $2`, ontology, scenarioID).Scan(&cur)
+		if errors.Is(cerr, pgx.ErrNoRows) {
+			return nil, ErrScenarioNotFound
+		}
+		if cerr != nil {
+			return nil, cerr
+		}
+		return nil, fmt.Errorf("%w: scenario is %s", ErrScenarioState, cur)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &meta, nil
+}
+
 func nonNilMap(m map[string]any) map[string]any {
 	if m == nil {
 		return map[string]any{}
@@ -1079,6 +1107,25 @@ func (m *MemScenarioStore) UpdateScenarioStatus(_ context.Context, ontology, sce
 	if newStatus == ScenarioCommitted {
 		r.Meta.CommittedAt = &now
 	}
+	cp := r.Meta
+	return &cp, nil
+}
+
+func (m *MemScenarioStore) UpdateScenarioBaseVersion(_ context.Context, ontology, scenarioID string, expectVer, newVer int64) (*ScenarioMeta, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.records[scenarioID]
+	if r == nil || r.Meta.Ontology != ontology {
+		return nil, ErrScenarioNotFound
+	}
+	if r.Meta.Status != ScenarioOpen && r.Meta.Status != ScenarioPendingApproval {
+		return nil, fmt.Errorf("%w: scenario is %s", ErrScenarioState, r.Meta.Status)
+	}
+	if r.Meta.BaseOntologyVer != expectVer {
+		return nil, fmt.Errorf("%w: base ontology version changed concurrently (%d != %d)", ErrScenarioState, r.Meta.BaseOntologyVer, expectVer)
+	}
+	r.Meta.BaseOntologyVer = newVer
+	r.Meta.UpdatedAt = time.Now().UTC()
 	cp := r.Meta
 	return &cp, nil
 }

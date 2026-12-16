@@ -109,9 +109,6 @@ const (
 // Store reads and writes object tables.
 type Store struct {
 	db DB
-	// PostGIS, when true, compiles geopoint spatial predicates using PostGIS GEOGRAPHY(Point, 4326)
-	// functions (ST_DWithin) instead of standalone WGS84 spherical Haversine SQL.
-	PostGIS bool
 }
 
 // New returns a Store using db for reads.
@@ -488,7 +485,7 @@ ORDER BY 1 LIMIT %d`, limit)
 		if !rl.fromSide {
 			self, other = other, self
 		}
-		b := &builder{ont: ont, vis: vis, overlay: ScenarioOverlayFromContext(ctx), postGIS: s.PostGIS}
+		b := &builder{ont: ont, vis: vis, overlay: ScenarioOverlayFromContext(ctx)}
 		linkRel := b.linkRelationFrom(rl.lt)
 		fromArg := b.raw(from.PK, "::text")
 		q := fmt.Sprintf(`SELECT %s FROM %s l WHERE l.%s = %s AND NOT l."_deleted" ORDER BY 1 LIMIT %d`,

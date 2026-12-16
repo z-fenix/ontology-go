@@ -92,7 +92,7 @@ func TestMessagesAreReadable(t *testing.T) {
 	}
 }
 
-func TestM2Schemas(t *testing.T) {
+func TestSharedPropertiesInterfaceLinksAndDerivedSchemas(t *testing.T) {
 	valid := []string{
 		"sharedProperties:\n  - { apiName: baseAirport, type: string, sensitivity: INTERNAL }\n",
 		"interfaceType:\n  apiName: BaseAsset\n  properties:\n    baseAirport: { sharedProperty: baseAirport, required: true }\n  links:\n    - { apiName: orders, target: WorkOrder, cardinality: MANY }\n",
@@ -106,7 +106,7 @@ func TestM2Schemas(t *testing.T) {
 	}
 }
 
-func TestM3Schemas(t *testing.T) {
+func TestFunctionTypesStructAndDatasourceSchemas(t *testing.T) {
 	valid := []string{
 		"ontology:\n  apiName: mro\n  connectors:\n    cdc: { kind: kafka, dsnRef: env://KAFKA, topic: mro.events, group: ix }\n    lake: { kind: s3_parquet, bucket: mro, prefix: p/, region: us-east-1 }\n",
 		"objectType:\n  apiName: ManualDoc\n  primaryKey: docId\n  titleProperty: docId\n  properties:\n    docId: { type: string, required: true }\n    meta:\n      type: struct\n      fields:\n        hangar: { type: string, required: true }\n        coords: geopoint\n",
@@ -114,7 +114,7 @@ func TestM3Schemas(t *testing.T) {
 	}
 	for i, doc := range valid {
 		if diags := check(t, doc); len(diags) != 0 {
-			t.Errorf("M3 valid #%d failed schema check: %v", i, diags)
+			t.Errorf("function/struct/datasource valid #%d failed schema check: %v", i, diags)
 		}
 	}
 }

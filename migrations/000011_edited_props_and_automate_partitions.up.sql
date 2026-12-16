@@ -1,4 +1,4 @@
--- M1: per-property edit timestamps (_edited_props JSONB), search mapping hash tracking,
+-- Per-property edit timestamps (_edited_props JSONB), search mapping hash tracking,
 -- and partitioned lease cursors for multi-replica automate-service.
 
 DO $$

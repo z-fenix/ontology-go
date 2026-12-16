@@ -68,6 +68,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/scenarios/{scenarioId}/propose", h.proposeScenario)
 		r.Post("/scenarios/{scenarioId}/commit", h.commitScenario)
 		r.Post("/scenarios/{scenarioId}/discard", h.discardScenario)
+		r.Post("/scenarios/{scenarioId}/upgrade", h.upgradeScenario)
 	})
 	return r
 }

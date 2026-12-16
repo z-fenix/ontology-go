@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Ontology definitions: function types",
-  "description": "A `functionType:` file, or a `functionTypes:` list (Spec M3).",
+  "description": "A `functionType:` file, or a `functionTypes:` list.",
   "type": "object",
   "additionalProperties": false,
   "minProperties": 1,

@@ -256,7 +256,7 @@ web-build: web-install
 web-dev: web-install
 	cd web/mro-app && npx vite
 
-# Universal metadata-driven Ontology Console (web/console, Spec M4).
+# Universal metadata-driven Ontology Console (web/console).
 console-install:
 	cd web/console && npm install --no-audit --no-fund --no-package-lock
 

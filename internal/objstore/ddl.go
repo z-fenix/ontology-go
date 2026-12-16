@@ -74,7 +74,9 @@ func PGType(t spec.TypeRef) (string, error) {
 		return "DATE", nil
 	case spec.TTimestamp:
 		return "TIMESTAMPTZ", nil
-	case spec.TGeoPoint, spec.TArray, spec.TStruct:
+	case spec.TGeoPoint:
+		return "GEOGRAPHY(Point, 4326)", nil
+	case spec.TArray, spec.TStruct:
 		return "JSONB", nil
 	}
 	return "", fmt.Errorf("type %s is not stored in PostgreSQL", t)
@@ -217,7 +219,28 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 			casts[m.ObjectType][m.Property] = true
 		}
 	}
-	stmts := []string{"CREATE SCHEMA IF NOT EXISTS " + ident(Schema)}
+	var stmts []string
+	var spatialIndexes []string
+	needsPostGIS := false
+	for _, name := range sortedKeys(new.ObjectTypes) {
+		ot := new.ObjectTypes[name]
+		if ot.IsVirtual() {
+			continue
+		}
+		for _, pn := range ot.PropertyOrder {
+			if p := ot.Properties[pn]; p != nil && Stored(p) && p.Type.Base == spec.TGeoPoint {
+				needsPostGIS = true
+				_, tbl := splitTable(ot.TableName)
+				col := ColumnName(p)
+				spatialIndexes = append(spatialIndexes, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s USING GIST (%s)",
+					ident(indexName(tbl, col+"_gist")), tableIdent(ot.TableName), ident(col)))
+			}
+		}
+	}
+	if needsPostGIS {
+		stmts = append(stmts, "CREATE EXTENSION IF NOT EXISTS postgis")
+	}
+	stmts = append(stmts, "CREATE SCHEMA IF NOT EXISTS "+ident(Schema))
 	for _, name := range sortedKeys(new.ObjectTypes) {
 		ot := new.ObjectTypes[name]
 		if ot.IsVirtual() {
@@ -281,6 +304,7 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 	if err != nil {
 		return nil, err
 	}
+	stmts = append(stmts, spatialIndexes...)
 	return append(stmts, links...), nil
 }
 

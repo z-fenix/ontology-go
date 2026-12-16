@@ -637,7 +637,7 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 		"responses":   mergeM(m{"200": okResponse("Aggregation result.", ref("AggregateResult"))}, stdErrors()),
 	}}
 
-	// Deterministic Token-Budgeted Subgraph Context Assembly (Spec M4).
+	// Deterministic Token-Budgeted Subgraph Context Assembly.
 	schemas["ContextRequest"] = m{"type": "object", "required": []string{"seeds"}, "additionalProperties": false, "properties": m{
 		"seeds":              m{"type": "array", "minItems": 1, "maxItems": 32, "items": ref("ObjectRef")},
 		"maxHops":            m{"type": "integer", "minimum": 0, "maximum": 3, "default": 1},
@@ -677,7 +677,7 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 		"responses":   mergeM(m{"200": okResponse("Subgraph context package.", ref("ContextResult"))}, stdErrors()),
 	}}
 
-	// S3 Attachments (Spec M3).
+	// S3 Attachments.
 	attIDParam := m{"name": "attachmentId", "in": "path", "required": true, "schema": m{"type": "string"}}
 	paths[base+"/attachments/upload"] = m{"servers": querySrv, "post": m{
 		"operationId": "uploadAttachment", "summary": "Stage a binary attachment in S3", "tags": []string{"attachments"},
@@ -699,7 +699,7 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 		}, stdErrors()),
 	}}
 
-	// Copy-on-Write Scenarios (Spec M3).
+	// Copy-on-Write Scenarios.
 	scnIDParam := m{"name": "scenarioId", "in": "path", "required": true, "schema": m{"type": "string"}}
 	paths[base+"/scenarios"] = m{"servers": actionSrv,
 		"post": m{
@@ -729,7 +729,15 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 		"responses": mergeM(m{
 			"200": okResponse("Committed scenario.", ref("Scenario")),
 			"403": errorResponse("PERMISSION_DENIED."),
-			"409": errorResponse("STALE_OBJECT or SCENARIO_SCHEMA_OUTDATED."),
+			"409": errorResponse("STALE_OBJECT, SCENARIO_VERSION_CHANGED, or SCENARIO_SCHEMA_OUTDATED."),
+		}, stdErrors()),
+	}}
+	paths[base+"/scenarios/{scenarioId}/upgrade"] = m{"servers": actionSrv, "parameters": []m{scnIDParam}, "post": m{
+		"operationId": "upgradeScenario", "summary": "Explicitly confirm adapting a scenario to the active ontology version", "tags": []string{"scenarios"},
+		"responses": mergeM(m{
+			"200": okResponse("Upgraded scenario.", ref("Scenario")),
+			"403": errorResponse("AGENT_UPGRADE_FORBIDDEN."),
+			"409": errorResponse("SCENARIO_SCHEMA_OUTDATED or SCENARIO_STATE_CONFLICT."),
 		}, stdErrors()),
 	}}
 	paths[base+"/scenarios/{scenarioId}/discard"] = m{"servers": actionSrv, "parameters": []m{scnIDParam}, "post": m{
@@ -740,7 +748,7 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 		}, stdErrors()),
 	}}
 
-	// Read-only FunctionTypes (Spec M3).
+	// Read-only FunctionTypes.
 	for _, fname := range sortedKeys(ont.FunctionTypes) {
 		ft := ont.FunctionTypes[fname]
 		fnComp := component("Function_" + upperFirst(fname))

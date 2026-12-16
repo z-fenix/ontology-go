@@ -61,6 +61,18 @@ func (s *Service) WithScenario(ctx context.Context, ontology, scenarioID string,
 	}
 	switch rec.Meta.Status {
 	case objstore.ScenarioOpen, objstore.ScenarioPendingApproval:
+		if rec.Meta.BaseOntologyVer > 0 && s.Ontologies != nil {
+			if activeOnt, err := s.Ontologies.Active(ctx); err == nil && activeOnt != nil && activeOnt.Version != rec.Meta.BaseOntologyVer {
+				return nil, apperr.New(http.StatusConflict, "SCENARIO_VERSION_CHANGED",
+					"scenario %s was created on ontology v%d while active version is v%d; confirm version adaptation via POST /scenarios/%s/upgrade before querying",
+					scenarioID, rec.Meta.BaseOntologyVer, activeOnt.Version, scenarioID).
+					WithDetails(map[string]any{
+						"scenarioId":            scenarioID,
+						"baseOntologyVersion":   rec.Meta.BaseOntologyVer,
+						"activeOntologyVersion": activeOnt.Version,
+					})
+			}
+		}
 		return objstore.WithScenarioOverlay(ctx, rec.Overlay), nil
 	case objstore.ScenarioCommitted:
 		// Edits are already materialized in baseline obj.*; read baseline directly to avoid double-applying.

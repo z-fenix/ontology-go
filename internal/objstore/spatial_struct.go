@@ -1,6 +1,8 @@
 package objstore
 
 import (
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -47,7 +49,8 @@ type WithinBoundingBoxCmp struct {
 	BottomRight GeoPoint `json:"bottomRight"`
 }
 
-// ParseGeoPoint Value decodes and validates a geopoint from map[string]any, GeoPoint, or JSON bytes/string.
+// ParseGeoPointValue decodes and validates a geopoint from {lat, lon}, GeoJSON Point,
+// WKT/EWKT ("POINT(lon lat)" / "SRID=4326;POINT(lon lat)"), or hex WKB/EWKB Point.
 func ParseGeoPointValue(v any) (GeoPoint, error) {
 	switch x := v.(type) {
 	case GeoPoint:
@@ -58,6 +61,17 @@ func ParseGeoPointValue(v any) (GeoPoint, error) {
 		}
 		return *x, x.Validate()
 	case map[string]any:
+		if typ, _ := x["type"].(string); strings.EqualFold(typ, "Point") {
+			if coords, ok := x["coordinates"].([]any); ok && len(coords) >= 2 {
+				lon, ok1 := toFloat64(coords[0])
+				lat, ok2 := toFloat64(coords[1])
+				if !ok1 || !ok2 {
+					return GeoPoint{}, fmt.Errorf("GeoJSON Point coordinates must be [lon, lat] numbers")
+				}
+				gp := GeoPoint{Lat: lat, Lon: lon}
+				return gp, gp.Validate()
+			}
+		}
 		latRaw, hasLat := x["lat"]
 		lonRaw, hasLon := x["lon"]
 		if !hasLat || !hasLon {
@@ -76,6 +90,12 @@ func ParseGeoPointValue(v any) (GeoPoint, error) {
 		gp := GeoPoint{Lat: lat, Lon: lon}
 		return gp, gp.Validate()
 	case string:
+		if gp, ok, err := parseWKTPoint(x); ok {
+			return gp, err
+		}
+		if gp, ok, err := parseHexWKBPoint(x); ok {
+			return gp, err
+		}
 		var m map[string]any
 		if err := json.Unmarshal([]byte(x), &m); err != nil {
 			return GeoPoint{}, err
@@ -91,6 +111,63 @@ func ParseGeoPointValue(v any) (GeoPoint, error) {
 		return GeoPoint{}, fmt.Errorf("geopoint expects an object {lat, lon}")
 	}
 	return ParseGeoPointValue(m)
+}
+
+func parseWKTPoint(s string) (GeoPoint, bool, error) {
+	u := strings.TrimSpace(s)
+	if idx := strings.IndexByte(u, ';'); idx >= 0 && strings.HasPrefix(strings.ToUpper(u[:idx]), "SRID=") {
+		u = strings.TrimSpace(u[idx+1:])
+	}
+	if !strings.HasPrefix(strings.ToUpper(u), "POINT") {
+		return GeoPoint{}, false, nil
+	}
+	rest := strings.TrimSpace(u[5:])
+	if !strings.HasPrefix(rest, "(") || !strings.HasSuffix(rest, ")") {
+		return GeoPoint{}, true, fmt.Errorf("invalid WKT POINT %q", s)
+	}
+	fields := strings.Fields(rest[1 : len(rest)-1])
+	if len(fields) != 2 {
+		return GeoPoint{}, true, fmt.Errorf("WKT POINT expects 2 coordinates, got %d", len(fields))
+	}
+	lon, err1 := strconv.ParseFloat(fields[0], 64)
+	lat, err2 := strconv.ParseFloat(fields[1], 64)
+	if err1 != nil || err2 != nil {
+		return GeoPoint{}, true, fmt.Errorf("invalid WKT POINT coordinates in %q", s)
+	}
+	gp := GeoPoint{Lat: lat, Lon: lon}
+	return gp, true, gp.Validate()
+}
+
+func parseHexWKBPoint(s string) (GeoPoint, bool, error) {
+	u := strings.TrimSpace(s)
+	if len(u) != 42 && len(u) != 50 {
+		return GeoPoint{}, false, nil
+	}
+	b, err := hex.DecodeString(u)
+	if err != nil || len(b) < 21 {
+		return GeoPoint{}, false, nil
+	}
+	var bo binary.ByteOrder
+	switch b[0] {
+	case 0:
+		bo = binary.BigEndian
+	case 1:
+		bo = binary.LittleEndian
+	default:
+		return GeoPoint{}, false, nil
+	}
+	gtyp := bo.Uint32(b[1:5])
+	offset := 5
+	if gtyp&0x20000000 != 0 {
+		offset += 4
+	}
+	if gtyp&0x0fffffff != 1 || len(b) < offset+16 {
+		return GeoPoint{}, false, nil
+	}
+	lon := math.Float64frombits(bo.Uint64(b[offset : offset+8]))
+	lat := math.Float64frombits(bo.Uint64(b[offset+8 : offset+16]))
+	gp := GeoPoint{Lat: lat, Lon: lon}
+	return gp, true, gp.Validate()
 }
 
 // ValidateStructValue validates a struct value against declared StructFields (if any).
@@ -337,8 +414,11 @@ func (b *builder) structFieldExpr(m *tableMeta, alias, rootName, tail string) (s
 		expr = fmt.Sprintf("(%s #>> %s)::date", colSQL, pathArg)
 	case spec.TTimestamp:
 		expr = fmt.Sprintf("(%s #>> %s)::timestamptz", colSQL, pathArg)
+	case spec.TGeoPoint:
+		rawJSON := fmt.Sprintf("(%s #> %s)", colSQL, pathArg)
+		expr = fmt.Sprintf("(CASE WHEN %[1]s IS NULL OR jsonb_typeof(%[1]s) = 'null' THEN NULL::geography(Point, 4326) ELSE ST_SetSRID(ST_MakePoint((%[1]s->>'lon')::double precision, (%[1]s->>'lat')::double precision), 4326)::geography END)", rawJSON)
 	default:
-		// TGeoPoint, TArray, TStruct keep JSONB extraction so spatial/contains operators work directly.
+		// TArray and TStruct keep JSONB extraction so contains/nested operators work directly.
 		expr = fmt.Sprintf("(%s #> %s)", colSQL, pathArg)
 	}
 	synth := &spec.Property{
@@ -353,8 +433,8 @@ func (b *builder) structFieldExpr(m *tableMeta, alias, rootName, tail string) (s
 	return expr, synth, nil
 }
 
-// geoWithinDistanceSQL compiles a withinDistance spatial predicate using PostGIS GEOGRAPHY(Point, 4326)
-// when b.postGIS is enabled, or exact WGS84 spherical Haversine SQL on standard PostgreSQL.
+// geoWithinDistanceSQL compiles a withinDistance spatial predicate using native PostGIS GEOGRAPHY(Point, 4326)
+// ST_DWithin so top-level geopoint columns utilize their GiST spatial index directly.
 func (b *builder) geoWithinDistanceSQL(m *tableMeta, alias string, wd *WithinDistanceCmp) (string, error) {
 	if err := wd.Center.Validate(); err != nil {
 		return "", fmt.Errorf("%w: withinDistance center: %v", ErrInvalidQuery, err)
@@ -369,25 +449,15 @@ func (b *builder) geoWithinDistanceSQL(m *tableMeta, alias string, wd *WithinDis
 	if prop.Type.Base != spec.TGeoPoint {
 		return "", fmt.Errorf("%w: withinDistance requires a geopoint property, got %s (%s)", ErrInvalidQuery, wd.Field, prop.Type)
 	}
-	latExpr := fmt.Sprintf("(%s->>'lat')::double precision", col)
-	lonExpr := fmt.Sprintf("(%s->>'lon')::double precision", col)
 	cLat := b.raw(wd.Center.Lat, "::double precision")
 	cLon := b.raw(wd.Center.Lon, "::double precision")
 	dist := b.raw(wd.DistanceMeters, "::double precision")
-
-	if b.postGIS {
-		return fmt.Sprintf("(%s IS NOT NULL AND ST_DWithin(ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography, ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography, %s))",
-			col, lonExpr, latExpr, cLon, cLat, dist), nil
-	}
-	// Exact WGS84 spherical Haversine distance in meters (zero PostGIS extension required).
-	haversine := fmt.Sprintf(
-		"(%[1]g * 2.0 * asin(LEAST(1.0, sqrt(power(sin(radians((%[2]s - %[4]s) / 2.0)), 2) + cos(radians(%[4]s)) * cos(radians(%[2]s)) * power(sin(radians((%[3]s - %[5]s) / 2.0)), 2)))))",
-		EarthRadiusMeters, latExpr, lonExpr, cLat, cLon,
-	)
-	return fmt.Sprintf("(%s IS NOT NULL AND %s <= %s)", col, haversine, dist), nil
+	return fmt.Sprintf("(%s IS NOT NULL AND ST_DWithin(%s, ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography, %s))",
+		col, col, cLon, cLat, dist), nil
 }
 
-// geoWithinBoundingBoxSQL compiles a withinBoundingBox spatial predicate (handling antimeridian wraparound).
+// geoWithinBoundingBoxSQL compiles a withinBoundingBox spatial predicate using PostGIS ST_MakeEnvelope
+// and ST_Intersects (splitting across the 180° antimeridian when topLeft.lon > bottomRight.lon).
 func (b *builder) geoWithinBoundingBoxSQL(m *tableMeta, alias string, wb *WithinBoundingBoxCmp) (string, error) {
 	if err := wb.TopLeft.Validate(); err != nil {
 		return "", fmt.Errorf("%w: withinBoundingBox topLeft: %v", ErrInvalidQuery, err)
@@ -406,19 +476,18 @@ func (b *builder) geoWithinBoundingBoxSQL(m *tableMeta, alias string, wb *Within
 	if prop.Type.Base != spec.TGeoPoint {
 		return "", fmt.Errorf("%w: withinBoundingBox requires a geopoint property, got %s (%s)", ErrInvalidQuery, wb.Field, prop.Type)
 	}
-	latExpr := fmt.Sprintf("(%s->>'lat')::double precision", col)
-	lonExpr := fmt.Sprintf("(%s->>'lon')::double precision", col)
 	minLat := b.raw(wb.BottomRight.Lat, "::double precision")
 	maxLat := b.raw(wb.TopLeft.Lat, "::double precision")
 	leftLon := b.raw(wb.TopLeft.Lon, "::double precision")
 	rightLon := b.raw(wb.BottomRight.Lon, "::double precision")
 
-	lonCond := fmt.Sprintf("%s BETWEEN %s AND %s", lonExpr, leftLon, rightLon)
 	if wb.TopLeft.Lon > wb.BottomRight.Lon {
-		// Bounding box crosses the 180° antimeridian.
-		lonCond = fmt.Sprintf("(%s >= %s OR %s <= %s)", lonExpr, leftLon, lonExpr, rightLon)
+		// Bounding box crosses the 180° antimeridian: split into [leftLon, 180] OR [-180, rightLon].
+		return fmt.Sprintf("(%[1]s IS NOT NULL AND (ST_Intersects((%[1]s)::geometry, ST_MakeEnvelope(%[2]s, %[3]s, 180.0, %[5]s, 4326)) OR ST_Intersects((%[1]s)::geometry, ST_MakeEnvelope(-180.0, %[3]s, %[4]s, %[5]s, 4326))))",
+			col, leftLon, minLat, rightLon, maxLat), nil
 	}
-	return fmt.Sprintf("(%s IS NOT NULL AND %s BETWEEN %s AND %s AND %s)", col, latExpr, minLat, maxLat, lonCond), nil
+	return fmt.Sprintf("(%[1]s IS NOT NULL AND ST_Intersects((%[1]s)::geometry, ST_MakeEnvelope(%[2]s, %[3]s, %[4]s, %[5]s, 4326)))",
+		col, leftLon, minLat, rightLon, maxLat), nil
 }
 
 // HaversineMeters computes the WGS84 spherical distance in meters between two GeoPoints.
