@@ -3,3 +3,5 @@ services:
     ports: !override ["127.0.0.1:${MRO_DB_PORT}:5432"]
   temporal:
     ports: !override ["127.0.0.1:${MRO_TEMPORAL_PORT}:7233"]
+  mock-mro:
+    ports: !override ["127.0.0.1:${MRO_MOCK_PORT}:1080"]

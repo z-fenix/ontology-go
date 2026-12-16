@@ -2,7 +2,9 @@
 
 一个真实调用后端接口的航空维修 Web 应用：工单看板、指派技师、停场飞机、语义搜索。用普通的 Vite + React + TypeScript 写的，没有引入状态管理库或 UI 框架，保持依赖最少。
 
-类型检查和生产构建在 CI 的 "MRO frontend" 步骤里跑（`tsc --noEmit` 加 `vite build`）。`.claude/skills/run-ontology-go/` 是在真实环境跑通过的本地启动脚本，会起全套服务和示例数据。
+类型检查和生产构建在 CI 的 "MRO frontend" 步骤里跑（`tsc --noEmit` 加 `vite build`）。
+
+本地完整演示请从仓库根目录运行 [`/run-ontology-go`](../../.claude/skills/run-ontology-go/SKILL.md) 的启动脚本。它会启动 Mock MRO，并只在本地发布副本中把指派写回和补偿指向该服务；不会连接 `mro.internal`。下面的步骤用于手动连接现有后端。
 
 ## 需要先启动哪些服务
 

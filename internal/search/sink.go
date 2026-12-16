@@ -267,7 +267,6 @@ func (s *Sink) SyncAll(ctx context.Context, ont *spec.CompiledOntology) []SyncRe
 
 type objRow struct {
 	pk      string
-	version int64
 	deleted bool
 	ts      time.Time
 	values  map[string]any
@@ -278,7 +277,7 @@ func (s *Sink) readBatch(ctx context.Context, ot *spec.ObjectType, cols []string
 	for i, c := range cols {
 		quoted[i] = `"` + c + `"`
 	}
-	selectList := `"_pk", "_version", "_deleted", "_updated_at"`
+	selectList := `"_pk", "_deleted", "_updated_at"`
 	if len(quoted) > 0 {
 		selectList += ", " + joinComma(quoted)
 	}
@@ -304,9 +303,9 @@ func (s *Sink) readBatch(ctx context.Context, ot *spec.ObjectType, cols []string
 		if err != nil {
 			return nil, cur, err
 		}
-		r := objRow{pk: vals[0].(string), version: vals[1].(int64), deleted: vals[2].(bool), ts: vals[3].(time.Time), values: map[string]any{}}
+		r := objRow{pk: vals[0].(string), deleted: vals[1].(bool), ts: vals[2].(time.Time), values: map[string]any{}}
 		for i, c := range cols {
-			r.values[c] = vals[4+i]
+			r.values[c] = vals[3+i]
 		}
 		out = append(out, r)
 		next = searchCursor{ts: &r.ts, pk: r.pk, mappingHash: cur.mappingHash}
@@ -332,7 +331,7 @@ func (s *Sink) buildOps(ctx context.Context, ontology string, ot *spec.ObjectTyp
 			}
 			continue
 		}
-		doc := map[string]any{"_pk": r.pk, "_version": r.version}
+		doc := map[string]any{"_pk": r.pk}
 		for col, v := range r.values {
 			doc[col] = jsonable(v)
 		}

@@ -74,10 +74,8 @@ func VectorProperties(ot *spec.ObjectType) []*spec.Property {
 // vector(N)+derivedFrom property's N must equal it, checked here rather than discovered later
 // from a bulk-index error.
 func BuildMapping(ot *spec.ObjectType, embedderDim int) (settings, mappings map[string]any, err error) {
-	props := map[string]any{
-		"_pk":      map[string]any{"type": "keyword"},
-		"_version": map[string]any{"type": "long"},
-	}
+	// OpenSearch owns _version; query-service reads object versions from PostgreSQL.
+	props := map[string]any{"_pk": map[string]any{"type": "keyword"}}
 	texts := textFieldSet(ot)
 	hasVector := false
 	for _, name := range ot.PropertyOrder {
