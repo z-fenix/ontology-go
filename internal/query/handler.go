@@ -27,14 +27,17 @@ func (h *Handler) Routes() http.Handler {
 	r := chi.NewRouter()
 	r.Use(consistencyMiddleware)
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	r.Route("/api/v1/ontologies/{ont}/objects/{type}", func(r chi.Router) {
-		r.Post("/search", h.search)
-		r.Post("/aggregate", h.aggregate)
-		r.Post("/search/text", h.textSearch)
-		r.Post("/search/semantic", h.semanticSearch)
-		r.Post("/search/hybrid", h.hybridSearch)
-		r.Get("/{pk}", h.get)
-		r.Get("/{pk}/links/{link}", h.links)
+	r.Route("/api/v1/ontologies/{ont}/objects", func(r chi.Router) {
+		r.Post("/context", h.objectsContext)
+		r.Route("/{type}", func(r chi.Router) {
+			r.Post("/search", h.search)
+			r.Post("/aggregate", h.aggregate)
+			r.Post("/search/text", h.textSearch)
+			r.Post("/search/semantic", h.semanticSearch)
+			r.Post("/search/hybrid", h.hybridSearch)
+			r.Get("/{pk}", h.get)
+			r.Get("/{pk}/links/{link}", h.links)
+		})
 	})
 	r.Route("/api/v1/ontologies/{ont}/interfaces/{iface}", func(r chi.Router) {
 		r.Post("/search", h.interfaceSearch)
@@ -498,6 +501,25 @@ func (h *Handler) executeFunction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := h.Service.ExecuteFunction(r.Context(), c, chi.URLParam(r, "function"), req)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	setVersion(w, res.OntologyVersion)
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) objectsContext(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	var req ContextRequest
+	if err := decode(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	res, err := h.Service.ObjectsContext(r.Context(), c, req)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return

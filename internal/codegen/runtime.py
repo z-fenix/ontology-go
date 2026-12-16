@@ -253,6 +253,27 @@ class FunctionResult(Generic[O]):
 
 
 @dataclass(frozen=True)
+class ContextCitation:
+    rid: str
+    type: str
+    pk: str
+    hop: int
+    title: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ContextResult:
+    nodes: List[JSONObject]
+    edges: List[JSONObject]
+    citations: List[ContextCitation]
+    markdown: str
+    used_tokens: int
+    max_tokens: int
+    truncated: bool
+    ontology_version: int
+
+
+@dataclass(frozen=True)
 class BatchItem:
     index: int
     result: Optional[ActionResult] = None
@@ -1035,3 +1056,42 @@ class AttachmentsAPI:
             download_url=str(d.get("downloadUrl", "")),
             expires_at=str(d.get("expiresAt", "")),
         )
+
+
+def _objects_context(t: Transport, seeds: Sequence[Union[ObjectRef, JSONObject]], max_hops: Optional[int] = None,
+                     max_tokens: Optional[int] = None, max_objects: Optional[int] = None,
+                     include_logs: Optional[bool] = None, include_attachments: Optional[bool] = None,
+                     ontology_version: Optional[int] = None) -> ContextResult:
+    body: JSONObject = {"seeds": [_unwrap_param(s) for s in seeds]}
+    if max_hops is not None:
+        body["maxHops"] = max_hops
+    if max_tokens is not None:
+        body["maxTokens"] = max_tokens
+    if max_objects is not None:
+        body["maxObjects"] = max_objects
+    if include_logs is not None:
+        body["includeLogs"] = include_logs
+    if include_attachments is not None:
+        body["includeAttachments"] = include_attachments
+    if ontology_version is not None:
+        body["ontologyVersion"] = ontology_version
+    d = t.request("query", "POST", "/objects/context", body)
+    return ContextResult(
+        nodes=[_dict(x) for x in _list(d.get("nodes"))],
+        edges=[_dict(x) for x in _list(d.get("edges"))],
+        citations=[
+            ContextCitation(
+                rid=str(c.get("rid", "")),
+                type=str(c.get("type", "")),
+                pk=str(c.get("pk", "")),
+                hop=_int(c.get("hop")),
+                title=_str(c.get("title")),
+            )
+            for c in (_dict(x) for x in _list(d.get("citations")))
+        ],
+        markdown=str(d.get("markdown", "")),
+        used_tokens=_int(d.get("usedTokens")),
+        max_tokens=_int(d.get("maxTokens")),
+        truncated=bool(d.get("truncated", False)),
+        ontology_version=_int(d.get("ontologyVersion")),
+    )

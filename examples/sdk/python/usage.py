@@ -76,6 +76,15 @@ def main() -> None:
     dl = client.attachments.download(staged.attachment_id)
     print(staged.attachment_id, dl.download_url)
 
+    ctx = client.objects_context(
+        [{"type": "WorkOrder", "pk": "WO-1"}],
+        max_hops=2,
+        max_tokens=2048,
+        include_logs=True,
+        include_attachments=True,
+    )
+    print(ctx.used_tokens, len(ctx.citations), ctx.markdown)
+
     try:
         res = client.actions.assignWorkOrder.apply(
             workOrder="WO-1", technician="T-1", note="night shift", idempotency_key="assign-WO-1-T-1")

@@ -14,7 +14,9 @@ import com.acme.ontology.mro.MroOntology.Attachment;
 import com.acme.ontology.mro.MroOntology.AttachmentDownload;
 import com.acme.ontology.mro.MroOntology.Client;
 import com.acme.ontology.mro.MroOntology.ClientOptions;
+import com.acme.ontology.mro.MroOntology.ContextResult;
 import com.acme.ontology.mro.MroOntology.Metric;
+import com.acme.ontology.mro.MroOntology.ObjectRef;
 import com.acme.ontology.mro.MroOntology.ObjectSetExpr;
 import com.acme.ontology.mro.MroOntology.ObjectSetHandle;
 import com.acme.ontology.mro.MroOntology.OntologyException;
@@ -111,6 +113,9 @@ public final class Usage {
         Attachment staged = client.attachments.upload("inspection report".getBytes(StandardCharsets.UTF_8), "report.txt", "text/plain");
         AttachmentDownload dl = client.attachments.download(staged.attachmentId());
         System.out.println(staged.attachmentId() + " " + dl.downloadUrl());
+
+        ContextResult ctx = client.objectsContext(List.of(new ObjectRef("WorkOrder", "WO-1")), 2, 2048);
+        System.out.println(ctx.usedTokens() + " " + ctx.citations().size() + " " + ctx.markdown());
 
         try {
             ActionResult res = client.actions.assignWorkOrder.apply(

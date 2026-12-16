@@ -413,7 +413,7 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		an := typeName(strings.ToUpper(name[:1]) + name[1:])
 		fmt.Fprintf(&b, "    readonly %s: Action<%sParams>;\n", key(name), an)
 	}
-	b.WriteString("  };\n  /** Returns a client whose reads, function executions, and action applies run inside Copy-on-Write scenarioId. */\n  withScenario(scenarioId: string): OntologyClient;\n}\n\n")
+	b.WriteString("  };\n  /** Assembles a deterministic, permission-filtered, token-budgeted subgraph around anchor objects. */\n  objectsContext(req: ContextRequest): Promise<ContextResult>;\n  /** Returns a client whose reads, function executions, and action applies run inside Copy-on-Write scenarioId. */\n  withScenario(scenarioId: string): OntologyClient;\n}\n\n")
 
 	b.WriteString("function buildClient(t: Transport): OntologyClient {\n  return {\n    objects: {\n")
 	for _, name := range types {
@@ -435,7 +435,7 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		an := typeName(strings.ToUpper(name[:1]) + name[1:])
 		fmt.Fprintf(&b, "      %s: new Action<%sParams>(t, %s),\n", key(name), an, quote(name))
 	}
-	b.WriteString("    },\n    withScenario: (scenarioId: string) => buildClient(t.withScenario(scenarioId)),\n  };\n}\n\n")
+	b.WriteString("    },\n    objectsContext: (req: ContextRequest) => t.request(\"query\", \"POST\", \"/objects/context\", req),\n    withScenario: (scenarioId: string) => buildClient(t.withScenario(scenarioId)),\n  };\n}\n\n")
 
 	b.WriteString("/** Creates a typed client for this ontology. */\n")
 	b.WriteString("export function createClient(options: ClientOptions): OntologyClient {\n")

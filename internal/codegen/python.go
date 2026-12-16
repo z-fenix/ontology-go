@@ -51,6 +51,7 @@ func pyClassName(apiName string) string {
 		"ObjectSetHandle", "ObjectSetExpr", "ObjectSetsAPI", "GeoPoint",
 		"Scenario", "ScenarioActionEntry", "ScenarioDetail", "ScenariosAPI",
 		"Attachment", "AttachmentDownload", "AttachmentsAPI", "FunctionResult", "QueryFunction",
+		"ContextCitation", "ContextResult",
 		"Action", "OntologyObject", "OntologyError", "ActionResult", "AggregateResult", "AggregateGroup", "ObjectRef",
 		"LinkEdit", "EditSummary", "CriterionResult", "BatchItem", "ObjectSets", "Interfaces", "Functions", "Actions", "OntologyClient":
 		n = "T_" + n
@@ -666,6 +667,22 @@ class OntologyClient:
         self.attachments = AttachmentsAPI(t)
         self.functions = Functions(t)
         self.actions = Actions(t)
+
+    def objects_context(self, seeds: Sequence[Union[ObjectRef, JSONObject]], *, max_hops: Optional[int] = None,
+                        max_tokens: Optional[int] = None, max_objects: Optional[int] = None,
+                        include_logs: Optional[bool] = None, include_attachments: Optional[bool] = None,
+                        ontology_version: Optional[int] = None) -> ContextResult:
+        """Assembles a deterministic, permission-filtered, token-budgeted subgraph around anchor objects."""
+        return _objects_context(
+            self.transport,
+            seeds,
+            max_hops=max_hops,
+            max_tokens=max_tokens,
+            max_objects=max_objects,
+            include_logs=include_logs,
+            include_attachments=include_attachments,
+            ontology_version=ontology_version,
+        )
 
     def with_scenario(self, scenario_id: str) -> OntologyClient:
         """Returns a client whose reads, function executions, and action applies run inside Copy-on-Write scenario_id."""

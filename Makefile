@@ -2,7 +2,7 @@ GO ?= go
 COMPOSE ?= docker compose -f docker-compose.dev.yaml
 TEST_DSN ?= postgres://onto:onto@localhost:5432/ontology?sslmode=disable
 
-.PHONY: web-install web-build web-dev tidy fmt vet test test-integration build validate-example sarif-example diff-server ddl-example lint dev-up dev-down dev-reset run-oms run-action publish-example run-action-fga fga-init fga-sync-once run-indexer run-query run-mcp sdk-example test-runtimes run-py-functions obs-up obs-down docker-build helm-lint run-query-fga run-indexer-loop run-fga-sync-loop loadtest-ontology loadtest-seed loadtest-reopen loadtest-actions loadtest-actions-writeback loadtest-query loadtest-indexer run-graphql openapi-example openapi-lint sdk-example-python sdk-example-java ratelimit-up ratelimit-down search-up search-down functions-up functions-down
+.PHONY: web-install web-build web-dev console-install console-build console-dev tidy fmt vet test test-integration build validate-example sarif-example diff-server ddl-example lint dev-up dev-down dev-reset run-oms run-action publish-example run-action-fga fga-init fga-sync-once run-indexer run-query run-mcp sdk-example test-runtimes run-py-functions obs-up obs-down docker-build helm-lint run-query-fga run-indexer-loop run-fga-sync-loop loadtest-ontology loadtest-seed loadtest-reopen loadtest-actions loadtest-actions-writeback loadtest-query loadtest-indexer run-graphql openapi-example openapi-lint sdk-example-python sdk-example-java ratelimit-up ratelimit-down search-up search-down functions-up functions-down
 
 tidy:
 	$(GO) mod tidy
@@ -255,3 +255,13 @@ web-build: web-install
 
 web-dev: web-install
 	cd web/mro-app && npx vite
+
+# Universal metadata-driven Ontology Console (web/console, Spec M4).
+console-install:
+	cd web/console && npm install --no-audit --no-fund --no-package-lock
+
+console-build: console-install
+	cd web/console && npx tsc --noEmit -p tsconfig.json && npx vite build
+
+console-dev: console-install
+	cd web/console && npx vite

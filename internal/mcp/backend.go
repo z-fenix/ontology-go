@@ -231,6 +231,11 @@ func (b *Backend) ObjectSetAggregate(ctx context.Context, h http.Header, body ma
 	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectSetsPath("aggregate"), body, nil)
 }
 
+// ObjectsContext assembles a deterministic, permission-filtered, token-budgeted subgraph around anchor objects.
+func (b *Backend) ObjectsContext(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectsPath("context"), body, nil)
+}
+
 // Validate checks an action's parameters and submission criteria without writing anything.
 func (b *Backend) Validate(ctx context.Context, h http.Header, action string, params map[string]any) (map[string]any, error) {
 	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.actionPath(action, "validate"), map[string]any{"parameters": params}, nil)
@@ -242,6 +247,12 @@ func (b *Backend) Apply(ctx context.Context, h http.Header, action string, param
 	if idemKey != "" {
 		extra["Idempotency-Key"] = idemKey
 	}
+	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.actionPath(action, "apply"), map[string]any{"parameters": params}, extra)
+}
+
+// ApplyInScenario simulates an action inside a Copy-on-Write Scenario sandbox (intercepting external writebacks).
+func (b *Backend) ApplyInScenario(ctx context.Context, h http.Header, scenarioID, action string, params map[string]any) (map[string]any, error) {
+	extra := map[string]string{"X-Onto-Scenario": scenarioID}
 	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.actionPath(action, "apply"), map[string]any{"parameters": params}, extra)
 }
 

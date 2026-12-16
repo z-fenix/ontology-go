@@ -9,24 +9,31 @@ import (
 	"github.com/acme/ontology/internal/spec"
 )
 
-// Read-only tool names.
+// Tool names.
 const (
-	ToolDescribe           = "ontology_describe"
-	ToolGet                = "objects_get"
-	ToolLinks              = "objects_links"
-	ToolSearch             = "objects_search"
-	ToolAggregate          = "objects_aggregate"
-	ToolObjectSetCreate    = "object_sets_create"
-	ToolObjectSetSearch    = "object_sets_search"
-	ToolObjectSetAggregate = "object_sets_aggregate"
-	ToolInterfaceSearch    = "interfaces_search"
-	ToolInterfaceAggregate = "interfaces_aggregate"
-	ToolTextSearch         = "objects_text_search"
-	ToolSemanticSearch     = "objects_semantic_search"
-	ToolHybridSearch       = "objects_hybrid_search"
-	ToolValidate           = "action_validate"
-	actionPrefix           = "action_"
-	functionPrefix         = "function_"
+	ToolDescribe            = "ontology_describe"
+	ToolGet                 = "objects_get"
+	ToolLinks               = "objects_links"
+	ToolSearch              = "objects_search"
+	ToolAggregate           = "objects_aggregate"
+	ToolContext             = "objects_context"
+	ToolObjectSetCreate     = "object_sets_create"
+	ToolObjectSetSearch     = "object_sets_search"
+	ToolObjectSetAggregate  = "object_sets_aggregate"
+	ToolInterfaceSearch     = "interfaces_search"
+	ToolInterfaceAggregate  = "interfaces_aggregate"
+	ToolTextSearch          = "objects_text_search"
+	ToolSemanticSearch      = "objects_semantic_search"
+	ToolHybridSearch        = "objects_hybrid_search"
+	ToolScenarioCreate      = "scenario_create"
+	ToolScenarioList        = "scenario_list"
+	ToolScenarioApplyAction = "scenario_apply_action"
+	ToolScenarioDiff        = "scenario_diff"
+	ToolScenarioPropose     = "scenario_propose"
+	ToolScenarioDiscard     = "scenario_discard"
+	ToolValidate            = "action_validate"
+	actionPrefix            = "action_"
+	functionPrefix          = "function_"
 )
 
 func readOnly(title string) map[string]any {
@@ -165,6 +172,24 @@ func readTools(ont *spec.CompiledOntology) []Tool {
 				"limit":   map[string]any{"type": "integer", "minimum": 1, "maximum": 1000}},
 				"objectType"),
 			Annotations: readOnly("Aggregate objects")},
+		{Name: ToolContext, Title: "Assemble a token-budgeted subgraph context",
+			Description: "Deterministically expand a permission-filtered BFS subgraph around 1..32 anchor objects within maxTokens, returning properties, relationships, attachment excerpts, recent virtual [Log] entries, and exact RID citations.",
+			InputSchema: schema(map[string]any{
+				"seeds": map[string]any{
+					"type": "array", "minItems": 1, "maxItems": 32,
+					"items": schema(map[string]any{
+						"type": objType,
+						"pk":   map[string]any{"type": "string"},
+					}, "type", "pk"),
+					"description": "Anchor object references ({type, pk}) to expand from",
+				},
+				"maxHops":            map[string]any{"type": "integer", "minimum": 0, "maximum": 3, "default": 1},
+				"maxTokens":          map[string]any{"type": "integer", "minimum": 32, "maximum": 32768, "default": 4000},
+				"maxObjects":         map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+				"includeLogs":        map[string]any{"type": "boolean", "default": true},
+				"includeAttachments": map[string]any{"type": "boolean", "default": true},
+			}, "seeds"),
+			Annotations: readOnly("Assemble subgraph context")},
 		{Name: ToolObjectSetCreate, Title: "Register an ObjectSet handle",
 			Description: "Save a composable ObjectSet AST (base, filter, searchAround, union, intersect, subtract) as a 24h-TTL handle reusable via {ref: {objectSetId}}.",
 			InputSchema: schema(map[string]any{"objectSet": objectSetSchema()}, "objectSet"),
@@ -563,6 +588,58 @@ func validateTool(actions []*spec.ActionType) Tool {
 		Annotations: readOnly("Validate an action")}
 }
 
+func scenarioTools(actions []*spec.ActionType) []Tool {
+	names := make([]string, len(actions))
+	for i, at := range actions {
+		names[i] = at.APIName
+	}
+	sandboxAnn := func(title string) map[string]any {
+		return map[string]any{"title": title, "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+	}
+	return []Tool{
+		{Name: ToolScenarioCreate, Title: "Create a Copy-on-Write Scenario sandbox",
+			Description: "Open an isolated Copy-on-Write Scenario sandbox for multi-step what-if planning. Actions simulated inside a scenario never touch live objects or external webhooks until approved and committed.",
+			InputSchema: schema(map[string]any{
+				"name":        map[string]any{"type": "string", "description": "Short descriptive title for the scenario proposal"},
+				"description": map[string]any{"type": "string", "description": "Rationale and goals of the multi-step plan"},
+			}, "name"),
+			Annotations: sandboxAnn("Create a Scenario sandbox")},
+		{Name: ToolScenarioList, Title: "List Scenarios",
+			Description: "List Copy-on-Write Scenarios visible to you, optionally filtered by status.",
+			InputSchema: schema(map[string]any{
+				"status": map[string]any{"type": "string", "enum": []string{"OPEN", "PENDING_APPROVAL", "COMMITTED", "DISCARDED", "SCHEMA_OUTDATED"}},
+			}),
+			Annotations: readOnly("List Scenarios")},
+		{Name: ToolScenarioApplyAction, Title: "Simulate an action in a Scenario",
+			Description: "Execute an exposed action inside an OPEN Copy-on-Write Scenario sandbox without triggering external writebacks or per-step human confirmation prompts.",
+			InputSchema: schema(map[string]any{
+				"scenarioId": map[string]any{"type": "string", "description": "Scenario ID returned by scenario_create"},
+				"action":     map[string]any{"type": "string", "enum": names},
+				"parameters": map[string]any{"type": "object"},
+			}, "scenarioId", "action", "parameters"),
+			Annotations: sandboxAnn("Simulate an action in a Scenario")},
+		{Name: ToolScenarioDiff, Title: "Inspect Scenario diff and pending effects",
+			Description: "Review all simulated steps, coalesced object/link deltas (created, modified, deleted, links), and intercepted external writeback side effects of a Scenario.",
+			InputSchema: schema(map[string]any{
+				"scenarioId": map[string]any{"type": "string"},
+			}, "scenarioId"),
+			Annotations: readOnly("Inspect Scenario diff")},
+		{Name: ToolScenarioPropose, Title: "Propose or commit a Scenario for human approval",
+			Description: "Submit an OPEN Scenario as PENDING_APPROVAL for asynchronous review in web/console. Set commitNow=true to request immediate aggregated human confirmation (via MCP elicitation) and commit atomically upon approval.",
+			InputSchema: schema(map[string]any{
+				"scenarioId": map[string]any{"type": "string"},
+				"commitNow":  map[string]any{"type": "boolean", "default": false, "description": "When true, prompts the user once for aggregated confirmation and commits the scenario"},
+			}, "scenarioId"),
+			Annotations: map[string]any{"title": "Propose a Scenario", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true}},
+		{Name: ToolScenarioDiscard, Title: "Discard an uncommitted Scenario",
+			Description: "Abandon an OPEN or PENDING_APPROVAL Scenario sandbox without changing live baseline data.",
+			InputSchema: schema(map[string]any{
+				"scenarioId": map[string]any{"type": "string"},
+			}, "scenarioId"),
+			Annotations: sandboxAnn("Discard a Scenario")},
+	}
+}
+
 // BuildTools returns the tool list in deterministic order: core read tools, optional interface /
 // full-text / semantic / hybrid search tools (only when supported by the active ontology), then
 // action_validate and one tool per exposed action.
@@ -585,6 +662,7 @@ func BuildTools(ont *spec.CompiledOntology) []Tool {
 	}
 	actions := exposedActions(ont)
 	if len(actions) > 0 {
+		tools = append(tools, scenarioTools(actions)...)
 		tools = append(tools, validateTool(actions))
 	}
 	for _, at := range actions {

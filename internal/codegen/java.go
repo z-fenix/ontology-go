@@ -51,6 +51,7 @@ func javaClassName(apiName string) string {
 		"SearchResultPage", "AggregateGroup", "AggregateResult", "ObjectSetHandle", "ObjectSetExpr", "ObjectSetApi",
 		"GeoPoint", "Scenario", "ScenarioActionEntry", "ScenarioDetail", "ScenarioApi",
 		"Attachment", "AttachmentDownload", "AttachmentApi", "FunctionResult", "QueryFunction",
+		"ContextCitation", "ContextResult",
 		"ObjectRef", "ActionResult", "BatchItem", "ClientOptions",
 		"Transport", "Conv", "ObjectSet", "InterfaceSet", "Action", "ObjectSets", "Interfaces", "Functions", "Actions", "Client",
 		"Map", "List", "String", "Object", "Optional", "Long", "Double", "Boolean":
@@ -701,6 +702,19 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
             this.attachments = new AttachmentApi(t);
             this.functions = new Functions(t);
             this.actions = new Actions(t);
+        }
+
+        /** Assembles a deterministic, permission-filtered, token-budgeted subgraph around anchor objects. */
+        public ContextResult objectsContext(List<ObjectRef> seeds, Integer maxHops, Integer maxTokens) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("seeds", java.util.Objects.requireNonNull(seeds, "seeds is required"));
+            if (maxHops != null) {
+                body.put("maxHops", maxHops);
+            }
+            if (maxTokens != null) {
+                body.put("maxTokens", maxTokens);
+            }
+            return Conv.contextResult(transport.request("query", "POST", "/objects/context", body, null));
         }
 
         /** Returns a client whose reads, function executions, and action applies run inside Copy-on-Write scenarioId. */

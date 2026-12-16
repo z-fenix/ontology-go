@@ -955,6 +955,13 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 - **纯 Go 零 CGO 数据源连接器**：`indexer` 新增纯 Go TCP 协议实现的 **Kafka / Redpanda Debezium CDC 消费者**（`READ_COMMITTED` + 块级 Snappy/Gzip + `indexer.kafka_offset` 原子位点）、**MySQL 8.0 连接器**（`mysql_native_password` / `caching_sha2_password`）与 **S3 Apache Parquet 批同步连接器**（内置 Thrift Compact 页解码器），零新增第三方依赖（`go.mod` / `go.sum` 零变更）。
 - **OpenAPI / SDK / GraphQL / MCP 全栈对齐**：OpenAPI、TypeScript/Python/Java SDK（`client.scenarios`、`client.withScenario`、`client.attachments`、`client.functions.<fn>`、空间过滤算子与强类型 `struct`）、GraphQL 网关（`GeoPoint`、强类型 `struct` Object、`FunctionType` Query 字段及 `X-Onto-Scenario` 透传）与 MCP Server（`function_<apiName>` 只读工具与 `X-Onto-Scenario` 透传）全部对齐。
 
+## M4：AIP 双轨沙箱提案协同、确定性子图打包与零代码工作台（web/console）
+
+- **确定性 Token 预算子图打包（`objects_context`）**：`query-service` 新增 `POST /api/v1/ontologies/{ont}/objects/context`，围绕 `1..32` 个锚点对象执行确定性排序 BFS 扩展（`maxHops: 0..3`、`maxTokens: 32..32768`、`maxObjects: 1..200`），严格遵循调用者 OpenFGA `viewer` 行级权限、属性 Clearance + `visibleToRelation` 脱敏、`X-Onto-Scenario` CoW 沙箱视图、已绑定 `attachment` 文本摘录（自动排除脱敏字段）与虚拟 `[Log]` 动作审计摘要，输出结构化节点/边、精确 `RID` 引用清单（`citations`）与不超预算的确定性 Markdown（零内嵌 LLM），并同步暴露至 OpenAPI、TypeScript/Python/Java SDK（`objectsContext` / `objects_context`）、GraphQL 网关（`objectsContext`）与 MCP Server（`objects_context`）。
+- **MCP 双轨人机协同沙箱提案工作流**：在保留单步 `action_<apiName>` `elicitation` 确认的同时，MCP Server 新增 `scenario_create`、`scenario_list`、`scenario_apply_action`、`scenario_diff`、`scenario_propose` 与 `scenario_discard` 工具组（写类沙箱工具同样强制要求 OAuth `WriteScopes` 与委托双鉴权）：AI Agent 可在隔离 CoW 沙箱中连续规划、试跑并校验多步动作后，既可提交异步 `PENDING_APPROVAL` 提案交由人工在 `web/console` 审批提交，也可通过 `commitNow: true` 发起单次汇总式 MRTR `elicitation/create` 经用户确认后原子重放写回落盘。
+- **OMS 本体发现、版本对比与统一运行态健康接口**：OMS 新增 `GET /api/v1/ontologies`（动态发现全部已注册本体）、`GET /api/v1/ontologies/{ont}/versions/{v}/diff`（任意两版本语义 Diff、`PUB002` 未覆盖破坏性变更与 `MG001`/`MG002` 迁移覆盖度检查）以及 `GET /api/v1/ontologies/{ont}/ops/status`（一站式聚合 `edits.outbox` 水位、`indexer` 数据源/全文检索/Kafka 位点延迟、`fga-sync` 游标与派生元组数、`automate` 租约分区与失败/防环熔断统计、Temporal 待完成写回/副作用以及活跃/待审批 `Scenarios`）。
+- **零代码元数据驱动通用工作台（`web/console`）**：由 OMS `/ontologies`、`/compiled` 与各服务标准 API 100% 动态驱动（零硬编码实体或字段名，严格遵守 Schema 只读边界 `No Browser Schema Authoring`），内置四大运行时模块：① **Schema 拓扑图与版本/草稿分支 Diff 迁移查看器**；② **通用 Object 360° 搜索（结构化/全文/混合 RRF / 多态接口）、聚合、多跳关联图谱、`objects_context` 子图打包器与只读 `FunctionType` 调试器**；③ **动态强类型 Action 表单（含附件暂存上传）与 CoW Scenario 推演对比 / AI 提案审批台**；④ **Indexer / OpenFGA / Automate / Temporal 写回全链路健康监控面板**。本地构建与启动：`make console-build` / `make console-dev`（默认 `:5174`）。
+
 ## 本体分支命令行（ontoctl branch）
 
 分支是 OMS 上的草稿：往分支发布只编译和校验，不改表结构、不切换激活版本；合并时和主干做三方比较，没有冲突才走正常的发布流程（迁移、DDL、激活）。认证方式和 `ontoctl publish` 相同（`ONTO_TOKEN` 或 `ontoctl login` 的令牌；开发环境可用 `--actor`）。

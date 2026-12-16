@@ -38,6 +38,7 @@ type Backend interface {
 	GetObjectSet(ctx context.Context, h http.Header, id string) (map[string]any, error)
 	ObjectSetSearch(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
 	ObjectSetAggregate(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
+	ObjectsContext(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error)
 	ExecuteFunction(ctx context.Context, h http.Header, fn string, params map[string]any) (map[string]any, error)
 	Validate(ctx context.Context, h http.Header, action string, params map[string]any) (map[string]any, error)
 	Apply(ctx context.Context, h http.Header, action string, params map[string]any, idemKey string) (map[string]any, error)
@@ -200,6 +201,7 @@ var reservedTypes = map[string]bool{
 	"MetricOp": true, "SortDirection": true, "ActionResult": true, "Validation": true, "Criterion": true, "OntologyInfo": true,
 	"ObjectSetObject": true, "ObjectSetPage": true, "ObjectSetOrderBy": true, "OntologyObject": true,
 	"GeoPoint": true, "GeoPointInput": true, "InterfaceObjectRef": true, "InterfaceObjectRefInput": true,
+	"ContextCitation": true, "ContextResult": true,
 }
 
 // built is a generated schema plus what the query analyzer needs.
@@ -872,6 +874,51 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 					body["limit"] = n
 				}
 				out, err := be.ObjectSetAggregate(p.Context, headersFrom(p.Context), body)
+				if err != nil {
+					return nil, toGraphQLError(err)
+				}
+				return out, nil
+			},
+		}
+	}
+
+	ctxCitation := gql.NewObject(gql.ObjectConfig{Name: "ContextCitation", Fields: gql.Fields{
+		"rid":   &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("rid")},
+		"type":  &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("type")},
+		"pk":    &gql.Field{Type: gql.NewNonNull(gql.ID), Resolve: srcField("pk")},
+		"hop":   &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("hop")},
+		"title": &gql.Field{Type: gql.String, Resolve: srcField("title")},
+	}})
+	ctxResult := gql.NewObject(gql.ObjectConfig{Name: "ContextResult", Fields: gql.Fields{
+		"nodes":           &gql.Field{Type: gql.NewNonNull(jsonScalar), Resolve: srcField("nodes")},
+		"edges":           &gql.Field{Type: gql.NewNonNull(jsonScalar), Resolve: srcField("edges")},
+		"citations":       &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(ctxCitation))), Resolve: srcField("citations")},
+		"markdown":        &gql.Field{Type: gql.NewNonNull(gql.String), Resolve: srcField("markdown")},
+		"usedTokens":      &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("usedTokens")},
+		"maxTokens":       &gql.Field{Type: gql.NewNonNull(gql.Int), Resolve: srcField("maxTokens")},
+		"truncated":       &gql.Field{Type: gql.NewNonNull(gql.Boolean), Resolve: srcField("truncated")},
+		"ontologyVersion": &gql.Field{Type: longScalar, Resolve: srcField("ontologyVersion")},
+	}})
+	if _, dup := query["objectsContext"]; !dup {
+		query["objectsContext"] = &gql.Field{
+			Type:        gql.NewNonNull(ctxResult),
+			Description: "Assemble a deterministic, permission-filtered, token-budgeted subgraph around anchor objects.",
+			Args: gql.FieldConfigArgument{
+				"seeds":              &gql.ArgumentConfig{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(ifaceRefInput)))},
+				"maxHops":            &gql.ArgumentConfig{Type: gql.Int},
+				"maxTokens":          &gql.ArgumentConfig{Type: gql.Int},
+				"maxObjects":         &gql.ArgumentConfig{Type: gql.Int},
+				"includeLogs":        &gql.ArgumentConfig{Type: gql.Boolean},
+				"includeAttachments": &gql.ArgumentConfig{Type: gql.Boolean},
+			},
+			Resolve: func(p gql.ResolveParams) (any, error) {
+				body := map[string]any{"seeds": p.Args["seeds"]}
+				for _, k := range []string{"maxHops", "maxTokens", "maxObjects", "includeLogs", "includeAttachments"} {
+					if v := p.Args[k]; v != nil {
+						body[k] = v
+					}
+				}
+				out, err := be.ObjectsContext(p.Context, headersFrom(p.Context), body)
 				if err != nil {
 					return nil, toGraphQLError(err)
 				}

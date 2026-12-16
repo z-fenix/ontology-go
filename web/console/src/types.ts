@@ -1,0 +1,499 @@
+// Metadata-driven Ontology Console types matching Go JSON tags across internal/spec,
+// internal/oms, internal/query, and internal/action.
+
+export type BaseType =
+  | "string"
+  | "integer"
+  | "long"
+  | "double"
+  | "decimal"
+  | "boolean"
+  | "date"
+  | "timestamp"
+  | "geopoint"
+  | "vector"
+  | "attachment"
+  | "array"
+  | "struct";
+
+export interface TypeRef {
+  base: BaseType;
+  dim?: number;
+  precision?: number;
+  scale?: number;
+  elem?: TypeRef;
+}
+
+export interface Constraints {
+  regex?: string;
+  enum?: string[];
+  min?: number;
+  max?: number;
+  minLength?: number;
+  maxLength?: number;
+}
+
+export interface StructField {
+  apiName: string;
+  type: TypeRef;
+  required?: boolean;
+  valueType?: string;
+  constraints?: Constraints;
+  fields?: Record<string, StructField>;
+  fieldOrder?: string[];
+}
+
+export interface DerivedSpec {
+  select?: { link: string; property: string };
+  aggregate?: { link: string; op: string; property?: string; where?: { field: string; eq?: unknown; in?: unknown[] } };
+  expr?: { op: string; args: unknown[] };
+}
+
+export interface Property {
+  apiName: string;
+  displayName?: string;
+  description?: string;
+  type: TypeRef;
+  required?: boolean;
+  valueType?: string;
+  sharedProperty?: string;
+  constraints?: Constraints;
+  sensitivity?: "PUBLIC" | "INTERNAL" | "CONFIDENTIAL" | "RESTRICTED" | string;
+  visibleToRelation?: string;
+  derivedFrom?: string;
+  derived?: DerivedSpec;
+  fields?: Record<string, StructField>;
+  fieldOrder?: string[];
+}
+
+export interface Datasource {
+  connector: string;
+  table: string;
+  timestampColumn?: string;
+  conflictStrategy?: string;
+  columnMapping?: Record<string, string>;
+}
+
+export interface AuthzConfig {
+  fgaType: string;
+  tuples?: Array<{ relation: string; user: string }>;
+}
+
+export interface SearchConfig {
+  enabled: boolean;
+  textFields?: string[];
+}
+
+export interface ObjectType {
+  rid?: string;
+  apiName: string;
+  displayName?: string;
+  description?: string;
+  primaryKey: string;
+  titleProperty?: string;
+  implements?: string[];
+  properties: Record<string, Property>;
+  propertyOrder: string[];
+  datasource?: Datasource;
+  authz?: AuthzConfig;
+  search?: SearchConfig;
+  virtual?: { kind: string; actionType?: string };
+}
+
+export interface LinkSide {
+  objectType: string;
+  apiName: string;
+  cardinality: "ONE" | "MANY";
+}
+
+export interface LinkType {
+  rid?: string;
+  apiName: string;
+  from: LinkSide;
+  to: LinkSide;
+  foreignKey?: { on: string; property: string };
+  joinTable?: { connector: string; table: string; fromColumn: string; toColumn: string };
+  virtual?: { kind: string; actionType?: string };
+}
+
+export interface InterfaceType {
+  rid?: string;
+  apiName: string;
+  displayName?: string;
+  description?: string;
+  extends?: string[];
+  properties: Record<string, Property>;
+  propertyOrder: string[];
+  links?: Array<{ apiName: string; target: string; cardinality: string }>;
+}
+
+export interface ValueType {
+  apiName: string;
+  baseType: BaseType;
+  constraints?: Constraints;
+}
+
+export interface ActionParam {
+  apiName: string;
+  type: { kind: "scalar" | "objectRef" | "objectRefList" | string; base?: BaseType; objectType?: string };
+  required: boolean;
+  default?: unknown;
+  valueType?: string;
+  constraints?: Constraints;
+}
+
+export interface ActionType {
+  rid?: string;
+  apiName: string;
+  displayName?: string;
+  description?: string;
+  actionLog?: boolean;
+  parameters: Record<string, ActionParam>;
+  paramOrder: string[];
+  permission?: { on: string; relation: string };
+  submissionCriteria?: Array<{ expr: string; message?: string }>;
+  rules?: unknown[];
+  function?: { runtime: string; ref: string; webhooks?: string[] };
+  sideEffects?: Array<{ webhook?: string; mode?: string; notifyTo?: string[] }>;
+  ai?: { exposeToAgents?: boolean; requireHumanConfirmation?: boolean; agentHint?: string };
+}
+
+export interface FunctionDataType {
+  kind: "value" | "objectRef" | "objectRefList" | "objectSet";
+  value?: TypeRef;
+  objectType?: string;
+  interface?: string;
+}
+
+export interface FunctionParam {
+  apiName: string;
+  type: FunctionDataType;
+  required: boolean;
+  default?: unknown;
+  valueType?: string;
+  constraints?: Constraints;
+  fields?: Record<string, StructField>;
+  fieldOrder?: string[];
+}
+
+export interface FunctionType {
+  rid?: string;
+  apiName: string;
+  displayName?: string;
+  description?: string;
+  parameters: Record<string, FunctionParam>;
+  paramOrder: string[];
+  output: { type: FunctionDataType; fields?: Record<string, StructField>; fieldOrder?: string[] };
+  function: { runtime: string; ref: string; webhooks?: string[] };
+  webhooks?: string[];
+  ai?: { exposeToAgents?: boolean; agentHint?: string };
+}
+
+export interface AutomationType {
+  apiName: string;
+  displayName?: string;
+  description?: string;
+  enabled: boolean;
+  trigger: {
+    event?: { objectType: string; on: string; condition?: string; sources?: string[]; includeInitialSync?: boolean };
+    schedule?: { cron: string; timezone?: string };
+  };
+  action: { type: string; parameters?: Record<string, string> };
+}
+
+export interface Connector {
+  kind: string;
+  dsnRef?: string;
+  topic?: string;
+  group?: string;
+  bucket?: string;
+  prefix?: string;
+  region?: string;
+}
+
+export interface CompiledOntology {
+  apiName: string;
+  displayName?: string;
+  version: number;
+  gitCommit?: string;
+  checksum?: string;
+  actionLogs?: boolean;
+  connectors?: Record<string, Connector>;
+  valueTypes?: Record<string, ValueType>;
+  sharedProperties?: Record<string, Property>;
+  objectTypes: Record<string, ObjectType>;
+  linkTypes: Record<string, LinkType>;
+  interfaceTypes?: Record<string, InterfaceType>;
+  actionTypes: Record<string, ActionType>;
+  functionTypes?: Record<string, FunctionType>;
+  automations?: Record<string, AutomationType>;
+  webhooks?: Record<string, { name: string; method: string; url: string }>;
+}
+
+export interface OntologySummary {
+  apiName: string;
+  displayName: string;
+  activeVersion?: number | null;
+  createdAt: string;
+}
+
+export interface VersionRecord {
+  ontology: string;
+  version: number;
+  gitCommit: string;
+  checksum: string;
+  status: string;
+  publishedBy: string;
+  publishedAt: string;
+}
+
+export interface SpecChange {
+  kind: string;
+  path: string;
+  breaking: boolean;
+  detail?: string;
+}
+
+export interface VersionDiffResult {
+  ontology: string;
+  baseVersion: number;
+  targetVersion: number;
+  changeset: { changes?: SpecChange[] | null };
+  uncovered?: SpecChange[];
+}
+
+export interface BranchRecord {
+  ontology: string;
+  name: string;
+  parentBranch: string;
+  baseVersion: number;
+  headVersion: number;
+  status: "OPEN" | "MERGED" | "CLOSED";
+  mergedVersion?: number | null;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface AppliedMigration {
+  key: string;
+  type: string;
+  objectType?: string;
+  version: number;
+  status: string;
+  appliedBy: string;
+  appliedAt: string;
+  details?: Record<string, unknown>;
+}
+
+export interface ObjectView {
+  type: string;
+  pk: string;
+  rid: string;
+  version: number;
+  properties: Record<string, unknown>;
+  __redacted?: string[];
+  score?: number;
+}
+
+export interface Page<T = ObjectView> {
+  data: T[];
+  nextPageToken?: string;
+  ontologyVersion: number;
+  visibility?: string;
+  scanLimited?: boolean;
+}
+
+export interface AggregateResult {
+  groups: Array<{ group?: Record<string, unknown>; metrics: Record<string, unknown> }>;
+  truncated: boolean;
+  ontologyVersion: number;
+  visibility?: string;
+}
+
+export interface ContextResult {
+  nodes: Array<{
+    type: string;
+    pk: string;
+    rid: string;
+    version: number;
+    hop: number;
+    title?: string;
+    properties: Record<string, unknown>;
+    __redacted?: string[];
+    logs?: Array<{ rid: string; pk: string; actionType?: string; status?: string; actor?: string; createdAt?: string }>;
+    attachments?: Array<{ property: string; attachmentId: string; filename: string; contentType: string; sizeBytes: number; excerpt?: string }>;
+  }>;
+  edges: Array<{ from: { type: string; pk: string; rid?: string }; link: string; to: { type: string; pk: string; rid?: string } }>;
+  citations: Array<{ rid: string; type: string; pk: string; hop: number; title?: string }>;
+  markdown: string;
+  usedTokens: number;
+  maxTokens: number;
+  truncated: boolean;
+  ontologyVersion: number;
+}
+
+export interface ObjectRef {
+  type: string;
+  pk: string;
+}
+
+export interface EditSummary {
+  created: ObjectRef[];
+  modified: ObjectRef[];
+  deleted: ObjectRef[];
+  links: Array<{ op: string; linkType: string; from: ObjectRef; to: ObjectRef }>;
+}
+
+export interface ApplyResult {
+  actionRid?: string;
+  scenarioId?: string;
+  status: string;
+  ontologyVersion: number;
+  validation?: { result: string; criteria: Array<{ index: number; passed: boolean; message?: string }> };
+  edits?: EditSummary;
+  consistencyToken?: string;
+}
+
+export type ScenarioStatus = "OPEN" | "PENDING_APPROVAL" | "COMMITTED" | "DISCARDED" | "SCHEMA_OUTDATED";
+
+export interface ScenarioMeta {
+  scenarioId: string;
+  ontology: string;
+  baseOntologyVersion: number;
+  name: string;
+  description?: string;
+  status: ScenarioStatus;
+  createdBy: string;
+  approvedBy?: string;
+  commitActionRid?: string;
+  createdAt: string;
+  updatedAt: string;
+  committedAt?: string;
+}
+
+export interface PlannedEffect {
+  kind: string;
+  name: string;
+  mode: string;
+  method?: string;
+  url?: string;
+  notifyTo?: string[];
+}
+
+export interface ScenarioStepView {
+  seq: number;
+  actionRid: string;
+  actionType: string;
+  actorId: string;
+  parameters: Record<string, unknown>;
+  edits: EditSummary;
+  plannedEffects?: PlannedEffect[];
+  createdAt: string;
+}
+
+export interface ScenarioObjectOverlay {
+  objectType: string;
+  objectPk: string;
+  baseVersion: number;
+  simVersion: number;
+  op: "CREATE" | "MODIFY" | "DELETE";
+  propsDelta?: Record<string, unknown>;
+  fullProps?: Record<string, unknown>;
+  deleted: boolean;
+}
+
+export interface ScenarioLinkOverlay {
+  linkType: string;
+  fromPk: string;
+  toPk: string;
+  op: "LINK" | "UNLINK";
+}
+
+export interface ScenarioDetail extends ScenarioMeta {
+  steps: ScenarioStepView[];
+  objects: ScenarioObjectOverlay[];
+  links: ScenarioLinkOverlay[];
+  summary: EditSummary;
+  pendingEffects?: PlannedEffect[];
+}
+
+export interface OpsStatus {
+  ontology: string;
+  generatedAt: string;
+  outbox: { headId: number; totalEvents: number };
+  indexer: {
+    sources: Array<{
+      source: string;
+      cursorTs?: string;
+      cursorPk?: string;
+      lastFullSync?: string;
+      lastRunAt?: string;
+      lastError?: string;
+      stats?: Record<string, unknown>;
+    }>;
+    search: Array<{
+      objectType: string;
+      cursorTs?: string;
+      lastRunAt?: string;
+      lastError?: string;
+      mappingHash?: string;
+    }>;
+    kafkaOffsets: Array<{
+      connector: string;
+      topic: string;
+      partition: number;
+      nextOffset: number;
+      updatedAt: string;
+    }>;
+  };
+  fga: {
+    cursors: Array<{ name: string; lastId: number; lag: number; updatedAt: string }>;
+    derivedTuples: Record<string, number>;
+    totalTuples: number;
+  };
+  automate: {
+    partitions: Array<{
+      partitionId: number;
+      lastOutboxId: number;
+      lag: number;
+      leaseOwner?: string;
+      leaseUntil?: string;
+      updatedAt: string;
+    }>;
+    statusCounts: Record<string, number>;
+    recentRuns: Array<{
+      id: number;
+      automation: string;
+      trigger: string;
+      actionRid?: string;
+      status: string;
+      error?: string;
+      ranAt: string;
+    }>;
+  };
+  writebacks: {
+    actionStatusCounts: Record<string, number>;
+    sideEffectCounts: Record<string, number>;
+    recentAttention: Array<{
+      actionRid: string;
+      actionType: string;
+      actorId: string;
+      status: string;
+      workflowId?: string;
+      updatedAt: string;
+    }>;
+  };
+  scenarios: Record<string, number>;
+}
+
+export interface ActionRunRecord {
+  actionRid: string;
+  actionType: string;
+  actorId: string;
+  actorKind: string;
+  onBehalfOf?: string;
+  status: string;
+  ontologyVersion?: number;
+  createdAt: string;
+  updatedAt?: string;
+}

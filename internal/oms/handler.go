@@ -68,11 +68,13 @@ func (h *Handler) requireOwner(next http.HandlerFunc) http.HandlerFunc {
 func (h *Handler) Routes() http.Handler {
 	r := chi.NewRouter()
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	r.With(h.authenticate).Get("/api/v1/ontologies", h.listOntologies)
 	r.Route("/api/v1/ontologies/{ont}", func(r chi.Router) {
 		r.Use(h.authenticate)
 		r.Post("/versions", h.requireOwner(h.publish))
 		r.Get("/versions", h.listVersions)
 		r.Get("/versions/{v}", h.getVersion)
+		r.Get("/versions/{v}/diff", h.diffVersion)
 		r.Post("/versions/{v}/activate", h.requireOwner(h.activate))
 		r.Get("/compiled", h.getCompiled)
 		r.Get("/objectTypes", h.listObjectTypes)
@@ -80,6 +82,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/actionTypes", h.listActionTypes)
 		r.Get("/actionTypes/{apiName}", h.getActionType)
 		r.Get("/migrations", h.listMigrations)
+		r.Get("/ops/status", h.getOpsStatus)
 		r.Post("/branches", h.requireOwner(h.createBranch))
 		r.Get("/branches", h.listBranches)
 		r.Get("/branches/{branch}", h.getBranch)
@@ -89,6 +92,50 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/branches/{branch}/merge", h.requireOwner(h.mergeBranch))
 	})
 	return r
+}
+
+func (h *Handler) listOntologies(w http.ResponseWriter, r *http.Request) {
+	list, err := h.store.ListOntologies(r.Context())
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ontologies": list})
+}
+
+func (h *Handler) diffVersion(w http.ResponseWriter, r *http.Request) {
+	targetVer, err := parseVersion(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	baseVer := targetVer - 1
+	if baseVer < 0 {
+		baseVer = 0
+	}
+	if s := r.URL.Query().Get("against"); s != "" {
+		parsed, perr := strconv.ParseInt(s, 10, 64)
+		if perr != nil || parsed < 0 {
+			httpx.WriteError(w, r, apperr.BadRequest("INVALID_VERSION", "against must be a non-negative integer"))
+			return
+		}
+		baseVer = parsed
+	}
+	res, err := h.svc.DiffVersions(r.Context(), chi.URLParam(r, "ont"), baseVer, targetVer)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) getOpsStatus(w http.ResponseWriter, r *http.Request) {
+	res, err := h.store.GetOpsStatus(r.Context(), chi.URLParam(r, "ont"))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
 func (h *Handler) createBranch(w http.ResponseWriter, r *http.Request) {

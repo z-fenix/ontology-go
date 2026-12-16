@@ -48,6 +48,23 @@ paths:
             text/plain:
               schema:
                 type: string
+  /api/v1/ontologies:
+    get:
+      operationId: listOntologies
+      summary: List registered ontologies
+      tags:
+      - metadata
+      responses:
+        '200':
+          description: Registered ontologies ordered by apiName.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OntologyList'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '500':
+          $ref: '#/components/responses/Internal'
   /api/v1/ontologies/{ont}/versions:
     parameters:
     - name: ont
@@ -160,6 +177,72 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '404':
           $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/versions/{v}/diff:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: v
+      in: path
+      required: true
+      description: Target version number.
+      schema:
+        type: integer
+        format: int64
+    get:
+      operationId: diffVersion
+      summary: Diff two published versions and inspect migration coverage
+      tags:
+      - versions
+      parameters:
+      - name: against
+        in: query
+        required: false
+        description: Base version number (default v-1, or 0 for initial version).
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      responses:
+        '200':
+          description: Structural changeset and uncovered breaking changes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VersionDiffResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/ops/status:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getOpsStatus
+      summary: Read operational health snapshot across Indexer, OpenFGA, Automate, and Temporal writebacks
+      tags:
+      - operations
+      responses:
+        '200':
+          description: Runtime health snapshot for this ontology.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpsStatus'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
         '500':
           $ref: '#/components/responses/Internal'
   /api/v1/ontologies/{ont}/versions/{v}/activate:
@@ -1180,6 +1263,93 @@ components:
         activeVersion:
           type: integer
           format: int64
+    OntologySummary:
+      type: object
+      required:
+      - apiName
+      - displayName
+      - createdAt
+      properties:
+        apiName:
+          type: string
+        displayName:
+          type: string
+        activeVersion:
+          type:
+          - integer
+          - 'null'
+          format: int64
+        createdAt:
+          type: string
+          format: date-time
+    OntologyList:
+      type: object
+      required:
+      - ontologies
+      properties:
+        ontologies:
+          type: array
+          items:
+            $ref: '#/components/schemas/OntologySummary'
+    VersionDiffResult:
+      type: object
+      required:
+      - ontology
+      - baseVersion
+      - targetVersion
+      - changeset
+      properties:
+        ontology:
+          type: string
+        baseVersion:
+          type: integer
+          format: int64
+        targetVersion:
+          type: integer
+          format: int64
+        changeset:
+          $ref: '#/components/schemas/ChangeSet'
+        uncovered:
+          type: array
+          items:
+            $ref: '#/components/schemas/Change'
+    OpsStatus:
+      type: object
+      required:
+      - ontology
+      - generatedAt
+      - outbox
+      - indexer
+      - fga
+      - automate
+      - writebacks
+      - scenarios
+      properties:
+        ontology:
+          type: string
+        generatedAt:
+          type: string
+          format: date-time
+        outbox:
+          type: object
+          additionalProperties: true
+        indexer:
+          type: object
+          additionalProperties: true
+        fga:
+          type: object
+          additionalProperties: true
+        automate:
+          type: object
+          additionalProperties: true
+        writebacks:
+          type: object
+          additionalProperties: true
+        scenarios:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
   responses:
     BadRequest:
       description: The request is malformed (INVALID_BODY, INVALID_QUERY, INVALID_VERSION, ...).

@@ -257,6 +257,40 @@ export interface FunctionResult<R> {
   ontologyVersion: number;
 }
 
+export interface ContextRequest {
+  seeds: ObjectRef[];
+  maxHops?: number;
+  maxTokens?: number;
+  maxObjects?: number;
+  includeLogs?: boolean;
+  includeAttachments?: boolean;
+  ontologyVersion?: number;
+}
+
+export interface ContextNode {
+  type: string;
+  pk: PK;
+  rid: string;
+  version: number;
+  hop: number;
+  title?: string;
+  properties: Record<string, unknown>;
+  __redacted?: string[];
+  logs?: Array<{ rid: string; pk: string; actionType?: string; status?: string; actor?: string; createdAt?: string }>;
+  attachments?: Array<{ property: string; attachmentId: string; filename: string; contentType: string; sizeBytes: number; excerpt?: string }>;
+}
+
+export interface ContextResult {
+  nodes: ContextNode[];
+  edges: Array<{ from: { type: string; pk: PK; rid?: string }; link: string; to: { type: string; pk: PK; rid?: string } }>;
+  citations: Array<{ rid: string; type: string; pk: PK; hop: number; title?: string }>;
+  markdown: string;
+  usedTokens: number;
+  maxTokens: number;
+  truncated: boolean;
+  ontologyVersion: number;
+}
+
 /** A non-2xx response. errorCode is stable (e.g. SUBMISSION_CRITERIA_FAILED, STALE_OBJECT). */
 export class OntologyError extends Error {
   constructor(

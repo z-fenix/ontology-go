@@ -63,8 +63,25 @@ func (f *fakeBackend) handler() http.Handler {
 			_, _ = w.Write([]byte(`{"errorCode":"SUBMISSION_CRITERIA_FAILED","message":"只有 OPEN 状态的工单可以指派"}`))
 		case strings.HasSuffix(r.URL.Path, "/validate"):
 			_, _ = w.Write([]byte(`{"status":"VALID"}`))
+		case strings.HasSuffix(r.URL.Path, "/apply") && r.Header.Get("X-Onto-Scenario") != "":
+			_, _ = w.Write([]byte(`{"status":"SCENARIO_RECORDED","scenarioId":"` + r.Header.Get("X-Onto-Scenario") + `","actionRid":"ri.action-run.scn-1"}`))
 		case strings.HasSuffix(r.URL.Path, "/apply"):
 			_, _ = w.Write([]byte(`{"status":"COMMITTED","actionRid":"ri.action-run.1"}`))
+		case strings.HasSuffix(r.URL.Path, "/objects/context"):
+			_, _ = w.Write([]byte(`{"nodes":[{"type":"WorkOrder","pk":"WO-1","rid":"ri.wo.WO-1","version":1,"hop":0,"properties":{"status":"OPEN"}}],"edges":[],"citations":[{"rid":"ri.wo.WO-1","type":"WorkOrder","pk":"WO-1","hop":0}],"markdown":"# Ontology Context\n## WorkOrder WO-1 [ri.wo.WO-1]","usedTokens":18,"maxTokens":4000,"truncated":false,"ontologyVersion":3}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/scenarios"):
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"scenarioId":"ri.scenario.1","ontology":"mro","baseOntologyVersion":3,"name":"Night Plan","status":"OPEN","createdBy":"alice"}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/scenarios"):
+			_, _ = w.Write([]byte(`{"data":[{"scenarioId":"ri.scenario.1","ontology":"mro","baseOntologyVersion":3,"name":"Night Plan","status":"OPEN","createdBy":"alice"}]}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/scenarios/ri.scenario.1"):
+			_, _ = w.Write([]byte(`{"scenarioId":"ri.scenario.1","name":"Night Plan","status":"OPEN","steps":[{"seq":1,"actionType":"assignWorkOrder","parameters":{"workOrder":"WO-1","technician":"T-1"}},{"seq":2,"actionType":"assignWorkOrder","parameters":{"workOrder":"WO-2","technician":"T-2"}}],"summary":{"created":[],"modified":[{"type":"WorkOrder","pk":"WO-1"},{"type":"WorkOrder","pk":"WO-2"}],"deleted":[],"links":[]},"pendingEffects":[{"name":"mroWriteback","method":"POST","url":"http://mro.internal/assign"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/scenarios/ri.scenario.1/propose"):
+			_, _ = w.Write([]byte(`{"scenarioId":"ri.scenario.1","name":"Night Plan","status":"PENDING_APPROVAL"}`))
+		case strings.HasSuffix(r.URL.Path, "/scenarios/ri.scenario.1/commit"):
+			_, _ = w.Write([]byte(`{"scenario":{"scenarioId":"ri.scenario.1","status":"COMMITTED"},"commit":{"status":"COMMITTED","actionRid":"ri.action-run.commit-1"}}`))
+		case strings.HasSuffix(r.URL.Path, "/scenarios/ri.scenario.1/discard"):
+			_, _ = w.Write([]byte(`{"scenarioId":"ri.scenario.1","status":"DISCARDED"}`))
 		case strings.Contains(r.URL.Path, "/objects/WorkOrder/WO-404"):
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"errorCode":"OBJECT_NOT_FOUND","message":"object WorkOrder/WO-404 not found"}`))
@@ -235,7 +252,7 @@ func TestToolsListIsGeneratedAndDeterministic(t *testing.T) {
 	for _, x := range tools {
 		names = append(names, x.(map[string]any)["name"].(string))
 	}
-	want := "ontology_describe,objects_get,objects_links,objects_search,objects_aggregate,object_sets_create,object_sets_search,object_sets_aggregate,interfaces_search,interfaces_aggregate,action_validate,action_assignWorkOrder"
+	want := "ontology_describe,objects_get,objects_links,objects_search,objects_aggregate,objects_context,object_sets_create,object_sets_search,object_sets_aggregate,interfaces_search,interfaces_aggregate,scenario_create,scenario_list,scenario_apply_action,scenario_diff,scenario_propose,scenario_discard,action_validate,action_assignWorkOrder"
 	if strings.Join(names, ",") != want {
 		t.Fatalf("tools = %v (groundAircraft is not exposed to agents)", names)
 	}
@@ -542,5 +559,98 @@ func TestFunctionTypeToolsAndScenarioHeaderForwarding(t *testing.T) {
 	badOut := h.tool("function_internalOnlyFn", map[string]any{}, nil)
 	if badOut.Error == nil || badOut.Error.Code != CodeInvalidParams {
 		t.Fatalf("unexposed function call must fail: %+v", badOut)
+	}
+}
+
+func TestDualTrackScenarioProposalAndObjectsContext(t *testing.T) {
+	h := newHarness(t)
+
+	// 1. objects_context returns Markdown with RID citations plus structured subgraph.
+	ctxOut := h.tool(ToolContext, map[string]any{
+		"seeds":     []any{map[string]any{"type": "WorkOrder", "pk": "WO-1"}},
+		"maxHops":   1,
+		"maxTokens": 1000,
+	}, nil)
+	if ctxOut.Error != nil || ctxOut.Result["isError"] != false {
+		t.Fatalf("objects_context = %+v", ctxOut)
+	}
+	md := ctxOut.Result["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(md, "ri.wo.WO-1") {
+		t.Errorf("objects_context markdown missing RID citation: %s", md)
+	}
+
+	// 2. Multi-step Scenario planning:
+	//    scenario_create -> 2x scenario_apply_action (even on assignWorkOrder which has requireHumanConfirmation=true,
+	//    it runs immediately in the CoW sandbox without prompting per step!) -> scenario_diff -> scenario_propose.
+	created := h.tool(ToolScenarioCreate, map[string]any{"name": "Night Plan", "description": "Reassign open orders"}, nil)
+	if created.Error != nil || created.Result["isError"] != false {
+		t.Fatalf("scenario_create = %+v", created)
+	}
+	scnID := created.Result["structuredContent"].(map[string]any)["scenarioId"].(string)
+
+	step1 := h.tool(ToolScenarioApplyAction, map[string]any{
+		"scenarioId": scnID,
+		"action":     "assignWorkOrder",
+		"parameters": map[string]any{"workOrder": "WO-1", "technician": "T-1"},
+	}, nil)
+	if step1.Error != nil || step1.Result["resultType"] != "complete" || step1.Result["isError"] != false {
+		t.Fatalf("scenario_apply_action step 1 must succeed without per-step elicitation: %+v", step1)
+	}
+	step2 := h.tool(ToolScenarioApplyAction, map[string]any{
+		"scenarioId": scnID,
+		"action":     "assignWorkOrder",
+		"parameters": map[string]any{"workOrder": "WO-2", "technician": "T-2"},
+	}, nil)
+	if step2.Error != nil || step2.Result["resultType"] != "complete" {
+		t.Fatalf("scenario_apply_action step 2 = %+v", step2)
+	}
+	// Unexposed actions cannot be simulated via scenario_apply_action either.
+	badStep := h.tool(ToolScenarioApplyAction, map[string]any{
+		"scenarioId": scnID,
+		"action":     "groundAircraft",
+		"parameters": map[string]any{"aircraft": "B-1", "reason": "x"},
+	}, nil)
+	if badStep.Error == nil || badStep.Error.Code != CodeInvalidParams {
+		t.Fatalf("unexposed action must be rejected in scenario_apply_action: %+v", badStep)
+	}
+
+	diffOut := h.tool(ToolScenarioDiff, map[string]any{"scenarioId": scnID}, nil)
+	diffText := diffOut.Result["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(diffText, "Simulated steps (2)") || !strings.Contains(diffText, "mroWriteback") {
+		t.Errorf("scenario_diff text:\n%s", diffText)
+	}
+
+	// Async proposal (commitNow=false): transitions to PENDING_APPROVAL immediately for web/console review.
+	asyncProp := h.tool(ToolScenarioPropose, map[string]any{"scenarioId": scnID}, nil)
+	if asyncProp.Error != nil || asyncProp.Result["structuredContent"].(map[string]any)["status"] != "PENDING_APPROVAL" {
+		t.Fatalf("async scenario_propose = %+v", asyncProp)
+	}
+
+	// Aggregated synchronous confirmation (commitNow=true): prompts once with full 2-step diff, then commits on accept.
+	propArgs := map[string]any{"scenarioId": scnID, "commitNow": true}
+	promptOut := h.tool(ToolScenarioPropose, propArgs, nil)
+	if promptOut.Result["resultType"] != "input_required" {
+		t.Fatalf("expected input_required for commitNow=true, got %+v", promptOut)
+	}
+	reqMsg := promptOut.Result["inputRequests"].(map[string]any)[confirmKey].(map[string]any)["params"].(map[string]any)["message"].(string)
+	if !strings.Contains(reqMsg, "Simulated steps (2)") || !strings.Contains(reqMsg, "modified=2") {
+		t.Errorf("aggregated elicitation message missing summary:\n%s", reqMsg)
+	}
+	state := promptOut.Result["requestState"].(string)
+
+	// Declining leaves scenario uncommitted.
+	declined := h.tool(ToolScenarioPropose, propArgs, map[string]any{"requestState": state, "inputResponses": accept(false)})
+	if declined.Result["structuredContent"].(map[string]any)["status"] != "DECLINED" {
+		t.Fatalf("declined = %+v", declined)
+	}
+
+	// Accepting commits the scenario atomically.
+	committed := h.tool(ToolScenarioPropose, propArgs, map[string]any{"requestState": state, "inputResponses": accept(true)})
+	if committed.Error != nil || committed.Result["isError"] != false {
+		t.Fatalf("committed = %+v", committed)
+	}
+	lastCall := h.backend.calls[len(h.backend.calls)-1]
+	if !strings.HasSuffix(lastCall.Path, "/scenarios/ri.scenario.1/commit") {
+		t.Errorf("expected commit call, got %+v", lastCall)
 	}
 }

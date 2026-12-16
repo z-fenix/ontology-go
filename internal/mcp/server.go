@@ -264,8 +264,10 @@ func (s *Server) discover() map[string]any {
 			"resources": map[string]any{"listChanged": true, "subscribe": true},
 		},
 		"instructions": "Read business objects and run governed actions of the ontology. Call ontology_describe first. " +
+			"Use objects_context to gather a deterministic token-budgeted subgraph with RID citations around anchor objects. " +
 			"Every call runs with your user's permissions; hidden properties appear in __redacted. " +
-			"Validate an action before running it; some actions need a human confirmation.",
+			"For a single action, validate first; some actions need a human confirmation. " +
+			"For multi-step plans, use scenario_create -> scenario_apply_action -> scenario_diff -> scenario_propose.",
 		"ttlMs": 300000, "cacheScope": "public",
 	}
 }
@@ -389,6 +391,62 @@ func (s *Server) callTool(r *http.Request, ont *spec.CompiledOntology, p auth.Pr
 			return backendResult(s.Backend.Search(ctx, h, str(args, "objectType"), body)), nil
 		}
 		return backendResult(s.Backend.Aggregate(ctx, h, str(args, "objectType"), body)), nil
+	case ToolContext:
+		seeds, ok := args["seeds"].([]any)
+		if !ok || len(seeds) == 0 {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: `argument "seeds" must be a non-empty array`}
+		}
+		out, err := s.Backend.ObjectsContext(ctx, h, args)
+		if err != nil {
+			return backendResult(out, err), nil
+		}
+		if md, ok := out["markdown"].(string); ok && md != "" {
+			return textResult(md, out, false), nil
+		}
+		return backendResult(out, nil), nil
+	case ToolScenarioCreate:
+		if e := need("name"); e != nil {
+			return nil, e
+		}
+		body := map[string]any{"name": str(args, "name")}
+		if desc := str(args, "description"); desc != "" {
+			body["description"] = desc
+		}
+		return backendResult(s.Backend.CreateScenario(ctx, h, body)), nil
+	case ToolScenarioList:
+		return backendResult(s.Backend.ListScenarios(ctx, h, str(args, "status"))), nil
+	case ToolScenarioApplyAction:
+		if e := need("scenarioId", "action"); e != nil {
+			return nil, e
+		}
+		at := ont.ActionTypes[str(args, "action")]
+		if at == nil || !at.AI.ExposeToAgents {
+			return nil, &protoErr{Code: CodeInvalidParams, Message: fmt.Sprintf("unknown action %q", str(args, "action"))}
+		}
+		params, _ := args["parameters"].(map[string]any)
+		if params == nil {
+			params = map[string]any{}
+		}
+		return backendResult(s.Backend.ApplyInScenario(ctx, h, str(args, "scenarioId"), at.APIName, params)), nil
+	case ToolScenarioDiff:
+		if e := need("scenarioId"); e != nil {
+			return nil, e
+		}
+		detail, err := s.Backend.GetScenario(ctx, h, str(args, "scenarioId"))
+		if err != nil {
+			return backendResult(detail, err), nil
+		}
+		return textResult(formatScenarioDiff(detail), detail, false), nil
+	case ToolScenarioPropose:
+		if e := need("scenarioId"); e != nil {
+			return nil, e
+		}
+		return s.proposeScenario(ctx, h, p, name, args, inputs, state, caps)
+	case ToolScenarioDiscard:
+		if e := need("scenarioId"); e != nil {
+			return nil, e
+		}
+		return backendResult(s.Backend.DiscardScenario(ctx, h, str(args, "scenarioId"))), nil
 	case ToolInterfaceSearch, ToolInterfaceAggregate:
 		if e := need("interfaceType"); e != nil {
 			return nil, e
@@ -575,4 +633,111 @@ func confirmMessage(at *spec.ActionType, args map[string]any) string {
 		}
 	}
 	return b.String()
+}
+
+func (s *Server) proposeScenario(ctx context.Context, h http.Header, p auth.Principal, tool string,
+	args map[string]any, inputs map[string]json.RawMessage, state string, caps map[string]json.RawMessage) (map[string]any, *protoErr) {
+
+	scenarioID := str(args, "scenarioId")
+	commitNow, _ := args["commitNow"].(bool)
+	if !commitNow {
+		return backendResult(s.Backend.ProposeScenario(ctx, h, scenarioID)), nil
+	}
+	if _, ok := caps["elicitation"]; !ok && state == "" {
+		return nil, &protoErr{Code: CodeMissingClientCapability,
+			Message: "committing a scenario proposal requires human confirmation; the client must declare the elicitation capability",
+			Data:    map[string]any{"requiredCapabilities": []string{"elicitation"}}}
+	}
+	if len(s.ConfirmSecret) < 16 {
+		return textResult("committing a scenario requires human confirmation, but the server has no confirmation secret configured", nil, true), nil
+	}
+	if state == "" {
+		detail, err := s.Backend.GetScenario(ctx, h, scenarioID)
+		if err != nil {
+			return backendResult(detail, err), nil
+		}
+		if st, _ := detail["status"].(string); st == "OPEN" {
+			if propOut, perr := s.Backend.ProposeScenario(ctx, h, scenarioID); perr != nil {
+				return backendResult(propOut, perr), nil
+			}
+			detail["status"] = "PENDING_APPROVAL"
+		}
+		token, _ := newState(s.ConfirmSecret, tool, args, p.ID, s.now())
+		return map[string]any{
+			"resultType": "input_required",
+			"inputRequests": map[string]any{confirmKey: map[string]any{
+				"method": "elicitation/create",
+				"params": map[string]any{
+					"mode":    "form",
+					"message": scenarioConfirmMessage(scenarioID, detail),
+					"requestedSchema": map[string]any{"type": "object",
+						"properties": map[string]any{"confirm": map[string]any{"type": "boolean", "title": "Approve and commit this Scenario"}},
+						"required":   []string{"confirm"}},
+				},
+			}},
+			"requestState": token,
+		}, nil
+	}
+	if _, err := verifyState(s.ConfirmSecret, state, tool, args, p.ID, s.now()); err != nil {
+		return textResult(err.Error(), nil, true), nil
+	}
+	var answer struct {
+		Action  string `json:"action"`
+		Content struct {
+			Confirm bool `json:"confirm"`
+		} `json:"content"`
+	}
+	if raw, ok := inputs[confirmKey]; !ok || json.Unmarshal(raw, &answer) != nil {
+		return nil, &protoErr{Code: CodeInvalidParams, Message: "inputResponses.confirm is required with requestState"}
+	}
+	if answer.Action != "accept" || !answer.Content.Confirm {
+		return textResult("The user did not approve committing the scenario; it remains PENDING_APPROVAL.",
+			map[string]any{"status": "DECLINED", "scenarioId": scenarioID}, false), nil
+	}
+	return backendResult(s.Backend.CommitScenario(ctx, h, scenarioID)), nil
+}
+
+func formatScenarioDiff(detail map[string]any) string {
+	var b strings.Builder
+	name, _ := detail["name"].(string)
+	id, _ := detail["scenarioId"].(string)
+	status, _ := detail["status"].(string)
+	fmt.Fprintf(&b, "Scenario %s (%s) [%s]\n", id, name, status)
+	if desc, _ := detail["description"].(string); desc != "" {
+		fmt.Fprintf(&b, "Description: %s\n", desc)
+	}
+	steps, _ := detail["steps"].([]any)
+	if len(steps) == 0 {
+		steps, _ = detail["actions"].([]any)
+	}
+	fmt.Fprintf(&b, "Simulated steps (%d):\n", len(steps))
+	for i, raw := range steps {
+		st, _ := raw.(map[string]any)
+		at, _ := st["actionType"].(string)
+		params, _ := json.Marshal(st["parameters"])
+		fmt.Fprintf(&b, "  %d. %s %s\n", i+1, at, string(params))
+	}
+	summary, _ := detail["summary"].(map[string]any)
+	if summary == nil {
+		summary, _ = detail["edits"].(map[string]any)
+	}
+	if summary != nil {
+		c, _ := summary["created"].([]any)
+		m, _ := summary["modified"].([]any)
+		d, _ := summary["deleted"].([]any)
+		l, _ := summary["links"].([]any)
+		fmt.Fprintf(&b, "Coalesced edits: created=%d modified=%d deleted=%d links=%d\n", len(c), len(m), len(d), len(l))
+	}
+	if pe, _ := detail["pendingEffects"].([]any); len(pe) > 0 {
+		fmt.Fprintf(&b, "Queued external writebacks/side-effects on commit (%d):\n", len(pe))
+		for _, raw := range pe {
+			ef, _ := raw.(map[string]any)
+			fmt.Fprintf(&b, "  - %v (%v %v)\n", ef["name"], ef["method"], ef["url"])
+		}
+	}
+	return b.String()
+}
+
+func scenarioConfirmMessage(scenarioID string, detail map[string]any) string {
+	return "An AI agent proposes committing Scenario \"" + scenarioID + "\" to live baseline data.\n\n" + formatScenarioDiff(detail)
 }

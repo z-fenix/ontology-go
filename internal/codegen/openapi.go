@@ -637,6 +637,46 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 		"responses":   mergeM(m{"200": okResponse("Aggregation result.", ref("AggregateResult"))}, stdErrors()),
 	}}
 
+	// Deterministic Token-Budgeted Subgraph Context Assembly (Spec M4).
+	schemas["ContextRequest"] = m{"type": "object", "required": []string{"seeds"}, "additionalProperties": false, "properties": m{
+		"seeds":              m{"type": "array", "minItems": 1, "maxItems": 32, "items": ref("ObjectRef")},
+		"maxHops":            m{"type": "integer", "minimum": 0, "maximum": 3, "default": 1},
+		"maxTokens":          m{"type": "integer", "minimum": 32, "maximum": 32768, "default": 4000},
+		"maxObjects":         m{"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+		"includeLogs":        m{"type": "boolean", "default": true},
+		"includeAttachments": m{"type": "boolean", "default": true},
+		"ontologyVersion":    m{"type": "integer", "format": "int64"},
+	}}
+	schemas["ContextResult"] = m{"type": "object", "required": []string{"nodes", "edges", "citations", "markdown", "usedTokens", "maxTokens", "truncated", "ontologyVersion"},
+		"properties": m{
+			"nodes": m{"type": "array", "items": m{"type": "object", "required": []string{"type", "pk", "rid", "version", "hop", "properties"}, "properties": m{
+				"type": m{"type": "string"}, "pk": m{"type": "string"}, "rid": m{"type": "string"},
+				"version": m{"type": "integer", "format": "int64"}, "hop": m{"type": "integer"}, "title": m{"type": "string"},
+				"properties":  m{"type": "object", "additionalProperties": true},
+				"__redacted":  m{"type": "array", "items": m{"type": "string"}},
+				"logs":        m{"type": "array", "items": m{"type": "object", "additionalProperties": true}},
+				"attachments": m{"type": "array", "items": m{"type": "object", "additionalProperties": true}},
+			}}},
+			"edges": m{"type": "array", "items": m{"type": "object", "required": []string{"from", "link", "to"}, "properties": m{
+				"from": ref("ObjectRef"), "link": m{"type": "string"}, "to": ref("ObjectRef"),
+			}}},
+			"citations": m{"type": "array", "items": m{"type": "object", "required": []string{"rid", "type", "pk", "hop"}, "properties": m{
+				"rid": m{"type": "string"}, "type": m{"type": "string"}, "pk": m{"type": "string"},
+				"hop": m{"type": "integer"}, "title": m{"type": "string"},
+			}}},
+			"markdown":        m{"type": "string"},
+			"usedTokens":      m{"type": "integer"},
+			"maxTokens":       m{"type": "integer"},
+			"truncated":       m{"type": "boolean"},
+			"ontologyVersion": m{"type": "integer", "format": "int64"},
+		}}
+	paths[base+"/objects/context"] = m{"servers": querySrv, "post": m{
+		"operationId": "objectsContext", "summary": "Assemble a deterministic token-budgeted subgraph around anchor objects", "tags": []string{"objectSets"},
+		"parameters":  []m{{"name": "X-Onto-Scenario", "in": "header", "required": false, "schema": m{"type": "string"}}},
+		"requestBody": jsonBody(ref("ContextRequest")),
+		"responses":   mergeM(m{"200": okResponse("Subgraph context package.", ref("ContextResult"))}, stdErrors()),
+	}}
+
 	// S3 Attachments (Spec M3).
 	attIDParam := m{"name": "attachmentId", "in": "path", "required": true, "schema": m{"type": "string"}}
 	paths[base+"/attachments/upload"] = m{"servers": querySrv, "post": m{

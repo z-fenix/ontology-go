@@ -145,6 +145,20 @@ func (f *fakeBackend) ObjectSetAggregate(_ context.Context, _ http.Header, body 
 		"truncated": false, "ontologyVersion": float64(5), "visibility": "pushdown"}, nil
 }
 
+func (f *fakeBackend) ObjectsContext(_ context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	f.record(call{op: "objectsContext", auth: h.Get("Authorization"), scenario: h.Get("X-Onto-Scenario"), body: body})
+	return map[string]any{
+		"nodes":           []any{map[string]any{"type": "WorkOrder", "pk": "WO-1"}},
+		"edges":           []any{},
+		"citations":       []any{map[string]any{"rid": "ri.wo.WO-1", "type": "WorkOrder", "pk": "WO-1", "hop": 0}},
+		"markdown":        "# Ontology Context\n## WorkOrder WO-1 [ri.wo.WO-1]",
+		"usedTokens":      16,
+		"maxTokens":       1000,
+		"truncated":       false,
+		"ontologyVersion": float64(5),
+	}, nil
+}
+
 func (f *fakeBackend) ExecuteFunction(_ context.Context, h http.Header, fn string, params map[string]any) (map[string]any, error) {
 	f.record(call{op: "function:" + fn, auth: h.Get("Authorization"), scenario: h.Get("X-Onto-Scenario"), body: params})
 	return map[string]any{
@@ -614,5 +628,13 @@ func TestFunctionTypesStructGeoPointAndScenarioHeader(t *testing.T) {
 	}
 	if built.schema.Type("GeoPoint") == nil {
 		t.Errorf("expected GeoPoint GraphQL type")
+	}
+
+	ctxOut := do(t, srv.URL, `{ objectsContext(seeds: [{type: "WorkOrder", pk: "WO-1"}], maxHops: 1, maxTokens: 1000) { markdown usedTokens citations { rid type pk } } }`, nil)
+	if ctxOut.Status != 200 || len(ctxOut.Errors) > 0 {
+		t.Fatalf("objectsContext: %d %+v", ctxOut.Status, ctxOut.Errors)
+	}
+	if !strings.Contains(ctxOut.Data["objectsContext"].(map[string]any)["markdown"].(string), "ri.wo.WO-1") {
+		t.Errorf("objectsContext = %v", ctxOut.Data["objectsContext"])
 	}
 }

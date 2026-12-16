@@ -763,6 +763,16 @@
     public record FunctionResult<R>(String function, R output, long ontologyVersion) {
     }
 
+    /** Exact RID grounding citation in a subgraph context package. */
+    public record ContextCitation(String rid, String type, String pk, int hop, String title) {
+    }
+
+    /** Deterministic token-budgeted subgraph context package. */
+    public record ContextResult(List<Map<String, Object>> nodes, List<Map<String, Object>> edges,
+            List<ContextCitation> citations, String markdown, int usedTokens, int maxTokens,
+            boolean truncated, long ontologyVersion) {
+    }
+
     /** One item of applyBatch: a result or an error. */
     public record BatchItem(int index, ActionResult result, OntologyException error) {
     }
@@ -1031,6 +1041,23 @@
                     Json.str(d.get("status")), Json.str(d.get("objectType")), Json.str(d.get("objectPk")),
                     Json.str(d.get("property")), Json.str(d.get("uploadedBy")), Json.str(d.get("createdAt")),
                     Json.str(d.get("expiresAt")));
+        }
+
+        static ContextResult contextResult(Map<String, Object> d) {
+            List<ContextCitation> citations = new ArrayList<>();
+            for (Object x : Json.list(d.get("citations"))) {
+                Map<String, Object> c = Json.obj(x);
+                Long hop = Json.lng(c.get("hop"));
+                citations.add(new ContextCitation(Json.str(c.get("rid")), Json.str(c.get("type")),
+                        Json.str(c.get("pk")), hop == null ? 0 : hop.intValue(), Json.str(c.get("title"))));
+            }
+            Long used = Json.lng(d.get("usedTokens"));
+            Long max = Json.lng(d.get("maxTokens"));
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            return new ContextResult(objs(d.get("nodes")), objs(d.get("edges")), citations,
+                    Json.str(d.get("markdown")), used == null ? 0 : used.intValue(),
+                    max == null ? 0 : max.intValue(), Boolean.TRUE.equals(d.get("truncated")),
+                    ver == null ? 0L : ver.longValue());
         }
     }
 

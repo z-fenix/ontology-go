@@ -146,8 +146,19 @@ func (s *Server) requiredScopes(method, tool string) []string {
 		return nil
 	}
 	need := append([]string(nil), s.OAuth.ReadScopes...)
-	if method == "tools/call" && strings.HasPrefix(tool, actionPrefix) && tool != ToolValidate {
+	if method == "tools/call" && isWriteTool(tool) {
 		need = append(need, s.OAuth.WriteScopes...)
 	}
 	return need
+}
+
+func isWriteTool(tool string) bool {
+	if strings.HasPrefix(tool, actionPrefix) && tool != ToolValidate {
+		return true
+	}
+	switch tool {
+	case ToolScenarioCreate, ToolScenarioApplyAction, ToolScenarioPropose, ToolScenarioDiscard:
+		return true
+	}
+	return false
 }

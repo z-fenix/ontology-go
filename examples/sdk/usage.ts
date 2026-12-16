@@ -90,6 +90,16 @@ async function main(): Promise<void> {
   const dl = await client.attachments.download(staged.attachmentId);
   console.log(staged.attachmentId, dl.downloadUrl);
 
+  // Deterministic, permission-filtered, token-budgeted subgraph context packager.
+  const ctx = await client.objectsContext({
+    seeds: [{ type: "WorkOrder", pk: "WO-1" }],
+    maxHops: 2,
+    maxTokens: 2048,
+    includeLogs: true,
+    includeAttachments: true,
+  });
+  console.log(ctx.usedTokens, ctx.citations.length, ctx.markdown);
+
   try {
     const res = await client.actions.assignWorkOrder.apply(
       { workOrder: "WO-1", technician: "T-1", note: "night shift" },
