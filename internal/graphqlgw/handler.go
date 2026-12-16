@@ -17,6 +17,7 @@ import (
 	"github.com/graphql-go/graphql/language/parser"
 
 	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -56,44 +57,63 @@ func (l Limits) withDefaults() Limits {
 	return l
 }
 
-// Gateway serves POST /graphql (and GET /graphql for queries).
+// Gateway serves POST /graphql (and GET /graphql for queries), as well as
+// /api/v1/ontologies/{ont}/graphql when multi-ontology hosting is enabled.
 type Gateway struct {
 	Ontologies OntologySource
 	Backend    Backend
+	// BackendFor, when set, resolves the Backend for a specific ontology apiName.
+	BackendFor func(ontology string) Backend
 	// Auth, when set, rejects unauthenticated requests before any backend call. The backends
 	// authenticate and authorize every call again with the forwarded credentials.
 	Auth   auth.Authenticator
 	Limits Limits
 
-	mu       sync.Mutex
-	checksum string
-	cached   *built
+	mu     sync.Mutex
+	cached map[string]*built
 }
 
 // forwardedHeaders carry the caller's identity, consistency preference, and scenario overlay ID to the backends.
 var forwardedHeaders = []string{"Authorization", "X-Actor", "X-Actor-Kind", "X-On-Behalf-Of", "X-Actor-Groups", "X-Onto-Consistency", "X-Onto-Scenario"}
 
-// Routes mounts /graphql and /healthz.
+// Routes mounts /graphql, /api/v1/ontologies/{ont}/graphql, and /healthz.
 func (g *Gateway) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/graphql", g.serve)
+	mux.HandleFunc("/api/v1/ontologies/", func(w http.ResponseWriter, r *http.Request) {
+		rest := strings.TrimPrefix(r.URL.Path, "/api/v1/ontologies/")
+		parts := strings.Split(rest, "/")
+		if len(parts) == 2 && parts[0] != "" && parts[1] == "graphql" {
+			r = r.WithContext(omsclient.WithOntology(r.Context(), parts[0]))
+			g.serve(w, r)
+			return
+		}
+		http.NotFound(w, r)
+	})
 	return mux
 }
 
 // schemaFor returns the schema of ont, rebuilding it when the ontology changed.
 func (g *Gateway) schemaFor(ont *spec.CompiledOntology) (*built, error) {
-	key := ont.Checksum + "/" + strconv.FormatInt(ont.Version, 10)
+	key := ont.APIName + "/" + ont.Checksum + "/" + strconv.FormatInt(ont.Version, 10)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.cached != nil && g.checksum == key {
-		return g.cached, nil
+	if g.cached == nil {
+		g.cached = map[string]*built{}
 	}
-	b, err := buildSchema(ont, g.Backend, g.Limits.withDefaults().DefaultPageSize)
+	if b, ok := g.cached[key]; ok {
+		return b, nil
+	}
+	be := g.Backend
+	if g.BackendFor != nil {
+		be = g.BackendFor(ont.APIName)
+	}
+	b, err := buildSchema(ont, be, g.Limits.withDefaults().DefaultPageSize)
 	if err != nil {
 		return nil, err
 	}
-	g.cached, g.checksum = b, key
+	g.cached[key] = b
 	return b, nil
 }
 
@@ -167,7 +187,15 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request) {
 		writeErrors(w, http.StatusBadRequest, "GRAPHQL_PARSE_FAILED", "%v", err)
 		return
 	}
-	ont, err := g.Ontologies.Active(r.Context())
+	ctx := r.Context()
+	if omsclient.OntologyFromContext(ctx) == "" {
+		if hOnt := strings.TrimSpace(r.Header.Get("X-Onto-Ontology")); hOnt != "" {
+			ctx = omsclient.WithOntology(ctx, hOnt)
+		} else if qOnt := strings.TrimSpace(r.URL.Query().Get("ontology")); qOnt != "" {
+			ctx = omsclient.WithOntology(ctx, qOnt)
+		}
+	}
+	ont, err := g.Ontologies.Active(ctx)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "graphql: ontology unavailable", "err", err)
 		writeErrors(w, http.StatusServiceUnavailable, "ONTOLOGY_UNAVAILABLE", "the ontology is not available")

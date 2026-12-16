@@ -1,0 +1,38 @@
+objectType:
+  apiName: SupplyAlert
+  displayName: Supply Alert
+  primaryKey: alertId
+  titleProperty: title
+  properties:
+    alertId:        { type: string, required: true }
+    title:          { type: string, required: true }
+    disruptionType: { type: string, valueType: DisruptionType, required: true }
+    severity:       { sharedProperty: severityLevel, required: true }
+    status:         { type: string, valueType: AlertStatus, required: true }
+    region:         { sharedProperty: operationalRegion, required: true }
+    plantId:        { type: string }
+    orderId:        { type: string }
+    shipmentId:     { type: string }
+    materialId:     { type: string }
+    assignedTo:     { type: string }
+    rootCause:      { type: string }
+    resolutionNote: { type: string }
+    impactSummary:
+      type: struct
+      fields:
+        revenueAtRiskUsd: { type: double }
+        delayedUnits:     { type: integer }
+        delayHours:       { type: integer }
+        affectedLine:     { type: string }
+    orderNumber:
+      type: string
+      derived:
+        select: { link: order, property: orderNumber }
+    plantName:
+      type: string
+      derived:
+        select: { link: plant, property: facilityName }
+  datasource:
+    connector: erp_db
+    table: public.sc_alerts
+    conflictStrategy: APPLY_USER_EDITS

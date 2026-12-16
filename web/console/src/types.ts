@@ -377,7 +377,7 @@ export interface PlannedEffect {
   mode: string;
   method?: string;
   url?: string;
-  notifyTo?: string[];
+  notifyTo?: string | string[];
 }
 
 export interface ScenarioStepView {

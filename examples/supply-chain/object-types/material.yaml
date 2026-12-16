@@ -1,0 +1,23 @@
+objectType:
+  apiName: Material
+  displayName: Part / Material
+  primaryKey: materialId
+  titleProperty: materialName
+  properties:
+    materialId:      { type: string, required: true }
+    sku:             { type: string, required: true }
+    materialName:    { type: string, required: true }
+    category:        { type: string, required: true }
+    criticalityTier: { type: string, valueType: CriticalityTier, required: true }
+    leadTimeDays:    { type: integer, constraints: { min: 1 } }
+    unitCostUsd:     { sharedProperty: financialAmountUsd }
+    specSheet:
+      type: struct
+      fields:
+        weightKg:      { type: double }
+        dualSourced:   { type: boolean }
+        originCountry: { type: string }
+  datasource:
+    connector: erp_db
+    table: public.sc_materials
+    conflictStrategy: APPLY_USER_EDITS

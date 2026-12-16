@@ -1,0 +1,23 @@
+actionType:
+  apiName: escalateSupplyAlert
+  displayName: Escalate Supply Alert
+  description: Escalates a high-impact SupplyAlert to executive operations leadership.
+  actionLog: true
+  parameters:
+    alert: { type: objectRef<SupplyAlert>, required: true }
+    note:  { type: string, required: true }
+  submissionCriteria:
+    - expr: 'alert.status != "RESOLVED"'
+      message: Resolved alerts cannot be escalated
+  rules:
+    - modifyObject:
+        object: "{{alert}}"
+        set:
+          status: ESCALATED
+          resolutionNote: "{{note}}"
+  sideEffects:
+    - { notifyTo: "vp-supply-chain@controltower.internal", template: alert_escalated }
+  ai:
+    exposeToAgents: true
+    requireHumanConfirmation: true
+    agentHint: Escalate unresolved critical alerts when mitigation capacity is exhausted.

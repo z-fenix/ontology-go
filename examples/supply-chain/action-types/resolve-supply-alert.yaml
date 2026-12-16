@@ -1,0 +1,20 @@
+actionType:
+  apiName: resolveSupplyAlert
+  displayName: Resolve Supply Alert
+  description: Closes a SupplyAlert with a resolution note after disruption mitigation is verified.
+  actionLog: true
+  parameters:
+    alert:          { type: objectRef<SupplyAlert>, required: true }
+    resolutionNote: { type: string, required: true }
+  submissionCriteria:
+    - expr: 'alert.status != "RESOLVED"'
+      message: Alert is already resolved
+  rules:
+    - modifyObject:
+        object: "{{alert}}"
+        set:
+          status: RESOLVED
+          resolutionNote: "{{resolutionNote}}"
+  ai:
+    exposeToAgents: true
+    agentHint: Mark a SupplyAlert RESOLVED after mitigating shipments or inventory allocations are committed.

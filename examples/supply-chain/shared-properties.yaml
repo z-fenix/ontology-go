@@ -1,0 +1,25 @@
+sharedProperties:
+  - apiName: geoLocation
+    displayName: Geo Location (WGS84)
+    description: Native PostGIS GEOGRAPHY(Point, 4326) coordinates for spatial search and map plotting.
+    type: geopoint
+    sensitivity: PUBLIC
+
+  - apiName: operationalRegion
+    displayName: Operational Region
+    description: Global supply chain theater (APAC, EMEA, AMER).
+    type: string
+    valueType: RegionCode
+    sensitivity: PUBLIC
+
+  - apiName: financialAmountUsd
+    displayName: Financial Amount (USD)
+    description: Sensitive commercial cost or revenue figure subject to finance clearance.
+    type: double
+    sensitivity: CONFIDENTIAL
+
+  - apiName: severityLevel
+    displayName: Severity Level
+    type: string
+    valueType: AlertSeverity
+    sensitivity: PUBLIC

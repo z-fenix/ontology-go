@@ -122,7 +122,7 @@
    ],
    "properties": {
     "type": {
-     "$ref": "common.schema.json#/$defs/typeName"
+     "$ref": "common.schema.json#/$defs/memberName"
     },
     "parameters": {
      "type": "object",

@@ -1,0 +1,21 @@
+actionType:
+  apiName: expediteSupplyOrder
+  displayName: Expedite Supply Order
+  description: Elevates a SupplyOrder to CRITICAL priority, switches status to EXPEDITED, and reduces shortage risk score.
+  actionLog: true
+  parameters:
+    order:     { type: objectRef<SupplyOrder>, required: true }
+    riskScore: { type: integer, default: 20, constraints: { min: 0, max: 100 } }
+  submissionCriteria:
+    - expr: 'order.status != "FULFILLED"'
+      message: Fulfilled orders cannot be expedited
+  rules:
+    - modifyObject:
+        object: "{{order}}"
+        set:
+          priority: CRITICAL
+          status: EXPEDITED
+          shortageRiskScore: "{{riskScore}}"
+  ai:
+    exposeToAgents: true
+    agentHint: Expedite at-risk supply orders once alternate shipping or stock has been secured.

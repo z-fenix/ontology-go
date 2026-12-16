@@ -1,0 +1,40 @@
+objectType:
+  apiName: Plant
+  displayName: Manufacturing Plant
+  primaryKey: plantId
+  titleProperty: facilityName
+  implements: [GeoLocated, SupplyFacility]
+  properties:
+    plantId:           { type: string, required: true }
+    facilityName:      { type: string, required: true }
+    region:            { sharedProperty: operationalRegion, required: true }
+    country:           { type: string, required: true }
+    city:              { type: string, required: true }
+    location:          { sharedProperty: geoLocation }
+    status:            { type: string, valueType: FacilityStatus, required: true }
+    utilizationPct:    { type: integer, constraints: { min: 0, max: 100 } }
+    dailyOutputTarget: { type: integer, constraints: { min: 0 } }
+    telemetry:
+      type: struct
+      fields:
+        lineHealth:   { type: string, required: true }
+        powerStatus:  { type: string }
+        activeShifts: { type: integer }
+    activeAlertCount:
+      type: long
+      derived:
+        aggregate:
+          link: alerts
+          op: count
+          where: { field: status, in: [OPEN, ACKNOWLEDGED, ESCALATED] }
+    atRiskOrderCount:
+      type: long
+      derived:
+        aggregate:
+          link: orders
+          op: count
+          where: { field: status, eq: AT_RISK }
+  datasource:
+    connector: erp_db
+    table: public.sc_plants
+    conflictStrategy: APPLY_USER_EDITS

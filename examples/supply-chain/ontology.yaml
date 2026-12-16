@@ -1,0 +1,8 @@
+ontology:
+  apiName: supply_chain
+  displayName: Global Supply Chain Control Tower
+  actionLogs: true
+  connectors:
+    erp_db:
+      kind: postgres
+      dsnRef: env://ERP_DSN

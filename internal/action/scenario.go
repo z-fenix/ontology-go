@@ -907,7 +907,7 @@ func (h *Handler) listScenarios(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	list, err := h.Engine.ListScenarios(r.Context(), h.Ontology, actor)
+	list, err := h.Engine.ListScenarios(r.Context(), h.requestOntology(r), actor)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -920,7 +920,7 @@ func (h *Handler) getScenario(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	detail, err := h.Engine.GetScenarioDetail(r.Context(), h.Ontology, chi.URLParam(r, "scenarioId"), actor)
+	detail, err := h.Engine.GetScenarioDetail(r.Context(), h.requestOntology(r), chi.URLParam(r, "scenarioId"), actor)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -933,7 +933,7 @@ func (h *Handler) proposeScenario(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	meta, err := h.Engine.ProposeScenario(r.Context(), h.Ontology, chi.URLParam(r, "scenarioId"), actor)
+	meta, err := h.Engine.ProposeScenario(r.Context(), h.requestOntology(r), chi.URLParam(r, "scenarioId"), actor)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -946,7 +946,7 @@ func (h *Handler) commitScenario(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	res, err := h.Engine.CommitScenario(r.Context(), h.Ontology, chi.URLParam(r, "scenarioId"), actor)
+	res, err := h.Engine.CommitScenario(r.Context(), h.requestOntology(r), chi.URLParam(r, "scenarioId"), actor)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -959,7 +959,7 @@ func (h *Handler) discardScenario(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	meta, err := h.Engine.DiscardScenario(r.Context(), h.Ontology, chi.URLParam(r, "scenarioId"), actor)
+	meta, err := h.Engine.DiscardScenario(r.Context(), h.requestOntology(r), chi.URLParam(r, "scenarioId"), actor)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -972,7 +972,7 @@ func (h *Handler) upgradeScenario(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	meta, err := h.Engine.UpgradeScenario(r.Context(), h.Ontology, chi.URLParam(r, "scenarioId"), actor)
+	meta, err := h.Engine.UpgradeScenario(r.Context(), h.requestOntology(r), chi.URLParam(r, "scenarioId"), actor)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return

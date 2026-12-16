@@ -1,0 +1,14 @@
+interfaceTypes:
+  - apiName: GeoLocated
+    displayName: Geo-Located Asset
+    properties:
+      location: { sharedProperty: geoLocation }
+      region:   { sharedProperty: operationalRegion, required: true }
+
+  - apiName: SupplyFacility
+    displayName: Supply Chain Facility
+    properties:
+      facilityName: { type: string, required: true }
+      region:       { sharedProperty: operationalRegion, required: true }
+      location:     { sharedProperty: geoLocation }
+      status:       { type: string, valueType: FacilityStatus, required: true }

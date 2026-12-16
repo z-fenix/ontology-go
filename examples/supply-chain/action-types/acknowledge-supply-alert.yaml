@@ -1,0 +1,22 @@
+actionType:
+  apiName: acknowledgeSupplyAlert
+  displayName: Acknowledge Supply Alert
+  description: Assigns an operations planner and records preliminary root cause on an active SupplyAlert.
+  actionLog: true
+  parameters:
+    alert:      { type: objectRef<SupplyAlert>, required: true }
+    assignedTo: { type: string, required: true }
+    rootCause:  { type: string, required: true }
+  submissionCriteria:
+    - expr: 'alert.status != "RESOLVED"'
+      message: Resolved alerts cannot be re-acknowledged
+  rules:
+    - modifyObject:
+        object: "{{alert}}"
+        set:
+          status: ACKNOWLEDGED
+          assignedTo: "{{assignedTo}}"
+          rootCause: "{{rootCause}}"
+  ai:
+    exposeToAgents: true
+    agentHint: Acknowledge an open SupplyAlert and record its root cause before launching mitigation.

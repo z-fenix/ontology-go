@@ -1,0 +1,49 @@
+functionTypes:
+  - apiName: assessDisruptionImpact
+    displayName: Assess Disruption Impact
+    description: Evaluates downstream revenue exposure, shortage risk, and the optimal backup warehouse stock source for a SupplyAlert (honors active Scenario overlay).
+    ai:
+      exposeToAgents: true
+      agentHint: Call on any open SupplyAlert before proposing stock reallocation or shipment rerouting.
+    parameters:
+      alert:        { type: "objectRef<SupplyAlert>", required: true }
+      expediteMode: { type: string, default: "AIR_FREIGHT" }
+    output:
+      type: struct
+      fields:
+        riskScore:               { type: integer, required: true }
+        revenueAtRiskUsd:        { type: double, required: true }
+        shortageUnits:           { type: integer, required: true }
+        bestBackupPositionId:    { type: string }
+        bestBackupWarehouseId:   { type: string }
+        bestBackupWarehouseName: { type: string }
+        availableBackupQty:      { type: integer, required: true }
+        estimatedRecoveryHours:  { type: integer, required: true }
+        recommendedAction:       { type: string, required: true }
+    function:
+      runtime: go
+      ref: assessDisruptionImpact
+
+  - apiName: simulateNetworkResilience
+    displayName: Simulate Network Resilience KPIs
+    description: Computes real-time global or regional Control Tower resilience KPIs (orders at risk, critical alerts, delay hours, fill rate) over baseline or active Scenario state.
+    ai:
+      exposeToAgents: true
+      agentHint: Call before and after simulating actions inside a Scenario to quantify KPI improvement.
+    parameters:
+      region: { type: string, default: "ALL" }
+    output:
+      type: struct
+      fields:
+        region:                { type: string, required: true }
+        totalOrders:           { type: integer, required: true }
+        atRiskOrders:          { type: integer, required: true }
+        openAlerts:            { type: integer, required: true }
+        criticalAlerts:        { type: integer, required: true }
+        delayedShipments:      { type: integer, required: true }
+        avgDelayHours:         { type: double, required: true }
+        totalRevenueAtRiskUsd: { type: double, required: true }
+        networkFillRatePct:    { type: double, required: true }
+    function:
+      runtime: go
+      ref: simulateNetworkResilience

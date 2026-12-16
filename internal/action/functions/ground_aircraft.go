@@ -50,4 +50,5 @@ func GroundAircraft(ctx context.Context, in action.FuncInput) ([]objstore.Edit, 
 // Register adds all Go functions to r.
 func Register(r *action.FunctionRegistry) {
 	r.Register(GroundAircraftRef, GroundAircraft)
+	r.Register(ReallocateWarehouseStockRef, ReallocateWarehouseStock)
 }

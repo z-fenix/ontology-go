@@ -1,0 +1,60 @@
+linkTypes:
+  - apiName: plantOrders
+    from: { objectType: Plant, apiName: orders, cardinality: MANY }
+    to:   { objectType: SupplyOrder, apiName: plant, cardinality: ONE }
+    foreignKey: { on: SupplyOrder, property: plantId }
+
+  - apiName: materialOrders
+    from: { objectType: Material, apiName: orders, cardinality: MANY }
+    to:   { objectType: SupplyOrder, apiName: material, cardinality: ONE }
+    foreignKey: { on: SupplyOrder, property: materialId }
+
+  - apiName: warehouseInventory
+    from: { objectType: Warehouse, apiName: inventoryPositions, cardinality: MANY }
+    to:   { objectType: InventoryPosition, apiName: warehouse, cardinality: ONE }
+    foreignKey: { on: InventoryPosition, property: warehouseId }
+
+  - apiName: materialInventory
+    from: { objectType: Material, apiName: inventoryPositions, cardinality: MANY }
+    to:   { objectType: InventoryPosition, apiName: material, cardinality: ONE }
+    foreignKey: { on: InventoryPosition, property: materialId }
+
+  - apiName: warehouseShipments
+    from: { objectType: Warehouse, apiName: outboundShipments, cardinality: MANY }
+    to:   { objectType: Shipment, apiName: originWarehouse, cardinality: ONE }
+    foreignKey: { on: Shipment, property: originWarehouseId }
+
+  - apiName: plantShipments
+    from: { objectType: Plant, apiName: inboundShipments, cardinality: MANY }
+    to:   { objectType: Shipment, apiName: destinationPlant, cardinality: ONE }
+    foreignKey: { on: Shipment, property: destinationPlantId }
+
+  - apiName: materialShipments
+    from: { objectType: Material, apiName: shipments, cardinality: MANY }
+    to:   { objectType: Shipment, apiName: material, cardinality: ONE }
+    foreignKey: { on: Shipment, property: materialId }
+
+  - apiName: orderShipments
+    from: { objectType: SupplyOrder, apiName: shipments, cardinality: MANY }
+    to:   { objectType: Shipment, apiName: order, cardinality: ONE }
+    foreignKey: { on: Shipment, property: orderId }
+
+  - apiName: plantAlerts
+    from: { objectType: Plant, apiName: alerts, cardinality: MANY }
+    to:   { objectType: SupplyAlert, apiName: plant, cardinality: ONE }
+    foreignKey: { on: SupplyAlert, property: plantId }
+
+  - apiName: orderAlerts
+    from: { objectType: SupplyOrder, apiName: alerts, cardinality: MANY }
+    to:   { objectType: SupplyAlert, apiName: order, cardinality: ONE }
+    foreignKey: { on: SupplyAlert, property: orderId }
+
+  - apiName: shipmentAlerts
+    from: { objectType: Shipment, apiName: alerts, cardinality: MANY }
+    to:   { objectType: SupplyAlert, apiName: shipment, cardinality: ONE }
+    foreignKey: { on: SupplyAlert, property: shipmentId }
+
+  - apiName: materialAlerts
+    from: { objectType: Material, apiName: alerts, cardinality: MANY }
+    to:   { objectType: SupplyAlert, apiName: material, cardinality: ONE }
+    foreignKey: { on: SupplyAlert, property: materialId }

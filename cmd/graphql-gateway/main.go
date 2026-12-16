@@ -34,6 +34,10 @@ func main() {
 
 	addr := envOr("ONTO_SERVER_ADDR", ":8084")
 	ontology := envOr("ONTO_ONTOLOGY", "mro")
+	allowedOnts, allowAnyOnt := omsclient.ParseOntologyList(os.Getenv("ONTO_ONTOLOGIES"), ontology)
+	if len(allowedOnts) > 0 && os.Getenv("ONTO_ONTOLOGY") == "" {
+		ontology = allowedOnts[0]
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	defer obs.Flush(obs.MustSetup(ctx, service))
@@ -46,16 +50,31 @@ func main() {
 		slog.Error("authentication setup", "err", err)
 		os.Exit(1)
 	}
-	loader := omsclient.NewHTTPLoader(envOr("ONTO_OMS_URL", "http://localhost:8080"), ontology)
-	loader.Token = os.Getenv("ONTO_OMS_TOKEN")
-	loader.Actor = envOr("ONTO_OMS_ACTOR", service)
+	omsURL := envOr("ONTO_OMS_URL", "http://localhost:8080")
+	omsToken := os.Getenv("ONTO_OMS_TOKEN")
+	omsActor := envOr("ONTO_OMS_ACTOR", service)
+	queryURL := envOr("ONTO_QUERY_URL", "http://localhost:8082")
+	actionURL := envOr("ONTO_ACTION_URL", "http://localhost:8081")
+	reg := omsclient.NewRegistry(ontology, allowedOnts, allowAnyOnt, 2, func(ont string) omsclient.Loader {
+		loader := omsclient.NewHTTPLoader(omsURL, ont)
+		loader.Token = omsToken
+		loader.Actor = omsActor
+		return loader
+	}, nil)
 
 	g := &graphqlgw.Gateway{
-		Ontologies: omsclient.New(loader, 2),
+		Ontologies: reg,
 		Backend: &mcp.Backend{
-			QueryURL:  envOr("ONTO_QUERY_URL", "http://localhost:8082"),
-			ActionURL: envOr("ONTO_ACTION_URL", "http://localhost:8081"),
+			QueryURL:  queryURL,
+			ActionURL: actionURL,
 			Ontology:  ontology,
+		},
+		BackendFor: func(ont string) graphqlgw.Backend {
+			return &mcp.Backend{
+				QueryURL:  queryURL,
+				ActionURL: actionURL,
+				Ontology:  ont,
+			}
 		},
 		Auth: authn,
 		Limits: graphqlgw.Limits{

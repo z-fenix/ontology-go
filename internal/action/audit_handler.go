@@ -73,7 +73,7 @@ func (h *Handler) listRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	f := RunFilter{Ontology: h.Ontology, ActorID: q.Get("actor"), ActionType: q.Get("actionType"), Status: q.Get("status")}
+	f := RunFilter{Ontology: h.requestOntology(r), ActorID: q.Get("actor"), ActionType: q.Get("actionType"), Status: q.Get("status")}
 	var err error
 	if f.Since, err = parseTime(q.Get("since"), "since"); err != nil {
 		httpx.WriteError(w, r, err)

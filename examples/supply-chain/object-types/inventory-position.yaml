@@ -1,0 +1,33 @@
+objectType:
+  apiName: InventoryPosition
+  displayName: Warehouse Stock
+  primaryKey: positionId
+  titleProperty: positionId
+  properties:
+    positionId:     { type: string, required: true }
+    warehouseId:    { type: string, required: true }
+    materialId:     { type: string, required: true }
+    onHandQty:      { type: integer, required: true, constraints: { min: 0 } }
+    allocatedQty:   { type: integer, required: true, constraints: { min: 0 } }
+    safetyStockQty: { type: integer, required: true, constraints: { min: 0 } }
+    reorderPoint:   { type: integer, constraints: { min: 0 } }
+    availableQty:
+      type: integer
+      derived:
+        expr:
+          op: sub
+          args:
+            - { property: onHandQty }
+            - { property: allocatedQty }
+    warehouseName:
+      type: string
+      derived:
+        select: { link: warehouse, property: facilityName }
+    materialName:
+      type: string
+      derived:
+        select: { link: material, property: materialName }
+  datasource:
+    connector: erp_db
+    table: public.sc_inventory_positions
+    conflictStrategy: APPLY_USER_EDITS

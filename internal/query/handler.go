@@ -11,15 +11,18 @@ import (
 	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 )
 
 // Handler exposes the query API under /api/v1/ontologies/{ont}.
 type Handler struct {
-	Service  *Service
-	Ontology string // the ontology apiName this instance serves
-	Auth     auth.Authenticator
+	Service           *Service
+	Ontology          string          // default ontology apiName when single-ontology mode is used
+	AllowedOntologies map[string]bool // optional allowlist for multi-ontology hosting
+	AllowAnyOntology  bool            // when true, route any {ont} through omsclient.Registry
+	Auth              auth.Authenticator
 }
 
 // Routes mounts the endpoints.
@@ -60,11 +63,26 @@ func (h *Handler) Routes() http.Handler {
 	return r
 }
 
+func (h *Handler) servesOntology(ont string) bool {
+	if ont == "" {
+		return false
+	}
+	if h.AllowAnyOntology {
+		return true
+	}
+	if len(h.AllowedOntologies) > 0 {
+		return h.AllowedOntologies[ont]
+	}
+	return ont == h.Ontology
+}
+
 func (h *Handler) caller(w http.ResponseWriter, r *http.Request) (Caller, bool) {
-	if ont := chi.URLParam(r, "ont"); ont != h.Ontology {
+	ont := chi.URLParam(r, "ont")
+	if !h.servesOntology(ont) {
 		httpx.WriteError(w, r, apperr.New(http.StatusNotFound, "ONTOLOGY_NOT_FOUND", "ontology %q is not served here", ont))
 		return Caller{}, false
 	}
+	*r = *r.WithContext(omsclient.WithOntology(r.Context(), ont))
 	var c Caller
 	if tc, ok := trustedCallerFromContext(r.Context()); ok {
 		c = tc
@@ -77,7 +95,7 @@ func (h *Handler) caller(w http.ResponseWriter, r *http.Request) (Caller, bool) 
 		c = Caller{ID: p.ID, Kind: p.Kind, OnBehalfOf: p.OnBehalfOf, Groups: p.Groups}
 	}
 	if sc := r.Header.Get(ScenarioHeader); sc != "" {
-		ctx, serr := h.Service.WithScenario(r.Context(), h.Ontology, sc, c)
+		ctx, serr := h.Service.WithScenario(r.Context(), ont, sc, c)
 		if serr != nil {
 			httpx.WriteError(w, r, serr)
 			return Caller{}, false

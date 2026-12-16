@@ -1,0 +1,29 @@
+actionType:
+  apiName: rerouteShipment
+  displayName: Reroute Shipment
+  description: Switches carrier or transport mode (e.g., OCEAN to AIR_FREIGHT) on a delayed shipment to cut ETA and delay hours.
+  actionLog: true
+  parameters:
+    shipment:      { type: objectRef<Shipment>, required: true }
+    transportMode: { type: string, valueType: TransportMode, required: true }
+    carrierName:   { type: string, required: true }
+    newDelayHours: { type: integer, required: true, constraints: { min: 0 } }
+    newEtaHours:   { type: integer, required: true, constraints: { min: 1 } }
+  submissionCriteria:
+    - expr: 'shipment.status != "DELIVERED"'
+      message: Delivered shipments cannot be rerouted
+  rules:
+    - modifyObject:
+        object: "{{shipment}}"
+        set:
+          transportMode: "{{transportMode}}"
+          carrierName: "{{carrierName}}"
+          delayHours: "{{newDelayHours}}"
+          etaHours: "{{newEtaHours}}"
+          status: REROUTED
+  sideEffects:
+    - { notifyTo: "logistics-control@controltower.internal", template: shipment_rerouted }
+  ai:
+    exposeToAgents: true
+    requireHumanConfirmation: true
+    agentHint: Simulate shipment rerouting in a Scenario first to compare delay hours and network resilience.

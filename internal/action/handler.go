@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 )
@@ -38,11 +39,13 @@ func HeaderIdentity(r *http.Request) (Actor, error) {
 
 // Handler exposes the Action Service HTTP API (Spec §7.8).
 type Handler struct {
-	Engine    *Engine
-	Committer Committer
-	Ontology  string // the ontology apiName this service instance serves
-	Identity  IdentityFunc
-	MaxBatch  int
+	Engine            *Engine
+	Committer         Committer
+	Ontology          string          // default ontology apiName when single-ontology mode is used
+	AllowedOntologies map[string]bool // optional allowlist for multi-ontology hosting
+	AllowAnyOntology  bool            // when true, route any {ont} through omsclient.Registry
+	Identity          IdentityFunc
+	MaxBatch          int
 	// Audit serves the run-listing endpoints; nil disables them (501).
 	Audit AuditStore
 	// AuditGroups may read every run; everyone else sees only their own.
@@ -92,11 +95,33 @@ func decode(w http.ResponseWriter, r *http.Request, v any) error {
 	return nil
 }
 
+func (h *Handler) servesOntology(ont string) bool {
+	if ont == "" {
+		return false
+	}
+	if h.AllowAnyOntology {
+		return true
+	}
+	if len(h.AllowedOntologies) > 0 {
+		return h.AllowedOntologies[ont]
+	}
+	return ont == h.Ontology
+}
+
+func (h *Handler) requestOntology(r *http.Request) string {
+	if ont := chi.URLParam(r, "ont"); ont != "" {
+		return ont
+	}
+	return h.Ontology
+}
+
 func (h *Handler) prepare(w http.ResponseWriter, r *http.Request) (Actor, bool) {
-	if ont := chi.URLParam(r, "ont"); ont != h.Ontology {
+	ont := chi.URLParam(r, "ont")
+	if !h.servesOntology(ont) {
 		httpx.WriteError(w, r, apperr.New(http.StatusNotFound, "ONTOLOGY_NOT_FOUND", "ontology %q is not served here", ont))
 		return Actor{}, false
 	}
+	*r = *r.WithContext(omsclient.WithOntology(r.Context(), ont))
 	actor, err := h.Identity(r)
 	if err != nil {
 		httpx.WriteError(w, r, err)

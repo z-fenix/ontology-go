@@ -1,0 +1,25 @@
+actionType:
+  apiName: reallocateWarehouseStock
+  displayName: Reallocate Warehouse Stock
+  description: Atomically reserves backup warehouse stock, creates an expedited transfer shipment, de-risks the SupplyOrder, and marks linked alerts MITIGATING.
+  actionLog: true
+  parameters:
+    sourcePosition: { type: objectRef<InventoryPosition>, required: true }
+    order:          { type: objectRef<SupplyOrder>, required: true }
+    quantity:       { type: integer, required: true, constraints: { min: 1 } }
+    carrierName:    { type: string, default: "DHL Global Air Express" }
+    note:           { type: string }
+  submissionCriteria:
+    - expr: 'sourcePosition.materialId == order.materialId'
+      message: Source warehouse inventory material does not match the target SupplyOrder material
+    - expr: 'sourcePosition.onHandQty - sourcePosition.allocatedQty >= quantity'
+      message: Insufficient unallocated stock in the selected warehouse position
+  function:
+    runtime: go
+    ref: reallocateWarehouseStock
+  sideEffects:
+    - { notifyTo: "warehouse-ops@controltower.internal", template: stock_reallocated }
+  ai:
+    exposeToAgents: true
+    requireHumanConfirmation: true
+    agentHint: Use assessDisruptionImpact to locate the best backup InventoryPosition, then simulate reallocation in a Scenario.

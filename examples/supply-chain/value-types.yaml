@@ -1,0 +1,50 @@
+valueTypes:
+  - apiName: RegionCode
+    baseType: string
+    constraints:
+      enum: [APAC, EMEA, AMER]
+
+  - apiName: FacilityStatus
+    baseType: string
+    constraints:
+      enum: [OPERATIONAL, CONSTRAINED, HALTED]
+
+  - apiName: CriticalityTier
+    baseType: string
+    constraints:
+      enum: [TIER_1_CRITICAL, TIER_2_HIGH, TIER_3_STANDARD]
+
+  - apiName: OrderStatus
+    baseType: string
+    constraints:
+      enum: [AT_RISK, ON_TRACK, EXPEDITED, FULFILLED, DELAYED]
+
+  - apiName: OrderPriority
+    baseType: string
+    constraints:
+      enum: [CRITICAL, HIGH, NORMAL]
+
+  - apiName: TransportMode
+    baseType: string
+    constraints:
+      enum: [OCEAN, AIR_FREIGHT, RAIL, TRUCK]
+
+  - apiName: ShipmentStatus
+    baseType: string
+    constraints:
+      enum: [IN_TRANSIT, DELAYED, CUSTOMS_HOLD, REROUTED, DELIVERED]
+
+  - apiName: DisruptionType
+    baseType: string
+    constraints:
+      enum: [PORT_CONGESTION, STOCKOUT, CARRIER_DELAY, PLANT_OUTAGE, CUSTOMS_HOLD]
+
+  - apiName: AlertSeverity
+    baseType: string
+    constraints:
+      enum: [CRITICAL, HIGH, MEDIUM, LOW]
+
+  - apiName: AlertStatus
+    baseType: string
+    constraints:
+      enum: [OPEN, ACKNOWLEDGED, MITIGATING, RESOLVED, ESCALATED]

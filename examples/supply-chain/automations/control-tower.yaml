@@ -1,0 +1,15 @@
+automationTypes:
+  - apiName: autoEscalateCriticalDisruption
+    displayName: Auto-Escalate Critical Supply Disruption
+    description: Automatically escalates newly created CRITICAL SupplyAlerts to the VP Supply Chain desk.
+    enabled: true
+    trigger:
+      event:
+        objectType: SupplyAlert
+        on: CREATE
+        condition: 'object.severity == "CRITICAL" && object.status == "OPEN"'
+    action:
+      type: escalateSupplyAlert
+      parameters:
+        alert: "{{object.alertId}}"
+        note:  "Automated escalation triggered for CRITICAL disruption {{object.alertId}}"

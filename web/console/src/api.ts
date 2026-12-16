@@ -211,6 +211,18 @@ export function aggregateInterface(
   );
 }
 
+export function searchObjectSet(
+  cfg: SessionConfig,
+  body: Record<string, unknown>,
+): Promise<Page<ObjectView>> {
+  return requestJson<Page<ObjectView>>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objectSets/search`,
+    cfg,
+    { method: "POST", body, includeScenario: true },
+  );
+}
+
 export function getObject(
   cfg: SessionConfig,
   objectType: string,

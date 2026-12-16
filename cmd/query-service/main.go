@@ -25,6 +25,7 @@ import (
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/query"
+	queryfuncs "github.com/acme/ontology/internal/query/functions"
 	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/webhook"
 )
@@ -39,6 +40,10 @@ func main() {
 	addr := envOr("ONTO_SERVER_ADDR", ":8082")
 	dsn := mustEnv("ONTO_DB_DSN")
 	ontology := envOr("ONTO_ONTOLOGY", "mro")
+	allowedOnts, allowAnyOnt := omsclient.ParseOntologyList(os.Getenv("ONTO_ONTOLOGIES"), ontology)
+	if len(allowedOnts) > 0 && os.Getenv("ONTO_ONTOLOGY") == "" {
+		ontology = allowedOnts[0]
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -51,11 +56,20 @@ func main() {
 	}
 	defer pool.Close()
 
-	loader := omsclient.NewHTTPLoader(envOr("ONTO_OMS_URL", "http://localhost:8080"), ontology)
-	loader.Token = os.Getenv("ONTO_OMS_TOKEN")
-	loader.Actor = envOr("ONTO_OMS_ACTOR", "query-service")
-	cache := omsclient.New(loader, 3)
-	go oms.ListenVersions(ctx, func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }, ontology, cache)
+	omsURL := envOr("ONTO_OMS_URL", "http://localhost:8080")
+	omsToken := os.Getenv("ONTO_OMS_TOKEN")
+	omsActor := envOr("ONTO_OMS_ACTOR", "query-service")
+	reg := omsclient.NewRegistry(ontology, allowedOnts, allowAnyOnt, 3, func(ont string) omsclient.Loader {
+		loader := omsclient.NewHTTPLoader(omsURL, ont)
+		loader.Token = omsToken
+		loader.Actor = omsActor
+		return loader
+	}, func(ont string, c *omsclient.Cache) {
+		go oms.ListenVersions(ctx, func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }, ont, c)
+	})
+	for _, ont := range allowedOnts {
+		_, _ = reg.CacheFor(ont)
+	}
 
 	authn, _, err := auth.FromEnv(ctx)
 	if err != nil {
@@ -134,9 +148,12 @@ func main() {
 	webhookExec := webhook.NewExecutor(mustSecrets(), webhookHosts)
 	runtimes, callbacks := mustRuntimes()
 
+	qFuncs := query.NewQueryFunctionRegistry()
+	queryfuncs.Register(qFuncs)
+
 	h := &query.Handler{
 		Service: &query.Service{
-			Ontologies:     cache,
+			Ontologies:     reg,
 			Store:          store,
 			Authz:          az,
 			Clearances:     clearances,
@@ -150,12 +167,14 @@ func main() {
 			Embedder:       searchEmbedder(),
 			Attachments:    attMgr,
 			Scenarios:      &objstore.PGScenarioStore{DB: pool},
-			Functions:      query.NewQueryFunctionRegistry(),
+			Functions:      qFuncs,
 			Runtimes:       runtimes,
 			Webhooks:       webhookExec,
 		},
-		Ontology: ontology,
-		Auth:     authn,
+		Ontology:          ontology,
+		AllowedOntologies: reg.AllowedMap(),
+		AllowAnyOntology:  reg.AllowAny(),
+		Auth:              authn,
 	}
 	routes := http.NewServeMux()
 	routes.Handle("/", h.Routes())

@@ -11,6 +11,7 @@ import (
 
 	"github.com/acme/ontology/internal/action"
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/webhook"
 )
@@ -76,6 +77,9 @@ func (a *Activities) CommitRun(ctx context.Context, rid string) (*action.ApplyRe
 	p, err := a.Store.LoadPlan(ctx, rid)
 	if err != nil {
 		return nil, err
+	}
+	if p.Ontology != "" {
+		ctx = omsclient.WithOntology(ctx, p.Ontology)
 	}
 	ont, err := a.Ontologies.Get(ctx, p.OntologyVersion)
 	if err != nil {

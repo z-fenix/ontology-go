@@ -56,6 +56,10 @@ func main() {
 	dsn := mustEnv("ONTO_DB_DSN")
 	omsURL := envOr("ONTO_OMS_URL", "http://localhost:8080")
 	ontology := envOr("ONTO_ONTOLOGY", "mro")
+	allowedOnts, allowAnyOnt := omsclient.ParseOntologyList(os.Getenv("ONTO_ONTOLOGIES"), ontology)
+	if len(allowedOnts) > 0 && os.Getenv("ONTO_ONTOLOGY") == "" {
+		ontology = allowedOnts[0]
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -69,11 +73,19 @@ func main() {
 	}
 	defer pool.Close()
 
-	loader := omsclient.NewHTTPLoader(omsURL, ontology)
-	loader.Token = os.Getenv("ONTO_OMS_TOKEN") // service token for reading metadata from OMS
-	loader.Actor = envOr("ONTO_OMS_ACTOR", "action-service")
-	cache := omsclient.New(loader, 3)
-	go oms.ListenVersions(ctx, func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }, ontology, cache)
+	omsToken := os.Getenv("ONTO_OMS_TOKEN") // service token for reading metadata from OMS
+	omsActor := envOr("ONTO_OMS_ACTOR", "action-service")
+	reg := omsclient.NewRegistry(ontology, allowedOnts, allowAnyOnt, 3, func(ont string) omsclient.Loader {
+		loader := omsclient.NewHTTPLoader(omsURL, ont)
+		loader.Token = omsToken
+		loader.Actor = omsActor
+		return loader
+	}, func(ont string, c *omsclient.Cache) {
+		go oms.ListenVersions(ctx, func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }, ont, c)
+	})
+	for _, ont := range allowedOnts {
+		_, _ = reg.CacheFor(ont)
+	}
 
 	store := objstore.New(pool)
 	committer := action.NewPGCommitter(pool, store)
@@ -100,7 +112,7 @@ func main() {
 		w.RegisterWorkflow(workflow.SideEffectsWorkflow)
 		w.RegisterActivity(&workflow.Activities{
 			Store:      committer,
-			Ontologies: cache,
+			Ontologies: reg,
 			Webhooks:   webhook.NewExecutor(mustSecrets(), splitList(os.Getenv("ONTO_WEBHOOK_ALLOWED_HOSTS"))),
 			Notifier:   mustNotifier(),
 		})
@@ -148,19 +160,21 @@ func main() {
 			approverGroups = auditGroups
 		}
 		h := &action.Handler{
-			Engine: &action.Engine{Ontologies: cache, Objects: store, Authz: az, Committer: committer,
+			Engine: &action.Engine{Ontologies: reg, Objects: store, Authz: az, Committer: committer,
 				Functions: registry, Dispatcher: &workflow.Dispatcher{Client: tc},
 				SyncWait: envDuration("ONTO_ACTION_SYNC_WAIT", 10*time.Second), Runtimes: runtimes, Visible: visible,
 				Attachments:    attachment.FromEnv(pool),
 				Scenarios:      &objstore.PGScenarioStore{DB: pool},
 				ApproverGroups: approverGroups,
 				Webhooks:       webhookExec},
-			Committer: committer,
-			Ontology:  ontology,
-			Identity:  action.IdentityFrom(authn),
-			MaxBatch:  100,
-			Audit:     committer,
-			Limiter:   mustLimiter(pool),
+			Committer:         committer,
+			Ontology:          ontology,
+			AllowedOntologies: reg.AllowedMap(),
+			AllowAnyOntology:  reg.AllowAny(),
+			Identity:          action.IdentityFrom(authn),
+			MaxBatch:          100,
+			Audit:             committer,
+			Limiter:           mustLimiter(pool),
 		}
 		h.AuditGroups = auditGroups
 		routes := http.NewServeMux()

@@ -1,0 +1,29 @@
+objectType:
+  apiName: SupplyOrder
+  displayName: Supply Order
+  primaryKey: orderId
+  titleProperty: orderNumber
+  properties:
+    orderId:           { type: string, required: true }
+    orderNumber:       { type: string, required: true }
+    customerName:      { type: string, required: true }
+    plantId:           { type: string, required: true }
+    materialId:        { type: string, required: true }
+    requestedQty:      { type: integer, required: true, constraints: { min: 1 } }
+    requestedDate:     { type: date }
+    priority:          { type: string, valueType: OrderPriority, required: true }
+    status:            { type: string, valueType: OrderStatus, required: true }
+    shortageRiskScore: { type: integer, constraints: { min: 0, max: 100 } }
+    totalValueUsd:     { sharedProperty: financialAmountUsd }
+    plantName:
+      type: string
+      derived:
+        select: { link: plant, property: facilityName }
+    materialName:
+      type: string
+      derived:
+        select: { link: material, property: materialName }
+  datasource:
+    connector: erp_db
+    table: public.sc_orders
+    conflictStrategy: APPLY_USER_EDITS

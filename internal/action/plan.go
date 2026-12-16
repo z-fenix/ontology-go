@@ -58,6 +58,7 @@ type BeforeSnapshot struct {
 
 // Plan is everything needed to commit a run later; stored in edits.action_run.plan.
 type Plan struct {
+	Ontology        string           `json:"ontology,omitempty"`
 	ActionType      string           `json:"actionType"`
 	OntologyVersion int64            `json:"ontologyVersion"`
 	Actor           Actor            `json:"actor"`
@@ -73,7 +74,7 @@ type Plan struct {
 
 // NewPlan captures a commit input.
 func NewPlan(in *CommitInput) *Plan {
-	p := &Plan{ActionType: in.ActionType, OntologyVersion: in.Ontology.Version, Actor: in.Actor,
+	p := &Plan{Ontology: in.Ontology.APIName, ActionType: in.ActionType, OntologyVersion: in.Ontology.Version, Actor: in.Actor,
 		IdempotencyKey: in.IdempotencyKey, RequestHash: in.RequestHash, Parameters: in.Parameters,
 		Edits: in.Edits, Effects: in.Effects, Result: *in.Result, CausalDepth: in.CausalDepth}
 	for ref, props := range in.Before {

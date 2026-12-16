@@ -1,0 +1,29 @@
+objectType:
+  apiName: Warehouse
+  displayName: Distribution Warehouse
+  primaryKey: warehouseId
+  titleProperty: facilityName
+  implements: [GeoLocated, SupplyFacility]
+  properties:
+    warehouseId:      { type: string, required: true }
+    facilityName:     { type: string, required: true }
+    region:           { sharedProperty: operationalRegion, required: true }
+    country:          { type: string, required: true }
+    city:             { type: string, required: true }
+    location:         { sharedProperty: geoLocation }
+    status:           { type: string, valueType: FacilityStatus, required: true }
+    capacitySqft:     { type: integer, constraints: { min: 0 } }
+    hubTier:          { type: string }
+    managerEmail:     { type: string, sensitivity: INTERNAL }
+    operatingCostUsd: { sharedProperty: financialAmountUsd }
+    totalOnHandUnits:
+      type: long
+      derived:
+        aggregate:
+          link: inventoryPositions
+          op: sum
+          property: onHandQty
+  datasource:
+    connector: erp_db
+    table: public.sc_warehouses
+    conflictStrategy: APPLY_USER_EDITS

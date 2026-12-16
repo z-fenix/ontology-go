@@ -1,0 +1,36 @@
+objectType:
+  apiName: Shipment
+  displayName: Shipment
+  primaryKey: shipmentId
+  titleProperty: trackingNumber
+  implements: [GeoLocated]
+  properties:
+    shipmentId:         { type: string, required: true }
+    trackingNumber:     { type: string, required: true }
+    carrierName:        { type: string, required: true }
+    transportMode:      { type: string, valueType: TransportMode, required: true }
+    status:             { type: string, valueType: ShipmentStatus, required: true }
+    region:             { sharedProperty: operationalRegion, required: true }
+    location:           { sharedProperty: geoLocation }
+    originWarehouseId:  { type: string, required: true }
+    destinationPlantId: { type: string, required: true }
+    materialId:         { type: string, required: true }
+    orderId:            { type: string }
+    quantity:           { type: integer, required: true, constraints: { min: 1 } }
+    delayHours:         { type: integer, constraints: { min: 0 } }
+    etaHours:           { type: integer, constraints: { min: 0 } }
+    routeMetrics:
+      type: struct
+      fields:
+        originHub:      { type: string }
+        destHub:        { type: string }
+        customsStatus:  { type: string }
+        vesselOrFlight: { type: string }
+    orderNumber:
+      type: string
+      derived:
+        select: { link: order, property: orderNumber }
+  datasource:
+    connector: erp_db
+    table: public.sc_shipments
+    conflictStrategy: APPLY_USER_EDITS
