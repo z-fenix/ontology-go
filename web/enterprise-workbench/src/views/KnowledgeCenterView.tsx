@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Button, Callout, Drawer, HTMLTable, InputGroup, Intent, Tag } from "@blueprintjs/core";
-import { getAttachmentDownloadUrl } from "../api";
+import { downloadAuthorizedAttachment } from "../api";
 import type { KnowledgeBaseProps, KnowledgeEntryProps, ObjectView, Persona } from "../types";
 
 interface Props {
@@ -44,16 +44,16 @@ export function KnowledgeCenterView({ persona, kbs, entries, onNotice }: Props) 
       return;
     }
     try {
-      const dl = await getAttachmentDownloadUrl(persona, attId);
+      const dl = await downloadAuthorizedAttachment(persona, attId);
       setSourceCheckMsg({
-        text: `已通过 OpenFGA can_view_source + MinIO S3 实时鉴权，生成临时下载链接：${dl.filename}`,
+        text: `已通过 OpenFGA can_view_source + MinIO S3 实时鉴权并下载原件：${dl.filename}（${dl.sizeBytes} bytes）`,
         intent: Intent.SUCCESS,
       });
-      window.open(dl.downloadUrl, "_blank", "noopener,noreferrer");
+      onNotice(`已下载生产原件底稿 ${dl.filename}`, Intent.SUCCESS);
     } catch (e) {
       const errText = e instanceof Error ? e.message : String(e);
-      setSourceCheckMsg({ text: `实时下载被拦截（P02/T17）：${errText}`, intent: Intent.DANGER });
-      onNotice(`下载拦截：${errText}`, Intent.DANGER);
+      setSourceCheckMsg({ text: `实时下载失败或被拦截（P02/T17）：${errText}`, intent: Intent.DANGER });
+      onNotice(`下载失败：${errText}`, Intent.DANGER);
     }
   }
 

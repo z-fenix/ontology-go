@@ -14,7 +14,7 @@ import {
   applyAction,
   askInTaskAssistant,
   exportQuestionnaire,
-  getAttachmentDownloadUrl,
+  downloadAuthorizedAttachment,
   searchObjects,
 } from "../api";
 import {
@@ -245,11 +245,10 @@ export function QuestionnaireReviewView({ persona, task, onBack, onRefreshParent
       return;
     }
     try {
-      const dl = await getAttachmentDownloadUrl(persona, d.properties.fileAttachmentId);
-      window.open(dl.downloadUrl, "_blank", "noopener,noreferrer");
-      onNotice(`已通过实时权限校验，正在从 MinIO S3 下载 ${dl.filename}`, Intent.SUCCESS);
+      const dl = await downloadAuthorizedAttachment(persona, d.properties.fileAttachmentId, d.properties.fileName);
+      onNotice(`已通过实时权限校验，正在从 MinIO S3 下载 ${dl.filename}（${dl.sizeBytes} bytes）`, Intent.SUCCESS);
     } catch (e) {
-      onNotice(`下载拦截：${e instanceof Error ? e.message : String(e)}`, Intent.DANGER);
+      onNotice(`下载失败或被权限拦截：${e instanceof Error ? e.message : String(e)}`, Intent.DANGER);
     }
   }
 

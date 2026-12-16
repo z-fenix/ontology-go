@@ -101,6 +101,62 @@ export async function getAttachmentDownloadUrl(persona: Persona, attachmentId: s
   );
 }
 
+function parseContentDispositionFilename(header: string | null): string | null {
+  if (!header) return null;
+  const star = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header);
+  if (star?.[1]) {
+    try {
+      return decodeURIComponent(star[1].trim());
+    } catch {
+      return star[1].trim();
+    }
+  }
+  const plain = /filename\s*=\s*"?([^";]+)"?/i.exec(header);
+  return plain?.[1]?.trim() || null;
+}
+
+/**
+ * Downloads an authorized attachment same-origin via workbench-service, which delegates live
+ * OpenFGA + RESTRICTED clearance + BOUND checks to query-service and streams the MinIO S3 payload.
+ * Avoids browser cross-origin popup blocking and surfaces structured error codes directly in the UI.
+ */
+export async function downloadAuthorizedAttachment(
+  persona: Persona,
+  attachmentId: string,
+  fallbackFilename?: string,
+): Promise<{ filename: string; sizeBytes: number }> {
+  const resp = await fetch(`${WB_URL}/api/workbench/attachments/${encodeURIComponent(attachmentId)}/content`, {
+    method: "GET",
+    headers: authHeaders(persona, { Accept: "*/*" }),
+  });
+  if (!resp.ok) {
+    const text = await resp.text();
+    let parsed: Record<string, unknown> | undefined;
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        parsed = undefined;
+      }
+    }
+    const code = typeof parsed?.errorCode === "string" ? parsed.errorCode : `HTTP_${resp.status}`;
+    const msg = typeof parsed?.message === "string" ? parsed.message : text || resp.statusText;
+    throw new Error(`${code}: ${msg}`);
+  }
+  const filename = parseContentDispositionFilename(resp.headers.get("Content-Disposition")) || fallbackFilename || attachmentId;
+  const blob = await resp.blob();
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objUrl;
+  a.download = filename;
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+  return { filename, sizeBytes: blob.size };
+}
+
 export async function executePlatformMetrics(persona: Persona): Promise<PlatformMetricsOutput> {
   const res = await reqJson<{ output: PlatformMetricsOutput }>(
     QUERY_URL,

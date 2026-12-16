@@ -111,6 +111,7 @@ func (s *Server) Routes() http.Handler {
 
 	r.Route("/api/workbench", func(r chi.Router) {
 		r.Get("/samples/{name}", s.downloadSample)
+		r.Get("/attachments/{attachmentId}/content", s.requireAuth(s.downloadAttachmentContent))
 		r.Post("/recon/parse", s.requireAuth(s.parseReconExcel))
 		r.Post("/recon/compute", s.requireAuth(s.computeAndSaveRecon))
 		r.Post("/recon/export", s.requireAuth(s.exportReconReport))
@@ -247,8 +248,79 @@ func (s *Server) downloadSample(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fn))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
+}
+
+// downloadAttachmentContent proxies an authorized MinIO S3 attachment download same-origin
+// after delegating live OpenFGA + clearance + BOUND validation to query-service.
+func (s *Server) downloadAttachmentContent(w http.ResponseWriter, r *http.Request) {
+	attID := strings.TrimSpace(chi.URLParam(r, "attachmentId"))
+	if attID == "" {
+		writeErr(w, http.StatusBadRequest, "INVALID_ATTACHMENT_ID", "attachmentId is required")
+		return
+	}
+	u := fmt.Sprintf("%s/api/v1/ontologies/%s/attachments/%s/download", s.QueryURL, s.ont(), url.PathEscape(attID))
+	code, raw, err := s.doJSON(r.Context(), r, http.MethodGet, u, nil)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "QUERY_ERROR", err.Error())
+		return
+	}
+	if code < 200 || code >= 300 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_, _ = w.Write(raw)
+		return
+	}
+	var dl struct {
+		AttachmentID string `json:"attachmentId"`
+		Filename     string `json:"filename"`
+		ContentType  string `json:"contentType"`
+		DownloadURL  string `json:"downloadUrl"`
+	}
+	if err := json.Unmarshal(raw, &dl); err != nil || strings.TrimSpace(dl.DownloadURL) == "" {
+		writeErr(w, http.StatusBadGateway, "S3_DOWNLOAD_FAILED", "attachment download metadata missing presigned downloadUrl")
+		return
+	}
+	s3Req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, dl.DownloadURL, nil)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "S3_DOWNLOAD_FAILED", err.Error())
+		return
+	}
+	s3Resp, err := s.client().Do(s3Req)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "S3_DOWNLOAD_FAILED", fmt.Sprintf("MinIO S3 文件拉取失败：%v", err))
+		return
+	}
+	defer s3Resp.Body.Close()
+	if s3Resp.StatusCode < 200 || s3Resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(s3Resp.Body, 2048))
+		writeErr(w, http.StatusBadGateway, "S3_DOWNLOAD_FAILED", fmt.Sprintf("MinIO S3 返回 HTTP %d: %s", s3Resp.StatusCode, strings.TrimSpace(string(body))))
+		return
+	}
+	ct := strings.TrimSpace(dl.ContentType)
+	if ct == "" {
+		ct = strings.TrimSpace(s3Resp.Header.Get("Content-Type"))
+	}
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	fn := strings.TrimSpace(dl.Filename)
+	if fn == "" {
+		fn = attID
+	}
+	safeASCII := strings.NewReplacer(`"`, "_", "\r", "_", "\n", "_", `\`, "_").Replace(fn)
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, safeASCII, url.PathEscape(fn)))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-store")
+	if cl := s3Resp.Header.Get("Content-Length"); cl != "" {
+		w.Header().Set("Content-Length", cl)
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, s3Resp.Body)
 }
 
 // ---------- 2. Real Excel Financial Reconciliation Parse / Compute / Export ----------
@@ -523,7 +595,11 @@ func (s *Server) exportReconReport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fn := fmt.Sprintf("%s_%s_report.xlsx", req.TaskID, strings.ToLower(req.DeliveryKind))
-	attID, _ := s.uploadAttachmentToS3(r.Context(), r, fn, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", xlsxBytes)
+	attID, err := s.uploadAttachmentToS3(r.Context(), r, fn, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", xlsxBytes)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "S3_UPLOAD_FAILED", fmt.Sprintf("附件上传至 MinIO S3 失败，未创建交付记录：%v", err))
+		return
+	}
 
 	// Invoke governed finalizeTaskDelivery Action (enforces R05/T10/F08 gates & records virtual [Log]).
 	actCode, actRaw, err := s.doJSON(r.Context(), r, http.MethodPost,
@@ -807,7 +883,11 @@ func (s *Server) exportQuestionnaire(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fn := fmt.Sprintf("%s_%s_questionnaire.xlsx", req.TaskID, strings.ToLower(req.DeliveryKind))
-	attID, _ := s.uploadAttachmentToS3(r.Context(), r, fn, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", outBytes)
+	attID, err := s.uploadAttachmentToS3(r.Context(), r, fn, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", outBytes)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "S3_UPLOAD_FAILED", fmt.Sprintf("附件上传至 MinIO S3 失败，未创建交付记录：%v", err))
+		return
+	}
 
 	actCode, actRaw, err := s.doJSON(r.Context(), r, http.MethodPost,
 		fmt.Sprintf("%s/api/v1/ontologies/%s/actions/finalizeTaskDelivery/apply", s.ActionURL, s.ont()),
@@ -1106,6 +1186,7 @@ func (s *Server) syncCreatedDeliveryTuple(ctx context.Context, actRaw []byte, ta
 		}
 		if len(tuples) > 0 {
 			_ = s.FGA.WriteTuples(ctx, tuples, nil)
+			s.notifyTupleChange(ctx, "wb_task:"+taskID)
 		}
 	}
 }
