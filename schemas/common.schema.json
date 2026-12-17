@@ -41,8 +41,8 @@
     },
     "propertyType": {
       "type": "string",
-      "description": "Property type: a scalar, uuid, decimal(p,s), vector(n) or array<T>.",
-      "pattern": "^\\s*(string|uuid|integer|long|double|decimal|boolean|date|timestamp|geopoint|attachment|struct|decimal\\(\\s*\\d+\\s*,\\s*\\d+\\s*\\)|vector\\(\\s*\\d+\\s*\\)|array<.+>)\\s*$"
+      "description": "Property type: a scalar, uuid, decimal(p,s), vector(n), timeseries or array<T>.",
+      "pattern": "^\\s*(string|uuid|integer|long|double|decimal|boolean|date|timestamp|geopoint|attachment|timeseries|struct|decimal\\(\\s*\\d+\\s*,\\s*\\d+\\s*\\)|vector\\(\\s*\\d+\\s*\\)|array<.+>)\\s*$"
     },
     "scalarType": {
       "type": "string",

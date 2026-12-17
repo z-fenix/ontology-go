@@ -127,10 +127,12 @@ type Service struct {
 	// ApproverGroups may query PENDING_APPROVAL scenarios created by other principals.
 	ApproverGroups []string
 
-	// Functions, Runtimes, RuntimeResolver, and Webhooks serve governed read-only FunctionType executions.
+	// Functions, Runtimes, RuntimeResolver, Logic, Virtual, and Webhooks serve governed read-only compute & federation.
 	Functions       *QueryFunctionRegistry
 	Runtimes        map[string]*action.RemoteRuntime
 	RuntimeResolver func(ontology, runtimeName string) *action.RemoteRuntime
+	Logic           LogicExecutor
+	Virtual         *VirtualTableExecutor
 	Webhooks        *webhook.Executor
 }
 
@@ -560,7 +562,7 @@ func (s *Service) Get(ctx context.Context, c Caller, version *int64, typ, pk str
 		return nil, 0, err
 	}
 	var found map[objstore.ObjectRef]*objstore.Object
-	store := s.storeFor(ctx)
+	store := s.storeForObjectType(ctx, ot)
 	if ss, ok := store.(SetStore); ok && len(visMap) > 0 {
 		found, err = ss.GetManyScoped(ctx, ont, []objstore.ObjectRef{ref}, visMap)
 	} else {
@@ -747,7 +749,7 @@ func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRe
 		if (ot.Authz != nil || ot.IsVirtual()) && chunk < 100 {
 			chunk = 100
 		}
-		objs, more, err := s.storeFor(ctx).Search(ctx, ont, typ, objstore.SearchQuery{
+		objs, more, err := s.storeForObjectType(ctx, ot).Search(ctx, ont, typ, objstore.SearchQuery{
 			Where: req.Where, OrderBy: req.OrderBy, Offset: offset, Limit: chunk, Vis: visMap,
 		})
 		if err != nil {
@@ -820,7 +822,7 @@ func (s *Service) searchPushdown(ctx context.Context, c Caller, ont *spec.Compil
 		}
 		sq.RestrictPKs = ids
 	}
-	objs, more, err := s.storeFor(ctx).Search(ctx, ont, typ, sq)
+	objs, more, err := s.storeForObjectType(ctx, ot).Search(ctx, ont, typ, sq)
 	if err != nil {
 		return nil, queryErr(err)
 	}
@@ -914,7 +916,7 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 		visible := []string{}
 		offset := 0
 		for {
-			objs, more, err := s.storeFor(ctx).Search(ctx, ont, typ, objstore.SearchQuery{Where: req.Where, Offset: offset, Limit: MaxPageSize, Vis: visMap})
+			objs, more, err := s.storeForObjectType(ctx, ot).Search(ctx, ont, typ, objstore.SearchQuery{Where: req.Where, Offset: offset, Limit: MaxPageSize, Vis: visMap})
 			if err != nil {
 				return nil, queryErr(err)
 			}
@@ -941,7 +943,7 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 		q.Scope = merged.Scope
 		metrics.ObserveQueryScan("aggregate", typ, offset)
 	}
-	rows, more, err := s.storeFor(ctx).Aggregate(ctx, ont, typ, q)
+	rows, more, err := s.storeForObjectType(ctx, ot).Aggregate(ctx, ont, typ, q)
 	if err != nil {
 		return nil, queryErr(err)
 	}
@@ -949,4 +951,22 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 		rows = []objstore.AggRow{}
 	}
 	return &AggregateResult{Groups: rows, Truncated: more, OntologyVersion: ont.Version, Visibility: vis.strategy}, nil
+}
+
+func (s *Service) virtualExec() *VirtualTableExecutor {
+	if s.Virtual != nil {
+		return s.Virtual
+	}
+	var secrets webhook.SecretProvider = webhook.EnvSecrets{}
+	if s.Webhooks != nil && s.Webhooks.Secrets != nil {
+		secrets = s.Webhooks.Secrets
+	}
+	return NewVirtualTableExecutor(secrets, nil)
+}
+
+func (s *Service) storeForObjectType(ctx context.Context, ot *spec.ObjectType) Store {
+	if ot != nil && ot.IsVirtualTable() {
+		return virtualStoreAdapter{exec: s.virtualExec()}
+	}
+	return s.storeFor(ctx)
 }

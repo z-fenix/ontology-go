@@ -35,11 +35,17 @@
       ],
       "oneOf": [
         { "required": ["function"] },
-        { "required": ["expression"] }
+        { "required": ["expression"] },
+        { "required": ["llm"] }
       ],
       "properties": {
         "apiName": {
           "$ref": "common.schema.json#/$defs/memberName"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["runtime", "llm"],
+          "description": "Execution mode: runtime (default external/Go/CEL function) or llm (declarative read-only AIP Logic)."
         },
         "displayName": {
           "type": "string"
@@ -112,6 +118,9 @@
           "minLength": 1,
           "description": "Declarative CEL expression evaluated in-process without an external runtime."
         },
+        "llm": {
+          "$ref": "function-types.schema.json#/$defs/llmConfig"
+        },
         "webhooks": {
           "type": "array",
           "items": {
@@ -171,6 +180,78 @@
           },
           "fields": {
             "$ref": "common.schema.json#/$defs/structFields"
+          }
+        }
+      }
+    },
+    "llmConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prompt"],
+      "description": "Declarative read-only AIP Logic LLM function configuration (FT005, FT006).",
+      "properties": {
+        "model": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "provider": { "type": "string" },
+            "name": { "type": "string" },
+            "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
+            "maxTokens": { "type": "integer", "minimum": 64, "maximum": 32768 }
+          }
+        },
+        "prompt": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["template"],
+          "properties": {
+            "system": { "type": "string" },
+            "template": { "type": "string", "minLength": 1 },
+            "contextMaxHops": { "type": "integer", "minimum": 0, "maximum": 3 },
+            "contextMaxTokens": { "type": "integer", "minimum": 128, "maximum": 32768 }
+          }
+        },
+        "allowedTools": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Whitelist of read-only Ontology tools this AIP Logic function may invoke."
+        },
+        "outputSchema": {
+          "type": "object",
+          "description": "Optional explicit JSON Schema overriding the auto-derived output schema."
+        },
+        "maxRetries": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "promptVersion": {
+          "type": "string"
+        },
+        "replayFixtures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["output"],
+            "properties": {
+              "match": { "type": "object" },
+              "toolCalls": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["tool"],
+                  "properties": {
+                    "tool": { "type": "string" },
+                    "input": { "type": "object" },
+                    "output": {}
+                  }
+                }
+              },
+              "output": {},
+              "inputTokens": { "type": "integer", "minimum": 0 },
+              "outputTokens": { "type": "integer", "minimum": 0 }
+            }
           }
         }
       }

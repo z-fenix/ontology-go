@@ -101,10 +101,73 @@ type FunctionAI struct {
 	AgentHint      string `yaml:"agentHint,omitempty" json:"agentHint,omitempty"`
 }
 
+// FunctionKind selects standard runtime/CEL functions vs declarative read-only AIP Logic (llm).
+type FunctionKind string
+
+const (
+	FunctionKindRuntime FunctionKind = "runtime"
+	FunctionKindLLM     FunctionKind = "llm"
+)
+
+// LLMModelSpec configures the model preference and sampling parameters for an AIP Logic function.
+type LLMModelSpec struct {
+	Provider    string   `yaml:"provider,omitempty" json:"provider,omitempty"`
+	Name        string   `yaml:"name,omitempty" json:"name,omitempty"`
+	Temperature *float64 `yaml:"temperature,omitempty" json:"temperature,omitempty"`
+	MaxTokens   int      `yaml:"maxTokens,omitempty" json:"maxTokens,omitempty"`
+}
+
+// LLMPromptSpec defines the system instructions, parameterized prompt template, and context budget.
+type LLMPromptSpec struct {
+	System           string `yaml:"system,omitempty" json:"system,omitempty"`
+	Template         string `yaml:"template" json:"template"`
+	ContextMaxHops   int    `yaml:"contextMaxHops,omitempty" json:"contextMaxHops,omitempty"`
+	ContextMaxTokens int    `yaml:"contextMaxTokens,omitempty" json:"contextMaxTokens,omitempty"`
+}
+
+// LLMToolCallFixture records one deterministic read-only tool invocation for replay/eval mode.
+type LLMToolCallFixture struct {
+	Tool   string         `yaml:"tool" json:"tool"`
+	Input  map[string]any `yaml:"input,omitempty" json:"input,omitempty"`
+	Output any            `yaml:"output,omitempty" json:"output,omitempty"`
+}
+
+// LLMReplayFixture supplies a deterministic recorded LLM response for explicit replay/CI mode.
+type LLMReplayFixture struct {
+	Match        map[string]any       `yaml:"match,omitempty" json:"match,omitempty"`
+	ToolCalls    []LLMToolCallFixture `yaml:"toolCalls,omitempty" json:"toolCalls,omitempty"`
+	Output       any                  `yaml:"output" json:"output"`
+	InputTokens  int64                `yaml:"inputTokens,omitempty" json:"inputTokens,omitempty"`
+	OutputTokens int64                `yaml:"outputTokens,omitempty" json:"outputTokens,omitempty"`
+}
+
+// LLMFunctionSpec holds the declarative specification for a read-only AIP Logic (kind: llm) function.
+type LLMFunctionSpec struct {
+	Model          LLMModelSpec       `yaml:"model,omitempty" json:"model,omitempty"`
+	Prompt         LLMPromptSpec      `yaml:"prompt" json:"prompt"`
+	AllowedTools   []string           `yaml:"allowedTools,omitempty" json:"allowedTools,omitempty"`
+	OutputSchema   map[string]any     `yaml:"outputSchema,omitempty" json:"outputSchema,omitempty"`
+	MaxRetries     int                `yaml:"maxRetries,omitempty" json:"maxRetries,omitempty"`
+	PromptVersion  string             `yaml:"promptVersion,omitempty" json:"promptVersion,omitempty"`
+	ReplayFixtures []LLMReplayFixture `yaml:"replayFixtures,omitempty" json:"replayFixtures,omitempty"`
+}
+
+// AllowedReadOnlyLogicTools enumerates the read-only Ontology tools permitted inside AIP Logic.
+var AllowedReadOnlyLogicTools = map[string]bool{
+	"ontology_describe": true,
+	"objects_search":    true,
+	"objects_get":       true,
+	"objects_links":     true,
+	"objects_aggregate": true,
+	"objects_context":   true,
+	"timeseries_points": true,
+}
+
 // FunctionType is a governed read-only compute function over Ontology objects and declared webhooks.
 type FunctionType struct {
 	RID         string                    `json:"rid,omitempty"`
 	APIName     string                    `json:"apiName"`
+	Kind        FunctionKind              `json:"kind,omitempty"`
 	DisplayName string                    `json:"displayName"`
 	Description string                    `json:"description,omitempty"`
 	I18n        I18nMap                   `json:"i18n,omitempty"`
@@ -112,11 +175,23 @@ type FunctionType struct {
 	ParamOrder  []string                  `json:"paramOrder"`
 	Output      FunctionOutput            `json:"output"`
 	Function    ActionFunction            `json:"function,omitempty"`
-	Expression  string                    `json:"expression,omitempty"` // optional declarative CEL expression (mutually exclusive with Function)
+	Expression  string                    `json:"expression,omitempty"` // optional declarative CEL expression
+	LLM         *LLMFunctionSpec          `json:"llm,omitempty"`        // optional read-only AIP Logic specification
 	Webhooks    []string                  `json:"webhooks,omitempty"`
 	AI          FunctionAI                `json:"ai"`
 	Pos         SourcePos                 `json:"-"`
 }
+
+// EffectiveKind returns FunctionKindLLM when kind is llm or llm spec is set, else FunctionKindRuntime.
+func (ft *FunctionType) EffectiveKind() FunctionKind {
+	if ft != nil && (ft.Kind == FunctionKindLLM || ft.LLM != nil) {
+		return FunctionKindLLM
+	}
+	return FunctionKindRuntime
+}
+
+// IsLLM reports whether ft is a declarative read-only AIP Logic (kind: llm) function.
+func (ft *FunctionType) IsLLM() bool { return ft.EffectiveKind() == FunctionKindLLM }
 
 // AllowedWebhooks returns the deduplicated list of webhook names this FunctionType may call.
 func (ft *FunctionType) AllowedWebhooks() []string {

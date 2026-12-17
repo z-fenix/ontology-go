@@ -342,7 +342,15 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 		fn := ont.FunctionTypes[fnName]
 		fnID := "fn:" + fnName
 		fnMeta := map[string]string{}
-		if fn.Function.Runtime != "" {
+		if fn.IsLLM() {
+			fnMeta["kind"] = "llm"
+			if fn.LLM != nil && fn.LLM.Model.Name != "" {
+				fnMeta["model"] = fn.LLM.Model.Name
+			}
+			if fn.LLM != nil && fn.LLM.PromptVersion != "" {
+				fnMeta["promptVersion"] = fn.LLM.PromptVersion
+			}
+		} else if fn.Function.Runtime != "" {
 			fnMeta["runtime"] = fn.Function.Runtime
 		} else if fn.Expression != "" {
 			fnMeta["runtime"] = "cel"

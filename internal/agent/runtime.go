@@ -39,8 +39,11 @@ type RuntimeConfig struct {
 // Runtime orchestrates persistent multi-turn agent sessions, parallel read-only tool batches,
 // CoW Scenario staging, cross-role async approvals, subagent fan-out, and SSE event streaming.
 type Runtime struct {
-	Store       Store
-	Ontologies  OntologySource
+	Store          Store
+	Quotas         QuotaStore
+	Evals          EvalStore
+	DiskEvalSuites []EvalSuite
+	Ontologies     OntologySource
 	Providers   *ProviderRouter
 	Skills      *SkillRegistry
 	Hooks       *HookChain
@@ -71,9 +74,21 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 	if cfg.AllowDevWorkspace && cfg.WorkspaceRoot != "" {
 		ws, _ = NewDevWorkspace(cfg.WorkspaceRoot)
 	}
+	var quotas QuotaStore
+	var evals EvalStore
+	if pg, ok := store.(*PGStore); ok && pg != nil && pg.Pool != nil {
+		quotas = NewPGQuotaStore(pg.Pool)
+		evals = NewPGEvalStore(pg.Pool)
+	} else {
+		quotas = NewMemoryQuotaStore()
+		evals = NewMemoryEvalStore()
+	}
 	return &Runtime{
-		Store:      store,
-		Ontologies: ont,
+		Store:          store,
+		Quotas:         quotas,
+		Evals:          evals,
+		DiskEvalSuites: LoadEvalSuitesFromGlobs("examples/*/evals/*.yaml", "/workspace/examples/*/evals/*.yaml"),
+		Ontologies:     ont,
 		Providers:  providers,
 		Skills:     NewSkillRegistry(".ontology/skills", "examples/*/skills"),
 		Hooks:      NewDefaultHookChain(),
@@ -376,6 +391,14 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 			_ = rt.Store.UpdateSession(ctx, sess)
 			return ctx.Err()
 		}
+		if rt.Quotas != nil {
+			if qerr := rt.Quotas.CheckQuota(ctx, caller.ID, sess.Ontology, ""); qerr != nil {
+				sess.Status = SessionFailed
+				_ = rt.Store.UpdateSession(ctx, sess)
+				rt.emit(ctx, sess.SessionID, "quota.exceeded", map[string]any{"error": qerr.Error()})
+				return qerr
+			}
+		}
 		if sess.TotalCostCNY >= rt.Config.MaxCostCNY {
 			sess.Status = SessionCompleted
 			_ = rt.Store.UpdateSession(ctx, sess)
@@ -471,6 +494,23 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 		sess.TotalOutputTokens += resp.Usage.OutputTokens
 		sess.TotalCacheReadTokens += resp.Usage.CacheReadTokens
 		sess.TotalCostCNY += resp.Usage.CostCNY
+		if rt.Quotas != nil {
+			_ = rt.Quotas.RecordUsage(ctx, UsageRecord{
+				OrgID:           tenant.OrgFrom(ctx),
+				ActorID:         caller.ID,
+				Ontology:        sess.Ontology,
+				SourceKind:      UsageSourceSession,
+				SessionID:       sess.SessionID,
+				Provider:        prov.Name(),
+				Model:           model,
+				ProviderMode:    "live",
+				InputTokens:     resp.Usage.InputTokens,
+				OutputTokens:    resp.Usage.OutputTokens,
+				CacheReadTokens: resp.Usage.CacheReadTokens,
+				CostCNY:         resp.Usage.CostCNY,
+				LatencyMS:       int(time.Since(turn.StartedAt).Milliseconds()),
+			})
+		}
 
 		asstMsg := &Message{
 			SessionID: sess.SessionID,

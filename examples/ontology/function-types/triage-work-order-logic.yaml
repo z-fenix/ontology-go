@@ -1,0 +1,77 @@
+functionType:
+  apiName: triageWorkOrderLogic
+  kind: llm
+  displayName: AI 工单风险研判 (AIP Logic)
+  description: 基于工单详情、关联航空器及发动机 EGT 遥测时序，以只读 AI 推理输出结构化风险评级与排故建议。
+  i18n:
+    zh-CN:
+      displayName: AI 工单风险研判 (AIP Logic)
+      description: 基于工单详情、关联航空器及发动机 EGT 遥测时序，以只读 AI 推理输出结构化风险评级与排故建议。
+    en-US:
+      displayName: AI Work Order Triage (AIP Logic)
+      description: Read-only declarative AI triage analyzing work order details, linked aircraft, and EGT telemetry into structured risk output.
+  parameters:
+    workOrder:
+      type: objectRef<WorkOrder>
+      required: true
+      displayName: 目标维修工单
+      i18n:
+        zh-CN: { displayName: 目标维修工单 }
+        en-US: { displayName: Target Work Order }
+  output:
+    type: struct
+    fields:
+      riskLevel:
+        type: string
+        required: true
+      recommendedAction:
+        type: string
+        required: true
+      confidence:
+        type: double
+        required: true
+  llm:
+    model:
+      provider: openai
+      name: gpt-4o-mini
+      temperature: 0.1
+      maxTokens: 512
+    promptVersion: mro-triage-v1
+    prompt:
+      system: You are a certified aviation MRO reliability engineer. Return strictly valid JSON matching the schema.
+      template: "Triage maintenance work order {{workOrder}} (summary={{workOrder.summary}}, priority={{workOrder.priority}}, status={{workOrder.status}}). Inspect linked aircraft and EGT telemetry before scoring."
+      contextMaxHops: 1
+      contextMaxTokens: 2048
+    allowedTools:
+      - objects_get
+      - objects_links
+      - timeseries_points
+    maxRetries: 2
+    replayFixtures:
+      - match:
+          workOrder: WO-20261201-0001
+        toolCalls:
+          - tool: objects_get
+            input: { objectType: WorkOrder, pk: WO-20261201-0001 }
+          - tool: objects_links
+            input: { objectType: WorkOrder, pk: WO-20261201-0001, link: aircraft }
+          - tool: timeseries_points
+            input: { objectType: Aircraft, pk: 9V-SKA, property: engineEgtSeries }
+        output:
+          riskLevel: HIGH
+          recommendedAction: "安排航后 6 小时内按 AMM 29-11-00 执行绿系统 2 号液压泵压力测试并备齐 SN-HYD-4410 密封件。"
+          confidence: 0.93
+        inputTokens: 420
+        outputTokens: 118
+      - output:
+          riskLevel: MEDIUM
+          recommendedAction: "按标准定检窗口跟踪复测并核对关联航材库存。"
+          confidence: 0.86
+        toolCalls:
+          - tool: objects_get
+            input: { objectType: WorkOrder }
+        inputTokens: 310
+        outputTokens: 82
+  ai:
+    exposeToAgents: true
+    agentHint: "Read-only structured AI risk triage for MRO WorkOrders."

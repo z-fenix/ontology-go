@@ -1,0 +1,80 @@
+functionType:
+  apiName: assessDisruptionLogic
+  kind: llm
+  displayName: AI 供应链断链研判 (AIP Logic)
+  description: 基于供应订单、实时承运商虚拟表运价及库存分布，输出只读结构化保供方案与置信度。
+  i18n:
+    zh-CN:
+      displayName: AI 供应链断链研判 (AIP Logic)
+      description: 基于供应订单、实时承运商虚拟表运价及库存分布，输出只读结构化保供方案与置信度。
+    en-US:
+      displayName: AI Disruption Risk Assessment (AIP Logic)
+      description: Read-only declarative AI function evaluating supply orders and federated carrier rates into structured mitigation output.
+  parameters:
+    order:
+      type: objectRef<SupplyOrder>
+      required: true
+      displayName: 供应订单
+      i18n:
+        zh-CN: { displayName: 供应订单 }
+        en-US: { displayName: Supply Order }
+  output:
+    type: struct
+    fields:
+      severity:
+        type: string
+        required: true
+      recommendedLane:
+        type: string
+        required: true
+      estimatedRecoveryHours:
+        type: integer
+        required: true
+      confidence:
+        type: double
+        required: true
+  llm:
+    model:
+      provider: openai
+      name: gpt-4o-mini
+      temperature: 0.1
+      maxTokens: 512
+    promptVersion: sc-disruption-v1
+    prompt:
+      system: You are a global supply chain control tower analyst. Return strictly valid JSON matching the output schema.
+      template: "Assess disruption exposure for SupplyOrder {{order}} (customer={{order.customerName}}, riskScore={{order.shortageRiskScore}}). Check CarrierRate options and recommend the fastest recovery lane."
+      contextMaxHops: 1
+      contextMaxTokens: 2048
+    allowedTools:
+      - objects_get
+      - objects_search
+      - objects_links
+    maxRetries: 2
+    replayFixtures:
+      - match:
+          order: ORD-8801
+        toolCalls:
+          - tool: objects_get
+            input: { objectType: SupplyOrder, pk: ORD-8801 }
+          - tool: objects_search
+            input: { objectType: CarrierRate, pageSize: 10 }
+        output:
+          severity: CRITICAL
+          recommendedLane: "SIN-MEM Air Express (DHL)"
+          estimatedRecoveryHours: 26
+          confidence: 0.92
+        inputTokens: 390
+        outputTokens: 104
+      - output:
+          severity: MEDIUM
+          recommendedLane: "SHA-RTM Priority Air"
+          estimatedRecoveryHours: 42
+          confidence: 0.84
+        toolCalls:
+          - tool: objects_get
+            input: { objectType: SupplyOrder }
+        inputTokens: 280
+        outputTokens: 78
+  ai:
+    exposeToAgents: true
+    agentHint: "Read-only structured AI supply chain disruption mitigation advisor."

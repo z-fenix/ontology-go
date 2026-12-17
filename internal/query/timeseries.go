@@ -1,0 +1,541 @@
+package query
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/platform/httpx"
+	"github.com/acme/ontology/internal/spec"
+)
+
+// TimeSeriesPoint is one external telemetry data point returned via the federated timeseries protocol.
+type TimeSeriesPoint struct {
+	Timestamp time.Time `json:"ts"`
+	Value     float64   `json:"value"`
+	Quality   string    `json:"quality,omitempty"`
+}
+
+// TimeSeriesPointsRequest parameterizes an external federated timeseries read.
+type TimeSeriesPointsRequest struct {
+	From            *time.Time
+	To              *time.Time
+	Interval        string // e.g. 1m, 5m, 15m, 1h, 1d
+	Agg             string // raw | avg | min | max | sum | last | count
+	Limit           int
+	OntologyVersion *int64
+}
+
+// TimeSeriesPointsResult returns external timeseries points without persisting raw telemetry in PostgreSQL.
+type TimeSeriesPointsResult struct {
+	ObjectType      string            `json:"objectType"`
+	PK              string            `json:"pk"`
+	Property        string            `json:"property"`
+	SeriesID        string            `json:"seriesId"`
+	Source          string            `json:"source"`
+	Unit            string            `json:"unit,omitempty"`
+	Interval        string            `json:"interval,omitempty"`
+	Agg             string            `json:"agg,omitempty"`
+	OntologyVersion int64             `json:"ontologyVersion"`
+	Points          []TimeSeriesPoint `json:"points"`
+}
+
+// GetTimeSeriesPoints resolves a `timeseries` pointer property on an authorized object and federates
+// point retrieval + optional downsampling to the declared external connector or read-only FunctionType.
+func (s *Service) GetTimeSeriesPoints(ctx context.Context, c Caller, typ, pk, propName string, req TimeSeriesPointsRequest) (*TimeSeriesPointsResult, error) {
+	ctx = callerCtx(ctx, c)
+	ont, err := s.ontology(ctx, req.OntologyVersion)
+	if err != nil {
+		return nil, err
+	}
+	ot, err := objectType(ont, typ)
+	if err != nil {
+		return nil, err
+	}
+	prop := ot.Properties[propName]
+	if prop == nil {
+		return nil, apperr.New(http.StatusNotFound, "PROPERTY_NOT_FOUND", "property %q not found on %s", propName, typ)
+	}
+	if prop.Type.Base != spec.TTimeSeries {
+		return nil, apperr.BadRequest("NOT_A_TIMESERIES_PROPERTY", "property %s.%s has type %s, expected timeseries", typ, propName, prop.Type)
+	}
+
+	// Enforce tenant isolation, OpenFGA object visibility, CBAC Markings, and property redaction.
+	objView, ver, err := s.Get(ctx, c, req.OntologyVersion, typ, pk)
+	if err != nil {
+		return nil, err
+	}
+	if !authz.PropertyPermittedByMarkings(prop, c.Markings) {
+		return nil, apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
+			"caller lacks required markings %v for timeseries property %s.%s", prop.Markings, typ, propName)
+	}
+	level := s.Clearances.LevelFor(c.Groups, c.Clearance)
+	if authz.NeedsRedaction(prop, level) {
+		unlocked := false
+		if prop.VisibleToRelation != "" && ot.Authz != nil {
+			if ok, cerr := s.Authz.Check(ctx, "user:"+c.ID, prop.VisibleToRelation, ot.Authz.FGAType+":"+pk); cerr == nil && ok {
+				unlocked = true
+			}
+		}
+		if !unlocked {
+			return nil, apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
+				"caller lacks clearance for timeseries property %s.%s (%s)", typ, propName, prop.Sensitivity)
+		}
+	}
+	for _, red := range objView.Redacted {
+		if red == propName {
+			return nil, apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
+				"caller is not permitted to read timeseries property %s.%s", typ, propName)
+		}
+	}
+
+	seriesID, ptrSource, unit := parseTimeSeriesPointer(objView.Properties[propName], pk, propName, prop.TimeSeries)
+	interval := strings.TrimSpace(req.Interval)
+	if interval == "" && prop.TimeSeries != nil {
+		interval = prop.TimeSeries.DefaultInterval
+	}
+	agg := strings.ToLower(strings.TrimSpace(req.Agg))
+	if agg == "" {
+		if interval != "" {
+			agg = "avg"
+		} else {
+			agg = "raw"
+		}
+	}
+	switch agg {
+	case "raw", "avg", "min", "max", "sum", "last", "count":
+	default:
+		return nil, apperr.BadRequest("INVALID_QUERY", "unsupported timeseries agg %q (use raw, avg, min, max, sum, last, or count)", req.Agg)
+	}
+
+	now := time.Now().UTC()
+	from := now.Add(-6 * time.Hour)
+	to := now
+	if req.From != nil {
+		from = req.From.UTC()
+	}
+	if req.To != nil {
+		to = req.To.UTC()
+	}
+	if to.Before(from) {
+		return nil, apperr.BadRequest("INVALID_QUERY", "timeseries 'to' must be >= 'from'")
+	}
+	limit := req.Limit
+	if limit <= 0 || limit > 5000 {
+		limit = 500
+	}
+
+	var pts []TimeSeriesPoint
+	sourceName := ptrSource
+	tsCfg := prop.TimeSeries
+
+	switch {
+	case tsCfg != nil && tsCfg.FunctionRef != "":
+		sourceName = "function:" + tsCfg.FunctionRef
+		pts, err = s.fetchTimeSeriesViaFunction(ctx, c, req.OntologyVersion, tsCfg.FunctionRef, typ, pk, propName, seriesID, from, to, interval, agg)
+		if err != nil {
+			return nil, err
+		}
+	case tsCfg != nil && tsCfg.Connector != "":
+		conn, ok := ont.Connectors[tsCfg.Connector]
+		if !ok {
+			return nil, apperr.New(http.StatusInternalServerError, "CONNECTOR_NOT_FOUND", "timeseries connector %q not found", tsCfg.Connector)
+		}
+		sourceName = tsCfg.Connector
+		switch strings.ToLower(strings.TrimSpace(conn.Kind)) {
+		case "timeseries_http", "rest":
+			pts, err = s.fetchTimeSeriesViaHTTP(ctx, tsCfg.Connector, conn, tsCfg.Endpoint, seriesID, from, to, interval, agg)
+		case "postgres":
+			pts, err = s.fetchTimeSeriesViaPG(ctx, tsCfg.Connector, conn, tsCfg.Table, seriesID, from, to, limit)
+		default:
+			return nil, apperr.New(http.StatusNotImplemented, "TIMESERIES_CONNECTOR_UNSUPPORTED",
+				"timeseries connector kind %q is not supported", conn.Kind)
+		}
+		if err != nil {
+			return nil, err
+		}
+	default:
+		return nil, apperr.New(http.StatusNotImplemented, "TIMESERIES_SOURCE_UNCONFIGURED",
+			"timeseries property %s.%s has neither connector nor functionRef configured", typ, propName)
+	}
+
+	// Filter to [from, to], sort chronologically, optionally downsample if requested, and enforce limit.
+	pts = filterAndSortPoints(pts, from, to)
+	if interval != "" && agg != "raw" {
+		if dur, derr := parseTimeSeriesInterval(interval); derr == nil && dur > 0 {
+			pts = downsamplePoints(pts, dur, agg)
+		}
+	}
+	if len(pts) > limit {
+		pts = pts[len(pts)-limit:]
+	}
+	if pts == nil {
+		pts = []TimeSeriesPoint{}
+	}
+
+	return &TimeSeriesPointsResult{
+		ObjectType:      typ,
+		PK:              pk,
+		Property:        propName,
+		SeriesID:        seriesID,
+		Source:          sourceName,
+		Unit:            unit,
+		Interval:        interval,
+		Agg:             agg,
+		OntologyVersion: ver,
+		Points:          pts,
+	}, nil
+}
+
+func parseTimeSeriesPointer(raw any, pk, propName string, cfg *spec.TimeSeriesConfig) (seriesID, source, unit string) {
+	if cfg != nil {
+		unit = cfg.DefaultUnit
+		source = cfg.Connector
+		if source == "" && cfg.FunctionRef != "" {
+			source = "function:" + cfg.FunctionRef
+		}
+	}
+	switch x := raw.(type) {
+	case string:
+		seriesID = strings.TrimSpace(x)
+	case map[string]any:
+		if s, ok := x["seriesId"].(string); ok && strings.TrimSpace(s) != "" {
+			seriesID = strings.TrimSpace(s)
+		}
+		if s, ok := x["source"].(string); ok && strings.TrimSpace(s) != "" {
+			source = strings.TrimSpace(s)
+		}
+		if s, ok := x["unit"].(string); ok && strings.TrimSpace(s) != "" {
+			unit = strings.TrimSpace(s)
+		}
+	}
+	if seriesID == "" {
+		seriesID = pk + ":" + propName
+	}
+	return seriesID, source, unit
+}
+
+func (s *Service) fetchTimeSeriesViaHTTP(ctx context.Context, cname string, conn spec.Connector, endpoint, seriesID string, from, to time.Time, interval, agg string) ([]TimeSeriesPoint, error) {
+	base := strings.TrimSpace(conn.BaseURL)
+	if envURL := strings.TrimSpace(os.Getenv("ONTO_SOURCE_" + strings.ToUpper(strings.ReplaceAll(cname, "-", "_")) + "_URL")); envURL != "" {
+		base = envURL
+	}
+	if base == "" {
+		return nil, apperr.New(http.StatusServiceUnavailable, "TIMESERIES_SOURCE_UNAVAILABLE", "timeseries connector %q has no baseUrl", cname)
+	}
+	ep := strings.TrimSpace(endpoint)
+	if ep == "" {
+		ep = "/points"
+	}
+	fullURL := strings.TrimRight(base, "/") + "/" + strings.TrimLeft(ep, "/")
+	u, err := url.Parse(fullURL)
+	if err != nil {
+		return nil, apperr.New(http.StatusBadGateway, "TIMESERIES_QUERY_FAILED", "invalid timeseries URL %q: %v", fullURL, err)
+	}
+	q := u.Query()
+	q.Set("seriesId", seriesID)
+	q.Set("from", from.Format(time.RFC3339))
+	q.Set("to", to.Format(time.RFC3339))
+	if interval != "" {
+		q.Set("interval", interval)
+	}
+	if agg != "" {
+		q.Set("agg", agg)
+	}
+	u.RawQuery = q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	for k, v := range conn.Headers {
+		req.Header.Set(k, v)
+	}
+	vexec := s.virtualExec()
+	if conn.AuthSecretRef != "" && vexec.Secrets != nil {
+		if tok, serr := vexec.Secrets.Secret(ctx, conn.AuthSecretRef); serr == nil && strings.TrimSpace(tok) != "" {
+			if strings.Contains(tok, " ") {
+				req.Header.Set("Authorization", tok)
+			} else {
+				req.Header.Set("Authorization", "Bearer "+tok)
+			}
+		}
+	}
+	client := vexec.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, apperr.New(http.StatusBadGateway, "TIMESERIES_QUERY_FAILED", "fetch external timeseries %s: %v", u.String(), err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode >= 400 {
+		return nil, apperr.New(http.StatusBadGateway, "TIMESERIES_QUERY_FAILED", "external timeseries %s returned %d", u.String(), resp.StatusCode)
+	}
+	return decodeTimeSeriesPointsPayload(body)
+}
+
+func (s *Service) fetchTimeSeriesViaFunction(ctx context.Context, c Caller, version *int64, fnName, typ, pk, propName, seriesID string, from, to time.Time, interval, agg string) ([]TimeSeriesPoint, error) {
+	res, err := s.ExecuteFunction(ctx, c, fnName, ExecuteFunctionRequest{
+		OntologyVersion: version,
+		Parameters: map[string]any{
+			"seriesId":   seriesID,
+			"objectType": typ,
+			"pk":         pk,
+			"property":   propName,
+			"from":       from.Format(time.RFC3339),
+			"to":         to.Format(time.RFC3339),
+			"interval":   interval,
+			"agg":        agg,
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(res.Output)
+	if err != nil {
+		return nil, err
+	}
+	return decodeTimeSeriesPointsPayload(raw)
+}
+
+func (s *Service) fetchTimeSeriesViaPG(ctx context.Context, cname string, conn spec.Connector, table, seriesID string, from, to time.Time, limit int) ([]TimeSeriesPoint, error) {
+	if strings.TrimSpace(table) == "" {
+		return nil, apperr.BadRequest("INVALID_TIMESERIES_CONFIG", "postgres timeseries source requires table name")
+	}
+	pool, err := s.virtualExec().pgPool(ctx, cname, conn)
+	if err != nil {
+		return nil, err
+	}
+	b := &virtualSQLBuilder{dialect: dialectPG}
+	sqlStr := fmt.Sprintf(`SELECT ts, value FROM %s WHERE series_id = $1 AND ts >= $2 AND ts <= $3 ORDER BY ts ASC LIMIT $4`, b.tableIdent(table))
+	rows, err := pool.Query(ctx, sqlStr, seriesID, from, to, limit)
+	if err != nil {
+		return nil, apperr.New(http.StatusBadGateway, "TIMESERIES_QUERY_FAILED", "postgres timeseries query: %v", err)
+	}
+	defer rows.Close()
+	var pts []TimeSeriesPoint
+	for rows.Next() {
+		var ts time.Time
+		var val float64
+		if err := rows.Scan(&ts, &val); err != nil {
+			return nil, err
+		}
+		pts = append(pts, TimeSeriesPoint{Timestamp: ts.UTC(), Value: val})
+	}
+	return pts, rows.Err()
+}
+
+func decodeTimeSeriesPointsPayload(body []byte) ([]TimeSeriesPoint, error) {
+	var raw any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, apperr.New(http.StatusBadGateway, "TIMESERIES_BAD_RESPONSE", "decode timeseries JSON: %v", err)
+	}
+	var arr []any
+	switch x := raw.(type) {
+	case []any:
+		arr = x
+	case map[string]any:
+		if p, ok := x["points"].([]any); ok {
+			arr = p
+		} else if p, ok := x["data"].([]any); ok {
+			arr = p
+		}
+	}
+	out := make([]TimeSeriesPoint, 0, len(arr))
+	for _, item := range arr {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		tsRaw := m["ts"]
+		if tsRaw == nil {
+			tsRaw = m["timestamp"]
+		}
+		ts, ok := parseTimestampAny(tsRaw)
+		if !ok {
+			continue
+		}
+		val, ok := parseNumberAny(m["value"])
+		if !ok {
+			continue
+		}
+		q, _ := m["quality"].(string)
+		out = append(out, TimeSeriesPoint{Timestamp: ts.UTC(), Value: val, Quality: q})
+	}
+	return out, nil
+}
+
+func parseTimestampAny(v any) (time.Time, bool) {
+	switch x := v.(type) {
+	case string:
+		for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05"} {
+			if t, err := time.Parse(layout, strings.TrimSpace(x)); err == nil {
+				return t.UTC(), true
+			}
+		}
+	case float64:
+		if x > 1e12 {
+			return time.UnixMilli(int64(x)).UTC(), true
+		}
+		return time.Unix(int64(x), 0).UTC(), true
+	case int64:
+		if x > 1e12 {
+			return time.UnixMilli(x).UTC(), true
+		}
+		return time.Unix(x, 0).UTC(), true
+	}
+	return time.Time{}, false
+}
+
+func parseTimeSeriesInterval(s string) (time.Duration, error) {
+	s = strings.TrimSpace(strings.ToLower(s))
+	if strings.HasSuffix(s, "d") {
+		n, err := strconv.Atoi(strings.TrimSuffix(s, "d"))
+		if err != nil || n <= 0 {
+			return 0, fmt.Errorf("invalid day interval %q", s)
+		}
+		return time.Duration(n) * 24 * time.Hour, nil
+	}
+	return time.ParseDuration(s)
+}
+
+func filterAndSortPoints(pts []TimeSeriesPoint, from, to time.Time) []TimeSeriesPoint {
+	out := make([]TimeSeriesPoint, 0, len(pts))
+	for _, p := range pts {
+		if p.Timestamp.Before(from) || p.Timestamp.After(to) {
+			continue
+		}
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Timestamp.Before(out[j].Timestamp) })
+	return out
+}
+
+func downsamplePoints(pts []TimeSeriesPoint, interval time.Duration, agg string) []TimeSeriesPoint {
+	if len(pts) == 0 || interval <= 0 {
+		return pts
+	}
+	type bucket struct {
+		ts   time.Time
+		vals []float64
+	}
+	order := []int64{}
+	buckets := map[int64]*bucket{}
+	for _, p := range pts {
+		bStart := p.Timestamp.Truncate(interval)
+		k := bStart.UnixNano()
+		bk := buckets[k]
+		if bk == nil {
+			bk = &bucket{ts: bStart}
+			buckets[k] = bk
+			order = append(order, k)
+		}
+		bk.vals = append(bk.vals, p.Value)
+	}
+	sort.Slice(order, func(i, j int) bool { return order[i] < order[j] })
+	out := make([]TimeSeriesPoint, 0, len(order))
+	for _, k := range order {
+		bk := buckets[k]
+		var val float64
+		switch agg {
+		case "avg":
+			var sum float64
+			for _, x := range bk.vals {
+				sum += x
+			}
+			val = math.Round((sum/float64(len(bk.vals)))*10000) / 10000
+		case "sum":
+			for _, x := range bk.vals {
+				val += x
+			}
+			val = math.Round(val*10000) / 10000
+		case "min":
+			val = bk.vals[0]
+			for _, x := range bk.vals[1:] {
+				if x < val {
+					val = x
+				}
+			}
+		case "max":
+			val = bk.vals[0]
+			for _, x := range bk.vals[1:] {
+				if x > val {
+					val = x
+				}
+			}
+		case "last":
+			val = bk.vals[len(bk.vals)-1]
+		case "count":
+			val = float64(len(bk.vals))
+		default:
+			val = bk.vals[len(bk.vals)-1]
+		}
+		out = append(out, TimeSeriesPoint{Timestamp: bk.ts.UTC(), Value: val})
+	}
+	return out
+}
+
+func (h *Handler) timeseriesPoints(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	v, err := versionParam(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	req := TimeSeriesPointsRequest{
+		Interval:        r.URL.Query().Get("interval"),
+		Agg:             r.URL.Query().Get("agg"),
+		OntologyVersion: v,
+	}
+	if fs := strings.TrimSpace(r.URL.Query().Get("from")); fs != "" {
+		t, ok := parseTimestampAny(fs)
+		if !ok {
+			httpx.WriteError(w, r, apperr.BadRequest("INVALID_QUERY", "invalid 'from' timestamp %q (use RFC3339)", fs))
+			return
+		}
+		req.From = &t
+	}
+	if ts := strings.TrimSpace(r.URL.Query().Get("to")); ts != "" {
+		t, ok := parseTimestampAny(ts)
+		if !ok {
+			httpx.WriteError(w, r, apperr.BadRequest("INVALID_QUERY", "invalid 'to' timestamp %q (use RFC3339)", ts))
+			return
+		}
+		req.To = &t
+	}
+	if ls := strings.TrimSpace(r.URL.Query().Get("limit")); ls != "" {
+		n, perr := strconv.Atoi(ls)
+		if perr != nil || n <= 0 {
+			httpx.WriteError(w, r, apperr.BadRequest("INVALID_QUERY", "limit must be a positive integer"))
+			return
+		}
+		req.Limit = n
+	}
+	res, err := h.Service.GetTimeSeriesPoints(r.Context(), c, chi.URLParam(r, "type"), chi.URLParam(r, "pk"), chi.URLParam(r, "prop"), req)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	setVersion(w, res.OntologyVersion)
+	httpx.WriteJSON(w, http.StatusOK, res)
+}

@@ -3,12 +3,14 @@
 -- to ingest into `obj.mro__*` and emit outbox events for `fga-sync`.
 
 CREATE TABLE IF NOT EXISTS public.aircraft (
-  tail_no    TEXT PRIMARY KEY,
-  model_code TEXT,
-  status     TEXT,
-  total_fh   DOUBLE PRECISION,
-  base_iata  TEXT
+  tail_no           TEXT PRIMARY KEY,
+  model_code        TEXT,
+  status            TEXT,
+  total_fh          DOUBLE PRECISION,
+  base_iata         TEXT,
+  engine_egt_series JSONB
 );
+ALTER TABLE public.aircraft ADD COLUMN IF NOT EXISTS engine_egt_series JSONB;
 
 CREATE TABLE IF NOT EXISTS public.technicians (
   technician_id  TEXT PRIMARY KEY,
@@ -45,17 +47,18 @@ CREATE TABLE IF NOT EXISTS public.aircraft_parts (
 );
 
 -- 1. Aircraft (Singapore SIN & Beijing PEK bases matching dev OpenFGA tuples)
-INSERT INTO public.aircraft (tail_no, model_code, status, total_fh, base_iata) VALUES
-  ('9V-SKA', 'A350-900', 'ACTIVE',   18420.5, 'SIN'),
-  ('9V-SKB', 'B787-10',  'ACTIVE',   14210.0, 'SIN'),
-  ('9V-SKC', 'A350-900', 'GROUNDED', 22890.2, 'SIN'),
-  ('B-8810', 'A321neo',  'ACTIVE',    9650.8, 'PEK'),
-  ('B-8812', 'B777-300ER', 'ACTIVE', 31240.0, 'PEK')
+INSERT INTO public.aircraft (tail_no, model_code, status, total_fh, base_iata, engine_egt_series) VALUES
+  ('9V-SKA', 'A350-900',   'ACTIVE',   18420.5, 'SIN', '{"seriesId":"egt-9V-SKA","source":"telemetry_api","unit":"°C","metric":"EGT_MARGIN"}'::jsonb),
+  ('9V-SKB', 'B787-10',    'ACTIVE',   14210.0, 'SIN', '{"seriesId":"egt-9V-SKB","source":"telemetry_api","unit":"°C","metric":"EGT_MARGIN"}'::jsonb),
+  ('9V-SKC', 'A350-900',   'GROUNDED', 22890.2, 'SIN', '{"seriesId":"egt-9V-SKC","source":"telemetry_api","unit":"°C","metric":"EGT_MARGIN"}'::jsonb),
+  ('B-8810', 'A321neo',    'ACTIVE',    9650.8, 'PEK', '{"seriesId":"egt-B-8810","source":"telemetry_api","unit":"°C","metric":"EGT_MARGIN"}'::jsonb),
+  ('B-8812', 'B777-300ER', 'ACTIVE',   31240.0, 'PEK', '{"seriesId":"egt-B-8812","source":"telemetry_api","unit":"°C","metric":"EGT_MARGIN"}'::jsonb)
 ON CONFLICT (tail_no) DO UPDATE SET
-  model_code = EXCLUDED.model_code,
-  status     = EXCLUDED.status,
-  total_fh   = EXCLUDED.total_fh,
-  base_iata  = EXCLUDED.base_iata;
+  model_code        = EXCLUDED.model_code,
+  status            = EXCLUDED.status,
+  total_fh          = EXCLUDED.total_fh,
+  base_iata         = EXCLUDED.base_iata,
+  engine_egt_series = EXCLUDED.engine_egt_series;
 
 -- 2. Technicians
 INSERT INTO public.technicians (technician_id, name, email, certifications, base_airport) VALUES

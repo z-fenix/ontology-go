@@ -324,6 +324,38 @@
     },
     "fields": {
      "$ref": "common.schema.json#/$defs/structFields"
+    },
+    "timeseries": {
+     "$ref": "object-type.schema.json#/$defs/timeseriesConfig"
+    }
+   }
+  },
+  "timeseriesConfig": {
+   "type": "object",
+   "additionalProperties": false,
+   "description": "External timeseries federation routing metadata (OT029).",
+   "properties": {
+    "connector": {
+     "type": "string",
+     "minLength": 1
+    },
+    "endpoint": {
+     "type": "string",
+     "description": "Optional HTTP path suffix on a rest/timeseries_http connector (default /points)."
+    },
+    "table": {
+     "type": "string",
+     "description": "Optional SQL table for postgres/mysql telemetry sources."
+    },
+    "functionRef": {
+     "$ref": "common.schema.json#/$defs/memberName",
+     "description": "Optional read-only FunctionType apiName returning timeseries points."
+    },
+    "defaultUnit": {
+     "type": "string"
+    },
+    "defaultInterval": {
+     "type": "string"
     }
    }
   },
@@ -446,6 +478,22 @@
     },
     "table": {
      "type": "string"
+    },
+    "mode": {
+     "type": "string",
+     "enum": [
+      "MATERIALIZED",
+      "VIRTUAL"
+     ],
+     "description": "MATERIALIZED (default, synced by indexer into obj.*) or VIRTUAL (zero-copy federated query push-down, OT028)."
+    },
+    "endpoint": {
+     "type": "string",
+     "description": "HTTP path for REST virtual tables (optional; falls back to datasource.table)."
+    },
+    "itemsPath": {
+     "type": "string",
+     "description": "Dot-separated JSON path to the array of records returned by a REST virtual table (e.g. data or items)."
     },
     "columnMapping": {
      "type": "object",

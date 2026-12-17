@@ -80,7 +80,7 @@ func PGType(t spec.TypeRef) (string, error) {
 		return "TIMESTAMPTZ", nil
 	case spec.TGeoPoint:
 		return "GEOGRAPHY(Point, 4326)", nil
-	case spec.TArray, spec.TStruct:
+	case spec.TArray, spec.TStruct, spec.TTimeSeries:
 		return "JSONB", nil
 	}
 	return "", fmt.Errorf("type %s is not stored in PostgreSQL", t)
@@ -260,6 +260,9 @@ func linkDDL(old, ont *spec.CompiledOntology) ([]string, error) {
 		if !ok {
 			return nil, fmt.Errorf("link %s: unknown object type %q", name, lt.ForeignKey.On)
 		}
+		if !ot.HasMaterializedTable() {
+			continue
+		}
 		p, ok := ot.Properties[lt.ForeignKey.Property]
 		if !ok {
 			return nil, fmt.Errorf("link %s: unknown property %s.%s", name, ot.APIName, lt.ForeignKey.Property)
@@ -310,7 +313,7 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 	needsPostGIS := false
 	for _, name := range sortedKeys(new.ObjectTypes) {
 		ot := new.ObjectTypes[name]
-		if ot.IsVirtual() {
+		if !ot.HasMaterializedTable() {
 			continue
 		}
 		for _, pn := range ot.PropertyOrder {
@@ -338,11 +341,11 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 	stmts = append(stmts, fmt.Sprintf(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'onto_tenant_rls') THEN GRANT USAGE ON SCHEMA %s TO onto_tenant_rls; END IF; END $$`, ident(Schema)))
 	for _, name := range sortedKeys(new.ObjectTypes) {
 		ot := new.ObjectTypes[name]
-		if ot.IsVirtual() {
+		if !ot.HasMaterializedTable() {
 			continue
 		}
 		var prev *spec.ObjectType
-		if old != nil && !old.ObjectTypes[name].IsVirtual() {
+		if old != nil && old.ObjectTypes[name] != nil && old.ObjectTypes[name].HasMaterializedTable() {
 			prev = old.ObjectTypes[name]
 		}
 		if prev == nil {

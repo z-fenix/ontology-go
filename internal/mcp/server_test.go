@@ -254,7 +254,7 @@ func TestToolsListIsGeneratedAndDeterministic(t *testing.T) {
 	for _, x := range tools {
 		names = append(names, x.(map[string]any)["name"].(string))
 	}
-	want := "ontology_describe,objects_get,objects_links,objects_search,objects_aggregate,objects_context,object_sets_create,object_sets_search,object_sets_aggregate,interfaces_search,interfaces_aggregate,scenario_create,scenario_list,scenario_apply_action,scenario_diff,scenario_propose,scenario_upgrade,scenario_discard,action_validate,action_assignWorkOrder"
+	want := "ontology_describe,objects_get,objects_links,objects_search,objects_aggregate,objects_context,object_sets_create,object_sets_search,object_sets_aggregate,interfaces_search,interfaces_aggregate,function_triageWorkOrderLogic,scenario_create,scenario_list,scenario_apply_action,scenario_diff,scenario_propose,scenario_upgrade,scenario_discard,action_validate,action_assignWorkOrder"
 	if strings.Join(names, ",") != want {
 		t.Fatalf("tools = %v (groundAircraft is not exposed to agents)", names)
 	}

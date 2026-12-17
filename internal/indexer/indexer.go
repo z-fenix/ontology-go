@@ -312,7 +312,7 @@ func (ix *Indexer) SyncAll(ctx context.Context, ont *spec.CompiledOntology, forc
 	}
 	for _, name := range sortedKeys(ont.ObjectTypes) {
 		ot := ont.ObjectTypes[name]
-		if ot.Datasource == nil {
+		if ot.Datasource == nil || ot.IsVirtualTable() {
 			continue
 		}
 		if ont.Connectors[ot.Datasource.Connector].Kind == "kafka" {

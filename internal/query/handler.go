@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
@@ -45,6 +46,7 @@ func (h *Handler) Routes() http.Handler {
 				r.Post("/search/hybrid", wrap(h.hybridSearch))
 				r.Get("/{pk}", wrap(h.get))
 				r.Get("/{pk}/links/{link}", wrap(h.links))
+				r.Get("/{pk}/timeseries/{prop}/points", wrap(h.timeseriesPoints))
 			})
 		})
 		r.Route("/interfaces/{iface}", func(r chi.Router) {
@@ -568,12 +570,21 @@ func (h *Handler) executeFunction(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	res, err := h.Service.ExecuteFunction(r.Context(), c, chi.URLParam(r, "function"), req)
+	if req.ProviderMode == "" {
+		if hdrMode := strings.TrimSpace(r.Header.Get(HeaderAIProviderMode)); hdrMode != "" {
+			req.ProviderMode = hdrMode
+		}
+	}
+	ctx := withForwardAuth(r.Context(), r.Header.Get("Authorization"))
+	res, err := h.Service.ExecuteFunction(ctx, c, chi.URLParam(r, "function"), req)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
 	setVersion(w, res.OntologyVersion)
+	if res.ProviderMode != "" {
+		w.Header().Set(HeaderAIProviderMode, res.ProviderMode)
+	}
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
 

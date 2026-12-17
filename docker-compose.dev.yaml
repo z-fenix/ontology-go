@@ -300,6 +300,7 @@ services:
       ONTO_ONTOLOGY: mro
       ONTO_ONTOLOGIES: mro,supply_chain,enterprise_agent
       ONTO_FGA_URL: http://openfga:8080
+      ONTO_AGENT_URL: http://agent-service:8086
       ONTO_FUNCTION_CALLBACK_URL: http://query-service:8082
       ONTO_SCENARIO_APPROVER_GROUPS: approvers
     ports: ["${ONTO_QUERY_PORT:-8082}:8082"]
@@ -424,6 +425,7 @@ services:
     ports: ["${ONTO_AGENT_PORT:-8086}:8086"]
     volumes:
       - bootstrap:/bootstrap:ro
+      - ./examples:/workspace/examples:ro
     healthcheck:
       test: ["CMD", "/usr/local/bin/seed", "healthcheck", "http://127.0.0.1:8086/healthz"]
       interval: 5s

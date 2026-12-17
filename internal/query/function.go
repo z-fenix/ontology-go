@@ -31,6 +31,8 @@ import (
 type ExecuteFunctionRequest struct {
 	Parameters      map[string]any `json:"parameters"`
 	OntologyVersion *int64         `json:"ontologyVersion,omitempty"`
+	ProviderMode    string         `json:"providerMode,omitempty"` // optional for AIP Logic: live | replay
+	Model           string         `json:"model,omitempty"`
 }
 
 // ExecuteFunctionResult wraps the typed output of a read-only FunctionType execution.
@@ -38,6 +40,9 @@ type ExecuteFunctionResult struct {
 	Function        string `json:"function"`
 	Output          any    `json:"output"`
 	OntologyVersion int64  `json:"ontologyVersion"`
+	ProviderMode    string `json:"providerMode,omitempty"`
+	Provider        string `json:"provider,omitempty"`
+	Model           string `json:"model,omitempty"`
 }
 
 // FunctionWebhookCall is an optional override payload for declarative webhook calls inside a Go QueryFunc.
@@ -233,7 +238,42 @@ func (s *Service) ExecuteFunction(ctx context.Context, c Caller, fnName string, 
 	allowedHooks := ft.AllowedWebhooks()
 
 	var rawOut any
-	if ft.Expression != "" {
+	var logicMeta *LogicInvokeOutput
+	if ft.IsLLM() {
+		if s.Logic == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, "LLM_PROVIDER_NOT_CONFIGURED",
+				"AIP Logic executor is not configured for function %q", ft.APIName)
+		}
+		resolved := map[string]any{}
+		for k, obj := range objectsOut {
+			if obj != nil {
+				resolved[k] = obj.Props
+			}
+		}
+		for k, list := range listsOut {
+			arr := make([]any, 0, len(list))
+			for _, o := range list {
+				if o != nil {
+					arr = append(arr, o.Props)
+				}
+			}
+			resolved[k] = arr
+		}
+		lout, lerr := s.Logic.ExecuteLogic(ctx, c, ont, ft, LogicInvokeInput{
+			Ontology:        ont.APIName,
+			Function:        ft.APIName,
+			Parameters:      paramsOut,
+			ResolvedObjects: resolved,
+			ProviderMode:    req.ProviderMode,
+			Model:           req.Model,
+			ScenarioID:      scenarioID,
+		})
+		if lerr != nil {
+			return nil, lerr
+		}
+		logicMeta = lout
+		rawOut = lout.Output
+	} else if ft.Expression != "" {
 		rawOut, err = evalDeclarativeFunctionCEL(ft, paramsOut, objectsOut, listsOut, c)
 		if err != nil {
 			return nil, apperr.New(http.StatusUnprocessableEntity, "FUNCTION_EXPRESSION_FAILED", "expression for %s failed: %v", ft.APIName, err)
@@ -313,11 +353,17 @@ func (s *Service) ExecuteFunction(ctx context.Context, c Caller, fnName string, 
 	if err != nil {
 		return nil, err
 	}
-	return &ExecuteFunctionResult{
+	res := &ExecuteFunctionResult{
 		Function:        ft.APIName,
 		Output:          checkedOut,
 		OntologyVersion: ont.Version,
-	}, nil
+	}
+	if logicMeta != nil {
+		res.ProviderMode = logicMeta.ProviderMode
+		res.Provider = logicMeta.Provider
+		res.Model = logicMeta.Model
+	}
+	return res, nil
 }
 
 // evalDeclarativeFunctionCEL evaluates a read-only FunctionType declared with `expression: <CEL>`

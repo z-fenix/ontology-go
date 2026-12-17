@@ -47,6 +47,21 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/memory", h.requireAuth(h.listMemory))
 		r.Put("/memory", h.requireAuth(h.putMemory))
 		r.Delete("/memory/{key}", h.requireAuth(h.deleteMemory))
+
+		// AIP Logic (read-only declarative LLM functions)
+		r.Post("/logic/{ont}/{fn}/execute", h.requireAuth(h.executeLogic))
+
+		// AIP Evals suites & historical regression runs
+		r.Get("/evals/suites", h.requireAuth(h.listEvalSuites))
+		r.Put("/evals/suites", h.requireAuth(h.upsertEvalSuite))
+		r.Post("/evals/run", h.requireAuth(h.runEvalSuite))
+		r.Get("/evals/runs", h.requireAuth(h.listEvalRuns))
+
+		// Token & Cost Quotas + Usage Ledger
+		r.Get("/quotas", h.requireAuth(h.listQuotas))
+		r.Put("/quotas", h.requireAuth(h.upsertQuota))
+		r.Delete("/quotas/{id}", h.requireAuth(h.deleteQuota))
+		r.Get("/usage", h.requireAuth(h.usageSummary))
 	})
 	return r
 }

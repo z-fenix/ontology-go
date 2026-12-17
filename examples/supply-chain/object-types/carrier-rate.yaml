@@ -1,0 +1,64 @@
+objectType:
+  apiName: CarrierRate
+  displayName: 承运商实时运价
+  description: 零拷贝虚拟表对象类型，直接联邦查询外部承运商 REST 报价系统，不在本体库落盘物化数据。
+  i18n:
+    zh-CN:
+      displayName: 承运商实时运价
+      description: 零拷贝虚拟表对象类型，直接联邦查询外部承运商 REST 报价系统，不在本体库落盘物化数据。
+    en-US:
+      displayName: Live Carrier Rates
+      description: Zero-copy virtual table object type federated directly to the external carrier rate REST API without materializing rows.
+  primaryKey: rateId
+  titleProperty: carrierName
+  properties:
+    rateId:
+      type: string
+      required: true
+      displayName: 报价编号
+      i18n:
+        zh-CN: { displayName: 报价编号 }
+        en-US: { displayName: Rate ID }
+    carrierName:
+      type: string
+      displayName: 承运商
+      i18n:
+        zh-CN: { displayName: 承运商 }
+        en-US: { displayName: Carrier }
+    lane:
+      type: string
+      displayName: 干线航路
+      i18n:
+        zh-CN: { displayName: 干线航路 }
+        en-US: { displayName: Trade Lane }
+    mode:
+      type: string
+      displayName: 运输方式
+      i18n:
+        zh-CN: { displayName: 运输方式 }
+        en-US: { displayName: Transport Mode }
+    transitHours:
+      type: integer
+      displayName: 预计时效(小时)
+      i18n:
+        zh-CN: { displayName: 预计时效(小时) }
+        en-US: { displayName: Transit Hours }
+    spotRateUsd:
+      type: double
+      displayName: 即期运价(USD)
+      i18n:
+        zh-CN: { displayName: 即期运价(USD) }
+        en-US: { displayName: Spot Rate (USD) }
+    contractMarginPct:
+      type: double
+      sensitivity: CONFIDENTIAL
+      markings: ["COMPARTMENT:FINANCE"]
+      displayName: 协议返利毛利率(%)
+      i18n:
+        zh-CN: { displayName: 协议返利毛利率(%) }
+        en-US: { displayName: Contract Margin (%) }
+  datasource:
+    connector: carrier_api
+    mode: VIRTUAL
+    table: /virtual/carrier-rates
+    itemsPath: items

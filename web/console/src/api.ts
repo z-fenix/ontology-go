@@ -892,3 +892,132 @@ export function watchObjectSetStream(
   })();
   return ctrl;
 }
+
+// ---------- AIP Logic, AIP Evals, Quotas & External Timeseries Federation ----------
+
+import type {
+  EvalRun,
+  EvalSuite,
+  LogicExecuteResult,
+  QuotaPolicy,
+  TimeSeriesPointsResult,
+  UsageSummary,
+} from "./types";
+
+export type { EvalRun, EvalSuite, LogicExecuteResult, QuotaPolicy, TimeSeriesPointsResult, UsageSummary };
+
+export async function executeLogicFunction(
+  cfg: SessionConfig,
+  fnName: string,
+  parameters: Record<string, unknown>,
+  opts: { providerMode?: "live" | "replay"; model?: string } = {},
+): Promise<{ result: LogicExecuteResult; headerMode: string }> {
+  const extra: Record<string, string> = {};
+  if (opts.providerMode) extra["X-AI-Provider-Mode"] = opts.providerMode;
+  const headers = buildHeaders(cfg, true, extra);
+  const resp = await fetch(
+    `${AGENT_URL}/api/v1/agent/logic/${enc(cfg.ontology)}/${enc(fnName)}/execute`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        parameters,
+        providerMode: opts.providerMode,
+        model: opts.model || undefined,
+      }),
+    },
+  );
+  const text = await resp.text();
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = text;
+    }
+  }
+  if (!resp.ok) {
+    const errObj = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+    const code = String(errObj.errorCode ?? `HTTP_${resp.status}`);
+    const msg = String(errObj.message ?? resp.statusText);
+    throw new ApiError(resp.status, code, msg, parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : undefined);
+  }
+  return {
+    result: parsed as LogicExecuteResult,
+    headerMode: resp.headers.get("X-AI-Provider-Mode") || (parsed as LogicExecuteResult).providerMode || "",
+  };
+}
+
+export async function listEvalSuites(cfg: SessionConfig): Promise<EvalSuite[]> {
+  const q = new URLSearchParams({ ontology: cfg.ontology });
+  const res = await requestJson<{ suites?: EvalSuite[] }>(AGENT_URL, `/api/v1/agent/evals/suites?${q.toString()}`, cfg);
+  return res.suites ?? [];
+}
+
+export function runEvalSuiteApi(
+  cfg: SessionConfig,
+  opts: { suiteId?: string; suiteName?: string; providerMode?: "live" | "replay"; model?: string },
+): Promise<EvalRun> {
+  return requestJson<EvalRun>(AGENT_URL, `/api/v1/agent/evals/run`, cfg, {
+    method: "POST",
+    body: {
+      ontology: cfg.ontology,
+      suiteId: opts.suiteId,
+      suiteName: opts.suiteName,
+      providerMode: opts.providerMode ?? "replay",
+      model: opts.model || undefined,
+    },
+  });
+}
+
+export async function listEvalRuns(cfg: SessionConfig, limit = 20): Promise<EvalRun[]> {
+  const q = new URLSearchParams({ ontology: cfg.ontology, limit: String(limit) });
+  const res = await requestJson<{ runs?: EvalRun[] }>(AGENT_URL, `/api/v1/agent/evals/runs?${q.toString()}`, cfg);
+  return res.runs ?? [];
+}
+
+export async function listQuotaPolicies(cfg: SessionConfig): Promise<QuotaPolicy[]> {
+  const res = await requestJson<{ policies?: QuotaPolicy[] }>(AGENT_URL, `/api/v1/agent/quotas`, cfg);
+  return res.policies ?? [];
+}
+
+export function upsertQuotaPolicy(
+  cfg: SessionConfig,
+  policy: Omit<QuotaPolicy, "id" | "orgId" | "updatedAt"> & { id?: string },
+): Promise<QuotaPolicy> {
+  return requestJson<QuotaPolicy>(AGENT_URL, `/api/v1/agent/quotas`, cfg, {
+    method: "PUT",
+    body: policy,
+  });
+}
+
+export function deleteQuotaPolicy(cfg: SessionConfig, id: string): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(AGENT_URL, `/api/v1/agent/quotas/${enc(id)}`, cfg, {
+    method: "DELETE",
+  });
+}
+
+export function getUsageSummary(cfg: SessionConfig, days = 30, limit = 30): Promise<UsageSummary> {
+  return requestJson<UsageSummary>(AGENT_URL, `/api/v1/agent/usage?days=${days}&limit=${limit}`, cfg);
+}
+
+export function getTimeSeriesPoints(
+  cfg: SessionConfig,
+  objectType: string,
+  pk: string,
+  property: string,
+  opts: { from?: string; to?: string; interval?: string; agg?: string; limit?: number } = {},
+): Promise<TimeSeriesPointsResult> {
+  const q = new URLSearchParams();
+  if (opts.from) q.set("from", opts.from);
+  if (opts.to) q.set("to", opts.to);
+  if (opts.interval) q.set("interval", opts.interval);
+  if (opts.agg) q.set("agg", opts.agg);
+  if (opts.limit) q.set("limit", String(opts.limit));
+  const qs = q.toString() ? `?${q.toString()}` : "";
+  return requestJson<TimeSeriesPointsResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/${enc(pk)}/timeseries/${enc(property)}/points${qs}`,
+    cfg,
+  );
+}

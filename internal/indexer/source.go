@@ -113,7 +113,7 @@ func (p *sourcePlan) selectList() string {
 			expr += "::bigint"
 		case spec.TDouble:
 			expr += "::double precision"
-		case spec.TGeoPoint, spec.TArray, spec.TStruct:
+		case spec.TGeoPoint, spec.TArray, spec.TStruct, spec.TTimeSeries:
 			expr = "to_jsonb(" + expr + ")::text"
 		}
 		parts = append(parts, expr)

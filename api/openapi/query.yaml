@@ -806,6 +806,64 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/objects/{type}/{pk}/timeseries/{prop}/points:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      description: Object type apiName.
+      schema:
+        type: string
+    - name: pk
+      in: path
+      required: true
+      description: Primary key.
+      schema:
+        type: string
+    - name: prop
+      in: path
+      required: true
+      description: Timeseries property apiName.
+      schema:
+        type: string
+    get:
+      summary: Read federated external timeseries points for an object property
+      parameters:
+      - name: from
+        in: query
+        schema:
+          type: string
+          format: date-time
+      - name: to
+        in: query
+        schema:
+          type: string
+          format: date-time
+      - name: interval
+        in: query
+        description: Downsampling bucket interval (e.g. 5m, 15m, 1h, 1d).
+        schema:
+          type: string
+      - name: agg
+        in: query
+        description: Aggregation over interval buckets (raw, avg, min, max, sum, last, count).
+        schema:
+          type: string
+      - name: limit
+        in: query
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: Federated timeseries points.
+        '403':
+          description: Caller lacks clearance or Markings to access the timeseries property.
   /api/v1/ontologies/{ont}/objects/{type}/{pk}/links/{link}:
     parameters:
     - name: ont

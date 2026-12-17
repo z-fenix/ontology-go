@@ -14,3 +14,6 @@ ontology:
     erp_db:
       kind: postgres
       dsnRef: env://ERP_DSN
+    carrier_api:
+      kind: rest
+      baseUrl: http://supply-chain-functions:9102

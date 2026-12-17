@@ -157,14 +157,16 @@ type rawFunctionOutput struct {
 }
 
 type rawFunctionType struct {
-	APIName     string          `yaml:"apiName"`
-	DisplayName string          `yaml:"displayName"`
-	Description string          `yaml:"description"`
-	I18n        I18nMap         `yaml:"i18n"`
-	Function    *ActionFunction `yaml:"function"`
-	Expression  string          `yaml:"expression"`
-	Webhooks    []string        `yaml:"webhooks"`
-	AI          FunctionAI      `yaml:"ai"`
+	APIName     string           `yaml:"apiName"`
+	Kind        string           `yaml:"kind"`
+	DisplayName string           `yaml:"displayName"`
+	Description string           `yaml:"description"`
+	I18n        I18nMap          `yaml:"i18n"`
+	Function    *ActionFunction  `yaml:"function"`
+	Expression  string           `yaml:"expression"`
+	LLM         *LLMFunctionSpec `yaml:"llm"`
+	Webhooks    []string         `yaml:"webhooks"`
+	AI          FunctionAI       `yaml:"ai"`
 }
 
 func (c *compiler) addFunctionType(f *File, n *yaml.Node) {
@@ -217,7 +219,7 @@ func (c *compiler) parseFunctionDataType(raw string, allowObjectSet bool) (Funct
 func (c *compiler) compileFunctionType(l located[rawFunctionType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "functionTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "parameters", "output", "function", "expression", "webhooks", "ai")
+	c.checkKeys(f, n, p, "apiName", "kind", "displayName", "description", "i18n", "parameters", "output", "function", "expression", "llm", "webhooks", "ai")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("FT001", fieldPos(f, n, "apiName"), p+".apiName", "functionType apiName %q must match %s", r.APIName, reMemberName)
 	}
@@ -228,10 +230,38 @@ func (c *compiler) compileFunctionType(l located[rawFunctionType]) {
 		c.errf("FT001", posOf(f, n), p, "duplicate functionType %q (first defined at %s)", r.APIName, prev.Pos)
 		return
 	}
+	kind := FunctionKind(strings.ToLower(strings.TrimSpace(r.Kind)))
 	hasFn := r.Function != nil
 	hasExpr := strings.TrimSpace(r.Expression) != ""
-	if hasFn == hasExpr {
-		c.errf("FT001", posOf(f, n), p, "functionType %q must define exactly one of function (runtime+ref) or declarative CEL expression", r.APIName)
+	hasLLM := r.LLM != nil
+	if kind == "" {
+		if hasLLM {
+			kind = FunctionKindLLM
+		} else {
+			kind = FunctionKindRuntime
+		}
+	}
+	if kind != FunctionKindRuntime && kind != FunctionKindLLM {
+		c.errf("FT006", fieldPos(f, n, "kind"), p+".kind", "functionType kind must be runtime or llm; got %q", r.Kind)
+	}
+	modes := 0
+	if hasFn {
+		modes++
+	}
+	if hasExpr {
+		modes++
+	}
+	if hasLLM {
+		modes++
+	}
+	if modes != 1 {
+		c.errf("FT001", posOf(f, n), p, "functionType %q must define exactly one of function (runtime+ref), expression (CEL), or llm (AIP Logic)", r.APIName)
+	}
+	if kind == FunctionKindLLM && !hasLLM {
+		c.errf("FT006", posOf(f, n), p+".llm", "functionType %q with kind=llm requires an llm block", r.APIName)
+	}
+	if kind == FunctionKindRuntime && hasLLM {
+		c.errf("FT006", fieldPos(f, n, "kind"), p+".kind", "functionType %q defines an llm block so kind must be llm (or omitted)", r.APIName)
 	}
 	if hasFn {
 		fnNode := fieldNode(n, "function")
@@ -245,14 +275,30 @@ func (c *compiler) compileFunctionType(l located[rawFunctionType]) {
 			c.errf("FT001", fieldPos(f, n, "function"), p+".function.ref", "function.ref is required")
 		}
 	}
+	if hasLLM {
+		if strings.TrimSpace(r.LLM.Prompt.Template) == "" {
+			c.errf("FT006", fieldPos(f, n, "llm"), p+".llm.prompt.template", "llm.prompt.template is required")
+		}
+		if r.LLM.MaxRetries < 0 || r.LLM.MaxRetries > 3 {
+			c.errf("FT006", fieldPos(f, n, "llm"), p+".llm.maxRetries", "llm.maxRetries must be between 0 and 3")
+		}
+		for _, tool := range r.LLM.AllowedTools {
+			t := strings.TrimSpace(tool)
+			if !AllowedReadOnlyLogicTools[t] {
+				c.errf("FT007", fieldPos(f, n, "llm"), p+".llm.allowedTools", "tool %q is not in the read-only AIP Logic allowlist (mutating tools are strictly forbidden)", tool)
+			}
+		}
+	}
 
 	ft := &FunctionType{
 		APIName:     r.APIName,
+		Kind:        kind,
 		DisplayName: r.DisplayName,
 		Description: r.Description,
 		I18n:        r.I18n,
 		Parameters:  map[string]*FunctionParam{},
 		Expression:  strings.TrimSpace(r.Expression),
+		LLM:         r.LLM,
 		Webhooks:    r.Webhooks,
 		AI:          r.AI,
 		Pos:         posOf(f, n),

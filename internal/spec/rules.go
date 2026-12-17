@@ -91,6 +91,10 @@ var DiagRules = []DiagRule{
 	{Code: "CR002", Severity: SevError, Title: "编码规则引用非法", Description: "属性或主键策略引用的 codeRule 必须已声明且属性类型为 string。"},
 	{Code: "FT004", Severity: SevError, Title: "函数声明的 webhook 不存在", Description: "functionType 引用的每个出网 webhook 都必须在 webhooks 中定义。"},
 	{Code: "FT005", Severity: SevWarning, Title: "暴露给 Agent 的函数缺少说明", Description: "functionType 的 ai.exposeToAgents=true 时应填写 description。"},
+	{Code: "FT006", Severity: SevError, Title: "AIP Logic (llm) 函数配置非法", Description: "kind=llm 的 functionType 必须提供 llm.prompt.template，且不能与 function/expression 同时存在。"},
+	{Code: "FT007", Severity: SevError, Title: "AIP Logic 严禁声明写操作工具", Description: "AIP Logic 是严格只读推理函数，llm.allowedTools 仅允许只读本体工具白名单，禁止调用任何写动作或沙箱修改工具。"},
+	{Code: "OT028", Severity: SevError, Title: "虚拟表数据源配置非法", Description: "datasource.mode 必须为 MATERIALIZED 或 VIRTUAL；VIRTUAL 模式仅支持 postgres、mysql 或 rest 连接器。"},
+	{Code: "OT029", Severity: SevError, Title: "时序属性联邦配置非法", Description: "timeseries 配置仅适用于 type=timeseries 属性，且引用的 connector 或 functionRef 必须已声明。"},
 }
 
 // DiagRuleFor returns the rule for code, or a generic entry for codes not in DiagRules.

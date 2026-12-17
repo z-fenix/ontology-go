@@ -146,7 +146,10 @@ func main() {
 			webhookHosts = append(webhookHosts, h)
 		}
 	}
-	webhookExec := webhook.NewExecutor(mustSecrets(), webhookHosts)
+	secrets := mustSecrets()
+	webhookExec := webhook.NewExecutor(secrets, webhookHosts)
+	virtualExec := query.NewVirtualTableExecutor(secrets, pool)
+	defer virtualExec.Close()
 	callbacks := action.NewFunctionCallbacks()
 	callbacks.Webhooks = webhookExec
 	rtReg := runtimeclient.New(runtimeclient.OptionsFromEnv(omsURL, omsToken, omsActor, defaultCallbackURL(addr), callbacks))
@@ -155,6 +158,11 @@ func main() {
 	qFuncs := query.NewQueryFunctionRegistry()
 	outboxWatcher := query.NewPGOutboxWatcher(pool, pgConnect)
 	go outboxWatcher.Run(ctx)
+
+	var logicExec query.LogicExecutor
+	if agentURL := strings.TrimSpace(os.Getenv("ONTO_AGENT_URL")); agentURL != "" {
+		logicExec = &query.HTTPLogicExecutor{BaseURL: agentURL}
+	}
 
 	h := &query.Handler{
 		Service: &query.Service{
@@ -175,6 +183,8 @@ func main() {
 			Scenarios:       &objstore.PGScenarioStore{DB: pool},
 			Functions:       qFuncs,
 			RuntimeResolver: rtReg.Resolve,
+			Logic:           logicExec,
+			Virtual:         virtualExec,
 			Webhooks:        webhookExec,
 		},
 		Ontology:          ontology,

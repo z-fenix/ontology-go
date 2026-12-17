@@ -52,11 +52,26 @@
                   "postgres",
                   "mysql",
                   "kafka",
-                  "s3_parquet"
+                  "s3_parquet",
+                  "rest",
+                  "timeseries_http"
                 ]
               },
               "dsnRef": {
                 "$ref": "common.schema.json#/$defs/secretRef"
+              },
+              "baseUrl": {
+                "type": "string",
+                "description": "Base HTTP(S) URL for rest or timeseries_http connectors."
+              },
+              "authSecretRef": {
+                "$ref": "common.schema.json#/$defs/secretRef"
+              },
+              "headers": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
               },
               "topic": {
                 "type": "string"

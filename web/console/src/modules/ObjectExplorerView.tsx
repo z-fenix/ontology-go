@@ -31,6 +31,7 @@ import {
 } from "../api";
 import { GeoMapCanvas, type GeoMapMarker, type GeoSpatialQuery } from "../components/GeoMapCanvas";
 import { MarkdownContent } from "../components/MarkdownContent";
+import { TimeSeriesInlineChart } from "../components/TimeSeriesInlineChart";
 import {
   Badge,
   Button,
@@ -657,6 +658,7 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
           {objectTypes.map((ot) => {
             const active = ot.apiName === currentOT.apiName;
             const label = resolveLabel(ot, locale, ot.apiName);
+            const isVirtualTable = ot.datasource?.mode === "VIRTUAL";
             return (
               <Button
                 key={ot.apiName}
@@ -666,6 +668,11 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
                 title={ot.apiName}
               >
                 <span>{label}</span>
+                {isVirtualTable && (
+                  <span className="ml-1 rounded px-1 py-0 text-[9.5px] font-mono-num bg-indigo-500/20 text-indigo-700 dark:text-indigo-200">
+                    VIRTUAL
+                  </span>
+                )}
               </Button>
             );
           })}
@@ -683,7 +690,7 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
           />
           {viewMode === "table" && (
             <>
-              {!currentOT.virtual && (
+              {!currentOT.virtual && currentOT.datasource?.mode !== "VIRTUAL" && (
                 <Button
                   size="sm"
                   variant={liveWatch ? "primary" : "default"}
@@ -719,7 +726,14 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
         <Card className="px-3.5 py-2.5 flex items-center justify-between">
           <div className="min-w-0">
             <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>{t("explorer.kpiContract")}</div>
-            <div className="text-[14.5px] font-bold truncate" title={currentOT.apiName}>{currentOTLabel}</div>
+            <div className="text-[14.5px] font-bold truncate flex items-center gap-1.5" title={currentOT.apiName}>
+              <span>{currentOTLabel}</span>
+              {currentOT.datasource?.mode === "VIRTUAL" && (
+                <Badge tone="ai" mono>
+                  {locale === "en-US" ? "VIRTUAL · Zero-Copy" : "VIRTUAL · 零拷贝"}
+                </Badge>
+              )}
+            </div>
           </div>
           <Badge mono>{t("explorer.kpiFieldsCount", { count: propOrder.length })}</Badge>
         </Card>
@@ -1163,6 +1177,7 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
             />
 
             {drawerTab === "props" && (
+              <>
               <Card className="overflow-hidden">
                 <table className="console-table compact">
                   <tbody>
@@ -1213,6 +1228,11 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
                                   <Badge tone={statusBadgeTone(enumRes.raw)} title={enumRes.raw}>
                                     {enumRes.label}
                                   </Badge>
+                                ) : prop?.type?.base === "timeseries" && val && typeof val === "object" ? (
+                                  <Badge tone="blue" mono>
+                                    {String((val as Record<string, unknown>).seriesId ?? k)}
+                                    {(val as Record<string, unknown>).unit ? ` · ${String((val as Record<string, unknown>).unit)}` : ""}
+                                  </Badge>
                                 ) : (
                                   <span className="font-mono-num">{formatCellValue(val)}</span>
                                 )}
@@ -1230,6 +1250,30 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
                   </tbody>
                 </table>
               </Card>
+              {propOrder
+                .filter((k) => currentOT.properties[k]?.type?.base === "timeseries" && !(selectedObj.__redacted ?? []).includes(k))
+                .map((k) => {
+                  const prop = currentOT.properties[k];
+                  return (
+                    <Card key={`ts-${k}`} className="mt-3 p-3">
+                      <div className="text-[12.5px] font-semibold mb-1">
+                        {resolveLabel(prop, locale, k)}{" "}
+                        <span className="font-mono-num text-[11px] font-normal" style={{ color: "var(--text-muted)" }}>
+                          ({k})
+                        </span>
+                      </div>
+                      <TimeSeriesInlineChart
+                        session={session}
+                        objectType={selectedObj.type}
+                        pk={selectedObj.pk}
+                        property={k}
+                        defaultUnit={prop?.timeseries?.defaultUnit}
+                        defaultInterval={prop?.timeseries?.defaultInterval}
+                      />
+                    </Card>
+                  );
+                })}
+              </>
             )}
 
             {drawerTab === "links" && (

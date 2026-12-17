@@ -335,10 +335,6 @@ func objectSetHash(def *objstore.ObjectSetDef, ob []objstore.OrderBy) string {
 // ObjectSetSearch evaluates a composable ObjectSet AST with full row-level visibility and field redaction.
 func (s *Service) ObjectSetSearch(ctx context.Context, c Caller, req ObjectSetSearchRequest) (*Page, error) {
 	ctx = callerCtx(ctx, c)
-	ss, ok := s.Store.(SetStore)
-	if !ok {
-		return nil, apperr.New(http.StatusNotImplemented, "OBJECT_SET_UNAVAILABLE", "objectSet queries require a SQL store")
-	}
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
 		return nil, err
@@ -346,6 +342,19 @@ func (s *Service) ObjectSetSearch(ctx context.Context, c Caller, req ObjectSetSe
 	expanded, err := s.expandObjectSet(ctx, ont.APIName, &req.ObjectSet, 0, nil)
 	if err != nil {
 		return nil, err
+	}
+	if vType, vWhere, isVirt := extractSimpleVirtualObjectSet(ont, expanded); isVirt {
+		return s.Search(ctx, c, vType, SearchRequest{
+			Where:           vWhere,
+			OrderBy:         req.OrderBy,
+			PageSize:        req.PageSize,
+			PageToken:       req.PageToken,
+			OntologyVersion: req.OntologyVersion,
+		})
+	}
+	ss, ok := s.Store.(SetStore)
+	if !ok {
+		return nil, apperr.New(http.StatusNotImplemented, "OBJECT_SET_UNAVAILABLE", "objectSet queries require a SQL store")
 	}
 	var sortFields []string
 	for _, ob := range req.OrderBy {
@@ -398,10 +407,6 @@ func (s *Service) ObjectSetSearch(ctx context.Context, c Caller, req ObjectSetSe
 // ObjectSetAggregate computes metrics over a composable ObjectSet AST.
 func (s *Service) ObjectSetAggregate(ctx context.Context, c Caller, req ObjectSetAggregateRequest) (*AggregateResult, error) {
 	ctx = callerCtx(ctx, c)
-	ss, ok := s.Store.(SetStore)
-	if !ok {
-		return nil, apperr.New(http.StatusNotImplemented, "OBJECT_SET_UNAVAILABLE", "objectSet queries require a SQL store")
-	}
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
 		return nil, err
@@ -409,6 +414,19 @@ func (s *Service) ObjectSetAggregate(ctx context.Context, c Caller, req ObjectSe
 	expanded, err := s.expandObjectSet(ctx, ont.APIName, &req.ObjectSet, 0, nil)
 	if err != nil {
 		return nil, err
+	}
+	if vType, vWhere, isVirt := extractSimpleVirtualObjectSet(ont, expanded); isVirt {
+		return s.Aggregate(ctx, c, vType, AggregateRequest{
+			Where:           vWhere,
+			GroupBy:         req.GroupBy,
+			Metrics:         req.Metrics,
+			Limit:           req.Limit,
+			OntologyVersion: req.OntologyVersion,
+		})
+	}
+	ss, ok := s.Store.(SetStore)
+	if !ok {
+		return nil, apperr.New(http.StatusNotImplemented, "OBJECT_SET_UNAVAILABLE", "objectSet queries require a SQL store")
 	}
 	extraFields := append([]string(nil), req.GroupBy...)
 	for _, m := range req.Metrics {

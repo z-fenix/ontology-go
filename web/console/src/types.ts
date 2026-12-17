@@ -14,6 +14,7 @@ export type BaseType =
   | "geopoint"
   | "vector"
   | "attachment"
+  | "timeseries"
   | "array"
   | "struct";
 
@@ -142,11 +143,22 @@ export interface Property {
   derived?: DerivedSpec;
   fields?: Record<string, StructField>;
   fieldOrder?: string[];
+  timeseries?: {
+    connector?: string;
+    endpoint?: string;
+    table?: string;
+    functionRef?: string;
+    defaultUnit?: string;
+    defaultInterval?: string;
+  };
 }
 
 export interface Datasource {
   connector: string;
   table: string;
+  mode?: "MATERIALIZED" | "VIRTUAL" | string;
+  endpoint?: string;
+  itemsPath?: string;
   timestampColumn?: string;
   conflictStrategy?: string;
   columnMapping?: Record<string, string>;
@@ -297,16 +309,28 @@ export interface FunctionParam {
   fieldOrder?: string[];
 }
 
+export interface LLMFunctionSpec {
+  model?: { provider?: string; name?: string; temperature?: number; maxTokens?: number };
+  prompt: { system?: string; template: string; contextMaxHops?: number; contextMaxTokens?: number };
+  allowedTools?: string[];
+  outputSchema?: Record<string, unknown>;
+  maxRetries?: number;
+  promptVersion?: string;
+}
+
 export interface FunctionType {
   rid?: string;
   apiName: string;
+  kind?: "runtime" | "llm" | string;
   displayName?: string;
   description?: string;
   i18n?: I18nMap;
   parameters: Record<string, FunctionParam>;
   paramOrder: string[];
   output: { type: FunctionDataType; fields?: Record<string, StructField>; fieldOrder?: string[] };
-  function: { runtime: string; ref: string; webhooks?: string[] };
+  function?: { runtime: string; ref: string; webhooks?: string[] };
+  expression?: string;
+  llm?: LLMFunctionSpec;
   webhooks?: string[];
   ai?: { exposeToAgents?: boolean; agentHint?: string };
 }
@@ -780,4 +804,150 @@ export interface ActionRunRecord {
   ontologyVersion?: number;
   createdAt: string;
   updatedAt?: string;
+}
+
+// ---------- AIP Logic, AIP Evals, Quotas & External Timeseries Federation ----------
+
+export interface LogicToolTrace {
+  tool: string;
+  input?: Record<string, unknown>;
+  output?: unknown;
+  isError?: boolean;
+}
+
+export interface LogicExecuteResult {
+  function: string;
+  ontology: string;
+  ontologyVersion: number;
+  providerMode: "live" | "replay" | string;
+  provider: string;
+  model: string;
+  promptVersion?: string;
+  output: unknown;
+  toolTrace?: LogicToolTrace[];
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number;
+  costCny: number;
+  latencyMs: number;
+  attempts: number;
+}
+
+export interface EvalCaseResult {
+  caseId: string;
+  description?: string;
+  passed: boolean;
+  score: number;
+  latencyMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  costCny: number;
+  providerMode: string;
+  output?: unknown;
+  toolTrace?: LogicToolTrace[];
+  failures?: string[];
+  rubricDetails?: Array<{ name: string; passed: boolean; weight: number; reason?: string }>;
+}
+
+export interface EvalSuite {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  name: string;
+  description?: string;
+  targetKind: string;
+  targetName: string;
+  promptVersion?: string;
+  cases: Array<{ id: string; description?: string; parameters?: Record<string, unknown> }>;
+}
+
+export interface EvalRun {
+  id: string;
+  orgId?: string;
+  suiteId?: string;
+  suiteName: string;
+  ontology: string;
+  targetName: string;
+  providerMode: string;
+  model?: string;
+  promptVersion?: string;
+  status: "PASSED" | "FAILED" | "ERROR" | string;
+  totalCases: number;
+  passedCases: number;
+  passRate: number;
+  avgScore: number;
+  p95LatencyMs: number;
+  totalTokens: number;
+  totalCostCny: number;
+  results: EvalCaseResult[];
+  triggeredBy?: string;
+  createdAt: string;
+}
+
+export interface QuotaPolicy {
+  id: string;
+  orgId?: string;
+  scopeKind: "ORG" | "USER" | "LOGIC_FUNCTION";
+  scopeId: string;
+  dailyTokenLimit: number;
+  monthlyTokenLimit: number;
+  dailyCostLimitCny: number;
+  monthlyCostLimitCny: number;
+  enabled: boolean;
+  updatedAt?: string;
+}
+
+export interface UsageBucket {
+  key: string;
+  calls: number;
+  totalTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  costCny: number;
+}
+
+export interface UsageRecord {
+  id: number;
+  actorId: string;
+  ontology?: string;
+  sourceKind: string;
+  logicFunction?: string;
+  provider: string;
+  model: string;
+  providerMode: string;
+  inputTokens: number;
+  outputTokens: number;
+  costCny: number;
+  latencyMs: number;
+  createdAt: string;
+}
+
+export interface UsageSummary {
+  orgId: string;
+  windowDays: number;
+  totalCalls: number;
+  totalTokens: number;
+  totalCostCny: number;
+  byActor: UsageBucket[];
+  byFunction: UsageBucket[];
+  recent: UsageRecord[];
+}
+
+export interface TimeSeriesPoint {
+  ts: string;
+  value: number;
+  quality?: string;
+}
+
+export interface TimeSeriesPointsResult {
+  objectType: string;
+  pk: string;
+  property: string;
+  seriesId: string;
+  source: string;
+  unit?: string;
+  interval?: string;
+  agg?: string;
+  ontologyVersion: number;
+  points: TimeSeriesPoint[];
 }

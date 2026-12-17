@@ -16,6 +16,7 @@ const (
 	TGeoPoint   BaseType = "geopoint"
 	TVector     BaseType = "vector"
 	TAttachment BaseType = "attachment"
+	TTimeSeries BaseType = "timeseries"
 	TArray      BaseType = "array"
 	TStruct     BaseType = "struct"
 )
@@ -182,13 +183,16 @@ const (
 
 // Connector is a named source system declared in ontology.yaml.
 type Connector struct {
-	Kind   string `yaml:"kind" json:"kind"` // postgres | mysql | kafka | s3_parquet
-	DSNRef string `yaml:"dsnRef,omitempty" json:"dsnRef,omitempty"`
-	Topic  string `yaml:"topic,omitempty" json:"topic,omitempty"`
-	Group  string `yaml:"group,omitempty" json:"group,omitempty"`
-	Bucket string `yaml:"bucket,omitempty" json:"bucket,omitempty"`
-	Prefix string `yaml:"prefix,omitempty" json:"prefix,omitempty"`
-	Region string `yaml:"region,omitempty" json:"region,omitempty"`
+	Kind          string            `yaml:"kind" json:"kind"` // postgres | mysql | kafka | s3_parquet | rest | timeseries_http
+	DSNRef        string            `yaml:"dsnRef,omitempty" json:"dsnRef,omitempty"`
+	BaseURL       string            `yaml:"baseUrl,omitempty" json:"baseUrl,omitempty"`
+	AuthSecretRef string            `yaml:"authSecretRef,omitempty" json:"authSecretRef,omitempty"`
+	Headers       map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
+	Topic         string            `yaml:"topic,omitempty" json:"topic,omitempty"`
+	Group         string            `yaml:"group,omitempty" json:"group,omitempty"`
+	Bucket        string            `yaml:"bucket,omitempty" json:"bucket,omitempty"`
+	Prefix        string            `yaml:"prefix,omitempty" json:"prefix,omitempty"`
+	Region        string            `yaml:"region,omitempty" json:"region,omitempty"`
 }
 
 // ValueType is a reusable constrained semantic type.
@@ -256,6 +260,16 @@ type DerivedOperand struct {
 	Literal  any    `yaml:"literal,omitempty" json:"literal,omitempty"`
 }
 
+// TimeSeriesConfig declares external timeseries federation routing on a `timeseries` property.
+type TimeSeriesConfig struct {
+	Connector       string `yaml:"connector,omitempty" json:"connector,omitempty"`
+	Endpoint        string `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
+	Table           string `yaml:"table,omitempty" json:"table,omitempty"`
+	FunctionRef     string `yaml:"functionRef,omitempty" json:"functionRef,omitempty"`
+	DefaultUnit     string `yaml:"defaultUnit,omitempty" json:"defaultUnit,omitempty"`
+	DefaultInterval string `yaml:"defaultInterval,omitempty" json:"defaultInterval,omitempty"`
+}
+
 // Property of an object type or interface type.
 type Property struct {
 	APIName           string                  `json:"apiName"`
@@ -276,6 +290,7 @@ type Property struct {
 	Derived           *DerivedSpec            `json:"derived,omitempty"`
 	Fields            map[string]*StructField `json:"fields,omitempty"`
 	FieldOrder        []string                `json:"fieldOrder,omitempty"`
+	TimeSeries        *TimeSeriesConfig       `json:"timeseries,omitempty"`
 	Column            string                  `json:"column"`
 	Pos               SourcePos               `json:"-"`
 }
@@ -305,9 +320,27 @@ type InterfaceType struct {
 	Pos           SourcePos            `json:"-"`
 }
 
+// DatasourceMode selects materialized sync (default) vs zero-copy federated query push-down.
+type DatasourceMode string
+
+const (
+	DatasourceModeMaterialized DatasourceMode = "MATERIALIZED"
+	DatasourceModeVirtual      DatasourceMode = "VIRTUAL"
+)
+
+func (m DatasourceMode) Effective() DatasourceMode {
+	if m == DatasourceModeVirtual {
+		return DatasourceModeVirtual
+	}
+	return DatasourceModeMaterialized
+}
+
 type Datasource struct {
 	Connector        string            `json:"connector"`
 	Table            string            `json:"table"`
+	Mode             DatasourceMode    `json:"mode,omitempty"`
+	Endpoint         string            `json:"endpoint,omitempty"`
+	ItemsPath        string            `json:"itemsPath,omitempty"`
 	ColumnMapping    map[string]string `json:"columnMapping,omitempty"`
 	ConflictStrategy ConflictStrategy  `json:"conflictStrategy"`
 	TimestampColumn  string            `json:"timestampColumn,omitempty"`
@@ -376,6 +409,16 @@ type VirtualLink struct {
 
 // IsVirtual reports whether ot is a synthesized read-only virtual object type (no physical obj.* table).
 func (ot *ObjectType) IsVirtual() bool { return ot != nil && ot.Virtual != nil }
+
+// IsVirtualTable reports whether ot is backed by a zero-copy federated external datasource (mode: VIRTUAL).
+func (ot *ObjectType) IsVirtualTable() bool {
+	return ot != nil && ot.Datasource != nil && ot.Datasource.Mode.Effective() == DatasourceModeVirtual
+}
+
+// HasMaterializedTable reports whether ot has a physical PostgreSQL table in schema obj.
+func (ot *ObjectType) HasMaterializedTable() bool {
+	return ot != nil && !ot.IsVirtual() && !ot.IsVirtualTable()
+}
 
 // IsVirtual reports whether lt is a synthesized read-only virtual link type (no physical link table).
 func (lt *LinkType) IsVirtual() bool { return lt != nil && lt.Virtual != nil }

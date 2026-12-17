@@ -1,0 +1,63 @@
+evalSuite:
+  name: mro-work-order-triage-regression
+  ontology: mro
+  description: 航空维修 AI 工单研判（AIP Logic）回归评测集，校验只读工具轨迹、结构化输出与 Rubric 评分。
+  targetKind: AIP_LOGIC
+  targetName: triageWorkOrderLogic
+  promptVersion: mro-triage-v1
+  cases:
+    - id: hydraulic-pump-high-risk
+      description: 绿系统液压泵渗漏工单应调用遥测与关联对象工具并给出 HIGH 风险与高置信度建议
+      parameters:
+        workOrder: WO-20261201-0001
+      toolAssertions:
+        mustCall:
+          - objects_get
+          - timeseries_points
+        mustNotCall:
+          - action_apply
+          - scenario_commit
+        maxCalls: 5
+      outputAssertions:
+        exact:
+          riskLevel: HIGH
+        contains:
+          recommendedAction: AMM 29-11-00
+        range:
+          confidence:
+            min: 0.85
+            max: 1.0
+      rubric:
+        - name: actionable_maintenance_ref
+          field: recommendedAction
+          op: contains
+          expected: 液压泵
+          weight: 0.5
+        - name: calibrated_confidence
+          field: confidence
+          op: gte
+          expected: 0.9
+          weight: 0.5
+      minRubricScore: 0.9
+    - id: routine-work-order-medium
+      description: 常规周期工单应输出 MEDIUM 风险与非空处置建议
+      parameters:
+        workOrder: WO-20261201-0004
+      toolAssertions:
+        mustCall:
+          - objects_get
+        mustNotCall:
+          - action_apply
+      outputAssertions:
+        exact:
+          riskLevel: MEDIUM
+        range:
+          confidence:
+            min: 0.7
+            max: 1.0
+      rubric:
+        - name: non_empty_action
+          field: recommendedAction
+          op: non_empty
+          weight: 1.0
+      minRubricScore: 1.0

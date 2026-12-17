@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/big"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,7 +20,7 @@ var ErrInvalidValue = errors.New("invalid property value")
 
 func isJSONType(t spec.TypeRef) bool {
 	switch t.Base {
-	case spec.TArray, spec.TStruct:
+	case spec.TArray, spec.TStruct, spec.TTimeSeries:
 		return true
 	}
 	return false
@@ -196,6 +197,38 @@ func encodeValue(p *spec.Property, v any) (any, error) {
 			return nil, fmt.Errorf("%w: property %q: %v", ErrInvalidValue, p.APIName, err)
 		}
 		b, err := json.Marshal(m)
+		if err != nil {
+			return nil, fmt.Errorf("%w: property %q: %v", ErrInvalidValue, p.APIName, err)
+		}
+		return string(b), nil
+	case spec.TTimeSeries:
+		var ptr map[string]any
+		switch x := v.(type) {
+		case string:
+			trimmed := strings.TrimSpace(x)
+			if trimmed == "" {
+				return nil, fmt.Errorf("%w: property %q timeseries seriesId must be non-empty", ErrInvalidValue, p.APIName)
+			}
+			if strings.HasPrefix(trimmed, "{") {
+				var decoded map[string]any
+				if err := json.Unmarshal([]byte(trimmed), &decoded); err == nil {
+					if sid, _ := decoded["seriesId"].(string); strings.TrimSpace(sid) != "" {
+						ptr = decoded
+						break
+					}
+				}
+			}
+			ptr = map[string]any{"seriesId": trimmed}
+		case map[string]any:
+			sid, _ := x["seriesId"].(string)
+			if strings.TrimSpace(sid) == "" {
+				return nil, fmt.Errorf("%w: property %q timeseries pointer requires non-empty seriesId", ErrInvalidValue, p.APIName)
+			}
+			ptr = x
+		default:
+			return nil, invalid(p, v, "timeseries pointer object or seriesId string")
+		}
+		b, err := json.Marshal(ptr)
 		if err != nil {
 			return nil, fmt.Errorf("%w: property %q: %v", ErrInvalidValue, p.APIName, err)
 		}

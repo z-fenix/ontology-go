@@ -30,6 +30,9 @@ func LoadFS(fsys fs.FS, displayRoot string) ([]*File, Diagnostics) {
 			return err
 		}
 		if d.IsDir() {
+			if p != "." && (d.Name() == "evals" || d.Name() == "skills") {
+				return fs.SkipDir
+			}
 			return nil
 		}
 		switch strings.ToLower(path.Ext(p)) {

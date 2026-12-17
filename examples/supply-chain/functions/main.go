@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math"
@@ -397,7 +398,11 @@ func main() {
 	srv := functionsdk.NewServer(functionsdk.Options{Token: os.Getenv("ONTO_FUNCTION_RUNTIME_TOKEN")})
 	registerHandlers(srv)
 
-	httpSrv := &http.Server{Addr: addr, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/virtual/carrier-rates", handleVirtualCarrierRates)
+	mux.Handle("/", srv.Handler())
+
+	httpSrv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {
@@ -411,4 +416,16 @@ func main() {
 	shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shut)
+}
+
+func handleVirtualCarrierRates(w http.ResponseWriter, r *http.Request) {
+	items := []map[string]any{
+		{"rate_id": "CR-AIR-001", "carrier_name": "DHL Global Air Express", "lane": "SIN-MEM", "mode": "AIR_EXPRESS", "transit_hours": 26, "spot_rate_usd": 4850.0, "contract_margin_pct": 16.4},
+		{"rate_id": "CR-AIR-002", "carrier_name": "FedEx Priority Freight", "lane": "SIN-MEM", "mode": "AIR_EXPRESS", "transit_hours": 30, "spot_rate_usd": 4420.0, "contract_margin_pct": 14.2},
+		{"rate_id": "CR-AIR-003", "carrier_name": "SF International Charter", "lane": "SHA-RTM", "mode": "AIR_CHARTER", "transit_hours": 34, "spot_rate_usd": 5290.0, "contract_margin_pct": 19.0},
+		{"rate_id": "CR-OCN-004", "carrier_name": "Maersk Fast-Track Ocean", "lane": "SHA-RTM", "mode": "OCEAN_FAST", "transit_hours": 360, "spot_rate_usd": 1780.0, "contract_margin_pct": 21.5},
+		{"rate_id": "CR-RAIL-005", "carrier_name": "CR Express Eurasia Rail", "lane": "SHA-FRA", "mode": "RAIL", "transit_hours": 288, "spot_rate_usd": 2450.0, "contract_margin_pct": 17.8},
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
 }

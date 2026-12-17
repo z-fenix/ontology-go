@@ -56,6 +56,7 @@ func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 		newFGACmd(stdout, stderr),
 		newSDKCmd(stdout, stderr),
 		newOpenAPICmd(stdout, stderr),
+		newEvalCmd(stdout, stderr),
 		&cobra.Command{
 			Use:   "version",
 			Short: "Print version",

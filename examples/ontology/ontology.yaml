@@ -11,3 +11,4 @@ ontology:
       description: Fleet maintenance, repair, overhaul, work orders, technicians, and parts ontology
   connectors:
     mro_db: { kind: postgres, dsnRef: "vault://mro/db" }
+    telemetry_api: { kind: timeseries_http, baseUrl: "http://mro-functions:9101" }

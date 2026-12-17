@@ -484,7 +484,9 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                   {resolveDescription(currentOT, locale) ? `${resolveDescription(currentOT, locale)} · ` : ""}
                   <span className="font-mono-num">
                     PK: {currentOT.primaryKey}
-                    {currentOT.datasource ? ` · ${currentOT.datasource.connector}.${currentOT.datasource.table}` : ""}
+                    {currentOT.datasource
+                      ? ` · ${currentOT.datasource.mode === "VIRTUAL" ? "[VIRTUAL] " : ""}${currentOT.datasource.connector}.${currentOT.datasource.table}`
+                      : ""}
                   </span>
                 </>
               ) : (
@@ -944,8 +946,37 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
             <CardHeader
               title={<><Sparkles size={15} style={{ color: "var(--ai)" }} /> {resolveLabel(currentFunction, locale, currentFunction.apiName)}</>}
               subtitle={resolveDescription(currentFunction, locale)}
-              action={<Badge tone="green" mono>{currentFunction.function.runtime}:{currentFunction.function.ref}</Badge>}
+              action={
+                currentFunction.kind === "llm" || currentFunction.llm ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge tone="ai" mono>AIP Logic (LLM)</Badge>
+                    {currentFunction.llm?.model?.name && <Badge tone="blue" mono>{currentFunction.llm.model.name}</Badge>}
+                    {currentFunction.llm?.promptVersion && <Badge tone="neutral" mono>{currentFunction.llm.promptVersion}</Badge>}
+                  </div>
+                ) : currentFunction.expression ? (
+                  <Badge tone="blue" mono>CEL expression</Badge>
+                ) : (
+                  <Badge tone="green" mono>{currentFunction.function?.runtime}:{currentFunction.function?.ref}</Badge>
+                )
+              }
             />
+            {currentFunction.llm && (
+              <CardBody className="border-b space-y-2 text-xs" style={{ borderColor: "var(--border-subtle)" }}>
+                <div className="font-mono-num rounded p-2.5" style={{ background: "var(--bg-surface-muted)" }}>
+                  {currentFunction.llm.prompt.template}
+                </div>
+                {currentFunction.llm.allowedTools && currentFunction.llm.allowedTools.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span style={{ color: "var(--text-muted)" }}>
+                      {isEn ? "Read-only tools:" : "只读工具白名单:"}
+                    </span>
+                    {currentFunction.llm.allowedTools.map((tl) => (
+                      <Badge key={tl} tone="green" mono>{tl}</Badge>
+                    ))}
+                  </div>
+                )}
+              </CardBody>
+            )}
             <table className="console-table">
               <thead>
                 <tr>

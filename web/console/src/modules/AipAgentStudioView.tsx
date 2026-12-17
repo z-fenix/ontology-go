@@ -33,6 +33,7 @@ import {
   type AgentSession,
   type SessionConfig,
 } from "../api";
+import { AIEngineeringPanel } from "../components/AIEngineeringPanel";
 import { MarkdownContent } from "../components/MarkdownContent";
 import {
   Badge,
@@ -77,6 +78,7 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
   const [streaming, setStreaming] = useState("");
   const [thinking, setThinking] = useState("");
   const [showThinking, setShowThinking] = useState(false);
+  const [studioTab, setStudioTab] = useState<"chat" | "logic" | "evals" | "quotas">("chat");
   const [rightTab, setRightTab] = useState<"skills" | "approvals" | "hooks">("skills");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -221,9 +223,35 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
   }
 
   const rootSessions = sessions.filter((s) => !s.parentSessionId);
+  const llmCount = Object.values(ontology.functionTypes ?? {}).filter((f) => f.kind === "llm" || Boolean(f.llm)).length;
+  const isEn = locale === "en-US";
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-[240px_1fr_300px] flex-1 min-h-0 overflow-hidden">
+    <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
+      {/* Top Studio Mode Switcher: Conversational Agent | AIP Logic | AIP Evals | Quotas & Usage */}
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 px-5 py-2 border-b shrink-0"
+        style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+      >
+        <SegmentedControl
+          value={studioTab}
+          onChange={(v) => setStudioTab(v as "chat" | "logic" | "evals" | "quotas")}
+          options={[
+            { value: "chat", label: isEn ? "Agent Chat" : "智能体对话" },
+            { value: "logic", label: isEn ? `AIP Logic (${llmCount})` : `AIP Logic 函数 (${llmCount})` },
+            { value: "evals", label: isEn ? "AIP Evals" : "AIP 评测回归" },
+            { value: "quotas", label: isEn ? "Quotas & Usage" : "配额与费用账本" },
+          ]}
+        />
+        <span className="text-[11.5px] font-mono-num" style={{ color: "var(--text-muted)" }}>
+          {ontDisplayName} · v{ontology.version}
+        </span>
+      </div>
+
+      {studioTab !== "chat" ? (
+        <AIEngineeringPanel ontology={ontology} session={session} section={studioTab} />
+      ) : (
+      <div className="grid grid-cols-1 lg:grid-cols-[240px_1fr_300px] flex-1 min-h-0 overflow-hidden">
       {/* LEFT COLUMN: Sessions & Anchored Ontology Context */}
       <aside
         className="flex flex-col p-3 gap-3 overflow-hidden"
@@ -670,6 +698,8 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
           )}
         </div>
       </aside>
+    </div>
+      )}
     </div>
   );
 }

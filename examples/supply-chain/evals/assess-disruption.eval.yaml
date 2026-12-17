@@ -1,0 +1,63 @@
+evalSuite:
+  name: supply-chain-disruption-eval
+  ontology: supply_chain
+  description: 供应链断链研判（AIP Logic）确定性回归评测集，校验虚拟表查询轨迹与结构化恢复时效输出。
+  targetKind: AIP_LOGIC
+  targetName: assessDisruptionLogic
+  promptVersion: sc-disruption-v1
+  cases:
+    - id: critical-igbt-shortage
+      description: ORD-8801 紧急断料应检索承运商实时运价并输出 CRITICAL 级别与 <= 36h 恢复时效
+      parameters:
+        order: ORD-8801
+      toolAssertions:
+        mustCall:
+          - objects_get
+          - objects_search
+        mustNotCall:
+          - action_apply
+        maxCalls: 4
+      outputAssertions:
+        exact:
+          severity: CRITICAL
+        contains:
+          recommendedLane: Air
+        range:
+          estimatedRecoveryHours:
+            min: 1
+            max: 36
+          confidence:
+            min: 0.85
+            max: 1.0
+      rubric:
+        - name: air_express_selected
+          field: recommendedLane
+          op: contains
+          expected: Express
+          weight: 0.5
+        - name: fast_recovery
+          field: estimatedRecoveryHours
+          op: lte
+          expected: 30
+          weight: 0.5
+      minRubricScore: 0.9
+    - id: standard-order-eval
+      description: 常规供应订单应输出合理恢复时效与高置信度
+      parameters:
+        order: ORD-8802
+      toolAssertions:
+        mustCall:
+          - objects_get
+      outputAssertions:
+        exact:
+          severity: MEDIUM
+        range:
+          confidence:
+            min: 0.75
+            max: 1.0
+      rubric:
+        - name: lane_specified
+          field: recommendedLane
+          op: non_empty
+          weight: 1.0
+      minRubricScore: 1.0

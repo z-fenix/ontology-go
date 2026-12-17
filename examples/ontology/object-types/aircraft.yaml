@@ -54,6 +54,17 @@ objectType:
       i18n:
         zh-CN: { displayName: 基地机场 }
         en-US: { displayName: Base Airport }
+    engineEgtSeries:
+      type: timeseries
+      displayName: 发动机排气温度时序 (EGT)
+      i18n:
+        zh-CN: { displayName: 发动机排气温度时序 (EGT) }
+        en-US: { displayName: Engine EGT Telemetry }
+      timeseries:
+        connector: telemetry_api
+        endpoint: /telemetry/points
+        defaultUnit: "°C"
+        defaultInterval: 15m
   datasource:
     connector: mro_db
     table: public.aircraft

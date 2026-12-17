@@ -52,13 +52,17 @@ type rawProperty struct {
 	Sensitivity       string       `yaml:"sensitivity"`
 	Markings          []string     `yaml:"markings"`
 	VisibleToRelation string       `yaml:"visibleToRelation"`
-	DerivedFrom       string       `yaml:"derivedFrom"`
-	Derived           *DerivedSpec `yaml:"derived"`
+	DerivedFrom       string            `yaml:"derivedFrom"`
+	Derived           *DerivedSpec      `yaml:"derived"`
+	TimeSeries        *TimeSeriesConfig `yaml:"timeseries"`
 }
 
 type rawDatasource struct {
 	Connector        string            `yaml:"connector"`
 	Table            string            `yaml:"table"`
+	Mode             string            `yaml:"mode"`
+	Endpoint         string            `yaml:"endpoint"`
+	ItemsPath        string            `yaml:"itemsPath"`
 	ColumnMapping    map[string]string `yaml:"columnMapping"`
 	ConflictStrategy string            `yaml:"conflictStrategy"`
 	TimestampColumn  string            `yaml:"timestampColumn"`
@@ -191,6 +195,7 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 	for _, l := range c.functionTypes {
 		c.compileFunctionType(l)
 	}
+	c.checkTimeSeriesProperties()
 	for _, l := range c.actionTypes {
 		c.compileActionType(l)
 	}
@@ -605,7 +610,7 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 		if e.val.Kind == yaml.ScalarNode { // shorthand: `name: string`
 			rp.Type = e.val.Value
 		} else {
-			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "type", "required", "unique", "codeRule", "sharedProperty", "valueType", "constraints", "sensitivity", "markings", "visibleToRelation", "derivedFrom", "derived", "fields")
+			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "type", "required", "unique", "codeRule", "sharedProperty", "valueType", "constraints", "sensitivity", "markings", "visibleToRelation", "derivedFrom", "derived", "fields", "timeseries")
 			if !c.decode(f, e.val, &rp, pp) {
 				continue
 			}
@@ -625,6 +630,7 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 			VisibleToRelation: rp.VisibleToRelation,
 			DerivedFrom:       rp.DerivedFrom,
 			Derived:           rp.Derived,
+			TimeSeries:        rp.TimeSeries,
 			Pos:               posOf(f, e.key),
 		}
 		hasSharedType := c.resolveSharedProperty(f, e.val, pp, &rp, prop)
@@ -678,6 +684,14 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 			if prop.Unique && prop.IsDerived() {
 				c.errf("OT019", fieldPos(f, e.val, "unique"), pp+".unique", "derived property %q cannot declare unique: true", name)
 			}
+			if prop.TimeSeries != nil && prop.Type.Base != TTimeSeries {
+				c.errf("OT029", fieldPos(f, e.val, "timeseries"), pp+".timeseries", "timeseries config can only be declared on type timeseries; got %s", prop.Type)
+			}
+			if prop.Type.Base == TTimeSeries && prop.TimeSeries != nil && prop.TimeSeries.Connector != "" {
+				if _, ok := c.out.Connectors[prop.TimeSeries.Connector]; !ok {
+					c.errf("OT029", fieldPos(f, e.val, "timeseries"), pp+".timeseries.connector", "timeseries connector %q is not declared in ontology.connectors%s", prop.TimeSeries.Connector, didYouMean(prop.TimeSeries.Connector, keys(c.out.Connectors)))
+				}
+			}
 		} else if e.val.Kind == yaml.MappingNode && fieldNode(e.val, "fields") != nil {
 			c.errf("OT020", fieldPos(f, e.val, "fields"), pp+".fields", "fields can only be declared when type is struct")
 		}
@@ -706,10 +720,21 @@ func (c *compiler) compileDatasource(f string, n *yaml.Node, p string, ot *Objec
 	}
 	dn := fieldNode(n, "datasource")
 	dp := p + ".datasource"
-	c.checkKeys(f, dn, dp, "connector", "table", "columnMapping", "conflictStrategy", "timestampColumn")
+	c.checkKeys(f, dn, dp, "connector", "table", "mode", "endpoint", "itemsPath", "columnMapping", "conflictStrategy", "timestampColumn")
+	mode := DatasourceMode(strings.ToUpper(strings.TrimSpace(rd.Mode)))
+	if mode == "" {
+		mode = DatasourceModeMaterialized
+	}
+	if mode != DatasourceModeMaterialized && mode != DatasourceModeVirtual {
+		c.errf("OT028", fieldPos(f, dn, "mode"), dp+".mode", "datasource.mode must be MATERIALIZED or VIRTUAL; got %q", rd.Mode)
+		mode = DatasourceModeMaterialized
+	}
 	ds := &Datasource{
 		Connector:        rd.Connector,
 		Table:            rd.Table,
+		Mode:             mode,
+		Endpoint:         strings.TrimSpace(rd.Endpoint),
+		ItemsPath:        strings.TrimSpace(rd.ItemsPath),
 		ColumnMapping:    rd.ColumnMapping,
 		ConflictStrategy: ConflictStrategy(rd.ConflictStrategy),
 		TimestampColumn:  rd.TimestampColumn,
@@ -720,10 +745,17 @@ func (c *compiler) compileDatasource(f string, n *yaml.Node, p string, ot *Objec
 	if ds.ConflictStrategy != ApplyUserEdits && ds.ConflictStrategy != MostRecentValue {
 		c.errf("G005", fieldPos(f, dn, "conflictStrategy"), dp+".conflictStrategy", "conflictStrategy must be APPLY_USER_EDITS or MOST_RECENT_VALUE; got %q", ds.ConflictStrategy)
 	}
-	if _, ok := c.out.Connectors[ds.Connector]; !ok {
+	conn, connOK := c.out.Connectors[ds.Connector]
+	if !connOK {
 		c.errf("OT005", fieldPos(f, dn, "connector"), dp+".connector", "connector %q is not declared in ontology.connectors%s", ds.Connector, didYouMean(ds.Connector, keys(c.out.Connectors)))
+	} else if ds.Mode == DatasourceModeVirtual {
+		switch strings.ToLower(strings.TrimSpace(conn.Kind)) {
+		case "postgres", "mysql", "rest":
+		default:
+			c.errf("OT028", fieldPos(f, dn, "mode"), dp+".mode", "datasource.mode VIRTUAL only supports postgres, mysql, or rest connectors; got %q", conn.Kind)
+		}
 	}
-	if ds.Table == "" {
+	if ds.Table == "" && ds.Endpoint == "" {
 		c.errf("G005", posOf(f, dn), dp+".table", "datasource.table is required")
 	}
 	if ds.ConflictStrategy == MostRecentValue && ds.TimestampColumn == "" {
@@ -739,6 +771,27 @@ func (c *compiler) compileDatasource(f string, n *yaml.Node, p string, ot *Objec
 		}
 	}
 	ot.Datasource = ds
+}
+
+func (c *compiler) checkTimeSeriesProperties() {
+	for _, otName := range keys(c.out.ObjectTypes) {
+		ot := c.out.ObjectTypes[otName]
+		if ot == nil {
+			continue
+		}
+		for _, propName := range ot.PropertyOrder {
+			p := ot.Properties[propName]
+			if p == nil || p.TimeSeries == nil {
+				continue
+			}
+			pp := "objectTypes." + otName + ".properties." + propName + ".timeseries"
+			if p.TimeSeries.FunctionRef != "" {
+				if c.out.FunctionTypes[p.TimeSeries.FunctionRef] == nil {
+					c.errf("OT029", p.Pos, pp+".functionRef", "timeseries functionRef %q is not a declared functionType%s", p.TimeSeries.FunctionRef, didYouMean(p.TimeSeries.FunctionRef, keys(c.out.FunctionTypes)))
+				}
+			}
+		}
+	}
 }
 
 func (c *compiler) assignColumns(p string, ot *ObjectType) {
