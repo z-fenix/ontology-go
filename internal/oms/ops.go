@@ -7,22 +7,27 @@ import (
 
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // OntologySummary describes one registered ontology in oms.ontology.
 type OntologySummary struct {
+	OrgID         string    `json:"orgId,omitempty"`
 	APIName       string    `json:"apiName"`
 	DisplayName   string    `json:"displayName"`
+	Shared        bool      `json:"shared,omitempty"`
 	ActiveVersion *int64    `json:"activeVersion,omitempty"`
 	CreatedAt     time.Time `json:"createdAt"`
 }
 
-// ListOntologies returns all registered ontologies ordered by api_name.
+// ListOntologies returns all registered ontologies visible to the active org (owned or shared) ordered by api_name.
 func (s *Store) ListOntologies(ctx context.Context) ([]OntologySummary, error) {
+	orgID := tenant.OrgFrom(ctx)
 	rows, err := s.db.Query(ctx, `
-SELECT api_name, display_name, active_version, created_at
+SELECT org_id, api_name, display_name, shared, active_version, created_at
 FROM oms.ontology
-ORDER BY api_name`)
+WHERE org_id = $1 OR shared = true
+ORDER BY api_name, (org_id = $1) DESC`, orgID)
 	if err != nil {
 		return nil, err
 	}
@@ -30,7 +35,7 @@ ORDER BY api_name`)
 	out := []OntologySummary{}
 	for rows.Next() {
 		var o OntologySummary
-		if err := rows.Scan(&o.APIName, &o.DisplayName, &o.ActiveVersion, &o.CreatedAt); err != nil {
+		if err := rows.Scan(&o.OrgID, &o.APIName, &o.DisplayName, &o.Shared, &o.ActiveVersion, &o.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, o)
@@ -195,11 +200,12 @@ func (s *Store) GetOpsStatus(ctx context.Context, ontology string) (*OpsStatus, 
 	st.Writebacks.SideEffectCounts = map[string]int64{}
 	st.Writebacks.RecentAttention = []ActionWritebackSummary{}
 
-	_ = s.db.QueryRow(ctx, `SELECT COALESCE(MAX(id), 0), COUNT(*) FROM edits.outbox WHERE ontology = $1 OR ontology = ''`, ontology).Scan(&st.Outbox.HeadID, &st.Outbox.TotalEvents)
+	orgID := tenant.OrgFrom(ctx)
+	_ = s.db.QueryRow(ctx, `SELECT COALESCE(MAX(id), 0), COUNT(*) FROM edits.outbox WHERE org_id = $1 AND (ontology = $2 OR ontology = '')`, orgID, ontology).Scan(&st.Outbox.HeadID, &st.Outbox.TotalEvents)
 
 	if rows, err := s.db.Query(ctx, `
 SELECT source, cursor_ts, cursor_pk, last_full_sync, last_run_at, last_error, stats
-FROM indexer.sync_state WHERE ontology = $1 ORDER BY source`, ontology); err == nil {
+FROM indexer.sync_state WHERE org_id = $1 AND ontology = $2 ORDER BY source`, orgID, ontology); err == nil {
 		for rows.Next() {
 			var it IndexerSourceStatus
 			var rawStats []byte
@@ -215,7 +221,7 @@ FROM indexer.sync_state WHERE ontology = $1 ORDER BY source`, ontology); err == 
 
 	if rows, err := s.db.Query(ctx, `
 SELECT object_type, cursor_ts, cursor_pk, last_run_at, last_error, mapping_hash
-FROM indexer.search_state WHERE ontology = $1 ORDER BY object_type`, ontology); err == nil {
+FROM indexer.search_state WHERE org_id = $1 AND ontology = $2 ORDER BY object_type`, orgID, ontology); err == nil {
 		for rows.Next() {
 			var it SearchSyncStatus
 			if rows.Scan(&it.ObjectType, &it.CursorTS, &it.CursorPK, &it.LastRunAt, &it.LastError, &it.MappingHash) == nil {
@@ -227,7 +233,7 @@ FROM indexer.search_state WHERE ontology = $1 ORDER BY object_type`, ontology); 
 
 	if rows, err := s.db.Query(ctx, `
 SELECT connector, topic, partition, next_offset, updated_at
-FROM indexer.kafka_offset WHERE ontology = $1 ORDER BY connector, topic, partition`, ontology); err == nil {
+FROM indexer.kafka_offset WHERE org_id = $1 AND ontology = $2 ORDER BY connector, topic, partition`, orgID, ontology); err == nil {
 		for rows.Next() {
 			var it KafkaOffsetStatus
 			if rows.Scan(&it.Connector, &it.Topic, &it.Partition, &it.NextOffset, &it.UpdatedAt) == nil {
@@ -237,7 +243,7 @@ FROM indexer.kafka_offset WHERE ontology = $1 ORDER BY connector, topic, partiti
 		rows.Close()
 	}
 
-	if rows, err := s.db.Query(ctx, `SELECT name, last_id, updated_at FROM authz.sync_cursor WHERE name = $1 OR name = 'fga' ORDER BY name`, "fga:"+ontology); err == nil {
+	if rows, err := s.db.Query(ctx, `SELECT name, last_id, updated_at FROM authz.sync_cursor WHERE org_id = $1 AND (name = $2 OR name = 'fga') ORDER BY name`, orgID, "fga:"+ontology); err == nil {
 		for rows.Next() {
 			var it FGACursorStatus
 			if rows.Scan(&it.Name, &it.LastID, &it.UpdatedAt) == nil {
@@ -248,7 +254,7 @@ FROM indexer.kafka_offset WHERE ontology = $1 ORDER BY connector, topic, partiti
 		rows.Close()
 	}
 
-	if rows, err := s.db.Query(ctx, `SELECT object_type, COUNT(*) FROM authz.derived_tuple WHERE ontology = $1 GROUP BY object_type ORDER BY object_type`, ontology); err == nil {
+	if rows, err := s.db.Query(ctx, `SELECT object_type, COUNT(*) FROM authz.derived_tuple WHERE org_id = $1 AND ontology = $2 GROUP BY object_type ORDER BY object_type`, orgID, ontology); err == nil {
 		for rows.Next() {
 			var ot string
 			var cnt int64
@@ -262,7 +268,7 @@ FROM indexer.kafka_offset WHERE ontology = $1 ORDER BY connector, topic, partiti
 
 	if rows, err := s.db.Query(ctx, `
 SELECT partition_id, last_outbox_id, lease_owner, lease_until, updated_at
-FROM automate.partition_cursor WHERE ontology = $1 ORDER BY partition_id`, ontology); err == nil {
+FROM automate.partition_cursor WHERE org_id = $1 AND ontology = $2 ORDER BY partition_id`, orgID, ontology); err == nil {
 		for rows.Next() {
 			var it AutomatePartitionStatus
 			if rows.Scan(&it.PartitionID, &it.LastOutboxID, &it.LeaseOwner, &it.LeaseUntil, &it.UpdatedAt) == nil {
@@ -273,7 +279,7 @@ FROM automate.partition_cursor WHERE ontology = $1 ORDER BY partition_id`, ontol
 		rows.Close()
 	}
 
-	if rows, err := s.db.Query(ctx, `SELECT status, COUNT(*) FROM automate.run WHERE ontology = $1 GROUP BY status`, ontology); err == nil {
+	if rows, err := s.db.Query(ctx, `SELECT status, COUNT(*) FROM automate.run WHERE org_id = $1 AND ontology = $2 GROUP BY status`, orgID, ontology); err == nil {
 		for rows.Next() {
 			var sname string
 			var cnt int64
@@ -286,7 +292,7 @@ FROM automate.partition_cursor WHERE ontology = $1 ORDER BY partition_id`, ontol
 
 	if rows, err := s.db.Query(ctx, `
 SELECT id, automation, trigger, action_rid, status, error, ran_at
-FROM automate.run WHERE ontology = $1 ORDER BY id DESC LIMIT 20`, ontology); err == nil {
+FROM automate.run WHERE org_id = $1 AND ontology = $2 ORDER BY id DESC LIMIT 20`, orgID, ontology); err == nil {
 		for rows.Next() {
 			var it AutomateRunSummary
 			if rows.Scan(&it.ID, &it.Automation, &it.Trigger, &it.ActionRID, &it.Status, &it.Error, &it.RanAt) == nil {
@@ -297,7 +303,7 @@ FROM automate.run WHERE ontology = $1 ORDER BY id DESC LIMIT 20`, ontology); err
 	}
 
 	if rows, err := s.db.Query(ctx, `
-SELECT status, COUNT(*) FROM edits.action_run WHERE ontology = $1 GROUP BY status`, ontology); err == nil {
+SELECT status, COUNT(*) FROM edits.action_run WHERE org_id = $1 AND ontology = $2 GROUP BY status`, orgID, ontology); err == nil {
 		for rows.Next() {
 			var sname string
 			var cnt int64
@@ -312,8 +318,8 @@ SELECT status, COUNT(*) FROM edits.action_run WHERE ontology = $1 GROUP BY statu
 SELECT s.mode || ':' || s.status, COUNT(*)
 FROM edits.side_effect_run s
 JOIN edits.action_run a ON a.action_rid = s.action_rid
-WHERE a.ontology = $1
-GROUP BY s.mode, s.status`, ontology); err == nil {
+WHERE a.org_id = $1 AND a.ontology = $2
+GROUP BY s.mode, s.status`, orgID, ontology); err == nil {
 		for rows.Next() {
 			var key string
 			var cnt int64
@@ -327,8 +333,8 @@ GROUP BY s.mode, s.status`, ontology); err == nil {
 	if rows, err := s.db.Query(ctx, `
 SELECT action_rid, action_type, actor_id, status, workflow_id, updated_at
 FROM edits.action_run
-WHERE ontology = $1 AND status IN ('WRITEBACK_PENDING', 'FAILED', 'COMPENSATING', 'COMPENSATED')
-ORDER BY updated_at DESC LIMIT 20`, ontology); err == nil {
+WHERE org_id = $1 AND ontology = $2 AND status IN ('WRITEBACK_PENDING', 'FAILED', 'COMPENSATING', 'COMPENSATED')
+ORDER BY updated_at DESC LIMIT 20`, orgID, ontology); err == nil {
 		for rows.Next() {
 			var it ActionWritebackSummary
 			if rows.Scan(&it.ActionRID, &it.ActionType, &it.ActorID, &it.Status, &it.WorkflowID, &it.UpdatedAt) == nil {
@@ -339,7 +345,7 @@ ORDER BY updated_at DESC LIMIT 20`, ontology); err == nil {
 	}
 
 	if rows, err := s.db.Query(ctx, `
-SELECT status, COUNT(*) FROM edits.scenario WHERE ontology = $1 GROUP BY status`, ontology); err == nil {
+SELECT status, COUNT(*) FROM edits.scenario WHERE org_id = $1 AND ontology = $2 GROUP BY status`, orgID, ontology); err == nil {
 		for rows.Next() {
 			var sname string
 			var cnt int64

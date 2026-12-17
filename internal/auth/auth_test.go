@@ -298,3 +298,55 @@ func TestSplitHorizonJWKSURL(t *testing.T) {
 		t.Fatalf("mismatched iss must still be rejected, got %v", err)
 	}
 }
+
+func TestOrgClaimEnforcementAndCrossTenantOverride(t *testing.T) {
+	// Missing org_id fails when RequireOrgClaim is enabled.
+	if _, err := (Mapping{RequireOrgClaim: true}).Principal(Claims{"sub": "alice"}); err == nil {
+		t.Fatal("expected error when RequireOrgClaim=true and org_id/org missing")
+	}
+	p, err := (Mapping{RequireOrgClaim: true}).Principal(Claims{
+		"sub":      "alice",
+		"org_id":   "acme",
+		"groups":   []any{"finance"},
+		"roles":    []any{"analyst"},
+		"markings": []any{"COMPARTMENT:FINANCE", "EXPORT_CONTROL:CN_ONLY"},
+	})
+	if err != nil {
+		t.Fatalf("Mapping.Principal: %v", err)
+	}
+	if p.OrgID != "acme" || len(p.Markings) != 2 {
+		t.Fatalf("principal = %+v", p)
+	}
+
+	// Non-admin attempting cross-tenant X-Org-Id must receive 403.
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("X-Org-Id", "other-tenant")
+	if _, err := ApplyOrgOverride(p, req); err == nil {
+		t.Fatal("non-admin cross-tenant X-Org-Id must be rejected")
+	} else if ae, ok := err.(*apperr.Error); !ok || ae.HTTPStatus != http.StatusForbidden {
+		t.Fatalf("expected 403 apperr, got %T %v", err, err)
+	}
+
+	// platform_admin can switch target tenant via X-Org-Id.
+	p.Roles = []string{"platform_admin"}
+	switched, err := ApplyOrgOverride(p, req)
+	if err != nil || switched.OrgID != "other-tenant" {
+		t.Fatalf("platform_admin switch = %+v, err=%v", switched, err)
+	}
+}
+
+func TestRuntimePolicyEffectiveMarkings(t *testing.T) {
+	rp := &RuntimePolicy{
+		groupMarkings:  map[string][]string{"default:finance": {"COMPARTMENT:FINANCE"}, "acme:finance": {"COMPARTMENT:ACME_FIN"}},
+		userMarkings:   map[string][]string{"default:alice": {"EXPORT_CONTROL:CN_ONLY"}},
+		markingsSynced: true,
+	}
+	got := rp.EffectiveMarkings("default", "alice", []string{"finance"}, nil)
+	if len(got) != 2 || got[0] != "COMPARTMENT:FINANCE" || got[1] != "EXPORT_CONTROL:CN_ONLY" {
+		t.Fatalf("EffectiveMarkings(default, alice) = %v", got)
+	}
+	gotAcme := rp.EffectiveMarkings("acme", "alice", []string{"finance"}, nil)
+	if len(gotAcme) != 1 || gotAcme[0] != "COMPARTMENT:ACME_FIN" {
+		t.Fatalf("EffectiveMarkings(acme, alice) = %v, want only acme markings", gotAcme)
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/acme/ontology/internal/attachment"
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/expr"
 	"github.com/acme/ontology/internal/idgen"
@@ -22,6 +23,7 @@ import (
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
 )
 
@@ -198,7 +200,31 @@ func (e *Engine) Apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	return res, err
 }
 
+func actorCtx(ctx context.Context, actor Actor) context.Context {
+	if actor.OrgID != "" {
+		ctx = tenant.WithOrg(ctx, actor.OrgID)
+	}
+	if _, has := objstore.CallerMarkingsFrom(ctx); len(actor.Markings) > 0 || !has {
+		ctx = objstore.WithCallerMarkings(ctx, actor.Markings)
+	}
+	return ctx
+}
+
+func actorPrincipal(a Actor) auth.Principal {
+	return auth.Principal{
+		ID:         a.ID,
+		OrgID:      a.OrgID,
+		Kind:       string(a.Kind),
+		OnBehalfOf: a.OnBehalfOf,
+		Groups:     a.Groups,
+		Roles:      a.Roles,
+		Clearance:  a.Clearance,
+		Markings:   a.Markings,
+	}
+}
+
 func (e *Engine) apply(ctx context.Context, req ApplyRequest) (*ApplyResult, error) {
+	ctx = actorCtx(ctx, req.Actor)
 	// 1. resolve ontology + action type
 	ont, err := e.resolveOntology(ctx, req.OntologyVersion)
 	if err != nil {
@@ -292,16 +318,22 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 		return nil, err
 	}
 	for _, ref := range refs {
-		if _, ok := objs[ref]; !ok {
+		obj, ok := objs[ref]
+		if !ok {
 			return nil, apperr.New(http.StatusBadRequest, "OBJECT_NOT_FOUND", "object %s not found", ref)
 		}
-		if ot := ont.ObjectTypes[ref.Type]; ot != nil && ot.Authz != nil {
-			ok, err := e.allowed(ctx, req.Actor, "viewer", ot.Authz.FGAType+":"+ref.PK)
-			if err != nil {
-				return nil, err
-			}
-			if !ok {
+		if ot := ont.ObjectTypes[ref.Type]; ot != nil {
+			if !authz.ObjectTypePermittedByMarkings(ot, req.Actor.Markings) || !authz.SatisfiesMarkings(req.Actor.Markings, obj.Markings) {
 				return nil, apperr.New(http.StatusBadRequest, "OBJECT_NOT_FOUND", "object %s not found", ref)
+			}
+			if ot.Authz != nil {
+				ok, err := e.allowed(ctx, req.Actor, "viewer", ot.Authz.FGAType+":"+ref.PK)
+				if err != nil {
+					return nil, err
+				}
+				if !ok {
+					return nil, apperr.New(http.StatusBadRequest, "OBJECT_NOT_FOUND", "object %s not found", ref)
+				}
 			}
 		}
 	}
@@ -556,6 +588,12 @@ func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, edi
 			return nil, err
 		}
 		for k, v := range loaded {
+			if ot := ont.ObjectTypes[k.Type]; ot != nil {
+				if !authz.ObjectTypePermittedByMarkings(ot, actor.Markings) || !authz.SatisfiesMarkings(actor.Markings, v.Markings) {
+					return nil, apperr.New(http.StatusForbidden, "PERMISSION_DENIED",
+						"not allowed to edit %s/%s", k.Type, k.PK)
+				}
+			}
 			current[k] = v
 		}
 	}
@@ -565,6 +603,7 @@ func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, edi
 		return nil, err
 	}
 
+	principal := actorPrincipal(actor)
 	state := map[objstore.ObjectRef]map[string]any{}
 	before := map[objstore.ObjectRef]map[string]any{}
 	for _, ed := range edits {
@@ -578,10 +617,18 @@ func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, edi
 		if ot == nil {
 			return nil, fail("unknown object type %q", ed.Ref.Type)
 		}
+		if !authz.ObjectTypePermittedByMarkings(ot, actor.Markings) {
+			return nil, apperr.New(http.StatusForbidden, "MARKING_REQUIRED",
+				"object type %s requires markings not held by caller", ot.APIName)
+		}
 		for prop, v := range ed.Changes {
 			p := ot.Properties[prop]
 			if p == nil {
 				return nil, fail("%s: unknown property %q", ed.Ref, prop)
+			}
+			if !authz.PropertyPermittedByMarkings(p, actor.Markings) {
+				return nil, apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
+					"modifying %s.%s requires markings %v", ot.APIName, prop, p.Markings)
 			}
 			if err := checkProperty(ont, p, v); err != nil {
 				return nil, fail("%s.%s: %v", ed.Ref, prop, err)
@@ -589,6 +636,11 @@ func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, edi
 		}
 		switch ed.Op {
 		case objstore.OpCreate:
+			if ed.SetMarkings || len(ed.Markings) > 0 {
+				if err := authz.CanMutateMarkings(principal, nil, ed.Markings); err != nil {
+					return nil, err
+				}
+			}
 			prev, seen := state[ed.Ref]
 			gone := deleted[ed.Ref]
 			if (gone != nil || (seen && prev == nil)) && !ot.AllowsPKReuse() {
@@ -609,11 +661,15 @@ func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, edi
 			m[ot.PrimaryKey] = ed.Ref.PK
 			state[ed.Ref] = m
 		case objstore.OpModify, objstore.OpDelete:
+			o := current[ed.Ref]
 			m, ok := state[ed.Ref]
 			if !ok {
-				o := current[ed.Ref]
 				if o == nil {
 					return nil, apperr.New(http.StatusBadRequest, "OBJECT_NOT_FOUND", "object %s not found", ed.Ref)
+				}
+				if !authz.SatisfiesMarkings(actor.Markings, o.Markings) {
+					return nil, apperr.New(http.StatusForbidden, "MARKING_REQUIRED",
+						"not allowed to edit %s: missing required CBAC markings", ed.Ref)
 				}
 				before[ed.Ref] = objectMap(o)
 				m = objectMap(o)
@@ -621,6 +677,15 @@ func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, edi
 			if ed.Op == objstore.OpDelete {
 				state[ed.Ref] = nil
 				continue
+			}
+			if ed.SetMarkings {
+				var curMarkings []string
+				if o != nil {
+					curMarkings = o.Markings
+				}
+				if err := authz.CanMutateMarkings(principal, curMarkings, ed.Markings); err != nil {
+					return nil, err
+				}
 			}
 			for k, v := range ed.Changes {
 				m[k] = v

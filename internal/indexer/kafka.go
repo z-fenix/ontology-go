@@ -14,6 +14,7 @@ import (
 
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // KafkaSource consumes Debezium CDC events from a Kafka or Redpanda topic using franz-go (kgo/kadm).
@@ -249,13 +250,14 @@ func (ix *Indexer) SyncKafkaConnector(ctx context.Context, ont *spec.CompiledOnt
 		return res, err
 	}
 
+	orgID := tenant.OrgFrom(ctx)
 	_, err = ks.PollDebezium(ctx,
 		func(ctx context.Context, partition int32) (int64, bool, error) {
 			var off int64
 			qerr := ix.DB.QueryRow(ctx, `
 				SELECT next_offset FROM indexer.kafka_offset
-				WHERE ontology = $1 AND connector = $2 AND topic = $3 AND partition = $4`,
-				ont.APIName, connector, ks.Topic, partition).Scan(&off)
+				WHERE org_id = $1 AND ontology = $2 AND connector = $3 AND topic = $4 AND partition = $5`,
+				orgID, ont.APIName, connector, ks.Topic, partition).Scan(&off)
 			if errors.Is(qerr, pgx.ErrNoRows) {
 				return 0, false, nil
 			}
@@ -263,6 +265,9 @@ func (ix *Indexer) SyncKafkaConnector(ctx context.Context, ont *spec.CompiledOnt
 		},
 		func(ctx context.Context, partition int32, nextOffset int64, events []*ChangeEvent) error {
 			return pgx.BeginFunc(ctx, ix.DB, func(tx pgx.Tx) error {
+				if aerr := tenant.ApplyTx(ctx, tx); aerr != nil {
+					return aerr
+				}
 				for _, ev := range events {
 					st, aerr := ix.applyEventTx(ctx, tx, ont, connector, ev)
 					if aerr != nil {
@@ -271,11 +276,11 @@ func (ix *Indexer) SyncKafkaConnector(ctx context.Context, ont *spec.CompiledOnt
 					res.Stats.Add(st)
 				}
 				_, uerr := tx.Exec(ctx, `
-					INSERT INTO indexer.kafka_offset (ontology, connector, topic, partition, next_offset, updated_at)
-					VALUES ($1, $2, $3, $4, $5, now())
-					ON CONFLICT (ontology, connector, topic, partition) DO UPDATE
+					INSERT INTO indexer.kafka_offset (org_id, ontology, connector, topic, partition, next_offset, updated_at)
+					VALUES ($1, $2, $3, $4, $5, $6, now())
+					ON CONFLICT (org_id, ontology, connector, topic, partition) DO UPDATE
 					SET next_offset = EXCLUDED.next_offset, updated_at = now()`,
-					ont.APIName, connector, ks.Topic, partition, nextOffset)
+					orgID, ont.APIName, connector, ks.Topic, partition, nextOffset)
 				return uerr
 			})
 		},

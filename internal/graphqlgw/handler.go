@@ -19,6 +19,7 @@ import (
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // OntologySource returns the active compiled ontology (satisfied by *omsclient.Cache).
@@ -73,8 +74,8 @@ type Gateway struct {
 	cached map[string]*built
 }
 
-// forwardedHeaders carry the caller's identity, consistency preference, and scenario overlay ID to the backends.
-var forwardedHeaders = []string{"Authorization", "X-Actor", "X-Actor-Kind", "X-On-Behalf-Of", "X-Actor-Groups", "X-Onto-Consistency", "X-Onto-Scenario"}
+// forwardedHeaders carry the caller's identity, tenant org, markings, consistency preference, and scenario overlay ID to the backends.
+var forwardedHeaders = []string{"Authorization", "X-Actor", "X-Org-Id", "X-Actor-Kind", "X-On-Behalf-Of", "X-Actor-Groups", "X-Actor-Roles", "X-Actor-Clearance", "X-Actor-Markings", "X-Onto-Consistency", "X-Onto-Scenario"}
 
 // Routes mounts /graphql, /api/v1/ontologies/{ont}/graphql, and /healthz.
 func (g *Gateway) Routes() http.Handler {
@@ -181,11 +182,20 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ctx := r.Context()
 	if g.Auth != nil {
-		if _, err := g.Auth.Authenticate(r); err != nil {
+		p, err := g.Auth.Authenticate(r)
+		if err != nil {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="ontology-graphql"`)
 			writeErrors(w, http.StatusUnauthorized, "UNAUTHENTICATED", "authentication required")
 			return
+		}
+		if p.OrgID != "" {
+			ctx = tenant.WithOrg(ctx, p.OrgID)
+		}
+	} else if rawOrg := strings.TrimSpace(r.Header.Get(tenant.OrgHeader)); rawOrg != "" {
+		if orgID, err := tenant.NormalizeOrgID(rawOrg); err == nil {
+			ctx = tenant.WithOrg(ctx, orgID)
 		}
 	}
 
@@ -194,7 +204,6 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request) {
 		writeErrors(w, http.StatusBadRequest, "GRAPHQL_PARSE_FAILED", "%v", err)
 		return
 	}
-	ctx := r.Context()
 	if omsclient.OntologyFromContext(ctx) == "" {
 		if hOnt := strings.TrimSpace(r.Header.Get("X-Onto-Ontology")); hOnt != "" {
 			ctx = omsclient.WithOntology(ctx, hOnt)

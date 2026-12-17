@@ -198,7 +198,7 @@ func higherClearance(a, b string) string {
 	return a
 }
 
-// ResolvedIdentity holds the computed groups (including parent departments), roles, and clearance of a user.
+// ResolvedIdentity holds the computed groups (including parent departments), roles, clearance, and CBAC markings of a user.
 type ResolvedIdentity struct {
 	User               *User
 	Org                *Organization
@@ -207,6 +207,7 @@ type ResolvedIdentity struct {
 	EffectiveGroups    []string
 	Roles              []string
 	EffectiveClearance string
+	EffectiveMarkings  []string
 }
 
 // ResolveIdentity expands a user's direct + ancestor groups, roles, and effective sensitivity clearance.
@@ -278,11 +279,17 @@ func (s *Service) ResolveIdentity(ctx context.Context, userID string) (*Resolved
 		roleNames = append(roleNames, r.Name)
 	}
 	sort.Strings(roleNames)
+	markings, err := s.Store.ListMarkingsForPrincipal(ctx, u.OrgID, u.ID, effIDs)
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(markings)
 	uCopy := *u
 	uCopy.Groups = effNames
 	uCopy.GroupIDs = effIDs
 	uCopy.Roles = roleNames
 	uCopy.EffectiveClearance = clearance
+	uCopy.Markings = markings
 	return &ResolvedIdentity{
 		User:               &uCopy,
 		Org:                org,
@@ -291,6 +298,7 @@ func (s *Service) ResolveIdentity(ctx context.Context, userID string) (*Resolved
 		EffectiveGroups:    effNames,
 		Roles:              roleNames,
 		EffectiveClearance: clearance,
+		EffectiveMarkings:  markings,
 	}, nil
 }
 
@@ -465,11 +473,13 @@ func (s *Service) IssueTokens(ctx context.Context, res *ResolvedIdentity, opts I
 		"exp":        now.Add(time.Duration(accessTTL) * time.Second).Unix(),
 		"actor_kind": res.User.Kind,
 		"org":        res.User.OrgID,
+		"org_id":     res.User.OrgID,
 		"name":       res.User.DisplayName,
 		"email":      res.User.Email,
 		"groups":     res.EffectiveGroups,
 		"roles":      res.Roles,
 		"clearance":  res.EffectiveClearance,
+		"markings":   res.EffectiveMarkings,
 		"scope":      strings.Join(scopes, " "),
 	}
 	if opts.ClientID != "" {
@@ -585,11 +595,13 @@ func (s *Service) VerifyToken(ctx context.Context, rawToken string) (map[string]
 			"jti":        pat.ID,
 			"actor_kind": res.User.Kind,
 			"org":        res.User.OrgID,
+			"org_id":     res.User.OrgID,
 			"name":       res.User.DisplayName,
 			"email":      res.User.Email,
 			"groups":     res.EffectiveGroups,
 			"roles":      res.Roles,
 			"clearance":  res.EffectiveClearance,
+			"markings":   res.EffectiveMarkings,
 			"scope":      strings.Join(pat.Scopes, " "),
 			"token_type": "pat",
 		}
@@ -680,19 +692,53 @@ func (s *Service) RuntimePolicy(ctx context.Context) (*RuntimePolicy, error) {
 	pol := &RuntimePolicy{
 		GroupClearances: make(map[string]string, len(groups)),
 		UserClearances:  map[string]string{},
+		GroupMarkings:   map[string][]string{},
+		UserMarkings:    map[string][]string{},
 		DisabledUsers:   []string{},
 		RevokedJTIs:     make([]string, 0, len(revoked)),
 		GeneratedAt:     time.Now().UTC(),
 	}
+	groupByID := make(map[string]Group, len(groups))
 	for _, g := range groups {
+		groupByID[g.ID] = g
 		pol.GroupClearances[g.Name] = higherClearance(pol.GroupClearances[g.Name], g.Clearance)
 	}
+	userByID := make(map[string]User, len(users))
 	for _, u := range users {
+		userByID[u.ID] = u
 		if u.Status != UserStatusActive {
 			pol.DisabledUsers = append(pol.DisabledUsers, u.Username)
 		}
 		if u.Clearance != "" {
 			pol.UserClearances[u.Username] = u.Clearance
+		}
+	}
+	if assigns, aerr := s.Store.ListMarkingAssignments(ctx, "", ""); aerr == nil {
+		addUnique := func(dst map[string][]string, key, val string) {
+			for _, cur := range dst[key] {
+				if cur == val {
+					return
+				}
+			}
+			dst[key] = append(dst[key], val)
+		}
+		for _, a := range assigns {
+			switch a.SubjectType {
+			case "group":
+				if g, ok := groupByID[a.SubjectID]; ok {
+					addUnique(pol.GroupMarkings, g.OrgID+":"+g.Name, a.MarkingID)
+				}
+			case "user":
+				if u, ok := userByID[a.SubjectID]; ok {
+					addUnique(pol.UserMarkings, u.OrgID+":"+u.Username, a.MarkingID)
+				}
+			}
+		}
+		for k := range pol.GroupMarkings {
+			sort.Strings(pol.GroupMarkings[k])
+		}
+		for k := range pol.UserMarkings {
+			sort.Strings(pol.UserMarkings[k])
 		}
 	}
 	for _, r := range revoked {
@@ -832,6 +878,7 @@ func (s *Service) EvaluateMyPermissions(ctx context.Context, res *ResolvedIdenti
 		Groups:       res.EffectiveGroups,
 		Roles:        res.Roles,
 		Clearance:    res.EffectiveClearance,
+		Markings:     res.EffectiveMarkings,
 		Applications: []string{},
 		Ontologies:   map[string][]string{},
 		Resources:    []string{},
@@ -945,6 +992,7 @@ func (s *Service) SeedDefaults(ctx context.Context, defaultDemoPassword string) 
 		{ID: "role-business-approver", OrgID: "default", Name: "business_approver", DisplayName: "业务审核与审批人", Description: "批准 AI 智能体审批单、Scenario 晋升与正式交付锁定", SystemBuiltin: true},
 		{ID: "role-workbench-operator", OrgID: "default", Name: "workbench_operator", DisplayName: "智能体工作台操作员", Description: "使用企业智能体工作台与 AI 智能体助手", SystemBuiltin: true},
 		{ID: "role-knowledge-steward", OrgID: "default", Name: "knowledge_steward", DisplayName: "知识库管理员", Description: "维护企业知识库并查看/下载生产原件底稿", SystemBuiltin: true},
+		{ID: "role-marking-admin", OrgID: "default", Name: "marking_admin", DisplayName: "安全标签管理员", Description: "管理多维 CBAC Markings 与对象实例安全标签变更", SystemBuiltin: true},
 	}
 	for i := range roles {
 		if _, err := s.Store.GetRole(ctx, roles[i].ID); errors.Is(err, ErrNotFound) {
@@ -1038,7 +1086,37 @@ func (s *Service) SeedDefaults(ctx context.Context, defaultDemoPassword string) 
 
 	// Group -> Role default bindings.
 	_ = s.Store.AddRoleAssignment(ctx, RoleAssignment{RoleID: "role-platform-admin", SubjectType: "group", SubjectID: "grp-sys-admin"})
+	_ = s.Store.AddRoleAssignment(ctx, RoleAssignment{RoleID: "role-marking-admin", SubjectType: "group", SubjectID: "grp-sys-admin"})
 	_ = s.Store.AddRoleAssignment(ctx, RoleAssignment{RoleID: "role-business-approver", SubjectType: "group", SubjectID: "grp-approvers"})
+
+	// Built-in CBAC Markings (multi-dimensional mandatory access control).
+	defaultMarkings := []Marking{
+		{ID: "COMPARTMENT:FINANCE", OrgID: "default", Category: MarkingCategoryCompartment, Name: "FINANCE", DisplayName: "财务核算域", Description: "限制仅授权财务与审计人员访问的资金/成本与核算底稿", Color: "#2563EB"},
+		{ID: "COMPARTMENT:PII", OrgID: "default", Category: MarkingCategoryCompartment, Name: "PII", DisplayName: "个人隐私信息", Description: "包含个人身份/联系方式等敏感隐私字段的对象或属性", Color: "#7C3AED"},
+		{ID: "EXPORT_CONTROL:CN_ONLY", OrgID: "default", Category: MarkingCategoryExportControl, Name: "CN_ONLY", DisplayName: "境内合规受限", Description: "仅限中国境内主体访问，禁止跨境外发与未授权导出", Color: "#D97706"},
+		{ID: "COMPARTMENT:SECURITY_OPS", OrgID: "default", Category: MarkingCategoryCompartment, Name: "SECURITY_OPS", DisplayName: "安全运维隔离域", Description: "平台安全审计、停飞风控与高危审批隔离标签", Color: "#DC2626"},
+	}
+	for i := range defaultMarkings {
+		if _, err := s.Store.GetMarking(ctx, defaultMarkings[i].ID); errors.Is(err, ErrNotFound) {
+			if err := s.Store.UpsertMarking(ctx, &defaultMarkings[i]); err != nil {
+				return err
+			}
+		}
+	}
+	defaultMarkingAssigns := []MarkingAssignment{
+		{MarkingID: "COMPARTMENT:FINANCE", OrgID: "default", SubjectType: "group", SubjectID: "grp-sys-admin", GrantedBy: "system"},
+		{MarkingID: "COMPARTMENT:PII", OrgID: "default", SubjectType: "group", SubjectID: "grp-sys-admin", GrantedBy: "system"},
+		{MarkingID: "EXPORT_CONTROL:CN_ONLY", OrgID: "default", SubjectType: "group", SubjectID: "grp-sys-admin", GrantedBy: "system"},
+		{MarkingID: "COMPARTMENT:SECURITY_OPS", OrgID: "default", SubjectType: "group", SubjectID: "grp-sys-admin", GrantedBy: "system"},
+		{MarkingID: "COMPARTMENT:FINANCE", OrgID: "default", SubjectType: "group", SubjectID: "grp-finance", GrantedBy: "system"},
+		{MarkingID: "COMPARTMENT:FINANCE", OrgID: "default", SubjectType: "group", SubjectID: "grp-kb-admin", GrantedBy: "system"},
+		{MarkingID: "COMPARTMENT:PII", OrgID: "default", SubjectType: "group", SubjectID: "grp-kb-admin", GrantedBy: "system"},
+		{MarkingID: "EXPORT_CONTROL:CN_ONLY", OrgID: "default", SubjectType: "group", SubjectID: "grp-kb-admin", GrantedBy: "system"},
+		{MarkingID: "COMPARTMENT:SECURITY_OPS", OrgID: "default", SubjectType: "group", SubjectID: "grp-auditors", GrantedBy: "system"},
+	}
+	for _, a := range defaultMarkingAssigns {
+		_ = s.Store.AddMarkingAssignment(ctx, a)
+	}
 
 	// Built-in OAuth2/OIDC Applications (4 Web SPAs + CLI Device Flow + MCP/Agent Delegation Client).
 	mcpSecretHash, _ := HashPassword("ontology-mcp-secret")

@@ -136,6 +136,7 @@ export interface Property {
   sharedProperty?: string;
   constraints?: Constraints;
   sensitivity?: "PUBLIC" | "INTERNAL" | "CONFIDENTIAL" | "RESTRICTED" | string;
+  markings?: string[];
   visibleToRelation?: string;
   derivedFrom?: string;
   derived?: DerivedSpec;
@@ -171,6 +172,8 @@ export interface ObjectType {
   primaryKeyStrategy?: PrimaryKeyStrategy;
   titleProperty?: string;
   implements?: string[];
+  tenantScope?: "TENANT_ISOLATED" | "SHARED" | string;
+  markings?: string[];
   properties: Record<string, Property>;
   propertyOrder: string[];
   datasource?: Datasource;
@@ -384,6 +387,7 @@ export interface ObjectView {
   pk: string;
   rid: string;
   version: number;
+  markings?: string[];
   properties: Record<string, unknown>;
   __redacted?: string[];
   score?: number;
@@ -412,6 +416,7 @@ export interface ContextResult {
     version: number;
     hop: number;
     title?: string;
+    markings?: string[];
     properties: Record<string, unknown>;
     __redacted?: string[];
     logs?: Array<{ rid: string; pk: string; actionType?: string; status?: string; actor?: string; createdAt?: string }>;
@@ -419,6 +424,7 @@ export interface ContextResult {
   }>;
   edges: Array<{ from: { type: string; pk: string; rid?: string }; link: string; to: { type: string; pk: string; rid?: string } }>;
   citations: Array<{ rid: string; type: string; pk: string; hop: number; title?: string }>;
+  markings?: string[];
   markdown: string;
   usedTokens: number;
   maxTokens: number;

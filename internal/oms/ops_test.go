@@ -95,8 +95,8 @@ func (d *opsFakeDB) Begin(context.Context) (pgx.Tx, error) { return nil, errors.
 
 func (d *opsFakeDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 	switch {
-	case strings.Contains(sql, "SELECT compiled FROM oms.ontology_version"):
-		ver, _ := args[2].(int64)
+	case strings.Contains(sql, "FROM oms.ontology_version"):
+		ver, _ := args[3].(int64)
 		raw, ok := d.versions[ver]
 		if !ok {
 			return fakeRow{err: pgx.ErrNoRows}
@@ -111,7 +111,7 @@ func (d *opsFakeDB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row
 func (d *opsFakeDB) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
 	switch {
 	case strings.Contains(sql, "FROM oms.ontology"):
-		return &fakeRows{rows: [][]any{{"mro", "Aviation MRO", int64(2), d.now}}}, nil
+		return &fakeRows{rows: [][]any{{"default", "mro", "Aviation MRO", false, int64(2), d.now}}}, nil
 	case strings.Contains(sql, "FROM indexer.sync_state"):
 		return &fakeRows{rows: [][]any{{"object:WorkOrder", d.now, "WO-9", d.now, d.now, nil, []byte(`{"upserted":42}`)}}}, nil
 	case strings.Contains(sql, "FROM authz.sync_cursor"):
@@ -122,7 +122,7 @@ func (d *opsFakeDB) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, er
 		return &fakeRows{rows: [][]any{{0, int64(118), "worker-1", d.now, d.now}}}, nil
 	case strings.Contains(sql, "SELECT status, COUNT(*) FROM automate.run"):
 		return &fakeRows{rows: [][]any{{"COMMITTED", int64(8)}, {"FAILED", int64(1)}}}, nil
-	case strings.Contains(sql, "FROM edits.action_run WHERE ontology = $1 GROUP BY status"):
+	case strings.Contains(sql, "FROM edits.action_run WHERE org_id = $1 AND ontology = $2 GROUP BY status"):
 		return &fakeRows{rows: [][]any{{"COMMITTED", int64(25)}, {"WRITEBACK_PENDING", int64(2)}}}, nil
 	case strings.Contains(sql, "FROM edits.scenario"):
 		return &fakeRows{rows: [][]any{{"PENDING_APPROVAL", int64(3)}, {"OPEN", int64(1)}}}, nil

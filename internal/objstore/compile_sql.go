@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 func (b *builder) relationFrom(m *tableMeta) (string, error) {
@@ -16,15 +17,20 @@ func (b *builder) relationFrom(m *tableMeta) (string, error) {
 		return m.ident, nil
 	}
 	if m.ot.Virtual.Kind == spec.VirtualActionLog {
+		orgID := b.orgID
+		if orgID == "" {
+			orgID = tenant.DefaultOrgID
+		}
+		orgArg := b.raw(orgID, "::text")
 		ontArg := b.raw(b.ont.APIName, "::text")
 		actArg := b.raw(m.ot.Virtual.ActionType, "::text")
 		r := b.alias()
-		return fmt.Sprintf(`(SELECT %[1]s.action_rid AS "_pk", %[1]s.action_rid AS "_rid", 1::bigint AS "_version", '{}'::jsonb AS "_edited_props", false AS "_deleted", `+
+		return fmt.Sprintf(`(SELECT %[1]s.org_id AS "_org_id", %[1]s.action_rid AS "_pk", %[1]s.action_rid AS "_rid", 1::bigint AS "_version", '{}'::text[] AS "_markings", '{}'::jsonb AS "_edited_props", false AS "_deleted", `+
 			`%[1]s.action_rid AS "action_rid", %[1]s.action_type AS "action_type", %[1]s.actor_id AS "actor_id", %[1]s.actor_kind AS "actor_kind", `+
 			`%[1]s.on_behalf_of AS "on_behalf_of", %[1]s.status AS "status", %[1]s.ontology_ver AS "ontology_version", `+
 			`%[1]s.created_at AS "created_at", %[1]s.committed_at AS "committed_at", %[1]s.parameters AS "parameters" `+
-			`FROM edits.action_run %[1]s WHERE %[1]s.ontology = %[2]s AND %[1]s.action_type = %[3]s)`,
-			ident(r), ontArg, actArg), nil
+			`FROM edits.action_run %[1]s WHERE %[1]s.org_id = %[2]s AND %[1]s.ontology = %[3]s AND %[1]s.action_type = %[4]s)`,
+			ident(r), orgArg, ontArg, actArg), nil
 	}
 	return "", fmt.Errorf("%w: unsupported virtual object kind %q", ErrUnknownType, m.ot.Virtual.Kind)
 }
@@ -32,9 +38,11 @@ func (b *builder) relationFrom(m *tableMeta) (string, error) {
 func (b *builder) overlayRelationSQL(m *tableMeta) (string, error) {
 	baseAlias := b.alias()
 	baseCols := []string{
+		ident(baseAlias, "_org_id"),
 		ident(baseAlias, "_pk"),
 		ident(baseAlias, "_rid"),
 		ident(baseAlias, "_version"),
+		ident(baseAlias, "_markings"),
 		ident(baseAlias, "_edited_props"),
 		ident(baseAlias, "_deleted"),
 	}
@@ -42,17 +50,25 @@ func (b *builder) overlayRelationSQL(m *tableMeta) (string, error) {
 		baseCols = append(baseCols, ident(baseAlias, c.name))
 	}
 
+	orgID := b.orgID
+	if orgID == "" {
+		orgID = tenant.DefaultOrgID
+	}
+
 	// O(1) SQL parameter path backed directly by edits.scenario_object_overlay when ScenarioID is set,
 	// avoiding PostgreSQL's 65,535 bind-parameter limit on large scenarios.
 	if b.overlay.ScenarioID != "" {
+		orgArg := b.raw(orgID, "::text")
 		scenArg := b.raw(b.overlay.ScenarioID, "::text")
 		typeArg := b.raw(m.ot.APIName, "::text")
 		ovAlias := b.alias()
 		exclAlias := b.alias()
 		ovCols := []string{
+			ident(ovAlias, "org_id") + ` AS "_org_id"`,
 			ident(ovAlias, "object_pk") + ` AS "_pk"`,
 			fmt.Sprintf(`('ri.scenario-object.' || %s || '.' || %s) AS "_rid"`, ident(ovAlias, "object_type"), ident(ovAlias, "object_pk")),
 			ident(ovAlias, "sim_version") + ` AS "_version"`,
+			`'{}'::text[] AS "_markings"`,
 			`'{}'::jsonb AS "_edited_props"`,
 			`false AS "_deleted"`,
 		}
@@ -63,14 +79,18 @@ func (b *builder) overlayRelationSQL(m *tableMeta) (string, error) {
 			}
 			ovCols = append(ovCols, fmt.Sprintf("%s AS %s", expr, ident(c.name)))
 		}
+		baseOrgFilter := ""
+		if m.ot.TenantScope.Effective() != spec.TenantScopeShared {
+			baseOrgFilter = fmt.Sprintf(`%s = %s AND `, ident(baseAlias, "_org_id"), orgArg)
+		}
 		baseBranch := fmt.Sprintf(
-			`SELECT %s FROM %s %s WHERE NOT EXISTS (SELECT 1 FROM edits.scenario_object_overlay %s WHERE %s.scenario_id = %s AND %s.object_type = %s AND %s.object_pk = %s)`,
-			strings.Join(baseCols, ", "), m.ident, ident(baseAlias),
-			ident(exclAlias), ident(exclAlias), scenArg, ident(exclAlias), typeArg, ident(exclAlias), ident(baseAlias, "_pk"),
+			`SELECT %s FROM %s %s WHERE %sNOT EXISTS (SELECT 1 FROM edits.scenario_object_overlay %s WHERE %s.org_id = %s AND %s.scenario_id = %s AND %s.object_type = %s AND %s.object_pk = %s)`,
+			strings.Join(baseCols, ", "), m.ident, ident(baseAlias), baseOrgFilter,
+			ident(exclAlias), ident(exclAlias), orgArg, ident(exclAlias), scenArg, ident(exclAlias), typeArg, ident(exclAlias), ident(baseAlias, "_pk"),
 		)
 		ovBranch := fmt.Sprintf(
-			`SELECT %s FROM edits.scenario_object_overlay %s WHERE %s.scenario_id = %s AND %s.object_type = %s AND NOT %s.deleted`,
-			strings.Join(ovCols, ", "), ident(ovAlias), ident(ovAlias), scenArg, ident(ovAlias), typeArg, ident(ovAlias),
+			`SELECT %s FROM edits.scenario_object_overlay %s WHERE %s.org_id = %s AND %s.scenario_id = %s AND %s.object_type = %s AND NOT %s.deleted`,
+			strings.Join(ovCols, ", "), ident(ovAlias), ident(ovAlias), orgArg, ident(ovAlias), scenArg, ident(ovAlias), typeArg, ident(ovAlias),
 		)
 		return "(" + baseBranch + " UNION ALL " + ovBranch + ")", nil
 	}
@@ -79,9 +99,14 @@ func (b *builder) overlayRelationSQL(m *tableMeta) (string, error) {
 	byPK := b.overlay.Objects[m.ot.APIName]
 	pks := sortedKeys(byPK)
 	touchedArg := b.raw(pks, "::text[]")
+	orgArg := b.raw(orgID, "::text")
+	baseWhere := fmt.Sprintf(`NOT (%s = ANY(%s))`, ident(baseAlias, "_pk"), touchedArg)
+	if m.ot.TenantScope.Effective() != spec.TenantScopeShared {
+		baseWhere = fmt.Sprintf(`%s = %s AND %s`, ident(baseAlias, "_org_id"), orgArg, baseWhere)
+	}
 	branches := []string{
-		fmt.Sprintf(`SELECT %s FROM %s %s WHERE NOT (%s = ANY(%s))`,
-			strings.Join(baseCols, ", "), m.ident, ident(baseAlias), ident(baseAlias, "_pk"), touchedArg),
+		fmt.Sprintf(`SELECT %s FROM %s %s WHERE %s`,
+			strings.Join(baseCols, ", "), m.ident, ident(baseAlias), baseWhere),
 	}
 	for _, pk := range pks {
 		item := byPK[pk]
@@ -89,9 +114,11 @@ func (b *builder) overlayRelationSQL(m *tableMeta) (string, error) {
 			continue
 		}
 		ovCols := []string{
+			orgArg + ` AS "_org_id"`,
 			b.raw(item.ObjectPK, "::text") + ` AS "_pk"`,
 			b.raw(fmt.Sprintf("ri.scenario-object.%s.%s", item.ObjectType, item.ObjectPK), "::text") + ` AS "_rid"`,
 			b.raw(item.SimVersion, "::bigint") + ` AS "_version"`,
+			`'{}'::text[] AS "_markings"`,
 			`'{}'::jsonb AS "_edited_props"`,
 			`false AS "_deleted"`,
 		}
@@ -149,15 +176,20 @@ func (b *builder) linkRelationFrom(lt *spec.LinkType) string {
 		tArg := b.raw(lov.ToPK, "::text")
 		excl = append(excl, fmt.Sprintf("(%s = %s AND %s = %s)", ident(la, "from_pk"), fArg, ident(la, "to_pk"), tArg))
 	}
+	orgID := b.orgID
+	if orgID == "" {
+		orgID = tenant.DefaultOrgID
+	}
+	orgArg := b.raw(orgID, "::text")
 	branches := []string{
-		fmt.Sprintf(`SELECT %[1]s."from_pk", %[1]s."to_pk", %[1]s."_deleted" FROM %[2]s %[1]s WHERE NOT (%[3]s)`,
-			ident(la), tbl, strings.Join(excl, " OR ")),
+		fmt.Sprintf(`SELECT %[1]s."_org_id", %[1]s."from_pk", %[1]s."to_pk", %[1]s."_deleted" FROM %[2]s %[1]s WHERE %[1]s."_org_id" = %[3]s AND NOT (%[4]s)`,
+			ident(la), tbl, orgArg, strings.Join(excl, " OR ")),
 	}
 	for _, lov := range lovs {
 		if lov.Op == OpLink {
 			fArg := b.raw(lov.FromPK, "::text")
 			tArg := b.raw(lov.ToPK, "::text")
-			branches = append(branches, fmt.Sprintf(`SELECT %s AS "from_pk", %s AS "to_pk", false AS "_deleted"`, fArg, tArg))
+			branches = append(branches, fmt.Sprintf(`SELECT %s AS "_org_id", %s AS "from_pk", %s AS "to_pk", false AS "_deleted"`, orgArg, fArg, tArg))
 		}
 	}
 	return "(" + strings.Join(branches, " UNION ALL ") + ")"
@@ -165,9 +197,11 @@ func (b *builder) linkRelationFrom(lt *spec.LinkType) string {
 
 func (b *builder) selectObjectList(m *tableMeta, alias string) (string, func(func(...any) error) (*Object, error), error) {
 	parts := []string{
+		ident(alias, "_org_id"),
 		ident(alias, "_pk"),
 		ident(alias, "_rid"),
 		ident(alias, "_version"),
+		ident(alias, "_markings"),
 		ident(alias, "_edited_props") + "::text",
 		ident(alias, "_deleted"),
 	}
@@ -192,7 +226,7 @@ func (b *builder) selectObjectList(m *tableMeta, alias string) (string, func(fun
 		o := &Object{Props: make(map[string]any, len(props))}
 		var rawEdited string
 		vals := make([]any, len(props))
-		dest := []any{&o.Ref.PK, &o.RID, &o.Version, &rawEdited, &o.Deleted}
+		dest := []any{&o.OrgID, &o.Ref.PK, &o.RID, &o.Version, &o.Markings, &rawEdited, &o.Deleted}
 		for i := range vals {
 			dest = append(dest, &vals[i])
 		}
@@ -209,7 +243,25 @@ func (b *builder) selectObjectList(m *tableMeta, alias string) (string, func(fun
 	return strings.Join(parts, ", "), scanFn, nil
 }
 
-func (b *builder) accessCond(m *tableMeta, alias string) (string, error) {
+// tenantAndMarkingsCond enforces multi-tenant row isolation (`_org_id`) and Mandatory AND CBAC Markings (`_markings`).
+func (b *builder) tenantAndMarkingsCond(m *tableMeta, alias string) (string, error) {
+	if b.enforceMarkings && !satisfiesAllMarkings(b.markings, m.ot.Markings) {
+		return "FALSE", nil
+	}
+	var conds []string
+	if b.orgID != "" && !m.ot.IsVirtual() && m.ot.TenantScope.Effective() != spec.TenantScopeShared {
+		conds = append(conds, ident(alias, "_org_id")+" = "+b.raw(b.orgID, "::text"))
+	}
+	if b.enforceMarkings && !m.ot.IsVirtual() {
+		conds = append(conds, ident(alias, "_markings")+" <@ "+b.raw(nonNilStrings(b.markings), "::text[]"))
+	}
+	if len(conds) == 0 {
+		return "TRUE", nil
+	}
+	return strings.Join(conds, " AND "), nil
+}
+
+func (b *builder) visCond(m *tableMeta, alias string) (string, error) {
 	if len(b.vis) == 0 {
 		return "TRUE", nil
 	}
@@ -217,9 +269,11 @@ func (b *builder) accessCond(m *tableMeta, alias string) (string, error) {
 	if !ok || ta.All {
 		return "TRUE", nil
 	}
+	savedArgs := len(b.args)
 	var conds []string
 	if ta.PKs != nil {
 		if len(ta.PKs) == 0 {
+			b.args = b.args[:savedArgs]
 			return "FALSE", nil
 		}
 		conds = append(conds, ident(alias, "_pk")+" = ANY("+b.raw(ta.PKs, "::text[]")+")")
@@ -230,11 +284,43 @@ func (b *builder) accessCond(m *tableMeta, alias string) (string, error) {
 			return "", err
 		}
 		if sc == "FALSE" {
+			b.args = b.args[:savedArgs]
 			return "FALSE", nil
 		}
 		if sc != "TRUE" {
 			conds = append(conds, sc)
 		}
+	}
+	if len(conds) == 0 {
+		return "TRUE", nil
+	}
+	return strings.Join(conds, " AND "), nil
+}
+
+func (b *builder) accessCond(m *tableMeta, alias string) (string, error) {
+	savedArgs := len(b.args)
+	var conds []string
+	tmCond, err := b.tenantAndMarkingsCond(m, alias)
+	if err != nil {
+		return "", err
+	}
+	if tmCond == "FALSE" {
+		b.args = b.args[:savedArgs]
+		return "FALSE", nil
+	}
+	if tmCond != "TRUE" {
+		conds = append(conds, tmCond)
+	}
+	vc, err := b.visCond(m, alias)
+	if err != nil {
+		return "", err
+	}
+	if vc == "FALSE" {
+		b.args = b.args[:savedArgs]
+		return "FALSE", nil
+	}
+	if vc != "TRUE" {
+		conds = append(conds, vc)
 	}
 	if len(conds) == 0 {
 		return "TRUE", nil
@@ -249,6 +335,7 @@ func (b *builder) scopeCond(m *tableMeta, alias string, sc RowScope) (string, er
 	case sc.None:
 		return "FALSE", nil
 	case len(sc.Or) > 0:
+		savedArgs := len(b.args)
 		parts := make([]string, 0, len(sc.Or))
 		for _, ch := range sc.Or {
 			s, err := b.scopeCond(m, alias, ch)
@@ -256,6 +343,7 @@ func (b *builder) scopeCond(m *tableMeta, alias string, sc RowScope) (string, er
 				return "", err
 			}
 			if s == "TRUE" {
+				b.args = b.args[:savedArgs]
 				return "TRUE", nil
 			}
 			if s != "FALSE" {
@@ -263,10 +351,12 @@ func (b *builder) scopeCond(m *tableMeta, alias string, sc RowScope) (string, er
 			}
 		}
 		if len(parts) == 0 {
+			b.args = b.args[:savedArgs]
 			return "FALSE", nil
 		}
 		return strings.Join(parts, " OR "), nil
 	case len(sc.And) > 0:
+		savedArgs := len(b.args)
 		parts := make([]string, 0, len(sc.And))
 		for _, ch := range sc.And {
 			s, err := b.scopeCond(m, alias, ch)
@@ -274,6 +364,7 @@ func (b *builder) scopeCond(m *tableMeta, alias string, sc RowScope) (string, er
 				return "", err
 			}
 			if s == "FALSE" {
+				b.args = b.args[:savedArgs]
 				return "FALSE", nil
 			}
 			if s != "TRUE" {
@@ -281,6 +372,7 @@ func (b *builder) scopeCond(m *tableMeta, alias string, sc RowScope) (string, er
 			}
 		}
 		if len(parts) == 0 {
+			b.args = b.args[:savedArgs]
 			return "TRUE", nil
 		}
 		return strings.Join(parts, " AND "), nil
@@ -361,6 +453,9 @@ func (b *builder) linkJoinCond(srcMeta *tableMeta, srcAlias string, rl *resolved
 		extraFrom = b.linkRelationFrom(rl.lt) + " " + ident(j)
 		joinWhere = fmt.Sprintf("%s = %s AND %s = %s AND NOT %s",
 			ident(j, self), ident(srcAlias, "_pk"), ident(tgtAlias, "_pk"), ident(j, other), ident(j, "_deleted"))
+		if b.orgID != "" {
+			joinWhere = ident(j, "_org_id") + " = " + b.raw(b.orgID, "::text") + " AND " + joinWhere
+		}
 		return extraFrom, joinWhere, nil
 	}
 	fk := rl.lt.ForeignKey
@@ -401,9 +496,13 @@ func (b *builder) linkExistsSQL(m *tableMeta, alias string, rl *resolvedLink, tm
 			self, other = other, self
 		}
 		j := b.alias()
-		return fmt.Sprintf("EXISTS (SELECT 1 FROM %s %s JOIN %s %s ON %s = %s WHERE %s = %s AND NOT %s AND %s AND (%s))",
+		linkOrgCond := ""
+		if b.orgID != "" {
+			linkOrgCond = ident(j, "_org_id") + " = " + b.raw(b.orgID, "::text") + " AND "
+		}
+		return fmt.Sprintf("EXISTS (SELECT 1 FROM %s %s JOIN %s %s ON %s = %s WHERE %s%s = %s AND NOT %s AND %s AND (%s))",
 			b.linkRelationFrom(rl.lt), ident(j), tRel, ident(t), ident(t, "_pk"), ident(j, other),
-			ident(j, self), ident(alias, "_pk"), ident(j, "_deleted"), live, sub), nil
+			linkOrgCond, ident(j, self), ident(alias, "_pk"), ident(j, "_deleted"), live, sub), nil
 	}
 	extraFrom, joinWhere, err := b.linkJoinCond(m, alias, rl, tm, t)
 	if err != nil {
@@ -604,6 +703,10 @@ func CompileSearchSQL(ont *spec.CompiledOntology, typ string, q SearchQuery) (st
 
 // CompileSearchSQLWithOverlay builds the parameterized SQL statement for SearchQuery with an optional ScenarioOverlay.
 func CompileSearchSQLWithOverlay(ont *spec.CompiledOntology, typ string, q SearchQuery, ov *ScenarioOverlay) (string, []any, func(func(...any) error) (*Object, error), int, error) {
+	return compileSearchSQL(context.Background(), ont, typ, q, ov)
+}
+
+func compileSearchSQL(ctx context.Context, ont *spec.CompiledOntology, typ string, q SearchQuery, ov *ScenarioOverlay) (string, []any, func(func(...any) error) (*Object, error), int, error) {
 	m, err := meta(ont, typ)
 	if err != nil {
 		return "", nil, nil, 0, err
@@ -618,7 +721,8 @@ func CompileSearchSQLWithOverlay(ont *spec.CompiledOntology, typ string, q Searc
 	if q.Offset < 0 {
 		return "", nil, nil, 0, fmt.Errorf("%w: negative offset", ErrInvalidQuery)
 	}
-	b := &builder{ont: ont, vis: q.Vis, overlay: ov}
+	b := newBuilder(ctx, ont, q.Vis)
+	b.overlay = ov
 	rel, err := b.relationFrom(m)
 	if err != nil {
 		return "", nil, nil, 0, err
@@ -641,10 +745,17 @@ func CompileSearchSQLWithOverlay(ont *spec.CompiledOntology, typ string, q Searc
 		}
 		where = "(" + where + ") AND (" + sc + ")"
 	}
-	if acc, err := b.accessCond(m, "t0"); err != nil {
+	if tmCond, err := b.tenantAndMarkingsCond(m, "t0"); err != nil {
 		return "", nil, nil, 0, err
-	} else if acc != "TRUE" && q.RestrictPKs == nil && q.Scope == nil {
-		where = "(" + where + ") AND (" + acc + ")"
+	} else if tmCond != "TRUE" {
+		where = "(" + where + ") AND (" + tmCond + ")"
+	}
+	if q.RestrictPKs == nil && q.Scope == nil {
+		if vc, err := b.visCond(m, "t0"); err != nil {
+			return "", nil, nil, 0, err
+		} else if vc != "TRUE" {
+			where = "(" + where + ") AND (" + vc + ")"
+		}
 	}
 	order, err := b.order(m, "t0", q.OrderBy)
 	if err != nil {
@@ -731,6 +842,10 @@ func CompileAggregateSQL(ont *spec.CompiledOntology, typ string, q AggQuery) (st
 
 // CompileAggregateSQLWithOverlay builds the parameterized SQL statement for AggQuery with an optional ScenarioOverlay.
 func CompileAggregateSQLWithOverlay(ont *spec.CompiledOntology, typ string, q AggQuery, ov *ScenarioOverlay) (string, []any, []*spec.Property, []metricCol, int, error) {
+	return compileAggregateSQL(context.Background(), ont, typ, q, ov)
+}
+
+func compileAggregateSQL(ctx context.Context, ont *spec.CompiledOntology, typ string, q AggQuery, ov *ScenarioOverlay) (string, []any, []*spec.Property, []metricCol, int, error) {
 	m, err := meta(ont, typ)
 	if err != nil {
 		return "", nil, nil, nil, 0, err
@@ -742,7 +857,8 @@ func CompileAggregateSQLWithOverlay(ont *spec.CompiledOntology, typ string, q Ag
 	if limit > MaxAggLimit {
 		limit = MaxAggLimit
 	}
-	b := &builder{ont: ont, vis: q.Vis, overlay: ov}
+	b := newBuilder(ctx, ont, q.Vis)
+	b.overlay = ov
 	rel, err := b.relationFrom(m)
 	if err != nil {
 		return "", nil, nil, nil, 0, err
@@ -761,10 +877,17 @@ func CompileAggregateSQLWithOverlay(ont *spec.CompiledOntology, typ string, q Ag
 		}
 		where = "(" + where + ") AND (" + sc + ")"
 	}
-	if acc, err := b.accessCond(m, "t0"); err != nil {
+	if tmCond, err := b.tenantAndMarkingsCond(m, "t0"); err != nil {
 		return "", nil, nil, nil, 0, err
-	} else if acc != "TRUE" && q.RestrictPKs == nil && q.Scope == nil {
-		where = "(" + where + ") AND (" + acc + ")"
+	} else if tmCond != "TRUE" {
+		where = "(" + where + ") AND (" + tmCond + ")"
+	}
+	if q.RestrictPKs == nil && q.Scope == nil {
+		if vc, err := b.visCond(m, "t0"); err != nil {
+			return "", nil, nil, nil, 0, err
+		} else if vc != "TRUE" {
+			where = "(" + where + ") AND (" + vc + ")"
+		}
 	}
 	sel, groups, metrics, err := buildMetricSelect(b, func(field string) (string, *spec.Property, error) {
 		return b.propExpr(m, "t0", field)
@@ -859,6 +982,10 @@ func CompileInterfaceSearchSQL(ont *spec.CompiledOntology, iface string, q Inter
 
 // CompileInterfaceSearchSQLWithOverlay builds the interface search SQL with an optional ScenarioOverlay.
 func CompileInterfaceSearchSQLWithOverlay(ont *spec.CompiledOntology, iface string, q InterfaceSearchQuery, ov *ScenarioOverlay) (string, []any, int, error) {
+	return compileInterfaceSearchSQL(context.Background(), ont, iface, q, ov)
+}
+
+func compileInterfaceSearchSQL(ctx context.Context, ont *spec.CompiledOntology, iface string, q InterfaceSearchQuery, ov *ScenarioOverlay) (string, []any, int, error) {
 	it := ont.InterfaceTypes[iface]
 	if it == nil {
 		return "", nil, 0, fmt.Errorf("%w: interface type %q", ErrUnknownType, iface)
@@ -873,7 +1000,8 @@ func CompileInterfaceSearchSQLWithOverlay(ont *spec.CompiledOntology, iface stri
 	if q.Offset < 0 {
 		return "", nil, 0, fmt.Errorf("%w: negative offset", ErrInvalidQuery)
 	}
-	b := &builder{ont: ont, vis: q.Vis, overlay: ov}
+	b := newBuilder(ctx, ont, q.Vis)
+	b.overlay = ov
 	unionSQL, err := buildInterfaceUnionSQL(b, it, q.Types, q.Where)
 	if err != nil {
 		return "", nil, 0, err
@@ -904,25 +1032,27 @@ func CompileInterfaceSearchSQLWithOverlay(ont *spec.CompiledOntology, iface stri
 
 // InterfaceSearch executes a globally sorted UNION ALL search across iface's implementing types and hydrates full objects.
 func (s *Store) InterfaceSearch(ctx context.Context, ont *spec.CompiledOntology, iface string, q InterfaceSearchQuery) ([]*Object, bool, error) {
-	sql, args, limit, err := CompileInterfaceSearchSQLWithOverlay(ont, iface, q, ScenarioOverlayFromContext(ctx))
+	sql, args, limit, err := compileInterfaceSearchSQL(ctx, ont, iface, q, ScenarioOverlayFromContext(ctx))
 	if err != nil {
 		return nil, false, err
 	}
-	rows, err := s.db.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, false, fmt.Errorf("interface search %s: %w", iface, err)
-	}
 	var refs []ObjectRef
-	for rows.Next() {
-		var r ObjectRef
-		if err := rows.Scan(&r.Type, &r.PK); err != nil {
-			rows.Close()
-			return nil, false, err
+	if err := s.withReadDB(ctx, func(db DB) error {
+		rows, qerr := db.Query(ctx, sql, args...)
+		if qerr != nil {
+			return fmt.Errorf("interface search %s: %w", iface, qerr)
 		}
-		refs = append(refs, r)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+		for rows.Next() {
+			var r ObjectRef
+			if serr := rows.Scan(&r.Type, &r.PK); serr != nil {
+				rows.Close()
+				return serr
+			}
+			refs = append(refs, r)
+		}
+		rows.Close()
+		return rows.Err()
+	}); err != nil {
 		return nil, false, err
 	}
 	more := len(refs) > limit
@@ -952,6 +1082,10 @@ func CompileInterfaceAggregateSQL(ont *spec.CompiledOntology, iface string, q In
 
 // CompileInterfaceAggregateSQLWithOverlay builds a UNION ALL interface aggregation query with an optional ScenarioOverlay.
 func CompileInterfaceAggregateSQLWithOverlay(ont *spec.CompiledOntology, iface string, q InterfaceAggQuery, ov *ScenarioOverlay) (string, []any, []*spec.Property, []metricCol, int, error) {
+	return compileInterfaceAggregateSQL(context.Background(), ont, iface, q, ov)
+}
+
+func compileInterfaceAggregateSQL(ctx context.Context, ont *spec.CompiledOntology, iface string, q InterfaceAggQuery, ov *ScenarioOverlay) (string, []any, []*spec.Property, []metricCol, int, error) {
 	it := ont.InterfaceTypes[iface]
 	if it == nil {
 		return "", nil, nil, nil, 0, fmt.Errorf("%w: interface type %q", ErrUnknownType, iface)
@@ -963,7 +1097,8 @@ func CompileInterfaceAggregateSQLWithOverlay(ont *spec.CompiledOntology, iface s
 	if limit > MaxAggLimit {
 		limit = MaxAggLimit
 	}
-	b := &builder{ont: ont, vis: q.Vis, overlay: ov}
+	b := newBuilder(ctx, ont, q.Vis)
+	b.overlay = ov
 	unionSQL, err := buildInterfaceUnionSQL(b, it, q.Types, q.Where)
 	if err != nil {
 		return "", nil, nil, nil, 0, err
@@ -993,14 +1128,23 @@ func CompileInterfaceAggregateSQLWithOverlay(ont *spec.CompiledOntology, iface s
 
 // InterfaceAggregate executes a single-pass SQL UNION ALL aggregation across implementing types.
 func (s *Store) InterfaceAggregate(ctx context.Context, ont *spec.CompiledOntology, iface string, q InterfaceAggQuery) ([]AggRow, bool, error) {
-	sql, args, groups, metrics, limit, err := CompileInterfaceAggregateSQLWithOverlay(ont, iface, q, ScenarioOverlayFromContext(ctx))
+	sql, args, groups, metrics, limit, err := compileInterfaceAggregateSQL(ctx, ont, iface, q, ScenarioOverlayFromContext(ctx))
 	if err != nil {
 		return nil, false, err
 	}
-	rows, err := s.db.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, false, fmt.Errorf("interface aggregate %s: %w", iface, err)
+	var res []AggRow
+	var more bool
+	if err := s.withReadDB(ctx, func(db DB) error {
+		rows, qerr := db.Query(ctx, sql, args...)
+		if qerr != nil {
+			return fmt.Errorf("interface aggregate %s: %w", iface, qerr)
+		}
+		defer rows.Close()
+		var serr error
+		res, more, serr = scanAggRows(rows, groups, metrics, limit)
+		return serr
+	}); err != nil {
+		return nil, false, err
 	}
-	defer rows.Close()
-	return scanAggRows(rows, groups, metrics, limit)
+	return res, more, nil
 }

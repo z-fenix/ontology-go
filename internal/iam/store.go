@@ -55,6 +55,16 @@ type Store interface {
 	CreatePermissionGrant(ctx context.Context, g *PermissionGrant) error
 	DeletePermissionGrant(ctx context.Context, id string) (*PermissionGrant, error)
 
+	// Multi-dimensional Markings (CBAC)
+	ListMarkings(ctx context.Context, orgID string) ([]Marking, error)
+	GetMarking(ctx context.Context, id string) (*Marking, error)
+	UpsertMarking(ctx context.Context, m *Marking) error
+	DeleteMarking(ctx context.Context, id string) error
+	ListMarkingAssignments(ctx context.Context, orgID, markingID string) ([]MarkingAssignment, error)
+	AddMarkingAssignment(ctx context.Context, a MarkingAssignment) error
+	RemoveMarkingAssignment(ctx context.Context, markingID, subjectType, subjectID string) error
+	ListMarkingsForPrincipal(ctx context.Context, orgID, userID string, groupIDs []string) ([]string, error)
+
 	// Applications (OAuth2/OIDC Clients)
 	ListApplications(ctx context.Context, orgID string) ([]Application, error)
 	GetApplication(ctx context.Context, clientID string) (*Application, error)

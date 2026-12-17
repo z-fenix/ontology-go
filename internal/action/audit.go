@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // RunFilter selects action runs for the audit API. Zero fields do not filter.
@@ -79,6 +80,7 @@ func (c *PGCommitter) ListRuns(ctx context.Context, f RunFilter) ([]RunSummary, 
 		args = append(args, v)
 		where = append(where, fmt.Sprintf(cond, len(args)))
 	}
+	add("r.org_id = $%d", tenant.OrgFrom(ctx))
 	if f.Ontology != "" {
 		add("r.ontology = $%d", f.Ontology)
 	}
@@ -146,7 +148,7 @@ func (c *PGCommitter) ListRuns(ctx context.Context, f RunFilter) ([]RunSummary, 
 // ListEdits implements AuditStore.
 func (c *PGCommitter) ListEdits(ctx context.Context, actionRID string) ([]EditRecord, error) {
 	rows, err := c.Pool.Query(ctx, `SELECT edit_id, object_type, object_pk, op, COALESCE(link_type, ''), changes, before, edit_ts
-FROM edits.object_edit WHERE action_rid = $1 ORDER BY edit_id`, actionRID)
+FROM edits.object_edit WHERE org_id = $1 AND action_rid = $2 ORDER BY edit_id`, tenant.OrgFrom(ctx), actionRID)
 	if err != nil {
 		return nil, err
 	}

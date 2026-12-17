@@ -125,6 +125,15 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/grants", h.requireAdmin(h.handleCreateGrant))
 		r.Delete("/grants/{id}", h.requireAdmin(h.handleDeleteGrant))
 
+		// Multi-dimensional CBAC Markings management
+		r.Get("/markings", h.requireAuth(h.handleListMarkings))
+		r.Post("/markings", h.requireAdmin(h.handleUpsertMarking))
+		r.Put("/markings/{id}", h.requireAdmin(h.handleUpsertMarking))
+		r.Delete("/markings/{id}", h.requireAdmin(h.handleDeleteMarking))
+		r.Get("/markings/{id}/assignments", h.requireAdmin(h.handleListMarkingAssignments))
+		r.Post("/markings/{id}/assignments", h.requireAdmin(h.handleAddMarkingAssignment))
+		r.Delete("/markings/{id}/assignments", h.requireAdmin(h.handleRemoveMarkingAssignment))
+
 		r.Get("/applications", h.requireAdmin(h.handleListApps))
 		r.Post("/applications", h.requireAdmin(h.handleUpsertApp))
 		r.Put("/applications/{id}", h.requireAdmin(h.handleUpsertApp))
@@ -315,6 +324,8 @@ func (h *Handler) handlePublicConfig(w http.ResponseWriter, r *http.Request) {
 				"groups":      res.EffectiveGroups,
 				"roles":       res.Roles,
 				"clearance":   res.EffectiveClearance,
+				"markings":    res.EffectiveMarkings,
+				"orgId":       u.OrgID,
 			})
 		}
 	}
@@ -524,9 +535,12 @@ func (h *Handler) handleVerifyPAT(w http.ResponseWriter, r *http.Request) {
 		"active":    true,
 		"claims":    claims,
 		"username":  res.User.Username,
+		"orgId":     res.User.OrgID,
 		"kind":      res.User.Kind,
 		"groups":    res.EffectiveGroups,
+		"roles":     res.Roles,
 		"clearance": res.EffectiveClearance,
+		"markings":  res.EffectiveMarkings,
 	})
 }
 

@@ -15,6 +15,7 @@ import (
 
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // DefaultObjectSetTTL is the lifetime of a registered temporary ObjectSet handle.
@@ -61,7 +62,7 @@ func NewMemObjectSetStore() *MemObjectSetStore {
 	return &MemObjectSetStore{items: map[string]StoredObjectSet{}}
 }
 
-func (m *MemObjectSetStore) SaveObjectSet(_ context.Context, rec StoredObjectSet) error {
+func (m *MemObjectSetStore) SaveObjectSet(ctx context.Context, rec StoredObjectSet) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := time.Now().UTC()
@@ -70,47 +71,50 @@ func (m *MemObjectSetStore) SaveObjectSet(_ context.Context, rec StoredObjectSet
 			delete(m.items, k)
 		}
 	}
-	m.items[rec.Ontology+"\x00"+rec.ID] = rec
+	m.items[tenant.OrgFrom(ctx)+"\x00"+rec.Ontology+"\x00"+rec.ID] = rec
 	return nil
 }
 
-func (m *MemObjectSetStore) LoadObjectSet(_ context.Context, ontology, id string, now time.Time) (*StoredObjectSet, error) {
+func (m *MemObjectSetStore) LoadObjectSet(ctx context.Context, ontology, id string, now time.Time) (*StoredObjectSet, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	rec, ok := m.items[ontology+"\x00"+id]
+	key := tenant.OrgFrom(ctx) + "\x00" + ontology + "\x00" + id
+	rec, ok := m.items[key]
 	if !ok || !now.Before(rec.ExpiresAt) {
-		delete(m.items, ontology+"\x00"+id)
+		delete(m.items, key)
 		return nil, nil
 	}
 	cp := rec
 	return &cp, nil
 }
 
-// PGObjectSetStore persists temporary ObjectSet handles in table query.object_set (migration 000012).
+// PGObjectSetStore persists temporary ObjectSet handles in table query.object_set.
 type PGObjectSetStore struct {
 	DB objstore.DB
 }
 
 func (p *PGObjectSetStore) SaveObjectSet(ctx context.Context, rec StoredObjectSet) error {
+	orgID := tenant.OrgFrom(ctx)
 	raw, err := json.Marshal(rec.ObjectSet)
 	if err != nil {
 		return err
 	}
-	// Opportunistically sweep expired handles (bounded, index-backed).
-	_, _ = p.DB.Exec(ctx, `DELETE FROM query.object_set WHERE expires_at <= now()`)
-	_, err = p.DB.Exec(ctx, `INSERT INTO query.object_set (id, ontology, definition, result_kind, result_type, created_by, created_at, expires_at)
-VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8)`,
-		rec.ID, rec.Ontology, string(raw), string(rec.ResultKind), rec.ResultType, rec.CreatedBy, rec.CreatedAt, rec.ExpiresAt)
+	// Opportunistically sweep expired handles for this org (bounded, index-backed).
+	_, _ = p.DB.Exec(ctx, `DELETE FROM query.object_set WHERE org_id = $1 AND expires_at <= now()`, orgID)
+	_, err = p.DB.Exec(ctx, `INSERT INTO query.object_set (org_id, id, ontology, definition, result_kind, result_type, created_by, created_at, expires_at)
+VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9)`,
+		orgID, rec.ID, rec.Ontology, string(raw), string(rec.ResultKind), rec.ResultType, rec.CreatedBy, rec.CreatedAt, rec.ExpiresAt)
 	return err
 }
 
 func (p *PGObjectSetStore) LoadObjectSet(ctx context.Context, ontology, id string, now time.Time) (*StoredObjectSet, error) {
+	orgID := tenant.OrgFrom(ctx)
 	var raw string
 	var kind string
 	var rec StoredObjectSet
 	rec.ID, rec.Ontology = id, ontology
 	err := p.DB.QueryRow(ctx, `SELECT definition::text, result_kind, result_type, created_by, created_at, expires_at
-FROM query.object_set WHERE ontology = $1 AND id = $2 AND expires_at > $3`, ontology, id, now).
+FROM query.object_set WHERE org_id = $1 AND ontology = $2 AND id = $3 AND expires_at > $4`, orgID, ontology, id, now).
 		Scan(&raw, &kind, &rec.ResultType, &rec.CreatedBy, &rec.CreatedAt, &rec.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -232,6 +236,7 @@ type CreateObjectSetRequest struct {
 
 // CreateObjectSet validates an ObjectSet AST and registers a 24-hour temporary handle.
 func (s *Service) CreateObjectSet(ctx context.Context, c Caller, req CreateObjectSetRequest) (*ObjectSetHandle, error) {
+	ctx = callerCtx(ctx, c)
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
 		return nil, err
@@ -272,7 +277,8 @@ func (s *Service) CreateObjectSet(ctx context.Context, c Caller, req CreateObjec
 }
 
 // GetObjectSet returns a previously registered temporary ObjectSet handle, or 404 when missing/expired.
-func (s *Service) GetObjectSet(ctx context.Context, _ Caller, version *int64, id string) (*ObjectSetHandle, error) {
+func (s *Service) GetObjectSet(ctx context.Context, c Caller, version *int64, id string) (*ObjectSetHandle, error) {
+	ctx = callerCtx(ctx, c)
 	ont, err := s.ontology(ctx, version)
 	if err != nil {
 		return nil, err
@@ -328,6 +334,7 @@ func objectSetHash(def *objstore.ObjectSetDef, ob []objstore.OrderBy) string {
 
 // ObjectSetSearch evaluates a composable ObjectSet AST with full row-level visibility and field redaction.
 func (s *Service) ObjectSetSearch(ctx context.Context, c Caller, req ObjectSetSearchRequest) (*Page, error) {
+	ctx = callerCtx(ctx, c)
 	ss, ok := s.Store.(SetStore)
 	if !ok {
 		return nil, apperr.New(http.StatusNotImplemented, "OBJECT_SET_UNAVAILABLE", "objectSet queries require a SQL store")
@@ -390,6 +397,7 @@ func (s *Service) ObjectSetSearch(ctx context.Context, c Caller, req ObjectSetSe
 
 // ObjectSetAggregate computes metrics over a composable ObjectSet AST.
 func (s *Service) ObjectSetAggregate(ctx context.Context, c Caller, req ObjectSetAggregateRequest) (*AggregateResult, error) {
+	ctx = callerCtx(ctx, c)
 	ss, ok := s.Store.(SetStore)
 	if !ok {
 		return nil, apperr.New(http.StatusNotImplemented, "OBJECT_SET_UNAVAILABLE", "objectSet queries require a SQL store")

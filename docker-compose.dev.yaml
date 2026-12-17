@@ -30,6 +30,7 @@ x-oidc-env: &oidc-env
   ONTO_OIDC_AUDIENCE: ontology-platform,ontology-api,ontology-console,enterprise-workbench,supply-chain-app,mro-app,ontology-cli
   ONTO_OIDC_ALLOW_HTTP: "true"
   ONTO_IAM_URL: http://iam-service:8087
+  ONTO_STRICT_RLS: "${ONTO_STRICT_RLS:-true}"
 
 x-s3-env: &s3-env
   ONTO_S3_ENDPOINT: http://rustfs:9000

@@ -68,8 +68,12 @@ const (
 // Caller carries the authenticated caller identity forwarded to all ontology services.
 type Caller struct {
 	ID            string
+	OrgID         string
 	Kind          string
 	Groups        []string
+	Roles         []string
+	Clearance     string
+	Markings      []string
 	RawAuthHeader string
 	RawHeaders    http.Header
 }
@@ -93,6 +97,9 @@ func (c Caller) Headers(scenarioID string) http.Header {
 	if c.ID != "" {
 		h.Set("X-Actor", c.ID)
 	}
+	if c.OrgID != "" {
+		h.Set("X-Org-Id", c.OrgID)
+	}
 	if c.Kind != "" {
 		h.Set("X-Actor-Kind", c.Kind)
 	} else {
@@ -100,6 +107,15 @@ func (c Caller) Headers(scenarioID string) http.Header {
 	}
 	if len(c.Groups) > 0 {
 		h.Set("X-Actor-Groups", joinComma(c.Groups))
+	}
+	if len(c.Roles) > 0 {
+		h.Set("X-Actor-Roles", joinComma(c.Roles))
+	}
+	if c.Clearance != "" {
+		h.Set("X-Actor-Clearance", c.Clearance)
+	}
+	if len(c.Markings) > 0 {
+		h.Set("X-Actor-Markings", joinComma(c.Markings))
 	}
 	if scenarioID != "" {
 		h.Set("X-Onto-Scenario", scenarioID)
@@ -109,6 +125,7 @@ func (c Caller) Headers(scenarioID string) http.Header {
 
 // Session is one persistent multi-turn Agent conversation (top-level or subagent child).
 type Session struct {
+	OrgID                string         `json:"orgId,omitempty"`
 	SessionID            string         `json:"sessionId"`
 	ParentSessionID      string         `json:"parentSessionId,omitempty"`
 	ForkedFromSessionID  string         `json:"forkedFromSessionId,omitempty"`
@@ -117,6 +134,7 @@ type Session struct {
 	TaskID               string         `json:"taskId,omitempty"`
 	ActorID              string         `json:"actorId"`
 	ActorGroups          []string       `json:"actorGroups,omitempty"`
+	Markings             []string       `json:"markings,omitempty"`
 	Surface              Surface        `json:"surface"`
 	ToolDomain           ToolDomain     `json:"toolDomain"`
 	PermissionMode       PermissionMode `json:"permissionMode"`
@@ -143,6 +161,7 @@ type Turn struct {
 	Status          string     `json:"status"`
 	Provider        string     `json:"provider"`
 	Model           string     `json:"model"`
+	Markings        []string   `json:"markings,omitempty"`
 	InputTokens     int64      `json:"inputTokens"`
 	OutputTokens    int64      `json:"outputTokens"`
 	CacheReadTokens int64      `json:"cacheReadTokens"`

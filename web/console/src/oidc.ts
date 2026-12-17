@@ -11,9 +11,11 @@ export interface OidcUserInfo {
   name: string;
   email?: string;
   org?: string;
+  org_id?: string;
   groups: string[];
   roles?: string[];
   clearance?: string;
+  markings?: string[];
   mfa_enabled?: boolean;
 }
 
@@ -83,10 +85,12 @@ export async function fetchUserInfo(accessToken: string): Promise<OidcUserInfo> 
     uid: u.uid,
     name: u.name || u.sub,
     email: u.email,
-    org: u.org,
+    org: u.org || u.org_id,
+    org_id: u.org_id || u.org,
     groups: Array.isArray(u.groups) ? u.groups : [],
     roles: Array.isArray(u.roles) ? u.roles : [],
     clearance: u.clearance || "INTERNAL",
+    markings: Array.isArray(u.markings) ? u.markings : [],
     mfa_enabled: Boolean(u.mfa_enabled),
   };
 }

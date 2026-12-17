@@ -110,3 +110,25 @@
 | **M2：语义与治理（✅ 已完成）** | 1. 两阶段作用域 SQL 权限下推（突破 1 万行限制）<br>2. `visibleToRelation` 动态属性解锁 + 防侧信道校验<br>3. 零拷贝虚拟 `[Log]` 动作日志对象类型与关联<br>4. `ObjectSet` JSON AST（`searchAround` / 并交差）+ 24h TTL 句柄<br>5. 按调用者裁剪的 SQL `Derived Properties`<br>6. `sharedProperties` + `UNION ALL` 版 `Interfaces v2` | `internal/spec`<br>`internal/authz`<br>`internal/objstore`<br>`internal/query`<br>`internal/codegen`<br>`internal/graphqlgw`<br>`internal/mcp` | 10 万+ 受保护对象表精确完成分组聚合不报 `422`；一次 `ObjectSet` 请求完成 3 跳集合透视；接口查询支持跨类型 `groupBy` 与全局排序 |
 | **M3：动效与多模态（✅ 已完成）** | 1. CoW `Scenarios` 沙箱（Overlay 合并、写回拦截、检索修补、乐观锁提交与跨版本保护）<br>2. 独立只读 `FunctionType` + 声明式 Webhook 出网代理 + 内部统一强类型 OSDK<br>3. S3 `attachment` 两阶段绑定/孤儿回收 + 可插拔文本抽取向量化<br>4. 强类型 `struct` + PostGIS / WGS84 `geopoint` 空间查询<br>5. 纯 Go Kafka/Debezium CDC、MySQL、S3 Parquet 连接器 | `internal/action`<br>`internal/query`<br>`internal/attachment`<br>`runtimes/*`<br>`internal/indexer`<br>`internal/codegen`<br>`internal/graphqlgw`<br>`internal/mcp` | 沙箱内连续执行 3 个写回类 Action 不触发外部调用、聚合结果实时反映沙箱变更，Commit 时检测并发版本冲突并重放真实写回 |
 | **M4：AIP 与工作台（✅ 已完成）** | 1. MCP Scenario 多步提案工具流（`PENDING_APPROVAL` 异步工作台审批 + `commitNow` 汇总 Elicitation）<br>2. 确定性 Token 预算 `objects_context` 子图打包 API、SDK、GraphQL 与 MCP 工具<br>3. OMS 本体发现、版本 Diff/迁移校验与全栈运维健康聚合接口<br>4. 通用零代码元数据驱动控制台 `web/console` 四大运行时模块 | `internal/query`<br>`internal/mcp`<br>`internal/oms`<br>`internal/codegen`<br>`internal/graphqlgw`<br>`web/console` | 导入任意新 YAML 本体无需写一行前端代码即可在 `web/console` 浏览拓扑、360° 探索对象并审批 AI Agent 提交的多步 Scenario 提案 |
+
+---
+
+## 五、 企业级深化演进路线图（Stage 1 → Stage 4）
+
+> 在完成 M1–M4 底座、内置 IAM/OIDC SSO、AIP Agent 工作室、多语言适配、双轨 UUID + 业务编码引擎与 Docker Compose 全栈开发环境部署后，对照完整版 Palantir Foundry Ontology + Kinetic + AIP + Workshop 锁定以下四阶段深化演进计划。
+
+### 修订后的架构边界
+
+1. **轻量运行内核不变**：坚守 `PostgreSQL（含 PostGIS + RLS）+ OpenSearch + RustFS S3`，不引入 ClickHouse / Spark / TimescaleDB 等重型 OLAP / TSDB 内核。
+2. **受控混合建模流**：GitOps YAML 仍是生产主干权威源，开放 `web/console` **仅限 OMS 草稿分支（Branch）** 的可视化建模编辑与标准 YAML/Patch 导出。
+3. **零拷贝与外接时序联邦**：新增 `datasource.mode: VIRTUAL` 零拷贝只读对象类型（PG/MySQL/REST）与外接 `BaseType: timeseries` 联邦读取协议，原始时序流不落本地 PG。
+4. **AI 执行确定性边界**：`AIP Logic` 仅执行只读推理与强类型结构化输出，写变更一律经由 `ActionType` / `Scenario`；默认 `live` 模式缺失密钥即返回 `503 LLM_PROVIDER_NOT_CONFIGURED`，离线/CI 评测通过显式 `replay` 录制回放模式运行并输出 `X-AI-Provider-Mode` 响应头。
+
+### 四阶段交付清单
+
+| 阶段 | 核心交付物 | 关键领域模块（领域语义命名） | 验收标志 |
+| :--- | :--- | :--- | :--- |
+| **Stage 1：生产交付与多租户安全底座** | 1. 修复 IAM `prompt=login` 演示登录跳转循环<br>2. 全栈对齐 `deploy/helm/ontology`（IAM/Workbench/Agent/4 前端/RustFS/Split-Horizon）<br>3. 控制面与数据面多租户隔离（`_org_id` + PostgreSQL RLS + `SET LOCAL app.current_org_id` + `tenantScope`）<br>4. 多维 Markings (CBAC) 强制交集（与 OpenFGA 严格 AND 叠加）及派生/附件/AI 上下文自动传播 | `internal/tenant`<br>`internal/authz`<br>`internal/iam`<br>`internal/objstore`<br>`internal/oms`<br>`internal/query`<br>`internal/action`<br>`deploy/helm/ontology` | 跨租户零越权（PG RLS 实测）；多维 Marking 交集及派生/Agent 自动传播通过；`helm lint`/`helm template` 全栈通过；IAM `prompt=login` 无循环 |
+| **Stage 2：治理闭环与运行时增强** | 1. OMS 编译期字段级 Data Lineage DAG（`GET /lineage`）与发布爆炸半径分析（`POST /diff/impact`）<br>2. 声明式 Data Health 质量检查（新鲜度/空值率/外键/唯一性）与告警流水<br>3. 常规 `ActionType` 原生多级人工审批流（`ApprovalPolicy`）与表单动态规则<br>4. `LinkType` 一等边属性（`joinTable.properties`）<br>5. 基于 `edits.outbox` + PG `LISTEN/NOTIFY` 的 Live ObjectSet SSE 实时订阅 | `internal/spec`<br>`internal/oms`<br>`internal/indexer`<br>`internal/action`<br>`internal/query`<br>`web/console` | 发布前准确输出破坏性变更影响面；质检准确捕获延迟与空值告警；高危 Action 自动挂起多级审批并通过后落盘/写回；边属性读写与 SSE 断线续传实测通过 |
+| **Stage 3：AIP 工程化与零拷贝联邦** | 1. 一等声明式 AI 函数 **AIP Logic**（`functionTypes(kind: llm)`，强类型 JSON Schema 输出 + 权限/Marking 继承）<br>2. **AIP Evals** 评测套件（`evals/*.yaml`、`ontoctl eval run` CLI 与控制台回归对比）<br>3. 按租户/用户/函数维度的 LLM Token 与费用配额账本（`429 AI_QUOTA_EXCEEDED`）<br>4. 零拷贝只读 **Virtual Tables**（PG/MySQL/REST）与外接 **`timeseries`** 联邦读取协议 | `internal/agent`<br>`internal/spec`<br>`internal/query`<br>`cmd/ontoctl`<br>`web/console` | `AIP Logic` 严格区分 `live`（无 Key 报 503）与 `replay`（CI 100% 确定性通过）；超配额精准阻断；Virtual Table 直查外部库与外接时序点位查询 E2E 通过 |
+| **Stage 4：混合建模、低代码视图与资产包** | 1. `web/console` **Model Studio**（OMS 草稿分支可视化编辑 + 实时编译诊断 + YAML/Git Patch 导出 + 合并激活）<br>2. 声明式 `views/*.yaml`（**Object Views** 360° 详情页 + **轻量化 Workshop** 变量联动渲染引擎）<br>3. **Ontology Package (`.ontopkg.tar.gz`)** 打包导出、参数绑定插槽与跨租户一键安装（Marketplace） | `internal/spec`<br>`internal/oms`<br>`cmd/ontoctl`<br>`web/console` | 草稿分支可视化改模型并导出标准 YAML；1 套示例视图迁移至纯声明式 `views/*.yaml` 完整运行；资产包跨新租户参数化一键安装成功 |

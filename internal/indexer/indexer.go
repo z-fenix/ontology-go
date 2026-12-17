@@ -15,6 +15,7 @@ import (
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // Defaults.
@@ -88,7 +89,7 @@ func (ix *Indexer) loadCursor(ctx context.Context, ont, source string) (cursor, 
 	var c cursor
 	var pk *string
 	err := ix.DB.QueryRow(ctx, `SELECT cursor_ts, cursor_pk, last_full_sync FROM indexer.sync_state
-WHERE ontology = $1 AND source = $2`, ont, source).Scan(&c.ts, &pk, &c.lastFull)
+WHERE org_id = $1 AND ontology = $2 AND source = $3`, tenant.OrgFrom(ctx), ont, source).Scan(&c.ts, &pk, &c.lastFull)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return cursor{}, nil
 	}
@@ -100,11 +101,11 @@ WHERE ontology = $1 AND source = $2`, ont, source).Scan(&c.ts, &pk, &c.lastFull)
 
 func saveCursor(ctx context.Context, tx pgx.Tx, ont, source string, c cursor, full bool) error {
 	_, err := tx.Exec(ctx, `
-INSERT INTO indexer.sync_state (ontology, source, cursor_ts, cursor_pk, last_full_sync, last_run_at, last_error)
-VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN now() END, now(), NULL)
-ON CONFLICT (ontology, source) DO UPDATE SET cursor_ts = EXCLUDED.cursor_ts, cursor_pk = EXCLUDED.cursor_pk,
+INSERT INTO indexer.sync_state (org_id, ontology, source, cursor_ts, cursor_pk, last_full_sync, last_run_at, last_error)
+VALUES ($1, $2, $3, $4, $5, CASE WHEN $6 THEN now() END, now(), NULL)
+ON CONFLICT (org_id, ontology, source) DO UPDATE SET cursor_ts = EXCLUDED.cursor_ts, cursor_pk = EXCLUDED.cursor_pk,
   last_full_sync = COALESCE(EXCLUDED.last_full_sync, indexer.sync_state.last_full_sync),
-  last_run_at = now(), last_error = NULL`, ont, source, c.ts, c.pk, full)
+  last_run_at = now(), last_error = NULL`, tenant.OrgFrom(ctx), ont, source, c.ts, c.pk, full)
 	return err
 }
 
@@ -116,9 +117,9 @@ func (ix *Indexer) recordRun(ctx context.Context, ont, source string, stats objs
 		msg = &s
 	}
 	if _, err := ix.DB.Exec(ctx, `
-INSERT INTO indexer.sync_state (ontology, source, last_run_at, last_error, stats) VALUES ($1, $2, now(), $3, $4)
-ON CONFLICT (ontology, source) DO UPDATE SET last_run_at = now(), last_error = EXCLUDED.last_error, stats = EXCLUDED.stats`,
-		ont, source, msg, statsJSON); err != nil {
+INSERT INTO indexer.sync_state (org_id, ontology, source, last_run_at, last_error, stats) VALUES ($1, $2, $3, now(), $4, $5)
+ON CONFLICT (org_id, ontology, source) DO UPDATE SET last_run_at = now(), last_error = EXCLUDED.last_error, stats = EXCLUDED.stats`,
+		tenant.OrgFrom(ctx), ont, source, msg, statsJSON); err != nil {
 		slog.WarnContext(ctx, "indexer: cannot record run", "source", source, "err", err)
 	}
 }

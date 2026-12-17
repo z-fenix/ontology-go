@@ -454,8 +454,17 @@
     function afterLoginRedirect() {
       const ret = qs.get("return_to");
       if (ret && ret.startsWith("/")) {
-        window.location.href = ret;
-        return;
+        try {
+          const parsed = new URL(ret, window.location.origin);
+          if (parsed.searchParams.get("prompt") === "login") {
+            parsed.searchParams.delete("prompt");
+          }
+          window.location.href = parsed.pathname + parsed.search + parsed.hash;
+          return;
+        } catch {
+          window.location.href = ret;
+          return;
+        }
       }
       window.location.href = "/account?lang=" + encodeURIComponent(currentLang);
     }

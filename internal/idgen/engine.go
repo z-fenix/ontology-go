@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/acme/ontology/internal/tenant"
 )
 
 var (
@@ -303,12 +305,12 @@ func NewMemStore() *MemStore {
 	}
 }
 
-func ruleKey(ont, api string) string { return ont + "::" + api }
-func seqKey(ont, rule, scope, period string) string {
-	return ont + "::" + rule + "::" + scope + "::" + period
+func ruleKey(orgID, ont, api string) string { return orgID + "::" + ont + "::" + api }
+func seqKey(orgID, ont, rule, scope, period string) string {
+	return orgID + "::" + ont + "::" + rule + "::" + scope + "::" + period
 }
 
-func (m *MemStore) UpsertRule(_ context.Context, r Rule) error {
+func (m *MemStore) UpsertRule(ctx context.Context, r Rule) error {
 	if err := ValidateRule(r); err != nil {
 		return err
 	}
@@ -321,16 +323,18 @@ func (m *MemStore) UpsertRule(_ context.Context, r Rule) error {
 	if r.UpdatedAt.IsZero() {
 		r.UpdatedAt = time.Now().UTC()
 	}
+	orgID := tenant.OrgFrom(ctx)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.rules[ruleKey(r.Ontology, r.APIName)] = r
+	m.rules[ruleKey(orgID, r.Ontology, r.APIName)] = r
 	return nil
 }
 
-func (m *MemStore) GetRule(_ context.Context, ontology, apiName string) (*Rule, error) {
+func (m *MemStore) GetRule(ctx context.Context, ontology, apiName string) (*Rule, error) {
+	orgID := tenant.OrgFrom(ctx)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	r, ok := m.rules[ruleKey(ontology, apiName)]
+	r, ok := m.rules[ruleKey(orgID, ontology, apiName)]
 	if !ok {
 		return nil, fmt.Errorf("%w: %s/%s", ErrRuleNotFound, ontology, apiName)
 	}
@@ -338,11 +342,16 @@ func (m *MemStore) GetRule(_ context.Context, ontology, apiName string) (*Rule, 
 	return &cp, nil
 }
 
-func (m *MemStore) ListRules(_ context.Context, ontology string) ([]Rule, error) {
+func (m *MemStore) ListRules(ctx context.Context, ontology string) ([]Rule, error) {
+	orgID := tenant.OrgFrom(ctx)
+	prefix := orgID + "::"
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]Rule, 0)
-	for _, r := range m.rules {
+	for k, r := range m.rules {
+		if !strings.HasPrefix(k, prefix) {
+			continue
+		}
 		if ontology == "" || r.Ontology == ontology {
 			out = append(out, r)
 		}
@@ -350,10 +359,11 @@ func (m *MemStore) ListRules(_ context.Context, ontology string) ([]Rule, error)
 	return out, nil
 }
 
-func (m *MemStore) NextSeq(_ context.Context, ontology, ruleName, scopeKey, periodKey string, start, step int64) (int64, error) {
+func (m *MemStore) NextSeq(ctx context.Context, ontology, ruleName, scopeKey, periodKey string, start, step int64) (int64, error) {
+	orgID := tenant.OrgFrom(ctx)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	k := seqKey(ontology, ruleName, scopeKey, periodKey)
+	k := seqKey(orgID, ontology, ruleName, scopeKey, periodKey)
 	wm, ok := m.seqs[k]
 	if !ok {
 		wm = &SequenceWatermark{
@@ -372,10 +382,11 @@ func (m *MemStore) NextSeq(_ context.Context, ontology, ruleName, scopeKey, peri
 	return wm.CurrentVal, nil
 }
 
-func (m *MemStore) PeekSeq(_ context.Context, ontology, ruleName, scopeKey, periodKey string, start, step int64) (int64, error) {
+func (m *MemStore) PeekSeq(ctx context.Context, ontology, ruleName, scopeKey, periodKey string, start, step int64) (int64, error) {
+	orgID := tenant.OrgFrom(ctx)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	k := seqKey(ontology, ruleName, scopeKey, periodKey)
+	k := seqKey(orgID, ontology, ruleName, scopeKey, periodKey)
 	wm, ok := m.seqs[k]
 	if !ok {
 		return start, nil
@@ -383,11 +394,16 @@ func (m *MemStore) PeekSeq(_ context.Context, ontology, ruleName, scopeKey, peri
 	return wm.CurrentVal + step, nil
 }
 
-func (m *MemStore) ListWatermarks(_ context.Context, ontology, ruleName string) ([]SequenceWatermark, error) {
+func (m *MemStore) ListWatermarks(ctx context.Context, ontology, ruleName string) ([]SequenceWatermark, error) {
+	orgID := tenant.OrgFrom(ctx)
+	prefix := orgID + "::"
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []SequenceWatermark
-	for _, wm := range m.seqs {
+	for k, wm := range m.seqs {
+		if !strings.HasPrefix(k, prefix) {
+			continue
+		}
 		if (ontology == "" || wm.Ontology == ontology) && (ruleName == "" || wm.RuleName == ruleName) {
 			out = append(out, *wm)
 		}
@@ -435,11 +451,12 @@ func (p *PGStore) UpsertRule(ctx context.Context, r Rule) error {
 	if err != nil {
 		return err
 	}
+	orgID := tenant.OrgFrom(ctx)
 	_, err = p.pool.Exec(ctx, `
 		INSERT INTO oms.code_rule
-			(ontology, api_name, display_name, description, i18n, reset_policy, timezone, scope_fields, segments, enabled, source, updated_by, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now())
-		ON CONFLICT (ontology, api_name) DO UPDATE SET
+			(org_id, ontology, api_name, display_name, description, i18n, reset_policy, timezone, scope_fields, segments, enabled, source, updated_by, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now())
+		ON CONFLICT (org_id, ontology, api_name) DO UPDATE SET
 			display_name = EXCLUDED.display_name,
 			description  = EXCLUDED.description,
 			i18n         = EXCLUDED.i18n,
@@ -451,18 +468,19 @@ func (p *PGStore) UpsertRule(ctx context.Context, r Rule) error {
 			source       = EXCLUDED.source,
 			updated_by   = EXCLUDED.updated_by,
 			updated_at   = now()`,
-		r.Ontology, r.APIName, r.DisplayName, r.Description, i18nJSON, string(r.ResetPolicy),
+		orgID, r.Ontology, r.APIName, r.DisplayName, r.Description, i18nJSON, string(r.ResetPolicy),
 		r.Timezone, scopeJSON, segJSON, r.Enabled, r.Source, r.UpdatedBy)
 	return err
 }
 
 func (p *PGStore) GetRule(ctx context.Context, ontology, apiName string) (*Rule, error) {
+	orgID := tenant.OrgFrom(ctx)
 	var r Rule
 	var i18nRaw, scopeRaw, segRaw []byte
 	var policy string
 	err := p.pool.QueryRow(ctx, `
 		SELECT ontology, api_name, display_name, description, i18n, reset_policy, timezone, scope_fields, segments, enabled, source, updated_by, updated_at
-		FROM oms.code_rule WHERE ontology = $1 AND api_name = $2`, ontology, apiName).Scan(
+		FROM oms.code_rule WHERE org_id = $1 AND ontology = $2 AND api_name = $3`, orgID, ontology, apiName).Scan(
 		&r.Ontology, &r.APIName, &r.DisplayName, &r.Description, &i18nRaw, &policy, &r.Timezone,
 		&scopeRaw, &segRaw, &r.Enabled, &r.Source, &r.UpdatedBy, &r.UpdatedAt,
 	)
@@ -480,9 +498,10 @@ func (p *PGStore) GetRule(ctx context.Context, ontology, apiName string) (*Rule,
 }
 
 func (p *PGStore) ListRules(ctx context.Context, ontology string) ([]Rule, error) {
+	orgID := tenant.OrgFrom(ctx)
 	rows, err := p.pool.Query(ctx, `
 		SELECT ontology, api_name, display_name, description, i18n, reset_policy, timezone, scope_fields, segments, enabled, source, updated_by, updated_at
-		FROM oms.code_rule WHERE ontology = $1 ORDER BY api_name`, ontology)
+		FROM oms.code_rule WHERE org_id = $1 AND ontology = $2 ORDER BY api_name`, orgID, ontology)
 	if err != nil {
 		return nil, err
 	}
@@ -508,30 +527,33 @@ func (p *PGStore) ListRules(ctx context.Context, ontology string) ([]Rule, error
 }
 
 const nextSeqSQL = `
-	INSERT INTO oms.code_sequence (ontology, rule_name, scope_key, period_key, current_val, updated_at)
-	VALUES ($1, $2, $3, $4, $5, now())
-	ON CONFLICT (ontology, rule_name, scope_key, period_key)
-	DO UPDATE SET current_val = oms.code_sequence.current_val + $6, updated_at = now()
+	INSERT INTO oms.code_sequence (org_id, ontology, rule_name, scope_key, period_key, current_val, updated_at)
+	VALUES ($1, $2, $3, $4, $5, $6, now())
+	ON CONFLICT (org_id, ontology, rule_name, scope_key, period_key)
+	DO UPDATE SET current_val = oms.code_sequence.current_val + $7, updated_at = now()
 	RETURNING current_val`
 
 func (p *PGStore) NextSeq(ctx context.Context, ontology, ruleName, scopeKey, periodKey string, start, step int64) (int64, error) {
+	orgID := tenant.OrgFrom(ctx)
 	var val int64
-	err := p.pool.QueryRow(ctx, nextSeqSQL, ontology, ruleName, scopeKey, periodKey, start, step).Scan(&val)
+	err := p.pool.QueryRow(ctx, nextSeqSQL, orgID, ontology, ruleName, scopeKey, periodKey, start, step).Scan(&val)
 	return val, err
 }
 
 func (p *PGStore) NextSeqTx(ctx context.Context, tx pgx.Tx, ontology, ruleName, scopeKey, periodKey string, start, step int64) (int64, error) {
+	orgID := tenant.OrgFrom(ctx)
 	var val int64
-	err := tx.QueryRow(ctx, nextSeqSQL, ontology, ruleName, scopeKey, periodKey, start, step).Scan(&val)
+	err := tx.QueryRow(ctx, nextSeqSQL, orgID, ontology, ruleName, scopeKey, periodKey, start, step).Scan(&val)
 	return val, err
 }
 
 func (p *PGStore) PeekSeq(ctx context.Context, ontology, ruleName, scopeKey, periodKey string, start, step int64) (int64, error) {
+	orgID := tenant.OrgFrom(ctx)
 	var cur int64
 	err := p.pool.QueryRow(ctx, `
 		SELECT current_val FROM oms.code_sequence
-		WHERE ontology = $1 AND rule_name = $2 AND scope_key = $3 AND period_key = $4`,
-		ontology, ruleName, scopeKey, periodKey).Scan(&cur)
+		WHERE org_id = $1 AND ontology = $2 AND rule_name = $3 AND scope_key = $4 AND period_key = $5`,
+		orgID, ontology, ruleName, scopeKey, periodKey).Scan(&cur)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return start, nil
 	}
@@ -542,6 +564,7 @@ func (p *PGStore) PeekSeq(ctx context.Context, ontology, ruleName, scopeKey, per
 }
 
 func (p *PGStore) ListWatermarks(ctx context.Context, ontology, ruleName string) ([]SequenceWatermark, error) {
+	orgID := tenant.OrgFrom(ctx)
 	var (
 		rows pgx.Rows
 		err  error
@@ -550,14 +573,14 @@ func (p *PGStore) ListWatermarks(ctx context.Context, ontology, ruleName string)
 		rows, err = p.pool.Query(ctx, `
 			SELECT ontology, rule_name, scope_key, period_key, current_val, updated_at
 			FROM oms.code_sequence
-			WHERE ontology = $1 AND rule_name = $2
-			ORDER BY updated_at DESC LIMIT 100`, ontology, ruleName)
+			WHERE org_id = $1 AND ontology = $2 AND rule_name = $3
+			ORDER BY updated_at DESC LIMIT 100`, orgID, ontology, ruleName)
 	} else {
 		rows, err = p.pool.Query(ctx, `
 			SELECT ontology, rule_name, scope_key, period_key, current_val, updated_at
 			FROM oms.code_sequence
-			WHERE ontology = $1
-			ORDER BY rule_name, updated_at DESC LIMIT 200`, ontology)
+			WHERE org_id = $1 AND ontology = $2
+			ORDER BY rule_name, updated_at DESC LIMIT 200`, orgID, ontology)
 	}
 	if err != nil {
 		return nil, err

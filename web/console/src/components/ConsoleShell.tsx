@@ -67,6 +67,8 @@ export interface ConsoleShellProps {
   session: SessionConfig;
   userClearance?: string;
   userDisplayName?: string;
+  userOrgId?: string;
+  userMarkings?: string[];
   onUpdateSession: (next: SessionConfig) => void;
   onSignInSSO: () => void;
   onLogoutSSO: () => void;
@@ -89,6 +91,8 @@ export function ConsoleShell({
   session,
   userClearance,
   userDisplayName,
+  userOrgId = "default",
+  userMarkings = [],
   onUpdateSession,
   onSignInSSO,
   onLogoutSSO,
@@ -601,7 +605,7 @@ export function ConsoleShell({
                       </span>
                     </div>
                     <div className="mt-1 text-[11.5px] truncate" style={{ color: "var(--text-muted)" }}>
-                      {isEn ? "Groups:" : "用户组:"} {session.groups || (isEn ? "None" : "无")}
+                      {t("nav.orgLabel")}: <span className="font-mono-num">{userOrgId}</span> · {isEn ? "Groups:" : "用户组:"} {session.groups || (isEn ? "None" : "无")}
                     </div>
                     <div className="mt-2 flex items-center gap-1.5 flex-wrap">
                       <Badge tone={clearanceTone} title={userClearance || "INTERNAL"}>
@@ -611,6 +615,18 @@ export function ConsoleShell({
                         {session.token ? (isEn ? "OIDC Verified" : "OIDC 已验证") : isEn ? "Signed Out" : "未登录"}
                       </Badge>
                     </div>
+                    {userMarkings.length > 0 && (
+                      <div className="mt-2 flex items-center gap-1 flex-wrap">
+                        <span className="text-[10.5px] font-semibold" style={{ color: "var(--text-faint)" }}>
+                          {t("nav.markingsLabel")}:
+                        </span>
+                        {userMarkings.map((mk) => (
+                          <Badge key={mk} tone="blue" mono className="px-1.5 py-0 text-[10px]">
+                            {mk}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="p-2">

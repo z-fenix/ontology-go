@@ -29,7 +29,7 @@ func sourceRow(pk string, prio int) SourceRow {
 func editedProps(t *testing.T, ctx context.Context, pool *pgxpool.Pool, pk string) []string {
 	t.Helper()
 	var raw string
-	if err := pool.QueryRow(ctx, `SELECT "_edited_props"::text FROM obj.work_order WHERE "_pk" = $1`, pk).Scan(&raw); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT "_edited_props"::text FROM obj.mro__work_order WHERE "_pk" = $1`, pk).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	keys, _ := decodeEditedProps(raw)
@@ -136,7 +136,7 @@ func TestDropAllEdits(t *testing.T) {
 		t.Fatalf("result = %+v", res)
 	}
 	var n int
-	pool.QueryRow(ctx, `SELECT count(*) FROM obj.work_order WHERE "_pk" = 'WO-A'`).Scan(&n)
+	pool.QueryRow(ctx, `SELECT count(*) FROM obj.mro__work_order WHERE "_pk" = 'WO-A'`).Scan(&n)
 	if n != 0 {
 		t.Error("the action-created object must be gone")
 	}
@@ -229,7 +229,7 @@ func TestMigrationDDLIsIdempotent(t *testing.T) {
 	}
 	var cols []string
 	rows, _ := pool.Query(ctx, `SELECT column_name || ':' || data_type FROM information_schema.columns
-WHERE table_schema = 'obj' AND table_name = 'work_order' AND column_name IN ('summary', 'headline', 'priority') ORDER BY 1`)
+WHERE table_schema = 'obj' AND table_name = 'mro__work_order' AND column_name IN ('summary', 'headline', 'priority') ORDER BY 1`)
 	for rows.Next() {
 		var c string
 		_ = rows.Scan(&c)

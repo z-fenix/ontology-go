@@ -104,6 +104,7 @@ func mapScenarioErr(err error) error {
 
 // CreateScenario opens a new Copy-on-Write Scenario sandbox pinned to the current (or requested) ontology version.
 func (e *Engine) CreateScenario(ctx context.Context, actor Actor, req CreateScenarioRequest) (*objstore.ScenarioMeta, error) {
+	ctx = actorCtx(ctx, actor)
 	st, err := e.requireScenarios()
 	if err != nil {
 		return nil, err
@@ -135,6 +136,7 @@ func (e *Engine) CreateScenario(ctx context.Context, actor Actor, req CreateScen
 
 // ListScenarios returns scenarios visible to actor (approvers see all; others see their own).
 func (e *Engine) ListScenarios(ctx context.Context, ontology string, actor Actor) ([]objstore.ScenarioMeta, error) {
+	ctx = actorCtx(ctx, actor)
 	st, err := e.requireScenarios()
 	if err != nil {
 		return nil, err
@@ -151,6 +153,7 @@ func (e *Engine) ListScenarios(ctx context.Context, ontology string, actor Actor
 
 // GetScenarioDetail loads full Scenario metadata, steps, object/link diffs, and pending side effects.
 func (e *Engine) GetScenarioDetail(ctx context.Context, ontology, scenarioID string, actor Actor) (*ScenarioDetail, error) {
+	ctx = actorCtx(ctx, actor)
 	st, err := e.requireScenarios()
 	if err != nil {
 		return nil, err
@@ -231,6 +234,7 @@ func buildScenarioDetail(ont *spec.CompiledOntology, rec *objstore.ScenarioRecor
 
 // ProposeScenario transitions an OPEN scenario to PENDING_APPROVAL for human review.
 func (e *Engine) ProposeScenario(ctx context.Context, ontology, scenarioID string, actor Actor) (*objstore.ScenarioMeta, error) {
+	ctx = actorCtx(ctx, actor)
 	st, err := e.requireScenarios()
 	if err != nil {
 		return nil, err
@@ -248,6 +252,7 @@ func (e *Engine) ProposeScenario(ctx context.Context, ontology, scenarioID strin
 
 // DiscardScenario discards an uncommitted Scenario without mutating baseline data or external systems.
 func (e *Engine) DiscardScenario(ctx context.Context, ontology, scenarioID string, actor Actor) (*objstore.ScenarioMeta, error) {
+	ctx = actorCtx(ctx, actor)
 	st, err := e.requireScenarios()
 	if err != nil {
 		return nil, err
@@ -386,6 +391,7 @@ func (e *Engine) checkScenarioSchemaCompat(ctx context.Context, activeOnt *spec.
 // after verifying non-destructive schema compatibility. Direct AI agent calls are rejected so version
 // adaptation always requires explicit human confirmation.
 func (e *Engine) UpgradeScenario(ctx context.Context, ontology, scenarioID string, actor Actor) (*objstore.ScenarioMeta, error) {
+	ctx = actorCtx(ctx, actor)
 	st, err := e.requireScenarios()
 	if err != nil {
 		return nil, err
@@ -439,6 +445,7 @@ func (e *Engine) UpgradeScenario(ctx context.Context, ontology, scenarioID strin
 // queued WRITEBACK webhooks (with reverse compensation on failure), atomically commits coalesced
 // edits to obj.* + edits.outbox, binds staged attachments, and marks the Scenario COMMITTED.
 func (e *Engine) CommitScenario(ctx context.Context, ontology, scenarioID string, actor Actor) (*CommitScenarioResult, error) {
+	ctx = actorCtx(ctx, actor)
 	st, err := e.requireScenarios()
 	if err != nil {
 		return nil, err

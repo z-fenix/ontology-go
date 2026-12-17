@@ -22,6 +22,7 @@ import (
 
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // ErrNoBranchFiles means the version a branch would fork from has no stored source files.
@@ -43,11 +44,12 @@ type Branch struct {
 // SaveFiles persists one version's raw source files (additive: called by Publish and
 // PublishBranch after InsertVersion, in the same transaction).
 func (s *Store) SaveFiles(ctx context.Context, tx DB, ontology, branch string, version int64, files []SourceFile) error {
+	orgID := tenant.OrgFrom(ctx)
 	for _, f := range files {
 		if _, err := tx.Exec(ctx, `
-INSERT INTO oms.ontology_version_file (ontology, branch, version, path, content) VALUES ($1,$2,$3,$4,$5)
-ON CONFLICT (ontology, branch, version, path) DO UPDATE SET content = EXCLUDED.content`,
-			ontology, branch, version, f.Path, f.Content); err != nil {
+INSERT INTO oms.ontology_version_file (org_id, ontology, branch, version, path, content) VALUES ($1,$2,$3,$4,$5,$6)
+ON CONFLICT (org_id, ontology, branch, version, path) DO UPDATE SET content = EXCLUDED.content`,
+			orgID, ontology, branch, version, f.Path, f.Content); err != nil {
 			return err
 		}
 	}
@@ -56,8 +58,9 @@ ON CONFLICT (ontology, branch, version, path) DO UPDATE SET content = EXCLUDED.c
 
 // LoadFiles returns one version's stored source files.
 func (s *Store) LoadFiles(ctx context.Context, ontology, branch string, version int64) ([]SourceFile, error) {
+	orgID := tenant.OrgFrom(ctx)
 	rows, err := s.db.Query(ctx, `SELECT path, content FROM oms.ontology_version_file
-WHERE ontology = $1 AND branch = $2 AND version = $3 ORDER BY path`, ontology, branch, version)
+WHERE org_id = $1 AND ontology = $2 AND branch = $3 AND version = $4 ORDER BY path`, orgID, ontology, branch, version)
 	if err != nil {
 		return nil, err
 	}
@@ -75,20 +78,22 @@ WHERE ontology = $1 AND branch = $2 AND version = $3 ORDER BY path`, ontology, b
 
 // InsertBranch records a new branch row.
 func (s *Store) InsertBranch(ctx context.Context, tx DB, b *Branch) error {
+	orgID := tenant.OrgFrom(ctx)
 	return tx.QueryRow(ctx, `
-INSERT INTO oms.branch (ontology, name, parent_branch, base_version, head_version, created_by)
-VALUES ($1,$2,$3,$4,$5,$6)
-RETURNING status, created_at`, b.Ontology, b.Name, b.ParentBranch, b.BaseVersion, b.HeadVersion, b.CreatedBy).
+INSERT INTO oms.branch (org_id, ontology, name, parent_branch, base_version, head_version, created_by)
+VALUES ($1,$2,$3,$4,$5,$6,$7)
+RETURNING status, created_at`, orgID, b.Ontology, b.Name, b.ParentBranch, b.BaseVersion, b.HeadVersion, b.CreatedBy).
 		Scan(&b.Status, &b.CreatedAt)
 }
 
 // GetBranch returns one branch, or nil if it does not exist.
 func (s *Store) GetBranch(ctx context.Context, ontology, name string) (*Branch, error) {
+	orgID := tenant.OrgFrom(ctx)
 	var b Branch
 	b.Ontology, b.Name = ontology, name
 	err := s.db.QueryRow(ctx, `
 SELECT parent_branch, base_version, head_version, status, merged_version, created_by, created_at
-FROM oms.branch WHERE ontology = $1 AND name = $2`, ontology, name).
+FROM oms.branch WHERE org_id = $1 AND ontology = $2 AND name = $3`, orgID, ontology, name).
 		Scan(&b.ParentBranch, &b.BaseVersion, &b.HeadVersion, &b.Status, &b.MergedVersion, &b.CreatedBy, &b.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -98,9 +103,10 @@ FROM oms.branch WHERE ontology = $1 AND name = $2`, ontology, name).
 
 // ListBranches returns every branch of an ontology, newest first.
 func (s *Store) ListBranches(ctx context.Context, ontology string) ([]Branch, error) {
+	orgID := tenant.OrgFrom(ctx)
 	rows, err := s.db.Query(ctx, `
 SELECT name, parent_branch, base_version, head_version, status, merged_version, created_by, created_at
-FROM oms.branch WHERE ontology = $1 ORDER BY created_at DESC`, ontology)
+FROM oms.branch WHERE org_id = $1 AND ontology = $2 ORDER BY created_at DESC`, orgID, ontology)
 	if err != nil {
 		return nil, err
 	}
@@ -120,8 +126,9 @@ FROM oms.branch WHERE ontology = $1 ORDER BY created_at DESC`, ontology)
 // exist or is not OPEN). Its versions and files stay, for audit; a closed branch accepts no
 // further publishes or merges, exactly like a MERGED one.
 func (s *Store) CloseBranch(ctx context.Context, ontology, name string) (bool, error) {
+	orgID := tenant.OrgFrom(ctx)
 	tag, err := s.db.Exec(ctx, `UPDATE oms.branch SET status = 'CLOSED', updated_at = now()
-WHERE ontology = $1 AND name = $2 AND status = 'OPEN'`, ontology, name)
+WHERE org_id = $1 AND ontology = $2 AND name = $3 AND status = 'OPEN'`, orgID, ontology, name)
 	if err != nil {
 		return false, err
 	}
@@ -131,9 +138,10 @@ WHERE ontology = $1 AND name = $2 AND status = 'OPEN'`, ontology, name)
 // NextBranchVersion returns max(version)+1 for one branch (1 when the branch has none yet, which
 // never happens for a branch created through CreateBranch, since that inserts version 1 itself).
 func (s *Store) NextBranchVersion(ctx context.Context, tx DB, ontology, branch string) (int64, error) {
+	orgID := tenant.OrgFrom(ctx)
 	var max *int64
-	if err := tx.QueryRow(ctx, `SELECT max(version) FROM oms.ontology_version WHERE ontology = $1 AND branch = $2`,
-		ontology, branch).Scan(&max); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT max(version) FROM oms.ontology_version WHERE org_id = $1 AND ontology = $2 AND branch = $3`,
+		orgID, ontology, branch).Scan(&max); err != nil {
 		return 0, err
 	}
 	if max == nil {
@@ -144,8 +152,9 @@ func (s *Store) NextBranchVersion(ctx context.Context, tx DB, ontology, branch s
 
 // InsertBranchVersion stores a branch's new head: the previous head (if any) becomes SUPERSEDED.
 func (s *Store) InsertBranchVersion(ctx context.Context, tx DB, v *Version) error {
-	if _, err := tx.Exec(ctx, `UPDATE oms.ontology_version SET status = $1 WHERE ontology = $2 AND branch = $3 AND status = $4`,
-		StatusSuperseded, v.Ontology, v.Branch, StatusActive); err != nil {
+	orgID := tenant.OrgFrom(ctx)
+	if _, err := tx.Exec(ctx, `UPDATE oms.ontology_version SET status = $1 WHERE org_id = $2 AND ontology = $3 AND branch = $4 AND status = $5`,
+		StatusSuperseded, orgID, v.Ontology, v.Branch, StatusActive); err != nil {
 		return err
 	}
 	compiled, err := json.Marshal(v.Compiled)
@@ -157,22 +166,24 @@ func (s *Store) InsertBranchVersion(ctx context.Context, tx DB, v *Version) erro
 		return err
 	}
 	_, err = tx.Exec(ctx, `
-INSERT INTO oms.ontology_version (ontology, branch, version, git_commit, checksum, compiled, changeset, status, published_by)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-		v.Ontology, v.Branch, v.Version, v.GitCommit, v.Checksum, compiled, changeset, StatusActive, v.PublishedBy)
+INSERT INTO oms.ontology_version (org_id, ontology, branch, version, git_commit, checksum, compiled, changeset, status, published_by)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		orgID, v.Ontology, v.Branch, v.Version, v.GitCommit, v.Checksum, compiled, changeset, StatusActive, v.PublishedBy)
 	return err
 }
 
 // UpdateBranchHead and MarkBranchMerged update oms.branch after InsertBranchVersion / a merge.
 func (s *Store) UpdateBranchHead(ctx context.Context, tx DB, ontology, branch string, head int64) error {
-	_, err := tx.Exec(ctx, `UPDATE oms.branch SET head_version = $1, updated_at = now() WHERE ontology = $2 AND name = $3`,
-		head, ontology, branch)
+	orgID := tenant.OrgFrom(ctx)
+	_, err := tx.Exec(ctx, `UPDATE oms.branch SET head_version = $1, updated_at = now() WHERE org_id = $2 AND ontology = $3 AND name = $4`,
+		head, orgID, ontology, branch)
 	return err
 }
 
 func (s *Store) MarkBranchMerged(ctx context.Context, tx DB, ontology, branch string, mergedVersion int64) error {
+	orgID := tenant.OrgFrom(ctx)
 	_, err := tx.Exec(ctx, `UPDATE oms.branch SET status = 'MERGED', merged_version = $1, updated_at = now()
-WHERE ontology = $2 AND name = $3`, mergedVersion, ontology, branch)
+WHERE org_id = $2 AND ontology = $3 AND name = $4`, mergedVersion, orgID, ontology, branch)
 	return err
 }
 
@@ -204,6 +215,9 @@ func (s *Service) CreateBranch(ctx context.Context, ontology, name, actor string
 		return nil, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if err := tenant.ApplyTx(ctx, tx); err != nil {
+		return nil, err
+	}
 	b := &Branch{Ontology: ontology, Name: name, ParentBranch: MainBranch, BaseVersion: baseVersion, HeadVersion: 1, CreatedBy: actor}
 	if err := s.store.InsertBranch(ctx, tx, b); err != nil {
 		return nil, err
@@ -253,6 +267,9 @@ func (s *Service) PublishBranch(ctx context.Context, ontology, branch string, fi
 		return nil, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if err := tenant.ApplyTx(ctx, tx); err != nil {
+		return nil, err
+	}
 	version, err := s.store.NextBranchVersion(ctx, tx, ontology, branch)
 	if err != nil {
 		return nil, err
@@ -275,9 +292,10 @@ func (s *Service) PublishBranch(ctx context.Context, ontology, branch string, fi
 }
 
 func (s *Service) branchCompiled(ctx context.Context, ontology, branch string, version int64) (*spec.CompiledOntology, error) {
+	orgID := tenant.OrgFrom(ctx)
 	var raw []byte
-	err := s.store.db.QueryRow(ctx, `SELECT compiled FROM oms.ontology_version WHERE ontology = $1 AND branch = $2 AND version = $3`,
-		ontology, branch, version).Scan(&raw)
+	err := s.store.db.QueryRow(ctx, `SELECT compiled FROM oms.ontology_version WHERE org_id = $1 AND ontology = $2 AND branch = $3 AND version = $4`,
+		orgID, ontology, branch, version).Scan(&raw)
 	if err != nil {
 		return nil, err
 	}
@@ -399,6 +417,9 @@ func (s *Service) MergeBranch(ctx context.Context, ontology, branch, actor strin
 			return nil, err
 		}
 		defer tx.Rollback(ctx) //nolint:errcheck
+		if err := tenant.ApplyTx(ctx, tx); err != nil {
+			return nil, err
+		}
 		if err := s.store.MarkBranchMerged(ctx, tx, ontology, branch, res.Version); err != nil {
 			return nil, err
 		}

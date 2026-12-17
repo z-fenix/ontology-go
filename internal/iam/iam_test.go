@@ -400,3 +400,127 @@ func TestRFC8693DelegationDeviceFlowMFAPATAndSCIM(t *testing.T) {
 		t.Fatal("expected iam_events notifications to be emitted")
 	}
 }
+
+func TestAuthorizePromptLoginNoLoop(t *testing.T) {
+	ctx := context.Background()
+	svc, _, srv, _ := newTestIAM(t)
+
+	noRedirect := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+
+	// 1. Create an existing browser session cookie via demo-login.
+	loginResp, err := http.Post(srv.URL+"/api/v1/iam/auth/demo-login", "application/json",
+		strings.NewReader(`{"username":"finance_zhang","clientId":"enterprise-workbench"}`))
+	if err != nil || loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("initial demo-login failed: status=%v err=%v", loginResp.StatusCode, err)
+	}
+	initialCookies := loginResp.Cookies()
+	loginResp.Body.Close()
+
+	// 2. Hit /oauth/authorize with prompt=login and existing session cookie.
+	authURL := srv.URL + "/oauth/authorize?client_id=enterprise-workbench&redirect_uri=" +
+		url.QueryEscape("http://127.0.0.1:5176/auth/callback") +
+		"&response_type=code&scope=openid&state=st1&code_challenge=abc123&code_challenge_method=S256&prompt=login"
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, authURL, nil)
+	for _, c := range initialCookies {
+		req.AddCookie(c)
+	}
+	resp, err := noRedirect.Do(req)
+	if err != nil {
+		t.Fatalf("authorize prompt=login failed: %v", err)
+	}
+	loc := resp.Header.Get("Location")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusFound || !strings.HasPrefix(loc, "/login?return_to=") {
+		t.Fatalf("expected redirect to /login, got %d %q", resp.StatusCode, loc)
+	}
+	parsedLoc, _ := url.Parse(loc)
+	retTo := parsedLoc.Query().Get("return_to")
+	if strings.Contains(retTo, "prompt=login") {
+		t.Fatalf("return_to must strip prompt=login to prevent redirect loop, got %q", retTo)
+	}
+
+	// 3. Re-authenticate via demo-login as alice and follow return_to -> must issue auth code immediately!
+	reLoginResp, err := http.Post(srv.URL+"/api/v1/iam/auth/demo-login", "application/json",
+		strings.NewReader(`{"username":"alice","clientId":"enterprise-workbench"}`))
+	if err != nil || reLoginResp.StatusCode != http.StatusOK {
+		t.Fatalf("re-login failed: status=%v err=%v", reLoginResp.StatusCode, err)
+	}
+	freshCookies := reLoginResp.Cookies()
+	reLoginResp.Body.Close()
+
+	retReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+retTo, nil)
+	for _, c := range freshCookies {
+		retReq.AddCookie(c)
+	}
+	retResp, err := noRedirect.Do(retReq)
+	if err != nil {
+		t.Fatalf("return_to authorize failed: %v", err)
+	}
+	cbLoc := retResp.Header.Get("Location")
+	retResp.Body.Close()
+	if retResp.StatusCode != http.StatusFound || !strings.HasPrefix(cbLoc, "http://127.0.0.1:5176/auth/callback?code=") {
+		t.Fatalf("expected redirect to callback with code, got %d %q (svc=%v)", retResp.StatusCode, cbLoc, svc != nil)
+	}
+}
+
+func TestMarkingsLifecycleAndRuntimePolicy(t *testing.T) {
+	ctx := context.Background()
+	svc, _, srv, store := newTestIAM(t)
+
+	// 1. Seeded markings should resolve through group hierarchy for alice & finance_zhang, not sales_li.
+	aliceRes, err := svc.ResolveIdentity(ctx, "usr-alice")
+	if err != nil {
+		t.Fatalf("ResolveIdentity(alice): %v", err)
+	}
+	if !containsStr(aliceRes.EffectiveMarkings, "COMPARTMENT:FINANCE") || !containsStr(aliceRes.EffectiveMarkings, "EXPORT_CONTROL:CN_ONLY") {
+		t.Fatalf("expected alice to inherit sys_admin markings, got %v", aliceRes.EffectiveMarkings)
+	}
+	salesRes, err := svc.ResolveIdentity(ctx, "usr-sales-li")
+	if err != nil {
+		t.Fatalf("ResolveIdentity(sales_li): %v", err)
+	}
+	if containsStr(salesRes.EffectiveMarkings, "COMPARTMENT:FINANCE") {
+		t.Fatalf("sales_li must not hold COMPARTMENT:FINANCE, got %v", salesRes.EffectiveMarkings)
+	}
+
+	// 2. Create custom marking via admin API & assign to sales_li, verify RuntimePolicy reflects it.
+	tok, err := svc.IssueTokens(ctx, aliceRes, IssueOptions{ClientID: "ontology-console"})
+	if err != nil {
+		t.Fatalf("IssueTokens: %v", err)
+	}
+	createReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/api/v1/iam/markings",
+		strings.NewReader(`{"category":"EXPORT_CONTROL","name":"ITAR","displayName":"ITAR Controlled","description":"Export controlled"}`))
+	createReq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
+	createReq.Header.Set("Content-Type", "application/json")
+	createResp, err := http.DefaultClient.Do(createReq)
+	if err != nil || createResp.StatusCode != http.StatusOK {
+		t.Fatalf("create marking failed: status=%v err=%v", createResp.StatusCode, err)
+	}
+	createResp.Body.Close()
+
+	assignReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/api/v1/iam/markings/EXPORT_CONTROL:ITAR/assignments",
+		strings.NewReader(`{"subjectType":"user","subjectId":"usr-sales-li"}`))
+	assignReq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
+	assignReq.Header.Set("Content-Type", "application/json")
+	assignResp, err := http.DefaultClient.Do(assignReq)
+	if err != nil || assignResp.StatusCode != http.StatusCreated {
+		t.Fatalf("assign marking failed: status=%v err=%v", assignResp.StatusCode, err)
+	}
+	assignResp.Body.Close()
+
+	pol, err := svc.RuntimePolicy(ctx)
+	if err != nil {
+		t.Fatalf("RuntimePolicy: %v", err)
+	}
+	if !containsStr(pol.UserMarkings["default:sales_li"], "EXPORT_CONTROL:ITAR") {
+		t.Fatalf("RuntimePolicy UserMarkings missing EXPORT_CONTROL:ITAR for sales_li: %+v", pol.UserMarkings)
+	}
+	if !containsStr(pol.GroupMarkings["default:finance"], "COMPARTMENT:FINANCE") {
+		t.Fatalf("RuntimePolicy GroupMarkings missing COMPARTMENT:FINANCE for finance: %+v", pol.GroupMarkings)
+	}
+	if len(store.Notifications) == 0 {
+		t.Fatal("expected marking mutations to emit iam_events notification")
+	}
+}

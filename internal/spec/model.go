@@ -132,6 +132,27 @@ type CodeRule struct {
 	Pos         SourcePos     `yaml:"-" json:"-"`
 }
 
+// TenantScope controls whether an object type's rows are isolated per organization (default)
+// or shared read-only across organizations (e.g. reference lookup tables).
+type TenantScope string
+
+const (
+	TenantScopeIsolated TenantScope = "TENANT_ISOLATED"
+	TenantScopeShared   TenantScope = "SHARED"
+)
+
+func (s TenantScope) Valid() bool {
+	return s == "" || s == TenantScopeIsolated || s == TenantScopeShared
+}
+
+// Effective returns TenantScopeIsolated when unset.
+func (s TenantScope) Effective() TenantScope {
+	if s == TenantScopeShared {
+		return TenantScopeShared
+	}
+	return TenantScopeIsolated
+}
+
 // Sensitivity classifies a property for redaction.
 type Sensitivity string
 
@@ -188,6 +209,7 @@ type SharedProperty struct {
 	ValueType   string                  `json:"valueType,omitempty"`
 	Constraints Constraints             `json:"constraints"`
 	Sensitivity Sensitivity             `json:"sensitivity"`
+	Markings    []string                `json:"markings,omitempty"`
 	Fields      map[string]*StructField `json:"fields,omitempty"`
 	FieldOrder  []string                `json:"fieldOrder,omitempty"`
 	Pos         SourcePos               `json:"-"`
@@ -248,6 +270,7 @@ type Property struct {
 	ValueType         string                  `json:"valueType,omitempty"`
 	Constraints       Constraints             `json:"constraints"`
 	Sensitivity       Sensitivity             `json:"sensitivity"`
+	Markings          []string                `json:"markings,omitempty"`
 	VisibleToRelation string                  `json:"visibleToRelation,omitempty"`
 	DerivedFrom       string                  `json:"derivedFrom,omitempty"`
 	Derived           *DerivedSpec            `json:"derived,omitempty"`
@@ -375,6 +398,8 @@ type ObjectType struct {
 	PropertyOrder      []string             `json:"propertyOrder"`
 	Datasource         *Datasource          `json:"datasource,omitempty"`
 	Authz              *ObjectAuthz         `json:"authz,omitempty"`
+	Markings           []string             `json:"markings,omitempty"`
+	TenantScope        TenantScope          `json:"tenantScope,omitempty"`
 	PKReuse            PKReuse              `json:"pkReuse,omitempty"`
 	// Search configures OpenSearch indexing (Spec 4.2). nil means this type is never indexed.
 	// Vector fields need no entry here: they are ordinary vector(N) properties with derivedFrom
@@ -406,7 +431,7 @@ const IndexSensitivityMax = SensInternal
 
 // Indexable reports whether p may be written to the search index at all.
 func (p *Property) Indexable() bool {
-	if p.IsDerived() {
+	if p.IsDerived() || len(p.Markings) > 0 {
 		return false
 	}
 	switch p.Sensitivity {

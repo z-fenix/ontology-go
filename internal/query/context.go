@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
@@ -51,15 +52,16 @@ type ContextLogEntry struct {
 
 // ContextAttachment summarizes a bound attachment property and an optional extracted text excerpt.
 type ContextAttachment struct {
-	Property     string `json:"property"`
-	AttachmentID string `json:"attachmentId"`
-	Filename     string `json:"filename"`
-	ContentType  string `json:"contentType"`
-	SizeBytes    int64  `json:"sizeBytes"`
-	Excerpt      string `json:"excerpt,omitempty"`
+	Property     string   `json:"property"`
+	AttachmentID string   `json:"attachmentId"`
+	Filename     string   `json:"filename"`
+	ContentType  string   `json:"contentType"`
+	SizeBytes    int64    `json:"sizeBytes"`
+	Markings     []string `json:"markings,omitempty"`
+	Excerpt      string   `json:"excerpt,omitempty"`
 }
 
-// ContextNode is one permission-checked, clearance-redacted object in the assembled subgraph.
+// ContextNode is one permission-checked, clearance- and marking-redacted object in the assembled subgraph.
 type ContextNode struct {
 	Type        string              `json:"type"`
 	PK          string              `json:"pk"`
@@ -67,6 +69,7 @@ type ContextNode struct {
 	Version     int64               `json:"version"`
 	Hop         int                 `json:"hop"`
 	Title       string              `json:"title,omitempty"`
+	Markings    []string            `json:"markings,omitempty"`
 	Properties  map[string]any      `json:"properties"`
 	Redacted    []string            `json:"__redacted,omitempty"`
 	Logs        []ContextLogEntry   `json:"logs,omitempty"`
@@ -101,6 +104,7 @@ type ContextResult struct {
 	Nodes           []ContextNode     `json:"nodes"`
 	Edges           []ContextEdge     `json:"edges"`
 	Citations       []ContextCitation `json:"citations"`
+	Markings        []string          `json:"markings,omitempty"`
 	Markdown        string            `json:"markdown"`
 	UsedTokens      int               `json:"usedTokens"`
 	MaxTokens       int               `json:"maxTokens"`
@@ -132,6 +136,7 @@ func EstimateTokens(s string) int {
 // ObjectsContext assembles a deterministic, permission-filtered, token-budgeted subgraph around req.Seeds.
 // No LLM inference or non-deterministic sampling runs here.
 func (s *Service) ObjectsContext(ctx context.Context, c Caller, req ContextRequest) (*ContextResult, error) {
+	ctx = callerCtx(ctx, c)
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
 		return nil, err
@@ -207,6 +212,7 @@ func (s *Service) ObjectsContext(ctx context.Context, c Caller, req ContextReque
 	includedRID := map[objstore.ObjectRef]string{}
 	citations := make([]ContextCitation, 0, len(queue))
 	var rawEdges []ContextEdge
+	var contextMarkings []string
 	truncated := false
 
 	for idx := 0; idx < len(queue); idx++ {
@@ -229,6 +235,24 @@ func (s *Service) ObjectsContext(ctx context.Context, c Caller, req ContextReque
 		}
 		mdBuilder.WriteString(section)
 		nodes = append(nodes, node)
+		contextMarkings = authz.UnionMarkings(contextMarkings, node.Markings)
+		for _, att := range node.Attachments {
+			contextMarkings = authz.UnionMarkings(contextMarkings, att.Markings)
+		}
+		if ot != nil {
+			redSet := make(map[string]bool, len(node.Redacted))
+			for _, r := range node.Redacted {
+				redSet[r] = true
+			}
+			for pn := range node.Properties {
+				if redSet[pn] {
+					continue
+				}
+				if p := ot.Properties[pn]; p != nil && len(p.Markings) > 0 {
+					contextMarkings = authz.UnionMarkings(contextMarkings, p.Markings)
+				}
+			}
+		}
 		includedRID[ref] = node.RID
 		citations = append(citations, ContextCitation{
 			RID:   node.RID,
@@ -302,6 +326,7 @@ func (s *Service) ObjectsContext(ctx context.Context, c Caller, req ContextReque
 		Nodes:           nodes,
 		Edges:           edges,
 		Citations:       citations,
+		Markings:        contextMarkings,
 		Markdown:        finalMD,
 		UsedTokens:      used,
 		MaxTokens:       maxTokens,
@@ -330,6 +355,7 @@ func (s *Service) buildContextNode(ctx context.Context, c Caller, ont *spec.Comp
 		Version:    view.Version,
 		Hop:        hop,
 		Title:      title,
+		Markings:   append([]string(nil), view.Markings...),
 		Properties: propsCopy,
 		Redacted:   append([]string(nil), view.Redacted...),
 	}
@@ -363,6 +389,7 @@ func (s *Service) buildContextNode(ctx context.Context, c Caller, ont *spec.Comp
 				Filename:     rec.Filename,
 				ContentType:  rec.ContentType,
 				SizeBytes:    rec.SizeBytes,
+				Markings:     append([]string(nil), rec.Markings...),
 				Excerpt:      excerpt,
 			})
 		}

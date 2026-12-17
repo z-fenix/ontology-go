@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // UserDeletedMarker is recorded in _edited_props when an action deletes an object, so a source
@@ -120,8 +121,9 @@ func loadState(ctx context.Context, tx DB, m *tableMeta, pks []string, withProps
 	if len(pks) == 0 {
 		return out, nil
 	}
+	orgID := tenant.OrgFrom(ctx)
 	if !withProps {
-		rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT "_pk", "_edited_props"::text, "_edit_ts", "_deleted" FROM %s WHERE "_pk" = ANY($1)`, m.ident), pks)
+		rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT "_pk", "_edited_props"::text, "_edit_ts", "_deleted" FROM %s WHERE "_org_id" = $1 AND "_pk" = ANY($2)`, m.ident), orgID, pks)
 		if err != nil {
 			return nil, err
 		}
@@ -138,8 +140,8 @@ func loadState(ctx context.Context, tx DB, m *tableMeta, pks []string, withProps
 		return out, rows.Err()
 	}
 
-	q := fmt.Sprintf(`SELECT "_edit_ts", %s FROM %s WHERE "_pk" = ANY($1)`, m.selectList(), m.ident)
-	rows, err := tx.Query(ctx, q, pks)
+	q := fmt.Sprintf(`SELECT "_edit_ts", %s FROM %s WHERE "_org_id" = $1 AND "_pk" = ANY($2)`, m.selectList(), m.ident)
+	rows, err := tx.Query(ctx, q, orgID, pks)
 	if err != nil {
 		return nil, err
 	}
@@ -147,10 +149,11 @@ func loadState(ctx context.Context, tx DB, m *tableMeta, pks []string, withProps
 	for rows.Next() {
 		var editTS *time.Time
 		vals := make([]any, len(m.cols))
-		var pk, rid, rawEdited string
+		var rowOrg, pk, rid, rawEdited string
+		var rowMarkings []string
 		var ver int64
 		var deleted bool
-		dest := []any{&editTS, &pk, &rid, &ver, &rawEdited, &deleted}
+		dest := []any{&editTS, &rowOrg, &pk, &rid, &ver, &rowMarkings, &rawEdited, &deleted}
 		for i := range vals {
 			dest = append(dest, &vals[i])
 		}
@@ -315,9 +318,10 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 }
 
 func insertSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow) (bool, error) {
-	cols := []string{`"_pk"`, `"_rid"`, `"_source_ts"`}
-	vals := []string{"$1", "$2", "$3"}
-	args := []any{row.PK, newRID(), row.TS}
+	orgID := tenant.OrgFrom(ctx)
+	cols := []string{`"_org_id"`, `"_pk"`, `"_rid"`, `"_source_ts"`}
+	vals := []string{"$1", "$2", "$3", "$4"}
+	args := []any{orgID, row.PK, newRID(), row.TS}
 	for _, name := range propNames(row.Props) {
 		c := m.byProp[name]
 		v, err := encodeValue(c.prop, row.Props[name])
@@ -328,7 +332,7 @@ func insertSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow) (bool
 		cols = append(cols, ident(c.name))
 		vals = append(vals, placeholder(c.prop, len(args)))
 	}
-	q := fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s) ON CONFLICT ("_pk") DO NOTHING RETURNING "_version"`,
+	q := fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s) ON CONFLICT ("_org_id", "_pk") DO NOTHING RETURNING "_version"`,
 		m.ident, strings.Join(cols, ", "), strings.Join(vals, ", "))
 	var ver int64
 	err := tx.QueryRow(ctx, q, args...).Scan(&ver)
@@ -345,7 +349,8 @@ func updateSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow, plan 
 	if clear == nil {
 		clear = []string{}
 	}
-	args := []any{row.PK, row.TS, clear}
+	orgID := tenant.OrgFrom(ctx)
+	args := []any{orgID, row.PK, row.TS, clear}
 	var sets, diffs []string
 	for _, name := range propNames(plan.write) {
 		if name == m.ot.PrimaryKey {
@@ -361,15 +366,15 @@ func updateSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow, plan 
 		sets = append(sets, ident(c.name)+" = "+ph)
 		diffs = append(diffs, ident(c.name)+" IS DISTINCT FROM "+ph)
 	}
-	diffs = append(diffs, `"_deleted"`, `EXISTS (SELECT 1 FROM unnest($3::text[]) AS k WHERE "_edited_props" ? k)`)
+	diffs = append(diffs, `"_deleted"`, `EXISTS (SELECT 1 FROM unnest($4::text[]) AS k WHERE "_edited_props" ? k)`)
 	sets = append(sets,
-		`"_source_ts" = $2`,
+		`"_source_ts" = $3`,
 		`"_deleted" = false`,
 		`"_version" = "_version" + 1`,
 		`"_updated_at" = now()`,
-		`"_edited_props" = "_edited_props" - $3::text[]`,
+		`"_edited_props" = "_edited_props" - $4::text[]`,
 	)
-	q := fmt.Sprintf(`UPDATE %s SET %s WHERE "_pk" = $1 AND (%s)`, m.ident, strings.Join(sets, ", "), strings.Join(diffs, " OR "))
+	q := fmt.Sprintf(`UPDATE %s SET %s WHERE "_org_id" = $1 AND "_pk" = $2 AND (%s)`, m.ident, strings.Join(sets, ", "), strings.Join(diffs, " OR "))
 	tag, err := tx.Exec(ctx, q, args...)
 	if err != nil {
 		return false, err
@@ -378,7 +383,7 @@ func updateSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow, plan 
 		return true, nil
 	}
 	if trackTS { // keep the source timestamp current without bumping the version
-		if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET "_source_ts" = $2 WHERE "_pk" = $1 AND "_source_ts" IS DISTINCT FROM $2`, m.ident), row.PK, row.TS); err != nil {
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET "_source_ts" = $3 WHERE "_org_id" = $1 AND "_pk" = $2 AND "_source_ts" IS DISTINCT FROM $3`, m.ident), orgID, row.PK, row.TS); err != nil {
 			return false, err
 		}
 	}
@@ -386,7 +391,7 @@ func updateSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow, plan 
 }
 
 const deleteFromSource = `UPDATE %s SET "_deleted" = true, "_version" = "_version" + 1, "_updated_at" = now()
-WHERE "_source_ts" IS NOT NULL AND NOT "_deleted" AND %s`
+WHERE "_org_id" = $1 AND "_source_ts" IS NOT NULL AND NOT "_deleted" AND %s`
 
 // DeleteFromSource soft-deletes objects whose source rows were deleted. Objects created only by
 // actions (no source timestamp) are never touched.
@@ -397,7 +402,7 @@ func (s *Store) DeleteFromSource(ctx context.Context, tx DB, ont *spec.CompiledO
 // DeleteFromSourceWith soft-deletes objects whose source rows were deleted, optionally emitting
 // unified ObjectEdited(DELETE) outbox events with before snapshots.
 func (s *Store) DeleteFromSourceWith(ctx context.Context, tx DB, ont *spec.CompiledOntology, typ string, pks []string, opts SyncOptions) (int, error) {
-	return s.deleteWhere(ctx, tx, ont, typ, `"_pk" = ANY($1::text[])`, pks, opts)
+	return s.deleteWhere(ctx, tx, ont, typ, `"_pk" = ANY($2::text[])`, pks, opts)
 }
 
 // MarkMissingFromSource soft-deletes source-backed objects absent from a full snapshot.
@@ -411,7 +416,7 @@ func (s *Store) MarkMissingFromSourceWith(ctx context.Context, tx DB, ont *spec.
 	if present == nil {
 		present = []string{}
 	}
-	return s.deleteWhere(ctx, tx, ont, typ, `NOT ("_pk" = ANY($1::text[]))`, present, opts)
+	return s.deleteWhere(ctx, tx, ont, typ, `NOT ("_pk" = ANY($2::text[]))`, present, opts)
 }
 
 func (s *Store) deleteWhere(ctx context.Context, tx DB, ont *spec.CompiledOntology, typ, cond string, pks []string, opts SyncOptions) (int, error) {
@@ -419,15 +424,16 @@ func (s *Store) deleteWhere(ctx context.Context, tx DB, ont *spec.CompiledOntolo
 	if err != nil {
 		return 0, err
 	}
+	orgID := tenant.OrgFrom(ctx)
 	if !opts.EmitOutbox {
-		tag, err := tx.Exec(ctx, fmt.Sprintf(deleteFromSource, m.ident, cond), pks)
+		tag, err := tx.Exec(ctx, fmt.Sprintf(deleteFromSource, m.ident, cond), orgID, pks)
 		if err != nil {
 			return 0, err
 		}
 		return int(tag.RowsAffected()), nil
 	}
 	q := fmt.Sprintf(deleteFromSource+" RETURNING %s", m.ident, cond, m.selectList())
-	rows, err := tx.Query(ctx, q, pks)
+	rows, err := tx.Query(ctx, q, orgID, pks)
 	if err != nil {
 		return 0, err
 	}
@@ -467,7 +473,7 @@ func (s *Store) CountSourced(ctx context.Context, db DB, ont *spec.CompiledOntol
 		return 0, err
 	}
 	var n int
-	err = db.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE "_source_ts" IS NOT NULL AND NOT "_deleted"`, m.ident)).Scan(&n)
+	err = db.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE "_org_id" = $1 AND "_source_ts" IS NOT NULL AND NOT "_deleted"`, m.ident), tenant.OrgFrom(ctx)).Scan(&n)
 	return n, err
 }
 
@@ -492,19 +498,20 @@ func (s *Store) SyncLinkPairs(ctx context.Context, tx DB, lt *spec.LinkType, fro
 		seen[k] = true
 		f, t = append(f, from[i]), append(t, to[i])
 	}
+	orgID := tenant.OrgFrom(ctx)
 	table := tableIdent(LinkTableName(lt))
-	tag, err := tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s AS l ("from_pk", "to_pk", "_source", "_deleted")
-SELECT s.f, s.t, 'DATASOURCE', false FROM unnest($1::text[], $2::text[]) AS s(f, t)
-ON CONFLICT ("from_pk", "to_pk") DO UPDATE SET "_deleted" = false, "_updated_at" = now()
-WHERE l."_source" = 'DATASOURCE' AND l."_deleted"`, table), f, t)
+	tag, err := tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s AS l ("_org_id", "from_pk", "to_pk", "_source", "_deleted")
+SELECT $1, s.f, s.t, 'DATASOURCE', false FROM unnest($2::text[], $3::text[]) AS s(f, t)
+ON CONFLICT ("_org_id", "from_pk", "to_pk") DO UPDATE SET "_deleted" = false, "_updated_at" = now()
+WHERE l."_source" = 'DATASOURCE' AND l."_deleted"`, table), orgID, f, t)
 	if err != nil {
 		return st, err
 	}
 	st.Inserted = int(tag.RowsAffected())
 	if full {
 		tag, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s AS l SET "_deleted" = true, "_updated_at" = now()
-WHERE l."_source" = 'DATASOURCE' AND NOT l."_deleted"
-  AND NOT EXISTS (SELECT 1 FROM unnest($1::text[], $2::text[]) AS s(f, t) WHERE s.f = l."from_pk" AND s.t = l."to_pk")`, table), f, t)
+WHERE l."_org_id" = $1 AND l."_source" = 'DATASOURCE' AND NOT l."_deleted"
+  AND NOT EXISTS (SELECT 1 FROM unnest($2::text[], $3::text[]) AS s(f, t) WHERE s.f = l."from_pk" AND s.t = l."to_pk")`, table), orgID, f, t)
 		if err != nil {
 			return st, err
 		}

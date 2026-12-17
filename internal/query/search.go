@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/metrics"
@@ -106,6 +107,7 @@ func (s *Service) compileSearchWhere(c Caller, ont *spec.CompiledOntology, ot *s
 
 // TextSearch runs a full-text query and returns the matching objects visible to c.
 func (s *Service) TextSearch(ctx context.Context, c Caller, typ string, req TextSearchRequest) (*SearchResultPage, error) {
+	ctx = callerCtx(ctx, c)
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
 		return nil, err
@@ -125,6 +127,9 @@ func (s *Service) TextSearch(ctx context.Context, c Caller, typ string, req Text
 	if err != nil {
 		return nil, err
 	}
+	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
+		return &SearchResultPage{Data: []SearchHit{}, OntologyVersion: ont.Version, Visibility: VisibilityPushdown}, nil
+	}
 	cols := make([]any, len(fields))
 	for i, f := range fields {
 		cols[i] = objstore.ColumnName(ot.Properties[f])
@@ -138,6 +143,7 @@ func (s *Service) TextSearch(ctx context.Context, c Caller, typ string, req Text
 // SemanticSearch runs a k-NN query over ot's vector(N)+derivedFrom property and returns the
 // matching objects visible to c.
 func (s *Service) SemanticSearch(ctx context.Context, c Caller, typ string, req SemanticSearchRequest) (*SearchResultPage, error) {
+	ctx = callerCtx(ctx, c)
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
 		return nil, err
@@ -160,6 +166,9 @@ func (s *Service) SemanticSearch(ctx context.Context, c Caller, typ string, req 
 	if err != nil {
 		return nil, err
 	}
+	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
+		return &SearchResultPage{Data: []SearchHit{}, OntologyVersion: ont.Version, Visibility: VisibilityPushdown}, nil
+	}
 	embStart := time.Now()
 	vectors, err := s.Embedder.Embed(ctx, []string{req.Query})
 	metrics.ObserveEmbedding(err, time.Since(embStart))
@@ -179,6 +188,7 @@ func (s *Service) SemanticSearch(ctx context.Context, c Caller, typ string, req 
 
 // HybridSearch runs BM25 full-text and k-NN vector search concurrently and fuses rankings via RRF.
 func (s *Service) HybridSearch(ctx context.Context, c Caller, typ string, req HybridSearchRequest) (*SearchResultPage, error) {
+	ctx = callerCtx(ctx, c)
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
 		return nil, err
@@ -213,6 +223,9 @@ func (s *Service) HybridSearch(ctx context.Context, c Caller, typ string, req Hy
 	whereDSL, err := s.compileSearchWhere(c, ont, ot, req.Where)
 	if err != nil {
 		return nil, err
+	}
+	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
+		return &SearchResultPage{Data: []SearchHit{}, OntologyVersion: ont.Version, Visibility: VisibilityPushdown}, nil
 	}
 
 	embStart := time.Now()
@@ -391,7 +404,7 @@ func (s *Service) hydrateSearchHits(ctx context.Context, c Caller, ont *spec.Com
 	}
 	var ordered []*objstore.Object
 	for _, ref := range refs {
-		if o, ok := objs[ref]; ok {
+		if o, ok := objs[ref]; ok && authz.SatisfiesMarkings(c.Markings, o.Markings) {
 			ordered = append(ordered, o)
 		}
 	}

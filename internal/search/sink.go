@@ -12,6 +12,7 @@ import (
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // DefaultBatchSize is Sink.BatchSize's default.
@@ -63,8 +64,8 @@ type searchCursor struct {
 func (s *Sink) loadCursor(ctx context.Context, ont, typ string) (searchCursor, error) {
 	var c searchCursor
 	var pk, hash *string
-	err := s.DB.QueryRow(ctx, `SELECT cursor_ts, cursor_pk, mapping_hash FROM indexer.search_state WHERE ontology = $1 AND object_type = $2`,
-		ont, typ).Scan(&c.ts, &pk, &hash)
+	err := s.DB.QueryRow(ctx, `SELECT cursor_ts, cursor_pk, mapping_hash FROM indexer.search_state WHERE org_id = $1 AND ontology = $2 AND object_type = $3`,
+		tenant.OrgFrom(ctx), ont, typ).Scan(&c.ts, &pk, &hash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return searchCursor{}, nil
 	}
@@ -89,14 +90,14 @@ func (s *Sink) saveCursor(ctx context.Context, ont, typ string, c searchCursor, 
 		hash = &h
 	}
 	_, err := s.DB.Exec(ctx, `
-INSERT INTO indexer.search_state (ontology, object_type, cursor_ts, cursor_pk, mapping_hash, last_run_at, last_error)
-VALUES ($1, $2, $3, $4, $5, now(), $6)
-ON CONFLICT (ontology, object_type) DO UPDATE SET
+INSERT INTO indexer.search_state (org_id, ontology, object_type, cursor_ts, cursor_pk, mapping_hash, last_run_at, last_error)
+VALUES ($1, $2, $3, $4, $5, $6, now(), $7)
+ON CONFLICT (org_id, ontology, object_type) DO UPDATE SET
   cursor_ts = EXCLUDED.cursor_ts,
   cursor_pk = EXCLUDED.cursor_pk,
   mapping_hash = COALESCE(EXCLUDED.mapping_hash, indexer.search_state.mapping_hash),
   last_run_at = now(),
-  last_error = EXCLUDED.last_error`, ont, typ, c.ts, c.pk, hash, msg)
+  last_error = EXCLUDED.last_error`, tenant.OrgFrom(ctx), ont, typ, c.ts, c.pk, hash, msg)
 	return err
 }
 
@@ -286,15 +287,27 @@ func (s *Sink) readBatch(ctx context.Context, ot *spec.ObjectType, cols []string
 	if len(quoted) > 0 {
 		selectList += ", " + joinComma(quoted)
 	}
+	orgID := tenant.OrgFrom(ctx)
 	var sql string
 	var args []any
-	if cur.ts == nil {
-		sql = fmt.Sprintf(`SELECT %s FROM %s ORDER BY "_updated_at", "_pk" LIMIT $1`, selectList, ot.TableName)
-		args = []any{limit}
+	if ot.TenantScope.Effective() == spec.TenantScopeShared {
+		if cur.ts == nil {
+			sql = fmt.Sprintf(`SELECT %s FROM %s ORDER BY "_updated_at", "_pk" LIMIT $1`, selectList, ot.TableName)
+			args = []any{limit}
+		} else {
+			sql = fmt.Sprintf(`SELECT %s FROM %s WHERE ("_updated_at", "_pk") > ($1, $2) ORDER BY "_updated_at", "_pk" LIMIT $3`,
+				selectList, ot.TableName)
+			args = []any{*cur.ts, cur.pk, limit}
+		}
 	} else {
-		sql = fmt.Sprintf(`SELECT %s FROM %s WHERE ("_updated_at", "_pk") > ($1, $2) ORDER BY "_updated_at", "_pk" LIMIT $3`,
-			selectList, ot.TableName)
-		args = []any{*cur.ts, cur.pk, limit}
+		if cur.ts == nil {
+			sql = fmt.Sprintf(`SELECT %s FROM %s WHERE "_org_id" = $1 ORDER BY "_updated_at", "_pk" LIMIT $2`, selectList, ot.TableName)
+			args = []any{orgID, limit}
+		} else {
+			sql = fmt.Sprintf(`SELECT %s FROM %s WHERE "_org_id" = $1 AND ("_updated_at", "_pk") > ($2, $3) ORDER BY "_updated_at", "_pk" LIMIT $4`,
+				selectList, ot.TableName)
+			args = []any{orgID, *cur.ts, cur.pk, limit}
+		}
 	}
 	rows, err := s.DB.Query(ctx, sql, args...)
 	if err != nil {

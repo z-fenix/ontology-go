@@ -15,10 +15,13 @@ func IdentityFrom(a auth.Authenticator) IdentityFunc {
 		}
 		return Actor{
 			ID:            p.ID,
+			OrgID:         p.OrgID,
 			Kind:          ActorKind(p.Kind),
 			OnBehalfOf:    p.OnBehalfOf,
 			Groups:        p.Groups,
+			Roles:         p.Roles,
 			Clearance:     p.Clearance,
+			Markings:      p.Markings,
 			RawAuthHeader: r.Header.Get("Authorization"),
 		}, nil
 	}

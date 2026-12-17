@@ -35,9 +35,17 @@ spec:
       containers:
         - name: runtime
           image: "{{ $rt.image.repository }}:{{ default $root.Chart.AppVersion $rt.image.tag }}"
+          {{- with $rt.command }}
+          command: {{ toJson . }}
+          {{- end }}
+          {{- with $rt.args }}
+          args: {{ toJson . }}
+          {{- end }}
           env:
             - name: PORT
               value: {{ $rt.port | quote }}
+            - name: ONTO_SERVER_ADDR
+              value: {{ printf ":%v" $rt.port | quote }}
             {{- with $root.Values.secrets.existingSecret }}
             # Only the runtime token, never the whole Secret: runtimes run user code.
             - name: ONTO_FUNCTION_RUNTIME_TOKEN

@@ -1,0 +1,110 @@
+package spec
+
+import (
+	"regexp"
+	"sort"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+var reMarkingToken = regexp.MustCompile(`^(CLASSIFICATION|COMPARTMENT|EXPORT_CONTROL|ORGANIZATION):[A-Z0-9][A-Z0-9_-]{0,62}$`)
+
+func (c *compiler) compileMarkings(f string, n *yaml.Node, path string, raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		norm := strings.ToUpper(strings.TrimSpace(item))
+		if !reMarkingToken.MatchString(norm) {
+			c.errf("OT026", fieldPos(f, n, "markings"), path,
+				"invalid marking %q: must be CATEGORY:NAME where CATEGORY is CLASSIFICATION, COMPARTMENT, EXPORT_CONTROL, or ORGANIZATION", item)
+			continue
+		}
+		if !seen[norm] {
+			seen[norm] = true
+			out = append(out, norm)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func mergeMarkings(sets ...[]string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range sets {
+		for _, item := range s {
+			norm := strings.ToUpper(strings.TrimSpace(item))
+			if norm != "" && !seen[norm] {
+				seen[norm] = true
+				out = append(out, norm)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// PropagateDerivedMarkings computes the static union of Markings inherited by every derived property
+// from its referenced target object type and source properties (Mandatory CBAC propagation).
+func PropagateDerivedMarkings(ont *CompiledOntology) {
+	if ont == nil {
+		return
+	}
+	for _, ot := range ont.ObjectTypes {
+		for _, prop := range ot.Properties {
+			if !prop.IsDerived() || prop.Derived == nil {
+				continue
+			}
+			var inherited [][]string
+			if len(prop.Markings) > 0 {
+				inherited = append(inherited, prop.Markings)
+			}
+			if prop.Derived.Select != nil {
+				if target := resolveLinkTarget(ont, ot, prop.Derived.Select.Link); target != nil {
+					inherited = append(inherited, target.Markings)
+					if tp := target.Properties[prop.Derived.Select.Property]; tp != nil {
+						inherited = append(inherited, tp.Markings)
+					}
+				}
+			}
+			if prop.Derived.Aggregate != nil {
+				if target := resolveLinkTarget(ont, ot, prop.Derived.Aggregate.Link); target != nil {
+					inherited = append(inherited, target.Markings)
+					if prop.Derived.Aggregate.Property != "" {
+						if tp := target.Properties[prop.Derived.Aggregate.Property]; tp != nil {
+							inherited = append(inherited, tp.Markings)
+						}
+					}
+				}
+			}
+			if prop.Derived.Expr != nil {
+				for _, arg := range prop.Derived.Expr.Args {
+					if arg.Property != "" {
+						if sp := ot.Properties[arg.Property]; sp != nil {
+							inherited = append(inherited, sp.Markings)
+						}
+					}
+				}
+			}
+			if len(inherited) > 0 {
+				prop.Markings = mergeMarkings(inherited...)
+			}
+		}
+	}
+}
+
+func resolveLinkTarget(ont *CompiledOntology, from *ObjectType, linkName string) *ObjectType {
+	for _, lt := range ont.LinkTypes {
+		if lt.From.ObjectType == from.APIName && lt.From.APIName == linkName {
+			return ont.ObjectTypes[lt.To.ObjectType]
+		}
+		if lt.To.ObjectType == from.APIName && lt.To.APIName == linkName {
+			return ont.ObjectTypes[lt.From.ObjectType]
+		}
+	}
+	return nil
+}

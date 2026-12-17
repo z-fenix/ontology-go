@@ -40,6 +40,8 @@ var DiagRules = []DiagRule{
 	{Code: "OT018", Severity: SevError, Title: "visibleToRelation 非法", Description: "visibleToRelation 只能声明在配置了 authz 的对象类型属性上，且关系名非空。"},
 	{Code: "OT019", Severity: SevError, Title: "derived 派生属性非法", Description: "derived 必须恰好指定 select、aggregate 或 expr 之一，不能作为主键或 required，引用的链接与源属性类型必须匹配且无循环依赖。"},
 	{Code: "OT020", Severity: SevError, Title: "struct 字段定义非法", Description: "fields 只能声明在 type: struct 的属性或函数参数/返回值上，字段名必须符合成员命名规则、类型合法且嵌套不超过 3 层。"},
+	{Code: "OT026", Severity: SevError, Title: "markings 安全标签格式非法", Description: "markings 项必须符合 CATEGORY:NAME 格式，且 CATEGORY 必须是 CLASSIFICATION、COMPARTMENT、EXPORT_CONTROL 或 ORGANIZATION。"},
+	{Code: "OT027", Severity: SevError, Title: "tenantScope 非法", Description: "tenantScope 必须是 TENANT_ISOLATED（默认）或 SHARED。"},
 	{Code: "LT001", Severity: SevError, Title: "链接端点的对象类型不存在", Description: "链接两端的对象类型必须存在。"},
 	{Code: "LT002", Severity: SevError, Title: "导航名冲突", Description: "链接两端的 apiName 不能与端点对象的属性名或其他导航名冲突。"},
 	{Code: "LT003", Severity: SevError, Title: "链接实现方式非法", Description: "foreignKey 和 joinTable 必须二选一；多对多必须用 joinTable。"},

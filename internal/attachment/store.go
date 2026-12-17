@@ -15,9 +15,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // Attachment lifecycle statuses.
@@ -34,8 +36,9 @@ const (
 	DefaultMaxFileSize = 100 << 20 // 100 MiB
 )
 
-// Record represents a row in edits.attachment (migration 000013).
+// Record represents a row in edits.attachment.
 type Record struct {
+	OrgID           string     `json:"orgId,omitempty"`
 	AttachmentID    string     `json:"attachmentId"`
 	Ontology        string     `json:"ontology"`
 	S3Key           string     `json:"-"`
@@ -45,6 +48,7 @@ type Record struct {
 	SHA256          string     `json:"sha256,omitempty"`
 	Status          string     `json:"status"`
 	UploaderID      string     `json:"uploaderId"`
+	Markings        []string   `json:"markings,omitempty"`
 	BoundObjectType string     `json:"boundObjectType,omitempty"`
 	BoundObjectPK   string     `json:"boundObjectPk,omitempty"`
 	BoundProperty   string     `json:"boundProperty,omitempty"`
@@ -55,10 +59,11 @@ type Record struct {
 
 // UploadRequest initiates a two-phase attachment upload.
 type UploadRequest struct {
-	Filename    string `json:"filename"`
-	ContentType string `json:"contentType,omitempty"`
-	SizeBytes   int64  `json:"sizeBytes,omitempty"`
-	SHA256      string `json:"sha256,omitempty"`
+	Filename    string   `json:"filename"`
+	ContentType string   `json:"contentType,omitempty"`
+	SizeBytes   int64    `json:"sizeBytes,omitempty"`
+	SHA256      string   `json:"sha256,omitempty"`
+	Markings    []string `json:"markings,omitempty"`
 }
 
 // UploadResponse returns the staging attachment ID and presigned PUT details.
@@ -84,7 +89,7 @@ type DownloadResponse struct {
 type MetadataStore interface {
 	SaveStaging(ctx context.Context, rec Record) error
 	Get(ctx context.Context, ontology, id string) (*Record, error)
-	Bind(ctx context.Context, ontology, id, objectType, objectPK, property string, now time.Time) error
+	Bind(ctx context.Context, ontology, id, objectType, objectPK, property string, markings []string, now time.Time) error
 	ListExpiredStaging(ctx context.Context, now time.Time, limit int) ([]Record, error)
 	MarkDeleted(ctx context.Context, id string) error
 }
@@ -207,10 +212,12 @@ func (m *Manager) InitiateUpload(ctx context.Context, ontology, uploaderID strin
 	if presignTTL <= 0 {
 		presignTTL = DefaultPresignTTL
 	}
+	orgID := tenant.OrgFrom(ctx)
 	id := newAttachmentID()
 	cleanName := sanitizeFilename(req.Filename)
-	s3Key := fmt.Sprintf("%s/staging/%s/%s/%s", ontology, uploaderID, id, cleanName)
+	s3Key := fmt.Sprintf("%s/%s/staging/%s/%s/%s", orgID, ontology, uploaderID, id, cleanName)
 	rec := Record{
+		OrgID:        orgID,
 		AttachmentID: id,
 		Ontology:     ontology,
 		S3Key:        s3Key,
@@ -220,6 +227,7 @@ func (m *Manager) InitiateUpload(ctx context.Context, ontology, uploaderID strin
 		SHA256:       strings.TrimSpace(req.SHA256),
 		Status:       StatusStaging,
 		UploaderID:   uploaderID,
+		Markings:     authz.NormalizeMarkings(req.Markings),
 		CreatedAt:    now,
 		ExpiresAt:    now.Add(stagingTTL),
 	}
@@ -261,7 +269,7 @@ func (m *Manager) BindEdits(ctx context.Context, ont *spec.CompiledOntology, act
 		if b.alreadyBound {
 			continue
 		}
-		if err := m.Store.Bind(ctx, ont.APIName, b.id, b.objectType, b.objectPK, b.property, now); err != nil {
+		if err := m.Store.Bind(ctx, ont.APIName, b.id, b.objectType, b.objectPK, b.property, b.markings, now); err != nil {
 			return err
 		}
 	}
@@ -273,6 +281,7 @@ type pendingBind struct {
 	objectType   string
 	objectPK     string
 	property     string
+	markings     []string
 	alreadyBound bool
 }
 
@@ -317,7 +326,13 @@ func (m *Manager) collectBindings(ctx context.Context, ont *spec.CompiledOntolog
 					return nil, apperr.New(http.StatusForbidden, "ATTACHMENT_ACCESS_DENIED",
 						"staging attachment %q belongs to another uploader", attID)
 				}
-				out = append(out, pendingBind{id: attID, objectType: ed.Ref.Type, objectPK: ed.Ref.PK, property: prop})
+				out = append(out, pendingBind{
+					id:         attID,
+					objectType: ed.Ref.Type,
+					objectPK:   ed.Ref.PK,
+					property:   prop,
+					markings:   authz.UnionMarkings(ot.Markings, p.Markings, ed.Markings),
+				})
 			case StatusBound:
 				if rec.BoundObjectType != ed.Ref.Type || rec.BoundObjectPK != ed.Ref.PK || rec.BoundProperty != prop {
 					return nil, apperr.New(http.StatusConflict, "ATTACHMENT_ALREADY_BOUND",
@@ -384,29 +399,40 @@ type PGStore struct {
 }
 
 func (s *PGStore) SaveStaging(ctx context.Context, rec Record) error {
+	orgID := rec.OrgID
+	if orgID == "" {
+		orgID = tenant.OrgFrom(ctx)
+	}
+	markings := authz.NormalizeMarkings(rec.Markings)
+	if markings == nil {
+		markings = []string{}
+	}
 	_, err := s.DB.Exec(ctx, `
-INSERT INTO edits.attachment (attachment_id, ontology, s3_key, filename, content_type, size_bytes, sha256, status, uploader_id, created_at, expires_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-		rec.AttachmentID, rec.Ontology, rec.S3Key, rec.Filename, rec.ContentType, rec.SizeBytes, rec.SHA256,
-		rec.Status, rec.UploaderID, rec.CreatedAt, rec.ExpiresAt)
+INSERT INTO edits.attachment (org_id, attachment_id, ontology, s3_key, filename, content_type, size_bytes, sha256, status, uploader_id, markings, created_at, expires_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+		orgID, rec.AttachmentID, rec.Ontology, rec.S3Key, rec.Filename, rec.ContentType, rec.SizeBytes, rec.SHA256,
+		rec.Status, rec.UploaderID, markings, rec.CreatedAt, rec.ExpiresAt)
 	return err
 }
 
 func (s *PGStore) Get(ctx context.Context, ontology, id string) (*Record, error) {
+	orgID := tenant.OrgFrom(ctx)
 	var rec Record
 	var bType, bPK, bProp *string
+	var markings []string
 	err := s.DB.QueryRow(ctx, `
-SELECT attachment_id, ontology, s3_key, filename, content_type, size_bytes, sha256, status, uploader_id,
-       bound_object_type, bound_object_pk, bound_property, created_at, bound_at, expires_at
-FROM edits.attachment WHERE ontology = $1 AND attachment_id = $2`, ontology, id).Scan(
-		&rec.AttachmentID, &rec.Ontology, &rec.S3Key, &rec.Filename, &rec.ContentType, &rec.SizeBytes, &rec.SHA256,
-		&rec.Status, &rec.UploaderID, &bType, &bPK, &bProp, &rec.CreatedAt, &rec.BoundAt, &rec.ExpiresAt)
+SELECT org_id, attachment_id, ontology, s3_key, filename, content_type, size_bytes, sha256, status, uploader_id,
+       markings, bound_object_type, bound_object_pk, bound_property, created_at, bound_at, expires_at
+FROM edits.attachment WHERE org_id = $1 AND ontology = $2 AND attachment_id = $3`, orgID, ontology, id).Scan(
+		&rec.OrgID, &rec.AttachmentID, &rec.Ontology, &rec.S3Key, &rec.Filename, &rec.ContentType, &rec.SizeBytes, &rec.SHA256,
+		&rec.Status, &rec.UploaderID, &markings, &bType, &bPK, &bProp, &rec.CreatedAt, &rec.BoundAt, &rec.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	rec.Markings = authz.NormalizeMarkings(markings)
 	if bType != nil {
 		rec.BoundObjectType = *bType
 	}
@@ -419,12 +445,18 @@ FROM edits.attachment WHERE ontology = $1 AND attachment_id = $2`, ontology, id)
 	return &rec, nil
 }
 
-func (s *PGStore) Bind(ctx context.Context, ontology, id, objectType, objectPK, property string, now time.Time) error {
+func (s *PGStore) Bind(ctx context.Context, ontology, id, objectType, objectPK, property string, markings []string, now time.Time) error {
+	orgID := tenant.OrgFrom(ctx)
+	extra := authz.NormalizeMarkings(markings)
+	if extra == nil {
+		extra = []string{}
+	}
 	tag, err := s.DB.Exec(ctx, `
 UPDATE edits.attachment
-SET status = 'BOUND', bound_object_type = $3, bound_object_pk = $4, bound_property = $5, bound_at = $6
-WHERE ontology = $1 AND attachment_id = $2 AND status = 'STAGING'`,
-		ontology, id, objectType, objectPK, property, now)
+SET status = 'BOUND', bound_object_type = $4, bound_object_pk = $5, bound_property = $6, bound_at = $7,
+    markings = COALESCE((SELECT array_agg(DISTINCT m ORDER BY m) FROM unnest(markings || $8::text[]) AS m), '{}'::text[])
+WHERE org_id = $1 AND ontology = $2 AND attachment_id = $3 AND status = 'STAGING'`,
+		orgID, ontology, id, objectType, objectPK, property, now, extra)
 	if err != nil {
 		return err
 	}
@@ -435,11 +467,23 @@ WHERE ontology = $1 AND attachment_id = $2 AND status = 'STAGING'`,
 }
 
 func (s *PGStore) ListExpiredStaging(ctx context.Context, now time.Time, limit int) ([]Record, error) {
-	rows, err := s.DB.Query(ctx, `
-SELECT attachment_id, ontology, s3_key, filename, content_type, size_bytes, sha256, status, uploader_id, created_at, expires_at
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if explicitOrg := tenant.OrgFromExplicit(ctx); explicitOrg != "" {
+		rows, err = s.DB.Query(ctx, `
+SELECT org_id, attachment_id, ontology, s3_key, filename, content_type, size_bytes, sha256, status, uploader_id, markings, created_at, expires_at
+FROM edits.attachment
+WHERE org_id = $1 AND status = 'STAGING' AND expires_at <= $2
+ORDER BY expires_at ASC LIMIT $3`, explicitOrg, now, limit)
+	} else {
+		rows, err = s.DB.Query(ctx, `
+SELECT org_id, attachment_id, ontology, s3_key, filename, content_type, size_bytes, sha256, status, uploader_id, markings, created_at, expires_at
 FROM edits.attachment
 WHERE status = 'STAGING' AND expires_at <= $1
 ORDER BY expires_at ASC LIMIT $2`, now, limit)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -447,16 +491,22 @@ ORDER BY expires_at ASC LIMIT $2`, now, limit)
 	var out []Record
 	for rows.Next() {
 		var r Record
-		if err := rows.Scan(&r.AttachmentID, &r.Ontology, &r.S3Key, &r.Filename, &r.ContentType, &r.SizeBytes, &r.SHA256,
-			&r.Status, &r.UploaderID, &r.CreatedAt, &r.ExpiresAt); err != nil {
+		var markings []string
+		if err := rows.Scan(&r.OrgID, &r.AttachmentID, &r.Ontology, &r.S3Key, &r.Filename, &r.ContentType, &r.SizeBytes, &r.SHA256,
+			&r.Status, &r.UploaderID, &markings, &r.CreatedAt, &r.ExpiresAt); err != nil {
 			return nil, err
 		}
+		r.Markings = authz.NormalizeMarkings(markings)
 		out = append(out, r)
 	}
 	return out, rows.Err()
 }
 
 func (s *PGStore) MarkDeleted(ctx context.Context, id string) error {
+	if explicitOrg := tenant.OrgFromExplicit(ctx); explicitOrg != "" {
+		_, err := s.DB.Exec(ctx, `UPDATE edits.attachment SET status = 'DELETED' WHERE org_id = $1 AND attachment_id = $2`, explicitOrg, id)
+		return err
+	}
 	_, err := s.DB.Exec(ctx, `UPDATE edits.attachment SET status = 'DELETED' WHERE attachment_id = $1`, id)
 	return err
 }
@@ -471,46 +521,56 @@ func NewMemStore() *MemStore {
 	return &MemStore{items: map[string]Record{}}
 }
 
-func (s *MemStore) SaveStaging(_ context.Context, rec Record) error {
+func (s *MemStore) SaveStaging(ctx context.Context, rec Record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if rec.OrgID == "" {
+		rec.OrgID = tenant.OrgFrom(ctx)
+	}
+	rec.Markings = authz.NormalizeMarkings(rec.Markings)
 	s.items[rec.AttachmentID] = rec
 	return nil
 }
 
-func (s *MemStore) Get(_ context.Context, ontology, id string) (*Record, error) {
+func (s *MemStore) Get(ctx context.Context, ontology, id string) (*Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, ok := s.items[id]
-	if !ok || rec.Ontology != ontology {
+	if !ok || rec.Ontology != ontology || rec.OrgID != tenant.OrgFrom(ctx) {
 		return nil, nil
 	}
 	cp := rec
+	cp.Markings = append([]string(nil), rec.Markings...)
 	return &cp, nil
 }
 
-func (s *MemStore) Bind(_ context.Context, ontology, id, objectType, objectPK, property string, now time.Time) error {
+func (s *MemStore) Bind(ctx context.Context, ontology, id, objectType, objectPK, property string, markings []string, now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, ok := s.items[id]
-	if !ok || rec.Ontology != ontology || rec.Status != StatusStaging {
+	if !ok || rec.Ontology != ontology || rec.OrgID != tenant.OrgFrom(ctx) || rec.Status != StatusStaging {
 		return apperr.New(http.StatusConflict, "ATTACHMENT_STATE_CONFLICT", "attachment %q could not be bound", id)
 	}
 	rec.Status = StatusBound
 	rec.BoundObjectType = objectType
 	rec.BoundObjectPK = objectPK
 	rec.BoundProperty = property
+	rec.Markings = authz.UnionMarkings(rec.Markings, markings)
 	t := now.UTC()
 	rec.BoundAt = &t
 	s.items[id] = rec
 	return nil
 }
 
-func (s *MemStore) ListExpiredStaging(_ context.Context, now time.Time, limit int) ([]Record, error) {
+func (s *MemStore) ListExpiredStaging(ctx context.Context, now time.Time, limit int) ([]Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	explicitOrg := tenant.OrgFromExplicit(ctx)
 	var out []Record
 	for _, rec := range s.items {
+		if explicitOrg != "" && rec.OrgID != explicitOrg {
+			continue
+		}
 		if rec.Status == StatusStaging && !now.Before(rec.ExpiresAt) {
 			out = append(out, rec)
 			if len(out) >= limit {
@@ -521,10 +581,13 @@ func (s *MemStore) ListExpiredStaging(_ context.Context, now time.Time, limit in
 	return out, nil
 }
 
-func (s *MemStore) MarkDeleted(_ context.Context, id string) error {
+func (s *MemStore) MarkDeleted(ctx context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if rec, ok := s.items[id]; ok {
+		if explicitOrg := tenant.OrgFromExplicit(ctx); explicitOrg != "" && rec.OrgID != explicitOrg {
+			return nil
+		}
 		rec.Status = StatusDeleted
 		s.items[id] = rec
 	}

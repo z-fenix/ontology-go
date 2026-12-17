@@ -79,7 +79,13 @@ func (r *scopedReader) count(n int) error {
 
 func (r *scopedReader) visible(ctx context.Context, o *objstore.Object) (bool, error) {
 	ot := r.ont.ObjectTypes[o.Ref.Type]
-	if ot == nil || ot.Authz == nil {
+	if ot == nil {
+		return true, nil
+	}
+	if !authz.ObjectTypePermittedByMarkings(ot, r.actor.Markings) || !authz.SatisfiesMarkings(r.actor.Markings, o.Markings) {
+		return false, nil
+	}
+	if ot.Authz == nil {
 		return true, nil
 	}
 	return r.e.allowed(ctx, r.actor, "viewer", ot.Authz.FGAType+":"+o.Ref.PK)
@@ -120,9 +126,16 @@ func (r *scopedReader) Find(ctx context.Context, typ string, f objstore.Filter, 
 	if err := r.count(len(objs)); err != nil {
 		return nil, err
 	}
-	set := r.e.visibleSet(ctx, r.actor, r.ont.ObjectTypes[typ])
+	ot := r.ont.ObjectTypes[typ]
+	if !authz.ObjectTypePermittedByMarkings(ot, r.actor.Markings) {
+		return []*objstore.Object{}, nil
+	}
+	set := r.e.visibleSet(ctx, r.actor, ot)
 	out := make([]*objstore.Object, 0, len(objs))
 	for _, o := range objs {
+		if !authz.SatisfiesMarkings(r.actor.Markings, o.Markings) {
+			continue
+		}
 		if set != nil {
 			if set.Has(o.Ref.PK) {
 				out = append(out, r.redactCopy(ctx, o))
@@ -165,7 +178,7 @@ func (e *Engine) redactObjectForActor(ctx context.Context, ont *spec.CompiledOnt
 			}
 		}
 	}
-	kept, _ := authz.RedactWithUnlocked(ot, o.Props, clearance, extraAllowed)
+	kept, _ := authz.RedactWithMarkings(ot, o.Props, clearance, actor.Markings, extraAllowed)
 	cp := *o
 	cp.Props = kept
 	return &cp

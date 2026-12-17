@@ -9,6 +9,7 @@ import (
 
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // HTTPLoader loads compiled ontologies from a running OMS over HTTP.
@@ -20,6 +21,8 @@ type HTTPLoader struct {
 	Token string
 	// Actor, when set, is sent as X-Actor (only for an OMS running with ONTO_AUTH_DEV_HEADERS).
 	Actor string
+	// OrgID, when set, defaults the X-Org-Id header if ctx does not carry an explicit tenant.
+	OrgID string
 }
 
 // NewHTTPLoader builds an HTTPLoader with a default client.
@@ -38,6 +41,11 @@ func (l *HTTPLoader) fetch(ctx context.Context, query string) (*spec.CompiledOnt
 	}
 	if l.Actor != "" {
 		req.Header.Set("X-Actor", l.Actor)
+	}
+	if orgID := tenant.OrgFromExplicit(ctx); orgID != "" {
+		req.Header.Set(tenant.OrgHeader, orgID)
+	} else if l.OrgID != "" {
+		req.Header.Set(tenant.OrgHeader, l.OrgID)
 	}
 	resp, err := l.Client.Do(req)
 	if err != nil {

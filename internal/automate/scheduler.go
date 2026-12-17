@@ -8,6 +8,7 @@ import (
 	"github.com/robfig/cron"
 
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // Scheduler drives schedule-triggered automations. It wakes once a minute (cron's finest grain
@@ -127,8 +128,8 @@ func (s *Scheduler) fire(ctx context.Context, ontology string, at *spec.Automati
 // the first INSERT across every scheduler instance and every retry.
 func (s *Scheduler) claim(ctx context.Context, ontology, automation string, when time.Time) (bool, error) {
 	tag, err := s.Store.Pool.Exec(ctx, `
-INSERT INTO automate.schedule_tick (ontology, automation, scheduled_at) VALUES ($1, $2, $3)
-ON CONFLICT (ontology, automation, scheduled_at) DO NOTHING`, ontology, automation, when)
+INSERT INTO automate.schedule_tick (org_id, ontology, automation, scheduled_at) VALUES ($1, $2, $3, $4)
+ON CONFLICT (org_id, ontology, automation, scheduled_at) DO NOTHING`, tenant.OrgFrom(ctx), ontology, automation, when)
 	if err != nil {
 		return false, err
 	}

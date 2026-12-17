@@ -23,7 +23,7 @@ INSERT INTO obj.supply_chain__plant (
    'PLT-OSA', 'Osaka Precision Photonics Plant', 'APAC', 'Japan', 'Osaka',
    ST_SetSRID(ST_MakePoint(135.5023, 34.6937), 4326)::geography,
    'OPERATIONAL', 78, 950, '{"lineHealth":"NOMINAL","powerStatus":"NOMINAL","activeShifts":2}'::jsonb)
-ON CONFLICT ("_pk") DO UPDATE SET
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET
   "facility_name" = EXCLUDED."facility_name",
   "status" = EXCLUDED."status",
   "utilization_pct" = EXCLUDED."utilization_pct",
@@ -57,7 +57,7 @@ INSERT INTO obj.supply_chain__warehouse (
    'WH-NRT', 'Tokyo Narita Precision Buffer Depot', 'APAC', 'Japan', 'Tokyo',
    ST_SetSRID(ST_MakePoint(139.6917, 35.6895), 4326)::geography,
    'OPERATIONAL', 240000, 'TIER_2_REGIONAL', 'ops.nrt@controltower.internal', 920000.00)
-ON CONFLICT ("_pk") DO UPDATE SET
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET
   "facility_name" = EXCLUDED."facility_name",
   "status" = EXCLUDED."status",
   "location" = EXCLUDED."location",
@@ -85,7 +85,7 @@ INSERT INTO obj.supply_chain__material (
   ('MAT-SERVO-A9', 'ri.supply_chain.material.MAT-SERVO-A9', 1, false, now(),
    'MAT-SERVO-A9', 'SKU-ACT-SRV-910', 'Precision Harmonic Servo Actuator', 'Actuators', 'TIER_2_HIGH',
    18, 225.00, '{"weightKg":2.30,"dualSourced":true,"originCountry":"Japan"}'::jsonb)
-ON CONFLICT ("_pk") DO UPDATE SET
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET
   "material_name" = EXCLUDED."material_name",
   "unit_cost_usd" = EXCLUDED."unit_cost_usd",
   "_deleted" = false;
@@ -107,7 +107,7 @@ INSERT INTO obj.supply_chain__inventory_position (
   ('INV-SHA-CELL','ri.supply_chain.inventory_position.INV-SHA-CELL',1, false, now(), 'INV-SHA-CELL','WH-SHA', 'MAT-CELL-2170', 8400, 3200, 2500, 4000),
   ('INV-SG-CELL', 'ri.supply_chain.inventory_position.INV-SG-CELL', 1, false, now(), 'INV-SG-CELL', 'WH-SG',  'MAT-CELL-2170', 5200, 1100, 2000, 3000),
   ('INV-NRT-SRV', 'ri.supply_chain.inventory_position.INV-NRT-SRV', 1, false, now(), 'INV-NRT-SRV', 'WH-NRT', 'MAT-SERVO-A9',  3100, 700,  800,  1200)
-ON CONFLICT ("_pk") DO UPDATE SET
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET
   "on_hand_qty" = EXCLUDED."on_hand_qty",
   "allocated_qty" = EXCLUDED."allocated_qty",
   "_deleted" = false;
@@ -142,7 +142,7 @@ INSERT INTO obj.supply_chain__supply_order (
   ('ORD-8808', 'ri.supply_chain.supply_order.ORD-8808', 1, false, now(),
    'ORD-8808', 'SO-2026-8808', 'Alpine EV Systems AG', 'PLT-MUC', 'MAT-CELL-2170',
    2000, '2026-12-27', 'NORMAL', 'EXPEDITED', 31, 560000.00)
-ON CONFLICT ("_pk") DO UPDATE SET
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET
   "status" = EXCLUDED."status",
   "shortage_risk_score" = EXCLUDED."shortage_risk_score",
   "_deleted" = false;
@@ -189,7 +189,7 @@ INSERT INTO obj.supply_chain__shipment (
    'EMEA', ST_SetSRID(ST_MakePoint(24.9384, 52.2297), 4326)::geography,
    'WH-SG', 'PLT-MUC', 'MAT-CELL-2170', 'ORD-8808', 2000, 4, 16,
    '{"originHub":"Singapore Changi","destHub":"Munich Cargo","customsStatus":"PRIORITY_PRECLEARED","vesselOrFlight":"LH-8402"}'::jsonb)
-ON CONFLICT ("_pk") DO UPDATE SET
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET
   "status" = EXCLUDED."status",
   "delay_hours" = EXCLUDED."delay_hours",
   "eta_hours" = EXCLUDED."eta_hours",
@@ -233,7 +233,7 @@ INSERT INTO obj.supply_chain__supply_alert (
    'PLT-MUC', 'ORD-8808', 'SHP-9007', 'MAT-CELL-2170',
    'elena.rostova', 'Original sea freight bypassed via Lufthansa Cargo LH-8402 from Singapore Hub.', 'Air bridge confirmed; ETA 16h.',
    '{"revenueAtRiskUsd":140000,"delayedUnits":2000,"delayHours":4,"affectedLine":"Munich Battery Module"}'::jsonb)
-ON CONFLICT ("_pk") DO UPDATE SET
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET
   "status" = EXCLUDED."status",
   "severity" = EXCLUDED."severity",
   "impact_summary" = EXCLUDED."impact_summary",

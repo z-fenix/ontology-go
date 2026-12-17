@@ -14,6 +14,7 @@ import (
 
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // DesiredTuples renders an object type's authz templates against one object. Deleted objects
@@ -81,7 +82,7 @@ var ErrNoAuthz = errors.New("object type has no authz block")
 
 func (s *FGASync) stored(ctx context.Context, ontology, typ string, pks []string) (map[string][]Tuple, error) {
 	rows, err := s.DB.Query(ctx, `SELECT object_pk, fga_user, relation, fga_object FROM authz.derived_tuple
-WHERE ontology = $1 AND object_type = $2 AND object_pk = ANY($3::text[])`, ontology, typ, pks)
+WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND object_pk = ANY($4::text[])`, tenant.OrgFrom(ctx), ontology, typ, pks)
 	if err != nil {
 		return nil, err
 	}
@@ -140,14 +141,18 @@ func (s *FGASync) SyncObjects(ctx context.Context, ont *spec.CompiledOntology, t
 	if err := s.Writer.WriteTuples(ctx, allW, allD); err != nil {
 		return 0, 0, err
 	}
+	orgID := tenant.OrgFrom(ctx)
 	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `DELETE FROM authz.derived_tuple WHERE ontology = $1 AND object_type = $2 AND object_pk = ANY($3::text[])`, ont.APIName, typ, pks); err != nil {
+		if aerr := tenant.ApplyTx(ctx, tx); aerr != nil {
+			return aerr
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM authz.derived_tuple WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND object_pk = ANY($4::text[])`, orgID, ont.APIName, typ, pks); err != nil {
 			return err
 		}
 		for pk, ts := range want {
 			for _, t := range ts {
-				if _, err := tx.Exec(ctx, `INSERT INTO authz.derived_tuple (ontology, object_type, object_pk, fga_user, relation, fga_object)
-VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, ont.APIName, typ, pk, t.User, t.Relation, t.Object); err != nil {
+				if _, err := tx.Exec(ctx, `INSERT INTO authz.derived_tuple (org_id, ontology, object_type, object_pk, fga_user, relation, fga_object)
+VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`, orgID, ont.APIName, typ, pk, t.User, t.Relation, t.Object); err != nil {
 					return err
 				}
 			}
@@ -176,13 +181,14 @@ func (s *FGASync) FullSync(ctx context.Context, ont *spec.CompiledOntology, typ 
 		table = "obj." + table
 	}
 	schema, name, _ := strings.Cut(table, ".")
+	orgID := tenant.OrgFrom(ctx)
 	q := fmt.Sprintf(`SELECT pk FROM (
-  SELECT "_pk" AS pk FROM %s
-  UNION SELECT object_pk FROM authz.derived_tuple WHERE ontology = $1 AND object_type = $2
-) all_pks WHERE pk > $3 ORDER BY pk LIMIT %d`, pgx.Identifier{schema, name}.Sanitize(), batch)
+  SELECT "_pk" AS pk FROM %s WHERE "_org_id" = $1
+  UNION SELECT object_pk FROM authz.derived_tuple WHERE org_id = $1 AND ontology = $2 AND object_type = $3
+) all_pks WHERE pk > $4 ORDER BY pk LIMIT %d`, pgx.Identifier{schema, name}.Sanitize(), batch)
 	after := ""
 	for {
-		rows, err := s.DB.Query(ctx, q, ont.APIName, typ, after)
+		rows, err := s.DB.Query(ctx, q, orgID, ont.APIName, typ, after)
 		if err != nil {
 			return writes, deletes, err
 		}
@@ -211,13 +217,14 @@ func (s *FGASync) ProcessOutbox(ctx context.Context, ont *spec.CompiledOntology,
 	if limit <= 0 {
 		limit = 1000
 	}
+	orgID := tenant.OrgFrom(ctx)
 	var last int64
-	err := s.DB.QueryRow(ctx, `SELECT last_id FROM authz.sync_cursor WHERE name = $1`, name).Scan(&last)
+	err := s.DB.QueryRow(ctx, `SELECT last_id FROM authz.sync_cursor WHERE org_id = $1 AND name = $2`, orgID, name).Scan(&last)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return 0, err
 	}
 	rows, err := s.DB.Query(ctx, `SELECT id, aggregate, aggregate_id FROM edits.outbox
-WHERE id > $1 AND (ontology = $2 OR ontology = '') AND event_type = 'ObjectEdited' ORDER BY id LIMIT $3`, last, ont.APIName, limit)
+WHERE org_id = $1 AND id > $2 AND (ontology = $3 OR ontology = '') AND event_type = 'ObjectEdited' ORDER BY id LIMIT $4`, orgID, last, ont.APIName, limit)
 	if err != nil {
 		return 0, err
 	}
@@ -257,8 +264,8 @@ WHERE id > $1 AND (ontology = $2 OR ontology = '') AND event_type = 'ObjectEdite
 			return 0, fmt.Errorf("sync %s: %w", typ, err) // cursor not advanced: retried next round
 		}
 	}
-	_, err = s.DB.Exec(ctx, `INSERT INTO authz.sync_cursor (name, last_id) VALUES ($1, $2)
-ON CONFLICT (name) DO UPDATE SET last_id = EXCLUDED.last_id, updated_at = now()`, name, maxID)
+	_, err = s.DB.Exec(ctx, `INSERT INTO authz.sync_cursor (org_id, name, last_id) VALUES ($1, $2, $3)
+ON CONFLICT (name) DO UPDATE SET org_id = EXCLUDED.org_id, last_id = EXCLUDED.last_id, updated_at = now()`, orgID, name, maxID)
 	return n, err
 }
 

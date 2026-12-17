@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"reflect"
 	"sort"
+
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // Outbox event sources for ObjectEdited events.
@@ -16,6 +18,7 @@ const (
 // ObjectEditedPayload is the unified payload written to edits.outbox for every effective object
 // mutation, whether initiated by an Action (PGCommitter) or by a Datasource sync (Indexer).
 type ObjectEditedPayload struct {
+	OrgID           string         `json:"orgId,omitempty"`
 	Ontology        string         `json:"ontology,omitempty"`
 	Source          string         `json:"source"`
 	Op              EditOp         `json:"op"`
@@ -30,12 +33,17 @@ type ObjectEditedPayload struct {
 
 // EmitObjectEdited inserts a unified ObjectEdited row into edits.outbox inside tx.
 func EmitObjectEdited(ctx context.Context, tx DB, objectType, pk string, p ObjectEditedPayload) error {
+	orgID := p.OrgID
+	if orgID == "" {
+		orgID = tenant.OrgFrom(ctx)
+		p.OrgID = orgID
+	}
 	raw, err := json.Marshal(p)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO edits.outbox (ontology, aggregate, aggregate_id, event_type, payload)
-VALUES ($1, $2, $3, 'ObjectEdited', $4)`, p.Ontology, objectType, pk, raw)
+	_, err = tx.Exec(ctx, `INSERT INTO edits.outbox (org_id, ontology, aggregate, aggregate_id, event_type, payload)
+VALUES ($1, $2, $3, $4, 'ObjectEdited', $5)`, orgID, p.Ontology, objectType, pk, raw)
 	return err
 }
 

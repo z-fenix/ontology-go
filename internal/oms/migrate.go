@@ -8,6 +8,7 @@ import (
 
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // MigrationStep reports what a publish does (or, for a dry run, would do) with one declared
@@ -92,6 +93,10 @@ func (s *Service) applySchema(ctx context.Context, active, next *spec.CompiledOn
 		return nil, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	// Bind tenant context for migration DML while keeping table-owner privilege for DDL.
+	if err := tenant.ApplyTx(tenant.WithStrictRLS(ctx, false), tx); err != nil {
+		return nil, err
+	}
 	for _, stmt := range stmts {
 		if _, err := tx.Exec(ctx, stmt); err != nil {
 			return nil, fmt.Errorf("%w\n%s", err, stmt)
@@ -161,10 +166,11 @@ func (s *Service) dataStep(ctx context.Context, tx DB, next *spec.CompiledOntolo
 // renameEditHistory renames the property in the stored edit records (changes and before) of typ,
 // so the audit trail reads with the current names.
 func renameEditHistory(ctx context.Context, tx DB, ontology, typ, from, to string) (int64, error) {
+	orgID := tenant.OrgFrom(ctx)
 	tag, err := tx.Exec(ctx, `UPDATE edits.object_edit SET
-  changes = CASE WHEN changes ? $3::text THEN (changes - $3::text) || jsonb_build_object($4::text, changes -> $3::text) ELSE changes END,
-  before = CASE WHEN before IS NOT NULL AND before ? $3::text THEN (before - $3::text) || jsonb_build_object($4::text, before -> $3::text) ELSE before END
-WHERE ontology = $1 AND object_type = $2 AND (changes ? $3::text OR (before IS NOT NULL AND before ? $3::text))`, ontology, typ, from, to)
+  changes = CASE WHEN changes ? $4::text THEN (changes - $4::text) || jsonb_build_object($5::text, changes -> $4::text) ELSE changes END,
+  before = CASE WHEN before IS NOT NULL AND before ? $4::text THEN (before - $4::text) || jsonb_build_object($5::text, before -> $4::text) ELSE before END
+WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND (changes ? $4::text OR (before IS NOT NULL AND before ? $4::text))`, orgID, ontology, typ, from, to)
 	if err != nil {
 		return 0, err
 	}
@@ -174,6 +180,7 @@ WHERE ontology = $1 AND object_type = $2 AND (changes ? $3::text OR (before IS N
 // dropAllEdits discards the user edits of an object type (objstore.DropAllEdits), tells fga-sync
 // about deleted objects through the outbox, and makes the indexer resync the type from scratch.
 func dropAllEdits(ctx context.Context, tx DB, next *spec.CompiledOntology, m spec.Migration) (map[string]any, error) {
+	orgID := tenant.OrgFrom(ctx)
 	res, err := objstore.DropAllEdits(ctx, tx, next, m.ObjectType)
 	if err != nil {
 		return nil, err
@@ -186,8 +193,8 @@ func dropAllEdits(ctx context.Context, tx DB, next *spec.CompiledOntology, m spe
 			"migration":       m.Key(),
 			"ontologyVersion": next.Version,
 		})
-		if _, err := tx.Exec(ctx, `INSERT INTO edits.outbox (ontology, aggregate, aggregate_id, event_type, payload)
-SELECT $1, $2, pk, 'ObjectEdited', $3::jsonb FROM unnest($4::text[]) AS pk`, next.APIName, m.ObjectType, payload, res.Deleted); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO edits.outbox (org_id, ontology, aggregate, aggregate_id, event_type, payload)
+SELECT $1, $2, $3, pk, 'ObjectEdited', $4::jsonb FROM unnest($5::text[]) AS pk`, orgID, next.APIName, m.ObjectType, payload, res.Deleted); err != nil {
 			return nil, err
 		}
 	}
@@ -195,8 +202,8 @@ SELECT $1, $2, pk, 'ObjectEdited', $3::jsonb FROM unnest($4::text[]) AS pk`, nex
 	for _, lt := range objstore.LinkTypesTouching(next, m.ObjectType) {
 		sources = append(sources, "link:"+lt)
 	}
-	tag, err := tx.Exec(ctx, `UPDATE indexer.sync_state SET last_full_sync = NULL WHERE ontology = $1 AND source = ANY($2::text[])`,
-		next.APIName, sources)
+	tag, err := tx.Exec(ctx, `UPDATE indexer.sync_state SET last_full_sync = NULL WHERE org_id = $1 AND ontology = $2 AND source = ANY($3::text[])`,
+		orgID, next.APIName, sources)
 	if err != nil {
 		return nil, err
 	}

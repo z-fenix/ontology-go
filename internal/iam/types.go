@@ -17,6 +17,14 @@ const (
 	ClearanceRestricted   = "RESTRICTED"
 )
 
+// Multi-dimensional CBAC Marking categories (mandatory AND access control).
+const (
+	MarkingCategoryClassification = "CLASSIFICATION"
+	MarkingCategoryCompartment    = "COMPARTMENT"
+	MarkingCategoryExportControl  = "EXPORT_CONTROL"
+	MarkingCategoryOrganization   = "ORGANIZATION"
+)
+
 // User statuses.
 const (
 	UserStatusActive   = "ACTIVE"
@@ -117,6 +125,7 @@ type User struct {
 	Groups            []string       `json:"groups,omitempty"`
 	GroupIDs          []string       `json:"groupIds,omitempty"`
 	Roles             []string       `json:"roles,omitempty"`
+	Markings          []string       `json:"markings,omitempty"`
 	CreatedAt         time.Time      `json:"createdAt"`
 	UpdatedAt         time.Time      `json:"updatedAt"`
 }
@@ -153,6 +162,30 @@ type PermissionGrant struct {
 	ObjectID    string    `json:"objectId"`
 	Relation    string    `json:"relation"`
 	CreatedBy   string    `json:"createdBy"`
+	CreatedAt   time.Time `json:"createdAt"`
+}
+
+// Marking defines a mandatory compartment/classification/export-control label enforced via CBAC AND semantics.
+type Marking struct {
+	ID          string    `json:"id"` // canonical CATEGORY:NAME (e.g. COMPARTMENT:FINANCE)
+	OrgID       string    `json:"orgId"`
+	Category    string    `json:"category"` // CLASSIFICATION | COMPARTMENT | EXPORT_CONTROL | ORGANIZATION
+	Name        string    `json:"name"`
+	DisplayName string    `json:"displayName"`
+	Description string    `json:"description"`
+	Color       string    `json:"color"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+// MarkingAssignment grants a Marking to a user or group within an organization.
+type MarkingAssignment struct {
+	MarkingID   string    `json:"markingId"`
+	OrgID       string    `json:"orgId"`
+	SubjectType string    `json:"subjectType"` // user | group
+	SubjectID   string    `json:"subjectId"`
+	SubjectName string    `json:"subjectName,omitempty"`
+	GrantedBy   string    `json:"grantedBy,omitempty"`
 	CreatedAt   time.Time `json:"createdAt"`
 }
 
@@ -309,11 +342,13 @@ type AuditLog struct {
 // on startup and whenever `NOTIFY iam_events` arrives, enabling zero-RTT dynamic clearances
 // and <1s revocation enforcement.
 type RuntimePolicy struct {
-	GroupClearances map[string]string `json:"groupClearances"`
-	UserClearances  map[string]string `json:"userClearances"`
-	DisabledUsers   []string          `json:"disabledUsers"`
-	RevokedJTIs     []string          `json:"revokedJtis"`
-	GeneratedAt     time.Time         `json:"generatedAt"`
+	GroupClearances map[string]string   `json:"groupClearances"`
+	UserClearances  map[string]string   `json:"userClearances"`
+	GroupMarkings   map[string][]string `json:"groupMarkings"`
+	UserMarkings    map[string][]string `json:"userMarkings"`
+	DisabledUsers   []string            `json:"disabledUsers"`
+	RevokedJTIs     []string            `json:"revokedJtis"`
+	GeneratedAt     time.Time           `json:"generatedAt"`
 }
 
 // MyPermissions summarizes a user's evaluated platform permissions from OpenFGA.
@@ -325,6 +360,7 @@ type MyPermissions struct {
 	Groups       []string            `json:"groups"`
 	Roles        []string            `json:"roles"`
 	Clearance    string              `json:"clearance"`
+	Markings     []string            `json:"markings"`
 	Applications []string            `json:"applications"`
 	Ontologies   map[string][]string `json:"ontologies"`
 	Resources    []string            `json:"resources"`

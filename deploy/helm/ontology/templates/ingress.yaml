@@ -1,0 +1,87 @@
+{{- if .Values.ingress.enabled }}
+{{- $fullname := include "ontology.fullname" . -}}
+{{- $iam := index .Values.components "iam" -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "ontology.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- if and $iam $iam.enabled .Values.ingress.hosts.iam }}
+    - host: {{ .Values.ingress.hosts.iam | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullname }}-iam
+                port:
+                  number: {{ $iam.port }}
+    {{- end }}
+    {{- $console := index .Values.frontends "console" }}
+    {{- if and $console $console.enabled .Values.ingress.hosts.console }}
+    - host: {{ .Values.ingress.hosts.console | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullname }}-web-console
+                port:
+                  number: {{ $console.port | default 80 }}
+    {{- end }}
+    {{- $mro := index .Values.frontends "mro" }}
+    {{- if and $mro $mro.enabled .Values.ingress.hosts.mro }}
+    - host: {{ .Values.ingress.hosts.mro | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullname }}-web-mro
+                port:
+                  number: {{ $mro.port | default 80 }}
+    {{- end }}
+    {{- $sc := index .Values.frontends "supply-chain" }}
+    {{- if and $sc $sc.enabled .Values.ingress.hosts.supplyChain }}
+    - host: {{ .Values.ingress.hosts.supplyChain | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullname }}-web-supply-chain
+                port:
+                  number: {{ $sc.port | default 80 }}
+    {{- end }}
+    {{- $ew := index .Values.frontends "enterprise-workbench" }}
+    {{- if and $ew $ew.enabled .Values.ingress.hosts.enterpriseWorkbench }}
+    - host: {{ .Values.ingress.hosts.enterpriseWorkbench | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullname }}-web-enterprise-workbench
+                port:
+                  number: {{ $ew.port | default 80 }}
+    {{- end }}
+{{- end }}

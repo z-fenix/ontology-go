@@ -2,6 +2,7 @@ package action
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -9,19 +10,30 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // IdentityFunc extracts the caller from a request. Production MUST verify an OIDC JWT
 // (Spec §8.1); HeaderIdentity is for local development only.
 type IdentityFunc func(r *http.Request) (Actor, error)
 
-// HeaderIdentity trusts X-Actor / X-Actor-Kind / X-On-Behalf-Of / X-Actor-Groups. Dev only.
+// HeaderIdentity trusts X-Actor / X-Org-Id / X-Actor-Kind / X-On-Behalf-Of / X-Actor-Groups / X-Actor-Roles / X-Actor-Markings. Dev only.
 func HeaderIdentity(r *http.Request) (Actor, error) {
-	a := Actor{ID: r.Header.Get("X-Actor"), Kind: ActorKind(strings.ToUpper(r.Header.Get("X-Actor-Kind"))),
-		OnBehalfOf: r.Header.Get("X-On-Behalf-Of")}
+	orgID, err := tenant.NormalizeOrgID(r.Header.Get(tenant.OrgHeader))
+	if err != nil {
+		return Actor{}, apperr.BadRequest("INVALID_ORG", "%v", err)
+	}
+	a := Actor{
+		ID:         r.Header.Get("X-Actor"),
+		OrgID:      orgID,
+		Kind:       ActorKind(strings.ToUpper(r.Header.Get("X-Actor-Kind"))),
+		OnBehalfOf: r.Header.Get("X-On-Behalf-Of"),
+		Clearance:  strings.TrimSpace(r.Header.Get("X-Actor-Clearance")),
+	}
 	if a.ID == "" {
 		return a, apperr.New(http.StatusUnauthorized, "UNAUTHENTICATED", "missing X-Actor header")
 	}
@@ -31,8 +43,23 @@ func HeaderIdentity(r *http.Request) (Actor, error) {
 	if a.Kind != ActorUser && a.Kind != ActorAgent && a.Kind != ActorService {
 		return a, apperr.BadRequest("INVALID_ACTOR", "X-Actor-Kind must be USER, AGENT or SERVICE")
 	}
+	splitCSV := func(raw string) []string {
+		var out []string
+		for _, part := range strings.Split(raw, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
 	if g := r.Header.Get("X-Actor-Groups"); g != "" {
-		a.Groups = strings.Split(g, ",")
+		a.Groups = splitCSV(g)
+	}
+	if roles := r.Header.Get("X-Actor-Roles"); roles != "" {
+		a.Roles = splitCSV(roles)
+	}
+	if m := r.Header.Get("X-Actor-Markings"); m != "" {
+		a.Markings = splitCSV(m)
 	}
 	return a, nil
 }
@@ -118,6 +145,8 @@ func (h *Handler) requestOntology(r *http.Request) string {
 	return h.Ontology
 }
 
+type actorCtxKey struct{}
+
 func (h *Handler) withOntology(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ont := chi.URLParam(r, "ont")
@@ -125,11 +154,25 @@ func (h *Handler) withOntology(next http.HandlerFunc) http.HandlerFunc {
 			httpx.WriteError(w, r, apperr.New(http.StatusNotFound, "ONTOLOGY_NOT_FOUND", "ontology %q is not served here", ont))
 			return
 		}
-		next(w, r.WithContext(omsclient.WithOntology(r.Context(), ont)))
+		actor, err := h.Identity(r)
+		if err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+		ctx := omsclient.WithOntology(r.Context(), ont)
+		if actor.OrgID != "" {
+			ctx = tenant.WithOrg(ctx, actor.OrgID)
+		}
+		ctx = objstore.WithCallerMarkings(ctx, actor.Markings)
+		ctx = context.WithValue(ctx, actorCtxKey{}, actor)
+		next(w, r.WithContext(ctx))
 	}
 }
 
 func (h *Handler) prepare(w http.ResponseWriter, r *http.Request) (Actor, bool) {
+	if actor, ok := r.Context().Value(actorCtxKey{}).(Actor); ok {
+		return actor, true
+	}
 	ont := chi.URLParam(r, "ont")
 	if !h.servesOntology(ont) {
 		httpx.WriteError(w, r, apperr.New(http.StatusNotFound, "ONTOLOGY_NOT_FOUND", "ontology %q is not served here", ont))

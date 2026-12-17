@@ -72,17 +72,21 @@ type wireRef struct {
 }
 
 type wireObject struct {
-	Type    string         `json:"type"`
-	PK      string         `json:"pk"`
-	Version int64          `json:"version"`
-	Props   map[string]any `json:"props"`
+	Type     string         `json:"type"`
+	PK       string         `json:"pk"`
+	Version  int64          `json:"version"`
+	Markings []string       `json:"markings,omitempty"`
+	Props    map[string]any `json:"props"`
 }
 
 type wireActor struct {
 	ID         string   `json:"id"`
+	OrgID      string   `json:"orgId,omitempty"`
 	Kind       string   `json:"kind"`
 	OnBehalfOf string   `json:"onBehalfOf,omitempty"`
 	Groups     []string `json:"groups,omitempty"`
+	Roles      []string `json:"roles,omitempty"`
+	Markings   []string `json:"markings,omitempty"`
 }
 
 type wireReader struct {
@@ -108,6 +112,8 @@ type wireEdit struct {
 	Type            string         `json:"type"`
 	PK              string         `json:"pk"`
 	Changes         map[string]any `json:"changes,omitempty"`
+	Markings        []string       `json:"markings,omitempty"`
+	SetMarkings     bool           `json:"setMarkings,omitempty"`
 	ExpectedVersion int64          `json:"expectedVersion,omitempty"`
 	LinkType        string         `json:"linkType,omitempty"`
 	Target          *wireRef       `json:"target,omitempty"`
@@ -121,9 +127,13 @@ type functionResponse struct {
 // QueryActor identifies the caller bound to a FunctionCallbacks token.
 type QueryActor struct {
 	ID            string
+	OrgID         string
 	Kind          string
 	OnBehalfOf    string
 	Groups        []string
+	Roles         []string
+	Clearance     string
+	Markings      []string
 	RawAuthHeader string
 }
 
@@ -224,7 +234,7 @@ func toWire(o *objstore.Object) *wireObject {
 	if o == nil {
 		return nil
 	}
-	return &wireObject{Type: o.Ref.Type, PK: o.Ref.PK, Version: o.Version, Props: o.Props}
+	return &wireObject{Type: o.Ref.Type, PK: o.Ref.PK, Version: o.Version, Markings: o.Markings, Props: o.Props}
 }
 
 func (c *FunctionCallbacks) lookup(w http.ResponseWriter, r *http.Request) *invocation {
@@ -455,15 +465,22 @@ func (c *FunctionCallbacks) proxyOSDK(w http.ResponseWriter, r *http.Request) {
 	applyBoundHeaders := func(h http.Header) {
 		h.Del("Authorization")
 		h.Del("X-Actor")
+		h.Del("X-Org-Id")
 		h.Del("X-Actor-Kind")
 		h.Del("X-On-Behalf-Of")
 		h.Del("X-Actor-Groups")
+		h.Del("X-Actor-Roles")
+		h.Del("X-Actor-Clearance")
+		h.Del("X-Actor-Markings")
 		h.Del("X-Onto-Scenario")
 		if inv.actor.RawAuthHeader != "" {
 			h.Set("Authorization", inv.actor.RawAuthHeader)
 		}
 		if inv.actor.ID != "" {
 			h.Set("X-Actor", inv.actor.ID)
+		}
+		if inv.actor.OrgID != "" {
+			h.Set("X-Org-Id", inv.actor.OrgID)
 		}
 		if inv.actor.Kind != "" {
 			h.Set("X-Actor-Kind", inv.actor.Kind)
@@ -473,6 +490,15 @@ func (c *FunctionCallbacks) proxyOSDK(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(inv.actor.Groups) > 0 {
 			h.Set("X-Actor-Groups", strings.Join(inv.actor.Groups, ","))
+		}
+		if len(inv.actor.Roles) > 0 {
+			h.Set("X-Actor-Roles", strings.Join(inv.actor.Roles, ","))
+		}
+		if inv.actor.Clearance != "" {
+			h.Set("X-Actor-Clearance", inv.actor.Clearance)
+		}
+		if len(inv.actor.Markings) > 0 {
+			h.Set("X-Actor-Markings", strings.Join(inv.actor.Markings, ","))
 		}
 		if inv.scenarioID != "" {
 			h.Set(ScenarioHeader, inv.scenarioID)
@@ -657,9 +683,13 @@ func (rt *RemoteRuntime) call(ctx context.Context, ont *spec.CompiledOntology, r
 		reader: in.Reader,
 		actor: QueryActor{
 			ID:            in.Actor.ID,
+			OrgID:         in.Actor.OrgID,
 			Kind:          string(in.Actor.Kind),
 			OnBehalfOf:    in.Actor.OnBehalfOf,
 			Groups:        in.Actor.Groups,
+			Roles:         in.Actor.Roles,
+			Clearance:     in.Actor.Clearance,
+			Markings:      in.Actor.Markings,
 			RawAuthHeader: in.Actor.RawAuthHeader,
 		},
 		scenarioID:      scenarioID,
@@ -670,7 +700,15 @@ func (rt *RemoteRuntime) call(ctx context.Context, ont *spec.CompiledOntology, r
 		Kind:       "action",
 		Ontology:   ont.APIName,
 		ScenarioID: scenarioID,
-		Actor:      wireActor{ID: in.Actor.ID, Kind: string(in.Actor.Kind), OnBehalfOf: in.Actor.OnBehalfOf, Groups: in.Actor.Groups},
+		Actor: wireActor{
+			ID:         in.Actor.ID,
+			OrgID:      in.Actor.OrgID,
+			Kind:       string(in.Actor.Kind),
+			OnBehalfOf: in.Actor.OnBehalfOf,
+			Groups:     in.Actor.Groups,
+			Roles:      in.Actor.Roles,
+			Markings:   in.Actor.Markings,
+		},
 		Params:     in.Params,
 		Objects:    map[string]*wireObject{},
 		Lists:      map[string][]*wireObject{},
@@ -703,7 +741,15 @@ func (rt *RemoteRuntime) callQuery(ctx context.Context, ont *spec.CompiledOntolo
 		Kind:       "query",
 		Ontology:   ont.APIName,
 		ScenarioID: in.ScenarioID,
-		Actor:      wireActor{ID: in.Actor.ID, Kind: in.Actor.Kind, OnBehalfOf: in.Actor.OnBehalfOf, Groups: in.Actor.Groups},
+		Actor: wireActor{
+			ID:         in.Actor.ID,
+			OrgID:      in.Actor.OrgID,
+			Kind:       in.Actor.Kind,
+			OnBehalfOf: in.Actor.OnBehalfOf,
+			Groups:     in.Actor.Groups,
+			Roles:      in.Actor.Roles,
+			Markings:   in.Actor.Markings,
+		},
 		Params:     in.Params,
 		Objects:    map[string]*wireObject{},
 		Lists:      map[string][]*wireObject{},
@@ -817,6 +863,7 @@ func decodeEdits(ont *spec.CompiledOntology, in []wireEdit) ([]objstore.Edit, er
 			return nil, bad(i, "type and pk are required")
 		}
 		ed := objstore.Edit{Op: op, Ref: objstore.ObjectRef{Type: we.Type, PK: we.PK},
+			Markings: we.Markings, SetMarkings: we.SetMarkings || len(we.Markings) > 0,
 			ExpectedVersion: we.ExpectedVersion, LinkType: we.LinkType}
 		if op == objstore.OpLink || op == objstore.OpUnlink {
 			if we.LinkType == "" || we.Target == nil || we.Target.Type == "" || we.Target.PK == "" {

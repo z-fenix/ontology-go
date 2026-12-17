@@ -14,6 +14,7 @@ import (
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // Handler exposes the query API under /api/v1/ontologies/{ont}.
@@ -98,9 +99,22 @@ func (h *Handler) withOntologyAndScenario(next http.HandlerFunc) http.HandlerFun
 				httpx.WriteError(w, r, err)
 				return
 			}
-			c = Caller{ID: p.ID, Kind: p.Kind, OnBehalfOf: p.OnBehalfOf, Groups: p.Groups, Clearance: p.Clearance}
+			c = Caller{
+				ID:         p.ID,
+				OrgID:      p.OrgID,
+				Kind:       p.Kind,
+				OnBehalfOf: p.OnBehalfOf,
+				Groups:     p.Groups,
+				Roles:      p.Roles,
+				Clearance:  p.Clearance,
+				Markings:   p.Markings,
+			}
 			ctx = withTrustedCaller(ctx, c)
 		}
+		if c.OrgID != "" {
+			ctx = tenant.WithOrg(ctx, c.OrgID)
+		}
+		ctx = objstore.WithCallerMarkings(ctx, c.Markings)
 		if sc := r.Header.Get(ScenarioHeader); sc != "" {
 			sctx, serr := h.Service.WithScenario(ctx, ont, sc, c)
 			if serr != nil {
@@ -127,7 +141,16 @@ func (h *Handler) caller(w http.ResponseWriter, r *http.Request) (Caller, bool) 
 		httpx.WriteError(w, r, err)
 		return Caller{}, false
 	}
-	return Caller{ID: p.ID, Kind: p.Kind, OnBehalfOf: p.OnBehalfOf, Groups: p.Groups, Clearance: p.Clearance}, true
+	return Caller{
+		ID:         p.ID,
+		OrgID:      p.OrgID,
+		Kind:       p.Kind,
+		OnBehalfOf: p.OnBehalfOf,
+		Groups:     p.Groups,
+		Roles:      p.Roles,
+		Clearance:  p.Clearance,
+		Markings:   p.Markings,
+	}, true
 }
 
 func versionParam(r *http.Request) (*int64, error) {

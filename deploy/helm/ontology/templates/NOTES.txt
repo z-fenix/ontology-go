@@ -1,6 +1,6 @@
-Ontology services for release {{ .Release.Name }}.
+Ontology platform for release {{ .Release.Name }}.
 
-In-cluster endpoints:
+In-cluster backend endpoints:
 {{- $fullname := include "ontology.fullname" . }}
 {{- range $name, $c := .Values.components }}
 {{- if and $c.enabled $c.port }}
@@ -8,8 +8,20 @@ In-cluster endpoints:
 {{- end }}
 {{- end }}
 
-Every pod serves /metrics and /healthz on port {{ .Values.metrics.port }}.
+Enabled web frontends:
+{{- range $fname, $fe := .Values.frontends }}
+{{- if $fe.enabled }}
+  web-{{ $fname }}: http://{{ $fullname }}-web-{{ $fname }}:{{ $fe.port | default 80 }}
+{{- end }}
+{{- end }}
+
+Security & Multi-Tenancy:
+  ONTO_OIDC_REQUIRE_ORG: {{ .Values.security.requireOrgClaim }}
+  ONTO_STRICT_RLS:       {{ .Values.security.strictRls }}
+  ONTO_ALLOW_ANY_ONTOLOGY: {{ .Values.security.allowAnyOntology }}
+
+Every Go backend pod serves /metrics and /healthz on port {{ .Values.metrics.port }}.
 {{- if not .Values.secrets.existingSecret }}
 
-WARNING: secrets.existingSecret is empty. The services need at least ONTO_DB_DSN.
+WARNING: secrets.existingSecret is empty. The services need at least ONTO_DB_DSN (PostgreSQL postgis/postgis:19-3.7).
 {{- end }}

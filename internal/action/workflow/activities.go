@@ -13,6 +13,7 @@ import (
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/metrics"
+	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
 )
 
@@ -77,6 +78,9 @@ func (a *Activities) CommitRun(ctx context.Context, rid string) (*action.ApplyRe
 	p, err := a.Store.LoadPlan(ctx, rid)
 	if err != nil {
 		return nil, err
+	}
+	if p.Actor.OrgID != "" {
+		ctx = tenant.WithOrg(ctx, p.Actor.OrgID)
 	}
 	if p.Ontology != "" {
 		ctx = omsclient.WithOntology(ctx, p.Ontology)

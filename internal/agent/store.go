@@ -13,6 +13,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // ErrNotFound indicates a requested agent resource does not exist.
@@ -98,50 +101,64 @@ func NewMemoryStore() *MemoryStore {
 	}
 }
 
-func (m *MemoryStore) CreateSession(_ context.Context, s *Session) error {
+func (m *MemoryStore) CreateSession(ctx context.Context, s *Session) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := time.Now().UTC()
+	if s.OrgID == "" {
+		s.OrgID = tenant.OrgFrom(ctx)
+	}
 	if s.CreatedAt.IsZero() {
 		s.CreatedAt = now
 	}
 	s.UpdatedAt = now
 	cp := *s
 	cp.ActorGroups = append([]string(nil), s.ActorGroups...)
+	cp.Markings = authz.NormalizeMarkings(s.Markings)
 	m.sessions[s.SessionID] = &cp
 	return nil
 }
 
-func (m *MemoryStore) GetSession(_ context.Context, id string) (*Session, error) {
+func (m *MemoryStore) GetSession(ctx context.Context, id string) (*Session, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	s, ok := m.sessions[id]
-	if !ok {
+	if !ok || (s.OrgID != "" && s.OrgID != tenant.OrgFrom(ctx)) {
 		return nil, ErrNotFound
 	}
 	cp := *s
 	cp.ActorGroups = append([]string(nil), s.ActorGroups...)
+	cp.Markings = append([]string(nil), s.Markings...)
 	return &cp, nil
 }
 
-func (m *MemoryStore) UpdateSession(_ context.Context, s *Session) error {
+func (m *MemoryStore) UpdateSession(ctx context.Context, s *Session) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.sessions[s.SessionID]; !ok {
+	existing, ok := m.sessions[s.SessionID]
+	if !ok || (existing.OrgID != "" && existing.OrgID != tenant.OrgFrom(ctx)) {
 		return ErrNotFound
 	}
 	s.UpdatedAt = time.Now().UTC()
+	if s.OrgID == "" {
+		s.OrgID = existing.OrgID
+	}
 	cp := *s
 	cp.ActorGroups = append([]string(nil), s.ActorGroups...)
+	cp.Markings = authz.NormalizeMarkings(s.Markings)
 	m.sessions[s.SessionID] = &cp
 	return nil
 }
 
-func (m *MemoryStore) ListSessions(_ context.Context, f SessionFilter) ([]*Session, error) {
+func (m *MemoryStore) ListSessions(ctx context.Context, f SessionFilter) ([]*Session, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	orgID := tenant.OrgFrom(ctx)
 	var out []*Session
 	for _, s := range m.sessions {
+		if s.OrgID != "" && s.OrgID != orgID {
+			continue
+		}
 		if f.ActorID != "" && s.ActorID != f.ActorID {
 			continue
 		}
@@ -156,6 +173,7 @@ func (m *MemoryStore) ListSessions(_ context.Context, f SessionFilter) ([]*Sessi
 		}
 		cp := *s
 		cp.ActorGroups = append([]string(nil), s.ActorGroups...)
+		cp.Markings = append([]string(nil), s.Markings...)
 		out = append(out, &cp)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
@@ -165,11 +183,11 @@ func (m *MemoryStore) ListSessions(_ context.Context, f SessionFilter) ([]*Sessi
 	return out, nil
 }
 
-func (m *MemoryStore) ForkSession(_ context.Context, sourceID, newID, actorID string, atSeq int) (*Session, error) {
+func (m *MemoryStore) ForkSession(ctx context.Context, sourceID, newID, actorID string, atSeq int) (*Session, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	src, ok := m.sessions[sourceID]
-	if !ok {
+	if !ok || (src.OrgID != "" && src.OrgID != tenant.OrgFrom(ctx)) {
 		return nil, ErrNotFound
 	}
 	msgs := m.messages[sourceID]
@@ -411,22 +429,26 @@ func (m *MemoryStore) GetSpill(_ context.Context, id string) (*ToolSpill, error)
 	return &cp, nil
 }
 
-func (m *MemoryStore) UpsertMemory(_ context.Context, e MemoryEntry) error {
+func (m *MemoryStore) UpsertMemory(ctx context.Context, e MemoryEntry) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if e.Scope == "" {
 		e.Scope = "user"
 	}
 	e.UpdatedAt = time.Now().UTC()
-	m.memory[e.UserID+"|"+e.Ontology+"|"+e.Scope+"|"+e.Key] = e
+	m.memory[tenant.OrgFrom(ctx)+"|"+e.UserID+"|"+e.Ontology+"|"+e.Scope+"|"+e.Key] = e
 	return nil
 }
 
-func (m *MemoryStore) ListMemory(_ context.Context, userID, ontology string) ([]MemoryEntry, error) {
+func (m *MemoryStore) ListMemory(ctx context.Context, userID, ontology string) ([]MemoryEntry, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	prefix := tenant.OrgFrom(ctx) + "|"
 	var out []MemoryEntry
-	for _, e := range m.memory {
+	for k, e := range m.memory {
+		if !strings.HasPrefix(k, prefix) {
+			continue
+		}
 		if e.UserID == userID && (ontology == "" || e.Ontology == ontology) {
 			out = append(out, e)
 		}
@@ -435,13 +457,13 @@ func (m *MemoryStore) ListMemory(_ context.Context, userID, ontology string) ([]
 	return out, nil
 }
 
-func (m *MemoryStore) DeleteMemory(_ context.Context, userID, ontology, scope, key string) error {
+func (m *MemoryStore) DeleteMemory(ctx context.Context, userID, ontology, scope, key string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if scope == "" {
 		scope = "user"
 	}
-	delete(m.memory, userID+"|"+ontology+"|"+scope+"|"+key)
+	delete(m.memory, tenant.OrgFrom(ctx)+"|"+userID+"|"+ontology+"|"+scope+"|"+key)
 	return nil
 }
 
@@ -475,22 +497,31 @@ func splitCSV(s string) []string {
 }
 
 func (p *PGStore) CreateSession(ctx context.Context, s *Session) error {
+	orgID := s.OrgID
+	if orgID == "" {
+		orgID = tenant.OrgFrom(ctx)
+		s.OrgID = orgID
+	}
 	now := time.Now().UTC()
 	if s.CreatedAt.IsZero() {
 		s.CreatedAt = now
 	}
 	s.UpdatedAt = now
+	markings := authz.NormalizeMarkings(s.Markings)
+	if markings == nil {
+		markings = []string{}
+	}
 	_, err := p.Pool.Exec(ctx, `
 INSERT INTO agent.session (
-  session_id, parent_session_id, forked_from_session_id, forked_at_seq,
-  ontology, task_id, actor_id, actor_groups, surface, tool_domain,
+  org_id, session_id, parent_session_id, forked_from_session_id, forked_at_seq,
+  ontology, task_id, actor_id, actor_groups, markings, surface, tool_domain,
   permission_mode, subagent_role, model_binding_id, provider_name, model_name,
   active_scenario_id, status, title,
   total_input_tokens, total_output_tokens, total_cache_read_tokens, total_cost_cny,
   created_at, updated_at
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`,
-		s.SessionID, nullStr(s.ParentSessionID), nullStr(s.ForkedFromSessionID), s.ForkedAtSeq,
-		s.Ontology, s.TaskID, s.ActorID, joinComma(s.ActorGroups), string(s.Surface), string(s.ToolDomain),
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)`,
+		orgID, s.SessionID, nullStr(s.ParentSessionID), nullStr(s.ForkedFromSessionID), s.ForkedAtSeq,
+		s.Ontology, s.TaskID, s.ActorID, joinComma(s.ActorGroups), markings, string(s.Surface), string(s.ToolDomain),
 		string(s.PermissionMode), s.SubagentRole, s.ModelBindingID, s.ProviderName, s.ModelName,
 		s.ActiveScenarioID, string(s.Status), s.Title,
 		s.TotalInputTokens, s.TotalOutputTokens, s.TotalCacheReadTokens, s.TotalCostCNY,
@@ -502,9 +533,10 @@ func scanSession(row pgx.Row) (*Session, error) {
 	var s Session
 	var parentID, forkedFrom *string
 	var groups, surface, domain, mode, status string
+	var markings []string
 	err := row.Scan(
-		&s.SessionID, &parentID, &forkedFrom, &s.ForkedAtSeq,
-		&s.Ontology, &s.TaskID, &s.ActorID, &groups, &surface, &domain,
+		&s.OrgID, &s.SessionID, &parentID, &forkedFrom, &s.ForkedAtSeq,
+		&s.Ontology, &s.TaskID, &s.ActorID, &groups, &markings, &surface, &domain,
 		&mode, &s.SubagentRole, &s.ModelBindingID, &s.ProviderName, &s.ModelName,
 		&s.ActiveScenarioID, &status, &s.Title,
 		&s.TotalInputTokens, &s.TotalOutputTokens, &s.TotalCacheReadTokens, &s.TotalCostCNY,
@@ -523,6 +555,7 @@ func scanSession(row pgx.Row) (*Session, error) {
 		s.ForkedFromSessionID = *forkedFrom
 	}
 	s.ActorGroups = splitCSV(groups)
+	s.Markings = authz.NormalizeMarkings(markings)
 	s.Surface = Surface(surface)
 	s.ToolDomain = ToolDomain(domain)
 	s.PermissionMode = PermissionMode(mode)
@@ -530,28 +563,32 @@ func scanSession(row pgx.Row) (*Session, error) {
 	return &s, nil
 }
 
-const sessionCols = `session_id, parent_session_id, forked_from_session_id, forked_at_seq,
-  ontology, task_id, actor_id, actor_groups, surface, tool_domain,
+const sessionCols = `org_id, session_id, parent_session_id, forked_from_session_id, forked_at_seq,
+  ontology, task_id, actor_id, actor_groups, markings, surface, tool_domain,
   permission_mode, subagent_role, model_binding_id, provider_name, model_name,
   active_scenario_id, status, title,
   total_input_tokens, total_output_tokens, total_cache_read_tokens, total_cost_cny,
   created_at, updated_at`
 
 func (p *PGStore) GetSession(ctx context.Context, sessionID string) (*Session, error) {
-	return scanSession(p.Pool.QueryRow(ctx, `SELECT `+sessionCols+` FROM agent.session WHERE session_id = $1`, sessionID))
+	return scanSession(p.Pool.QueryRow(ctx, `SELECT `+sessionCols+` FROM agent.session WHERE org_id = $1 AND session_id = $2`, tenant.OrgFrom(ctx), sessionID))
 }
 
 func (p *PGStore) UpdateSession(ctx context.Context, s *Session) error {
 	s.UpdatedAt = time.Now().UTC()
+	markings := authz.NormalizeMarkings(s.Markings)
+	if markings == nil {
+		markings = []string{}
+	}
 	ct, err := p.Pool.Exec(ctx, `
 UPDATE agent.session SET
-  permission_mode = $2, model_binding_id = $3, provider_name = $4, model_name = $5,
-  active_scenario_id = $6, status = $7, title = $8,
-  total_input_tokens = $9, total_output_tokens = $10, total_cache_read_tokens = $11,
-  total_cost_cny = $12, updated_at = $13
-WHERE session_id = $1`,
-		s.SessionID, string(s.PermissionMode), s.ModelBindingID, s.ProviderName, s.ModelName,
-		s.ActiveScenarioID, string(s.Status), s.Title,
+  permission_mode = $3, model_binding_id = $4, provider_name = $5, model_name = $6,
+  active_scenario_id = $7, status = $8, title = $9, markings = $10,
+  total_input_tokens = $11, total_output_tokens = $12, total_cache_read_tokens = $13,
+  total_cost_cny = $14, updated_at = $15
+WHERE org_id = $1 AND session_id = $2`,
+		tenant.OrgFrom(ctx), s.SessionID, string(s.PermissionMode), s.ModelBindingID, s.ProviderName, s.ModelName,
+		s.ActiveScenarioID, string(s.Status), s.Title, markings,
 		s.TotalInputTokens, s.TotalOutputTokens, s.TotalCacheReadTokens,
 		s.TotalCostCNY, s.UpdatedAt)
 	if err != nil {
@@ -570,6 +607,7 @@ func (p *PGStore) ListSessions(ctx context.Context, f SessionFilter) ([]*Session
 		args = append(args, val)
 		conds = append(conds, fmt.Sprintf(expr, len(args)))
 	}
+	add("org_id = $%d", tenant.OrgFrom(ctx))
 	if f.ActorID != "" {
 		add("actor_id = $%d", f.ActorID)
 	}
@@ -582,10 +620,7 @@ func (p *PGStore) ListSessions(ctx context.Context, f SessionFilter) ([]*Session
 	if f.ParentSessionID != "" {
 		add("parent_session_id = $%d", f.ParentSessionID)
 	}
-	q := `SELECT ` + sessionCols + ` FROM agent.session`
-	if len(conds) > 0 {
-		q += ` WHERE ` + strings.Join(conds, " AND ")
-	}
+	q := `SELECT ` + sessionCols + ` FROM agent.session WHERE ` + strings.Join(conds, " AND ")
 	limit := f.Limit
 	if limit <= 0 || limit > 200 {
 		limit = 50
@@ -645,30 +680,38 @@ func (p *PGStore) ForkSession(ctx context.Context, sourceID, newID, actorID stri
 }
 
 func (p *PGStore) CreateTurn(ctx context.Context, t *Turn) error {
+	markings := authz.NormalizeMarkings(t.Markings)
+	if markings == nil {
+		markings = []string{}
+	}
 	_, err := p.Pool.Exec(ctx, `
-INSERT INTO agent.turn (turn_id, session_id, turn_number, status, provider, model,
+INSERT INTO agent.turn (org_id, turn_id, session_id, turn_number, status, provider, model, markings,
   input_tokens, output_tokens, cache_read_tokens, cost_cny, error_message, started_at, finished_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-		t.TurnID, t.SessionID, t.TurnNumber, t.Status, t.Provider, t.Model,
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+		tenant.OrgFrom(ctx), t.TurnID, t.SessionID, t.TurnNumber, t.Status, t.Provider, t.Model, markings,
 		t.InputTokens, t.OutputTokens, t.CacheReadTokens, t.CostCNY, t.ErrorMessage, t.StartedAt, t.FinishedAt)
 	return err
 }
 
 func (p *PGStore) UpdateTurn(ctx context.Context, t *Turn) error {
+	markings := authz.NormalizeMarkings(t.Markings)
+	if markings == nil {
+		markings = []string{}
+	}
 	_, err := p.Pool.Exec(ctx, `
-UPDATE agent.turn SET status=$2, provider=$3, model=$4, input_tokens=$5, output_tokens=$6,
-  cache_read_tokens=$7, cost_cny=$8, error_message=$9, finished_at=$10
-WHERE turn_id=$1`,
-		t.TurnID, t.Status, t.Provider, t.Model, t.InputTokens, t.OutputTokens,
+UPDATE agent.turn SET status=$3, provider=$4, model=$5, markings=$6, input_tokens=$7, output_tokens=$8,
+  cache_read_tokens=$9, cost_cny=$10, error_message=$11, finished_at=$12
+WHERE org_id=$1 AND turn_id=$2`,
+		tenant.OrgFrom(ctx), t.TurnID, t.Status, t.Provider, t.Model, markings, t.InputTokens, t.OutputTokens,
 		t.CacheReadTokens, t.CostCNY, t.ErrorMessage, t.FinishedAt)
 	return err
 }
 
 func (p *PGStore) ListTurns(ctx context.Context, sessionID string) ([]*Turn, error) {
 	rows, err := p.Pool.Query(ctx, `
-SELECT turn_id, session_id, turn_number, status, provider, model,
+SELECT turn_id, session_id, turn_number, status, provider, model, markings,
   input_tokens, output_tokens, cache_read_tokens, cost_cny, error_message, started_at, finished_at
-FROM agent.turn WHERE session_id = $1 ORDER BY turn_number ASC`, sessionID)
+FROM agent.turn WHERE org_id = $1 AND session_id = $2 ORDER BY turn_number ASC`, tenant.OrgFrom(ctx), sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -676,16 +719,19 @@ FROM agent.turn WHERE session_id = $1 ORDER BY turn_number ASC`, sessionID)
 	var out []*Turn
 	for rows.Next() {
 		var t Turn
-		if err := rows.Scan(&t.TurnID, &t.SessionID, &t.TurnNumber, &t.Status, &t.Provider, &t.Model,
+		var markings []string
+		if err := rows.Scan(&t.TurnID, &t.SessionID, &t.TurnNumber, &t.Status, &t.Provider, &t.Model, &markings,
 			&t.InputTokens, &t.OutputTokens, &t.CacheReadTokens, &t.CostCNY, &t.ErrorMessage, &t.StartedAt, &t.FinishedAt); err != nil {
 			return nil, err
 		}
+		t.Markings = authz.NormalizeMarkings(markings)
 		out = append(out, &t)
 	}
 	return out, rows.Err()
 }
 
 func (p *PGStore) AppendMessage(ctx context.Context, m *Message) error {
+	orgID := tenant.OrgFrom(ctx)
 	if m.MessageID == "" {
 		m.MessageID = "msg-" + uuid.NewString()[:12]
 	}
@@ -694,21 +740,21 @@ func (p *PGStore) AppendMessage(ctx context.Context, m *Message) error {
 	}
 	if m.Seq <= 0 {
 		var next int
-		_ = p.Pool.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM agent.message WHERE session_id = $1`, m.SessionID).Scan(&next)
+		_ = p.Pool.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM agent.message WHERE org_id = $1 AND session_id = $2`, orgID, m.SessionID).Scan(&next)
 		m.Seq = next
 	}
 	raw, _ := json.Marshal(m.Content)
 	_, err := p.Pool.Exec(ctx, `
-INSERT INTO agent.message (message_id, session_id, turn_id, seq, role, content_json, is_compaction_boundary, created_at)
-VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8)`,
-		m.MessageID, m.SessionID, m.TurnID, m.Seq, m.Role, string(raw), m.IsCompactionBoundary, m.CreatedAt)
+INSERT INTO agent.message (org_id, message_id, session_id, turn_id, seq, role, content_json, is_compaction_boundary, created_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9)`,
+		orgID, m.MessageID, m.SessionID, m.TurnID, m.Seq, m.Role, string(raw), m.IsCompactionBoundary, m.CreatedAt)
 	return err
 }
 
 func (p *PGStore) ListMessages(ctx context.Context, sessionID string) ([]Message, error) {
 	rows, err := p.Pool.Query(ctx, `
 SELECT message_id, session_id, turn_id, seq, role, content_json, is_compaction_boundary, created_at
-FROM agent.message WHERE session_id = $1 ORDER BY seq ASC`, sessionID)
+FROM agent.message WHERE org_id = $1 AND session_id = $2 ORDER BY seq ASC`, tenant.OrgFrom(ctx), sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -732,22 +778,22 @@ func (p *PGStore) SaveToolCall(ctx context.Context, tc *ToolCallRecord) error {
 	}
 	argsRaw, _ := json.Marshal(tc.Arguments)
 	_, err := p.Pool.Exec(ctx, `
-INSERT INTO agent.tool_call (call_id, session_id, turn_id, tool_name, arguments_json, decision, status, result_summary, spill_ref, duration_ms, created_at)
-VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11)
+INSERT INTO agent.tool_call (org_id, call_id, session_id, turn_id, tool_name, arguments_json, decision, status, result_summary, spill_ref, duration_ms, created_at)
+VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11,$12)
 ON CONFLICT (call_id) DO UPDATE SET
   decision = EXCLUDED.decision,
   status = EXCLUDED.status,
   result_summary = EXCLUDED.result_summary,
   spill_ref = EXCLUDED.spill_ref,
   duration_ms = EXCLUDED.duration_ms`,
-		tc.CallID, tc.SessionID, tc.TurnID, tc.ToolName, string(argsRaw), tc.Decision, tc.Status, tc.ResultSummary, tc.SpillRef, tc.DurationMs, tc.CreatedAt)
+		tenant.OrgFrom(ctx), tc.CallID, tc.SessionID, tc.TurnID, tc.ToolName, string(argsRaw), tc.Decision, tc.Status, tc.ResultSummary, tc.SpillRef, tc.DurationMs, tc.CreatedAt)
 	return err
 }
 
 func (p *PGStore) ListToolCalls(ctx context.Context, sessionID string) ([]*ToolCallRecord, error) {
 	rows, err := p.Pool.Query(ctx, `
 SELECT call_id, session_id, turn_id, tool_name, arguments_json, decision, status, result_summary, spill_ref, duration_ms, created_at
-FROM agent.tool_call WHERE session_id = $1 ORDER BY created_at ASC`, sessionID)
+FROM agent.tool_call WHERE org_id = $1 AND session_id = $2 ORDER BY created_at ASC`, tenant.OrgFrom(ctx), sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -773,11 +819,11 @@ func (p *PGStore) CreateApproval(ctx context.Context, a *Approval) error {
 	dRaw, _ := json.Marshal(a.Diff)
 	_, err := p.Pool.Exec(ctx, `
 INSERT INTO agent.approval (
-  approval_id, session_id, turn_id, call_id, ontology, task_id, requester_id,
+  org_id, approval_id, session_id, turn_id, call_id, ontology, task_id, requester_id,
   required_approver_role, kind, title, summary, payload_json, diff_json, status,
   decided_by, decision_note, decided_at, created_at
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,$16,$17,$18)`,
-		a.ApprovalID, a.SessionID, a.TurnID, a.CallID, a.Ontology, a.TaskID, a.RequesterID,
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15,$16,$17,$18,$19)`,
+		tenant.OrgFrom(ctx), a.ApprovalID, a.SessionID, a.TurnID, a.CallID, a.Ontology, a.TaskID, a.RequesterID,
 		a.RequiredApproverRole, string(a.Kind), a.Title, a.Summary, string(pRaw), string(dRaw),
 		string(a.Status), a.DecidedBy, a.DecisionNote, a.DecidedAt, a.CreatedAt)
 	return err
@@ -810,7 +856,7 @@ const approvalCols = `approval_id, session_id, turn_id, call_id, ontology, task_
   decided_by, decision_note, decided_at, created_at`
 
 func (p *PGStore) GetApproval(ctx context.Context, approvalID string) (*Approval, error) {
-	return scanApproval(p.Pool.QueryRow(ctx, `SELECT `+approvalCols+` FROM agent.approval WHERE approval_id = $1`, approvalID))
+	return scanApproval(p.Pool.QueryRow(ctx, `SELECT `+approvalCols+` FROM agent.approval WHERE org_id = $1 AND approval_id = $2`, tenant.OrgFrom(ctx), approvalID))
 }
 
 func (p *PGStore) ListApprovals(ctx context.Context, f ApprovalFilter) ([]*Approval, error) {
@@ -820,6 +866,7 @@ func (p *PGStore) ListApprovals(ctx context.Context, f ApprovalFilter) ([]*Appro
 		args = append(args, val)
 		conds = append(conds, fmt.Sprintf(expr, len(args)))
 	}
+	add("org_id = $%d", tenant.OrgFrom(ctx))
 	if f.Ontology != "" {
 		add("ontology = $%d", f.Ontology)
 	}
@@ -832,10 +879,7 @@ func (p *PGStore) ListApprovals(ctx context.Context, f ApprovalFilter) ([]*Appro
 	if f.Status != "" {
 		add("status = $%d", string(f.Status))
 	}
-	q := `SELECT ` + approvalCols + ` FROM agent.approval`
-	if len(conds) > 0 {
-		q += ` WHERE ` + strings.Join(conds, " AND ")
-	}
+	q := `SELECT ` + approvalCols + ` FROM agent.approval WHERE ` + strings.Join(conds, " AND ")
 	limit := f.Limit
 	if limit <= 0 || limit > 200 {
 		limit = 50
@@ -861,9 +905,9 @@ func (p *PGStore) ListApprovals(ctx context.Context, f ApprovalFilter) ([]*Appro
 func (p *PGStore) DecideApproval(ctx context.Context, approvalID string, status ApprovalStatus, decidedBy, note string) (*Approval, error) {
 	now := time.Now().UTC()
 	row := p.Pool.QueryRow(ctx, `
-UPDATE agent.approval SET status = $2, decided_by = $3, decision_note = $4, decided_at = $5
-WHERE approval_id = $1 AND status = 'PENDING'
-RETURNING `+approvalCols, approvalID, string(status), decidedBy, note, now)
+UPDATE agent.approval SET status = $3, decided_by = $4, decision_note = $5, decided_at = $6
+WHERE org_id = $1 AND approval_id = $2 AND status = 'PENDING'
+RETURNING `+approvalCols, tenant.OrgFrom(ctx), approvalID, string(status), decidedBy, note, now)
 	a, err := scanApproval(row)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -881,16 +925,16 @@ func (p *PGStore) AppendEvent(ctx context.Context, sessionID, eventType string, 
 	ev.Type = eventType
 	ev.Payload = payload
 	err := p.Pool.QueryRow(ctx, `
-INSERT INTO agent.event (session_id, event_type, payload_json)
-VALUES ($1, $2, $3::jsonb)
-RETURNING event_id, created_at`, sessionID, eventType, string(raw)).Scan(&ev.EventID, &ev.CreatedAt)
+INSERT INTO agent.event (org_id, session_id, event_type, payload_json)
+VALUES ($1, $2, $3, $4::jsonb)
+RETURNING event_id, created_at`, tenant.OrgFrom(ctx), sessionID, eventType, string(raw)).Scan(&ev.EventID, &ev.CreatedAt)
 	return ev, err
 }
 
 func (p *PGStore) ListEventsAfter(ctx context.Context, sessionID string, afterEventID int64) ([]StreamEvent, error) {
 	rows, err := p.Pool.Query(ctx, `
 SELECT event_id, session_id, event_type, payload_json, created_at
-FROM agent.event WHERE session_id = $1 AND event_id > $2 ORDER BY event_id ASC`, sessionID, afterEventID)
+FROM agent.event WHERE org_id = $1 AND session_id = $2 AND event_id > $3 ORDER BY event_id ASC`, tenant.OrgFrom(ctx), sessionID, afterEventID)
 	if err != nil {
 		return nil, err
 	}
@@ -913,10 +957,10 @@ func (p *PGStore) PutSpill(ctx context.Context, sp *ToolSpill) error {
 		sp.CreatedAt = time.Now().UTC()
 	}
 	_, err := p.Pool.Exec(ctx, `
-INSERT INTO agent.tool_spill (spill_id, session_id, tool_name, content, byte_length, created_at)
-VALUES ($1,$2,$3,$4,$5,$6)
+INSERT INTO agent.tool_spill (org_id, spill_id, session_id, tool_name, content, byte_length, created_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7)
 ON CONFLICT (spill_id) DO NOTHING`,
-		sp.SpillID, sp.SessionID, sp.ToolName, sp.Content, sp.ByteLength, sp.CreatedAt)
+		tenant.OrgFrom(ctx), sp.SpillID, sp.SessionID, sp.ToolName, sp.Content, sp.ByteLength, sp.CreatedAt)
 	return err
 }
 
@@ -924,7 +968,7 @@ func (p *PGStore) GetSpill(ctx context.Context, spillID string) (*ToolSpill, err
 	var sp ToolSpill
 	err := p.Pool.QueryRow(ctx, `
 SELECT spill_id, session_id, tool_name, content, byte_length, created_at
-FROM agent.tool_spill WHERE spill_id = $1`, spillID).Scan(
+FROM agent.tool_spill WHERE org_id = $1 AND spill_id = $2`, tenant.OrgFrom(ctx), spillID).Scan(
 		&sp.SpillID, &sp.SessionID, &sp.ToolName, &sp.Content, &sp.ByteLength, &sp.CreatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -940,17 +984,17 @@ func (p *PGStore) UpsertMemory(ctx context.Context, m MemoryEntry) error {
 		m.Scope = "user"
 	}
 	_, err := p.Pool.Exec(ctx, `
-INSERT INTO agent.memory (user_id, ontology, scope, key, content, updated_at)
-VALUES ($1,$2,$3,$4,$5,now())
-ON CONFLICT (user_id, ontology, scope, key) DO UPDATE SET content = EXCLUDED.content, updated_at = now()`,
-		m.UserID, m.Ontology, m.Scope, m.Key, m.Content)
+INSERT INTO agent.memory (org_id, user_id, ontology, scope, key, content, updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,now())
+ON CONFLICT (org_id, user_id, ontology, scope, key) DO UPDATE SET content = EXCLUDED.content, updated_at = now()`,
+		tenant.OrgFrom(ctx), m.UserID, m.Ontology, m.Scope, m.Key, m.Content)
 	return err
 }
 
 func (p *PGStore) ListMemory(ctx context.Context, userID, ontology string) ([]MemoryEntry, error) {
 	rows, err := p.Pool.Query(ctx, `
 SELECT user_id, ontology, scope, key, content, updated_at
-FROM agent.memory WHERE user_id = $1 AND ($2 = '' OR ontology = $2) ORDER BY key ASC`, userID, ontology)
+FROM agent.memory WHERE org_id = $1 AND user_id = $2 AND ($3 = '' OR ontology = $3) ORDER BY key ASC`, tenant.OrgFrom(ctx), userID, ontology)
 	if err != nil {
 		return nil, err
 	}
@@ -971,7 +1015,7 @@ func (p *PGStore) DeleteMemory(ctx context.Context, userID, ontology, scope, key
 		scope = "user"
 	}
 	_, err := p.Pool.Exec(ctx, `
-DELETE FROM agent.memory WHERE user_id=$1 AND ontology=$2 AND scope=$3 AND key=$4`,
-		userID, ontology, scope, key)
+DELETE FROM agent.memory WHERE org_id=$1 AND user_id=$2 AND ontology=$3 AND scope=$4 AND key=$5`,
+		tenant.OrgFrom(ctx), userID, ontology, scope, key)
 	return err
 }

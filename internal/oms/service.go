@@ -11,6 +11,7 @@ import (
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // Service runs the publish state machine and serves metadata. Spec §5.3.
@@ -68,19 +69,20 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*PublishResult,
 	}
 	ont.GitCommit = in.GitCommit
 
-	// Hold a per-ontology session advisory lock across PENDING -> DDL -> ACTIVE so concurrent
+	// Hold a per-org, per-ontology session advisory lock across PENDING -> DDL -> ACTIVE so concurrent
 	// publishes for the same ontology never interleave diff/DDL/activation.
+	orgID := tenant.OrgFrom(ctx)
 	if pool, ok := s.store.db.(*pgxpool.Pool); ok {
 		lockConn, lerr := pool.Acquire(ctx)
 		if lerr != nil {
 			return nil, lerr
 		}
 		defer lockConn.Release()
-		if _, lerr := lockConn.Exec(ctx, `SELECT pg_advisory_lock(hashtext('oms_publish:' || $1))`, ont.APIName); lerr != nil {
+		if _, lerr := lockConn.Exec(ctx, `SELECT pg_advisory_lock(hashtext('oms_publish:' || $1 || ':' || $2))`, orgID, ont.APIName); lerr != nil {
 			return nil, lerr
 		}
 		defer func() {
-			_, _ = lockConn.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtext('oms_publish:' || $1))`, ont.APIName)
+			_, _ = lockConn.Exec(context.Background(), `SELECT pg_advisory_unlock(hashtext('oms_publish:' || $1 || ':' || $2))`, orgID, ont.APIName)
 		}()
 	}
 
@@ -89,6 +91,9 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*PublishResult,
 		return nil, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if err := tenant.ApplyTx(ctx, tx); err != nil {
+		return nil, err
+	}
 
 	if err := s.store.EnsureOntology(ctx, tx, ont.APIName, ont.DisplayName); err != nil {
 		return nil, err
@@ -210,6 +215,9 @@ func (s *Service) activate(ctx context.Context, apiName string, version int64) e
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if err := tenant.ApplyTx(ctx, tx); err != nil {
+		return err
+	}
 	if err := s.store.Activate(ctx, tx, apiName, version); err != nil {
 		return err
 	}

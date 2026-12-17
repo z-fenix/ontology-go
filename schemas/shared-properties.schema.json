@@ -54,6 +54,13 @@
             "RESTRICTED"
           ]
         },
+        "markings": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(CLASSIFICATION|COMPARTMENT|EXPORT_CONTROL|ORGANIZATION):[A-Z0-9][A-Z0-9_-]{0,62}$"
+          }
+        },
         "fields": {
           "$ref": "common.schema.json#/$defs/structFields"
         }

@@ -1,12 +1,14 @@
 package objstore
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"testing/fstest"
 
 	_ "github.com/acme/ontology/internal/expr"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 func compileDerivedSQLTestOntology(t *testing.T) *spec.CompiledOntology {
@@ -231,5 +233,43 @@ func TestCompileInterfaceUnionAllAndObjectSetAlgebra(t *testing.T) {
 	}
 	if _, err := InspectObjectSet(ont, badSet, nil); err == nil {
 		t.Fatal("subtracting different object types must be rejected")
+	}
+}
+
+func TestCompileSearchWithTenantAndMarkings(t *testing.T) {
+	ont := compileDerivedSQLTestOntology(t)
+	ont.ObjectTypes["WorkOrder"].Markings = []string{"COMPARTMENT:FINANCE"}
+	ont.ObjectTypes["Aircraft"].TenantScope = spec.TenantScopeShared
+
+	ctx := WithCallerMarkings(tenant.WithOrg(context.Background(), "acme"), []string{"COMPARTMENT:FINANCE"})
+	sql, args, _, _, err := compileSearchSQL(ctx, ont, "WorkOrder", SearchQuery{Limit: 10}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sql, `"_org_id" = `) || !strings.Contains(sql, `"_markings" <@ `) {
+		t.Fatalf("expected _org_id and _markings pushdown in SQL:\n%s\nargs=%v", sql, args)
+	}
+
+	ctxDenied := WithCallerMarkings(tenant.WithOrg(context.Background(), "acme"), []string{"COMPARTMENT:PII"})
+	deniedSQL, _, _, _, err := compileSearchSQL(ctxDenied, ont, "WorkOrder", SearchQuery{Limit: 10}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(deniedSQL, "(FALSE)") {
+		t.Fatalf("expected FALSE short-circuit when missing object-type marking:\n%s", deniedSQL)
+	}
+
+	sharedSQL, _, _, _, err := compileSearchSQL(ctx, ont, "Aircraft", SearchQuery{Limit: 10}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(sharedSQL, `"t0"."_org_id" =`) {
+		t.Fatalf("SHARED Aircraft should not restrict t0._org_id in WHERE:\n%s", sharedSQL)
+	}
+	if !strings.Contains(sharedSQL, `"t1"."_org_id" =`) {
+		t.Fatalf("derived TENANT_ISOLATED WorkOrder subquery must still filter t1._org_id:\n%s", sharedSQL)
+	}
+	if !strings.Contains(sharedSQL, `"t0"."_markings" <@ `) {
+		t.Fatalf("SHARED Aircraft must still enforce _markings CBAC:\n%s", sharedSQL)
 	}
 }

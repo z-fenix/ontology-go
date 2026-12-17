@@ -15,10 +15,12 @@ type MemStore struct {
 	groups       map[string]Group
 	users        map[string]User
 	userGroups   map[string][]string
-	roles        map[string]Role
-	roleAssigns  []RoleAssignment
-	grants       map[string]PermissionGrant
-	apps         map[string]Application
+	roles          map[string]Role
+	roleAssigns    []RoleAssignment
+	grants         map[string]PermissionGrant
+	markings       map[string]Marking
+	markingAssigns []MarkingAssignment
+	apps           map[string]Application
 	keys         map[string]SigningKey
 	authCodes    map[string]AuthCode
 	deviceCodes  map[string]DeviceCode
@@ -41,6 +43,7 @@ func NewMemStore() *MemStore {
 		userGroups:  map[string][]string{},
 		roles:       map[string]Role{},
 		grants:      map[string]PermissionGrant{},
+		markings:    map[string]Marking{},
 		apps:        map[string]Application{},
 		keys:        map[string]SigningKey{},
 		authCodes:   map[string]AuthCode{},

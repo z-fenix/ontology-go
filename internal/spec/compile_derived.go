@@ -17,12 +17,13 @@ type rawSharedProperty struct {
 	ValueType   string      `yaml:"valueType"`
 	Constraints Constraints `yaml:"constraints"`
 	Sensitivity string      `yaml:"sensitivity"`
+	Markings    []string    `yaml:"markings"`
 }
 
 func (c *compiler) compileSharedProperty(l located[rawSharedProperty]) {
 	r, f, n := l.v, l.file, l.node
 	p := "sharedProperties." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "type", "valueType", "constraints", "sensitivity", "fields")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "type", "valueType", "constraints", "sensitivity", "markings", "fields")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("SP001", fieldPos(f, n, "apiName"), p+".apiName", "shared property apiName %q must match %s", r.APIName, reMemberName)
 	}
@@ -41,6 +42,7 @@ func (c *compiler) compileSharedProperty(l located[rawSharedProperty]) {
 		ValueType:   r.ValueType,
 		Constraints: r.Constraints,
 		Sensitivity: Sensitivity(r.Sensitivity),
+		Markings:    c.compileMarkings(f, n, p+".markings", r.Markings),
 		Pos:         posOf(f, n),
 	}
 	if sp.Sensitivity == "" {
@@ -115,6 +117,9 @@ func (c *compiler) resolveSharedProperty(f string, valNode *yaml.Node, pp string
 	if rp.Sensitivity == "" {
 		prop.Sensitivity = sp.Sensitivity
 	}
+	if len(sp.Markings) > 0 {
+		prop.Markings = mergeMarkings(prop.Markings, sp.Markings)
+	}
 	if prop.DisplayName == "" {
 		prop.DisplayName = sp.DisplayName
 	}
@@ -143,6 +148,7 @@ func (c *compiler) checkDerivedProperties() {
 		}
 	}
 	c.checkDerivedCycles()
+	PropagateDerivedMarkings(c.out)
 }
 
 func (c *compiler) checkOneDerived(ot *ObjectType, prop *Property) {

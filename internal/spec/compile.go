@@ -50,6 +50,7 @@ type rawProperty struct {
 	ValueType         string       `yaml:"valueType"`
 	Constraints       Constraints  `yaml:"constraints"`
 	Sensitivity       string       `yaml:"sensitivity"`
+	Markings          []string     `yaml:"markings"`
 	VisibleToRelation string       `yaml:"visibleToRelation"`
 	DerivedFrom       string       `yaml:"derivedFrom"`
 	Derived           *DerivedSpec `yaml:"derived"`
@@ -74,6 +75,8 @@ type rawObjectType struct {
 	TitleProperty      string              `yaml:"titleProperty"`
 	Datasource         *rawDatasource      `yaml:"datasource"`
 	Authz              *ObjectAuthz        `yaml:"authz"`
+	Markings           []string            `yaml:"markings"`
+	TenantScope        string              `yaml:"tenantScope"`
 	PKReuse            string              `yaml:"pkReuse"`
 	Search             *SearchConfig       `yaml:"search"`
 	// Implements lists the interface types (Spec 7.2) this object type satisfies.
@@ -485,7 +488,7 @@ func (c *compiler) compileValueType(l located[rawValueType]) {
 func (c *compiler) compileObjectType(l located[rawObjectType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "objectTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "authz", "pkReuse", "search", "implements")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "authz", "markings", "tenantScope", "pkReuse", "search", "implements")
 	if !reTypeName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "object type apiName %q must match %s", r.APIName, reTypeName)
 	}
@@ -503,6 +506,8 @@ func (c *compiler) compileObjectType(l located[rawObjectType]) {
 		TitleProperty:      r.TitleProperty,
 		Properties:         map[string]*Property{},
 		Authz:              r.Authz,
+		Markings:           c.compileMarkings(f, n, p+".markings", r.Markings),
+		TenantScope:        TenantScope(strings.ToUpper(strings.TrimSpace(r.TenantScope))),
 		PKReuse:            PKReuse(r.PKReuse),
 		Search:             r.Search,
 		TableName:          ObjectTableName(c.out.APIName, r.APIName),
@@ -517,6 +522,9 @@ func (c *compiler) compileObjectType(l located[rawObjectType]) {
 	case "", PKReuseAllow, PKReuseForbid:
 	default:
 		c.errf("OT016", fieldPos(f, n, "pkReuse"), p+".pkReuse", "pkReuse must be allow or forbid; got %q", ot.PKReuse)
+	}
+	if !ot.TenantScope.Valid() {
+		c.errf("OT027", fieldPos(f, n, "tenantScope"), p+".tenantScope", "tenantScope must be TENANT_ISOLATED or SHARED; got %q", ot.TenantScope)
 	}
 	c.out.ObjectTypes[r.APIName] = ot
 
@@ -589,7 +597,7 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 		if e.val.Kind == yaml.ScalarNode { // shorthand: `name: string`
 			rp.Type = e.val.Value
 		} else {
-			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "type", "required", "unique", "codeRule", "sharedProperty", "valueType", "constraints", "sensitivity", "visibleToRelation", "derivedFrom", "derived", "fields")
+			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "type", "required", "unique", "codeRule", "sharedProperty", "valueType", "constraints", "sensitivity", "markings", "visibleToRelation", "derivedFrom", "derived", "fields")
 			if !c.decode(f, e.val, &rp, pp) {
 				continue
 			}
@@ -605,6 +613,7 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 			ValueType:         rp.ValueType,
 			Constraints:       rp.Constraints,
 			Sensitivity:       Sensitivity(rp.Sensitivity),
+			Markings:          c.compileMarkings(f, e.val, pp+".markings", rp.Markings),
 			VisibleToRelation: rp.VisibleToRelation,
 			DerivedFrom:       rp.DerivedFrom,
 			Derived:           rp.Derived,

@@ -9,11 +9,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // IAMEventsChannel is the PostgreSQL LISTEN/NOTIFY channel published by iam-service
@@ -21,10 +24,12 @@ import (
 const IAMEventsChannel = "iam_events"
 
 type runtimePolicySnapshot struct {
-	GroupClearances map[string]string `json:"groupClearances"`
-	UserClearances  map[string]string `json:"userClearances"`
-	DisabledUsers   []string          `json:"disabledUsers"`
-	RevokedJTIs     []string          `json:"revokedJtis"`
+	GroupClearances map[string]string   `json:"groupClearances"`
+	UserClearances  map[string]string   `json:"userClearances"`
+	GroupMarkings   map[string][]string `json:"groupMarkings"`
+	UserMarkings    map[string][]string `json:"userMarkings"`
+	DisabledUsers   []string            `json:"disabledUsers"`
+	RevokedJTIs     []string            `json:"revokedJtis"`
 }
 
 type cachedPAT struct {
@@ -32,7 +37,7 @@ type cachedPAT struct {
 	ExpiresAt time.Time
 }
 
-// RuntimePolicy maintains a zero-RTT local cache of dynamic group/user clearances,
+// RuntimePolicy maintains a zero-RTT local cache of dynamic group/user clearances and markings,
 // disabled accounts, revoked JTIs, and verified PATs synchronized via `LISTEN iam_events`.
 type RuntimePolicy struct {
 	IAMURL string
@@ -41,6 +46,9 @@ type RuntimePolicy struct {
 	mu              sync.RWMutex
 	groupClearances map[string]string
 	userClearances  map[string]string
+	groupMarkings   map[string][]string
+	userMarkings    map[string][]string
+	markingsSynced  bool
 	disabledUsers   map[string]bool
 	revokedJTIs     map[string]bool
 	patCache        map[string]cachedPAT
@@ -54,6 +62,8 @@ func NewRuntimePolicy(ctx context.Context, iamURL, pgDSN string) *RuntimePolicy 
 		HTTP:            &http.Client{Timeout: 5 * time.Second},
 		groupClearances: map[string]string{},
 		userClearances:  map[string]string{},
+		groupMarkings:   map[string][]string{},
+		userMarkings:    map[string][]string{},
 		disabledUsers:   map[string]bool{},
 		revokedJTIs:     map[string]bool{},
 		patCache:        map[string]cachedPAT{},
@@ -110,9 +120,20 @@ func (rp *RuntimePolicy) Refresh(ctx context.Context) error {
 	if uc == nil {
 		uc = map[string]string{}
 	}
+	gm := snap.GroupMarkings
+	if gm == nil {
+		gm = map[string][]string{}
+	}
+	um := snap.UserMarkings
+	if um == nil {
+		um = map[string][]string{}
+	}
 	rp.mu.Lock()
 	rp.groupClearances = gc
 	rp.userClearances = uc
+	rp.groupMarkings = gm
+	rp.userMarkings = um
+	rp.markingsSynced = snap.GroupMarkings != nil || snap.UserMarkings != nil
 	rp.disabledUsers = dis
 	rp.revokedJTIs = rev
 	rp.patCache = map[string]cachedPAT{} // invalidate cached PATs immediately on any IAM event
@@ -215,6 +236,64 @@ func (rp *RuntimePolicy) EffectiveClearance(userID string, groups []string, clai
 	return best
 }
 
+// EffectiveMarkings returns the live CBAC markings held by userID/groups in orgID from IAM runtime policy,
+// falling back to JWT claimMarkings when markings have not yet been published by IAM.
+func (rp *RuntimePolicy) EffectiveMarkings(orgID, userID string, groups []string, claimMarkings []string) []string {
+	if rp == nil {
+		return dedupSorted(claimMarkings)
+	}
+	rp.mu.RLock()
+	defer rp.mu.RUnlock()
+	if !rp.markingsSynced {
+		return dedupSorted(claimMarkings)
+	}
+	if orgID == "" {
+		orgID = tenant.DefaultOrgID
+	}
+	seen := map[string]bool{}
+	add := func(list []string) {
+		for _, m := range list {
+			m = strings.TrimSpace(m)
+			if m != "" {
+				seen[m] = true
+			}
+		}
+	}
+	add(rp.userMarkings[orgID+":"+userID])
+	if orgID == tenant.DefaultOrgID {
+		add(rp.userMarkings[userID])
+	}
+	for _, g := range groups {
+		add(rp.groupMarkings[orgID+":"+g])
+		if orgID == tenant.DefaultOrgID {
+			add(rp.groupMarkings[g])
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for m := range seen {
+		out = append(out, m)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func dedupSorted(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, v := range in {
+		v = strings.TrimSpace(v)
+		if v != "" && !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // VerifyPAT validates an `onto_pat_*` Personal Access Token against iam-service with short-lived caching.
 func (rp *RuntimePolicy) VerifyPAT(ctx context.Context, rawToken string) (Principal, error) {
 	if rp == nil || rp.IAMURL == "" {
@@ -245,9 +324,12 @@ func (rp *RuntimePolicy) VerifyPAT(ctx context.Context, rawToken string) (Princi
 	var out struct {
 		Active    bool     `json:"active"`
 		Username  string   `json:"username"`
+		OrgID     string   `json:"orgId"`
 		Kind      string   `json:"kind"`
 		Groups    []string `json:"groups"`
+		Roles     []string `json:"roles"`
 		Clearance string   `json:"clearance"`
+		Markings  []string `json:"markings"`
 		Claims    Claims   `json:"claims"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil || !out.Active {
@@ -257,12 +339,33 @@ func (rp *RuntimePolicy) VerifyPAT(ctx context.Context, rawToken string) (Princi
 	if kind == "" {
 		kind = KindUser
 	}
+	orgID := out.OrgID
+	if orgID == "" {
+		orgID = out.Claims.String("org_id")
+	}
+	if orgID == "" {
+		orgID = out.Claims.String("org")
+	}
+	if orgID == "" {
+		orgID = tenant.DefaultOrgID
+	}
+	roles := out.Roles
+	if len(roles) == 0 {
+		roles = out.Claims.Strings("roles")
+	}
+	markings := out.Markings
+	if len(markings) == 0 {
+		markings = out.Claims.Strings("markings")
+	}
 	p := Principal{
 		ID:        out.Username,
 		Kind:      kind,
+		OrgID:     orgID,
 		Groups:    out.Groups,
+		Roles:     roles,
 		Scopes:    scopes(out.Claims),
 		Clearance: out.Clearance,
+		Markings:  dedupSorted(markings),
 	}
 	rp.mu.Lock()
 	rp.patCache[rawToken] = cachedPAT{Principal: p, ExpiresAt: now.Add(15 * time.Second)}

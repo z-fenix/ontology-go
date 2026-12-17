@@ -10,10 +10,12 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // PGCommitter writes action_run, object edits, outbox events and side-effect rows (Spec §7.4).
@@ -36,8 +38,9 @@ func isIdemViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == idemConstraint
 }
 
-// FindByIdempotency looks up an earlier run by (ontology, actor, action type, key).
+// FindByIdempotency looks up an earlier run by (org_id, ontology, actor, action type, key).
 func (c *PGCommitter) FindByIdempotency(ctx context.Context, actorID, actionType, key string) (*PriorRun, error) {
+	orgID := tenant.OrgFrom(ctx)
 	var pr PriorRun
 	var result []byte
 	ont := omsclient.OntologyFromContext(ctx)
@@ -45,12 +48,12 @@ func (c *PGCommitter) FindByIdempotency(ctx context.Context, actorID, actionType
 	if ont != "" {
 		err = c.Pool.QueryRow(ctx, `
 SELECT action_rid, request_hash, status, result FROM edits.action_run
-WHERE ontology = $1 AND actor_id = $2 AND action_type = $3 AND idempotency_key = $4`, ont, actorID, actionType, key).
+WHERE org_id = $1 AND ontology = $2 AND actor_id = $3 AND action_type = $4 AND idempotency_key = $5`, orgID, ont, actorID, actionType, key).
 			Scan(&pr.ActionRID, &pr.RequestHash, &pr.Status, &result)
 	} else {
 		err = c.Pool.QueryRow(ctx, `
 SELECT action_rid, request_hash, status, result FROM edits.action_run
-WHERE actor_id = $1 AND action_type = $2 AND idempotency_key = $3`, actorID, actionType, key).
+WHERE org_id = $1 AND actor_id = $2 AND action_type = $3 AND idempotency_key = $4`, orgID, actorID, actionType, key).
 			Scan(&pr.ActionRID, &pr.RequestHash, &pr.Status, &result)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -83,15 +86,16 @@ func marshal(v any) ([]byte, error) {
 }
 
 func insertRun(ctx context.Context, tx pgx.Tx, in *CommitInput, status string, plan []byte) error {
+	orgID := tenant.OrgFrom(ctx)
 	params, err := json.Marshal(in.Parameters)
 	if err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `
-INSERT INTO edits.action_run (action_rid, ontology, ontology_ver, action_type, actor_id, actor_kind,
+INSERT INTO edits.action_run (org_id, action_rid, ontology, ontology_ver, action_type, actor_id, actor_kind,
   on_behalf_of, idempotency_key, request_hash, parameters, status, plan, workflow_id)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-		in.ActionRID, in.Ontology.APIName, in.Ontology.Version, in.ActionType, in.Actor.ID, string(in.Actor.Kind),
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+		orgID, in.ActionRID, in.Ontology.APIName, in.Ontology.Version, in.ActionType, in.Actor.ID, string(in.Actor.Kind),
 		nullable(in.Actor.OnBehalfOf), nullable(in.IdempotencyKey), in.RequestHash, params, status, plan,
 		nullable(workflowIDFor(status, in.ActionRID)))
 	if isIdemViolation(err) {
@@ -114,6 +118,9 @@ func (c *PGCommitter) Commit(ctx context.Context, in *CommitInput) (*ApplyResult
 		return nil, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if err := tenant.ApplyTx(ctx, tx); err != nil {
+		return nil, err
+	}
 	if err := insertRun(ctx, tx, in, "VALIDATED", nil); err != nil {
 		return nil, err
 	}
@@ -135,6 +142,9 @@ func (c *PGCommitter) Reserve(ctx context.Context, in *CommitInput) error {
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if err := tenant.ApplyTx(ctx, tx); err != nil {
+		return err
+	}
 	if err := insertRun(ctx, tx, in, StatusWritebackPending, plan); err != nil {
 		return err
 	}
@@ -149,10 +159,14 @@ func (c *PGCommitter) CommitReserved(ctx context.Context, in *CommitInput) (*App
 		return nil, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if err := tenant.ApplyTx(ctx, tx); err != nil {
+		return nil, err
+	}
+	orgID := tenant.OrgFrom(ctx)
 	var status string
 	var stored []byte
-	if err := tx.QueryRow(ctx, `SELECT status, result FROM edits.action_run WHERE action_rid = $1 FOR UPDATE`,
-		in.ActionRID).Scan(&status, &stored); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT status, result FROM edits.action_run WHERE org_id = $1 AND action_rid = $2 FOR UPDATE`,
+		orgID, in.ActionRID).Scan(&status, &stored); err != nil {
 		return nil, err
 	}
 	switch status {
@@ -227,11 +241,12 @@ func (c *PGCommitter) applyAndFinish(ctx context.Context, tx pgx.Tx, in *CommitI
 		if err != nil {
 			return nil, err
 		}
+		orgID := tenant.OrgFrom(ctx)
 		var id int64
 		if err := tx.QueryRow(ctx, `
-INSERT INTO edits.object_edit (ontology, action_rid, object_type, object_pk, op, changes, before, link_type)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING edit_id`,
-			in.Ontology.APIName, in.ActionRID, ed.Ref.Type, ed.Ref.PK, string(ed.Op), cj, bj, nullable(linkType)).Scan(&id); err != nil {
+INSERT INTO edits.object_edit (org_id, ontology, action_rid, object_type, object_pk, op, changes, before, link_type)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING edit_id`,
+			orgID, in.Ontology.APIName, in.ActionRID, ed.Ref.Type, ed.Ref.PK, string(ed.Op), cj, bj, nullable(linkType)).Scan(&id); err != nil {
 			return nil, err
 		}
 		if id > maxEdit {
@@ -268,8 +283,9 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING edit_id`,
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO edits.outbox (ontology, aggregate, aggregate_id, event_type, payload)
-VALUES ($1,'action_run',$2,'ActionCommitted',$3)`, in.Ontology.APIName, in.ActionRID, resJSON); err != nil {
+	orgID := tenant.OrgFrom(ctx)
+	if _, err := tx.Exec(ctx, `INSERT INTO edits.outbox (org_id, ontology, aggregate, aggregate_id, event_type, payload)
+VALUES ($1,$2,'action_run',$3,'ActionCommitted',$4)`, orgID, in.Ontology.APIName, in.ActionRID, resJSON); err != nil {
 		return nil, err
 	}
 	for _, ef := range in.Effects {
@@ -280,26 +296,26 @@ VALUES ($1,'action_run',$2,'ActionCommitted',$3)`, in.Ontology.APIName, in.Actio
 		if err != nil {
 			return nil, err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO edits.side_effect_run (action_rid, kind, name, mode, status, request)
-VALUES ($1,$2,$3,$4,'PENDING',$5) ON CONFLICT (action_rid, name, mode) DO NOTHING`,
-			in.ActionRID, ef.Kind, ef.Name, ef.Mode, req); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO edits.side_effect_run (org_id, action_rid, kind, name, mode, status, request)
+VALUES ($1,$2,$3,$4,$5,'PENDING',$6) ON CONFLICT (action_rid, name, mode) DO NOTHING`,
+			orgID, in.ActionRID, ef.Kind, ef.Name, ef.Mode, req); err != nil {
 			return nil, err
 		}
 	}
-	if _, err := tx.Exec(ctx, `UPDATE edits.action_run SET status='COMMITTED', committed_at=now(), updated_at=now(), result=$2
-WHERE action_rid=$1`, in.ActionRID, resJSON); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE edits.action_run SET status='COMMITTED', committed_at=now(), updated_at=now(), result=$3
+WHERE org_id=$1 AND action_rid=$2`, orgID, in.ActionRID, resJSON); err != nil {
 		return nil, err
 	}
 	if in.ScenarioID != "" {
 		tag, err := tx.Exec(ctx, `
 UPDATE edits.scenario
 SET status = 'COMMITTED',
-    approved_by = COALESCE(NULLIF($3, ''), approved_by),
-    commit_action_rid = $4,
+    approved_by = COALESCE(NULLIF($4, ''), approved_by),
+    commit_action_rid = $5,
     committed_at = now(),
     updated_at = now()
-WHERE ontology = $1 AND scenario_id = $2 AND status IN ('OPEN', 'PENDING_APPROVAL')`,
-			in.Ontology.APIName, in.ScenarioID, in.ScenarioActor, in.ActionRID)
+WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3 AND status IN ('OPEN', 'PENDING_APPROVAL')`,
+			orgID, in.Ontology.APIName, in.ScenarioID, in.ScenarioActor, in.ActionRID)
 		if err != nil {
 			return nil, err
 		}
@@ -314,6 +330,7 @@ func bindAttachmentsTx(ctx context.Context, tx pgx.Tx, ont *spec.CompiledOntolog
 	if ont == nil {
 		return nil
 	}
+	orgID := tenant.OrgFrom(ctx)
 	for _, ed := range edits {
 		if ed.Op != objstore.OpCreate && ed.Op != objstore.OpModify {
 			continue
@@ -331,11 +348,16 @@ func bindAttachmentsTx(ctx context.Context, tx pgx.Tx, ont *spec.CompiledOntolog
 			if !ok || attID == "" {
 				continue
 			}
+			inherited := authz.UnionMarkings(ot.Markings, p.Markings, ed.Markings)
+			if inherited == nil {
+				inherited = []string{}
+			}
 			if _, err := tx.Exec(ctx, `
 UPDATE edits.attachment
-SET status = 'BOUND', bound_object_type = $3, bound_object_pk = $4, bound_property = $5, bound_at = now()
-WHERE ontology = $1 AND attachment_id = $2 AND status = 'STAGING'`,
-				ont.APIName, attID, ed.Ref.Type, ed.Ref.PK, propName); err != nil {
+SET status = 'BOUND', bound_object_type = $4, bound_object_pk = $5, bound_property = $6, bound_at = now(),
+    markings = COALESCE((SELECT array_agg(DISTINCT m ORDER BY m) FROM unnest(markings || $7::text[]) AS m), '{}'::text[])
+WHERE org_id = $1 AND ontology = $2 AND attachment_id = $3 AND status = 'STAGING'`,
+				orgID, ont.APIName, attID, ed.Ref.Type, ed.Ref.PK, propName, inherited); err != nil {
 				return err
 			}
 		}
@@ -363,7 +385,14 @@ func effectRequest(ef PlannedEffect) any {
 // LoadPlan returns a reserved or committed run's plan.
 func (c *PGCommitter) LoadPlan(ctx context.Context, actionRID string) (*Plan, error) {
 	var raw []byte
-	if err := c.Pool.QueryRow(ctx, `SELECT plan FROM edits.action_run WHERE action_rid = $1`, actionRID).Scan(&raw); err != nil {
+	var orgID string
+	var err error
+	if explicitOrg := tenant.OrgFromExplicit(ctx); explicitOrg != "" {
+		err = c.Pool.QueryRow(ctx, `SELECT org_id, plan FROM edits.action_run WHERE org_id = $1 AND action_rid = $2`, explicitOrg, actionRID).Scan(&orgID, &raw)
+	} else {
+		err = c.Pool.QueryRow(ctx, `SELECT org_id, plan FROM edits.action_run WHERE action_rid = $1`, actionRID).Scan(&orgID, &raw)
+	}
+	if err != nil {
 		return nil, err
 	}
 	if len(raw) == 0 {
@@ -372,6 +401,9 @@ func (c *PGCommitter) LoadPlan(ctx context.Context, actionRID string) (*Plan, er
 	var p Plan
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, err
+	}
+	if p.Actor.OrgID == "" && orgID != "" {
+		p.Actor.OrgID = orgID
 	}
 	return &p, nil
 }
@@ -420,12 +452,12 @@ func (c *PGCommitter) RecordEffect(ctx context.Context, actionRID string, a Effe
 		errJSON, _ = json.Marshal(map[string]string{"message": a.Error})
 	}
 	_, err = c.Pool.Exec(ctx, `
-INSERT INTO edits.side_effect_run (action_rid, kind, name, mode, attempt, status, request, response, error)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+INSERT INTO edits.side_effect_run (org_id, action_rid, kind, name, mode, attempt, status, request, response, error)
+VALUES (COALESCE((SELECT org_id FROM edits.action_run WHERE action_rid = $1), $2),$1,$3,$4,$5,$6,$7,$8,$9,$10)
 ON CONFLICT (action_rid, name, mode) DO UPDATE SET attempt = EXCLUDED.attempt, status = EXCLUDED.status,
   request = COALESCE(EXCLUDED.request, edits.side_effect_run.request), response = EXCLUDED.response,
   error = EXCLUDED.error, updated_at = now()`,
-		actionRID, a.Kind, a.Name, a.Mode, a.Attempt, a.Status, req, resp, errJSON)
+		actionRID, tenant.OrgFrom(ctx), a.Kind, a.Name, a.Mode, a.Attempt, a.Status, req, resp, errJSON)
 	return err
 }
 
@@ -453,10 +485,11 @@ WHERE action_rid=$1 AND status <> 'COMMITTED'`, actionRID, status, errJSON)
 
 // GetRun returns a stored run with its side-effect status.
 func (c *PGCommitter) GetRun(ctx context.Context, actionRID string) (*RunRecord, error) {
+	orgID := tenant.OrgFrom(ctx)
 	var rr RunRecord
 	var result, errJSON []byte
 	err := c.Pool.QueryRow(ctx, `SELECT action_rid, ontology, action_type, actor_id, COALESCE(on_behalf_of, ''), status, result, error
-FROM edits.action_run WHERE action_rid = $1`, actionRID).Scan(&rr.ActionRID, &rr.Ontology, &rr.ActionType, &rr.ActorID, &rr.OnBehalfOf,
+FROM edits.action_run WHERE org_id = $1 AND action_rid = $2`, orgID, actionRID).Scan(&rr.ActionRID, &rr.Ontology, &rr.ActionType, &rr.ActorID, &rr.OnBehalfOf,
 		&rr.Status, &result, &errJSON)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -474,7 +507,7 @@ FROM edits.action_run WHERE action_rid = $1`, actionRID).Scan(&rr.ActionRID, &rr
 		_ = json.Unmarshal(errJSON, &rr.Error)
 	}
 	rows, err := c.Pool.Query(ctx, `SELECT kind, name, mode, status, attempt FROM edits.side_effect_run
-WHERE action_rid = $1 ORDER BY id`, actionRID)
+WHERE org_id = $1 AND action_rid = $2 ORDER BY id`, orgID, actionRID)
 	if err != nil {
 		return nil, err
 	}

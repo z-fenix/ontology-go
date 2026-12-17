@@ -23,6 +23,7 @@ import (
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
 )
 
@@ -114,18 +115,28 @@ func (h *Handler) ConfigureOSDKCallbacks(cbs *action.FunctionCallbacks) {
 	}
 	cbs.OSDKHandler = h.Routes()
 	cbs.OSDKPrepare = func(ctx context.Context, actor action.QueryActor, _ string) context.Context {
-		return withTrustedCaller(ctx, Caller{
+		c := Caller{
 			ID:         actor.ID,
+			OrgID:      actor.OrgID,
 			Kind:       actor.Kind,
 			OnBehalfOf: actor.OnBehalfOf,
 			Groups:     actor.Groups,
-		})
+			Roles:      actor.Roles,
+			Clearance:  actor.Clearance,
+			Markings:   actor.Markings,
+		}
+		if c.OrgID != "" {
+			ctx = tenant.WithOrg(ctx, c.OrgID)
+		}
+		ctx = objstore.WithCallerMarkings(ctx, c.Markings)
+		return withTrustedCaller(ctx, c)
 	}
 }
 
 // ExecuteFunction validates parameters, executes a Go/TS/Python read-only FunctionType under caller
 // permissions (and active ScenarioOverlay if present), validates the typed output, and returns it.
 func (s *Service) ExecuteFunction(ctx context.Context, c Caller, fnName string, req ExecuteFunctionRequest) (*ExecuteFunctionResult, error) {
+	ctx = callerCtx(ctx, c)
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
 		return nil, err
@@ -273,9 +284,13 @@ func (s *Service) ExecuteFunction(ctx context.Context, c Caller, fnName string, 
 				ScenarioID: scenarioID,
 				Actor: action.QueryActor{
 					ID:         c.ID,
+					OrgID:      c.OrgID,
 					Kind:       c.Kind,
 					OnBehalfOf: c.OnBehalfOf,
 					Groups:     c.Groups,
+					Roles:      c.Roles,
+					Clearance:  c.Clearance,
+					Markings:   c.Markings,
 				},
 				Params:          paramsOut,
 				Objects:         objectsOut,
@@ -312,7 +327,14 @@ func evalDeclarativeFunctionCEL(ft *spec.FunctionType, params map[string]any, ob
 		cel.Variable("caller", cel.MapType(cel.StringType, cel.DynType)),
 	}
 	vars := map[string]any{
-		"caller": map[string]any{"id": c.ID, "kind": c.Kind, "groups": c.Groups},
+		"caller": map[string]any{
+			"id":       c.ID,
+			"orgId":    c.OrgID,
+			"kind":     c.Kind,
+			"groups":   c.Groups,
+			"roles":    c.Roles,
+			"markings": c.Markings,
+		},
 	}
 	for _, pname := range ft.ParamOrder {
 		opts = append(opts, cel.Variable(pname, cel.DynType))

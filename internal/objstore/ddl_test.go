@@ -40,7 +40,11 @@ func TestGenerateDDL(t *testing.T) {
 		t.Fatal("work_order table missing")
 	}
 	for _, want := range []string{
-		`"_pk" TEXT PRIMARY KEY`,
+		`"_org_id" TEXT NOT NULL DEFAULT 'default'`,
+		`"_pk" TEXT NOT NULL`,
+		`"_markings" TEXT[] NOT NULL DEFAULT '{}'`,
+		`PRIMARY KEY ("_org_id", "_pk")`,
+		`UNIQUE ("_org_id", "_rid")`,
 		`"work_order_id" TEXT`,
 		`"priority" INTEGER`,
 		`"due_at" TIMESTAMPTZ`,
@@ -144,7 +148,10 @@ func TestUUIDColumnAndPartialUniqueIndexDDL(t *testing.T) {
 	if !strings.Contains(acTbl, `"external_uuid" UUID`) {
 		t.Errorf("expected native UUID column, got:\n%s", acTbl)
 	}
-	if findStmt(stmts, `CREATE UNIQUE INDEX IF NOT EXISTS "ux_mro__aircraft_asset_code" ON "obj"."mro__aircraft" ("asset_code") WHERE NOT "_deleted"`) == "" {
-		t.Errorf("expected partial unique index on asset_code in %v", stmts)
+	if findStmt(stmts, `CREATE UNIQUE INDEX IF NOT EXISTS "ux_mro__aircraft_asset_code" ON "obj"."mro__aircraft" ("_org_id", "asset_code") WHERE NOT "_deleted"`) == "" {
+		t.Errorf("expected tenant-scoped partial unique index on asset_code in %v", stmts)
+	}
+	if findStmt(stmts, `ENABLE ROW LEVEL SECURITY`) == "" || findStmt(stmts, `USING GIN ("_markings")`) == "" {
+		t.Errorf("expected RLS and _markings GIN index in %v", stmts)
 	}
 }

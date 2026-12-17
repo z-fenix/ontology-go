@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // ErrInvalidQuery is returned for malformed filters, unknown fields and unsupported operators.
@@ -98,12 +99,27 @@ type QueryField struct {
 }
 
 type builder struct {
-	ont     *spec.CompiledOntology
-	vis     VisMap
-	overlay *ScenarioOverlay
-	args    []any
-	n       int
-	fields  []QueryField
+	ont             *spec.CompiledOntology
+	vis             VisMap
+	overlay         *ScenarioOverlay
+	orgID           string
+	markings        []string
+	enforceMarkings bool
+	args            []any
+	n               int
+	fields          []QueryField
+}
+
+func newBuilder(ctx context.Context, ont *spec.CompiledOntology, vis VisMap) *builder {
+	markings, enforce := CallerMarkingsFrom(ctx)
+	return &builder{
+		ont:             ont,
+		vis:             vis,
+		overlay:         ScenarioOverlayFromContext(ctx),
+		orgID:           tenant.OrgFrom(ctx),
+		markings:        markings,
+		enforceMarkings: enforce,
+	}
 }
 
 func (b *builder) alias() string {
@@ -415,24 +431,26 @@ type SearchQuery struct {
 
 // Search returns live objects matching q and whether more rows follow.
 func (s *Store) Search(ctx context.Context, ont *spec.CompiledOntology, typ string, q SearchQuery) ([]*Object, bool, error) {
-	sql, args, scanFn, limit, err := CompileSearchSQLWithOverlay(ont, typ, q, ScenarioOverlayFromContext(ctx))
+	sql, args, scanFn, limit, err := compileSearchSQL(ctx, ont, typ, q, ScenarioOverlayFromContext(ctx))
 	if err != nil {
 		return nil, false, err
 	}
-	rows, err := s.db.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, false, fmt.Errorf("search %s: %w", typ, err)
-	}
-	defer rows.Close()
 	var out []*Object
-	for rows.Next() {
-		o, err := scanFn(rows.Scan)
-		if err != nil {
-			return nil, false, err
+	if err := s.withReadDB(ctx, func(db DB) error {
+		rows, qerr := db.Query(ctx, sql, args...)
+		if qerr != nil {
+			return fmt.Errorf("search %s: %w", typ, qerr)
 		}
-		out = append(out, o)
-	}
-	if err := rows.Err(); err != nil {
+		defer rows.Close()
+		for rows.Next() {
+			o, serr := scanFn(rows.Scan)
+			if serr != nil {
+				return serr
+			}
+			out = append(out, o)
+		}
+		return rows.Err()
+	}); err != nil {
 		return nil, false, err
 	}
 	more := len(out) > limit
@@ -499,16 +517,25 @@ type metricCol struct {
 
 // Aggregate computes metrics per group; the bool reports that more groups than Limit exist.
 func (s *Store) Aggregate(ctx context.Context, ont *spec.CompiledOntology, typ string, q AggQuery) ([]AggRow, bool, error) {
-	sql, args, groups, metrics, limit, err := CompileAggregateSQLWithOverlay(ont, typ, q, ScenarioOverlayFromContext(ctx))
+	sql, args, groups, metrics, limit, err := compileAggregateSQL(ctx, ont, typ, q, ScenarioOverlayFromContext(ctx))
 	if err != nil {
 		return nil, false, err
 	}
-	rows, err := s.db.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, false, fmt.Errorf("aggregate %s: %w", typ, err)
+	var res []AggRow
+	var more bool
+	if err := s.withReadDB(ctx, func(db DB) error {
+		rows, qerr := db.Query(ctx, sql, args...)
+		if qerr != nil {
+			return fmt.Errorf("aggregate %s: %w", typ, qerr)
+		}
+		defer rows.Close()
+		var serr error
+		res, more, serr = scanAggRows(rows, groups, metrics, limit)
+		return serr
+	}); err != nil {
+		return nil, false, err
 	}
-	defer rows.Close()
-	return scanAggRows(rows, groups, metrics, limit)
+	return res, more, nil
 }
 
 func scanAggRows(rows interface {

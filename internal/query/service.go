@@ -26,6 +26,7 @@ import (
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
 )
 
@@ -42,10 +43,25 @@ const (
 // Caller is the authenticated principal making a request.
 type Caller struct {
 	ID         string
+	OrgID      string
 	Kind       string // USER | AGENT | SERVICE
 	OnBehalfOf string
 	Groups     []string
+	Roles      []string
 	Clearance  string
+	Markings   []string
+}
+
+// callerCtx binds the caller's tenant org and CBAC markings onto ctx so direct Service callers
+// (unit tests, in-process gateways, callbacks) get the same SQL pushdown isolation as HTTP requests.
+func callerCtx(ctx context.Context, c Caller) context.Context {
+	if c.OrgID != "" {
+		ctx = tenant.WithOrg(ctx, c.OrgID)
+	}
+	if _, has := objstore.CallerMarkingsFrom(ctx); len(c.Markings) > 0 || !has {
+		ctx = objstore.WithCallerMarkings(ctx, c.Markings)
+	}
+	return ctx
 }
 
 // OntologySource resolves compiled ontologies (satisfied by *omsclient.Cache).
@@ -122,6 +138,7 @@ type ObjectView struct {
 	PK         string         `json:"pk"`
 	RID        string         `json:"rid"`
 	Version    int64          `json:"version"`
+	Markings   []string       `json:"markings,omitempty"`
 	Properties map[string]any `json:"properties"`
 	Redacted   []string       `json:"__redacted,omitempty"`
 }
@@ -189,6 +206,13 @@ func (s *Service) visible(ctx context.Context, c Caller, ot *spec.ObjectType, pk
 }
 
 func (s *Service) visibleObject(ctx context.Context, c Caller, ot *spec.ObjectType, o *objstore.Object) (bool, error) {
+	// Mandatory CBAC Markings check (AND across schema + instance markings).
+	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
+		return false, nil
+	}
+	if o != nil && !authz.SatisfiesMarkings(c.Markings, o.Markings) {
+		return false, nil
+	}
 	if ot.IsVirtual() && ot.Virtual.Kind == spec.VirtualActionLog {
 		if s.isAuditor(c) {
 			return true, nil
@@ -201,8 +225,12 @@ func (s *Service) visibleObject(ctx context.Context, c Caller, ot *spec.ObjectTy
 }
 
 func (s *Service) view(c Caller, ot *spec.ObjectType, o *objstore.Object) ObjectView {
-	props, red := authz.Redact(ot, o.Props, s.Clearances.LevelFor(c.Groups, c.Clearance))
-	return ObjectView{Type: o.Ref.Type, PK: o.Ref.PK, RID: o.RID, Version: o.Version, Properties: props, Redacted: red}
+	props, red := authz.RedactWithMarkings(ot, o.Props, s.Clearances.LevelFor(c.Groups, c.Clearance), c.Markings, nil)
+	return ObjectView{
+		Type: o.Ref.Type, PK: o.Ref.PK, RID: o.RID, Version: o.Version,
+		Markings:   authz.ObjectEffectiveMarkings(ot, o.Markings),
+		Properties: props, Redacted: red,
+	}
 }
 
 // views applies static clearance redaction, dynamic visibleToRelation property unlocking, and
@@ -258,10 +286,10 @@ func (s *Service) views(ctx context.Context, c Caller, ont *spec.CompiledOntolog
 				}
 			}
 		}
-		props, red := authz.RedactWithUnlocked(ot, o.Props, level, unlocked)
+		props, red := authz.RedactWithMarkings(ot, o.Props, level, c.Markings, unlocked)
 
 		// Security-trimmed derived properties: if any underlying source property exceeds clearance
-		// (and was not dynamically unlocked on this object), redact the derived property too.
+		// (and was not dynamically unlocked on this object) or fails CBAC Markings, redact the derived property too.
 		redSet := make(map[string]bool, len(red))
 		for _, r := range red {
 			redSet[r] = true
@@ -278,10 +306,9 @@ func (s *Service) views(ctx context.Context, c Caller, ont *spec.CompiledOntolog
 					continue
 				}
 				srcProp := srcOT.Properties[ref.Field]
-				if !authz.NeedsRedaction(srcProp, level) {
-					continue
-				}
-				if ref.Type == ot.APIName && unlocked[ref.Field] {
+				markingBlocked := !authz.ObjectTypePermittedByMarkings(srcOT, c.Markings) || !authz.PropertyPermittedByMarkings(srcProp, c.Markings)
+				clearanceBlocked := authz.NeedsRedaction(srcProp, level) && !(ref.Type == ot.APIName && unlocked[ref.Field])
+				if !markingBlocked && !clearanceBlocked {
 					continue
 				}
 				if _, present := props[pn]; present {
@@ -296,13 +323,14 @@ func (s *Service) views(ctx context.Context, c Caller, ont *spec.CompiledOntolog
 			sort.Strings(red)
 		}
 		out = append(out, ObjectView{
-			Type: o.Ref.Type, PK: o.Ref.PK, RID: o.RID, Version: o.Version, Properties: props, Redacted: red,
+			Type: o.Ref.Type, PK: o.Ref.PK, RID: o.RID, Version: o.Version,
+			Markings: authz.ObjectEffectiveMarkings(ot, o.Markings), Properties: props, Redacted: red,
 		})
 	}
 	return out, nil
 }
 
-// checkFields rejects queries that read properties above the caller's static clearance (used by OpenSearch).
+// checkFields rejects queries that read properties above the caller's static clearance or missing CBAC markings.
 func (s *Service) checkFields(c Caller, ont *spec.CompiledOntology, fields []objstore.QueryField) error {
 	level := s.Clearances.LevelFor(c.Groups, c.Clearance)
 	for _, f := range fields {
@@ -314,6 +342,10 @@ func (s *Service) checkFields(c Caller, ont *spec.CompiledOntology, fields []obj
 		if p == nil {
 			continue
 		}
+		if !authz.PropertyPermittedByMarkings(p, c.Markings) {
+			return apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
+				"filtering, sorting or aggregating on %s.%s requires markings %v", f.Type, f.Field, p.Markings)
+		}
 		if authz.NeedsRedaction(p, level) {
 			return apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
 				"filtering, sorting or aggregating on %s.%s (%s) requires a higher clearance", f.Type, f.Field, p.Sensitivity)
@@ -322,7 +354,8 @@ func (s *Service) checkFields(c Caller, ont *spec.CompiledOntology, fields []obj
 	return nil
 }
 
-// checkFieldsWithScope enforces field clearances for SQL queries: when static clearance is too low,
+// checkFieldsWithScope enforces field CBAC Markings and clearances for SQL queries:
+// CBAC Markings are mandatory and never bypassed by visibleToRelation. When static clearance is too low,
 // a property with visibleToRelation is permitted ONLY when visibleToRelation can be compiled into
 // a SQL row-scope restriction (ANDed into the returned VisMap to prevent filter/sort/aggregate side channels).
 func (s *Service) checkFieldsWithScope(ctx context.Context, c Caller, ont *spec.CompiledOntology, fields []objstore.QueryField) (objstore.VisMap, error) {
@@ -342,7 +375,14 @@ func (s *Service) checkFieldsWithScope(ctx context.Context, c Caller, ont *spec.
 			continue
 		}
 		p := ot.Properties[f.Field]
-		if p == nil || !authz.NeedsRedaction(p, level) {
+		if p == nil {
+			continue
+		}
+		if !authz.PropertyPermittedByMarkings(p, c.Markings) {
+			return nil, apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
+				"filtering, sorting or aggregating on %s.%s requires markings %v", f.Type, f.Field, p.Markings)
+		}
+		if !authz.NeedsRedaction(p, level) {
 			continue
 		}
 		if p.VisibleToRelation == "" || ot.Authz == nil || !usersOK || s.Visible == nil {
@@ -498,6 +538,7 @@ func queryErr(err error) error {
 
 // Get returns one object.
 func (s *Service) Get(ctx context.Context, c Caller, version *int64, typ, pk string) (*ObjectView, int64, error) {
+	ctx = callerCtx(ctx, c)
 	ont, err := s.ontology(ctx, version)
 	if err != nil {
 		return nil, 0, err
@@ -506,11 +547,14 @@ func (s *Service) Get(ctx context.Context, c Caller, version *int64, typ, pk str
 	if err != nil {
 		return nil, 0, err
 	}
+	ref := objstore.ObjectRef{Type: typ, PK: pk}
+	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
+		return nil, 0, notFound(ref)
+	}
 	visMap, err := s.derivedVisFor(ctx, c, ont, ot, nil)
 	if err != nil {
 		return nil, 0, err
 	}
-	ref := objstore.ObjectRef{Type: typ, PK: pk}
 	var found map[objstore.ObjectRef]*objstore.Object
 	store := s.storeFor(ctx)
 	if ss, ok := store.(SetStore); ok && len(visMap) > 0 {
@@ -541,6 +585,7 @@ func (s *Service) Get(ctx context.Context, c Caller, version *int64, typ, pk str
 
 // Links returns the objects linked to (typ, pk) through navigation name nav.
 func (s *Service) Links(ctx context.Context, c Caller, version *int64, typ, pk, nav string, limit int) (*Page, error) {
+	ctx = callerCtx(ctx, c)
 	if _, _, err := s.Get(ctx, c, version, typ, pk); err != nil {
 		return nil, err // the source object must itself be visible
 	}
@@ -574,6 +619,9 @@ func (s *Service) Links(ctx context.Context, c Caller, version *int64, typ, pk, 
 	var keep []*objstore.Object
 	for _, o := range objs {
 		ot := ont.ObjectTypes[o.Ref.Type]
+		if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) || !authz.SatisfiesMarkings(c.Markings, o.Markings) {
+			continue
+		}
 		vis, seen := byType[o.Ref.Type]
 		if !seen {
 			vis = s.visibilityFor(ctx, c, ot)
@@ -615,6 +663,7 @@ type SearchRequest struct {
 
 // Search returns one page of visible objects matching the request.
 func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRequest) (*Page, error) {
+	ctx = callerCtx(ctx, c)
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
 		return nil, err
@@ -634,6 +683,9 @@ func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRe
 	extraVis, err := s.checkFieldsWithScope(ctx, c, ont, fields)
 	if err != nil {
 		return nil, err
+	}
+	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
+		return &Page{Data: []ObjectView{}, OntologyVersion: ont.Version, Visibility: VisibilityPushdown}, nil
 	}
 	visMap, err := s.derivedVisFor(ctx, c, ont, ot, extraVis)
 	if err != nil {
@@ -758,7 +810,13 @@ func (s *Service) searchPushdown(ctx context.Context, c Caller, ont *spec.Compil
 	if err != nil {
 		return nil, queryErr(err)
 	}
-	vs, err := s.views(ctx, c, ont, objs)
+	filtered := make([]*objstore.Object, 0, len(objs))
+	for _, o := range objs {
+		if authz.SatisfiesMarkings(c.Markings, o.Markings) {
+			filtered = append(filtered, o)
+		}
+	}
+	vs, err := s.views(ctx, c, ont, filtered)
 	if err != nil {
 		return nil, err
 	}
@@ -792,6 +850,7 @@ type AggregateResult struct {
 
 // Aggregate computes metrics over the objects the caller may see.
 func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req AggregateRequest) (*AggregateResult, error) {
+	ctx = callerCtx(ctx, c)
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
 		return nil, err
@@ -813,6 +872,9 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 	extraVis, err := s.checkFieldsWithScope(ctx, c, ont, fields)
 	if err != nil {
 		return nil, err
+	}
+	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
+		return &AggregateResult{Groups: []objstore.AggRow{}, OntologyVersion: ont.Version, Visibility: VisibilityPushdown}, nil
 	}
 	visMap, err := s.derivedVisFor(ctx, c, ont, ot, extraVis)
 	if err != nil {

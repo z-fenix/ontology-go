@@ -16,6 +16,7 @@ import (
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // RuntimeChannel is the PostgreSQL LISTEN/NOTIFY channel fired when a function runtime changes.
@@ -62,14 +63,15 @@ func (s *Store) UpsertRuntime(ctx context.Context, rec FunctionRuntimeRecord) (*
 	if err != nil {
 		return nil, err
 	}
+	orgID := tenant.OrgFrom(ctx)
 	var out FunctionRuntimeRecord
 	var rawFns []byte
 	err = s.db.QueryRow(ctx, `
 INSERT INTO oms.function_runtime (
-  ontology, runtime_name, base_url, auth_token_ref, timeout_ms, max_concurrency,
+  org_id, ontology, runtime_name, base_url, auth_token_ref, timeout_ms, max_concurrency,
   status, discovered_functions, health_status, last_checked_at, updated_by, updated_at
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,now())
-ON CONFLICT (ontology, runtime_name) DO UPDATE SET
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,now())
+ON CONFLICT (org_id, ontology, runtime_name) DO UPDATE SET
   base_url = EXCLUDED.base_url,
   auth_token_ref = EXCLUDED.auth_token_ref,
   timeout_ms = EXCLUDED.timeout_ms,
@@ -82,7 +84,7 @@ ON CONFLICT (ontology, runtime_name) DO UPDATE SET
   updated_at = now()
 RETURNING ontology, runtime_name, base_url, auth_token_ref, timeout_ms, max_concurrency,
           status, discovered_functions, health_status, last_checked_at, updated_by, updated_at`,
-		rec.Ontology, rec.RuntimeName, rec.BaseURL, rec.AuthTokenRef, rec.TimeoutMs, rec.MaxConcurrency,
+		orgID, rec.Ontology, rec.RuntimeName, rec.BaseURL, rec.AuthTokenRef, rec.TimeoutMs, rec.MaxConcurrency,
 		rec.Status, string(fnsJSON), rec.HealthStatus, rec.LastCheckedAt, rec.UpdatedBy,
 	).Scan(
 		&out.Ontology, &out.RuntimeName, &out.BaseURL, &out.AuthTokenRef, &out.TimeoutMs, &out.MaxConcurrency,
@@ -98,6 +100,7 @@ RETURNING ontology, runtime_name, base_url, auth_token_ref, timeout_ms, max_conc
 
 // ListRuntimes returns registered function runtimes (filtered by ontology when non-empty).
 func (s *Store) ListRuntimes(ctx context.Context, ontology string) ([]FunctionRuntimeRecord, error) {
+	orgID := tenant.OrgFrom(ctx)
 	var (
 		rows pgx.Rows
 		err  error
@@ -106,12 +109,12 @@ func (s *Store) ListRuntimes(ctx context.Context, ontology string) ([]FunctionRu
 		rows, err = s.db.Query(ctx, `
 SELECT ontology, runtime_name, base_url, auth_token_ref, timeout_ms, max_concurrency,
        status, discovered_functions, health_status, last_checked_at, updated_by, updated_at
-FROM oms.function_runtime WHERE ontology = $1 ORDER BY runtime_name`, ontology)
+FROM oms.function_runtime WHERE org_id = $1 AND ontology = $2 ORDER BY runtime_name`, orgID, ontology)
 	} else {
 		rows, err = s.db.Query(ctx, `
 SELECT ontology, runtime_name, base_url, auth_token_ref, timeout_ms, max_concurrency,
        status, discovered_functions, health_status, last_checked_at, updated_by, updated_at
-FROM oms.function_runtime ORDER BY ontology, runtime_name`)
+FROM oms.function_runtime WHERE org_id = $1 ORDER BY ontology, runtime_name`, orgID)
 	}
 	if err != nil {
 		return nil, err
@@ -138,7 +141,8 @@ FROM oms.function_runtime ORDER BY ontology, runtime_name`)
 
 // DeleteRuntime removes one registered function runtime and notifies listeners.
 func (s *Store) DeleteRuntime(ctx context.Context, ontology, runtimeName string) error {
-	tag, err := s.db.Exec(ctx, `DELETE FROM oms.function_runtime WHERE ontology = $1 AND runtime_name = $2`, ontology, runtimeName)
+	orgID := tenant.OrgFrom(ctx)
+	tag, err := s.db.Exec(ctx, `DELETE FROM oms.function_runtime WHERE org_id = $1 AND ontology = $2 AND runtime_name = $3`, orgID, ontology, runtimeName)
 	if err != nil {
 		return err
 	}

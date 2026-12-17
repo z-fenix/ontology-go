@@ -19,9 +19,11 @@ const Schema = "obj"
 const maxIdentLen = 63
 
 var systemColumns = []string{
-	`"_pk" TEXT PRIMARY KEY`,
-	`"_rid" TEXT NOT NULL UNIQUE`,
+	`"_org_id" TEXT NOT NULL DEFAULT 'default'`,
+	`"_pk" TEXT NOT NULL`,
+	`"_rid" TEXT NOT NULL`,
 	`"_version" BIGINT NOT NULL DEFAULT 1`,
+	`"_markings" TEXT[] NOT NULL DEFAULT '{}'`,
 	`"_source_ts" TIMESTAMPTZ`,
 	`"_edit_ts" TIMESTAMPTZ`,
 	`"_edited_props" JSONB NOT NULL DEFAULT '{}'::jsonb`,
@@ -152,7 +154,33 @@ func createObjectTable(ot *spec.ObjectType) (string, error) {
 		}
 		defs = append(defs, ident(c.name)+" "+typ)
 	}
+	defs = append(defs, `PRIMARY KEY ("_org_id", "_pk")`, `UNIQUE ("_org_id", "_rid")`)
 	return fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (\n  %s\n)", tableIdent(ot.TableName), strings.Join(defs, ",\n  ")), nil
+}
+
+func rlsObjectTableDDL(ot *spec.ObjectType) []string {
+	t := tableIdent(ot.TableName)
+	_, tbl := splitTable(ot.TableName)
+	stmts := []string{
+		fmt.Sprintf(`CREATE INDEX IF NOT EXISTS %s ON %s USING GIN ("_markings")`, ident(indexName(tbl, "markings")), t),
+		fmt.Sprintf(`ALTER TABLE %s ENABLE ROW LEVEL SECURITY`, t),
+		fmt.Sprintf(`ALTER TABLE %s FORCE ROW LEVEL SECURITY`, t),
+		fmt.Sprintf(`DROP POLICY IF EXISTS tenant_isolation ON %s`, t),
+		fmt.Sprintf(`DROP POLICY IF EXISTS tenant_select ON %s`, t),
+		fmt.Sprintf(`DROP POLICY IF EXISTS tenant_write ON %s`, t),
+	}
+	if ot.TenantScope.Effective() == spec.TenantScopeShared {
+		stmts = append(stmts,
+			fmt.Sprintf(`CREATE POLICY tenant_select ON %s FOR SELECT USING (true)`, t),
+			fmt.Sprintf(`CREATE POLICY tenant_write ON %s FOR ALL USING ("_org_id" = COALESCE(NULLIF(current_setting('app.current_org_id', true), ''), 'default')) WITH CHECK ("_org_id" = COALESCE(NULLIF(current_setting('app.current_org_id', true), ''), 'default'))`, t),
+		)
+	} else {
+		stmts = append(stmts,
+			fmt.Sprintf(`CREATE POLICY tenant_isolation ON %s USING ("_org_id" = COALESCE(NULLIF(current_setting('app.current_org_id', true), ''), 'default')) WITH CHECK ("_org_id" = COALESCE(NULLIF(current_setting('app.current_org_id', true), ''), 'default'))`, t),
+		)
+	}
+	stmts = append(stmts, fmt.Sprintf(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'onto_tenant_rls') THEN GRANT SELECT, INSERT, UPDATE, DELETE ON %s TO onto_tenant_rls; END IF; END $$`, t))
+	return stmts
 }
 
 func createLinkTable(lt *spec.LinkType) []string {
@@ -160,14 +188,20 @@ func createLinkTable(lt *spec.LinkType) []string {
 	t := tableIdent(LinkTableName(lt))
 	return []string{
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
+  "_org_id" TEXT NOT NULL DEFAULT 'default',
   "from_pk" TEXT NOT NULL,
   "to_pk" TEXT NOT NULL,
   "_source" TEXT NOT NULL CHECK ("_source" IN ('DATASOURCE','EDIT')),
   "_deleted" BOOLEAN NOT NULL DEFAULT false,
   "_updated_at" TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY ("from_pk", "to_pk")
+  PRIMARY KEY ("_org_id", "from_pk", "to_pk")
 )`, t),
-		fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s (%s)", ident(indexName(table, "to_pk")), t, ident("to_pk")),
+		fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s (\"_org_id\", %s)", ident(indexName(table, "to_pk")), t, ident("to_pk")),
+		fmt.Sprintf(`ALTER TABLE %s ENABLE ROW LEVEL SECURITY`, t),
+		fmt.Sprintf(`ALTER TABLE %s FORCE ROW LEVEL SECURITY`, t),
+		fmt.Sprintf(`DROP POLICY IF EXISTS tenant_isolation ON %s`, t),
+		fmt.Sprintf(`CREATE POLICY tenant_isolation ON %s USING ("_org_id" = COALESCE(NULLIF(current_setting('app.current_org_id', true), ''), 'default')) WITH CHECK ("_org_id" = COALESCE(NULLIF(current_setting('app.current_org_id', true), ''), 'default'))`, t),
+		fmt.Sprintf(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'onto_tenant_rls') THEN GRANT SELECT, INSERT, UPDATE, DELETE ON %s TO onto_tenant_rls; END IF; END $$`, t),
 	}
 }
 
@@ -256,7 +290,7 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 					ident(indexName(tbl, col+"_gist")), tableIdent(ot.TableName), ident(col)))
 			}
 			if (p.Unique || p.CodeRule != "") && p.APIName != ot.PrimaryKey {
-				uniqueIndexes = append(uniqueIndexes, fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS %s ON %s (%s) WHERE NOT "_deleted"`,
+				uniqueIndexes = append(uniqueIndexes, fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS %s ON %s ("_org_id", %s) WHERE NOT "_deleted"`,
 					ident(uniqueIndexName(tbl, col)), tableIdent(ot.TableName), ident(col)))
 			}
 		}
@@ -265,6 +299,7 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 		stmts = append(stmts, "CREATE EXTENSION IF NOT EXISTS postgis")
 	}
 	stmts = append(stmts, "CREATE SCHEMA IF NOT EXISTS "+ident(Schema))
+	stmts = append(stmts, fmt.Sprintf(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'onto_tenant_rls') THEN GRANT USAGE ON SCHEMA %s TO onto_tenant_rls; END IF; END $$`, ident(Schema)))
 	for _, name := range sortedKeys(new.ObjectTypes) {
 		ot := new.ObjectTypes[name]
 		if ot.IsVirtual() {
@@ -280,6 +315,7 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 				return nil, err
 			}
 			stmts = append(stmts, s)
+			stmts = append(stmts, rlsObjectTableDDL(ot)...)
 			continue
 		}
 		if prev.TableName != ot.TableName {
@@ -322,6 +358,9 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 			// Re-running the statement is harmless: casting a column to its own type is a no-op.
 			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s TYPE %s USING %s::%s",
 				tableIdent(ot.TableName), ident(c.name), typ, ident(c.name), typ))
+		}
+		if prev.TenantScope.Effective() != ot.TenantScope.Effective() {
+			stmts = append(stmts, rlsObjectTableDDL(ot)...)
 		}
 	}
 	links, err := linkDDL(new)

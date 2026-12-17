@@ -12,8 +12,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // Sentinel errors; match with errors.Is.
@@ -43,9 +45,11 @@ func (r ObjectRef) String() string { return r.Type + "/" + r.PK }
 // Object is a materialized object.
 type Object struct {
 	Ref         ObjectRef
+	OrgID       string
 	RID         string
 	Version     int64
 	Props       map[string]any // keyed by property apiName
+	Markings    []string       // instance-level CBAC markings ("_markings")
 	EditedProps []string
 	EditedAt    map[string]time.Time
 	Deleted     bool
@@ -69,6 +73,9 @@ type Edit struct {
 	Ref ObjectRef
 	// Changes maps property apiName -> value (CREATE/MODIFY).
 	Changes map[string]any
+	// Markings optionally sets instance-level CBAC markings when SetMarkings is true (or on CREATE).
+	Markings    []string
+	SetMarkings bool
 	// ExpectedVersion enables optimistic locking (MODIFY/DELETE, and the FK holder of LINK/UNLINK). 0 disables it.
 	ExpectedVersion int64
 	// LinkType and Target (the To-side object) are used by LINK/UNLINK.
@@ -114,6 +121,18 @@ type Store struct {
 // New returns a Store using db for reads.
 func New(db DB) *Store { return &Store{db: db} }
 
+// withReadDB executes fn against a tenant-RLS-scoped read-only transaction when backed by a *pgxpool.Pool,
+// ensuring PostgreSQL `app.current_org_id` (and `SET LOCAL ROLE onto_tenant_rls` under strict RLS) is active
+// on every object read. When backed by an existing pgx.Tx or test DB, it runs directly.
+func (s *Store) withReadDB(ctx context.Context, fn func(db DB) error) error {
+	if pool, ok := s.db.(*pgxpool.Pool); ok {
+		return tenant.WithReadTx(ctx, pool, func(tx pgx.Tx) error {
+			return fn(tx)
+		})
+	}
+	return fn(s.db)
+}
+
 type column struct {
 	prop *spec.Property
 	name string
@@ -153,7 +172,7 @@ func (m *tableMeta) lookup(name string) (column, error) {
 }
 
 func (m *tableMeta) selectList() string {
-	parts := []string{`"_pk"`, `"_rid"`, `"_version"`, `"_edited_props"::text`, `"_deleted"`}
+	parts := []string{`"_org_id"`, `"_pk"`, `"_rid"`, `"_version"`, `"_markings"`, `"_edited_props"::text`, `"_deleted"`}
 	for _, c := range m.cols {
 		parts = append(parts, selectExpr(c))
 	}
@@ -188,7 +207,7 @@ func (m *tableMeta) scan(scan func(dest ...any) error) (*Object, error) {
 	o := &Object{Props: make(map[string]any, len(m.cols))}
 	var rawEdited string
 	vals := make([]any, len(m.cols))
-	dest := []any{&o.Ref.PK, &o.RID, &o.Version, &rawEdited, &o.Deleted}
+	dest := []any{&o.OrgID, &o.Ref.PK, &o.RID, &o.Version, &o.Markings, &rawEdited, &o.Deleted}
 	for i := range vals {
 		dest = append(dest, &vals[i])
 	}
@@ -229,7 +248,13 @@ func (s *Store) GetMany(ctx context.Context, ont *spec.CompiledOntology, refs []
 
 // GetManyScoped is GetMany where any query-time derived properties trim linked objects according to vis.
 func (s *Store) GetManyScoped(ctx context.Context, ont *spec.CompiledOntology, refs []ObjectRef, vis VisMap) (map[ObjectRef]*Object, error) {
-	return getManyScoped(ctx, s.db, ont, refs, vis)
+	var out map[ObjectRef]*Object
+	err := s.withReadDB(ctx, func(db DB) error {
+		var rerr error
+		out, rerr = getManyScoped(ctx, db, ont, refs, vis)
+		return rerr
+	})
+	return out, err
 }
 
 func getMany(ctx context.Context, db DB, ont *spec.CompiledOntology, refs []ObjectRef) (map[ObjectRef]*Object, error) {
@@ -247,7 +272,7 @@ func getManyScoped(ctx context.Context, db DB, ont *spec.CompiledOntology, refs 
 		if err != nil {
 			return nil, err
 		}
-		b := &builder{ont: ont, vis: vis, overlay: ScenarioOverlayFromContext(ctx)}
+		b := newBuilder(ctx, ont, vis)
 		rel, err := b.relationFrom(m)
 		if err != nil {
 			return nil, err
@@ -257,8 +282,15 @@ func getManyScoped(ctx context.Context, db DB, ont *spec.CompiledOntology, refs 
 			return nil, err
 		}
 		pkArg := b.raw(byType[typ], "::text[]")
-		q := fmt.Sprintf(`SELECT %s FROM %s %s WHERE %s = ANY(%s) AND NOT %s`,
-			sel, rel, ident("t0"), ident("t0", "_pk"), pkArg, ident("t0", "_deleted"))
+		tenantMarkCond, err := b.tenantAndMarkingsCond(m, "t0")
+		if err != nil {
+			return nil, err
+		}
+		if tenantMarkCond == "FALSE" {
+			continue
+		}
+		q := fmt.Sprintf(`SELECT %s FROM %s %s WHERE %s = ANY(%s) AND NOT %s AND (%s)`,
+			sel, rel, ident("t0"), ident("t0", "_pk"), pkArg, ident("t0", "_deleted"), tenantMarkCond)
 		rows, err := db.Query(ctx, q, b.args...)
 		if err != nil {
 			return nil, fmt.Errorf("query %s: %w", typ, err)
@@ -284,7 +316,14 @@ func (s *Store) Find(ctx context.Context, ont *spec.CompiledOntology, typ string
 	if ScenarioOverlayFromContext(ctx) != nil {
 		return s.findWithOverlay(ctx, ont, typ, f, page)
 	}
-	return find(ctx, s.db, ont, typ, f, page)
+	var out []*Object
+	var next string
+	err := s.withReadDB(ctx, func(db DB) error {
+		var rerr error
+		out, next, rerr = find(ctx, db, ont, typ, f, page)
+		return rerr
+	})
+	return out, next, err
 }
 
 func (s *Store) findWithOverlay(ctx context.Context, ont *spec.CompiledOntology, typ string, f Filter, page Page) ([]*Object, string, error) {
@@ -344,6 +383,17 @@ func find(ctx context.Context, db DB, ont *spec.CompiledOntology, typ string, f 
 	}
 	conds := []string{`NOT "_deleted"`}
 	var args []any
+	if m.ot.TenantScope.Effective() != spec.TenantScopeShared {
+		args = append(args, tenant.OrgFrom(ctx))
+		conds = append(conds, fmt.Sprintf(`"_org_id" = $%d`, len(args)))
+	}
+	if markings, enforce := CallerMarkingsFrom(ctx); enforce {
+		if !satisfiesAllMarkings(markings, m.ot.Markings) {
+			return nil, "", nil
+		}
+		args = append(args, nonNilStrings(markings))
+		conds = append(conds, fmt.Sprintf(`"_markings" <@ $%d::text[]`, len(args)))
+	}
 	for _, name := range sortedKeys(f.Eq) {
 		c, err := m.lookup(name)
 		if err != nil {
@@ -456,26 +506,31 @@ func (s *Store) LinksScoped(ctx context.Context, ont *spec.CompiledOntology, fro
 		limit = defaultPageSize
 	}
 	if rl.lt.IsVirtual() && rl.lt.Virtual.Kind == spec.VirtualActionLog {
+		orgID := tenant.OrgFrom(ctx)
 		var q string
 		var args []any
 		if rl.fromSide {
 			// From <Action>Log -> concrete TargetOT via edits.object_edit.
-			q = fmt.Sprintf(`SELECT DISTINCT object_pk FROM edits.object_edit WHERE ontology = $1 AND action_rid = $2 AND object_type = $3 ORDER BY 1 LIMIT %d`, limit)
-			args = []any{ont.APIName, from.PK, rl.lt.Virtual.ObjectType}
+			q = fmt.Sprintf(`SELECT DISTINCT object_pk FROM edits.object_edit WHERE org_id = $1 AND ontology = $2 AND action_rid = $3 AND object_type = $4 ORDER BY 1 LIMIT %d`, limit)
+			args = []any{orgID, ont.APIName, from.PK, rl.lt.Virtual.ObjectType}
 		} else {
 			// From concrete TargetOT -> <Action>Log via edits.object_edit JOIN edits.action_run.
 			q = fmt.Sprintf(`SELECT DISTINCT e.action_rid FROM edits.object_edit e
 JOIN edits.action_run r ON r.action_rid = e.action_rid
-WHERE r.ontology = $1 AND e.ontology = $1 AND r.action_type = $2 AND e.object_type = $3 AND e.object_pk = $4
+WHERE r.org_id = $1 AND e.org_id = $1 AND r.ontology = $2 AND e.ontology = $2 AND r.action_type = $3 AND e.object_type = $4 AND e.object_pk = $5
 ORDER BY 1 LIMIT %d`, limit)
-			args = []any{ont.APIName, rl.lt.Virtual.ActionType, from.Type, from.PK}
+			args = []any{orgID, ont.APIName, rl.lt.Virtual.ActionType, from.Type, from.PK}
 		}
-		rows, err := s.db.Query(ctx, q, args...)
-		if err != nil {
-			return nil, err
-		}
-		pks, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
+		var pks []string
+		if err := s.withReadDB(ctx, func(db DB) error {
+			rows, qerr := db.Query(ctx, q, args...)
+			if qerr != nil {
+				return qerr
+			}
+			var cerr error
+			pks, cerr = pgx.CollectRows(rows, pgx.RowTo[string])
+			return cerr
+		}); err != nil {
 			return nil, err
 		}
 		return s.orderedGetScoped(ctx, ont, rl.target, pks, vis)
@@ -485,17 +540,22 @@ ORDER BY 1 LIMIT %d`, limit)
 		if !rl.fromSide {
 			self, other = other, self
 		}
-		b := &builder{ont: ont, vis: vis, overlay: ScenarioOverlayFromContext(ctx)}
+		b := newBuilder(ctx, ont, vis)
 		linkRel := b.linkRelationFrom(rl.lt)
 		fromArg := b.raw(from.PK, "::text")
-		q := fmt.Sprintf(`SELECT %s FROM %s l WHERE l.%s = %s AND NOT l."_deleted" ORDER BY 1 LIMIT %d`,
-			ident("l", other), linkRel, ident(self), fromArg, limit)
-		rows, err := s.db.Query(ctx, q, b.args...)
-		if err != nil {
-			return nil, err
-		}
-		pks, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
+		orgArg := b.raw(b.orgID, "::text")
+		q := fmt.Sprintf(`SELECT %s FROM %s l WHERE l."_org_id" = %s AND l.%s = %s AND NOT l."_deleted" ORDER BY 1 LIMIT %d`,
+			ident("l", other), linkRel, orgArg, ident(self), fromArg, limit)
+		var pks []string
+		if err := s.withReadDB(ctx, func(db DB) error {
+			rows, qerr := db.Query(ctx, q, b.args...)
+			if qerr != nil {
+				return qerr
+			}
+			var cerr error
+			pks, cerr = pgx.CollectRows(rows, pgx.RowTo[string])
+			return cerr
+		}); err != nil {
 			return nil, err
 		}
 		return s.orderedGetScoped(ctx, ont, rl.target, pks, vis)
@@ -588,9 +648,9 @@ func applyOne(ctx context.Context, tx DB, ont *spec.CompiledOntology, e Edit, ex
 		var ver int64
 		switch e.Op {
 		case OpCreate:
-			ver, err = applyCreate(ctx, tx, m, e.Ref, e.Changes)
+			ver, err = applyCreate(ctx, tx, m, e.Ref, e.Changes, e.Markings)
 		case OpModify:
-			ver, err = applyModify(ctx, tx, m, e.Ref, e.Changes, expected(e.Ref, e.ExpectedVersion))
+			ver, err = applyModify(ctx, tx, m, e.Ref, e.Changes, e.SetMarkings, e.Markings, expected(e.Ref, e.ExpectedVersion))
 		default:
 			ver, err = applyDelete(ctx, tx, m, e.Ref, expected(e.Ref, e.ExpectedVersion))
 		}
@@ -631,7 +691,7 @@ func checkPK(m *tableMeta, ref ObjectRef, changes map[string]any) error {
 	return nil
 }
 
-func applyCreate(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, changes map[string]any) (int64, error) {
+func applyCreate(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, changes map[string]any, markings []string) (int64, error) {
 	if err := checkPK(m, ref, changes); err != nil {
 		return 0, err
 	}
@@ -646,9 +706,10 @@ func applyCreate(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, change
 	}
 	all[m.ot.PrimaryKey] = pkVal
 
-	cols := []string{`"_pk"`, `"_rid"`, `"_edit_ts"`, `"_edited_props"`}
-	vals := []string{"$1", "$2", "now()", `(SELECT COALESCE(jsonb_object_agg(p, to_jsonb(now())), '{}'::jsonb) FROM unnest($3::text[]) AS p)`}
-	args := []any{ref.PK, newRID(), propNames(changes)}
+	orgID := tenant.OrgFrom(ctx)
+	cols := []string{`"_org_id"`, `"_pk"`, `"_rid"`, `"_markings"`, `"_edit_ts"`, `"_edited_props"`}
+	vals := []string{"$1", "$2", "$3", "$4::text[]", "now()", `(SELECT COALESCE(jsonb_object_agg(p, to_jsonb(now())), '{}'::jsonb) FROM unnest($5::text[]) AS p)`}
+	args := []any{orgID, ref.PK, newRID(), nonNilStrings(markings), propNames(changes)}
 	for _, name := range propNames(all) {
 		c, err := m.lookup(name)
 		if err != nil {
@@ -662,12 +723,12 @@ func applyCreate(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, change
 		cols = append(cols, ident(c.name))
 		vals = append(vals, placeholder(c.prop, len(args)))
 	}
-	q := fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s) ON CONFLICT ("_pk") DO NOTHING RETURNING "_version"`,
+	q := fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s) ON CONFLICT ("_org_id", "_pk") DO NOTHING RETURNING "_version"`,
 		m.ident, strings.Join(cols, ", "), strings.Join(vals, ", "))
 	var ver int64
 	err = tx.QueryRow(ctx, q, args...).Scan(&ver)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return reuseDeleted(ctx, tx, m, ref, changes, all)
+		return reuseDeleted(ctx, tx, m, ref, changes, all, markings)
 	}
 	return ver, err
 }
@@ -677,9 +738,10 @@ func applyCreate(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, change
 // allows primary key reuse (the default): new RID, every property from the create (the others
 // NULL), the version continuing from the deleted object so an edit prepared against the old
 // object can never match the new one. With pkReuse: forbid it fails with ErrPKReuseForbidden.
-func reuseDeleted(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, changes, all map[string]any) (int64, error) {
+func reuseDeleted(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, changes, all map[string]any, markings []string) (int64, error) {
+	orgID := tenant.OrgFrom(ctx)
 	var deleted bool
-	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT "_deleted" FROM %s WHERE "_pk" = $1 FOR UPDATE`, m.ident), ref.PK).Scan(&deleted)
+	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT "_deleted" FROM %s WHERE "_org_id" = $1 AND "_pk" = $2 FOR UPDATE`, m.ident), orgID, ref.PK).Scan(&deleted)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		// Deleted concurrently by a hard delete (dropAllEdits); report it like a lost race.
@@ -691,16 +753,17 @@ func reuseDeleted(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, chang
 	case !m.ot.AllowsPKReuse():
 		return 0, fmt.Errorf("%w: %w: %s", ErrAlreadyExists, ErrPKReuseForbidden, ref)
 	}
-	args := []any{ref.PK, newRID(), propNames(changes)}
+	args := []any{orgID, ref.PK, newRID(), propNames(changes), nonNilStrings(markings)}
 	sets := []string{
-		`"_rid" = $2`,
+		`"_rid" = $3`,
+		`"_markings" = $5::text[]`,
 		`"_deleted" = false`,
 		`"_version" = "_version" + 1`,
 		`"_source_ts" = NULL`,
 		`"_edit_ts" = now()`,
 		`"_created_at" = now()`,
 		`"_updated_at" = now()`,
-		`"_edited_props" = (SELECT COALESCE(jsonb_object_agg(p, to_jsonb(now())), '{}'::jsonb) FROM unnest($3::text[]) AS p)`,
+		`"_edited_props" = (SELECT COALESCE(jsonb_object_agg(p, to_jsonb(now())), '{}'::jsonb) FROM unnest($4::text[]) AS p)`,
 	}
 	for _, c := range m.cols {
 		v, given := all[c.prop.APIName]
@@ -716,7 +779,7 @@ func reuseDeleted(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, chang
 		sets = append(sets, ident(c.name)+" = "+placeholder(c.prop, len(args)))
 	}
 	var ver int64
-	err = tx.QueryRow(ctx, fmt.Sprintf(`UPDATE %s SET %s WHERE "_pk" = $1 AND "_deleted" RETURNING "_version"`,
+	err = tx.QueryRow(ctx, fmt.Sprintf(`UPDATE %s SET %s WHERE "_org_id" = $1 AND "_pk" = $2 AND "_deleted" RETURNING "_version"`,
 		m.ident, strings.Join(sets, ", ")), args...).Scan(&ver)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, fmt.Errorf("%w: %s", ErrAlreadyExists, ref)
@@ -727,6 +790,7 @@ func reuseDeleted(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, chang
 // GetDeleted returns the soft-deleted objects among refs (a CREATE of one of them reuses its
 // primary key; see reuseDeleted). Missing and live refs are absent from the map.
 func (s *Store) GetDeleted(ctx context.Context, ont *spec.CompiledOntology, refs []ObjectRef) (map[ObjectRef]*Object, error) {
+	orgID := tenant.OrgFrom(ctx)
 	byType := map[string][]string{}
 	for _, r := range refs {
 		byType[r.Type] = append(byType[r.Type], r.PK)
@@ -737,30 +801,32 @@ func (s *Store) GetDeleted(ctx context.Context, ont *spec.CompiledOntology, refs
 		if err != nil {
 			return nil, err
 		}
-		rows, err := s.db.Query(ctx, fmt.Sprintf(`SELECT %s FROM %s WHERE "_pk" = ANY($1) AND "_deleted"`, m.selectList(), m.ident), byType[typ])
-		if err != nil {
-			return nil, fmt.Errorf("query %s: %w", typ, err)
-		}
-		for rows.Next() {
-			o, err := m.scan(rows.Scan)
-			if err != nil {
-				rows.Close()
-				return nil, err
+		if err := s.withReadDB(ctx, func(db DB) error {
+			rows, qerr := db.Query(ctx, fmt.Sprintf(`SELECT %s FROM %s WHERE "_org_id" = $1 AND "_pk" = ANY($2) AND "_deleted"`, m.selectList(), m.ident), orgID, byType[typ])
+			if qerr != nil {
+				return fmt.Errorf("query %s: %w", typ, qerr)
 			}
-			out[o.Ref] = o
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
+			for rows.Next() {
+				o, serr := m.scan(rows.Scan)
+				if serr != nil {
+					rows.Close()
+					return serr
+				}
+				out[o.Ref] = o
+			}
+			rows.Close()
+			return rows.Err()
+		}); err != nil {
 			return nil, err
 		}
 	}
 	return out, nil
 }
 
-const lockCond = `"_pk" = $1 AND NOT "_deleted" AND ($2::bigint = 0 OR "_version" = $2::bigint)`
+const lockCond = `"_org_id" = $1 AND "_pk" = $2 AND NOT "_deleted" AND ($3::bigint = 0 OR "_version" = $3::bigint)`
 
-func applyModify(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, changes map[string]any, expected int64) (int64, error) {
-	if len(changes) == 0 {
+func applyModify(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, changes map[string]any, setMarkings bool, markings []string, expected int64) (int64, error) {
+	if len(changes) == 0 && !setMarkings {
 		return 0, fmt.Errorf("%w: modify requires at least one change", ErrInvalidEdit)
 	}
 	if err := checkPK(m, ref, changes); err != nil {
@@ -772,7 +838,8 @@ func applyModify(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, change
 			names = append(names, n)
 		}
 	}
-	args := []any{ref.PK, expected, names}
+	orgID := tenant.OrgFrom(ctx)
+	args := []any{orgID, ref.PK, expected, names}
 	var sets []string
 	for _, name := range names {
 		c, err := m.lookup(name)
@@ -786,11 +853,15 @@ func applyModify(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, change
 		args = append(args, v)
 		sets = append(sets, ident(c.name)+" = "+placeholder(c.prop, len(args)))
 	}
+	if setMarkings {
+		args = append(args, nonNilStrings(markings))
+		sets = append(sets, fmt.Sprintf(`"_markings" = $%d::text[]`, len(args)))
+	}
 	sets = append(sets,
 		`"_version" = "_version" + 1`,
 		`"_edit_ts" = now()`,
 		`"_updated_at" = now()`,
-		`"_edited_props" = "_edited_props" || (SELECT COALESCE(jsonb_object_agg(p, to_jsonb(now())), '{}'::jsonb) FROM unnest($3::text[]) AS p)`,
+		`"_edited_props" = "_edited_props" || (SELECT COALESCE(jsonb_object_agg(p, to_jsonb(now())), '{}'::jsonb) FROM unnest($4::text[]) AS p)`,
 	)
 	q := fmt.Sprintf(`UPDATE %s SET %s WHERE %s RETURNING "_version"`, m.ident, strings.Join(sets, ", "), lockCond)
 	var ver int64
@@ -802,11 +873,12 @@ func applyModify(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, change
 }
 
 func applyDelete(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, expected int64) (int64, error) {
+	orgID := tenant.OrgFrom(ctx)
 	q := fmt.Sprintf(`UPDATE %s SET "_deleted" = true, "_version" = "_version" + 1, "_edit_ts" = now(), "_updated_at" = now(),
   "_edited_props" = "_edited_props" || jsonb_build_object('%s', to_jsonb(now()))
 WHERE %s RETURNING "_version"`, m.ident, UserDeletedMarker, lockCond)
 	var ver int64
-	err := tx.QueryRow(ctx, q, ref.PK, expected).Scan(&ver)
+	err := tx.QueryRow(ctx, q, orgID, ref.PK, expected).Scan(&ver)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, classify(ctx, tx, m, ref)
 	}
@@ -815,8 +887,9 @@ WHERE %s RETURNING "_version"`, m.ident, UserDeletedMarker, lockCond)
 
 // classify explains why a guarded UPDATE matched no row.
 func classify(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef) error {
+	orgID := tenant.OrgFrom(ctx)
 	var deleted bool
-	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT "_deleted" FROM %s WHERE "_pk" = $1`, m.ident), ref.PK).Scan(&deleted)
+	err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT "_deleted" FROM %s WHERE "_org_id" = $1 AND "_pk" = $2`, m.ident), orgID, ref.PK).Scan(&deleted)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows), err == nil && deleted:
 		return fmt.Errorf("%w: %s", ErrNotFound, ref)
@@ -839,6 +912,7 @@ func applyLink(ctx context.Context, tx DB, ont *spec.CompiledOntology, e Edit, e
 		return e.Ref, 0, fmt.Errorf("%w: both link ends need a primary key", ErrInvalidEdit)
 	}
 
+	orgID := tenant.OrgFrom(ctx)
 	if isManyToMany(lt) {
 		t := tableIdent(LinkTableName(lt))
 		if e.Op == OpLink {
@@ -851,12 +925,12 @@ func applyLink(ctx context.Context, tx DB, ont *spec.CompiledOntology, e Edit, e
 					return e.Ref, 0, fmt.Errorf("%w: %s", ErrNotFound, r)
 				}
 			}
-			_, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s ("from_pk", "to_pk", "_source", "_deleted") VALUES ($1, $2, 'EDIT', false)
-ON CONFLICT ("from_pk", "to_pk") DO UPDATE SET "_deleted" = false, "_source" = 'EDIT', "_updated_at" = now()`, t), e.Ref.PK, e.Target.PK)
+			_, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s ("_org_id", "from_pk", "to_pk", "_source", "_deleted") VALUES ($1, $2, $3, 'EDIT', false)
+ON CONFLICT ("_org_id", "from_pk", "to_pk") DO UPDATE SET "_deleted" = false, "_source" = 'EDIT', "_updated_at" = now()`, t), orgID, e.Ref.PK, e.Target.PK)
 			return e.Ref, 0, err
 		}
 		tag, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET "_deleted" = true, "_source" = 'EDIT', "_updated_at" = now()
-WHERE "from_pk" = $1 AND "to_pk" = $2 AND NOT "_deleted"`, t), e.Ref.PK, e.Target.PK)
+WHERE "_org_id" = $1 AND "from_pk" = $2 AND "to_pk" = $3 AND NOT "_deleted"`, t), orgID, e.Ref.PK, e.Target.PK)
 		if err == nil && tag.RowsAffected() == 0 {
 			err = fmt.Errorf("%w: link %s %s -> %s", ErrNotFound, lt.APIName, e.Ref, e.Target)
 		}
@@ -880,7 +954,7 @@ WHERE "from_pk" = $1 AND "to_pk" = $2 AND NOT "_deleted"`, t), e.Ref.PK, e.Targe
 		if err != nil {
 			return holder, 0, err
 		}
-		ver, err := applyModify(ctx, tx, hm, holder, map[string]any{fkProp: v}, expected(holder, e.ExpectedVersion))
+		ver, err := applyModify(ctx, tx, hm, holder, map[string]any{fkProp: v}, false, nil, expected(holder, e.ExpectedVersion))
 		return holder, ver, err
 	}
 	cur, err := getOne(ctx, tx, ont, holder)
@@ -890,6 +964,6 @@ WHERE "from_pk" = $1 AND "to_pk" = $2 AND NOT "_deleted"`, t), e.Ref.PK, e.Targe
 	if v := cur.Props[fkProp]; v == nil || pkString(v) != target.PK {
 		return holder, 0, fmt.Errorf("%w: link %s %s -> %s", ErrNotFound, lt.APIName, e.Ref, e.Target)
 	}
-	ver, err := applyModify(ctx, tx, hm, holder, map[string]any{fkProp: nil}, expected(holder, e.ExpectedVersion))
+	ver, err := applyModify(ctx, tx, hm, holder, map[string]any{fkProp: nil}, false, nil, expected(holder, e.ExpectedVersion))
 	return holder, ver, err
 }

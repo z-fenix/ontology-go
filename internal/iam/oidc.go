@@ -42,7 +42,7 @@ func (h *Handler) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 			"ontology:read", "ontology:write", "mcp:read", "mcp:write", "agent:execute", "iam:admin",
 		},
 		"token_endpoint_auth_methods_supported": []string{"none", "client_secret_post", "client_secret_basic"},
-		"claims_supported":                      []string{"sub", "iss", "aud", "exp", "iat", "jti", "name", "email", "groups", "roles", "clearance", "org", "actor_kind", "act"},
+		"claims_supported":                      []string{"sub", "iss", "aud", "exp", "iat", "jti", "name", "email", "groups", "roles", "clearance", "markings", "org", "org_id", "actor_kind", "act"},
 	})
 }
 
@@ -96,7 +96,23 @@ func (h *Handler) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	// Check active SSO browser session cookie unless prompt=login forces re-authentication.
 	res := h.sessionIdentity(r)
 	if res == nil || prompt == "login" {
-		loginURL := "/login?return_to=" + url.QueryEscape(r.URL.RequestURI())
+		// Strip prompt=login from return_to and clear any prior SSO cookie so completing login
+		// redirects back cleanly to issue the authorization code without looping.
+		nextURL := *r.URL
+		nq := nextURL.Query()
+		if prompt == "login" {
+			nq.Del("prompt")
+			http.SetCookie(w, &http.Cookie{
+				Name:     ssoCookieName,
+				Value:    "",
+				Path:     "/",
+				MaxAge:   -1,
+				HttpOnly: true,
+				SameSite: http.SameSiteLaxMode,
+			})
+		}
+		nextURL.RawQuery = nq.Encode()
+		loginURL := "/login?return_to=" + url.QueryEscape(nextURL.RequestURI())
 		if lang := strings.TrimSpace(q.Get("lang")); lang != "" {
 			loginURL += "&lang=" + url.QueryEscape(lang)
 		}
@@ -549,9 +565,11 @@ func (h *Handler) handleUserInfo(w http.ResponseWriter, r *http.Request) {
 		"email":              res.User.Email,
 		"phone_number":       res.User.Phone,
 		"org":                res.User.OrgID,
+		"org_id":             res.User.OrgID,
 		"groups":             res.EffectiveGroups,
 		"roles":              res.Roles,
 		"clearance":          res.EffectiveClearance,
+		"markings":           res.EffectiveMarkings,
 		"mfa_enabled":        res.User.MFAEnabled,
 		"attributes":         res.User.Attributes,
 	})

@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // Data steps of ontology migrations (Spec §3.6). OMS runs them in the same transaction as the
@@ -18,8 +19,9 @@ func RenameEditedProperty(ctx context.Context, tx DB, ont *spec.CompiledOntology
 	if err != nil {
 		return 0, err
 	}
-	tag, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET "_edited_props" = ("_edited_props" - $1::text) || jsonb_build_object($2::text, "_edited_props" -> $1::text)
-WHERE "_edited_props" ? $1::text`, m.ident), from, to)
+	orgID := tenant.OrgFrom(ctx)
+	tag, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET "_edited_props" = ("_edited_props" - $2::text) || jsonb_build_object($3::text, "_edited_props" -> $2::text)
+WHERE "_org_id" = $1 AND "_edited_props" ? $2::text`, m.ident), orgID, from, to)
 	if err != nil {
 		return 0, err
 	}
@@ -43,8 +45,9 @@ func BackfillProperty(ctx context.Context, tx DB, ont *spec.CompiledOntology, ty
 		return 0, err
 	}
 	col := ident(c.name)
-	tag, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET %s = %s, "_version" = "_version" + 1, "_updated_at" = now() WHERE %s IS NULL`,
-		m.ident, col, placeholder(c.prop, 1), col), v)
+	orgID := tenant.OrgFrom(ctx)
+	tag, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET %s = %s, "_version" = "_version" + 1, "_updated_at" = now() WHERE "_org_id" = $1 AND %s IS NULL`,
+		m.ident, col, placeholder(c.prop, 2), col), orgID, v)
 	if err != nil {
 		return 0, err
 	}
@@ -81,7 +84,8 @@ func DropAllEdits(ctx context.Context, tx DB, ont *spec.CompiledOntology, typ st
 	if err != nil {
 		return res, err
 	}
-	rows, err := tx.Query(ctx, fmt.Sprintf(`DELETE FROM %s WHERE "_source_ts" IS NULL RETURNING "_pk"`, m.ident))
+	orgID := tenant.OrgFrom(ctx)
+	rows, err := tx.Query(ctx, fmt.Sprintf(`DELETE FROM %s WHERE "_org_id" = $1 AND "_source_ts" IS NULL RETURNING "_pk"`, m.ident), orgID)
 	if err != nil {
 		return res, err
 	}
@@ -100,7 +104,7 @@ func DropAllEdits(ctx context.Context, tx DB, ont *spec.CompiledOntology, typ st
 	res.DeletedCount = len(res.Deleted)
 	tag, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET "_edited_props" = '{}'::jsonb, "_edit_ts" = NULL,
   "_version" = "_version" + 1, "_updated_at" = now()
-WHERE "_edited_props" <> '{}'::jsonb OR "_edit_ts" IS NOT NULL`, m.ident))
+WHERE "_org_id" = $1 AND ("_edited_props" <> '{}'::jsonb OR "_edit_ts" IS NOT NULL)`, m.ident), orgID)
 	if err != nil {
 		return res, err
 	}
@@ -110,7 +114,7 @@ WHERE "_edited_props" <> '{}'::jsonb OR "_edit_ts" IS NOT NULL`, m.ident))
 		if !isManyToMany(lt) || (lt.From.ObjectType != typ && lt.To.ObjectType != typ) {
 			continue
 		}
-		tag, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE "_source" = 'EDIT'`, tableIdent(LinkTableName(lt))))
+		tag, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE "_org_id" = $1 AND "_source" = 'EDIT'`, tableIdent(LinkTableName(lt))), orgID)
 		if err != nil {
 			return res, err
 		}

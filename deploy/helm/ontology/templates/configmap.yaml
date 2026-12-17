@@ -9,6 +9,12 @@ The shared config file. In-cluster URLs of the enabled components are defaults; 
 {{- if $oms.enabled }}
 {{- $_ := set $defaults "oms" (dict "url" (printf "http://%s-oms:%v" $fullname $oms.port)) }}
 {{- end }}
+{{- $iam := index $c "iam" -}}
+{{- if $iam.enabled }}
+{{- $iamInternal := printf "http://%s-iam:%v" $fullname $iam.port -}}
+{{- $iamPublic := default $iamInternal .Values.security.iamPublicUrl -}}
+{{- $_ := set $defaults "oidc" (dict "issuer" $iamPublic "jwksUrl" (printf "%s/.well-known/jwks.json" $iamInternal) "audience" "ontology-api") }}
+{{- end }}
 {{- $query := index $c "query" -}}
 {{- if $query.enabled }}
 {{- $_ := set $defaults "queryUrl" (printf "http://%s-query:%v" $fullname $query.port) }}
@@ -24,7 +30,6 @@ The shared config file. In-cluster URLs of the enabled components are defaults; 
 {{- end }}
 {{- if $runtimes }}
 {{- $fn := dict "runtimes" $runtimes "callbackUrl" (printf "http://%s-action-api:%v" $fullname $api.callbackPort) "callbackAddr" (printf ":%v" $api.callbackPort) }}
-{{- /* Per-runtime concurrency cap and circuit breaker (Spec 5.3), action-service side. */ -}}
 {{- with .Values.function }}
 {{- if .maxConcurrency }}{{- $_ := set $fn "maxConcurrency" .maxConcurrency }}{{- end }}
 {{- if .circuitFailThreshold }}{{- $_ := set $fn "circuitFailThreshold" .circuitFailThreshold }}{{- end }}

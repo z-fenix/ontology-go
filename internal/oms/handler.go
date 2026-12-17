@@ -13,6 +13,7 @@ import (
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // Handler exposes the OMS HTTP API (Spec §5.5).
@@ -54,7 +55,8 @@ func (h *Handler) authenticate(next http.Handler) http.Handler {
 			httpx.WriteError(w, r, err)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
+		ctx := tenant.WithOrg(context.WithValue(r.Context(), principalKey{}, p), p.OrgID)
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 

@@ -85,6 +85,22 @@
     "authz": {
      "$ref": "object-type.schema.json#/$defs/authz"
     },
+    "markings": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "pattern": "^(CLASSIFICATION|COMPARTMENT|EXPORT_CONTROL|ORGANIZATION):[A-Z0-9][A-Z0-9_-]{0,62}$"
+     },
+     "description": "Mandatory CBAC markings required to access objects of this type (OT026)."
+    },
+    "tenantScope": {
+     "type": "string",
+     "enum": [
+      "TENANT_ISOLATED",
+      "SHARED"
+     ],
+     "description": "Multi-tenant row isolation scope (default TENANT_ISOLATED, OT027)."
+    },
     "pkReuse": {
      "type": "string",
      "enum": [
@@ -193,6 +209,14 @@
       "CONFIDENTIAL",
       "RESTRICTED"
      ]
+    },
+    "markings": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "pattern": "^(CLASSIFICATION|COMPARTMENT|EXPORT_CONTROL|ORGANIZATION):[A-Z0-9][A-Z0-9_-]{0,62}$"
+     },
+     "description": "Mandatory CBAC markings required to read or filter this property (OT026)."
     },
     "visibleToRelation": {
      "type": "string",

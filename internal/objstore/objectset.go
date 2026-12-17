@@ -541,6 +541,10 @@ func CompileObjectSetSearchSQL(ont *spec.CompiledOntology, q ObjectSetSearchQuer
 
 // CompileObjectSetSearchSQLWithOverlay builds the ObjectSet search SQL with an optional ScenarioOverlay.
 func CompileObjectSetSearchSQLWithOverlay(ont *spec.CompiledOntology, q ObjectSetSearchQuery, ov *ScenarioOverlay) (string, []any, SetTarget, int, error) {
+	return compileObjectSetSearchSQL(context.Background(), ont, q, ov)
+}
+
+func compileObjectSetSearchSQL(ctx context.Context, ont *spec.CompiledOntology, q ObjectSetSearchQuery, ov *ScenarioOverlay) (string, []any, SetTarget, int, error) {
 	limit := q.Limit
 	if limit <= 0 {
 		limit = defaultPageSize
@@ -551,7 +555,8 @@ func CompileObjectSetSearchSQLWithOverlay(ont *spec.CompiledOntology, q ObjectSe
 	if q.Offset < 0 {
 		return "", nil, SetTarget{}, 0, fmt.Errorf("%w: negative offset", ErrInvalidQuery)
 	}
-	b := &builder{ont: ont, vis: q.Vis, overlay: ov}
+	b := newBuilder(ctx, ont, q.Vis)
+	b.overlay = ov
 	keysSQL, target, err := compileSetKeysSQL(b, q.Set, 0, nil)
 	if err != nil {
 		return "", nil, SetTarget{}, 0, err
@@ -611,25 +616,27 @@ func CompileObjectSetSearchSQLWithOverlay(ont *spec.CompiledOntology, q ObjectSe
 
 // ObjectSetSearch executes q and hydrates matching objects in exact sorted order.
 func (s *Store) ObjectSetSearch(ctx context.Context, ont *spec.CompiledOntology, q ObjectSetSearchQuery) ([]*Object, bool, error) {
-	sql, args, _, limit, err := CompileObjectSetSearchSQLWithOverlay(ont, q, ScenarioOverlayFromContext(ctx))
+	sql, args, _, limit, err := compileObjectSetSearchSQL(ctx, ont, q, ScenarioOverlayFromContext(ctx))
 	if err != nil {
 		return nil, false, err
 	}
-	rows, err := s.db.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, false, fmt.Errorf("objectSet search: %w", err)
-	}
 	var refs []ObjectRef
-	for rows.Next() {
-		var r ObjectRef
-		if err := rows.Scan(&r.Type, &r.PK); err != nil {
-			rows.Close()
-			return nil, false, err
+	if err := s.withReadDB(ctx, func(db DB) error {
+		rows, qerr := db.Query(ctx, sql, args...)
+		if qerr != nil {
+			return fmt.Errorf("objectSet search: %w", qerr)
 		}
-		refs = append(refs, r)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+		for rows.Next() {
+			var r ObjectRef
+			if serr := rows.Scan(&r.Type, &r.PK); serr != nil {
+				rows.Close()
+				return serr
+			}
+			refs = append(refs, r)
+		}
+		rows.Close()
+		return rows.Err()
+	}); err != nil {
 		return nil, false, err
 	}
 	more := len(refs) > limit
@@ -659,6 +666,10 @@ func CompileObjectSetAggregateSQL(ont *spec.CompiledOntology, q ObjectSetAggQuer
 
 // CompileObjectSetAggregateSQLWithOverlay builds the ObjectSet aggregate SQL with an optional ScenarioOverlay.
 func CompileObjectSetAggregateSQLWithOverlay(ont *spec.CompiledOntology, q ObjectSetAggQuery, ov *ScenarioOverlay) (string, []any, []*spec.Property, []metricCol, int, error) {
+	return compileObjectSetAggregateSQL(context.Background(), ont, q, ov)
+}
+
+func compileObjectSetAggregateSQL(ctx context.Context, ont *spec.CompiledOntology, q ObjectSetAggQuery, ov *ScenarioOverlay) (string, []any, []*spec.Property, []metricCol, int, error) {
 	limit := q.Limit
 	if limit <= 0 {
 		limit = DefaultAggLimit
@@ -666,7 +677,8 @@ func CompileObjectSetAggregateSQLWithOverlay(ont *spec.CompiledOntology, q Objec
 	if limit > MaxAggLimit {
 		limit = MaxAggLimit
 	}
-	b := &builder{ont: ont, vis: q.Vis, overlay: ov}
+	b := newBuilder(ctx, ont, q.Vis)
+	b.overlay = ov
 	keysSQL, target, err := compileSetKeysSQL(b, q.Set, 0, nil)
 	if err != nil {
 		return "", nil, nil, nil, 0, err
@@ -735,14 +747,23 @@ func CompileObjectSetAggregateSQLWithOverlay(ont *spec.CompiledOntology, q Objec
 
 // ObjectSetAggregate executes an aggregation over q.
 func (s *Store) ObjectSetAggregate(ctx context.Context, ont *spec.CompiledOntology, q ObjectSetAggQuery) ([]AggRow, bool, error) {
-	sql, args, groups, metrics, limit, err := CompileObjectSetAggregateSQLWithOverlay(ont, q, ScenarioOverlayFromContext(ctx))
+	sql, args, groups, metrics, limit, err := compileObjectSetAggregateSQL(ctx, ont, q, ScenarioOverlayFromContext(ctx))
 	if err != nil {
 		return nil, false, err
 	}
-	rows, err := s.db.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, false, fmt.Errorf("objectSet aggregate: %w", err)
+	var res []AggRow
+	var more bool
+	if err := s.withReadDB(ctx, func(db DB) error {
+		rows, qerr := db.Query(ctx, sql, args...)
+		if qerr != nil {
+			return fmt.Errorf("objectSet aggregate: %w", qerr)
+		}
+		defer rows.Close()
+		var serr error
+		res, more, serr = scanAggRows(rows, groups, metrics, limit)
+		return serr
+	}); err != nil {
+		return nil, false, err
 	}
-	defer rows.Close()
-	return scanAggRows(rows, groups, metrics, limit)
+	return res, more, nil
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // Principal kinds.
@@ -23,12 +24,16 @@ type Principal struct {
 	ID         string
 	Kind       string
 	OnBehalfOf string // for agents: the user the agent acts for
+	OrgID      string // active tenant/organization boundary (defaults to "default" in dev headers)
 	Groups     []string
+	Roles      []string
 	// Scopes are the OAuth scopes granted to the token ("scope" or "scp" claim); nil for
 	// development header authentication.
 	Scopes []string
 	// Clearance is the effective sensitivity clearance from IAM ("PUBLIC"|"INTERNAL"|"CONFIDENTIAL"|"RESTRICTED").
 	Clearance string
+	// Markings are the caller's mandatory CBAC markings (e.g. "COMPARTMENT:FINANCE", "EXPORT_CONTROL:CN_ONLY").
+	Markings []string
 }
 
 // Authenticator identifies the caller of an HTTP request.
@@ -38,8 +43,9 @@ type Authenticator interface {
 
 // Mapping turns token claims into a principal.
 type Mapping struct {
-	GroupsClaim string // default "groups"
-	KindClaim   string // default "actor_kind"; values USER or SERVICE
+	GroupsClaim     string // default "groups"
+	KindClaim       string // default "actor_kind"; values USER or SERVICE
+	RequireOrgClaim bool   // when true, tokens without an org_id/org claim are rejected with 401
 }
 
 // Principal maps claims. A delegation token (RFC 8693) carries the user in "sub" and the acting
@@ -56,7 +62,27 @@ func (m Mapping) Principal(c Claims) (Principal, error) {
 	if sub == "" {
 		return Principal{}, invalid("the sub claim is required")
 	}
-	p := Principal{ID: sub, Kind: KindUser, Groups: c.Strings(groupsClaim), Scopes: scopes(c), Clearance: strings.ToUpper(strings.TrimSpace(c.String("clearance")))}
+	rawOrg := strings.TrimSpace(c.String("org_id"))
+	if rawOrg == "" {
+		rawOrg = strings.TrimSpace(c.String("org"))
+	}
+	if rawOrg == "" && m.RequireOrgClaim {
+		return Principal{}, invalid("the org_id claim is required")
+	}
+	orgID, err := tenant.NormalizeOrgID(rawOrg)
+	if err != nil {
+		return Principal{}, invalid("%v", err)
+	}
+	p := Principal{
+		ID:        sub,
+		Kind:      KindUser,
+		OrgID:     orgID,
+		Groups:    c.Strings(groupsClaim),
+		Roles:     c.Strings("roles"),
+		Scopes:    scopes(c),
+		Clearance: strings.ToUpper(strings.TrimSpace(c.String("clearance"))),
+		Markings:  c.Strings("markings"),
+	}
 	if act, ok := c["act"].(map[string]any); ok {
 		agent, _ := act["sub"].(string)
 		if agent == "" {
@@ -130,7 +156,7 @@ func (b *BearerAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 		if err != nil {
 			return Principal{}, unauthenticated("%v", err)
 		}
-		return p, nil
+		return ApplyOrgOverride(p, r)
 	}
 	claims, err := b.Verifier.Verify(r.Context(), token)
 	if err != nil {
@@ -149,18 +175,30 @@ func (b *BearerAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 			effectiveSub = p.OnBehalfOf
 		}
 		p.Clearance = b.Policy.EffectiveClearance(effectiveSub, p.Groups, p.Clearance)
+		p.Markings = b.Policy.EffectiveMarkings(p.OrgID, effectiveSub, p.Groups, p.Markings)
 	}
-	return p, nil
+	return ApplyOrgOverride(p, r)
 }
 
-// HeaderAuthenticator trusts X-Actor, X-Actor-Kind, X-On-Behalf-Of and X-Actor-Groups.
-// Local development only: anyone can claim any identity.
+// HeaderAuthenticator trusts X-Actor, X-Actor-Kind, X-On-Behalf-Of, X-Actor-Groups,
+// X-Actor-Roles, X-Actor-Markings, and X-Org-Id. Local development only: anyone can claim any identity.
 type HeaderAuthenticator struct{}
 
 // Authenticate implements Authenticator.
 func (HeaderAuthenticator) Authenticate(r *http.Request) (Principal, error) {
-	p := Principal{ID: r.Header.Get("X-Actor"), Kind: strings.ToUpper(r.Header.Get("X-Actor-Kind")),
-		OnBehalfOf: r.Header.Get("X-On-Behalf-Of"), Groups: SplitList(r.Header.Get("X-Actor-Groups"))}
+	orgID, err := tenant.NormalizeOrgID(r.Header.Get(tenant.OrgHeader))
+	if err != nil {
+		return Principal{}, apperr.BadRequest("INVALID_ORG_ID", "%v", err)
+	}
+	p := Principal{
+		ID:         r.Header.Get("X-Actor"),
+		Kind:       strings.ToUpper(r.Header.Get("X-Actor-Kind")),
+		OnBehalfOf: r.Header.Get("X-On-Behalf-Of"),
+		OrgID:      orgID,
+		Groups:     SplitList(r.Header.Get("X-Actor-Groups")),
+		Roles:      SplitList(r.Header.Get("X-Actor-Roles")),
+		Markings:   SplitList(r.Header.Get("X-Actor-Markings")),
+	}
 	if p.ID == "" {
 		return Principal{}, unauthenticated("missing X-Actor header")
 	}
@@ -169,6 +207,38 @@ func (HeaderAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 	}
 	if p.Kind != KindUser && p.Kind != KindAgent && p.Kind != KindService {
 		return Principal{}, apperr.BadRequest("INVALID_ACTOR", "X-Actor-Kind must be USER, AGENT or SERVICE")
+	}
+	return p, nil
+}
+
+// IsPlatformAdmin reports whether p holds platform-wide administrative privileges (sys_admin group or platform_admin role).
+func IsPlatformAdmin(p Principal) bool {
+	return HasAnyGroup(p, []string{"sys_admin"}) || intersects(p.Roles, []string{"platform_admin"})
+}
+
+// ApplyOrgOverride validates an optional X-Org-Id header for cross-tenant platform_admin access.
+// Non-admin callers specifying a different organization are rejected with 403 PERMISSION_DENIED.
+func ApplyOrgOverride(p Principal, r *http.Request) (Principal, error) {
+	if p.OrgID == "" {
+		p.OrgID = tenant.DefaultOrgID
+	}
+	if r == nil {
+		return p, nil
+	}
+	hdr := strings.TrimSpace(r.Header.Get(tenant.OrgHeader))
+	if hdr == "" {
+		return p, nil
+	}
+	targetOrg, err := tenant.NormalizeOrgID(hdr)
+	if err != nil {
+		return Principal{}, apperr.BadRequest("INVALID_ORG_ID", "%v", err)
+	}
+	if targetOrg != p.OrgID {
+		if !IsPlatformAdmin(p) {
+			return Principal{}, apperr.New(http.StatusForbidden, "CROSS_TENANT_FORBIDDEN",
+				"switching target organization %q requires platform_admin privileges", targetOrg)
+		}
+		p.OrgID = targetOrg
 	}
 	return p, nil
 }
@@ -226,9 +296,14 @@ func FromEnvAudiences(ctx context.Context, audiences []string) (Authenticator, b
 	if iamURL != "" {
 		policy = NewRuntimePolicy(ctx, iamURL, os.Getenv("ONTO_DB_DSN"))
 	}
+	reqOrg := os.Getenv("ONTO_OIDC_REQUIRE_ORG") == "true" || (iamURL != "" && os.Getenv("ONTO_OIDC_REQUIRE_ORG") != "false")
 	return &BearerAuthenticator{
 		Verifier: v,
-		Mapping:  Mapping{GroupsClaim: os.Getenv("ONTO_OIDC_GROUPS_CLAIM"), KindClaim: os.Getenv("ONTO_OIDC_KIND_CLAIM")},
-		Policy:   policy,
+		Mapping: Mapping{
+			GroupsClaim:     os.Getenv("ONTO_OIDC_GROUPS_CLAIM"),
+			KindClaim:       os.Getenv("ONTO_OIDC_KIND_CLAIM"),
+			RequireOrgClaim: reqOrg,
+		},
+		Policy: policy,
 	}, false, nil
 }

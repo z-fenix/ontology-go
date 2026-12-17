@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -10,9 +11,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/mcp"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // OntologySource resolves the active compiled ontology for ctx.
@@ -201,7 +204,11 @@ func (rt *Runtime) CreateSession(ctx context.Context, caller Caller, in CreateSe
 			title = fmt.Sprintf("%s Agent 会话", in.Ontology)
 		}
 	}
+	if caller.OrgID != "" {
+		ctx = tenant.WithOrg(ctx, caller.OrgID)
+	}
 	sess := &Session{
+		OrgID:          tenant.OrgFrom(ctx),
 		SessionID:      "ags-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12],
 		Ontology:       in.Ontology,
 		TaskID:         in.TaskID,
@@ -227,12 +234,18 @@ func (rt *Runtime) CreateSession(ctx context.Context, caller Caller, in CreateSe
 
 // SendMessage appends a user prompt and runs the agentic loop (either synchronously or asynchronously).
 func (rt *Runtime) SendMessage(ctx context.Context, caller Caller, sessionID, text string, modeOverride PermissionMode, providerOverride, modelOverride string, async bool) (*Session, error) {
+	if caller.OrgID != "" {
+		ctx = tenant.WithOrg(ctx, caller.OrgID)
+	}
 	sess, err := rt.Store.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
 	if sess.ActorID != caller.ID && !caller.HasGroup("auditors") && !caller.HasGroup("approvers") {
 		return nil, fmt.Errorf("FORBIDDEN: session belongs to %s", sess.ActorID)
+	}
+	if !authz.SatisfiesMarkings(caller.Markings, sess.Markings) {
+		return nil, fmt.Errorf("FORBIDDEN: session requires CBAC markings %v", authz.MissingMarkings(caller.Markings, sess.Markings))
 	}
 	if modeOverride != "" {
 		sess.PermissionMode = modeOverride
@@ -255,7 +268,7 @@ func (rt *Runtime) SendMessage(ctx context.Context, caller Caller, sessionID, te
 		"messageId": userMsg.MessageID, "seq": userMsg.Seq, "text": text,
 	})
 
-	runCtx, cancel := context.WithCancel(context.Background())
+	runCtx, cancel := context.WithCancel(tenant.WithOrg(context.Background(), tenant.OrgFrom(ctx)))
 	if !async {
 		runCtx, cancel = context.WithCancel(ctx)
 	}
@@ -562,10 +575,14 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 			resultsByID[call.ToolUseID] = res
 		}
 
-		// Persist all completed tool_results (in original toolCalls order).
+		// Persist all completed tool_results (in original toolCalls order) and propagate any CBAC markings.
 		var resultBlocks []ContentBlock
 		for _, tc := range toolCalls {
 			if res, ok := resultsByID[tc.ToolUseID]; ok {
+				if ms := extractToolMarkings(res.ToolOutput); len(ms) > 0 {
+					turn.Markings = authz.UnionMarkings(turn.Markings, ms)
+					sess.Markings = authz.UnionMarkings(sess.Markings, ms)
+				}
 				resultBlocks = append(resultBlocks, res)
 			}
 		}
@@ -987,8 +1004,9 @@ func (rt *Runtime) DecideApproval(ctx context.Context, decider Caller, approvalI
 
 	// Resume the agent loop to generate the post-approval summary!
 	if asyncResume {
+		orgID := tenant.OrgFrom(ctx)
 		go func() {
-			rctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			rctx, cancel := context.WithTimeout(tenant.WithOrg(context.Background(), orgID), 2*time.Minute)
 			defer cancel()
 			_ = rt.runLoop(rctx, sess, decider)
 		}()
@@ -996,6 +1014,45 @@ func (rt *Runtime) DecideApproval(ctx context.Context, decider Caller, approvalI
 		_ = rt.runLoop(ctx, sess, decider)
 	}
 	return updated, execPayload, nil
+}
+
+// extractToolMarkings scans JSON tool responses (such as objects_context, get_object, or search_objects)
+// for any top-level or nested "markings": [...] string arrays so session/turn provenance never loses CBAC tags.
+func extractToolMarkings(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || (raw[0] != '{' && raw[0] != '[') {
+		return nil
+	}
+	var parsed any
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return nil
+	}
+	var collected []string
+	var walk func(v any, depth int)
+	walk = func(v any, depth int) {
+		if depth > 6 {
+			return
+		}
+		switch x := v.(type) {
+		case map[string]any:
+			if ms, ok := x["markings"].([]any); ok {
+				for _, item := range ms {
+					if s, ok := item.(string); ok && s != "" {
+						collected = append(collected, s)
+					}
+				}
+			}
+			for _, child := range x {
+				walk(child, depth+1)
+			}
+		case []any:
+			for _, child := range x {
+				walk(child, depth+1)
+			}
+		}
+	}
+	walk(parsed, 0)
+	return authz.NormalizeMarkings(collected)
 }
 
 // runSubagentTool spawns a depth-1 isolated child session inheriting the caller's exact OpenFGA identity

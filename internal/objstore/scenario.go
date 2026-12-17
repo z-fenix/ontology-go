@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // Scenario lifecycle statuses.
@@ -610,12 +611,13 @@ func (s *PGScenarioStore) CreateScenario(ctx context.Context, meta ScenarioMeta)
 	if meta.Status == "" {
 		meta.Status = ScenarioOpen
 	}
+	orgID := tenant.OrgFrom(ctx)
 	var approvedBy, commitRID *string
 	err := s.DB.QueryRow(ctx, `
-		INSERT INTO edits.scenario (scenario_id, ontology, base_ontology_ver, name, description, status, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO edits.scenario (org_id, scenario_id, ontology, base_ontology_ver, name, description, status, created_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		RETURNING created_at, updated_at, approved_by, commit_action_rid, committed_at`,
-		meta.ScenarioID, meta.Ontology, meta.BaseOntologyVer, meta.Name, meta.Description, meta.Status, meta.CreatedBy,
+		orgID, meta.ScenarioID, meta.Ontology, meta.BaseOntologyVer, meta.Name, meta.Description, meta.Status, meta.CreatedBy,
 	).Scan(&meta.CreatedAt, &meta.UpdatedAt, &approvedBy, &commitRID, &meta.CommittedAt)
 	if err != nil {
 		return nil, err
@@ -631,6 +633,7 @@ func (s *PGScenarioStore) CreateScenario(ctx context.Context, meta ScenarioMeta)
 
 // ListScenarios lists scenarios in ontology; when createdBy != "", filters to that creator.
 func (s *PGScenarioStore) ListScenarios(ctx context.Context, ontology, createdBy string) ([]ScenarioMeta, error) {
+	orgID := tenant.OrgFrom(ctx)
 	var (
 		rows pgx.Rows
 		err  error
@@ -640,15 +643,15 @@ func (s *PGScenarioStore) ListScenarios(ctx context.Context, ontology, createdBy
 			SELECT scenario_id, ontology, base_ontology_ver, name, description, status, created_by,
 			       approved_by, commit_action_rid, created_at, updated_at, committed_at
 			FROM edits.scenario
-			WHERE ontology = $1 AND created_by = $2
-			ORDER BY created_at DESC`, ontology, createdBy)
+			WHERE org_id = $1 AND ontology = $2 AND created_by = $3
+			ORDER BY created_at DESC`, orgID, ontology, createdBy)
 	} else {
 		rows, err = s.DB.Query(ctx, `
 			SELECT scenario_id, ontology, base_ontology_ver, name, description, status, created_by,
 			       approved_by, commit_action_rid, created_at, updated_at, committed_at
 			FROM edits.scenario
-			WHERE ontology = $1
-			ORDER BY created_at DESC`, ontology)
+			WHERE org_id = $1 AND ontology = $2
+			ORDER BY created_at DESC`, orgID, ontology)
 	}
 	if err != nil {
 		return nil, err
@@ -684,11 +687,12 @@ func scanScenarioMeta(scan func(dest ...any) error) (ScenarioMeta, error) {
 
 // GetScenario loads scenario metadata, action log, and coalesced object/link overlays.
 func (s *PGScenarioStore) GetScenario(ctx context.Context, ontology, scenarioID string) (*ScenarioRecord, error) {
+	orgID := tenant.OrgFrom(ctx)
 	meta, err := scanScenarioMeta(s.DB.QueryRow(ctx, `
 		SELECT scenario_id, ontology, base_ontology_ver, name, description, status, created_by,
 		       approved_by, commit_action_rid, created_at, updated_at, committed_at
 		FROM edits.scenario
-		WHERE ontology = $1 AND scenario_id = $2`, ontology, scenarioID).Scan)
+		WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3`, orgID, ontology, scenarioID).Scan)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrScenarioNotFound
 	}
@@ -699,8 +703,8 @@ func (s *PGScenarioStore) GetScenario(ctx context.Context, ontology, scenarioID 
 	arows, err := s.DB.Query(ctx, `
 		SELECT seq, scenario_id, action_rid, action_type, actor_id, parameters::text, edits::text, planned_effects::text, created_at
 		FROM edits.scenario_action
-		WHERE scenario_id = $1
-		ORDER BY seq ASC`, scenarioID)
+		WHERE org_id = $1 AND scenario_id = $2
+		ORDER BY seq ASC`, orgID, scenarioID)
 	if err != nil {
 		return nil, err
 	}
@@ -732,7 +736,7 @@ func (s *PGScenarioStore) GetScenario(ctx context.Context, ontology, scenarioID 
 	orows, err := s.DB.Query(ctx, `
 		SELECT object_type, object_pk, base_version, sim_version, op, props_delta::text, full_props::text, deleted
 		FROM edits.scenario_object_overlay
-		WHERE scenario_id = $1`, scenarioID)
+		WHERE org_id = $1 AND scenario_id = $2`, orgID, scenarioID)
 	if err != nil {
 		return nil, err
 	}
@@ -759,8 +763,8 @@ func (s *PGScenarioStore) GetScenario(ctx context.Context, ontology, scenarioID 
 	lrows, err := s.DB.Query(ctx, `
 		SELECT link_type, from_pk, to_pk, op
 		FROM edits.scenario_link_overlay
-		WHERE scenario_id = $1
-		ORDER BY link_type, from_pk, to_pk`, scenarioID)
+		WHERE org_id = $1 AND scenario_id = $2
+		ORDER BY link_type, from_pk, to_pk`, orgID, scenarioID)
 	if err != nil {
 		return nil, err
 	}
@@ -789,9 +793,13 @@ func (s *PGScenarioStore) AppendScenarioAction(ctx context.Context, ontology, sc
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := tenant.ApplyTx(ctx, tx); err != nil {
+		return nil, err
+	}
 
+	orgID := tenant.OrgFrom(ctx)
 	var status string
-	err = tx.QueryRow(ctx, `SELECT status FROM edits.scenario WHERE ontology = $1 AND scenario_id = $2 FOR UPDATE`, ontology, scenarioID).Scan(&status)
+	err = tx.QueryRow(ctx, `SELECT status FROM edits.scenario WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3 FOR UPDATE`, orgID, ontology, scenarioID).Scan(&status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrScenarioNotFound
 	}
@@ -816,10 +824,10 @@ func (s *PGScenarioStore) AppendScenarioAction(ctx context.Context, ontology, sc
 	}
 	entry.ScenarioID = scenarioID
 	err = tx.QueryRow(ctx, `
-		INSERT INTO edits.scenario_action (scenario_id, action_rid, action_type, actor_id, parameters, edits, planned_effects)
-		VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb)
+		INSERT INTO edits.scenario_action (org_id, scenario_id, action_rid, action_type, actor_id, parameters, edits, planned_effects)
+		VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb)
 		RETURNING seq, created_at`,
-		scenarioID, entry.ActionRID, entry.ActionType, entry.ActorID, string(paramsJSON), string(editsJSON), string(effectsJSON),
+		orgID, scenarioID, entry.ActionRID, entry.ActionType, entry.ActorID, string(paramsJSON), string(editsJSON), string(effectsJSON),
 	).Scan(&entry.Seq, &entry.CreatedAt)
 	if err != nil {
 		return nil, err
@@ -836,8 +844,8 @@ func (s *PGScenarioStore) AppendScenarioAction(ctx context.Context, ontology, sc
 		}
 		_, err = tx.Exec(ctx, `
 			INSERT INTO edits.scenario_object_overlay
-				(scenario_id, object_type, object_pk, base_version, sim_version, op, props_delta, full_props, deleted, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, now())
+				(org_id, scenario_id, object_type, object_pk, base_version, sim_version, op, props_delta, full_props, deleted, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, now())
 			ON CONFLICT (scenario_id, object_type, object_pk) DO UPDATE SET
 				base_version = EXCLUDED.base_version,
 				sim_version  = EXCLUDED.sim_version,
@@ -846,7 +854,7 @@ func (s *PGScenarioStore) AppendScenarioAction(ctx context.Context, ontology, sc
 				full_props   = EXCLUDED.full_props,
 				deleted      = EXCLUDED.deleted,
 				updated_at   = now()`,
-			scenarioID, item.ObjectType, item.ObjectPK, item.BaseVersion, item.SimVersion,
+			orgID, scenarioID, item.ObjectType, item.ObjectPK, item.BaseVersion, item.SimVersion,
 			string(item.Op), string(deltaJSON), string(fullJSON), item.Deleted)
 		if err != nil {
 			return nil, err
@@ -855,17 +863,17 @@ func (s *PGScenarioStore) AppendScenarioAction(ctx context.Context, ontology, sc
 
 	for _, lov := range linkOverlays {
 		_, err = tx.Exec(ctx, `
-			INSERT INTO edits.scenario_link_overlay (scenario_id, link_type, from_pk, to_pk, op, updated_at)
-			VALUES ($1, $2, $3, $4, $5, now())
+			INSERT INTO edits.scenario_link_overlay (org_id, scenario_id, link_type, from_pk, to_pk, op, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, now())
 			ON CONFLICT (scenario_id, link_type, from_pk, to_pk) DO UPDATE SET
 				op = EXCLUDED.op, updated_at = now()`,
-			scenarioID, lov.LinkType, lov.FromPK, lov.ToPK, string(lov.Op))
+			orgID, scenarioID, lov.LinkType, lov.FromPK, lov.ToPK, string(lov.Op))
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	if _, err := tx.Exec(ctx, `UPDATE edits.scenario SET updated_at = now() WHERE scenario_id = $1`, scenarioID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE edits.scenario SET updated_at = now() WHERE org_id = $1 AND scenario_id = $2`, orgID, scenarioID); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -876,6 +884,7 @@ func (s *PGScenarioStore) AppendScenarioAction(ctx context.Context, ontology, sc
 
 // UpdateScenarioStatus transitions status guarded by expectStatuses.
 func (s *PGScenarioStore) UpdateScenarioStatus(ctx context.Context, ontology, scenarioID string, expectStatuses []string, newStatus, approvedBy, commitActionRID string) (*ScenarioMeta, error) {
+	orgID := tenant.OrgFrom(ctx)
 	var appPtr, cidPtr *string
 	if approvedBy != "" {
 		appPtr = &approvedBy
@@ -885,18 +894,18 @@ func (s *PGScenarioStore) UpdateScenarioStatus(ctx context.Context, ontology, sc
 	}
 	meta, err := scanScenarioMeta(s.DB.QueryRow(ctx, `
 		UPDATE edits.scenario
-		SET status = $3,
-		    approved_by = COALESCE($4, approved_by),
-		    commit_action_rid = COALESCE($5, commit_action_rid),
+		SET status = $4,
+		    approved_by = COALESCE($5, approved_by),
+		    commit_action_rid = COALESCE($6, commit_action_rid),
 		    updated_at = now(),
-		    committed_at = CASE WHEN $3 = 'COMMITTED' THEN now() ELSE committed_at END
-		WHERE ontology = $1 AND scenario_id = $2 AND status = ANY($6::text[])
+		    committed_at = CASE WHEN $4 = 'COMMITTED' THEN now() ELSE committed_at END
+		WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3 AND status = ANY($7::text[])
 		RETURNING scenario_id, ontology, base_ontology_ver, name, description, status, created_by,
 		          approved_by, commit_action_rid, created_at, updated_at, committed_at`,
-		ontology, scenarioID, newStatus, appPtr, cidPtr, expectStatuses).Scan)
+		orgID, ontology, scenarioID, newStatus, appPtr, cidPtr, expectStatuses).Scan)
 	if errors.Is(err, pgx.ErrNoRows) {
 		var cur string
-		cerr := s.DB.QueryRow(ctx, `SELECT status FROM edits.scenario WHERE ontology = $1 AND scenario_id = $2`, ontology, scenarioID).Scan(&cur)
+		cerr := s.DB.QueryRow(ctx, `SELECT status FROM edits.scenario WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3`, orgID, ontology, scenarioID).Scan(&cur)
 		if errors.Is(cerr, pgx.ErrNoRows) {
 			return nil, ErrScenarioNotFound
 		}
@@ -913,17 +922,18 @@ func (s *PGScenarioStore) UpdateScenarioStatus(ctx context.Context, ontology, sc
 
 // UpdateScenarioBaseVersion advances base_ontology_ver after explicit user confirmation.
 func (s *PGScenarioStore) UpdateScenarioBaseVersion(ctx context.Context, ontology, scenarioID string, expectVer, newVer int64) (*ScenarioMeta, error) {
+	orgID := tenant.OrgFrom(ctx)
 	meta, err := scanScenarioMeta(s.DB.QueryRow(ctx, `
 		UPDATE edits.scenario
-		SET base_ontology_ver = $4, updated_at = now()
-		WHERE ontology = $1 AND scenario_id = $2 AND base_ontology_ver = $3
+		SET base_ontology_ver = $5, updated_at = now()
+		WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3 AND base_ontology_ver = $4
 		  AND status IN ('OPEN', 'PENDING_APPROVAL')
 		RETURNING scenario_id, ontology, base_ontology_ver, name, description, status, created_by,
 		          approved_by, commit_action_rid, created_at, updated_at, committed_at`,
-		ontology, scenarioID, expectVer, newVer).Scan)
+		orgID, ontology, scenarioID, expectVer, newVer).Scan)
 	if errors.Is(err, pgx.ErrNoRows) {
 		var cur string
-		cerr := s.DB.QueryRow(ctx, `SELECT status FROM edits.scenario WHERE ontology = $1 AND scenario_id = $2`, ontology, scenarioID).Scan(&cur)
+		cerr := s.DB.QueryRow(ctx, `SELECT status FROM edits.scenario WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3`, orgID, ontology, scenarioID).Scan(&cur)
 		if errors.Is(cerr, pgx.ErrNoRows) {
 			return nil, ErrScenarioNotFound
 		}

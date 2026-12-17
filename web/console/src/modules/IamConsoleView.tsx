@@ -7,7 +7,9 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldAlert,
   ShieldCheck,
+  Tag,
   Trash2,
   UserPlus,
 } from "lucide-react";
@@ -181,7 +183,30 @@ interface FgaTuple {
   object: string;
 }
 
-type IamSection = "users" | "orgs-groups" | "roles-grants" | "openfga" | "apps" | "providers" | "keys-sessions" | "audit";
+interface IamMarking {
+  id: string;
+  orgId: string;
+  category: string;
+  name: string;
+  displayName: string;
+  description: string;
+  color: string;
+  assignmentCount?: number;
+}
+
+interface IamMarkingAssignment {
+  markingId: string;
+  orgId: string;
+  subjectType: "user" | "group" | string;
+  subjectId: string;
+  subjectName?: string;
+  grantedBy?: string;
+  createdAt?: string;
+}
+
+type IamSection = "users" | "orgs-groups" | "roles-grants" | "markings" | "openfga" | "apps" | "providers" | "keys-sessions" | "audit";
+
+const MARKING_CATEGORIES = ["CLASSIFICATION", "COMPARTMENT", "EXPORT_CONTROL", "ORGANIZATION"] as const;
 
 const CLEARANCES = ["PUBLIC", "INTERNAL", "CONFIDENTIAL", "RESTRICTED"];
 
@@ -214,6 +239,18 @@ export function IamConsoleView({ session }: { session: SessionConfig }) {
   const [audits, setAudits] = useState<IamAudit[]>([]);
   const [fgaModel, setFgaModel] = useState<{ modelId: string; model: unknown } | null>(null);
   const [fgaTuples, setFgaTuples] = useState<FgaTuple[]>([]);
+  const [markings, setMarkings] = useState<IamMarking[]>([]);
+  const [selectedMarkingId, setSelectedMarkingId] = useState<string>("");
+  const [markingAssignments, setMarkingAssignments] = useState<IamMarkingAssignment[]>([]);
+  const [createMarkingOpen, setCreateMarkingOpen] = useState(false);
+  const [newMarking, setNewMarking] = useState({
+    category: "COMPARTMENT",
+    name: "",
+    displayName: "",
+    description: "",
+    color: "#2563EB",
+  });
+  const [assignForm, setAssignForm] = useState({ subjectType: "group", subjectId: "" });
 
   // Filters & Modals
   const [selectedDeptFilter, setSelectedDeptFilter] = useState<string>("");
@@ -276,12 +313,16 @@ export function IamConsoleView({ session }: { session: SessionConfig }) {
       setTemplates(tplRes.templates || []);
       setAudits(audRes.logs || []);
 
-      const [mdl, tups] = await Promise.all([
+      const [mdl, tups, mks] = await Promise.all([
         iamRequest<{ modelId: string; model: unknown }>(session, "/fga/model").catch(() => null),
         iamRequest<{ tuples: FgaTuple[] }>(session, "/fga/tuples").catch(() => ({ tuples: [] })),
+        iamRequest<{ markings: IamMarking[] }>(session, "/markings").catch(() => ({ markings: [] })),
       ]);
       if (mdl) setFgaModel(mdl);
       setFgaTuples(tups.tuples || []);
+      const mkList = mks.markings || [];
+      setMarkings(mkList);
+      setSelectedMarkingId((prev) => (prev && mkList.some((m) => m.id === prev) ? prev : mkList[0]?.id || ""));
     } catch (e) {
       setErrMsg(translateApiError(e, t));
     } finally {
@@ -292,6 +333,31 @@ export function IamConsoleView({ session }: { session: SessionConfig }) {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const loadMarkingAssignments = useCallback(
+    async (markingId: string) => {
+      if (!markingId) {
+        setMarkingAssignments([]);
+        return;
+      }
+      try {
+        const res = await iamRequest<{ assignments: IamMarkingAssignment[] }>(
+          session,
+          `/markings/${encodeURIComponent(markingId)}/assignments`,
+        );
+        setMarkingAssignments(res.assignments || []);
+      } catch {
+        setMarkingAssignments([]);
+      }
+    },
+    [session],
+  );
+
+  useEffect(() => {
+    if (section === "markings" && selectedMarkingId) {
+      void loadMarkingAssignments(selectedMarkingId);
+    }
+  }, [section, selectedMarkingId, loadMarkingAssignments]);
 
   const filteredUsers = users.filter((u) => {
     if (selectedDeptFilter && !(u.groups || []).includes(selectedDeptFilter)) return false;
@@ -356,6 +422,7 @@ export function IamConsoleView({ session }: { session: SessionConfig }) {
             {t("iam.groupAuthz")}
           </div>
           {navBtn("roles-grants", t("iam.navRolesGrants"), `${roles.length}/${grants.length}`)}
+          {navBtn("markings", t("iam.navMarkings"), markings.length)}
           {navBtn("openfga", t("iam.navOpenFga"), undefined, true)}
         </div>
 
@@ -762,6 +829,239 @@ export function IamConsoleView({ session }: { session: SessionConfig }) {
                           </tbody>
                         </table>
                       </div>
+                    </Card>
+                  </div>
+                </>
+              )}
+
+              {/* 2B. CBAC SECURITY MARKINGS */}
+              {section === "markings" && (
+                <>
+                  <div className="flex items-end justify-between gap-4 flex-wrap">
+                    <div>
+                      <h1 className="text-[17px] font-bold m-0 flex items-center gap-2">
+                        <ShieldAlert size={17} style={{ color: "var(--accent)" }} />
+                        {t("iam.markingsTitle")}
+                      </h1>
+                      <p className="text-[12.5px] mt-1 mb-0" style={{ color: "var(--text-muted)" }}>
+                        {t("iam.markingsSubtitle")}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Button icon={<RefreshCw size={13} className={loading ? "animate-spin" : ""} />} onClick={() => void loadAll()}>
+                        {t("common.refresh")}
+                      </Button>
+                      <Button variant="primary" icon={<Plus size={13} />} onClick={() => setCreateMarkingOpen(true)}>
+                        {t("iam.btnCreateMarking")}
+                      </Button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+                    <Card className="xl:col-span-7 overflow-hidden">
+                      <CardHeader
+                        title={
+                          <>
+                            <Tag size={14} style={{ color: "var(--accent)" }} />
+                            {t("iam.markingsListTitle", { count: markings.length })}
+                          </>
+                        }
+                        subtitle={t("iam.markingsListSub")}
+                      />
+                      <div className="overflow-x-auto">
+                        <table className="console-table">
+                          <thead>
+                            <tr>
+                              <th>{t("iam.colMarkingId")}</th>
+                              <th>{t("iam.colMarkingCategory")}</th>
+                              <th>{t("iam.colMarkingName")}</th>
+                              <th style={{ width: 92 }}>{t("iam.colMarkingBindings")}</th>
+                              <th style={{ width: 64 }} />
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {markings.length === 0 ? (
+                              <tr>
+                                <td colSpan={5} className="text-center py-8" style={{ color: "var(--text-muted)" }}>
+                                  {t("iam.noMarkings")}
+                                </td>
+                              </tr>
+                            ) : (
+                              markings.map((mk) => {
+                                const selected = mk.id === selectedMarkingId;
+                                return (
+                                  <tr
+                                    key={mk.id}
+                                    onClick={() => setSelectedMarkingId(mk.id)}
+                                    className="cursor-pointer transition-colors"
+                                    style={selected ? { background: "var(--accent-soft)" } : undefined}
+                                  >
+                                    <td>
+                                      <span className="inline-flex items-center gap-1.5 font-mono-num text-[12px] font-semibold">
+                                        <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ background: mk.color || "#2563EB" }} />
+                                        {mk.id}
+                                      </span>
+                                    </td>
+                                    <td>
+                                      <Badge tone={mk.category === "CLASSIFICATION" ? "red" : mk.category === "EXPORT_CONTROL" ? "amber" : "blue"}>
+                                        {t(`iam.markingCat_${mk.category}`, { defaultValue: mk.category })}
+                                      </Badge>
+                                    </td>
+                                    <td>
+                                      <div className="font-medium text-[12.5px]">{mk.displayName}</div>
+                                      {mk.description && (
+                                        <div className="text-[11.5px] truncate max-w-[260px]" style={{ color: "var(--text-muted)" }}>
+                                          {mk.description}
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="font-mono-num text-[12px]">{mk.assignmentCount ?? 0}</td>
+                                    <td>
+                                      <Button
+                                        size="xs"
+                                        variant="ghost"
+                                        icon={<Trash2 size={12} />}
+                                        onClick={async (ev) => {
+                                          ev.stopPropagation();
+                                          try {
+                                            await iamRequest(session, `/markings/${encodeURIComponent(mk.id)}`, { method: "DELETE" });
+                                            toast(t("iam.toastMarkingDeleted", { id: mk.id }), { tone: "warning" });
+                                            void loadAll();
+                                          } catch (e) {
+                                            toast(t("iam.toastOpFailed"), { tone: "danger", detail: translateApiError(e, t) });
+                                          }
+                                        }}
+                                      />
+                                    </td>
+                                  </tr>
+                                );
+                              })
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </Card>
+
+                    <Card className="xl:col-span-5 overflow-hidden">
+                      <CardHeader
+                        title={
+                          selectedMarkingId
+                            ? `${selectedMarkingId} · ${t("iam.markingsAssignmentsTitle", { count: markingAssignments.length })}`
+                            : t("iam.markingsAssignmentsTitle", { count: 0 })
+                        }
+                      />
+                      <CardBody className="flex flex-col gap-3">
+                        {!selectedMarkingId ? (
+                          <div className="py-8 text-center text-[12.5px]" style={{ color: "var(--text-muted)" }}>
+                            {t("iam.markingsSelectHint")}
+                          </div>
+                        ) : (
+                          <>
+                            <div className="grid grid-cols-12 gap-2 items-end">
+                              <div className="col-span-4">
+                                <FieldLabel>{t("iam.markingGrantSubjectType")}</FieldLabel>
+                                <Select
+                                  value={assignForm.subjectType}
+                                  onChange={(e) => setAssignForm({ subjectType: e.target.value, subjectId: "" })}
+                                  className="w-full"
+                                >
+                                  <option value="group">{t("iam.markingSubjectGroup")}</option>
+                                  <option value="user">{t("iam.markingSubjectUser")}</option>
+                                </Select>
+                              </div>
+                              <div className="col-span-5">
+                                <FieldLabel>{t("iam.markingGrantSubject")}</FieldLabel>
+                                <Select
+                                  value={assignForm.subjectId}
+                                  onChange={(e) => setAssignForm({ ...assignForm, subjectId: e.target.value })}
+                                  className="w-full"
+                                >
+                                  <option value="">—</option>
+                                  {assignForm.subjectType === "group"
+                                    ? groups.map((g) => (
+                                        <option key={g.id} value={g.id}>
+                                          {g.displayName} ({g.name})
+                                        </option>
+                                      ))
+                                    : users.map((u) => (
+                                        <option key={u.id} value={u.id}>
+                                          {u.displayName} ({u.username})
+                                        </option>
+                                      ))}
+                                </Select>
+                              </div>
+                              <div className="col-span-3">
+                                <Button
+                                  variant="primary"
+                                  className="w-full"
+                                  disabled={!assignForm.subjectId}
+                                  onClick={async () => {
+                                    try {
+                                      await iamRequest(session, `/markings/${encodeURIComponent(selectedMarkingId)}/assignments`, {
+                                        method: "POST",
+                                        body: { subjectType: assignForm.subjectType, subjectId: assignForm.subjectId },
+                                      });
+                                      toast(t("iam.toastMarkingAssigned", { id: selectedMarkingId }), { tone: "success" });
+                                      setAssignForm({ ...assignForm, subjectId: "" });
+                                      await Promise.all([loadAll(), loadMarkingAssignments(selectedMarkingId)]);
+                                    } catch (e) {
+                                      toast(t("iam.toastOpFailed"), { tone: "danger", detail: translateApiError(e, t) });
+                                    }
+                                  }}
+                                >
+                                  {t("iam.btnAssignMarking")}
+                                </Button>
+                              </div>
+                            </div>
+
+                            <div className="divide-y" style={{ borderColor: "var(--border-subtle)" }}>
+                              {markingAssignments.length === 0 ? (
+                                <div className="py-6 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
+                                  {t("iam.noMarkingAssignments")}
+                                </div>
+                              ) : (
+                                markingAssignments.map((a) => (
+                                  <div key={`${a.subjectType}:${a.subjectId}`} className="py-2 flex items-center justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-1.5">
+                                        <Badge tone={a.subjectType === "group" ? "blue" : "green"} className="px-1.5 py-0 text-[10px]">
+                                          {a.subjectType === "group" ? t("iam.markingSubjectGroup") : t("iam.markingSubjectUser")}
+                                        </Badge>
+                                        <span className="font-mono-num text-[12.5px] font-medium truncate">
+                                          {a.subjectName || a.subjectId}
+                                        </span>
+                                      </div>
+                                      <div className="text-[11px] font-mono-num mt-0.5" style={{ color: "var(--text-faint)" }}>
+                                        {a.subjectId}
+                                      </div>
+                                    </div>
+                                    <Button
+                                      size="xs"
+                                      variant="ghost"
+                                      onClick={async () => {
+                                        try {
+                                          const qs = new URLSearchParams({ subjectType: a.subjectType, subjectId: a.subjectId });
+                                          await iamRequest(
+                                            session,
+                                            `/markings/${encodeURIComponent(selectedMarkingId)}/assignments?${qs.toString()}`,
+                                            { method: "DELETE" },
+                                          );
+                                          toast(t("iam.toastMarkingRevoked"), { tone: "warning" });
+                                          await Promise.all([loadAll(), loadMarkingAssignments(selectedMarkingId)]);
+                                        } catch (e) {
+                                          toast(t("iam.toastOpFailed"), { tone: "danger", detail: translateApiError(e, t) });
+                                        }
+                                      }}
+                                    >
+                                      {t("iam.btnRevokeMarking")}
+                                    </Button>
+                                  </div>
+                                ))
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </CardBody>
                     </Card>
                   </div>
                 </>
@@ -1600,6 +1900,95 @@ export function IamConsoleView({ session }: { session: SessionConfig }) {
               <option value="">{t("iam.optInheritClearance")}</option>
               {CLEARANCES.map((c) => <option key={c} value={c}>{t("iam.optOverrideClearance", { level: resolveSensitivityLabel(c, locale) })}</option>)}
             </Select>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Create CBAC Marking Modal */}
+      <Modal
+        open={createMarkingOpen}
+        onClose={() => setCreateMarkingOpen(false)}
+        title={t("iam.modalCreateMarkingTitle")}
+        subtitle={t("iam.modalCreateMarkingSub")}
+        footer={
+          <>
+            <Button onClick={() => setCreateMarkingOpen(false)}>{t("common.cancel")}</Button>
+            <Button
+              variant="primary"
+              disabled={!newMarking.name.trim()}
+              onClick={async () => {
+                try {
+                  const res = await iamRequest<{ marking: IamMarking }>(session, "/markings", {
+                    method: "POST",
+                    body: newMarking,
+                  });
+                  toast(t("iam.toastMarkingCreated", { id: res.marking?.id || `${newMarking.category}:${newMarking.name}` }), {
+                    tone: "success",
+                  });
+                  setCreateMarkingOpen(false);
+                  setNewMarking({ category: "COMPARTMENT", name: "", displayName: "", description: "", color: "#2563EB" });
+                  await loadAll();
+                  if (res.marking?.id) setSelectedMarkingId(res.marking.id);
+                } catch (e) {
+                  toast(t("iam.toastCreateFailed"), { tone: "danger", detail: translateApiError(e, t) });
+                }
+              }}
+            >
+              {t("iam.btnCreateMarking")}
+            </Button>
+          </>
+        }
+      >
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <FieldLabel required>{t("iam.fieldMarkingCategory")}</FieldLabel>
+            <Select
+              value={newMarking.category}
+              onChange={(e) => setNewMarking({ ...newMarking, category: e.target.value })}
+              className="w-full"
+            >
+              {MARKING_CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {t(`iam.markingCat_${c}`)} ({c})
+                </option>
+              ))}
+            </Select>
+          </div>
+          <div>
+            <FieldLabel required>{t("iam.fieldMarkingCode")}</FieldLabel>
+            <Input
+              value={newMarking.name}
+              onChange={(e) => setNewMarking({ ...newMarking, name: e.target.value.toUpperCase() })}
+              className="w-full font-mono-num"
+              placeholder="LEGAL_HOLD"
+            />
+          </div>
+          <div>
+            <FieldLabel>{t("iam.fieldMarkingDisplay")}</FieldLabel>
+            <Input
+              value={newMarking.displayName}
+              onChange={(e) => setNewMarking({ ...newMarking, displayName: e.target.value })}
+              className="w-full"
+              placeholder={locale === "zh-CN" ? "法务合规隔离区" : "Legal Hold Compartment"}
+            />
+          </div>
+          <div>
+            <FieldLabel>{t("iam.fieldMarkingColor")}</FieldLabel>
+            <Input
+              value={newMarking.color}
+              onChange={(e) => setNewMarking({ ...newMarking, color: e.target.value })}
+              className="w-full font-mono-num"
+              placeholder="#2563EB"
+            />
+          </div>
+          <div className="col-span-2">
+            <FieldLabel>{t("iam.fieldMarkingDesc")}</FieldLabel>
+            <Textarea
+              rows={2}
+              value={newMarking.description}
+              onChange={(e) => setNewMarking({ ...newMarking, description: e.target.value })}
+              className="w-full"
+            />
           </div>
         </div>
       </Modal>

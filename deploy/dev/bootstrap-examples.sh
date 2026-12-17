@@ -145,7 +145,7 @@ INSERT INTO obj.enterprise_agent__service_ticket (
   '${SAMPLE_UUID}'::uuid, '${TICKET_CODE}', 'FIN',
   '跨部门费用归集口径差异核查', 'HIGH', 'OPEN', 'finance_zhang',
   '由双轨主键（UUIDv7 技术主键 + 业务规则流水号）自动生成的示例服务工单。'
-) ON CONFLICT ("_pk") DO NOTHING;
+) ON CONFLICT ("_org_id", "_pk") DO NOTHING;
 SQL
   echo "[examples-bootstrap] Seeded ServiceTicket ${SAMPLE_UUID} (${TICKET_CODE})."
 fi

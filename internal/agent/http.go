@@ -14,6 +14,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // Handler exposes the REST + resumable SSE HTTP API for agent-service (:8086).
@@ -62,8 +64,12 @@ func (h *Handler) requireAuth(fn authedHandler) http.HandlerFunc {
 			}
 			caller = Caller{
 				ID:            p.ID,
+				OrgID:         p.OrgID,
 				Kind:          p.Kind,
 				Groups:        p.Groups,
+				Roles:         p.Roles,
+				Clearance:     p.Clearance,
+				Markings:      p.Markings,
 				RawAuthHeader: r.Header.Get("Authorization"),
 				RawHeaders:    r.Header.Clone(),
 			}
@@ -73,15 +79,25 @@ func (h *Handler) requireAuth(fn authedHandler) http.HandlerFunc {
 				writeJSON(w, http.StatusUnauthorized, map[string]any{"errorCode": "UNAUTHENTICATED", "message": "authentication required"})
 				return
 			}
+			orgID, err := tenant.NormalizeOrgID(r.Header.Get(tenant.OrgHeader))
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_ORG", "message": err.Error()})
+				return
+			}
 			caller = Caller{
 				ID:            id,
+				OrgID:         orgID,
 				Kind:          strings.TrimSpace(r.Header.Get("X-Actor-Kind")),
 				Groups:        auth.SplitList(r.Header.Get("X-Actor-Groups")),
+				Roles:         auth.SplitList(r.Header.Get("X-Actor-Roles")),
+				Clearance:     strings.TrimSpace(r.Header.Get("X-Actor-Clearance")),
+				Markings:      auth.SplitList(r.Header.Get("X-Actor-Markings")),
 				RawAuthHeader: r.Header.Get("Authorization"),
 				RawHeaders:    r.Header.Clone(),
 			}
 		}
-		fn(w, r, caller)
+		ctx := tenant.WithOrg(r.Context(), caller.OrgID)
+		fn(w, r.WithContext(ctx), caller)
 	}
 }
 
@@ -101,7 +117,10 @@ func (h *Handler) capabilities(w http.ResponseWriter, r *http.Request, caller Ca
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"actor":         caller.ID,
+		"orgId":         tenant.OrgFrom(r.Context()),
 		"groups":        caller.Groups,
+		"roles":         caller.Roles,
+		"markings":      caller.Markings,
 		"models":        h.Runtime.Providers.AvailableModels(),
 		"skills":        skills,
 		"hooks":         hooks,
@@ -182,6 +201,10 @@ func (h *Handler) getSession(w http.ResponseWriter, r *http.Request, caller Call
 		writeJSON(w, http.StatusForbidden, map[string]any{"errorCode": "FORBIDDEN", "message": "cannot read another user's session"})
 		return
 	}
+	if !authz.SatisfiesMarkings(caller.Markings, sess.Markings) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"errorCode": "MARKING_REQUIRED", "message": "session contains CBAC markings not held by caller"})
+		return
+	}
 	msgs, _ := h.Runtime.Store.ListMessages(r.Context(), id)
 	turns, _ := h.Runtime.Store.ListTurns(r.Context(), id)
 	calls, _ := h.Runtime.Store.ListToolCalls(r.Context(), id)
@@ -248,6 +271,10 @@ func (h *Handler) streamEvents(w http.ResponseWriter, r *http.Request, caller Ca
 	}
 	if sess.ActorID != caller.ID && !caller.HasGroup("auditors") && !caller.HasGroup("approvers") && !caller.HasGroup("sys_admin") {
 		writeJSON(w, http.StatusForbidden, map[string]any{"errorCode": "FORBIDDEN", "message": "cannot subscribe to another user's session"})
+		return
+	}
+	if !authz.SatisfiesMarkings(caller.Markings, sess.Markings) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"errorCode": "MARKING_REQUIRED", "message": "session contains CBAC markings not held by caller"})
 		return
 	}
 	var afterID int64

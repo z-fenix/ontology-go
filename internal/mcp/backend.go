@@ -20,9 +20,13 @@ import (
 var forwardedHeaders = []string{
 	"Authorization",
 	"X-Actor",
+	"X-Org-Id",
 	"X-Actor-Kind",
 	"X-On-Behalf-Of",
 	"X-Actor-Groups",
+	"X-Actor-Roles",
+	"X-Actor-Clearance",
+	"X-Actor-Markings",
 	"X-Onto-Scenario",
 	"X-Onto-Consistency",
 }

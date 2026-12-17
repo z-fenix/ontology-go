@@ -17,7 +17,7 @@ INSERT INTO obj.enterprise_agent__model_binding (
    'MB-EXT-APPROVED', '已批准外部多语种模型（仅限 L1/L2）', 'External Approved Gateway', 'gpt-4o-mini-2026-verified',
    '外部受控网关（L3/L4 硬阻断）', '', true, 'L2_INTERNAL', 'ACTIVE',
    '涉及 L3/L4 数据或服务故障时自动阻断外发并降级为确定性规则与标准库检索', 'sys_admin_lin', 8000.00)
-ON CONFLICT ("_pk") DO UPDATE SET "status" = EXCLUDED."status", "_deleted" = false;
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET "status" = EXCLUDED."status", "_deleted" = false;
 
 -- 2. Workbench Apps (U03 / U04 / A04)
 INSERT INTO obj.enterprise_agent__workbench_app (
@@ -38,7 +38,7 @@ INSERT INTO obj.enterprise_agent__workbench_app (
    '美加医康', '李婷（问卷业务负责人）', 'v1.0.1', 'ACTIVE', 'L3_SENSITIVE',
    'L3 敏感客户资料：答案与原始底稿权限分离，主体不符/冲突/过期/缺译文均留空转人工，平台不替用户对外发送。',
    'MB-INTRANET-V1', '支持下载 2 工作表中英文客户问卷模板（含公式格/合并格/已有填值）一键实测 T11–T19。', 24)
-ON CONFLICT ("_pk") DO UPDATE SET "status" = EXCLUDED."status", "_deleted" = false;
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET "status" = EXCLUDED."status", "_deleted" = false;
 
 -- 3. Template Mappings (F02 / A05 / U20)
 INSERT INTO obj.enterprise_agent__template_mapping (
@@ -54,7 +54,7 @@ INSERT INTO obj.enterprise_agent__template_mapping (
    'TPL-QST-BILINGUAL-V1', '客户质量与产能双语调查表标准模板 v1', 'QUESTIONNAIRE', 1, 1,
    'No|Question|Answer (多工作表)', true, 'app_admin_sun', 'PUBLISHED',
    '{"periodCol":"No","workshopCol":"Sheet","productCodeCol":"Question","batchNoCol":"Answer","quantityCol":"","unitCol":""}'::jsonb)
-ON CONFLICT ("_pk") DO UPDATE SET "status" = EXCLUDED."status", "_deleted" = false;
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET "status" = EXCLUDED."status", "_deleted" = false;
 
 -- 4. Controlled Reconciliation Rules (F04 / A06 / U07 / T05 / T07)
 INSERT INTO obj.enterprise_agent__reconciliation_rule (
@@ -81,7 +81,7 @@ INSERT INTO obj.enterprise_agent__reconciliation_rule (
    '同键多行直接标为无法核对并要求人工复核', '逐行比对',
    '专项审计复核（用于验证 T05 切换规则重核）', 'app_admin_sun', 'reviewer_chen',
    'PRD T05 规则：禁止同键合并，P003 两行拆单触发复核。')
-ON CONFLICT ("_pk") DO UPDATE SET "status" = EXCLUDED."status", "_deleted" = false;
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET "status" = EXCLUDED."status", "_deleted" = false;
 
 -- 5. Knowledge Bases (06 / U15 / A07)
 INSERT INTO obj.enterprise_agent__knowledge_base (
@@ -97,7 +97,7 @@ INSERT INTO obj.enterprise_agent__knowledge_base (
    'KB-DEPT-QA', '质量与供应链部门专业知识库', 'DEPARTMENT', '质量管理部',
    'kb_admin_zhao', 'reviewer_chen', '美加医康与质量审核组授权可见',
    'MEIJIA_MED', '按体系变更随时送审发布')
-ON CONFLICT ("_pk") DO UPDATE SET "kb_name" = EXCLUDED."kb_name", "_deleted" = false;
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET "kb_name" = EXCLUDED."kb_name", "_deleted" = false;
 
 -- 6. Bilingual Standard Knowledge Entries (K01 / P02 / T11 / T12 / T16)
 INSERT INTO obj.enterprise_agent__knowledge_entry (
@@ -163,7 +163,7 @@ INSERT INTO obj.enterprise_agent__knowledge_entry (
    '《冷链偏差管理 SOP v2》§4.3', NULL,
    '质量管理部', 'kb_admin_zhao', 'reviewer_chen', '全员授权可引用', true,
    '2026-01-01', '2027-12-31', 'PUBLISHED', 2, '', '2026 冷链响应时效升级为 24 小时')
-ON CONFLICT ("_pk") DO UPDATE SET
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET
   "status" = EXCLUDED."status",
   "approved_en" = EXCLUDED."approved_en",
   "_deleted" = false;
@@ -201,7 +201,7 @@ INSERT INTO obj.enterprise_agent__workbench_task (
    '2026-11-01', false,
    '{"workshops":"一车间(齐备), 二车间(齐备)","missingFiles":"","environmentNote":"企业内网隔离环境","externalCallUsed":false}'::jsonb,
    '{"runCount":2,"retryCount":1,"totalCostCny":4.25,"savedMinutes":110}'::jsonb)
-ON CONFLICT ("_pk") DO UPDATE SET
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET
   "status" = EXCLUDED."status",
   "current_step" = EXCLUDED."current_step",
   "_deleted" = false;
@@ -228,7 +228,7 @@ INSERT INTO obj.enterprise_agent__task_run (
    'RUN-EXP-002', 'TASK-FIN-EXPIRED', 2, 'RETRY', 'SUCCEEDED', 1, 'MB-INTRANET-V1', 1.85,
    'finance_zhang', '2026-10-02T08:15:00Z', '2026-10-02T08:15:11Z',
    '{"filesRead":"inbound_2026_09.xlsx; consumption_2026_09.xlsx","searchScope":"RULE-FIN-STD-V1 v1","citedEntries":"","modelFields":"","serviceEnv":"企业内网（重试成本计入原任务不重复计量）"}'::jsonb)
-ON CONFLICT ("_pk") DO UPDATE SET "status" = EXCLUDED."status", "_deleted" = false;
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET "status" = EXCLUDED."status", "_deleted" = false;
 
 -- 9. Financial Reconciliation Items (PRD F06 + T02–T07 + T10)
 INSERT INTO obj.enterprise_agent__reconciliation_item (
@@ -304,7 +304,7 @@ INSERT INTO obj.enterprise_agent__reconciliation_item (
    '差额 +3 kg，即便切换至容差=2 规则仍因严格大于容差而报数量差异。',
    'PENDING', '', '', 1, 1, 1,
    '{"inboundDetail":"inbound_2026_11.xlsx 第13行: 103 kg","consumptionDetail":"consumption_2026_11.xlsx 第10行: 100 kg","calcFormula":"103 - 100 = +3 kg","rawNote":"T07 严格大于容差测试"}'::jsonb)
-ON CONFLICT ("_pk") DO UPDATE SET "review_status" = EXCLUDED."review_status", "_deleted" = false;
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET "review_status" = EXCLUDED."review_status", "_deleted" = false;
 
 -- 10. Customer Questionnaire Items (PRD W01–W05 + T11–T16)
 INSERT INTO obj.enterprise_agent__question_item (
@@ -360,7 +360,7 @@ INSERT INTO obj.enterprise_agent__question_item (
    'Meijia Medtech annual approved GMP production capacity is 120 million units (FY2026 externally approved statement).',
    '', 'KE-001', 3, 'KE-001 v3 · 《2026年生产产能统计核准摘要》§3.2',
    'CELL_BLOCKED', 'T13：目标格 C4:D4 为复杂合并区域，无法可靠直接回填，已标记采用问答对照表并提示人工回填。', 'PENDING', '', 'MAPPING_SHEET_FALLBACK')
-ON CONFLICT ("_pk") DO UPDATE SET "review_status" = EXCLUDED."review_status", "_deleted" = false;
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET "review_status" = EXCLUDED."review_status", "_deleted" = false;
 
 -- 11. Scoped Single-Question Collaboration Request (C01 / T14)
 INSERT INTO obj.enterprise_agent__collaboration_request (
@@ -373,7 +373,7 @@ INSERT INTO obj.enterprise_agent__collaboration_request (
    'Does the facility hold ISO 13485 quality certification?',
    '【仅共享单题上下文】客户主体：MEIJIA_MED；目标语言：英文；现有中文核准口径：已通过 ISO 13485:2016 认证，请质量部核对并提供正式英文表述及证书编号依据。（整份客户问卷与其他 7 题对协作人不可见）',
    'sales_li', 'collab_wang', '质量管理部', 'OPEN', '2026-12-16T10:15:00Z', '2026-12-16T10:15:00Z')
-ON CONFLICT ("_pk") DO UPDATE SET "status" = EXCLUDED."status", "_deleted" = false;
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET "status" = EXCLUDED."status", "_deleted" = false;
 
 -- 12. Pending Knowledge Proposals (K02 / C02 / A09 / A14 / T15)
 INSERT INTO obj.enterprise_agent__knowledge_proposal (
@@ -389,7 +389,7 @@ INSERT INTO obj.enterprise_agent__knowledge_proposal (
    'Meijia Medtech manufacturing site is certified to ISO 13485:2016 (Certificate No. CN-13485-2026, valid through June 2027).',
    '《ISO 13485 认证证书扫描件摘要 2026》', '2026-12-16', '2027-06-30',
    'kb_admin_zhao', 'PENDING_APPROVAL', '2026-12-16T10:30:00Z')
-ON CONFLICT ("_pk") DO UPDATE SET "status" = EXCLUDED."status", "_deleted" = false;
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET "status" = EXCLUDED."status", "_deleted" = false;
 
 -- 13. Retention Policies (D03 / A15 / T20)
 INSERT INTO obj.enterprise_agent__retention_policy (
@@ -405,7 +405,7 @@ INSERT INTO obj.enterprise_agent__retention_policy (
    'POL-TASK-RESULT', '普通任务结果', 180, 15, '到期前提醒；正式交付物按企业业务归档制度执行', '保留任务号、确认人与成本统计', true),
   ('POL-KB-AUDIT', 'ri.enterprise_agent.retention_policy.POL-KB-AUDIT', 1, false, now(),
    'POL-KB-AUDIT', '正式知识与审计记录', 0, 0, '独立永久管理（知识保留历史版本链，审计独立留存）', '100% 审计可追溯', true)
-ON CONFLICT ("_pk") DO UPDATE SET "retention_days" = EXCLUDED."retention_days", "_deleted" = false;
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET "retention_days" = EXCLUDED."retention_days", "_deleted" = false;
 
 -- 14. In-App Notifications (02 / U19 / T17)
 INSERT INTO obj.enterprise_agent__workbench_notification (
@@ -429,7 +429,7 @@ INSERT INTO obj.enterprise_agent__workbench_notification (
    'NTC-004', 'reviewer_chen', 'TASK_DONE', '待审批事项：知识修订 PROP-001 与双试点任务复核',
    '您有 1 项知识发布申请（PROP-001）与 2 项待复核交付任务，请进入审核工作区逐项确认。',
    'WorkbenchTask', 'TASK-FIN-202611', false, '2026-12-16T10:35:00Z')
-ON CONFLICT ("_pk") DO UPDATE SET "is_read" = EXCLUDED."is_read", "_deleted" = false;
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET "is_read" = EXCLUDED."is_read", "_deleted" = false;
 
 -- 15. Organization & 6-Role User Directory (P01 / A02 / A03 / T17)
 INSERT INTO obj.enterprise_agent__user_directory (
@@ -465,4 +465,4 @@ INSERT INTO obj.enterprise_agent__user_directory (
    'sys_admin_lin', '林涛（系统管理员）', '信息化部', 'SYS_ADMIN', 'sys_admin,auditors',
    '', '', false, true,
    'P01/T17 典型角色：管理组织、角色权限（含 OpenFGA 授/撤权）、数据策略与审计日志；默认不可读取业务任务正文与生产原件！')
-ON CONFLICT ("_pk") DO UPDATE SET "active" = EXCLUDED."active", "_deleted" = false;
+ON CONFLICT ("_org_id", "_pk") DO UPDATE SET "active" = EXCLUDED."active", "_deleted" = false;

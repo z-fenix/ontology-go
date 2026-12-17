@@ -239,6 +239,7 @@ func (s *Service) resolveTypesVisMap(ctx context.Context, c Caller, ont *spec.Co
 // SetStore (*objstore.Store), it compiles a single UNION ALL query with exact cross-type ORDER BY;
 // otherwise it falls back to per-type scatter pagination.
 func (s *Service) InterfaceSearch(ctx context.Context, c Caller, iface string, req SearchRequest) (*Page, error) {
+	ctx = callerCtx(ctx, c)
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
 		return nil, err
@@ -329,6 +330,7 @@ func (s *Service) InterfaceSearch(ctx context.Context, c Caller, iface string, r
 // InterfaceAggregate aggregates across all object types implementing iface, supporting cross-type
 // GroupBy and weighted averages via SQL UNION ALL when backed by a SetStore.
 func (s *Service) InterfaceAggregate(ctx context.Context, c Caller, iface string, req AggregateRequest) (*AggregateResult, error) {
+	ctx = callerCtx(ctx, c)
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
 		return nil, err

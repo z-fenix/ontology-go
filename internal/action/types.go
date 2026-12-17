@@ -21,11 +21,14 @@ const (
 // Actor is the authenticated caller.
 type Actor struct {
 	ID            string
+	OrgID         string
 	Kind          ActorKind
 	OnBehalfOf    string // required for agents (the user the agent acts for)
 	Groups        []string
-	Clearance     string // live sensitivity clearance from IAM RuntimePolicy / JWT claim
-	RawAuthHeader string // verified Authorization header forwarded to remote OSDK callbacks
+	Roles         []string
+	Clearance     string   // live sensitivity clearance from IAM RuntimePolicy / JWT claim
+	Markings      []string // live multi-dimensional CBAC Markings held by the caller
+	RawAuthHeader string   // verified Authorization header forwarded to remote OSDK callbacks
 }
 
 // Mode selects apply vs validate-only.

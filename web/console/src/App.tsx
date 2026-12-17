@@ -27,6 +27,8 @@ export function App() {
   const [authErr, setAuthErr] = useState<string>("");
   const [userClearance, setUserClearance] = useState<string>("INTERNAL");
   const [userDisplayName, setUserDisplayName] = useState<string>("");
+  const [userOrgId, setUserOrgId] = useState<string>("default");
+  const [userMarkings, setUserMarkings] = useState<string[]>([]);
   const [healthRatio, setHealthRatio] = useState<{ ok: number; total: number }>({ ok: 6, total: 6 });
 
   const [session, setSession] = useState<SessionConfig>(() => ({
@@ -48,6 +50,8 @@ export function App() {
         if (!cancelled && s) {
           setUserClearance(s.user.clearance || "INTERNAL");
           setUserDisplayName(s.user.name || s.user.sub);
+          setUserOrgId(s.user.org_id || s.user.org || "default");
+          setUserMarkings(s.user.markings || []);
           setSession((prev) => ({
             ...prev,
             actor: s.user.sub,
@@ -118,6 +122,8 @@ export function App() {
       session={session}
       userClearance={userClearance}
       userDisplayName={userDisplayName}
+      userOrgId={userOrgId}
+      userMarkings={userMarkings}
       onUpdateSession={(next) => {
         if (next.ontology !== session.ontology) {
           setExplorerTypeHint("");
@@ -133,6 +139,8 @@ export function App() {
             setAuthErr("");
             setUserClearance(s.user.clearance || "INTERNAL");
             setUserDisplayName(s.user.name || s.user.sub);
+            setUserOrgId(s.user.org_id || s.user.org || "default");
+            setUserMarkings(s.user.markings || []);
             setSession((prev) => ({
               ...prev,
               actor: s.user.sub,

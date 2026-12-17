@@ -1,5 +1,16 @@
 {{- $root := . -}}
 {{- $fullname := include "ontology.fullname" . -}}
+{{- $iam := index .Values.components "iam" -}}
+{{- $iamInternal := "" -}}
+{{- if and $iam $iam.enabled -}}
+{{- $iamInternal = printf "http://%s-iam:%v" $fullname $iam.port -}}
+{{- end -}}
+{{- $iamPublic := default $iamInternal .Values.security.iamPublicUrl -}}
+{{- $oms := index .Values.components "oms" -}}
+{{- $query := index .Values.components "query" -}}
+{{- $api := index .Values.components "action-api" -}}
+{{- $wb := index .Values.components "workbench" -}}
+{{- $agent := index .Values.components "agent" -}}
 {{- range $name, $c := .Values.components }}
 {{- if $c.enabled }}
 {{- $hpa := default (dict) $c.autoscaling }}
@@ -55,6 +66,52 @@ spec:
             {{- if $c.port }}
             - name: ONTO_SERVER_ADDR
               value: {{ printf ":%v" $c.port | quote }}
+            {{- end }}
+            {{- if $c.callbackPort }}
+            - name: ONTO_FUNCTION_CALLBACK_ADDR
+              value: {{ printf ":%v" $c.callbackPort | quote }}
+            - name: ONTO_FUNCTION_CALLBACK_URL
+              value: {{ printf "http://%s-%s:%v" $fullname $name $c.callbackPort | quote }}
+            {{- end }}
+            {{- if $root.Values.security.allowAnyOntology }}
+            - name: ONTO_ALLOW_ANY_ONTOLOGY
+              value: "true"
+            {{- end }}
+            - name: ONTO_OIDC_REQUIRE_ORG
+              value: {{ $root.Values.security.requireOrgClaim | quote }}
+            - name: ONTO_STRICT_RLS
+              value: {{ $root.Values.security.strictRls | quote }}
+            {{- if $iamInternal }}
+            - name: ONTO_IAM_URL
+              value: {{ $iamInternal | quote }}
+            - name: ONTO_OIDC_JWKS_URL
+              value: {{ printf "%s/.well-known/jwks.json" $iamInternal | quote }}
+            {{- end }}
+            {{- if $iamPublic }}
+            - name: ONTO_IAM_PUBLIC_URL
+              value: {{ $iamPublic | quote }}
+            {{- end }}
+            {{- if and (eq $name "agent") $wb $wb.enabled }}
+            - name: ONTO_WORKBENCH_URL
+              value: {{ printf "http://%s-workbench:%v" $fullname $wb.port | quote }}
+            {{- end }}
+            {{- if and (eq $name "workbench") $agent $agent.enabled }}
+            - name: ONTO_AGENT_URL
+              value: {{ printf "http://%s-agent:%v" $fullname $agent.port | quote }}
+            {{- end }}
+            {{- if and (or (eq $name "action-api") (eq $name "query") (eq $name "workbench") (eq $name "indexer")) $root.Values.storage.s3.endpoint }}
+            - name: ONTO_S3_ENDPOINT
+              value: {{ $root.Values.storage.s3.endpoint | quote }}
+            {{- if $root.Values.storage.s3.publicEndpoint }}
+            - name: ONTO_S3_PUBLIC_ENDPOINT
+              value: {{ $root.Values.storage.s3.publicEndpoint | quote }}
+            {{- end }}
+            - name: ONTO_S3_BUCKET
+              value: {{ $root.Values.storage.s3.bucket | quote }}
+            - name: ONTO_S3_REGION
+              value: {{ $root.Values.storage.s3.region | quote }}
+            - name: ONTO_S3_PATH_STYLE
+              value: {{ $root.Values.storage.s3.pathStyle | quote }}
             {{- end }}
             {{- with $root.Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
