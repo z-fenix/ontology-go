@@ -1,14 +1,39 @@
 actionType:
   apiName: rerouteShipment
-  displayName: Reroute Shipment
-  description: Switches carrier or transport mode (e.g., OCEAN to AIR_FREIGHT) on a delayed shipment to cut ETA and delay hours.
+  displayName: 货运单改线转运
+  description: 变更延误运单的运输方式（如海运改空运）与承运商，压缩预计到达时间
+  i18n:
+    zh-CN:
+      displayName: 货运单改线转运
+      description: 变更延误运单的运输方式与承运商，缩短延误与预计到达时长
+    en-US:
+      displayName: Reroute Shipment
+      description: Switch carrier or transport mode on a delayed shipment to cut ETA and delay hours
   actionLog: true
   parameters:
-    shipment:      { type: objectRef<Shipment>, required: true }
-    transportMode: { type: string, valueType: TransportMode, required: true }
-    carrierName:   { type: string, required: true }
-    newDelayHours: { type: integer, required: true, constraints: { min: 0 } }
-    newEtaHours:   { type: integer, required: true, constraints: { min: 1 } }
+    shipment:
+      type: objectRef<Shipment>
+      required: true
+      i18n: { zh-CN: { displayName: 目标运单 }, en-US: { displayName: Shipment } }
+    transportMode:
+      type: string
+      valueType: TransportMode
+      required: true
+      i18n: { zh-CN: { displayName: 新运输方式 }, en-US: { displayName: Transport Mode } }
+    carrierName:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 新承运商 }, en-US: { displayName: Carrier Name } }
+    newDelayHours:
+      type: integer
+      required: true
+      constraints: { min: 0 }
+      i18n: { zh-CN: { displayName: 新延误时长 (小时) }, en-US: { displayName: New Delay Hours } }
+    newEtaHours:
+      type: integer
+      required: true
+      constraints: { min: 1 }
+      i18n: { zh-CN: { displayName: 新预计到达 (小时) }, en-US: { displayName: New ETA Hours } }
   submissionCriteria:
     - expr: 'shipment.status != "DELIVERED"'
       message: Delivered shipments cannot be rerouted

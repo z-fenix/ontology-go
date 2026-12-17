@@ -9,8 +9,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/acme/ontology/pkg/functionsdk"
 )
 
@@ -44,13 +42,12 @@ func groundAircraft(ctx context.Context, req *functionsdk.Request) ([]functionsd
 			Changes:         map[string]any{"priority": int64(1)},
 		})
 	}
-	id := "WO-" + uuid.NewString()
 	edits = append(edits, functionsdk.Edit{
 		Op:   functionsdk.OpCreate,
 		Type: "WorkOrder",
-		PK:   id,
+		PK:   "@auto",
 		Changes: map[string]any{
-			"workOrderId": id,
+			"workOrderId": "@auto",
 			"summary":     "停场检查：" + reason,
 			"status":      "OPEN",
 			"priority":    int64(1),

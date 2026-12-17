@@ -1,0 +1,73 @@
+codeRules:
+  - apiName: shipmentCode
+    displayName: 货运单编号
+    description: 按起运仓库独立计数、按月重置的供应链发运单编号（SHP-{originWarehouseId}-{YYYYMM}-0001）
+    i18n:
+      zh-CN:
+        displayName: 货运单编号
+        description: 按起运仓库独立计数、按月重置的供应链发运单编号（SHP-{originWarehouseId}-{YYYYMM}-0001）
+      en-US:
+        displayName: Shipment Code
+        description: Warehouse-scoped monthly-reset shipment code (SHP-{originWarehouseId}-{YYYYMM}-0001)
+    resetPolicy: MONTHLY
+    timezone: Asia/Shanghai
+    scopeFields: [originWarehouseId]
+    segments:
+      - kind: const
+        value: "SHP-"
+      - kind: field
+        field: originWarehouseId
+        upper: true
+        default: "HUB"
+      - kind: const
+        value: "-"
+      - kind: date
+        format: YYYYMM
+      - kind: const
+        value: "-"
+      - kind: seq
+        width: 4
+
+  - apiName: supplyOrderCode
+    displayName: 供应订单编号
+    description: 按月重置的供应链需求订单流水号（SO-YYYYMM-0001）
+    i18n:
+      zh-CN:
+        displayName: 供应订单编号
+        description: 按月重置的供应链需求订单流水号（SO-YYYYMM-0001）
+      en-US:
+        displayName: Supply Order Code
+        description: Monthly-reset supply order serial number (SO-YYYYMM-0001)
+    resetPolicy: MONTHLY
+    timezone: Asia/Shanghai
+    segments:
+      - kind: const
+        value: "SO-"
+      - kind: date
+        format: YYYYMM
+      - kind: const
+        value: "-"
+      - kind: seq
+        width: 4
+
+  - apiName: supplyAlertCode
+    displayName: 断链预警编号
+    description: 按日重置的供应链异常告警流水号（ALT-YYYYMMDD-0001）
+    i18n:
+      zh-CN:
+        displayName: 断链预警编号
+        description: 按日重置的供应链异常告警流水号（ALT-YYYYMMDD-0001）
+      en-US:
+        displayName: Supply Alert Code
+        description: Daily-reset supply chain disruption alert code (ALT-YYYYMMDD-0001)
+    resetPolicy: DAILY
+    timezone: Asia/Shanghai
+    segments:
+      - kind: const
+        value: "ALT-"
+      - kind: date
+        format: YYYYMMDD
+      - kind: const
+        value: "-"
+      - kind: seq
+        width: 4

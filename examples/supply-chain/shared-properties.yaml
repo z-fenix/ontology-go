@@ -1,25 +1,38 @@
 sharedProperties:
   - apiName: geoLocation
-    displayName: Geo Location (WGS84)
-    description: Native PostGIS GEOGRAPHY(Point, 4326) coordinates for spatial search and map plotting.
+    displayName: 地理坐标 (WGS84)
+    description: 原生 PostGIS GEOGRAPHY(Point, 4326) 经纬度坐标，支持空间检索与地图可视化
+    i18n:
+      zh-CN: { displayName: 地理坐标 (WGS84), description: 原生 PostGIS 空间坐标点 }
+      en-US: { displayName: "Geo Location (WGS84)", description: "Native PostGIS GEOGRAPHY(Point, 4326) coordinates" }
     type: geopoint
     sensitivity: PUBLIC
 
   - apiName: operationalRegion
-    displayName: Operational Region
-    description: Global supply chain theater (APAC, EMEA, AMER).
+    displayName: 运营大区
+    description: 全球供应链运营战区（亚太 / 欧非中东 / 美洲）
+    i18n:
+      zh-CN: { displayName: 运营大区, description: 全球供应链运营战区 }
+      en-US: { displayName: "Operational Region", description: "Global supply chain theater (APAC, EMEA, AMER)" }
     type: string
     valueType: RegionCode
     sensitivity: PUBLIC
 
   - apiName: financialAmountUsd
-    displayName: Financial Amount (USD)
-    description: Sensitive commercial cost or revenue figure subject to finance clearance.
+    displayName: 财务金额 (USD)
+    description: 受财务权限等级管控的敏感成本或营收金额
+    i18n:
+      zh-CN: { displayName: 财务金额 (USD), description: 受密级管控的商业成本与金额 }
+      en-US: { displayName: Financial Amount (USD), description: Sensitive commercial cost or revenue figure }
     type: double
     sensitivity: CONFIDENTIAL
 
   - apiName: severityLevel
-    displayName: Severity Level
+    displayName: 严重等级
+    description: 异常与风险严重度分级
+    i18n:
+      zh-CN: { displayName: 严重等级, description: 供应链风险严重度分级 }
+      en-US: { displayName: Severity Level, description: Disruption severity classification }
     type: string
     valueType: AlertSeverity
     sensitivity: PUBLIC

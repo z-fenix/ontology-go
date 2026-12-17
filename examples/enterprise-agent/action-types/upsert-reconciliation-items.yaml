@@ -1,12 +1,12 @@
 actionType:
   apiName: upsertReconciliationItems
-  displayName: 写入财务核对明细项
+  displayName: 写入财务核对明细
   description: 将确定性财务核对引擎解析与比对后的明细项原子写入本体，并推进任务状态至待审核（严禁绕过 Action 写库）。
   actionLog: true
   parameters:
-    task:        { type: "objectRef<WorkbenchTask>", required: true }
-    itemsJson:   { type: string, required: true }
-    stepSummary: { type: string }
+    task: {type: "objectRef<WorkbenchTask>", required: true}
+    itemsJson: {type: string, required: true}
+    stepSummary: {type: string}
   function:
     runtime: enterprise_fn
     ref: upsertReconciliationItems
@@ -16,3 +16,10 @@ actionType:
   ai:
     exposeToAgents: false
     agentHint: Internal workbook ingestion action invoked by workbench-service after deterministic Excel parsing.
+  i18n:
+    zh-CN:
+      displayName: 写入财务核对明细
+      description: 将确定性财务核对引擎解析与比对后的明细项原子写入本体，并推进任务状态至待审核（严禁绕过 Action 写库）。
+    en-US:
+      displayName: Upsert Reconciliation Items
+      description: Upsert Reconciliation Items

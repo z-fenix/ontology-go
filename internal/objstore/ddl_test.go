@@ -128,3 +128,23 @@ func TestPostGISGeoPointDDLAndGiSTIndex(t *testing.T) {
 		t.Errorf("expected GiST spatial index on coords in %v", stmts)
 	}
 }
+
+func TestUUIDColumnAndPartialUniqueIndexDDL(t *testing.T) {
+	ont := loadExample(t)
+	ac := ont.ObjectTypes["Aircraft"]
+	ac.Properties["externalUuid"] = &spec.Property{APIName: "externalUuid", Type: spec.TypeRef{Base: spec.TUUID}}
+	ac.Properties["assetCode"] = &spec.Property{APIName: "assetCode", Type: spec.TypeRef{Base: spec.TString}, Unique: true, CodeRule: "assetCodeRule"}
+	ac.PropertyOrder = append(ac.PropertyOrder, "externalUuid", "assetCode")
+
+	stmts, err := GenerateDDL(ont)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acTbl := findStmt(stmts, `CREATE TABLE IF NOT EXISTS "obj"."mro__aircraft"`)
+	if !strings.Contains(acTbl, `"external_uuid" UUID`) {
+		t.Errorf("expected native UUID column, got:\n%s", acTbl)
+	}
+	if findStmt(stmts, `CREATE UNIQUE INDEX IF NOT EXISTS "ux_mro__aircraft_asset_code" ON "obj"."mro__aircraft" ("asset_code") WHERE NOT "_deleted"`) == "" {
+		t.Errorf("expected partial unique index on asset_code in %v", stmts)
+	}
+}

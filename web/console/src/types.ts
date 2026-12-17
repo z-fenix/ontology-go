@@ -3,6 +3,7 @@
 
 export type BaseType =
   | "string"
+  | "uuid"
   | "integer"
   | "long"
   | "double"
@@ -16,6 +17,78 @@ export type BaseType =
   | "array"
   | "struct";
 
+export interface LocalizedText {
+  displayName?: string;
+  description?: string;
+}
+
+export type I18nMap = Record<string, LocalizedText>;
+
+export type PKStrategyKind = "manual" | "uuidv7" | "ulid" | "snowflake" | "codeRule";
+
+export interface PrimaryKeyStrategy {
+  strategy: PKStrategyKind;
+  codeRule?: string;
+}
+
+export interface CodeSegment {
+  kind: "const" | "field" | "date" | "seq" | "rand" | "checksum" | string;
+  value?: string;
+  field?: string;
+  default?: string;
+  upper?: boolean;
+  maxLen?: number;
+  format?: string;
+  width?: number;
+  step?: number;
+  start?: number;
+}
+
+export interface CodeRule {
+  ontology?: string;
+  apiName: string;
+  displayName?: string;
+  description?: string;
+  i18n?: I18nMap;
+  resetPolicy: "NEVER" | "DAILY" | "MONTHLY" | "YEARLY" | string;
+  timezone?: string;
+  scopeFields?: string[];
+  segments: CodeSegment[];
+  enabled?: boolean;
+  source?: string;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export interface CodeRuleUsage {
+  objectType: string;
+  property: string;
+  primaryKey: boolean;
+}
+
+export interface SequenceWatermark {
+  ontology: string;
+  ruleName: string;
+  scopeKey: string;
+  periodKey: string;
+  currentVal: number;
+  updatedAt: string;
+}
+
+export interface CodeRuleView extends CodeRule {
+  usedBy: CodeRuleUsage[];
+  watermarks: SequenceWatermark[];
+}
+
+export interface CodeAllocateResult {
+  code: string;
+  ruleName: string;
+  scopeKey: string;
+  periodKey: string;
+  seqVal?: number;
+  preview?: boolean;
+}
+
 export interface TypeRef {
   base: BaseType;
   dim?: number;
@@ -27,6 +100,7 @@ export interface TypeRef {
 export interface Constraints {
   regex?: string;
   enum?: string[];
+  enumLabels?: Record<string, Record<string, string>>;
   min?: number;
   max?: number;
   minLength?: number;
@@ -53,8 +127,11 @@ export interface Property {
   apiName: string;
   displayName?: string;
   description?: string;
+  i18n?: I18nMap;
   type: TypeRef;
   required?: boolean;
+  unique?: boolean;
+  codeRule?: string;
   valueType?: string;
   sharedProperty?: string;
   constraints?: Constraints;
@@ -89,7 +166,9 @@ export interface ObjectType {
   apiName: string;
   displayName?: string;
   description?: string;
+  i18n?: I18nMap;
   primaryKey: string;
+  primaryKeyStrategy?: PrimaryKeyStrategy;
   titleProperty?: string;
   implements?: string[];
   properties: Record<string, Property>;
@@ -109,6 +188,8 @@ export interface LinkSide {
 export interface LinkType {
   rid?: string;
   apiName: string;
+  displayName?: string;
+  i18n?: I18nMap;
   from: LinkSide;
   to: LinkSide;
   foreignKey?: { on: string; property: string };
@@ -121,6 +202,7 @@ export interface InterfaceType {
   apiName: string;
   displayName?: string;
   description?: string;
+  i18n?: I18nMap;
   extends?: string[];
   properties: Record<string, Property>;
   propertyOrder: string[];
@@ -135,6 +217,9 @@ export interface ValueType {
 
 export interface ActionParam {
   apiName: string;
+  displayName?: string;
+  description?: string;
+  i18n?: I18nMap;
   type: { kind: "scalar" | "objectRef" | "objectRefList" | string; base?: BaseType; objectType?: string };
   required: boolean;
   default?: unknown;
@@ -147,6 +232,7 @@ export interface ActionType {
   apiName: string;
   displayName?: string;
   description?: string;
+  i18n?: I18nMap;
   actionLog?: boolean;
   parameters: Record<string, ActionParam>;
   paramOrder: string[];
@@ -167,6 +253,9 @@ export interface FunctionDataType {
 
 export interface FunctionParam {
   apiName: string;
+  displayName?: string;
+  description?: string;
+  i18n?: I18nMap;
   type: FunctionDataType;
   required: boolean;
   default?: unknown;
@@ -181,6 +270,7 @@ export interface FunctionType {
   apiName: string;
   displayName?: string;
   description?: string;
+  i18n?: I18nMap;
   parameters: Record<string, FunctionParam>;
   paramOrder: string[];
   output: { type: FunctionDataType; fields?: Record<string, StructField>; fieldOrder?: string[] };
@@ -193,6 +283,7 @@ export interface AutomationType {
   apiName: string;
   displayName?: string;
   description?: string;
+  i18n?: I18nMap;
   enabled: boolean;
   trigger: {
     event?: { objectType: string; on: string; condition?: string; sources?: string[]; includeInitialSync?: boolean };
@@ -214,11 +305,14 @@ export interface Connector {
 export interface CompiledOntology {
   apiName: string;
   displayName?: string;
+  description?: string;
+  i18n?: I18nMap;
   version: number;
   gitCommit?: string;
   checksum?: string;
   actionLogs?: boolean;
   connectors?: Record<string, Connector>;
+  codeRules?: Record<string, CodeRule>;
   valueTypes?: Record<string, ValueType>;
   sharedProperties?: Record<string, Property>;
   objectTypes: Record<string, ObjectType>;
@@ -351,6 +445,7 @@ export interface ApplyResult {
   ontologyVersion: number;
   validation?: { result: string; criteria: Array<{ index: number; passed: boolean; message?: string }> };
   edits?: EditSummary;
+  promotedCodes?: Record<string, string>;
   consistencyToken?: string;
 }
 

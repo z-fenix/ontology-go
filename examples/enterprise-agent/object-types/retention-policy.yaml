@@ -1,17 +1,25 @@
 objectType:
   apiName: RetentionPolicy
-  displayName: 数据保留与归档策略 (D03/A15/T20)
+  displayName: 数据保留与归档策略
   primaryKey: policyId
   titleProperty: objectCategory
   properties:
-    policyId:        { type: string, required: true }
-    objectCategory:  { type: string, required: true }
-    retentionDays:   { type: integer, required: true, constraints: { min: 0 } }
-    remindBeforeDays: { type: integer, constraints: { min: 0 } }
-    cleanupAction:   { type: string, required: true }
-    traceabilityNote: { type: string, required: true }
-    enabled:         { type: boolean, required: true }
+    policyId: {type: string, required: true, i18n: {zh-CN: {displayName: 策略编号}, en-US: {displayName: Policy ID}}}
+    objectCategory: {type: string, required: true}
+    retentionDays: {type: integer, required: true, constraints: {min: 0}}
+    remindBeforeDays: {type: integer, constraints: {min: 0}}
+    cleanupAction: {type: string, required: true}
+    traceabilityNote: {type: string, required: true}
+    enabled: {type: boolean, required: true}
   datasource:
     connector: workbench_db
     table: public.ea_retention_policies
     conflictStrategy: APPLY_USER_EDITS
+  description: 临时文件与交付产物的分级保留周期与自动清理策略
+  i18n:
+    zh-CN:
+      displayName: 数据保留与归档策略
+      description: 临时文件与交付产物的分级保留周期与自动清理策略
+    en-US:
+      displayName: Retention Policy
+      description: Tiered retention window and cleanup policy for task attachments and deliverables

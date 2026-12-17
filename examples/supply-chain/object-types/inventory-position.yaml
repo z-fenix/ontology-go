@@ -1,18 +1,51 @@
 objectType:
   apiName: InventoryPosition
-  displayName: Warehouse Stock
+  displayName: 仓库库存头寸
+  description: 仓库-物料维度的实时库存账簿，自动派生可用库存量与关联名称
+  i18n:
+    zh-CN:
+      displayName: 仓库库存头寸
+      description: 仓库-物料维度的实时库存账簿，自动派生可用库存量与关联名称
+    en-US:
+      displayName: Warehouse Stock
+      description: Real-time warehouse-material inventory position with derived available stock
   primaryKey: positionId
   titleProperty: positionId
   properties:
-    positionId:     { type: string, required: true }
-    warehouseId:    { type: string, required: true }
-    materialId:     { type: string, required: true }
-    onHandQty:      { type: integer, required: true, constraints: { min: 0 } }
-    allocatedQty:   { type: integer, required: true, constraints: { min: 0 } }
-    safetyStockQty: { type: integer, required: true, constraints: { min: 0 } }
-    reorderPoint:   { type: integer, constraints: { min: 0 } }
+    positionId:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 头寸编号 }, en-US: { displayName: Position ID } }
+    warehouseId:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 所属仓库 }, en-US: { displayName: Warehouse ID } }
+    materialId:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 关联物料 }, en-US: { displayName: Material ID } }
+    onHandQty:
+      type: integer
+      required: true
+      constraints: { min: 0 }
+      i18n: { zh-CN: { displayName: 现有库存量 }, en-US: { displayName: On-Hand Qty } }
+    allocatedQty:
+      type: integer
+      required: true
+      constraints: { min: 0 }
+      i18n: { zh-CN: { displayName: 已锁定量 }, en-US: { displayName: Allocated Qty } }
+    safetyStockQty:
+      type: integer
+      required: true
+      constraints: { min: 0 }
+      i18n: { zh-CN: { displayName: 安全库存水位 }, en-US: { displayName: Safety Stock } }
+    reorderPoint:
+      type: integer
+      constraints: { min: 0 }
+      i18n: { zh-CN: { displayName: 补货触发点 }, en-US: { displayName: Reorder Point } }
     availableQty:
       type: integer
+      i18n: { zh-CN: { displayName: 可用库存量 }, en-US: { displayName: Available Qty } }
       derived:
         expr:
           op: sub
@@ -21,10 +54,12 @@ objectType:
             - { property: allocatedQty }
     warehouseName:
       type: string
+      i18n: { zh-CN: { displayName: 仓库名称 }, en-US: { displayName: Warehouse Name } }
       derived:
         select: { link: warehouse, property: facilityName }
     materialName:
       type: string
+      i18n: { zh-CN: { displayName: 物料名称 }, en-US: { displayName: Material Name } }
       derived:
         select: { link: material, property: materialName }
   datasource:

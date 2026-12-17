@@ -1,14 +1,14 @@
 actionType:
   apiName: reviewQuestionItem
-  displayName: 审核或修订问卷答案 (W04/R02/K02)
+  displayName: 审核或修订问卷答案
   description: 逐题确认、人工修订或退回；修订保留首次预填值、修改人与理由，并可选择提报知识改善建议（绝不自动改写已发布知识库）。
   actionLog: true
   parameters:
-    item:                   { type: "objectRef<QuestionItem>", required: true }
-    decision:               { type: string, required: true, constraints: { enum: [CONFIRMED, MODIFIED, RETURNED] } }
-    newAnswer:              { type: string }
-    editReason:             { type: string }
-    submitKnowledgeRequest: { type: boolean, default: false }
+    item: {type: "objectRef<QuestionItem>", required: true}
+    decision: {type: string, required: true, constraints: {enum: [CONFIRMED, MODIFIED, RETURNED]}}
+    newAnswer: {type: string}
+    editReason: {type: string}
+    submitKnowledgeRequest: {type: boolean, default: false}
   function:
     runtime: enterprise_fn
     ref: reviewQuestionItem
@@ -19,3 +19,10 @@ actionType:
     exposeToAgents: false
     requireHumanConfirmation: true
     agentHint: Human operator or reviewer edit/confirmation of a single customer questionnaire item.
+  i18n:
+    zh-CN:
+      displayName: 审核或修订问卷答案
+      description: 逐题确认、人工修订或退回；修订保留首次预填值、修改人与理由，并可选择提报知识改善建议（绝不自动改写已发布知识库）。
+    en-US:
+      displayName: Review Question Item
+      description: Review Question Item

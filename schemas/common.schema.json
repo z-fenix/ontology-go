@@ -13,6 +13,27 @@
       "pattern": "^[a-z][A-Za-z0-9]{1,63}$",
       "description": "Property, link, parameter or action apiName (camelCase, G003)."
     },
+    "codeRuleName": {
+      "type": "string",
+      "pattern": "^[a-z][A-Za-z0-9_-]{1,63}$",
+      "description": "Code rule apiName (CR001)."
+    },
+    "i18nMap": {
+      "type": "object",
+      "description": "Localized displayName and description keyed by BCP-47 locale tag (e.g. zh-CN, en-US).",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "ontologyName": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9_]{1,63}$",
@@ -20,13 +41,14 @@
     },
     "propertyType": {
       "type": "string",
-      "description": "Property type: a scalar, decimal(p,s), vector(n) or array<T>.",
-      "pattern": "^\\s*(string|integer|long|double|decimal|boolean|date|timestamp|geopoint|attachment|struct|decimal\\(\\s*\\d+\\s*,\\s*\\d+\\s*\\)|vector\\(\\s*\\d+\\s*\\)|array<.+>)\\s*$"
+      "description": "Property type: a scalar, uuid, decimal(p,s), vector(n) or array<T>.",
+      "pattern": "^\\s*(string|uuid|integer|long|double|decimal|boolean|date|timestamp|geopoint|attachment|struct|decimal\\(\\s*\\d+\\s*,\\s*\\d+\\s*\\)|vector\\(\\s*\\d+\\s*\\)|array<.+>)\\s*$"
     },
     "scalarType": {
       "type": "string",
       "enum": [
         "string",
+        "uuid",
         "integer",
         "long",
         "double",
@@ -53,6 +75,16 @@
             ]
           },
           "minItems": 1
+        },
+        "enumLabels": {
+          "type": "object",
+          "description": "Localized display labels for enum values keyed by raw enum code -> locale -> label.",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
         },
         "min": {
           "type": "number"

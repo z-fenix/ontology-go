@@ -1,24 +1,69 @@
 objectType:
   apiName: SupplyAlert
-  displayName: Supply Alert
+  displayName: 断链预警
+  description: 港口拥堵、库存告急与承运延误等供应链异常事件，支持自动分级编号与闭环处置
+  i18n:
+    zh-CN:
+      displayName: 断链预警
+      description: 港口拥堵、库存告急与承运延误等供应链异常事件，支持自动分级编号与闭环处置
+    en-US:
+      displayName: Supply Alert
+      description: Supply chain disruption alerts covering port congestion, stockouts, and carrier delays
   primaryKey: alertId
+  primaryKeyStrategy:
+    strategy: codeRule
+    codeRule: supplyAlertCode
   titleProperty: title
   properties:
-    alertId:        { type: string, required: true }
-    title:          { type: string, required: true }
-    disruptionType: { type: string, valueType: DisruptionType, required: true }
-    severity:       { sharedProperty: severityLevel, required: true }
-    status:         { type: string, valueType: AlertStatus, required: true }
-    region:         { sharedProperty: operationalRegion, required: true }
-    plantId:        { type: string }
-    orderId:        { type: string }
-    shipmentId:     { type: string }
-    materialId:     { type: string }
-    assignedTo:     { type: string }
-    rootCause:      { type: string }
-    resolutionNote: { type: string }
+    alertId:
+      type: string
+      required: true
+      codeRule: supplyAlertCode
+      i18n: { zh-CN: { displayName: 预警编号 }, en-US: { displayName: Alert ID } }
+    title:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 预警标题 }, en-US: { displayName: Alert Title } }
+    disruptionType:
+      type: string
+      valueType: DisruptionType
+      required: true
+      i18n: { zh-CN: { displayName: 异常类型 }, en-US: { displayName: Disruption Type } }
+    severity:
+      sharedProperty: severityLevel
+      required: true
+    status:
+      type: string
+      valueType: AlertStatus
+      required: true
+      i18n: { zh-CN: { displayName: 处置状态 }, en-US: { displayName: Status } }
+    region:
+      sharedProperty: operationalRegion
+      required: true
+    plantId:
+      type: string
+      i18n: { zh-CN: { displayName: 受影响工厂 }, en-US: { displayName: Plant ID } }
+    orderId:
+      type: string
+      i18n: { zh-CN: { displayName: 受影响订单 }, en-US: { displayName: Order ID } }
+    shipmentId:
+      type: string
+      i18n: { zh-CN: { displayName: 关联运单 }, en-US: { displayName: Shipment ID } }
+    materialId:
+      type: string
+      i18n: { zh-CN: { displayName: 受影响物料 }, en-US: { displayName: Material ID } }
+    assignedTo:
+      type: string
+      i18n: { zh-CN: { displayName: 责任计划员 }, en-US: { displayName: Assigned To } }
+    rootCause:
+      type: string
+      i18n: { zh-CN: { displayName: 根因分析 }, en-US: { displayName: Root Cause } }
+    resolutionNote:
+      type: string
+      i18n: { zh-CN: { displayName: 处置方案与备注 }, en-US: { displayName: Resolution Note } }
     impactSummary:
       type: struct
+      i18n: { zh-CN: { displayName: 业务影响评估 }, en-US: { displayName: Impact Summary } }
       fields:
         revenueAtRiskUsd: { type: double }
         delayedUnits:     { type: integer }
@@ -26,10 +71,12 @@ objectType:
         affectedLine:     { type: string }
     orderNumber:
       type: string
+      i18n: { zh-CN: { displayName: 订单编号 }, en-US: { displayName: Order Number } }
       derived:
         select: { link: order, property: orderNumber }
     plantName:
       type: string
+      i18n: { zh-CN: { displayName: 工厂名称 }, en-US: { displayName: Plant Name } }
       derived:
         select: { link: plant, property: facilityName }
   datasource:

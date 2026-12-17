@@ -565,6 +565,16 @@ func (e *Engine) CommitScenario(ctx context.Context, ontology, scenarioID string
 		}
 	}
 
+	_, isPG := e.Committer.(*PGCommitter)
+	var promoted map[string]string
+	if !isPG && e.CodeGen != nil {
+		var perr error
+		promoted, perr = promoteDraftEdits(ctx, nil, activeOnt, e.CodeGen, edits)
+		if perr != nil {
+			return nil, perr
+		}
+	}
+
 	actionTypeName := "scenario.commit"
 	if len(rec.Actions) == 1 {
 		actionTypeName = rec.Actions[0].ActionType
@@ -576,6 +586,7 @@ func (e *Engine) CommitScenario(ctx context.Context, ontology, scenarioID string
 		OntologyVersion: activeOnt.Version,
 		Validation:      Validation{Result: StatusValid, Criteria: []CriterionResult{}},
 		Edits:           summarize(edits),
+		PromotedCodes:   promoted,
 	}
 	params := map[string]any{"scenarioId": scenarioID, "steps": len(rec.Actions)}
 	in := &CommitInput{
@@ -636,7 +647,6 @@ func (e *Engine) CommitScenario(ctx context.Context, ontology, scenarioID string
 	}
 
 	committed.ScenarioID = scenarioID
-	_, isPG := e.Committer.(*PGCommitter)
 	if !isPG && e.Attachments != nil {
 		_ = e.Attachments.BindEdits(ctx, activeOnt, rec.Meta.CreatedBy, edits)
 	}

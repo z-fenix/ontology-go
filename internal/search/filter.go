@@ -288,7 +288,7 @@ func coerceSearchScalar(p *spec.Property, v any) (any, error) {
 		return nil, fmt.Errorf("%w: %s value must not be null", objstore.ErrInvalidQuery, p.APIName)
 	}
 	switch p.Type.Base {
-	case spec.TString, spec.TAttachment:
+	case spec.TString, spec.TUUID, spec.TAttachment:
 		s, ok := v.(string)
 		if !ok {
 			return nil, fmt.Errorf("%w: %s expects a string", objstore.ErrInvalidQuery, p.APIName)

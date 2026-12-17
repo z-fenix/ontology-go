@@ -2,10 +2,31 @@ actionType:
   apiName: assignWorkOrder
   displayName: 指派工单
   description: 将工单指派给一名技师，并把状态置为 IN_PROGRESS。
+  i18n:
+    zh-CN:
+      displayName: 指派维修工单
+      description: 将待处理工单指派给持证技师，并将状态流转为处理中
+    en-US:
+      displayName: Assign Work Order
+      description: Assign an open work order to a technician and transition it to In Progress
   parameters:
-    workOrder:  { type: objectRef<WorkOrder>, required: true }
-    technician: { type: objectRef<Technician>, required: true }
-    note:       { type: string }
+    workOrder:
+      type: objectRef<WorkOrder>
+      required: true
+      i18n:
+        zh-CN: { displayName: 目标工单 }
+        en-US: { displayName: Work Order }
+    technician:
+      type: objectRef<Technician>
+      required: true
+      i18n:
+        zh-CN: { displayName: 负责技师 }
+        en-US: { displayName: Technician }
+    note:
+      type: string
+      i18n:
+        zh-CN: { displayName: 指派备注 }
+        en-US: { displayName: Note }
   submissionCriteria:
     - expr: 'workOrder.status == "OPEN"'
       message: 只有 OPEN 状态的工单可以指派

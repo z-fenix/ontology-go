@@ -1,29 +1,42 @@
 objectType:
   apiName: WorkbenchApp
-  displayName: 岗位应用 (U03/U04/A04)
+  displayName: 岗位应用
   primaryKey: appId
   titleProperty: appName
   properties:
-    appId:              { type: string, required: true }
-    appName:            { type: string, required: true }
-    category:           { type: string, valueType: AppCategory, required: true }
-    description:        { type: string, required: true }
-    ownerDept:          { type: string, required: true }
-    ownerName:          { type: string, required: true }
-    versionLabel:       { type: string, required: true }
-    status:             { type: string, required: true, constraints: { enum: [ACTIVE, PAUSED, TESTING] } }
-    dataClassification: { sharedProperty: dataClassification, required: true }
-    dataPolicySummary:  { type: string }
-    modelBindingId:     { type: string }
-    sampleHint:         { type: string }
-    favoriteCount:      { type: integer, constraints: { min: 0 } }
+    appId: {type: string, required: true, i18n: {zh-CN: {displayName: 所属应用}, en-US: {displayName: App ID}}}
+    appName: {type: string, required: true, i18n: {zh-CN: {displayName: 应用名称}, en-US: {displayName: App Name}}}
+    category: {type: string, valueType: AppCategory, required: true, i18n: {zh-CN: {displayName: 分类}, en-US: {displayName: Category}}}
+    description: {type: string, required: true, i18n: {zh-CN: {displayName: 说明}, en-US: {displayName: Description}}}
+    ownerDept: {type: string, required: true, i18n: {zh-CN: {displayName: 归属部门}, en-US: {displayName: Owner Department}}}
+    ownerName: {type: string, required: true, i18n: {zh-CN: {displayName: 负责人姓名}, en-US: {displayName: Owner Name}}}
+    versionLabel: {type: string, required: true, i18n: {zh-CN: {displayName: 版本标签}, en-US: {displayName: Version Label}}}
+    status: {type: string, required: true, constraints: {enum: [ACTIVE, PAUSED, TESTING]}, i18n: {zh-CN: {displayName: 状态}, en-US: {displayName: Status}}}
+    dataClassification: {sharedProperty: dataClassification, required: true}
+    dataPolicySummary: {type: string}
+    modelBindingId: {type: string, i18n: {zh-CN: {displayName: 模型绑定 ID}, en-US: {displayName: Model Binding ID}}}
+    sampleHint: {type: string}
+    favoriteCount: {type: integer, constraints: {min: 0}}
     taskCount:
       type: long
       derived:
         aggregate:
           link: tasks
           op: count
+      i18n:
+        zh-CN:
+          displayName: 任务总数
+        en-US:
+          displayName: Task Count
   datasource:
     connector: workbench_db
     table: public.ea_apps
     conflictStrategy: APPLY_USER_EDITS
+  description: 面向财务与合规岗位的智能化业务应用入口
+  i18n:
+    zh-CN:
+      displayName: 岗位应用
+      description: 面向财务与合规岗位的智能化业务应用入口
+    en-US:
+      displayName: Workbench App
+      description: Role-based enterprise AI workbench applications

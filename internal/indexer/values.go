@@ -19,7 +19,7 @@ func normalize(base spec.BaseType, v any) (any, error) {
 		return nil, nil
 	}
 	switch base {
-	case spec.TString, spec.TAttachment:
+	case spec.TString, spec.TUUID, spec.TAttachment:
 		switch x := v.(type) {
 		case string:
 			return x, nil

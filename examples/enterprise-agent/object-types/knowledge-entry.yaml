@@ -1,34 +1,39 @@
 objectType:
   apiName: KnowledgeEntry
-  displayName: 标准知识条目 (K01/K02/P02/U16)
+  displayName: 标准知识条目
   primaryKey: entryId
   titleProperty: standardQuestion
   properties:
-    entryId:            { type: string, required: true }
-    kbId:               { type: string, required: true }
-    standardQuestion:   { type: string, required: true }
-    aliases:            { type: string }
-    entityCode:         { sharedProperty: entityCode, required: true }
-    productScope:       { type: string, required: true }
-    approvedZh:         { type: string }
-    approvedEn:         { type: string }
-    sourceSummary:      { type: string, required: true, sensitivity: PUBLIC }
-    sourceAttachmentId: { type: attachment, sensitivity: RESTRICTED, visibleToRelation: can_view_source }
-    ownerDept:          { type: string, required: true }
-    maintainerId:       { type: string, required: true }
-    reviewerId:         { type: string, required: true }
-    visibleScope:       { type: string, required: true }
-    allowExternal:      { type: boolean, required: true }
-    effectiveFrom:      { type: string, required: true }
-    effectiveTo:        { type: string, required: true }
-    status:             { type: string, valueType: KnowledgeStatus, required: true }
-    versionNumber:      { type: integer, required: true, constraints: { min: 1 } }
-    previousEntryId:    { type: string }
-    updateReason:       { type: string }
+    entryId: {type: string, required: true, codeRule: knowledgeEntryCode, i18n: {zh-CN: {displayName: 知识条目编号}, en-US: {displayName: Entry ID}}}
+    kbId: {type: string, required: true, i18n: {zh-CN: {displayName: 知识库 ID}, en-US: {displayName: Knowledge Base ID}}}
+    standardQuestion: {type: string, required: true, i18n: {zh-CN: {displayName: 标准问法}, en-US: {displayName: Standard Question}}}
+    aliases: {type: string, i18n: {zh-CN: {displayName: 同义问法}, en-US: {displayName: Aliases}}}
+    entityCode: {sharedProperty: entityCode, required: true}
+    productScope: {type: string, required: true, i18n: {zh-CN: {displayName: 适用产品范围}, en-US: {displayName: Product Scope}}}
+    approvedZh: {type: string, i18n: {zh-CN: {displayName: 标准中文口径}, en-US: {displayName: Approved Chinese}}}
+    approvedEn: {type: string, i18n: {zh-CN: {displayName: 标准英文口径}, en-US: {displayName: Approved English}}}
+    sourceSummary: {type: string, required: true, sensitivity: PUBLIC, i18n: {zh-CN: {displayName: 依据摘要}, en-US: {displayName: Source Summary}}}
+    sourceAttachmentId: {type: attachment, sensitivity: RESTRICTED, visibleToRelation: can_view_source, i18n: {zh-CN: {displayName: 原件底稿附件}, en-US: {displayName: Source Attachment}}}
+    ownerDept: {type: string, required: true, i18n: {zh-CN: {displayName: 归属部门}, en-US: {displayName: Owner Department}}}
+    maintainerId: {type: string, required: true, i18n: {zh-CN: {displayName: 维护人}, en-US: {displayName: Maintainer ID}}}
+    reviewerId: {type: string, required: true, i18n: {zh-CN: {displayName: 复核审批人}, en-US: {displayName: Reviewer ID}}}
+    visibleScope: {type: string, required: true, i18n: {zh-CN: {displayName: 可见范围}, en-US: {displayName: Visible Scope}}}
+    allowExternal: {type: boolean, required: true, i18n: {zh-CN: {displayName: 允许对外提供}, en-US: {displayName: Allow External}}}
+    effectiveFrom: {type: string, required: true, i18n: {zh-CN: {displayName: 生效日期}, en-US: {displayName: Effective From}}}
+    effectiveTo: {type: string, required: true, i18n: {zh-CN: {displayName: 失效日期}, en-US: {displayName: Effective To}}}
+    status: {type: string, valueType: KnowledgeStatus, required: true, i18n: {zh-CN: {displayName: 状态}, en-US: {displayName: Status}}}
+    versionNumber: {type: integer, required: true, constraints: {min: 1}, i18n: {zh-CN: {displayName: 版本号}, en-US: {displayName: Version Number}}}
+    previousEntryId: {type: string, i18n: {zh-CN: {displayName: 上一版本条目}, en-US: {displayName: Previous Entry ID}}}
+    updateReason: {type: string, i18n: {zh-CN: {displayName: 变更原因}, en-US: {displayName: Update Reason}}}
     kbName:
       type: string
       derived:
-        select: { link: knowledgeBase, property: kbName }
+        select: {link: knowledgeBase, property: kbName}
+      i18n:
+        zh-CN:
+          displayName: 知识库名称
+        en-US:
+          displayName: Knowledge Base Name
   datasource:
     connector: workbench_db
     table: public.ea_knowledge_entries
@@ -36,5 +41,16 @@ objectType:
   authz:
     fgaType: kb_entry
     tuples:
-      - { relation: kb, target: "kb_space:{{kbId}}" }
-      - { relation: source_owner, target: "user:{{maintainerId}}" }
+      - {relation: kb, target: "kb_space:{{kbId}}"}
+      - {relation: source_owner, target: "user:{{maintainerId}}"}
+  description: 经过审批发布、带有效期与主体口径边界的标准知识条目
+  i18n:
+    zh-CN:
+      displayName: 标准知识条目
+      description: 经过审批发布、带有效期与主体口径边界的标准知识条目
+    en-US:
+      displayName: Knowledge Entry
+      description: Approved bilingual knowledge entries with entity scope and validity window
+  primaryKeyStrategy:
+    strategy: codeRule
+    codeRule: knowledgeEntryCode

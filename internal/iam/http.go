@@ -17,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/acme/ontology/internal/authz"
+	platformi18n "github.com/acme/ontology/internal/platform/i18n"
 )
 
 //go:embed ui/*
@@ -35,6 +36,7 @@ func NewHandler(svc *Service) *Handler {
 // Routes builds the complete chi.Router for iam-service.
 func (h *Handler) Routes() http.Handler {
 	r := chi.NewRouter()
+	r.Use(localeMiddleware)
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "issuer": h.Svc.Issuer})
 	})
@@ -1712,7 +1714,25 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+type localeResponseWriter struct {
+	http.ResponseWriter
+	locale   string
+	explicit bool
+}
+
+func (l *localeResponseWriter) Unwrap() http.ResponseWriter { return l.ResponseWriter }
+
+func localeMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		loc, explicit := platformi18n.LocaleFromRequest(r)
+		next.ServeHTTP(&localeResponseWriter{ResponseWriter: w, locale: loc, explicit: explicit}, r)
+	})
+}
+
 func writeErr(w http.ResponseWriter, status int, code, msg string) {
+	if lw, ok := w.(*localeResponseWriter); ok && lw.explicit {
+		msg = platformi18n.LocalizeError(lw.locale, code, msg)
+	}
 	writeJSON(w, status, map[string]any{"errorCode": code, "message": msg})
 }
 

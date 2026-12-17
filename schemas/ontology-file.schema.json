@@ -10,6 +10,15 @@
   "ontology": {
    "$ref": "ontology.schema.json#/$defs/ontology"
   },
+  "codeRule": {
+   "$ref": "code-rules.schema.json#/$defs/codeRule"
+  },
+  "codeRules": {
+   "type": "array",
+   "items": {
+    "$ref": "code-rules.schema.json#/$defs/codeRule"
+   }
+  },
   "valueTypes": {
    "type": "array",
    "items": {

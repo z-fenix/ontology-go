@@ -1,6 +1,14 @@
 ontology:
   apiName: enterprise_agent
   displayName: 企业智能体应用平台
+  description: 面向财务核对、合规问卷与知识治理的企业级智能体协作与可追溯交付本体
+  i18n:
+    zh-CN:
+      displayName: 企业智能体应用平台
+      description: 面向财务核对、合规问卷与知识治理的企业级智能体协作与可追溯交付本体
+    en-US:
+      displayName: Enterprise Agent Platform
+      description: Governed enterprise AI workbench ontology for finance reconciliation, compliance questionnaires, knowledge governance, and service tickets
   actionLogs: true
   connectors:
     workbench_db:

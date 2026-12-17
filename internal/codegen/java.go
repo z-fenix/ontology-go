@@ -105,7 +105,7 @@ func javaString(s string) string {
 // javaType maps a type to its Java type and the Json accessor that converts a decoded JSON value.
 func javaType(t spec.TypeRef) (typ, conv string) {
 	switch t.Base {
-	case spec.TString, spec.TAttachment, spec.TDecimal, spec.TDate, spec.TTimestamp:
+	case spec.TString, spec.TUUID, spec.TAttachment, spec.TDecimal, spec.TDate, spec.TTimestamp:
 		return "String", "Json.str"
 	case spec.TInteger, spec.TLong:
 		return "Long", "Json.lng"
@@ -118,7 +118,7 @@ func javaType(t spec.TypeRef) (typ, conv string) {
 	case spec.TArray:
 		if t.Elem != nil {
 			switch t.Elem.Base {
-			case spec.TString, spec.TAttachment, spec.TDecimal, spec.TDate, spec.TTimestamp:
+			case spec.TString, spec.TUUID, spec.TAttachment, spec.TDecimal, spec.TDate, spec.TTimestamp:
 				return "List<String>", "Json.strList"
 			case spec.TInteger, spec.TLong:
 				return "List<Long>", "Json.lngList"

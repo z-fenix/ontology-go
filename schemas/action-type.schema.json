@@ -35,6 +35,9 @@
         "description": {
           "type": "string"
         },
+        "i18n": {
+          "$ref": "common.schema.json#/$defs/i18nMap"
+        },
         "actionLog": {
           "type": "boolean",
           "description": "Synthesize a zero-copy virtual [<Action>Log] object type and ActionLog interface."
@@ -156,10 +159,19 @@
         "type"
       ],
       "properties": {
+        "displayName": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "i18n": {
+          "$ref": "common.schema.json#/$defs/i18nMap"
+        },
         "type": {
           "type": "string",
           "description": "A scalar type, objectRef<T> or objectRefList<T> (AT002).",
-          "pattern": "^\\s*(string|integer|long|double|decimal|boolean|date|timestamp|objectRef<[A-Za-z0-9]+>|objectRefList<[A-Za-z0-9]+>)\\s*$"
+          "pattern": "^\\s*(string|uuid|integer|long|double|decimal|boolean|date|timestamp|objectRef<@?[A-Za-z0-9]+>|objectRefList<@?[A-Za-z0-9]+>)\\s*$"
         },
         "required": {
           "type": "boolean"

@@ -1,24 +1,24 @@
 objectType:
   apiName: CollaborationRequest
-  displayName: 跨部门协作事项 (C01/C02/U18/T14)
+  displayName: 跨部门协作事项
   primaryKey: collabId
   titleProperty: questionSummary
   properties:
-    collabId:        { type: string, required: true }
-    taskId:          { type: string, required: true }
-    questionItemId:  { type: string, required: true }
-    questionNo:      { type: string, required: true }
-    questionSummary: { type: string, required: true }
-    sharedPreview:   { type: string, required: true }
-    requesterId:     { type: string, required: true }
-    assigneeId:      { type: string, required: true }
-    assigneeDept:    { type: string, required: true }
-    status:          { type: string, valueType: CollabStatus, required: true }
-    replyText:       { type: string }
-    evidenceNote:    { type: string }
-    returnReason:    { type: string }
-    createdAt:       { type: string }
-    updatedAt:       { type: string }
+    collabId: {type: string, required: true, i18n: {zh-CN: {displayName: 协办单编号}, en-US: {displayName: Collaboration ID}}}
+    taskId: {type: string, required: true, i18n: {zh-CN: {displayName: 任务编号}, en-US: {displayName: Task ID}}}
+    questionItemId: {type: string, required: true}
+    questionNo: {type: string, required: true, i18n: {zh-CN: {displayName: 题号}, en-US: {displayName: Question No.}}}
+    questionSummary: {type: string, required: true, i18n: {zh-CN: {displayName: 题目摘要}, en-US: {displayName: Question Summary}}}
+    sharedPreview: {type: string, required: true}
+    requesterId: {type: string, required: true, i18n: {zh-CN: {displayName: 发起人}, en-US: {displayName: Requester ID}}}
+    assigneeId: {type: string, required: true, i18n: {zh-CN: {displayName: 协办人}, en-US: {displayName: Assignee ID}}}
+    assigneeDept: {type: string, required: true, i18n: {zh-CN: {displayName: 协办部门}, en-US: {displayName: Assignee Department}}}
+    status: {type: string, valueType: CollabStatus, required: true, i18n: {zh-CN: {displayName: 状态}, en-US: {displayName: Status}}}
+    replyText: {type: string, i18n: {zh-CN: {displayName: 协办答复内容}, en-US: {displayName: Reply Text}}}
+    evidenceNote: {type: string, i18n: {zh-CN: {displayName: 依据补充说明}, en-US: {displayName: Evidence Note}}}
+    returnReason: {type: string, i18n: {zh-CN: {displayName: 退回原因}, en-US: {displayName: Return Reason}}}
+    createdAt: {type: string, i18n: {zh-CN: {displayName: 创建时间}, en-US: {displayName: Created At}}}
+    updatedAt: {type: string, i18n: {zh-CN: {displayName: 更新时间}, en-US: {displayName: Updated At}}}
   datasource:
     connector: workbench_db
     table: public.ea_collaborations
@@ -26,5 +26,13 @@ objectType:
   authz:
     fgaType: collab_req
     tuples:
-      - { relation: requester, target: "user:{{requesterId}}" }
-      - { relation: assignee, target: "user:{{assigneeId}}" }
+      - {relation: requester, target: "user:{{requesterId}}"}
+      - {relation: assignee, target: "user:{{assigneeId}}"}
+  description: 单题跨部门协办、证据回复与采纳闭环事项
+  i18n:
+    zh-CN:
+      displayName: 跨部门协作事项
+      description: 单题跨部门协办、证据回复与采纳闭环事项
+    en-US:
+      displayName: Collaboration Request
+      description: Cross-department collaboration request with evidence reply and acceptance tracking

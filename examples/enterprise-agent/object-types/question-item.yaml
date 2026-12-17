@@ -1,42 +1,42 @@
 objectType:
   apiName: QuestionItem
-  displayName: 客户问卷题目项 (W01-W05/U11/T14)
+  displayName: 客户问卷题目项
   primaryKey: itemId
   titleProperty: questionText
   implements: [ReviewableItem]
   properties:
-    itemId:                 { type: string, required: true }
-    taskId:                 { type: string, required: true }
-    sheetName:              { type: string, required: true }
-    questionNo:             { type: string, required: true }
-    questionCell:           { type: string, required: true }
-    answerCell:             { type: string, required: true }
-    questionText:           { type: string, required: true }
-    targetLang:             { type: string, required: true }
-    entityCode:             { sharedProperty: entityCode, required: true }
-    existingCellValue:      { type: string }
-    hasFormula:             { type: boolean }
-    isProtected:            { type: boolean }
-    isMerged:               { type: boolean }
-    prefillAnswer:          { type: string }
-    currentAnswer:          { type: string }
-    matchedEntryId:         { type: string }
-    matchedEntryVersion:    { type: integer }
-    sourceCitation:         { type: string }
-    matchStatus:            { type: string, valueType: MatchStatus, required: true }
-    matchReason:            { type: string }
-    reviewStatus:           { sharedProperty: reviewStatus, required: true }
-    assignedCollaboratorId: { type: string }
-    collaboratorReply:      { type: string }
-    collaboratorEvidence:   { type: string }
-    reviewerId:             { type: string }
-    editedBy:               { type: string }
-    editReason:             { type: string }
-    writebackMode:          { type: string, required: true }
+    itemId: {type: string, required: true, i18n: {zh-CN: {displayName: 明细编号}, en-US: {displayName: Item ID}}}
+    taskId: {type: string, required: true, i18n: {zh-CN: {displayName: 任务编号}, en-US: {displayName: Task ID}}}
+    sheetName: {type: string, required: true}
+    questionNo: {type: string, required: true, i18n: {zh-CN: {displayName: 题号}, en-US: {displayName: Question No.}}}
+    questionCell: {type: string, required: true}
+    answerCell: {type: string, required: true}
+    questionText: {type: string, required: true, i18n: {zh-CN: {displayName: 原始题目}, en-US: {displayName: Question Text}}}
+    targetLang: {type: string, required: true, i18n: {zh-CN: {displayName: 目标语言}, en-US: {displayName: Target Language}}}
+    entityCode: {sharedProperty: entityCode, required: true}
+    existingCellValue: {type: string}
+    hasFormula: {type: boolean}
+    isProtected: {type: boolean}
+    isMerged: {type: boolean}
+    prefillAnswer: {type: string}
+    currentAnswer: {type: string}
+    matchedEntryId: {type: string}
+    matchedEntryVersion: {type: integer}
+    sourceCitation: {type: string}
+    matchStatus: {type: string, valueType: MatchStatus, required: true, i18n: {zh-CN: {displayName: 匹配状态}, en-US: {displayName: Match Status}}}
+    matchReason: {type: string}
+    reviewStatus: {sharedProperty: reviewStatus, required: true}
+    assignedCollaboratorId: {type: string}
+    collaboratorReply: {type: string}
+    collaboratorEvidence: {type: string}
+    reviewerId: {type: string, i18n: {zh-CN: {displayName: 复核审批人}, en-US: {displayName: Reviewer ID}}}
+    editedBy: {type: string}
+    editReason: {type: string}
+    writebackMode: {type: string, required: true}
     knowledgeStatus:
       type: string
       derived:
-        select: { link: matchedKnowledge, property: status }
+        select: {link: matchedKnowledge, property: status}
   datasource:
     connector: workbench_db
     table: public.ea_question_items
@@ -44,5 +44,13 @@ objectType:
   authz:
     fgaType: question_item
     tuples:
-      - { relation: task, target: "wb_task:{{taskId}}" }
-      - { relation: collaborator, target: "user:{{assignedCollaboratorId}}" }
+      - {relation: task, target: "wb_task:{{taskId}}"}
+      - {relation: collaborator, target: "user:{{assignedCollaboratorId}}"}
+  description: 客户合规问卷单题解析、自动匹配命中与人工修订明细
+  i18n:
+    zh-CN:
+      displayName: 客户问卷题目项
+      description: 客户合规问卷单题解析、自动匹配命中与人工修订明细
+    en-US:
+      displayName: Question Item
+      description: Customer compliance questionnaire item with knowledge match and review tracking

@@ -1,12 +1,12 @@
 actionType:
   apiName: reviewReconciliationItem
-  displayName: 审核财务差异项 (F07/T02)
+  displayName: 审核财务差异明细
   description: 确认差异并记录处置意见，或退回补资料；确认差异绝不清零原差额，并强制保留审核人与处理依据。
   actionLog: true
   parameters:
-    item:            { type: "objectRef<ReconciliationItem>", required: true }
-    decision:        { type: string, required: true, constraints: { enum: [CONFIRMED, RETURNED] } }
-    dispositionNote: { type: string, required: true }
+    item: {type: "objectRef<ReconciliationItem>", required: true}
+    decision: {type: string, required: true, constraints: {enum: [CONFIRMED, RETURNED]}}
+    dispositionNote: {type: string, required: true}
   submissionCriteria:
     - expr: 'size(dispositionNote) >= 2'
       message: 审核差异或退回必须填写明确的处置说明
@@ -20,3 +20,10 @@ actionType:
     exposeToAgents: false
     requireHumanConfirmation: true
     agentHint: Human reviewer confirmation only; agents cannot confirm on behalf of an authorized reviewer.
+  i18n:
+    zh-CN:
+      displayName: 审核财务差异明细
+      description: 确认差异并记录处置意见，或退回补资料；确认差异绝不清零原差额，并强制保留审核人与处理依据。
+    en-US:
+      displayName: Review Reconciliation Item
+      description: Review Reconciliation Item

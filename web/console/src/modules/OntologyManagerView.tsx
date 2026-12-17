@@ -5,6 +5,8 @@ import {
   FileCode2,
   GitBranch,
   GitCompare,
+  Hash,
+  KeyRound,
   Layers,
   Link2,
   Search,
@@ -12,8 +14,18 @@ import {
   Workflow,
   Zap,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { diffBranch, diffVersions, listBranches, listMigrations, listVersions, type SessionConfig } from "../api";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  diffBranch,
+  diffVersions,
+  listBranches,
+  listCodeRules,
+  listMigrations,
+  listVersions,
+  type SessionConfig,
+} from "../api";
+import { CodeRuleInspector } from "../components/CodeRuleInspector";
 import { OntologyTopologyGraph } from "../components/OntologyTopologyGraph";
 import {
   Badge,
@@ -29,9 +41,19 @@ import {
   Select,
   type BadgeTone,
 } from "../design-system";
+import { getCurrentLocale } from "../i18n";
+import {
+  resolveDescription,
+  resolveEnumLabel,
+  resolveLabel,
+  resolveOntologyName,
+  resolveSensitivityLabel,
+  translateApiError,
+} from "../i18n/ontology";
 import type {
   AppliedMigration,
   BranchRecord,
+  CodeRuleView,
   CompiledOntology,
   Property,
   SpecChange,
@@ -39,7 +61,7 @@ import type {
   VersionRecord,
 } from "../types";
 
-type AssetKind = "object" | "link" | "action" | "function" | "interface" | "automation" | "connector";
+type AssetKind = "object" | "codeRule" | "link" | "action" | "function" | "interface" | "automation" | "connector";
 
 interface SelectedAsset {
   kind: AssetKind;
@@ -75,6 +97,10 @@ function sensitivityTone(s?: string): BadgeTone {
 }
 
 export function OntologyManagerView({ ontology, session, onExploreType }: OntologyManagerViewProps) {
+  const { t } = useTranslation();
+  const locale = getCurrentLocale();
+  const isEn = locale === "en-US";
+
   const objectTypes = useMemo(() => {
     const all = Object.values(ontology.objectTypes ?? {});
     return [...all].sort((a, b) => {
@@ -83,7 +109,7 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
       return aScore - bScore || a.apiName.localeCompare(b.apiName);
     });
   }, [ontology]);
-  const linkTypes = useMemo(() => Object.values(ontology.linkTypes ?? {}), [ontology]);
+  const linkTypes = useMemo(() => Object.values(ontology.linkTypes ?? {}).filter((l) => !l.virtual), [ontology]);
   const actionTypes = useMemo(() => Object.values(ontology.actionTypes ?? {}), [ontology]);
   const functionTypes = useMemo(() => Object.values(ontology.functionTypes ?? {}), [ontology]);
   const interfaceTypes = useMemo(() => Object.values(ontology.interfaceTypes ?? {}), [ontology]);
@@ -91,13 +117,14 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
   const connectors = useMemo(() => Object.entries(ontology.connectors ?? {}), [ontology]);
 
   const [search, setSearch] = useState("");
+  const [hideVirtualLogs, setHideVirtualLogs] = useState(true);
   const [selected, setSelected] = useState<SelectedAsset>(() => ({
     kind: "object",
     id: objectTypes[0]?.apiName ?? "",
   }));
   const [viewMode, setViewMode] = useState<"contract" | "er">("contract");
 
-  // GitOps Diff / YAML / Migrations slide-over drawer
+  const [codeRules, setCodeRules] = useState<CodeRuleView[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<"diff" | "yaml" | "migrations">("diff");
   const [versions, setVersions] = useState<VersionRecord[]>([]);
@@ -110,6 +137,29 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
   const [branchChanges, setBranchChanges] = useState<SpecChange[] | null>(null);
   const [diffErr, setDiffErr] = useState<string>("");
 
+  // Fallback synthesis of CodeRuleView from compiled ontology while /code-rules loads
+  const mergedCodeRules = useMemo<CodeRuleView[]>(() => {
+    if (codeRules.length > 0) return codeRules;
+    const fromSpec = Object.values(ontology.codeRules ?? {});
+    return fromSpec.map((cr) => ({
+      ...cr,
+      ontology: ontology.apiName,
+      enabled: cr.enabled !== false,
+      source: "spec",
+      usedBy: [],
+      watermarks: [],
+    }));
+  }, [codeRules, ontology]);
+
+  const loadCodeRules = useCallback(async () => {
+    try {
+      const res = await listCodeRules(session);
+      setCodeRules(res.codeRules);
+    } catch {
+      setCodeRules([]);
+    }
+  }, [session.ontology, session.token, session.actor, session.groups]);
+
   useEffect(() => {
     const firstOT = objectTypes[0]?.apiName ?? "";
     setSelected({ kind: "object", id: firstOT });
@@ -121,15 +171,17 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
     let cancelled = false;
     void (async () => {
       try {
-        const [v, b, m] = await Promise.all([
+        const [v, b, m, cr] = await Promise.all([
           listVersions(session).catch(() => []),
           listBranches(session).catch(() => []),
           listMigrations(session).catch(() => []),
+          listCodeRules(session).catch(() => ({ codeRules: [], watermarks: [] })),
         ]);
         if (cancelled) return;
         setVersions(v);
         setBranches(b);
         setMigrations(m);
+        setCodeRules(cr.codeRules);
       } catch {
         // ignore optional metadata endpoints
       }
@@ -146,7 +198,7 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
       const res = await diffVersions(session, toV, fromV);
       setDiffRes(res);
     } catch (e) {
-      setDiffErr((e as Error).message);
+      setDiffErr(translateApiError(e, t));
       setDiffRes(null);
     }
   };
@@ -159,7 +211,7 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
       const ch = await diffBranch(session, br);
       setBranchChanges(ch);
     } catch (e) {
-      setDiffErr((e as Error).message);
+      setDiffErr(translateApiError(e, t));
       setBranchChanges(null);
     }
   };
@@ -175,14 +227,17 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
   const matches = (name: string, display?: string) =>
     !q || name.toLowerCase().includes(q) || (display || "").toLowerCase().includes(q);
 
-  const filteredObjects = objectTypes.filter((o) => matches(o.apiName, o.displayName));
-  const filteredLinks = linkTypes.filter((l) => matches(l.apiName));
-  const filteredActions = actionTypes.filter((a) => matches(a.apiName, a.displayName));
-  const filteredFunctions = functionTypes.filter((f) => matches(f.apiName, f.displayName));
-  const filteredInterfaces = interfaceTypes.filter((i) => matches(i.apiName, i.displayName));
-  const filteredAutomations = automations.filter((a) => matches(a.apiName, a.displayName));
+  const visibleObjectTypes = objectTypes.filter((o) => (!hideVirtualLogs || !o.virtual) && matches(o.apiName, resolveLabel(o, locale)));
+  const virtualLogCount = objectTypes.filter((o) => Boolean(o.virtual)).length;
+  const filteredCodeRules = mergedCodeRules.filter((r) => matches(r.apiName, resolveLabel(r, locale)));
+  const filteredLinks = linkTypes.filter((l) => matches(l.apiName, resolveLabel(l, locale)));
+  const filteredActions = actionTypes.filter((a) => matches(a.apiName, resolveLabel(a, locale)));
+  const filteredFunctions = functionTypes.filter((f) => matches(f.apiName, resolveLabel(f, locale)));
+  const filteredInterfaces = interfaceTypes.filter((i) => matches(i.apiName, resolveLabel(i, locale)));
+  const filteredAutomations = automations.filter((a) => matches(a.apiName, resolveLabel(a, locale)));
 
   const currentOT = selected.kind === "object" ? ontology.objectTypes[selected.id] ?? objectTypes[0] : null;
+  const currentCodeRule = selected.kind === "codeRule" ? mergedCodeRules.find((r) => r.apiName === selected.id) ?? null : null;
   const currentLink = selected.kind === "link" ? ontology.linkTypes[selected.id] : null;
   const currentAction = selected.kind === "action" ? ontology.actionTypes[selected.id] : null;
   const currentFunction = selected.kind === "function" ? ontology.functionTypes?.[selected.id] : null;
@@ -197,8 +252,10 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
 
   const relatedActions = useMemo(() => {
     if (!currentOT) return [];
-    return actionTypes.filter((a) =>
-      Object.values(a.parameters ?? {}).some((p) => p.type.objectType === currentOT.apiName),
+    return actionTypes.filter(
+      (a) =>
+        Object.values(a.parameters ?? {}).some((p) => p.type.objectType === currentOT.apiName) ||
+        (a.rules ?? []).some((r) => (r as { objectType?: string }).objectType === currentOT.apiName),
     );
   }, [currentOT, actionTypes]);
 
@@ -218,13 +275,14 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
             ? { background: "var(--accent-soft)", color: "var(--accent-text)", fontWeight: 600 }
             : { background: "transparent", color: "var(--text-secondary)", fontWeight: 500 }
         }
+        title={sub ? `${label} (${sub})` : label}
       >
         <span className="font-mono-num text-[11px] shrink-0" style={{ color: active ? "var(--accent)" : prefixColor || "var(--text-faint)" }}>
           {prefix ?? (active ? "●" : "○")}
         </span>
-        <span className="truncate font-mono-num text-[12px]">{label}</span>
-        {sub && (
-          <span className="ml-auto text-[11px] truncate max-w-[68px]" style={{ color: "var(--text-faint)" }}>
+        <span className="truncate text-[12.5px]">{label}</span>
+        {sub && sub !== label && (
+          <span className="ml-auto font-mono-num text-[10.5px] truncate max-w-[82px]" style={{ color: "var(--text-faint)" }}>
             {sub}
           </span>
         )}
@@ -232,13 +290,27 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
     );
   };
 
+  const activeHeading = currentOT
+    ? resolveLabel(currentOT, locale, currentOT.apiName)
+    : currentCodeRule
+      ? resolveLabel(currentCodeRule, locale, currentCodeRule.apiName)
+      : currentLink
+        ? resolveLabel(currentLink, locale, currentLink.apiName)
+        : currentAction
+          ? resolveLabel(currentAction, locale, currentAction.apiName)
+          : currentFunction
+            ? resolveLabel(currentFunction, locale, currentFunction.apiName)
+            : currentInterface
+              ? resolveLabel(currentInterface, locale, currentInterface.apiName)
+              : currentAutomation
+                ? resolveLabel(currentAutomation, locale, currentAutomation.apiName)
+                : selected.id || resolveOntologyName(ontology.apiName, ontology.displayName, ontology.i18n, locale);
+
   return (
     <div className="flex flex-1 min-h-0 overflow-hidden">
-      {/* ====================================================================
-          LEFT COLLAPSIBLE ASSET TREE (248px)
-          ==================================================================== */}
+      {/* LEFT ASSET TREE */}
       <aside
-        className="w-[248px] shrink-0 flex flex-col overflow-hidden"
+        className="w-[260px] shrink-0 flex flex-col overflow-hidden"
         style={{ background: "var(--bg-surface)", borderRight: "1px solid var(--border-subtle)" }}
       >
         <div className="p-3 shrink-0" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
@@ -247,73 +319,103 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="筛选对象、关系、动作或函数..."
+              placeholder={t("ontology.searchAssets")}
               className="w-full pl-8"
             />
           </div>
         </div>
 
         <div className="flex-1 overflow-y-auto p-2 flex flex-col gap-3">
+          {/* Object Types */}
           <div>
             <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold" style={{ color: "var(--text-faint)" }}>
-              <span>对象类型 (Object Types)</span>
-              <span className="font-mono-num">{filteredObjects.length}</span>
+              <span>{t("ontology.groupObjects")}</span>
+              <div className="flex items-center gap-1.5">
+                {virtualLogCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setHideVirtualLogs((v) => !v)}
+                    className="text-[10px] underline cursor-pointer bg-transparent border-0"
+                    style={{ color: "var(--accent-text)" }}
+                  >
+                    {hideVirtualLogs ? `+${virtualLogCount} ${isEn ? "Logs" : "日志"}` : isEn ? "Hide Logs" : "隐藏日志"}
+                  </button>
+                )}
+                <span className="font-mono-num">{visibleObjectTypes.length}</span>
+              </div>
             </div>
-            {filteredObjects.map((o) =>
-              renderTreeBtn("object", o.apiName, o.apiName, o.displayName && o.displayName !== o.apiName ? o.displayName : undefined),
+            {visibleObjectTypes.map((o) => renderTreeBtn("object", o.apiName, resolveLabel(o, locale, o.apiName), o.apiName))}
+          </div>
+
+          {/* Business Code Rules & Serial Sequences */}
+          <div>
+            <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold" style={{ color: "var(--text-faint)" }}>
+              <span>{t("ontology.groupCodeRules")}</span>
+              <span className="font-mono-num">{filteredCodeRules.length}</span>
+            </div>
+            {filteredCodeRules.length === 0 ? (
+              <div className="px-2.5 py-1 text-[11.5px]" style={{ color: "var(--text-faint)" }}>
+                {t("ontology.noCodeRules")}
+              </div>
+            ) : (
+              filteredCodeRules.map((r) => renderTreeBtn("codeRule", r.apiName, resolveLabel(r, locale, r.apiName), r.apiName, "#", "var(--accent)"))
             )}
           </div>
 
+          {/* Link Types */}
           <div>
             <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold" style={{ color: "var(--text-faint)" }}>
-              <span>关系类型 (Link Types)</span>
+              <span>{t("ontology.groupLinks")}</span>
               <span className="font-mono-num">{filteredLinks.length}</span>
             </div>
-            {filteredLinks.map((l) => renderTreeBtn("link", l.apiName, l.apiName, undefined, "↔"))}
+            {filteredLinks.map((l) => renderTreeBtn("link", l.apiName, resolveLabel(l, locale, l.apiName), l.apiName, "↔"))}
           </div>
 
+          {/* Action Types */}
           <div>
             <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold" style={{ color: "var(--text-faint)" }}>
-              <span>动作契约 (Action Types)</span>
+              <span>{t("ontology.groupActions")}</span>
               <span className="font-mono-num">{filteredActions.length}</span>
             </div>
-            {filteredActions.map((a) => renderTreeBtn("action", a.apiName, a.apiName, undefined, "⚡", "var(--warning)"))}
+            {filteredActions.map((a) => renderTreeBtn("action", a.apiName, resolveLabel(a, locale, a.apiName), a.apiName, "⚡", "var(--warning)"))}
           </div>
 
           {filteredFunctions.length > 0 && (
             <div>
               <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold" style={{ color: "var(--text-faint)" }}>
-                <span>可插拔函数 (Functions)</span>
+                <span>{t("ontology.groupFunctions")}</span>
                 <span className="font-mono-num">{filteredFunctions.length}</span>
               </div>
-              {filteredFunctions.map((f) => renderTreeBtn("function", f.apiName, f.apiName, undefined, "ƒ", "var(--ai)"))}
+              {filteredFunctions.map((f) => renderTreeBtn("function", f.apiName, resolveLabel(f, locale, f.apiName), f.apiName, "ƒ", "var(--ai)"))}
             </div>
           )}
 
           {filteredInterfaces.length > 0 && (
             <div>
               <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold" style={{ color: "var(--text-faint)" }}>
-                <span>接口契约 (Interfaces)</span>
+                <span>{t("ontology.groupInterfaces")}</span>
                 <span className="font-mono-num">{filteredInterfaces.length}</span>
               </div>
-              {filteredInterfaces.map((i) => renderTreeBtn("interface", i.apiName, i.apiName, undefined, "◇"))}
+              {filteredInterfaces.map((i) => renderTreeBtn("interface", i.apiName, resolveLabel(i, locale, i.apiName), i.apiName, "◇"))}
             </div>
           )}
 
           {(filteredAutomations.length > 0 || connectors.length > 0) && (
             <div>
               <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold" style={{ color: "var(--text-faint)" }}>
-                <span>自动化与连接器</span>
+                <span>{t("ontology.groupAutomations")}</span>
                 <span className="font-mono-num">{filteredAutomations.length + connectors.length}</span>
               </div>
-              {filteredAutomations.map((a) => renderTreeBtn("automation", a.apiName, a.apiName, a.enabled ? "启用" : "停用", "⚙"))}
+              {filteredAutomations.map((a) =>
+                renderTreeBtn("automation", a.apiName, resolveLabel(a, locale, a.apiName), a.enabled ? t("common.enabled") : t("common.disabled"), "⚙"),
+              )}
               {connectors.map(([name, c]) => renderTreeBtn("connector", name, name, c.kind, "⛁"))}
             </div>
           )}
 
           <div>
             <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold" style={{ color: "var(--text-faint)" }}>
-              <span>版本与 GitOps 分支</span>
+              <span>{t("ontology.tabBranches")}</span>
               <span className="font-mono-num">{branches.length + 1}</span>
             </div>
             <button
@@ -323,7 +425,9 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
               style={{ color: "var(--text-secondary)" }}
             >
               <span style={{ color: "var(--success)" }}>●</span>
-              <span className="truncate">main (v{ontology.version} · 已发布)</span>
+              <span className="truncate">
+                main (v{ontology.version} · {isEn ? "Active" : "已发布"})
+              </span>
             </button>
             {branches.map((br) => (
               <button
@@ -348,38 +452,46 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
         </div>
       </aside>
 
-      {/* ====================================================================
-          RIGHT WORKSPACE (Contract Details OR Interactive ReactFlow ER Graph)
-          ==================================================================== */}
+      {/* RIGHT WORKSPACE */}
       <div className="flex-1 min-w-0 overflow-y-auto px-6 py-5 flex flex-col gap-4">
-        {/* Top Context Bar */}
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="text-[17px] font-bold m-0">
-                {currentOT?.displayName ||
-                  currentLink?.apiName ||
-                  currentAction?.displayName ||
-                  currentFunction?.displayName ||
-                  currentInterface?.displayName ||
-                  currentAutomation?.displayName ||
-                  selected.id ||
-                  ontology.displayName ||
-                  ontology.apiName}
-              </h1>
+              <h1 className="text-[17px] font-bold m-0">{activeHeading}</h1>
               {currentOT && <Badge tone="blue" mono>{currentOT.apiName}</Badge>}
+              {currentOT?.primaryKeyStrategy && currentOT.primaryKeyStrategy.strategy !== "manual" && (
+                <Badge tone="amber">
+                  <KeyRound size={11} />
+                  {t(`ontology.pkStrategy_${currentOT.primaryKeyStrategy.strategy}`, {
+                    defaultValue: currentOT.primaryKeyStrategy.strategy,
+                  })}
+                </Badge>
+              )}
               {currentOT?.authz?.fgaType && <Badge tone="green" mono>OpenFGA: {currentOT.authz.fgaType}</Badge>}
               {currentOT && Object.values(currentOT.properties ?? {}).some((p) => p.type?.base === "geopoint") && (
                 <Badge tone="neutral" mono>PostGIS</Badge>
               )}
-              {currentOT?.virtual && <Badge tone="ai">虚拟对象 ({currentOT.virtual.kind})</Badge>}
+              {currentOT?.virtual && (
+                <Badge tone="ai">
+                  {isEn ? "Virtual" : "虚拟对象"} ({currentOT.virtual.kind})
+                </Badge>
+              )}
             </div>
-            <div className="font-mono-num text-[11.5px] mt-1 truncate" style={{ color: "var(--text-muted)" }}>
-              {currentOT
-                ? `rid: ${currentOT.rid || `onto.ot.${ontology.apiName}.${currentOT.apiName}`} · pk: ${currentOT.primaryKey}${
-                    currentOT.datasource ? ` · datasource: ${currentOT.datasource.connector}.${currentOT.datasource.table}` : ""
-                  }`
-                : `ontology: ${ontology.apiName} · v${ontology.version}${ontology.gitCommit ? ` · commit ${ontology.gitCommit.slice(0, 8)}` : ""}`}
+            <div className="text-[12px] mt-1 truncate" style={{ color: "var(--text-muted)" }}>
+              {currentOT ? (
+                <>
+                  {resolveDescription(currentOT, locale) ? `${resolveDescription(currentOT, locale)} · ` : ""}
+                  <span className="font-mono-num">
+                    PK: {currentOT.primaryKey}
+                    {currentOT.datasource ? ` · ${currentOT.datasource.connector}.${currentOT.datasource.table}` : ""}
+                  </span>
+                </>
+              ) : (
+                <span className="font-mono-num">
+                  {resolveOntologyName(ontology.apiName, ontology.displayName, ontology.i18n, locale)} · v{ontology.version}
+                  {ontology.gitCommit ? ` · ${ontology.gitCommit.slice(0, 8)}` : ""}
+                </span>
+              )}
             </div>
           </div>
 
@@ -388,26 +500,34 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
               value={viewMode}
               onChange={setViewMode}
               options={[
-                { value: "contract", label: "契约详情" },
-                { value: "er", label: "ER 拓扑图谱" },
+                { value: "contract", label: t("ontology.tabSchema") },
+                { value: "er", label: t("ontology.tabTopology") },
               ]}
             />
             <Button icon={<GitCompare size={13} />} onClick={openGitOpsDrawer}>
-              GitOps Diff / YAML
+              {isEn ? "Diff / Spec JSON" : "版本对比 / Spec"}
             </Button>
             {currentOT && onExploreType && (
               <Button variant="primary" onClick={() => onExploreType(currentOT.apiName)}>
-                探索对象数据 <ArrowRight size={13} />
+                {t("overview.openExplorer")} <ArrowRight size={13} />
               </Button>
             )}
           </div>
         </div>
 
-        {/* Mode 1: Layered ER Topology Graph */}
+        {/* Mode 1: Layered ER Topology */}
         {viewMode === "er" ? (
           <OntologyTopologyGraph
             ontology={ontology}
             selectedObjectType={currentOT?.apiName ?? ""}
+            onSelectObjectType={(apiName) => setSelected({ kind: "object", id: apiName })}
+          />
+        ) : currentCodeRule ? (
+          /* Mode 2B: Business Code Rule Governance & Simulator */
+          <CodeRuleInspector
+            rule={currentCodeRule}
+            session={session}
+            onRefreshRules={() => void loadCodeRules()}
             onSelectObjectType={(apiName) => setSelected({ kind: "object", id: apiName })}
           />
         ) : currentOT ? (
@@ -419,37 +539,59 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
               const derivedCount = propsList.filter((p) => Boolean(p.derived || p.derivedFrom)).length;
               const sensitiveCount = propsList.filter((p) => p.sensitivity === "CONFIDENTIAL" || p.sensitivity === "RESTRICTED").length;
               const hasGeo = propsList.some((p) => p.type?.base === "geopoint");
+              const pkStrat = currentOT.primaryKeyStrategy?.strategy || "manual";
 
               return (
                 <>
                   <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                     <Card className="px-3.5 py-3">
-                      <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>属性契约字段</div>
+                      <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                        {t("ontology.propertiesTable")}
+                      </div>
                       <div className="font-mono-num text-[18px] font-bold mt-0.5">
                         {propsList.length}{" "}
                         <span className="text-[11.5px] font-medium" style={{ color: "var(--text-muted)" }}>
-                          含 {derivedCount} 派生
+                          {isEn ? `(${derivedCount} derived)` : `含 ${derivedCount} 派生`}
                         </span>
                       </div>
                     </Card>
                     <Card className="px-3.5 py-3">
-                      <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>密级与脱敏字段</div>
-                      <div className="font-mono-num text-[18px] font-bold mt-0.5">
-                        {sensitiveCount}{" "}
-                        <span className="text-[11.5px] font-medium" style={{ color: sensitiveCount > 0 ? "var(--warning-text)" : "var(--text-muted)" }}>
-                          {sensitiveCount > 0 ? "受控脱敏" : "全部常规"}
-                        </span>
+                      <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                        {t("ontology.pkStrategyLabel")}
+                      </div>
+                      <div className="text-[13.5px] font-semibold mt-1.5 flex items-center gap-1.5 flex-wrap">
+                        <span>{t(`ontology.pkStrategy_${pkStrat}`, { defaultValue: pkStrat })}</span>
+                        {currentOT.primaryKeyStrategy?.codeRule && (
+                          <button
+                            type="button"
+                            onClick={() => setSelected({ kind: "codeRule", id: currentOT.primaryKeyStrategy!.codeRule! })}
+                            className="font-mono-num text-[11px] underline cursor-pointer bg-transparent border-0"
+                            style={{ color: "var(--accent-text)" }}
+                          >
+                            #{currentOT.primaryKeyStrategy.codeRule}
+                          </button>
+                        )}
                       </div>
                     </Card>
                     <Card className="px-3.5 py-3">
-                      <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>全文检索 / 空间索引</div>
-                      <div className="font-mono-num text-[13.5px] font-semibold mt-1.5" style={{ color: "var(--success-text)" }}>
-                        {currentOT.search?.enabled ? "PG FTS" : "基础索引"}
-                        {hasGeo ? " + PostGIS" : ""}
+                      <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                        {isEn ? "Sensitivity & Indexing" : "密级脱敏与索引"}
+                      </div>
+                      <div className="text-[13px] font-semibold mt-1.5" style={{ color: sensitiveCount > 0 ? "var(--warning-text)" : "var(--success-text)" }}>
+                        {sensitiveCount > 0
+                          ? isEn
+                            ? `${sensitiveCount} Redacted Fields`
+                            : `${sensitiveCount} 个受控密级字段`
+                          : isEn
+                            ? "Standard Visibility"
+                            : "全部常规可见"}
+                        {hasGeo ? " · PostGIS" : ""}
                       </div>
                     </Card>
                     <Card className="px-3.5 py-3">
-                      <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>关联关系 / 写动作</div>
+                      <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                        {isEn ? "Links / Actions" : "关联关系 / 写动作"}
+                      </div>
                       <div className="font-mono-num text-[18px] font-bold mt-0.5">
                         {relatedLinks.length} / {relatedActions.length}
                       </div>
@@ -461,12 +603,12 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                       title={
                         <>
                           <Box size={14} style={{ color: "var(--accent)" }} />
-                          属性契约定义 (Properties)
+                          {t("ontology.propertiesTable")}
                         </>
                       }
                       action={
                         <span className="font-mono-num text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                          Schema v{ontology.version} · 强类型契约
+                          Schema v{ontology.version}
                         </span>
                       }
                     />
@@ -474,12 +616,11 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                       <table className="console-table">
                         <thead>
                           <tr>
-                            <th>属性标识 (apiName)</th>
-                            <th>业务显示名称</th>
-                            <th>数据类型</th>
-                            <th>敏感分级</th>
-                            <th>派生 / 约束规则</th>
-                            <th>OpenFGA 可见性</th>
+                            <th>{t("ontology.colPropName")}</th>
+                            <th>{t("ontology.colPropType")}</th>
+                            <th>{t("ontology.colPropSensitivity")}</th>
+                            <th>{t("ontology.colPropRules")}</th>
+                            <th>{isEn ? "Visibility Relation" : "OpenFGA 可见性"}</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -487,38 +628,82 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                             const isPK = p.apiName === currentOT.primaryKey;
                             const isTitle = p.apiName === currentOT.titleProperty;
                             const isDerived = Boolean(p.derived || p.derivedFrom);
-                            const ruleParts: string[] = [];
-                            if (isTitle) ruleParts.push("标题属性");
-                            if (p.required) ruleParts.push("必填");
-                            if (p.constraints?.enum) ruleParts.push(`enum[${p.constraints.enum.length}]`);
-                            if (p.constraints?.regex) ruleParts.push(`regex: ${p.constraints.regex}`);
-                            if (p.derived?.aggregate) ruleParts.push(`${p.derived.aggregate.op}(${p.derived.aggregate.link})`);
-                            if (p.derived?.select) ruleParts.push(`${p.derived.select.link}.${p.derived.select.property}`);
-                            if (p.derivedFrom) ruleParts.push(p.derivedFrom);
+                            const propLabel = resolveLabel(p, locale, p.apiName);
+                            const enumVals = p.constraints?.enum ?? (p.valueType ? ontology.valueTypes?.[p.valueType]?.constraints?.enum : undefined);
 
                             return (
                               <tr key={p.apiName}>
-                                <td className="font-mono-num font-semibold">
-                                  {p.apiName}
-                                  {isPK && (
-                                    <Badge tone="blue" className="ml-1.5 px-1.5 py-0 text-[10px]">
-                                      PK
-                                    </Badge>
-                                  )}
-                                </td>
-                                <td>{p.displayName || p.apiName}</td>
                                 <td>
-                                  <Badge tone={isDerived ? "ai" : p.type?.base === "geopoint" ? "blue" : "neutral"} mono>
-                                    {isDerived ? `derived · ${formatTypeRef(p)}` : formatTypeRef(p)}
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="font-semibold">{propLabel}</span>
+                                    <span className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
+                                      {p.apiName}
+                                    </span>
+                                    {isPK && (
+                                      <Badge tone="blue" className="px-1.5 py-0 text-[10px]">
+                                        {t("common.primaryKey")}
+                                      </Badge>
+                                    )}
+                                    {isTitle && (
+                                      <Badge tone="neutral" className="px-1.5 py-0 text-[10px]">
+                                        {t("ontology.titleProp")}
+                                      </Badge>
+                                    )}
+                                  </div>
+                                </td>
+                                <td>
+                                  <Badge tone={isDerived ? "ai" : p.type?.base === "uuid" || p.type?.base === "geopoint" ? "blue" : "neutral"} mono>
+                                    {isDerived ? `${t("common.derived")} · ${formatTypeRef(p)}` : formatTypeRef(p)}
                                   </Badge>
                                 </td>
                                 <td>
-                                  <Badge tone={sensitivityTone(p.sensitivity)} mono>
-                                    {p.sensitivity || "PUBLIC"}
+                                  <Badge tone={sensitivityTone(p.sensitivity)} title={p.sensitivity || "INTERNAL"}>
+                                    {resolveSensitivityLabel(p.sensitivity || "INTERNAL", locale)}
                                   </Badge>
                                 </td>
-                                <td className="font-mono-num text-[11.5px]" style={{ color: isDerived ? "var(--ai-text)" : "var(--text-muted)" }}>
-                                  {ruleParts.join(" · ") || "—"}
+                                <td>
+                                  <div className="flex items-center gap-1.5 flex-wrap text-[11.5px]">
+                                    {p.required && <Badge tone="neutral">{t("common.required")}</Badge>}
+                                    {p.unique && <Badge tone="blue">{t("ontology.uniqueIndexBadge")}</Badge>}
+                                    {p.codeRule && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelected({ kind: "codeRule", id: p.codeRule! })}
+                                        className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-mono-num cursor-pointer"
+                                        style={{
+                                          background: "var(--warning-soft)",
+                                          borderColor: "var(--warning-border)",
+                                          color: "var(--warning-text)",
+                                        }}
+                                      >
+                                        <Hash size={10} />
+                                        {p.codeRule}
+                                      </button>
+                                    )}
+                                    {enumVals && enumVals.length > 0 && (
+                                      <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                                        {t("ontology.enumValues")}:{" "}
+                                        {enumVals
+                                          .slice(0, 3)
+                                          .map((ev) => resolveEnumLabel(ev, p, ontology, locale).label)
+                                          .join(" / ")}
+                                        {enumVals.length > 3 ? ` (+${enumVals.length - 3})` : ""}
+                                      </span>
+                                    )}
+                                    {p.derived?.aggregate && (
+                                      <span className="font-mono-num" style={{ color: "var(--ai-text)" }}>
+                                        {p.derived.aggregate.op}({p.derived.aggregate.link})
+                                      </span>
+                                    )}
+                                    {p.derived?.select && (
+                                      <span className="font-mono-num" style={{ color: "var(--ai-text)" }}>
+                                        {p.derived.select.link}.{p.derived.select.property}
+                                      </span>
+                                    )}
+                                    {!p.required && !p.unique && !p.codeRule && !enumVals?.length && !p.derived && (
+                                      <span style={{ color: "var(--text-faint)" }}>—</span>
+                                    )}
+                                  </div>
                                 </td>
                                 <td className="font-mono-num text-[12px]" style={{ color: p.visibleToRelation ? "var(--warning-text)" : "var(--text-muted)" }}>
                                   {p.visibleToRelation || "viewer"}
@@ -537,16 +722,17 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                         title={
                           <>
                             <Link2 size={14} style={{ color: "var(--accent)" }} />
-                            关联关系 ({relatedLinks.length})
+                            {t("ontology.groupLinks")} ({relatedLinks.length})
                           </>
                         }
                       />
                       <CardBody className="flex flex-col gap-2">
                         {relatedLinks.length === 0 ? (
-                          <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>暂无关联关系类型</div>
+                          <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>{t("common.empty")}</div>
                         ) : (
                           relatedLinks.map((l) => {
                             const targetType = l.from.objectType === currentOT.apiName ? l.to.objectType : l.from.objectType;
+                            const tgtLabel = resolveLabel(ontology.objectTypes[targetType], locale, targetType);
                             return (
                               <div
                                 key={l.apiName}
@@ -554,9 +740,9 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                                 style={{ borderColor: "var(--border-subtle)" }}
                               >
                                 <div className="flex items-center gap-1.5 min-w-0">
-                                  <span className="font-mono-num font-semibold truncate">{l.apiName}</span>
+                                  <span className="font-semibold truncate">{resolveLabel(l, locale, l.apiName)}</span>
                                   <span style={{ color: "var(--text-muted)" }}>→</span>
-                                  <Badge tone="blue" mono>{targetType}</Badge>
+                                  <Badge tone="blue">{tgtLabel}</Badge>
                                 </div>
                                 <Badge mono>
                                   {l.from.cardinality === "ONE" ? "1" : "N"} : {l.to.cardinality === "ONE" ? "1" : "N"}
@@ -573,13 +759,13 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                         title={
                           <>
                             <Zap size={14} style={{ color: "var(--warning)" }} />
-                            关联写动作与 AIP 治理 ({relatedActions.length})
+                            {t("ontology.groupActions")} ({relatedActions.length})
                           </>
                         }
                       />
                       <CardBody className="flex flex-col gap-2">
                         {relatedActions.length === 0 ? (
-                          <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>暂无直接绑定该对象类型的动作契约</div>
+                          <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>{t("common.empty")}</div>
                         ) : (
                           relatedActions.map((a) => (
                             <div
@@ -589,14 +775,19 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                               style={{ borderColor: "var(--border-subtle)" }}
                             >
                               <div className="min-w-0">
-                                <div className="font-mono-num font-semibold truncate">{a.apiName}</div>
+                                <div className="font-semibold truncate">
+                                  {resolveLabel(a, locale, a.apiName)}{" "}
+                                  <span className="font-mono-num text-[11px] font-normal" style={{ color: "var(--text-muted)" }}>
+                                    {a.apiName}
+                                  </span>
+                                </div>
                                 <div className="text-[11.5px] truncate" style={{ color: "var(--text-muted)" }}>
-                                  {a.function ? `运行时: ${a.function.runtime} (${a.function.ref})` : a.displayName || "声明式规则动作"}
+                                  {resolveDescription(a, locale) || (a.function ? `${a.function.runtime}:${a.function.ref}` : "")}
                                 </div>
                               </div>
                               <div className="flex items-center gap-1.5 shrink-0">
-                                {a.ai?.exposeToAgents && <Badge tone="ai">AIP 可调用</Badge>}
-                                {a.ai?.requireHumanConfirmation && <Badge tone="amber">需人工确认</Badge>}
+                                {a.ai?.exposeToAgents && <Badge tone="ai">{isEn ? "AIP Tool" : "AIP 可调用"}</Badge>}
+                                {a.ai?.requireHumanConfirmation && <Badge tone="amber">{isEn ? "HITL" : "需确认"}</Badge>}
                               </div>
                             </div>
                           ))
@@ -610,26 +801,39 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
           </>
         ) : currentLink ? (
           <Card>
-            <CardHeader title={<><Link2 size={15} /> 关系契约：{currentLink.apiName}</>} />
+            <CardHeader
+              title={<><Link2 size={15} /> {resolveLabel(currentLink, locale, currentLink.apiName)}</>}
+              action={<Badge tone="blue" mono>{currentLink.apiName}</Badge>}
+            />
             <CardBody className="grid grid-cols-1 md:grid-cols-2 gap-4 text-[12.5px]">
               <div className="rounded-lg border p-3.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
-                <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>源端 (From)</div>
-                <div className="mt-1 font-mono-num font-bold text-[14px]">{currentLink.from.objectType}.{currentLink.from.apiName}</div>
+                <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>{isEn ? "Source (From)" : "源端 (From)"}</div>
+                <div className="mt-1 font-semibold text-[14px]">
+                  {resolveLabel(ontology.objectTypes[currentLink.from.objectType], locale, currentLink.from.objectType)}
+                  <span className="font-mono-num text-[12px] ml-1.5" style={{ color: "var(--text-muted)" }}>
+                    .{currentLink.from.apiName}
+                  </span>
+                </div>
                 <Badge tone="blue" mono className="mt-2">{currentLink.from.cardinality}</Badge>
               </div>
               <div className="rounded-lg border p-3.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
-                <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>目标端 (To)</div>
-                <div className="mt-1 font-mono-num font-bold text-[14px]">{currentLink.to.objectType}.{currentLink.to.apiName}</div>
+                <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>{isEn ? "Target (To)" : "目标端 (To)"}</div>
+                <div className="mt-1 font-semibold text-[14px]">
+                  {resolveLabel(ontology.objectTypes[currentLink.to.objectType], locale, currentLink.to.objectType)}
+                  <span className="font-mono-num text-[12px] ml-1.5" style={{ color: "var(--text-muted)" }}>
+                    .{currentLink.to.apiName}
+                  </span>
+                </div>
                 <Badge tone="green" mono className="mt-2">{currentLink.to.cardinality}</Badge>
               </div>
               {currentLink.foreignKey && (
                 <div className="md:col-span-2 font-mono-num text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                  外键映射: on {currentLink.foreignKey.on} → {currentLink.foreignKey.property}
+                  {isEn ? "Foreign Key:" : "外键映射:"} {currentLink.foreignKey.on}.{currentLink.foreignKey.property}
                 </div>
               )}
               {currentLink.joinTable && (
                 <div className="md:col-span-2 font-mono-num text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                  关联表: {currentLink.joinTable.connector}.{currentLink.joinTable.table} ({currentLink.joinTable.fromColumn} ↔ {currentLink.joinTable.toColumn})
+                  {isEn ? "Join Table:" : "关联表:"} {currentLink.joinTable.connector}.{currentLink.joinTable.table} ({currentLink.joinTable.fromColumn} ↔ {currentLink.joinTable.toColumn})
                 </div>
               )}
             </CardBody>
@@ -637,19 +841,25 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
         ) : currentAction ? (
           <Card className="overflow-hidden">
             <CardHeader
-              title={<><Zap size={15} style={{ color: "var(--warning)" }} /> 动作契约：{currentAction.apiName}</>}
-              subtitle={currentAction.description || currentAction.displayName}
+              title={<><Zap size={15} style={{ color: "var(--warning)" }} /> {resolveLabel(currentAction, locale, currentAction.apiName)}</>}
+              subtitle={resolveDescription(currentAction, locale)}
               action={
                 <div className="flex gap-1.5">
+                  <Badge tone="neutral" mono>{currentAction.apiName}</Badge>
                   {currentAction.function && <Badge tone="blue" mono>{currentAction.function.runtime}:{currentAction.function.ref}</Badge>}
-                  {currentAction.ai?.exposeToAgents && <Badge tone="ai">AIP 可调用</Badge>}
-                  {currentAction.ai?.requireHumanConfirmation && <Badge tone="amber">强制人工确认</Badge>}
+                  {currentAction.ai?.exposeToAgents && <Badge tone="ai">{isEn ? "AIP Tool" : "AIP 可调用"}</Badge>}
+                  {currentAction.ai?.requireHumanConfirmation && <Badge tone="amber">{isEn ? "HITL Gate" : "强制人工确认"}</Badge>}
                 </div>
               }
             />
             <table className="console-table">
               <thead>
-                <tr><th>参数标识</th><th>参数类型</th><th>必填</th><th>约束</th></tr>
+                <tr>
+                  <th>{isEn ? "Parameter" : "参数名称 / 标识"}</th>
+                  <th>{t("common.type")}</th>
+                  <th>{t("common.required")}</th>
+                  <th>{isEn ? "Constraints" : "约束"}</th>
+                </tr>
               </thead>
               <tbody>
                 {(currentAction.paramOrder ?? Object.keys(currentAction.parameters ?? {})).map((pk) => {
@@ -657,13 +867,16 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                   if (!p) return null;
                   return (
                     <tr key={pk}>
-                      <td className="font-mono-num font-semibold">{p.apiName}</td>
+                      <td>
+                        <span className="font-semibold">{resolveLabel(p, locale, p.apiName)}</span>
+                        <span className="font-mono-num text-[11px] ml-1.5" style={{ color: "var(--text-muted)" }}>{p.apiName}</span>
+                      </td>
                       <td>
                         <Badge tone="blue" mono>
-                          {p.type.kind === "scalar" ? p.type.base : `${p.type.kind}<${p.type.objectType}>`}
+                          {p.type.kind === "scalar" || p.type.kind === "primitive" ? p.type.base : `${p.type.kind}<${p.type.objectType}>`}
                         </Badge>
                       </td>
-                      <td>{p.required ? <Badge tone="red">必填</Badge> : <Badge>可选</Badge>}</td>
+                      <td>{p.required ? <Badge tone="red">{t("common.required")}</Badge> : <Badge>{t("common.optional")}</Badge>}</td>
                       <td className="font-mono-num text-[11.5px]" style={{ color: "var(--text-muted)" }}>
                         {p.constraints ? JSON.stringify(p.constraints) : "—"}
                       </td>
@@ -676,13 +889,17 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
         ) : currentFunction ? (
           <Card className="overflow-hidden">
             <CardHeader
-              title={<><Sparkles size={15} style={{ color: "var(--ai)" }} /> 可插拔函数：{currentFunction.apiName}</>}
-              subtitle={currentFunction.description || currentFunction.displayName}
+              title={<><Sparkles size={15} style={{ color: "var(--ai)" }} /> {resolveLabel(currentFunction, locale, currentFunction.apiName)}</>}
+              subtitle={resolveDescription(currentFunction, locale)}
               action={<Badge tone="green" mono>{currentFunction.function.runtime}:{currentFunction.function.ref}</Badge>}
             />
             <table className="console-table">
               <thead>
-                <tr><th>入参</th><th>类型</th><th>必填</th></tr>
+                <tr>
+                  <th>{isEn ? "Parameter" : "入参"}</th>
+                  <th>{t("common.type")}</th>
+                  <th>{t("common.required")}</th>
+                </tr>
               </thead>
               <tbody>
                 {(currentFunction.paramOrder ?? Object.keys(currentFunction.parameters ?? {})).map((k) => {
@@ -690,9 +907,12 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                   if (!p) return null;
                   return (
                     <tr key={k}>
-                      <td className="font-mono-num font-semibold">{p.apiName}</td>
+                      <td>
+                        <span className="font-semibold">{resolveLabel(p, locale, p.apiName)}</span>
+                        <span className="font-mono-num text-[11px] ml-1.5" style={{ color: "var(--text-muted)" }}>{p.apiName}</span>
+                      </td>
                       <td><Badge tone="ai" mono>{p.type.kind} {p.type.value?.base || p.type.objectType || ""}</Badge></td>
-                      <td>{p.required ? <Badge tone="red">必填</Badge> : <Badge>可选</Badge>}</td>
+                      <td>{p.required ? <Badge tone="red">{t("common.required")}</Badge> : <Badge>{t("common.optional")}</Badge>}</td>
                     </tr>
                   );
                 })}
@@ -701,11 +921,17 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
           </Card>
         ) : currentInterface ? (
           <Card>
-            <CardHeader title={<><Layers size={15} /> 接口契约：{currentInterface.apiName}</>} subtitle={currentInterface.description} />
+            <CardHeader
+              title={<><Layers size={15} /> {resolveLabel(currentInterface, locale, currentInterface.apiName)}</>}
+              subtitle={resolveDescription(currentInterface, locale)}
+              action={<Badge tone="blue" mono>{currentInterface.apiName}</Badge>}
+            />
             <CardBody>
               <div className="flex flex-wrap gap-2">
                 {Object.values(currentInterface.properties ?? {}).map((p) => (
-                  <Badge key={p.apiName} tone="blue" mono>{p.apiName}: {formatTypeRef(p)}</Badge>
+                  <Badge key={p.apiName} tone="blue">
+                    {resolveLabel(p, locale, p.apiName)} ({p.apiName}: {formatTypeRef(p)})
+                  </Badge>
                 ))}
               </div>
             </CardBody>
@@ -713,17 +939,18 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
         ) : currentAutomation ? (
           <Card>
             <CardHeader
-              title={<><Workflow size={15} /> 自动化规则：{currentAutomation.apiName}</>}
-              action={<Badge tone={currentAutomation.enabled ? "green" : "neutral"}>{currentAutomation.enabled ? "已启用" : "已停用"}</Badge>}
+              title={<><Workflow size={15} /> {resolveLabel(currentAutomation, locale, currentAutomation.apiName)}</>}
+              subtitle={resolveDescription(currentAutomation, locale)}
+              action={<Badge tone={currentAutomation.enabled ? "green" : "neutral"}>{currentAutomation.enabled ? t("common.enabled") : t("common.disabled")}</Badge>}
             />
             <CardBody className="font-mono-num text-[12px] flex flex-col gap-2">
-              <div>触发器: {JSON.stringify(currentAutomation.trigger)}</div>
-              <div>目标动作: {currentAutomation.action.type}</div>
+              <div>{isEn ? "Trigger:" : "触发器:"} {JSON.stringify(currentAutomation.trigger)}</div>
+              <div>{isEn ? "Action:" : "目标动作:"} {currentAutomation.action.type}</div>
             </CardBody>
           </Card>
         ) : currentConnector ? (
           <Card>
-            <CardHeader title={<><Database size={15} /> 数据源连接器：{selected.id}</>} action={<Badge tone="blue" mono>{currentConnector.kind}</Badge>} />
+            <CardHeader title={<><Database size={15} /> {selected.id}</>} action={<Badge tone="blue" mono>{currentConnector.kind}</Badge>} />
             <CardBody>
               <pre className="font-mono-num text-[12px] m-0 p-3 rounded-lg overflow-x-auto" style={{ background: "var(--bg-surface-muted)" }}>
                 {JSON.stringify(currentConnector, null, 2)}
@@ -731,13 +958,11 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
             </CardBody>
           </Card>
         ) : (
-          <EmptyState icon={<FileCode2 size={20} />} title="请选择左侧本体资产" description="支持检视对象契约、ER 拓扑图谱与 GitOps 分支变更" />
+          <EmptyState icon={<FileCode2 size={20} />} title={isEn ? "Select an asset on the left" : "请选择左侧本体资产"} />
         )}
       </div>
 
-      {/* ====================================================================
-          SLIDE-OVER 580px DRAWER: GitOps Diff / Compiled YAML / Migrations
-          ==================================================================== */}
+      {/* SLIDE-OVER DRAWER: GitOps Diff / Compiled Spec / Migrations */}
       <Drawer
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
@@ -745,47 +970,45 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
         title={
           <>
             <GitBranch size={16} style={{ color: "var(--accent)" }} />
-            <span>GitOps 模型变更与编译规范</span>
+            <span>{isEn ? "Schema Diff & Compiled Spec" : "GitOps 模型变更与编译规范"}</span>
             <Badge tone="blue" mono>v{ontology.version}</Badge>
           </>
         }
-        subtitle={`本体域 ${ontology.apiName}${ontology.checksum ? ` · checksum ${ontology.checksum.slice(0, 14)}…` : ""}`}
-        footer={<Button variant="primary" onClick={() => setDrawerOpen(false)}>关闭</Button>}
+        subtitle={`${resolveOntologyName(ontology.apiName, ontology.displayName, ontology.i18n, locale)}${ontology.checksum ? ` · ${ontology.checksum.slice(0, 14)}…` : ""}`}
+        footer={<Button variant="primary" onClick={() => setDrawerOpen(false)}>{t("common.close")}</Button>}
       >
         <div className="flex flex-col gap-4">
           <SegmentedControl
             value={drawerTab}
             onChange={setDrawerTab}
             options={[
-              { value: "diff", label: "语义变更 Diff" },
-              { value: "yaml", label: "编译后 Spec JSON" },
-              { value: "migrations", label: `迁移记录 (${migrations.length})` },
+              { value: "diff", label: t("ontology.diffModalTitle") },
+              { value: "yaml", label: "Spec JSON" },
+              { value: "migrations", label: `${t("ontology.tabMigrations")} (${migrations.length})` },
             ]}
           />
 
           {drawerTab === "diff" && (
             <div className="flex flex-col gap-3">
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>版本对比:</span>
                 <Select value={baseVer} onChange={(e) => setBaseVer(Number(e.target.value))}>
                   {(versions.length ? versions : [{ version: ontology.version }]).map((v) => (
-                    <option key={v.version} value={v.version}>基线 v{v.version}</option>
+                    <option key={v.version} value={v.version}>v{v.version}</option>
                   ))}
                 </Select>
                 <span style={{ color: "var(--text-muted)" }}>→</span>
                 <Select value={targetVer} onChange={(e) => setTargetVer(Number(e.target.value))}>
                   {(versions.length ? versions : [{ version: ontology.version }]).map((v) => (
-                    <option key={v.version} value={v.version}>目标 v{v.version}</option>
+                    <option key={v.version} value={v.version}>v{v.version}</option>
                   ))}
                 </Select>
                 <Button size="sm" variant="primary" onClick={() => void runVersionDiff(baseVer, targetVer)}>
-                  对比差异
+                  {t("ontology.btnDiffPrev")}
                 </Button>
               </div>
 
               {branches.length > 0 && (
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>分支对比:</span>
                   {branches.map((br) => (
                     <Button
                       key={br.name}
@@ -799,16 +1022,12 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                 </div>
               )}
 
-              {diffErr && <Callout tone="danger" title="差异对比失败">{diffErr}</Callout>}
+              {diffErr && <Callout tone="danger">{diffErr}</Callout>}
 
               {(() => {
                 const changes = branchChanges ?? diffRes?.changeset?.changes ?? [];
                 if (changes.length === 0) {
-                  return (
-                    <Callout tone="success" title="无架构差异 / 零破坏性变更">
-                      当前所选版本或分支与主干编译模型完全一致。
-                    </Callout>
-                  );
+                  return <Callout tone="success">{t("ontology.noDiff")}</Callout>;
                 }
                 return (
                   <div className="flex flex-col gap-2">
@@ -823,7 +1042,7 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                         }
                       >
                         <div className="font-bold">
-                          {c.breaking ? "! BREAKING · " : "+ "}
+                          {c.breaking ? `[${t("ontology.breakingChange")}] ` : "+ "}
                           {c.kind} {c.path}
                         </div>
                         {c.detail && <div className="mt-0.5 opacity-90">{c.detail}</div>}
@@ -848,7 +1067,7 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
             <div className="flex flex-col gap-2">
               {migrations.length === 0 ? (
                 <div className="text-[12.5px] py-6 text-center" style={{ color: "var(--text-muted)" }}>
-                  当前本体域暂无已执行的模型迁移记录
+                  {t("ontology.noMigrations")}
                 </div>
               ) : (
                 migrations.map((m) => (

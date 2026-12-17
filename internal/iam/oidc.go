@@ -97,6 +97,9 @@ func (h *Handler) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	res := h.sessionIdentity(r)
 	if res == nil || prompt == "login" {
 		loginURL := "/login?return_to=" + url.QueryEscape(r.URL.RequestURI())
+		if lang := strings.TrimSpace(q.Get("lang")); lang != "" {
+			loginURL += "&lang=" + url.QueryEscape(lang)
+		}
 		http.Redirect(w, r, loginURL, http.StatusFound)
 		return
 	}

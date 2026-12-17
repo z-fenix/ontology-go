@@ -3,48 +3,98 @@ valueTypes:
     baseType: string
     constraints:
       enum: [APAC, EMEA, AMER]
+      enumLabels:
+        APAC: { zh-CN: 亚太区, en-US: APAC }
+        EMEA: { zh-CN: 欧洲中东非洲区, en-US: EMEA }
+        AMER: { zh-CN: 美洲区, en-US: Americas }
 
   - apiName: FacilityStatus
     baseType: string
     constraints:
       enum: [OPERATIONAL, CONSTRAINED, HALTED]
+      enumLabels:
+        OPERATIONAL: { zh-CN: 正常运行, en-US: Operational }
+        CONSTRAINED: { zh-CN: 产能受限, en-US: Constrained }
+        HALTED: { zh-CN: 停产中断, en-US: Halted }
 
   - apiName: CriticalityTier
     baseType: string
     constraints:
       enum: [TIER_1_CRITICAL, TIER_2_HIGH, TIER_3_STANDARD]
+      enumLabels:
+        TIER_1_CRITICAL: { zh-CN: 一级核心关键件, en-US: Tier 1 Critical }
+        TIER_2_HIGH: { zh-CN: 二级高优物料, en-US: Tier 2 High }
+        TIER_3_STANDARD: { zh-CN: 三级标准件, en-US: Tier 3 Standard }
 
   - apiName: OrderStatus
     baseType: string
     constraints:
       enum: [AT_RISK, ON_TRACK, EXPEDITED, FULFILLED, DELAYED]
+      enumLabels:
+        AT_RISK: { zh-CN: 断供风险, en-US: At Risk }
+        ON_TRACK: { zh-CN: 按期推进, en-US: On Track }
+        EXPEDITED: { zh-CN: 加急保供, en-US: Expedited }
+        FULFILLED: { zh-CN: 已交付, en-US: Fulfilled }
+        DELAYED: { zh-CN: 已延期, en-US: Delayed }
 
   - apiName: OrderPriority
     baseType: string
     constraints:
       enum: [CRITICAL, HIGH, NORMAL]
+      enumLabels:
+        CRITICAL: { zh-CN: 特急, en-US: Critical }
+        HIGH: { zh-CN: 高优, en-US: High }
+        NORMAL: { zh-CN: 常规, en-US: Normal }
 
   - apiName: TransportMode
     baseType: string
     constraints:
       enum: [OCEAN, AIR_FREIGHT, RAIL, TRUCK]
+      enumLabels:
+        OCEAN: { zh-CN: 海运干线, en-US: Ocean Freight }
+        AIR_FREIGHT: { zh-CN: 空运专线, en-US: Air Freight }
+        RAIL: { zh-CN: 铁路联运, en-US: Rail }
+        TRUCK: { zh-CN: 陆运卡班, en-US: Trucking }
 
   - apiName: ShipmentStatus
     baseType: string
     constraints:
       enum: [IN_TRANSIT, DELAYED, CUSTOMS_HOLD, REROUTED, DELIVERED]
+      enumLabels:
+        IN_TRANSIT: { zh-CN: 在途运输, en-US: In Transit }
+        DELAYED: { zh-CN: 运输延误, en-US: Delayed }
+        CUSTOMS_HOLD: { zh-CN: 清关滞留, en-US: Customs Hold }
+        REROUTED: { zh-CN: 已改线调拨, en-US: Rerouted }
+        DELIVERED: { zh-CN: 已签收送达, en-US: Delivered }
 
   - apiName: DisruptionType
     baseType: string
     constraints:
       enum: [PORT_CONGESTION, STOCKOUT, CARRIER_DELAY, PLANT_OUTAGE, CUSTOMS_HOLD]
+      enumLabels:
+        PORT_CONGESTION: { zh-CN: 港口拥堵, en-US: Port Congestion }
+        STOCKOUT: { zh-CN: 库存告急, en-US: Stockout }
+        CARRIER_DELAY: { zh-CN: 承运商延误, en-US: Carrier Delay }
+        PLANT_OUTAGE: { zh-CN: 工厂停线, en-US: Plant Outage }
+        CUSTOMS_HOLD: { zh-CN: 海关查验滞留, en-US: Customs Hold }
 
   - apiName: AlertSeverity
     baseType: string
     constraints:
       enum: [CRITICAL, HIGH, MEDIUM, LOW]
+      enumLabels:
+        CRITICAL: { zh-CN: 严重, en-US: Critical }
+        HIGH: { zh-CN: 高危, en-US: High }
+        MEDIUM: { zh-CN: 中等, en-US: Medium }
+        LOW: { zh-CN: 低危, en-US: Low }
 
   - apiName: AlertStatus
     baseType: string
     constraints:
       enum: [OPEN, ACKNOWLEDGED, MITIGATING, RESOLVED, ESCALATED]
+      enumLabels:
+        OPEN: { zh-CN: 待处置, en-US: Open }
+        ACKNOWLEDGED: { zh-CN: 已确认, en-US: Acknowledged }
+        MITIGATING: { zh-CN: 缓解执行中, en-US: Mitigating }
+        RESOLVED: { zh-CN: 已闭环, en-US: Resolved }
+        ESCALATED: { zh-CN: 已升级上报, en-US: Escalated }

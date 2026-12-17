@@ -372,6 +372,193 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/code-rules:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName.
+      schema:
+        type: string
+    get:
+      operationId: listOntologyCodeRules
+      summary: List business code rules and live sequence watermarks for an ontology
+      tags:
+      - operations
+      responses:
+        '200':
+          description: Configured business code rules and current sequence watermarks.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  codeRules:
+                    type: array
+                    items:
+                      type: object
+                  watermarks:
+                    type: array
+                    items:
+                      type: object
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/code-rules/{rule}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName.
+      schema:
+        type: string
+    - name: rule
+      in: path
+      required: true
+      description: Business code rule apiName.
+      schema:
+        type: string
+    put:
+      operationId: upsertOntologyCodeRule
+      summary: Create or update a console-governed business code rule override
+      tags:
+      - operations
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [segments]
+              properties:
+                displayName: { type: string }
+                description: { type: string }
+                i18n: { type: object }
+                resetPolicy: { type: string, enum: [NEVER, DAILY, MONTHLY, YEARLY] }
+                timezone: { type: string }
+                scopeFields:
+                  type: array
+                  items: { type: string }
+                segments:
+                  type: array
+                  items: { type: object }
+                enabled: { type: boolean }
+      responses:
+        '200':
+          description: Updated business code rule record.
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          description: Owner group required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/code-rules/{rule}/preview:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName.
+      schema:
+        type: string
+    - name: rule
+      in: path
+      required: true
+      description: Business code rule apiName.
+      schema:
+        type: string
+    post:
+      operationId: previewOntologyCodeRule
+      summary: Dry-run preview the next business code without consuming sequence watermarks
+      tags:
+      - operations
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                vars: { type: object }
+      responses:
+        '200':
+          description: Previewed code and sequence metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  rule: { type: string }
+                  scopeKey: { type: string }
+                  periodKey: { type: string }
+                  nextSeq: { type: integer }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/code-rules/{rule}/allocate:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName.
+      schema:
+        type: string
+    - name: rule
+      in: path
+      required: true
+      description: Business code rule apiName.
+      schema:
+        type: string
+    post:
+      operationId: allocateOntologyCodeRule
+      summary: Atomically allocate a formal sequential business code and advance the watermark
+      tags:
+      - operations
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                vars: { type: object }
+      responses:
+        '200':
+          description: Allocated formal code and updated sequence watermark.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string }
+                  rule: { type: string }
+                  scopeKey: { type: string }
+                  periodKey: { type: string }
+                  seq: { type: integer }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
   /api/v1/ontologies/{ont}/versions/{v}/activate:
     parameters:
     - name: ont

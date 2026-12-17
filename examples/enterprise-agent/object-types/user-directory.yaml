@@ -1,20 +1,28 @@
 objectType:
   apiName: UserDirectory
-  displayName: 组织角色与账号台账 (P01/A02/A03)
+  displayName: 组织角色与账号台账
   primaryKey: userId
   titleProperty: displayName
   properties:
-    userId:          { type: string, required: true }
-    displayName:     { type: string, required: true }
-    department:      { type: string, required: true }
-    role:            { type: string, valueType: UserRole, required: true }
-    clearanceGroups: { type: string }
-    authorizedApps:  { type: string }
-    authorizedKbs:   { type: string }
-    canViewSource:   { type: boolean }
-    active:          { type: boolean, required: true }
-    permissionNote:  { type: string }
+    userId: {type: string, required: true, i18n: {zh-CN: {displayName: 用户 ID}, en-US: {displayName: User ID}}}
+    displayName: {type: string, required: true, i18n: {zh-CN: {displayName: 显示名称}, en-US: {displayName: Display Name}}}
+    department: {type: string, required: true, i18n: {zh-CN: {displayName: 归属部门}, en-US: {displayName: Department}}}
+    role: {type: string, valueType: UserRole, required: true, i18n: {zh-CN: {displayName: 平台角色}, en-US: {displayName: Role}}}
+    clearanceGroups: {type: string}
+    authorizedApps: {type: string}
+    authorizedKbs: {type: string}
+    canViewSource: {type: boolean}
+    active: {type: boolean, required: true}
+    permissionNote: {type: string}
   datasource:
     connector: workbench_db
     table: public.ea_user_directory
     conflictStrategy: APPLY_USER_EDITS
+  description: 业务工作台人员角色、所属部门与审批关系台账
+  i18n:
+    zh-CN:
+      displayName: 组织角色与账号台账
+      description: 业务工作台人员角色、所属部门与审批关系台账
+    en-US:
+      displayName: User Directory
+      description: Workbench directory of user roles, departments, and review scope

@@ -1,13 +1,25 @@
 linkTypes:
   - apiName: aircraftWorkOrders
+    displayName: 飞机-维修工单
+    i18n:
+      zh-CN: { displayName: 飞机关联工单 }
+      en-US: { displayName: Aircraft Work Orders }
     from: { objectType: Aircraft, apiName: workOrders, cardinality: MANY }
     to:   { objectType: WorkOrder, apiName: aircraft, cardinality: ONE }
     foreignKey: { on: WorkOrder, property: tailNumber }
   - apiName: workOrderTechnician
+    displayName: 工单-负责技师
+    i18n:
+      zh-CN: { displayName: 工单指派技师 }
+      en-US: { displayName: Assigned Technician }
     from: { objectType: WorkOrder, apiName: technician, cardinality: ONE }
     to:   { objectType: Technician, apiName: workOrders, cardinality: MANY }
     foreignKey: { on: WorkOrder, property: technicianId }
   - apiName: aircraftParts
+    displayName: 飞机-装机部件
+    i18n:
+      zh-CN: { displayName: 飞机装机部件 }
+      en-US: { displayName: Installed Parts }
     from: { objectType: Aircraft, apiName: parts, cardinality: MANY }
     to:   { objectType: Part, apiName: installedOn, cardinality: MANY }
     joinTable: { connector: mro_db, table: public.aircraft_parts, fromColumn: tail_no, toColumn: part_sn }

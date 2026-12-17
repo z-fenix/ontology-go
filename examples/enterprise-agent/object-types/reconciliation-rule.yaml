@@ -1,24 +1,32 @@
 objectType:
   apiName: ReconciliationRule
-  displayName: 财务核对规则 (F04/A06/U07)
+  displayName: 财务核对规则
   primaryKey: ruleId
   titleProperty: ruleName
   properties:
-    ruleId:           { type: string, required: true }
-    ruleName:         { type: string, required: true }
-    versionNumber:    { type: integer, required: true, constraints: { min: 1 } }
-    status:           { type: string, required: true, constraints: { enum: [DRAFT, PENDING_APPROVAL, PUBLISHED, RETIRED] } }
-    matchKeys:        { type: string, required: true }
-    allowLineMerge:   { type: boolean, required: true }
-    tolerance:        { type: double, required: true, constraints: { min: 0 } }
-    diffDirection:    { type: string, required: true }
-    unitPolicy:       { type: string, required: true }
-    roundingPolicy:   { type: string }
-    effectiveScope:   { type: string, required: true }
-    maintainerId:     { type: string, required: true }
-    approvedBy:       { type: string }
-    description:      { type: string }
+    ruleId: {type: string, required: true, i18n: {zh-CN: {displayName: 核对规则 ID}, en-US: {displayName: Rule ID}}}
+    ruleName: {type: string, required: true, i18n: {zh-CN: {displayName: 规则名称}, en-US: {displayName: Rule Name}}}
+    versionNumber: {type: integer, required: true, constraints: {min: 1}, i18n: {zh-CN: {displayName: 版本号}, en-US: {displayName: Version Number}}}
+    status: {type: string, required: true, constraints: {enum: [DRAFT, PENDING_APPROVAL, PUBLISHED, RETIRED]}, i18n: {zh-CN: {displayName: 状态}, en-US: {displayName: Status}}}
+    matchKeys: {type: string, required: true}
+    allowLineMerge: {type: boolean, required: true}
+    tolerance: {type: double, required: true, constraints: {min: 0}}
+    diffDirection: {type: string, required: true}
+    unitPolicy: {type: string, required: true}
+    roundingPolicy: {type: string}
+    effectiveScope: {type: string, required: true}
+    maintainerId: {type: string, required: true, i18n: {zh-CN: {displayName: 维护人}, en-US: {displayName: Maintainer ID}}}
+    approvedBy: {type: string}
+    description: {type: string, i18n: {zh-CN: {displayName: 说明}, en-US: {displayName: Description}}}
   datasource:
     connector: workbench_db
     table: public.ea_recon_rules
     conflictStrategy: APPLY_USER_EDITS
+  description: 可版本化管理的财务差异容差与核对判定规则
+  i18n:
+    zh-CN:
+      displayName: 财务核对规则
+      description: 可版本化管理的财务差异容差与核对判定规则
+    en-US:
+      displayName: Reconciliation Rule
+      description: Versioned finance reconciliation tolerance and matching rules

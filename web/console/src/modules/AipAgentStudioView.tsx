@@ -14,6 +14,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   abortAgentSession,
   compactAgentSession,
@@ -46,6 +47,8 @@ import {
   Select,
   useToast,
 } from "../design-system";
+import { getCurrentLocale } from "../i18n";
+import { resolveEnumLabel, resolveOntologyName, translateApiError } from "../i18n/ontology";
 import type { CompiledOntology } from "../types";
 
 interface Props {
@@ -54,14 +57,12 @@ interface Props {
   onActivateScenario?: (scenarioId: string) => void;
 }
 
-const MODE_LABELS: Record<"plan" | "default" | "auto_safe", string> = {
-  plan: "只读规划 (Plan)",
-  default: "CoW 审批确认 (Default)",
-  auto_safe: "安全自动执行 (Auto Safe)",
-};
-
 export function AipAgentStudioView({ ontology, session, onActivateScenario }: Props) {
+  const { t } = useTranslation();
+  const locale = getCurrentLocale();
   const { toast } = useToast();
+  const ontDisplayName = resolveOntologyName(ontology.apiName, ontology.displayName, ontology.i18n, locale);
+
   const [caps, setCaps] = useState<AgentCapabilities | null>(null);
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [active, setActive] = useState<AgentSession | null>(null);
@@ -82,6 +83,8 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
   const streamRef = useRef<AbortController | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
+  const modeLabel = (m: "plan" | "default" | "auto_safe") => t(`agent.mode_${m}`);
+
   const loadDetail = useCallback(
     async (sid: string) => {
       try {
@@ -93,10 +96,10 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
         setSubagents(d.subagents ?? []);
         if (d.session.status !== "RUNNING") setBusy(false);
       } catch (e) {
-        setErr((e as Error).message);
+        setErr(translateApiError(e, t));
       }
     },
-    [session],
+    [session, t],
   );
 
   const refreshAll = useCallback(async () => {
@@ -123,9 +126,9 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
         setSubagents([]);
       }
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(translateApiError(e, t));
     }
-  }, [session, modelKey, loadDetail]);
+  }, [session, modelKey, loadDetail, t]);
 
   useEffect(() => {
     void refreshAll();
@@ -197,18 +200,23 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
       await sendAgentMessage(session, s.sessionId, txt, mode, prov, mod);
     } catch (e) {
       setBusy(false);
-      setErr((e as Error).message);
+      setErr(translateApiError(e, t));
     }
   }
 
   async function handleDecide(approvalId: string, approve: boolean) {
     try {
-      await decideAgentApproval(session, approvalId, approve, approve ? "控制台人工审批通过" : "控制台人工驳回");
-      toast(approve ? "已批准 AIP 写操作" : "已驳回 AIP 写操作", { tone: approve ? "success" : "warning" });
+      await decideAgentApproval(
+        session,
+        approvalId,
+        approve,
+        approve ? t("agent.approvalReasonApprove") : t("agent.approvalReasonReject"),
+      );
+      toast(approve ? t("agent.toastApproved") : t("agent.toastRejected"), { tone: approve ? "success" : "warning" });
       setApprovals((prev) => prev.filter((a) => a.approvalId !== approvalId));
       if (active) void loadDetail(active.sessionId);
     } catch (e) {
-      toast("审批处理失败", { tone: "danger", detail: (e as Error).message });
+      toast(t("agent.toastApprovalFailed"), { tone: "danger", detail: translateApiError(e, t) });
     }
   }
 
@@ -216,15 +224,13 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-[240px_1fr_300px] flex-1 min-h-0 overflow-hidden">
-      {/* ====================================================================
-          LEFT COLUMN: Sessions & Anchored Ontology Context
-          ==================================================================== */}
+      {/* LEFT COLUMN: Sessions & Anchored Ontology Context */}
       <aside
         className="flex flex-col p-3 gap-3 overflow-hidden"
         style={{ background: "var(--bg-surface)", borderRight: "1px solid var(--border-subtle)" }}
       >
         <Button variant="primary" icon={<Plus size={14} />} className="w-full" onClick={() => void startNewSession()}>
-          新建 AIP 协同会话
+          {t("agent.newSession")}
         </Button>
 
         <div
@@ -232,24 +238,24 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
           style={{ background: "var(--accent-soft)", borderColor: "var(--accent-border)" }}
         >
           <div className="text-[11px] font-semibold mb-0.5" style={{ color: "var(--accent-text)" }}>
-            当前锚定本体上下文
+            {t("agent.anchoredContext")}
           </div>
-          <div className="font-mono-num text-[12.5px] font-bold">
-            {ontology.apiName} · v{ontology.version}
+          <div className="text-[12.5px] font-bold truncate" title={ontology.apiName}>
+            {ontDisplayName} · v{ontology.version}
           </div>
           <div className="text-[11.5px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
-            策略：{MODE_LABELS[mode]}
+            {t("agent.policyLabel")}: {modeLabel(mode)}
           </div>
         </div>
 
         <div className="text-[11px] font-semibold px-1" style={{ color: "var(--text-faint)" }}>
-          历史会话 ({rootSessions.length})
+          {t("agent.sessionsTitle", { count: rootSessions.length })}
         </div>
 
         <div className="flex-1 overflow-y-auto flex flex-col gap-1">
           {rootSessions.length === 0 ? (
             <div className="text-[12px] px-2 py-4 text-center" style={{ color: "var(--text-muted)" }}>
-              暂无历史会话，点击上方按钮开启受治理 AI 对话
+              {t("agent.emptySessions")}
             </div>
           ) : (
             rootSessions.map((s) => {
@@ -269,9 +275,9 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
                       : { background: "transparent", color: "var(--text-secondary)" }
                   }
                 >
-                  <span className="text-[12.5px] font-semibold truncate w-full">{s.title || "未命名业务推演"}</span>
+                  <span className="text-[12.5px] font-semibold truncate w-full">{s.title || t("agent.untitledSession")}</span>
                   <span className="font-mono-num text-[10.5px] opacity-80">
-                    {s.status} · {s.totalInputTokens + s.totalOutputTokens} tok
+                    {resolveEnumLabel(s.status, undefined, ontology, locale).label} · {s.totalInputTokens + s.totalOutputTokens} tok
                   </span>
                 </button>
               );
@@ -280,21 +286,18 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
         </div>
       </aside>
 
-      {/* ====================================================================
-          CENTER COLUMN: Streaming Conversation + Tool Timeline + Approval Card
-          ==================================================================== */}
+      {/* CENTER COLUMN: Streaming Conversation + Tool Timeline + Approval Card */}
       <section className="flex flex-col min-w-0 min-h-0 overflow-hidden" style={{ background: "var(--bg-canvas)" }}>
-        {/* Chat Header */}
         <div
           className="px-5 py-2.5 flex items-center justify-between gap-3 flex-wrap shrink-0"
           style={{ background: "var(--bg-surface)", borderBottom: "1px solid var(--border-subtle)" }}
         >
           <div className="flex items-center gap-2 flex-wrap min-w-0">
-            <strong className="text-[13.5px] truncate">{active?.title || "AIP 本体协同工作区"}</strong>
-            <Badge tone="ai" mono>委托身份: {session.actor}</Badge>
+            <strong className="text-[13.5px] truncate">{active?.title || t("agent.workspaceTitle")}</strong>
+            <Badge tone="ai">{t("agent.delegatedIdentity", { actor: session.actor })}</Badge>
             {active?.activeScenarioId && onActivateScenario && (
               <Button size="xs" variant="warning" icon={<GitBranch size={11} />} onClick={() => onActivateScenario(active.activeScenarioId!)}>
-                查看沙箱 {active.activeScenarioId.slice(0, 10)}
+                {t("agent.viewSandbox", { id: active.activeScenarioId.slice(0, 10) })}
               </Button>
             )}
           </div>
@@ -307,11 +310,11 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
                   icon={<Minimize2 size={11} />}
                   onClick={async () => {
                     await compactAgentSession(session, active.sessionId);
-                    toast("已压缩对话上下文", { tone: "info" });
+                    toast(t("agent.toastCompacted"), { tone: "info" });
                     void loadDetail(active.sessionId);
                   }}
                 >
-                  压缩上下文
+                  {t("agent.btnCompact")}
                 </Button>
                 <Button
                   size="xs"
@@ -320,40 +323,40 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
                     const forked = await forkAgentSession(session, active.sessionId);
                     setSessions((p) => [forked, ...p]);
                     void loadDetail(forked.sessionId);
-                    toast("已分叉新会话分支", { tone: "success" });
+                    toast(t("agent.toastForked"), { tone: "success" });
                   }}
                 >
-                  分叉
+                  {t("agent.btnFork")}
                 </Button>
               </>
             )}
-            <Badge tone="green" mono>SSE 就绪</Badge>
+            <Badge tone="green">{t("agent.sseReady")}</Badge>
           </div>
         </div>
 
         {/* Messages Stream */}
         <div className="flex-1 overflow-y-auto px-6 py-5 flex flex-col gap-4">
-          {err && <Callout tone="danger" title="智能体服务提示">{err}</Callout>}
+          {err && <Callout tone="danger" title={t("agent.serviceAlert")}>{err}</Callout>}
 
           {messages.length === 0 && !streaming && (
             <div className="my-auto">
               <EmptyState
                 icon={<Sparkles size={20} style={{ color: "var(--ai)" }} />}
-                title={`欢迎进入 ${ontology.displayName || ontology.apiName} · AIP 智能体工作室`}
-                description="智能体自动继承您的 OIDC 令牌与 OpenFGA 实时权限，支持多跳本体检索、可插拔函数仿真，所有写操作强制经由 CoW 沙箱与人工确认门禁。"
+                title={t("agent.welcomeTitle", { name: ontDisplayName })}
+                description={t("agent.promptSubtitle")}
                 action={
                   <div className="flex flex-wrap gap-2 justify-center">
                     <Button
                       size="sm"
-                      onClick={() => void handleSend(`盘点当前 ${ontology.apiName} 本体域中核心对象类型、异常状态记录并给出治理建议。`)}
+                      onClick={() => void handleSend(t("agent.quickPromptText1", { name: ontDisplayName }))}
                     >
-                      盘点异常对象与治理建议
+                      {t("agent.quickPromptBtn1")}
                     </Button>
                     <Button
                       size="sm"
-                      onClick={() => void handleSend(`列出 ${ontology.apiName} 当前可用的分析函数与动作契约。`)}
+                      onClick={() => void handleSend(t("agent.quickPromptText2", { name: ontDisplayName }))}
                     >
-                      查看可用函数与动作契约
+                      {t("agent.quickPromptBtn2")}
                     </Button>
                   </div>
                 }
@@ -383,10 +386,10 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
               <Card key={msg.messageId} className="max-w-[94%] p-4 flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Badge tone="ai">AIP Agent</Badge>
+                    <Badge tone="ai">{t("agent.badgeAgent")}</Badge>
                     {toolBlocks.length > 0 && (
                       <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-                        已执行 {toolBlocks.length} 项受治理工具调用
+                        {t("agent.toolCallsExecuted", { count: toolBlocks.length })}
                       </span>
                     )}
                   </div>
@@ -404,7 +407,7 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
                       style={{ color: "var(--text-muted)" }}
                     >
                       {showThinking ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                      推理思考过程
+                      {t("agent.reasoningToggle")}
                     </button>
                     {showThinking && (
                       <div
@@ -447,7 +450,7 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
           {(streaming || thinking) && (
             <Card className="max-w-[94%] p-4 flex flex-col gap-2">
               <div className="flex items-center gap-2">
-                <Badge tone="ai">AIP Agent · 生成中</Badge>
+                <Badge tone="ai">{t("agent.badgeGenerating")}</Badge>
                 <span className="pulse-dot" />
               </div>
               {thinking && (
@@ -468,19 +471,19 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
             >
               <div className="flex items-center justify-between gap-2 mb-1.5">
                 <strong className="text-[12.5px]" style={{ color: "var(--warning-text)" }}>
-                  人工确认门禁 · {ap.title}
+                  {t("agent.approvalGateTitle", { title: ap.title })}
                 </strong>
-                <Badge tone="green" mono>OpenFGA 鉴权核验</Badge>
+                <Badge tone="green">{t("agent.approvalFgaVerified")}</Badge>
               </div>
               <div className="mb-2.5">
                 <MarkdownContent content={ap.summary} className="text-[12px]" />
               </div>
               <div className="flex items-center gap-2 flex-wrap">
                 <Button size="sm" variant="success" icon={<CheckCircle2 size={12} />} onClick={() => void handleDecide(ap.approvalId, true)}>
-                  批准并执行
+                  {t("agent.approvalApproveAndRun")}
                 </Button>
                 <Button size="sm" variant="danger" icon={<XCircle size={12} />} onClick={() => void handleDecide(ap.approvalId, false)}>
-                  拒绝
+                  {t("agent.approvalReject")}
                 </Button>
               </div>
             </div>
@@ -501,9 +504,9 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
                 onChange={(e) => setMode(e.target.value as typeof mode)}
                 className="h-6 text-[11.5px] px-2"
               >
-                <option value="plan">只读规划 (Plan)</option>
-                <option value="default">CoW 沙箱审批 (Default)</option>
-                <option value="auto_safe">安全自动执行 (Auto Safe)</option>
+                <option value="plan">{t("agent.mode_plan")}</option>
+                <option value="default">{t("agent.mode_default")}</option>
+                <option value="auto_safe">{t("agent.mode_auto_safe")}</option>
               </Select>
               {caps && caps.models.length > 0 && (
                 <Select
@@ -518,7 +521,7 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
                   ))}
                 </Select>
               )}
-              <Badge tone="amber" className="ml-auto">写操作受 CoW 保护</Badge>
+              <Badge tone="amber" className="ml-auto">{t("agent.cowProtectedBadge")}</Badge>
             </div>
 
             <div className="flex items-center gap-2">
@@ -531,7 +534,7 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
                     void handleSend();
                   }
                 }}
-                placeholder="输入业务分析指令、查询多跳本体关系或生成 CoW 沙箱改道/调度提案..."
+                placeholder={t("agent.inputPlaceholder")}
                 className="flex-1 border-0 bg-transparent focus:ring-0 px-1"
               />
               {busy && active ? (
@@ -544,11 +547,11 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
                     setBusy(false);
                   }}
                 >
-                  中止
+                  {t("agent.btnStop")}
                 </Button>
               ) : (
                 <Button size="sm" variant="primary" icon={<Send size={12} />} loading={busy} onClick={() => void handleSend()}>
-                  发送指令
+                  {t("agent.btnSend")}
                 </Button>
               )}
             </div>
@@ -556,9 +559,7 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
         </div>
       </section>
 
-      {/* ====================================================================
-          RIGHT COLUMN: Skills / Approvals / Security Guardrails Inspector
-          ==================================================================== */}
+      {/* RIGHT COLUMN: Skills / Approvals / Security Guardrails Inspector */}
       <aside
         className="hidden lg:flex flex-col overflow-hidden"
         style={{ background: "var(--bg-surface)", borderLeft: "1px solid var(--border-subtle)" }}
@@ -569,9 +570,9 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
             onChange={setRightTab}
             className="w-full"
             options={[
-              { value: "skills", label: `技能 (${caps?.skills.length ?? 0})` },
-              { value: "approvals", label: `审批 (${approvals.length})` },
-              { value: "hooks", label: "护栏" },
+              { value: "skills", label: t("agent.tabSkills", { count: caps?.skills.length ?? 0 }) },
+              { value: "approvals", label: t("agent.tabApprovals", { count: approvals.length }) },
+              { value: "hooks", label: t("agent.tabHooks") },
             ]}
           />
         </div>
@@ -580,11 +581,11 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
           {rightTab === "skills" && (
             <>
               <div className="text-[11.5px] font-semibold" style={{ color: "var(--text-muted)" }}>
-                已加载业务技能 (Skills)
+                {t("agent.skillsHeader")}
               </div>
               {(caps?.skills ?? []).length === 0 ? (
                 <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-                  当前本体使用默认本体检索与动作工具集
+                  {t("agent.skillsEmpty")}
                 </div>
               ) : (
                 caps!.skills.map((sk) => (
@@ -595,7 +596,7 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
                   >
                     <div className="flex items-center justify-between gap-2">
                       <strong className="font-mono-num text-[12px] truncate">{sk.name}</strong>
-                      <Badge tone="green">启用</Badge>
+                      <Badge tone="green">{t("common.enabled")}</Badge>
                     </div>
                     <div className="text-[11.5px] mt-1" style={{ color: "var(--text-muted)" }}>
                       {sk.description}
@@ -607,13 +608,13 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
               {subagents.length > 0 && (
                 <>
                   <div className="text-[11.5px] font-semibold mt-2" style={{ color: "var(--text-muted)" }}>
-                    派生子智能体 ({subagents.length})
+                    {t("agent.subagentsHeader", { count: subagents.length })}
                   </div>
                   {subagents.map((sa) => (
                     <div key={sa.sessionId} className="rounded-lg border p-2.5 text-[12px]" style={{ borderColor: "var(--border-subtle)" }}>
                       <div className="font-semibold">{sa.subagentRole || sa.title}</div>
                       <div className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
-                        {sa.status}
+                        {resolveEnumLabel(sa.status, undefined, ontology, locale).label}
                       </div>
                     </div>
                   ))}
@@ -625,15 +626,19 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
           {rightTab === "approvals" && (
             <>
               {approvals.length === 0 ? (
-                <EmptyState icon={<ShieldCheck size={18} />} title="暂无待审批项" description="AI 触发高风险写操作时会自动挂起等待人工审批。" />
+                <EmptyState icon={<ShieldCheck size={18} />} title={t("agent.approvalsEmptyTitle")} description={t("agent.approvalsEmptyDesc")} />
               ) : (
                 approvals.map((ap) => (
                   <Card key={ap.approvalId} className="p-3 flex flex-col gap-2">
                     <div className="font-semibold text-[12.5px]">{ap.title}</div>
                     <MarkdownContent content={ap.summary} className="text-[12px]" />
                     <div className="flex gap-1.5">
-                      <Button size="xs" variant="success" className="flex-1" onClick={() => void handleDecide(ap.approvalId, true)}>批准</Button>
-                      <Button size="xs" variant="danger" className="flex-1" onClick={() => void handleDecide(ap.approvalId, false)}>驳回</Button>
+                      <Button size="xs" variant="success" className="flex-1" onClick={() => void handleDecide(ap.approvalId, true)}>
+                        {t("agent.approvalApproveShort")}
+                      </Button>
+                      <Button size="xs" variant="danger" className="flex-1" onClick={() => void handleDecide(ap.approvalId, false)}>
+                        {t("agent.approvalReject")}
+                      </Button>
                     </div>
                   </Card>
                 ))
@@ -644,9 +649,9 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
           {rightTab === "hooks" && (
             <div className="flex flex-col gap-2.5">
               <Card>
-                <CardHeader title={<><Wrench size={13} /> 运行时治理钩子 (Hooks)</>} />
+                <CardHeader title={<><Wrench size={13} /> {t("agent.hooksHeader")}</>} />
                 <CardBody className="flex flex-col gap-2 text-[12px]">
-                  {(caps?.hooks ?? ["PreToolUse · 写动作强制 CoW 隔离", "PostToolUse · OpenFGA 脱敏与审计落盘"]).map((h, i) => (
+                  {(caps?.hooks ?? [t("agent.hooksDefault1"), t("agent.hooksDefault2")]).map((h, i) => (
                     <div key={i} className="rounded-md border px-2.5 py-1.5 font-mono-num text-[11.5px]" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
                       {h}
                     </div>
@@ -654,11 +659,11 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
                 </CardBody>
               </Card>
               <Card>
-                <CardHeader title="预算与并发护栏" />
+                <CardHeader title={t("agent.budgetHeader")} />
                 <CardBody className="text-[12px] flex flex-col gap-1.5 font-mono-num">
-                  <div>最大轮次: {caps?.maxTurns ?? 12} turns</div>
-                  <div>单会话成本上限: ¥{caps?.maxCostCny ?? 5}</div>
-                  <div>工具调用计数: {toolCalls.length}</div>
+                  <div>{t("agent.budgetMaxTurns", { count: caps?.maxTurns ?? 12 })}</div>
+                  <div>{t("agent.budgetMaxCost", { cost: caps?.maxCostCny ?? 5 })}</div>
+                  <div>{t("agent.budgetToolCalls", { count: toolCalls.length })}</div>
                 </CardBody>
               </Card>
             </div>

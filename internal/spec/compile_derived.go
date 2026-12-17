@@ -12,6 +12,7 @@ type rawSharedProperty struct {
 	APIName     string      `yaml:"apiName"`
 	DisplayName string      `yaml:"displayName"`
 	Description string      `yaml:"description"`
+	I18n        I18nMap     `yaml:"i18n"`
 	Type        string      `yaml:"type"`
 	ValueType   string      `yaml:"valueType"`
 	Constraints Constraints `yaml:"constraints"`
@@ -21,7 +22,7 @@ type rawSharedProperty struct {
 func (c *compiler) compileSharedProperty(l located[rawSharedProperty]) {
 	r, f, n := l.v, l.file, l.node
 	p := "sharedProperties." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "type", "valueType", "constraints", "sensitivity", "fields")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "type", "valueType", "constraints", "sensitivity", "fields")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("SP001", fieldPos(f, n, "apiName"), p+".apiName", "shared property apiName %q must match %s", r.APIName, reMemberName)
 	}
@@ -36,6 +37,7 @@ func (c *compiler) compileSharedProperty(l located[rawSharedProperty]) {
 		APIName:     r.APIName,
 		DisplayName: r.DisplayName,
 		Description: r.Description,
+		I18n:        r.I18n,
 		ValueType:   r.ValueType,
 		Constraints: r.Constraints,
 		Sensitivity: Sensitivity(r.Sensitivity),
@@ -112,6 +114,15 @@ func (c *compiler) resolveSharedProperty(f string, valNode *yaml.Node, pp string
 	}
 	if rp.Sensitivity == "" {
 		prop.Sensitivity = sp.Sensitivity
+	}
+	if prop.DisplayName == "" {
+		prop.DisplayName = sp.DisplayName
+	}
+	if prop.Description == "" {
+		prop.Description = sp.Description
+	}
+	if len(prop.I18n) == 0 && len(sp.I18n) > 0 {
+		prop.I18n = sp.I18n
 	}
 	if len(sp.Fields) > 0 && len(prop.Fields) == 0 {
 		prop.Fields, prop.FieldOrder = cloneStructFields(sp.Fields, sp.FieldOrder)
@@ -480,18 +491,20 @@ const ActionLogInterfaceName = "ActionLog"
 func actionLogProperties() ([]string, map[string]*Property) {
 	defs := []struct {
 		name string
+		zh   string
+		en   string
 		base BaseType
 		req  bool
 	}{
-		{"actionRid", TString, true},
-		{"actionType", TString, true},
-		{"actorId", TString, true},
-		{"actorKind", TString, true},
-		{"onBehalfOf", TString, false},
-		{"status", TString, true},
-		{"ontologyVersion", TLong, false},
-		{"createdAt", TTimestamp, false},
-		{"committedAt", TTimestamp, false},
+		{"actionRid", "动作执行 ID", "Action RID", TString, true},
+		{"actionType", "动作类型", "Action Type", TString, true},
+		{"actorId", "操作人 ID", "Actor ID", TString, true},
+		{"actorKind", "操作人类型", "Actor Kind", TString, true},
+		{"onBehalfOf", "代理主体", "On Behalf Of", TString, false},
+		{"status", "执行状态", "Status", TString, true},
+		{"ontologyVersion", "本体版本", "Ontology Version", TLong, false},
+		{"createdAt", "创建时间", "Created At", TTimestamp, false},
+		{"committedAt", "提交时间", "Committed At", TTimestamp, false},
 	}
 	order := make([]string, 0, len(defs))
 	props := make(map[string]*Property, len(defs))
@@ -499,6 +512,11 @@ func actionLogProperties() ([]string, map[string]*Property) {
 		order = append(order, d.name)
 		props[d.name] = &Property{
 			APIName:     d.name,
+			DisplayName: d.en,
+			I18n: I18nMap{
+				"zh-CN": {DisplayName: d.zh},
+				"en-US": {DisplayName: d.en},
+			},
 			Type:        TypeRef{Base: d.base},
 			Required:    d.req,
 			Sensitivity: SensInternal,
@@ -525,8 +543,12 @@ func (c *compiler) synthesizeActionLogs() {
 	if _, exists := c.out.InterfaceTypes[ActionLogInterfaceName]; !exists {
 		order, props := actionLogProperties()
 		c.out.InterfaceTypes[ActionLogInterfaceName] = &InterfaceType{
-			APIName:       ActionLogInterfaceName,
-			DisplayName:   "Action Execution Log",
+			APIName:     ActionLogInterfaceName,
+			DisplayName: "Action Execution Log",
+			I18n: I18nMap{
+				"zh-CN": {DisplayName: "动作执行日志", Description: "系统自动生成的动作执行审计日志虚拟接口"},
+				"en-US": {DisplayName: "Action Execution Log", Description: "System-synthesized action execution audit log interface"},
+			},
 			Properties:    props,
 			PropertyOrder: order,
 		}
@@ -554,9 +576,23 @@ func (c *compiler) synthesizeActionLogs() {
 			Sensitivity: SensInternal,
 			Column:      "parameters",
 		}
+		zhLabel := at.DisplayName
+		enLabel := at.DisplayName
+		if at.I18n != nil {
+			if t, ok := at.I18n["zh-CN"]; ok && t.DisplayName != "" {
+				zhLabel = t.DisplayName
+			}
+			if t, ok := at.I18n["en-US"]; ok && t.DisplayName != "" {
+				enLabel = t.DisplayName
+			}
+		}
 		c.out.ObjectTypes[logType] = &ObjectType{
-			APIName:       logType,
-			DisplayName:   "[Log] " + at.DisplayName,
+			APIName:     logType,
+			DisplayName: "[Log] " + at.DisplayName,
+			I18n: I18nMap{
+				"zh-CN": {DisplayName: "[日志] " + zhLabel, Description: "动作执行审计记录"},
+				"en-US": {DisplayName: "[Log] " + enLabel, Description: "Action execution audit records"},
+			},
 			PrimaryKey:    "actionRid",
 			TitleProperty: "actionRid",
 			Implements:    []string{ActionLogInterfaceName},

@@ -1,9 +1,11 @@
 import { Check, Copy } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 function CodeBlock({ language, code }: { language?: string; code: string }) {
+  const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
@@ -34,7 +36,7 @@ function CodeBlock({ language, code }: { language?: string; code: string }) {
           style={{ color: copied ? "var(--success-text)" : "var(--text-secondary)" }}
         >
           {copied ? <Check size={11} /> : <Copy size={11} />}
-          <span>{copied ? "已复制" : "复制"}</span>
+          <span>{copied ? t("common.copied") : t("common.copy")}</span>
         </button>
       </div>
       <pre className="m-0 p-3 overflow-x-auto text-[12px] leading-relaxed font-mono-num" style={{ color: "var(--text-primary)" }}>

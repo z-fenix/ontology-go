@@ -26,6 +26,12 @@
         "displayName": {
           "type": "string"
         },
+        "description": {
+          "type": "string"
+        },
+        "i18n": {
+          "$ref": "common.schema.json#/$defs/i18nMap"
+        },
         "actionLogs": {
           "type": "boolean",
           "description": "Synthesize zero-copy virtual [<Action>Log] object types and ActionLog interface for all action types."

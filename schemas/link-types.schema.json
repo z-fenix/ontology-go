@@ -52,6 +52,12 @@
         "apiName": {
           "$ref": "common.schema.json#/$defs/memberName"
         },
+        "displayName": {
+          "type": "string"
+        },
+        "i18n": {
+          "$ref": "common.schema.json#/$defs/i18nMap"
+        },
         "from": {
           "$ref": "link-types.schema.json#/$defs/linkSide"
         },

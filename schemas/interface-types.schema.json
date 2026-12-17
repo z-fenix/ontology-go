@@ -31,6 +31,12 @@
     "displayName": {
      "type": "string"
     },
+    "description": {
+     "type": "string"
+    },
+    "i18n": {
+     "$ref": "common.schema.json#/$defs/i18nMap"
+    },
     "properties": {
      "type": "object",
      "propertyNames": {
@@ -94,6 +100,15 @@
      }
     ],
     "properties": {
+     "displayName": {
+      "type": "string"
+     },
+     "description": {
+      "type": "string"
+     },
+     "i18n": {
+      "$ref": "common.schema.json#/$defs/i18nMap"
+     },
      "type": {
       "$ref": "common.schema.json#/$defs/propertyType"
      },

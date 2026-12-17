@@ -13,7 +13,7 @@ import (
 // MaxPropertiesPerObjectType is the MVP limit (OT004).
 const MaxPropertiesPerObjectType = 500
 
-var knownKinds = []string{"ontology", "valueTypes", "sharedProperties", "objectType", "objectTypes", "linkTypes",
+var knownKinds = []string{"ontology", "codeRule", "codeRules", "valueTypes", "sharedProperties", "objectType", "objectTypes", "linkTypes",
 	"actionType", "actionTypes", "functionType", "functionTypes", "webhooks", "migrations", "interfaceType", "interfaceTypes",
 	"automationType", "automationTypes"}
 
@@ -26,6 +26,8 @@ type located[T any] struct {
 type rawOntology struct {
 	APIName     string               `yaml:"apiName"`
 	DisplayName string               `yaml:"displayName"`
+	Description string               `yaml:"description"`
+	I18n        I18nMap              `yaml:"i18n"`
 	ActionLogs  bool                 `yaml:"actionLogs"`
 	Connectors  map[string]Connector `yaml:"connectors"`
 }
@@ -37,8 +39,13 @@ type rawValueType struct {
 }
 
 type rawProperty struct {
+	DisplayName       string       `yaml:"displayName"`
+	Description       string       `yaml:"description"`
+	I18n              I18nMap      `yaml:"i18n"`
 	Type              string       `yaml:"type"`
 	Required          bool         `yaml:"required"`
+	Unique            bool         `yaml:"unique"`
+	CodeRule          string       `yaml:"codeRule"`
 	SharedProperty    string       `yaml:"sharedProperty"`
 	ValueType         string       `yaml:"valueType"`
 	Constraints       Constraints  `yaml:"constraints"`
@@ -58,14 +65,17 @@ type rawDatasource struct {
 
 // properties are read directly from the YAML node to keep per-key positions.
 type rawObjectType struct {
-	APIName       string         `yaml:"apiName"`
-	DisplayName   string         `yaml:"displayName"`
-	PrimaryKey    string         `yaml:"primaryKey"`
-	TitleProperty string         `yaml:"titleProperty"`
-	Datasource    *rawDatasource `yaml:"datasource"`
-	Authz         *ObjectAuthz   `yaml:"authz"`
-	PKReuse       string         `yaml:"pkReuse"`
-	Search        *SearchConfig  `yaml:"search"`
+	APIName            string              `yaml:"apiName"`
+	DisplayName        string              `yaml:"displayName"`
+	Description        string              `yaml:"description"`
+	I18n               I18nMap             `yaml:"i18n"`
+	PrimaryKey         string              `yaml:"primaryKey"`
+	PrimaryKeyStrategy *PrimaryKeyStrategy `yaml:"primaryKeyStrategy"`
+	TitleProperty      string              `yaml:"titleProperty"`
+	Datasource         *rawDatasource      `yaml:"datasource"`
+	Authz              *ObjectAuthz        `yaml:"authz"`
+	PKReuse            string              `yaml:"pkReuse"`
+	Search             *SearchConfig       `yaml:"search"`
 	// Implements lists the interface types (Spec 7.2) this object type satisfies.
 	Implements []string `yaml:"implements"`
 }
@@ -74,6 +84,8 @@ type rawObjectType struct {
 type rawInterfaceType struct {
 	APIName     string          `yaml:"apiName"`
 	DisplayName string          `yaml:"displayName"`
+	Description string          `yaml:"description"`
+	I18n        I18nMap         `yaml:"i18n"`
 	Links       []InterfaceLink `yaml:"links"`
 }
 
@@ -84,16 +96,19 @@ type rawLinkSide struct {
 }
 
 type rawLinkType struct {
-	APIName    string      `yaml:"apiName"`
-	From       rawLinkSide `yaml:"from"`
-	To         rawLinkSide `yaml:"to"`
-	ForeignKey *ForeignKey `yaml:"foreignKey"`
-	JoinTable  *JoinTable  `yaml:"joinTable"`
+	APIName     string      `yaml:"apiName"`
+	DisplayName string      `yaml:"displayName"`
+	I18n        I18nMap     `yaml:"i18n"`
+	From        rawLinkSide `yaml:"from"`
+	To          rawLinkSide `yaml:"to"`
+	ForeignKey  *ForeignKey `yaml:"foreignKey"`
+	JoinTable   *JoinTable  `yaml:"joinTable"`
 }
 
 type compiler struct {
 	diags            Diagnostics
 	ontologies       []located[rawOntology]
+	codeRules        []located[CodeRule]
 	valueTypes       []located[rawValueType]
 	sharedProperties []located[rawSharedProperty]
 	objectTypes      []located[rawObjectType]
@@ -120,6 +135,7 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 		linkNames: map[string]map[string]string{},
 		out: &CompiledOntology{
 			Connectors:       map[string]Connector{},
+			CodeRules:        map[string]*CodeRule{},
 			ValueTypes:       map[string]*ValueType{},
 			SharedProperties: map[string]*SharedProperty{},
 			ObjectTypes:      map[string]*ObjectType{},
@@ -135,6 +151,9 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 		c.collect(f)
 	}
 	c.compileOntology()
+	for _, l := range c.codeRules {
+		c.compileCodeRule(l)
+	}
 	for _, l := range c.valueTypes {
 		c.compileValueType(l)
 	}
@@ -231,6 +250,18 @@ func (c *compiler) collect(f *File) {
 		if c.decode(f.Path, val, &r, "ontology") {
 			c.ontologies = append(c.ontologies, located[rawOntology]{r, val, f.Path})
 		}
+	case "codeRule":
+		var r CodeRule
+		if c.decode(f.Path, val, &r, "codeRule") {
+			c.codeRules = append(c.codeRules, located[CodeRule]{r, val, f.Path})
+		}
+	case "codeRules":
+		c.eachItem(f, val, "codeRules", func(n *yaml.Node) {
+			var r CodeRule
+			if c.decode(f.Path, n, &r, "codeRules") {
+				c.codeRules = append(c.codeRules, located[CodeRule]{r, n, f.Path})
+			}
+		})
 	case "valueTypes":
 		c.eachItem(f, val, "valueTypes", func(n *yaml.Node) {
 			var r rawValueType
@@ -341,16 +372,88 @@ func (c *compiler) compileOntology() {
 	for _, o := range c.ontologies[1:] {
 		c.errf("G001", posOf(o.file, o.node), "ontology", "duplicate `ontology` definition (first defined at %s)", posOf(first.file, first.node))
 	}
-	c.checkKeys(first.file, first.node, "ontology", "apiName", "displayName", "actionLogs", "connectors")
+	c.checkKeys(first.file, first.node, "ontology", "apiName", "displayName", "description", "i18n", "actionLogs", "connectors")
 	if !reOntologyName.MatchString(first.v.APIName) {
 		c.errf("G003", fieldPos(first.file, first.node, "apiName"), "ontology.apiName", "ontology apiName %q must match %s", first.v.APIName, reOntologyName)
 	}
 	c.out.APIName = first.v.APIName
 	c.out.DisplayName = first.v.DisplayName
+	c.out.Description = first.v.Description
+	c.out.I18n = first.v.I18n
 	c.out.ActionLogs = first.v.ActionLogs
 	for k, v := range first.v.Connectors {
 		c.out.Connectors[k] = v
 	}
+}
+
+// ---------- code rules ----------
+
+func (c *compiler) compileCodeRule(l located[CodeRule]) {
+	r, f, n := l.v, l.file, l.node
+	p := "codeRules." + r.APIName
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "resetPolicy", "timezone", "scopeFields", "segments", "enabled")
+	if !reCodeRuleName.MatchString(r.APIName) {
+		c.errf("CR001", fieldPos(f, n, "apiName"), p+".apiName", "code rule apiName %q must match %s", r.APIName, reCodeRuleName)
+	}
+	if prev, ok := c.out.CodeRules[r.APIName]; ok {
+		c.errf("G002", posOf(f, n), p, "duplicate code rule %q (first defined at %s)", r.APIName, prev.Pos)
+		return
+	}
+	if r.ResetPolicy == "" {
+		r.ResetPolicy = "NEVER"
+	}
+	switch strings.ToUpper(r.ResetPolicy) {
+	case "NEVER", "DAILY", "MONTHLY", "YEARLY":
+		r.ResetPolicy = strings.ToUpper(r.ResetPolicy)
+	default:
+		c.errf("CR001", fieldPos(f, n, "resetPolicy"), p+".resetPolicy", "resetPolicy must be NEVER, DAILY, MONTHLY or YEARLY; got %q", r.ResetPolicy)
+	}
+	if r.Timezone != "" && !validTimezone(r.Timezone) {
+		c.errf("CR001", fieldPos(f, n, "timezone"), p+".timezone", "unknown IANA time zone %q", r.Timezone)
+	}
+	if len(r.Segments) == 0 {
+		c.errf("CR001", fieldPos(f, n, "segments"), p+".segments", "code rule %q must declare at least one segment", r.APIName)
+	}
+	for i, seg := range r.Segments {
+		sp := fmt.Sprintf("%s.segments[%d]", p, i)
+		switch seg.Kind {
+		case "const":
+			if seg.Value == "" {
+				c.errf("CR001", fieldPos(f, n, "segments"), sp, "const segment requires non-empty value")
+			}
+		case "field":
+			if strings.TrimSpace(seg.Field) == "" {
+				c.errf("CR001", fieldPos(f, n, "segments"), sp, "field segment requires field name")
+			}
+		case "date":
+			if strings.TrimSpace(seg.Format) == "" {
+				c.errf("CR001", fieldPos(f, n, "segments"), sp, "date segment requires format (e.g. YYYYMMDD, YYYYMM, YYYY)")
+			}
+		case "seq":
+			if seg.Width < 0 || seg.Width > 16 {
+				c.errf("CR001", fieldPos(f, n, "segments"), sp, "seq width must be between 0 and 16; got %d", seg.Width)
+			}
+			if seg.Step < 0 {
+				c.errf("CR001", fieldPos(f, n, "segments"), sp, "seq step must be >= 0; got %d", seg.Step)
+			}
+		case "rand":
+			if seg.Width < 0 || seg.Width > 32 {
+				c.errf("CR001", fieldPos(f, n, "segments"), sp, "rand width must be between 0 and 32; got %d", seg.Width)
+			}
+		case "checksum":
+			if seg.Format != "" && seg.Format != "mod36" && seg.Format != "luhn" {
+				c.errf("CR001", fieldPos(f, n, "segments"), sp, "checksum format must be mod36 or luhn; got %q", seg.Format)
+			}
+		default:
+			c.errf("CR001", fieldPos(f, n, "segments"), sp, "unknown segment kind %q (must be const, field, date, seq, rand, or checksum)", seg.Kind)
+		}
+	}
+	if r.DisplayName == "" {
+		r.DisplayName = r.APIName
+	}
+	r.Pos = posOf(f, n)
+	cp := r
+	c.out.CodeRules[r.APIName] = &cp
 }
 
 // ---------- value types ----------
@@ -382,7 +485,7 @@ func (c *compiler) compileValueType(l located[rawValueType]) {
 func (c *compiler) compileObjectType(l located[rawObjectType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "objectTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "primaryKey", "titleProperty", "properties", "datasource", "authz", "pkReuse", "search", "implements")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "authz", "pkReuse", "search", "implements")
 	if !reTypeName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "object type apiName %q must match %s", r.APIName, reTypeName)
 	}
@@ -391,16 +494,19 @@ func (c *compiler) compileObjectType(l located[rawObjectType]) {
 		return
 	}
 	ot := &ObjectType{
-		APIName:       r.APIName,
-		DisplayName:   r.DisplayName,
-		PrimaryKey:    r.PrimaryKey,
-		TitleProperty: r.TitleProperty,
-		Properties:    map[string]*Property{},
-		Authz:         r.Authz,
-		PKReuse:       PKReuse(r.PKReuse),
-		Search:        r.Search,
-		TableName:     ObjectTableName(c.out.APIName, r.APIName),
-		Pos:           posOf(f, n),
+		APIName:            r.APIName,
+		DisplayName:        r.DisplayName,
+		Description:        r.Description,
+		I18n:               r.I18n,
+		PrimaryKey:         r.PrimaryKey,
+		PrimaryKeyStrategy: r.PrimaryKeyStrategy,
+		TitleProperty:      r.TitleProperty,
+		Properties:         map[string]*Property{},
+		Authz:              r.Authz,
+		PKReuse:            PKReuse(r.PKReuse),
+		Search:             r.Search,
+		TableName:          ObjectTableName(c.out.APIName, r.APIName),
+		Pos:                posOf(f, n),
 		// Implements is also kept on raw r so checkImplements can report precise field positions.
 		Implements: r.Implements,
 	}
@@ -483,14 +589,19 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 		if e.val.Kind == yaml.ScalarNode { // shorthand: `name: string`
 			rp.Type = e.val.Value
 		} else {
-			c.checkKeys(f, e.val, pp, "type", "required", "sharedProperty", "valueType", "constraints", "sensitivity", "visibleToRelation", "derivedFrom", "derived", "fields")
+			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "type", "required", "unique", "codeRule", "sharedProperty", "valueType", "constraints", "sensitivity", "visibleToRelation", "derivedFrom", "derived", "fields")
 			if !c.decode(f, e.val, &rp, pp) {
 				continue
 			}
 		}
 		prop := &Property{
 			APIName:           name,
+			DisplayName:       rp.DisplayName,
+			Description:       rp.Description,
+			I18n:              rp.I18n,
 			Required:          rp.Required,
+			Unique:            rp.Unique,
+			CodeRule:          rp.CodeRule,
 			ValueType:         rp.ValueType,
 			Constraints:       rp.Constraints,
 			Sensitivity:       Sensitivity(rp.Sensitivity),
@@ -537,6 +648,18 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 			}
 			if e.val.Kind == yaml.MappingNode && fieldNode(e.val, "fields") != nil {
 				prop.Fields, prop.FieldOrder = c.compileStructFields(f, e.val, pp, prop.Type.Base, 1)
+			}
+			if prop.CodeRule != "" {
+				if prop.IsDerived() {
+					c.errf("OT019", fieldPos(f, e.val, "codeRule"), pp+".codeRule", "derived property %q cannot use codeRule", name)
+				} else if prop.Type.Base != TString {
+					c.errf("CR002", fieldPos(f, e.val, "codeRule"), pp+".codeRule", "codeRule property %q must have type string; got %s", name, prop.Type)
+				} else if _, ok := c.out.CodeRules[prop.CodeRule]; !ok {
+					c.errf("CR002", fieldPos(f, e.val, "codeRule"), pp+".codeRule", "codeRule %q is not declared%s", prop.CodeRule, didYouMean(prop.CodeRule, keys(c.out.CodeRules)))
+				}
+			}
+			if prop.Unique && prop.IsDerived() {
+				c.errf("OT019", fieldPos(f, e.val, "unique"), pp+".unique", "derived property %q cannot declare unique: true", name)
 			}
 		} else if e.val.Kind == yaml.MappingNode && fieldNode(e.val, "fields") != nil {
 			c.errf("OT020", fieldPos(f, e.val, "fields"), pp+".fields", "fields can only be declared when type is struct")
@@ -633,10 +756,56 @@ func (c *compiler) checkPrimaryKeyAndTitle(f string, n *yaml.Node, p string, ot 
 		c.errf("OT001", pkPos, p+".primaryKey", "primaryKey %q is not a declared property%s", ot.PrimaryKey, didYouMean(ot.PrimaryKey, ot.PropertyOrder))
 	case pk.IsDerived():
 		c.errf("OT019", pkPos, p+".primaryKey", "primary key property %q cannot be a derived property", ot.PrimaryKey)
-	case pk.Type.Base != TString && pk.Type.Base != TInteger && pk.Type.Base != TLong:
-		c.errf("OT001", pkPos, p+".primaryKey", "primary key property %q must be string, integer or long; got %s", ot.PrimaryKey, pk.Type)
+	case pk.Type.Base != TString && pk.Type.Base != TUUID && pk.Type.Base != TInteger && pk.Type.Base != TLong:
+		c.errf("OT001", pkPos, p+".primaryKey", "primary key property %q must be string, uuid, integer or long; got %s", ot.PrimaryKey, pk.Type)
 	case !pk.Required:
 		c.errf("OT001", pkPos, p+".primaryKey", "primary key property %q must be declared with required: true", ot.PrimaryKey)
+	}
+
+	// Validate primaryKeyStrategy (and harmonize with pk.CodeRule if set).
+	if ok && pk != nil {
+		if ot.PrimaryKeyStrategy == nil && pk.CodeRule != "" {
+			ot.PrimaryKeyStrategy = &PrimaryKeyStrategy{Strategy: PKCodeRule, CodeRule: pk.CodeRule}
+		}
+		if pks := ot.PrimaryKeyStrategy; pks != nil {
+			sPos := fieldPos(f, n, "primaryKeyStrategy")
+			sp := p + ".primaryKeyStrategy"
+			if sn := fieldNode(n, "primaryKeyStrategy"); sn != nil {
+				c.checkKeys(f, sn, sp, "strategy", "codeRule")
+			}
+			switch pks.Strategy {
+			case "", PKManual:
+				if pks.CodeRule != "" {
+					c.errf("CR002", sPos, sp+".codeRule", "manual primaryKeyStrategy must not set codeRule")
+				}
+			case PKUUIDv7:
+				if pk.Type.Base != TUUID && pk.Type.Base != TString {
+					c.errf("OT001", sPos, sp, "uuidv7 primaryKeyStrategy requires uuid or string primaryKey; got %s", pk.Type)
+				}
+			case PKULID:
+				if pk.Type.Base != TString {
+					c.errf("OT001", sPos, sp, "ulid primaryKeyStrategy requires string primaryKey; got %s", pk.Type)
+				}
+			case PKSnowflake:
+				if pk.Type.Base != TLong && pk.Type.Base != TString {
+					c.errf("OT001", sPos, sp, "snowflake primaryKeyStrategy requires long or string primaryKey; got %s", pk.Type)
+				}
+			case PKCodeRule:
+				if pk.Type.Base != TString {
+					c.errf("CR002", sPos, sp, "codeRule primaryKeyStrategy requires string primaryKey; got %s", pk.Type)
+				}
+				if pks.CodeRule == "" {
+					c.errf("CR002", sPos, sp+".codeRule", "codeRule primaryKeyStrategy requires codeRule name")
+				} else if _, exists := c.out.CodeRules[pks.CodeRule]; !exists {
+					c.errf("CR002", sPos, sp+".codeRule", "codeRule %q is not declared%s", pks.CodeRule, didYouMean(pks.CodeRule, keys(c.out.CodeRules)))
+				}
+				if pk.CodeRule != "" && pks.CodeRule != "" && pk.CodeRule != pks.CodeRule {
+					c.errf("CR002", sPos, sp+".codeRule", "primaryKeyStrategy.codeRule %q conflicts with primaryKey property codeRule %q", pks.CodeRule, pk.CodeRule)
+				}
+			default:
+				c.errf("OT001", sPos, sp+".strategy", "primaryKeyStrategy.strategy must be manual, uuidv7, ulid, snowflake or codeRule; got %q", pks.Strategy)
+			}
+		}
 	}
 
 	tPos := fieldPos(f, n, "titleProperty")
@@ -675,7 +844,7 @@ func (c *compiler) checkAuthz(f string, n *yaml.Node, p string, ot *ObjectType) 
 func (c *compiler) compileLinkType(l located[rawLinkType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "linkTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "from", "to", "foreignKey", "joinTable")
+	c.checkKeys(f, n, p, "apiName", "displayName", "i18n", "from", "to", "foreignKey", "joinTable")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "link type apiName %q must match %s", r.APIName, reMemberName)
 	}
@@ -684,13 +853,15 @@ func (c *compiler) compileLinkType(l located[rawLinkType]) {
 		return
 	}
 	lt := &LinkType{
-		APIName:    r.APIName,
-		From:       LinkSide{ObjectType: r.From.ObjectType, APIName: r.From.APIName, Cardinality: Cardinality(r.From.Cardinality)},
-		To:         LinkSide{ObjectType: r.To.ObjectType, APIName: r.To.APIName, Cardinality: Cardinality(r.To.Cardinality)},
-		ForeignKey: r.ForeignKey,
-		JoinTable:  r.JoinTable,
-		TableName:  LinkTableName(c.out.APIName, r.APIName),
-		Pos:        posOf(f, n),
+		APIName:     r.APIName,
+		DisplayName: r.DisplayName,
+		I18n:        r.I18n,
+		From:        LinkSide{ObjectType: r.From.ObjectType, APIName: r.From.APIName, Cardinality: Cardinality(r.From.Cardinality)},
+		To:          LinkSide{ObjectType: r.To.ObjectType, APIName: r.To.APIName, Cardinality: Cardinality(r.To.Cardinality)},
+		ForeignKey:  r.ForeignKey,
+		JoinTable:   r.JoinTable,
+		TableName:   LinkTableName(c.out.APIName, r.APIName),
+		Pos:         posOf(f, n),
 	}
 	c.out.LinkTypes[r.APIName] = lt
 

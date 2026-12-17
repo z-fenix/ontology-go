@@ -1,13 +1,43 @@
 objectType:
   apiName: Part
   displayName: 部件
+  description: 航空器可更换航材件与时寿件台账
+  i18n:
+    zh-CN:
+      displayName: 航材部件
+      description: 航空器可更换航材件与时寿件台账
+    en-US:
+      displayName: Part
+      description: Rotable and life-limited aircraft component inventory
   primaryKey: partSerialNumber
   titleProperty: partNumber
   properties:
-    partSerialNumber:   { type: string, required: true }
-    partNumber:         { type: string, required: true }
-    description:        { type: string }
-    remainingLifeHours: { type: double }
+    partSerialNumber:
+      type: string
+      required: true
+      displayName: 部件序列号
+      i18n:
+        zh-CN: { displayName: 部件序列号 }
+        en-US: { displayName: Serial Number }
+    partNumber:
+      type: string
+      required: true
+      displayName: 件号
+      i18n:
+        zh-CN: { displayName: 件号 }
+        en-US: { displayName: Part Number }
+    description:
+      type: string
+      displayName: 部件说明
+      i18n:
+        zh-CN: { displayName: 部件说明 }
+        en-US: { displayName: Description }
+    remainingLifeHours:
+      type: double
+      displayName: 剩余寿命小时
+      i18n:
+        zh-CN: { displayName: 剩余寿命小时 }
+        en-US: { displayName: Remaining Life Hours }
   datasource:
     connector: mro_db
     table: public.parts

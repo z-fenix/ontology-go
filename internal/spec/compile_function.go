@@ -142,6 +142,9 @@ func structFieldsCompatible(iface, impl map[string]*StructField) error {
 }
 
 type rawFunctionParam struct {
+	DisplayName string      `yaml:"displayName"`
+	Description string      `yaml:"description"`
+	I18n        I18nMap     `yaml:"i18n"`
 	Type        string      `yaml:"type"`
 	Required    bool        `yaml:"required"`
 	Default     any         `yaml:"default"`
@@ -157,6 +160,7 @@ type rawFunctionType struct {
 	APIName     string          `yaml:"apiName"`
 	DisplayName string          `yaml:"displayName"`
 	Description string          `yaml:"description"`
+	I18n        I18nMap         `yaml:"i18n"`
 	Function    *ActionFunction `yaml:"function"`
 	Expression  string          `yaml:"expression"`
 	Webhooks    []string        `yaml:"webhooks"`
@@ -213,7 +217,7 @@ func (c *compiler) parseFunctionDataType(raw string, allowObjectSet bool) (Funct
 func (c *compiler) compileFunctionType(l located[rawFunctionType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "functionTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "parameters", "output", "function", "expression", "webhooks", "ai")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "parameters", "output", "function", "expression", "webhooks", "ai")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("FT001", fieldPos(f, n, "apiName"), p+".apiName", "functionType apiName %q must match %s", r.APIName, reMemberName)
 	}
@@ -246,6 +250,7 @@ func (c *compiler) compileFunctionType(l located[rawFunctionType]) {
 		APIName:     r.APIName,
 		DisplayName: r.DisplayName,
 		Description: r.Description,
+		I18n:        r.I18n,
 		Parameters:  map[string]*FunctionParam{},
 		Expression:  strings.TrimSpace(r.Expression),
 		Webhooks:    r.Webhooks,
@@ -275,7 +280,7 @@ func (c *compiler) compileFunctionType(l located[rawFunctionType]) {
 				if e.val.Kind == yaml.ScalarNode {
 					rp.Type = e.val.Value
 				} else {
-					c.checkKeys(f, e.val, pp, "type", "required", "default", "valueType", "constraints", "fields")
+					c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "type", "required", "default", "valueType", "constraints", "fields")
 					if !c.decode(f, e.val, &rp, pp) {
 						continue
 					}
@@ -287,6 +292,9 @@ func (c *compiler) compileFunctionType(l located[rawFunctionType]) {
 				}
 				fp := &FunctionParam{
 					APIName:     pname,
+					DisplayName: rp.DisplayName,
+					Description: rp.Description,
+					I18n:        rp.I18n,
 					Type:        dt,
 					Required:    rp.Required,
 					Default:     rp.Default,

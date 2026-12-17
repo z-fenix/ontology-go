@@ -165,7 +165,7 @@ func (b *builder) raw(v any, cast string) string {
 
 func orderable(t spec.BaseType) bool {
 	switch t {
-	case spec.TString, spec.TInteger, spec.TLong, spec.TDouble, spec.TDecimal, spec.TDate, spec.TTimestamp:
+	case spec.TString, spec.TUUID, spec.TInteger, spec.TLong, spec.TDouble, spec.TDecimal, spec.TDate, spec.TTimestamp:
 		return true
 	}
 	return false
@@ -481,7 +481,7 @@ func exprCastForRead(expr string, p *spec.Property) string {
 	switch {
 	case p.Type.Base == spec.TGeoPoint:
 		return fmt.Sprintf("CASE WHEN (%[1]s) IS NULL THEN NULL ELSE jsonb_build_object('lat', ST_Y((%[1]s)::geometry), 'lon', ST_X((%[1]s)::geometry))::text END", expr)
-	case p.Type.Base == spec.TDecimal, p.Type.Base == spec.TDate, isJSONType(p.Type):
+	case p.Type.Base == spec.TUUID, p.Type.Base == spec.TDecimal, p.Type.Base == spec.TDate, isJSONType(p.Type):
 		return "(" + expr + ")::text"
 	}
 	return expr

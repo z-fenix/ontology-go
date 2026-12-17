@@ -1,0 +1,71 @@
+objectType:
+  apiName: ServiceTicket
+  displayName: 平台服务工单
+  description: 采用 UUIDv7 原生技术主键与唯一业务流水号双轨制设计的企业级支持工单实体
+  i18n:
+    zh-CN:
+      displayName: 平台服务工单
+      description: 采用 UUIDv7 原生技术主键与唯一业务流水号双轨制设计的企业级支持工单实体
+    en-US:
+      displayName: Service Ticket
+      description: Enterprise support ticket showcasing dual-track UUIDv7 technical PK and unique business serial code
+  primaryKey: id
+  primaryKeyStrategy:
+    strategy: uuidv7
+  titleProperty: ticketCode
+  properties:
+    id:
+      type: uuid
+      required: true
+      displayName: 技术主键 (UUIDv7)
+      i18n: { zh-CN: { displayName: 技术主键 (UUIDv7) }, en-US: { displayName: Technical ID (UUIDv7) } }
+    ticketCode:
+      type: string
+      required: true
+      unique: true
+      codeRule: serviceTicketCode
+      displayName: 工单业务编号
+      i18n: { zh-CN: { displayName: 工单业务编号 }, en-US: { displayName: Ticket Number } }
+    department:
+      type: string
+      required: true
+      displayName: 归属部门编码
+      i18n: { zh-CN: { displayName: 归属部门编码 }, en-US: { displayName: Department Code } }
+    title:
+      type: string
+      required: true
+      displayName: 工单标题
+      i18n: { zh-CN: { displayName: 工单标题 }, en-US: { displayName: Title } }
+    priority:
+      type: string
+      required: true
+      displayName: 紧急程度
+      i18n: { zh-CN: { displayName: 紧急程度 }, en-US: { displayName: Priority } }
+      constraints:
+        enum: [URGENT, HIGH, NORMAL, LOW]
+        enumLabels:
+          URGENT: { zh-CN: 紧急, en-US: Urgent }
+          HIGH:   { zh-CN: 高优, en-US: High }
+          NORMAL: { zh-CN: 常规, en-US: Normal }
+          LOW:    { zh-CN: 低优, en-US: Low }
+    status:
+      type: string
+      required: true
+      displayName: 处置状态
+      i18n: { zh-CN: { displayName: 处置状态 }, en-US: { displayName: Status } }
+      constraints:
+        enum: [OPEN, IN_PROGRESS, RESOLVED, CLOSED]
+        enumLabels:
+          OPEN:        { zh-CN: 待受理, en-US: Open }
+          IN_PROGRESS: { zh-CN: 处理中, en-US: In Progress }
+          RESOLVED:    { zh-CN: 已解决, en-US: Resolved }
+          CLOSED:      { zh-CN: 已关闭, en-US: Closed }
+    requesterId:
+      type: string
+      required: true
+      displayName: 提单人
+      i18n: { zh-CN: { displayName: 提单人 }, en-US: { displayName: Requester } }
+    summary:
+      type: string
+      displayName: 详细说明
+      i18n: { zh-CN: { displayName: 详细说明 }, en-US: { displayName: Summary } }

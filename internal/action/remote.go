@@ -551,7 +551,7 @@ func filterValue(ot *spec.ObjectType, prop string, v any) (any, error) {
 
 func scalarBase(b spec.BaseType) bool {
 	switch b {
-	case spec.TString, spec.TAttachment, spec.TInteger, spec.TLong, spec.TDouble, spec.TDecimal,
+	case spec.TString, spec.TUUID, spec.TAttachment, spec.TInteger, spec.TLong, spec.TDouble, spec.TDecimal,
 		spec.TBoolean, spec.TTimestamp, spec.TDate:
 		return true
 	}
@@ -812,7 +812,8 @@ func decodeEdits(ont *spec.CompiledOntology, in []wireEdit) ([]objstore.Edit, er
 		default:
 			return nil, bad(i, "unknown op %q", we.Op)
 		}
-		if we.Type == "" || we.PK == "" {
+		ot := ont.ObjectTypes[we.Type]
+		if we.Type == "" || (we.PK == "" && !(op == objstore.OpCreate && ot != nil && ot.PrimaryKeyStrategy.IsAuto())) {
 			return nil, bad(i, "type and pk are required")
 		}
 		ed := objstore.Edit{Op: op, Ref: objstore.ObjectRef{Type: we.Type, PK: we.PK},
@@ -824,7 +825,6 @@ func decodeEdits(ont *spec.CompiledOntology, in []wireEdit) ([]objstore.Edit, er
 			ed.Target = objstore.ObjectRef{Type: we.Target.Type, PK: we.Target.PK}
 		}
 		if len(we.Changes) > 0 {
-			ot := ont.ObjectTypes[we.Type]
 			ed.Changes = make(map[string]any, len(we.Changes))
 			for k, v := range we.Changes {
 				ed.Changes[k] = v
@@ -834,6 +834,9 @@ func decodeEdits(ont *spec.CompiledOntology, in []wireEdit) ([]objstore.Edit, er
 				p := ot.Properties[k]
 				if p == nil || !scalarBase(p.Type.Base) {
 					continue
+				}
+				if op == objstore.OpCreate && isAutoValue(v) && ((k == ot.PrimaryKey && ot.PrimaryKeyStrategy.IsAuto()) || p.CodeRule != "") {
+					continue // resolved immediately afterward by resolveAutoIDs
 				}
 				cv, err := coerce(p.Type.Base, v)
 				if err != nil {

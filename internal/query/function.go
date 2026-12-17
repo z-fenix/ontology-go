@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/cel-go/cel"
+	"github.com/google/uuid"
 
 	"github.com/acme/ontology/internal/action"
 	"github.com/acme/ontology/internal/objstore"
@@ -618,6 +619,16 @@ func coerceFunctionValue(ont *spec.CompiledOntology, tr spec.TypeRef, fields map
 			return nil, fmt.Errorf("expects string, got %T", v)
 		}
 		return s, nil
+	case spec.TUUID:
+		s, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("expects UUID string, got %T", v)
+		}
+		u, err := uuid.Parse(s)
+		if err != nil {
+			return nil, fmt.Errorf("invalid UUID %q", s)
+		}
+		return u.String(), nil
 	case spec.TBoolean:
 		b, ok := v.(bool)
 		if !ok {

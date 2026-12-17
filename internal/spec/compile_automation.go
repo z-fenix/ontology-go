@@ -15,6 +15,7 @@ type rawAutomationType struct {
 	APIName     string            `yaml:"apiName"`
 	DisplayName string            `yaml:"displayName"`
 	Description string            `yaml:"description"`
+	I18n        I18nMap           `yaml:"i18n"`
 	Enabled     *bool             `yaml:"enabled"` // nil means true: an automation is on unless turned off
 	Trigger     rawAutomationTrig `yaml:"trigger"`
 	Action      AutomationAction  `yaml:"action"`
@@ -58,7 +59,7 @@ func validTimezone(name string) bool {
 func (c *compiler) compileAutomationType(l located[rawAutomationType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "automationTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "enabled", "trigger", "action")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "enabled", "trigger", "action")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "automation apiName %q must match %s", r.APIName, reMemberName)
 	}
@@ -73,7 +74,7 @@ func (c *compiler) compileAutomationType(l located[rawAutomationType]) {
 	if r.Enabled != nil {
 		enabled = *r.Enabled
 	}
-	at := &AutomationType{APIName: r.APIName, DisplayName: r.DisplayName, Description: r.Description,
+	at := &AutomationType{APIName: r.APIName, DisplayName: r.DisplayName, Description: r.Description, I18n: r.I18n,
 		Enabled: enabled, Action: r.Action, Pos: posOf(f, n)}
 	if at.DisplayName == "" {
 		at.DisplayName = r.APIName

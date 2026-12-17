@@ -12,6 +12,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
+
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -226,6 +228,16 @@ func validateTypedValue(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Const
 			return nil, fmt.Errorf("expected string, got %T", v)
 		}
 		norm = s
+	case spec.TUUID:
+		s, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("expected UUID string, got %T", v)
+		}
+		u, err := uuid.Parse(s)
+		if err != nil {
+			return nil, fmt.Errorf("expected valid UUID, got %q", s)
+		}
+		norm = u.String()
 	case spec.TInteger:
 		n, ok := toInt64(v)
 		if !ok || n < math.MinInt32 || n > math.MaxInt32 {
@@ -400,6 +412,8 @@ func (b *builder) structFieldExpr(m *tableMeta, alias, rootName, tail string) (s
 	switch sf.Type.Base {
 	case spec.TString, spec.TAttachment:
 		expr = fmt.Sprintf("(%s #>> %s)", colSQL, pathArg)
+	case spec.TUUID:
+		expr = fmt.Sprintf("(%s #>> %s)::uuid", colSQL, pathArg)
 	case spec.TInteger:
 		expr = fmt.Sprintf("(%s #>> %s)::integer", colSQL, pathArg)
 	case spec.TLong:

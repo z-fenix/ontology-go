@@ -20,11 +20,11 @@
   "$defs": {
     "functionDataType": {
       "type": "string",
-      "pattern": "^\\s*(string|integer|long|double|decimal|boolean|date|timestamp|geopoint|attachment|struct|decimal\\(\\s*\\d+\\s*,\\s*\\d+\\s*\\)|array<.+>|objectRef<@?[A-Za-z0-9]+>|objectRefList<@?[A-Za-z0-9]+>|objectSet<@?[A-Za-z0-9]+>)\\s*$"
+      "pattern": "^\\s*(string|uuid|integer|long|double|decimal|boolean|date|timestamp|geopoint|attachment|struct|decimal\\(\\s*\\d+\\s*,\\s*\\d+\\s*\\)|array<.+>|objectRef<@?[A-Za-z0-9]+>|objectRefList<@?[A-Za-z0-9]+>|objectSet<@?[A-Za-z0-9]+>)\\s*$"
     },
     "functionOutputType": {
       "type": "string",
-      "pattern": "^\\s*(string|integer|long|double|decimal|boolean|date|timestamp|geopoint|attachment|struct|decimal\\(\\s*\\d+\\s*,\\s*\\d+\\s*\\)|array<.+>|objectRef<@?[A-Za-z0-9]+>|objectRefList<@?[A-Za-z0-9]+>)\\s*$"
+      "pattern": "^\\s*(string|uuid|integer|long|double|decimal|boolean|date|timestamp|geopoint|attachment|struct|decimal\\(\\s*\\d+\\s*,\\s*\\d+\\s*\\)|array<.+>|objectRef<@?[A-Za-z0-9]+>|objectRefList<@?[A-Za-z0-9]+>)\\s*$"
     },
     "functionType": {
       "type": "object",
@@ -46,6 +46,9 @@
         },
         "description": {
           "type": "string"
+        },
+        "i18n": {
+          "$ref": "common.schema.json#/$defs/i18nMap"
         },
         "parameters": {
           "type": "object",
@@ -144,6 +147,15 @@
           "type"
         ],
         "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "i18n": {
+            "$ref": "common.schema.json#/$defs/i18nMap"
+          },
           "type": {
             "$ref": "function-types.schema.json#/$defs/functionDataType"
           },

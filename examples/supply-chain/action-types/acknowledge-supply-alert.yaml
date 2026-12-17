@@ -1,12 +1,28 @@
 actionType:
   apiName: acknowledgeSupplyAlert
-  displayName: Acknowledge Supply Alert
-  description: Assigns an operations planner and records preliminary root cause on an active SupplyAlert.
+  displayName: 确认并指派预警
+  description: 指定责任计划员并记录断链预警的初步根因分析
+  i18n:
+    zh-CN:
+      displayName: 确认并指派预警
+      description: 指定责任计划员并记录活跃断链预警的初步根因
+    en-US:
+      displayName: Acknowledge Supply Alert
+      description: Assign an operations planner and record preliminary root cause on an active SupplyAlert
   actionLog: true
   parameters:
-    alert:      { type: objectRef<SupplyAlert>, required: true }
-    assignedTo: { type: string, required: true }
-    rootCause:  { type: string, required: true }
+    alert:
+      type: objectRef<SupplyAlert>
+      required: true
+      i18n: { zh-CN: { displayName: 断链预警 }, en-US: { displayName: Supply Alert } }
+    assignedTo:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 责任人 }, en-US: { displayName: Assigned To } }
+    rootCause:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 初步根因 }, en-US: { displayName: Root Cause } }
   submissionCriteria:
     - expr: 'alert.status != "RESOLVED"'
       message: Resolved alerts cannot be re-acknowledged

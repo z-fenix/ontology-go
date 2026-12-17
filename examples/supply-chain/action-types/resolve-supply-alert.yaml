@@ -1,11 +1,24 @@
 actionType:
   apiName: resolveSupplyAlert
-  displayName: Resolve Supply Alert
-  description: Closes a SupplyAlert with a resolution note after disruption mitigation is verified.
+  displayName: 闭环关闭预警
+  description: 确认断链缓解措施生效后关闭预警并归档处置记录
+  i18n:
+    zh-CN:
+      displayName: 闭环关闭预警
+      description: 确认断链缓解措施生效后关闭预警并填写处置归档说明
+    en-US:
+      displayName: Resolve Supply Alert
+      description: Close a SupplyAlert with a resolution note after disruption mitigation is verified
   actionLog: true
   parameters:
-    alert:          { type: objectRef<SupplyAlert>, required: true }
-    resolutionNote: { type: string, required: true }
+    alert:
+      type: objectRef<SupplyAlert>
+      required: true
+      i18n: { zh-CN: { displayName: 断链预警 }, en-US: { displayName: Supply Alert } }
+    resolutionNote:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 闭环说明 }, en-US: { displayName: Resolution Note } }
   submissionCriteria:
     - expr: 'alert.status != "RESOLVED"'
       message: Alert is already resolved

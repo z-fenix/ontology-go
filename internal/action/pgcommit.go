@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/spec"
@@ -18,8 +19,9 @@ import (
 // PGCommitter writes action_run, object edits, outbox events and side-effect rows (Spec §7.4).
 // Isolation is READ COMMITTED; correctness relies on optimistic locking.
 type PGCommitter struct {
-	Pool  *pgxpool.Pool
-	Store *objstore.Store
+	Pool    *pgxpool.Pool
+	Store   *objstore.Store
+	CodeGen *idgen.Engine
 }
 
 // NewPGCommitter builds a committer.
@@ -174,6 +176,16 @@ func (c *PGCommitter) CommitReserved(ctx context.Context, in *CommitInput) (*App
 // applyAndFinish applies edits, writes object_edit + outbox + side-effect rows, and marks the run
 // COMMITTED, all inside tx. The write-back effect itself is not re-recorded (it already ran).
 func (c *PGCommitter) applyAndFinish(ctx context.Context, tx pgx.Tx, in *CommitInput) (*ApplyResult, error) {
+	if in.ScenarioID != "" && c.CodeGen != nil {
+		promoted, err := promoteDraftEdits(ctx, tx, in.Ontology, c.CodeGen, in.Edits)
+		if err != nil {
+			return nil, err
+		}
+		if len(promoted) > 0 && in.Result != nil {
+			in.Result.Edits = summarize(in.Edits)
+			in.Result.PromotedCodes = promoted
+		}
+	}
 	if _, err := c.Store.ApplyEdits(ctx, tx, in.Ontology, in.Edits); err != nil {
 		return nil, err
 	}
@@ -281,7 +293,11 @@ WHERE action_rid=$1`, in.ActionRID, resJSON); err != nil {
 	if in.ScenarioID != "" {
 		tag, err := tx.Exec(ctx, `
 UPDATE edits.scenario
-SET status = 'COMMITTED', committed_by = $3, committed_action_rid = $4, updated_at = now()
+SET status = 'COMMITTED',
+    approved_by = COALESCE(NULLIF($3, ''), approved_by),
+    commit_action_rid = $4,
+    committed_at = now(),
+    updated_at = now()
 WHERE ontology = $1 AND scenario_id = $2 AND status IN ('OPEN', 'PENDING_APPROVAL')`,
 			in.Ontology.APIName, in.ScenarioID, in.ScenarioActor, in.ActionRID)
 		if err != nil {

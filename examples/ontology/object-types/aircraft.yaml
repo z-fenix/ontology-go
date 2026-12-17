@@ -1,15 +1,59 @@
 objectType:
   apiName: Aircraft
   displayName: 飞机
+  description: 执飞航空器资产主数据，记录机号、机型、累计飞行小时与基地机场
+  i18n:
+    zh-CN:
+      displayName: 飞机
+      description: 执飞航空器资产主数据，记录机号、机型、累计飞行小时与基地机场
+    en-US:
+      displayName: Aircraft
+      description: Fleet aircraft master asset including tail number, model, flight hours, and home base
   primaryKey: tailNumber
   titleProperty: tailNumber
   implements: [StatusTracked]
   properties:
-    tailNumber:  { type: string, valueType: TailNumber, required: true }
-    model:       { type: string }
-    status:      { type: string, constraints: { enum: [ACTIVE, GROUNDED] } }
-    flightHours: { type: double }
-    baseAirport: { type: string }
+    tailNumber:
+      type: string
+      valueType: TailNumber
+      required: true
+      displayName: 机号
+      i18n:
+        zh-CN: { displayName: 机号 }
+        en-US: { displayName: Tail Number }
+    model:
+      type: string
+      displayName: 机型
+      i18n:
+        zh-CN: { displayName: 机型 }
+        en-US: { displayName: Aircraft Model }
+    status:
+      type: string
+      displayName: 适航状态
+      i18n:
+        zh-CN: { displayName: 适航状态 }
+        en-US: { displayName: Airworthiness Status }
+      constraints:
+        enum: [ACTIVE, GROUNDED]
+        enumLabels:
+          ACTIVE:
+            zh-CN: 适航运行
+            en-US: Active
+          GROUNDED:
+            zh-CN: 停场检修
+            en-US: Grounded
+    flightHours:
+      type: double
+      displayName: 累计飞行小时
+      i18n:
+        zh-CN: { displayName: 累计飞行小时 }
+        en-US: { displayName: Flight Hours }
+    baseAirport:
+      type: string
+      displayName: 基地机场
+      i18n:
+        zh-CN: { displayName: 基地机场 }
+        en-US: { displayName: Base Airport }
   datasource:
     connector: mro_db
     table: public.aircraft

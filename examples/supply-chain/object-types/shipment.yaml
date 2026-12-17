@@ -1,26 +1,80 @@
 objectType:
   apiName: Shipment
-  displayName: Shipment
+  displayName: 货运单
+  description: 跨区域物流运输在途运单，支持按起运仓自动生成流水编号及改线调拨
+  i18n:
+    zh-CN:
+      displayName: 货运单
+      description: 跨区域物流运输在途运单，支持按起运仓自动生成流水编号及改线调拨
+    en-US:
+      displayName: Shipment
+      description: In-transit logistics shipment with warehouse-scoped auto numbering and rerouting
   primaryKey: shipmentId
+  primaryKeyStrategy:
+    strategy: codeRule
+    codeRule: shipmentCode
   titleProperty: trackingNumber
   implements: [GeoLocated]
   properties:
-    shipmentId:         { type: string, required: true }
-    trackingNumber:     { type: string, required: true }
-    carrierName:        { type: string, required: true }
-    transportMode:      { type: string, valueType: TransportMode, required: true }
-    status:             { type: string, valueType: ShipmentStatus, required: true }
-    region:             { sharedProperty: operationalRegion, required: true }
-    location:           { sharedProperty: geoLocation }
-    originWarehouseId:  { type: string, required: true }
-    destinationPlantId: { type: string, required: true }
-    materialId:         { type: string, required: true }
-    orderId:            { type: string }
-    quantity:           { type: integer, required: true, constraints: { min: 1 } }
-    delayHours:         { type: integer, constraints: { min: 0 } }
-    etaHours:           { type: integer, constraints: { min: 0 } }
+    shipmentId:
+      type: string
+      required: true
+      codeRule: shipmentCode
+      i18n: { zh-CN: { displayName: 运单编号 }, en-US: { displayName: Shipment ID } }
+    trackingNumber:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 物流追踪号 }, en-US: { displayName: Tracking Number } }
+    carrierName:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 承运商 }, en-US: { displayName: Carrier } }
+    transportMode:
+      type: string
+      valueType: TransportMode
+      required: true
+      i18n: { zh-CN: { displayName: 运输方式 }, en-US: { displayName: Transport Mode } }
+    status:
+      type: string
+      valueType: ShipmentStatus
+      required: true
+      i18n: { zh-CN: { displayName: 运单状态 }, en-US: { displayName: Status } }
+    region:
+      sharedProperty: operationalRegion
+      required: true
+    location:
+      sharedProperty: geoLocation
+    originWarehouseId:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 起运仓库 }, en-US: { displayName: Origin Warehouse } }
+    destinationPlantId:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 目标工厂 }, en-US: { displayName: Destination Plant } }
+    materialId:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 承运物料 }, en-US: { displayName: Material ID } }
+    orderId:
+      type: string
+      i18n: { zh-CN: { displayName: 关联订单 }, en-US: { displayName: Order ID } }
+    quantity:
+      type: integer
+      required: true
+      constraints: { min: 1 }
+      i18n: { zh-CN: { displayName: 承运件数 }, en-US: { displayName: Quantity } }
+    delayHours:
+      type: integer
+      constraints: { min: 0 }
+      i18n: { zh-CN: { displayName: 延误时长 (小时) }, en-US: { displayName: Delay (Hours) } }
+    etaHours:
+      type: integer
+      constraints: { min: 0 }
+      i18n: { zh-CN: { displayName: 预计到达 (小时) }, en-US: { displayName: ETA (Hours) } }
     routeMetrics:
       type: struct
+      i18n: { zh-CN: { displayName: 航线与清关详情 }, en-US: { displayName: Route Metrics } }
       fields:
         originHub:      { type: string }
         destHub:        { type: string }
@@ -28,6 +82,7 @@ objectType:
         vesselOrFlight: { type: string }
     orderNumber:
       type: string
+      i18n: { zh-CN: { displayName: 订单编号 }, en-US: { displayName: Order Number } }
       derived:
         select: { link: order, property: orderNumber }
   datasource:

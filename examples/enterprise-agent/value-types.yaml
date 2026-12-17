@@ -3,48 +3,107 @@ valueTypes:
     baseType: string
     constraints:
       enum: [DRAFT, QUEUED, RUNNING, NEEDS_INPUT, PENDING_REVIEW, COMPLETED, FAILED, CANCELLED]
+      enumLabels:
+        DRAFT:          { zh-CN: 草稿, en-US: Draft }
+        QUEUED:         { zh-CN: 排队中, en-US: Queued }
+        RUNNING:        { zh-CN: 执行中, en-US: Running }
+        NEEDS_INPUT:    { zh-CN: 待补充材料, en-US: Needs Input }
+        PENDING_REVIEW: { zh-CN: 待人工审核, en-US: Pending Review }
+        COMPLETED:      { zh-CN: 已交付完成, en-US: Completed }
+        FAILED:         { zh-CN: 执行失败, en-US: Failed }
+        CANCELLED:      { zh-CN: 已取消, en-US: Cancelled }
 
   - apiName: AppCategory
     baseType: string
     constraints:
       enum: [FINANCE_RECON, QUESTIONNAIRE]
+      enumLabels:
+        FINANCE_RECON: { zh-CN: 财务智能核对, en-US: Finance Reconciliation }
+        QUESTIONNAIRE: { zh-CN: 合规问卷智能填报, en-US: Compliance Questionnaire }
 
   - apiName: DataClassification
     baseType: string
     constraints:
       enum: [L1_PUBLIC, L2_INTERNAL, L3_SENSITIVE, L4_CORE]
+      enumLabels:
+        L1_PUBLIC:    { zh-CN: L1 公开级, en-US: L1 Public }
+        L2_INTERNAL:  { zh-CN: L2 内部级, en-US: L2 Internal }
+        L3_SENSITIVE: { zh-CN: L3 敏感级, en-US: L3 Sensitive }
+        L4_CORE:      { zh-CN: L4 核心机密级, en-US: L4 Core Restricted }
 
   - apiName: ReconConclusion
     baseType: string
     constraints:
       enum: [MATCHED, QTY_DIFF, SUSPECTED_MISSING, UNABLE_TO_RECONCILE, CONSUMPTION_ONLY]
+      enumLabels:
+        MATCHED:             { zh-CN: 账实相符, en-US: Matched }
+        QTY_DIFF:            { zh-CN: 数量差异, en-US: Quantity Diff }
+        SUSPECTED_MISSING:   { zh-CN: 疑似缺单, en-US: Suspected Missing }
+        UNABLE_TO_RECONCILE: { zh-CN: 无法自动核对, en-US: Unable to Reconcile }
+        CONSUMPTION_ONLY:    { zh-CN: 仅领料消耗, en-US: Consumption Only }
 
   - apiName: ReviewStatus
     baseType: string
     constraints:
       enum: [PENDING, CONFIRMED, MODIFIED, COLLABORATING, RETURNED, NEEDS_RECHECK]
+      enumLabels:
+        PENDING:       { zh-CN: 待审核, en-US: Pending }
+        CONFIRMED:     { zh-CN: 已确认通过, en-US: Confirmed }
+        MODIFIED:      { zh-CN: 人工修订, en-US: Modified }
+        COLLABORATING: { zh-CN: 跨部门协办中, en-US: Collaborating }
+        RETURNED:      { zh-CN: 已退回, en-US: Returned }
+        NEEDS_RECHECK: { zh-CN: 需影响复核, en-US: Needs Recheck }
 
   - apiName: KnowledgeStatus
     baseType: string
     constraints:
       enum: [DRAFT, PENDING_APPROVAL, PUBLISHED, EXPIRED, RETIRED]
+      enumLabels:
+        DRAFT:            { zh-CN: 草稿, en-US: Draft }
+        PENDING_APPROVAL: { zh-CN: 待发布审批, en-US: Pending Approval }
+        PUBLISHED:        { zh-CN: 已发布生效, en-US: Published }
+        EXPIRED:          { zh-CN: 已过期失效, en-US: Expired }
+        RETIRED:          { zh-CN: 已归档下线, en-US: Retired }
 
   - apiName: MatchStatus
     baseType: string
     constraints:
       enum: [AUTO_FILLED, NO_MATCH, CONFLICT, EXPIRED, MISSING_TRANSLATION, ENTITY_MISMATCH, CELL_BLOCKED]
+      enumLabels:
+        AUTO_FILLED:         { zh-CN: 自动命中填报, en-US: Auto Filled }
+        NO_MATCH:            { zh-CN: 无匹配依据, en-US: No Match }
+        CONFLICT:            { zh-CN: 多源口径冲突, en-US: Conflict }
+        EXPIRED:             { zh-CN: 依据已过期, en-US: Expired }
+        MISSING_TRANSLATION: { zh-CN: 缺失目标语译文, en-US: Missing Translation }
+        ENTITY_MISMATCH:     { zh-CN: 主体口径不匹配, en-US: Entity Mismatch }
+        CELL_BLOCKED:        { zh-CN: 模板单元格受限, en-US: Cell Blocked }
 
   - apiName: DeliveryKind
     baseType: string
     constraints:
       enum: [DRAFT, OFFICIAL]
+      enumLabels:
+        DRAFT:    { zh-CN: 过程草稿件, en-US: Draft Package }
+        OFFICIAL: { zh-CN: 正式签发交付件, en-US: Official Delivery }
 
   - apiName: CollabStatus
     baseType: string
     constraints:
       enum: [OPEN, ANSWERED, RETURNED, ACCEPTED]
+      enumLabels:
+        OPEN:     { zh-CN: 待协办答复, en-US: Open }
+        ANSWERED: { zh-CN: 已答复待验收, en-US: Answered }
+        RETURNED: { zh-CN: 已退回补充, en-US: Returned }
+        ACCEPTED: { zh-CN: 已采纳闭环, en-US: Accepted }
 
   - apiName: UserRole
     baseType: string
     constraints:
       enum: [BUSINESS_USER, COLLABORATOR, REVIEWER, KNOWLEDGE_ADMIN, APP_ADMIN, SYS_ADMIN]
+      enumLabels:
+        BUSINESS_USER:   { zh-CN: 业务使用人, en-US: Business User }
+        COLLABORATOR:    { zh-CN: 跨部门协办人, en-US: Collaborator }
+        REVIEWER:        { zh-CN: 复核审批人, en-US: Reviewer }
+        KNOWLEDGE_ADMIN: { zh-CN: 知识库管理员, en-US: Knowledge Admin }
+        APP_ADMIN:       { zh-CN: 应用管理员, en-US: App Admin }
+        SYS_ADMIN:       { zh-CN: 系统管理员, en-US: System Admin }

@@ -12,7 +12,10 @@ import {
 } from "@xyflow/react";
 import { ArrowDown, ArrowRight, Eye, EyeOff, Focus, Maximize2, Network, Tag } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Badge, Button, SegmentedControl } from "../design-system";
+import { getCurrentLocale } from "../i18n";
+import { resolveLabel } from "../i18n/ontology";
 import type { CompiledOntology, LinkType, ObjectType } from "../types";
 
 interface OntologyTopologyGraphProps {
@@ -268,13 +271,14 @@ function AutoFitController({ triggerKey }: { triggerKey: string }) {
 
 function FitButton() {
   const { fitView } = useReactFlow();
+  const { t } = useTranslation();
   return (
     <Button
       size="xs"
       icon={<Maximize2 size={11} />}
       onClick={() => void fitView({ padding: 0.16, duration: 240, maxZoom: 1.05 })}
     >
-      自适应居中
+      {t("ontology.fitView")}
     </Button>
   );
 }
@@ -284,6 +288,8 @@ function TopologyCanvasInner({
   selectedObjectType,
   onSelectObjectType,
 }: OntologyTopologyGraphProps) {
+  const locale = getCurrentLocale();
+  const isEn = locale === "en-US";
   const allObjects = useMemo(() => Object.values(ontology.objectTypes ?? {}), [ontology]);
   const allLinks = useMemo(() => Object.values(ontology.linkTypes ?? {}), [ontology]);
   const logCount = useMemo(() => allObjects.filter(isLogObjectType).length, [allObjects]);
@@ -354,6 +360,7 @@ function TopologyCanvasInner({
             ? "var(--ai)"
             : "var(--success)";
 
+      const displayName = resolveLabel(ot, locale, ot.apiName);
       return {
         id: ot.apiName,
         position: p,
@@ -363,8 +370,8 @@ function TopologyCanvasInner({
           label: (
             <div className="text-left select-none" onClick={() => onSelectObjectType(ot.apiName)}>
               <div className="flex items-center justify-between gap-1.5 mb-0.5">
-                <strong className="font-mono-num text-[12px] truncate" style={{ color: "var(--text-primary)" }}>
-                  {ot.apiName}
+                <strong className="text-[12.5px] truncate" style={{ color: "var(--text-primary)" }}>
+                  {displayName}
                 </strong>
                 <span
                   className="rounded-full px-1.5 py-0 text-[10px] font-mono-num font-semibold shrink-0"
@@ -373,16 +380,19 @@ function TopologyCanvasInner({
                     color: isFocus ? "var(--accent-text)" : "var(--text-muted)",
                   }}
                 >
-                  {propCount}属性·{deg}边
+                  {isEn ? `${propCount}p·${deg}e` : `${propCount}属性·${deg}边`}
                 </span>
               </div>
-              <div className="text-[11.5px] truncate mb-1" style={{ color: "var(--text-secondary)" }}>
-                {ot.displayName || ot.apiName}
+              <div className="font-mono-num text-[10.5px] truncate mb-1" style={{ color: "var(--text-muted)" }}>
+                {ot.apiName}
               </div>
               <div className="font-mono-num text-[10.5px] truncate" style={{ color: "var(--text-muted)" }}>
                 PK {ot.primaryKey}
+                {ot.primaryKeyStrategy?.strategy && ot.primaryKeyStrategy.strategy !== "manual"
+                  ? ` (${ot.primaryKeyStrategy.strategy})`
+                  : ""}
                 {hasGeo ? " · PostGIS" : ""}
-                {isLog ? " · 日志" : ot.virtual ? " · 虚拟" : ""}
+                {isLog ? (isEn ? " · Log" : " · 日志") : ot.virtual ? (isEn ? " · Virtual" : " · 虚拟") : ""}
               </div>
             </div>
           ),
@@ -408,7 +418,8 @@ function TopologyCanvasInner({
       const isConnected =
         Boolean(activeFocusId) && (lt.from.objectType === activeFocusId || lt.to.objectType === activeFocusId);
       const shouldShowLabel = scope === "focus" || showAllLabels || isConnected || visibleLinks.length <= 8;
-      const shortLabel = `${lt.from.apiName || lt.apiName} (${cardinalityTag(lt)})`;
+      const edgeName = resolveLabel(lt, locale, lt.from.apiName || lt.apiName);
+      const shortLabel = `${edgeName} (${cardinalityTag(lt)})`;
 
       return {
         id: `${lt.apiName}:${lt.from.objectType}->${lt.to.objectType}`,
@@ -447,7 +458,7 @@ function TopologyCanvasInner({
     });
 
     return { nodes: rfNodes, edges: rfEdges };
-  }, [visibleObjects, visibleLinks, scope, activeFocusId, direction, neighborIds, showAllLabels, onSelectObjectType]);
+  }, [visibleObjects, visibleLinks, scope, activeFocusId, direction, neighborIds, showAllLabels, onSelectObjectType, locale, isEn]);
 
   const fitTrigger = `${ontology.apiName}:${scope}:${direction}:${hideLogs}:${scope === "focus" ? activeFocusId : ""}`;
 
@@ -477,8 +488,8 @@ function TopologyCanvasInner({
             value={scope}
             onChange={setScope}
             options={[
-              { value: "full", label: "全景层级拓扑", icon: <Network size={12} /> },
-              { value: "focus", label: "聚焦当前实体", icon: <Focus size={12} /> },
+              { value: "full", label: isEn ? "Full Hierarchy" : "全景层级拓扑", icon: <Network size={12} /> },
+              { value: "focus", label: isEn ? "1-Hop Focus" : "聚焦当前实体", icon: <Focus size={12} /> },
             ]}
           />
 
@@ -486,8 +497,8 @@ function TopologyCanvasInner({
             value={direction}
             onChange={setDirection}
             options={[
-              { value: "LR", label: "左→右", icon: <ArrowRight size={11} /> },
-              { value: "TB", label: "上→下", icon: <ArrowDown size={11} /> },
+              { value: "LR", label: isEn ? "Left→Right" : "左→右", icon: <ArrowRight size={11} /> },
+              { value: "TB", label: isEn ? "Top→Down" : "上→下", icon: <ArrowDown size={11} /> },
             ]}
           />
 
@@ -497,9 +508,14 @@ function TopologyCanvasInner({
               variant={hideLogs ? "primary" : "default"}
               icon={hideLogs ? <EyeOff size={11} /> : <Eye size={11} />}
               onClick={() => setHideLogs((v) => !v)}
-              title="动作审计日志对象通常数量众多，默认隐藏以突出核心业务实体拓扑"
             >
-              {hideLogs ? `已隐藏 ${logCount} 个日志对象` : `显示全部含日志 (${logCount})`}
+              {hideLogs
+                ? isEn
+                  ? `${logCount} Logs Hidden`
+                  : `已隐藏 ${logCount} 个日志对象`
+                : isEn
+                  ? `Showing All (${logCount} Logs)`
+                  : `显示全部含日志 (${logCount})`}
             </Button>
           )}
 
@@ -510,7 +526,13 @@ function TopologyCanvasInner({
               icon={<Tag size={11} />}
               onClick={() => setShowAllLabels((v) => !v)}
             >
-              {showAllLabels ? "全部关系标签" : "仅选中实体标签"}
+              {showAllLabels
+                ? isEn
+                  ? "All Edge Labels"
+                  : "全部关系标签"
+                : isEn
+                  ? "Selected Only"
+                  : "仅选中实体标签"}
             </Button>
           )}
         </div>
@@ -524,7 +546,9 @@ function TopologyCanvasInner({
           }}
         >
           <Badge tone="blue" mono>
-            {visibleObjects.length} 实体 · {visibleLinks.length} 关系
+            {isEn
+              ? `${visibleObjects.length} Entities · ${visibleLinks.length} Links`
+              : `${visibleObjects.length} 实体 · ${visibleLinks.length} 关系`}
           </Badge>
           <FitButton />
         </div>
@@ -542,20 +566,20 @@ function TopologyCanvasInner({
       >
         <span className="flex items-center gap-1.5">
           <span className="inline-block h-2 w-2 rounded-full" style={{ background: "var(--accent)" }} />
-          当前选中 ({activeFocusId})
+          {isEn ? "Selected" : "当前选中"} ({resolveLabel(ontology.objectTypes[activeFocusId], locale, activeFocusId)})
         </span>
         <span className="flex items-center gap-1.5">
           <span className="inline-block h-2 w-2 rounded-full" style={{ background: "var(--success)" }} />
-          核心业务对象
+          {isEn ? "Core Object" : "核心业务对象"}
         </span>
         <span className="flex items-center gap-1.5">
           <span className="inline-block h-2 w-2 rounded-full" style={{ background: "var(--ai)" }} />
-          虚拟对象
+          {isEn ? "Virtual" : "虚拟对象"}
         </span>
         {!hideLogs && logCount > 0 && (
           <span className="flex items-center gap-1.5">
             <span className="inline-block h-2 w-2 rounded-full" style={{ background: "var(--text-faint)" }} />
-            日志对象
+            {isEn ? "Action Log" : "日志对象"}
           </span>
         )}
       </div>

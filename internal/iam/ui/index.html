@@ -52,8 +52,8 @@
       -webkit-font-smoothing: antialiased;
     }
     .shell { width: 100%; max-width: 980px; }
-    .shell.narrow { max-width: 500px; }
-    .shell.login-split { max-width: 880px; }
+    .shell.narrow { max-width: 520px; }
+    .shell.login-split { max-width: 890px; }
     .card {
       background: var(--bg-surface);
       border: 1px solid var(--border);
@@ -84,7 +84,7 @@
       justify-content: space-between;
       gap: 24px;
     }
-    .sso-form-pane { padding: 32px 34px; }
+    .sso-form-pane { padding: 30px 34px; }
     .brand { display: flex; align-items: center; gap: 11px; margin-bottom: 18px; }
     .logo {
       width: 36px; height: 36px; border-radius: 9px;
@@ -121,6 +121,17 @@
     .btn.danger { background: var(--danger-soft); color: #be123c; border-color: var(--danger-border); }
     .btn.danger:hover { background: #ffe4e6; }
     .btn.sm { height: 28px; padding: 0 10px; font-size: 12px; }
+    .lang-pill {
+      display: inline-flex; align-items: center; gap: 3px;
+      height: 28px; padding: 0 10px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--bg-surface);
+      color: var(--ink-secondary); font-size: 11.5px; font-weight: 600;
+      cursor: pointer; font-family: inherit; transition: border-color 0.14s, background 0.14s;
+      white-space: nowrap;
+    }
+    .lang-pill:hover { border-color: var(--primary-border); background: var(--primary-soft); color: var(--primary); }
+    .lang-pill .active-lang { color: var(--primary); font-weight: 700; }
+    .lang-pill .sep { opacity: 0.45; }
     .alert {
       padding: 10px 12px; border-radius: 8px; font-size: 12.5px; margin: 10px 0;
       background: var(--danger-soft); color: #be123c; border: 1px solid var(--danger-border);
@@ -168,10 +179,255 @@
     const path = window.location.pathname;
     const qs = new URLSearchParams(window.location.search);
     const root = document.getElementById("root");
+    const LANG_STORAGE_KEY = "ontology_console_lang";
     const BRAND_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>`;
 
+    function normalizeLang(raw) {
+      return String(raw || "").toLowerCase().startsWith("en") ? "en-US" : "zh-CN";
+    }
+
+    function detectInitialLang() {
+      const direct = qs.get("lang");
+      if (direct) {
+        const norm = normalizeLang(direct);
+        try { localStorage.setItem(LANG_STORAGE_KEY, norm); } catch {}
+        return norm;
+      }
+      const ret = qs.get("return_to") || "";
+      const m = ret.match(/[?&]lang=([^&]+)/);
+      if (m && m[1]) {
+        const norm = normalizeLang(decodeURIComponent(m[1]));
+        try { localStorage.setItem(LANG_STORAGE_KEY, norm); } catch {}
+        return norm;
+      }
+      try {
+        const stored = localStorage.getItem(LANG_STORAGE_KEY);
+        if (stored) return normalizeLang(stored);
+      } catch {}
+      return "zh-CN";
+    }
+
+    let currentLang = detectInitialLang();
+
+    const DICT = {
+      "zh-CN": {
+        pageTitle: "Ontology 统一身份认证与账户中心",
+        loading: "正在加载 Ontology 统一身份认证中心...",
+        brandDefault: "Ontology 统一身份认证",
+        brandSub: "IAM 服务 · OIDC · OpenFGA",
+        heroTitle: "企业级本体平台单点登录",
+        heroDesc: "一次安全认证即可无缝访问本体建模控制台、供应链控制塔、MRO 航材驾驶舱与 AIP 智能工作台。",
+        b1Strong: "OIDC PKCE + RS256",
+        b1Text: "全链路非对称令牌验签",
+        b2Strong: "OpenFGA 统一底座",
+        b2Text: "行级/列级/动作实时鉴权",
+        b3Strong: "动态密级与全审计",
+        b3Text: "每次签发与切换均落盘留痕",
+        trustedApps: "已接入受信任业务应用",
+        signInTitle: "登录您的企业账号",
+        signInSub: "支持本地账号、TOTP 双因素认证及受控演示身份快速签发",
+        usernameLabel: "用户名或企业邮箱",
+        usernamePlaceholder: "例如 alice 或 finance_zhang",
+        passwordLabel: "密码",
+        passwordPlaceholder: "默认演示密码 Ontology@2026",
+        mfaLabel: "双因素验证码（6 位 TOTP 或恢复码）",
+        signInBtn: "登录并签发 OIDC 令牌",
+        ldapDivider: "企业 LDAP / AD 认证",
+        ldapBtn: "使用 {name} 登录",
+        federationDivider: "第三方身份源联邦登录",
+        demoDivider: "受控演示身份快速签发（真实 JWT + 审计落盘）",
+        mfaRequiredMsg: "该账号已启用 TOTP MFA，请输入 6 位动态验证码或恢复码。",
+        consentTitle: "授权访问确认",
+        currentUser: "当前登录：",
+        consentBody: "应用 {client} 申请获取以下权限范围：",
+        consentApprove: "同意并继续",
+        cancel: "取消",
+        deviceTitle: "设备授权登录 (RFC 8628)",
+        currentIdentity: "当前身份：",
+        devicePrompt: "请输入终端显示的一次性设备码",
+        deviceApprove: "批准 CLI 登录",
+        deviceReject: "拒绝",
+        deviceApprovedMsg: "已批准客户端 {client} 登录，现在可以返回终端。",
+        deviceRejectedMsg: "已拒绝本次设备授权请求。",
+        orgLabel: "组织：",
+        clearanceLabel: "有效保密级别：",
+        mfaStatusOn: "已启用 TOTP",
+        mfaStatusOff: "未启用",
+        backToConsole: "返回 Ontology 控制台 (:5174)",
+        signOut: "单点登出",
+        groupsLabel: "所属组：",
+        rolesLabel: "角色：",
+        none: "无",
+        portalTitle: "单点登录应用门户（OpenFGA 实时可见性）",
+        changePwTitle: "修改登录密码",
+        curPwLabel: "当前密码",
+        newPwLabel: "新密码（至少 8 位且含数字）",
+        updatePwBtn: "更新密码",
+        pwUpdated: "密码已更新。",
+        mfaTitle: "双因素认证 (TOTP MFA)",
+        mfaProtected: "您的账号已受 RFC 6238 TOTP 动态口令保护。",
+        mfaDisableBtn: "停用 TOTP MFA",
+        mfaHint: "使用 Google Authenticator / 1Password 绑定 TOTP 动态口令。",
+        mfaEnrollBtn: "开始绑定 TOTP",
+        mfaSecretLabel: "密钥：",
+        mfaVerifyLabel: "输入 Authenticator 生成的 6 位验证码确认绑定",
+        mfaConfirmBtn: "验证并启用 MFA",
+        mfaEnabledMsg: "TOTP MFA 已启用！请妥善保存一次性恢复码：",
+        patTitle: "个人访问令牌 PAT (CLI / API Key)",
+        patPlaceholder: "令牌名称（如 onto-agent CLI）",
+        patCreateBtn: "创建 PAT",
+        patCreatedOnce: "已创建 PAT（仅展示一次，请立即复制）：",
+        colName: "名称",
+        colPrefix: "前缀",
+        colScopes: "权限范围",
+        colStatus: "状态",
+        colAction: "操作",
+        patRevoked: "已吊销",
+        patActive: "有效",
+        btnRevoke: "吊销",
+        noPats: "暂无个人访问令牌",
+        sessionsTitle: "活跃会话与设备管理",
+        colSessionId: "会话 ID",
+        colClient: "客户端",
+        colLastSeen: "最后活跃",
+        impersonatedTag: "代理:",
+        btnForceLogout: "强制下线",
+        noSessions: "暂无活跃会话",
+        clearance_PUBLIC: "公开",
+        clearance_INTERNAL: "内部",
+        clearance_CONFIDENTIAL: "机密",
+        clearance_RESTRICTED: "受限",
+      },
+      "en-US": {
+        pageTitle: "Ontology Unified Identity & Account Center",
+        loading: "Loading Ontology Identity Center...",
+        brandDefault: "Ontology Unified IAM",
+        brandSub: "IAM SERVICE · OIDC · OpenFGA",
+        heroTitle: "Enterprise Ontology Single Sign-On",
+        heroDesc: "Authenticate once for seamless access to Ontology Studio, Supply Chain Control Tower, Aviation MRO, and AIP Workbench.",
+        b1Strong: "OIDC PKCE + RS256",
+        b1Text: "End-to-end asymmetric JWT verification",
+        b2Strong: "Unified OpenFGA Engine",
+        b2Text: "Real-time row, column, and action authorization",
+        b3Strong: "Dynamic Clearance & Audit",
+        b3Text: "Every token issuance and identity switch is audited",
+        trustedApps: "Connected Trusted Applications",
+        signInTitle: "Sign In to Your Account",
+        signInSub: "Supports local credentials, TOTP MFA, federated IdPs, and audited demo sign-in",
+        usernameLabel: "Username or Email",
+        usernamePlaceholder: "e.g. alice or finance_zhang",
+        passwordLabel: "Password",
+        passwordPlaceholder: "Demo password: Ontology@2026",
+        mfaLabel: "Two-Factor Code (6-digit TOTP or recovery code)",
+        signInBtn: "Sign In & Issue OIDC Token",
+        ldapDivider: "Enterprise LDAP / AD",
+        ldapBtn: "Sign in with {name}",
+        federationDivider: "Federated Identity Providers",
+        demoDivider: "Audited Quick Demo Sign-In (Real RS256 JWT)",
+        mfaRequiredMsg: "TOTP MFA is enabled on this account. Enter your 6-digit code or a recovery code.",
+        consentTitle: "Authorize Application Access",
+        currentUser: "Signed in as: ",
+        consentBody: "Application {client} requests the following scopes:",
+        consentApprove: "Approve & Continue",
+        cancel: "Cancel",
+        deviceTitle: "Device Authorization (RFC 8628)",
+        currentIdentity: "Signed in as: ",
+        devicePrompt: "Enter the one-time device code shown in your terminal",
+        deviceApprove: "Approve CLI Login",
+        deviceReject: "Deny",
+        deviceApprovedMsg: "Approved login for client {client}. You may return to your terminal.",
+        deviceRejectedMsg: "Device authorization request denied.",
+        orgLabel: "Organization: ",
+        clearanceLabel: "Effective Clearance: ",
+        mfaStatusOn: "TOTP Enabled",
+        mfaStatusOff: "Off",
+        backToConsole: "Back to Ontology Console (:5174)",
+        signOut: "Sign Out",
+        groupsLabel: "Groups: ",
+        rolesLabel: "Roles: ",
+        none: "None",
+        portalTitle: "SSO Application Portal (Live OpenFGA Visibility)",
+        changePwTitle: "Change Password",
+        curPwLabel: "Current Password",
+        newPwLabel: "New Password (min 8 chars + number)",
+        updatePwBtn: "Update Password",
+        pwUpdated: "Password updated successfully.",
+        mfaTitle: "Two-Factor Authentication (TOTP MFA)",
+        mfaProtected: "Your account is protected by RFC 6238 TOTP.",
+        mfaDisableBtn: "Disable TOTP MFA",
+        mfaHint: "Enroll with Google Authenticator or 1Password.",
+        mfaEnrollBtn: "Enroll TOTP",
+        mfaSecretLabel: "Secret: ",
+        mfaVerifyLabel: "Enter the 6-digit verification code from your Authenticator app",
+        mfaConfirmBtn: "Verify & Enable MFA",
+        mfaEnabledMsg: "TOTP MFA enabled! Save your one-time recovery codes securely: ",
+        patTitle: "Personal Access Tokens (CLI / API Key)",
+        patPlaceholder: "Token name (e.g. onto-agent CLI)",
+        patCreateBtn: "Create PAT",
+        patCreatedOnce: "PAT created (shown once — copy it now):",
+        colName: "Name",
+        colPrefix: "Prefix",
+        colScopes: "Scopes",
+        colStatus: "Status",
+        colAction: "Action",
+        patRevoked: "Revoked",
+        patActive: "Active",
+        btnRevoke: "Revoke",
+        noPats: "No personal access tokens yet",
+        sessionsTitle: "Active Sessions & Devices",
+        colSessionId: "Session ID",
+        colClient: "Client",
+        colLastSeen: "Last Seen",
+        impersonatedTag: "Impersonated by:",
+        btnForceLogout: "Revoke",
+        noSessions: "No active sessions",
+        clearance_PUBLIC: "Public",
+        clearance_INTERNAL: "Internal",
+        clearance_CONFIDENTIAL: "Confidential",
+        clearance_RESTRICTED: "Restricted",
+      }
+    };
+
+    function t(key, vars = {}) {
+      const table = DICT[currentLang] || DICT["zh-CN"];
+      let out = table[key] ?? DICT["zh-CN"][key] ?? key;
+      for (const [k, v] of Object.entries(vars)) {
+        out = out.replaceAll("{" + k + "}", String(v));
+      }
+      return out;
+    }
+
+    function clearanceLabel(c) {
+      const key = "clearance_" + String(c || "INTERNAL").toUpperCase();
+      return t(key) === key ? String(c || "INTERNAL") : t(key);
+    }
+
+    function langToggleHtml() {
+      const isEn = currentLang === "en-US";
+      return `<button type="button" id="langToggle" data-testid="sso-lang-toggle" class="lang-pill" title="${isEn ? "切换为简体中文" : "Switch to English"}">
+        <span class="${!isEn ? "active-lang" : ""}">中</span>
+        <span class="sep">/</span>
+        <span class="${isEn ? "active-lang" : ""}">EN</span>
+      </button>`;
+    }
+
+    function bindLangToggle() {
+      const btn = document.getElementById("langToggle");
+      if (!btn) return;
+      btn.onclick = () => {
+        currentLang = currentLang === "zh-CN" ? "en-US" : "zh-CN";
+        try { localStorage.setItem(LANG_STORAGE_KEY, currentLang); } catch {}
+        document.documentElement.lang = currentLang;
+        document.title = t("pageTitle");
+        renderCurrentRoute();
+      };
+    }
+
     async function api(url, opts = {}) {
-      const headers = Object.assign({ "Accept": "application/json" }, opts.headers || {});
+      const headers = Object.assign({
+        "Accept": "application/json",
+        "Accept-Language": currentLang,
+      }, opts.headers || {});
       if (opts.body !== undefined) headers["Content-Type"] = "application/json";
       const resp = await fetch(url, {
         method: opts.method || "GET",
@@ -183,7 +439,8 @@
       let data = {};
       try { data = text ? JSON.parse(text) : {}; } catch {}
       if (!resp.ok) {
-        const err = new Error((data.errorCode || ("HTTP_" + resp.status)) + ": " + (data.message || data.error_description || text));
+        const msg = data.message || data.error_description || text || ("HTTP " + resp.status);
+        const err = new Error(msg);
         err.code = data.errorCode || data.error || ("HTTP_" + resp.status);
         throw err;
       }
@@ -200,10 +457,12 @@
         window.location.href = ret;
         return;
       }
-      window.location.href = "/account";
+      window.location.href = "/account?lang=" + encodeURIComponent(currentLang);
     }
 
     async function renderLogin() {
+      document.documentElement.lang = currentLang;
+      document.title = t("pageTitle");
       root.className = "shell login-split";
       const cfg = await api("/api/v1/iam/public/config");
       const providers = cfg.providers || [];
@@ -219,67 +478,68 @@
               <div class="brand">
                 <div class="logo">${BRAND_SVG}</div>
                 <div>
-                  <div style="font-size:15.5px;font-weight:700;color:var(--ink)">${esc(cfg.orgName || "Ontology 统一身份认证")}</div>
-                  <div class="sub mono" style="font-size:11px">IAM SERVICE · OIDC · OpenFGA</div>
+                  <div style="font-size:15.5px;font-weight:700;color:var(--ink)">${esc(currentLang === "en-US" ? t("brandDefault") : (cfg.orgName || t("brandDefault")))}</div>
+                  <div class="sub mono" style="font-size:11px">${esc(t("brandSub"))}</div>
                 </div>
               </div>
-              <h2 style="font-size:19px;margin:0 0 10px">企业级本体平台单点登录</h2>
-              <p class="sub" style="font-size:13px;line-height:1.65;margin:0 0 20px">
-                一次安全认证即可无缝访问本体建模控制台、供应链控制塔、MRO 航材驾驶舱与 AIP 智能工作台。
-              </p>
+              <h2 style="font-size:19px;margin:0 0 10px">${esc(t("heroTitle"))}</h2>
+              <p class="sub" style="font-size:13px;line-height:1.65;margin:0 0 20px">${esc(t("heroDesc"))}</p>
               <div class="bullet-list">
-                <div class="bullet-item"><span class="pulse-dot"></span><span><strong>OIDC PKCE + RS256</strong> 全链路非对称令牌验签</span></div>
-                <div class="bullet-item"><span class="pulse-dot"></span><span><strong>OpenFGA 统一底座</strong> 行级/列级/动作实时鉴权</span></div>
-                <div class="bullet-item"><span class="pulse-dot"></span><span><strong>动态密级与全审计</strong> 每次签发与切换均落盘留痕</span></div>
+                <div class="bullet-item"><span class="pulse-dot"></span><span><strong>${esc(t("b1Strong"))}</strong> · ${esc(t("b1Text"))}</span></div>
+                <div class="bullet-item"><span class="pulse-dot"></span><span><strong>${esc(t("b2Strong"))}</strong> · ${esc(t("b2Text"))}</span></div>
+                <div class="bullet-item"><span class="pulse-dot"></span><span><strong>${esc(t("b3Strong"))}</strong> · ${esc(t("b3Text"))}</span></div>
               </div>
             </div>
             <div style="padding-top:16px;border-top:1px solid var(--border)">
-              <div style="font-size:11px;font-weight:600;color:var(--faint);margin-bottom:8px">已接入受信任业务应用</div>
+              <div style="font-size:11px;font-weight:600;color:var(--faint);margin-bottom:8px">${esc(t("trustedApps"))}</div>
               <div style="display:flex;gap:6px;flex-wrap:wrap">
                 ${apps.length ? apps.map(a => `<span class="tag mono">${esc(a.displayName)}</span>`).join("") : `
-                  <span class="tag mono">:5174 控制台</span>
+                  <span class="tag mono">:5174 Console</span>
                   <span class="tag mono">:5173 MRO</span>
-                  <span class="tag mono">:5175 供应链</span>
-                  <span class="tag mono">:5176 工作台</span>
+                  <span class="tag mono">:5175 Supply Chain</span>
+                  <span class="tag mono">:5176 Workbench</span>
                 `}
               </div>
             </div>
           </div>
 
           <div class="sso-form-pane">
-            <div style="margin-bottom:16px">
-              <h1>登录您的企业账号</h1>
-              <div class="sub">支持本地账号、TOTP 双因素认证及受控演示身份快速签发</div>
+            <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:16px">
+              <div>
+                <h1>${esc(t("signInTitle"))}</h1>
+                <div class="sub">${esc(t("signInSub"))}</div>
+              </div>
+              ${langToggleHtml()}
             </div>
             <div id="msg" class="alert hidden"></div>
             <form id="loginForm">
-              <label>用户名或企业邮箱</label>
-              <input id="username" autocomplete="username" placeholder="例如 alice 或 finance_zhang" required />
-              <label>密码</label>
-              <input id="password" type="password" autocomplete="current-password" placeholder="默认演示密码 Ontology@2026" required />
+              <label>${esc(t("usernameLabel"))}</label>
+              <input id="username" autocomplete="username" placeholder="${esc(t("usernamePlaceholder"))}" required />
+              <label>${esc(t("passwordLabel"))}</label>
+              <input id="password" type="password" autocomplete="current-password" placeholder="${esc(t("passwordPlaceholder"))}" required />
               <div id="mfaBox" class="hidden">
-                <label>双因素验证码 (6 位 TOTP 或恢复码)</label>
+                <label>${esc(t("mfaLabel"))}</label>
                 <input id="mfaCode" placeholder="123456" autocomplete="one-time-code" />
               </div>
-              <button type="submit" class="btn full">登录并签发 OIDC 令牌</button>
+              <button type="submit" class="btn full">${esc(t("signInBtn"))}</button>
             </form>
             ${ldapProviders.length ? `
-              <div class="divider">企业 LDAP / AD 认证</div>
-              <button id="ldapBtn" class="btn ghost full" type="button">使用 ${esc(ldapProviders[0].displayName)} 登录</button>
+              <div class="divider">${esc(t("ldapDivider"))}</div>
+              <button id="ldapBtn" class="btn ghost full" type="button">${esc(t("ldapBtn", { name: ldapProviders[0].displayName }))}</button>
             ` : ""}
             ${oauthProviders.length ? `
-              <div class="divider">第三方身份源联邦登录</div>
+              <div class="divider">${esc(t("federationDivider"))}</div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
                 ${oauthProviders.map(p => `<a class="btn ghost" style="flex:1" href="/auth/federation/${encodeURIComponent(p.id)}/start?return_to=${encodeURIComponent(qs.get("return_to") || "/account")}">${esc(p.displayName)}</a>`).join("")}
               </div>
             ` : ""}
             ${cfg.demoLoginEnabled && demoUsers.length ? `
-              <div class="divider">受控演示身份快速签发（真实 JWT + 审计落盘）</div>
+              <div class="divider">${esc(t("demoDivider"))}</div>
               <div class="demo-grid">
                 ${demoUsers.map(u => `
                   <button type="button" class="demo-card" data-demo-user="${esc(u.username)}">
                     <div style="font-weight:700;font-size:12.5px">${esc(u.displayName)}</div>
-                    <div class="sub mono" style="font-size:11px">${esc(u.username)} · ${esc(u.clearance)}</div>
+                    <div class="sub mono" style="font-size:11px" title="${esc(u.clearance)}">${esc(u.username)} · ${esc(clearanceLabel(u.clearance))}</div>
                   </button>
                 `).join("")}
               </div>
@@ -288,6 +548,7 @@
         </div>
       `;
 
+      bindLangToggle();
       const msgEl = document.getElementById("msg");
       const showMsg = (text, cls = "") => { msgEl.textContent = text; msgEl.className = "alert " + cls; };
 
@@ -307,7 +568,7 @@
         } catch (err) {
           if (err.code === "MFA_REQUIRED") {
             document.getElementById("mfaBox").classList.remove("hidden");
-            showMsg("该账号已启用 TOTP MFA，请输入 6 位动态验证码或恢复码。", "warn");
+            showMsg(t("mfaRequiredMsg"), "warn");
           } else {
             showMsg(err.message);
           }
@@ -345,6 +606,8 @@
     }
 
     async function renderAuthorize() {
+      document.documentElement.lang = currentLang;
+      document.title = t("pageTitle");
       root.className = "shell narrow";
       try {
         const me = await api("/api/v1/iam/me");
@@ -352,45 +615,55 @@
         const scope = qs.get("scope") || "openid profile";
         root.innerHTML = `
           <div class="card">
-            <div class="brand"><div class="logo">${BRAND_SVG}</div><div><h1>授权访问确认</h1><div class="sub">当前登录：${esc(me.user.displayName)} (${esc(me.user.username)})</div></div></div>
-            <p style="font-size:13px">应用 <code>${esc(clientId)}</code> 申请获取以下权限范围：</p>
+            <div class="topbar" style="margin-bottom:14px">
+              <div class="brand" style="margin:0"><div class="logo">${BRAND_SVG}</div><div><h1>${esc(t("consentTitle"))}</h1><div class="sub">${esc(t("currentUser"))}${esc(me.user.displayName)} (${esc(me.user.username)})</div></div></div>
+              ${langToggleHtml()}
+            </div>
+            <p style="font-size:13px">${t("consentBody", { client: `<code>${esc(clientId)}</code>` })}</p>
             <div style="margin:10px 0 18px">${scope.split(/\s+/).filter(Boolean).map(s => `<span class="tag blue mono">${esc(s)}</span>`).join("")}</div>
             <div style="display:flex;gap:10px">
-              <button id="approveBtn" class="btn" style="flex:1">同意并继续</button>
-              <a class="btn ghost" href="/account">取消</a>
+              <button id="approveBtn" class="btn" style="flex:1">${esc(t("consentApprove"))}</button>
+              <a class="btn ghost" href="/account?lang=${encodeURIComponent(currentLang)}">${esc(t("cancel"))}</a>
             </div>
           </div>
         `;
+        bindLangToggle();
         document.getElementById("approveBtn").onclick = () => {
           const next = new URLSearchParams(qs);
           next.set("consent_approved", "1");
           window.location.href = "/oauth/authorize?" + next.toString();
         };
       } catch {
-        window.location.href = "/login?return_to=" + encodeURIComponent(window.location.pathname + window.location.search);
+        window.location.href = "/login?lang=" + encodeURIComponent(currentLang) + "&return_to=" + encodeURIComponent(window.location.pathname + window.location.search);
       }
     }
 
     async function renderDevice() {
+      document.documentElement.lang = currentLang;
+      document.title = t("pageTitle");
       root.className = "shell narrow";
       let me;
       try { me = await api("/api/v1/iam/me"); } catch {
-        window.location.href = "/login?return_to=" + encodeURIComponent(window.location.pathname + window.location.search);
+        window.location.href = "/login?lang=" + encodeURIComponent(currentLang) + "&return_to=" + encodeURIComponent(window.location.pathname + window.location.search);
         return;
       }
       const preset = qs.get("user_code") || "";
       root.innerHTML = `
         <div class="card">
-          <div class="brand"><div class="logo">CLI</div><div><h1>设备授权登录 (RFC 8628)</h1><div class="sub">当前身份：${esc(me.user.displayName)} (${esc(me.user.username)})</div></div></div>
+          <div class="topbar" style="margin-bottom:14px">
+            <div class="brand" style="margin:0"><div class="logo">CLI</div><div><h1>${esc(t("deviceTitle"))}</h1><div class="sub">${esc(t("currentIdentity"))}${esc(me.user.displayName)} (${esc(me.user.username)})</div></div></div>
+            ${langToggleHtml()}
+          </div>
           <div id="dmsg" class="alert hidden"></div>
-          <label>请输入终端显示的一次性设备码</label>
+          <label>${esc(t("devicePrompt"))}</label>
           <input id="ucode" class="mono" value="${esc(preset)}" placeholder="XXXX-YYYY" style="height:44px;font-size:18px;letter-spacing:2px;text-transform:uppercase;text-align:center" />
           <div style="display:flex;gap:10px;margin-top:14px">
-            <button id="yesBtn" class="btn" style="flex:1">批准 CLI 登录</button>
-            <button id="noBtn" class="btn ghost">拒绝</button>
+            <button id="yesBtn" class="btn" style="flex:1">${esc(t("deviceApprove"))}</button>
+            <button id="noBtn" class="btn ghost">${esc(t("deviceReject"))}</button>
           </div>
         </div>
       `;
+      bindLangToggle();
       const dmsg = document.getElementById("dmsg");
       async function decide(approve) {
         try {
@@ -399,7 +672,7 @@
             body: { userCode: document.getElementById("ucode").value.trim(), approve }
           });
           dmsg.className = "alert " + (approve ? "ok" : "warn");
-          dmsg.textContent = approve ? ("已批准客户端 " + res.clientId + " 登录，现在可以返回终端。") : "已拒绝本次设备授权请求。";
+          dmsg.textContent = approve ? t("deviceApprovedMsg", { client: res.clientId }) : t("deviceRejectedMsg");
         } catch (err) {
           dmsg.className = "alert";
           dmsg.textContent = err.message;
@@ -410,6 +683,8 @@
     }
 
     async function renderAccount() {
+      document.documentElement.lang = currentLang;
+      document.title = t("pageTitle");
       document.body.style.justifyContent = "flex-start";
       root.className = "shell";
       let me, cfg, sessions, pats;
@@ -421,7 +696,7 @@
           api("/api/v1/iam/account/pats")
         ]);
       } catch {
-        window.location.href = "/login?return_to=/account";
+        window.location.href = "/login?lang=" + encodeURIComponent(currentLang) + "&return_to=/account";
         return;
       }
       const u = me.user;
@@ -436,24 +711,25 @@
               <div>
                 <h1>${esc(u.displayName)} <span class="tag blue mono">${esc(u.username)}</span></h1>
                 <div class="sub">
-                  组织：${esc(me.org?.displayName || u.orgId)} · 有效保密级别：<span class="tag amber mono">${esc(u.effectiveClearance || "INTERNAL")}</span>
-                  · MFA：${u.mfaEnabled ? '<span class="tag green">已启用 TOTP</span>' : '<span class="tag">未启用</span>'}
+                  ${esc(t("orgLabel"))}${esc(me.org?.displayName || u.orgId)} · ${esc(t("clearanceLabel"))}<span class="tag amber" title="${esc(u.effectiveClearance || "INTERNAL")}">${esc(clearanceLabel(u.effectiveClearance || "INTERNAL"))}</span>
+                  · MFA: ${u.mfaEnabled ? `<span class="tag green">${esc(t("mfaStatusOn"))}</span>` : `<span class="tag">${esc(t("mfaStatusOff"))}</span>`}
                 </div>
               </div>
             </div>
-            <div style="display:flex;gap:8px">
-              ${p.isOrgAdmin ? '<a class="btn" href="http://127.0.0.1:5174/">返回 Ontology 控制台 (:5174)</a>' : ''}
-              <a class="btn ghost" href="/oauth/logout">单点登出</a>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              ${langToggleHtml()}
+              ${p.isOrgAdmin ? `<a class="btn" href="http://127.0.0.1:5174/">${esc(t("backToConsole"))}</a>` : ''}
+              <a class="btn ghost" href="/oauth/logout">${esc(t("signOut"))}</a>
             </div>
           </div>
           <div style="margin-top:12px">
-            <span class="sub">所属组：</span>${(u.groups || []).map(g => `<span class="tag mono">${esc(g)}</span>`).join("") || '<span class="sub">无</span>'}
-            <span class="sub" style="margin-left:10px">角色：</span>${(u.roles || []).map(r => `<span class="tag blue mono">${esc(r)}</span>`).join("") || '<span class="sub">无</span>'}
+            <span class="sub">${esc(t("groupsLabel"))}</span>${(u.groups || []).map(g => `<span class="tag mono">${esc(g)}</span>`).join("") || `<span class="sub">${esc(t("none"))}</span>`}
+            <span class="sub" style="margin-left:10px">${esc(t("rolesLabel"))}</span>${(u.roles || []).map(r => `<span class="tag blue mono">${esc(r)}</span>`).join("") || `<span class="sub">${esc(t("none"))}</span>`}
           </div>
         </div>
 
         <div class="card">
-          <h2>单点登录应用门户 (OpenFGA 实时可见性)</h2>
+          <h2>${esc(t("portalTitle"))}</h2>
           <div class="grid2">
             ${apps.map(a => `
               <a class="app-tile" href="${esc(a.homepageUrl)}" target="_blank" rel="noopener">
@@ -466,28 +742,28 @@
 
         <div class="grid2">
           <div class="card">
-            <h2>修改登录密码</h2>
+            <h2>${esc(t("changePwTitle"))}</h2>
             <div id="pwMsg" class="alert hidden"></div>
-            <label>当前密码</label><input id="curPw" type="password" />
-            <label>新密码（至少 8 位且含数字）</label><input id="newPw" type="password" />
-            <button id="pwBtn" class="btn full">更新密码</button>
+            <label>${esc(t("curPwLabel"))}</label><input id="curPw" type="password" />
+            <label>${esc(t("newPwLabel"))}</label><input id="newPw" type="password" />
+            <button id="pwBtn" class="btn full">${esc(t("updatePwBtn"))}</button>
           </div>
 
           <div class="card">
-            <h2>双因素认证 (TOTP MFA)</h2>
+            <h2>${esc(t("mfaTitle"))}</h2>
             <div id="mfaMsg" class="alert hidden"></div>
             ${u.mfaEnabled ? `
-              <p class="sub">您的账号已受 RFC 6238 TOTP 动态口令保护。</p>
-              <button id="mfaDisableBtn" class="btn danger">停用 TOTP MFA</button>
+              <p class="sub">${esc(t("mfaProtected"))}</p>
+              <button id="mfaDisableBtn" class="btn danger">${esc(t("mfaDisableBtn"))}</button>
             ` : `
-              <p class="sub">使用 Google Authenticator / 1Password 绑定 TOTP 动态口令。</p>
-              <button id="mfaEnrollBtn" class="btn">开始绑定 TOTP</button>
+              <p class="sub">${esc(t("mfaHint"))}</p>
+              <button id="mfaEnrollBtn" class="btn">${esc(t("mfaEnrollBtn"))}</button>
               <div id="mfaSetup" class="hidden" style="margin-top:12px">
-                <div class="sub">密钥：<code id="mfaSecret"></code></div>
-                <div class="sub" style="margin-top:6px">URI：<code id="mfaUri"></code></div>
-                <label>输入 Authenticator 生成的 6 位验证码确认绑定</label>
+                <div class="sub">${esc(t("mfaSecretLabel"))}<code id="mfaSecret"></code></div>
+                <div class="sub" style="margin-top:6px">URI: <code id="mfaUri"></code></div>
+                <label>${esc(t("mfaVerifyLabel"))}</label>
                 <input id="mfaVerify" placeholder="123456" />
-                <button id="mfaConfirmBtn" class="btn full">验证并启用 MFA</button>
+                <button id="mfaConfirmBtn" class="btn full">${esc(t("mfaConfirmBtn"))}</button>
               </div>
             `}
           </div>
@@ -495,53 +771,55 @@
 
         <div class="card">
           <div class="topbar">
-            <h2 style="margin:0">Personal Access Tokens (CLI / API Key)</h2>
+            <h2 style="margin:0">${esc(t("patTitle"))}</h2>
             <div style="display:flex;gap:8px">
-              <input id="patName" placeholder="令牌名称（如 onto-agent CLI）" style="width:220px;height:30px" />
-              <button id="patCreateBtn" class="btn sm">创建 PAT</button>
+              <input id="patName" placeholder="${esc(t("patPlaceholder"))}" style="width:220px;height:30px" />
+              <button id="patCreateBtn" class="btn sm">${esc(t("patCreateBtn"))}</button>
             </div>
           </div>
           <div id="patTokenBox" class="alert ok hidden"></div>
           <table style="margin-top:10px">
-            <thead><tr><th>名称</th><th>前缀</th><th>权限范围</th><th>状态</th><th>操作</th></tr></thead>
+            <thead><tr><th>${esc(t("colName"))}</th><th>${esc(t("colPrefix"))}</th><th>${esc(t("colScopes"))}</th><th>${esc(t("colStatus"))}</th><th>${esc(t("colAction"))}</th></tr></thead>
             <tbody>
-              ${(pats.pats || []).map(t => `
+              ${(pats.pats || []).map(tok => `
                 <tr>
-                  <td>${esc(t.name)}</td>
-                  <td class="mono">onto_pat_${esc(t.prefix)}_***</td>
-                  <td>${(t.scopes || []).map(s => `<span class="tag mono">${esc(s)}</span>`).join("")}</td>
-                  <td>${t.revokedAt ? '<span class="tag red">已吊销</span>' : '<span class="tag green">有效</span>'}</td>
-                  <td>${t.revokedAt ? '-' : `<button class="btn danger sm" data-revoke-pat="${esc(t.id)}">吊销</button>`}</td>
+                  <td>${esc(tok.name)}</td>
+                  <td class="mono">onto_pat_${esc(tok.prefix)}_***</td>
+                  <td>${(tok.scopes || []).map(s => `<span class="tag mono">${esc(s)}</span>`).join("")}</td>
+                  <td>${tok.revokedAt ? `<span class="tag red">${esc(t("patRevoked"))}</span>` : `<span class="tag green">${esc(t("patActive"))}</span>`}</td>
+                  <td>${tok.revokedAt ? '-' : `<button class="btn danger sm" data-revoke-pat="${esc(tok.id)}">${esc(t("btnRevoke"))}</button>`}</td>
                 </tr>
-              `).join("") || '<tr><td colspan="5" class="sub">暂无个人访问令牌</td></tr>'}
+              `).join("") || `<tr><td colspan="5" class="sub">${esc(t("noPats"))}</td></tr>`}
             </tbody>
           </table>
         </div>
 
         <div class="card">
-          <h2>活跃会话与设备管理</h2>
+          <h2>${esc(t("sessionsTitle"))}</h2>
           <table>
-            <thead><tr><th>会话 ID</th><th>客户端</th><th>IP</th><th>最后活跃</th><th>操作</th></tr></thead>
+            <thead><tr><th>${esc(t("colSessionId"))}</th><th>${esc(t("colClient"))}</th><th>IP</th><th>${esc(t("colLastSeen"))}</th><th>${esc(t("colAction"))}</th></tr></thead>
             <tbody>
               ${(sessions.sessions || []).map(s => `
                 <tr>
                   <td class="mono">${esc(s.id)}</td>
-                  <td>${esc(s.clientId)}${s.impersonatorId ? ' <span class="tag amber">代理:' + esc(s.impersonatorId) + '</span>' : ''}</td>
+                  <td>${esc(s.clientId)}${s.impersonatorId ? ` <span class="tag amber">${esc(t("impersonatedTag"))} ${esc(s.impersonatorId)}</span>` : ''}</td>
                   <td class="mono">${esc(s.ipAddr)}</td>
-                  <td class="mono">${esc(new Date(s.lastSeenAt).toLocaleString("zh-CN"))}</td>
-                  <td><button class="btn danger sm" data-revoke-ses="${esc(s.id)}">强制下线</button></td>
+                  <td class="mono">${esc(new Date(s.lastSeenAt).toLocaleString(currentLang))}</td>
+                  <td><button class="btn danger sm" data-revoke-ses="${esc(s.id)}">${esc(t("btnForceLogout"))}</button></td>
                 </tr>
-              `).join("") || '<tr><td colspan="5" class="sub">暂无活跃会话</td></tr>'}
+              `).join("") || `<tr><td colspan="5" class="sub">${esc(t("noSessions"))}</td></tr>`}
             </tbody>
           </table>
         </div>
       `;
 
+      bindLangToggle();
+
       document.getElementById("pwBtn").onclick = async () => {
         const el = document.getElementById("pwMsg");
         try {
           await api("/api/v1/iam/account/password", { method: "POST", body: { currentPassword: document.getElementById("curPw").value, newPassword: document.getElementById("newPw").value } });
-          el.className = "alert ok"; el.textContent = "密码已更新。";
+          el.className = "alert ok"; el.textContent = t("pwUpdated");
         } catch (err) { el.className = "alert"; el.textContent = err.message; }
       };
 
@@ -558,7 +836,7 @@
           try {
             const res = await api("/api/v1/iam/account/mfa/confirm", { method: "POST", body: { code: document.getElementById("mfaVerify").value.trim() } });
             el.className = "alert ok";
-            el.textContent = "TOTP MFA 已启用！请妥善保存一次性恢复码：" + (res.recoveryCodes || []).join(" , ");
+            el.textContent = t("mfaEnabledMsg") + (res.recoveryCodes || []).join(" , ");
           } catch (err) { el.className = "alert"; el.textContent = err.message; }
         };
       }
@@ -572,7 +850,7 @@
         const res = await api("/api/v1/iam/account/pats", { method: "POST", body: { name, scopes: ["ontology:read", "ontology:write"], expiresInDays: 90 } });
         const box = document.getElementById("patTokenBox");
         box.className = "alert ok";
-        box.innerHTML = `已创建 PAT（仅展示一次，请立即复制）：<br/><code class="mono">${esc(res.token)}</code>`;
+        box.innerHTML = `${esc(t("patCreatedOnce"))}<br/><code class="mono">${esc(res.token)}</code>`;
       };
 
       document.querySelectorAll("[data-revoke-pat]").forEach(b => {
@@ -583,10 +861,14 @@
       });
     }
 
-    if (path === "/login") renderLogin();
-    else if (path === "/authorize") renderAuthorize();
-    else if (path === "/device") renderDevice();
-    else renderAccount();
+    function renderCurrentRoute() {
+      if (path === "/login") renderLogin();
+      else if (path === "/authorize") renderAuthorize();
+      else if (path === "/device") renderDevice();
+      else renderAccount();
+    }
+
+    renderCurrentRoute();
   </script>
 </body>
 </html>

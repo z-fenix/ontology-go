@@ -1,28 +1,36 @@
 objectType:
   apiName: KnowledgeProposal
-  displayName: 知识发布与改善建议 (K02/C02/A09/A14)
+  displayName: 知识发布与改善建议
   primaryKey: proposalId
   titleProperty: standardQuestion
   properties:
-    proposalId:       { type: string, required: true }
-    proposalKind:     { type: string, required: true, constraints: { enum: [NEW_KNOWLEDGE, REVISION, IMPROVEMENT_FEEDBACK] } }
-    kbId:             { type: string, required: true }
-    targetEntryId:    { type: string }
-    sourceTaskId:     { type: string }
-    sourceItemId:     { type: string }
-    standardQuestion: { type: string, required: true }
-    entityCode:       { sharedProperty: entityCode, required: true }
-    proposedZh:       { type: string }
-    proposedEn:       { type: string }
-    sourceSummary:    { type: string }
-    effectiveFrom:    { type: string }
-    effectiveTo:      { type: string }
-    proposerId:       { type: string, required: true }
-    reviewerId:       { type: string }
-    status:           { type: string, required: true, constraints: { enum: [PENDING_APPROVAL, APPROVED, REJECTED] } }
-    reviewComment:    { type: string }
-    createdAt:        { type: string }
+    proposalId: {type: string, required: true, i18n: {zh-CN: {displayName: 建议单编号}, en-US: {displayName: Proposal ID}}}
+    proposalKind: {type: string, required: true, constraints: {enum: [NEW_KNOWLEDGE, REVISION, IMPROVEMENT_FEEDBACK]}, i18n: {zh-CN: {displayName: 建议类型}, en-US: {displayName: Proposal Kind}}}
+    kbId: {type: string, required: true, i18n: {zh-CN: {displayName: 知识库 ID}, en-US: {displayName: Knowledge Base ID}}}
+    targetEntryId: {type: string}
+    sourceTaskId: {type: string}
+    sourceItemId: {type: string}
+    standardQuestion: {type: string, required: true, i18n: {zh-CN: {displayName: 标准问法}, en-US: {displayName: Standard Question}}}
+    entityCode: {sharedProperty: entityCode, required: true}
+    proposedZh: {type: string}
+    proposedEn: {type: string}
+    sourceSummary: {type: string, i18n: {zh-CN: {displayName: 依据摘要}, en-US: {displayName: Source Summary}}}
+    effectiveFrom: {type: string, i18n: {zh-CN: {displayName: 生效日期}, en-US: {displayName: Effective From}}}
+    effectiveTo: {type: string, i18n: {zh-CN: {displayName: 失效日期}, en-US: {displayName: Effective To}}}
+    proposerId: {type: string, required: true}
+    reviewerId: {type: string, i18n: {zh-CN: {displayName: 复核审批人}, en-US: {displayName: Reviewer ID}}}
+    status: {type: string, required: true, constraints: {enum: [PENDING_APPROVAL, APPROVED, REJECTED]}, i18n: {zh-CN: {displayName: 状态}, en-US: {displayName: Status}}}
+    reviewComment: {type: string}
+    createdAt: {type: string, i18n: {zh-CN: {displayName: 创建时间}, en-US: {displayName: Created At}}}
   datasource:
     connector: workbench_db
     table: public.ea_knowledge_proposals
     conflictStrategy: APPLY_USER_EDITS
+  description: 新知识沉淀、版本修订与业务改善建议审批单
+  i18n:
+    zh-CN:
+      displayName: 知识发布与改善建议
+      description: 新知识沉淀、版本修订与业务改善建议审批单
+    en-US:
+      displayName: Knowledge Proposal
+      description: New knowledge submission, revision, and improvement feedback proposals

@@ -4,6 +4,9 @@ import type {
   AppliedMigration,
   ApplyResult,
   BranchRecord,
+  CodeAllocateResult,
+  CodeRule,
+  CodeRuleView,
   CompiledOntology,
   ContextResult,
   ObjectRef,
@@ -13,10 +16,12 @@ import type {
   Page,
   ScenarioDetail,
   ScenarioMeta,
+  SequenceWatermark,
   SpecChange,
   VersionDiffResult,
   VersionRecord,
 } from "./types";
+import { getCurrentLocale } from "./i18n";
 
 const OMS_URL = import.meta.env.VITE_OMS_URL || "/oms";
 const ACTION_URL = import.meta.env.VITE_ACTION_URL || "/action";
@@ -47,7 +52,10 @@ export class ApiError extends Error {
 }
 
 function buildHeaders(cfg: SessionConfig, includeScenario: boolean, extra?: Record<string, string>): Record<string, string> {
-  const h: Record<string, string> = { Accept: "application/json" };
+  const h: Record<string, string> = {
+    Accept: "application/json",
+    "Accept-Language": getCurrentLocale(),
+  };
   if (cfg.token.trim()) {
     h["Authorization"] = `Bearer ${cfg.token.trim()}`;
   } else {
@@ -161,6 +169,52 @@ export async function listFunctionRuntimes(cfg: SessionConfig, all = false): Pro
 
 export function getOpsStatus(cfg: SessionConfig): Promise<OpsStatus> {
   return requestJson<OpsStatus>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/ops/status`, cfg);
+}
+
+export async function listCodeRules(
+  cfg: SessionConfig,
+): Promise<{ codeRules: CodeRuleView[]; watermarks: SequenceWatermark[] }> {
+  const res = await requestJson<{ codeRules?: CodeRuleView[]; watermarks?: SequenceWatermark[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/code-rules`,
+    cfg,
+  );
+  return { codeRules: res.codeRules ?? [], watermarks: res.watermarks ?? [] };
+}
+
+export function previewCodeRule(
+  cfg: SessionConfig,
+  ruleName: string,
+  vars: Record<string, unknown> = {},
+): Promise<CodeAllocateResult> {
+  return requestJson<CodeAllocateResult>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/code-rules/${enc(ruleName)}/preview`,
+    cfg,
+    { method: "POST", body: { vars } },
+  );
+}
+
+export function allocateCodeRule(
+  cfg: SessionConfig,
+  ruleName: string,
+  vars: Record<string, unknown> = {},
+): Promise<CodeAllocateResult> {
+  return requestJson<CodeAllocateResult>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/code-rules/${enc(ruleName)}/allocate`,
+    cfg,
+    { method: "POST", body: { vars } },
+  );
+}
+
+export function upsertCodeRule(cfg: SessionConfig, ruleName: string, rule: Partial<CodeRule>): Promise<CodeRule> {
+  return requestJson<CodeRule>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/code-rules/${enc(ruleName)}`,
+    cfg,
+    { method: "PUT", body: rule },
+  );
 }
 
 // ---------- Query Service ----------

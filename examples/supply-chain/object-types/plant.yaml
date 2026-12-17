@@ -1,27 +1,62 @@
 objectType:
   apiName: Plant
-  displayName: Manufacturing Plant
+  displayName: 制造工厂
+  description: 全球核心制造基地，监控产能利用率、日产目标、产线遥测及断链风险订单
+  i18n:
+    zh-CN:
+      displayName: 制造工厂
+      description: 全球核心制造基地，监控产能利用率、日产目标、产线遥测及断链风险订单
+    en-US:
+      displayName: Manufacturing Plant
+      description: Global manufacturing plant tracking utilization, daily output target, telemetry, and at-risk orders
   primaryKey: plantId
   titleProperty: facilityName
   implements: [GeoLocated, SupplyFacility]
   properties:
-    plantId:           { type: string, required: true }
-    facilityName:      { type: string, required: true }
-    region:            { sharedProperty: operationalRegion, required: true }
-    country:           { type: string, required: true }
-    city:              { type: string, required: true }
-    location:          { sharedProperty: geoLocation }
-    status:            { type: string, valueType: FacilityStatus, required: true }
-    utilizationPct:    { type: integer, constraints: { min: 0, max: 100 } }
-    dailyOutputTarget: { type: integer, constraints: { min: 0 } }
+    plantId:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 工厂编码 }, en-US: { displayName: Plant ID } }
+    facilityName:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 工厂名称 }, en-US: { displayName: Facility Name } }
+    region:
+      sharedProperty: operationalRegion
+      required: true
+    country:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 国家/地区 }, en-US: { displayName: Country } }
+    city:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 所在城市 }, en-US: { displayName: City } }
+    location:
+      sharedProperty: geoLocation
+    status:
+      type: string
+      valueType: FacilityStatus
+      required: true
+      i18n: { zh-CN: { displayName: 运行状态 }, en-US: { displayName: Facility Status } }
+    utilizationPct:
+      type: integer
+      constraints: { min: 0, max: 100 }
+      i18n: { zh-CN: { displayName: 产能利用率 (%) }, en-US: { displayName: Utilization (%) } }
+    dailyOutputTarget:
+      type: integer
+      constraints: { min: 0 }
+      i18n: { zh-CN: { displayName: 日产目标件数 }, en-US: { displayName: Daily Output Target } }
     telemetry:
       type: struct
+      i18n: { zh-CN: { displayName: 产线遥测快照 }, en-US: { displayName: Line Telemetry } }
       fields:
         lineHealth:   { type: string, required: true }
         powerStatus:  { type: string }
         activeShifts: { type: integer }
     activeAlertCount:
       type: long
+      i18n: { zh-CN: { displayName: 活跃预警数 }, en-US: { displayName: Active Alerts } }
       derived:
         aggregate:
           link: alerts
@@ -29,6 +64,7 @@ objectType:
           where: { field: status, in: [OPEN, ACKNOWLEDGED, ESCALATED] }
     atRiskOrderCount:
       type: long
+      i18n: { zh-CN: { displayName: 高风险订单数 }, en-US: { displayName: At-Risk Orders } }
       derived:
         aggregate:
           link: orders

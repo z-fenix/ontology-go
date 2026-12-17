@@ -1,59 +1,74 @@
 objectType:
   apiName: WorkbenchTask
-  displayName: 业务交付任务 (02/U12/U13)
+  displayName: 业务交付任务
   primaryKey: taskId
   titleProperty: title
   implements: [GovernedTask]
   properties:
-    taskId:               { type: string, required: true }
-    title:                { type: string, required: true }
-    appId:                { type: string, required: true }
-    taskType:             { type: string, valueType: AppCategory, required: true }
-    status:               { sharedProperty: taskStatus, required: true }
-    period:               { type: string }
-    entityCode:           { sharedProperty: entityCode }
-    targetLang:           { type: string }
-    dataClassification:   { sharedProperty: dataClassification, required: true }
-    department:           { type: string, required: true }
-    ownerId:              { type: string, required: true }
-    reviewerId:           { type: string }
-    ruleId:               { type: string }
-    ruleVersion:          { type: integer }
-    templateId:           { type: string }
-    templateVersion:      { type: integer }
-    modelBindingId:       { type: string }
-    kbIds:                { type: string }
-    sourceAttachmentId:   { type: attachment }
-    secondaryAttachmentId: { type: attachment }
-    currentStep:          { type: string }
-    processedCount:       { type: integer, constraints: { min: 0 } }
-    totalCount:           { type: integer, constraints: { min: 0 } }
-    failureReason:        { type: string }
-    recoveryHint:         { type: string }
-    sourceTaskId:         { type: string }
-    revisionNumber:       { type: integer, constraints: { min: 1 } }
-    lockedBy:             { type: string }
-    lockedAt:             { type: string }
-    retentionExpiresAt:   { type: string }
-    attachmentExpired:    { type: boolean }
+    taskId: {type: string, required: true, codeRule: workbenchTaskCode, i18n: {zh-CN: {displayName: 任务编号}, en-US: {displayName: Task ID}}}
+    title: {type: string, required: true, i18n: {zh-CN: {displayName: 标题}, en-US: {displayName: Title}}}
+    appId: {type: string, required: true, i18n: {zh-CN: {displayName: 所属应用}, en-US: {displayName: App ID}}}
+    taskType: {type: string, valueType: AppCategory, required: true, i18n: {zh-CN: {displayName: 任务类别}, en-US: {displayName: Task Type}}}
+    status: {sharedProperty: taskStatus, required: true}
+    period: {type: string, i18n: {zh-CN: {displayName: 业务期间}, en-US: {displayName: Period}}}
+    entityCode: {sharedProperty: entityCode}
+    targetLang: {type: string, i18n: {zh-CN: {displayName: 目标语言}, en-US: {displayName: Target Language}}}
+    dataClassification: {sharedProperty: dataClassification, required: true}
+    department: {type: string, required: true, i18n: {zh-CN: {displayName: 归属部门}, en-US: {displayName: Department}}}
+    ownerId: {type: string, required: true, i18n: {zh-CN: {displayName: 责任人}, en-US: {displayName: Owner ID}}}
+    reviewerId: {type: string, i18n: {zh-CN: {displayName: 复核审批人}, en-US: {displayName: Reviewer ID}}}
+    ruleId: {type: string, i18n: {zh-CN: {displayName: 核对规则 ID}, en-US: {displayName: Rule ID}}}
+    ruleVersion: {type: integer, i18n: {zh-CN: {displayName: 规则版本}, en-US: {displayName: Rule Version}}}
+    templateId: {type: string, i18n: {zh-CN: {displayName: 模板 ID}, en-US: {displayName: Template ID}}}
+    templateVersion: {type: integer, i18n: {zh-CN: {displayName: 模板版本}, en-US: {displayName: Template Version}}}
+    modelBindingId: {type: string, i18n: {zh-CN: {displayName: 模型绑定 ID}, en-US: {displayName: Model Binding ID}}}
+    kbIds: {type: string, i18n: {zh-CN: {displayName: 引用知识库}, en-US: {displayName: Knowledge Base IDs}}}
+    sourceAttachmentId: {type: attachment, i18n: {zh-CN: {displayName: 原件底稿附件}, en-US: {displayName: Source Attachment}}}
+    secondaryAttachmentId: {type: attachment, i18n: {zh-CN: {displayName: 辅助对比附件}, en-US: {displayName: Secondary Attachment}}}
+    currentStep: {type: string, i18n: {zh-CN: {displayName: 当前阶段}, en-US: {displayName: Current Step}}}
+    processedCount: {type: integer, constraints: {min: 0}, i18n: {zh-CN: {displayName: 已处理数量}, en-US: {displayName: Processed Count}}}
+    totalCount: {type: integer, constraints: {min: 0}, i18n: {zh-CN: {displayName: 总计数量}, en-US: {displayName: Total Count}}}
+    failureReason: {type: string, i18n: {zh-CN: {displayName: 失败原因}, en-US: {displayName: Failure Reason}}}
+    recoveryHint: {type: string, i18n: {zh-CN: {displayName: 恢复建议}, en-US: {displayName: Recovery Hint}}}
+    sourceTaskId: {type: string}
+    revisionNumber: {type: integer, constraints: {min: 1}, i18n: {zh-CN: {displayName: 修订轮次}, en-US: {displayName: Revision Number}}}
+    lockedBy: {type: string}
+    lockedAt: {type: string}
+    retentionExpiresAt: {type: string}
+    attachmentExpired: {type: boolean}
     scopeSummary:
       type: struct
       fields:
-        workshops:        { type: string }
-        missingFiles:     { type: string }
-        environmentNote:  { type: string }
-        externalCallUsed: { type: boolean }
+        workshops: {type: string}
+        missingFiles: {type: string}
+        environmentNote: {type: string}
+        externalCallUsed: {type: boolean}
+      i18n:
+        zh-CN:
+          displayName: 范围摘要
+        en-US:
+          displayName: Scope Summary
     costSummary:
       type: struct
       fields:
-        runCount:         { type: integer }
-        retryCount:       { type: integer }
-        totalCostCny:     { type: double }
-        savedMinutes:     { type: integer }
+        runCount: {type: integer}
+        retryCount: {type: integer}
+        totalCostCny: {type: double}
+        savedMinutes: {type: integer}
+      i18n:
+        zh-CN:
+          displayName: 成本与效率统计
+        en-US:
+          displayName: Cost Summary
     appName:
       type: string
       derived:
-        select: { link: app, property: appName }
+        select: {link: app, property: appName}
+      i18n:
+        zh-CN:
+          displayName: 应用名称
+        en-US:
+          displayName: App Name
   datasource:
     connector: workbench_db
     table: public.ea_tasks
@@ -61,5 +76,16 @@ objectType:
   authz:
     fgaType: wb_task
     tuples:
-      - { relation: owner, target: "user:{{ownerId}}" }
-      - { relation: reviewer, target: "user:{{reviewerId}}" }
+      - {relation: owner, target: "user:{{ownerId}}"}
+      - {relation: reviewer, target: "user:{{reviewerId}}"}
+  description: 财务核对与合规问卷全流程可追溯业务交付任务
+  i18n:
+    zh-CN:
+      displayName: 业务交付任务
+      description: 财务核对与合规问卷全流程可追溯业务交付任务
+    en-US:
+      displayName: Workbench Task
+      description: Traceable end-to-end finance reconciliation and compliance questionnaire tasks
+  primaryKeyStrategy:
+    strategy: codeRule
+    codeRule: workbenchTaskCode

@@ -1,5 +1,6 @@
 import { Cpu, Database, History, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   CORE_SERVICE_ORDER,
   getOpsStatus,
@@ -10,6 +11,8 @@ import {
   type SessionConfig,
 } from "../api";
 import { Badge, Button, Callout, Card, CardBody, CardHeader, KpiCard, Spinner } from "../design-system";
+import { getCurrentLocale } from "../i18n";
+import { resolveEnumLabel, resolveLabel, resolveOntologyName, translateApiError } from "../i18n/ontology";
 import type { ActionRunRecord, CompiledOntology, OpsStatus } from "../types";
 
 interface PlatformMonitorViewProps {
@@ -18,16 +21,20 @@ interface PlatformMonitorViewProps {
   onHealthUpdate?: (healthy: number, total: number) => void;
 }
 
-const SERVICE_META: Record<string, { title: string; subtitle: string }> = {
-  "OMS (:8080)": { title: "OMS 元数据服务", subtitle: "127.0.0.1:8080 · OIDC RS256" },
-  "Action (:8081)": { title: "Action 执行引擎", subtitle: "127.0.0.1:8081 · Temporal + CoW" },
-  "Query (:8082)": { title: "Query 检索与空间引擎", subtitle: "127.0.0.1:8082 · PostGIS + OpenFGA" },
-  "GraphQL (:8084)": { title: "GraphQL 统一网关", subtitle: "127.0.0.1:8084 · Dynamic Schema" },
-  "Agent (:8086)": { title: "AIP Agent 编排引擎", subtitle: "127.0.0.1:8086 · SSE + MCP" },
-  "IAM (:8087)": { title: "IAM 统一身份中心", subtitle: "127.0.0.1:8087 · OIDC + OpenFGA" },
+const SERVICE_META: Record<string, { titleKey: string; subtitle: string }> = {
+  "OMS (:8080)": { titleKey: "monitor.svc_oms", subtitle: "127.0.0.1:8080 · OIDC RS256" },
+  "Action (:8081)": { titleKey: "monitor.svc_action", subtitle: "127.0.0.1:8081 · Temporal + CoW" },
+  "Query (:8082)": { titleKey: "monitor.svc_query", subtitle: "127.0.0.1:8082 · PostGIS + OpenFGA" },
+  "GraphQL (:8084)": { titleKey: "monitor.svc_graphql", subtitle: "127.0.0.1:8084 · Dynamic Schema" },
+  "Agent (:8086)": { titleKey: "monitor.svc_agent", subtitle: "127.0.0.1:8086 · SSE + MCP" },
+  "IAM (:8087)": { titleKey: "monitor.svc_iam", subtitle: "127.0.0.1:8087 · OIDC + OpenFGA" },
 };
 
 export function PlatformMonitorView({ ontology, session, onHealthUpdate }: PlatformMonitorViewProps) {
+  const { t } = useTranslation();
+  const locale = getCurrentLocale();
+  const ontDisplayName = resolveOntologyName(ontology.apiName, ontology.displayName, ontology.i18n, locale);
+
   const [ops, setOps] = useState<OpsStatus | null>(null);
   const [probes, setProbes] = useState<Record<string, { ok: boolean; latencyMs: number }>>({});
   const [runs, setRuns] = useState<ActionRunRecord[]>([]);
@@ -54,11 +61,11 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
         onHealthUpdate?.(vals.filter((v) => v.ok).length, vals.length);
       }
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(translateApiError(e, t));
     } finally {
       setLoading(false);
     }
-  }, [session, onHealthUpdate]);
+  }, [session, onHealthUpdate, t]);
 
   useEffect(() => {
     void refresh();
@@ -73,47 +80,50 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
       {/* Header */}
       <div className="flex items-end justify-between gap-4 flex-wrap">
         <div>
-          <h1 className="text-[18px] font-bold tracking-tight m-0">平台运行监控与可插拔运行时</h1>
+          <h1 className="text-[18px] font-bold tracking-tight m-0">{t("monitor.title")}</h1>
           <p className="text-[12.5px] mt-1 mb-0" style={{ color: "var(--text-muted)" }}>
-            实时探活 6 大核心服务、可插拔函数容器、Outbox/OpenFGA 同步流水线与 Action 写回审计 · 当前域{" "}
-            <span className="font-mono-num">{ontology.apiName} v{ontology.version}</span>
+            {t("monitor.subtitle")}{" "}
+            <strong style={{ color: "var(--text-secondary)" }}>{ontDisplayName}</strong>{" "}
+            <span className="font-mono-num">v{ontology.version}</span>
           </p>
         </div>
         <div className="flex items-center gap-2">
           <Badge tone="green">
             <span className="pulse-dot" style={{ width: 6, height: 6, boxShadow: "none" }} />
-            实时探活
+            {t("monitor.badgeLiveProbe")}
           </Badge>
           <Button icon={<RefreshCw size={13} className={loading ? "animate-spin" : ""} />} loading={loading} onClick={() => void refresh()}>
-            立即全量探活
+            {t("monitor.btnRefreshAll")}
           </Button>
         </div>
       </div>
 
-      {err && <Callout tone="danger" title="遥测数据获取失败">{err}</Callout>}
+      {err && <Callout tone="danger" title={t("monitor.errTitle")}>{err}</Callout>}
 
       {/* 6 Core Services Matrix (Fixed Canonical Order) */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
         {CORE_SERVICE_ORDER.map((name) => {
           const info = probes[name];
-          const meta = SERVICE_META[name] ?? { title: name, subtitle: "Core Microservice" };
+          const meta = SERVICE_META[name];
+          const title = meta ? t(meta.titleKey) : name;
+          const subtitle = meta ? meta.subtitle : "Core Microservice";
           return (
             <Card key={name} className="p-3.5">
               <div className="flex items-center justify-between gap-2 mb-1.5">
                 <div className="flex items-center gap-2">
                   <span className={`pulse-dot ${!info ? "pulse-dot-amber" : info.ok ? "" : "pulse-dot-red"}`} />
-                  <strong className="text-[13.5px]">{meta.title}</strong>
+                  <strong className="text-[13.5px]">{title}</strong>
                 </div>
                 <Badge tone={!info ? "neutral" : info.ok ? "green" : "red"} mono>
-                  {!info ? "探活中" : info.ok ? "200 OK" : "离线"}
+                  {!info ? t("monitor.serviceChecking") : info.ok ? t("monitor.serviceOnline") : t("monitor.serviceOffline")}
                 </Badge>
               </div>
               <div className="font-mono-num text-[11.5px] mb-2.5" style={{ color: "var(--text-muted)" }}>
-                {meta.subtitle}
+                {subtitle}
               </div>
               <div className="flex items-center justify-between text-[12px]" style={{ color: "var(--text-secondary)" }}>
                 <span>
-                  响应延迟{" "}
+                  {t("monitor.latencyLabel")}{" "}
                   <strong className="font-mono-num" style={{ color: "var(--text-primary)" }}>
                     {info ? `${info.latencyMs} ms` : "—"}
                   </strong>
@@ -122,7 +132,7 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
                   className="font-mono-num"
                   style={{ color: !info ? "var(--text-muted)" : info.ok ? "var(--success-text)" : "var(--danger-text)" }}
                 >
-                  {!info ? "CHECKING" : info.ok ? "HEALTHY" : "UNREACHABLE"}
+                  {!info ? t("monitor.stateChecking") : info.ok ? t("monitor.stateHealthy") : t("monitor.stateUnreachable")}
                 </span>
               </div>
             </Card>
@@ -131,35 +141,39 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
       </div>
 
       {loading && !ops ? (
-        <div className="py-12 text-center"><Spinner label="正在加载异步流水线与运行时遥测..." /></div>
+        <div className="py-12 text-center"><Spinner label={t("monitor.loadingTelemetry")} /></div>
       ) : (
         ops && (
           <>
             {/* 4 Pipeline KPI Cards */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
               <KpiCard
-                label="Outbox 事务事件流"
+                label={t("monitor.kpiOutbox")}
                 value={ops.outbox.totalEvents}
                 badge={<Badge tone="blue" mono>Head #{ops.outbox.headId}</Badge>}
-                meta="强一致 Outbox 事件总线"
+                meta={t("monitor.kpiOutboxMeta")}
               />
               <KpiCard
-                label="OpenFGA 派生元组"
+                label={t("monitor.kpiFgaTuples")}
                 value={ops.fga.totalTuples}
                 badge={<Badge tone={fgaMaxLag === 0 ? "green" : "amber"} mono>Lag {fgaMaxLag}</Badge>}
-                meta="fga-sync 实时监听游标"
+                meta={t("monitor.kpiFgaMeta")}
               />
               <KpiCard
-                label="Automate 分区租约"
+                label={t("monitor.kpiAutomate")}
                 value={`${activeLeases} / ${ops.automate.partitions.length}`}
-                badge={<Badge tone="green" mono>ACTIVE</Badge>}
-                meta={`失败执行: ${ops.automate.statusCounts["FAILED"] ?? 0}`}
+                badge={<Badge tone="green">{t("common.enabled")}</Badge>}
+                meta={t("monitor.kpiAutomateMeta", { failed: ops.automate.statusCounts["FAILED"] ?? 0 })}
               />
               <KpiCard
-                label="CoW 沙箱统计"
+                label={t("monitor.kpiScenarios")}
                 value={openScn}
-                badge={<Badge tone="amber" mono>活跃</Badge>}
-                meta={`OPEN ${ops.scenarios["OPEN"] ?? 0} · PENDING ${ops.scenarios["PENDING_APPROVAL"] ?? 0} · COMMITTED ${ops.scenarios["COMMITTED"] ?? 0}`}
+                badge={<Badge tone="amber">{t("monitor.kpiScenariosBadge")}</Badge>}
+                meta={t("monitor.kpiScenariosMeta", {
+                  open: ops.scenarios["OPEN"] ?? 0,
+                  pending: ops.scenarios["PENDING_APPROVAL"] ?? 0,
+                  committed: ops.scenarios["COMMITTED"] ?? 0,
+                })}
               />
             </div>
 
@@ -169,26 +183,26 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
                 title={
                   <>
                     <Cpu size={14} style={{ color: "var(--accent)" }} />
-                    可插拔函数运行时注册表 (Function Runtimes)
+                    {t("monitor.sectionRuntimes")}
                   </>
                 }
-                action={<Badge tone="blue" mono>{runtimes.length} REGISTERED</Badge>}
+                action={<Badge tone="blue">{t("monitor.runtimesRegistered", { count: runtimes.length })}</Badge>}
               />
               {runtimes.length === 0 ? (
                 <CardBody className="text-[12.5px]" style={{ color: "var(--text-muted)" }}>
-                  尚未在 OMS 中注册外部可插拔函数运行时。
+                  {t("monitor.noRuntimes")}
                 </CardBody>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="console-table">
                     <thead>
                       <tr>
-                        <th>运行时标识</th>
-                        <th>所属本体域</th>
-                        <th>接入端点</th>
-                        <th>健康状态</th>
-                        <th>超时 / 并发</th>
-                        <th>已发现函数 (Manifest)</th>
+                        <th>{t("monitor.colRuntime")}</th>
+                        <th>{t("monitor.colDomain")}</th>
+                        <th>{t("monitor.colEndpoint")}</th>
+                        <th>{t("monitor.colHealth")}</th>
+                        <th>{t("monitor.colTimeoutConc")}</th>
+                        <th>{t("monitor.colFunctions")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -197,11 +211,16 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
                         return (
                           <tr key={`${rt.ontology}:${rt.runtimeName}`}>
                             <td className="font-mono-num font-bold">{rt.runtimeName}</td>
-                            <td><Badge tone="blue" mono>{rt.ontology}</Badge></td>
+                            <td>
+                              <Badge tone="blue" title={rt.ontology}>
+                                {resolveOntologyName(rt.ontology, undefined, undefined, locale)}
+                              </Badge>
+                            </td>
                             <td className="font-mono-num text-[12px]" style={{ color: "var(--text-muted)" }}>{rt.baseUrl}</td>
                             <td>
-                              <Badge tone={rt.status === "ACTIVE" ? "green" : "amber"} mono>
-                                {rt.status}{rt.healthStatus ? ` · ${rt.healthStatus}` : ""}
+                              <Badge tone={rt.status === "ACTIVE" ? "green" : "amber"}>
+                                {resolveEnumLabel(rt.status, undefined, ontology, locale).label}
+                                {rt.healthStatus ? ` · ${rt.healthStatus}` : ""}
                               </Badge>
                             </td>
                             <td className="font-mono-num text-[12px]">{rt.timeoutMs}ms / {rt.maxConcurrency || "∞"}</td>
@@ -226,23 +245,30 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
                   title={
                     <>
                       <Database size={14} style={{ color: "var(--accent)" }} />
-                      数据源同步水位 (Indexer Watermarks · {ops.indexer.sources.length})
+                      {t("monitor.sectionIndexer", { count: ops.indexer.sources.length })}
                     </>
                   }
                 />
                 {ops.indexer.sources.length === 0 ? (
                   <CardBody className="text-[12.5px]" style={{ color: "var(--text-muted)" }}>
-                    暂无活跃 CDC / 批量数据源同步水位记录。
+                    {t("monitor.noIndexer")}
                   </CardBody>
                 ) : (
                   <table className="console-table compact">
-                    <thead><tr><th>数据源</th><th>Cursor PK</th><th>最近运行</th><th>状态</th></tr></thead>
+                    <thead>
+                      <tr>
+                        <th>{t("monitor.colSource")}</th>
+                        <th>{t("monitor.colCursorPk")}</th>
+                        <th>{t("monitor.colLastRun")}</th>
+                        <th>{t("common.status")}</th>
+                      </tr>
+                    </thead>
                     <tbody>
                       {ops.indexer.sources.map((ix, i) => (
                         <tr key={i}>
                           <td className="font-mono-num">{ix.source}</td>
                           <td className="font-mono-num">{ix.cursorPk || "—"}</td>
-                          <td className="font-mono-num text-[11.5px]">{ix.lastRunAt ? new Date(ix.lastRunAt).toLocaleString("zh-CN") : "—"}</td>
+                          <td className="font-mono-num text-[11.5px]">{ix.lastRunAt ? new Date(ix.lastRunAt).toLocaleString(locale) : "—"}</td>
                           <td><Badge tone={ix.lastError ? "red" : "green"} mono>{ix.lastError ? "ERROR" : "OK"}</Badge></td>
                         </tr>
                       ))}
@@ -256,26 +282,40 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
                   title={
                     <>
                       <History size={14} style={{ color: "var(--accent)" }} />
-                      近期动作执行与写回记录 ({runs.length})
+                      {t("monitor.sectionRuns", { count: runs.length })}
                     </>
                   }
                 />
                 {runs.length === 0 ? (
                   <CardBody className="text-[12.5px]" style={{ color: "var(--text-muted)" }}>
-                    当前本体域 <span className="font-mono-num">{ontology.apiName}</span> 暂无已提交的主干 Action 记录。
+                    {t("monitor.noRuns", { name: ontDisplayName })}
                   </CardBody>
                 ) : (
                   <table className="console-table compact">
-                    <thead><tr><th>动作契约</th><th>状态</th><th>执行人</th><th>时间</th></tr></thead>
+                    <thead>
+                      <tr>
+                        <th>{t("monitor.colActionContract")}</th>
+                        <th>{t("common.status")}</th>
+                        <th>{t("monitor.colActor")}</th>
+                        <th>{t("monitor.colTime")}</th>
+                      </tr>
+                    </thead>
                     <tbody>
-                      {runs.slice(0, 12).map((r) => (
-                        <tr key={r.actionRid}>
-                          <td className="font-mono-num font-semibold">{r.actionType}</td>
-                          <td><Badge tone={r.status === "COMMITTED" ? "green" : "amber"} mono>{r.status}</Badge></td>
-                          <td className="font-mono-num">{r.actorId}</td>
-                          <td className="font-mono-num text-[11.5px]">{new Date(r.createdAt).toLocaleTimeString("zh-CN")}</td>
-                        </tr>
-                      ))}
+                      {runs.slice(0, 12).map((r) => {
+                        const act = ontology.actionTypes[r.actionType];
+                        return (
+                          <tr key={r.actionRid}>
+                            <td className="font-semibold" title={r.actionType}>{resolveLabel(act, locale, r.actionType)}</td>
+                            <td>
+                              <Badge tone={r.status === "COMMITTED" ? "green" : "amber"} title={r.status}>
+                                {resolveEnumLabel(r.status, undefined, ontology, locale).label}
+                              </Badge>
+                            </td>
+                            <td className="font-mono-num">{r.actorId}</td>
+                            <td className="font-mono-num text-[11.5px]">{new Date(r.createdAt).toLocaleTimeString(locale)}</td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 )}

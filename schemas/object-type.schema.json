@@ -34,8 +34,36 @@
     "displayName": {
      "type": "string"
     },
+    "description": {
+     "type": "string"
+    },
+    "i18n": {
+     "$ref": "common.schema.json#/$defs/i18nMap"
+    },
     "primaryKey": {
      "$ref": "common.schema.json#/$defs/memberName"
+    },
+    "primaryKeyStrategy": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "strategy"
+     ],
+     "properties": {
+      "strategy": {
+       "type": "string",
+       "enum": [
+        "manual",
+        "uuidv7",
+        "ulid",
+        "snowflake",
+        "codeRule"
+       ]
+      },
+      "codeRule": {
+       "$ref": "common.schema.json#/$defs/codeRuleName"
+      }
+     }
     },
     "titleProperty": {
      "$ref": "common.schema.json#/$defs/memberName"
@@ -127,11 +155,26 @@
     }
    ],
    "properties": {
+    "displayName": {
+     "type": "string"
+    },
+    "description": {
+     "type": "string"
+    },
+    "i18n": {
+     "$ref": "common.schema.json#/$defs/i18nMap"
+    },
     "type": {
      "$ref": "common.schema.json#/$defs/propertyType"
     },
     "required": {
      "type": "boolean"
+    },
+    "unique": {
+     "type": "boolean"
+    },
+    "codeRule": {
+     "$ref": "common.schema.json#/$defs/codeRuleName"
     },
     "sharedProperty": {
      "$ref": "common.schema.json#/$defs/memberName"

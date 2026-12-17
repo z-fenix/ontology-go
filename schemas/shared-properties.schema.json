@@ -33,6 +33,9 @@
         "description": {
           "type": "string"
         },
+        "i18n": {
+          "$ref": "common.schema.json#/$defs/i18nMap"
+        },
         "type": {
           "$ref": "common.schema.json#/$defs/propertyType"
         },

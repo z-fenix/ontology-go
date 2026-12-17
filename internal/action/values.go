@@ -9,6 +9,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
+
+	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/spec"
 )
@@ -56,6 +59,16 @@ func coerce(base spec.BaseType, v any) (any, error) {
 			return s, nil
 		}
 		return nil, fmt.Errorf("expected string, got %T", v)
+	case spec.TUUID:
+		s, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("expected UUID string, got %T", v)
+		}
+		u, err := uuid.Parse(s)
+		if err != nil {
+			return nil, fmt.Errorf("expected valid UUID, got %q", s)
+		}
+		return u.String(), nil
 	case spec.TInteger, spec.TLong:
 		n, ok := toInt(v)
 		if !ok {
@@ -215,6 +228,14 @@ func checkProperty(ont *spec.CompiledOntology, p *spec.Property, v any) error {
 		return nil
 	}
 	switch p.Type.Base {
+	case spec.TUUID:
+		s, ok := v.(string)
+		if !ok {
+			return fmt.Errorf("expected UUID string, got %T", v)
+		}
+		if _, err := uuid.Parse(s); err != nil {
+			return fmt.Errorf("invalid UUID %q", s)
+		}
 	case spec.TGeoPoint:
 		if _, err := objstore.ParseGeoPointValue(v); err != nil {
 			return err
@@ -222,6 +243,11 @@ func checkProperty(ont *spec.CompiledOntology, p *spec.Property, v any) error {
 	case spec.TStruct:
 		if _, err := objstore.ValidateStructValue(ont, p.Fields, v); err != nil {
 			return err
+		}
+	}
+	if p.CodeRule != "" {
+		if s, ok := v.(string); ok && idgen.IsDraftPlaceholder(s) {
+			return nil
 		}
 	}
 	if err := checkConstraints(p.Constraints, v); err != nil {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
@@ -14,11 +15,15 @@ import (
 
 // Service runs the publish state machine and serves metadata. Spec §5.3.
 type Service struct {
-	store *Store
+	store   *Store
+	codeGen *idgen.Engine
 }
 
 // NewService builds the OMS service.
 func NewService(store *Store) *Service { return &Service{store: store} }
+
+// SetCodeEngine attaches the business code rule engine so spec-declared codeRules are synced on publish.
+func (s *Service) SetCodeEngine(eng *idgen.Engine) { s.codeGen = eng }
 
 // PublishInput is a publish request: the source files and the committing identity.
 type PublishInput struct {
@@ -189,6 +194,10 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*PublishResult,
 
 	// [8] activate
 	if err := s.activate(ctx, ont.APIName, version); err != nil {
+		return nil, err
+	}
+	// [9] sync spec-declared code rules into oms.code_rule
+	if err := s.syncSpecCodeRules(ctx, ont, in.Actor); err != nil {
 		return nil, err
 	}
 	return &PublishResult{Version: version, Status: StatusActive, ChangeSet: cs, Diagnostics: plan.Diagnostics,

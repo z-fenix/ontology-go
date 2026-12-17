@@ -1,36 +1,36 @@
 objectType:
   apiName: ReconciliationItem
-  displayName: 财务核对明细项 (F06/F07/U08)
+  displayName: 财务核对明细项
   primaryKey: itemId
   titleProperty: batchNo
   implements: [ReviewableItem]
   properties:
-    itemId:          { type: string, required: true }
-    taskId:          { type: string, required: true }
-    period:          { type: string, required: true }
-    workshop:        { type: string, required: true }
-    productCode:     { type: string, required: true }
-    batchNo:         { type: string, required: true }
-    inboundQty:      { type: double }
-    inboundUnit:     { type: string }
-    consumptionQty:  { type: double }
-    consumptionUnit: { type: string }
-    diffQty:         { type: double }
-    conclusion:      { type: string, valueType: ReconConclusion, required: true }
-    reasonDetail:    { type: string, required: true }
-    reviewStatus:    { sharedProperty: reviewStatus, required: true }
-    reviewerId:      { type: string }
-    dispositionNote: { type: string }
-    ruleVersion:     { type: integer, required: true }
-    inboundLineCount:     { type: integer }
-    consumptionLineCount: { type: integer }
+    itemId: {type: string, required: true, i18n: {zh-CN: {displayName: 明细编号}, en-US: {displayName: Item ID}}}
+    taskId: {type: string, required: true, i18n: {zh-CN: {displayName: 任务编号}, en-US: {displayName: Task ID}}}
+    period: {type: string, required: true, i18n: {zh-CN: {displayName: 业务期间}, en-US: {displayName: Period}}}
+    workshop: {type: string, required: true}
+    productCode: {type: string, required: true}
+    batchNo: {type: string, required: true}
+    inboundQty: {type: double}
+    inboundUnit: {type: string}
+    consumptionQty: {type: double}
+    consumptionUnit: {type: string}
+    diffQty: {type: double}
+    conclusion: {type: string, valueType: ReconConclusion, required: true, i18n: {zh-CN: {displayName: 核对结论}, en-US: {displayName: Conclusion}}}
+    reasonDetail: {type: string, required: true}
+    reviewStatus: {sharedProperty: reviewStatus, required: true}
+    reviewerId: {type: string, i18n: {zh-CN: {displayName: 复核审批人}, en-US: {displayName: Reviewer ID}}}
+    dispositionNote: {type: string}
+    ruleVersion: {type: integer, required: true, i18n: {zh-CN: {displayName: 规则版本}, en-US: {displayName: Rule Version}}}
+    inboundLineCount: {type: integer}
+    consumptionLineCount: {type: integer}
     sourceTrace:
       type: struct
       fields:
-        inboundDetail:     { type: string }
-        consumptionDetail: { type: string }
-        calcFormula:       { type: string }
-        rawNote:           { type: string }
+        inboundDetail: {type: string}
+        consumptionDetail: {type: string}
+        calcFormula: {type: string}
+        rawNote: {type: string}
   datasource:
     connector: workbench_db
     table: public.ea_recon_items
@@ -38,4 +38,12 @@ objectType:
   authz:
     fgaType: recon_item
     tuples:
-      - { relation: task, target: "wb_task:{{taskId}}" }
+      - {relation: task, target: "wb_task:{{taskId}}"}
+  description: 财务账实核对单行明细、差异结论与审核记录
+  i18n:
+    zh-CN:
+      displayName: 财务核对明细项
+      description: 财务账实核对单行明细、差异结论与审核记录
+    en-US:
+      displayName: Reconciliation Item
+      description: Finance reconciliation line item with discrepancy conclusion and audit trail

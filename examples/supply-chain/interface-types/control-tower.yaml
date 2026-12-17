@@ -1,14 +1,33 @@
 interfaceTypes:
   - apiName: GeoLocated
-    displayName: Geo-Located Asset
+    displayName: 空间定位资产
+    description: 具备地理坐标与运营大区属性的空间实体接口
+    i18n:
+      zh-CN: { displayName: 空间定位资产, description: 具备地理坐标与运营大区属性的空间实体接口 }
+      en-US: { displayName: Geo-Located Asset, description: Spatial entity contract with WGS84 location and region }
     properties:
       location: { sharedProperty: geoLocation }
       region:   { sharedProperty: operationalRegion, required: true }
 
   - apiName: SupplyFacility
-    displayName: Supply Chain Facility
+    displayName: 供应链节点设施
+    description: 工厂与分拨仓库共享的设施名称、大区、坐标与运行状态接口
+    i18n:
+      zh-CN: { displayName: 供应链节点设施, description: 制造工厂与区域分拨仓库共享的基础设施契约 }
+      en-US: { displayName: Supply Chain Facility, description: Shared contract for manufacturing plants and distribution warehouses }
     properties:
-      facilityName: { type: string, required: true }
-      region:       { sharedProperty: operationalRegion, required: true }
-      location:     { sharedProperty: geoLocation }
-      status:       { type: string, valueType: FacilityStatus, required: true }
+      facilityName:
+        type: string
+        required: true
+        i18n:
+          zh-CN: { displayName: 设施名称 }
+          en-US: { displayName: Facility Name }
+      region:   { sharedProperty: operationalRegion, required: true }
+      location: { sharedProperty: geoLocation }
+      status:
+        type: string
+        valueType: FacilityStatus
+        required: true
+        i18n:
+          zh-CN: { displayName: 运行状态 }
+          en-US: { displayName: Facility Status }

@@ -1,32 +1,50 @@
 objectType:
   apiName: KnowledgeBase
-  displayName: 企业知识库 (06/U15/A07)
+  displayName: 企业知识库
   primaryKey: kbId
   titleProperty: kbName
   properties:
-    kbId:          { type: string, required: true }
-    kbName:        { type: string, required: true }
-    tier:          { type: string, required: true, constraints: { enum: [ENTERPRISE, DEPARTMENT, PERSONAL_TEMP] } }
-    ownerDept:     { type: string, required: true }
-    maintainerId:  { type: string, required: true }
-    reviewerId:    { type: string, required: true }
-    visibleScope:  { type: string, required: true }
-    applicableEntities: { type: string }
-    updateCadence: { type: string }
+    kbId: {type: string, required: true, i18n: {zh-CN: {displayName: 知识库 ID}, en-US: {displayName: Knowledge Base ID}}}
+    kbName: {type: string, required: true, i18n: {zh-CN: {displayName: 知识库名称}, en-US: {displayName: Knowledge Base Name}}}
+    tier: {type: string, required: true, constraints: {enum: [ENTERPRISE, DEPARTMENT, PERSONAL_TEMP]}, i18n: {zh-CN: {displayName: 知识库层级}, en-US: {displayName: Tier}}}
+    ownerDept: {type: string, required: true, i18n: {zh-CN: {displayName: 归属部门}, en-US: {displayName: Owner Department}}}
+    maintainerId: {type: string, required: true, i18n: {zh-CN: {displayName: 维护人}, en-US: {displayName: Maintainer ID}}}
+    reviewerId: {type: string, required: true, i18n: {zh-CN: {displayName: 复核审批人}, en-US: {displayName: Reviewer ID}}}
+    visibleScope: {type: string, required: true, i18n: {zh-CN: {displayName: 可见范围}, en-US: {displayName: Visible Scope}}}
+    applicableEntities: {type: string}
+    updateCadence: {type: string}
     entryCount:
       type: long
       derived:
         aggregate:
           link: entries
           op: count
+      i18n:
+        zh-CN:
+          displayName: 条目总数
+        en-US:
+          displayName: Entry Count
     publishedEntryCount:
       type: long
       derived:
         aggregate:
           link: entries
           op: count
-          where: { field: status, eq: PUBLISHED }
+          where: {field: status, eq: PUBLISHED}
+      i18n:
+        zh-CN:
+          displayName: 已发布条目数
+        en-US:
+          displayName: Published Entries
   datasource:
     connector: workbench_db
     table: public.ea_knowledge_bases
     conflictStrategy: APPLY_USER_EDITS
+  description: 企业级、部门级与临时知识空间容器
+  i18n:
+    zh-CN:
+      displayName: 企业知识库
+      description: 企业级、部门级与临时知识空间容器
+    en-US:
+      displayName: Knowledge Base
+      description: Enterprise, department, and temporary knowledge spaces

@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -27,6 +29,8 @@ func isJSONType(t spec.TypeRef) bool {
 // Values whose Go representation is a string are cast through text to avoid driver ambiguity.
 func placeholder(p *spec.Property, n int) string {
 	switch {
+	case p.Type.Base == spec.TUUID:
+		return fmt.Sprintf("$%d::text::uuid", n)
 	case p.Type.Base == spec.TDecimal:
 		return fmt.Sprintf("$%d::text::numeric", n)
 	case p.Type.Base == spec.TDate:
@@ -107,6 +111,16 @@ func encodeValue(p *spec.Property, v any) (any, error) {
 			return nil, invalid(p, v, "string")
 		}
 		return s, nil
+	case spec.TUUID:
+		s, ok := v.(string)
+		if !ok {
+			return nil, invalid(p, v, "UUID string")
+		}
+		u, err := uuid.Parse(s)
+		if err != nil {
+			return nil, invalid(p, v, "RFC 9562 UUID")
+		}
+		return u.String(), nil
 	case spec.TInteger:
 		n, ok := toInt64(v)
 		if !ok || n < math.MinInt32 || n > math.MaxInt32 {
@@ -232,6 +246,12 @@ func pkToValue(p *spec.Property, pk string) (any, error) {
 			return nil, fmt.Errorf("%w: primary key %q is not an integer", ErrInvalidValue, pk)
 		}
 		return n, nil
+	case spec.TUUID:
+		u, err := uuid.Parse(pk)
+		if err != nil {
+			return nil, fmt.Errorf("%w: primary key %q is not a valid UUID", ErrInvalidValue, pk)
+		}
+		return u.String(), nil
 	}
 	return pk, nil
 }

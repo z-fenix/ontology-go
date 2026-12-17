@@ -1,22 +1,30 @@
 objectType:
   apiName: ModelBinding
-  displayName: 模型版本与环境绑定 (A10/D01/T08/T18)
+  displayName: 模型版本与环境绑定
   primaryKey: bindingId
   titleProperty: displayName
   properties:
-    bindingId:          { type: string, required: true }
-    displayName:        { type: string, required: true }
-    provider:           { type: string, required: true }
-    modelVersion:       { type: string, required: true }
-    deploymentEnv:      { type: string, required: true }
-    endpointUrl:        { type: string }
-    isExternalService:  { type: boolean, required: true }
-    maxAllowedLevel:    { sharedProperty: dataClassification, required: true }
-    status:             { type: string, required: true, constraints: { enum: [ACTIVE, UNAVAILABLE, PAUSED] } }
-    fallbackBehavior:   { type: string, required: true }
-    verifiedBy:         { type: string }
-    monthlyBudgetCny:   { type: double }
+    bindingId: {type: string, required: true}
+    displayName: {type: string, required: true, i18n: {zh-CN: {displayName: 显示名称}, en-US: {displayName: Display Name}}}
+    provider: {type: string, required: true, i18n: {zh-CN: {displayName: 模型提供方}, en-US: {displayName: Provider}}}
+    modelVersion: {type: string, required: true}
+    deploymentEnv: {type: string, required: true}
+    endpointUrl: {type: string}
+    isExternalService: {type: boolean, required: true}
+    maxAllowedLevel: {sharedProperty: dataClassification, required: true}
+    status: {type: string, required: true, constraints: {enum: [ACTIVE, UNAVAILABLE, PAUSED]}, i18n: {zh-CN: {displayName: 状态}, en-US: {displayName: Status}}}
+    fallbackBehavior: {type: string, required: true}
+    verifiedBy: {type: string}
+    monthlyBudgetCny: {type: double}
   datasource:
     connector: workbench_db
     table: public.ea_model_bindings
     conflictStrategy: APPLY_USER_EDITS
+  description: 内网与外部大模型的部署环境、分级权限与成本配置
+  i18n:
+    zh-CN:
+      displayName: 模型版本与环境绑定
+      description: 内网与外部大模型的部署环境、分级权限与成本配置
+    en-US:
+      displayName: Model Binding
+      description: LLM model deployment binding, environment policy, and data classification limits

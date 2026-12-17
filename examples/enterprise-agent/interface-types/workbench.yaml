@@ -1,16 +1,38 @@
 interfaceTypes:
   - apiName: GovernedTask
     displayName: 受控任务
+    description: 具备统一任务编号、生命周期状态、数据分级与责任人的受控交付任务接口
+    i18n:
+      zh-CN: { displayName: 受控任务接口, description: 具备统一生命周期状态与数据分级契约的任务接口 }
+      en-US: { displayName: Governed Task, description: Shared contract for lifecycle-governed workbench tasks }
     properties:
-      taskId:             { type: string, required: true }
-      title:              { type: string, required: true }
+      taskId:
+        type: string
+        required: true
+        i18n: { zh-CN: { displayName: 任务编号 }, en-US: { displayName: Task ID } }
+      title:
+        type: string
+        required: true
+        i18n: { zh-CN: { displayName: 任务标题 }, en-US: { displayName: Title } }
       status:             { sharedProperty: taskStatus, required: true }
       dataClassification: { sharedProperty: dataClassification, required: true }
-      ownerId:            { type: string, required: true }
+      ownerId:
+        type: string
+        required: true
+        i18n: { zh-CN: { displayName: 责任人 }, en-US: { displayName: Owner ID } }
 
   - apiName: ReviewableItem
     displayName: 待审核明细项
+    description: 具备统一人工复核状态与复核人归属的明细条目接口
+    i18n:
+      zh-CN: { displayName: 待审核明细接口, description: 财务核对与问卷填报共享的复核状态契约 }
+      en-US: { displayName: Reviewable Item, description: Shared human-review contract for line items }
     properties:
-      taskId:       { type: string, required: true }
+      taskId:
+        type: string
+        required: true
+        i18n: { zh-CN: { displayName: 所属任务 }, en-US: { displayName: Task ID } }
       reviewStatus: { sharedProperty: reviewStatus, required: true }
-      reviewerId:   { type: string }
+      reviewerId:
+        type: string
+        i18n: { zh-CN: { displayName: 复核人 }, en-US: { displayName: Reviewer ID } }

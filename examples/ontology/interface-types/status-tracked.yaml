@@ -1,5 +1,18 @@
 interfaceType:
   apiName: StatusTracked
   displayName: 有状态跟踪的对象
+  description: 具备统一生命周期状态字段的实体契约接口
+  i18n:
+    zh-CN:
+      displayName: 状态追踪接口
+      description: 具备统一生命周期状态字段的实体契约接口
+    en-US:
+      displayName: Status Tracked
+      description: Shared lifecycle status contract implemented by fleet entities
   properties:
-    status: { type: string }
+    status:
+      type: string
+      displayName: 状态
+      i18n:
+        zh-CN: { displayName: 状态 }
+        en-US: { displayName: Status }

@@ -1,0 +1,22 @@
+codeRules:
+  - apiName: workOrderCode
+    displayName: 维修工单编号
+    description: 按自然日重置的航空维修工单流水号（WO-YYYYMMDD-0001）
+    i18n:
+      zh-CN:
+        displayName: 维修工单编号
+        description: 按自然日重置的航空维修工单流水号（WO-YYYYMMDD-0001）
+      en-US:
+        displayName: Work Order Number
+        description: Daily-reset aviation maintenance work order serial number (WO-YYYYMMDD-0001)
+    resetPolicy: DAILY
+    timezone: Asia/Shanghai
+    segments:
+      - kind: const
+        value: "WO-"
+      - kind: date
+        format: YYYYMMDD
+      - kind: const
+        value: "-"
+      - kind: seq
+        width: 4

@@ -1,5 +1,7 @@
 // Built-in OIDC / OAuth 2.0 PKCE (S256) browser client for Ontology IAM (:8087).
 
+import { getCurrentLocale } from "./i18n";
+
 export const IAM_API_BASE = import.meta.env.VITE_IAM_URL || "/iam";
 export const IAM_PUBLIC_URL = (import.meta.env.VITE_IAM_PUBLIC_URL || "http://127.0.0.1:8087").replace(/\/+$/, "");
 
@@ -106,6 +108,7 @@ export async function startPKCELogin(clientId: string, prompt?: string): Promise
     code_challenge_method: "S256",
   });
   if (prompt) params.set("prompt", prompt);
+  params.set("lang", getCurrentLocale());
   window.location.href = `${IAM_PUBLIC_URL}/oauth/authorize?${params.toString()}`;
 }
 

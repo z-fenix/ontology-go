@@ -25,6 +25,9 @@ type ParamType struct {
 // ActionParam is a declared action parameter.
 type ActionParam struct {
 	APIName     string      `json:"apiName"`
+	DisplayName string      `json:"displayName,omitempty"`
+	Description string      `json:"description,omitempty"`
+	I18n        I18nMap     `json:"i18n,omitempty"`
 	Type        ParamType   `json:"type"`
 	Required    bool        `json:"required"`
 	Default     any         `json:"default,omitempty"`
@@ -106,6 +109,7 @@ type ActionType struct {
 	APIName            string                  `json:"apiName"`
 	DisplayName        string                  `json:"displayName"`
 	Description        string                  `json:"description,omitempty"`
+	I18n               I18nMap                 `json:"i18n,omitempty"`
 	Parameters         map[string]*ActionParam `json:"parameters"`
 	ParamOrder         []string                `json:"paramOrder"`
 	SubmissionCriteria []Criterion             `json:"submissionCriteria,omitempty"`

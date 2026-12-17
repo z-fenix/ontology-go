@@ -12,6 +12,7 @@ import {
 } from "@xyflow/react";
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   GitBranch,
   Layers,
@@ -23,8 +24,10 @@ import {
   Send,
   Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   ApiError,
   applyAction,
@@ -51,7 +54,9 @@ import {
   useToast,
   type BadgeTone,
 } from "../design-system";
-import type { ApplyResult, CompiledOntology, ObjectView, ScenarioDetail, ScenarioMeta, ScenarioObjectOverlay } from "../types";
+import { getCurrentLocale } from "../i18n";
+import { resolveEnumLabel, resolveLabel, resolveOntologyName, translateApiError } from "../i18n/ontology";
+import type { ActionParam, ApplyResult, CompiledOntology, ObjectView, ScenarioDetail, ScenarioMeta, ScenarioObjectOverlay } from "../types";
 
 interface VertexScenarioViewProps {
   ontology: CompiledOntology;
@@ -84,23 +89,6 @@ function scenarioStatusTone(st?: string): BadgeTone {
   }
 }
 
-function scenarioStatusLabel(st?: string): string {
-  switch (st) {
-    case "OPEN":
-      return "推演中 (OPEN)";
-    case "PENDING_APPROVAL":
-      return "待审批 (PENDING)";
-    case "COMMITTED":
-      return "已合并 (COMMITTED)";
-    case "DISCARDED":
-      return "已废弃";
-    case "SCHEMA_OUTDATED":
-      return "版本过期";
-    default:
-      return st || "未知";
-  }
-}
-
 function formatVal(v: unknown): string {
   if (v === null || v === undefined) return "—";
   if (typeof v === "object") {
@@ -111,6 +99,22 @@ function formatVal(v: unknown): string {
     return JSON.stringify(v);
   }
   return String(v);
+}
+
+function enumOptionsForParam(param: ActionParam, ontology: CompiledOntology): string[] | undefined {
+  if (param.constraints?.enum?.length) return param.constraints.enum;
+  if (param.valueType && ontology.valueTypes?.[param.valueType]?.constraints?.enum?.length) {
+    return ontology.valueTypes[param.valueType].constraints?.enum;
+  }
+  return undefined;
+}
+
+function hasDraftCode(obj: ObjectView): boolean {
+  if (obj.pk.startsWith("SIM-")) return true;
+  for (const v of Object.values(obj.properties ?? {})) {
+    if (typeof v === "string" && v.startsWith("SIM-")) return true;
+  }
+  return false;
 }
 
 /**
@@ -140,7 +144,6 @@ function computeObjectGraphLayout(
   const connected = nodeKeys.filter((k) => outAdj.get(k)!.size > 0 || inAdj.get(k)!.size > 0);
   const isolated = nodeKeys.filter((k) => outAdj.get(k)!.size === 0 && inAdj.get(k)!.size === 0);
 
-  // Topological layered ranking
   const layerOf = new Map<string, number>();
   const rem = new Set(connected);
   const inDeg = new Map<string, number>();
@@ -176,7 +179,6 @@ function computeObjectGraphLayout(
   const layerKeys = [...rawLayers.keys()].sort((a, b) => a - b);
   const layers = layerKeys.map((l) => rawLayers.get(l)!);
 
-  // Split tall layers (> 5) neatly
   const visualLayers: string[][] = [];
   for (const arr of layers) {
     if (arr.length <= 5) {
@@ -199,7 +201,6 @@ function computeObjectGraphLayout(
     });
   });
 
-  // Group isolated nodes cleanly by objectType in a tidy grid row below connected layers (or centered if all isolated)
   if (isolated.length > 0) {
     const sortedIso = [...isolated].sort((a, b) => Number(overlayMap.has(b)) - Number(overlayMap.has(a)) || a.localeCompare(b));
     const baseY = visualLayers.length > 0 ? 64 + maxRows * ROW_STEP + 36 : 80;
@@ -226,10 +227,11 @@ function AutoFitController({ triggerKey }: { triggerKey: string }) {
 }
 
 function CanvasFitBtn() {
+  const { t } = useTranslation();
   const { fitView } = useReactFlow();
   return (
     <Button size="xs" icon={<Maximize2 size={11} />} onClick={() => void fitView({ padding: 0.2, duration: 240, maxZoom: 1.05 })}>
-      自适应居中
+      {t("graph.btnAutoLayout")}
     </Button>
   );
 }
@@ -241,9 +243,18 @@ function VertexScenarioInner({
   onActivateScenario,
   onScenariosChanged,
 }: VertexScenarioViewProps) {
+  const { t } = useTranslation();
+  const locale = getCurrentLocale();
   const { toast } = useToast();
 
-  // Sort business objects ahead of action-log objects
+  const statusText = useCallback(
+    (st?: string) => {
+      if (!st) return t("graph.status_UNKNOWN");
+      return t(`graph.status_${st}`, { defaultValue: st });
+    },
+    [t],
+  );
+
   const physicalTypes = useMemo(() => {
     const all = Object.values(ontology.objectTypes ?? {}).filter((o) => !o.virtual);
     return [...all].sort((a, b) => {
@@ -264,9 +275,10 @@ function VertexScenarioInner({
   const [newScnName, setNewScnName] = useState("");
   const [newScnDesc, setNewScnDesc] = useState("");
   const [versionMismatch, setVersionMismatch] = useState<{ msg: string } | null>(null);
+  const [promotedCodes, setPromotedCodes] = useState<Record<string, string> | null>(null);
   const [rightTab, setRightTab] = useState<"diff" | "simulate" | "list">("diff");
 
-  // Interactive Object Graph state (positions computed deterministically by layout engine)
+  // Interactive Object Graph state
   const [seedType, setSeedType] = useState<string>(initialSeed?.type || physicalTypes[0]?.apiName || "");
   const [seedCandidates, setSeedCandidates] = useState<ObjectView[]>([]);
   const [graphObjects, setGraphObjects] = useState<Record<string, ObjectView>>({});
@@ -286,7 +298,11 @@ function VertexScenarioInner({
 
   useEffect(() => {
     setSeedType(initialSeed?.type || physicalTypes[0]?.apiName || "");
-  }, [ontology.apiName, physicalTypes, initialSeed]);
+    if (!ontology.actionTypes[selectedAction] && actions.length > 0) {
+      setSelectedAction(actions[0].apiName);
+      setParamValues({});
+    }
+  }, [ontology.apiName, ontology.actionTypes, physicalTypes, initialSeed, actions, selectedAction]);
 
   const loadScenarios = useCallback(async () => {
     try {
@@ -325,7 +341,6 @@ function VertexScenarioInner({
           addedObjs[`${seed.type}:${seed.pk}`] = seed;
         }
 
-        // Expand outgoing/incoming business links (skip noisy *Log link targets by default)
         await Promise.all(
           seeds.slice(0, 6).map(async (seed) => {
             if (seed.type.endsWith("Log")) return;
@@ -342,7 +357,6 @@ function VertexScenarioInner({
                 for (const target of page.data ?? []) {
                   const tKey = `${target.type}:${target.pk}`;
                   addedObjs[tKey] = target;
-                  // Keep edge direction aligned with schema from -> to for clean left-to-right topology
                   const isForward = lt.from.objectType === seed.type;
                   const src = isForward ? key : tKey;
                   const dst = isForward ? tKey : key;
@@ -350,11 +364,11 @@ function VertexScenarioInner({
                     id: `${src}->${lt.apiName}->${dst}`,
                     source: src,
                     target: dst,
-                    label: lt.from.apiName || lt.apiName,
+                    label: resolveLabel(lt, locale, lt.from.apiName || lt.apiName),
                   });
                 }
               } catch {
-                // ignore links unavailable for synthetic/new sandbox objects
+                // ignore unavailable links on synthetic objects
               }
             }
           }),
@@ -374,10 +388,9 @@ function VertexScenarioInner({
         setExpanding(false);
       }
     },
-    [ontology, session],
+    [ontology, session, locale],
   );
 
-  // Project a CoW Scenario's affected objects & links directly onto the graph canvas
   const projectScenarioToGraph = useCallback(
     async (d: ScenarioDetail, base: Record<string, ObjectView | null>) => {
       const overlayObjs: ObjectView[] = [];
@@ -411,7 +424,7 @@ function VertexScenarioInner({
           id: `overlay:${src}->${lk.linkType}->${dst}`,
           source: src,
           target: dst,
-          label: `${lk.op} · ${lt.from.apiName || lk.linkType}`,
+          label: `${lk.op} · ${resolveLabel(lt, locale, lt.from.apiName || lk.linkType)}`,
           isOverlay: true,
         });
       }
@@ -423,7 +436,7 @@ function VertexScenarioInner({
       setSelectedNodeKey(`${overlayObjs[0].type}:${overlayObjs[0].pk}`);
       await expandFromObjects(overlayObjs, d.scenarioId);
     },
-    [ontology, expandFromObjects],
+    [ontology, expandFromObjects, locale],
   );
 
   const loadScenarioDetail = useCallback(
@@ -438,7 +451,6 @@ function VertexScenarioInner({
         const d = await getScenarioDetail(session, scnId);
         setDetail(d);
 
-        // Fetch baseline ONLY for existing modified/deleted objects (never for op === "CREATE", preventing 404!)
         const base: Record<string, ObjectView | null> = {};
         await Promise.all(
           (d.objects ?? []).slice(0, 12).map(async (ov) => {
@@ -456,18 +468,17 @@ function VertexScenarioInner({
         );
         setBaselineMap(base);
 
-        // Automatically project CoW Scenario changes onto the graph canvas when not explicitly seeded from Explorer
         if (!initialSeed && (d.objects ?? []).length > 0) {
           void projectScenarioToGraph(d, base);
         }
       } catch (e) {
         if (e instanceof ApiError && e.errorCode === "SCENARIO_VERSION_CHANGED") {
-          setVersionMismatch({ msg: e.message });
+          setVersionMismatch({ msg: translateApiError(e, t) });
         }
         setDetail(null);
       }
     },
-    [session, initialSeed, projectScenarioToGraph],
+    [session, initialSeed, projectScenarioToGraph, t],
   );
 
   useEffect(() => {
@@ -484,11 +495,11 @@ function VertexScenarioInner({
   }, [initialSeed, expandFromObjects]);
 
   useEffect(() => {
-    const t = seedType || physicalTypes[0]?.apiName;
-    if (!t) return;
+    const tType = seedType || physicalTypes[0]?.apiName;
+    if (!tType) return;
     void (async () => {
       try {
-        const page = await searchObjects(session, t, { pageSize: 12 });
+        const page = await searchObjects(session, tType, { pageSize: 12 });
         const list = page.data ?? [];
         setSeedCandidates(list);
         if (Object.keys(graphObjects).length === 0 && list.length > 0 && !initialSeed && !selectedScnId) {
@@ -525,19 +536,26 @@ function VertexScenarioInner({
       const ov = overlayMap.get(key);
       const isSelected = key === selectedNodeKey;
       const ot = ontology.objectTypes[obj.type];
+      const otLabel = resolveLabel(ot, locale, obj.type);
       const titleProp = ot?.titleProperty;
       const title = String((titleProp && obj.properties[titleProp]) || obj.pk);
-      const st = obj.properties.status ? String(obj.properties.status) : "";
+      const stRaw = obj.properties.status ? String(obj.properties.status) : "";
+      const stLabel = stRaw ? resolveEnumLabel(stRaw, ot?.properties.status, ontology, locale).label : "";
       const baseObj = baselineMap[key];
+      const isDraft = hasDraftCode(obj);
 
-      // Up to 2 concise inline delta preview lines right inside CoW modified/created cards
       const deltaLines: string[] = [];
       if (ov?.propsDelta) {
         for (const [dk, dv] of Object.entries(ov.propsDelta).slice(0, 2)) {
+          const propLabel = resolveLabel(ot?.properties[dk], locale, dk);
+          const dvRes = resolveEnumLabel(dv, ot?.properties[dk], ontology, locale);
+          const dvText = dvRes.isLocalized ? dvRes.label : formatVal(dv);
           if (ov.op === "CREATE") {
-            deltaLines.push(`+ ${dk}: ${formatVal(dv)}`);
+            deltaLines.push(`+ ${propLabel}: ${dvText}`);
           } else {
-            deltaLines.push(`${dk}: ${formatVal(baseObj?.properties?.[dk])} → ${formatVal(dv)}`);
+            const bvRes = resolveEnumLabel(baseObj?.properties?.[dk], ot?.properties[dk], ontology, locale);
+            const bvText = bvRes.isLocalized ? bvRes.label : formatVal(baseObj?.properties?.[dk]);
+            deltaLines.push(`${propLabel}: ${bvText} → ${dvText}`);
           }
         }
       }
@@ -576,29 +594,40 @@ function VertexScenarioInner({
                           : { background: "var(--warning-soft)", color: "var(--warning-text)" }
                     }
                   >
-                    {ov.op === "CREATE" ? "CoW 新增" : ov.op === "DELETE" ? "CoW 删除" : "CoW 修改"}
+                    {ov.op === "CREATE" ? t("graph.legendCreate") : ov.op === "DELETE" ? t("graph.legendDelete") : t("graph.legendModify")}
                   </span>
-                ) : st ? (
+                ) : stLabel ? (
                   <span
-                    className="rounded-full px-1.5 py-0 text-[10px] font-mono-num shrink-0"
+                    className="rounded-full px-1.5 py-0 text-[10px] shrink-0"
                     style={{ background: "var(--accent-soft)", color: "var(--accent-text)" }}
+                    title={stRaw}
                   >
-                    {st}
+                    {stLabel}
                   </span>
                 ) : null}
               </div>
 
               <div className="text-[12px] font-semibold truncate" style={{ color: "var(--text-primary)" }}>
-                {title !== obj.pk ? title : ot?.displayName || obj.type}
+                {title !== obj.pk ? title : otLabel}
               </div>
 
-              <div className="font-mono-num text-[10.5px] mt-0.5" style={{ color: "var(--text-muted)" }}>
-                {obj.type} · v{obj.version}
+              <div className="flex items-center justify-between gap-1.5 text-[10.5px] mt-0.5" style={{ color: "var(--text-muted)" }}>
+                <span className="truncate" title={obj.type}>
+                  {otLabel} · v{obj.version}
+                </span>
+                {isDraft && (
+                  <span
+                    className="rounded px-1 py-0 text-[9.5px] font-semibold shrink-0"
+                    style={{ background: "var(--warning-soft)", color: "var(--warning-text)" }}
+                  >
+                    {t("graph.draftBadge")}
+                  </span>
+                )}
               </div>
 
               {deltaLines.length > 0 && (
                 <div
-                  className="mt-1.5 pt-1.5 font-mono-num text-[10.5px] flex flex-col gap-0.5"
+                  className="mt-1.5 pt-1.5 text-[10.5px] flex flex-col gap-0.5"
                   style={{
                     borderTop: "1px dashed var(--border-subtle)",
                     color: ov?.op === "CREATE" ? "var(--success-text)" : "var(--warning-text)",
@@ -615,7 +644,7 @@ function VertexScenarioInner({
           ),
         },
         style: {
-          width: 236,
+          width: 242,
           background: "var(--bg-surface)",
           color: "var(--text-primary)",
           border: isSelected
@@ -667,7 +696,6 @@ function VertexScenarioInner({
           fill: touched ? "var(--warning-text)" : focused ? "var(--accent-text)" : "var(--text-secondary)",
           fontSize: 10.5,
           fontWeight: focused || touched ? 600 : 500,
-          fontFamily: "var(--font-mono)",
         },
         labelBgStyle: {
           fill: touched ? "var(--warning-soft)" : "var(--bg-surface)",
@@ -682,13 +710,13 @@ function VertexScenarioInner({
     });
 
     return { rfNodes: nodes, rfEdges: edges };
-  }, [visibleEntries, graphEdges, overlayMap, selectedNodeKey, ontology, baselineMap, showAllEdgeLabels]);
+  }, [visibleEntries, graphEdges, overlayMap, selectedNodeKey, ontology, baselineMap, showAllEdgeLabels, locale, t]);
 
   const handleCreateScenario = async () => {
     if (!newScnName.trim()) return;
     try {
       const created = await createScenario(session, newScnName.trim(), newScnDesc.trim());
-      toast("CoW 沙箱创建成功", { tone: "success", detail: created.scenarioId });
+      toast(t("graph.toastCreated"), { tone: "success", detail: created.scenarioId });
       setCreateOpen(false);
       setNewScnName("");
       setNewScnDesc("");
@@ -696,29 +724,40 @@ function VertexScenarioInner({
       onActivateScenario(created.scenarioId);
       void loadScenarios();
     } catch (e) {
-      toast("创建沙箱失败", { tone: "danger", detail: (e as Error).message });
+      toast(t("graph.toastCreateFailed"), { tone: "danger", detail: translateApiError(e, t) });
     }
   };
 
   const handleTransition = async (op: "propose" | "commit" | "discard" | "upgrade") => {
     if (!selectedScnId) return;
     try {
-      await transitionScenario(session, selectedScnId, op);
+      const res = await transitionScenario(session, selectedScnId, op);
       const labelMap = {
-        propose: "已提交审批",
-        commit: "已批准并原子合并至主干",
-        discard: "已废弃沙箱",
-        upgrade: "已按确认升级至当前本体版本",
+        propose: t("graph.toastProposed"),
+        commit: t("graph.toastCommitted"),
+        discard: t("graph.toastDiscarded"),
+        upgrade: t("graph.toastUpgraded"),
       };
-      toast(labelMap[op], { tone: op === "discard" ? "warning" : "success" });
+      // Inspect Q7 CoW SIM- -> Formal Code promotion mapping from CommitScenarioResult
+      const commitRes = (res as { commit?: ApplyResult })?.commit;
+      const promoted = commitRes?.promotedCodes;
+      if (op === "commit" && promoted && Object.keys(promoted).length > 0) {
+        setPromotedCodes(promoted);
+        const summary = Object.entries(promoted)
+          .map(([draft, formal]) => `${draft} → ${formal}`)
+          .join(", ");
+        toast(labelMap[op], { tone: "success", detail: summary });
+      } else {
+        toast(labelMap[op], { tone: op === "discard" ? "warning" : "success" });
+      }
       if (op === "commit" || op === "discard") onActivateScenario("");
       void loadScenarios();
       void loadScenarioDetail(selectedScnId);
     } catch (e) {
       if (e instanceof ApiError && e.errorCode === "SCENARIO_VERSION_CHANGED") {
-        setVersionMismatch({ msg: e.message });
+        setVersionMismatch({ msg: translateApiError(e, t) });
       }
-      toast("沙箱状态流转失败", { tone: "danger", detail: (e as Error).message });
+      toast(t("graph.toastTransitionFailed"), { tone: "danger", detail: translateApiError(e, t) });
     }
   };
 
@@ -750,11 +789,15 @@ function VertexScenarioInner({
           : await applyAction(session, selectedAction, payload, { scenarioId: selectedScnId });
       setActionResult(res);
       if (mode === "apply" && selectedScnId) {
-        toast("已在 CoW 沙箱执行仿真动作", { tone: "success", detail: `${selectedAction} → ${res.status}` });
+        const created = (res.edits?.created ?? []).map((c) => c.pk).join(", ");
+        toast(t("graph.simToastApplied"), {
+          tone: "success",
+          detail: created ? `${resolveLabel(act, locale, selectedAction)} → ${created}` : `${resolveLabel(act, locale, selectedAction)} → ${res.status}`,
+        });
         void loadScenarioDetail(selectedScnId);
       }
     } catch (e) {
-      setActionErr((e as Error).message);
+      setActionErr(translateApiError(e, t));
     } finally {
       setSubmitting(false);
     }
@@ -764,6 +807,7 @@ function VertexScenarioInner({
   const isActiveOverlay = Boolean(selectedScnId && (session.scenarioId === selectedScnId || detail));
   const selectedObj = selectedNodeKey ? graphObjects[selectedNodeKey] : null;
   const fitTrigger = `${ontology.apiName}:${selectedScnId}:${highlightDiffOnly}:${fitVersion}:${rfNodes.length}`;
+  const ontDisplayName = resolveOntologyName(ontology.apiName, ontology.displayName, ontology.i18n, locale);
 
   return (
     <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
@@ -780,36 +824,38 @@ function VertexScenarioInner({
         <div className="flex items-center gap-2.5 flex-wrap">
           <span className={`pulse-dot ${isActiveOverlay ? "pulse-dot-amber" : ""}`} />
           <strong className="text-[13px]" style={{ color: isActiveOverlay ? "var(--warning-text)" : "var(--text-primary)" }}>
-            {isActiveOverlay ? "Copy-on-Write 沙箱隔离态" : "关系图谱与 CoW 沙箱"}
+            {isActiveOverlay ? t("graph.titleIsolated") : t("graph.titleBaseline")}
           </strong>
 
           <Select
-            aria-label="选择 CoW 沙箱"
+            aria-label={t("graph.selectScenarioAria")}
             value={selectedScnId}
             onChange={(e) => {
               const id = e.target.value;
               setSelectedScnId(id);
               onActivateScenario(id);
             }}
-            className="h-7 text-[12px] font-mono-num min-w-[220px]"
+            className="h-7 text-[12px] min-w-[220px]"
           >
-            <option value="">主干生产视图 (无隔离沙箱)</option>
+            <option value="">{t("graph.baselineOnly")}</option>
             {scenarios.map((s) => (
               <option key={s.scenarioId} value={s.scenarioId}>
-                {s.name} ({s.status})
+                {s.name} ({statusText(s.status)})
               </option>
             ))}
           </Select>
 
           {currentScn && (
             <>
-              <Badge tone={scenarioStatusTone(currentScn.status)} mono>
-                {scenarioStatusLabel(currentScn.status)}
+              <Badge tone={scenarioStatusTone(currentScn.status)}>
+                {statusText(currentScn.status)}
               </Badge>
               <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                基线 <span className="font-mono-num">v{currentScn.baseOntologyVersion}</span> · 隔离对象{" "}
-                <strong className="font-mono-num">{detail?.objects?.length ?? 0}</strong> · 步骤{" "}
-                <strong className="font-mono-num">{detail?.steps?.length ?? 0}</strong>
+                {t("graph.metaSummary", {
+                  version: currentScn.baseOntologyVersion,
+                  objects: detail?.objects?.length ?? 0,
+                  steps: detail?.steps?.length ?? 0,
+                })}
               </span>
             </>
           )}
@@ -817,38 +863,67 @@ function VertexScenarioInner({
 
         <div className="flex items-center gap-1.5 flex-wrap">
           <Button size="xs" icon={<Plus size={11} />} onClick={() => setCreateOpen(true)}>
-            新建沙箱
+            {t("graph.btnNewScenario")}
           </Button>
           {currentScn?.status === "OPEN" && (
             <Button size="xs" variant="warning" icon={<Send size={11} />} onClick={() => void handleTransition("propose")}>
-              提交审批
+              {t("graph.btnPropose")}
             </Button>
           )}
           {(currentScn?.status === "OPEN" || currentScn?.status === "PENDING_APPROVAL") && (
             <>
               <Button size="xs" variant="success" icon={<CheckCircle2 size={11} />} onClick={() => void handleTransition("commit")}>
-                批准合并
+                {t("graph.btnCommit")}
               </Button>
               <Button size="xs" variant="danger" icon={<Trash2 size={11} />} onClick={() => void handleTransition("discard")}>
-                废弃
+                {t("graph.btnDiscard")}
               </Button>
             </>
           )}
         </div>
       </div>
 
+      {/* Q7 SIM- -> Formal Code Promotion Callout */}
+      {promotedCodes && Object.keys(promotedCodes).length > 0 && (
+        <div className="px-5 pt-3 shrink-0">
+          <Callout
+            tone="success"
+            title={t("graph.promotedBanner", { count: Object.keys(promotedCodes).length })}
+            action={
+              <Button size="xs" icon={<X size={11} />} onClick={() => setPromotedCodes(null)}>
+                {t("common.close")}
+              </Button>
+            }
+          >
+            <div className="flex flex-wrap gap-2 mt-1">
+              {Object.entries(promotedCodes).map(([draft, formal]) => (
+                <span
+                  key={draft}
+                  className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono-num text-[11.5px]"
+                  style={{ background: "var(--bg-surface)", borderColor: "var(--success-border)" }}
+                >
+                  <span className="opacity-70">{draft}</span>
+                  <ArrowRight size={11} />
+                  <strong style={{ color: "var(--success-text)" }}>{formal}</strong>
+                </span>
+              ))}
+            </div>
+          </Callout>
+        </div>
+      )}
+
       {versionMismatch && (
         <div className="px-5 pt-3 shrink-0">
           <Callout
             tone="warning"
-            title="检测到本体版本变更 (409 SCENARIO_VERSION_CHANGED)"
+            title={t("graph.versionChangedTitle")}
             action={
               <Button size="xs" variant="warning" onClick={() => void handleTransition("upgrade")}>
-                确认升级沙箱基线至 v{ontology.version}
+                {t("graph.btnUpgrade", { version: ontology.version })}
               </Button>
             }
           >
-            {versionMismatch.msg} — 平台禁止静默迁移用户沙箱状态，请显式确认后升级。
+            {versionMismatch.msg} — {t("graph.versionChangedHint")}
           </Callout>
         </div>
       )}
@@ -865,10 +940,10 @@ function VertexScenarioInner({
               className="pointer-events-auto flex items-center gap-1.5 flex-wrap rounded-[10px] border px-2.5 py-1.5"
               style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)", boxShadow: "var(--shadow-sm)" }}
             >
-              <Select value={seedType} onChange={(e) => setSeedType(e.target.value)} className="h-7 text-[12px] font-mono-num">
+              <Select value={seedType} onChange={(e) => setSeedType(e.target.value)} className="h-7 text-[12px]">
                 {physicalTypes.map((ot) => (
                   <option key={ot.apiName} value={ot.apiName}>
-                    {ot.apiName}
+                    {resolveLabel(ot, locale, ot.apiName)}
                   </option>
                 ))}
               </Select>
@@ -881,9 +956,9 @@ function VertexScenarioInner({
                     void expandFromObjects([found]);
                   }
                 }}
-                className="h-7 text-[12px] max-w-[165px]"
+                className="h-7 text-[12px] max-w-[175px]"
               >
-                <option value="">+ 加入实例节点…</option>
+                <option value="">{t("graph.addNodePlaceholder")}</option>
                 {seedCandidates.map((c) => (
                   <option key={c.pk} value={c.pk}>
                     {c.pk}
@@ -899,7 +974,7 @@ function VertexScenarioInner({
                   icon={<GitBranch size={11} />}
                   onClick={() => void expandFromObjects([selectedObj])}
                 >
-                  展开 1 跳
+                  {t("graph.btnExpand1Hop")}
                 </Button>
               )}
 
@@ -910,7 +985,7 @@ function VertexScenarioInner({
                   icon={<Sparkles size={11} />}
                   onClick={() => setHighlightDiffOnly((v) => !v)}
                 >
-                  {highlightDiffOnly ? "仅看 CoW 变更" : "全部关联拓扑"}
+                  {highlightDiffOnly ? t("graph.btnDiffOnly") : t("graph.btnAllTopology")}
                 </Button>
               )}
 
@@ -920,7 +995,7 @@ function VertexScenarioInner({
                   variant={showAllEdgeLabels ? "primary" : "default"}
                   onClick={() => setShowAllEdgeLabels((v) => !v)}
                 >
-                  {showAllEdgeLabels ? "全部边标签" : "仅选中边标签"}
+                  {showAllEdgeLabels ? t("graph.btnAllEdgeLabels") : t("graph.btnSelectedEdgeLabels")}
                 </Button>
               )}
 
@@ -929,9 +1004,9 @@ function VertexScenarioInner({
                   size="xs"
                   icon={<RotateCcw size={11} />}
                   onClick={() => void projectScenarioToGraph(detail, baselineMap)}
-                  title="重新按当前沙箱全部变更对象与关联拓扑排布"
+                  title={t("graph.btnFocusScenarioTip")}
                 >
-                  聚焦沙箱变更
+                  {t("graph.btnFocusScenario")}
                 </Button>
               )}
             </div>
@@ -941,7 +1016,7 @@ function VertexScenarioInner({
               style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)", boxShadow: "var(--shadow-sm)" }}
             >
               <Badge tone="blue" mono>
-                {rfNodes.length} 节点 · {rfEdges.length} 关系
+                {t("graph.canvasStats", { nodes: rfNodes.length, edges: rfEdges.length })}
               </Badge>
               <CanvasFitBtn />
             </div>
@@ -959,19 +1034,19 @@ function VertexScenarioInner({
           >
             <span className="flex items-center gap-1.5">
               <span className="inline-block h-2 w-2 rounded-full" style={{ background: "var(--warning)" }} />
-              CoW 修改
+              {t("graph.legendModify")}
             </span>
             <span className="flex items-center gap-1.5">
               <span className="inline-block h-2 w-2 rounded-full" style={{ background: "var(--success)" }} />
-              CoW 新增
+              {t("graph.legendCreate")}
             </span>
             <span className="flex items-center gap-1.5">
               <span className="inline-block h-2 w-2 rounded-full" style={{ background: "var(--accent)" }} />
-              当前选中
+              {t("graph.legendSelected")}
             </span>
             <span className="flex items-center gap-1.5">
               <span className="inline-block h-2 w-2 rounded-full" style={{ background: "var(--border-strong)" }} />
-              基线关联
+              {t("graph.legendBaseline")}
             </span>
           </div>
 
@@ -979,8 +1054,8 @@ function VertexScenarioInner({
             <div className="h-full flex items-center justify-center">
               <EmptyState
                 icon={<Layers size={20} />}
-                title="关系拓扑画布为空"
-                description="选择顶部 CoW 沙箱自动载入变更影响图，或从左上角加入任意业务对象实例多跳展开。"
+                title={t("graph.emptyCanvasTitle")}
+                description={t("graph.emptyCanvasDesc")}
               />
             </div>
           ) : (
@@ -1023,9 +1098,9 @@ function VertexScenarioInner({
               value={rightTab}
               onChange={setRightTab}
               options={[
-                { value: "diff", label: `变更 Diff (${detail?.objects?.length ?? 0})` },
-                { value: "simulate", label: "沙箱推演" },
-                { value: "list", label: `沙箱 (${scenarios.length})` },
+                { value: "diff", label: t("graph.tabDiff", { count: detail?.objects?.length ?? 0 }) },
+                { value: "simulate", label: t("graph.tabSimulate") },
+                { value: "list", label: t("graph.tabList", { count: scenarios.length }) },
               ]}
             />
             <Button size="xs" icon={<RefreshCw size={11} />} onClick={() => void loadScenarios()} />
@@ -1038,8 +1113,8 @@ function VertexScenarioInner({
                   {!detail ? (
                     <EmptyState
                       icon={<AlertTriangle size={18} />}
-                      title="未选中沙箱"
-                      description="在顶部选择或新建一个 CoW 沙箱，即可查看隔离对象增量、执行步骤并一键合并主干。"
+                      title={t("graph.noScenarioTitle")}
+                      description={t("graph.noScenarioDesc")}
                     />
                   ) : (
                     <>
@@ -1049,7 +1124,7 @@ function VertexScenarioInner({
                         style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
                       >
                         <div>
-                          <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>修改 / 新增</div>
+                          <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>{t("graph.kpiModifyCreate")}</div>
                           <div className="font-mono-num text-[17px] font-bold" style={{ color: "var(--warning-text)" }}>
                             {detail.objects?.filter((o) => o.op === "MODIFY").length ?? 0} /{" "}
                             <span style={{ color: "var(--success-text)" }}>
@@ -1058,13 +1133,13 @@ function VertexScenarioInner({
                           </div>
                         </div>
                         <div>
-                          <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>链接变更</div>
+                          <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>{t("graph.kpiLinks")}</div>
                           <div className="font-mono-num text-[17px] font-bold" style={{ color: "var(--accent-text)" }}>
                             {detail.links?.length ?? 0}
                           </div>
                         </div>
                         <div>
-                          <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>推演步骤</div>
+                          <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>{t("graph.kpiSteps")}</div>
                           <div className="font-mono-num text-[17px] font-bold">{detail.steps?.length ?? 0}</div>
                         </div>
                       </div>
@@ -1073,44 +1148,52 @@ function VertexScenarioInner({
                       {(detail.steps ?? []).length > 0 && (
                         <div>
                           <div className="text-[11.5px] font-semibold mb-1.5" style={{ color: "var(--text-muted)" }}>
-                            沙箱推演动作记录
+                            {t("graph.stepsTitle")}
                           </div>
                           <div className="flex flex-col gap-1.5">
-                            {detail.steps.map((st) => (
-                              <div
-                                key={st.seq}
-                                className="rounded-lg border px-3 py-2 text-[11.5px]"
-                                style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
-                              >
-                                <div className="flex items-center justify-between gap-2">
-                                  <strong className="font-mono-num" style={{ color: "var(--accent-text)" }}>
-                                    #{st.seq} {st.actionType}
-                                  </strong>
-                                  <span className="font-mono-num text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-                                    {st.actorId}
-                                  </span>
+                            {detail.steps.map((st) => {
+                              const act = ontology.actionTypes[st.actionType];
+                              return (
+                                <div
+                                  key={st.seq}
+                                  className="rounded-lg border px-3 py-2 text-[11.5px]"
+                                  style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <strong style={{ color: "var(--accent-text)" }} title={st.actionType}>
+                                      #{st.seq} {resolveLabel(act, locale, st.actionType)}
+                                    </strong>
+                                    <span className="font-mono-num text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                                      {st.actorId}
+                                    </span>
+                                  </div>
                                 </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         </div>
                       )}
 
-                      {/* Object Field-Level Deltas (Clickable to Focus Node) */}
+                      {/* Object Field-Level Deltas */}
                       <div className="text-[11.5px] font-semibold" style={{ color: "var(--text-muted)" }}>
-                        字段级增量变更（点击卡片聚焦画布节点）
+                        {t("graph.diffTitle")}
                       </div>
                       {(detail.objects ?? []).length === 0 ? (
                         <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-                          该沙箱尚未记录隔离写操作，可切换至「沙箱推演」执行模拟动作。
+                          {t("graph.diffEmpty")}
                         </div>
                       ) : (
                         detail.objects.map((ov) => {
                           const key = `${ov.objectType}:${ov.objectPk}`;
+                          const ot = ontology.objectTypes[ov.objectType];
+                          const otLabel = resolveLabel(ot, locale, ov.objectType);
                           const baseObj = baselineMap[key];
                           const isSelected = key === selectedNodeKey;
                           const deltaEntries = Object.entries(ov.propsDelta ?? {});
                           const isCreate = ov.op === "CREATE";
+                          const isDraftOv =
+                            ov.objectPk.startsWith("SIM-") ||
+                            deltaEntries.some(([, v]) => typeof v === "string" && v.startsWith("SIM-"));
                           return (
                             <div
                               key={key}
@@ -1141,30 +1224,42 @@ function VertexScenarioInner({
                             >
                               <div className="flex items-center justify-between gap-2 mb-1.5">
                                 <strong
-                                  className="font-mono-num text-[12px] truncate"
+                                  className="text-[12px] truncate"
                                   style={{ color: isCreate ? "var(--success-text)" : "var(--warning-text)" }}
+                                  title={`${ov.objectType}/${ov.objectPk}`}
                                 >
-                                  {ov.objectType}/{ov.objectPk}
+                                  {otLabel} / <span className="font-mono-num">{ov.objectPk}</span>
                                 </strong>
-                                <Badge tone={isCreate ? "green" : ov.op === "DELETE" ? "red" : "amber"} mono>
-                                  {ov.op}
-                                </Badge>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {isDraftOv && <Badge tone="amber">{t("graph.draftBadge")}</Badge>}
+                                  <Badge tone={isCreate ? "green" : ov.op === "DELETE" ? "red" : "amber"}>
+                                    {isCreate ? t("graph.legendCreate") : ov.op === "DELETE" ? t("graph.legendDelete") : t("graph.legendModify")}
+                                  </Badge>
+                                </div>
                               </div>
-                              <div className="flex flex-col gap-1 font-mono-num text-[11px]">
-                                {deltaEntries.slice(0, 6).map(([k, v]) => (
-                                  <div key={k} className="flex items-baseline justify-between gap-2">
-                                    <span style={{ color: "var(--text-muted)" }}>{k}</span>
-                                    <span className="truncate text-right" style={{ color: "var(--text-primary)" }}>
-                                      {!isCreate && baseObj?.properties?.[k] !== undefined && (
-                                        <span className="line-through opacity-60 mr-1.5">{formatVal(baseObj.properties[k])}</span>
-                                      )}
-                                      <strong>{formatVal(v)}</strong>
-                                    </span>
-                                  </div>
-                                ))}
+                              <div className="flex flex-col gap-1 text-[11px]">
+                                {deltaEntries.slice(0, 6).map(([k, v]) => {
+                                  const prop = ot?.properties[k];
+                                  const propLabel = resolveLabel(prop, locale, k);
+                                  const vRes = resolveEnumLabel(v, prop, ontology, locale);
+                                  const bRes = resolveEnumLabel(baseObj?.properties?.[k], prop, ontology, locale);
+                                  return (
+                                    <div key={k} className="flex items-baseline justify-between gap-2">
+                                      <span style={{ color: "var(--text-muted)" }} title={k}>{propLabel}</span>
+                                      <span className="font-mono-num truncate text-right" style={{ color: "var(--text-primary)" }}>
+                                        {!isCreate && baseObj?.properties?.[k] !== undefined && (
+                                          <span className="line-through opacity-60 mr-1.5">
+                                            {bRes.isLocalized ? bRes.label : formatVal(baseObj.properties[k])}
+                                          </span>
+                                        )}
+                                        <strong>{vRes.isLocalized ? vRes.label : formatVal(v)}</strong>
+                                      </span>
+                                    </div>
+                                  );
+                                })}
                                 {deltaEntries.length > 6 && (
                                   <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-                                    … 其余 {deltaEntries.length - 6} 个字段
+                                    {t("graph.diffMoreFields", { count: deltaEntries.length - 6 })}
                                   </div>
                                 )}
                               </div>
@@ -1181,12 +1276,12 @@ function VertexScenarioInner({
                 <div className="flex flex-col gap-3">
                   <Callout tone={selectedScnId ? "warning" : "info"}>
                     {selectedScnId
-                      ? `写动作将安全隔离写入 CoW 沙箱 (${selectedScnId.slice(0, 14)})，不会直接污染主干。`
-                      : "当前未选中沙箱，提交执行将直接作用于生产主干（建议先新建 CoW 沙箱）。"}
+                      ? t("graph.simBannerIsolated", { id: selectedScnId.slice(0, 14) })
+                      : t("graph.simBannerMain")}
                   </Callout>
 
                   <div>
-                    <FieldLabel>选择写动作契约</FieldLabel>
+                    <FieldLabel>{t("graph.simChooseAction")}</FieldLabel>
                     <Select
                       value={selectedAction}
                       onChange={(e) => {
@@ -1199,7 +1294,7 @@ function VertexScenarioInner({
                     >
                       {actions.map((a) => (
                         <option key={a.apiName} value={a.apiName}>
-                          {a.apiName} {a.displayName ? `· ${a.displayName}` : ""}
+                          {resolveLabel(a, locale, a.apiName)} ({a.apiName})
                         </option>
                       ))}
                     </Select>
@@ -1211,19 +1306,42 @@ function VertexScenarioInner({
                         (pk) => {
                           const p = ontology.actionTypes[selectedAction].parameters[pk];
                           if (!p) return null;
+                          const enumVals = enumOptionsForParam(p, ontology);
                           return (
                             <div key={pk}>
                               <FieldLabel required={p.required}>
-                                <span className="font-mono-num">{p.apiName}</span>{" "}
-                                <span className="font-normal opacity-75">
+                                <span>{resolveLabel(p, locale, p.apiName)}</span>{" "}
+                                <span className="font-mono-num font-normal opacity-70 text-[11px]">
                                   ({p.type.kind === "scalar" ? p.type.base : p.type.objectType})
                                 </span>
                               </FieldLabel>
-                              <Input
-                                value={paramValues[pk] ?? ""}
-                                onChange={(e) => setParamValues((prev) => ({ ...prev, [pk]: e.target.value }))}
-                                className="w-full font-mono-num"
-                              />
+                              {enumVals ? (
+                                <Select
+                                  value={paramValues[pk] ?? ""}
+                                  onChange={(e) => setParamValues((prev) => ({ ...prev, [pk]: e.target.value }))}
+                                  className="w-full"
+                                >
+                                  <option value="">—</option>
+                                  {enumVals.map((ev) => (
+                                    <option key={ev} value={ev}>
+                                      {resolveEnumLabel(ev, undefined, ontology, locale).label} ({ev})
+                                    </option>
+                                  ))}
+                                </Select>
+                              ) : (
+                                <Input
+                                  value={paramValues[pk] ?? ""}
+                                  onChange={(e) => setParamValues((prev) => ({ ...prev, [pk]: e.target.value }))}
+                                  className="w-full font-mono-num"
+                                  placeholder={
+                                    p.default !== undefined && p.default !== null
+                                      ? String(p.default)
+                                      : !p.required
+                                        ? t("explorer.actionAutoHint")
+                                        : ""
+                                  }
+                                />
+                              )}
                             </div>
                           );
                         },
@@ -1231,14 +1349,22 @@ function VertexScenarioInner({
 
                       {actionErr && <Callout tone="danger">{actionErr}</Callout>}
                       {actionResult && (
-                        <Callout tone="success" title={`状态: ${actionResult.status}`}>
-                          Action RID: <span className="font-mono-num">{actionResult.actionRid || "预校验"}</span>
+                        <Callout tone="success" title={t("graph.simResultStatus", { status: actionResult.status })}>
+                          {(actionResult.edits?.created?.length ?? 0) > 0 ? (
+                            <span className="font-mono-num">
+                              {t("explorer.actionSuccessCreated", {
+                                pks: actionResult.edits!.created.map((c) => c.pk).join(", "),
+                              })}
+                            </span>
+                          ) : (
+                            <span className="font-mono-num">{actionResult.actionRid || t("graph.simBtnValidate")}</span>
+                          )}
                         </Callout>
                       )}
 
                       <div className="flex gap-2 pt-1">
                         <Button loading={submitting} className="flex-1" onClick={() => void handleSimulateAction("validate")}>
-                          预校验
+                          {t("graph.simBtnValidate")}
                         </Button>
                         <Button
                           variant="primary"
@@ -1247,7 +1373,7 @@ function VertexScenarioInner({
                           className="flex-1"
                           onClick={() => void handleSimulateAction("apply")}
                         >
-                          {selectedScnId ? "沙箱仿真执行" : "主干执行"}
+                          {selectedScnId ? t("graph.simBtnApplyScenario") : t("graph.simBtnApplyMain")}
                         </Button>
                       </div>
                     </div>
@@ -1258,7 +1384,7 @@ function VertexScenarioInner({
               {rightTab === "list" && (
                 <div className="flex flex-col gap-2">
                   {scenarios.length === 0 ? (
-                    <EmptyState title="暂无 CoW 沙箱" />
+                    <EmptyState title={t("graph.listEmpty")} />
                   ) : (
                     scenarios.map((s) => {
                       const active = s.scenarioId === selectedScnId;
@@ -1278,12 +1404,12 @@ function VertexScenarioInner({
                         >
                           <div className="flex items-center justify-between gap-2">
                             <strong className="text-[12.5px] truncate">{s.name}</strong>
-                            <Badge tone={scenarioStatusTone(s.status)} mono>
-                              {s.status}
+                            <Badge tone={scenarioStatusTone(s.status)}>
+                              {statusText(s.status)}
                             </Badge>
                           </div>
                           <div className="font-mono-num text-[11px] mt-1" style={{ color: "var(--text-muted)" }}>
-                            {s.createdBy} · 基线 v{s.baseOntologyVersion}
+                            {t("graph.listItemMeta", { creator: s.createdBy, version: s.baseOntologyVersion })}
                           </div>
                         </div>
                       );
@@ -1300,33 +1426,33 @@ function VertexScenarioInner({
       <Modal
         open={createOpen}
         onClose={() => setCreateOpen(false)}
-        title="新建 Copy-on-Write 推演沙箱"
-        subtitle={`基于当前主干本体 ${ontology.apiName} (v${ontology.version}) 创建独立隔离写入空间`}
+        title={t("graph.createModalTitle")}
+        subtitle={t("graph.createModalSubtitle", { name: ontDisplayName, version: ontology.version })}
         footer={
           <>
-            <Button onClick={() => setCreateOpen(false)}>取消</Button>
+            <Button onClick={() => setCreateOpen(false)}>{t("common.cancel")}</Button>
             <Button variant="primary" onClick={() => void handleCreateScenario()}>
-              创建并激活沙箱
+              {t("graph.btnCreateAndActivate")}
             </Button>
           </>
         }
       >
         <div className="flex flex-col gap-3">
           <div>
-            <FieldLabel required>沙箱名称</FieldLabel>
+            <FieldLabel required>{t("graph.scenarioNameLabel")}</FieldLabel>
             <Input
               value={newScnName}
               onChange={(e) => setNewScnName(e.target.value)}
-              placeholder="例如：新加坡港口拥堵应急改道方案"
+              placeholder={t("graph.scenarioNamePlaceholder")}
               className="w-full"
             />
           </div>
           <div>
-            <FieldLabel>业务推演说明</FieldLabel>
+            <FieldLabel>{t("graph.scenarioDescLabel")}</FieldLabel>
             <Input
               value={newScnDesc}
               onChange={(e) => setNewScnDesc(e.target.value)}
-              placeholder="描述本次隔离修改的业务目标与预期指标影响..."
+              placeholder={t("graph.scenarioDescPlaceholder")}
               className="w-full"
             />
           </div>

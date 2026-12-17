@@ -25,6 +25,9 @@ func SetExprHooks(bc BoolCompiler, tc TemplateChecker) {
 }
 
 type rawActionParam struct {
+	DisplayName string      `yaml:"displayName"`
+	Description string      `yaml:"description"`
+	I18n        I18nMap     `yaml:"i18n"`
 	Type        string      `yaml:"type"`
 	Required    bool        `yaml:"required"`
 	Default     any         `yaml:"default"`
@@ -60,6 +63,7 @@ type rawActionType struct {
 	APIName            string                     `yaml:"apiName"`
 	DisplayName        string                     `yaml:"displayName"`
 	Description        string                     `yaml:"description"`
+	I18n               I18nMap                    `yaml:"i18n"`
 	Parameters         map[string]*rawActionParam `yaml:"parameters"`
 	SubmissionCriteria []Criterion                `yaml:"submissionCriteria"`
 	Rules              []rawRule                  `yaml:"rules"`
@@ -86,7 +90,7 @@ func paramRef(s string) string {
 func (c *compiler) compileActionType(l located[rawActionType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "actionTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "parameters",
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "parameters",
 		"submissionCriteria", "rules", "function", "sideEffects", "permission", "ai", "actionLog")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "action type apiName %q must match %s", r.APIName, reMemberName)
@@ -96,7 +100,7 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 		return
 	}
 	at := &ActionType{
-		APIName: r.APIName, DisplayName: r.DisplayName, Description: r.Description,
+		APIName: r.APIName, DisplayName: r.DisplayName, Description: r.Description, I18n: r.I18n,
 		Parameters: map[string]*ActionParam{}, SubmissionCriteria: r.SubmissionCriteria,
 		Function: r.Function, Permission: r.Permission, AI: r.AI, ActionLog: r.ActionLog, Pos: posOf(f, n),
 	}
@@ -183,7 +187,8 @@ func (c *compiler) compileActionParams(f string, n *yaml.Node, p string, at *Act
 			c.errf("AT002", posOf(f, e.val), pp, "parameter %q must be a mapping with a type", name)
 			continue
 		}
-		ap := &ActionParam{APIName: name, Required: rp.Required, Default: rp.Default,
+		ap := &ActionParam{APIName: name, DisplayName: rp.DisplayName, Description: rp.Description, I18n: rp.I18n,
+			Required: rp.Required, Default: rp.Default,
 			ValueType: rp.ValueType, Constraints: rp.Constraints, Pos: posOf(f, e.key)}
 		ap.Type = c.parseParamType(f, e.val, pp, rp.Type)
 		if ap.Type.Kind == KindPrimitive && ap.ValueType != "" {
@@ -279,7 +284,17 @@ func (c *compiler) compileActionRules(f string, n *yaml.Node, p string, at *Acti
 		if forCreate {
 			for _, name := range ot.PropertyOrder {
 				pr := ot.Properties[name]
-				if (pr.Required || name == ot.PrimaryKey) && !assigned[name] {
+				if assigned[name] {
+					continue
+				}
+				// Auto-generated primary keys and codeRule properties may be omitted in createObject.
+				if name == ot.PrimaryKey && ot.PrimaryKeyStrategy.IsAuto() {
+					continue
+				}
+				if pr.CodeRule != "" {
+					continue
+				}
+				if pr.Required || name == ot.PrimaryKey {
 					c.errf("AT006", posOf(f, n), ppath, "createObject must set required property %q", name)
 				}
 			}
@@ -564,7 +579,7 @@ func (c *compiler) migrationProblem(m Migration) string {
 // literalFits reports whether a YAML literal can be stored in a property of type base.
 func literalFits(base BaseType, v any) bool {
 	switch base {
-	case TString, TAttachment, TDate, TTimestamp:
+	case TString, TUUID, TAttachment, TDate, TTimestamp:
 		_, ok := v.(string)
 		return ok
 	case TInteger, TLong:

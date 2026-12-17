@@ -1,23 +1,61 @@
 objectType:
   apiName: Warehouse
-  displayName: Distribution Warehouse
+  displayName: 分拨仓库
+  description: 区域物流枢纽与备品备件分拨中心，支持跨仓调拨与在库总量聚合
+  i18n:
+    zh-CN:
+      displayName: 分拨仓库
+      description: 区域物流枢纽与备品备件分拨中心，支持跨仓调拨与在库总量聚合
+    en-US:
+      displayName: Distribution Warehouse
+      description: Regional fulfillment hub managing backup inventory, capacity, and cross-warehouse reallocation
   primaryKey: warehouseId
   titleProperty: facilityName
   implements: [GeoLocated, SupplyFacility]
   properties:
-    warehouseId:      { type: string, required: true }
-    facilityName:     { type: string, required: true }
-    region:           { sharedProperty: operationalRegion, required: true }
-    country:          { type: string, required: true }
-    city:             { type: string, required: true }
-    location:         { sharedProperty: geoLocation }
-    status:           { type: string, valueType: FacilityStatus, required: true }
-    capacitySqft:     { type: integer, constraints: { min: 0 } }
-    hubTier:          { type: string }
-    managerEmail:     { type: string, sensitivity: INTERNAL }
-    operatingCostUsd: { sharedProperty: financialAmountUsd }
+    warehouseId:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 仓库编码 }, en-US: { displayName: Warehouse ID } }
+    facilityName:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 仓库名称 }, en-US: { displayName: Facility Name } }
+    region:
+      sharedProperty: operationalRegion
+      required: true
+    country:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 国家/地区 }, en-US: { displayName: Country } }
+    city:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 所在城市 }, en-US: { displayName: City } }
+    location:
+      sharedProperty: geoLocation
+    status:
+      type: string
+      valueType: FacilityStatus
+      required: true
+      i18n: { zh-CN: { displayName: 运行状态 }, en-US: { displayName: Facility Status } }
+    capacitySqft:
+      type: integer
+      constraints: { min: 0 }
+      i18n: { zh-CN: { displayName: 库容面积 (平方英尺) }, en-US: { displayName: Capacity (sqft) } }
+    hubTier:
+      type: string
+      i18n: { zh-CN: { displayName: 枢纽级别 }, en-US: { displayName: Hub Tier } }
+    managerEmail:
+      type: string
+      sensitivity: INTERNAL
+      i18n: { zh-CN: { displayName: 仓库负责人邮箱 }, en-US: { displayName: Manager Email } }
+    operatingCostUsd:
+      sharedProperty: financialAmountUsd
+      i18n: { zh-CN: { displayName: 运营成本 (USD) }, en-US: { displayName: Operating Cost (USD) } }
     totalOnHandUnits:
       type: long
+      i18n: { zh-CN: { displayName: 在库总件数 }, en-US: { displayName: Total On-Hand Units } }
       derived:
         aggregate:
           link: inventoryPositions

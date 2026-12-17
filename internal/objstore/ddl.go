@@ -57,6 +57,8 @@ func PGType(t spec.TypeRef) (string, error) {
 	switch t.Base {
 	case spec.TString, spec.TAttachment:
 		return "TEXT", nil
+	case spec.TUUID:
+		return "UUID", nil
 	case spec.TInteger:
 		return "INTEGER", nil
 	case spec.TLong:
@@ -93,7 +95,15 @@ func LinkTableName(lt *spec.LinkType) string {
 func isManyToMany(lt *spec.LinkType) bool { return lt.JoinTable != nil }
 
 func indexName(table, col string) string {
-	name := "ix_" + table + "_" + col
+	return namedIndex("ix", table, col)
+}
+
+func uniqueIndexName(table, col string) string {
+	return namedIndex("ux", table, col)
+}
+
+func namedIndex(prefix, table, col string) string {
+	name := prefix + "_" + table + "_" + col
 	if len(name) <= maxIdentLen {
 		return name
 	}
@@ -226,6 +236,7 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 	}
 	var stmts []string
 	var spatialIndexes []string
+	var uniqueIndexes []string
 	needsPostGIS := false
 	for _, name := range sortedKeys(new.ObjectTypes) {
 		ot := new.ObjectTypes[name]
@@ -233,12 +244,20 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 			continue
 		}
 		for _, pn := range ot.PropertyOrder {
-			if p := ot.Properties[pn]; p != nil && Stored(p) && p.Type.Base == spec.TGeoPoint {
+			p := ot.Properties[pn]
+			if p == nil || !Stored(p) {
+				continue
+			}
+			_, tbl := splitTable(ot.TableName)
+			col := ColumnName(p)
+			if p.Type.Base == spec.TGeoPoint {
 				needsPostGIS = true
-				_, tbl := splitTable(ot.TableName)
-				col := ColumnName(p)
 				spatialIndexes = append(spatialIndexes, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s USING GIST (%s)",
 					ident(indexName(tbl, col+"_gist")), tableIdent(ot.TableName), ident(col)))
+			}
+			if (p.Unique || p.CodeRule != "") && p.APIName != ot.PrimaryKey {
+				uniqueIndexes = append(uniqueIndexes, fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS %s ON %s (%s) WHERE NOT "_deleted"`,
+					ident(uniqueIndexName(tbl, col)), tableIdent(ot.TableName), ident(col)))
 			}
 		}
 	}
@@ -310,6 +329,7 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 		return nil, err
 	}
 	stmts = append(stmts, spatialIndexes...)
+	stmts = append(stmts, uniqueIndexes...)
 	return append(stmts, links...), nil
 }
 

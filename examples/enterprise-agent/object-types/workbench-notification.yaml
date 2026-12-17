@@ -1,18 +1,18 @@
 objectType:
   apiName: WorkbenchNotification
-  displayName: 站内通知消息 (02/U19/T17)
+  displayName: 站内通知消息
   primaryKey: noticeId
   titleProperty: title
   properties:
-    noticeId:    { type: string, required: true }
-    recipientId: { type: string, required: true }
-    category:    { type: string, required: true, constraints: { enum: [TASK_DONE, TASK_FAILED, COLLAB_ASSIGNED, RETURNED, KNOWLEDGE_EXPIRING, RETENTION_REMINDER] } }
-    title:       { type: string, required: true }
-    body:        { type: string, required: true }
-    targetType:  { type: string, required: true }
-    targetPk:    { type: string, required: true }
-    isRead:      { type: boolean, required: true }
-    createdAt:   { type: string }
+    noticeId: {type: string, required: true, i18n: {zh-CN: {displayName: 消息编号}, en-US: {displayName: Notification ID}}}
+    recipientId: {type: string, required: true, i18n: {zh-CN: {displayName: 接收人}, en-US: {displayName: Recipient ID}}}
+    category: {type: string, required: true, constraints: {enum: [TASK_DONE, TASK_FAILED, COLLAB_ASSIGNED, RETURNED, KNOWLEDGE_EXPIRING, RETENTION_REMINDER]}, i18n: {zh-CN: {displayName: 分类}, en-US: {displayName: Category}}}
+    title: {type: string, required: true, i18n: {zh-CN: {displayName: 标题}, en-US: {displayName: Title}}}
+    body: {type: string, required: true, i18n: {zh-CN: {displayName: 消息正文}, en-US: {displayName: Body}}}
+    targetType: {type: string, required: true}
+    targetPk: {type: string, required: true}
+    isRead: {type: boolean, required: true, i18n: {zh-CN: {displayName: 是否已读}, en-US: {displayName: Is Read}}}
+    createdAt: {type: string, i18n: {zh-CN: {displayName: 创建时间}, en-US: {displayName: Created At}}}
   datasource:
     connector: workbench_db
     table: public.ea_notifications
@@ -20,4 +20,12 @@ objectType:
   authz:
     fgaType: wb_notice
     tuples:
-      - { relation: recipient, target: "user:{{recipientId}}" }
+      - {relation: recipient, target: "user:{{recipientId}}"}
+  description: 任务完成、协办指派、知识临期与保留期清理提醒
+  i18n:
+    zh-CN:
+      displayName: 站内通知消息
+      description: 任务完成、协办指派、知识临期与保留期清理提醒
+    en-US:
+      displayName: Workbench Notification
+      description: In-app notifications for task completion, collaboration, and expiry alerts

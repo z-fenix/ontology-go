@@ -9,6 +9,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/spec"
@@ -22,11 +23,15 @@ type Handler struct {
 	ownerGroups []string
 	// dropEditsGroups, when set, may confirm dropAllEdits migrations (see SetDropEditsGroups).
 	dropEditsGroups []string
+	codeGen         *idgen.Engine
 }
 
 // SetDropEditsGroups restricts confirming dropAllEdits migrations (which discard user edits) to
 // members of groups, on top of the owner groups needed to publish at all. Empty: any publisher.
 func (h *Handler) SetDropEditsGroups(groups []string) { h.dropEditsGroups = groups }
+
+// SetCodeEngine attaches the business code rule engine powering /code-rules endpoints.
+func (h *Handler) SetCodeEngine(eng *idgen.Engine) { h.codeGen = eng }
 
 // NewHandler builds the OMS handler. Every /api/v1 call must authenticate; publishing and
 // activating versions additionally require membership in one of ownerGroups. An empty
@@ -75,6 +80,10 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/runtimes", h.listOntologyRuntimes)
 		r.Put("/runtimes/{name}", h.requireOwner(h.upsertRuntime))
 		r.Delete("/runtimes/{name}", h.requireOwner(h.deleteRuntime))
+		r.Get("/code-rules", h.listCodeRules)
+		r.Put("/code-rules/{rule}", h.requireOwner(h.upsertCodeRule))
+		r.Post("/code-rules/{rule}/preview", h.previewCodeRule)
+		r.Post("/code-rules/{rule}/allocate", h.requireOwner(h.allocateCodeRule))
 		r.Post("/versions", h.requireOwner(h.publish))
 		r.Get("/versions", h.listVersions)
 		r.Get("/versions/{v}", h.getVersion)

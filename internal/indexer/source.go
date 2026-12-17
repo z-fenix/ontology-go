@@ -107,7 +107,7 @@ func (p *sourcePlan) selectList() string {
 	for _, c := range p.columns {
 		expr := ident(c.col)
 		switch c.base {
-		case spec.TDecimal, spec.TDate:
+		case spec.TUUID, spec.TDecimal, spec.TDate:
 			expr += "::text"
 		case spec.TInteger, spec.TLong:
 			expr += "::bigint"

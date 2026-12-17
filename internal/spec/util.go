@@ -11,6 +11,7 @@ import (
 var (
 	reTypeName     = regexp.MustCompile(`^[A-Z][A-Za-z0-9]{1,63}$`)
 	reMemberName   = regexp.MustCompile(`^[a-z][A-Za-z0-9]{1,63}$`)
+	reCodeRuleName = regexp.MustCompile(`^[a-z][A-Za-z0-9_-]{1,63}$`)
 	reOntologyName = regexp.MustCompile(`^[a-z][a-z0-9_]{1,63}$`)
 	reTemplate     = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}`)
 )

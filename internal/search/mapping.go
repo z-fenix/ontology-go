@@ -98,6 +98,8 @@ func BuildMapping(ot *spec.ObjectType, embedderDim int) (settings, mappings map[
 				"method": map[string]any{"name": "hnsw", "engine": "lucene", "space_type": "cosinesimil"},
 			}
 			hasVector = true
+		case spec.TUUID:
+			props[col] = map[string]any{"type": "keyword", "ignore_above": 128}
 		case spec.TString, spec.TAttachment:
 			if texts[name] {
 				props[col] = map[string]any{
@@ -136,7 +138,7 @@ func buildStructMapping(fields map[string]*spec.StructField) map[string]any {
 	props := map[string]any{}
 	for name, sf := range fields {
 		switch sf.Type.Base {
-		case spec.TString, spec.TAttachment:
+		case spec.TString, spec.TUUID, spec.TAttachment:
 			props[name] = map[string]any{"type": "keyword", "ignore_above": 1024}
 		case spec.TInteger, spec.TLong:
 			props[name] = map[string]any{"type": "long"}

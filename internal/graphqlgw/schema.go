@@ -1088,7 +1088,7 @@ func scalarFor(b spec.BaseType) gql.Input {
 		return gql.Float
 	case spec.TBoolean:
 		return gql.Boolean
-	case spec.TString, spec.TAttachment, spec.TDecimal, spec.TDate, spec.TTimestamp:
+	case spec.TString, spec.TUUID, spec.TAttachment, spec.TDecimal, spec.TDate, spec.TTimestamp:
 		return gql.String
 	}
 	return jsonScalar

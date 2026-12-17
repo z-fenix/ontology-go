@@ -1,26 +1,74 @@
 objectType:
   apiName: SupplyOrder
-  displayName: Supply Order
+  displayName: 供应订单
+  description: 制造工厂物料保供需求订单，跟踪缺货风险评分、优先级与交付状态
+  i18n:
+    zh-CN:
+      displayName: 供应订单
+      description: 制造工厂物料保供需求订单，跟踪缺货风险评分、优先级与交付状态
+    en-US:
+      displayName: Supply Order
+      description: Factory material fulfillment order tracking shortage risk, priority, and delivery status
   primaryKey: orderId
+  primaryKeyStrategy:
+    strategy: codeRule
+    codeRule: supplyOrderCode
   titleProperty: orderNumber
   properties:
-    orderId:           { type: string, required: true }
-    orderNumber:       { type: string, required: true }
-    customerName:      { type: string, required: true }
-    plantId:           { type: string, required: true }
-    materialId:        { type: string, required: true }
-    requestedQty:      { type: integer, required: true, constraints: { min: 1 } }
-    requestedDate:     { type: date }
-    priority:          { type: string, valueType: OrderPriority, required: true }
-    status:            { type: string, valueType: OrderStatus, required: true }
-    shortageRiskScore: { type: integer, constraints: { min: 0, max: 100 } }
-    totalValueUsd:     { sharedProperty: financialAmountUsd }
+    orderId:
+      type: string
+      required: true
+      codeRule: supplyOrderCode
+      i18n: { zh-CN: { displayName: 订单主键 }, en-US: { displayName: Order ID } }
+    orderNumber:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 供应订单号 }, en-US: { displayName: Order Number } }
+    customerName:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 客户 / 事业部 }, en-US: { displayName: Customer } }
+    plantId:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 需求工厂 }, en-US: { displayName: Plant ID } }
+    materialId:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 需求物料 }, en-US: { displayName: Material ID } }
+    requestedQty:
+      type: integer
+      required: true
+      constraints: { min: 1 }
+      i18n: { zh-CN: { displayName: 需求数量 }, en-US: { displayName: Requested Qty } }
+    requestedDate:
+      type: date
+      i18n: { zh-CN: { displayName: 期望到货日 }, en-US: { displayName: Requested Date } }
+    priority:
+      type: string
+      valueType: OrderPriority
+      required: true
+      i18n: { zh-CN: { displayName: 优先级 }, en-US: { displayName: Priority } }
+    status:
+      type: string
+      valueType: OrderStatus
+      required: true
+      i18n: { zh-CN: { displayName: 订单状态 }, en-US: { displayName: Status } }
+    shortageRiskScore:
+      type: integer
+      constraints: { min: 0, max: 100 }
+      i18n: { zh-CN: { displayName: 断供风险评分 }, en-US: { displayName: Shortage Risk Score } }
+    totalValueUsd:
+      sharedProperty: financialAmountUsd
+      i18n: { zh-CN: { displayName: 订单总金额 (USD) }, en-US: { displayName: Total Value (USD) } }
     plantName:
       type: string
+      i18n: { zh-CN: { displayName: 工厂名称 }, en-US: { displayName: Plant Name } }
       derived:
         select: { link: plant, property: facilityName }
     materialName:
       type: string
+      i18n: { zh-CN: { displayName: 物料名称 }, en-US: { displayName: Material Name } }
       derived:
         select: { link: material, property: materialName }
   datasource:

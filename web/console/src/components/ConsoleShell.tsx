@@ -3,6 +3,7 @@ import {
   Database,
   ExternalLink,
   GitBranch,
+  Globe,
   Layers,
   LayoutGrid,
   LogIn,
@@ -17,8 +18,11 @@ import {
   UserCheck,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
 import type { SessionConfig } from "../api";
 import { Badge, Button, useTheme } from "../design-system";
+import { getCurrentLocale, setAppLocale } from "../i18n";
+import { resolveLabel, resolveOntologyName, resolveSensitivityLabel } from "../i18n/ontology";
 import { IAM_PUBLIC_URL } from "../oidc";
 import type { CompiledOntology, OntologySummary, ScenarioMeta } from "../types";
 
@@ -33,28 +37,28 @@ export type ConsolePageKey =
 
 interface NavMeta {
   key: ConsolePageKey;
-  domain: string;
-  label: string;
-  desc: string;
+  domainKey: "groupOverview" | "groupModeling" | "groupStudio";
+  labelKey: string;
+  descKey: string;
   icon: ReactNode;
 }
 
 const NAV_ITEMS: NavMeta[] = [
-  { key: "overview", domain: "概览", label: "平台总览", desc: "多本体资产、服务健康与待审沙箱总览", icon: <LayoutGrid size={16} /> },
-  { key: "ontology-manager", domain: "本体与数据资产", label: "本体建模中心", desc: "对象契约、ER 拓扑与 GitOps 分支对比", icon: <Share2 size={16} /> },
-  { key: "object-explorer", domain: "本体与数据资产", label: "对象数据探索", desc: "多维检索、PostGIS 地图与 360° 对象抽屉", icon: <Database size={16} /> },
-  { key: "vertex", domain: "本体与数据资产", label: "关系图谱与沙箱", desc: "多跳关系拓扑与 CoW 隔离沙箱审批", icon: <GitBranch size={16} /> },
-  { key: "agent-studio", domain: "智能体与平台治理", label: "AIP 智能体工作室", desc: "受治理 AI 对话、工具轨迹与人工审批门禁", icon: <Sparkles size={16} /> },
-  { key: "iam-console", domain: "智能体与平台治理", label: "统一身份与权限", desc: "用户目录、组织树、OIDC 应用与 OpenFGA 调试器", icon: <ShieldCheck size={16} /> },
-  { key: "platform-monitor", domain: "智能体与平台治理", label: "平台运行监控", desc: "6 大核心服务探活、可插拔函数运行时与审计", icon: <Activity size={16} /> },
+  { key: "overview", domainKey: "groupOverview", labelKey: "nav.overview", descKey: "nav.overviewDesc", icon: <LayoutGrid size={16} /> },
+  { key: "ontology-manager", domainKey: "groupModeling", labelKey: "nav.ontology", descKey: "nav.ontologyDesc", icon: <Share2 size={16} /> },
+  { key: "object-explorer", domainKey: "groupModeling", labelKey: "nav.explorer", descKey: "nav.explorerDesc", icon: <Database size={16} /> },
+  { key: "vertex", domainKey: "groupModeling", labelKey: "nav.graph", descKey: "nav.graphDesc", icon: <GitBranch size={16} /> },
+  { key: "agent-studio", domainKey: "groupStudio", labelKey: "nav.agent", descKey: "nav.agentDesc", icon: <Sparkles size={16} /> },
+  { key: "iam-console", domainKey: "groupStudio", labelKey: "nav.iam", descKey: "nav.iamDesc", icon: <ShieldCheck size={16} /> },
+  { key: "platform-monitor", domainKey: "groupStudio", labelKey: "nav.monitor", descKey: "nav.monitorDesc", icon: <Activity size={16} /> },
 ];
 
 const DEMO_PERSONAS = [
-  { username: "alice", label: "Alice · 平台管理员", clearance: "TOP_SECRET" },
-  { username: "bob", label: "Bob · 供应链运营", clearance: "CONFIDENTIAL" },
-  { username: "finance_zhang", label: "张敏 · 财务审批", clearance: "CONFIDENTIAL" },
-  { username: "engineer_li", label: "李工 · 航材工程师", clearance: "INTERNAL" },
-  { username: "li_wen", label: "李文 · 企业工作台", clearance: "INTERNAL" },
+  { username: "alice", zh: "Alice · 平台管理员", en: "Alice · Platform Admin", clearance: "RESTRICTED" },
+  { username: "bob", zh: "Bob · 供应链运营", en: "Bob · Supply Chain Ops", clearance: "CONFIDENTIAL" },
+  { username: "finance_zhang", zh: "张敏 · 财务审批", en: "Zhang Min · Finance Approver", clearance: "CONFIDENTIAL" },
+  { username: "engineer_li", zh: "李工 · 航材工程师", en: "Engineer Li · MRO Specialist", clearance: "INTERNAL" },
+  { username: "li_wen", zh: "李文 · 企业工作台", en: "Li Wen · Workbench User", clearance: "INTERNAL" },
 ];
 
 export interface ConsoleShellProps {
@@ -100,6 +104,9 @@ export function ConsoleShell({
   onQuickSelectObjectType,
   children,
 }: ConsoleShellProps) {
+  const { t } = useTranslation();
+  const locale = getCurrentLocale();
+  const isEn = locale === "en-US";
   const { theme, toggleTheme } = useTheme();
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [cmdkQuery, setCmdkQuery] = useState("");
@@ -155,28 +162,31 @@ export function ConsoleShell({
     }> = [];
 
     for (const item of NAV_ITEMS) {
-      if (!q || item.label.toLowerCase().includes(q) || item.desc.toLowerCase().includes(q) || item.key.includes(q)) {
+      const lbl = t(item.labelKey);
+      const desc = t(item.descKey);
+      if (!q || lbl.toLowerCase().includes(q) || desc.toLowerCase().includes(q) || item.key.includes(q)) {
         entries.push({
           id: `page:${item.key}`,
-          group: "页面导航",
-          badge: "页面",
+          group: t("nav.commandHintNavigate"),
+          badge: isEn ? "Page" : "页面",
           badgeTone: "blue",
-          title: item.label,
-          subtitle: item.desc,
+          title: lbl,
+          subtitle: desc,
           run: () => onSelectPage(item.key),
         });
       }
     }
 
     for (const ont of ontologies) {
-      if (!q || ont.apiName.toLowerCase().includes(q) || (ont.displayName || "").toLowerCase().includes(q)) {
+      const display = resolveOntologyName(ont.apiName, ont.displayName, compiled?.apiName === ont.apiName ? compiled.i18n : undefined, locale);
+      if (!q || ont.apiName.toLowerCase().includes(q) || display.toLowerCase().includes(q)) {
         entries.push({
           id: `ont:${ont.apiName}`,
-          group: "切换本体域",
+          group: t("nav.commandHintOntology"),
           badge: `v${ont.activeVersion ?? "?"}`,
           badgeTone: "ai",
-          title: ont.displayName || ont.apiName,
-          subtitle: `切换当前控制台治理域至 ${ont.apiName}`,
+          title: display,
+          subtitle: isEn ? `Switch workspace domain to ${ont.apiName}` : `切换当前控制台治理域至 ${ont.apiName}`,
           run: () => onUpdateSession({ ...session, ontology: ont.apiName, scenarioId: "" }),
         });
       }
@@ -184,14 +194,16 @@ export function ConsoleShell({
 
     if (compiled) {
       for (const ot of Object.values(compiled.objectTypes)) {
-        if (!q || ot.apiName.toLowerCase().includes(q) || (ot.displayName || "").toLowerCase().includes(q)) {
+        if (ot.virtual) continue;
+        const lbl = resolveLabel(ot, locale, ot.apiName);
+        if (!q || ot.apiName.toLowerCase().includes(q) || lbl.toLowerCase().includes(q)) {
           entries.push({
             id: `ot:${ot.apiName}`,
-            group: "对象类型检索",
-            badge: "对象",
+            group: t("nav.commandHintObject"),
+            badge: isEn ? "Object" : "对象",
             badgeTone: "green",
-            title: ot.apiName,
-            subtitle: `${ot.displayName || ot.apiName} · 主键 ${ot.primaryKey} · 在数据探索中打开`,
+            title: lbl,
+            subtitle: isEn ? `${ot.apiName} · PK ${ot.primaryKey}` : `${ot.apiName} · 主键 ${ot.primaryKey} · 在数据浏览器打开`,
             run: () => {
               onQuickSelectObjectType?.(ot.apiName);
               onSelectPage("object-explorer");
@@ -201,43 +213,62 @@ export function ConsoleShell({
       }
     }
 
+    if (!q || "language lang 中文 english 切换语言".includes(q)) {
+      entries.push({
+        id: "cmd:lang",
+        group: isEn ? "System" : "系统指令",
+        badge: isEn ? "中文" : "EN",
+        badgeTone: "blue",
+        title: isEn ? "Switch Language to 简体中文" : "Switch Language to English (en-US)",
+        subtitle: isEn ? "Live bilingual toggle for console & ontology metadata" : "实时切换控制台与本体元数据语言并同步后端请求头",
+        run: () => setAppLocale(isEn ? "zh-CN" : "en-US"),
+      });
+    }
+
     if (!q || "深色浅色主题theme dark light".includes(q)) {
       entries.push({
         id: "cmd:theme",
-        group: "系统指令",
-        badge: "主题",
+        group: isEn ? "System" : "系统指令",
+        badge: isEn ? "Theme" : "主题",
         badgeTone: "neutral",
-        title: theme === "dark" ? "切换至浅色模式 (Slate & Cobalt)" : "切换至深色模式 (Deep Slate)",
-        subtitle: "实时切换控制台视觉主题并记住偏好",
+        title: theme === "dark" ? (isEn ? "Switch to Light Theme" : "切换至浅色主题") : isEn ? "Switch to Dark Theme" : "切换至深色主题",
+        subtitle: isEn ? "Toggle console appearance and remember preference" : "实时切换控制台视觉主题并记住偏好",
         run: toggleTheme,
       });
     }
 
-    if (!q || "sso iam 账户登录8087".includes(q)) {
+    if (!q || "sso iam 账户登录8087 account".includes(q)) {
       entries.push({
         id: "cmd:sso",
-        group: "系统指令",
+        group: isEn ? "System" : "系统指令",
         badge: "SSO",
         badgeTone: "amber",
-        title: "打开统一身份账户中心 (:8087)",
-        subtitle: "管理 OIDC 会话、MFA 绑定与个人访问令牌 (PAT)",
-        run: () => window.open(`${IAM_PUBLIC_URL}/account`, "_blank", "noopener,noreferrer"),
+        title: `${t("nav.accountCenter")} (:8087)`,
+        subtitle: isEn ? "Manage OIDC sessions, TOTP MFA, and Personal Access Tokens" : "管理 OIDC 会话、MFA 绑定与个人访问令牌",
+        run: () => window.open(`${IAM_PUBLIC_URL}/account?lang=${locale}`, "_blank", "noopener,noreferrer"),
       });
     }
 
     return entries.slice(0, 14);
-  }, [cmdkQuery, ontologies, compiled, session, theme, toggleTheme, onSelectPage, onUpdateSession, onQuickSelectObjectType]);
+  }, [cmdkQuery, ontologies, compiled, session, theme, toggleTheme, onSelectPage, onUpdateSession, onQuickSelectObjectType, t, locale, isEn]);
 
-  const domains = ["概览", "本体与数据资产", "智能体与平台治理"];
+  const domainKeys: Array<"groupOverview" | "groupModeling" | "groupStudio"> = [
+    "groupOverview",
+    "groupModeling",
+    "groupStudio",
+  ];
   const initials = (session.actor || "U").slice(0, 2).toUpperCase();
   const clearanceTone =
-    userClearance === "TOP_SECRET" ? "red" : userClearance === "CONFIDENTIAL" ? "amber" : "blue";
+    userClearance === "RESTRICTED" || userClearance === "TOP_SECRET"
+      ? "red"
+      : userClearance === "CONFIDENTIAL"
+        ? "amber"
+        : "blue";
+  const localizedClearance = resolveSensitivityLabel(userClearance || "INTERNAL", locale);
 
   return (
     <div className="flex h-screen overflow-hidden" style={{ background: "var(--bg-canvas)", color: "var(--text-primary)" }}>
-      {/* ====================================================================
-          LEFT SIDEBAR (232px Minimalist Light Blended)
-          ==================================================================== */}
+      {/* LEFT SIDEBAR */}
       <aside
         className="w-[232px] shrink-0 flex flex-col select-none"
         style={{ background: "var(--bg-sidebar)", borderRight: "1px solid var(--border-subtle)" }}
@@ -253,21 +284,23 @@ export function ConsoleShell({
             <Layers size={15} strokeWidth={2.2} />
           </div>
           <div className="min-w-0">
-            <div className="text-[14px] font-bold tracking-tight leading-tight truncate">Ontology 控制台</div>
+            <div className="text-[14px] font-bold tracking-tight leading-tight truncate">
+              {isEn ? "Ontology Console" : "Ontology 控制台"}
+            </div>
             <div className="text-[10.5px] font-mono-num truncate" style={{ color: "var(--text-muted)" }}>
-              ENTERPRISE OS · v1.0
+              {t("common.brandSub")} · v1.0
             </div>
           </div>
         </div>
 
         <nav className="flex-1 overflow-y-auto px-2.5 py-3 flex flex-col gap-4">
-          {domains.map((domain) => (
-            <div key={domain}>
+          {domainKeys.map((dk) => (
+            <div key={dk}>
               <div className="px-2.5 pb-1.5 text-[11px] font-semibold tracking-wide" style={{ color: "var(--text-faint)" }}>
-                {domain}
+                {t(`nav.${dk}`)}
               </div>
               <div className="flex flex-col gap-0.5">
-                {NAV_ITEMS.filter((n) => n.domain === domain).map((item) => {
+                {NAV_ITEMS.filter((n) => n.domainKey === dk).map((item) => {
                   const active = item.key === activePage;
                   return (
                     <button
@@ -292,7 +325,7 @@ export function ConsoleShell({
                       }
                     >
                       <span style={{ color: active ? "var(--accent)" : "var(--text-muted)" }}>{item.icon}</span>
-                      <span className="truncate">{item.label}</span>
+                      <span className="truncate">{t(item.labelKey)}</span>
                       {item.key === "vertex" && pendingApprovals > 0 && (
                         <span className="ml-auto">
                           <Badge tone="amber" mono className="px-1.5 py-0 text-[10.5px]">
@@ -326,14 +359,22 @@ export function ConsoleShell({
           >
             <div className="flex items-center gap-2 font-semibold" style={{ color: "var(--text-primary)" }}>
               <span className={`pulse-dot ${session.token ? "" : "pulse-dot-amber"}`} />
-              <span>{session.token ? "OpenFGA · OIDC 运行中" : "未登录 OIDC SSO"}</span>
+              <span>
+                {session.token
+                  ? isEn
+                    ? "OpenFGA · OIDC Online"
+                    : "OpenFGA · OIDC 运行中"
+                  : isEn
+                    ? "OIDC SSO Signed Out"
+                    : "未登录 OIDC SSO"}
+              </span>
             </div>
             <div className="mt-0.5 text-[10.5px] font-mono-num truncate" style={{ color: "var(--text-muted)" }}>
-              RS256 · 统一关系鉴权底座
+              {isEn ? "RS256 · Unified ReBAC Engine" : "RS256 · 统一关系鉴权底座"}
             </div>
           </div>
           <a
-            href={`${IAM_PUBLIC_URL}/account`}
+            href={`${IAM_PUBLIC_URL}/account?lang=${locale}`}
             target="_blank"
             rel="noreferrer"
             className="flex items-center justify-between rounded-[8px] border px-2.5 py-1.5 text-[12px] font-medium no-underline transition-colors"
@@ -343,87 +384,111 @@ export function ConsoleShell({
               color: "var(--text-secondary)",
             }}
           >
-            <span>统一身份账户中心 (:8087)</span>
+            <span>{t("nav.accountCenter")} (:8087)</span>
             <ExternalLink size={12} style={{ color: "var(--text-muted)" }} />
           </a>
         </div>
       </aside>
 
-      {/* ====================================================================
-          MAIN COLUMN (52px Topbar + Workspace)
-          ==================================================================== */}
+      {/* MAIN COLUMN */}
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
         <header
-          className="h-[52px] px-5 flex items-center justify-between gap-4 shrink-0"
+          className="h-[52px] px-4 flex items-center justify-between gap-2.5 shrink-0"
           style={{ background: "var(--bg-surface)", borderBottom: "1px solid var(--border-subtle)" }}
         >
           {/* Left: Breadcrumb + Ontology Switcher */}
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="flex items-center gap-1.5 text-[13px] whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
-              <span>{currentNav.domain}</span>
-              <span>/</span>
-              <strong className="font-semibold" style={{ color: "var(--text-primary)" }}>
-                {currentNav.label}
+          <div className="flex items-center gap-2 min-w-0 shrink">
+            <div className="flex items-center gap-1.5 text-[13px] min-w-0" style={{ color: "var(--text-muted)" }}>
+              <span className="hidden 2xl:inline shrink-0">{t(`nav.${currentNav.domainKey}`)}</span>
+              <span className="hidden 2xl:inline shrink-0">/</span>
+              <strong className="font-semibold truncate" style={{ color: "var(--text-primary)" }}>
+                {t(currentNav.labelKey)}
               </strong>
             </div>
 
             <div className="h-4 w-px shrink-0" style={{ background: "var(--border-subtle)" }} />
 
             <div
-              className="relative inline-flex items-center gap-2 h-[30px] px-2.5 rounded-[8px] border shrink-0 whitespace-nowrap"
+              className="relative inline-flex items-center gap-1.5 h-[30px] px-2 rounded-[8px] border shrink-0 whitespace-nowrap"
               style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
-              title="切换当前治理本体域"
+              title={t("nav.switchOntology")}
             >
               <span className="h-2 w-2 rounded-[2px] shrink-0" style={{ background: "var(--accent)" }} />
               <select
-                aria-label="切换本体域"
+                aria-label={t("nav.switchOntology")}
                 value={session.ontology}
                 onChange={(e) => onUpdateSession({ ...session, ontology: e.target.value, scenarioId: "" })}
-                className="bg-transparent border-0 outline-none text-[12px] font-semibold font-mono-num pr-1 cursor-pointer"
+                className="bg-transparent border-0 outline-none text-[12px] font-semibold pr-1 cursor-pointer max-w-[175px]"
                 style={{ color: "var(--text-primary)" }}
               >
                 {ontologies.length === 0 && (
                   <option value={session.ontology}>
-                    {session.ontology}
+                    {resolveOntologyName(session.ontology, compiled?.displayName, compiled?.i18n, locale)}
                     {compiled ? ` · v${compiled.version}` : ""}
                   </option>
                 )}
-                {ontologies.map((ont) => (
-                  <option key={ont.apiName} value={ont.apiName}>
-                    {ont.apiName} · v{ont.activeVersion ?? (compiled?.apiName === ont.apiName ? compiled.version : 1)}
-                  </option>
-                ))}
+                {ontologies.map((ont) => {
+                  const label = resolveOntologyName(
+                    ont.apiName,
+                    ont.displayName,
+                    compiled?.apiName === ont.apiName ? compiled.i18n : undefined,
+                    locale,
+                  );
+                  const ver = ont.activeVersion ?? (compiled?.apiName === ont.apiName ? compiled.version : 1);
+                  return (
+                    <option key={ont.apiName} value={ont.apiName}>
+                      {label} · v{ver}
+                    </option>
+                  );
+                })}
               </select>
             </div>
           </div>
 
-          {/* Center: ⌘K Command Palette Trigger */}
-          <button
-            type="button"
-            onClick={() => setCmdkOpen(true)}
-            className="hidden md:flex items-center gap-2 w-[300px] lg:w-[340px] h-8 px-2.5 rounded-[8px] border text-[12.5px] cursor-pointer transition-colors"
-            style={{
-              background: "var(--bg-surface-muted)",
-              borderColor: "var(--border-subtle)",
-              color: "var(--text-muted)",
-            }}
-          >
-            <Search size={14} />
-            <span className="truncate">搜索本体对象、页面、域或指令...</span>
-            <span
-              className="ml-auto rounded px-1.5 py-0.5 text-[10.5px] font-mono-num border"
-              style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+          {/* Center: Fluid ⌘K Command Palette Trigger on >= xl */}
+          <div className="hidden xl:flex flex-1 justify-center min-w-0 px-1">
+            <button
+              type="button"
+              onClick={() => setCmdkOpen(true)}
+              className="flex items-center gap-2 w-full max-w-[280px] min-w-[130px] h-8 px-2.5 rounded-[8px] border text-[12.5px] cursor-pointer transition-colors"
+              style={{
+                background: "var(--bg-surface-muted)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-muted)",
+              }}
             >
-              ⌘K
-            </span>
-          </button>
+              <Search size={14} className="shrink-0" />
+              <span className="truncate">{t("nav.searchPlaceholder")}</span>
+              <span
+                className="ml-auto shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-mono-num border"
+                style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+              >
+                ⌘K
+              </span>
+            </button>
+          </div>
 
-          {/* Right: Scenario Pill + Reload + Theme Toggle + User Popover */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Right: Compact ⌘K (< xl) + Scenario Pill + Lang Toggle + Reload + Theme + User Popover */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setCmdkOpen(true)}
+              title={`${t("common.search")} (⌘K)`}
+              className="flex xl:hidden items-center gap-1 h-8 px-2 rounded-[8px] border text-[12px] cursor-pointer transition-colors shrink-0"
+              style={{
+                background: "var(--bg-surface-muted)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-secondary)",
+              }}
+            >
+              <Search size={13} />
+              <span className="font-mono-num text-[10.5px]">⌘K</span>
+            </button>
+
             <button
               type="button"
               onClick={() => onSelectPage("vertex")}
-              className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-full border text-[12px] font-medium cursor-pointer transition-colors whitespace-nowrap"
+              className="hidden lg:inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-full border text-[12px] font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0"
               style={
                 activeScenario
                   ? {
@@ -438,19 +503,36 @@ export function ConsoleShell({
                       color: "var(--text-secondary)",
                     }
               }
-              title={activeScenario ? `当前隔离沙箱：${activeScenario.name}` : "当前处于主干生产环境"}
+              title={activeScenario ? `${t("common.scenarioTag")}: ${activeScenario.name}` : t("common.live")}
             >
               <span className={`pulse-dot ${activeScenario ? "pulse-dot-amber" : ""}`} />
-              <span className="max-w-[140px] truncate">
-                {activeScenario ? `沙箱: ${activeScenario.name}` : "主干生产 · Live"}
+              <span className="max-w-[110px] truncate">
+                {activeScenario ? `${t("common.scenarioTag")}: ${activeScenario.name}` : t("nav.branchMain")}
               </span>
+            </button>
+
+            {/* Compact Bilingual Toggle (中 / EN) */}
+            <button
+              type="button"
+              data-testid="lang-toggle"
+              onClick={() => setAppLocale(isEn ? "zh-CN" : "en-US")}
+              title={isEn ? t("common.switchToZh") : t("common.switchToEn")}
+              className="inline-flex items-center gap-1 h-8 px-2 rounded-[8px] border text-[11.5px] font-semibold cursor-pointer transition-colors shrink-0 whitespace-nowrap"
+              style={{
+                background: "var(--bg-surface)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-secondary)",
+              }}
+            >
+              <Globe size={13} style={{ color: "var(--accent)" }} />
+              <span className="font-mono-num">{isEn ? "EN" : "中"}</span>
             </button>
 
             <button
               type="button"
               onClick={onReload}
-              title="刷新元数据与平台状态"
-              className="flex h-8 w-8 items-center justify-center rounded-[8px] border cursor-pointer transition-colors"
+              title={t("common.refresh")}
+              className="flex h-8 w-8 items-center justify-center rounded-[8px] border cursor-pointer transition-colors shrink-0"
               style={{
                 background: "var(--bg-surface)",
                 borderColor: "var(--border-subtle)",
@@ -463,8 +545,8 @@ export function ConsoleShell({
             <button
               type="button"
               onClick={toggleTheme}
-              title={theme === "dark" ? "切换至浅色主题" : "切换至深色主题"}
-              className="flex h-8 w-8 items-center justify-center rounded-[8px] border cursor-pointer transition-colors"
+              title={theme === "dark" ? t("common.lightMode") : t("common.darkMode")}
+              className="flex h-8 w-8 items-center justify-center rounded-[8px] border cursor-pointer transition-colors shrink-0"
               style={{
                 background: "var(--bg-surface)",
                 borderColor: "var(--border-subtle)",
@@ -475,11 +557,11 @@ export function ConsoleShell({
             </button>
 
             {/* User Pill + Popover */}
-            <div className="relative" ref={userMenuRef}>
+            <div className="relative shrink-0" ref={userMenuRef}>
               <button
                 type="button"
                 onClick={() => setUserMenuOpen((v) => !v)}
-                className="inline-flex items-center gap-2 h-8 pl-1 pr-2.5 rounded-full border text-[12.5px] font-medium cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-8 pl-1 pr-2 rounded-full border text-[12.5px] font-medium cursor-pointer whitespace-nowrap"
                 style={{
                   background: "var(--bg-surface)",
                   borderColor: "var(--border-subtle)",
@@ -487,16 +569,18 @@ export function ConsoleShell({
                 }}
               >
                 <span
-                  className="flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-bold text-white"
+                  className="flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-bold text-white shrink-0"
                   style={{ background: "var(--accent)" }}
                 >
                   {initials}
                 </span>
-                <span className="max-w-[90px] truncate">{userDisplayName || session.actor}</span>
+                <span className="hidden sm:inline max-w-[78px] truncate">{userDisplayName || session.actor}</span>
                 {userClearance && (
-                  <Badge tone={clearanceTone} mono className="px-1.5 py-0 text-[10px]">
-                    {userClearance}
-                  </Badge>
+                  <span className="hidden 2xl:inline-flex">
+                    <Badge tone={clearanceTone} className="px-1.5 py-0 text-[10px]" title={userClearance}>
+                      {localizedClearance}
+                    </Badge>
+                  </span>
                 )}
               </button>
 
@@ -517,19 +601,21 @@ export function ConsoleShell({
                       </span>
                     </div>
                     <div className="mt-1 text-[11.5px] truncate" style={{ color: "var(--text-muted)" }}>
-                      组: {session.groups || "无"}
+                      {isEn ? "Groups:" : "用户组:"} {session.groups || (isEn ? "None" : "无")}
                     </div>
                     <div className="mt-2 flex items-center gap-1.5 flex-wrap">
-                      <Badge tone={clearanceTone} mono>
-                        CLEARANCE: {userClearance || "INTERNAL"}
+                      <Badge tone={clearanceTone} title={userClearance || "INTERNAL"}>
+                        {t("nav.securityClearance")}: {localizedClearance}
                       </Badge>
-                      <Badge tone={session.token ? "green" : "amber"}>{session.token ? "OIDC JWT 已验证" : "未登录"}</Badge>
+                      <Badge tone={session.token ? "green" : "amber"}>
+                        {session.token ? (isEn ? "OIDC Verified" : "OIDC 已验证") : isEn ? "Signed Out" : "未登录"}
+                      </Badge>
                     </div>
                   </div>
 
                   <div className="p-2">
                     <div className="px-2 py-1 text-[11px] font-semibold" style={{ color: "var(--text-faint)" }}>
-                      审计留痕切换演示身份 (Impersonate)
+                      {isEn ? "Audited Persona Impersonation" : "审计留痕切换演示身份"}
                     </div>
                     {DEMO_PERSONAS.map((p) => {
                       const isMe = session.actor === p.username;
@@ -550,9 +636,9 @@ export function ConsoleShell({
                         >
                           <span className="flex items-center gap-1.5 truncate">
                             <UserCheck size={13} />
-                            {p.label}
+                            {isEn ? p.en : p.zh}
                           </span>
-                          <span className="font-mono-num text-[10px] opacity-80">{p.clearance}</span>
+                          <span className="text-[10.5px] opacity-80">{resolveSensitivityLabel(p.clearance, locale)}</span>
                         </button>
                       );
                     })}
@@ -571,7 +657,7 @@ export function ConsoleShell({
                         onSignInSSO();
                       }}
                     >
-                      SSO 登录
+                      {isEn ? "SSO Login" : "SSO 登录"}
                     </Button>
                     <Button
                       size="sm"
@@ -583,7 +669,7 @@ export function ConsoleShell({
                         onLogoutSSO();
                       }}
                     >
-                      退出 SSO
+                      {t("nav.signOut")}
                     </Button>
                   </div>
                 </div>
@@ -596,9 +682,7 @@ export function ConsoleShell({
         <main className="flex-1 min-h-0 flex flex-col overflow-hidden">{children}</main>
       </div>
 
-      {/* ====================================================================
-          ⌘K GLOBAL COMMAND PALETTE
-          ==================================================================== */}
+      {/* ⌘K GLOBAL COMMAND PALETTE */}
       {cmdkOpen && (
         <div
           className="fixed inset-0 z-[70] flex items-start justify-center pt-[11vh] px-4"
@@ -621,7 +705,7 @@ export function ConsoleShell({
                 ref={cmdkInputRef}
                 value={cmdkQuery}
                 onChange={(e) => setCmdkQuery(e.target.value)}
-                placeholder="输入页面名称、本体域、对象类型或指令..."
+                placeholder={t("nav.commandPlaceholder")}
                 className="flex-1 bg-transparent border-0 outline-none text-[14px]"
                 style={{ color: "var(--text-primary)" }}
               />
@@ -637,7 +721,7 @@ export function ConsoleShell({
             <div className="max-h-[380px] overflow-y-auto p-2">
               {cmdkResults.length === 0 ? (
                 <div className="py-8 text-center text-[12.5px]" style={{ color: "var(--text-muted)" }}>
-                  未找到匹配的页面、对象类型或系统指令
+                  {t("nav.commandEmpty")}
                 </div>
               ) : (
                 cmdkResults.map((entry, idx) => (
@@ -673,8 +757,8 @@ export function ConsoleShell({
                 color: "var(--text-muted)",
               }}
             >
-              <span>全局快捷搜索 · 覆盖全部 7 大控制台页面与已发布对象类型</span>
-              <span className="font-mono-num">ESC 关闭</span>
+              <span>{isEn ? "Global Command Palette · All 7 views & published object types" : "全局快捷搜索 · 覆盖全部 7 大控制台页面与已发布对象类型"}</span>
+              <span className="font-mono-num">{t("nav.commandHintEsc")}</span>
             </div>
           </div>
         </div>

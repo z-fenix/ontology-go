@@ -1,18 +1,48 @@
 objectType:
   apiName: Material
-  displayName: Part / Material
+  displayName: 物料 / 关键件
+  description: 核心零部件与原材料主数据，包含 SKU、关键分级、采购周期与规格书
+  i18n:
+    zh-CN:
+      displayName: 物料 / 关键件
+      description: 核心零部件与原材料主数据，包含 SKU、关键分级、采购周期与规格书
+    en-US:
+      displayName: Part / Material
+      description: Core component and material catalog with SKU, criticality tier, lead time, and specifications
   primaryKey: materialId
   titleProperty: materialName
   properties:
-    materialId:      { type: string, required: true }
-    sku:             { type: string, required: true }
-    materialName:    { type: string, required: true }
-    category:        { type: string, required: true }
-    criticalityTier: { type: string, valueType: CriticalityTier, required: true }
-    leadTimeDays:    { type: integer, constraints: { min: 1 } }
-    unitCostUsd:     { sharedProperty: financialAmountUsd }
+    materialId:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 物料编码 }, en-US: { displayName: Material ID } }
+    sku:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: SKU 编号 }, en-US: { displayName: SKU } }
+    materialName:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 物料名称 }, en-US: { displayName: Material Name } }
+    category:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 物料品类 }, en-US: { displayName: Category } }
+    criticalityTier:
+      type: string
+      valueType: CriticalityTier
+      required: true
+      i18n: { zh-CN: { displayName: 关键性分级 }, en-US: { displayName: Criticality Tier } }
+    leadTimeDays:
+      type: integer
+      constraints: { min: 1 }
+      i18n: { zh-CN: { displayName: 采购交期 (天) }, en-US: { displayName: Lead Time (Days) } }
+    unitCostUsd:
+      sharedProperty: financialAmountUsd
+      i18n: { zh-CN: { displayName: 单位成本 (USD) }, en-US: { displayName: Unit Cost (USD) } }
     specSheet:
       type: struct
+      i18n: { zh-CN: { displayName: 技术规格参数 }, en-US: { displayName: Spec Sheet } }
       fields:
         weightKg:      { type: double }
         dualSourced:   { type: boolean }

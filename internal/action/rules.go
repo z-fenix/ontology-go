@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"github.com/acme/ontology/internal/expr"
+	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
@@ -129,10 +130,19 @@ func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 				return nil, fail(i, err)
 			}
 			pk, ok := changes[ot.PrimaryKey]
-			if !ok || pk == nil || fmtPK(pk) == "" {
-				return nil, fail(i, fmt.Errorf("createObject must set primary key %q", ot.PrimaryKey))
+			pkStr := ""
+			if ok && pk != nil {
+				pkStr = fmtPK(pk)
 			}
-			edits = append(edits, objstore.Edit{Op: objstore.OpCreate, Ref: objstore.ObjectRef{Type: ot.APIName, PK: fmtPK(pk)}, Changes: changes})
+			if isAutoSentinel(pkStr) {
+				if !ot.PrimaryKeyStrategy.IsAuto() {
+					return nil, fail(i, fmt.Errorf("createObject must set primary key %q", ot.PrimaryKey))
+				}
+				if pkStr == "" {
+					pkStr = idgen.AutoSentinel
+				}
+			}
+			edits = append(edits, objstore.Edit{Op: objstore.OpCreate, Ref: objstore.ObjectRef{Type: ot.APIName, PK: pkStr}, Changes: changes})
 		case spec.RuleLink, spec.RuleUnlink:
 			from, err := paramObject(rp, objs, r.From)
 			if err != nil {

@@ -1,7 +1,14 @@
 automationTypes:
   - apiName: autoEscalateCriticalDisruption
-    displayName: Auto-Escalate Critical Supply Disruption
-    description: Automatically escalates newly created CRITICAL SupplyAlerts to the VP Supply Chain desk.
+    displayName: 严重断链自动升级上报
+    description: 当新建严重级别（CRITICAL）且待处置的断链预警时，自动触发升级上报动作通知管理层
+    i18n:
+      zh-CN:
+        displayName: 严重断链自动升级上报
+        description: 当新建严重级别且待处置的断链预警时，自动触发升级上报动作
+      en-US:
+        displayName: Auto-Escalate Critical Supply Disruption
+        description: Automatically escalate newly created CRITICAL SupplyAlerts to the VP Supply Chain desk
     enabled: true
     trigger:
       event:

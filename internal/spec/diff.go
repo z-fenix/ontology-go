@@ -58,6 +58,7 @@ var numericWidening = map[BaseType]map[BaseType]bool{
 	TLong:    {TDouble: true, TDecimal: true, TString: true},
 	TDouble:  {TString: true},
 	TDecimal: {TString: true},
+	TUUID:    {TString: true},
 }
 
 // Diff compares two compiled ontologies (old may be nil for a first publish).

@@ -1,0 +1,86 @@
+codeRules:
+  - apiName: workbenchTaskCode
+    displayName: 业务交付任务编号
+    description: 按归属部门独立计数、按月重置的任务流水编号（WT-{department}-{YYYYMM}-0001）
+    i18n:
+      zh-CN:
+        displayName: 业务交付任务编号
+        description: 按归属部门独立计数、按月重置的任务流水编号（WT-{department}-{YYYYMM}-0001）
+      en-US:
+        displayName: Workbench Task Code
+        description: Department-scoped monthly-reset task number (WT-{department}-{YYYYMM}-0001)
+    resetPolicy: MONTHLY
+    timezone: Asia/Shanghai
+    scopeFields: [department]
+    segments:
+      - kind: const
+        value: "WT-"
+      - kind: field
+        field: department
+        upper: true
+        default: "OPS"
+        maxLen: 8
+      - kind: const
+        value: "-"
+      - kind: date
+        format: YYYYMM
+      - kind: const
+        value: "-"
+      - kind: seq
+        width: 4
+
+  - apiName: knowledgeEntryCode
+    displayName: 标准知识条目编号
+    description: 按月重置的企业标准知识库条目编码（KB-YYYYMM-0001）
+    i18n:
+      zh-CN:
+        displayName: 标准知识条目编号
+        description: 按月重置的企业标准知识库条目编码（KB-YYYYMM-0001）
+      en-US:
+        displayName: Knowledge Entry Code
+        description: Monthly-reset enterprise knowledge entry code (KB-YYYYMM-0001)
+    resetPolicy: MONTHLY
+    timezone: Asia/Shanghai
+    segments:
+      - kind: const
+        value: "KB-"
+      - kind: date
+        format: YYYYMM
+      - kind: const
+        value: "-"
+      - kind: seq
+        width: 4
+
+  - apiName: serviceTicketCode
+    displayName: 平台服务工单编号
+    description: 配合 UUIDv7 技术主键双轨使用的可读业务编号（TK-{department}-{YYYYMM}-0001-{checksum}）
+    i18n:
+      zh-CN:
+        displayName: 平台服务工单编号
+        description: 配合 UUIDv7 技术主键双轨使用的可读业务编号（含校验位）
+      en-US:
+        displayName: Service Ticket Number
+        description: Human-readable business serial number paired with a UUIDv7 technical primary key
+    resetPolicy: MONTHLY
+    timezone: Asia/Shanghai
+    scopeFields: [department]
+    segments:
+      - kind: const
+        value: "TK-"
+      - kind: field
+        field: department
+        upper: true
+        default: "HQ"
+        maxLen: 6
+      - kind: const
+        value: "-"
+      - kind: date
+        format: YYYYMM
+      - kind: const
+        value: "-"
+      - kind: seq
+        width: 4
+      - kind: const
+        value: "-"
+      - kind: checksum
+        format: mod36

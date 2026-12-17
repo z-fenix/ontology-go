@@ -1,12 +1,12 @@
 actionType:
   apiName: copyWorkbenchTask
-  displayName: 复制配置新建任务 (02/T09/Q44)
+  displayName: 复制配置新建任务
   description: 仅继承应用、范围、映射、规则、语言和知识库配置并重新校验版本；严禁复制业务文件、原答案、历史结论及审核签名。
   actionLog: true
   parameters:
-    sourceTask: { type: "objectRef<WorkbenchTask>", required: true }
-    newTitle:   { type: string, required: true }
-    newPeriod:  { type: string }
+    sourceTask: {type: "objectRef<WorkbenchTask>", required: true}
+    newTitle: {type: string, required: true}
+    newPeriod: {type: string}
   function:
     runtime: enterprise_fn
     ref: copyWorkbenchTask
@@ -16,3 +16,10 @@ actionType:
   ai:
     exposeToAgents: true
     agentHint: Clone configuration only from a previous task without copying files, answers, or reviewer signatures.
+  i18n:
+    zh-CN:
+      displayName: 复制配置新建任务
+      description: 仅继承应用、范围、映射、规则、语言和知识库配置并重新校验版本；严禁复制业务文件、原答案、历史结论及审核签名。
+    en-US:
+      displayName: Copy Workbench Task
+      description: Copy Workbench Task

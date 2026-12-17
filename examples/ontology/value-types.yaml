@@ -4,4 +4,18 @@ valueTypes:
     constraints: { regex: "^[A-Z]-[A-Z0-9]{4}$" }
   - apiName: WorkOrderStatus
     baseType: string
-    constraints: { enum: [OPEN, IN_PROGRESS, DONE, CANCELLED] }
+    constraints:
+      enum: [OPEN, IN_PROGRESS, DONE, CANCELLED]
+      enumLabels:
+        OPEN:
+          zh-CN: 待指派
+          en-US: Open
+        IN_PROGRESS:
+          zh-CN: 处理中
+          en-US: In Progress
+        DONE:
+          zh-CN: 已完工
+          en-US: Done
+        CANCELLED:
+          zh-CN: 已取消
+          en-US: Cancelled

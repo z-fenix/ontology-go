@@ -1,11 +1,25 @@
 actionType:
   apiName: expediteSupplyOrder
-  displayName: Expedite Supply Order
-  description: Elevates a SupplyOrder to CRITICAL priority, switches status to EXPEDITED, and reduces shortage risk score.
+  displayName: 加急保供订单
+  description: 将供应订单提级为特急优先级、切换状态为加急保供并更新缺货风险评分
+  i18n:
+    zh-CN:
+      displayName: 加急保供订单
+      description: 将供应订单提级为特急优先级、切换状态为加急保供并降低缺货风险评分
+    en-US:
+      displayName: Expedite Supply Order
+      description: Elevate a SupplyOrder to CRITICAL priority, switch status to EXPEDITED, and reduce shortage risk score
   actionLog: true
   parameters:
-    order:     { type: objectRef<SupplyOrder>, required: true }
-    riskScore: { type: integer, default: 20, constraints: { min: 0, max: 100 } }
+    order:
+      type: objectRef<SupplyOrder>
+      required: true
+      i18n: { zh-CN: { displayName: 目标订单 }, en-US: { displayName: Supply Order } }
+    riskScore:
+      type: integer
+      default: 20
+      constraints: { min: 0, max: 100 }
+      i18n: { zh-CN: { displayName: 调整后风险评分 }, en-US: { displayName: Updated Risk Score } }
   submissionCriteria:
     - expr: 'order.status != "FULFILLED"'
       message: Fulfilled orders cannot be expedited

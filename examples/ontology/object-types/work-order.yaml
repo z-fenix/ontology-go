@@ -1,20 +1,90 @@
 objectType:
   apiName: WorkOrder
   displayName: 维修工单
+  description: 飞机航线与定检维修工单，支持自动流水编号与技师指派回写
+  i18n:
+    zh-CN:
+      displayName: 维修工单
+      description: 飞机航线与定检维修工单，支持自动流水编号与技师指派回写
+    en-US:
+      displayName: Work Order
+      description: Aircraft line and base maintenance work orders with auto serial numbering
   primaryKey: workOrderId
+  primaryKeyStrategy:
+    strategy: codeRule
+    codeRule: workOrderCode
   titleProperty: summary
   implements: [StatusTracked]
   properties:
-    workOrderId:          { type: string, required: true }
-    summary:              { type: string, required: true }
-    description:          { type: string }
-    descriptionEmbedding: { type: vector(1024), derivedFrom: description }
-    status:               { type: string, valueType: WorkOrderStatus, required: true }
-    priority:             { type: integer, constraints: { min: 1, max: 5 } }
-    tailNumber:           { type: string, required: true }
-    technicianId:         { type: string }
-    dueAt:                { type: timestamp }
-    estimatedCost:        { type: "decimal(14,2)", sensitivity: CONFIDENTIAL }
+    workOrderId:
+      type: string
+      required: true
+      codeRule: workOrderCode
+      displayName: 工单编号
+      i18n:
+        zh-CN: { displayName: 工单编号 }
+        en-US: { displayName: Work Order ID }
+    summary:
+      type: string
+      required: true
+      displayName: 工单摘要
+      i18n:
+        zh-CN: { displayName: 工单摘要 }
+        en-US: { displayName: Summary }
+    description:
+      type: string
+      displayName: 故障详述
+      i18n:
+        zh-CN: { displayName: 故障详述 }
+        en-US: { displayName: Description }
+    descriptionEmbedding:
+      type: vector(1024)
+      derivedFrom: description
+      displayName: 语义向量
+      i18n:
+        zh-CN: { displayName: 语义向量 }
+        en-US: { displayName: Description Embedding }
+    status:
+      type: string
+      valueType: WorkOrderStatus
+      required: true
+      displayName: 工单状态
+      i18n:
+        zh-CN: { displayName: 工单状态 }
+        en-US: { displayName: Status }
+    priority:
+      type: integer
+      displayName: 优先级
+      i18n:
+        zh-CN: { displayName: 优先级 }
+        en-US: { displayName: Priority }
+      constraints: { min: 1, max: 5 }
+    tailNumber:
+      type: string
+      required: true
+      displayName: 关联机号
+      i18n:
+        zh-CN: { displayName: 关联机号 }
+        en-US: { displayName: Tail Number }
+    technicianId:
+      type: string
+      displayName: 负责技师
+      i18n:
+        zh-CN: { displayName: 负责技师 }
+        en-US: { displayName: Assigned Technician }
+    dueAt:
+      type: timestamp
+      displayName: 截止时间
+      i18n:
+        zh-CN: { displayName: 截止时间 }
+        en-US: { displayName: Due At }
+    estimatedCost:
+      type: "decimal(14,2)"
+      sensitivity: CONFIDENTIAL
+      displayName: 预估维修成本
+      i18n:
+        zh-CN: { displayName: 预估维修成本 }
+        en-US: { displayName: Estimated Cost }
   datasource:
     connector: mro_db
     table: public.work_orders

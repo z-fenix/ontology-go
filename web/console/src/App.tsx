@@ -1,8 +1,11 @@
 import { LogIn, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { getCompiledOntology, listOntologies, listScenarios, type SessionConfig } from "./api";
 import { ConsoleShell, type ConsolePageKey } from "./components/ConsoleShell";
 import { Button, Callout, Card, CardBody, Spinner, useToast } from "./design-system";
+import { getCurrentLocale } from "./i18n";
+import { resolveSensitivityLabel, translateApiError } from "./i18n/ontology";
 import { AipAgentStudioView } from "./modules/AipAgentStudioView";
 import { IamConsoleView } from "./modules/IamConsoleView";
 import { ObjectExplorerView } from "./modules/ObjectExplorerView";
@@ -16,6 +19,8 @@ import type { CompiledOntology, ObjectView, OntologySummary, ScenarioMeta } from
 const OIDC_CLIENT_ID = "ontology-console";
 
 export function App() {
+  const { t, i18n } = useTranslation();
+  const locale = getCurrentLocale();
   const { toast } = useToast();
   const [activePage, setActivePage] = useState<ConsolePageKey>("overview");
   const [authReady, setAuthReady] = useState<boolean>(false);
@@ -91,12 +96,12 @@ export function App() {
         .then(setScenarios)
         .catch(() => setScenarios([]));
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(translateApiError(e, t));
       setCompiled(null);
     } finally {
       setLoading(false);
     }
-  }, [session.ontology, session.actor, session.groups, session.token]);
+  }, [session.ontology, session.actor, session.groups, session.token, t]);
 
   useEffect(() => {
     if (!authReady || !session.token) return;
@@ -134,14 +139,19 @@ export function App() {
               groups: s.user.groups.join(","),
               token: s.accessToken,
             }));
-            toast(`已切换身份为 ${s.user.name || s.user.sub}`, {
+            const clearLbl = resolveSensitivityLabel(s.user.clearance || "INTERNAL", locale);
+            toast(locale === "en-US" ? `Switched identity to ${s.user.name || s.user.sub}` : `已切换身份为 ${s.user.name || s.user.sub}`, {
               tone: "success",
-              detail: `密级 ${s.user.clearance || "INTERNAL"} · 已写入 IAM 审计日志`,
+              detail:
+                locale === "en-US"
+                  ? `Clearance ${clearLbl} · Recorded in IAM audit log`
+                  : `数据密级：${clearLbl} · 已写入 IAM 审计日志`,
             });
           })
           .catch((e) => {
-            setAuthErr((e as Error).message);
-            toast("身份切换失败", { tone: "danger", detail: (e as Error).message });
+            const msg = translateApiError(e, t);
+            setAuthErr(msg);
+            toast(locale === "en-US" ? "Identity switch failed" : "身份切换失败", { tone: "danger", detail: msg });
           });
       }}
       ontologies={ontologies}
@@ -167,18 +177,18 @@ export function App() {
                   <ShieldCheck size={20} />
                 </div>
                 <div>
-                  <h2 className="text-[16px] font-bold m-0">请通过统一 OIDC SSO 登录控制台</h2>
+                  <h2 className="text-[16px] font-bold m-0">{t("auth.signInTitle")}</h2>
                   <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-                    RS256 非对称令牌验签 · OpenFGA 实时关系鉴权
+                    {locale === "en-US" ? "RS256 OIDC JWT · Live OpenFGA Authorization" : "RS256 非对称令牌验签 · OpenFGA 实时关系鉴权"}
                   </div>
                 </div>
               </div>
               {authErr && <Callout tone="danger">{authErr}</Callout>}
               <p className="text-[13px] m-0" style={{ color: "var(--text-secondary)" }}>
-                所有后端微服务均已启用零信任身份认证，请跳转至内置统一身份认证中心完成登录。
+                {t("auth.signInSubtitle")}
               </p>
               <Button variant="primary" icon={<LogIn size={14} />} className="w-full h-9" onClick={() => void startPKCELogin(OIDC_CLIENT_ID)}>
-                前往统一 SSO 登录 (:8087)
+                {t("auth.signInButton")}
               </Button>
             </CardBody>
           </Card>
@@ -187,7 +197,7 @@ export function App() {
 
       {session.token && err && activePage !== "iam-console" && activePage !== "overview" && (
         <div className="p-5">
-          <Callout tone="danger" title={`无法加载编译本体 (${session.ontology})`}>
+          <Callout tone="danger" title={i18n.language.startsWith("en") ? `Failed to load ontology (${session.ontology})` : `无法加载编译本体 (${session.ontology})`}>
             {err}
           </Callout>
         </div>
@@ -214,7 +224,7 @@ export function App() {
 
       {session.token && !activeCompiled && !err && activePage !== "iam-console" && activePage !== "overview" && (
         <div className="flex-1 flex items-center justify-center">
-          <Spinner label={`正在加载本体 ${session.ontology} 编译元数据...`} />
+          <Spinner label={i18n.language.startsWith("en") ? `Loading compiled metadata for ${session.ontology}...` : `正在加载本体 ${session.ontology} 编译元数据...`} />
         </div>
       )}
 

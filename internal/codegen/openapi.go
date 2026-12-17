@@ -87,6 +87,9 @@ func valueSchemaWithFields(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Co
 	}
 	s := m{}
 	switch t.Base {
+	case spec.TUUID:
+		s["type"] = "string"
+		s["format"] = "uuid"
 	case spec.TString, spec.TAttachment:
 		s["type"] = "string"
 		if len(c.Enum) > 0 {

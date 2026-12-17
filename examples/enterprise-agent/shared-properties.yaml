@@ -1,7 +1,10 @@
 sharedProperties:
   - apiName: dataClassification
     displayName: 数据分级 (L1-L4)
-    description: D01 四级数据敏感度策略：L1 公开 / L2 内部 / L3 敏感 / L4 核心
+    description: 四级数据敏感度策略：L1 公开 / L2 内部 / L3 敏感 / L4 核心
+    i18n:
+      zh-CN: { displayName: 数据分级 (L1-L4), description: 四级数据敏感度策略 }
+      en-US: { displayName: Data Classification (L1-L4), description: Four-tier sensitivity policy }
     type: string
     valueType: DataClassification
     sensitivity: PUBLIC
@@ -9,17 +12,26 @@ sharedProperties:
   - apiName: entityCode
     displayName: 公司主体编码
     description: 区分集团与各子公司适用边界，严禁跨主体自动套用口径
+    i18n:
+      zh-CN: { displayName: 公司主体编码, description: 集团与法人主体口径隔离标识 }
+      en-US: { displayName: Legal Entity Code, description: Legal entity boundary preventing cross-entity reuse }
     type: string
     sensitivity: PUBLIC
 
   - apiName: reviewStatus
     displayName: 审核状态
+    i18n:
+      zh-CN: { displayName: 审核状态 }
+      en-US: { displayName: Review Status }
     type: string
     valueType: ReviewStatus
     sensitivity: PUBLIC
 
   - apiName: taskStatus
     displayName: 任务状态
+    i18n:
+      zh-CN: { displayName: 任务状态 }
+      en-US: { displayName: Task Status }
     type: string
     valueType: TaskStatus
     sensitivity: PUBLIC

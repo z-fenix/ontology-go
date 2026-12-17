@@ -1,60 +1,121 @@
 linkTypes:
   - apiName: appTasks
-    from: { objectType: WorkbenchApp, apiName: tasks, cardinality: MANY }
-    to:   { objectType: WorkbenchTask, apiName: app, cardinality: ONE }
-    foreignKey: { on: WorkbenchTask, property: appId }
-
+    from: {objectType: WorkbenchApp, apiName: tasks, cardinality: MANY}
+    to: {objectType: WorkbenchTask, apiName: app, cardinality: ONE}
+    foreignKey: {on: WorkbenchTask, property: appId}
+    displayName: 应用关联任务
+    i18n:
+      zh-CN:
+        displayName: 应用关联任务
+      en-US:
+        displayName: App Tasks
   - apiName: appModelBinding
-    from: { objectType: WorkbenchApp, apiName: modelBinding, cardinality: ONE }
-    to:   { objectType: ModelBinding, apiName: apps, cardinality: MANY }
-    foreignKey: { on: WorkbenchApp, property: modelBindingId }
-
+    from: {objectType: WorkbenchApp, apiName: modelBinding, cardinality: ONE}
+    to: {objectType: ModelBinding, apiName: apps, cardinality: MANY}
+    foreignKey: {on: WorkbenchApp, property: modelBindingId}
+    displayName: 应用绑定模型
+    i18n:
+      zh-CN:
+        displayName: 应用绑定模型
+      en-US:
+        displayName: App Model Binding
   - apiName: taskRuns
-    from: { objectType: WorkbenchTask, apiName: runs, cardinality: MANY }
-    to:   { objectType: TaskRun, apiName: task, cardinality: ONE }
-    foreignKey: { on: TaskRun, property: taskId }
-
+    from: {objectType: WorkbenchTask, apiName: runs, cardinality: MANY}
+    to: {objectType: TaskRun, apiName: task, cardinality: ONE}
+    foreignKey: {on: TaskRun, property: taskId}
+    displayName: 任务运行批次
+    i18n:
+      zh-CN:
+        displayName: 任务运行批次
+      en-US:
+        displayName: Task Runs
   - apiName: taskReconItems
-    from: { objectType: WorkbenchTask, apiName: reconItems, cardinality: MANY }
-    to:   { objectType: ReconciliationItem, apiName: task, cardinality: ONE }
-    foreignKey: { on: ReconciliationItem, property: taskId }
-
+    from: {objectType: WorkbenchTask, apiName: reconItems, cardinality: MANY}
+    to: {objectType: ReconciliationItem, apiName: task, cardinality: ONE}
+    foreignKey: {on: ReconciliationItem, property: taskId}
+    displayName: 任务财务核对明细
+    i18n:
+      zh-CN:
+        displayName: 任务财务核对明细
+      en-US:
+        displayName: Task Reconciliation Items
   - apiName: taskQuestionItems
-    from: { objectType: WorkbenchTask, apiName: questionItems, cardinality: MANY }
-    to:   { objectType: QuestionItem, apiName: task, cardinality: ONE }
-    foreignKey: { on: QuestionItem, property: taskId }
-
+    from: {objectType: WorkbenchTask, apiName: questionItems, cardinality: MANY}
+    to: {objectType: QuestionItem, apiName: task, cardinality: ONE}
+    foreignKey: {on: QuestionItem, property: taskId}
+    displayName: 任务问卷题目明细
+    i18n:
+      zh-CN:
+        displayName: 任务问卷题目明细
+      en-US:
+        displayName: Task Question Items
   - apiName: taskDeliveries
-    from: { objectType: WorkbenchTask, apiName: deliveries, cardinality: MANY }
-    to:   { objectType: TaskDelivery, apiName: task, cardinality: ONE }
-    foreignKey: { on: TaskDelivery, property: taskId }
-
+    from: {objectType: WorkbenchTask, apiName: deliveries, cardinality: MANY}
+    to: {objectType: TaskDelivery, apiName: task, cardinality: ONE}
+    foreignKey: {on: TaskDelivery, property: taskId}
+    displayName: 任务交付版本
+    i18n:
+      zh-CN:
+        displayName: 任务交付版本
+      en-US:
+        displayName: Task Deliveries
   - apiName: taskRule
-    from: { objectType: WorkbenchTask, apiName: rule, cardinality: ONE }
-    to:   { objectType: ReconciliationRule, apiName: tasks, cardinality: MANY }
-    foreignKey: { on: WorkbenchTask, property: ruleId }
-
+    from: {objectType: WorkbenchTask, apiName: rule, cardinality: ONE}
+    to: {objectType: ReconciliationRule, apiName: tasks, cardinality: MANY}
+    foreignKey: {on: WorkbenchTask, property: ruleId}
+    displayName: 任务核对规则
+    i18n:
+      zh-CN:
+        displayName: 任务核对规则
+      en-US:
+        displayName: Task Reconciliation Rule
   - apiName: taskTemplate
-    from: { objectType: WorkbenchTask, apiName: template, cardinality: ONE }
-    to:   { objectType: TemplateMapping, apiName: tasks, cardinality: MANY }
-    foreignKey: { on: WorkbenchTask, property: templateId }
-
+    from: {objectType: WorkbenchTask, apiName: template, cardinality: ONE}
+    to: {objectType: TemplateMapping, apiName: tasks, cardinality: MANY}
+    foreignKey: {on: WorkbenchTask, property: templateId}
+    displayName: 任务模板映射
+    i18n:
+      zh-CN:
+        displayName: 任务模板映射
+      en-US:
+        displayName: Task Template Mapping
   - apiName: kbEntries
-    from: { objectType: KnowledgeBase, apiName: entries, cardinality: MANY }
-    to:   { objectType: KnowledgeEntry, apiName: knowledgeBase, cardinality: ONE }
-    foreignKey: { on: KnowledgeEntry, property: kbId }
-
+    from: {objectType: KnowledgeBase, apiName: entries, cardinality: MANY}
+    to: {objectType: KnowledgeEntry, apiName: knowledgeBase, cardinality: ONE}
+    foreignKey: {on: KnowledgeEntry, property: kbId}
+    displayName: 知识库标准条目
+    i18n:
+      zh-CN:
+        displayName: 知识库标准条目
+      en-US:
+        displayName: Knowledge Base Entries
   - apiName: questionKnowledge
-    from: { objectType: QuestionItem, apiName: matchedKnowledge, cardinality: ONE }
-    to:   { objectType: KnowledgeEntry, apiName: citedQuestions, cardinality: MANY }
-    foreignKey: { on: QuestionItem, property: matchedEntryId }
-
+    from: {objectType: QuestionItem, apiName: matchedKnowledge, cardinality: ONE}
+    to: {objectType: KnowledgeEntry, apiName: citedQuestions, cardinality: MANY}
+    foreignKey: {on: QuestionItem, property: matchedEntryId}
+    displayName: 题目命中知识条目
+    i18n:
+      zh-CN:
+        displayName: 题目命中知识条目
+      en-US:
+        displayName: Matched Knowledge Entry
   - apiName: questionCollaborations
-    from: { objectType: QuestionItem, apiName: collaborations, cardinality: MANY }
-    to:   { objectType: CollaborationRequest, apiName: questionItem, cardinality: ONE }
-    foreignKey: { on: CollaborationRequest, property: questionItemId }
-
+    from: {objectType: QuestionItem, apiName: collaborations, cardinality: MANY}
+    to: {objectType: CollaborationRequest, apiName: questionItem, cardinality: ONE}
+    foreignKey: {on: CollaborationRequest, property: questionItemId}
+    displayName: 题目跨部门协办单
+    i18n:
+      zh-CN:
+        displayName: 题目跨部门协办单
+      en-US:
+        displayName: Question Collaborations
   - apiName: entryProposals
-    from: { objectType: KnowledgeEntry, apiName: proposals, cardinality: MANY }
-    to:   { objectType: KnowledgeProposal, apiName: targetEntry, cardinality: ONE }
-    foreignKey: { on: KnowledgeProposal, property: targetEntryId }
+    from: {objectType: KnowledgeEntry, apiName: proposals, cardinality: MANY}
+    to: {objectType: KnowledgeProposal, apiName: targetEntry, cardinality: ONE}
+    foreignKey: {on: KnowledgeProposal, property: targetEntryId}
+    displayName: 知识条目变更建议
+    i18n:
+      zh-CN:
+        displayName: 知识条目变更建议
+      en-US:
+        displayName: Entry Proposals

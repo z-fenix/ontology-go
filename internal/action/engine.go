@@ -17,6 +17,7 @@ import (
 	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/expr"
+	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/metrics"
@@ -59,6 +60,8 @@ type Engine struct {
 	Webhooks *webhook.Executor
 	// Clearances enforces property-level sensitivity redaction before passing objects into action functions.
 	Clearances authz.Clearances
+	// CodeGen allocates business codes / serial numbers and supports CoW draft promotion.
+	CodeGen *idgen.Engine
 
 	celMu    sync.RWMutex
 	celCache map[string]*compiledActionExpr
@@ -344,9 +347,12 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 		return &ApplyResult{Status: StatusValid, OntologyVersion: ont.Version, Validation: val}, nil
 	}
 
-	// 8. build edits
+	// 8. build edits + auto-generate PK / business codes
 	edits, err := e.buildEdits(ctx, ont, at, env, vars, rp, objs, req.Actor)
 	if err != nil {
+		return nil, err
+	}
+	if err := e.resolveAutoIDs(ctx, ont, edits, scenarioRec != nil); err != nil {
 		return nil, err
 	}
 

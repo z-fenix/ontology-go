@@ -36,6 +36,9 @@
     "description": {
      "type": "string"
     },
+    "i18n": {
+     "$ref": "common.schema.json#/$defs/i18nMap"
+    },
     "enabled": {
      "type": "boolean",
      "description": "Default true (AU001-AU005 run either way)."

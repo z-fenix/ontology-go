@@ -1,6 +1,7 @@
 import L from "leaflet";
 import { Crosshair, MapPin, Maximize2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Badge, Button, Input, Select, useTheme } from "../design-system";
 
 export interface GeoMapMarker {
@@ -98,6 +99,7 @@ export function GeoMapCanvas({
   onSpatialFilter,
   activeSpatialLabel,
 }: GeoMapCanvasProps) {
+  const { t } = useTranslation();
   const { theme } = useTheme();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -258,9 +260,9 @@ export function GeoMapCanvas({
       >
         <div className="flex items-center gap-2 flex-wrap">
           <MapPin size={14} style={{ color: "var(--accent)" }} />
-          <strong className="text-[12.5px]">PostGIS 地理空间图层</strong>
+          <strong className="text-[12.5px]">{t("geo.layerTitle")}</strong>
           <Badge tone="blue" mono>
-            {markers.length} 个空间点位
+            {t("geo.pointsCount", { count: markers.length })}
           </Badge>
           {activeSpatialLabel && (
             <Badge tone="amber" mono className="gap-1.5">
@@ -280,9 +282,9 @@ export function GeoMapCanvas({
                 variant={radiusMode ? "primary" : "default"}
                 icon={<Crosshair size={12} />}
                 onClick={() => setRadiusMode((v) => !v)}
-                title="点击地图任意位置执行 PostGIS ST_DWithin 半径检索"
+                title={t("geo.radiusTip")}
               >
-                {radiusMode ? "请点击地图中心点..." : "半径检索"}
+                {radiusMode ? t("geo.radiusPicking") : t("geo.radiusBtn")}
               </Button>
               <div className="flex items-center gap-1">
                 <Input
@@ -305,9 +307,9 @@ export function GeoMapCanvas({
                 size="xs"
                 icon={<Maximize2 size={12} />}
                 onClick={handleFilterViewportBbox}
-                title="按当前视口执行 PostGIS ST_MakeEnvelope 范围过滤"
+                title={t("geo.bboxTip")}
               >
-                按视口范围筛选
+                {t("geo.bboxBtn")}
               </Button>
             </>
           )}
@@ -317,9 +319,9 @@ export function GeoMapCanvas({
             onChange={(e) => setTileMode(e.target.value as TileMode)}
             className="h-6 text-[11.5px] px-2"
           >
-            <option value="positron">浅色底图 (Light)</option>
-            <option value="dark">深色底图 (Dark)</option>
-            <option value="offline-grid">离线经纬网格</option>
+            <option value="positron">{t("geo.tileLight")}</option>
+            <option value="dark">{t("geo.tileDark")}</option>
+            <option value="offline-grid">{t("geo.tileGrid")}</option>
           </Select>
         </div>
       </div>

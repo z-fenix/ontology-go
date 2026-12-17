@@ -9,10 +9,12 @@ import {
   Play,
   Plus,
   Search,
+  Sparkles,
   Table2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip as ReTooltip, XAxis, YAxis } from "recharts";
 import {
   aggregateObjects,
@@ -38,12 +40,16 @@ import {
   EmptyState,
   FieldLabel,
   Input,
+  Modal,
   SegmentedControl,
   Select,
   Spinner,
   useToast,
+  type BadgeTone,
 } from "../design-system";
-import type { CompiledOntology, ContextResult, ObjectView } from "../types";
+import { getCurrentLocale } from "../i18n";
+import { resolveEnumLabel, resolveLabel, resolveSensitivityLabel, translateApiError } from "../i18n/ontology";
+import type { ActionParam, ActionType, CompiledOntology, ContextResult, ObjectView } from "../types";
 
 interface FilterPill {
   id: string;
@@ -119,6 +125,28 @@ function markerColorFor(obj: ObjectView): string {
   return "#2563eb";
 }
 
+function statusBadgeTone(raw: string): BadgeTone {
+  const s = raw.toUpperCase();
+  if (
+    s.includes("DELAY") ||
+    s === "CRITICAL" ||
+    s === "HALTED" ||
+    s === "AT_RISK" ||
+    s === "URGENT" ||
+    s === "GROUNDED" ||
+    s === "ESCALATED"
+  ) {
+    return "red";
+  }
+  if (s === "HIGH" || s.includes("HOLD") || s === "PENDING" || s === "CONSTRAINED" || s === "IN_PROGRESS" || s === "MITIGATING") {
+    return "amber";
+  }
+  if (s === "OPERATIONAL" || s === "ON_TRACK" || s === "ACTIVE" || s === "RESOLVED" || s === "DONE" || s === "COMPLETED" || s === "DELIVERED" || s === "FULFILLED") {
+    return "green";
+  }
+  return "blue";
+}
+
 function formatCellValue(v: unknown): string {
   if (v === null || v === undefined) return "—";
   if (typeof v === "object") {
@@ -132,10 +160,33 @@ function formatCellValue(v: unknown): string {
   return String(v);
 }
 
+function actionCreatesObjectType(act: ActionType, objectTypeApiName: string): boolean {
+  if (!Array.isArray(act.rules)) return false;
+  return act.rules.some((r) => {
+    if (!r || typeof r !== "object") return false;
+    const rec = r as Record<string, unknown>;
+    const cr = rec.createObject as Record<string, unknown> | undefined;
+    if (cr && cr.type === objectTypeApiName) return true;
+    if (rec.kind === "createObject" && rec.type === objectTypeApiName) return true;
+    return false;
+  });
+}
+
+function enumOptionsForParam(param: ActionParam, ontology: CompiledOntology): string[] | undefined {
+  if (param.constraints?.enum?.length) return param.constraints.enum;
+  if (param.valueType && ontology.valueTypes?.[param.valueType]?.constraints?.enum?.length) {
+    return ontology.valueTypes[param.valueType].constraints?.enum;
+  }
+  return undefined;
+}
+
 const CHART_COLORS = ["#2563eb", "#059669", "#d97706", "#4f46e5", "#e11d48", "#0284c7", "#64748b"];
 
 export function ObjectExplorerView({ ontology, session, initialObjectType, onOpenInVertex }: ObjectExplorerViewProps) {
+  const { t, i18n } = useTranslation();
+  const locale = getCurrentLocale();
   const { toast } = useToast();
+
   const objectTypes = useMemo(() => {
     const all = Object.values(ontology.objectTypes ?? {});
     return [...all].sort((a, b) => {
@@ -144,6 +195,7 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
       return aScore - bScore || a.apiName.localeCompare(b.apiName);
     });
   }, [ontology]);
+
   const [selectedOTName, setSelectedOTName] = useState<string>(
     () => (initialObjectType && ontology.objectTypes[initialObjectType] ? initialObjectType : objectTypes[0]?.apiName ?? ""),
   );
@@ -157,6 +209,8 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
   }, [initialObjectType, ontology, objectTypes, selectedOTName]);
 
   const currentOT = ontology.objectTypes[selectedOTName] ?? objectTypes[0];
+  const currentOTLabel = currentOT ? resolveLabel(currentOT, locale, currentOT.apiName) : "";
+
   const propOrder = useMemo(
     () => (currentOT ? (currentOT.propertyOrder?.length ? currentOT.propertyOrder : Object.keys(currentOT.properties ?? {})) : []),
     [currentOT],
@@ -180,7 +234,7 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
   const [rows, setRows] = useState<ObjectView[]>([]);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
-  const [aggBuckets, setAggBuckets] = useState<Array<{ name: string; count: number }>>([]);
+  const [aggBuckets, setAggBuckets] = useState<Array<{ name: string; raw: string; count: number }>>([]);
   const [aggField, setAggField] = useState<string>("");
 
   // 520px Object 360° Slide-over Drawer state
@@ -191,11 +245,24 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
   const [contextRes, setContextRes] = useState<ContextResult | null>(null);
   const [contextLoading, setContextLoading] = useState(false);
 
+  // Create-Object Actions targeting currentOT
+  const createActions = useMemo(() => {
+    if (!currentOT) return [];
+    return Object.values(ontology.actionTypes ?? {}).filter((a) => actionCreatesObjectType(a, currentOT.apiName));
+  }, [ontology, currentOT]);
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [createActionName, setCreateActionName] = useState("");
+  const [createParams, setCreateParams] = useState<Record<string, string>>({});
+  const [createBusy, setCreateBusy] = useState(false);
+  const [createMsg, setCreateMsg] = useState<{ tone: "success" | "danger"; text: string } | null>(null);
+
   // Inline Action execution inside 360° Drawer
   const applicableActions = useMemo(() => {
     if (!currentOT) return [];
-    return Object.values(ontology.actionTypes ?? {}).filter((a) =>
-      Object.values(a.parameters ?? {}).some((p) => p.type.objectType === currentOT.apiName),
+    return Object.values(ontology.actionTypes ?? {}).filter(
+      (a) =>
+        Object.values(a.parameters ?? {}).some((p) => p.type.objectType === currentOT.apiName) ||
+        actionCreatesObjectType(a, currentOT.apiName),
     );
   }, [ontology, currentOT]);
   const [chosenAction, setChosenAction] = useState<string>("");
@@ -211,7 +278,8 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
     setViewMode("table");
     const defaultField = propOrder.find((k) => currentOT?.properties[k]?.type?.base === "string") ?? propOrder[0] ?? "";
     setNewField(defaultField);
-    const enumOrStatus = propOrder.find((k) => k === "status" || k === "severity" || Boolean(currentOT?.properties[k]?.constraints?.enum)) ?? defaultField;
+    const enumOrStatus =
+      propOrder.find((k) => k === "status" || k === "severity" || Boolean(currentOT?.properties[k]?.constraints?.enum)) ?? defaultField;
     setAggField(enumOrStatus);
   }, [selectedOTName, currentOT, propOrder]);
 
@@ -239,12 +307,12 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
       }
       setRows(page.data ?? []);
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(translateApiError(e, t));
       setRows([]);
     } finally {
       setLoading(false);
     }
-  }, [currentOT, pills, spatialQuery, geoField, searchText, searchMode, session]);
+  }, [currentOT, pills, spatialQuery, geoField, searchText, searchMode, session, t]);
 
   useEffect(() => {
     void fetchObjects();
@@ -258,16 +326,23 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
           groupBy: [aggField],
           metrics: [{ name: "count", op: "count" }],
         });
-        const buckets = (res.groups ?? []).map((g) => ({
-          name: String(g.group?.[aggField] ?? "未分类"),
-          count: Number(g.metrics?.count ?? 0),
-        }));
+        const prop = currentOT.properties[aggField];
+        const buckets = (res.groups ?? []).map((g) => {
+          const rawVal = g.group?.[aggField];
+          const rawStr = rawVal == null ? "" : String(rawVal);
+          const resolved = rawStr ? resolveEnumLabel(rawStr, prop, ontology, locale).label : t("explorer.aggUncategorized");
+          return {
+            name: resolved,
+            raw: rawStr,
+            count: Number(g.metrics?.count ?? 0),
+          };
+        });
         setAggBuckets(buckets);
       } catch {
         setAggBuckets([]);
       }
     })();
-  }, [viewMode, currentOT, aggField, session]);
+  }, [viewMode, currentOT, aggField, session, ontology, locale, i18n.language, t]);
 
   const open360Drawer = async (obj: ObjectView) => {
     setSelectedObj(obj);
@@ -288,7 +363,6 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
       setChosenAction("");
     }
 
-    // Load linked objects asynchronously using the link side apiName (outgoing or incoming)
     const outLinks = Object.values(ontology.linkTypes ?? []).filter(
       (l) => l.from.objectType === obj.type || l.to.objectType === obj.type,
     );
@@ -329,10 +403,20 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
       });
       setContextRes(res);
     } catch (e) {
-      toast("上下文组装失败", { tone: "danger", detail: (e as Error).message });
+      toast(t("explorer.contextAssembleFailed"), { tone: "danger", detail: translateApiError(e, t) });
     } finally {
       setContextLoading(false);
     }
+  };
+
+  const buildPayloadFromForm = (act: ActionType, form: Record<string, string>): Record<string, unknown> => {
+    const payload: Record<string, unknown> = {};
+    for (const [k, p] of Object.entries(act.parameters ?? {})) {
+      const raw = form[k];
+      if (raw === undefined || raw === "") continue;
+      payload[k] = p.type.kind === "scalar" ? coerceFilterVal(raw, p.type.base) : raw;
+    }
+    return payload;
   };
 
   const handleRunAction = async (mode: "validate" | "apply") => {
@@ -342,25 +426,64 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
     setActionBusy(true);
     setActionMsg(null);
     try {
-      const payload: Record<string, unknown> = {};
-      for (const [k, p] of Object.entries(act.parameters ?? {})) {
-        const raw = actionParams[k];
-        if (raw === undefined || raw === "") continue;
-        payload[k] = p.type.kind === "scalar" ? coerceFilterVal(raw, p.type.base) : raw;
-      }
+      const payload = buildPayloadFromForm(act, actionParams);
       const res = mode === "validate" ? await validateAction(session, chosenAction, payload) : await applyAction(session, chosenAction, payload);
+      const createdPks = (res.edits?.created ?? []).map((c) => `${c.type}/${c.pk}`).join(", ");
       setActionMsg({
         tone: "success",
-        text: mode === "validate" ? `预校验通过 (${res.status})` : `动作已执行 (${res.actionRid || res.status})`,
+        text:
+          mode === "validate"
+            ? t("explorer.validatePassed", { status: res.status })
+            : createdPks
+              ? t("explorer.actionSuccessCreated", { pks: createdPks })
+              : t("explorer.actionApplied", { id: res.actionRid || res.status }),
       });
       if (mode === "apply") {
-        toast("动作执行成功", { tone: "success", detail: `${chosenAction} → ${res.status}` });
+        toast(t("explorer.actionSuccess"), {
+          tone: "success",
+          detail: createdPks || `${resolveLabel(act, locale, chosenAction)} → ${res.status}`,
+        });
         void fetchObjects();
       }
     } catch (e) {
-      setActionMsg({ tone: "danger", text: (e as Error).message });
+      setActionMsg({ tone: "danger", text: translateApiError(e, t) });
     } finally {
       setActionBusy(false);
+    }
+  };
+
+  const openCreateModal = () => {
+    if (createActions.length === 0) return;
+    const first = createActions[0];
+    setCreateActionName(first.apiName);
+    const defaults: Record<string, string> = {};
+    for (const [k, p] of Object.entries(first.parameters ?? {})) {
+      if (p.default !== undefined && p.default !== null) defaults[k] = String(p.default);
+    }
+    setCreateParams(defaults);
+    setCreateMsg(null);
+    setCreateModalOpen(true);
+  };
+
+  const handleCreateObject = async () => {
+    const act = ontology.actionTypes[createActionName];
+    if (!act) return;
+    setCreateBusy(true);
+    setCreateMsg(null);
+    try {
+      const payload = buildPayloadFromForm(act, createParams);
+      const res = await applyAction(session, createActionName, payload);
+      const createdPks = (res.edits?.created ?? []).map((c) => c.pk).join(", ");
+      toast(t("explorer.actionSuccess"), {
+        tone: "success",
+        detail: createdPks ? t("explorer.actionSuccessCreated", { pks: createdPks }) : res.status,
+      });
+      setCreateModalOpen(false);
+      void fetchObjects();
+    } catch (e) {
+      setCreateMsg({ tone: "danger", text: translateApiError(e, t) });
+    } finally {
+      setCreateBusy(false);
     }
   };
 
@@ -368,6 +491,10 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
     if (!currentOT) return [];
     const cols: string[] = [currentOT.primaryKey];
     if (currentOT.titleProperty && !cols.includes(currentOT.titleProperty)) cols.push(currentOT.titleProperty);
+    // Surface codeRule business numbers early in table columns!
+    for (const k of propOrder) {
+      if (currentOT.properties[k]?.codeRule && !cols.includes(k)) cols.push(k);
+    }
     for (const k of propOrder) {
       if (cols.length >= 6) break;
       if (!cols.includes(k)) cols.push(k);
@@ -382,48 +509,56 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
       const pt = extractGeo(obj.properties, geoField);
       if (!pt) continue;
       const titleProp = currentOT?.titleProperty;
+      const stRaw = obj.properties.status ? String(obj.properties.status) : undefined;
+      const stLabel = stRaw ? resolveEnumLabel(stRaw, currentOT?.properties.status, ontology, locale).label : undefined;
       out.push({
         id: obj.pk,
-        objectType: obj.type,
+        objectType: currentOTLabel,
         label: String((titleProp && obj.properties[titleProp]) || obj.pk),
-        status: obj.properties.status ? String(obj.properties.status) : undefined,
+        status: stLabel,
         lat: pt.lat,
         lon: pt.lon,
         color: markerColorFor(obj),
       });
     }
     return out;
-  }, [rows, geoField, currentOT]);
+  }, [rows, geoField, currentOT, currentOTLabel, ontology, locale]);
 
   const redactedCount = useMemo(() => rows.filter((r) => (r.__redacted?.length ?? 0) > 0).length, [rows]);
   const activeSpatialLabel = spatialQuery
     ? spatialQuery.kind === "radius"
       ? `ST_DWithin(${spatialQuery.center?.lat}, ${spatialQuery.center?.lon}, ${spatialQuery.radiusKm}km)`
-      : `ST_MakeEnvelope 视口范围`
+      : `ST_MakeEnvelope · ${t("explorer.spatialViewportLabel")}`
     : undefined;
 
   if (!currentOT) {
-    return <EmptyState title="当前本体尚未定义对象类型" />;
+    return <EmptyState title={t("explorer.emptyNoTypes")} />;
   }
 
   return (
     <div className="flex-1 overflow-y-auto px-6 py-5 flex flex-col gap-3.5">
+      {/* Scenario Mode Notice */}
+      {session.scenarioId && (
+        <Callout tone="warning">
+          {t("explorer.scenarioModeBanner")} (<span className="font-mono-num">{session.scenarioId.slice(0, 14)}</span>)
+        </Callout>
+      )}
+
       {/* Top ObjectType Selector Strip + View Switcher */}
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-1.5 flex-wrap">
           {objectTypes.map((ot) => {
             const active = ot.apiName === currentOT.apiName;
+            const label = resolveLabel(ot, locale, ot.apiName);
             return (
               <Button
                 key={ot.apiName}
                 size="sm"
                 variant={active ? "primary" : "default"}
                 onClick={() => setSelectedOTName(ot.apiName)}
+                title={ot.apiName}
               >
-                <span className="font-mono-num">{ot.apiName}</span>
-                {ot.displayName && ot.displayName !== ot.apiName && (
-                  <span className="opacity-80 text-[11.5px]">{ot.displayName}</span>
-                )}
+                <span>{label}</span>
               </Button>
             );
           })}
@@ -434,14 +569,14 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
             value={viewMode}
             onChange={setViewMode}
             options={[
-              { value: "table", label: "数据表格", icon: <Table2 size={13} /> },
-              ...(geoField ? [{ value: "map" as const, label: "PostGIS 地图", icon: <MapPin size={13} /> }] : []),
-              { value: "aggregate", label: "聚合分布", icon: <BarChart3 size={13} /> },
+              { value: "table", label: t("explorer.viewTable"), icon: <Table2 size={13} /> },
+              ...(geoField ? [{ value: "map" as const, label: t("explorer.viewMap"), icon: <MapPin size={13} /> }] : []),
+              { value: "aggregate", label: t("explorer.viewAggregate"), icon: <BarChart3 size={13} /> },
             ]}
           />
           {viewMode === "table" && (
             <Button size="sm" onClick={() => setCompact((c) => !c)}>
-              行高: {compact ? "紧凑" : "舒适"}
+              {t("explorer.densityLabel")}: {compact ? t("explorer.densityCompact") : t("explorer.densityComfortable")}
             </Button>
           )}
         </div>
@@ -451,30 +586,32 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <Card className="px-3.5 py-2.5 flex items-center justify-between">
           <div>
-            <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>当前筛选命中</div>
+            <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>{t("explorer.kpiHits")}</div>
             <div className="font-mono-num text-[20px] font-bold">{rows.length}</div>
           </div>
-          <Badge tone="blue">实时检索</Badge>
+          <Badge tone="blue">{t("explorer.kpiLiveSearch")}</Badge>
         </Card>
         <Card className="px-3.5 py-2.5 flex items-center justify-between">
-          <div>
-            <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>对象类型契约</div>
-            <div className="font-mono-num text-[15px] font-bold">{currentOT.apiName}</div>
+          <div className="min-w-0">
+            <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>{t("explorer.kpiContract")}</div>
+            <div className="text-[14.5px] font-bold truncate" title={currentOT.apiName}>{currentOTLabel}</div>
           </div>
-          <Badge mono>{propOrder.length} 字段</Badge>
+          <Badge mono>{t("explorer.kpiFieldsCount", { count: propOrder.length })}</Badge>
         </Card>
         <Card className="px-3.5 py-2.5 flex items-center justify-between">
           <div>
-            <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>空间坐标图层</div>
-            <div className="font-mono-num text-[15px] font-bold">{geoField ? `${mapMarkers.length} 点位` : "非空间对象"}</div>
+            <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>{t("explorer.kpiSpatial")}</div>
+            <div className="text-[14.5px] font-bold">
+              {geoField ? t("explorer.kpiSpatialPoints", { count: mapMarkers.length }) : t("explorer.kpiNonSpatial")}
+            </div>
           </div>
-          <Badge tone={geoField ? "green" : "neutral"} mono>{geoField ? "PostGIS" : "N/A"}</Badge>
+          <Badge tone={geoField ? "green" : "neutral"} mono>{geoField ? "PostGIS" : "—"}</Badge>
         </Card>
         <Card className="px-3.5 py-2.5 flex items-center justify-between">
           <div>
-            <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>列级脱敏策略</div>
-            <div className="font-mono-num text-[14px] font-bold" style={{ color: redactedCount > 0 ? "var(--warning-text)" : "var(--success-text)" }}>
-              {redactedCount > 0 ? `${redactedCount} 条含脱敏列` : "OpenFGA 已放行"}
+            <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>{t("explorer.kpiRedaction")}</div>
+            <div className="text-[14px] font-bold" style={{ color: redactedCount > 0 ? "var(--warning-text)" : "var(--success-text)" }}>
+              {redactedCount > 0 ? t("explorer.kpiRedactedRows", { count: redactedCount }) : t("explorer.kpiFgaCleared")}
             </div>
           </div>
           <Badge tone={redactedCount > 0 ? "amber" : "green"} mono>ReBAC</Badge>
@@ -489,44 +626,47 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
             value={searchText}
             onChange={(e) => setSearchText(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && void fetchObjects()}
-            placeholder={`搜索 ${currentOT.displayName || currentOT.apiName} 关键字...`}
+            placeholder={t("explorer.searchPlaceholder", { name: currentOTLabel })}
             className="w-[240px] pl-8"
           />
         </div>
-        <Select value={searchMode} onChange={(e) => setSearchMode(e.target.value as typeof searchMode)} className="w-[110px]">
-          <option value="filter">属性过滤</option>
-          <option value="text">全文检索</option>
-          <option value="hybrid">混合检索</option>
+        <Select value={searchMode} onChange={(e) => setSearchMode(e.target.value as typeof searchMode)} className="w-[116px]">
+          <option value="filter">{t("explorer.modeFilter")}</option>
+          <option value="text">{t("explorer.modeText")}</option>
+          <option value="hybrid">{t("explorer.modeHybrid")}</option>
         </Select>
 
-        {pills.map((p) => (
-          <Badge key={p.id} tone="blue" mono className="gap-1.5">
-            <span>
-              {p.field} {p.op} {p.value}
-            </span>
-            <button type="button" onClick={() => setPills((prev) => prev.filter((x) => x.id !== p.id))} className="cursor-pointer">
-              <X size={11} />
-            </button>
-          </Badge>
-        ))}
+        {pills.map((p) => {
+          const propLabel = resolveLabel(currentOT.properties[p.field], locale, p.field);
+          return (
+            <Badge key={p.id} tone="blue" className="gap-1.5">
+              <span>
+                {propLabel} {p.op === "contains" ? t("explorer.opContains") : p.op === "eq" ? "=" : p.op === "gte" ? "≥" : "≤"} {p.value}
+              </span>
+              <button type="button" onClick={() => setPills((prev) => prev.filter((x) => x.id !== p.id))} className="cursor-pointer">
+                <X size={11} />
+              </button>
+            </Badge>
+          );
+        })}
 
         {addingFilter ? (
           <div className="flex items-center gap-1.5 flex-wrap">
             <Select value={newField} onChange={(e) => setNewField(e.target.value)} className="h-7 text-[12px]">
               {propOrder.map((k) => (
-                <option key={k} value={k}>{k}</option>
+                <option key={k} value={k}>{resolveLabel(currentOT.properties[k], locale, k)}</option>
               ))}
             </Select>
             <Select value={newOp} onChange={(e) => setNewOp(e.target.value as FilterPill["op"])} className="h-7 text-[12px]">
               <option value="eq">=</option>
-              <option value="contains">包含</option>
+              <option value="contains">{t("explorer.opContains")}</option>
               <option value="gte">≥</option>
               <option value="lte">≤</option>
             </Select>
             <Input
               value={newVal}
               onChange={(e) => setNewVal(e.target.value)}
-              placeholder="值..."
+              placeholder={t("explorer.valPlaceholder")}
               className="h-7 w-[120px]"
               onKeyDown={(e) => {
                 if (e.key === "Enter" && newField && newVal.trim()) {
@@ -546,50 +686,61 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
                 setAddingFilter(false);
               }}
             >
-              添加
+              {t("explorer.btnAdd")}
             </Button>
-            <Button size="xs" onClick={() => setAddingFilter(false)}>取消</Button>
+            <Button size="xs" onClick={() => setAddingFilter(false)}>{t("common.cancel")}</Button>
           </div>
         ) : (
           <Button size="xs" icon={<Plus size={12} />} onClick={() => setAddingFilter(true)}>
-            添加属性筛选
+            {t("explorer.btnAddFilter")}
           </Button>
         )}
 
         <div className="ml-auto flex items-center gap-2">
+          {createActions.length > 0 && (
+            <Button size="sm" icon={<Sparkles size={12} />} onClick={openCreateModal}>
+              {t("explorer.btnNewObject")}
+            </Button>
+          )}
           <Button size="sm" variant="primary" icon={<Filter size={12} />} loading={loading} onClick={() => void fetchObjects()}>
-            执行查询
+            {t("explorer.btnQuery")}
           </Button>
         </div>
       </Card>
 
-      {err && <Callout tone="danger" title="对象检索失败">{err}</Callout>}
+      {err && <Callout tone="danger" title={t("explorer.queryFailed")}>{err}</Callout>}
 
       {/* View Mode 1: Data Table */}
       {viewMode === "table" && (
         <Card className="overflow-hidden">
           {loading ? (
             <CardBody className="py-12 text-center">
-              <Spinner label={`正在查询 ${currentOT.apiName} 对象实例...`} />
+              <Spinner label={t("explorer.queryLoading", { name: currentOTLabel })} />
             </CardBody>
           ) : rows.length === 0 ? (
             <EmptyState
               icon={<Table2 size={20} />}
-              title="暂无匹配的对象实例"
-              description="尝试清空筛选条件、切换本体域，或确认当前角色拥有 OpenFGA 查看权限。"
+              title={t("explorer.emptyObjects")}
+              description={t("explorer.emptyObjectsDesc")}
             />
           ) : (
             <div className="overflow-x-auto">
               <table className={`console-table ${compact ? "compact" : ""}`}>
                 <thead>
                   <tr>
-                    {visibleCols.map((col) => (
-                      <th key={col}>
-                        {currentOT.properties[col]?.displayName || col}
-                        {col === currentOT.primaryKey && <span className="ml-1 font-mono-num opacity-70">(PK)</span>}
-                      </th>
-                    ))}
-                    <th>操作</th>
+                    {visibleCols.map((col) => {
+                      const prop = currentOT.properties[col];
+                      const colLabel = resolveLabel(prop, locale, col);
+                      return (
+                        <th key={col} title={col}>
+                          {colLabel}
+                          {col === currentOT.primaryKey && (
+                            <span className="ml-1 text-[10.5px] opacity-65">({t("common.primaryKey")})</span>
+                          )}
+                        </th>
+                      );
+                    })}
+                    <th>{t("common.actions")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -598,37 +749,54 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
                     return (
                       <tr key={obj.rid || obj.pk} className="cursor-pointer" onClick={() => void open360Drawer(obj)}>
                         {visibleCols.map((col, idx) => {
+                          const prop = currentOT.properties[col];
                           const isRedacted = redactedSet.has(col);
                           const val = col === currentOT.primaryKey ? obj.pk : obj.properties[col];
                           if (isRedacted) {
                             return (
                               <td key={col}>
-                                <Badge tone="neutral" mono>
-                                  <Lock size={10} /> [已脱敏 · RESTRICTED]
+                                <Badge tone="neutral">
+                                  <Lock size={10} /> {t("explorer.redactedBadge")}
                                 </Badge>
                               </td>
                             );
                           }
                           if (idx === 0) {
+                            const isSim = String(val).startsWith("SIM-");
                             return (
                               <td key={col} className="font-mono-num font-semibold" style={{ color: "var(--accent-text)" }}>
-                                {String(val)}
+                                <span className="inline-flex items-center gap-1.5">
+                                  <span>{String(val)}</span>
+                                  {isSim && <Badge tone="amber">{t("graph.draftBadge")}</Badge>}
+                                </span>
                               </td>
                             );
                           }
-                          if (col === "status" || col === "severity") {
-                            const s = String(val ?? "");
-                            const tone =
-                              s.includes("DELAY") || s === "CRITICAL" || s === "HALTED" || s === "AT_RISK"
-                                ? "red"
-                                : s === "HIGH" || s.includes("HOLD") || s === "PENDING"
-                                  ? "amber"
-                                  : s === "OPERATIONAL" || s === "ON_TRACK" || s === "ACTIVE" || s === "RESOLVED"
-                                    ? "green"
-                                    : "blue";
+                          const isEnumOrStatus =
+                            col === "status" ||
+                            col === "severity" ||
+                            col === "priority" ||
+                            col === "visibility" ||
+                            Boolean(prop?.constraints?.enum?.length) ||
+                            Boolean(prop?.valueType && ontology.valueTypes?.[prop.valueType]?.constraints?.enum?.length);
+                          if (isEnumOrStatus && val !== null && val !== undefined && val !== "") {
+                            const resolved = resolveEnumLabel(val, prop, ontology, locale);
                             return (
                               <td key={col}>
-                                <Badge tone={tone} mono>{s || "—"}</Badge>
+                                <Badge tone={statusBadgeTone(resolved.raw)} title={resolved.raw}>
+                                  {resolved.label || "—"}
+                                </Badge>
+                              </td>
+                            );
+                          }
+                          if (prop?.codeRule && typeof val === "string") {
+                            const isSim = val.startsWith("SIM-");
+                            return (
+                              <td key={col} className="font-mono-num font-medium">
+                                <span className="inline-flex items-center gap-1.5">
+                                  <span>{val}</span>
+                                  {isSim && <Badge tone="amber">{t("graph.draftBadge")}</Badge>}
+                                </span>
                               </td>
                             );
                           }
@@ -648,7 +816,7 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
                                 void open360Drawer(obj);
                               }}
                             >
-                              360° 详情
+                              {t("explorer.btnDetail360")}
                             </Button>
                             {onOpenInVertex && (
                               <Button
@@ -659,7 +827,7 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
                                   onOpenInVertex(obj);
                                 }}
                               >
-                                图谱
+                                {t("explorer.btnGraph")}
                               </Button>
                             )}
                           </div>
@@ -693,18 +861,20 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
       {viewMode === "aggregate" && (
         <Card>
           <CardHeader
-            title={`按属性分组聚合统计 (${currentOT.apiName})`}
+            title={t("explorer.aggTitle", { name: currentOTLabel })}
             action={
               <Select value={aggField} onChange={(e) => setAggField(e.target.value)} className="h-7 text-[12px]">
                 {propOrder.map((k) => (
-                  <option key={k} value={k}>分组字段: {k}</option>
+                  <option key={k} value={k}>
+                    {t("explorer.aggGroupBy")}: {resolveLabel(currentOT.properties[k], locale, k)}
+                  </option>
                 ))}
               </Select>
             }
           />
           <CardBody style={{ height: 340 }}>
             {aggBuckets.length === 0 ? (
-              <EmptyState title="当前分组字段无聚合数据" />
+              <EmptyState title={t("explorer.aggEmpty")} />
             ) : (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={aggBuckets} margin={{ top: 10, right: 20, left: 0, bottom: 20 }}>
@@ -731,6 +901,82 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
       )}
 
       {/* ====================================================================
+          CREATE OBJECT MODAL (Declarative createObject actions with @auto PK / CodeRule)
+          ==================================================================== */}
+      <Modal
+        open={createModalOpen}
+        onClose={() => setCreateModalOpen(false)}
+        title={t("explorer.createDrawerTitle", { name: currentOTLabel })}
+        subtitle={t("explorer.actionAutoHint")}
+        footer={
+          <>
+            <Button onClick={() => setCreateModalOpen(false)}>{t("common.cancel")}</Button>
+            <Button variant="primary" icon={<Play size={12} />} loading={createBusy} onClick={() => void handleCreateObject()}>
+              {session.scenarioId ? t("explorer.btnApplyScenario") : t("common.create")}
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-3">
+          {createActions.length > 1 && (
+            <div>
+              <FieldLabel>{t("explorer.chooseAction")}</FieldLabel>
+              <Select value={createActionName} onChange={(e) => setCreateActionName(e.target.value)} className="w-full">
+                {createActions.map((a) => (
+                  <option key={a.apiName} value={a.apiName}>
+                    {resolveLabel(a, locale, a.apiName)}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          )}
+          {createActionName &&
+            ontology.actionTypes[createActionName] &&
+            (ontology.actionTypes[createActionName].paramOrder ?? Object.keys(ontology.actionTypes[createActionName].parameters ?? {})).map((pk) => {
+              const p = ontology.actionTypes[createActionName].parameters[pk];
+              if (!p) return null;
+              const enumVals = enumOptionsForParam(p, ontology);
+              return (
+                <div key={pk}>
+                  <FieldLabel required={p.required}>
+                    <span>{resolveLabel(p, locale, p.apiName)}</span>{" "}
+                    <span className="font-mono-num font-normal opacity-65 text-[11px]">({p.apiName})</span>
+                  </FieldLabel>
+                  {enumVals ? (
+                    <Select
+                      value={createParams[pk] ?? ""}
+                      onChange={(e) => setCreateParams((prev) => ({ ...prev, [pk]: e.target.value }))}
+                      className="w-full"
+                    >
+                      <option value="">—</option>
+                      {enumVals.map((ev) => (
+                        <option key={ev} value={ev}>
+                          {resolveEnumLabel(ev, undefined, ontology, locale).label} ({ev})
+                        </option>
+                      ))}
+                    </Select>
+                  ) : (
+                    <Input
+                      value={createParams[pk] ?? ""}
+                      onChange={(e) => setCreateParams((prev) => ({ ...prev, [pk]: e.target.value }))}
+                      className="w-full"
+                      placeholder={
+                        p.default !== undefined && p.default !== null
+                          ? String(p.default)
+                          : !p.required
+                            ? t("explorer.actionAutoHint")
+                            : ""
+                      }
+                    />
+                  )}
+                </div>
+              );
+            })}
+          {createMsg && <Callout tone={createMsg.tone}>{createMsg.text}</Callout>}
+        </div>
+      </Modal>
+
+      {/* ====================================================================
           520px SLIDE-OVER OBJECT 360° DRAWER
           ==================================================================== */}
       <Drawer
@@ -740,14 +986,18 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
         title={
           selectedObj && (
             <>
-              <Badge tone="blue" mono>{selectedObj.type}</Badge>
+              <Badge tone="blue">{resolveLabel(ontology.objectTypes[selectedObj.type], locale, selectedObj.type)}</Badge>
               <span className="font-mono-num">{selectedObj.pk}</span>
             </>
           )
         }
         subtitle={
           selectedObj &&
-          `rid: ${selectedObj.rid} · version: ${selectedObj.version}${(selectedObj.__redacted?.length ?? 0) > 0 ? ` · 已脱敏 ${selectedObj.__redacted?.length} 列` : " · OpenFGA 权限已核验"}`
+          `${t("explorer.drawerSubtitleMeta", { version: selectedObj.version })} · ${
+            (selectedObj.__redacted?.length ?? 0) > 0
+              ? t("explorer.drawerSubtitleRedacted", { count: selectedObj.__redacted?.length ?? 0 })
+              : t("explorer.drawerSubtitleCleared")
+          }`
         }
         footer={
           selectedObj && (
@@ -761,11 +1011,11 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
                     onOpenInVertex(obj);
                   }}
                 >
-                  在关系图谱中展开
+                  {t("explorer.btnExpandInGraph")}
                 </Button>
               )}
               <Button variant="primary" onClick={() => setSelectedObj(null)}>
-                关闭
+                {t("common.close")}
               </Button>
             </>
           )
@@ -775,15 +1025,15 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
           <div className="flex flex-col gap-4">
             <SegmentedControl
               value={drawerTab}
-              onChange={(t) => {
-                setDrawerTab(t);
-                if (t === "context" && !contextRes) void loadObjectContext();
+              onChange={(tab) => {
+                setDrawerTab(tab);
+                if (tab === "context" && !contextRes) void loadObjectContext();
               }}
               options={[
-                { value: "props", label: "属性与脱敏" },
-                { value: "links", label: "关联对象" },
-                { value: "actions", label: `执行动作 (${applicableActions.length})` },
-                { value: "context", label: "AI 上下文" },
+                { value: "props", label: t("explorer.tabProps") },
+                { value: "links", label: t("explorer.tabLinks") },
+                { value: "actions", label: t("explorer.tabActions", { count: applicableActions.length }) },
+                { value: "context", label: t("explorer.tabContext") },
               ]}
             />
 
@@ -799,19 +1049,23 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
                         prop?.type?.base === "attachment" && val && typeof val === "object"
                           ? (val as { attachmentId?: string; filename?: string })
                           : null;
+                      const enumRes =
+                        val !== null && val !== undefined && typeof val !== "object"
+                          ? resolveEnumLabel(val, prop, ontology, locale)
+                          : null;
 
                       return (
                         <tr key={k}>
-                          <td className="w-[155px]" style={{ color: "var(--text-muted)" }}>
-                            <div className="font-medium" style={{ color: "var(--text-secondary)" }}>
-                              {prop?.displayName || k}
+                          <td className="w-[165px]" style={{ color: "var(--text-muted)" }}>
+                            <div className="font-medium" style={{ color: "var(--text-secondary)" }} title={k}>
+                              {resolveLabel(prop, locale, k)}
                             </div>
-                            <div className="font-mono-num text-[10.5px]">{k}</div>
+                            <div className="font-mono-num text-[10.5px] opacity-75">{k}</div>
                           </td>
                           <td>
                             {isRedacted ? (
-                              <Badge tone="amber" mono>
-                                <Lock size={10} /> [REDACTED · {prop?.sensitivity || "RESTRICTED"}]
+                              <Badge tone="amber">
+                                <Lock size={10} /> {t("explorer.redactedLabel")} · {resolveSensitivityLabel(prop?.sensitivity, locale)}
                               </Badge>
                             ) : attObj?.attachmentId ? (
                               <Button
@@ -822,18 +1076,24 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
                                     const res = await downloadAttachmentUrl(session, attObj.attachmentId!);
                                     window.open(res.downloadUrl, "_blank", "noopener,noreferrer");
                                   } catch (e) {
-                                    toast("附件下载失败", { tone: "danger", detail: (e as Error).message });
+                                    toast(t("explorer.downloadFailed"), { tone: "danger", detail: translateApiError(e, t) });
                                   }
                                 }}
                               >
                                 {attObj.filename || attObj.attachmentId}
                               </Button>
                             ) : (
-                              <div className="font-mono-num text-[12px] break-all">
-                                {formatCellValue(val)}
+                              <div className="text-[12px] break-all flex items-center gap-1.5 flex-wrap">
+                                {enumRes?.isLocalized ? (
+                                  <Badge tone={statusBadgeTone(enumRes.raw)} title={enumRes.raw}>
+                                    {enumRes.label}
+                                  </Badge>
+                                ) : (
+                                  <span className="font-mono-num">{formatCellValue(val)}</span>
+                                )}
                                 {prop?.sensitivity && prop.sensitivity !== "PUBLIC" && (
-                                  <Badge tone={prop.sensitivity === "RESTRICTED" ? "red" : "amber"} mono className="ml-1.5 text-[9.5px] px-1.5 py-0">
-                                    {prop.sensitivity}
+                                  <Badge tone={prop.sensitivity === "RESTRICTED" ? "red" : "amber"} className="text-[9.5px] px-1.5 py-0">
+                                    {resolveSensitivityLabel(prop.sensitivity, locale)}
                                   </Badge>
                                 )}
                               </div>
@@ -850,38 +1110,44 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
             {drawerTab === "links" && (
               <div className="flex flex-col gap-3">
                 {linksLoading ? (
-                  <div className="py-8 text-center"><Spinner label="正在加载关联拓扑对象..." /></div>
+                  <div className="py-8 text-center"><Spinner label={t("explorer.linksLoading")} /></div>
                 ) : Object.keys(linkedMap).length === 0 ? (
-                  <EmptyState title="暂无关联出边对象" />
+                  <EmptyState title={t("explorer.noLinkedObjects")} />
                 ) : (
-                  Object.entries(linkedMap).map(([linkName, items]) => (
-                    <Card key={linkName}>
-                      <CardHeader title={<span className="font-mono-num">{linkName}</span>} action={<Badge mono>{items.length}</Badge>} />
-                      <CardBody className="py-2 flex flex-col gap-1.5">
-                        {items.length === 0 ? (
-                          <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>无关联实例</span>
-                        ) : (
-                          items.map((item) => (
-                            <div
-                              key={item.rid || item.pk}
-                              className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[12px]"
-                              style={{ borderColor: "var(--border-subtle)" }}
-                            >
-                              <div className="flex items-center gap-2 min-w-0">
-                                <Badge tone="blue" mono>{item.type}</Badge>
-                                <strong className="font-mono-num truncate">{item.pk}</strong>
+                  Object.entries(linkedMap).map(([linkName, items]) => {
+                    const lt = Object.values(ontology.linkTypes ?? {}).find(
+                      (l) => l.apiName === linkName || l.from.apiName === linkName || l.to.apiName === linkName,
+                    );
+                    const linkLabel = lt ? resolveLabel(lt, locale, linkName) : linkName;
+                    return (
+                      <Card key={linkName}>
+                        <CardHeader title={<span title={linkName}>{linkLabel}</span>} action={<Badge mono>{items.length}</Badge>} />
+                        <CardBody className="py-2 flex flex-col gap-1.5">
+                          {items.length === 0 ? (
+                            <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>{t("explorer.noLinkedItems")}</span>
+                          ) : (
+                            items.map((item) => (
+                              <div
+                                key={item.rid || item.pk}
+                                className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[12px]"
+                                style={{ borderColor: "var(--border-subtle)" }}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <Badge tone="blue">{resolveLabel(ontology.objectTypes[item.type], locale, item.type)}</Badge>
+                                  <strong className="font-mono-num truncate">{item.pk}</strong>
+                                </div>
+                                {onOpenInVertex && (
+                                  <Button size="xs" icon={<ExternalLink size={11} />} onClick={() => onOpenInVertex(item)}>
+                                    {t("explorer.btnGraph")}
+                                  </Button>
+                                )}
                               </div>
-                              {onOpenInVertex && (
-                                <Button size="xs" icon={<ExternalLink size={11} />} onClick={() => onOpenInVertex(item)}>
-                                  图谱
-                                </Button>
-                              )}
-                            </div>
-                          ))
-                        )}
-                      </CardBody>
-                    </Card>
-                  ))
+                            ))
+                          )}
+                        </CardBody>
+                      </Card>
+                    );
+                  })
                 )}
               </div>
             )}
@@ -889,11 +1155,11 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
             {drawerTab === "actions" && (
               <div className="flex flex-col gap-3">
                 {applicableActions.length === 0 ? (
-                  <EmptyState title="该对象类型暂无绑定的快捷写动作" />
+                  <EmptyState title={t("explorer.noActionsBound")} />
                 ) : (
                   <>
                     <div>
-                      <FieldLabel>选择动作契约</FieldLabel>
+                      <FieldLabel>{t("explorer.chooseAction")}</FieldLabel>
                       <Select
                         value={chosenAction}
                         onChange={(e) => {
@@ -911,7 +1177,7 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
                       >
                         {applicableActions.map((a) => (
                           <option key={a.apiName} value={a.apiName}>
-                            {a.apiName} {a.displayName ? `· ${a.displayName}` : ""}
+                            {resolveLabel(a, locale, a.apiName)} ({a.apiName})
                           </option>
                         ))}
                       </Select>
@@ -923,30 +1189,52 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
                           {(ontology.actionTypes[chosenAction].paramOrder ?? Object.keys(ontology.actionTypes[chosenAction].parameters ?? {})).map((pk) => {
                             const p = ontology.actionTypes[chosenAction].parameters[pk];
                             if (!p) return null;
+                            const enumVals = enumOptionsForParam(p, ontology);
                             return (
                               <div key={pk}>
                                 <FieldLabel required={p.required}>
-                                  <span className="font-mono-num">{p.apiName}</span>{" "}
-                                  <span className="font-normal opacity-75">
+                                  <span>{resolveLabel(p, locale, p.apiName)}</span>{" "}
+                                  <span className="font-mono-num font-normal opacity-70 text-[11px]">
                                     ({p.type.kind === "scalar" ? p.type.base : p.type.objectType})
                                   </span>
                                 </FieldLabel>
-                                <Input
-                                  value={actionParams[pk] ?? ""}
-                                  onChange={(e) => setActionParams((prev) => ({ ...prev, [pk]: e.target.value }))}
-                                  className="w-full font-mono-num"
-                                  placeholder={p.default !== undefined ? String(p.default) : ""}
-                                />
+                                {enumVals ? (
+                                  <Select
+                                    value={actionParams[pk] ?? ""}
+                                    onChange={(e) => setActionParams((prev) => ({ ...prev, [pk]: e.target.value }))}
+                                    className="w-full"
+                                  >
+                                    <option value="">—</option>
+                                    {enumVals.map((ev) => (
+                                      <option key={ev} value={ev}>
+                                        {resolveEnumLabel(ev, undefined, ontology, locale).label} ({ev})
+                                      </option>
+                                    ))}
+                                  </Select>
+                                ) : (
+                                  <Input
+                                    value={actionParams[pk] ?? ""}
+                                    onChange={(e) => setActionParams((prev) => ({ ...prev, [pk]: e.target.value }))}
+                                    className="w-full font-mono-num"
+                                    placeholder={
+                                      p.default !== undefined && p.default !== null
+                                        ? String(p.default)
+                                        : !p.required
+                                          ? t("explorer.actionAutoHint")
+                                          : ""
+                                    }
+                                  />
+                                )}
                               </div>
                             );
                           })}
                           {actionMsg && <Callout tone={actionMsg.tone}>{actionMsg.text}</Callout>}
                           <div className="flex items-center gap-2 pt-1">
                             <Button loading={actionBusy} className="flex-1" onClick={() => void handleRunAction("validate")}>
-                              预校验 (Validate)
+                              {t("explorer.btnValidate")}
                             </Button>
                             <Button variant="primary" icon={<Play size={12} />} loading={actionBusy} className="flex-1" onClick={() => void handleRunAction("apply")}>
-                              {session.scenarioId ? "在当前沙箱执行" : "提交执行"}
+                              {session.scenarioId ? t("explorer.btnApplyScenario") : t("explorer.btnApplyMain")}
                             </Button>
                           </div>
                         </CardBody>
@@ -960,12 +1248,12 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
             {drawerTab === "context" && (
               <div className="flex flex-col gap-3">
                 {contextLoading ? (
-                  <div className="py-8 text-center"><Spinner label="正在组装 2 跳上下文与审计摘要..." /></div>
+                  <div className="py-8 text-center"><Spinner label={t("explorer.contextLoading")} /></div>
                 ) : contextRes ? (
                   <>
                     <div className="flex items-center gap-2 flex-wrap">
-                      <Badge tone="blue" mono>{contextRes.nodes.length} 节点</Badge>
-                      <Badge tone="green" mono>{contextRes.edges.length} 关联边</Badge>
+                      <Badge tone="blue" mono>{t("explorer.contextNodes", { count: contextRes.nodes.length })}</Badge>
+                      <Badge tone="green" mono>{t("explorer.contextEdges", { count: contextRes.edges.length })}</Badge>
                       <Badge tone="ai" mono>{contextRes.usedTokens} / {contextRes.maxTokens} tokens</Badge>
                     </div>
                     <div
@@ -976,7 +1264,7 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
                     </div>
                   </>
                 ) : (
-                  <Button onClick={() => void loadObjectContext()}>组装 2 跳 AI 上下文</Button>
+                  <Button onClick={() => void loadObjectContext()}>{t("explorer.btnAssembleContext")}</Button>
                 )}
               </div>
             )}

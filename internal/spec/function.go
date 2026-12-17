@@ -75,6 +75,9 @@ func (t FunctionDataType) String() string {
 // FunctionParam is one input parameter of a read-only FunctionType.
 type FunctionParam struct {
 	APIName     string                  `json:"apiName"`
+	DisplayName string                  `json:"displayName,omitempty"`
+	Description string                  `json:"description,omitempty"`
+	I18n        I18nMap                 `json:"i18n,omitempty"`
 	Type        FunctionDataType        `json:"type"`
 	Required    bool                    `json:"required"`
 	Default     any                     `json:"default,omitempty"`
@@ -104,6 +107,7 @@ type FunctionType struct {
 	APIName     string                    `json:"apiName"`
 	DisplayName string                    `json:"displayName"`
 	Description string                    `json:"description,omitempty"`
+	I18n        I18nMap                   `json:"i18n,omitempty"`
 	Parameters  map[string]*FunctionParam `json:"parameters"`
 	ParamOrder  []string                  `json:"paramOrder"`
 	Output      FunctionOutput            `json:"output"`

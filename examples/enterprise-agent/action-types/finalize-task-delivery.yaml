@@ -1,17 +1,17 @@
 actionType:
   apiName: finalizeTaskDelivery
-  displayName: 生成草稿或正式交付版本 (F08/W05/R04-R06/T10/T19)
+  displayName: 生成任务交付版本
   description: 草稿允许含未确认项且不触发已完成状态；正式交付要求必答项齐备且无未批准缺口，锁定版本、依据与确认人（修订另开新版保留原版）。
   actionLog: true
   parameters:
-    task:             { type: "objectRef<WorkbenchTask>", required: true }
-    deliveryKind:     { type: string, valueType: DeliveryKind, required: true }
-    fileAttachmentId: { type: string }
-    fileName:         { type: string, required: true }
-    reportBanner:     { type: string }
-    allowGapException: { type: boolean, default: false }
-    exceptionNote:    { type: string }
-    fallbackUsed:     { type: boolean, default: false }
+    task: {type: "objectRef<WorkbenchTask>", required: true}
+    deliveryKind: {type: string, valueType: DeliveryKind, required: true}
+    fileAttachmentId: {type: string}
+    fileName: {type: string, required: true}
+    reportBanner: {type: string}
+    allowGapException: {type: boolean, default: false}
+    exceptionNote: {type: string}
+    fallbackUsed: {type: boolean, default: false}
   function:
     runtime: enterprise_fn
     ref: finalizeTaskDelivery
@@ -22,3 +22,10 @@ actionType:
     exposeToAgents: false
     requireHumanConfirmation: true
     agentHint: Official delivery requires authorized human confirmation; platform delivers files only.
+  i18n:
+    zh-CN:
+      displayName: 生成任务交付版本
+      description: 草稿允许含未确认项且不触发已完成状态；正式交付要求必答项齐备且无未批准缺口，锁定版本、依据与确认人（修订另开新版保留原版）。
+    en-US:
+      displayName: Finalize Task Delivery
+      description: Finalize Task Delivery

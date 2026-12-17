@@ -1,6 +1,14 @@
 ontology:
   apiName: supply_chain
-  displayName: Global Supply Chain Control Tower
+  displayName: 全球供应链控制塔
+  description: 覆盖制造工厂、区域分拨仓、关键物料、实时库存、货运干线与供应链断链预警的运营控制塔本体
+  i18n:
+    zh-CN:
+      displayName: 全球供应链控制塔
+      description: 覆盖制造工厂、区域分拨仓、关键物料、实时库存、货运干线与供应链断链预警的运营控制塔本体
+    en-US:
+      displayName: Global Supply Chain Control Tower
+      description: End-to-end supply chain control tower covering plants, warehouses, materials, inventory, shipments, and disruption alerts
   actionLogs: true
   connectors:
     erp_db:

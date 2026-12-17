@@ -90,7 +90,7 @@ func tsTypeWithFields(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Constra
 		return "number"
 	case spec.TDouble:
 		return "number"
-	case spec.TDecimal, spec.TDate, spec.TTimestamp, spec.TAttachment:
+	case spec.TUUID, spec.TDecimal, spec.TDate, spec.TTimestamp, spec.TAttachment:
 		return "string"
 	case spec.TBoolean:
 		return "boolean"

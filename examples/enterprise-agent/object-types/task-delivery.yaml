@@ -1,24 +1,24 @@
 objectType:
   apiName: TaskDelivery
-  displayName: 任务交付版本 (F08/W05/R04-R06/U14)
+  displayName: 任务交付版本
   primaryKey: deliveryId
   titleProperty: versionLabel
   properties:
-    deliveryId:        { type: string, required: true }
-    taskId:            { type: string, required: true }
-    versionLabel:      { type: string, required: true }
-    deliveryKind:      { type: string, valueType: DeliveryKind, required: true }
-    fileAttachmentId:  { type: attachment }
-    fileName:          { type: string, required: true }
-    hasUnresolvedGaps: { type: boolean, required: true }
-    reportBanner:      { type: string, required: true }
-    summaryMetrics:    { type: string }
-    confirmedBy:       { type: string }
-    createdBy:         { type: string, required: true }
-    createdAt:         { type: string }
-    isLocked:          { type: boolean }
-    isExpired:         { type: boolean }
-    fallbackUsed:      { type: boolean }
+    deliveryId: {type: string, required: true, i18n: {zh-CN: {displayName: 交付版本 ID}, en-US: {displayName: Delivery ID}}}
+    taskId: {type: string, required: true, i18n: {zh-CN: {displayName: 任务编号}, en-US: {displayName: Task ID}}}
+    versionLabel: {type: string, required: true, i18n: {zh-CN: {displayName: 版本标签}, en-US: {displayName: Version Label}}}
+    deliveryKind: {type: string, valueType: DeliveryKind, required: true, i18n: {zh-CN: {displayName: 交付类型}, en-US: {displayName: Delivery Kind}}}
+    fileAttachmentId: {type: attachment}
+    fileName: {type: string, required: true}
+    hasUnresolvedGaps: {type: boolean, required: true}
+    reportBanner: {type: string, required: true}
+    summaryMetrics: {type: string}
+    confirmedBy: {type: string}
+    createdBy: {type: string, required: true}
+    createdAt: {type: string, i18n: {zh-CN: {displayName: 创建时间}, en-US: {displayName: Created At}}}
+    isLocked: {type: boolean}
+    isExpired: {type: boolean}
+    fallbackUsed: {type: boolean}
   datasource:
     connector: workbench_db
     table: public.ea_task_deliveries
@@ -26,4 +26,12 @@ objectType:
   authz:
     fgaType: task_delivery
     tuples:
-      - { relation: task, target: "wb_task:{{taskId}}" }
+      - {relation: task, target: "wb_task:{{taskId}}"}
+  description: 草稿与正式签发版本的业务交付件与校验摘要
+  i18n:
+    zh-CN:
+      displayName: 任务交付版本
+      description: 草稿与正式签发版本的业务交付件与校验摘要
+    en-US:
+      displayName: Task Delivery
+      description: Draft and official signed-off task deliverable snapshots

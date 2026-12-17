@@ -85,13 +85,14 @@ type EditSummary struct {
 
 // ApplyResult is returned to clients and stored in action_run.result.
 type ApplyResult struct {
-	ActionRID        string      `json:"actionRid,omitempty"`
-	ScenarioID       string      `json:"scenarioId,omitempty"`
-	Status           string      `json:"status"`
-	OntologyVersion  int64       `json:"ontologyVersion"`
-	Validation       Validation  `json:"validation"`
-	Edits            EditSummary `json:"edits"`
-	ConsistencyToken string      `json:"consistencyToken,omitempty"`
+	ActionRID        string            `json:"actionRid,omitempty"`
+	ScenarioID       string            `json:"scenarioId,omitempty"`
+	Status           string            `json:"status"`
+	OntologyVersion  int64             `json:"ontologyVersion"`
+	Validation       Validation        `json:"validation"`
+	Edits            EditSummary       `json:"edits"`
+	PromotedCodes    map[string]string `json:"promotedCodes,omitempty"`
+	ConsistencyToken string            `json:"consistencyToken,omitempty"`
 }
 
 // Run status values (Spec §7.2).
@@ -128,7 +129,7 @@ type CommitInput struct {
 	Result         *ApplyResult    // committer fills ConsistencyToken and stores it
 	CausalDepth    int
 	ScenarioID     string // when set, atomically marks edits.scenario COMMITTED in the same tx
-	ScenarioActor  string // actor credited on edits.scenario.committed_by
+	ScenarioActor  string // actor credited on edits.scenario.approved_by
 }
 
 // PriorRun is an earlier run found by idempotency key.

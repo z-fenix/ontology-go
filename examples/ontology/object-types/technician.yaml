@@ -1,14 +1,49 @@
 objectType:
   apiName: Technician
   displayName: 技师
+  description: 持证机务维修工程师与执业资质档案
+  i18n:
+    zh-CN:
+      displayName: 维修技师
+      description: 持证机务维修工程师与执业资质档案
+    en-US:
+      displayName: Technician
+      description: Certified aircraft maintenance engineers and licenses
   primaryKey: technicianId
   titleProperty: name
   properties:
-    technicianId:   { type: string, required: true }
-    name:           { type: string, required: true }
-    email:          { type: string }
-    certifications: { type: "array<string>" }
-    baseAirport:    { type: string }
+    technicianId:
+      type: string
+      required: true
+      displayName: 技师工号
+      i18n:
+        zh-CN: { displayName: 技师工号 }
+        en-US: { displayName: Technician ID }
+    name:
+      type: string
+      required: true
+      displayName: 姓名
+      i18n:
+        zh-CN: { displayName: 姓名 }
+        en-US: { displayName: Name }
+    email:
+      type: string
+      displayName: 邮箱
+      i18n:
+        zh-CN: { displayName: 邮箱 }
+        en-US: { displayName: Email }
+    certifications:
+      type: "array<string>"
+      displayName: 执业资质
+      i18n:
+        zh-CN: { displayName: 执业资质 }
+        en-US: { displayName: Certifications }
+    baseAirport:
+      type: string
+      displayName: 所属基地
+      i18n:
+        zh-CN: { displayName: 所属基地 }
+        en-US: { displayName: Base Airport }
   datasource:
     connector: mro_db
     table: public.technicians

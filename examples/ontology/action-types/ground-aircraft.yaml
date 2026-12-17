@@ -1,10 +1,27 @@
 actionType:
   apiName: groundAircraft
   displayName: 停场飞机
-  description: 将飞机状态置为 GROUNDED，并新建一张检查工单。
+  description: 将飞机状态置为 GROUNDED，并新建一张自动编号的检查工单。
+  i18n:
+    zh-CN:
+      displayName: 飞机停场检修
+      description: 将飞机状态置为停场检修，提升未关闭工单优先级，并自动生成流水号检查工单
+    en-US:
+      displayName: Ground Aircraft
+      description: Ground an aircraft, escalate open work orders, and auto-create a numbered inspection work order
   parameters:
-    aircraft: { type: objectRef<Aircraft>, required: true }
-    reason:   { type: string, required: true }
+    aircraft:
+      type: objectRef<Aircraft>
+      required: true
+      i18n:
+        zh-CN: { displayName: 目标飞机 }
+        en-US: { displayName: Aircraft }
+    reason:
+      type: string
+      required: true
+      i18n:
+        zh-CN: { displayName: 停场原因 }
+        en-US: { displayName: Grounding Reason }
   function: { runtime: mro_fn, ref: groundAircraft }
   permission:
     relation: can_ground

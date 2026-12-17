@@ -79,7 +79,6 @@ func reallocateWarehouseStock(ctx context.Context, req *functionsdk.Request) ([]
 	}
 
 	shortID := strings.ToUpper(strings.ReplaceAll(uuid.NewString(), "-", "")[:6])
-	shpID := "SHP-XFER-" + shortID
 	tracking := "AIR-XFER-" + shortID
 
 	edits := []functionsdk.Edit{
@@ -104,9 +103,9 @@ func reallocateWarehouseStock(ctx context.Context, req *functionsdk.Request) ([]
 		{
 			Op:   functionsdk.OpCreate,
 			Type: "Shipment",
-			PK:   shpID,
+			PK:   "@auto",
 			Changes: map[string]any{
-				"shipmentId":         shpID,
+				"shipmentId":         "@auto",
 				"trackingNumber":     tracking,
 				"carrierName":        carrier,
 				"transportMode":      "AIR_FREIGHT",
@@ -134,7 +133,7 @@ func reallocateWarehouseStock(ctx context.Context, req *functionsdk.Request) ([]
 	if err != nil {
 		return nil, err
 	}
-	resNote := fmt.Sprintf("Reallocated %d units from %s via %s (%s)", qty, warehouseID, carrier, shpID)
+	resNote := fmt.Sprintf("Reallocated %d units from %s via %s (%s)", qty, warehouseID, carrier, tracking)
 	if note != "" {
 		resNote += " — " + note
 	}

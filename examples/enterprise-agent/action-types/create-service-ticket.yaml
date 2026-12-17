@@ -1,0 +1,44 @@
+actionType:
+  apiName: createServiceTicket
+  displayName: 新建服务工单
+  description: 自动生成 UUIDv7 技术主键与按部门/月份重置的唯一工单业务编号（沙箱内自动使用 SIM- 占位符，提交时原子转正）
+  i18n:
+    zh-CN:
+      displayName: 新建服务工单
+      description: 自动生成 UUIDv7 技术主键与按部门/月份重置的唯一工单业务编号
+    en-US:
+      displayName: Create Service Ticket
+      description: Auto-generate a UUIDv7 technical PK and a department-scoped monthly business ticket number
+  actionLog: true
+  parameters:
+    department:
+      type: string
+      required: true
+      default: "FIN"
+      i18n: { zh-CN: { displayName: 归属部门编码 }, en-US: { displayName: Department Code } }
+    title:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 工单标题 }, en-US: { displayName: Title } }
+    priority:
+      type: string
+      default: "NORMAL"
+      constraints:
+        enum: [URGENT, HIGH, NORMAL, LOW]
+      i18n: { zh-CN: { displayName: 紧急程度 }, en-US: { displayName: Priority } }
+    summary:
+      type: string
+      i18n: { zh-CN: { displayName: 详细说明 }, en-US: { displayName: Summary } }
+  rules:
+    - createObject:
+        objectType: ServiceTicket
+        set:
+          department: "{{department}}"
+          title: "{{title}}"
+          priority: "{{priority}}"
+          status: OPEN
+          requesterId: "{{user.id}}"
+          summary: "{{summary}}"
+  ai:
+    exposeToAgents: true
+    agentHint: Create a ServiceTicket with automatic UUIDv7 primary key and business serial ticketCode; safe to test inside a CoW Scenario.

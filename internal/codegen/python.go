@@ -103,7 +103,7 @@ func pyType(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Constraints, valu
 		return "int"
 	case spec.TDouble:
 		return "float"
-	case spec.TDecimal, spec.TDate, spec.TTimestamp:
+	case spec.TUUID, spec.TDecimal, spec.TDate, spec.TTimestamp:
 		return "str"
 	case spec.TBoolean:
 		return "bool"

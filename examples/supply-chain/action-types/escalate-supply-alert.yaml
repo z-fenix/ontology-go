@@ -1,11 +1,24 @@
 actionType:
   apiName: escalateSupplyAlert
-  displayName: Escalate Supply Alert
-  description: Escalates a high-impact SupplyAlert to executive operations leadership.
+  displayName: 升级上报预警
+  description: 将高影响断链预警升级上报至供应链管理层
+  i18n:
+    zh-CN:
+      displayName: 升级上报预警
+      description: 将高影响断链预警升级上报至供应链管理层介入协调
+    en-US:
+      displayName: Escalate Supply Alert
+      description: Escalate a high-impact SupplyAlert to executive operations leadership
   actionLog: true
   parameters:
-    alert: { type: objectRef<SupplyAlert>, required: true }
-    note:  { type: string, required: true }
+    alert:
+      type: objectRef<SupplyAlert>
+      required: true
+      i18n: { zh-CN: { displayName: 断链预警 }, en-US: { displayName: Supply Alert } }
+    note:
+      type: string
+      required: true
+      i18n: { zh-CN: { displayName: 升级说明 }, en-US: { displayName: Escalation Note } }
   submissionCriteria:
     - expr: 'alert.status != "RESOLVED"'
       message: Resolved alerts cannot be escalated

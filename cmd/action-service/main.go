@@ -27,6 +27,7 @@ import (
 	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/omsclient"
@@ -87,8 +88,10 @@ func main() {
 		_, _ = reg.CacheFor(ont)
 	}
 
+	codeGen := idgen.NewEngine(idgen.NewPGStore(pool))
 	store := objstore.New(pool)
 	committer := action.NewPGCommitter(pool, store)
+	committer.CodeGen = codeGen
 
 	interceptors, err := obstemporal.ClientInterceptors()
 	if err != nil {
@@ -173,7 +176,8 @@ func main() {
 				Attachments:     attachment.FromEnv(pool),
 				Scenarios:       &objstore.PGScenarioStore{DB: pool},
 				ApproverGroups:  approverGroups,
-				Webhooks:        webhookExec},
+				Webhooks:        webhookExec,
+				CodeGen:         codeGen},
 			Committer:         committer,
 			Ontology:          ontology,
 			AllowedOntologies: reg.AllowedMap(),

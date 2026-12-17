@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/httpx"
@@ -53,9 +54,12 @@ func main() {
 		slog.Warn("ONTO_OMS_OWNER_GROUPS is empty: any authenticated caller can publish and activate versions")
 	}
 
+	codeEng := idgen.NewEngine(idgen.NewPGStore(pool))
 	store := oms.NewStore(pool)
 	svc := oms.NewService(store)
+	svc.SetCodeEngine(codeEng)
 	h := oms.NewHandler(svc, store, authn, owners)
+	h.SetCodeEngine(codeEng)
 	h.SetDropEditsGroups(auth.SplitList(os.Getenv("ONTO_OMS_DROP_EDITS_GROUPS")))
 
 	srv := &http.Server{

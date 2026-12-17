@@ -1,28 +1,36 @@
 objectType:
   apiName: TemplateMapping
-  displayName: 模板字段映射方案 (F02/A05/U20)
+  displayName: 模板字段映射方案
   primaryKey: templateId
   titleProperty: templateName
   properties:
-    templateId:        { type: string, required: true }
-    templateName:      { type: string, required: true }
-    appCategory:       { type: string, valueType: AppCategory, required: true }
-    versionNumber:     { type: integer, required: true, constraints: { min: 1 } }
-    headerRow:         { type: integer, required: true, constraints: { min: 1 } }
-    compatiblePattern: { type: string }
-    isDefaultPreset:   { type: boolean }
-    maintainerId:      { type: string, required: true }
-    status:            { type: string, required: true }
+    templateId: {type: string, required: true, i18n: {zh-CN: {displayName: 模板 ID}, en-US: {displayName: Template ID}}}
+    templateName: {type: string, required: true, i18n: {zh-CN: {displayName: 模板名称}, en-US: {displayName: Template Name}}}
+    appCategory: {type: string, valueType: AppCategory, required: true}
+    versionNumber: {type: integer, required: true, constraints: {min: 1}, i18n: {zh-CN: {displayName: 版本号}, en-US: {displayName: Version Number}}}
+    headerRow: {type: integer, required: true, constraints: {min: 1}}
+    compatiblePattern: {type: string}
+    isDefaultPreset: {type: boolean}
+    maintainerId: {type: string, required: true, i18n: {zh-CN: {displayName: 维护人}, en-US: {displayName: Maintainer ID}}}
+    status: {type: string, required: true, i18n: {zh-CN: {displayName: 状态}, en-US: {displayName: Status}}}
     mappingSpec:
       type: struct
       fields:
-        periodCol:      { type: string }
-        workshopCol:    { type: string }
-        productCodeCol: { type: string }
-        batchNoCol:     { type: string }
-        quantityCol:    { type: string }
-        unitCol:        { type: string }
+        periodCol: {type: string}
+        workshopCol: {type: string}
+        productCodeCol: {type: string}
+        batchNoCol: {type: string}
+        quantityCol: {type: string}
+        unitCol: {type: string}
   datasource:
     connector: workbench_db
     table: public.ea_template_mappings
     conflictStrategy: APPLY_USER_EDITS
+  description: 业务表格模板字段映射与可写单元格约束配置
+  i18n:
+    zh-CN:
+      displayName: 模板字段映射方案
+      description: 业务表格模板字段映射与可写单元格约束配置
+    en-US:
+      displayName: Template Mapping
+      description: Spreadsheet template column mapping and cell protection schema

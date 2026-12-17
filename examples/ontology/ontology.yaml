@@ -1,5 +1,13 @@
 ontology:
   apiName: mro
   displayName: 航空维修
+  description: 飞机机队、航材部件、技师排班与维修工单全生命周期运维本体
+  i18n:
+    zh-CN:
+      displayName: 航空维修本体
+      description: 飞机机队、航材部件、技师排班与维修工单全生命周期运维本体
+    en-US:
+      displayName: Aviation MRO
+      description: Fleet maintenance, repair, overhaul, work orders, technicians, and parts ontology
   connectors:
     mro_db: { kind: postgres, dsnRef: "vault://mro/db" }

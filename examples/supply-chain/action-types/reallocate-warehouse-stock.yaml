@@ -1,14 +1,36 @@
 actionType:
   apiName: reallocateWarehouseStock
-  displayName: Reallocate Warehouse Stock
-  description: Atomically reserves backup warehouse stock, creates an expedited transfer shipment, de-risks the SupplyOrder, and marks linked alerts MITIGATING.
+  displayName: 跨仓调拨库存
+  description: 原子锁定备选仓库库存、自动编号新建加急空运调拨单、降低订单断供风险并将关联预警置为缓解中
+  i18n:
+    zh-CN:
+      displayName: 跨仓调拨库存
+      description: 原子锁定备选仓库库存、自动编号新建加急调拨运单、降低订单风险并将关联预警置为缓解中
+    en-US:
+      displayName: Reallocate Warehouse Stock
+      description: Atomically reserve backup warehouse stock, auto-number an expedited transfer shipment, de-risk the SupplyOrder, and mark linked alerts MITIGATING
   actionLog: true
   parameters:
-    sourcePosition: { type: objectRef<InventoryPosition>, required: true }
-    order:          { type: objectRef<SupplyOrder>, required: true }
-    quantity:       { type: integer, required: true, constraints: { min: 1 } }
-    carrierName:    { type: string, default: "DHL Global Air Express" }
-    note:           { type: string }
+    sourcePosition:
+      type: objectRef<InventoryPosition>
+      required: true
+      i18n: { zh-CN: { displayName: 源仓库库存头寸 }, en-US: { displayName: Source Inventory Position } }
+    order:
+      type: objectRef<SupplyOrder>
+      required: true
+      i18n: { zh-CN: { displayName: 目标供应订单 }, en-US: { displayName: Target Supply Order } }
+    quantity:
+      type: integer
+      required: true
+      constraints: { min: 1 }
+      i18n: { zh-CN: { displayName: 调拨数量 }, en-US: { displayName: Quantity } }
+    carrierName:
+      type: string
+      default: "DHL Global Air Express"
+      i18n: { zh-CN: { displayName: 承运商名称 }, en-US: { displayName: Carrier Name } }
+    note:
+      type: string
+      i18n: { zh-CN: { displayName: 调拨说明 }, en-US: { displayName: Reallocation Note } }
   submissionCriteria:
     - expr: 'sourcePosition.materialId == order.materialId'
       message: Source warehouse inventory material does not match the target SupplyOrder material
