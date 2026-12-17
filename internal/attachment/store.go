@@ -111,6 +111,7 @@ func FromEnv(db objstore.DB) *Manager {
 	pathStyle := os.Getenv("ONTO_S3_PATH_STYLE") != "false"
 	s3 := &S3Client{
 		Endpoint:        endpoint,
+		PublicEndpoint:  strings.TrimSpace(os.Getenv("ONTO_S3_PUBLIC_ENDPOINT")),
 		Region:          os.Getenv("ONTO_S3_REGION"),
 		Bucket:          bucket,
 		AccessKeyID:     os.Getenv("ONTO_S3_ACCESS_KEY"),

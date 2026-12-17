@@ -57,9 +57,11 @@ func main() {
 		Auth:        authn,
 		AdminGroups: adminGroups,
 		FGA:         fga,
-		LLMURL:      os.Getenv("ONTO_ASSISTANT_LLM_URL"),
-		LLMAPIKey:   os.Getenv("ONTO_ASSISTANT_LLM_API_KEY"),
-		LLMModel:    os.Getenv("ONTO_ASSISTANT_LLM_MODEL"),
+		LLMURL:             os.Getenv("ONTO_ASSISTANT_LLM_URL"),
+		LLMAPIKey:          os.Getenv("ONTO_ASSISTANT_LLM_API_KEY"),
+		LLMModel:           os.Getenv("ONTO_ASSISTANT_LLM_MODEL"),
+		S3InternalEndpoint: os.Getenv("ONTO_S3_ENDPOINT"),
+		S3PublicEndpoint:   os.Getenv("ONTO_S3_PUBLIC_ENDPOINT"),
 	}
 	if dsn := os.Getenv("ONTO_DB_DSN"); dsn != "" {
 		pool, err := obs.NewPool(ctx, dsn)

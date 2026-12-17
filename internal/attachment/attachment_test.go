@@ -156,3 +156,30 @@ func TestS3SigV4PresignAndLifecycle(t *testing.T) {
 		t.Error("BOUND attachment blob must never be swept")
 	}
 }
+
+func TestS3ClientPublicEndpointPresign(t *testing.T) {
+	cli := &S3Client{
+		Endpoint:        "http://rustfs:9000",
+		PublicEndpoint:  "http://127.0.0.1:9000",
+		Region:          "us-east-1",
+		Bucket:          "ontology-attachments",
+		AccessKeyID:     "onto",
+		SecretAccessKey: "ontorustfssecret",
+		PathStyle:       true,
+	}
+	now := time.Date(2026, 12, 17, 6, 0, 0, 0, time.UTC)
+	putReq, err := cli.PresignPut("mro/att-1/doc.pdf", "application/pdf", 10*time.Minute, now)
+	if err != nil {
+		t.Fatalf("PresignPut failed: %v", err)
+	}
+	if !strings.HasPrefix(putReq.URL, "http://127.0.0.1:9000/ontology-attachments/mro/att-1/doc.pdf") {
+		t.Fatalf("unexpected presign PUT URL: %s", putReq.URL)
+	}
+	getReq, err := cli.PresignGet("mro/att-1/doc.pdf", "doc.pdf", "application/pdf", 10*time.Minute, now)
+	if err != nil {
+		t.Fatalf("PresignGet failed: %v", err)
+	}
+	if !strings.HasPrefix(getReq.URL, "http://127.0.0.1:9000/ontology-attachments/mro/att-1/doc.pdf") {
+		t.Fatalf("unexpected presign GET URL: %s", getReq.URL)
+	}
+}

@@ -277,3 +277,24 @@ func TestHeaderAuthenticator(t *testing.T) {
 		t.Fatalf("principal = %+v, %v", p, err)
 	}
 }
+
+func TestSplitHorizonJWKSURL(t *testing.T) {
+	f := setup(t)
+	externalIssuer := "http://127.0.0.1:8087"
+	v, err := NewOIDCVerifier(context.Background(), externalIssuer, []string{"ontology"}, Options{
+		AllowHTTP: true,
+		JWKSURL:   f.idp.srv.URL + "/jwks",
+	})
+	if err != nil {
+		t.Fatalf("NewOIDCVerifier with explicit JWKSURL failed: %v", err)
+	}
+	tok := sign(t, "RS256", "r1", f.rsa, f.claims(map[string]any{"iss": externalIssuer}))
+	claims, err := v.Verify(context.Background(), tok)
+	if err != nil || claims["sub"] != "alice" {
+		t.Fatalf("Verify split-horizon token failed: claims=%v err=%v", claims, err)
+	}
+	wrongIss := sign(t, "RS256", "r1", f.rsa, f.claims(map[string]any{"iss": f.idp.srv.URL}))
+	if _, err := v.Verify(context.Background(), wrongIss); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("mismatched iss must still be rejected, got %v", err)
+	}
+}

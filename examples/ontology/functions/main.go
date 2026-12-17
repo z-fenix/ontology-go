@@ -60,6 +60,9 @@ func groundAircraft(ctx context.Context, req *functionsdk.Request) ([]functionsd
 func main() {
 	addr := os.Getenv("ONTO_FUNCTION_ADDR")
 	if addr == "" {
+		addr = os.Getenv("ONTO_RUNTIME_ADDR")
+	}
+	if addr == "" {
 		addr = "127.0.0.1:9101"
 	}
 	srv := functionsdk.NewServer(functionsdk.Options{Token: os.Getenv("ONTO_FUNCTION_RUNTIME_TOKEN")})

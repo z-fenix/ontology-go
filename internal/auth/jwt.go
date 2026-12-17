@@ -373,7 +373,8 @@ func (r rawJWK) publicKey() (crypto.PublicKey, error) {
 // Options configures discovery and key fetching.
 type Options struct {
 	HTTP      *http.Client
-	AllowHTTP bool // permit plain http to non-loopback hosts (development only)
+	AllowHTTP bool   // permit plain http to non-loopback hosts (development only)
+	JWKSURL   string // optional internal JWKS endpoint when Issuer differs from container-reachable URL
 }
 
 func checkURL(raw string, allowHTTP bool) error {
@@ -439,13 +440,23 @@ func Discover(ctx context.Context, issuer string, opts Options) (string, error) 
 }
 
 // NewOIDCVerifier discovers the issuer's JWKS and returns a verifier for the given audiences.
+// When opts.JWKSURL is set, keys are fetched directly from opts.JWKSURL while the JWT iss claim
+// is still strictly validated against issuer (supports split-horizon container/proxy deployments).
 func NewOIDCVerifier(ctx context.Context, issuer string, audiences []string, opts Options) (*Verifier, error) {
 	if issuer == "" || len(audiences) == 0 {
 		return nil, errors.New("an issuer and at least one audience are required")
 	}
-	uri, err := Discover(ctx, issuer, opts)
-	if err != nil {
-		return nil, err
+	uri := strings.TrimSpace(opts.JWKSURL)
+	if uri != "" {
+		if err := checkURL(uri, opts.AllowHTTP); err != nil {
+			return nil, fmt.Errorf("OIDC JWKS URL: %w", err)
+		}
+	} else {
+		var err error
+		uri, err = Discover(ctx, issuer, opts)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return &Verifier{Issuer: issuer, Audiences: audiences,
 		Keys: &JWKS{URL: uri, HTTP: opts.HTTP, AllowHTTP: opts.AllowHTTP}}, nil

@@ -214,7 +214,10 @@ func FromEnvAudiences(ctx context.Context, audiences []string) (Authenticator, b
 	if issuer == "" || len(audiences) == 0 {
 		return nil, false, fmt.Errorf("set ONTO_OIDC_ISSUER and ONTO_OIDC_AUDIENCE (or ONTO_AUTH_DEV_HEADERS=true for local development)")
 	}
-	v, err := NewOIDCVerifier(ctx, issuer, audiences, Options{AllowHTTP: os.Getenv("ONTO_OIDC_ALLOW_HTTP") == "true"})
+	v, err := NewOIDCVerifier(ctx, issuer, audiences, Options{
+		AllowHTTP: os.Getenv("ONTO_OIDC_ALLOW_HTTP") == "true",
+		JWKSURL:   os.Getenv("ONTO_OIDC_JWKS_URL"),
+	})
 	if err != nil {
 		return nil, false, err
 	}

@@ -2,7 +2,7 @@ GO ?= go
 COMPOSE ?= docker compose -f docker-compose.dev.yaml
 TEST_DSN ?= postgres://onto:onto@localhost:5432/ontology?sslmode=disable
 
-.PHONY: web-install web-build web-dev console-install console-build console-dev supply-chain-install supply-chain-build supply-chain-dev enterprise-workbench-install enterprise-workbench-build enterprise-workbench-dev validate-supply-chain publish-supply-chain validate-enterprise-agent publish-enterprise-agent tidy fmt vet test test-integration build validate-example sarif-example diff-server ddl-example lint dev-up dev-down dev-reset run-oms run-action publish-example run-action-fga fga-init fga-sync-once run-indexer run-query run-mcp sdk-example test-runtimes run-py-functions obs-up obs-down docker-build helm-lint run-query-fga run-indexer-loop run-fga-sync-loop loadtest-ontology loadtest-seed loadtest-reopen loadtest-actions loadtest-actions-writeback loadtest-query loadtest-indexer run-graphql openapi-example openapi-lint sdk-example-python sdk-example-java ratelimit-up ratelimit-down search-up search-down functions-up functions-down
+.PHONY: web-install web-build web-dev console-install console-build console-dev supply-chain-install supply-chain-build supply-chain-dev enterprise-workbench-install enterprise-workbench-build enterprise-workbench-dev validate-supply-chain publish-supply-chain validate-enterprise-agent publish-enterprise-agent tidy fmt vet test test-integration build validate-example sarif-example diff-server ddl-example lint dev-up dev-down dev-reset dev-full-up dev-full-down dev-full-logs run-oms run-action publish-example run-action-fga fga-init fga-sync-once run-indexer run-query run-mcp sdk-example test-runtimes run-py-functions obs-up obs-down docker-build helm-lint run-query-fga run-indexer-loop run-fga-sync-loop loadtest-ontology loadtest-seed loadtest-reopen loadtest-actions loadtest-actions-writeback loadtest-query loadtest-indexer run-graphql openapi-example openapi-lint sdk-example-python sdk-example-java ratelimit-up ratelimit-down search-up search-down functions-up functions-down
 
 tidy:
 	$(GO) mod tidy
@@ -82,14 +82,24 @@ lint:
 	golangci-lint run ./...
 
 dev-up:
-	$(COMPOSE) up -d --wait postgres openfga temporal temporal-ui mock-mro
+	$(COMPOSE) up -d --wait postgres openfga rustfs temporal temporal-ui mock-mro
 	$(COMPOSE) run --rm migrate
 	$(MAKE) fga-init
+
+# Full-stack Docker Compose dev deployment (all infra + Go services + 3 example ontologies/functions + 4 Nginx web apps).
+dev-full-up:
+	COMPOSE_PARALLEL_LIMIT=1 $(COMPOSE) up -d --build
+
+dev-full-down:
+	$(COMPOSE) down
+
+dev-full-logs:
+	$(COMPOSE) logs -f --tail=100
 
 # Idempotent: creates the OpenFGA store, uploads deploy/openfga/model.json if it changed, seeds dev
 # tuples, and writes the IDs to .env.fga (source it, or let the run-* targets include it).
 fga-init: build
-	./bin/ontoctl fga init examples/ontology --fga-url http://localhost:8090 --seed deploy/openfga/dev-tuples.json > .env.fga
+	./bin/ontoctl fga init examples/ontology --fga-url http://localhost:8090 --model examples/enterprise-agent/openfga-model.json --seed examples/enterprise-agent/openfga-tuples.json > .env.fga
 	@cat .env.fga
 
 dev-down:

@@ -41,18 +41,22 @@ type BlobStorage interface {
 // S3Client wraps the official AWS SDK for Go v2 S3 client and presigner.
 // Compatible with AWS S3, MinIO, RustFS, Ceph RGW, and Cloudflare R2.
 type S3Client struct {
-	Endpoint        string // e.g. https://s3.ap-southeast-1.amazonaws.com or http://localhost:9000
+	Endpoint        string // e.g. http://rustfs:9000 or https://s3.ap-southeast-1.amazonaws.com
+	PublicEndpoint  string // optional browser-reachable endpoint for SigV4 presigned URLs (e.g. http://127.0.0.1:9000)
 	Region          string // default "us-east-1"
 	Bucket          string
 	AccessKeyID     string
 	SecretAccessKey string
 	SessionToken    string
-	PathStyle       bool // true for MinIO / custom endpoints by default
+	PathStyle       bool // true for MinIO / RustFS / custom endpoints by default
 	HTTP            *http.Client
 
-	once   sync.Once
-	sdk    *s3.Client
-	sdkErr error
+	once        sync.Once
+	sdk         *s3.Client
+	sdkErr      error
+	presignOnce sync.Once
+	presignSDK  *s3.Client
+	presignErr  error
 }
 
 func (c *S3Client) region() string {
@@ -69,36 +73,74 @@ func (c *S3Client) httpClient() *http.Client {
 	return &http.Client{Timeout: 30 * time.Second}
 }
 
+func (c *S3Client) newSDKClient(endpoint string) (*s3.Client, error) {
+	if c.Bucket == "" {
+		return nil, errors.New("S3 bucket is not configured")
+	}
+	ep := strings.TrimRight(strings.TrimSpace(endpoint), "/")
+	if ep != "" {
+		if u, err := url.Parse(ep); err != nil || u.Scheme == "" || u.Host == "" {
+			return nil, fmt.Errorf("invalid S3 endpoint %q", endpoint)
+		}
+	}
+	var creds aws.CredentialsProvider = aws.AnonymousCredentials{}
+	if c.AccessKeyID != "" && c.SecretAccessKey != "" {
+		creds = credentials.NewStaticCredentialsProvider(c.AccessKeyID, c.SecretAccessKey, c.SessionToken)
+	}
+	usePathStyle := c.PathStyle || strings.Contains(ep, "localhost") || strings.Contains(ep, "127.0.0.1")
+	opts := s3.Options{
+		Region:       c.region(),
+		Credentials:  creds,
+		HTTPClient:   c.httpClient(),
+		UsePathStyle: usePathStyle,
+	}
+	if ep != "" {
+		opts.BaseEndpoint = aws.String(ep)
+	}
+	return s3.New(opts), nil
+}
+
 func (c *S3Client) client() (*s3.Client, error) {
 	c.once.Do(func() {
-		if c.Bucket == "" {
-			c.sdkErr = errors.New("S3 bucket is not configured")
-			return
-		}
-		if c.Endpoint != "" {
-			if u, err := url.Parse(strings.TrimRight(c.Endpoint, "/")); err != nil || u.Scheme == "" || u.Host == "" {
-				c.sdkErr = fmt.Errorf("invalid S3 endpoint %q", c.Endpoint)
-				return
-			}
-		}
-		var creds aws.CredentialsProvider = aws.AnonymousCredentials{}
-		if c.AccessKeyID != "" && c.SecretAccessKey != "" {
-			creds = credentials.NewStaticCredentialsProvider(c.AccessKeyID, c.SecretAccessKey, c.SessionToken)
-		}
-		usePathStyle := c.PathStyle || strings.Contains(c.Endpoint, "localhost") || strings.Contains(c.Endpoint, "127.0.0.1")
-		opts := s3.Options{
-			Region:       c.region(),
-			Credentials:  creds,
-			HTTPClient:   c.httpClient(),
-			UsePathStyle: usePathStyle,
-		}
-		if c.Endpoint != "" {
-			ep := strings.TrimRight(c.Endpoint, "/")
-			opts.BaseEndpoint = aws.String(ep)
-		}
-		c.sdk = s3.New(opts)
+		c.sdk, c.sdkErr = c.newSDKClient(c.Endpoint)
 	})
 	return c.sdk, c.sdkErr
+}
+
+func (c *S3Client) presignClient() (*s3.Client, error) {
+	if strings.TrimSpace(c.PublicEndpoint) == "" {
+		return c.client()
+	}
+	c.presignOnce.Do(func() {
+		c.presignSDK, c.presignErr = c.newSDKClient(c.PublicEndpoint)
+	})
+	return c.presignSDK, c.presignErr
+}
+
+// EnsureBucket creates c.Bucket when it does not already exist (idempotent).
+func (c *S3Client) EnsureBucket(ctx context.Context) error {
+	cli, err := c.client()
+	if err != nil {
+		return err
+	}
+	_, err = cli.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(c.Bucket)})
+	if err == nil {
+		return nil
+	}
+	_, err = cli.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(c.Bucket)})
+	if err != nil {
+		var owned *types.BucketAlreadyOwnedByYou
+		var exists *types.BucketAlreadyExists
+		if errors.As(err, &owned) || errors.As(err, &exists) {
+			return nil
+		}
+		var re *smithyhttp.ResponseError
+		if errors.As(err, &re) && re.HTTPStatusCode() == http.StatusConflict {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 // PresignPut produces an AWS SigV4 presigned PUT URL via aws-sdk-go-v2/service/s3.
@@ -106,7 +148,7 @@ func (c *S3Client) PresignPut(key, contentType string, expires time.Duration, no
 	if c.AccessKeyID == "" || c.SecretAccessKey == "" {
 		return PresignedRequest{}, errors.New("S3 credentials are not configured")
 	}
-	cli, err := c.client()
+	cli, err := c.presignClient()
 	if err != nil {
 		return PresignedRequest{}, err
 	}
@@ -148,7 +190,7 @@ func (c *S3Client) PresignGet(key, filename, contentType string, expires time.Du
 	if c.AccessKeyID == "" || c.SecretAccessKey == "" {
 		return PresignedRequest{}, errors.New("S3 credentials are not configured")
 	}
-	cli, err := c.client()
+	cli, err := c.presignClient()
 	if err != nil {
 		return PresignedRequest{}, err
 	}

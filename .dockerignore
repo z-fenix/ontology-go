@@ -10,5 +10,6 @@ examples/sdk/mro.ts
 **/__pycache__
 **/*.pyc
 **/node_modules
+**/dist
 deploy/helm
 docs

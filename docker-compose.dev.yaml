@@ -1,7 +1,49 @@
-# Local development stack. Usage: make dev-up
+# Full-stack local development deployment supporting all platform microservices,
+# unified IAM/OIDC + OpenFGA, RustFS S3 storage, all 3 example ontologies & function runtimes
+# (mro, supply_chain, enterprise_agent), and all 4 Nginx-served frontend apps.
+#
+# Quick start (full stack + all examples):
+#   docker compose -f docker-compose.dev.yaml up -d --build
+#   # or: make dev-full-up
+#
+# Infrastructure-only (when running Go services natively on host):
+#   make dev-up
+#
+# Override any host port via environment variables or `--env-file .env.dev` (see .env.dev.example).
 name: ontology-dev
 
+# Only one service per shared image declares `build:` so Docker Compose builds each image once
+# (even when legacy non-BuildKit Docker builder is active); sibling services reuse it with pull_policy: never.
+x-go-image: &go-image
+  image: ontology-platform:dev
+  pull_policy: never
+
+x-bootstrap-image: &bootstrap-image
+  image: ontology-bootstrap:dev
+  pull_policy: never
+
+x-db-dsn: &db-dsn postgres://onto:onto@postgres:5432/ontology?sslmode=disable
+
+x-oidc-env: &oidc-env
+  ONTO_OIDC_ISSUER: http://127.0.0.1:${ONTO_IAM_PORT:-8087}
+  ONTO_OIDC_JWKS_URL: http://iam-service:8087/.well-known/jwks.json
+  ONTO_OIDC_AUDIENCE: ontology-platform,ontology-api,ontology-console,enterprise-workbench,supply-chain-app,mro-app,ontology-cli
+  ONTO_OIDC_ALLOW_HTTP: "true"
+  ONTO_IAM_URL: http://iam-service:8087
+
+x-s3-env: &s3-env
+  ONTO_S3_ENDPOINT: http://rustfs:9000
+  ONTO_S3_PUBLIC_ENDPOINT: http://127.0.0.1:${ONTO_S3_PORT:-9000}
+  ONTO_S3_BUCKET: ontology-attachments
+  ONTO_S3_ACCESS_KEY: ${ONTO_S3_ACCESS_KEY:-onto}
+  ONTO_S3_SECRET_KEY: ${ONTO_S3_SECRET_KEY:-ontorustfssecret}
+  ONTO_S3_REGION: us-east-1
+  ONTO_S3_PATH_STYLE: "true"
+
 services:
+  # ============================================================================
+  # 1. Core Infrastructure (PostgreSQL + PostGIS, OpenFGA, RustFS S3, Temporal)
+  # ============================================================================
   postgres:
     image: postgis/postgis:19-3.7
     platform: linux/amd64
@@ -9,13 +51,11 @@ services:
       POSTGRES_USER: onto
       POSTGRES_PASSWORD: onto
       POSTGRES_DB: ontology
-    ports: ["5432:5432"]
+    ports: ["${ONTO_PG_PORT:-5432}:5432"]
     volumes:
       - ./deploy/dev/init-db.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
-      # postgres 18+ stores data in a major-version-specific subdirectory (PGDATA is
-      # /var/lib/postgresql/19/docker), so the volume must mount at the parent. Mounting
-      # at /var/lib/postgresql/data leaves the volume unused and the entrypoint refuses
-      # to start. See https://github.com/docker-library/postgres/pull/1259
+      # Postgres 18+ stores data in a major-version-specific subdirectory (PGDATA is
+      # /var/lib/postgresql/19/docker), so mount the volume at /var/lib/postgresql.
       - pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U onto -d ontology"]
@@ -50,10 +90,28 @@ services:
       OPENFGA_DATASTORE_ENGINE: postgres
       OPENFGA_DATASTORE_URI: postgres://onto:onto@postgres:5432/openfga?sslmode=disable
       OPENFGA_PLAYGROUND_ENABLED: "false"
-      # Permission push-down mirrors these two (ONTO_FGA_LIST_MAX_RESULTS / ONTO_FGA_LIST_DEADLINE).
       OPENFGA_LIST_OBJECTS_MAX_RESULTS: "1000"
       OPENFGA_LIST_OBJECTS_DEADLINE: "3s"
-    ports: ["8090:8080"]
+    ports: ["${ONTO_FGA_PORT:-8090}:8080"]
+    restart: unless-stopped
+
+  rustfs:
+    image: rustfs/rustfs:1.0.7
+    environment:
+      RUSTFS_VOLUMES: /data/rustfs
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_CORS_ALLOWED_ORIGINS: "*"
+      RUSTFS_ACCESS_KEY: ${ONTO_S3_ACCESS_KEY:-onto}
+      RUSTFS_SECRET_KEY: ${ONTO_S3_SECRET_KEY:-ontorustfssecret}
+      RUSTFS_OBS_LOGGER_LEVEL: info
+    ports:
+      - "${ONTO_S3_PORT:-9000}:9000"
+      - "${ONTO_S3_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - rustfs-data:/data
+    restart: unless-stopped
 
   temporal:
     image: temporalio/auto-setup
@@ -65,30 +123,485 @@ services:
       POSTGRES_USER: onto
       POSTGRES_PWD: onto
       POSTGRES_SEEDS: postgres
-    ports: ["7233:7233"]
+    ports: ["${ONTO_TEMPORAL_PORT:-7233}:7233"]
+    restart: unless-stopped
 
   temporal-ui:
     image: temporalio/ui
     depends_on: [temporal]
     environment:
       TEMPORAL_ADDRESS: temporal:7233
-    ports: ["8233:8080"]
+    ports: ["${ONTO_TEMPORAL_UI_PORT:-8233}:8080"]
+    restart: unless-stopped
 
-  mock-mro:          # stands in for the external MRO system (webhook write-back target)
+  mock-mro: # external MRO system mock (webhook write-back target)
     image: mockserver/mockserver:5.15.0
-    ports: ["1080:1080"]
-    # Answers 200 to /api/work-orders/*/assign and /unassign (used by the load tests).
+    ports: ["${ONTO_MOCK_MRO_PORT:-1080}:1080"]
     environment:
       MOCKSERVER_INITIALIZATION_JSON_PATH: /config/expectations.json
     volumes: ["./loadtest/mock-mro:/config:ro"]
+    restart: unless-stopped
 
-  # Optional function runtimes, hardened the way the Helm chart's runtimes.yaml hardens them
-  # (Spec 5.3): read-only root filesystem (hence the tmpfs /tmp), non-root, no Linux capabilities,
-  # no privilege escalation. docker compose -f docker-compose.dev.yaml --profile functions up -d
-  # (make functions-up). action-service runs on the host, not in this compose file, so point it
-  # at these containers with ONTO_FUNCTION_RUNTIMES=python=http://localhost:9100,typescript=http://localhost:9200
-  # and ONTO_FUNCTION_CALLBACK_URL=http://host.docker.internal:8081 (the reverse direction: these
-  # containers calling back to the host's action-service).
+  # ============================================================================
+  # 2. Layer-1 Bootstrap: OpenFGA Unified Model + RustFS Bucket
+  # ============================================================================
+  fga-init:
+    image: ontology-bootstrap:dev
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: dev-bootstrap
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      openfga: { condition: service_started }
+      rustfs: { condition: service_started }
+    command: ["/workspace/deploy/dev/bootstrap-fga.sh"]
+    environment:
+      <<: *s3-env
+      ONTO_FGA_URL: http://openfga:8080
+      ONTO_FGA_STORE_NAME: ontology-dev
+      BOOTSTRAP_DIR: /bootstrap
+    volumes:
+      - ./examples:/workspace/examples:ro
+      - ./deploy/dev:/workspace/deploy/dev:ro
+      - bootstrap:/bootstrap
+    restart: on-failure
+
+  # ============================================================================
+  # 3. Identity (IAM/OIDC), Metadata (OMS), and All 3 Example Function Runtimes
+  # ============================================================================
+  iam-service:
+    image: ontology-platform:dev
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: ontology
+    entrypoint: ["/usr/local/bin/iam-service"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      fga-init: { condition: service_completed_successfully }
+    environment:
+      ONTO_CONFIG: /bootstrap/fga.yaml
+      ONTO_DB_DSN: *db-dsn
+      ONTO_IAM_ADDR: :8087
+      ONTO_IAM_ISSUER: http://127.0.0.1:${ONTO_IAM_PORT:-8087}
+      ONTO_IAM_MASTER_KEY: ${ONTO_IAM_MASTER_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      ONTO_IAM_DEMO_LOGIN: "true"
+      ONTO_IAM_SEED_DEFAULTS: "true"
+      ONTO_FGA_URL: http://openfga:8080
+      ONTO_CORS_ALLOWED_ORIGINS: "http://127.0.0.1:${ONTO_MRO_APP_PORT:-5173},http://127.0.0.1:${ONTO_CONSOLE_PORT:-5174},http://127.0.0.1:${ONTO_SC_APP_PORT:-5175},http://127.0.0.1:${ONTO_WB_APP_PORT:-5176},http://localhost:${ONTO_MRO_APP_PORT:-5173},http://localhost:${ONTO_CONSOLE_PORT:-5174},http://localhost:${ONTO_SC_APP_PORT:-5175},http://localhost:${ONTO_WB_APP_PORT:-5176}"
+    ports: ["${ONTO_IAM_PORT:-8087}:8087"]
+    volumes:
+      - bootstrap:/bootstrap:ro
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/seed", "healthcheck", "http://127.0.0.1:8087/healthz"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+    restart: unless-stopped
+
+  oms:
+    <<: *go-image
+    entrypoint: ["/usr/local/bin/oms"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      iam-service: { condition: service_healthy }
+    environment:
+      <<: *oidc-env
+      ONTO_DB_DSN: *db-dsn
+      ONTO_SERVER_ADDR: :8080
+      ONTO_OMS_OWNER_GROUPS: sys_admin,approvers
+    ports: ["${ONTO_OMS_PORT:-8080}:8080"]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/seed", "healthcheck", "http://127.0.0.1:8080/healthz"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+    restart: unless-stopped
+
+  mro-functions:
+    <<: *go-image
+    entrypoint: ["/usr/local/bin/mro-functions"]
+    environment:
+      ONTO_FUNCTION_ADDR: :9101
+    ports: ["${ONTO_MRO_FN_PORT:-9101}:9101"]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/seed", "healthcheck", "http://127.0.0.1:9101/healthz"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+
+  supply-chain-functions:
+    <<: *go-image
+    entrypoint: ["/usr/local/bin/supply-chain-functions"]
+    environment:
+      ONTO_FUNCTION_ADDR: :9102
+    ports: ["${ONTO_SC_FN_PORT:-9102}:9102"]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/seed", "healthcheck", "http://127.0.0.1:9102/healthz"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+
+  enterprise-agent-functions:
+    <<: *go-image
+    entrypoint: ["/usr/local/bin/enterprise-agent-functions"]
+    environment:
+      ONTO_RUNTIME_ADDR: :9103
+    ports: ["${ONTO_EA_FN_PORT:-9103}:9103"]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/seed", "healthcheck", "http://127.0.0.1:9103/healthz"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+
+  # ============================================================================
+  # 4. Layer-2 Bootstrap: Publish All 3 Example Ontologies, Register Runtimes & Seed Data
+  # ============================================================================
+  examples-bootstrap:
+    <<: *bootstrap-image
+    depends_on:
+      iam-service: { condition: service_healthy }
+      oms: { condition: service_healthy }
+      mro-functions: { condition: service_healthy }
+      supply-chain-functions: { condition: service_healthy }
+      enterprise-agent-functions: { condition: service_healthy }
+    command: ["/workspace/deploy/dev/bootstrap-examples.sh"]
+    environment:
+      ONTO_DB_DSN: *db-dsn
+      ONTO_IAM_URL: http://iam-service:8087
+      ONTO_OMS_URL: http://oms:8080
+      ONTO_FGA_URL: http://openfga:8080
+      BOOTSTRAP_DIR: /bootstrap
+    volumes:
+      - ./examples:/workspace/examples:ro
+      - ./deploy/dev:/workspace/deploy/dev:ro
+      - bootstrap:/bootstrap
+    restart: on-failure
+
+  # ============================================================================
+  # 5. Core Ontology Platform Microservices (Serving mro, supply_chain, enterprise_agent)
+  # ============================================================================
+  query-service:
+    <<: *go-image
+    entrypoint: ["/usr/local/bin/query-service"]
+    depends_on:
+      examples-bootstrap: { condition: service_completed_successfully }
+    environment:
+      <<: [*oidc-env, *s3-env]
+      ONTO_CONFIG: /bootstrap/runtime.yaml
+      ONTO_DB_DSN: *db-dsn
+      ONTO_OMS_URL: http://oms:8080
+      ONTO_SERVER_ADDR: :8082
+      ONTO_ONTOLOGY: mro
+      ONTO_ONTOLOGIES: mro,supply_chain,enterprise_agent
+      ONTO_FGA_URL: http://openfga:8080
+      ONTO_FUNCTION_CALLBACK_URL: http://query-service:8082
+      ONTO_SCENARIO_APPROVER_GROUPS: approvers
+    ports: ["${ONTO_QUERY_PORT:-8082}:8082"]
+    volumes:
+      - bootstrap:/bootstrap:ro
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/seed", "healthcheck", "http://127.0.0.1:8082/healthz"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+    restart: unless-stopped
+
+  action-service:
+    <<: *go-image
+    entrypoint: ["/usr/local/bin/action-service", "--role=all"]
+    depends_on:
+      examples-bootstrap: { condition: service_completed_successfully }
+      query-service: { condition: service_healthy }
+      temporal: { condition: service_started }
+    environment:
+      <<: [*oidc-env, *s3-env]
+      ONTO_CONFIG: /bootstrap/runtime.yaml
+      ONTO_DB_DSN: *db-dsn
+      ONTO_OMS_URL: http://oms:8080
+      ONTO_QUERY_URL: http://query-service:8082
+      ONTO_SERVER_ADDR: :8081
+      ONTO_ONTOLOGY: mro
+      ONTO_ONTOLOGIES: mro,supply_chain,enterprise_agent
+      ONTO_FGA_URL: http://openfga:8080
+      ONTO_FUNCTION_CALLBACK_URL: http://action-service:8081
+      ONTO_SCENARIO_APPROVER_GROUPS: approvers
+      ONTO_TEMPORAL_HOSTPORT: temporal:7233
+      ONTO_WEBHOOK_ALLOWED_HOSTS: localhost,127.0.0.1,mock-mro,mro.internal
+    ports: ["${ONTO_ACTION_PORT:-8081}:8081"]
+    volumes:
+      - bootstrap:/bootstrap:ro
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/seed", "healthcheck", "http://127.0.0.1:8081/healthz"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+    restart: unless-stopped
+
+  graphql-gateway:
+    <<: *go-image
+    entrypoint: ["/usr/local/bin/graphql-gateway"]
+    depends_on:
+      examples-bootstrap: { condition: service_completed_successfully }
+      query-service: { condition: service_healthy }
+      action-service: { condition: service_healthy }
+    environment:
+      <<: *oidc-env
+      ONTO_CONFIG: /bootstrap/runtime.yaml
+      ONTO_OMS_URL: http://oms:8080
+      ONTO_QUERY_URL: http://query-service:8082
+      ONTO_ACTION_URL: http://action-service:8081
+      ONTO_SERVER_ADDR: :8084
+      ONTO_ONTOLOGY: mro
+      ONTO_ONTOLOGIES: mro,supply_chain,enterprise_agent
+    ports: ["${ONTO_GRAPHQL_PORT:-8084}:8084"]
+    volumes:
+      - bootstrap:/bootstrap:ro
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/seed", "healthcheck", "http://127.0.0.1:8084/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  workbench-service:
+    <<: *go-image
+    entrypoint: ["/usr/local/bin/workbench-service"]
+    depends_on:
+      examples-bootstrap: { condition: service_completed_successfully }
+      query-service: { condition: service_healthy }
+      action-service: { condition: service_healthy }
+    environment:
+      <<: [*oidc-env, *s3-env]
+      ONTO_CONFIG: /bootstrap/runtime.yaml
+      ONTO_DB_DSN: *db-dsn
+      ONTO_QUERY_URL: http://query-service:8082
+      ONTO_ACTION_URL: http://action-service:8081
+      ONTO_ONTOLOGY: enterprise_agent
+      ONTO_SERVER_ADDR: :8085
+      ONTO_FGA_URL: http://openfga:8080
+    ports: ["${ONTO_WORKBENCH_PORT:-8085}:8085"]
+    volumes:
+      - bootstrap:/bootstrap:ro
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/seed", "healthcheck", "http://127.0.0.1:8085/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  agent-service:
+    <<: *go-image
+    entrypoint: ["/usr/local/bin/agent-service"]
+    depends_on:
+      examples-bootstrap: { condition: service_completed_successfully }
+      query-service: { condition: service_healthy }
+      action-service: { condition: service_healthy }
+      workbench-service: { condition: service_healthy }
+    environment:
+      <<: *oidc-env
+      ONTO_CONFIG: /bootstrap/runtime.yaml
+      ONTO_DB_DSN: *db-dsn
+      ONTO_OMS_URL: http://oms:8080
+      ONTO_QUERY_URL: http://query-service:8082
+      ONTO_ACTION_URL: http://action-service:8081
+      ONTO_WORKBENCH_URL: http://workbench-service:8085
+      ONTO_AGENT_ADDR: :8086
+      ONTO_ONTOLOGY: enterprise_agent
+      ONTO_ONTOLOGIES: mro,supply_chain,enterprise_agent
+      ONTO_AGENT_DEV_ENABLED: "true"
+      ONTO_ANTHROPIC_API_KEY: ${ONTO_ANTHROPIC_API_KEY:-}
+      ONTO_ANTHROPIC_BASE_URL: ${ONTO_ANTHROPIC_BASE_URL:-}
+      ONTO_ANTHROPIC_MODEL: ${ONTO_ANTHROPIC_MODEL:-}
+      ONTO_OPENAI_API_KEY: ${ONTO_OPENAI_API_KEY:-}
+      ONTO_OPENAI_BASE_URL: ${ONTO_OPENAI_BASE_URL:-}
+      ONTO_OPENAI_MODEL: ${ONTO_OPENAI_MODEL:-}
+    ports: ["${ONTO_AGENT_PORT:-8086}:8086"]
+    volumes:
+      - bootstrap:/bootstrap:ro
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/seed", "healthcheck", "http://127.0.0.1:8086/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  mcp-server:
+    <<: *go-image
+    entrypoint: ["/usr/local/bin/mcp-server"]
+    depends_on:
+      examples-bootstrap: { condition: service_completed_successfully }
+      query-service: { condition: service_healthy }
+      action-service: { condition: service_healthy }
+    environment:
+      ONTO_CONFIG: /bootstrap/runtime.yaml
+      ONTO_DB_DSN: *db-dsn
+      ONTO_OMS_URL: http://oms:8080
+      ONTO_QUERY_URL: http://query-service:8082
+      ONTO_ACTION_URL: http://action-service:8081
+      ONTO_SERVER_ADDR: :8083
+      ONTO_ONTOLOGY: enterprise_agent
+      ONTO_ONTOLOGIES: mro,supply_chain,enterprise_agent
+      ONTO_OIDC_ISSUER: http://127.0.0.1:${ONTO_IAM_PORT:-8087}
+      ONTO_OIDC_JWKS_URL: http://iam-service:8087/.well-known/jwks.json
+      ONTO_OIDC_AUDIENCE: ontology-platform,ontology-api,http://127.0.0.1:${ONTO_MCP_PORT:-8083}
+      ONTO_OIDC_ALLOW_HTTP: "true"
+      ONTO_IAM_URL: http://iam-service:8087
+      ONTO_MCP_RESOURCE_URL: http://127.0.0.1:${ONTO_MCP_PORT:-8083}
+      ONTO_MCP_AUDIENCE: ontology-platform
+      ONTO_MCP_AUTHORIZATION_SERVERS: http://127.0.0.1:${ONTO_IAM_PORT:-8087}
+      ONTO_MCP_TOKEN_EXCHANGE_URL: http://iam-service:8087/oauth/token
+      ONTO_MCP_CLIENT_ID: ontology-agent-delegator
+      ONTO_MCP_CLIENT_SECRET: ontology-mcp-secret
+      ONTO_MCP_BACKEND_AUDIENCE: ontology-api
+      ONTO_MCP_CONFIRM_SECRET: ${ONTO_MCP_CONFIRM_SECRET:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+    ports: ["${ONTO_MCP_PORT:-8083}:8083"]
+    volumes:
+      - bootstrap:/bootstrap:ro
+    restart: unless-stopped
+
+  automate-service:
+    <<: *go-image
+    entrypoint: ["/usr/local/bin/automate-service"]
+    depends_on:
+      examples-bootstrap: { condition: service_completed_successfully }
+      query-service: { condition: service_healthy }
+      temporal: { condition: service_started }
+    environment:
+      ONTO_CONFIG: /bootstrap/runtime.yaml
+      ONTO_DB_DSN: *db-dsn
+      ONTO_OMS_URL: http://oms:8080
+      ONTO_QUERY_URL: http://query-service:8082
+      ONTO_ONTOLOGY: mro
+      ONTO_ONTOLOGIES: mro,supply_chain,enterprise_agent
+      ONTO_FGA_URL: http://openfga:8080
+      ONTO_METRICS_ADDR: :9099
+      ONTO_FUNCTION_CALLBACK_ADDR: :9198
+      ONTO_FUNCTION_CALLBACK_URL: http://automate-service:9198
+      ONTO_TEMPORAL_HOSTPORT: temporal:7233
+    ports: ["${ONTO_AUTOMATE_METRICS_PORT:-9099}:9099"]
+    volumes:
+      - bootstrap:/bootstrap:ro
+    restart: unless-stopped
+
+  fga-sync:
+    <<: *go-image
+    entrypoint: ["/usr/local/bin/fga-sync"]
+    depends_on:
+      examples-bootstrap: { condition: service_completed_successfully }
+    environment:
+      ONTO_CONFIG: /bootstrap/runtime.yaml
+      ONTO_DB_DSN: *db-dsn
+      ONTO_OMS_URL: http://oms:8080
+      ONTO_ONTOLOGY: mro
+      ONTO_ONTOLOGIES: mro,enterprise_agent
+      ONTO_FGA_URL: http://openfga:8080
+      ONTO_FGA_SYNC_INTERVAL: 2s
+    volumes:
+      - bootstrap:/bootstrap:ro
+    restart: unless-stopped
+
+  indexer:
+    <<: *go-image
+    entrypoint: ["/usr/local/bin/indexer"]
+    depends_on:
+      examples-bootstrap: { condition: service_completed_successfully }
+    environment:
+      ONTO_CONFIG: /bootstrap/runtime.yaml
+      ONTO_DB_DSN: *db-dsn
+      ONTO_SOURCE_MRO_DB_DSN: *db-dsn
+      ONTO_OMS_URL: http://oms:8080
+      ONTO_ONTOLOGY: mro
+      ONTO_INDEXER_INTERVAL: 15s
+    volumes:
+      - bootstrap:/bootstrap:ro
+    restart: unless-stopped
+
+  # ============================================================================
+  # 6. All 4 Nginx Static Frontend Applications (OIDC PKCE SSO Integrated)
+  # ============================================================================
+  web-mro:
+    image: ontology-web-mro:dev
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+      args:
+        APP_DIR: web/mro-app
+        NGINX_CONF: deploy/dev/nginx/mro-app.conf
+        VITE_IAM_PUBLIC_URL: http://127.0.0.1:${ONTO_IAM_PORT:-8087}
+    depends_on:
+      iam-service: { condition: service_healthy }
+      query-service: { condition: service_healthy }
+      graphql-gateway: { condition: service_healthy }
+    ports: ["${ONTO_MRO_APP_PORT:-5173}:80"]
+    restart: unless-stopped
+
+  web-console:
+    image: ontology-web-console:dev
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+      args:
+        APP_DIR: web/console
+        NGINX_CONF: deploy/dev/nginx/console.conf
+        VITE_IAM_PUBLIC_URL: http://127.0.0.1:${ONTO_IAM_PORT:-8087}
+    depends_on:
+      iam-service: { condition: service_healthy }
+      oms: { condition: service_healthy }
+      query-service: { condition: service_healthy }
+      action-service: { condition: service_healthy }
+      graphql-gateway: { condition: service_healthy }
+      agent-service: { condition: service_healthy }
+    ports: ["${ONTO_CONSOLE_PORT:-5174}:80"]
+    restart: unless-stopped
+
+  web-supply-chain:
+    image: ontology-web-supply-chain:dev
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+      args:
+        APP_DIR: web/supply-chain-app
+        NGINX_CONF: deploy/dev/nginx/supply-chain-app.conf
+        VITE_IAM_PUBLIC_URL: http://127.0.0.1:${ONTO_IAM_PORT:-8087}
+        VITE_CONSOLE_URL: http://127.0.0.1:${ONTO_CONSOLE_PORT:-5174}/
+        VITE_MRO_URL: http://127.0.0.1:${ONTO_MRO_APP_PORT:-5173}/
+    depends_on:
+      iam-service: { condition: service_healthy }
+      oms: { condition: service_healthy }
+      query-service: { condition: service_healthy }
+      action-service: { condition: service_healthy }
+    ports: ["${ONTO_SC_APP_PORT:-5175}:80"]
+    restart: unless-stopped
+
+  web-enterprise-workbench:
+    image: ontology-web-enterprise-workbench:dev
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+      args:
+        APP_DIR: web/enterprise-workbench
+        NGINX_CONF: deploy/dev/nginx/enterprise-workbench.conf
+        VITE_IAM_PUBLIC_URL: http://127.0.0.1:${ONTO_IAM_PORT:-8087}
+        VITE_CONSOLE_URL: http://127.0.0.1:${ONTO_CONSOLE_PORT:-5174}/
+        VITE_SUPPLY_CHAIN_URL: http://127.0.0.1:${ONTO_SC_APP_PORT:-5175}/
+    depends_on:
+      iam-service: { condition: service_healthy }
+      oms: { condition: service_healthy }
+      query-service: { condition: service_healthy }
+      action-service: { condition: service_healthy }
+      workbench-service: { condition: service_healthy }
+      agent-service: { condition: service_healthy }
+    ports: ["${ONTO_WB_APP_PORT:-5176}:80"]
+    restart: unless-stopped
+
+  # ============================================================================
+  # 7. Optional Profiles (Reference Python/TS Runtimes, Redis, OpenSearch, Observability)
+  # ============================================================================
   py-functions:
     profiles: ["functions"]
     build: { context: ./runtimes/python }
@@ -117,11 +630,6 @@ services:
     environment:
       ONTO_RUNTIME_MAX_CONCURRENCY: "8"
 
-  # Optional shared rate limiting: docker compose -f docker-compose.dev.yaml --profile ratelimit up -d
-  # (make ratelimit-up). Point action-service at it with ONTO_RATE_LIMIT_STORE=redis and
-  # ONTO_REDIS_ADDR=localhost:6380 (the CI integration job instead runs a "redis" service with no
-  # profile, reachable at the default 6379, since it has no use for the observability-style
-  # opt-in and job services cannot be started by a profile flag).
   redis:
     profiles: ["ratelimit"]
     image: redis:7.4-alpine
@@ -132,12 +640,6 @@ services:
       timeout: 3s
       retries: 10
 
-  # Optional OpenSearch for full-text/semantic search (Spec 4.2):
-  # docker compose -f docker-compose.dev.yaml --profile search up -d (make search-up). Security
-  # plugin disabled — development only, never do this in a real deployment. Point the indexer and
-  # query-service at it with ONTO_SEARCH_URL=http://localhost:9200; embeddings need
-  # ONTO_EMBEDDER_URL separately (an OpenAI-compatible endpoint; FakeEmbedder is wired in only by
-  # tests, not by any cmd/*, so there is no "fake embeddings for local dev" switch here).
   opensearch:
     profiles: ["search"]
     image: opensearchproject/opensearch:2.18.0
@@ -154,9 +656,6 @@ services:
       timeout: 5s
       retries: 30
 
-  # Optional observability stack: docker compose -f docker-compose.dev.yaml --profile observability up -d
-  # (make obs-up). Grafana http://localhost:3000 (anonymous admin), Jaeger http://localhost:16686,
-  # Prometheus http://localhost:9090. Point the services at the collector with ONTO_OTEL_ENDPOINT=localhost:4317.
   otel-collector:
     profiles: ["observability"]
     image: otel/opentelemetry-collector:0.114.0
@@ -195,3 +694,5 @@ services:
 
 volumes:
   pgdata:
+  rustfs-data:
+  bootstrap:

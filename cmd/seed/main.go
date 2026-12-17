@@ -16,6 +16,7 @@ import (
 	"flag"
 	"fmt"
 	"math/rand"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/authz"
 )
 
@@ -39,6 +41,10 @@ func main() {
 		err = runReopen(os.Args[2:])
 	case "indexer-probe":
 		err = runProbe(os.Args[2:])
+	case "healthcheck":
+		err = runHealthcheck(os.Args[2:])
+	case "s3-init":
+		err = runS3Init()
 	default:
 		usage()
 	}
@@ -49,8 +55,53 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: seed data|reopen|indexer-probe [flags]  (seed <command> -h for flags)")
+	fmt.Fprintln(os.Stderr, "usage: seed data|reopen|indexer-probe|healthcheck|s3-init [flags]")
 	os.Exit(2)
+}
+
+func runHealthcheck(args []string) error {
+	if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
+		return errors.New("usage: seed healthcheck <url>")
+	}
+	cli := &http.Client{Timeout: 3 * time.Second}
+	resp, err := cli.Get(args[0])
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+		return fmt.Errorf("GET %s: status %d", args[0], resp.StatusCode)
+	}
+	return nil
+}
+
+func runS3Init() error {
+	endpoint := strings.TrimSpace(os.Getenv("ONTO_S3_ENDPOINT"))
+	bucket := strings.TrimSpace(os.Getenv("ONTO_S3_BUCKET"))
+	if endpoint == "" || bucket == "" {
+		return errors.New("ONTO_S3_ENDPOINT and ONTO_S3_BUCKET are required")
+	}
+	cli := &attachment.S3Client{
+		Endpoint:        endpoint,
+		Region:          os.Getenv("ONTO_S3_REGION"),
+		Bucket:          bucket,
+		AccessKeyID:     os.Getenv("ONTO_S3_ACCESS_KEY"),
+		SecretAccessKey: os.Getenv("ONTO_S3_SECRET_KEY"),
+		SessionToken:    os.Getenv("ONTO_S3_SESSION_TOKEN"),
+		PathStyle:       os.Getenv("ONTO_S3_PATH_STYLE") != "false",
+	}
+	var lastErr error
+	for attempt := 0; attempt < 20; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		lastErr = cli.EnsureBucket(ctx)
+		cancel()
+		if lastErr == nil {
+			fmt.Printf("s3 bucket %q ready at %s\n", bucket, endpoint)
+			return nil
+		}
+		time.Sleep(time.Second)
+	}
+	return lastErr
 }
 
 func defaultDSN() string {

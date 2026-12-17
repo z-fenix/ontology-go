@@ -238,3 +238,45 @@ func TestAttachmentContentProxyEnforcesAuthAndStreamsBytes(t *testing.T) {
 		t.Fatalf("s3 failure download = %d body=%s, want 502 S3_DOWNLOAD_FAILED", rec.Code, rec.Body.String())
 	}
 }
+
+func TestSplitHorizonS3PresignedProxy(t *testing.T) {
+	var seenHost string
+	internalS3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenHost = r.Host
+		_, _ = w.Write([]byte("split-horizon-bytes"))
+	}))
+	defer internalS3.Close()
+
+	querySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"attachmentId": "att-split",
+			"filename":     "evidence.txt",
+			"contentType":  "text/plain",
+			"downloadUrl":  "http://127.0.0.1:9000/ontology-attachments/evidence.txt?X-Amz-Signature=deadbeef",
+		})
+	}))
+	defer querySrv.Close()
+
+	srv := &Server{
+		QueryURL:           querySrv.URL,
+		Ontology:           "enterprise_agent",
+		Auth:               auth.HeaderAuthenticator{},
+		HTTP:               internalS3.Client(),
+		S3InternalEndpoint: internalS3.URL,
+		S3PublicEndpoint:   "http://127.0.0.1:9000",
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/workbench/attachments/att-split/content", nil)
+	req.Header.Set("X-Actor", "alice")
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s, want 200", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != "split-horizon-bytes" {
+		t.Fatalf("body = %q, want split-horizon-bytes", rec.Body.String())
+	}
+	if seenHost != "127.0.0.1:9000" {
+		t.Fatalf("wire Host header = %q, want 127.0.0.1:9000 to preserve SigV4 signature", seenHost)
+	}
+}

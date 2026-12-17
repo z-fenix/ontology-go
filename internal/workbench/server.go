@@ -41,6 +41,12 @@ type Server struct {
 	LLMURL    string
 	LLMAPIKey string
 	LLMModel  string
+
+	// Optional split-horizon S3 endpoints: when query-service signs presigned URLs for
+	// S3PublicEndpoint (e.g. http://127.0.0.1:9000), server-side requests dial S3InternalEndpoint
+	// (e.g. http://rustfs:9000) while preserving the signed Host header.
+	S3InternalEndpoint string
+	S3PublicEndpoint   string
 }
 
 func (s *Server) client() *http.Client {
@@ -170,7 +176,30 @@ func (s *Server) doJSON(ctx context.Context, srcReq *http.Request, method, fullU
 	return resp.StatusCode, raw, err
 }
 
-// uploadAttachmentToS3 stages an attachment through query-service and PUTs the binary payload to MinIO S3.
+func (s *Server) newS3PresignedRequest(ctx context.Context, method, rawURL string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
+	if err != nil {
+		return nil, err
+	}
+	pubRaw := strings.TrimSpace(s.S3PublicEndpoint)
+	intRaw := strings.TrimSpace(s.S3InternalEndpoint)
+	if pubRaw == "" || intRaw == "" {
+		return req, nil
+	}
+	pubURL, perr := url.Parse(pubRaw)
+	intURL, ierr := url.Parse(intRaw)
+	if perr != nil || ierr != nil || pubURL.Host == "" || intURL.Host == "" {
+		return req, nil
+	}
+	if strings.EqualFold(req.URL.Scheme, pubURL.Scheme) && strings.EqualFold(req.URL.Host, pubURL.Host) {
+		req.Host = req.URL.Host
+		req.URL.Scheme = intURL.Scheme
+		req.URL.Host = intURL.Host
+	}
+	return req, nil
+}
+
+// uploadAttachmentToS3 stages an attachment through query-service and PUTs the binary payload to S3.
 func (s *Server) uploadAttachmentToS3(ctx context.Context, srcReq *http.Request, fileName, contentType string, data []byte) (string, error) {
 	sum := sha256.Sum256(data)
 	u := fmt.Sprintf("%s/api/v1/ontologies/%s/attachments/upload", s.QueryURL, s.ont())
@@ -197,7 +226,7 @@ func (s *Server) uploadAttachmentToS3(ctx context.Context, srcReq *http.Request,
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return "", err
 	}
-	putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, st.UploadURL, bytes.NewReader(data))
+	putReq, err := s.newS3PresignedRequest(ctx, http.MethodPut, st.UploadURL, bytes.NewReader(data))
 	if err != nil {
 		return "", err
 	}
@@ -284,7 +313,7 @@ func (s *Server) downloadAttachmentContent(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadGateway, "S3_DOWNLOAD_FAILED", "attachment download metadata missing presigned downloadUrl")
 		return
 	}
-	s3Req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, dl.DownloadURL, nil)
+	s3Req, err := s.newS3PresignedRequest(r.Context(), http.MethodGet, dl.DownloadURL, nil)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "S3_DOWNLOAD_FAILED", err.Error())
 		return
