@@ -42,6 +42,16 @@ func ParseClearances(s string) (Clearances, error) {
 
 // Level returns the clearance for a set of groups. Every authenticated caller may read INTERNAL.
 func (c Clearances) Level(groups []string) spec.Sensitivity {
+	return c.LevelFor(groups, "")
+}
+
+// LevelFor returns the effective clearance combining static group mappings and a live IAM clearance claim/policy.
+// When override is a valid Sensitivity (supplied by IAM RuntimePolicy), it takes precedence so dynamic
+// clearance downgrades or upgrades take effect in <1s without restarting services.
+func (c Clearances) LevelFor(groups []string, override string) spec.Sensitivity {
+	if ov := spec.Sensitivity(strings.ToUpper(strings.TrimSpace(override))); ov != "" && ov.Valid() {
+		return ov
+	}
 	level := spec.SensInternal
 	for _, g := range groups {
 		if l, ok := c[g]; ok && rank(l) > rank(level) {

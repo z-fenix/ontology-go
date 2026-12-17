@@ -15,6 +15,7 @@ export interface Persona {
   groups: string;
   canAccessAdmin: boolean;
   summary: string;
+  accessToken?: string;
 }
 
 export const PERSONAS: Persona[] = [

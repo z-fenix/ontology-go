@@ -7,6 +7,7 @@ import {
   runNetworkResilience,
   type ControlTowerSession,
 } from "./api";
+import { demoQuickLogin, ensureValidSession, impersonateSession, logoutSSO, startPKCELogin } from "./oidc";
 import type {
   InventoryPositionProps,
   MaterialProps,
@@ -30,6 +31,7 @@ type ViewKey = "inbox" | "map" | "graph" | "inventory" | "simulator";
 
 const CONSOLE_URL = import.meta.env.VITE_CONSOLE_URL || "http://127.0.0.1:5174/";
 const MRO_URL = import.meta.env.VITE_MRO_URL || "http://127.0.0.1:5173/";
+const OIDC_CLIENT_ID = "supply-chain-app";
 
 function formatDelta(base: number, cur: number, unit = "", lowerIsBetter = false) {
   const diff = Number((cur - base).toFixed(1));
@@ -47,11 +49,33 @@ export function App() {
   const [view, setView] = useState<ViewKey>("inbox");
   const [regionFilter, setRegionFilter] = useState<string>("ALL");
   const [financeClearance, setFinanceClearance] = useState<boolean>(true);
+  const [authReady, setAuthReady] = useState<boolean>(false);
   const [session, setSession] = useState<ControlTowerSession>({
     actor: import.meta.env.VITE_ACTOR || "alice",
     groups: import.meta.env.VITE_ACTOR_GROUPS || "finance,approvers",
+    token: "",
     scenarioId: "",
   });
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        let s = await ensureValidSession(OIDC_CLIENT_ID);
+        if (!s) {
+          s = await demoQuickLogin(OIDC_CLIENT_ID, import.meta.env.VITE_ACTOR || "alice").catch(() => null);
+        }
+        if (!cancelled && s) {
+          setSession((prev) => ({ ...prev, actor: s.user.sub, groups: s.user.groups.join(","), token: s.accessToken }));
+        }
+      } finally {
+        if (!cancelled) setAuthReady(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const [plants, setPlants] = useState<ObjectView<PlantProps>[]>([]);
   const [warehouses, setWarehouses] = useState<ObjectView<WarehouseProps>[]>([]);
@@ -69,13 +93,17 @@ export function App() {
   const [err, setErr] = useState("");
 
   useEffect(() => {
-    setSession((prev) => ({
-      ...prev,
-      groups: financeClearance ? "finance,approvers" : "approvers",
-    }));
-  }, [financeClearance]);
+    if (!authReady) return;
+    // Toggle between alice (CONFIDENTIAL finance clearance) and ops_wang (INTERNAL clearance) via real audited IAM tokens.
+    const wantUser = financeClearance ? "alice" : "ops_wang";
+    if (session.actor === wantUser && session.token) return;
+    void impersonateSession(OIDC_CLIENT_ID, wantUser, session.token)
+      .then((s) => setSession((prev) => ({ ...prev, actor: s.user.sub, groups: s.user.groups.join(","), token: s.accessToken })))
+      .catch(() => {});
+  }, [authReady, financeClearance]);
 
   const refresh = useCallback(async () => {
+    if (!authReady || !session.token) return;
     setLoading(true);
     setErr("");
     try {
@@ -108,7 +136,7 @@ export function App() {
     } finally {
       setLoading(false);
     }
-  }, [session, regionFilter]);
+  }, [authReady, session, regionFilter]);
 
   useEffect(() => {
     void refresh();
@@ -230,6 +258,15 @@ export function App() {
             <Button small intent={Intent.WARNING} icon="predictive-analysis" onClick={() => setView("simulator")} style={{ whiteSpace: "nowrap" }}>
               Playbooks
             </Button>
+            {session.token ? (
+              <Button small minimal icon="log-out" title={`OIDC SSO (${session.actor}) — 点击登出`} onClick={() => void logoutSSO(OIDC_CLIENT_ID)}>
+                {session.actor}
+              </Button>
+            ) : (
+              <Button small intent={Intent.PRIMARY} icon="log-in" onClick={() => void startPKCELogin(OIDC_CLIENT_ID)}>
+                SSO 登录
+              </Button>
+            )}
             <Button small minimal icon="refresh" loading={loading} onClick={() => void refresh()} />
           </div>
         </header>

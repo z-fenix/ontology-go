@@ -181,6 +181,20 @@ func loadLocalHooks(workspace string, chain *agent.HookChain) {
 }
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "login":
+			runCLILogin(os.Args[2:])
+			return
+		case "logout":
+			runCLILogout()
+			return
+		case "whoami":
+			runCLIWhoami()
+			return
+		}
+	}
+
 	var (
 		prompt       = flag.String("p", "", "Headless one-shot prompt (skips interactive TUI)")
 		outputFormat = flag.String("output-format", "text", "Headless output format: text | json | stream-json")
@@ -194,7 +208,7 @@ func main() {
 		domain       = flag.String("domain", "dev", "Tool domain: business | dev")
 		actor        = flag.String("actor", envOr("ONTO_ACTOR", "reviewer_chen"), "Authenticated actor ID (dev headers)")
 		groups       = flag.String("groups", envOr("ONTO_ACTOR_GROUPS", "finance,approvers"), "Actor groups (comma-separated)")
-		token        = flag.String("token", os.Getenv("ONTO_TOKEN"), "Optional OIDC Bearer token")
+		token        = flag.String("token", envOr("ONTO_API_TOKEN", os.Getenv("ONTO_TOKEN")), "OIDC Bearer token or Personal Access Token (onto_pat_*)")
 		provider     = flag.String("provider", "", "Optional provider override (anthropic | openai | deterministic_planner)")
 		model        = flag.String("model", "", "Optional model override")
 		workspace    = flag.String("workspace", "", "Workspace root for dev tools (default cwd)")
@@ -205,6 +219,16 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Automatically load persisted CLI OIDC / PAT credentials when --token is not explicitly set.
+	if strings.TrimSpace(*token) == "" {
+		if tok, creds, err := auth.LoadCLIBearerToken(ctx); err == nil && tok != "" {
+			*token = tok
+			if creds != nil && creds.Username != "" {
+				*actor = creds.Username
+			}
+		}
+	}
 
 	wsRoot := strings.TrimSpace(*workspace)
 	if wsRoot == "" {

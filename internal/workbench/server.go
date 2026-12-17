@@ -577,7 +577,7 @@ func (s *Server) exportReconReport(w http.ResponseWriter, r *http.Request) {
 	summary.HasUnresolvedGaps = summary.UnableCount > 0 || summary.ExceptionCount > 0
 
 	isDraft := req.DeliveryKind != "OFFICIAL"
-	actor := r.Header.Get("X-Actor")
+	actor := principalFrom(r.Context()).ID
 	xlsxBytes, banner, err := ExportReconciliationReport(
 		req.TaskID,
 		asString(taskObj.Properties["title"]),
@@ -876,7 +876,7 @@ func (s *Server) exportQuestionnaire(w http.ResponseWriter, r *http.Request) {
 
 	origBytes, _ := BuildSampleQuestionnaireWorkbook()
 	isDraft := req.DeliveryKind != "OFFICIAL"
-	outBytes, directN, fallbackN, err := ExportQuestionnaireDelivery(origBytes, req.TaskID, isDraft, r.Header.Get("X-Actor"), wbItems)
+	outBytes, directN, fallbackN, err := ExportQuestionnaireDelivery(origBytes, req.TaskID, isDraft, principalFrom(r.Context()).ID, wbItems)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "EXPORT_FAILED", err.Error())
 		return

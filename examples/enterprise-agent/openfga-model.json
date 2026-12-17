@@ -2,12 +2,251 @@
   "schema_version": "1.1",
   "type_definitions": [
     { "type": "user" },
+    { "type": "service_account" },
     {
       "type": "group",
-      "relations": { "member": { "this": {} } },
+      "relations": {
+        "parent": { "this": {} },
+        "member": { "this": {} }
+      },
       "metadata": {
         "relations": {
-          "member": { "directly_related_user_types": [{ "type": "user" }, { "type": "group", "relation": "member" }] }
+          "parent": { "directly_related_user_types": [{ "type": "group" }] },
+          "member": {
+            "directly_related_user_types": [
+              { "type": "user" },
+              { "type": "service_account" },
+              { "type": "group", "relation": "member" }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "role",
+      "relations": {
+        "assignee": { "this": {} }
+      },
+      "metadata": {
+        "relations": {
+          "assignee": {
+            "directly_related_user_types": [
+              { "type": "user" },
+              { "type": "service_account" },
+              { "type": "group", "relation": "member" }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "organization",
+      "relations": {
+        "admin": { "this": {} },
+        "member": {
+          "union": {
+            "child": [
+              { "this": {} },
+              { "computedUserset": { "object": "", "relation": "admin" } }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "relations": {
+          "admin": {
+            "directly_related_user_types": [
+              { "type": "user" },
+              { "type": "service_account" },
+              { "type": "group", "relation": "member" },
+              { "type": "role", "relation": "assignee" }
+            ]
+          },
+          "member": {
+            "directly_related_user_types": [
+              { "type": "user" },
+              { "type": "service_account" },
+              { "type": "group", "relation": "member" },
+              { "type": "role", "relation": "assignee" }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "application",
+      "relations": {
+        "org": { "this": {} },
+        "admin": {
+          "union": {
+            "child": [
+              { "this": {} },
+              { "tupleToUserset": { "tupleset": { "object": "", "relation": "org" }, "computedUserset": { "object": "", "relation": "admin" } } }
+            ]
+          }
+        },
+        "access": {
+          "union": {
+            "child": [
+              { "this": {} },
+              { "computedUserset": { "object": "", "relation": "admin" } }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "relations": {
+          "org": { "directly_related_user_types": [{ "type": "organization" }] },
+          "admin": {
+            "directly_related_user_types": [
+              { "type": "user" },
+              { "type": "service_account" },
+              { "type": "group", "relation": "member" },
+              { "type": "role", "relation": "assignee" }
+            ]
+          },
+          "access": {
+            "directly_related_user_types": [
+              { "type": "user" },
+              { "type": "service_account" },
+              { "type": "group", "relation": "member" },
+              { "type": "role", "relation": "assignee" }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "ontology",
+      "relations": {
+        "org": { "this": {} },
+        "owner": {
+          "union": {
+            "child": [
+              { "this": {} },
+              { "tupleToUserset": { "tupleset": { "object": "", "relation": "org" }, "computedUserset": { "object": "", "relation": "admin" } } }
+            ]
+          }
+        },
+        "editor": {
+          "union": {
+            "child": [
+              { "this": {} },
+              { "computedUserset": { "object": "", "relation": "owner" } }
+            ]
+          }
+        },
+        "viewer": {
+          "union": {
+            "child": [
+              { "this": {} },
+              { "computedUserset": { "object": "", "relation": "editor" } }
+            ]
+          }
+        },
+        "can_publish": {
+          "union": {
+            "child": [
+              { "this": {} },
+              { "computedUserset": { "object": "", "relation": "owner" } }
+            ]
+          }
+        },
+        "can_approve_scenario": {
+          "union": {
+            "child": [
+              { "this": {} },
+              { "computedUserset": { "object": "", "relation": "owner" } }
+            ]
+          }
+        },
+        "can_run_agent": {
+          "union": {
+            "child": [
+              { "this": {} },
+              { "computedUserset": { "object": "", "relation": "viewer" } }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "relations": {
+          "org": { "directly_related_user_types": [{ "type": "organization" }] },
+          "owner": {
+            "directly_related_user_types": [
+              { "type": "user" },
+              { "type": "service_account" },
+              { "type": "group", "relation": "member" },
+              { "type": "role", "relation": "assignee" }
+            ]
+          },
+          "editor": {
+            "directly_related_user_types": [
+              { "type": "user" },
+              { "type": "service_account" },
+              { "type": "group", "relation": "member" },
+              { "type": "role", "relation": "assignee" }
+            ]
+          },
+          "viewer": {
+            "directly_related_user_types": [
+              { "type": "user" },
+              { "type": "service_account" },
+              { "type": "group", "relation": "member" },
+              { "type": "role", "relation": "assignee" }
+            ]
+          },
+          "can_publish": {
+            "directly_related_user_types": [
+              { "type": "user" },
+              { "type": "service_account" },
+              { "type": "group", "relation": "member" },
+              { "type": "role", "relation": "assignee" }
+            ]
+          },
+          "can_approve_scenario": {
+            "directly_related_user_types": [
+              { "type": "user" },
+              { "type": "service_account" },
+              { "type": "group", "relation": "member" },
+              { "type": "role", "relation": "assignee" }
+            ]
+          },
+          "can_run_agent": {
+            "directly_related_user_types": [
+              { "type": "user" },
+              { "type": "service_account" },
+              { "type": "group", "relation": "member" },
+              { "type": "role", "relation": "assignee" }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "resource",
+      "relations": {
+        "org": { "this": {} },
+        "grant": {
+          "union": {
+            "child": [
+              { "this": {} },
+              { "tupleToUserset": { "tupleset": { "object": "", "relation": "org" }, "computedUserset": { "object": "", "relation": "admin" } } }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "relations": {
+          "org": { "directly_related_user_types": [{ "type": "organization" }] },
+          "grant": {
+            "directly_related_user_types": [
+              { "type": "user" },
+              { "type": "service_account" },
+              { "type": "group", "relation": "member" },
+              { "type": "role", "relation": "assignee" }
+            ]
+          }
         }
       }
     },

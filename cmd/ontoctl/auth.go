@@ -163,7 +163,10 @@ var errNotLoggedIn = errors.New("not logged in")
 // access token of the login profile, refreshed (and saved) when it expired. Without either it
 // returns "" and errNotLoggedIn; callers then send no Authorization header.
 func bearerToken(ctx context.Context) (string, error) {
-	if tok := os.Getenv("ONTO_TOKEN"); tok != "" {
+	if tok := strings.TrimSpace(os.Getenv("ONTO_API_TOKEN")); tok != "" {
+		return tok, nil
+	}
+	if tok := strings.TrimSpace(os.Getenv("ONTO_TOKEN")); tok != "" {
 		return tok, nil
 	}
 	cf, err := loadCredentials()

@@ -1,0 +1,894 @@
+package iam
+
+import (
+	"context"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// MemStore is a thread-safe in-memory Store for unit tests.
+type MemStore struct {
+	mu           sync.RWMutex
+	orgs         map[string]Organization
+	groups       map[string]Group
+	users        map[string]User
+	userGroups   map[string][]string
+	roles        map[string]Role
+	roleAssigns  []RoleAssignment
+	grants       map[string]PermissionGrant
+	apps         map[string]Application
+	keys         map[string]SigningKey
+	authCodes    map[string]AuthCode
+	deviceCodes  map[string]DeviceCode
+	sessions     map[string]Session
+	pats         map[string]PersonalAccessToken
+	revoked      map[string]RevokedToken
+	idps         map[string]IdentityProvider
+	identities   map[string]UserIdentity
+	audits       []AuditLog
+	auditSeq     int64
+	Notifications []struct{ Channel, Payload string }
+}
+
+// NewMemStore creates an empty in-memory Store.
+func NewMemStore() *MemStore {
+	return &MemStore{
+		orgs:        map[string]Organization{},
+		groups:      map[string]Group{},
+		users:       map[string]User{},
+		userGroups:  map[string][]string{},
+		roles:       map[string]Role{},
+		grants:      map[string]PermissionGrant{},
+		apps:        map[string]Application{},
+		keys:        map[string]SigningKey{},
+		authCodes:   map[string]AuthCode{},
+		deviceCodes: map[string]DeviceCode{},
+		sessions:    map[string]Session{},
+		pats:        map[string]PersonalAccessToken{},
+		revoked:     map[string]RevokedToken{},
+		idps:        map[string]IdentityProvider{},
+		identities:  map[string]UserIdentity{},
+	}
+}
+
+func (m *MemStore) Notify(_ context.Context, ch, payload string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.Notifications = append(m.Notifications, struct{ Channel, Payload string }{ch, payload})
+	return nil
+}
+
+func (m *MemStore) ListOrganizations(_ context.Context) ([]Organization, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Organization, 0, len(m.orgs))
+	for _, o := range m.orgs {
+		out = append(out, o)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+func (m *MemStore) GetOrganization(_ context.Context, id string) (*Organization, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if o, ok := m.orgs[id]; ok {
+		return &o, nil
+	}
+	for _, o := range m.orgs {
+		if o.Name == id {
+			c := o
+			return &c, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *MemStore) UpsertOrganization(_ context.Context, o *Organization) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	c := *o
+	if c.CreatedAt.IsZero() {
+		c.CreatedAt = now
+	}
+	c.UpdatedAt = now
+	if c.AccessTokenTTLS <= 0 {
+		c.AccessTokenTTLS = 900
+	}
+	if c.RefreshTokenTTLS <= 0 {
+		c.RefreshTokenTTLS = 604800
+	}
+	m.orgs[c.ID] = c
+	return nil
+}
+
+func (m *MemStore) DeleteOrganization(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.orgs[id]; !ok {
+		return ErrNotFound
+	}
+	delete(m.orgs, id)
+	return nil
+}
+
+func (m *MemStore) ListGroups(_ context.Context, orgID string) ([]Group, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	counts := map[string]int{}
+	for _, gids := range m.userGroups {
+		for _, gid := range gids {
+			counts[gid]++
+		}
+	}
+	var out []Group
+	for _, g := range m.groups {
+		if orgID != "" && g.OrgID != orgID {
+			continue
+		}
+		g.MemberCount = counts[g.ID]
+		out = append(out, g)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out, nil
+}
+
+func (m *MemStore) GetGroup(_ context.Context, id string) (*Group, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	g, ok := m.groups[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return &g, nil
+}
+
+func (m *MemStore) GetGroupByName(_ context.Context, orgID, name string) (*Group, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, g := range m.groups {
+		if g.OrgID == orgID && g.Name == name {
+			c := g
+			return &c, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *MemStore) UpsertGroup(_ context.Context, g *Group) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	c := *g
+	if c.Clearance == "" {
+		c.Clearance = ClearanceInternal
+	}
+	if c.CreatedAt.IsZero() {
+		c.CreatedAt = now
+	}
+	c.UpdatedAt = now
+	m.groups[c.ID] = c
+	return nil
+}
+
+func (m *MemStore) DeleteGroup(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.groups[id]; !ok {
+		return ErrNotFound
+	}
+	delete(m.groups, id)
+	return nil
+}
+
+func (m *MemStore) ListUsers(_ context.Context, orgID string) ([]User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []User
+	for _, u := range m.users {
+		if orgID != "" && u.OrgID != orgID {
+			continue
+		}
+		out = append(out, u)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Username < out[j].Username })
+	return out, nil
+}
+
+func (m *MemStore) GetUser(_ context.Context, id string) (*User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	u, ok := m.users[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return &u, nil
+}
+
+func (m *MemStore) GetUserByUsername(_ context.Context, username string) (*User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, u := range m.users {
+		if u.Username == username || (u.Email != "" && strings.EqualFold(u.Email, username)) {
+			c := u
+			return &c, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *MemStore) UpsertUser(_ context.Context, u *User) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	c := *u
+	if c.Kind == "" {
+		c.Kind = "USER"
+	}
+	if c.Status == "" {
+		c.Status = UserStatusActive
+	}
+	if c.CreatedAt.IsZero() {
+		c.CreatedAt = now
+	}
+	c.UpdatedAt = now
+	m.users[c.ID] = c
+	return nil
+}
+
+func (m *MemStore) DeleteUser(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.users[id]; !ok {
+		return ErrNotFound
+	}
+	delete(m.users, id)
+	delete(m.userGroups, id)
+	return nil
+}
+
+func (m *MemStore) SetUserGroups(_ context.Context, userID string, groupIDs []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := make([]string, len(groupIDs))
+	copy(cp, groupIDs)
+	m.userGroups[userID] = cp
+	return nil
+}
+
+func (m *MemStore) GetUserGroups(_ context.Context, userID string) ([]Group, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []Group
+	for _, gid := range m.userGroups[userID] {
+		if g, ok := m.groups[gid]; ok {
+			out = append(out, g)
+		}
+	}
+	return out, nil
+}
+
+func (m *MemStore) ListAllUserGroups(_ context.Context) (map[string][]string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string][]string, len(m.userGroups))
+	for k, v := range m.userGroups {
+		cp := make([]string, len(v))
+		copy(cp, v)
+		out[k] = cp
+	}
+	return out, nil
+}
+
+func (m *MemStore) ListRoles(_ context.Context, orgID string) ([]Role, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []Role
+	for _, r := range m.roles {
+		if orgID != "" && r.OrgID != orgID {
+			continue
+		}
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+func (m *MemStore) GetRole(_ context.Context, id string) (*Role, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	r, ok := m.roles[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return &r, nil
+}
+
+func (m *MemStore) UpsertRole(_ context.Context, r *Role) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	c := *r
+	if c.CreatedAt.IsZero() {
+		c.CreatedAt = now
+	}
+	c.UpdatedAt = now
+	m.roles[c.ID] = c
+	return nil
+}
+
+func (m *MemStore) DeleteRole(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.roles[id]
+	if !ok || r.SystemBuiltin {
+		return ErrNotFound
+	}
+	delete(m.roles, id)
+	return nil
+}
+
+func (m *MemStore) ListRoleAssignments(_ context.Context, roleID string) ([]RoleAssignment, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []RoleAssignment
+	for _, a := range m.roleAssigns {
+		if roleID != "" && a.RoleID != roleID {
+			continue
+		}
+		if r, ok := m.roles[a.RoleID]; ok {
+			a.RoleName = r.Name
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+func (m *MemStore) AddRoleAssignment(_ context.Context, a RoleAssignment) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, cur := range m.roleAssigns {
+		if cur.RoleID == a.RoleID && cur.SubjectType == a.SubjectType && cur.SubjectID == a.SubjectID {
+			return nil
+		}
+	}
+	a.CreatedAt = time.Now().UTC()
+	m.roleAssigns = append(m.roleAssigns, a)
+	return nil
+}
+
+func (m *MemStore) RemoveRoleAssignment(_ context.Context, roleID, subjectType, subjectID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := m.roleAssigns[:0]
+	for _, a := range m.roleAssigns {
+		if a.RoleID == roleID && a.SubjectType == subjectType && a.SubjectID == subjectID {
+			continue
+		}
+		out = append(out, a)
+	}
+	m.roleAssigns = out
+	return nil
+}
+
+func (m *MemStore) ListRolesForUser(_ context.Context, userID string, groupIDs []string) ([]Role, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	gset := map[string]bool{}
+	for _, g := range groupIDs {
+		gset[g] = true
+	}
+	seen := map[string]bool{}
+	var out []Role
+	for _, a := range m.roleAssigns {
+		match := (a.SubjectType == "user" && a.SubjectID == userID) || (a.SubjectType == "group" && gset[a.SubjectID])
+		if match && !seen[a.RoleID] {
+			if r, ok := m.roles[a.RoleID]; ok {
+				seen[a.RoleID] = true
+				out = append(out, r)
+			}
+		}
+	}
+	return out, nil
+}
+
+func (m *MemStore) ListPermissionGrants(_ context.Context, orgID string) ([]PermissionGrant, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []PermissionGrant
+	for _, g := range m.grants {
+		if orgID != "" && g.OrgID != orgID {
+			continue
+		}
+		out = append(out, g)
+	}
+	return out, nil
+}
+
+func (m *MemStore) CreatePermissionGrant(_ context.Context, g *PermissionGrant) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, cur := range m.grants {
+		if cur.SubjectType == g.SubjectType && cur.SubjectID == g.SubjectID &&
+			cur.ObjectType == g.ObjectType && cur.ObjectID == g.ObjectID && cur.Relation == g.Relation {
+			return nil
+		}
+	}
+	c := *g
+	if c.CreatedAt.IsZero() {
+		c.CreatedAt = time.Now().UTC()
+	}
+	m.grants[c.ID] = c
+	return nil
+}
+
+func (m *MemStore) DeletePermissionGrant(_ context.Context, id string) (*PermissionGrant, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	g, ok := m.grants[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	delete(m.grants, id)
+	return &g, nil
+}
+
+func (m *MemStore) ListApplications(_ context.Context, orgID string) ([]Application, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []Application
+	for _, a := range m.apps {
+		if orgID != "" && a.OrgID != orgID {
+			continue
+		}
+		out = append(out, a)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ClientID < out[j].ClientID })
+	return out, nil
+}
+
+func (m *MemStore) GetApplication(_ context.Context, clientID string) (*Application, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	a, ok := m.apps[clientID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return &a, nil
+}
+
+func (m *MemStore) UpsertApplication(_ context.Context, a *Application) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	c := *a
+	if c.AccessTokenTTLS <= 0 {
+		c.AccessTokenTTLS = 900
+	}
+	if c.RefreshTokenTTLS <= 0 {
+		c.RefreshTokenTTLS = 604800
+	}
+	if c.CreatedAt.IsZero() {
+		c.CreatedAt = now
+	}
+	c.UpdatedAt = now
+	m.apps[c.ClientID] = c
+	return nil
+}
+
+func (m *MemStore) DeleteApplication(_ context.Context, clientID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.apps[clientID]; !ok {
+		return ErrNotFound
+	}
+	delete(m.apps, clientID)
+	return nil
+}
+
+func (m *MemStore) ListSigningKeys(_ context.Context) ([]SigningKey, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]SigningKey, 0, len(m.keys))
+	for _, sk := range m.keys {
+		out = append(out, sk)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (m *MemStore) CreateSigningKey(_ context.Context, sk *SigningKey) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.keys[sk.KID] = *sk
+	return nil
+}
+
+func (m *MemStore) UpdateSigningKeyStatus(_ context.Context, kid, status string, rotatedAt *time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sk, ok := m.keys[kid]
+	if !ok {
+		return ErrNotFound
+	}
+	sk.Status = status
+	sk.RotatedAt = rotatedAt
+	m.keys[kid] = sk
+	return nil
+}
+
+func (m *MemStore) CreateAuthCode(_ context.Context, ac *AuthCode) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := *ac
+	c.CreatedAt = time.Now().UTC()
+	m.authCodes[c.Code] = c
+	return nil
+}
+
+func (m *MemStore) ConsumeAuthCode(_ context.Context, code string) (*AuthCode, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ac, ok := m.authCodes[code]
+	if !ok || ac.UsedAt != nil || time.Now().After(ac.ExpiresAt) {
+		return nil, ErrNotFound
+	}
+	now := time.Now().UTC()
+	ac.UsedAt = &now
+	m.authCodes[code] = ac
+	return &ac, nil
+}
+
+func (m *MemStore) CreateDeviceCode(_ context.Context, dc *DeviceCode) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := *dc
+	c.CreatedAt = time.Now().UTC()
+	m.deviceCodes[c.DeviceCode] = c
+	return nil
+}
+
+func (m *MemStore) GetDeviceCode(_ context.Context, deviceCode string) (*DeviceCode, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	dc, ok := m.deviceCodes[deviceCode]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return &dc, nil
+}
+
+func (m *MemStore) GetDeviceCodeByUserCode(_ context.Context, userCode string) (*DeviceCode, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, dc := range m.deviceCodes {
+		if strings.EqualFold(dc.UserCode, strings.TrimSpace(userCode)) {
+			c := dc
+			return &c, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *MemStore) UpdateDeviceCode(_ context.Context, dc *DeviceCode) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.deviceCodes[dc.DeviceCode]; !ok {
+		return ErrNotFound
+	}
+	m.deviceCodes[dc.DeviceCode] = *dc
+	return nil
+}
+
+func (m *MemStore) CreateSession(_ context.Context, s *Session) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := *s
+	now := time.Now().UTC()
+	if c.CreatedAt.IsZero() {
+		c.CreatedAt = now
+	}
+	c.LastSeenAt = now
+	if u, ok := m.users[c.UserID]; ok {
+		c.Username = u.Username
+	}
+	m.sessions[c.ID] = c
+	return nil
+}
+
+func (m *MemStore) GetSession(_ context.Context, id string) (*Session, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	s, ok := m.sessions[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	if u, ok := m.users[s.UserID]; ok {
+		s.Username = u.Username
+	}
+	return &s, nil
+}
+
+func (m *MemStore) GetSessionByRefreshHash(_ context.Context, hash string) (*Session, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, s := range m.sessions {
+		if s.RefreshTokenHash == hash {
+			c := s
+			if u, ok := m.users[c.UserID]; ok {
+				c.Username = u.Username
+			}
+			return &c, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *MemStore) ListSessions(_ context.Context, userID string, activeOnly bool) ([]Session, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	now := time.Now().UTC()
+	var out []Session
+	for _, s := range m.sessions {
+		if userID != "" && s.UserID != userID {
+			continue
+		}
+		if activeOnly && (s.RevokedAt != nil || now.After(s.ExpiresAt)) {
+			continue
+		}
+		if u, ok := m.users[s.UserID]; ok {
+			s.Username = u.Username
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+func (m *MemStore) UpdateSessionRefresh(_ context.Context, id, newRefreshHash string, expiresAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[id]
+	if !ok {
+		return ErrNotFound
+	}
+	s.RefreshTokenHash = newRefreshHash
+	s.ExpiresAt = expiresAt
+	s.LastSeenAt = time.Now().UTC()
+	m.sessions[id] = s
+	return nil
+}
+
+func (m *MemStore) RevokeSession(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s, ok := m.sessions[id]; ok {
+		now := time.Now().UTC()
+		s.RevokedAt = &now
+		m.sessions[id] = s
+	}
+	return nil
+}
+
+func (m *MemStore) RevokeSessionFamily(_ context.Context, familyID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	for id, s := range m.sessions {
+		if s.TokenFamilyID == familyID && s.RevokedAt == nil {
+			s.RevokedAt = &now
+			m.sessions[id] = s
+		}
+	}
+	return nil
+}
+
+func (m *MemStore) RevokeAllUserSessions(_ context.Context, userID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	for id, s := range m.sessions {
+		if s.UserID == userID && s.RevokedAt == nil {
+			s.RevokedAt = &now
+			m.sessions[id] = s
+		}
+	}
+	return nil
+}
+
+func (m *MemStore) CreatePAT(_ context.Context, p *PersonalAccessToken) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := *p
+	if c.CreatedAt.IsZero() {
+		c.CreatedAt = time.Now().UTC()
+	}
+	if u, ok := m.users[c.UserID]; ok {
+		c.Username = u.Username
+	}
+	m.pats[c.ID] = c
+	return nil
+}
+
+func (m *MemStore) ListPATs(_ context.Context, userID string) ([]PersonalAccessToken, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []PersonalAccessToken
+	for _, p := range m.pats {
+		if userID != "" && p.UserID != userID {
+			continue
+		}
+		if u, ok := m.users[p.UserID]; ok {
+			p.Username = u.Username
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+func (m *MemStore) GetPATByHash(_ context.Context, hash string) (*PersonalAccessToken, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, p := range m.pats {
+		if p.TokenHash == hash {
+			c := p
+			if u, ok := m.users[c.UserID]; ok {
+				c.Username = u.Username
+			}
+			return &c, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *MemStore) TouchPAT(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p, ok := m.pats[id]; ok {
+		now := time.Now().UTC()
+		p.LastUsedAt = &now
+		m.pats[id] = p
+	}
+	return nil
+}
+
+func (m *MemStore) RevokePAT(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.pats[id]
+	if !ok {
+		return ErrNotFound
+	}
+	now := time.Now().UTC()
+	p.RevokedAt = &now
+	m.pats[id] = p
+	return nil
+}
+
+func (m *MemStore) AddRevokedToken(_ context.Context, rt RevokedToken) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rt.RevokedAt.IsZero() {
+		rt.RevokedAt = time.Now().UTC()
+	}
+	m.revoked[rt.JTI] = rt
+	return nil
+}
+
+func (m *MemStore) ListActiveRevokedTokens(_ context.Context) ([]RevokedToken, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	now := time.Now().UTC()
+	var out []RevokedToken
+	for _, rt := range m.revoked {
+		if rt.ExpiresAt.After(now) {
+			out = append(out, rt)
+		}
+	}
+	return out, nil
+}
+
+func (m *MemStore) ListIdentityProviders(_ context.Context, orgID string) ([]IdentityProvider, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []IdentityProvider
+	for _, p := range m.idps {
+		if orgID != "" && p.OrgID != orgID {
+			continue
+		}
+		p.HasSecret = len(p.SecretEnc) > 0
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+func (m *MemStore) GetIdentityProvider(_ context.Context, id string) (*IdentityProvider, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if p, ok := m.idps[id]; ok {
+		p.HasSecret = len(p.SecretEnc) > 0
+		return &p, nil
+	}
+	for _, p := range m.idps {
+		if p.Name == id {
+			c := p
+			c.HasSecret = len(c.SecretEnc) > 0
+			return &c, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *MemStore) UpsertIdentityProvider(_ context.Context, p *IdentityProvider) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := *p
+	now := time.Now().UTC()
+	if c.CreatedAt.IsZero() {
+		c.CreatedAt = now
+	}
+	c.UpdatedAt = now
+	m.idps[c.ID] = c
+	return nil
+}
+
+func (m *MemStore) DeleteIdentityProvider(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.idps[id]; !ok {
+		return ErrNotFound
+	}
+	delete(m.idps, id)
+	return nil
+}
+
+func (m *MemStore) FindUserIdentity(_ context.Context, providerID, externalSubject string) (*UserIdentity, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	ui, ok := m.identities[providerID+"|"+externalSubject]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return &ui, nil
+}
+
+func (m *MemStore) UpsertUserIdentity(_ context.Context, ui *UserIdentity) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := *ui
+	c.LinkedAt = time.Now().UTC()
+	m.identities[c.ProviderID+"|"+c.ExternalSubject] = c
+	return nil
+}
+
+func (m *MemStore) InsertAuditLog(_ context.Context, l *AuditLog) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.auditSeq++
+	l.ID = m.auditSeq
+	l.CreatedAt = time.Now().UTC()
+	m.audits = append(m.audits, *l)
+	return nil
+}
+
+func (m *MemStore) ListAuditLogs(_ context.Context, limit int, actorID, action string) ([]AuditLog, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []AuditLog
+	for i := len(m.audits) - 1; i >= 0; i-- {
+		a := m.audits[i]
+		if actorID != "" && a.ActorID != actorID {
+			continue
+		}
+		if action != "" && a.Action != action {
+			continue
+		}
+		out = append(out, a)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}

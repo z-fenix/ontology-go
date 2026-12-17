@@ -10,14 +10,22 @@
 
 // Same-origin by default: vite.config.ts proxies these paths, because the Go services do not
 // send CORS headers. Set absolute URLs only when the backends are behind a CORS-aware proxy.
+import { readStoredSession } from "./oidc";
+
 const GRAPHQL_URL = import.meta.env.VITE_GRAPHQL_URL || "/graphql";
 const QUERY_URL = import.meta.env.VITE_QUERY_URL || "/query";
 const ACTOR = import.meta.env.VITE_ACTOR || "alice";
 const ACTOR_GROUPS = import.meta.env.VITE_ACTOR_GROUPS || "";
 
-function devHeaders(): HeadersInit {
-  const h: Record<string, string> = { "Content-Type": "application/json", "X-Actor": ACTOR };
-  if (ACTOR_GROUPS) h["X-Actor-Groups"] = ACTOR_GROUPS;
+function authHeaders(): HeadersInit {
+  const h: Record<string, string> = { "Content-Type": "application/json" };
+  const tok = readStoredSession("mro-app")?.accessToken;
+  if (tok) {
+    h["Authorization"] = `Bearer ${tok}`;
+  } else {
+    h["X-Actor"] = ACTOR;
+    if (ACTOR_GROUPS) h["X-Actor-Groups"] = ACTOR_GROUPS;
+  }
   return h;
 }
 
@@ -37,7 +45,7 @@ interface GraphQLResponse<T> {
 export async function gql<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
   const resp = await fetch(GRAPHQL_URL, {
     method: "POST",
-    headers: devHeaders(),
+    headers: authHeaders(),
     body: JSON.stringify({ query, variables }),
   });
   let body: GraphQLResponse<T>;
@@ -61,7 +69,7 @@ export async function gql<T>(query: string, variables?: Record<string, unknown>)
 export async function semanticSearch(typ: string, query: string, k = 10): Promise<import("./types").SemanticHit[]> {
   const resp = await fetch(`${QUERY_URL}/api/v1/ontologies/mro/objects/${typ}/search/semantic`, {
     method: "POST",
-    headers: devHeaders(),
+    headers: authHeaders(),
     body: JSON.stringify({ query, k }),
   });
   const raw = await resp.text();

@@ -12,6 +12,7 @@ import {
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import {
   applyAction,
+  authHeaders,
   checkLivePermissions,
   executePlatformMetrics,
   listActionRuns,
@@ -19,6 +20,7 @@ import {
   searchObjects,
 } from "../api";
 import { DataLevelTag, RoleBadge } from "../components/StatusTags";
+import { IAM_API_BASE } from "../oidc";
 import { PERSONAS } from "../types";
 import type {
   ObjectView,
@@ -50,6 +52,7 @@ export function AdminConsoleView({ persona, apps, rules, proposals, onRefresh, o
   const [checkUser, setCheckUser] = useState("sales_li");
   const [fgaEnabled, setFgaEnabled] = useState(false);
   const [permChecks, setPermChecks] = useState<Array<{ label: string; relation: string; object: string; allowed: boolean }>>([]);
+  const [iamUsers, setIamUsers] = useState<Array<{ id: string; username: string; displayName: string; status: string; groups?: string[]; roles?: string[]; effectiveClearance?: string; mfaEnabled?: boolean }>>([]);
   const [busy, setBusy] = useState(false);
 
   async function loadAdminData() {
@@ -68,6 +71,10 @@ export function AdminConsoleView({ persona, apps, rules, proposals, onRefresh, o
       setModels(mb);
       setPolicies(pol);
       setAuditRuns(ar);
+      fetch(`${IAM_API_BASE}/api/v1/iam/users`, { headers: authHeaders(persona) })
+        .then((r) => (r.ok ? r.json() : { users: [] }))
+        .then((d: { users?: typeof iamUsers }) => setIamUsers(d.users ?? []))
+        .catch(() => setIamUsers([]));
     } catch (e) {
       onNotice(e instanceof Error ? e.message : String(e), Intent.DANGER);
     }
@@ -277,7 +284,7 @@ export function AdminConsoleView({ persona, apps, rules, proposals, onRefresh, o
                                 handleFgaOp(
                                   c.allowed ? "revoke" : "grant",
                                   checkUser,
-                                  c.relation === "can_view_source" ? "source_authorized" : "owner",
+                                  c.relation === "can_view_source" ? "source_owner" : "owner",
                                   c.object,
                                 )
                               }
@@ -288,6 +295,40 @@ export function AdminConsoleView({ persona, apps, rules, proposals, onRefresh, o
                             <span className="ea-muted">—</span>
                           )}
                         </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </HTMLTable>
+              </div>
+
+              <div className="ea-card">
+                <div className="ea-card-title" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span>统一身份中心实时目录 (内置 IAM :8087 · OIDC + OpenFGA)</span>
+                  <a href="http://127.0.0.1:5174/" target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>
+                    打开完整 IAM 管理台 (:5174) →
+                  </a>
+                </div>
+                <HTMLTable compact striped style={{ width: "100%" }}>
+                  <thead>
+                    <tr>
+                      <th>账号</th>
+                      <th>显示名称</th>
+                      <th>状态 / MFA</th>
+                      <th>所属部门组</th>
+                      <th>实时保密级别</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {iamUsers.map((u) => (
+                      <tr key={u.id}>
+                        <td className="ea-mono">{u.username}</td>
+                        <td>{u.displayName}</td>
+                        <td>
+                          <Tag minimal intent={u.status === "ACTIVE" ? Intent.SUCCESS : Intent.DANGER}>{u.status}</Tag>{" "}
+                          {u.mfaEnabled && <Tag minimal intent={Intent.PRIMARY}>MFA</Tag>}
+                        </td>
+                        <td>{(u.groups ?? []).map((g) => <Tag key={g} minimal style={{ marginRight: 4 }}>{g}</Tag>)}</td>
+                        <td><Tag minimal intent={u.effectiveClearance === "RESTRICTED" ? Intent.DANGER : Intent.WARNING}>{u.effectiveClearance ?? "INTERNAL"}</Tag></td>
                       </tr>
                     ))}
                   </tbody>

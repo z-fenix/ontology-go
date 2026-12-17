@@ -43,6 +43,7 @@ build:
 	$(GO) build -trimpath -o bin/graphql-gateway ./cmd/graphql-gateway
 	$(GO) build -trimpath -o bin/automate-service ./cmd/automate-service
 	$(GO) build -trimpath -o bin/workbench-service ./cmd/workbench-service
+	$(GO) build -trimpath -o bin/iam-service ./cmd/iam-service
 	$(GO) build -trimpath -o bin/agent-service ./cmd/agent-service
 	$(GO) build -trimpath -o bin/onto-agent ./cmd/onto-agent
 	$(GO) build -trimpath -o bin/mro-functions ./examples/ontology/functions

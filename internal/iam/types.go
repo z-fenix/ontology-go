@@ -1,0 +1,332 @@
+package iam
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// EventsChannel is the PostgreSQL LISTEN/NOTIFY channel used to broadcast real-time
+// IAM policy changes (clearance updates, user disabling, JTI/PAT revocations).
+const EventsChannel = "iam_events"
+
+// Sensitivity / Clearance constants aligned with internal/spec.Sensitivity.
+const (
+	ClearancePublic       = "PUBLIC"
+	ClearanceInternal     = "INTERNAL"
+	ClearanceConfidential = "CONFIDENTIAL"
+	ClearanceRestricted   = "RESTRICTED"
+)
+
+// User statuses.
+const (
+	UserStatusActive   = "ACTIVE"
+	UserStatusDisabled = "DISABLED"
+	UserStatusLocked   = "LOCKED"
+)
+
+// Signing key statuses.
+const (
+	KeyStatusActive     = "ACTIVE"
+	KeyStatusVerifyOnly = "VERIFY_ONLY"
+	KeyStatusRetired    = "RETIRED"
+)
+
+// Identity provider types.
+const (
+	ProviderOIDC     = "OIDC"
+	ProviderGitHub   = "GITHUB"
+	ProviderWeCom    = "WECOM"
+	ProviderDingTalk = "DINGTALK"
+	ProviderFeishu   = "FEISHU"
+	ProviderLDAP     = "LDAP"
+)
+
+// PasswordPolicy governs organization-wide password requirements and brute-force lockout.
+type PasswordPolicy struct {
+	MinLength         int  `json:"minLength"`
+	RequireNumber     bool `json:"requireNumber"`
+	MaxFailedAttempts int  `json:"maxFailedAttempts"`
+	LockoutMinutes    int  `json:"lockoutMinutes"`
+}
+
+// DefaultPasswordPolicy returns sensible enterprise defaults.
+func DefaultPasswordPolicy() PasswordPolicy {
+	return PasswordPolicy{
+		MinLength:         8,
+		RequireNumber:     true,
+		MaxFailedAttempts: 5,
+		LockoutMinutes:    15,
+	}
+}
+
+// Organization is a multi-tenant IAM boundary.
+type Organization struct {
+	ID                string         `json:"id"`
+	Name              string         `json:"name"`
+	DisplayName       string         `json:"displayName"`
+	Description       string         `json:"description"`
+	Status            string         `json:"status"`
+	PasswordPolicy    PasswordPolicy `json:"passwordPolicy"`
+	MFARequired       bool           `json:"mfaRequired"`
+	DemoLoginEnabled  bool           `json:"demoLoginEnabled"`
+	AccessTokenTTLS   int            `json:"accessTokenTtlSeconds"`
+	RefreshTokenTTLS  int            `json:"refreshTokenTtlSeconds"`
+	AllowedOntologies []string       `json:"allowedOntologies"`
+	CreatedAt         time.Time      `json:"createdAt"`
+	UpdatedAt         time.Time      `json:"updatedAt"`
+}
+
+// Group represents a hierarchical department or security group.
+type Group struct {
+	ID          string    `json:"id"`
+	OrgID       string    `json:"orgId"`
+	ParentID    string    `json:"parentId,omitempty"`
+	Name        string    `json:"name"`
+	DisplayName string    `json:"displayName"`
+	Path        string    `json:"path"`
+	Clearance   string    `json:"clearance"`
+	Description string    `json:"description"`
+	ExternalID  string    `json:"externalId,omitempty"`
+	MemberCount int       `json:"memberCount,omitempty"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+// User represents a human, service, or agent principal in IAM.
+type User struct {
+	ID                string         `json:"id"`
+	OrgID             string         `json:"orgId"`
+	Username          string         `json:"username"`
+	Email             string         `json:"email"`
+	Phone             string         `json:"phone"`
+	DisplayName       string         `json:"displayName"`
+	AvatarURL         string         `json:"avatarUrl,omitempty"`
+	Kind              string         `json:"kind"` // USER | SERVICE | AGENT
+	Status            string         `json:"status"`
+	PasswordHash      string         `json:"-"`
+	PrimaryGroupID    string         `json:"primaryGroupId,omitempty"`
+	Clearance         string         `json:"clearance,omitempty"`
+	EffectiveClearance string        `json:"effectiveClearance,omitempty"`
+	Attributes        map[string]any `json:"attributes,omitempty"`
+	MFAEnabled        bool           `json:"mfaEnabled"`
+	MFASecretEnc      []byte         `json:"-"`
+	MFARecoveryHashes []string       `json:"-"`
+	FailedLoginCount  int            `json:"failedLoginCount"`
+	LockedUntil       *time.Time     `json:"lockedUntil,omitempty"`
+	LastLoginAt       *time.Time     `json:"lastLoginAt,omitempty"`
+	Groups            []string       `json:"groups,omitempty"`
+	GroupIDs          []string       `json:"groupIds,omitempty"`
+	Roles             []string       `json:"roles,omitempty"`
+	CreatedAt         time.Time      `json:"createdAt"`
+	UpdatedAt         time.Time      `json:"updatedAt"`
+}
+
+// Role is a named RBAC role synchronized to OpenFGA `role:<name>#assignee`.
+type Role struct {
+	ID            string    `json:"id"`
+	OrgID         string    `json:"orgId"`
+	Name          string    `json:"name"`
+	DisplayName   string    `json:"displayName"`
+	Description   string    `json:"description"`
+	SystemBuiltin bool      `json:"systemBuiltin"`
+	CreatedAt     time.Time `json:"createdAt"`
+	UpdatedAt     time.Time `json:"updatedAt"`
+}
+
+// RoleAssignment binds a user or group to a role.
+type RoleAssignment struct {
+	RoleID      string    `json:"roleId"`
+	RoleName    string    `json:"roleName,omitempty"`
+	SubjectType string    `json:"subjectType"` // user | group
+	SubjectID   string    `json:"subjectId"`
+	SubjectName string    `json:"subjectName,omitempty"`
+	CreatedAt   time.Time `json:"createdAt"`
+}
+
+// PermissionGrant is an auditable platform authorization tuple mirrored into OpenFGA.
+type PermissionGrant struct {
+	ID          string    `json:"id"`
+	OrgID       string    `json:"orgId"`
+	SubjectType string    `json:"subjectType"` // user | group | role
+	SubjectID   string    `json:"subjectId"`
+	ObjectType  string    `json:"objectType"` // organization | application | ontology | resource
+	ObjectID    string    `json:"objectId"`
+	Relation    string    `json:"relation"`
+	CreatedBy   string    `json:"createdBy"`
+	CreatedAt   time.Time `json:"createdAt"`
+}
+
+// Application is an OAuth 2.0 / OIDC client registered in IAM.
+type Application struct {
+	ClientID          string    `json:"clientId"`
+	OrgID             string    `json:"orgId"`
+	Name              string    `json:"name"`
+	DisplayName       string    `json:"displayName"`
+	Description       string    `json:"description"`
+	ClientType        string    `json:"clientType"` // PUBLIC | CONFIDENTIAL | AGENT
+	ClientSecretHash  string    `json:"-"`
+	RedirectURIs      []string  `json:"redirectUris"`
+	PostLogoutURIs    []string  `json:"postLogoutUris"`
+	GrantTypes        []string  `json:"grantTypes"`
+	AllowedScopes     []string  `json:"allowedScopes"`
+	AllowedOntologies []string  `json:"allowedOntologies"`
+	HomepageURL       string    `json:"homepageUrl,omitempty"`
+	RequirePKCE       bool      `json:"requirePkce"`
+	RequireConsent    bool      `json:"requireConsent"`
+	AccessTokenTTLS   int       `json:"accessTokenTtlSeconds"`
+	RefreshTokenTTLS  int       `json:"refreshTokenTtlSeconds"`
+	Enabled           bool      `json:"enabled"`
+	CreatedAt         time.Time `json:"createdAt"`
+	UpdatedAt         time.Time `json:"updatedAt"`
+}
+
+// SigningKey holds an RS256 or ES256 keypair persisted encrypted at rest.
+type SigningKey struct {
+	KID           string          `json:"kid"`
+	Alg           string          `json:"alg"`    // RS256 | ES256
+	Status        string          `json:"status"` // ACTIVE | VERIFY_ONLY | RETIRED
+	PublicJWK     json.RawMessage `json:"publicJwk"`
+	PrivatePEMEnc []byte          `json:"-"`
+	CreatedAt     time.Time       `json:"createdAt"`
+	RotatedAt     *time.Time      `json:"rotatedAt,omitempty"`
+}
+
+// AuthCode stores a single-use OAuth2 authorization code.
+type AuthCode struct {
+	Code                string
+	ClientID            string
+	UserID              string
+	RedirectURI         string
+	Scopes              []string
+	Nonce               string
+	CodeChallenge       string
+	CodeChallengeMethod string
+	ExpiresAt           time.Time
+	UsedAt              *time.Time
+	CreatedAt           time.Time
+}
+
+// DeviceCode stores an RFC 8628 Device Authorization Grant code.
+type DeviceCode struct {
+	DeviceCode string    `json:"deviceCode"`
+	UserCode   string    `json:"userCode"`
+	ClientID   string    `json:"clientId"`
+	Scopes     []string  `json:"scopes"`
+	Status     string    `json:"status"` // PENDING | APPROVED | DENIED | CONSUMED
+	UserID     string    `json:"userId,omitempty"`
+	IntervalS  int       `json:"intervalSeconds"`
+	ExpiresAt  time.Time `json:"expiresAt"`
+	CreatedAt  time.Time `json:"createdAt"`
+}
+
+// Session represents an active browser SSO or OAuth refresh session.
+type Session struct {
+	ID               string     `json:"id"`
+	UserID           string     `json:"userId"`
+	Username         string     `json:"username,omitempty"`
+	OrgID            string     `json:"orgId"`
+	ClientID         string     `json:"clientId"`
+	RefreshTokenHash string     `json:"-"`
+	TokenFamilyID    string     `json:"tokenFamilyId,omitempty"`
+	Scopes           []string   `json:"scopes"`
+	ImpersonatorID   string     `json:"impersonatorId,omitempty"`
+	UserAgent        string     `json:"userAgent"`
+	IPAddr           string     `json:"ipAddr"`
+	ExpiresAt        time.Time  `json:"expiresAt"`
+	RevokedAt        *time.Time `json:"revokedAt,omitempty"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	LastSeenAt       time.Time  `json:"lastSeenAt"`
+}
+
+// PersonalAccessToken is a revocable scoped CLI/CI bearer token (`onto_pat_*`).
+type PersonalAccessToken struct {
+	ID         string     `json:"id"`
+	UserID     string     `json:"userId"`
+	Username   string     `json:"username,omitempty"`
+	OrgID      string     `json:"orgId"`
+	Name       string     `json:"name"`
+	Prefix     string     `json:"prefix"`
+	TokenHash  string     `json:"-"`
+	Scopes     []string   `json:"scopes"`
+	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
+	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
+	RevokedAt  *time.Time `json:"revokedAt,omitempty"`
+	CreatedAt  time.Time  `json:"createdAt"`
+}
+
+// RevokedToken marks a revoked JWT `jti` until its natural expiry.
+type RevokedToken struct {
+	JTI       string    `json:"jti"`
+	UserID    string    `json:"userId"`
+	Reason    string    `json:"reason"`
+	ExpiresAt time.Time `json:"expiresAt"`
+	RevokedAt time.Time `json:"revokedAt"`
+}
+
+// IdentityProvider configures an external OIDC, OAuth2, or LDAP identity federation source.
+type IdentityProvider struct {
+	ID             string            `json:"id"`
+	OrgID          string            `json:"orgId"`
+	Name           string            `json:"name"`
+	DisplayName    string            `json:"displayName"`
+	ProviderType   string            `json:"providerType"`
+	Enabled        bool              `json:"enabled"`
+	Config         map[string]any    `json:"config"`
+	SecretEnc      []byte            `json:"-"`
+	HasSecret      bool              `json:"hasSecret"`
+	ClaimMapping   map[string]string `json:"claimMapping"`
+	JITEnabled     bool              `json:"jitEnabled"`
+	DefaultGroupID string            `json:"defaultGroupId,omitempty"`
+	CreatedAt      time.Time         `json:"createdAt"`
+	UpdatedAt      time.Time         `json:"updatedAt"`
+}
+
+// UserIdentity links an external IdP subject to an IAM user.
+type UserIdentity struct {
+	ProviderID      string         `json:"providerId"`
+	ExternalSubject string         `json:"externalSubject"`
+	UserID          string         `json:"userId"`
+	RawProfile      map[string]any `json:"rawProfile,omitempty"`
+	LinkedAt        time.Time      `json:"linkedAt"`
+}
+
+// AuditLog records authentication, token, and IAM/OpenFGA administration events.
+type AuditLog struct {
+	ID         int64          `json:"id"`
+	OrgID      string         `json:"orgId"`
+	ActorID    string         `json:"actorId"`
+	Action     string         `json:"action"`
+	TargetType string         `json:"targetType"`
+	TargetID   string         `json:"targetId"`
+	Outcome    string         `json:"outcome"` // SUCCESS | DENIED | FAILED
+	IPAddr     string         `json:"ipAddr"`
+	UserAgent  string         `json:"userAgent"`
+	Detail     map[string]any `json:"detail,omitempty"`
+	CreatedAt  time.Time      `json:"createdAt"`
+}
+
+// RuntimePolicy is consumed by platform services (`query-service`, `action-service`, etc.)
+// on startup and whenever `NOTIFY iam_events` arrives, enabling zero-RTT dynamic clearances
+// and <1s revocation enforcement.
+type RuntimePolicy struct {
+	GroupClearances map[string]string `json:"groupClearances"`
+	UserClearances  map[string]string `json:"userClearances"`
+	DisabledUsers   []string          `json:"disabledUsers"`
+	RevokedJTIs     []string          `json:"revokedJtis"`
+	GeneratedAt     time.Time         `json:"generatedAt"`
+}
+
+// MyPermissions summarizes a user's evaluated platform permissions from OpenFGA.
+type MyPermissions struct {
+	UserID       string              `json:"userId"`
+	Username     string              `json:"username"`
+	DisplayName  string              `json:"displayName"`
+	OrgID        string              `json:"orgId"`
+	Groups       []string            `json:"groups"`
+	Roles        []string            `json:"roles"`
+	Clearance    string              `json:"clearance"`
+	Applications []string            `json:"applications"`
+	Ontologies   map[string][]string `json:"ontologies"`
+	Resources    []string            `json:"resources"`
+	IsOrgAdmin   bool                `json:"isOrgAdmin"`
+}

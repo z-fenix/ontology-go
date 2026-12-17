@@ -9,9 +9,13 @@ export const ONTOLOGY = "enterprise_agent";
 export function authHeaders(persona: Persona, extra?: Record<string, string>): Record<string, string> {
   const h: Record<string, string> = {
     Accept: "application/json",
-    "X-Actor": persona.userId,
   };
-  if (persona.groups) h["X-Actor-Groups"] = persona.groups;
+  if (persona.accessToken) {
+    h["Authorization"] = `Bearer ${persona.accessToken}`;
+  } else {
+    h["X-Actor"] = persona.userId;
+    if (persona.groups) h["X-Actor-Groups"] = persona.groups;
+  }
   if (extra) Object.assign(h, extra);
   return h;
 }

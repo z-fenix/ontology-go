@@ -98,7 +98,7 @@ func (h *Handler) withOntologyAndScenario(next http.HandlerFunc) http.HandlerFun
 				httpx.WriteError(w, r, err)
 				return
 			}
-			c = Caller{ID: p.ID, Kind: p.Kind, OnBehalfOf: p.OnBehalfOf, Groups: p.Groups}
+			c = Caller{ID: p.ID, Kind: p.Kind, OnBehalfOf: p.OnBehalfOf, Groups: p.Groups, Clearance: p.Clearance}
 			ctx = withTrustedCaller(ctx, c)
 		}
 		if sc := r.Header.Get(ScenarioHeader); sc != "" {
@@ -127,7 +127,7 @@ func (h *Handler) caller(w http.ResponseWriter, r *http.Request) (Caller, bool) 
 		httpx.WriteError(w, r, err)
 		return Caller{}, false
 	}
-	return Caller{ID: p.ID, Kind: p.Kind, OnBehalfOf: p.OnBehalfOf, Groups: p.Groups}, true
+	return Caller{ID: p.ID, Kind: p.Kind, OnBehalfOf: p.OnBehalfOf, Groups: p.Groups, Clearance: p.Clearance}, true
 }
 
 func versionParam(r *http.Request) (*int64, error) {

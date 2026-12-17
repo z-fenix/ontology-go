@@ -150,7 +150,7 @@ func (e *Engine) redactObjectForActor(ctx context.Context, ont *spec.CompiledOnt
 	if ot == nil {
 		return o
 	}
-	clearance := e.Clearances.Level(actor.Groups)
+	clearance := e.Clearances.LevelFor(actor.Groups, actor.Clearance)
 	var extraAllowed map[string]bool
 	if ot.Authz != nil {
 		for _, p := range ot.Properties {

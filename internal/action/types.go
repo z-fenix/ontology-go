@@ -24,6 +24,7 @@ type Actor struct {
 	Kind          ActorKind
 	OnBehalfOf    string // required for agents (the user the agent acts for)
 	Groups        []string
+	Clearance     string // live sensitivity clearance from IAM RuntimePolicy / JWT claim
 	RawAuthHeader string // verified Authorization header forwarded to remote OSDK callbacks
 }
 

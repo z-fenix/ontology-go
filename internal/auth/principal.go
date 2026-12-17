@@ -27,6 +27,8 @@ type Principal struct {
 	// Scopes are the OAuth scopes granted to the token ("scope" or "scp" claim); nil for
 	// development header authentication.
 	Scopes []string
+	// Clearance is the effective sensitivity clearance from IAM ("PUBLIC"|"INTERNAL"|"CONFIDENTIAL"|"RESTRICTED").
+	Clearance string
 }
 
 // Authenticator identifies the caller of an HTTP request.
@@ -54,7 +56,7 @@ func (m Mapping) Principal(c Claims) (Principal, error) {
 	if sub == "" {
 		return Principal{}, invalid("the sub claim is required")
 	}
-	p := Principal{ID: sub, Kind: KindUser, Groups: c.Strings(groupsClaim), Scopes: scopes(c)}
+	p := Principal{ID: sub, Kind: KindUser, Groups: c.Strings(groupsClaim), Scopes: scopes(c), Clearance: strings.ToUpper(strings.TrimSpace(c.String("clearance")))}
 	if act, ok := c["act"].(map[string]any); ok {
 		agent, _ := act["sub"].(string)
 		if agent == "" {
@@ -109,10 +111,11 @@ func unauthenticated(format string, args ...any) error {
 	return apperr.New(http.StatusUnauthorized, "UNAUTHENTICATED", format, args...)
 }
 
-// BearerAuthenticator verifies "Authorization: Bearer <JWT>".
+// BearerAuthenticator verifies "Authorization: Bearer <JWT or onto_pat_*>".
 type BearerAuthenticator struct {
 	Verifier *Verifier
 	Mapping  Mapping
+	Policy   *RuntimePolicy // optional: enforces <1s JTI/user revocation, live clearance, and PAT verification
 }
 
 // Authenticate implements Authenticator.
@@ -122,6 +125,13 @@ func (b *BearerAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 	if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
 		return Principal{}, unauthenticated("a bearer token is required")
 	}
+	if strings.HasPrefix(token, "onto_pat_") && b.Policy != nil {
+		p, err := b.Policy.VerifyPAT(r.Context(), token)
+		if err != nil {
+			return Principal{}, unauthenticated("%v", err)
+		}
+		return p, nil
+	}
 	claims, err := b.Verifier.Verify(r.Context(), token)
 	if err != nil {
 		return Principal{}, unauthenticated("%v", err)
@@ -129,6 +139,16 @@ func (b *BearerAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 	p, err := b.Mapping.Principal(claims)
 	if err != nil {
 		return Principal{}, unauthenticated("%v", err)
+	}
+	if b.Policy != nil {
+		if err := b.Policy.CheckRevoked(claims.String("jti"), p.ID, p.OnBehalfOf); err != nil {
+			return Principal{}, unauthenticated("%v", err)
+		}
+		effectiveSub := p.ID
+		if p.OnBehalfOf != "" {
+			effectiveSub = p.OnBehalfOf
+		}
+		p.Clearance = b.Policy.EffectiveClearance(effectiveSub, p.Groups, p.Clearance)
 	}
 	return p, nil
 }
@@ -198,7 +218,14 @@ func FromEnvAudiences(ctx context.Context, audiences []string) (Authenticator, b
 	if err != nil {
 		return nil, false, err
 	}
-	return &BearerAuthenticator{Verifier: v, Mapping: Mapping{
-		GroupsClaim: os.Getenv("ONTO_OIDC_GROUPS_CLAIM"), KindClaim: os.Getenv("ONTO_OIDC_KIND_CLAIM"),
-	}}, false, nil
+	iamURL := strings.TrimSpace(os.Getenv("ONTO_IAM_URL"))
+	var policy *RuntimePolicy
+	if iamURL != "" {
+		policy = NewRuntimePolicy(ctx, iamURL, os.Getenv("ONTO_DB_DSN"))
+	}
+	return &BearerAuthenticator{
+		Verifier: v,
+		Mapping:  Mapping{GroupsClaim: os.Getenv("ONTO_OIDC_GROUPS_CLAIM"), KindClaim: os.Getenv("ONTO_OIDC_KIND_CLAIM")},
+		Policy:   policy,
+	}, false, nil
 }

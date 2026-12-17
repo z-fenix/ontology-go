@@ -9,6 +9,7 @@ const actionTarget = env.VITE_ACTION_TARGET || "http://127.0.0.1:8081";
 const queryTarget = env.VITE_QUERY_TARGET || "http://127.0.0.1:8082";
 const wbTarget = env.VITE_WORKBENCH_TARGET || "http://127.0.0.1:8085";
 const agentTarget = env.VITE_AGENT_TARGET || "http://127.0.0.1:8086";
+const iamTarget = env.VITE_IAM_TARGET || "http://127.0.0.1:8087";
 
 export default defineConfig({
   plugins: [react()],
@@ -20,6 +21,7 @@ export default defineConfig({
       "/query": { target: queryTarget, changeOrigin: true, rewrite: (p: string) => p.slice("/query".length) },
       "/wb": { target: wbTarget, changeOrigin: true, rewrite: (p: string) => p.slice("/wb".length) },
       "/agent": { target: agentTarget, changeOrigin: true, rewrite: (p: string) => p.slice("/agent".length) },
+      "/iam": { target: iamTarget, changeOrigin: true, rewrite: (p: string) => p.slice("/iam".length) },
     },
   },
 });

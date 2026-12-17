@@ -1,13 +1,46 @@
 # Human-readable copy of model.json (OpenFGA DSL). model.json is what `ontoctl fga init` uploads;
-# keep both in sync (`fga model transform --file model.fga` converts DSL to JSON).
+# keep both in sync. Includes unified IAM platform types alongside domain ontology types.
 model
   schema 1.1
 
 type user
 
+type service_account
+
 type group
   relations
-    define member: [user, group#member]
+    define parent: [group]
+    define member: [user, service_account, group#member]
+
+type role
+  relations
+    define assignee: [user, service_account, group#member]
+
+type organization
+  relations
+    define admin: [user, service_account, group#member, role#assignee]
+    define member: [user, service_account, group#member, role#assignee] or admin
+
+type application
+  relations
+    define org: [organization]
+    define admin: [user, service_account, group#member, role#assignee] or admin from org
+    define access: [user, service_account, group#member, role#assignee] or admin
+
+type ontology
+  relations
+    define org: [organization]
+    define owner: [user, service_account, group#member, role#assignee] or admin from org
+    define editor: [user, service_account, group#member, role#assignee] or owner
+    define viewer: [user, service_account, group#member, role#assignee] or editor
+    define can_publish: [user, service_account, group#member, role#assignee] or owner
+    define can_approve_scenario: [user, service_account, group#member, role#assignee] or owner
+    define can_run_agent: [user, service_account, group#member, role#assignee] or viewer
+
+type resource
+  relations
+    define org: [organization]
+    define grant: [user, service_account, group#member, role#assignee] or admin from org
 
 # A maintenance base. Managers can ground aircraft and assign work; engineers can view.
 type base

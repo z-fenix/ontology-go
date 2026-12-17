@@ -1,0 +1,576 @@
+package iam
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/go-ldap/ldap/v3"
+)
+
+// FederationStartURL builds an external OAuth2/OIDC authorization redirect URL with CSRF state.
+func (s *Service) FederationStartURL(ctx context.Context, providerID, callbackURL, returnTo string) (string, error) {
+	idp, err := s.Store.GetIdentityProvider(ctx, providerID)
+	if err != nil {
+		return "", err
+	}
+	if !idp.Enabled {
+		return "", errors.New("identity provider is disabled")
+	}
+	if idp.ProviderType == ProviderLDAP {
+		return "", errors.New("LDAP providers authenticate directly via username/password bind")
+	}
+	authURL, _, _, err := s.resolveOAuthEndpoints(ctx, idp)
+	if err != nil {
+		return "", err
+	}
+	clientID := cfgString(idp.Config, "clientId")
+	if clientID == "" {
+		clientID = cfgString(idp.Config, "corpId")
+	}
+	if clientID == "" {
+		return "", errors.New("provider config missing clientId")
+	}
+	state := RandomToken(18)
+	s.fedMu.Lock()
+	s.fedStates[state] = fedState{ProviderID: idp.ID, ReturnTo: returnTo, ExpiresAt: time.Now().Add(10 * time.Minute)}
+	s.fedMu.Unlock()
+
+	scopes := cfgStrings(idp.Config, "scopes")
+	if len(scopes) == 0 {
+		scopes = []string{"openid", "profile", "email"}
+	}
+	u, err := url.Parse(authURL)
+	if err != nil {
+		return "", err
+	}
+	q := u.Query()
+	q.Set("response_type", "code")
+	q.Set("client_id", clientID)
+	q.Set("redirect_uri", callbackURL)
+	q.Set("scope", strings.Join(scopes, " "))
+	q.Set("state", state)
+	if agentID := cfgString(idp.Config, "agentId"); agentID != "" {
+		q.Set("agentid", agentID)
+	}
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+// FederationCallback completes an external OAuth2/OIDC callback, fetches external profile claims,
+// performs JIT user provisioning + group mapping if enabled, and returns the resolved IAM identity.
+func (s *Service) FederationCallback(ctx context.Context, providerID, code, state, callbackURL, ip, ua string) (*ResolvedIdentity, string, error) {
+	s.fedMu.Lock()
+	st, ok := s.fedStates[state]
+	delete(s.fedStates, state)
+	s.fedMu.Unlock()
+	if !ok || time.Now().After(st.ExpiresAt) || (providerID != "" && st.ProviderID != providerID) {
+		return nil, "", errors.New("invalid or expired federation state")
+	}
+	idp, err := s.Store.GetIdentityProvider(ctx, st.ProviderID)
+	if err != nil {
+		return nil, "", err
+	}
+	_, tokenURL, userInfoURL, err := s.resolveOAuthEndpoints(ctx, idp)
+	if err != nil {
+		return nil, "", err
+	}
+	secret := ""
+	if len(idp.SecretEnc) > 0 {
+		b, derr := s.Box.Decrypt(idp.SecretEnc)
+		if derr != nil {
+			return nil, "", derr
+		}
+		secret = string(b)
+	}
+	form := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {callbackURL},
+		"client_id":     {cfgString(idp.Config, "clientId")},
+		"client_secret": {secret},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	resp, err := s.HTTP.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("token exchange with %s failed: %w", idp.Name, err)
+	}
+	defer resp.Body.Close()
+	tokRaw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, "", fmt.Errorf("provider %s token HTTP %d: %s", idp.Name, resp.StatusCode, strings.TrimSpace(string(tokRaw)))
+	}
+	var tok struct {
+		AccessToken string `json:"access_token"`
+		IDToken     string `json:"id_token"`
+	}
+	_ = json.Unmarshal(tokRaw, &tok)
+
+	profile := map[string]any{}
+	if tok.IDToken != "" {
+		if claims := ParseUnverifiedJWTClaims(tok.IDToken); claims != nil {
+			for k, v := range claims {
+				profile[k] = v
+			}
+		}
+	}
+	if userInfoURL != "" && tok.AccessToken != "" {
+		uireq, _ := http.NewRequestWithContext(ctx, http.MethodGet, userInfoURL, nil)
+		uireq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
+		uireq.Header.Set("Accept", "application/json")
+		if uiresp, uerr := s.HTTP.Do(uireq); uerr == nil {
+			defer uiresp.Body.Close()
+			if uiresp.StatusCode >= 200 && uiresp.StatusCode < 300 {
+				var m map[string]any
+				if json.NewDecoder(io.LimitReader(uiresp.Body, 2<<20)).Decode(&m) == nil {
+					for k, v := range m {
+						profile[k] = v
+					}
+				}
+			}
+		}
+	}
+	extSub := firstNonEmpty(strVal(profile["sub"]), strVal(profile["id"]), strVal(profile["unionId"]), strVal(profile["userid"]), strVal(profile["login"]))
+	if extSub == "" {
+		return nil, "", errors.New("external identity profile missing subject identifier")
+	}
+	res, err := s.provisionOrLinkFederatedUser(ctx, idp, extSub, profile, ip, ua)
+	return res, st.ReturnTo, err
+}
+
+// AuthenticateLDAP authenticates username/password against an enabled LDAP/AD provider using go-ldap/ldap/v3.
+func (s *Service) AuthenticateLDAP(ctx context.Context, providerID, username, password, ip, ua string) (*ResolvedIdentity, error) {
+	idp, err := s.Store.GetIdentityProvider(ctx, providerID)
+	if err != nil {
+		return nil, err
+	}
+	if !idp.Enabled || idp.ProviderType != ProviderLDAP {
+		return nil, errors.New("LDAP provider not enabled")
+	}
+	conn, err := s.dialLDAP(idp)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+
+	baseDN := cfgString(idp.Config, "baseDn")
+	filterTpl := cfgString(idp.Config, "userFilter")
+	if filterTpl == "" {
+		filterTpl = "(|(uid=%s)(sAMAccountName=%s)(mail=%s))"
+	}
+	esc := ldap.EscapeFilter(username)
+	nArgs := strings.Count(filterTpl, "%s")
+	args := make([]any, nArgs)
+	for i := range args {
+		args[i] = esc
+	}
+	filter := fmt.Sprintf(filterTpl, args...)
+
+	sr, err := conn.Search(ldap.NewSearchRequest(
+		baseDN, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 2, 10, false,
+		filter, []string{"dn", "uid", "cn", "mail", "sAMAccountName", "displayName", "memberOf"}, nil,
+	))
+	if err != nil || len(sr.Entries) == 0 {
+		s.audit(ctx, idp.OrgID, username, "auth.ldap", "provider", idp.ID, "FAILED", ip, ua, map[string]any{"reason": "user_not_found"})
+		return nil, ErrInvalidCredentials
+	}
+	entry := sr.Entries[0]
+	if err := conn.Bind(entry.DN, password); err != nil {
+		s.audit(ctx, idp.OrgID, username, "auth.ldap", "provider", idp.ID, "FAILED", ip, ua, map[string]any{"reason": "bad_password"})
+		return nil, ErrInvalidCredentials
+	}
+	profile := map[string]any{
+		"sub":         entry.DN,
+		"uid":         firstNonEmpty(entry.GetAttributeValue("uid"), entry.GetAttributeValue("sAMAccountName"), username),
+		"mail":        entry.GetAttributeValue("mail"),
+		"cn":          firstNonEmpty(entry.GetAttributeValue("displayName"), entry.GetAttributeValue("cn"), username),
+		"memberOf":    entry.GetAttributeValues("memberOf"),
+	}
+	return s.provisionOrLinkFederatedUser(ctx, idp, entry.DN, profile, ip, ua)
+}
+
+// TestIdentityProvider tests connectivity to an external OIDC discovery document or LDAP server.
+func (s *Service) TestIdentityProvider(ctx context.Context, providerID string) (map[string]any, error) {
+	idp, err := s.Store.GetIdentityProvider(ctx, providerID)
+	if err != nil {
+		return nil, err
+	}
+	if idp.ProviderType == ProviderLDAP {
+		conn, err := s.dialLDAP(idp)
+		if err != nil {
+			return nil, err
+		}
+		defer conn.Close()
+		return map[string]any{"status": "OK", "providerType": ProviderLDAP, "url": cfgString(idp.Config, "url")}, nil
+	}
+	authURL, tokenURL, userInfoURL, err := s.resolveOAuthEndpoints(ctx, idp)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"status":       "OK",
+		"providerType": idp.ProviderType,
+		"authorizeUrl": authURL,
+		"tokenUrl":     tokenURL,
+		"userInfoUrl":  userInfoURL,
+	}, nil
+}
+
+// SyncLDAPUsers pulls directory users from an LDAP provider and upserts them into IAM + OpenFGA.
+func (s *Service) SyncLDAPUsers(ctx context.Context, providerID, actorID string) (int, error) {
+	idp, err := s.Store.GetIdentityProvider(ctx, providerID)
+	if err != nil {
+		return 0, err
+	}
+	if idp.ProviderType != ProviderLDAP {
+		return 0, errors.New("directory sync is only supported for LDAP providers")
+	}
+	conn, err := s.dialLDAP(idp)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	baseDN := cfgString(idp.Config, "baseDn")
+	sr, err := conn.Search(ldap.NewSearchRequest(
+		baseDN, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 500, 15, false,
+		"(|(objectClass=inetOrgPerson)(objectClass=person)(objectClass=user))",
+		[]string{"dn", "uid", "cn", "mail", "sAMAccountName", "displayName", "memberOf"}, nil,
+	))
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, entry := range sr.Entries {
+		uname := firstNonEmpty(entry.GetAttributeValue("uid"), entry.GetAttributeValue("sAMAccountName"))
+		if uname == "" {
+			continue
+		}
+		profile := map[string]any{
+			"sub":      entry.DN,
+			"uid":      uname,
+			"mail":     entry.GetAttributeValue("mail"),
+			"cn":       firstNonEmpty(entry.GetAttributeValue("displayName"), entry.GetAttributeValue("cn"), uname),
+			"memberOf": entry.GetAttributeValues("memberOf"),
+		}
+		if _, err := s.provisionOrLinkFederatedUser(ctx, idp, entry.DN, profile, "", ""); err == nil {
+			count++
+		}
+	}
+	s.audit(ctx, idp.OrgID, actorID, "provider.sync", "provider", idp.ID, "SUCCESS", "", "", map[string]any{"syncedUsers": count})
+	return count, nil
+}
+
+func (s *Service) dialLDAP(idp *IdentityProvider) (*ldap.Conn, error) {
+	ldapURL := cfgString(idp.Config, "url")
+	if ldapURL == "" {
+		return nil, errors.New("LDAP provider config missing url")
+	}
+	conn, err := ldap.DialURL(ldapURL)
+	if err != nil {
+		return nil, fmt.Errorf("ldap dial %s: %w", ldapURL, err)
+	}
+	if useTLS, _ := idp.Config["useStartTls"].(bool); useTLS {
+		if err := conn.StartTLS(&tls.Config{MinVersion: tls.VersionTLS12}); err != nil {
+			conn.Close()
+			return nil, fmt.Errorf("ldap starttls: %w", err)
+		}
+	}
+	bindDN := cfgString(idp.Config, "bindDn")
+	bindPass := ""
+	if len(idp.SecretEnc) > 0 {
+		if b, derr := s.Box.Decrypt(idp.SecretEnc); derr == nil {
+			bindPass = string(b)
+		}
+	}
+	if bindDN != "" {
+		if err := conn.Bind(bindDN, bindPass); err != nil {
+			conn.Close()
+			return nil, fmt.Errorf("ldap bind: %w", err)
+		}
+	}
+	return conn, nil
+}
+
+func (s *Service) resolveOAuthEndpoints(ctx context.Context, idp *IdentityProvider) (authURL, tokenURL, userInfoURL string, err error) {
+	authURL = cfgString(idp.Config, "authorizeUrl")
+	tokenURL = cfgString(idp.Config, "tokenUrl")
+	userInfoURL = cfgString(idp.Config, "userInfoUrl")
+	if authURL != "" && tokenURL != "" {
+		return authURL, tokenURL, userInfoURL, nil
+	}
+	issuer := strings.TrimRight(cfgString(idp.Config, "issuer"), "/")
+	if issuer == "" {
+		return "", "", "", errors.New("provider config must specify issuer or authorizeUrl/tokenUrl")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, issuer+"/.well-known/openid-configuration", nil)
+	if err != nil {
+		return "", "", "", err
+	}
+	resp, err := s.HTTP.Do(req)
+	if err != nil {
+		return "", "", "", fmt.Errorf("oidc discovery %s: %w", issuer, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", "", "", fmt.Errorf("oidc discovery %s returned HTTP %d", issuer, resp.StatusCode)
+	}
+	var doc struct {
+		AuthorizationEndpoint string `json:"authorization_endpoint"`
+		TokenEndpoint         string `json:"token_endpoint"`
+		UserinfoEndpoint      string `json:"userinfo_endpoint"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&doc); err != nil {
+		return "", "", "", err
+	}
+	return firstNonEmpty(authURL, doc.AuthorizationEndpoint), firstNonEmpty(tokenURL, doc.TokenEndpoint), firstNonEmpty(userInfoURL, doc.UserinfoEndpoint), nil
+}
+
+func (s *Service) provisionOrLinkFederatedUser(ctx context.Context, idp *IdentityProvider, extSub string, profile map[string]any, ip, ua string) (*ResolvedIdentity, error) {
+	if link, err := s.Store.FindUserIdentity(ctx, idp.ID, extSub); err == nil {
+		res, rerr := s.ResolveIdentity(ctx, link.UserID)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if res.User.Status != UserStatusActive {
+			return nil, ErrAccountDisabled
+		}
+		s.audit(ctx, idp.OrgID, res.User.Username, "auth.federation", "provider", idp.ID, "SUCCESS", ip, ua, map[string]any{"externalSubject": extSub})
+		return res, nil
+	}
+	usernameClaim := firstNonEmpty(idp.ClaimMapping["username"], "preferred_username")
+	emailClaim := firstNonEmpty(idp.ClaimMapping["email"], "email")
+	displayClaim := firstNonEmpty(idp.ClaimMapping["displayName"], "name")
+	groupsClaim := firstNonEmpty(idp.ClaimMapping["groups"], "groups")
+
+	uname := strings.TrimSpace(firstNonEmpty(strVal(profile[usernameClaim]), strVal(profile["email"]), extSub))
+	email := strings.TrimSpace(strVal(profile[emailClaim]))
+	display := strings.TrimSpace(firstNonEmpty(strVal(profile[displayClaim]), uname))
+
+	// Check if existing local user matches username or email.
+	u, err := s.Store.GetUserByUsername(ctx, uname)
+	if err != nil && email != "" {
+		u, err = s.Store.GetUserByUsername(ctx, email)
+	}
+	if errors.Is(err, ErrNotFound) {
+		if !idp.JITEnabled {
+			return nil, errors.New("federated user does not exist and JIT provisioning is disabled")
+		}
+		u = &User{
+			ID:             "usr-jit-" + RandomToken(6),
+			OrgID:          idp.OrgID,
+			Username:       uname,
+			Email:          email,
+			DisplayName:    display,
+			Kind:           "USER",
+			Status:         UserStatusActive,
+			PrimaryGroupID: idp.DefaultGroupID,
+			Attributes:     map[string]any{"federatedProvider": idp.Name},
+		}
+		if err := s.Store.UpsertUser(ctx, u); err != nil {
+			return nil, err
+		}
+		var gids []string
+		if idp.DefaultGroupID != "" {
+			gids = append(gids, idp.DefaultGroupID)
+		}
+		for _, gname := range strSlice(profile[groupsClaim]) {
+			if g, gerr := s.Store.GetGroupByName(ctx, idp.OrgID, gname); gerr == nil {
+				gids = append(gids, g.ID)
+			}
+		}
+		if len(gids) > 0 {
+			_ = s.Store.SetUserGroups(ctx, u.ID, gids)
+		}
+		_, _ = s.SyncAllToOpenFGA(ctx)
+		s.notifyIAM(ctx, "user_provisioned")
+	} else if err != nil {
+		return nil, err
+	}
+	_ = s.Store.UpsertUserIdentity(ctx, &UserIdentity{
+		ProviderID:      idp.ID,
+		ExternalSubject: extSub,
+		UserID:          u.ID,
+		RawProfile:      profile,
+	})
+	s.audit(ctx, idp.OrgID, u.Username, "auth.federation", "provider", idp.ID, "SUCCESS", ip, ua, map[string]any{"externalSubject": extSub, "jit": true})
+	return s.ResolveIdentity(ctx, u.ID)
+}
+
+// SCIMSyncRequest supports enterprise HR/OA batch upsert of departments and employees.
+type SCIMSyncRequest struct {
+	OrgID  string `json:"orgId"`
+	Groups []struct {
+		Name        string `json:"name"`
+		DisplayName string `json:"displayName"`
+		ParentName  string `json:"parentName"`
+		Clearance   string `json:"clearance"`
+		ExternalID  string `json:"externalId"`
+	} `json:"groups"`
+	Users []struct {
+		Username    string         `json:"username"`
+		Email       string         `json:"email"`
+		DisplayName string         `json:"displayName"`
+		Status      string         `json:"status"`
+		Groups      []string       `json:"groups"`
+		Attributes  map[string]any `json:"attributes"`
+	} `json:"users"`
+}
+
+// SyncSCIM performs batch idempotent HR/OA upsert and pushes updates to OpenFGA + NOTIFY iam_events.
+func (s *Service) SyncSCIM(ctx context.Context, req SCIMSyncRequest, actorID string) (map[string]int, error) {
+	orgID := req.OrgID
+	if orgID == "" {
+		orgID = "default"
+	}
+	groupsUpserted := 0
+	for _, g := range req.Groups {
+		if strings.TrimSpace(g.Name) == "" {
+			continue
+		}
+		parentID, parentPath := "", ""
+		if g.ParentName != "" {
+			if p, err := s.Store.GetGroupByName(ctx, orgID, g.ParentName); err == nil {
+				parentID, parentPath = p.ID, p.Path
+			}
+		}
+		cur, err := s.Store.GetGroupByName(ctx, orgID, g.Name)
+		id := "grp-" + g.Name
+		if err == nil {
+			id = cur.ID
+		}
+		grp := &Group{
+			ID:          id,
+			OrgID:       orgID,
+			ParentID:    parentID,
+			Name:        g.Name,
+			DisplayName: firstNonEmpty(g.DisplayName, g.Name),
+			Path:        ComputeGroupPath(parentPath, g.Name),
+			Clearance:   firstNonEmpty(g.Clearance, ClearanceInternal),
+			ExternalID:  g.ExternalID,
+		}
+		if err := s.Store.UpsertGroup(ctx, grp); err != nil {
+			return nil, err
+		}
+		groupsUpserted++
+	}
+	usersUpserted := 0
+	for _, uin := range req.Users {
+		if strings.TrimSpace(uin.Username) == "" {
+			continue
+		}
+		cur, err := s.Store.GetUserByUsername(ctx, uin.Username)
+		var u *User
+		if err == nil {
+			u = cur
+			u.Email = firstNonEmpty(uin.Email, u.Email)
+			u.DisplayName = firstNonEmpty(uin.DisplayName, u.DisplayName)
+			if uin.Status != "" {
+				u.Status = uin.Status
+			}
+			if uin.Attributes != nil {
+				u.Attributes = uin.Attributes
+			}
+		} else {
+			u = &User{
+				ID:          "usr-scim-" + RandomToken(6),
+				OrgID:       orgID,
+				Username:    uin.Username,
+				Email:       uin.Email,
+				DisplayName: firstNonEmpty(uin.DisplayName, uin.Username),
+				Kind:        "USER",
+				Status:      firstNonEmpty(uin.Status, UserStatusActive),
+				Attributes:  uin.Attributes,
+			}
+		}
+		if err := s.Store.UpsertUser(ctx, u); err != nil {
+			return nil, err
+		}
+		if len(uin.Groups) > 0 {
+			var gids []string
+			for _, gname := range uin.Groups {
+				if g, gerr := s.Store.GetGroupByName(ctx, orgID, gname); gerr == nil {
+					gids = append(gids, g.ID)
+				}
+			}
+			_ = s.Store.SetUserGroups(ctx, u.ID, gids)
+		}
+		usersUpserted++
+	}
+	syncedTuples, _ := s.SyncAllToOpenFGA(ctx)
+	s.notifyIAM(ctx, "scim_sync")
+	s.audit(ctx, orgID, actorID, "scim.sync", "organization", orgID, "SUCCESS", "", "", map[string]any{
+		"groupsUpserted": groupsUpserted,
+		"usersUpserted":  usersUpserted,
+		"fgaTuples":      syncedTuples,
+	})
+	return map[string]int{"groupsUpserted": groupsUpserted, "usersUpserted": usersUpserted, "fgaTuples": syncedTuples}, nil
+}
+
+func cfgString(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	s, _ := m[key].(string)
+	return strings.TrimSpace(s)
+}
+
+func cfgStrings(m map[string]any, key string) []string {
+	if m == nil {
+		return nil
+	}
+	return strSlice(m[key])
+}
+
+func strVal(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case float64:
+		return fmt.Sprintf("%.0f", x)
+	default:
+		return ""
+	}
+}
+
+func strSlice(v any) []string {
+	switch x := v.(type) {
+	case []string:
+		return x
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, item := range x {
+			if s, ok := item.(string); ok && s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case string:
+		if x == "" {
+			return nil
+		}
+		return strings.Fields(x)
+	default:
+		return nil
+	}
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}

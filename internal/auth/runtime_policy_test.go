@@ -1,0 +1,94 @@
+package auth
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestRuntimePolicyRevocationClearanceAndPAT(t *testing.T) {
+	var disabled atomic.Bool
+	var clearance atomic.Value
+	clearance.Store("CONFIDENTIAL")
+
+	iamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/iam/runtime-policy":
+			dis := []string{}
+			rev := []string{"revoked-jti-1"}
+			if disabled.Load() {
+				dis = append(dis, "finance_zhang")
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"groupClearances": map[string]string{"finance": clearance.Load().(string)},
+				"userClearances":  map[string]string{},
+				"disabledUsers":   dis,
+				"revokedJtis":     rev,
+			})
+		case "/api/v1/iam/verify-pat":
+			var req struct{ Token string }
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Token != "onto_pat_abcd1234_secret" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"active":    true,
+				"username":  "ci_bot",
+				"kind":      "SERVICE",
+				"groups":    []string{"finance"},
+				"clearance": "CONFIDENTIAL",
+				"claims":    map[string]any{"scope": "ontology:read"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer iamSrv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rp := NewRuntimePolicy(ctx, iamSrv.URL, "")
+	if err := rp.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Revoked JTI rejected immediately.
+	if err := rp.CheckRevoked("revoked-jti-1", "alice", ""); err == nil {
+		t.Fatal("revoked JTI must be rejected")
+	}
+	if err := rp.CheckRevoked("valid-jti", "finance_zhang", ""); err != nil {
+		t.Fatalf("active user rejected: %v", err)
+	}
+
+	// 2. Dynamic clearance downgrade overrides stale JWT claim after refresh.
+	if got := rp.EffectiveClearance("finance_zhang", []string{"finance"}, "RESTRICTED"); got != "CONFIDENTIAL" {
+		t.Fatalf("live clearance = %q, want CONFIDENTIAL", got)
+	}
+	clearance.Store("INTERNAL")
+	disabled.Store(true)
+	if err := rp.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := rp.CheckRevoked("valid-jti", "finance_zhang", ""); err == nil {
+		t.Fatal("disabled user must be rejected immediately")
+	}
+	if got := rp.EffectiveClearance("finance_zhang", []string{"finance"}, "CONFIDENTIAL"); got != "INTERNAL" {
+		t.Fatalf("downgraded live clearance = %q, want INTERNAL", got)
+	}
+
+	// 3. PAT verification via BearerAuthenticator.
+	ba := &BearerAuthenticator{Policy: rp}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Authorization", "Bearer onto_pat_abcd1234_secret")
+	p, err := ba.Authenticate(req)
+	if err != nil || p.ID != "ci_bot" || p.Clearance != "CONFIDENTIAL" {
+		t.Fatalf("PAT auth got p=%+v err=%v", p, err)
+	}
+	_ = time.Second
+}

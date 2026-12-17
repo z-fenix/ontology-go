@@ -10,6 +10,7 @@ import {
 } from "@blueprintjs/core";
 import { applyAction, getObject, searchObjects } from "./api";
 import { RoleBadge } from "./components/StatusTags";
+import { demoQuickLogin, ensureValidSession, IAM_PUBLIC_URL, impersonateSession, logoutSSO, startPKCELogin } from "./oidc";
 import { PERSONAS } from "./types";
 import type {
   CollaborationProps,
@@ -33,11 +34,31 @@ import { WorkbenchHomeView } from "./views/WorkbenchHomeView";
 
 const CONSOLE_URL = import.meta.env.VITE_CONSOLE_URL || "http://127.0.0.1:5174/";
 const SUPPLY_CHAIN_URL = import.meta.env.VITE_SUPPLY_CHAIN_URL || "http://127.0.0.1:5175/";
+const OIDC_CLIENT_ID = "enterprise-workbench";
+
+function bindSessionToPersona(username: string, accessToken: string, groups: string[]): Persona {
+  const matched = PERSONAS.find((p) => p.userId === username);
+  if (matched) {
+    return { ...matched, accessToken, groups: groups.join(",") || matched.groups };
+  }
+  const isAdmin = groups.includes("sys_admin") || groups.includes("approvers") || groups.includes("kb_admin");
+  return {
+    userId: username,
+    displayName: username,
+    department: "Ontology IAM",
+    role: groups.includes("sys_admin") ? "SYS_ADMIN" : groups.includes("approvers") ? "REVIEWER" : "BUSINESS_USER",
+    groups: groups.join(","),
+    canAccessAdmin: isAdmin,
+    summary: "已通过内置 OIDC SSO (RS256 JWT) 登录认证。",
+    accessToken,
+  };
+}
 
 type NavKey = "home" | "apps" | "tasks" | "knowledge" | "todo";
 
 export function App() {
   const [persona, setPersona] = useState<Persona>(PERSONAS[0]);
+  const [authReady, setAuthReady] = useState(false);
   const [surface, setSurface] = useState<"WORKBENCH" | "ADMIN">("WORKBENCH");
   const [nav, setNav] = useState<NavKey>("home");
   const [activeTask, setActiveTask] = useState<ObjectView<WorkbenchTaskProps> | null>(null);
@@ -90,13 +111,36 @@ export function App() {
   }, [persona]);
 
   useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        let s = await ensureValidSession(OIDC_CLIENT_ID);
+        if (!s) {
+          s = await demoQuickLogin(OIDC_CLIENT_ID, PERSONAS[0].userId).catch(() => null);
+        }
+        if (!cancelled && s) {
+          setPersona(bindSessionToPersona(s.user.sub, s.accessToken, s.user.groups));
+        }
+      } catch (e) {
+        if (!cancelled) showNotice(`SSO 登录初始化异常：${e instanceof Error ? e.message : String(e)}`, Intent.WARNING);
+      } finally {
+        if (!cancelled) setAuthReady(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [showNotice]);
+
+  useEffect(() => {
+    if (!authReady || !persona.accessToken) return;
     setActiveTask(null);
     setBanner(null);
     if (!persona.canAccessAdmin && surface === "ADMIN") {
       setSurface("WORKBENCH");
     }
     void refreshAll();
-  }, [persona.userId]);
+  }, [authReady, persona.userId, persona.accessToken]);
 
   async function openTaskById(taskId: string) {
     try {
@@ -247,14 +291,18 @@ export function App() {
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            {/* 7-Persona Account Switcher (U01) */}
+            {/* 7-Persona Audited OIDC Identity Switcher (U01) */}
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-              <span className="ea-muted" style={{ fontSize: 11.5 }}>当前登录账号 (U01):</span>
+              <Tag minimal intent={persona.accessToken ? Intent.SUCCESS : Intent.WARNING} style={{ fontSize: 10 }}>
+                {persona.accessToken ? "OIDC JWT" : "未登录"}
+              </Tag>
               <HTMLSelect
                 value={persona.userId}
                 onChange={(e) => {
-                  const found = PERSONAS.find((p) => p.userId === e.target.value);
-                  if (found) setPersona(found);
+                  const targetUser = e.target.value;
+                  void impersonateSession(OIDC_CLIENT_ID, targetUser, persona.accessToken)
+                    .then((s) => setPersona(bindSessionToPersona(s.user.sub, s.accessToken, s.user.groups)))
+                    .catch((err) => showNotice(`身份签发失败：${err instanceof Error ? err.message : String(err)}`, Intent.DANGER));
                 }}
               >
                 {PERSONAS.map((p) => (
@@ -262,8 +310,25 @@ export function App() {
                     {p.displayName} ({p.role})
                   </option>
                 ))}
+                {!PERSONAS.some((p) => p.userId === persona.userId) && (
+                  <option value={persona.userId}>{persona.displayName}</option>
+                )}
               </HTMLSelect>
               <RoleBadge role={persona.role} />
+              <Button small minimal icon="log-in" title="OIDC PKCE 单点登录" onClick={() => void startPKCELogin(OIDC_CLIENT_ID, "login")} />
+              <a
+                className="bp6-button bp6-small bp6-minimal"
+                href={`${IAM_PUBLIC_URL}/account`}
+                target="_blank"
+                rel="noreferrer"
+                title="个人安全中心 (改密 / TOTP MFA / PAT)"
+                style={{ textDecoration: "none" }}
+              >
+                安全中心
+              </a>
+              {persona.accessToken && (
+                <Button small minimal icon="log-out" title="单点登出" onClick={() => void logoutSSO(OIDC_CLIENT_ID)} />
+              )}
             </div>
 
             {persona.canAccessAdmin && (

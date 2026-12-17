@@ -18,6 +18,7 @@ func IdentityFrom(a auth.Authenticator) IdentityFunc {
 			Kind:          ActorKind(p.Kind),
 			OnBehalfOf:    p.OnBehalfOf,
 			Groups:        p.Groups,
+			Clearance:     p.Clearance,
 			RawAuthHeader: r.Header.Get("Authorization"),
 		}, nil
 	}

@@ -45,6 +45,7 @@ type Caller struct {
 	Kind       string // USER | AGENT | SERVICE
 	OnBehalfOf string
 	Groups     []string
+	Clearance  string
 }
 
 // OntologySource resolves compiled ontologies (satisfied by *omsclient.Cache).
@@ -200,7 +201,7 @@ func (s *Service) visibleObject(ctx context.Context, c Caller, ot *spec.ObjectTy
 }
 
 func (s *Service) view(c Caller, ot *spec.ObjectType, o *objstore.Object) ObjectView {
-	props, red := authz.Redact(ot, o.Props, s.Clearances.Level(c.Groups))
+	props, red := authz.Redact(ot, o.Props, s.Clearances.LevelFor(c.Groups, c.Clearance))
 	return ObjectView{Type: o.Ref.Type, PK: o.Ref.PK, RID: o.RID, Version: o.Version, Properties: props, Redacted: red}
 }
 
@@ -210,7 +211,7 @@ func (s *Service) views(ctx context.Context, c Caller, ont *spec.CompiledOntolog
 	if len(objs) == 0 {
 		return []ObjectView{}, nil
 	}
-	level := s.Clearances.Level(c.Groups)
+	level := s.Clearances.LevelFor(c.Groups, c.Clearance)
 	users, usersOK := callerUsers(c)
 
 	type relKey struct{ typ, rel string }
@@ -303,7 +304,7 @@ func (s *Service) views(ctx context.Context, c Caller, ont *spec.CompiledOntolog
 
 // checkFields rejects queries that read properties above the caller's static clearance (used by OpenSearch).
 func (s *Service) checkFields(c Caller, ont *spec.CompiledOntology, fields []objstore.QueryField) error {
-	level := s.Clearances.Level(c.Groups)
+	level := s.Clearances.LevelFor(c.Groups, c.Clearance)
 	for _, f := range fields {
 		ot := ont.ObjectTypes[f.Type]
 		if ot == nil {
@@ -325,7 +326,7 @@ func (s *Service) checkFields(c Caller, ont *spec.CompiledOntology, fields []obj
 // a property with visibleToRelation is permitted ONLY when visibleToRelation can be compiled into
 // a SQL row-scope restriction (ANDed into the returned VisMap to prevent filter/sort/aggregate side channels).
 func (s *Service) checkFieldsWithScope(ctx context.Context, c Caller, ont *spec.CompiledOntology, fields []objstore.QueryField) (objstore.VisMap, error) {
-	level := s.Clearances.Level(c.Groups)
+	level := s.Clearances.LevelFor(c.Groups, c.Clearance)
 	users, usersOK := callerUsers(c)
 	_, hasSetStore := s.Store.(SetStore)
 	var extra objstore.VisMap

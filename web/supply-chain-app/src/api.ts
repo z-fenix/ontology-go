@@ -21,16 +21,21 @@ export const ONTOLOGY = import.meta.env.VITE_ONTOLOGY || "supply_chain";
 export interface ControlTowerSession {
   actor: string;
   groups: string;
+  token?: string;
   scenarioId: string;
 }
 
 function makeHeaders(session: ControlTowerSession, includeScenario: boolean): Record<string, string> {
   const h: Record<string, string> = {
     Accept: "application/json",
-    "X-Actor": session.actor || "alice",
   };
-  if (session.groups.trim()) {
-    h["X-Actor-Groups"] = session.groups.trim();
+  if (session.token) {
+    h["Authorization"] = `Bearer ${session.token}`;
+  } else {
+    h["X-Actor"] = session.actor || "alice";
+    if (session.groups.trim()) {
+      h["X-Actor-Groups"] = session.groups.trim();
+    }
   }
   if (includeScenario && session.scenarioId.trim()) {
     h["X-Onto-Scenario"] = session.scenarioId.trim();
