@@ -41,6 +41,7 @@ import {
   validateAction,
   type SessionConfig,
 } from "../api";
+import { ActionApprovalCenter } from "../components/ActionApprovalCenter";
 import {
   Badge,
   Button,
@@ -276,7 +277,7 @@ function VertexScenarioInner({
   const [newScnDesc, setNewScnDesc] = useState("");
   const [versionMismatch, setVersionMismatch] = useState<{ msg: string } | null>(null);
   const [promotedCodes, setPromotedCodes] = useState<Record<string, string> | null>(null);
-  const [rightTab, setRightTab] = useState<"diff" | "simulate" | "list">("diff");
+  const [rightTab, setRightTab] = useState<"diff" | "simulate" | "list" | "approvals">("diff");
 
   // Interactive Object Graph state
   const [seedType, setSeedType] = useState<string>(initialSeed?.type || physicalTypes[0]?.apiName || "");
@@ -773,11 +774,12 @@ function VertexScenarioInner({
       for (const [k, p] of Object.entries(act.parameters ?? {})) {
         const raw = paramValues[k];
         if (raw === undefined || raw === "") continue;
-        if (p.type.kind === "scalar" && (p.type.base === "integer" || p.type.base === "long")) {
+        const isPrim = p.type.kind === "primitive" || p.type.kind === "scalar";
+        if (isPrim && (p.type.base === "integer" || p.type.base === "long")) {
           payload[k] = parseInt(raw, 10);
-        } else if (p.type.kind === "scalar" && (p.type.base === "double" || p.type.base === "decimal")) {
+        } else if (isPrim && (p.type.base === "double" || p.type.base === "decimal")) {
           payload[k] = parseFloat(raw);
-        } else if (p.type.kind === "scalar" && p.type.base === "boolean") {
+        } else if (isPrim && p.type.base === "boolean") {
           payload[k] = raw === "true";
         } else {
           payload[k] = raw;
@@ -1101,6 +1103,7 @@ function VertexScenarioInner({
                 { value: "diff", label: t("graph.tabDiff", { count: detail?.objects?.length ?? 0 }) },
                 { value: "simulate", label: t("graph.tabSimulate") },
                 { value: "list", label: t("graph.tabList", { count: scenarios.length }) },
+                { value: "approvals", label: locale === "en-US" ? "Approvals" : "动作审批" },
               ]}
             />
             <Button size="xs" icon={<RefreshCw size={11} />} onClick={() => void loadScenarios()} />
@@ -1312,7 +1315,7 @@ function VertexScenarioInner({
                               <FieldLabel required={p.required}>
                                 <span>{resolveLabel(p, locale, p.apiName)}</span>{" "}
                                 <span className="font-mono-num font-normal opacity-70 text-[11px]">
-                                  ({p.type.kind === "scalar" ? p.type.base : p.type.objectType})
+                                  ({p.type.kind === "primitive" || p.type.kind === "scalar" ? p.type.base : p.type.objectType || p.type.interface || p.type.kind})
                                 </span>
                               </FieldLabel>
                               {enumVals ? (
@@ -1417,6 +1420,8 @@ function VertexScenarioInner({
                   )}
                 </div>
               )}
+
+              {rightTab === "approvals" && <ActionApprovalCenter session={session} />}
             </div>
           </div>
         </aside>

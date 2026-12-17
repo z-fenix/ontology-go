@@ -67,3 +67,14 @@ objectType:
     fgaType: aircraft
     tuples:
       - { relation: base, target: "base:{{baseAirport}}" }
+  healthChecks:
+    freshness:
+      maxSyncLagMinutes: 1440
+      severity: WARNING
+    completeness:
+      - property: model
+        maxNullRatio: 0.05
+        severity: WARNING
+    uniqueness:
+      - property: tailNumber
+        severity: CRITICAL

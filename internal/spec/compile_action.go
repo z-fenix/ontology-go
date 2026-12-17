@@ -25,14 +25,16 @@ func SetExprHooks(bc BoolCompiler, tc TemplateChecker) {
 }
 
 type rawActionParam struct {
-	DisplayName string      `yaml:"displayName"`
-	Description string      `yaml:"description"`
-	I18n        I18nMap     `yaml:"i18n"`
-	Type        string      `yaml:"type"`
-	Required    bool        `yaml:"required"`
-	Default     any         `yaml:"default"`
-	ValueType   string      `yaml:"valueType"`
-	Constraints Constraints `yaml:"constraints"`
+	DisplayName string            `yaml:"displayName"`
+	Description string            `yaml:"description"`
+	I18n        I18nMap           `yaml:"i18n"`
+	Type        string            `yaml:"type"`
+	Required    bool              `yaml:"required"`
+	Default     any               `yaml:"default"`
+	ValueType   string            `yaml:"valueType"`
+	Constraints Constraints       `yaml:"constraints"`
+	VisibleWhen string            `yaml:"visibleWhen"`
+	OptionsFrom *ParamOptionsFrom `yaml:"optionsFrom"`
 }
 
 type rawRule struct {
@@ -48,10 +50,17 @@ type rawRule struct {
 		Object string `yaml:"object"`
 	} `yaml:"deleteObject"`
 	AddLink *struct {
-		LinkType string `yaml:"linkType"`
-		From     string `yaml:"from"`
-		To       string `yaml:"to"`
+		LinkType string            `yaml:"linkType"`
+		From     string            `yaml:"from"`
+		To       string            `yaml:"to"`
+		Set      map[string]string `yaml:"set"`
 	} `yaml:"addLink"`
+	UpdateLink *struct {
+		LinkType string            `yaml:"linkType"`
+		From     string            `yaml:"from"`
+		To       string            `yaml:"to"`
+		Set      map[string]string `yaml:"set"`
+	} `yaml:"updateLink"`
 	RemoveLink *struct {
 		LinkType string `yaml:"linkType"`
 		From     string `yaml:"from"`
@@ -70,6 +79,7 @@ type rawActionType struct {
 	Function           *ActionFunction            `yaml:"function"`
 	SideEffects        []map[string]any           `yaml:"sideEffects"`
 	Permission         *ActionPermission          `yaml:"permission"`
+	Approval           *ActionApproval            `yaml:"approval"`
 	AI                 ActionAI                   `yaml:"ai"`
 	ActionLog          bool                       `yaml:"actionLog"`
 }
@@ -91,7 +101,7 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "actionTypes." + r.APIName
 	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "parameters",
-		"submissionCriteria", "rules", "function", "sideEffects", "permission", "ai", "actionLog")
+		"submissionCriteria", "rules", "function", "sideEffects", "permission", "approval", "ai", "actionLog")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "action type apiName %q must match %s", r.APIName, reMemberName)
 	}
@@ -102,7 +112,7 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 	at := &ActionType{
 		APIName: r.APIName, DisplayName: r.DisplayName, Description: r.Description, I18n: r.I18n,
 		Parameters: map[string]*ActionParam{}, SubmissionCriteria: r.SubmissionCriteria,
-		Function: r.Function, Permission: r.Permission, AI: r.AI, ActionLog: r.ActionLog, Pos: posOf(f, n),
+		Function: r.Function, Permission: r.Permission, Approval: r.Approval, AI: r.AI, ActionLog: r.ActionLog, Pos: posOf(f, n),
 	}
 	if at.DisplayName == "" {
 		at.DisplayName = r.APIName
@@ -135,7 +145,15 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 				c.errf("AT003", posOf(f, n), fmt.Sprintf("%s.submissionCriteria[%d]", p, i), "invalid expression: %v", err)
 			}
 		}
+		for _, pn := range at.ParamOrder {
+			if ap := at.Parameters[pn]; ap != nil && ap.VisibleWhen != "" {
+				if err := boolCompiler(at, ap.VisibleWhen); err != nil {
+					c.errf("AT013", ap.Pos, p+".parameters."+pn+".visibleWhen", "invalid visibleWhen expression: %v", err)
+				}
+			}
+		}
 	}
+	c.checkActionApproval(f, n, p, at)
 
 	// AT011: link traversal in expressions and templates must follow existing single-valued links.
 	if _, err := c.out.ActionLinkPaths(at); err != nil {
@@ -189,8 +207,32 @@ func (c *compiler) compileActionParams(f string, n *yaml.Node, p string, at *Act
 		}
 		ap := &ActionParam{APIName: name, DisplayName: rp.DisplayName, Description: rp.Description, I18n: rp.I18n,
 			Required: rp.Required, Default: rp.Default,
-			ValueType: rp.ValueType, Constraints: rp.Constraints, Pos: posOf(f, e.key)}
+			ValueType: rp.ValueType, Constraints: rp.Constraints,
+			VisibleWhen: rp.VisibleWhen, OptionsFrom: rp.OptionsFrom, Pos: posOf(f, e.key)}
 		ap.Type = c.parseParamType(f, e.val, pp, rp.Type)
+		if ap.OptionsFrom != nil {
+			of := ap.OptionsFrom
+			targetOT, ok := c.out.ObjectTypes[of.ObjectType]
+			if !ok {
+				c.errf("AT013", posOf(f, e.val), pp+".optionsFrom.objectType", "optionsFrom references unknown object type %q%s", of.ObjectType, didYouMean(of.ObjectType, keys(c.out.ObjectTypes)))
+			} else {
+				if of.ValueField == "" {
+					of.ValueField = targetOT.PrimaryKey
+				} else if targetOT.Properties[of.ValueField] == nil {
+					c.errf("AT013", posOf(f, e.val), pp+".optionsFrom.valueField", "optionsFrom.valueField %q not found on %s", of.ValueField, of.ObjectType)
+				}
+				if of.LabelField == "" {
+					of.LabelField = targetOT.TitleProperty
+				} else if targetOT.Properties[of.LabelField] == nil {
+					c.errf("AT013", posOf(f, e.val), pp+".optionsFrom.labelField", "optionsFrom.labelField %q not found on %s", of.LabelField, of.ObjectType)
+				}
+				for fk := range of.Filter {
+					if targetOT.Properties[fk] == nil {
+						c.errf("AT013", posOf(f, e.val), pp+".optionsFrom.filter."+fk, "optionsFrom.filter field %q not found on %s", fk, of.ObjectType)
+					}
+				}
+			}
+		}
 		if ap.Type.Kind == KindPrimitive && ap.ValueType != "" {
 			if vt, ok := c.out.ValueTypes[ap.ValueType]; !ok {
 				c.errf("AT002", posOf(f, e.val), pp, "valueType %q not found%s", ap.ValueType, didYouMean(ap.ValueType, keys(c.out.ValueTypes)))
@@ -326,23 +368,96 @@ func (c *compiler) compileActionRules(f string, n *yaml.Node, p string, at *Acti
 		}
 		if raw.AddLink != nil {
 			set++
-			c.checkLinkRule(f, n, rp+".addLink", at, raw.AddLink.LinkType)
-			at.Rules = append(at.Rules, Rule{Kind: RuleLink, LinkType: raw.AddLink.LinkType, From: raw.AddLink.From, To: raw.AddLink.To, Pos: posOf(f, n)})
+			c.checkLinkRule(f, n, rp+".addLink", at, raw.AddLink.LinkType, raw.AddLink.Set, false)
+			at.Rules = append(at.Rules, Rule{Kind: RuleLink, LinkType: raw.AddLink.LinkType, From: raw.AddLink.From, To: raw.AddLink.To, Set: raw.AddLink.Set, Pos: posOf(f, n)})
+		}
+		if raw.UpdateLink != nil {
+			set++
+			c.checkLinkRule(f, n, rp+".updateLink", at, raw.UpdateLink.LinkType, raw.UpdateLink.Set, true)
+			at.Rules = append(at.Rules, Rule{Kind: RuleUpdateLink, LinkType: raw.UpdateLink.LinkType, From: raw.UpdateLink.From, To: raw.UpdateLink.To, Set: raw.UpdateLink.Set, Pos: posOf(f, n)})
 		}
 		if raw.RemoveLink != nil {
 			set++
-			c.checkLinkRule(f, n, rp+".removeLink", at, raw.RemoveLink.LinkType)
+			c.checkLinkRule(f, n, rp+".removeLink", at, raw.RemoveLink.LinkType, nil, false)
 			at.Rules = append(at.Rules, Rule{Kind: RuleUnlink, LinkType: raw.RemoveLink.LinkType, From: raw.RemoveLink.From, To: raw.RemoveLink.To, Pos: posOf(f, n)})
 		}
 		if set != 1 {
-			c.errf("AT004", posOf(f, n), rp, "each rule must contain exactly one of modifyObject, createObject, deleteObject, addLink, removeLink")
+			c.errf("AT004", posOf(f, n), rp, "each rule must contain exactly one of modifyObject, createObject, deleteObject, addLink, updateLink, removeLink")
 		}
 	}
 }
 
-func (c *compiler) checkLinkRule(f string, n *yaml.Node, p string, at *ActionType, linkType string) {
-	if _, ok := c.out.LinkTypes[linkType]; !ok {
+func (c *compiler) checkLinkRule(f string, n *yaml.Node, p string, at *ActionType, linkType string, set map[string]string, requireSet bool) {
+	lt, ok := c.out.LinkTypes[linkType]
+	if !ok {
 		c.errf("AT004", posOf(f, n), p+".linkType", "unknown link type %q%s", linkType, didYouMean(linkType, keys(c.out.LinkTypes)))
+		return
+	}
+	if requireSet && len(set) == 0 {
+		c.errf("AT004", posOf(f, n), p+".set", "updateLink must set at least one edge property")
+	}
+	if len(set) > 0 && lt.JoinTable == nil {
+		c.errf("AT004", posOf(f, n), p+".set", "edge properties can only be set on joinTable link types; %q uses foreignKey", linkType)
+		return
+	}
+	for _, prop := range keys(set) {
+		if lt.Properties[prop] == nil {
+			c.errf("AT004", posOf(f, n), p+".set."+prop, "edge property %q not found on link type %q%s", prop, linkType, didYouMean(prop, lt.PropertyOrder))
+			continue
+		}
+		if templateChecker != nil {
+			if err := templateChecker(at, set[prop]); err != nil {
+				c.errf("AT004", posOf(f, n), p+".set."+prop, "invalid value template: %v", err)
+			}
+		}
+	}
+}
+
+func (c *compiler) checkActionApproval(f string, n *yaml.Node, p string, at *ActionType) {
+	if at.Approval == nil {
+		return
+	}
+	an := fieldNode(n, "approval")
+	ap := p + ".approval"
+	if an != nil {
+		c.checkKeys(f, an, ap, "when", "stages")
+	}
+	if at.Approval.When != "" && boolCompiler != nil {
+		if err := boolCompiler(at, at.Approval.When); err != nil {
+			c.errf("AT012", posOf(f, an), ap+".when", "invalid approval.when expression: %v", err)
+		}
+	}
+	if len(at.Approval.Stages) == 0 {
+		c.errf("AT012", posOf(f, an), ap+".stages", "approval must declare at least one stage")
+		return
+	}
+	for i := range at.Approval.Stages {
+		st := &at.Approval.Stages[i]
+		sp := fmt.Sprintf("%s.stages[%d]", ap, i)
+		if st.Name == "" {
+			c.errf("AT012", posOf(f, an), sp+".name", "approval stage name is required")
+		}
+		if st.Mode == "" {
+			st.Mode = "ANY"
+		}
+		if st.Mode != "ANY" && st.Mode != "ALL" {
+			c.errf("AT012", posOf(f, an), sp+".mode", "approval stage mode must be ANY or ALL; got %q", st.Mode)
+		}
+		if st.RequiredApprovals <= 0 {
+			st.RequiredApprovals = 1
+		}
+		if len(st.ApproverGroups) == 0 && st.ApproverRelation == "" {
+			c.errf("AT012", posOf(f, an), sp, "approval stage must specify approverGroups or approverRelation")
+		}
+		if st.OnTimeout == "" {
+			st.OnTimeout = "EXPIRE"
+		}
+		if st.OnTimeout != "EXPIRE" && st.OnTimeout != "ESCALATE" {
+			c.errf("AT012", posOf(f, an), sp+".onTimeout", "onTimeout must be EXPIRE or ESCALATE; got %q", st.OnTimeout)
+		}
+		if st.OnTimeout == "ESCALATE" && len(st.EscalateToGroups) == 0 {
+			c.errf("AT012", posOf(f, an), sp+".escalateToGroups", "escalateToGroups is required when onTimeout is ESCALATE")
+		}
 	}
 }
 

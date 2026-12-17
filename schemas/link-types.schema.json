@@ -101,7 +101,26 @@
             },
             "toColumn": {
               "type": "string"
+            },
+            "columnMapping": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "common.schema.json#/$defs/memberName"
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
             }
+          }
+        },
+        "properties": {
+          "type": "object",
+          "description": "First-class edge properties (joinTable many-to-many links only, LT006).",
+          "propertyNames": {
+            "$ref": "common.schema.json#/$defs/memberName"
+          },
+          "additionalProperties": {
+            "$ref": "object-type.schema.json#/$defs/property"
           }
         }
       },

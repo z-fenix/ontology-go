@@ -854,7 +854,7 @@ func decodeEdits(ont *spec.CompiledOntology, in []wireEdit) ([]objstore.Edit, er
 	for i, we := range in {
 		op := objstore.EditOp(strings.ToUpper(we.Op))
 		switch op {
-		case objstore.OpCreate, objstore.OpModify, objstore.OpDelete, objstore.OpLink, objstore.OpUnlink:
+		case objstore.OpCreate, objstore.OpModify, objstore.OpDelete, objstore.OpLink, objstore.OpUpdateLink, objstore.OpUnlink:
 		default:
 			return nil, bad(i, "unknown op %q", we.Op)
 		}
@@ -865,7 +865,7 @@ func decodeEdits(ont *spec.CompiledOntology, in []wireEdit) ([]objstore.Edit, er
 		ed := objstore.Edit{Op: op, Ref: objstore.ObjectRef{Type: we.Type, PK: we.PK},
 			Markings: we.Markings, SetMarkings: we.SetMarkings || len(we.Markings) > 0,
 			ExpectedVersion: we.ExpectedVersion, LinkType: we.LinkType}
-		if op == objstore.OpLink || op == objstore.OpUnlink {
+		if op == objstore.OpLink || op == objstore.OpUpdateLink || op == objstore.OpUnlink {
 			if we.LinkType == "" || we.Target == nil || we.Target.Type == "" || we.Target.PK == "" {
 				return nil, bad(i, "%s needs linkType and target", op)
 			}
@@ -873,16 +873,24 @@ func decodeEdits(ont *spec.CompiledOntology, in []wireEdit) ([]objstore.Edit, er
 		}
 		if len(we.Changes) > 0 {
 			ed.Changes = make(map[string]any, len(we.Changes))
+			var propMap map[string]*spec.Property
+			if op == objstore.OpLink || op == objstore.OpUpdateLink {
+				if lt := ont.LinkTypes[we.LinkType]; lt != nil {
+					propMap = lt.Properties
+				}
+			} else if ot != nil {
+				propMap = ot.Properties
+			}
 			for k, v := range we.Changes {
 				ed.Changes[k] = v
-				if ot == nil || v == nil {
+				if propMap == nil || v == nil {
 					continue // unknown types and properties are reported by edit validation
 				}
-				p := ot.Properties[k]
+				p := propMap[k]
 				if p == nil || !scalarBase(p.Type.Base) {
 					continue
 				}
-				if op == objstore.OpCreate && isAutoValue(v) && ((k == ot.PrimaryKey && ot.PrimaryKeyStrategy.IsAuto()) || p.CodeRule != "") {
+				if op == objstore.OpCreate && ot != nil && isAutoValue(v) && ((k == ot.PrimaryKey && ot.PrimaryKeyStrategy.IsAuto()) || p.CodeRule != "") {
 					continue // resolved immediately afterward by resolveAutoIDs
 				}
 				cv, err := coerce(p.Type.Base, v)

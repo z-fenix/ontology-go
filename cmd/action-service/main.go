@@ -175,6 +175,7 @@ func main() {
 				Visible:         visible,
 				Attachments:     attachment.FromEnv(pool),
 				Scenarios:       &objstore.PGScenarioStore{DB: pool},
+				Approvals:       &action.PGApprovalStore{DB: pool},
 				ApproverGroups:  approverGroups,
 				Webhooks:        webhookExec,
 				CodeGen:         codeGen},

@@ -1133,6 +1133,79 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/objectSets/watch:
+    post:
+      summary: Subscribe to live SSE object deltas for an inline ObjectSet definition
+      tags:
+      - object-sets
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: lastEventId
+        in: query
+        schema:
+          type: integer
+          format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Server-Sent Events stream (ready, CREATED, UPDATED, DELETED).
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+  /api/v1/ontologies/{ont}/objectSets/{objectSetId}/watch:
+    post:
+      summary: Subscribe to live SSE object deltas for a registered ObjectSet handle
+      tags:
+      - object-sets
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: objectSetId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: lastEventId
+        in: query
+        schema:
+          type: integer
+          format: int64
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Server-Sent Events stream (ready, CREATED, UPDATED, DELETED).
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
 components:
   securitySchemes:
     bearerAuth:

@@ -210,9 +210,13 @@ func (c *PGCommitter) applyAndFinish(ctx context.Context, tx pgx.Tx, in *CommitI
 		var changedFields []string
 		var linkType string
 		switch ed.Op {
-		case objstore.OpLink, objstore.OpUnlink:
+		case objstore.OpLink, objstore.OpUpdateLink, objstore.OpUnlink:
 			linkType = ed.LinkType
-			changes = map[string]any{"target": map[string]string{"type": ed.Target.Type, "pk": ed.Target.PK}}
+			m := map[string]any{"target": map[string]string{"type": ed.Target.Type, "pk": ed.Target.PK}}
+			if len(ed.Changes) > 0 {
+				m["properties"] = ed.Changes
+			}
+			changes = m
 		default:
 			ch := ed.Changes
 			if ch == nil {

@@ -14,12 +14,38 @@ actionType:
     order:
       type: objectRef<SupplyOrder>
       required: true
+      optionsFrom:
+        objectType: SupplyOrder
+        valueField: orderId
+        labelField: orderNumber
       i18n: { zh-CN: { displayName: 目标订单 }, en-US: { displayName: Supply Order } }
     riskScore:
       type: integer
       default: 20
       constraints: { min: 0, max: 100 }
       i18n: { zh-CN: { displayName: 调整后风险评分 }, en-US: { displayName: Updated Risk Score } }
+    expediteJustification:
+      type: string
+      visibleWhen: "riskScore <= 10"
+      i18n: { zh-CN: { displayName: 紧急加急审批说明 }, en-US: { displayName: Emergency Expedite Justification } }
+  approval:
+    when: "riskScore <= 10"
+    stages:
+      - name: ops_lead_review
+        displayName: 供应链主管初审
+        mode: ANY
+        requiredApprovals: 1
+        approverGroups: ["approvers", "sys_admin"]
+        timeoutMinutes: 120
+        onTimeout: ESCALATE
+        escalateToGroups: ["sys_admin"]
+      - name: executive_signoff
+        displayName: 平台管理员终审
+        mode: ANY
+        requiredApprovals: 1
+        approverGroups: ["sys_admin"]
+        timeoutMinutes: 240
+        onTimeout: EXPIRE
   submissionCriteria:
     - expr: 'order.status != "FULFILLED"'
       message: Fulfilled orders cannot be expedited

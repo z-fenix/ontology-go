@@ -49,6 +49,7 @@ type Object struct {
 	RID         string
 	Version     int64
 	Props       map[string]any // keyed by property apiName
+	EdgeProps   map[string]any // transient joinTable link edge properties when returned by Links / LinksScoped
 	Markings    []string       // instance-level CBAC markings ("_markings")
 	EditedProps []string
 	EditedAt    map[string]time.Time
@@ -59,11 +60,12 @@ type Object struct {
 type EditOp string
 
 const (
-	OpCreate EditOp = "CREATE"
-	OpModify EditOp = "MODIFY"
-	OpDelete EditOp = "DELETE"
-	OpLink   EditOp = "LINK"
-	OpUnlink EditOp = "UNLINK"
+	OpCreate     EditOp = "CREATE"
+	OpModify     EditOp = "MODIFY"
+	OpDelete     EditOp = "DELETE"
+	OpLink       EditOp = "LINK"
+	OpUpdateLink EditOp = "UPDATE_LINK"
+	OpUnlink     EditOp = "UNLINK"
 )
 
 // Edit is one change produced by an action.
@@ -544,21 +546,65 @@ ORDER BY 1 LIMIT %d`, limit)
 		linkRel := b.linkRelationFrom(rl.lt)
 		fromArg := b.raw(from.PK, "::text")
 		orgArg := b.raw(b.orgID, "::text")
+		selectCols := []string{ident("l", other)}
+		var edgeProps []*spec.Property
+		for _, pn := range rl.lt.PropertyOrder {
+			if p := rl.lt.Properties[pn]; p != nil && Stored(p) {
+				edgeProps = append(edgeProps, p)
+				selectCols = append(selectCols, exprCastForRead(ident("l", ColumnName(p)), p))
+			}
+		}
 		q := fmt.Sprintf(`SELECT %s FROM %s l WHERE l."_org_id" = %s AND l.%s = %s AND NOT l."_deleted" ORDER BY 1 LIMIT %d`,
-			ident("l", other), linkRel, orgArg, ident(self), fromArg, limit)
+			strings.Join(selectCols, ", "), linkRel, orgArg, ident(self), fromArg, limit)
 		var pks []string
+		edgeByPK := map[string]map[string]any{}
 		if err := s.withReadDB(ctx, func(db DB) error {
 			rows, qerr := db.Query(ctx, q, b.args...)
 			if qerr != nil {
 				return qerr
 			}
-			var cerr error
-			pks, cerr = pgx.CollectRows(rows, pgx.RowTo[string])
-			return cerr
+			defer rows.Close()
+			for rows.Next() {
+				var pk string
+				if len(edgeProps) == 0 {
+					if serr := rows.Scan(&pk); serr != nil {
+						return serr
+					}
+					pks = append(pks, pk)
+					continue
+				}
+				vals := make([]any, len(edgeProps))
+				dest := make([]any, 0, 1+len(edgeProps))
+				dest = append(dest, &pk)
+				for i := range vals {
+					dest = append(dest, &vals[i])
+				}
+				if serr := rows.Scan(dest...); serr != nil {
+					return serr
+				}
+				pks = append(pks, pk)
+				em := make(map[string]any, len(edgeProps))
+				for i, ep := range edgeProps {
+					em[ep.APIName] = decodeValue(ep, vals[i])
+				}
+				edgeByPK[pk] = em
+			}
+			return rows.Err()
 		}); err != nil {
 			return nil, err
 		}
-		return s.orderedGetScoped(ctx, ont, rl.target, pks, vis)
+		objs, err := s.orderedGetScoped(ctx, ont, rl.target, pks, vis)
+		if err != nil {
+			return nil, err
+		}
+		if len(edgeByPK) > 0 {
+			for _, o := range objs {
+				if ep, ok := edgeByPK[o.Ref.PK]; ok {
+					o.EdgeProps = ep
+				}
+			}
+		}
+		return objs, nil
 	}
 
 	fk := rl.lt.ForeignKey
@@ -655,7 +701,7 @@ func applyOne(ctx context.Context, tx DB, ont *spec.CompiledOntology, e Edit, ex
 			ver, err = applyDelete(ctx, tx, m, e.Ref, expected(e.Ref, e.ExpectedVersion))
 		}
 		return e.Ref, ver, err
-	case OpLink, OpUnlink:
+	case OpLink, OpUpdateLink, OpUnlink:
 		return applyLink(ctx, tx, ont, e, expected)
 	}
 	return e.Ref, 0, fmt.Errorf("%w: unknown op %q", ErrInvalidEdit, e.Op)
@@ -925,8 +971,53 @@ func applyLink(ctx context.Context, tx DB, ont *spec.CompiledOntology, e Edit, e
 					return e.Ref, 0, fmt.Errorf("%w: %s", ErrNotFound, r)
 				}
 			}
-			_, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s ("_org_id", "from_pk", "to_pk", "_source", "_deleted") VALUES ($1, $2, $3, 'EDIT', false)
-ON CONFLICT ("_org_id", "from_pk", "to_pk") DO UPDATE SET "_deleted" = false, "_source" = 'EDIT', "_updated_at" = now()`, t), orgID, e.Ref.PK, e.Target.PK)
+			cols := []string{`"_org_id"`, `"from_pk"`, `"to_pk"`, `"_source"`, `"_deleted"`}
+			phs := []string{"$1", "$2", "$3", "'EDIT'", "false"}
+			upSets := []string{`"_deleted" = false`, `"_source" = 'EDIT'`, `"_updated_at" = now()`}
+			args := []any{orgID, e.Ref.PK, e.Target.PK}
+			for _, pn := range sortedKeys(e.Changes) {
+				p := lt.Properties[pn]
+				if p == nil || !Stored(p) {
+					return e.Ref, 0, fmt.Errorf("%w: unknown edge property %q on %s", ErrInvalidEdit, pn, lt.APIName)
+				}
+				v, err := encodeValue(p, e.Changes[pn])
+				if err != nil {
+					return e.Ref, 0, err
+				}
+				colSQL := ident(ColumnName(p))
+				args = append(args, v)
+				cols = append(cols, colSQL)
+				phs = append(phs, placeholder(p, len(args)))
+				upSets = append(upSets, fmt.Sprintf("%s = EXCLUDED.%s", colSQL, colSQL))
+			}
+			_, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s)
+ON CONFLICT ("_org_id", "from_pk", "to_pk") DO UPDATE SET %s`,
+				t, strings.Join(cols, ", "), strings.Join(phs, ", "), strings.Join(upSets, ", ")), args...)
+			return e.Ref, 0, err
+		}
+		if e.Op == OpUpdateLink {
+			if len(e.Changes) == 0 {
+				return e.Ref, 0, fmt.Errorf("%w: UPDATE_LINK requires at least one edge property change", ErrInvalidEdit)
+			}
+			sets := []string{`"_source" = 'EDIT'`, `"_updated_at" = now()`}
+			args := []any{orgID, e.Ref.PK, e.Target.PK}
+			for _, pn := range sortedKeys(e.Changes) {
+				p := lt.Properties[pn]
+				if p == nil || !Stored(p) {
+					return e.Ref, 0, fmt.Errorf("%w: unknown edge property %q on %s", ErrInvalidEdit, pn, lt.APIName)
+				}
+				v, err := encodeValue(p, e.Changes[pn])
+				if err != nil {
+					return e.Ref, 0, err
+				}
+				args = append(args, v)
+				sets = append(sets, ident(ColumnName(p))+" = "+placeholder(p, len(args)))
+			}
+			tag, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET %s WHERE "_org_id" = $1 AND "from_pk" = $2 AND "to_pk" = $3 AND NOT "_deleted"`,
+				t, strings.Join(sets, ", ")), args...)
+			if err == nil && tag.RowsAffected() == 0 {
+				err = fmt.Errorf("%w: link %s %s -> %s", ErrNotFound, lt.APIName, e.Ref, e.Target)
+			}
 			return e.Ref, 0, err
 		}
 		tag, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET "_deleted" = true, "_source" = 'EDIT', "_updated_at" = now()
@@ -935,6 +1026,9 @@ WHERE "_org_id" = $1 AND "from_pk" = $2 AND "to_pk" = $3 AND NOT "_deleted"`, t)
 			err = fmt.Errorf("%w: link %s %s -> %s", ErrNotFound, lt.APIName, e.Ref, e.Target)
 		}
 		return e.Ref, 0, err
+	}
+	if e.Op == OpUpdateLink {
+		return e.Ref, 0, fmt.Errorf("%w: UPDATE_LINK is only supported on joinTable link types", ErrInvalidEdit)
 	}
 
 	holder, target := e.Ref, e.Target

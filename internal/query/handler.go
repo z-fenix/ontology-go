@@ -55,9 +55,11 @@ func (h *Handler) Routes() http.Handler {
 			r.Post("/", wrap(h.createObjectSet))
 			r.Post("/search", wrap(h.objectSetSearch))
 			r.Post("/aggregate", wrap(h.objectSetAggregate))
+			r.Post("/watch", wrap(h.watchObjectSetInline))
 			r.Get("/{objectSetId}", wrap(h.getObjectSet))
 			r.Post("/{objectSetId}/search", wrap(h.objectSetHandleSearch))
 			r.Post("/{objectSetId}/aggregate", wrap(h.objectSetHandleAggregate))
+			r.Post("/{objectSetId}/watch", wrap(h.watchObjectSetHandle))
 		})
 		r.Route("/attachments", func(r chi.Router) {
 			r.Post("/upload", wrap(h.uploadAttachment))

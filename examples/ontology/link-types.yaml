@@ -23,3 +23,18 @@ linkTypes:
     from: { objectType: Aircraft, apiName: parts, cardinality: MANY }
     to:   { objectType: Part, apiName: installedOn, cardinality: MANY }
     joinTable: { connector: mro_db, table: public.aircraft_parts, fromColumn: tail_no, toColumn: part_sn }
+    properties:
+      quantity:
+        type: integer
+        displayName: 装机数量
+        i18n: { zh-CN: { displayName: 装机数量 }, en-US: { displayName: Installed Quantity } }
+      installPosition:
+        type: string
+        displayName: 安装站位
+        i18n: { zh-CN: { displayName: 安装站位 }, en-US: { displayName: Install Position } }
+      unitCost:
+        type: "decimal(12,2)"
+        sensitivity: CONFIDENTIAL
+        markings: ["COMPARTMENT:FINANCE"]
+        displayName: 航材单价
+        i18n: { zh-CN: { displayName: 航材单价 }, en-US: { displayName: Unit Cost } }

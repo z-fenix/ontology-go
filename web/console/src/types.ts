@@ -196,7 +196,9 @@ export interface LinkType {
   from: LinkSide;
   to: LinkSide;
   foreignKey?: { on: string; property: string };
-  joinTable?: { connector: string; table: string; fromColumn: string; toColumn: string };
+  joinTable?: { connector: string; table: string; fromColumn: string; toColumn: string; columnMapping?: Record<string, string> };
+  properties?: Record<string, Property>;
+  propertyOrder?: string[];
   virtual?: { kind: string; actionType?: string };
 }
 
@@ -218,16 +220,42 @@ export interface ValueType {
   constraints?: Constraints;
 }
 
+export interface ParamOptionsFrom {
+  objectType: string;
+  valueField?: string;
+  labelField?: string;
+  filter?: Record<string, string>;
+}
+
 export interface ActionParam {
   apiName: string;
   displayName?: string;
   description?: string;
   i18n?: I18nMap;
-  type: { kind: "scalar" | "objectRef" | "objectRefList" | string; base?: BaseType; objectType?: string };
+  type: { kind: "primitive" | "scalar" | "objectRef" | "objectRefList" | string; base?: BaseType; objectType?: string; interface?: string };
   required: boolean;
   default?: unknown;
   valueType?: string;
   constraints?: Constraints;
+  visibleWhen?: string;
+  optionsFrom?: ParamOptionsFrom;
+}
+
+export interface ApprovalStage {
+  name: string;
+  displayName?: string;
+  mode?: "ANY" | "ALL" | string;
+  requiredApprovals?: number;
+  approverGroups?: string[];
+  approverRelation?: string;
+  timeoutMinutes?: number;
+  onTimeout?: "EXPIRE" | "ESCALATE" | string;
+  escalateToGroups?: string[];
+}
+
+export interface ActionApproval {
+  when?: string;
+  stages: ApprovalStage[];
 }
 
 export interface ActionType {
@@ -240,6 +268,7 @@ export interface ActionType {
   parameters: Record<string, ActionParam>;
   paramOrder: string[];
   permission?: { on: string; relation: string };
+  approval?: ActionApproval;
   submissionCriteria?: Array<{ expr: string; message?: string }>;
   rules?: unknown[];
   function?: { runtime: string; ref: string; webhooks?: string[] };
@@ -390,6 +419,8 @@ export interface ObjectView {
   markings?: string[];
   properties: Record<string, unknown>;
   __redacted?: string[];
+  linkProperties?: Record<string, unknown>;
+  __linkRedacted?: string[];
   score?: number;
 }
 
@@ -446,6 +477,9 @@ export interface EditSummary {
 
 export interface ApplyResult {
   actionRid?: string;
+  approvalId?: string;
+  approvalRid?: string;
+  currentStage?: number;
   scenarioId?: string;
   status: string;
   ontologyVersion: number;
@@ -453,6 +487,155 @@ export interface ApplyResult {
   edits?: EditSummary;
   promotedCodes?: Record<string, string>;
   consistencyToken?: string;
+}
+
+// ---------- Governance: Lineage, Impact, Data Health, Action Approvals, Live Watch ----------
+
+export interface LineageNode {
+  id: string;
+  kind:
+    | "DATASOURCE_COLUMN"
+    | "OBJECT_TYPE"
+    | "PROPERTY"
+    | "CODE_RULE"
+    | "LINK_TYPE"
+    | "LINK_PROPERTY"
+    | "INTERFACE_TYPE"
+    | "ACTION_TYPE"
+    | "FUNCTION_TYPE"
+    | "AUTOMATION_TYPE"
+    | "WEBHOOK"
+    | string;
+  label: string;
+  objectType?: string;
+  property?: string;
+  metadata?: Record<string, string>;
+}
+
+export interface LineageEdge {
+  from: string;
+  to: string;
+  relation: string;
+}
+
+export interface LineageResponse {
+  ontology: string;
+  version: number;
+  node?: string;
+  direction?: string;
+  depth?: number;
+  nodes: LineageNode[];
+  edges: LineageEdge[];
+}
+
+export interface ImpactReport {
+  ontology: string;
+  fromVersion: number;
+  toVersion?: number;
+  riskLevel: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL" | string;
+  breakingCount: number;
+  changes: SpecChange[];
+  seedNodes: string[];
+  impacted: Array<{ node: LineageNode; depth: number; via: string[]; sourcePath: string }>;
+  impactedByKind: Record<string, string[]>;
+  subgraph: { nodes: LineageNode[]; edges: LineageEdge[] };
+}
+
+export interface HealthCheckResult {
+  id?: number;
+  orgId: string;
+  ontology: string;
+  objectType: string;
+  checkName: string;
+  checkKind: "FRESHNESS" | "COMPLETENESS" | "REFERENTIAL_INTEGRITY" | "UNIQUENESS" | string;
+  status: "HEALTHY" | "WARNING" | "UNHEALTHY" | "ERROR" | string;
+  severity: "INFO" | "WARNING" | "CRITICAL" | string;
+  message: string;
+  observedValue?: number | null;
+  thresholdValue?: number | null;
+  sampleCount: number;
+  details?: Record<string, unknown>;
+  checkedAt: string;
+}
+
+export interface HealthAlert {
+  id: string;
+  orgId: string;
+  ontology: string;
+  objectType: string;
+  checkName: string;
+  checkKind: string;
+  severity: string;
+  status: "OPEN" | "ACKNOWLEDGED" | "RESOLVED" | string;
+  message: string;
+  details?: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt?: string | null;
+}
+
+export interface ObjectHealthSummary {
+  objectType: string;
+  displayName: string;
+  status: string;
+  healthyCount: number;
+  warningCount: number;
+  unhealthyCount: number;
+  checks: HealthCheckResult[];
+}
+
+export interface OntologyHealthReport {
+  ontology: string;
+  orgId: string;
+  overallStatus: string;
+  evaluatedAt: string;
+  totalChecks: number;
+  healthyCount: number;
+  warningCount: number;
+  unhealthyCount: number;
+  objects: ObjectHealthSummary[];
+  alerts: HealthAlert[];
+}
+
+export interface ApprovalDecision {
+  id?: number;
+  requestId: string;
+  stageIndex: number;
+  approverId: string;
+  approverName?: string;
+  decision: "APPROVE" | "REJECT" | "ESCALATE" | string;
+  comment?: string;
+  createdAt: string;
+}
+
+export interface ApprovalRequest {
+  id: string;
+  rid: string;
+  orgId: string;
+  ontology: string;
+  ontologyVersion: number;
+  actionType: string;
+  status: "PENDING_APPROVAL" | "APPROVED" | "REJECTED" | "EXPIRED" | "APPLIED" | "CONFLICT" | "FAILED" | string;
+  currentStage: number;
+  stages: ApprovalStage[];
+  parameters: Record<string, unknown>;
+  actor: { ID?: string; id?: string; OrgID?: string; Kind?: string; Groups?: string[] };
+  baselineVersions?: Record<string, number>;
+  summary?: string;
+  appliedActionRid?: string;
+  errorMessage?: string;
+  expiresAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  decisions: ApprovalDecision[];
+}
+
+export interface WatchDeltaEvent {
+  seq: number;
+  op: "CREATED" | "UPDATED" | "DELETED" | string;
+  type: string;
+  pk: string;
+  object?: ObjectView;
 }
 
 export type ScenarioStatus = "OPEN" | "PENDING_APPROVAL" | "COMMITTED" | "DISCARDED" | "SCHEMA_OUTDATED";

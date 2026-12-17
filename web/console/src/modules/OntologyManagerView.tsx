@@ -26,6 +26,7 @@ import {
   type SessionConfig,
 } from "../api";
 import { CodeRuleInspector } from "../components/CodeRuleInspector";
+import { GovernanceLineageHealthPanel } from "../components/GovernanceLineageHealthPanel";
 import { OntologyTopologyGraph } from "../components/OntologyTopologyGraph";
 import {
   Badge,
@@ -122,7 +123,7 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
     kind: "object",
     id: objectTypes[0]?.apiName ?? "",
   }));
-  const [viewMode, setViewMode] = useState<"contract" | "er">("contract");
+  const [viewMode, setViewMode] = useState<"contract" | "er" | "lineage" | "health">("contract");
 
   const [codeRules, setCodeRules] = useState<CodeRuleView[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -502,6 +503,8 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
               options={[
                 { value: "contract", label: t("ontology.tabSchema") },
                 { value: "er", label: t("ontology.tabTopology") },
+                { value: "lineage", label: isEn ? "Lineage & Impact" : "字段血缘" },
+                { value: "health", label: isEn ? "Data Health" : "健康质检" },
               ]}
             />
             <Button icon={<GitCompare size={13} />} onClick={openGitOpsDrawer}>
@@ -515,13 +518,15 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
           </div>
         </div>
 
-        {/* Mode 1: Layered ER Topology */}
+        {/* Mode 1: Layered ER Topology, Lineage DAG, or Data Health */}
         {viewMode === "er" ? (
           <OntologyTopologyGraph
             ontology={ontology}
             selectedObjectType={currentOT?.apiName ?? ""}
             onSelectObjectType={(apiName) => setSelected({ kind: "object", id: apiName })}
           />
+        ) : viewMode === "lineage" || viewMode === "health" ? (
+          <GovernanceLineageHealthPanel mode={viewMode} ontology={ontology} session={session} />
         ) : currentCodeRule ? (
           /* Mode 2B: Business Code Rule Governance & Simulator */
           <CodeRuleInspector
@@ -836,6 +841,47 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                   {isEn ? "Join Table:" : "关联表:"} {currentLink.joinTable.connector}.{currentLink.joinTable.table} ({currentLink.joinTable.fromColumn} ↔ {currentLink.joinTable.toColumn})
                 </div>
               )}
+              {currentLink.properties && Object.keys(currentLink.properties).length > 0 && (
+                <div className="md:col-span-2 mt-2">
+                  <div className="mb-2 text-[11.5px] font-semibold" style={{ color: "var(--text-muted)" }}>
+                    {isEn ? "First-Class Edge Properties" : "一等边属性 (Edge Properties)"} ({Object.keys(currentLink.properties).length})
+                  </div>
+                  <div className="rounded-lg border overflow-hidden" style={{ borderColor: "var(--border-subtle)" }}>
+                    <table className="console-table compact">
+                      <thead>
+                        <tr>
+                          <th>{isEn ? "Property" : "属性名"}</th>
+                          <th>{isEn ? "Type" : "类型"}</th>
+                          <th>{isEn ? "Sensitivity / Markings" : "密级与安全标记"}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(currentLink.propertyOrder ?? Object.keys(currentLink.properties)).map((epName) => {
+                          const ep = currentLink.properties?.[epName];
+                          if (!ep) return null;
+                          return (
+                            <tr key={epName}>
+                              <td>
+                                <span className="font-semibold">{resolveLabel(ep, locale, epName)}</span>{" "}
+                                <span className="font-mono-num text-[11px] opacity-70">{epName}</span>
+                              </td>
+                              <td className="font-mono-num text-[11.5px]">{formatTypeRef(ep)}</td>
+                              <td>
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <Badge tone={sensitivityTone(ep.sensitivity)}>{resolveSensitivityLabel(ep.sensitivity, locale)}</Badge>
+                                  {(ep.markings ?? []).map((mk) => (
+                                    <Badge key={mk} tone="ai" mono>{mk}</Badge>
+                                  ))}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </CardBody>
           </Card>
         ) : currentAction ? (
@@ -849,6 +895,13 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                   {currentAction.function && <Badge tone="blue" mono>{currentAction.function.runtime}:{currentAction.function.ref}</Badge>}
                   {currentAction.ai?.exposeToAgents && <Badge tone="ai">{isEn ? "AIP Tool" : "AIP 可调用"}</Badge>}
                   {currentAction.ai?.requireHumanConfirmation && <Badge tone="amber">{isEn ? "HITL Gate" : "强制人工确认"}</Badge>}
+                  {currentAction.approval && currentAction.approval.stages?.length > 0 && (
+                    <Badge tone="amber">
+                      {isEn
+                        ? `Approval (${currentAction.approval.stages.length} stages)`
+                        : `多级审批 (${currentAction.approval.stages.length} 阶段)`}
+                    </Badge>
+                  )}
                 </div>
               }
             />

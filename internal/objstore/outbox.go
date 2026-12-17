@@ -31,7 +31,11 @@ type ObjectEditedPayload struct {
 	CausalDepth     int            `json:"causalDepth,omitempty"`
 }
 
-// EmitObjectEdited inserts a unified ObjectEdited row into edits.outbox inside tx.
+// OutboxNotifyChannel is the PostgreSQL LISTEN/NOTIFY channel fired on every edits.outbox insert.
+const OutboxNotifyChannel = "onto_outbox"
+
+// EmitObjectEdited inserts a unified ObjectEdited row into edits.outbox inside tx and fires a
+// lightweight transactional pg_notify so Live ObjectSet SSE subscribers wake immediately on commit.
 func EmitObjectEdited(ctx context.Context, tx DB, objectType, pk string, p ObjectEditedPayload) error {
 	orgID := p.OrgID
 	if orgID == "" {
@@ -42,9 +46,21 @@ func EmitObjectEdited(ctx context.Context, tx DB, objectType, pk string, p Objec
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO edits.outbox (org_id, ontology, aggregate, aggregate_id, event_type, payload)
-VALUES ($1, $2, $3, $4, 'ObjectEdited', $5)`, orgID, p.Ontology, objectType, pk, raw)
-	return err
+	var seq int64
+	if err := tx.QueryRow(ctx, `INSERT INTO edits.outbox (org_id, ontology, aggregate, aggregate_id, event_type, payload)
+VALUES ($1, $2, $3, $4, 'ObjectEdited', $5) RETURNING id`, orgID, p.Ontology, objectType, pk, raw).Scan(&seq); err != nil {
+		return err
+	}
+	notif, _ := json.Marshal(map[string]any{
+		"seq":        seq,
+		"orgId":      orgID,
+		"ontology":   p.Ontology,
+		"objectType": objectType,
+		"pk":         pk,
+		"op":         p.Op,
+	})
+	_, _ = tx.Exec(ctx, `SELECT pg_notify($1, $2)`, OutboxNotifyChannel, string(notif))
+	return nil
 }
 
 // ChangedFields returns the sorted property names whose values differ between before and changes.

@@ -328,6 +328,8 @@ func buildSchema(ont *spec.CompiledOntology, be Backend, defaultPage int) (*buil
 				"version": &gql.Field{Type: longScalar, Resolve: srcField("version")},
 				"redacted": &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(gql.String))),
 					Description: "Properties hidden by your clearance (their values are null).", Resolve: redacted},
+				"linkProperties": &gql.Field{Type: jsonScalar,
+					Description: "First-class edge properties when traversed across a joinTable link.", Resolve: srcField("linkProperties")},
 			}
 			for _, pn := range ot.PropertyOrder {
 				p := ot.Properties[pn]

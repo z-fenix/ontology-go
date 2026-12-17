@@ -3,14 +3,19 @@ import type {
   AggregateResult,
   AppliedMigration,
   ApplyResult,
+  ApprovalRequest,
   BranchRecord,
   CodeAllocateResult,
   CodeRule,
   CodeRuleView,
   CompiledOntology,
   ContextResult,
+  HealthAlert,
+  ImpactReport,
+  LineageResponse,
   ObjectRef,
   ObjectView,
+  OntologyHealthReport,
   OntologySummary,
   OpsStatus,
   Page,
@@ -20,6 +25,7 @@ import type {
   SpecChange,
   VersionDiffResult,
   VersionRecord,
+  WatchDeltaEvent,
 } from "./types";
 import { getCurrentLocale } from "./i18n";
 
@@ -716,4 +722,173 @@ export async function iamRequest<T>(
   opts: { method?: string; body?: unknown } = {},
 ): Promise<T> {
   return requestJson<T>(IAM_URL, `/api/v1/iam${path}`, cfg, opts);
+}
+
+// ---------- Data Lineage, Impact Blast Radius & Data Health (OMS) ----------
+
+export function getLineage(
+  cfg: SessionConfig,
+  opts: { node?: string; direction?: "upstream" | "downstream" | "both"; depth?: number; version?: number } = {},
+): Promise<LineageResponse> {
+  const params = new URLSearchParams();
+  if (opts.node) params.set("node", opts.node);
+  if (opts.direction) params.set("direction", opts.direction);
+  if (opts.depth) params.set("depth", String(opts.depth));
+  if (opts.version) params.set("version", String(opts.version));
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  return requestJson<LineageResponse>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/lineage${qs}`, cfg);
+}
+
+export function analyzeVersionImpact(
+  cfg: SessionConfig,
+  version: number,
+  body?: { againstVersion?: number; targetVersion?: number; branch?: string },
+): Promise<ImpactReport> {
+  return requestJson<ImpactReport>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/versions/${version}/impact`, cfg, {
+    method: "POST",
+    body: body ?? {},
+  });
+}
+
+export function getOntologyHealth(cfg: SessionConfig): Promise<OntologyHealthReport> {
+  return requestJson<OntologyHealthReport>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/health`, cfg);
+}
+
+export function runOntologyHealth(cfg: SessionConfig, objectType?: string): Promise<OntologyHealthReport> {
+  const qs = objectType ? `?objectType=${enc(objectType)}` : "";
+  return requestJson<OntologyHealthReport>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/health/run${qs}`, cfg, {
+    method: "POST",
+  });
+}
+
+export function ackHealthAlert(cfg: SessionConfig, alertId: string): Promise<HealthAlert> {
+  return requestJson<HealthAlert>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/health/alerts/${enc(alertId)}/ack`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export function resolveHealthAlert(cfg: SessionConfig, alertId: string): Promise<HealthAlert> {
+  return requestJson<HealthAlert>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/health/alerts/${enc(alertId)}/resolve`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+// ---------- Native Multi-Stage Action Approvals (Action Service) ----------
+
+export async function listActionApprovals(cfg: SessionConfig, status?: string): Promise<ApprovalRequest[]> {
+  const qs = status ? `?status=${enc(status)}` : "";
+  const res = await requestJson<{ approvals?: ApprovalRequest[] }>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/approvals${qs}`,
+    cfg,
+  );
+  return res.approvals ?? [];
+}
+
+export function approveActionRequest(
+  cfg: SessionConfig,
+  id: string,
+  comment = "",
+): Promise<{ request: ApprovalRequest; applyResult?: ApplyResult }> {
+  return requestJson<{ request: ApprovalRequest; applyResult?: ApplyResult }>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/approvals/${enc(id)}/approve`,
+    cfg,
+    { method: "POST", body: { comment } },
+  );
+}
+
+export function rejectActionRequest(
+  cfg: SessionConfig,
+  id: string,
+  comment = "",
+): Promise<{ request: ApprovalRequest }> {
+  return requestJson<{ request: ApprovalRequest }>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/approvals/${enc(id)}/reject`,
+    cfg,
+    { method: "POST", body: { comment } },
+  );
+}
+
+// ---------- Live ObjectSet SSE Watch (Query Service) ----------
+
+export function watchObjectSetStream(
+  cfg: SessionConfig,
+  objectSet: Record<string, unknown>,
+  handlers: {
+    onReady?: (cursor: number) => void;
+    onDelta: (ev: WatchDeltaEvent) => void;
+    onError?: (err: Error) => void;
+  },
+  lastEventId?: number,
+): AbortController {
+  const ctrl = new AbortController();
+  void (async () => {
+    try {
+      const headers = buildHeaders(cfg, false, {
+        Accept: "text/event-stream",
+        "Content-Type": "application/json",
+      });
+      if (lastEventId && lastEventId > 0) {
+        headers["Last-Event-ID"] = String(lastEventId);
+      }
+      const resp = await fetch(`${QUERY_URL}/api/v1/ontologies/${enc(cfg.ontology)}/objectSets/watch`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ objectSet, lastEventId: lastEventId || undefined }),
+        signal: ctrl.signal,
+      });
+      if (!resp.ok || !resp.body) {
+        throw new Error(`Watch HTTP ${resp.status}`);
+      }
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      let curEvent = "";
+      let curData = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let idx = buf.indexOf("\n");
+        while (idx !== -1) {
+          const line = buf.slice(0, idx).replace(/\r$/, "");
+          buf = buf.slice(idx + 1);
+          if (line === "") {
+            if (curData) {
+              try {
+                const parsed = JSON.parse(curData);
+                if (curEvent === "ready") {
+                  handlers.onReady?.(Number(parsed.cursor || 0));
+                } else if (curEvent === "CREATED" || curEvent === "UPDATED" || curEvent === "DELETED") {
+                  handlers.onDelta(parsed as WatchDeltaEvent);
+                }
+              } catch {
+                // Ignore malformed SSE frame.
+              }
+            }
+            curEvent = "";
+            curData = "";
+          } else if (line.startsWith("event:")) {
+            curEvent = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            curData += (curData ? "\n" : "") + line.slice(5).trim();
+          }
+          idx = buf.indexOf("\n");
+        }
+      }
+    } catch (e) {
+      if ((e as Error).name !== "AbortError") {
+        handlers.onError?.(e as Error);
+      }
+    }
+  })();
+  return ctrl;
 }

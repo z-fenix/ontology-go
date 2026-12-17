@@ -8,6 +8,7 @@ import {
   MapPin,
   Play,
   Plus,
+  Radio,
   Search,
   Sparkles,
   Table2,
@@ -25,6 +26,7 @@ import {
   searchByMode,
   searchObjects,
   validateAction,
+  watchObjectSetStream,
   type SessionConfig,
 } from "../api";
 import { GeoMapCanvas, type GeoMapMarker, type GeoSpatialQuery } from "../components/GeoMapCanvas";
@@ -180,6 +182,35 @@ function enumOptionsForParam(param: ActionParam, ontology: CompiledOntology): st
   return undefined;
 }
 
+function evalVisibleWhen(expr: string | undefined, values: Record<string, string>, act: ActionType): boolean {
+  if (!expr || !expr.trim()) return true;
+  const m = expr.trim().match(/^([a-zA-Z_][a-zA-Z0-9_]*)\s*(<=|>=|==|!=|<|>)\s*(.+)$/);
+  if (!m) return true;
+  const [, field, op, rawRight] = m;
+  const param = act.parameters?.[field];
+  const rawLeft = values[field] !== undefined && values[field] !== "" ? values[field] : param?.default !== undefined ? String(param.default) : "";
+  const rightClean = rawRight.trim().replace(/^["']|["']$/g, "");
+  const leftNum = Number(rawLeft);
+  const rightNum = Number(rightClean);
+  const numeric = rawLeft !== "" && !Number.isNaN(leftNum) && !Number.isNaN(rightNum);
+  switch (op) {
+    case "<=":
+      return numeric ? leftNum <= rightNum : rawLeft <= rightClean;
+    case ">=":
+      return numeric ? leftNum >= rightNum : rawLeft >= rightClean;
+    case "<":
+      return numeric ? leftNum < rightNum : rawLeft < rightClean;
+    case ">":
+      return numeric ? leftNum > rightNum : rawLeft > rightClean;
+    case "==":
+      return numeric ? leftNum === rightNum : rawLeft === rightClean;
+    case "!=":
+      return numeric ? leftNum !== rightNum : rawLeft !== rightClean;
+    default:
+      return true;
+  }
+}
+
 const CHART_COLORS = ["#2563eb", "#059669", "#d97706", "#4f46e5", "#e11d48", "#0284c7", "#64748b"];
 
 export function ObjectExplorerView({ ontology, session, initialObjectType, onOpenInVertex }: ObjectExplorerViewProps) {
@@ -269,6 +300,77 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
   const [actionParams, setActionParams] = useState<Record<string, string>>({});
   const [actionBusy, setActionBusy] = useState(false);
   const [actionMsg, setActionMsg] = useState<{ tone: "success" | "danger" | "warning"; text: string } | null>(null);
+  const [paramOptions, setParamOptions] = useState<Record<string, Array<{ value: string; label: string }>>>({});
+
+  // Live ObjectSet SSE Watch state
+  const [liveWatch, setLiveWatch] = useState(false);
+  const [watchConnected, setWatchConnected] = useState(false);
+  const [watchEventsCount, setWatchEventsCount] = useState(0);
+
+  useEffect(() => {
+    if (!liveWatch || !currentOT || currentOT.virtual) {
+      setWatchConnected(false);
+      return;
+    }
+    const where = buildWhereClause(pills, spatialQuery, geoField, currentOT.properties ?? {});
+    const objectSet: Record<string, unknown> = where
+      ? { filter: { from: { base: { objectType: currentOT.apiName } }, where } }
+      : { base: { objectType: currentOT.apiName } };
+    const ctrl = watchObjectSetStream(session, objectSet, {
+      onReady: () => setWatchConnected(true),
+      onDelta: (ev) => {
+        setWatchEventsCount((n) => n + 1);
+        setRows((prev) => {
+          if (ev.op === "DELETED") {
+            return prev.filter((r) => r.pk !== ev.pk);
+          }
+          if (!ev.object) return prev;
+          const idx = prev.findIndex((r) => r.pk === ev.pk);
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = ev.object;
+            return next;
+          }
+          return [ev.object, ...prev];
+        });
+      },
+      onError: () => setWatchConnected(false),
+    });
+    return () => {
+      ctrl.abort();
+      setWatchConnected(false);
+    };
+  }, [liveWatch, currentOT, pills, spatialQuery, geoField, session]);
+
+  useEffect(() => {
+    const act = chosenAction ? ontology.actionTypes[chosenAction] : undefined;
+    if (!act) return;
+    const withOpts = Object.values(act.parameters ?? {}).filter((p) => p.optionsFrom?.objectType);
+    if (withOpts.length === 0) return;
+    let cancelled = false;
+    void (async () => {
+      const next: Record<string, Array<{ value: string; label: string }>> = {};
+      for (const p of withOpts) {
+        const of = p.optionsFrom!;
+        try {
+          const page = await searchObjects(session, of.objectType, { pageSize: 50 });
+          const targetOT = ontology.objectTypes[of.objectType];
+          const valKey = of.valueField || targetOT?.primaryKey || "";
+          const lblKey = of.labelField || targetOT?.titleProperty || valKey;
+          next[p.apiName] = page.data.map((o) => ({
+            value: valKey === targetOT?.primaryKey ? o.pk : String(o.properties[valKey] ?? o.pk),
+            label: String(o.properties[lblKey] ?? o.pk),
+          }));
+        } catch {
+          // Fallback to manual text input on lookup failure.
+        }
+      }
+      if (!cancelled) setParamOptions(next);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [chosenAction, ontology, session]);
 
   useEffect(() => {
     setPills([]);
@@ -414,7 +516,8 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
     for (const [k, p] of Object.entries(act.parameters ?? {})) {
       const raw = form[k];
       if (raw === undefined || raw === "") continue;
-      payload[k] = p.type.kind === "scalar" ? coerceFilterVal(raw, p.type.base) : raw;
+      const isPrim = p.type.kind === "primitive" || p.type.kind === "scalar";
+      payload[k] = isPrim ? coerceFilterVal(raw, p.type.base) : raw;
     }
     return payload;
   };
@@ -429,21 +532,25 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
       const payload = buildPayloadFromForm(act, actionParams);
       const res = mode === "validate" ? await validateAction(session, chosenAction, payload) : await applyAction(session, chosenAction, payload);
       const createdPks = (res.edits?.created ?? []).map((c) => `${c.type}/${c.pk}`).join(", ");
+      const isPendingApproval = res.status === "PENDING_APPROVAL";
       setActionMsg({
-        tone: "success",
-        text:
-          mode === "validate"
+        tone: isPendingApproval ? "warning" : "success",
+        text: isPendingApproval
+          ? locale === "en-US"
+            ? `Queued for multi-stage approval (${res.approvalId || res.approvalRid}). Open Graph & Sandbox → Approvals to review.`
+            : `已命中多级审批策略并挂起（审批单 ${res.approvalId || res.approvalRid}），请前往「关系图谱与沙箱 → 动作审批」审批。`
+          : mode === "validate"
             ? t("explorer.validatePassed", { status: res.status })
             : createdPks
               ? t("explorer.actionSuccessCreated", { pks: createdPks })
               : t("explorer.actionApplied", { id: res.actionRid || res.status }),
       });
       if (mode === "apply") {
-        toast(t("explorer.actionSuccess"), {
-          tone: "success",
-          detail: createdPks || `${resolveLabel(act, locale, chosenAction)} → ${res.status}`,
+        toast(isPendingApproval ? (locale === "en-US" ? "Action Pending Approval" : "动作已进入多级审批") : t("explorer.actionSuccess"), {
+          tone: isPendingApproval ? "warning" : "success",
+          detail: isPendingApproval ? res.approvalId || res.approvalRid : createdPks || `${resolveLabel(act, locale, chosenAction)} → ${res.status}`,
         });
-        void fetchObjects();
+        if (!isPendingApproval) void fetchObjects();
       }
     } catch (e) {
       setActionMsg({ tone: "danger", text: translateApiError(e, t) });
@@ -575,9 +682,27 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
             ]}
           />
           {viewMode === "table" && (
-            <Button size="sm" onClick={() => setCompact((c) => !c)}>
-              {t("explorer.densityLabel")}: {compact ? t("explorer.densityCompact") : t("explorer.densityComfortable")}
-            </Button>
+            <>
+              {!currentOT.virtual && (
+                <Button
+                  size="sm"
+                  variant={liveWatch ? "primary" : "default"}
+                  icon={<Radio size={13} />}
+                  onClick={() => setLiveWatch((w) => !w)}
+                  title={locale === "en-US" ? "Live ObjectSet SSE Watch" : "开启 ObjectSet SSE 实时变更推送"}
+                >
+                  {locale === "en-US" ? "Live SSE" : "实时订阅"}
+                  {liveWatch && (
+                    <span className="ml-1 font-mono-num text-[10.5px]">
+                      {watchConnected ? `● ${watchEventsCount}` : "..."}
+                    </span>
+                  )}
+                </Button>
+              )}
+              <Button size="sm" onClick={() => setCompact((c) => !c)}>
+                {t("explorer.densityLabel")}: {compact ? t("explorer.densityCompact") : t("explorer.densityComfortable")}
+              </Button>
+            </>
           )}
         </div>
       </div>
@@ -1129,17 +1254,37 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
                             items.map((item) => (
                               <div
                                 key={item.rid || item.pk}
-                                className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[12px]"
+                                className="flex flex-col gap-1.5 rounded-md border px-2.5 py-1.5 text-[12px]"
                                 style={{ borderColor: "var(--border-subtle)" }}
                               >
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <Badge tone="blue">{resolveLabel(ontology.objectTypes[item.type], locale, item.type)}</Badge>
-                                  <strong className="font-mono-num truncate">{item.pk}</strong>
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <Badge tone="blue">{resolveLabel(ontology.objectTypes[item.type], locale, item.type)}</Badge>
+                                    <strong className="font-mono-num truncate">{item.pk}</strong>
+                                  </div>
+                                  {onOpenInVertex && (
+                                    <Button size="xs" icon={<ExternalLink size={11} />} onClick={() => onOpenInVertex(item)}>
+                                      {t("explorer.btnGraph")}
+                                    </Button>
+                                  )}
                                 </div>
-                                {onOpenInVertex && (
-                                  <Button size="xs" icon={<ExternalLink size={11} />} onClick={() => onOpenInVertex(item)}>
-                                    {t("explorer.btnGraph")}
-                                  </Button>
+                                {item.linkProperties && Object.keys(item.linkProperties).length > 0 && (
+                                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
+                                    {Object.entries(item.linkProperties).map(([epKey, epVal]) => {
+                                      const epRedacted = (item.__linkRedacted ?? []).includes(epKey);
+                                      const epDef = lt?.properties?.[epKey];
+                                      const epLbl = resolveLabel(epDef, locale, epKey);
+                                      return epRedacted ? (
+                                        <Badge key={epKey} tone="amber">
+                                          <Lock size={9} /> {epLbl}
+                                        </Badge>
+                                      ) : (
+                                        <Badge key={epKey} tone="neutral" mono>
+                                          {epLbl}: {formatCellValue(epVal)}
+                                        </Badge>
+                                      );
+                                    })}
+                                  </div>
                                 )}
                               </div>
                             ))
@@ -1186,16 +1331,30 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
                     {chosenAction && ontology.actionTypes[chosenAction] && (
                       <Card style={{ background: "var(--bg-surface-muted)" }}>
                         <CardBody className="flex flex-col gap-3">
+                          {ontology.actionTypes[chosenAction].approval && ontology.actionTypes[chosenAction].approval!.stages?.length > 0 && (
+                            <Callout tone="info">
+                              {locale === "en-US"
+                                ? `Approval policy active (${ontology.actionTypes[chosenAction].approval!.stages.length} stage(s)${
+                                    ontology.actionTypes[chosenAction].approval!.when ? ` when ${ontology.actionTypes[chosenAction].approval!.when}` : ""
+                                  })`
+                                : `已启用多级审批策略（${ontology.actionTypes[chosenAction].approval!.stages.length} 阶段${
+                                    ontology.actionTypes[chosenAction].approval!.when ? `，触发条件: ${ontology.actionTypes[chosenAction].approval!.when}` : ""
+                                  }）`}
+                            </Callout>
+                          )}
                           {(ontology.actionTypes[chosenAction].paramOrder ?? Object.keys(ontology.actionTypes[chosenAction].parameters ?? {})).map((pk) => {
-                            const p = ontology.actionTypes[chosenAction].parameters[pk];
+                            const actObj = ontology.actionTypes[chosenAction];
+                            const p = actObj.parameters[pk];
                             if (!p) return null;
+                            if (!evalVisibleWhen(p.visibleWhen, actionParams, actObj)) return null;
                             const enumVals = enumOptionsForParam(p, ontology);
+                            const dynamicOpts = paramOptions[pk];
                             return (
                               <div key={pk}>
                                 <FieldLabel required={p.required}>
                                   <span>{resolveLabel(p, locale, p.apiName)}</span>{" "}
                                   <span className="font-mono-num font-normal opacity-70 text-[11px]">
-                                    ({p.type.kind === "scalar" ? p.type.base : p.type.objectType})
+                                    ({p.type.kind === "primitive" || p.type.kind === "scalar" ? p.type.base : p.type.objectType || p.type.interface || p.type.kind})
                                   </span>
                                 </FieldLabel>
                                 {enumVals ? (
@@ -1211,8 +1370,27 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
                                       </option>
                                     ))}
                                   </Select>
+                                ) : dynamicOpts && dynamicOpts.length > 0 ? (
+                                  <Select
+                                    value={actionParams[pk] ?? ""}
+                                    onChange={(e) => setActionParams((prev) => ({ ...prev, [pk]: e.target.value }))}
+                                    className="w-full"
+                                  >
+                                    <option value="">—</option>
+                                    {dynamicOpts.map((opt) => (
+                                      <option key={opt.value} value={opt.value}>
+                                        {opt.label} ({opt.value})
+                                      </option>
+                                    ))}
+                                  </Select>
                                 ) : (
                                   <Input
+                                    type={
+                                      (p.type.kind === "primitive" || p.type.kind === "scalar") &&
+                                      (p.type.base === "integer" || p.type.base === "long" || p.type.base === "double" || p.type.base === "decimal")
+                                        ? "number"
+                                        : "text"
+                                    }
                                     value={actionParams[pk] ?? ""}
                                     onChange={(e) => setActionParams((prev) => ({ ...prev, [pk]: e.target.value }))}
                                     className="w-full font-mono-num"

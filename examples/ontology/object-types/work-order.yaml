@@ -95,3 +95,17 @@ objectType:
     tuples:
       - { relation: aircraft, target: "aircraft:{{tailNumber}}" }
       - { relation: assignee, target: "user:{{technicianId}}" }
+  healthChecks:
+    freshness:
+      maxSyncLagMinutes: 1440
+      severity: WARNING
+    completeness:
+      - property: summary
+        maxNullRatio: 0.05
+        severity: CRITICAL
+    referentialIntegrity:
+      - linkType: aircraftWorkOrders
+        severity: CRITICAL
+    uniqueness:
+      - property: workOrderId
+        severity: CRITICAL

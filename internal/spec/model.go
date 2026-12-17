@@ -404,10 +404,65 @@ type ObjectType struct {
 	// Search configures OpenSearch indexing (Spec 4.2). nil means this type is never indexed.
 	// Vector fields need no entry here: they are ordinary vector(N) properties with derivedFrom
 	// (see TVector) — this only covers full-text.
-	Search    *SearchConfig  `json:"search,omitempty"`
-	Virtual   *VirtualObject `json:"virtual,omitempty"`
-	TableName string         `json:"tableName"`
-	Pos       SourcePos      `json:"-"`
+	Search       *SearchConfig       `json:"search,omitempty"`
+	HealthChecks *HealthChecksConfig `json:"healthChecks,omitempty"`
+	Virtual      *VirtualObject      `json:"virtual,omitempty"`
+	TableName    string              `json:"tableName"`
+	Pos          SourcePos           `json:"-"`
+}
+
+// HealthSeverity classifies the alert severity of a Data Health check.
+type HealthSeverity string
+
+const (
+	HealthSeverityInfo     HealthSeverity = "INFO"
+	HealthSeverityWarning  HealthSeverity = "WARNING"
+	HealthSeverityCritical HealthSeverity = "CRITICAL"
+)
+
+func (s HealthSeverity) Valid() bool {
+	return s == "" || s == HealthSeverityInfo || s == HealthSeverityWarning || s == HealthSeverityCritical
+}
+
+func (s HealthSeverity) Effective() HealthSeverity {
+	if s == "" {
+		return HealthSeverityWarning
+	}
+	return s
+}
+
+// FreshnessCheck verifies that an object type's data has been synced/updated within SLA.
+type FreshnessCheck struct {
+	MaxSyncLagMinutes int            `yaml:"maxSyncLagMinutes" json:"maxSyncLagMinutes"`
+	Severity          HealthSeverity `yaml:"severity,omitempty" json:"severity,omitempty"`
+}
+
+// CompletenessCheck enforces a maximum NULL ratio on a stored property.
+type CompletenessCheck struct {
+	Property     string         `yaml:"property" json:"property"`
+	MaxNullRatio float64        `yaml:"maxNullRatio" json:"maxNullRatio"`
+	Severity     HealthSeverity `yaml:"severity,omitempty" json:"severity,omitempty"`
+}
+
+// RefIntegrityCheck checks that every non-null foreign key points to a live target object.
+type RefIntegrityCheck struct {
+	LinkType string         `yaml:"linkType,omitempty" json:"linkType,omitempty"`
+	Property string         `yaml:"property,omitempty" json:"property,omitempty"`
+	Severity HealthSeverity `yaml:"severity,omitempty" json:"severity,omitempty"`
+}
+
+// UniquenessCheck verifies that a stored property has no duplicate non-null values in a tenant.
+type UniquenessCheck struct {
+	Property string         `yaml:"property" json:"property"`
+	Severity HealthSeverity `yaml:"severity,omitempty" json:"severity,omitempty"`
+}
+
+// HealthChecksConfig declares Data Health checks attached to an ObjectType.
+type HealthChecksConfig struct {
+	Freshness            *FreshnessCheck     `yaml:"freshness,omitempty" json:"freshness,omitempty"`
+	Completeness         []CompletenessCheck `yaml:"completeness,omitempty" json:"completeness,omitempty"`
+	ReferentialIntegrity []RefIntegrityCheck `yaml:"referentialIntegrity,omitempty" json:"referentialIntegrity,omitempty"`
+	Uniqueness           []UniquenessCheck   `yaml:"uniqueness,omitempty" json:"uniqueness,omitempty"`
 }
 
 // SearchConfig turns on OpenSearch indexing for an object type (Spec 4.2).
@@ -464,25 +519,28 @@ type ForeignKey struct {
 
 // JoinTable implements an M:N link.
 type JoinTable struct {
-	Connector  string `yaml:"connector" json:"connector"`
-	Table      string `yaml:"table" json:"table"`
-	FromColumn string `yaml:"fromColumn" json:"fromColumn"`
-	ToColumn   string `yaml:"toColumn" json:"toColumn"`
+	Connector     string            `yaml:"connector" json:"connector"`
+	Table         string            `yaml:"table" json:"table"`
+	FromColumn    string            `yaml:"fromColumn" json:"fromColumn"`
+	ToColumn      string            `yaml:"toColumn" json:"toColumn"`
+	ColumnMapping map[string]string `yaml:"columnMapping,omitempty" json:"columnMapping,omitempty"`
 }
 
 // LinkType is a relationship between two object types.
 type LinkType struct {
-	RID         string       `json:"rid,omitempty"`
-	APIName     string       `json:"apiName"`
-	DisplayName string       `json:"displayName,omitempty"`
-	I18n        I18nMap      `json:"i18n,omitempty"`
-	From        LinkSide     `json:"from"`
-	To          LinkSide     `json:"to"`
-	ForeignKey  *ForeignKey  `json:"foreignKey,omitempty"`
-	JoinTable   *JoinTable   `json:"joinTable,omitempty"`
-	TableName   string       `json:"tableName,omitempty"`
-	Virtual     *VirtualLink `json:"virtual,omitempty"`
-	Pos         SourcePos    `json:"-"`
+	RID           string               `json:"rid,omitempty"`
+	APIName       string               `json:"apiName"`
+	DisplayName   string               `json:"displayName,omitempty"`
+	I18n          I18nMap              `json:"i18n,omitempty"`
+	From          LinkSide             `json:"from"`
+	To            LinkSide             `json:"to"`
+	ForeignKey    *ForeignKey          `json:"foreignKey,omitempty"`
+	JoinTable     *JoinTable           `json:"joinTable,omitempty"`
+	Properties    map[string]*Property `json:"properties,omitempty"`
+	PropertyOrder []string             `json:"propertyOrder,omitempty"`
+	TableName     string               `json:"tableName,omitempty"`
+	Virtual       *VirtualLink         `json:"virtual,omitempty"`
+	Pos           SourcePos            `json:"-"`
 }
 
 // CompiledOntology is the unit stored and distributed by OMS.
@@ -510,6 +568,8 @@ type CompiledOntology struct {
 	FunctionTypes map[string]*FunctionType `json:"functionTypes,omitempty"`
 	// Automations holds event- and schedule-triggered rules (Spec 7.2's Automate).
 	Automations map[string]*AutomationType `json:"automations,omitempty"`
+	// Lineage is the compiler-built static field-level dependency DAG.
+	Lineage *LineageGraph `json:"lineage,omitempty"`
 }
 
 // AutomationTrigger fires an AutomationType either on an object event or on a schedule; exactly

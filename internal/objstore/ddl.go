@@ -183,30 +183,42 @@ func rlsObjectTableDDL(ot *spec.ObjectType) []string {
 	return stmts
 }
 
-func createLinkTable(lt *spec.LinkType) []string {
+func createLinkTable(lt *spec.LinkType) ([]string, error) {
 	_, table := splitTable(LinkTableName(lt))
 	t := tableIdent(LinkTableName(lt))
+	cols := []string{
+		`"_org_id" TEXT NOT NULL DEFAULT 'default'`,
+		`"from_pk" TEXT NOT NULL`,
+		`"to_pk" TEXT NOT NULL`,
+		`"_source" TEXT NOT NULL CHECK ("_source" IN ('DATASOURCE','EDIT'))`,
+		`"_deleted" BOOLEAN NOT NULL DEFAULT false`,
+		`"_updated_at" TIMESTAMPTZ NOT NULL DEFAULT now()`,
+	}
+	for _, pn := range lt.PropertyOrder {
+		p := lt.Properties[pn]
+		if p == nil || !Stored(p) {
+			continue
+		}
+		pgTyp, err := PGType(p.Type)
+		if err != nil {
+			return nil, fmt.Errorf("link %s.%s: %w", lt.APIName, p.APIName, err)
+		}
+		cols = append(cols, fmt.Sprintf("%s %s", ident(ColumnName(p)), pgTyp))
+	}
+	cols = append(cols, `PRIMARY KEY ("_org_id", "from_pk", "to_pk")`)
 	return []string{
-		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
-  "_org_id" TEXT NOT NULL DEFAULT 'default',
-  "from_pk" TEXT NOT NULL,
-  "to_pk" TEXT NOT NULL,
-  "_source" TEXT NOT NULL CHECK ("_source" IN ('DATASOURCE','EDIT')),
-  "_deleted" BOOLEAN NOT NULL DEFAULT false,
-  "_updated_at" TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY ("_org_id", "from_pk", "to_pk")
-)`, t),
+		fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (\n  %s\n)", t, strings.Join(cols, ",\n  ")),
 		fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s (\"_org_id\", %s)", ident(indexName(table, "to_pk")), t, ident("to_pk")),
 		fmt.Sprintf(`ALTER TABLE %s ENABLE ROW LEVEL SECURITY`, t),
 		fmt.Sprintf(`ALTER TABLE %s FORCE ROW LEVEL SECURITY`, t),
 		fmt.Sprintf(`DROP POLICY IF EXISTS tenant_isolation ON %s`, t),
 		fmt.Sprintf(`CREATE POLICY tenant_isolation ON %s USING ("_org_id" = COALESCE(NULLIF(current_setting('app.current_org_id', true), ''), 'default')) WITH CHECK ("_org_id" = COALESCE(NULLIF(current_setting('app.current_org_id', true), ''), 'default'))`, t),
 		fmt.Sprintf(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'onto_tenant_rls') THEN GRANT SELECT, INSERT, UPDATE, DELETE ON %s TO onto_tenant_rls; END IF; END $$`, t),
-	}
+	}, nil
 }
 
-// linkDDL returns foreign-key indexes and many-to-many tables (all idempotent).
-func linkDDL(ont *spec.CompiledOntology) ([]string, error) {
+// linkDDL returns foreign-key indexes and many-to-many tables (all idempotent), plus additive edge-property columns.
+func linkDDL(old, ont *spec.CompiledOntology) ([]string, error) {
 	var stmts []string
 	for _, name := range sortedKeys(ont.LinkTypes) {
 		lt := ont.LinkTypes[name]
@@ -214,7 +226,31 @@ func linkDDL(ont *spec.CompiledOntology) ([]string, error) {
 			continue
 		}
 		if isManyToMany(lt) {
-			stmts = append(stmts, createLinkTable(lt)...)
+			ltStmts, err := createLinkTable(lt)
+			if err != nil {
+				return nil, err
+			}
+			stmts = append(stmts, ltStmts...)
+			// Ensure newly added edge properties are added to existing join tables cleanly.
+			t := tableIdent(LinkTableName(lt))
+			var prev *spec.LinkType
+			if old != nil {
+				prev = old.LinkTypes[name]
+			}
+			for _, pn := range lt.PropertyOrder {
+				p := lt.Properties[pn]
+				if p == nil || !Stored(p) {
+					continue
+				}
+				if prev != nil && prev.Properties[pn] != nil {
+					continue
+				}
+				pgTyp, err := PGType(p.Type)
+				if err != nil {
+					return nil, fmt.Errorf("link %s.%s: %w", lt.APIName, p.APIName, err)
+				}
+				stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s", t, ident(ColumnName(p)), pgTyp))
+			}
 			continue
 		}
 		if lt.ForeignKey == nil {
@@ -363,7 +399,7 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 			stmts = append(stmts, rlsObjectTableDDL(ot)...)
 		}
 	}
-	links, err := linkDDL(new)
+	links, err := linkDDL(old, new)
 	if err != nil {
 		return nil, err
 	}

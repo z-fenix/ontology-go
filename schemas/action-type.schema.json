@@ -123,6 +123,9 @@
             }
           }
         },
+        "approval": {
+          "$ref": "action-type.schema.json#/$defs/approval"
+        },
         "ai": {
           "type": "object",
           "additionalProperties": false,
@@ -182,6 +185,110 @@
         },
         "constraints": {
           "$ref": "common.schema.json#/$defs/constraints"
+        },
+        "visibleWhen": {
+          "type": "string",
+          "description": "CEL boolean expression controlling dynamic form visibility (AT013)."
+        },
+        "optionsFrom": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "objectType"
+          ],
+          "properties": {
+            "objectType": {
+              "$ref": "common.schema.json#/$defs/typeName"
+            },
+            "valueField": {
+              "$ref": "common.schema.json#/$defs/memberName"
+            },
+            "labelField": {
+              "$ref": "common.schema.json#/$defs/memberName"
+            },
+            "filter": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "common.schema.json#/$defs/memberName"
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "approval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stages"
+      ],
+      "properties": {
+        "when": {
+          "type": "string",
+          "description": "Optional CEL boolean trigger condition (defaults to always require approval when omitted)."
+        },
+        "stages": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "displayName": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "ANY",
+                  "ALL"
+                ]
+              },
+              "requiredApprovals": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "approverGroups": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "approverRelation": {
+                "type": "string",
+                "minLength": 1
+              },
+              "timeoutMinutes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "onTimeout": {
+                "type": "string",
+                "enum": [
+                  "EXPIRE",
+                  "ESCALATE"
+                ]
+              },
+              "escalateToGroups": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -264,6 +371,47 @@
             },
             "to": {
               "$ref": "common.schema.json#/$defs/template"
+            },
+            "set": {
+              "type": "object",
+              "description": "Optional edge property values for joinTable link types.",
+              "propertyNames": {
+                "$ref": "common.schema.json#/$defs/memberName"
+              },
+              "additionalProperties": {
+                "$ref": "common.schema.json#/$defs/literal"
+              }
+            }
+          }
+        },
+        "updateLink": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "linkType",
+            "from",
+            "to",
+            "set"
+          ],
+          "properties": {
+            "linkType": {
+              "$ref": "common.schema.json#/$defs/memberName"
+            },
+            "from": {
+              "$ref": "common.schema.json#/$defs/template"
+            },
+            "to": {
+              "$ref": "common.schema.json#/$defs/template"
+            },
+            "set": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {
+                "$ref": "common.schema.json#/$defs/memberName"
+              },
+              "additionalProperties": {
+                "$ref": "common.schema.json#/$defs/literal"
+              }
             }
           }
         },

@@ -46,9 +46,11 @@ type ApplyRequest struct {
 	OntologyVersion *int64
 	IdempotencyKey  string
 	ScenarioID      string
-	Actor           Actor
-	Mode            Mode
-	CausalDepth     int
+	Actor                    Actor
+	Mode                     Mode
+	CausalDepth              int
+	BypassApproval           bool
+	ExpectedBaselineVersions map[string]int64
 }
 
 // CriterionResult is the outcome of one submission criterion.
@@ -72,10 +74,11 @@ type RefJSON struct {
 
 // LinkJSON is a link edit in API responses.
 type LinkJSON struct {
-	Op       string  `json:"op"`
-	LinkType string  `json:"linkType"`
-	From     RefJSON `json:"from"`
-	To       RefJSON `json:"to"`
+	Op         string         `json:"op"`
+	LinkType   string         `json:"linkType"`
+	From       RefJSON        `json:"from"`
+	To         RefJSON        `json:"to"`
+	Properties map[string]any `json:"properties,omitempty"`
 }
 
 // EditSummary lists what an action changed.
@@ -89,6 +92,9 @@ type EditSummary struct {
 // ApplyResult is returned to clients and stored in action_run.result.
 type ApplyResult struct {
 	ActionRID        string            `json:"actionRid,omitempty"`
+	ApprovalID       string            `json:"approvalId,omitempty"`
+	ApprovalRID      string            `json:"approvalRid,omitempty"`
+	CurrentStage     int               `json:"currentStage,omitempty"`
 	ScenarioID       string            `json:"scenarioId,omitempty"`
 	Status           string            `json:"status"`
 	OntologyVersion  int64             `json:"ontologyVersion"`

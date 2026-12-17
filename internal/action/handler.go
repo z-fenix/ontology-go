@@ -95,6 +95,10 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/actionRuns", wrap(h.listRuns))
 		r.Get("/actionRuns/{rid}", wrap(h.getRun))
 		r.Get("/actionRuns/{rid}/edits", wrap(h.getRunEdits))
+		r.Get("/approvals", wrap(h.listApprovals))
+		r.Get("/approvals/{id}", wrap(h.getApproval))
+		r.Post("/approvals/{id}/approve", wrap(h.approveRequest))
+		r.Post("/approvals/{id}/reject", wrap(h.rejectRequest))
 		r.Post("/scenarios", wrap(h.createScenario))
 		r.Get("/scenarios", wrap(h.listScenarios))
 		r.Get("/scenarios/{scenarioId}", wrap(h.getScenario))
@@ -227,7 +231,11 @@ func (h *Handler) run(mode Mode) http.HandlerFunc {
 			httpx.WriteError(w, r, err)
 			return
 		}
-		httpx.WriteJSON(w, http.StatusOK, res)
+		status := http.StatusOK
+		if res != nil && res.Status == StatusPendingApproval {
+			status = http.StatusAccepted
+		}
+		httpx.WriteJSON(w, status, res)
 	}
 }
 

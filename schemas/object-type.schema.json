@@ -112,6 +112,9 @@
     "search": {
      "$ref": "object-type.schema.json#/$defs/search"
     },
+    "healthChecks": {
+     "$ref": "object-type.schema.json#/$defs/healthChecks"
+    },
     "implements": {
      "description": "Interface types (Spec 7.2) this object type satisfies; every interface property must exist here with the same type, and required if the interface requires it (IM001, IM002).",
      "type": "array",
@@ -140,6 +143,97 @@
     },
     "analyzer": {
      "type": "string"
+    }
+   }
+  },
+  "healthSeverity": {
+   "type": "string",
+   "enum": [
+    "INFO",
+    "WARNING",
+    "CRITICAL"
+   ]
+  },
+  "healthChecks": {
+   "description": "Declarative Data Health quality checks evaluated after sync or on schedule (HC001-HC004).",
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "freshness": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "maxSyncLagMinutes"
+     ],
+     "properties": {
+      "maxSyncLagMinutes": {
+       "type": "integer",
+       "minimum": 1
+      },
+      "severity": {
+       "$ref": "object-type.schema.json#/$defs/healthSeverity"
+      }
+     }
+    },
+    "completeness": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "property",
+       "maxNullRatio"
+      ],
+      "properties": {
+       "property": {
+        "$ref": "common.schema.json#/$defs/memberName"
+       },
+       "maxNullRatio": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+       },
+       "severity": {
+        "$ref": "object-type.schema.json#/$defs/healthSeverity"
+       }
+      }
+     }
+    },
+    "referentialIntegrity": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "linkType": {
+        "$ref": "common.schema.json#/$defs/memberName"
+       },
+       "property": {
+        "$ref": "common.schema.json#/$defs/memberName"
+       },
+       "severity": {
+        "$ref": "object-type.schema.json#/$defs/healthSeverity"
+       }
+      }
+     }
+    },
+    "uniqueness": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "property"
+      ],
+      "properties": {
+       "property": {
+        "$ref": "common.schema.json#/$defs/memberName"
+       },
+       "severity": {
+        "$ref": "object-type.schema.json#/$defs/healthSeverity"
+       }
+      }
+     }
     }
    }
   },

@@ -155,8 +155,16 @@ func (m *memOverlayStore) Links(ctx context.Context, ont *spec.CompiledOntology,
 		return objstore.OverlaySlice(base, m.ov, n.Target), nil
 	}
 	pks := map[string]bool{}
+	edgeProps := map[string]map[string]any{}
 	for _, o := range base {
 		pks[o.Ref.PK] = true
+		if len(o.EdgeProps) > 0 {
+			cp := make(map[string]any, len(o.EdgeProps))
+			for k, v := range o.EdgeProps {
+				cp[k] = v
+			}
+			edgeProps[o.Ref.PK] = cp
+		}
 	}
 	for _, lov := range lovs {
 		self, other := lov.FromPK, lov.ToPK
@@ -166,10 +174,22 @@ func (m *memOverlayStore) Links(ctx context.Context, ont *spec.CompiledOntology,
 		if self != from.PK {
 			continue
 		}
-		if lov.Op == objstore.OpLink {
+		switch lov.Op {
+		case objstore.OpLink, objstore.OpUpdateLink:
 			pks[other] = true
-		} else {
+			if len(lov.Props) > 0 {
+				cur := edgeProps[other]
+				if cur == nil {
+					cur = map[string]any{}
+				}
+				for k, v := range lov.Props {
+					cur[k] = v
+				}
+				edgeProps[other] = cur
+			}
+		default:
 			delete(pks, other)
+			delete(edgeProps, other)
 		}
 	}
 	var refs []objstore.ObjectRef
@@ -187,6 +207,11 @@ func (m *memOverlayStore) Links(ctx context.Context, ont *spec.CompiledOntology,
 	var out []*objstore.Object
 	for _, r := range refs {
 		if o := found[r]; o != nil {
+			if ep := edgeProps[r.PK]; len(ep) > 0 {
+				cp := *o
+				cp.EdgeProps = ep
+				o = &cp
+			}
 			out = append(out, o)
 		}
 	}

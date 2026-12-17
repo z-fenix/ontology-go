@@ -22,18 +22,47 @@ type ParamType struct {
 	Interface string `json:"interface,omitempty"`
 }
 
+// ParamOptionsFrom declares cascading object-set dropdown options for an ActionParam.
+type ParamOptionsFrom struct {
+	ObjectType string            `yaml:"objectType" json:"objectType"`
+	ValueField string            `yaml:"valueField,omitempty" json:"valueField,omitempty"`
+	LabelField string            `yaml:"labelField,omitempty" json:"labelField,omitempty"`
+	Filter     map[string]string `yaml:"filter,omitempty" json:"filter,omitempty"`
+}
+
 // ActionParam is a declared action parameter.
 type ActionParam struct {
-	APIName     string      `json:"apiName"`
-	DisplayName string      `json:"displayName,omitempty"`
-	Description string      `json:"description,omitempty"`
-	I18n        I18nMap     `json:"i18n,omitempty"`
-	Type        ParamType   `json:"type"`
-	Required    bool        `json:"required"`
-	Default     any         `json:"default,omitempty"`
-	ValueType   string      `json:"valueType,omitempty"`
-	Constraints Constraints `json:"constraints"`
-	Pos         SourcePos   `json:"-"`
+	APIName     string            `json:"apiName"`
+	DisplayName string            `json:"displayName,omitempty"`
+	Description string            `json:"description,omitempty"`
+	I18n        I18nMap           `json:"i18n,omitempty"`
+	Type        ParamType         `json:"type"`
+	Required    bool              `json:"required"`
+	Default     any               `json:"default,omitempty"`
+	ValueType   string            `json:"valueType,omitempty"`
+	Constraints Constraints       `json:"constraints"`
+	VisibleWhen string            `json:"visibleWhen,omitempty"`
+	OptionsFrom *ParamOptionsFrom `json:"optionsFrom,omitempty"`
+	Pos         SourcePos         `json:"-"`
+}
+
+// ApprovalStage configures one stage in a native multi-stage Action approval workflow.
+type ApprovalStage struct {
+	Name              string   `yaml:"name" json:"name"`
+	DisplayName       string   `yaml:"displayName,omitempty" json:"displayName,omitempty"`
+	Mode              string   `yaml:"mode,omitempty" json:"mode,omitempty"` // ANY (default) | ALL
+	RequiredApprovals int      `yaml:"requiredApprovals,omitempty" json:"requiredApprovals,omitempty"`
+	ApproverGroups    []string `yaml:"approverGroups,omitempty" json:"approverGroups,omitempty"`
+	ApproverRelation  string   `yaml:"approverRelation,omitempty" json:"approverRelation,omitempty"`
+	TimeoutMinutes    int      `yaml:"timeoutMinutes,omitempty" json:"timeoutMinutes,omitempty"`
+	OnTimeout         string   `yaml:"onTimeout,omitempty" json:"onTimeout,omitempty"` // EXPIRE (default) | ESCALATE
+	EscalateToGroups  []string `yaml:"escalateToGroups,omitempty" json:"escalateToGroups,omitempty"`
+}
+
+// ActionApproval declares an optional multi-stage approval policy on an ActionType.
+type ActionApproval struct {
+	When   string          `yaml:"when,omitempty" json:"when,omitempty"`
+	Stages []ApprovalStage `yaml:"stages" json:"stages"`
 }
 
 // Criterion is a submission precondition (CEL expression returning bool).
@@ -46,11 +75,12 @@ type Criterion struct {
 type RuleKind string
 
 const (
-	RuleCreate RuleKind = "createObject"
-	RuleModify RuleKind = "modifyObject"
-	RuleDelete RuleKind = "deleteObject"
-	RuleLink   RuleKind = "addLink"
-	RuleUnlink RuleKind = "removeLink"
+	RuleCreate     RuleKind = "createObject"
+	RuleModify     RuleKind = "modifyObject"
+	RuleDelete     RuleKind = "deleteObject"
+	RuleLink       RuleKind = "addLink"
+	RuleUnlink     RuleKind = "removeLink"
+	RuleUpdateLink RuleKind = "updateLink"
 )
 
 // Rule is one built-in edit within an action type.
@@ -117,6 +147,7 @@ type ActionType struct {
 	Function           *ActionFunction         `json:"function,omitempty"`
 	SideEffects        []SideEffect            `json:"sideEffects,omitempty"`
 	Permission         *ActionPermission       `json:"permission,omitempty"`
+	Approval           *ActionApproval         `json:"approval,omitempty"`
 	AI                 ActionAI                `json:"ai"`
 	// ActionLog synthesizes a zero-copy virtual [<Action>Log] ObjectType and ActionLog interface
 	// backed directly by edits.action_run / edits.object_edit.

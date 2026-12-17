@@ -343,6 +343,20 @@ func (ix *Indexer) SyncAll(ctx context.Context, ont *spec.CompiledOntology, forc
 				Stats: objstore.SyncStats{Inserted: sr.Indexed, Deleted: sr.Deleted}, Error: sr.Error})
 		}
 	}
+	if ix.DB != nil {
+		hasHealth := false
+		for _, ot := range ont.ObjectTypes {
+			if ot != nil && ot.HealthChecks != nil {
+				hasHealth = true
+				break
+			}
+		}
+		if hasHealth {
+			if _, err := NewHealthEvaluator(ix.DB).RunOntology(ctx, ont, ""); err != nil {
+				slog.WarnContext(ctx, "indexer: health check sweep failed", "ontology", ont.APIName, "err", err)
+			}
+		}
+	}
 	return out
 }
 

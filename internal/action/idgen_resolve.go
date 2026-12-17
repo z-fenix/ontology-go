@@ -325,7 +325,7 @@ func promoteDraftEdits(ctx context.Context, tx pgx.Tx, ont *spec.CompiledOntolog
 	for i := range edits {
 		ed := &edits[i]
 		switch ed.Op {
-		case objstore.OpLink, objstore.OpUnlink:
+		case objstore.OpLink, objstore.OpUpdateLink, objstore.OpUnlink:
 			if newFrom, ok := pkByType[ed.Ref.Type][ed.Ref.PK]; ok {
 				ed.Ref.PK = newFrom
 			}

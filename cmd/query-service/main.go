@@ -153,6 +153,8 @@ func main() {
 	go rtReg.Watch(ctx, pgConnect)
 
 	qFuncs := query.NewQueryFunctionRegistry()
+	outboxWatcher := query.NewPGOutboxWatcher(pool, pgConnect)
+	go outboxWatcher.Run(ctx)
 
 	h := &query.Handler{
 		Service: &query.Service{
@@ -166,6 +168,7 @@ func main() {
 			AuditGroups:     auditGroups,
 			ApproverGroups:  approverGroups,
 			ObjectSets:      &query.PGObjectSetStore{DB: pool},
+			Outbox:          outboxWatcher,
 			OpenSearch:      searchClient(),
 			Embedder:        searchEmbedder(),
 			Attachments:     attMgr,

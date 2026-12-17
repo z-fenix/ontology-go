@@ -75,10 +75,11 @@ type ScenarioObjectOverlay struct {
 
 // ScenarioLinkOverlay captures one simulated M:N link edit in a Copy-on-Write Scenario sandbox.
 type ScenarioLinkOverlay struct {
-	LinkType string `json:"linkType"`
-	FromPK   string `json:"fromPk"`
-	ToPK     string `json:"toPk"`
-	Op       EditOp `json:"op"` // LINK | UNLINK
+	LinkType string         `json:"linkType"`
+	FromPK   string         `json:"fromPk"`
+	ToPK     string         `json:"toPk"`
+	Op       EditOp         `json:"op"` // LINK | UPDATE_LINK | UNLINK
+	Props    map[string]any `json:"props,omitempty"`
 }
 
 // ScenarioOverlay holds all Copy-on-Write object and link overlays for one Scenario.
@@ -417,7 +418,7 @@ func FoldScenarioEdits(ont *spec.CompiledOntology, prev *ScenarioOverlay, edits 
 			}
 			dirtyObjKeys[ed.Ref] = true
 
-		case OpLink, OpUnlink:
+		case OpLink, OpUpdateLink, OpUnlink:
 			lt := ont.LinkTypes[ed.LinkType]
 			if lt == nil {
 				return nil, nil, nil, fmt.Errorf("%w: link type %q", ErrUnknownType, ed.LinkType)
@@ -428,11 +429,22 @@ func FoldScenarioEdits(ont *spec.CompiledOntology, prev *ScenarioOverlay, edits 
 					FromPK:   ed.Ref.PK,
 					ToPK:     ed.Target.PK,
 					Op:       ed.Op,
+					Props:    cloneProps(ed.Changes),
 				}
 				list := next.Links[ed.LinkType]
 				replaced := false
 				for i := range list {
 					if list[i].FromPK == lov.FromPK && list[i].ToPK == lov.ToPK {
+						if lov.Op == OpUpdateLink && list[i].Op != OpUnlink {
+							merged := cloneProps(list[i].Props)
+							if merged == nil {
+								merged = map[string]any{}
+							}
+							for k, v := range lov.Props {
+								merged[k] = v
+							}
+							lov.Props = merged
+						}
 						list[i] = lov
 						replaced = true
 						break
@@ -761,7 +773,7 @@ func (s *PGScenarioStore) GetScenario(ctx context.Context, ontology, scenarioID 
 	}
 
 	lrows, err := s.DB.Query(ctx, `
-		SELECT link_type, from_pk, to_pk, op
+		SELECT link_type, from_pk, to_pk, op, props
 		FROM edits.scenario_link_overlay
 		WHERE org_id = $1 AND scenario_id = $2
 		ORDER BY link_type, from_pk, to_pk`, orgID, scenarioID)
@@ -771,11 +783,15 @@ func (s *PGScenarioStore) GetScenario(ctx context.Context, ontology, scenarioID 
 	for lrows.Next() {
 		var item ScenarioLinkOverlay
 		var opStr string
-		if err := lrows.Scan(&item.LinkType, &item.FromPK, &item.ToPK, &opStr); err != nil {
+		var propsRaw []byte
+		if err := lrows.Scan(&item.LinkType, &item.FromPK, &item.ToPK, &opStr, &propsRaw); err != nil {
 			lrows.Close()
 			return nil, err
 		}
 		item.Op = EditOp(opStr)
+		if len(propsRaw) > 0 && string(propsRaw) != "{}" && string(propsRaw) != "null" {
+			_ = json.Unmarshal(propsRaw, &item.Props)
+		}
 		ov.Links[item.LinkType] = append(ov.Links[item.LinkType], item)
 	}
 	lrows.Close()
@@ -862,12 +878,16 @@ func (s *PGScenarioStore) AppendScenarioAction(ctx context.Context, ontology, sc
 	}
 
 	for _, lov := range linkOverlays {
+		propsJSON, _ := json.Marshal(lov.Props)
+		if len(propsJSON) == 0 || string(propsJSON) == "null" {
+			propsJSON = []byte("{}")
+		}
 		_, err = tx.Exec(ctx, `
-			INSERT INTO edits.scenario_link_overlay (org_id, scenario_id, link_type, from_pk, to_pk, op, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, now())
+			INSERT INTO edits.scenario_link_overlay (org_id, scenario_id, link_type, from_pk, to_pk, op, props, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, now())
 			ON CONFLICT (scenario_id, link_type, from_pk, to_pk) DO UPDATE SET
-				op = EXCLUDED.op, updated_at = now()`,
-			orgID, scenarioID, lov.LinkType, lov.FromPK, lov.ToPK, string(lov.Op))
+				op = EXCLUDED.op, props = EXCLUDED.props, updated_at = now()`,
+			orgID, scenarioID, lov.LinkType, lov.FromPK, lov.ToPK, string(lov.Op), string(propsJSON))
 		if err != nil {
 			return nil, err
 		}

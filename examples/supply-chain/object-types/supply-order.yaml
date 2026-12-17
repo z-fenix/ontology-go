@@ -75,3 +75,14 @@ objectType:
     connector: erp_db
     table: public.sc_orders
     conflictStrategy: APPLY_USER_EDITS
+  healthChecks:
+    freshness:
+      maxSyncLagMinutes: 1440
+      severity: WARNING
+    completeness:
+      - property: customerName
+        maxNullRatio: 0.05
+        severity: CRITICAL
+    uniqueness:
+      - property: orderNumber
+        severity: CRITICAL

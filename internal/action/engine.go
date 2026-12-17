@@ -64,6 +64,10 @@ type Engine struct {
 	Clearances authz.Clearances
 	// CodeGen allocates business codes / serial numbers and supports CoW draft promotion.
 	CodeGen *idgen.Engine
+	// Approvals stores native multi-stage Action approval requests (edits.approval_request).
+	Approvals ApprovalStore
+	// Now overrides time.Now for deterministic approval timeout tests.
+	Now func() time.Time
 
 	celMu    sync.RWMutex
 	celCache map[string]*compiledActionExpr
@@ -407,6 +411,32 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 	if scenarioRec != nil {
 		return e.applyToScenario(baseCtx, ont, at, req, scenarioRec, val, edits, effects)
 	}
+	// 10a. Native multi-stage Action approval gate (when action declares approval policy and not yet approved).
+	if !req.BypassApproval && at.Approval != nil && len(at.Approval.Stages) > 0 {
+		need, aerr := e.shouldRequireApproval(ont, at, vars)
+		if aerr != nil {
+			return nil, aerr
+		}
+		if need {
+			return e.createApprovalRequest(ctx, ont, at, req, val, edits, objs)
+		}
+	}
+	// 10b. When executing a final-approved request, enforce optimistic baseline version match.
+	if len(req.ExpectedBaselineVersions) > 0 {
+		for ref, o := range objs {
+			if exp, ok := req.ExpectedBaselineVersions[ref.Type+":"+ref.PK]; ok && o != nil && o.Version != exp {
+				return nil, apperr.Conflict("APPROVAL_VERSION_CONFLICT",
+					"object %s changed from version %d to %d while awaiting approval", ref, exp, o.Version)
+			}
+		}
+		for i := range edits {
+			k := edits[i].Ref.Type + ":" + edits[i].Ref.PK
+			if exp, ok := req.ExpectedBaselineVersions[k]; ok && edits[i].ExpectedVersion > 0 && edits[i].ExpectedVersion != exp {
+				return nil, apperr.Conflict("APPROVAL_VERSION_CONFLICT",
+					"object %s changed from version %d to %d while awaiting approval", edits[i].Ref, exp, edits[i].ExpectedVersion)
+			}
+		}
+	}
 	writeback := hasWriteback(at)
 	if writeback && e.Dispatcher == nil {
 		return nil, apperr.New(http.StatusNotImplemented, "WRITEBACK_NOT_SUPPORTED",
@@ -553,7 +583,7 @@ func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, edi
 	var missing []objstore.ObjectRef
 	for _, ed := range edits {
 		touched[ed.Ref] = true
-		if ed.Op == objstore.OpLink || ed.Op == objstore.OpUnlink {
+		if ed.Op == objstore.OpLink || ed.Op == objstore.OpUpdateLink || ed.Op == objstore.OpUnlink {
 			touched[ed.Target] = true
 		}
 		if ed.Op == objstore.OpModify || ed.Op == objstore.OpDelete {
@@ -607,9 +637,26 @@ func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, edi
 	state := map[objstore.ObjectRef]map[string]any{}
 	before := map[objstore.ObjectRef]map[string]any{}
 	for _, ed := range edits {
-		if ed.Op == objstore.OpLink || ed.Op == objstore.OpUnlink {
-			if _, ok := ont.LinkTypes[ed.LinkType]; !ok {
+		if ed.Op == objstore.OpLink || ed.Op == objstore.OpUpdateLink || ed.Op == objstore.OpUnlink {
+			lt, ok := ont.LinkTypes[ed.LinkType]
+			if !ok {
 				return nil, fail("unknown link type %q", ed.LinkType)
+			}
+			if ed.Op == objstore.OpUpdateLink && lt.JoinTable == nil {
+				return nil, fail("UPDATE_LINK is only supported on joinTable link types (%s uses foreignKey)", ed.LinkType)
+			}
+			for prop, v := range ed.Changes {
+				p := lt.Properties[prop]
+				if p == nil {
+					return nil, fail("link %s: unknown edge property %q", ed.LinkType, prop)
+				}
+				if !authz.PropertyPermittedByMarkings(p, actor.Markings) {
+					return nil, apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
+						"edge property %s.%s requires markings not held by caller", lt.APIName, prop)
+				}
+				if err := checkProperty(ont, p, v); err != nil {
+					return nil, fail("link %s.%s: %v", lt.APIName, prop, err)
+				}
 			}
 			continue
 		}
@@ -748,7 +795,7 @@ func summarize(edits []objstore.Edit) EditSummary {
 			add(&s.Deleted, "d", ed.Ref)
 		default:
 			s.Links = append(s.Links, LinkJSON{Op: string(ed.Op), LinkType: ed.LinkType,
-				From: RefJSON{ed.Ref.Type, ed.Ref.PK}, To: RefJSON{ed.Target.Type, ed.Target.PK}})
+				From: RefJSON{ed.Ref.Type, ed.Ref.PK}, To: RefJSON{ed.Target.Type, ed.Target.PK}, Properties: ed.Changes})
 		}
 	}
 	for _, l := range [][]RefJSON{s.Created, s.Modified, s.Deleted} {

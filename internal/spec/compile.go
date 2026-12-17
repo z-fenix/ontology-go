@@ -79,6 +79,7 @@ type rawObjectType struct {
 	TenantScope        string              `yaml:"tenantScope"`
 	PKReuse            string              `yaml:"pkReuse"`
 	Search             *SearchConfig       `yaml:"search"`
+	HealthChecks       *HealthChecksConfig `yaml:"healthChecks"`
 	// Implements lists the interface types (Spec 7.2) this object type satisfies.
 	Implements []string `yaml:"implements"`
 }
@@ -172,6 +173,11 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 	for _, l := range c.linkTypes {
 		c.compileLinkType(l)
 	}
+	for _, l := range c.objectTypes {
+		if ot := c.out.ObjectTypes[l.v.APIName]; ot != nil {
+			c.checkHealthChecks(l.file, l.node, "objectTypes."+l.v.APIName, ot)
+		}
+	}
 	c.checkInterfaceLinks()
 	for _, l := range c.objectTypes {
 		if ot := c.out.ObjectTypes[l.v.APIName]; ot != nil {
@@ -195,6 +201,7 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 	for i, l := range c.migrations {
 		c.compileMigration(l, i)
 	}
+	c.out.Lineage = BuildLineage(c.out)
 	if !c.diags.HasErrors(false) {
 		sum, err := checksum(c.out)
 		if err != nil {
@@ -488,7 +495,7 @@ func (c *compiler) compileValueType(l located[rawValueType]) {
 func (c *compiler) compileObjectType(l located[rawObjectType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "objectTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "authz", "markings", "tenantScope", "pkReuse", "search", "implements")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "authz", "markings", "tenantScope", "pkReuse", "search", "healthChecks", "implements")
 	if !reTypeName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "object type apiName %q must match %s", r.APIName, reTypeName)
 	}
@@ -510,6 +517,7 @@ func (c *compiler) compileObjectType(l located[rawObjectType]) {
 		TenantScope:        TenantScope(strings.ToUpper(strings.TrimSpace(r.TenantScope))),
 		PKReuse:            PKReuse(r.PKReuse),
 		Search:             r.Search,
+		HealthChecks:       r.HealthChecks,
 		TableName:          ObjectTableName(c.out.APIName, r.APIName),
 		Pos:                posOf(f, n),
 		// Implements is also kept on raw r so checkImplements can report precise field positions.
@@ -853,7 +861,7 @@ func (c *compiler) checkAuthz(f string, n *yaml.Node, p string, ot *ObjectType) 
 func (c *compiler) compileLinkType(l located[rawLinkType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "linkTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "i18n", "from", "to", "foreignKey", "joinTable")
+	c.checkKeys(f, n, p, "apiName", "displayName", "i18n", "from", "to", "foreignKey", "joinTable", "properties")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "link type apiName %q must match %s", r.APIName, reMemberName)
 	}
@@ -936,14 +944,19 @@ func (c *compiler) compileLinkType(l located[rawLinkType]) {
 	if hasJT {
 		jt := lt.JoinTable
 		jn := fieldNode(n, "joinTable")
-		c.checkKeys(f, jn, p+".joinTable", "connector", "table", "fromColumn", "toColumn")
+		c.checkKeys(f, jn, p+".joinTable", "connector", "table", "fromColumn", "toColumn", "columnMapping")
 		if _, ok := c.out.Connectors[jt.Connector]; !ok {
 			c.errf("LT005", fieldPos(f, jn, "connector"), p+".joinTable.connector", "connector %q is not declared in ontology.connectors%s", jt.Connector, didYouMean(jt.Connector, keys(c.out.Connectors)))
 		}
 		if jt.Table == "" || jt.FromColumn == "" || jt.ToColumn == "" {
 			c.errf("G005", posOf(f, jn), p+".joinTable", "joinTable requires table, fromColumn and toColumn")
 		}
+		c.compileLinkProperties(f, n, p, lt)
 		return
+	}
+
+	if fieldNode(n, "properties") != nil {
+		c.errf("LT006", fieldPos(f, n, "properties"), p+".properties", "edge properties are only supported on joinTable (many-to-many) link types")
 	}
 
 	fk := lt.ForeignKey

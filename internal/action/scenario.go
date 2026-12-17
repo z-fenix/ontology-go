@@ -860,7 +860,7 @@ func (e *Engine) applyToScenario(baseCtx context.Context, ont *spec.CompiledOnto
 	}
 	for _, ed := range edits {
 		note(ed.Ref)
-		if ed.Op == objstore.OpLink || ed.Op == objstore.OpUnlink {
+		if ed.Op == objstore.OpLink || ed.Op == objstore.OpUpdateLink || ed.Op == objstore.OpUnlink {
 			note(ed.Target)
 		}
 	}

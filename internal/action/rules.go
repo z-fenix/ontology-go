@@ -96,6 +96,31 @@ func renderSet(env *expr.Env, vars map[string]any, ot *spec.ObjectType, set map[
 	return out, nil
 }
 
+// renderLinkSet evaluates a link rule's `set:` block against a joinTable LinkType's edge properties.
+func renderLinkSet(env *expr.Env, vars map[string]any, lt *spec.LinkType, set map[string]string) (map[string]any, error) {
+	if len(set) == 0 {
+		return nil, nil
+	}
+	keys := make([]string, 0, len(set))
+	for k := range set {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make(map[string]any, len(set))
+	for _, k := range keys {
+		prop := lt.Properties[k]
+		if prop == nil {
+			return nil, fmt.Errorf("unknown edge property %q on link %s", k, lt.APIName)
+		}
+		v, err := renderValue(env, vars, set[k], prop)
+		if err != nil {
+			return nil, fmt.Errorf("edge property %s: %w", k, err)
+		}
+		out[k] = v
+	}
+	return out, nil
+}
+
 // expandRules turns built-in rules into edits (Spec §7.3 step 8).
 func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env, vars map[string]any,
 	rp *resolvedParams, objs map[objstore.ObjectRef]*objstore.Object) ([]objstore.Edit, error) {
@@ -143,7 +168,7 @@ func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 				}
 			}
 			edits = append(edits, objstore.Edit{Op: objstore.OpCreate, Ref: objstore.ObjectRef{Type: ot.APIName, PK: pkStr}, Changes: changes})
-		case spec.RuleLink, spec.RuleUnlink:
+		case spec.RuleLink, spec.RuleUpdateLink, spec.RuleUnlink:
 			from, err := paramObject(rp, objs, r.From)
 			if err != nil {
 				return nil, fail(i, err)
@@ -155,8 +180,21 @@ func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 			op := objstore.OpLink
 			if r.Kind == spec.RuleUnlink {
 				op = objstore.OpUnlink
+			} else if r.Kind == spec.RuleUpdateLink {
+				op = objstore.OpUpdateLink
 			}
-			edits = append(edits, objstore.Edit{Op: op, LinkType: r.LinkType, Ref: from.Ref, Target: to.Ref, ExpectedVersion: from.Version})
+			var edgeChanges map[string]any
+			if len(r.Set) > 0 {
+				lt := ont.LinkTypes[r.LinkType]
+				if lt == nil {
+					return nil, fail(i, fmt.Errorf("unknown link type %q", r.LinkType))
+				}
+				edgeChanges, err = renderLinkSet(env, vars, lt, r.Set)
+				if err != nil {
+					return nil, fail(i, err)
+				}
+			}
+			edits = append(edits, objstore.Edit{Op: op, LinkType: r.LinkType, Ref: from.Ref, Target: to.Ref, Changes: edgeChanges, ExpectedVersion: from.Version})
 		default:
 			return nil, fail(i, fmt.Errorf("unsupported rule kind %q", r.Kind))
 		}

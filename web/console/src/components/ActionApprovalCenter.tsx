@@ -1,0 +1,242 @@
+import { CheckCircle2, Clock, RefreshCw, ShieldCheck, XCircle } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { approveActionRequest, listActionApprovals, rejectActionRequest, type SessionConfig } from "../api";
+import { Badge, Button, Callout, Card, CardBody, CardHeader, EmptyState, Input, SegmentedControl, useToast, type BadgeTone } from "../design-system";
+import { getCurrentLocale } from "../i18n";
+import type { ApprovalRequest } from "../types";
+
+interface ActionApprovalCenterProps {
+  session: SessionConfig;
+  onApprovalsChanged?: (pendingCount: number) => void;
+}
+
+function approvalTone(status: string): BadgeTone {
+  switch (status) {
+    case "PENDING_APPROVAL":
+      return "amber";
+    case "APPLIED":
+    case "APPROVED":
+      return "green";
+    case "REJECTED":
+    case "CONFLICT":
+    case "FAILED":
+    case "EXPIRED":
+      return "red";
+    default:
+      return "neutral";
+  }
+}
+
+export function ActionApprovalCenter({ session, onApprovalsChanged }: ActionApprovalCenterProps) {
+  const isEn = getCurrentLocale() === "en-US";
+  const { toast } = useToast();
+  const [statusFilter, setStatusFilter] = useState<string>("");
+  const [items, setItems] = useState<ApprovalRequest[]>([]);
+  const [commentById, setCommentById] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  const load = useCallback(async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      const list = await listActionApprovals(session, statusFilter || undefined);
+      setItems(list);
+      onApprovalsChanged?.(list.filter((r) => r.status === "PENDING_APPROVAL").length);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }, [session, statusFilter, onApprovalsChanged]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const handleDecision = async (id: string, decision: "APPROVE" | "REJECT") => {
+    setBusy(true);
+    setErr("");
+    try {
+      const comment = commentById[id] || "";
+      if (decision === "APPROVE") {
+        const res = await approveActionRequest(session, id, comment);
+        toast(
+          res.request.status === "APPLIED"
+            ? isEn
+              ? "Final approval passed — Action executed & committed"
+              : "终审通过 — 动作已自动复核并落盘执行"
+            : isEn
+              ? `Approved — advanced to stage ${res.request.currentStage + 1}`
+              : `审批通过 — 已流转至第 ${res.request.currentStage + 1} 阶段`,
+          { tone: "success" },
+        );
+      } else {
+        await rejectActionRequest(session, id, comment);
+        toast(isEn ? "Approval request rejected" : "已驳回审批单", { tone: "warning" });
+      }
+      await load();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader
+        title={isEn ? "Action Approval Center" : "常规动作多级审批中心 (Action Approvals)"}
+        subtitle={
+          isEn
+            ? "Multi-stage approval queues with optimistic baseline version locking before commit"
+            : "命中审批条件的动作请求会在此挂起，多阶段会签通过后自动执行基线版本乐观锁复核与写回"
+        }
+        action={
+          <Button size="sm" variant="default" icon={<RefreshCw size={13} />} onClick={() => void load()} disabled={busy}>
+            {isEn ? "Refresh" : "刷新"}
+          </Button>
+        }
+      />
+      <CardBody className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <SegmentedControl
+            value={statusFilter}
+            onChange={setStatusFilter}
+            options={[
+              { value: "", label: isEn ? "All" : "全部" },
+              { value: "PENDING_APPROVAL", label: isEn ? "Pending" : "待审批" },
+              { value: "APPLIED", label: isEn ? "Applied" : "已执行" },
+              { value: "REJECTED", label: isEn ? "Rejected" : "已驳回" },
+            ]}
+          />
+          <span className="text-xs text-slate-500">
+            {isEn ? `${items.length} request(s)` : `共 ${items.length} 条审批单`}
+          </span>
+        </div>
+        {err && <Callout tone="danger">{err}</Callout>}
+        {items.length === 0 ? (
+          <EmptyState
+            title={isEn ? "No action approval requests" : "当前暂无动作审批单"}
+            description={
+              isEn
+                ? "Submit an action matching its approval.when condition (for example expediteSupplyOrder with riskScore <= 10)."
+                : "执行命中 approval.when 条件的动作（例如供应链加急订单 riskScore <= 10）将在此生成多级审批单。"
+            }
+          />
+        ) : (
+          items.map((req) => {
+            const requester = req.actor?.ID || req.actor?.id || "—";
+            return (
+              <div
+                key={req.id}
+                className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900/50"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <ShieldCheck size={15} className="text-blue-600" />
+                      <span className="font-mono text-sm font-semibold text-slate-900 dark:text-slate-100">{req.actionType}</span>
+                      <Badge tone={approvalTone(req.status)}>{req.status}</Badge>
+                      <span className="font-mono text-xs text-slate-400">{req.id}</span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {isEn ? "Submitted by" : "发起人"}: <strong className="text-slate-700 dark:text-slate-200">{requester}</strong> ·{" "}
+                      {new Date(req.createdAt).toLocaleString()}
+                      {req.appliedActionRid && (
+                        <>
+                          {" "}
+                          · ActionRID: <span className="font-mono">{req.appliedActionRid}</span>
+                        </>
+                      )}
+                    </p>
+                  </div>
+                  {req.expiresAt && req.status === "PENDING_APPROVAL" && (
+                    <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-xs text-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
+                      <Clock size={12} />
+                      {isEn ? "Due" : "截止"}: {new Date(req.expiresAt).toLocaleTimeString()}
+                    </span>
+                  )}
+                </div>
+
+                {/* Multi-stage progress bar */}
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  {req.stages.map((st, idx) => {
+                    const done = req.status === "APPLIED" || req.status === "APPROVED" || idx < req.currentStage;
+                    const current = req.status === "PENDING_APPROVAL" && idx === req.currentStage;
+                    return (
+                      <div
+                        key={st.name}
+                        className={`rounded-md border px-2.5 py-1 text-xs ${
+                          done
+                            ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
+                            : current
+                              ? "border-blue-300 bg-blue-50 font-medium text-blue-800 dark:border-blue-700 dark:bg-blue-950/40 dark:text-blue-200"
+                              : "border-slate-200 bg-slate-50 text-slate-500 dark:border-slate-700 dark:bg-slate-800/50"
+                        }`}
+                      >
+                        {idx + 1}. {st.displayName || st.name} ({st.mode || "ANY"} · {st.approverGroups?.join(", ") || st.approverRelation})
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Parameters preview */}
+                <pre className="mt-2.5 overflow-x-auto rounded bg-slate-50 p-2 font-mono text-[11px] text-slate-700 dark:bg-slate-800/70 dark:text-slate-300">
+                  {JSON.stringify(req.parameters, null, 2)}
+                </pre>
+
+                {req.errorMessage && <Callout tone="danger" className="mt-2">{req.errorMessage}</Callout>}
+
+                {req.decisions.length > 0 && (
+                  <div className="mt-2 space-y-1 text-xs text-slate-600 dark:text-slate-300">
+                    {req.decisions.map((d, i) => (
+                      <div key={d.id ?? i} className="flex items-center gap-2">
+                        <Badge tone={d.decision === "APPROVE" ? "green" : d.decision === "REJECT" ? "red" : "amber"}>
+                          {d.decision}
+                        </Badge>
+                        <span className="font-mono">{d.approverId}</span>
+                        <span>(S{d.stageIndex + 1})</span>
+                        {d.comment && <span className="text-slate-500">— {d.comment}</span>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {req.status === "PENDING_APPROVAL" && (
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <div className="min-w-[200px] flex-1">
+                      <Input
+                        value={commentById[req.id] || ""}
+                        onChange={(e) => setCommentById((prev) => ({ ...prev, [req.id]: e.target.value }))}
+                        placeholder={isEn ? "Approval comment (optional)..." : "审批意见（可选）..."}
+                      />
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      icon={<CheckCircle2 size={13} />}
+                      onClick={() => void handleDecision(req.id, "APPROVE")}
+                      disabled={busy}
+                    >
+                      {isEn ? "Approve" : "同意"}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      icon={<XCircle size={13} />}
+                      onClick={() => void handleDecision(req.id, "REJECT")}
+                      disabled={busy}
+                    >
+                      {isEn ? "Reject" : "驳回"}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </CardBody>
+    </Card>
+  );
+}

@@ -111,6 +111,8 @@ type Service struct {
 	ObjectSets ObjectSetStore
 	memSetsMu  sync.Mutex
 	memSets    *MemObjectSetStore
+	// Outbox powers Live ObjectSet SSE subscriptions (/objectSets/{id}/watch).
+	Outbox OutboxWatcher
 
 	// OpenSearch and Embedder enable TextSearch/SemanticSearch/HybridSearch (Spec 4.2); nil disables them
 	// with a 501, same as every other optional backend this service has.
@@ -134,13 +136,15 @@ type Service struct {
 
 // ObjectView is an object as returned to a caller.
 type ObjectView struct {
-	Type       string         `json:"type"`
-	PK         string         `json:"pk"`
-	RID        string         `json:"rid"`
-	Version    int64          `json:"version"`
-	Markings   []string       `json:"markings,omitempty"`
-	Properties map[string]any `json:"properties"`
-	Redacted   []string       `json:"__redacted,omitempty"`
+	Type           string         `json:"type"`
+	PK             string         `json:"pk"`
+	RID            string         `json:"rid"`
+	Version        int64          `json:"version"`
+	Markings       []string       `json:"markings,omitempty"`
+	Properties     map[string]any `json:"properties"`
+	Redacted       []string       `json:"__redacted,omitempty"`
+	LinkProperties map[string]any `json:"linkProperties,omitempty"`
+	LinkRedacted   []string       `json:"__linkRedacted,omitempty"`
 }
 
 // Page is one page of objects.
@@ -647,6 +651,16 @@ func (s *Service) Links(ctx context.Context, c Caller, version *int64, typ, pk, 
 	vs, err := s.views(ctx, c, ont, keep)
 	if err != nil {
 		return nil, err
+	}
+	if n, ok := ont.Navigate(typ, nav); ok && n.Link != nil && len(n.Link.Properties) > 0 {
+		level := s.Clearances.LevelFor(c.Groups, c.Clearance)
+		for i, o := range keep {
+			if i < len(vs) && len(o.EdgeProps) > 0 {
+				lp, lred := authz.RedactLinkWithMarkings(n.Link, o.EdgeProps, level, c.Markings)
+				vs[i].LinkProperties = lp
+				vs[i].LinkRedacted = lred
+			}
+		}
 	}
 	page.Data = vs
 	return page, nil

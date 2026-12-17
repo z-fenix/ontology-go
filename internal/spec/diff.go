@@ -112,6 +112,19 @@ func Diff(old, new *CompiledOntology) ChangeSet {
 			add(AddLinkType, "linkTypes."+name, false, "")
 		case ol != nil && nl == nil:
 			add(DropLinkType, "linkTypes."+name, true, "link type removed")
+		case ol != nil && nl != nil:
+			for _, pn := range sortedUnion(keys(ol.Properties), keys(nl.Properties)) {
+				op, np := ol.Properties[pn], nl.Properties[pn]
+				pp := "linkTypes." + name + ".properties." + pn
+				switch {
+				case op == nil:
+					add(AddProperty, pp, false, "")
+				case np == nil:
+					add(DropProperty, pp, true, "edge property removed")
+				case op.Type.String() != np.Type.String():
+					add(ChangePropertyType, pp, true, fmt.Sprintf("%s -> %s", op.Type, np.Type))
+				}
+			}
 		}
 	}
 

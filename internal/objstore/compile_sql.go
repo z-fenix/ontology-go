@@ -181,15 +181,41 @@ func (b *builder) linkRelationFrom(lt *spec.LinkType) string {
 		orgID = tenant.DefaultOrgID
 	}
 	orgArg := b.raw(orgID, "::text")
+	var baseCols []string
+	baseCols = append(baseCols, ident(la, "_org_id"), ident(la, "from_pk"), ident(la, "to_pk"), ident(la, "_deleted"))
+	var edgeProps []*spec.Property
+	for _, pn := range lt.PropertyOrder {
+		if p := lt.Properties[pn]; p != nil && Stored(p) {
+			edgeProps = append(edgeProps, p)
+			baseCols = append(baseCols, ident(la, ColumnName(p)))
+		}
+	}
 	branches := []string{
-		fmt.Sprintf(`SELECT %[1]s."_org_id", %[1]s."from_pk", %[1]s."to_pk", %[1]s."_deleted" FROM %[2]s %[1]s WHERE %[1]s."_org_id" = %[3]s AND NOT (%[4]s)`,
-			ident(la), tbl, orgArg, strings.Join(excl, " OR ")),
+		fmt.Sprintf(`SELECT %s FROM %s %s WHERE %s."_org_id" = %s AND NOT (%s)`,
+			strings.Join(baseCols, ", "), tbl, ident(la), ident(la), orgArg, strings.Join(excl, " OR ")),
 	}
 	for _, lov := range lovs {
-		if lov.Op == OpLink {
+		if lov.Op == OpLink || lov.Op == OpUpdateLink {
 			fArg := b.raw(lov.FromPK, "::text")
 			tArg := b.raw(lov.ToPK, "::text")
-			branches = append(branches, fmt.Sprintf(`SELECT %s AS "_org_id", %s AS "from_pk", %s AS "to_pk", false AS "_deleted"`, orgArg, fArg, tArg))
+			rowExprs := []string{
+				orgArg + ` AS "_org_id"`,
+				fArg + ` AS "from_pk"`,
+				tArg + ` AS "to_pk"`,
+				`false AS "_deleted"`,
+			}
+			for _, ep := range edgeProps {
+				pgTyp, _ := PGType(ep.Type)
+				colIdent := ident(ColumnName(ep))
+				if val, ok := lov.Props[ep.APIName]; ok && val != nil {
+					if enc, err := encodeValue(ep, val); err == nil {
+						rowExprs = append(rowExprs, b.raw(enc, "::"+pgTyp)+" AS "+colIdent)
+						continue
+					}
+				}
+				rowExprs = append(rowExprs, "NULL::"+pgTyp+" AS "+colIdent)
+			}
+			branches = append(branches, "SELECT "+strings.Join(rowExprs, ", "))
 		}
 	}
 	return "(" + strings.Join(branches, " UNION ALL ") + ")"

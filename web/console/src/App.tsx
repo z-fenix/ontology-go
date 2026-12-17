@@ -1,7 +1,7 @@
 import { LogIn, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { getCompiledOntology, listOntologies, listScenarios, type SessionConfig } from "./api";
+import { getCompiledOntology, listActionApprovals, listOntologies, listScenarios, type SessionConfig } from "./api";
 import { ConsoleShell, type ConsolePageKey } from "./components/ConsoleShell";
 import { Button, Callout, Card, CardBody, Spinner, useToast } from "./design-system";
 import { getCurrentLocale } from "./i18n";
@@ -73,6 +73,7 @@ export function App() {
   const [ontologies, setOntologies] = useState<OntologySummary[]>([]);
   const [compiled, setCompiled] = useState<CompiledOntology | null>(null);
   const [scenarios, setScenarios] = useState<ScenarioMeta[]>([]);
+  const [pendingActionApprovals, setPendingActionApprovals] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(false);
   const [err, setErr] = useState<string>("");
 
@@ -99,6 +100,9 @@ export function App() {
       listScenarios({ ...session, ontology: targetOnt })
         .then(setScenarios)
         .catch(() => setScenarios([]));
+      listActionApprovals({ ...session, ontology: targetOnt }, "PENDING_APPROVAL")
+        .then((list) => setPendingActionApprovals(list.length))
+        .catch(() => setPendingActionApprovals(0));
     } catch (e) {
       setErr(translateApiError(e, t));
       setCompiled(null);
@@ -112,7 +116,7 @@ export function App() {
     void loadMetadata();
   }, [authReady, session.token, loadMetadata]);
 
-  const pendingApprovals = scenarios.filter((s) => s.status === "PENDING_APPROVAL").length;
+  const pendingApprovals = scenarios.filter((s) => s.status === "PENDING_APPROVAL").length + pendingActionApprovals;
   const activeCompiled = compiled && compiled.apiName === session.ontology ? compiled : null;
 
   return (

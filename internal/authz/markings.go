@@ -182,6 +182,26 @@ func RedactWithMarkings(ot *spec.ObjectType, props map[string]any, level spec.Se
 	return out, redacted
 }
 
+// RedactLinkWithMarkings applies sensitivity clearance + Mandatory CBAC Markings redaction to joinTable link edge properties.
+func RedactLinkWithMarkings(lt *spec.LinkType, props map[string]any, level spec.Sensitivity, callerMarkings []string) (map[string]any, []string) {
+	if lt == nil || len(props) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]any, len(props))
+	var redacted []string
+	for name, val := range props {
+		p := lt.Properties[name]
+		if p != nil && (NeedsRedaction(p, level) || !PropertyPermittedByMarkings(p, callerMarkings)) {
+			out[name] = nil
+			redacted = append(redacted, name)
+			continue
+		}
+		out[name] = val
+	}
+	sort.Strings(redacted)
+	return out, redacted
+}
+
 // ObjectEffectiveMarkings returns the combined schema + instance markings for an object.
 func ObjectEffectiveMarkings(ot *spec.ObjectType, instanceMarkings []string) []string {
 	if ot == nil {
