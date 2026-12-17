@@ -1,50 +1,50 @@
 import {
-  Button,
-  Callout,
-  HTMLSelect,
-  HTMLTable,
-  Icon,
-  InputGroup,
-  Intent,
-  NonIdealState,
-  Tab,
-  Tabs,
-  Tag,
-} from "@blueprintjs/core";
-import {
-  Background,
-  Controls,
-  MarkerType,
-  MiniMap,
-  ReactFlow,
-  type Edge,
-  type Node,
-} from "@xyflow/react";
+  ArrowRight,
+  Box,
+  Database,
+  FileCode2,
+  GitBranch,
+  GitCompare,
+  Layers,
+  Link2,
+  Search,
+  Sparkles,
+  Workflow,
+  Zap,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { diffBranch, diffVersions, listBranches, listMigrations, listVersions, type SessionConfig } from "../api";
+import { OntologyTopologyGraph } from "../components/OntologyTopologyGraph";
+import {
+  Badge,
+  Button,
+  Callout,
+  Card,
+  CardBody,
+  CardHeader,
+  Drawer,
+  EmptyState,
+  Input,
+  SegmentedControl,
+  Select,
+  type BadgeTone,
+} from "../design-system";
 import type {
   AppliedMigration,
   BranchRecord,
   CompiledOntology,
-  ObjectType,
   Property,
   SpecChange,
   VersionDiffResult,
   VersionRecord,
 } from "../types";
 
-type SectionKey =
-  | "discover"
-  | "objects"
-  | "interfaces"
-  | "shared"
-  | "links"
-  | "actions"
-  | "functions"
-  | "values"
-  | "automations"
-  | "graph"
-  | "versions";
+type AssetKind = "object" | "link" | "action" | "function" | "interface" | "automation" | "connector";
+
+interface SelectedAsset {
+  kind: AssetKind;
+  id: string;
+}
 
 interface OntologyManagerViewProps {
   ontology: CompiledOntology;
@@ -61,1220 +61,816 @@ function formatTypeRef(p: Property): string {
   return t.base;
 }
 
-function sensitivityIntent(s?: string): Intent {
+function sensitivityTone(s?: string): BadgeTone {
   switch (s) {
     case "RESTRICTED":
-      return Intent.DANGER;
+      return "red";
     case "CONFIDENTIAL":
-      return Intent.WARNING;
+      return "amber";
     case "INTERNAL":
-      return Intent.PRIMARY;
+      return "blue";
     default:
-      return Intent.NONE;
+      return "neutral";
   }
 }
 
 export function OntologyManagerView({ ontology, session, onExploreType }: OntologyManagerViewProps) {
-  const [section, setSection] = useState<SectionKey>("discover");
-  const [search, setSearch] = useState("");
-  const [selectedOT, setSelectedOT] = useState<string>("");
-  const [otTab, setOtTab] = useState<string>("properties");
+  const objectTypes = useMemo(() => {
+    const all = Object.values(ontology.objectTypes ?? {});
+    return [...all].sort((a, b) => {
+      const aScore = (a.virtual ? 2 : 0) + (a.apiName.endsWith("Log") ? 1 : 0);
+      const bScore = (b.virtual ? 2 : 0) + (b.apiName.endsWith("Log") ? 1 : 0);
+      return aScore - bScore || a.apiName.localeCompare(b.apiName);
+    });
+  }, [ontology]);
+  const linkTypes = useMemo(() => Object.values(ontology.linkTypes ?? {}), [ontology]);
+  const actionTypes = useMemo(() => Object.values(ontology.actionTypes ?? {}), [ontology]);
+  const functionTypes = useMemo(() => Object.values(ontology.functionTypes ?? {}), [ontology]);
+  const interfaceTypes = useMemo(() => Object.values(ontology.interfaceTypes ?? {}), [ontology]);
+  const automations = useMemo(() => Object.values(ontology.automations ?? {}), [ontology]);
+  const connectors = useMemo(() => Object.entries(ontology.connectors ?? {}), [ontology]);
 
-  // Versions & Diff state
+  const [search, setSearch] = useState("");
+  const [selected, setSelected] = useState<SelectedAsset>(() => ({
+    kind: "object",
+    id: objectTypes[0]?.apiName ?? "",
+  }));
+  const [viewMode, setViewMode] = useState<"contract" | "er">("contract");
+
+  // GitOps Diff / YAML / Migrations slide-over drawer
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<"diff" | "yaml" | "migrations">("diff");
   const [versions, setVersions] = useState<VersionRecord[]>([]);
   const [branches, setBranches] = useState<BranchRecord[]>([]);
   const [migrations, setMigrations] = useState<AppliedMigration[]>([]);
-  const [baseVer, setBaseVer] = useState<number>(1);
+  const [baseVer, setBaseVer] = useState<number>(Math.max(1, ontology.version - 1));
   const [targetVer, setTargetVer] = useState<number>(ontology.version);
   const [diffRes, setDiffRes] = useState<VersionDiffResult | null>(null);
   const [selectedBranch, setSelectedBranch] = useState<string>("");
   const [branchChanges, setBranchChanges] = useState<SpecChange[] | null>(null);
   const [diffErr, setDiffErr] = useState<string>("");
 
-  const objectTypes = useMemo(() => Object.values(ontology.objectTypes ?? {}), [ontology]);
-  const physicalTypes = useMemo(() => objectTypes.filter((o) => !o.virtual), [objectTypes]);
-  const virtualTypes = useMemo(() => objectTypes.filter((o) => Boolean(o.virtual)), [objectTypes]);
-  const linkTypes = useMemo(() => Object.values(ontology.linkTypes ?? {}), [ontology]);
-  const interfaceTypes = useMemo(() => Object.values(ontology.interfaceTypes ?? {}), [ontology]);
-  const sharedProperties = useMemo(() => Object.values(ontology.sharedProperties ?? {}), [ontology]);
-  const actionTypes = useMemo(() => Object.values(ontology.actionTypes ?? {}), [ontology]);
-  const functionTypes = useMemo(() => Object.values(ontology.functionTypes ?? {}), [ontology]);
-  const valueTypes = useMemo(() => Object.values(ontology.valueTypes ?? {}), [ontology]);
-  const automations = useMemo(() => Object.values(ontology.automations ?? {}), [ontology]);
-
   useEffect(() => {
-    if (!selectedOT || !ontology.objectTypes[selectedOT]) {
-      setSelectedOT(physicalTypes[0]?.apiName ?? objectTypes[0]?.apiName ?? "");
-    }
-  }, [ontology, physicalTypes, objectTypes, selectedOT]);
-
-  useEffect(() => {
+    const firstOT = objectTypes[0]?.apiName ?? "";
+    setSelected({ kind: "object", id: firstOT });
     setTargetVer(ontology.version);
-    listVersions(session)
-      .then((vs) => {
-        setVersions(vs);
-        if (vs.length >= 2) {
-          setTargetVer(vs[0].version);
-          setBaseVer(vs[1].version);
-        } else if (vs.length === 1) {
-          setTargetVer(vs[0].version);
-          setBaseVer(vs[0].version);
-        }
-      })
-      .catch(() => setVersions([]));
-    listBranches(session)
-      .then(setBranches)
-      .catch(() => setBranches([]));
-    listMigrations(session)
-      .then(setMigrations)
-      .catch(() => setMigrations([]));
-  }, [session.ontology, session.actor, session.groups, session.token, ontology.version]);
+    setBaseVer(Math.max(1, ontology.version - 1));
+  }, [ontology.apiName, ontology.version, objectTypes]);
 
-  // Build React Flow Schema Graph nodes & edges
-  const { rfNodes, rfEdges } = useMemo(() => {
-    const ordered = [...physicalTypes, ...virtualTypes];
-    const cols = Math.max(2, Math.ceil(Math.sqrt(ordered.length)));
-    const nodes: Node[] = ordered.map((ot, i) => {
-      const col = i % cols;
-      const row = Math.floor(i / cols);
-      const propCount = ot.propertyOrder.length;
-      const derivedCount = ot.propertyOrder.filter((k) => Boolean(ot.properties[k]?.derived)).length;
-      const hasGeo = ot.propertyOrder.some((k) => ot.properties[k]?.type?.base === "geopoint");
-      const isSelected = ot.apiName === selectedOT;
-      return {
-        id: ot.apiName,
-        position: { x: col * 310 + 24, y: row * 195 + 24 },
-        data: {
-          label: (
-            <div className={`rf-node-card ${isSelected ? "selected" : ""}`}>
-              <div className="rf-node-head">
-                <span style={{ fontWeight: 600, display: "flex", alignItems: "center", gap: 5 }}>
-                  <Icon icon={ot.virtual ? "history" : hasGeo ? "map-marker" : "cube"} size={12} color={ot.virtual ? "#7157d9" : "#2d72d2"} />
-                  {ot.apiName}
-                </span>
-                {ot.virtual ? (
-                  <Tag minimal intent={Intent.NONE} style={{ fontSize: 9.5 }}>
-                    [Log]
-                  </Tag>
-                ) : (
-                  <Tag minimal intent={Intent.PRIMARY} style={{ fontSize: 9.5 }}>
-                    {propCount}p
-                  </Tag>
-                )}
-              </div>
-              <div className="rf-node-body">
-                <div className="f-muted" style={{ fontSize: 11 }}>
-                  {ot.displayName || ot.apiName}
-                </div>
-                <div className="f-mono" style={{ fontSize: 10.5 }}>
-                  PK: {ot.primaryKey}
-                </div>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 2 }}>
-                  {hasGeo && (
-                    <Tag minimal intent={Intent.SUCCESS} style={{ fontSize: 9.5 }}>
-                      PostGIS
-                    </Tag>
-                  )}
-                  {derivedCount > 0 && (
-                    <Tag minimal intent={Intent.PRIMARY} style={{ fontSize: 9.5 }}>
-                      {derivedCount} derived
-                    </Tag>
-                  )}
-                  {(ot.implements ?? []).map((inf) => (
-                    <Tag key={inf} minimal style={{ fontSize: 9.5 }}>
-                      @{inf}
-                    </Tag>
-                  ))}
-                </div>
-              </div>
-            </div>
-          ),
-        },
-        style: { background: "transparent", border: "none", padding: 0, width: "auto" },
-      };
-    });
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const [v, b, m] = await Promise.all([
+          listVersions(session).catch(() => []),
+          listBranches(session).catch(() => []),
+          listMigrations(session).catch(() => []),
+        ]);
+        if (cancelled) return;
+        setVersions(v);
+        setBranches(b);
+        setMigrations(m);
+      } catch {
+        // ignore optional metadata endpoints
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [session.ontology, session.token]);
 
-    const edges: Edge[] = linkTypes
-      .filter((lt) => !lt.virtual)
-      .map((lt) => ({
-        id: lt.apiName,
-        source: lt.from.objectType,
-        target: lt.to.objectType,
-        label: `${lt.from.apiName} (${lt.from.cardinality === "MANY" ? "N" : "1"}:${lt.to.cardinality === "MANY" ? "N" : "1"})`,
-        animated: lt.from.objectType === selectedOT || lt.to.objectType === selectedOT,
-        markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: "#5f6b7c" },
-        style: {
-          stroke: lt.from.objectType === selectedOT || lt.to.objectType === selectedOT ? "#2d72d2" : "#8f99a8",
-          strokeWidth: lt.from.objectType === selectedOT || lt.to.objectType === selectedOT ? 2 : 1.3,
-        },
-        labelStyle: { fontSize: 10, fill: "#383e47", fontWeight: 500 },
-        labelBgStyle: { fill: "#ffffff", fillOpacity: 0.9 },
-      }));
-
-    return { rfNodes: nodes, rfEdges: edges };
-  }, [physicalTypes, virtualTypes, linkTypes, selectedOT]);
-
-  const activeOT: ObjectType | undefined = ontology.objectTypes[selectedOT];
-  const activeOTLinks = useMemo(
-    () => linkTypes.filter((l) => l.from.objectType === selectedOT || l.to.objectType === selectedOT),
-    [linkTypes, selectedOT],
-  );
-  const activeOTActions = useMemo(
-    () =>
-      actionTypes.filter((a) =>
-        Object.values(a.parameters ?? {}).some((p) => p.type.objectType === selectedOT),
-      ),
-    [actionTypes, selectedOT],
-  );
-
-  const q = search.trim().toLowerCase();
-  const filteredObjectTypes = objectTypes.filter(
-    (o) => !q || o.apiName.toLowerCase().includes(q) || (o.displayName ?? "").toLowerCase().includes(q),
-  );
-
-  const runVersionDiff = async () => {
+  const runVersionDiff = async (fromV: number, toV: number) => {
     setDiffErr("");
+    setBranchChanges(null);
     try {
-      setDiffRes(await diffVersions(session, targetVer, baseVer));
+      const res = await diffVersions(session, toV, fromV);
+      setDiffRes(res);
     } catch (e) {
       setDiffErr((e as Error).message);
+      setDiffRes(null);
     }
   };
 
   const runBranchDiff = async (br: string) => {
     setSelectedBranch(br);
     setDiffErr("");
+    setDiffRes(null);
     try {
-      setBranchChanges(await diffBranch(session, br));
+      const ch = await diffBranch(session, br);
+      setBranchChanges(ch);
     } catch (e) {
       setDiffErr((e as Error).message);
+      setBranchChanges(null);
     }
   };
 
-  const navItems: Array<{ key: SectionKey; label: string; icon: any; count?: number }> = [
-    { key: "discover", label: "Discover Overview", icon: "home" },
-    { key: "objects", label: "Object Types", icon: "cube", count: objectTypes.length },
-    { key: "interfaces", label: "Interfaces", icon: "layers", count: interfaceTypes.length },
-    { key: "shared", label: "Shared Properties", icon: "properties", count: sharedProperties.length },
-    { key: "links", label: "Link Types", icon: "link", count: linkTypes.length },
-    { key: "actions", label: "Action Types", icon: "play", count: actionTypes.length },
-    { key: "functions", label: "Function Types", icon: "function", count: functionTypes.length },
-    { key: "values", label: "Value Types", icon: "tag", count: valueTypes.length },
-    { key: "automations", label: "Automations", icon: "automatic-updates", count: automations.length },
-    { key: "graph", label: "Schema Graph", icon: "diagram-tree" },
-    { key: "versions", label: "Versions & Branches", icon: "git-commit", count: versions.length },
-  ];
+  const openGitOpsDrawer = () => {
+    setDrawerOpen(true);
+    if (versions.length >= 2 && !diffRes && !branchChanges) {
+      void runVersionDiff(Math.max(1, ontology.version - 1), ontology.version);
+    }
+  };
+
+  const q = search.trim().toLowerCase();
+  const matches = (name: string, display?: string) =>
+    !q || name.toLowerCase().includes(q) || (display || "").toLowerCase().includes(q);
+
+  const filteredObjects = objectTypes.filter((o) => matches(o.apiName, o.displayName));
+  const filteredLinks = linkTypes.filter((l) => matches(l.apiName));
+  const filteredActions = actionTypes.filter((a) => matches(a.apiName, a.displayName));
+  const filteredFunctions = functionTypes.filter((f) => matches(f.apiName, f.displayName));
+  const filteredInterfaces = interfaceTypes.filter((i) => matches(i.apiName, i.displayName));
+  const filteredAutomations = automations.filter((a) => matches(a.apiName, a.displayName));
+
+  const currentOT = selected.kind === "object" ? ontology.objectTypes[selected.id] ?? objectTypes[0] : null;
+  const currentLink = selected.kind === "link" ? ontology.linkTypes[selected.id] : null;
+  const currentAction = selected.kind === "action" ? ontology.actionTypes[selected.id] : null;
+  const currentFunction = selected.kind === "function" ? ontology.functionTypes?.[selected.id] : null;
+  const currentInterface = selected.kind === "interface" ? ontology.interfaceTypes?.[selected.id] : null;
+  const currentAutomation = selected.kind === "automation" ? ontology.automations?.[selected.id] : null;
+  const currentConnector = selected.kind === "connector" ? ontology.connectors?.[selected.id] : null;
+
+  const relatedLinks = useMemo(() => {
+    if (!currentOT) return [];
+    return linkTypes.filter((l) => l.from.objectType === currentOT.apiName || l.to.objectType === currentOT.apiName);
+  }, [currentOT, linkTypes]);
+
+  const relatedActions = useMemo(() => {
+    if (!currentOT) return [];
+    return actionTypes.filter((a) =>
+      Object.values(a.parameters ?? {}).some((p) => p.type.objectType === currentOT.apiName),
+    );
+  }, [currentOT, actionTypes]);
+
+  const renderTreeBtn = (kind: AssetKind, id: string, label: string, sub?: string, prefix?: string, prefixColor?: string) => {
+    const active = selected.kind === kind && selected.id === id;
+    return (
+      <button
+        key={`${kind}:${id}`}
+        type="button"
+        onClick={() => {
+          setSelected({ kind, id });
+          if (kind !== "object") setViewMode("contract");
+        }}
+        className="flex items-center gap-2 w-full rounded-[6px] px-2.5 py-1.5 text-[12.5px] text-left cursor-pointer transition-colors"
+        style={
+          active
+            ? { background: "var(--accent-soft)", color: "var(--accent-text)", fontWeight: 600 }
+            : { background: "transparent", color: "var(--text-secondary)", fontWeight: 500 }
+        }
+      >
+        <span className="font-mono-num text-[11px] shrink-0" style={{ color: active ? "var(--accent)" : prefixColor || "var(--text-faint)" }}>
+          {prefix ?? (active ? "●" : "○")}
+        </span>
+        <span className="truncate font-mono-num text-[12px]">{label}</span>
+        {sub && (
+          <span className="ml-auto text-[11px] truncate max-w-[68px]" style={{ color: "var(--text-faint)" }}>
+            {sub}
+          </span>
+        )}
+      </button>
+    );
+  };
 
   return (
-    <div className="pane-layout">
-      {/* OMA Left Resource Sidebar */}
-      <aside className="pane-sidebar">
-        <div className="f-section-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span>Ontology Resources</span>
-          <Tag minimal intent={Intent.NONE} style={{ fontSize: 10 }}>
-            Read-Only
-          </Tag>
+    <div className="flex flex-1 min-h-0 overflow-hidden">
+      {/* ====================================================================
+          LEFT COLLAPSIBLE ASSET TREE (248px)
+          ==================================================================== */}
+      <aside
+        className="w-[248px] shrink-0 flex flex-col overflow-hidden"
+        style={{ background: "var(--bg-surface)", borderRight: "1px solid var(--border-subtle)" }}
+      >
+        <div className="p-3 shrink-0" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+          <div className="relative">
+            <Search size={13} className="absolute left-2.5 top-2.5" style={{ color: "var(--text-muted)" }} />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="筛选对象、关系、动作或函数..."
+              className="w-full pl-8"
+            />
+          </div>
         </div>
 
-        <div style={{ padding: 8, borderBottom: "1px solid #edeff2" }}>
-          <InputGroup
-            small
-            leftIcon="search"
-            placeholder="Filter object types…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
-
-        <div>
-          {navItems.map((it) => (
-            <button
-              key={it.key}
-              type="button"
-              className={`f-list-item ${section === it.key ? "active" : ""}`}
-              onClick={() => setSection(it.key)}
-              style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}
-            >
-              <span style={{ display: "flex", alignItems: "center", gap: 7, fontWeight: section === it.key ? 600 : 500 }}>
-                <Icon icon={it.icon} size={13} color={section === it.key ? "#2d72d2" : "#5f6b7c"} />
-                {it.label}
-              </span>
-              {it.count !== undefined && (
-                <Tag minimal style={{ fontSize: 10.5 }}>
-                  {it.count}
-                </Tag>
-              )}
-            </button>
-          ))}
-        </div>
-
-        <div style={{ padding: 10, marginTop: "auto", borderTop: "1px solid #edeff2" }}>
-          <Callout intent={Intent.NONE} icon="git-repo" compact style={{ fontSize: 11.5 }}>
-            <strong>GitOps Authoring</strong>
-            <div className="f-muted" style={{ marginTop: 2 }}>
-              Schemas are authored in YAML and published via <code>ontoctl publish</code>.
+        <div className="flex-1 overflow-y-auto p-2 flex flex-col gap-3">
+          <div>
+            <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold" style={{ color: "var(--text-faint)" }}>
+              <span>对象类型 (Object Types)</span>
+              <span className="font-mono-num">{filteredObjects.length}</span>
             </div>
-          </Callout>
+            {filteredObjects.map((o) =>
+              renderTreeBtn("object", o.apiName, o.apiName, o.displayName && o.displayName !== o.apiName ? o.displayName : undefined),
+            )}
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold" style={{ color: "var(--text-faint)" }}>
+              <span>关系类型 (Link Types)</span>
+              <span className="font-mono-num">{filteredLinks.length}</span>
+            </div>
+            {filteredLinks.map((l) => renderTreeBtn("link", l.apiName, l.apiName, undefined, "↔"))}
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold" style={{ color: "var(--text-faint)" }}>
+              <span>动作契约 (Action Types)</span>
+              <span className="font-mono-num">{filteredActions.length}</span>
+            </div>
+            {filteredActions.map((a) => renderTreeBtn("action", a.apiName, a.apiName, undefined, "⚡", "var(--warning)"))}
+          </div>
+
+          {filteredFunctions.length > 0 && (
+            <div>
+              <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold" style={{ color: "var(--text-faint)" }}>
+                <span>可插拔函数 (Functions)</span>
+                <span className="font-mono-num">{filteredFunctions.length}</span>
+              </div>
+              {filteredFunctions.map((f) => renderTreeBtn("function", f.apiName, f.apiName, undefined, "ƒ", "var(--ai)"))}
+            </div>
+          )}
+
+          {filteredInterfaces.length > 0 && (
+            <div>
+              <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold" style={{ color: "var(--text-faint)" }}>
+                <span>接口契约 (Interfaces)</span>
+                <span className="font-mono-num">{filteredInterfaces.length}</span>
+              </div>
+              {filteredInterfaces.map((i) => renderTreeBtn("interface", i.apiName, i.apiName, undefined, "◇"))}
+            </div>
+          )}
+
+          {(filteredAutomations.length > 0 || connectors.length > 0) && (
+            <div>
+              <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold" style={{ color: "var(--text-faint)" }}>
+                <span>自动化与连接器</span>
+                <span className="font-mono-num">{filteredAutomations.length + connectors.length}</span>
+              </div>
+              {filteredAutomations.map((a) => renderTreeBtn("automation", a.apiName, a.apiName, a.enabled ? "启用" : "停用", "⚙"))}
+              {connectors.map(([name, c]) => renderTreeBtn("connector", name, name, c.kind, "⛁"))}
+            </div>
+          )}
+
+          <div>
+            <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold" style={{ color: "var(--text-faint)" }}>
+              <span>版本与 GitOps 分支</span>
+              <span className="font-mono-num">{branches.length + 1}</span>
+            </div>
+            <button
+              type="button"
+              onClick={openGitOpsDrawer}
+              className="flex items-center gap-2 w-full rounded-[6px] px-2.5 py-1.5 text-[12px] font-mono-num text-left cursor-pointer"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              <span style={{ color: "var(--success)" }}>●</span>
+              <span className="truncate">main (v{ontology.version} · 已发布)</span>
+            </button>
+            {branches.map((br) => (
+              <button
+                key={br.name}
+                type="button"
+                onClick={() => {
+                  setDrawerOpen(true);
+                  setDrawerTab("diff");
+                  void runBranchDiff(br.name);
+                }}
+                className="flex items-center gap-2 w-full rounded-[6px] px-2.5 py-1.5 text-[12px] font-mono-num text-left cursor-pointer"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                <span style={{ color: "var(--accent)" }}>⎇</span>
+                <span className="truncate">{br.name}</span>
+                <span className="ml-auto text-[10px]" style={{ color: "var(--text-faint)" }}>
+                  {br.status}
+                </span>
+              </button>
+            ))}
+          </div>
         </div>
       </aside>
 
-      {/* OMA Main Content Workspace */}
-      <div className="pane-content">
-        {section === "discover" && (
-          <>
-            <div className="f-panel">
-              <div className="f-panel-header">
-                <div className="f-panel-title">
-                  <Icon icon="cube" color="#2d72d2" />
-                  {ontology.displayName || ontology.apiName}
-                  <Tag intent={Intent.PRIMARY} minimal className="f-mono">
-                    {ontology.apiName} · v{ontology.version}
-                  </Tag>
-                  {ontology.actionLogs && (
-                    <Tag intent={Intent.SUCCESS} minimal>
-                      Virtual [Log] Enabled
-                    </Tag>
-                  )}
-                </div>
-                <div style={{ display: "flex", gap: 6 }}>
-                  <Button small icon="diagram-tree" onClick={() => setSection("graph")}>
-                    Open Schema Graph
-                  </Button>
-                  <Button small intent={Intent.PRIMARY} icon="search-around" onClick={() => onExploreType?.(physicalTypes[0]?.apiName ?? "")}>
-                    Explore Objects
-                  </Button>
-                </div>
-              </div>
-
-              <div className="f-kpi-grid" style={{ marginBottom: 0 }}>
-                <div className="f-kpi-card">
-                  <div className="f-kpi-label">Object Types</div>
-                  <div className="f-kpi-value">{physicalTypes.length}</div>
-                  <div className="f-kpi-sub">+ {virtualTypes.length} virtual [Log] types</div>
-                </div>
-                <div className="f-kpi-card">
-                  <div className="f-kpi-label">Link Types</div>
-                  <div className="f-kpi-value">{linkTypes.length}</div>
-                  <div className="f-kpi-sub">FK, Join &amp; Virtual Audit Links</div>
-                </div>
-                <div className="f-kpi-card">
-                  <div className="f-kpi-label">Action Types</div>
-                  <div className="f-kpi-value">{actionTypes.length}</div>
-                  <div className="f-kpi-sub">
-                    {actionTypes.filter((a) => a.ai?.exposeToAgents).length} MCP agent-exposed
-                  </div>
-                </div>
-                <div className="f-kpi-card">
-                  <div className="f-kpi-label">Function Types</div>
-                  <div className="f-kpi-value">{functionTypes.length}</div>
-                  <div className="f-kpi-sub">Scenario-aware read-only compute</div>
-                </div>
-                <div className="f-kpi-card">
-                  <div className="f-kpi-label">Interfaces &amp; Shared Props</div>
-                  <div className="f-kpi-value">
-                    {interfaceTypes.length} / {sharedProperties.length}
-                  </div>
-                  <div className="f-kpi-sub">Polymorphic contracts</div>
-                </div>
-                <div className="f-kpi-card">
-                  <div className="f-kpi-label">Automations</div>
-                  <div className="f-kpi-value">{automations.length}</div>
-                  <div className="f-kpi-sub">Event &amp; cron triggers</div>
-                </div>
-              </div>
-            </div>
-
-            <div className="f-panel">
-              <div className="f-panel-header">
-                <div className="f-panel-title">
-                  <Icon icon="th-list" /> Object Type Catalog
-                </div>
-                <span className="f-muted" style={{ fontSize: 11.5 }}>
-                  Click any Object Type to inspect properties, derived SQL, structs, links &amp; actions
-                </span>
-              </div>
-              <div className="f-table-wrap">
-                <HTMLTable compact striped interactive>
-                  <thead>
-                    <tr>
-                      <th>API Name</th>
-                      <th>Display Name</th>
-                      <th>Primary Key</th>
-                      <th>Interfaces</th>
-                      <th>Properties</th>
-                      <th>Capabilities</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredObjectTypes.map((ot) => {
-                      const derivedN = ot.propertyOrder.filter((k) => Boolean(ot.properties[k]?.derived)).length;
-                      const structN = ot.propertyOrder.filter((k) => ot.properties[k]?.type?.base === "struct").length;
-                      const geoN = ot.propertyOrder.filter((k) => ot.properties[k]?.type?.base === "geopoint").length;
-                      return (
-                        <tr
-                          key={ot.apiName}
-                          onClick={() => {
-                            setSelectedOT(ot.apiName);
-                            setSection("objects");
-                          }}
-                        >
-                          <td className="f-mono" style={{ fontWeight: 600 }}>
-                            {ot.apiName}
-                          </td>
-                          <td>{ot.displayName || "—"}</td>
-                          <td className="f-mono">{ot.primaryKey}</td>
-                          <td>
-                            {(ot.implements ?? []).length > 0
-                              ? ot.implements!.map((inf) => (
-                                  <Tag key={inf} minimal style={{ marginRight: 4, fontSize: 10.5 }}>
-                                    @{inf}
-                                  </Tag>
-                                ))
-                              : "—"}
-                          </td>
-                          <td>{ot.propertyOrder.length}</td>
-                          <td>
-                            <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-                              {ot.virtual && <Tag minimal>Virtual [Log]</Tag>}
-                              {geoN > 0 && (
-                                <Tag minimal intent={Intent.SUCCESS}>
-                                  PostGIS geopoint
-                                </Tag>
-                              )}
-                              {derivedN > 0 && (
-                                <Tag minimal intent={Intent.PRIMARY}>
-                                  {derivedN} derived
-                                </Tag>
-                              )}
-                              {structN > 0 && <Tag minimal>{structN} struct</Tag>}
-                              {ot.datasource && (
-                                <Tag minimal className="f-mono">
-                                  {ot.datasource.connector}
-                                </Tag>
-                              )}
-                            </div>
-                          </td>
-                          <td>
-                            <Button
-                              small
-                              minimal
-                              intent={Intent.PRIMARY}
-                              icon="search-around"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onExploreType?.(ot.apiName);
-                              }}
-                            >
-                              Explore
-                            </Button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </HTMLTable>
-              </div>
-            </div>
-          </>
-        )}
-
-        {section === "objects" && (
-          <div style={{ display: "grid", gridTemplateColumns: "230px 1fr", gap: 12, alignItems: "start" }}>
-            <div className="f-panel" style={{ padding: 0, overflow: "hidden" }}>
-              <div className="f-section-header">Object Types ({filteredObjectTypes.length})</div>
-              {filteredObjectTypes.map((ot) => (
-                <button
-                  key={ot.apiName}
-                  type="button"
-                  className={`f-list-item ${selectedOT === ot.apiName ? "active" : ""}`}
-                  onClick={() => setSelectedOT(ot.apiName)}
-                >
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <span className="f-mono" style={{ fontWeight: 600 }}>
-                      {ot.apiName}
-                    </span>
-                    {ot.virtual && (
-                      <Tag minimal style={{ fontSize: 9.5 }}>
-                        [Log]
-                      </Tag>
-                    )}
-                  </div>
-                  <span className="f-muted" style={{ fontSize: 11 }}>
-                    {ot.displayName || ot.apiName} · {ot.propertyOrder.length} props
-                  </span>
-                </button>
-              ))}
-            </div>
-
-            {activeOT ? (
-              <div className="f-panel">
-                <div className="f-panel-header">
-                  <div>
-                    <div className="f-panel-title">
-                      <Icon icon={activeOT.virtual ? "history" : "cube"} color="#2d72d2" />
-                      {activeOT.displayName || activeOT.apiName}
-                      <Tag minimal className="f-mono">
-                        {activeOT.apiName}
-                      </Tag>
-                      {activeOT.rid && (
-                        <Tag minimal className="f-mono" style={{ fontSize: 10 }}>
-                          {activeOT.rid}
-                        </Tag>
-                      )}
-                    </div>
-                    <div className="f-muted" style={{ fontSize: 11.5, marginTop: 3 }}>
-                      PK: <code>{activeOT.primaryKey}</code> · Title: <code>{activeOT.titleProperty || activeOT.primaryKey}</code>
-                      {activeOT.datasource && (
-                        <>
-                          {" "}
-                          · Datasource: <code>{activeOT.datasource.connector}/{activeOT.datasource.table}</code> (
-                          {activeOT.datasource.conflictStrategy})
-                        </>
-                      )}
-                    </div>
-                  </div>
-                  <Button
-                    small
-                    intent={Intent.PRIMARY}
-                    icon="search-around"
-                    onClick={() => onExploreType?.(activeOT.apiName)}
-                  >
-                    Open in Object Explorer
-                  </Button>
-                </div>
-
-                <Tabs id="oma-ot-tabs" selectedTabId={otTab} onChange={(id) => setOtTab(String(id))}>
-                  <Tab
-                    id="properties"
-                    title={`Properties (${activeOT.propertyOrder.length})`}
-                    panel={
-                      <div className="f-table-wrap">
-                        <HTMLTable compact striped>
-                          <thead>
-                            <tr>
-                              <th>Property</th>
-                              <th>Type</th>
-                              <th>Shared / ValueType</th>
-                              <th>Derived / Struct</th>
-                              <th>Sensitivity</th>
-                              <th>Required</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {activeOT.propertyOrder.map((pk) => {
-                              const p = activeOT.properties[pk];
-                              return (
-                                <tr key={pk}>
-                                  <td className="f-mono" style={{ fontWeight: 600 }}>
-                                    {p.apiName}
-                                    {p.apiName === activeOT.primaryKey && (
-                                      <Tag minimal intent={Intent.PRIMARY} style={{ marginLeft: 5, fontSize: 9.5 }}>
-                                        PK
-                                      </Tag>
-                                    )}
-                                  </td>
-                                  <td className="f-mono">{formatTypeRef(p)}</td>
-                                  <td>
-                                    {p.sharedProperty && (
-                                      <Tag minimal intent={Intent.PRIMARY} style={{ marginRight: 4, fontSize: 10 }}>
-                                        sp:{p.sharedProperty}
-                                      </Tag>
-                                    )}
-                                    {p.valueType && (
-                                      <Tag minimal style={{ fontSize: 10 }}>
-                                        vt:{p.valueType}
-                                      </Tag>
-                                    )}
-                                    {!p.sharedProperty && !p.valueType && "—"}
-                                  </td>
-                                  <td className="f-mono" style={{ fontSize: 11 }}>
-                                    {p.derived?.select && (
-                                      <Tag minimal intent={Intent.PRIMARY}>
-                                        select({p.derived.select.link}.{p.derived.select.property})
-                                      </Tag>
-                                    )}
-                                    {p.derived?.aggregate && (
-                                      <Tag minimal intent={Intent.PRIMARY}>
-                                        {p.derived.aggregate.op}({p.derived.aggregate.link}
-                                        {p.derived.aggregate.property ? `.${p.derived.aggregate.property}` : ""})
-                                      </Tag>
-                                    )}
-                                    {p.derived?.expr && (
-                                      <Tag minimal intent={Intent.PRIMARY}>
-                                        expr({p.derived.expr.op})
-                                      </Tag>
-                                    )}
-                                    {p.fields && (
-                                      <span className="f-muted">
-                                        {`{ ${(p.fieldOrder ?? Object.keys(p.fields)).join(", ")} }`}
-                                      </span>
-                                    )}
-                                    {!p.derived && !p.fields && "—"}
-                                  </td>
-                                  <td>
-                                    <Tag minimal intent={sensitivityIntent(p.sensitivity)} style={{ fontSize: 10.5 }}>
-                                      {p.sensitivity || "INTERNAL"}
-                                    </Tag>
-                                  </td>
-                                  <td>{p.required ? "Yes" : "No"}</td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </HTMLTable>
-                      </div>
-                    }
-                  />
-                  <Tab
-                    id="links"
-                    title={`Links (${activeOTLinks.length})`}
-                    panel={
-                      <div className="f-table-wrap">
-                        <HTMLTable compact striped>
-                          <thead>
-                            <tr>
-                              <th>Link API Name</th>
-                              <th>From</th>
-                              <th>To</th>
-                              <th>Storage</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {activeOTLinks.map((lt) => (
-                              <tr key={lt.apiName}>
-                                <td className="f-mono">{lt.apiName}</td>
-                                <td className="f-mono">
-                                  {lt.from.objectType}.{lt.from.apiName} ({lt.from.cardinality})
-                                </td>
-                                <td className="f-mono">
-                                  {lt.to.objectType}.{lt.to.apiName} ({lt.to.cardinality})
-                                </td>
-                                <td className="f-mono">
-                                  {lt.foreignKey
-                                    ? `FK ${lt.foreignKey.on}.${lt.foreignKey.property}`
-                                    : lt.joinTable
-                                      ? `Join ${lt.joinTable.table}`
-                                      : lt.virtual
-                                        ? "Virtual [Log]"
-                                        : "—"}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </HTMLTable>
-                      </div>
-                    }
-                  />
-                  <Tab
-                    id="actions"
-                    title={`Bound Actions (${activeOTActions.length})`}
-                    panel={
-                      activeOTActions.length === 0 ? (
-                        <NonIdealState icon="play" title="No bound actions" description="No ActionTypes take this ObjectType directly as an objectRef parameter." />
-                      ) : (
-                        <div className="f-table-wrap">
-                          <HTMLTable compact striped>
-                            <thead>
-                              <tr>
-                                <th>Action</th>
-                                <th>Display Name</th>
-                                <th>Implementation</th>
-                                <th>Governance</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {activeOTActions.map((a) => (
-                                <tr key={a.apiName}>
-                                  <td className="f-mono" style={{ fontWeight: 600 }}>
-                                    {a.apiName}
-                                  </td>
-                                  <td>{a.displayName || "—"}</td>
-                                  <td className="f-mono">
-                                    {a.function ? `${a.function.runtime}:${a.function.ref}` : `${(a.rules ?? []).length} declarative rules`}
-                                  </td>
-                                  <td>
-                                    {a.actionLog && (
-                                      <Tag minimal intent={Intent.SUCCESS} style={{ marginRight: 4 }}>
-                                        [Log]
-                                      </Tag>
-                                    )}
-                                    {a.ai?.exposeToAgents && (
-                                      <Tag minimal intent={Intent.PRIMARY} style={{ marginRight: 4 }}>
-                                        MCP
-                                      </Tag>
-                                    )}
-                                    {a.ai?.requireHumanConfirmation && (
-                                      <Tag minimal intent={Intent.WARNING}>
-                                        Scenario Approval
-                                      </Tag>
-                                    )}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </HTMLTable>
-                        </div>
-                      )
-                    }
-                  />
-                </Tabs>
-              </div>
-            ) : (
-              <NonIdealState icon="cube" title="Select an Object Type" />
-            )}
-          </div>
-        )}
-
-        {section === "interfaces" && (
-          <div className="f-panel">
-            <div className="f-panel-header">
-              <div className="f-panel-title">
-                <Icon icon="layers" color="#2d72d2" /> Interface Types ({interfaceTypes.length})
-              </div>
-            </div>
-            <div className="f-table-wrap">
-              <HTMLTable compact striped>
-                <thead>
-                  <tr>
-                    <th>Interface</th>
-                    <th>Display Name</th>
-                    <th>Properties</th>
-                    <th>Implementors</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {interfaceTypes.map((inf) => {
-                    const impls = objectTypes.filter((o) => (o.implements ?? []).includes(inf.apiName));
-                    return (
-                      <tr key={inf.apiName}>
-                        <td className="f-mono" style={{ fontWeight: 600 }}>
-                          @{inf.apiName}
-                        </td>
-                        <td>{inf.displayName || "—"}</td>
-                        <td className="f-mono">{inf.propertyOrder.join(", ")}</td>
-                        <td>
-                          {impls.map((o) => (
-                            <Tag key={o.apiName} minimal intent={Intent.PRIMARY} style={{ marginRight: 4 }}>
-                              {o.apiName}
-                            </Tag>
-                          ))}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </HTMLTable>
-            </div>
-          </div>
-        )}
-
-        {section === "shared" && (
-          <div className="f-panel">
-            <div className="f-panel-header">
-              <div className="f-panel-title">
-                <Icon icon="properties" color="#2d72d2" /> Shared Properties ({sharedProperties.length})
-              </div>
-            </div>
-            <div className="f-table-wrap">
-              <HTMLTable compact striped>
-                <thead>
-                  <tr>
-                    <th>API Name</th>
-                    <th>Display Name</th>
-                    <th>Type</th>
-                    <th>ValueType</th>
-                    <th>Sensitivity</th>
-                    <th>Description</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sharedProperties.map((sp) => (
-                    <tr key={sp.apiName}>
-                      <td className="f-mono" style={{ fontWeight: 600 }}>
-                        {sp.apiName}
-                      </td>
-                      <td>{sp.displayName || "—"}</td>
-                      <td className="f-mono">{formatTypeRef(sp)}</td>
-                      <td className="f-mono">{sp.valueType || "—"}</td>
-                      <td>
-                        <Tag minimal intent={sensitivityIntent(sp.sensitivity)}>
-                          {sp.sensitivity || "INTERNAL"}
-                        </Tag>
-                      </td>
-                      <td className="f-muted">{sp.description || "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </HTMLTable>
-            </div>
-          </div>
-        )}
-
-        {section === "links" && (
-          <div className="f-panel">
-            <div className="f-panel-header">
-              <div className="f-panel-title">
-                <Icon icon="link" color="#2d72d2" /> Link Types ({linkTypes.length})
-              </div>
-            </div>
-            <div className="f-table-wrap">
-              <HTMLTable compact striped>
-                <thead>
-                  <tr>
-                    <th>API Name</th>
-                    <th>From Side</th>
-                    <th>To Side</th>
-                    <th>Backing</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {linkTypes.map((lt) => (
-                    <tr key={lt.apiName}>
-                      <td className="f-mono" style={{ fontWeight: 600 }}>
-                        {lt.apiName}
-                      </td>
-                      <td className="f-mono">
-                        {lt.from.objectType}.{lt.from.apiName} ({lt.from.cardinality})
-                      </td>
-                      <td className="f-mono">
-                        {lt.to.objectType}.{lt.to.apiName} ({lt.to.cardinality})
-                      </td>
-                      <td className="f-mono">
-                        {lt.foreignKey
-                          ? `FK ${lt.foreignKey.on}.${lt.foreignKey.property}`
-                          : lt.joinTable
-                            ? `Join ${lt.joinTable.table}`
-                            : lt.virtual
-                              ? "Virtual [Log]"
-                              : "—"}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </HTMLTable>
-            </div>
-          </div>
-        )}
-
-        {section === "actions" && (
-          <div className="f-panel">
-            <div className="f-panel-header">
-              <div className="f-panel-title">
-                <Icon icon="play" color="#2d72d2" /> Action Types ({actionTypes.length})
-              </div>
-            </div>
-            <div className="f-table-wrap">
-              <HTMLTable compact striped>
-                <thead>
-                  <tr>
-                    <th>API Name</th>
-                    <th>Display Name</th>
-                    <th>Parameters</th>
-                    <th>Execution</th>
-                    <th>Governance / AI</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {actionTypes.map((a) => (
-                    <tr key={a.apiName}>
-                      <td className="f-mono" style={{ fontWeight: 600 }}>
-                        {a.apiName}
-                      </td>
-                      <td>
-                        <div>{a.displayName || "—"}</div>
-                        {a.description && (
-                          <div className="f-muted" style={{ fontSize: 11 }}>
-                            {a.description}
-                          </div>
-                        )}
-                      </td>
-                      <td className="f-mono" style={{ fontSize: 11 }}>
-                        {a.paramOrder.join(", ")}
-                      </td>
-                      <td className="f-mono">
-                        {a.function ? `${a.function.runtime}:${a.function.ref}` : `${(a.rules ?? []).length} rules`}
-                      </td>
-                      <td>
-                        {a.actionLog && (
-                          <Tag minimal intent={Intent.SUCCESS} style={{ marginRight: 4 }}>
-                            [Log]
-                          </Tag>
-                        )}
-                        {a.ai?.exposeToAgents && (
-                          <Tag minimal intent={Intent.PRIMARY} style={{ marginRight: 4 }}>
-                            MCP
-                          </Tag>
-                        )}
-                        {a.ai?.requireHumanConfirmation && (
-                          <Tag minimal intent={Intent.WARNING}>
-                            Human Approval
-                          </Tag>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </HTMLTable>
-            </div>
-          </div>
-        )}
-
-        {section === "functions" && (
-          <div className="f-panel">
-            <div className="f-panel-header">
-              <div className="f-panel-title">
-                <Icon icon="function" color="#2d72d2" /> Read-Only Function Types ({functionTypes.length})
-              </div>
-            </div>
-            {functionTypes.length === 0 ? (
-              <NonIdealState icon="function" title="No FunctionTypes declared" description="Switch to supply_chain ontology to inspect assessDisruptionImpact and simulateNetworkResilience." />
-            ) : (
-              <div className="f-table-wrap">
-                <HTMLTable compact striped>
-                  <thead>
-                    <tr>
-                      <th>API Name</th>
-                      <th>Runtime</th>
-                      <th>Parameters</th>
-                      <th>Output</th>
-                      <th>AI Exposure</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {functionTypes.map((f) => (
-                      <tr key={f.apiName}>
-                        <td className="f-mono" style={{ fontWeight: 600 }}>
-                          {f.apiName}
-                          <div className="f-muted" style={{ fontFamily: "inherit", fontWeight: 400, fontSize: 11 }}>
-                            {f.description}
-                          </div>
-                        </td>
-                        <td className="f-mono">
-                          {f.function.runtime}:{f.function.ref}
-                        </td>
-                        <td className="f-mono" style={{ fontSize: 11 }}>
-                          {f.paramOrder.map((p) => `${p}: ${f.parameters[p]?.type.objectType || f.parameters[p]?.type.value?.base || f.parameters[p]?.type.kind}`).join(", ")}
-                        </td>
-                        <td className="f-mono" style={{ fontSize: 11 }}>
-                          {f.output.type.value?.base || f.output.type.kind}
-                          {f.output.fieldOrder && ` {${f.output.fieldOrder.length} fields}`}
-                        </td>
-                        <td>
-                          {f.ai?.exposeToAgents ? (
-                            <Tag minimal intent={Intent.PRIMARY}>
-                              MCP Exposed
-                            </Tag>
-                          ) : (
-                            "—"
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </HTMLTable>
-              </div>
-            )}
-          </div>
-        )}
-
-        {section === "values" && (
-          <div className="f-panel">
-            <div className="f-panel-header">
-              <div className="f-panel-title">
-                <Icon icon="tag" color="#2d72d2" /> Value Types ({valueTypes.length})
-              </div>
-            </div>
-            <div className="f-table-wrap">
-              <HTMLTable compact striped>
-                <thead>
-                  <tr>
-                    <th>API Name</th>
-                    <th>Base Type</th>
-                    <th>Constraints</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {valueTypes.map((vt) => (
-                    <tr key={vt.apiName}>
-                      <td className="f-mono" style={{ fontWeight: 600 }}>
-                        {vt.apiName}
-                      </td>
-                      <td className="f-mono">{vt.baseType}</td>
-                      <td className="f-mono" style={{ fontSize: 11 }}>
-                        {vt.constraints?.enum ? `enum: [${vt.constraints.enum.join(", ")}]` : JSON.stringify(vt.constraints ?? {})}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </HTMLTable>
-            </div>
-          </div>
-        )}
-
-        {section === "automations" && (
-          <div className="f-panel">
-            <div className="f-panel-header">
-              <div className="f-panel-title">
-                <Icon icon="automatic-updates" color="#2d72d2" /> Automate Rules ({automations.length})
-              </div>
-            </div>
-            {automations.length === 0 ? (
-              <NonIdealState icon="automatic-updates" title="No Automations declared" />
-            ) : (
-              <div className="f-table-wrap">
-                <HTMLTable compact striped>
-                  <thead>
-                    <tr>
-                      <th>API Name</th>
-                      <th>Enabled</th>
-                      <th>Trigger</th>
-                      <th>Condition (CEL)</th>
-                      <th>Target Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {automations.map((au) => (
-                      <tr key={au.apiName}>
-                        <td className="f-mono" style={{ fontWeight: 600 }}>
-                          {au.apiName}
-                        </td>
-                        <td>
-                          <Tag minimal intent={au.enabled ? Intent.SUCCESS : Intent.NONE}>
-                            {au.enabled ? "ACTIVE" : "DISABLED"}
-                          </Tag>
-                        </td>
-                        <td className="f-mono" style={{ fontSize: 11 }}>
-                          {au.trigger.event
-                            ? `${au.trigger.event.objectType} ON ${au.trigger.event.on}`
-                            : `CRON ${au.trigger.schedule?.cron}`}
-                        </td>
-                        <td className="f-mono" style={{ fontSize: 11 }}>
-                          {au.trigger.event?.condition || "—"}
-                        </td>
-                        <td className="f-mono">{au.action.type}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </HTMLTable>
-              </div>
-            )}
-          </div>
-        )}
-
-        {section === "graph" && (
-          <div className="f-panel" style={{ padding: 0, overflow: "hidden" }}>
-            <div className="f-panel-header" style={{ padding: "10px 14px", marginBottom: 0 }}>
-              <div className="f-panel-title">
-                <Icon icon="diagram-tree" color="#2d72d2" /> Interactive Ontology Schema Graph (@xyflow/react)
-              </div>
-              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                <span className="f-muted" style={{ fontSize: 11.5 }}>
-                  Drag nodes, zoom/pan, or click any ObjectType to highlight its links
-                </span>
-                {selectedOT && (
-                  <Button small intent={Intent.PRIMARY} onClick={() => setSection("objects")}>
-                    Inspect {selectedOT}
-                  </Button>
-                )}
-              </div>
-            </div>
-            <div style={{ height: 560, width: "100%", background: "#f6f7f9" }}>
-              <ReactFlow
-                nodes={rfNodes}
-                edges={rfEdges}
-                fitView
-                onNodeClick={(_, node) => setSelectedOT(node.id)}
-              >
-                <Background color="#d3d8de" gap={18} />
-                <Controls />
-                <MiniMap nodeColor="#2d72d2" maskColor="rgba(28, 33, 39, 0.08)" />
-              </ReactFlow>
-            </div>
-          </div>
-        )}
-
-        {section === "versions" && (
-          <>
-            <div className="f-panel">
-              <div className="f-panel-header">
-                <div className="f-panel-title">
-                  <Icon icon="git-commit" color="#2d72d2" /> Published Versions &amp; Schema Diff
-                </div>
-                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                  <HTMLSelect value={baseVer} onChange={(e) => setBaseVer(Number(e.target.value))}>
-                    {versions.map((v) => (
-                      <option key={v.version} value={v.version}>
-                        Base v{v.version}
-                      </option>
-                    ))}
-                  </HTMLSelect>
-                  <span>→</span>
-                  <HTMLSelect value={targetVer} onChange={(e) => setTargetVer(Number(e.target.value))}>
-                    {versions.map((v) => (
-                      <option key={v.version} value={v.version}>
-                        Target v{v.version}
-                      </option>
-                    ))}
-                  </HTMLSelect>
-                  <Button small intent={Intent.PRIMARY} onClick={() => void runVersionDiff()}>
-                    Compare Versions
-                  </Button>
-                </div>
-              </div>
-              {diffErr && (
-                <Callout intent={Intent.DANGER} style={{ marginBottom: 10 }}>
-                  {diffErr}
-                </Callout>
+      {/* ====================================================================
+          RIGHT WORKSPACE (Contract Details OR Interactive ReactFlow ER Graph)
+          ==================================================================== */}
+      <div className="flex-1 min-w-0 overflow-y-auto px-6 py-5 flex flex-col gap-4">
+        {/* Top Context Bar */}
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="text-[17px] font-bold m-0">
+                {currentOT?.displayName ||
+                  currentLink?.apiName ||
+                  currentAction?.displayName ||
+                  currentFunction?.displayName ||
+                  currentInterface?.displayName ||
+                  currentAutomation?.displayName ||
+                  selected.id ||
+                  ontology.displayName ||
+                  ontology.apiName}
+              </h1>
+              {currentOT && <Badge tone="blue" mono>{currentOT.apiName}</Badge>}
+              {currentOT?.authz?.fgaType && <Badge tone="green" mono>OpenFGA: {currentOT.authz.fgaType}</Badge>}
+              {currentOT && Object.values(currentOT.properties ?? {}).some((p) => p.type?.base === "geopoint") && (
+                <Badge tone="neutral" mono>PostGIS</Badge>
               )}
-              <div className="f-table-wrap">
-                <HTMLTable compact striped>
-                  <thead>
-                    <tr>
-                      <th>Version</th>
-                      <th>Status</th>
-                      <th>Git Commit</th>
-                      <th>Checksum</th>
-                      <th>Published By</th>
-                      <th>Published At</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {versions.map((v) => (
-                      <tr key={v.version}>
-                        <td className="f-mono" style={{ fontWeight: 600 }}>
-                          v{v.version}
-                        </td>
-                        <td>
-                          <Tag minimal intent={v.status === "ACTIVE" ? Intent.SUCCESS : Intent.NONE}>
-                            {v.status}
-                          </Tag>
-                        </td>
-                        <td className="f-mono">{v.gitCommit || "—"}</td>
-                        <td className="f-mono">{(v.checksum || "").slice(0, 12)}</td>
-                        <td className="f-mono">{v.publishedBy}</td>
-                        <td className="f-mono">{new Date(v.publishedAt).toLocaleString()}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </HTMLTable>
-              </div>
-
-              {diffRes && (
-                <div style={{ marginTop: 12 }}>
-                  {(() => {
-                    const changes = diffRes.changeset?.changes ?? [];
-                    return (
-                      <>
-                        <div style={{ fontWeight: 600, marginBottom: 6 }}>
-                          Diff v{diffRes.baseVersion} → v{diffRes.targetVersion} ({changes.length} changes)
-                        </div>
-                        {changes.length === 0 ? (
-                          <Callout intent={Intent.SUCCESS}>No schema differences between selected versions.</Callout>
-                        ) : (
-                          <div className="f-table-wrap">
-                            <HTMLTable compact striped>
-                              <thead>
-                                <tr>
-                                  <th>Kind</th>
-                                  <th>Path</th>
-                                  <th>Breaking</th>
-                                  <th>Detail</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {changes.map((c, idx) => (
-                                  <tr key={idx}>
-                                    <td className="f-mono">{c.kind}</td>
-                                    <td className="f-mono">{c.path}</td>
-                                    <td>
-                                      {c.breaking ? (
-                                        <Tag intent={Intent.DANGER}>BREAKING</Tag>
-                                      ) : (
-                                        <Tag minimal intent={Intent.SUCCESS}>
-                                          SAFE
-                                        </Tag>
-                                      )}
-                                    </td>
-                                    <td>{c.detail || "—"}</td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </HTMLTable>
-                          </div>
-                        )}
-                      </>
-                    );
-                  })()}
-                </div>
-              )}
+              {currentOT?.virtual && <Badge tone="ai">虚拟对象 ({currentOT.virtual.kind})</Badge>}
             </div>
+            <div className="font-mono-num text-[11.5px] mt-1 truncate" style={{ color: "var(--text-muted)" }}>
+              {currentOT
+                ? `rid: ${currentOT.rid || `onto.ot.${ontology.apiName}.${currentOT.apiName}`} · pk: ${currentOT.primaryKey}${
+                    currentOT.datasource ? ` · datasource: ${currentOT.datasource.connector}.${currentOT.datasource.table}` : ""
+                  }`
+                : `ontology: ${ontology.apiName} · v${ontology.version}${ontology.gitCommit ? ` · commit ${ontology.gitCommit.slice(0, 8)}` : ""}`}
+            </div>
+          </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-              <div className="f-panel">
-                <div className="f-panel-header">
-                  <div className="f-panel-title">
-                    <Icon icon="git-branch" /> Branches ({branches.length})
-                  </div>
-                </div>
-                {branches.length === 0 ? (
-                  <div className="f-muted">No non-main draft branches published.</div>
-                ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                    {branches.map((b) => (
-                      <div key={b.name} style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                        <span className="f-mono">
-                          {b.name} (base v{b.baseVersion} → head v{b.headVersion}, {b.status})
+          <div className="flex items-center gap-2 flex-wrap">
+            <SegmentedControl
+              value={viewMode}
+              onChange={setViewMode}
+              options={[
+                { value: "contract", label: "契约详情" },
+                { value: "er", label: "ER 拓扑图谱" },
+              ]}
+            />
+            <Button icon={<GitCompare size={13} />} onClick={openGitOpsDrawer}>
+              GitOps Diff / YAML
+            </Button>
+            {currentOT && onExploreType && (
+              <Button variant="primary" onClick={() => onExploreType(currentOT.apiName)}>
+                探索对象数据 <ArrowRight size={13} />
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {/* Mode 1: Layered ER Topology Graph */}
+        {viewMode === "er" ? (
+          <OntologyTopologyGraph
+            ontology={ontology}
+            selectedObjectType={currentOT?.apiName ?? ""}
+            onSelectObjectType={(apiName) => setSelected({ kind: "object", id: apiName })}
+          />
+        ) : currentOT ? (
+          /* Mode 2A: ObjectType Contract Details */
+          <>
+            {(() => {
+              const propOrder = currentOT.propertyOrder?.length ? currentOT.propertyOrder : Object.keys(currentOT.properties ?? {});
+              const propsList = propOrder.map((k) => currentOT.properties[k]).filter(Boolean);
+              const derivedCount = propsList.filter((p) => Boolean(p.derived || p.derivedFrom)).length;
+              const sensitiveCount = propsList.filter((p) => p.sensitivity === "CONFIDENTIAL" || p.sensitivity === "RESTRICTED").length;
+              const hasGeo = propsList.some((p) => p.type?.base === "geopoint");
+
+              return (
+                <>
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    <Card className="px-3.5 py-3">
+                      <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>属性契约字段</div>
+                      <div className="font-mono-num text-[18px] font-bold mt-0.5">
+                        {propsList.length}{" "}
+                        <span className="text-[11.5px] font-medium" style={{ color: "var(--text-muted)" }}>
+                          含 {derivedCount} 派生
                         </span>
-                        <Button small minimal onClick={() => void runBranchDiff(b.name)}>
-                          Diff vs main
-                        </Button>
                       </div>
-                    ))}
-                    {branchChanges && (
-                      <pre className="f-code-box">
-                        {selectedBranch}: {JSON.stringify(branchChanges, null, 2)}
-                      </pre>
-                    )}
+                    </Card>
+                    <Card className="px-3.5 py-3">
+                      <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>密级与脱敏字段</div>
+                      <div className="font-mono-num text-[18px] font-bold mt-0.5">
+                        {sensitiveCount}{" "}
+                        <span className="text-[11.5px] font-medium" style={{ color: sensitiveCount > 0 ? "var(--warning-text)" : "var(--text-muted)" }}>
+                          {sensitiveCount > 0 ? "受控脱敏" : "全部常规"}
+                        </span>
+                      </div>
+                    </Card>
+                    <Card className="px-3.5 py-3">
+                      <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>全文检索 / 空间索引</div>
+                      <div className="font-mono-num text-[13.5px] font-semibold mt-1.5" style={{ color: "var(--success-text)" }}>
+                        {currentOT.search?.enabled ? "PG FTS" : "基础索引"}
+                        {hasGeo ? " + PostGIS" : ""}
+                      </div>
+                    </Card>
+                    <Card className="px-3.5 py-3">
+                      <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>关联关系 / 写动作</div>
+                      <div className="font-mono-num text-[18px] font-bold mt-0.5">
+                        {relatedLinks.length} / {relatedActions.length}
+                      </div>
+                    </Card>
                   </div>
-                )}
-              </div>
 
-              <div className="f-panel">
-                <div className="f-panel-header">
-                  <div className="f-panel-title">
-                    <Icon icon="exchange" /> Applied Migrations ({migrations.length})
-                  </div>
-                </div>
-                {migrations.length === 0 ? (
-                  <div className="f-muted">No breaking schema migrations recorded.</div>
-                ) : (
-                  <div className="f-table-wrap">
-                    <HTMLTable compact>
-                      <thead>
-                        <tr>
-                          <th>Key</th>
-                          <th>Version</th>
-                          <th>Applied At</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {migrations.map((m) => (
-                          <tr key={m.key}>
-                            <td className="f-mono">{m.key}</td>
-                            <td>v{m.version}</td>
-                            <td className="f-mono">{new Date(m.appliedAt).toLocaleString()}</td>
+                  <Card className="overflow-hidden">
+                    <CardHeader
+                      title={
+                        <>
+                          <Box size={14} style={{ color: "var(--accent)" }} />
+                          属性契约定义 (Properties)
+                        </>
+                      }
+                      action={
+                        <span className="font-mono-num text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                          Schema v{ontology.version} · 强类型契约
+                        </span>
+                      }
+                    />
+                    <div className="overflow-x-auto">
+                      <table className="console-table">
+                        <thead>
+                          <tr>
+                            <th>属性标识 (apiName)</th>
+                            <th>业务显示名称</th>
+                            <th>数据类型</th>
+                            <th>敏感分级</th>
+                            <th>派生 / 约束规则</th>
+                            <th>OpenFGA 可见性</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </HTMLTable>
+                        </thead>
+                        <tbody>
+                          {propsList.map((p) => {
+                            const isPK = p.apiName === currentOT.primaryKey;
+                            const isTitle = p.apiName === currentOT.titleProperty;
+                            const isDerived = Boolean(p.derived || p.derivedFrom);
+                            const ruleParts: string[] = [];
+                            if (isTitle) ruleParts.push("标题属性");
+                            if (p.required) ruleParts.push("必填");
+                            if (p.constraints?.enum) ruleParts.push(`enum[${p.constraints.enum.length}]`);
+                            if (p.constraints?.regex) ruleParts.push(`regex: ${p.constraints.regex}`);
+                            if (p.derived?.aggregate) ruleParts.push(`${p.derived.aggregate.op}(${p.derived.aggregate.link})`);
+                            if (p.derived?.select) ruleParts.push(`${p.derived.select.link}.${p.derived.select.property}`);
+                            if (p.derivedFrom) ruleParts.push(p.derivedFrom);
+
+                            return (
+                              <tr key={p.apiName}>
+                                <td className="font-mono-num font-semibold">
+                                  {p.apiName}
+                                  {isPK && (
+                                    <Badge tone="blue" className="ml-1.5 px-1.5 py-0 text-[10px]">
+                                      PK
+                                    </Badge>
+                                  )}
+                                </td>
+                                <td>{p.displayName || p.apiName}</td>
+                                <td>
+                                  <Badge tone={isDerived ? "ai" : p.type?.base === "geopoint" ? "blue" : "neutral"} mono>
+                                    {isDerived ? `derived · ${formatTypeRef(p)}` : formatTypeRef(p)}
+                                  </Badge>
+                                </td>
+                                <td>
+                                  <Badge tone={sensitivityTone(p.sensitivity)} mono>
+                                    {p.sensitivity || "PUBLIC"}
+                                  </Badge>
+                                </td>
+                                <td className="font-mono-num text-[11.5px]" style={{ color: isDerived ? "var(--ai-text)" : "var(--text-muted)" }}>
+                                  {ruleParts.join(" · ") || "—"}
+                                </td>
+                                <td className="font-mono-num text-[12px]" style={{ color: p.visibleToRelation ? "var(--warning-text)" : "var(--text-muted)" }}>
+                                  {p.visibleToRelation || "viewer"}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </Card>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <Card>
+                      <CardHeader
+                        title={
+                          <>
+                            <Link2 size={14} style={{ color: "var(--accent)" }} />
+                            关联关系 ({relatedLinks.length})
+                          </>
+                        }
+                      />
+                      <CardBody className="flex flex-col gap-2">
+                        {relatedLinks.length === 0 ? (
+                          <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>暂无关联关系类型</div>
+                        ) : (
+                          relatedLinks.map((l) => {
+                            const targetType = l.from.objectType === currentOT.apiName ? l.to.objectType : l.from.objectType;
+                            return (
+                              <div
+                                key={l.apiName}
+                                className="flex items-center justify-between gap-2 rounded-[7px] border px-3 py-2 text-[12.5px]"
+                                style={{ borderColor: "var(--border-subtle)" }}
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-mono-num font-semibold truncate">{l.apiName}</span>
+                                  <span style={{ color: "var(--text-muted)" }}>→</span>
+                                  <Badge tone="blue" mono>{targetType}</Badge>
+                                </div>
+                                <Badge mono>
+                                  {l.from.cardinality === "ONE" ? "1" : "N"} : {l.to.cardinality === "ONE" ? "1" : "N"}
+                                </Badge>
+                              </div>
+                            );
+                          })
+                        )}
+                      </CardBody>
+                    </Card>
+
+                    <Card>
+                      <CardHeader
+                        title={
+                          <>
+                            <Zap size={14} style={{ color: "var(--warning)" }} />
+                            关联写动作与 AIP 治理 ({relatedActions.length})
+                          </>
+                        }
+                      />
+                      <CardBody className="flex flex-col gap-2">
+                        {relatedActions.length === 0 ? (
+                          <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>暂无直接绑定该对象类型的动作契约</div>
+                        ) : (
+                          relatedActions.map((a) => (
+                            <div
+                              key={a.apiName}
+                              onClick={() => setSelected({ kind: "action", id: a.apiName })}
+                              className="flex items-center justify-between gap-2 rounded-[7px] border px-3 py-2 text-[12.5px] cursor-pointer"
+                              style={{ borderColor: "var(--border-subtle)" }}
+                            >
+                              <div className="min-w-0">
+                                <div className="font-mono-num font-semibold truncate">{a.apiName}</div>
+                                <div className="text-[11.5px] truncate" style={{ color: "var(--text-muted)" }}>
+                                  {a.function ? `运行时: ${a.function.runtime} (${a.function.ref})` : a.displayName || "声明式规则动作"}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {a.ai?.exposeToAgents && <Badge tone="ai">AIP 可调用</Badge>}
+                                {a.ai?.requireHumanConfirmation && <Badge tone="amber">需人工确认</Badge>}
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </CardBody>
+                    </Card>
                   </div>
-                )}
-              </div>
-            </div>
+                </>
+              );
+            })()}
           </>
+        ) : currentLink ? (
+          <Card>
+            <CardHeader title={<><Link2 size={15} /> 关系契约：{currentLink.apiName}</>} />
+            <CardBody className="grid grid-cols-1 md:grid-cols-2 gap-4 text-[12.5px]">
+              <div className="rounded-lg border p-3.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
+                <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>源端 (From)</div>
+                <div className="mt-1 font-mono-num font-bold text-[14px]">{currentLink.from.objectType}.{currentLink.from.apiName}</div>
+                <Badge tone="blue" mono className="mt-2">{currentLink.from.cardinality}</Badge>
+              </div>
+              <div className="rounded-lg border p-3.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
+                <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>目标端 (To)</div>
+                <div className="mt-1 font-mono-num font-bold text-[14px]">{currentLink.to.objectType}.{currentLink.to.apiName}</div>
+                <Badge tone="green" mono className="mt-2">{currentLink.to.cardinality}</Badge>
+              </div>
+              {currentLink.foreignKey && (
+                <div className="md:col-span-2 font-mono-num text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                  外键映射: on {currentLink.foreignKey.on} → {currentLink.foreignKey.property}
+                </div>
+              )}
+              {currentLink.joinTable && (
+                <div className="md:col-span-2 font-mono-num text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                  关联表: {currentLink.joinTable.connector}.{currentLink.joinTable.table} ({currentLink.joinTable.fromColumn} ↔ {currentLink.joinTable.toColumn})
+                </div>
+              )}
+            </CardBody>
+          </Card>
+        ) : currentAction ? (
+          <Card className="overflow-hidden">
+            <CardHeader
+              title={<><Zap size={15} style={{ color: "var(--warning)" }} /> 动作契约：{currentAction.apiName}</>}
+              subtitle={currentAction.description || currentAction.displayName}
+              action={
+                <div className="flex gap-1.5">
+                  {currentAction.function && <Badge tone="blue" mono>{currentAction.function.runtime}:{currentAction.function.ref}</Badge>}
+                  {currentAction.ai?.exposeToAgents && <Badge tone="ai">AIP 可调用</Badge>}
+                  {currentAction.ai?.requireHumanConfirmation && <Badge tone="amber">强制人工确认</Badge>}
+                </div>
+              }
+            />
+            <table className="console-table">
+              <thead>
+                <tr><th>参数标识</th><th>参数类型</th><th>必填</th><th>约束</th></tr>
+              </thead>
+              <tbody>
+                {(currentAction.paramOrder ?? Object.keys(currentAction.parameters ?? {})).map((pk) => {
+                  const p = currentAction.parameters[pk];
+                  if (!p) return null;
+                  return (
+                    <tr key={pk}>
+                      <td className="font-mono-num font-semibold">{p.apiName}</td>
+                      <td>
+                        <Badge tone="blue" mono>
+                          {p.type.kind === "scalar" ? p.type.base : `${p.type.kind}<${p.type.objectType}>`}
+                        </Badge>
+                      </td>
+                      <td>{p.required ? <Badge tone="red">必填</Badge> : <Badge>可选</Badge>}</td>
+                      <td className="font-mono-num text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                        {p.constraints ? JSON.stringify(p.constraints) : "—"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </Card>
+        ) : currentFunction ? (
+          <Card className="overflow-hidden">
+            <CardHeader
+              title={<><Sparkles size={15} style={{ color: "var(--ai)" }} /> 可插拔函数：{currentFunction.apiName}</>}
+              subtitle={currentFunction.description || currentFunction.displayName}
+              action={<Badge tone="green" mono>{currentFunction.function.runtime}:{currentFunction.function.ref}</Badge>}
+            />
+            <table className="console-table">
+              <thead>
+                <tr><th>入参</th><th>类型</th><th>必填</th></tr>
+              </thead>
+              <tbody>
+                {(currentFunction.paramOrder ?? Object.keys(currentFunction.parameters ?? {})).map((k) => {
+                  const p = currentFunction.parameters[k];
+                  if (!p) return null;
+                  return (
+                    <tr key={k}>
+                      <td className="font-mono-num font-semibold">{p.apiName}</td>
+                      <td><Badge tone="ai" mono>{p.type.kind} {p.type.value?.base || p.type.objectType || ""}</Badge></td>
+                      <td>{p.required ? <Badge tone="red">必填</Badge> : <Badge>可选</Badge>}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </Card>
+        ) : currentInterface ? (
+          <Card>
+            <CardHeader title={<><Layers size={15} /> 接口契约：{currentInterface.apiName}</>} subtitle={currentInterface.description} />
+            <CardBody>
+              <div className="flex flex-wrap gap-2">
+                {Object.values(currentInterface.properties ?? {}).map((p) => (
+                  <Badge key={p.apiName} tone="blue" mono>{p.apiName}: {formatTypeRef(p)}</Badge>
+                ))}
+              </div>
+            </CardBody>
+          </Card>
+        ) : currentAutomation ? (
+          <Card>
+            <CardHeader
+              title={<><Workflow size={15} /> 自动化规则：{currentAutomation.apiName}</>}
+              action={<Badge tone={currentAutomation.enabled ? "green" : "neutral"}>{currentAutomation.enabled ? "已启用" : "已停用"}</Badge>}
+            />
+            <CardBody className="font-mono-num text-[12px] flex flex-col gap-2">
+              <div>触发器: {JSON.stringify(currentAutomation.trigger)}</div>
+              <div>目标动作: {currentAutomation.action.type}</div>
+            </CardBody>
+          </Card>
+        ) : currentConnector ? (
+          <Card>
+            <CardHeader title={<><Database size={15} /> 数据源连接器：{selected.id}</>} action={<Badge tone="blue" mono>{currentConnector.kind}</Badge>} />
+            <CardBody>
+              <pre className="font-mono-num text-[12px] m-0 p-3 rounded-lg overflow-x-auto" style={{ background: "var(--bg-surface-muted)" }}>
+                {JSON.stringify(currentConnector, null, 2)}
+              </pre>
+            </CardBody>
+          </Card>
+        ) : (
+          <EmptyState icon={<FileCode2 size={20} />} title="请选择左侧本体资产" description="支持检视对象契约、ER 拓扑图谱与 GitOps 分支变更" />
         )}
       </div>
+
+      {/* ====================================================================
+          SLIDE-OVER 580px DRAWER: GitOps Diff / Compiled YAML / Migrations
+          ==================================================================== */}
+      <Drawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        width={580}
+        title={
+          <>
+            <GitBranch size={16} style={{ color: "var(--accent)" }} />
+            <span>GitOps 模型变更与编译规范</span>
+            <Badge tone="blue" mono>v{ontology.version}</Badge>
+          </>
+        }
+        subtitle={`本体域 ${ontology.apiName}${ontology.checksum ? ` · checksum ${ontology.checksum.slice(0, 14)}…` : ""}`}
+        footer={<Button variant="primary" onClick={() => setDrawerOpen(false)}>关闭</Button>}
+      >
+        <div className="flex flex-col gap-4">
+          <SegmentedControl
+            value={drawerTab}
+            onChange={setDrawerTab}
+            options={[
+              { value: "diff", label: "语义变更 Diff" },
+              { value: "yaml", label: "编译后 Spec JSON" },
+              { value: "migrations", label: `迁移记录 (${migrations.length})` },
+            ]}
+          />
+
+          {drawerTab === "diff" && (
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>版本对比:</span>
+                <Select value={baseVer} onChange={(e) => setBaseVer(Number(e.target.value))}>
+                  {(versions.length ? versions : [{ version: ontology.version }]).map((v) => (
+                    <option key={v.version} value={v.version}>基线 v{v.version}</option>
+                  ))}
+                </Select>
+                <span style={{ color: "var(--text-muted)" }}>→</span>
+                <Select value={targetVer} onChange={(e) => setTargetVer(Number(e.target.value))}>
+                  {(versions.length ? versions : [{ version: ontology.version }]).map((v) => (
+                    <option key={v.version} value={v.version}>目标 v{v.version}</option>
+                  ))}
+                </Select>
+                <Button size="sm" variant="primary" onClick={() => void runVersionDiff(baseVer, targetVer)}>
+                  对比差异
+                </Button>
+              </div>
+
+              {branches.length > 0 && (
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>分支对比:</span>
+                  {branches.map((br) => (
+                    <Button
+                      key={br.name}
+                      size="xs"
+                      variant={selectedBranch === br.name ? "primary" : "default"}
+                      onClick={() => void runBranchDiff(br.name)}
+                    >
+                      ⎇ {br.name}
+                    </Button>
+                  ))}
+                </div>
+              )}
+
+              {diffErr && <Callout tone="danger" title="差异对比失败">{diffErr}</Callout>}
+
+              {(() => {
+                const changes = branchChanges ?? diffRes?.changeset?.changes ?? [];
+                if (changes.length === 0) {
+                  return (
+                    <Callout tone="success" title="无架构差异 / 零破坏性变更">
+                      当前所选版本或分支与主干编译模型完全一致。
+                    </Callout>
+                  );
+                }
+                return (
+                  <div className="flex flex-col gap-2">
+                    {changes.map((c, idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-lg border px-3 py-2 font-mono-num text-[12px]"
+                        style={
+                          c.breaking
+                            ? { background: "var(--danger-soft)", borderColor: "var(--danger-border)", color: "var(--danger-text)" }
+                            : { background: "var(--success-soft)", borderColor: "var(--success-border)", color: "var(--success-text)" }
+                        }
+                      >
+                        <div className="font-bold">
+                          {c.breaking ? "! BREAKING · " : "+ "}
+                          {c.kind} {c.path}
+                        </div>
+                        {c.detail && <div className="mt-0.5 opacity-90">{c.detail}</div>}
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
+          {drawerTab === "yaml" && (
+            <pre
+              className="rounded-lg border p-3.5 text-[11.5px] font-mono-num overflow-x-auto m-0 leading-relaxed"
+              style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
+            >
+              {JSON.stringify(ontology, null, 2)}
+            </pre>
+          )}
+
+          {drawerTab === "migrations" && (
+            <div className="flex flex-col gap-2">
+              {migrations.length === 0 ? (
+                <div className="text-[12.5px] py-6 text-center" style={{ color: "var(--text-muted)" }}>
+                  当前本体域暂无已执行的模型迁移记录
+                </div>
+              ) : (
+                migrations.map((m) => (
+                  <div
+                    key={m.key}
+                    className="rounded-lg border p-3 text-[12px]"
+                    style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <strong className="font-mono-num">{m.key}</strong>
+                      <Badge tone={m.status === "APPLIED" ? "green" : "amber"} mono>{m.status}</Badge>
+                    </div>
+                    <div className="mt-1 font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      {m.type} · v{m.version} · {m.appliedBy}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      </Drawer>
     </div>
   );
 }

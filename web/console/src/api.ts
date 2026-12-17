@@ -23,6 +23,7 @@ const ACTION_URL = import.meta.env.VITE_ACTION_URL || "/action";
 const QUERY_URL = import.meta.env.VITE_QUERY_URL || "/query";
 const GRAPHQL_URL = import.meta.env.VITE_GRAPHQL_URL || "/graphql";
 const AGENT_URL = import.meta.env.VITE_AGENT_URL || "/agent";
+const IAM_URL = import.meta.env.VITE_IAM_URL || "/iam";
 
 export interface SessionConfig {
   actor: string;
@@ -610,32 +611,55 @@ export function streamAgentEvents(
 
 // ---------- Service Liveness Probes ----------
 
-export async function probeServiceHealth(): Promise<Record<string, { ok: boolean; latencyMs: number }>> {
+export const CORE_SERVICE_ORDER = [
+  "OMS (:8080)",
+  "Action (:8081)",
+  "Query (:8082)",
+  "GraphQL (:8084)",
+  "Agent (:8086)",
+  "IAM (:8087)",
+] as const;
+
+export async function probeServiceHealth(cfg?: SessionConfig): Promise<Record<string, { ok: boolean; latencyMs: number }>> {
   const targets: Array<[string, string]> = [
     ["OMS (:8080)", `${OMS_URL}/healthz`],
     ["Action (:8081)", `${ACTION_URL}/healthz`],
     ["Query (:8082)", `${QUERY_URL}/healthz`],
     ["GraphQL (:8084)", GRAPHQL_URL],
     ["Agent (:8086)", `${AGENT_URL}/healthz`],
+    ["IAM (:8087)", `${IAM_URL}/healthz`],
   ];
-  const out: Record<string, { ok: boolean; latencyMs: number }> = {};
-  await Promise.all(
-    targets.map(async ([name, url]) => {
+  const results = await Promise.all(
+    targets.map(async ([name, url]): Promise<[string, { ok: boolean; latencyMs: number }]> => {
       const start = performance.now();
       try {
         const resp =
           url === GRAPHQL_URL
             ? await fetch(url, {
                 method: "POST",
-                headers: { "Content-Type": "application/json", "X-Actor": "healthcheck" },
+                headers: cfg ? buildHeaders(cfg, false, { "Content-Type": "application/json" }) : { "Content-Type": "application/json" },
                 body: JSON.stringify({ query: "{ __typename }" }),
               })
             : await fetch(url);
-        out[name] = { ok: resp.ok || resp.status === 401, latencyMs: Math.round(performance.now() - start) };
+        return [name, { ok: resp.ok, latencyMs: Math.round(performance.now() - start) }];
       } catch {
-        out[name] = { ok: false, latencyMs: Math.round(performance.now() - start) };
+        return [name, { ok: false, latencyMs: Math.round(performance.now() - start) }];
       }
     }),
   );
+  const out: Record<string, { ok: boolean; latencyMs: number }> = {};
+  for (const [name, status] of results) {
+    out[name] = status;
+  }
   return out;
+}
+
+// ---------- Built-in IAM & Pure-OpenFGA Governance API (:8087) ----------
+
+export async function iamRequest<T>(
+  cfg: SessionConfig,
+  path: string,
+  opts: { method?: string; body?: unknown } = {},
+): Promise<T> {
+  return requestJson<T>(IAM_URL, `/api/v1/iam${path}`, cfg, opts);
 }

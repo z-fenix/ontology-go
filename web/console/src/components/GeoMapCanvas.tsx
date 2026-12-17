@@ -1,6 +1,7 @@
-import { Button, ButtonGroup, HTMLSelect, Icon, Intent, NumericInput, Tag } from "@blueprintjs/core";
 import L from "leaflet";
+import { Crosshair, MapPin, Maximize2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { Badge, Button, Input, Select, useTheme } from "../design-system";
 
 export interface GeoMapMarker {
   id: string;
@@ -46,7 +47,7 @@ type TileMode = "positron" | "dark" | "offline-grid";
 
 function makeMarkerIcon(m: GeoMapMarker, isSelected: boolean): L.DivIcon {
   const size = isSelected ? 18 : 13;
-  const ring = isSelected ? `0 0 0 4px ${m.color}44, 0 2px 6px rgba(0,0,0,.35)` : `0 1px 4px rgba(0,0,0,.3)`;
+  const ring = isSelected ? `0 0 0 4px ${m.color}44, 0 2px 6px rgba(15,23,42,.35)` : `0 1px 4px rgba(15,23,42,.28)`;
   return L.divIcon({
     className: "leaflet-div-icon",
     iconSize: [size, size],
@@ -55,8 +56,12 @@ function makeMarkerIcon(m: GeoMapMarker, isSelected: boolean): L.DivIcon {
   });
 }
 
-// Offline vector graticule grid layer so the map renders cleanly even without external tile network access.
 class OfflineGridLayer extends L.GridLayer {
+  private dark: boolean;
+  constructor(dark: boolean) {
+    super();
+    this.dark = dark;
+  }
   createTile(coords: L.Coords): HTMLElement {
     const tile = document.createElement("canvas");
     const size = this.getTileSize();
@@ -64,19 +69,19 @@ class OfflineGridLayer extends L.GridLayer {
     tile.height = size.y;
     const ctx = tile.getContext("2d");
     if (ctx) {
-      ctx.fillStyle = "#182026";
+      ctx.fillStyle = this.dark ? "#0f172a" : "#f8fafc";
       ctx.fillRect(0, 0, size.x, size.y);
-      ctx.strokeStyle = "rgba(138, 187, 255, 0.14)";
+      ctx.strokeStyle = this.dark ? "rgba(148, 163, 184, 0.16)" : "rgba(148, 163, 184, 0.28)";
       ctx.lineWidth = 1;
       ctx.strokeRect(0, 0, size.x, size.y);
-      ctx.strokeStyle = "rgba(138, 187, 255, 0.06)";
+      ctx.strokeStyle = this.dark ? "rgba(148, 163, 184, 0.08)" : "rgba(148, 163, 184, 0.14)";
       ctx.beginPath();
       ctx.moveTo(size.x / 2, 0);
       ctx.lineTo(size.x / 2, size.y);
       ctx.moveTo(0, size.y / 2);
       ctx.lineTo(size.x, size.y / 2);
       ctx.stroke();
-      ctx.fillStyle = "rgba(143, 153, 168, 0.35)";
+      ctx.fillStyle = this.dark ? "rgba(148, 163, 184, 0.4)" : "rgba(100, 116, 139, 0.45)";
       ctx.font = "10px monospace";
       ctx.fillText(`z${coords.z}/${coords.x}/${coords.y}`, 6, 14);
     }
@@ -87,19 +92,20 @@ class OfflineGridLayer extends L.GridLayer {
 export function GeoMapCanvas({
   markers,
   routes = [],
-  height = 420,
+  height = 440,
   selectedId,
   onSelectMarker,
   onSpatialFilter,
   activeSpatialLabel,
 }: GeoMapCanvasProps) {
+  const { theme } = useTheme();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const tileLayerRef = useRef<L.Layer | null>(null);
   const overlayGroupRef = useRef<L.LayerGroup | null>(null);
   const radiusCircleRef = useRef<L.Circle | null>(null);
 
-  const [tileMode, setTileMode] = useState<TileMode>("positron");
+  const [tileMode, setTileMode] = useState<TileMode>(theme === "dark" ? "dark" : "positron");
   const [radiusMode, setRadiusMode] = useState(false);
   const [radiusKm, setRadiusKm] = useState(2500);
   const radiusModeRef = useRef(false);
@@ -113,7 +119,6 @@ export function GeoMapCanvas({
     radiusKmRef.current = radiusKm;
   }, [radiusKm]);
 
-  // Initialize Leaflet map once
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
     const map = L.map(containerRef.current, {
@@ -131,14 +136,12 @@ export function GeoMapCanvas({
       if (!radiusModeRef.current || !onSpatialFilter) return;
       const center = { lat: Number(ev.latlng.lat.toFixed(4)), lon: Number(ev.latlng.lng.toFixed(4)) };
       const km = radiusKmRef.current;
-      if (radiusCircleRef.current) {
-        radiusCircleRef.current.remove();
-      }
+      if (radiusCircleRef.current) radiusCircleRef.current.remove();
       radiusCircleRef.current = L.circle([center.lat, center.lon], {
         radius: km * 1000,
-        color: "#2d72d2",
+        color: "#2563eb",
         weight: 1.5,
-        fillColor: "#2d72d2",
+        fillColor: "#2563eb",
         fillOpacity: 0.12,
         dashArray: "4 4",
       }).addTo(map);
@@ -155,7 +158,6 @@ export function GeoMapCanvas({
     };
   }, [onSpatialFilter]);
 
-  // Switch tile / offline grid layer
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -165,23 +167,22 @@ export function GeoMapCanvas({
     }
     let layer: L.Layer;
     if (tileMode === "offline-grid") {
-      layer = new OfflineGridLayer();
+      layer = new OfflineGridLayer(theme === "dark");
     } else if (tileMode === "dark") {
-      layer = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}", {
-        attribution: "Tiles &copy; Esri",
-        maxZoom: 16,
-      });
+      layer = L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+        { attribution: "Tiles &copy; Esri", maxZoom: 16 },
+      );
     } else {
-      layer = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}", {
-        attribution: "Tiles &copy; Esri",
-        maxZoom: 16,
-      });
+      layer = L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+        { attribution: "Tiles &copy; Esri", maxZoom: 16 },
+      );
     }
     layer.addTo(map);
     tileLayerRef.current = layer;
-  }, [tileMode]);
+  }, [tileMode, theme]);
 
-  // Render markers and routes
   useEffect(() => {
     const map = mapRef.current;
     const group = overlayGroupRef.current;
@@ -192,12 +193,10 @@ export function GeoMapCanvas({
       const line = L.polyline([rt.from, rt.to], {
         color: rt.color,
         weight: rt.dashed ? 2 : 2.5,
-        opacity: 0.8,
+        opacity: 0.85,
         dashArray: rt.dashed ? "6 6" : undefined,
       });
-      if (rt.label) {
-        line.bindTooltip(rt.label, { sticky: true });
-      }
+      if (rt.label) line.bindTooltip(rt.label, { sticky: true });
       line.addTo(group);
     }
 
@@ -208,13 +207,11 @@ export function GeoMapCanvas({
       const isSelected = m.id === selectedId || Boolean(m.selected);
       const lm = L.marker([m.lat, m.lon], { icon: makeMarkerIcon(m, isSelected) });
       lm.bindTooltip(
-        `<div style="font-size:11.5px;"><strong>${m.label}</strong><br/><span style="color:#5f6b7c;">${m.objectType} · ${m.id}${m.status ? ` · ${m.status}` : ""}</span>${m.sublabel ? `<br/>${m.sublabel}` : ""}</div>`,
+        `<div style="font-size:11.5px;"><strong>${m.label}</strong><br/><span style="color:#64748b;">${m.objectType} · ${m.id}${m.status ? ` · ${m.status}` : ""}</span>${m.sublabel ? `<br/>${m.sublabel}` : ""}</div>`,
         { direction: "top", offset: [0, -6] },
       );
       lm.on("click", () => {
-        if (!radiusModeRef.current && onSelectMarker) {
-          onSelectMarker(m);
-        }
+        if (!radiusModeRef.current && onSelectMarker) onSelectMarker(m);
       });
       lm.addTo(group);
     }
@@ -251,71 +248,79 @@ export function GeoMapCanvas({
   };
 
   return (
-    <div className="geo-map-shell">
-      <div className="geo-map-toolbar">
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <Icon icon="map-marker" size={14} color="#2d72d2" />
-          <strong style={{ fontSize: 12 }}>PostGIS Geospatial Layer</strong>
-          <Tag minimal style={{ fontSize: 11 }}>
-            {markers.length} plotted
-          </Tag>
+    <div
+      className="rounded-[10px] border overflow-hidden"
+      style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+    >
+      <div
+        className="flex items-center justify-between gap-3 px-3.5 py-2.5 flex-wrap"
+        style={{ background: "var(--bg-surface-muted)", borderBottom: "1px solid var(--border-subtle)" }}
+      >
+        <div className="flex items-center gap-2 flex-wrap">
+          <MapPin size={14} style={{ color: "var(--accent)" }} />
+          <strong className="text-[12.5px]">PostGIS 地理空间图层</strong>
+          <Badge tone="blue" mono>
+            {markers.length} 个空间点位
+          </Badge>
           {activeSpatialLabel && (
-            <Tag intent={Intent.PRIMARY} onRemove={handleClearSpatial} style={{ fontSize: 11 }}>
-              {activeSpatialLabel}
-            </Tag>
+            <Badge tone="amber" mono className="gap-1.5">
+              <span>{activeSpatialLabel}</span>
+              <button type="button" onClick={handleClearSpatial} className="cursor-pointer hover:opacity-80">
+                <X size={11} />
+              </button>
+            </Badge>
           )}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+        <div className="flex items-center gap-2 flex-wrap">
           {onSpatialFilter && (
             <>
-              <ButtonGroup>
-                <Button
-                  small
-                  icon="locate"
-                  intent={radiusMode ? Intent.PRIMARY : Intent.NONE}
-                  onClick={() => setRadiusMode((v) => !v)}
-                  title="Click any point on the map to execute a PostGIS ST_DWithin radius query"
-                >
-                  {radiusMode ? "Click map center…" : "Radius Query"}
-                </Button>
-                <Button
-                  small
-                  icon="maximize"
-                  onClick={handleFilterViewportBbox}
-                  title="Execute PostGIS ST_MakeEnvelope bounding-box filter for current viewport"
-                >
-                  Filter Viewport
-                </Button>
-              </ButtonGroup>
-              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                <NumericInput
-                  size="small"
-                  style={{ width: 72 }}
+              <Button
+                size="xs"
+                variant={radiusMode ? "primary" : "default"}
+                icon={<Crosshair size={12} />}
+                onClick={() => setRadiusMode((v) => !v)}
+                title="点击地图任意位置执行 PostGIS ST_DWithin 半径检索"
+              >
+                {radiusMode ? "请点击地图中心点..." : "半径检索"}
+              </Button>
+              <div className="flex items-center gap-1">
+                <Input
+                  type="number"
                   min={50}
                   max={15000}
-                  stepSize={250}
-                  majorStepSize={1000}
+                  step={250}
                   value={radiusKm}
-                  onValueChange={(v) => Number.isFinite(v) && setRadiusKm(v)}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    if (Number.isFinite(n)) setRadiusKm(n);
+                  }}
+                  className="w-[74px] h-6 text-[11.5px] font-mono-num"
                 />
-                <span className="f-muted" style={{ fontSize: 11 }}>
+                <span className="text-[11px] font-mono-num" style={{ color: "var(--text-muted)" }}>
                   km
                 </span>
               </div>
+              <Button
+                size="xs"
+                icon={<Maximize2 size={12} />}
+                onClick={handleFilterViewportBbox}
+                title="按当前视口执行 PostGIS ST_MakeEnvelope 范围过滤"
+              >
+                按视口范围筛选
+              </Button>
             </>
           )}
 
-          <HTMLSelect
-            minimal
+          <Select
             value={tileMode}
             onChange={(e) => setTileMode(e.target.value as TileMode)}
-            style={{ fontSize: 11.5 }}
+            className="h-6 text-[11.5px] px-2"
           >
-            <option value="positron">Map: Foundry Light</option>
-            <option value="dark">Map: Foundry Dark</option>
-            <option value="offline-grid">Map: Tactical Grid (Offline)</option>
-          </HTMLSelect>
+            <option value="positron">浅色底图 (Light)</option>
+            <option value="dark">深色底图 (Dark)</option>
+            <option value="offline-grid">离线经纬网格</option>
+          </Select>
         </div>
       </div>
 

@@ -1,16 +1,29 @@
-import { Callout, Intent, Spinner } from "@blueprintjs/core";
+import { LogIn, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { getCompiledOntology, listOntologies, listScenarios, type SessionConfig } from "./api";
-import { FoundryShell, type FoundryAppKey } from "./components/FoundryShell";
+import { ConsoleShell, type ConsolePageKey } from "./components/ConsoleShell";
+import { Button, Callout, Card, CardBody, Spinner, useToast } from "./design-system";
 import { AipAgentStudioView } from "./modules/AipAgentStudioView";
+import { IamConsoleView } from "./modules/IamConsoleView";
 import { ObjectExplorerView } from "./modules/ObjectExplorerView";
 import { OntologyManagerView } from "./modules/OntologyManagerView";
 import { PlatformMonitorView } from "./modules/PlatformMonitorView";
+import { PlatformOverviewView } from "./modules/PlatformOverviewView";
 import { VertexScenarioView } from "./modules/VertexScenarioView";
+import { demoQuickLogin, ensureValidSession, impersonateSession, logoutSSO, startPKCELogin } from "./oidc";
 import type { CompiledOntology, ObjectView, OntologySummary, ScenarioMeta } from "./types";
 
+const OIDC_CLIENT_ID = "ontology-console";
+
 export function App() {
-  const [activeApp, setActiveApp] = useState<FoundryAppKey>("ontology-manager");
+  const { toast } = useToast();
+  const [activePage, setActivePage] = useState<ConsolePageKey>("overview");
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [authErr, setAuthErr] = useState<string>("");
+  const [userClearance, setUserClearance] = useState<string>("INTERNAL");
+  const [userDisplayName, setUserDisplayName] = useState<string>("");
+  const [healthRatio, setHealthRatio] = useState<{ ok: number; total: number }>({ ok: 6, total: 6 });
+
   const [session, setSession] = useState<SessionConfig>(() => ({
     actor: import.meta.env.VITE_ACTOR || "alice",
     groups: import.meta.env.VITE_ACTOR_GROUPS || "finance,approvers",
@@ -19,13 +32,41 @@ export function App() {
     scenarioId: "",
   }));
 
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        let s = await ensureValidSession(OIDC_CLIENT_ID);
+        if (!s) {
+          s = await demoQuickLogin(OIDC_CLIENT_ID, import.meta.env.VITE_ACTOR || "alice").catch(() => null);
+        }
+        if (!cancelled && s) {
+          setUserClearance(s.user.clearance || "INTERNAL");
+          setUserDisplayName(s.user.name || s.user.sub);
+          setSession((prev) => ({
+            ...prev,
+            actor: s.user.sub,
+            groups: s.user.groups.join(","),
+            token: s.accessToken,
+          }));
+        }
+      } catch (e) {
+        if (!cancelled) setAuthErr((e as Error).message);
+      } finally {
+        if (!cancelled) setAuthReady(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const [ontologies, setOntologies] = useState<OntologySummary[]>([]);
   const [compiled, setCompiled] = useState<CompiledOntology | null>(null);
   const [scenarios, setScenarios] = useState<ScenarioMeta[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [err, setErr] = useState<string>("");
 
-  // Cross-app navigation handoffs
   const [explorerTypeHint, setExplorerTypeHint] = useState<string>("");
   const [vertexSeedHint, setVertexSeedHint] = useState<ObjectView | null>(null);
 
@@ -42,7 +83,7 @@ export function App() {
           setSession((prev) => ({ ...prev, ontology: targetOnt, scenarioId: "" }));
         }
       } catch {
-        // Use configured ontology name if OMS discovery endpoint is unavailable.
+        // Keep current ontology name if OMS discovery endpoint is unavailable.
       }
       const c = await getCompiledOntology({ ...session, ontology: targetOnt });
       setCompiled(c);
@@ -58,17 +99,20 @@ export function App() {
   }, [session.ontology, session.actor, session.groups, session.token]);
 
   useEffect(() => {
+    if (!authReady || !session.token) return;
     void loadMetadata();
-  }, [loadMetadata]);
+  }, [authReady, session.token, loadMetadata]);
 
   const pendingApprovals = scenarios.filter((s) => s.status === "PENDING_APPROVAL").length;
   const activeCompiled = compiled && compiled.apiName === session.ontology ? compiled : null;
 
   return (
-    <FoundryShell
-      activeApp={activeApp}
-      onSelectApp={setActiveApp}
+    <ConsoleShell
+      activePage={activePage}
+      onSelectPage={setActivePage}
       session={session}
+      userClearance={userClearance}
+      userDisplayName={userDisplayName}
       onUpdateSession={(next) => {
         if (next.ontology !== session.ontology) {
           setExplorerTypeHint("");
@@ -76,51 +120,128 @@ export function App() {
         }
         setSession(next);
       }}
+      onSignInSSO={() => void startPKCELogin(OIDC_CLIENT_ID, "login")}
+      onLogoutSSO={() => void logoutSSO(OIDC_CLIENT_ID)}
+      onSwitchDemoUser={(username) => {
+        void impersonateSession(OIDC_CLIENT_ID, username, session.token)
+          .then((s) => {
+            setAuthErr("");
+            setUserClearance(s.user.clearance || "INTERNAL");
+            setUserDisplayName(s.user.name || s.user.sub);
+            setSession((prev) => ({
+              ...prev,
+              actor: s.user.sub,
+              groups: s.user.groups.join(","),
+              token: s.accessToken,
+            }));
+            toast(`已切换身份为 ${s.user.name || s.user.sub}`, {
+              tone: "success",
+              detail: `密级 ${s.user.clearance || "INTERNAL"} · 已写入 IAM 审计日志`,
+            });
+          })
+          .catch((e) => {
+            setAuthErr((e as Error).message);
+            toast("身份切换失败", { tone: "danger", detail: (e as Error).message });
+          });
+      }}
       ontologies={ontologies}
       compiled={activeCompiled}
       scenarios={scenarios}
       pendingApprovals={pendingApprovals}
+      healthyServiceCount={healthRatio.ok}
+      totalServiceCount={healthRatio.total}
       loading={loading}
       onReload={() => void loadMetadata()}
+      onQuickSelectObjectType={(ot) => setExplorerTypeHint(ot)}
     >
-      {err && (
-        <div style={{ padding: 16 }}>
-          <Callout intent={Intent.DANGER} title={`Unable to load compiled ontology (${session.ontology})`}>
+      {/* Unauthenticated SSO Login Gate */}
+      {authReady && !session.token && (
+        <div className="flex-1 flex items-center justify-center p-6 dot-grid-canvas">
+          <Card className="w-[460px] max-w-full">
+            <CardBody className="p-7 flex flex-col gap-4">
+              <div className="flex items-center gap-3">
+                <div
+                  className="flex h-10 w-10 items-center justify-center rounded-xl text-white"
+                  style={{ background: "var(--accent)" }}
+                >
+                  <ShieldCheck size={20} />
+                </div>
+                <div>
+                  <h2 className="text-[16px] font-bold m-0">请通过统一 OIDC SSO 登录控制台</h2>
+                  <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                    RS256 非对称令牌验签 · OpenFGA 实时关系鉴权
+                  </div>
+                </div>
+              </div>
+              {authErr && <Callout tone="danger">{authErr}</Callout>}
+              <p className="text-[13px] m-0" style={{ color: "var(--text-secondary)" }}>
+                所有后端微服务均已启用零信任身份认证，请跳转至内置统一身份认证中心完成登录。
+              </p>
+              <Button variant="primary" icon={<LogIn size={14} />} className="w-full h-9" onClick={() => void startPKCELogin(OIDC_CLIENT_ID)}>
+                前往统一 SSO 登录 (:8087)
+              </Button>
+            </CardBody>
+          </Card>
+        </div>
+      )}
+
+      {session.token && err && activePage !== "iam-console" && activePage !== "overview" && (
+        <div className="p-5">
+          <Callout tone="danger" title={`无法加载编译本体 (${session.ontology})`}>
             {err}
           </Callout>
         </div>
       )}
 
-      {!activeCompiled && !err && (
-        <div style={{ padding: 48, textAlign: "center" }}>
-          <Spinner size={28} />
+      {session.token && activePage === "overview" && (
+        <PlatformOverviewView
+          session={session}
+          ontologies={ontologies}
+          compiled={activeCompiled}
+          scenarios={scenarios}
+          onNavigate={setActivePage}
+          onSelectOntology={(apiName, targetPage) => {
+            setSession((prev) => ({ ...prev, ontology: apiName, scenarioId: "" }));
+            setExplorerTypeHint("");
+            setVertexSeedHint(null);
+            if (targetPage) setActivePage(targetPage);
+          }}
+          onHealthUpdate={(ok, total) => setHealthRatio({ ok, total })}
+        />
+      )}
+
+      {session.token && activePage === "iam-console" && <IamConsoleView session={session} />}
+
+      {session.token && !activeCompiled && !err && activePage !== "iam-console" && activePage !== "overview" && (
+        <div className="flex-1 flex items-center justify-center">
+          <Spinner label={`正在加载本体 ${session.ontology} 编译元数据...`} />
         </div>
       )}
 
-      {activeCompiled && activeApp === "ontology-manager" && (
+      {activeCompiled && activePage === "ontology-manager" && (
         <OntologyManagerView
           ontology={activeCompiled}
           session={session}
           onExploreType={(ot) => {
             setExplorerTypeHint(ot);
-            setActiveApp("object-explorer");
+            setActivePage("object-explorer");
           }}
         />
       )}
 
-      {activeCompiled && activeApp === "object-explorer" && (
+      {activeCompiled && activePage === "object-explorer" && (
         <ObjectExplorerView
           ontology={activeCompiled}
           session={session}
           initialObjectType={explorerTypeHint}
           onOpenInVertex={(obj) => {
             setVertexSeedHint(obj);
-            setActiveApp("vertex");
+            setActivePage("vertex");
           }}
         />
       )}
 
-      {activeCompiled && activeApp === "vertex" && (
+      {activeCompiled && activePage === "vertex" && (
         <VertexScenarioView
           ontology={activeCompiled}
           session={session}
@@ -130,20 +251,24 @@ export function App() {
         />
       )}
 
-      {activeCompiled && activeApp === "agent-studio" && (
+      {activeCompiled && activePage === "agent-studio" && (
         <AipAgentStudioView
           ontology={activeCompiled}
           session={session}
           onActivateScenario={(scnId) => {
             setSession((prev) => ({ ...prev, scenarioId: scnId }));
-            setActiveApp("vertex");
+            setActivePage("vertex");
           }}
         />
       )}
 
-      {activeCompiled && activeApp === "platform-monitor" && (
-        <PlatformMonitorView ontology={activeCompiled} session={session} />
+      {activeCompiled && activePage === "platform-monitor" && (
+        <PlatformMonitorView
+          ontology={activeCompiled}
+          session={session}
+          onHealthUpdate={(ok, total) => setHealthRatio({ ok, total })}
+        />
       )}
-    </FoundryShell>
+    </ConsoleShell>
   );
 }

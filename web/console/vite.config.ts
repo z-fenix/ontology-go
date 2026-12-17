@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
 
 const dir = fileURLToPath(new URL(".", import.meta.url));
 const env = { ...loadEnv("development", dir, "VITE_"), ...process.env };
@@ -9,9 +10,10 @@ const actionTarget = env.VITE_ACTION_TARGET || "http://localhost:8081";
 const queryTarget = env.VITE_QUERY_TARGET || "http://localhost:8082";
 const graphqlTarget = env.VITE_GRAPHQL_TARGET || "http://localhost:8084";
 const agentTarget = env.VITE_AGENT_TARGET || "http://127.0.0.1:8086";
+const iamTarget = env.VITE_IAM_TARGET || "http://127.0.0.1:8087";
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   server: {
     port: 5174,
     proxy: {
@@ -38,6 +40,11 @@ export default defineConfig({
         target: agentTarget,
         changeOrigin: true,
         rewrite: (path: string) => path.slice("/agent".length),
+      },
+      "/iam": {
+        target: iamTarget,
+        changeOrigin: true,
+        rewrite: (path: string) => path.slice("/iam".length),
       },
     },
   },

@@ -1,35 +1,48 @@
 import {
-  Button,
-  ButtonGroup,
-  Callout,
-  HTMLSelect,
-  HTMLTable,
-  Icon,
-  InputGroup,
-  Intent,
-  NonIdealState,
-  NumericInput,
-  Spinner,
-  Switch,
-  Tab,
-  Tabs,
-  Tag,
-} from "@blueprintjs/core";
+  BarChart3,
+  Download,
+  ExternalLink,
+  Filter,
+  GitBranch,
+  Lock,
+  MapPin,
+  Play,
+  Plus,
+  Search,
+  Table2,
+  X,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip as ReTooltip, XAxis, YAxis } from "recharts";
 import {
   aggregateObjects,
+  applyAction,
   assembleObjectsContext,
   downloadAttachmentUrl,
-  executeFunction,
   getLinkedObjects,
   searchByMode,
-  searchInterface,
-  searchObjectSet,
   searchObjects,
+  validateAction,
   type SessionConfig,
 } from "../api";
 import { GeoMapCanvas, type GeoMapMarker, type GeoSpatialQuery } from "../components/GeoMapCanvas";
+import { MarkdownContent } from "../components/MarkdownContent";
+import {
+  Badge,
+  Button,
+  Callout,
+  Card,
+  CardBody,
+  CardHeader,
+  Drawer,
+  EmptyState,
+  FieldLabel,
+  Input,
+  SegmentedControl,
+  Select,
+  Spinner,
+  useToast,
+} from "../design-system";
 import type { CompiledOntology, ContextResult, ObjectView } from "../types";
 
 interface FilterPill {
@@ -37,11 +50,6 @@ interface FilterPill {
   field: string;
   op: "eq" | "contains" | "gte" | "lte";
   value: string;
-}
-
-interface HistogramCard {
-  field: string;
-  buckets: Array<{ name: string; count: number }>;
 }
 
 interface ObjectExplorerViewProps {
@@ -73,25 +81,16 @@ function buildWhereClause(
   const clauses: Record<string, unknown>[] = [];
   for (const p of pills) {
     if (!otProps[p.field]) continue;
-    const val = coerceFilterVal(p.value, otProps[p.field]?.type?.base);
-    clauses.push({ [p.op]: { field: p.field, value: val } });
+    clauses.push({ [p.op]: { field: p.field, value: coerceFilterVal(p.value, otProps[p.field]?.type?.base) } });
   }
   if (spatial && geoField) {
     if (spatial.kind === "radius" && spatial.center && spatial.radiusKm) {
       clauses.push({
-        withinDistance: {
-          field: geoField,
-          center: spatial.center,
-          distanceMeters: spatial.radiusKm * 1000,
-        },
+        withinDistance: { field: geoField, center: spatial.center, distanceMeters: spatial.radiusKm * 1000 },
       });
     } else if (spatial.kind === "bbox" && spatial.topLeft && spatial.bottomRight) {
       clauses.push({
-        withinBoundingBox: {
-          field: geoField,
-          topLeft: spatial.topLeft,
-          bottomRight: spatial.bottomRight,
-        },
+        withinBoundingBox: { field: geoField, topLeft: spatial.topLeft, bottomRight: spatial.bottomRight },
       });
     }
   }
@@ -113,11 +112,11 @@ function extractGeo(props: Record<string, unknown>, field?: string): { lat: numb
 function markerColorFor(obj: ObjectView): string {
   const sev = String(obj.properties.severity ?? "");
   const st = String(obj.properties.status ?? "");
-  if (sev === "CRITICAL" || st === "HALTED" || st === "AT_RISK" || st === "DELAYED") return "#cd4246";
-  if (sev === "HIGH" || st === "CONSTRAINED" || st === "CUSTOMS_HOLD") return "#c87619";
-  if (st === "REROUTED" || st === "EXPEDITED" || st === "MITIGATING") return "#2d72d2";
-  if (st === "OPERATIONAL" || st === "ON_TRACK" || st === "RESOLVED") return "#238551";
-  return "#2d72d2";
+  if (sev === "CRITICAL" || st === "HALTED" || st === "AT_RISK" || st === "DELAYED") return "#e11d48";
+  if (sev === "HIGH" || st === "CONSTRAINED" || st === "CUSTOMS_HOLD") return "#d97706";
+  if (st === "REROUTED" || st === "EXPEDITED" || st === "MITIGATING") return "#2563eb";
+  if (st === "OPERATIONAL" || st === "ON_TRACK" || st === "RESOLVED") return "#059669";
+  return "#2563eb";
 }
 
 function formatCellValue(v: unknown): string {
@@ -125,920 +124,865 @@ function formatCellValue(v: unknown): string {
   if (typeof v === "object") {
     const o = v as Record<string, unknown>;
     if (typeof o.lat === "number" && typeof o.lon === "number") {
-      return `${o.lat.toFixed(2)}, ${o.lon.toFixed(2)}`;
+      return `${o.lat.toFixed(4)}°, ${o.lon.toFixed(4)}°`;
     }
+    if (typeof o.filename === "string") return `📎 ${o.filename}`;
     return JSON.stringify(v);
   }
   return String(v);
 }
 
-const CHART_PALETTE = ["#2d72d2", "#1c6e42", "#c87619", "#cd4246", "#7157d9", "#008075"];
+const CHART_COLORS = ["#2563eb", "#059669", "#d97706", "#4f46e5", "#e11d48", "#0284c7", "#64748b"];
 
 export function ObjectExplorerView({ ontology, session, initialObjectType, onOpenInVertex }: ObjectExplorerViewProps) {
-  const physicalTypes = useMemo(() => Object.values(ontology.objectTypes ?? {}).filter((o) => !o.virtual), [ontology]);
-  const virtualTypes = useMemo(() => Object.values(ontology.objectTypes ?? {}).filter((o) => Boolean(o.virtual)), [ontology]);
-  const interfaces = useMemo(() => Object.values(ontology.interfaceTypes ?? {}), [ontology]);
+  const { toast } = useToast();
+  const objectTypes = useMemo(() => {
+    const all = Object.values(ontology.objectTypes ?? {});
+    return [...all].sort((a, b) => {
+      const aScore = (a.virtual ? 2 : 0) + (a.apiName.endsWith("Log") ? 1 : 0);
+      const bScore = (b.virtual ? 2 : 0) + (b.apiName.endsWith("Log") ? 1 : 0);
+      return aScore - bScore || a.apiName.localeCompare(b.apiName);
+    });
+  }, [ontology]);
+  const [selectedOTName, setSelectedOTName] = useState<string>(
+    () => (initialObjectType && ontology.objectTypes[initialObjectType] ? initialObjectType : objectTypes[0]?.apiName ?? ""),
+  );
 
-  const [targetKind, setTargetKind] = useState<"object" | "interface">("object");
-  const [selectedType, setSelectedType] = useState<string>(initialObjectType || physicalTypes[0]?.apiName || "");
-  const [selectedIface, setSelectedIface] = useState<string>(interfaces[0]?.apiName || "");
+  useEffect(() => {
+    if (initialObjectType && ontology.objectTypes[initialObjectType]) {
+      setSelectedOTName(initialObjectType);
+    } else if (!ontology.objectTypes[selectedOTName]) {
+      setSelectedOTName(objectTypes[0]?.apiName ?? "");
+    }
+  }, [initialObjectType, ontology, objectTypes, selectedOTName]);
 
-  // Search, Filter Pills & Histograms
-  const [viewMode, setViewMode] = useState<"table" | "map">("table");
-  const [searchMode, setSearchMode] = useState<"structured" | "text" | "hybrid">("structured");
-  const [textQuery, setTextQuery] = useState("");
+  const currentOT = ontology.objectTypes[selectedOTName] ?? objectTypes[0];
+  const propOrder = useMemo(
+    () => (currentOT ? (currentOT.propertyOrder?.length ? currentOT.propertyOrder : Object.keys(currentOT.properties ?? {})) : []),
+    [currentOT],
+  );
+  const geoField = useMemo(
+    () => propOrder.find((k) => currentOT?.properties[k]?.type?.base === "geopoint"),
+    [currentOT, propOrder],
+  );
+
+  const [viewMode, setViewMode] = useState<"table" | "map" | "aggregate">("table");
+  const [compact, setCompact] = useState(false);
+  const [searchText, setSearchText] = useState("");
+  const [searchMode, setSearchMode] = useState<"filter" | "text" | "hybrid">("filter");
   const [pills, setPills] = useState<FilterPill[]>([]);
-  const [draftField, setDraftField] = useState("");
-  const [draftOp, setDraftOp] = useState<FilterPill["op"]>("eq");
-  const [draftValue, setDraftValue] = useState("");
-  const [spatialFilter, setSpatialFilter] = useState<GeoSpatialQuery | null>(null);
-  const [pivotLabel, setPivotLabel] = useState<string>("");
+  const [addingFilter, setAddingFilter] = useState(false);
+  const [newField, setNewField] = useState("");
+  const [newOp, setNewOp] = useState<FilterPill["op"]>("eq");
+  const [newVal, setNewVal] = useState("");
+  const [spatialQuery, setSpatialQuery] = useState<GeoSpatialQuery | null>(null);
 
   const [rows, setRows] = useState<ObjectView[]>([]);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
-  const [histograms, setHistograms] = useState<HistogramCard[]>([]);
+  const [aggBuckets, setAggBuckets] = useState<Array<{ name: string; count: number }>>([]);
+  const [aggField, setAggField] = useState<string>("");
 
-  // Object View 360°
+  // 520px Object 360° Slide-over Drawer state
   const [selectedObj, setSelectedObj] = useState<ObjectView | null>(null);
-  const [objTab, setObjTab] = useState("properties");
-  const [linkedByNav, setLinkedByNav] = useState<Record<string, ObjectView[]>>({});
-  const [loadingLinks, setLoadingLinks] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<"props" | "links" | "actions" | "context">("props");
+  const [linkedMap, setLinkedMap] = useState<Record<string, ObjectView[]>>({});
+  const [linksLoading, setLinksLoading] = useState(false);
+  const [contextRes, setContextRes] = useState<ContextResult | null>(null);
+  const [contextLoading, setContextLoading] = useState(false);
 
-  // Function execution inside Object View
-  const [fnName, setFnName] = useState("");
-  const [fnOutput, setFnOutput] = useState<unknown>(null);
-  const [fnRunning, setFnRunning] = useState(false);
-  const [fnErr, setFnErr] = useState("");
-
-  // AIP Subgraph Context
-  const [ctxHops, setCtxHops] = useState(2);
-  const [ctxTokens, setCtxTokens] = useState(4096);
-  const [ctxLogs, setCtxLogs] = useState(true);
-  const [ctxResult, setCtxResult] = useState<ContextResult | null>(null);
-  const [ctxLoading, setCtxLoading] = useState(false);
-
-  useEffect(() => {
-    if (initialObjectType && ontology.objectTypes[initialObjectType]) {
-      setTargetKind("object");
-      setSelectedType(initialObjectType);
-    } else if (!ontology.objectTypes[selectedType]) {
-      setSelectedType(physicalTypes[0]?.apiName || "");
-    }
-    if (!ontology.interfaceTypes?.[selectedIface]) {
-      setSelectedIface(interfaces[0]?.apiName || "");
-    }
-  }, [ontology, initialObjectType, physicalTypes, interfaces, selectedType, selectedIface]);
-
-  const activeOT = targetKind === "object" ? ontology.objectTypes[selectedType] : undefined;
-  const activeIF = targetKind === "interface" ? ontology.interfaceTypes?.[selectedIface] : undefined;
-
-  const geoPropName = useMemo(() => {
-    if (activeOT) {
-      return activeOT.propertyOrder.find((k) => activeOT.properties[k]?.type?.base === "geopoint");
-    }
-    if (activeIF) {
-      return activeIF.propertyOrder.find((k) => activeIF.properties[k]?.type?.base === "geopoint");
-    }
-    return undefined;
-  }, [activeOT, activeIF]);
-
-  const facetFields = useMemo(() => {
-    if (!activeOT || activeOT.virtual) return [];
-    const candidates = activeOT.propertyOrder.filter((k) => {
-      const p = activeOT.properties[k];
-      if (!p || p.derived || p.apiName === activeOT.primaryKey) return false;
-      if (p.sensitivity === "CONFIDENTIAL" || p.sensitivity === "RESTRICTED") return false;
-      return Boolean(p.valueType || p.constraints?.enum?.length || ["status", "severity", "region", "priority", "category", "disruptionType", "transportMode"].includes(p.apiName));
-    });
-    return candidates.slice(0, 3);
-  }, [activeOT]);
-
-  const outgoingLinks = useMemo(() => {
-    if (!activeOT) return [];
-    const out: Array<{ nav: string; target: string; cardinality: string; virtual?: boolean }> = [];
-    for (const lt of Object.values(ontology.linkTypes ?? {})) {
-      if (lt.from.objectType === activeOT.apiName) {
-        out.push({ nav: lt.from.apiName, target: lt.to.objectType, cardinality: lt.from.cardinality, virtual: Boolean(lt.virtual) });
-      }
-      if (lt.to.objectType === activeOT.apiName && lt.from.objectType !== activeOT.apiName) {
-        out.push({ nav: lt.to.apiName, target: lt.from.objectType, cardinality: lt.to.cardinality, virtual: Boolean(lt.virtual) });
-      }
-    }
-    return out;
-  }, [ontology, activeOT]);
+  // Inline Action execution inside 360° Drawer
+  const applicableActions = useMemo(() => {
+    if (!currentOT) return [];
+    return Object.values(ontology.actionTypes ?? {}).filter((a) =>
+      Object.values(a.parameters ?? {}).some((p) => p.type.objectType === currentOT.apiName),
+    );
+  }, [ontology, currentOT]);
+  const [chosenAction, setChosenAction] = useState<string>("");
+  const [actionParams, setActionParams] = useState<Record<string, string>>({});
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionMsg, setActionMsg] = useState<{ tone: "success" | "danger" | "warning"; text: string } | null>(null);
 
   useEffect(() => {
     setPills([]);
-    setSpatialFilter(null);
-    setPivotLabel("");
+    setSpatialQuery(null);
+    setSearchText("");
     setSelectedObj(null);
     setViewMode("table");
-    const firstField = activeOT?.propertyOrder.find((k) => !activeOT.properties[k]?.derived) ?? activeIF?.propertyOrder[0] ?? "";
-    setDraftField(firstField);
-  }, [targetKind, selectedType, selectedIface, session.ontology]);
+    const defaultField = propOrder.find((k) => currentOT?.properties[k]?.type?.base === "string") ?? propOrder[0] ?? "";
+    setNewField(defaultField);
+    const enumOrStatus = propOrder.find((k) => k === "status" || k === "severity" || Boolean(currentOT?.properties[k]?.constraints?.enum)) ?? defaultField;
+    setAggField(enumOrStatus);
+  }, [selectedOTName, currentOT, propOrder]);
 
-  const runQuery = useCallback(async () => {
+  const fetchObjects = useCallback(async () => {
+    if (!currentOT) return;
     setLoading(true);
     setErr("");
-    setPivotLabel("");
     try {
-      const propsMap = (activeOT?.properties ?? activeIF?.properties ?? {}) as Record<string, { type: { base: string } }>;
-      const where = buildWhereClause(pills, spatialFilter, geoPropName, propsMap);
-
-      if (targetKind === "interface" && selectedIface) {
-        const res = await searchInterface(session, selectedIface, { where, pageSize: 100 });
-        setRows(res.data ?? []);
-        setHistograms([]);
-        return;
-      }
-
-      if (!selectedType) return;
+      const where = buildWhereClause(pills, spatialQuery, geoField, currentOT.properties ?? {});
       let page;
-      if (searchMode !== "structured" && textQuery.trim()) {
-        page = await searchByMode(session, selectedType, searchMode, { query: textQuery.trim(), where, pageSize: 100 });
+      if (searchText.trim() && searchMode !== "filter") {
+        page = await searchByMode(session, currentOT.apiName, searchMode, {
+          query: searchText.trim(),
+          where,
+          pageSize: 60,
+        });
+      } else if (searchText.trim() && currentOT.search?.enabled) {
+        page = await searchByMode(session, currentOT.apiName, "text", {
+          query: searchText.trim(),
+          where,
+          pageSize: 60,
+        });
       } else {
-        page = await searchObjects(session, selectedType, { where, pageSize: 100 });
+        page = await searchObjects(session, currentOT.apiName, { where, pageSize: 60 });
       }
       setRows(page.data ?? []);
-
-      // Load Recharts live distribution histograms via POST /aggregate
-      if (facetFields.length > 0) {
-        const hists = await Promise.all(
-          facetFields.map(async (field) => {
-            try {
-              const agg = await aggregateObjects(session, selectedType, {
-                where,
-                groupBy: [field],
-                metrics: [{ op: "count", name: "cnt" }],
-                limit: 8,
-              });
-              const buckets = (agg.groups ?? []).map((r) => ({
-                name: String(r.group?.[field] ?? "null"),
-                count: Number(r.metrics?.cnt ?? 0),
-              }));
-              return { field, buckets };
-            } catch {
-              return { field, buckets: [] };
-            }
-          }),
-        );
-        setHistograms(hists.filter((h) => h.buckets.length > 0));
-      } else {
-        setHistograms([]);
-      }
     } catch (e) {
       setErr((e as Error).message);
       setRows([]);
     } finally {
       setLoading(false);
     }
-  }, [session, targetKind, selectedType, selectedIface, pills, spatialFilter, geoPropName, searchMode, textQuery, activeOT, activeIF, facetFields]);
+  }, [currentOT, pills, spatialQuery, geoField, searchText, searchMode, session]);
 
   useEffect(() => {
-    void runQuery();
-  }, [runQuery]);
+    void fetchObjects();
+  }, [fetchObjects]);
 
-  // Execute Search Around ObjectSet pivot
-  const runSearchAround = async (nav: string, targetType: string) => {
-    if (!activeOT) return;
-    setLoading(true);
-    setErr("");
-    try {
-      const propsMap = activeOT.properties as Record<string, { type: { base: string } }>;
-      const where = buildWhereClause(pills, spatialFilter, geoPropName, propsMap);
-      const baseDef = where
-        ? { filter: { base: { base: { objectType: activeOT.apiName } }, where } }
-        : { base: { objectType: activeOT.apiName } };
-      const page = await searchObjectSet(session, {
-        objectSet: { searchAround: { base: baseDef, link: nav } },
-        pageSize: 100,
-      });
-      setTargetKind("object");
-      setSelectedType(targetType);
-      setRows(page.data ?? []);
-      setPivotLabel(`Search Around: ${activeOT.apiName} → ${nav} (${targetType})`);
-    } catch (e) {
-      setErr((e as Error).message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Load 360° Linked Objects when an object is selected
   useEffect(() => {
-    if (!selectedObj) {
-      setLinkedByNav({});
-      setCtxResult(null);
-      setFnOutput(null);
-      return;
-    }
-    const ot = ontology.objectTypes[selectedObj.type];
-    if (!ot) return;
-    const navs: string[] = [];
-    for (const lt of Object.values(ontology.linkTypes ?? {})) {
-      if (lt.from.objectType === ot.apiName) navs.push(lt.from.apiName);
-      if (lt.to.objectType === ot.apiName && lt.from.objectType !== ot.apiName) navs.push(lt.to.apiName);
-    }
-    setLoadingLinks(true);
-    Promise.all(
-      navs.map(async (nav) => {
-        try {
-          const p = await getLinkedObjects(session, selectedObj.type, selectedObj.pk, nav, 20);
-          return [nav, p.data ?? []] as const;
-        } catch {
-          return [nav, [] as ObjectView[]] as const;
-        }
-      }),
-    )
-      .then((entries) => {
-        const next: Record<string, ObjectView[]> = {};
-        for (const [k, v] of entries) {
-          if (v.length > 0) next[k] = v;
-        }
-        setLinkedByNav(next);
-      })
-      .finally(() => setLoadingLinks(false));
-
-    // Pre-select matching FunctionType if one takes this ObjectType
-    const matchingFn = Object.values(ontology.functionTypes ?? {}).find((f) =>
-      Object.values(f.parameters ?? {}).some((p) => p.type.objectType === selectedObj.type),
-    );
-    setFnName(matchingFn?.apiName || Object.keys(ontology.functionTypes ?? {})[0] || "");
-  }, [selectedObj, ontology, session]);
-
-  const addFilterPill = (field = draftField, op = draftOp, value = draftValue) => {
-    if (!field || !value.trim()) return;
-    setPills((prev) => [
-      ...prev.filter((p) => !(p.field === field && p.op === op && p.value === value.trim())),
-      { id: `${field}:${op}:${value}:${Date.now()}`, field, op, value: value.trim() },
-    ]);
-    setDraftValue("");
-  };
-
-  const runSelectedFunction = async () => {
-    if (!fnName) return;
-    const ft = ontology.functionTypes?.[fnName];
-    if (!ft) return;
-    setFnRunning(true);
-    setFnErr("");
-    setFnOutput(null);
-    try {
-      const params: Record<string, unknown> = {};
-      for (const pn of ft.paramOrder) {
-        const p = ft.parameters[pn];
-        if (p.type.kind === "objectRef" && selectedObj && p.type.objectType === selectedObj.type) {
-          params[pn] = selectedObj.pk;
-        } else if (p.default !== undefined) {
-          params[pn] = p.default;
-        }
+    if (viewMode !== "aggregate" || !currentOT || !aggField) return;
+    void (async () => {
+      try {
+        const res = await aggregateObjects(session, currentOT.apiName, {
+          groupBy: [aggField],
+          metrics: [{ name: "count", op: "count" }],
+        });
+        const buckets = (res.groups ?? []).map((g) => ({
+          name: String(g.group?.[aggField] ?? "未分类"),
+          count: Number(g.metrics?.count ?? 0),
+        }));
+        setAggBuckets(buckets);
+      } catch {
+        setAggBuckets([]);
       }
-      const res = await executeFunction(session, fnName, params);
-      setFnOutput(res.output);
-    } catch (e) {
-      setFnErr((e as Error).message);
-    } finally {
-      setFnRunning(false);
+    })();
+  }, [viewMode, currentOT, aggField, session]);
+
+  const open360Drawer = async (obj: ObjectView) => {
+    setSelectedObj(obj);
+    setDrawerTab("props");
+    setActionMsg(null);
+    setContextRes(null);
+    setLinkedMap({});
+
+    if (applicableActions.length > 0) {
+      const firstAct = applicableActions[0];
+      setChosenAction(firstAct.apiName);
+      const prefill: Record<string, string> = {};
+      for (const [pk, param] of Object.entries(firstAct.parameters ?? {})) {
+        if (param.type.objectType === obj.type) prefill[pk] = obj.pk;
+      }
+      setActionParams(prefill);
+    } else {
+      setChosenAction("");
+    }
+
+    // Load linked objects asynchronously using the link side apiName (outgoing or incoming)
+    const outLinks = Object.values(ontology.linkTypes ?? []).filter(
+      (l) => l.from.objectType === obj.type || l.to.objectType === obj.type,
+    );
+    if (outLinks.length > 0) {
+      setLinksLoading(true);
+      try {
+        const entries = await Promise.all(
+          outLinks.map(async (l) => {
+            const sideApi = l.from.objectType === obj.type ? l.from.apiName : l.to.apiName;
+            const linkSlug = sideApi || l.apiName;
+            try {
+              const p = await getLinkedObjects(session, obj.type, obj.pk, linkSlug, 12);
+              return [linkSlug, p.data ?? ([] as ObjectView[])] as [string, ObjectView[]];
+            } catch {
+              return [linkSlug, [] as ObjectView[]] as [string, ObjectView[]];
+            }
+          }),
+        );
+        const map: Record<string, ObjectView[]> = {};
+        for (const [k, v] of entries) map[k] = v;
+        setLinkedMap(map);
+      } finally {
+        setLinksLoading(false);
+      }
     }
   };
 
-  const runContextPackager = async () => {
+  const loadObjectContext = async () => {
     if (!selectedObj) return;
-    setCtxLoading(true);
+    setContextLoading(true);
     try {
       const res = await assembleObjectsContext(session, {
         seeds: [{ type: selectedObj.type, pk: selectedObj.pk }],
-        maxHops: ctxHops,
-        maxTokens: ctxTokens,
-        includeLogs: ctxLogs,
-        includeAttachments: false,
+        maxHops: 2,
+        maxTokens: 2048,
+        includeLogs: true,
+        includeAttachments: true,
       });
-      setCtxResult(res);
+      setContextRes(res);
     } catch (e) {
-      setErr((e as Error).message);
+      toast("上下文组装失败", { tone: "danger", detail: (e as Error).message });
     } finally {
-      setCtxLoading(false);
+      setContextLoading(false);
     }
   };
 
-  const visibleColumns = useMemo(() => {
-    if (activeOT) return activeOT.propertyOrder.slice(0, 7);
-    if (activeIF) return activeIF.propertyOrder.slice(0, 6);
-    return rows[0] ? Object.keys(rows[0].properties).slice(0, 6) : [];
-  }, [activeOT, activeIF, rows]);
+  const handleRunAction = async (mode: "validate" | "apply") => {
+    if (!chosenAction || !selectedObj) return;
+    const act = ontology.actionTypes[chosenAction];
+    if (!act) return;
+    setActionBusy(true);
+    setActionMsg(null);
+    try {
+      const payload: Record<string, unknown> = {};
+      for (const [k, p] of Object.entries(act.parameters ?? {})) {
+        const raw = actionParams[k];
+        if (raw === undefined || raw === "") continue;
+        payload[k] = p.type.kind === "scalar" ? coerceFilterVal(raw, p.type.base) : raw;
+      }
+      const res = mode === "validate" ? await validateAction(session, chosenAction, payload) : await applyAction(session, chosenAction, payload);
+      setActionMsg({
+        tone: "success",
+        text: mode === "validate" ? `预校验通过 (${res.status})` : `动作已执行 (${res.actionRid || res.status})`,
+      });
+      if (mode === "apply") {
+        toast("动作执行成功", { tone: "success", detail: `${chosenAction} → ${res.status}` });
+        void fetchObjects();
+      }
+    } catch (e) {
+      setActionMsg({ tone: "danger", text: (e as Error).message });
+    } finally {
+      setActionBusy(false);
+    }
+  };
 
-  const mapMarkers: GeoMapMarker[] = useMemo(() => {
-    if (!geoPropName) return [];
-    return rows
-      .map((obj) => {
-        const g = extractGeo(obj.properties, geoPropName);
-        if (!g) return null;
-        const ot = ontology.objectTypes[obj.type];
-        const title = String(obj.properties[ot?.titleProperty ?? ""] ?? obj.pk);
-        return {
-          id: obj.pk,
-          objectType: obj.type,
-          label: title,
-          sublabel: obj.properties.city ? `${obj.properties.city}, ${obj.properties.country ?? ""}` : undefined,
-          lat: g.lat,
-          lon: g.lon,
-          color: markerColorFor(obj),
-          status: String(obj.properties.status ?? obj.properties.severity ?? ""),
-          selected: selectedObj?.pk === obj.pk && selectedObj?.type === obj.type,
-        } as GeoMapMarker;
-      })
-      .filter((x): x is GeoMapMarker => x !== null);
-  }, [rows, geoPropName, ontology, selectedObj]);
+  const visibleCols = useMemo(() => {
+    if (!currentOT) return [];
+    const cols: string[] = [currentOT.primaryKey];
+    if (currentOT.titleProperty && !cols.includes(currentOT.titleProperty)) cols.push(currentOT.titleProperty);
+    for (const k of propOrder) {
+      if (cols.length >= 6) break;
+      if (!cols.includes(k)) cols.push(k);
+    }
+    return cols;
+  }, [currentOT, propOrder]);
 
-  const spatialLabel = spatialFilter
-    ? spatialFilter.kind === "radius"
-      ? `ST_DWithin(${spatialFilter.center?.lat}, ${spatialFilter.center?.lon}, ${spatialFilter.radiusKm}km)`
-      : `ST_MakeEnvelope([${spatialFilter.topLeft?.lat},${spatialFilter.topLeft?.lon}]..[${spatialFilter.bottomRight?.lat},${spatialFilter.bottomRight?.lon}])`
+  const mapMarkers = useMemo<GeoMapMarker[]>(() => {
+    if (!geoField) return [];
+    const out: GeoMapMarker[] = [];
+    for (const obj of rows) {
+      const pt = extractGeo(obj.properties, geoField);
+      if (!pt) continue;
+      const titleProp = currentOT?.titleProperty;
+      out.push({
+        id: obj.pk,
+        objectType: obj.type,
+        label: String((titleProp && obj.properties[titleProp]) || obj.pk),
+        status: obj.properties.status ? String(obj.properties.status) : undefined,
+        lat: pt.lat,
+        lon: pt.lon,
+        color: markerColorFor(obj),
+      });
+    }
+    return out;
+  }, [rows, geoField, currentOT]);
+
+  const redactedCount = useMemo(() => rows.filter((r) => (r.__redacted?.length ?? 0) > 0).length, [rows]);
+  const activeSpatialLabel = spatialQuery
+    ? spatialQuery.kind === "radius"
+      ? `ST_DWithin(${spatialQuery.center?.lat}, ${spatialQuery.center?.lon}, ${spatialQuery.radiusKm}km)`
+      : `ST_MakeEnvelope 视口范围`
     : undefined;
 
+  if (!currentOT) {
+    return <EmptyState title="当前本体尚未定义对象类型" />;
+  }
+
   return (
-    <div className="pane-layout">
-      {/* Main Exploration Column */}
-      <div className="pane-content-flush">
-        {/* Palantir Object Explorer Top Search & Filter Bar */}
-        <div className="f-filter-bar">
-          <ButtonGroup>
-            <Button
-              small
-              active={targetKind === "object"}
-              onClick={() => setTargetKind("object")}
-              icon="cube"
-            >
-              Object Type
-            </Button>
-            {interfaces.length > 0 && (
+    <div className="flex-1 overflow-y-auto px-6 py-5 flex flex-col gap-3.5">
+      {/* Top ObjectType Selector Strip + View Switcher */}
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {objectTypes.map((ot) => {
+            const active = ot.apiName === currentOT.apiName;
+            return (
               <Button
-                small
-                active={targetKind === "interface"}
-                onClick={() => setTargetKind("interface")}
-                icon="layers"
+                key={ot.apiName}
+                size="sm"
+                variant={active ? "primary" : "default"}
+                onClick={() => setSelectedOTName(ot.apiName)}
               >
-                Interface
-              </Button>
-            )}
-          </ButtonGroup>
-
-          {targetKind === "object" ? (
-            <HTMLSelect
-              value={selectedType}
-              onChange={(e) => setSelectedType(e.target.value)}
-              style={{ fontWeight: 600 }}
-            >
-              <optgroup label="Object Types">
-                {physicalTypes.map((o) => (
-                  <option key={o.apiName} value={o.apiName}>
-                    {o.displayName || o.apiName} ({o.apiName})
-                  </option>
-                ))}
-              </optgroup>
-              {virtualTypes.length > 0 && (
-                <optgroup label="Virtual [Log] Audit Types">
-                  {virtualTypes.map((o) => (
-                    <option key={o.apiName} value={o.apiName}>
-                      [Log] {o.apiName}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-            </HTMLSelect>
-          ) : (
-            <HTMLSelect
-              value={selectedIface}
-              onChange={(e) => setSelectedIface(e.target.value)}
-              style={{ fontWeight: 600 }}
-            >
-              {interfaces.map((inf) => (
-                <option key={inf.apiName} value={inf.apiName}>
-                  @{inf.apiName} ({inf.displayName || inf.apiName})
-                </option>
-              ))}
-            </HTMLSelect>
-          )}
-
-          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-            <HTMLSelect value={draftField} onChange={(e) => setDraftField(e.target.value)}>
-              {(activeOT?.propertyOrder ?? activeIF?.propertyOrder ?? []).map((k) => (
-                <option key={k} value={k}>
-                  {k}
-                </option>
-              ))}
-            </HTMLSelect>
-            <HTMLSelect value={draftOp} onChange={(e) => setDraftOp(e.target.value as FilterPill["op"])}>
-              <option value="eq">=</option>
-              <option value="contains">contains</option>
-              <option value="gte">&gt;=</option>
-              <option value="lte">&lt;=</option>
-            </HTMLSelect>
-            <InputGroup
-              small
-              placeholder="Filter value…"
-              value={draftValue}
-              onChange={(e) => setDraftValue(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && addFilterPill()}
-              style={{ width: 145 }}
-            />
-            <Button small icon="plus" intent={Intent.PRIMARY} onClick={() => addFilterPill()}>
-              Add Filter
-            </Button>
-          </div>
-
-          <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6 }}>
-            {activeOT?.search?.enabled && (
-              <div style={{ display: "flex", gap: 4 }}>
-                <HTMLSelect value={searchMode} onChange={(e) => setSearchMode(e.target.value as any)}>
-                  <option value="structured">SQL</option>
-                  <option value="text">Text</option>
-                  <option value="hybrid">Hybrid</option>
-                </HTMLSelect>
-                {searchMode !== "structured" && (
-                  <InputGroup
-                    small
-                    placeholder="Full-text / hybrid query…"
-                    value={textQuery}
-                    onChange={(e) => setTextQuery(e.target.value)}
-                    onKeyDown={(e) => e.key === "Enter" && void runQuery()}
-                  />
+                <span className="font-mono-num">{ot.apiName}</span>
+                {ot.displayName && ot.displayName !== ot.apiName && (
+                  <span className="opacity-80 text-[11.5px]">{ot.displayName}</span>
                 )}
-              </div>
-            )}
-
-            <ButtonGroup>
-              <Button small icon="th" active={viewMode === "table"} onClick={() => setViewMode("table")}>
-                Table
               </Button>
-              {geoPropName && (
-                <Button small icon="map" active={viewMode === "map"} onClick={() => setViewMode("map")}>
-                  PostGIS Map
-                </Button>
-              )}
-            </ButtonGroup>
-
-            <Button small minimal icon="refresh" loading={loading} onClick={() => void runQuery()} />
-          </div>
+            );
+          })}
         </div>
 
-        {/* Active Filter Pills & Search Around Pivot Bar */}
-        {(pills.length > 0 || spatialLabel || pivotLabel || outgoingLinks.length > 0) && (
-          <div
-            style={{
-              padding: "6px 14px",
-              background: "#fafbfc",
-              borderBottom: "1px solid #e5e8eb",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              flexWrap: "wrap",
-              gap: 8,
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-              <Tag minimal style={{ fontWeight: 600 }}>
-                {rows.length} objects
-              </Tag>
-              {pivotLabel && (
-                <Tag intent={Intent.PRIMARY} onRemove={() => void runQuery()}>
-                  {pivotLabel}
-                </Tag>
-              )}
-              {pills.map((p) => (
-                <Tag
-                  key={p.id}
-                  intent={Intent.PRIMARY}
-                  minimal
-                  onRemove={() => setPills((prev) => prev.filter((x) => x.id !== p.id))}
-                >
-                  {p.field} {p.op} &quot;{p.value}&quot;
-                </Tag>
-              ))}
-              {spatialLabel && (
-                <Tag intent={Intent.SUCCESS} minimal onRemove={() => setSpatialFilter(null)}>
-                  {spatialLabel}
-                </Tag>
-              )}
-              {(pills.length > 0 || spatialFilter) && (
-                <Button
-                  small
-                  minimal
-                  onClick={() => {
-                    setPills([]);
-                    setSpatialFilter(null);
-                  }}
-                >
-                  Clear all
-                </Button>
-              )}
-            </div>
-
-            {targetKind === "object" && outgoingLinks.length > 0 && (
-              <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
-                <span className="f-muted" style={{ fontSize: 11, fontWeight: 600 }}>
-                  Search Around:
-                </span>
-                {outgoingLinks.slice(0, 5).map((lk) => (
-                  <Button
-                    key={lk.nav}
-                    small
-                    minimal
-                    outlined
-                    icon="arrow-right"
-                    onClick={() => void runSearchAround(lk.nav, lk.target)}
-                    style={{ fontSize: 11 }}
-                  >
-                    {lk.nav} ({lk.target})
-                  </Button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Scrollable Exploration Canvas */}
-        <div className="pane-content">
-          {err && (
-            <Callout intent={Intent.DANGER} style={{ marginBottom: 10 }}>
-              {err}
-            </Callout>
-          )}
-
-          {/* Palantir Object Explorer Filter Distribution Histograms (Recharts) */}
-          {histograms.length > 0 && (
-            <div className="f-histogram-grid">
-              {histograms.map((h) => (
-                <div key={h.field} className="f-panel" style={{ padding: "10px 12px", marginBottom: 0 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-                    <span style={{ fontWeight: 600, fontSize: 12 }}>
-                      <Icon icon="chart" size={12} color="#2d72d2" style={{ marginRight: 5 }} />
-                      {h.field} distribution
-                    </span>
-                    <span className="f-muted" style={{ fontSize: 10.5 }}>
-                      Click bar to filter
-                    </span>
-                  </div>
-                  <div style={{ width: "100%", height: 115 }}>
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={h.buckets} margin={{ top: 4, right: 6, left: -22, bottom: 0 }}>
-                        <XAxis dataKey="name" tick={{ fontSize: 10 }} interval={0} />
-                        <YAxis allowDecimals={false} tick={{ fontSize: 10 }} />
-                        <ReTooltip contentStyle={{ fontSize: 11.5, padding: "4px 8px" }} />
-                        <Bar
-                          dataKey="count"
-                          radius={[2, 2, 0, 0]}
-                          cursor="pointer"
-                          onClick={(entry) => {
-                            if (entry && entry.name && entry.name !== "null") {
-                              addFilterPill(h.field, "eq", String(entry.name));
-                            }
-                          }}
-                        >
-                          {h.buckets.map((b, idx) => (
-                            <Cell key={b.name} fill={CHART_PALETTE[idx % CHART_PALETTE.length]} />
-                          ))}
-                        </Bar>
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* PostGIS Map View vs Dense Object Table */}
-          {viewMode === "map" && geoPropName ? (
-            <GeoMapCanvas
-              markers={mapMarkers}
-              height={460}
-              selectedId={selectedObj?.pk}
-              activeSpatialLabel={spatialLabel}
-              onSpatialFilter={(q) => setSpatialFilter(q)}
-              onSelectMarker={(m) => {
-                const found = rows.find((r) => r.pk === m.id && r.type === m.objectType);
-                if (found) setSelectedObj(found);
-              }}
-            />
-          ) : loading ? (
-            <div style={{ padding: 40, textAlign: "center" }}>
-              <Spinner size={28} />
-            </div>
-          ) : rows.length === 0 ? (
-            <NonIdealState
-              icon="search"
-              title="No matching objects"
-              description="Adjust filters or switch ontology to inspect live objects."
-            />
-          ) : (
-            <div className="f-table-wrap">
-              <HTMLTable compact striped interactive>
-                <thead>
-                  <tr>
-                    {targetKind === "interface" && <th>Type</th>}
-                    <th>PK</th>
-                    {visibleColumns.map((col) => {
-                      const isDerived = Boolean(activeOT?.properties[col]?.derived);
-                      return (
-                        <th key={col}>
-                          {col}
-                          {isDerived && (
-                            <Tag minimal intent={Intent.PRIMARY} style={{ marginLeft: 4, fontSize: 9 }}>
-                              derived
-                            </Tag>
-                          )}
-                        </th>
-                      );
-                    })}
-                    <th>Ver</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((obj) => {
-                    const isSel = selectedObj?.type === obj.type && selectedObj?.pk === obj.pk;
-                    const redacted = new Set(obj.__redacted ?? []);
-                    return (
-                      <tr
-                        key={`${obj.type}:${obj.pk}`}
-                        onClick={() => setSelectedObj(obj)}
-                        style={{ background: isSel ? "#ebf3fc" : undefined }}
-                      >
-                        {targetKind === "interface" && (
-                          <td>
-                            <Tag minimal>{obj.type}</Tag>
-                          </td>
-                        )}
-                        <td className="f-mono" style={{ fontWeight: 600, color: "#2d72d2" }}>
-                          {obj.pk}
-                        </td>
-                        {visibleColumns.map((col) => (
-                          <td key={col}>
-                            {redacted.has(col) ? (
-                              <Tag minimal intent={Intent.WARNING} icon="lock" style={{ fontSize: 10.5 }}>
-                                REDACTED
-                              </Tag>
-                            ) : (
-                              formatCellValue(obj.properties[col])
-                            )}
-                          </td>
-                        ))}
-                        <td className="f-mono">v{obj.version}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </HTMLTable>
-            </div>
+        <div className="flex items-center gap-2">
+          <SegmentedControl
+            value={viewMode}
+            onChange={setViewMode}
+            options={[
+              { value: "table", label: "数据表格", icon: <Table2 size={13} /> },
+              ...(geoField ? [{ value: "map" as const, label: "PostGIS 地图", icon: <MapPin size={13} /> }] : []),
+              { value: "aggregate", label: "聚合分布", icon: <BarChart3 size={13} /> },
+            ]}
+          />
+          {viewMode === "table" && (
+            <Button size="sm" onClick={() => setCompact((c) => !c)}>
+              行高: {compact ? "紧凑" : "舒适"}
+            </Button>
           )}
         </div>
       </div>
 
-      {/* Palantir Object View 360° Right Inspector */}
-      {selectedObj && (
-        <aside className="pane-inspector">
-          <div style={{ padding: "12px 14px", borderBottom: "1px solid #d3d8de", background: "#f6f7f9" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
-              <div>
-                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <Tag intent={Intent.PRIMARY} style={{ fontSize: 10.5 }}>
-                    {selectedObj.type}
-                  </Tag>
-                  <span className="f-mono" style={{ fontWeight: 700, fontSize: 13 }}>
-                    {selectedObj.pk}
-                  </span>
-                  <Tag minimal style={{ fontSize: 10 }}>
-                    v{selectedObj.version}
-                  </Tag>
-                </div>
-                <div style={{ fontWeight: 600, fontSize: 14, marginTop: 4 }}>
-                  {String(
-                    selectedObj.properties[ontology.objectTypes[selectedObj.type]?.titleProperty ?? ""] ?? selectedObj.pk,
-                  )}
-                </div>
-                <div className="f-mono f-muted" style={{ fontSize: 10.5, marginTop: 2 }}>
-                  {selectedObj.rid}
-                </div>
-              </div>
-              <Button small minimal icon="cross" onClick={() => setSelectedObj(null)} />
+      {/* Compact 4-KPI Bar */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <Card className="px-3.5 py-2.5 flex items-center justify-between">
+          <div>
+            <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>当前筛选命中</div>
+            <div className="font-mono-num text-[20px] font-bold">{rows.length}</div>
+          </div>
+          <Badge tone="blue">实时检索</Badge>
+        </Card>
+        <Card className="px-3.5 py-2.5 flex items-center justify-between">
+          <div>
+            <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>对象类型契约</div>
+            <div className="font-mono-num text-[15px] font-bold">{currentOT.apiName}</div>
+          </div>
+          <Badge mono>{propOrder.length} 字段</Badge>
+        </Card>
+        <Card className="px-3.5 py-2.5 flex items-center justify-between">
+          <div>
+            <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>空间坐标图层</div>
+            <div className="font-mono-num text-[15px] font-bold">{geoField ? `${mapMarkers.length} 点位` : "非空间对象"}</div>
+          </div>
+          <Badge tone={geoField ? "green" : "neutral"} mono>{geoField ? "PostGIS" : "N/A"}</Badge>
+        </Card>
+        <Card className="px-3.5 py-2.5 flex items-center justify-between">
+          <div>
+            <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>列级脱敏策略</div>
+            <div className="font-mono-num text-[14px] font-bold" style={{ color: redactedCount > 0 ? "var(--warning-text)" : "var(--success-text)" }}>
+              {redactedCount > 0 ? `${redactedCount} 条含脱敏列` : "OpenFGA 已放行"}
             </div>
+          </div>
+          <Badge tone={redactedCount > 0 ? "amber" : "green"} mono>ReBAC</Badge>
+        </Card>
+      </div>
 
-            <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+      {/* Filter Pill & Search Bar */}
+      <Card className="px-3.5 py-2.5 flex items-center gap-2 flex-wrap">
+        <div className="relative">
+          <Search size={13} className="absolute left-2.5 top-2.5" style={{ color: "var(--text-muted)" }} />
+          <Input
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && void fetchObjects()}
+            placeholder={`搜索 ${currentOT.displayName || currentOT.apiName} 关键字...`}
+            className="w-[240px] pl-8"
+          />
+        </div>
+        <Select value={searchMode} onChange={(e) => setSearchMode(e.target.value as typeof searchMode)} className="w-[110px]">
+          <option value="filter">属性过滤</option>
+          <option value="text">全文检索</option>
+          <option value="hybrid">混合检索</option>
+        </Select>
+
+        {pills.map((p) => (
+          <Badge key={p.id} tone="blue" mono className="gap-1.5">
+            <span>
+              {p.field} {p.op} {p.value}
+            </span>
+            <button type="button" onClick={() => setPills((prev) => prev.filter((x) => x.id !== p.id))} className="cursor-pointer">
+              <X size={11} />
+            </button>
+          </Badge>
+        ))}
+
+        {addingFilter ? (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <Select value={newField} onChange={(e) => setNewField(e.target.value)} className="h-7 text-[12px]">
+              {propOrder.map((k) => (
+                <option key={k} value={k}>{k}</option>
+              ))}
+            </Select>
+            <Select value={newOp} onChange={(e) => setNewOp(e.target.value as FilterPill["op"])} className="h-7 text-[12px]">
+              <option value="eq">=</option>
+              <option value="contains">包含</option>
+              <option value="gte">≥</option>
+              <option value="lte">≤</option>
+            </Select>
+            <Input
+              value={newVal}
+              onChange={(e) => setNewVal(e.target.value)}
+              placeholder="值..."
+              className="h-7 w-[120px]"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && newField && newVal.trim()) {
+                  setPills((prev) => [...prev, { id: String(Date.now()), field: newField, op: newOp, value: newVal.trim() }]);
+                  setNewVal("");
+                  setAddingFilter(false);
+                }
+              }}
+            />
+            <Button
+              size="xs"
+              variant="primary"
+              onClick={() => {
+                if (!newField || !newVal.trim()) return;
+                setPills((prev) => [...prev, { id: String(Date.now()), field: newField, op: newOp, value: newVal.trim() }]);
+                setNewVal("");
+                setAddingFilter(false);
+              }}
+            >
+              添加
+            </Button>
+            <Button size="xs" onClick={() => setAddingFilter(false)}>取消</Button>
+          </div>
+        ) : (
+          <Button size="xs" icon={<Plus size={12} />} onClick={() => setAddingFilter(true)}>
+            添加属性筛选
+          </Button>
+        )}
+
+        <div className="ml-auto flex items-center gap-2">
+          <Button size="sm" variant="primary" icon={<Filter size={12} />} loading={loading} onClick={() => void fetchObjects()}>
+            执行查询
+          </Button>
+        </div>
+      </Card>
+
+      {err && <Callout tone="danger" title="对象检索失败">{err}</Callout>}
+
+      {/* View Mode 1: Data Table */}
+      {viewMode === "table" && (
+        <Card className="overflow-hidden">
+          {loading ? (
+            <CardBody className="py-12 text-center">
+              <Spinner label={`正在查询 ${currentOT.apiName} 对象实例...`} />
+            </CardBody>
+          ) : rows.length === 0 ? (
+            <EmptyState
+              icon={<Table2 size={20} />}
+              title="暂无匹配的对象实例"
+              description="尝试清空筛选条件、切换本体域，或确认当前角色拥有 OpenFGA 查看权限。"
+            />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className={`console-table ${compact ? "compact" : ""}`}>
+                <thead>
+                  <tr>
+                    {visibleCols.map((col) => (
+                      <th key={col}>
+                        {currentOT.properties[col]?.displayName || col}
+                        {col === currentOT.primaryKey && <span className="ml-1 font-mono-num opacity-70">(PK)</span>}
+                      </th>
+                    ))}
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((obj) => {
+                    const redactedSet = new Set(obj.__redacted ?? []);
+                    return (
+                      <tr key={obj.rid || obj.pk} className="cursor-pointer" onClick={() => void open360Drawer(obj)}>
+                        {visibleCols.map((col, idx) => {
+                          const isRedacted = redactedSet.has(col);
+                          const val = col === currentOT.primaryKey ? obj.pk : obj.properties[col];
+                          if (isRedacted) {
+                            return (
+                              <td key={col}>
+                                <Badge tone="neutral" mono>
+                                  <Lock size={10} /> [已脱敏 · RESTRICTED]
+                                </Badge>
+                              </td>
+                            );
+                          }
+                          if (idx === 0) {
+                            return (
+                              <td key={col} className="font-mono-num font-semibold" style={{ color: "var(--accent-text)" }}>
+                                {String(val)}
+                              </td>
+                            );
+                          }
+                          if (col === "status" || col === "severity") {
+                            const s = String(val ?? "");
+                            const tone =
+                              s.includes("DELAY") || s === "CRITICAL" || s === "HALTED" || s === "AT_RISK"
+                                ? "red"
+                                : s === "HIGH" || s.includes("HOLD") || s === "PENDING"
+                                  ? "amber"
+                                  : s === "OPERATIONAL" || s === "ON_TRACK" || s === "ACTIVE" || s === "RESOLVED"
+                                    ? "green"
+                                    : "blue";
+                            return (
+                              <td key={col}>
+                                <Badge tone={tone} mono>{s || "—"}</Badge>
+                              </td>
+                            );
+                          }
+                          return (
+                            <td key={col} className={typeof val === "number" ? "font-mono-num" : "max-w-[260px] truncate"}>
+                              {formatCellValue(val)}
+                            </td>
+                          );
+                        })}
+                        <td>
+                          <div className="flex items-center gap-1.5 whitespace-nowrap">
+                            <Button
+                              size="xs"
+                              variant="primary"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void open360Drawer(obj);
+                              }}
+                            >
+                              360° 详情
+                            </Button>
+                            {onOpenInVertex && (
+                              <Button
+                                size="xs"
+                                icon={<GitBranch size={11} />}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenInVertex(obj);
+                                }}
+                              >
+                                图谱
+                              </Button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      )}
+
+      {/* View Mode 2: PostGIS Geo Map */}
+      {viewMode === "map" && geoField && (
+        <GeoMapCanvas
+          markers={mapMarkers}
+          height={460}
+          selectedId={selectedObj?.pk}
+          onSelectMarker={(m) => {
+            const found = rows.find((r) => r.pk === m.id);
+            if (found) void open360Drawer(found);
+          }}
+          onSpatialFilter={(q) => setSpatialQuery(q)}
+          activeSpatialLabel={activeSpatialLabel}
+        />
+      )}
+
+      {/* View Mode 3: Recharts Aggregation */}
+      {viewMode === "aggregate" && (
+        <Card>
+          <CardHeader
+            title={`按属性分组聚合统计 (${currentOT.apiName})`}
+            action={
+              <Select value={aggField} onChange={(e) => setAggField(e.target.value)} className="h-7 text-[12px]">
+                {propOrder.map((k) => (
+                  <option key={k} value={k}>分组字段: {k}</option>
+                ))}
+              </Select>
+            }
+          />
+          <CardBody style={{ height: 340 }}>
+            {aggBuckets.length === 0 ? (
+              <EmptyState title="当前分组字段无聚合数据" />
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={aggBuckets} margin={{ top: 10, right: 20, left: 0, bottom: 20 }}>
+                  <XAxis dataKey="name" tick={{ fill: "var(--text-muted)", fontSize: 12 }} />
+                  <YAxis tick={{ fill: "var(--text-muted)", fontSize: 12 }} />
+                  <ReTooltip
+                    contentStyle={{
+                      background: "var(--bg-surface)",
+                      border: "1px solid var(--border-subtle)",
+                      borderRadius: 8,
+                      fontSize: 12,
+                    }}
+                  />
+                  <Bar dataKey="count" radius={[6, 6, 0, 0]}>
+                    {aggBuckets.map((_, idx) => (
+                      <Cell key={idx} fill={CHART_COLORS[idx % CHART_COLORS.length]} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            )}
+          </CardBody>
+        </Card>
+      )}
+
+      {/* ====================================================================
+          520px SLIDE-OVER OBJECT 360° DRAWER
+          ==================================================================== */}
+      <Drawer
+        open={Boolean(selectedObj)}
+        onClose={() => setSelectedObj(null)}
+        width={520}
+        title={
+          selectedObj && (
+            <>
+              <Badge tone="blue" mono>{selectedObj.type}</Badge>
+              <span className="font-mono-num">{selectedObj.pk}</span>
+            </>
+          )
+        }
+        subtitle={
+          selectedObj &&
+          `rid: ${selectedObj.rid} · version: ${selectedObj.version}${(selectedObj.__redacted?.length ?? 0) > 0 ? ` · 已脱敏 ${selectedObj.__redacted?.length} 列` : " · OpenFGA 权限已核验"}`
+        }
+        footer={
+          selectedObj && (
+            <>
               {onOpenInVertex && (
-                <Button small intent={Intent.PRIMARY} icon="graph" onClick={() => onOpenInVertex(selectedObj)}>
-                  Open in Vertex Graph
+                <Button
+                  icon={<GitBranch size={13} />}
+                  onClick={() => {
+                    const obj = selectedObj;
+                    setSelectedObj(null);
+                    onOpenInVertex(obj);
+                  }}
+                >
+                  在关系图谱中展开
                 </Button>
               )}
-              <Button small outlined icon="flows" onClick={() => setObjTab("context")}>
-                AIP Context
+              <Button variant="primary" onClick={() => setSelectedObj(null)}>
+                关闭
               </Button>
-            </div>
-          </div>
+            </>
+          )
+        }
+      >
+        {selectedObj && (
+          <div className="flex flex-col gap-4">
+            <SegmentedControl
+              value={drawerTab}
+              onChange={(t) => {
+                setDrawerTab(t);
+                if (t === "context" && !contextRes) void loadObjectContext();
+              }}
+              options={[
+                { value: "props", label: "属性与脱敏" },
+                { value: "links", label: "关联对象" },
+                { value: "actions", label: `执行动作 (${applicableActions.length})` },
+                { value: "context", label: "AI 上下文" },
+              ]}
+            />
 
-          <div style={{ padding: "10px 14px", flex: 1, overflowY: "auto" }}>
-            <Tabs id="object-360-tabs" selectedTabId={objTab} onChange={(id) => setObjTab(String(id))}>
-              <Tab
-                id="properties"
-                title="Properties"
-                panel={
-                  <div className="f-prop-grid">
-                    {(ontology.objectTypes[selectedObj.type]?.propertyOrder ?? Object.keys(selectedObj.properties)).map(
-                      (k) => {
-                        const propMeta = ontology.objectTypes[selectedObj.type]?.properties[k];
-                        const isRedacted = (selectedObj.__redacted ?? []).includes(k);
-                        const val = selectedObj.properties[k];
-                        return (
-                          <div key={k} style={{ display: "contents" }}>
-                            <div className="f-prop-key" title={k}>
-                              {k}
-                              {propMeta?.derived && (
-                                <Tag minimal intent={Intent.PRIMARY} style={{ marginLeft: 4, fontSize: 9 }}>
-                                  derived
-                                </Tag>
-                              )}
+            {drawerTab === "props" && (
+              <Card className="overflow-hidden">
+                <table className="console-table compact">
+                  <tbody>
+                    {propOrder.map((k) => {
+                      const prop = currentOT.properties[k];
+                      const isRedacted = (selectedObj.__redacted ?? []).includes(k);
+                      const val = k === currentOT.primaryKey ? selectedObj.pk : selectedObj.properties[k];
+                      const attObj =
+                        prop?.type?.base === "attachment" && val && typeof val === "object"
+                          ? (val as { attachmentId?: string; filename?: string })
+                          : null;
+
+                      return (
+                        <tr key={k}>
+                          <td className="w-[155px]" style={{ color: "var(--text-muted)" }}>
+                            <div className="font-medium" style={{ color: "var(--text-secondary)" }}>
+                              {prop?.displayName || k}
                             </div>
-                            <div>
-                              {isRedacted ? (
-                                <Tag minimal intent={Intent.WARNING} icon="lock">
-                                  REDACTED ({propMeta?.sensitivity})
-                                </Tag>
-                              ) : propMeta?.type?.base === "attachment" && typeof val === "string" && val ? (
-                                <Button
-                                  small
-                                  minimal
-                                  icon="download"
-                                  onClick={() =>
-                                    void downloadAttachmentUrl(session, val).then((r) => window.open(r.downloadUrl, "_blank"))
+                            <div className="font-mono-num text-[10.5px]">{k}</div>
+                          </td>
+                          <td>
+                            {isRedacted ? (
+                              <Badge tone="amber" mono>
+                                <Lock size={10} /> [REDACTED · {prop?.sensitivity || "RESTRICTED"}]
+                              </Badge>
+                            ) : attObj?.attachmentId ? (
+                              <Button
+                                size="xs"
+                                icon={<Download size={11} />}
+                                onClick={async () => {
+                                  try {
+                                    const res = await downloadAttachmentUrl(session, attObj.attachmentId!);
+                                    window.open(res.downloadUrl, "_blank", "noopener,noreferrer");
+                                  } catch (e) {
+                                    toast("附件下载失败", { tone: "danger", detail: (e as Error).message });
                                   }
-                                >
-                                  {val}
+                                }}
+                              >
+                                {attObj.filename || attObj.attachmentId}
+                              </Button>
+                            ) : (
+                              <div className="font-mono-num text-[12px] break-all">
+                                {formatCellValue(val)}
+                                {prop?.sensitivity && prop.sensitivity !== "PUBLIC" && (
+                                  <Badge tone={prop.sensitivity === "RESTRICTED" ? "red" : "amber"} mono className="ml-1.5 text-[9.5px] px-1.5 py-0">
+                                    {prop.sensitivity}
+                                  </Badge>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </Card>
+            )}
+
+            {drawerTab === "links" && (
+              <div className="flex flex-col gap-3">
+                {linksLoading ? (
+                  <div className="py-8 text-center"><Spinner label="正在加载关联拓扑对象..." /></div>
+                ) : Object.keys(linkedMap).length === 0 ? (
+                  <EmptyState title="暂无关联出边对象" />
+                ) : (
+                  Object.entries(linkedMap).map(([linkName, items]) => (
+                    <Card key={linkName}>
+                      <CardHeader title={<span className="font-mono-num">{linkName}</span>} action={<Badge mono>{items.length}</Badge>} />
+                      <CardBody className="py-2 flex flex-col gap-1.5">
+                        {items.length === 0 ? (
+                          <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>无关联实例</span>
+                        ) : (
+                          items.map((item) => (
+                            <div
+                              key={item.rid || item.pk}
+                              className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-[12px]"
+                              style={{ borderColor: "var(--border-subtle)" }}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Badge tone="blue" mono>{item.type}</Badge>
+                                <strong className="font-mono-num truncate">{item.pk}</strong>
+                              </div>
+                              {onOpenInVertex && (
+                                <Button size="xs" icon={<ExternalLink size={11} />} onClick={() => onOpenInVertex(item)}>
+                                  图谱
                                 </Button>
-                              ) : val && typeof val === "object" ? (
-                                <pre className="f-code-box" style={{ padding: "6px 8px", maxHeight: 140 }}>
-                                  {JSON.stringify(val, null, 2)}
-                                </pre>
-                              ) : (
-                                <span className="f-mono">{val === null || val === undefined ? "—" : String(val)}</span>
                               )}
                             </div>
-                          </div>
-                        );
-                      },
-                    )}
-                  </div>
-                }
-              />
+                          ))
+                        )}
+                      </CardBody>
+                    </Card>
+                  ))
+                )}
+              </div>
+            )}
 
-              <Tab
-                id="links"
-                title={`Links (${Object.values(linkedByNav).reduce((a, b) => a + b.length, 0)})`}
-                panel={
-                  loadingLinks ? (
-                    <Spinner size={20} />
-                  ) : Object.keys(linkedByNav).length === 0 ? (
-                    <div className="f-muted">No linked objects found.</div>
-                  ) : (
-                    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                      {Object.entries(linkedByNav).map(([nav, list]) => (
-                        <div key={nav}>
-                          <div style={{ fontWeight: 600, fontSize: 11.5, marginBottom: 4 }}>
-                            <Icon icon="link" size={11} style={{ marginRight: 4 }} />
-                            {nav} ({list.length})
-                          </div>
-                          {list.map((child) => (
-                            <button
-                              key={`${child.type}:${child.pk}`}
-                              type="button"
-                              className="f-list-item"
-                              style={{ border: "1px solid #e5e8eb", borderRadius: 3, marginBottom: 4 }}
-                              onClick={() => setSelectedObj(child)}
-                            >
-                              <div style={{ display: "flex", justifyContent: "space-between" }}>
-                                <span className="f-mono" style={{ fontWeight: 600, color: "#2d72d2" }}>
-                                  {child.pk}
-                                </span>
-                                <Tag minimal style={{ fontSize: 10 }}>
-                                  {child.type}
-                                </Tag>
-                              </div>
-                              <span className="f-muted" style={{ fontSize: 11 }}>
-                                {String(
-                                  child.properties[ontology.objectTypes[child.type]?.titleProperty ?? ""] ??
-                                    child.properties.actionType ??
-                                    child.pk,
-                                )}
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      ))}
-                    </div>
-                  )
-                }
-              />
-
-              <Tab
-                id="functions"
-                title="Functions"
-                panel={
-                  Object.keys(ontology.functionTypes ?? {}).length === 0 ? (
-                    <div className="f-muted">No FunctionTypes defined on this ontology.</div>
-                  ) : (
-                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                      <HTMLSelect fill value={fnName} onChange={(e) => setFnName(e.target.value)}>
-                        {Object.values(ontology.functionTypes ?? {}).map((f) => (
-                          <option key={f.apiName} value={f.apiName}>
-                            {f.displayName || f.apiName} ({f.apiName})
+            {drawerTab === "actions" && (
+              <div className="flex flex-col gap-3">
+                {applicableActions.length === 0 ? (
+                  <EmptyState title="该对象类型暂无绑定的快捷写动作" />
+                ) : (
+                  <>
+                    <div>
+                      <FieldLabel>选择动作契约</FieldLabel>
+                      <Select
+                        value={chosenAction}
+                        onChange={(e) => {
+                          const nextName = e.target.value;
+                          setChosenAction(nextName);
+                          const act = ontology.actionTypes[nextName];
+                          const prefill: Record<string, string> = {};
+                          for (const [pk, param] of Object.entries(act?.parameters ?? {})) {
+                            if (param.type.objectType === selectedObj.type) prefill[pk] = selectedObj.pk;
+                          }
+                          setActionParams(prefill);
+                          setActionMsg(null);
+                        }}
+                        className="w-full"
+                      >
+                        {applicableActions.map((a) => (
+                          <option key={a.apiName} value={a.apiName}>
+                            {a.apiName} {a.displayName ? `· ${a.displayName}` : ""}
                           </option>
                         ))}
-                      </HTMLSelect>
-                      <Button
-                        small
-                        intent={Intent.PRIMARY}
-                        icon="play"
-                        loading={fnRunning}
-                        onClick={() => void runSelectedFunction()}
-                      >
-                        Execute Function (Scenario-Aware)
-                      </Button>
-                      {fnErr && <Callout intent={Intent.DANGER}>{fnErr}</Callout>}
-                      {fnOutput !== null && (
-                        <pre className="f-code-box">{JSON.stringify(fnOutput, null, 2)}</pre>
-                      )}
+                      </Select>
                     </div>
-                  )
-                }
-              />
 
-              <Tab
-                id="context"
-                title="AIP Context"
-                panel={
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    <div className="f-muted" style={{ fontSize: 11.5 }}>
-                      Deterministic subgraph packaging via <code>POST /objects/context</code> (permission-filtered &amp;
-                      redacted).
-                    </div>
-                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                      <label style={{ fontSize: 11.5 }}>
-                        Max Hops
-                        <NumericInput
-                          size="small"
-                          min={0}
-                          max={3}
-                          value={ctxHops}
-                          onValueChange={(v) => Number.isFinite(v) && setCtxHops(v)}
-                          style={{ width: 65 }}
-                        />
-                      </label>
-                      <label style={{ fontSize: 11.5 }}>
-                        Token Budget
-                        <NumericInput
-                          size="small"
-                          min={256}
-                          max={32000}
-                          stepSize={512}
-                          majorStepSize={2048}
-                          value={ctxTokens}
-                          onValueChange={(v) => Number.isFinite(v) && setCtxTokens(v)}
-                          style={{ width: 95 }}
-                        />
-                      </label>
-                    </div>
-                    <Switch
-                      checked={ctxLogs}
-                      label="Include virtual [Log] history"
-                      onChange={(e) => setCtxLogs(e.currentTarget.checked)}
-                    />
-                    <Button
-                      small
-                      intent={Intent.PRIMARY}
-                      icon="cube-add"
-                      loading={ctxLoading}
-                      onClick={() => void runContextPackager()}
-                    >
-                      Assemble Deterministic Context
-                    </Button>
-                    {ctxResult && (
-                      <>
-                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                          <Tag minimal intent={Intent.PRIMARY}>
-                            {ctxResult.nodes.length} nodes
-                          </Tag>
-                          <Tag minimal>{ctxResult.edges.length} edges</Tag>
-                          <Tag minimal intent={ctxResult.truncated ? Intent.WARNING : Intent.SUCCESS}>
-                            ~{ctxResult.usedTokens} / {ctxResult.maxTokens} tokens{ctxResult.truncated ? " (truncated)" : ""}
-                          </Tag>
-                        </div>
-                        <pre className="f-code-box">{JSON.stringify(ctxResult, null, 2)}</pre>
-                      </>
+                    {chosenAction && ontology.actionTypes[chosenAction] && (
+                      <Card style={{ background: "var(--bg-surface-muted)" }}>
+                        <CardBody className="flex flex-col gap-3">
+                          {(ontology.actionTypes[chosenAction].paramOrder ?? Object.keys(ontology.actionTypes[chosenAction].parameters ?? {})).map((pk) => {
+                            const p = ontology.actionTypes[chosenAction].parameters[pk];
+                            if (!p) return null;
+                            return (
+                              <div key={pk}>
+                                <FieldLabel required={p.required}>
+                                  <span className="font-mono-num">{p.apiName}</span>{" "}
+                                  <span className="font-normal opacity-75">
+                                    ({p.type.kind === "scalar" ? p.type.base : p.type.objectType})
+                                  </span>
+                                </FieldLabel>
+                                <Input
+                                  value={actionParams[pk] ?? ""}
+                                  onChange={(e) => setActionParams((prev) => ({ ...prev, [pk]: e.target.value }))}
+                                  className="w-full font-mono-num"
+                                  placeholder={p.default !== undefined ? String(p.default) : ""}
+                                />
+                              </div>
+                            );
+                          })}
+                          {actionMsg && <Callout tone={actionMsg.tone}>{actionMsg.text}</Callout>}
+                          <div className="flex items-center gap-2 pt-1">
+                            <Button loading={actionBusy} className="flex-1" onClick={() => void handleRunAction("validate")}>
+                              预校验 (Validate)
+                            </Button>
+                            <Button variant="primary" icon={<Play size={12} />} loading={actionBusy} className="flex-1" onClick={() => void handleRunAction("apply")}>
+                              {session.scenarioId ? "在当前沙箱执行" : "提交执行"}
+                            </Button>
+                          </div>
+                        </CardBody>
+                      </Card>
                     )}
-                  </div>
-                }
-              />
-            </Tabs>
+                  </>
+                )}
+              </div>
+            )}
+
+            {drawerTab === "context" && (
+              <div className="flex flex-col gap-3">
+                {contextLoading ? (
+                  <div className="py-8 text-center"><Spinner label="正在组装 2 跳上下文与审计摘要..." /></div>
+                ) : contextRes ? (
+                  <>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <Badge tone="blue" mono>{contextRes.nodes.length} 节点</Badge>
+                      <Badge tone="green" mono>{contextRes.edges.length} 关联边</Badge>
+                      <Badge tone="ai" mono>{contextRes.usedTokens} / {contextRes.maxTokens} tokens</Badge>
+                    </div>
+                    <div
+                      className="rounded-lg border p-3.5 overflow-x-auto"
+                      style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
+                    >
+                      <MarkdownContent content={contextRes.markdown} />
+                    </div>
+                  </>
+                ) : (
+                  <Button onClick={() => void loadObjectContext()}>组装 2 跳 AI 上下文</Button>
+                )}
+              </div>
+            )}
           </div>
-        </aside>
-      )}
+        )}
+      </Drawer>
     </div>
   );
 }
