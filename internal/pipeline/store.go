@@ -47,7 +47,7 @@ func (s *PGStore) ListDefinitions(ctx context.Context, ontology string) ([]Pipel
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 SELECT id, org_id, ontology, api_name, display_name, description, target_object_type,
-       nodes, edges, schedule_cron, watermark_column, watermark_value, status,
+       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, status,
        created_by, created_at, updated_at
 FROM pipeline.definition
 WHERE ontology = $1
@@ -73,7 +73,7 @@ func (s *PGStore) GetDefinition(ctx context.Context, ontology, id string) (*Pipe
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		row := tx.QueryRow(ctx, `
 SELECT id, org_id, ontology, api_name, display_name, description, target_object_type,
-       nodes, edges, schedule_cron, watermark_column, watermark_value, status,
+       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, status,
        created_by, created_at, updated_at
 FROM pipeline.definition
 WHERE ontology = $1 AND (id = $2 OR api_name = $2)
@@ -120,8 +120,8 @@ func (s *PGStore) UpsertDefinition(ctx context.Context, def PipelineDefinition) 
 		row := tx.QueryRow(ctx, `
 INSERT INTO pipeline.definition
   (id, org_id, ontology, api_name, display_name, description, target_object_type,
-   nodes, edges, schedule_cron, watermark_column, watermark_value, status, created_by, updated_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,now())
+   nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, status, created_by, updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,now())
 ON CONFLICT (org_id, ontology, api_name) DO UPDATE SET
   display_name = EXCLUDED.display_name,
   description = EXCLUDED.description,
@@ -131,13 +131,14 @@ ON CONFLICT (org_id, ontology, api_name) DO UPDATE SET
   schedule_cron = EXCLUDED.schedule_cron,
   watermark_column = EXCLUDED.watermark_column,
   watermark_value = CASE WHEN EXCLUDED.watermark_value <> '' THEN EXCLUDED.watermark_value ELSE pipeline.definition.watermark_value END,
+  watermark_lookback = EXCLUDED.watermark_lookback,
   status = EXCLUDED.status,
   updated_at = now()
 RETURNING id, org_id, ontology, api_name, display_name, description, target_object_type,
-          nodes, edges, schedule_cron, watermark_column, watermark_value, status,
+          nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, status,
           created_by, created_at, updated_at`,
 			def.ID, orgID, def.Ontology, def.APIName, def.DisplayName, def.Description, def.TargetObjectType,
-			nodesRaw, edgesRaw, def.ScheduleCron, def.WatermarkColumn, def.WatermarkValue, def.Status, def.CreatedBy)
+			nodesRaw, edgesRaw, def.ScheduleCron, def.WatermarkColumn, def.WatermarkValue, strings.TrimSpace(def.WatermarkLookback), def.Status, def.CreatedBy)
 		var err error
 		saved, err = scanDef(row)
 		return err
@@ -384,7 +385,7 @@ func scanDef(r rowScanner) (PipelineDefinition, error) {
 	var nodesRaw, edgesRaw []byte
 	if err := r.Scan(
 		&d.ID, &d.OrgID, &d.Ontology, &d.APIName, &d.DisplayName, &d.Description, &d.TargetObjectType,
-		&nodesRaw, &edgesRaw, &d.ScheduleCron, &d.WatermarkColumn, &d.WatermarkValue, &d.Status,
+		&nodesRaw, &edgesRaw, &d.ScheduleCron, &d.WatermarkColumn, &d.WatermarkValue, &d.WatermarkLookback, &d.Status,
 		&d.CreatedBy, &d.CreatedAt, &d.UpdatedAt,
 	); err != nil {
 		return d, err

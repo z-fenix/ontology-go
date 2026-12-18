@@ -1898,6 +1898,8 @@ export interface PipelineDefinition {
   scheduleCron?: string;
   watermarkColumn?: string;
   watermarkValue?: string;
+  /** How far below the watermark a run looks for late rows: "24h" for timestamps and dates, "1000" for numbers. */
+  watermarkLookback?: string;
   status: "ACTIVE" | "PAUSED" | "DRAFT" | string;
   createdBy?: string;
   createdAt?: string;

@@ -147,10 +147,13 @@ type PipelineDefinition struct {
 	ScheduleCron     string         `json:"scheduleCron,omitempty"` // 5-field cron expression in UTC; runs while ACTIVE
 	WatermarkColumn  string         `json:"watermarkColumn,omitempty"`
 	WatermarkValue   string         `json:"watermarkValue,omitempty"`
-	Status           string         `json:"status"` // ACTIVE | PAUSED | DRAFT
-	CreatedBy        string         `json:"createdBy,omitempty"`
-	CreatedAt        time.Time      `json:"createdAt"`
-	UpdatedAt        time.Time      `json:"updatedAt"`
+	// WatermarkLookback is how far below the watermark a run looks for rows written late: a duration such as 24h for
+	// timestamp and date columns, a number for numeric ones. Empty means not at all.
+	WatermarkLookback string    `json:"watermarkLookback,omitempty"`
+	Status            string    `json:"status"` // ACTIVE | PAUSED | DRAFT
+	CreatedBy         string    `json:"createdBy,omitempty"`
+	CreatedAt         time.Time `json:"createdAt"`
+	UpdatedAt         time.Time `json:"updatedAt"`
 }
 
 // NodeMetric captures execution metrics for one DAG node.

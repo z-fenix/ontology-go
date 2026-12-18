@@ -50,6 +50,11 @@ func ValidateAndSortDAG(def *PipelineDefinition, ont *spec.CompiledOntology) (*C
 			return nil, fmt.Errorf("scheduleCron %q is not a 5-field cron expression", def.ScheduleCron)
 		}
 	}
+	if lb, err := parseLookback(def.WatermarkLookback); err != nil {
+		return nil, err
+	} else if lb.on() && strings.TrimSpace(def.WatermarkColumn) == "" {
+		return nil, fmt.Errorf("watermarkLookback needs a watermarkColumn")
+	}
 
 	byID := make(map[string]*PipelineNode, len(def.Nodes))
 	inDeg := make(map[string]int, len(def.Nodes))
@@ -265,6 +270,10 @@ type Watermark struct {
 	// RowsKnown means that the source rows already processed at Value itself are recorded in
 	// pipeline.watermark_row. Only then are rows read that were written later with the same value.
 	RowsKnown bool
+	// Lookback extends this to rows with lower values. LookbackKnown means that the rows processed there are recorded
+	// too; before that, all of them are read.
+	Lookback      lookback
+	LookbackKnown bool
 }
 
 // incrementalSource is a source node that skips rows up to the watermark.
@@ -297,13 +306,25 @@ func CompileCTE(dag *CompiledDAG, ont *spec.CompiledOntology, wm Watermark) (*Co
 		if wm.Value == "" {
 			return ""
 		}
-		at := addArg(wm.Value)
 		if !wm.RowsKnown {
-			return fmt.Sprintf("%s > %s", src.column, at)
+			return fmt.Sprintf("%s > %s", src.column, addArg(wm.Value))
 		}
-		return fmt.Sprintf(`(%[1]s > %[2]s OR (%[1]s = %[2]s AND NOT EXISTS (SELECT 1 FROM pipeline.watermark_row AS w
-    WHERE w.pipeline_id = %[3]s AND w.node_id = %[4]s AND w.digest = %[5]s)))`,
-			src.column, at, addArg(dag.Def.ID), addArg(src.nodeID), src.rowDigest())
+		from := ""
+		if wm.Lookback.on() {
+			// The union gives the value the type of the column.
+			from = fmt.Sprintf(`(SELECT %s FROM (SELECT %s FROM %s WHERE false UNION ALL SELECT %s) AS t(x))`,
+				wm.Lookback.before("x"), src.column, src.from, addArg(wm.Value))
+			if !wm.LookbackKnown {
+				return fmt.Sprintf("%s >= %s", src.column, from)
+			}
+		}
+		at := addArg(wm.Value)
+		if from == "" {
+			from = at
+		}
+		return fmt.Sprintf(`(%[1]s >= %[2]s AND (%[1]s > %[3]s OR NOT EXISTS (SELECT 1 FROM pipeline.watermark_row AS w
+    WHERE w.pipeline_id = %[4]s AND w.node_id = %[5]s AND w.digest = %[6]s)))`,
+			src.column, from, at, addArg(dag.Def.ID), addArg(src.nodeID), src.rowDigest())
 	}
 
 	cteMap := make(map[string]string, len(dag.Order))
@@ -432,6 +453,9 @@ func CompileCTE(dag *CompiledDAG, ont *spec.CompiledOntology, wm Watermark) (*Co
 				}
 				from := fmt.Sprintf("jsonb_array_elements(%s::jsonb) AS elem", pArg)
 				if wmCol != "" && reSafeCol.MatchString(wmCol) {
+					if wm.Lookback.on() {
+						return nil, fmt.Errorf("watermarkLookback does not work with INLINE source %q: its values are text", n.ID)
+					}
 					if cond := unread(incrementalSource{nodeID: n.ID, from: from, row: "elem",
 						column: fmt.Sprintf("COALESCE(elem->>%s, '')", pgQuoteLiteral(wmCol))}); cond != "" {
 						where = " WHERE " + cond

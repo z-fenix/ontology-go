@@ -52,7 +52,7 @@ func setup(t *testing.T) *fixture {
 	for _, s := range ddl {
 		f.sql(t, s)
 	}
-	f.sql(t, `TRUNCATE pipeline.definition, pipeline.run, pipeline.quarantine_row, pipeline.watermark_row, obj_history.object_snapshot, edits.outbox`)
+	f.sql(t, `TRUNCATE pipeline.definition, pipeline.run, pipeline.quarantine_row, obj_history.object_snapshot, edits.outbox CASCADE`)
 	f.sql(t, `CREATE SCHEMA IF NOT EXISTS staging`)
 	f.sql(t, `DROP TABLE IF EXISTS staging.parts`)
 	f.sql(t, `CREATE TABLE staging.parts (sn TEXT, pn TEXT, info TEXT, seq BIGINT, changed_at TIMESTAMPTZ)`)
