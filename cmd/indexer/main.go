@@ -143,7 +143,7 @@ func openSources(ctx context.Context, ont *spec.CompiledOntology) (map[string]in
 				slog.Warn("connector has no source DSN; its object types are skipped", "connector", name, "env", envPrefix+"_DSN")
 				continue
 			}
-			p, err := obs.NewPool(ctx, dsn)
+			p, err := obs.NewSourcePool(ctx, dsn)
 			if err != nil {
 				closeAll()
 				return nil, nil, nil, nil, fmt.Errorf("connector %s: %w", name, err)

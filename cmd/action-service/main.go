@@ -105,9 +105,10 @@ func main() {
 		os.Exit(1)
 	}
 	tc, err := client.Dial(client.Options{
-		HostPort:     envOr("ONTO_TEMPORAL_HOSTPORT", "localhost:7233"),
-		Namespace:    envOr("ONTO_TEMPORAL_NAMESPACE", "default"),
-		Interceptors: interceptors,
+		HostPort:           envOr("ONTO_TEMPORAL_HOSTPORT", "localhost:7233"),
+		Namespace:          envOr("ONTO_TEMPORAL_NAMESPACE", "default"),
+		Interceptors:       interceptors,
+		ContextPropagators: workflow.ContextPropagators(),
 	})
 	if err != nil {
 		slog.Error("connect temporal", "err", err)

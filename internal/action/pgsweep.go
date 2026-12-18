@@ -2,38 +2,49 @@ package action
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/acme/ontology/internal/tenant"
 )
 
 var _ SweepStore = (*PGCommitter)(nil)
 
 // StuckRuns returns write-back runs and committed runs with pending side effects that have not been
-// updated for olderThan, oldest first (at most limit of each kind).
+// updated for olderThan, oldest first (at most limit of each kind and organization).
 func (c *PGCommitter) StuckRuns(ctx context.Context, olderThan time.Duration, limit int) ([]StuckRun, error) {
-	rows, err := c.Pool.Query(ctx, `
-(SELECT action_rid, 'writeback' FROM edits.action_run
-  WHERE status IN ('WRITEBACK_PENDING', 'COMPENSATING') AND updated_at < now() - make_interval(secs => $1)
-  ORDER BY updated_at LIMIT $2)
-UNION ALL
-(SELECT s.action_rid, 'side_effects' FROM edits.side_effect_run s
-  JOIN edits.action_run r ON r.action_rid = s.action_rid
-  WHERE r.status = 'COMMITTED' AND s.mode = 'SIDE_EFFECT' AND s.status = 'PENDING'
-    AND s.updated_at < now() - make_interval(secs => $1)
-  GROUP BY s.action_rid ORDER BY min(s.updated_at) LIMIT $2)`, olderThan.Seconds(), limit)
+	orgs, err := tenant.Organizations(ctx, c.Pool)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []StuckRun
-	for rows.Next() {
-		var r StuckRun
-		if err := rows.Scan(&r.ActionRID, &r.Kind); err != nil {
-			return nil, err
+	var failed []error
+	for _, org := range orgs {
+		err := tenant.WithReadTx(tenant.WithOrg(ctx, org), c.Pool, func(tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, `
+(SELECT action_rid, 'writeback', org_id FROM edits.action_run
+  WHERE org_id = $3 AND status IN ('WRITEBACK_PENDING', 'COMPENSATING') AND updated_at < now() - make_interval(secs => $1)
+  ORDER BY updated_at LIMIT $2)
+UNION ALL
+(SELECT s.action_rid, 'side_effects', $3 FROM edits.side_effect_run s
+  JOIN edits.action_run r ON r.action_rid = s.action_rid
+  WHERE r.org_id = $3 AND r.status = 'COMMITTED' AND s.mode = 'SIDE_EFFECT' AND s.status = 'PENDING'
+    AND s.updated_at < now() - make_interval(secs => $1)
+  GROUP BY s.action_rid ORDER BY min(s.updated_at) LIMIT $2)`, olderThan.Seconds(), limit, org)
+			if err != nil {
+				return err
+			}
+			out, err = pgx.AppendRows(out, rows, pgx.RowToStructByPos[StuckRun])
+			return err
+		})
+		if err != nil {
+			failed = append(failed, fmt.Errorf("organization %s: %w", org, err))
 		}
-		out = append(out, r)
 	}
-	return out, rows.Err()
+	return out, errors.Join(failed...)
 }
 
 // TouchRun bumps updated_at of a stuck run (or of its pending side-effect rows).

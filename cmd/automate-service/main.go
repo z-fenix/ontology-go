@@ -170,9 +170,10 @@ func run() error {
 			return err
 		}
 		tc, err := client.Dial(client.Options{
-			HostPort:     hostport,
-			Namespace:    envOr("ONTO_TEMPORAL_NAMESPACE", "default"),
-			Interceptors: interceptors,
+			HostPort:           hostport,
+			Namespace:          envOr("ONTO_TEMPORAL_NAMESPACE", "default"),
+			Interceptors:       interceptors,
+			ContextPropagators: workflow.ContextPropagators(),
 		})
 		if err != nil {
 			return err
@@ -193,8 +194,8 @@ func run() error {
 	if agentURL := envOr("ONTO_AGENT_URL", ""); agentURL != "" {
 		agentDisp = &automate.AgentTaskDispatcher{BaseURL: agentURL, Token: omsToken}
 	}
-	scopes := func(ctx context.Context) ([]automate.Scope, error) { return automate.Scopes(ctx, pool, allowedOnts) }
-	automate.RunScopes(ctx, organizationRefresh, scopes, func(ctx context.Context, sc automate.Scope) {
+	scopes := func(ctx context.Context) ([]tenant.Scope, error) { return tenant.Scopes(ctx, pool, allowedOnts) }
+	tenant.RunScopes(ctx, organizationRefresh, scopes, func(ctx context.Context, sc tenant.Scope) {
 		cache, err := registryFor(sc.Org).CacheFor(sc.Ontology)
 		if err != nil {
 			slog.ErrorContext(ctx, "automate-service: cannot serve ontology", "org", sc.Org, "ontology", sc.Ontology, "err", err)

@@ -136,7 +136,7 @@ type env struct {
 func temporalClient(t *testing.T) client.Client {
 	t.Helper()
 	if hp := os.Getenv("ONTO_TEST_TEMPORAL"); hp != "" {
-		c, err := client.Dial(client.Options{HostPort: hp})
+		c, err := client.Dial(client.Options{HostPort: hp, ContextPropagators: workflow.ContextPropagators()})
 		if err != nil {
 			t.Fatalf("dial temporal %s: %v", hp, err)
 		}
@@ -153,7 +153,7 @@ func temporalClient(t *testing.T) client.Client {
 		}
 	}
 	srv, err := testsuite.StartDevServer(context.Background(), testsuite.DevServerOptions{
-		ClientOptions:  &client.Options{},
+		ClientOptions:  &client.Options{ContextPropagators: workflow.ContextPropagators()},
 		ExistingPath:   os.Getenv("TEMPORAL_CLI_PATH"),
 		CachedDownload: testsuite.CachedDownload{DestDir: destDir},
 		LogLevel:       "warn",

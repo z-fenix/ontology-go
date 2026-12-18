@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/acme/ontology/internal/platform/metrics"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // maxStatementAttr bounds the SQL text recorded on a span. Arguments are never recorded.
@@ -80,12 +81,23 @@ func (PGTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQu
 	metrics.ObserveDBQuery(q.operation, err, time.Since(q.start))
 }
 
-// NewPool opens a pgx pool whose connections are traced and measured.
+// NewPool opens a pool to the platform database whose queries produce spans and metrics. Its connections name the
+// organization they work for, see tenant.ConfigurePool.
 func NewPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	return newPool(ctx, dsn, tenant.ConfigurePool)
+}
+
+// NewSourcePool opens a pool to a database of somebody else, such as the source of a connector.
+func NewSourcePool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	return newPool(ctx, dsn, func(*pgxpool.Config) {})
+}
+
+func newPool(ctx context.Context, dsn string, configure func(*pgxpool.Config)) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, err
 	}
 	cfg.ConnConfig.Tracer = PGTracer{}
+	configure(cfg)
 	return pgxpool.NewWithConfig(ctx, cfg)
 }

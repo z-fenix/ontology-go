@@ -39,7 +39,7 @@ func (f *fixture) organizations(t *testing.T) {
 func TestIntegrationScopesAreTheOntologiesEachOrganizationSees(t *testing.T) {
 	f := setup(t)
 	f.organizations(t)
-	got, err := Scopes(f.ctx, f.pool, []string{"scopeShared", "scopeDefault", "scopeAcme", "scopeDraft"})
+	got, err := tenant.Scopes(f.ctx, f.pool, []string{"scopeShared", "scopeDefault", "scopeAcme", "scopeDraft"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,9 +75,11 @@ func TestIntegrationEveryOrganizationHasItsWorkers(t *testing.T) {
 	var running sync.WaitGroup
 	defer running.Wait()
 	defer cancel()
-	list := func(ctx context.Context) ([]Scope, error) { return Scopes(ctx, f.pool, []string{f.ont.APIName}) }
+	list := func(ctx context.Context) ([]tenant.Scope, error) {
+		return tenant.Scopes(ctx, f.pool, []string{f.ont.APIName})
+	}
 	running.Go(func() {
-		RunScopes(ctx, 20*time.Millisecond, list, func(ctx context.Context, sc Scope) {
+		tenant.RunScopes(ctx, 20*time.Millisecond, list, func(ctx context.Context, sc tenant.Scope) {
 			p := f.poller(app)
 			p.Interval = 10 * time.Millisecond
 			p.Run(ctx)
@@ -130,7 +132,7 @@ func TestIntegrationUnreadableOrganizationsKeepTheWorkRunning(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	lists, ended := 0, 0
-	RunScopes(ctx, time.Millisecond, func(context.Context) ([]Scope, error) {
+	tenant.RunScopes(ctx, time.Millisecond, func(context.Context) ([]tenant.Scope, error) {
 		if lists++; lists > 5 {
 			if ended != 0 {
 				t.Error("a failing list must not end running work")
@@ -140,8 +142,8 @@ func TestIntegrationUnreadableOrganizationsKeepTheWorkRunning(t *testing.T) {
 		if lists > 1 {
 			return nil, errors.New("no connection")
 		}
-		return []Scope{{Org: "acme", Ontology: "mro"}}, nil
-	}, func(ctx context.Context, sc Scope) {
+		return []tenant.Scope{{Org: "acme", Ontology: "mro"}}, nil
+	}, func(ctx context.Context, sc tenant.Scope) {
 		<-ctx.Done()
 		ended++
 	})

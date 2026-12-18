@@ -12,8 +12,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/iam"
 	"github.com/acme/ontology/internal/platform/config"
@@ -60,7 +58,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	pool, err := pgxpool.New(ctx, *dsn)
+	pool, err := obs.NewPool(ctx, *dsn)
 	if err != nil {
 		slog.Error("postgres connect failed", "err", err)
 		os.Exit(1)

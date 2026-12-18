@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/acme/ontology/internal/platform/metrics"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // Kinds of stuck work found by the sweeper.
@@ -19,10 +20,12 @@ const (
 type StuckRun struct {
 	ActionRID string
 	Kind      string
+	Org       string // the organization it belongs to; empty means the one of the context
 }
 
 // SweepStore finds and marks stuck runs (implemented by PGCommitter).
 type SweepStore interface {
+	// StuckRuns returns the runs of every organization. With an error it returns those found so far.
 	StuckRuns(ctx context.Context, olderThan time.Duration, limit int) ([]StuckRun, error)
 	// TouchRun bumps updated_at so the run is not picked again until olderThan has passed.
 	TouchRun(ctx context.Context, r StuckRun) error
@@ -41,7 +44,7 @@ type Sweeper struct {
 	OlderThan time.Duration
 	// Interval is the time between sweeps (default 1m).
 	Interval time.Duration
-	// Batch is the most runs handled per sweep (default 100).
+	// Batch is the most runs of one kind handled per sweep and organization (default 100).
 	Batch int
 	// Wait is how long to wait on a re-attached write-back workflow (default 2s).
 	Wait time.Duration
@@ -62,7 +65,7 @@ func durationOr(d, def time.Duration) time.Duration {
 	return def
 }
 
-// SweepOnce handles up to Batch stuck runs.
+// SweepOnce handles up to Batch stuck runs of each kind and organization.
 func (s *Sweeper) SweepOnce(ctx context.Context) (SweepStats, error) {
 	var st SweepStats
 	batch := s.Batch
@@ -70,10 +73,11 @@ func (s *Sweeper) SweepOnce(ctx context.Context) (SweepStats, error) {
 		batch = 100
 	}
 	runs, err := s.Store.StuckRuns(ctx, durationOr(s.OlderThan, 5*time.Minute), batch)
-	if err != nil {
-		return st, err
-	}
 	for _, r := range runs {
+		ctx := ctx
+		if r.Org != "" {
+			ctx = tenant.WithOrg(ctx, r.Org)
+		}
 		switch r.Kind {
 		case SweepWriteback:
 			st.Writebacks++
@@ -110,7 +114,7 @@ func (s *Sweeper) SweepOnce(ctx context.Context) (SweepStats, error) {
 		}
 	}
 	metrics.AddSweep(st.Writebacks, st.Resolved, st.SideEffects, st.Errors)
-	return st, nil
+	return st, err
 }
 
 // Run sweeps every Interval until ctx is cancelled.

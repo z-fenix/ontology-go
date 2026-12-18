@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/acme/ontology/internal/tenant"
 )
 
 func TestLimiterTokenBucket(t *testing.T) {
@@ -85,8 +87,8 @@ func (f *fakeSweepStore) TouchRun(_ context.Context, r StuckRun) error {
 	return nil
 }
 
-func (f *fakeSweepStore) MarkRun(_ context.Context, rid, status, code, _ string) error {
-	f.marks = append(f.marks, rid+"|"+status+"|"+code)
+func (f *fakeSweepStore) MarkRun(ctx context.Context, rid, status, code, _ string) error {
+	f.marks = append(f.marks, tenant.OrgFrom(ctx)+"|"+rid+"|"+status+"|"+code)
 	return nil
 }
 
@@ -100,15 +102,15 @@ func (d *sweepDispatcher) RunWriteback(_ context.Context, rid string, _ time.Dur
 	return d.outcomes[rid], d.errs[rid]
 }
 
-func (d *sweepDispatcher) StartSideEffects(_ context.Context, rid string) error {
-	d.started = append(d.started, rid)
+func (d *sweepDispatcher) StartSideEffects(ctx context.Context, rid string) error {
+	d.started = append(d.started, tenant.OrgFrom(ctx)+"|"+rid)
 	return nil
 }
 
 func TestSweeper(t *testing.T) {
 	store := &fakeSweepStore{runs: []StuckRun{
-		{"r-running", SweepWriteback}, {"r-done", SweepWriteback}, {"r-failed", SweepWriteback},
-		{"r-broken", SweepWriteback}, {"r-effects", SweepSideEffects},
+		{"r-running", SweepWriteback, ""}, {"r-done", SweepWriteback, ""}, {"r-failed", SweepWriteback, "acme"},
+		{"r-broken", SweepWriteback, ""}, {"r-effects", SweepSideEffects, "acme"},
 	}}
 	d := &sweepDispatcher{
 		outcomes: map[string]*WritebackOutcome{
@@ -128,10 +130,10 @@ func TestSweeper(t *testing.T) {
 	if strings.Join(store.touched, ",") != "r-running,r-effects" {
 		t.Errorf("touched = %v", store.touched)
 	}
-	if strings.Join(store.marks, ",") != "r-failed|FAILED|WRITEBACK_FAILED" {
+	if strings.Join(store.marks, ",") != "acme|r-failed|FAILED|WRITEBACK_FAILED" {
 		t.Errorf("marks = %v", store.marks)
 	}
-	if strings.Join(d.started, ",") != "r-effects" {
+	if strings.Join(d.started, ",") != "acme|r-effects" {
 		t.Errorf("side effects restarted = %v", d.started)
 	}
 }
