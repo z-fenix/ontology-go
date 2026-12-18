@@ -1194,6 +1194,16 @@ import type {
   AutomationDryRunResult,
   AutomationRunHistoryEntry,
   AutomationType,
+  EgressCheckResult,
+  EgressPolicy,
+  MediaChunk,
+  MediaDocument,
+  MediaSearchResponse,
+  MediaSet,
+  RestrictedViewPolicy,
+  RestrictedViewSimulateResult,
+  SecretAuditEntry,
+  SecretMeta,
   CompareScenariosResult,
   ObjectHistoryResult,
   PipelineConfigSummary,
@@ -1365,5 +1375,234 @@ export function discardAutomationDLQ(cfg: SessionConfig, id: string): Promise<{ 
     `/api/v1/ontologies/${enc(cfg.ontology)}/automations/dlq/${enc(id)}/discard`,
     cfg,
     { method: "POST" },
+  );
+}
+
+// ---------- Secrets Vault, Egress Policy & Restricted View ABAC Simulator ----------
+
+export async function listSecrets(cfg: SessionConfig): Promise<{ enabled: boolean; secrets: SecretMeta[] }> {
+  const res = await requestJson<{ enabled?: boolean; secrets?: SecretMeta[] }>(OMS_URL, "/api/v1/secrets", cfg);
+  return { enabled: Boolean(res.enabled), secrets: res.secrets ?? [] };
+}
+
+export function upsertSecret(
+  cfg: SessionConfig,
+  name: string,
+  payload: { value: string; scope?: string; description?: string },
+): Promise<SecretMeta> {
+  return requestJson<SecretMeta>(OMS_URL, `/api/v1/secrets/${enc(name)}`, cfg, {
+    method: "PUT",
+    body: { name, ...payload },
+  });
+}
+
+export function deleteSecret(cfg: SessionConfig, name: string): Promise<{ deleted: string }> {
+  return requestJson<{ deleted: string }>(OMS_URL, `/api/v1/secrets/${enc(name)}`, cfg, {
+    method: "DELETE",
+  });
+}
+
+export async function listSecretAudit(cfg: SessionConfig, limit = 80): Promise<SecretAuditEntry[]> {
+  const res = await requestJson<{ audit?: SecretAuditEntry[] }>(OMS_URL, `/api/v1/secrets/audit?limit=${limit}`, cfg);
+  return res.audit ?? [];
+}
+
+export function getEgressPolicy(cfg: SessionConfig): Promise<EgressPolicy> {
+  return requestJson<EgressPolicy>(OMS_URL, "/api/v1/security/egress", cfg);
+}
+
+export function updateEgressPolicy(cfg: SessionConfig, policy: EgressPolicy): Promise<EgressPolicy> {
+  return requestJson<EgressPolicy>(OMS_URL, "/api/v1/security/egress", cfg, {
+    method: "PUT",
+    body: policy,
+  });
+}
+
+export function checkEgressUrl(cfg: SessionConfig, url: string): Promise<EgressCheckResult> {
+  return requestJson<EgressCheckResult>(OMS_URL, "/api/v1/security/egress/check", cfg, {
+    method: "POST",
+    body: { url },
+  });
+}
+
+export function simulateRestrictedView(
+  cfg: SessionConfig,
+  payload: {
+    objectType: string;
+    actor: {
+      id: string;
+      orgId?: string;
+      email?: string;
+      department?: string;
+      groups?: string[];
+      roles?: string[];
+      attributes?: Record<string, unknown>;
+    };
+    customPolicy?: RestrictedViewPolicy;
+    limit?: number;
+  },
+): Promise<RestrictedViewSimulateResult> {
+  return requestJson<RestrictedViewSimulateResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/restricted-views/simulate`,
+    cfg,
+    {
+      method: "POST",
+      body: payload,
+    },
+  );
+}
+
+// ---------- Media Sets & PgVector Document RAG ----------
+
+export async function listMediaSets(cfg: SessionConfig): Promise<MediaSet[]> {
+  const res = await requestJson<{ mediaSets?: MediaSet[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets`,
+    cfg,
+  );
+  return res.mediaSets ?? [];
+}
+
+export function createMediaSet(
+  cfg: SessionConfig,
+  payload: { apiName: string; displayName?: string; description?: string; markings?: string[] },
+): Promise<MediaSet> {
+  return requestJson<MediaSet>(QUERY_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets`, cfg, {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export function deleteMediaSet(cfg: SessionConfig, mediaSetId: string): Promise<{ deleted: string }> {
+  return requestJson<{ deleted: string }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export async function listMediaDocuments(
+  cfg: SessionConfig,
+  mediaSetId: string,
+  objectType?: string,
+  objectPk?: string,
+): Promise<MediaDocument[]> {
+  const q = new URLSearchParams();
+  if (objectType) q.set("objectType", objectType);
+  if (objectPk) q.set("objectPk", objectPk);
+  const qs = q.toString() ? `?${q.toString()}` : "";
+  const res = await requestJson<{ documents?: MediaDocument[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/documents${qs}`,
+    cfg,
+  );
+  return res.documents ?? [];
+}
+
+export async function uploadMediaFile(
+  cfg: SessionConfig,
+  mediaSetId: string,
+  file: File,
+  opts?: { objectType?: string; objectPk?: string; markings?: string[]; embeddingMode?: string },
+): Promise<MediaDocument> {
+  const form = new FormData();
+  form.append("file", file);
+  if (opts?.objectType) form.append("objectType", opts.objectType);
+  if (opts?.objectPk) form.append("objectPk", opts.objectPk);
+  if (opts?.markings && opts.markings.length > 0) form.append("markings", opts.markings.join(","));
+  if (opts?.embeddingMode) form.append("embeddingMode", opts.embeddingMode);
+
+  const extra: Record<string, string> = {};
+  if (opts?.embeddingMode) extra["X-Embedding-Mode"] = opts.embeddingMode;
+  const headers = buildHeaders(cfg, false, extra);
+  delete headers["Content-Type"];
+
+  const res = await fetch(
+    `${QUERY_URL}/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/documents`,
+    { method: "POST", headers, body: form },
+  );
+  const text = await res.text();
+  let parsed: unknown = {};
+  try {
+    parsed = text ? JSON.parse(text) : {};
+  } catch {
+    parsed = { message: text };
+  }
+  if (!res.ok) {
+    const obj = parsed as { errorCode?: string; message?: string; details?: Record<string, unknown> };
+    throw new ApiError(res.status, obj.errorCode || `HTTP_${res.status}`, obj.message || text || res.statusText, obj.details);
+  }
+  return parsed as MediaDocument;
+}
+
+export function ingestMediaText(
+  cfg: SessionConfig,
+  mediaSetId: string,
+  payload: {
+    filename: string;
+    textContent: string;
+    objectType?: string;
+    objectPk?: string;
+    markings?: string[];
+    embeddingMode?: string;
+  },
+): Promise<MediaDocument> {
+  const headers: Record<string, string> = {};
+  if (payload.embeddingMode) headers["X-Embedding-Mode"] = payload.embeddingMode;
+  return requestJson<MediaDocument>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/documents`,
+    cfg,
+    { method: "POST", headers, body: payload },
+  );
+}
+
+export async function listMediaChunks(
+  cfg: SessionConfig,
+  mediaSetId: string,
+  docId: string,
+): Promise<MediaChunk[]> {
+  const res = await requestJson<{ chunks?: MediaChunk[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/documents/${enc(docId)}/chunks`,
+    cfg,
+  );
+  return res.chunks ?? [];
+}
+
+export function deleteMediaDocument(
+  cfg: SessionConfig,
+  mediaSetId: string,
+  docId: string,
+): Promise<{ deleted: string }> {
+  return requestJson<{ deleted: string }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/documents/${enc(docId)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export function searchMediaSets(
+  cfg: SessionConfig,
+  payload: {
+    query: string;
+    mediaSetId?: string;
+    objectType?: string;
+    objectPk?: string;
+    mode?: "hybrid" | "semantic" | "keyword";
+    embeddingMode?: "live" | "deterministic";
+    topK?: number;
+  },
+): Promise<MediaSearchResponse> {
+  const headers: Record<string, string> = {};
+  if (payload.embeddingMode) headers["X-Embedding-Mode"] = payload.embeddingMode;
+  return requestJson<MediaSearchResponse>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/search`,
+    cfg,
+    { method: "POST", headers, body: payload },
   );
 }

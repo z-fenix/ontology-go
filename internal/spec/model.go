@@ -430,22 +430,23 @@ type ObjectType struct {
 	// Implements lists the interface types (Spec 7.2) this object type satisfies. Every property
 	// an interface declares must exist here with the same base type, dimension, and (if the
 	// interface requires it) be required too; see IM002.
-	Implements         []string             `json:"implements,omitempty"`
-	RID                string               `json:"rid,omitempty"`
-	APIName            string               `json:"apiName"`
-	DisplayName        string               `json:"displayName"`
-	Description        string               `json:"description,omitempty"`
-	I18n               I18nMap              `json:"i18n,omitempty"`
-	PrimaryKey         string               `json:"primaryKey"`
-	PrimaryKeyStrategy *PrimaryKeyStrategy  `json:"primaryKeyStrategy,omitempty"`
-	TitleProperty      string               `json:"titleProperty"`
-	Properties         map[string]*Property `json:"properties"`
-	PropertyOrder      []string             `json:"propertyOrder"`
-	Datasource         *Datasource          `json:"datasource,omitempty"`
-	Authz              *ObjectAuthz         `json:"authz,omitempty"`
-	Markings           []string             `json:"markings,omitempty"`
-	TenantScope        TenantScope          `json:"tenantScope,omitempty"`
-	PKReuse            PKReuse              `json:"pkReuse,omitempty"`
+	Implements         []string              `json:"implements,omitempty"`
+	RID                string                `json:"rid,omitempty"`
+	APIName            string                `json:"apiName"`
+	DisplayName        string                `json:"displayName"`
+	Description        string                `json:"description,omitempty"`
+	I18n               I18nMap               `json:"i18n,omitempty"`
+	PrimaryKey         string                `json:"primaryKey"`
+	PrimaryKeyStrategy *PrimaryKeyStrategy   `json:"primaryKeyStrategy,omitempty"`
+	TitleProperty      string                `json:"titleProperty"`
+	Properties         map[string]*Property  `json:"properties"`
+	PropertyOrder      []string              `json:"propertyOrder"`
+	Datasource         *Datasource           `json:"datasource,omitempty"`
+	Authz              *ObjectAuthz          `json:"authz,omitempty"`
+	RestrictedView     *RestrictedViewPolicy `json:"restrictedView,omitempty"`
+	Markings           []string              `json:"markings,omitempty"`
+	TenantScope        TenantScope           `json:"tenantScope,omitempty"`
+	PKReuse            PKReuse               `json:"pkReuse,omitempty"`
 	// Search configures OpenSearch indexing (Spec 4.2). nil means this type is never indexed.
 	// Vector fields need no entry here: they are ordinary vector(N) properties with derivedFrom
 	// (see TVector) — this only covers full-text.

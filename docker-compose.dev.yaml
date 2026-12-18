@@ -31,6 +31,7 @@ x-oidc-env: &oidc-env
   ONTO_OIDC_ALLOW_HTTP: "true"
   ONTO_IAM_URL: http://iam-service:8087
   ONTO_STRICT_RLS: "${ONTO_STRICT_RLS:-true}"
+  ONTO_SECRETS_MASTER_KEY: "${ONTO_SECRETS_MASTER_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
 
 x-s3-env: &s3-env
   ONTO_S3_ENDPOINT: http://rustfs:9000
@@ -43,10 +44,13 @@ x-s3-env: &s3-env
 
 services:
   # ============================================================================
-  # 1. Core Infrastructure (PostgreSQL + PostGIS, OpenFGA, RustFS S3, Temporal)
+  # 1. Core Infrastructure (PostgreSQL 19 + PostGIS 3.7 + pgvector, OpenFGA, RustFS S3, Temporal)
   # ============================================================================
   postgres:
-    image: postgis/postgis:19-3.7
+    image: ontology-postgres:19-3.7-pgvector
+    build:
+      context: .
+      dockerfile: deploy/dev/postgres.Dockerfile
     platform: linux/amd64
     environment:
       POSTGRES_USER: onto
@@ -303,6 +307,11 @@ services:
       ONTO_AGENT_URL: http://agent-service:8086
       ONTO_FUNCTION_CALLBACK_URL: http://query-service:8082
       ONTO_SCENARIO_APPROVER_GROUPS: approvers
+      ONTO_EMBEDDING_URL: ${ONTO_EMBEDDING_URL:-}
+      ONTO_EMBEDDING_API_KEY: ${ONTO_EMBEDDING_API_KEY:-}
+      ONTO_EMBEDDING_MODEL: ${ONTO_EMBEDDING_MODEL:-}
+      ONTO_EMBEDDING_DIM: "${ONTO_EMBEDDING_DIM:-1024}"
+      ONTO_EMBEDDING_MODE: ${ONTO_EMBEDDING_MODE:-live}
     ports: ["${ONTO_QUERY_PORT:-8082}:8082"]
     volumes:
       - bootstrap:/bootstrap:ro
@@ -486,6 +495,7 @@ services:
       ONTO_FUNCTION_CALLBACK_ADDR: :9198
       ONTO_FUNCTION_CALLBACK_URL: http://automate-service:9198
       ONTO_TEMPORAL_HOSTPORT: temporal:7233
+      ONTO_SECRETS_MASTER_KEY: "${ONTO_SECRETS_MASTER_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
     ports: ["${ONTO_AUTOMATE_METRICS_PORT:-9099}:9099"]
     volumes:
       - bootstrap:/bootstrap:ro
@@ -517,6 +527,7 @@ services:
       ONTO_CONFIG: /bootstrap/runtime.yaml
       ONTO_DB_DSN: *db-dsn
       ONTO_SOURCE_MRO_DB_DSN: *db-dsn
+      ONTO_SECRETS_MASTER_KEY: "${ONTO_SECRETS_MASTER_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
       ONTO_OMS_URL: http://oms:8080
       ONTO_ONTOLOGY: mro
       ONTO_INDEXER_INTERVAL: 15s

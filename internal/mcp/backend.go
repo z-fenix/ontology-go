@@ -240,6 +240,12 @@ func (b *Backend) ObjectsContext(ctx context.Context, h http.Header, body map[st
 	return b.call(ctx, h, http.MethodPost, b.QueryURL, b.objectsPath("context"), body, nil)
 }
 
+// SearchMediaChunks executes permission-filtered PgVector/hybrid RAG search over Media Sets documents.
+func (b *Backend) SearchMediaChunks(ctx context.Context, h http.Header, body map[string]any) (map[string]any, error) {
+	p := "/api/v1/ontologies/" + url.PathEscape(b.Ontology) + "/media-sets/search"
+	return b.call(ctx, h, http.MethodPost, b.QueryURL, p, body, nil)
+}
+
 // Validate checks an action's parameters and submission criteria without writing anything.
 func (b *Backend) Validate(ctx context.Context, h http.Header, action string, params map[string]any) (map[string]any, error) {
 	return b.call(ctx, h, http.MethodPost, b.ActionURL, b.actionPath(action, "validate"), map[string]any{"parameters": params}, nil)

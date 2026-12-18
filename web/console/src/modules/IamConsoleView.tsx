@@ -16,6 +16,8 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { iamRequest, type SessionConfig } from "../api";
+import { SecurityVaultAndAbacPanel } from "../components/SecurityVaultAndAbacPanel";
+import type { CompiledOntology } from "../types";
 import {
   Badge,
   Button,
@@ -204,7 +206,19 @@ interface IamMarkingAssignment {
   createdAt?: string;
 }
 
-type IamSection = "users" | "orgs-groups" | "roles-grants" | "markings" | "openfga" | "apps" | "providers" | "keys-sessions" | "audit";
+type IamSection =
+  | "users"
+  | "orgs-groups"
+  | "roles-grants"
+  | "markings"
+  | "restricted-views"
+  | "openfga"
+  | "apps"
+  | "providers"
+  | "keys-sessions"
+  | "secrets-vault"
+  | "egress-policy"
+  | "audit";
 
 const MARKING_CATEGORIES = ["CLASSIFICATION", "COMPARTMENT", "EXPORT_CONTROL", "ORGANIZATION"] as const;
 
@@ -216,7 +230,7 @@ function clearanceTone(c?: string): BadgeTone {
   return "neutral";
 }
 
-export function IamConsoleView({ session }: { session: SessionConfig }) {
+export function IamConsoleView({ session, ontology }: { session: SessionConfig; ontology?: CompiledOntology | null }) {
   const { t } = useTranslation();
   const locale = getCurrentLocale();
   const { toast } = useToast();
@@ -423,6 +437,7 @@ export function IamConsoleView({ session }: { session: SessionConfig }) {
           </div>
           {navBtn("roles-grants", t("iam.navRolesGrants"), `${roles.length}/${grants.length}`)}
           {navBtn("markings", t("iam.navMarkings"), markings.length)}
+          {navBtn("restricted-views", locale === "en-US" ? "Restricted Views (ABAC)" : "Restricted View (ABAC)")}
           {navBtn("openfga", t("iam.navOpenFga"), undefined, true)}
         </div>
 
@@ -439,6 +454,8 @@ export function IamConsoleView({ session }: { session: SessionConfig }) {
             {t("iam.groupSecurity")}
           </div>
           {navBtn("keys-sessions", t("iam.navKeysSessions"), `${sessions.length}`)}
+          {navBtn("secrets-vault", locale === "en-US" ? "Secrets Vault (GCM)" : "加密凭据库 (Vault)")}
+          {navBtn("egress-policy", locale === "en-US" ? "Egress Allowlist" : "出站域名白名单")}
           {navBtn("audit", t("iam.navAudit"), audits.length)}
         </div>
 
@@ -1753,6 +1770,10 @@ export function IamConsoleView({ session }: { session: SessionConfig }) {
                     </div>
                   </Card>
                 </>
+              )}
+
+              {(section === "restricted-views" || section === "secrets-vault" || section === "egress-policy") && (
+                <SecurityVaultAndAbacPanel mode={section} session={session} ontology={ontology} />
               )}
             </>
           )}

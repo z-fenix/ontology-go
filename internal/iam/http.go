@@ -342,8 +342,13 @@ func (h *Handler) handlePublicConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"issuer":           h.issuerFor(r),
-		"orgName":          func() string { if org != nil { return org.DisplayName }; return "Ontology IAM" }(),
+		"issuer": h.issuerFor(r),
+		"orgName": func() string {
+			if org != nil {
+				return org.DisplayName
+			}
+			return "Ontology IAM"
+		}(),
 		"demoLoginEnabled": demoAllowed,
 		"demoUsers":        demoUsers,
 		"providers":        pubProviders,

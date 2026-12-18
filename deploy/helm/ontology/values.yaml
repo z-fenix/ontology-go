@@ -1,8 +1,9 @@
 # Default values for the ontology chart.
 #
-# External dependencies are not part of the chart: PostgreSQL (postgis/postgis:19-3.7 with PostGIS
-# and non-superuser onto_tenant_rls role), OpenFGA, Temporal, an S3-compatible object store (RustFS /
-# MinIO / AWS S3), and (optionally) OpenSearch, Vault, and an OpenTelemetry collector.
+# External dependencies are not part of the chart: PostgreSQL (postgis/postgis:19-3.7 + native
+# pgvector extension via deploy/dev/postgres.Dockerfile, plus non-superuser onto_tenant_rls role),
+# OpenFGA, Temporal, an S3-compatible object store (RustFS / MinIO / AWS S3), and (optionally)
+# OpenSearch, external Vault, and an OpenTelemetry collector.
 # Point the services at them with `config`, `security`, `storage`, and `secrets.existingSecret`.
 
 image:
@@ -23,8 +24,8 @@ serviceAccount:
 
 # Name of an existing Secret whose keys are loaded as environment variables into every pod, e.g.
 # ONTO_DB_DSN, ONTO_OMS_TOKEN, ONTO_FGA_STORE_ID, ONTO_MCP_CONFIRM_SECRET,
-# ONTO_FUNCTION_RUNTIME_TOKEN, ONTO_S3_ACCESS_KEY, ONTO_S3_SECRET_KEY,
-# ONTO_LLM_API_KEY, VAULT_TOKEN, ONTO_SOURCE_<CONNECTOR>_DSN.
+# ONTO_SECRETS_MASTER_KEY, ONTO_FUNCTION_RUNTIME_TOKEN, ONTO_S3_ACCESS_KEY, ONTO_S3_SECRET_KEY,
+# ONTO_EMBEDDING_API_KEY, ONTO_LLM_API_KEY, VAULT_TOKEN, ONTO_SOURCE_<CONNECTOR>_DSN.
 secrets:
   existingSecret: ""
 
@@ -67,7 +68,8 @@ config:
   # embedder:
   #   url: https://api.openai.com/v1/embeddings
   #   model: text-embedding-3-small
-  #   dimensions: 1536
+  #   dimensions: 1024
+  #   mode: live # live (returns 503 if unconfigured) | deterministic (dev/test opt-in)
   # query:
   #   pushdown: "on"
   #   pushdownMaxIds: 10000

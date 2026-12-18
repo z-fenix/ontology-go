@@ -30,10 +30,12 @@ type Provider interface {
 // ---------- 1. Official Anthropic SDK Provider (Messages API + Prompt Caching + Extended Thinking) ----------
 
 type AnthropicProvider struct {
-	APIKey     string
-	BaseURL    string
-	Model      string
-	HTTPClient *http.Client
+	APIKey         string
+	BaseURL        string
+	Model          string
+	HTTPClient     *http.Client
+	SecretResolver func(ctx context.Context, raw string) (string, error)
+	EgressCheck    func(ctx context.Context, rawURL string) error
 }
 
 func (p *AnthropicProvider) Name() string { return "anthropic" }
@@ -48,7 +50,24 @@ func (p *AnthropicProvider) IsCloud() bool {
 }
 
 func (p *AnthropicProvider) Stream(ctx context.Context, req ProviderRequest, onDelta func(ProviderDelta)) (*ProviderResponse, error) {
-	opts := []aopt.RequestOption{aopt.WithAPIKey(p.APIKey)}
+	apiKey := p.APIKey
+	if p.SecretResolver != nil && (strings.HasPrefix(apiKey, "vault://") || strings.HasPrefix(apiKey, "env://")) {
+		resolved, err := p.SecretResolver(ctx, apiKey)
+		if err != nil {
+			return nil, fmt.Errorf("resolve anthropic api key: %w", err)
+		}
+		apiKey = resolved
+	}
+	if p.EgressCheck != nil {
+		target := p.BaseURL
+		if target == "" {
+			target = "https://api.anthropic.com"
+		}
+		if err := p.EgressCheck(ctx, target); err != nil {
+			return nil, fmt.Errorf("anthropic egress denied: %w", err)
+		}
+	}
+	opts := []aopt.RequestOption{aopt.WithAPIKey(apiKey)}
 	if p.BaseURL != "" {
 		opts = append(opts, aopt.WithBaseURL(strings.TrimRight(p.BaseURL, "/")))
 	}
@@ -222,10 +241,12 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ProviderRequest, onD
 // ---------- 2. Official OpenAI SDK Provider (OpenAI / Enterprise Intranet vLLM / DeepSeek / Qwen / Ollama) ----------
 
 type OpenAIProvider struct {
-	APIKey     string
-	BaseURL    string
-	Model      string
-	HTTPClient *http.Client
+	APIKey         string
+	BaseURL        string
+	Model          string
+	HTTPClient     *http.Client
+	SecretResolver func(ctx context.Context, raw string) (string, error)
+	EgressCheck    func(ctx context.Context, rawURL string) error
 }
 
 func (p *OpenAIProvider) Name() string { return "openai" }
@@ -241,6 +262,22 @@ func (p *OpenAIProvider) IsCloud() bool {
 
 func (p *OpenAIProvider) Stream(ctx context.Context, req ProviderRequest, onDelta func(ProviderDelta)) (*ProviderResponse, error) {
 	key := p.APIKey
+	if p.SecretResolver != nil && (strings.HasPrefix(key, "vault://") || strings.HasPrefix(key, "env://")) {
+		resolved, err := p.SecretResolver(ctx, key)
+		if err != nil {
+			return nil, fmt.Errorf("resolve openai api key: %w", err)
+		}
+		key = resolved
+	}
+	if p.EgressCheck != nil {
+		target := p.BaseURL
+		if target == "" {
+			target = "https://api.openai.com"
+		}
+		if err := p.EgressCheck(ctx, target); err != nil {
+			return nil, fmt.Errorf("openai egress denied: %w", err)
+		}
+	}
 	if key == "" {
 		key = "intranet-no-key"
 	}
@@ -475,6 +512,23 @@ func (p *DeterministicPlannerProvider) Stream(_ context.Context, req ProviderReq
 			addCall("subagent_run", map[string]any{
 				"role":   role,
 				"prompt": userPrompt,
+			})
+		}
+
+		// Media Sets document RAG lookup when user asks about manuals, SOPs, PDFs, Excel sheets, or knowledge docs.
+		wantsMediaRAG := strings.Contains(lowPrompt, "手册") || strings.Contains(lowPrompt, "文档") ||
+			strings.Contains(lowPrompt, "知识库") || strings.Contains(lowPrompt, "sop") ||
+			strings.Contains(lowPrompt, "pdf") || strings.Contains(lowPrompt, "excel") ||
+			strings.Contains(lowPrompt, "media") || strings.Contains(lowPrompt, "rag") ||
+			strings.Contains(lowPrompt, "规范") || strings.Contains(lowPrompt, "排故") ||
+			strings.Contains(lowPrompt, "egt") || strings.Contains(lowPrompt, "指南")
+		if wantsMediaRAG && hasTool("search_media_chunks") {
+			emitThinking("检测到非结构化文档/手册检索意图，正在调用 `search_media_chunks` 通过 pgvector 混合检索 Media Sets 知识片段（严格继承当前用户租户、Restricted View、OpenFGA 与 CBAC Markings 权限）。\n")
+			addCall("search_media_chunks", map[string]any{
+				"query":         userPrompt,
+				"mode":          "hybrid",
+				"embeddingMode": "deterministic",
+				"topK":          5,
 			})
 		}
 
@@ -763,6 +817,30 @@ func synthesizeDeterministicAnswer(req ProviderRequest, userPrompt string, resul
 					fmt.Fprintf(&b, "- *…其余 %d 条已折叠（可按条件精确检索）*\n", len(data)-limit)
 				}
 				b.WriteString("\n")
+				continue
+			}
+			if hits, ok := parsed["hits"].([]any); ok && res.ToolName == "search_media_chunks" {
+				fmt.Fprintf(&b, "#### 文档知识库 RAG 溯源引用（命中 `%d` 条片段）\n", len(hits))
+				if len(hits) == 0 {
+					b.WriteString("- *当前本体 Media Sets 中暂无匹配片段（可在“文档知识库”页面上传 PDF/Excel/Markdown 后重试）。*\n\n")
+				} else {
+					for _, rawHit := range hits {
+						hm, _ := rawHit.(map[string]any)
+						citation, _ := hm["citation"].(string)
+						content, _ := hm["content"].(string)
+						score, _ := hm["score"].(float64)
+						if len([]rune(content)) > 220 {
+							content = string([]rune(content)[:220]) + "…"
+						}
+						binding := ""
+						if ot, _ := hm["objectType"].(string); ot != "" {
+							pk, _ := hm["objectPk"].(string)
+							binding = fmt.Sprintf(" · 绑定 `%s/%s`", ot, pk)
+						}
+						fmt.Fprintf(&b, "- **%s** (相关度 `%.2f`%s)：%s\n", citation, score, binding, strings.ReplaceAll(content, "\n", " "))
+					}
+					b.WriteString("\n")
+				}
 				continue
 			}
 			if status, ok := parsed["approvalStatus"].(string); ok {

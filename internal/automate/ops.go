@@ -69,16 +69,16 @@ type DryRunMatch struct {
 
 // DryRunResult summarizes simulating an AutomationType without executing any side effects.
 type DryRunResult struct {
-	Ontology        string        `json:"ontology"`
-	AutomationName  string        `json:"automationName"`
-	TriggerKind     string        `json:"triggerKind"`
-	ActionType      string        `json:"actionType"`
-	EvaluatedCount  int           `json:"evaluatedCount"`
-	MatchedCount    int           `json:"matchedCount"`
-	WouldTrigger    bool          `json:"wouldTrigger"`
-	Matches         []DryRunMatch `json:"matches"`
-	Summary         string        `json:"summary"`
-	NextFireTimes   []time.Time   `json:"nextFireTimes,omitempty"`
+	Ontology       string        `json:"ontology"`
+	AutomationName string        `json:"automationName"`
+	TriggerKind    string        `json:"triggerKind"`
+	ActionType     string        `json:"actionType"`
+	EvaluatedCount int           `json:"evaluatedCount"`
+	MatchedCount   int           `json:"matchedCount"`
+	WouldTrigger   bool          `json:"wouldTrigger"`
+	Matches        []DryRunMatch `json:"matches"`
+	Summary        string        `json:"summary"`
+	NextFireTimes  []time.Time   `json:"nextFireTimes,omitempty"`
 }
 
 // TriggerKindOf classifies an AutomationType's trigger block.

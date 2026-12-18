@@ -2,6 +2,7 @@ import {
   Activity,
   Database,
   ExternalLink,
+  FileText,
   GitBranch,
   GitPullRequestDraft,
   Globe,
@@ -36,6 +37,7 @@ export type ConsolePageKey =
   | "workshop"
   | "packages"
   | "object-explorer"
+  | "media-sets"
   | "vertex"
   | "agent-studio"
   | "iam-console"
@@ -56,6 +58,7 @@ const NAV_ITEMS: NavMeta[] = [
   { key: "model-studio", domainKey: "groupModeling", labelKey: "nav.studio", descKey: "nav.studioDesc", icon: <GitPullRequestDraft size={16} /> },
   { key: "packages", domainKey: "groupModeling", labelKey: "nav.packages", descKey: "nav.packagesDesc", icon: <Package size={16} /> },
   { key: "object-explorer", domainKey: "groupModeling", labelKey: "nav.explorer", descKey: "nav.explorerDesc", icon: <Database size={16} /> },
+  { key: "media-sets", domainKey: "groupModeling", labelKey: "nav.mediaSets", descKey: "nav.mediaSetsDesc", icon: <FileText size={16} /> },
   { key: "vertex", domainKey: "groupModeling", labelKey: "nav.graph", descKey: "nav.graphDesc", icon: <GitBranch size={16} /> },
   { key: "agent-studio", domainKey: "groupStudio", labelKey: "nav.agent", descKey: "nav.agentDesc", icon: <Sparkles size={16} /> },
   { key: "iam-console", domainKey: "groupStudio", labelKey: "nav.iam", descKey: "nav.iamDesc", icon: <ShieldCheck size={16} /> },

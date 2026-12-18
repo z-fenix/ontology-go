@@ -4,12 +4,16 @@ package webhook
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -64,10 +68,16 @@ func permanent(status int, format string, args ...any) *Error {
 	return &Error{Status: status, Msg: fmt.Sprintf(format, args...)}
 }
 
+// EgressChecker enforces per-tenant dynamic outbound URL allowlists when configured on Executor.
+type EgressChecker interface {
+	AllowURL(ctx context.Context, rawURL string) error
+}
+
 // Executor performs webhook calls.
 type Executor struct {
 	Secrets      SecretProvider
-	AllowedHosts []string // exact hostnames, or "*.example.com" suffix patterns
+	Egress       EgressChecker // optional per-tenant dynamic egress allowlist
+	AllowedHosts []string      // exact hostnames, or "*.example.com" suffix patterns
 	Client       *http.Client
 	MaxBodyLog   int
 
@@ -110,7 +120,11 @@ func (x *Executor) Do(ctx context.Context, req Request, idempotencyKey string) (
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return nil, permanent(0, "invalid webhook URL %q", req.URL)
 	}
-	if !x.hostAllowed(u.Hostname()) {
+	if x.Egress != nil {
+		if err := x.Egress.AllowURL(ctx, u.String()); err != nil {
+			return nil, permanent(0, "%v", err)
+		}
+	} else if !x.hostAllowed(u.Hostname()) {
 		return nil, permanent(0, "host %q is not in the webhook allowlist", u.Hostname())
 	}
 	method := strings.ToUpper(req.Method)
@@ -118,11 +132,13 @@ func (x *Executor) Do(ctx context.Context, req Request, idempotencyKey string) (
 		method = http.MethodPost
 	}
 	var body io.Reader
+	var rawBody []byte
 	if req.Body != nil {
 		b, err := json.Marshal(req.Body)
 		if err != nil {
 			return nil, permanent(0, "encode body: %v", err)
 		}
+		rawBody = b
 		body = bytes.NewReader(b)
 	}
 	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
@@ -145,7 +161,7 @@ func (x *Executor) Do(ctx context.Context, req Request, idempotencyKey string) (
 	for k, v := range req.Headers {
 		hreq.Header.Set(k, v)
 	}
-	if err := x.authorize(ctx, hreq, req.Auth); err != nil {
+	if err := x.authorize(ctx, hreq, req.Auth, rawBody); err != nil {
 		return nil, permanent(0, "auth: %v", err)
 	}
 	client := x.Client
@@ -184,7 +200,7 @@ func truncate(s string, n int) string {
 }
 
 // authorize adds credentials. Secrets never appear in Response or in recorded requests.
-func (x *Executor) authorize(ctx context.Context, r *http.Request, a spec.WebhookAuth) error {
+func (x *Executor) authorize(ctx context.Context, r *http.Request, a spec.WebhookAuth, rawBody []byte) error {
 	if a.Type == "" || a.Type == "none" {
 		return nil
 	}
@@ -210,6 +226,14 @@ func (x *Executor) authorize(ctx context.Context, r *http.Request, a spec.Webhoo
 			return err
 		}
 		tok.SetAuthHeader(r)
+	case "hmac_sha256":
+		ts := strconv.FormatInt(time.Now().UTC().Unix(), 10)
+		mac := hmac.New(sha256.New, []byte(secret))
+		mac.Write([]byte(ts))
+		mac.Write([]byte("."))
+		mac.Write(rawBody)
+		r.Header.Set("X-Ontology-Timestamp", ts)
+		r.Header.Set("X-Ontology-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	default:
 		return fmt.Errorf("unsupported auth type %q", a.Type)
 	}

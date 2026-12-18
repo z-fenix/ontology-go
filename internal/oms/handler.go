@@ -13,6 +13,7 @@ import (
 	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
+	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -26,6 +27,8 @@ type Handler struct {
 	// dropEditsGroups, when set, may confirm dropAllEdits migrations (see SetDropEditsGroups).
 	dropEditsGroups []string
 	codeGen         *idgen.Engine
+	vault           *secrets.Store
+	egress          *secrets.EgressStore
 }
 
 // SetDropEditsGroups restricts confirming dropAllEdits migrations (which discard user edits) to
@@ -125,6 +128,19 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/export", h.exportPackage)
 		r.Post("/inspect", h.inspectPackage)
 		r.Post("/install", h.requireOwner(h.installPackage))
+	})
+	r.Route("/api/v1/secrets", func(r chi.Router) {
+		r.Use(h.authenticate)
+		r.Get("/", h.listSecrets)
+		r.Get("/audit", h.listSecretAudit)
+		r.Put("/{name}", h.requireOwner(h.putSecret))
+		r.Delete("/{name}", h.requireOwner(h.deleteSecret))
+	})
+	r.Route("/api/v1/security/egress", func(r chi.Router) {
+		r.Use(h.authenticate)
+		r.Get("/", h.getEgressPolicy)
+		r.Put("/", h.requireOwner(h.putEgressPolicy))
+		r.Post("/check", h.checkEgressURL)
 	})
 	r.Route("/api/v1/ontologies/{ont}", func(r chi.Router) {
 		r.Use(h.authenticate)

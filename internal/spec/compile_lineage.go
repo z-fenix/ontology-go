@@ -29,12 +29,12 @@ const (
 
 // LineageNode is a single artifact or field inside the static ontology dependency graph.
 type LineageNode struct {
-	ID          string            `json:"id"`
-	Kind        LineageNodeKind   `json:"kind"`
-	Label       string            `json:"label"`
-	ObjectType  string            `json:"objectType,omitempty"`
-	Property    string            `json:"property,omitempty"`
-	Metadata    map[string]string `json:"metadata,omitempty"`
+	ID         string            `json:"id"`
+	Kind       LineageNodeKind   `json:"kind"`
+	Label      string            `json:"label"`
+	ObjectType string            `json:"objectType,omitempty"`
+	Property   string            `json:"property,omitempty"`
+	Metadata   map[string]string `json:"metadata,omitempty"`
 }
 
 // LineageEdge represents a directed dependency from upstream source to downstream consumer.
@@ -60,16 +60,16 @@ type ImpactItem struct {
 
 // ImpactReport summarizes the blast radius of a ChangeSet against an ontology's lineage graph.
 type ImpactReport struct {
-	Ontology         string              `json:"ontology"`
-	FromVersion      int64               `json:"fromVersion"`
-	ToVersion        int64               `json:"toVersion,omitempty"`
-	RiskLevel        string              `json:"riskLevel"` // LOW | MEDIUM | HIGH | CRITICAL
-	BreakingCount    int                 `json:"breakingCount"`
-	Changes          []Change            `json:"changes"`
-	SeedNodes        []string            `json:"seedNodes"`
-	Impacted         []ImpactItem        `json:"impacted"`
-	ImpactedByKind   map[string][]string `json:"impactedByKind"`
-	Subgraph         LineageGraph        `json:"subgraph"`
+	Ontology       string              `json:"ontology"`
+	FromVersion    int64               `json:"fromVersion"`
+	ToVersion      int64               `json:"toVersion,omitempty"`
+	RiskLevel      string              `json:"riskLevel"` // LOW | MEDIUM | HIGH | CRITICAL
+	BreakingCount  int                 `json:"breakingCount"`
+	Changes        []Change            `json:"changes"`
+	SeedNodes      []string            `json:"seedNodes"`
+	Impacted       []ImpactItem        `json:"impacted"`
+	ImpactedByKind map[string][]string `json:"impactedByKind"`
+	Subgraph       LineageGraph        `json:"subgraph"`
 }
 
 var reIdentDot = regexp.MustCompile(`\b([a-zA-Z][a-zA-Z0-9_]*)\.([a-zA-Z][a-zA-Z0-9_]*)\b`)
@@ -133,6 +133,9 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 		if len(ot.Markings) > 0 {
 			meta["markings"] = strings.Join(ot.Markings, ",")
 		}
+		if ot.RestrictedView != nil && len(ot.RestrictedView.Rules) > 0 {
+			meta["restrictedView"] = fmt.Sprintf("%s(%d rules)", ot.RestrictedView.EffectiveCombine(), len(ot.RestrictedView.Rules))
+		}
 		addNode(LineageNode{
 			ID:         otID,
 			Kind:       LineageNodeObjectType,
@@ -140,6 +143,16 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 			ObjectType: otName,
 			Metadata:   meta,
 		})
+		if ot.RestrictedView != nil {
+			for _, rule := range ot.RestrictedView.Rules {
+				if ast, err := ParseRestrictedExpr(rule.Expr); err == nil {
+					props, _ := WalkRestrictedRefs(ast)
+					for _, pn := range props {
+						addEdge("prop:"+otName+"."+pn, otID, "RESTRICTED_VIEW_GOVERNS")
+					}
+				}
+			}
+		}
 
 		for _, iface := range ot.Implements {
 			if ont.InterfaceTypes[iface] != nil {

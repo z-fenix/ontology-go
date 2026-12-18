@@ -75,6 +75,12 @@ objectType:
     connector: erp_db
     table: public.sc_orders
     conflictStrategy: APPLY_USER_EDITS
+  restrictedView:
+    combine: ALL
+    bypassRoles: [sys_admin, platform_admin, approvers, finance, supply_ops]
+    rules:
+      - expr: "plantId == actor.attributes.plantId OR plantId IN actor.groups OR priority == 'NORMAL'"
+        description: "区域工厂运营仅可查看所属工厂或常规优先级供应订单，平台管理员/财务/供应链主管可通过显式 bypassRoles 查看全局"
   healthChecks:
     freshness:
       maxSyncLagMinutes: 1440

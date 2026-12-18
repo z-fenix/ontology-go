@@ -84,6 +84,20 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 			}, "seeds"),
 		},
 		ToolDef{
+			Name:        "search_media_chunks",
+			Description: "Search governed Media Sets documents (PDF/Excel/CSV/Markdown) with pgvector hybrid RAG under the caller's Tenant RLS, Restricted View, OpenFGA, and CBAC Markings permissions. Returns traceable citations like [filename · 第 N 页].",
+			ReadOnly:    true, Category: "media",
+			InputSchema: objSchema(map[string]any{
+				"query":         propStr("Natural language or keyword search query."),
+				"mediaSetId":    propStr("Optional Media Set ID or apiName filter."),
+				"objectType":    propStr("Optional bound ObjectType filter."),
+				"objectPk":      propStr("Optional bound object primary key filter."),
+				"mode":          propStr("Search mode: hybrid (default), semantic, or keyword."),
+				"embeddingMode": propStr("Optional explicit embedding mode: live (default) or deterministic."),
+				"topK":          map[string]any{"type": "integer", "description": "Maximum matching chunks (default 6, max 20)."},
+			}, "query"),
+		},
+		ToolDef{
 			Name:        "scenario_list",
 			Description: "List Copy-on-Write sandbox Scenarios visible to the caller.",
 			ReadOnly:    true, Category: "scenario",
@@ -361,6 +375,25 @@ func (rt *Runtime) executeReadOnlyTool(ctx context.Context, ont *spec.CompiledOn
 			return md, false
 		}
 		return formatBackendOut(out, nil)
+
+	case "search_media_chunks":
+		body := map[string]any{
+			"query": strArg(args, "query"),
+		}
+		for _, k := range []string{"mediaSetId", "objectType", "objectPk", "mode", "embeddingMode"} {
+			if v := strings.TrimSpace(strArg(args, k)); v != "" {
+				body[k] = v
+			}
+		}
+		topK := intArgVal(args, "topK")
+		if topK <= 0 {
+			topK = 6
+		} else if topK > 20 {
+			topK = 20
+		}
+		body["topK"] = topK
+		out, err := backend.SearchMediaChunks(ctx, hdrs, body)
+		return formatBackendOut(out, err)
 
 	case "scenario_list":
 		out, err := backend.ListScenarios(ctx, hdrs, strArg(args, "status"))

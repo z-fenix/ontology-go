@@ -154,13 +154,14 @@ type LLMFunctionSpec struct {
 
 // AllowedReadOnlyLogicTools enumerates the read-only Ontology tools permitted inside AIP Logic.
 var AllowedReadOnlyLogicTools = map[string]bool{
-	"ontology_describe": true,
-	"objects_search":    true,
-	"objects_get":       true,
-	"objects_links":     true,
-	"objects_aggregate": true,
-	"objects_context":   true,
-	"timeseries_points": true,
+	"ontology_describe":   true,
+	"objects_search":      true,
+	"objects_get":         true,
+	"objects_links":       true,
+	"objects_aggregate":   true,
+	"objects_context":     true,
+	"timeseries_points":   true,
+	"search_media_chunks": true,
 }
 
 // FunctionType is a governed read-only compute function over Ontology objects and declared webhooks.

@@ -25,6 +25,7 @@ import (
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
+	"github.com/acme/ontology/internal/secrets"
 )
 
 const service = "agent-service"
@@ -53,6 +54,8 @@ func main() {
 	}
 
 	var store agent.Store
+	var secProv *secrets.Provider
+	var egressStore *secrets.EgressStore
 	dsn := strings.TrimSpace(os.Getenv("ONTO_DB_DSN"))
 	if dsn != "" {
 		pool, err := obs.NewPool(ctx, dsn)
@@ -62,6 +65,13 @@ func main() {
 		}
 		defer pool.Close()
 		store = agent.NewPGStore(pool)
+		vaultStore, verr := secrets.StoreFromEnv(pool)
+		if verr != nil {
+			slog.Error("secrets vault configuration", "err", verr)
+			os.Exit(1)
+		}
+		secProv = &secrets.Provider{BuiltIn: vaultStore, Consumer: service}
+		egressStore = secrets.NewEgressStore(pool)
 	} else {
 		slog.Warn("ONTO_DB_DSN is empty: agent-service running with ephemeral in-memory store")
 		store = agent.NewMemoryStore()
@@ -88,7 +98,18 @@ func main() {
 		workspaceRoot, _ = os.Getwd()
 	}
 
-	rt := agent.NewRuntime(store, reg, agent.NewProviderRouterFromEnv(), agent.RuntimeConfig{
+	router := agent.NewProviderRouterFromEnv()
+	if secProv != nil {
+		if router.Anthropic != nil {
+			router.Anthropic.SecretResolver = secProv.ResolveValue
+			router.Anthropic.EgressCheck = egressStore.AllowURL
+		}
+		if router.OpenAI != nil {
+			router.OpenAI.SecretResolver = secProv.ResolveValue
+			router.OpenAI.EgressCheck = egressStore.AllowURL
+		}
+	}
+	rt := agent.NewRuntime(store, reg, router, agent.RuntimeConfig{
 		QueryURL:          envOr("ONTO_QUERY_URL", "http://127.0.0.1:8082"),
 		ActionURL:         envOr("ONTO_ACTION_URL", "http://127.0.0.1:8081"),
 		WorkbenchURL:      envOr("ONTO_WORKBENCH_URL", "http://127.0.0.1:8085"),

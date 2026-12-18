@@ -192,11 +192,11 @@ func (s *Service) AuthenticateLDAP(ctx context.Context, providerID, username, pa
 		return nil, ErrInvalidCredentials
 	}
 	profile := map[string]any{
-		"sub":         entry.DN,
-		"uid":         firstNonEmpty(entry.GetAttributeValue("uid"), entry.GetAttributeValue("sAMAccountName"), username),
-		"mail":        entry.GetAttributeValue("mail"),
-		"cn":          firstNonEmpty(entry.GetAttributeValue("displayName"), entry.GetAttributeValue("cn"), username),
-		"memberOf":    entry.GetAttributeValues("memberOf"),
+		"sub":      entry.DN,
+		"uid":      firstNonEmpty(entry.GetAttributeValue("uid"), entry.GetAttributeValue("sAMAccountName"), username),
+		"mail":     entry.GetAttributeValue("mail"),
+		"cn":       firstNonEmpty(entry.GetAttributeValue("displayName"), entry.GetAttributeValue("cn"), username),
+		"memberOf": entry.GetAttributeValues("memberOf"),
 	}
 	return s.provisionOrLinkFederatedUser(ctx, idp, entry.DN, profile, ip, ua)
 }

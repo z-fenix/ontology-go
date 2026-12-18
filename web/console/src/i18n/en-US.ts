@@ -61,6 +61,8 @@ export const enUS = {
     overviewDesc: "Cross-domain KPIs, live service probes, and quick workflows",
     ontology: "Ontology Studio",
     ontologyDesc: "Object types, ER topology, business code rules, and versioning",
+    mediaSets: "Media Sets & RAG",
+    mediaSetsDesc: "PDF / Excel / Markdown ingestion, pgvector HNSW search, and traceable citations",
     studio: "Branch Model Studio",
     studioDesc: "Branch-only hybrid YAML modeling, live Blast Radius, and Git Patch export",
     workshop: "Workshop Apps",

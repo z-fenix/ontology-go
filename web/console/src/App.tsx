@@ -8,6 +8,7 @@ import { getCurrentLocale } from "./i18n";
 import { resolveSensitivityLabel, translateApiError } from "./i18n/ontology";
 import { AipAgentStudioView } from "./modules/AipAgentStudioView";
 import { IamConsoleView } from "./modules/IamConsoleView";
+import { MediaSetsView } from "./modules/MediaSetsView";
 import { ModelStudioView } from "./modules/ModelStudioView";
 import { ObjectExplorerView } from "./modules/ObjectExplorerView";
 import { OntologyManagerView } from "./modules/OntologyManagerView";
@@ -239,7 +240,7 @@ export function App() {
         />
       )}
 
-      {session.token && activePage === "iam-console" && <IamConsoleView session={session} />}
+      {session.token && activePage === "iam-console" && <IamConsoleView session={session} ontology={activeCompiled} />}
 
       {session.token && activePage === "packages" && (
         <div className="p-5">
@@ -304,6 +305,10 @@ export function App() {
             setActivePage("vertex");
           }}
         />
+      )}
+
+      {activeCompiled && activePage === "media-sets" && (
+        <MediaSetsView ontology={activeCompiled} session={session} />
       )}
 
       {activeCompiled && activePage === "vertex" && (

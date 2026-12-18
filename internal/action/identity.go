@@ -22,6 +22,9 @@ func IdentityFrom(a auth.Authenticator) IdentityFunc {
 			Roles:         p.Roles,
 			Clearance:     p.Clearance,
 			Markings:      p.Markings,
+			Email:         p.Email,
+			Department:    p.Department,
+			Attributes:    p.Attributes,
 			RawAuthHeader: r.Header.Get("Authorization"),
 		}, nil
 	}

@@ -41,7 +41,7 @@ func (c *approvalTestCommitter) Commit(_ context.Context, in *CommitInput) (*App
 	res.Status = StatusCommitted
 	return &res, nil
 }
-func (c *approvalTestCommitter) Reserve(context.Context, *CommitInput) error       { return nil }
+func (c *approvalTestCommitter) Reserve(context.Context, *CommitInput) error { return nil }
 func (c *approvalTestCommitter) MarkRun(context.Context, string, string, string, string) error {
 	return nil
 }

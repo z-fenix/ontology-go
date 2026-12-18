@@ -61,6 +61,8 @@ export const zhCN = {
     overviewDesc: "跨本体域指标、核心服务探活与快捷入口",
     ontology: "本体建模中心",
     ontologyDesc: "对象类型、关系拓扑、编码规则与版本治理",
+    mediaSets: "文档知识库 (Media Sets)",
+    mediaSetsDesc: "PDF / Excel / Markdown 文档解析、pgvector 向量检索与 RAG 引用溯源",
     studio: "分支建模工作室",
     studioDesc: "分支隔离 YAML 混合建模、实时爆炸半径预检与 Git Patch 导出",
     workshop: "声明式工作台",

@@ -10,28 +10,28 @@ import (
 
 // MemStore is a thread-safe in-memory Store for unit tests.
 type MemStore struct {
-	mu           sync.RWMutex
-	orgs         map[string]Organization
-	groups       map[string]Group
-	users        map[string]User
-	userGroups   map[string][]string
+	mu             sync.RWMutex
+	orgs           map[string]Organization
+	groups         map[string]Group
+	users          map[string]User
+	userGroups     map[string][]string
 	roles          map[string]Role
 	roleAssigns    []RoleAssignment
 	grants         map[string]PermissionGrant
 	markings       map[string]Marking
 	markingAssigns []MarkingAssignment
 	apps           map[string]Application
-	keys         map[string]SigningKey
-	authCodes    map[string]AuthCode
-	deviceCodes  map[string]DeviceCode
-	sessions     map[string]Session
-	pats         map[string]PersonalAccessToken
-	revoked      map[string]RevokedToken
-	idps         map[string]IdentityProvider
-	identities   map[string]UserIdentity
-	audits       []AuditLog
-	auditSeq     int64
-	Notifications []struct{ Channel, Payload string }
+	keys           map[string]SigningKey
+	authCodes      map[string]AuthCode
+	deviceCodes    map[string]DeviceCode
+	sessions       map[string]Session
+	pats           map[string]PersonalAccessToken
+	revoked        map[string]RevokedToken
+	idps           map[string]IdentityProvider
+	identities     map[string]UserIdentity
+	audits         []AuditLog
+	auditSeq       int64
+	Notifications  []struct{ Channel, Payload string }
 }
 
 // NewMemStore creates an empty in-memory Store.

@@ -102,32 +102,32 @@ type Group struct {
 
 // User represents a human, service, or agent principal in IAM.
 type User struct {
-	ID                string         `json:"id"`
-	OrgID             string         `json:"orgId"`
-	Username          string         `json:"username"`
-	Email             string         `json:"email"`
-	Phone             string         `json:"phone"`
-	DisplayName       string         `json:"displayName"`
-	AvatarURL         string         `json:"avatarUrl,omitempty"`
-	Kind              string         `json:"kind"` // USER | SERVICE | AGENT
-	Status            string         `json:"status"`
-	PasswordHash      string         `json:"-"`
-	PrimaryGroupID    string         `json:"primaryGroupId,omitempty"`
-	Clearance         string         `json:"clearance,omitempty"`
-	EffectiveClearance string        `json:"effectiveClearance,omitempty"`
-	Attributes        map[string]any `json:"attributes,omitempty"`
-	MFAEnabled        bool           `json:"mfaEnabled"`
-	MFASecretEnc      []byte         `json:"-"`
-	MFARecoveryHashes []string       `json:"-"`
-	FailedLoginCount  int            `json:"failedLoginCount"`
-	LockedUntil       *time.Time     `json:"lockedUntil,omitempty"`
-	LastLoginAt       *time.Time     `json:"lastLoginAt,omitempty"`
-	Groups            []string       `json:"groups,omitempty"`
-	GroupIDs          []string       `json:"groupIds,omitempty"`
-	Roles             []string       `json:"roles,omitempty"`
-	Markings          []string       `json:"markings,omitempty"`
-	CreatedAt         time.Time      `json:"createdAt"`
-	UpdatedAt         time.Time      `json:"updatedAt"`
+	ID                 string         `json:"id"`
+	OrgID              string         `json:"orgId"`
+	Username           string         `json:"username"`
+	Email              string         `json:"email"`
+	Phone              string         `json:"phone"`
+	DisplayName        string         `json:"displayName"`
+	AvatarURL          string         `json:"avatarUrl,omitempty"`
+	Kind               string         `json:"kind"` // USER | SERVICE | AGENT
+	Status             string         `json:"status"`
+	PasswordHash       string         `json:"-"`
+	PrimaryGroupID     string         `json:"primaryGroupId,omitempty"`
+	Clearance          string         `json:"clearance,omitempty"`
+	EffectiveClearance string         `json:"effectiveClearance,omitempty"`
+	Attributes         map[string]any `json:"attributes,omitempty"`
+	MFAEnabled         bool           `json:"mfaEnabled"`
+	MFASecretEnc       []byte         `json:"-"`
+	MFARecoveryHashes  []string       `json:"-"`
+	FailedLoginCount   int            `json:"failedLoginCount"`
+	LockedUntil        *time.Time     `json:"lockedUntil,omitempty"`
+	LastLoginAt        *time.Time     `json:"lastLoginAt,omitempty"`
+	Groups             []string       `json:"groups,omitempty"`
+	GroupIDs           []string       `json:"groupIds,omitempty"`
+	Roles              []string       `json:"roles,omitempty"`
+	Markings           []string       `json:"markings,omitempty"`
+	CreatedAt          time.Time      `json:"createdAt"`
+	UpdatedAt          time.Time      `json:"updatedAt"`
 }
 
 // Role is a named RBAC role synchronized to OpenFGA `role:<name>#assignee`.

@@ -85,6 +85,9 @@
     "authz": {
      "$ref": "object-type.schema.json#/$defs/authz"
     },
+    "restrictedView": {
+     "$ref": "object-type.schema.json#/$defs/restrictedView"
+    },
     "markings": {
      "type": "array",
      "items": {
@@ -555,6 +558,52 @@
        },
        "target": {
         "$ref": "common.schema.json#/$defs/template"
+       }
+      }
+     }
+    }
+   }
+  },
+  "restrictedView": {
+   "description": "Declarative ABAC row-level filter pushed down to SQL WHERE and strictly intersected (AND) with Tenant RLS, OpenFGA, and CBAC Markings (RV001-RV003).",
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "rules"
+   ],
+   "properties": {
+    "combine": {
+     "type": "string",
+     "enum": [
+      "ALL",
+      "ANY"
+     ],
+     "description": "How multiple rules combine: ALL (AND, default) or ANY (OR)."
+    },
+    "bypassRoles": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1
+     },
+     "description": "Explicit IAM roles or groups permitted to bypass this Restricted View."
+    },
+    "rules": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "expr"
+      ],
+      "properties": {
+       "expr": {
+        "type": "string",
+        "minLength": 1
+       },
+       "description": {
+        "type": "string"
        }
       }
      }

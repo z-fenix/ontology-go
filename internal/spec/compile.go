@@ -39,19 +39,19 @@ type rawValueType struct {
 }
 
 type rawProperty struct {
-	DisplayName       string       `yaml:"displayName"`
-	Description       string       `yaml:"description"`
-	I18n              I18nMap      `yaml:"i18n"`
-	Type              string       `yaml:"type"`
-	Required          bool         `yaml:"required"`
-	Unique            bool         `yaml:"unique"`
-	CodeRule          string       `yaml:"codeRule"`
-	SharedProperty    string       `yaml:"sharedProperty"`
-	ValueType         string       `yaml:"valueType"`
-	Constraints       Constraints  `yaml:"constraints"`
-	Sensitivity       string       `yaml:"sensitivity"`
-	Markings          []string     `yaml:"markings"`
-	VisibleToRelation string       `yaml:"visibleToRelation"`
+	DisplayName       string            `yaml:"displayName"`
+	Description       string            `yaml:"description"`
+	I18n              I18nMap           `yaml:"i18n"`
+	Type              string            `yaml:"type"`
+	Required          bool              `yaml:"required"`
+	Unique            bool              `yaml:"unique"`
+	CodeRule          string            `yaml:"codeRule"`
+	SharedProperty    string            `yaml:"sharedProperty"`
+	ValueType         string            `yaml:"valueType"`
+	Constraints       Constraints       `yaml:"constraints"`
+	Sensitivity       string            `yaml:"sensitivity"`
+	Markings          []string          `yaml:"markings"`
+	VisibleToRelation string            `yaml:"visibleToRelation"`
 	DerivedFrom       string            `yaml:"derivedFrom"`
 	Derived           *DerivedSpec      `yaml:"derived"`
 	TimeSeries        *TimeSeriesConfig `yaml:"timeseries"`
@@ -72,20 +72,21 @@ type rawDatasource struct {
 
 // properties are read directly from the YAML node to keep per-key positions.
 type rawObjectType struct {
-	APIName            string              `yaml:"apiName"`
-	DisplayName        string              `yaml:"displayName"`
-	Description        string              `yaml:"description"`
-	I18n               I18nMap             `yaml:"i18n"`
-	PrimaryKey         string              `yaml:"primaryKey"`
-	PrimaryKeyStrategy *PrimaryKeyStrategy `yaml:"primaryKeyStrategy"`
-	TitleProperty      string              `yaml:"titleProperty"`
-	Datasource         *rawDatasource      `yaml:"datasource"`
-	Authz              *ObjectAuthz        `yaml:"authz"`
-	Markings           []string            `yaml:"markings"`
-	TenantScope        string              `yaml:"tenantScope"`
-	PKReuse            string              `yaml:"pkReuse"`
-	Search             *SearchConfig       `yaml:"search"`
-	HealthChecks       *HealthChecksConfig `yaml:"healthChecks"`
+	APIName            string                `yaml:"apiName"`
+	DisplayName        string                `yaml:"displayName"`
+	Description        string                `yaml:"description"`
+	I18n               I18nMap               `yaml:"i18n"`
+	PrimaryKey         string                `yaml:"primaryKey"`
+	PrimaryKeyStrategy *PrimaryKeyStrategy   `yaml:"primaryKeyStrategy"`
+	TitleProperty      string                `yaml:"titleProperty"`
+	Datasource         *rawDatasource        `yaml:"datasource"`
+	Authz              *ObjectAuthz          `yaml:"authz"`
+	RestrictedView     *RestrictedViewPolicy `yaml:"restrictedView"`
+	Markings           []string              `yaml:"markings"`
+	TenantScope        string                `yaml:"tenantScope"`
+	PKReuse            string                `yaml:"pkReuse"`
+	Search             *SearchConfig         `yaml:"search"`
+	HealthChecks       *HealthChecksConfig   `yaml:"healthChecks"`
 	// Implements lists the interface types (Spec 7.2) this object type satisfies.
 	Implements []string `yaml:"implements"`
 }
@@ -189,6 +190,7 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 	for _, l := range c.objectTypes {
 		if ot := c.out.ObjectTypes[l.v.APIName]; ot != nil {
 			c.checkHealthChecks(l.file, l.node, "objectTypes."+l.v.APIName, ot)
+			c.checkRestrictedView(l.file, l.node, "objectTypes."+l.v.APIName, ot)
 		}
 	}
 	c.checkInterfaceLinks()
@@ -530,7 +532,7 @@ func (c *compiler) compileValueType(l located[rawValueType]) {
 func (c *compiler) compileObjectType(l located[rawObjectType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "objectTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "authz", "markings", "tenantScope", "pkReuse", "search", "healthChecks", "implements")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "authz", "restrictedView", "markings", "tenantScope", "pkReuse", "search", "healthChecks", "implements")
 	if !reTypeName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "object type apiName %q must match %s", r.APIName, reTypeName)
 	}
@@ -548,6 +550,7 @@ func (c *compiler) compileObjectType(l located[rawObjectType]) {
 		TitleProperty:      r.TitleProperty,
 		Properties:         map[string]*Property{},
 		Authz:              r.Authz,
+		RestrictedView:     r.RestrictedView,
 		Markings:           c.compileMarkings(f, n, p+".markings", r.Markings),
 		TenantScope:        TenantScope(strings.ToUpper(strings.TrimSpace(r.TenantScope))),
 		PKReuse:            PKReuse(r.PKReuse),

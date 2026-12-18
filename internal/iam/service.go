@@ -28,10 +28,10 @@ type Service struct {
 	HTTP        *http.Client
 	DemoEnabled bool // allows demo quick-login for organizations with demo_login_enabled=true
 
-	keyMu       sync.RWMutex
-	activeKey   *SigningKey
-	activeSign  crypto.Signer
-	verifier    *auth.Verifier
+	keyMu      sync.RWMutex
+	activeKey  *SigningKey
+	activeSign crypto.Signer
+	verifier   *auth.Verifier
 
 	fedMu     sync.Mutex
 	fedStates map[string]fedState
@@ -476,6 +476,8 @@ func (s *Service) IssueTokens(ctx context.Context, res *ResolvedIdentity, opts I
 		"org_id":     res.User.OrgID,
 		"name":       res.User.DisplayName,
 		"email":      res.User.Email,
+		"department": resolveUserDepartment(res),
+		"attributes": res.User.Attributes,
 		"groups":     res.EffectiveGroups,
 		"roles":      res.Roles,
 		"clearance":  res.EffectiveClearance,
@@ -598,6 +600,8 @@ func (s *Service) VerifyToken(ctx context.Context, rawToken string) (map[string]
 			"org_id":     res.User.OrgID,
 			"name":       res.User.DisplayName,
 			"email":      res.User.Email,
+			"department": resolveUserDepartment(res),
+			"attributes": res.User.Attributes,
 			"groups":     res.EffectiveGroups,
 			"roles":      res.Roles,
 			"clearance":  res.EffectiveClearance,
@@ -1368,13 +1372,28 @@ func DefaultProviderTemplates() []map[string]any {
 			"providerType": ProviderLDAP,
 			"displayName":  "LDAP / Active Directory (go-ldap/v3)",
 			"config": map[string]any{
-				"url":        "ldap://127.0.0.1:389",
-				"bindDn":     "cn=admin,dc=example,dc=com",
-				"baseDn":     "dc=example,dc=com",
-				"userFilter": "(|(uid=%s)(sAMAccountName=%s)(mail=%s))",
+				"url":         "ldap://127.0.0.1:389",
+				"bindDn":      "cn=admin,dc=example,dc=com",
+				"baseDn":      "dc=example,dc=com",
+				"userFilter":  "(|(uid=%s)(sAMAccountName=%s)(mail=%s))",
 				"useStartTls": false,
 			},
 			"claimMapping": map[string]string{"username": "uid", "email": "mail", "displayName": "cn", "groups": "memberOf"},
 		},
 	}
+}
+
+func resolveUserDepartment(res *ResolvedIdentity) string {
+	if res == nil {
+		return ""
+	}
+	if res.User.Attributes != nil {
+		if d, ok := res.User.Attributes["department"].(string); ok && strings.TrimSpace(d) != "" {
+			return strings.TrimSpace(d)
+		}
+	}
+	if len(res.EffectiveGroups) > 0 {
+		return res.EffectiveGroups[0]
+	}
+	return ""
 }

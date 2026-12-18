@@ -14,11 +14,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/action"
 	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/media"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/omsclient"
@@ -28,6 +30,7 @@ import (
 	"github.com/acme/ontology/internal/query"
 	"github.com/acme/ontology/internal/runtimeclient"
 	"github.com/acme/ontology/internal/search"
+	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/webhook"
 )
 
@@ -146,9 +149,10 @@ func main() {
 			webhookHosts = append(webhookHosts, h)
 		}
 	}
-	secrets := mustSecrets()
-	webhookExec := webhook.NewExecutor(secrets, webhookHosts)
-	virtualExec := query.NewVirtualTableExecutor(secrets, pool)
+	secProvider := mustSecrets(pool)
+	webhookExec := webhook.NewExecutor(secProvider, webhookHosts)
+	webhookExec.Egress = secrets.NewEgressStore(pool, webhookHosts...)
+	virtualExec := query.NewVirtualTableExecutor(secProvider, pool)
 	defer virtualExec.Close()
 	callbacks := action.NewFunctionCallbacks()
 	callbacks.Webhooks = webhookExec
@@ -164,6 +168,10 @@ func main() {
 		logicExec = &query.HTTPLogicExecutor{BaseURL: agentURL}
 	}
 
+	embedRouter := media.NewEmbedderRouterFromEnv(secProvider)
+	mediaStore := media.NewStore(pool, embedRouter)
+	pgVecSink := search.NewPgVectorSink(pool, embedRouter.Dimensions())
+
 	h := &query.Handler{
 		Service: &query.Service{
 			Ontologies:      reg,
@@ -178,6 +186,9 @@ func main() {
 			ObjectSets:      &query.PGObjectSetStore{DB: pool},
 			Outbox:          outboxWatcher,
 			OpenSearch:      searchClient(),
+			PgVector:        pgVecSink,
+			EmbedderRouter:  embedRouter,
+			Media:           mediaStore,
 			Embedder:        searchEmbedder(),
 			Attachments:     attMgr,
 			Scenarios:       &objstore.PGScenarioStore{DB: pool},
@@ -259,15 +270,20 @@ func searchEmbedder() search.Embedder {
 	return &search.OpenAIEmbedder{URL: url, APIKey: os.Getenv("ONTO_EMBEDDER_API_KEY"), Model: os.Getenv("ONTO_EMBEDDER_MODEL"), Dim: dim}
 }
 
-func mustSecrets() webhook.SecretProvider {
-	v, err := webhook.VaultFromEnv()
+func mustSecrets(pool *pgxpool.Pool) webhook.SecretProvider {
+	vaultStore, err := secrets.StoreFromEnv(pool)
 	if err != nil {
-		fatal("vault configuration", err)
+		fatal("secrets vault configuration", err)
 	}
-	if v == nil {
-		return webhook.Secrets{}
+	ext, err := webhook.VaultFromEnv()
+	if err != nil {
+		fatal("external vault configuration", err)
 	}
-	return webhook.Secrets{Vault: v}
+	var extProv webhook.SecretProvider
+	if ext != nil {
+		extProv = ext
+	}
+	return &secrets.Provider{BuiltIn: vaultStore, External: extProv, Consumer: service}
 }
 
 func defaultCallbackURL(listenAddr string) string {

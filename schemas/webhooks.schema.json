@@ -58,7 +58,8 @@
                 "none",
                 "bearer",
                 "basic",
-                "oauth2_client_credentials"
+                "oauth2_client_credentials",
+                "hmac_sha256"
               ]
             },
             "secretRef": {

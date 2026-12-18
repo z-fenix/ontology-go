@@ -17,6 +17,7 @@ import (
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
+	"github.com/acme/ontology/internal/secrets"
 )
 
 const service = "oms"
@@ -58,8 +59,15 @@ func main() {
 	store := oms.NewStore(pool)
 	svc := oms.NewService(store)
 	svc.SetCodeEngine(codeEng)
+	vaultStore, err := secrets.StoreFromEnv(pool)
+	if err != nil {
+		slog.Error("secrets vault configuration", "err", err)
+		os.Exit(1)
+	}
+	egressStore := secrets.NewEgressStore(pool)
 	h := oms.NewHandler(svc, store, authn, owners)
 	h.SetCodeEngine(codeEng)
+	h.SetSecrets(vaultStore, egressStore)
 	h.SetDropEditsGroups(auth.SplitList(os.Getenv("ONTO_OMS_DROP_EDITS_GROUPS")))
 
 	srv := &http.Server{

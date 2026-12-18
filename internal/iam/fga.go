@@ -17,10 +17,10 @@ import (
 // FGABridge synchronizes IAM entities (Organizations, tree Groups, Roles, PermissionGrants)
 // directly into OpenFGA as the single authorization engine and exposes inspection/debugging APIs.
 type FGABridge struct {
-	Client        *authz.OpenFGA
-	NotifyTuples  func(ctx context.Context, payload string)
-	MirroredOnts  []string // optional ontology names for multi-store group#member mirroring
-	HTTP          *http.Client
+	Client       *authz.OpenFGA
+	NotifyTuples func(ctx context.Context, payload string)
+	MirroredOnts []string // optional ontology names for multi-store group#member mirroring
+	HTTP         *http.Client
 }
 
 func (b *FGABridge) enabled() bool {

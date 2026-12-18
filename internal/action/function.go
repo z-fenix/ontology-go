@@ -85,6 +85,11 @@ func (r *scopedReader) visible(ctx context.Context, o *objstore.Object) (bool, e
 	if !authz.ObjectTypePermittedByMarkings(ot, r.actor.Markings) || !authz.SatisfiesMarkings(r.actor.Markings, o.Markings) {
 		return false, nil
 	}
+	if ot.RestrictedView != nil && len(ot.RestrictedView.Rules) > 0 {
+		if rvOK, _, _, rerr := authz.MatchRestrictedView(ot, r.actor.ActorContext(), o.Props); rerr != nil || !rvOK {
+			return false, nil
+		}
+	}
 	if ot.Authz == nil {
 		return true, nil
 	}
@@ -135,6 +140,11 @@ func (r *scopedReader) Find(ctx context.Context, typ string, f objstore.Filter, 
 	for _, o := range objs {
 		if !authz.SatisfiesMarkings(r.actor.Markings, o.Markings) {
 			continue
+		}
+		if ot.RestrictedView != nil && len(ot.RestrictedView.Rules) > 0 {
+			if rvOK, _, _, rerr := authz.MatchRestrictedView(ot, r.actor.ActorContext(), o.Props); rerr != nil || !rvOK {
+				continue
+			}
 		}
 		if set != nil {
 			if set.Has(o.Ref.PK) {

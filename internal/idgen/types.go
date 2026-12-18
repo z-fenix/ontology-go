@@ -66,15 +66,15 @@ const (
 // Segment is one ordered piece of a formatted business code.
 type Segment struct {
 	Kind    SegmentKind `yaml:"kind" json:"kind"`
-	Value   string      `yaml:"value,omitempty" json:"value,omitempty"`       // const literal
-	Field   string      `yaml:"field,omitempty" json:"field,omitempty"`       // field variable name (props or context)
-	Default string      `yaml:"default,omitempty" json:"default,omitempty"`   // fallback when field missing
-	Upper   bool        `yaml:"upper,omitempty" json:"upper,omitempty"`       // uppercase field value
-	MaxLen  int         `yaml:"maxLen,omitempty" json:"maxLen,omitempty"`     // optional max length for field segment
-	Format  string      `yaml:"format,omitempty" json:"format,omitempty"`     // YYYY | YYYYMM | YYYYMMDD | YYMM | YYMMDD
-	Width   int         `yaml:"width,omitempty" json:"width,omitempty"`       // zero-pad width for seq or length for rand
-	Step    int64       `yaml:"step,omitempty" json:"step,omitempty"`         // increment step (default 1)
-	Start   int64       `yaml:"start,omitempty" json:"start,omitempty"`       // initial sequence value (default 1)
+	Value   string      `yaml:"value,omitempty" json:"value,omitempty"`     // const literal
+	Field   string      `yaml:"field,omitempty" json:"field,omitempty"`     // field variable name (props or context)
+	Default string      `yaml:"default,omitempty" json:"default,omitempty"` // fallback when field missing
+	Upper   bool        `yaml:"upper,omitempty" json:"upper,omitempty"`     // uppercase field value
+	MaxLen  int         `yaml:"maxLen,omitempty" json:"maxLen,omitempty"`   // optional max length for field segment
+	Format  string      `yaml:"format,omitempty" json:"format,omitempty"`   // YYYY | YYYYMM | YYYYMMDD | YYMM | YYMMDD
+	Width   int         `yaml:"width,omitempty" json:"width,omitempty"`     // zero-pad width for seq or length for rand
+	Step    int64       `yaml:"step,omitempty" json:"step,omitempty"`       // increment step (default 1)
+	Start   int64       `yaml:"start,omitempty" json:"start,omitempty"`     // initial sequence value (default 1)
 }
 
 // LocalizedText carries localized displayName and description for a rule.

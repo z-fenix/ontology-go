@@ -147,14 +147,14 @@ LIMIT 1`, orgID, ont.APIName, objectType, pk, asOf.UTC())
 			return nil, nil, nil // created after asOf
 		}
 		baseline := ObjectSnapshot{
-			Ontology:    ont.APIName,
-			ObjectType:  objectType,
-			PK:          pk,
-			Version:     0,
-			Op:          "SYNC",
-			Source:      "DATASOURCE",
-			AfterProps:  cloneMap(snAfter.BeforeProps),
-			RecordedAt:  asOf.UTC(),
+			Ontology:   ont.APIName,
+			ObjectType: objectType,
+			PK:         pk,
+			Version:    0,
+			Op:         "SYNC",
+			Source:     "DATASOURCE",
+			AfterProps: cloneMap(snAfter.BeforeProps),
+			RecordedAt: asOf.UTC(),
 		}
 		return &Object{
 			Ref:     ObjectRef{Type: objectType, PK: pk},

@@ -1298,6 +1298,358 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/restricted-views/simulate:
+    post:
+      operationId: simulateRestrictedView
+      summary: Compile and simulate an ObjectType declarative Restricted View ABAC predicate for an actor
+      tags:
+      - security
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - objectType
+              properties:
+                objectType:
+                  type: string
+                actor:
+                  type: object
+                  additionalProperties: true
+                customPolicy:
+                  type: object
+                  additionalProperties: true
+                limit:
+                  type: integer
+      responses:
+        '200':
+          description: Compiled parameterized SQL predicate, bound arguments, and sample visible/hidden rows.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/media-sets:
+    get:
+      operationId: listMediaSets
+      summary: List Media Sets visible to the caller in an ontology
+      tags:
+      - media
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Media Set collection.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+    post:
+      operationId: createMediaSet
+      summary: Create a governed Media Set for unstructured document ingestion and pgvector RAG
+      tags:
+      - media
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - apiName
+              properties:
+                apiName:
+                  type: string
+                displayName:
+                  type: string
+                description:
+                  type: string
+                markings:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        '201':
+          description: Created Media Set.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/ontologies/{ont}/media-sets/search:
+    post:
+      operationId: searchMediaSets
+      summary: Run hybrid (pgvector HNSW + tsvector), semantic, or keyword RAG search across Media Sets
+      tags:
+      - media
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: X-Embedding-Mode
+        in: header
+        required: false
+        schema:
+          type: string
+          enum: [live, deterministic]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - query
+              properties:
+                query:
+                  type: string
+                mediaSetId:
+                  type: string
+                objectType:
+                  type: string
+                objectPk:
+                  type: string
+                mode:
+                  type: string
+                  enum: [hybrid, semantic, keyword]
+                embeddingMode:
+                  type: string
+                  enum: [live, deterministic]
+                topK:
+                  type: integer
+      responses:
+        '200':
+          description: Ranked document chunks with traceable [filename · locator] citations.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/ontologies/{ont}/media-sets/{mediaSetId}:
+    delete:
+      operationId: deleteMediaSet
+      summary: Delete a Media Set and cascade to all ingested documents and vector chunks
+      tags:
+      - media
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: mediaSetId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Deleted Media Set confirmation.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/media-sets/{mediaSetId}/documents:
+    get:
+      operationId: listMediaDocuments
+      summary: List ingested documents inside a Media Set
+      tags:
+      - media
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: mediaSetId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: objectType
+        in: query
+        schema:
+          type: string
+      - name: objectPk
+        in: query
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Document list.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+    post:
+      operationId: ingestMediaDocument
+      summary: Upload and index a PDF, XLSX, CSV, Markdown, or text document into a Media Set
+      tags:
+      - media
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: mediaSetId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: X-Embedding-Mode
+        in: header
+        required: false
+        schema:
+          type: string
+          enum: [live, deterministic]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+                objectType:
+                  type: string
+                objectPk:
+                  type: string
+                markings:
+                  type: string
+                embeddingMode:
+                  type: string
+          application/json:
+            schema:
+              type: object
+              required:
+              - filename
+              properties:
+                filename:
+                  type: string
+                textContent:
+                  type: string
+                contentBase64:
+                  type: string
+                objectType:
+                  type: string
+                objectPk:
+                  type: string
+                markings:
+                  type: array
+                  items:
+                    type: string
+                embeddingMode:
+                  type: string
+      responses:
+        '201':
+          description: Indexed document metadata and chunk counts.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/ontologies/{ont}/media-sets/{mediaSetId}/documents/{docId}/chunks:
+    get:
+      operationId: listMediaChunks
+      summary: Inspect extracted text chunks and page/sheet locators for an indexed document
+      tags:
+      - media
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: mediaSetId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: docId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Ordered chunks with source locators.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/ontologies/{ont}/media-sets/{mediaSetId}/documents/{docId}:
+    delete:
+      operationId: deleteMediaDocument
+      summary: Delete an indexed document and its vector chunks
+      tags:
+      - media
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: mediaSetId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: docId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Deleted document confirmation.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '404':
+          $ref: '#/components/responses/NotFound'
 components:
   securitySchemes:
     bearerAuth:

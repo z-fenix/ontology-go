@@ -170,7 +170,7 @@ type WebhookCompensate struct {
 
 // WebhookAuth configures webhook authentication.
 type WebhookAuth struct {
-	Type      string `yaml:"type" json:"type"` // none | bearer | basic | oauth2_client_credentials
+	Type      string `yaml:"type" json:"type"` // none | bearer | basic | oauth2_client_credentials | hmac_sha256
 	SecretRef string `yaml:"secretRef,omitempty" json:"secretRef,omitempty"`
 }
 

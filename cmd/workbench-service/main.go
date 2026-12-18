@@ -51,12 +51,12 @@ func main() {
 	}
 
 	srvHandler := &workbench.Server{
-		QueryURL:    envOr("ONTO_QUERY_URL", "http://127.0.0.1:8082"),
-		ActionURL:   envOr("ONTO_ACTION_URL", "http://127.0.0.1:8081"),
-		Ontology:    envOr("ONTO_ONTOLOGY", "enterprise_agent"),
-		Auth:        authn,
-		AdminGroups: adminGroups,
-		FGA:         fga,
+		QueryURL:           envOr("ONTO_QUERY_URL", "http://127.0.0.1:8082"),
+		ActionURL:          envOr("ONTO_ACTION_URL", "http://127.0.0.1:8081"),
+		Ontology:           envOr("ONTO_ONTOLOGY", "enterprise_agent"),
+		Auth:               authn,
+		AdminGroups:        adminGroups,
+		FGA:                fga,
 		LLMURL:             os.Getenv("ONTO_ASSISTANT_LLM_URL"),
 		LLMAPIKey:          os.Getenv("ONTO_ASSISTANT_LLM_API_KEY"),
 		LLMModel:           os.Getenv("ONTO_ASSISTANT_LLM_MODEL"),

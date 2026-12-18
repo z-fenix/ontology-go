@@ -1736,6 +1736,183 @@ paths:
                 additionalProperties: true
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/secrets:
+    get:
+      operationId: listSecrets
+      summary: List masked metadata for encrypted tenant secrets in the Secrets Vault
+      tags:
+      - security
+      responses:
+        '200':
+          description: Masked tenant secret list (plaintext is never returned).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+  /api/v1/secrets/audit:
+    get:
+      operationId: listSecretAudit
+      summary: List tenant secret lifecycle and runtime resolution audit records
+      tags:
+      - security
+      parameters:
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          default: 100
+      responses:
+        '200':
+          description: Recent secret audit events.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+  /api/v1/secrets/{name}:
+    put:
+      operationId: putSecret
+      summary: Create or rotate an AES-256-GCM encrypted tenant secret
+      tags:
+      - security
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - value
+              properties:
+                value:
+                  type: string
+                description:
+                  type: string
+                scope:
+                  type: string
+                  enum: [GLOBAL, CONNECTOR, WEBHOOK, LLM]
+      responses:
+        '200':
+          description: Stored secret metadata with masked preview only.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+    delete:
+      operationId: deleteSecret
+      summary: Delete a tenant secret from the Secrets Vault
+      tags:
+      - security
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Secret deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/security/egress:
+    get:
+      operationId: getEgressPolicy
+      summary: Get the active tenant outbound HTTP egress allowlist policy
+      tags:
+      - security
+      responses:
+        '200':
+          description: Current tenant egress policy.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+    put:
+      operationId: putEgressPolicy
+      summary: Update the active tenant outbound HTTP egress allowlist policy
+      tags:
+      - security
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mode:
+                  type: string
+                  enum: [PERMISSIVE, ALLOW_LIST]
+                allowedHosts:
+                  type: array
+                  items:
+                    type: string
+                blockPrivateIps:
+                  type: boolean
+                requireHttps:
+                  type: boolean
+      responses:
+        '200':
+          description: Updated tenant egress policy.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+  /api/v1/security/egress/check:
+    post:
+      operationId: checkEgressURL
+      summary: Dry-run test whether an outbound URL is permitted by the tenant egress allowlist
+      tags:
+      - security
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - url
+              properties:
+                url:
+                  type: string
+      responses:
+        '200':
+          description: Egress evaluation result.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
 components:
   securitySchemes:
     bearerAuth:

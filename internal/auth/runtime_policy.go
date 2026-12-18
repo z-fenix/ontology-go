@@ -357,15 +357,19 @@ func (rp *RuntimePolicy) VerifyPAT(ctx context.Context, rawToken string) (Princi
 	if len(markings) == 0 {
 		markings = out.Claims.Strings("markings")
 	}
+	attrs, _ := out.Claims["attributes"].(map[string]any)
 	p := Principal{
-		ID:        out.Username,
-		Kind:      kind,
-		OrgID:     orgID,
-		Groups:    out.Groups,
-		Roles:     roles,
-		Scopes:    scopes(out.Claims),
-		Clearance: out.Clearance,
-		Markings:  dedupSorted(markings),
+		ID:         out.Username,
+		Kind:       kind,
+		OrgID:      orgID,
+		Groups:     out.Groups,
+		Roles:      roles,
+		Scopes:     scopes(out.Claims),
+		Clearance:  out.Clearance,
+		Markings:   dedupSorted(markings),
+		Email:      out.Claims.String("email"),
+		Department: out.Claims.String("department"),
+		Attributes: attrs,
 	}
 	rp.mu.Lock()
 	rp.patCache[rawToken] = cachedPAT{Principal: p, ExpiresAt: now.Add(15 * time.Second)}

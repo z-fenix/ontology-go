@@ -105,6 +105,7 @@ type builder struct {
 	orgID           string
 	markings        []string
 	enforceMarkings bool
+	rvCompiler      RestrictedViewCompiler
 	args            []any
 	n               int
 	fields          []QueryField
@@ -119,6 +120,7 @@ func newBuilder(ctx context.Context, ont *spec.CompiledOntology, vis VisMap) *bu
 		orgID:           tenant.OrgFrom(ctx),
 		markings:        markings,
 		enforceMarkings: enforce,
+		rvCompiler:      RestrictedViewCompilerFrom(ctx),
 	}
 }
 

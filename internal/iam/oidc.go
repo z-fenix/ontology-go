@@ -537,12 +537,12 @@ func (h *Handler) handleIntrospect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]any{
-		"active": true,
-		"sub":    res.User.Username,
-		"uid":    res.User.ID,
-		"org":    res.User.OrgID,
-		"groups": res.EffectiveGroups,
-		"roles":  res.Roles,
+		"active":    true,
+		"sub":       res.User.Username,
+		"uid":       res.User.ID,
+		"org":       res.User.OrgID,
+		"groups":    res.EffectiveGroups,
+		"roles":     res.Roles,
 		"clearance": res.EffectiveClearance,
 	}
 	for k, v := range claims {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/media"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/apperr"
@@ -69,7 +70,18 @@ func (h *Handler) Routes() http.Handler {
 			r.Get("/{attachmentId}", wrap(h.getAttachment))
 			r.Get("/{attachmentId}/download", wrap(h.downloadAttachment))
 		})
+		r.Route("/media-sets", func(r chi.Router) {
+			r.Get("/", wrap(h.listMediaSets))
+			r.Post("/", wrap(h.createMediaSet))
+			r.Post("/search", wrap(h.searchMediaSets))
+			r.Delete("/{mediaSetId}", wrap(h.deleteMediaSet))
+			r.Get("/{mediaSetId}/documents", wrap(h.listMediaDocuments))
+			r.Post("/{mediaSetId}/documents", wrap(h.ingestMediaDocument))
+			r.Get("/{mediaSetId}/documents/{docId}/chunks", wrap(h.listMediaChunks))
+			r.Delete("/{mediaSetId}/documents/{docId}", wrap(h.deleteMediaDocument))
+		})
 		r.Post("/functions/{function}/execute", wrap(h.executeFunction))
+		r.Post("/restricted-views/simulate", wrap(h.simulateRestrictedView))
 	})
 	return r
 }
@@ -113,6 +125,9 @@ func (h *Handler) withOntologyAndScenario(next http.HandlerFunc) http.HandlerFun
 				Roles:      p.Roles,
 				Clearance:  p.Clearance,
 				Markings:   p.Markings,
+				Email:      p.Email,
+				Department: p.Department,
+				Attributes: p.Attributes,
 			}
 			ctx = withTrustedCaller(ctx, c)
 		}
@@ -120,6 +135,9 @@ func (h *Handler) withOntologyAndScenario(next http.HandlerFunc) http.HandlerFun
 			ctx = tenant.WithOrg(ctx, c.OrgID)
 		}
 		ctx = objstore.WithCallerMarkings(ctx, c.Markings)
+		if embMode := r.Header.Get(media.EmbeddingModeHeader); embMode != "" {
+			ctx = withEmbeddingMode(ctx, embMode)
+		}
 		if sc := r.Header.Get(ScenarioHeader); sc != "" {
 			sctx, serr := h.Service.WithScenario(ctx, ont, sc, c)
 			if serr != nil {
@@ -155,6 +173,9 @@ func (h *Handler) caller(w http.ResponseWriter, r *http.Request) (Caller, bool) 
 		Roles:      p.Roles,
 		Clearance:  p.Clearance,
 		Markings:   p.Markings,
+		Email:      p.Email,
+		Department: p.Department,
+		Attributes: p.Attributes,
 	}, true
 }
 

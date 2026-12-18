@@ -44,12 +44,12 @@ type Runtime struct {
 	Evals          EvalStore
 	DiskEvalSuites []EvalSuite
 	Ontologies     OntologySource
-	Providers   *ProviderRouter
-	Skills      *SkillRegistry
-	Hooks       *HookChain
-	ExternalMCP *ExternalMCPManager
-	Workspace   *DevWorkspace
-	Config      RuntimeConfig
+	Providers      *ProviderRouter
+	Skills         *SkillRegistry
+	Hooks          *HookChain
+	ExternalMCP    *ExternalMCPManager
+	Workspace      *DevWorkspace
+	Config         RuntimeConfig
 
 	mu      sync.Mutex
 	cancels map[string]context.CancelFunc
@@ -89,13 +89,13 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 		Evals:          evals,
 		DiskEvalSuites: LoadEvalSuitesFromGlobs("examples/*/evals/*.yaml", "/workspace/examples/*/evals/*.yaml"),
 		Ontologies:     ont,
-		Providers:  providers,
-		Skills:     NewSkillRegistry(".ontology/skills", "examples/*/skills"),
-		Hooks:      NewDefaultHookChain(),
-		Workspace:  ws,
-		Config:     cfg,
-		cancels:    map[string]context.CancelFunc{},
-		subs:       map[string]map[chan StreamEvent]struct{}{},
+		Providers:      providers,
+		Skills:         NewSkillRegistry(".ontology/skills", "examples/*/skills"),
+		Hooks:          NewDefaultHookChain(),
+		Workspace:      ws,
+		Config:         cfg,
+		cancels:        map[string]context.CancelFunc{},
+		subs:           map[string]map[chan StreamEvent]struct{}{},
 	}
 }
 

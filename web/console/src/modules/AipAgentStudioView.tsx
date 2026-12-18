@@ -450,21 +450,58 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
 
                 {toolBlocks.length > 0 && (
                   <div className="flex flex-col gap-1.5">
-                    {toolBlocks.map((tb, idx) => (
-                      <div
-                        key={idx}
-                        className="flex items-center gap-2 rounded-[8px] border px-3 py-1.5 text-[12px]"
-                        style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
-                      >
-                        <span style={{ color: tb.isError ? "var(--danger)" : "var(--success)" }} className="font-bold">
-                          {tb.isError ? "✕" : "✓"}
-                        </span>
-                        <span className="font-mono-num font-semibold">{tb.toolName || tb.type}</span>
-                        <span className="font-mono-num text-[11px] truncate flex-1" style={{ color: "var(--text-muted)" }}>
-                          {tb.toolInput ? JSON.stringify(tb.toolInput) : tb.toolOutput?.slice(0, 120)}
-                        </span>
-                      </div>
-                    ))}
+                    {toolBlocks.map((tb, idx) => {
+                      let mediaHits: Array<{ citation?: string; filename?: string; sourceLocator?: string; score?: number; content?: string; objectType?: string; objectPk?: string }> = [];
+                      if (tb.type === "tool_result" && tb.toolName === "search_media_chunks" && tb.toolOutput) {
+                        try {
+                          const parsed = JSON.parse(tb.toolOutput) as { hits?: typeof mediaHits };
+                          if (Array.isArray(parsed.hits)) mediaHits = parsed.hits;
+                        } catch {
+                          // ignore non-JSON outputs
+                        }
+                      }
+                      return (
+                        <div key={idx} className="flex flex-col gap-1.5">
+                          <div
+                            className="flex items-center gap-2 rounded-[8px] border px-3 py-1.5 text-[12px]"
+                            style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
+                          >
+                            <span style={{ color: tb.isError ? "var(--danger)" : "var(--success)" }} className="font-bold">
+                              {tb.isError ? "✕" : "✓"}
+                            </span>
+                            <span className="font-mono-num font-semibold">{tb.toolName || tb.type}</span>
+                            <span className="font-mono-num text-[11px] truncate flex-1" style={{ color: "var(--text-muted)" }}>
+                              {tb.toolInput ? JSON.stringify(tb.toolInput) : tb.toolOutput?.slice(0, 120)}
+                            </span>
+                          </div>
+                          {mediaHits.length > 0 && (
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 pl-2">
+                              {mediaHits.slice(0, 4).map((hit, hi) => (
+                                <div
+                                  key={hi}
+                                  className="rounded-[8px] border px-2.5 py-2 text-[11.5px] flex flex-col gap-1"
+                                  style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                                >
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <span className="font-semibold truncate" style={{ color: "var(--accent-text)" }}>
+                                      {hit.citation || `[${hit.filename || "doc"} · ${hit.sourceLocator || ""}]`}
+                                    </span>
+                                    {typeof hit.score === "number" && (
+                                      <Badge tone="green">{hit.score.toFixed(2)}</Badge>
+                                    )}
+                                  </div>
+                                  {hit.content && (
+                                    <div className="line-clamp-2" style={{ color: "var(--text-secondary)" }}>
+                                      {hit.content}
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
 

@@ -190,6 +190,7 @@ export interface ObjectType {
   propertyOrder: string[];
   datasource?: Datasource;
   authz?: AuthzConfig;
+  restrictedView?: RestrictedViewPolicy;
   search?: SearchConfig;
   virtual?: { kind: string; actionType?: string };
 }
@@ -1397,4 +1398,160 @@ export interface AutomationDryRunResult {
   }>;
   summary: string;
   nextFireTimes?: string[];
+}
+
+export interface RestrictedViewRule {
+  expr: string;
+  description?: string;
+}
+
+export interface RestrictedViewPolicy {
+  combine?: "ALL" | "ANY" | string;
+  rules: RestrictedViewRule[];
+  bypassRoles?: string[];
+}
+
+export interface RestrictedViewSimulateResult {
+  objectType: string;
+  hasPolicy: boolean;
+  combine?: string;
+  rules?: RestrictedViewRule[];
+  bypassRoles?: string[];
+  bypassed: boolean;
+  matchedBypassRole?: string;
+  compiledSql: string;
+  sqlArgs: unknown[];
+  totalEvaluated: number;
+  visibleCount: number;
+  hiddenCount: number;
+  sampleVisible: Array<{ pk: string; title?: string; properties: Record<string, unknown> }>;
+  sampleHidden: Array<{ pk: string; title?: string; properties: Record<string, unknown> }>;
+}
+
+export interface SecretMeta {
+  id: string;
+  orgId: string;
+  name: string;
+  description?: string;
+  scope: "GLOBAL" | "CONNECTOR" | "WEBHOOK" | "LLM" | string;
+  keyVersion: number;
+  maskedPreview: string;
+  createdBy?: string;
+  updatedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SecretAuditEntry {
+  id: number;
+  orgId: string;
+  secretName: string;
+  action: "SET" | "ROTATE" | "DELETE" | "RESOLVE" | "DENIED" | string;
+  actor: string;
+  consumer: string;
+  detail?: string;
+  recordedAt: string;
+}
+
+export interface EgressPolicy {
+  orgId?: string;
+  mode: "PERMISSIVE" | "ALLOW_LIST" | string;
+  allowedHosts: string[];
+  blockPrivateIps: boolean;
+  requireHttps: boolean;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export interface EgressCheckResult {
+  allowed: boolean;
+  url: string;
+  host: string;
+  mode: string;
+  matchedRule?: string;
+  reason: string;
+}
+
+export interface MediaSet {
+  id: string;
+  orgId: string;
+  ontology: string;
+  apiName: string;
+  displayName: string;
+  description?: string;
+  markings?: string[];
+  embeddingDim: number;
+  documentCount: number;
+  chunkCount: number;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MediaDocument {
+  id: string;
+  orgId: string;
+  mediaSetId: string;
+  ontology: string;
+  filename: string;
+  contentType: string;
+  fileExt: string;
+  byteSize: number;
+  sha256: string;
+  objectType?: string;
+  objectPk?: string;
+  markings?: string[];
+  pageCount: number;
+  chunkCount: number;
+  embeddingMode: string;
+  status: string;
+  errorMessage?: string;
+  uploadedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MediaChunk {
+  id: string;
+  mediaSetId: string;
+  documentId: string;
+  chunkIndex: number;
+  content: string;
+  tokenEstimate: number;
+  pageNumber?: number;
+  sheetName?: string;
+  rowRange?: string;
+  sourceLocator: string;
+  objectType?: string;
+  objectPk?: string;
+  markings?: string[];
+  createdAt: string;
+}
+
+export interface MediaChunkHit {
+  chunkId: string;
+  mediaSetId: string;
+  mediaSetName: string;
+  documentId: string;
+  filename: string;
+  chunkIndex: number;
+  content: string;
+  pageNumber?: number;
+  sheetName?: string;
+  rowRange?: string;
+  sourceLocator: string;
+  citation: string;
+  objectType?: string;
+  objectPk?: string;
+  markings?: string[];
+  score: number;
+  vectorScore?: number;
+  textScore?: number;
+}
+
+export interface MediaSearchResponse {
+  query: string;
+  mode: string;
+  embeddingMode?: string;
+  hits: MediaChunkHit[];
 }

@@ -348,6 +348,21 @@ func (b *builder) accessCond(m *tableMeta, alias string) (string, error) {
 	if vc != "TRUE" {
 		conds = append(conds, vc)
 	}
+	if b.rvCompiler != nil && m.ot != nil && m.ot.RestrictedView != nil && len(m.ot.RestrictedView.Rules) > 0 {
+		rvCond, rerr := b.rvCompiler(m.ot, func(propName string) (string, *spec.Property, error) {
+			return b.propExpr(m, alias, propName)
+		}, b.raw)
+		if rerr != nil {
+			return "", rerr
+		}
+		if rvCond == "FALSE" {
+			b.args = b.args[:savedArgs]
+			return "FALSE", nil
+		}
+		if rvCond != "" && rvCond != "TRUE" {
+			conds = append(conds, "("+rvCond+")")
+		}
+	}
 	if len(conds) == 0 {
 		return "TRUE", nil
 	}

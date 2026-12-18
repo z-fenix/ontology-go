@@ -74,9 +74,12 @@ func (s *Service) searchConfig(ont *spec.CompiledOntology, typ string) (*spec.Ob
 		return nil, err
 	}
 	if ot.Search == nil || !ot.Search.Enabled {
+		if s.OpenSearch == nil && s.PgVector != nil {
+			return ot, nil
+		}
 		return nil, apperr.New(http.StatusBadRequest, "SEARCH_NOT_CONFIGURED", "object type %q has no search configuration", typ)
 	}
-	if s.OpenSearch == nil {
+	if s.OpenSearch == nil && s.PgVector == nil {
 		return nil, apperr.New(http.StatusNotImplemented, "SEARCH_UNAVAILABLE", "search is not configured on this service")
 	}
 	return ot, nil
@@ -119,6 +122,9 @@ func (s *Service) TextSearch(ctx context.Context, c Caller, typ string, req Text
 	if req.Query == "" {
 		return nil, apperr.BadRequest("INVALID_QUERY", "query must not be empty")
 	}
+	if s.OpenSearch == nil && s.PgVector != nil {
+		return s.pgVectorSearchObjects(ctx, c, ont, ot, typ, "text", req.Query, req.Where, req.PageSize, 1.0, 0.0)
+	}
 	fields := ot.Search.TextFields
 	if len(fields) == 0 {
 		return nil, apperr.New(http.StatusBadRequest, "SEARCH_NOT_CONFIGURED", "object type %q has search.textFields empty", typ)
@@ -154,6 +160,9 @@ func (s *Service) SemanticSearch(ctx context.Context, c Caller, typ string, req 
 	}
 	if req.Query == "" {
 		return nil, apperr.BadRequest("INVALID_QUERY", "query must not be empty")
+	}
+	if s.OpenSearch == nil && s.PgVector != nil {
+		return s.pgVectorSearchObjects(ctx, c, ont, ot, typ, "semantic", req.Query, req.Where, req.K, 0.0, 1.0)
 	}
 	if s.Embedder == nil {
 		return nil, apperr.New(http.StatusNotImplemented, "SEARCH_UNAVAILABLE", "no embedder is configured; semantic search is unavailable")
@@ -199,6 +208,20 @@ func (s *Service) HybridSearch(ctx context.Context, c Caller, typ string, req Hy
 	}
 	if req.Query == "" {
 		return nil, apperr.BadRequest("INVALID_QUERY", "query must not be empty")
+	}
+	if s.OpenSearch == nil && s.PgVector != nil {
+		tw, vw := 1.0, 1.0
+		if req.TextWeight != nil {
+			tw = *req.TextWeight
+		}
+		if req.VectorWeight != nil {
+			vw = *req.VectorWeight
+		}
+		size := req.PageSize
+		if size <= 0 {
+			size = req.K
+		}
+		return s.pgVectorSearchObjects(ctx, c, ont, ot, typ, "hybrid", req.Query, req.Where, size, tw, vw)
 	}
 	if len(ot.Search.TextFields) == 0 {
 		return nil, apperr.New(http.StatusBadRequest, "SEARCH_NOT_CONFIGURED", "object type %q has search.textFields empty", typ)

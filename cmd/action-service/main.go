@@ -36,6 +36,7 @@ import (
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/platform/obs/obstemporal"
 	"github.com/acme/ontology/internal/runtimeclient"
+	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/webhook"
 )
 
@@ -113,11 +114,14 @@ func main() {
 		w := worker.New(tc, workflow.TaskQueue, worker.Options{})
 		w.RegisterWorkflow(workflow.ActionWorkflow)
 		w.RegisterWorkflow(workflow.SideEffectsWorkflow)
+		workerHosts := splitList(os.Getenv("ONTO_WEBHOOK_ALLOWED_HOSTS"))
+		workerWebhooks := webhook.NewExecutor(mustSecrets(pool), workerHosts)
+		workerWebhooks.Egress = secrets.NewEgressStore(pool, workerHosts...)
 		w.RegisterActivity(&workflow.Activities{
 			Store:      committer,
 			Ontologies: reg,
-			Webhooks:   webhook.NewExecutor(mustSecrets(), splitList(os.Getenv("ONTO_WEBHOOK_ALLOWED_HOSTS"))),
-			Notifier:   mustNotifier(),
+			Webhooks:   workerWebhooks,
+			Notifier:   mustNotifier(pool),
 		})
 		if err := w.Start(); err != nil {
 			slog.Error("start worker", "err", err)
@@ -147,7 +151,9 @@ func main() {
 			os.Exit(1)
 		}
 		registry := action.NewFunctionRegistry()
-		webhookExec := webhook.NewExecutor(mustSecrets(), splitList(os.Getenv("ONTO_WEBHOOK_ALLOWED_HOSTS")))
+		apiHosts := splitList(os.Getenv("ONTO_WEBHOOK_ALLOWED_HOSTS"))
+		webhookExec := webhook.NewExecutor(mustSecrets(pool), apiHosts)
+		webhookExec.Egress = secrets.NewEgressStore(pool, apiHosts...)
 		callbacks := action.NewFunctionCallbacks()
 		callbacks.Webhooks = webhookExec
 		callbacks.OSDKBaseURL = os.Getenv("ONTO_QUERY_URL")
@@ -246,7 +252,7 @@ func mustAuthorizer() authz.Authorizer {
 // keeps action.LogNotifier (log-only, same as before this was configurable); set, it wires up
 // webhook.WebhookNotifier, optionally signing requests with ONTO_NOTIFY_SECRET (env:// or
 // vault://, via the same SecretProvider the write-back webhooks use).
-func mustNotifier() workflow.Notifier {
+func mustNotifier(pool *pgxpool.Pool) workflow.Notifier {
 	url := os.Getenv("ONTO_NOTIFY_URL")
 	if url == "" {
 		return action.LogNotifier{}
@@ -254,7 +260,7 @@ func mustNotifier() workflow.Notifier {
 	n := &webhook.WebhookNotifier{
 		URL:       url,
 		SecretRef: os.Getenv("ONTO_NOTIFY_SECRET"),
-		Secrets:   mustSecrets(),
+		Secrets:   mustSecrets(pool),
 		Client:    &http.Client{Transport: obs.Transport(nil)},
 		TimeoutMs: int(envDuration("ONTO_NOTIFY_TIMEOUT", 5*time.Second).Milliseconds()),
 	}
@@ -262,18 +268,25 @@ func mustNotifier() workflow.Notifier {
 	return n
 }
 
-// mustSecrets resolves env:// always and vault:// when VAULT_ADDR is set.
-func mustSecrets() webhook.SecretProvider {
-	v, err := webhook.VaultFromEnv()
+// mustSecrets resolves vault:// via built-in tenant AES-256-GCM vault (and optional HashiCorp Vault)
+// and env:// from process environment.
+func mustSecrets(pool *pgxpool.Pool) webhook.SecretProvider {
+	vaultStore, err := secrets.StoreFromEnv(pool)
 	if err != nil {
-		slog.Error("vault configuration", "err", err)
+		slog.Error("secrets vault configuration", "err", err)
 		os.Exit(1)
 	}
-	if v == nil {
-		return webhook.Secrets{}
+	ext, err := webhook.VaultFromEnv()
+	if err != nil {
+		slog.Error("external vault configuration", "err", err)
+		os.Exit(1)
 	}
-	slog.Info("vault secrets enabled", "addr", v.Addr)
-	return webhook.Secrets{Vault: v}
+	var extProv webhook.SecretProvider
+	if ext != nil {
+		slog.Info("external hashicorp vault enabled", "addr", ext.Addr)
+		extProv = ext
+	}
+	return &secrets.Provider{BuiltIn: vaultStore, External: extProv, Consumer: service}
 }
 
 func defaultCallbackURL(listenAddr string) string {

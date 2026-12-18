@@ -34,6 +34,10 @@ type Principal struct {
 	Clearance string
 	// Markings are the caller's mandatory CBAC markings (e.g. "COMPARTMENT:FINANCE", "EXPORT_CONTROL:CN_ONLY").
 	Markings []string
+	// Email, Department, and Attributes supply ABAC claims for declarative Restricted Views.
+	Email      string
+	Department string
+	Attributes map[string]any
 }
 
 // Authenticator identifies the caller of an HTTP request.
@@ -73,15 +77,25 @@ func (m Mapping) Principal(c Claims) (Principal, error) {
 	if err != nil {
 		return Principal{}, invalid("%v", err)
 	}
+	attrs, _ := c["attributes"].(map[string]any)
+	dept := strings.TrimSpace(c.String("department"))
+	if dept == "" && attrs != nil {
+		if d, ok := attrs["department"].(string); ok {
+			dept = strings.TrimSpace(d)
+		}
+	}
 	p := Principal{
-		ID:        sub,
-		Kind:      KindUser,
-		OrgID:     orgID,
-		Groups:    c.Strings(groupsClaim),
-		Roles:     c.Strings("roles"),
-		Scopes:    scopes(c),
-		Clearance: strings.ToUpper(strings.TrimSpace(c.String("clearance"))),
-		Markings:  c.Strings("markings"),
+		ID:         sub,
+		Kind:       KindUser,
+		OrgID:      orgID,
+		Groups:     c.Strings(groupsClaim),
+		Roles:      c.Strings("roles"),
+		Scopes:     scopes(c),
+		Clearance:  strings.ToUpper(strings.TrimSpace(c.String("clearance"))),
+		Markings:   c.Strings("markings"),
+		Email:      strings.TrimSpace(c.String("email")),
+		Department: dept,
+		Attributes: attrs,
 	}
 	if act, ok := c["act"].(map[string]any); ok {
 		agent, _ := act["sub"].(string)
@@ -198,6 +212,8 @@ func (HeaderAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 		Groups:     SplitList(r.Header.Get("X-Actor-Groups")),
 		Roles:      SplitList(r.Header.Get("X-Actor-Roles")),
 		Markings:   SplitList(r.Header.Get("X-Actor-Markings")),
+		Email:      strings.TrimSpace(r.Header.Get("X-Actor-Email")),
+		Department: strings.TrimSpace(r.Header.Get("X-Actor-Department")),
 	}
 	if p.ID == "" {
 		return Principal{}, unauthenticated("missing X-Actor header")

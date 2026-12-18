@@ -1,0 +1,9 @@
+DROP TABLE IF EXISTS oms.egress_policy;
+DROP TABLE IF EXISTS oms.secret_audit;
+DROP TABLE IF EXISTS oms.tenant_secret;
+DROP TABLE IF EXISTS obj_vector.object_embedding;
+DROP TABLE IF EXISTS media.chunk;
+DROP TABLE IF EXISTS media.document;
+DROP TABLE IF EXISTS media.media_set;
+DROP SCHEMA IF EXISTS obj_vector;
+DROP SCHEMA IF EXISTS media;

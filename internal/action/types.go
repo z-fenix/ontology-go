@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/spec"
 )
@@ -26,9 +27,29 @@ type Actor struct {
 	OnBehalfOf    string // required for agents (the user the agent acts for)
 	Groups        []string
 	Roles         []string
-	Clearance     string   // live sensitivity clearance from IAM RuntimePolicy / JWT claim
-	Markings      []string // live multi-dimensional CBAC Markings held by the caller
-	RawAuthHeader string   // verified Authorization header forwarded to remote OSDK callbacks
+	Clearance     string         // live sensitivity clearance from IAM RuntimePolicy / JWT claim
+	Markings      []string       // live multi-dimensional CBAC Markings held by the caller
+	Email         string         // ABAC claim for Restricted Views
+	Department    string         // ABAC claim for Restricted Views
+	Attributes    map[string]any // ABAC attributes for Restricted Views
+	RawAuthHeader string         // verified Authorization header forwarded to remote OSDK callbacks
+}
+
+// ActorContext converts Actor into the ABAC attribute context used by Restricted Views.
+func (a Actor) ActorContext() authz.ActorContext {
+	id := a.ID
+	if a.OnBehalfOf != "" {
+		id = a.OnBehalfOf
+	}
+	return authz.ActorContext{
+		ID:         id,
+		OrgID:      a.OrgID,
+		Email:      a.Email,
+		Department: a.Department,
+		Groups:     a.Groups,
+		Roles:      a.Roles,
+		Attributes: a.Attributes,
+	}
 }
 
 // Mode selects apply vs validate-only.
@@ -41,11 +62,11 @@ const (
 
 // ApplyRequest is one action invocation.
 type ApplyRequest struct {
-	ActionType      string
-	Parameters      map[string]any
-	OntologyVersion *int64
-	IdempotencyKey  string
-	ScenarioID      string
+	ActionType               string
+	Parameters               map[string]any
+	OntologyVersion          *int64
+	IdempotencyKey           string
+	ScenarioID               string
 	Actor                    Actor
 	Mode                     Mode
 	CausalDepth              int

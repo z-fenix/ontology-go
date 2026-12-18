@@ -330,6 +330,11 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 			if !authz.ObjectTypePermittedByMarkings(ot, req.Actor.Markings) || !authz.SatisfiesMarkings(req.Actor.Markings, obj.Markings) {
 				return nil, apperr.New(http.StatusBadRequest, "OBJECT_NOT_FOUND", "object %s not found", ref)
 			}
+			if ot.RestrictedView != nil && len(ot.RestrictedView.Rules) > 0 {
+				if rvOK, _, _, rerr := authz.MatchRestrictedView(ot, req.Actor.ActorContext(), obj.Props); rerr != nil || !rvOK {
+					return nil, apperr.New(http.StatusBadRequest, "OBJECT_NOT_FOUND", "object %s not found", ref)
+				}
+			}
 			if ot.Authz != nil {
 				ok, err := e.allowed(ctx, req.Actor, "viewer", ot.Authz.FGAType+":"+ref.PK)
 				if err != nil {
@@ -622,6 +627,12 @@ func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, edi
 				if !authz.ObjectTypePermittedByMarkings(ot, actor.Markings) || !authz.SatisfiesMarkings(actor.Markings, v.Markings) {
 					return nil, apperr.New(http.StatusForbidden, "PERMISSION_DENIED",
 						"not allowed to edit %s/%s", k.Type, k.PK)
+				}
+				if ot.RestrictedView != nil && len(ot.RestrictedView.Rules) > 0 {
+					if rvOK, _, _, rerr := authz.MatchRestrictedView(ot, actor.ActorContext(), v.Props); rerr != nil || !rvOK {
+						return nil, apperr.New(http.StatusForbidden, "PERMISSION_DENIED",
+							"not allowed to edit %s/%s (restrictedView)", k.Type, k.PK)
+					}
 				}
 			}
 			current[k] = v

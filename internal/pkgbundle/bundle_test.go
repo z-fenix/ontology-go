@@ -61,8 +61,8 @@ func TestBuildVerifyAndRenderBindings(t *testing.T) {
 
 	// Render with targetOntology rename + binding overrides.
 	rendered, err := RenderBindings(parsed, "tenant_sc", map[string]string{
-		"approver.leadGroup":       "ops_reviewers",
-		"connector.erp_db.dsnRef":  "vault://tenant-b/erp",
+		"approver.leadGroup":              "ops_reviewers",
+		"connector.erp_db.dsnRef":         "vault://tenant-b/erp",
 		"connector.telemetry_api.baseUrl": "https://telemetry.tenant-b.internal",
 	})
 	if err != nil {

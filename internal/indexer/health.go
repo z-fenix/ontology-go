@@ -66,13 +66,13 @@ type HealthAlert struct {
 
 // ObjectHealthSummary summarizes the latest health state for a single ObjectType.
 type ObjectHealthSummary struct {
-	ObjectType    string              `json:"objectType"`
-	DisplayName   string              `json:"displayName"`
-	Status        HealthCheckStatus   `json:"status"`
-	HealthyCount  int                 `json:"healthyCount"`
-	WarningCount  int                 `json:"warningCount"`
-	UnhealthyCount int                `json:"unhealthyCount"`
-	Checks        []HealthCheckResult `json:"checks"`
+	ObjectType     string              `json:"objectType"`
+	DisplayName    string              `json:"displayName"`
+	Status         HealthCheckStatus   `json:"status"`
+	HealthyCount   int                 `json:"healthyCount"`
+	WarningCount   int                 `json:"warningCount"`
+	UnhealthyCount int                 `json:"unhealthyCount"`
+	Checks         []HealthCheckResult `json:"checks"`
 }
 
 // OntologyHealthReport is returned by GET /health and POST /health/run.

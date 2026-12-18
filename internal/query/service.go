@@ -21,6 +21,7 @@ import (
 	"github.com/acme/ontology/internal/action"
 	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/media"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/metrics"
@@ -50,10 +51,30 @@ type Caller struct {
 	Roles      []string
 	Clearance  string
 	Markings   []string
+	Email      string
+	Department string
+	Attributes map[string]any
 }
 
-// callerCtx binds the caller's tenant org and CBAC markings onto ctx so direct Service callers
-// (unit tests, in-process gateways, callbacks) get the same SQL pushdown isolation as HTTP requests.
+// ActorContext builds the ABAC attribute view for declarative Restricted Views.
+func (c Caller) ActorContext() authz.ActorContext {
+	id := c.ID
+	if c.OnBehalfOf != "" {
+		id = c.OnBehalfOf
+	}
+	return authz.ActorContext{
+		ID:         id,
+		OrgID:      c.OrgID,
+		Email:      c.Email,
+		Department: c.Department,
+		Groups:     c.Groups,
+		Roles:      c.Roles,
+		Attributes: c.Attributes,
+	}
+}
+
+// callerCtx binds the caller's tenant org, CBAC markings, and Restricted View SQL pushdown
+// onto ctx so direct Service callers get the same SQL isolation as HTTP requests.
 func callerCtx(ctx context.Context, c Caller) context.Context {
 	if c.OrgID != "" {
 		ctx = tenant.WithOrg(ctx, c.OrgID)
@@ -61,6 +82,15 @@ func callerCtx(ctx context.Context, c Caller) context.Context {
 	if _, has := objstore.CallerMarkingsFrom(ctx); len(c.Markings) > 0 || !has {
 		ctx = objstore.WithCallerMarkings(ctx, c.Markings)
 	}
+	actor := c.ActorContext()
+	ctx = objstore.WithRestrictedViewCompiler(ctx, func(
+		ot *spec.ObjectType,
+		colFn func(string) (string, *spec.Property, error),
+		argFn func(any, string) string,
+	) (string, error) {
+		sqlExpr, _, _, err := authz.CompileRestrictedViewSQL(ot, actor, colFn, argFn)
+		return sqlExpr, err
+	})
 	return ctx
 }
 
@@ -114,10 +144,13 @@ type Service struct {
 	// Outbox powers Live ObjectSet SSE subscriptions (/objectSets/{id}/watch).
 	Outbox OutboxWatcher
 
-	// OpenSearch and Embedder enable TextSearch/SemanticSearch/HybridSearch (Spec 4.2); nil disables them
-	// with a 501, same as every other optional backend this service has.
-	OpenSearch *search.Client
-	Embedder   search.Embedder
+	// OpenSearch and Embedder enable TextSearch/SemanticSearch/HybridSearch (Spec 4.2); when
+	// OpenSearch is nil, PgVector + EmbedderRouter provide built-in PostgreSQL pgvector search.
+	OpenSearch     *search.Client
+	Embedder       search.Embedder
+	PgVector       *search.PgVectorSink
+	EmbedderRouter *media.EmbedderRouter
+	Media          *media.Store
 
 	// Attachments serves two-phase S3 attachment upload presigning and authorization-gated downloads.
 	Attachments *attachment.Manager
@@ -218,6 +251,16 @@ func (s *Service) visibleObject(ctx context.Context, c Caller, ot *spec.ObjectTy
 	}
 	if o != nil && !authz.SatisfiesMarkings(c.Markings, o.Markings) {
 		return false, nil
+	}
+	// Declarative Restricted View ABAC check (strictly intersected via AND).
+	if o != nil && ot.RestrictedView != nil && len(ot.RestrictedView.Rules) > 0 {
+		ok, _, _, err := authz.MatchRestrictedView(ot, c.ActorContext(), o.Props)
+		if err != nil {
+			return false, apperr.New(http.StatusInternalServerError, "RESTRICTED_VIEW_ERROR", "restrictedView evaluation failed").Wrap(err)
+		}
+		if !ok {
+			return false, nil
+		}
 	}
 	if ot.IsVirtual() && ot.Virtual.Kind == spec.VirtualActionLog {
 		if s.isAuditor(c) {

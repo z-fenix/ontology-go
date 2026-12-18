@@ -709,9 +709,9 @@ func (rt *RemoteRuntime) call(ctx context.Context, ont *spec.CompiledOntology, r
 			Roles:      in.Actor.Roles,
 			Markings:   in.Actor.Markings,
 		},
-		Params:     in.Params,
-		Objects:    map[string]*wireObject{},
-		Lists:      map[string][]*wireObject{},
+		Params:  in.Params,
+		Objects: map[string]*wireObject{},
+		Lists:   map[string][]*wireObject{},
 	}
 	for name, o := range in.Objects {
 		req.Objects[name] = toWire(o)

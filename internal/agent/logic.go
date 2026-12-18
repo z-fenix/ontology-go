@@ -539,6 +539,8 @@ func (rt *Runtime) executeReadOnlyLogicTool(ctx context.Context, caller Caller, 
 		prop, _ := input["property"].(string)
 		u := fmt.Sprintf("%s/objects/%s/%s/timeseries/%s/points", base, ot, pk, prop)
 		return doReq(http.MethodGet, u, nil)
+	case "search_media_chunks":
+		return doReq(http.MethodPost, base+"/media-sets/search", input)
 	default:
 		return map[string]any{"error": "unsupported read-only tool " + toolName}, true
 	}
@@ -700,6 +702,24 @@ func readOnlyLogicToolDef(name string) (ToolDef, bool) {
 					"property":   map[string]any{"type": "string"},
 				},
 				"required": []string{"objectType", "pk", "property"},
+			},
+		}, true
+	case "search_media_chunks":
+		return ToolDef{
+			Name:        name,
+			Description: "Search governed Media Sets documents (PDF/Excel/CSV/Markdown) with traceable [filename · locator] citations under caller permissions (read-only).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query":         map[string]any{"type": "string"},
+					"mediaSetId":    map[string]any{"type": "string"},
+					"objectType":    map[string]any{"type": "string"},
+					"objectPk":      map[string]any{"type": "string"},
+					"mode":          map[string]any{"type": "string"},
+					"embeddingMode": map[string]any{"type": "string"},
+					"topK":          map[string]any{"type": "integer"},
+				},
+				"required": []string{"query"},
 			},
 		}, true
 	}
