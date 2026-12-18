@@ -314,7 +314,7 @@ func (b *builder) visCond(m *tableMeta, alias string) (string, error) {
 			return "FALSE", nil
 		}
 		if sc != "TRUE" {
-			conds = append(conds, sc)
+			conds = append(conds, "("+sc+")") // a scope may be a disjunction
 		}
 	}
 	if len(conds) == 0 {
@@ -323,50 +323,61 @@ func (b *builder) visCond(m *tableMeta, alias string) (string, error) {
 	return strings.Join(conds, " AND "), nil
 }
 
+// mandatoryCond is what every caller-facing read of a row must satisfy whatever the caller's OpenFGA
+// relations are: tenant, CBAC Markings and the object type's Restricted View.
+func (b *builder) mandatoryCond(m *tableMeta, alias string) (string, error) {
+	cond, err := b.tenantAndMarkingsCond(m, alias)
+	if err != nil || cond == "FALSE" {
+		return cond, err
+	}
+	if b.rvCompiler == nil || m.ot.RestrictedView == nil || len(m.ot.RestrictedView.Rules) == 0 {
+		return cond, nil
+	}
+	savedArgs := len(b.args)
+	rv, err := b.rvCompiler(m.ot, func(propName string) (string, *spec.Property, error) {
+		return b.propExpr(m, alias, propName)
+	}, b.raw)
+	if err != nil {
+		return "", err
+	}
+	switch rv {
+	case "FALSE":
+		b.args = b.args[:savedArgs]
+		return "FALSE", nil
+	case "", "TRUE":
+		return cond, nil
+	}
+	if cond == "TRUE" {
+		return "(" + rv + ")", nil
+	}
+	return cond + " AND (" + rv + ")", nil
+}
+
+// accessCond is mandatoryCond plus the caller's OpenFGA visibility.
 func (b *builder) accessCond(m *tableMeta, alias string) (string, error) {
 	savedArgs := len(b.args)
-	var conds []string
-	tmCond, err := b.tenantAndMarkingsCond(m, alias)
+	mandatory, err := b.mandatoryCond(m, alias)
 	if err != nil {
 		return "", err
 	}
-	if tmCond == "FALSE" {
+	if mandatory == "FALSE" {
 		b.args = b.args[:savedArgs]
 		return "FALSE", nil
 	}
-	if tmCond != "TRUE" {
-		conds = append(conds, tmCond)
-	}
-	vc, err := b.visCond(m, alias)
+	vis, err := b.visCond(m, alias)
 	if err != nil {
 		return "", err
 	}
-	if vc == "FALSE" {
+	switch {
+	case vis == "FALSE":
 		b.args = b.args[:savedArgs]
 		return "FALSE", nil
+	case vis == "TRUE":
+		return mandatory, nil
+	case mandatory == "TRUE":
+		return vis, nil
 	}
-	if vc != "TRUE" {
-		conds = append(conds, vc)
-	}
-	if b.rvCompiler != nil && m.ot != nil && m.ot.RestrictedView != nil && len(m.ot.RestrictedView.Rules) > 0 {
-		rvCond, rerr := b.rvCompiler(m.ot, func(propName string) (string, *spec.Property, error) {
-			return b.propExpr(m, alias, propName)
-		}, b.raw)
-		if rerr != nil {
-			return "", rerr
-		}
-		if rvCond == "FALSE" {
-			b.args = b.args[:savedArgs]
-			return "FALSE", nil
-		}
-		if rvCond != "" && rvCond != "TRUE" {
-			conds = append(conds, "("+rvCond+")")
-		}
-	}
-	if len(conds) == 0 {
-		return "TRUE", nil
-	}
-	return strings.Join(conds, " AND "), nil
+	return mandatory + " AND " + vis, nil
 }
 
 func (b *builder) scopeCond(m *tableMeta, alias string, sc RowScope) (string, error) {
@@ -786,10 +797,10 @@ func compileSearchSQL(ctx context.Context, ont *spec.CompiledOntology, typ strin
 		}
 		where = "(" + where + ") AND (" + sc + ")"
 	}
-	if tmCond, err := b.tenantAndMarkingsCond(m, "t0"); err != nil {
+	if mandatory, err := b.mandatoryCond(m, "t0"); err != nil {
 		return "", nil, nil, 0, err
-	} else if tmCond != "TRUE" {
-		where = "(" + where + ") AND (" + tmCond + ")"
+	} else if mandatory != "TRUE" {
+		where = "(" + where + ") AND (" + mandatory + ")"
 	}
 	if q.RestrictPKs == nil && q.Scope == nil {
 		if vc, err := b.visCond(m, "t0"); err != nil {
@@ -918,10 +929,10 @@ func compileAggregateSQL(ctx context.Context, ont *spec.CompiledOntology, typ st
 		}
 		where = "(" + where + ") AND (" + sc + ")"
 	}
-	if tmCond, err := b.tenantAndMarkingsCond(m, "t0"); err != nil {
+	if mandatory, err := b.mandatoryCond(m, "t0"); err != nil {
 		return "", nil, nil, nil, 0, err
-	} else if tmCond != "TRUE" {
-		where = "(" + where + ") AND (" + tmCond + ")"
+	} else if mandatory != "TRUE" {
+		where = "(" + where + ") AND (" + mandatory + ")"
 	}
 	if q.RestrictPKs == nil && q.Scope == nil {
 		if vc, err := b.visCond(m, "t0"); err != nil {

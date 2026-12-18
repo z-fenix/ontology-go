@@ -40,6 +40,14 @@ func (s stubHistoryStore) GetObjectAtTimestamp(_ context.Context, _ *spec.Compil
 	}, best, nil
 }
 
+// GetDeleted returns the state before the newest snapshot when that one is a deletion.
+func (s stubHistoryStore) GetDeleted(_ context.Context, _ *spec.CompiledOntology, refs []objstore.ObjectRef) (map[objstore.ObjectRef]*objstore.Object, error) {
+	if len(s.snaps) == 0 || s.snaps[0].Op != "DELETE" {
+		return nil, nil
+	}
+	return map[objstore.ObjectRef]*objstore.Object{refs[0]: {Ref: refs[0], Deleted: true, Props: s.snaps[0].BeforeProps}}, nil
+}
+
 type staticOntSource struct{ ont *spec.CompiledOntology }
 
 func (s staticOntSource) Active(context.Context) (*spec.CompiledOntology, error) { return s.ont, nil }

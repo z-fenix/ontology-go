@@ -100,7 +100,7 @@ func (s *Service) sqlVisibilityFor(ctx context.Context, c Caller, ont *spec.Comp
 	if ot.Authz == nil {
 		return visibility{strategy: VisibilityNone}
 	}
-	if s.Visible != nil && s.FGAModel != nil {
+	if s.Visible != nil && s.FGAModel != nil && !ot.IsVirtualTable() { // federated tables take key lists only
 		users, ok := callerUsers(c)
 		if !ok {
 			none := objstore.RowScope{None: true}

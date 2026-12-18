@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/acme/ontology/internal/auth"
@@ -70,8 +71,9 @@ func (h *Handler) simulateRestrictedView(w http.ResponseWriter, r *http.Request)
 }
 
 // SimulateRestrictedView compiles ot's Restricted View (or an optional ad-hoc customPolicy) for
-// req.Actor and evaluates it against up to 200 live rows in the active tenant.
-// Restricted to platform administrators (sys_admin / platform_admin) or callers simulating themselves.
+// req.Actor and evaluates it against up to 200 live rows in the active tenant. Platform administrators
+// (sys_admin / platform_admin) may try any actor and policy. Everyone else sees how the published policy treats
+// themselves, on rows they can read anyway. Rows are redacted for the caller in both cases.
 func (s *Service) SimulateRestrictedView(ctx context.Context, c Caller, req RestrictedViewSimulateRequest) (*RestrictedViewSimulateResult, error) {
 	ctx = tenant.WithOrg(ctx, c.OrgID)
 	ont, err := s.ontology(ctx, req.OntologyVersion)
@@ -84,18 +86,18 @@ func (s *Service) SimulateRestrictedView(ctx context.Context, c Caller, req Rest
 		return nil, err
 	}
 
+	isAdmin := auth.IsPlatformAdmin(auth.Principal{ID: c.ID, Groups: c.Groups, Roles: c.Roles})
+	self := c.ActorContext()
 	simActor := req.Actor
-	if strings.TrimSpace(simActor.ID) == "" {
-		simActor = c.ActorContext()
+	if strings.TrimSpace(simActor.ID) == "" || reflect.DeepEqual(simActor, authz.ActorContext{ID: self.ID}) {
+		simActor = self
 	}
 	if simActor.OrgID == "" {
 		simActor.OrgID = c.OrgID
 	}
-
-	isAdmin := auth.IsPlatformAdmin(auth.Principal{ID: c.ID, Groups: c.Groups, Roles: c.Roles})
-	if !isAdmin && simActor.ID != c.ID {
+	if !isAdmin && (req.CustomPolicy != nil || !reflect.DeepEqual(simActor, self)) {
 		return nil, apperr.New(http.StatusForbidden, "PERMISSION_DENIED",
-			"simulating Restricted Views for another actor requires platform_admin privileges")
+			"simulating another actor, other attributes or a custom Restricted View policy requires platform_admin privileges")
 	}
 
 	effectiveOT := ot
@@ -149,41 +151,57 @@ func (s *Service) SimulateRestrictedView(ctx context.Context, c Caller, req Rest
 		limit = 10
 	}
 
-	// Load up to 200 live rows of this object type (tenant-scoped; no RestrictedView hook on this admin inspection scan).
+	// Load up to 200 live rows of this object type (tenant-scoped; the policy under test is applied below).
 	if s.Store != nil && ot.HasMaterializedTable() {
 		scanCtx := objstore.WithCallerMarkings(tenant.WithOrg(ctx, c.OrgID), c.Markings)
 		objs, _, serr := s.Store.Search(scanCtx, ont, ot.APIName, objstore.SearchQuery{Limit: 200})
-		if serr == nil {
-			out.TotalEvaluated = len(objs)
-			for _, o := range objs {
-				allowed, _, _, merr := authz.MatchRestrictedView(effectiveOT, simActor, o.Props)
-				if merr != nil {
+		if serr != nil {
+			return nil, queryErr(serr)
+		}
+		var visible, hidden []*objstore.Object
+		for _, o := range objs {
+			if !isAdmin {
+				if ok, err := s.visibleObject(ctx, c, ot, o); err != nil {
+					return nil, err
+				} else if !ok {
 					continue
 				}
-				title := ""
-				if ot.TitleProperty != "" {
-					if tv, ok := o.Props[ot.TitleProperty]; ok && tv != nil {
-						title = fmt.Sprint(tv)
-					}
-				}
-				row := RestrictedViewSampleRow{
-					PK:         o.Ref.PK,
-					Title:      title,
-					Properties: o.Props,
-				}
-				if allowed {
-					out.VisibleCount++
-					if len(out.SampleVisible) < limit {
-						out.SampleVisible = append(out.SampleVisible, row)
-					}
-				} else {
-					out.HiddenCount++
-					if isAdmin && len(out.SampleHidden) < limit {
-						out.SampleHidden = append(out.SampleHidden, row)
-					}
-				}
 			}
+			allowed, _, _, merr := authz.MatchRestrictedView(effectiveOT, simActor, o.Props)
+			if merr != nil {
+				return nil, apperr.BadRequest("INVALID_RESTRICTED_VIEW", "%v", merr)
+			}
+			if allowed {
+				visible = append(visible, o)
+			} else {
+				hidden = append(hidden, o)
+			}
+		}
+		out.VisibleCount, out.HiddenCount = len(visible), len(hidden)
+		out.TotalEvaluated = len(visible) + len(hidden)
+		if out.SampleVisible, err = s.sampleRows(ctx, c, ont, visible, limit); err != nil {
+			return nil, err
+		}
+		if out.SampleHidden, err = s.sampleRows(ctx, c, ont, hidden, limit); err != nil {
+			return nil, err
 		}
 	}
 	return out, nil
+}
+
+// sampleRows renders the first limit objects as c may read them.
+func (s *Service) sampleRows(ctx context.Context, c Caller, ont *spec.CompiledOntology, objs []*objstore.Object, limit int) ([]RestrictedViewSampleRow, error) {
+	views, err := s.views(ctx, c, ont, objs[:min(limit, len(objs))])
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]RestrictedViewSampleRow, 0, len(views))
+	for _, v := range views {
+		row := RestrictedViewSampleRow{PK: v.PK, Properties: v.Properties}
+		if ot := ont.ObjectTypes[v.Type]; ot.TitleProperty != "" && v.Properties[ot.TitleProperty] != nil {
+			row.Title = fmt.Sprint(v.Properties[ot.TitleProperty])
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
 }

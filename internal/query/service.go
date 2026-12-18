@@ -246,23 +246,33 @@ func (s *Service) visible(ctx context.Context, c Caller, ot *spec.ObjectType, pk
 	return check(c.OnBehalfOf)
 }
 
+// permitted applies the rules that hold whatever the caller's OpenFGA relations are: CBAC Markings (schema
+// and instance, all required) and the Restricted View. SQL stores apply them in the query as well.
+func (s *Service) permitted(c Caller, ot *spec.ObjectType, o *objstore.Object) (bool, error) {
+	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) || !authz.SatisfiesMarkings(c.Markings, o.Markings) {
+		return false, nil
+	}
+	return inRestrictedView(c, ot, o.Props)
+}
+
+func inRestrictedView(c Caller, ot *spec.ObjectType, props map[string]any) (bool, error) {
+	if !hasRestrictedView(ot) {
+		return true, nil
+	}
+	ok, _, _, err := authz.MatchRestrictedView(ot, c.ActorContext(), props)
+	if err != nil {
+		return false, apperr.New(http.StatusInternalServerError, "RESTRICTED_VIEW_ERROR", "restrictedView evaluation failed").Wrap(err)
+	}
+	return ok, nil
+}
+
+func hasRestrictedView(ot *spec.ObjectType) bool {
+	return ot.RestrictedView != nil && len(ot.RestrictedView.Rules) > 0
+}
+
 func (s *Service) visibleObject(ctx context.Context, c Caller, ot *spec.ObjectType, o *objstore.Object) (bool, error) {
-	// Mandatory CBAC Markings check (AND across schema + instance markings).
-	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
-		return false, nil
-	}
-	if o != nil && !authz.SatisfiesMarkings(c.Markings, o.Markings) {
-		return false, nil
-	}
-	// Declarative Restricted View ABAC check (strictly intersected via AND).
-	if o != nil && ot.RestrictedView != nil && len(ot.RestrictedView.Rules) > 0 {
-		ok, _, _, err := authz.MatchRestrictedView(ot, c.ActorContext(), o.Props)
-		if err != nil {
-			return false, apperr.New(http.StatusInternalServerError, "RESTRICTED_VIEW_ERROR", "restrictedView evaluation failed").Wrap(err)
-		}
-		if !ok {
-			return false, nil
-		}
+	if ok, err := s.permitted(c, ot, o); err != nil || !ok {
+		return false, err
 	}
 	if ot.IsVirtual() && ot.Virtual.Kind == spec.VirtualActionLog {
 		if s.isAuditor(c) {
@@ -670,7 +680,9 @@ func (s *Service) Links(ctx context.Context, c Caller, version *int64, typ, pk, 
 	var keep []*objstore.Object
 	for _, o := range objs {
 		ot := ont.ObjectTypes[o.Ref.Type]
-		if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) || !authz.SatisfiesMarkings(c.Markings, o.Markings) {
+		if ok, perr := s.permitted(c, ot, o); perr != nil {
+			return nil, perr
+		} else if !ok {
 			continue
 		}
 		vis, seen := byType[o.Ref.Type]
@@ -873,7 +885,11 @@ func (s *Service) searchPushdown(ctx context.Context, c Caller, ont *spec.Compil
 	}
 	filtered := make([]*objstore.Object, 0, len(objs))
 	for _, o := range objs {
-		if authz.SatisfiesMarkings(c.Markings, o.Markings) {
+		ok, err := s.permitted(c, ot, o)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
 			filtered = append(filtered, o)
 		}
 	}
@@ -943,6 +959,9 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 	}
 	q := objstore.AggQuery{Where: req.Where, GroupBy: req.GroupBy, Metrics: req.Metrics, Limit: req.Limit, Vis: visMap}
 	vis := s.sqlVisibilityFor(ctx, c, ont, ot)
+	if hasRestrictedView(ot) && !s.pushesRestrictedViews(ctx, ot) {
+		vis = visibility{strategy: VisibilityPerObject} // only the rows themselves tell which ones count
+	}
 	metrics.CountQueryVisibility("aggregate", vis.strategy)
 	switch vis.strategy {
 	case VisibilityNone:
@@ -996,6 +1015,13 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 		rows = []objstore.AggRow{}
 	}
 	return &AggregateResult{Groups: rows, Truncated: more, OntologyVersion: ont.Version, Visibility: vis.strategy}, nil
+}
+
+// pushesRestrictedViews reports whether ot's store applies Restricted Views while aggregating. Federated
+// tables and in-memory stores do not.
+func (s *Service) pushesRestrictedViews(ctx context.Context, ot *spec.ObjectType) bool {
+	_, ok := s.storeForObjectType(ctx, ot).(SetStore)
+	return ok
 }
 
 func (s *Service) virtualExec() *VirtualTableExecutor {
