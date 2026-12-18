@@ -276,6 +276,8 @@
         mfaConfirmBtn: "验证并启用 MFA",
         mfaEnabledMsg: "TOTP MFA 已启用！请妥善保存一次性恢复码：",
         mfaReauthTitle: "停用前请再次验证身份",
+        mfaEnrollRequiredMsg: "所在组织要求启用双因素认证。请用验证器 App 添加以下密钥，再输入 6 位验证码完成登录。",
+        mfaContinue: "我已保存恢复码，继续",
         identityTitle: "关联外部身份源",
         identityHint: "关联后可用外部账号登录此账号。关联前需再次输入本地密码。",
         identityLinked: "已关联",
@@ -374,6 +376,8 @@
         mfaConfirmBtn: "Verify & Enable MFA",
         mfaEnabledMsg: "TOTP MFA enabled! Save your one-time recovery codes securely: ",
         mfaReauthTitle: "Confirm it is you before disabling",
+        mfaEnrollRequiredMsg: "Your organization requires two-factor authentication. Add this key to your authenticator app, then enter its 6-digit code to finish signing in.",
+        mfaContinue: "I saved the recovery codes, continue",
         identityTitle: "Linked Identity Providers",
         identityHint: "A linked external account can sign in to this account. Enter your local password again to link one.",
         identityLinked: "Linked",
@@ -461,6 +465,7 @@
       if (!resp.ok) {
         const msg = data.message || data.error_description || text || ("HTTP " + resp.status);
         const err = new Error(msg);
+        err.data = data;
         err.code = data.errorCode || data.error || ("HTTP_" + resp.status);
         throw err;
       }
@@ -591,6 +596,38 @@
       const msgEl = document.getElementById("msg");
       const showMsg = (text, cls = "") => { msgEl.textContent = text; msgEl.className = "alert " + cls; };
 
+      // The organization requires a second factor and this account has none yet: enroll, then finish signing in.
+      async function enrollRequired(ticket) {
+        const data = await api("/api/v1/iam/auth/mfa/enroll", { method: "POST", body: { enrollmentTicket: ticket } });
+        const form = document.getElementById("loginForm");
+        form.innerHTML = `
+          <div class="sub">${esc(t("mfaSecretLabel"))}<code>${esc(data.secret)}</code></div>
+          <div class="sub" style="margin-top:6px">URI: <code>${esc(data.otpauthUrl)}</code></div>
+          <label>${esc(t("mfaVerifyLabel"))}</label>
+          <input id="requiredCode" placeholder="123456" autocomplete="one-time-code" required />
+          <button type="submit" class="btn full">${esc(t("mfaConfirmBtn"))}</button>`;
+        showMsg(t("mfaEnrollRequiredMsg"), "warn");
+        form.onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            const done = await api("/api/v1/iam/auth/mfa/confirm", { method: "POST", body: { enrollmentTicket: ticket, code: document.getElementById("requiredCode").value.trim() } });
+            showMsg(t("mfaEnabledMsg") + (done.recoveryCodes || []).join(" , "), "ok");
+            form.innerHTML = `<button type="submit" class="btn full">${esc(t("mfaContinue"))}</button>`;
+            form.onsubmit = (ev) => { ev.preventDefault(); afterLoginRedirect(); };
+          } catch (err) { showMsg(err.message); }
+        };
+      }
+      async function signInFailed(err) {
+        if (err.code === "MFA_REQUIRED") {
+          document.getElementById("mfaBox").classList.remove("hidden");
+          showMsg(t("mfaRequiredMsg"), "warn");
+        } else if (err.code === "MFA_ENROLLMENT_REQUIRED" && err.data.enrollmentTicket) {
+          try { await enrollRequired(err.data.enrollmentTicket); } catch (e) { showMsg(e.message); }
+        } else {
+          showMsg(err.message);
+        }
+      }
+
       document.getElementById("loginForm").onsubmit = async (e) => {
         e.preventDefault();
         msgEl.className = "alert hidden";
@@ -604,14 +641,7 @@
             }
           });
           afterLoginRedirect();
-        } catch (err) {
-          if (err.code === "MFA_REQUIRED") {
-            document.getElementById("mfaBox").classList.remove("hidden");
-            showMsg(t("mfaRequiredMsg"), "warn");
-          } else {
-            showMsg(err.message);
-          }
-        }
+        } catch (err) { await signInFailed(err); }
       };
 
       const ldapBtn = document.getElementById("ldapBtn");
@@ -623,11 +653,12 @@
               body: {
                 providerId: ldapProviders[0].id,
                 username: document.getElementById("username").value.trim(),
-                password: document.getElementById("password").value
+                password: document.getElementById("password").value,
+                mfaCode: document.getElementById("mfaCode").value.trim()
               }
             });
             afterLoginRedirect();
-          } catch (err) { showMsg(err.message); }
+          } catch (err) { await signInFailed(err); }
         };
       }
 

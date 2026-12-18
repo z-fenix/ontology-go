@@ -36,8 +36,14 @@ func authorizationRequestDigest(q url.Values) string {
 }
 
 func (s *Service) sealConsent(sessionID string, q url.Values) (string, error) {
-	raw, err := json.Marshal(consentTicket{Purpose: consentPurpose, Session: SHA256Hex(sessionID),
+	return s.seal(consentTicket{Purpose: consentPurpose, Session: SHA256Hex(sessionID),
 		Request: authorizationRequestDigest(q), Expires: time.Now().Add(consentTicketTTL).Unix()})
+}
+
+// seal encrypts and authenticates a short-lived ticket with the service master key, so every replica can
+// check it and nobody else can make one.
+func (s *Service) seal(ticket any) (string, error) {
+	raw, err := json.Marshal(ticket)
 	if err != nil {
 		return "", err
 	}
@@ -48,17 +54,18 @@ func (s *Service) sealConsent(sessionID string, q url.Values) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 
-func (s *Service) consentGiven(sessionID string, q url.Values) bool {
-	sealed, err := base64.RawURLEncoding.DecodeString(q.Get("consent"))
-	if err != nil || len(sealed) == 0 || sessionID == "" {
+func (s *Service) unseal(token string, ticket any) bool {
+	sealed, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil || len(sealed) == 0 {
 		return false
 	}
 	raw, err := s.Box.Decrypt(sealed)
-	if err != nil {
-		return false
-	}
+	return err == nil && json.Unmarshal(raw, ticket) == nil
+}
+
+func (s *Service) consentGiven(sessionID string, q url.Values) bool {
 	var t consentTicket
-	return json.Unmarshal(raw, &t) == nil && t.Purpose == consentPurpose && time.Now().Unix() < t.Expires &&
+	return sessionID != "" && s.unseal(q.Get("consent"), &t) && t.Purpose == consentPurpose && time.Now().Unix() < t.Expires &&
 		t.Session == SHA256Hex(sessionID) && t.Request == authorizationRequestDigest(q)
 }
 

@@ -359,6 +359,13 @@ var (
 	ErrNoLocalCredentials = errors.New("the account has no local password; ask an administrator")
 )
 
+// Credential checks, as recorded in the audit log.
+const (
+	actionLogin          = "auth.login"
+	actionReauthenticate = "auth.reauthenticate"
+	actionDirectoryLogin = "auth.ldap_login"
+)
+
 // AuthenticateUser verifies password (with lockout protection) and TOTP/recovery MFA if enabled.
 func (s *Service) AuthenticateUser(ctx context.Context, username, password, mfaCode, ip, ua string) (*ResolvedIdentity, error) {
 	u, err := s.Store.GetUserByUsername(ctx, strings.TrimSpace(username))
@@ -366,7 +373,7 @@ func (s *Service) AuthenticateUser(ctx context.Context, username, password, mfaC
 		s.audit(ctx, "", username, "auth.login", "user", username, "FAILED", ip, ua, map[string]any{"reason": "not_found"})
 		return nil, ErrInvalidCredentials
 	}
-	if err := s.verifyCredentials(ctx, u, password, mfaCode, "auth.login", ip, ua); err != nil {
+	if err := s.verifyCredentials(ctx, u, password, mfaCode, actionLogin, ip, ua); err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
@@ -386,7 +393,7 @@ func (s *Service) Reauthenticate(ctx context.Context, userID, password, mfaCode,
 	if u.PasswordHash == "" && !u.MFAEnabled {
 		return ErrNoLocalCredentials
 	}
-	return s.verifyCredentials(ctx, u, password, mfaCode, "auth.reauthenticate", ip, ua)
+	return s.verifyCredentials(ctx, u, password, mfaCode, actionReauthenticate, ip, ua)
 }
 
 // verifyCredentials checks status, lockout, password and second factor of u, counting failures towards the
@@ -407,8 +414,7 @@ func (s *Service) verifyCredentials(ctx context.Context, u *User, password, mfaC
 		pol = org.PasswordPolicy
 	}
 
-	passwordOptional := action == "auth.reauthenticate" && u.PasswordHash == ""
-	if !passwordOptional && !VerifyPassword(password, u.PasswordHash) {
+	fail := func(event string) {
 		u.FailedLoginCount++
 		maxFail := pol.MaxFailedAttempts
 		if maxFail <= 0 {
@@ -424,7 +430,14 @@ func (s *Service) verifyCredentials(ctx context.Context, u *User, password, mfaC
 			u.Status = UserStatusLocked
 		}
 		_ = s.Store.UpsertUser(ctx, u)
-		s.audit(ctx, u.OrgID, u.Username, action, "user", u.ID, "FAILED", ip, ua, map[string]any{"failedCount": u.FailedLoginCount})
+		s.audit(ctx, u.OrgID, u.Username, event, "user", u.ID, "FAILED", ip, ua, map[string]any{"failedCount": u.FailedLoginCount})
+	}
+
+	// A directory login has verified the password already; an account without a local password proves itself
+	// with the second factor alone.
+	passwordOptional := action == actionDirectoryLogin || (action == actionReauthenticate && u.PasswordHash == "")
+	if !passwordOptional && !VerifyPassword(password, u.PasswordHash) {
+		fail(action)
 		return ErrInvalidCredentials
 	}
 
@@ -433,9 +446,15 @@ func (s *Service) verifyCredentials(ctx context.Context, u *User, password, mfaC
 			return ErrMFARequired
 		}
 		if !s.verifySecondFactor(u, mfaCode) {
-			s.audit(ctx, u.OrgID, u.Username, "auth.mfa", "user", u.ID, "FAILED", ip, ua, nil)
+			fail("auth.mfa")
 			return ErrInvalidMFA
 		}
+	} else if org != nil && org.MFARequired && action != actionReauthenticate {
+		ticket, err := s.sealMFAEnrollment(u)
+		if err != nil {
+			return err
+		}
+		return &MFAEnrollmentRequiredError{Ticket: ticket}
 	}
 
 	u.FailedLoginCount = 0
@@ -1013,9 +1032,9 @@ func (s *Service) IsPlatformAdmin(ctx context.Context, res *ResolvedIdentity) bo
 // ---------- Default Seed Bootstrap ----------
 
 // demoLoginAllowed reports whether accounts of org may be used without a password. The deployment
-// switch and the organization switch must both be on.
+// switch and the organization switch must both be on, and the organization must not require a second factor.
 func (s *Service) demoLoginAllowed(org *Organization) bool {
-	return s.DemoEnabled && org != nil && org.DemoLoginEnabled
+	return s.DemoEnabled && org != nil && org.DemoLoginEnabled && !org.MFARequired
 }
 
 // builtinRoles returns the RBAC roles every default organization has (synced to OpenFGA role:<name>#assignee).

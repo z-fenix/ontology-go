@@ -99,6 +99,8 @@ var errorCatalog = map[string]localizedErr{
 	"ROLLBACK_INCOMPATIBLE":           {zh: "目标历史版本与当前物理表结构不兼容，无法回滚", en: "Target version is incompatible with the current physical schema"},
 	"INVALID_CREDENTIALS":             {zh: "用户名或密码不正确", en: "Invalid username or password"},
 	"MFA_REQUIRED":                    {zh: "当前账号已开启多因素认证，请输入动态验证码", en: "Multi-factor authentication code is required"},
+	"MFA_ENROLLMENT_REQUIRED":         {zh: "组织要求启用多因素认证，请先绑定动态验证码", en: "Your organization requires two-factor authentication; enroll to continue"},
+	"MFA_ALREADY_ENABLED":             {zh: "已启用多因素认证，更换前请先停用", en: "Two-factor authentication is already enabled; disable it first to replace it"},
 	"INVALID_MFA_CODE":                {zh: "6 位 TOTP 验证码或恢复码校验失败", en: "6-digit TOTP verification failed"},
 	"ACCOUNT_LOCKED":                  {zh: "账号已锁定，请联系管理员解锁", en: "Account is locked; contact an administrator"},
 	"ACCOUNT_DISABLED":                {zh: "账号已停用，无法登录", en: "Account is disabled"},

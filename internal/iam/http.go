@@ -71,6 +71,8 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/public/config", h.handlePublicConfig)
 		r.Post("/auth/login", h.handleSessionLogin)
 		r.Post("/auth/ldap-login", h.handleLDAPLogin)
+		r.Post("/auth/mfa/enroll", h.handleRequiredMFAEnroll)
+		r.Post("/auth/mfa/confirm", h.handleRequiredMFAConfirm)
 		r.Post("/auth/demo-login", h.handleDemoLogin)
 		r.Post("/auth/logout", h.handleLogout)
 
@@ -306,15 +308,44 @@ func (h *Handler) setBrowserSessionCookie(w http.ResponseWriter, r *http.Request
 	if err := h.Svc.Store.CreateSession(r.Context(), sess); err != nil {
 		return "", err
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     ssoCookieName,
-		Value:    sess.ID,
-		Path:     "/",
-		MaxAge:   int(ttl.Seconds()),
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-	})
+	http.SetCookie(w, h.sessionCookie(r, sess.ID, int(ttl.Seconds())))
 	return sess.ID, nil
+}
+
+// sessionCookie builds the browser session cookie. It is marked Secure whenever browsers reach the service
+// over HTTPS; a plain-HTTP development issuer would otherwise lose its cookie.
+func (h *Handler) sessionCookie(r *http.Request, value string, maxAge int) *http.Cookie {
+	return &http.Cookie{
+		Name:     ssoCookieName,
+		Value:    value,
+		Path:     "/",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   strings.HasPrefix(h.issuerFor(r), "https://") || r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
+		SameSite: http.SameSiteLaxMode,
+	}
+}
+
+// writeSignInErr answers a failed password or directory login and reports whether it knew the error.
+func writeSignInErr(w http.ResponseWriter, err error) bool {
+	var enroll *MFAEnrollmentRequiredError
+	switch {
+	case errors.As(err, &enroll):
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"errorCode": "MFA_ENROLLMENT_REQUIRED", "message": err.Error(), "enrollmentTicket": enroll.Ticket})
+	case errors.Is(err, ErrMFARequired):
+		writeErr(w, http.StatusUnauthorized, "MFA_REQUIRED", err.Error())
+	case errors.Is(err, ErrInvalidMFA):
+		writeErr(w, http.StatusUnauthorized, "INVALID_MFA_CODE", err.Error())
+	case errors.Is(err, ErrAccountLocked):
+		writeErr(w, http.StatusLocked, "ACCOUNT_LOCKED", err.Error())
+	case errors.Is(err, ErrAccountDisabled):
+		writeErr(w, http.StatusForbidden, "ACCOUNT_DISABLED", err.Error())
+	case errors.Is(err, ErrFederationLinkRequired):
+		writeErr(w, http.StatusConflict, "FEDERATION_LINK_REQUIRED", err.Error())
+	default:
+		return false
+	}
+	return true
 }
 
 // ---------- Public Auth & Hosted SSO Endpoints ----------
@@ -397,19 +428,9 @@ func (h *Handler) handleSessionLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.Svc.AuthenticateUser(r.Context(), req.Username, req.Password, req.MFACode, clientIP(r), r.UserAgent())
 	if err != nil {
-		if errors.Is(err, ErrMFARequired) {
-			writeErr(w, http.StatusUnauthorized, "MFA_REQUIRED", err.Error())
-			return
+		if !writeSignInErr(w, err) {
+			writeErr(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", err.Error())
 		}
-		if errors.Is(err, ErrAccountLocked) {
-			writeErr(w, http.StatusLocked, "ACCOUNT_LOCKED", err.Error())
-			return
-		}
-		if errors.Is(err, ErrAccountDisabled) {
-			writeErr(w, http.StatusForbidden, "ACCOUNT_DISABLED", err.Error())
-			return
-		}
-		writeErr(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", err.Error())
 		return
 	}
 	if _, err := h.setBrowserSessionCookie(w, r, res, ""); err != nil {
@@ -434,18 +455,17 @@ func (h *Handler) handleLDAPLogin(w http.ResponseWriter, r *http.Request) {
 		ProviderID string `json:"providerId"`
 		Username   string `json:"username"`
 		Password   string `json:"password"`
+		MFACode    string `json:"mfaCode"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return
 	}
-	res, err := h.Svc.AuthenticateLDAP(r.Context(), req.ProviderID, req.Username, req.Password, clientIP(r), r.UserAgent())
-	if errors.Is(err, ErrFederationLinkRequired) {
-		writeErr(w, http.StatusConflict, "FEDERATION_LINK_REQUIRED", err.Error())
-		return
-	}
+	res, err := h.Svc.AuthenticateLDAP(r.Context(), req.ProviderID, req.Username, req.Password, req.MFACode, clientIP(r), r.UserAgent())
 	if err != nil {
-		writeErr(w, http.StatusUnauthorized, "LDAP_AUTH_FAILED", err.Error())
+		if !writeSignInErr(w, err) {
+			writeErr(w, http.StatusUnauthorized, "LDAP_AUTH_FAILED", err.Error())
+		}
 		return
 	}
 	_, _ = h.setBrowserSessionCookie(w, r, res, "")
@@ -666,81 +686,6 @@ func (h *Handler) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	h.Svc.audit(r.Context(), u.OrgID, u.Username, "account.password_change", "user", u.ID, "SUCCESS", clientIP(r), r.UserAgent(), nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "UPDATED"})
-}
-
-func (h *Handler) handleMFAEnroll(w http.ResponseWriter, r *http.Request) {
-	cc := callerFrom(r.Context())
-	u, err := h.Svc.Store.GetUser(r.Context(), cc.Identity.User.ID)
-	if err != nil {
-		writeErr(w, http.StatusNotFound, "USER_NOT_FOUND", err.Error())
-		return
-	}
-	secret, otpURL, err := GenerateTOTP("Ontology-IAM", firstNonEmpty(u.Email, u.Username))
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "TOTP_ERROR", err.Error())
-		return
-	}
-	enc, err := h.Svc.Box.Encrypt([]byte(secret))
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "ENCRYPT_ERROR", err.Error())
-		return
-	}
-	u.MFASecretEnc = enc
-	if err := h.Svc.Store.UpsertUser(r.Context(), u); err != nil {
-		writeErr(w, http.StatusInternalServerError, "SAVE_ERROR", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"secret":     secret,
-		"otpauthUrl": otpURL,
-		"issuer":     "Ontology-IAM",
-		"account":    firstNonEmpty(u.Email, u.Username),
-	})
-}
-
-func (h *Handler) handleMFAConfirm(w http.ResponseWriter, r *http.Request) {
-	cc := callerFrom(r.Context())
-	var req struct {
-		Code string `json:"code"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
-		return
-	}
-	u, err := h.Svc.Store.GetUser(r.Context(), cc.Identity.User.ID)
-	if err != nil || len(u.MFASecretEnc) == 0 {
-		writeErr(w, http.StatusBadRequest, "MFA_NOT_ENROLLED", "call /account/mfa/enroll first")
-		return
-	}
-	sec, err := h.Svc.Box.Decrypt(u.MFASecretEnc)
-	if err != nil || !ValidateTOTP(req.Code, string(sec)) {
-		writeErr(w, http.StatusBadRequest, "INVALID_MFA_CODE", "6-digit TOTP verification failed")
-		return
-	}
-	plainCodes, hashes := GenerateRecoveryCodes(6)
-	u.MFAEnabled = true
-	u.MFARecoveryHashes = hashes
-	if err := h.Svc.Store.UpsertUser(r.Context(), u); err != nil {
-		writeErr(w, http.StatusInternalServerError, "SAVE_ERROR", err.Error())
-		return
-	}
-	h.Svc.audit(r.Context(), u.OrgID, u.Username, "account.mfa_enable", "user", u.ID, "SUCCESS", clientIP(r), r.UserAgent(), nil)
-	writeJSON(w, http.StatusOK, map[string]any{"mfaEnabled": true, "recoveryCodes": plainCodes})
-}
-
-func (h *Handler) handleMFADisable(w http.ResponseWriter, r *http.Request) {
-	cc := callerFrom(r.Context())
-	u, err := h.Svc.Store.GetUser(r.Context(), cc.Identity.User.ID)
-	if err != nil {
-		writeErr(w, http.StatusNotFound, "USER_NOT_FOUND", err.Error())
-		return
-	}
-	u.MFAEnabled = false
-	u.MFASecretEnc = nil
-	u.MFARecoveryHashes = nil
-	_ = h.Svc.Store.UpsertUser(r.Context(), u)
-	h.Svc.audit(r.Context(), u.OrgID, u.Username, "account.mfa_disable", "user", u.ID, "SUCCESS", clientIP(r), r.UserAgent(), nil)
-	writeJSON(w, http.StatusOK, map[string]any{"mfaEnabled": false})
 }
 
 func (h *Handler) handleListMySessions(w http.ResponseWriter, r *http.Request) {

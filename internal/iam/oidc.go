@@ -102,14 +102,7 @@ func (h *Handler) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		nq := nextURL.Query()
 		if prompt == "login" {
 			nq.Del("prompt")
-			http.SetCookie(w, &http.Cookie{
-				Name:     ssoCookieName,
-				Value:    "",
-				Path:     "/",
-				MaxAge:   -1,
-				HttpOnly: true,
-				SameSite: http.SameSiteLaxMode,
-			})
+			http.SetCookie(w, h.sessionCookie(r, "", -1))
 		}
 		nextURL.RawQuery = nq.Encode()
 		loginURL := "/login?return_to=" + url.QueryEscape(nextURL.RequestURI())
@@ -583,14 +576,7 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 			h.Svc.audit(r.Context(), sess.OrgID, sess.Username, "auth.logout", "session", sess.ID, "SUCCESS", clientIP(r), r.UserAgent(), nil)
 		}
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     ssoCookieName,
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-	})
+	http.SetCookie(w, h.sessionCookie(r, "", -1))
 	postLogout := strings.TrimSpace(r.URL.Query().Get("post_logout_redirect_uri"))
 	if postLogout != "" {
 		// Validate post_logout_redirect_uri against registered applications to prevent open redirect.

@@ -167,12 +167,28 @@ func (s *Service) FederationCallback(ctx context.Context, providerID, code, stat
 }
 
 // AuthenticateLDAP authenticates username/password against an enabled LDAP/AD provider using go-ldap/ldap/v3.
-func (s *Service) AuthenticateLDAP(ctx context.Context, providerID, username, password, ip, ua string) (*ResolvedIdentity, error) {
+// The directory password replaces the local one; a second factor of the account still applies.
+func (s *Service) AuthenticateLDAP(ctx context.Context, providerID, username, password, mfaCode, ip, ua string) (*ResolvedIdentity, error) {
 	idp, dn, profile, err := s.bindLDAPUser(ctx, providerID, username, password, ip, ua)
 	if err != nil {
 		return nil, err
 	}
-	return s.resolveFederatedUser(ctx, idp, dn, profile, ip, ua)
+	return s.completeDirectoryLogin(ctx, idp, dn, profile, mfaCode, ip, ua)
+}
+
+func (s *Service) completeDirectoryLogin(ctx context.Context, idp *IdentityProvider, dn string, profile map[string]any, mfaCode, ip, ua string) (*ResolvedIdentity, error) {
+	res, err := s.resolveFederatedUser(ctx, idp, dn, profile, ip, ua)
+	if err != nil {
+		return nil, err
+	}
+	u, err := s.Store.GetUser(ctx, res.User.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.verifyCredentials(ctx, u, "", mfaCode, actionDirectoryLogin, ip, ua); err != nil {
+		return nil, err
+	}
+	return res, nil
 }
 
 // bindLDAPUser verifies directory credentials and returns the entry's DN and profile.
