@@ -37,6 +37,7 @@ import (
 	"github.com/acme/ontology/internal/platform/obs/obstemporal"
 	"github.com/acme/ontology/internal/runtimeclient"
 	"github.com/acme/ontology/internal/secrets"
+	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
 )
 
@@ -74,6 +75,10 @@ func main() {
 		os.Exit(1)
 	}
 	defer pool.Close()
+	if err := tenant.CheckStrictRLS(ctx, pool); err != nil {
+		slog.Error("database roles", "err", err)
+		os.Exit(1)
+	}
 
 	pgConnect := func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }
 	omsToken := os.Getenv("ONTO_OMS_TOKEN") // service token for reading metadata from OMS

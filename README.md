@@ -163,7 +163,7 @@ make run-oms              # 本地启动 OMS（读 ONTO_DB_DSN）
 发布（ontoctl 把源文件 POST 给 OMS，服务端重新编译校验）：
 ```bash
 curl -s -X POST localhost:8080/api/v1/ontologies/mro/versions \
-  -H 'X-Actor: me@acme' \
+  -H 'X-Actor: me@acme' -H 'X-Actor-Groups: sys_admin' \
   -d "{\"gitCommit\":\"$(git rev-parse HEAD)\",\"files\":[{\"path\":\"ontology.yaml\",\"content\":\"...\"}]}"
 ```
 
@@ -284,7 +284,7 @@ make publish-example              # 终端 2：发布 examples/ontology
 | `--oms` | `ONTO_OMS_URL` | OMS 地址，必填 |
 | `--git-commit` | `GITHUB_SHA` | 记录到版本上的提交号；`--dry-run` 时可省略 |
 | — | `ONTO_TOKEN` | 作为 `Authorization: Bearer` 发送（为后续 OIDC 预留） |
-| `--actor` | `ONTO_ACTOR` | 开发环境 OMS 用 `X-Actor` 识别发布者 |
+| `--actor` | `ONTO_ACTOR` | 开发环境 OMS 用 `X-Actor` 识别发布者；发布还需要 `ONTO_ACTOR_GROUPS=sys_admin` |
 | `--allow-constraint-tightening` | — | 不因收紧约束而拒绝 |
 | `--format text\|json` | — | json 便于 CI 解析 |
 | `--timeout` | — | 默认 2 分钟（发布要执行 DDL） |
@@ -325,7 +325,7 @@ OMS 和 Action Service 现在都通过 `internal/auth` 认证调用方，只依�
 | `ONTO_OIDC_ISSUER` / `ONTO_OIDC_AUDIENCE` | 两个服务 | 生产环境必填；audience 可以用逗号分隔多个 |
 | `ONTO_OIDC_GROUPS_CLAIM` / `ONTO_OIDC_KIND_CLAIM` | 两个服务 | 默认 `groups` / `actor_kind` |
 | `ONTO_AUTH_DEV_HEADERS=true` | 两个服务 | 开发模式：信任 `X-Actor` 等请求头，`make run-oms` / `run-action` 已默认开启 |
-| `ONTO_OMS_OWNER_GROUPS` | OMS | 能发布和激活版本的组；为空时任何已登录用户都能发布（启动时会警告） |
+| `ONTO_OMS_OWNER_GROUPS` | OMS | 能发布和激活版本的组；为空时只有 `sys_admin`、`platform_admin` 能发布 |
 | `ONTO_OMS_TOKEN` / `ONTO_OMS_ACTOR` | Action Service | 读取 OMS 元数据时用的服务 token，或开发模式下的身份 |
 
 OMS 的所有 `/api/v1` 接口都要求登录，未登录返回 401；发布和激活版本还要求属于 owner 组，否则返回 403。`ontoctl publish` 已经会把 `ONTO_TOKEN` 作为 Bearer token 发送。
@@ -741,7 +741,9 @@ webhook 的 `secretRef` 现在支持 `vault://<路径>[#<字段>]`，从 Vault K
 - `make docker-build`：用根目录 `Dockerfile` 构建一个包含全部二进制的镜像（distroless、非 root），以及迁移镜像（`--target migrate`）和两个函数运行时镜像。也可以用 `--target oms` 等只构建单个服务。
 - `deploy/helm/ontology`：
   - 各服务各一个 Deployment 和 Service；Action Service 拆成 `action-api` 和 `action-worker` 两个 Deployment。
-  - 共享配置文件放在 ConfigMap 里，集群内的服务地址自动填好；密钥通过 `secrets.existingSecret` 引用。
+  - 共享配置文件放在 ConfigMap 里，集群内的服务地址自动填好；密钥通过 `secrets.existingSecret` 引用，必填 `ONTO_DB_DSN`、`ONTO_IAM_MASTER_KEY`、`ONTO_IAM_SERVICE_TOKEN`（至少 32 个随机字符），首次安装再加 `ONTO_IAM_BOOTSTRAP_ADMIN` 和 `ONTO_IAM_BOOTSTRAP_ADMIN_PASSWORD`。
+  - `security.iamPublicUrl` 填浏览器能访问的 IAM https 地址；`security.ontologyOwnerGroups` 决定谁能发布本体。
+  - 严格行级隔离（`security.strictRls`）默认开启。迁移会把 `onto_tenant_rls` 授予执行迁移的数据库角色；服务若用另一个角色登录，需由 DBA 执行一次 `GRANT onto_tenant_rls TO <服务角色>;`，否则服务拒绝启动并打印该语句。
   - 迁移作为 Helm hook Job 在安装和升级前执行。
   - 还包括 HPA、PodDisruptionBudget、可选的 ServiceMonitor、可选的函数运行时、探针。
   - `networkPolicy.enabled=true` 时，`action-api` 的函数读回调端口（`ONTO_FUNCTION_CALLBACK_ADDR`，默认 8091）只放行函数运行时 Pod，函数运行时只放行 `action-api`。

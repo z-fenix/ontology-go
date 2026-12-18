@@ -19,6 +19,7 @@ import (
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 const serviceName = "iam-service"
@@ -65,6 +66,10 @@ func main() {
 		os.Exit(1)
 	}
 	defer pool.Close()
+	if err := tenant.CheckStrictRLS(ctx, pool); err != nil {
+		slog.Error("database roles", "err", err)
+		os.Exit(1)
+	}
 
 	store := iam.NewPGStore(pool)
 

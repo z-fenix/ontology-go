@@ -26,6 +26,7 @@ import (
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/secrets"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 const service = "agent-service"
@@ -64,6 +65,10 @@ func main() {
 			os.Exit(1)
 		}
 		defer pool.Close()
+		if err := tenant.CheckStrictRLS(ctx, pool); err != nil {
+			slog.Error("database roles", "err", err)
+			os.Exit(1)
+		}
 		store = agent.NewPGStore(pool)
 		vaultStore, verr := secrets.StoreFromEnv(pool)
 		if verr != nil {

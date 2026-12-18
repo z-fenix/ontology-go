@@ -31,6 +31,7 @@ import (
 	"github.com/acme/ontology/internal/runtimeclient"
 	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/secrets"
+	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
 )
 
@@ -59,6 +60,10 @@ func main() {
 		fatal("connect db", err)
 	}
 	defer pool.Close()
+	if err := tenant.CheckStrictRLS(ctx, pool); err != nil {
+		slog.Error("database roles", "err", err)
+		os.Exit(1)
+	}
 
 	pgConnect := func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }
 	omsURL := envOr("ONTO_OMS_URL", "http://localhost:8080")

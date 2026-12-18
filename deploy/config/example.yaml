@@ -12,7 +12,7 @@ db:
 
 oms:
   url: http://localhost:8080        # ONTO_OMS_URL
-  # ownerGroups: [ontology-admins]  # ONTO_OMS_OWNER_GROUPS (oms): who may publish and activate
+  # ownerGroups: [ontology-admins]  # ONTO_OMS_OWNER_GROUPS (oms): who may publish and activate (default: sys_admin, platform_admin)
   # dropEditsGroups: [ontology-admins]  # ONTO_OMS_DROP_EDITS_GROUPS (oms): who may confirm dropAllEdits
 
 queryUrl: http://localhost:8082     # ONTO_QUERY_URL  (mcp-server, graphql-gateway)

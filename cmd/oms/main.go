@@ -19,6 +19,7 @@ import (
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/secrets"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 const service = "oms"
@@ -45,6 +46,10 @@ func main() {
 		os.Exit(1)
 	}
 	defer pool.Close()
+	if err := tenant.CheckStrictRLS(ctx, pool); err != nil {
+		slog.Error("database roles", "err", err)
+		os.Exit(1)
+	}
 
 	authn, _, err := auth.FromEnv(ctx)
 	if err != nil {
@@ -53,7 +58,7 @@ func main() {
 	}
 	owners := auth.SplitList(os.Getenv("ONTO_OMS_OWNER_GROUPS"))
 	if len(owners) == 0 {
-		slog.Warn("ONTO_OMS_OWNER_GROUPS is empty: any authenticated caller can publish and activate versions")
+		slog.Info("ONTO_OMS_OWNER_GROUPS is empty: only platform administrators can publish and activate versions", "groups", oms.DefaultOwnerGroups)
 	}
 
 	codeEng := idgen.NewEngine(idgen.NewPGStore(pool))

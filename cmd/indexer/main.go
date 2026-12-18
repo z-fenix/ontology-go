@@ -33,6 +33,7 @@ import (
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 const service = "indexer"
@@ -71,6 +72,10 @@ func run(once, full, force bool) error {
 		return err
 	}
 	defer pool.Close()
+	if err := tenant.CheckStrictRLS(ctx, pool); err != nil {
+		slog.Error("database roles", "err", err)
+		os.Exit(1)
+	}
 
 	loader := omsclient.NewHTTPLoader(envOr("ONTO_OMS_URL", "http://localhost:8080"), envOr("ONTO_ONTOLOGY", "mro"))
 	loader.Token = os.Getenv("ONTO_OMS_TOKEN")

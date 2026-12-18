@@ -23,6 +23,7 @@ import (
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 const service = "fga-sync"
@@ -58,6 +59,10 @@ func run(once bool) error {
 		return err
 	}
 	defer pool.Close()
+	if err := tenant.CheckStrictRLS(ctx, pool); err != nil {
+		slog.Error("database roles", "err", err)
+		os.Exit(1)
+	}
 	omsURL := envOr("ONTO_OMS_URL", "http://localhost:8080")
 	omsToken := os.Getenv("ONTO_OMS_TOKEN")
 	omsActor := envOr("ONTO_OMS_ACTOR", "fga-sync")

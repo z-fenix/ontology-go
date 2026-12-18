@@ -209,10 +209,20 @@ func authorize(req *http.Request, actor string) error {
 	if actor == "" {
 		actor = os.Getenv("ONTO_ACTOR")
 	}
-	if actor != "" {
-		req.Header.Set("X-Actor", actor) // development OMS identity; production uses the bearer token
-	}
+	setDevIdentity(req, actor)
 	return nil
+}
+
+// setDevIdentity names the caller for services that trust identity headers (development only; production uses the
+// bearer token). ONTO_ACTOR_GROUPS lists the groups, e.g. the OMS owner group needed to publish.
+func setDevIdentity(req *http.Request, actor string) {
+	if actor == "" {
+		return
+	}
+	req.Header.Set("X-Actor", actor)
+	if groups := os.Getenv("ONTO_ACTOR_GROUPS"); groups != "" {
+		req.Header.Set("X-Actor-Groups", groups)
+	}
 }
 
 // fetchCompiled reads the active (version 0) or a given compiled version from OMS. It returns

@@ -87,6 +87,20 @@ spec:
             - name: ONTO_OIDC_JWKS_URL
               value: {{ printf "%s/.well-known/jwks.json" $iamInternal | quote }}
             {{- end }}
+            {{- if eq $name "iam" }}
+            - name: ONTO_IAM_ADDR
+              value: {{ printf ":%v" $c.port | quote }}
+            - name: ONTO_IAM_ISSUER
+              value: {{ $iamPublic | quote }}
+            {{- with $root.Values.security.consoleUrl }}
+            - name: ONTO_IAM_CONSOLE_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if eq $name "oms" }}
+            - name: ONTO_OMS_OWNER_GROUPS
+              value: {{ join "," $root.Values.security.ontologyOwnerGroups | quote }}
+            {{- end }}
             {{- if $iamPublic }}
             - name: ONTO_IAM_PUBLIC_URL
               value: {{ $iamPublic | quote }}

@@ -22,7 +22,7 @@ test:
 # concurrently. Without it, parallel CREATE TABLE on the same names races and fails with
 # "duplicate key value violates unique constraint pg_type_typname_nsp_index". CI passes -p 1 too.
 test-integration:
-	ONTO_TEST_DSN='$(TEST_DSN)' ONTO_TEST_TEMPORAL=$${ONTO_TEST_TEMPORAL-localhost:7233} $(GO) test -tags integration -count=1 -p 1 ./internal/objstore/... ./internal/oms/... ./internal/action/... ./internal/indexer/... ./internal/authz/... ./internal/query/... ./internal/automate/... ./internal/agent/... ./internal/e2e/...
+	ONTO_TEST_DSN='$(TEST_DSN)' ONTO_TEST_TEMPORAL=$${ONTO_TEST_TEMPORAL-localhost:7233} $(GO) test -tags integration -count=1 -p 1 ./internal/objstore/... ./internal/oms/... ./internal/action/... ./internal/indexer/... ./internal/authz/... ./internal/query/... ./internal/automate/... ./internal/agent/... ./internal/tenant/... ./internal/e2e/...
 
 run-oms: build
 	ONTO_DB_DSN='$(TEST_DSN)' ONTO_AUTH_DEV_HEADERS=true ./bin/oms
@@ -58,13 +58,13 @@ validate-supply-chain: build
 	./bin/ontoctl validate examples/supply-chain --schema
 
 publish-supply-chain: build
-	./bin/ontoctl publish examples/supply-chain --oms http://localhost:8080 --git-commit $$(git rev-parse HEAD 2>/dev/null || echo dev) --actor dev@local
+	ONTO_ACTOR_GROUPS=sys_admin ./bin/ontoctl publish examples/supply-chain --oms http://localhost:8080 --git-commit $$(git rev-parse HEAD 2>/dev/null || echo dev) --actor dev@local
 
 validate-enterprise-agent: build
 	./bin/ontoctl validate examples/enterprise-agent --schema
 
 publish-enterprise-agent: build
-	./bin/ontoctl publish examples/enterprise-agent --oms http://localhost:8080 --git-commit $$(git rev-parse HEAD 2>/dev/null || echo dev) --actor dev@local
+	ONTO_ACTOR_GROUPS=sys_admin ./bin/ontoctl publish examples/enterprise-agent --oms http://localhost:8080 --git-commit $$(git rev-parse HEAD 2>/dev/null || echo dev) --actor dev@local
 
 # SARIF 2.1.0 of the example ontology's diagnostics (what CI uploads to code scanning).
 sarif-example: build
@@ -110,7 +110,7 @@ dev-reset:
 
 # Publish the example ontology to a local OMS (make run-oms first).
 publish-example: build
-	./bin/ontoctl publish examples/ontology --oms http://localhost:8080 --git-commit $$(git rev-parse HEAD 2>/dev/null || echo dev) --actor dev@local
+	ONTO_ACTOR_GROUPS=sys_admin ./bin/ontoctl publish examples/ontology --oms http://localhost:8080 --git-commit $$(git rev-parse HEAD 2>/dev/null || echo dev) --actor dev@local
 
 # One sync round against the dev database (source tables in schema public).
 run-indexer: build
@@ -250,7 +250,7 @@ loadtest-ontology: build
 	cp loadtest/ontology-overlay/action-types/*.yaml $(LOADTEST_ONTOLOGY)/action-types/
 	cp loadtest/ontology-overlay/webhooks-loadtest.yaml $(LOADTEST_ONTOLOGY)/
 	./bin/ontoctl validate $(LOADTEST_ONTOLOGY)
-	./bin/ontoctl publish $(LOADTEST_ONTOLOGY) --oms http://localhost:8080 --git-commit loadtest --actor dev@local
+	ONTO_ACTOR_GROUPS=sys_admin ./bin/ontoctl publish $(LOADTEST_ONTOLOGY) --oms http://localhost:8080 --git-commit loadtest --actor dev@local
 
 # Source rows, FGA user tuples and loadtest/data/seed.json; then run-indexer and fga-sync-once.
 loadtest-seed: build

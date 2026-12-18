@@ -195,7 +195,7 @@ func runRemoteEval(ctx context.Context, baseURL, actor, orgID, suiteYAML, mode, 
 	if tok := strings.TrimSpace(os.Getenv("ONTO_TOKEN")); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	} else {
-		req.Header.Set("X-Actor", actor)
+		setDevIdentity(req, actor)
 	}
 	if orgID != "" {
 		req.Header.Set(tenant.OrgHeader, orgID)
