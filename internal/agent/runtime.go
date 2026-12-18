@@ -13,6 +13,7 @@ import (
 
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/mcp"
+	"github.com/acme/ontology/internal/media"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
@@ -42,6 +43,8 @@ type Runtime struct {
 	Store          Store
 	Quotas         QuotaStore
 	Evals          EvalStore
+	DomainGov      DomainGovernanceStore
+	Embedder       *media.EmbedderRouter
 	DiskEvalSuites []EvalSuite
 	Ontologies     OntologySource
 	Providers      *ProviderRouter
@@ -76,17 +79,22 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 	}
 	var quotas QuotaStore
 	var evals EvalStore
+	var domainGov DomainGovernanceStore
 	if pg, ok := store.(*PGStore); ok && pg != nil && pg.Pool != nil {
 		quotas = NewPGQuotaStore(pg.Pool)
 		evals = NewPGEvalStore(pg.Pool)
+		domainGov = NewPGDomainGovernanceStore(pg.Pool)
 	} else {
 		quotas = NewMemoryQuotaStore()
 		evals = NewMemoryEvalStore()
+		domainGov = NewMemoryDomainGovernanceStore()
 	}
 	return &Runtime{
 		Store:          store,
 		Quotas:         quotas,
 		Evals:          evals,
+		DomainGov:      domainGov,
+		Embedder:       media.NewEmbedderRouterFromEnv(nil),
 		DiskEvalSuites: LoadEvalSuitesFromGlobs("examples/*/evals/*.yaml", "/workspace/examples/*/evals/*.yaml"),
 		Ontologies:     ont,
 		Providers:      providers,

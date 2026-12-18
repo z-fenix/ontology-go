@@ -21,9 +21,10 @@ import (
 // and a second instance running at the same time: whichever is the first to insert wins, the
 // other sees 0 rows affected and does not dispatch).
 type Scheduler struct {
-	Store      *Store
-	Ontologies OntologySource
-	Applier    Applier
+	Store           *Store
+	Ontologies      OntologySource
+	Applier         Applier
+	AgentDispatcher *AgentTaskDispatcher
 	// Tick is how often the scheduler wakes to check (default 1m; shorten only for tests).
 	Tick time.Duration
 
@@ -110,8 +111,23 @@ func (s *Scheduler) fire(ctx context.Context, ontology string, at *spec.Automati
 	if !claimed {
 		return // another tick (this instance retrying, or another instance) already ran it
 	}
-	params, err := renderParams(at.Action.Parameters, scheduleVars(when))
 	trigger := "schedule:" + when.Format(time.RFC3339)
+	if at.Effect != nil && at.Effect.AgentTask != nil {
+		ares, aerr := s.AgentDispatcher.Dispatch(ctx, ontology, at, "SCHEDULE", "", "", scheduleVars(when))
+		out := RunOutcome{Ontology: ontology, Automation: at.APIName, Trigger: trigger, Status: "SUCCEEDED"}
+		if aerr != nil {
+			out.Status = "FAILED"
+			out.Error = aerr.Error()
+		} else if ares != nil && ares.Status == "FAILED" {
+			out.Status = "FAILED"
+			out.Error = ares.ErrorMsg
+		}
+		if err := s.Store.RecordRun(ctx, out); err != nil {
+			slog.ErrorContext(ctx, "automate: recording agentTask run failed", "ontology", ontology, "automation", at.APIName, "err", err)
+		}
+		return
+	}
+	params, err := renderParams(at.Action.Parameters, scheduleVars(when))
 	if err != nil {
 		_ = s.Store.RecordRun(ctx, RunOutcome{Ontology: ontology, Automation: at.APIName, Trigger: trigger, Status: "SKIPPED", Error: err.Error()})
 		return

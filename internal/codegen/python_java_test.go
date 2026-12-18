@@ -219,9 +219,11 @@ func TestPythonAndJavaScenariosFunctionsAttachmentsAndSpatial(t *testing.T) {
 		"hangarSpec: Optional[AircraftHangarSpec] = None",
 		"def within_distance(self, field: F, *, lat: float, lon: float, distance_meters: float) -> Where[F]:",
 		"class Fn_EstimateFleetCostFunction(QueryFunction):",
-		"def execute(self, *, orders: Union[ObjectSetExpr, JSONObject], center: Optional[GeoPoint] = None, ontology_version: Optional[int] = None) -> FunctionResult[Fn_EstimateFleetCostOutput]:",
+		"def execute(self, *, orders: Union[ObjectSetExpr, JSONObject], center: Optional[GeoPoint] = None, ontology_version: Optional[int] = None, provider_mode: Optional[str] = None) -> FunctionResult[Fn_EstimateFleetCostOutput]:",
 		"self.scenarios = ScenariosAPI(t)",
+		"self.approvals = ApprovalsAPI(t)",
 		"self.attachments = AttachmentsAPI(t)",
+		"self.media = MediaAPI(t)",
 		"self.functions = Functions(t)",
 		"def with_scenario(self, scenario_id: str) -> OntologyClient:",
 	} {

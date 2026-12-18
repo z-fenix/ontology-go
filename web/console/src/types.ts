@@ -1555,3 +1555,117 @@ export interface MediaSearchResponse {
   embeddingMode?: string;
   hits: MediaChunkHit[];
 }
+
+// ---------- Domain Memory, Prompt A/B Eval & Autonomous Agent ----------
+
+export interface DomainMemory {
+  id: string;
+  orgId: string;
+  ontology: string;
+  scope: "ONTOLOGY" | "OBJECT" | "ORG" | string;
+  objectType?: string;
+  objectPk?: string;
+  title: string;
+  content: string;
+  tags?: string[];
+  confidence: number;
+  sourceSessionId?: string;
+  embeddingMode: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  score?: number;
+}
+
+export interface PromptVersion {
+  id: string;
+  orgId: string;
+  ontology: string;
+  functionName: string;
+  versionTag: string;
+  description?: string;
+  systemPrompt?: string;
+  promptTemplate: string;
+  model?: string;
+  temperature: number;
+  isActive: boolean;
+  evalSummary?: Record<string, unknown>;
+  createdBy?: string;
+  createdAt: string;
+}
+
+export interface PromptABCaseDiff {
+  caseId: string;
+  description?: string;
+  passedA: boolean;
+  passedB: boolean;
+  scoreA: number;
+  scoreB: number;
+  scoreDelta: number;
+  tokensA: number;
+  tokensB: number;
+  latencyMsA: number;
+  latencyMsB: number;
+  regressionState: "IMPROVED" | "REGRESSED" | "TIED" | string;
+}
+
+export interface PromptABCompareResult {
+  suiteName: string;
+  ontology: string;
+  functionName: string;
+  providerMode: string;
+  versionA: PromptVersion;
+  versionB: PromptVersion;
+  runA?: {
+    id: string;
+    totalCases: number;
+    passedCases: number;
+    passRate: number;
+    avgScore: number;
+    totalTokens: number;
+    totalCostCny: number;
+    durationMs: number;
+  };
+  runB?: {
+    id: string;
+    totalCases: number;
+    passedCases: number;
+    passRate: number;
+    avgScore: number;
+    totalTokens: number;
+    totalCostCny: number;
+    durationMs: number;
+  };
+  passRateDelta: number;
+  avgScoreDelta: number;
+  tokenDelta: number;
+  costCnyDelta: number;
+  latencyMsDelta: number;
+  winner: "A" | "B" | "TIE" | string;
+  caseDiffs: PromptABCaseDiff[];
+}
+
+export interface AutonomousRun {
+  id: string;
+  orgId: string;
+  ontology: string;
+  automationName: string;
+  triggerKind: string;
+  objectType?: string;
+  objectPk?: string;
+  guardrailMode: "READ_ONLY" | "APPROVAL_REQUIRED" | string;
+  prompt: string;
+  status: "RUNNING" | "SUCCEEDED" | "PENDING_APPROVAL" | "FAILED" | string;
+  sessionId?: string;
+  answer?: string;
+  toolTrace?: Array<Record<string, unknown>>;
+  approvalIds?: string[];
+  inputTokens: number;
+  outputTokens: number;
+  costCny: number;
+  durationMs: number;
+  errorMessage?: string;
+  triggeredBy: string;
+  createdAt: string;
+  finishedAt?: string;
+}

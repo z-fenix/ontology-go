@@ -104,6 +104,7 @@ var DiagRules = []DiagRule{
 	{Code: "WS002", Severity: SevError, Title: "Writeback Sink 引用了未知本体资产", Description: "writebackSink 引用的 objectType、connector、webhook 或 columnMapping 属性必须在本体中已声明且类型受支持。"},
 	{Code: "AU006", Severity: SevError, Title: "ObjectSet 集合触发器配置非法", Description: "trigger.objectSet 必须引用已存在的 objectType、合法的 mode（ADDED/REMOVED/THRESHOLD），且 THRESHOLD 模式必须提供 thresholdOp 与 thresholdValue。"},
 	{Code: "AU007", Severity: SevError, Title: "时序阈值触发器配置非法", Description: "trigger.timeseries 必须引用已存在对象类型上的 timeseries 属性，并提供合法的 agg 与比较运算符 op。"},
+	{Code: "AU008", Severity: SevError, Title: "自动化效应配置非法（action / effect.agentTask）", Description: "automationType 必须精确声明 action 或 effect.agentTask 之一；agentTask 必须包含非空 prompt 且 guardrailMode 仅支持 READ_ONLY 或 APPROVAL_REQUIRED。"},
 	{Code: "RV001", Severity: SevError, Title: "Restricted View 规则表达式非法", Description: "restrictedView 必须声明至少一条合法 ABAC 谓词表达式，且 combine 仅支持 ALL 或 ANY。"},
 	{Code: "RV002", Severity: SevError, Title: "Restricted View 引用了不支持的属性", Description: "restrictedView 表达式只能引用当前对象类型上已声明的持久化标量或数组属性。"},
 	{Code: "RV003", Severity: SevError, Title: "Restricted View 引用了未知主体属性", Description: "restrictedView 仅允许引用 actor.id、actor.orgId、actor.email、actor.department、actor.groups、actor.roles 或 actor.attributes.<key>。"},

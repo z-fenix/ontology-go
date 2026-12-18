@@ -15,6 +15,7 @@ import { OntologyManagerView } from "./modules/OntologyManagerView";
 import { PackageMarketplaceView } from "./modules/PackageMarketplaceView";
 import { PlatformMonitorView } from "./modules/PlatformMonitorView";
 import { PlatformOverviewView } from "./modules/PlatformOverviewView";
+import { QuiverAnalysisView } from "./modules/QuiverAnalysisView";
 import { VertexScenarioView } from "./modules/VertexScenarioView";
 import { WorkshopAppsView } from "./modules/WorkshopAppsView";
 import { demoQuickLogin, ensureValidSession, impersonateSession, logoutSSO, startPKCELogin } from "./oidc";
@@ -272,6 +273,14 @@ export function App() {
             onOpenStudio={() => setActivePage("model-studio")}
           />
         </div>
+      )}
+
+      {activeCompiled && activePage === "quiver" && (
+        <QuiverAnalysisView
+          ontology={activeCompiled}
+          session={session}
+          onOpenModelStudio={() => setActivePage("model-studio")}
+        />
       )}
 
       {activeCompiled && activePage === "model-studio" && (

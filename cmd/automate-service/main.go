@@ -140,6 +140,10 @@ func run() error {
 	}
 
 	as := &automate.Store{Pool: pool}
+	var agentDisp *automate.AgentTaskDispatcher
+	if agentURL := envOr("ONTO_AGENT_URL", ""); agentURL != "" {
+		agentDisp = &automate.AgentTaskDispatcher{BaseURL: agentURL, Token: omsToken}
+	}
 	var wg sync.WaitGroup
 	for _, ont := range allowedOnts {
 		cache, err := ontReg.CacheFor(ont)
@@ -158,19 +162,21 @@ func run() error {
 			SyncWait:        envDuration("ONTO_AUTOMATE_SYNC_WAIT", 5*time.Second),
 		}
 		poller := &automate.Poller{
-			Store:      as,
-			Objects:    store,
-			Ontologies: cache,
-			Applier:    engine,
-			Interval:   envDuration("ONTO_AUTOMATE_POLL_INTERVAL", 2*time.Second),
-			Partitions: envInt("ONTO_AUTOMATE_PARTITIONS", automate.DefaultPartitions),
-			MaxDepth:   envInt("ONTO_AUTOMATE_MAX_DEPTH", automate.DefaultMaxCausalDepth),
+			Store:           as,
+			Objects:         store,
+			Ontologies:      cache,
+			Applier:         engine,
+			AgentDispatcher: agentDisp,
+			Interval:        envDuration("ONTO_AUTOMATE_POLL_INTERVAL", 2*time.Second),
+			Partitions:      envInt("ONTO_AUTOMATE_PARTITIONS", automate.DefaultPartitions),
+			MaxDepth:        envInt("ONTO_AUTOMATE_MAX_DEPTH", automate.DefaultMaxCausalDepth),
 		}
 		sched := &automate.Scheduler{
-			Store:      as,
-			Ontologies: cache,
-			Applier:    engine,
-			Tick:       envDuration("ONTO_AUTOMATE_SCHEDULE_TICK", time.Minute),
+			Store:           as,
+			Ontologies:      cache,
+			Applier:         engine,
+			AgentDispatcher: agentDisp,
+			Tick:            envDuration("ONTO_AUTOMATE_SCHEDULE_TICK", time.Minute),
 		}
 		slog.Info("automate-service runner started", "ontology", ont)
 		wg.Add(2)

@@ -131,9 +131,11 @@ type EvalRun struct {
 
 // EvalRunOptions controls how an EvalSuite is executed.
 type EvalRunOptions struct {
-	ProviderMode  string
-	Model         string
-	PromptVersion string
+	ProviderMode           string
+	Model                  string
+	PromptVersion          string
+	SystemPromptOverride   string
+	PromptTemplateOverride string
 }
 
 // EvalStore persists EvalSuites and historical EvalRuns.
@@ -254,15 +256,17 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 			ProviderMode: mode,
 		}
 		res, err := rt.ExecuteLogic(ctx, caller, LogicExecuteRequest{
-			Ontology:        suite.Ontology,
-			FunctionName:    suite.TargetName,
-			Parameters:      tc.Parameters,
-			ResolvedObjects: tc.ResolvedObjects,
-			ProviderMode:    mode,
-			Model:           opts.Model,
-			PromptVersion:   promptVer,
-			ReplayFixture:   tc.ReplayFixture,
-			SourceKind:      UsageSourceEval,
+			Ontology:               suite.Ontology,
+			FunctionName:           suite.TargetName,
+			Parameters:             tc.Parameters,
+			ResolvedObjects:        tc.ResolvedObjects,
+			ProviderMode:           mode,
+			Model:                  opts.Model,
+			PromptVersion:          promptVer,
+			SystemPromptOverride:   opts.SystemPromptOverride,
+			PromptTemplateOverride: opts.PromptTemplateOverride,
+			ReplayFixture:          tc.ReplayFixture,
+			SourceKind:             UsageSourceEval,
 		})
 		if err != nil {
 			cr.Passed = false

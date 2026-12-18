@@ -67,6 +67,8 @@ export const zhCN = {
     studioDesc: "分支隔离 YAML 混合建模、实时爆炸半径预检与 Git Patch 导出",
     workshop: "声明式工作台",
     workshopDesc: "零代码低代码业务应用：联动对象视图、KPI 与受控动作面板",
+    quiver: "Quiver 可视化分析",
+    quiverDesc: "交互式对象集卡片流、集合代数交并差、多对象时序叠加与一键导出应用",
     packages: "本体应用包市场",
     packagesDesc: "导出与参数化安装 .ontopkg.tar.gz 可移植本体包（SHA-256 校验）",
     explorer: "对象数据浏览器",

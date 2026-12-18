@@ -381,11 +381,15 @@ func DryRunObjects(ctx context.Context, ont *spec.CompiledOntology, at *spec.Aut
 		return nil, err
 	}
 	kind := TriggerKindOf(at)
+	actionLabel := at.Action.Type
+	if actionLabel == "" && at.Effect != nil && at.Effect.AgentTask != nil {
+		actionLabel = "agentTask:" + at.Effect.AgentTask.GuardrailMode
+	}
 	res := &DryRunResult{
 		Ontology:       ont.APIName,
 		AutomationName: at.APIName,
 		TriggerKind:    kind,
-		ActionType:     at.Action.Type,
+		ActionType:     actionLabel,
 		Matches:        []DryRunMatch{},
 	}
 

@@ -4,12 +4,14 @@ import type {
   AppliedMigration,
   ApplyResult,
   ApprovalRequest,
+  AutonomousRun,
   BranchRecord,
   CodeAllocateResult,
   CodeRule,
   CodeRuleView,
   CompiledOntology,
   ContextResult,
+  DomainMemory,
   HealthAlert,
   ImpactReport,
   LineageResponse,
@@ -19,6 +21,8 @@ import type {
   OntologySummary,
   OpsStatus,
   Page,
+  PromptABCompareResult,
+  PromptVersion,
   ScenarioDetail,
   ScenarioMeta,
   SequenceWatermark,
@@ -299,6 +303,18 @@ export function searchObjectSet(
   return requestJson<Page<ObjectView>>(
     QUERY_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/objectSets/search`,
+    cfg,
+    { method: "POST", body, includeScenario: true },
+  );
+}
+
+export function aggregateObjectSet(
+  cfg: SessionConfig,
+  body: Record<string, unknown>,
+): Promise<AggregateResult> {
+  return requestJson<AggregateResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objectSets/aggregate`,
     cfg,
     { method: "POST", body, includeScenario: true },
   );
@@ -1605,4 +1621,181 @@ export function searchMediaSets(
     cfg,
     { method: "POST", headers, body: payload },
   );
+}
+
+// ---------- Domain Memory, Prompt A/B Eval & Autonomous Agent ----------
+
+export async function listDomainMemories(
+  cfg: SessionConfig,
+  opts: { ontology?: string; objectType?: string; objectPk?: string; limit?: number } = {},
+): Promise<DomainMemory[]> {
+  const qs = new URLSearchParams();
+  if (opts.ontology ?? cfg.ontology) qs.set("ontology", opts.ontology ?? cfg.ontology);
+  if (opts.objectType) qs.set("objectType", opts.objectType);
+  if (opts.objectPk) qs.set("objectPk", opts.objectPk);
+  if (opts.limit) qs.set("limit", String(opts.limit));
+  const res = await requestJson<{ memories?: DomainMemory[] }>(
+    AGENT_URL,
+    `/api/v1/agent/domain-memory?${qs.toString()}`,
+    cfg,
+  );
+  return res.memories ?? [];
+}
+
+export function createDomainMemory(
+  cfg: SessionConfig,
+  payload: {
+    id?: string;
+    ontology?: string;
+    scope?: string;
+    objectType?: string;
+    objectPk?: string;
+    title: string;
+    content: string;
+    tags?: string[];
+    confidence?: number;
+    embeddingMode?: "live" | "deterministic";
+  },
+): Promise<DomainMemory> {
+  const headers: Record<string, string> = {};
+  if (payload.embeddingMode) headers["X-Embedding-Mode"] = payload.embeddingMode;
+  return requestJson<DomainMemory>(AGENT_URL, `/api/v1/agent/domain-memory`, cfg, {
+    method: "POST",
+    headers,
+    body: { ...payload, ontology: payload.ontology ?? cfg.ontology },
+  });
+}
+
+export async function searchDomainMemories(
+  cfg: SessionConfig,
+  payload: {
+    query: string;
+    ontology?: string;
+    objectType?: string;
+    objectPk?: string;
+    topK?: number;
+    embeddingMode?: "live" | "deterministic";
+  },
+): Promise<DomainMemory[]> {
+  const headers: Record<string, string> = {};
+  if (payload.embeddingMode) headers["X-Embedding-Mode"] = payload.embeddingMode;
+  const res = await requestJson<{ hits?: DomainMemory[] }>(AGENT_URL, `/api/v1/agent/domain-memory/search`, cfg, {
+    method: "POST",
+    headers,
+    body: { ...payload, ontology: payload.ontology ?? cfg.ontology },
+  });
+  return res.hits ?? [];
+}
+
+export function deleteDomainMemory(cfg: SessionConfig, id: string): Promise<{ deleted: string }> {
+  return requestJson<{ deleted: string }>(AGENT_URL, `/api/v1/agent/domain-memory/${enc(id)}`, cfg, {
+    method: "DELETE",
+  });
+}
+
+export async function listPromptVersions(
+  cfg: SessionConfig,
+  opts: { ontology?: string; functionName?: string } = {},
+): Promise<PromptVersion[]> {
+  const qs = new URLSearchParams();
+  if (opts.ontology ?? cfg.ontology) qs.set("ontology", opts.ontology ?? cfg.ontology);
+  if (opts.functionName) qs.set("functionName", opts.functionName);
+  const res = await requestJson<{ prompts?: PromptVersion[] }>(
+    AGENT_URL,
+    `/api/v1/agent/prompts?${qs.toString()}`,
+    cfg,
+  );
+  return res.prompts ?? [];
+}
+
+export function upsertPromptVersion(
+  cfg: SessionConfig,
+  payload: {
+    id?: string;
+    ontology?: string;
+    functionName: string;
+    versionTag: string;
+    description?: string;
+    systemPrompt?: string;
+    promptTemplate: string;
+    model?: string;
+    temperature?: number;
+    isActive?: boolean;
+  },
+): Promise<PromptVersion> {
+  return requestJson<PromptVersion>(AGENT_URL, `/api/v1/agent/prompts`, cfg, {
+    method: "POST",
+    body: { ...payload, ontology: payload.ontology ?? cfg.ontology },
+  });
+}
+
+export function activatePromptVersion(cfg: SessionConfig, id: string): Promise<PromptVersion> {
+  return requestJson<PromptVersion>(AGENT_URL, `/api/v1/agent/prompts/${enc(id)}/activate`, cfg, {
+    method: "POST",
+    body: {},
+  });
+}
+
+export function deletePromptVersion(cfg: SessionConfig, id: string): Promise<{ deleted: string }> {
+  return requestJson<{ deleted: string }>(AGENT_URL, `/api/v1/agent/prompts/${enc(id)}`, cfg, {
+    method: "DELETE",
+  });
+}
+
+export function comparePromptVersions(
+  cfg: SessionConfig,
+  payload: {
+    suiteId?: string;
+    suiteName?: string;
+    ontology?: string;
+    promptAId?: string;
+    promptBId?: string;
+    promptA?: Partial<PromptVersion>;
+    promptB?: Partial<PromptVersion>;
+    providerMode?: "replay" | "live";
+    model?: string;
+  },
+): Promise<PromptABCompareResult> {
+  return requestJson<PromptABCompareResult>(AGENT_URL, `/api/v1/agent/prompts/compare`, cfg, {
+    method: "POST",
+    body: { ...payload, ontology: payload.ontology ?? cfg.ontology },
+  });
+}
+
+export function runAutonomousTask(
+  cfg: SessionConfig,
+  payload: {
+    ontology?: string;
+    automationName: string;
+    triggerKind?: string;
+    objectType?: string;
+    objectPk?: string;
+    guardrailMode: "READ_ONLY" | "APPROVAL_REQUIRED";
+    prompt: string;
+    maxTurns?: number;
+    provider?: string;
+    model?: string;
+    saveMemory?: boolean;
+  },
+): Promise<AutonomousRun> {
+  return requestJson<AutonomousRun>(AGENT_URL, `/api/v1/agent/autonomous/run`, cfg, {
+    method: "POST",
+    body: { ...payload, ontology: payload.ontology ?? cfg.ontology },
+  });
+}
+
+export async function listAutonomousRuns(
+  cfg: SessionConfig,
+  opts: { ontology?: string; automation?: string; limit?: number } = {},
+): Promise<AutonomousRun[]> {
+  const qs = new URLSearchParams();
+  if (opts.ontology ?? cfg.ontology) qs.set("ontology", opts.ontology ?? cfg.ontology);
+  if (opts.automation) qs.set("automation", opts.automation);
+  if (opts.limit) qs.set("limit", String(opts.limit));
+  const res = await requestJson<{ runs?: AutonomousRun[] }>(
+    AGENT_URL,
+    `/api/v1/agent/autonomous/runs?${qs.toString()}`,
+    cfg,
+  );
+  return res.runs ?? [];
 }

@@ -138,6 +138,11 @@ jobs:
           ./bin/ontoctl sdk generate examples/ontology --lang java --out examples/sdk/java/MroOntology.java --header "commit ${GITHUB_SHA}"
           javac -encoding UTF-8 -Xlint:all -d build/java-sdk examples/sdk/java/MroOntology.java examples/sdk/java/Usage.java
 
+      - name: Go SDK
+        run: |
+          ./bin/ontoctl sdk generate examples/ontology --lang go --out examples/sdk/go/mro.go --header "commit ${GITHUB_SHA}"
+          go test -race -count=1 ./examples/sdk/go/...
+
       # Out-of-process function runtimes: no dependencies beyond Node and the Python standard library.
       - name: Function runtimes
         run: |

@@ -49,8 +49,13 @@ func pyClassName(apiName string) string {
 	switch n {
 	case "Where", "OrderBy", "Metric", "Page", "SearchHit", "SearchResultPage", "Transport", "ObjectSet", "InterfaceSet",
 		"ObjectSetHandle", "ObjectSetExpr", "ObjectSetsAPI", "GeoPoint",
-		"Scenario", "ScenarioActionEntry", "ScenarioDetail", "ScenariosAPI",
-		"Attachment", "AttachmentDownload", "AttachmentsAPI", "FunctionResult", "QueryFunction",
+		"ObjectSnapshot", "ObjectHistoryResult", "TimeSeriesPoint", "TimeSeriesPointsResult", "WatchEvent",
+		"ApprovalDecision", "ApprovalRequest", "ApprovalDecisionResult", "ApprovalsAPI",
+		"Scenario", "ScenarioActionEntry", "ScenarioDetail", "ScenarioCompareMetricSpec", "ScenarioMetricValue",
+		"ScenarioCompareColumn", "ScenarioObjectCell", "ScenarioObjectDiffRow", "CompareScenariosResult", "ScenariosAPI",
+		"Attachment", "AttachmentDownload", "AttachmentsAPI",
+		"MediaSet", "MediaChunkHit", "MediaSearchResponse", "MediaAPI",
+		"FunctionResult", "QueryFunction",
 		"ContextCitation", "ContextResult",
 		"Action", "OntologyObject", "OntologyError", "ActionResult", "AggregateResult", "AggregateGroup", "ObjectRef",
 		"LinkEdit", "EditSummary", "CriterionResult", "BatchItem", "ObjectSets", "Interfaces", "Functions", "Actions", "OntologyClient":
@@ -103,7 +108,7 @@ func pyType(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Constraints, valu
 		return "int"
 	case spec.TDouble:
 		return "float"
-	case spec.TUUID, spec.TDecimal, spec.TDate, spec.TTimestamp:
+	case spec.TUUID, spec.TDecimal, spec.TDate, spec.TTimestamp, spec.TTimeSeries:
 		return "str"
 	case spec.TBoolean:
 		return "bool"
@@ -340,7 +345,7 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		cn := classOf[name]
 		fmt.Fprintf(&b, "\n\nclass %sSet(ObjectSet[%sProperties, %sField, %sLink]):\n", cn, cn, cn, cn)
 		fmt.Fprintf(&b, "    \"\"\"%s\"\"\"\n", pyDoc("Object set of "+name+"."))
-		taken := map[string]bool{"link": true, "link_path": true, "text_search": true, "semantic_search": true, "hybrid_search": true, "as_expr": true}
+		taken := map[string]bool{"link": true, "link_path": true, "text_search": true, "semantic_search": true, "hybrid_search": true, "as_expr": true, "get_at": true, "history": true, "timeseries": true}
 		type linkPair struct{ nav, target string }
 		var validLinks []linkPair
 		for _, nav := range ont.NavigationNames(name) {
@@ -455,7 +460,7 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		seen[fcn+"Function"] = fname
 		fnClassOf[fname] = fcn
 
-		taken := map[string]bool{"ontology_version": true}
+		taken := map[string]bool{"ontology_version": true, "provider_mode": true}
 		var params []pyParam
 		for _, pn := range ft.ParamOrder {
 			fp := ft.Parameters[pn]
@@ -478,7 +483,7 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 				sigParts = append(sigParts, p.name+": Optional["+p.typ+"] = None")
 			}
 		}
-		sigParts = append(sigParts, "ontology_version: Optional[int] = None")
+		sigParts = append(sigParts, "ontology_version: Optional[int] = None", "provider_mode: Optional[str] = None")
 
 		fdoc := pyDoc(ft.DisplayName+".", ft.Description)
 		if fdoc == "" {
@@ -498,11 +503,11 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		}
 		switch {
 		case ft.Output.Type.Kind == spec.FKindObjectRef && ft.Output.Type.Interface != "":
-			b.WriteString("        return self._execute(params, _ref, ontology_version)\n")
+			b.WriteString("        return self._execute(params, _ref, ontology_version, provider_mode)\n")
 		case ft.Output.Type.Kind == spec.FKindObjectRefList && ft.Output.Type.Interface != "":
-			b.WriteString("        return self._execute(params, lambda v: [_ref(x) for x in _list(v)], ontology_version)\n")
+			b.WriteString("        return self._execute(params, lambda v: [_ref(x) for x in _list(v)], ontology_version, provider_mode)\n")
 		default:
-			fmt.Fprintf(&b, "        return self._execute(params, lambda v: cast(%s, v), ontology_version)\n", outTyp)
+			fmt.Fprintf(&b, "        return self._execute(params, lambda v: cast(%s, v), ontology_version, provider_mode)\n", outTyp)
 		}
 	}
 
@@ -664,7 +669,9 @@ class OntologyClient:
         self.interfaces = Interfaces(t)
         self.object_sets = ObjectSetsAPI(t)
         self.scenarios = ScenariosAPI(t)
+        self.approvals = ApprovalsAPI(t)
         self.attachments = AttachmentsAPI(t)
+        self.media = MediaAPI(t)
         self.functions = Functions(t)
         self.actions = Actions(t)
 

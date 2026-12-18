@@ -67,6 +67,8 @@ export const enUS = {
     studioDesc: "Branch-only hybrid YAML modeling, live Blast Radius, and Git Patch export",
     workshop: "Workshop Apps",
     workshopDesc: "Declarative low-code operational apps with reactive ObjectViews & actions",
+    quiver: "Quiver Visual Analysis",
+    quiverDesc: "Interactive ObjectSet card pipeline, set algebra, multi-object TimeSeries overlay & Workshop export",
     packages: "Package Marketplace",
     packagesDesc: "Export and parameterized cross-tenant install of .ontopkg.tar.gz bundles",
     explorer: "Object Explorer",

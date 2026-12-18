@@ -25,3 +25,26 @@ automationTypes:
       parameters:
         aircraft: "{{pk}}"
         reason: "Federated EGT peak {{metricValue}}°C exceeded 650°C threshold"
+
+  - apiName: egtAutonomousDiagnosis
+    displayName: 发动机过温自主研判智能体
+    description: 检测到高优先级工单创建后自动拉起受控自主智能体，检索领域记忆与发动机时序并沉淀排故报告
+    i18n:
+      zh-CN:
+        displayName: 发动机过温自主研判智能体
+        description: 检测到高优先级工单创建后自动拉起受控自主智能体，检索领域记忆与发动机时序并沉淀排故报告
+      en-US:
+        displayName: Engine Overheat Autonomous Diagnosis Agent
+        description: Launches a governed READ_ONLY background agent when high-priority work orders arrive, distilling findings into domain memory
+    enabled: true
+    trigger:
+      event:
+        objectType: WorkOrder
+        on: CREATE
+        condition: 'object.priority >= 4'
+    effect:
+      agentTask:
+        guardrailMode: READ_ONLY
+        maxTurns: 4
+        saveMemory: true
+        prompt: "High-priority WorkOrder {{pk}} was created for tail {{object.tailNumber}}. Check domain memory and summarize operational risk and recommended triage steps."

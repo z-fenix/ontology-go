@@ -34,7 +34,30 @@ def main() -> None:
         print(first.pk, status, cost, first.redacted)
         linked = wo.links_aircraft(first.pk)
         for a in linked.data:
-            print(a.properties.tailNumber, a.properties.flightHours)
+            print(a.properties.tailNumber, a.properties.flightHours, a.link_properties, a.link_redacted)
+
+    # Time-Travel history & point-in-time snapshot + federated external timeseries.
+    hist = wo.history("WO-1", limit=10)
+    past_wo = wo.get_at("WO-1", "2026-01-01T00:00:00Z")
+    egt = aircraft.timeseries("B-1234", "engineEgtSeries", interval="1h", agg="avg", limit=24)
+    print(len(hist.snapshots), past_wo.version, len(egt.points))
+
+    # Live ObjectSet SSE subscription.
+    for ev in wo.as_expr().filter(wo.eq("status", "OPEN")).subscribe():
+        print(ev.event, ev.seq, ev.op, ev.pk)
+        break
+
+    # AIP Logic function execution with explicit provider mode ("replay" | "live").
+    triage = client.functions.triageWorkOrderLogic.execute(workOrder="WO-1", provider_mode="replay")
+    print(triage.output["riskLevel"], triage.output["recommendedAction"], triage.output["confidence"])
+
+    # Multi-stage approvals, multi-scenario comparison, and Media Sets RAG search.
+    approvals = client.approvals.list(status="PENDING_APPROVAL")
+    if approvals:
+        client.approvals.approve(approvals[0].id, "Approved via Python OSDK")
+    cmp = client.scenarios.compare(["sc-1", "sc-2"])
+    media_hits = client.media.search("EGT temperature threshold", mode="hybrid", top_k=5)
+    print(len(cmp.scenarios), len(media_hits.hits))
 
     for o in wo.all(where=wo.is_null("technicianId")):
         print(o.pk)

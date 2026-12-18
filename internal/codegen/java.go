@@ -49,8 +49,13 @@ func javaClassName(apiName string) string {
 	switch n {
 	case "Name", "Params", "OntologyException", "Json", "Where", "OrderBy", "Metric", "OntologyObject", "Page", "SearchHit",
 		"SearchResultPage", "AggregateGroup", "AggregateResult", "ObjectSetHandle", "ObjectSetExpr", "ObjectSetApi",
-		"GeoPoint", "Scenario", "ScenarioActionEntry", "ScenarioDetail", "ScenarioApi",
-		"Attachment", "AttachmentDownload", "AttachmentApi", "FunctionResult", "QueryFunction",
+		"ObjectSnapshot", "ObjectHistoryResult", "TimeSeriesPoint", "TimeSeriesPointsResult", "WatchEvent",
+		"ApprovalDecision", "ApprovalRequest", "ApprovalDecisionResult", "ApprovalApi",
+		"GeoPoint", "Scenario", "ScenarioActionEntry", "ScenarioDetail", "ScenarioCompareMetricSpec", "ScenarioMetricValue",
+		"ScenarioCompareColumn", "ScenarioObjectCell", "ScenarioObjectDiffRow", "CompareScenariosResult", "ScenarioApi",
+		"Attachment", "AttachmentDownload", "AttachmentApi",
+		"MediaSet", "MediaChunkHit", "MediaSearchResponse", "MediaApi",
+		"FunctionResult", "QueryFunction",
 		"ContextCitation", "ContextResult",
 		"ObjectRef", "ActionResult", "BatchItem", "ClientOptions",
 		"Transport", "Conv", "ObjectSet", "InterfaceSet", "Action", "ObjectSets", "Interfaces", "Functions", "Actions", "Client",
@@ -105,7 +110,7 @@ func javaString(s string) string {
 // javaType maps a type to its Java type and the Json accessor that converts a decoded JSON value.
 func javaType(t spec.TypeRef) (typ, conv string) {
 	switch t.Base {
-	case spec.TString, spec.TUUID, spec.TAttachment, spec.TDecimal, spec.TDate, spec.TTimestamp:
+	case spec.TString, spec.TUUID, spec.TAttachment, spec.TDecimal, spec.TDate, spec.TTimestamp, spec.TTimeSeries:
 		return "String", "Json.str"
 	case spec.TInteger, spec.TLong:
 		return "Long", "Json.lng"
@@ -265,10 +270,12 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	}
 	fmt.Fprintf(&b, "package %s;\n\n", pkg)
 	for _, imp := range []string{
-		"java.io.IOException", "java.net.URI", "java.net.URLEncoder", "java.net.http.HttpClient", "java.net.http.HttpRequest",
+		"java.io.BufferedReader", "java.io.IOException", "java.io.InputStream", "java.io.InputStreamReader",
+		"java.net.URI", "java.net.URLEncoder", "java.net.http.HttpClient", "java.net.http.HttpRequest",
 		"java.net.http.HttpResponse", "java.nio.charset.StandardCharsets", "java.time.Duration", "java.util.ArrayList",
 		"java.util.Collection", "java.util.Iterator", "java.util.LinkedHashMap", "java.util.List", "java.util.Map",
-		"java.util.NoSuchElementException", "java.util.Optional", "java.util.function.Function", "java.util.function.Supplier",
+		"java.util.NoSuchElementException", "java.util.Optional", "java.util.function.Consumer",
+		"java.util.function.Function", "java.util.function.Supplier",
 	} {
 		fmt.Fprintf(&b, "import %s;\n", imp)
 	}
@@ -380,7 +387,8 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		fmt.Fprintf(&b, "    public static final class %sSet extends ObjectSet<%sProperties, %sField, %sLink> {\n", cn, cn, cn, cn)
 		fmt.Fprintf(&b, "        %sSet(Transport t) {\n            super(t, %s, %sProperties::fromJson);\n        }\n", cn, javaString(name), cn)
 		taken := map[string]bool{
-			"get": true, "find": true, "search": true, "all": true, "aggregate": true,
+			"get": true, "getAt": true, "history": true, "timeseries": true,
+			"find": true, "search": true, "all": true, "aggregate": true,
 			"textSearch": true, "semanticSearch": true, "hybridSearch": true,
 			"links": true, "linksOf": true, "path": true, "asExpr": true,
 		}
@@ -689,7 +697,9 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
         public final Interfaces interfaces;
         public final ObjectSetApi objectSets;
         public final ScenarioApi scenarios;
+        public final ApprovalApi approvals;
         public final AttachmentApi attachments;
+        public final MediaApi media;
         public final Functions functions;
         public final Actions actions;
 
@@ -699,7 +709,9 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
             this.interfaces = new Interfaces(t);
             this.objectSets = new ObjectSetApi(t);
             this.scenarios = new ScenarioApi(t);
+            this.approvals = new ApprovalApi(t);
             this.attachments = new AttachmentApi(t);
+            this.media = new MediaApi(t);
             this.functions = new Functions(t);
             this.actions = new Actions(t);
         }

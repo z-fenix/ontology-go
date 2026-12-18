@@ -17,10 +17,11 @@ import (
 
 // Poller drives event-triggered automations from edits.outbox using leased virtual partitions.
 type Poller struct {
-	Store      *Store
-	Objects    *objstore.Store
-	Ontologies OntologySource
-	Applier    Applier
+	Store           *Store
+	Objects         *objstore.Store
+	Ontologies      OntologySource
+	Applier         Applier
+	AgentDispatcher *AgentTaskDispatcher
 	// Interval between polls when the outbox is caught up (default 2s).
 	Interval time.Duration
 	// BatchSize is the most outbox rows read per poll (default 200).
@@ -219,6 +220,41 @@ func (p *Poller) handle(ctx context.Context, ont *spec.CompiledOntology, row out
 				Ontology: ont.APIName, AutomationName: at.APIName, TriggerKind: triggerKind,
 				Status: "FAILED", ObjectType: ev.ObjectType, PK: ev.PK, ActionType: at.Action.Type,
 				ErrorMessage: errMsg, CausalDepth: ev.CausalDepth,
+			})
+			continue
+		}
+		if at.Effect != nil && at.Effect.AgentTask != nil {
+			started := time.Now()
+			ares, aerr := p.AgentDispatcher.Dispatch(ctx, ont.APIName, at, triggerKind, ev.ObjectType, ev.PK, eventVars(ev))
+			durMs := int(time.Since(started).Milliseconds())
+			out := RunOutcome{
+				Ontology:   ont.APIName,
+				Automation: at.APIName,
+				Trigger:    trigger,
+				Status:     "SUCCEEDED",
+			}
+			if aerr != nil {
+				out.Status = "FAILED"
+				out.Error = aerr.Error()
+			} else if ares != nil && ares.Status == "FAILED" {
+				out.Status = "FAILED"
+				out.Error = ares.ErrorMsg
+			}
+			if recErr := p.Store.RecordRun(ctx, out); recErr != nil {
+				return recErr
+			}
+			_ = RecordRunHistory(ctx, p.Store.Pool, RunHistoryEntry{
+				Ontology:       ont.APIName,
+				AutomationName: at.APIName,
+				TriggerKind:    triggerKind,
+				Status:         out.Status,
+				ObjectType:     ev.ObjectType,
+				PK:             ev.PK,
+				ActionType:     "effect.agentTask",
+				Summary:        trigger,
+				ErrorMessage:   out.Error,
+				CausalDepth:    ev.CausalDepth,
+				DurationMs:     durMs,
 			})
 			continue
 		}

@@ -16,8 +16,13 @@ export interface OntologyObject<T extends string, P> {
   pk: PK;
   rid: string;
   version: number;
+  markings?: string[];
   properties: P;
   __redacted?: Array<keyof P & string>;
+  /** Edge properties attached when the object was returned via links(). */
+  linkProperties?: Record<string, unknown>;
+  /** Link edge properties redacted due to caller clearance or CBAC markings. */
+  __linkRedacted?: string[];
 }
 
 /** How results were limited to the caller's objects (see the query service OpenAPI). */
@@ -251,6 +256,217 @@ export interface AttachmentDownload {
   expiresAt: string;
 }
 
+export interface ObjectSnapshot {
+  id: number;
+  version: number;
+  op: string;
+  source: string;
+  actor: string;
+  actionRid?: string;
+  beforeProps?: Record<string, unknown>;
+  afterProps?: Record<string, unknown>;
+  changedFields: string[];
+  __redacted?: string[];
+  recordedAt: string;
+}
+
+export interface ObjectHistoryResult {
+  objectType: string;
+  pk: PK;
+  ontologyVersion: number;
+  snapshots: ObjectSnapshot[];
+}
+
+export interface TimeSeriesPoint {
+  ts: string;
+  value: number;
+  quality?: string;
+}
+
+export interface TimeSeriesPointsOptions {
+  from?: string;
+  to?: string;
+  interval?: string;
+  agg?: "raw" | "avg" | "min" | "max" | "sum" | "last" | "count" | string;
+  limit?: number;
+  ontologyVersion?: number;
+}
+
+export interface TimeSeriesPointsResult {
+  objectType: string;
+  pk: PK;
+  property: string;
+  seriesId: string;
+  source: string;
+  unit?: string;
+  interval?: string;
+  agg?: string;
+  ontologyVersion: number;
+  points: TimeSeriesPoint[];
+}
+
+export interface WatchEvent<T extends string = string, P = Record<string, unknown>> {
+  event: string;
+  seq: number;
+  op?: "CREATED" | "UPDATED" | "DELETED" | string;
+  type?: T;
+  pk?: PK;
+  object?: OntologyObject<T, P>;
+  raw: Record<string, unknown>;
+}
+
+export interface WatchOptions {
+  lastEventId?: number;
+  ontologyVersion?: number;
+  signal?: AbortSignal;
+}
+
+export interface ApprovalDecision {
+  id?: number;
+  requestId: string;
+  stageIndex: number;
+  approverId: string;
+  approverName?: string;
+  decision: "APPROVE" | "REJECT" | "ESCALATE" | string;
+  comment?: string;
+  createdAt: string;
+}
+
+export interface ApprovalRequest {
+  id: string;
+  rid: string;
+  orgId: string;
+  ontology: string;
+  ontologyVersion: number;
+  actionType: string;
+  status: string;
+  currentStage: number;
+  stages: Array<Record<string, unknown>>;
+  parameters: Record<string, unknown>;
+  actor: Record<string, unknown>;
+  baselineVersions?: Record<string, number>;
+  summary?: string;
+  appliedActionRid?: string;
+  errorMessage?: string;
+  expiresAt?: string;
+  createdAt: string;
+  updatedAt: string;
+  decisions: ApprovalDecision[];
+}
+
+export interface ApprovalDecisionResult {
+  request: ApprovalRequest;
+  applyResult?: ActionResult;
+}
+
+export interface ScenarioCompareMetricSpec {
+  id: string;
+  label?: string;
+  objectType: string;
+  property: string;
+  op: "sum" | "avg" | "min" | "max" | "count" | string;
+}
+
+export interface ScenarioMetricValue {
+  metricId: string;
+  label: string;
+  objectType: string;
+  property: string;
+  op: string;
+  baseline: number;
+  scenarioValue: number;
+  delta: number;
+  deltaPercent?: number;
+}
+
+export interface ScenarioCompareColumn {
+  scenarioId: string;
+  name: string;
+  status: string;
+  baseOntologyVersion: number;
+  stepCount: number;
+  summary: EditSummary;
+  impactedByType: Record<string, number>;
+  pendingEffectCount: number;
+  metrics: ScenarioMetricValue[];
+}
+
+export interface ScenarioObjectCell {
+  op: "UNCHANGED" | "CREATE" | "MODIFY" | "DELETE" | string;
+  changedFields?: string[];
+  props?: Record<string, unknown>;
+}
+
+export interface ScenarioObjectDiffRow {
+  objectType: string;
+  pk: PK;
+  touchedFields: string[];
+  baselineProps?: Record<string, unknown>;
+  byScenario: Record<string, ScenarioObjectCell>;
+}
+
+export interface CompareScenariosResult {
+  ontology: string;
+  ontologyVersion: number;
+  metrics: ScenarioCompareMetricSpec[];
+  scenarios: ScenarioCompareColumn[];
+  objectDiffs: ScenarioObjectDiffRow[];
+}
+
+export interface MediaSet {
+  id: string;
+  orgId: string;
+  ontology: string;
+  apiName: string;
+  displayName: string;
+  description?: string;
+  markings?: string[];
+  embeddingDim: number;
+  documentCount: number;
+  chunkCount: number;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MediaSearchRequest {
+  query: string;
+  mediaSetId?: string;
+  objectType?: string;
+  objectPk?: string;
+  mode?: "hybrid" | "semantic" | "keyword" | string;
+  embeddingMode?: "live" | "deterministic" | string;
+  topK?: number;
+}
+
+export interface MediaChunkHit {
+  chunkId: string;
+  mediaSetId: string;
+  mediaSetName: string;
+  documentId: string;
+  filename: string;
+  chunkIndex: number;
+  content: string;
+  pageNumber?: number;
+  sheetName?: string;
+  rowRange?: string;
+  sourceLocator: string;
+  citation: string;
+  objectType?: string;
+  objectPk?: string;
+  markings?: string[];
+  score: number;
+  vectorScore?: number;
+  textScore?: number;
+}
+
+export interface MediaSearchResponse {
+  query: string;
+  mode: string;
+  embeddingMode?: string;
+  hits: MediaChunkHit[];
+}
+
 export interface FunctionResult<R> {
   function: string;
   output: R;
@@ -349,6 +565,69 @@ export class Transport {
     return this.send<T>(service, method, path, body, h);
   }
 
+  async *streamSSE(
+    service: "query" | "action",
+    method: string,
+    path: string,
+    body?: unknown,
+    headers?: Record<string, string>,
+    signal?: AbortSignal,
+  ): AsyncGenerator<{ event: string; id?: string; data: string }> {
+    const h = this.buildHeaders({ Accept: "text/event-stream", ...(headers ?? {}) }, body !== undefined);
+    const base = service === "action" ? (this.opts.actionUrl ?? this.opts.queryUrl) : this.opts.queryUrl;
+    if (this.opts.token) h["Authorization"] = `Bearer ${await this.opts.token()}`;
+    const res = await this.f(base.replace(/\/+$/, "") + `/api/v1/ontologies/${encodeURIComponent(this.ontology)}` + path, {
+      method,
+      headers: h,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      let json: any = undefined;
+      if (text) {
+        try {
+          json = JSON.parse(text);
+        } catch {
+          json = undefined;
+        }
+      }
+      throw new OntologyError(res.status, json?.errorCode ?? "HTTP_" + res.status, json?.message ?? text, json?.details);
+    }
+    if (!res.body) return;
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buf = "";
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        buf = buf.replace(/\r\n/g, "\n");
+        let idx = buf.indexOf("\n\n");
+        while (idx >= 0) {
+          const frame = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          idx = buf.indexOf("\n\n");
+          let ev = "message";
+          let id: string | undefined;
+          const dataLines: string[] = [];
+          for (const line of frame.split("\n")) {
+            if (!line || line.startsWith(":")) continue;
+            if (line.startsWith("event:")) ev = line.slice(6).trim();
+            else if (line.startsWith("id:")) id = line.slice(3).trim();
+            else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+          }
+          if (dataLines.length > 0) {
+            yield { event: ev, id, data: dataLines.join("\n") };
+          }
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
   private async send<T>(service: "query" | "action", method: string, path: string, body: BodyInit | undefined, h: Record<string, string>): Promise<T> {
     const base = service === "action" ? (this.opts.actionUrl ?? this.opts.queryUrl) : this.opts.queryUrl;
     if (this.opts.token) h["Authorization"] = `Bearer ${await this.opts.token()}`;
@@ -384,6 +663,35 @@ export class ObjectSet<T extends string, P, L extends string, W = Where<keyof P 
   /** One object, or throws OntologyError (404 OBJECT_NOT_FOUND when missing or not visible). */
   get(pk: PK): Promise<OntologyObject<T, P>> {
     return this.t.request("query", "GET", this.path(pk));
+  }
+
+  /** Point-in-time historical snapshot of an object as of RFC 3339 timestamp `asOf`. */
+  getAt(pk: PK, asOf: string, opts: { ontologyVersion?: number } = {}): Promise<OntologyObject<T, P>> {
+    const qs = new URLSearchParams({ asOf });
+    if (opts.ontologyVersion !== undefined) qs.set("ontologyVersion", String(opts.ontologyVersion));
+    return this.t.request("query", "GET", `${this.path(pk)}?${qs.toString()}`);
+  }
+
+  /** Security-trimmed chronological change history for one object. */
+  history(pk: PK, opts: { limit?: number; ontologyVersion?: number } = {}): Promise<ObjectHistoryResult> {
+    const qs = new URLSearchParams();
+    if (opts.limit !== undefined) qs.set("limit", String(opts.limit));
+    if (opts.ontologyVersion !== undefined) qs.set("ontologyVersion", String(opts.ontologyVersion));
+    const q = qs.toString() ? `?${qs.toString()}` : "";
+    return this.t.request("query", "GET", this.path(pk, "history") + q);
+  }
+
+  /** Reads federated external timeseries points for a timeseries pointer property on this object. */
+  timeseries(pk: PK, property: string, opts: TimeSeriesPointsOptions = {}): Promise<TimeSeriesPointsResult> {
+    const qs = new URLSearchParams();
+    if (opts.from) qs.set("from", opts.from);
+    if (opts.to) qs.set("to", opts.to);
+    if (opts.interval) qs.set("interval", opts.interval);
+    if (opts.agg) qs.set("agg", opts.agg);
+    if (opts.limit !== undefined) qs.set("limit", String(opts.limit));
+    if (opts.ontologyVersion !== undefined) qs.set("ontologyVersion", String(opts.ontologyVersion));
+    const q = qs.toString() ? `?${qs.toString()}` : "";
+    return this.t.request("query", "GET", this.path(pk, "timeseries", property, "points") + q);
   }
 
   /** One object, or undefined when it is missing or not visible. */
@@ -513,6 +821,30 @@ export class ObjectSetExpr<T extends string = string, P = Record<string, unknown
   aggregate(req: Omit<ObjectSetAggregateRequest<keyof P & string>, "objectSet"> = {}): Promise<AggregateResult> {
     return this.t.request("query", "POST", "/objectSets/aggregate", { ...req, objectSet: this.ast });
   }
+
+  /** Subscribes to live CREATED/UPDATED/DELETED deltas over Server-Sent Events (/objectSets/watch). */
+  subscribe(opts: WatchOptions = {}): AsyncGenerator<WatchEvent<T, P>> {
+    return new ObjectSetClient(this.t).subscribe<T, P>(this.ast, opts);
+  }
+}
+
+function parseWatchFrame<T extends string, P>(frame: { event: string; id?: string; data: string }): WatchEvent<T, P> {
+  let parsed: Record<string, unknown> = {};
+  try {
+    parsed = JSON.parse(frame.data) as Record<string, unknown>;
+  } catch {
+    parsed = { data: frame.data };
+  }
+  const seqNum = typeof parsed.seq === "number" ? parsed.seq : Number(frame.id ?? 0) || 0;
+  return {
+    event: frame.event,
+    seq: seqNum,
+    op: typeof parsed.op === "string" ? parsed.op : undefined,
+    type: typeof parsed.type === "string" ? (parsed.type as T) : undefined,
+    pk: typeof parsed.pk === "string" ? parsed.pk : undefined,
+    object: parsed.object as OntologyObject<T, P> | undefined,
+    raw: parsed,
+  };
 }
 
 /** Client operations for composable ObjectSets and 24h-TTL handles (/objectSets). */
@@ -537,6 +869,43 @@ export class ObjectSetClient {
 
   aggregate(req: ObjectSetAggregateRequest): Promise<AggregateResult> {
     return this.t.request("query", "POST", "/objectSets/aggregate", req);
+  }
+
+  /** Subscribes to live deltas for an inline ObjectSet AST over SSE (/objectSets/watch). */
+  async *subscribe<T extends string = string, P = Record<string, unknown>>(
+    objectSet: ObjectSetDef | ObjectSetExpr<any, any>,
+    opts: WatchOptions = {},
+  ): AsyncGenerator<WatchEvent<T, P>> {
+    const hdrs: Record<string, string> = {};
+    if (opts.lastEventId !== undefined) hdrs["Last-Event-ID"] = String(opts.lastEventId);
+    const body: Record<string, unknown> = { objectSet: unwrapObjectSet(objectSet) };
+    if (opts.lastEventId !== undefined) body.lastEventId = opts.lastEventId;
+    if (opts.ontologyVersion !== undefined) body.ontologyVersion = opts.ontologyVersion;
+    for await (const frame of this.t.streamSSE("query", "POST", "/objectSets/watch", body, hdrs, opts.signal)) {
+      yield parseWatchFrame<T, P>(frame);
+    }
+  }
+
+  /** Subscribes to live deltas for a registered ObjectSet handle over SSE (/objectSets/{id}/watch). */
+  async *subscribeHandle<T extends string = string, P = Record<string, unknown>>(
+    objectSetId: string,
+    opts: WatchOptions = {},
+  ): AsyncGenerator<WatchEvent<T, P>> {
+    const hdrs: Record<string, string> = {};
+    if (opts.lastEventId !== undefined) hdrs["Last-Event-ID"] = String(opts.lastEventId);
+    const body: Record<string, unknown> = {};
+    if (opts.lastEventId !== undefined) body.lastEventId = opts.lastEventId;
+    if (opts.ontologyVersion !== undefined) body.ontologyVersion = opts.ontologyVersion;
+    for await (const frame of this.t.streamSSE(
+      "query",
+      "POST",
+      `/objectSets/${encodeURIComponent(objectSetId)}/watch`,
+      body,
+      hdrs,
+      opts.signal,
+    )) {
+      yield parseWatchFrame<T, P>(frame);
+    }
   }
 }
 
@@ -581,17 +950,24 @@ function unwrapParamValue(v: unknown): unknown {
 export class QueryFunction<A, R> {
   constructor(private readonly t: Transport, readonly apiName: string) {}
 
-  execute(params: A, opts: { ontologyVersion?: number } = {}): Promise<FunctionResult<R>> {
+  execute(params: A, opts: { ontologyVersion?: number; providerMode?: "live" | "replay" } = {}): Promise<FunctionResult<R>> {
     const wire: Record<string, unknown> = {};
     if (params && typeof params === "object") {
       for (const [k, v] of Object.entries(params as Record<string, unknown>)) {
         wire[k] = unwrapParamValue(v);
       }
     }
-    return this.t.request("query", "POST", `/functions/${encodeURIComponent(this.apiName)}/execute`, {
-      parameters: wire,
-      ontologyVersion: opts.ontologyVersion,
-    });
+    const headers = opts.providerMode ? { "X-AI-Provider-Mode": opts.providerMode } : undefined;
+    return this.t.request(
+      "query",
+      "POST",
+      `/functions/${encodeURIComponent(this.apiName)}/execute`,
+      {
+        parameters: wire,
+        ontologyVersion: opts.ontologyVersion,
+      },
+      headers,
+    );
   }
 }
 
@@ -626,6 +1002,52 @@ export class ScenarioClient {
 
   discard(scenarioId: string): Promise<Scenario> {
     return this.t.request("action", "POST", `/scenarios/${encodeURIComponent(scenarioId)}/discard`, {});
+  }
+
+  /** Evaluates 1..6 Copy-on-Write Scenarios side-by-side against current production baseline. */
+  compare(req: { scenarioIds: string[]; metrics?: ScenarioCompareMetricSpec[] }): Promise<CompareScenariosResult> {
+    return this.t.request("action", "POST", "/scenarios/compare", req);
+  }
+}
+
+/** Client operations for multi-stage governed Action approvals (/approvals). */
+export class ApprovalClient {
+  constructor(private readonly t: Transport) {}
+
+  async list(opts: { status?: string; actionType?: string } = {}): Promise<ApprovalRequest[]> {
+    const qs = new URLSearchParams();
+    if (opts.status) qs.set("status", opts.status);
+    if (opts.actionType) qs.set("actionType", opts.actionType);
+    const q = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await this.t.request<{ approvals?: ApprovalRequest[] }>("action", "GET", `/approvals${q}`);
+    return res?.approvals ?? [];
+  }
+
+  get(id: string): Promise<ApprovalRequest> {
+    return this.t.request("action", "GET", `/approvals/${encodeURIComponent(id)}`);
+  }
+
+  approve(id: string, comment?: string): Promise<ApprovalDecisionResult> {
+    return this.t.request("action", "POST", `/approvals/${encodeURIComponent(id)}/approve`, { comment: comment ?? "" });
+  }
+
+  reject(id: string, comment?: string): Promise<ApprovalDecisionResult> {
+    return this.t.request("action", "POST", `/approvals/${encodeURIComponent(id)}/reject`, { comment: comment ?? "" });
+  }
+}
+
+/** Client operations for governed Media Sets & pgvector RAG search (/media-sets). */
+export class MediaClient {
+  constructor(private readonly t: Transport) {}
+
+  async listSets(): Promise<MediaSet[]> {
+    const res = await this.t.request<{ mediaSets?: MediaSet[] }>("query", "GET", "/media-sets");
+    return res?.mediaSets ?? [];
+  }
+
+  search(req: MediaSearchRequest): Promise<MediaSearchResponse> {
+    const headers = req.embeddingMode ? { "X-Embedding-Mode": req.embeddingMode } : undefined;
+    return this.t.request("query", "POST", "/media-sets/search", req, headers);
   }
 }
 

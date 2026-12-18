@@ -8,6 +8,7 @@ import {
   GitBranch,
   GitMerge,
   History,
+  LayoutGrid,
   Lock,
   Plus,
   RefreshCw,
@@ -47,6 +48,8 @@ import {
   type BadgeTone,
 } from "../design-system";
 import { getCurrentLocale } from "../i18n";
+import { VisualWorkshopBuilder } from "../components/VisualWorkshopBuilder";
+import { isWorkshopAppYaml } from "../utils/workshopYaml";
 import type {
   BranchRecord,
   BranchValidateResult,
@@ -118,6 +121,7 @@ export function ModelStudioView({ ontology, session, onOntologyUpdated }: ModelS
   const [filesLoading, setFilesLoading] = useState(false);
 
   const [rightTab, setRightTab] = useState<"validate" | "audit">("validate");
+  const [editorMode, setEditorMode] = useState<"source" | "visual">("source");
   const [validation, setValidation] = useState<BranchValidateResult | null>(null);
   const [busyAction, setBusyAction] = useState<string>("");
 
@@ -606,8 +610,14 @@ export function ModelStudioView({ ontology, session, onOntologyUpdated }: ModelS
           </Card>
         </div>
 
-        {/* Column 2: YAML Editor & Branch Governance Toolbar */}
-        <div className="col-span-12 lg:col-span-5 flex flex-col gap-3">
+        {/* Column 2: YAML Editor / Visual Workshop Builder & Branch Governance Toolbar */}
+        <div
+          className={
+            editorMode === "visual" && activeFile && isWorkshopAppYaml(activeFile.content)
+              ? "col-span-12 lg:col-span-9 flex flex-col gap-3"
+              : "col-span-12 lg:col-span-5 flex flex-col gap-3"
+          }
+        >
           <Card>
             <CardHeader
               title={
@@ -624,6 +634,18 @@ export function ModelStudioView({ ontology, session, onOntologyUpdated }: ModelS
                     </Badge>
                   )}
                 </div>
+              }
+              action={
+                activeFile && isWorkshopAppYaml(activeFile.content) ? (
+                  <SegmentedControl
+                    value={editorMode}
+                    onChange={(v) => setEditorMode(v as "source" | "visual")}
+                    options={[
+                      { value: "source", label: isEn ? "YAML Source" : "YAML 源码" },
+                      { value: "visual", label: isEn ? "Visual Builder" : "可视化构建" },
+                    ]}
+                  />
+                ) : undefined
               }
             />
             <CardBody className="flex flex-col gap-3">
@@ -691,17 +713,32 @@ export function ModelStudioView({ ontology, session, onOntologyUpdated }: ModelS
                     {isEn ? "Close" : "关闭分支"}
                   </Button>
                 )}
+                {activeFile && isWorkshopAppYaml(activeFile.content) && (
+                  <Badge tone="ai">
+                    <LayoutGrid size={10} /> {isEn ? "WorkshopApp Visual Sync" : "WorkshopApp 双向可视化"}
+                  </Badge>
+                )}
               </div>
 
               {activeFile ? (
-                <Textarea
-                  value={activeFile.content}
-                  readOnly={isReadOnly}
-                  onChange={(e) => updateActiveContent(e.target.value)}
-                  className="font-mono-num text-[12px] leading-relaxed min-h-[460px]"
-                  spellCheck={false}
-                  data-testid="studio-yaml-editor"
-                />
+                editorMode === "visual" && isWorkshopAppYaml(activeFile.content) ? (
+                  <VisualWorkshopBuilder
+                    yamlText={activeFile.content}
+                    readOnly={isReadOnly}
+                    ontology={ontology}
+                    session={session}
+                    onChangeYaml={updateActiveContent}
+                  />
+                ) : (
+                  <Textarea
+                    value={activeFile.content}
+                    readOnly={isReadOnly}
+                    onChange={(e) => updateActiveContent(e.target.value)}
+                    className="font-mono-num text-[12px] leading-relaxed min-h-[460px]"
+                    spellCheck={false}
+                    data-testid="studio-yaml-editor"
+                  />
+                )
               ) : (
                 <EmptyState
                   title={isEn ? "Create or select a draft branch" : "请创建或选择一个建模草稿分支"}
@@ -717,7 +754,13 @@ export function ModelStudioView({ ontology, session, onOntologyUpdated }: ModelS
         </div>
 
         {/* Column 3: Live Diagnostics, Blast Radius & Governance Audit */}
-        <div className="col-span-12 lg:col-span-4 flex flex-col gap-3">
+        <div
+          className={
+            editorMode === "visual" && activeFile && isWorkshopAppYaml(activeFile.content)
+              ? "col-span-12 flex flex-col gap-3"
+              : "col-span-12 lg:col-span-4 flex flex-col gap-3"
+          }
+        >
           <SegmentedControl
             value={rightTab}
             onChange={setRightTab}

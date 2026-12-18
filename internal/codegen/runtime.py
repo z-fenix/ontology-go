@@ -88,6 +88,9 @@ class OntologyObject(Generic[P]):
     version: int
     properties: P
     redacted: Tuple[str, ...] = ()
+    markings: Tuple[str, ...] = ()
+    link_properties: Optional[JSONObject] = None
+    link_redacted: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -246,6 +249,220 @@ class AttachmentDownload:
 
 
 @dataclass(frozen=True)
+class ObjectSnapshot:
+    id: int
+    version: int
+    op: str
+    source: str
+    actor: str
+    recorded_at: str
+    action_rid: Optional[str] = None
+    before_props: Optional[JSONObject] = None
+    after_props: Optional[JSONObject] = None
+    changed_fields: Tuple[str, ...] = ()
+    redacted: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ObjectHistoryResult:
+    object_type: str
+    pk: str
+    ontology_version: int
+    snapshots: List[ObjectSnapshot]
+
+
+@dataclass(frozen=True)
+class TimeSeriesPoint:
+    ts: str
+    value: float
+    quality: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class TimeSeriesPointsResult:
+    object_type: str
+    pk: str
+    property: str
+    series_id: str
+    source: str
+    ontology_version: int
+    points: List[TimeSeriesPoint]
+    unit: Optional[str] = None
+    interval: Optional[str] = None
+    agg: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class WatchEvent:
+    event: str
+    seq: int
+    op: Optional[str] = None
+    type: Optional[str] = None
+    pk: Optional[str] = None
+    object: Optional[OntologyObject[JSONObject]] = None
+    raw: JSONObject = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ApprovalDecision:
+    request_id: str
+    stage_index: int
+    approver_id: str
+    decision: str
+    created_at: str
+    id: Optional[int] = None
+    approver_name: Optional[str] = None
+    comment: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ApprovalRequest:
+    id: str
+    rid: str
+    org_id: str
+    ontology: str
+    ontology_version: int
+    action_type: str
+    status: str
+    current_stage: int
+    stages: List[JSONObject]
+    parameters: JSONObject
+    actor: JSONObject
+    created_at: str
+    updated_at: str
+    decisions: List[ApprovalDecision] = field(default_factory=list)
+    baseline_versions: Dict[str, int] = field(default_factory=dict)
+    summary: Optional[str] = None
+    applied_action_rid: Optional[str] = None
+    error_message: Optional[str] = None
+    expires_at: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ApprovalDecisionResult:
+    request: ApprovalRequest
+    apply_result: Optional[ActionResult] = None
+
+
+@dataclass(frozen=True)
+class ScenarioCompareMetricSpec:
+    id: str
+    object_type: str
+    property: str
+    op: str
+    label: Optional[str] = None
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {
+            "id": self.id,
+            "objectType": self.object_type,
+            "property": self.property,
+            "op": self.op,
+        }
+        if self.label is not None:
+            out["label"] = self.label
+        return out
+
+
+@dataclass(frozen=True)
+class ScenarioMetricValue:
+    metric_id: str
+    label: str
+    object_type: str
+    property: str
+    op: str
+    baseline: float
+    scenario_value: float
+    delta: float
+    delta_percent: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class ScenarioCompareColumn:
+    scenario_id: str
+    name: str
+    status: str
+    base_ontology_version: int
+    step_count: int
+    summary: EditSummary
+    impacted_by_type: Dict[str, int]
+    pending_effect_count: int
+    metrics: List[ScenarioMetricValue]
+
+
+@dataclass(frozen=True)
+class ScenarioObjectCell:
+    op: str
+    changed_fields: Tuple[str, ...] = ()
+    props: Optional[JSONObject] = None
+
+
+@dataclass(frozen=True)
+class ScenarioObjectDiffRow:
+    object_type: str
+    pk: str
+    touched_fields: Tuple[str, ...]
+    by_scenario: Dict[str, ScenarioObjectCell]
+    baseline_props: Optional[JSONObject] = None
+
+
+@dataclass(frozen=True)
+class CompareScenariosResult:
+    ontology: str
+    ontology_version: int
+    metrics: List[ScenarioCompareMetricSpec]
+    scenarios: List[ScenarioCompareColumn]
+    object_diffs: List[ScenarioObjectDiffRow]
+
+
+@dataclass(frozen=True)
+class MediaSet:
+    id: str
+    org_id: str
+    ontology: str
+    api_name: str
+    display_name: str
+    embedding_dim: int
+    document_count: int
+    chunk_count: int
+    created_at: str
+    updated_at: str
+    description: Optional[str] = None
+    markings: Tuple[str, ...] = ()
+    created_by: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class MediaChunkHit:
+    chunk_id: str
+    media_set_id: str
+    media_set_name: str
+    document_id: str
+    filename: str
+    chunk_index: int
+    content: str
+    source_locator: str
+    citation: str
+    score: float
+    page_number: int = 0
+    sheet_name: Optional[str] = None
+    row_range: Optional[str] = None
+    object_type: Optional[str] = None
+    object_pk: Optional[str] = None
+    markings: Tuple[str, ...] = ()
+    vector_score: float = 0.0
+    text_score: float = 0.0
+
+
+@dataclass(frozen=True)
+class MediaSearchResponse:
+    query: str
+    mode: str
+    hits: List[MediaChunkHit]
+    embedding_mode: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class FunctionResult(Generic[O]):
     function: str
     output: O
@@ -306,6 +523,7 @@ def _ref(v: Any) -> ObjectRef:
 
 
 def _object(d: Mapping[str, Any], parse: Callable[[Mapping[str, Any]], P]) -> OntologyObject[P]:
+    lp = d.get("linkProperties")
     return OntologyObject(
         type=str(d.get("type", "")),
         pk=str(d.get("pk", "")),
@@ -313,6 +531,9 @@ def _object(d: Mapping[str, Any], parse: Callable[[Mapping[str, Any]], P]) -> On
         version=_int(d.get("version")),
         properties=parse(_dict(d.get("properties"))),
         redacted=tuple(str(x) for x in _list(d.get("__redacted"))),
+        markings=tuple(str(x) for x in _list(d.get("markings"))),
+        link_properties=_dict(lp) if isinstance(lp, dict) else None,
+        link_redacted=tuple(str(x) for x in _list(d.get("__linkRedacted"))),
     )
 
 
@@ -441,6 +662,58 @@ class Transport:
                       headers: Optional[Mapping[str, str]] = None) -> JSONObject:
         return self._send(service, method, path, data, headers)
 
+    def stream_sse(self, service: str, method: str, path: str, body: Optional[Any] = None,
+                   headers: Optional[Mapping[str, str]] = None) -> Iterator[Tuple[str, Optional[str], str]]:
+        base = self.action_url if service == "action" else self.query_url
+        url = base + "/api/v1/ontologies/" + urllib.parse.quote(self.ontology, safe="") + path
+        h: Dict[str, str] = {"Accept": "text/event-stream"}
+        h.update(self.headers)
+        if self.scenario_id:
+            h["X-Onto-Scenario"] = self.scenario_id
+        h.update(headers or {})
+        if self.token is not None:
+            h["Authorization"] = "Bearer " + self.token()
+        data: Optional[bytes] = None
+        if body is not None:
+            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            h["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, method=method, headers=h)
+        try:
+            resp = urllib.request.urlopen(req, timeout=self.timeout)
+        except urllib.error.HTTPError as e:
+            text = e.read().decode("utf-8", "replace")
+            try:
+                parsed: Any = json.loads(text) if text else None
+            except ValueError:
+                parsed = None
+            raise _error(e.code, parsed, text) from None
+        with resp:
+            ev = "message"
+            ev_id: Optional[str] = None
+            data_lines: List[str] = []
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", "replace").rstrip("\r\n")
+                if not line:
+                    if data_lines:
+                        yield (ev, ev_id, "\n".join(data_lines))
+                    ev = "message"
+                    ev_id = None
+                    data_lines = []
+                    continue
+                if line.startswith(":"):
+                    continue
+                if line.startswith("event:"):
+                    ev = line[6:].strip()
+                elif line.startswith("id:"):
+                    ev_id = line[3:].strip()
+                elif line.startswith("data:"):
+                    val = line[5:]
+                    if val.startswith(" "):
+                        val = val[1:]
+                    data_lines.append(val)
+            if data_lines:
+                yield (ev, ev_id, "\n".join(data_lines))
+
 
 def _q(*parts: str) -> str:
     return "/".join(urllib.parse.quote(p, safe="") for p in parts)
@@ -463,6 +736,83 @@ class ObjectSet(Generic[P, F, L]):
     def get(self, pk: str) -> OntologyObject[P]:
         """One object; raises OntologyError (404 OBJECT_NOT_FOUND when missing or not visible)."""
         return self._obj(self._t.request("query", "GET", self._path(pk)))
+
+    def get_at(self, pk: str, as_of: str, *, ontology_version: Optional[int] = None) -> OntologyObject[P]:
+        """Point-in-time historical snapshot of an object as of RFC 3339 timestamp as_of."""
+        params: Dict[str, str] = {"asOf": as_of}
+        if ontology_version is not None:
+            params["ontologyVersion"] = str(ontology_version)
+        return self._obj(self._t.request("query", "GET", self._path(pk) + "?" + urllib.parse.urlencode(params)))
+
+    def history(self, pk: str, *, limit: Optional[int] = None,
+                ontology_version: Optional[int] = None) -> ObjectHistoryResult:
+        """Security-trimmed chronological change history for one object."""
+        params: Dict[str, str] = {}
+        if limit is not None:
+            params["limit"] = str(limit)
+        if ontology_version is not None:
+            params["ontologyVersion"] = str(ontology_version)
+        q = "?" + urllib.parse.urlencode(params) if params else ""
+        d = self._t.request("query", "GET", self._path(pk, "history") + q)
+        snaps: List[ObjectSnapshot] = []
+        for s in (_dict(x) for x in _list(d.get("snapshots"))):
+            bp = s.get("beforeProps")
+            ap = s.get("afterProps")
+            snaps.append(ObjectSnapshot(
+                id=_int(s.get("id")),
+                version=_int(s.get("version")),
+                op=str(s.get("op", "")),
+                source=str(s.get("source", "")),
+                actor=str(s.get("actor", "")),
+                recorded_at=str(s.get("recordedAt", "")),
+                action_rid=_str(s.get("actionRid")),
+                before_props=_dict(bp) if isinstance(bp, dict) else None,
+                after_props=_dict(ap) if isinstance(ap, dict) else None,
+                changed_fields=tuple(str(f) for f in _list(s.get("changedFields"))),
+                redacted=tuple(str(f) for f in _list(s.get("__redacted"))),
+            ))
+        return ObjectHistoryResult(
+            object_type=str(d.get("objectType", self.type)),
+            pk=str(d.get("pk", pk)),
+            ontology_version=_int(d.get("ontologyVersion")),
+            snapshots=snaps,
+        )
+
+    def timeseries(self, pk: str, prop: str, *, from_ts: Optional[str] = None, to_ts: Optional[str] = None,
+                   interval: Optional[str] = None, agg: Optional[str] = None,
+                   limit: Optional[int] = None, ontology_version: Optional[int] = None) -> TimeSeriesPointsResult:
+        """Reads federated external timeseries points for a timeseries pointer property on this object."""
+        params: Dict[str, str] = {}
+        if from_ts:
+            params["from"] = from_ts
+        if to_ts:
+            params["to"] = to_ts
+        if interval:
+            params["interval"] = interval
+        if agg:
+            params["agg"] = agg
+        if limit is not None:
+            params["limit"] = str(limit)
+        if ontology_version is not None:
+            params["ontologyVersion"] = str(ontology_version)
+        q = "?" + urllib.parse.urlencode(params) if params else ""
+        d = self._t.request("query", "GET", self._path(pk, "timeseries", prop, "points") + q)
+        pts = [
+            TimeSeriesPoint(ts=str(p.get("ts", "")), value=_float(p.get("value")), quality=_str(p.get("quality")))
+            for p in (_dict(x) for x in _list(d.get("points")))
+        ]
+        return TimeSeriesPointsResult(
+            object_type=str(d.get("objectType", self.type)),
+            pk=str(d.get("pk", pk)),
+            property=str(d.get("property", prop)),
+            series_id=str(d.get("seriesId", "")),
+            source=str(d.get("source", "")),
+            ontology_version=_int(d.get("ontologyVersion")),
+            points=pts,
+            unit=_str(d.get("unit")),
+            interval=_str(d.get("interval")),
+            agg=_str(d.get("agg")),
+        )
 
     def find(self, pk: str) -> Optional[OntologyObject[P]]:
         """One object, or None when it is missing or not visible."""
@@ -837,6 +1187,34 @@ class ObjectSetExpr:
                   limit: Optional[int] = None) -> AggregateResult:
         return ObjectSetsAPI(self._t).aggregate(self._ast, group_by=group_by, metrics=metrics, limit=limit)
 
+    def subscribe(self, *, last_event_id: Optional[int] = None,
+                  ontology_version: Optional[int] = None) -> Iterator[WatchEvent]:
+        """Subscribes to live CREATED/UPDATED/DELETED deltas over Server-Sent Events (/objectSets/watch)."""
+        return ObjectSetsAPI(self._t).subscribe(
+            self._ast, last_event_id=last_event_id, ontology_version=ontology_version
+        )
+
+
+def _watch_event(event: str, ev_id: Optional[str], data: str) -> WatchEvent:
+    try:
+        parsed: Any = json.loads(data)
+    except ValueError:
+        parsed = {"data": data}
+    d = _dict(parsed)
+    seq = _int(d.get("seq"))
+    if seq == 0 and ev_id and ev_id.isdigit():
+        seq = int(ev_id)
+    obj_raw = d.get("object")
+    return WatchEvent(
+        event=event,
+        seq=seq,
+        op=_str(d.get("op")),
+        type=_str(d.get("type")),
+        pk=_str(d.get("pk")),
+        object=_object(_dict(obj_raw), _dict) if isinstance(obj_raw, dict) else None,
+        raw=d,
+    )
+
 
 class ObjectSetsAPI:
     """Client operations for composable ObjectSets and 24h-TTL handles (/objectSets)."""
@@ -882,6 +1260,33 @@ class ObjectSetsAPI:
             ontology_version=_int(d.get("ontologyVersion")),
             visibility=_str(d.get("visibility")),
         )
+
+    def subscribe(self, object_set: Union[ObjectSetExpr, JSONObject], *, last_event_id: Optional[int] = None,
+                  ontology_version: Optional[int] = None) -> Iterator[WatchEvent]:
+        """Subscribes to live deltas for an inline ObjectSet AST over SSE (/objectSets/watch)."""
+        body: JSONObject = {"objectSet": _unwrap_object_set(object_set)}
+        hdrs: Dict[str, str] = {}
+        if last_event_id is not None:
+            body["lastEventId"] = last_event_id
+            hdrs["Last-Event-ID"] = str(last_event_id)
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        for ev, ev_id, data in self._t.stream_sse("query", "POST", "/objectSets/watch", body, hdrs):
+            yield _watch_event(ev, ev_id, data)
+
+    def subscribe_handle(self, object_set_id: str, *, last_event_id: Optional[int] = None,
+                         ontology_version: Optional[int] = None) -> Iterator[WatchEvent]:
+        """Subscribes to live deltas for a registered ObjectSet handle over SSE (/objectSets/{id}/watch)."""
+        body: JSONObject = {}
+        hdrs: Dict[str, str] = {}
+        if last_event_id is not None:
+            body["lastEventId"] = last_event_id
+            hdrs["Last-Event-ID"] = str(last_event_id)
+        if ontology_version is not None:
+            body["ontologyVersion"] = ontology_version
+        path = "/objectSets/" + _q(object_set_id) + "/watch"
+        for ev, ev_id, data in self._t.stream_sse("query", "POST", path, body, hdrs):
+            yield _watch_event(ev, ev_id, data)
 
 
 class Action:
@@ -937,12 +1342,14 @@ class QueryFunction:
         self.api_name = api_name
 
     def _execute(self, params: JSONObject, parse: Callable[[Any], O],
-                 ontology_version: Optional[int] = None) -> FunctionResult[O]:
+                 ontology_version: Optional[int] = None,
+                 provider_mode: Optional[str] = None) -> FunctionResult[O]:
         wire: JSONObject = {k: _unwrap_param(v) for k, v in params.items()}
         body: JSONObject = {"parameters": wire}
         if ontology_version is not None:
             body["ontologyVersion"] = ontology_version
-        d = self._t.request("query", "POST", "/functions/" + _q(self.api_name) + "/execute", body)
+        hdrs = {"X-AI-Provider-Mode": provider_mode} if provider_mode else None
+        d = self._t.request("query", "POST", "/functions/" + _q(self.api_name) + "/execute", body, hdrs)
         return FunctionResult(
             function=str(d.get("function", self.api_name)),
             output=parse(d.get("output")),
@@ -1013,6 +1420,228 @@ class ScenariosAPI:
 
     def discard(self, scenario_id: str) -> Scenario:
         return _scenario(self._t.request("action", "POST", "/scenarios/" + _q(scenario_id) + "/discard", {}))
+
+    def compare(self, scenario_ids: Sequence[str],
+                metrics: Sequence[Union[ScenarioCompareMetricSpec, JSONObject]] = ()) -> CompareScenariosResult:
+        """Evaluates 1..6 Copy-on-Write Scenarios side-by-side against production baseline."""
+        body: JSONObject = {"scenarioIds": list(scenario_ids)}
+        if metrics:
+            body["metrics"] = [m.to_json() if isinstance(m, ScenarioCompareMetricSpec) else dict(m) for m in metrics]
+        d = self._t.request("action", "POST", "/scenarios/compare", body)
+        metric_specs = [
+            ScenarioCompareMetricSpec(
+                id=str(m.get("id", "")),
+                object_type=str(m.get("objectType", "")),
+                property=str(m.get("property", "")),
+                op=str(m.get("op", "")),
+                label=_str(m.get("label")),
+            )
+            for m in (_dict(x) for x in _list(d.get("metrics")))
+        ]
+        cols: List[ScenarioCompareColumn] = []
+        for s in (_dict(x) for x in _list(d.get("scenarios"))):
+            mvals: List[ScenarioMetricValue] = []
+            for mv in (_dict(y) for y in _list(s.get("metrics"))):
+                dp = mv.get("deltaPercent")
+                mvals.append(ScenarioMetricValue(
+                    metric_id=str(mv.get("metricId", "")),
+                    label=str(mv.get("label", "")),
+                    object_type=str(mv.get("objectType", "")),
+                    property=str(mv.get("property", "")),
+                    op=str(mv.get("op", "")),
+                    baseline=_float(mv.get("baseline")),
+                    scenario_value=_float(mv.get("scenarioValue")),
+                    delta=_float(mv.get("delta")),
+                    delta_percent=_float(dp) if isinstance(dp, (int, float)) and not isinstance(dp, bool) else None,
+                ))
+            impacted: Dict[str, int] = {str(k): _int(v) for k, v in _dict(s.get("impactedByType")).items()}
+            cols.append(ScenarioCompareColumn(
+                scenario_id=str(s.get("scenarioId", "")),
+                name=str(s.get("name", "")),
+                status=str(s.get("status", "")),
+                base_ontology_version=_int(s.get("baseOntologyVersion")),
+                step_count=_int(s.get("stepCount")),
+                summary=_edit_summary(_dict(s.get("summary"))),
+                impacted_by_type=impacted,
+                pending_effect_count=_int(s.get("pendingEffectCount")),
+                metrics=mvals,
+            ))
+        diffs: List[ScenarioObjectDiffRow] = []
+        for r in (_dict(x) for x in _list(d.get("objectDiffs"))):
+            by_sc: Dict[str, ScenarioObjectCell] = {}
+            for sid, cell_raw in _dict(r.get("byScenario")).items():
+                c = _dict(cell_raw)
+                cp = c.get("props")
+                by_sc[str(sid)] = ScenarioObjectCell(
+                    op=str(c.get("op", "")),
+                    changed_fields=tuple(str(f) for f in _list(c.get("changedFields"))),
+                    props=_dict(cp) if isinstance(cp, dict) else None,
+                )
+            bp = r.get("baselineProps")
+            diffs.append(ScenarioObjectDiffRow(
+                object_type=str(r.get("objectType", "")),
+                pk=str(r.get("pk", "")),
+                touched_fields=tuple(str(f) for f in _list(r.get("touchedFields"))),
+                by_scenario=by_sc,
+                baseline_props=_dict(bp) if isinstance(bp, dict) else None,
+            ))
+        return CompareScenariosResult(
+            ontology=str(d.get("ontology", "")),
+            ontology_version=_int(d.get("ontologyVersion")),
+            metrics=metric_specs,
+            scenarios=cols,
+            object_diffs=diffs,
+        )
+
+
+def _approval_request(d: Mapping[str, Any]) -> ApprovalRequest:
+    decisions = [
+        ApprovalDecision(
+            request_id=str(x.get("requestId", "")),
+            stage_index=_int(x.get("stageIndex")),
+            approver_id=str(x.get("approverId", "")),
+            decision=str(x.get("decision", "")),
+            created_at=str(x.get("createdAt", "")),
+            id=_int(x.get("id")) if x.get("id") is not None else None,
+            approver_name=_str(x.get("approverName")),
+            comment=_str(x.get("comment")),
+        )
+        for x in (_dict(y) for y in _list(d.get("decisions")))
+    ]
+    bvers: Dict[str, int] = {str(k): _int(v) for k, v in _dict(d.get("baselineVersions")).items()}
+    return ApprovalRequest(
+        id=str(d.get("id", "")),
+        rid=str(d.get("rid", "")),
+        org_id=str(d.get("orgId", "")),
+        ontology=str(d.get("ontology", "")),
+        ontology_version=_int(d.get("ontologyVersion")),
+        action_type=str(d.get("actionType", "")),
+        status=str(d.get("status", "")),
+        current_stage=_int(d.get("currentStage")),
+        stages=[_dict(s) for s in _list(d.get("stages"))],
+        parameters=_dict(d.get("parameters")),
+        actor=_dict(d.get("actor")),
+        created_at=str(d.get("createdAt", "")),
+        updated_at=str(d.get("updatedAt", "")),
+        decisions=decisions,
+        baseline_versions=bvers,
+        summary=_str(d.get("summary")),
+        applied_action_rid=_str(d.get("appliedActionRid")),
+        error_message=_str(d.get("errorMessage")),
+        expires_at=_str(d.get("expiresAt")),
+    )
+
+
+class ApprovalsAPI:
+    """Client operations for multi-stage governed Action approvals (/approvals)."""
+
+    def __init__(self, t: Transport) -> None:
+        self._t = t
+
+    def list(self, *, status: Optional[str] = None, action_type: Optional[str] = None) -> List[ApprovalRequest]:
+        params: Dict[str, str] = {}
+        if status:
+            params["status"] = status
+        if action_type:
+            params["actionType"] = action_type
+        q = "?" + urllib.parse.urlencode(params) if params else ""
+        d = self._t.request("action", "GET", "/approvals" + q)
+        return [_approval_request(_dict(x)) for x in _list(d.get("approvals"))]
+
+    def get(self, approval_id: str) -> ApprovalRequest:
+        return _approval_request(self._t.request("action", "GET", "/approvals/" + _q(approval_id)))
+
+    def approve(self, approval_id: str, comment: Optional[str] = None) -> ApprovalDecisionResult:
+        d = self._t.request("action", "POST", "/approvals/" + _q(approval_id) + "/approve", {"comment": comment or ""})
+        ar = d.get("applyResult")
+        return ApprovalDecisionResult(
+            request=_approval_request(_dict(d.get("request"))),
+            apply_result=_action_result(_dict(ar)) if isinstance(ar, dict) else None,
+        )
+
+    def reject(self, approval_id: str, comment: Optional[str] = None) -> ApprovalDecisionResult:
+        d = self._t.request("action", "POST", "/approvals/" + _q(approval_id) + "/reject", {"comment": comment or ""})
+        ar = d.get("applyResult")
+        return ApprovalDecisionResult(
+            request=_approval_request(_dict(d.get("request"))),
+            apply_result=_action_result(_dict(ar)) if isinstance(ar, dict) else None,
+        )
+
+
+class MediaAPI:
+    """Client operations for governed Media Sets & pgvector RAG search (/media-sets)."""
+
+    def __init__(self, t: Transport) -> None:
+        self._t = t
+
+    def list_sets(self) -> List[MediaSet]:
+        d = self._t.request("query", "GET", "/media-sets")
+        out: List[MediaSet] = []
+        for x in (_dict(y) for y in _list(d.get("mediaSets"))):
+            out.append(MediaSet(
+                id=str(x.get("id", "")),
+                org_id=str(x.get("orgId", "")),
+                ontology=str(x.get("ontology", "")),
+                api_name=str(x.get("apiName", "")),
+                display_name=str(x.get("displayName", "")),
+                embedding_dim=_int(x.get("embeddingDim")),
+                document_count=_int(x.get("documentCount")),
+                chunk_count=_int(x.get("chunkCount")),
+                created_at=str(x.get("createdAt", "")),
+                updated_at=str(x.get("updatedAt", "")),
+                description=_str(x.get("description")),
+                markings=tuple(str(m) for m in _list(x.get("markings"))),
+                created_by=_str(x.get("createdBy")),
+            ))
+        return out
+
+    def search(self, query: str, *, media_set_id: Optional[str] = None, object_type: Optional[str] = None,
+               object_pk: Optional[str] = None, mode: Optional[str] = None,
+               embedding_mode: Optional[str] = None, top_k: Optional[int] = None) -> MediaSearchResponse:
+        body: JSONObject = {"query": query}
+        if media_set_id:
+            body["mediaSetId"] = media_set_id
+        if object_type:
+            body["objectType"] = object_type
+        if object_pk:
+            body["objectPk"] = object_pk
+        if mode:
+            body["mode"] = mode
+        if embedding_mode:
+            body["embeddingMode"] = embedding_mode
+        if top_k is not None:
+            body["topK"] = top_k
+        hdrs = {"X-Embedding-Mode": embedding_mode} if embedding_mode else None
+        d = self._t.request("query", "POST", "/media-sets/search", body, hdrs)
+        hits = [
+            MediaChunkHit(
+                chunk_id=str(h.get("chunkId", "")),
+                media_set_id=str(h.get("mediaSetId", "")),
+                media_set_name=str(h.get("mediaSetName", "")),
+                document_id=str(h.get("documentId", "")),
+                filename=str(h.get("filename", "")),
+                chunk_index=_int(h.get("chunkIndex")),
+                content=str(h.get("content", "")),
+                source_locator=str(h.get("sourceLocator", "")),
+                citation=str(h.get("citation", "")),
+                score=_float(h.get("score")),
+                page_number=_int(h.get("pageNumber")),
+                sheet_name=_str(h.get("sheetName")),
+                row_range=_str(h.get("rowRange")),
+                object_type=_str(h.get("objectType")),
+                object_pk=_str(h.get("objectPk")),
+                markings=tuple(str(m) for m in _list(h.get("markings"))),
+                vector_score=_float(h.get("vectorScore")),
+                text_score=_float(h.get("textScore")),
+            )
+            for h in (_dict(x) for x in _list(d.get("hits")))
+        ]
+        return MediaSearchResponse(
+            query=str(d.get("query", query)),
+            mode=str(d.get("mode", "")),
+            hits=hits,
+            embedding_mode=_str(d.get("embeddingMode")),
+        )
 
 
 def _attachment(d: Mapping[str, Any]) -> Attachment:

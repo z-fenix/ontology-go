@@ -48,6 +48,23 @@ func (h *Handler) Routes() http.Handler {
 		r.Put("/memory", h.requireAuth(h.putMemory))
 		r.Delete("/memory/{key}", h.requireAuth(h.deleteMemory))
 
+		// Cross-session Domain Memory (pgvector semantic recall)
+		r.Get("/domain-memory", h.requireAuth(h.listDomainMemories))
+		r.Post("/domain-memory", h.requireAuth(h.createDomainMemory))
+		r.Post("/domain-memory/search", h.requireAuth(h.searchDomainMemories))
+		r.Delete("/domain-memory/{id}", h.requireAuth(h.deleteDomainMemory))
+
+		// Prompt Version Registry & Prompt A/B Eval Compare
+		r.Get("/prompts", h.requireAuth(h.listPromptVersions))
+		r.Post("/prompts", h.requireAuth(h.upsertPromptVersion))
+		r.Post("/prompts/{id}/activate", h.requireAuth(h.activatePromptVersion))
+		r.Delete("/prompts/{id}", h.requireAuth(h.deletePromptVersion))
+		r.Post("/prompts/compare", h.requireAuth(h.comparePromptVersions))
+
+		// Governed Autonomous Background Agent Runs (effect.agentTask)
+		r.Post("/autonomous/run", h.requireAuth(h.runAutonomousTask))
+		r.Get("/autonomous/runs", h.requireAuth(h.listAutonomousRuns))
+
 		// AIP Logic (read-only declarative LLM functions)
 		r.Post("/logic/{ont}/{fn}/execute", h.requireAuth(h.executeLogic))
 

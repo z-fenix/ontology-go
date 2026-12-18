@@ -206,6 +206,17 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 	// 4. Meta Tools (Skills, Spill Reader, Memory, and depth-1 Subagent)
 	tools = append(tools,
 		ToolDef{
+			Name:        "domain_memory_search",
+			Description: "Recall cross-session tenant/ontology/object domain knowledge and historical operational insights via pgvector semantic search.",
+			ReadOnly:    true, Category: "meta",
+			InputSchema: objSchema(map[string]any{
+				"query":      propStr("Semantic or keyword query to search tenant domain memory."),
+				"objectType": propStr("Optional bound ObjectType filter."),
+				"objectPk":   propStr("Optional bound object primary key filter."),
+				"topK":       map[string]any{"type": "integer", "description": "Maximum memory items (default 5)."},
+			}, "query"),
+		},
+		ToolDef{
 			Name:        "skill_load",
 			Description: "Load the full instructions of a domain SKILL.md playbook by name.",
 			ReadOnly:    true, Category: "meta",
@@ -402,6 +413,33 @@ func (rt *Runtime) executeReadOnlyTool(ctx context.Context, ont *spec.CompiledOn
 	case "scenario_diff":
 		out, err := backend.GetScenario(ctx, hdrs, strArg(args, "scenarioId"))
 		return formatBackendOut(out, err)
+
+	case "domain_memory_search":
+		if rt.DomainGov == nil {
+			return `{"hits":[]}`, false
+		}
+		q := strings.TrimSpace(strArg(args, "query"))
+		if q == "" {
+			return "query is required", true
+		}
+		topK := intArgVal(args, "topK")
+		if topK <= 0 {
+			topK = 5
+		}
+		var qVec []float32
+		if rt.Embedder != nil {
+			if emb, _, err := rt.Embedder.Resolve("deterministic"); err == nil {
+				if vs, err := emb.Embed(ctx, []string{q}); err == nil && len(vs) > 0 {
+					qVec = vs[0]
+				}
+			}
+		}
+		hits, err := rt.DomainGov.SearchDomainMemories(ctx, sess.Ontology, q, qVec, strArg(args, "objectType"), strArg(args, "objectPk"), topK)
+		if err != nil {
+			return err.Error(), true
+		}
+		b, _ := json.Marshal(map[string]any{"query": q, "hits": hits})
+		return string(b), false
 
 	case "skill_load":
 		if rt.Skills == nil {

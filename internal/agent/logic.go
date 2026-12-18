@@ -46,17 +46,19 @@ type LogicToolTrace struct {
 
 // LogicExecuteRequest invokes a declarative read-only AIP Logic (kind: llm) function.
 type LogicExecuteRequest struct {
-	Ontology        string                 `json:"ontology,omitempty"`
-	FunctionName    string                 `json:"function,omitempty"`
-	Parameters      map[string]any         `json:"parameters,omitempty"`
-	ResolvedObjects map[string]any         `json:"resolvedObjects,omitempty"`
-	ProviderMode    string                 `json:"providerMode,omitempty"` // live (default) | replay
-	Provider        string                 `json:"provider,omitempty"`
-	Model           string                 `json:"model,omitempty"`
-	PromptVersion   string                 `json:"promptVersion,omitempty"`
-	ScenarioID      string                 `json:"scenarioId,omitempty"`
-	ReplayFixture   *spec.LLMReplayFixture `json:"replayFixture,omitempty"`
-	SourceKind      UsageSourceKind        `json:"-"`
+	Ontology               string                 `json:"ontology,omitempty"`
+	FunctionName           string                 `json:"function,omitempty"`
+	Parameters             map[string]any         `json:"parameters,omitempty"`
+	ResolvedObjects        map[string]any         `json:"resolvedObjects,omitempty"`
+	ProviderMode           string                 `json:"providerMode,omitempty"` // live (default) | replay
+	Provider               string                 `json:"provider,omitempty"`
+	Model                  string                 `json:"model,omitempty"`
+	PromptVersion          string                 `json:"promptVersion,omitempty"`
+	SystemPromptOverride   string                 `json:"systemPromptOverride,omitempty"`
+	PromptTemplateOverride string                 `json:"promptTemplateOverride,omitempty"`
+	ScenarioID             string                 `json:"scenarioId,omitempty"`
+	ReplayFixture          *spec.LLMReplayFixture `json:"replayFixture,omitempty"`
+	SourceKind             UsageSourceKind        `json:"-"`
 	// LiveProviderOverride allows unit tests to inject a mock live Provider without touching env vars.
 	LiveProviderOverride Provider `json:"-"`
 }
@@ -236,7 +238,11 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 	}
 
 	// Render prompt & optionally enrich with caller-scoped objects_context.
-	renderedPrompt := renderLogicPrompt(ft.LLM.Prompt.Template, req.Parameters, req.ResolvedObjects)
+	tpl := ft.LLM.Prompt.Template
+	if strings.TrimSpace(req.PromptTemplateOverride) != "" {
+		tpl = req.PromptTemplateOverride
+	}
+	renderedPrompt := renderLogicPrompt(tpl, req.Parameters, req.ResolvedObjects)
 	if ft.LLM.Prompt.ContextMaxHops > 0 && rt.Config.QueryURL != "" {
 		if ctxSnippet := rt.fetchLogicObjectContext(ctx, caller, ont, ft, req); ctxSnippet != "" {
 			renderedPrompt += "\n\n## Authorized Ontology Context\n" + ctxSnippet
@@ -245,6 +251,9 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 
 	schemaJSON, _ := json.MarshalIndent(schemaDoc, "", "  ")
 	sysPrompt := strings.TrimSpace(ft.LLM.Prompt.System)
+	if strings.TrimSpace(req.SystemPromptOverride) != "" {
+		sysPrompt = strings.TrimSpace(req.SystemPromptOverride)
+	}
 	if sysPrompt == "" {
 		sysPrompt = fmt.Sprintf("You are executing the read-only AIP Logic function %q on Ontology %q.", ft.APIName, ont.APIName)
 	}

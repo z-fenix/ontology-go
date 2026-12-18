@@ -18,7 +18,8 @@ type rawAutomationType struct {
 	I18n        I18nMap           `yaml:"i18n"`
 	Enabled     *bool             `yaml:"enabled"` // nil means true: an automation is on unless turned off
 	Trigger     rawAutomationTrig `yaml:"trigger"`
-	Action      AutomationAction  `yaml:"action"`
+	Action      *AutomationAction `yaml:"action"`
+	Effect      *AutomationEffect `yaml:"effect"`
 }
 
 // rawAutomationTrig mirrors AutomationTrigger but as pointers, so YAML decoding leaves whichever
@@ -66,7 +67,7 @@ func validTimezone(name string) bool {
 func (c *compiler) compileAutomationType(l located[rawAutomationType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "automationTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "enabled", "trigger", "action")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "enabled", "trigger", "action", "effect")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "automation apiName %q must match %s", r.APIName, reMemberName)
 	}
@@ -81,15 +82,29 @@ func (c *compiler) compileAutomationType(l located[rawAutomationType]) {
 	if r.Enabled != nil {
 		enabled = *r.Enabled
 	}
+	var act AutomationAction
+	if r.Action != nil {
+		act = *r.Action
+	}
 	at := &AutomationType{APIName: r.APIName, DisplayName: r.DisplayName, Description: r.Description, I18n: r.I18n,
-		Enabled: enabled, Action: r.Action, Pos: posOf(f, n)}
+		Enabled: enabled, Action: act, Effect: r.Effect, Pos: posOf(f, n)}
 	if at.DisplayName == "" {
 		at.DisplayName = r.APIName
 	}
 	c.out.Automations[r.APIName] = at
 
 	c.compileAutomationTrigger(f, n, p, at, r.Trigger)
-	c.compileAutomationAction(f, n, p, at)
+	hasAction := r.Action != nil && strings.TrimSpace(r.Action.Type) != ""
+	hasAgentTask := r.Effect != nil && r.Effect.AgentTask != nil
+	if hasAction == hasAgentTask {
+		c.errf("AU008", posOf(f, n), p, "automation must specify exactly one of action or effect.agentTask")
+		return
+	}
+	if hasAction {
+		c.compileAutomationAction(f, n, p, at)
+	} else {
+		c.compileAutomationAgentTask(f, n, p, at)
+	}
 }
 
 func (c *compiler) compileAutomationTrigger(f string, n *yaml.Node, p string, at *AutomationType, raw rawAutomationTrig) {
@@ -197,5 +212,33 @@ func (c *compiler) compileAutomationAction(f string, n *yaml.Node, p string, at 
 		if openN, closeN := countTemplates(v); openN != closeN {
 			c.errf("AU005", fieldPos(f, an, "parameters"), p+".action.parameters."+name, "unbalanced template braces in %q", v)
 		}
+	}
+}
+
+func (c *compiler) compileAutomationAgentTask(f string, n *yaml.Node, p string, at *AutomationType) {
+	en := fieldNode(n, "effect")
+	c.checkKeys(f, en, p+".effect", "agentTask")
+	tn := fieldNode(en, "agentTask")
+	c.checkKeys(f, tn, p+".effect.agentTask", "prompt", "guardrailMode", "maxTurns", "provider", "model", "saveMemory")
+	task := at.Effect.AgentTask
+	if strings.TrimSpace(task.Prompt) == "" {
+		c.errf("AU008", fieldPos(f, tn, "prompt"), p+".effect.agentTask.prompt", "effect.agentTask.prompt must not be empty")
+	}
+	if openN, closeN := countTemplates(task.Prompt); openN != closeN {
+		c.errf("AU005", fieldPos(f, tn, "prompt"), p+".effect.agentTask.prompt", "unbalanced template braces in prompt %q", task.Prompt)
+	}
+	gm := strings.ToUpper(strings.TrimSpace(task.GuardrailMode))
+	if gm == "" {
+		gm = "READ_ONLY"
+	}
+	if gm != "READ_ONLY" && gm != "APPROVAL_REQUIRED" {
+		c.errf("AU008", fieldPos(f, tn, "guardrailMode"), p+".effect.agentTask.guardrailMode", "guardrailMode must be READ_ONLY or APPROVAL_REQUIRED; got %q", task.GuardrailMode)
+	}
+	task.GuardrailMode = gm
+	if task.MaxTurns < 0 || task.MaxTurns > 12 {
+		c.errf("AU008", fieldPos(f, tn, "maxTurns"), p+".effect.agentTask.maxTurns", "maxTurns must be between 1 and 12")
+	}
+	if task.MaxTurns == 0 {
+		task.MaxTurns = 5
 	}
 }

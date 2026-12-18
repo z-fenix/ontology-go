@@ -27,8 +27,38 @@ async function main(): Promise<void> {
     const cost: string | null = first.properties.estimatedCost; // null when redacted
     console.log(first.pk, status, cost, first.__redacted ?? []);
     const aircraft = await client.objects.WorkOrder.links(first.pk, "aircraft");
-    console.log(aircraft.data.length);
+    console.log(aircraft.data.length, aircraft.data[0]?.linkProperties, aircraft.data[0]?.__linkRedacted ?? []);
   }
+
+  // Time-Travel history & point-in-time snapshot + federated external timeseries.
+  const hist = await client.objects.WorkOrder.history("WO-1", { limit: 10 });
+  const pastWo = await client.objects.WorkOrder.getAt("WO-1", "2026-01-01T00:00:00Z");
+  const egt = await client.objects.Aircraft.timeseries("B-1234", "engineEgtSeries", { interval: "1h", agg: "avg", limit: 24 });
+  console.log(hist.snapshots.length, pastWo.version, egt.points.length);
+
+  // Live ObjectSet SSE subscription (async iterator).
+  const ac = new AbortController();
+  for await (const ev of client.objects.WorkOrder.asExpr().filter({ eq: { field: "status", value: "OPEN" } }).subscribe({ signal: ac.signal })) {
+    console.log(ev.event, ev.seq, ev.op, ev.pk);
+    ac.abort();
+    break;
+  }
+
+  // AIP Logic function call with explicit provider mode ("replay" | "live").
+  const triage = await client.functions.triageWorkOrderLogic.execute({ workOrder: "WO-1" }, { providerMode: "replay" });
+  console.log(triage.output.riskLevel, triage.output.recommendedAction, triage.output.confidence);
+
+  // Multi-stage approvals, multi-scenario comparison, and Media Sets RAG search.
+  const approvals = await client.approvals.list({ status: "PENDING_APPROVAL" });
+  if (approvals[0]) {
+    await client.approvals.approve(approvals[0].id, "Approved via TypeScript OSDK");
+  }
+  const cmp = await client.scenarios.compare({
+    scenarioIds: ["sc-1", "sc-2"],
+    metrics: [{ id: "m1", objectType: "WorkOrder", property: "priority", op: "avg" }],
+  });
+  const mediaHits = await client.media.search({ query: "EGT temperature threshold", mode: "hybrid", topK: 5 });
+  console.log(cmp.scenarios.length, mediaHits.hits.length);
 
   for await (const wo of client.objects.WorkOrder.all({ where: { isNull: { field: "technicianId" } } })) {
     console.log(wo.pk);

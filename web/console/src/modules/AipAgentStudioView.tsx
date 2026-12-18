@@ -34,6 +34,7 @@ import {
   type SessionConfig,
 } from "../api";
 import { AIEngineeringPanel } from "../components/AIEngineeringPanel";
+import { AgentMemoryPromptEvalPanel } from "../components/AgentMemoryPromptEvalPanel";
 import { MarkdownContent } from "../components/MarkdownContent";
 import {
   Badge,
@@ -78,7 +79,9 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
   const [streaming, setStreaming] = useState("");
   const [thinking, setThinking] = useState("");
   const [showThinking, setShowThinking] = useState(false);
-  const [studioTab, setStudioTab] = useState<"chat" | "logic" | "evals" | "quotas">("chat");
+  const [studioTab, setStudioTab] = useState<
+    "chat" | "logic" | "evals" | "quotas" | "memory" | "prompts" | "autonomous"
+  >("chat");
   const [rightTab, setRightTab] = useState<"skills" | "approvals" | "hooks">("skills");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -233,22 +236,31 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
         className="flex flex-wrap items-center justify-between gap-2 px-5 py-2 border-b shrink-0"
         style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
       >
-        <SegmentedControl
-          value={studioTab}
-          onChange={(v) => setStudioTab(v as "chat" | "logic" | "evals" | "quotas")}
-          options={[
-            { value: "chat", label: isEn ? "Agent Chat" : "智能体对话" },
-            { value: "logic", label: isEn ? `AIP Logic (${llmCount})` : `AIP Logic 函数 (${llmCount})` },
-            { value: "evals", label: isEn ? "AIP Evals" : "AIP 评测回归" },
-            { value: "quotas", label: isEn ? "Quotas & Usage" : "配额与费用账本" },
-          ]}
-        />
+        <div className="max-w-full overflow-x-auto">
+          <SegmentedControl
+            value={studioTab}
+            onChange={(v) =>
+              setStudioTab(v as "chat" | "logic" | "evals" | "quotas" | "memory" | "prompts" | "autonomous")
+            }
+            options={[
+              { value: "chat", label: isEn ? "Agent Chat" : "智能体对话" },
+              { value: "logic", label: isEn ? `AIP Logic (${llmCount})` : `AIP Logic (${llmCount})` },
+              { value: "evals", label: isEn ? "Evals" : "评测回归" },
+              { value: "prompts", label: isEn ? "Prompt A/B" : "Prompt A/B" },
+              { value: "memory", label: isEn ? "Memory" : "领域记忆" },
+              { value: "autonomous", label: isEn ? "Autonomous" : "自主 Agent" },
+              { value: "quotas", label: isEn ? "Quotas" : "配额账本" },
+            ]}
+          />
+        </div>
         <span className="text-[11.5px] font-mono-num" style={{ color: "var(--text-muted)" }}>
           {ontDisplayName} · v{ontology.version}
         </span>
       </div>
 
-      {studioTab !== "chat" ? (
+      {studioTab === "memory" || studioTab === "prompts" || studioTab === "autonomous" ? (
+        <AgentMemoryPromptEvalPanel ontology={ontology} session={session} section={studioTab} />
+      ) : studioTab !== "chat" ? (
         <AIEngineeringPanel ontology={ontology} session={session} section={studioTab} />
       ) : (
       <div className="grid grid-cols-1 lg:grid-cols-[240px_1fr_300px] flex-1 min-h-0 overflow-hidden">

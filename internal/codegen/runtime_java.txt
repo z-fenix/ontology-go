@@ -603,7 +603,12 @@
     }
 
     /** An object as returned by the query service. Hidden properties are null and listed in redacted. */
-    public record OntologyObject<P>(String type, String pk, String rid, long version, P properties, List<String> redacted) {
+    public record OntologyObject<P>(String type, String pk, String rid, long version, P properties,
+            List<String> redacted, List<String> markings, Map<String, Object> linkProperties,
+            List<String> linkRedacted) {
+        public OntologyObject(String type, String pk, String rid, long version, P properties, List<String> redacted) {
+            this(type, pk, rid, version, properties, redacted, new ArrayList<>(), null, new ArrayList<>());
+        }
     }
 
     /** One page of objects. visibility: none, pushdown, per_object or scatter. */
@@ -759,6 +764,106 @@
             String downloadUrl, String expiresAt) {
     }
 
+    /** One historical snapshot returned by GET /objects/{type}/{pk}/history. */
+    public record ObjectSnapshot(long id, long version, String op, String source, String actor, String actionRid,
+            Map<String, Object> beforeProps, Map<String, Object> afterProps, List<String> changedFields,
+            List<String> redacted, String recordedAt) {
+    }
+
+    /** Security-trimmed chronological change history for one object. */
+    public record ObjectHistoryResult(String objectType, String pk, long ontologyVersion, List<ObjectSnapshot> snapshots) {
+    }
+
+    /** One federated external timeseries telemetry point. */
+    public record TimeSeriesPoint(String ts, double value, String quality) {
+    }
+
+    /** Federated external timeseries query result. */
+    public record TimeSeriesPointsResult(String objectType, String pk, String property, String seriesId,
+            String source, String unit, String interval, String agg, long ontologyVersion,
+            List<TimeSeriesPoint> points) {
+    }
+
+    /** Live ObjectSet SSE delta event. */
+    public record WatchEvent(String event, long seq, String op, String type, String pk,
+            OntologyObject<Map<String, Object>> object, Map<String, Object> raw) {
+    }
+
+    /** One approver decision in a multi-stage governed Action approval workflow. */
+    public record ApprovalDecision(Long id, String requestId, int stageIndex, String approverId, String approverName,
+            String decision, String comment, String createdAt) {
+    }
+
+    /** Multi-stage governed Action approval request. */
+    public record ApprovalRequest(String id, String rid, String orgId, String ontology, long ontologyVersion,
+            String actionType, String status, int currentStage, List<Map<String, Object>> stages,
+            Map<String, Object> parameters, Map<String, Object> actor, Map<String, Long> baselineVersions,
+            String summary, String appliedActionRid, String errorMessage, String expiresAt,
+            String createdAt, String updatedAt, List<ApprovalDecision> decisions) {
+    }
+
+    /** Result of POST /approvals/{id}/approve or /reject. */
+    public record ApprovalDecisionResult(ApprovalRequest request, ActionResult applyResult) {
+    }
+
+    /** Metric specification for multi-scenario comparison. */
+    public record ScenarioCompareMetricSpec(String id, String label, String objectType, String property, String op) implements Params {
+        @Override
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", id);
+            if (label != null) {
+                m.put("label", label);
+            }
+            m.put("objectType", objectType);
+            m.put("property", property);
+            m.put("op", op);
+            return m;
+        }
+    }
+
+    /** Evaluated KPI baseline vs scenario delta. */
+    public record ScenarioMetricValue(String metricId, String label, String objectType, String property, String op,
+            double baseline, double scenarioValue, double delta, Double deltaPercent) {
+    }
+
+    /** Candidate scenario summary in a side-by-side comparison. */
+    public record ScenarioCompareColumn(String scenarioId, String name, String status, long baseOntologyVersion,
+            int stepCount, List<ObjectRef> created, List<ObjectRef> modified, List<ObjectRef> deleted,
+            Map<String, Long> impactedByType, int pendingEffectCount, List<ScenarioMetricValue> metrics) {
+    }
+
+    /** One cell in the scenario object diff matrix. */
+    public record ScenarioObjectCell(String op, List<String> changedFields, Map<String, Object> props) {
+    }
+
+    /** One touched object row across compared scenarios. */
+    public record ScenarioObjectDiffRow(String objectType, String pk, List<String> touchedFields,
+            Map<String, Object> baselineProps, Map<String, ScenarioObjectCell> byScenario) {
+    }
+
+    /** Result of POST /scenarios/compare. */
+    public record CompareScenariosResult(String ontology, long ontologyVersion, List<ScenarioCompareMetricSpec> metrics,
+            List<ScenarioCompareColumn> scenarios, List<ScenarioObjectDiffRow> objectDiffs) {
+    }
+
+    /** Governed unstructured Media Set metadata. */
+    public record MediaSet(String id, String orgId, String ontology, String apiName, String displayName,
+            String description, List<String> markings, int embeddingDim, int documentCount, int chunkCount,
+            String createdBy, String createdAt, String updatedAt) {
+    }
+
+    /** Ranked pgvector/hybrid RAG chunk hit with citation metadata. */
+    public record MediaChunkHit(String chunkId, String mediaSetId, String mediaSetName, String documentId,
+            String filename, int chunkIndex, String content, int pageNumber, String sheetName, String rowRange,
+            String sourceLocator, String citation, String objectType, String objectPk, List<String> markings,
+            double score, double vectorScore, double textScore) {
+    }
+
+    /** Result of POST /media-sets/search. */
+    public record MediaSearchResponse(String query, String mode, String embeddingMode, List<MediaChunkHit> hits) {
+    }
+
     /** Result of executing a read-only FunctionType. */
     public record FunctionResult<R>(String function, R output, long ontologyVersion) {
     }
@@ -888,6 +993,100 @@
             return send(service, method, path, HttpRequest.BodyPublishers.ofByteArray(data), extra);
         }
 
+        void streamSSE(String service, String method, String path, Object body, Map<String, String> extra,
+                Consumer<WatchEvent> onEvent) {
+            String base = "action".equals(service) && options.actionUrl != null ? options.actionUrl : options.queryUrl;
+            Map<String, String> merged = new LinkedHashMap<>(options.headers);
+            if (options.scenarioId != null && !options.scenarioId.isEmpty()) {
+                merged.put("X-Onto-Scenario", options.scenarioId);
+            }
+            if (extra != null) {
+                merged.putAll(extra);
+            }
+            HttpRequest.BodyPublisher pub;
+            if (body == null) {
+                pub = HttpRequest.BodyPublishers.noBody();
+            } else {
+                merged.put("Content-Type", "application/json");
+                pub = HttpRequest.BodyPublishers.ofString(Json.write(body), StandardCharsets.UTF_8);
+            }
+            HttpRequest.Builder rb = HttpRequest.newBuilder(URI.create(trim(base) + "/api/v1/ontologies/" + enc(ontology) + path))
+                    .header("Accept", "text/event-stream");
+            for (Map.Entry<String, String> h : merged.entrySet()) {
+                rb.header(h.getKey(), h.getValue());
+            }
+            if (options.token != null) {
+                rb.header("Authorization", "Bearer " + options.token.get());
+            }
+            rb.method(method, pub);
+            HttpResponse<InputStream> resp;
+            try {
+                resp = http.send(rb.build(), HttpResponse.BodyHandlers.ofInputStream());
+            } catch (IOException e) {
+                throw new OntologyException(0, "UNAVAILABLE", String.valueOf(e.getMessage()), new LinkedHashMap<>());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new OntologyException(0, "INTERRUPTED", "the request was interrupted", new LinkedHashMap<>());
+            }
+            int status = resp.statusCode();
+            if (status < 200 || status >= 300) {
+                String text = "";
+                try (InputStream is = resp.body()) {
+                    text = new String(is.readAllBytes(), StandardCharsets.UTF_8);
+                } catch (IOException ignored) {
+                    // ignore body read error on non-2xx
+                }
+                Object parsed = null;
+                if (!text.isEmpty()) {
+                    try {
+                        parsed = Json.parse(text);
+                    } catch (IllegalArgumentException ignored) {
+                        parsed = null;
+                    }
+                }
+                throw Conv.error(status, parsed, text);
+            }
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(resp.body(), StandardCharsets.UTF_8))) {
+                String ev = "message";
+                String evId = null;
+                StringBuilder data = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) {
+                    if (line.isEmpty()) {
+                        if (data.length() > 0) {
+                            onEvent.accept(Conv.watchEvent(ev, evId, data.toString()));
+                        }
+                        ev = "message";
+                        evId = null;
+                        data.setLength(0);
+                        continue;
+                    }
+                    if (line.startsWith(":")) {
+                        continue;
+                    }
+                    if (line.startsWith("event:")) {
+                        ev = line.substring(6).trim();
+                    } else if (line.startsWith("id:")) {
+                        evId = line.substring(3).trim();
+                    } else if (line.startsWith("data:")) {
+                        String val = line.substring(5);
+                        if (val.startsWith(" ")) {
+                            val = val.substring(1);
+                        }
+                        if (data.length() > 0) {
+                            data.append('\n');
+                        }
+                        data.append(val);
+                    }
+                }
+                if (data.length() > 0) {
+                    onEvent.accept(Conv.watchEvent(ev, evId, data.toString()));
+                }
+            } catch (IOException e) {
+                throw new OntologyException(0, "STREAM_ERROR", String.valueOf(e.getMessage()), new LinkedHashMap<>());
+            }
+        }
+
         private Map<String, Object> send(String service, String method, String path, HttpRequest.BodyPublisher pub, Map<String, String> extra) {
             String base = "action".equals(service) && options.actionUrl != null ? options.actionUrl : options.queryUrl;
             Map<String, String> merged = new LinkedHashMap<>(options.headers);
@@ -948,10 +1147,63 @@
 
         static <P> OntologyObject<P> object(Map<String, Object> d, Function<Map<String, Object>, P> parse) {
             List<String> redacted = Json.strList(d.get("__redacted"));
+            List<String> markings = Json.strList(d.get("markings"));
+            Map<String, Object> linkProps = Json.anyObj(d.get("linkProperties"));
+            List<String> linkRedacted = Json.strList(d.get("__linkRedacted"));
             Long version = Json.lng(d.get("version"));
             return new OntologyObject<>(String.valueOf(d.get("type")), String.valueOf(d.get("pk")), Json.str(d.get("rid")),
                     version == null ? 0L : version.longValue(), parse.apply(Json.obj(d.get("properties"))),
-                    redacted == null ? new ArrayList<>() : redacted);
+                    redacted == null ? new ArrayList<>() : redacted,
+                    markings == null ? new ArrayList<>() : markings,
+                    linkProps,
+                    linkRedacted == null ? new ArrayList<>() : linkRedacted);
+        }
+
+        static WatchEvent watchEvent(String event, String evId, String data) {
+            Map<String, Object> raw;
+            try {
+                raw = Json.obj(Json.parse(data));
+            } catch (IllegalArgumentException bad) {
+                raw = new LinkedHashMap<>();
+                raw.put("data", data);
+            }
+            Long seq = Json.lng(raw.get("seq"));
+            long seqVal = seq == null ? 0L : seq.longValue();
+            if (seqVal == 0L && evId != null && !evId.isEmpty()) {
+                try {
+                    seqVal = Long.parseLong(evId);
+                } catch (NumberFormatException ignored) {
+                    seqVal = 0L;
+                }
+            }
+            Object objRaw = raw.get("object");
+            OntologyObject<Map<String, Object>> obj = objRaw instanceof Map<?, ?> ? object(Json.obj(objRaw), Json::obj) : null;
+            return new WatchEvent(event, seqVal, Json.str(raw.get("op")), Json.str(raw.get("type")),
+                    Json.str(raw.get("pk")), obj, raw);
+        }
+
+        static ApprovalRequest approvalRequest(Map<String, Object> d) {
+            List<ApprovalDecision> decs = new ArrayList<>();
+            for (Object x : Json.list(d.get("decisions"))) {
+                Map<String, Object> m = Json.obj(x);
+                Long st = Json.lng(m.get("stageIndex"));
+                decs.add(new ApprovalDecision(Json.lng(m.get("id")), Json.str(m.get("requestId")),
+                        st == null ? 0 : st.intValue(), Json.str(m.get("approverId")), Json.str(m.get("approverName")),
+                        Json.str(m.get("decision")), Json.str(m.get("comment")), Json.str(m.get("createdAt"))));
+            }
+            Map<String, Long> bvers = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> e : Json.obj(d.get("baselineVersions")).entrySet()) {
+                Long v = Json.lng(e.getValue());
+                bvers.put(e.getKey(), v == null ? Long.valueOf(0L) : v);
+            }
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            Long stage = Json.lng(d.get("currentStage"));
+            return new ApprovalRequest(Json.str(d.get("id")), Json.str(d.get("rid")), Json.str(d.get("orgId")),
+                    Json.str(d.get("ontology")), ver == null ? 0L : ver.longValue(), Json.str(d.get("actionType")),
+                    Json.str(d.get("status")), stage == null ? 0 : stage.intValue(), objs(d.get("stages")),
+                    Json.obj(d.get("parameters")), Json.obj(d.get("actor")), bvers, Json.str(d.get("summary")),
+                    Json.str(d.get("appliedActionRid")), Json.str(d.get("errorMessage")), Json.str(d.get("expiresAt")),
+                    Json.str(d.get("createdAt")), Json.str(d.get("updatedAt")), decs);
         }
 
         static <T> Page<T> page(Map<String, Object> d, Function<Map<String, Object>, T> item) {
@@ -1089,6 +1341,67 @@
         /** One object; throws OntologyException (404 OBJECT_NOT_FOUND when missing or not visible). */
         public OntologyObject<P> get(String pk) {
             return toObject(transport.request("query", "GET", path(pk), null, null));
+        }
+
+        /** Point-in-time historical snapshot of an object as of RFC 3339 timestamp asOf. */
+        public OntologyObject<P> getAt(String pk, String asOf) {
+            String q = "?asOf=" + Transport.enc(java.util.Objects.requireNonNull(asOf, "asOf is required"));
+            return toObject(transport.request("query", "GET", path(pk) + q, null, null));
+        }
+
+        /** Security-trimmed chronological change history for one object. limit may be null. */
+        public ObjectHistoryResult history(String pk, Integer limit) {
+            String q = limit == null ? "" : "?limit=" + limit;
+            Map<String, Object> d = transport.request("query", "GET", path(pk, "history") + q, null, null);
+            List<ObjectSnapshot> snaps = new ArrayList<>();
+            for (Object x : Json.list(d.get("snapshots"))) {
+                Map<String, Object> s = Json.obj(x);
+                Long id = Json.lng(s.get("id"));
+                Long ver = Json.lng(s.get("version"));
+                List<String> cf = Json.strList(s.get("changedFields"));
+                List<String> red = Json.strList(s.get("__redacted"));
+                snaps.add(new ObjectSnapshot(id == null ? 0L : id.longValue(), ver == null ? 0L : ver.longValue(),
+                        Json.str(s.get("op")), Json.str(s.get("source")), Json.str(s.get("actor")),
+                        Json.str(s.get("actionRid")), Json.anyObj(s.get("beforeProps")), Json.anyObj(s.get("afterProps")),
+                        cf == null ? new ArrayList<>() : cf, red == null ? new ArrayList<>() : red,
+                        Json.str(s.get("recordedAt"))));
+            }
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            return new ObjectHistoryResult(Json.str(d.get("objectType")), Json.str(d.get("pk")),
+                    ver == null ? 0L : ver.longValue(), snaps);
+        }
+
+        /** Reads federated external timeseries points for a timeseries pointer property. Nullable query params are omitted. */
+        public TimeSeriesPointsResult timeseries(String pk, String property, String from, String to,
+                String interval, String agg, Integer limit) {
+            StringBuilder qs = new StringBuilder();
+            if (from != null && !from.isEmpty()) {
+                qs.append(qs.length() == 0 ? "?" : "&").append("from=").append(Transport.enc(from));
+            }
+            if (to != null && !to.isEmpty()) {
+                qs.append(qs.length() == 0 ? "?" : "&").append("to=").append(Transport.enc(to));
+            }
+            if (interval != null && !interval.isEmpty()) {
+                qs.append(qs.length() == 0 ? "?" : "&").append("interval=").append(Transport.enc(interval));
+            }
+            if (agg != null && !agg.isEmpty()) {
+                qs.append(qs.length() == 0 ? "?" : "&").append("agg=").append(Transport.enc(agg));
+            }
+            if (limit != null) {
+                qs.append(qs.length() == 0 ? "?" : "&").append("limit=").append(limit);
+            }
+            Map<String, Object> d = transport.request("query", "GET", path(pk, "timeseries", property, "points") + qs, null, null);
+            List<TimeSeriesPoint> pts = new ArrayList<>();
+            for (Object x : Json.list(d.get("points"))) {
+                Map<String, Object> p = Json.obj(x);
+                Double v = Json.dbl(p.get("value"));
+                pts.add(new TimeSeriesPoint(Json.str(p.get("ts")), v == null ? 0.0 : v.doubleValue(), Json.str(p.get("quality"))));
+            }
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            return new TimeSeriesPointsResult(Json.str(d.get("objectType")), Json.str(d.get("pk")),
+                    Json.str(d.get("property")), Json.str(d.get("seriesId")), Json.str(d.get("source")),
+                    Json.str(d.get("unit")), Json.str(d.get("interval")), Json.str(d.get("agg")),
+                    ver == null ? 0L : ver.longValue(), pts);
         }
 
         /** One object, or empty when it is missing or not visible. */
@@ -1435,6 +1748,31 @@
             return new AggregateResult(groups, Boolean.TRUE.equals(d.get("truncated")), version == null ? 0L : version.longValue(),
                     Json.str(d.get("visibility")));
         }
+
+        /** Subscribes to live CREATED/UPDATED/DELETED deltas for an inline ObjectSet AST over SSE (/objectSets/watch). */
+        public void subscribe(ObjectSetExpr objectSet, Long lastEventId, Consumer<WatchEvent> onEvent) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("objectSet", java.util.Objects.requireNonNull(objectSet, "objectSet is required").toJson());
+            Map<String, String> hdrs = new LinkedHashMap<>();
+            if (lastEventId != null) {
+                body.put("lastEventId", lastEventId);
+                hdrs.put("Last-Event-ID", String.valueOf(lastEventId));
+            }
+            transport.streamSSE("query", "POST", "/objectSets/watch", body, hdrs,
+                    java.util.Objects.requireNonNull(onEvent, "onEvent is required"));
+        }
+
+        /** Subscribes to live deltas for a registered ObjectSet handle over SSE (/objectSets/{id}/watch). */
+        public void subscribeHandle(String objectSetId, Long lastEventId, Consumer<WatchEvent> onEvent) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            Map<String, String> hdrs = new LinkedHashMap<>();
+            if (lastEventId != null) {
+                body.put("lastEventId", lastEventId);
+                hdrs.put("Last-Event-ID", String.valueOf(lastEventId));
+            }
+            transport.streamSSE("query", "POST", "/objectSets/" + Transport.enc(objectSetId) + "/watch", body, hdrs,
+                    java.util.Objects.requireNonNull(onEvent, "onEvent is required"));
+        }
     }
 
     /** Typed access to one action type. */
@@ -1515,9 +1853,19 @@
         }
 
         public FunctionResult<R> execute(A params) {
+            return execute(params, null);
+        }
+
+        /** Executes the function with optional AIP Logic provider mode ("live" or "replay"). */
+        public FunctionResult<R> execute(A params, String providerMode) {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("parameters", params == null ? new LinkedHashMap<>() : params.toJson());
-            Map<String, Object> d = transport.request("query", "POST", "/functions/" + Transport.enc(apiName) + "/execute", body, null);
+            Map<String, String> hdrs = new LinkedHashMap<>();
+            if (providerMode != null && !providerMode.isEmpty()) {
+                hdrs.put("X-AI-Provider-Mode", providerMode);
+            }
+            Map<String, Object> d = transport.request("query", "POST", "/functions/" + Transport.enc(apiName) + "/execute",
+                    body, hdrs.isEmpty() ? null : hdrs);
             Long version = Json.lng(d.get("ontologyVersion"));
             String fn = Json.str(d.get("function"));
             return new FunctionResult<>(fn != null ? fn : apiName, parse.apply(d.get("output")),
@@ -1570,6 +1918,199 @@
 
         public Scenario discard(String scenarioId) {
             return Conv.scenario(transport.request("action", "POST", "/scenarios/" + Transport.enc(scenarioId) + "/discard", new LinkedHashMap<>(), null));
+        }
+
+        /** Evaluates 1..6 Copy-on-Write Scenarios side-by-side against current production baseline. */
+        public CompareScenariosResult compare(List<String> scenarioIds, List<ScenarioCompareMetricSpec> metrics) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("scenarioIds", java.util.Objects.requireNonNull(scenarioIds, "scenarioIds is required"));
+            if (metrics != null && !metrics.isEmpty()) {
+                body.put("metrics", metrics);
+            }
+            Map<String, Object> d = transport.request("action", "POST", "/scenarios/compare", body, null);
+            List<ScenarioCompareMetricSpec> mSpecs = new ArrayList<>();
+            for (Object x : Json.list(d.get("metrics"))) {
+                Map<String, Object> m = Json.obj(x);
+                mSpecs.add(new ScenarioCompareMetricSpec(Json.str(m.get("id")), Json.str(m.get("label")),
+                        Json.str(m.get("objectType")), Json.str(m.get("property")), Json.str(m.get("op"))));
+            }
+            List<ScenarioCompareColumn> cols = new ArrayList<>();
+            for (Object x : Json.list(d.get("scenarios"))) {
+                Map<String, Object> s = Json.obj(x);
+                Map<String, Object> sum = Json.obj(s.get("summary"));
+                List<ObjectRef> created = Json.refList(sum.get("created"));
+                List<ObjectRef> modified = Json.refList(sum.get("modified"));
+                List<ObjectRef> deleted = Json.refList(sum.get("deleted"));
+                Map<String, Long> impacted = new LinkedHashMap<>();
+                for (Map.Entry<String, Object> e : Json.obj(s.get("impactedByType")).entrySet()) {
+                    Long cnt = Json.lng(e.getValue());
+                    impacted.put(e.getKey(), cnt == null ? Long.valueOf(0L) : cnt);
+                }
+                List<ScenarioMetricValue> mvals = new ArrayList<>();
+                for (Object y : Json.list(s.get("metrics"))) {
+                    Map<String, Object> mv = Json.obj(y);
+                    Double b = Json.dbl(mv.get("baseline"));
+                    Double sv = Json.dbl(mv.get("scenarioValue"));
+                    Double dl = Json.dbl(mv.get("delta"));
+                    mvals.add(new ScenarioMetricValue(Json.str(mv.get("metricId")), Json.str(mv.get("label")),
+                            Json.str(mv.get("objectType")), Json.str(mv.get("property")), Json.str(mv.get("op")),
+                            b == null ? 0.0 : b.doubleValue(), sv == null ? 0.0 : sv.doubleValue(),
+                            dl == null ? 0.0 : dl.doubleValue(), Json.dbl(mv.get("deltaPercent"))));
+                }
+                Long baseVer = Json.lng(s.get("baseOntologyVersion"));
+                Long steps = Json.lng(s.get("stepCount"));
+                Long pending = Json.lng(s.get("pendingEffectCount"));
+                cols.add(new ScenarioCompareColumn(Json.str(s.get("scenarioId")), Json.str(s.get("name")),
+                        Json.str(s.get("status")), baseVer == null ? 0L : baseVer.longValue(),
+                        steps == null ? 0 : steps.intValue(),
+                        created == null ? new ArrayList<>() : created,
+                        modified == null ? new ArrayList<>() : modified,
+                        deleted == null ? new ArrayList<>() : deleted,
+                        impacted, pending == null ? 0 : pending.intValue(), mvals));
+            }
+            List<ScenarioObjectDiffRow> diffs = new ArrayList<>();
+            for (Object x : Json.list(d.get("objectDiffs"))) {
+                Map<String, Object> r = Json.obj(x);
+                List<String> tf = Json.strList(r.get("touchedFields"));
+                Map<String, ScenarioObjectCell> bySc = new LinkedHashMap<>();
+                for (Map.Entry<String, Object> e : Json.obj(r.get("byScenario")).entrySet()) {
+                    Map<String, Object> c = Json.obj(e.getValue());
+                    List<String> cf = Json.strList(c.get("changedFields"));
+                    bySc.put(e.getKey(), new ScenarioObjectCell(Json.str(c.get("op")),
+                            cf == null ? new ArrayList<>() : cf, Json.anyObj(c.get("props"))));
+                }
+                diffs.add(new ScenarioObjectDiffRow(Json.str(r.get("objectType")), Json.str(r.get("pk")),
+                        tf == null ? new ArrayList<>() : tf, Json.anyObj(r.get("baselineProps")), bySc));
+            }
+            Long ver = Json.lng(d.get("ontologyVersion"));
+            return new CompareScenariosResult(Json.str(d.get("ontology")), ver == null ? 0L : ver.longValue(),
+                    mSpecs, cols, diffs);
+        }
+    }
+
+    /** Client operations for multi-stage governed Action approvals (/approvals). */
+    public static final class ApprovalApi {
+        private final Transport transport;
+
+        ApprovalApi(Transport transport) {
+            this.transport = transport;
+        }
+
+        public List<ApprovalRequest> list(String status, String actionType) {
+            StringBuilder qs = new StringBuilder();
+            if (status != null && !status.isEmpty()) {
+                qs.append("?status=").append(Transport.enc(status));
+            }
+            if (actionType != null && !actionType.isEmpty()) {
+                qs.append(qs.length() == 0 ? "?" : "&").append("actionType=").append(Transport.enc(actionType));
+            }
+            Map<String, Object> d = transport.request("action", "GET", "/approvals" + qs, null, null);
+            List<ApprovalRequest> out = new ArrayList<>();
+            for (Object x : Json.list(d.get("approvals"))) {
+                out.add(Conv.approvalRequest(Json.obj(x)));
+            }
+            return out;
+        }
+
+        public ApprovalRequest get(String approvalId) {
+            return Conv.approvalRequest(transport.request("action", "GET", "/approvals/" + Transport.enc(approvalId), null, null));
+        }
+
+        public ApprovalDecisionResult approve(String approvalId, String comment) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("comment", comment == null ? "" : comment);
+            Map<String, Object> d = transport.request("action", "POST", "/approvals/" + Transport.enc(approvalId) + "/approve", body, null);
+            Object ar = d.get("applyResult");
+            return new ApprovalDecisionResult(Conv.approvalRequest(Json.obj(d.get("request"))),
+                    ar instanceof Map<?, ?> ? Conv.actionResult(Json.obj(ar)) : null);
+        }
+
+        public ApprovalDecisionResult reject(String approvalId, String comment) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("comment", comment == null ? "" : comment);
+            Map<String, Object> d = transport.request("action", "POST", "/approvals/" + Transport.enc(approvalId) + "/reject", body, null);
+            Object ar = d.get("applyResult");
+            return new ApprovalDecisionResult(Conv.approvalRequest(Json.obj(d.get("request"))),
+                    ar instanceof Map<?, ?> ? Conv.actionResult(Json.obj(ar)) : null);
+        }
+    }
+
+    /** Client operations for governed Media Sets & pgvector RAG search (/media-sets). */
+    public static final class MediaApi {
+        private final Transport transport;
+
+        MediaApi(Transport transport) {
+            this.transport = transport;
+        }
+
+        public List<MediaSet> listSets() {
+            Map<String, Object> d = transport.request("query", "GET", "/media-sets", null, null);
+            List<MediaSet> out = new ArrayList<>();
+            for (Object x : Json.list(d.get("mediaSets"))) {
+                Map<String, Object> m = Json.obj(x);
+                List<String> marks = Json.strList(m.get("markings"));
+                Long dim = Json.lng(m.get("embeddingDim"));
+                Long docs = Json.lng(m.get("documentCount"));
+                Long chunks = Json.lng(m.get("chunkCount"));
+                out.add(new MediaSet(Json.str(m.get("id")), Json.str(m.get("orgId")), Json.str(m.get("ontology")),
+                        Json.str(m.get("apiName")), Json.str(m.get("displayName")), Json.str(m.get("description")),
+                        marks == null ? new ArrayList<>() : marks,
+                        dim == null ? 0 : dim.intValue(),
+                        docs == null ? 0 : docs.intValue(),
+                        chunks == null ? 0 : chunks.intValue(),
+                        Json.str(m.get("createdBy")), Json.str(m.get("createdAt")), Json.str(m.get("updatedAt"))));
+            }
+            return out;
+        }
+
+        public MediaSearchResponse search(String query, String mediaSetId, String objectType, String objectPk,
+                String mode, String embeddingMode, Integer topK) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("query", java.util.Objects.requireNonNull(query, "query is required"));
+            if (mediaSetId != null && !mediaSetId.isEmpty()) {
+                body.put("mediaSetId", mediaSetId);
+            }
+            if (objectType != null && !objectType.isEmpty()) {
+                body.put("objectType", objectType);
+            }
+            if (objectPk != null && !objectPk.isEmpty()) {
+                body.put("objectPk", objectPk);
+            }
+            if (mode != null && !mode.isEmpty()) {
+                body.put("mode", mode);
+            }
+            if (embeddingMode != null && !embeddingMode.isEmpty()) {
+                body.put("embeddingMode", embeddingMode);
+            }
+            if (topK != null) {
+                body.put("topK", topK);
+            }
+            Map<String, String> hdrs = new LinkedHashMap<>();
+            if (embeddingMode != null && !embeddingMode.isEmpty()) {
+                hdrs.put("X-Embedding-Mode", embeddingMode);
+            }
+            Map<String, Object> d = transport.request("query", "POST", "/media-sets/search", body, hdrs.isEmpty() ? null : hdrs);
+            List<MediaChunkHit> hits = new ArrayList<>();
+            for (Object x : Json.list(d.get("hits"))) {
+                Map<String, Object> h = Json.obj(x);
+                Long ci = Json.lng(h.get("chunkIndex"));
+                Long pn = Json.lng(h.get("pageNumber"));
+                Double sc = Json.dbl(h.get("score"));
+                Double vs = Json.dbl(h.get("vectorScore"));
+                Double ts = Json.dbl(h.get("textScore"));
+                List<String> marks = Json.strList(h.get("markings"));
+                hits.add(new MediaChunkHit(Json.str(h.get("chunkId")), Json.str(h.get("mediaSetId")),
+                        Json.str(h.get("mediaSetName")), Json.str(h.get("documentId")), Json.str(h.get("filename")),
+                        ci == null ? 0 : ci.intValue(), Json.str(h.get("content")), pn == null ? 0 : pn.intValue(),
+                        Json.str(h.get("sheetName")), Json.str(h.get("rowRange")), Json.str(h.get("sourceLocator")),
+                        Json.str(h.get("citation")), Json.str(h.get("objectType")), Json.str(h.get("objectPk")),
+                        marks == null ? new ArrayList<>() : marks,
+                        sc == null ? 0.0 : sc.doubleValue(),
+                        vs == null ? 0.0 : vs.doubleValue(),
+                        ts == null ? 0.0 : ts.doubleValue()));
+            }
+            return new MediaSearchResponse(Json.str(d.get("query")), Json.str(d.get("mode")),
+                    Json.str(d.get("embeddingMode")), hits);
         }
     }
 

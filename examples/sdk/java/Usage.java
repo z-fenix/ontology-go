@@ -9,13 +9,20 @@ import com.acme.ontology.mro.MroOntology.AggregateResult;
 import com.acme.ontology.mro.MroOntology.AircraftField;
 import com.acme.ontology.mro.MroOntology.AircraftLink;
 import com.acme.ontology.mro.MroOntology.AircraftProperties;
+import com.acme.ontology.mro.MroOntology.ApprovalRequest;
 import com.acme.ontology.mro.MroOntology.AssignWorkOrderParams;
 import com.acme.ontology.mro.MroOntology.Attachment;
 import com.acme.ontology.mro.MroOntology.AttachmentDownload;
 import com.acme.ontology.mro.MroOntology.Client;
 import com.acme.ontology.mro.MroOntology.ClientOptions;
+import com.acme.ontology.mro.MroOntology.CompareScenariosResult;
 import com.acme.ontology.mro.MroOntology.ContextResult;
+import com.acme.ontology.mro.MroOntology.Fn_TriageWorkOrderLogicOutput;
+import com.acme.ontology.mro.MroOntology.Fn_TriageWorkOrderLogicParams;
+import com.acme.ontology.mro.MroOntology.FunctionResult;
+import com.acme.ontology.mro.MroOntology.MediaSearchResponse;
 import com.acme.ontology.mro.MroOntology.Metric;
+import com.acme.ontology.mro.MroOntology.ObjectHistoryResult;
 import com.acme.ontology.mro.MroOntology.ObjectRef;
 import com.acme.ontology.mro.MroOntology.ObjectSetExpr;
 import com.acme.ontology.mro.MroOntology.ObjectSetHandle;
@@ -24,10 +31,12 @@ import com.acme.ontology.mro.MroOntology.OntologyObject;
 import com.acme.ontology.mro.MroOntology.OrderBy;
 import com.acme.ontology.mro.MroOntology.Page;
 import com.acme.ontology.mro.MroOntology.Scenario;
+import com.acme.ontology.mro.MroOntology.ScenarioCompareMetricSpec;
 import com.acme.ontology.mro.MroOntology.SearchHit;
 import com.acme.ontology.mro.MroOntology.SearchResultPage;
 import com.acme.ontology.mro.MroOntology.StatusTrackedField;
 import com.acme.ontology.mro.MroOntology.StatusTrackedProperties;
+import com.acme.ontology.mro.MroOntology.TimeSeriesPointsResult;
 import com.acme.ontology.mro.MroOntology.Where;
 import com.acme.ontology.mro.MroOntology.WorkOrderField;
 import com.acme.ontology.mro.MroOntology.WorkOrderProperties;
@@ -65,9 +74,35 @@ public final class Usage {
             System.out.println(first.pk() + " " + status + " " + cost + " " + first.redacted());
             Page<OntologyObject<AircraftProperties>> aircraft = wo.linksAircraft(first.pk());
             for (OntologyObject<AircraftProperties> a : aircraft.data()) {
-                System.out.println(a.properties().tailNumber() + " " + a.properties().flightHours());
+                System.out.println(a.properties().tailNumber() + " " + a.properties().flightHours() + " " + a.linkProperties());
             }
         }
+
+        // Time-Travel history & point-in-time snapshot + federated external timeseries.
+        ObjectHistoryResult hist = wo.history("WO-1", 10);
+        OntologyObject<WorkOrderProperties> pastWo = wo.getAt("WO-1", "2026-01-01T00:00:00Z");
+        TimeSeriesPointsResult egt = client.objects.Aircraft.timeseries("B-1234", "engineEgtSeries", null, null, "1h", "avg", 24);
+        System.out.println(hist.snapshots().size() + " " + pastWo.version() + " " + egt.points().size());
+
+        // Live ObjectSet SSE subscription.
+        client.objectSets.subscribe(wo.asExpr().filter(Where.eq(WorkOrderField.status, "OPEN")), null, ev ->
+                System.out.println(ev.event() + " " + ev.seq() + " " + ev.op() + " " + ev.pk()));
+
+        // AIP Logic function call with explicit provider mode ("replay" | "live").
+        FunctionResult<Fn_TriageWorkOrderLogicOutput> triage = client.functions.triageWorkOrderLogic.execute(
+                new Fn_TriageWorkOrderLogicParams("WO-1"), "replay");
+        System.out.println(triage.output().riskLevel() + " " + triage.output().recommendedAction() + " " + triage.output().confidence());
+
+        // Multi-stage approvals, multi-scenario comparison, and Media Sets RAG search.
+        List<ApprovalRequest> approvals = client.approvals.list("PENDING_APPROVAL", null);
+        if (!approvals.isEmpty()) {
+            client.approvals.approve(approvals.get(0).id(), "Approved via Java OSDK");
+        }
+        CompareScenariosResult cmp = client.scenarios.compare(
+                List.of("sc-1", "sc-2"),
+                List.of(new ScenarioCompareMetricSpec("m1", "Avg Priority", "WorkOrder", "priority", "avg")));
+        MediaSearchResponse mediaHits = client.media.search("EGT temperature threshold", null, null, null, "hybrid", null, 5);
+        System.out.println(cmp.scenarios().size() + " " + mediaHits.hits().size());
 
         for (OntologyObject<WorkOrderProperties> o : wo.all(Where.isNull(WorkOrderField.technicianId))) {
             System.out.println(o.pk());

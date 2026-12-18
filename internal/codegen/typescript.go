@@ -24,6 +24,9 @@ type Options struct {
 	// JavaPackage and JavaClass name the generated Java file's package and class (Java only).
 	JavaPackage string
 	JavaClass   string
+
+	// GoPackage names the generated Go package (Go only; default derived from ontology apiName).
+	GoPackage string
 }
 
 var reIdent = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`)
@@ -90,7 +93,7 @@ func tsTypeWithFields(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Constra
 		return "number"
 	case spec.TDouble:
 		return "number"
-	case spec.TUUID, spec.TDecimal, spec.TDate, spec.TTimestamp, spec.TAttachment:
+	case spec.TUUID, spec.TDecimal, spec.TDate, spec.TTimestamp, spec.TAttachment, spec.TTimeSeries:
 		return "string"
 	case spec.TBoolean:
 		return "boolean"
@@ -403,7 +406,7 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		itn := ifaceTypeOf[iname]
 		fmt.Fprintf(&b, "    readonly %s: InterfaceSet<%sProperties, %sWhere, %s>;\n", key(iname), itn, itn, ifaceImplUnion[iname])
 	}
-	b.WriteString("  };\n  readonly objectSets: ObjectSetClient;\n  readonly scenarios: ScenarioClient;\n  readonly attachments: AttachmentClient;\n  readonly functions: {\n")
+	b.WriteString("  };\n  readonly objectSets: ObjectSetClient;\n  readonly scenarios: ScenarioClient;\n  readonly approvals: ApprovalClient;\n  readonly attachments: AttachmentClient;\n  readonly media: MediaClient;\n  readonly functions: {\n")
 	for _, fname := range functions {
 		fn := fnTypeOf[fname]
 		fmt.Fprintf(&b, "    readonly %s: QueryFunction<%sParams, %sOutput>;\n", key(fname), fn, fn)
@@ -425,7 +428,7 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		itn := ifaceTypeOf[iname]
 		fmt.Fprintf(&b, "      %s: new InterfaceSet<%sProperties, %sWhere, %s>(t, %s),\n", key(iname), itn, itn, ifaceImplUnion[iname], quote(iname))
 	}
-	b.WriteString("    },\n    objectSets: new ObjectSetClient(t),\n    scenarios: new ScenarioClient(t),\n    attachments: new AttachmentClient(t),\n    functions: {\n")
+	b.WriteString("    },\n    objectSets: new ObjectSetClient(t),\n    scenarios: new ScenarioClient(t),\n    approvals: new ApprovalClient(t),\n    attachments: new AttachmentClient(t),\n    media: new MediaClient(t),\n    functions: {\n")
 	for _, fname := range functions {
 		fn := fnTypeOf[fname]
 		fmt.Fprintf(&b, "      %s: new QueryFunction<%sParams, %sOutput>(t, %s),\n", key(fname), fn, fn, quote(fname))

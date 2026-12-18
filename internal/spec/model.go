@@ -688,10 +688,23 @@ type AutomationAction struct {
 	Parameters map[string]string `json:"parameters,omitempty"`
 }
 
-// AutomationType is an event- or schedule-triggered rule that runs an action without a human or
-// agent initiating it (Spec 7.2's Automate). Unlike ActionType it has no caller: it runs as a
-// SERVICE actor, so its target action must not require a permission a service actor cannot hold,
-// or every run will fail PERMISSION_DENIED (checked only at runtime, since authz is per-caller).
+// AutomationAgentTask configures a governed autonomous background agent invocation (effect.agentTask).
+type AutomationAgentTask struct {
+	Prompt        string `yaml:"prompt" json:"prompt"`
+	GuardrailMode string `yaml:"guardrailMode,omitempty" json:"guardrailMode,omitempty"` // READ_ONLY (default) | APPROVAL_REQUIRED
+	MaxTurns      int    `yaml:"maxTurns,omitempty" json:"maxTurns,omitempty"`
+	Provider      string `yaml:"provider,omitempty" json:"provider,omitempty"`
+	Model         string `yaml:"model,omitempty" json:"model,omitempty"`
+	SaveMemory    bool   `yaml:"saveMemory,omitempty" json:"saveMemory,omitempty"`
+}
+
+// AutomationEffect holds non-action automation effects such as an autonomous background Agent task.
+type AutomationEffect struct {
+	AgentTask *AutomationAgentTask `yaml:"agentTask,omitempty" json:"agentTask,omitempty"`
+}
+
+// AutomationType is an event- or schedule-triggered rule that runs an action or governed autonomous
+// agentTask without a human initiating it (Spec 7.2's Automate).
 type AutomationType struct {
 	APIName     string            `json:"apiName"`
 	DisplayName string            `json:"displayName"`
@@ -699,6 +712,7 @@ type AutomationType struct {
 	I18n        I18nMap           `json:"i18n,omitempty"`
 	Enabled     bool              `json:"enabled"`
 	Trigger     AutomationTrigger `json:"trigger"`
-	Action      AutomationAction  `json:"action"`
+	Action      AutomationAction  `json:"action,omitempty"`
+	Effect      *AutomationEffect `json:"effect,omitempty"`
 	Pos         SourcePos         `json:"-"`
 }

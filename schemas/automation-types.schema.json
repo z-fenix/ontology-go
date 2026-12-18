@@ -23,8 +23,11 @@
    "additionalProperties": false,
    "required": [
     "apiName",
-    "trigger",
-    "action"
+    "trigger"
+   ],
+   "oneOf": [
+    { "required": ["action"] },
+    { "required": ["effect"] }
    ],
    "properties": {
     "apiName": {
@@ -41,13 +44,16 @@
     },
     "enabled": {
      "type": "boolean",
-     "description": "Default true (AU001-AU005 run either way)."
+     "description": "Default true (AU001-AU008 run either way)."
     },
     "trigger": {
      "$ref": "automation-types.schema.json#/$defs/trigger"
     },
     "action": {
      "$ref": "automation-types.schema.json#/$defs/action"
+    },
+    "effect": {
+     "$ref": "automation-types.schema.json#/$defs/effect"
     }
    }
   },
@@ -224,6 +230,52 @@
      "type": "object",
      "additionalProperties": {
       "type": "string"
+     }
+    }
+   }
+  },
+  "effect": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "agentTask"
+   ],
+   "properties": {
+    "agentTask": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "prompt"
+     ],
+     "properties": {
+      "prompt": {
+       "type": "string",
+       "minLength": 1,
+       "description": "Prompt template for the autonomous background agent (supports {{pk}}, {{object.<prop>}}, {{metricValue}})."
+      },
+      "guardrailMode": {
+       "type": "string",
+       "enum": [
+        "READ_ONLY",
+        "APPROVAL_REQUIRED"
+       ],
+       "description": "Safety guardrail for autonomous background execution (default READ_ONLY)."
+      },
+      "maxTurns": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 12
+      },
+      "provider": {
+       "type": "string"
+      },
+      "model": {
+       "type": "string"
+      },
+      "saveMemory": {
+       "type": "boolean",
+       "description": "When true, persist distilled findings into agent.domain_memory."
+      }
      }
     }
    }

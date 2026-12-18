@@ -1,0 +1,1438 @@
+// ---------------------------------------------------------------------------
+// Runtime (standard library only; Go 1.21+)
+// ---------------------------------------------------------------------------
+
+// ObjectRef identifies one object by type and primary key.
+type ObjectRef struct {
+	Type string `json:"type"`
+	PK   string `json:"pk"`
+}
+
+// GeoPoint represents a WGS84 geographic coordinate.
+type GeoPoint struct {
+	Lat float64 `json:"lat"`
+	Lon float64 `json:"lon"`
+}
+
+// OntologyError represents a non-2xx HTTP response from query-service or action-service.
+type OntologyError struct {
+	Status    int            `json:"status"`
+	ErrorCode string         `json:"errorCode"`
+	Message   string         `json:"message"`
+	Details   map[string]any `json:"details,omitempty"`
+}
+
+func (e *OntologyError) Error() string {
+	return fmt.Sprintf("%s: %s (HTTP %d)", e.ErrorCode, e.Message, e.Status)
+}
+
+// OntologyObject is one object returned by query-service.
+type OntologyObject[P any] struct {
+	Type           string         `json:"type"`
+	PK             string         `json:"pk"`
+	RID            string         `json:"rid"`
+	Version        int64          `json:"version"`
+	Markings       []string       `json:"markings,omitempty"`
+	Properties     P              `json:"properties"`
+	Redacted       []string       `json:"__redacted,omitempty"`
+	LinkProperties map[string]any `json:"linkProperties,omitempty"`
+	LinkRedacted   []string       `json:"__linkRedacted,omitempty"`
+}
+
+// Page is one paginated response from search or link traversal.
+type Page[O any] struct {
+	Data            []O    `json:"data"`
+	NextPageToken   string `json:"nextPageToken,omitempty"`
+	OntologyVersion int64  `json:"ontologyVersion"`
+	Visibility      string `json:"visibility,omitempty"`
+	ScanLimited     bool   `json:"scanLimited,omitempty"`
+}
+
+// SearchHit is one full-text, semantic, or hybrid search result.
+type SearchHit[P any] struct {
+	Type       string   `json:"type"`
+	PK         string   `json:"pk"`
+	RID        string   `json:"rid"`
+	Version    int64    `json:"version"`
+	Markings   []string `json:"markings,omitempty"`
+	Properties P        `json:"properties"`
+	Redacted   []string `json:"__redacted,omitempty"`
+	Score      float64  `json:"score"`
+}
+
+// SearchResultPage wraps ranked search hits.
+type SearchResultPage[P any] struct {
+	Data            []SearchHit[P] `json:"data"`
+	OntologyVersion int64          `json:"ontologyVersion"`
+	Visibility      string         `json:"visibility,omitempty"`
+}
+
+// Where is a structured ontology filter AST.
+type Where map[string]any
+
+func Eq(field string, value any) Where {
+	return Where{"eq": map[string]any{"field": field, "value": value}}
+}
+func Gt(field string, value any) Where {
+	return Where{"gt": map[string]any{"field": field, "value": value}}
+}
+func Gte(field string, value any) Where {
+	return Where{"gte": map[string]any{"field": field, "value": value}}
+}
+func Lt(field string, value any) Where {
+	return Where{"lt": map[string]any{"field": field, "value": value}}
+}
+func Lte(field string, value any) Where {
+	return Where{"lte": map[string]any{"field": field, "value": value}}
+}
+func Contains(field string, value any) Where {
+	return Where{"contains": map[string]any{"field": field, "value": value}}
+}
+func StartsWith(field, value string) Where {
+	return Where{"startsWith": map[string]any{"field": field, "value": value}}
+}
+func In(field string, values ...any) Where {
+	return Where{"in": map[string]any{"field": field, "values": values}}
+}
+func IsNull(field string) Where { return Where{"isNull": map[string]any{"field": field}} }
+func WithinDistance(field string, center GeoPoint, distanceMeters float64) Where {
+	return Where{"withinDistance": map[string]any{"field": field, "center": center, "distanceMeters": distanceMeters}}
+}
+func WithinBoundingBox(field string, topLeft, bottomRight GeoPoint) Where {
+	return Where{"withinBoundingBox": map[string]any{"field": field, "topLeft": topLeft, "bottomRight": bottomRight}}
+}
+func And(conds ...Where) Where { return Where{"and": conds} }
+func Or(conds ...Where) Where  { return Where{"or": conds} }
+func Not(cond Where) Where     { return Where{"not": cond} }
+func LinkFilter(path string, where Where) Where {
+	m := map[string]any{"path": path}
+	if where != nil {
+		m["where"] = where
+	}
+	return Where{"link": m}
+}
+
+// OrderBy specifies a sort key.
+type OrderBy struct {
+	Field     string `json:"field"`
+	Direction string `json:"direction,omitempty"`
+}
+
+// Metric specifies an aggregation metric (count, sum, avg, min, max).
+type Metric struct {
+	Op    string `json:"op"`
+	Field string `json:"field,omitempty"`
+	Name  string `json:"name,omitempty"`
+}
+
+// SearchRequest parameterizes an object or interface search.
+type SearchRequest struct {
+	Where           Where     `json:"where,omitempty"`
+	OrderBy         []OrderBy `json:"orderBy,omitempty"`
+	PageSize        int       `json:"pageSize,omitempty"`
+	PageToken       string    `json:"pageToken,omitempty"`
+	OntologyVersion *int64    `json:"ontologyVersion,omitempty"`
+}
+
+// TextSearchRequest parameterizes full-text BM25 search.
+type TextSearchRequest struct {
+	Query           string `json:"query"`
+	Where           Where  `json:"where,omitempty"`
+	PageSize        int    `json:"pageSize,omitempty"`
+	OntologyVersion *int64 `json:"ontologyVersion,omitempty"`
+}
+
+// SemanticSearchRequest parameterizes k-NN vector search.
+type SemanticSearchRequest struct {
+	Query           string `json:"query"`
+	Where           Where  `json:"where,omitempty"`
+	K               int    `json:"k,omitempty"`
+	OntologyVersion *int64 `json:"ontologyVersion,omitempty"`
+}
+
+// HybridSearchRequest parameterizes RRF BM25 + vector search.
+type HybridSearchRequest struct {
+	Query           string   `json:"query"`
+	Where           Where    `json:"where,omitempty"`
+	PageSize        int      `json:"pageSize,omitempty"`
+	K               int      `json:"k,omitempty"`
+	TextWeight      *float64 `json:"textWeight,omitempty"`
+	VectorWeight    *float64 `json:"vectorWeight,omitempty"`
+	OntologyVersion *int64   `json:"ontologyVersion,omitempty"`
+}
+
+// AggregateRequest parameterizes a GROUP BY aggregation.
+type AggregateRequest struct {
+	Where           Where    `json:"where,omitempty"`
+	GroupBy         []string `json:"groupBy,omitempty"`
+	Metrics         []Metric `json:"metrics,omitempty"`
+	Limit           int      `json:"limit,omitempty"`
+	OntologyVersion *int64   `json:"ontologyVersion,omitempty"`
+}
+
+// AggregateGroup is one grouped aggregation bucket.
+type AggregateGroup struct {
+	Group   map[string]any `json:"group,omitempty"`
+	Metrics map[string]any `json:"metrics"`
+}
+
+// AggregateResult wraps grouped metrics.
+type AggregateResult struct {
+	Groups          []AggregateGroup `json:"groups"`
+	Truncated       bool             `json:"truncated"`
+	OntologyVersion int64            `json:"ontologyVersion"`
+	Visibility      string           `json:"visibility,omitempty"`
+}
+
+// ObjectSnapshot is one historical point-in-time record returned by GET .../history.
+type ObjectSnapshot struct {
+	ID            int64          `json:"id"`
+	Version       int64          `json:"version"`
+	Op            string         `json:"op"`
+	Source        string         `json:"source"`
+	Actor         string         `json:"actor"`
+	ActionRID     string         `json:"actionRid,omitempty"`
+	BeforeProps   map[string]any `json:"beforeProps,omitempty"`
+	AfterProps    map[string]any `json:"afterProps,omitempty"`
+	ChangedFields []string       `json:"changedFields"`
+	Redacted      []string       `json:"__redacted,omitempty"`
+	RecordedAt    string         `json:"recordedAt"`
+}
+
+// ObjectHistoryResult is returned by ObjectSet.History.
+type ObjectHistoryResult struct {
+	ObjectType      string           `json:"objectType"`
+	PK              string           `json:"pk"`
+	OntologyVersion int64            `json:"ontologyVersion"`
+	Snapshots       []ObjectSnapshot `json:"snapshots"`
+}
+
+// TimeSeriesPoint is one external federated telemetry data point.
+type TimeSeriesPoint struct {
+	TS      string  `json:"ts"`
+	Value   float64 `json:"value"`
+	Quality string  `json:"quality,omitempty"`
+}
+
+// TimeSeriesPointsOptions parameterizes ObjectSet.TimeSeries.
+type TimeSeriesPointsOptions struct {
+	From            string
+	To              string
+	Interval        string
+	Agg             string
+	Limit           int
+	OntologyVersion *int64
+}
+
+// TimeSeriesPointsResult is returned by ObjectSet.TimeSeries.
+type TimeSeriesPointsResult struct {
+	ObjectType      string            `json:"objectType"`
+	PK              string            `json:"pk"`
+	Property        string            `json:"property"`
+	SeriesID        string            `json:"seriesId"`
+	Source          string            `json:"source"`
+	Unit            string            `json:"unit,omitempty"`
+	Interval        string            `json:"interval,omitempty"`
+	Agg             string            `json:"agg,omitempty"`
+	OntologyVersion int64             `json:"ontologyVersion"`
+	Points          []TimeSeriesPoint `json:"points"`
+}
+
+// ObjectSetDef is a composable ObjectSet algebra AST.
+type ObjectSetDef map[string]any
+
+// ObjectSetHandle is a registered 24h-TTL ObjectSet handle.
+type ObjectSetHandle struct {
+	ObjectSetID     string       `json:"objectSetId"`
+	ObjectType      string       `json:"objectType,omitempty"`
+	InterfaceType   string       `json:"interfaceType,omitempty"`
+	ObjectSet       ObjectSetDef `json:"objectSet,omitempty"`
+	OntologyVersion int64        `json:"ontologyVersion,omitempty"`
+	ExpiresAt       string       `json:"expiresAt"`
+}
+
+// WatchEvent is one Server-Sent Event delta emitted by Live ObjectSet watch.
+type WatchEvent struct {
+	Event  string                         `json:"event"`
+	Seq    int64                          `json:"seq"`
+	Op     string                         `json:"op,omitempty"`
+	Type   string                         `json:"type,omitempty"`
+	PK     string                         `json:"pk,omitempty"`
+	Object *OntologyObject[map[string]any] `json:"object,omitempty"`
+	Raw    map[string]any                 `json:"raw,omitempty"`
+}
+
+// WatchOptions configures a Live ObjectSet SSE subscription.
+type WatchOptions struct {
+	LastEventID     int64
+	OntologyVersion *int64
+}
+
+// CriterionResult is one action submission criterion outcome.
+type CriterionResult struct {
+	Index   int    `json:"index"`
+	Passed  bool   `json:"passed"`
+	Message string `json:"message,omitempty"`
+}
+
+// LinkEdit records one link mutation.
+type LinkEdit struct {
+	Op       string    `json:"op"`
+	LinkType string    `json:"linkType"`
+	From     ObjectRef `json:"from"`
+	To       ObjectRef `json:"to"`
+}
+
+// EditSummary summarizes objects and links touched by an action.
+type EditSummary struct {
+	Created  []ObjectRef `json:"created"`
+	Modified []ObjectRef `json:"modified"`
+	Deleted  []ObjectRef `json:"deleted"`
+	Links    []LinkEdit  `json:"links"`
+}
+
+// ActionValidation summarizes action validation criteria.
+type ActionValidation struct {
+	Result   string            `json:"result"`
+	Criteria []CriterionResult `json:"criteria"`
+}
+
+// ActionResult is returned by validate or apply.
+type ActionResult struct {
+	ActionRID        string           `json:"actionRid,omitempty"`
+	ScenarioID       string           `json:"scenarioId,omitempty"`
+	Status           string           `json:"status"`
+	OntologyVersion  int64            `json:"ontologyVersion"`
+	Validation       ActionValidation `json:"validation"`
+	Edits            EditSummary      `json:"edits"`
+	ConsistencyToken string           `json:"consistencyToken,omitempty"`
+}
+
+// ApplyOptions parameterizes Action.Validate and Action.Apply.
+type ApplyOptions struct {
+	IdempotencyKey  string
+	OntologyVersion *int64
+}
+
+// BatchItem is one entry returned by Action.ApplyBatch.
+type BatchItem struct {
+	Index  int            `json:"index"`
+	Result *ActionResult  `json:"result,omitempty"`
+	Error  *OntologyError `json:"error,omitempty"`
+}
+
+// ApprovalDecision records one approver vote.
+type ApprovalDecision struct {
+	ID           int64  `json:"id,omitempty"`
+	RequestID    string `json:"requestId"`
+	StageIndex   int    `json:"stageIndex"`
+	ApproverID   string `json:"approverId"`
+	ApproverName string `json:"approverName,omitempty"`
+	Decision     string `json:"decision"`
+	Comment      string `json:"comment,omitempty"`
+	CreatedAt    string `json:"createdAt"`
+}
+
+// ApprovalRequest represents a multi-stage governed Action approval request.
+type ApprovalRequest struct {
+	ID               string             `json:"id"`
+	RID              string             `json:"rid"`
+	OrgID            string             `json:"orgId"`
+	Ontology         string             `json:"ontology"`
+	OntologyVersion  int64              `json:"ontologyVersion"`
+	ActionType       string             `json:"actionType"`
+	Status           string             `json:"status"`
+	CurrentStage     int                `json:"currentStage"`
+	Stages           []map[string]any   `json:"stages"`
+	Parameters       map[string]any     `json:"parameters"`
+	Actor            map[string]any     `json:"actor"`
+	BaselineVersions map[string]int64   `json:"baselineVersions,omitempty"`
+	Summary          string             `json:"summary,omitempty"`
+	AppliedActionRID string             `json:"appliedActionRid,omitempty"`
+	ErrorMessage     string             `json:"errorMessage,omitempty"`
+	ExpiresAt        string             `json:"expiresAt,omitempty"`
+	CreatedAt        string             `json:"createdAt"`
+	UpdatedAt        string             `json:"updatedAt"`
+	Decisions        []ApprovalDecision `json:"decisions"`
+}
+
+// ApprovalDecisionResult is returned by Approve or Reject.
+type ApprovalDecisionResult struct {
+	Request     ApprovalRequest `json:"request"`
+	ApplyResult *ActionResult   `json:"applyResult,omitempty"`
+}
+
+// Scenario summarizes a Copy-on-Write sandbox scenario.
+type Scenario struct {
+	ScenarioID          string `json:"scenarioId"`
+	Ontology            string `json:"ontology"`
+	BaseOntologyVersion int64  `json:"baseOntologyVersion"`
+	Name                string `json:"name"`
+	Description         string `json:"description,omitempty"`
+	Status              string `json:"status"`
+	CreatedBy           string `json:"createdBy"`
+	CreatedAt           string `json:"createdAt"`
+	UpdatedAt           string `json:"updatedAt"`
+	CommittedAt         string `json:"committedAt,omitempty"`
+	EditCount           int64  `json:"editCount,omitempty"`
+	ActionCount         int64  `json:"actionCount,omitempty"`
+}
+
+// ScenarioActionEntry records one action executed inside a scenario.
+type ScenarioActionEntry struct {
+	Seq        int            `json:"seq"`
+	ActionType string         `json:"actionType"`
+	Parameters map[string]any `json:"parameters,omitempty"`
+	Actor      string         `json:"actor"`
+	RecordedAt string         `json:"recordedAt"`
+}
+
+// ScenarioDetail includes scenario metadata, edit summary, and action log.
+type ScenarioDetail struct {
+	Scenario
+	Edits   EditSummary           `json:"edits"`
+	Actions []ScenarioActionEntry `json:"actions"`
+}
+
+// ScenarioCompareMetricSpec selects one KPI metric for multi-scenario comparison.
+type ScenarioCompareMetricSpec struct {
+	ID         string `json:"id"`
+	Label      string `json:"label,omitempty"`
+	ObjectType string `json:"objectType"`
+	Property   string `json:"property"`
+	Op         string `json:"op"`
+}
+
+// ScenarioMetricValue reports baseline vs scenario metric delta.
+type ScenarioMetricValue struct {
+	MetricID      string   `json:"metricId"`
+	Label         string   `json:"label"`
+	ObjectType    string   `json:"objectType"`
+	Property      string   `json:"property"`
+	Op            string   `json:"op"`
+	Baseline      float64  `json:"baseline"`
+	ScenarioValue float64  `json:"scenarioValue"`
+	Delta         float64  `json:"delta"`
+	DeltaPercent  *float64 `json:"deltaPercent,omitempty"`
+}
+
+// ScenarioCompareColumn summarizes one scenario in CompareScenariosResult.
+type ScenarioCompareColumn struct {
+	ScenarioID          string                `json:"scenarioId"`
+	Name                string                `json:"name"`
+	Status              string                `json:"status"`
+	BaseOntologyVersion int64                 `json:"baseOntologyVersion"`
+	StepCount           int                   `json:"stepCount"`
+	Summary             EditSummary           `json:"summary"`
+	ImpactedByType      map[string]int        `json:"impactedByType"`
+	PendingEffectCount  int                   `json:"pendingEffectCount"`
+	Metrics             []ScenarioMetricValue `json:"metrics"`
+}
+
+// ScenarioObjectCell describes how one scenario changed one object.
+type ScenarioObjectCell struct {
+	Op            string         `json:"op"`
+	ChangedFields []string       `json:"changedFields,omitempty"`
+	Props         map[string]any `json:"props,omitempty"`
+}
+
+// ScenarioObjectDiffRow aligns baseline and candidate scenarios for one touched object.
+type ScenarioObjectDiffRow struct {
+	ObjectType    string                        `json:"objectType"`
+	PK            string                        `json:"pk"`
+	TouchedFields []string                      `json:"touchedFields"`
+	BaselineProps map[string]any                `json:"baselineProps,omitempty"`
+	ByScenario    map[string]ScenarioObjectCell `json:"byScenario"`
+}
+
+// CompareScenariosResult is returned by ScenarioClient.Compare.
+type CompareScenariosResult struct {
+	Ontology        string                      `json:"ontology"`
+	OntologyVersion int64                       `json:"ontologyVersion"`
+	Metrics         []ScenarioCompareMetricSpec `json:"metrics"`
+	Scenarios       []ScenarioCompareColumn     `json:"scenarios"`
+	ObjectDiffs     []ScenarioObjectDiffRow     `json:"objectDiffs"`
+}
+
+// Attachment represents two-phase S3 attachment metadata.
+type Attachment struct {
+	AttachmentID string `json:"attachmentId"`
+	Ontology     string `json:"ontology"`
+	Filename     string `json:"filename"`
+	ContentType  string `json:"contentType"`
+	SizeBytes    int64  `json:"sizeBytes"`
+	SHA256       string `json:"sha256"`
+	Status       string `json:"status"`
+	ObjectType   string `json:"objectType,omitempty"`
+	ObjectPK     string `json:"objectPk,omitempty"`
+	Property     string `json:"property,omitempty"`
+	UploadedBy   string `json:"uploadedBy"`
+	CreatedAt    string `json:"createdAt"`
+	ExpiresAt    string `json:"expiresAt,omitempty"`
+}
+
+// AttachmentDownload contains a short-lived download URL.
+type AttachmentDownload struct {
+	AttachmentID string `json:"attachmentId"`
+	Filename     string `json:"filename"`
+	ContentType  string `json:"contentType"`
+	SizeBytes    int64  `json:"sizeBytes"`
+	DownloadURL  string `json:"downloadUrl"`
+	ExpiresAt    string `json:"expiresAt"`
+}
+
+// MediaSet represents a governed unstructured Media Set.
+type MediaSet struct {
+	ID            string   `json:"id"`
+	OrgID         string   `json:"orgId"`
+	Ontology      string   `json:"ontology"`
+	APIName       string   `json:"apiName"`
+	DisplayName   string   `json:"displayName"`
+	Description   string   `json:"description,omitempty"`
+	Markings      []string `json:"markings,omitempty"`
+	EmbeddingDim  int      `json:"embeddingDim"`
+	DocumentCount int      `json:"documentCount"`
+	ChunkCount    int      `json:"chunkCount"`
+	CreatedBy     string   `json:"createdBy,omitempty"`
+	CreatedAt     string   `json:"createdAt"`
+	UpdatedAt     string   `json:"updatedAt"`
+}
+
+// MediaSearchRequest queries Media Set chunks via hybrid/semantic/keyword RAG.
+type MediaSearchRequest struct {
+	Query         string `json:"query"`
+	MediaSetID    string `json:"mediaSetId,omitempty"`
+	ObjectType    string `json:"objectType,omitempty"`
+	ObjectPK      string `json:"objectPk,omitempty"`
+	Mode          string `json:"mode,omitempty"`
+	EmbeddingMode string `json:"embeddingMode,omitempty"`
+	TopK          int    `json:"topK,omitempty"`
+}
+
+// MediaChunkHit is one ranked RAG retrieval hit with citation metadata.
+type MediaChunkHit struct {
+	ChunkID       string   `json:"chunkId"`
+	MediaSetID    string   `json:"mediaSetId"`
+	MediaSetName  string   `json:"mediaSetName"`
+	DocumentID    string   `json:"documentId"`
+	Filename      string   `json:"filename"`
+	ChunkIndex    int      `json:"chunkIndex"`
+	Content       string   `json:"content"`
+	PageNumber    int      `json:"pageNumber,omitempty"`
+	SheetName     string   `json:"sheetName,omitempty"`
+	RowRange      string   `json:"rowRange,omitempty"`
+	SourceLocator string   `json:"sourceLocator"`
+	Citation      string   `json:"citation"`
+	ObjectType    string   `json:"objectType,omitempty"`
+	ObjectPK      string   `json:"objectPk,omitempty"`
+	Markings      []string `json:"markings,omitempty"`
+	Score         float64  `json:"score"`
+	VectorScore   float64  `json:"vectorScore,omitempty"`
+	TextScore     float64  `json:"textScore,omitempty"`
+}
+
+// MediaSearchResponse wraps RAG search hits.
+type MediaSearchResponse struct {
+	Query         string          `json:"query"`
+	Mode          string          `json:"mode"`
+	EmbeddingMode string          `json:"embeddingMode,omitempty"`
+	Hits          []MediaChunkHit `json:"hits"`
+}
+
+// FunctionOptions parameterizes QueryFunction.Execute.
+type FunctionOptions struct {
+	OntologyVersion *int64
+	ProviderMode    string // "live" | "replay"
+}
+
+// FunctionResult wraps the typed output of a read-only FunctionType.
+type FunctionResult[R any] struct {
+	Function        string `json:"function"`
+	Output          R      `json:"output"`
+	OntologyVersion int64  `json:"ontologyVersion"`
+}
+
+// ContextRequest parameterizes POST /objects/context.
+type ContextRequest struct {
+	Seeds              []ObjectRef `json:"seeds"`
+	MaxHops            int         `json:"maxHops,omitempty"`
+	MaxTokens          int         `json:"maxTokens,omitempty"`
+	MaxObjects         int         `json:"maxObjects,omitempty"`
+	IncludeLogs        bool        `json:"includeLogs,omitempty"`
+	IncludeAttachments bool        `json:"includeAttachments,omitempty"`
+	OntologyVersion    *int64      `json:"ontologyVersion,omitempty"`
+}
+
+// ContextCitation grounds one subgraph node to an exact RID.
+type ContextCitation struct {
+	RID   string `json:"rid"`
+	Type  string `json:"type"`
+	PK    string `json:"pk"`
+	Hop   int    `json:"hop"`
+	Title string `json:"title,omitempty"`
+}
+
+// ContextResult is returned by Client.ObjectsContext.
+type ContextResult struct {
+	Nodes           []map[string]any  `json:"nodes"`
+	Edges           []map[string]any  `json:"edges"`
+	Citations       []ContextCitation `json:"citations"`
+	Markdown        string            `json:"markdown"`
+	UsedTokens      int               `json:"usedTokens"`
+	MaxTokens       int               `json:"maxTokens"`
+	Truncated       bool              `json:"truncated"`
+	OntologyVersion int64             `json:"ontologyVersion"`
+}
+
+// ClientOptions configures the HTTP transport for a generated ontology client.
+type ClientOptions struct {
+	QueryURL   string
+	ActionURL  string
+	Token      func() (string, error)
+	ScenarioID string
+	Headers    map[string]string
+	HTTPClient *http.Client
+}
+
+// Transport executes authenticated JSON and SSE requests against query-service and action-service.
+type Transport struct {
+	ontology string
+	opts     ClientOptions
+	http     *http.Client
+}
+
+func newTransport(ontology string, opts ClientOptions) *Transport {
+	hc := opts.HTTPClient
+	if hc == nil {
+		hc = &http.Client{Timeout: 30 * time.Second}
+	}
+	hdrs := make(map[string]string, len(opts.Headers))
+	for k, v := range opts.Headers {
+		hdrs[k] = v
+	}
+	opts.Headers = hdrs
+	return &Transport{ontology: ontology, opts: opts, http: hc}
+}
+
+func (t *Transport) withScenario(scenarioID string) *Transport {
+	cp := t.opts
+	cp.ScenarioID = scenarioID
+	return newTransport(t.ontology, cp)
+}
+
+func (t *Transport) baseURL(service string) string {
+	base := t.opts.QueryURL
+	if service == "action" && t.opts.ActionURL != "" {
+		base = t.opts.ActionURL
+	}
+	return strings.TrimRight(base, "/") + "/api/v1/ontologies/" + url.PathEscape(t.ontology)
+}
+
+func (t *Transport) doJSON(ctx context.Context, service, method, path string, body any, extra map[string]string, out any) error {
+	var r io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		r = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, t.baseURL(service)+path, r)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range t.opts.Headers {
+		req.Header.Set(k, v)
+	}
+	if t.opts.ScenarioID != "" {
+		req.Header.Set("X-Onto-Scenario", t.opts.ScenarioID)
+	}
+	for k, v := range extra {
+		req.Header.Set(k, v)
+	}
+	if t.opts.Token != nil {
+		tok, err := t.opts.Token()
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := t.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return decodeOntologyError(resp.StatusCode, raw)
+	}
+	if out != nil && len(raw) > 0 {
+		return json.Unmarshal(raw, out)
+	}
+	return nil
+}
+
+func (t *Transport) doBytes(ctx context.Context, service, method, path string, data []byte, extra map[string]string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, method, t.baseURL(service)+path, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/json")
+	for k, v := range t.opts.Headers {
+		req.Header.Set(k, v)
+	}
+	if t.opts.ScenarioID != "" {
+		req.Header.Set("X-Onto-Scenario", t.opts.ScenarioID)
+	}
+	for k, v := range extra {
+		req.Header.Set(k, v)
+	}
+	if t.opts.Token != nil {
+		tok, err := t.opts.Token()
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := t.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return decodeOntologyError(resp.StatusCode, raw)
+	}
+	if out != nil && len(raw) > 0 {
+		return json.Unmarshal(raw, out)
+	}
+	return nil
+}
+
+func (t *Transport) streamSSE(ctx context.Context, service, method, path string, body any, extra map[string]string, onEvent func(WatchEvent) error) error {
+	var r io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		r = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, t.baseURL(service)+path, r)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range t.opts.Headers {
+		req.Header.Set(k, v)
+	}
+	if t.opts.ScenarioID != "" {
+		req.Header.Set("X-Onto-Scenario", t.opts.ScenarioID)
+	}
+	for k, v := range extra {
+		req.Header.Set(k, v)
+	}
+	if t.opts.Token != nil {
+		tok, err := t.opts.Token()
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	streamClient := &http.Client{Transport: t.http.Transport}
+	resp, err := streamClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(resp.Body)
+		return decodeOntologyError(resp.StatusCode, raw)
+	}
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	evName := "message"
+	evID := ""
+	var dataLines []string
+	flush := func() error {
+		if len(dataLines) == 0 {
+			evName = "message"
+			evID = ""
+			return nil
+		}
+		we := parseWatchEvent(evName, evID, strings.Join(dataLines, "\n"))
+		evName = "message"
+		evID = ""
+		dataLines = dataLines[:0]
+		return onEvent(we)
+	}
+	for sc.Scan() {
+		line := strings.TrimRight(sc.Text(), "\r")
+		if line == "" {
+			if err := flush(); err != nil {
+				return err
+			}
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "event:"):
+			evName = strings.TrimSpace(line[6:])
+		case strings.HasPrefix(line, "id:"):
+			evID = strings.TrimSpace(line[3:])
+		case strings.HasPrefix(line, "data:"):
+			val := line[5:]
+			if strings.HasPrefix(val, " ") {
+				val = val[1:]
+			}
+			dataLines = append(dataLines, val)
+		}
+	}
+	if err := sc.Err(); err != nil && ctx.Err() == nil {
+		return err
+	}
+	if len(dataLines) > 0 {
+		return flush()
+	}
+	return nil
+}
+
+func parseWatchEvent(evName, evID, data string) WatchEvent {
+	raw := map[string]any{}
+	_ = json.Unmarshal([]byte(data), &raw)
+	we := WatchEvent{Event: evName, Raw: raw}
+	if v, ok := raw["seq"].(float64); ok {
+		we.Seq = int64(v)
+	} else if evID != "" {
+		if n, err := strconv.ParseInt(evID, 10, 64); err == nil {
+			we.Seq = n
+		}
+	}
+	if v, ok := raw["op"].(string); ok {
+		we.Op = v
+	}
+	if v, ok := raw["type"].(string); ok {
+		we.Type = v
+	}
+	if v, ok := raw["pk"].(string); ok {
+		we.PK = v
+	}
+	if objRaw, ok := raw["object"]; ok && objRaw != nil {
+		if b, err := json.Marshal(objRaw); err == nil {
+			var obj OntologyObject[map[string]any]
+			if err := json.Unmarshal(b, &obj); err == nil {
+				we.Object = &obj
+			}
+		}
+	}
+	return we
+}
+
+func decodeOntologyError(status int, raw []byte) *OntologyError {
+	var body struct {
+		ErrorCode string         `json:"errorCode"`
+		Message   string         `json:"message"`
+		Details   map[string]any `json:"details"`
+	}
+	_ = json.Unmarshal(raw, &body)
+	code := body.ErrorCode
+	if code == "" {
+		code = fmt.Sprintf("HTTP_%d", status)
+	}
+	msg := body.Message
+	if msg == "" {
+		msg = string(raw)
+	}
+	return &OntologyError{Status: status, ErrorCode: code, Message: msg, Details: body.Details}
+}
+
+func escPath(parts ...string) string {
+	escaped := make([]string, len(parts))
+	for i, p := range parts {
+		escaped[i] = url.PathEscape(p)
+	}
+	return strings.Join(escaped, "/")
+}
+
+// ObjectSet provides strongly-typed reads, time-travel, federated timeseries, and search for one ObjectType.
+type ObjectSet[P any] struct {
+	t    *Transport
+	Type string
+}
+
+func (s *ObjectSet[P]) path(parts ...string) string {
+	all := append([]string{s.Type}, parts...)
+	return "/objects/" + escPath(all...)
+}
+
+func (s *ObjectSet[P]) Get(ctx context.Context, pk string) (*OntologyObject[P], error) {
+	var out OntologyObject[P]
+	if err := s.t.doJSON(ctx, "query", http.MethodGet, s.path(pk), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *ObjectSet[P]) GetAt(ctx context.Context, pk, asOf string) (*OntologyObject[P], error) {
+	q := url.Values{"asOf": {asOf}}.Encode()
+	var out OntologyObject[P]
+	if err := s.t.doJSON(ctx, "query", http.MethodGet, s.path(pk)+"?"+q, nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *ObjectSet[P]) Find(ctx context.Context, pk string) (*OntologyObject[P], error) {
+	obj, err := s.Get(ctx, pk)
+	if err != nil {
+		var oe *OntologyError
+		if errors.As(err, &oe) && oe.Status == http.StatusNotFound {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return obj, nil
+}
+
+func (s *ObjectSet[P]) History(ctx context.Context, pk string, limit int) (*ObjectHistoryResult, error) {
+	q := ""
+	if limit > 0 {
+		q = "?limit=" + strconv.Itoa(limit)
+	}
+	var out ObjectHistoryResult
+	if err := s.t.doJSON(ctx, "query", http.MethodGet, s.path(pk, "history")+q, nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *ObjectSet[P]) TimeSeries(ctx context.Context, pk, property string, opts TimeSeriesPointsOptions) (*TimeSeriesPointsResult, error) {
+	v := url.Values{}
+	if opts.From != "" {
+		v.Set("from", opts.From)
+	}
+	if opts.To != "" {
+		v.Set("to", opts.To)
+	}
+	if opts.Interval != "" {
+		v.Set("interval", opts.Interval)
+	}
+	if opts.Agg != "" {
+		v.Set("agg", opts.Agg)
+	}
+	if opts.Limit > 0 {
+		v.Set("limit", strconv.Itoa(opts.Limit))
+	}
+	if opts.OntologyVersion != nil {
+		v.Set("ontologyVersion", strconv.FormatInt(*opts.OntologyVersion, 10))
+	}
+	q := ""
+	if enc := v.Encode(); enc != "" {
+		q = "?" + enc
+	}
+	var out TimeSeriesPointsResult
+	if err := s.t.doJSON(ctx, "query", http.MethodGet, s.path(pk, "timeseries", property, "points")+q, nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *ObjectSet[P]) Search(ctx context.Context, req SearchRequest) (*Page[OntologyObject[P]], error) {
+	var out Page[OntologyObject[P]]
+	if err := s.t.doJSON(ctx, "query", http.MethodPost, s.path("search"), req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *ObjectSet[P]) Aggregate(ctx context.Context, req AggregateRequest) (*AggregateResult, error) {
+	var out AggregateResult
+	if err := s.t.doJSON(ctx, "query", http.MethodPost, s.path("aggregate"), req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *ObjectSet[P]) TextSearch(ctx context.Context, req TextSearchRequest) (*SearchResultPage[P], error) {
+	var out SearchResultPage[P]
+	if err := s.t.doJSON(ctx, "query", http.MethodPost, s.path("search", "text"), req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *ObjectSet[P]) SemanticSearch(ctx context.Context, req SemanticSearchRequest) (*SearchResultPage[P], error) {
+	var out SearchResultPage[P]
+	if err := s.t.doJSON(ctx, "query", http.MethodPost, s.path("search", "semantic"), req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *ObjectSet[P]) HybridSearch(ctx context.Context, req HybridSearchRequest) (*SearchResultPage[P], error) {
+	var out SearchResultPage[P]
+	if err := s.t.doJSON(ctx, "query", http.MethodPost, s.path("search", "hybrid"), req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *ObjectSet[P]) Links(ctx context.Context, pk, link string, pageSize int) (*Page[OntologyObject[map[string]any]], error) {
+	q := ""
+	if pageSize > 0 {
+		q = "?pageSize=" + strconv.Itoa(pageSize)
+	}
+	var out Page[OntologyObject[map[string]any]]
+	if err := s.t.doJSON(ctx, "query", http.MethodGet, s.path(pk, "links", link)+q, nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *ObjectSet[P]) AsExpr() *ObjectSetExpr {
+	return &ObjectSetExpr{t: s.t, AST: ObjectSetDef{"base": map[string]any{"objectType": s.Type}}}
+}
+
+// InterfaceSet provides polymorphic reads and aggregations across an InterfaceType.
+type InterfaceSet[P any] struct {
+	t       *Transport
+	APIName string
+}
+
+func (s *InterfaceSet[P]) Search(ctx context.Context, req SearchRequest) (*Page[OntologyObject[P]], error) {
+	var out Page[OntologyObject[P]]
+	if err := s.t.doJSON(ctx, "query", http.MethodPost, "/interfaces/"+url.PathEscape(s.APIName)+"/search", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *InterfaceSet[P]) Aggregate(ctx context.Context, req AggregateRequest) (*AggregateResult, error) {
+	var out AggregateResult
+	if err := s.t.doJSON(ctx, "query", http.MethodPost, "/interfaces/"+url.PathEscape(s.APIName)+"/aggregate", req, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *InterfaceSet[P]) AsExpr() *ObjectSetExpr {
+	return &ObjectSetExpr{t: s.t, AST: ObjectSetDef{"base": map[string]any{"interfaceType": s.APIName}}}
+}
+
+// ObjectSetExpr builds composable ObjectSet algebra expressions with live SSE watch support.
+type ObjectSetExpr struct {
+	t   *Transport
+	AST ObjectSetDef
+}
+
+func (e *ObjectSetExpr) Filter(where Where) *ObjectSetExpr {
+	return &ObjectSetExpr{t: e.t, AST: ObjectSetDef{"filter": map[string]any{"from": e.AST, "where": where}}}
+}
+
+func (e *ObjectSetExpr) SearchAround(link string) *ObjectSetExpr {
+	return &ObjectSetExpr{t: e.t, AST: ObjectSetDef{"searchAround": map[string]any{"from": e.AST, "link": link}}}
+}
+
+func (e *ObjectSetExpr) Union(others ...*ObjectSetExpr) *ObjectSetExpr {
+	items := []ObjectSetDef{e.AST}
+	for _, o := range others {
+		items = append(items, o.AST)
+	}
+	return &ObjectSetExpr{t: e.t, AST: ObjectSetDef{"union": items}}
+}
+
+func (e *ObjectSetExpr) Intersect(others ...*ObjectSetExpr) *ObjectSetExpr {
+	items := []ObjectSetDef{e.AST}
+	for _, o := range others {
+		items = append(items, o.AST)
+	}
+	return &ObjectSetExpr{t: e.t, AST: ObjectSetDef{"intersect": items}}
+}
+
+func (e *ObjectSetExpr) Subtract(exclude *ObjectSetExpr) *ObjectSetExpr {
+	return &ObjectSetExpr{t: e.t, AST: ObjectSetDef{"subtract": map[string]any{"left": e.AST, "right": exclude.AST}}}
+}
+
+func (e *ObjectSetExpr) Register(ctx context.Context) (*ObjectSetHandle, error) {
+	return (&ObjectSetClient{t: e.t}).Create(ctx, e.AST)
+}
+
+func (e *ObjectSetExpr) Search(ctx context.Context, req SearchRequest) (*Page[OntologyObject[map[string]any]], error) {
+	return (&ObjectSetClient{t: e.t}).Search(ctx, e.AST, req)
+}
+
+func (e *ObjectSetExpr) Aggregate(ctx context.Context, req AggregateRequest) (*AggregateResult, error) {
+	return (&ObjectSetClient{t: e.t}).Aggregate(ctx, e.AST, req)
+}
+
+func (e *ObjectSetExpr) Subscribe(ctx context.Context, opts WatchOptions, onEvent func(WatchEvent) error) error {
+	return (&ObjectSetClient{t: e.t}).Subscribe(ctx, e.AST, opts, onEvent)
+}
+
+// ObjectSetClient manages ObjectSet handles, inline algebra queries, and Live ObjectSet SSE streams.
+type ObjectSetClient struct{ t *Transport }
+
+func (c *ObjectSetClient) Create(ctx context.Context, def ObjectSetDef) (*ObjectSetHandle, error) {
+	var out ObjectSetHandle
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/objectSets", map[string]any{"objectSet": def}, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *ObjectSetClient) Get(ctx context.Context, objectSetID string) (*ObjectSetHandle, error) {
+	var out ObjectSetHandle
+	if err := c.t.doJSON(ctx, "query", http.MethodGet, "/objectSets/"+url.PathEscape(objectSetID), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *ObjectSetClient) FromRef(objectSetID string) *ObjectSetExpr {
+	return &ObjectSetExpr{t: c.t, AST: ObjectSetDef{"ref": map[string]any{"objectSetId": objectSetID}}}
+}
+
+func (c *ObjectSetClient) Search(ctx context.Context, def ObjectSetDef, req SearchRequest) (*Page[OntologyObject[map[string]any]], error) {
+	body := map[string]any{"objectSet": def}
+	if len(req.OrderBy) > 0 {
+		body["orderBy"] = req.OrderBy
+	}
+	if req.PageSize > 0 {
+		body["pageSize"] = req.PageSize
+	}
+	if req.PageToken != "" {
+		body["pageToken"] = req.PageToken
+	}
+	if req.OntologyVersion != nil {
+		body["ontologyVersion"] = *req.OntologyVersion
+	}
+	var out Page[OntologyObject[map[string]any]]
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/objectSets/search", body, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *ObjectSetClient) Aggregate(ctx context.Context, def ObjectSetDef, req AggregateRequest) (*AggregateResult, error) {
+	body := map[string]any{"objectSet": def}
+	if len(req.GroupBy) > 0 {
+		body["groupBy"] = req.GroupBy
+	}
+	if len(req.Metrics) > 0 {
+		body["metrics"] = req.Metrics
+	}
+	if req.Limit > 0 {
+		body["limit"] = req.Limit
+	}
+	if req.OntologyVersion != nil {
+		body["ontologyVersion"] = *req.OntologyVersion
+	}
+	var out AggregateResult
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/objectSets/aggregate", body, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *ObjectSetClient) Subscribe(ctx context.Context, def ObjectSetDef, opts WatchOptions, onEvent func(WatchEvent) error) error {
+	body := map[string]any{"objectSet": def}
+	hdrs := map[string]string{}
+	if opts.LastEventID > 0 {
+		body["lastEventId"] = opts.LastEventID
+		hdrs["Last-Event-ID"] = strconv.FormatInt(opts.LastEventID, 10)
+	}
+	if opts.OntologyVersion != nil {
+		body["ontologyVersion"] = *opts.OntologyVersion
+	}
+	return c.t.streamSSE(ctx, "query", http.MethodPost, "/objectSets/watch", body, hdrs, onEvent)
+}
+
+func (c *ObjectSetClient) SubscribeHandle(ctx context.Context, objectSetID string, opts WatchOptions, onEvent func(WatchEvent) error) error {
+	body := map[string]any{}
+	hdrs := map[string]string{}
+	if opts.LastEventID > 0 {
+		body["lastEventId"] = opts.LastEventID
+		hdrs["Last-Event-ID"] = strconv.FormatInt(opts.LastEventID, 10)
+	}
+	if opts.OntologyVersion != nil {
+		body["ontologyVersion"] = *opts.OntologyVersion
+	}
+	return c.t.streamSSE(ctx, "query", http.MethodPost, "/objectSets/"+url.PathEscape(objectSetID)+"/watch", body, hdrs, onEvent)
+}
+
+// Action executes validate, apply, and applyBatch for one ActionType.
+type Action[A any] struct {
+	t       *Transport
+	APIName string
+}
+
+func (a *Action[A]) Validate(ctx context.Context, params A, opts ...ApplyOptions) (*ActionResult, error) {
+	body := map[string]any{"parameters": params}
+	if len(opts) > 0 && opts[0].OntologyVersion != nil {
+		body["ontologyVersion"] = *opts[0].OntologyVersion
+	}
+	var out ActionResult
+	if err := a.t.doJSON(ctx, "action", http.MethodPost, "/actions/"+url.PathEscape(a.APIName)+"/validate", body, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (a *Action[A]) Apply(ctx context.Context, params A, opts ...ApplyOptions) (*ActionResult, error) {
+	body := map[string]any{"parameters": params}
+	var hdrs map[string]string
+	if len(opts) > 0 {
+		if opts[0].OntologyVersion != nil {
+			body["ontologyVersion"] = *opts[0].OntologyVersion
+		}
+		if opts[0].IdempotencyKey != "" {
+			hdrs = map[string]string{"Idempotency-Key": opts[0].IdempotencyKey}
+		}
+	}
+	var out ActionResult
+	if err := a.t.doJSON(ctx, "action", http.MethodPost, "/actions/"+url.PathEscape(a.APIName)+"/apply", body, hdrs, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (a *Action[A]) ApplyBatch(ctx context.Context, items []A) ([]BatchItem, error) {
+	reqs := make([]map[string]any, len(items))
+	for i, p := range items {
+		reqs[i] = map[string]any{"parameters": p}
+	}
+	var resp struct {
+		Results []BatchItem `json:"results"`
+	}
+	if err := a.t.doJSON(ctx, "action", http.MethodPost, "/actions/"+url.PathEscape(a.APIName)+"/applyBatch", map[string]any{"requests": reqs}, nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Results, nil
+}
+
+// QueryFunction executes one read-only FunctionType or AIP Logic function.
+type QueryFunction[A, R any] struct {
+	t       *Transport
+	APIName string
+}
+
+func (f *QueryFunction[A, R]) Execute(ctx context.Context, params A, opts ...FunctionOptions) (*FunctionResult[R], error) {
+	body := map[string]any{"parameters": params}
+	var hdrs map[string]string
+	if len(opts) > 0 {
+		if opts[0].OntologyVersion != nil {
+			body["ontologyVersion"] = *opts[0].OntologyVersion
+		}
+		if opts[0].ProviderMode != "" {
+			hdrs = map[string]string{"X-AI-Provider-Mode": opts[0].ProviderMode}
+		}
+	}
+	var out FunctionResult[R]
+	if err := f.t.doJSON(ctx, "query", http.MethodPost, "/functions/"+url.PathEscape(f.APIName)+"/execute", body, hdrs, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ScenarioClient manages Copy-on-Write Scenarios and multi-scenario comparisons.
+type ScenarioClient struct{ t *Transport }
+
+func (c *ScenarioClient) Create(ctx context.Context, name, description string) (*Scenario, error) {
+	body := map[string]any{"name": name}
+	if description != "" {
+		body["description"] = description
+	}
+	var out Scenario
+	if err := c.t.doJSON(ctx, "action", http.MethodPost, "/scenarios", body, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *ScenarioClient) List(ctx context.Context, status string) ([]Scenario, error) {
+	q := ""
+	if status != "" {
+		q = "?status=" + url.QueryEscape(status)
+	}
+	var resp struct {
+		Data []Scenario `json:"data"`
+	}
+	if err := c.t.doJSON(ctx, "action", http.MethodGet, "/scenarios"+q, nil, nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Data, nil
+}
+
+func (c *ScenarioClient) Get(ctx context.Context, scenarioID string) (*ScenarioDetail, error) {
+	var out ScenarioDetail
+	if err := c.t.doJSON(ctx, "action", http.MethodGet, "/scenarios/"+url.PathEscape(scenarioID), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *ScenarioClient) Propose(ctx context.Context, scenarioID string) (*Scenario, error) {
+	var out Scenario
+	if err := c.t.doJSON(ctx, "action", http.MethodPost, "/scenarios/"+url.PathEscape(scenarioID)+"/propose", map[string]any{}, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *ScenarioClient) Commit(ctx context.Context, scenarioID string) (*Scenario, error) {
+	var out Scenario
+	if err := c.t.doJSON(ctx, "action", http.MethodPost, "/scenarios/"+url.PathEscape(scenarioID)+"/commit", map[string]any{}, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *ScenarioClient) Upgrade(ctx context.Context, scenarioID string) (*Scenario, error) {
+	var out Scenario
+	if err := c.t.doJSON(ctx, "action", http.MethodPost, "/scenarios/"+url.PathEscape(scenarioID)+"/upgrade", map[string]any{}, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *ScenarioClient) Discard(ctx context.Context, scenarioID string) (*Scenario, error) {
+	var out Scenario
+	if err := c.t.doJSON(ctx, "action", http.MethodPost, "/scenarios/"+url.PathEscape(scenarioID)+"/discard", map[string]any{}, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *ScenarioClient) Compare(ctx context.Context, scenarioIDs []string, metrics []ScenarioCompareMetricSpec) (*CompareScenariosResult, error) {
+	body := map[string]any{"scenarioIds": scenarioIDs}
+	if len(metrics) > 0 {
+		body["metrics"] = metrics
+	}
+	var out CompareScenariosResult
+	if err := c.t.doJSON(ctx, "action", http.MethodPost, "/scenarios/compare", body, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ApprovalClient manages multi-stage governed Action approval workflows.
+type ApprovalClient struct{ t *Transport }
+
+func (c *ApprovalClient) List(ctx context.Context, status, actionType string) ([]ApprovalRequest, error) {
+	v := url.Values{}
+	if status != "" {
+		v.Set("status", status)
+	}
+	if actionType != "" {
+		v.Set("actionType", actionType)
+	}
+	q := ""
+	if enc := v.Encode(); enc != "" {
+		q = "?" + enc
+	}
+	var resp struct {
+		Approvals []ApprovalRequest `json:"approvals"`
+	}
+	if err := c.t.doJSON(ctx, "action", http.MethodGet, "/approvals"+q, nil, nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Approvals, nil
+}
+
+func (c *ApprovalClient) Get(ctx context.Context, approvalID string) (*ApprovalRequest, error) {
+	var out ApprovalRequest
+	if err := c.t.doJSON(ctx, "action", http.MethodGet, "/approvals/"+url.PathEscape(approvalID), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *ApprovalClient) Approve(ctx context.Context, approvalID, comment string) (*ApprovalDecisionResult, error) {
+	var out ApprovalDecisionResult
+	if err := c.t.doJSON(ctx, "action", http.MethodPost, "/approvals/"+url.PathEscape(approvalID)+"/approve", map[string]any{"comment": comment}, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *ApprovalClient) Reject(ctx context.Context, approvalID, comment string) (*ApprovalDecisionResult, error) {
+	var out ApprovalDecisionResult
+	if err := c.t.doJSON(ctx, "action", http.MethodPost, "/approvals/"+url.PathEscape(approvalID)+"/reject", map[string]any{"comment": comment}, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// AttachmentClient manages two-phase S3 attachments.
+type AttachmentClient struct{ t *Transport }
+
+func (c *AttachmentClient) Upload(ctx context.Context, data []byte, filename, contentType string) (*Attachment, error) {
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	hdrs := map[string]string{"Content-Type": contentType}
+	if filename != "" {
+		hdrs["X-Attachment-Filename"] = filename
+	}
+	var out Attachment
+	if err := c.t.doBytes(ctx, "query", http.MethodPost, "/attachments/upload", data, hdrs, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *AttachmentClient) Get(ctx context.Context, attachmentID string) (*Attachment, error) {
+	var out Attachment
+	if err := c.t.doJSON(ctx, "query", http.MethodGet, "/attachments/"+url.PathEscape(attachmentID), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *AttachmentClient) Download(ctx context.Context, attachmentID string) (*AttachmentDownload, error) {
+	var out AttachmentDownload
+	if err := c.t.doJSON(ctx, "query", http.MethodGet, "/attachments/"+url.PathEscape(attachmentID)+"/download", nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// MediaClient manages governed Media Sets & pgvector RAG search.
+type MediaClient struct{ t *Transport }
+
+func (c *MediaClient) ListSets(ctx context.Context) ([]MediaSet, error) {
+	var resp struct {
+		MediaSets []MediaSet `json:"mediaSets"`
+	}
+	if err := c.t.doJSON(ctx, "query", http.MethodGet, "/media-sets", nil, nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.MediaSets, nil
+}
+
+func (c *MediaClient) Search(ctx context.Context, req MediaSearchRequest) (*MediaSearchResponse, error) {
+	var hdrs map[string]string
+	if req.EmbeddingMode != "" {
+		hdrs = map[string]string{"X-Embedding-Mode": req.EmbeddingMode}
+	}
+	var out MediaSearchResponse
+	if err := c.t.doJSON(ctx, "query", http.MethodPost, "/media-sets/search", req, hdrs, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
