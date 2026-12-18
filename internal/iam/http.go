@@ -74,6 +74,10 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/auth/demo-login", h.handleDemoLogin)
 		r.Post("/auth/logout", h.handleLogout)
 
+		// Approval of OAuth authorization requests in the hosted UI (browser session only)
+		r.Get("/oauth/consent", h.handleConsentDetails)
+		r.Post("/oauth/consent", h.handleApproveConsent)
+
 		// Runtime policy & PAT verification (consumed by platform microservices)
 		r.Get("/runtime-policy", h.handleRuntimePolicy)
 		r.Post("/verify-pat", h.handleVerifyPAT)
@@ -195,6 +199,9 @@ func (h *Handler) serveHostedUI(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	// These pages approve sign-ins and consent, so no other site may frame them.
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(b)
 }

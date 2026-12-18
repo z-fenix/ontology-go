@@ -620,16 +620,17 @@
       root.className = "shell narrow";
       try {
         const me = await api("/api/v1/iam/me");
-        const clientId = qs.get("client_id") || "";
-        const scope = qs.get("scope") || "openid profile";
+        const request = new URLSearchParams(qs);
+        request.delete("consent");
+        const asked = await api("/api/v1/iam/oauth/consent?" + request.toString());
         root.innerHTML = `
           <div class="card">
             <div class="topbar" style="margin-bottom:14px">
               <div class="brand" style="margin:0"><div class="logo">${BRAND_SVG}</div><div><h1>${esc(t("consentTitle"))}</h1><div class="sub">${esc(t("currentUser"))}${esc(me.user.displayName)} (${esc(me.user.username)})</div></div></div>
               ${langToggleHtml()}
             </div>
-            <p style="font-size:13px">${t("consentBody", { client: `<code>${esc(clientId)}</code>` })}</p>
-            <div style="margin:10px 0 18px">${scope.split(/\s+/).filter(Boolean).map(s => `<span class="tag blue mono">${esc(s)}</span>`).join("")}</div>
+            <p style="font-size:13px">${t("consentBody", { client: `<code>${esc(asked.displayName || asked.clientId)}</code>` })}</p>
+            <div style="margin:10px 0 18px">${(asked.scopes || []).map(s => `<span class="tag blue mono">${esc(s)}</span>`).join("")}</div>
             <div style="display:flex;gap:10px">
               <button id="approveBtn" class="btn" style="flex:1">${esc(t("consentApprove"))}</button>
               <a class="btn ghost" href="/account?lang=${encodeURIComponent(currentLang)}">${esc(t("cancel"))}</a>
@@ -637,12 +638,17 @@
           </div>
         `;
         bindLangToggle();
-        document.getElementById("approveBtn").onclick = () => {
-          const next = new URLSearchParams(qs);
-          next.set("consent_approved", "1");
+        document.getElementById("approveBtn").onclick = async () => {
+          const approved = await api("/api/v1/iam/oauth/consent", { method: "POST", body: { query: request.toString() } });
+          const next = new URLSearchParams(request);
+          next.set("consent", approved.consent);
           window.location.href = "/oauth/authorize?" + next.toString();
         };
-      } catch {
+      } catch (err) {
+        if (err.code && err.code !== "UNAUTHENTICATED") {
+          root.innerHTML = `<div class="card"><div class="alert">${esc(err.message)}</div></div>`;
+          return;
+        }
         window.location.href = "/login?lang=" + encodeURIComponent(currentLang) + "&return_to=" + encodeURIComponent(window.location.pathname + window.location.search);
       }
     }

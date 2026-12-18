@@ -121,8 +121,9 @@ func (h *Handler) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// If application requires explicit consent and not yet approved, render consent UI.
-	if app.RequireConsent && q.Get("consent_approved") != "1" {
-		http.Redirect(w, r, "/authorize?"+r.URL.RawQuery, http.StatusFound)
+	if app.RequireConsent && !h.Svc.consentGiven(browserSessionID(r), q) {
+		q.Del("consent")
+		http.Redirect(w, r, "/authorize?"+q.Encode(), http.StatusFound)
 		return
 	}
 
