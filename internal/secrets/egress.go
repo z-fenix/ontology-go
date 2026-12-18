@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -52,11 +53,21 @@ type EgressCheckResult struct {
 type EgressStore struct {
 	Pool          *pgxpool.Pool
 	OperatorHosts []string // allowed for every tenant in addition to its own policy
+	// ConnectorHosts are those of the connector addresses that the deployment configures. Only the default tenant
+	// uses these addresses, so only its policy allows the hosts.
+	ConnectorHosts []string
 }
 
 // NewEgressStore creates an EgressStore backed by pool. Services use EgressStoreFromEnv.
 func NewEgressStore(pool *pgxpool.Pool, operatorHosts ...string) *EgressStore {
 	return &EgressStore{Pool: pool, OperatorHosts: normalizeHosts(operatorHosts)}
+}
+
+func (s *EgressStore) operatorHosts(orgID string) []string {
+	if orgID != tenant.DefaultOrgID || len(s.ConnectorHosts) == 0 {
+		return s.OperatorHosts
+	}
+	return normalizeHosts(slices.Concat(s.OperatorHosts, s.ConnectorHosts))
 }
 
 func normalizeHosts(in []string) []string {
@@ -80,11 +91,11 @@ func (s *EgressStore) GetPolicy(ctx context.Context) (*EgressPolicy, error) {
 	if s == nil {
 		return def, nil
 	}
-	def.OperatorHosts = s.OperatorHosts
+	def.OperatorHosts = s.operatorHosts(orgID)
 	if s.Pool == nil {
 		return def, nil
 	}
-	p := EgressPolicy{OperatorHosts: s.OperatorHosts}
+	p := EgressPolicy{OperatorHosts: def.OperatorHosts}
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 SELECT org_id, mode, allowed_hosts, block_private_ips, require_https, updated_by, updated_at
@@ -120,7 +131,7 @@ func (s *EgressStore) UpsertPolicy(ctx context.Context, actor string, in EgressP
 		hosts = []string{}
 	}
 	orgID := tenant.OrgFrom(ctx)
-	out := EgressPolicy{OperatorHosts: s.OperatorHosts}
+	out := EgressPolicy{OperatorHosts: s.operatorHosts(orgID)}
 	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 INSERT INTO oms.egress_policy (org_id, mode, allowed_hosts, block_private_ips, require_https, updated_by, updated_at)

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -18,6 +17,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 
+	"github.com/acme/ontology/internal/connector"
 	"github.com/acme/ontology/internal/indexer"
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
@@ -74,9 +74,9 @@ func (c *Connectors) Open(ctx context.Context, ont *spec.CompiledOntology, sink 
 	if !ok {
 		return nil, fmt.Errorf("connector %q is not declared", sink.Connector)
 	}
-	dsn, dial, err := c.address(ctx, sink.Connector, conn)
+	dsn, dial, err := connector.Addresses{Secrets: c.Secrets, Egress: c.Egress}.DSN(ctx, sink.Connector, conn)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("connector %q %w", sink.Connector, err)
 	}
 	switch strings.ToLower(conn.Kind) {
 	case "", "postgres":
@@ -91,23 +91,6 @@ func (c *Connectors) Open(ctx context.Context, ont *spec.CompiledOntology, sink 
 		return openKafka(topic, dsn, dial)
 	}
 	return nil, fmt.Errorf("connector %q: write-back to %s is not supported", sink.Connector, conn.Kind)
-}
-
-// address resolves where a connector points. ONTO_SOURCE_<CONNECTOR>_DSN is the operator's own choice; an address
-// that comes from the ontology's dsnRef has to be allowed by the egress policy.
-func (c *Connectors) address(ctx context.Context, name string, conn spec.Connector) (string, pgconn.DialFunc, error) {
-	env := "ONTO_SOURCE_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_DSN"
-	if dsn := strings.TrimSpace(os.Getenv(env)); dsn != "" {
-		return dsn, nil, nil
-	}
-	if conn.DSNRef == "" || c.Secrets == nil {
-		return "", nil, fmt.Errorf("connector %q has no address: set %s", name, env)
-	}
-	dsn, err := c.Secrets.Secret(ctx, conn.DSNRef)
-	if err != nil {
-		return "", nil, fmt.Errorf("connector %q has no address: set %s or its dsnRef: %w", name, env, err)
-	}
-	return strings.TrimSpace(dsn), c.Egress.DialContext, nil
 }
 
 // primaryColumn is the column of the target table that holds the object's primary key.

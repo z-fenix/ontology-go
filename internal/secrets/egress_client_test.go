@@ -6,9 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/acme/ontology/internal/tenant"
 )
 
 func TestEgressDeniesByDefault(t *testing.T) {
@@ -43,6 +46,27 @@ func TestEgressFromEnvironment(t *testing.T) {
 		if err := s.AllowURL(context.Background(), url); (err == nil) != want {
 			t.Errorf("%s: %v, want allowed = %v", url, err, want)
 		}
+	}
+}
+
+// Other organizations have no use for the deployment's connector addresses, so their hosts are not open to them.
+func TestEgressOpensConnectorHostsToTheDefaultOrganizationOnly(t *testing.T) {
+	t.Setenv("ONTO_WEBHOOK_ALLOWED_HOSTS", "mro.internal, shared.internal")
+	t.Setenv("ONTO_SOURCE_ERP_URL", "https://erp.internal:8443/api")
+	t.Setenv("ONTO_SOURCE_SHARED_URL", "https://shared.internal/api")
+	s := EgressStoreFromEnv(nil, "http://vllm.internal:8000/v1")
+	acme := tenant.WithOrg(context.Background(), "acme")
+	for url, want := range map[string]bool{"https://erp.internal:8443/orders": false, "https://mro.internal/x": true,
+		"https://shared.internal/x": true, "http://vllm.internal:8000/v1/chat": true} {
+		if err := s.AllowURL(acme, url); (err == nil) != want {
+			t.Errorf("acme, %s: %v, want allowed = %v", url, err, want)
+		}
+		if err := s.AllowURL(context.Background(), url); err != nil {
+			t.Errorf("default organization, %s: %v", url, err)
+		}
+	}
+	if pol, err := s.GetPolicy(acme); err != nil || slices.Contains(pol.OperatorHosts, "erp.internal:8443") {
+		t.Errorf("policy shown to acme = %+v, %v", pol, err)
 	}
 }
 

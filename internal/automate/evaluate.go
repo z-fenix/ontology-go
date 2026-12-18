@@ -1,6 +1,7 @@
 package automate
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,12 +9,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/acme/ontology/internal/connector"
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/webhook"
 )
@@ -58,8 +60,9 @@ func (e *setEvaluation) reached(tr *spec.AutomationObjectSetTrigger) bool {
 
 // SeriesReader reads the external series that time series triggers watch.
 type SeriesReader struct {
-	HTTP    *http.Client
-	Secrets webhook.SecretProvider // resolves the connector's authSecretRef; may be nil
+	HTTP    *http.Client           // for the default organization
+	Egress  *secrets.EgressStore   // limits the requests of the others; nil refuses them
+	Secrets webhook.SecretProvider // resolves the connector's references; may be nil
 }
 
 type seriesPoint struct {
@@ -84,14 +87,14 @@ func (r SeriesReader) metric(ctx context.Context, ont *spec.CompiledOntology, ob
 		return 0, false, nil
 	}
 	conn, ok := ont.Connectors[cfg.Connector]
-	base := strings.TrimSpace(conn.BaseURL)
-	if v := strings.TrimSpace(os.Getenv("ONTO_SOURCE_" + strings.ToUpper(strings.ReplaceAll(cfg.Connector, "-", "_")) + "_URL")); v != "" {
-		base = v
+	if !ok {
+		return 0, false, fmt.Errorf("the source of %s.%s is no connector; triggers cannot read it", tr.ObjectType, tr.Property)
 	}
-	if !ok || base == "" {
-		return 0, false, fmt.Errorf("the source of %s.%s is no HTTP connector with a base URL; triggers cannot read it", tr.ObjectType, tr.Property)
+	points, err := r.fetch(ctx, conn, cfg, seriesID, tr)
+	var unusable *connector.Error
+	if errors.As(err, &unusable) {
+		return 0, false, fmt.Errorf("triggers cannot read the source of %s.%s: connector %q %w", tr.ObjectType, tr.Property, cfg.Connector, err)
 	}
-	points, err := r.fetch(ctx, conn, base, cfg.Endpoint, seriesID, tr)
 	if err != nil || len(points) == 0 {
 		return 0, false, err
 	}
@@ -117,11 +120,18 @@ func (r SeriesReader) metric(ctx context.Context, ont *spec.CompiledOntology, ob
 	return result, true, nil
 }
 
-func (r SeriesReader) fetch(ctx context.Context, conn spec.Connector, base, endpoint, seriesID string, tr *spec.AutomationTimeSeriesTrigger) ([]seriesPoint, error) {
-	if endpoint == "" {
-		endpoint = "/telemetry/points"
+func (r SeriesReader) fetch(ctx context.Context, conn spec.Connector, cfg *spec.TimeSeriesConfig, seriesID string, tr *spec.AutomationTimeSeriesTrigger) ([]seriesPoint, error) {
+	addresses := connector.Addresses{Secrets: r.Secrets, Egress: r.Egress}
+	base, err := addresses.BaseURL(ctx, cfg.Connector, conn)
+	if err != nil {
+		return nil, err
 	}
-	q := url.Values{"seriesId": {seriesID}}
+	u, err := base.Join(cmp.Or(cfg.Endpoint, "/telemetry/points"))
+	if err != nil {
+		return nil, err
+	}
+	q := u.Query()
+	q.Set("seriesId", seriesID)
 	if tr.Interval != "" {
 		q.Set("interval", tr.Interval)
 	}
@@ -135,7 +145,8 @@ func (r SeriesReader) fetch(ctx context.Context, conn spec.Connector, base, endp
 		q.Set("from", from.Format(time.RFC3339))
 		q.Set("to", to.Format(time.RFC3339))
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/"+strings.TrimLeft(endpoint, "/")+"?"+q.Encode(), nil)
+	u.RawQuery = q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -143,22 +154,23 @@ func (r SeriesReader) fetch(ctx context.Context, conn spec.Connector, base, endp
 	for k, v := range conn.Headers {
 		req.Header.Set(k, v)
 	}
-	if conn.AuthSecretRef != "" && r.Secrets != nil {
-		token, err := r.Secrets.Secret(ctx, conn.AuthSecretRef)
-		if err != nil {
-			return nil, fmt.Errorf("resolve %s: %w", conn.AuthSecretRef, err)
-		}
-		if !strings.Contains(token, " ") {
-			token = "Bearer " + token
-		}
-		req.Header.Set("Authorization", token)
+	authorization, err := addresses.Authorization(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	if authorization != "" {
+		req.Header.Set("Authorization", authorization)
 	}
 	client := r.HTTP
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Second}
 	}
-	resp, err := client.Do(req)
+	resp, err := addresses.Client(ctx, client).Do(req)
 	if err != nil {
+		var failed *url.Error
+		if base.Secret && errors.As(err, &failed) {
+			err = failed.Err // without the URL
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()

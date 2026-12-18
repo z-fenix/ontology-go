@@ -102,7 +102,11 @@ func (h *Handler) dryRunAutomation(w http.ResponseWriter, r *http.Request) {
 	}
 
 	started := time.Now()
-	res, err := automate.DryRunObjects(r.Context(), ont, at, candidates, &http.Client{Timeout: 8 * time.Second})
+	series := automate.SeriesReader{HTTP: &http.Client{Timeout: 8 * time.Second}}
+	if tenant.OrgFrom(r.Context()) != tenant.DefaultOrgID { // reads what its automations read
+		series.Egress, series.Secrets = h.egress, h.secrets
+	}
+	res, err := automate.DryRunObjects(r.Context(), ont, at, candidates, series)
 	if err != nil {
 		httpx.WriteError(w, r, apperr.BadRequest("DRY_RUN_FAILED", "%v", err))
 		return

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/http"
 	"strings"
 	"time"
 
@@ -355,7 +354,7 @@ func UpdateDeadLetterStatus(ctx context.Context, pool *pgxpool.Pool, ontology, i
 }
 
 // DryRunObjects simulates an AutomationType against a slice of candidate objects without invoking side effects.
-func DryRunObjects(ctx context.Context, ont *spec.CompiledOntology, at *spec.AutomationType, candidates []*objstore.Object, httpClient *http.Client) (*DryRunResult, error) {
+func DryRunObjects(ctx context.Context, ont *spec.CompiledOntology, at *spec.AutomationType, candidates []*objstore.Object, series SeriesReader) (*DryRunResult, error) {
 	cc, err := newConditionCache()
 	if err != nil {
 		return nil, err
@@ -461,7 +460,6 @@ func DryRunObjects(ctx context.Context, ont *spec.CompiledOntology, at *spec.Aut
 
 	case "TIMESERIES":
 		tr := at.Trigger.TimeSeries
-		series := SeriesReader{HTTP: httpClient}
 		unread, unreadErr := 0, error(nil)
 		for _, obj := range candidates {
 			res.EvaluatedCount++

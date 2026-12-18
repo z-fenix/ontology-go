@@ -6,6 +6,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/twmb/franz-go/pkg/kfake"
 
 	"github.com/acme/ontology/internal/indexer"
 	"github.com/acme/ontology/internal/objstore"
@@ -99,8 +102,15 @@ func newFixture(t *testing.T, connectorKind string) *fixture {
 // erpDatabase creates an empty database next to the platform's and points the connector at it.
 func (f *fixture) erpDatabase() *pgx.Conn {
 	f.t.Helper()
+	dsn, conn := f.database("erp_orders_test")
+	f.t.Setenv("ONTO_SOURCE_ERP_DB_DSN", dsn)
+	return conn
+}
+
+func (f *fixture) database(name string) (dsn string, conn *pgx.Conn) {
+	f.t.Helper()
 	ctx := context.Background()
-	for _, q := range []string{`DROP DATABASE IF EXISTS erp_orders_test WITH (FORCE)`, `CREATE DATABASE erp_orders_test`} {
+	for _, q := range []string{`DROP DATABASE IF EXISTS ` + name + ` WITH (FORCE)`, `CREATE DATABASE ` + name} {
 		if _, err := f.pool.Exec(ctx, q); err != nil {
 			f.t.Fatal(err)
 		}
@@ -109,17 +119,15 @@ func (f *fixture) erpDatabase() *pgx.Conn {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	u.Path = "/erp_orders_test"
-	f.t.Setenv("ONTO_SOURCE_ERP_DB_DSN", u.String())
-	conn, err := pgx.Connect(ctx, u.String())
-	if err != nil {
+	u.Path = "/" + name
+	if conn, err = pgx.Connect(ctx, u.String()); err != nil {
 		f.t.Fatal(err)
 	}
 	f.t.Cleanup(func() {
 		_ = conn.Close(ctx)
-		_, _ = f.pool.Exec(ctx, `DROP DATABASE IF EXISTS erp_orders_test WITH (FORCE)`)
+		_, _ = f.pool.Exec(ctx, `DROP DATABASE IF EXISTS `+name+` WITH (FORCE)`)
 	})
-	return conn
+	return u.String(), conn
 }
 
 const ordersTable = `CREATE TABLE erp_orders (order_id text PRIMARY KEY, status_code text, qty int CHECK (qty < 1000), price numeric, due_at timestamptz, tags text[])`
@@ -397,40 +405,171 @@ func TestIntegrationMySQLTarget(t *testing.T) {
 	}
 }
 
-func TestIntegrationOrganizationsDeliverTheirOwnChanges(t *testing.T) {
-	f := newFixture(t, "postgres")
-	erp := f.erpDatabase()
-	f.exec(erp, ordersTable)
-	acme := tenant.WithOrg(context.Background(), "acme")
-	deliver := func(ctx context.Context) {
-		t.Helper()
-		if _, err := f.eng.ProcessOnce(ctx, f.ont); err != nil {
-			t.Fatal(err)
-		}
+// acme shares the ontology with the default organization. Its changes must never get into the deployment's systems.
+func acmeContext() context.Context { return tenant.WithOrg(context.Background(), "acme") }
+
+func (f *fixture) deliver(ctx context.Context) *FlushResult {
+	f.t.Helper()
+	res, err := f.eng.ProcessOnce(ctx, f.ont)
+	if err != nil {
+		f.t.Fatal(err)
 	}
-	deliver(acme)
-	deliver(context.Background())
-	if err := tenant.WithTx(acme, f.pool, func(tx pgx.Tx) error {
-		ed := order(objstore.OpCreate, "PO-ACME", map[string]any{"status": "OPEN"})
-		if _, err := f.store.ApplyEdits(acme, tx, f.ont, []objstore.Edit{ed}); err != nil {
+	return res
+}
+
+func (f *fixture) writeForAcme(pk string) {
+	f.t.Helper()
+	ctx := acmeContext()
+	if err := tenant.WithTx(ctx, f.pool, func(tx pgx.Tx) error {
+		ed := order(objstore.OpCreate, pk, map[string]any{"status": "OPEN"})
+		if _, err := f.store.ApplyEdits(ctx, tx, f.ont, []objstore.Edit{ed}); err != nil {
 			return err
 		}
-		return objstore.EmitObjectEdited(acme, tx, ed.Ref.Type, ed.Ref.PK, objstore.ObjectEditedPayload{Ontology: f.ont.APIName, Op: ed.Op})
+		return objstore.EmitObjectEdited(ctx, tx, ed.Ref.Type, ed.Ref.PK, objstore.ObjectEditedPayload{Ontology: f.ont.APIName, Op: ed.Op})
 	}); err != nil {
-		t.Fatal(err)
+		f.t.Fatal(err)
 	}
-	deliver(context.Background())
-	if got := f.rows(erp); got != "" {
+}
+
+// organizationSecrets makes the engine resolve addresses like the services do, and returns what acme configures.
+func (f *fixture) organizationSecrets() (configure func(address string), allow func(hosts ...string)) {
+	f.t.Helper()
+	clean := func() {
+		for _, table := range []string{"oms.tenant_secret", "oms.secret_audit", "oms.egress_policy"} {
+			if _, err := f.pool.Exec(context.Background(), `DELETE FROM `+table+` WHERE org_id = 'acme'`); err != nil {
+				f.t.Fatal(err)
+			}
+		}
+	}
+	clean()
+	f.t.Cleanup(clean)
+	vault, err := secrets.NewStore(f.pool, []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	egress := secrets.NewEgressStore(f.pool)
+	f.eng.Targets = &Connectors{Egress: egress, Secrets: &secrets.Provider{BuiltIn: vault, Consumer: "automate-service"}}
+	return func(address string) {
+			f.t.Helper()
+			if _, err := vault.Set(acmeContext(), "ann", secrets.SetSecretRequest{Name: "erp/orders", Value: address}); err != nil {
+				f.t.Fatal(err)
+			}
+		}, func(hosts ...string) {
+			f.t.Helper()
+			if _, err := egress.UpsertPolicy(acmeContext(), "ann", secrets.EgressPolicy{AllowedHosts: hosts}); err != nil {
+				f.t.Fatal(err)
+			}
+		}
+}
+
+func (f *fixture) held(reason string) {
+	f.t.Helper()
+	res := f.deliver(acmeContext())
+	if res.Delivered != 0 || len(res.Held) != 1 || !strings.Contains(res.Held[0].Reason, reason) {
+		f.t.Errorf("run of acme = %+v, want the sink held because of %q", res, reason)
+	}
+	st, err := f.eng.ListStatus(acmeContext(), f.ont)
+	if err != nil || !strings.Contains(st[0].LastError, reason) {
+		f.t.Errorf("status of acme = %+v, %v, want %q", st, err, reason)
+	}
+}
+
+func TestIntegrationOrganizationsDeliverTheirOwnChangesToTheirOwnTarget(t *testing.T) {
+	f := newFixture(t, "postgres")
+	ofDeployment := f.erpDatabase()
+	address, ofAcme := f.database("erp_orders_acme_test")
+	f.exec(ofDeployment, ordersTable)
+	f.exec(ofAcme, ordersTable)
+	configure, allow := f.organizationSecrets()
+	f.deliver(acmeContext())
+	f.deliver(context.Background())
+	f.writeForAcme("PO-ACME")
+	f.deliver(context.Background())
+	if got := f.rows(ofDeployment); got != "" {
 		t.Fatalf("the default organization delivered %s", got)
 	}
-	deliver(acme)
-	if got := f.rows(erp); got != "PO-ACME=OPEN/" {
-		t.Fatalf("rows = %s", got)
+
+	t.Setenv("ERP_ORDERS_DSN", os.Getenv("ONTO_SOURCE_ERP_DB_DSN"))
+	f.held("its dsnRef has to name a secret of the organization") // env://ERP_ORDERS_DSN is the deployment's
+	conn := f.ont.Connectors["erp_db"]
+	conn.DSNRef = "vault://erp/orders"
+	f.ont.Connectors["erp_db"] = conn
+	f.held(`the organization has no secret "erp/orders"`)
+	configure(address)
+	f.held("is not in the egress allowlist")
+	u, err := url.Parse(address)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for org, want := range map[string]int64{"acme": 1, "default": 0} {
+	allow(u.Host)
+	f.deliver(acmeContext())
+	if got := f.rows(ofAcme); got != "PO-ACME=OPEN/" {
+		t.Errorf("target of acme = %q, want the held change", got)
+	}
+
+	f.write(nil, order(objstore.OpCreate, "PO-1", map[string]any{"status": "OPEN"}))
+	f.deliver(context.Background())
+	f.deliver(acmeContext())
+	if got, other := f.rows(ofDeployment), f.rows(ofAcme); got != "PO-1=OPEN/" || other != "PO-ACME=OPEN/" {
+		t.Errorf("target of the deployment = %q, of acme = %q", got, other)
+	}
+	for org, want := range map[string]int64{"acme": 1, "default": 1} {
 		st, err := f.eng.ListStatus(tenant.WithOrg(context.Background(), org), f.ont)
 		if err != nil || st[0].DeliveredCount != want {
 			t.Errorf("%s: status = %+v, %v; want %d delivered", org, st, err, want)
 		}
+	}
+}
+
+// Kafka clients connect in the background, where the egress policy must still be that of the organization.
+func TestIntegrationOrganizationsPublishToTheirOwnBrokers(t *testing.T) {
+	f := newFixture(t, "postgres")
+	brokers := func() (addr string, records func() int64) {
+		t.Helper()
+		cluster, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(1, "orders"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(cluster.Close)
+		addr = strings.Join(cluster.ListenAddrs(), ",")
+		return addr, func() int64 { return cluster.PartitionInfo("orders", 0).HighWatermark }
+	}
+	deploymentAddr, atDeployment := brokers()
+	acmeAddr, atAcme := brokers()
+	t.Setenv("ONTO_SOURCE_ERP_DB_DSN", deploymentAddr)
+	f.ont.Connectors["erp_db"] = spec.Connector{Kind: "kafka", Topic: "orders", DSNRef: "vault://erp/orders"}
+	configure, allow := f.organizationSecrets()
+	f.deliver(acmeContext())
+	f.writeForAcme("PO-ACME")
+	f.held(`the organization has no secret "erp/orders"`)
+	configure(acmeAddr)
+	allow(acmeAddr)
+	if res := f.deliver(acmeContext()); res.Delivered != 1 || atAcme() != 1 || atDeployment() != 0 {
+		t.Errorf("run of acme = %+v; %d records at acme, %d at the deployment", res, atAcme(), atDeployment())
+	}
+}
+
+func TestIntegrationWebhookTargetsGetTheCredentialsOfTheOrganization(t *testing.T) {
+	f := newFixture(t, "postgres")
+	var sent []string
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { sent = append(sent, r.Header.Get("Authorization")) }))
+	defer srv.Close()
+	hook := &spec.Webhook{Name: "erp", URL: srv.URL, Auth: spec.WebhookAuth{Type: "bearer", SecretRef: "env://ERP_TOKEN"}}
+	f.ont.Webhooks = map[string]*spec.Webhook{"erp": hook}
+	f.ont.WritebackSinks["orderSync"].Connector, f.ont.WritebackSinks["orderSync"].Webhook = "", "erp"
+	t.Setenv("ERP_TOKEN", "deployment")
+	configure, allow := f.organizationSecrets()
+	allow(strings.TrimPrefix(srv.URL, "http://"))
+	f.deliver(acmeContext())
+	f.writeForAcme("PO-ACME")
+	f.held("env://ERP_TOKEN")
+	hook.Auth.SecretRef = "vault://erp/orders"
+	f.held("vault://erp/orders")
+	if len(sent) != 0 {
+		t.Errorf("sent %q without credentials of acme", sent)
+	}
+	configure("acme")
+	if res := f.deliver(acmeContext()); res.Delivered != 1 || len(sent) != 1 || sent[0] != "Bearer acme" {
+		t.Errorf("run of acme = %+v, sent %q", res, sent)
 	}
 }

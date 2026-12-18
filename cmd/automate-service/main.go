@@ -20,8 +20,9 @@
 //
 // It also delivers object changes to the write-back sinks of the same ontologies (internal/writeback), every
 // ONTO_WRITEBACK_INTERVAL (default 2s). The addresses come from ONTO_SOURCE_<CONNECTOR>_DSN or the connector's
-// dsnRef; webhook sinks and time series sources need their host in ONTO_WEBHOOK_ALLOWED_HOSTS or the console's
-// egress allowlist. And it runs the active pipelines of these ontologies at the times of their scheduleCron (UTC).
+// dsnRef, for organizations other than the default one from their own secrets only (internal/connector); webhook
+// sinks and time series sources need their host in ONTO_WEBHOOK_ALLOWED_HOSTS or the console's egress allowlist.
+// And it runs the active pipelines of these ontologies at the times of their scheduleCron (UTC).
 //
 // There is no HTTP business API; /healthz and /metrics come from the shared metrics server
 // (ONTO_METRICS_ADDR), same as the indexer and fga-sync.
@@ -235,7 +236,7 @@ func run() error {
 				Ontologies:      cache,
 				Applier:         engine,
 				AgentDispatcher: agentDisp,
-				Series:          automate.SeriesReader{HTTP: egress.Client(10 * time.Second), Secrets: secretProvider},
+				Series:          automate.SeriesReader{HTTP: egress.Client(10 * time.Second), Egress: egress, Secrets: secretProvider},
 				Interval:        envDuration("ONTO_AUTOMATE_WATCH_INTERVAL", time.Minute),
 			},
 			&automate.Scheduler{Store: as, Ontologies: cache, Applier: engine, AgentDispatcher: agentDisp, Tick: tick},
