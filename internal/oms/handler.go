@@ -152,8 +152,10 @@ func (h *Handler) Routes() http.Handler {
 		r.Use(h.authenticate)
 		r.Get("/", h.requireOwner(h.listSecrets))
 		r.Get("/audit", h.requireOwner(h.listSecretAudit))
-		r.Put("/{name}", h.requireOwner(h.putSecret))
-		r.Delete("/{name}", h.requireOwner(h.deleteSecret))
+		for _, name := range []string{"/{name}", "/{name}/*"} {
+			r.Put(name, h.requireOwner(h.putSecret))
+			r.Delete(name, h.requireOwner(h.deleteSecret))
+		}
 	})
 	r.Route("/api/v1/security/egress", func(r chi.Router) {
 		r.Use(h.authenticate)

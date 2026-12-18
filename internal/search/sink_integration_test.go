@@ -17,6 +17,7 @@ import (
 
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 const searchOntologyYAML = `ontology:
@@ -61,6 +62,11 @@ type fakeOpenSearch struct {
 }
 
 func newFakeOpenSearch() *httptest.Server {
+	srv, _ := recordingOpenSearch()
+	return srv
+}
+
+func recordingOpenSearch() (*httptest.Server, *fakeOpenSearch) {
 	f := &fakeOpenSearch{indices: map[string]bool{}, docs: map[string]map[string]map[string]any{}}
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -80,7 +86,7 @@ func newFakeOpenSearch() *httptest.Server {
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
-	}))
+	})), f
 }
 
 func (f *fakeOpenSearch) handleBulk(w http.ResponseWriter, r *http.Request) {
@@ -183,6 +189,51 @@ func TestIntegrationSinkSyncAndDelete(t *testing.T) {
 	res3, err := sink.SyncObjectType(ctx, ont, "Ticket")
 	if err != nil || res3.Deleted != 1 {
 		t.Fatalf("delete sync = %+v, %v", res3, err)
+	}
+}
+
+// Two organizations may have an object with the same key. Neither may overwrite or delete the other one's document.
+func TestIntegrationOrganizationsHaveTheirOwnIndex(t *testing.T) {
+	pool := searchPool(t)
+	ont := loadSearchOntology(t)
+	ddl, err := objstore.GenerateDDL(ont)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drop := `DROP TABLE IF EXISTS ` + ont.ObjectTypes["Ticket"].TableName
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), drop) })
+	for _, s := range append([]string{drop}, ddl...) {
+		if _, err := pool.Exec(context.Background(), s); err != nil {
+			t.Fatalf("%v\n%s", err, s)
+		}
+	}
+	srv, cluster := recordingOpenSearch()
+	defer srv.Close()
+	store := objstore.New(pool)
+	sink := &Sink{DB: pool, Client: &Client{URL: srv.URL}}
+	ref := objstore.ObjectRef{Type: "Ticket", PK: "T-1"}
+	apply := func(org string, e objstore.Edit) {
+		t.Helper()
+		ctx := tenant.WithOrg(context.Background(), org)
+		if err := tenant.WithTx(ctx, pool, func(tx pgx.Tx) error {
+			_, err := store.ApplyEdits(ctx, tx, ont, []objstore.Edit{e})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sink.SyncObjectType(ctx, ont, "Ticket"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply("default", objstore.Edit{Op: objstore.OpCreate, Ref: ref, Changes: map[string]any{"summary": "brakes"}})
+	apply("acme", objstore.Edit{Op: objstore.OpCreate, Ref: ref, Changes: map[string]any{"summary": "engine"}})
+	summary := func(org string) any { return cluster.docs[IndexName(org, "search_it", "Ticket")]["T-1"]["summary"] }
+	if summary("default") != "brakes" || summary("acme") != "engine" {
+		t.Fatalf("indexed: default %v, acme %v", summary("default"), summary("acme"))
+	}
+	apply("acme", objstore.Edit{Op: objstore.OpDelete, Ref: ref, ExpectedVersion: 1})
+	if summary("default") != "brakes" || summary("acme") != nil {
+		t.Fatalf("after acme's deletion: default %v, acme %v", summary("default"), summary("acme"))
 	}
 }
 

@@ -10,7 +10,7 @@ import {
 } from "@blueprintjs/core";
 import { applyAction, getObject, searchObjects } from "./api";
 import { RoleBadge } from "./components/StatusTags";
-import { demoQuickLogin, ensureValidSession, IAM_PUBLIC_URL, impersonateSession, logoutSSO, startPKCELogin } from "./oidc";
+import { demoQuickLogin, ensureValidSession, IAM_PUBLIC_URL, impersonateSession, logoutSSO, OIDC_CLIENT_ID, onSessionEnded, startPKCELogin } from "./oidc";
 import { PERSONAS } from "./types";
 import type {
   CollaborationProps,
@@ -34,8 +34,6 @@ import { WorkbenchHomeView } from "./views/WorkbenchHomeView";
 
 const CONSOLE_URL = import.meta.env.VITE_CONSOLE_URL || "http://127.0.0.1:5174/";
 const SUPPLY_CHAIN_URL = import.meta.env.VITE_SUPPLY_CHAIN_URL || "http://127.0.0.1:5175/";
-const OIDC_CLIENT_ID = "enterprise-workbench";
-
 function bindSessionToPersona(username: string, accessToken: string, groups: string[]): Persona {
   const matched = PERSONAS.find((p) => p.userId === username);
   if (matched) {
@@ -131,6 +129,15 @@ export function App() {
       cancelled = true;
     };
   }, [showNotice]);
+
+  useEffect(
+    () =>
+      onSessionEnded(() => {
+        showNotice("登录已结束，请重新登录。", Intent.WARNING);
+        setPersona((prev) => ({ ...prev, accessToken: undefined }));
+      }),
+    [showNotice],
+  );
 
   useEffect(() => {
     if (!authReady || !persona.accessToken) return;

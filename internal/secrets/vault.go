@@ -422,6 +422,28 @@ VALUES ($1, $2, 'RESOLVE', $3, $4, $5)`, orgID, name, actor, consumer, fmt.Sprin
 	return extractField(string(pt), name, field)
 }
 
+// Version returns a value that changes whenever the secret behind refName gets a new value. Unlike Resolve it does not
+// reveal anything, so it leaves no trace in the audit log.
+func (s *Store) Version(ctx context.Context, refName string) (string, error) {
+	if s == nil || s.Pool == nil || len(s.MasterKey) != 32 {
+		return "", ErrMasterKeyNotConfigured
+	}
+	name, _, _ := strings.Cut(strings.Trim(strings.TrimSpace(refName), "/"), "#")
+	if err := ValidateSecretName(name); err != nil {
+		return "", err
+	}
+	var version string
+	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `SELECT id || '/' || key_version || '/' || updated_at FROM oms.tenant_secret WHERE org_id = $1 AND name = $2`,
+			tenant.OrgFrom(ctx), name).Scan(&version)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	})
+	return version, err
+}
+
 func extractField(plaintext, name, field string) (string, error) {
 	if field == "" {
 		return plaintext, nil

@@ -7,7 +7,7 @@ import {
   runNetworkResilience,
   type ControlTowerSession,
 } from "./api";
-import { demoQuickLogin, ensureValidSession, impersonateSession, logoutSSO, startPKCELogin } from "./oidc";
+import { demoQuickLogin, ensureValidSession, impersonateSession, logoutSSO, OIDC_CLIENT_ID, onSessionEnded, startPKCELogin } from "./oidc";
 import type {
   InventoryPositionProps,
   MaterialProps,
@@ -31,8 +31,6 @@ type ViewKey = "inbox" | "map" | "graph" | "inventory" | "simulator";
 
 const CONSOLE_URL = import.meta.env.VITE_CONSOLE_URL || "http://127.0.0.1:5174/";
 const MRO_URL = import.meta.env.VITE_MRO_URL || "http://127.0.0.1:5173/";
-const OIDC_CLIENT_ID = "supply-chain-app";
-
 function formatDelta(base: number, cur: number, unit = "", lowerIsBetter = false) {
   const diff = Number((cur - base).toFixed(1));
   if (diff === 0) return null;
@@ -101,6 +99,15 @@ export function App() {
       .then((s) => setSession((prev) => ({ ...prev, actor: s.user.sub, groups: s.user.groups.join(","), token: s.accessToken })))
       .catch(() => {});
   }, [authReady, financeClearance]);
+
+  useEffect(
+    () =>
+      onSessionEnded(() => {
+        setErr("登录已结束，请重新登录。");
+        setSession((prev) => ({ ...prev, token: "" }));
+      }),
+    [],
+  );
 
   const refresh = useCallback(async () => {
     if (!authReady || !session.token) return;

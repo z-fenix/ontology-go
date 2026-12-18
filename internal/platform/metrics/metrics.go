@@ -88,28 +88,28 @@ var (
 	// IndexerSyncDuration observes one source sync.
 	IndexerSyncDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "onto_indexer_sync_duration_seconds",
-		Help:    "Duration of one indexer source sync, by source, mode (incremental|full) and result.",
+		Help:    "Duration of one indexer source sync, by organization, ontology, source, mode (incremental|full) and result.",
 		Buckets: prometheus.ExponentialBuckets(0.01, 3, 10),
-	}, []string{"source", "mode", "result"})
+	}, []string{"org", "ontology", "source", "mode", "result"})
 
 	// IndexerRows counts rows applied per source and operation.
 	IndexerRows = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "onto_indexer_rows_total",
-		Help: "Source rows processed by the indexer, by source and operation (inserted|updated|unchanged|skipped|deleted).",
-	}, []string{"source", "op"})
+		Help: "Source rows processed by the indexer, by organization, ontology, source and operation (inserted|updated|unchanged|skipped|deleted).",
+	}, []string{"org", "ontology", "source", "op"})
 
 	// IndexerCursorLag is how far the incremental cursor trails the source: the age of the last
 	// change applied while a backlog remains, 0 once the indexer has caught up.
 	IndexerCursorLag = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "onto_indexer_cursor_lag_seconds",
-		Help: "Age of the last applied source change while a backlog remains (0 when caught up), by source.",
-	}, []string{"source"})
+		Help: "Age of the last applied source change while a backlog remains (0 when caught up), by organization, ontology and source.",
+	}, []string{"org", "ontology", "source"})
 
 	// IndexerLastSuccess is the Unix time of the last successful sync per source.
 	IndexerLastSuccess = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "onto_indexer_last_success_timestamp_seconds",
-		Help: "Unix time of the last successful sync, by source.",
-	}, []string{"source"})
+		Help: "Unix time of the last successful sync, by organization, ontology and source.",
+	}, []string{"org", "ontology", "source"})
 
 	// FGACheckDuration observes OpenFGA Check calls.
 	FGACheckDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
@@ -305,12 +305,17 @@ type IndexerRowCounts struct {
 	Inserted, Updated, Unchanged, Skipped, Deleted int
 }
 
+// IndexerSource names what the indexer keeps in sync: a source of an ontology, for one organization.
+type IndexerSource struct {
+	Org, Ontology, Source string
+}
+
 // ObserveIndexerSync records one source sync.
-func ObserveIndexerSync(source, mode string, rows IndexerRowCounts, err error, d time.Duration) {
-	IndexerSyncDuration.WithLabelValues(source, mode, result(err)).Observe(d.Seconds())
+func ObserveIndexerSync(src IndexerSource, mode string, rows IndexerRowCounts, err error, d time.Duration) {
+	IndexerSyncDuration.WithLabelValues(src.Org, src.Ontology, src.Source, mode, result(err)).Observe(d.Seconds())
 	add := func(op string, n int) {
 		if n > 0 {
-			IndexerRows.WithLabelValues(source, op).Add(float64(n))
+			IndexerRows.WithLabelValues(src.Org, src.Ontology, src.Source, op).Add(float64(n))
 		}
 	}
 	add("inserted", rows.Inserted)
@@ -319,16 +324,24 @@ func ObserveIndexerSync(source, mode string, rows IndexerRowCounts, err error, d
 	add("skipped", rows.Skipped)
 	add("deleted", rows.Deleted)
 	if err == nil {
-		IndexerLastSuccess.WithLabelValues(source).SetToCurrentTime()
+		IndexerLastSuccess.WithLabelValues(src.Org, src.Ontology, src.Source).SetToCurrentTime()
 	}
 }
 
-// SetIndexerLag sets the cursor lag of source (0 when caught up).
-func SetIndexerLag(source string, lag time.Duration) {
+// SetIndexerLag sets the cursor lag of src (0 when caught up).
+func SetIndexerLag(src IndexerSource, lag time.Duration) {
 	if lag < 0 {
 		lag = 0
 	}
-	IndexerCursorLag.WithLabelValues(source).Set(lag.Seconds())
+	IndexerCursorLag.WithLabelValues(src.Org, src.Ontology, src.Source).Set(lag.Seconds())
+}
+
+// ForgetIndexer drops the gauges of an ontology that is no longer synchronized for an organization, which would
+// otherwise look like one that has stopped working.
+func ForgetIndexer(org, ontology string) {
+	labels := prometheus.Labels{"org": org, "ontology": ontology}
+	IndexerCursorLag.DeletePartialMatch(labels)
+	IndexerLastSuccess.DeletePartialMatch(labels)
 }
 
 // CountRateLimited records one rejected request.

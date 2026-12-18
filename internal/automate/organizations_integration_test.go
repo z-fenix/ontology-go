@@ -163,7 +163,7 @@ func waitFor(t *testing.T, what string, done func() bool) {
 
 func (f *fixture) fleetPipeline(t *testing.T, change func(*pipeline.PipelineDefinition)) *PipelineScheduler {
 	t.Helper()
-	f.exec(t, `TRUNCATE pipeline.definition, pipeline.run, pipeline.quarantine_row, pipeline.watermark_row`)
+	f.exec(t, `TRUNCATE pipeline.definition, pipeline.run, pipeline.quarantine_row CASCADE`)
 	f.exec(t, `CREATE SCHEMA IF NOT EXISTS staging`)
 	f.exec(t, `DROP TABLE IF EXISTS staging.fleet`)
 	f.exec(t, `CREATE TABLE staging.fleet (tail TEXT, model TEXT)`)

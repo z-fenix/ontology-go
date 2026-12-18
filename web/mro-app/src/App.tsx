@@ -1,11 +1,9 @@
 import { useEffect, useState } from "react";
 import Board from "./board/Board.tsx";
 import SemanticSearchTab from "./components/SemanticSearchTab.tsx";
-import { demoQuickLogin, ensureValidSession, logoutSSO, startPKCELogin } from "./oidc.ts";
+import { demoQuickLogin, ensureValidSession, logoutSSO, OIDC_CLIENT_ID, onSessionEnded, startPKCELogin } from "./oidc.ts";
 
 type Tab = "board" | "search";
-
-const OIDC_CLIENT_ID = "mro-app";
 
 export default function App() {
   const [tab, setTab] = useState<Tab>("board");
@@ -33,6 +31,8 @@ export default function App() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => onSessionEnded(() => setHasToken(false)), []);
 
   return (
     <div className={tab === "board" ? "app app-board" : "app app-plain"}>

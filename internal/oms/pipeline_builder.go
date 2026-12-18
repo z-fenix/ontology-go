@@ -64,7 +64,7 @@ func (h *Handler) upsertPipelineDef(w http.ResponseWriter, r *http.Request) {
 	if def.TargetObjectType == "" && dag.OutputNode != nil {
 		def.TargetObjectType = dag.OutputNode.Config.TargetObjectType
 	}
-	saved, err := h.pipelines.Store.UpsertDefinition(r.Context(), def)
+	saved, err := h.pipelines.Save(r.Context(), compiled, def)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -96,7 +96,12 @@ func (h *Handler) deletePipelineDef(w http.ResponseWriter, r *http.Request) {
 	}
 	ont := chi.URLParam(r, "ont")
 	id := chi.URLParam(r, "id")
-	err := h.pipelines.Store.DeleteDefinition(r.Context(), ont, id)
+	compiled, err := h.store.GetActiveCompiled(r.Context(), ont)
+	if err != nil && !errors.Is(err, ErrNoActive) {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	err = h.pipelines.Delete(r.Context(), compiled, ont, id)
 	if errors.Is(err, pipeline.ErrNotFound) {
 		httpx.WriteError(w, r, apperr.NotFound("pipeline %q not found", id))
 		return

@@ -3,6 +3,7 @@ import { vi } from "vitest";
 export interface BackendRequest {
   method: string;
   path: string;
+  query: URLSearchParams;
   headers: Headers;
   body: unknown;
 }
@@ -27,6 +28,7 @@ export function startBackend(routes: Record<string, Handler>) {
     const req: BackendRequest = {
       method: init.method ?? "GET",
       path: url.pathname,
+      query: url.searchParams,
       headers: new Headers(init.headers),
       body: typeof raw === "string" && /^[[{]/.test(raw) ? JSON.parse(raw) : raw,
     };

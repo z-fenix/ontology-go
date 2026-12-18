@@ -858,6 +858,16 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                   />
                 </div>
               </div>
+              <div>
+                <FieldLabel>{isEn ? "Late-Row Look-Back" : "迟到行回看范围"}</FieldLabel>
+                <Input
+                  className="w-full font-mono"
+                  value={activeDef.watermarkLookback || ""}
+                  onChange={(e) => setActiveDef((p) => ({ ...p, watermarkLookback: e.target.value }))}
+                  placeholder={isEn ? "24h / 7d for times, 1000 for numbers (empty = off)" : "时间列填 24h、7d，数字列填 1000；留空不回看"}
+                  data-testid="pipeline-lookback-input"
+                />
+              </div>
               <div className="pt-1 border-t" style={{ borderColor: "var(--border-subtle)" }}>
                 <FieldLabel>{isEn ? "Append DAG Node" : "添加 DAG 算子节点"}</FieldLabel>
                 <div className="grid grid-cols-2 gap-1.5 mt-1">

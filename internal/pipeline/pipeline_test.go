@@ -271,3 +271,18 @@ func TestLongDecimalsKeepTheirDigits(t *testing.T) {
 		t.Errorf("decimal = %s, want every digit", got)
 	}
 }
+
+func TestWatermarkLookbackIsValidated(t *testing.T) {
+	ont := loadExampleOntology(t)
+	for _, tc := range []struct{ column, lookback, want string }{
+		{"seq", "", ""}, {"seq", "1000", ""}, {"seq", "0.5", ""}, {"seq", " 24h ", ""}, {"seq", "7d", ""}, {"", "0", ""},
+		{"", "24h", "needs a watermarkColumn"},
+		{"seq", "-5", "neither"}, {"seq", "1 day", "neither"}, {"seq", "1h30m", "neither"}, {"seq", "5; DROP TABLE x", "neither"},
+	} {
+		_, err := ValidateAndSortDAG(&PipelineDefinition{APIName: "p", WatermarkColumn: tc.column, WatermarkLookback: tc.lookback,
+			Nodes: []PipelineNode{{ID: "src", Kind: NodeSource, Config: NodeConfig{SourceKind: "PG_TABLE", TableName: "staging.parts"}}}}, ont)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("column %q, look-back %q: %v, want %q", tc.column, tc.lookback, err, tc.want)
+		}
+	}
+}

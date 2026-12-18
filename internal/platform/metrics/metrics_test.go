@@ -26,16 +26,22 @@ func TestHelpersRecord(t *testing.T) {
 	if got := testutil.ToFloat64(SweeperItems.WithLabelValues("side_effects")); got != 3 {
 		t.Errorf("sweeper side effects = %v", got)
 	}
-	ObserveIndexerSync("object:WorkOrder", "full", IndexerRowCounts{Inserted: 4, Deleted: 1}, nil, time.Second)
-	if got := testutil.ToFloat64(IndexerRows.WithLabelValues("object:WorkOrder", "inserted")); got != 4 {
+	workOrders := IndexerSource{Org: "default", Ontology: "mro", Source: "object:WorkOrder"}
+	ObserveIndexerSync(workOrders, "full", IndexerRowCounts{Inserted: 4, Deleted: 1}, nil, time.Second)
+	if got := testutil.ToFloat64(IndexerRows.WithLabelValues("default", "mro", "object:WorkOrder", "inserted")); got != 4 {
 		t.Errorf("indexer inserted = %v", got)
 	}
-	if testutil.ToFloat64(IndexerLastSuccess.WithLabelValues("object:WorkOrder")) == 0 {
+	if testutil.ToFloat64(IndexerLastSuccess.WithLabelValues("default", "mro", "object:WorkOrder")) == 0 {
 		t.Error("last success timestamp not set")
 	}
-	SetIndexerLag("object:WorkOrder", -time.Second)
-	if got := testutil.ToFloat64(IndexerCursorLag.WithLabelValues("object:WorkOrder")); got != 0 {
+	SetIndexerLag(workOrders, -time.Second)
+	if got := testutil.ToFloat64(IndexerCursorLag.WithLabelValues("default", "mro", "object:WorkOrder")); got != 0 {
 		t.Errorf("negative lag must clamp to 0, got %v", got)
+	}
+	ObserveIndexerSync(IndexerSource{Org: "acme", Ontology: "mro", Source: "object:WorkOrder"}, "full", IndexerRowCounts{}, nil, time.Second)
+	ForgetIndexer("acme", "mro")
+	if n := testutil.CollectAndCount(IndexerLastSuccess); n != 1 {
+		t.Errorf("%d sources with a last success, want only that of the default organization", n)
 	}
 	ObserveFGACheck(false, errors.New("down"), time.Millisecond)
 	ObserveFGACheck(true, nil, time.Millisecond)

@@ -313,11 +313,12 @@ func (s *Service) WatchObjectSet(ctx context.Context, c Caller, req WatchObjectS
 
 	drain := func() error {
 		for {
-			if err := reauthorize(); err != nil {
-				return err
-			}
 			events, err := s.Outbox.ListAfter(ctx, orgID, ont.APIName, cursor, 200)
 			if err != nil {
+				return err
+			}
+			// After reading: what changed since the rights were withdrawn may be among the events.
+			if err := reauthorize(); err != nil {
 				return err
 			}
 			if len(events) == 0 {

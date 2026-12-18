@@ -52,7 +52,7 @@ func setup(t *testing.T) *fixture {
 	for _, s := range ddl {
 		f.sql(t, s)
 	}
-	f.sql(t, `TRUNCATE pipeline.definition, pipeline.run, pipeline.quarantine_row, pipeline.watermark_row, obj_history.object_snapshot, edits.outbox`)
+	f.sql(t, `TRUNCATE pipeline.definition, pipeline.run, pipeline.quarantine_row, obj_history.object_snapshot, edits.outbox CASCADE`)
 	f.sql(t, `CREATE SCHEMA IF NOT EXISTS staging`)
 	f.sql(t, `DROP TABLE IF EXISTS staging.parts`)
 	f.sql(t, `CREATE TABLE staging.parts (sn TEXT, pn TEXT, info TEXT, seq BIGINT, changed_at TIMESTAMPTZ)`)
@@ -486,17 +486,11 @@ func TestIntegrationObjectsOfAPipelineSurviveAFullSync(t *testing.T) {
 		t.Errorf("history = %+v, %v, want one entry of the pipeline", history, err)
 	}
 
-	// Once the datasource delivers the object too, even with the same values, it decides about it.
+	// It also survives when the datasource supplied it for a while.
 	sync("SN-0", "SN-1")
 	sync("SN-0")
-	if got := live(); got != "SN-0" {
-		t.Fatalf("after the datasource dropped the object: %s, want SN-0", got)
-	}
-	// The pipeline brings it back, and the next full sync leaves it.
-	f.run(t, def.ID)
-	sync("SN-0")
 	if got := live(); got != "SN-0,SN-1" {
-		t.Fatalf("after the pipeline brought the object back: %s, want SN-0,SN-1", got)
+		t.Fatalf("after the datasource dropped the object: %s, want SN-0,SN-1", got)
 	}
 }
 

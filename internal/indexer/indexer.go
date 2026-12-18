@@ -6,13 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/pipeline"
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
@@ -37,6 +40,8 @@ type Indexer struct {
 	Sources    map[string]Querier      // connector name -> PostgreSQL source database (legacy / PG shorthand)
 	RowSources map[string]RowSource    // connector name -> dialect-neutral RowSource (postgres, mysql, s3_parquet)
 	Kafka      map[string]*KafkaSource // connector name -> pure-Go Kafka / Redpanda Debezium CDC consumer
+	// Connections, when set, opens the sources anew for each round and takes the place of the three maps above.
+	Connections *Connections
 	// FullInterval is how often a type with a timestampColumn also gets a full snapshot
 	// (to catch hard deletes). Types without a timestampColumn always sync fully.
 	FullInterval time.Duration
@@ -48,6 +53,8 @@ type Indexer struct {
 	// it also picks up changes made through the Action Service (writes, soft deletes) that never
 	// touch a source table.
 	Search SearchSyncer
+
+	guest bool // the ontology belongs to another organization, see supplies
 }
 
 // SearchSyncer is the subset of *search.Sink the indexer calls (kept as an interface here so this
@@ -70,6 +77,11 @@ type Result struct {
 	Mode   string             `json:"mode"` // incremental | full
 	Stats  objstore.SyncStats `json:"stats"`
 	Error  string             `json:"error,omitempty"`
+	// Skipped says why a type was left out. That is not an error: its connector has no address.
+	Skipped string `json:"skipped,omitempty"`
+	// Organization is empty for the default one.
+	Organization string `json:"organization,omitempty"`
+	Ontology     string `json:"ontology,omitempty"`
 }
 
 type cursor struct {
@@ -109,6 +121,16 @@ ON CONFLICT (org_id, ontology, source) DO UPDATE SET cursor_ts = EXCLUDED.cursor
 	return err
 }
 
+// noteState shows on a source that it is not synchronized. It leaves the time of the last run alone.
+func (ix *Indexer) noteState(ctx context.Context, ont, source, note string) {
+	if _, err := ix.DB.Exec(ctx, `
+INSERT INTO indexer.sync_state (org_id, ontology, source, last_error) VALUES ($1, $2, $3, $4)
+ON CONFLICT (org_id, ontology, source) DO UPDATE SET last_error = EXCLUDED.last_error`,
+		tenant.OrgFrom(ctx), ont, source, note); err != nil {
+		slog.WarnContext(ctx, "indexer: cannot record state", "source", source, "err", err)
+	}
+}
+
 func (ix *Indexer) recordRun(ctx context.Context, ont, source string, stats objstore.SyncStats, runErr error) {
 	statsJSON, _ := json.Marshal(stats)
 	var msg *string
@@ -125,6 +147,9 @@ ON CONFLICT (org_id, ontology, source) DO UPDATE SET last_run_at = now(), last_e
 }
 
 func (ix *Indexer) rowSource(connector string) (RowSource, error) {
+	if ix.Connections != nil && ix.Connections.failed[connector] != nil {
+		return nil, ix.Connections.failed[connector]
+	}
 	if rs, ok := ix.RowSources[connector]; ok && rs != nil {
 		return rs, nil
 	}
@@ -140,7 +165,7 @@ func (ix *Indexer) SyncObjectType(ctx context.Context, ont *spec.CompiledOntolog
 	source := "object:" + typ
 	res = Result{Source: source}
 	start := time.Now()
-	defer func() { observeSync(res, err, time.Since(start)) }()
+	defer func() { observeSync(ctx, ont, res, err, time.Since(start)) }()
 	ot := ont.ObjectTypes[typ]
 	if ot == nil || ot.Datasource == nil {
 		return res, fmt.Errorf("object type %q has no datasource", typ)
@@ -151,6 +176,7 @@ func (ix *Indexer) SyncObjectType(ctx context.Context, ont *spec.CompiledOntolog
 	}
 	q, err := ix.rowSource(ot.Datasource.Connector)
 	if err != nil {
+		ix.recordRun(ctx, ont.APIName, source, res.Stats, err)
 		return res, err
 	}
 	cur, err := ix.loadCursor(ctx, ont.APIName, source)
@@ -187,11 +213,15 @@ func (ix *Indexer) SyncObjectType(ctx context.Context, ont *spec.CompiledOntolog
 			}
 		}
 	}
+	if err := ix.leaveToPipelines(ctx, ont, q, plan); err != nil {
+		ix.recordRun(ctx, ont.APIName, source, res.Stats, err)
+		return res, err
+	}
 	if full {
 		res.Mode = "full"
 		res.Stats, err = ix.fullSync(ctx, ont, plan, q, source, initialSync)
 		if err == nil {
-			metrics.SetIndexerLag(source, 0)
+			metrics.SetIndexerLag(metricsSource(ctx, ont, source), 0)
 		}
 	} else {
 		res.Mode = "incremental"
@@ -222,6 +252,34 @@ func (ix *Indexer) SyncObjectType(ctx context.Context, ont *spec.CompiledOntolog
 	return res, err
 }
 
+// leaveToPipelines takes the columns out of the plan that the source does not have and a pipeline supplies. A column
+// that nobody supplies stays in it, so that reading the source fails.
+func (ix *Indexer) leaveToPipelines(ctx context.Context, ont *spec.CompiledOntology, q RowSource, p *sourcePlan) error {
+	source, ok := q.(interface {
+		Columns(context.Context, *sourcePlan) ([]string, error)
+	})
+	if !ok { // Parquet files and change events tell row by row what they supply
+		return nil
+	}
+	defs, err := pipeline.NewPGStore(ix.DB).ListDefinitions(ctx, ont.APIName)
+	if err != nil {
+		return fmt.Errorf("list the pipelines of %s: %w", ont.APIName, err)
+	}
+	supplied := pipeline.SuppliedProperties(defs, p.ot)
+	if len(supplied) == 0 {
+		return nil
+	}
+	names, err := source.Columns(ctx, p)
+	if err != nil {
+		return err
+	}
+	p.columns = slices.DeleteFunc(p.columns, func(c column) bool {
+		return c.prop != p.ot.PrimaryKey && supplied[c.prop] &&
+			!slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, c.col) })
+	})
+	return nil
+}
+
 func syncModeLabel(full, hasTransform bool) string {
 	if hasTransform {
 		return "TRANSFORM"
@@ -239,7 +297,7 @@ func (ix *Indexer) incremental(ctx context.Context, ont *spec.CompiledOntology, 
 		rows, err := q.ReadChanges(ctx, p, cur.ts, cur.pk, ix.batch())
 		if err != nil || len(rows) == 0 {
 			if err == nil {
-				metrics.SetIndexerLag(source, 0) // caught up
+				metrics.SetIndexerLag(metricsSource(ctx, ont, source), 0) // caught up
 			}
 			return total, err
 		}
@@ -258,10 +316,10 @@ func (ix *Indexer) incremental(ctx context.Context, ont *spec.CompiledOntology, 
 		}
 		cur = next
 		if len(rows) < ix.batch() {
-			metrics.SetIndexerLag(source, 0) // caught up
+			metrics.SetIndexerLag(metricsSource(ctx, ont, source), 0) // caught up
 			return total, nil
 		}
-		metrics.SetIndexerLag(source, time.Since(last.TS)) // a backlog remains
+		metrics.SetIndexerLag(metricsSource(ctx, ont, source), time.Since(last.TS)) // a backlog remains
 	}
 }
 
@@ -327,13 +385,14 @@ func (ix *Indexer) SyncLinkType(ctx context.Context, ont *spec.CompiledOntology,
 	source := "link:" + name
 	res = Result{Source: source, Mode: "full"}
 	start := time.Now()
-	defer func() { observeSync(res, err, time.Since(start)) }()
+	defer func() { observeSync(ctx, ont, res, err, time.Since(start)) }()
 	lt := ont.LinkTypes[name]
 	if lt == nil || lt.JoinTable == nil {
 		return res, fmt.Errorf("link type %q has no join table", name)
 	}
 	q, err := ix.rowSource(lt.JoinTable.Connector)
 	if err != nil {
+		ix.recordRun(ctx, ont.APIName, source, res.Stats, err)
 		return res, err
 	}
 	rows, err := q.ReadLinks(ctx, linkPlanFor(lt))
@@ -354,48 +413,92 @@ func (ix *Indexer) SyncLinkType(ctx context.Context, ont *spec.CompiledOntology,
 	return res, err
 }
 
+// supplies reports whether the rows of a type come from the sources of ctx's organization. Those of a SHARED type are
+// visible to every organization, so only the one that owns the ontology supplies them.
+func (ix *Indexer) supplies(ot *spec.ObjectType) bool {
+	return !ix.guest || ot.TenantScope.Effective() != spec.TenantScopeShared
+}
+
+// isGuest reports whether ctx's organization uses an ontology that another one shares with it.
+func (ix *Indexer) isGuest(ctx context.Context, ont string) (guest bool, err error) {
+	err = tenant.WithReadTx(ctx, ix.DB, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) > 0 AND count(*) FILTER (WHERE org_id = $1) = 0 FROM oms.ontology WHERE api_name = $2`,
+			tenant.OrgFrom(ctx), ont).Scan(&guest)
+	})
+	return guest, err
+}
+
 // SyncAll syncs every Kafka CDC stream connector, every tabular datasource-backed object type,
 // then every join table, then (if Search is set) OpenSearch. A failing source is reported and does not stop the others.
-func (ix *Indexer) SyncAll(ctx context.Context, ont *spec.CompiledOntology, forceFull bool) []Result {
-	var out []Result
-	for _, cname := range sortedKeys(ix.Kafka) {
-		r, err := ix.SyncKafkaConnector(ctx, ont, cname)
+func (ix *Indexer) SyncAll(ctx context.Context, ont *spec.CompiledOntology, forceFull bool) (out []Result) {
+	add := func(r Result, err error, what string) {
 		if err != nil {
-			slog.ErrorContext(ctx, "indexer: kafka cdc sync failed", "connector", cname, "err", err)
+			slog.ErrorContext(ctx, "indexer: "+what+" failed", "organization", tenant.OrgFrom(ctx), "ontology", ont.APIName, "source", r.Source, "err", err)
+			if r.Error == "" {
+				r.Error = err.Error()
+			}
+		}
+		r.Ontology = ont.APIName
+		if org := tenant.OrgFrom(ctx); org != tenant.DefaultOrgID {
+			r.Organization = org
 		}
 		out = append(out, r)
 	}
+	if ix.DB != nil {
+		guest, err := ix.isGuest(ctx, ont.APIName)
+		if err != nil {
+			add(Result{Source: "ontology:" + ont.APIName}, err, "reading its owner")
+			return out
+		}
+		ix.guest = guest
+	}
+	ix.connect(ctx, ont)
+	for _, name := range sortedKeys(ont.Connectors) {
+		if ont.Connectors[name].Kind != "kafka" || ix.Kafka[name] == nil && ix.Connections == nil {
+			continue
+		}
+		if r, skip := ix.leaveOut(ctx, ont, "kafka:"+name, name); skip {
+			add(r, nil, "")
+			continue
+		}
+		r, err := ix.SyncKafkaConnector(ctx, ont, name)
+		add(r, err, "kafka cdc sync")
+	}
 	for _, name := range sortedKeys(ont.ObjectTypes) {
 		ot := ont.ObjectTypes[name]
-		if ot.Datasource == nil || ot.IsVirtualTable() {
+		if ot.Datasource == nil || ot.IsVirtualTable() || !ix.supplies(ot) {
 			continue
 		}
 		if ont.Connectors[ot.Datasource.Connector].Kind == "kafka" {
 			continue // synced via ix.Kafka CDC stream above
 		}
-		r, err := ix.SyncObjectType(ctx, ont, name, forceFull)
-		if err != nil {
-			slog.ErrorContext(ctx, "indexer: object sync failed", "objectType", name, "err", err)
+		if r, skip := ix.leaveOut(ctx, ont, "object:"+name, ot.Datasource.Connector); skip {
+			add(r, nil, "")
+			continue
 		}
-		out = append(out, r)
+		r, err := ix.SyncObjectType(ctx, ont, name, forceFull)
+		add(r, err, "object sync")
 	}
 	for _, name := range sortedKeys(ont.LinkTypes) {
-		if ont.LinkTypes[name].JoinTable == nil {
+		join := ont.LinkTypes[name].JoinTable
+		if join == nil {
+			continue
+		}
+		if r, skip := ix.leaveOut(ctx, ont, "link:"+name, join.Connector); skip {
+			add(r, nil, "")
 			continue
 		}
 		r, err := ix.SyncLinkType(ctx, ont, name)
-		if err != nil {
-			slog.ErrorContext(ctx, "indexer: link sync failed", "linkType", name, "err", err)
-		}
-		out = append(out, r)
+		add(r, err, "link sync")
 	}
 	if ix.Search != nil {
 		for _, sr := range ix.Search.SyncAll(ctx, ont) {
+			var err error
 			if sr.Error != "" {
-				slog.ErrorContext(ctx, "indexer: search sync failed", "objectType", sr.ObjectType, "err", sr.Error)
+				err = errors.New(sr.Error)
 			}
-			out = append(out, Result{Source: "search:" + sr.ObjectType, Mode: "search",
-				Stats: objstore.SyncStats{Inserted: sr.Indexed, Deleted: sr.Deleted}, Error: sr.Error})
+			add(Result{Source: "search:" + sr.ObjectType, Mode: "search",
+				Stats: objstore.SyncStats{Inserted: sr.Indexed, Deleted: sr.Deleted}}, err, "search sync")
 		}
 	}
 	if ix.DB != nil {
@@ -426,7 +529,7 @@ func (ix *Indexer) Run(ctx context.Context, interval time.Duration, ontologyFn f
 		} else {
 			for _, r := range ix.SyncAll(ctx, ont, false) {
 				if r.Error == "" && (r.Stats.Inserted+r.Stats.Updated+r.Stats.Deleted) > 0 {
-					slog.InfoContext(ctx, "indexer: synced", "source", r.Source, "mode", r.Mode, "stats", r.Stats)
+					slog.InfoContext(ctx, "indexer: synced", "organization", tenant.OrgFrom(ctx), "ontology", ont.APIName, "source", r.Source, "mode", r.Mode, "stats", r.Stats)
 				}
 			}
 		}
@@ -447,13 +550,17 @@ func sortedKeys[V any](m map[string]V) []string {
 	return out
 }
 
-func observeSync(res Result, err error, d time.Duration) {
+func metricsSource(ctx context.Context, ont *spec.CompiledOntology, source string) metrics.IndexerSource {
+	return metrics.IndexerSource{Org: tenant.OrgFrom(ctx), Ontology: ont.APIName, Source: source}
+}
+
+func observeSync(ctx context.Context, ont *spec.CompiledOntology, res Result, err error, d time.Duration) {
 	mode := res.Mode
 	if mode == "" {
 		mode = "none"
 	}
 	st := res.Stats
-	metrics.ObserveIndexerSync(res.Source, mode, metrics.IndexerRowCounts{
+	metrics.ObserveIndexerSync(metricsSource(ctx, ont, res.Source), mode, metrics.IndexerRowCounts{
 		Inserted:  st.Inserted,
 		Updated:   st.Updated,
 		Unchanged: st.Unchanged,

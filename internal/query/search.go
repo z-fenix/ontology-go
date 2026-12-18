@@ -15,6 +15,7 @@ import (
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // overFetchFactor is how many extra candidates a per_object search reads from OpenSearch per
@@ -289,7 +290,7 @@ func (s *Service) HybridSearch(ctx context.Context, c Caller, typ string, req Hy
 	vecCol := objstore.ColumnName(vecs[0])
 	vecQuery := buildFilteredQuery(map[string]any{"knn": map[string]any{vecCol: map[string]any{"vector": vectors[0], "k": fetch}}}, whereDSL, vis, fetch)
 
-	index := search.IndexName(ont.APIName, typ)
+	index := search.IndexName(tenant.OrgFrom(ctx), ont.APIName, typ)
 	var textHits, vecHits []search.Hit
 	var textErr, vecErr error
 	var wg sync.WaitGroup
@@ -386,7 +387,7 @@ func (s *Service) runSearch(ctx context.Context, c Caller, ont *spec.CompiledOnt
 		fetch = maxSearchFetch
 	}
 	query := buildFilteredQuery(baseClause, whereDSL, vis, fetch)
-	index := search.IndexName(ont.APIName, typ)
+	index := search.IndexName(tenant.OrgFrom(ctx), ont.APIName, typ)
 	st := time.Now()
 	hits, _, err := s.OpenSearch.Search(ctx, index, query)
 	metrics.ObserveSearch(mode, err, time.Since(st))

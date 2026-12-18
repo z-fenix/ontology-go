@@ -20,7 +20,7 @@ import {
   searchObjects,
 } from "../api";
 import { DataLevelTag, RoleBadge } from "../components/StatusTags";
-import { IAM_API_BASE } from "../oidc";
+import { authorizedFetch, IAM_API_BASE } from "../oidc";
 import { PERSONAS } from "../types";
 import type {
   ObjectView,
@@ -71,7 +71,7 @@ export function AdminConsoleView({ persona, apps, rules, proposals, onRefresh, o
       setModels(mb);
       setPolicies(pol);
       setAuditRuns(ar);
-      fetch(`${IAM_API_BASE}/api/v1/iam/users`, { headers: authHeaders(persona) })
+      authorizedFetch(`${IAM_API_BASE}/api/v1/iam/users`, { headers: authHeaders(persona) })
         .then((r) => (r.ok ? r.json() : { users: [] }))
         .then((d: { users?: typeof iamUsers }) => setIamUsers(d.users ?? []))
         .catch(() => setIamUsers([]));

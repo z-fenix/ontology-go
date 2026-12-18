@@ -272,15 +272,21 @@ func (id *runIdentity) current(ctx context.Context) (Caller, error) {
 	return id.caller, err
 }
 
-// nodeCaller returns who a step acts as. A step that calls other services fails if it would need the starter's
-// credentials and they have run out: the starter can then retry it, which brings new ones.
+// errWaitForRequester means that a step can only go on with credentials that the starter of the run brings.
+var errWaitForRequester = errors.New("REQUESTER_NEEDED")
+
+// nodeCaller returns who a step acts as. A step that calls other services waits with errWaitForRequester if it would
+// need the starter's credentials and they have run out. It fails if the starter may not act any more.
 func (rt *Runtime) nodeCaller(ctx context.Context, who *runIdentity, def *WorkflowDef, run *WorkflowRun, node WorkflowNode) (Caller, error) {
 	if node.Kind != WFNodeActionExec && !(node.Kind == WFNodeLogicFn && run.ProviderMode != ProviderModeReplay && rt.logicReads(ctx, def.Ontology, node.Config.LogicFunction)) {
 		return who.known(), nil
 	}
 	c, err := who.current(ctx)
-	if err != nil {
-		return c, fmt.Errorf("REQUESTER_NEEDED: %s, who started the run, has to sign in and retry this step: %w", run.TriggeredBy, err)
+	switch {
+	case errors.Is(err, auth.ErrRequesterRefused):
+		return c, fmt.Errorf("REQUESTER_REFUSED: the run cannot go on as %s, who started it: %w", run.TriggeredBy, err)
+	case err != nil:
+		return c, fmt.Errorf("%w: %s, who started the run, has to come back for it to go on: %w", errWaitForRequester, run.TriggeredBy, err)
 	}
 	return c, nil
 }
@@ -335,11 +341,11 @@ func (rt *Runtime) authorizeCheckpoint(c Caller, run *WorkflowRun, def *Workflow
 	return nil
 }
 
-// authorizeRetry lets whoever started a failed run retry the failed step. What an approver signed off stays as it
-// was: neither the inputs nor the definition may differ.
+// authorizeRetry lets whoever started a run retry the step that failed, or continue it where it waits for them. What
+// an approver signed off stays as it was: neither the inputs nor the definition may differ.
 func (rt *Runtime) authorizeRetry(c Caller, run *WorkflowRun, def *WorkflowDef, overrides bool) error {
 	if !c.isAny(run.TriggeredBy) {
-		return forbidden("only %s, who started run %s, can retry it", run.TriggeredBy, run.ID)
+		return forbidden("only %s, who started run %s, can continue it", run.TriggeredBy, run.ID)
 	}
 	if err := c.mayUse(run.Ontology); err != nil {
 		return err

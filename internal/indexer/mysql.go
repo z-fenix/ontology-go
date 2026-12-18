@@ -122,6 +122,16 @@ func mysqlSelectList(p *sourcePlan) string {
 	return strings.Join(parts, ", ")
 }
 
+// Columns returns the names of the columns that the table of an object type has.
+func (s *MySQLSource) Columns(ctx context.Context, p *sourcePlan) ([]string, error) {
+	rows, err := s.DB.QueryContext(ctx, fmt.Sprintf("SELECT * FROM %s LIMIT 0", mysqlTableIdent(p.table)))
+	if err != nil {
+		return nil, fmt.Errorf("mysql read %s: %w", p.table, err)
+	}
+	defer rows.Close()
+	return rows.Columns()
+}
+
 // ReadChanges reads MySQL rows modified after (afterTS, afterPK) in timestamp order.
 func (s *MySQLSource) ReadChanges(ctx context.Context, p *sourcePlan, afterTS *time.Time, afterPK string, limit int) ([]objstore.SourceRow, error) {
 	ts, pk := mysqlIdent(p.tsCol), mysqlIdent(p.pkCol)

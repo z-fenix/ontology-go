@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math/big"
@@ -18,6 +19,7 @@ import (
 
 // output describes how the result rows of a pipeline become objects.
 type output struct {
+	pipelineID string
 	ot         *spec.ObjectType
 	pkField    string
 	mapping    map[string]string // result column -> property; empty means same names
@@ -31,6 +33,83 @@ func targetObjectType(dag *CompiledDAG) string {
 	return dag.Def.TargetObjectType
 }
 
+// Target is the object type that the pipeline writes, or "".
+func (d *PipelineDefinition) Target() string {
+	for _, n := range d.Nodes {
+		if n.Kind == NodeOutput && n.Config.TargetObjectType != "" {
+			return n.Config.TargetObjectType
+		}
+	}
+	return d.TargetObjectType
+}
+
+// SuppliedProperties returns the stored properties of an object type that the pipelines among defs supply, drafts
+// aside. A pipeline without a column mapping may supply any of them.
+func SuppliedProperties(defs []PipelineDefinition, ot *spec.ObjectType) map[string]bool {
+	out := map[string]bool{}
+	for _, d := range defs {
+		if d.Target() != ot.APIName || d.Status == "DRAFT" {
+			continue
+		}
+		mapped := false
+		for _, n := range d.Nodes {
+			for _, name := range n.Config.ColumnMapping {
+				if n.Kind == NodeOutput {
+					out[name], mapped = true, true
+				}
+			}
+		}
+		for name, p := range ot.Properties {
+			if !mapped && objstore.Stored(p) {
+				out[name] = true
+			}
+		}
+	}
+	return out
+}
+
+// Save stores a definition. Objects of a type that the pipeline wrote before and no longer does stay, but no longer
+// count as supplied by it.
+func (e *Executor) Save(ctx context.Context, ont *spec.CompiledOntology, def PipelineDefinition) (*PipelineDefinition, error) {
+	prev, err := e.Store.GetDefinition(ctx, def.Ontology, def.APIName)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	saved, err := e.Store.UpsertDefinition(ctx, def)
+	if err != nil || prev == nil || prev.Target() == saved.Target() {
+		return saved, err
+	}
+	return saved, e.forget(ctx, ont, prev)
+}
+
+// Delete removes a definition. The objects it wrote stay, but no longer count as supplied by it.
+func (e *Executor) Delete(ctx context.Context, ont *spec.CompiledOntology, ontology, id string) error {
+	def, err := e.Store.GetDefinition(ctx, ontology, id)
+	if err != nil {
+		return err
+	}
+	if err := e.Store.DeleteDefinition(ctx, ontology, def.ID); err != nil {
+		return err
+	}
+	return e.forget(ctx, ont, def)
+}
+
+func (e *Executor) forget(ctx context.Context, ont *spec.CompiledOntology, def *PipelineDefinition) error {
+	if e.Pool == nil || ont == nil {
+		return nil
+	}
+	ot := ont.ObjectTypes[def.Target()]
+	if ot == nil || ot.Datasource == nil || !ot.HasMaterializedTable() {
+		return nil
+	}
+	return tenant.WithTx(ctx, e.Pool, func(tx pgx.Tx) error {
+		if err := lockPipeline(ctx, tx, def.ID, true); err != nil { // a run under way still writes
+			return err
+		}
+		return objstore.ForgetPipeline(ctx, tx, ont, ot.APIName, def.ID)
+	})
+}
+
 // newOutput returns nil when the pipeline has no target.
 func newOutput(ont *spec.CompiledOntology, dag *CompiledDAG) (*output, error) {
 	target := targetObjectType(dag)
@@ -41,7 +120,7 @@ func newOutput(ont *spec.CompiledOntology, dag *CompiledDAG) (*output, error) {
 	if ot == nil {
 		return nil, fmt.Errorf("target objectType %q not found in ontology %q", target, ont.APIName)
 	}
-	o := &output{ot: ot}
+	o := &output{pipelineID: dag.Def.ID, ot: ot}
 	if n := dag.OutputNode; n != nil {
 		o.pkField, o.mapping = n.Config.PKField, n.Config.ColumnMapping
 		o.appendOnly = n.Config.WriteMode == WriteModeAppendOnly
@@ -107,7 +186,7 @@ func (e *Executor) materializeRows(ctx context.Context, tx pgx.Tx, ont *spec.Com
 	if out.ot.Datasource == nil {
 		return e.writeObjects(ctx, tx, ont, out.ot, src, actor)
 	}
-	opts := objstore.SyncOptions{EmitOutbox: true, HoldEvents: true, PipelineActor: actor}
+	opts := objstore.SyncOptions{EmitOutbox: true, HoldEvents: true, PipelineID: out.pipelineID, PipelineActor: actor}
 	st, err := e.Objects.UpsertFromSourceWith(ctx, tx, ont, out.ot.APIName, src, opts)
 	if err != nil {
 		return 0, 0, err

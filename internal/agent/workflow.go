@@ -115,7 +115,7 @@ type WorkflowNodeState struct {
 	NodeID     string           `json:"nodeId"`
 	Kind       WorkflowNodeKind `json:"kind"`
 	Label      string           `json:"label"`
-	Status     string           `json:"status"` // PENDING | RUNNING | WAITING_APPROVAL | SUCCEEDED | FAILED | SKIPPED | REJECTED
+	Status     string           `json:"status"` // PENDING | RUNNING | WAITING_APPROVAL | WAITING_FOR_REQUESTER | SUCCEEDED | FAILED | SKIPPED | REJECTED
 	Attempts   int              `json:"attempts"`
 	Output     any              `json:"output,omitempty"`
 	Error      string           `json:"error,omitempty"`
@@ -131,7 +131,7 @@ type WorkflowRun struct {
 	WorkflowID            string                       `json:"workflowId"`
 	Ontology              string                       `json:"ontology"`
 	WorkflowName          string                       `json:"workflowName"`
-	Status                string                       `json:"status"` // RUNNING | WAITING_APPROVAL | SUCCEEDED | FAILED | CANCELLED
+	Status                string                       `json:"status"` // RUNNING | WAITING_APPROVAL | WAITING_FOR_REQUESTER | SUCCEEDED | FAILED | CANCELLED
 	ProviderMode          string                       `json:"providerMode"`
 	Inputs                map[string]any               `json:"inputs"`
 	ContextVars           map[string]any               `json:"contextVars"`
@@ -158,8 +158,19 @@ type WorkflowStore interface {
 	CreateWorkflowRun(ctx context.Context, run WorkflowRun) (*WorkflowRun, error)
 	UpdateWorkflowRun(ctx context.Context, run WorkflowRun) (*WorkflowRun, error)
 	GetWorkflowRun(ctx context.Context, id string) (*WorkflowRun, error)
-	ListWorkflowRuns(ctx context.Context, ontology, workflowID, status string, limit int) ([]WorkflowRun, error)
+	ListWorkflowRuns(ctx context.Context, filter WorkflowRunFilter, limit int) ([]WorkflowRun, error)
+	// ClaimWorkflowRun moves a run from one status to RUNNING. It returns false if the run does not have that status
+	// any more, because somebody else continues it.
+	ClaimWorkflowRun(ctx context.Context, id, from string) (bool, error)
 }
+
+// WorkflowRunFilter selects runs; empty fields match all.
+type WorkflowRunFilter struct {
+	Ontology, WorkflowID, Status, TriggeredBy string
+}
+
+// waitingForRequester is the status of a run, and of its step, that goes on when whoever started the run is back.
+const waitingForRequester = "WAITING_FOR_REQUESTER"
 
 var ErrWorkflowNotFound = errors.New("workflow not found")
 
@@ -461,6 +472,45 @@ func (rt *Runtime) RetryWorkflowStep(
 	return rt.advanceWorkflowRun(ctx, &runIdentity{caller: caller}, def, run)
 }
 
+// ContinueWorkflowRun goes on with a run that waits for whoever started it, with the credentials of their request. A
+// run that does not wait any more is returned as it is, so that several open pages may ask.
+func (rt *Runtime) ContinueWorkflowRun(ctx context.Context, caller Caller, runID string) (*WorkflowRun, error) {
+	if rt.Workflows == nil {
+		return nil, errors.New("workflow store is not configured")
+	}
+	run, err := rt.Workflows.GetWorkflowRun(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	def, err := rt.Workflows.GetWorkflowDef(ctx, run.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	denied := rt.authorizeRetry(caller, run, def, false)
+	if denied != nil && !errors.Is(denied, errWorkflowChanged) {
+		return nil, denied
+	}
+	if run.Status != waitingForRequester {
+		return run, nil
+	}
+	claimed, err := rt.Workflows.ClaimWorkflowRun(ctx, run.ID, waitingForRequester)
+	if err != nil {
+		return nil, err
+	}
+	if !claimed {
+		return rt.Workflows.GetWorkflowRun(ctx, runID)
+	}
+	ctx = context.WithoutCancel(ctx) // the run goes on when the page that asked is closed
+	run.ResumedBy = caller.ID
+	if denied != nil { // it can never go on
+		now := time.Now().UTC()
+		run.Status, run.ErrorMessage, run.FinishedAt = "FAILED", errWorkflowChanged.Message, &now
+		return rt.Workflows.UpdateWorkflowRun(ctx, *run)
+	}
+	run.Status, run.ErrorMessage = "RUNNING", ""
+	return rt.advanceWorkflowRun(ctx, &runIdentity{caller: caller}, def, run)
+}
+
 func (rt *Runtime) advanceWorkflowRun(ctx context.Context, who *runIdentity, def *WorkflowDef, run *WorkflowRun) (*WorkflowRun, error) {
 	order, err := ValidateWorkflowDAG(def)
 	if err != nil {
@@ -585,6 +635,15 @@ func (rt *Runtime) advanceWorkflowRun(ctx context.Context, who *runIdentity, def
 		mu.Lock()
 		defer mu.Unlock()
 		cur = run.NodeStates[node.ID]
+		if errors.Is(execErr, errWaitForRequester) {
+			cur.Status, cur.Error = waitingForRequester, execErr.Error()
+			cur.Attempts-- // it did not start
+			run.NodeStates[node.ID] = cur
+			if run.Status != "FAILED" { // a parallel step may have
+				run.Status, run.ErrorMessage = waitingForRequester, execErr.Error()
+			}
+			return true, false
+		}
 		cur.FinishedAt = &finished
 		cur.DurationMs = durMs
 		if execErr != nil {
@@ -1192,10 +1251,13 @@ func (h *Handler) listWorkflowRuns(w http.ResponseWriter, r *http.Request, calle
 	if !ok {
 		return
 	}
-	wfID := strings.TrimSpace(r.URL.Query().Get("workflowId"))
-	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	filter := WorkflowRunFilter{Ontology: ont, WorkflowID: strings.TrimSpace(r.URL.Query().Get("workflowId")),
+		Status: strings.TrimSpace(r.URL.Query().Get("status"))}
+	if r.URL.Query().Get("mine") == "true" {
+		filter.TriggeredBy = caller.person()
+	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	runs, err := h.Runtime.Workflows.ListWorkflowRuns(r.Context(), ont, wfID, status, limit)
+	runs, err := h.Runtime.Workflows.ListWorkflowRuns(r.Context(), filter, limit)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "WORKFLOW_RUNS_LIST_FAILED", "message": err.Error()})
 		return
@@ -1248,6 +1310,19 @@ func (h *Handler) resumeWorkflowRun(w http.ResponseWriter, r *http.Request, call
 		return
 	}
 	writeJSON(w, http.StatusOK, run)
+}
+
+func (h *Handler) continueWorkflowRun(w http.ResponseWriter, r *http.Request, caller Caller) {
+	run, err := h.Runtime.ContinueWorkflowRun(r.Context(), caller, chi.URLParam(r, "runId"))
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, run)
+	case errors.Is(err, ErrWorkflowNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "WORKFLOW_RUN_NOT_FOUND", "message": "workflow run not found"})
+	case writeDenied(w, err, "FORBIDDEN"):
+	default:
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "WORKFLOW_CONTINUE_FAILED", "message": err.Error()})
+	}
 }
 
 func (h *Handler) retryWorkflowStep(w http.ResponseWriter, r *http.Request, caller Caller) {
@@ -1487,7 +1562,17 @@ WHERE org_id = $1 AND id = $2`, orgID, id).Scan(
 	return &r, nil
 }
 
-func (s *PGWorkflowStore) ListWorkflowRuns(ctx context.Context, ontology, workflowID, status string, limit int) ([]WorkflowRun, error) {
+func (s *PGWorkflowStore) ClaimWorkflowRun(ctx context.Context, id, from string) (claimed bool, err error) {
+	err = tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE agent.workflow_run SET status = 'RUNNING', updated_at = now()
+WHERE org_id = $1 AND id = $2 AND status = $3`, tenant.OrgFrom(ctx), id, from)
+		claimed = tag.RowsAffected() > 0
+		return err
+	})
+	return claimed, err
+}
+
+func (s *PGWorkflowStore) ListWorkflowRuns(ctx context.Context, filter WorkflowRunFilter, limit int) ([]WorkflowRun, error) {
 	orgID := tenant.OrgFrom(ctx)
 	if limit <= 0 || limit > 100 {
 		limit = 30
@@ -1503,8 +1588,9 @@ WHERE org_id = $1
   AND ($2 = '' OR ontology = $2)
   AND ($3 = '' OR workflow_id = $3)
   AND ($4 = '' OR status = $4)
+  AND ($5 = '' OR triggered_by = $5)
 ORDER BY started_at DESC
-LIMIT $5`, orgID, ontology, workflowID, status, limit)
+LIMIT $6`, orgID, filter.Ontology, filter.WorkflowID, filter.Status, filter.TriggeredBy, limit)
 		if err != nil {
 			return err
 		}
@@ -1620,13 +1706,18 @@ func (m *MemoryWorkflowStore) DeleteWorkflowDef(ctx context.Context, id string) 
 	return ErrWorkflowNotFound
 }
 
+// copied keeps a run apart from the one in the store, whose maps the caller would share otherwise.
+func (run WorkflowRun) copied() WorkflowRun {
+	run.NodeStates, run.ContextVars = maps.Clone(run.NodeStates), maps.Clone(run.ContextVars)
+	return run
+}
+
 func (m *MemoryWorkflowStore) CreateWorkflowRun(ctx context.Context, run WorkflowRun) (*WorkflowRun, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	run.OrgID = tenant.OrgFrom(ctx)
-	m.runs[run.ID] = run
-	cp := run
-	return &cp, nil
+	m.runs[run.ID] = run.copied()
+	return &run, nil
 }
 
 func (m *MemoryWorkflowStore) UpdateWorkflowRun(ctx context.Context, run WorkflowRun) (*WorkflowRun, error) {
@@ -1634,9 +1725,8 @@ func (m *MemoryWorkflowStore) UpdateWorkflowRun(ctx context.Context, run Workflo
 	defer m.mu.Unlock()
 	run.OrgID = tenant.OrgFrom(ctx)
 	run.UpdatedAt = time.Now().UTC()
-	m.runs[run.ID] = run
-	cp := run
-	return &cp, nil
+	m.runs[run.ID] = run.copied()
+	return &run, nil
 }
 
 func (m *MemoryWorkflowStore) GetWorkflowRun(ctx context.Context, id string) (*WorkflowRun, error) {
@@ -1647,11 +1737,23 @@ func (m *MemoryWorkflowStore) GetWorkflowRun(ctx context.Context, id string) (*W
 	if !ok || r.OrgID != orgID {
 		return nil, ErrWorkflowNotFound
 	}
-	cp := r
+	cp := r.copied()
 	return &cp, nil
 }
 
-func (m *MemoryWorkflowStore) ListWorkflowRuns(ctx context.Context, ontology, workflowID, status string, limit int) ([]WorkflowRun, error) {
+func (m *MemoryWorkflowStore) ClaimWorkflowRun(ctx context.Context, id, from string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.runs[id]
+	if !ok || r.OrgID != tenant.OrgFrom(ctx) || r.Status != from {
+		return false, nil
+	}
+	r.Status = "RUNNING"
+	m.runs[id] = r
+	return true, nil
+}
+
+func (m *MemoryWorkflowStore) ListWorkflowRuns(ctx context.Context, filter WorkflowRunFilter, limit int) ([]WorkflowRun, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	orgID := tenant.OrgFrom(ctx)
@@ -1660,16 +1762,19 @@ func (m *MemoryWorkflowStore) ListWorkflowRuns(ctx context.Context, ontology, wo
 		if r.OrgID != orgID {
 			continue
 		}
-		if ontology != "" && r.Ontology != ontology {
+		if filter.Ontology != "" && r.Ontology != filter.Ontology {
 			continue
 		}
-		if workflowID != "" && r.WorkflowID != workflowID {
+		if filter.WorkflowID != "" && r.WorkflowID != filter.WorkflowID {
 			continue
 		}
-		if status != "" && r.Status != status {
+		if filter.Status != "" && r.Status != filter.Status {
 			continue
 		}
-		out = append(out, r)
+		if filter.TriggeredBy != "" && r.TriggeredBy != filter.TriggeredBy {
+			continue
+		}
+		out = append(out, r.copied())
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.After(out[j].StartedAt) })
 	if limit > 0 && len(out) > limit {

@@ -367,7 +367,15 @@ make run-indexer            # 同步一轮，输出 JSON 统计
 - **多对多关系**：每轮全量同步关联表。用户通过 Action 建立或解除的关系不会被源数据覆盖。`joinTable.columnMapping` 列出的边属性一起同步，Action 改过的边属性保留修改值；没有列出的边属性不同步。每对链接在关联表里应只有一行。
 - **Debezium**：Kafka 连接器读取 Debezium 的 JSON 变更事件（新增、更新、删除、快照读取），走同一套合并逻辑。位点与数据在同一事务提交，只越过已读到的记录，或代理确认为空的区间；未结束的事务要等它提交后才读。
 
-配置：`ONTO_DB_DSN`（对象库）、`ONTO_SOURCE_<CONNECTOR>_DSN`（每个 connector 一个源库，如 `ONTO_SOURCE_MRO_DB_DSN`）、`ONTO_OMS_URL` / `ONTO_OMS_TOKEN`、`ONTO_INDEXER_INTERVAL`（默认 30s）、`ONTO_INDEXER_FULL_INTERVAL`（默认 1h）。
+配置：`ONTO_DB_DSN`（对象库）、`ONTO_SOURCE_<CONNECTOR>_DSN`（每个 connector 一个源库，如 `ONTO_SOURCE_MRO_DB_DSN`）、`ONTO_ONTOLOGIES`（逗号分隔；不设时为 `ONTO_ONTOLOGY`，默认 `mro`）、`ONTO_OMS_URL` / `ONTO_OMS_TOKEN`、`ONTO_INDEXER_INTERVAL`（默认 30s）、`ONTO_INDEXER_FULL_INTERVAL`（默认 1h）。
+
+**多组织（实验性）**：索引器为每个启用的组织同步它自有或共享的本体，新增或停用组织约 30 秒内生效。
+- 默认组织使用部署配置的 `ONTO_SOURCE_<CONNECTOR>_DSN`。其他组织只用自己的地址：连接器的 `dsnRef` 写成 `vault://<名称>`，组织把地址存进自己的密钥（控制台或 `ontoctl secret`），并把主机加进自己的出站白名单。`env://` 和外部 Vault 属于部署方，不用于其他组织。
+- 地址格式：PostgreSQL、MySQL 和 Kafka 与 `ONTO_SOURCE_<CONNECTOR>_DSN` 相同；S3 为 `https://<访问密钥>:<私有密钥>@<主机>/<桶>?region=<区域>`，特殊字符要做 URL 编码，桶和区域可省略，此时用连接器里的值。
+- 没有配置地址的类型跳过，原因显示在运行状态里。更换密钥或白名单后，下一轮生效。
+- `tenantScope: SHARED` 的类型所有组织都能看到，只由拥有该本体的组织同步。
+- 索引器需要 `ONTO_SECRETS_MASTER_KEY`，`ONTO_OMS_TOKEN` 的身份必须是平台管理员。
+- `--org <组织>` 只处理一个组织。`--force` 只对默认组织或 `--org` 指定的组织生效。
 
 限制：
 - 源可以是 PostgreSQL、MySQL、S3 上的 Parquet 文件和 Kafka（Debezium）。
@@ -665,7 +673,7 @@ webhook 的 `secretRef` 现在支持 `vault://<路径>[#<字段>]`，从 Vault K
 对象类型加 `search: { enabled: true, textFields: [属性名...] }` 后，indexer 会把它同步进 OpenSearch。向量字段不需要单独的 search 配置项——本体原本就支持的 `vector(N)` 属性配上 `derivedFrom: <字符串属性>`，就是一个会被嵌入并写入索引的向量字段（`examples/ontology` 的 `WorkOrder.descriptionEmbedding` 就是这样声明的，只是示例本体没有打开 `search.enabled`，所以目前不会真的被索引）。
 
 ### 怎么接起来
-- **indexer** 按 `search.enabled` 的对象类型建索引（索引名 `onto-<ontology>-<object_type 的 snake_case>`），游标独立于数据源同步，读的是 `obj.*` 表自己的 `_updated_at`/`_pk`，所以无论是数据源同步还是用户编辑/软删除，都会被这条游标捕捉到。
+- **indexer** 按 `search.enabled` 的对象类型建索引（索引名 `onto-<ontology>-<object_type 的 snake_case>`，非默认组织为 `onto-<组织>.<ontology>-<object_type>`），游标独立于数据源同步，读的是 `obj.*` 表自己的 `_updated_at`/`_pk`，所以无论是数据源同步还是用户编辑/软删除，都会被这条游标捕捉到。
 - **query-service** 新增两个接口：
   | 接口 | 说明 |
   |---|---|
@@ -935,8 +943,10 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 - **写入方式**：输出节点的 `writeMode` 为 `UPSERT`（默认）或 `APPEND_ONLY`。`APPEND_ONLY` 只新建对象，已有的对象（包括已删除的）保持不变。
 - **定时**：`scheduleCron` 是 5 段 cron（UTC），由 automate-service 执行，只对状态为 `ACTIVE` 的管道生效。多副本下每个时刻只执行一次；错过多次只补跑一次，最多补一小时。
 - **水位与隔离**：一次运行处理水位之后的全部行，没有行数上限；数据、隔离行与水位在同一事务提交。`FAIL` 规则拦截时不写入任何对象，水位不动。被隔离的行计入水位，修正后从隔离区重放。没有主键的行也会被隔离。
-- **水位相同的行**：后来写入、水位值与已保存的值相同的行，下次运行时会读到。水位值比已保存的值更小的行不会被读到，迟到的数据要手动把水位改小后重跑。
-- **配有数据源的对象类型**：管道写入的对象不会被索引器的全量同步删除。数据源映射的属性以数据源为准；数据源和管道都提供的对象，跟随数据源删除。
+- **水位相同的行**：后来写入、水位值与已保存的值相同的行，下次运行时会读到。
+- **迟到的行**：水位值比已保存的值更小的行默认不会被读到。`watermarkLookback` 设定回看窗口：水位列是时间或日期时填时长（`90m`、`24h`、`7d`），是数字时填差值（如 `1000`）。窗口内没处理过的行会读到，处理过的不重复写；同一对象的旧版本不会覆盖已写入的新版本。比窗口更早的行仍要手动把水位改小后重跑。
+- **打开或加大回看窗口**：下一次运行会把整个窗口重读一遍。没有配数据源的对象类型，窗口内对象的用户编辑会被管道的值覆盖；窗口内不合格的行可能再次进入隔离区。
+- **配有数据源的对象类型**：数据源和管道可以共同提供一个对象。任一来源还提供，对象就保留；数据源映射的属性归数据源，其余归管道，互不覆盖。数据源里没有、而由管道提供的列，索引器不读取；没有任何来源提供的列仍会让同步报错。
 - **长时间运行**：变更事件在提交前才发出，运行期间不影响自动化与回写。
 
 ## 自动化规则（automate-service）

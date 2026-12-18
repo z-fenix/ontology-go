@@ -2185,11 +2185,12 @@ export function runAgentWorkflow(
 
 export async function listAgentWorkflowRuns(
   cfg: SessionConfig,
-  opts: { workflowId?: string; status?: string; limit?: number } = {},
+  opts: { workflowId?: string; status?: string; mine?: boolean; limit?: number } = {},
 ): Promise<AgentWorkflowRun[]> {
   const qs = new URLSearchParams({ ontology: cfg.ontology });
   if (opts.workflowId) qs.set("workflowId", opts.workflowId);
   if (opts.status) qs.set("status", opts.status);
+  if (opts.mine) qs.set("mine", "true");
   if (opts.limit) qs.set("limit", String(opts.limit));
   const res = await requestJson<{ runs?: AgentWorkflowRun[] }>(
     AGENT_URL,
@@ -2208,6 +2209,11 @@ export function resumeAgentWorkflowRun(
     method: "POST",
     body: payload,
   });
+}
+
+/** Goes on with a run that waits for the signed-in user, who started it. */
+export function continueAgentWorkflowRun(cfg: SessionConfig, runId: string): Promise<AgentWorkflowRun> {
+  return requestJson<AgentWorkflowRun>(AGENT_URL, `/api/v1/agent/workflows/runs/${enc(runId)}/continue`, cfg, { method: "POST" });
 }
 
 export function retryAgentWorkflowStep(

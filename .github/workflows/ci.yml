@@ -92,13 +92,20 @@ jobs:
           ./bin/ontoctl sdk generate examples/ontology --out examples/sdk/mro.ts --header "commit ${GITHUB_SHA}"
           npx --yes -p typescript@5.6 tsc -p examples/sdk/tsconfig.json
 
-      # The MRO demo frontend: type-check (strict) and a production build. No lockfile is committed.
-      - name: MRO frontend
-        working-directory: web/mro-app
+      # The sample frontends: strict type-check, tests and a production build. No lockfile is committed.
+      - name: Sample frontends
         run: |
-          npm install --no-audit --no-fund --no-package-lock
-          npx tsc --noEmit -p tsconfig.json
-          npx vite build
+          for app in mro-app supply-chain-app enterprise-workbench; do
+            echo "::group::$app"
+            (
+              cd "web/$app"
+              npm install --no-audit --no-fund --no-package-lock
+              npx tsc --noEmit -p tsconfig.json
+              npx vitest run
+              npx vite build
+            )
+            echo "::endgroup::"
+          done
 
       # The universal metadata-driven Ontology Console (web/console): strict type-check, component tests and
       # production build.

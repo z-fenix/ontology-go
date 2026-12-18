@@ -56,6 +56,9 @@ func (e *Executor) Preview(ctx context.Context, ont *spec.CompiledOntology, def 
 		return nil, err
 	}
 	from := Watermark{Value: def.WatermarkValue}
+	if from.Lookback, err = parseLookback(def.WatermarkLookback); err != nil {
+		return nil, err
+	}
 	compiled, err := CompileCTE(dag, ont, from)
 	if err != nil {
 		return nil, err
@@ -67,13 +70,20 @@ func (e *Executor) Preview(ctx context.Context, ont *spec.CompiledOntology, def 
 	rows, cols, wmAfter := []map[string]any{}, []string{}, ""
 	if e.Pool != nil {
 		err = tenant.WithReadTx(ctx, e.Pool, func(tx pgx.Tx) error {
-			// Like a run, a preview of the saved pipeline shows late rows that share the watermark.
-			err := tx.QueryRow(ctx, `SELECT watermark_rows_at = $2 AND $2 <> '' FROM pipeline.definition WHERE id = $1`,
-				def.ID, def.WatermarkValue).Scan(&from.RowsKnown)
+			// Like a run, a preview of the saved pipeline shows late rows.
+			var rowsAt, lookback string
+			err := tx.QueryRow(ctx, `SELECT watermark_rows_at, watermark_rows_lookback FROM pipeline.definition WHERE id = $1`,
+				def.ID).Scan(&rowsAt, &lookback)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
+			if err := from.recorded(rowsAt, lookback); err != nil {
+				return err
+			}
 			if compiled, err = CompileCTE(dag, ont, from); err != nil {
+				return err
+			}
+			if err := from.Lookback.check(ctx, tx, compiled.sources); err != nil {
 				return err
 			}
 			q, err := resultQuery(ctx, tx, compiled, def.WatermarkColumn, previewSourceRows)
@@ -231,12 +241,19 @@ func lockPipeline(ctx context.Context, tx pgx.Tx, id string, wait bool) error {
 func (e *Executor) runTx(ctx context.Context, tx pgx.Tx, ont *spec.CompiledOntology, dag *CompiledDAG, out *output, run *PipelineRun) error {
 	def := dag.Def
 	var from Watermark
-	err := tx.QueryRow(ctx, `SELECT watermark_value, watermark_rows_at = watermark_value AND watermark_value <> ''
-FROM pipeline.definition WHERE id = $1`, def.ID).Scan(&from.Value, &from.RowsKnown)
+	var rowsAt, recordedLookback string
+	err := tx.QueryRow(ctx, `SELECT watermark_value, watermark_rows_at, watermark_rows_lookback
+FROM pipeline.definition WHERE id = $1`, def.ID).Scan(&from.Value, &rowsAt, &recordedLookback)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("pipeline %q: %w", def.ID, ErrNotFound)
 	}
 	if err != nil {
+		return err
+	}
+	if from.Lookback, err = parseLookback(def.WatermarkLookback); err != nil {
+		return err
+	}
+	if err := from.recorded(rowsAt, recordedLookback); err != nil {
 		return err
 	}
 	run.WatermarkBefore, run.WatermarkAfter = from.Value, from.Value
@@ -245,6 +262,9 @@ FROM pipeline.definition WHERE id = $1`, def.ID).Scan(&from.Value, &from.RowsKno
 		return err
 	}
 	run.CompiledSQL = compiled.SQL
+	if err := from.Lookback.check(ctx, tx, compiled.sources); err != nil {
+		return err
+	}
 	q, err := resultQuery(ctx, tx, compiled, def.WatermarkColumn, 0)
 	if err != nil {
 		return err
@@ -252,7 +272,7 @@ FROM pipeline.definition WHERE id = $1`, def.ID).Scan(&from.Value, &from.RowsKno
 	// The cursor shows the data as it is now, also when the pipeline writes to a table it reads from.
 	if _, err := tx.Exec(ctx, "DECLARE pipeline_rows SCROLL CURSOR FOR "+q.sql,
 		append([]any{pgx.QueryExecModeDescribeExec}, q.args...)...); err != nil {
-		return err
+		return from.Lookback.fitsError(err)
 	}
 
 	rules := newExpectations(dag, run.ID, e.refChecker(objstore.New(tx), ont), out)
@@ -300,18 +320,34 @@ FROM pipeline.definition WHERE id = $1`, def.ID).Scan(&from.Value, &from.RowsKno
 	}
 
 	run.OutputRows = run.QualityReport.ValidRows
+	objects := written{pipelineID: def.ID, lookback: from.Lookback, last: run.WatermarkAfter, typ: q.watermarkType}
+	if !from.LookbackKnown { // the rows are read again from the start of the look-back, or a chosen watermark
+		if err := objects.forget(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if out != nil && run.OutputRows > 0 {
 		if _, err := tx.Exec(ctx, `MOVE ABSOLUTE 0 IN pipeline_rows`); err != nil {
 			return err
 		}
 		err := eachBatch(ctx, tx, func(first int, b rowBatch) error {
-			accepted := make([]map[string]any, 0, len(b.rows))
+			accepted := rowBatch{rows: make([]map[string]any, 0, len(b.rows))}
 			for i, row := range b.rows {
-				if !rejected.has(first + i) {
-					accepted = append(accepted, row)
+				if rejected.has(first + i) {
+					continue
+				}
+				accepted.rows = append(accepted.rows, row)
+				if b.values != nil {
+					accepted.values = append(accepted.values, b.values[i])
 				}
 			}
-			inserted, updated, err := e.materializeRows(ctx, tx, ont, out, accepted, run.TriggeredBy, run.StartedAt)
+			if accepted.values != nil {
+				var err error
+				if accepted.rows, err = objects.newest(ctx, tx, out, accepted); err != nil {
+					return err
+				}
+			}
+			inserted, updated, err := e.materializeRows(ctx, tx, ont, out, accepted.rows, run.TriggeredBy, run.StartedAt)
 			run.InsertedRows += inserted
 			run.UpdatedRows += updated
 			return err
@@ -326,22 +362,33 @@ FROM pipeline.definition WHERE id = $1`, def.ID).Scan(&from.Value, &from.RowsKno
 	if atWatermark == nil { // no new rows, or none with a watermark
 		return nil
 	}
-	// A watermark that an operator changed while this run was under way stays as they set it.
-	tag, err := tx.Exec(ctx, `UPDATE pipeline.definition SET watermark_value = $2, watermark_rows_at = $2, updated_at = now()
-WHERE id = $1 AND watermark_value = $3`, def.ID, run.WatermarkAfter, run.WatermarkBefore)
-	if err != nil || tag.RowsAffected() == 0 {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM pipeline.watermark_row WHERE pipeline_id = $1`, def.ID); err != nil {
-		return err
-	}
-	for i, digests := range atWatermark {
-		if _, err := tx.Exec(ctx, `INSERT INTO pipeline.watermark_row (org_id, pipeline_id, node_id, digest)
-SELECT $1, $2, $3, unnest($4::uuid[])`, tenant.OrgFrom(ctx), def.ID, compiled.sources[i].nodeID, digests); err != nil {
+	if from.Lookback.on() {
+		if err := objects.prune(ctx, tx); err != nil {
 			return err
 		}
 	}
-	return nil
+	// A watermark that an operator changed while this run was under way stays as they set it.
+	tag, err := tx.Exec(ctx, `UPDATE pipeline.definition
+SET watermark_value = $2, watermark_rows_at = $2, watermark_rows_lookback = $4, updated_at = now()
+WHERE id = $1 AND watermark_value = $3`, def.ID, run.WatermarkAfter, run.WatermarkBefore, def.WatermarkLookback)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	nodes := make([]string, 0, len(compiled.sources))
+	for i, digests := range atWatermark { // most rows of a look-back are still the same
+		node := compiled.sources[i].nodeID
+		nodes = append(nodes, node)
+		if _, err := tx.Exec(ctx, `DELETE FROM pipeline.watermark_row AS w WHERE pipeline_id = $1 AND node_id = $2
+  AND NOT EXISTS (SELECT 1 FROM unnest($3::uuid[]) AS d(digest) WHERE d.digest = w.digest)`, def.ID, node, digests); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO pipeline.watermark_row (org_id, pipeline_id, node_id, digest)
+SELECT $1, $2, $3, unnest($4::uuid[]) ON CONFLICT DO NOTHING`, tenant.OrgFrom(ctx), def.ID, node, digests); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(ctx, `DELETE FROM pipeline.watermark_row WHERE pipeline_id = $1 AND node_id <> ALL($2)`, def.ID, nodes)
+	return err
 }
 
 // eachBatch calls fn with the remaining rows of the cursor. first is the position of the batch in the result.
@@ -439,17 +486,20 @@ func (e *Executor) ReplayQuarantineRow(
 	return e.Store.UpdateQuarantineStatus(ctx, rowID, "REPLAYED", actor, merged)
 }
 
-// Extra columns of a result query. Every row has the watermark the run ends at. The first row also lists, for each
-// source, which of its rows have exactly that watermark; they come from the same snapshot as the result.
+// Extra columns of a result query. Every row has the watermark the run ends at and, with a look-back, its own. The
+// first row also lists, for each source, which of its rows have the former or lie within the look-back from it; they
+// come from the same snapshot as the result.
 const (
-	watermarkColumn   = "_pipeline_watermark"
-	atWatermarkPrefix = "_pipeline_at_watermark_"
+	watermarkColumn    = "_pipeline_watermark"
+	rowWatermarkColumn = "_pipeline_row_watermark"
+	atWatermarkPrefix  = "_pipeline_at_watermark_"
 )
 
 type compiledResult struct {
-	sql     string
-	args    []any
-	columns []string
+	sql           string
+	args          []any
+	columns       []string
+	watermarkType string // with a look-back only
 }
 
 // resultQuery wraps the compiled pipeline. When the result has the watermark column, every row also carries the
@@ -465,36 +515,58 @@ func resultQuery(ctx context.Context, tx pgx.Tx, compiled *CompiledSQL, wmCol st
 	if err != nil {
 		return nil, err
 	}
-	q := &compiledResult{sql: inner, args: compiled.Args, columns: []string{}}
+	q := &compiledResult{sql: inner, args: slices.Clone(compiled.Args), columns: []string{}}
+	wmCol = strings.TrimSpace(wmCol)
+	var wmType uint32
 	for _, fd := range describe.FieldDescriptions() {
 		q.columns = append(q.columns, fd.Name)
+		if fd.Name == wmCol {
+			wmType = fd.DataTypeOID
+		}
 	}
 	describe.Close()
 	if err := describe.Err(); err != nil {
 		return nil, err
 	}
-	if wmCol = strings.TrimSpace(wmCol); wmCol == "" || !slices.Contains(q.columns, wmCol) {
+	if wmCol == "" || wmType == 0 {
 		return q, nil
 	}
+	wm, lookback := compiled.watermark, compiled.watermark.Lookback
+	arg := func(v any) string {
+		q.args = append(q.args, v)
+		return fmt.Sprintf("$%d", len(q.args))
+	}
 	col := "o." + qIdent(wmCol)
-	var atWatermark strings.Builder
+	last := fmt.Sprintf("SELECT %[1]s AS v FROM _pipe_rows AS o WHERE %[1]s IS NOT NULL", col)
+	extra := ""
+	if lookback.on() {
+		if err := tx.QueryRow(ctx, `SELECT $1::oid::regtype::text`, wmType).Scan(&q.watermarkType); err != nil {
+			return nil, err
+		}
+		if wm.Value != "" { // a run that finds only late rows ends where it started
+			last += " UNION ALL SELECT " + arg(wm.Value)
+		}
+		extra = fmt.Sprintf(", to_jsonb(%s) #>> '{}' AS %s", col, qIdent(rowWatermarkColumn))
+	}
 	if limit == 0 {
 		for i, src := range compiled.sources {
-			since := ""
-			if compiled.watermark.Value != "" { // lets an index on the column narrow down the rows
-				q.args = append(slices.Clone(q.args), compiled.watermark.Value)
-				since = fmt.Sprintf("%s >= $%d AND ", src.column, len(q.args))
+			at := fmt.Sprintf("to_jsonb(%s) #>> '{}' = (SELECT value FROM _pipe_last)", src.column)
+			if lookback.on() {
+				at = fmt.Sprintf("%[1]s >= (SELECT %[2]s FROM _pipe_last) AND %[1]s <= (SELECT v FROM _pipe_last)",
+					src.column, lookback.before("v"))
+			} else if wm.Value != "" { // lets an index on the column narrow down the rows
+				at = fmt.Sprintf("%s >= %s AND %s", src.column, arg(wm.Value), at)
 			}
-			fmt.Fprintf(&atWatermark, `,
+			extra += fmt.Sprintf(`,
   CASE WHEN row_number() OVER (ORDER BY %s NULLS FIRST) = 1 THEN ARRAY(
-    SELECT DISTINCT %s FROM %s WHERE %sto_jsonb(%s) #>> '{}' = (SELECT value FROM _pipe_last)) END AS %s`,
-				col, src.rowDigest(), src.from, since, src.column, qIdent(atWatermarkPrefix+strconv.Itoa(i)))
+    SELECT DISTINCT %s FROM %s WHERE %s) END AS %s`,
+				col, src.rowDigest(), src.from, at, qIdent(atWatermarkPrefix+strconv.Itoa(i)))
 		}
 	}
 	q.sql = fmt.Sprintf(`WITH _pipe_rows AS MATERIALIZED (%[1]s), _pipe_last AS MATERIALIZED (
-  SELECT to_jsonb(%[2]s) #>> '{}' AS value FROM _pipe_rows AS o WHERE %[2]s IS NOT NULL ORDER BY %[2]s DESC LIMIT 1)
+  SELECT v, to_jsonb(v) #>> '{}' AS value FROM (%[2]s) AS _pipe_values ORDER BY v DESC LIMIT 1)
 SELECT o.*, (SELECT value FROM _pipe_last) AS %[3]s%[4]s
-FROM _pipe_rows AS o ORDER BY %[2]s NULLS FIRST`, inner, col, qIdent(watermarkColumn), atWatermark.String())
+FROM _pipe_rows AS o ORDER BY %[5]s NULLS FIRST`, inner, last, qIdent(watermarkColumn), extra, col)
 	return q, nil
 }
 
@@ -502,7 +574,8 @@ FROM _pipe_rows AS o ORDER BY %[2]s NULLS FIRST`, inner, col, qIdent(watermarkCo
 type rowBatch struct {
 	rows        []map[string]any
 	watermark   string
-	atWatermark [][][16]byte // with the first row only: digests of the rows at the watermark, by source
+	values      []string     // with a look-back only: the watermark value of each row
+	atWatermark [][][16]byte // with the first row only: digests of the rows to record, by source
 }
 
 // collectRows reads res to its end and splits off the extra columns.
@@ -520,6 +593,9 @@ func collectRows(res pgx.Rows) (rowBatch, error) {
 			switch {
 			case fd.Name == watermarkColumn:
 				b.watermark, _ = vals[i].(string)
+			case fd.Name == rowWatermarkColumn:
+				value, _ := vals[i].(string)
+				b.values = append(b.values, value)
 			case strings.HasPrefix(fd.Name, atWatermarkPrefix):
 				if list, ok := vals[i].([]any); ok {
 					digests := make([][16]byte, len(list))

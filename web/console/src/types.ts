@@ -1898,6 +1898,8 @@ export interface PipelineDefinition {
   scheduleCron?: string;
   watermarkColumn?: string;
   watermarkValue?: string;
+  /** How far below the watermark a run looks for late rows: "24h" for timestamps and dates, "1000" for numbers. */
+  watermarkLookback?: string;
   status: "ACTIVE" | "PAUSED" | "DRAFT" | string;
   createdBy?: string;
   createdAt?: string;
@@ -2065,7 +2067,7 @@ export interface AgentWorkflowNodeState {
   nodeId: string;
   kind: AgentWorkflowNodeKind;
   label: string;
-  status: "PENDING" | "RUNNING" | "WAITING_APPROVAL" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "REJECTED" | string;
+  status: "PENDING" | "RUNNING" | "WAITING_APPROVAL" | "WAITING_FOR_REQUESTER" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "REJECTED" | string;
   attempts: number;
   output?: unknown;
   error?: string;
@@ -2080,7 +2082,7 @@ export interface AgentWorkflowRun {
   workflowId: string;
   ontology: string;
   workflowName: string;
-  status: "RUNNING" | "WAITING_APPROVAL" | "SUCCEEDED" | "FAILED" | "CANCELLED" | string;
+  status: "RUNNING" | "WAITING_APPROVAL" | "WAITING_FOR_REQUESTER" | "SUCCEEDED" | "FAILED" | "CANCELLED" | string;
   providerMode: string;
   inputs: Record<string, unknown>;
   contextVars: Record<string, unknown>;
@@ -2090,6 +2092,8 @@ export interface AgentWorkflowRun {
   finalOutput?: Record<string, unknown>;
   errorMessage?: string;
   triggeredBy?: string;
+  /** The agent that started the run for triggeredBy, if any. */
+  startedVia?: string;
   resumedBy?: string;
   startedAt: string;
   updatedAt: string;
