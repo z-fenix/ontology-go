@@ -629,6 +629,15 @@ func (h *Handler) handleDecideJITElevation(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	ctx := tenant.WithOrg(r.Context(), cc.Identity.User.OrgID)
+	cur, err := h.Svc.Compliance.GetJITElevation(ctx, cc.Identity.User.OrgID, id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "NOT_FOUND", "JIT elevation not found")
+		return
+	}
+	if cur.RequesterID == cc.Identity.User.ID {
+		writeErr(w, http.StatusForbidden, "SELF_APPROVAL_FORBIDDEN", "another administrator must decide your own elevation request")
+		return
+	}
 	updated, err := h.Svc.Compliance.DecideJITElevation(ctx, cc.Identity.User.OrgID, id, cc.Identity.User.Username, in.Decision, in.Note)
 	if err != nil {
 		if errors.Is(err, ErrComplianceNotFound) {
