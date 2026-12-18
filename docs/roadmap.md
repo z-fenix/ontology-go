@@ -2,7 +2,7 @@
 
 > 本文档对照 Palantir Foundry Ontology（Object Storage V2 + Kinetic + AIP）盘点 `ontology-go` 的现状与差距，并固化 **架构边界、核心机制契约、已确认缺陷与三道交付门槛**。
 >
-> **评定基线**：2026-12-17，提交 `0150e3b`。文中行号均以该提交为准。结论来自阅读代码，没有实际运行。第四节前三类缺陷已逐条二次复核；第一节矩阵与第七节复核结论中，未出现在第四节的内容来自代码审计，开工前需再确认。
+> **评定基线**：首次评定 2026-12-17，提交 `0150e3b`；2026-12-18 安全修复合并后更新至 `43f9636`。结论来自阅读代码，没有逐项运行验证。第四节除“待复核”外都已对照代码复核；第一节矩阵与第七节复核结论中，未出现在第四节的内容来自代码审计，开工前需再确认。
 
 ---
 
@@ -30,11 +30,11 @@
 | **数据接入** | PostgreSQL、MySQL、S3 Parquet、Kafka（Debezium）；游标与数据同事务提交 | 索引器只能单副本；30 秒轮询；无压测数据 | 门槛二 |
 | **数据管道** | 7 种节点编译为单条 SQL；质量规则、隔离与重放 | 1 万行上限；定时不执行；无数据集版本、事务与分支；不能直接读外部连接器 | 门槛一、三 |
 | **动作** | 跨对象事务、乐观锁、幂等键、Temporal 写回与补偿；单次最多 1 万对象 | 撤销、create-or-modify；批量执行非原子 | 门槛三 |
-| **审批与场景** | 多级审批、写时复制沙箱、冲突检测、多方案对比 | 场景绕过审批、可自批；审批人收不到通知 | 门槛一、三 |
+| **审批与场景** | 多级审批，禁止自批，场景提交同样走审批；写时复制沙箱、冲突检测、多方案对比 | 审批人收不到通知 | 门槛三 |
 | **函数** | TypeScript、Python、CEL 与 LLM 函数；超时、并发上限与熔断 | 版本、灰度与回滚；托管部署；`runtime: go` 不可用 | 门槛一、三 |
-| **自动化** | 事件、对象集进出与定时触发；分区租约、防环、死信 | 阈值与时序触发不执行；失败不自动重试；后台只处理默认租户 | 门槛一 |
+| **自动化** | 事件、对象集进出与定时触发；分区租约、防环、死信 | 阈值与时序触发不执行；游标可能跳过较晚提交的事件；失败不自动重试；后台只处理默认租户 | 门槛一 |
 | **变更流程** | 草稿分支、三方合并、影响分析 | 合并前评审；覆盖函数、管道与视图的全局分支 | 门槛三 |
-| **安全治理** | 对象、属性、密级标记三层权限；OIDC、LDAP、TOTP | 受限视图漏执行；读操作审计、数据留存与擦除；应用级权限范围 | 门槛一、二 |
+| **安全治理** | 对象、属性、密级标记三层权限；受限视图覆盖所有读取路径；令牌范围与应用本体范围；OIDC、LDAP、TOTP | 第四节的安全遗留项；读操作审计、数据留存与擦除 | 门槛一、二 |
 | **AI** | MCP 服务端、会话与流式输出、LLM 配额账本、带引用的 RAG | 可版本化的智能体；可恢复的工作流；模型打分与在线评测；提示注入防护 | 门槛三 |
 | **应用** | 对象浏览、对象视图、看板与网格经动作写入 | 通用图表、多页面、事件、应用级权限；Quiver 看板只存在浏览器本地；无前端测试 | 门槛一、三 |
 | **生产运维** | 核心 API 多副本、链路追踪、Grafana 面板 | 备份恢复、告警、镜像发布与版本号、升级流程 | 门槛二 |
@@ -140,11 +140,13 @@
 
 ## 四、 已确认缺陷
 
-> 前三类条目都已对照代码复核，第 4 类尚未。修复时先写能复现问题的测试，再改代码。
+> 第 1 类已修复并合并。第 2 至 4 类都已对照代码复核，第 5 类尚未。修复时先写能复现问题的测试，再改代码。
 
-### 1. 安全、审批与部署（最高优先级，独立分支 `claude/access-control-hardening-d5a6d0` 修复中）
+### 1. 安全、审批与部署：已修复（2026-12-18）
 
-| 问题 | 位置 |
+修复随 [PR #1](https://github.com/z-fenix/ontology-go/pull/1) 合并（`43f9636`），CI 全部通过。升级要点见 `README.md` 与 `docs/iam-architecture.md`。下表行号为修复前的 `0150e3b`。
+
+| 已修复的问题 | 修复前位置 |
 | :--- | :--- |
 | 演示登录默认开启，知道用户名即可免密登录任意启用的账号，包括管理员；Helm 未关闭 | `internal/iam/http.go:442`、`cmd/iam-service/main.go:35` |
 | 聚合与权限下推搜索不执行受限视图 | `internal/objstore/compile_sql.go:789`、`:921`，`internal/query/service.go:842` |
@@ -152,7 +154,7 @@
 | 实时订阅推送删除事件时不检查可见性，会泄露主键 | `internal/query/watch.go:302` |
 | 场景内执行动作跳过审批，创建者可直接提交 | `internal/action/engine.go:416`、`internal/action/scenario.go:447` |
 | 审批不检查申请人与审批人是否同一人；阶段的 `mode: ALL` 不生效 | `internal/action/approval.go:564`、`:634` |
-| 智能体审批通过后，以审批人而非会话所有者的身份继续执行 | `internal/agent/runtime.go:1063` |
+| 智能体审批通过后，以审批人而非会话所有者的身份继续会话 | `internal/agent/runtime.go:1063` |
 | 任何登录用户都能列出所有租户的用户 | `internal/iam/http.go:996` |
 | 修改 LLM 配额的接口不检查调用者 | `internal/agent/http_governance.go:204` |
 | 外部 MCP 服务未配置令牌时，转发用户自己的令牌 | `internal/agent/mcpclient.go:223` |
@@ -161,40 +163,61 @@
 | 未配置 owner 组时任何登录用户都能发布本体，而 Helm 未配置 | `internal/oms/handler.go:112` |
 | Helm 未设置 IAM 监听地址，服务只监听 `127.0.0.1`；严格行级隔离默认关闭 | `cmd/iam-service/main.go:28`、`deploy/helm/ontology/values.yaml:40` |
 
-### 2. 结果错误
+同批还修复了：内部策略接口无需认证、受限视图模拟器返回未脱敏数据、工作流审批角色不校验、智能体会话不检查所有者、令牌范围与应用本体范围不生效、多因素认证可直接关闭、外呼默认放行、函数只凭查看权限就能修改对象。
+
+### 2. 安全遗留项
+
+> 以下各表行号以 `43f9636` 为准。
+
+| 问题 | 位置 |
+| :--- | :--- |
+| 智能体经 MCP 或令牌交换访问受保护对象时查不到数据：默认主体 `agent:<客户端>` 含冒号，OpenFGA 不接受，智能体也没有自己的授权（修复会话实测）。结果是拒绝而非放行，但会阻塞企业智能体示例验收 | `internal/iam/oidc.go:343` |
+| SQL 回写可写平台库的任意表；SQL 回写与虚拟表的数据库连接都不受外呼策略约束 | `internal/writeback/sink.go:607`、`internal/query/virtual.go` |
+| 按关系过滤时不裁剪不可见的关联对象，可通过过滤条件推断其属性 | `internal/objstore/compile_sql.go:528` |
+| OMS 的项目写入与资源挂载、健康告警处理、漂移检查不检查所有者；任何登录用户都能查看密钥元数据、隔离行与死信 | `internal/oms/handler.go:145`、`:159`、`:192`、`:197` |
+| 令牌内省接口不要求认证；吊销接口接受未验签的 JWT | `internal/iam/oidc.go:500`、`:532` |
+| 密码授权不检查客户端是否启用了该方式 | `internal/iam/oidc.go:467` |
+| 客户端 IP 直接取自 `X-Forwarded-For`，审计记录可被伪造 | `internal/iam/http.go:1982` |
+| 外部登录的状态保存在内存中，IAM 多副本时登录会失败 | `internal/iam/service.go:40` |
+| 智能体动作获批后以审批人的身份执行 | `internal/agent/runtime.go:976` |
+| 实时订阅的用户组与标记在连接时固定，权限收回后不会立即生效 | `internal/query/watch.go:232` |
+| Helm 把整个 Secret 注入每个 Pod | `deploy/helm/ontology/templates/deployment.yaml:137` |
+| OpenFGA 对象标识不含租户，主键相同时会共享授权；仅影响实验性的多租户 | `internal/authz/fgasync.go:26` |
+
+### 3. 结果错误
 
 | 问题 | 位置 |
 | :--- | :--- |
 | 管道超过 1 万行被截断，水位仍会前移，后续可能漏数据 | `internal/pipeline/executor.go:106`、`:211` |
 | 管道写入无数据源的对象类型时，历史快照的 `PIPELINE` 来源不在约束允许范围内，整个事务会失败 | `internal/pipeline/executor.go:479`、`migrations/000024_pipelines_history_and_automate_ops.up.sql:74` |
 | Kafka 一次拉取为空时，把未读分区直接提交到末尾位移，可能丢数据 | `internal/indexer/kafka.go:202` |
+| 自动化按自增编号推进游标，编号较小但提交较晚的事件可能被跳过 | `internal/automate/store.go:204` |
 | PostgreSQL 时序查询先截断（默认 500 点、最多 5000 点）再聚合，长时间范围结果不准 | `internal/query/timeseries.go:137`、`:327` |
-| pgvector 后备检索忽略过滤条件，且只索引前 500 个对象 | `internal/query/pgvector_search.go:49`、`:200` |
+| pgvector 后备检索忽略过滤条件，且只索引前 500 个对象 | `internal/query/pgvector_search.go:50`、`:211` |
 | Workshop 指标卡只统计前 50 行 | `web/console/src/views/ViewEngine.tsx:682` |
-| 问卷导出写入内置样例文件，而不是用户上传的文件 | `internal/workbench/server.go:906` |
+| 问卷导出写入内置样例文件，而不是用户上传的文件 | `internal/workbench/server.go:914` |
 | 扫描版 PDF 的视觉抽取不发送页面图像，模型看不到内容 | `internal/media/vision.go:268` |
-| Agent Studio 默认选中脚本化模型，即使已配置真实 LLM | `internal/agent/provider.go:985`、`web/console/src/modules/AipAgentStudioView.tsx:123` |
+| Agent Studio 默认选中脚本化模型，即使已配置真实 LLM | `internal/agent/provider.go:1003`、`web/console/src/modules/AipAgentStudioView.tsx:123` |
 | AI 函数、工作流、提示词对比与视觉抽取的界面默认 `replay`；媒体向量默认用哈希算法 | `web/console/src/components/AIEngineeringPanel.tsx:66`、`web/console/src/modules/MediaSetsView.tsx:86` |
 | 控制台在首次探测前就显示 6/6 健康 | `web/console/src/App.tsx:43` |
 
-### 3. 没有接通
+### 4. 没有接通
 
 | 问题 | 位置 |
 | :--- | :--- |
 | 阈值与时序触发器只在试运行中计算，正式运行时不会触发 | `internal/automate/poller.go:192`、`internal/automate/ops.go:108` |
-| 回写目标按 `类型/主键` 解析事件，而事件只写主键，几乎全部被跳过；也没有后台进程，只能手动触发 | `internal/writeback/sink.go:223`、`internal/objstore/outbox.go:50` |
-| 回写写入平台自己的数据库，而不是声明的连接器；webhook 投递不经过出网白名单 | `internal/writeback/sink.go:593`、`:649` |
+| 回写目标按 `类型/主键` 解析事件，而事件只写主键，几乎全部被跳过；也没有后台进程，只能手动触发 | `internal/writeback/sink.go:225`、`internal/objstore/outbox.go:50` |
+| SQL 回写写入平台自己的数据库，而不是声明的连接器 | `internal/writeback/sink.go:651` |
 | 管道的 `scheduleCron` 与 `writeMode` 只保存，不执行 | `internal/pipeline/types.go:109`、`:139` |
-| `runtime: go` 的动作函数一律返回 501 | `internal/action/engine.go:544` |
+| 提示词版本的“激活”只更新标记，执行时仍使用 YAML 中的提示词 | `internal/agent/domain_memory.go:449`、`internal/agent/logic.go:253` |
+| `runtime: go` 的动作函数一律返回 501 | `internal/action/engine.go:550` |
 | 边属性不从数据源同步 | `internal/indexer/source.go:222` |
 | 虚拟表对象的关系导航返回空结果，且不提示 | `internal/query/virtual.go:1193` |
 
-### 4. 待复核
+### 5. 待复核
 
-- 提示词版本的“激活”只更新标记，执行时仍使用 YAML 中的提示词（`internal/agent/domain_memory.go:427`）
-- 自动化游标按自增编号推进，较晚提交的事务可能被跳过
-- OpenFGA 对象标识不含租户，主键相同时可能跨租户共享授权（`internal/authz/fgasync.go:26`）
-- 工作流的 `approverRole` 只保存，不校验（`internal/agent/workflow.go:519`）
+- 场景覆盖层可能丢失对象级密级标记（修复会话报告，`internal/objstore/scenario.go`）
+- 审批等待较久后，远程函数可能因没有用户令牌而无法回调查询（修复会话报告）
 
 ---
 
@@ -206,9 +229,9 @@
 
 | 交付项 | 验收标准 |
 | :--- | :--- |
-| 清零第四节全部缺陷 | 每项都有回归测试，且在修复前的代码上会失败；待复核项得出结论 |
+| 清零第四节全部缺陷（第 1 类已于 2026-12-18 完成） | 每项都有回归测试，且在修复前的代码上会失败；待复核项得出结论 |
 | 三个示例端到端可用 | 每个示例都有一条用例在 CI 中运行，覆盖数据接入、查询、动作、审批与写回；`enterprise-agent` 补齐视图、管道与评测 |
-| 测试覆盖补齐 | `iam`、`agent`、`media`、`pipeline`、`writeback`、`pkgbundle` 进入 CI 集成测试；4 套前端都在 CI 构建；控制台关键流程有自动化测试 |
+| 测试覆盖补齐（`agent`、`tenant` 已于 2026-12-18 加入） | `iam`、`media`、`pipeline`、`writeback`、`pkgbundle` 进入 CI 集成测试；4 套前端都在 CI 构建；控制台关键流程有自动化测试 |
 | 文档与实际一致 | 修正 `README.md` 中的过期说明，例如“源库只支持 PostgreSQL”和“尚缺 Kafka 消费者” |
 
 ### 门槛二：能交付运维
@@ -268,16 +291,16 @@
 | 里程碑 | 核心交付物 | 关键涉及模块 | 验收标志 | 复核结论 |
 | :--- | :--- | :--- | :--- | :--- |
 | **M1：底座闭环** | 1. `indexer -> edits.outbox` 统一变更流（含 `initialSync` 与 `before`）<br>2. `_edited_props` JSONB 属性级时间戳迁移与合并<br>3. `automate` 分片租约多副本、`previous`/`changed()`、`maxDepth=5` 防环<br>4. OpenSearch RRF 混合检索 + 发布期 Mapping 自动演进<br>5. TS/Py/Java SDK 与 GraphQL 补齐全文/语义检索、接口查询与强类型 `link.where` | `internal/objstore`<br>`internal/indexer`<br>`internal/automate`<br>`internal/search`<br>`internal/codegen`<br>`internal/graphqlgw` | 源表字段修改秒级触发 `fga-sync` 与边沿 Automate 规则；首次全量同步零误触发；互为因果的 Automate 规则在深度 5 准确熔断 | 成立。偏差：Kafka 位移提交可能丢数据；后台服务只处理默认租户 |
-| **M2：语义与治理** | 1. 两阶段作用域 SQL 权限下推（突破 1 万行限制）<br>2. `visibleToRelation` 动态属性解锁 + 防侧信道校验<br>3. 零拷贝虚拟 `[Log]` 动作日志对象类型与关联<br>4. `ObjectSet` JSON AST（`searchAround` / 并交差）+ 24h TTL 句柄<br>5. 按调用者裁剪的 SQL `Derived Properties`<br>6. `sharedProperties` + `UNION ALL` 版 `Interfaces v2` | `internal/spec`<br>`internal/authz`<br>`internal/objstore`<br>`internal/query`<br>`internal/codegen`<br>`internal/graphqlgw`<br>`internal/mcp` | 10 万+ 受保护对象表精确完成分组聚合不报 `422`；一次 `ObjectSet` 请求完成 3 跳集合透视；接口查询支持跨类型 `groupBy` 与全局排序 | 成立。偏差：后加的受限视图没有进入聚合与下推搜索；接口不支持继承 |
-| **M3：动效与多模态** | 1. CoW `Scenarios` 沙箱（Overlay 合并、写回拦截、检索修补、乐观锁提交与跨版本保护）<br>2. 独立只读 `FunctionType` + 声明式 Webhook 出网代理 + 内部统一强类型 OSDK<br>3. S3 `attachment` 两阶段绑定/孤儿回收 + 可插拔文本抽取向量化<br>4. 强类型 `struct` + PostGIS / WGS84 `geopoint` 空间查询<br>5. 纯 Go Kafka/Debezium CDC、MySQL、S3 Parquet 连接器 | `internal/action`<br>`internal/query`<br>`internal/attachment`<br>`runtimes/*`<br>`internal/indexer`<br>`internal/codegen`<br>`internal/graphqlgw`<br>`internal/mcp` | 沙箱内连续执行 3 个写回类 Action 不触发外部调用、聚合结果实时反映沙箱变更，Commit 时检测并发版本冲突并重放真实写回 | 成立。偏差：场景绕过审批；`runtime: go` 不可用 |
+| **M2：语义与治理** | 1. 两阶段作用域 SQL 权限下推（突破 1 万行限制）<br>2. `visibleToRelation` 动态属性解锁 + 防侧信道校验<br>3. 零拷贝虚拟 `[Log]` 动作日志对象类型与关联<br>4. `ObjectSet` JSON AST（`searchAround` / 并交差）+ 24h TTL 句柄<br>5. 按调用者裁剪的 SQL `Derived Properties`<br>6. `sharedProperties` + `UNION ALL` 版 `Interfaces v2` | `internal/spec`<br>`internal/authz`<br>`internal/objstore`<br>`internal/query`<br>`internal/codegen`<br>`internal/graphqlgw`<br>`internal/mcp` | 10 万+ 受保护对象表精确完成分组聚合不报 `422`；一次 `ObjectSet` 请求完成 3 跳集合透视；接口查询支持跨类型 `groupBy` 与全局排序 | 成立。受限视图漏执行已修复。偏差：接口不支持继承 |
+| **M3：动效与多模态** | 1. CoW `Scenarios` 沙箱（Overlay 合并、写回拦截、检索修补、乐观锁提交与跨版本保护）<br>2. 独立只读 `FunctionType` + 声明式 Webhook 出网代理 + 内部统一强类型 OSDK<br>3. S3 `attachment` 两阶段绑定/孤儿回收 + 可插拔文本抽取向量化<br>4. 强类型 `struct` + PostGIS / WGS84 `geopoint` 空间查询<br>5. 纯 Go Kafka/Debezium CDC、MySQL、S3 Parquet 连接器 | `internal/action`<br>`internal/query`<br>`internal/attachment`<br>`runtimes/*`<br>`internal/indexer`<br>`internal/codegen`<br>`internal/graphqlgw`<br>`internal/mcp` | 沙箱内连续执行 3 个写回类 Action 不触发外部调用、聚合结果实时反映沙箱变更，Commit 时检测并发版本冲突并重放真实写回 | 成立。场景绕过审批已修复。偏差：`runtime: go` 不可用 |
 | **M4：AIP 与工作台** | 1. MCP Scenario 多步提案工具流（`PENDING_APPROVAL` 异步工作台审批 + `commitNow` 汇总 Elicitation）<br>2. 确定性 Token 预算 `objects_context` 子图打包 API、SDK、GraphQL 与 MCP 工具<br>3. OMS 本体发现、版本 Diff/迁移校验与全栈运维健康聚合接口<br>4. 通用零代码元数据驱动控制台 `web/console` 四大运行时模块 | `internal/query`<br>`internal/mcp`<br>`internal/oms`<br>`internal/codegen`<br>`internal/graphqlgw`<br>`web/console` | 导入任意新 YAML 本体无需写一行前端代码即可在 `web/console` 浏览拓扑、360° 探索对象并审批 AI Agent 提交的多步 Scenario 提案 | 成立。偏差：健康状态有误导性初始值 |
 
 ### 企业级深化（Stage 1 → Stage 4）
 
 | 阶段 | 核心交付物 | 关键领域模块（领域语义命名） | 验收标志 | 复核结论 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Stage 1：生产交付与多租户安全底座** | 1. 修复 IAM `prompt=login` 演示登录跳转循环<br>2. 全栈对齐 `deploy/helm/ontology`（IAM/Workbench/Agent/4 前端/RustFS/Split-Horizon）<br>3. 控制面与数据面多租户隔离（`_org_id` + PostgreSQL RLS + `SET LOCAL app.current_org_id` + `tenantScope`）<br>4. 多维 Markings (CBAC) 强制交集（与 OpenFGA 严格 AND 叠加）及派生/附件/AI 上下文自动传播 | `internal/tenant`<br>`internal/authz`<br>`internal/iam`<br>`internal/objstore`<br>`internal/oms`<br>`internal/query`<br>`internal/action`<br>`deploy/helm/ontology` | 跨租户零越权（PG RLS 实测）；多维 Marking 交集及派生/Agent 自动传播通过；`helm lint`/`helm template` 全栈通过；IAM `prompt=login` 无循环 | 部分成立。“跨租户零越权”不成立（IAM 用户列表）；Helm 中 IAM 只监听本机 |
-| **Stage 2：治理闭环与运行时增强** | 1. OMS 编译期字段级 Data Lineage DAG（`GET /lineage`）与发布爆炸半径分析（`POST /diff/impact`）<br>2. 声明式 Data Health 质量检查（新鲜度/空值率/外键/唯一性）与告警流水<br>3. 常规 `ActionType` 原生多级人工审批流（`ApprovalPolicy`）与表单动态规则<br>4. `LinkType` 一等边属性（`joinTable.properties`）<br>5. 基于 `edits.outbox` + PG `LISTEN/NOTIFY` 的 Live ObjectSet SSE 实时订阅 | `internal/spec`<br>`internal/oms`<br>`internal/indexer`<br>`internal/action`<br>`internal/query`<br>`web/console` | 发布前准确输出破坏性变更影响面；质检准确捕获延迟与空值告警；高危 Action 自动挂起多级审批并通过后落盘/写回；边属性读写与 SSE 断线续传实测通过 | 部分成立。审批可自批、可经场景绕过；边属性不随数据源同步 |
+| **Stage 1：生产交付与多租户安全底座** | 1. 修复 IAM `prompt=login` 演示登录跳转循环<br>2. 全栈对齐 `deploy/helm/ontology`（IAM/Workbench/Agent/4 前端/RustFS/Split-Horizon）<br>3. 控制面与数据面多租户隔离（`_org_id` + PostgreSQL RLS + `SET LOCAL app.current_org_id` + `tenantScope`）<br>4. 多维 Markings (CBAC) 强制交集（与 OpenFGA 严格 AND 叠加）及派生/附件/AI 上下文自动传播 | `internal/tenant`<br>`internal/authz`<br>`internal/iam`<br>`internal/objstore`<br>`internal/oms`<br>`internal/query`<br>`internal/action`<br>`deploy/helm/ontology` | 跨租户零越权（PG RLS 实测）；多维 Marking 交集及派生/Agent 自动传播通过；`helm lint`/`helm template` 全栈通过；IAM `prompt=login` 无循环 | 部分成立。IAM 跨租户列出用户、Helm 中 IAM 只监听本机已修复。偏差：OpenFGA 标识不含租户，多租户仍为实验性 |
+| **Stage 2：治理闭环与运行时增强** | 1. OMS 编译期字段级 Data Lineage DAG（`GET /lineage`）与发布爆炸半径分析（`POST /diff/impact`）<br>2. 声明式 Data Health 质量检查（新鲜度/空值率/外键/唯一性）与告警流水<br>3. 常规 `ActionType` 原生多级人工审批流（`ApprovalPolicy`）与表单动态规则<br>4. `LinkType` 一等边属性（`joinTable.properties`）<br>5. 基于 `edits.outbox` + PG `LISTEN/NOTIFY` 的 Live ObjectSet SSE 实时订阅 | `internal/spec`<br>`internal/oms`<br>`internal/indexer`<br>`internal/action`<br>`internal/query`<br>`web/console` | 发布前准确输出破坏性变更影响面；质检准确捕获延迟与空值告警；高危 Action 自动挂起多级审批并通过后落盘/写回；边属性读写与 SSE 断线续传实测通过 | 部分成立。自批与场景绕过审批已修复。偏差：边属性不随数据源同步 |
 | **Stage 3：AIP 工程化与零拷贝联邦** | 1. 一等声明式 AI 函数 **AIP Logic**（`functionTypes(kind: llm)`，强类型 JSON Schema 输出 + 权限/Marking 继承）<br>2. **AIP Evals** 评测套件（`evals/*.yaml`、`ontoctl eval run` CLI 与控制台回归对比）<br>3. 按租户/用户/函数维度的 LLM Token 与费用配额账本（`429 AI_QUOTA_EXCEEDED`）<br>4. 零拷贝只读 **Virtual Tables**（PG/MySQL/REST）与外接 **`timeseries`** 联邦读取协议 | `internal/agent`<br>`internal/spec`<br>`internal/query`<br>`cmd/ontoctl`<br>`web/console` | `AIP Logic` 严格区分 `live`（无 Key 报 503）与 `replay`（CI 100% 确定性通过）；超配额精准阻断；Virtual Table 直查外部库与外接时序点位查询 E2E 通过 | 部分成立。界面默认 `replay`，评测回放不能发现提示词变化；时序聚合先截断 |
 | **Stage 4：混合建模、低代码视图与资产包** | 1. `web/console` **Model Studio**（OMS 草稿分支可视化编辑 + 实时编译诊断 + YAML/Git Patch 导出 + 合并激活）<br>2. 声明式 `views/*.yaml`（**Object Views** 360° 详情页 + **轻量化 Workshop** 变量联动渲染引擎）<br>3. **Ontology Package (`.ontopkg.tar.gz`)** 打包导出、参数绑定插槽与跨租户一键安装（Marketplace） | `internal/spec`<br>`internal/oms`<br>`cmd/ontoctl`<br>`web/console` | 草稿分支可视化改模型并导出标准 YAML；1 套示例视图迁移至纯声明式 `views/*.yaml` 完整运行；资产包跨新租户参数化一键安装成功 | 部分成立。Workshop 指标只算 50 行；资产包没有依赖管理 |
 
