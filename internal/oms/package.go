@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/pkgbundle"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
@@ -357,6 +358,10 @@ func (h *Handler) exportPackage(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	if p := principalFrom(r); !p.MayUseOntology(in.Ontology) { // a limited token has to name the ontology
+		httpx.WriteError(w, r, auth.OntologyNotAllowed(in.Ontology))
+		return
+	}
 	data, manifest, err := h.svc.ExportPackage(r.Context(), in, principalFrom(r).ID)
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -380,6 +385,10 @@ func (h *Handler) inspectPackage(w http.ResponseWriter, r *http.Request) {
 	}
 	if q := r.URL.Query().Get("targetOntology"); q != "" {
 		targetOnt = q
+	}
+	if p := principalFrom(r); !p.MayUseOntology(targetOnt) { // a limited token has to name the ontology
+		httpx.WriteError(w, r, auth.OntologyNotAllowed(targetOnt))
+		return
 	}
 	res, err := h.svc.InspectPackage(r.Context(), archiveBytes, targetOnt)
 	if err != nil {
@@ -430,6 +439,10 @@ func (h *Handler) installPackage(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, r, apperr.BadRequest("INVALID_ARCHIVE", "%v", err))
 			return
 		}
+	}
+	if p := principalFrom(r); !p.MayUseOntology(in.TargetOntology) { // a limited token has to name the ontology
+		httpx.WriteError(w, r, auth.OntologyNotAllowed(in.TargetOntology))
+		return
 	}
 	res, err := h.svc.InstallPackage(r.Context(), archiveBytes, in, principalFrom(r).ID)
 	if err != nil {

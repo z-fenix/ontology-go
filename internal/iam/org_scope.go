@@ -41,7 +41,7 @@ func (h *Handler) requirePlatformOrgAdmin(next http.HandlerFunc) http.HandlerFun
 func (h *Handler) listedOrg(w http.ResponseWriter, r *http.Request) (string, bool) {
 	cc := callerFrom(r.Context())
 	own, asked := cc.Identity.User.OrgID, strings.TrimSpace(r.URL.Query().Get("orgId"))
-	if own == platformOrgID && h.Svc.IsPlatformAdmin(r.Context(), cc.Identity) {
+	if own == platformOrgID && h.isAdmin(r.Context()) {
 		return asked, true
 	}
 	if asked != "" && asked != own {

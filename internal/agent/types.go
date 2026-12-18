@@ -75,6 +75,7 @@ type Caller struct {
 	Roles         []string
 	Clearance     string
 	Markings      []string
+	Ontologies    []string // the only ontologies the caller's token covers; nil means all
 	RawAuthHeader string
 	RawHeaders    http.Header
 }

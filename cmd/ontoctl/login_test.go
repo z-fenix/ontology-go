@@ -28,6 +28,8 @@ type fakeIdP struct {
 	pending   int
 	refreshes int
 	device    bool
+	offers    []string // published scopes
+	asked     string   // scopes of the last device authorization
 }
 
 func (p *fakeIdP) redirectURI() string {
@@ -53,7 +55,7 @@ func newFakeIdP(t *testing.T, device bool) *fakeIdP {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 		d := map[string]any{"issuer": p.srv.URL, "authorization_endpoint": p.srv.URL + "/authorize",
-			"token_endpoint": p.srv.URL + "/token"}
+			"token_endpoint": p.srv.URL + "/token", "scopes_supported": p.offers}
 		if p.device {
 			d["device_authorization_endpoint"] = p.srv.URL + "/device"
 		}
@@ -65,6 +67,9 @@ func newFakeIdP(t *testing.T, device bool) *fakeIdP {
 			http.Error(w, `{"error":"invalid_client"}`, http.StatusUnauthorized)
 			return
 		}
+		p.mu.Lock()
+		p.asked = r.Form.Get("scope")
+		p.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"device_code":"dc-1","user_code":"WDJB-MJHT","verification_uri":%q,"expires_in":600,"interval":1}`, p.srv.URL+"/activate")
 	})
@@ -160,6 +165,30 @@ func TestLoginDeviceFlow(t *testing.T) {
 	}
 	if _, err := run("whoami"); err == nil {
 		t.Error("whoami after logout must fail")
+	}
+}
+
+// The platform's own IAM refuses tokens without ontology scopes; other providers may refuse unknown scopes.
+func TestLoginAsksForTheOntologyScopesTheProviderOffers(t *testing.T) {
+	for _, tc := range []struct {
+		offers []string
+		flags  []string
+		want   string
+	}{
+		{nil, nil, "openid profile offline_access"},
+		{[]string{"openid", "ontology:read", "ontology:write", "iam:admin"}, nil, "openid profile offline_access ontology:read ontology:write"},
+		{[]string{"ontology:read", "ontology:write"}, []string{"--scopes", "openid ontology:read"}, "openid ontology:read"},
+	} {
+		isolate(t)
+		t.Setenv("ONTO_CLI_SCOPES", "")
+		idp := newFakeIdP(t, true)
+		idp.offers = tc.offers
+		if out, err := run(append([]string{"login", "--issuer", idp.srv.URL, "--client-id", "ontoctl", "--timeout", "20s"}, tc.flags...)...); err != nil {
+			t.Fatalf("login: %v\n%s", err, out)
+		}
+		if idp.asked != tc.want {
+			t.Errorf("provider offering %v, flags %v: asked for %q, want %q", tc.offers, tc.flags, idp.asked, tc.want)
+		}
 	}
 }
 

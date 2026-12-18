@@ -237,6 +237,9 @@ func (rt *Runtime) StartWorkflowRun(
 	if rt.Workflows == nil {
 		return nil, errors.New("workflow store is not configured")
 	}
+	if err := caller.mayUse(def.Ontology); err != nil {
+		return nil, err
+	}
 	if _, err := ValidateWorkflowDAG(def); err != nil {
 		return nil, err
 	}
@@ -1019,12 +1022,15 @@ func truncateString(s string, max int) string {
 // HTTP Handlers mounted under /api/v1/agent/workflows*
 // ============================================================================
 
-func (h *Handler) listWorkflowDefs(w http.ResponseWriter, r *http.Request, _ Caller) {
+func (h *Handler) listWorkflowDefs(w http.ResponseWriter, r *http.Request, caller Caller) {
 	if h.Runtime.Workflows == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"workflows": []WorkflowDef{}})
 		return
 	}
-	ont := strings.TrimSpace(r.URL.Query().Get("ontology"))
+	ont, ok := h.listedOntology(w, r, caller)
+	if !ok {
+		return
+	}
 	list, err := h.Runtime.Workflows.ListWorkflowDefs(r.Context(), ont)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "WORKFLOW_LIST_FAILED", "message": err.Error()})
@@ -1069,7 +1075,7 @@ func (h *Handler) upsertWorkflowDef(w http.ResponseWriter, r *http.Request, call
 	writeJSON(w, http.StatusOK, saved)
 }
 
-func (h *Handler) getWorkflowDef(w http.ResponseWriter, r *http.Request, _ Caller) {
+func (h *Handler) getWorkflowDef(w http.ResponseWriter, r *http.Request, caller Caller) {
 	if h.Runtime.Workflows == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"errorCode": "WORKFLOWS_UNAVAILABLE", "message": "workflow store unavailable"})
 		return
@@ -1083,6 +1089,9 @@ func (h *Handler) getWorkflowDef(w http.ResponseWriter, r *http.Request, _ Calle
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "WORKFLOW_GET_FAILED", "message": err.Error()})
 		return
 	}
+	if writeDenied(w, caller.mayUse(def.Ontology), "") {
+		return
+	}
 	writeJSON(w, http.StatusOK, def)
 }
 
@@ -1094,7 +1103,7 @@ func (h *Handler) deleteWorkflowDef(w http.ResponseWriter, r *http.Request, call
 	id := chi.URLParam(r, "id")
 	def, err := h.Runtime.Workflows.GetWorkflowDef(r.Context(), id)
 	if err == nil {
-		if writeDenied(w, h.Runtime.requireEditor(caller, def.CreatedBy, "workflow "+def.APIName), "FORBIDDEN") {
+		if writeDenied(w, errors.Join(caller.mayUse(def.Ontology), h.Runtime.requireEditor(caller, def.CreatedBy, "workflow "+def.APIName)), "FORBIDDEN") {
 			return
 		}
 		err = h.Runtime.Workflows.DeleteWorkflowDef(r.Context(), def.ID)
@@ -1137,6 +1146,9 @@ func (h *Handler) runWorkflowDef(w http.ResponseWriter, r *http.Request, caller 
 		mode = strings.TrimSpace(r.Header.Get(HeaderProviderMode))
 	}
 	run, err := h.Runtime.StartWorkflowRun(r.Context(), caller, def, in.Inputs, mode)
+	if writeDenied(w, err, "FORBIDDEN") {
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "WORKFLOW_RUN_FAILED", "message": err.Error()})
 		return
@@ -1149,7 +1161,10 @@ func (h *Handler) listWorkflowRuns(w http.ResponseWriter, r *http.Request, calle
 		writeJSON(w, http.StatusOK, map[string]any{"runs": []WorkflowRun{}})
 		return
 	}
-	ont := strings.TrimSpace(r.URL.Query().Get("ontology"))
+	ont, ok := h.listedOntology(w, r, caller)
+	if !ok {
+		return
+	}
 	wfID := strings.TrimSpace(r.URL.Query().Get("workflowId"))
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))

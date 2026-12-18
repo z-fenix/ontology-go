@@ -339,7 +339,7 @@ func (h *Handler) handleListMarkings(w http.ResponseWriter, r *http.Request) {
 	if orgID == "" {
 		orgID = "default"
 	}
-	if orgID != cc.Identity.User.OrgID && !(h.Svc.IsPlatformAdmin(r.Context(), cc.Identity) && administersOrg(cc, orgID)) {
+	if orgID != cc.Identity.User.OrgID && !(h.isAdmin(r.Context()) && administersOrg(cc, orgID)) {
 		writeErr(w, http.StatusForbidden, "OUTSIDE_ORGANIZATION", "markings of another organization are not visible")
 		return
 	}

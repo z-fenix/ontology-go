@@ -38,8 +38,11 @@ func (h *Handler) executeLogic(w http.ResponseWriter, r *http.Request, caller Ca
 	writeJSON(w, http.StatusOK, res)
 }
 
-func (h *Handler) listEvalSuites(w http.ResponseWriter, r *http.Request, _ Caller) {
-	ont := strings.TrimSpace(r.URL.Query().Get("ontology"))
+func (h *Handler) listEvalSuites(w http.ResponseWriter, r *http.Request, caller Caller) {
+	ont, ok := h.listedOntology(w, r, caller)
+	if !ok {
+		return
+	}
 	var stored []EvalSuite
 	if h.Runtime.Evals != nil {
 		var err error
@@ -171,6 +174,9 @@ func (h *Handler) runEvalSuite(w http.ResponseWriter, r *http.Request, caller Ca
 		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "EVAL_SUITE_NOT_FOUND", "message": "requested eval suite not found"})
 		return
 	}
+	if writeDenied(w, caller.mayUse(suite.Ontology), "") {
+		return
+	}
 	mode := body.ProviderMode
 	if mode == "" {
 		mode = strings.TrimSpace(r.Header.Get(HeaderProviderMode))
@@ -190,8 +196,11 @@ func (h *Handler) runEvalSuite(w http.ResponseWriter, r *http.Request, caller Ca
 	writeJSON(w, http.StatusOK, run)
 }
 
-func (h *Handler) listEvalRuns(w http.ResponseWriter, r *http.Request, _ Caller) {
-	ont := strings.TrimSpace(r.URL.Query().Get("ontology"))
+func (h *Handler) listEvalRuns(w http.ResponseWriter, r *http.Request, caller Caller) {
+	ont, ok := h.listedOntology(w, r, caller)
+	if !ok {
+		return
+	}
 	suiteName := strings.TrimSpace(r.URL.Query().Get("suite"))
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	runs, err := h.Runtime.Evals.ListRuns(r.Context(), ont, suiteName, limit)

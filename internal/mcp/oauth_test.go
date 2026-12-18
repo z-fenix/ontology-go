@@ -377,3 +377,19 @@ func TestResourceURIs(t *testing.T) {
 		t.Errorf("challenge = %s", ch)
 	}
 }
+
+type limitedAuth []string
+
+func (l limitedAuth) Authenticate(*http.Request) (auth.Principal, error) {
+	return auth.Principal{ID: "alice", Kind: auth.KindUser, Scopes: []string{"ontology.read"}, AllowedOntologies: l}, nil
+}
+
+func TestTokensOfOtherOntologiesAreRefused(t *testing.T) {
+	s, url := oauthServer(t, nil, (&fakeBackend{}).handler())
+	for ont, want := range map[string]int{"mro": http.StatusOK, "supply_chain": http.StatusForbidden} {
+		s.Auth = limitedAuth{ont}
+		if out := post(t, url, "tools/list", nil, nil); out.Status != want {
+			t.Errorf("token limited to %s: %d, want %d", ont, out.Status, want)
+		}
+	}
+}

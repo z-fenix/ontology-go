@@ -55,6 +55,32 @@ func (c Caller) person() string {
 	return c.ID
 }
 
+// mayUse refuses an ontology that the caller's token does not cover.
+func (c Caller) mayUse(ontology string) error {
+	if c.Ontologies == nil || slices.Contains(c.Ontologies, ontology) {
+		return nil
+	}
+	return &accessError{Code: "ONTOLOGY_NOT_ALLOWED", Message: fmt.Sprintf("this token may not be used for ontology %q", ontology)}
+}
+
+// listedOntology returns the ontology a list request asks for ("" for all). A token limited to some ontologies
+// never lists others: without the parameter it gets its only one, or has to choose.
+func (h *Handler) listedOntology(w http.ResponseWriter, r *http.Request, c Caller) (string, bool) {
+	ont := strings.TrimSpace(r.URL.Query().Get("ontology"))
+	if ont == "" && len(c.Ontologies) == 1 {
+		ont = c.Ontologies[0]
+	}
+	if ont == "" && c.Ontologies != nil {
+		writeDenied(w, &accessError{Status: http.StatusBadRequest, Code: "ONTOLOGY_REQUIRED",
+			Message: fmt.Sprintf("this token is limited to the ontologies %v: name one with ?ontology=", c.Ontologies)}, "")
+		return "", false
+	}
+	if ont != "" && writeDenied(w, c.mayUse(ont), "") {
+		return "", false
+	}
+	return ont, true
+}
+
 func (c Caller) hasAnyGroup(groups ...string) bool { return slices.ContainsFunc(groups, c.HasGroup) }
 
 // isAny reports whether the caller, or the user it acts for, is one of ids.
@@ -94,6 +120,9 @@ func (rt *Runtime) readSession(c Caller, sess *Session) error {
 	if sess.ActorID != c.ID && !c.hasAnyGroup("auditors", "approvers", "sys_admin") {
 		return forbidden("cannot read another user's session")
 	}
+	if err := c.mayUse(sess.Ontology); err != nil {
+		return err
+	}
 	if !authz.SatisfiesMarkings(c.Markings, sess.Markings) {
 		return &accessError{Code: "MARKING_REQUIRED", Message: "session contains CBAC markings not held by caller"}
 	}
@@ -105,6 +134,9 @@ func (rt *Runtime) readSession(c Caller, sess *Session) error {
 func (rt *Runtime) ownSession(c Caller, sess *Session) error {
 	if sess.ActorID != c.ID {
 		return forbidden("session belongs to %s", sess.ActorID)
+	}
+	if err := c.mayUse(sess.Ontology); err != nil {
+		return err
 	}
 	if !authz.SatisfiesMarkings(c.Markings, sess.Markings) {
 		return &accessError{Code: "MARKING_REQUIRED", Message: fmt.Sprintf("session requires CBAC markings %v", authz.MissingMarkings(c.Markings, sess.Markings))}
@@ -134,6 +166,9 @@ func (h *Handler) withSession(w http.ResponseWriter, r *http.Request, id string,
 // confirmation and belongs to the session owner alone. Every other request needs somebody in the role who is
 // not the requester; the requester may only withdraw it.
 func authorizeDecision(app *Approval, sess *Session, decider Caller, approve bool) error {
+	if err := decider.mayUse(sess.Ontology); err != nil {
+		return err
+	}
 	if app.RequiredApproverRole == "" {
 		if decider.ID != sess.ActorID {
 			return forbidden("approval %s is a confirmation only %s can give", app.ApprovalID, sess.ActorID)
@@ -211,6 +246,9 @@ var errWorkflowChanged = &accessError{Status: http.StatusConflict, Code: "WORKFL
 // in that role who did not start the run; whoever started it may only withdraw. Without a role the step is a
 // confirmation by whoever started the run, or by an administrator.
 func (rt *Runtime) authorizeCheckpoint(c Caller, run *WorkflowRun, def *WorkflowDef, role string, approve, overrides bool) error {
+	if err := c.mayUse(run.Ontology); err != nil {
+		return err
+	}
 	starter := c.isAny(run.TriggeredBy)
 	switch {
 	case role == "" && !starter && !rt.isAdmin(c):
@@ -234,6 +272,9 @@ func (rt *Runtime) authorizeRetry(c Caller, run *WorkflowRun, def *WorkflowDef, 
 	if !c.isAny(run.TriggeredBy) {
 		return forbidden("only %s, who started run %s, can retry it", run.TriggeredBy, run.ID)
 	}
+	if err := c.mayUse(run.Ontology); err != nil {
+		return err
+	}
 	for _, st := range run.NodeStates {
 		out, _ := st.Output.(map[string]any)
 		if st.Kind != WFNodeHumanApproval || strArg(out, "approverRole") == "" || st.Status != "SUCCEEDED" {
@@ -252,6 +293,9 @@ func (rt *Runtime) authorizeRetry(c Caller, run *WorkflowRun, def *WorkflowDef, 
 // canSeeRun tells who may read a run and its data: whoever started it, the approvers of its steps, auditors and
 // administrators.
 func (rt *Runtime) canSeeRun(c Caller, run *WorkflowRun) bool {
+	if c.mayUse(run.Ontology) != nil {
+		return false
+	}
 	if c.isAny(run.TriggeredBy) || c.hasAnyGroup("auditors") || rt.isAdmin(c) {
 		return true
 	}
@@ -269,6 +313,9 @@ func (rt *Runtime) canSeeRun(c Caller, run *WorkflowRun) bool {
 
 // editableWorkflow returns the stored workflow that saving def would replace, if caller may replace it.
 func (rt *Runtime) editableWorkflow(ctx context.Context, c Caller, def *WorkflowDef) (*WorkflowDef, error) {
+	if err := c.mayUse(def.Ontology); err != nil {
+		return nil, err
+	}
 	list, err := rt.Workflows.ListWorkflowDefs(ctx, "")
 	if err != nil {
 		return nil, err
@@ -276,7 +323,7 @@ func (rt *Runtime) editableWorkflow(ctx context.Context, c Caller, def *Workflow
 	var found *WorkflowDef
 	for i := range list {
 		if d := &list[i]; (def.ID != "" && d.ID == def.ID) || (d.Ontology == def.Ontology && d.APIName == def.APIName) {
-			if err := rt.requireEditor(c, d.CreatedBy, "workflow "+d.APIName); err != nil {
+			if err := errors.Join(c.mayUse(d.Ontology), rt.requireEditor(c, d.CreatedBy, "workflow "+d.APIName)); err != nil {
 				return nil, err
 			}
 			found = d
@@ -287,6 +334,9 @@ func (rt *Runtime) editableWorkflow(ctx context.Context, c Caller, def *Workflow
 
 // editableSuite is editableWorkflow for evaluation suites.
 func (rt *Runtime) editableSuite(ctx context.Context, c Caller, suite *EvalSuite) (*EvalSuite, error) {
+	if err := c.mayUse(suite.Ontology); err != nil {
+		return nil, err
+	}
 	list, err := rt.Evals.ListSuites(ctx, "")
 	if err != nil {
 		return nil, err
@@ -294,7 +344,7 @@ func (rt *Runtime) editableSuite(ctx context.Context, c Caller, suite *EvalSuite
 	var found *EvalSuite
 	for i := range list {
 		if s := &list[i]; (suite.ID != "" && s.ID == suite.ID) || (s.Ontology == suite.Ontology && s.Name == suite.Name) {
-			if err := rt.requireEditor(c, s.CreatedBy, "evaluation suite "+s.Name); err != nil {
+			if err := errors.Join(c.mayUse(s.Ontology), rt.requireEditor(c, s.CreatedBy, "evaluation suite "+s.Name)); err != nil {
 				return nil, err
 			}
 			found = s

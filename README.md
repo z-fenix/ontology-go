@@ -905,7 +905,7 @@ ontoctl logout
 - **两种流程**：`--flow device`（RFC 8628 设备授权：在任意设备上打开显示的地址并输入代码）和 `--flow browser`（授权码 + PKCE，重定向到 `http://127.0.0.1:<端口>/callback`，客户端要登记这个回调）。默认 `auto`：身份提供方支持设备流程就用它，否则用浏览器。
 - **令牌存储**：存到用户配置目录下的 `ontoctl/credentials.json`（权限 0600，`ONTOCTL_CONFIG_DIR` 可改位置），按 `--profile`（或 `ONTOCTL_PROFILE`，默认 `default`）分开保存；过期时用 refresh token 自动刷新。
 - **自动带令牌**：`publish`、`diff --against-server`、`fga init` 自动带上令牌；`ONTO_TOKEN` 仍然优先，`fga init` 优先用 `ONTO_FGA_TOKEN`（OpenFGA 预共享密钥）。
-- **参数默认值**：`--issuer`、`--client-id`、`--scopes`、`--audience` 的默认值来自 `ONTO_OIDC_ISSUER`、`ONTO_CLI_CLIENT_ID`（默认 `ontoctl`）、`ONTO_CLI_SCOPES`（默认 `openid profile offline_access`）、`ONTO_CLI_AUDIENCE`。需要 `audience` 参数才能签发 API 令牌的身份提供方（如 Auth0）要设后者。
+- **参数默认值**：`--issuer`、`--client-id`、`--scopes`、`--audience` 的默认值来自 `ONTO_OIDC_ISSUER`、`ONTO_CLI_CLIENT_ID`（默认 `ontoctl`）、`ONTO_CLI_SCOPES`（默认 `openid profile offline_access`；身份提供方公布了 `ontology:read`、`ontology:write` 时自动加上，内置 IAM 必须有这两个 scope）、`ONTO_CLI_AUDIENCE`。需要 `audience` 参数才能签发 API 令牌的身份提供方（如 Auth0）要设后者。
 - issuer 必须是 https；只有 localhost 或设置了 `ONTO_OIDC_ALLOW_HTTP=true` 时才允许 http。
 
 ### `ontoctl diff --against-server`

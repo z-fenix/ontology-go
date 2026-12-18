@@ -278,9 +278,8 @@ func (h *Handler) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 
 func (h *Handler) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return h.requireAuth(func(w http.ResponseWriter, r *http.Request) {
-		cc := callerFrom(r.Context())
-		if !h.Svc.IsPlatformAdmin(r.Context(), cc.Identity) {
-			writeErr(w, http.StatusForbidden, "IAM_ADMIN_REQUIRED", "platform admin role or OpenFGA organization#admin / resource:iam_admin#grant required")
+		if !h.isAdmin(r.Context()) {
+			writeErr(w, http.StatusForbidden, "IAM_ADMIN_REQUIRED", "platform admin role or OpenFGA organization#admin / resource:iam_admin#grant required, and the scope iam:admin for tokens")
 			return
 		}
 		next(w, r)
@@ -532,7 +531,7 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return
 	}
-	isAdmin := h.Svc.IsPlatformAdmin(r.Context(), cc.Identity)
+	isAdmin := h.isAdmin(r.Context())
 	org, _ := h.Svc.Store.GetOrganization(r.Context(), cc.Identity.User.OrgID)
 	if !isAdmin && !h.Svc.demoLoginAllowed(org) {
 		writeErr(w, http.StatusForbidden, "IMPERSONATION_DENIED", "only platform_admin (or demo-mode organizations) may switch identity")
@@ -658,7 +657,7 @@ func (h *Handler) handleCheckPermission(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	user := req.User
-	if user == "" || !h.Svc.IsPlatformAdmin(r.Context(), cc.Identity) {
+	if user == "" || !h.isAdmin(r.Context()) {
 		user = "user:" + cc.Identity.User.Username
 	}
 	allowed, err := h.Svc.FGA.Check(r.Context(), user, req.Relation, req.Object)
@@ -720,7 +719,7 @@ func (h *Handler) handleRevokeMySession(w http.ResponseWriter, r *http.Request) 
 	cc := callerFrom(r.Context())
 	sid := chi.URLParam(r, "sessionId")
 	sess, err := h.Svc.Store.GetSession(r.Context(), sid)
-	if err != nil || (sess.UserID != cc.Identity.User.ID && !(h.Svc.IsPlatformAdmin(r.Context(), cc.Identity) && administersOrg(cc, sess.OrgID))) {
+	if err != nil || (sess.UserID != cc.Identity.User.ID && !(h.isAdmin(r.Context()) && administersOrg(cc, sess.OrgID))) {
 		writeErr(w, http.StatusNotFound, "SESSION_NOT_FOUND", "session not found")
 		return
 	}
@@ -755,6 +754,9 @@ func (h *Handler) handleCreateMyPAT(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Scopes) == 0 {
 		req.Scopes = []string{"ontology:read", "ontology:write"}
+	}
+	if !cc.mayGrant(w, req.Scopes) {
+		return
 	}
 	raw, prefix, hash := GeneratePAT()
 	var exp *time.Time
@@ -791,7 +793,7 @@ func (h *Handler) handleRevokeMyPAT(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	if !owned && !h.Svc.IsPlatformAdmin(r.Context(), cc.Identity) {
+	if !owned { // administrators use /pats/{id}, which checks the organization
 		writeErr(w, http.StatusNotFound, "PAT_NOT_FOUND", "personal access token not found")
 		return
 	}
@@ -817,6 +819,9 @@ func (h *Handler) handleDeviceDecision(w http.ResponseWriter, r *http.Request) {
 	dc, err := h.Svc.Store.GetDeviceCodeByUserCode(r.Context(), req.UserCode)
 	if err != nil || dc.Status != "PENDING" || time.Now().After(dc.ExpiresAt) {
 		writeErr(w, http.StatusBadRequest, "INVALID_USER_CODE", "device code invalid or expired")
+		return
+	}
+	if req.Approve && !cc.mayGrant(w, dc.Scopes) {
 		return
 	}
 	dc.UserID = cc.Identity.User.ID
@@ -1024,7 +1029,7 @@ func (h *Handler) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	admin := h.Svc.IsPlatformAdmin(r.Context(), callerFrom(r.Context()).Identity)
+	admin := h.isAdmin(r.Context())
 	users, err := h.Svc.Store.ListUsers(r.Context(), orgID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
@@ -1286,7 +1291,7 @@ func (h *Handler) handleListRoles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	assigns := []RoleAssignment{}
-	if h.Svc.IsPlatformAdmin(r.Context(), callerFrom(r.Context()).Identity) {
+	if h.isAdmin(r.Context()) {
 		listed := map[string]bool{}
 		for _, role := range roles {
 			listed[role.ID] = true

@@ -504,7 +504,8 @@ type TokenResponse struct {
 type IssueOptions struct {
 	ClientID       string
 	Audiences      []string
-	Scopes         []string
+	Scopes         []string // all scopes of the application when empty
+	Ontologies     []string // limits the token further than its application does; nil means no further limit
 	Nonce          string
 	ActSub         string // RFC 8693 delegation: acting agent/service sub
 	ImpersonatorID string
@@ -553,6 +554,9 @@ func (s *Service) IssueTokens(ctx context.Context, res *ResolvedIdentity, opts I
 		}
 	}
 	scopes := opts.Scopes
+	if len(scopes) == 0 && app != nil {
+		scopes = app.AllowedScopes
+	}
 	if len(scopes) == 0 {
 		scopes = []string{"openid", "profile", "email", "groups", "ontology:read", "ontology:write"}
 	}
@@ -587,8 +591,12 @@ func (s *Service) IssueTokens(ctx context.Context, res *ResolvedIdentity, opts I
 	if opts.ImpersonatorID != "" {
 		claims["impersonated_by"] = opts.ImpersonatorID
 	}
+	ontologies := opts.Ontologies
 	if app != nil && len(app.AllowedOntologies) > 0 {
-		claims["allowed_ontologies"] = app.AllowedOntologies
+		ontologies = narrowOntologies(app.AllowedOntologies, ontologies)
+	}
+	if ontologies != nil {
+		claims["allowed_ontologies"] = ontologies
 	}
 
 	accessJWT, err := SignJWT(sk, signer, claims)
@@ -1231,20 +1239,19 @@ func (s *Service) SeedDefaults(ctx context.Context, demoPassword string) error {
 	mcpSecretHash, _ := HashPassword(publishedAgentClientSecret)
 	apps := []Application{
 		{
-			ClientID:          "ontology-console",
-			OrgID:             "default",
-			Name:              "ontology-console",
-			DisplayName:       "Foundry 本体控制台 (:5174)",
-			Description:       "平台级本体设计器、AIP Agent Studio、运行时监控与统一 IAM 管理后台",
-			ClientType:        "PUBLIC",
-			RedirectURIs:      []string{"http://127.0.0.1:5174/auth/callback", "http://localhost:5174/auth/callback", "http://127.0.0.1:5174/"},
-			PostLogoutURIs:    []string{"http://127.0.0.1:5174/", "http://localhost:5174/"},
-			GrantTypes:        []string{"authorization_code", "refresh_token"},
-			AllowedScopes:     []string{"openid", "profile", "email", "groups", "offline_access", "ontology:read", "ontology:write", "iam:admin"},
-			AllowedOntologies: []string{"mro", "supply_chain", "enterprise_agent"},
-			HomepageURL:       "http://127.0.0.1:5174/",
-			RequirePKCE:       true,
-			Enabled:           true,
+			ClientID:       "ontology-console",
+			OrgID:          "default",
+			Name:           "ontology-console",
+			DisplayName:    "Foundry 本体控制台 (:5174)",
+			Description:    "平台级本体设计器、AIP Agent Studio、运行时监控与统一 IAM 管理后台",
+			ClientType:     "PUBLIC",
+			RedirectURIs:   []string{"http://127.0.0.1:5174/auth/callback", "http://localhost:5174/auth/callback", "http://127.0.0.1:5174/"},
+			PostLogoutURIs: []string{"http://127.0.0.1:5174/", "http://localhost:5174/"},
+			GrantTypes:     []string{"authorization_code", "refresh_token"},
+			AllowedScopes:  []string{"openid", "profile", "email", "groups", "offline_access", "ontology:read", "ontology:write", "iam:admin"},
+			HomepageURL:    "http://127.0.0.1:5174/",
+			RequirePKCE:    true,
+			Enabled:        true,
 		},
 		{
 			ClientID:          "enterprise-workbench",
@@ -1295,32 +1302,30 @@ func (s *Service) SeedDefaults(ctx context.Context, demoPassword string) error {
 			Enabled:           true,
 		},
 		{
-			ClientID:          "ontology-cli",
-			OrgID:             "default",
-			Name:              "ontology-cli",
-			DisplayName:       "ontoctl & onto-agent CLI",
-			Description:       "支持 RFC 8628 Device Flow 浏览器授权登录与 PAT 的命令行工具客户端",
-			ClientType:        "PUBLIC",
-			RedirectURIs:      []string{},
-			GrantTypes:        []string{"urn:ietf:params:oauth:grant-type:device_code", "refresh_token", "password"},
-			AllowedScopes:     []string{"openid", "profile", "email", "groups", "offline_access", "ontology:read", "ontology:write", "iam:admin"},
-			AllowedOntologies: []string{"mro", "supply_chain", "enterprise_agent"},
-			RequirePKCE:       false,
-			Enabled:           true,
+			ClientID:      "ontology-cli",
+			OrgID:         "default",
+			Name:          "ontology-cli",
+			DisplayName:   "ontoctl & onto-agent CLI",
+			Description:   "支持 RFC 8628 Device Flow 浏览器授权登录与 PAT 的命令行工具客户端",
+			ClientType:    "PUBLIC",
+			RedirectURIs:  []string{},
+			GrantTypes:    []string{"urn:ietf:params:oauth:grant-type:device_code", "refresh_token", "password"},
+			AllowedScopes: []string{"openid", "profile", "email", "groups", "offline_access", "ontology:read", "ontology:write", "iam:admin"},
+			RequirePKCE:   false,
+			Enabled:       true,
 		},
 		{
-			ClientID:          "ontology-agent-delegator",
-			OrgID:             "default",
-			Name:              "ontology-agent-delegator",
-			DisplayName:       "AI Agent & MCP 委托客户端 (RFC 8693)",
-			Description:       "用于 MCP Server 与 AI Agent 执行 RFC 8693 Token Exchange 签发 act.sub 委托令牌",
-			ClientType:        "AGENT",
-			ClientSecretHash:  mcpSecretHash,
-			GrantTypes:        []string{"client_credentials", "urn:ietf:params:oauth:grant-type:token-exchange"},
-			AllowedScopes:     []string{"ontology:read", "ontology:write", "mcp:read", "mcp:write", "agent:execute"},
-			AllowedOntologies: []string{"mro", "supply_chain", "enterprise_agent"},
-			RequirePKCE:       false,
-			Enabled:           true,
+			ClientID:         "ontology-agent-delegator",
+			OrgID:            "default",
+			Name:             "ontology-agent-delegator",
+			DisplayName:      "AI Agent & MCP 委托客户端 (RFC 8693)",
+			Description:      "用于 MCP Server 与 AI Agent 执行 RFC 8693 Token Exchange 签发 act.sub 委托令牌",
+			ClientType:       "AGENT",
+			ClientSecretHash: mcpSecretHash,
+			GrantTypes:       []string{"client_credentials", "urn:ietf:params:oauth:grant-type:token-exchange"},
+			AllowedScopes:    []string{"ontology:read", "ontology:write", "mcp:read", "mcp:write", "agent:execute"},
+			RequirePKCE:      false,
+			Enabled:          true,
 		},
 	}
 	for i := range apps {

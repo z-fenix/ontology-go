@@ -276,7 +276,7 @@ func TestRFC8693DelegationDeviceFlowMFAPATAndSCIM(t *testing.T) {
 	}
 
 	// 2. RFC 8628 Device Flow
-	devResp, err := http.PostForm(srv.URL+"/oauth/device_authorization", url.Values{"client_id": {"ontology-cli"}})
+	devResp, err := http.PostForm(srv.URL+"/oauth/device_authorization", url.Values{"client_id": {"ontology-cli"}, "scope": {"openid ontology:read"}})
 	if err != nil || devResp.StatusCode != http.StatusOK {
 		t.Fatalf("device auth = %d err=%v", devResp.StatusCode, err)
 	}

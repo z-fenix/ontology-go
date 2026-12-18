@@ -214,6 +214,9 @@ func (rt *Runtime) CreateSession(ctx context.Context, caller Caller, in CreateSe
 	if in.Ontology == "" {
 		in.Ontology = "enterprise_agent"
 	}
+	if err := caller.mayUse(in.Ontology); err != nil {
+		return nil, err
+	}
 	if in.Surface == "" {
 		in.Surface = SurfaceWebConsole
 	}

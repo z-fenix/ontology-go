@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -234,6 +235,8 @@ func (h *Handler) listOntologies(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	p := principalFrom(r)
+	list = slices.DeleteFunc(list, func(o OntologySummary) bool { return !p.MayUseOntology(o.APIName) })
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ontologies": list})
 }
 

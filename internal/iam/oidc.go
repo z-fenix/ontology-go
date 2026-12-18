@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -334,7 +335,7 @@ func (h *Handler) grantTokenExchange(w http.ResponseWriter, r *http.Request, par
 		writeOAuthErr(w, http.StatusBadRequest, "invalid_request", "subject_token is required")
 		return
 	}
-	_, subjectRes, err := h.Svc.VerifyToken(r.Context(), subjectToken)
+	subject, subjectRes, err := h.Svc.VerifyToken(r.Context(), subjectToken)
 	if err != nil {
 		writeOAuthErr(w, http.StatusBadRequest, "invalid_grant", "invalid subject_token: "+err.Error())
 		return
@@ -347,12 +348,18 @@ func (h *Handler) grantTokenExchange(w http.ResponseWriter, r *http.Request, par
 	if resURI := strings.TrimSpace(params.Get("resource")); resURI != "" && !containsStr(auds, resURI) {
 		auds = append(auds, resURI)
 	}
-	scopes := filterScopes(strings.Fields(params.Get("scope")), app.AllowedScopes)
+	// Delegation never adds rights: the new token gets no scope and no ontology the subject token lacks.
+	scopes := narrowScopes(filterScopes(strings.Fields(params.Get("scope")), app.AllowedScopes), scopesOf(subject))
+	if len(scopes) == 0 || !slices.ContainsFunc(scopes, func(s string) bool { return s != "openid" }) {
+		writeOAuthErr(w, http.StatusBadRequest, "invalid_scope", "the subject token has none of the requested scopes")
+		return
+	}
 	tok, err := h.Svc.IssueTokens(r.Context(), subjectRes, IssueOptions{
-		ClientID:  app.ClientID,
-		Audiences: auds,
-		Scopes:    scopes,
-		ActSub:    actSub,
+		ClientID:   app.ClientID,
+		Audiences:  auds,
+		Scopes:     scopes,
+		Ontologies: tokenOntologies(subject),
+		ActSub:     actSub,
 	})
 	if err != nil {
 		writeOAuthErr(w, http.StatusInternalServerError, "server_error", err.Error())

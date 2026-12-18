@@ -978,6 +978,9 @@ func (rt *Runtime) ExecuteAutonomousTask(ctx context.Context, caller Caller, req
 	if ontName == "" {
 		ontName = "mro"
 	}
+	if err := caller.mayUse(ontName); err != nil {
+		return nil, err
+	}
 	guardrail := strings.ToUpper(strings.TrimSpace(req.GuardrailMode))
 	prompt := strings.TrimSpace(req.Prompt)
 	triggerKind := strings.ToUpper(strings.TrimSpace(req.TriggerKind))

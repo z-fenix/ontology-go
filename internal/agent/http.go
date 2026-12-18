@@ -15,6 +15,7 @@ import (
 
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -102,6 +103,10 @@ func (h *Handler) requireAuth(fn authedHandler) http.HandlerFunc {
 		if h.Auth != nil {
 			p, err := h.Auth.Authenticate(r)
 			if err != nil {
+				if ae := apperr.As(err); ae.HTTPStatus == http.StatusForbidden { // signed in, but the token does not cover this
+					writeJSON(w, ae.HTTPStatus, map[string]any{"errorCode": ae.Code, "message": ae.Message})
+					return
+				}
 				writeJSON(w, http.StatusUnauthorized, map[string]any{"errorCode": "UNAUTHENTICATED", "message": "authentication required"})
 				return
 			}
@@ -114,6 +119,7 @@ func (h *Handler) requireAuth(fn authedHandler) http.HandlerFunc {
 				Roles:         p.Roles,
 				Clearance:     p.Clearance,
 				Markings:      p.Markings,
+				Ontologies:    p.AllowedOntologies,
 				RawAuthHeader: r.Header.Get("Authorization"),
 				RawHeaders:    r.Header.Clone(),
 			}
@@ -147,7 +153,10 @@ func (h *Handler) requireAuth(fn authedHandler) http.HandlerFunc {
 }
 
 func (h *Handler) capabilities(w http.ResponseWriter, r *http.Request, caller Caller) {
-	ont := r.URL.Query().Get("ontology")
+	ont, ok := h.listedOntology(w, r, caller)
+	if !ok {
+		return
+	}
 	skills := []Skill{}
 	if h.Runtime.Skills != nil {
 		skills = h.Runtime.Skills.List(ont)
@@ -203,6 +212,9 @@ func (h *Handler) createSession(w http.ResponseWriter, r *http.Request, caller C
 		Model:          body.Model,
 		Title:          body.Title,
 	})
+	if writeDenied(w, err, "FORBIDDEN") {
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "SESSION_CREATE_FAILED", "message": err.Error()})
 		return
@@ -211,8 +223,12 @@ func (h *Handler) createSession(w http.ResponseWriter, r *http.Request, caller C
 }
 
 func (h *Handler) listSessions(w http.ResponseWriter, r *http.Request, caller Caller) {
+	ont, ok := h.listedOntology(w, r, caller)
+	if !ok {
+		return
+	}
 	f := SessionFilter{
-		Ontology:        r.URL.Query().Get("ontology"),
+		Ontology:        ont,
 		TaskID:          r.URL.Query().Get("taskId"),
 		ParentSessionID: r.URL.Query().Get("parentSessionId"),
 		Limit:           50,
@@ -391,8 +407,12 @@ func (h *Handler) forkSession(w http.ResponseWriter, r *http.Request, caller Cal
 }
 
 func (h *Handler) listApprovals(w http.ResponseWriter, r *http.Request, caller Caller) {
+	ont, ok := h.listedOntology(w, r, caller)
+	if !ok {
+		return
+	}
 	f := ApprovalFilter{
-		Ontology:  r.URL.Query().Get("ontology"),
+		Ontology:  ont,
 		SessionID: r.URL.Query().Get("sessionId"),
 		TaskID:    r.URL.Query().Get("taskId"),
 		Status:    ApprovalStatus(r.URL.Query().Get("status")),
@@ -442,8 +462,11 @@ func (h *Handler) decideApproval(w http.ResponseWriter, r *http.Request, caller 
 	writeJSON(w, http.StatusOK, map[string]any{"approval": app, "execution": execOut})
 }
 
-func (h *Handler) listSkills(w http.ResponseWriter, r *http.Request, _ Caller) {
-	ont := r.URL.Query().Get("ontology")
+func (h *Handler) listSkills(w http.ResponseWriter, r *http.Request, caller Caller) {
+	ont, ok := h.listedOntology(w, r, caller)
+	if !ok {
+		return
+	}
 	var skills []Skill
 	if h.Runtime.Skills != nil {
 		skills = h.Runtime.Skills.List(ont)
@@ -452,7 +475,11 @@ func (h *Handler) listSkills(w http.ResponseWriter, r *http.Request, _ Caller) {
 }
 
 func (h *Handler) listMemory(w http.ResponseWriter, r *http.Request, caller Caller) {
-	entries, err := h.Runtime.Store.ListMemory(r.Context(), caller.ID, r.URL.Query().Get("ontology"))
+	ont, ok := h.listedOntology(w, r, caller)
+	if !ok {
+		return
+	}
+	entries, err := h.Runtime.Store.ListMemory(r.Context(), caller.ID, ont)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "MEMORY_FAILED", "message": err.Error()})
 		return
@@ -474,6 +501,9 @@ func (h *Handler) putMemory(w http.ResponseWriter, r *http.Request, caller Calle
 		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_BODY", "message": "key and content are required"})
 		return
 	}
+	if writeDenied(w, caller.mayUse(body.Ontology), "") {
+		return
+	}
 	err := h.Runtime.Store.UpsertMemory(r.Context(), MemoryEntry{
 		UserID: caller.ID, Ontology: body.Ontology, Scope: body.Scope, Key: body.Key, Content: body.Content,
 	})
@@ -486,7 +516,11 @@ func (h *Handler) putMemory(w http.ResponseWriter, r *http.Request, caller Calle
 
 func (h *Handler) deleteMemory(w http.ResponseWriter, r *http.Request, caller Caller) {
 	key := chi.URLParam(r, "key")
-	_ = h.Runtime.Store.DeleteMemory(r.Context(), caller.ID, r.URL.Query().Get("ontology"), r.URL.Query().Get("scope"), key)
+	ont, ok := h.listedOntology(w, r, caller)
+	if !ok {
+		return
+	}
+	_ = h.Runtime.Store.DeleteMemory(r.Context(), caller.ID, ont, r.URL.Query().Get("scope"), key)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "key": key})
 }
 

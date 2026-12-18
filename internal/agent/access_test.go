@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -303,5 +304,66 @@ func TestExternalMCPServersNeverReceiveTheUsersIdentity(t *testing.T) {
 	}
 	if h = use([]ExternalMCPServer{{Name: "ext", URL: srv.URL, Token: "server-token"}}); h.Get("Authorization") != "Bearer server-token" {
 		t.Errorf("Authorization = %q, want the server's own token", h.Get("Authorization"))
+	}
+}
+
+// limitedTo signs everybody in with a token that covers only some ontologies.
+type limitedTo []string
+
+func (l limitedTo) Authenticate(r *http.Request) (auth.Principal, error) {
+	p, err := auth.HeaderAuthenticator{}.Authenticate(r)
+	p.AllowedOntologies = l
+	return p, err
+}
+
+func TestTokensLimitedToAnOntologyStayInsideIt(t *testing.T) {
+	rt := NewRuntime(NewMemoryStore(), staticOntSource{sampleLogicOntology()}, &ProviderRouter{Planner: &DeterministicPlannerProvider{}}, RuntimeConfig{})
+	pendingApproval(t, rt, "other", "alice", "") // in mro
+	allowed := []string{"supply_chain"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		(&Handler{Runtime: rt, Auth: limitedTo(allowed)}).Routes().ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	call := func(method, path, body string) (int, map[string]any) {
+		t.Helper()
+		req, _ := http.NewRequest(method, srv.URL+"/api/v1/agent"+path, strings.NewReader(body))
+		req.Header.Set("X-Actor", "alice")
+		req.Header.Set("X-Actor-Groups", "sys_admin")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		out := map[string]any{}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+	for _, c := range [][3]string{
+		{"POST", "/sessions", `{"ontology":"mro"}`},
+		{"POST", "/sessions", `{}`}, // the default ontology
+		{"GET", "/sessions?ontology=mro", ""},
+		{"GET", "/sessions/ags-other", ""},
+		{"POST", "/sessions/ags-other/messages", `{"text":"hi"}`},
+		{"POST", "/approvals/apr-other/decide", `{"approve":true}`},
+		{"GET", "/approvals?ontology=mro", ""},
+		{"GET", "/skills?ontology=mro", ""},
+		{"GET", "/memory?ontology=mro", ""},
+		{"PUT", "/memory", `{"ontology":"mro","key":"k","content":"c"}`},
+		{"POST", "/autonomous/run", `{"ontology":"mro","prompt":"x"}`},
+	} {
+		if status, out := call(c[0], c[1], c[2]); status != http.StatusForbidden || out["errorCode"] != "ONTOLOGY_NOT_ALLOWED" {
+			t.Errorf("%s %s %s: %d %v", c[0], c[1], c[2], status, out)
+		}
+	}
+	if status, _ := call("POST", "/sessions", `{"ontology":"supply_chain"}`); status != http.StatusCreated {
+		t.Errorf("session in the covered ontology: %d", status)
+	}
+	// Without a parameter, lists show the covered ontology instead of everything.
+	if status, out := call("GET", "/sessions?all=true", ""); status != http.StatusOK || len(out["sessions"].([]any)) != 1 {
+		t.Errorf("sessions: %d %v", status, out)
+	}
+	allowed = []string{"supply_chain", "enterprise_agent"}
+	if status, out := call("GET", "/approvals", ""); status != http.StatusBadRequest || out["errorCode"] != "ONTOLOGY_REQUIRED" {
+		t.Errorf("list without choosing one of two ontologies: %d %v", status, out)
 	}
 }

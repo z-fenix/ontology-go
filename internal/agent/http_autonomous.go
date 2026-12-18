@@ -13,12 +13,15 @@ import (
 	"github.com/acme/ontology/internal/media"
 )
 
-func (h *Handler) listDomainMemories(w http.ResponseWriter, r *http.Request, _ Caller) {
+func (h *Handler) listDomainMemories(w http.ResponseWriter, r *http.Request, caller Caller) {
 	if h.Runtime.DomainGov == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"memories": []DomainMemory{}})
 		return
 	}
-	ont := strings.TrimSpace(r.URL.Query().Get("ontology"))
+	ont, ok := h.listedOntology(w, r, caller)
+	if !ok {
+		return
+	}
 	objType := strings.TrimSpace(r.URL.Query().Get("objectType"))
 	objPK := strings.TrimSpace(r.URL.Query().Get("objectPk"))
 	limit := 50
@@ -62,6 +65,9 @@ func (h *Handler) createDomainMemory(w http.ResponseWriter, r *http.Request, cal
 	}
 	if strings.TrimSpace(in.Ontology) == "" {
 		in.Ontology = "mro"
+	}
+	if writeDenied(w, caller.mayUse(in.Ontology), "") {
+		return
 	}
 	createdBy := caller.ID
 	if in.ID != "" {
@@ -118,7 +124,7 @@ func (h *Handler) createDomainMemory(w http.ResponseWriter, r *http.Request, cal
 	writeJSON(w, http.StatusCreated, saved)
 }
 
-func (h *Handler) searchDomainMemories(w http.ResponseWriter, r *http.Request, _ Caller) {
+func (h *Handler) searchDomainMemories(w http.ResponseWriter, r *http.Request, caller Caller) {
 	if h.Runtime.DomainGov == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"hits": []DomainMemory{}})
 		return
@@ -157,6 +163,9 @@ func (h *Handler) searchDomainMemories(w http.ResponseWriter, r *http.Request, _
 			qVec = vs[0]
 		}
 	}
+	if writeDenied(w, caller.mayUse(in.Ontology), "") {
+		return
+	}
 	hits, err := h.Runtime.DomainGov.SearchDomainMemories(r.Context(), in.Ontology, in.Query, qVec, in.ObjectType, in.ObjectPK, in.TopK)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "MEMORY_SEARCH_FAILED", "message": err.Error()})
@@ -173,7 +182,7 @@ func (h *Handler) deleteDomainMemory(w http.ResponseWriter, r *http.Request, cal
 	id := chi.URLParam(r, "id")
 	old, err := h.Runtime.DomainGov.GetDomainMemory(r.Context(), id)
 	if err == nil {
-		if writeDenied(w, h.Runtime.requireEditor(caller, old.CreatedBy, "memory "+id), "FORBIDDEN") {
+		if writeDenied(w, errors.Join(caller.mayUse(old.Ontology), h.Runtime.requireEditor(caller, old.CreatedBy, "memory "+id)), "FORBIDDEN") {
 			return
 		}
 		err = h.Runtime.DomainGov.DeleteDomainMemory(r.Context(), id)
@@ -185,12 +194,15 @@ func (h *Handler) deleteDomainMemory(w http.ResponseWriter, r *http.Request, cal
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }
 
-func (h *Handler) listPromptVersions(w http.ResponseWriter, r *http.Request, _ Caller) {
+func (h *Handler) listPromptVersions(w http.ResponseWriter, r *http.Request, caller Caller) {
 	if h.Runtime.DomainGov == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"prompts": []PromptVersion{}})
 		return
 	}
-	ont := strings.TrimSpace(r.URL.Query().Get("ontology"))
+	ont, ok := h.listedOntology(w, r, caller)
+	if !ok {
+		return
+	}
 	fn := strings.TrimSpace(r.URL.Query().Get("functionName"))
 	list, err := h.Runtime.DomainGov.ListPromptVersions(r.Context(), ont, fn)
 	if err != nil {
@@ -212,6 +224,9 @@ func (h *Handler) upsertPromptVersion(w http.ResponseWriter, r *http.Request, ca
 	}
 	if strings.TrimSpace(in.Ontology) == "" || strings.TrimSpace(in.FunctionName) == "" || strings.TrimSpace(in.PromptTemplate) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_BODY", "message": "ontology, functionName, and promptTemplate are required"})
+		return
+	}
+	if writeDenied(w, caller.mayUse(in.Ontology), "") {
 		return
 	}
 	in.CreatedBy = caller.ID
@@ -297,6 +312,9 @@ func (h *Handler) comparePromptVersions(w http.ResponseWriter, r *http.Request, 
 		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "EVAL_SUITE_NOT_FOUND", "message": "eval suite not found"})
 		return
 	}
+	if writeDenied(w, caller.mayUse(suite.Ontology), "") {
+		return
+	}
 
 	var verA, verB PromptVersion
 	if in.PromptA != nil {
@@ -339,6 +357,9 @@ func (h *Handler) runAutonomousTask(w http.ResponseWriter, r *http.Request, call
 		return
 	}
 	run, err := h.Runtime.ExecuteAutonomousTask(r.Context(), caller, req)
+	if writeDenied(w, err, "FORBIDDEN") {
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "AUTONOMOUS_RUN_FAILED", "message": err.Error()})
 		return
@@ -346,12 +367,15 @@ func (h *Handler) runAutonomousTask(w http.ResponseWriter, r *http.Request, call
 	writeJSON(w, http.StatusOK, run)
 }
 
-func (h *Handler) listAutonomousRuns(w http.ResponseWriter, r *http.Request, _ Caller) {
+func (h *Handler) listAutonomousRuns(w http.ResponseWriter, r *http.Request, caller Caller) {
 	if h.Runtime.DomainGov == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"runs": []AutonomousRun{}})
 		return
 	}
-	ont := strings.TrimSpace(r.URL.Query().Get("ontology"))
+	ont, ok := h.listedOntology(w, r, caller)
+	if !ok {
+		return
+	}
 	auto := strings.TrimSpace(r.URL.Query().Get("automation"))
 	limit := 50
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {

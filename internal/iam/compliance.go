@@ -521,7 +521,7 @@ func (h *Handler) handleListJITElevations(w http.ResponseWriter, r *http.Request
 	ctx := tenant.WithOrg(r.Context(), cc.Identity.User.OrgID)
 	_, _ = h.Svc.Compliance.SweepExpiredJIT(ctx)
 	requesterFilter := ""
-	if !h.Svc.IsPlatformAdmin(ctx, cc.Identity) {
+	if !h.isAdmin(ctx) {
 		requesterFilter = cc.Identity.User.ID
 	}
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
@@ -668,7 +668,7 @@ func (h *Handler) handleRevokeJITElevation(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusNotFound, "NOT_FOUND", "JIT elevation not found")
 		return
 	}
-	if !h.Svc.IsPlatformAdmin(ctx, cc.Identity) && cur.RequesterID != cc.Identity.User.ID {
+	if !h.isAdmin(ctx) && cur.RequesterID != cc.Identity.User.ID {
 		writeErr(w, http.StatusForbidden, "FORBIDDEN", "only requester or platform admin may revoke JIT elevation")
 		return
 	}

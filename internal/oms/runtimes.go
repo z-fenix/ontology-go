@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -187,6 +188,8 @@ func (h *Handler) listAllRuntimes(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	p := principalFrom(r)
+	items = slices.DeleteFunc(items, func(rt FunctionRuntimeRecord) bool { return !p.MayUseOntology(rt.Ontology) })
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"runtimes": items})
 }
 
