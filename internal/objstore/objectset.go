@@ -114,19 +114,7 @@ func implementingTypesOf(ont *spec.CompiledOntology, iface string) []string {
 func InspectObjectSet(ont *spec.CompiledOntology, def *ObjectSetDef, extraRootFields []string) (*ObjectSetPlan, error) {
 	b := &builder{ont: ont}
 	touched := map[string]bool{}
-	noteType := func(t string) {
-		if ot := ont.ObjectTypes[t]; ot != nil {
-			touched[t] = true
-			for _, pn := range ot.PropertyOrder {
-				if ot.Properties[pn].IsDerived() {
-					_, tr := ont.DerivedSources(t, pn)
-					for _, x := range tr {
-						touched[x] = true
-					}
-				}
-			}
-		}
-	}
+	noteType := noteWithDerivedSources(ont, touched)
 	_, target, err := compileSetKeysSQL(b, def, 0, noteType)
 	if err != nil {
 		return nil, err
@@ -156,12 +144,41 @@ func InspectObjectSet(ont *spec.CompiledOntology, def *ObjectSetDef, extraRootFi
 	for _, f := range b.fields {
 		touched[f.Type] = true
 	}
-	types := make([]string, 0, len(touched))
-	for t := range touched {
-		types = append(types, t)
+	return &ObjectSetPlan{Target: target, Types: sortedKeys(touched), Fields: b.fields}, nil
+}
+
+// LinkedTypes lists the object types, other than the rows of typ themselves, that reading typ filtered by w
+// takes data from: the types w's link filters reach and the sources of derived properties. A read on behalf of
+// a caller needs the caller's visibility of every one of them in its VisMap.
+func LinkedTypes(ont *spec.CompiledOntology, typ string, w *Where) []string {
+	touched := map[string]bool{}
+	noteDerivedSources(ont, typ, touched)
+	collectWhereLinkTypes(ont, typ, w, noteWithDerivedSources(ont, touched))
+	return sortedKeys(touched)
+}
+
+func noteWithDerivedSources(ont *spec.CompiledOntology, touched map[string]bool) func(string) {
+	return func(t string) {
+		if ont.ObjectTypes[t] != nil {
+			touched[t] = true
+			noteDerivedSources(ont, t, touched)
+		}
 	}
-	sort.Strings(types)
-	return &ObjectSetPlan{Target: target, Types: types, Fields: b.fields}, nil
+}
+
+func noteDerivedSources(ont *spec.CompiledOntology, typ string, touched map[string]bool) {
+	ot := ont.ObjectTypes[typ]
+	if ot == nil {
+		return
+	}
+	for _, pn := range ot.PropertyOrder {
+		if ot.Properties[pn].IsDerived() {
+			_, traversed := ont.DerivedSources(typ, pn)
+			for _, t := range traversed {
+				touched[t] = true
+			}
+		}
+	}
 }
 
 // compileSetKeysSQL compiles def into a parenthesized SQL subquery returning DISTINCT ("_type", "_pk").

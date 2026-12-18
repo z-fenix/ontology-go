@@ -14,6 +14,7 @@ package query
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"sort"
 	"sync"
@@ -509,47 +510,46 @@ func mergeTypeAccess(a, b objstore.TypeAccess) objstore.TypeAccess {
 	return out
 }
 
-// derivedVisFor resolves SQL visibility for any linked ObjectTypes traversed by derived properties on ot.
-func (s *Service) derivedVisFor(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType, base objstore.VisMap) (objstore.VisMap, error) {
+// linkedVisFor adds to base the caller's visibility of every object type that reading ot filtered by where
+// takes data from, through link filters or derived properties.
+func (s *Service) linkedVisFor(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType, where *objstore.Where, base objstore.VisMap) (objstore.VisMap, error) {
 	if _, ok := s.Store.(SetStore); !ok {
 		return base, nil
 	}
-	needed := map[string]bool{}
-	for _, pn := range ot.PropertyOrder {
-		if ot.Properties[pn].IsDerived() {
-			_, tr := ont.DerivedSources(ot.APIName, pn)
-			for _, t := range tr {
-				needed[t] = true
-			}
-		}
-	}
-	if len(needed) == 0 {
+	linked := objstore.LinkedTypes(ont, ot.APIName, where)
+	if len(linked) == 0 {
 		return base, nil
 	}
-	out := objstore.VisMap{}
-	for k, v := range base {
-		out[k] = v
+	out, _, err := s.resolveVisibility(ctx, c, ont, linked, base)
+	return out, err
+}
+
+// resolveVisibility narrows base to what the caller may view of each of types, and reports the strategy used
+// for each.
+func (s *Service) resolveVisibility(ctx context.Context, c Caller, ont *spec.CompiledOntology, types []string, base objstore.VisMap) (objstore.VisMap, map[string]string, error) {
+	out := maps.Clone(base)
+	if out == nil {
+		out = objstore.VisMap{}
 	}
-	for t := range needed {
-		if _, exists := out[t]; exists {
+	strategies := map[string]string{}
+	for _, t := range types {
+		ot := ont.ObjectTypes[t]
+		if ot == nil || strategies[t] != "" {
 			continue
 		}
-		tot := ont.ObjectTypes[t]
-		if tot == nil {
-			continue
+		vis := s.sqlVisibilityFor(ctx, c, ont, ot)
+		strategies[t] = vis.strategy
+		access, ok := vis.toTypeAccess()
+		if !ok {
+			pks, err := s.listVisiblePKsPerObject(ctx, c, ont, ot)
+			if err != nil {
+				return nil, nil, err
+			}
+			access = objstore.TypeAccess{PKs: pks}
 		}
-		vis := s.sqlVisibilityFor(ctx, c, ont, tot)
-		if ta, ok := vis.toTypeAccess(); ok {
-			out[t] = ta
-			continue
-		}
-		pks, err := s.listVisiblePKsPerObject(ctx, c, ont, tot)
-		if err != nil {
-			return nil, err
-		}
-		out[t] = objstore.TypeAccess{PKs: pks}
+		out[t] = mergeTypeAccess(access, base[t])
 	}
-	return out, nil
+	return out, strategies, nil
 }
 
 func (s *Service) listVisiblePKsPerObject(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType) ([]string, error) {
@@ -612,7 +612,7 @@ func (s *Service) Get(ctx context.Context, c Caller, version *int64, typ, pk str
 	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
 		return nil, 0, notFound(ref)
 	}
-	visMap, err := s.derivedVisFor(ctx, c, ont, ot, nil)
+	visMap, err := s.linkedVisFor(ctx, c, ont, ot, nil, nil)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -660,7 +660,7 @@ func (s *Service) Links(ctx context.Context, c Caller, version *int64, typ, pk, 
 	var visMap objstore.VisMap
 	if n, ok := ont.Navigate(typ, nav); ok {
 		if tgt := ont.ObjectTypes[n.Target]; tgt != nil {
-			if visMap, err = s.derivedVisFor(ctx, c, ont, tgt, nil); err != nil {
+			if visMap, err = s.linkedVisFor(ctx, c, ont, tgt, nil, nil); err != nil {
 				return nil, err
 			}
 		}
@@ -760,7 +760,7 @@ func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRe
 	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
 		return &Page{Data: []ObjectView{}, OntologyVersion: ont.Version, Visibility: VisibilityPushdown}, nil
 	}
-	visMap, err := s.derivedVisFor(ctx, c, ont, ot, extraVis)
+	visMap, err := s.linkedVisFor(ctx, c, ont, ot, req.Where, extraVis)
 	if err != nil {
 		return nil, err
 	}
@@ -788,7 +788,7 @@ func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRe
 			}
 		}
 	}
-	if extra, hasExtra := visMap[typ]; hasExtra && vis.strategy == VisibilityNone {
+	if extra := visMap[typ]; vis.strategy == VisibilityNone && (extra.PKs != nil || extra.Scope != nil) {
 		vis = visibility{strategy: VisibilityPushdown, scope: extra.Scope}
 		if extra.PKs != nil {
 			vis.set = authz.NewVisible(extra.PKs)
@@ -953,7 +953,7 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
 		return &AggregateResult{Groups: []objstore.AggRow{}, OntologyVersion: ont.Version, Visibility: VisibilityPushdown}, nil
 	}
-	visMap, err := s.derivedVisFor(ctx, c, ont, ot, extraVis)
+	visMap, err := s.linkedVisFor(ctx, c, ont, ot, req.Where, extraVis)
 	if err != nil {
 		return nil, err
 	}

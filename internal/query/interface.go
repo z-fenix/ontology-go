@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -198,39 +199,31 @@ func interfaceQueryFields(types []string, w *objstore.Where, extra []string) []o
 	return out
 }
 
+// resolveTypesVisMap narrows extra to what the caller may view of types and of the sources of their derived
+// properties. The strategy is the one shared by all of types, or scatter.
 func (s *Service) resolveTypesVisMap(ctx context.Context, c Caller, ont *spec.CompiledOntology, types []string, extra objstore.VisMap) (objstore.VisMap, string, error) {
-	visMap := objstore.VisMap{}
-	for k, v := range extra {
-		visMap[k] = v
+	all := slices.Clone(types)
+	if _, ok := s.Store.(SetStore); ok {
+		for _, typ := range types {
+			all = append(all, objstore.LinkedTypes(ont, typ, nil)...)
+		}
 	}
-	visibilities := map[string]bool{}
+	visMap, strategies, err := s.resolveVisibility(ctx, c, ont, all, extra)
+	if err != nil {
+		return nil, "", err
+	}
+	combined := ""
 	for _, typ := range types {
-		ot := ont.ObjectTypes[typ]
-		if ot == nil {
-			continue
+		switch strategy := strategies[typ]; {
+		case strategy == "":
+		case combined == "":
+			combined = strategy
+		case combined != strategy:
+			return visMap, VisibilityScatter, nil
 		}
-		var err error
-		visMap, err = s.derivedVisFor(ctx, c, ont, ot, visMap)
-		if err != nil {
-			return nil, "", err
-		}
-		vis := s.sqlVisibilityFor(ctx, c, ont, ot)
-		visibilities[vis.strategy] = true
-		if ta, ok := vis.toTypeAccess(); ok {
-			visMap[typ] = mergeTypeAccess(ta, visMap[typ])
-			continue
-		}
-		pks, err := s.listVisiblePKsPerObject(ctx, c, ont, ot)
-		if err != nil {
-			return nil, "", err
-		}
-		visMap[typ] = mergeTypeAccess(objstore.TypeAccess{PKs: pks}, visMap[typ])
 	}
-	combined := VisibilityScatter
-	if len(visibilities) == 1 {
-		for v := range visibilities {
-			combined = v
-		}
+	if combined == "" {
+		combined = VisibilityScatter
 	}
 	return visMap, combined, nil
 }
