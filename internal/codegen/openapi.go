@@ -234,7 +234,8 @@ func sharedSchemas() m {
 		"ApplyResult": m{"type": "object", "required": []string{"status", "ontologyVersion", "validation", "edits"}, "properties": m{
 			"actionRid":        m{"type": "string"},
 			"scenarioId":       m{"type": "string"},
-			"status":           m{"type": "string", "enum": []string{"VALID", "COMMITTED", "WRITEBACK_PENDING", "SCENARIO_RECORDED"}},
+			"status":           m{"type": "string", "enum": []string{"VALID", "COMMITTED", "WRITEBACK_PENDING", "SCENARIO_RECORDED", "PENDING_APPROVAL"}},
+			"approvalId":       m{"type": "string", "description": "Approval request to decide when status is PENDING_APPROVAL; nothing is written before."},
 			"ontologyVersion":  m{"type": "integer", "format": "int64"},
 			"validation":       ref("Validation"),
 			"edits":            ref("EditSummary"),
@@ -264,6 +265,8 @@ func sharedSchemas() m {
 				"editCount":           m{"type": "integer"},
 				"actionCount":         m{"type": "integer"},
 			}},
+		"ScenarioCommitResult": m{"type": "object", "required": []string{"scenario", "commit"}, "properties": m{
+			"scenario": ref("Scenario"), "commit": ref("ApplyResult")}},
 		"ScenarioActionEntry": m{"type": "object", "required": []string{"seq", "actionType", "actor", "recordedAt"}, "properties": m{
 			"seq":        m{"type": "integer"},
 			"actionType": m{"type": "string"},
@@ -730,7 +733,8 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 	paths[base+"/scenarios/{scenarioId}/commit"] = m{"servers": actionSrv, "parameters": []m{scnIDParam}, "post": m{
 		"operationId": "commitScenario", "summary": "Commit a scenario into the base store and replay side effects", "tags": []string{"scenarios"},
 		"responses": mergeM(m{
-			"200": okResponse("Committed scenario.", ref("Scenario")),
+			"200": okResponse("Committed scenario.", ref("ScenarioCommitResult")),
+			"202": okResponse("A staged action needs approval: commit.approvalId names the request, and the scenario commits once it is approved.", ref("ScenarioCommitResult")),
 			"403": errorResponse("PERMISSION_DENIED."),
 			"409": errorResponse("STALE_OBJECT, SCENARIO_VERSION_CHANGED, or SCENARIO_SCHEMA_OUTDATED."),
 		}, stdErrors()),

@@ -992,8 +992,10 @@ export class ScenarioClient {
     return this.t.request("action", "POST", `/scenarios/${encodeURIComponent(scenarioId)}/propose`, {});
   }
 
-  commit(scenarioId: string): Promise<Scenario> {
-    return this.t.request("action", "POST", `/scenarios/${encodeURIComponent(scenarioId)}/commit`, {});
+  /** Commits the scenario. Its status is PENDING_APPROVAL when a staged action needs approval first. */
+  async commit(scenarioId: string): Promise<Scenario> {
+    const res = await this.t.request<{ scenario: Scenario }>("action", "POST", `/scenarios/${encodeURIComponent(scenarioId)}/commit`, {});
+    return res.scenario;
   }
 
   upgrade(scenarioId: string): Promise<Scenario> {

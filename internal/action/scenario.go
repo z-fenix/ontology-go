@@ -38,7 +38,9 @@ type ScenarioStepView struct {
 	Parameters     map[string]any  `json:"parameters"`
 	Edits          EditSummary     `json:"edits"`
 	PlannedEffects []PlannedEffect `json:"plannedEffects,omitempty"`
-	CreatedAt      time.Time       `json:"createdAt"`
+	// RequiresApproval tells that committing the scenario waits for this action's approvers.
+	RequiresApproval bool      `json:"requiresApproval,omitempty"`
+	CreatedAt        time.Time `json:"createdAt"`
 }
 
 // ScenarioDetail returns full Scenario state, simulated steps, coalesced overlays, and queued side effects.
@@ -192,7 +194,9 @@ func buildScenarioDetail(ont *spec.CompiledOntology, rec *objstore.ScenarioRecor
 			Parameters:     a.Parameters,
 			Edits:          summarize(a.Edits),
 			PlannedEffects: efs,
-			CreatedAt:      a.CreatedAt,
+
+			RequiresApproval: a.RequiresApproval != nil && *a.RequiresApproval,
+			CreatedAt:        a.CreatedAt,
 		})
 	}
 	var objs []objstore.ScenarioObjectOverlay
@@ -444,7 +448,13 @@ func (e *Engine) UpgradeScenario(ctx context.Context, ontology, scenarioID strin
 // CommitScenario validates schema compatibility and baseline _version optimistic locks, replays
 // queued WRITEBACK webhooks (with reverse compensation on failure), atomically commits coalesced
 // edits to obj.* + edits.outbox, binds staged attachments, and marks the Scenario COMMITTED.
+// When a staged action needs approval it opens one approval request instead (Commit.Status is
+// PENDING_APPROVAL); the final approval then commits as actor.
 func (e *Engine) CommitScenario(ctx context.Context, ontology, scenarioID string, actor Actor) (*CommitScenarioResult, error) {
+	return e.commitScenario(ctx, ontology, scenarioID, actor, nil)
+}
+
+func (e *Engine) commitScenario(ctx context.Context, ontology, scenarioID string, actor Actor, approved *scenarioApproval) (*CommitScenarioResult, error) {
 	ctx = actorCtx(ctx, actor)
 	st, err := e.requireScenarios()
 	if err != nil {
@@ -521,11 +531,22 @@ func (e *Engine) CommitScenario(ctx context.Context, ontology, scenarioID string
 	}
 
 	edits := objstore.CoalesceScenarioEdits(activeOnt, rec.Overlay)
+	if approved == nil {
+		if res, err := e.requestScenarioApproval(ctx, activeOnt, rec, actor, edits); res != nil || err != nil {
+			return res, err
+		}
+	} else if approved.ContentDigest != scenarioContentDigest(rec) {
+		return nil, apperr.Conflict("APPROVAL_VERSION_CONFLICT", "scenario %s changed while awaiting approval", scenarioID)
+	}
+	approver := actor.ID
+	if approved != nil {
+		approver = approved.Approver
+	}
 	commitRID := newActionRID()
 	if len(edits) == 0 && len(rec.Actions) == 0 {
 		meta, err := st.UpdateScenarioStatus(ctx, ontology, scenarioID,
 			[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval},
-			objstore.ScenarioCommitted, actor.ID, commitRID)
+			objstore.ScenarioCommitted, approver, commitRID)
 		if err != nil {
 			return nil, mapScenarioErr(err)
 		}
@@ -582,7 +603,7 @@ func (e *Engine) CommitScenario(ctx context.Context, ontology, scenarioID string
 		}
 	}
 
-	actionTypeName := "scenario.commit"
+	actionTypeName := scenarioCommitAction
 	if len(rec.Actions) == 1 {
 		actionTypeName = rec.Actions[0].ActionType
 	}
@@ -608,7 +629,7 @@ func (e *Engine) CommitScenario(ctx context.Context, ontology, scenarioID string
 		Effects:       postEffects,
 		Result:        res,
 		ScenarioID:    scenarioID,
-		ScenarioActor: actor.ID,
+		ScenarioActor: approver,
 	}
 
 	var committed *ApplyResult
@@ -667,7 +688,7 @@ func (e *Engine) CommitScenario(ctx context.Context, ontology, scenarioID string
 	if meta == nil {
 		meta, err = st.UpdateScenarioStatus(ctx, ontology, scenarioID,
 			[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval},
-			objstore.ScenarioCommitted, actor.ID, committed.ActionRID)
+			objstore.ScenarioCommitted, approver, committed.ActionRID)
 		if err != nil {
 			return nil, mapScenarioErr(err)
 		}
@@ -841,7 +862,7 @@ func (e *Engine) loadScenarioForApply(ctx context.Context, ont *spec.CompiledOnt
 }
 
 func (e *Engine) applyToScenario(baseCtx context.Context, ont *spec.CompiledOntology, at *spec.ActionType,
-	req ApplyRequest, rec *objstore.ScenarioRecord, val Validation, edits []objstore.Edit, effects []PlannedEffect) (*ApplyResult, error) {
+	req ApplyRequest, rec *objstore.ScenarioRecord, val Validation, edits []objstore.Edit, effects []PlannedEffect, needsApproval bool) (*ApplyResult, error) {
 
 	// Collect untouched baseline object references needed to capture their true baseline _version.
 	var untouched []objstore.ObjectRef
@@ -892,9 +913,12 @@ func (e *Engine) applyToScenario(baseCtx context.Context, ont *spec.CompiledOnto
 		ActionRID:      actionRID,
 		ActionType:     at.APIName,
 		ActorID:        req.Actor.ID,
+		OnBehalfOf:     req.Actor.OnBehalfOf,
 		Parameters:     req.Parameters,
 		Edits:          edits,
 		PlannedEffects: effectsRaw,
+
+		RequiresApproval: &needsApproval,
 	}
 	if _, err := e.Scenarios.AppendScenarioAction(baseCtx, ont.APIName, req.ScenarioID, entry, dirtyObjs, dirtyLinks); err != nil {
 		return nil, mapScenarioErr(err)
@@ -980,7 +1004,11 @@ func (h *Handler) commitScenario(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, res)
+	status := http.StatusOK
+	if res.Commit != nil && res.Commit.Status == StatusPendingApproval {
+		status = http.StatusAccepted
+	}
+	httpx.WriteJSON(w, status, res)
 }
 
 func (h *Handler) discardScenario(w http.ResponseWriter, r *http.Request) {

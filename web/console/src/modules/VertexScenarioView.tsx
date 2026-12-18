@@ -745,7 +745,9 @@ function VertexScenarioInner({
       // Inspect Q7 CoW SIM- -> Formal Code promotion mapping from CommitScenarioResult
       const commitRes = (res as { commit?: ApplyResult })?.commit;
       const promoted = commitRes?.promotedCodes;
-      if (op === "commit" && promoted && Object.keys(promoted).length > 0) {
+      if (commitRes?.status === "PENDING_APPROVAL") {
+        toast(t("graph.toastAwaitingApproval"), { tone: "warning", detail: commitRes.approvalId });
+      } else if (op === "commit" && promoted && Object.keys(promoted).length > 0) {
         setPromotedCodes(promoted);
         const summary = Object.entries(promoted)
           .map(([draft, formal]) => `${draft} → ${formal}`)

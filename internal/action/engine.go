@@ -414,7 +414,12 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 		return nil, err
 	}
 	if scenarioRec != nil {
-		return e.applyToScenario(baseCtx, ont, at, req, scenarioRec, val, edits, effects)
+		// Simulating needs no approval; committing the scenario asks for the approvals noted here.
+		need, aerr := e.shouldRequireApproval(ont, at, vars)
+		if aerr != nil {
+			return nil, aerr
+		}
+		return e.applyToScenario(baseCtx, ont, at, req, scenarioRec, val, edits, effects, need)
 	}
 	// 10a. Native multi-stage Action approval gate (when action declares approval policy and not yet approved).
 	if !req.BypassApproval && at.Approval != nil && len(at.Approval.Stages) > 0 {
