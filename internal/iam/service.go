@@ -42,6 +42,10 @@ type fedState struct {
 	ProviderID string
 	ReturnTo   string
 	ExpiresAt  time.Time
+	// LinkUserID and LinkSession are set when a signed-in user links the external identity to their account
+	// instead of signing in with it. Only the browser session that started the link may finish it.
+	LinkUserID  string
+	LinkSession string
 }
 
 // NewService constructs a Service and ensures at least one ACTIVE signing key exists.
@@ -352,6 +356,7 @@ var (
 	ErrAccountLocked      = errors.New("account is temporarily locked due to failed login attempts")
 	ErrMFARequired        = errors.New("MFA verification code is required")
 	ErrInvalidMFA         = errors.New("invalid MFA verification code")
+	ErrNoLocalCredentials = errors.New("the account has no local password; ask an administrator")
 )
 
 // AuthenticateUser verifies password (with lockout protection) and TOTP/recovery MFA if enabled.
@@ -361,14 +366,40 @@ func (s *Service) AuthenticateUser(ctx context.Context, username, password, mfaC
 		s.audit(ctx, "", username, "auth.login", "user", username, "FAILED", ip, ua, map[string]any{"reason": "not_found"})
 		return nil, ErrInvalidCredentials
 	}
+	if err := s.verifyCredentials(ctx, u, password, mfaCode, "auth.login", ip, ua); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	u.LastLoginAt = &now
+	_ = s.Store.UpsertUser(ctx, u)
+	return s.ResolveIdentity(ctx, u.ID)
+}
+
+// Reauthenticate proves that the holder of a session also knows the account's credentials. Sensitive account
+// changes require it, so a stolen session alone cannot take the account over. Accounts without a local
+// password prove themselves with their second factor.
+func (s *Service) Reauthenticate(ctx context.Context, userID, password, mfaCode, ip, ua string) error {
+	u, err := s.Store.GetUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if u.PasswordHash == "" && !u.MFAEnabled {
+		return ErrNoLocalCredentials
+	}
+	return s.verifyCredentials(ctx, u, password, mfaCode, "auth.reauthenticate", ip, ua)
+}
+
+// verifyCredentials checks status, lockout, password and second factor of u, counting failures towards the
+// lockout. It updates u in the store and records the outcome as action.
+func (s *Service) verifyCredentials(ctx context.Context, u *User, password, mfaCode, action, ip, ua string) error {
 	if u.Status == UserStatusDisabled {
-		s.audit(ctx, u.OrgID, u.Username, "auth.login", "user", u.ID, "DENIED", ip, ua, map[string]any{"reason": "disabled"})
-		return nil, ErrAccountDisabled
+		s.audit(ctx, u.OrgID, u.Username, action, "user", u.ID, "DENIED", ip, ua, map[string]any{"reason": "disabled"})
+		return ErrAccountDisabled
 	}
 	now := time.Now().UTC()
 	if u.LockedUntil != nil && now.Before(*u.LockedUntil) {
-		s.audit(ctx, u.OrgID, u.Username, "auth.login", "user", u.ID, "DENIED", ip, ua, map[string]any{"reason": "locked"})
-		return nil, ErrAccountLocked
+		s.audit(ctx, u.OrgID, u.Username, action, "user", u.ID, "DENIED", ip, ua, map[string]any{"reason": "locked"})
+		return ErrAccountLocked
 	}
 	org, _ := s.Store.GetOrganization(ctx, u.OrgID)
 	pol := DefaultPasswordPolicy()
@@ -376,7 +407,8 @@ func (s *Service) AuthenticateUser(ctx context.Context, username, password, mfaC
 		pol = org.PasswordPolicy
 	}
 
-	if !VerifyPassword(password, u.PasswordHash) {
+	passwordOptional := action == "auth.reauthenticate" && u.PasswordHash == ""
+	if !passwordOptional && !VerifyPassword(password, u.PasswordHash) {
 		u.FailedLoginCount++
 		maxFail := pol.MaxFailedAttempts
 		if maxFail <= 0 {
@@ -392,34 +424,17 @@ func (s *Service) AuthenticateUser(ctx context.Context, username, password, mfaC
 			u.Status = UserStatusLocked
 		}
 		_ = s.Store.UpsertUser(ctx, u)
-		s.audit(ctx, u.OrgID, u.Username, "auth.login", "user", u.ID, "FAILED", ip, ua, map[string]any{"failedCount": u.FailedLoginCount})
-		return nil, ErrInvalidCredentials
+		s.audit(ctx, u.OrgID, u.Username, action, "user", u.ID, "FAILED", ip, ua, map[string]any{"failedCount": u.FailedLoginCount})
+		return ErrInvalidCredentials
 	}
 
 	if u.MFAEnabled {
 		if strings.TrimSpace(mfaCode) == "" {
-			return nil, ErrMFARequired
+			return ErrMFARequired
 		}
-		ok := false
-		if len(u.MFASecretEnc) > 0 {
-			if sec, derr := s.Box.Decrypt(u.MFASecretEnc); derr == nil {
-				ok = ValidateTOTP(mfaCode, string(sec))
-			}
-		}
-		if !ok && len(u.MFARecoveryHashes) > 0 {
-			h := SHA256Hex(strings.ToUpper(strings.TrimSpace(mfaCode)))
-			for i, stored := range u.MFARecoveryHashes {
-				if stored == h {
-					ok = true
-					// Consume one-time recovery code.
-					u.MFARecoveryHashes = append(u.MFARecoveryHashes[:i], u.MFARecoveryHashes[i+1:]...)
-					break
-				}
-			}
-		}
-		if !ok {
+		if !s.verifySecondFactor(u, mfaCode) {
 			s.audit(ctx, u.OrgID, u.Username, "auth.mfa", "user", u.ID, "FAILED", ip, ua, nil)
-			return nil, ErrInvalidMFA
+			return ErrInvalidMFA
 		}
 	}
 
@@ -428,10 +443,26 @@ func (s *Service) AuthenticateUser(ctx context.Context, username, password, mfaC
 	if u.Status == UserStatusLocked {
 		u.Status = UserStatusActive
 	}
-	u.LastLoginAt = &now
 	_ = s.Store.UpsertUser(ctx, u)
-	s.audit(ctx, u.OrgID, u.Username, "auth.login", "user", u.ID, "SUCCESS", ip, ua, map[string]any{"mfa": u.MFAEnabled})
-	return s.ResolveIdentity(ctx, u.ID)
+	s.audit(ctx, u.OrgID, u.Username, action, "user", u.ID, "SUCCESS", ip, ua, map[string]any{"mfa": u.MFAEnabled})
+	return nil
+}
+
+// verifySecondFactor accepts a current TOTP code or consumes one recovery code of u.
+func (s *Service) verifySecondFactor(u *User, code string) bool {
+	if len(u.MFASecretEnc) > 0 {
+		if sec, err := s.Box.Decrypt(u.MFASecretEnc); err == nil && ValidateTOTP(code, string(sec)) {
+			return true
+		}
+	}
+	h := SHA256Hex(strings.ToUpper(strings.TrimSpace(code)))
+	for i, stored := range u.MFARecoveryHashes {
+		if stored == h {
+			u.MFARecoveryHashes = append(u.MFARecoveryHashes[:i], u.MFARecoveryHashes[i+1:]...)
+			return true
+		}
+	}
+	return false
 }
 
 // ---------- Token Issuance, Introspection & Verification ----------

@@ -229,7 +229,9 @@
         usernameLabel: "用户名或企业邮箱",
         usernamePlaceholder: "例如 alice 或 finance_zhang",
         passwordLabel: "密码",
-        passwordPlaceholder: "默认演示密码 Ontology@2026",
+        errFederationLinkRequired: "该外部身份的用户名或邮箱已属于一个本地账号。请先用本地账号密码登录，在账号页面关联此身份源；或联系管理员关联。",
+        errIdentityAlreadyLinked: "该外部身份已关联到另一个账号。",
+        errFederationFailed: "外部身份源登录未完成，请重试。",
         mfaLabel: "双因素验证码（6 位 TOTP 或恢复码）",
         signInBtn: "登录并签发 OIDC 令牌",
         ldapDivider: "企业 LDAP / AD 认证",
@@ -273,6 +275,14 @@
         mfaVerifyLabel: "输入 Authenticator 生成的 6 位验证码确认绑定",
         mfaConfirmBtn: "验证并启用 MFA",
         mfaEnabledMsg: "TOTP MFA 已启用！请妥善保存一次性恢复码：",
+        mfaReauthTitle: "停用前请再次验证身份",
+        identityTitle: "关联外部身份源",
+        identityHint: "关联后可用外部账号登录此账号。关联前需再次输入本地密码。",
+        identityLinked: "已关联",
+        identityLinkBtn: "关联",
+        identityExtUser: "目录用户名",
+        identityExtPassword: "目录密码",
+        identityCodeLabel: "双因素验证码（已启用时填写）",
         patTitle: "个人访问令牌 PAT (CLI / API Key)",
         patPlaceholder: "令牌名称（如 onto-agent CLI）",
         patCreateBtn: "创建 PAT",
@@ -317,7 +327,9 @@
         usernameLabel: "Username or Email",
         usernamePlaceholder: "e.g. alice or finance_zhang",
         passwordLabel: "Password",
-        passwordPlaceholder: "Demo password: Ontology@2026",
+        errFederationLinkRequired: "The username or email of this external identity belongs to a local account. Sign in with that account's password and link the provider on the account page, or ask an administrator to link it.",
+        errIdentityAlreadyLinked: "This external identity is already linked to another account.",
+        errFederationFailed: "Sign-in with the external provider was not completed. Try again.",
         mfaLabel: "Two-Factor Code (6-digit TOTP or recovery code)",
         signInBtn: "Sign In & Issue OIDC Token",
         ldapDivider: "Enterprise LDAP / AD",
@@ -361,6 +373,14 @@
         mfaVerifyLabel: "Enter the 6-digit verification code from your Authenticator app",
         mfaConfirmBtn: "Verify & Enable MFA",
         mfaEnabledMsg: "TOTP MFA enabled! Save your one-time recovery codes securely: ",
+        mfaReauthTitle: "Confirm it is you before disabling",
+        identityTitle: "Linked Identity Providers",
+        identityHint: "A linked external account can sign in to this account. Enter your local password again to link one.",
+        identityLinked: "Linked",
+        identityLinkBtn: "Link",
+        identityExtUser: "Directory username",
+        identityExtPassword: "Directory password",
+        identityCodeLabel: "Two-factor code (if enabled)",
         patTitle: "Personal Access Tokens (CLI / API Key)",
         patPlaceholder: "Token name (e.g. onto-agent CLI)",
         patCreateBtn: "Create PAT",
@@ -447,6 +467,16 @@
       return data;
     }
 
+    const PAGE_ERRORS = {
+      FEDERATION_LINK_REQUIRED: "errFederationLinkRequired",
+      IDENTITY_ALREADY_LINKED: "errIdentityAlreadyLinked",
+      FEDERATION_FAILED: "errFederationFailed",
+    };
+    function pageError() {
+      const key = PAGE_ERRORS[qs.get("error") || ""];
+      return key ? t(key) : "";
+    }
+
     function esc(s) {
       return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     }
@@ -520,12 +550,12 @@
               </div>
               ${langToggleHtml()}
             </div>
-            <div id="msg" class="alert hidden"></div>
+            <div id="msg" class="alert ${pageError() ? "warn" : "hidden"}">${esc(pageError())}</div>
             <form id="loginForm">
               <label>${esc(t("usernameLabel"))}</label>
               <input id="username" autocomplete="username" placeholder="${esc(t("usernamePlaceholder"))}" required />
               <label>${esc(t("passwordLabel"))}</label>
-              <input id="password" type="password" autocomplete="current-password" placeholder="${esc(t("passwordPlaceholder"))}" required />
+              <input id="password" type="password" autocomplete="current-password" required />
               <div id="mfaBox" class="hidden">
                 <label>${esc(t("mfaLabel"))}</label>
                 <input id="mfaCode" placeholder="123456" autocomplete="one-time-code" />
@@ -702,13 +732,14 @@
       document.title = t("pageTitle");
       document.body.style.justifyContent = "flex-start";
       root.className = "shell";
-      let me, cfg, sessions, pats;
+      let me, cfg, sessions, pats, identities;
       try {
-        [me, cfg, sessions, pats] = await Promise.all([
+        [me, cfg, sessions, pats, identities] = await Promise.all([
           api("/api/v1/iam/me"),
           api("/api/v1/iam/public/config"),
           api("/api/v1/iam/account/sessions"),
-          api("/api/v1/iam/account/pats")
+          api("/api/v1/iam/account/pats"),
+          api("/api/v1/iam/account/identities")
         ]);
       } catch {
         window.location.href = "/login?lang=" + encodeURIComponent(currentLang) + "&return_to=/account";
@@ -717,8 +748,11 @@
       const u = me.user;
       const p = me.permissions || {};
       const apps = cfg.applications || [];
+      const providers = cfg.providers || [];
+      const linked = new Set((identities.identities || []).map(i => i.providerId));
 
       root.innerHTML = `
+        ${pageError() ? `<div class="alert warn">${esc(pageError())}</div>` : ""}
         <div class="card">
           <div class="topbar">
             <div class="brand" style="margin:0">
@@ -769,7 +803,10 @@
             <div id="mfaMsg" class="alert hidden"></div>
             ${u.mfaEnabled ? `
               <p class="sub">${esc(t("mfaProtected"))}</p>
-              <button id="mfaDisableBtn" class="btn danger">${esc(t("mfaDisableBtn"))}</button>
+              <p class="sub">${esc(t("mfaReauthTitle"))}</p>
+              <label>${esc(t("curPwLabel"))}</label><input id="mfaOffPw" type="password" autocomplete="current-password" />
+              <label>${esc(t("mfaLabel"))}</label><input id="mfaOffCode" placeholder="123456" autocomplete="one-time-code" />
+              <button id="mfaDisableBtn" class="btn danger full">${esc(t("mfaDisableBtn"))}</button>
             ` : `
               <p class="sub">${esc(t("mfaHint"))}</p>
               <button id="mfaEnrollBtn" class="btn">${esc(t("mfaEnrollBtn"))}</button>
@@ -783,6 +820,27 @@
             `}
           </div>
         </div>
+
+        ${providers.length ? `
+        <div class="card">
+          <h2>${esc(t("identityTitle"))}</h2>
+          <p class="sub">${esc(t("identityHint"))}</p>
+          <div id="idMsg" class="alert hidden"></div>
+          ${providers.every(x => linked.has(x.id)) ? "" : `
+            <div class="grid2">
+              <div><label>${esc(t("curPwLabel"))}</label><input id="idPw" type="password" autocomplete="current-password" /></div>
+              <div><label>${esc(t("identityCodeLabel"))}</label><input id="idCode" autocomplete="one-time-code" /></div>
+              ${providers.some(x => x.providerType === "LDAP" && !linked.has(x.id)) ? `
+                <div><label>${esc(t("identityExtUser"))}</label><input id="idExtUser" autocomplete="off" /></div>
+                <div><label>${esc(t("identityExtPassword"))}</label><input id="idExtPw" type="password" autocomplete="off" /></div>
+              ` : ""}
+            </div>`}
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+            ${providers.map(x => linked.has(x.id)
+              ? `<span class="tag green">${esc(x.displayName)} · ${esc(t("identityLinked"))}</span>`
+              : `<button class="btn ghost" data-link-provider="${esc(x.id)}">${esc(t("identityLinkBtn"))} ${esc(x.displayName)}</button>`).join("")}
+          </div>
+        </div>` : ""}
 
         <div class="card">
           <div class="topbar">
@@ -857,8 +915,29 @@
       }
       const disBtn = document.getElementById("mfaDisableBtn");
       if (disBtn) {
-        disBtn.onclick = async () => { await api("/api/v1/iam/account/mfa/disable", { method: "POST" }); renderAccount(); };
+        disBtn.onclick = async () => {
+          const el = document.getElementById("mfaMsg");
+          try {
+            await api("/api/v1/iam/account/mfa/disable", { method: "POST", body: { password: document.getElementById("mfaOffPw").value, mfaCode: document.getElementById("mfaOffCode").value.trim() } });
+            renderAccount();
+          } catch (err) { el.className = "alert"; el.textContent = err.message; }
+        };
       }
+
+      const fieldValue = id => (document.getElementById(id) || {}).value || "";
+      document.querySelectorAll("[data-link-provider]").forEach(b => {
+        b.onclick = async () => {
+          const el = document.getElementById("idMsg");
+          try {
+            const res = await api("/api/v1/iam/account/identities/" + encodeURIComponent(b.getAttribute("data-link-provider")) + "/link", {
+              method: "POST",
+              body: { password: fieldValue("idPw"), mfaCode: fieldValue("idCode").trim(), externalUsername: fieldValue("idExtUser").trim(), externalPassword: fieldValue("idExtPw") }
+            });
+            if (res.authorizeUrl) { window.location.href = res.authorizeUrl; return; }
+            renderAccount();
+          } catch (err) { el.className = "alert"; el.textContent = err.message; }
+        };
+      });
 
       document.getElementById("patCreateBtn").onclick = async () => {
         const name = document.getElementById("patName").value.trim() || "CLI Token";

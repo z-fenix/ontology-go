@@ -95,6 +95,8 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/account/pats", h.requireAuth(h.handleListMyPATs))
 		r.Post("/account/pats", h.requireAuth(h.handleCreateMyPAT))
 		r.Delete("/account/pats/{patId}", h.requireAuth(h.handleRevokeMyPAT))
+		r.Get("/account/identities", h.requireAuth(h.handleListMyIdentities))
+		r.Post("/account/identities/{providerId}/link", h.requireAuth(h.handleLinkMyIdentity))
 		r.Post("/device/decision", h.requireAuth(h.handleDeviceDecision))
 
 		// Audited impersonation / quick persona token switch (sys_admin OR demo-mode org)
@@ -159,6 +161,9 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/providers", h.requireAdmin(h.handleUpsertProvider))
 		r.Put("/providers/{id}", h.requireAdmin(h.handleUpsertProvider))
 		r.Delete("/providers/{id}", h.requireAdmin(h.handleDeleteProvider))
+		r.Get("/providers/{id}/identities", h.requireAdmin(h.handleListProviderIdentities))
+		r.Post("/providers/{id}/identities", h.requireAdmin(h.handleLinkProviderIdentity))
+		r.Delete("/providers/{id}/identities", h.requireAdmin(h.handleUnlinkProviderIdentity))
 		r.Post("/providers/{id}/test", h.requireAdmin(h.handleTestProvider))
 		r.Post("/providers/{id}/sync", h.requireAdmin(h.handleSyncProvider))
 		r.Post("/scim/sync", h.requireAdmin(h.handleSCIMSync))
@@ -435,6 +440,10 @@ func (h *Handler) handleLDAPLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := h.Svc.AuthenticateLDAP(r.Context(), req.ProviderID, req.Username, req.Password, clientIP(r), r.UserAgent())
+	if errors.Is(err, ErrFederationLinkRequired) {
+		writeErr(w, http.StatusConflict, "FEDERATION_LINK_REQUIRED", err.Error())
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusUnauthorized, "LDAP_AUTH_FAILED", err.Error())
 		return
@@ -878,7 +887,21 @@ func (h *Handler) handleFederationStart(w http.ResponseWriter, r *http.Request) 
 func (h *Handler) handleFederationCallback(w http.ResponseWriter, r *http.Request) {
 	pid := chi.URLParam(r, "providerId")
 	cb := h.issuerFor(r) + "/auth/federation/" + url.PathEscape(pid) + "/callback"
-	res, returnTo, err := h.Svc.FederationCallback(r.Context(), pid, r.URL.Query().Get("code"), r.URL.Query().Get("state"), cb, clientIP(r), r.UserAgent())
+	res, returnTo, err := h.Svc.FederationCallback(r.Context(), pid, r.URL.Query().Get("code"), r.URL.Query().Get("state"), cb, browserSessionID(r), clientIP(r), r.UserAgent())
+	// The browser shows the result, so known problems go to a page that explains the next step.
+	if errors.Is(err, ErrFederationLinkRequired) {
+		http.Redirect(w, r, "/login?error=FEDERATION_LINK_REQUIRED", http.StatusFound)
+		return
+	}
+	if errors.Is(err, ErrIdentityAlreadyLinked) {
+		http.Redirect(w, r, "/account?error=IDENTITY_ALREADY_LINKED", http.StatusFound)
+		return
+	}
+	if err != nil && h.sessionIdentity(r) != nil {
+		h.Svc.audit(r.Context(), "", "", "auth.federation", "provider", pid, "FAILED", clientIP(r), r.UserAgent(), map[string]any{"reason": err.Error()})
+		http.Redirect(w, r, "/account?error=FEDERATION_FAILED", http.StatusFound)
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusUnauthorized, "FEDERATION_FAILED", err.Error())
 		return
@@ -1800,12 +1823,12 @@ func (h *Handler) handleSyncProvider(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.administeredProvider(w, r); !ok {
 		return
 	}
-	n, err := h.Svc.SyncLDAPUsers(r.Context(), chi.URLParam(r, "id"), cc.Identity.User.Username)
+	res, err := h.Svc.SyncLDAPUsers(r.Context(), chi.URLParam(r, "id"), cc.Identity.User.Username)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "SYNC_FAILED", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"syncedUsers": n})
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (h *Handler) handleSCIMSync(w http.ResponseWriter, r *http.Request) {

@@ -17,6 +17,10 @@ import (
 
 // FederationStartURL builds an external OAuth2/OIDC authorization redirect URL with CSRF state.
 func (s *Service) FederationStartURL(ctx context.Context, providerID, callbackURL, returnTo string) (string, error) {
+	return s.federationStart(ctx, providerID, callbackURL, fedState{ReturnTo: returnTo})
+}
+
+func (s *Service) federationStart(ctx context.Context, providerID, callbackURL string, st fedState) (string, error) {
 	idp, err := s.Store.GetIdentityProvider(ctx, providerID)
 	if err != nil {
 		return "", err
@@ -40,7 +44,8 @@ func (s *Service) FederationStartURL(ctx context.Context, providerID, callbackUR
 	}
 	state := RandomToken(18)
 	s.fedMu.Lock()
-	s.fedStates[state] = fedState{ProviderID: idp.ID, ReturnTo: returnTo, ExpiresAt: time.Now().Add(10 * time.Minute)}
+	st.ProviderID, st.ExpiresAt = idp.ID, time.Now().Add(10*time.Minute)
+	s.fedStates[state] = st
 	s.fedMu.Unlock()
 
 	scopes := cfgStrings(idp.Config, "scopes")
@@ -66,13 +71,17 @@ func (s *Service) FederationStartURL(ctx context.Context, providerID, callbackUR
 
 // FederationCallback completes an external OAuth2/OIDC callback, fetches external profile claims,
 // performs JIT user provisioning + group mapping if enabled, and returns the resolved IAM identity.
-func (s *Service) FederationCallback(ctx context.Context, providerID, code, state, callbackURL, ip, ua string) (*ResolvedIdentity, string, error) {
+// sessionID is the browser session of the request, if any; completing an account link requires it.
+func (s *Service) FederationCallback(ctx context.Context, providerID, code, state, callbackURL, sessionID, ip, ua string) (*ResolvedIdentity, string, error) {
 	s.fedMu.Lock()
 	st, ok := s.fedStates[state]
 	delete(s.fedStates, state)
 	s.fedMu.Unlock()
 	if !ok || time.Now().After(st.ExpiresAt) || (providerID != "" && st.ProviderID != providerID) {
 		return nil, "", errors.New("invalid or expired federation state")
+	}
+	if st.LinkUserID != "" && (sessionID == "" || sessionID != st.LinkSession) {
+		return nil, "", errors.New("linking must be completed in the browser session that started it")
 	}
 	idp, err := s.Store.GetIdentityProvider(ctx, st.ProviderID)
 	if err != nil {
@@ -146,22 +155,38 @@ func (s *Service) FederationCallback(ctx context.Context, providerID, code, stat
 	if extSub == "" {
 		return nil, "", errors.New("external identity profile missing subject identifier")
 	}
-	res, err := s.provisionOrLinkFederatedUser(ctx, idp, extSub, profile, ip, ua)
+	if st.LinkUserID != "" {
+		if err := s.LinkIdentity(ctx, idp, st.LinkUserID, extSub, profile, "", ip, ua); err != nil {
+			return nil, "", err
+		}
+		res, err := s.ResolveIdentity(ctx, st.LinkUserID)
+		return res, st.ReturnTo, err
+	}
+	res, err := s.resolveFederatedUser(ctx, idp, extSub, profile, ip, ua)
 	return res, st.ReturnTo, err
 }
 
 // AuthenticateLDAP authenticates username/password against an enabled LDAP/AD provider using go-ldap/ldap/v3.
 func (s *Service) AuthenticateLDAP(ctx context.Context, providerID, username, password, ip, ua string) (*ResolvedIdentity, error) {
-	idp, err := s.Store.GetIdentityProvider(ctx, providerID)
+	idp, dn, profile, err := s.bindLDAPUser(ctx, providerID, username, password, ip, ua)
 	if err != nil {
 		return nil, err
 	}
+	return s.resolveFederatedUser(ctx, idp, dn, profile, ip, ua)
+}
+
+// bindLDAPUser verifies directory credentials and returns the entry's DN and profile.
+func (s *Service) bindLDAPUser(ctx context.Context, providerID, username, password, ip, ua string) (*IdentityProvider, string, map[string]any, error) {
+	idp, err := s.Store.GetIdentityProvider(ctx, providerID)
+	if err != nil {
+		return nil, "", nil, err
+	}
 	if !idp.Enabled || idp.ProviderType != ProviderLDAP {
-		return nil, errors.New("LDAP provider not enabled")
+		return nil, "", nil, errors.New("LDAP provider not enabled")
 	}
 	conn, err := s.dialLDAP(idp)
 	if err != nil {
-		return nil, err
+		return nil, "", nil, err
 	}
 	defer conn.Close()
 
@@ -184,12 +209,12 @@ func (s *Service) AuthenticateLDAP(ctx context.Context, providerID, username, pa
 	))
 	if err != nil || len(sr.Entries) == 0 {
 		s.audit(ctx, idp.OrgID, username, "auth.ldap", "provider", idp.ID, "FAILED", ip, ua, map[string]any{"reason": "user_not_found"})
-		return nil, ErrInvalidCredentials
+		return nil, "", nil, ErrInvalidCredentials
 	}
 	entry := sr.Entries[0]
 	if err := conn.Bind(entry.DN, password); err != nil {
 		s.audit(ctx, idp.OrgID, username, "auth.ldap", "provider", idp.ID, "FAILED", ip, ua, map[string]any{"reason": "bad_password"})
-		return nil, ErrInvalidCredentials
+		return nil, "", nil, ErrInvalidCredentials
 	}
 	profile := map[string]any{
 		"sub":      entry.DN,
@@ -198,7 +223,7 @@ func (s *Service) AuthenticateLDAP(ctx context.Context, providerID, username, pa
 		"cn":       firstNonEmpty(entry.GetAttributeValue("displayName"), entry.GetAttributeValue("cn"), username),
 		"memberOf": entry.GetAttributeValues("memberOf"),
 	}
-	return s.provisionOrLinkFederatedUser(ctx, idp, entry.DN, profile, ip, ua)
+	return idp, entry.DN, profile, nil
 }
 
 // TestIdentityProvider tests connectivity to an external OIDC discovery document or LDAP server.
@@ -228,18 +253,25 @@ func (s *Service) TestIdentityProvider(ctx context.Context, providerID string) (
 	}, nil
 }
 
+// LDAPSyncResult summarizes a directory synchronization.
+type LDAPSyncResult struct {
+	Synced int `json:"syncedUsers"`
+	// NeedLink are directory users whose name or email belongs to an existing account they are not linked to.
+	NeedLink []string `json:"needLink"`
+}
+
 // SyncLDAPUsers pulls directory users from an LDAP provider and upserts them into IAM + OpenFGA.
-func (s *Service) SyncLDAPUsers(ctx context.Context, providerID, actorID string) (int, error) {
+func (s *Service) SyncLDAPUsers(ctx context.Context, providerID, actorID string) (*LDAPSyncResult, error) {
 	idp, err := s.Store.GetIdentityProvider(ctx, providerID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	if idp.ProviderType != ProviderLDAP {
-		return 0, errors.New("directory sync is only supported for LDAP providers")
+		return nil, errors.New("directory sync is only supported for LDAP providers")
 	}
 	conn, err := s.dialLDAP(idp)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer conn.Close()
 	baseDN := cfgString(idp.Config, "baseDn")
@@ -249,9 +281,9 @@ func (s *Service) SyncLDAPUsers(ctx context.Context, providerID, actorID string)
 		[]string{"dn", "uid", "cn", "mail", "sAMAccountName", "displayName", "memberOf"}, nil,
 	))
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	count := 0
+	out := &LDAPSyncResult{NeedLink: []string{}}
 	for _, entry := range sr.Entries {
 		uname := firstNonEmpty(entry.GetAttributeValue("uid"), entry.GetAttributeValue("sAMAccountName"))
 		if uname == "" {
@@ -264,12 +296,15 @@ func (s *Service) SyncLDAPUsers(ctx context.Context, providerID, actorID string)
 			"cn":       firstNonEmpty(entry.GetAttributeValue("displayName"), entry.GetAttributeValue("cn"), uname),
 			"memberOf": entry.GetAttributeValues("memberOf"),
 		}
-		if _, err := s.provisionOrLinkFederatedUser(ctx, idp, entry.DN, profile, "", ""); err == nil {
-			count++
+		switch _, err := s.resolveFederatedUser(ctx, idp, entry.DN, profile, "", ""); {
+		case err == nil:
+			out.Synced++
+		case errors.Is(err, ErrFederationLinkRequired):
+			out.NeedLink = append(out.NeedLink, uname)
 		}
 	}
-	s.audit(ctx, idp.OrgID, actorID, "provider.sync", "provider", idp.ID, "SUCCESS", "", "", map[string]any{"syncedUsers": count})
-	return count, nil
+	s.audit(ctx, idp.OrgID, actorID, "provider.sync", "provider", idp.ID, "SUCCESS", "", "", map[string]any{"syncedUsers": out.Synced, "needLink": out.NeedLink})
+	return out, nil
 }
 
 func (s *Service) dialLDAP(idp *IdentityProvider) (*ldap.Conn, error) {
@@ -337,7 +372,10 @@ func (s *Service) resolveOAuthEndpoints(ctx context.Context, idp *IdentityProvid
 	return firstNonEmpty(authURL, doc.AuthorizationEndpoint), firstNonEmpty(tokenURL, doc.TokenEndpoint), firstNonEmpty(userInfoURL, doc.UserinfoEndpoint), nil
 }
 
-func (s *Service) provisionOrLinkFederatedUser(ctx context.Context, idp *IdentityProvider, extSub string, profile map[string]any, ip, ua string) (*ResolvedIdentity, error) {
+// resolveFederatedUser returns the account linked to an external identity, or provisions a new one. An
+// existing account with the same username or email is never adopted: the external directory does not prove
+// that its user owns the local account, so the owner or an administrator must link them (LinkIdentity).
+func (s *Service) resolveFederatedUser(ctx context.Context, idp *IdentityProvider, extSub string, profile map[string]any, ip, ua string) (*ResolvedIdentity, error) {
 	if link, err := s.Store.FindUserIdentity(ctx, idp.ID, extSub); err == nil {
 		res, rerr := s.ResolveIdentity(ctx, link.UserID)
 		if rerr != nil {
@@ -358,52 +396,60 @@ func (s *Service) provisionOrLinkFederatedUser(ctx context.Context, idp *Identit
 	email := strings.TrimSpace(strVal(profile[emailClaim]))
 	display := strings.TrimSpace(firstNonEmpty(strVal(profile[displayClaim]), uname))
 
-	// Check if existing local user matches username or email.
-	u, err := s.Store.GetUserByUsername(ctx, uname)
-	if err != nil && email != "" {
-		u, err = s.Store.GetUserByUsername(ctx, email)
-	}
-	if errors.Is(err, ErrNotFound) {
-		if !idp.JITEnabled {
-			return nil, errors.New("federated user does not exist and JIT provisioning is disabled")
+	for _, name := range []string{uname, email} {
+		if name == "" {
+			continue
 		}
-		u = &User{
-			ID:             "usr-jit-" + RandomToken(6),
-			OrgID:          idp.OrgID,
-			Username:       uname,
-			Email:          email,
-			DisplayName:    display,
-			Kind:           "USER",
-			Status:         UserStatusActive,
-			PrimaryGroupID: idp.DefaultGroupID,
-			Attributes:     map[string]any{"federatedProvider": idp.Name},
+		existing, err := s.Store.GetUserByUsername(ctx, name) // matches usernames and email addresses
+		if errors.Is(err, ErrNotFound) {
+			continue
 		}
-		if err := s.Store.UpsertUser(ctx, u); err != nil {
+		if err != nil {
 			return nil, err
 		}
-		var gids []string
-		if idp.DefaultGroupID != "" {
-			gids = append(gids, idp.DefaultGroupID)
-		}
-		for _, gname := range strSlice(profile[groupsClaim]) {
-			if g, gerr := s.Store.GetGroupByName(ctx, idp.OrgID, gname); gerr == nil {
-				gids = append(gids, g.ID)
-			}
-		}
-		if len(gids) > 0 {
-			_ = s.Store.SetUserGroups(ctx, u.ID, gids)
-		}
-		_, _ = s.SyncAllToOpenFGA(ctx)
-		s.notifyIAM(ctx, "user_provisioned")
-	} else if err != nil {
+		// The administrator finds the external subject to link in this audit entry.
+		s.audit(ctx, idp.OrgID, existing.Username, "auth.federation", "provider", idp.ID, "DENIED", ip, ua, map[string]any{"reason": "link_required", "externalSubject": extSub})
+		return nil, ErrFederationLinkRequired
+	}
+	if !idp.JITEnabled {
+		return nil, errors.New("federated user does not exist and JIT provisioning is disabled")
+	}
+	u := &User{
+		ID:             "usr-jit-" + RandomToken(6),
+		OrgID:          idp.OrgID,
+		Username:       uname,
+		Email:          email,
+		DisplayName:    display,
+		Kind:           "USER",
+		Status:         UserStatusActive,
+		PrimaryGroupID: idp.DefaultGroupID,
+		Attributes:     map[string]any{"federatedProvider": idp.Name},
+	}
+	if err := s.Store.UpsertUser(ctx, u); err != nil {
 		return nil, err
 	}
-	_ = s.Store.UpsertUserIdentity(ctx, &UserIdentity{
+	var gids []string
+	if idp.DefaultGroupID != "" {
+		gids = append(gids, idp.DefaultGroupID)
+	}
+	for _, gname := range strSlice(profile[groupsClaim]) {
+		if g, gerr := s.Store.GetGroupByName(ctx, idp.OrgID, gname); gerr == nil {
+			gids = append(gids, g.ID)
+		}
+	}
+	if len(gids) > 0 {
+		_ = s.Store.SetUserGroups(ctx, u.ID, gids)
+	}
+	_, _ = s.SyncAllToOpenFGA(ctx)
+	s.notifyIAM(ctx, "user_provisioned")
+	if err := s.Store.UpsertUserIdentity(ctx, &UserIdentity{
 		ProviderID:      idp.ID,
 		ExternalSubject: extSub,
 		UserID:          u.ID,
 		RawProfile:      profile,
-	})
+	}); err != nil {
+		return nil, err
+	}
 	s.audit(ctx, idp.OrgID, u.Username, "auth.federation", "provider", idp.ID, "SUCCESS", ip, ua, map[string]any{"externalSubject": extSub, "jit": true})
 	return s.ResolveIdentity(ctx, u.ID)
 }

@@ -110,6 +110,11 @@ var errorCatalog = map[string]localizedErr{
 	"IMPERSONATION_DENIED":            {zh: "仅平台管理员或演示模式组织可切换身份", en: "Only platform admins or demo-mode organizations may switch identity"},
 	"USER_NOT_FOUND":                  {zh: "目标用户不存在或已停用", en: "Target user not found or disabled"},
 	"INVALID_PAT":                     {zh: "个人访问令牌（PAT）无效或已吊销", en: "Personal access token is invalid or revoked"},
+	"FEDERATION_LINK_REQUIRED":        {zh: "用户名或邮箱已属于一个本地账号，请先登录该账号并关联此身份源，或联系管理员关联", en: "This username or email belongs to an existing account; link the identity first"},
+	"IDENTITY_ALREADY_LINKED":         {zh: "该外部身份已关联到另一个账号", en: "This external identity is already linked to another account"},
+	"REAUTHENTICATION_FAILED":         {zh: "身份再次验证失败，密码或验证码不正确", en: "Re-authentication failed"},
+	"SELF_APPROVAL_FORBIDDEN":         {zh: "不能审批自己提交的申请，请由其他审批人处理", en: "You cannot decide your own request; another approver must"},
+	"OUTSIDE_ORGANIZATION":            {zh: "该资源属于其他组织，无权访问", en: "This resource belongs to another organization"},
 	"RATE_LIMITED":                    {zh: "请求过于频繁，请稍后重试", en: "Rate limit exceeded; please retry later"},
 	"INTERNAL":                        {zh: "服务内部错误，请稍后重试或查看服务日志", en: "Internal server error"},
 }
