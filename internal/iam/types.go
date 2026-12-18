@@ -191,17 +191,19 @@ type MarkingAssignment struct {
 
 // Application is an OAuth 2.0 / OIDC client registered in IAM.
 type Application struct {
-	ClientID          string    `json:"clientId"`
-	OrgID             string    `json:"orgId"`
-	Name              string    `json:"name"`
-	DisplayName       string    `json:"displayName"`
-	Description       string    `json:"description"`
-	ClientType        string    `json:"clientType"` // PUBLIC | CONFIDENTIAL | AGENT
-	ClientSecretHash  string    `json:"-"`
-	RedirectURIs      []string  `json:"redirectUris"`
-	PostLogoutURIs    []string  `json:"postLogoutUris"`
-	GrantTypes        []string  `json:"grantTypes"`
-	AllowedScopes     []string  `json:"allowedScopes"`
+	ClientID         string   `json:"clientId"`
+	OrgID            string   `json:"orgId"`
+	Name             string   `json:"name"`
+	DisplayName      string   `json:"displayName"`
+	Description      string   `json:"description"`
+	ClientType       string   `json:"clientType"` // PUBLIC | CONFIDENTIAL | AGENT
+	ClientSecretHash string   `json:"-"`
+	RedirectURIs     []string `json:"redirectUris"`
+	PostLogoutURIs   []string `json:"postLogoutUris"`
+	GrantTypes       []string `json:"grantTypes"`
+	AllowedScopes    []string `json:"allowedScopes"`
+	// AllowedOntologies limits the application's tokens. Empty means every ontology for an application people sign
+	// in to, and none for the tokens an agent obtains to act for somebody: it has to be granted each of them.
 	AllowedOntologies []string  `json:"allowedOntologies"`
 	HomepageURL       string    `json:"homepageUrl,omitempty"`
 	RequirePKCE       bool      `json:"requirePkce"`

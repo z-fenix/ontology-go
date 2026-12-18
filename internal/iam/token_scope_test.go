@@ -90,6 +90,31 @@ func TestExchangedTokensNeverExceedTheSubjectToken(t *testing.T) {
 	if _, onts := tokenClaims(t, svc, tok); !slices.Equal(onts, []string{"mro"}) {
 		t.Errorf("exchanged token of mro-app covers %v, want [mro]", onts)
 	}
+
+	// The agent acts in the ontologies an administrator granted it, however much its user may use.
+	grant := func(ontologies ...string) {
+		app, err := svc.Store.GetApplication(t.Context(), "ontology-agent-delegator")
+		if err != nil {
+			t.Fatal(err)
+		}
+		app.AllowedOntologies = ontologies
+		if err := svc.Store.UpsertApplication(t.Context(), app); err != nil {
+			t.Fatal(err)
+		}
+	}
+	everything := limitedToken(t, svc, "sales_li", "ontology-cli", "ontology:read")
+	grant("supply_chain")
+	_, tok = exchange(everything, "ontology:read")
+	if _, onts := tokenClaims(t, svc, tok); !slices.Equal(onts, []string{"supply_chain"}) {
+		t.Errorf("token of an agent granted supply_chain covers %v", onts)
+	}
+	if status, _ := exchange(limitedToken(t, svc, "sales_li", "mro-app", "ontology:read"), "ontology:read"); status != http.StatusBadRequest {
+		t.Errorf("exchange without a common ontology = %d, want 400", status)
+	}
+	grant()
+	if status, _ := exchange(everything, "ontology:read"); status != http.StatusBadRequest {
+		t.Errorf("exchange by an agent without grants = %d, want 400", status)
+	}
 }
 
 func TestLimitedTokensCannotMintBroaderOnes(t *testing.T) {
@@ -165,7 +190,7 @@ func TestAdministrationNeedsTheAdminScope(t *testing.T) {
 
 func TestPlatformClientsReachEveryOntology(t *testing.T) {
 	svc, _, _, _ := newTestIAM(t)
-	for _, client := range []string{"ontology-console", "ontology-cli", "ontology-agent-delegator"} {
+	for _, client := range []string{"ontology-console", "ontology-cli"} {
 		if _, onts := tokenClaims(t, svc, limitedToken(t, svc, "sys_admin", client, "ontology:read")); len(onts) != 0 {
 			t.Errorf("%s is limited to the example ontologies %v", client, onts)
 		}

@@ -55,6 +55,12 @@ VALUES ('ri.action.other', 'mro', 1, 'groundAircraft', 'agent-1', 'AGENT', 'bob'
 		}
 	}
 
+	for user, want := range map[string]int{"bob": 1, "alice": 0} {
+		if got, _, err := c.ListRuns(ctx, RunFilter{ActorID: "agent-1", OnBehalfOf: &user}); err != nil || len(got) != want {
+			t.Errorf("runs of the agent for %s = %+v, %v, want %d", user, got, err, want)
+		}
+	}
+
 	edits, err := c.ListEdits(ctx, first.ActionRID)
 	if err != nil || len(edits) != 1 || edits[0].Op != "MODIFY" || edits[0].Changes["status"] != "IN_PROGRESS" ||
 		edits[0].Before["status"] != "OPEN" {

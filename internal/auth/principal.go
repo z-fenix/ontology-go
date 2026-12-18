@@ -31,7 +31,8 @@ type Principal struct {
 	// development header authentication.
 	Scopes []string
 	// AllowedOntologies limits the token to these ontologies ("allowed_ontologies" claim, set for applications
-	// restricted to some); nil means no limit.
+	// restricted to some); nil means no limit. For an agent they are the ontologies an administrator lets it use,
+	// so a token of an agent without the claim covers none.
 	AllowedOntologies []string
 	// Clearance is the effective sensitivity clearance from IAM ("PUBLIC"|"INTERNAL"|"CONFIDENTIAL"|"RESTRICTED").
 	Clearance string
@@ -109,18 +110,26 @@ func (m Mapping) Principal(c Claims) (Principal, error) {
 			return Principal{}, invalid("the act claim must contain sub")
 		}
 		p.ID, p.Kind, p.OnBehalfOf = agent, KindAgent, sub
-		return p, nil
+		return withoutOpenLimit(p), nil
 	}
 	switch k := strings.ToUpper(c.String(kindClaim)); k {
 	case "", KindUser:
 	case KindService:
 		p.Kind = KindService
 	case KindAgent:
-		p.Kind = KindAgent // no act claim: the agent acts for nobody, so the action engine denies it
+		p.Kind = KindAgent // no act claim: the agent acts for nobody, so it may see and edit nothing protected
+		return withoutOpenLimit(p), nil
 	default:
 		return Principal{}, invalid("unknown %s %q", kindClaim, k)
 	}
 	return p, nil
+}
+
+func withoutOpenLimit(agent Principal) Principal {
+	if agent.AllowedOntologies == nil {
+		agent.AllowedOntologies = []string{}
+	}
+	return agent
 }
 
 // scopes reads the granted scopes: "scope" is a space-separated string (RFC 8693 / RFC 9068);

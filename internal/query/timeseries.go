@@ -86,8 +86,9 @@ func (s *Service) GetTimeSeriesPoints(ctx context.Context, c Caller, typ, pk, pr
 	if authz.NeedsRedaction(prop, level) {
 		unlocked := false
 		if prop.VisibleToRelation != "" && ot.Authz != nil {
-			if ok, cerr := s.Authz.Check(ctx, "user:"+c.ID, prop.VisibleToRelation, ot.Authz.FGAType+":"+pk); cerr == nil && ok {
-				unlocked = true
+			if person, acts := c.person(); acts {
+				ok, cerr := s.Authz.Check(ctx, "user:"+person, prop.VisibleToRelation, ot.Authz.FGAType+":"+pk)
+				unlocked = cerr == nil && ok
 			}
 		}
 		if !unlocked {

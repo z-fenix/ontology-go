@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { iamRequest, type SessionConfig } from "../api";
+import { iamRequest, listOntologies, type SessionConfig } from "../api";
 import { SecurityVaultAndAbacPanel } from "../components/SecurityVaultAndAbacPanel";
 import type { CompiledOntology } from "../types";
 import {
@@ -293,6 +293,27 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
   const [newTupleOpen, setNewTupleOpen] = useState(false);
   const [newTuple, setNewTuple] = useState<FgaTuple>({ user: "user:finance_zhang", relation: "viewer", object: "ontology:supply_chain" });
   const [tupleFilter, setTupleFilter] = useState("");
+
+  const [ontologyNames, setOntologyNames] = useState<string[]>([]);
+  useEffect(() => {
+    listOntologies(session)
+      .then((list) => setOntologyNames(list.map((o) => o.apiName)))
+      .catch(() => setOntologyNames([]));
+  }, [session]);
+
+  // An agent may only be used in the ontologies granted here; what it sees there is what its user may see.
+  const setAgentOntologies = async (app: IamApp, allowedOntologies: string[]) => {
+    try {
+      await iamRequest(session, `/applications/${encodeURIComponent(app.clientId)}`, {
+        method: "PUT",
+        body: { ...app, allowedOntologies },
+      });
+      toast(t("iam.toastAgentOntologies", { client: app.clientId }), { tone: "success" });
+    } catch (e) {
+      toast(t("iam.toastAgentOntologiesFailed"), { tone: "danger", detail: (e as Error).message });
+    }
+    await loadAll();
+  };
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -1453,9 +1474,42 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
                               <td className="font-mono-num text-[11px] max-w-[240px] break-all">{(a.redirectUris || []).join(", ") || "—"}</td>
                               <td>
                                 <div className="flex flex-wrap gap-1">
-                                  {(a.allowedOntologies || []).map((o) => (
-                                    <Badge key={o} title={o}>{resolveOntologyName(o, undefined, undefined, locale)}</Badge>
-                                  ))}
+                                  {(a.allowedOntologies || []).map((o) =>
+                                    a.clientType === "AGENT" ? (
+                                      <Button
+                                        key={o}
+                                        size="xs"
+                                        title={t("iam.btnRevokeAgentOntology", { ontology: o })}
+                                        onClick={() => void setAgentOntologies(a, a.allowedOntologies.filter((x) => x !== o))}
+                                        data-testid={`agent-revoke-${a.clientId}-${o}`}
+                                      >
+                                        {resolveOntologyName(o, undefined, undefined, locale)} ✕
+                                      </Button>
+                                    ) : (
+                                      <Badge key={o} title={o}>{resolveOntologyName(o, undefined, undefined, locale)}</Badge>
+                                    ),
+                                  )}
+                                  {(a.allowedOntologies || []).length === 0 && (
+                                    <Badge tone={a.clientType === "AGENT" ? "red" : "neutral"}>
+                                      {t(a.clientType === "AGENT" ? "iam.agentNoOntology" : "iam.appAllOntologies")}
+                                    </Badge>
+                                  )}
+                                  {a.clientType === "AGENT" && (
+                                    <select
+                                      className="text-[11px]"
+                                      aria-label={t("iam.grantAgentOntology")}
+                                      value=""
+                                      onChange={(e) => void setAgentOntologies(a, [...(a.allowedOntologies || []), e.target.value])}
+                                      data-testid={`agent-grant-${a.clientId}`}
+                                    >
+                                      <option value="" disabled>{t("iam.grantAgentOntology")}</option>
+                                      {ontologyNames
+                                        .filter((o) => !(a.allowedOntologies || []).includes(o))
+                                        .map((o) => (
+                                          <option key={o} value={o}>{resolveOntologyName(o, undefined, undefined, locale)}</option>
+                                        ))}
+                                    </select>
+                                  )}
                                 </div>
                               </td>
                             </tr>

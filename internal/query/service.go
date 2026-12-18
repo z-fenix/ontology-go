@@ -223,28 +223,21 @@ func objectType(ont *spec.CompiledOntology, typ string) (*spec.ObjectType, error
 	return ot, nil
 }
 
-// visible reports whether the caller may view an object. Agents need both themselves and the
-// user they act for to be allowed (Spec §8.2). Authorization outages fail closed.
+// visible reports whether the caller may view an object; for an agent, whether the user it acts for may.
+// Authorization outages fail closed.
 func (s *Service) visible(ctx context.Context, c Caller, ot *spec.ObjectType, pk string) (bool, error) {
 	if ot.Authz == nil {
 		return true, nil
 	}
-	object := ot.Authz.FGAType + ":" + pk
-	check := func(user string) (bool, error) {
-		ok, err := s.Authz.Check(ctx, "user:"+user, "viewer", object)
-		if err != nil {
-			return false, apperr.New(http.StatusServiceUnavailable, "AUTHZ_UNAVAILABLE", "authorization check failed").Wrap(err)
-		}
-		return ok, nil
-	}
-	ok, err := check(c.ID)
-	if err != nil || !ok || c.Kind != "AGENT" {
-		return ok, err
-	}
-	if c.OnBehalfOf == "" {
+	person, ok := c.person()
+	if !ok {
 		return false, nil
 	}
-	return check(c.OnBehalfOf)
+	ok, err := s.Authz.Check(ctx, "user:"+person, "viewer", ot.Authz.FGAType+":"+pk)
+	if err != nil {
+		return false, apperr.New(http.StatusServiceUnavailable, "AUTHZ_UNAVAILABLE", "authorization check failed").Wrap(err)
+	}
+	return ok, nil
 }
 
 // permitted applies the rules that hold whatever the caller's OpenFGA relations are: CBAC Markings (schema
@@ -281,7 +274,8 @@ func (s *Service) visibleObject(ctx context.Context, c Caller, ot *spec.ObjectTy
 		}
 		actorID, _ := o.Props["actorId"].(string)
 		obo, _ := o.Props["onBehalfOf"].(string)
-		return actorID == c.ID || (obo != "" && obo == c.ID), nil
+		person, ok := c.person()
+		return ok && (actorID == person || obo == person), nil
 	}
 	return s.visible(ctx, c, ot, o.Ref.PK)
 }

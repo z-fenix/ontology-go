@@ -160,14 +160,30 @@ func TestPushdownAggregate(t *testing.T) {
 	}
 }
 
+// openFGAIDs refuses the user names OpenFGA refuses: it splits type and ID at the only colon.
+type openFGAIDs struct{ authz.Authorizer }
+
+func (a openFGAIDs) Check(ctx context.Context, user, relation, object string) (bool, error) {
+	if strings.Count(user, ":") != 1 {
+		return false, errors.New("invalid 'user' value " + user)
+	}
+	return a.Authorizer.Check(ctx, user, relation, object)
+}
+
 func TestPushdownAgents(t *testing.T) {
 	s, fl := pushdownFixture(t)
-	fl.allowed["user:agent-1"] = []string{"WO-1", "WO-2", "WO-3"}
 	fl.allowed["user:bob"] = []string{"WO-2", "WO-3", "WO-4"}
-	agent := Caller{ID: "agent-1", Kind: "AGENT", OnBehalfOf: "bob"}
-	if got, _ := allPages(t, s, agent, 10); strings.Join(got, ",") != "WO-2,WO-3" {
-		t.Errorf("agent sees %v, want the intersection WO-2,WO-3", got)
+	s.Authz = openFGAIDs{denyAuthz{deny: map[string]bool{"user:bob|work_order:WO-1": true, "user:bob|work_order:WO-5": true}}}
+	agent := Caller{ID: "agent:ontology-agent-delegator", Kind: "AGENT", OnBehalfOf: "bob"}
+	if got, modes := allPages(t, s, agent, 10); strings.Join(got, ",") != "WO-2,WO-3,WO-4" || modes[0] != VisibilityPushdown {
+		t.Errorf("agent sees %v (%v), want what bob sees", got, modes)
 	}
+	visible := s.Visible
+	s.Visible = nil
+	if got, modes := allPages(t, s, agent, 10); strings.Join(got, ",") != "WO-2,WO-3,WO-4" || modes[0] != VisibilityPerObject {
+		t.Errorf("object by object the agent sees %v (%v), want what bob sees", got, modes)
+	}
+	s.Visible = visible
 	if got, modes := allPages(t, s, Caller{ID: "agent-1", Kind: "AGENT"}, 10); len(got) != 0 || modes[0] != VisibilityPushdown {
 		t.Errorf("agent acting for nobody sees %v (%v)", got, modes)
 	}

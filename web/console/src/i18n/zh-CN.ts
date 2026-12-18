@@ -601,6 +601,12 @@ export const zhCN = {
     colGrantTypes: "授权流 (Grant Types)",
     colRedirectUris: "回调地址",
     colAppOntologies: "允许本体",
+    agentNoOntology: "未授权任何本体",
+    appAllOntologies: "全部本体",
+    grantAgentOntology: "授权本体…",
+    btnRevokeAgentOntology: "撤销对 {{ontology}} 的授权",
+    toastAgentOntologies: "已更新 {{client}} 可用的本体，新令牌立即生效",
+    toastAgentOntologiesFailed: "更新智能体授权失败",
     // Providers & SCIM
     providersTitle: "外部身份源联邦与 SCIM 批量同步",
     providersAddTitle: "添加外部身份源（OIDC / LDAP / 企业微信 / 钉钉 / 飞书）",

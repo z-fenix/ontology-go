@@ -592,7 +592,14 @@ func (s *Service) IssueTokens(ctx context.Context, res *ResolvedIdentity, opts I
 		claims["impersonated_by"] = opts.ImpersonatorID
 	}
 	ontologies := opts.Ontologies
-	if app != nil && len(app.AllowedOntologies) > 0 {
+	switch {
+	case opts.ActSub != "": // an agent may use the ontologies it was granted and no others
+		granted := []string{}
+		if app != nil {
+			granted = append(granted, app.AllowedOntologies...)
+		}
+		ontologies = narrowOntologies(granted, ontologies)
+	case app != nil && len(app.AllowedOntologies) > 0:
 		ontologies = narrowOntologies(app.AllowedOntologies, ontologies)
 	}
 	if ontologies != nil {
@@ -1315,17 +1322,18 @@ func (s *Service) SeedDefaults(ctx context.Context, demoPassword string) error {
 			Enabled:       true,
 		},
 		{
-			ClientID:         "ontology-agent-delegator",
-			OrgID:            "default",
-			Name:             "ontology-agent-delegator",
-			DisplayName:      "AI Agent & MCP 委托客户端 (RFC 8693)",
-			Description:      "用于 MCP Server 与 AI Agent 执行 RFC 8693 Token Exchange 签发 act.sub 委托令牌",
-			ClientType:       "AGENT",
-			ClientSecretHash: mcpSecretHash,
-			GrantTypes:       []string{"client_credentials", "urn:ietf:params:oauth:grant-type:token-exchange"},
-			AllowedScopes:    []string{"ontology:read", "ontology:write", "mcp:read", "mcp:write", "agent:execute"},
-			RequirePKCE:      false,
-			Enabled:          true,
+			ClientID:          "ontology-agent-delegator",
+			OrgID:             "default",
+			Name:              "ontology-agent-delegator",
+			DisplayName:       "AI Agent & MCP 委托客户端 (RFC 8693)",
+			Description:       "用于 MCP Server 与 AI Agent 执行 RFC 8693 Token Exchange 签发 act.sub 委托令牌",
+			ClientType:        "AGENT",
+			ClientSecretHash:  mcpSecretHash,
+			GrantTypes:        []string{"client_credentials", "urn:ietf:params:oauth:grant-type:token-exchange"},
+			AllowedScopes:     []string{"ontology:read", "ontology:write", "mcp:read", "mcp:write", "agent:execute"},
+			AllowedOntologies: []string{"mro", "supply_chain", "enterprise_agent"},
+			RequirePKCE:       false,
+			Enabled:           true,
 		},
 	}
 	for i := range apps {
