@@ -1,3 +1,4 @@
+import { authorizedFetch } from "./oidc";
 import type { ObjectView, Persona, PlatformMetricsOutput } from "./types";
 
 const QUERY_URL = "/query";
@@ -28,7 +29,7 @@ async function reqJson<T>(
 ): Promise<T> {
   const headers = authHeaders(persona, opts.headers);
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
-  const resp = await fetch(`${base}${path}`, {
+  const resp = await authorizedFetch(`${base}${path}`, {
     method: opts.method ?? "GET",
     headers,
     body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
@@ -129,7 +130,7 @@ export async function downloadAuthorizedAttachment(
   attachmentId: string,
   fallbackFilename?: string,
 ): Promise<{ filename: string; sizeBytes: number }> {
-  const resp = await fetch(`${WB_URL}/api/workbench/attachments/${encodeURIComponent(attachmentId)}/content`, {
+  const resp = await authorizedFetch(`${WB_URL}/api/workbench/attachments/${encodeURIComponent(attachmentId)}/content`, {
     method: "GET",
     headers: authHeaders(persona, { Accept: "*/*" }),
   });
@@ -178,7 +179,7 @@ export async function parseReconExcel(persona: Persona, file: File, side: "INBOU
   fd.append("file", file);
   fd.append("side", side);
   if (headerRow && headerRow > 0) fd.append("headerRow", String(headerRow));
-  const resp = await fetch(`${WB_URL}/api/workbench/recon/parse`, {
+  const resp = await authorizedFetch(`${WB_URL}/api/workbench/recon/parse`, {
     method: "POST",
     headers: authHeaders(persona),
     body: fd,
@@ -217,7 +218,7 @@ export async function parseQuestionnaireExcel(
   fd.append("entityCode", opts.entityCode);
   fd.append("targetLang", opts.targetLang);
   if (opts.taskId) fd.append("taskId", opts.taskId);
-  const resp = await fetch(`${WB_URL}/api/workbench/questionnaire/parse`, {
+  const resp = await authorizedFetch(`${WB_URL}/api/workbench/questionnaire/parse`, {
     method: "POST",
     headers: authHeaders(persona),
     body: fd,
@@ -440,7 +441,7 @@ export function streamAgentEvents(
   if (afterEventId > 0) headers["Last-Event-ID"] = String(afterEventId);
   void (async () => {
     try {
-      const resp = await fetch(`${AGENT_URL}/api/v1/agent/sessions/${encodeURIComponent(sessionId)}/events`, {
+      const resp = await authorizedFetch(`${AGENT_URL}/api/v1/agent/sessions/${encodeURIComponent(sessionId)}/events`, {
         headers,
         signal: ctrl.signal,
       });

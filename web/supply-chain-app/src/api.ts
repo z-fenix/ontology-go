@@ -1,3 +1,4 @@
+import { authorizedFetch } from "./oidc";
 import type {
   ContextResult,
   DisruptionImpactOutput,
@@ -53,7 +54,7 @@ async function reqJson<T>(
   if (opts.body !== undefined) {
     headers["Content-Type"] = "application/json";
   }
-  const resp = await fetch(`${base}${path}`, {
+  const resp = await authorizedFetch(`${base}${path}`, {
     method: opts.method ?? "GET",
     headers,
     body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
