@@ -1,41 +1,73 @@
 # 对标 Palantir Ontology：`ontology-go` 差距分析与演进路线图
 
-> 本文档对照 Palantir Foundry Ontology（Object Storage V2 + Kinetic + AIP）盘点 `ontology-go` 的现状与核心架构缺口，并固化经架构评审锁定的 **顶层边界（Non-Goals）、核心机制契约与 M1–M4 里程碑规格**。
+> 本文档对照 Palantir Foundry Ontology（Object Storage V2 + Kinetic + AIP）盘点 `ontology-go` 的现状与差距，并固化 **架构边界、核心机制契约、已确认缺陷与三道交付门槛**。
+>
+> **评定基线**：2026-12-17，提交 `0150e3b`。文中行号均以该提交为准。结论来自阅读代码，没有实际运行。第四节前三类缺陷已逐条二次复核；第一节矩阵与第七节复核结论中，未出现在第四节的内容来自代码审计，开工前需再确认。
 
 ---
 
-## 一、 全景能力对标与核心差距
+## 一、 现状评定
 
-`ontology-go` 已实现对标 Palantir **OSv2 + AIP** 的核心骨架：**读写合一状态收敛**（`APPLY_USER_EDITS` / `MOST_RECENT_VALUE`）、**写后即读一致性**、**受治理的 Action 事务引擎**（CEL 前置校验 + Go/TS/Python 进程外函数 + Temporal 写回与逆向补偿）、**Ontology-as-Code 编译器与草稿分支发布**、**OpenFGA 关系鉴权下推 + 属性级脱敏**，以及 **REST / GraphQL / 零依赖多语言 SDK / OAuth 2.1 MCP** 消费矩阵。
+**结论：最大的差距不是缺功能，而是一批功能已有界面和接口，却没有接通、结果不对，或绕过了权限。** 因此先让现有功能可信，再补能力。
+
+### 定位与完成标准
+
+- **定位**：可私有化交付的商业产品，每个客户一套部署。
+- **对标范围**：本体内核（对象、关系、动作、函数、权限）+ AIP + 应用搭建 + 单机规模的数据管道。
+- **验收场景**：MRO（`examples/ontology`）、供应链（`examples/supply-chain`）、企业智能体（`examples/enterprise-agent`）三个示例。
+- **完成标准**：同时满足以下三条才算“已具备”，否则一律记为“待完善”：
+  1. 有真实后端并持久化，不依赖内置样例、浏览器本地存储或默认的模拟模式；
+  2. 所有读写路径都执行权限；
+  3. 有端到端测试，并在 CI 中运行。
 
 ### 分层能力对比矩阵
 
-| 架构维度 | Palantir Ontology (Foundry OSv2 + AIP) | `ontology-go` 当前实现 | 当前差距与演进结论 |
+| 领域 | 较扎实的部分 | 缺失或待完善 | 归属 |
 | :--- | :--- | :--- | :--- |
-| **元模型与研发流** | Ontology Manager 可视化建模 + Marketplace 打包 + 分支合并 | YAML 编译器（`internal/spec/model.go`）、SARIF / JSON Schema、破坏性迁移门禁 `PUB002`、OMS 三方文件合并分支（`internal/oms/branch.go`） | **保持 GitOps 单一事实源优势**；补齐零代码只读拓扑/Diff 控制台，不在浏览器端改 Schema |
-| **多态与共享语义** | Shared Properties 独立复用、Interfaces 支持继承、接口级关系与跨类型聚合 | `ValueType` 仅复用约束；`InterfaceType`（`internal/query/interface.go`）仅限标量（`IF002`），应用层 `scatter` 扫表无全局排序与 `groupBy` | 升级为 `sharedProperties` + 接口级 Link + SQL `UNION ALL` 下推（**M2**） |
-| **派生属性 (Derived)** | 查询期动态计算：跨关系拉取属性、跨 `1:N`/`M:N` 聚合指标、行内表达式 | `Property.DerivedFrom`（`internal/spec/rules.go` `OT008`）**仅专用于** `vector(N)` 向量嵌入 | 扩展为按调用者可见性裁剪（Security-Trimmed）的 SQL 编译期派生属性（**M2**） |
-| **高阶多模态属性** | Time Series、Media Sets（文件/OCR）、Geotime 空间算子、强类型 Struct | 无时序；`attachment` 为裸 `TEXT`（`internal/objstore/ddl.go`）；`geopoint`/`struct` 为不透明 `JSONB`（`internal/objstore/codec.go`） | 落地 S3 两阶段绑定 `attachment`、强类型 `struct`、PostGIS `geopoint`（**M3**）；**明确排除内置 `timeseries`** |
-| **对象集 (Object Sets)** | 可组合集合代数（`Filter` + `Union/Intersect/Subtract` + `SearchAround` 多跳集合透视） | 单次无状态查询（`internal/query/handler.go`），仅支持单主键关系导航与 3 层 `link` 过滤 | 引入无状态 `ObjectSet` JSON AST + 24h TTL 临时句柄（**M2**） |
-| **场景推演 (Scenarios)** | 数据级 Copy-on-Write 沙箱（`scenarioRid`）：隔离执行多步 Action/Function、对比指标后提交 | 仅有 OMS 元数据草稿分支，无运行时数据状态分支，所有 Action 直接改写 `obj.*` | 基于 Delta Overlay 表构建完整 Scenarios 推演与审批沙箱（**M3**） |
-| **函数体系 (FoO)** | 支持写编辑函数与**只读计算函数**；内部可调完整强类型 OSDK 与外部服务 | 函数仅服务于写 `ActionType`（`runtimes/README.md`）；读回调仅支持简单 `get` 与 `eq/in` `find` | 新增一等公民只读 `FunctionType` + 声明式 Webhook 出网代理 + 统一内部 OSDK 代理（**M3**） |
-| **审计与动作日志** | 自动生成 `[Log] <Action>` 一等对象类型并建立与被改对象的关联 | 独立关系表 `edits.action_run` / `edits.object_edit`（`internal/action/pgcommit.go`），仅支持专用 `/actionRuns` 接口 | 编译器合成零拷贝只读虚拟 `[Log]` 对象类型与虚拟 Link（**M2**） |
-| **数据漏斗与自动化** | 百余种批流连接器、属性级时间戳合并、分布式高可用 Automate | `indexer`（`internal/indexer/indexer.go`）仅支持 PG 源且不写 Outbox；行级 `_edit_ts` 比较；`automate`（`internal/automate/poller.go`）单副本且无防环 | 打通统一变更总线、`_edited_props` JSONB、Automate 分片防环（**M1**）；补齐纯 Go Kafka CDC / MySQL / Parquet 连接器（**M3**） |
-| **细粒度安全治理** | 对象/属性多维 Markings + 动态角色权限，索引层原生过滤 | OpenFGA `ListObjects` 下推上限 1 万条；属性脱敏（`internal/authz/redact.go`）仅为静态 4 级用户组映射 | 两阶段作用域 SQL 谓词下推突破万级上限 + `visibleToRelation` 动态属性解锁（**M2**） |
-| **AI 原生 (AIP)** | Agent Studio、本体子图 RAG 上下文编排、Scenario 提案式人机协同审批 | MCP Server（`internal/mcp/tools.go`）支持 RFC 8693 委托双鉴权、OAuth 2.1、单步 `elicitation` 与 SSE 订阅 | 升级“单步 Elicitation + 多步 Scenario 提案审批”双轨机制 + 确定性 `objects_context` 子图组装（**M4**） |
+| **语义模型** | 标量、数组、`struct`、`geopoint`、附件、向量；共享属性；派生属性；接口及接口级关系约束 | 多数据源对象、对象化关系、接口继承；边属性不随数据源同步 | 门槛一、三 |
+| **对象集与查询** | 并交差与 `searchAround` 在 SQL 内执行；精确聚合；单对象历史回溯 | 可保存和共享的对象集（现为 24 小时句柄）；过滤与排序字段没有普通索引；`OFFSET` 分页；去重计数、分位数、日期分桶 | 门槛二、三 |
+| **检索** | 全文、向量与 RRF 混合检索；OpenSearch 蓝绿重建 | 重排、分面、翻页；pgvector 后备路径忽略过滤条件 | 门槛一、三 |
+| **数据接入** | PostgreSQL、MySQL、S3 Parquet、Kafka（Debezium）；游标与数据同事务提交 | 索引器只能单副本；30 秒轮询；无压测数据 | 门槛二 |
+| **数据管道** | 7 种节点编译为单条 SQL；质量规则、隔离与重放 | 1 万行上限；定时不执行；无数据集版本、事务与分支；不能直接读外部连接器 | 门槛一、三 |
+| **动作** | 跨对象事务、乐观锁、幂等键、Temporal 写回与补偿；单次最多 1 万对象 | 撤销、create-or-modify；批量执行非原子 | 门槛三 |
+| **审批与场景** | 多级审批、写时复制沙箱、冲突检测、多方案对比 | 场景绕过审批、可自批；审批人收不到通知 | 门槛一、三 |
+| **函数** | TypeScript、Python、CEL 与 LLM 函数；超时、并发上限与熔断 | 版本、灰度与回滚；托管部署；`runtime: go` 不可用 | 门槛一、三 |
+| **自动化** | 事件、对象集进出与定时触发；分区租约、防环、死信 | 阈值与时序触发不执行；失败不自动重试；后台只处理默认租户 | 门槛一 |
+| **变更流程** | 草稿分支、三方合并、影响分析 | 合并前评审；覆盖函数、管道与视图的全局分支 | 门槛三 |
+| **安全治理** | 对象、属性、密级标记三层权限；OIDC、LDAP、TOTP | 受限视图漏执行；读操作审计、数据留存与擦除；应用级权限范围 | 门槛一、二 |
+| **AI** | MCP 服务端、会话与流式输出、LLM 配额账本、带引用的 RAG | 可版本化的智能体；可恢复的工作流；模型打分与在线评测；提示注入防护 | 门槛三 |
+| **应用** | 对象浏览、对象视图、看板与网格经动作写入 | 通用图表、多页面、事件、应用级权限；Quiver 看板只存在浏览器本地；无前端测试 | 门槛一、三 |
+| **生产运维** | 核心 API 多副本、链路追踪、Grafana 面板 | 备份恢复、告警、镜像发布与版本号、升级流程 | 门槛二 |
+
+**不算差距**：Palantir 的对象类型同样[只有一个主键属性](https://www.palantir.com/docs/foundry/object-link-types/create-object-type)，因此不做联合主键。
 
 ---
 
-## 二、 锁定的架构边界与明确不做项（Non-Goals）
+## 二、 架构边界与明确不做项
 
-1. **存储边界（Operational Kernel Only）**：坚守 `PostgreSQL（含 PostGIS）+ OpenSearch + S3 兼容对象存储` 轻量内核，目标承载单本体 **≤1000 万活跃业务对象**；**不引入** ClickHouse、Spark、TimescaleDB 等重型 OLAP / 时序数据库引擎。
-2. **多模态取舍（No Core TimeSeries）**：**不在内核实现 `timeseries` 时序存储**（离散业务事件采用带 `timestamp` 的普通 ObjectType，高频传感器原始流留在外部系统并通过只读 `FunctionType` 按需联邦读取）；连接器严守**纯 Go 零 JVM / 零 CGO** 边界。
-3. **GitOps 单一事实源（No Browser Schema Authoring）**：YAML + Git + `ontoctl` 是创建和修改本体模型的唯一权威通道；通用 Web 控制台仅提供运行时拓扑查看、对象探索、推演审批与运维监控，不提供网页端 Schema 编辑功能。
-4. **查询内核确定性（No Embedded LLM in Core）**：`query-service` 保持 100% 确定性与可审计性，子图上下文组装（`objects_context`）仅做基于权限与 Token 预算的结构化裁剪，不在存储查询层内嵌大模型推理或 Prompt 状态机。
+### 边界
+
+1. **轻量运行内核**：`PostgreSQL（含 PostGIS + RLS）+ OpenSearch + S3 兼容对象存储`。目标是单本体 **1000 万活跃业务对象**；实测达标之前，不对外宣传这个数字。
+2. **管道单机运行**：对齐 Palantir 的单机批处理模式（[Faster pipelines](https://www.palantir.com/docs/foundry/building-pipelines/create-faster-pipeline-pb)），支持批处理与增量，单次约 50 GB 以内。实时数据继续走 Kafka 变更同步。
+3. **纯 Go，仅一处例外**：各服务保持零 JVM、零 CGO。只有管道执行进程允许使用 CGO，以便接入 DuckDB 官方 Go 客户端，并单独构建镜像。
+4. **每客户一套部署**：先保证单租户完整可用。多租户隔离代码保留，但标为实验性，不作为卖点。
+5. **YAML + Git 是生产主干的权威源**：控制台只能在 OMS 草稿分支上可视化建模，并导出标准 YAML 或 Patch。
+6. **原始时序流不落本地库**：通过零拷贝虚拟表与外接 `timeseries` 联邦读取。
+7. **AI 写入必须经由动作或场景**：`query-service` 不内嵌大模型推理。`live` 模式缺少密钥时返回 `503 LLM_PROVIDER_NOT_CONFIGURED`；`replay` 与脚本化模型只能显式选择，不得作为默认值。
+
+### 明确不做
+
+- Spark 分布式计算、Flink 流处理、ClickHouse、TimescaleDB 及内置时序库
+- 在线代码仓库：函数与管道代码放在客户自己的 Git 中
+- Slate、Carbon、Notepad、Contour、Machinery 的对应产品，以及图谱系统仿真
+- 机器学习模型注册中心：模型通过函数容器调用
+- SAML、国密、信创适配：等客户明确提出再评估
 
 ---
 
 ## 三、 核心架构机制契约
+
+> 以下契约继续有效，标题中的 M1–M4 对应第七节的历史里程碑。标为 **修订** 的条目以修订内容为准；实现与契约不符之处见第四节。
 
 ### 1. 统一变更总线、属性级合并与 Automate 防护契约（M1）
 
@@ -56,6 +88,7 @@
 - **ObjectSet 集合代数与临时句柄**：
   - 请求原生接受递归 `ObjectSet` JSON AST：`base`（对象类型或接口类型）、`filter`、`searchAround`（沿关系多跳集合透视）、`union` / `intersect` / `subtract`。
   - 支持 `POST /objectSets` 将 AST 注册为 **24 小时 TTL 的临时 `objectSetId`**（不设永久文件夹与独立 ACL），便于前端分页与 MCP 多步工具链按句柄传递。
+  - **修订**：门槛三新增可保存、可共享的永久对象集，并带独立权限；临时句柄保留。
 - **按调用者裁剪的查询期派生属性（Security-Trimmed Derived Properties）**：
   - 支持在 `ObjectType` 上声明只读 `derived` 属性：① 单值关系拉取；② 多值关系聚合（`count`/`sum`/`avg`/`min`/`max`）；③ 标量算术/字符串表达式。
   - **强制安全裁剪**：SQL 编译器生成的关联子查询自动织入目标对象类型的行级可见性谓词；若引用字段高于调用者脱敏权限，该派生属性同样置 `null` 并记入 `__redacted`。
@@ -87,48 +120,167 @@
   - 新增顶层 `functionTypes` 元模型，自动暴露至 REST、GraphQL、SDK 与 MCP。
   - 容器默认禁公网，外部 HTTP / 模型调用必须在 YAML 中显式声明引用的 `webhooks` 由宿主代理执行。
   - 内部读回调转发至绑定当前调用者身份与 `X-Onto-Scenario` 的内部查询代理，使 TS/Python 函数直接 `import` `ontoctl sdk generate` 生成的强类型客户端。
+  - **修订**：门槛三改为每个函数包一个容器镜像，由平台管理版本、灰度与回滚；移除 Go 进程内方式。
 - **S3 附件、空间算子与纯 Go 连接器**：
   - **`attachment` 两阶段绑定**：`POST /attachments/upload` 生成 `staging/{uploader}/{id}` 预签名 PUT URL；仅在 Action 提交将该 ID 写入对象属性后转为 `BOUND(type, pk, prop)`，下载预签名 URL 严格校验父对象 OpenFGA `viewer` 与属性脱敏权限；24h 未绑定暂存文件自动清扫回收。扩展 `OT008` 支持 `vector(N)` 从 `attachment` 派生（内置 `.txt`/`.md` 读取，PDF/OCR 通过可选 `ONTO_TEXT_EXTRACTOR_URL` HTTP 服务抽取）。
   - **`struct` & `geopoint`**：支持 `struct` 强类型字段定义与点号路径过滤；`geopoint` 基于 PostGIS `GEOGRAPHY(Point, 4326)` 与 OpenSearch `geo_point` 支持 `withinDistance` / `withinBoundingBox`。
   - **连接器扩展**：基于成熟纯 Go 生态库（`twmb/franz-go`、`go-sql-driver/mysql`、`parquet-go/parquet-go`、`aws-sdk-go-v2/service/s3`）新增 **Kafka / Redpanda Debezium CDC 消费者**、**MySQL 源连接器**与 **S3 Parquet 批同步器**。
+  - **修订**：零 CGO 约束对管道执行进程例外，见第二节。
 
 ### 6. AIP 双轨提案协同与通用控制台 `web/console`（M4）
 
 - **AI 智能体双轨确认与子图打包**：
   - 保留单步 MCP `elicitation`；新增 `scenario_create` / `scenario_apply_action` / `scenario_diff` / `scenario_propose` 工具组，支持 Agent 在沙箱内连续规划试跑多步动作并提交 `PENDING_APPROVAL` 供人工汇总确认或控制台异步审批。
+  - **修订**：场景内的动作如果声明了审批策略，提交场景前必须完成同等审批，不得因走场景而绕过。
   - 新增纯确定性 `objects_context` 接口与 MCP 工具：按锚点对象、`maxHops`、`maxTokens` 预算及调用者权限 BFS 组装属性、关联对象、最近虚拟 `[Log]` 与附件摘要（带精确 RID 引用）。
 - **通用元数据驱动控制台（`web/console`）**：
   - 由 OMS `/compiled` 与各服务标准 API 驱动的零代码工作台，覆盖四大模块：① **Schema 拓扑图与分支 Diff / 迁移查看器**；② **通用 Object 360° 搜索、聚合与多跳图谱浏览器**；③ **动态 Action 表单与 Scenario 推演对比/审批台**；④ **Indexer / FGA / Automate / Temporal 写回健康监控面板**。
 
 ---
 
-## 四、 四阶段交付里程碑（M1 → M4）
+## 四、 已确认缺陷
 
-| 里程碑 | 核心交付物 | 关键涉及模块 | 验收标志 |
-| :--- | :--- | :--- | :--- |
-| **M1：底座闭环（✅ 已完成）** | 1. `indexer -> edits.outbox` 统一变更流（含 `initialSync` 与 `before`）<br>2. `_edited_props` JSONB 属性级时间戳迁移与合并<br>3. `automate` 分片租约多副本、`previous`/`changed()`、`maxDepth=5` 防环<br>4. OpenSearch RRF 混合检索 + 发布期 Mapping 自动演进<br>5. TS/Py/Java SDK 与 GraphQL 补齐全文/语义检索、接口查询与强类型 `link.where` | `internal/objstore`<br>`internal/indexer`<br>`internal/automate`<br>`internal/search`<br>`internal/codegen`<br>`internal/graphqlgw` | 源表字段修改秒级触发 `fga-sync` 与边沿 Automate 规则；首次全量同步零误触发；互为因果的 Automate 规则在深度 5 准确熔断 |
-| **M2：语义与治理（✅ 已完成）** | 1. 两阶段作用域 SQL 权限下推（突破 1 万行限制）<br>2. `visibleToRelation` 动态属性解锁 + 防侧信道校验<br>3. 零拷贝虚拟 `[Log]` 动作日志对象类型与关联<br>4. `ObjectSet` JSON AST（`searchAround` / 并交差）+ 24h TTL 句柄<br>5. 按调用者裁剪的 SQL `Derived Properties`<br>6. `sharedProperties` + `UNION ALL` 版 `Interfaces v2` | `internal/spec`<br>`internal/authz`<br>`internal/objstore`<br>`internal/query`<br>`internal/codegen`<br>`internal/graphqlgw`<br>`internal/mcp` | 10 万+ 受保护对象表精确完成分组聚合不报 `422`；一次 `ObjectSet` 请求完成 3 跳集合透视；接口查询支持跨类型 `groupBy` 与全局排序 |
-| **M3：动效与多模态（✅ 已完成）** | 1. CoW `Scenarios` 沙箱（Overlay 合并、写回拦截、检索修补、乐观锁提交与跨版本保护）<br>2. 独立只读 `FunctionType` + 声明式 Webhook 出网代理 + 内部统一强类型 OSDK<br>3. S3 `attachment` 两阶段绑定/孤儿回收 + 可插拔文本抽取向量化<br>4. 强类型 `struct` + PostGIS / WGS84 `geopoint` 空间查询<br>5. 纯 Go Kafka/Debezium CDC、MySQL、S3 Parquet 连接器 | `internal/action`<br>`internal/query`<br>`internal/attachment`<br>`runtimes/*`<br>`internal/indexer`<br>`internal/codegen`<br>`internal/graphqlgw`<br>`internal/mcp` | 沙箱内连续执行 3 个写回类 Action 不触发外部调用、聚合结果实时反映沙箱变更，Commit 时检测并发版本冲突并重放真实写回 |
-| **M4：AIP 与工作台（✅ 已完成）** | 1. MCP Scenario 多步提案工具流（`PENDING_APPROVAL` 异步工作台审批 + `commitNow` 汇总 Elicitation）<br>2. 确定性 Token 预算 `objects_context` 子图打包 API、SDK、GraphQL 与 MCP 工具<br>3. OMS 本体发现、版本 Diff/迁移校验与全栈运维健康聚合接口<br>4. 通用零代码元数据驱动控制台 `web/console` 四大运行时模块 | `internal/query`<br>`internal/mcp`<br>`internal/oms`<br>`internal/codegen`<br>`internal/graphqlgw`<br>`web/console` | 导入任意新 YAML 本体无需写一行前端代码即可在 `web/console` 浏览拓扑、360° 探索对象并审批 AI Agent 提交的多步 Scenario 提案 |
+> 前三类条目都已对照代码复核，第 4 类尚未。修复时先写能复现问题的测试，再改代码。
+
+### 1. 安全、审批与部署（最高优先级，独立分支 `claude/access-control-hardening-d5a6d0` 修复中）
+
+| 问题 | 位置 |
+| :--- | :--- |
+| 演示登录默认开启，知道用户名即可免密登录任意启用的账号，包括管理员；Helm 未关闭 | `internal/iam/http.go:442`、`cmd/iam-service/main.go:35` |
+| 聚合与权限下推搜索不执行受限视图 | `internal/objstore/compile_sql.go:789`、`:921`，`internal/query/service.go:842` |
+| 对象历史不检查受限视图与对象级密级标记 | `internal/query/history.go:97` |
+| 实时订阅推送删除事件时不检查可见性，会泄露主键 | `internal/query/watch.go:302` |
+| 场景内执行动作跳过审批，创建者可直接提交 | `internal/action/engine.go:416`、`internal/action/scenario.go:447` |
+| 审批不检查申请人与审批人是否同一人；阶段的 `mode: ALL` 不生效 | `internal/action/approval.go:564`、`:634` |
+| 智能体审批通过后，以审批人而非会话所有者的身份继续执行 | `internal/agent/runtime.go:1063` |
+| 任何登录用户都能列出所有租户的用户 | `internal/iam/http.go:996` |
+| 修改 LLM 配额的接口不检查调用者 | `internal/agent/http_governance.go:204` |
+| 外部 MCP 服务未配置令牌时，转发用户自己的令牌 | `internal/agent/mcpclient.go:223` |
+| 请求携带 `consent_approved=1` 即可跳过第三方应用授权确认 | `internal/iam/oidc.go:124` |
+| 外部身份仅凭用户名相同就关联到本地账号 | `internal/iam/federation.go:357` |
+| 未配置 owner 组时任何登录用户都能发布本体，而 Helm 未配置 | `internal/oms/handler.go:112` |
+| Helm 未设置 IAM 监听地址，服务只监听 `127.0.0.1`；严格行级隔离默认关闭 | `cmd/iam-service/main.go:28`、`deploy/helm/ontology/values.yaml:40` |
+
+### 2. 结果错误
+
+| 问题 | 位置 |
+| :--- | :--- |
+| 管道超过 1 万行被截断，水位仍会前移，后续可能漏数据 | `internal/pipeline/executor.go:106`、`:211` |
+| 管道写入无数据源的对象类型时，历史快照的 `PIPELINE` 来源不在约束允许范围内，整个事务会失败 | `internal/pipeline/executor.go:479`、`migrations/000024_pipelines_history_and_automate_ops.up.sql:74` |
+| Kafka 一次拉取为空时，把未读分区直接提交到末尾位移，可能丢数据 | `internal/indexer/kafka.go:202` |
+| PostgreSQL 时序查询先截断（默认 500 点、最多 5000 点）再聚合，长时间范围结果不准 | `internal/query/timeseries.go:137`、`:327` |
+| pgvector 后备检索忽略过滤条件，且只索引前 500 个对象 | `internal/query/pgvector_search.go:49`、`:200` |
+| Workshop 指标卡只统计前 50 行 | `web/console/src/views/ViewEngine.tsx:682` |
+| 问卷导出写入内置样例文件，而不是用户上传的文件 | `internal/workbench/server.go:906` |
+| 扫描版 PDF 的视觉抽取不发送页面图像，模型看不到内容 | `internal/media/vision.go:268` |
+| Agent Studio 默认选中脚本化模型，即使已配置真实 LLM | `internal/agent/provider.go:985`、`web/console/src/modules/AipAgentStudioView.tsx:123` |
+| AI 函数、工作流、提示词对比与视觉抽取的界面默认 `replay`；媒体向量默认用哈希算法 | `web/console/src/components/AIEngineeringPanel.tsx:66`、`web/console/src/modules/MediaSetsView.tsx:86` |
+| 控制台在首次探测前就显示 6/6 健康 | `web/console/src/App.tsx:43` |
+
+### 3. 没有接通
+
+| 问题 | 位置 |
+| :--- | :--- |
+| 阈值与时序触发器只在试运行中计算，正式运行时不会触发 | `internal/automate/poller.go:192`、`internal/automate/ops.go:108` |
+| 回写目标按 `类型/主键` 解析事件，而事件只写主键，几乎全部被跳过；也没有后台进程，只能手动触发 | `internal/writeback/sink.go:223`、`internal/objstore/outbox.go:50` |
+| 回写写入平台自己的数据库，而不是声明的连接器；webhook 投递不经过出网白名单 | `internal/writeback/sink.go:593`、`:649` |
+| 管道的 `scheduleCron` 与 `writeMode` 只保存，不执行 | `internal/pipeline/types.go:109`、`:139` |
+| `runtime: go` 的动作函数一律返回 501 | `internal/action/engine.go:544` |
+| 边属性不从数据源同步 | `internal/indexer/source.go:222` |
+| 虚拟表对象的关系导航返回空结果，且不提示 | `internal/query/virtual.go:1193` |
+
+### 4. 待复核
+
+- 提示词版本的“激活”只更新标记，执行时仍使用 YAML 中的提示词（`internal/agent/domain_memory.go:427`）
+- 自动化游标按自增编号推进，较晚提交的事务可能被跳过
+- OpenFGA 对象标识不含租户，主键相同时可能跨租户共享授权（`internal/authz/fgasync.go:26`）
+- 工作流的 `approverRole` 只保存，不校验（`internal/agent/workflow.go:519`）
 
 ---
 
-## 五、 企业级深化演进路线图（Stage 1 → Stage 4）
+## 五、 三道交付门槛
 
-> 在完成 M1–M4 底座、内置 IAM/OIDC SSO、AIP Agent 工作室、多语言适配、双轨 UUID + 业务编码引擎与 Docker Compose 全栈开发环境部署后，对照完整版 Palantir Foundry Ontology + Kinetic + AIP + Workshop 锁定以下四阶段深化演进计划。
+> 依次推进，不设固定日期。前一道未通过，不开始后一道的功能开发；第三道的技术验证可以提前做。
 
-### 修订后的架构边界
+### 门槛一：现有功能可信
 
-1. **轻量运行内核不变**：坚守 `PostgreSQL（含 PostGIS + RLS）+ OpenSearch + RustFS S3`，不引入 ClickHouse / Spark / TimescaleDB 等重型 OLAP / TSDB 内核。
-2. **受控混合建模流**：GitOps YAML 仍是生产主干权威源，开放 `web/console` **仅限 OMS 草稿分支（Branch）** 的可视化建模编辑与标准 YAML/Patch 导出。
-3. **零拷贝与外接时序联邦**：新增 `datasource.mode: VIRTUAL` 零拷贝只读对象类型（PG/MySQL/REST）与外接 `BaseType: timeseries` 联邦读取协议，原始时序流不落本地 PG。
-4. **AI 执行确定性边界**：`AIP Logic` 仅执行只读推理与强类型结构化输出，写变更一律经由 `ActionType` / `Scenario`；默认 `live` 模式缺失密钥即返回 `503 LLM_PROVIDER_NOT_CONFIGURED`，离线/CI 评测通过显式 `replay` 录制回放模式运行并输出 `X-AI-Provider-Mode` 响应头。
+| 交付项 | 验收标准 |
+| :--- | :--- |
+| 清零第四节全部缺陷 | 每项都有回归测试，且在修复前的代码上会失败；待复核项得出结论 |
+| 三个示例端到端可用 | 每个示例都有一条用例在 CI 中运行，覆盖数据接入、查询、动作、审批与写回；`enterprise-agent` 补齐视图、管道与评测 |
+| 测试覆盖补齐 | `iam`、`agent`、`media`、`pipeline`、`writeback`、`pkgbundle` 进入 CI 集成测试；4 套前端都在 CI 构建；控制台关键流程有自动化测试 |
+| 文档与实际一致 | 修正 `README.md` 中的过期说明，例如“源库只支持 PostgreSQL”和“尚缺 Kafka 消费者” |
 
-### 四阶段交付清单
+### 门槛二：能交付运维
 
-| 阶段 | 核心交付物 | 关键领域模块（领域语义命名） | 验收标志 |
-| :--- | :--- | :--- | :--- |
-| **Stage 1：生产交付与多租户安全底座** | 1. 修复 IAM `prompt=login` 演示登录跳转循环<br>2. 全栈对齐 `deploy/helm/ontology`（IAM/Workbench/Agent/4 前端/RustFS/Split-Horizon）<br>3. 控制面与数据面多租户隔离（`_org_id` + PostgreSQL RLS + `SET LOCAL app.current_org_id` + `tenantScope`）<br>4. 多维 Markings (CBAC) 强制交集（与 OpenFGA 严格 AND 叠加）及派生/附件/AI 上下文自动传播 | `internal/tenant`<br>`internal/authz`<br>`internal/iam`<br>`internal/objstore`<br>`internal/oms`<br>`internal/query`<br>`internal/action`<br>`deploy/helm/ontology` | 跨租户零越权（PG RLS 实测）；多维 Marking 交集及派生/Agent 自动传播通过；`helm lint`/`helm template` 全栈通过；IAM `prompt=login` 无循环 |
-| **Stage 2：治理闭环与运行时增强** | 1. OMS 编译期字段级 Data Lineage DAG（`GET /lineage`）与发布爆炸半径分析（`POST /diff/impact`）<br>2. 声明式 Data Health 质量检查（新鲜度/空值率/外键/唯一性）与告警流水<br>3. 常规 `ActionType` 原生多级人工审批流（`ApprovalPolicy`）与表单动态规则<br>4. `LinkType` 一等边属性（`joinTable.properties`）<br>5. 基于 `edits.outbox` + PG `LISTEN/NOTIFY` 的 Live ObjectSet SSE 实时订阅 | `internal/spec`<br>`internal/oms`<br>`internal/indexer`<br>`internal/action`<br>`internal/query`<br>`web/console` | 发布前准确输出破坏性变更影响面；质检准确捕获延迟与空值告警；高危 Action 自动挂起多级审批并通过后落盘/写回；边属性读写与 SSE 断线续传实测通过 |
-| **Stage 3：AIP 工程化与零拷贝联邦** | 1. 一等声明式 AI 函数 **AIP Logic**（`functionTypes(kind: llm)`，强类型 JSON Schema 输出 + 权限/Marking 继承）<br>2. **AIP Evals** 评测套件（`evals/*.yaml`、`ontoctl eval run` CLI 与控制台回归对比）<br>3. 按租户/用户/函数维度的 LLM Token 与费用配额账本（`429 AI_QUOTA_EXCEEDED`）<br>4. 零拷贝只读 **Virtual Tables**（PG/MySQL/REST）与外接 **`timeseries`** 联邦读取协议 | `internal/agent`<br>`internal/spec`<br>`internal/query`<br>`cmd/ontoctl`<br>`web/console` | `AIP Logic` 严格区分 `live`（无 Key 报 503）与 `replay`（CI 100% 确定性通过）；超配额精准阻断；Virtual Table 直查外部库与外接时序点位查询 E2E 通过 |
-| **Stage 4：混合建模、低代码视图与资产包** | 1. `web/console` **Model Studio**（OMS 草稿分支可视化编辑 + 实时编译诊断 + YAML/Git Patch 导出 + 合并激活）<br>2. 声明式 `views/*.yaml`（**Object Views** 360° 详情页 + **轻量化 Workshop** 变量联动渲染引擎）<br>3. **Ontology Package (`.ontopkg.tar.gz`)** 打包导出、参数绑定插槽与跨租户一键安装（Marketplace） | `internal/spec`<br>`internal/oms`<br>`cmd/ontoctl`<br>`web/console` | 草稿分支可视化改模型并导出标准 YAML；1 套示例视图迁移至纯声明式 `views/*.yaml` 完整运行；资产包跨新租户参数化一键安装成功 |
+| 交付项 | 验收标准 |
+| :--- | :--- |
+| 1000 万对象实测 | 在 1000 万对象下，p95 达到：单对象 100 毫秒、搜索 300 毫秒、聚合 500 毫秒、无写回动作 500 毫秒；结果记入 `loadtest/README.md` |
+| 查询与索引 | 可为过滤和排序字段声明索引，在线创建不长时间锁表；深分页不再依赖 `OFFSET` |
+| 高可用 | 索引器与 `fga-sync` 支持多副本接管；停掉任一副本，不丢数据、不重复写 |
+| 备份与恢复 | 覆盖 PostgreSQL、对象存储与 OpenFGA；恢复演练可重复执行。恢复目标（RPO / RTO）开工前确定 |
+| 发布与升级 | 镜像带版本号发布；从上一版本升级有自动化测试；支持离线安装 |
+| 监控告警 | 关键服务都有指标与告警规则，包括 IAM 与工作台 |
+| 等保三级基线 | 读操作审计；审计日志留存不少于 6 个月且可防篡改；数据擦除；主密钥轮换 |
+
+### 门槛三：能力对齐
+
+1. **数据管道**
+   - 先做技术验证：DuckDB 单机处理 50 GB 不耗尽内存，扩展可离线安装；`iceberg-go` 以 PostgreSQL 为目录完成提交、回滚与分支。任何一项不通过，停下来重新选型。
+   - 管道在独立进程中执行；数据集以 Apache Iceberg 格式存放在 S3，支持版本、事务、分支与回滚。
+   - 支持可视化节点与 SQL 节点；需要代码时调用 Python 函数容器；可直接读取已有连接器。
+2. **本体变更流程**：先做“提交、评审、合并”，再做覆盖模型、函数、管道与视图的全局分支。分支不复制业务数据，试写沿用场景隔离。
+3. **函数托管**：每个函数包一个容器镜像，部署在客户的 Kubernetes 上；平台管理版本、灰度与回滚；TypeScript、Python、Go 走同一路径，移除 Go 进程内方式。
+4. **语义与动作**，按此顺序：动作撤销与 create-or-modify → 可保存和共享的对象集 → 多数据源对象 → 对象化关系 → 接口继承。
+5. **智能体**：新增可版本化的智能体类型，随本体 YAML 发布；工作流改由 Temporal 执行，进程崩溃后可恢复；补模型打分评测与提示注入防护。
+6. **应用搭建**：Workshop 补通用图表、多页面、事件与应用级权限；Quiver 看板存服务端并可共享；甘特图可编辑。**以用 Workshop 重做三个示例的界面作为验收**；现有三套定制前端保留为 SDK 开发示例，不再加功能。
+7. **通知**：站内收件箱、邮件、飞书、钉钉；审批通知最先接入。
+8. **开发者生态**（最后做）：按应用生成 SDK、React hooks、资产包依赖与版本管理。
+
+---
+
+## 六、 决策记录（2026-12-17）
+
+| 议题 | 决定 | 理由 |
+| :--- | :--- | :--- |
+| 管道范围 | 对齐功能，不对齐分布式规模 | Palantir 新建批处理管道默认就是单机引擎 |
+| 管道引擎 | DuckDB，独立进程 | 继续用业务库会拖慢在线业务；DataFusion 需要多维护一种语言 |
+| 数据集格式 | Apache Iceberg + PostgreSQL 目录 | 自带快照、回滚与分支，不必自创格式 |
+| 部署形态 | 每客户一套 | 索引器、自动化与 `fga-sync` 目前只处理默认租户 |
+| 应用层重心 | 低代码 Workshop | 4 套前端并行维护成本高 |
+| 合规基线 | 等保三级 | 国内私有化交付常见的合规要求 |
+| 推进顺序 | 可信 → 可运维 → 对齐 | 在不可靠的功能上继续加能力，会放大返工 |
+
+### 需要留意的风险
+
+- `iceberg-go` 仍处于 0.x 版本，接口可能变动，必须先通过技术验证。
+- DuckDB 的 CGO 依赖只限管道镜像，其他镜像继续以 `CGO_ENABLED=0` 构建，并在 CI 中检查。
+- 用 Workshop 重做三个示例的界面工作量大，可能暴露目前没有列出的控件缺口。
+
+---
+
+## 七、 历史里程碑复核
+
+> 早期里程碑曾标为“已完成”。按第一节的完成标准复核后，主体功能成立，但都存在偏差，缺陷见第四节。
+
+### 底座里程碑（M1 → M4）
+
+| 里程碑 | 核心交付物 | 关键涉及模块 | 验收标志 | 复核结论 |
+| :--- | :--- | :--- | :--- | :--- |
+| **M1：底座闭环** | 1. `indexer -> edits.outbox` 统一变更流（含 `initialSync` 与 `before`）<br>2. `_edited_props` JSONB 属性级时间戳迁移与合并<br>3. `automate` 分片租约多副本、`previous`/`changed()`、`maxDepth=5` 防环<br>4. OpenSearch RRF 混合检索 + 发布期 Mapping 自动演进<br>5. TS/Py/Java SDK 与 GraphQL 补齐全文/语义检索、接口查询与强类型 `link.where` | `internal/objstore`<br>`internal/indexer`<br>`internal/automate`<br>`internal/search`<br>`internal/codegen`<br>`internal/graphqlgw` | 源表字段修改秒级触发 `fga-sync` 与边沿 Automate 规则；首次全量同步零误触发；互为因果的 Automate 规则在深度 5 准确熔断 | 成立。偏差：Kafka 位移提交可能丢数据；后台服务只处理默认租户 |
+| **M2：语义与治理** | 1. 两阶段作用域 SQL 权限下推（突破 1 万行限制）<br>2. `visibleToRelation` 动态属性解锁 + 防侧信道校验<br>3. 零拷贝虚拟 `[Log]` 动作日志对象类型与关联<br>4. `ObjectSet` JSON AST（`searchAround` / 并交差）+ 24h TTL 句柄<br>5. 按调用者裁剪的 SQL `Derived Properties`<br>6. `sharedProperties` + `UNION ALL` 版 `Interfaces v2` | `internal/spec`<br>`internal/authz`<br>`internal/objstore`<br>`internal/query`<br>`internal/codegen`<br>`internal/graphqlgw`<br>`internal/mcp` | 10 万+ 受保护对象表精确完成分组聚合不报 `422`；一次 `ObjectSet` 请求完成 3 跳集合透视；接口查询支持跨类型 `groupBy` 与全局排序 | 成立。偏差：后加的受限视图没有进入聚合与下推搜索；接口不支持继承 |
+| **M3：动效与多模态** | 1. CoW `Scenarios` 沙箱（Overlay 合并、写回拦截、检索修补、乐观锁提交与跨版本保护）<br>2. 独立只读 `FunctionType` + 声明式 Webhook 出网代理 + 内部统一强类型 OSDK<br>3. S3 `attachment` 两阶段绑定/孤儿回收 + 可插拔文本抽取向量化<br>4. 强类型 `struct` + PostGIS / WGS84 `geopoint` 空间查询<br>5. 纯 Go Kafka/Debezium CDC、MySQL、S3 Parquet 连接器 | `internal/action`<br>`internal/query`<br>`internal/attachment`<br>`runtimes/*`<br>`internal/indexer`<br>`internal/codegen`<br>`internal/graphqlgw`<br>`internal/mcp` | 沙箱内连续执行 3 个写回类 Action 不触发外部调用、聚合结果实时反映沙箱变更，Commit 时检测并发版本冲突并重放真实写回 | 成立。偏差：场景绕过审批；`runtime: go` 不可用 |
+| **M4：AIP 与工作台** | 1. MCP Scenario 多步提案工具流（`PENDING_APPROVAL` 异步工作台审批 + `commitNow` 汇总 Elicitation）<br>2. 确定性 Token 预算 `objects_context` 子图打包 API、SDK、GraphQL 与 MCP 工具<br>3. OMS 本体发现、版本 Diff/迁移校验与全栈运维健康聚合接口<br>4. 通用零代码元数据驱动控制台 `web/console` 四大运行时模块 | `internal/query`<br>`internal/mcp`<br>`internal/oms`<br>`internal/codegen`<br>`internal/graphqlgw`<br>`web/console` | 导入任意新 YAML 本体无需写一行前端代码即可在 `web/console` 浏览拓扑、360° 探索对象并审批 AI Agent 提交的多步 Scenario 提案 | 成立。偏差：健康状态有误导性初始值 |
+
+### 企业级深化（Stage 1 → Stage 4）
+
+| 阶段 | 核心交付物 | 关键领域模块（领域语义命名） | 验收标志 | 复核结论 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Stage 1：生产交付与多租户安全底座** | 1. 修复 IAM `prompt=login` 演示登录跳转循环<br>2. 全栈对齐 `deploy/helm/ontology`（IAM/Workbench/Agent/4 前端/RustFS/Split-Horizon）<br>3. 控制面与数据面多租户隔离（`_org_id` + PostgreSQL RLS + `SET LOCAL app.current_org_id` + `tenantScope`）<br>4. 多维 Markings (CBAC) 强制交集（与 OpenFGA 严格 AND 叠加）及派生/附件/AI 上下文自动传播 | `internal/tenant`<br>`internal/authz`<br>`internal/iam`<br>`internal/objstore`<br>`internal/oms`<br>`internal/query`<br>`internal/action`<br>`deploy/helm/ontology` | 跨租户零越权（PG RLS 实测）；多维 Marking 交集及派生/Agent 自动传播通过；`helm lint`/`helm template` 全栈通过；IAM `prompt=login` 无循环 | 部分成立。“跨租户零越权”不成立（IAM 用户列表）；Helm 中 IAM 只监听本机 |
+| **Stage 2：治理闭环与运行时增强** | 1. OMS 编译期字段级 Data Lineage DAG（`GET /lineage`）与发布爆炸半径分析（`POST /diff/impact`）<br>2. 声明式 Data Health 质量检查（新鲜度/空值率/外键/唯一性）与告警流水<br>3. 常规 `ActionType` 原生多级人工审批流（`ApprovalPolicy`）与表单动态规则<br>4. `LinkType` 一等边属性（`joinTable.properties`）<br>5. 基于 `edits.outbox` + PG `LISTEN/NOTIFY` 的 Live ObjectSet SSE 实时订阅 | `internal/spec`<br>`internal/oms`<br>`internal/indexer`<br>`internal/action`<br>`internal/query`<br>`web/console` | 发布前准确输出破坏性变更影响面；质检准确捕获延迟与空值告警；高危 Action 自动挂起多级审批并通过后落盘/写回；边属性读写与 SSE 断线续传实测通过 | 部分成立。审批可自批、可经场景绕过；边属性不随数据源同步 |
+| **Stage 3：AIP 工程化与零拷贝联邦** | 1. 一等声明式 AI 函数 **AIP Logic**（`functionTypes(kind: llm)`，强类型 JSON Schema 输出 + 权限/Marking 继承）<br>2. **AIP Evals** 评测套件（`evals/*.yaml`、`ontoctl eval run` CLI 与控制台回归对比）<br>3. 按租户/用户/函数维度的 LLM Token 与费用配额账本（`429 AI_QUOTA_EXCEEDED`）<br>4. 零拷贝只读 **Virtual Tables**（PG/MySQL/REST）与外接 **`timeseries`** 联邦读取协议 | `internal/agent`<br>`internal/spec`<br>`internal/query`<br>`cmd/ontoctl`<br>`web/console` | `AIP Logic` 严格区分 `live`（无 Key 报 503）与 `replay`（CI 100% 确定性通过）；超配额精准阻断；Virtual Table 直查外部库与外接时序点位查询 E2E 通过 | 部分成立。界面默认 `replay`，评测回放不能发现提示词变化；时序聚合先截断 |
+| **Stage 4：混合建模、低代码视图与资产包** | 1. `web/console` **Model Studio**（OMS 草稿分支可视化编辑 + 实时编译诊断 + YAML/Git Patch 导出 + 合并激活）<br>2. 声明式 `views/*.yaml`（**Object Views** 360° 详情页 + **轻量化 Workshop** 变量联动渲染引擎）<br>3. **Ontology Package (`.ontopkg.tar.gz`)** 打包导出、参数绑定插槽与跨租户一键安装（Marketplace） | `internal/spec`<br>`internal/oms`<br>`cmd/ontoctl`<br>`web/console` | 草稿分支可视化改模型并导出标准 YAML；1 套示例视图迁移至纯声明式 `views/*.yaml` 完整运行；资产包跨新租户参数化一键安装成功 | 部分成立。Workshop 指标只算 50 行；资产包没有依赖管理 |
+
+### 路线图之外已加入的功能
+
+以下功能由后续提交加入，此前没有写进路线图，现按第五节的门槛统一管理：受限视图、密钥库与出网白名单、Media Sets 与视觉抽取、SQL 管道与可视化 Pipeline Builder、回写目标、对象历史、Quiver 分析、智能体工作流与记忆、合规治理中心。
