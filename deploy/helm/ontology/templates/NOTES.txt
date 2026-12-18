@@ -33,6 +33,11 @@ services reject a plain http issuer. Set it to the public https URL of the iam S
 {{- end }}
 
 Every Go backend pod serves /metrics and /healthz on port {{ .Values.metrics.port }}.
+{{- if .Values.secrets.existingSecret }}
+
+Each component gets only the keys of Secret {{ .Values.secrets.existingSecret }} that its secretKeys and extraSecretKeys list.
+Add connector addresses (ONTO_SOURCE_<CONNECTOR>_DSN) to components.<name>.extraSecretKeys.
+{{- end }}
 {{- if not .Values.secrets.existingSecret }}
 
 WARNING: secrets.existingSecret is empty. The services need at least ONTO_DB_DSN (PostgreSQL postgis/postgis:19-3.7),

@@ -20,6 +20,7 @@ import {
   compactAgentSession,
   createAgentSession,
   decideAgentApproval,
+  executeAgentApproval,
   forkAgentSession,
   getAgentCapabilities,
   getAgentSession,
@@ -73,6 +74,7 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
   const [toolCalls, setToolCalls] = useState<Array<Record<string, unknown>>>([]);
   const [subagents, setSubagents] = useState<AgentSession[]>([]);
   const [approvals, setApprovals] = useState<AgentApproval[]>([]);
+  const [waiting, setWaiting] = useState<AgentApproval[]>([]);
 
   const [mode, setMode] = useState<"plan" | "default" | "auto_safe">("default");
   const [modelKey, setModelKey] = useState("");
@@ -99,6 +101,13 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
         setMode(d.session.permissionMode);
         setMessages(d.messages ?? []);
         setToolCalls(d.toolCalls ?? []);
+        // Approved, but not carried out: the owner of the session was not signed in at the time.
+        const open = new Set((d.toolCalls ?? []).filter((c) => c.status === "PENDING").map((c) => c.callId));
+        setWaiting(
+          d.session.actorId === session.actor
+            ? (d.approvals ?? []).filter((a) => a.status === "APPROVED" && open.has(a.callId))
+            : [],
+        );
         setSubagents(d.subagents ?? []);
         if (d.session.status !== "RUNNING") setBusy(false);
       } catch (e) {
@@ -224,6 +233,16 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
     } catch (e) {
       toast(t("agent.toastApprovalFailed"), { tone: "danger", detail: translateApiError(e, t) });
     }
+  }
+
+  async function handleExecute(approvalId: string) {
+    try {
+      await executeAgentApproval(session, approvalId);
+      toast(t("agent.toastExecuted"), { tone: "success" });
+    } catch (e) {
+      toast(t("agent.toastApprovalFailed"), { tone: "danger", detail: translateApiError(e, t) });
+    }
+    if (active) void loadDetail(active.sessionId);
   }
 
   const rootSessions = sessions.filter((s) => !s.parentSessionId);
@@ -567,6 +586,21 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
                   {t("agent.approvalReject")}
                 </Button>
               </div>
+            </div>
+          ))}
+
+          {waiting.map((ap) => (
+            <div
+              key={ap.approvalId}
+              className="max-w-[94%] rounded-[10px] border p-3.5 flex items-center justify-between gap-2"
+              style={{ background: "var(--warning-soft)", borderColor: "var(--warning-border)" }}
+            >
+              <span className="text-[12.5px]" style={{ color: "var(--warning-text)" }}>
+                {t("agent.approvalWaiting", { title: ap.title })}
+              </span>
+              <Button size="sm" variant="success" icon={<CheckCircle2 size={12} />} onClick={() => void handleExecute(ap.approvalId)}>
+                {t("agent.approvalExecute")}
+              </Button>
             </div>
           ))}
 

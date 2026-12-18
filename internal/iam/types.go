@@ -226,6 +226,18 @@ type SigningKey struct {
 	RotatedAt     *time.Time      `json:"rotatedAt,omitempty"`
 }
 
+// FederationState remembers a sign-in started at an external identity provider until its callback.
+type FederationState struct {
+	State      string
+	ProviderID string
+	ReturnTo   string
+	ExpiresAt  time.Time
+	// LinkUserID and LinkSession are set when a signed-in user links the external identity to their account
+	// instead of signing in with it. Only the browser session that started the link may finish it.
+	LinkUserID  string
+	LinkSession string // hash of the session ID
+}
+
 // AuthCode stores a single-use OAuth2 authorization code.
 type AuthCode struct {
 	Code                string

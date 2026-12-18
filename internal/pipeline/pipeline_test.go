@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	_ "github.com/acme/ontology/internal/expr"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
@@ -224,5 +226,48 @@ func TestExpectationsPoliciesWarnQuarantineFailAndReplay(t *testing.T) {
 	}
 	if replayed.Status != "REPLAYED" || replayed.ReplayedBy != "alice" {
 		t.Fatalf("unexpected replayed row state: %+v", replayed)
+	}
+}
+
+func TestValidateWriteModeAndSchedule(t *testing.T) {
+	ont := loadExampleOntology(t)
+	validate := func(writeMode, cron string) error {
+		_, err := ValidateAndSortDAG(&PipelineDefinition{
+			APIName: "parts", ScheduleCron: cron,
+			Nodes: []PipelineNode{
+				{ID: "src", Kind: NodeSource, Config: NodeConfig{SourceKind: "INLINE"}},
+				{ID: "out", Kind: NodeOutput, Config: NodeConfig{TargetObjectType: "Part", WriteMode: writeMode}},
+			},
+			Edges: []PipelineEdge{{ID: "e1", Source: "src", Target: "out"}},
+		}, ont)
+		return err
+	}
+	for _, ok := range [][2]string{{"", ""}, {"UPSERT", "*/5 * * * *"}, {"APPEND_ONLY", "0 2 * * 1-5"}} {
+		if err := validate(ok[0], ok[1]); err != nil {
+			t.Errorf("writeMode %q, scheduleCron %q: %v", ok[0], ok[1], err)
+		}
+	}
+	for _, bad := range [][2]string{{"REPLACE", ""}, {"", "hourly"}, {"", "0 0 2 * * *"}, {"", "61 * * * *"}, {"", "@every 1m"}} {
+		if err := validate(bad[0], bad[1]); err == nil {
+			t.Errorf("writeMode %q, scheduleCron %q must be rejected", bad[0], bad[1])
+		}
+	}
+}
+
+func TestIntegerKeysKeepTheirDigits(t *testing.T) {
+	for _, v := range []any{normalizeDBValue(int64(9007199254740993)), normalizeDBValue(int32(1234567)), float64(1234567)} {
+		if got := nonEmptyStr(v); strings.ContainsAny(got, ".e") || !strings.HasSuffix(got, "3") && got != "1234567" {
+			t.Errorf("key %v (%T) became %q", v, v, got)
+		}
+	}
+}
+
+func TestLongDecimalsKeepTheirDigits(t *testing.T) {
+	var n pgtype.Numeric
+	if err := n.Scan("12345678901234567890.123456"); err != nil {
+		t.Fatal(err)
+	}
+	if got := nonEmptyStr(normalizeDBValue(n)); got != "12345678901234567890.123456" {
+		t.Errorf("decimal = %s, want every digit", got)
 	}
 }

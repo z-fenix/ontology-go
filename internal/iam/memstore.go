@@ -24,6 +24,7 @@ type MemStore struct {
 	keys           map[string]SigningKey
 	authCodes      map[string]AuthCode
 	deviceCodes    map[string]DeviceCode
+	fedStates      map[string]FederationState
 	sessions       map[string]Session
 	pats           map[string]PersonalAccessToken
 	revoked        map[string]RevokedToken
@@ -48,6 +49,7 @@ func NewMemStore() *MemStore {
 		keys:        map[string]SigningKey{},
 		authCodes:   map[string]AuthCode{},
 		deviceCodes: map[string]DeviceCode{},
+		fedStates:   map[string]FederationState{},
 		sessions:    map[string]Session{},
 		pats:        map[string]PersonalAccessToken{},
 		revoked:     map[string]RevokedToken{},
@@ -543,6 +545,24 @@ func (m *MemStore) ConsumeAuthCode(_ context.Context, code string) (*AuthCode, e
 	ac.UsedAt = &now
 	m.authCodes[code] = ac
 	return &ac, nil
+}
+
+func (m *MemStore) CreateFederationState(_ context.Context, st *FederationState) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.fedStates[st.State] = *st
+	return nil
+}
+
+func (m *MemStore) ConsumeFederationState(_ context.Context, state string) (*FederationState, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st, ok := m.fedStates[state]
+	delete(m.fedStates, state)
+	if !ok || time.Now().After(st.ExpiresAt) {
+		return nil, ErrNotFound
+	}
+	return &st, nil
 }
 
 func (m *MemStore) CreateDeviceCode(_ context.Context, dc *DeviceCode) error {

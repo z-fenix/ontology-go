@@ -48,6 +48,9 @@ In single-store deployments, platform and domain types share the primary store s
   - `POST /oauth/token` (`authorization_code`, `refresh_token`, `client_credentials`, `urn:ietf:params:oauth:grant-type:token-exchange` RFC 8693, `urn:ietf:params:oauth:grant-type:device_code` RFC 8628, `password`)
   - `POST /oauth/device_authorization` (RFC 8628)
   - `POST /oauth/revoke` (RFC 7009), `POST /oauth/introspect` (RFC 7662), `GET /oauth/userinfo`, `GET|POST /oauth/logout`
+  - A client gets tokens only by the grant types listed in its `grant_types`; any other is refused with `unauthorized_client`.
+  - Introspection needs a client with a secret or the platform service token. A client learns about tokens of its own organization; every other token is `{"active": false}`.
+  - Revocation needs the client too, and revokes only tokens that were issued to it. A forged or expired token is ignored. Personal access tokens are revoked at `/account`.
 - **Hosted SSO & Account UI** (`go:embed`):
   - `GET /login`, `GET /authorize`, `GET /device`, `GET /account`
   - Includes password + TOTP MFA verification, external IdP login buttons, policy-gated demo quick-login, personal password/MFA/PAT/session self-service
@@ -55,8 +58,10 @@ In single-store deployments, platform and domain types share the primary store s
   - `GET /auth/federation/{providerId}/start`, `GET /auth/federation/{providerId}/callback`
   - `POST /api/v1/iam/providers/{providerId}/test`, `POST /api/v1/iam/providers/{providerId}/sync`
   - `POST /api/v1/iam/scim/sync` (SCIM-lite batch HR/org upsert)
+  - A sign-in in progress is kept in `iam.federation_state` (hashed, single use, 10 minutes), so any replica can finish it.
 - **IAM Management, Runtime Policy & OpenFGA Debugger**:
   - `GET /api/v1/iam/runtime-policy`, `POST /api/v1/iam/verify-pat` (dynamic clearances, active revocations, PAT verification; for platform services with `ONTO_IAM_SERVICE_TOKEN`, never for user tokens)
+  - `POST /api/v1/iam/approval-token` (short-lived token of the requester of an approved request; same credential, see "Approved requests" below)
   - `POST /api/v1/iam/check`, `GET /api/v1/iam/my-permissions`
   - `GET|POST|PUT|DELETE` CRUD for `/organizations`, `/groups`, `/users`, `/roles`, `/grants`, `/applications`, `/keys`, `/sessions`, `/pats`, `/providers`, `/audit-logs`
   - `POST /api/v1/iam/impersonate` (audited token issuance for administrators; for everyone only while demo login is on)
@@ -99,4 +104,6 @@ Earlier versions seeded the demo accounts by default. While seeding is off, `iam
 - **Agents**: the list of an agent application is what an administrator lets it use, and an empty list means none. A token exchange (RFC 8693) covers the ontologies that both the agent was granted and the subject token covers, and fails with `invalid_target` when there are none. Delegated tokens of other identity providers need the `allowed_ontologies` claim. Within these ontologies every object and action is checked with the permissions of the user in `sub`; the agent has none of its own. Changing the list takes effect with the next token (access tokens live 15 minutes by default).
 - **Derived credentials**: a token exchange (RFC 8693), a personal access token or an approved device never gets a scope or an ontology that the token used to obtain it lacks.
 - **Action approvals**: nobody decides a request they made, administrators and an agent acting for the requester included; this cannot be switched off. Whoever uses several identities votes once. A Scenario with a staged Action that needs approval opens one request with the stages of all such Actions when it is committed, and is written in the requester's name after the last approval.
+- **Approved requests**: an approved Action or agent step runs as its requester, whose own token has often expired by then. The service asks `iam-service` for a token by naming the approval. `iam-service` looks the approval up itself, so a service cannot choose the person: the request must be approved, not yet carried out and decided within the last 15 minutes. The token lives 5 minutes, cannot be renewed, covers the ontology of the request only and has the requester's present groups and markings; a disabled account or an agent that lost its grant gets none. Every token issued or refused is in the audit log as `auth.approval_token`. With an external identity provider there is no such token: the request stays `APPROVED` until the requester comes back and executes it.
+- **Client addresses**: `X-Forwarded-For` counts only as far as the proxies listed in `ONTO_IAM_TRUSTED_PROXIES` vouch for it. Without the setting the audit log has the address of the proxy.
 - **Function edits**: an Action's `permission` covers its object parameters. Every other existing object that its function edits, links or unlinks must be visible to the caller, and for object types with an `authz` block the Action names the relation the caller needs under `function.editRelations` (e.g. `WorkOrder: can_update`). A protected type that is not listed there is refused with 403.

@@ -3,8 +3,11 @@ package oms
 import (
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/acme/ontology/internal/auth"
 )
@@ -65,5 +68,54 @@ func TestHandlerAuthentication(t *testing.T) {
 		if got := do(c.method, c.path, c.actor); got != c.want {
 			t.Errorf("%s %s (actor %q) = %d, want %d", c.method, c.path, c.actor, got, c.want)
 		}
+	}
+}
+
+// Every route that changes something needs an owner, and so do the reads that return source rows,
+// rejected records or secret metadata. Other routes must be listed here as open, with the reason.
+func TestRoutesThatNeedAnOwner(t *testing.T) {
+	const ont = "/api/v1/ontologies/{ont}"
+	ownerReads := map[string]bool{
+		"/api/v1/secrets/": true, "/api/v1/secrets/audit": true,
+		ont + "/pipelines/quarantine": true, ont + "/writeback/dlq": true, ont + "/automations/dlq": true,
+	}
+	computeOnly := map[string]bool{ // POST carries the question; nothing is stored and no rows are returned
+		"/api/v1/packages/export": true, "/api/v1/packages/inspect": true, "/api/v1/security/egress/check": true,
+		ont + "/code-rules/{rule}/preview": true, ont + "/versions/{v}/impact": true, ont + "/diff/impact": true,
+		ont + "/branches/{branch}/validate": true,
+	}
+
+	routes := NewHandler(nil, nil, auth.HeaderAuthenticator{}, []string{"onto-owners"}).Routes()
+	status := func(method, path, group string) (code int) {
+		defer func() {
+			if recover() != nil { // admitted: the handler reached the missing service
+				code = http.StatusOK
+			}
+		}()
+		req := httptest.NewRequest(method, path, strings.NewReader(`{}`))
+		req.Header.Set("X-Actor", "bob")
+		req.Header.Set("X-Actor-Groups", group)
+		rec := httptest.NewRecorder()
+		routes.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	checked := 0
+	err := chi.Walk(routes.(chi.Routes), func(method, pattern string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		read := method == http.MethodGet
+		if read && !ownerReads[pattern] || !read && computeOnly[pattern] {
+			return nil
+		}
+		checked++
+		path := regexp.MustCompile(`\{\w+\}`).ReplaceAllString(pattern, "x")
+		if got := status(method, path, "staff"); got != http.StatusForbidden {
+			t.Errorf("%s %s as a member of staff = %d, want 403", method, pattern, got)
+		}
+		if got := status(method, path, "onto-owners"); got == http.StatusForbidden {
+			t.Errorf("%s %s refuses an owner", method, pattern)
+		}
+		return nil
+	})
+	if err != nil || checked < 35 {
+		t.Fatalf("checked %d routes: %v", checked, err)
 	}
 }

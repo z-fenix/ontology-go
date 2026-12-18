@@ -426,19 +426,17 @@ func (rt *Runtime) executeReadOnlyTool(ctx context.Context, ont *spec.CompiledOn
 		if topK <= 0 {
 			topK = 5
 		}
-		var qVec []float32
-		if rt.Embedder != nil {
-			if emb, _, err := rt.Embedder.Resolve("deterministic"); err == nil {
-				if vs, err := emb.Embed(ctx, []string{q}); err == nil && len(vs) > 0 {
-					qVec = vs[0]
-				}
-			}
+		found := map[string]any{"query": q}
+		qVec, err := rt.embed(ctx, "", q)
+		if err != nil {
+			found["note"] = "only memories containing the query text were searched: " + err.Error()
 		}
 		hits, err := rt.DomainGov.SearchDomainMemories(ctx, sess.Ontology, q, qVec, strArg(args, "objectType"), strArg(args, "objectPk"), topK)
 		if err != nil {
 			return err.Error(), true
 		}
-		b, _ := json.Marshal(map[string]any{"query": q, "hits": hits})
+		found["hits"] = hits
+		b, _ := json.Marshal(found)
 		return string(b), false
 
 	case "skill_load":

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
 
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/spec"
@@ -77,8 +78,17 @@ func (k *KafkaSource) baseOpts() []kgo.Opt {
 	return append(opts, k.ExtraOpts...)
 }
 
+// How long one PollDebezium call reads before it hands over what it has, and how long it waits for a fetch
+// before it takes the remaining partitions as idle.
+const (
+	kafkaPollTime = 5 * time.Second
+	kafkaIdleTime = 500 * time.Millisecond
+)
+
 // PollDebezium discovers topic partitions via kadm, fetches available committed records starting at
-// getOffset(partition) via franz-go kgo, parses Debezium CDC events, and invokes onPartition.
+// getOffset(partition) via franz-go kgo, parses Debezium CDC events, and invokes onPartition for every
+// partition whose position moved. nextOffset only passes offsets whose records were read, or that the broker
+// confirmed to hold no committed record (transaction markers, aborted and compacted records).
 func (k *KafkaSource) PollDebezium(ctx context.Context,
 	getOffset func(ctx context.Context, partition int32) (offset int64, found bool, err error),
 	onPartition func(ctx context.Context, partition int32, nextOffset int64, events []*ChangeEvent) error) (int, error) {
@@ -100,7 +110,8 @@ func (k *KafkaSource) PollDebezium(ctx context.Context,
 	if err := starts.Error(); err != nil {
 		return 0, fmt.Errorf("kafka start offsets for %s: %w", k.Topic, err)
 	}
-	ends, err := adm.ListEndOffsets(ctx, k.Topic)
+	// Up to the last stable offset: records of a transaction that is still open cannot be read yet.
+	ends, err := adm.ListCommittedOffsets(ctx, k.Topic)
 	if err != nil {
 		return 0, fmt.Errorf("kafka list end offsets for %s: %w", k.Topic, err)
 	}
@@ -121,7 +132,9 @@ func (k *KafkaSource) PollDebezium(ctx context.Context,
 	sort.Slice(partitions, func(i, j int) bool { return partitions[i] < partitions[j] })
 
 	consumeMap := map[int32]kgo.Offset{}
-	targetEnds := map[int32]int64{}
+	targetEnds := map[int32]int64{} // partitions that still have offsets to read
+	position := map[int32]int64{}   // next offset to read
+	started := map[int32]int64{}
 	for _, p := range partitions {
 		endOff := topicEnds[p].Offset
 		off, ok, err := getOffset(ctx, p)
@@ -142,12 +155,14 @@ func (k *KafkaSource) PollDebezium(ctx context.Context,
 		}
 		consumeMap[p] = kgo.NewOffset().At(off)
 		targetEnds[p] = endOff
+		position[p], started[p] = off, off
 	}
 	if len(consumeMap) == 0 {
 		return 0, nil
 	}
 
-	consumerOpts := append(k.baseOpts(), kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{
+	// Control records are kept because a transaction marker moves the position like any other record.
+	consumerOpts := append(k.baseOpts(), kgo.KeepControlRecords(), kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{
 		k.Topic: consumeMap,
 	}))
 	consumer, err := kgo.NewClient(consumerOpts...)
@@ -157,11 +172,8 @@ func (k *KafkaSource) PollDebezium(ctx context.Context,
 	defer consumer.Close()
 
 	byPart := map[int32][]*kgo.Record{}
-	nextOffByPart := map[int32]int64{}
-	remaining := len(targetEnds)
-	pollDeadline := time.Now().Add(5 * time.Second)
-	for remaining > 0 && time.Now().Before(pollDeadline) {
-		pctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	for deadline := time.Now().Add(kafkaPollTime); len(targetEnds) > 0 && time.Now().Before(deadline); {
+		pctx, cancel := context.WithTimeout(ctx, kafkaIdleTime)
 		fetches := consumer.PollFetches(pctx)
 		cancel()
 		if err := ctx.Err(); err != nil {
@@ -172,48 +184,40 @@ func (k *KafkaSource) PollDebezium(ctx context.Context,
 				return 0, fmt.Errorf("kafka fetch %s[%d]: %w", ferr.Topic, ferr.Partition, ferr.Err)
 			}
 		}
-		gotAny := false
-		fetches.EachPartition(func(fp kgo.FetchTopicPartition) {
-			if fp.Topic != k.Topic {
-				return
-			}
-			end, tracked := targetEnds[fp.Partition]
-			if !tracked {
-				return
-			}
-			for _, rec := range fp.Records {
-				gotAny = true
-				if rec.Offset < end {
-					byPart[fp.Partition] = append(byPart[fp.Partition], rec)
-				}
-				if rec.Offset+1 > nextOffByPart[fp.Partition] {
-					nextOffByPart[fp.Partition] = rec.Offset + 1
-				}
-			}
-			// When high watermark / LSO is reached (including transaction markers incrementing next offset), mark partition done.
-			if nextOffByPart[fp.Partition] >= end || (fp.LogStartOffset >= 0 && len(fp.Records) == 0 && fp.HighWatermark >= end) {
-				if nextOffByPart[fp.Partition] < end {
-					nextOffByPart[fp.Partition] = end
-				}
-				delete(targetEnds, fp.Partition)
-				remaining--
-			}
-		})
-		if !gotAny && remaining > 0 {
-			// Drained up to current stable watermark.
-			for p, end := range targetEnds {
-				if nextOffByPart[p] == 0 {
-					nextOffByPart[p] = end
-				}
-			}
+		if fetches.NumRecords() == 0 {
 			break
 		}
+		fetches.EachRecord(func(rec *kgo.Record) {
+			p := rec.Partition
+			end, open := targetEnds[p]
+			if !open {
+				return
+			}
+			if rec.Offset < end {
+				position[p] = rec.Offset + 1
+				if !rec.Attrs.IsControl() {
+					byPart[p] = append(byPart[p], rec)
+				}
+			} else {
+				position[p] = end // the records before this one are gone; this one waits for the next call
+			}
+			if position[p] >= end {
+				delete(targetEnds, p)
+			}
+		})
+	}
+	for p, end := range targetEnds {
+		next, err := k.skipEmpty(ctx, adm, p, position[p], end)
+		if err != nil {
+			return 0, err
+		}
+		position[p] = next
 	}
 
 	totalEvents := 0
 	for _, p := range partitions {
-		nextOff, polled := nextOffByPart[p]
-		if !polled {
+		nextOff := position[p]
+		if nextOff == started[p] {
 			continue
 		}
 		var events []*ChangeEvent
@@ -233,6 +237,66 @@ func (k *KafkaSource) PollDebezium(ctx context.Context,
 		totalEvents += len(events)
 	}
 	return totalEvents, nil
+}
+
+// skipEmpty returns how far offset may move, at most to end, without passing a committed record. The consumer
+// returns nothing both when a fetch was slow and when no record is left before end, so this asks the partition's
+// leader directly: only a response that covers the offsets moves the position.
+func (k *KafkaSource) skipEmpty(ctx context.Context, adm *kadm.Client, partition int32, offset, end int64) (int64, error) {
+	md, err := adm.Metadata(ctx, k.Topic)
+	if err != nil {
+		return 0, fmt.Errorf("kafka metadata for %s: %w", k.Topic, err)
+	}
+	topic := md.Topics[k.Topic]
+	leader := topic.Partitions[partition]
+	if topic.Err != nil || leader.Err != nil || leader.Leader < 0 {
+		return offset, nil // no leader at the moment; the next call tries again
+	}
+	client, err := kgo.NewClient(k.baseOpts()...)
+	if err != nil {
+		return 0, fmt.Errorf("kafka init client: %w", err)
+	}
+	defer client.Close()
+	readCommitted := kgo.ReadCommitted()
+	for offset < end {
+		p := kmsg.NewFetchRequestTopicPartition()
+		p.Partition, p.FetchOffset, p.PartitionMaxBytes = partition, offset, 1<<20
+		t := kmsg.NewFetchRequestTopic()
+		t.Topic, t.TopicID, t.Partitions = k.Topic, topic.ID, []kmsg.FetchRequestTopicPartition{p}
+		req := kmsg.NewPtrFetchRequest()
+		req.MaxBytes, req.IsolationLevel, req.Topics = 1<<20, 1, []kmsg.FetchRequestTopic{t}
+		kresp, err := client.Broker(int(leader.Leader)).RetriableRequest(ctx, req)
+		if err != nil {
+			return 0, fmt.Errorf("kafka fetch %s[%d]: %w", k.Topic, partition, err)
+		}
+		resp := kresp.(*kmsg.FetchResponse)
+		if resp.ErrorCode != 0 || len(resp.Topics) != 1 || len(resp.Topics[0].Partitions) != 1 {
+			return offset, nil // throttled or refused: nothing is known about these offsets
+		}
+		rp := &resp.Topics[0].Partitions[0]
+		if len(rp.RecordBatches) == 0 {
+			if rp.ErrorCode == 0 && rp.LastStableOffset >= end {
+				return end, nil // nothing is left between offset and the last stable offset
+			}
+			return offset, nil
+		}
+		got, next := kgo.ProcessFetchPartition(kgo.ProcessFetchPartitionOpts{
+			KeepControlRecords: true, Offset: offset, IsolationLevel: readCommitted, Topic: k.Topic, Partition: partition,
+		}, rp, kgo.DefaultDecompressor(), nil)
+		if got.Err != nil {
+			return offset, nil
+		}
+		for _, rec := range got.Records {
+			if !rec.Attrs.IsControl() {
+				return min(rec.Offset, end), nil // a record the consumer did not deliver in time
+			}
+		}
+		if next <= offset {
+			return offset, nil
+		}
+		offset = min(next, end)
+	}
+	return offset, nil
 }
 
 // SyncKafkaConnector drains available Debezium CDC batches for connector, applying object upserts/deletes

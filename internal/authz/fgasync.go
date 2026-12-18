@@ -18,12 +18,12 @@ import (
 )
 
 // DesiredTuples renders an object type's authz templates against one object. Deleted objects
-// and templates referencing a null property yield no tuples.
-func DesiredTuples(ot *spec.ObjectType, pk string, props map[string]any, deleted bool) []Tuple {
+// and templates referencing a null property yield no tuples. ot belongs to ont, the object to the organization of ctx.
+func DesiredTuples(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType, pk string, props map[string]any, deleted bool) []Tuple {
 	if ot.Authz == nil || deleted {
 		return nil
 	}
-	object := ot.Authz.FGAType + ":" + pk
+	object := ObjectName(ctx, ot.Authz.FGAType, pk)
 	seen := map[Tuple]bool{}
 	var out []Tuple
 	for _, t := range ot.Authz.Tuples {
@@ -31,7 +31,7 @@ func DesiredTuples(ot *spec.ObjectType, pk string, props map[string]any, deleted
 		if !ok || !strings.Contains(user, ":") {
 			continue
 		}
-		tu := Tuple{User: user, Relation: t.Relation, Object: object}
+		tu := Tuple{User: tupleTarget(ctx, ont, user), Relation: t.Relation, Object: object}
 		if !seen[tu] {
 			seen[tu] = true
 			out = append(out, tu)
@@ -130,7 +130,7 @@ func (s *FGASync) SyncObjects(ctx context.Context, ont *spec.CompiledOntology, t
 	for _, pk := range pks {
 		o := live[objstore.ObjectRef{Type: typ, PK: pk}]
 		if o != nil {
-			want[pk] = DesiredTuples(ot, pk, o.Props, false)
+			want[pk] = DesiredTuples(ctx, ont, ot, pk, o.Props, false)
 		}
 		w, d := DiffTuples(have[pk], want[pk])
 		allW, allD = append(allW, w...), append(allD, d...)

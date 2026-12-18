@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -218,21 +219,39 @@ func (s *ParquetSource) ReadPage(ctx context.Context, p *sourcePlan, afterPK str
 	return filtered, nil
 }
 
-// ReadJoinPairs reads non-null (from, to) join-table pairs from Parquet files.
-func (s *ParquetSource) ReadJoinPairs(ctx context.Context, jt *spec.JoinTable) ([]string, []string, error) {
-	recs, err := s.loadTableRecords(ctx, jt.Table, []string{jt.FromColumn, jt.ToColumn})
-	if err != nil {
-		return nil, nil, err
+// ReadLinks reads every Parquet row of a join table that names both ends of a link.
+func (s *ParquetSource) ReadLinks(ctx context.Context, p *linkPlan) ([]objstore.LinkRow, error) {
+	want := []string{p.FromColumn, p.ToColumn}
+	for _, c := range p.columns {
+		want = append(want, c.col)
 	}
-	var from, to []string
-	for _, r := range recs {
-		fv, tv := r[jt.FromColumn], r[jt.ToColumn]
-		if fv != nil && tv != nil {
-			from = append(from, fmt.Sprint(fv))
-			to = append(to, fmt.Sprint(tv))
+	recs, err := s.loadTableRecords(ctx, p.Table, want)
+	if err != nil {
+		return nil, err
+	}
+	// Files written before a column was added lack it, but a column no file has is a mistake in the mapping.
+	for _, col := range want {
+		if len(recs) > 0 && !slices.ContainsFunc(recs, func(r map[string]any) bool { _, ok := r[col]; return ok }) {
+			return nil, fmt.Errorf("read %s: no parquet file has a column %q", p.Table, col)
 		}
 	}
-	return from, to, nil
+	var out []objstore.LinkRow
+	for _, rec := range recs {
+		f, t := rec[p.FromColumn], rec[p.ToColumn]
+		if f == nil || t == nil {
+			continue
+		}
+		vals := make([]any, len(p.columns))
+		for i, c := range p.columns {
+			vals[i] = rec[c.col]
+		}
+		r, err := p.row(fmt.Sprint(f), fmt.Sprint(t), vals)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
 }
 
 // ReadParquetBytes decodes an Apache Parquet file into row maps using parquet-go, optionally projecting

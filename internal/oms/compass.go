@@ -142,6 +142,8 @@ func (h *Handler) getProject(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	proj.Resources = usableResources(p, proj.Resources)
+	proj.ResourceCount = len(proj.Resources)
 	httpx.WriteJSON(w, http.StatusOK, proj)
 }
 
@@ -161,14 +163,19 @@ func (h *Handler) listProjectResources(w http.ResponseWriter, r *http.Request) {
 	if !h.requireCompass(w, r) {
 		return
 	}
-	list, err := h.compass.ListResources(r.Context(), chi.URLParam(r, "projectId"))
+	p := principalFrom(r)
+	// Loading the project applies its markings: its resources are as restricted as the project.
+	proj, err := h.compass.GetProject(r.Context(), chi.URLParam(r, "projectId"), p.Markings)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	p := principalFrom(r)
-	list = slices.DeleteFunc(list, func(res ProjectResource) bool { return res.Ontology != "" && !p.MayUseOntology(res.Ontology) })
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"resources": list})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"resources": usableResources(p, proj.Resources)})
+}
+
+// usableResources drops the resources of ontologies that the caller's application may not use.
+func usableResources(p auth.Principal, list []ProjectResource) []ProjectResource {
+	return slices.DeleteFunc(list, func(res ProjectResource) bool { return res.Ontology != "" && !p.MayUseOntology(res.Ontology) })
 }
 
 func (h *Handler) mountProjectResource(w http.ResponseWriter, r *http.Request) {

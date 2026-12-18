@@ -149,7 +149,7 @@ func (f *fakeApplier) Apply(_ context.Context, req action.ApplyRequest) (*action
 func TestRunUsesServiceActorAndCausalDepth(t *testing.T) {
 	fa := &fakeApplier{res: &action.ApplyResult{ActionRID: "r1", Status: action.StatusCommitted}}
 	at := &spec.AutomationType{APIName: "notifyGrounded", Action: spec.AutomationAction{Type: "groundAircraft"}}
-	res, err := RunWithDepth(context.Background(), fa, at, map[string]any{"reason": "bird strike"}, 3)
+	res, err := invoke(context.Background(), fa, at, map[string]any{"reason": "bird strike"}, 3, "")
 	if err != nil || res.ActionRID != "r1" {
 		t.Fatalf("res = %+v, err = %v", res, err)
 	}

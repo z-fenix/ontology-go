@@ -15,6 +15,7 @@ import (
 
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/metrics"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // Reasons a visible set cannot be used for push-down.
@@ -151,16 +152,26 @@ func (s *VisibleSets) Flush() {
 	s.gen++
 }
 
-// For returns the objects of fgaType on which every one of users (OpenFGA notation, "user:alice")
-// holds relation. Agents pass themselves and the user they act for. An incomplete result must
+// For returns the primary keys of the objects of fgaType in the organization of ctx on which every one of users
+// (OpenFGA notation, "user:alice") holds relation. Agents pass themselves and the user they act for. An incomplete result must
 // not be used to filter: callers fall back to per-object checks.
 func (s *VisibleSets) For(ctx context.Context, users []string, relation, fgaType string) (*Visible, error) {
+	return s.resolve(ctx, users, relation, fgaType, tenant.OrgFrom(ctx))
+}
+
+// ForScopes is For on a type that no object type is bound to (base, group): its ids have no organization.
+func (s *VisibleSets) ForScopes(ctx context.Context, users []string, relation, fgaType string) (*Visible, error) {
+	return s.resolve(ctx, users, relation, fgaType, "")
+}
+
+// resolve lists the objects of one organization, or every id of the type when org is empty.
+func (s *VisibleSets) resolve(ctx context.Context, users []string, relation, fgaType, org string) (*Visible, error) {
 	if len(users) == 0 {
 		return NewVisible(nil), nil
 	}
 	sets := make([]*Visible, 0, len(users))
 	for _, u := range users {
-		v, err := s.one(ctx, u, relation, fgaType)
+		v, err := s.one(ctx, u, relation, fgaType, org)
 		if err != nil {
 			return nil, err
 		}
@@ -175,9 +186,9 @@ func (s *VisibleSets) For(ctx context.Context, users []string, relation, fgaType
 	return intersect(sets), nil
 }
 
-func (s *VisibleSets) one(ctx context.Context, user, relation, fgaType string) (*Visible, error) {
+func (s *VisibleSets) one(ctx context.Context, user, relation, fgaType, org string) (*Visible, error) {
 	ont := omsclient.OntologyFromContext(ctx)
-	key := strings.Join([]string{ont, user, relation, fgaType, s.ModelID}, "\x00")
+	key := strings.Join([]string{ont, org, user, relation, fgaType, s.ModelID}, "\x00")
 	fresh := HigherConsistency(ctx)
 	s.mu.Lock()
 	if !fresh {
@@ -208,6 +219,9 @@ func (s *VisibleSets) one(ctx context.Context, user, relation, fgaType string) (
 	metrics.CountFGAListCache(false)
 
 	res, err := s.Lister.ListObjects(ctx, user, relation, fgaType)
+	if org != "" {
+		res.IDs = objectPKs(ctx, res.IDs)
+	}
 	switch {
 	case err != nil:
 		c.err = err

@@ -41,6 +41,11 @@ func (h *Handler) listAutomationRuns(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	if !h.isOwner(r) { // object keys and error texts are for owners, like the dead-letter list
+		for i := range runs {
+			runs[i].PK, runs[i].ErrorMessage = "", ""
+		}
+	}
 	names := make([]string, 0, len(ont.Automations))
 	for k := range ont.Automations {
 		names = append(names, k)

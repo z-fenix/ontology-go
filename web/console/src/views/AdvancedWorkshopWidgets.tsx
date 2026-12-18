@@ -49,7 +49,6 @@ export interface ObjectSetViewState {
   filters: Record<string, string>;
   searchText: string;
   rows: ObjectView[];
-  total: number;
   loading: boolean;
   error?: string;
 }

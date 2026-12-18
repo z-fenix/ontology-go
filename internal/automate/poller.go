@@ -4,13 +4,17 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/outbox"
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
 )
@@ -34,6 +38,8 @@ type Poller struct {
 	LeaseDuration time.Duration
 	// InstanceID uniquely identifies this replica in automate.partition_cursor.lease_owner.
 	InstanceID string
+	// SettleWait is how long a poll waits for transactions that are still writing changes (default 2s).
+	SettleWait time.Duration
 	// MaxDepth bounds recursive automation chains (default DefaultMaxCausalDepth = 5).
 	MaxDepth int
 
@@ -84,7 +90,7 @@ func (p *Poller) Run(ctx context.Context) {
 		case n > 0:
 			slog.InfoContext(ctx, "automate: processed outbox rows", "count", n)
 		}
-		if n == batch {
+		if n == batch && err == nil {
 			continue // more rows likely waiting; do not wait out the interval
 		}
 		select {
@@ -96,6 +102,8 @@ func (p *Poller) Run(ctx context.Context) {
 }
 
 // pollOnce claims/renews partition leases, processes up to batch outbox rows, and returns how many it read.
+// A row whose outcome is open because the platform is not available stops its partition: the cursor stays before
+// the row and the next poll reads it again, while the other partitions go on.
 func (p *Poller) pollOnce(ctx context.Context, batch int) (int, error) {
 	ont, err := p.Ontologies.Active(ctx)
 	if err != nil {
@@ -107,30 +115,67 @@ func (p *Poller) pollOnce(ctx context.Context, batch int) (int, error) {
 			return 0, err
 		}
 	}
-	numParts := p.numPartitions()
-	if _, err := p.Store.EnsurePartitions(ctx, ont.APIName, numParts); err != nil {
-		return 0, err
-	}
-	owner := p.ownerID()
-	owned, err := p.Store.ClaimPartitions(ctx, ont.APIName, owner, numParts, p.MaxPartitions, p.LeaseDuration)
-	if err != nil || len(owned) == 0 {
-		return 0, err
-	}
-	types := eventObjectTypes(ont)
-	rows, err := p.Store.PollPartitionedOutbox(ctx, ont.APIName, owner, numParts, types, batch)
+	tail, err := p.Store.OutboxTail(ctx, ont.APIName)
 	if err != nil {
 		return 0, err
 	}
-	for _, row := range rows {
-		if err := p.handle(ctx, ont, row); err != nil {
-			slog.ErrorContext(ctx, "automate: handling outbox row failed; advancing past it anyway",
-				"ontology", ont.APIName, "outboxId", row.ID, "objectType", row.ObjectType, "pk", row.PK, "err", err)
-		}
-		if err := p.Store.AdvancePartitionCursor(ctx, ont.APIName, owner, row.PartitionID, row.ID); err != nil {
-			return len(rows), err
+	numParts := p.numPartitions()
+	if err := p.Store.EnsurePartitions(ctx, ont.APIName, numParts, tail); err != nil {
+		return 0, err
+	}
+	owner := p.ownerID()
+	positions, err := p.Store.ClaimPartitions(ctx, ont.APIName, owner, numParts, p.MaxPartitions, p.LeaseDuration)
+	if err != nil {
+		return 0, err
+	}
+	behind := []int{}
+	for part, position := range positions {
+		if position < tail {
+			behind = append(behind, part)
 		}
 	}
-	return len(rows), nil
+	if len(behind) == 0 {
+		return 0, nil
+	}
+	if settled, err := outbox.WaitForWriters(ctx, p.Store.Pool, p.SettleWait); err != nil || !settled {
+		return 0, err
+	}
+	var stopped []error
+	held := []int{}
+	for {
+		before := len(held)
+		rows, err := p.Store.PollPartitionedOutbox(ctx, ont.APIName, owner, numParts, eventObjectTypes(ont), held, tail, batch)
+		if err != nil {
+			return 0, err
+		}
+		for _, row := range rows {
+			if slices.Contains(held, row.PartitionID) {
+				continue
+			}
+			if err := p.handle(ctx, ont, row); err != nil {
+				if ctx.Err() != nil {
+					return len(rows), ctx.Err()
+				}
+				held = append(held, row.PartitionID)
+				stopped = append(stopped, fmt.Errorf("outbox row %d (%s/%s) waits for the next poll: %w", row.ID, row.ObjectType, row.PK, err))
+				continue
+			}
+			if err := p.Store.AdvancePartitions(ctx, ont.APIName, owner, []int{row.PartitionID}, row.ID); err != nil {
+				return len(rows), err
+			}
+		}
+		if len(rows) == batch && len(held) > before {
+			continue // the rows of a stopped partition must not keep those of the others out of the batch
+		}
+		if len(rows) < batch {
+			// Everything up to tail was read, so the rows no automation watches need not be scanned again.
+			done := slices.DeleteFunc(behind, func(part int) bool { return slices.Contains(held, part) })
+			if err := p.Store.AdvancePartitions(ctx, ont.APIName, owner, done, tail); err != nil {
+				return len(rows), err
+			}
+		}
+		return len(rows), errors.Join(stopped...)
+	}
 }
 
 // eventObjectTypes lists the object types any enabled event- or objectSet-triggered automation watches.
@@ -153,7 +198,8 @@ func eventObjectTypes(ont *spec.CompiledOntology) []string {
 	return out
 }
 
-// handle evaluates every matching automation against one outbox row.
+// handle evaluates every matching automation against one outbox row. An error means that the row has to be
+// handled again; automations that already ran for it do not run twice.
 func (p *Poller) handle(ctx context.Context, ont *spec.CompiledOntology, row outboxRow) error {
 	ev := Event{
 		ObjectType:    row.ObjectType,
@@ -162,32 +208,31 @@ func (p *Poller) handle(ctx context.Context, ont *spec.CompiledOntology, row out
 		Source:        row.Source,
 		InitialSync:   row.InitialSync,
 		CausalDepth:   row.CausalDepth,
+		Object:        map[string]any{},
 		Previous:      row.Before,
 		ChangedFields: row.ChangedFields,
 	}
 	if ev.Op != "DELETE" {
-		obj, err := p.Objects.Get(ctx, ont, objstore.ObjectRef{Type: row.ObjectType, PK: row.PK})
-		if err == nil {
-			ev.Object = obj.Props
+		props, err := currentProps(ctx, p.Objects, ont, objstore.ObjectRef{Type: row.ObjectType, PK: row.PK})
+		if err != nil {
+			return err
 		}
-	}
-	if ev.Object == nil {
-		ev.Object = map[string]any{}
+		if props != nil { // nil: deleted since
+			ev.Object = props
+		}
 	}
 	if ev.Previous == nil {
 		ev.Previous = map[string]any{}
 	}
-	trigger := "event:" + ev.ObjectType + ":" + ev.PK + ":" + ev.Op
+	run := launcher{store: p.Store, applier: p.Applier, agents: p.AgentDispatcher}
 	maxDepth := p.maxDepth()
-	for _, at := range ont.Automations {
+	for _, name := range slices.Sorted(maps.Keys(ont.Automations)) {
+		at := ont.Automations[name]
 		if !at.Enabled {
 			continue
 		}
-		var (
-			matched     bool
-			condErr     error
-			triggerKind = TriggerKindOf(at)
-		)
+		var matched bool
+		var condErr error
 		switch {
 		case at.Trigger.Event != nil:
 			if !matchesEvent(at, ev) {
@@ -199,108 +244,48 @@ func (p *Poller) handle(ctx context.Context, ont *spec.CompiledOntology, row out
 		default:
 			continue
 		}
-		if condErr != nil {
-			_ = p.Store.RecordRun(ctx, RunOutcome{Ontology: ont.APIName, Automation: at.APIName, Trigger: trigger, Status: "SKIPPED", Error: condErr.Error()})
-			continue
+		o := occasion{
+			cause:       fmt.Sprintf("event:%d", row.ID),
+			trigger:     "event:" + ev.ObjectType + ":" + ev.PK + ":" + ev.Op,
+			triggerKind: TriggerKindOf(at),
+			objectType:  ev.ObjectType,
+			pk:          ev.PK,
+			vars:        eventVars(ev),
+			causalDepth: ev.CausalDepth,
 		}
-		if !matched {
-			continue
-		}
-		if ev.CausalDepth >= maxDepth {
+		var err error
+		switch {
+		case condErr != nil:
+			err = run.skip(ctx, ont, at, o, condErr.Error())
+		case !matched:
+		case ev.CausalDepth >= maxDepth:
 			metrics.CountAutomateCycleBreak(at.APIName)
 			errMsg := fmt.Sprintf("CYCLE_LIMIT_EXCEEDED: causal depth %d reached maxDepth %d", ev.CausalDepth, maxDepth)
-			_ = p.Store.RecordRun(ctx, RunOutcome{
-				Ontology:   ont.APIName,
-				Automation: at.APIName,
-				Trigger:    trigger,
-				Status:     "FAILED",
-				Error:      errMsg,
-			})
-			_ = RecordRunHistory(ctx, p.Store.Pool, RunHistoryEntry{
-				Ontology: ont.APIName, AutomationName: at.APIName, TriggerKind: triggerKind,
-				Status: "FAILED", ObjectType: ev.ObjectType, PK: ev.PK, ActionType: at.Action.Type,
-				ErrorMessage: errMsg, CausalDepth: ev.CausalDepth,
-			})
-			continue
+			err = p.Store.recordOutcome(ctx,
+				RunOutcome{Ontology: ont.APIName, Automation: at.APIName, Trigger: o.trigger, Cause: o.cause, Status: "FAILED", Error: errMsg},
+				&RunHistoryEntry{
+					Ontology: ont.APIName, AutomationName: at.APIName, TriggerKind: o.triggerKind,
+					Status: "FAILED", ObjectType: ev.ObjectType, PK: ev.PK, ActionType: at.Action.Type,
+					ErrorMessage: errMsg, CausalDepth: ev.CausalDepth,
+				}, nil)
+		default:
+			err = run.launch(ctx, ont, at, o)
 		}
-		if at.Effect != nil && at.Effect.AgentTask != nil {
-			started := time.Now()
-			ares, aerr := p.AgentDispatcher.Dispatch(ctx, ont.APIName, at, triggerKind, ev.ObjectType, ev.PK, eventVars(ev))
-			durMs := int(time.Since(started).Milliseconds())
-			out := RunOutcome{
-				Ontology:   ont.APIName,
-				Automation: at.APIName,
-				Trigger:    trigger,
-				Status:     "SUCCEEDED",
-			}
-			if aerr != nil {
-				out.Status = "FAILED"
-				out.Error = aerr.Error()
-			} else if ares != nil && ares.Status == "FAILED" {
-				out.Status = "FAILED"
-				out.Error = ares.ErrorMsg
-			}
-			if recErr := p.Store.RecordRun(ctx, out); recErr != nil {
-				return recErr
-			}
-			_ = RecordRunHistory(ctx, p.Store.Pool, RunHistoryEntry{
-				Ontology:       ont.APIName,
-				AutomationName: at.APIName,
-				TriggerKind:    triggerKind,
-				Status:         out.Status,
-				ObjectType:     ev.ObjectType,
-				PK:             ev.PK,
-				ActionType:     "effect.agentTask",
-				Summary:        trigger,
-				ErrorMessage:   out.Error,
-				CausalDepth:    ev.CausalDepth,
-				DurationMs:     durMs,
-			})
-			continue
-		}
-		params, err := renderParams(at.Action.Parameters, eventVars(ev))
 		if err != nil {
-			_ = p.Store.RecordRun(ctx, RunOutcome{Ontology: ont.APIName, Automation: at.APIName, Trigger: trigger, Status: "SKIPPED", Error: err.Error()})
-			continue
+			return err
 		}
-		started := time.Now()
-		res, err := RunWithDepth(ctx, p.Applier, at, params, ev.CausalDepth+1)
-		durMs := int(time.Since(started).Milliseconds())
-		out := outcomeOf(at, trigger, res, err)
-		out.Ontology = ont.APIName
-		if recErr := p.Store.RecordRun(ctx, out); recErr != nil {
-			return recErr
-		}
-		histStatus := "SUCCEEDED"
-		if out.Status == "FAILED" {
-			histStatus = "FAILED"
-			_, _ = RecordDeadLetter(ctx, p.Store.Pool, DeadLetterEntry{
-				Ontology:       ont.APIName,
-				AutomationName: at.APIName,
-				TriggerKind:    triggerKind,
-				ObjectType:     ev.ObjectType,
-				PK:             ev.PK,
-				ActionType:     at.Action.Type,
-				RenderedParams: params,
-				ErrorMessage:   out.Error,
-				Attempts:       1,
-				Status:         "PENDING",
-			})
-		}
-		_ = RecordRunHistory(ctx, p.Store.Pool, RunHistoryEntry{
-			Ontology:       ont.APIName,
-			AutomationName: at.APIName,
-			TriggerKind:    triggerKind,
-			Status:         histStatus,
-			ObjectType:     ev.ObjectType,
-			PK:             ev.PK,
-			ActionType:     at.Action.Type,
-			ActionRID:      out.ActionRID,
-			Summary:        trigger,
-			ErrorMessage:   out.Error,
-			CausalDepth:    ev.CausalDepth,
-			DurationMs:     durMs,
-		})
 	}
 	return nil
+}
+
+// currentProps returns the properties of a live object, or nil when there is none.
+func currentProps(ctx context.Context, objects *objstore.Store, ont *spec.CompiledOntology, ref objstore.ObjectRef) (map[string]any, error) {
+	found, err := objects.GetManyScoped(ctx, ont, []objstore.ObjectRef{ref}, nil)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", ref, err)
+	}
+	if o := found[ref]; o != nil {
+		return o.Props, nil
+	}
+	return nil, nil
 }

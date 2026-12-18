@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/acme/ontology/internal/auth"
 )
 
 const ssoCookieName = "onto_iam_session"
@@ -42,8 +44,10 @@ func (h *Handler) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 			"openid", "profile", "email", "groups", "offline_access",
 			"ontology:read", "ontology:write", "mcp:read", "mcp:write", "agent:execute", "iam:admin",
 		},
-		"token_endpoint_auth_methods_supported": []string{"none", "client_secret_post", "client_secret_basic"},
-		"claims_supported":                      []string{"sub", "iss", "aud", "exp", "iat", "jti", "name", "email", "groups", "roles", "clearance", "markings", "org", "org_id", "actor_kind", "act"},
+		"token_endpoint_auth_methods_supported":         []string{"none", "client_secret_post", "client_secret_basic"},
+		"revocation_endpoint_auth_methods_supported":    []string{"none", "client_secret_post", "client_secret_basic"},
+		"introspection_endpoint_auth_methods_supported": []string{"client_secret_post", "client_secret_basic"},
+		"claims_supported":                              []string{"sub", "iss", "aud", "exp", "iat", "jti", "name", "email", "groups", "roles", "clearance", "markings", "org", "org_id", "actor_kind", "act"},
 	})
 }
 
@@ -83,6 +87,10 @@ func (h *Handler) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	if !containsStr(app.RedirectURIs, redirectURI) {
 		writeOAuthErr(w, http.StatusBadRequest, "invalid_redirect_uri", "redirect_uri is not registered for this application")
+		return
+	}
+	if !containsStr(app.GrantTypes, GrantAuthorizationCode) {
+		redirectOAuthError(w, r, redirectURI, state, "unauthorized_client", "the grant type "+GrantAuthorizationCode+" is not enabled for this application")
 		return
 	}
 	if app.RequirePKCE && challenge == "" {
@@ -162,17 +170,17 @@ func (h *Handler) handleToken(w http.ResponseWriter, r *http.Request) {
 	clientID, clientSecret := extractClientCreds(r, params)
 
 	switch grantType {
-	case "authorization_code":
+	case GrantAuthorizationCode:
 		h.grantAuthorizationCode(w, r, params, clientID, clientSecret)
-	case "refresh_token":
+	case GrantRefreshToken:
 		h.grantRefreshToken(w, r, params, clientID, clientSecret)
-	case "client_credentials":
+	case GrantClientCredentials:
 		h.grantClientCredentials(w, r, params, clientID, clientSecret)
-	case "urn:ietf:params:oauth:grant-type:token-exchange":
+	case GrantTokenExchange:
 		h.grantTokenExchange(w, r, params, clientID, clientSecret)
-	case "urn:ietf:params:oauth:grant-type:device_code":
-		h.grantDeviceCode(w, r, params, clientID)
-	case "password":
+	case GrantDeviceCode:
+		h.grantDeviceCode(w, r, params, clientID, clientSecret)
+	case GrantPassword:
 		h.grantPassword(w, r, params, clientID, clientSecret)
 	default:
 		writeOAuthErr(w, http.StatusBadRequest, "unsupported_grant_type", "unsupported grant_type: "+grantType)
@@ -190,6 +198,9 @@ func (h *Handler) grantAuthorizationCode(w http.ResponseWriter, r *http.Request,
 	app, err := h.authenticateClient(r.Context(), clientID, clientSecret, false)
 	if err != nil {
 		writeOAuthErr(w, http.StatusUnauthorized, "invalid_client", err.Error())
+		return
+	}
+	if !requireGrant(w, app, GrantAuthorizationCode) {
 		return
 	}
 	ac, err := h.Svc.Store.ConsumeAuthCode(r.Context(), code)
@@ -216,7 +227,7 @@ func (h *Handler) grantAuthorizationCode(w http.ResponseWriter, r *http.Request,
 		ClientID:     app.ClientID,
 		Scopes:       ac.Scopes,
 		Nonce:        ac.Nonce,
-		IssueRefresh: containsStr(app.GrantTypes, "refresh_token"),
+		IssueRefresh: containsStr(app.GrantTypes, GrantRefreshToken),
 		IPAddr:       clientIP(r),
 		UserAgent:    r.UserAgent(),
 	})
@@ -256,8 +267,12 @@ func (h *Handler) grantRefreshToken(w http.ResponseWriter, r *http.Request, para
 		return
 	}
 	if sess.ClientID != "" {
-		if _, err := h.authenticateClient(r.Context(), sess.ClientID, clientSecret, false); err != nil {
+		app, err := h.authenticateClient(r.Context(), sess.ClientID, clientSecret, false)
+		if err != nil {
 			writeOAuthErr(w, http.StatusUnauthorized, "invalid_client", err.Error())
+			return
+		}
+		if !requireGrant(w, app, GrantRefreshToken) {
 			return
 		}
 	}
@@ -290,8 +305,7 @@ func (h *Handler) grantClientCredentials(w http.ResponseWriter, r *http.Request,
 		writeOAuthErr(w, http.StatusUnauthorized, "invalid_client", err.Error())
 		return
 	}
-	if !containsStr(app.GrantTypes, "client_credentials") {
-		writeOAuthErr(w, http.StatusUnauthorized, "unauthorized_client", "client_credentials not enabled for this application")
+	if !requireGrant(w, app, GrantClientCredentials) {
 		return
 	}
 	scopes := filterScopes(strings.Fields(params.Get("scope")), app.AllowedScopes)
@@ -326,8 +340,7 @@ func (h *Handler) grantTokenExchange(w http.ResponseWriter, r *http.Request, par
 		writeOAuthErr(w, http.StatusUnauthorized, "invalid_client", err.Error())
 		return
 	}
-	if !containsStr(app.GrantTypes, "urn:ietf:params:oauth:grant-type:token-exchange") {
-		writeOAuthErr(w, http.StatusUnauthorized, "unauthorized_client", "token-exchange not enabled for this client")
+	if !requireGrant(w, app, GrantTokenExchange) {
 		return
 	}
 	subjectToken := strings.TrimSpace(params.Get("subject_token"))
@@ -387,8 +400,7 @@ func (h *Handler) handleDeviceAuthorization(w http.ResponseWriter, r *http.Reque
 		writeOAuthErr(w, http.StatusBadRequest, "invalid_client", "unknown or disabled client_id")
 		return
 	}
-	if !containsStr(app.GrantTypes, "urn:ietf:params:oauth:grant-type:device_code") {
-		writeOAuthErr(w, http.StatusUnauthorized, "unauthorized_client", "device_code grant not enabled for client")
+	if !requireGrant(w, app, GrantDeviceCode) {
 		return
 	}
 	scopes := filterScopes(strings.Fields(params.Get("scope")), app.AllowedScopes)
@@ -416,7 +428,7 @@ func (h *Handler) handleDeviceAuthorization(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-func (h *Handler) grantDeviceCode(w http.ResponseWriter, r *http.Request, params url.Values, clientID string) {
+func (h *Handler) grantDeviceCode(w http.ResponseWriter, r *http.Request, params url.Values, clientID, clientSecret string) {
 	code := strings.TrimSpace(params.Get("device_code"))
 	if code == "" {
 		writeOAuthErr(w, http.StatusBadRequest, "invalid_request", "device_code is required")
@@ -429,6 +441,14 @@ func (h *Handler) grantDeviceCode(w http.ResponseWriter, r *http.Request, params
 	}
 	if clientID != "" && dc.ClientID != clientID {
 		writeOAuthErr(w, http.StatusBadRequest, "invalid_grant", "client_id mismatch")
+		return
+	}
+	app, err := h.authenticateClient(r.Context(), dc.ClientID, clientSecret, false)
+	if err != nil {
+		writeOAuthErr(w, http.StatusUnauthorized, "invalid_client", err.Error())
+		return
+	}
+	if !requireGrant(w, app, GrantDeviceCode) {
 		return
 	}
 	if time.Now().After(dc.ExpiresAt) {
@@ -456,7 +476,7 @@ func (h *Handler) grantDeviceCode(w http.ResponseWriter, r *http.Request, params
 		tok, err := h.Svc.IssueTokens(r.Context(), res, IssueOptions{
 			ClientID:     dc.ClientID,
 			Scopes:       dc.Scopes,
-			IssueRefresh: true,
+			IssueRefresh: containsStr(app.GrantTypes, GrantRefreshToken),
 			IPAddr:       clientIP(r),
 			UserAgent:    r.UserAgent(),
 		})
@@ -478,6 +498,9 @@ func (h *Handler) grantPassword(w http.ResponseWriter, r *http.Request, params u
 		writeOAuthErr(w, http.StatusUnauthorized, "invalid_client", err.Error())
 		return
 	}
+	if !requireGrant(w, app, GrantPassword) {
+		return
+	}
 	res, err := h.Svc.AuthenticateUser(r.Context(), params.Get("username"), params.Get("password"), params.Get("mfa_code"), clientIP(r), r.UserAgent())
 	if err != nil {
 		if errors.Is(err, ErrMFARequired) {
@@ -491,7 +514,7 @@ func (h *Handler) grantPassword(w http.ResponseWriter, r *http.Request, params u
 	tok, err := h.Svc.IssueTokens(r.Context(), res, IssueOptions{
 		ClientID:     app.ClientID,
 		Scopes:       scopes,
-		IssueRefresh: true,
+		IssueRefresh: containsStr(app.GrantTypes, GrantRefreshToken),
 		IPAddr:       clientIP(r),
 		UserAgent:    r.UserAgent(),
 	})
@@ -502,43 +525,97 @@ func (h *Handler) grantPassword(w http.ResponseWriter, r *http.Request, params u
 	writeJSON(w, http.StatusOK, tok)
 }
 
+// handleRevoke implements RFC 7009: a client revokes the tokens that were issued to it. Public clients identify
+// themselves by client_id. A token that is unknown, expired or not ours needs no revocation and is no error.
 func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request) {
-	params, _ := parseTokenParams(r)
+	params, err := parseTokenParams(r)
+	if err != nil {
+		writeOAuthErr(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	clientID, clientSecret := extractClientCreds(r, params)
+	app, err := h.authenticateClient(r.Context(), clientID, clientSecret, false)
+	if err != nil {
+		writeOAuthErr(w, http.StatusUnauthorized, "invalid_client", err.Error())
+		return
+	}
 	tok := strings.TrimSpace(params.Get("token"))
-	if tok == "" {
+	if strings.HasPrefix(tok, "onto_pat_") {
+		writeOAuthErr(w, http.StatusBadRequest, "unsupported_token_type", "a personal access token belongs to no client; revoke it on the account page")
+		return
+	}
+	if strings.HasPrefix(tok, "onto_rt_") {
+		sess, err := h.Svc.Store.GetSessionByRefreshHash(r.Context(), SHA256Hex(tok))
+		if errors.Is(err, ErrNotFound) {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if err == nil && sess.ClientID != app.ClientID {
+			h.refuseRevocation(w, r, app, sess.OrgID, "session", sess.ID)
+			return
+		}
+		if err == nil {
+			err = h.Svc.Store.RevokeSession(r.Context(), sess.ID)
+		}
+		if err != nil {
+			writeOAuthErr(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the token was not revoked; try again")
+			return
+		}
+		h.Svc.audit(r.Context(), sess.OrgID, sess.Username, "oauth.revoke", "session", sess.ID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{"clientId": app.ClientID})
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	// Refresh token?
-	if strings.HasPrefix(tok, "onto_rt_") {
-		if sess, err := h.Svc.Store.GetSessionByRefreshHash(r.Context(), SHA256Hex(tok)); err == nil {
-			_ = h.Svc.Store.RevokeSession(r.Context(), sess.ID)
-			h.Svc.audit(r.Context(), sess.OrgID, sess.Username, "oauth.revoke", "session", sess.ID, "SUCCESS", clientIP(r), r.UserAgent(), nil)
-		}
-	} else if strings.HasPrefix(tok, "onto_pat_") {
-		if pat, err := h.Svc.Store.GetPATByHash(r.Context(), SHA256Hex(tok)); err == nil {
-			_ = h.Svc.Store.RevokePAT(r.Context(), pat.ID)
-			h.Svc.notifyIAM(r.Context(), "pat_revoked")
-		}
-	} else if claims := ParseUnverifiedJWTClaims(tok); claims != nil {
-		if jti, _ := claims["jti"].(string); jti != "" {
-			exp := time.Now().UTC().Add(20 * time.Minute)
-			if expF, ok := claims["exp"].(float64); ok {
-				exp = time.Unix(int64(expF), 0).UTC()
-			}
-			sub, _ := claims["sub"].(string)
-			_ = h.Svc.Store.AddRevokedToken(r.Context(), RevokedToken{JTI: jti, UserID: sub, Reason: "oauth_revoke", ExpiresAt: exp})
-			h.Svc.notifyIAM(r.Context(), "token_revoked:"+jti)
-		}
+	// The audience does not matter here: tokens for other resources are revoked too.
+	audiences := auth.Claims(ParseUnverifiedJWTClaims(tok)).Strings("aud")
+	claims, err := h.Svc.verifyJWT(r.Context(), tok, audiences)
+	if errors.Is(err, errSigningKeysUnavailable) {
+		writeOAuthErr(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the token was not revoked; try again")
+		return
 	}
+	jti := claims.String("jti")
+	if err != nil || jti == "" {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	org, sub := claims.String("org"), claims.String("sub")
+	if claims.String("azp") != app.ClientID {
+		h.refuseRevocation(w, r, app, org, "token", jti)
+		return
+	}
+	exp, _ := claims["exp"].(float64)
+	if err := h.Svc.Store.AddRevokedToken(r.Context(), RevokedToken{JTI: jti, UserID: sub, Reason: "oauth_revoke", ExpiresAt: time.Unix(int64(exp), 0).UTC()}); err != nil {
+		writeOAuthErr(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the token was not revoked; try again")
+		return
+	}
+	h.Svc.notifyIAM(r.Context(), "token_revoked:"+jti)
+	h.Svc.audit(r.Context(), org, sub, "oauth.revoke", "token", jti, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{"clientId": app.ClientID})
 	w.WriteHeader(http.StatusOK)
 }
 
+func (h *Handler) refuseRevocation(w http.ResponseWriter, r *http.Request, app *Application, orgID, kind, id string) {
+	h.Svc.audit(r.Context(), orgID, "client:"+app.ClientID, "oauth.revoke", kind, id, "DENIED", clientIP(r), r.UserAgent(), map[string]any{"reason": "issued to another client"})
+	writeOAuthErr(w, http.StatusBadRequest, "invalid_grant", "the token was not issued to this client")
+}
+
+// handleIntrospect implements RFC 7662 for platform services, which show the service token, and for clients with
+// a secret. A client learns about tokens of its own organization only; every other token looks inactive.
 func (h *Handler) handleIntrospect(w http.ResponseWriter, r *http.Request) {
-	params, _ := parseTokenParams(r)
-	tok := strings.TrimSpace(params.Get("token"))
-	claims, res, err := h.Svc.VerifyToken(r.Context(), tok)
+	params, err := parseTokenParams(r)
 	if err != nil {
+		writeOAuthErr(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	var app *Application
+	if !h.fromPlatformService(r) {
+		clientID, clientSecret := extractClientCreds(r, params)
+		if app, err = h.authenticateClient(r.Context(), clientID, clientSecret, true); err != nil {
+			w.Header().Set("WWW-Authenticate", `Basic realm="iam"`)
+			writeOAuthErr(w, http.StatusUnauthorized, "invalid_client", err.Error())
+			return
+		}
+	}
+	claims, res, err := h.Svc.VerifyToken(r.Context(), params.Get("token"))
+	if err != nil || (app != nil && res.User.OrgID != app.OrgID) {
 		writeJSON(w, http.StatusOK, map[string]any{"active": false})
 		return
 	}
@@ -553,6 +630,9 @@ func (h *Handler) handleIntrospect(w http.ResponseWriter, r *http.Request) {
 	}
 	for k, v := range claims {
 		out[k] = v
+	}
+	if azp, ok := claims["azp"]; ok {
+		out["client_id"] = azp
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -605,6 +685,25 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/login", http.StatusFound)
+}
+
+// The grant types an application may list in GrantTypes; it gets tokens by these only.
+const (
+	GrantAuthorizationCode = "authorization_code"
+	GrantRefreshToken      = "refresh_token"
+	GrantClientCredentials = "client_credentials"
+	GrantPassword          = "password"
+	GrantTokenExchange     = "urn:ietf:params:oauth:grant-type:token-exchange"
+	GrantDeviceCode        = "urn:ietf:params:oauth:grant-type:device_code"
+)
+
+// requireGrant answers the request and returns false when app may not use a grant type.
+func requireGrant(w http.ResponseWriter, app *Application, grant string) bool {
+	if containsStr(app.GrantTypes, grant) {
+		return true
+	}
+	writeOAuthErr(w, http.StatusBadRequest, "unauthorized_client", "the grant type "+grant+" is not enabled for the application "+app.ClientID)
+	return false
 }
 
 func (h *Handler) authenticateClient(ctx context.Context, clientID, clientSecret string, requireConfidential bool) (*Application, error) {

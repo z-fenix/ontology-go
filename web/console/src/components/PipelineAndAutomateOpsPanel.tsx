@@ -11,6 +11,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   discardAutomationDLQ,
   backfillWritebackSink,
@@ -21,14 +22,18 @@ import {
   listPipelineRuns,
   listWritebackDLQ,
   listWritebackStatus,
+  ownerRows,
   replayAutomationDLQ,
   replayWritebackDLQ,
   runPipelineDriftCheck,
   runWritebackFlush,
+  type OwnerRows,
   type SessionConfig,
 } from "../api";
 import { Badge, Button, Callout, Card, CardBody, CardHeader, EmptyState, Spinner, useToast, type BadgeTone } from "../design-system";
 import { getCurrentLocale } from "../i18n";
+import { translateApiError } from "../i18n/ontology";
+import { OwnerOnlyNotice } from "./OwnerOnlyNotice";
 import type {
   AutomationDeadLetterEntry,
   AutomationDryRunResult,
@@ -83,13 +88,14 @@ function triggerLabel(at: AutomationType): { kind: string; detail: string } {
 // ============================================================================
 
 export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig }) {
+  const { t } = useTranslation();
   const isEn = getCurrentLocale() === "en-US";
   const { toast } = useToast();
 
   const [pipelines, setPipelines] = useState<PipelineConfigSummary[]>([]);
   const [runs, setRuns] = useState<SyncRunRecord[]>([]);
   const [sinks, setSinks] = useState<WritebackSinkStatus[]>([]);
-  const [dlq, setDlq] = useState<WritebackDLQEntry[]>([]);
+  const [dlq, setDlq] = useState<OwnerRows<WritebackDLQEntry>>({ rows: [], forbidden: false });
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState("");
 
@@ -99,7 +105,7 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
       const [pRes, sList, dList] = await Promise.all([
         listPipelineRuns(session),
         listWritebackStatus(session).catch(() => [] as WritebackSinkStatus[]),
-        listWritebackDLQ(session).catch(() => [] as WritebackDLQEntry[]),
+        ownerRows(listWritebackDLQ(session)),
       ]);
       setPipelines(pRes.pipelines);
       setRuns(pRes.runs);
@@ -124,7 +130,7 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
       );
       await load();
     } catch (e) {
-      toast(isEn ? "Drift check failed" : "巡检失败", { tone: "danger", detail: (e as Error).message });
+      toast(isEn ? "Drift check failed" : "巡检失败", { tone: "danger", detail: translateApiError(e, t) });
     } finally {
       setBusy("");
     }
@@ -146,7 +152,7 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
       );
       await load();
     } catch (e) {
-      toast(isEn ? "Writeback flush failed" : "Writeback 执行失败", { tone: "danger", detail: (e as Error).message });
+      toast(isEn ? "Writeback flush failed" : "Writeback 执行失败", { tone: "danger", detail: translateApiError(e, t) });
     } finally {
       setBusy("");
     }
@@ -166,7 +172,7 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
       );
       await load();
     } catch (e) {
-      toast(isEn ? "Backfill failed" : "补发失败", { tone: "danger", detail: (e as Error).message });
+      toast(isEn ? "Backfill failed" : "补发失败", { tone: "danger", detail: translateApiError(e, t) });
     } finally {
       setBusy("");
     }
@@ -378,9 +384,11 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
                 {isEn ? "Writeback Dead-Letter Queue (DLQ)" : "Writeback 写回死信队列（支持重放）"}
               </span>
             }
-            action={<Badge mono>{dlq.length}</Badge>}
+            action={<Badge mono>{dlq.forbidden ? "—" : dlq.rows.length}</Badge>}
           />
-          {dlq.length === 0 ? (
+          {dlq.forbidden ? (
+            <OwnerOnlyNotice />
+          ) : dlq.rows.length === 0 ? (
             <CardBody className="py-6">
               <EmptyState title={isEn ? "Writeback DLQ is empty" : "写回死信队列为空，投递全部健康"} />
             </CardBody>
@@ -396,7 +404,7 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
                   </tr>
                 </thead>
                 <tbody>
-                  {dlq.map((d) => (
+                  {dlq.rows.map((d) => (
                     <tr key={d.id}>
                       <td className="font-mono-num text-[11.5px]">
                         <strong>{d.sinkName}</strong> · {d.pk}
@@ -446,12 +454,13 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
 // ============================================================================
 
 export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
+  const { t } = useTranslation();
   const isEn = getCurrentLocale() === "en-US";
   const { toast } = useToast();
 
   const [automations, setAutomations] = useState<AutomationType[]>([]);
   const [runs, setRuns] = useState<AutomationRunHistoryEntry[]>([]);
-  const [dlq, setDlq] = useState<AutomationDeadLetterEntry[]>([]);
+  const [dlq, setDlq] = useState<OwnerRows<AutomationDeadLetterEntry>>({ rows: [], forbidden: false });
   const [loading, setLoading] = useState(false);
   const [dryBusy, setDryBusy] = useState("");
   const [dryResult, setDryResult] = useState<AutomationDryRunResult | null>(null);
@@ -461,7 +470,7 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
     try {
       const [rRes, dList] = await Promise.all([
         listAutomationRuns(session),
-        listAutomationDLQ(session).catch(() => [] as AutomationDeadLetterEntry[]),
+        ownerRows(listAutomationDLQ(session)),
       ]);
       setAutomations(rRes.automations);
       setRuns(rRes.runs);
@@ -485,7 +494,7 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
       });
       await load();
     } catch (e) {
-      toast(isEn ? "Dry-run failed" : "模拟命中失败", { tone: "danger", detail: (e as Error).message });
+      toast(isEn ? "Dry-run failed" : "模拟命中失败", { tone: "danger", detail: translateApiError(e, t) });
     } finally {
       setDryBusy("");
     }
@@ -623,9 +632,11 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
                 {isEn ? "Automation Dead-Letter Queue" : "自动化死信重放队列（DLQ）"}
               </span>
             }
-            action={<Badge mono>{dlq.length}</Badge>}
+            action={<Badge mono>{dlq.forbidden ? "—" : dlq.rows.length}</Badge>}
           />
-          {dlq.length === 0 ? (
+          {dlq.forbidden ? (
+            <OwnerOnlyNotice />
+          ) : dlq.rows.length === 0 ? (
             <CardBody className="py-6">
               <EmptyState title={isEn ? "No failed automation tasks in DLQ" : "自动化死信队列为空"} />
             </CardBody>
@@ -640,7 +651,7 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {dlq.map((d) => (
+                  {dlq.rows.map((d) => (
                     <tr key={d.id}>
                       <td className="font-mono-num text-[11.5px]">
                         <strong>{d.automationName}</strong> · {d.pk || d.actionType}

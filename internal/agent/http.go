@@ -43,6 +43,7 @@ func (h *Handler) Routes() http.Handler {
 
 		r.Get("/approvals", h.requireAuth(h.listApprovals))
 		r.Post("/approvals/{id}/decide", h.requireAuth(h.decideApproval))
+		r.Post("/approvals/{id}/execute", h.requireAuth(h.executeApproval))
 
 		r.Get("/skills", h.requireAuth(h.listSkills))
 		r.Get("/memory", h.requireAuth(h.listMemory))
@@ -434,6 +435,19 @@ func (h *Handler) listApprovals(w http.ResponseWriter, r *http.Request, caller C
 		list = []*Approval{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"approvals": list})
+}
+
+func (h *Handler) executeApproval(w http.ResponseWriter, r *http.Request, caller Caller) {
+	app, out, err := h.Runtime.ExecuteApproval(r.Context(), caller, chi.URLParam(r, "id"), r.URL.Query().Get("sync") != "true")
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, map[string]any{"approval": app, "execution": out})
+	case writeDenied(w, err, "APPROVAL_EXECUTE_FAILED"):
+	case errors.Is(err, ErrNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "APPROVAL_NOT_FOUND", "message": err.Error()})
+	default:
+		writeJSON(w, http.StatusConflict, map[string]any{"errorCode": "APPROVAL_EXECUTE_FAILED", "message": err.Error()})
+	}
 }
 
 func (h *Handler) decideApproval(w http.ResponseWriter, r *http.Request, caller Caller) {

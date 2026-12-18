@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -32,218 +33,264 @@ func EvaluateExpectations(
 	runID string,
 	refCheck RefExistenceChecker,
 ) (*QualityOutcome, error) {
-	def := dag.Def
-	targetOT := def.TargetObjectType
-	pkField := ""
-	if dag.OutputNode != nil {
-		if dag.OutputNode.Config.TargetObjectType != "" {
-			targetOT = dag.OutputNode.Config.TargetObjectType
-		}
-		pkField = dag.OutputNode.Config.PKField
+	return newExpectations(dag, runID, refCheck, nil).outcome(ctx, rows)
+}
+
+// expectations evaluates the quality rules of a pipeline over any number of row batches. Counters and
+// UNIQUE values carry over, so the result does not depend on where a batch ends.
+type expectations struct {
+	def      *PipelineDefinition
+	runID    string
+	targetOT string
+	pkField  string
+	refCheck RefExistenceChecker
+	output   *output // when set, rows without a primary key are quarantined
+	outputID string
+	nodes    []*expectationNode
+	report   QualityReport
+	now      time.Time
+}
+
+type expectationNode struct {
+	metric NodeMetric
+	rules  []*ruleState
+}
+
+// ruleState is one rule with everything it needs between rows.
+type ruleState struct {
+	rule     QualityRule
+	severity QualitySeverity
+	result   RuleResult
+	re       *regexp.Regexp
+	allowed  map[string]bool
+	seen     map[valueDigest]struct{} // UNIQUE: a digest per value keeps long values out of memory
+}
+
+type valueDigest [16]byte
+
+func digestOf(s string) valueDigest {
+	sum := sha256.Sum256([]byte(s))
+	return valueDigest(sum[:16])
+}
+
+func newExpectations(dag *CompiledDAG, runID string, refCheck RefExistenceChecker, out *output) *expectations {
+	x := &expectations{
+		def: dag.Def, runID: runID, targetOT: dag.Def.TargetObjectType, refCheck: refCheck, output: out,
+		report: QualityReport{Rules: []RuleResult{}}, now: time.Now().UTC(),
 	}
-
-	report := QualityReport{
-		TotalInputRows: len(rows),
-		Rules:          []RuleResult{},
+	if n := dag.OutputNode; n != nil {
+		if n.Config.TargetObjectType != "" {
+			x.targetOT = n.Config.TargetObjectType
+		}
+		x.pkField, x.outputID = n.Config.PKField, n.ID
 	}
-	nodeMetrics := make(map[string]NodeMetric, len(dag.ExpectationNodes))
-	current := rows
-	var quarantined []QuarantineRow
-	now := time.Now().UTC()
-
-	for _, node := range dag.ExpectationNodes {
-		start := time.Now()
-		inCount := len(current)
-		if len(node.Config.Rules) == 0 {
-			nodeMetrics[node.ID] = NodeMetric{
-				NodeID: node.ID, Kind: NodeExpectations, Label: node.Label,
-				InputRows: inCount, OutputRows: inCount, Status: "OK",
-			}
-			continue
-		}
-
-		// Pre-fetch referenced PKs for any REF_INTEGRITY rules in one batched call per target ObjectType.
-		refExists := map[string]map[string]bool{}
-		for _, r := range node.Config.Rules {
-			if r.Kind != RuleRefIntegrity || r.RefObjectType == "" || refCheck == nil {
-				continue
-			}
-			pkSet := map[string]bool{}
-			var pks []string
-			for _, row := range current {
-				if s := nonEmptyStr(row[r.Field]); s != "" && !pkSet[s] {
-					pkSet[s] = true
-					pks = append(pks, s)
-				}
-			}
-			if len(pks) > 0 {
-				m, err := refCheck(ctx, r.RefObjectType, pks)
-				if err != nil {
-					return nil, fmt.Errorf("REF_INTEGRITY lookup %s: %w", r.RefObjectType, err)
-				}
-				refExists[r.RefObjectType] = m
-			}
-		}
-
-		// Track per-rule stats and per-row failures.
-		ruleStats := make([]RuleResult, len(node.Config.Rules))
-		uniqueSeen := make([]map[string]bool, len(node.Config.Rules))
-		compiledRe := make([]*regexp.Regexp, len(node.Config.Rules))
-		allowedSets := make([]map[string]bool, len(node.Config.Rules))
-		for ri, r := range node.Config.Rules {
+	for _, n := range dag.ExpectationNodes {
+		node := &expectationNode{metric: NodeMetric{NodeID: n.ID, Kind: NodeExpectations, Label: n.Label, Status: "OK"}}
+		for _, r := range n.Config.Rules {
 			sev := normalizeSeverity(r.Severity)
-			ruleStats[ri] = RuleResult{
-				NodeID:        node.ID,
-				RuleName:      r.Name,
-				Kind:          r.Kind,
-				Field:         r.Field,
-				Severity:      sev,
-				EvaluatedRows: len(current),
-				SampleReasons: []string{},
-			}
-			if r.Kind == RuleUnique {
-				uniqueSeen[ri] = map[string]bool{}
-			}
-			if r.Kind == RuleRegex && r.Pattern != "" {
-				compiledRe[ri], _ = regexp.Compile(r.Pattern)
-			}
-			if r.Kind == RuleEnum {
-				m := make(map[string]bool, len(r.AllowedValues))
-				for _, av := range r.AllowedValues {
-					m[av] = true
+			rs := &ruleState{rule: r, severity: sev, result: RuleResult{
+				NodeID: n.ID, RuleName: r.Name, Kind: r.Kind, Field: r.Field, Severity: sev, SampleReasons: []string{},
+			}}
+			switch r.Kind {
+			case RuleUnique:
+				rs.seen = map[valueDigest]struct{}{}
+			case RuleRegex:
+				if r.Pattern != "" {
+					rs.re, _ = regexp.Compile(r.Pattern)
 				}
-				allowedSets[ri] = m
+			case RuleEnum:
+				rs.allowed = make(map[string]bool, len(r.AllowedValues))
+				for _, av := range r.AllowedValues {
+					rs.allowed[av] = true
+				}
 			}
+			node.rules = append(node.rules, rs)
 		}
+		x.nodes = append(x.nodes, node)
+	}
+	return x
+}
 
-		nextValid := make([]map[string]any, 0, len(current))
-		nodeWarn := 0
-		nodeQuar := 0
-		nodeFail := 0
+// outcome evaluates rows as the only batch.
+func (x *expectations) outcome(ctx context.Context, rows []map[string]any) (*QualityOutcome, error) {
+	valid, quarantined, err := x.evaluate(ctx, rows)
+	if err != nil {
+		return nil, err
+	}
+	out := &QualityOutcome{QuarantineRows: quarantined, NodeMetrics: x.nodeMetrics(), Report: x.finalReport()}
+	out.ValidRows = make([]map[string]any, 0, len(valid))
+	for _, i := range valid {
+		out.ValidRows = append(out.ValidRows, rows[i])
+	}
+	return out, nil
+}
 
-		for _, row := range current {
-			rowWarned := false
-			rowQuarantined := false
-			rowBlocked := false
-			var primaryRule string
-			var primarySev QualitySeverity
+func (x *expectations) finalReport() QualityReport {
+	r := x.report
+	for _, n := range x.nodes {
+		for _, rs := range n.rules {
+			r.Rules = append(r.Rules, rs.result)
+		}
+	}
+	return r
+}
+
+func (x *expectations) nodeMetrics() map[string]NodeMetric {
+	out := make(map[string]NodeMetric, len(x.nodes))
+	for _, n := range x.nodes {
+		m := n.metric
+		switch {
+		case m.FailedRows > 0:
+			m.Status = "BLOCKED"
+		case m.Quarantined > 0:
+			m.Status = "QUARANTINE"
+		case m.WarningRows > 0:
+			m.Status = "WARN"
+		}
+		out[m.NodeID] = m
+	}
+	return out
+}
+
+// evaluate checks the next batch. It returns the positions of the rows that may be written and the rejected rows.
+func (x *expectations) evaluate(ctx context.Context, rows []map[string]any) ([]int, []QuarantineRow, error) {
+	x.report.TotalInputRows += len(rows)
+	current := make([]int, len(rows))
+	for i := range rows {
+		current[i] = i
+	}
+	var quarantined []QuarantineRow
+	for _, node := range x.nodes {
+		start := time.Now()
+		refExists, err := x.existingRefs(ctx, node, rows, current)
+		if err != nil {
+			return nil, nil, err
+		}
+		valid := make([]int, 0, len(current))
+		for _, i := range current {
+			row := rows[i]
+			var warned bool
+			var worst QualitySeverity // FAIL wins over QUARANTINE
+			var ruleName string
 			var reasons []string
-
-			for ri, r := range node.Config.Rules {
-				sev := normalizeSeverity(r.Severity)
-				ok, reason := checkRule(r, row[r.Field], uniqueSeen[ri], compiledRe[ri], allowedSets[ri], refExists[r.RefObjectType])
+			for _, rs := range node.rules {
+				rs.result.EvaluatedRows++
+				ok, reason := rs.check(row[rs.rule.Field], refExists[rs.rule.RefObjectType])
 				if ok {
-					ruleStats[ri].PassedRows++
+					rs.result.PassedRows++
 					continue
 				}
-				ruleStats[ri].FailedRows++
-				if r.Message != "" {
-					reason = r.Message + " (" + reason + ")"
+				rs.result.FailedRows++
+				if rs.rule.Message != "" {
+					reason = rs.rule.Message + " (" + reason + ")"
 				}
-				if len(ruleStats[ri].SampleReasons) < 5 {
-					ruleStats[ri].SampleReasons = append(ruleStats[ri].SampleReasons, reason)
+				if len(rs.result.SampleReasons) < 5 {
+					rs.result.SampleReasons = append(rs.result.SampleReasons, reason)
 				}
-				reasons = append(reasons, fmt.Sprintf("[%s] %s", r.Name, reason))
-
-				switch sev {
-				case SeverityFail:
-					rowBlocked = true
-					primaryRule = r.Name
-					primarySev = SeverityFail
-				case SeverityQuarantine:
-					rowQuarantined = true
-					if !rowBlocked {
-						primaryRule = r.Name
-						primarySev = SeverityQuarantine
-					}
-				default:
-					rowWarned = true
+				reasons = append(reasons, fmt.Sprintf("[%s] %s", rs.rule.Name, reason))
+				switch {
+				case rs.severity == SeverityWarn:
+					warned = true
+				case rs.severity == SeverityFail || worst != SeverityFail:
+					worst, ruleName = rs.severity, rs.rule.Name
 				}
 			}
-
-			if rowBlocked {
-				nodeFail++
-				report.BlockingErrors++
-				report.Blocked = true
-				quarantined = append(quarantined, QuarantineRow{
-					ID:               "qrow_" + uuid.NewString()[:16],
-					OrgID:            def.OrgID,
-					PipelineID:       def.ID,
-					RunID:            runID,
-					Ontology:         def.Ontology,
-					PipelineName:     def.APIName,
-					TargetObjectType: targetOT,
-					NodeID:           node.ID,
-					RuleName:         primaryRule,
-					Severity:         primarySev,
-					RowPK:            extractRowPK(row, pkField),
-					RowPayload:       cloneRow(row),
-					FailureReason:    strings.Join(reasons, "; "),
-					Status:           "QUARANTINED",
-					CreatedAt:        now,
-				})
+			switch worst {
+			case SeverityFail:
+				node.metric.FailedRows++
+				x.report.BlockingErrors++
+				x.report.Blocked = true
+			case SeverityQuarantine:
+				node.metric.Quarantined++
+				x.report.QuarantinedRows++
+			default:
+				if warned {
+					node.metric.WarningRows++
+					x.report.WarningRows++
+				}
+				valid = append(valid, i)
 				continue
 			}
-			if rowQuarantined {
-				nodeQuar++
-				report.QuarantinedRows++
-				quarantined = append(quarantined, QuarantineRow{
-					ID:               "qrow_" + uuid.NewString()[:16],
-					OrgID:            def.OrgID,
-					PipelineID:       def.ID,
-					RunID:            runID,
-					Ontology:         def.Ontology,
-					PipelineName:     def.APIName,
-					TargetObjectType: targetOT,
-					NodeID:           node.ID,
-					RuleName:         primaryRule,
-					Severity:         primarySev,
-					RowPK:            extractRowPK(row, pkField),
-					RowPayload:       cloneRow(row),
-					FailureReason:    strings.Join(reasons, "; "),
-					Status:           "QUARANTINED",
-					CreatedAt:        now,
-				})
-				continue
-			}
-			if rowWarned {
-				nodeWarn++
-				report.WarningRows++
-			}
-			nextValid = append(nextValid, row)
+			quarantined = append(quarantined, x.reject(row, node.metric.NodeID, ruleName, worst, strings.Join(reasons, "; ")))
 		}
-
-		report.Rules = append(report.Rules, ruleStats...)
-		status := "OK"
-		if nodeFail > 0 {
-			status = "BLOCKED"
-		} else if nodeQuar > 0 {
-			status = "QUARANTINE"
-		} else if nodeWarn > 0 {
-			status = "WARN"
-		}
-		nodeMetrics[node.ID] = NodeMetric{
-			NodeID:      node.ID,
-			Kind:        NodeExpectations,
-			Label:       node.Label,
-			InputRows:   inCount,
-			OutputRows:  len(nextValid),
-			WarningRows: nodeWarn,
-			Quarantined: nodeQuar,
-			FailedRows:  nodeFail,
-			DurationMs:  int(time.Since(start).Milliseconds()),
-			Status:      status,
-		}
-		current = nextValid
+		node.metric.InputRows += len(current)
+		node.metric.OutputRows += len(valid)
+		node.metric.DurationMs += int(time.Since(start).Milliseconds())
+		current = valid
 	}
+	if x.output != nil {
+		valid := make([]int, 0, len(current))
+		for _, i := range current {
+			if x.output.pk(rows[i]) != "" {
+				valid = append(valid, i)
+				continue
+			}
+			x.report.QuarantinedRows++
+			quarantined = append(quarantined, x.reject(rows[i], x.outputID, "primary_key", SeverityQuarantine,
+				fmt.Sprintf("field %q has no value for the primary key of %s", x.output.pkField, x.targetOT)))
+		}
+		current = valid
+	}
+	x.report.ValidRows += len(current)
+	return current, quarantined, nil
+}
 
-	report.ValidRows = len(current)
-	return &QualityOutcome{
-		ValidRows:      current,
-		QuarantineRows: quarantined,
-		Report:         report,
-		NodeMetrics:    nodeMetrics,
-	}, nil
+func (x *expectations) reject(row map[string]any, nodeID, rule string, sev QualitySeverity, reason string) QuarantineRow {
+	return QuarantineRow{
+		ID:               "qrow_" + uuid.NewString()[:16],
+		OrgID:            x.def.OrgID,
+		PipelineID:       x.def.ID,
+		RunID:            x.runID,
+		Ontology:         x.def.Ontology,
+		PipelineName:     x.def.APIName,
+		TargetObjectType: x.targetOT,
+		NodeID:           nodeID,
+		RuleName:         rule,
+		Severity:         sev,
+		RowPK:            extractRowPK(row, x.pkField),
+		RowPayload:       cloneRow(row),
+		FailureReason:    reason,
+		Status:           "QUARANTINED",
+		CreatedAt:        x.now,
+	}
+}
+
+// existingRefs looks up the keys that the REF_INTEGRITY rules of node refer to, once per object type.
+func (x *expectations) existingRefs(ctx context.Context, node *expectationNode, rows []map[string]any, current []int) (map[string]map[string]bool, error) {
+	if x.refCheck == nil {
+		return nil, nil
+	}
+	wanted := map[string]map[string]bool{}
+	for _, rs := range node.rules {
+		typ := rs.rule.RefObjectType
+		if rs.rule.Kind != RuleRefIntegrity || typ == "" {
+			continue
+		}
+		if wanted[typ] == nil {
+			wanted[typ] = map[string]bool{}
+		}
+		for _, i := range current {
+			if s := nonEmptyStr(rows[i][rs.rule.Field]); s != "" {
+				wanted[typ][s] = true
+			}
+		}
+	}
+	out := make(map[string]map[string]bool, len(wanted))
+	for typ, set := range wanted {
+		if len(set) == 0 {
+			continue
+		}
+		pks := make([]string, 0, len(set))
+		for pk := range set {
+			pks = append(pks, pk)
+		}
+		found, err := x.refCheck(ctx, typ, pks)
+		if err != nil {
+			return nil, fmt.Errorf("REF_INTEGRITY lookup %s: %w", typ, err)
+		}
+		out[typ] = found
+	}
+	return out, nil
 }
 
 func normalizeSeverity(s QualitySeverity) QualitySeverity {
@@ -257,14 +304,8 @@ func normalizeSeverity(s QualitySeverity) QualitySeverity {
 	}
 }
 
-func checkRule(
-	r QualityRule,
-	val any,
-	seen map[string]bool,
-	re *regexp.Regexp,
-	allowed map[string]bool,
-	refMap map[string]bool,
-) (bool, string) {
+func (rs *ruleState) check(val any, refMap map[string]bool) (bool, string) {
+	r := rs.rule
 	strVal := nonEmptyStr(val)
 	switch r.Kind {
 	case RuleNotNull:
@@ -277,10 +318,11 @@ func checkRule(
 		if strVal == "" {
 			return true, ""
 		}
-		if seen[strVal] {
+		key := digestOf(strVal)
+		if _, dup := rs.seen[key]; dup {
 			return false, fmt.Sprintf("duplicate value %q for field %q", strVal, r.Field)
 		}
-		seen[strVal] = true
+		rs.seen[key] = struct{}{}
 		return true, ""
 
 	case RuleRange:
@@ -300,19 +342,19 @@ func checkRule(
 		return true, ""
 
 	case RuleRegex:
-		if re == nil {
+		if rs.re == nil {
 			return true, ""
 		}
-		if !re.MatchString(strVal) {
+		if !rs.re.MatchString(strVal) {
 			return false, fmt.Sprintf("field %q value %q does not match /%s/", r.Field, strVal, r.Pattern)
 		}
 		return true, ""
 
 	case RuleEnum:
-		if len(allowed) == 0 {
+		if len(rs.allowed) == 0 {
 			return true, ""
 		}
-		if !allowed[strVal] {
+		if !rs.allowed[strVal] {
 			return false, fmt.Sprintf("field %q value %q not in allowed %v", r.Field, strVal, r.AllowedValues)
 		}
 		return true, ""
@@ -338,6 +380,8 @@ func nonEmptyStr(v any) string {
 		return strings.TrimSpace(x)
 	case json.Number:
 		return strings.TrimSpace(x.String())
+	case float64: // fmt would write 1234567 as 1.234567e+06, which is no usable key
+		return strconv.FormatFloat(x, 'f', -1, 64)
 	default:
 		return strings.TrimSpace(fmt.Sprint(x))
 	}

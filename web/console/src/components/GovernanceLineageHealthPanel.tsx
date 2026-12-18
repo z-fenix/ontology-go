@@ -9,6 +9,7 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   ackHealthAlert,
   analyzeVersionImpact,
@@ -20,6 +21,7 @@ import {
 } from "../api";
 import { Badge, Button, Callout, Card, CardBody, CardHeader, EmptyState, Select, type BadgeTone } from "../design-system";
 import { getCurrentLocale } from "../i18n";
+import { translateApiError } from "../i18n/ontology";
 import type { CompiledOntology, ImpactReport, LineageNode, LineageResponse, OntologyHealthReport } from "../types";
 
 interface GovernanceLineageHealthPanelProps {
@@ -88,6 +90,7 @@ function healthTone(status?: string): BadgeTone {
 
 export function GovernanceLineageHealthPanel({ mode, ontology, session }: GovernanceLineageHealthPanelProps) {
   const isEn = getCurrentLocale() === "en-US";
+  const { t } = useTranslation();
 
   // Lineage & Blast Radius state
   const [fullLineage, setFullLineage] = useState<LineageResponse | null>(null);
@@ -117,11 +120,11 @@ export function GovernanceLineageHealthPanel({ mode, ontology, session }: Govern
         setLineage(full);
       }
     } catch (e) {
-      setLineageErr((e as Error).message);
+      setLineageErr(translateApiError(e, t));
     } finally {
       setLineageBusy(false);
     }
-  }, [session, ontology.version, selectedNode, direction, depth]);
+  }, [session, ontology.version, selectedNode, direction, depth, t]);
 
   const runImpact = useCallback(async () => {
     setLineageBusy(true);
@@ -130,11 +133,11 @@ export function GovernanceLineageHealthPanel({ mode, ontology, session }: Govern
       const rep = await analyzeVersionImpact(session, ontology.version);
       setImpact(rep);
     } catch (e) {
-      setLineageErr((e as Error).message);
+      setLineageErr(translateApiError(e, t));
     } finally {
       setLineageBusy(false);
     }
-  }, [session, ontology.version]);
+  }, [session, ontology.version, t]);
 
   const loadHealth = useCallback(async () => {
     setHealthBusy(true);
@@ -143,11 +146,11 @@ export function GovernanceLineageHealthPanel({ mode, ontology, session }: Govern
       const rep = await getOntologyHealth(session);
       setHealth(rep);
     } catch (e) {
-      setHealthErr((e as Error).message);
+      setHealthErr(translateApiError(e, t));
     } finally {
       setHealthBusy(false);
     }
-  }, [session]);
+  }, [session, t]);
 
   const triggerHealthRun = useCallback(async () => {
     setHealthBusy(true);
@@ -156,11 +159,11 @@ export function GovernanceLineageHealthPanel({ mode, ontology, session }: Govern
       const rep = await runOntologyHealth(session);
       setHealth(rep);
     } catch (e) {
-      setHealthErr((e as Error).message);
+      setHealthErr(translateApiError(e, t));
     } finally {
       setHealthBusy(false);
     }
-  }, [session]);
+  }, [session, t]);
 
   const handleAlertAction = useCallback(
     async (id: string, kind: "ack" | "resolve") => {
@@ -173,12 +176,12 @@ export function GovernanceLineageHealthPanel({ mode, ontology, session }: Govern
         }
         await loadHealth();
       } catch (e) {
-        setHealthErr((e as Error).message);
+        setHealthErr(translateApiError(e, t));
       } finally {
         setHealthBusy(false);
       }
     },
-    [session, loadHealth],
+    [session, loadHealth, t],
   );
 
   useEffect(() => {

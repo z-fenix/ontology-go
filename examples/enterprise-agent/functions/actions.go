@@ -1284,6 +1284,10 @@ func upsertQuestionItems(ctx context.Context, req *functionsdk.Request) ([]funct
 		}
 	}
 
+	var source any
+	if id := strings.TrimSpace(functionsdk.StringVal(req.Params, "sourceAttachmentId")); id != "" {
+		source = id
+	}
 	step := defaultStr(functionsdk.StringVal(req.Params, "stepSummary"),
 		fmt.Sprintf("双语问卷解析与匹配完成：共 %d 题，待人工审核确认", len(items)))
 	edits = append(edits, functionsdk.Edit{
@@ -1296,6 +1300,8 @@ func upsertQuestionItems(ctx context.Context, req *functionsdk.Request) ([]funct
 			"processedCount": int64(len(items)),
 			"totalCount":     int64(len(items)),
 			"currentStep":    step,
+			// The export writes the answers back into this file.
+			"sourceAttachmentId": source,
 		},
 	})
 	return edits, nil

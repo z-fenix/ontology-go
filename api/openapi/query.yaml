@@ -21,7 +21,8 @@ tags:
 - name: objectSets
   description: Composable relational ObjectSet algebra (base, filter, searchAround, union, intersect, subtract) and 24h-TTL temporary handles.
 - name: search
-  description: Full-text and semantic (vector) search, backed by OpenSearch (Spec 4.2).
+  description: Full-text and semantic (vector) search, backed by OpenSearch or, where none is configured, by the built-in
+    PostgreSQL pgvector index (Spec 4.2).
 - name: attachments
   description: Two-phase S3 attachment staging and parent-object authorization-gated presigned downloads.
 - name: functions
@@ -542,7 +543,8 @@ paths:
       - search
       description: Matches query against the object type's search.textFields in OpenSearch, then resolves and redacts
         every hit the caller may see the same way a normal read would. Fails with SEARCH_NOT_CONFIGURED if the type
-        has no search.textFields, or SEARCH_UNAVAILABLE if no OpenSearch is configured on this service.
+        has no search.textFields. Without OpenSearch the built-in PostgreSQL index answers, with the same filter and
+        permission checks; indexIncomplete tells that it is still being filled.
       parameters:
       - name: X-Onto-Consistency
         in: header
@@ -584,13 +586,13 @@ paths:
         '500':
           $ref: '#/components/responses/Internal'
         '501':
-          description: 'SEARCH_UNAVAILABLE: no OpenSearch is configured on this service instance.'
+          description: 'SEARCH_UNAVAILABLE: neither OpenSearch nor the built-in index is available on this service instance.'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
         '502':
-          description: 'SEARCH_FAILED: the OpenSearch query itself failed.'
+          description: 'SEARCH_FAILED: the OpenSearch query itself failed. SEARCH_INDEX_FAILED: the built-in index could not be filled.'
           content:
             application/json:
               schema:
@@ -617,7 +619,8 @@ paths:
       description: Embeds query with the configured Embedder (the same one the indexer used), then runs a k-NN
         query against the type's vector(N)+derivedFrom property, resolving and redacting every hit the caller may
         see. Fails with SEARCH_NOT_CONFIGURED if the type has no such vector property, or SEARCH_UNAVAILABLE if no
-        OpenSearch or Embedder is configured on this service.
+        Embedder is configured on this service. Without OpenSearch the built-in PostgreSQL index answers, with the same
+        filter and permission checks; indexIncomplete tells that it is still being filled.
       parameters:
       - name: X-Onto-Consistency
         in: header
@@ -659,13 +662,13 @@ paths:
         '500':
           $ref: '#/components/responses/Internal'
         '501':
-          description: 'SEARCH_UNAVAILABLE: no OpenSearch or Embedder is configured on this service instance.'
+          description: 'SEARCH_UNAVAILABLE: no search index or Embedder is available on this service instance.'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
         '502':
-          description: 'SEARCH_FAILED or EMBEDDING_FAILED.'
+          description: 'SEARCH_FAILED, SEARCH_INDEX_FAILED or EMBEDDING_FAILED.'
           content:
             application/json:
               schema:
@@ -732,13 +735,13 @@ paths:
         '500':
           $ref: '#/components/responses/Internal'
         '501':
-          description: 'SEARCH_UNAVAILABLE: no OpenSearch or Embedder is configured on this service instance.'
+          description: 'SEARCH_UNAVAILABLE: no search index or Embedder is available on this service instance.'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
         '502':
-          description: 'SEARCH_FAILED or EMBEDDING_FAILED.'
+          description: 'SEARCH_FAILED, SEARCH_INDEX_FAILED or EMBEDDING_FAILED.'
           content:
             application/json:
               schema:
@@ -895,7 +898,8 @@ paths:
           type: integer
       responses:
         '200':
-          description: Federated timeseries points.
+          description: Federated timeseries points, oldest first. If the range holds more than limit points (or
+            buckets), points are the most recent ones and truncated is true.
         '403':
           description: Caller lacks clearance or Markings to access the timeseries property.
   /api/v1/ontologies/{ont}/objects/{type}/{pk}/links/{link}:
@@ -1250,7 +1254,9 @@ paths:
               additionalProperties: true
       responses:
         '200':
-          description: Server-Sent Events stream (ready, CREATED, UPDATED, DELETED).
+          description: Server-Sent Events stream (ready, CREATED, UPDATED, DELETED). The caller's rights are checked
+            again every few seconds. When its token expires or is revoked the stream ends with a closed event, whose
+            data has code and message; reconnect with a new token and Last-Event-ID.
           content:
             text/event-stream:
               schema:
@@ -1289,7 +1295,9 @@ paths:
               additionalProperties: true
       responses:
         '200':
-          description: Server-Sent Events stream (ready, CREATED, UPDATED, DELETED).
+          description: Server-Sent Events stream (ready, CREATED, UPDATED, DELETED). The caller's rights are checked
+            again every few seconds. When its token expires or is revoked the stream ends with a closed event, whose
+            data has code and message; reconnect with a new token and Last-Event-ID.
           content:
             text/event-stream:
               schema:
@@ -2123,6 +2131,13 @@ components:
           format: int64
         visibility:
           $ref: '#/components/schemas/Visibility'
+        indexIncomplete:
+          type: boolean
+          description: The built-in PostgreSQL index is still being filled or brought up to date, so hits may be missing
+            or ranked by an older text. It continues to fill in the background; ask again later.
+        scanLimited:
+          type: boolean
+          description: A per_object search stopped after the scan limit with fewer results than requested.
     ObjectSetDef:
       type: object
       minProperties: 1

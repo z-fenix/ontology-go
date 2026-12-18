@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -17,6 +19,7 @@ import (
 	pgvector "github.com/pgvector/pgvector-go"
 
 	"github.com/acme/ontology/internal/media"
+	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -119,11 +122,19 @@ type AutonomousRun struct {
 	FinishedAt     *time.Time       `json:"finishedAt,omitempty"`
 }
 
+// QueryVector is the embedding of a search query. Values is empty when there is none.
+type QueryVector struct {
+	Values []float32
+	Mode   string // the embedding mode that made it
+}
+
 // DomainGovernanceStore persists cross-session Domain Memory, Prompt Versions, and Autonomous Runs.
 type DomainGovernanceStore interface {
 	UpsertDomainMemory(ctx context.Context, m DomainMemory, vec []float32) (*DomainMemory, error)
 	ListDomainMemories(ctx context.Context, ontology, objectType, objectPK string, limit int) ([]DomainMemory, error)
-	SearchDomainMemories(ctx context.Context, ontology, query string, qVec []float32, objectType, objectPK string, topK int) ([]DomainMemory, error)
+	// SearchDomainMemories finds memories that contain query or are close to its vector. Vectors are compared
+	// only with those of the same embedding mode.
+	SearchDomainMemories(ctx context.Context, ontology, query string, qVec QueryVector, objectType, objectPK string, topK int) ([]DomainMemory, error)
 	// GetDomainMemory returns ErrNotFound when the organization has no such memory.
 	GetDomainMemory(ctx context.Context, id string) (*DomainMemory, error)
 	DeleteDomainMemory(ctx context.Context, id string) error
@@ -187,7 +198,7 @@ ON CONFLICT (id) DO UPDATE SET
   content = EXCLUDED.content,
   tags = EXCLUDED.tags,
   confidence = EXCLUDED.confidence,
-  embedding = COALESCE(EXCLUDED.embedding, agent.domain_memory.embedding),
+  embedding = EXCLUDED.embedding,
   embedding_mode = EXCLUDED.embedding_mode,
   updated_at = now()
 WHERE agent.domain_memory.org_id = EXCLUDED.org_id
@@ -241,7 +252,7 @@ LIMIT $5`, orgID, ontology, objectType, objectPK, limit)
 	return out, err
 }
 
-func (s *PGDomainGovernanceStore) SearchDomainMemories(ctx context.Context, ontology, query string, qVec []float32, objectType, objectPK string, topK int) ([]DomainMemory, error) {
+func (s *PGDomainGovernanceStore) SearchDomainMemories(ctx context.Context, ontology, query string, qVec QueryVector, objectType, objectPK string, topK int) ([]DomainMemory, error) {
 	if topK <= 0 || topK > 30 {
 		topK = 8
 	}
@@ -249,21 +260,21 @@ func (s *PGDomainGovernanceStore) SearchDomainMemories(ctx context.Context, onto
 	likePat := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.TrimSpace(query)) + "%"
 	out := []DomainMemory{}
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		if len(qVec) > 0 {
-			qv := pgvector.NewVector(fitDim1024(qVec))
+		if len(qVec.Values) > 0 {
+			qv := pgvector.NewVector(fitDim1024(qVec.Values))
 			rows, err := tx.Query(ctx, `
 SELECT id, org_id, ontology, scope, object_type, object_pk, title, content, tags, confidence,
        source_session_id, embedding_mode, created_by, created_at, updated_at,
-       (GREATEST(0.0, 1.0 - (embedding <=> $1)) * 0.7
+       (CASE WHEN embedding IS NOT NULL AND embedding_mode = $8 THEN GREATEST(0.0, 1.0 - (embedding <=> $1)) * 0.7 ELSE 0.0 END
         + CASE WHEN (title ILIKE $6 ESCAPE '\' OR content ILIKE $6 ESCAPE '\') THEN 0.3 ELSE 0.0 END) AS score
 FROM agent.domain_memory
 WHERE org_id = $2
   AND ($3 = '' OR ontology = $3)
   AND ($4 = '' OR object_type = $4)
   AND ($5 = '' OR object_pk = $5)
-  AND embedding IS NOT NULL
+  AND ((embedding IS NOT NULL AND embedding_mode = $8) OR title ILIKE $6 ESCAPE '\' OR content ILIKE $6 ESCAPE '\')
 ORDER BY score DESC, updated_at DESC
-LIMIT $7`, qv, orgID, ontology, objectType, objectPK, likePat, topK)
+LIMIT $7`, qv, orgID, ontology, objectType, objectPK, likePat, topK, qVec.Mode)
 			if err != nil {
 				return err
 			}
@@ -360,6 +371,12 @@ func (s *PGDomainGovernanceStore) UpsertPromptVersion(ctx context.Context, pv Pr
 	var out PromptVersion
 	var rawSum []byte
 	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		if pv.IsActive {
+			// One version of a function is active at a time.
+			if _, err := tx.Exec(ctx, `UPDATE agent.prompt_version SET is_active = false WHERE org_id = $1 AND ontology = $2 AND function_name = $3`, pv.OrgID, pv.Ontology, pv.FunctionName); err != nil {
+				return err
+			}
+		}
 		return tx.QueryRow(ctx, `
 INSERT INTO agent.prompt_version
   (id, org_id, ontology, function_name, version_tag, description, system_prompt, prompt_template,
@@ -621,6 +638,9 @@ func (s *MemoryDomainGovernanceStore) UpsertDomainMemory(ctx context.Context, m 
 		m.ID = "dmem_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
 	}
 	m.OrgID = tenant.OrgFrom(ctx)
+	if m.EmbeddingMode != media.EmbeddingModeLive {
+		m.EmbeddingMode = media.EmbeddingModeDeterministic
+	}
 	now := time.Now().UTC()
 	if m.CreatedAt.IsZero() {
 		m.CreatedAt = now
@@ -659,7 +679,7 @@ func (s *MemoryDomainGovernanceStore) ListDomainMemories(ctx context.Context, on
 	return out, nil
 }
 
-func (s *MemoryDomainGovernanceStore) SearchDomainMemories(ctx context.Context, ontology, query string, qVec []float32, objectType, objectPK string, topK int) ([]DomainMemory, error) {
+func (s *MemoryDomainGovernanceStore) SearchDomainMemories(ctx context.Context, ontology, query string, qVec QueryVector, objectType, objectPK string, topK int) ([]DomainMemory, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	orgID := tenant.OrgFrom(ctx)
@@ -680,13 +700,14 @@ func (s *MemoryDomainGovernanceStore) SearchDomainMemories(ctx context.Context, 
 			continue
 		}
 		sc := 0.0
-		if len(qVec) > 0 && len(it.vec) == len(qVec) {
-			sc = cosineSim(qVec, it.vec) * 0.7
+		near := len(qVec.Values) > 0 && len(it.vec) == len(qVec.Values) && m.EmbeddingMode == qVec.Mode
+		if near {
+			sc = cosineSim(qVec.Values, it.vec) * 0.7
 		}
 		if lowQ != "" && (strings.Contains(strings.ToLower(m.Title), lowQ) || strings.Contains(strings.ToLower(m.Content), lowQ)) {
 			sc += 0.3
 		}
-		if sc > 0 || len(qVec) > 0 {
+		if sc > 0 || near {
 			m.Score = sc
 			out = append(out, m)
 		}
@@ -725,8 +746,21 @@ func (s *MemoryDomainGovernanceStore) UpsertPromptVersion(ctx context.Context, p
 		pv.ID = "prv_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
 	}
 	pv.OrgID = tenant.OrgFrom(ctx)
+	if pv.VersionTag == "" {
+		pv.VersionTag = "v1"
+	}
 	if pv.CreatedAt.IsZero() {
 		pv.CreatedAt = time.Now().UTC()
+	}
+	for k, v := range s.prompts {
+		switch {
+		case v.OrgID != pv.OrgID || v.Ontology != pv.Ontology || v.FunctionName != pv.FunctionName:
+		case v.VersionTag == pv.VersionTag:
+			pv.ID = k
+		case pv.IsActive:
+			v.IsActive = false
+			s.prompts[k] = v
+		}
 	}
 	s.prompts[pv.ID] = pv
 	cp := pv
@@ -1108,15 +1142,9 @@ func (rt *Runtime) ExecuteAutonomousTask(ctx context.Context, caller Caller, req
 		if len([]rune(summary)) > 1000 {
 			summary = string([]rune(summary)[:1000]) + "…"
 		}
-		var vec []float32
-		embMode := media.EmbeddingModeDeterministic
-		if rt.Embedder != nil {
-			if emb, m, rerr := rt.Embedder.Resolve(media.EmbeddingModeDeterministic); rerr == nil {
-				if vs, eerr := emb.Embed(ctx, []string{autoName + " " + summary}); eerr == nil && len(vs) > 0 {
-					vec = vs[0]
-					embMode = m
-				}
-			}
+		vec, err := rt.embed(ctx, "", autoName+" "+summary)
+		if err != nil {
+			slog.WarnContext(ctx, "memory saved without a vector, so only its words can be searched", "automation", autoName, "err", err)
 		}
 		_, _ = rt.DomainGov.UpsertDomainMemory(ctx, DomainMemory{
 			Ontology:        ontName,
@@ -1127,15 +1155,31 @@ func (rt *Runtime) ExecuteAutonomousTask(ctx context.Context, caller Caller, req
 			Tags:            []string{"autonomous", autoName},
 			Confidence:      0.85,
 			SourceSessionID: sess.SessionID,
-			EmbeddingMode:   embMode,
+			EmbeddingMode:   vec.Mode,
 			CreatedBy:       caller.ID,
-		}, vec)
+		}, vec.Values)
 	}
 
 	if rt.DomainGov != nil {
 		return rt.DomainGov.SaveAutonomousRun(ctx, run)
 	}
 	return &run, nil
+}
+
+// embed returns the vector of text in the given embedding mode, or in the configured one when mode is empty.
+func (rt *Runtime) embed(ctx context.Context, mode, text string) (QueryVector, error) {
+	if rt.Embedder == nil {
+		return QueryVector{Mode: mode}, nil
+	}
+	emb, mode, err := rt.Embedder.Resolve(mode)
+	if err != nil {
+		return QueryVector{Mode: mode}, err
+	}
+	vecs, err := emb.Embed(ctx, []string{text})
+	if err != nil || len(vecs) == 0 {
+		return QueryVector{Mode: mode}, apperr.New(http.StatusBadGateway, "EMBEDDING_FAILED", "embed text: %v", err)
+	}
+	return QueryVector{Values: vecs[0], Mode: mode}, nil
 }
 
 func fitDim1024(v []float32) []float32 {

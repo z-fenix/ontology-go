@@ -176,6 +176,7 @@ func main() {
 		if len(approverGroups) == 0 {
 			approverGroups = auditGroups
 		}
+		requesterTokens := auth.RequesterTokensFromEnv()
 		h := &action.Handler{
 			Engine: &action.Engine{Ontologies: reg, Objects: store, Authz: az, Clearances: clearances, Committer: committer,
 				Functions: registry, Dispatcher: &workflow.Dispatcher{Client: tc},
@@ -185,9 +186,12 @@ func main() {
 				Attachments:     attachment.FromEnv(pool),
 				Scenarios:       &objstore.PGScenarioStore{DB: pool},
 				Approvals:       &action.PGApprovalStore{DB: pool},
-				ApproverGroups:  approverGroups,
-				Webhooks:        webhookExec,
-				CodeGen:         codeGen},
+				RequesterToken: func(ctx context.Context, approvalID string) (string, error) {
+					return requesterTokens.Header(ctx, auth.ApprovalOfAction, approvalID)
+				},
+				ApproverGroups: approverGroups,
+				Webhooks:       webhookExec,
+				CodeGen:        codeGen},
 			Committer:         committer,
 			Ontology:          ontology,
 			AllowedOntologies: reg.AllowedMap(),

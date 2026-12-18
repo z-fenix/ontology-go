@@ -20,6 +20,7 @@ import (
 
 	"github.com/acme/ontology/internal/agent"
 	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/media"
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/config"
@@ -126,6 +127,11 @@ func main() {
 		AllowDevWorkspace: os.Getenv("ONTO_AGENT_DEV_ENABLED") == "true",
 		AdminGroups:       auth.SplitList(os.Getenv("ONTO_AGENT_ADMIN_GROUPS")),
 	})
+
+	rt.RequesterTokens = auth.RequesterTokensFromEnv()
+	if secProv != nil {
+		rt.Embedder = media.NewEmbedderRouterFromEnv(secProv)
+	}
 
 	if extraSkills := strings.TrimSpace(os.Getenv("ONTO_AGENT_SKILLS_DIRS")); extraSkills != "" {
 		dirs := append([]string{".ontology/skills", "examples/*/skills"}, strings.Split(extraSkills, ",")...)

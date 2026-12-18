@@ -29,12 +29,14 @@ import {
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   deletePipelineDef,
   discardPipelineQuarantine,
   listPipelineDAGRuns,
   listPipelineDefs,
   listPipelineQuarantine,
+  ownerRows,
   previewPipelineDAG,
   replayPipelineQuarantine,
   runPipelineDAG,
@@ -60,6 +62,8 @@ import {
   type BadgeTone,
 } from "../design-system";
 import { getCurrentLocale } from "../i18n";
+import { translateApiError } from "../i18n/ontology";
+import { OwnerOnlyNotice } from "../components/OwnerOnlyNotice";
 import type {
   CompiledOntology,
   PipelineDefinition,
@@ -391,6 +395,7 @@ function buildDirtyQuarantineDemoPipeline(ontology: CompiledOntology, isEn: bool
 }
 
 export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewProps) {
+  const { t } = useTranslation();
   const locale = getCurrentLocale();
   const isEn = locale === "en-US";
   const { toast } = useToast();
@@ -408,6 +413,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
   const [preview, setPreview] = useState<PipelinePreviewResult | null>(null);
   const [runs, setRuns] = useState<PipelineRunRecord[]>([]);
   const [quarantine, setQuarantine] = useState<PipelineQuarantineRow[]>([]);
+  const [quarantineForbidden, setQuarantineForbidden] = useState(false);
   const [bottomTab, setBottomTab] = useState<"preview" | "quality" | "quarantine" | "runs">("preview");
   const [busy, setBusy] = useState<string>("");
   const [showSQL, setShowSQL] = useState(false);
@@ -422,10 +428,11 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
     try {
       const [list, qRows] = await Promise.all([
         listPipelineDefs(session).catch(() => []),
-        listPipelineQuarantine(session, { limit: 100 }).catch(() => []),
+        ownerRows(listPipelineQuarantine(session, { limit: 100 })),
       ]);
       setDefs(list);
-      setQuarantine(qRows);
+      setQuarantine(qRows.rows);
+      setQuarantineForbidden(qRows.forbidden);
       if (list.length > 0) {
         setActiveDef((prev) => {
           const matched = prev.id ? list.find((d) => d.id === prev.id) : null;
@@ -569,7 +576,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
     } catch (e) {
       toast(isEn ? "Pipeline validation/save failed" : "管道校验或保存失败", {
         tone: "danger",
-        detail: e instanceof Error ? e.message : String(e),
+        detail: translateApiError(e, t),
       });
       return null;
     } finally {
@@ -592,7 +599,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
     } catch (e) {
       toast(isEn ? "Preview failed" : "试运行预览失败", {
         tone: "danger",
-        detail: e instanceof Error ? e.message : String(e),
+        detail: translateApiError(e, t),
       });
     } finally {
       setBusy("");
@@ -614,8 +621,9 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
       }
       const run = await runPipelineDAG(session, current.id);
       setRuns((prev) => [run, ...prev]);
-      const qRows = await listPipelineQuarantine(session, { limit: 100 }).catch(() => []);
-      setQuarantine(qRows);
+      const qRows = await ownerRows(listPipelineQuarantine(session, { limit: 100 }));
+      setQuarantine(qRows.rows);
+      setQuarantineForbidden(qRows.forbidden);
       setBottomTab(run.quarantinedRows > 0 ? "quarantine" : "runs");
       toast(
         run.status === "BLOCKED_BY_QUALITY"
@@ -630,7 +638,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
     } catch (e) {
       toast(isEn ? "Pipeline execution failed" : "管道物化运行失败", {
         tone: "danger",
-        detail: e instanceof Error ? e.message : String(e),
+        detail: translateApiError(e, t),
       });
     } finally {
       setBusy("");
@@ -651,7 +659,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
     } catch (e) {
       toast(isEn ? "Replay rejected" : "重放被质量门禁拦截", {
         tone: "danger",
-        detail: e instanceof Error ? e.message : String(e),
+        detail: translateApiError(e, t),
       });
     } finally {
       setReplaying(false);
@@ -679,9 +687,11 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                   {isEn ? "Pipeline Builder DAG & Data Quality Gate" : "多源 Pipeline Builder 与数据质量阻断中心"}
                 </h2>
                 <Badge tone="blue" mono>Read-Only CTE SQL</Badge>
-                <Badge tone={openQuarantineCount > 0 ? "amber" : "green"}>
-                  {isEn ? `${openQuarantineCount} Quarantined` : `${openQuarantineCount} 条待修复隔离行`}
-                </Badge>
+                {!quarantineForbidden && (
+                  <Badge tone={openQuarantineCount > 0 ? "amber" : "green"}>
+                    {isEn ? `${openQuarantineCount} Quarantined` : `${openQuarantineCount} 条待修复隔离行`}
+                  </Badge>
+                )}
               </div>
               <p className="text-[12px] mt-0.5 mb-0" style={{ color: "var(--text-muted)" }}>
                 {isEn
@@ -1393,7 +1403,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
             options={[
               { value: "preview", label: isEn ? `Data Preview (${preview?.previewRows.length ?? 0})` : `数据预览 (${preview?.previewRows.length ?? 0})` },
               { value: "quality", label: isEn ? "Quality Report" : "质量门禁报告" },
-              { value: "quarantine", label: isEn ? `Quarantine Queue (${openQuarantineCount})` : `脏数据隔离队列 (${openQuarantineCount})` },
+              { value: "quarantine", label: `${isEn ? "Quarantine Queue" : "脏数据隔离队列"} (${quarantineForbidden ? "—" : openQuarantineCount})` },
               { value: "runs", label: isEn ? `Run History (${runs.length})` : `运行与水位历史 (${runs.length})` },
             ]}
           />
@@ -1528,7 +1538,9 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
 
           {bottomTab === "quarantine" && (
             <div className="flex flex-col gap-2" data-testid="pipeline-quarantine-table">
-              {quarantine.length === 0 ? (
+              {quarantineForbidden ? (
+                <OwnerOnlyNotice />
+              ) : quarantine.length === 0 ? (
                 <EmptyState
                   icon={<CheckCircle2 size={24} />}
                   title={isEn ? "Quarantine queue is clean" : "脏数据隔离队列为空"}

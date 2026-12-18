@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"sort"
@@ -25,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/outbox"
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
@@ -210,7 +210,7 @@ func (e *Engine) process(ctx context.Context, ont *spec.CompiledOntology, skip f
 	if len(pending) == 0 {
 		return res, nil
 	}
-	if settled, err := e.waitForWriters(ctx); err != nil || !settled {
+	if settled, err := outbox.WaitForWriters(ctx, e.Pool, e.SettleWait); err != nil || !settled {
 		return res, err
 	}
 	unlock, locked, err := e.lock(ctx, ont.APIName, false)
@@ -386,44 +386,6 @@ LIMIT $6`, tenant.OrgFrom(ctx), ontology, objectType, after, upTo, limit)
 	return out, err
 }
 
-// waitForWriters waits until every transaction that may have written a change by now has ended. Changes are
-// numbered before they are committed, so a number seen now may be preceded by one that is still invisible;
-// moving the cursor past it would lose that change. Transactions that start writing later get higher numbers.
-// It reports false if a transaction is still open after SettleWait; the next run tries again.
-func (e *Engine) waitForWriters(ctx context.Context) (bool, error) {
-	wait := e.SettleWait
-	if wait <= 0 {
-		wait = 2 * time.Second
-	}
-	deadline := time.Now().Add(wait)
-	var writers []string // of the first look; nil until then
-	for {
-		var now []string
-		if err := e.Pool.QueryRow(ctx, `
-SELECT COALESCE(array_agg(DISTINCT virtualtransaction), '{}')
-FROM pg_locks
-WHERE locktype = 'relation' AND mode = 'RowExclusiveLock' AND granted
-  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-  AND relation = (SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'edits' AND c.relname = 'outbox')
-  AND ($1::text[] IS NULL OR virtualtransaction = ANY($1))`, writers).Scan(&now); err != nil {
-			return false, err
-		}
-		switch {
-		case len(now) == 0:
-			return true, nil
-		case time.Now().After(deadline):
-			slog.InfoContext(ctx, "writeback: waiting for open transactions before delivering their changes", "transactions", len(now))
-			return false, nil
-		}
-		writers = now
-		select {
-		case <-ctx.Done():
-			return false, ctx.Err()
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-}
-
 // lock makes the caller the only one delivering the ontology's changes, so that changes of an object arrive in
 // order. The lock has its own connection: it must not compete with the work it protects for the pool.
 func (e *Engine) lock(ctx context.Context, ontology string, wait bool) (unlock func(), locked bool, err error) {
@@ -460,33 +422,38 @@ func (e *Engine) ListStatus(ctx context.Context, ont *spec.CompiledOntology) ([]
 	pendingCounts := map[string]int64{}
 
 	if e.Pool != nil {
-		rows, err := e.Pool.Query(ctx, `
+		err := tenant.WithReadTx(ctx, e.Pool, func(tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, `
 SELECT sink_name, last_outbox_id, delivered_count, failed_count, last_error, started_at, updated_at
 FROM edits.writeback_sink_cursor
 WHERE org_id = $1 AND ontology = $2`, orgID, ont.APIName)
-		if err == nil {
-			for rows.Next() {
-				var c SinkCursor
-				c.Ontology = ont.APIName
-				if serr := rows.Scan(&c.SinkName, &c.LastOutboxID, &c.DeliveredCount, &c.FailedCount, &c.LastError, &c.StartedAt, &c.UpdatedAt); serr == nil {
-					cursors[c.SinkName] = c
-				}
+			if err != nil {
+				return err
 			}
-			rows.Close()
-		}
-		drows, derr := e.Pool.Query(ctx, `
+			c := SinkCursor{Ontology: ont.APIName}
+			if _, err := pgx.ForEachRow(rows, []any{&c.SinkName, &c.LastOutboxID, &c.DeliveredCount, &c.FailedCount, &c.LastError, &c.StartedAt, &c.UpdatedAt}, func() error {
+				cursors[c.SinkName] = c
+				return nil
+			}); err != nil {
+				return err
+			}
+			rows, err = tx.Query(ctx, `
 SELECT sink_name, COUNT(*) FROM edits.writeback_dlq
 WHERE org_id = $1 AND ontology = $2 AND status = 'PENDING'
 GROUP BY sink_name`, orgID, ont.APIName)
-		if derr == nil {
-			for drows.Next() {
-				var sname string
-				var cnt int64
-				if serr := drows.Scan(&sname, &cnt); serr == nil {
-					pendingCounts[sname] = cnt
-				}
+			if err != nil {
+				return err
 			}
-			drows.Close()
+			var name string
+			var n int64
+			_, err = pgx.ForEachRow(rows, []any{&name, &n}, func() error {
+				pendingCounts[name] = n
+				return nil
+			})
+			return err
+		})
+		if err != nil {
+			return nil, err
 		}
 	}
 
@@ -543,25 +510,36 @@ WHERE org_id = $1 AND ontology = $2
 ORDER BY created_at DESC LIMIT $3`
 		args = []any{orgID, ontology, limit}
 	}
-	rows, err := e.Pool.Query(ctx, query, args...)
-	if err != nil {
+	out := make([]DLQEntry, 0)
+	err := tenant.WithReadTx(ctx, e.Pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			d, err := scanDLQ(rows)
+			if err != nil {
+				return err
+			}
+			out = append(out, *d)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+func scanDLQ(row pgx.Row) (*DLQEntry, error) {
+	var d DLQEntry
+	var payload []byte
+	if err := row.Scan(&d.ID, &d.Ontology, &d.SinkName, &d.OutboxID, &d.ObjectType, &d.PK, &d.Op,
+		&payload, &d.ErrorMessage, &d.Attempts, &d.Status, &d.CreatedAt, &d.UpdatedAt); err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := make([]DLQEntry, 0)
-	for rows.Next() {
-		var d DLQEntry
-		var rawPayload []byte
-		if err := rows.Scan(&d.ID, &d.Ontology, &d.SinkName, &d.OutboxID, &d.ObjectType, &d.PK, &d.Op,
-			&rawPayload, &d.ErrorMessage, &d.Attempts, &d.Status, &d.CreatedAt, &d.UpdatedAt); err != nil {
-			return nil, err
-		}
-		if len(rawPayload) > 0 {
-			_ = json.Unmarshal(rawPayload, &d.Payload)
-		}
-		out = append(out, d)
+	if len(payload) > 0 {
+		_ = json.Unmarshal(payload, &d.Payload)
 	}
-	return out, rows.Err()
+	return &d, nil
 }
 
 // ReplayDLQ re-attempts delivery of one dead-letter entry and updates its status atomically.
@@ -570,19 +548,16 @@ func (e *Engine) ReplayDLQ(ctx context.Context, ont *spec.CompiledOntology, id s
 		return nil, errors.New("database unavailable")
 	}
 	orgID := tenant.OrgFrom(ctx)
-	var d DLQEntry
-	var rawPayload []byte
-	err := e.Pool.QueryRow(ctx, `
+	var d *DLQEntry
+	err := tenant.WithReadTx(ctx, e.Pool, func(tx pgx.Tx) (err error) {
+		d, err = scanDLQ(tx.QueryRow(ctx, `
 SELECT id, ontology, sink_name, outbox_id, object_type, pk, op, payload, error_message, attempts, status, created_at, updated_at
 FROM edits.writeback_dlq
-WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ont.APIName, id).
-		Scan(&d.ID, &d.Ontology, &d.SinkName, &d.OutboxID, &d.ObjectType, &d.PK, &d.Op,
-			&rawPayload, &d.ErrorMessage, &d.Attempts, &d.Status, &d.CreatedAt, &d.UpdatedAt)
+WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ont.APIName, id))
+		return err
+	})
 	if err != nil {
 		return nil, err
-	}
-	if len(rawPayload) > 0 {
-		_ = json.Unmarshal(rawPayload, &d.Payload)
 	}
 	sink := ont.WritebackSinks[d.SinkName]
 	if sink == nil {
@@ -616,7 +591,7 @@ WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ont.APIName, id).
 			return nil, err
 		}
 		d.Status, d.ErrorMessage = "DISCARDED", "a later change of the object made this one obsolete"
-		return &d, nil
+		return d, nil
 	}
 	target, delErr := e.Targets.Open(ctx, ont, sink)
 	if delErr == nil {
@@ -649,7 +624,7 @@ WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ont.APIName, id).
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return &d, delErr
+	return d, delErr
 }
 
 // DiscardDLQ marks a dead-letter entry DISCARDED so it is no longer retried.

@@ -11,9 +11,20 @@ import (
 var reRuntimeName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
 // ValidRuntimeName reports whether runtime is a valid logical runtime identifier
-// (built-ins such as go/typescript/python or domain-scoped pluggable runtimes such as mro_fn).
+// (typescript, python, or a domain-scoped function service such as mro_fn).
 func ValidRuntimeName(runtime string) bool {
 	return reRuntimeName.MatchString(runtime)
+}
+
+// runtimeNameProblem says why no function service can have this name, or "".
+func runtimeNameProblem(runtime string) string {
+	switch {
+	case !ValidRuntimeName(runtime):
+		return fmt.Sprintf("invalid function runtime %q (must match %s)", runtime, reRuntimeName)
+	case runtime == "go":
+		return `function runtime "go" has no service behind it: run the Go function in a function service of its own (functionsdk), and use the name that service is registered under`
+	}
+	return ""
 }
 
 type rawStructField struct {
@@ -268,8 +279,8 @@ func (c *compiler) compileFunctionType(l located[rawFunctionType]) {
 		if fnNode != nil {
 			c.checkKeys(f, fnNode, p+".function", "runtime", "ref", "webhooks")
 		}
-		if !ValidRuntimeName(r.Function.Runtime) {
-			c.errf("FT001", fieldPos(f, n, "function"), p+".function.runtime", "invalid function runtime %q (must match ^[a-z][a-z0-9_-]{0,63}$)", r.Function.Runtime)
+		if problem := runtimeNameProblem(r.Function.Runtime); problem != "" {
+			c.errf("FT001", fieldPos(f, n, "function"), p+".function.runtime", "%s", problem)
 		}
 		if strings.TrimSpace(r.Function.Ref) == "" {
 			c.errf("FT001", fieldPos(f, n, "function"), p+".function.ref", "function.ref is required")

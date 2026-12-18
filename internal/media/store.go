@@ -637,6 +637,10 @@ func (s *Store) SearchChunks(ctx context.Context, req SearchRequest, checkVisibl
 
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		if mode == "hybrid" || mode == "semantic" {
+			// The HNSW index knows no filter: read it until enough of its hits qualify.
+			if _, err := tx.Exec(ctx, `SET LOCAL hnsw.iterative_scan = strict_order`); err != nil {
+				return err
+			}
 			rows, err := tx.Query(ctx, `
 SELECT c.id, c.media_set_id, ms.api_name, c.document_id, d.filename, c.chunk_index, c.content,
        c.page_number, c.sheet_name, c.row_range, c.source_locator, c.object_type, c.object_pk, c.markings,
@@ -649,9 +653,9 @@ WHERE c.org_id = $2 AND c.ontology = $3
   AND ($5 = '' OR c.object_type = $5)
   AND ($6 = '' OR c.object_pk = $6)
   AND c.markings <@ $7::text[]
-  AND c.embedding IS NOT NULL
+  AND c.embedding IS NOT NULL AND d.embedding_mode = $9
 ORDER BY c.embedding <=> $1 ASC
-LIMIT $8`, qVec, orgID, req.Ontology, req.MediaSetID, req.ObjectType, req.ObjectPK, normMarks, fetchLimit)
+LIMIT $8`, qVec, orgID, req.Ontology, req.MediaSetID, req.ObjectType, req.ObjectPK, normMarks, fetchLimit, effectiveEmbMode)
 			if err != nil {
 				return err
 			}

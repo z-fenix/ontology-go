@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
@@ -58,7 +59,7 @@ func (e *Engine) resolveHop(ctx context.Context, ont *spec.CompiledOntology, act
 		return nil, nil
 	}
 	if ot := ont.ObjectTypes[ref.Type]; ot != nil && ot.Authz != nil {
-		ok, err := e.allowed(ctx, actor, "viewer", ot.Authz.FGAType+":"+ref.PK)
+		ok, err := e.allowed(ctx, actor, "viewer", authz.ObjectName(ctx, ot.Authz.FGAType, ref.PK))
 		if err != nil {
 			return nil, err
 		}

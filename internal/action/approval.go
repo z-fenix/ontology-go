@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"sort"
@@ -18,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
@@ -60,13 +62,13 @@ type RequestStage struct {
 }
 
 // requestStages resolves at's approval stages for one set of parameters.
-func requestStages(ont *spec.CompiledOntology, at *spec.ActionType, params map[string]any) []RequestStage {
+func requestStages(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, params map[string]any) []RequestStage {
 	object := ""
 	if at.Permission != nil {
 		if rp, err := resolveParams(ont, at, params); err == nil {
 			if ref, ok := rp.refs[spec.ParamRef(at.Permission.On)]; ok {
 				if ot := ont.ObjectTypes[ref.Type]; ot != nil && ot.Authz != nil {
-					object = ot.Authz.FGAType + ":" + ref.PK
+					object = authz.ObjectName(ctx, ot.Authz.FGAType, ref.PK)
 				}
 			}
 		}
@@ -499,7 +501,7 @@ func (e *Engine) createApprovalRequest(ctx context.Context, ont *spec.CompiledOn
 		}
 	}
 
-	stages := requestStages(ont, at, req.Parameters)
+	stages := requestStages(ctx, ont, at, req.Parameters)
 	orgID := tenant.OrgFrom(ctx)
 	ar := &ApprovalRequest{
 		ID:               id,
@@ -693,7 +695,8 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 		return nil, apperr.New(http.StatusInternalServerError, "INVALID_STAGE", "invalid approval stage index %d", ar.CurrentStage)
 	}
 	stage := ar.Stages[ar.CurrentStage]
-	if stage.ApproverRelation != "" && stage.Object == "" { // opened before the object was recorded
+	// Opened before the object was recorded, or before its name included the organization.
+	if stage.ApproverRelation != "" && !authz.NamesOwnObject(ctx, stage.Object) {
 		if err := e.resolveStageObject(ctx, ar, &stage); err != nil {
 			return nil, err
 		}
@@ -775,7 +778,45 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 		return nil, err
 	}
 
-	applyRes, applyErr := e.executeApproved(ctx, ar, voter)
+	return e.finishApproved(ctx, ar, voter, "")
+}
+
+// ExecuteApproved carries out an approved request that waits for its requester's credentials, with those of the
+// requester who calls it.
+func (e *Engine) ExecuteApproved(ctx context.Context, ontology, id string, actor Actor) (*ApprovalDecisionResult, error) {
+	ctx = actorCtx(ctx, actor)
+	ar, err := e.GetApproval(ctx, ontology, id)
+	if err != nil {
+		return nil, err
+	}
+	if person(actor) != person(ar.Actor) {
+		return nil, apperr.New(http.StatusForbidden, "REQUESTER_ONLY", "only %q can have approval request %s carried out", person(ar.Actor), ar.ID)
+	}
+	if ar.Status != ApprovalApproved || len(ar.Decisions) == 0 {
+		return nil, apperr.Conflict("APPROVAL_NOT_WAITING", "approval request %s is %s and not waiting to be carried out", ar.ID, ar.Status)
+	}
+	return e.finishApproved(ctx, ar, ar.Decisions[len(ar.Decisions)-1].ApproverID, actor.RawAuthHeader)
+}
+
+// finishApproved carries out an approved request and records the outcome. Without credentials the action needs, the
+// request stays approved until its requester calls ExecuteApproved.
+func (e *Engine) finishApproved(ctx context.Context, ar *ApprovalRequest, approver, requesterAuth string) (*ApprovalDecisionResult, error) {
+	requesterAuth, applyErr := e.requesterAuth(ctx, ar, requesterAuth)
+	if applyErr != nil && !errors.Is(applyErr, auth.ErrRequesterRefused) {
+		slog.InfoContext(ctx, "approved request waits for its requester", "approvalId", ar.ID, "reason", applyErr)
+		ar.UpdatedAt = e.nowTime()
+		ar.ErrorMessage = fmt.Sprintf("approved; waits until %s signs in and has it carried out", person(ar.Actor))
+		if err := e.Approvals.Update(ctx, ar); err != nil {
+			return nil, err
+		}
+		return &ApprovalDecisionResult{Request: ar}, nil
+	}
+	var applyRes *ApplyResult
+	if applyErr != nil {
+		applyErr = apperr.New(http.StatusForbidden, "REQUESTER_NOT_PERMITTED", "%v", applyErr)
+	} else {
+		applyRes, applyErr = e.executeApproved(ctx, ar, approver, requesterAuth)
+	}
 	ar.UpdatedAt = e.nowTime()
 	if applyErr != nil {
 		ae := apperr.As(applyErr)
@@ -790,14 +831,31 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 		return nil, applyErr
 	}
 	ar.Status = ApprovalApplied
+	ar.ErrorMessage = ""
 	ar.AppliedActionRID = applyRes.ActionRID
 	_ = e.Approvals.Update(ctx, ar)
 	return &ApprovalDecisionResult{Request: ar, ApplyResult: applyRes}, nil
 }
 
+// requesterAuth returns the credentials a remote function of the approved action reads objects with: those given, or
+// a token for the requester, whose own has usually expired by now. Other actions need none.
+func (e *Engine) requesterAuth(ctx context.Context, ar *ApprovalRequest, given string) (string, error) {
+	if given != "" || e.RequesterToken == nil || ar.ActionType == scenarioCommitAction {
+		return given, nil
+	}
+	ont, err := e.resolveOntology(ctx, &ar.OntologyVersion)
+	if err != nil {
+		return "", nil // executing the request reports it
+	}
+	if at := ont.ActionTypes[ar.ActionType]; at == nil || at.Function == nil {
+		return "", nil
+	}
+	return e.RequesterToken(ctx, ar.ID)
+}
+
 // executeApproved runs an approved request as its requester, with the requester's markings rather than those of
 // the approver, and checks that nothing it was approved for has changed.
-func (e *Engine) executeApproved(ctx context.Context, ar *ApprovalRequest, approver string) (*ApplyResult, error) {
+func (e *Engine) executeApproved(ctx context.Context, ar *ApprovalRequest, approver, requesterAuth string) (*ApplyResult, error) {
 	ctx = objstore.WithCallerMarkings(ctx, ar.Actor.Markings)
 	if ar.ActionType == scenarioCommitAction {
 		id, _ := ar.Parameters["scenarioId"].(string)
@@ -809,12 +867,15 @@ func (e *Engine) executeApproved(ctx context.Context, ar *ApprovalRequest, appro
 		return res.Commit, nil
 	}
 	ver := ar.OntologyVersion
+	actor := ar.Actor
+	actor.RawAuthHeader = requesterAuth
 	return e.Apply(ctx, ApplyRequest{
 		ActionType:               ar.ActionType,
 		Parameters:               ar.Parameters,
 		OntologyVersion:          &ver,
-		Actor:                    ar.Actor,
+		Actor:                    actor,
 		Mode:                     ModeApply,
+		IdempotencyKey:           "approval:" + ar.ID,
 		BypassApproval:           true,
 		ExpectedBaselineVersions: ar.BaselineVersions,
 	})
@@ -822,6 +883,7 @@ func (e *Engine) executeApproved(ctx context.Context, ar *ApprovalRequest, appro
 
 // resolveStageObject fills in the object of a relation stage from the request's parameters.
 func (e *Engine) resolveStageObject(ctx context.Context, ar *ApprovalRequest, stage *RequestStage) error {
+	stage.Object = ""
 	ont, err := e.resolveOntology(ctx, &ar.OntologyVersion)
 	if err != nil {
 		if ont, err = e.resolveOntology(ctx, nil); err != nil {
@@ -829,7 +891,7 @@ func (e *Engine) resolveStageObject(ctx context.Context, ar *ApprovalRequest, st
 		}
 	}
 	if at := ont.ActionTypes[ar.ActionType]; at != nil && at.Approval != nil {
-		for _, st := range requestStages(ont, at, ar.Parameters) {
+		for _, st := range requestStages(ctx, ont, at, ar.Parameters) {
 			if st.Name == stage.Name {
 				stage.Object = st.Object
 			}
@@ -895,6 +957,19 @@ func (h *Handler) approveRequest(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) rejectRequest(w http.ResponseWriter, r *http.Request) {
 	h.decideApprovalHTTP(w, r, "REJECT")
+}
+
+func (h *Handler) executeApprovedRequest(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.prepare(w, r)
+	if !ok {
+		return
+	}
+	res, err := h.Engine.ExecuteApproved(r.Context(), h.requestOntology(r), chi.URLParam(r, "id"), actor)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
 }
 
 func (h *Handler) decideApprovalHTTP(w http.ResponseWriter, r *http.Request, decision string) {

@@ -20,10 +20,9 @@ import { PlatformOverviewView } from "./modules/PlatformOverviewView";
 import { QuiverAnalysisView } from "./modules/QuiverAnalysisView";
 import { VertexScenarioView } from "./modules/VertexScenarioView";
 import { WorkshopAppsView } from "./modules/WorkshopAppsView";
-import { demoQuickLogin, ensureValidSession, impersonateSession, logoutSSO, startPKCELogin } from "./oidc";
+import { demoQuickLogin, ensureValidSession, impersonateSession, logoutSSO, OIDC_CLIENT_ID, startPKCELogin } from "./oidc";
 import type { CompiledOntology, ObjectView, OntologySummary, ScenarioMeta } from "./types";
 
-const OIDC_CLIENT_ID = "ontology-console";
 
 export function App() {
   const { t, i18n } = useTranslation();
@@ -40,7 +39,7 @@ export function App() {
   const [userDisplayName, setUserDisplayName] = useState<string>("");
   const [userOrgId, setUserOrgId] = useState<string>("default");
   const [userMarkings, setUserMarkings] = useState<string[]>([]);
-  const [healthRatio, setHealthRatio] = useState<{ ok: number; total: number }>({ ok: 6, total: 6 });
+  const [healthRatio, setHealthRatio] = useState<{ ok: number; total: number } | null>(null);
 
   const [session, setSession] = useState<SessionConfig>(() => ({
     actor: import.meta.env.VITE_ACTOR || "alice",
@@ -181,8 +180,7 @@ export function App() {
       compiled={activeCompiled}
       scenarios={scenarios}
       pendingApprovals={pendingApprovals}
-      healthyServiceCount={healthRatio.ok}
-      totalServiceCount={healthRatio.total}
+      serviceHealth={healthRatio}
       loading={loading}
       onReload={() => void loadMetadata()}
       onQuickSelectObjectType={(ot) => setExplorerTypeHint(ot)}

@@ -25,6 +25,7 @@ var (
 	ErrAlreadyExists = errors.New("object already exists")
 	ErrInvalidEdit   = errors.New("invalid edit")
 	ErrUnknownType   = errors.New("unknown type")
+	ErrUnsupported   = errors.New("not supported")
 	// ErrPKReuseForbidden accompanies ErrAlreadyExists when a CREATE names the primary key of a
 	// deleted object and the object type sets pkReuse: forbid.
 	ErrPKReuseForbidden = errors.New("the primary key of a deleted object cannot be reused")
@@ -228,7 +229,12 @@ func (m *tableMeta) scan(scan func(dest ...any) error) (*Object, error) {
 
 // Get returns a live (non-deleted) object or ErrNotFound.
 func (s *Store) Get(ctx context.Context, ont *spec.CompiledOntology, ref ObjectRef) (*Object, error) {
-	return getOne(ctx, s.db, ont, ref)
+	var out *Object
+	err := s.withReadDB(ctx, func(db DB) (err error) {
+		out, err = getOne(ctx, db, ont, ref)
+		return err
+	})
+	return out, err
 }
 
 func getOne(ctx context.Context, db DB, ont *spec.CompiledOntology, ref ObjectRef) (*Object, error) {
@@ -245,7 +251,7 @@ func getOne(ctx context.Context, db DB, ont *spec.CompiledOntology, ref ObjectRe
 
 // GetMany returns the live objects found; missing refs are absent from the map.
 func (s *Store) GetMany(ctx context.Context, ont *spec.CompiledOntology, refs []ObjectRef) (map[ObjectRef]*Object, error) {
-	return getManyScoped(ctx, s.db, ont, refs, nil)
+	return s.GetManyScoped(ctx, ont, refs, nil)
 }
 
 // GetManyScoped is GetMany where any query-time derived properties trim linked objects according to vis.
@@ -493,6 +499,74 @@ func fkHolderIsFrom(lt *spec.LinkType) bool {
 	return lt.From.Cardinality == spec.CardOne
 }
 
+// LinkEnd is the object at the other end of a many-to-many link, with the properties of the link.
+type LinkEnd struct {
+	PK    string
+	Props map[string]any
+}
+
+// LinkEnds lists what is linked to object from through the many-to-many navigation nav, without reading the linked
+// objects, which need not be stored here.
+func (s *Store) LinkEnds(ctx context.Context, ont *spec.CompiledOntology, from ObjectRef, nav string, limit int) ([]LinkEnd, error) {
+	rl, err := resolveLink(ont, from.Type, nav)
+	if err != nil {
+		return nil, err
+	}
+	if rl.lt.IsVirtual() || !isManyToMany(rl.lt) {
+		return nil, fmt.Errorf("%w: link %s is not many-to-many", ErrInvalidQuery, rl.lt.APIName)
+	}
+	if limit <= 0 {
+		limit = defaultPageSize
+	}
+	return s.linkEnds(ctx, ont, rl, from.PK, limit)
+}
+
+func (s *Store) linkEnds(ctx context.Context, ont *spec.CompiledOntology, rl *resolvedLink, pk string, limit int) ([]LinkEnd, error) {
+	self, other := "from_pk", "to_pk"
+	if !rl.fromSide {
+		self, other = other, self
+	}
+	b := newBuilder(ctx, ont, nil)
+	linkRel := b.linkRelationFrom(rl.lt)
+	fromArg := b.raw(pk, "::text")
+	orgArg := b.raw(b.orgID, "::text")
+	selectCols := []string{ident("l", other)}
+	var edgeProps []*spec.Property
+	for _, pn := range rl.lt.PropertyOrder {
+		if p := rl.lt.Properties[pn]; p != nil && Stored(p) {
+			edgeProps = append(edgeProps, p)
+			selectCols = append(selectCols, exprCastForRead(ident("l", ColumnName(p)), p))
+		}
+	}
+	q := fmt.Sprintf(`SELECT %s FROM %s l WHERE l."_org_id" = %s AND l.%s = %s AND NOT l."_deleted" ORDER BY 1 LIMIT %d`,
+		strings.Join(selectCols, ", "), linkRel, orgArg, ident(self), fromArg, limit)
+	var ends []LinkEnd
+	err := s.withReadDB(ctx, func(db DB) error {
+		rows, err := db.Query(ctx, q, b.args...)
+		if err != nil {
+			return err
+		}
+		ends, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (LinkEnd, error) {
+			var end LinkEnd
+			vals := make([]any, len(edgeProps))
+			dest := []any{&end.PK}
+			for i := range vals {
+				dest = append(dest, &vals[i])
+			}
+			if err := row.Scan(dest...); err != nil || len(edgeProps) == 0 {
+				return end, err
+			}
+			end.Props = make(map[string]any, len(edgeProps))
+			for i, p := range edgeProps {
+				end.Props[p.APIName] = decodeValue(p, vals[i])
+			}
+			return end, nil
+		})
+		return err
+	})
+	return ends, err
+}
+
 // Links traverses the navigation name nav from object from (e.g. Aircraft "workOrders").
 func (s *Store) Links(ctx context.Context, ont *spec.CompiledOntology, from ObjectRef, nav string, limit int) ([]*Object, error) {
 	return s.LinksScoped(ctx, ont, from, nav, limit, nil)
@@ -539,71 +613,21 @@ ORDER BY 1 LIMIT %d`, limit)
 		return s.orderedGetScoped(ctx, ont, rl.target, pks, vis)
 	}
 	if isManyToMany(rl.lt) {
-		self, other := "from_pk", "to_pk"
-		if !rl.fromSide {
-			self, other = other, self
-		}
-		b := newBuilder(ctx, ont, vis)
-		linkRel := b.linkRelationFrom(rl.lt)
-		fromArg := b.raw(from.PK, "::text")
-		orgArg := b.raw(b.orgID, "::text")
-		selectCols := []string{ident("l", other)}
-		var edgeProps []*spec.Property
-		for _, pn := range rl.lt.PropertyOrder {
-			if p := rl.lt.Properties[pn]; p != nil && Stored(p) {
-				edgeProps = append(edgeProps, p)
-				selectCols = append(selectCols, exprCastForRead(ident("l", ColumnName(p)), p))
-			}
-		}
-		q := fmt.Sprintf(`SELECT %s FROM %s l WHERE l."_org_id" = %s AND l.%s = %s AND NOT l."_deleted" ORDER BY 1 LIMIT %d`,
-			strings.Join(selectCols, ", "), linkRel, orgArg, ident(self), fromArg, limit)
-		var pks []string
-		edgeByPK := map[string]map[string]any{}
-		if err := s.withReadDB(ctx, func(db DB) error {
-			rows, qerr := db.Query(ctx, q, b.args...)
-			if qerr != nil {
-				return qerr
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var pk string
-				if len(edgeProps) == 0 {
-					if serr := rows.Scan(&pk); serr != nil {
-						return serr
-					}
-					pks = append(pks, pk)
-					continue
-				}
-				vals := make([]any, len(edgeProps))
-				dest := make([]any, 0, 1+len(edgeProps))
-				dest = append(dest, &pk)
-				for i := range vals {
-					dest = append(dest, &vals[i])
-				}
-				if serr := rows.Scan(dest...); serr != nil {
-					return serr
-				}
-				pks = append(pks, pk)
-				em := make(map[string]any, len(edgeProps))
-				for i, ep := range edgeProps {
-					em[ep.APIName] = decodeValue(ep, vals[i])
-				}
-				edgeByPK[pk] = em
-			}
-			return rows.Err()
-		}); err != nil {
+		ends, err := s.linkEnds(ctx, ont, rl, from.PK, limit)
+		if err != nil {
 			return nil, err
+		}
+		pks := make([]string, len(ends))
+		edges := make(map[string]map[string]any, len(ends))
+		for i, e := range ends {
+			pks[i], edges[e.PK] = e.PK, e.Props
 		}
 		objs, err := s.orderedGetScoped(ctx, ont, rl.target, pks, vis)
 		if err != nil {
 			return nil, err
 		}
-		if len(edgeByPK) > 0 {
-			for _, o := range objs {
-				if ep, ok := edgeByPK[o.Ref.PK]; ok {
-					o.EdgeProps = ep
-				}
-			}
+		for _, o := range objs {
+			o.EdgeProps = edges[o.Ref.PK]
 		}
 		return objs, nil
 	}
@@ -946,6 +970,23 @@ func classify(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef) error {
 	return fmt.Errorf("%w: %s", ErrStale, ref)
 }
 
+// linkColumns returns the columns of the edge properties in changes. Link tables note edited properties by column,
+// object tables by property name.
+func linkColumns(lt *spec.LinkType, changes map[string]any) []string {
+	out := []string{}
+	for _, pn := range sortedKeys(changes) {
+		if p := lt.Properties[pn]; p != nil {
+			out = append(out, ColumnName(p))
+		}
+	}
+	return out
+}
+
+// editedColumns is the _edited_props value that marks the columns in the text array arg as edited now.
+func editedColumns(arg string) string {
+	return `(SELECT COALESCE(jsonb_object_agg(c, to_jsonb(now())), '{}'::jsonb) FROM unnest(` + arg + `::text[]) AS c)`
+}
+
 func applyLink(ctx context.Context, tx DB, ont *spec.CompiledOntology, e Edit, expected func(ObjectRef, int64) int64) (ObjectRef, int64, error) {
 	lt, ok := ont.LinkTypes[e.LinkType]
 	if !ok {
@@ -972,10 +1013,11 @@ func applyLink(ctx context.Context, tx DB, ont *spec.CompiledOntology, e Edit, e
 					return e.Ref, 0, fmt.Errorf("%w: %s", ErrNotFound, r)
 				}
 			}
-			cols := []string{`"_org_id"`, `"from_pk"`, `"to_pk"`, `"_source"`, `"_deleted"`}
-			phs := []string{"$1", "$2", "$3", "'EDIT'", "false"}
-			upSets := []string{`"_deleted" = false`, `"_source" = 'EDIT'`, `"_updated_at" = now()`}
-			args := []any{orgID, e.Ref.PK, e.Target.PK}
+			cols := []string{`"_org_id"`, `"from_pk"`, `"to_pk"`, `"_source"`, `"_deleted"`, `"_edited_props"`}
+			phs := []string{"$1", "$2", "$3", "'EDIT'", "false", editedColumns("$4")}
+			upSets := []string{`"_deleted" = false`, `"_source" = 'EDIT'`, `"_updated_at" = now()`,
+				`"_edited_props" = CASE WHEN l."_deleted" THEN '{}'::jsonb ELSE l."_edited_props" END || EXCLUDED."_edited_props"`}
+			args := []any{orgID, e.Ref.PK, e.Target.PK, linkColumns(lt, e.Changes)}
 			for _, pn := range sortedKeys(e.Changes) {
 				p := lt.Properties[pn]
 				if p == nil || !Stored(p) {
@@ -991,7 +1033,7 @@ func applyLink(ctx context.Context, tx DB, ont *spec.CompiledOntology, e Edit, e
 				phs = append(phs, placeholder(p, len(args)))
 				upSets = append(upSets, fmt.Sprintf("%s = EXCLUDED.%s", colSQL, colSQL))
 			}
-			_, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s)
+			_, err = tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s AS l (%s) VALUES (%s)
 ON CONFLICT ("_org_id", "from_pk", "to_pk") DO UPDATE SET %s`,
 				t, strings.Join(cols, ", "), strings.Join(phs, ", "), strings.Join(upSets, ", ")), args...)
 			return e.Ref, 0, err
@@ -1000,8 +1042,8 @@ ON CONFLICT ("_org_id", "from_pk", "to_pk") DO UPDATE SET %s`,
 			if len(e.Changes) == 0 {
 				return e.Ref, 0, fmt.Errorf("%w: UPDATE_LINK requires at least one edge property change", ErrInvalidEdit)
 			}
-			sets := []string{`"_source" = 'EDIT'`, `"_updated_at" = now()`}
-			args := []any{orgID, e.Ref.PK, e.Target.PK}
+			sets := []string{`"_source" = 'EDIT'`, `"_updated_at" = now()`, `"_edited_props" = "_edited_props" || ` + editedColumns("$4")}
+			args := []any{orgID, e.Ref.PK, e.Target.PK, linkColumns(lt, e.Changes)}
 			for _, pn := range sortedKeys(e.Changes) {
 				p := lt.Properties[pn]
 				if p == nil || !Stored(p) {

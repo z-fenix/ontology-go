@@ -20,6 +20,7 @@ import (
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 const ordersOntology = `
@@ -393,5 +394,43 @@ func TestIntegrationMySQLTarget(t *testing.T) {
 	if err := db.QueryRow(`SELECT (SELECT count(*) FROM erp_orders), status_code, price, tags FROM erp_orders WHERE order_id = 'PO-1' AND due_at = '2026-12-18 08:00:00'`).
 		Scan(&n, &status, &price, &tags); err != nil || n != 1 || status != "SHIPPED" || price != "2.50" || tags != `["rush"]` {
 		t.Errorf("%d rows, PO-1 = %s %s %s, %v", n, status, price, tags, err)
+	}
+}
+
+func TestIntegrationOrganizationsDeliverTheirOwnChanges(t *testing.T) {
+	f := newFixture(t, "postgres")
+	erp := f.erpDatabase()
+	f.exec(erp, ordersTable)
+	acme := tenant.WithOrg(context.Background(), "acme")
+	deliver := func(ctx context.Context) {
+		t.Helper()
+		if _, err := f.eng.ProcessOnce(ctx, f.ont); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliver(acme)
+	deliver(context.Background())
+	if err := tenant.WithTx(acme, f.pool, func(tx pgx.Tx) error {
+		ed := order(objstore.OpCreate, "PO-ACME", map[string]any{"status": "OPEN"})
+		if _, err := f.store.ApplyEdits(acme, tx, f.ont, []objstore.Edit{ed}); err != nil {
+			return err
+		}
+		return objstore.EmitObjectEdited(acme, tx, ed.Ref.Type, ed.Ref.PK, objstore.ObjectEditedPayload{Ontology: f.ont.APIName, Op: ed.Op})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deliver(context.Background())
+	if got := f.rows(erp); got != "" {
+		t.Fatalf("the default organization delivered %s", got)
+	}
+	deliver(acme)
+	if got := f.rows(erp); got != "PO-ACME=OPEN/" {
+		t.Fatalf("rows = %s", got)
+	}
+	for org, want := range map[string]int64{"acme": 1, "default": 0} {
+		st, err := f.eng.ListStatus(tenant.WithOrg(context.Background(), org), f.ont)
+		if err != nil || st[0].DeliveredCount != want {
+			t.Errorf("%s: status = %+v, %v; want %d delivered", org, st, err, want)
+		}
 	}
 }

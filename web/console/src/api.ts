@@ -43,6 +43,7 @@ import type {
   WatchDeltaEvent,
 } from "./types";
 import { getCurrentLocale } from "./i18n";
+import { ensureValidSession, OIDC_CLIENT_ID } from "./oidc";
 
 const OMS_URL = import.meta.env.VITE_OMS_URL || "/oms";
 const ACTION_URL = import.meta.env.VITE_ACTION_URL || "/action";
@@ -70,6 +71,25 @@ export class ApiError extends Error {
     this.errorCode = errorCode;
     this.details = details;
   }
+}
+
+/** The server refused the request for lack of rights, as opposed to a failed or unreachable service. */
+export function isForbidden(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 403;
+}
+
+/** Rows of a list that only ontology owners may read. */
+export interface OwnerRows<T> {
+  rows: T[];
+  forbidden: boolean;
+}
+
+/** Keeps a refused owner-only list apart from an empty one, so that the rest of the page still loads. */
+export function ownerRows<T>(request: Promise<T[]>): Promise<OwnerRows<T>> {
+  return request.then(
+    (rows) => ({ rows, forbidden: false }),
+    (err) => ({ rows: [], forbidden: isForbidden(err) }),
+  );
 }
 
 function buildHeaders(cfg: SessionConfig, includeScenario: boolean, extra?: Record<string, string>): Record<string, string> {
@@ -527,6 +547,7 @@ export interface AgentMessage {
 export interface AgentApproval {
   approvalId: string;
   sessionId: string;
+  callId?: string;
   ontology: string;
   taskId?: string;
   requesterId: string;
@@ -652,6 +673,16 @@ export function decideAgentApproval(cfg: SessionConfig, approvalId: string, appr
     `/api/v1/agent/approvals/${enc(approvalId)}/decide`,
     cfg,
     { method: "POST", body: { approve, note, sync: false } },
+  );
+}
+
+/** Carries out an approved request that has been waiting for its requester to be signed in. */
+export function executeAgentApproval(cfg: SessionConfig, approvalId: string) {
+  return requestJson<{ approval: AgentApproval; execution?: Record<string, unknown> }>(
+    AGENT_URL,
+    `/api/v1/agent/approvals/${enc(approvalId)}/execute`,
+    cfg,
+    { method: "POST", body: {} },
   );
 }
 
@@ -831,6 +862,19 @@ export function approveActionRequest(
   );
 }
 
+/** Carries out an approved request that has been waiting for its requester to be signed in. */
+export function executeApprovedRequest(
+  cfg: SessionConfig,
+  id: string,
+): Promise<{ request: ApprovalRequest; applyResult?: ApplyResult }> {
+  return requestJson<{ request: ApprovalRequest; applyResult?: ApplyResult }>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/approvals/${enc(id)}/execute`,
+    cfg,
+    { method: "POST", body: {} },
+  );
+}
+
 export function rejectActionRequest(
   cfg: SessionConfig,
   id: string,
@@ -846,6 +890,10 @@ export function rejectActionRequest(
 
 // ---------- Live ObjectSet SSE Watch (Query Service) ----------
 
+/**
+ * Streams the changes of an object set. The service ends the stream when the access token expires; it then goes on
+ * with a renewed token from the last event received. onError means that it has ended for good.
+ */
 export function watchObjectSetStream(
   cfg: SessionConfig,
   objectSet: Record<string, unknown>,
@@ -857,62 +905,84 @@ export function watchObjectSetStream(
   lastEventId?: number,
 ): AbortController {
   const ctrl = new AbortController();
+  let token = cfg.token;
+  let cursor = lastEventId ?? 0;
+  /** Resolves to the reason when the service has ended the stream. */
+  const stream = async (): Promise<string> => {
+    const headers = buildHeaders({ ...cfg, token }, false, {
+      Accept: "text/event-stream",
+      "Content-Type": "application/json",
+    });
+    if (cursor > 0) {
+      headers["Last-Event-ID"] = String(cursor);
+    }
+    const resp = await fetch(`${QUERY_URL}/api/v1/ontologies/${enc(cfg.ontology)}/objectSets/watch`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ objectSet, lastEventId: cursor || undefined }),
+      signal: ctrl.signal,
+    });
+    if (!resp.ok || !resp.body) {
+      throw new Error(`Watch HTTP ${resp.status}`);
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    let curEvent = "";
+    let curData = "";
+    let closed = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error("the stream broke off");
+      buf += decoder.decode(value, { stream: true });
+      let idx = buf.indexOf("\n");
+      while (idx !== -1) {
+        const line = buf.slice(0, idx).replace(/\r$/, "");
+        buf = buf.slice(idx + 1);
+        if (line === "") {
+          if (curData) {
+            try {
+              const parsed = JSON.parse(curData);
+              if (curEvent === "ready") {
+                cursor = Math.max(cursor, Number(parsed.cursor || 0));
+                handlers.onReady?.(cursor);
+              } else if (curEvent === "CREATED" || curEvent === "UPDATED" || curEvent === "DELETED") {
+                cursor = Math.max(cursor, Number(parsed.seq || 0));
+                handlers.onDelta(parsed as WatchDeltaEvent);
+              } else if (curEvent === "closed") {
+                closed = String(parsed.message || parsed.code || "closed");
+              }
+            } catch {
+              // Ignore malformed SSE frame.
+            }
+            if (closed) return closed;
+          }
+          curEvent = "";
+          curData = "";
+        } else if (line.startsWith("event:")) {
+          curEvent = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          curData += (curData ? "\n" : "") + line.slice(5).trim();
+        }
+        idx = buf.indexOf("\n");
+      }
+    }
+  };
   void (async () => {
     try {
-      const headers = buildHeaders(cfg, false, {
-        Accept: "text/event-stream",
-        "Content-Type": "application/json",
-      });
-      if (lastEventId && lastEventId > 0) {
-        headers["Last-Event-ID"] = String(lastEventId);
-      }
-      const resp = await fetch(`${QUERY_URL}/api/v1/ontologies/${enc(cfg.ontology)}/objectSets/watch`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ objectSet, lastEventId: lastEventId || undefined }),
-        signal: ctrl.signal,
-      });
-      if (!resp.ok || !resp.body) {
-        throw new Error(`Watch HTTP ${resp.status}`);
-      }
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = "";
-      let curEvent = "";
-      let curData = "";
+      let brief = 0;
       while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        let idx = buf.indexOf("\n");
-        while (idx !== -1) {
-          const line = buf.slice(0, idx).replace(/\r$/, "");
-          buf = buf.slice(idx + 1);
-          if (line === "") {
-            if (curData) {
-              try {
-                const parsed = JSON.parse(curData);
-                if (curEvent === "ready") {
-                  handlers.onReady?.(Number(parsed.cursor || 0));
-                } else if (curEvent === "CREATED" || curEvent === "UPDATED" || curEvent === "DELETED") {
-                  handlers.onDelta(parsed as WatchDeltaEvent);
-                }
-              } catch {
-                // Ignore malformed SSE frame.
-              }
-            }
-            curEvent = "";
-            curData = "";
-          } else if (line.startsWith("event:")) {
-            curEvent = line.slice(6).trim();
-          } else if (line.startsWith("data:")) {
-            curData += (curData ? "\n" : "") + line.slice(5).trim();
-          }
-          idx = buf.indexOf("\n");
-        }
+        const started = Date.now();
+        const reason = await stream();
+        brief = Date.now() - started < 5_000 ? brief + 1 : 0;
+        const renewed = token ? await ensureValidSession(OIDC_CLIENT_ID) : null;
+        if (ctrl.signal.aborted) return;
+        // If a renewed token is refused at once too, another one will not help.
+        if (!renewed || renewed.accessToken === token || brief > 1) throw new Error(reason);
+        token = renewed.accessToken;
       }
     } catch (e) {
-      if ((e as Error).name !== "AbortError") {
+      if (!ctrl.signal.aborted) {
         handlers.onError?.(e as Error);
       }
     }
@@ -983,7 +1053,7 @@ export async function listEvalSuites(cfg: SessionConfig): Promise<EvalSuite[]> {
 
 export function runEvalSuiteApi(
   cfg: SessionConfig,
-  opts: { suiteId?: string; suiteName?: string; providerMode?: "live" | "replay"; model?: string },
+  opts: { suiteId?: string; suiteName?: string; providerMode: "live" | "replay"; model?: string },
 ): Promise<EvalRun> {
   return requestJson<EvalRun>(AGENT_URL, `/api/v1/agent/evals/run`, cfg, {
     method: "POST",
@@ -991,7 +1061,7 @@ export function runEvalSuiteApi(
       ontology: cfg.ontology,
       suiteId: opts.suiteId,
       suiteName: opts.suiteName,
-      providerMode: opts.providerMode ?? "replay",
+      providerMode: opts.providerMode,
       model: opts.model || undefined,
     },
   });
@@ -2094,14 +2164,13 @@ export function deleteAgentWorkflow(cfg: SessionConfig, id: string): Promise<{ d
 export function runAgentWorkflow(
   cfg: SessionConfig,
   id: string,
-  opts: { inputs?: Record<string, unknown>; providerMode?: "live" | "replay" } = {},
+  opts: { inputs?: Record<string, unknown>; providerMode: "live" | "replay" },
 ): Promise<AgentWorkflowRun> {
-  const headers: Record<string, string> = {};
-  if (opts.providerMode) headers["X-AI-Provider-Mode"] = opts.providerMode;
+  const headers: Record<string, string> = { "X-AI-Provider-Mode": opts.providerMode };
   return requestJson<AgentWorkflowRun>(AGENT_URL, `/api/v1/agent/workflows/${enc(id)}/run`, cfg, {
     method: "POST",
     headers,
-    body: { inputs: opts.inputs ?? {}, providerMode: opts.providerMode ?? "replay" },
+    body: { inputs: opts.inputs ?? {}, providerMode: opts.providerMode },
   });
 }
 

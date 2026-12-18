@@ -33,7 +33,8 @@ type Querier interface {
 type RowSource interface {
 	ReadChanges(ctx context.Context, p *sourcePlan, afterTS *time.Time, afterPK string, limit int) ([]objstore.SourceRow, error)
 	ReadPage(ctx context.Context, p *sourcePlan, afterPK string, limit int) ([]objstore.SourceRow, error)
-	ReadJoinPairs(ctx context.Context, jt *spec.JoinTable) ([]string, []string, error)
+	// ReadLinks reads every row of a join table that names both ends of a link.
+	ReadLinks(ctx context.Context, p *linkPlan) ([]objstore.LinkRow, error)
 }
 
 // PostgresSource adapts a pgx Querier to RowSource.
@@ -49,8 +50,8 @@ func (s PostgresSource) ReadPage(ctx context.Context, p *sourcePlan, afterPK str
 	return ReadPage(ctx, s.Q, p, afterPK, limit)
 }
 
-func (s PostgresSource) ReadJoinPairs(ctx context.Context, jt *spec.JoinTable) ([]string, []string, error) {
-	return ReadJoinPairs(ctx, s.Q, jt)
+func (s PostgresSource) ReadLinks(ctx context.Context, p *linkPlan) ([]objstore.LinkRow, error) {
+	return ReadLinks(ctx, s.Q, p)
 }
 
 func ident(parts ...string) string { return pgx.Identifier(parts).Sanitize() }
@@ -129,8 +130,16 @@ func (p *sourcePlan) fromClause() string {
 // selectList casts numeric and date-like columns to text so values reach objstore in the
 // representation its encoder expects, independent of pgx's type mapping.
 func (p *sourcePlan) selectList() string {
-	parts := make([]string, 0, len(p.columns)+1)
-	for _, c := range p.columns {
+	parts := selectColumns(p.columns)
+	if p.tsCol != "" {
+		parts = append(parts, ident(p.tsCol))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func selectColumns(columns []column) []string {
+	parts := make([]string, 0, len(columns)+1)
+	for _, c := range columns {
 		expr := ident(c.col)
 		switch c.base {
 		case spec.TUUID, spec.TDecimal, spec.TDate:
@@ -144,10 +153,7 @@ func (p *sourcePlan) selectList() string {
 		}
 		parts = append(parts, expr)
 	}
-	if p.tsCol != "" {
-		parts = append(parts, ident(p.tsCol))
-	}
-	return strings.Join(parts, ", ")
+	return parts
 }
 
 func (p *sourcePlan) scan(rows pgx.Rows) (objstore.SourceRow, error) {
@@ -218,21 +224,68 @@ func collect(ctx context.Context, q Querier, p *sourcePlan, sql string, args ...
 	return out, rows.Err()
 }
 
-// ReadJoinPairs reads every (from, to) pair of a many-to-many join table.
-func ReadJoinPairs(ctx context.Context, q Querier, jt *spec.JoinTable) ([]string, []string, error) {
-	rows, err := q.Query(ctx, fmt.Sprintf(`SELECT %s::text, %s::text FROM %s WHERE %s IS NOT NULL AND %s IS NOT NULL`,
-		ident(jt.FromColumn), ident(jt.ToColumn), tableIdent(jt.Table), ident(jt.FromColumn), ident(jt.ToColumn)))
+// linkPlan is what the indexer reads for one many-to-many link: both ends, and the edge properties that the join
+// table's columnMapping names.
+type linkPlan struct {
+	*spec.JoinTable
+	columns []column
+}
+
+func linkPlanFor(lt *spec.LinkType) *linkPlan {
+	p := &linkPlan{JoinTable: lt.JoinTable}
+	for _, name := range lt.PropertyOrder {
+		prop := lt.Properties[name]
+		if col := lt.JoinTable.ColumnMapping[name]; col != "" && objstore.Stored(prop) {
+			p.columns = append(p.columns, column{prop: name, col: col, base: prop.Type.Base})
+		}
+	}
+	return p
+}
+
+func (p *linkPlan) row(from, to string, vals []any) (objstore.LinkRow, error) {
+	r := objstore.LinkRow{From: from, To: to}
+	if len(p.columns) > 0 {
+		r.Props = make(map[string]any, len(p.columns))
+	}
+	for i, c := range p.columns {
+		v, err := normalize(c.base, vals[i])
+		if err != nil {
+			return r, fmt.Errorf("read %s: column %s of %s -> %s: %w", p.Table, c.col, from, to, err)
+		}
+		r.Props[c.prop] = v
+	}
+	return r, nil
+}
+
+// ReadLinks reads every row of a PostgreSQL join table that names both ends of a link.
+func ReadLinks(ctx context.Context, q Querier, p *linkPlan) ([]objstore.LinkRow, error) {
+	from, to := ident(p.FromColumn), ident(p.ToColumn)
+	cols := append([]string{from + "::text", to + "::text"}, selectColumns(p.columns)...)
+	rows, err := q.Query(ctx, fmt.Sprintf(`SELECT %s FROM %s WHERE %s IS NOT NULL AND %s IS NOT NULL`,
+		strings.Join(cols, ", "), tableIdent(p.Table), from, to))
 	if err != nil {
-		return nil, nil, fmt.Errorf("read %s: %w", jt.Table, err)
+		return nil, fmt.Errorf("read %s: %w", p.Table, err)
 	}
 	defer rows.Close()
-	var from, to []string
+	var out []objstore.LinkRow
 	for rows.Next() {
 		var f, t string
-		if err := rows.Scan(&f, &t); err != nil {
-			return nil, nil, err
+		vals := make([]any, len(p.columns))
+		dest := []any{&f, &t}
+		for i := range vals {
+			dest = append(dest, &vals[i])
 		}
-		from, to = append(from, f), append(to, t)
+		if err := rows.Scan(dest...); err != nil {
+			return nil, fmt.Errorf("read %s: %w", p.Table, err)
+		}
+		r, err := p.row(f, t, vals)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
 	}
-	return from, to, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read %s: %w", p.Table, err)
+	}
+	return out, nil
 }

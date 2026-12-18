@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/robfig/cron"
 
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/spec"
@@ -42,6 +43,12 @@ func ValidateAndSortDAG(def *PipelineDefinition, ont *spec.CompiledOntology) (*C
 	}
 	if len(def.Nodes) == 0 {
 		return nil, fmt.Errorf("pipeline must contain at least one node")
+	}
+	if def.ScheduleCron != "" {
+		// The descriptors the parser also knows (@every, @hourly) are left out: @every has no fixed ticks.
+		if _, err := cron.ParseStandard(def.ScheduleCron); err != nil || len(strings.Fields(def.ScheduleCron)) != 5 {
+			return nil, fmt.Errorf("scheduleCron %q is not a 5-field cron expression", def.ScheduleCron)
+		}
 	}
 
 	byID := make(map[string]*PipelineNode, len(def.Nodes))
@@ -211,6 +218,11 @@ func ValidateAndSortDAG(def *PipelineDefinition, ont *spec.CompiledOntology) (*C
 			if n.Config.TargetObjectType != "" && ont != nil && ont.ObjectTypes[n.Config.TargetObjectType] == nil {
 				return nil, fmt.Errorf("OUTPUT node %q references unknown targetObjectType %q", n.ID, n.Config.TargetObjectType)
 			}
+			switch n.Config.WriteMode {
+			case "", WriteModeUpsert, WriteModeAppendOnly:
+			default:
+				return nil, fmt.Errorf("OUTPUT node %q has unsupported writeMode %q (use %s or %s)", n.ID, n.Config.WriteMode, WriteModeUpsert, WriteModeAppendOnly)
+			}
 			dag.OutputNode = n
 		default:
 			return nil, fmt.Errorf("unsupported node kind %q on node %q", n.Kind, n.ID)
@@ -245,6 +257,7 @@ func qIdent(name string) string {
 }
 
 // CompileCTE translates a validated DAG into a single parameterized, read-only PostgreSQL WITH CTE query.
+// Sources skip rows up to watermarkValue, compared in the type of the watermark column.
 func CompileCTE(dag *CompiledDAG, ont *spec.CompiledOntology, watermarkValue string) (*CompiledSQL, error) {
 	if dag == nil {
 		return nil, fmt.Errorf("compiled DAG is nil")
@@ -311,9 +324,9 @@ func CompileCTE(dag *CompiledDAG, ont *spec.CompiledOntology, watermarkValue str
 				}
 				if wmCol != "" && watermarkValue != "" {
 					if p := ot.Properties[wmCol]; p != nil && objstore.Stored(p) {
-						where += fmt.Sprintf(" AND CAST(%s AS TEXT) > %s", qIdent(objstore.ColumnName(p)), addArg(watermarkValue))
+						where += fmt.Sprintf(" AND %s > %s", qIdent(objstore.ColumnName(p)), addArg(watermarkValue))
 					} else if wmCol == "_updated_at" {
-						where += fmt.Sprintf(" AND CAST(\"_updated_at\" AS TEXT) > %s", addArg(watermarkValue))
+						where += fmt.Sprintf(" AND \"_updated_at\" > %s", addArg(watermarkValue))
 					}
 				}
 				ctes = append(ctes, fmt.Sprintf("%s AS (\n  SELECT %s\n  FROM %s\n  WHERE %s\n)",
@@ -342,7 +355,7 @@ func CompileCTE(dag *CompiledDAG, ont *spec.CompiledOntology, watermarkValue str
 					wmCol = strings.TrimSpace(dag.Def.WatermarkColumn)
 				}
 				if wmCol != "" && watermarkValue != "" && reSafeCol.MatchString(wmCol) {
-					where = fmt.Sprintf(" WHERE CAST(%s AS TEXT) > %s", qIdent(wmCol), addArg(watermarkValue))
+					where = fmt.Sprintf(" WHERE %s > %s", qIdent(wmCol), addArg(watermarkValue))
 				}
 				ctes = append(ctes, fmt.Sprintf("%s AS (\n  SELECT %s FROM %s%s\n)", qIdent(alias), sel, tblIdent, where))
 				colMap[n.ID] = cols

@@ -66,6 +66,11 @@ type SearchResultPage struct {
 	Data            []SearchHit `json:"data"`
 	OntologyVersion int64       `json:"ontologyVersion"`
 	Visibility      string      `json:"visibility,omitempty"`
+	// IndexIncomplete reports that the built-in index is still being filled or brought up to date, so that hits may
+	// be missing or ranked by an older text. The search continues to fill it; ask again later.
+	IndexIncomplete bool `json:"indexIncomplete,omitempty"`
+	// ScanLimited reports that a per-object search stopped after MaxScan candidates with fewer results than requested.
+	ScanLimited bool `json:"scanLimited,omitempty"`
 }
 
 func (s *Service) searchConfig(ont *spec.CompiledOntology, typ string) (*spec.ObjectType, error) {

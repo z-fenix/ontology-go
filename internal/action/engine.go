@@ -63,10 +63,14 @@ type Engine struct {
 	Webhooks *webhook.Executor
 	// Clearances enforces property-level sensitivity redaction before passing objects into action functions.
 	Clearances authz.Clearances
-	// CodeGen allocates business codes / serial numbers and supports CoW draft promotion.
+	// CodeGen allocates business codes / serial numbers and supports CoW draft promotion. Nil means the CodeGen of
+	// a PGCommitter.
 	CodeGen *idgen.Engine
 	// Approvals stores native multi-stage Action approval requests (edits.approval_request).
 	Approvals ApprovalStore
+	// RequesterToken returns the Authorization header with which the remote function of an approved action reads
+	// objects as the requester (auth.RequesterTokens). Nil passes none.
+	RequesterToken func(ctx context.Context, approvalID string) (string, error)
 	// Now overrides time.Now for deterministic approval timeout tests.
 	Now func() time.Time
 
@@ -338,7 +342,7 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 				}
 			}
 			if ot.Authz != nil {
-				ok, err := e.allowed(ctx, req.Actor, "viewer", ot.Authz.FGAType+":"+ref.PK)
+				ok, err := e.allowed(ctx, req.Actor, "viewer", authz.ObjectName(ctx, ot.Authz.FGAType, ref.PK))
 				if err != nil {
 					return nil, err
 				}
@@ -356,7 +360,7 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 		if ot == nil || ot.Authz == nil {
 			return nil, apperr.New(http.StatusInternalServerError, "INTERNAL", "permission target %s has no authz binding", ref.Type)
 		}
-		ok, err := e.allowed(ctx, req.Actor, at.Permission.Relation, ot.Authz.FGAType+":"+ref.PK)
+		ok, err := e.allowed(ctx, req.Actor, at.Permission.Relation, authz.ObjectName(ctx, ot.Authz.FGAType, ref.PK))
 		if err != nil {
 			return nil, err
 		}
@@ -599,7 +603,7 @@ func (e *Engine) mayEdit(ctx context.Context, ont *spec.CompiledOntology, at *sp
 			"the function may not edit %s objects that are not parameters: declare function.editRelations.%s", ref.Type, ref.Type)
 	}
 	for _, rel := range slices.Compact([]string{"viewer", relation}) {
-		ok, err := e.allowed(ctx, actor, rel, ot.Authz.FGAType+":"+ref.PK)
+		ok, err := e.allowed(ctx, actor, rel, authz.ObjectName(ctx, ot.Authz.FGAType, ref.PK))
 		if err != nil {
 			return err
 		}
@@ -912,6 +916,8 @@ func mapCommitErr(err error) error {
 		return apperr.New(http.StatusBadRequest, "OBJECT_NOT_FOUND", "an edited object no longer exists").Wrap(err).WithDetails(details)
 	case errors.Is(err, objstore.ErrInvalidEdit), errors.Is(err, objstore.ErrInvalidValue), errors.Is(err, objstore.ErrUnknownType):
 		return apperr.New(http.StatusUnprocessableEntity, "EDIT_VALIDATION_FAILED", "%v", err).WithDetails(details)
+	case errors.Is(err, objstore.ErrUnsupported):
+		return apperr.New(http.StatusNotImplemented, "VIRTUAL_TABLE_UNSUPPORTED", "%v", err)
 	}
 	return err
 }

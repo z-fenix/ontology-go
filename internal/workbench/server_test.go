@@ -76,7 +76,15 @@ func TestWorkbenchAuthAndGovernedActionBoundaries(t *testing.T) {
 
 func TestExportFailsFastWhenS3UploadFails(t *testing.T) {
 	// Mock broken S3 server returning 503 (reproduces MinIO unavailable / OOMKill).
-	brokenS3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	source, err := BuildSampleQuestionnaireWorkbook()
+	if err != nil {
+		t.Fatal(err)
+	}
+	brokenS3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(source)
+			return
+		}
 		http.Error(w, "minio unavailable", http.StatusServiceUnavailable)
 	}))
 	defer brokenS3.Close()
@@ -93,11 +101,13 @@ func TestExportFailsFastWhenS3UploadFails(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.Contains(r.URL.Path, "/objects/WorkbenchTask/"):
-			_, _ = w.Write([]byte(`{"pk":"TASK-FIN-1","properties":{"title":"Test","period":"2026-11","ruleVersion":1,"scopeSummary":{"workshops":"W1"}}}`))
+			_, _ = w.Write([]byte(`{"pk":"TASK-FIN-1","properties":{"title":"Test","period":"2026-11","ruleVersion":1,"sourceAttachmentId":"att-source","scopeSummary":{"workshops":"W1"}}}`))
 		case strings.HasSuffix(r.URL.Path, "/objects/ReconciliationItem/search"):
 			_, _ = w.Write([]byte(`{"data":[]}`))
 		case strings.HasSuffix(r.URL.Path, "/objects/QuestionItem/search"):
 			_, _ = w.Write([]byte(`{"data":[]}`))
+		case strings.HasSuffix(r.URL.Path, "/attachments/att-source/download"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"downloadUrl": brokenS3.URL + "/source"})
 		case strings.HasSuffix(r.URL.Path, "/attachments/upload"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"attachmentId": "att-broken-s3",

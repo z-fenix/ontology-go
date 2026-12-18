@@ -191,6 +191,16 @@ functionType:
 `,
 		},
 		{
+			name: "function runtime nothing serves",
+			code: "FT001",
+			file: `
+functionType:
+  apiName: calcRisk
+  output: integer
+  function: { runtime: go, ref: calc }
+`,
+		},
+		{
 			name: "function unknown objectSet target",
 			code: "FT002",
 			file: `
@@ -199,7 +209,7 @@ functionType:
   parameters:
     items: { type: "objectSet<GhostType>" }
   output: integer
-  function: { runtime: go, ref: calc }
+  function: { runtime: ops_fn, ref: calc }
 `,
 		},
 		{
@@ -209,7 +219,7 @@ functionType:
 functionType:
   apiName: calcRisk
   output: "objectSet<ManualDoc>"
-  function: { runtime: go, ref: calc }
+  function: { runtime: ops_fn, ref: calc }
 `,
 		},
 		{
@@ -220,7 +230,7 @@ functionType:
   apiName: calcRisk
   webhooks: [missingHook]
   output: integer
-  function: { runtime: go, ref: calc }
+  function: { runtime: ops_fn, ref: calc }
 `,
 		},
 		{
@@ -231,7 +241,7 @@ functionType:
   apiName: calcRisk
   ai: { exposeToAgents: true }
   output: integer
-  function: { runtime: go, ref: calc }
+  function: { runtime: ops_fn, ref: calc }
 `,
 		},
 	}

@@ -43,7 +43,7 @@ func (p *AnthropicProvider) DefaultModel() string {
 	if p.Model != "" {
 		return p.Model
 	}
-	return "claude-sonnet-4-5"
+	return "claude-sonnet-5-5"
 }
 func (p *AnthropicProvider) IsCloud() bool {
 	return isExternalURL(p.BaseURL, true)
@@ -163,8 +163,23 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ProviderRequest, onD
 		Messages:  msgs,
 		Tools:     tools,
 	}
-	if req.Thinking && maxTokens >= 2048 {
-		params.Thinking = anthropic.ThinkingConfigParamOfEnabled(1024)
+	if takesThinkingBudget(model) {
+		// With a budget, the API wants the thinking of a turn back together with its
+		// tool results. The history sent here carries none, so a turn that continues
+		// after a tool call runs without thinking.
+		if req.Thinking && maxTokens >= 2048 && !endsWithToolResult(req.Messages) {
+			params.Thinking = anthropic.ThinkingConfigParamOfEnabled(1024)
+		}
+	} else {
+		// Later models decide how much to think, and it counts toward max_tokens.
+		params.MaxTokens += adaptiveThinkingTokens
+		if req.Thinking {
+			params.Thinking = anthropic.ThinkingConfigParamUnion{OfAdaptive: &anthropic.ThinkingConfigAdaptiveParam{
+				Display: anthropic.ThinkingConfigAdaptiveDisplaySummarized,
+			}}
+		} else {
+			params.OutputConfig = anthropic.OutputConfigParam{Effort: anthropic.OutputConfigEffortLow}
+		}
 	}
 
 	stream := client.Messages.NewStreaming(ctx, params)
@@ -195,6 +210,9 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ProviderRequest, onD
 	}
 	if err := stream.Err(); err != nil {
 		return nil, fmt.Errorf("anthropic stream: %w", err)
+	}
+	if acc.StopReason == anthropic.StopReasonRefusal {
+		return nil, fmt.Errorf("model %s declined the request (category %q)", model, acc.StopDetails.Category)
 	}
 
 	var outBlocks []ContentBlock
@@ -239,6 +257,37 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ProviderRequest, onD
 			CostCNY:             costCNY,
 		},
 	}, nil
+}
+
+// adaptiveThinkingTokens is the room left for thinking on top of the reply.
+const adaptiveThinkingTokens = 8192
+
+// takesThinkingBudget reports whether model belongs to a generation that thinks
+// within a fixed token budget. Later models refuse a budget and think adaptively.
+func takesThinkingBudget(model string) bool {
+	m := strings.ToLower(model)
+	for _, old := range []string{
+		"claude-3", "claude-haiku-4",
+		"claude-sonnet-4-0", "claude-sonnet-4-2", "claude-sonnet-4-5",
+		"claude-opus-4-0", "claude-opus-4-1", "claude-opus-4-2", "claude-opus-4-5",
+	} {
+		if strings.Contains(m, old) {
+			return true
+		}
+	}
+	return false
+}
+
+func endsWithToolResult(msgs []Message) bool {
+	if len(msgs) == 0 {
+		return false
+	}
+	for _, b := range msgs[len(msgs)-1].Content {
+		if b.Type == "tool_result" {
+			return true
+		}
+	}
+	return false
 }
 
 // ---------- 2. Official OpenAI SDK Provider (OpenAI / Enterprise Intranet vLLM / DeepSeek / Qwen / Ollama) ----------
@@ -997,18 +1046,17 @@ func (r *ProviderRouter) Select(requestedProvider, requestedModel string) (Provi
 	return r.Planner, r.Planner.DefaultModel()
 }
 
-// AvailableModels returns configured provider/model choices for CLI & Web UI pickers.
+// AvailableModels returns the configured provider/model choices for the CLI and web
+// pickers. The first one is what a session gets when it asks for none.
 func (r *ProviderRouter) AvailableModels() []map[string]any {
-	out := []map[string]any{
-		{"provider": "deterministic_planner", "model": r.Planner.DefaultModel(), "isCloud": false, "available": true, "label": "Enterprise Deterministic Planner (Intranet / Zero-Egress)"},
-	}
+	var out []map[string]any
 	if r.Anthropic != nil {
 		out = append(out, map[string]any{"provider": "anthropic", "model": r.Anthropic.DefaultModel(), "isCloud": r.Anthropic.IsCloud(), "available": true, "label": "Anthropic " + r.Anthropic.DefaultModel()})
 	}
 	if r.OpenAI != nil {
 		out = append(out, map[string]any{"provider": "openai", "model": r.OpenAI.DefaultModel(), "isCloud": r.OpenAI.IsCloud(), "available": true, "label": "OpenAI-Compatible " + r.OpenAI.DefaultModel()})
 	}
-	return out
+	return append(out, map[string]any{"provider": "deterministic_planner", "model": r.Planner.DefaultModel(), "isCloud": false, "available": true, "label": "Scripted planner (no language model, no egress)"})
 }
 
 func isExternalURL(raw string, defaultCloud bool) bool {

@@ -127,10 +127,10 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 	if hasRules == hasFn {
 		c.errf("AT001", posOf(f, n), p, "an action type must have either rules or a function, but not both (and not neither)")
 	}
-	if hasFn && !ValidRuntimeName(at.Function.Runtime) {
-		c.errf("AT001", fieldPos(f, n, "function"), p+".function.runtime", "invalid function runtime %q (must match ^[a-z][a-z0-9_-]{0,63}$)", at.Function.Runtime)
-	}
 	if hasFn {
+		if problem := runtimeNameProblem(at.Function.Runtime); problem != "" {
+			c.errf("AT001", fieldPos(f, n, "function"), p+".function.runtime", "%s", problem)
+		}
 		for _, wh := range at.Function.Webhooks {
 			if c.out.Webhooks[wh] == nil {
 				c.errf("AT007", fieldPos(f, n, "function"), p+".function.webhooks", "unknown webhook %q%s", wh, didYouMean(wh, keys(c.out.Webhooks)))

@@ -93,7 +93,7 @@ func (r *scopedReader) visible(ctx context.Context, o *objstore.Object) (bool, e
 	if ot.Authz == nil {
 		return true, nil
 	}
-	return r.e.allowed(ctx, r.actor, "viewer", ot.Authz.FGAType+":"+o.Ref.PK)
+	return r.e.allowed(ctx, r.actor, "viewer", authz.ObjectName(ctx, ot.Authz.FGAType, o.Ref.PK))
 }
 
 func (r *scopedReader) redactCopy(ctx context.Context, o *objstore.Object) *objstore.Object {
@@ -183,7 +183,7 @@ func (e *Engine) redactObjectForActor(ctx context.Context, ont *spec.CompiledOnt
 			if extraAllowed == nil {
 				extraAllowed = map[string]bool{}
 			}
-			if ok, err := e.allowed(ctx, actor, p.VisibleToRelation, ot.Authz.FGAType+":"+o.Ref.PK); err == nil && ok {
+			if ok, err := e.allowed(ctx, actor, p.VisibleToRelation, authz.ObjectName(ctx, ot.Authz.FGAType, o.Ref.PK)); err == nil && ok {
 				extraAllowed[p.APIName] = true
 			}
 		}

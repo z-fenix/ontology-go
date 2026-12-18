@@ -396,8 +396,12 @@ func (h *Handler) extractMediaDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var rawBytes []byte
-	if content, cerr := h.Service.Media.GetDocumentContent(ctx, ont, doc.ID, c.Markings); cerr == nil && content != nil {
+	switch content, cerr := h.Service.Media.GetDocumentContent(ctx, ont, doc.ID, c.Markings); {
+	case cerr == nil && content != nil:
 		rawBytes = content.Data
+	case cerr != nil && apperr.As(cerr).HTTPStatus != http.StatusNotFound:
+		httpx.WriteError(w, r, cerr)
+		return
 	}
 
 	visionExec := h.Service.Vision

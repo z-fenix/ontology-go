@@ -22,17 +22,18 @@ serviceAccount:
   name: ""
   annotations: {}
 
-# Name of an existing Secret whose keys are loaded as environment variables into every pod.
-# Required:
+# Name of an existing Secret with the credentials below, one key per environment variable. A pod gets only the
+# keys listed under components.<name>.secretKeys and extraSecretKeys; a listed key that the Secret does not have
+# is left unset. Required:
 #   ONTO_DB_DSN              PostgreSQL DSN of the migrations and the services
 #   ONTO_IAM_MASTER_KEY      32 bytes (hex or base64) that encrypt IAM signing keys and client secrets
 #   ONTO_IAM_SERVICE_TOKEN   at least 32 random characters; every service shows it to IAM to learn about
 #                            revoked tokens and refuses to start without it
 # First installation, until somebody has signed in (then remove both):
 #   ONTO_IAM_BOOTSTRAP_ADMIN, ONTO_IAM_BOOTSTRAP_ADMIN_PASSWORD
-# Depending on what you use: ONTO_OMS_TOKEN, ONTO_FGA_STORE_ID, ONTO_MCP_CONFIRM_SECRET, ONTO_AGENT_MCP_TOKENS,
-# ONTO_SECRETS_MASTER_KEY, ONTO_FUNCTION_RUNTIME_TOKEN, ONTO_S3_ACCESS_KEY, ONTO_S3_SECRET_KEY,
-# ONTO_EMBEDDING_API_KEY, ONTO_LLM_API_KEY, VAULT_TOKEN, ONTO_SOURCE_<CONNECTOR>_DSN.
+# Depending on what you use: the other keys listed under components.<name>.secretKeys, and
+#   ONTO_SOURCE_<CONNECTOR>_DSN and other names that only you know, which a component gets after you add them to
+#   its extraSecretKeys.
 secrets:
   existingSecret: ""
 
@@ -54,8 +55,11 @@ security:
   iamPublicUrl: ""
   # Browser URL of the console, registered as its OAuth redirect together with the first administrator.
   consoleUrl: ""
-  # Groups that may publish and activate ontology versions, install packages and change runtimes, secrets and
-  # the egress policy.
+  # Addresses (CIDR) of the reverse proxies in front of iam, such as the pods of the ingress controller and of the
+  # web frontends. Only these may name the client in X-Forwarded-For; empty: the audit log shows the proxy.
+  trustedProxies: []
+  # Groups that administer the ontologies: publishing and activating versions, packages, runtimes, projects,
+  # pipelines, write-back, health alerts, the egress policy, secrets, and reading quarantined or rejected rows.
   ontologyOwnerGroups: ["sys_admin", "platform_admin"]
 
 # S3-compatible attachment & artifact storage (RustFS, MinIO, or AWS S3).
@@ -149,6 +153,12 @@ networkPolicy:
   enabled: false
 
 # One Deployment (and Service) per Go backend component. port: 0 means no API port (metrics only).
+# secretKeys: the keys of secrets.existingSecret that the component reads.
+# extraSecretKeys: more keys of that Secret for this component, for example
+#   - ONTO_SOURCE_<CONNECTOR>_DSN, connector name in upper case: indexer (synchronization), query (virtual object
+#     types), automate and oms (write-back);
+#   - variables that env:// references in webhooks name: action-api, action-worker, automate, oms.
+# For a value from another Secret or under another key, use env with valueFrom; env and extraEnv win over both lists.
 components:
   iam:
     enabled: true
@@ -161,6 +171,18 @@ components:
       limits: { memory: 512Mi }
     autoscaling: { enabled: false, minReplicas: 2, maxReplicas: 6, targetCPUUtilizationPercentage: 75 }
     pdb: { enabled: true, minAvailable: 1 }
+    secretKeys:
+      - ONTO_DB_DSN
+      - ONTO_IAM_MASTER_KEY
+      - ONTO_IAM_SERVICE_TOKEN
+      - ONTO_IAM_BOOTSTRAP_ADMIN
+      - ONTO_IAM_BOOTSTRAP_ADMIN_PASSWORD
+      - ONTO_IAM_DEMO_PASSWORD
+      - ONTO_FGA_STORE_ID
+      - ONTO_FGA_MODEL_ID
+      - ONTO_FGA_STORES
+      - ONTO_FGA_TOKEN
+    extraSecretKeys: []
     env: []
 
   oms:
@@ -174,6 +196,17 @@ components:
       limits: { memory: 512Mi }
     autoscaling: { enabled: false, minReplicas: 2, maxReplicas: 4, targetCPUUtilizationPercentage: 75 }
     pdb: { enabled: true, minAvailable: 1 }
+    secretKeys:
+      - ONTO_DB_DSN
+      - ONTO_IAM_SERVICE_TOKEN
+      - ONTO_SECRETS_MASTER_KEY
+      - VAULT_ADDR
+      - VAULT_KV_MOUNT
+      - VAULT_NAMESPACE
+      - VAULT_TOKEN
+      - VAULT_ROLE_ID
+      - VAULT_SECRET_ID
+    extraSecretKeys: []
     env: []
 
   action-api:
@@ -189,6 +222,27 @@ components:
       limits: { memory: 1Gi }
     autoscaling: { enabled: true, minReplicas: 2, maxReplicas: 10, targetCPUUtilizationPercentage: 70 }
     pdb: { enabled: true, minAvailable: 1 }
+    secretKeys:
+      - ONTO_DB_DSN
+      - ONTO_IAM_SERVICE_TOKEN
+      - ONTO_OMS_TOKEN
+      - ONTO_FUNCTION_RUNTIME_TOKEN
+      - ONTO_FGA_STORE_ID
+      - ONTO_FGA_MODEL_ID
+      - ONTO_FGA_STORES
+      - ONTO_FGA_TOKEN
+      - ONTO_S3_ACCESS_KEY
+      - ONTO_S3_SECRET_KEY
+      - ONTO_S3_SESSION_TOKEN
+      - ONTO_TEXT_EXTRACTOR_API_KEY
+      - ONTO_SECRETS_MASTER_KEY
+      - VAULT_ADDR
+      - VAULT_KV_MOUNT
+      - VAULT_NAMESPACE
+      - VAULT_TOKEN
+      - VAULT_ROLE_ID
+      - VAULT_SECRET_ID
+    extraSecretKeys: []
     env: []
 
   action-worker:
@@ -202,6 +256,18 @@ components:
       limits: { memory: 1Gi }
     autoscaling: { enabled: false, minReplicas: 2, maxReplicas: 6, targetCPUUtilizationPercentage: 70 }
     pdb: { enabled: true, minAvailable: 1 }
+    secretKeys:
+      - ONTO_DB_DSN
+      - ONTO_OMS_TOKEN
+      - ONTO_NOTIFY_SECRET
+      - ONTO_SECRETS_MASTER_KEY
+      - VAULT_ADDR
+      - VAULT_KV_MOUNT
+      - VAULT_NAMESPACE
+      - VAULT_TOKEN
+      - VAULT_ROLE_ID
+      - VAULT_SECRET_ID
+    extraSecretKeys: []
     env: []
 
   query:
@@ -217,6 +283,34 @@ components:
       limits: { memory: 1Gi }
     autoscaling: { enabled: true, minReplicas: 2, maxReplicas: 10, targetCPUUtilizationPercentage: 70 }
     pdb: { enabled: true, minAvailable: 1 }
+    secretKeys:
+      - ONTO_DB_DSN
+      - ONTO_IAM_SERVICE_TOKEN
+      - ONTO_OMS_TOKEN
+      - ONTO_FUNCTION_RUNTIME_TOKEN
+      - ONTO_FGA_STORE_ID
+      - ONTO_FGA_MODEL_ID
+      - ONTO_FGA_STORES
+      - ONTO_FGA_TOKEN
+      - ONTO_S3_ACCESS_KEY
+      - ONTO_S3_SECRET_KEY
+      - ONTO_S3_SESSION_TOKEN
+      - ONTO_TEXT_EXTRACTOR_API_KEY
+      - ONTO_SEARCH_USERNAME
+      - ONTO_SEARCH_PASSWORD
+      - ONTO_EMBEDDER_API_KEY
+      - ONTO_EMBEDDING_API_KEY
+      - ONTO_VISION_API_KEY
+      - ONTO_OPENAI_API_KEY
+      - ONTO_ANTHROPIC_API_KEY
+      - ONTO_SECRETS_MASTER_KEY
+      - VAULT_ADDR
+      - VAULT_KV_MOUNT
+      - VAULT_NAMESPACE
+      - VAULT_TOKEN
+      - VAULT_ROLE_ID
+      - VAULT_SECRET_ID
+    extraSecretKeys: []
     env: []
 
   mcp:
@@ -230,6 +324,13 @@ components:
       limits: { memory: 256Mi }
     autoscaling: { enabled: false, minReplicas: 1, maxReplicas: 4, targetCPUUtilizationPercentage: 75 }
     pdb: { enabled: false, minAvailable: 1 }
+    secretKeys:
+      - ONTO_DB_DSN
+      - ONTO_IAM_SERVICE_TOKEN
+      - ONTO_OMS_TOKEN
+      - ONTO_MCP_CLIENT_SECRET
+      - ONTO_MCP_CONFIRM_SECRET
+    extraSecretKeys: []
     env: []
 
   # GraphQL API generated from the active ontology; resolvers forward caller credentials and org/marking headers.
@@ -244,6 +345,11 @@ components:
       limits: { memory: 512Mi }
     autoscaling: { enabled: false, minReplicas: 2, maxReplicas: 6, targetCPUUtilizationPercentage: 75 }
     pdb: { enabled: true, minAvailable: 1 }
+    secretKeys:
+      - ONTO_DB_DSN
+      - ONTO_IAM_SERVICE_TOKEN
+      - ONTO_OMS_TOKEN
+    extraSecretKeys: []
     env: []
 
   # Companion BFF for Enterprise Workbench (Excel reconciliation, questionnaire parsing, exports).
@@ -258,6 +364,15 @@ components:
       limits: { memory: 512Mi }
     autoscaling: { enabled: false, minReplicas: 1, maxReplicas: 4, targetCPUUtilizationPercentage: 75 }
     pdb: { enabled: false, minAvailable: 1 }
+    secretKeys:
+      - ONTO_DB_DSN
+      - ONTO_IAM_SERVICE_TOKEN
+      - ONTO_ASSISTANT_LLM_API_KEY
+      - ONTO_FGA_STORE_ID
+      - ONTO_FGA_MODEL_ID
+      - ONTO_FGA_STORES
+      - ONTO_FGA_TOKEN
+    extraSecretKeys: []
     env: []
 
   # Governed AIP Agent Runtime (persistent sessions, CoW Scenario staging, SSE replay, Markings propagation).
@@ -272,6 +387,19 @@ components:
       limits: { memory: 512Mi }
     autoscaling: { enabled: false, minReplicas: 1, maxReplicas: 4, targetCPUUtilizationPercentage: 75 }
     pdb: { enabled: false, minAvailable: 1 }
+    secretKeys:
+      - ONTO_DB_DSN
+      - ONTO_IAM_SERVICE_TOKEN
+      - ONTO_OMS_TOKEN
+      - ONTO_SECRETS_MASTER_KEY
+      - ONTO_AGENT_MCP_TOKENS
+      - ONTO_ANTHROPIC_API_KEY
+      - ANTHROPIC_API_KEY
+      - ONTO_OPENAI_API_KEY
+      - OPENAI_API_KEY
+      - ONTO_EMBEDDING_API_KEY
+      - ONTO_EMBEDDER_API_KEY
+    extraSecretKeys: []
     env: []
 
   # The indexer and fga-sync keep cursors in the database; run exactly one replica of each.
@@ -287,6 +415,17 @@ components:
       limits: { memory: 512Mi }
     autoscaling: { enabled: false }
     pdb: { enabled: false }
+    secretKeys:
+      - ONTO_DB_DSN
+      - ONTO_OMS_TOKEN
+      - ONTO_S3_ACCESS_KEY
+      - ONTO_S3_SECRET_KEY
+      - ONTO_S3_SESSION_TOKEN
+      - ONTO_TEXT_EXTRACTOR_API_KEY
+      - ONTO_SEARCH_USERNAME
+      - ONTO_SEARCH_PASSWORD
+      - ONTO_EMBEDDER_API_KEY
+    extraSecretKeys: []
     env: []
 
   fga-sync:
@@ -301,6 +440,14 @@ components:
       limits: { memory: 256Mi }
     autoscaling: { enabled: false }
     pdb: { enabled: false }
+    secretKeys:
+      - ONTO_DB_DSN
+      - ONTO_OMS_TOKEN
+      - ONTO_FGA_STORE_ID
+      - ONTO_FGA_MODEL_ID
+      - ONTO_FGA_STORES
+      - ONTO_FGA_TOKEN
+    extraSecretKeys: []
     env: []
 
   # Automations (leased virtual partitions in automate.partition_cursor + cron schedule ticks) and delivery to
@@ -317,6 +464,22 @@ components:
       limits: { memory: 256Mi }
     autoscaling: { enabled: false }
     pdb: { enabled: false }
+    secretKeys:
+      - ONTO_DB_DSN
+      - ONTO_OMS_TOKEN
+      - ONTO_FUNCTION_RUNTIME_TOKEN
+      - ONTO_FGA_STORE_ID
+      - ONTO_FGA_MODEL_ID
+      - ONTO_FGA_STORES
+      - ONTO_FGA_TOKEN
+      - ONTO_SECRETS_MASTER_KEY
+      - VAULT_ADDR
+      - VAULT_KV_MOUNT
+      - VAULT_NAMESPACE
+      - VAULT_TOKEN
+      - VAULT_ROLE_ID
+      - VAULT_SECRET_ID
+    extraSecretKeys: []
     env: []
 
 # Out-of-process pluggable function runtimes (Go domain runtimes, Python, TypeScript).

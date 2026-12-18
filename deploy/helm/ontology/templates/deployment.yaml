@@ -59,6 +59,24 @@ spec:
           args: {{ toJson . }}
           {{- end }}
           env:
+            {{- /* First in the list, so a name that is also set below keeps the value set there. */}}
+            {{- with $root.Values.secrets.existingSecret }}
+            {{- $secret := . }}
+            {{- $given := list }}
+            {{- range concat (default (list) $root.Values.extraEnv) (default (list) $c.env) }}
+            {{- $given = append $given .name }}
+            {{- end }}
+            {{- range concat (default (list) $c.secretKeys) (default (list) $c.extraSecretKeys) | uniq }}
+            {{- if not (has . $given) }}
+            - name: {{ . }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: {{ . }}
+                  optional: true
+            {{- end }}
+            {{- end }}
+            {{- end }}
             - name: ONTO_CONFIG
               value: /etc/ontology/config.yaml
             - name: ONTO_METRICS_ADDR
@@ -92,6 +110,10 @@ spec:
               value: {{ printf ":%v" $c.port | quote }}
             - name: ONTO_IAM_ISSUER
               value: {{ $iamPublic | quote }}
+            {{- with $root.Values.security.trustedProxies }}
+            - name: ONTO_IAM_TRUSTED_PROXIES
+              value: {{ join "," . | quote }}
+            {{- end }}
             {{- with $root.Values.security.consoleUrl }}
             - name: ONTO_IAM_CONSOLE_URL
               value: {{ . | quote }}
@@ -133,11 +155,6 @@ spec:
             {{- with $c.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
-          {{- with $root.Values.secrets.existingSecret }}
-          envFrom:
-            - secretRef:
-                name: {{ . }}
-          {{- end }}
           ports:
             {{- if $c.port }}
             - name: http

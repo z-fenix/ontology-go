@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/acme/ontology/internal/media"
+	"github.com/acme/ontology/internal/platform/httpx"
 )
 
 func (h *Handler) listDomainMemories(w http.ResponseWriter, r *http.Request, caller Caller) {
@@ -86,22 +87,10 @@ func (h *Handler) createDomainMemory(w http.ResponseWriter, r *http.Request, cal
 	if reqMode == "" {
 		reqMode = strings.TrimSpace(r.Header.Get(media.EmbeddingModeHeader))
 	}
-	if reqMode == "" {
-		reqMode = media.EmbeddingModeDeterministic
-	}
-
-	var vec []float32
-	effMode := reqMode
-	if h.Runtime.Embedder != nil {
-		emb, m, err := h.Runtime.Embedder.Resolve(reqMode)
-		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"errorCode": "EMBEDDING_PROVIDER_NOT_CONFIGURED", "message": err.Error()})
-			return
-		}
-		effMode = m
-		if vs, eerr := emb.Embed(r.Context(), []string{in.Title + "\n" + in.Content}); eerr == nil && len(vs) > 0 {
-			vec = vs[0]
-		}
+	vec, err := h.Runtime.embed(r.Context(), reqMode, in.Title+"\n"+in.Content)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
 	}
 
 	saved, err := h.Runtime.DomainGov.UpsertDomainMemory(r.Context(), DomainMemory{
@@ -114,9 +103,9 @@ func (h *Handler) createDomainMemory(w http.ResponseWriter, r *http.Request, cal
 		Content:       in.Content,
 		Tags:          in.Tags,
 		Confidence:    in.Confidence,
-		EmbeddingMode: effMode,
+		EmbeddingMode: vec.Mode,
 		CreatedBy:     createdBy,
-	}, vec)
+	}, vec.Values)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "MEMORY_SAVE_FAILED", "message": err.Error()})
 		return
@@ -149,21 +138,12 @@ func (h *Handler) searchDomainMemories(w http.ResponseWriter, r *http.Request, c
 	if reqMode == "" {
 		reqMode = strings.TrimSpace(r.Header.Get(media.EmbeddingModeHeader))
 	}
-	if reqMode == "" {
-		reqMode = media.EmbeddingModeDeterministic
-	}
-	var qVec []float32
-	if h.Runtime.Embedder != nil {
-		emb, _, err := h.Runtime.Embedder.Resolve(reqMode)
-		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"errorCode": "EMBEDDING_PROVIDER_NOT_CONFIGURED", "message": err.Error()})
-			return
-		}
-		if vs, eerr := emb.Embed(r.Context(), []string{in.Query}); eerr == nil && len(vs) > 0 {
-			qVec = vs[0]
-		}
-	}
 	if writeDenied(w, caller.mayUse(in.Ontology), "") {
+		return
+	}
+	qVec, err := h.Runtime.embed(r.Context(), reqMode, in.Query)
+	if err != nil {
+		httpx.WriteError(w, r, err)
 		return
 	}
 	hits, err := h.Runtime.DomainGov.SearchDomainMemories(r.Context(), in.Ontology, in.Query, qVec, in.ObjectType, in.ObjectPK, in.TopK)
@@ -227,6 +207,15 @@ func (h *Handler) upsertPromptVersion(w http.ResponseWriter, r *http.Request, ca
 		return
 	}
 	if writeDenied(w, caller.mayUse(in.Ontology), "") {
+		return
+	}
+	declared, err := h.Runtime.declaresPromptVersion(r.Context(), in)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"errorCode": "OMS_UNAVAILABLE", "message": err.Error()})
+		return
+	}
+	if declared {
+		writeJSON(w, http.StatusConflict, map[string]any{"errorCode": "PROMPT_VERSION_DECLARED", "message": "versionTag " + in.VersionTag + " is the prompt declared in the ontology; choose another versionTag"})
 		return
 	}
 	in.CreatedBy = caller.ID
@@ -327,7 +316,7 @@ func (h *Handler) comparePromptVersions(w http.ResponseWriter, r *http.Request, 
 		}
 		verA = *p
 	} else {
-		verA = PromptVersion{VersionTag: "baseline-v1", Ontology: suite.Ontology, FunctionName: suite.TargetName}
+		verA = PromptVersion{VersionTag: DeclaredPromptVersion, Ontology: suite.Ontology, FunctionName: suite.TargetName}
 	}
 	if in.PromptB != nil {
 		verB = *in.PromptB
@@ -339,7 +328,11 @@ func (h *Handler) comparePromptVersions(w http.ResponseWriter, r *http.Request, 
 		}
 		verB = *p
 	} else {
-		verB = PromptVersion{VersionTag: "candidate-v2", Ontology: suite.Ontology, FunctionName: suite.TargetName}
+		verB = PromptVersion{VersionTag: DeclaredPromptVersion, Ontology: suite.Ontology, FunctionName: suite.TargetName}
+	}
+	if verA.VersionTag == DeclaredPromptVersion && verB.VersionTag == DeclaredPromptVersion {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "NOTHING_TO_COMPARE", "message": "both sides are the prompt declared in the ontology; choose a stored version for promptAId or promptBId"})
+		return
 	}
 
 	res, err := h.Runtime.ComparePromptVersions(r.Context(), caller, *suite, verA, verB, in.ProviderMode, in.Model)

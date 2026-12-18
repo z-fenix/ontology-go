@@ -1,6 +1,6 @@
 # 函数运行时（TypeScript / Python）
 
-动作类型可以用 `function: { runtime: go | typescript | python, ref: <名称> }` 实现。Go 函数编译进 Action Service；TypeScript 和 Python 函数跑在独立的运行时服务里，Action Service 通过 HTTP 调用。
+动作类型可以用 `function: { runtime: <运行时名>, ref: <名称> }` 实现。函数跑在独立的运行时服务里，Action Service 通过 HTTP 调用。运行时名可以是 `typescript`、`python`，也可以是自定义的名字，例如 `mro_fn`。Go 函数用 `pkg/functionsdk` 写成一个函数服务，再用自定义名字注册；`runtime: go` 没有对应的服务，编译时报错。
 
 | 运行时 | 目录 | 依赖 | 启动示例 |
 |---|---|---|---|

@@ -98,8 +98,8 @@ export interface ConsoleShellProps {
   compiled: CompiledOntology | null;
   scenarios: ScenarioMeta[];
   pendingApprovals: number;
-  healthyServiceCount?: number;
-  totalServiceCount?: number;
+  /** How many services answered the last health probe; null until there has been one. */
+  serviceHealth: { ok: number; total: number } | null;
   loading: boolean;
   onReload: () => void;
   onQuickSelectObjectType?: (otApiName: string) => void;
@@ -122,8 +122,7 @@ export function ConsoleShell({
   compiled,
   scenarios,
   pendingApprovals,
-  healthyServiceCount = 6,
-  totalServiceCount = 6,
+  serviceHealth,
   loading,
   onReload,
   onQuickSelectObjectType,
@@ -361,11 +360,11 @@ export function ConsoleShell({
                       {item.key === "platform-monitor" && (
                         <span className="ml-auto">
                           <Badge
-                            tone={healthyServiceCount === totalServiceCount ? "green" : "amber"}
+                            tone={!serviceHealth ? "neutral" : serviceHealth.ok === serviceHealth.total ? "green" : "amber"}
                             mono
                             className="px-1.5 py-0 text-[10.5px]"
                           >
-                            {healthyServiceCount}/{totalServiceCount}
+                            {serviceHealth ? `${serviceHealth.ok}/${serviceHealth.total}` : "—"}
                           </Badge>
                         </span>
                       )}

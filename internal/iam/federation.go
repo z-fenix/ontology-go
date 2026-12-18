@@ -17,10 +17,10 @@ import (
 
 // FederationStartURL builds an external OAuth2/OIDC authorization redirect URL with CSRF state.
 func (s *Service) FederationStartURL(ctx context.Context, providerID, callbackURL, returnTo string) (string, error) {
-	return s.federationStart(ctx, providerID, callbackURL, fedState{ReturnTo: returnTo})
+	return s.federationStart(ctx, providerID, callbackURL, FederationState{ReturnTo: returnTo})
 }
 
-func (s *Service) federationStart(ctx context.Context, providerID, callbackURL string, st fedState) (string, error) {
+func (s *Service) federationStart(ctx context.Context, providerID, callbackURL string, st FederationState) (string, error) {
 	idp, err := s.Store.GetIdentityProvider(ctx, providerID)
 	if err != nil {
 		return "", err
@@ -42,12 +42,6 @@ func (s *Service) federationStart(ctx context.Context, providerID, callbackURL s
 	if clientID == "" {
 		return "", errors.New("provider config missing clientId")
 	}
-	state := RandomToken(18)
-	s.fedMu.Lock()
-	st.ProviderID, st.ExpiresAt = idp.ID, time.Now().Add(10*time.Minute)
-	s.fedStates[state] = st
-	s.fedMu.Unlock()
-
 	scopes := cfgStrings(idp.Config, "scopes")
 	if len(scopes) == 0 {
 		scopes = []string{"openid", "profile", "email"}
@@ -56,12 +50,16 @@ func (s *Service) federationStart(ctx context.Context, providerID, callbackURL s
 	if err != nil {
 		return "", err
 	}
+	st.State, st.ProviderID, st.ExpiresAt = RandomToken(18), idp.ID, time.Now().UTC().Add(10*time.Minute)
+	if err := s.Store.CreateFederationState(ctx, &st); err != nil {
+		return "", err
+	}
 	q := u.Query()
 	q.Set("response_type", "code")
 	q.Set("client_id", clientID)
 	q.Set("redirect_uri", callbackURL)
 	q.Set("scope", strings.Join(scopes, " "))
-	q.Set("state", state)
+	q.Set("state", st.State)
 	if agentID := cfgString(idp.Config, "agentId"); agentID != "" {
 		q.Set("agentid", agentID)
 	}
@@ -73,14 +71,14 @@ func (s *Service) federationStart(ctx context.Context, providerID, callbackURL s
 // performs JIT user provisioning + group mapping if enabled, and returns the resolved IAM identity.
 // sessionID is the browser session of the request, if any; completing an account link requires it.
 func (s *Service) FederationCallback(ctx context.Context, providerID, code, state, callbackURL, sessionID, ip, ua string) (*ResolvedIdentity, string, error) {
-	s.fedMu.Lock()
-	st, ok := s.fedStates[state]
-	delete(s.fedStates, state)
-	s.fedMu.Unlock()
-	if !ok || time.Now().After(st.ExpiresAt) || (providerID != "" && st.ProviderID != providerID) {
+	st, err := s.Store.ConsumeFederationState(ctx, state)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, "", err
+	}
+	if err != nil || (providerID != "" && st.ProviderID != providerID) {
 		return nil, "", errors.New("invalid or expired federation state")
 	}
-	if st.LinkUserID != "" && (sessionID == "" || sessionID != st.LinkSession) {
+	if st.LinkUserID != "" && (sessionID == "" || SHA256Hex(sessionID) != st.LinkSession) {
 		return nil, "", errors.New("linking must be completed in the browser session that started it")
 	}
 	idp, err := s.Store.GetIdentityProvider(ctx, st.ProviderID)

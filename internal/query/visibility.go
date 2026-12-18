@@ -157,6 +157,31 @@ func (s *Service) visibilityFor(ctx context.Context, c Caller, ot *spec.ObjectTy
 	return visibility{strategy: VisibilityPushdown, set: set}
 }
 
+// restrict narrows a query on objects of typ to what the caller may view, as far as that can be said in SQL. none means
+// that the caller may view nothing.
+func (v visibility) restrict(typ string, q objstore.SearchQuery) (restricted objstore.SearchQuery, none bool) {
+	if v.strategy != VisibilityPushdown {
+		return q, false
+	}
+	if v.scope != nil {
+		if v.scope.None {
+			return q, true
+		}
+		q.Scope = v.scope
+		if extra, has := q.Vis[typ]; has {
+			merged := mergeTypeAccess(objstore.TypeAccess{Scope: v.scope}, extra)
+			q.Scope, q.RestrictPKs = merged.Scope, merged.PKs
+		}
+		return q, false
+	}
+	q.RestrictPKs = v.ids()
+	if extra, has := q.Vis[typ]; has {
+		merged := mergeTypeAccess(objstore.TypeAccess{PKs: q.RestrictPKs}, extra)
+		q.Scope, q.RestrictPKs = merged.Scope, merged.PKs
+	}
+	return q, q.RestrictPKs != nil && len(q.RestrictPKs) == 0
+}
+
 // ConsistencyHeader asks for read-your-writes after a permission change: the visible-set cache is
 // bypassed and OpenFGA is called with HIGHER_CONSISTENCY.
 const ConsistencyHeader = "X-Onto-Consistency"

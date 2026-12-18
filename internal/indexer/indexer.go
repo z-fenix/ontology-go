@@ -333,10 +333,10 @@ func (ix *Indexer) SyncLinkType(ctx context.Context, ont *spec.CompiledOntology,
 	if err != nil {
 		return res, err
 	}
-	from, to, err := q.ReadJoinPairs(ctx, lt.JoinTable)
+	rows, err := q.ReadLinks(ctx, linkPlanFor(lt))
 	if err == nil {
 		err = pgx.BeginFunc(ctx, ix.DB, func(tx pgx.Tx) error {
-			st, err := ix.Store.SyncLinkPairs(ctx, tx, lt, from, to, true)
+			st, err := ix.Store.SyncLinks(ctx, tx, lt, rows, true)
 			res.Stats = st
 			if err != nil {
 				return err

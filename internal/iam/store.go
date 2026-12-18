@@ -84,6 +84,10 @@ type Store interface {
 	GetDeviceCodeByUserCode(ctx context.Context, userCode string) (*DeviceCode, error)
 	UpdateDeviceCode(ctx context.Context, dc *DeviceCode) error
 
+	// Sign-ins at external identity providers. Consuming a state removes it; ErrNotFound if it is unknown or expired.
+	CreateFederationState(ctx context.Context, st *FederationState) error
+	ConsumeFederationState(ctx context.Context, state string) (*FederationState, error)
+
 	// Sessions & Refresh Tokens
 	CreateSession(ctx context.Context, s *Session) error
 	GetSession(ctx context.Context, id string) (*Session, error)
@@ -847,6 +851,34 @@ func (s *PGStore) ConsumeAuthCode(ctx context.Context, code string) (*AuthCode, 
 		return nil, ErrNotFound
 	}
 	return &ac, err
+}
+
+func (s *PGStore) CreateFederationState(ctx context.Context, st *FederationState) error {
+	// Abandoned sign-ins have no callback that would remove them.
+	if _, err := s.Pool.Exec(ctx, `DELETE FROM iam.federation_state WHERE expires_at <= now()`); err != nil {
+		return err
+	}
+	_, err := s.Pool.Exec(ctx, `
+		INSERT INTO iam.federation_state (state_hash, provider_id, return_to, link_user_id, link_session, expires_at)
+		VALUES ($1,$2,$3,$4,$5,$6)`,
+		SHA256Hex(st.State), st.ProviderID, st.ReturnTo, st.LinkUserID, st.LinkSession, st.ExpiresAt)
+	return err
+}
+
+func (s *PGStore) ConsumeFederationState(ctx context.Context, state string) (*FederationState, error) {
+	st := FederationState{State: state}
+	var live bool
+	err := s.Pool.QueryRow(ctx, `
+		DELETE FROM iam.federation_state WHERE state_hash=$1
+		RETURNING provider_id, return_to, link_user_id, link_session, expires_at, expires_at > now()`, SHA256Hex(state)).
+		Scan(&st.ProviderID, &st.ReturnTo, &st.LinkUserID, &st.LinkSession, &st.ExpiresAt, &live)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &st, nil
 }
 
 func (s *PGStore) CreateDeviceCode(ctx context.Context, dc *DeviceCode) error {

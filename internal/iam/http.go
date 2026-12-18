@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -38,6 +37,7 @@ func NewHandler(svc *Service) *Handler {
 // Routes builds the complete chi.Router for iam-service.
 func (h *Handler) Routes() http.Handler {
 	r := chi.NewRouter()
+	r.Use(h.behindTrustedProxies)
 	r.Use(localeMiddleware)
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "issuer": h.Svc.Issuer})
@@ -84,6 +84,7 @@ func (h *Handler) Routes() http.Handler {
 		// Runtime policy & PAT verification (consumed by platform microservices)
 		r.Get("/runtime-policy", h.requireService(h.handleRuntimePolicy))
 		r.Post("/verify-pat", h.requireService(h.handleVerifyPAT))
+		r.Post("/approval-token", h.requireService(h.handleApprovalToken))
 
 		// Authenticated user self-service & authorization evaluation
 		r.Get("/me", h.requireAuth(h.handleMe))
@@ -575,13 +576,19 @@ func (h *Handler) requireService(next http.HandlerFunc) http.HandlerFunc {
 			writeErr(w, http.StatusServiceUnavailable, "SERVICE_TOKEN_NOT_CONFIGURED", "set ONTO_IAM_SERVICE_TOKEN on iam-service and the services that use it")
 			return
 		}
-		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || subtle.ConstantTimeCompare([]byte(SHA256Hex(token)), []byte(SHA256Hex(h.Svc.ServiceToken))) != 1 {
+		if !h.fromPlatformService(r) {
 			writeErr(w, http.StatusUnauthorized, "SERVICE_CREDENTIAL_REQUIRED", "this endpoint is for platform services only")
 			return
 		}
 		next(w, r)
 	}
+}
+
+// fromPlatformService reports whether the request shows the service token.
+func (h *Handler) fromPlatformService(r *http.Request) bool {
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return ok && h.Svc.ServiceToken != "" &&
+		subtle.ConstantTimeCompare([]byte(SHA256Hex(token)), []byte(SHA256Hex(h.Svc.ServiceToken))) == 1
 }
 
 func (h *Handler) handleRuntimePolicy(w http.ResponseWriter, r *http.Request) {
@@ -1977,18 +1984,4 @@ func writeErr(w http.ResponseWriter, status int, code, msg string) {
 		msg = platformi18n.LocalizeError(lw.locale, code, msg)
 	}
 	writeJSON(w, status, map[string]any{"errorCode": code, "message": msg})
-}
-
-func clientIP(r *http.Request) string {
-	if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); fwd != "" {
-		if ip, _, ok := strings.Cut(fwd, ","); ok {
-			return strings.TrimSpace(ip)
-		}
-		return fwd
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
 }

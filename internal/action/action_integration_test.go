@@ -123,3 +123,32 @@ func TestIntegrationConcurrentIdempotency(t *testing.T) {
 		}
 	}
 }
+
+// Every service that applies actions on PostgreSQL can number new objects, also without setting CodeGen.
+func TestIntegrationNewObjectsGetABusinessCode(t *testing.T) {
+	ctx, _, e, _ := integrationEngine(t)
+	edits := []objstore.Edit{{Op: objstore.OpCreate, Ref: objstore.ObjectRef{Type: "WorkOrder", PK: "@auto"},
+		Changes: map[string]any{"workOrderId": "@auto", "summary": "inspection", "status": "OPEN", "tailNumber": "B-1234"}}}
+	if err := e.resolveAutoIDs(ctx, loadOntology(t), edits, false); err != nil {
+		t.Fatal(err)
+	}
+	if pk := edits[0].Ref.PK; pk == "" || pk == "@auto" || edits[0].Changes["workOrderId"] != pk {
+		t.Errorf("key = %q, workOrderId = %v; want one generated code", pk, edits[0].Changes["workOrderId"])
+	}
+}
+
+func TestIntegrationEditsWithoutAChangeAreCommitted(t *testing.T) {
+	ctx, _, e, store := integrationEngine(t)
+	ont, wo := loadOntology(t), objstore.ObjectRef{Type: "WorkOrder", PK: "WO-1"}
+	before, err := store.Get(ctx, ont, wo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Committer.Commit(ctx, &CommitInput{
+		Ontology: ont, ActionRID: "ri.action.same-value", ActionType: "assignLocal", Actor: user, Result: &ApplyResult{},
+		Edits:  []objstore.Edit{{Op: objstore.OpModify, Ref: wo, ExpectedVersion: before.Version, Changes: map[string]any{"priority": before.Props["priority"]}}},
+		Before: map[objstore.ObjectRef]map[string]any{wo: before.Props},
+	}); err != nil {
+		t.Fatalf("setting the value the object already has: %v", err)
+	}
+}

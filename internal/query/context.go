@@ -278,6 +278,7 @@ func (s *Service) ObjectsContext(ctx context.Context, c Caller, req ContextReque
 			}
 			page, lerr := s.Links(ctx, c, &ont.Version, item.view.Type, item.view.PK, nav, MaxContextPerLink)
 			if lerr != nil {
+				truncated = true // the rest of the context is still useful, but it is not complete
 				continue
 			}
 			// Sort neighbors deterministically by (Type, PK).

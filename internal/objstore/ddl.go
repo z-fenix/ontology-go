@@ -193,6 +193,7 @@ func createLinkTable(lt *spec.LinkType) ([]string, error) {
 		`"_source" TEXT NOT NULL CHECK ("_source" IN ('DATASOURCE','EDIT'))`,
 		`"_deleted" BOOLEAN NOT NULL DEFAULT false`,
 		`"_updated_at" TIMESTAMPTZ NOT NULL DEFAULT now()`,
+		`"_edited_props" JSONB NOT NULL DEFAULT '{}'::jsonb`,
 	}
 	for _, pn := range lt.PropertyOrder {
 		p := lt.Properties[pn]
@@ -233,6 +234,7 @@ func linkDDL(old, ont *spec.CompiledOntology) ([]string, error) {
 			stmts = append(stmts, ltStmts...)
 			// Ensure newly added edge properties are added to existing join tables cleanly.
 			t := tableIdent(LinkTableName(lt))
+			stmts = append(stmts, fmt.Sprintf(`ALTER TABLE %s ADD COLUMN IF NOT EXISTS "_edited_props" JSONB NOT NULL DEFAULT '{}'::jsonb`, t))
 			var prev *spec.LinkType
 			if old != nil {
 				prev = old.LinkTypes[name]

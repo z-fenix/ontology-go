@@ -7,10 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -153,30 +151,22 @@ func RecordRunHistory(ctx context.Context, pool *pgxpool.Pool, entry RunHistoryE
 	if pool == nil {
 		return nil
 	}
+	return tenant.WithTx(ctx, pool, func(tx pgx.Tx) error { return insertRunHistory(ctx, tx, entry) })
+}
+
+func insertRunHistory(ctx context.Context, tx pgx.Tx, entry RunHistoryEntry) error {
 	if entry.ID == "" {
 		entry.ID = newAutoID("arun")
 	}
-	orgID := tenant.OrgFrom(ctx)
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	if err := tenant.ApplyTx(ctx, tx); err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `
+	_, err := tx.Exec(ctx, `
 INSERT INTO automate.run_history
   (id, org_id, ontology, automation_name, trigger_kind, status, object_type, pk, action_type, action_rid, summary, error_message, causal_depth, duration_ms)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-		entry.ID, orgID, entry.Ontology, entry.AutomationName, entry.TriggerKind, entry.Status,
+		entry.ID, tenant.OrgFrom(ctx), entry.Ontology, entry.AutomationName, entry.TriggerKind, entry.Status,
 		entry.ObjectType, entry.PK, entry.ActionType, entry.ActionRID, entry.Summary, entry.ErrorMessage,
 		entry.CausalDepth, entry.DurationMs,
 	)
-	if err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return err
 }
 
 // ListRunHistory lists recent automation executions for the active tenant and ontology.
@@ -209,22 +199,39 @@ WHERE org_id = $1 AND ontology = $2
 ORDER BY executed_at DESC LIMIT $3`
 		args = []any{orgID, ontology, limit}
 	}
-	rows, err := pool.Query(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]RunHistoryEntry, 0)
-	for rows.Next() {
-		var e RunHistoryEntry
-		if err := rows.Scan(&e.ID, &e.Ontology, &e.AutomationName, &e.TriggerKind, &e.Status,
+	return tenantRows(ctx, pool, query, args, func(row pgx.CollectableRow) (e RunHistoryEntry, err error) {
+		err = row.Scan(&e.ID, &e.Ontology, &e.AutomationName, &e.TriggerKind, &e.Status,
 			&e.ObjectType, &e.PK, &e.ActionType, &e.ActionRID, &e.Summary, &e.ErrorMessage,
-			&e.CausalDepth, &e.DurationMs, &e.ExecutedAt); err != nil {
-			return nil, err
+			&e.CausalDepth, &e.DurationMs, &e.ExecutedAt)
+		return e, err
+	})
+}
+
+// tenantRows runs query for the tenant of ctx and returns its rows, never nil.
+func tenantRows[T any](ctx context.Context, pool *pgxpool.Pool, query string, args []any, scan pgx.RowToFunc[T]) ([]T, error) {
+	out := []T{}
+	err := tenant.WithReadTx(ctx, pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, query, args...)
+		if err != nil {
+			return err
 		}
-		out = append(out, e)
+		out, err = pgx.AppendRows(out, rows, scan)
+		return err
+	})
+	return out, err
+}
+
+func scanDeadLetter(row pgx.CollectableRow) (d DeadLetterEntry, err error) {
+	var raw []byte
+	if err := row.Scan(&d.ID, &d.Ontology, &d.AutomationName, &d.TriggerKind,
+		&d.ObjectType, &d.PK, &d.ActionType, &raw, &d.ErrorMessage,
+		&d.Attempts, &d.Status, &d.CreatedAt, &d.ReplayedAt); err != nil {
+		return d, err
 	}
-	return out, rows.Err()
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &d.RenderedParams)
+	}
+	return d, nil
 }
 
 // RecordDeadLetter inserts a failed automation action invocation into automate.dead_letter.
@@ -232,6 +239,14 @@ func RecordDeadLetter(ctx context.Context, pool *pgxpool.Pool, entry DeadLetterE
 	if pool == nil {
 		return &entry, nil
 	}
+	err := tenant.WithTx(ctx, pool, func(tx pgx.Tx) error { return insertDeadLetter(ctx, tx, &entry) })
+	if err != nil {
+		return nil, err
+	}
+	return &entry, nil
+}
+
+func insertDeadLetter(ctx context.Context, tx pgx.Tx, entry *DeadLetterEntry) error {
 	if entry.ID == "" {
 		entry.ID = newAutoID("adlq")
 	}
@@ -241,28 +256,18 @@ func RecordDeadLetter(ctx context.Context, pool *pgxpool.Pool, entry DeadLetterE
 	if entry.Attempts <= 0 {
 		entry.Attempts = 1
 	}
-	rawParams, _ := json.Marshal(entry.RenderedParams)
-	orgID := tenant.OrgFrom(ctx)
-	tx, err := pool.Begin(ctx)
+	rawParams, err := json.Marshal(entry.RenderedParams)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	if err := tenant.ApplyTx(ctx, tx); err != nil {
-		return nil, err
-	}
-	err = tx.QueryRow(ctx, `
+	return tx.QueryRow(ctx, `
 INSERT INTO automate.dead_letter
   (id, org_id, ontology, automation_name, trigger_kind, object_type, pk, action_type, rendered_params, error_message, attempts, status)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
 RETURNING created_at`,
-		entry.ID, orgID, entry.Ontology, entry.AutomationName, entry.TriggerKind,
+		entry.ID, tenant.OrgFrom(ctx), entry.Ontology, entry.AutomationName, entry.TriggerKind,
 		entry.ObjectType, entry.PK, entry.ActionType, rawParams, entry.ErrorMessage, entry.Attempts, entry.Status,
 	).Scan(&entry.CreatedAt)
-	if err != nil {
-		return nil, err
-	}
-	return &entry, tx.Commit(ctx)
 }
 
 // ListDeadLetters returns dead-letter entries for the active tenant and ontology.
@@ -295,48 +300,23 @@ WHERE org_id = $1 AND ontology = $2
 ORDER BY created_at DESC LIMIT $3`
 		args = []any{orgID, ontology, limit}
 	}
-	rows, err := pool.Query(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]DeadLetterEntry, 0)
-	for rows.Next() {
-		var d DeadLetterEntry
-		var raw []byte
-		if err := rows.Scan(&d.ID, &d.Ontology, &d.AutomationName, &d.TriggerKind,
-			&d.ObjectType, &d.PK, &d.ActionType, &raw, &d.ErrorMessage,
-			&d.Attempts, &d.Status, &d.CreatedAt, &d.ReplayedAt); err != nil {
-			return nil, err
-		}
-		if len(raw) > 0 {
-			_ = json.Unmarshal(raw, &d.RenderedParams)
-		}
-		out = append(out, d)
-	}
-	return out, rows.Err()
+	return tenantRows(ctx, pool, query, args, scanDeadLetter)
 }
 
 // GetDeadLetter loads one dead-letter entry by ID under tenant RLS.
 func GetDeadLetter(ctx context.Context, pool *pgxpool.Pool, ontology, id string) (*DeadLetterEntry, error) {
-	orgID := tenant.OrgFrom(ctx)
-	var d DeadLetterEntry
-	var raw []byte
-	err := pool.QueryRow(ctx, `
+	found, err := tenantRows(ctx, pool, `
 SELECT id, ontology, automation_name, trigger_kind, object_type, pk, action_type,
        rendered_params, error_message, attempts, status, created_at, replayed_at
 FROM automate.dead_letter
-WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ontology, id).
-		Scan(&d.ID, &d.Ontology, &d.AutomationName, &d.TriggerKind,
-			&d.ObjectType, &d.PK, &d.ActionType, &raw, &d.ErrorMessage,
-			&d.Attempts, &d.Status, &d.CreatedAt, &d.ReplayedAt)
+WHERE org_id = $1 AND ontology = $2 AND id = $3`, []any{tenant.OrgFrom(ctx), ontology, id}, scanDeadLetter)
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &d.RenderedParams)
+	if len(found) == 0 {
+		return nil, pgx.ErrNoRows
 	}
-	return &d, nil
+	return &found[0], nil
 }
 
 // UpdateDeadLetterStatus marks one DLQ entry REPLAYED, DISCARDED, or increments failed attempt.
@@ -449,14 +429,9 @@ func DryRunObjects(ctx context.Context, ont *spec.CompiledOntology, at *spec.Aut
 
 	case "OBJECT_SET":
 		tr := at.Trigger.ObjectSet
+		var set setEvaluation
 		for _, obj := range candidates {
-			res.EvaluatedCount++
-			ok, cerr := cc.eval(at.APIName, tr.Condition, obj.Props)
-			if cerr != nil {
-				return nil, cerr
-			}
-			if ok {
-				res.MatchedCount++
+			if set.add(cc, at, obj.Props) {
 				ev := Event{ObjectType: tr.ObjectType, PK: obj.Ref.PK, Op: "MODIFY", Object: obj.Props}
 				params, _ := renderParams(at.Action.Parameters, eventVars(ev))
 				if len(res.Matches) < 25 {
@@ -469,8 +444,12 @@ func DryRunObjects(ctx context.Context, ont *spec.CompiledOntology, at *spec.Aut
 				}
 			}
 		}
+		if err := set.check(); err != nil {
+			return nil, err
+		}
+		res.EvaluatedCount, res.MatchedCount = set.evaluated, set.matched
 		if tr.Mode == "THRESHOLD" && tr.ThresholdValue != nil {
-			res.WouldTrigger = CompareThreshold(float64(res.MatchedCount), tr.ThresholdOp, float64(*tr.ThresholdValue))
+			res.WouldTrigger = set.reached(tr)
 			res.Summary = fmt.Sprintf("ObjectSet size %d (threshold %s %d) -> trigger=%v",
 				res.MatchedCount, tr.ThresholdOp, *tr.ThresholdValue, res.WouldTrigger)
 		} else {
@@ -482,14 +461,15 @@ func DryRunObjects(ctx context.Context, ont *spec.CompiledOntology, at *spec.Aut
 
 	case "TIMESERIES":
 		tr := at.Trigger.TimeSeries
-		ot := ont.ObjectTypes[tr.ObjectType]
-		var prop *spec.Property
-		if ot != nil {
-			prop = ot.Properties[tr.Property]
-		}
+		series := SeriesReader{HTTP: httpClient}
+		unread, unreadErr := 0, error(nil)
 		for _, obj := range candidates {
 			res.EvaluatedCount++
-			val, hasVal, ferr := evaluateTimeSeriesMetric(ctx, ont, prop, obj, tr, httpClient)
+			val, hasVal, ferr := series.metric(ctx, ont, obj, tr)
+			if ferr != nil {
+				unread++
+				unreadErr = ferr
+			}
 			if ferr != nil || !hasVal {
 				continue
 			}
@@ -514,96 +494,12 @@ func DryRunObjects(ctx context.Context, ont *spec.CompiledOntology, at *spec.Aut
 		res.WouldTrigger = res.MatchedCount > 0
 		res.Summary = fmt.Sprintf("Evaluated %d %s series; %d breached %s(%s) %s %.2f",
 			res.EvaluatedCount, tr.ObjectType, res.MatchedCount, tr.Agg, tr.Property, tr.Op, tr.Threshold)
+		if unread > 0 {
+			res.Summary += fmt.Sprintf("; %d could not be read: %v", unread, unreadErr)
+		}
 		return res, nil
 	}
 	return res, errors.New("unsupported trigger kind")
-}
-
-func evaluateTimeSeriesMetric(ctx context.Context, ont *spec.CompiledOntology, prop *spec.Property, obj *objstore.Object, tr *spec.AutomationTimeSeriesTrigger, httpClient *http.Client) (float64, bool, error) {
-	if prop == nil || prop.TimeSeries == nil {
-		return 0, false, nil
-	}
-	rawRef := obj.Props[tr.Property]
-	refMap, ok := rawRef.(map[string]any)
-	if !ok {
-		return 0, false, nil
-	}
-	seriesID, _ := refMap["seriesId"].(string)
-	if seriesID == "" {
-		return 0, false, nil
-	}
-	conn, ok := ont.Connectors[prop.TimeSeries.Connector]
-	if !ok || strings.TrimSpace(conn.BaseURL) == "" {
-		return 0, false, nil
-	}
-	endpoint := prop.TimeSeries.Endpoint
-	if endpoint == "" {
-		endpoint = "/telemetry/points"
-	}
-	u := strings.TrimRight(conn.BaseURL, "/") + "/" + strings.TrimLeft(endpoint, "/")
-	q := url.Values{}
-	q.Set("seriesId", seriesID)
-	if tr.Interval != "" {
-		q.Set("interval", tr.Interval)
-	}
-	if tr.Agg != "" {
-		q.Set("agg", tr.Agg)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u+"?"+q.Encode(), nil)
-	if err != nil {
-		return 0, false, err
-	}
-	client := httpClient
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, false, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		return 0, false, fmt.Errorf("telemetry HTTP %d", resp.StatusCode)
-	}
-	rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	var parsed struct {
-		Points []struct {
-			Value float64 `json:"value"`
-		} `json:"points"`
-	}
-	if err := json.Unmarshal(rawBody, &parsed); err != nil || len(parsed.Points) == 0 {
-		return 0, false, err
-	}
-	vals := make([]float64, len(parsed.Points))
-	for i, pt := range parsed.Points {
-		vals[i] = pt.Value
-	}
-	switch strings.ToLower(tr.Agg) {
-	case "max":
-		mx := vals[0]
-		for _, v := range vals[1:] {
-			if v > mx {
-				mx = v
-			}
-		}
-		return mx, true, nil
-	case "min":
-		mn := vals[0]
-		for _, v := range vals[1:] {
-			if v < mn {
-				mn = v
-			}
-		}
-		return mn, true, nil
-	case "last":
-		return vals[len(vals)-1], true, nil
-	default: // avg
-		sum := 0.0
-		for _, v := range vals {
-			sum += v
-		}
-		return sum / float64(len(vals)), true, nil
-	}
 }
 
 func newAutoID(prefix string) string {

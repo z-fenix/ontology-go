@@ -139,6 +139,10 @@ func allocateOrDraftCode(ctx context.Context, tx pgx.Tx, ont *spec.CompiledOntol
 // Inside Copy-on-Write scenarios, codeRule fields receive non-consuming "SIM-..." placeholders
 // that are atomically promoted to formal sequential codes upon scenario commit.
 func (e *Engine) resolveAutoIDs(ctx context.Context, ont *spec.CompiledOntology, edits []objstore.Edit, inScenario bool) error {
+	codes := e.CodeGen
+	if pg, ok := e.Committer.(*PGCommitter); ok && codes == nil {
+		codes = pg.CodeGen
+	}
 	aliases := map[string]string{}
 
 	for i := range edits {
@@ -181,7 +185,7 @@ func (e *Engine) resolveAutoIDs(ctx context.Context, ont *spec.CompiledOntology,
 					generatedVal = generatedPK
 				}
 			case spec.PKCodeRule:
-				code, err := allocateOrDraftCode(ctx, nil, ont, e.CodeGen, ot.PrimaryKeyStrategy.CodeRule, ed.Changes, inScenario, ot.APIName)
+				code, err := allocateOrDraftCode(ctx, nil, ont, codes, ot.PrimaryKeyStrategy.CodeRule, ed.Changes, inScenario, ot.APIName)
 				if err != nil {
 					return err
 				}
@@ -209,7 +213,7 @@ func (e *Engine) resolveAutoIDs(ctx context.Context, ont *spec.CompiledOntology,
 			if !isAutoValue(ed.Changes[propName]) {
 				continue
 			}
-			code, err := allocateOrDraftCode(ctx, nil, ont, e.CodeGen, prop.CodeRule, ed.Changes, inScenario, propName)
+			code, err := allocateOrDraftCode(ctx, nil, ont, codes, prop.CodeRule, ed.Changes, inScenario, propName)
 			if err != nil {
 				return err
 			}

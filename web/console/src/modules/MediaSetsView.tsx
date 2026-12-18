@@ -83,7 +83,7 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
   const [bindObjectType, setBindObjectType] = useState("");
   const [bindObjectPk, setBindObjectPk] = useState("");
   const [docMarkings, setDocMarkings] = useState("");
-  const [ingestEmbeddingMode, setIngestEmbeddingMode] = useState<"live" | "deterministic">("deterministic");
+  const [ingestEmbeddingMode, setIngestEmbeddingMode] = useState<"live" | "deterministic">("live");
   const [ingesting, setIngesting] = useState(false);
   const [ingestErr, setIngestErr] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -96,7 +96,7 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
   // PgVector RAG Search Playground
   const [ragQuery, setRagQuery] = useState("");
   const [ragMode, setRagMode] = useState<"hybrid" | "semantic" | "keyword">("hybrid");
-  const [ragEmbMode, setRagEmbMode] = useState<"live" | "deterministic">("deterministic");
+  const [ragEmbMode, setRagEmbMode] = useState<"live" | "deterministic">("live");
   const [ragScopeAll, setRagScopeAll] = useState(true);
   const [ragLoading, setRagLoading] = useState(false);
   const [ragErr, setRagErr] = useState("");

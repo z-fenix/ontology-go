@@ -105,10 +105,12 @@ func TestIntegrationVectorBackfillIgnoresTheCaller(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.PgVector = search.NewPgVectorSink(pool, 0)
-	if err := s.ensurePgVectorIndexed(callerCtx(ctx, tailOne), ont, ont.ObjectTypes["WorkOrder"], search.FakeEmbedder{Dim: search.DefaultPgVectorDim}, "deterministic"); err != nil {
-		t.Fatal(err)
+	ix := search.PgVectorIndex{Ontology: ont.APIName, ObjectType: "WorkOrder", Mode: "deterministic"}
+	if complete, err := s.updateSearchIndex(callerCtx(ctx, tailOne), ont, ix, search.FakeEmbedder{Dim: search.DefaultPgVectorDim}); err != nil || !complete {
+		t.Fatal(complete, err)
 	}
-	if n, err := s.PgVector.CountIndexed(ctx, ont.APIName, "WorkOrder"); err != nil || n != 30 {
-		t.Errorf("indexed %d of 30 work orders, %v", n, err)
+	var indexed int
+	if err := testPool(t).QueryRow(ctx, `SELECT count(*) FROM obj_vector.object_embedding WHERE object_type = 'WorkOrder' AND embedding_mode = $1`, ix.Mode).Scan(&indexed); err != nil || indexed != 30 {
+		t.Errorf("indexed %d of 30 work orders, %v", indexed, err)
 	}
 }

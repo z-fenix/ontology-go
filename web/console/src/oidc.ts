@@ -2,6 +2,7 @@
 
 import { getCurrentLocale } from "./i18n";
 
+export const OIDC_CLIENT_ID = "ontology-console";
 export const IAM_API_BASE = import.meta.env.VITE_IAM_URL || "/iam";
 export const IAM_PUBLIC_URL = (import.meta.env.VITE_IAM_PUBLIC_URL || "http://127.0.0.1:8087").replace(/\/+$/, "");
 
