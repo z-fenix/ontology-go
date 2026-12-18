@@ -28,7 +28,7 @@ export function startBackend(routes: Record<string, Handler>) {
       method: init.method ?? "GET",
       path: url.pathname,
       headers: new Headers(init.headers),
-      body: typeof raw === "string" ? JSON.parse(raw) : raw,
+      body: typeof raw === "string" && /^[[{]/.test(raw) ? JSON.parse(raw) : raw,
     };
     requests.push(req);
     const handler = routes[`${req.method} ${req.path}`];

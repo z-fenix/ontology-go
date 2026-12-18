@@ -110,6 +110,7 @@ export const enUS = {
     clearance_RESTRICTED: "Restricted",
   },
   auth: {
+    sessionEnded: "Your sign-in has ended. Please sign in again.",
     signInTitle: "Ontology Digital Platform Console",
     signInSubtitle: "Sign in via built-in Unified IAM (OIDC PKCE S256) to receive live OpenFGA fine-grained authorization and sensitivity clearance.",
     signInButton: "Sign In with Unified SSO",
