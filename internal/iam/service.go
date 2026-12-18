@@ -20,14 +20,16 @@ import (
 // Service orchestrates identity management, OIDC/OAuth2 token issuance, MFA,
 // dynamic clearances, real-time revocation, federation, and pure-OpenFGA synchronization.
 type Service struct {
-	Store       Store
-	Compliance  ComplianceStore
-	Box         *SecretBox
-	FGA         *FGABridge
-	Issuer      string // e.g. http://127.0.0.1:8087
-	Audiences   []string
-	HTTP        *http.Client
-	DemoEnabled bool // deployment switch for demo quick-login; the organization must enable it too
+	Store      Store
+	Compliance ComplianceStore
+	Box        *SecretBox
+	FGA        *FGABridge
+	Issuer     string // e.g. http://127.0.0.1:8087
+	Audiences  []string
+	HTTP       *http.Client
+	// ServiceToken authenticates platform services on the policy endpoints. Empty keeps them closed.
+	ServiceToken string
+	DemoEnabled  bool // deployment switch for demo quick-login; the organization must enable it too
 
 	keyMu      sync.RWMutex
 	activeKey  *SigningKey

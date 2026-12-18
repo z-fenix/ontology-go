@@ -24,12 +24,15 @@ x-bootstrap-image: &bootstrap-image
 
 x-db-dsn: &db-dsn postgres://onto:onto@postgres:5432/ontology?sslmode=disable
 
+x-iam-service-token: &iam-service-token ${ONTO_IAM_SERVICE_TOKEN:-dev-only-iam-service-token-0123456789}
+
 x-oidc-env: &oidc-env
   ONTO_OIDC_ISSUER: http://127.0.0.1:${ONTO_IAM_PORT:-8087}
   ONTO_OIDC_JWKS_URL: http://iam-service:8087/.well-known/jwks.json
   ONTO_OIDC_AUDIENCE: ontology-platform,ontology-api,ontology-console,enterprise-workbench,supply-chain-app,mro-app,ontology-cli
   ONTO_OIDC_ALLOW_HTTP: "true"
   ONTO_IAM_URL: http://iam-service:8087
+  ONTO_IAM_SERVICE_TOKEN: *iam-service-token
   ONTO_STRICT_RLS: "${ONTO_STRICT_RLS:-true}"
   ONTO_SECRETS_MASTER_KEY: "${ONTO_SECRETS_MASTER_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
 
@@ -191,6 +194,7 @@ services:
       ONTO_IAM_ADDR: :8087
       ONTO_IAM_ISSUER: http://127.0.0.1:${ONTO_IAM_PORT:-8087}
       ONTO_IAM_MASTER_KEY: ${ONTO_IAM_MASTER_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      ONTO_IAM_SERVICE_TOKEN: *iam-service-token
       # Development only: publicly known demo accounts that anyone can use without a password.
       ONTO_IAM_DEMO_LOGIN: "true"
       ONTO_IAM_SEED_DEFAULTS: "true"
@@ -470,6 +474,7 @@ services:
       ONTO_OIDC_AUDIENCE: ontology-platform,ontology-api,http://127.0.0.1:${ONTO_MCP_PORT:-8083}
       ONTO_OIDC_ALLOW_HTTP: "true"
       ONTO_IAM_URL: http://iam-service:8087
+      ONTO_IAM_SERVICE_TOKEN: *iam-service-token
       ONTO_MCP_RESOURCE_URL: http://127.0.0.1:${ONTO_MCP_PORT:-8083}
       ONTO_MCP_AUDIENCE: ontology-platform
       ONTO_MCP_AUTHORIZATION_SERVERS: http://127.0.0.1:${ONTO_IAM_PORT:-8087}

@@ -94,6 +94,13 @@ func main() {
 		os.Exit(1)
 	}
 	svc.DemoEnabled = *demoLogin
+	svc.ServiceToken = strings.TrimSpace(os.Getenv("ONTO_IAM_SERVICE_TOKEN"))
+	if n := len(svc.ServiceToken); n == 0 {
+		slog.Error("ONTO_IAM_SERVICE_TOKEN is not set: platform services cannot read revocations and clearances and will refuse to start")
+	} else if n < 32 {
+		slog.Error("ONTO_IAM_SERVICE_TOKEN must have at least 32 characters")
+		os.Exit(1)
+	}
 
 	if svc.DemoEnabled {
 		slog.Warn("password-free demo login is enabled; anyone who can reach this service can sign in as any account of a demo organization")

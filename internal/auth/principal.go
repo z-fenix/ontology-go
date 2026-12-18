@@ -282,6 +282,8 @@ func HasAnyGroup(p Principal, groups []string) bool {
 //	ONTO_OIDC_AUDIENCE           comma-separated accepted audiences (required otherwise)
 //	ONTO_OIDC_GROUPS_CLAIM       default "groups"
 //	ONTO_OIDC_KIND_CLAIM         default "actor_kind"
+//	ONTO_IAM_URL                 built-in IAM; enables revocation, live clearances and PATs
+//	ONTO_IAM_SERVICE_TOKEN       credential for the IAM policy endpoints (required with ONTO_IAM_URL)
 //	ONTO_OIDC_ALLOW_HTTP=true    allow a plain-http issuer on a non-loopback host (development only)
 //
 // The boolean result reports development mode.
@@ -310,7 +312,11 @@ func FromEnvAudiences(ctx context.Context, audiences []string) (Authenticator, b
 	iamURL := strings.TrimSpace(os.Getenv("ONTO_IAM_URL"))
 	var policy *RuntimePolicy
 	if iamURL != "" {
-		policy = NewRuntimePolicy(ctx, iamURL, os.Getenv("ONTO_DB_DSN"))
+		serviceToken := strings.TrimSpace(os.Getenv("ONTO_IAM_SERVICE_TOKEN"))
+		if serviceToken == "" {
+			return nil, false, fmt.Errorf("ONTO_IAM_URL is set, so ONTO_IAM_SERVICE_TOKEN is required to read revocations and clearances; use the same value as iam-service")
+		}
+		policy = NewRuntimePolicy(ctx, iamURL, serviceToken, os.Getenv("ONTO_DB_DSN"))
 	}
 	reqOrg := os.Getenv("ONTO_OIDC_REQUIRE_ORG") == "true" || (iamURL != "" && os.Getenv("ONTO_OIDC_REQUIRE_ORG") != "false")
 	return &BearerAuthenticator{

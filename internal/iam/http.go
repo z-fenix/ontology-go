@@ -2,6 +2,7 @@ package iam
 
 import (
 	"context"
+	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -81,8 +82,8 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/oauth/consent", h.handleApproveConsent)
 
 		// Runtime policy & PAT verification (consumed by platform microservices)
-		r.Get("/runtime-policy", h.handleRuntimePolicy)
-		r.Post("/verify-pat", h.handleVerifyPAT)
+		r.Get("/runtime-policy", h.requireService(h.handleRuntimePolicy))
+		r.Post("/verify-pat", h.requireService(h.handleVerifyPAT))
 
 		// Authenticated user self-service & authorization evaluation
 		r.Get("/me", h.requireAuth(h.handleMe))
@@ -566,6 +567,23 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------- Runtime Policy & PAT Verification ----------
+
+// requireService admits platform services only. The endpoints behind it describe every account's clearances,
+// markings and revocations, which no user token may read.
+func (h *Handler) requireService(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if h.Svc.ServiceToken == "" {
+			writeErr(w, http.StatusServiceUnavailable, "SERVICE_TOKEN_NOT_CONFIGURED", "set ONTO_IAM_SERVICE_TOKEN on iam-service and the services that use it")
+			return
+		}
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || subtle.ConstantTimeCompare([]byte(SHA256Hex(token)), []byte(SHA256Hex(h.Svc.ServiceToken))) != 1 {
+			writeErr(w, http.StatusUnauthorized, "SERVICE_CREDENTIAL_REQUIRED", "this endpoint is for platform services only")
+			return
+		}
+		next(w, r)
+	}
+}
 
 func (h *Handler) handleRuntimePolicy(w http.ResponseWriter, r *http.Request) {
 	pol, err := h.Svc.RuntimePolicy(r.Context())
