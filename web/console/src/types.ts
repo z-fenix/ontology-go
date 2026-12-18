@@ -2067,7 +2067,7 @@ export interface AgentWorkflowNodeState {
   nodeId: string;
   kind: AgentWorkflowNodeKind;
   label: string;
-  status: "PENDING" | "RUNNING" | "WAITING_APPROVAL" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "REJECTED" | string;
+  status: "PENDING" | "RUNNING" | "WAITING_APPROVAL" | "WAITING_FOR_REQUESTER" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "REJECTED" | string;
   attempts: number;
   output?: unknown;
   error?: string;
@@ -2082,7 +2082,7 @@ export interface AgentWorkflowRun {
   workflowId: string;
   ontology: string;
   workflowName: string;
-  status: "RUNNING" | "WAITING_APPROVAL" | "SUCCEEDED" | "FAILED" | "CANCELLED" | string;
+  status: "RUNNING" | "WAITING_APPROVAL" | "WAITING_FOR_REQUESTER" | "SUCCEEDED" | "FAILED" | "CANCELLED" | string;
   providerMode: string;
   inputs: Record<string, unknown>;
   contextVars: Record<string, unknown>;
@@ -2092,6 +2092,8 @@ export interface AgentWorkflowRun {
   finalOutput?: Record<string, unknown>;
   errorMessage?: string;
   triggeredBy?: string;
+  /** The agent that started the run for triggeredBy, if any. */
+  startedVia?: string;
   resumedBy?: string;
   startedAt: string;
   updatedAt: string;

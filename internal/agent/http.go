@@ -73,6 +73,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/workflows/runs", h.requireAuth(h.listWorkflowRuns))
 		r.Get("/workflows/runs/{runId}", h.requireAuth(h.getWorkflowRun))
 		r.Post("/workflows/runs/{runId}/resume", h.requireAuth(h.resumeWorkflowRun))
+		r.Post("/workflows/runs/{runId}/continue", h.requireAuth(h.continueWorkflowRun))
 		r.Post("/workflows/runs/{runId}/retry-step", h.requireAuth(h.retryWorkflowStep))
 		r.Get("/workflows/{id}", h.requireAuth(h.getWorkflowDef))
 		r.Delete("/workflows/{id}", h.requireAuth(h.deleteWorkflowDef))

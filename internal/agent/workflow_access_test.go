@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -156,8 +158,8 @@ func TestApprovedWorkflowsRunWithCredentialsOfTheirStarter(t *testing.T) {
 		"expired":                     {expired, 200, `{"access_token":"fresh"}`, "Bearer fresh", "SUCCEEDED"},
 		"restarted":                   {"-", 200, `{"access_token":"fresh"}`, "Bearer fresh", "SUCCEEDED"},
 		"account disabled":            {expired, 403, `{"message":"disabled"}`, "", "FAILED"},
-		"identity service down":       {expired, 502, `{}`, "", "FAILED"},
-		"other identity provider":     {expired, 0, ``, "", "FAILED"},
+		"identity service down":       {expired, 502, `{}`, "", "WAITING_FOR_REQUESTER"},
+		"other identity provider":     {expired, 0, ``, "", "WAITING_FOR_REQUESTER"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rt, call, id, actors, _ := checkpointRun(t, "finance")
@@ -199,17 +201,83 @@ func TestApprovedWorkflowsRunWithCredentialsOfTheirStarter(t *testing.T) {
 			if tc.outcome == "SUCCEEDED" {
 				return
 			}
-			if msg, _ := out["errorMessage"].(string); !strings.Contains(msg, "REQUESTER_NEEDED: bob") {
-				t.Errorf("message = %q, want it to name who has to continue", msg)
+			step, _ := out["nodeStates"].(map[string]any)["exec"].(map[string]any)
+			msg, _ := out["errorMessage"].(string)
+			if !strings.Contains(msg, "bob") || step["status"] != tc.outcome {
+				t.Errorf("message = %q and step %v, want them to say who the run waits for", msg, step)
+			}
+			again := "/retry-step"
+			if tc.outcome == "WAITING_FOR_REQUESTER" {
+				again = "/continue"
+				if out["finishedAt"] != nil || step["attempts"] != 0.0 {
+					t.Errorf("a waiting run is finished at %v after %v attempts", out["finishedAt"], step["attempts"])
+				}
+				for who, want := range map[string]int{"bob": 1, "carol": 0} {
+					_, list := call(someone(who, "finance"), "GET", "/workflows/runs?mine=true&status=WAITING_FOR_REQUESTER", "")
+					if runs, _ := list["runs"].([]any); len(runs) != want {
+						t.Errorf("%d runs wait for %s, want %d", len(runs), who, want)
+					}
+				}
+				if status, _ := call(someone("carol", "finance"), "POST", "/workflows/runs/"+id+again, ""); status != 403 || len(*actors) != 0 {
+					t.Errorf("the approver continues: %d, want 403", status)
+				}
 			}
 			// Coming back, bob continues with credentials of their own.
-			if status, out := call(someone("bob"), "POST", "/workflows/runs/"+id+"/retry-step", `{}`); status != 200 || out["status"] != "SUCCEEDED" {
-				t.Errorf("retry = %d %v", status, out)
+			if status, out := call(someone("bob"), "POST", "/workflows/runs/"+id+again, `{}`); status != 200 || out["status"] != "SUCCEEDED" {
+				t.Errorf("%s = %d %v", again, status, out)
+			}
+			if status, out := call(someone("bob"), "POST", "/workflows/runs/"+id+"/continue", ""); status != 200 || out["status"] != "SUCCEEDED" {
+				t.Errorf("continuing once more = %d %v, want the finished run", status, out)
 			}
 			if got := strings.Join(*actors, ","); got != "bob" {
 				t.Errorf("the action ran as %q, want bob once", got)
 			}
 		})
+	}
+}
+
+// waitingRun is a checkpointRun of bob that carol has approved and that waits for bob.
+func waitingRun(t *testing.T) (rt *Runtime, call func(Caller, string, string, string) (int, map[string]any), runID string, actors *[]string) {
+	t.Helper()
+	rt, call, id, actors, _ := checkpointRun(t, "finance")
+	rt.RequesterTokens, rt.paused = &auth.RequesterTokens{}, nil
+	if _, out := call(someone("carol", "finance"), "POST", "/workflows/runs/"+id+"/resume", `{"decision":"APPROVE"}`); out["status"] != "WAITING_FOR_REQUESTER" {
+		t.Fatalf("run = %v, want it to wait for bob", out)
+	}
+	return rt, call, id, actors
+}
+
+func TestWaitingWorkflowGoesOnOnce(t *testing.T) {
+	_, call, id, actors := waitingRun(t)
+	var wg sync.WaitGroup
+	for range 5 { // pages that bob has open
+		wg.Go(func() {
+			if status, out := call(someone("bob"), "POST", "/workflows/runs/"+id+"/continue", ""); status != 200 {
+				t.Errorf("continue = %d %v", status, out)
+			}
+		})
+	}
+	wg.Wait()
+	if len(*actors) != 1 {
+		t.Errorf("the approved action ran %d times, want once", len(*actors))
+	}
+}
+
+func TestWaitingWorkflowEndsWhenItsDefinitionChanged(t *testing.T) {
+	rt, call, id, actors := waitingRun(t)
+	ctx := tenant.WithOrg(t.Context(), "default")
+	def, err := rt.Workflows.GetWorkflowDef(ctx, "release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	def.Nodes = slices.Clone(def.Nodes)
+	def.Nodes[2].Config.ActionType = "somethingElse"
+	if _, err := rt.Workflows.UpsertWorkflowDef(ctx, *def); err != nil {
+		t.Fatal(err)
+	}
+	status, out := call(someone("bob"), "POST", "/workflows/runs/"+id+"/continue", "")
+	if msg, _ := out["errorMessage"].(string); status != 200 || out["status"] != "FAILED" || !strings.Contains(msg, "definition changed") || len(*actors) != 0 {
+		t.Errorf("continue = %d %v, actions %v; want the run to fail", status, out, *actors)
 	}
 }
 

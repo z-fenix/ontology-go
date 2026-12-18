@@ -138,3 +138,42 @@ func TestIntegrationMemorySearchComparesVectorsOfOneEmbedder(t *testing.T) {
 		t.Errorf("after saving without a vector: %v, want nothing", got)
 	}
 }
+
+func TestIntegrationWaitingWorkflowRunIsClaimedOnce(t *testing.T) {
+	dsn := os.Getenv("ONTO_TEST_DSN")
+	if dsn == "" {
+		t.Skip("ONTO_TEST_DSN not set")
+	}
+	ctx := tenant.WithOrg(context.Background(), "default")
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	store := NewPGWorkflowStore(pool)
+	def, err := store.UpsertWorkflowDef(ctx, WorkflowDef{Ontology: "mro", APIName: "waitingRuns", DisplayName: "Waiting runs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.DeleteWorkflowDef(ctx, def.ID) })
+	for id, who := range map[string]string{"wfrun-bob": "bob", "wfrun-ann": "ann"} {
+		if _, err := store.CreateWorkflowRun(ctx, WorkflowRun{ID: id, WorkflowID: def.ID, Ontology: "mro", Status: waitingForRequester, TriggeredBy: who}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mine := WorkflowRunFilter{Ontology: "mro", Status: waitingForRequester, TriggeredBy: "bob"}
+	if runs, err := store.ListWorkflowRuns(ctx, mine, 0); err != nil || len(runs) != 1 || runs[0].ID != "wfrun-bob" {
+		t.Fatalf("runs waiting for bob = %+v, %v", runs, err)
+	}
+	if claimed, err := store.ClaimWorkflowRun(tenant.WithOrg(ctx, "org_other"), "wfrun-bob", waitingForRequester); err != nil || claimed {
+		t.Errorf("another organization claimed the run: %v, %v", claimed, err)
+	}
+	for i, want := range []bool{true, false} {
+		if claimed, err := store.ClaimWorkflowRun(ctx, "wfrun-bob", waitingForRequester); err != nil || claimed != want {
+			t.Errorf("claim %d = %v, %v, want %v", i+1, claimed, err, want)
+		}
+	}
+	if run, err := store.GetWorkflowRun(ctx, "wfrun-bob"); err != nil || run.Status != "RUNNING" {
+		t.Errorf("claimed run = %+v, %v", run, err)
+	}
+}

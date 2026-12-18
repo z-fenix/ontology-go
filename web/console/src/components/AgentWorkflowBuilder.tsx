@@ -30,6 +30,7 @@ import {
   deleteAgentWorkflow,
   listAgentWorkflowRuns,
   listAgentWorkflows,
+  continueAgentWorkflowRun,
   resumeAgentWorkflowRun,
   retryAgentWorkflowStep,
   runAgentWorkflow,
@@ -87,6 +88,9 @@ type WFRFData = {
   selected: boolean;
 };
 
+/** States in which a run, or a step of it, waits for somebody. */
+const WAITING = new Set(["WAITING_APPROVAL", "WAITING_FOR_REQUESTER"]);
+
 function WorkflowDAGNode({ data }: NodeProps<Node<WFRFData>>) {
   const { spec, state, selected } = data;
   const meta = WF_NODE_META[spec.kind] || WF_NODE_META.AGENT_STEP;
@@ -96,14 +100,14 @@ function WorkflowDAGNode({ data }: NodeProps<Node<WFRFData>>) {
       ? "green"
       : st === "FAILED" || st === "REJECTED"
         ? "red"
-        : st === "WAITING_APPROVAL"
+        : WAITING.has(st)
           ? "amber"
           : st === "RUNNING"
             ? "blue"
             : "neutral";
 
   const borderColor =
-    st === "WAITING_APPROVAL"
+    WAITING.has(st)
       ? "#ea580c"
       : st === "FAILED"
         ? "#dc2626"
@@ -303,11 +307,48 @@ export function AgentWorkflowBuilder({ ontology, session }: AgentWorkflowBuilder
     }
   }, [session, isEn, toast]);
 
+  const showRun = useCallback((run: AgentWorkflowRun) => {
+    setRuns((prev) => (prev.some((r) => r.id === run.id) ? prev.map((r) => (r.id === run.id ? run : r)) : [run, ...prev]));
+    setActiveRun((prev) => (prev?.id === run.id ? run : prev));
+  }, []);
+
+  const continueRun = useCallback(
+    async (waiting: AgentWorkflowRun) => {
+      setBusy("continue");
+      try {
+        const run = await continueAgentWorkflowRun(session, waiting.id);
+        showRun(run);
+        toast(
+          isEn ? `Approved workflow ${run.workflowName} went on: ${run.status}` : `已获批的工作流 ${run.workflowName} 已继续执行：${run.status}`,
+          { tone: run.status === "SUCCEEDED" ? "success" : WAITING.has(run.status) ? "warning" : "danger", detail: run.errorMessage },
+        );
+      } catch (e) {
+        toast(isEn ? "Could not continue the workflow" : "工作流继续执行失败", { tone: "danger", detail: (e as Error).message });
+      } finally {
+        setBusy("");
+      }
+    },
+    [session, isEn, toast, showRun],
+  );
+
+  // Approved runs of the user go on as soon as they are back. Those that an agent started for them had only the
+  // rights of the agent, so the user decides about these.
+  const continueOwnRuns = useCallback(async () => {
+    let waiting: AgentWorkflowRun[];
+    try {
+      waiting = await listAgentWorkflowRuns(session, { status: "WAITING_FOR_REQUESTER", mine: true, limit: 100 });
+    } catch {
+      return; // loadAll reports that the service does not answer
+    }
+    waiting.forEach(showRun);
+    for (const run of waiting) if (!run.startedVia) await continueRun(run);
+  }, [session, showRun, continueRun]);
+
   useEffect(() => {
     setActiveDef(buildApprovalWorkflowTemplate(ontology, isEn));
     setActiveRun(null);
-    void loadAll();
-  }, [ontology.apiName, isEn, loadAll]);
+    void loadAll().then(continueOwnRuns);
+  }, [ontology.apiName, isEn, loadAll, continueOwnRuns]);
 
   const selectedNode = useMemo(
     () => activeDef.nodes.find((n) => n.id === selectedNodeId) || null,
@@ -440,7 +481,7 @@ export function AgentWorkflowBuilder({ ontology, session }: AgentWorkflowBuilder
             : isEn
               ? `Workflow ended with ${run.status}`
               : `工作流执行状态：${run.status}`,
-        { tone: run.status === "SUCCEEDED" ? "success" : run.status === "WAITING_APPROVAL" ? "warning" : "danger" },
+        { tone: run.status === "SUCCEEDED" ? "success" : WAITING.has(run.status) ? "warning" : "danger" },
       );
     } catch (e) {
       toast(isEn ? "Workflow run failed" : "工作流执行失败", { tone: "danger", detail: (e as Error).message });
@@ -465,6 +506,10 @@ export function AgentWorkflowBuilder({ ontology, session }: AgentWorkflowBuilder
           ? isEn
             ? "Checkpoint approved & workflow resumed to SUCCEEDED"
             : "已批准审批断点并恢复执行完成（SUCCEEDED）"
+          : updated.status === "WAITING_FOR_REQUESTER"
+            ? isEn
+              ? `Approved; the workflow goes on when ${updated.triggeredBy} is back`
+              : `已批准，等 ${updated.triggeredBy} 回来后继续执行`
           : isEn
             ? `Workflow status: ${updated.status}`
             : `工作流状态已更新为 ${updated.status}`,
@@ -581,6 +626,37 @@ export function AgentWorkflowBuilder({ ontology, session }: AgentWorkflowBuilder
         </Callout>
       )}
 
+      {activeRun?.status === "WAITING_FOR_REQUESTER" && (
+        <Callout
+          tone="warning"
+          title={isEn ? `Waiting for ${activeRun.triggeredBy}, who started the run` : `等待发起人 ${activeRun.triggeredBy} 回来后继续`}
+        >
+          <div className="flex items-center gap-2 flex-wrap mt-1 text-[12.5px]" data-testid="wf-requester-banner">
+            <span className="flex-1 min-w-[220px]">
+              {activeRun.startedVia
+                ? isEn
+                  ? `The next step needs new credentials. ${activeRun.startedVia} started the run for ${activeRun.triggeredBy}; from here on it has all the rights of ${activeRun.triggeredBy}.`
+                  : `下一步需要新的登录凭据。本次运行由 ${activeRun.startedVia} 代 ${activeRun.triggeredBy} 发起，继续后将以 ${activeRun.triggeredBy} 的全部权限执行。`
+                : isEn
+                  ? "The next step needs new credentials. It goes on by itself when they open this page."
+                  : "下一步需要新的登录凭据。发起人打开本页面时会自动继续。"}
+            </span>
+            {activeRun.triggeredBy === session.actor && (
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<Play size={13} />}
+                loading={busy === "continue"}
+                onClick={() => void continueRun(activeRun)}
+                data-testid="wf-continue-btn"
+              >
+                {isEn ? "Continue as me" : "以我的身份继续"}
+              </Button>
+            )}
+          </div>
+        </Callout>
+      )}
+
       {/* Main 3-Column Builder Grid */}
       <div className="grid grid-cols-12 gap-3.5 items-stretch">
         {/* Left: Saved Workflows & Toolbox */}
@@ -589,7 +665,7 @@ export function AgentWorkflowBuilder({ ontology, session }: AgentWorkflowBuilder
             <CardHeader
               title={isEn ? `Workflows (${defs.length})` : `已保存工作流 (${defs.length})`}
               action={
-                <Button size="xs" icon={<RefreshCw size={11} />} onClick={() => void loadAll()}>
+                <Button size="xs" icon={<RefreshCw size={11} />} onClick={() => void loadAll().then(continueOwnRuns)}>
                   {isEn ? "Refresh" : "刷新"}
                 </Button>
               }
@@ -683,7 +759,7 @@ export function AgentWorkflowBuilder({ ontology, session }: AgentWorkflowBuilder
                       tone={
                         activeRun.status === "SUCCEEDED"
                           ? "green"
-                          : activeRun.status === "WAITING_APPROVAL"
+                          : WAITING.has(activeRun.status)
                             ? "amber"
                             : activeRun.status === "FAILED"
                               ? "red"
@@ -897,7 +973,7 @@ export function AgentWorkflowBuilder({ ontology, session }: AgentWorkflowBuilder
                   <td className="px-3 py-2 font-mono">{r.id}</td>
                   <td className="px-3 py-2 font-medium">{r.workflowName}</td>
                   <td className="px-3 py-2">
-                    <Badge tone={r.status === "SUCCEEDED" ? "green" : r.status === "WAITING_APPROVAL" ? "amber" : r.status === "FAILED" ? "red" : "neutral"}>
+                    <Badge tone={r.status === "SUCCEEDED" ? "green" : WAITING.has(r.status) ? "amber" : r.status === "FAILED" ? "red" : "neutral"}>
                       {r.status}
                     </Badge>
                   </td>
