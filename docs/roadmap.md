@@ -140,7 +140,7 @@
 
 ## 四、 已确认缺陷
 
-> 全部五类都已修复或得出结论。第 2 至 5 类随 [PR #2](https://github.com/z-fenix/ontology-go/pull/2) 合并（`0273682`），CI 全部通过。修复中新发现的问题见第 6 类。
+> 第 1 至 6 类都已修复或得出结论。第 2 至 5 类随 [PR #2](https://github.com/z-fenix/ontology-go/pull/2) 合并（`0273682`），CI 全部通过。已知但尚未修复的问题见第 7 类。
 
 ### 1. 安全、审批与部署：已修复（2026-12-18）
 
@@ -227,25 +227,33 @@
 | 场景覆盖层可能丢失对象级密级标记（`internal/objstore/scenario.go`） | **属实，已修复。** 无权的人能在场景里读到带标记的对象，提交后标记也会丢失；现在标记随场景保存并参与检查 |
 | 审批等待较久后，远程函数可能因没有用户令牌而无法回调查询 | **属实，已修复。** 执行时由内置 IAM 为申请人签发短期令牌；使用外部身份提供方时，等申请人回来执行 |
 
-### 6. 修复中新发现的问题
+### 6. 修复中新发现的问题：已修复（2026-12-18）
 
-其中三项已一并修复，其余未修复。
+| 已修复的问题 | 现在的做法 |
+| :--- | :--- |
+| 控制台只在实时视图里自动换新令牌，其他页面在令牌过期（15 分钟）后要重新加载 | 所有请求在过期前自动续期，被拒绝时续期并重发一次；多个标签页共用一次续期；登录结束时回到登录页 |
+| 提示词版本的温度参数没有传给模型 | 支持温度的模型按设置生效；Claude 4.7 及以后的模型不支持，运行结果与界面注明“未使用”；温度可以不填 |
+| 工作流获批后继续执行时，只使用当初保存的凭据 | 由内置 IAM 为发起人签发短期令牌；由智能体发起的仍只有该智能体的权限 |
+| 管道水位只认更大的值；后来写入、水位值相同的行不会被读到 | 记录水位值上已处理的行，只补读新行 |
+| 管道写入配有数据源的对象类型时，索引器的全量同步会把这些对象当作源里已删除 | 全量同步只删除来自数据源的对象 |
+| 长时间运行的管道会推迟自动化与回写，直到事务结束 | 变更事件在提交前才写入 `edits.outbox` |
+| 健康报告中的示例主键、运行状态中的错误文本，非管理员仍可查看 | 只返回给本体管理员，其他人只看到状态 |
+| `internal/search` 的两个集成测试一直失败，且不在 CI 中 | 失败原因是测试用的本体写法过期，检索代码没有问题；测试已修正并加入 CI |
+| 多组织（实验性）：`fga-sync` 只为默认组织生成元组；服务账号受行级隔离约束时，动作历史、审计、写回工作流与清扫的部分查询查不到其他组织的数据 | 每个数据库连接都带上当前组织；`fga-sync` 与清扫对每个组织分别运行，写回工作流携带组织 |
+| 自动化调用需要审批的动作时返回 501，不会提交审批申请 | 提交审批申请，执行记为 `PENDING_APPROVAL`，重复投递不重复申请 |
+| 自动化触发的动作不能生成业务编号，也不能调用函数声明的 webhook | 可以生成与调用 |
+| 动作把属性设为原来的值时，写历史失败，整个动作回滚 | 正常提交 |
+| 服务账号受行级隔离约束时，对象查找与幂等查询查不到其他组织的数据；管道丢掉时间的小数秒和长小数的尾数，并写错 UUID 主键 | 查询带上组织；数值与主键原样写入 |
+
+### 7. 尚未修复
 
 | 问题 | 影响 | 归属 |
 | :--- | :--- | :--- |
-| 控制台只在实时视图里自动换新令牌，其他页面在令牌过期（15 分钟）后要重新加载 | 使用体验 | 门槛二 |
-| 提示词版本的温度参数没有传给模型 | 设置无效 | 门槛三 |
-| 工作流获批后继续执行时，只使用当初保存的凭据 | 等待较久时可能失败 | 门槛三（改由 Temporal 执行时解决） |
-| 管道水位只认更大的值；后来写入、水位值相同的行不会被读到 | 水位列不严格递增时漏数据 | 门槛三（数据集版本） |
-| 管道写入配有数据源的对象类型时，索引器的全量同步会把这些对象当作源里已删除；超过半数时被防误删保护拦下，否则会被软删除 | 管道写入的对象可能消失；目前管道应写入没有数据源的类型 | 门槛三（多数据源对象） |
-| 长时间运行的管道会推迟自动化与回写，直到事务结束 | 延迟 | 门槛三（独立进程） |
-| 健康报告中的示例主键、运行状态中的错误文本，非管理员仍可查看 | 可能泄露少量数据 | 门槛二 |
-| `internal/search` 的 `TestIntegrationSinkSyncAndDelete` 与 `TestIntegrationSinkSkipsDisabledType` 一直失败，且不在 CI 中 | OpenSearch 写入没有测试保护 | 门槛二 |
-| 多组织（实验性）：`fga-sync` 只为默认组织生成元组；服务账号受行级隔离约束时，动作历史、审计、写回工作流与清扫的部分查询查不到其他组织的数据 | 非默认组织功能不全 | 未排期 |
-| 自动化调用需要审批的动作时返回 501，不会提交审批申请 | 这类自动化不能用，但不会绕过审批 | 门槛三（随通知一起做） |
-| 自动化触发的动作不能生成业务编号，也不能调用函数声明的 webhook | 示例 `egtOverheatWatch` 触发后总是失败 | 已修复 |
-| 动作把属性设为原来的值时，写历史失败，整个动作回滚 | 动作报 500 | 已修复 |
-| 服务账号受行级隔离约束时，对象查找与幂等查询查不到其他组织的数据；管道丢掉时间的小数秒和长小数的尾数，并写错 UUID 主键 | 重复执行、数据不准 | 已修复 |
+| 管道不会读到水位值比已保存值更小的迟到行 | 要手动改小水位后重跑 | 门槛三（数据集版本） |
+| 同一对象由数据源和管道共同提供时，数据源映射的属性以数据源为准，删除也跟随数据源 | 还不是完整的多数据源对象 | 门槛三（多数据源对象） |
+| 使用外部身份提供方时，工作流获批后的步骤要由发起人登录后重试 | 等待发起人 | 门槛三（改由 Temporal 执行时解决） |
+| 三套示例前端（`mro-app`、`supply-chain-app`、`enterprise-workbench`）不自动续期令牌 | 令牌过期后要重新加载页面 | 门槛二 |
+| 索引器只为默认组织同步数据（多组织为实验性） | 非默认组织没有数据源同步 | 未排期 |
 
 ---
 
@@ -257,9 +265,9 @@
 
 | 交付项 | 验收标准 |
 | :--- | :--- |
-| 清零第四节第 1 至 5 类缺陷（2026-12-18 完成） | 每项都有回归测试，且在修复前的代码上会失败；待复核项得出结论 |
+| 清零第四节第 1 至 6 类缺陷（2026-12-18 完成） | 每项都有回归测试，且在修复前的代码上会失败；待复核项得出结论 |
 | 三个示例端到端可用 | 每个示例都有一条用例在 CI 中运行，覆盖数据接入、查询、动作、审批与写回；`enterprise-agent` 补齐视图、管道与评测 |
-| 测试覆盖补齐（`agent`、`tenant`、`writeback`、`iam`、`media`、`pipeline` 与控制台组件测试已于 2026-12-18 加入） | `pkgbundle` 与 `search` 进入 CI 集成测试；4 套前端都在 CI 构建；控制台关键流程有自动化测试 |
+| 测试覆盖补齐（`agent`、`tenant`、`writeback`、`iam`、`media`、`pipeline` 与控制台组件测试已于 2026-12-18 加入） | `pkgbundle` 进入 CI 集成测试（`search` 已于 2026-12-18 加入）；4 套前端都在 CI 构建；控制台关键流程有自动化测试 |
 | 文档与实际一致（已修正数据源、Kafka 与检索部分） | `README.md` 其余章节逐节核对，没有过期说明 |
 
 ### 门槛二：能交付运维
@@ -297,7 +305,7 @@
 | 管道范围 | 对齐功能，不对齐分布式规模 | Palantir 新建批处理管道默认就是单机引擎 |
 | 管道引擎 | DuckDB，独立进程 | 继续用业务库会拖慢在线业务；DataFusion 需要多维护一种语言 |
 | 数据集格式 | Apache Iceberg + PostgreSQL 目录 | 自带快照、回滚与分支，不必自创格式 |
-| 部署形态 | 每客户一套 | 索引器与 `fga-sync` 目前只处理默认租户 |
+| 部署形态 | 每客户一套 | 索引器目前只处理默认租户 |
 | 应用层重心 | 低代码 Workshop | 4 套前端并行维护成本高 |
 | 合规基线 | 等保三级 | 国内私有化交付常见的合规要求 |
 | 推进顺序 | 可信 → 可运维 → 对齐 | 在不可靠的功能上继续加能力，会放大返工 |
@@ -318,7 +326,7 @@
 
 | 里程碑 | 核心交付物 | 关键涉及模块 | 验收标志 | 复核结论 |
 | :--- | :--- | :--- | :--- | :--- |
-| **M1：底座闭环** | 1. `indexer -> edits.outbox` 统一变更流（含 `initialSync` 与 `before`）<br>2. `_edited_props` JSONB 属性级时间戳迁移与合并<br>3. `automate` 分片租约多副本、`previous`/`changed()`、`maxDepth=5` 防环<br>4. OpenSearch RRF 混合检索 + 发布期 Mapping 自动演进<br>5. TS/Py/Java SDK 与 GraphQL 补齐全文/语义检索、接口查询与强类型 `link.where` | `internal/objstore`<br>`internal/indexer`<br>`internal/automate`<br>`internal/search`<br>`internal/codegen`<br>`internal/graphqlgw` | 源表字段修改秒级触发 `fga-sync` 与边沿 Automate 规则；首次全量同步零误触发；互为因果的 Automate 规则在深度 5 准确熔断 | 成立。Kafka 丢数据与自动化只处理默认租户已修复。偏差：索引器与 `fga-sync` 只处理默认租户 |
+| **M1：底座闭环** | 1. `indexer -> edits.outbox` 统一变更流（含 `initialSync` 与 `before`）<br>2. `_edited_props` JSONB 属性级时间戳迁移与合并<br>3. `automate` 分片租约多副本、`previous`/`changed()`、`maxDepth=5` 防环<br>4. OpenSearch RRF 混合检索 + 发布期 Mapping 自动演进<br>5. TS/Py/Java SDK 与 GraphQL 补齐全文/语义检索、接口查询与强类型 `link.where` | `internal/objstore`<br>`internal/indexer`<br>`internal/automate`<br>`internal/search`<br>`internal/codegen`<br>`internal/graphqlgw` | 源表字段修改秒级触发 `fga-sync` 与边沿 Automate 规则；首次全量同步零误触发；互为因果的 Automate 规则在深度 5 准确熔断 | 成立。Kafka 丢数据与自动化只处理默认租户已修复。偏差：索引器只处理默认租户 |
 | **M2：语义与治理** | 1. 两阶段作用域 SQL 权限下推（突破 1 万行限制）<br>2. `visibleToRelation` 动态属性解锁 + 防侧信道校验<br>3. 零拷贝虚拟 `[Log]` 动作日志对象类型与关联<br>4. `ObjectSet` JSON AST（`searchAround` / 并交差）+ 24h TTL 句柄<br>5. 按调用者裁剪的 SQL `Derived Properties`<br>6. `sharedProperties` + `UNION ALL` 版 `Interfaces v2` | `internal/spec`<br>`internal/authz`<br>`internal/objstore`<br>`internal/query`<br>`internal/codegen`<br>`internal/graphqlgw`<br>`internal/mcp` | 10 万+ 受保护对象表精确完成分组聚合不报 `422`；一次 `ObjectSet` 请求完成 3 跳集合透视；接口查询支持跨类型 `groupBy` 与全局排序 | 成立。受限视图漏执行已修复。偏差：接口不支持继承 |
 | **M3：动效与多模态** | 1. CoW `Scenarios` 沙箱（Overlay 合并、写回拦截、检索修补、乐观锁提交与跨版本保护）<br>2. 独立只读 `FunctionType` + 声明式 Webhook 出网代理 + 内部统一强类型 OSDK<br>3. S3 `attachment` 两阶段绑定/孤儿回收 + 可插拔文本抽取向量化<br>4. 强类型 `struct` + PostGIS / WGS84 `geopoint` 空间查询<br>5. 纯 Go Kafka/Debezium CDC、MySQL、S3 Parquet 连接器 | `internal/action`<br>`internal/query`<br>`internal/attachment`<br>`runtimes/*`<br>`internal/indexer`<br>`internal/codegen`<br>`internal/graphqlgw`<br>`internal/mcp` | 沙箱内连续执行 3 个写回类 Action 不触发外部调用、聚合结果实时反映沙箱变更，Commit 时检测并发版本冲突并重放真实写回 | 成立。场景绕过审批已修复。偏差：不支持 Go 函数，发布时会拒绝 |
 | **M4：AIP 与工作台** | 1. MCP Scenario 多步提案工具流（`PENDING_APPROVAL` 异步工作台审批 + `commitNow` 汇总 Elicitation）<br>2. 确定性 Token 预算 `objects_context` 子图打包 API、SDK、GraphQL 与 MCP 工具<br>3. OMS 本体发现、版本 Diff/迁移校验与全栈运维健康聚合接口<br>4. 通用零代码元数据驱动控制台 `web/console` 四大运行时模块 | `internal/query`<br>`internal/mcp`<br>`internal/oms`<br>`internal/codegen`<br>`internal/graphqlgw`<br>`web/console` | 导入任意新 YAML 本体无需写一行前端代码即可在 `web/console` 浏览拓扑、360° 探索对象并审批 AI Agent 提交的多步 Scenario 提案 | 成立。误导性的健康初始值已修复 |
