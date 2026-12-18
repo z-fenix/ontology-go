@@ -243,7 +243,7 @@ func (e *env) edit(edits ...objstore.Edit) {
 // seed resets the two objects every case starts from.
 func (e *env) seed(t *testing.T) {
 	t.Helper()
-	for _, s := range []string{`DELETE FROM obj.work_order`, `DELETE FROM obj.technician`,
+	for _, s := range []string{`DELETE FROM obj.mro__work_order`, `DELETE FROM obj.mro__technician`,
 		`TRUNCATE edits.side_effect_run, edits.outbox, edits.object_edit, edits.action_run`} {
 		if _, err := e.pool.Exec(e.ctx, s); err != nil {
 			t.Fatal(err)

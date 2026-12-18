@@ -39,7 +39,8 @@ func setup(t *testing.T) (context.Context, *pgxpool.Pool, *spec.CompiledOntology
 	stmts = append(stmts,
 		`DELETE FROM indexer.sync_state`,
 		`DROP TABLE IF EXISTS public.aircraft, public.work_orders, public.technicians, public.parts, public.aircraft_parts`,
-		`CREATE TABLE public.aircraft (tail_no text PRIMARY KEY, model_code text, status text, total_fh numeric, base_iata text)`,
+		`CREATE TABLE public.aircraft (tail_no text PRIMARY KEY, model_code text, status text, total_fh numeric, base_iata text,
+		   engine_egt_series text)`,
 		`CREATE TABLE public.work_orders (work_order_id text PRIMARY KEY, summary text, description text, status text,
 		   priority int, tail_number text, technician_id text, due_at timestamptz, estimated_cost numeric(14,2),
 		   updated_at timestamptz NOT NULL DEFAULT now())`,
@@ -198,7 +199,7 @@ func TestDeleteGuardAndLinks(t *testing.T) {
 	exec(t, pool, `DELETE FROM public.aircraft_parts WHERE tail_no = 'B-2'`)
 	res, _ = ix.SyncLinkType(ctx, ont, "aircraftParts")
 	var live int
-	pool.QueryRow(ctx, `SELECT count(*) FROM obj.link_aircraft_parts WHERE NOT _deleted`).Scan(&live) //nolint:errcheck
+	pool.QueryRow(ctx, `SELECT count(*) FROM obj.mro__link_aircraft_parts WHERE NOT _deleted`).Scan(&live) //nolint:errcheck
 	if res.Stats.Deleted != 1 || live != 2 {
 		t.Errorf("after source delete: stats=%+v live=%d", res.Stats, live)
 	}
