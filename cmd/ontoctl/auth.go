@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/oauth2"
 
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -209,10 +211,20 @@ func authorize(req *http.Request, actor string) error {
 	if actor == "" {
 		actor = os.Getenv("ONTO_ACTOR")
 	}
-	if actor != "" {
-		req.Header.Set("X-Actor", actor) // development OMS identity; production uses the bearer token
-	}
+	setDevIdentity(req, actor)
 	return nil
+}
+
+// setDevIdentity names the caller for services that trust identity headers (development only; production uses the
+// bearer token). ONTO_ACTOR_GROUPS lists the groups, e.g. the OMS owner group needed to publish.
+func setDevIdentity(req *http.Request, actor string) {
+	if actor == "" {
+		return
+	}
+	req.Header.Set("X-Actor", actor)
+	if groups := os.Getenv("ONTO_ACTOR_GROUPS"); groups != "" {
+		req.Header.Set("X-Actor-Groups", groups)
+	}
 }
 
 // fetchCompiled reads the active (version 0) or a given compiled version from OMS. It returns
@@ -253,10 +265,11 @@ func fetchCompiled(ctx context.Context, omsURL, ontology string, version int64, 
 // ---------- login ----------
 
 type discovery struct {
-	Issuer                      string `json:"issuer"`
-	AuthorizationEndpoint       string `json:"authorization_endpoint"`
-	TokenEndpoint               string `json:"token_endpoint"`
-	DeviceAuthorizationEndpoint string `json:"device_authorization_endpoint"`
+	Issuer                      string   `json:"issuer"`
+	AuthorizationEndpoint       string   `json:"authorization_endpoint"`
+	TokenEndpoint               string   `json:"token_endpoint"`
+	DeviceAuthorizationEndpoint string   `json:"device_authorization_endpoint"`
+	ScopesSupported             []string `json:"scopes_supported"`
 }
 
 func insecureOK(u *url.URL) bool {
@@ -314,6 +327,7 @@ func discover(ctx context.Context, issuer string) (*discovery, error) {
 type loginOptions struct {
 	issuer, clientID, audience, flow, listen string
 	scopes                                   []string
+	defaultScopes                            bool // scopes were not chosen by the user
 	noBrowser                                bool
 	timeout                                  time.Duration
 }
@@ -334,12 +348,13 @@ func newLoginCmd(stdout, stderr io.Writer) *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			o.scopes = strings.Fields(strings.ReplaceAll(scopes, ",", " "))
+			o.defaultScopes = !cmd.Flags().Changed("scopes") && os.Getenv("ONTO_CLI_SCOPES") == ""
 			return runLogin(cmd.Context(), o, stdout, stderr)
 		},
 	}
 	cmd.Flags().StringVar(&o.issuer, "issuer", os.Getenv("ONTO_OIDC_ISSUER"), "OIDC issuer URL (default $ONTO_OIDC_ISSUER)")
 	cmd.Flags().StringVar(&o.clientID, "client-id", envOr("ONTO_CLI_CLIENT_ID", "ontoctl"), "public OAuth client id (default $ONTO_CLI_CLIENT_ID or ontoctl)")
-	cmd.Flags().StringVar(&scopes, "scopes", envOr("ONTO_CLI_SCOPES", "openid profile offline_access"), "requested scopes (default $ONTO_CLI_SCOPES)")
+	cmd.Flags().StringVar(&scopes, "scopes", envOr("ONTO_CLI_SCOPES", "openid profile offline_access"), "requested scopes (default $ONTO_CLI_SCOPES); ontology:read and ontology:write are added when the provider offers them")
 	cmd.Flags().StringVar(&o.audience, "audience", os.Getenv("ONTO_CLI_AUDIENCE"),
 		"audience parameter for providers that need one to issue API tokens (default $ONTO_CLI_AUDIENCE)")
 	cmd.Flags().StringVar(&o.flow, "flow", "auto", "auto|device|browser")
@@ -366,6 +381,13 @@ func runLogin(ctx context.Context, o loginOptions, stdout, stderr io.Writer) err
 	d, err := discover(ctx, o.issuer)
 	if err != nil {
 		return err
+	}
+	if o.defaultScopes {
+		for _, s := range []string{auth.ScopeOntologyRead, auth.ScopeOntologyWrite} { // the platform's own IAM requires them
+			if slices.Contains(d.ScopesSupported, s) {
+				o.scopes = append(o.scopes, s)
+			}
+		}
 	}
 	cfg := &oauth2.Config{ClientID: o.clientID, Scopes: o.scopes,
 		Endpoint: oauth2.Endpoint{AuthURL: d.AuthorizationEndpoint, TokenURL: d.TokenEndpoint,

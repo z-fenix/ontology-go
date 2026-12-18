@@ -48,9 +48,11 @@ type ActionParam struct {
 
 // ApprovalStage configures one stage in a native multi-stage Action approval workflow.
 type ApprovalStage struct {
-	Name              string   `yaml:"name" json:"name"`
-	DisplayName       string   `yaml:"displayName,omitempty" json:"displayName,omitempty"`
-	Mode              string   `yaml:"mode,omitempty" json:"mode,omitempty"` // ANY (default) | ALL
+	Name        string `yaml:"name" json:"name"`
+	DisplayName string `yaml:"displayName,omitempty" json:"displayName,omitempty"`
+	// Mode ANY (default) accepts any RequiredApprovals approvers. ALL also needs a different person for every
+	// approver group and for ApproverRelation.
+	Mode              string   `yaml:"mode,omitempty" json:"mode,omitempty"`
 	RequiredApprovals int      `yaml:"requiredApprovals,omitempty" json:"requiredApprovals,omitempty"`
 	ApproverGroups    []string `yaml:"approverGroups,omitempty" json:"approverGroups,omitempty"`
 	ApproverRelation  string   `yaml:"approverRelation,omitempty" json:"approverRelation,omitempty"`
@@ -131,6 +133,9 @@ type ActionFunction struct {
 	Runtime  string   `yaml:"runtime" json:"runtime"` // typescript | python | go
 	Ref      string   `yaml:"ref" json:"ref"`
 	Webhooks []string `yaml:"webhooks,omitempty" json:"webhooks,omitempty"`
+	// EditRelations names, per object type with an authz block, the OpenFGA relation the caller needs on an object
+	// the function edits or links without it being a parameter. Types that are missing here may not be touched.
+	EditRelations map[string]string `yaml:"editRelations,omitempty" json:"editRelations,omitempty"`
 }
 
 // ActionType is a governed write operation.

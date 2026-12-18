@@ -19,6 +19,7 @@ import (
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
+	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/workbench"
 )
 
@@ -70,6 +71,10 @@ func main() {
 			os.Exit(1)
 		}
 		defer pool.Close()
+		if err := tenant.CheckStrictRLS(ctx, pool); err != nil {
+			slog.Error("database roles", "err", err)
+			os.Exit(1)
+		}
 		// Used exclusively to publish PG NOTIFY on authz.TuplesChannel ("fga_tuples") after OpenFGA tuple edits.
 		srvHandler.NotifyInvalidation = func(nc context.Context, payload string) {
 			_, _ = pool.Exec(nc, `SELECT pg_notify($1, $2)`, authz.TuplesChannel, payload)

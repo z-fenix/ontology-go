@@ -37,7 +37,7 @@ func TestBranchLifecycle(t *testing.T) {
 		t.Fatalf("branch publish = %+v", bres)
 	}
 	var exists bool
-	store.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='obj' AND table_name='work_order' AND column_name='note')`).Scan(&exists)
+	store.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='obj' AND table_name='mro__work_order' AND column_name='note')`).Scan(&exists)
 	if exists {
 		t.Error("a branch publish must never touch obj.* DDL")
 	}
@@ -54,7 +54,7 @@ func TestBranchLifecycle(t *testing.T) {
 	if len(mres.Conflicts) != 0 || mres.Publish == nil || mres.Publish.Version != 2 || mres.Publish.Status != StatusActive {
 		t.Fatalf("merge result = %+v", mres)
 	}
-	store.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='obj' AND table_name='work_order' AND column_name='note')`).Scan(&exists)
+	store.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='obj' AND table_name='mro__work_order' AND column_name='note')`).Scan(&exists)
 	if !exists {
 		t.Error("the merge's Publish must apply DDL like any other main publish")
 	}

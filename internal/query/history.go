@@ -45,8 +45,69 @@ type HistoryResult struct {
 	Snapshots       []RedactedSnapshot `json:"snapshots"`
 }
 
-// GetAt retrieves a point-in-time historical snapshot of an object as of asOf, enforcing full
-// Markings, OpenFGA viewer authorization, and property-level redaction.
+// DeletedReader is the optional store interface for the last state of deleted objects.
+type DeletedReader interface {
+	GetDeleted(ctx context.Context, ont *spec.CompiledOntology, refs []objstore.ObjectRef) (map[objstore.ObjectRef]*objstore.Object, error)
+}
+
+// lastState returns the live object or, once deleted, its last state; nil when neither exists or a SQL store
+// hides the live object from the caller. Deleted objects come back unfiltered.
+func (s *Service) lastState(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType, pk string) (*objstore.Object, error) {
+	ref := objstore.ObjectRef{Type: ot.APIName, PK: pk}
+	found, err := s.storeForObjectType(ctx, ot).GetMany(ctx, ont, []objstore.ObjectRef{ref})
+	if err != nil {
+		return nil, queryErr(err)
+	}
+	if o := found[ref]; o != nil {
+		return o, nil
+	}
+	dr, ok := s.Store.(DeletedReader)
+	if !ok || !ot.HasMaterializedTable() {
+		return nil, nil
+	}
+	if found, err = dr.GetDeleted(ctx, ont, []objstore.ObjectRef{ref}); err != nil {
+		return nil, queryErr(err)
+	}
+	return found[ref], nil
+}
+
+// lastVisibleState is lastState for callers who may see the object, nil for everyone else.
+func (s *Service) lastVisibleState(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType, pk string) (*objstore.Object, error) {
+	o, err := s.lastState(ctx, ont, ot, pk)
+	if err != nil || o == nil {
+		return nil, err
+	}
+	if ok, err := s.visibleObject(ctx, c, ot, o); err != nil || !ok {
+		return nil, err
+	}
+	return o, nil
+}
+
+// restrictedStates drops the sides of a change that the Restricted View hides from the caller.
+func restrictedStates(c Caller, ot *spec.ObjectType, sn objstore.ObjectSnapshot) (before, after map[string]any, err error) {
+	if sn.BeforeProps != nil {
+		ok, err := inRestrictedView(c, ot, sn.BeforeProps)
+		if err != nil {
+			return nil, nil, err
+		}
+		if ok {
+			before = sn.BeforeProps
+		}
+	}
+	if sn.AfterProps != nil {
+		ok, err := inRestrictedView(c, ot, sn.AfterProps)
+		if err != nil {
+			return nil, nil, err
+		}
+		if ok {
+			after = sn.AfterProps
+		}
+	}
+	return before, after, nil
+}
+
+// GetAt retrieves a point-in-time historical snapshot of an object as of asOf. The caller must be allowed to
+// see both the object as it is now (or was when deleted) and its state at asOf.
 func (s *Service) GetAt(ctx context.Context, c Caller, version *int64, typ, pk string, asOf time.Time) (*ObjectView, int64, error) {
 	ctx = callerCtx(ctx, c)
 	ont, err := s.ontology(ctx, version)
@@ -57,14 +118,11 @@ func (s *Service) GetAt(ctx context.Context, c Caller, version *int64, typ, pk s
 	if err != nil {
 		return nil, ont.Version, err
 	}
-	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
-		return nil, ont.Version, apperr.NotFound("%s %q not found", typ, pk)
-	}
-	ok, err := s.visible(ctx, c, ot, pk)
+	cur, err := s.lastVisibleState(ctx, c, ont, ot, pk)
 	if err != nil {
 		return nil, ont.Version, err
 	}
-	if !ok {
+	if cur == nil {
 		return nil, ont.Version, apperr.NotFound("%s %q not found", typ, pk)
 	}
 	hs, ok := s.Store.(HistoryStore)
@@ -78,7 +136,8 @@ func (s *Service) GetAt(ctx context.Context, c Caller, version *int64, typ, pk s
 	if obj == nil {
 		return nil, ont.Version, apperr.NotFound("%s %q did not exist at %s", typ, pk, asOf.UTC().Format(time.RFC3339))
 	}
-	vis, err := s.visibleObject(ctx, c, ot, obj)
+	obj.Markings = cur.Markings // snapshots carry no markings; the object's own apply to all of its past
+	vis, err := inRestrictedView(c, ot, obj.Props)
 	if err != nil {
 		return nil, ont.Version, err
 	}
@@ -104,14 +163,9 @@ func (s *Service) History(ctx context.Context, c Caller, version *int64, typ, pk
 	if err != nil {
 		return nil, err
 	}
-	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
-		return nil, apperr.NotFound("%s %q not found", typ, pk)
-	}
-	ok, err := s.visible(ctx, c, ot, pk)
-	if err != nil {
+	if cur, err := s.lastVisibleState(ctx, c, ont, ot, pk); err != nil {
 		return nil, err
-	}
-	if !ok {
+	} else if cur == nil {
 		return nil, apperr.NotFound("%s %q not found", typ, pk)
 	}
 	hs, ok := s.Store.(HistoryStore)
@@ -126,6 +180,12 @@ func (s *Service) History(ctx context.Context, c Caller, version *int64, typ, pk
 	level := s.Clearances.LevelFor(c.Groups, c.Clearance)
 	out := make([]RedactedSnapshot, 0, len(snaps))
 	for _, sn := range snaps {
+		if sn.BeforeProps, sn.AfterProps, err = restrictedStates(c, ot, sn); err != nil {
+			return nil, err
+		}
+		if sn.BeforeProps == nil && sn.AfterProps == nil {
+			continue
+		}
 		var beforeRed, afterRed []string
 		var beforeClean, afterClean map[string]any
 		if sn.BeforeProps != nil {

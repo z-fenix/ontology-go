@@ -40,6 +40,7 @@ import (
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/platform/obs/obstemporal"
 	"github.com/acme/ontology/internal/runtimeclient"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 const service = "automate-service"
@@ -70,6 +71,10 @@ func run() error {
 		return err
 	}
 	defer pool.Close()
+	if err := tenant.CheckStrictRLS(ctx, pool); err != nil {
+		slog.Error("database roles", "err", err)
+		os.Exit(1)
+	}
 
 	omsURL := envOr("ONTO_OMS_URL", "http://localhost:8080")
 	omsToken := os.Getenv("ONTO_OMS_TOKEN")

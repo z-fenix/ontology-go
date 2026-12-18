@@ -65,6 +65,7 @@ var DiagRules = []DiagRule{
 	{Code: "AT011", Severity: SevError, Title: "多跳关系访问非法", Description: "多跳访问只能经过单值导航，且不超过 3 跳。"},
 	{Code: "AT012", Severity: SevError, Title: "动作审批策略非法", Description: "approval.when 必须是合法的布尔 CEL 表达式，且每个审批阶段必须配置审批人组或 OpenFGA 关系。"},
 	{Code: "AT013", Severity: SevError, Title: "动作参数动态表单规则非法", Description: "参数 visibleWhen 必须是合法布尔 CEL 表达式，optionsFrom 引用的目标对象类型及字段必须存在。"},
+	{Code: "AT014", Severity: SevError, Title: "函数编辑权限声明非法", Description: "function.editRelations 的键必须是配置了 authz 的对象类型，值是调用者必须拥有的 OpenFGA 关系。"},
 	{Code: "WH001", Severity: SevError, Title: "webhook 模板括号不配对", Description: "URL 和 body 中的 {{ }} 必须成对出现。"},
 	{Code: "WH002", Severity: SevError, Title: "secretRef 前缀非法", Description: "auth.secretRef 必须以 vault:// 或 env:// 开头。"},
 	{Code: "MG001", Severity: SevError, Title: "迁移与本体不一致", Description: "迁移引用的对象类型或属性不存在，或与当前版本到新版本的变化不符（发布时还会对照当前激活版本检查）。"},

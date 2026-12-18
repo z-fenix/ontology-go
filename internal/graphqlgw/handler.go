@@ -18,6 +18,7 @@ import (
 
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/omsclient"
+	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -183,8 +184,14 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
+	var p auth.Principal
 	if g.Auth != nil {
-		p, err := g.Auth.Authenticate(r)
+		var err error
+		p, err = g.Auth.Authenticate(r)
+		if ae := apperr.As(err); err != nil && ae.HTTPStatus == http.StatusForbidden { // signed in, but the token does not cover this
+			writeErrors(w, ae.HTTPStatus, ae.Code, "%s", ae.Message)
+			return
+		}
 		if err != nil {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="ontology-graphql"`)
 			writeErrors(w, http.StatusUnauthorized, "UNAUTHENTICATED", "authentication required")
@@ -215,6 +222,10 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		slog.ErrorContext(r.Context(), "graphql: ontology unavailable", "err", err)
 		writeErrors(w, http.StatusServiceUnavailable, "ONTOLOGY_UNAVAILABLE", "the ontology is not available")
+		return
+	}
+	if !p.MayUseOntology(ont.APIName) {
+		writeErrors(w, http.StatusForbidden, "ONTOLOGY_NOT_ALLOWED", "this token may not be used for ontology %q", ont.APIName)
 		return
 	}
 	b, err := g.schemaFor(ont)

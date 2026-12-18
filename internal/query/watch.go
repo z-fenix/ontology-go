@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -300,7 +301,16 @@ func (s *Service) WatchObjectSet(ctx context.Context, c Caller, req WatchObjectS
 				}
 				key := ev.ObjectType + ":" + ev.PK
 				if ev.Op == objstore.OpDelete {
+					seen := matchedBefore[key]
 					delete(matchedBefore, key)
+					if !seen {
+						if seen, err = s.couldSeeDeleted(ctx, c, ont, ot, ev.PK); err != nil {
+							return err
+						}
+					}
+					if !seen {
+						continue
+					}
 					if err := emit("DELETED", ev.Seq, WatchEvent{
 						Seq: ev.Seq, Op: "DELETED", Type: ev.ObjectType, PK: ev.PK,
 					}); err != nil {
@@ -406,6 +416,72 @@ func (s *Service) matchWatchedObject(ctx context.Context, c Caller, ont *spec.Co
 		return nil, false, nil
 	}
 	return v, true, nil
+}
+
+// couldSeeDeleted reports whether the caller could see an object before it was deleted. Its own OpenFGA tuples
+// may be gone already, so the relational scope of its last state counts as well.
+func (s *Service) couldSeeDeleted(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType, pk string) (bool, error) {
+	o, err := s.lastState(ctx, ont, ot, pk)
+	if err != nil || o == nil {
+		return false, err
+	}
+	if ok, err := s.visibleObject(ctx, c, ot, o); err != nil || ok {
+		return ok, err
+	}
+	if ok, err := s.permitted(c, ot, o); err != nil || !ok {
+		return false, err
+	}
+	vis := s.sqlVisibilityFor(ctx, c, ont, ot)
+	if vis.scope == nil {
+		return false, nil
+	}
+	return s.inScope(ctx, ont, o, *vis.scope)
+}
+
+// inScope evaluates a relational scope against the last state of an object.
+func (s *Service) inScope(ctx context.Context, ont *spec.CompiledOntology, o *objstore.Object, sc objstore.RowScope) (bool, error) {
+	text := func(prop string) string {
+		if v := o.Props[prop]; v != nil {
+			return fmt.Sprint(v)
+		}
+		return ""
+	}
+	switch {
+	case sc.All, sc.None:
+		return sc.All, nil
+	case len(sc.Or) > 0:
+		for _, ch := range sc.Or {
+			if ok, err := s.inScope(ctx, ont, o, ch); err != nil || ok {
+				return ok, err
+			}
+		}
+		return false, nil
+	case len(sc.And) > 0:
+		for _, ch := range sc.And {
+			if ok, err := s.inScope(ctx, ont, o, ch); err != nil || !ok {
+				return false, err
+			}
+		}
+		return true, nil
+	case sc.Not != nil:
+		ok, err := s.inScope(ctx, ont, o, *sc.Not)
+		return err == nil && !ok, err
+	case sc.PKIn != nil:
+		return slices.Contains(sc.PKIn.PKs, o.Ref.PK), nil
+	case sc.PropIn != nil:
+		v := text(sc.PropIn.Property)
+		return v != "" && slices.Contains(sc.PropIn.Values, v), nil
+	case sc.Parent != nil:
+		pk := text(sc.Parent.FKProperty)
+		if pk == "" {
+			return false, nil
+		}
+		sysCtx, cancel := tenantContext(ctx)
+		defer cancel()
+		parents, _, err := s.Store.Search(sysCtx, ont, sc.Parent.ParentType, objstore.SearchQuery{RestrictPKs: []string{pk}, Scope: &sc.Parent.Pred, Limit: 1})
+		return len(parents) == 1, err
+	}
+	return false, nil
 }
 
 func evalSimpleObjectSetFilter(ot *spec.ObjectType, def *objstore.ObjectSetDef, props map[string]any) bool {

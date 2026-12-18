@@ -284,7 +284,7 @@ export interface ActionType {
   approval?: ActionApproval;
   submissionCriteria?: Array<{ expr: string; message?: string }>;
   rules?: unknown[];
-  function?: { runtime: string; ref: string; webhooks?: string[] };
+  function?: { runtime: string; ref: string; webhooks?: string[]; editRelations?: Record<string, string> };
   sideEffects?: Array<{ webhook?: string; mode?: string; notifyTo?: string[] }>;
   ai?: { exposeToAgents?: boolean; requireHumanConfirmation?: boolean; agentHint?: string };
 }
@@ -1471,6 +1471,8 @@ export interface EgressPolicy {
   allowedHosts: string[];
   blockPrivateIps: boolean;
   requireHttps: boolean;
+  /** Allowed in addition by the deployment configuration (read-only). */
+  operatorHosts?: string[];
   updatedBy?: string;
   updatedAt?: string;
 }

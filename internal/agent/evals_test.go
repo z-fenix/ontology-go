@@ -120,6 +120,7 @@ func TestAgentHTTPGovernanceEndpoints(t *testing.T) {
 	// 3. Upsert tight quota policy via PUT /quotas -> next logic call returns 429.
 	req3, _ := http.NewRequest(http.MethodPut, srv.URL+"/api/v1/agent/quotas", bytes.NewBufferString(`{"scopeKind":"ORG","scopeId":"default","dailyTokenLimit":100,"enabled":true}`))
 	req3.Header.Set("X-Actor", "alice")
+	req3.Header.Set("X-Actor-Groups", "sys_admin")
 	resp3, err := http.DefaultClient.Do(req3)
 	if err != nil {
 		t.Fatal(err)

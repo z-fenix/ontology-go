@@ -20,14 +20,16 @@ import (
 // Service orchestrates identity management, OIDC/OAuth2 token issuance, MFA,
 // dynamic clearances, real-time revocation, federation, and pure-OpenFGA synchronization.
 type Service struct {
-	Store       Store
-	Compliance  ComplianceStore
-	Box         *SecretBox
-	FGA         *FGABridge
-	Issuer      string // e.g. http://127.0.0.1:8087
-	Audiences   []string
-	HTTP        *http.Client
-	DemoEnabled bool // allows demo quick-login for organizations with demo_login_enabled=true
+	Store      Store
+	Compliance ComplianceStore
+	Box        *SecretBox
+	FGA        *FGABridge
+	Issuer     string // e.g. http://127.0.0.1:8087
+	Audiences  []string
+	HTTP       *http.Client
+	// ServiceToken authenticates platform services on the policy endpoints. Empty keeps them closed.
+	ServiceToken string
+	DemoEnabled  bool // deployment switch for demo quick-login; the organization must enable it too
 
 	keyMu      sync.RWMutex
 	activeKey  *SigningKey
@@ -42,6 +44,10 @@ type fedState struct {
 	ProviderID string
 	ReturnTo   string
 	ExpiresAt  time.Time
+	// LinkUserID and LinkSession are set when a signed-in user links the external identity to their account
+	// instead of signing in with it. Only the browser session that started the link may finish it.
+	LinkUserID  string
+	LinkSession string
 }
 
 // NewService constructs a Service and ensures at least one ACTIVE signing key exists.
@@ -352,6 +358,14 @@ var (
 	ErrAccountLocked      = errors.New("account is temporarily locked due to failed login attempts")
 	ErrMFARequired        = errors.New("MFA verification code is required")
 	ErrInvalidMFA         = errors.New("invalid MFA verification code")
+	ErrNoLocalCredentials = errors.New("the account has no local password; ask an administrator")
+)
+
+// Credential checks, as recorded in the audit log.
+const (
+	actionLogin          = "auth.login"
+	actionReauthenticate = "auth.reauthenticate"
+	actionDirectoryLogin = "auth.ldap_login"
 )
 
 // AuthenticateUser verifies password (with lockout protection) and TOTP/recovery MFA if enabled.
@@ -361,14 +375,40 @@ func (s *Service) AuthenticateUser(ctx context.Context, username, password, mfaC
 		s.audit(ctx, "", username, "auth.login", "user", username, "FAILED", ip, ua, map[string]any{"reason": "not_found"})
 		return nil, ErrInvalidCredentials
 	}
+	if err := s.verifyCredentials(ctx, u, password, mfaCode, actionLogin, ip, ua); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	u.LastLoginAt = &now
+	_ = s.Store.UpsertUser(ctx, u)
+	return s.ResolveIdentity(ctx, u.ID)
+}
+
+// Reauthenticate proves that the holder of a session also knows the account's credentials. Sensitive account
+// changes require it, so a stolen session alone cannot take the account over. Accounts without a local
+// password prove themselves with their second factor.
+func (s *Service) Reauthenticate(ctx context.Context, userID, password, mfaCode, ip, ua string) error {
+	u, err := s.Store.GetUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if u.PasswordHash == "" && !u.MFAEnabled {
+		return ErrNoLocalCredentials
+	}
+	return s.verifyCredentials(ctx, u, password, mfaCode, actionReauthenticate, ip, ua)
+}
+
+// verifyCredentials checks status, lockout, password and second factor of u, counting failures towards the
+// lockout. It updates u in the store and records the outcome as action.
+func (s *Service) verifyCredentials(ctx context.Context, u *User, password, mfaCode, action, ip, ua string) error {
 	if u.Status == UserStatusDisabled {
-		s.audit(ctx, u.OrgID, u.Username, "auth.login", "user", u.ID, "DENIED", ip, ua, map[string]any{"reason": "disabled"})
-		return nil, ErrAccountDisabled
+		s.audit(ctx, u.OrgID, u.Username, action, "user", u.ID, "DENIED", ip, ua, map[string]any{"reason": "disabled"})
+		return ErrAccountDisabled
 	}
 	now := time.Now().UTC()
 	if u.LockedUntil != nil && now.Before(*u.LockedUntil) {
-		s.audit(ctx, u.OrgID, u.Username, "auth.login", "user", u.ID, "DENIED", ip, ua, map[string]any{"reason": "locked"})
-		return nil, ErrAccountLocked
+		s.audit(ctx, u.OrgID, u.Username, action, "user", u.ID, "DENIED", ip, ua, map[string]any{"reason": "locked"})
+		return ErrAccountLocked
 	}
 	org, _ := s.Store.GetOrganization(ctx, u.OrgID)
 	pol := DefaultPasswordPolicy()
@@ -376,7 +416,7 @@ func (s *Service) AuthenticateUser(ctx context.Context, username, password, mfaC
 		pol = org.PasswordPolicy
 	}
 
-	if !VerifyPassword(password, u.PasswordHash) {
+	fail := func(event string) {
 		u.FailedLoginCount++
 		maxFail := pol.MaxFailedAttempts
 		if maxFail <= 0 {
@@ -392,35 +432,31 @@ func (s *Service) AuthenticateUser(ctx context.Context, username, password, mfaC
 			u.Status = UserStatusLocked
 		}
 		_ = s.Store.UpsertUser(ctx, u)
-		s.audit(ctx, u.OrgID, u.Username, "auth.login", "user", u.ID, "FAILED", ip, ua, map[string]any{"failedCount": u.FailedLoginCount})
-		return nil, ErrInvalidCredentials
+		s.audit(ctx, u.OrgID, u.Username, event, "user", u.ID, "FAILED", ip, ua, map[string]any{"failedCount": u.FailedLoginCount})
+	}
+
+	// A directory login has verified the password already; an account without a local password proves itself
+	// with the second factor alone.
+	passwordOptional := action == actionDirectoryLogin || (action == actionReauthenticate && u.PasswordHash == "")
+	if !passwordOptional && !VerifyPassword(password, u.PasswordHash) {
+		fail(action)
+		return ErrInvalidCredentials
 	}
 
 	if u.MFAEnabled {
 		if strings.TrimSpace(mfaCode) == "" {
-			return nil, ErrMFARequired
+			return ErrMFARequired
 		}
-		ok := false
-		if len(u.MFASecretEnc) > 0 {
-			if sec, derr := s.Box.Decrypt(u.MFASecretEnc); derr == nil {
-				ok = ValidateTOTP(mfaCode, string(sec))
-			}
+		if !s.verifySecondFactor(u, mfaCode) {
+			fail("auth.mfa")
+			return ErrInvalidMFA
 		}
-		if !ok && len(u.MFARecoveryHashes) > 0 {
-			h := SHA256Hex(strings.ToUpper(strings.TrimSpace(mfaCode)))
-			for i, stored := range u.MFARecoveryHashes {
-				if stored == h {
-					ok = true
-					// Consume one-time recovery code.
-					u.MFARecoveryHashes = append(u.MFARecoveryHashes[:i], u.MFARecoveryHashes[i+1:]...)
-					break
-				}
-			}
+	} else if org != nil && org.MFARequired && action != actionReauthenticate {
+		ticket, err := s.sealMFAEnrollment(u)
+		if err != nil {
+			return err
 		}
-		if !ok {
-			s.audit(ctx, u.OrgID, u.Username, "auth.mfa", "user", u.ID, "FAILED", ip, ua, nil)
-			return nil, ErrInvalidMFA
-		}
+		return &MFAEnrollmentRequiredError{Ticket: ticket}
 	}
 
 	u.FailedLoginCount = 0
@@ -428,10 +464,26 @@ func (s *Service) AuthenticateUser(ctx context.Context, username, password, mfaC
 	if u.Status == UserStatusLocked {
 		u.Status = UserStatusActive
 	}
-	u.LastLoginAt = &now
 	_ = s.Store.UpsertUser(ctx, u)
-	s.audit(ctx, u.OrgID, u.Username, "auth.login", "user", u.ID, "SUCCESS", ip, ua, map[string]any{"mfa": u.MFAEnabled})
-	return s.ResolveIdentity(ctx, u.ID)
+	s.audit(ctx, u.OrgID, u.Username, action, "user", u.ID, "SUCCESS", ip, ua, map[string]any{"mfa": u.MFAEnabled})
+	return nil
+}
+
+// verifySecondFactor accepts a current TOTP code or consumes one recovery code of u.
+func (s *Service) verifySecondFactor(u *User, code string) bool {
+	if len(u.MFASecretEnc) > 0 {
+		if sec, err := s.Box.Decrypt(u.MFASecretEnc); err == nil && ValidateTOTP(code, string(sec)) {
+			return true
+		}
+	}
+	h := SHA256Hex(strings.ToUpper(strings.TrimSpace(code)))
+	for i, stored := range u.MFARecoveryHashes {
+		if stored == h {
+			u.MFARecoveryHashes = append(u.MFARecoveryHashes[:i], u.MFARecoveryHashes[i+1:]...)
+			return true
+		}
+	}
+	return false
 }
 
 // ---------- Token Issuance, Introspection & Verification ----------
@@ -452,7 +504,8 @@ type TokenResponse struct {
 type IssueOptions struct {
 	ClientID       string
 	Audiences      []string
-	Scopes         []string
+	Scopes         []string // all scopes of the application when empty
+	Ontologies     []string // limits the token further than its application does; nil means no further limit
 	Nonce          string
 	ActSub         string // RFC 8693 delegation: acting agent/service sub
 	ImpersonatorID string
@@ -501,6 +554,9 @@ func (s *Service) IssueTokens(ctx context.Context, res *ResolvedIdentity, opts I
 		}
 	}
 	scopes := opts.Scopes
+	if len(scopes) == 0 && app != nil {
+		scopes = app.AllowedScopes
+	}
 	if len(scopes) == 0 {
 		scopes = []string{"openid", "profile", "email", "groups", "ontology:read", "ontology:write"}
 	}
@@ -535,8 +591,12 @@ func (s *Service) IssueTokens(ctx context.Context, res *ResolvedIdentity, opts I
 	if opts.ImpersonatorID != "" {
 		claims["impersonated_by"] = opts.ImpersonatorID
 	}
+	ontologies := opts.Ontologies
 	if app != nil && len(app.AllowedOntologies) > 0 {
-		claims["allowed_ontologies"] = app.AllowedOntologies
+		ontologies = narrowOntologies(app.AllowedOntologies, ontologies)
+	}
+	if ontologies != nil {
+		claims["allowed_ontologies"] = ontologies
 	}
 
 	accessJWT, err := SignJWT(sk, signer, claims)
@@ -981,12 +1041,31 @@ func (s *Service) IsPlatformAdmin(ctx context.Context, res *ResolvedIdentity) bo
 
 // ---------- Default Seed Bootstrap ----------
 
-// SeedDefaults idempotently creates the default organization, hierarchical departments/groups,
-// built-in roles, all platform users, OAuth2 applications (4 Web SPAs + CLI + MCP/Agent),
-// platform OpenFGA grants, and synchronizes them into OpenFGA.
-func (s *Service) SeedDefaults(ctx context.Context, defaultDemoPassword string) error {
-	if defaultDemoPassword == "" {
-		defaultDemoPassword = "Ontology@2026"
+// demoLoginAllowed reports whether accounts of org may be used without a password. The deployment
+// switch and the organization switch must both be on, and the organization must not require a second factor.
+func (s *Service) demoLoginAllowed(org *Organization) bool {
+	return s.DemoEnabled && org != nil && org.DemoLoginEnabled && !org.MFARequired
+}
+
+// builtinRoles returns the RBAC roles every default organization has (synced to OpenFGA role:<name>#assignee).
+func builtinRoles() []Role {
+	return []Role{
+		{ID: "role-platform-admin", OrgID: "default", Name: "platform_admin", DisplayName: "平台超级管理员", Description: "管理组织、用户、角色、应用、密钥、联邦及 OpenFGA 权限模型", SystemBuiltin: true},
+		{ID: "role-ontology-architect", OrgID: "default", Name: "ontology_architect", DisplayName: "本体架构师", Description: "编辑和发布本体定义、注册外部函数运行时", SystemBuiltin: true},
+		{ID: "role-business-approver", OrgID: "default", Name: "business_approver", DisplayName: "业务审核与审批人", Description: "批准 AI 智能体审批单、Scenario 晋升与正式交付锁定", SystemBuiltin: true},
+		{ID: "role-workbench-operator", OrgID: "default", Name: "workbench_operator", DisplayName: "智能体工作台操作员", Description: "使用企业智能体工作台与 AI 智能体助手", SystemBuiltin: true},
+		{ID: "role-knowledge-steward", OrgID: "default", Name: "knowledge_steward", DisplayName: "知识库管理员", Description: "维护企业知识库并查看/下载生产原件底稿", SystemBuiltin: true},
+		{ID: "role-marking-admin", OrgID: "default", Name: "marking_admin", DisplayName: "安全标签管理员", Description: "管理多维 CBAC Markings 与对象实例安全标签变更", SystemBuiltin: true},
+	}
+}
+
+// SeedDefaults idempotently creates the demonstration dataset: the default organization, hierarchical
+// departments/groups, built-in roles, demo users sharing demoPassword, OAuth2 applications (4 Web SPAs
+// + CLI + MCP/Agent), platform OpenFGA grants, and synchronizes them into OpenFGA. The accounts and the
+// agent client secret are public knowledge, so a production deployment uses BootstrapAdmin instead.
+func (s *Service) SeedDefaults(ctx context.Context, demoPassword string) error {
+	if demoPassword == "" {
+		return errors.New("seeding demo accounts requires an explicit password")
 	}
 	// Check if default organization already exists; still ensure missing apps/users are present idempotently.
 	org := &Organization{
@@ -997,7 +1076,7 @@ func (s *Service) SeedDefaults(ctx context.Context, defaultDemoPassword string) 
 		Status:            "ACTIVE",
 		PasswordPolicy:    DefaultPasswordPolicy(),
 		MFARequired:       false,
-		DemoLoginEnabled:  true,
+		DemoLoginEnabled:  s.DemoEnabled,
 		AccessTokenTTLS:   900,
 		RefreshTokenTTLS:  604800,
 		AllowedOntologies: []string{"mro", "supply_chain", "enterprise_agent"},
@@ -1031,15 +1110,7 @@ func (s *Service) SeedDefaults(ctx context.Context, defaultDemoPassword string) 
 		}
 	}
 
-	// Built-in RBAC roles (synced to OpenFGA role:<name>#assignee).
-	roles := []Role{
-		{ID: "role-platform-admin", OrgID: "default", Name: "platform_admin", DisplayName: "平台超级管理员", Description: "管理组织、用户、角色、应用、密钥、联邦及 OpenFGA 权限模型", SystemBuiltin: true},
-		{ID: "role-ontology-architect", OrgID: "default", Name: "ontology_architect", DisplayName: "本体架构师", Description: "编辑和发布本体定义、注册外部函数运行时", SystemBuiltin: true},
-		{ID: "role-business-approver", OrgID: "default", Name: "business_approver", DisplayName: "业务审核与审批人", Description: "批准 AI 智能体审批单、Scenario 晋升与正式交付锁定", SystemBuiltin: true},
-		{ID: "role-workbench-operator", OrgID: "default", Name: "workbench_operator", DisplayName: "智能体工作台操作员", Description: "使用企业智能体工作台与 AI 智能体助手", SystemBuiltin: true},
-		{ID: "role-knowledge-steward", OrgID: "default", Name: "knowledge_steward", DisplayName: "知识库管理员", Description: "维护企业知识库并查看/下载生产原件底稿", SystemBuiltin: true},
-		{ID: "role-marking-admin", OrgID: "default", Name: "marking_admin", DisplayName: "安全标签管理员", Description: "管理多维 CBAC Markings 与对象实例安全标签变更", SystemBuiltin: true},
-	}
+	roles := builtinRoles()
 	for i := range roles {
 		if _, err := s.Store.GetRole(ctx, roles[i].ID); errors.Is(err, ErrNotFound) {
 			if err := s.Store.UpsertRole(ctx, &roles[i]); err != nil {
@@ -1049,7 +1120,7 @@ func (s *Service) SeedDefaults(ctx context.Context, defaultDemoPassword string) 
 	}
 
 	// Pre-hash demo password once for fast idempotent seeding.
-	pwHash, err := HashPassword(defaultDemoPassword)
+	pwHash, err := HashPassword(demoPassword)
 	if err != nil {
 		return err
 	}
@@ -1165,23 +1236,22 @@ func (s *Service) SeedDefaults(ctx context.Context, defaultDemoPassword string) 
 	}
 
 	// Built-in OAuth2/OIDC Applications (4 Web SPAs + CLI Device Flow + MCP/Agent Delegation Client).
-	mcpSecretHash, _ := HashPassword("ontology-mcp-secret")
+	mcpSecretHash, _ := HashPassword(publishedAgentClientSecret)
 	apps := []Application{
 		{
-			ClientID:          "ontology-console",
-			OrgID:             "default",
-			Name:              "ontology-console",
-			DisplayName:       "Foundry 本体控制台 (:5174)",
-			Description:       "平台级本体设计器、AIP Agent Studio、运行时监控与统一 IAM 管理后台",
-			ClientType:        "PUBLIC",
-			RedirectURIs:      []string{"http://127.0.0.1:5174/auth/callback", "http://localhost:5174/auth/callback", "http://127.0.0.1:5174/"},
-			PostLogoutURIs:    []string{"http://127.0.0.1:5174/", "http://localhost:5174/"},
-			GrantTypes:        []string{"authorization_code", "refresh_token"},
-			AllowedScopes:     []string{"openid", "profile", "email", "groups", "offline_access", "ontology:read", "ontology:write", "iam:admin"},
-			AllowedOntologies: []string{"mro", "supply_chain", "enterprise_agent"},
-			HomepageURL:       "http://127.0.0.1:5174/",
-			RequirePKCE:       true,
-			Enabled:           true,
+			ClientID:       "ontology-console",
+			OrgID:          "default",
+			Name:           "ontology-console",
+			DisplayName:    "Foundry 本体控制台 (:5174)",
+			Description:    "平台级本体设计器、AIP Agent Studio、运行时监控与统一 IAM 管理后台",
+			ClientType:     "PUBLIC",
+			RedirectURIs:   []string{"http://127.0.0.1:5174/auth/callback", "http://localhost:5174/auth/callback", "http://127.0.0.1:5174/"},
+			PostLogoutURIs: []string{"http://127.0.0.1:5174/", "http://localhost:5174/"},
+			GrantTypes:     []string{"authorization_code", "refresh_token"},
+			AllowedScopes:  []string{"openid", "profile", "email", "groups", "offline_access", "ontology:read", "ontology:write", "iam:admin"},
+			HomepageURL:    "http://127.0.0.1:5174/",
+			RequirePKCE:    true,
+			Enabled:        true,
 		},
 		{
 			ClientID:          "enterprise-workbench",
@@ -1232,32 +1302,30 @@ func (s *Service) SeedDefaults(ctx context.Context, defaultDemoPassword string) 
 			Enabled:           true,
 		},
 		{
-			ClientID:          "ontology-cli",
-			OrgID:             "default",
-			Name:              "ontology-cli",
-			DisplayName:       "ontoctl & onto-agent CLI",
-			Description:       "支持 RFC 8628 Device Flow 浏览器授权登录与 PAT 的命令行工具客户端",
-			ClientType:        "PUBLIC",
-			RedirectURIs:      []string{},
-			GrantTypes:        []string{"urn:ietf:params:oauth:grant-type:device_code", "refresh_token", "password"},
-			AllowedScopes:     []string{"openid", "profile", "email", "groups", "offline_access", "ontology:read", "ontology:write", "iam:admin"},
-			AllowedOntologies: []string{"mro", "supply_chain", "enterprise_agent"},
-			RequirePKCE:       false,
-			Enabled:           true,
+			ClientID:      "ontology-cli",
+			OrgID:         "default",
+			Name:          "ontology-cli",
+			DisplayName:   "ontoctl & onto-agent CLI",
+			Description:   "支持 RFC 8628 Device Flow 浏览器授权登录与 PAT 的命令行工具客户端",
+			ClientType:    "PUBLIC",
+			RedirectURIs:  []string{},
+			GrantTypes:    []string{"urn:ietf:params:oauth:grant-type:device_code", "refresh_token", "password"},
+			AllowedScopes: []string{"openid", "profile", "email", "groups", "offline_access", "ontology:read", "ontology:write", "iam:admin"},
+			RequirePKCE:   false,
+			Enabled:       true,
 		},
 		{
-			ClientID:          "ontology-agent-delegator",
-			OrgID:             "default",
-			Name:              "ontology-agent-delegator",
-			DisplayName:       "AI Agent & MCP 委托客户端 (RFC 8693)",
-			Description:       "用于 MCP Server 与 AI Agent 执行 RFC 8693 Token Exchange 签发 act.sub 委托令牌",
-			ClientType:        "AGENT",
-			ClientSecretHash:  mcpSecretHash,
-			GrantTypes:        []string{"client_credentials", "urn:ietf:params:oauth:grant-type:token-exchange"},
-			AllowedScopes:     []string{"ontology:read", "ontology:write", "mcp:read", "mcp:write", "agent:execute"},
-			AllowedOntologies: []string{"mro", "supply_chain", "enterprise_agent"},
-			RequirePKCE:       false,
-			Enabled:           true,
+			ClientID:         "ontology-agent-delegator",
+			OrgID:            "default",
+			Name:             "ontology-agent-delegator",
+			DisplayName:      "AI Agent & MCP 委托客户端 (RFC 8693)",
+			Description:      "用于 MCP Server 与 AI Agent 执行 RFC 8693 Token Exchange 签发 act.sub 委托令牌",
+			ClientType:       "AGENT",
+			ClientSecretHash: mcpSecretHash,
+			GrantTypes:       []string{"client_credentials", "urn:ietf:params:oauth:grant-type:token-exchange"},
+			AllowedScopes:    []string{"ontology:read", "ontology:write", "mcp:read", "mcp:write", "agent:execute"},
+			RequirePKCE:      false,
+			Enabled:          true,
 		},
 	}
 	for i := range apps {

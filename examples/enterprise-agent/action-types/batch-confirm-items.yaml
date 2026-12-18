@@ -10,6 +10,7 @@ actionType:
   function:
     runtime: enterprise_fn
     ref: batchConfirmItems
+    editRelations: {ReconciliationItem: can_review, QuestionItem: can_review}
   permission:
     relation: can_review
     on: "{{task}}"

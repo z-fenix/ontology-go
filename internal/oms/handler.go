@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -43,10 +44,17 @@ func (h *Handler) SetCodeEngine(eng *idgen.Engine) { h.codeGen = eng }
 
 // NewHandler builds the OMS handler. Every /api/v1 call must authenticate; publishing and
 // activating versions additionally require membership in one of ownerGroups. An empty
-// ownerGroups lets any authenticated caller publish (the caller logs a warning).
+// ownerGroups leaves that to DefaultOwnerGroups.
 func NewHandler(svc *Service, store *Store, a auth.Authenticator, ownerGroups []string) *Handler {
+	ownerGroups = auth.SplitList(strings.Join(ownerGroups, ","))
+	if len(ownerGroups) == 0 {
+		ownerGroups = DefaultOwnerGroups
+	}
 	return &Handler{svc: svc, store: store, auth: a, ownerGroups: ownerGroups}
 }
+
+// DefaultOwnerGroups publish and activate versions when no owner groups are configured.
+var DefaultOwnerGroups = []string{"sys_admin", "platform_admin"}
 
 type principalKey struct{}
 type branchNameKey struct{}
@@ -109,7 +117,7 @@ func (h *Handler) authenticate(next http.Handler) http.Handler {
 
 func (h *Handler) requireOwner(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if len(h.ownerGroups) > 0 && !auth.HasAnyGroup(principalFrom(r), h.ownerGroups) {
+		if !auth.HasAnyGroup(principalFrom(r), h.ownerGroups) {
 			httpx.WriteError(w, r, apperr.New(http.StatusForbidden, "PERMISSION_DENIED",
 				"publishing or activating versions requires membership in one of %v", h.ownerGroups))
 			return
@@ -227,6 +235,8 @@ func (h *Handler) listOntologies(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	p := principalFrom(r)
+	list = slices.DeleteFunc(list, func(o OntologySummary) bool { return !p.MayUseOntology(o.APIName) })
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ontologies": list})
 }
 

@@ -40,8 +40,9 @@ type cachedPAT struct {
 // RuntimePolicy maintains a zero-RTT local cache of dynamic group/user clearances and markings,
 // disabled accounts, revoked JTIs, and verified PATs synchronized via `LISTEN iam_events`.
 type RuntimePolicy struct {
-	IAMURL string
-	HTTP   *http.Client
+	IAMURL       string
+	ServiceToken string // credential of platform services for the IAM policy endpoints
+	HTTP         *http.Client
 
 	mu              sync.RWMutex
 	groupClearances map[string]string
@@ -56,9 +57,10 @@ type RuntimePolicy struct {
 
 // NewRuntimePolicy fetches the initial IAM runtime policy and launches background sync
 // (periodic refresh + optional PostgreSQL `LISTEN iam_events` for <1s cluster propagation).
-func NewRuntimePolicy(ctx context.Context, iamURL, pgDSN string) *RuntimePolicy {
+func NewRuntimePolicy(ctx context.Context, iamURL, serviceToken, pgDSN string) *RuntimePolicy {
 	rp := &RuntimePolicy{
 		IAMURL:          strings.TrimRight(strings.TrimSpace(iamURL), "/"),
+		ServiceToken:    serviceToken,
 		HTTP:            &http.Client{Timeout: 5 * time.Second},
 		groupClearances: map[string]string{},
 		userClearances:  map[string]string{},
@@ -92,6 +94,7 @@ func (rp *RuntimePolicy) Refresh(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	req.Header.Set("Authorization", "Bearer "+rp.ServiceToken)
 	resp, err := rp.HTTP.Do(req)
 	if err != nil {
 		return err
@@ -313,6 +316,7 @@ func (rp *RuntimePolicy) VerifyPAT(ctx context.Context, rawToken string) (Princi
 		return Principal{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+rp.ServiceToken)
 	resp, err := rp.HTTP.Do(req)
 	if err != nil {
 		return Principal{}, fmt.Errorf("PAT verification failed: %w", err)

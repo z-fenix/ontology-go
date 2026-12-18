@@ -32,7 +32,7 @@ type Actor struct {
 	Email         string         // ABAC claim for Restricted Views
 	Department    string         // ABAC claim for Restricted Views
 	Attributes    map[string]any // ABAC attributes for Restricted Views
-	RawAuthHeader string         // verified Authorization header forwarded to remote OSDK callbacks
+	RawAuthHeader string         `json:"-"` // verified Authorization header forwarded to remote OSDK callbacks; never stored
 }
 
 // ActorContext converts Actor into the ABAC attribute context used by Restricted Views.

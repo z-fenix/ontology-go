@@ -13,6 +13,7 @@ import (
 
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/omsclient"
+	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -162,6 +163,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, err := s.Auth.Authenticate(r)
+	if ae := apperr.As(err); err != nil && ae.HTTPStatus == http.StatusForbidden { // signed in, but the token does not cover this
+		rpcErr(w, ae.HTTPStatus, req.ID, CodeInvalidRequest, ae.Message, nil)
+		return
+	}
 	if err != nil {
 		if s.OAuth != nil {
 			code := ""
@@ -183,6 +188,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	ont, err := s.Ontologies.Active(r.Context())
 	if err != nil {
 		rpcErr(w, http.StatusServiceUnavailable, req.ID, CodeInternal, "ontology unavailable", nil)
+		return
+	}
+	if !p.MayUseOntology(ont.APIName) {
+		rpcErr(w, http.StatusForbidden, req.ID, CodeInvalidRequest, apperr.As(auth.OntologyNotAllowed(ont.APIName)).Message, nil)
 		return
 	}
 	switch req.Method {

@@ -119,8 +119,8 @@ func omsRuntimeReq(method, targetURL, token, actor string, body any) ([]byte, er
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
-	} else if actor != "" {
-		req.Header.Set("X-Actor", actor)
+	} else {
+		setDevIdentity(req, actor)
 	}
 	c := &http.Client{Timeout: 10 * time.Second}
 	resp, err := c.Do(req)

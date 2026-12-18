@@ -649,3 +649,26 @@ func TestFunctionTypesStructGeoPointAndScenarioHeader(t *testing.T) {
 		t.Errorf("objectsContext = %v", ctxOut.Data["objectsContext"])
 	}
 }
+
+type limitedAuth []string
+
+func (l limitedAuth) Authenticate(*http.Request) (auth.Principal, error) {
+	return auth.Principal{ID: "alice", Kind: auth.KindUser, AllowedOntologies: l}, nil
+}
+
+func TestTokensOfOtherOntologiesAreRefused(t *testing.T) {
+	for ont, want := range map[string]int{"mro": http.StatusOK, "supply_chain": http.StatusForbidden} {
+		g := &Gateway{Ontologies: fixedOnt{loadOntology(t)}, Backend: &fakeBackend{}, Auth: limitedAuth{ont}}
+		srv := httptest.NewServer(g.Routes())
+		if out := do(t, srv.URL, `{ ontology { apiName } }`, nil); out.Status != want {
+			t.Errorf("token limited to %s: %d, want %d", ont, out.Status, want)
+		}
+		srv.Close()
+	}
+	g := &Gateway{Ontologies: fixedOnt{loadOntology(t)}, Backend: &fakeBackend{}, Auth: authFunc(func(*http.Request) error { return auth.OntologyNotAllowed("mro") })}
+	srv := httptest.NewServer(g.Routes())
+	defer srv.Close()
+	if out := do(t, srv.URL, `{ ontology { apiName } }`, nil); out.Status != http.StatusForbidden {
+		t.Errorf("signed in without the right: %d, want 403", out.Status)
+	}
+}

@@ -42,7 +42,7 @@ type fakeStore struct{ objs []*objstore.Object }
 func (f *fakeStore) ofType(typ string) []*objstore.Object {
 	var out []*objstore.Object
 	for _, o := range f.objs {
-		if o.Ref.Type == typ {
+		if o.Ref.Type == typ && !o.Deleted {
 			out = append(out, o)
 		}
 	}
@@ -51,15 +51,23 @@ func (f *fakeStore) ofType(typ string) []*objstore.Object {
 }
 
 func (f *fakeStore) GetMany(_ context.Context, _ *spec.CompiledOntology, refs []objstore.ObjectRef) (map[objstore.ObjectRef]*objstore.Object, error) {
+	return f.pick(refs, false), nil
+}
+
+func (f *fakeStore) GetDeleted(_ context.Context, _ *spec.CompiledOntology, refs []objstore.ObjectRef) (map[objstore.ObjectRef]*objstore.Object, error) {
+	return f.pick(refs, true), nil
+}
+
+func (f *fakeStore) pick(refs []objstore.ObjectRef, deleted bool) map[objstore.ObjectRef]*objstore.Object {
 	out := map[objstore.ObjectRef]*objstore.Object{}
 	for _, r := range refs {
 		for _, o := range f.objs {
-			if o.Ref == r {
+			if o.Ref == r && o.Deleted == deleted {
 				out[r] = o
 			}
 		}
 	}
-	return out, nil
+	return out
 }
 
 func (f *fakeStore) Links(_ context.Context, _ *spec.CompiledOntology, from objstore.ObjectRef, nav string, _ int) ([]*objstore.Object, error) {

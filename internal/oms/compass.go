@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
@@ -164,6 +166,8 @@ func (h *Handler) listProjectResources(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	p := principalFrom(r)
+	list = slices.DeleteFunc(list, func(res ProjectResource) bool { return res.Ontology != "" && !p.MayUseOntology(res.Ontology) })
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"resources": list})
 }
 
@@ -183,6 +187,10 @@ func (h *Handler) mountProjectResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := principalFrom(r)
+	if ont := strings.TrimSpace(in.Ontology); ont != "" && !p.MayUseOntology(ont) {
+		httpx.WriteError(w, r, auth.OntologyNotAllowed(ont))
+		return
+	}
 	saved, err := h.compass.MountResource(r.Context(), ProjectResource{
 		ProjectID:    chi.URLParam(r, "projectId"),
 		ResourceKind: strings.ToUpper(strings.TrimSpace(in.ResourceKind)),

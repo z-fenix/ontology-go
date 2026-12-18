@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -21,15 +21,18 @@ const (
 	EgressModeAllowList  = "ALLOW_LIST"
 )
 
-// EgressPolicy controls outbound HTTP hosts permitted for webhooks, connectors, and LLM calls per tenant.
+// EgressPolicy controls outbound HTTP hosts permitted for webhooks, write-back, REST connectors, and LLM calls per
+// tenant. PERMISSIVE opens every public address; internal addresses always need a rule that names the host.
 type EgressPolicy struct {
-	OrgID           string    `json:"orgId"`
-	Mode            string    `json:"mode"` // PERMISSIVE | ALLOW_LIST
-	AllowedHosts    []string  `json:"allowedHosts"`
-	BlockPrivateIPs bool      `json:"blockPrivateIps"`
-	RequireHTTPS    bool      `json:"requireHttps"`
-	UpdatedBy       string    `json:"updatedBy,omitempty"`
-	UpdatedAt       time.Time `json:"updatedAt,omitempty"`
+	OrgID           string   `json:"orgId"`
+	Mode            string   `json:"mode"` // PERMISSIVE | ALLOW_LIST
+	AllowedHosts    []string `json:"allowedHosts"`
+	BlockPrivateIPs bool     `json:"blockPrivateIps"`
+	RequireHTTPS    bool     `json:"requireHttps"`
+	// OperatorHosts are allowed in addition by the deployment configuration. Read-only.
+	OperatorHosts []string  `json:"operatorHosts,omitempty"`
+	UpdatedBy     string    `json:"updatedBy,omitempty"`
+	UpdatedAt     time.Time `json:"updatedAt,omitempty"`
 }
 
 // EgressCheckResult explains whether an outbound URL is permitted under the active tenant's policy.
@@ -40,17 +43,20 @@ type EgressCheckResult struct {
 	Mode        string `json:"mode"`
 	MatchedRule string `json:"matchedRule,omitempty"`
 	Reason      string `json:"reason"`
+
+	hostname     string
+	operatorHost bool
 }
 
 // EgressStore manages per-tenant outbound egress policies in oms.egress_policy (PG RLS).
 type EgressStore struct {
-	Pool               *pgxpool.Pool
-	StaticAllowedHosts []string
+	Pool          *pgxpool.Pool
+	OperatorHosts []string // allowed for every tenant in addition to its own policy
 }
 
-// NewEgressStore creates an EgressStore backed by pool.
-func NewEgressStore(pool *pgxpool.Pool, staticHosts ...string) *EgressStore {
-	return &EgressStore{Pool: pool, StaticAllowedHosts: normalizeHosts(staticHosts)}
+// NewEgressStore creates an EgressStore backed by pool. Services use EgressStoreFromEnv.
+func NewEgressStore(pool *pgxpool.Pool, operatorHosts ...string) *EgressStore {
+	return &EgressStore{Pool: pool, OperatorHosts: normalizeHosts(operatorHosts)}
 }
 
 func normalizeHosts(in []string) []string {
@@ -67,22 +73,18 @@ func normalizeHosts(in []string) []string {
 	return out
 }
 
-// GetPolicy loads the active tenant's egress policy. If no custom row exists, returns a default
-// PERMISSIVE policy (or ALLOW_LIST seeded with StaticAllowedHosts if provided).
+// GetPolicy loads the active tenant's egress policy. A tenant without one allows the operator's hosts only.
 func (s *EgressStore) GetPolicy(ctx context.Context) (*EgressPolicy, error) {
 	orgID := tenant.OrgFrom(ctx)
-	def := &EgressPolicy{
-		OrgID:        orgID,
-		Mode:         EgressModePermissive,
-		AllowedHosts: append([]string{}, s.StaticAllowedHosts...),
-	}
-	if len(s.StaticAllowedHosts) > 0 {
-		def.Mode = EgressModeAllowList
-	}
-	if s == nil || s.Pool == nil {
+	def := &EgressPolicy{OrgID: orgID, Mode: EgressModeAllowList, AllowedHosts: []string{}}
+	if s == nil {
 		return def, nil
 	}
-	var p EgressPolicy
+	def.OperatorHosts = s.OperatorHosts
+	if s.Pool == nil {
+		return def, nil
+	}
+	p := EgressPolicy{OperatorHosts: s.OperatorHosts}
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 SELECT org_id, mode, allowed_hosts, block_private_ips, require_https, updated_by, updated_at
@@ -118,7 +120,7 @@ func (s *EgressStore) UpsertPolicy(ctx context.Context, actor string, in EgressP
 		hosts = []string{}
 	}
 	orgID := tenant.OrgFrom(ctx)
-	var out EgressPolicy
+	out := EgressPolicy{OperatorHosts: s.OperatorHosts}
 	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 INSERT INTO oms.egress_policy (org_id, mode, allowed_hosts, block_private_ips, require_https, updated_by, updated_at)
@@ -145,16 +147,12 @@ RETURNING org_id, mode, allowed_hosts, block_private_ips, require_https, updated
 
 const httpStatusServiceUnavailable = 503
 
-// CheckURL validates rawURL against the active tenant's stored egress policy (and optional extra static hosts).
-func (s *EgressStore) CheckURL(ctx context.Context, rawURL string, extraStaticHosts ...string) (EgressCheckResult, error) {
+// CheckURL validates rawURL against the active tenant's egress policy. Host names are not resolved here; Client
+// checks their addresses when it connects.
+func (s *EgressStore) CheckURL(ctx context.Context, rawURL string) (EgressCheckResult, error) {
 	pol, err := s.GetPolicy(ctx)
 	if err != nil {
 		return EgressCheckResult{}, err
-	}
-	if len(extraStaticHosts) > 0 {
-		merged := *pol
-		merged.AllowedHosts = normalizeHosts(append(append([]string{}, pol.AllowedHosts...), extraStaticHosts...))
-		pol = &merged
 	}
 	return EvaluateEgress(pol, rawURL), nil
 }
@@ -166,7 +164,7 @@ func (s *EgressStore) AllowURL(ctx context.Context, rawURL string) error {
 		return err
 	}
 	if !res.Allowed {
-		return fmt.Errorf("egress denied (%s): %s", res.Mode, res.Reason)
+		return &EgressDenied{Mode: res.Mode, Reason: res.Reason}
 	}
 	return nil
 }
@@ -184,41 +182,57 @@ func EvaluateEgress(pol *EgressPolicy, rawURL string) EgressCheckResult {
 	}
 	host := strings.ToLower(u.Hostname())
 	hostPort := strings.ToLower(u.Host)
-	res.Host = hostPort
+	res.Host, res.hostname = hostPort, host
 
 	if pol == nil {
-		res.Allowed = true
-		res.Mode = EgressModePermissive
-		res.Reason = "no egress policy configured"
-		return res
+		pol = &EgressPolicy{Mode: EgressModeAllowList}
+		res.Mode = pol.Mode
 	}
 	if pol.RequireHTTPS && u.Scheme != "https" {
 		res.Reason = "policy requires HTTPS scheme"
 		return res
 	}
-	if pol.BlockPrivateIPs && isPrivateOrLoopbackHost(host) {
-		res.Reason = fmt.Sprintf("host %q resolves to a private/loopback/metadata IP blocked by egress policy", host)
+	if pol.BlockPrivateIPs && (host == "localhost" || strings.HasSuffix(host, ".local")) {
+		res.Reason = fmt.Sprintf("host %q is local and blocked by egress policy", host)
 		return res
 	}
-	if pol.Mode == EgressModePermissive {
-		res.Allowed = true
-		res.Reason = "permitted under PERMISSIVE egress mode"
+	res.MatchedRule = matchingRule(pol.OperatorHosts, host, hostPort)
+	res.operatorHost = res.MatchedRule != ""
+	if !res.operatorHost {
+		res.MatchedRule = matchingRule(pol.AllowedHosts, host, hostPort)
+	}
+	if res.MatchedRule == "" && pol.Mode != EgressModePermissive {
+		res.Reason = fmt.Sprintf("host %q is not in the egress allowlist", hostPort)
 		return res
 	}
-	for _, rule := range pol.AllowedHosts {
-		rule = strings.ToLower(strings.TrimSpace(rule))
-		if rule == "" {
-			continue
-		}
-		if matchHostRule(host, hostPort, rule) {
-			res.Allowed = true
-			res.MatchedRule = rule
-			res.Reason = fmt.Sprintf("matched allowlist rule %q", rule)
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if reason := pol.refuseAddress(res, ip); reason != "" {
+			res.Reason = reason
 			return res
 		}
 	}
-	res.Reason = fmt.Sprintf("host %q is not in tenant egress allowlist", hostPort)
+	res.Allowed = true
+	res.Reason = "permitted under PERMISSIVE egress mode"
+	if res.MatchedRule != "" {
+		res.Reason = fmt.Sprintf("matched allowlist rule %q", res.MatchedRule)
+	}
 	return res
+}
+
+// matchingRule returns the rule that allows the host, preferring one that names it over "*".
+func matchingRule(rules []string, host, hostPort string) string {
+	matched := ""
+	for _, rule := range rules {
+		rule = strings.ToLower(strings.TrimSpace(rule))
+		if rule == "" || !matchHostRule(host, hostPort, rule) {
+			continue
+		}
+		if rule != "*" {
+			return rule
+		}
+		matched = rule
+	}
+	return matched
 }
 
 func matchHostRule(hostname, hostPort, rule string) bool {
@@ -233,14 +247,4 @@ func matchHostRule(hostname, hostPort, rule string) bool {
 		return strings.HasSuffix(hostname, suffix) && len(hostname) > len(suffix)
 	}
 	return hostname == rule
-}
-
-func isPrivateOrLoopbackHost(host string) bool {
-	if host == "localhost" || strings.HasSuffix(host, ".local") {
-		return true
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
-	}
-	return false
 }

@@ -10,6 +10,7 @@ actionType:
   function:
     runtime: enterprise_fn
     ref: upsertQuestionItems
+    editRelations: {QuestionItem: viewer}
   permission:
     relation: viewer
     on: "{{task}}"

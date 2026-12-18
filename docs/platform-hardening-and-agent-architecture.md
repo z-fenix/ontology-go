@@ -221,13 +221,21 @@ flowchart TB
 - `POST /api/v1/agent/approvals/{approvalId}/decide` — approve or reject (`{decision, note}`), automatically resuming the paused agent session
 - `GET /api/v1/agent/skills` & `GET /api/v1/agent/hooks` & `GET /api/v1/agent/mcp-servers` — inspect discovered skills, active hooks, and external MCP connections
 
-### 4.7 Built-in Domain Skills
+### 4.7 Who May Do What
+- **Sessions**: only the owner sends messages, compacts or forks; administrators may also abort. Auditors, approvers and `sys_admin` can read a session when they hold its markings.
+- **Approvals**: a request with an approver role needs someone in that role who did not request it; the requester can only withdraw it. A confirmation without a role belongs to the session owner alone. The approved step runs with the approver's credentials, everything after it with the owner's. If `agent-service` restarted in between, the owner's credentials are gone and protected calls fail until the owner sends the next message.
+- **Action approvals**: an Action type with its own `approval` stages opens an approval request even after the agent approval; nothing is written before that request completes. The same holds for committing a Scenario that contains such an Action.
+- **Workflows**: an approval step needs its `approverRole` and never whoever started the run. Later steps run as whoever started it. The approval covers the definition and inputs the approver saw: a run whose definition changed must be started again.
+- **Shared assets**: workflows, evaluation suites and domain memories are changed by their creator or an administrator; quotas and prompt versions by administrators (`ONTO_AGENT_ADMIN_GROUPS`, default `sys_admin,platform_admin`).
+- **External MCP servers**: they never receive the user's token, name or groups. Give a server its own credential with `ONTO_AGENT_MCP_TOKENS="name=token"` (a `vault://` or `env://` reference works too).
+
+### 4.8 Built-in Domain Skills
 1. `examples/enterprise-agent/skills/finance-reconciliation/SKILL.md`
 2. `examples/enterprise-agent/skills/questionnaire-compliance/SKILL.md`
 3. `examples/supply-chain/skills/disruption-response/SKILL.md`
 4. `.ontology/skills/ontology-modeling/SKILL.md`
 
-### 4.8 CLI (`cmd/onto-agent`) & Web Upgrades
+### 4.9 CLI (`cmd/onto-agent`) & Web Upgrades
 - **CLI (`cmd/onto-agent`)**:
   - Bubbletea + Lipgloss TUI interactive REPL with collapsible tool calls, streaming thinking/text, interactive Unified Diff & Bash confirmation modals, bottom status bar (`mode | ontology | model | tokens | cost`), and slash commands (`/plan`, `/mode`, `/model`, `/compact`, `/skills`, `/cost`, `/fork`, `/resume`, `/clear`).
   - Headless automation mode: `onto-agent -p "<prompt>" --ontology <ont> --mode <mode> --output-format text|json|stream-json`.

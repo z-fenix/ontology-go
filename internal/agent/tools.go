@@ -524,7 +524,7 @@ func (rt *Runtime) executeReadOnlyTool(ctx context.Context, ont *spec.CompiledOn
 		return formatBackendOut(out, err)
 	}
 	if strings.HasPrefix(tool.Name, "mcp__") && rt.ExternalMCP != nil {
-		return rt.ExternalMCP.Call(ctx, caller, tool.Name, args)
+		return rt.ExternalMCP.Call(ctx, tool.Name, args)
 	}
 	return fmt.Sprintf("unknown read-only tool %q", tool.Name), true
 }

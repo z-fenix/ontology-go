@@ -2,6 +2,7 @@ package iam
 
 import (
 	"context"
+	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -70,12 +72,18 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/public/config", h.handlePublicConfig)
 		r.Post("/auth/login", h.handleSessionLogin)
 		r.Post("/auth/ldap-login", h.handleLDAPLogin)
+		r.Post("/auth/mfa/enroll", h.handleRequiredMFAEnroll)
+		r.Post("/auth/mfa/confirm", h.handleRequiredMFAConfirm)
 		r.Post("/auth/demo-login", h.handleDemoLogin)
 		r.Post("/auth/logout", h.handleLogout)
 
+		// Approval of OAuth authorization requests in the hosted UI (browser session only)
+		r.Get("/oauth/consent", h.handleConsentDetails)
+		r.Post("/oauth/consent", h.handleApproveConsent)
+
 		// Runtime policy & PAT verification (consumed by platform microservices)
-		r.Get("/runtime-policy", h.handleRuntimePolicy)
-		r.Post("/verify-pat", h.handleVerifyPAT)
+		r.Get("/runtime-policy", h.requireService(h.handleRuntimePolicy))
+		r.Post("/verify-pat", h.requireService(h.handleVerifyPAT))
 
 		// Authenticated user self-service & authorization evaluation
 		r.Get("/me", h.requireAuth(h.handleMe))
@@ -90,16 +98,19 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/account/pats", h.requireAuth(h.handleListMyPATs))
 		r.Post("/account/pats", h.requireAuth(h.handleCreateMyPAT))
 		r.Delete("/account/pats/{patId}", h.requireAuth(h.handleRevokeMyPAT))
+		r.Get("/account/identities", h.requireAuth(h.handleListMyIdentities))
+		r.Post("/account/identities/{providerId}/link", h.requireAuth(h.handleLinkMyIdentity))
 		r.Post("/device/decision", h.requireAuth(h.handleDeviceDecision))
 
 		// Audited impersonation / quick persona token switch (sys_admin OR demo-mode org)
 		r.Post("/impersonate", h.requireAuth(h.handleImpersonate))
 
-		// Admin management routes (protected by IsPlatformAdmin / OpenFGA organization#admin or resource:iam_admin#grant)
+		// Admin management routes (protected by IsPlatformAdmin / OpenFGA organization#admin or resource:iam_admin#grant).
+		// Administrators of the platform organization administer every organization, others only their own.
 		r.Get("/organizations", h.requireAdmin(h.handleListOrgs))
-		r.Post("/organizations", h.requireAdmin(h.handleUpsertOrg))
+		r.Post("/organizations", h.requirePlatformOrgAdmin(h.handleUpsertOrg))
 		r.Put("/organizations/{id}", h.requireAdmin(h.handleUpsertOrg))
-		r.Delete("/organizations/{id}", h.requireAdmin(h.handleDeleteOrg))
+		r.Delete("/organizations/{id}", h.requirePlatformOrgAdmin(h.handleDeleteOrg))
 
 		r.Get("/groups", h.requireAuth(h.handleListGroups))
 		r.Post("/groups", h.requireAdmin(h.handleUpsertGroup))
@@ -139,8 +150,8 @@ func (h *Handler) Routes() http.Handler {
 		r.Put("/applications/{id}", h.requireAdmin(h.handleUpsertApp))
 		r.Delete("/applications/{id}", h.requireAdmin(h.handleDeleteApp))
 
-		r.Get("/keys", h.requireAdmin(h.handleListKeys))
-		r.Post("/keys/rotate", h.requireAdmin(h.handleRotateKey))
+		r.Get("/keys", h.requirePlatformOrgAdmin(h.handleListKeys))
+		r.Post("/keys/rotate", h.requirePlatformOrgAdmin(h.handleRotateKey))
 
 		r.Get("/sessions", h.requireAdmin(h.handleListAllSessions))
 		r.Delete("/sessions/{id}", h.requireAdmin(h.handleAdminRevokeSession))
@@ -153,6 +164,9 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/providers", h.requireAdmin(h.handleUpsertProvider))
 		r.Put("/providers/{id}", h.requireAdmin(h.handleUpsertProvider))
 		r.Delete("/providers/{id}", h.requireAdmin(h.handleDeleteProvider))
+		r.Get("/providers/{id}/identities", h.requireAdmin(h.handleListProviderIdentities))
+		r.Post("/providers/{id}/identities", h.requireAdmin(h.handleLinkProviderIdentity))
+		r.Delete("/providers/{id}/identities", h.requireAdmin(h.handleUnlinkProviderIdentity))
 		r.Post("/providers/{id}/test", h.requireAdmin(h.handleTestProvider))
 		r.Post("/providers/{id}/sync", h.requireAdmin(h.handleSyncProvider))
 		r.Post("/scim/sync", h.requireAdmin(h.handleSCIMSync))
@@ -175,12 +189,12 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/compliance/export", h.requireAdmin(h.handleExportComplianceBundle))
 
 		// Unified Pure-OpenFGA Console, Tuple Manager & Permission Debugger
-		r.Post("/fga/sync", h.requireAdmin(h.handleFGASync))
-		r.Get("/fga/model", h.requireAdmin(h.handleFGAModel))
-		r.Get("/fga/tuples", h.requireAdmin(h.handleFGAReadTuples))
-		r.Post("/fga/tuples", h.requireAdmin(h.handleFGAWriteTuples))
-		r.Delete("/fga/tuples", h.requireAdmin(h.handleFGADeleteTuples))
-		r.Post("/fga/debug", h.requireAdmin(h.handleFGADebug))
+		r.Post("/fga/sync", h.requirePlatformOrgAdmin(h.handleFGASync))
+		r.Get("/fga/model", h.requirePlatformOrgAdmin(h.handleFGAModel))
+		r.Get("/fga/tuples", h.requirePlatformOrgAdmin(h.handleFGAReadTuples))
+		r.Post("/fga/tuples", h.requirePlatformOrgAdmin(h.handleFGAWriteTuples))
+		r.Delete("/fga/tuples", h.requirePlatformOrgAdmin(h.handleFGADeleteTuples))
+		r.Post("/fga/debug", h.requirePlatformOrgAdmin(h.handleFGADebug))
 	})
 
 	return r
@@ -193,6 +207,9 @@ func (h *Handler) serveHostedUI(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	// These pages approve sign-ins and consent, so no other site may frame them.
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(b)
 }
@@ -261,9 +278,8 @@ func (h *Handler) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 
 func (h *Handler) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return h.requireAuth(func(w http.ResponseWriter, r *http.Request) {
-		cc := callerFrom(r.Context())
-		if !h.Svc.IsPlatformAdmin(r.Context(), cc.Identity) {
-			writeErr(w, http.StatusForbidden, "IAM_ADMIN_REQUIRED", "platform admin role or OpenFGA organization#admin / resource:iam_admin#grant required")
+		if !h.isAdmin(r.Context()) {
+			writeErr(w, http.StatusForbidden, "IAM_ADMIN_REQUIRED", "platform admin role or OpenFGA organization#admin / resource:iam_admin#grant required, and the scope iam:admin for tokens")
 			return
 		}
 		next(w, r)
@@ -292,22 +308,51 @@ func (h *Handler) setBrowserSessionCookie(w http.ResponseWriter, r *http.Request
 	if err := h.Svc.Store.CreateSession(r.Context(), sess); err != nil {
 		return "", err
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     ssoCookieName,
-		Value:    sess.ID,
-		Path:     "/",
-		MaxAge:   int(ttl.Seconds()),
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-	})
+	http.SetCookie(w, h.sessionCookie(r, sess.ID, int(ttl.Seconds())))
 	return sess.ID, nil
+}
+
+// sessionCookie builds the browser session cookie. It is marked Secure whenever browsers reach the service
+// over HTTPS; a plain-HTTP development issuer would otherwise lose its cookie.
+func (h *Handler) sessionCookie(r *http.Request, value string, maxAge int) *http.Cookie {
+	return &http.Cookie{
+		Name:     ssoCookieName,
+		Value:    value,
+		Path:     "/",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   strings.HasPrefix(h.issuerFor(r), "https://") || r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
+		SameSite: http.SameSiteLaxMode,
+	}
+}
+
+// writeSignInErr answers a failed password or directory login and reports whether it knew the error.
+func writeSignInErr(w http.ResponseWriter, err error) bool {
+	var enroll *MFAEnrollmentRequiredError
+	switch {
+	case errors.As(err, &enroll):
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"errorCode": "MFA_ENROLLMENT_REQUIRED", "message": err.Error(), "enrollmentTicket": enroll.Ticket})
+	case errors.Is(err, ErrMFARequired):
+		writeErr(w, http.StatusUnauthorized, "MFA_REQUIRED", err.Error())
+	case errors.Is(err, ErrInvalidMFA):
+		writeErr(w, http.StatusUnauthorized, "INVALID_MFA_CODE", err.Error())
+	case errors.Is(err, ErrAccountLocked):
+		writeErr(w, http.StatusLocked, "ACCOUNT_LOCKED", err.Error())
+	case errors.Is(err, ErrAccountDisabled):
+		writeErr(w, http.StatusForbidden, "ACCOUNT_DISABLED", err.Error())
+	case errors.Is(err, ErrFederationLinkRequired):
+		writeErr(w, http.StatusConflict, "FEDERATION_LINK_REQUIRED", err.Error())
+	default:
+		return false
+	}
+	return true
 }
 
 // ---------- Public Auth & Hosted SSO Endpoints ----------
 
 func (h *Handler) handlePublicConfig(w http.ResponseWriter, r *http.Request) {
 	org, _ := h.Svc.Store.GetOrganization(r.Context(), "default")
-	demoAllowed := h.Svc.DemoEnabled || (org != nil && org.DemoLoginEnabled)
+	demoAllowed := h.Svc.demoLoginAllowed(org)
 	providers, _ := h.Svc.Store.ListIdentityProviders(r.Context(), "default")
 	var pubProviders []map[string]any
 	for _, p := range providers {
@@ -383,19 +428,9 @@ func (h *Handler) handleSessionLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.Svc.AuthenticateUser(r.Context(), req.Username, req.Password, req.MFACode, clientIP(r), r.UserAgent())
 	if err != nil {
-		if errors.Is(err, ErrMFARequired) {
-			writeErr(w, http.StatusUnauthorized, "MFA_REQUIRED", err.Error())
-			return
+		if !writeSignInErr(w, err) {
+			writeErr(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", err.Error())
 		}
-		if errors.Is(err, ErrAccountLocked) {
-			writeErr(w, http.StatusLocked, "ACCOUNT_LOCKED", err.Error())
-			return
-		}
-		if errors.Is(err, ErrAccountDisabled) {
-			writeErr(w, http.StatusForbidden, "ACCOUNT_DISABLED", err.Error())
-			return
-		}
-		writeErr(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", err.Error())
 		return
 	}
 	if _, err := h.setBrowserSessionCookie(w, r, res, ""); err != nil {
@@ -420,14 +455,17 @@ func (h *Handler) handleLDAPLogin(w http.ResponseWriter, r *http.Request) {
 		ProviderID string `json:"providerId"`
 		Username   string `json:"username"`
 		Password   string `json:"password"`
+		MFACode    string `json:"mfaCode"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return
 	}
-	res, err := h.Svc.AuthenticateLDAP(r.Context(), req.ProviderID, req.Username, req.Password, clientIP(r), r.UserAgent())
+	res, err := h.Svc.AuthenticateLDAP(r.Context(), req.ProviderID, req.Username, req.Password, req.MFACode, clientIP(r), r.UserAgent())
 	if err != nil {
-		writeErr(w, http.StatusUnauthorized, "LDAP_AUTH_FAILED", err.Error())
+		if !writeSignInErr(w, err) {
+			writeErr(w, http.StatusUnauthorized, "LDAP_AUTH_FAILED", err.Error())
+		}
 		return
 	}
 	_, _ = h.setBrowserSessionCookie(w, r, res, "")
@@ -448,14 +486,17 @@ func (h *Handler) handleDemoLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return
 	}
-	org, _ := h.Svc.Store.GetOrganization(r.Context(), "default")
-	if !h.Svc.DemoEnabled && (org == nil || !org.DemoLoginEnabled) {
-		writeErr(w, http.StatusForbidden, "DEMO_LOGIN_DISABLED", "demo quick-login is disabled by organization policy")
+	if !h.Svc.DemoEnabled {
+		writeErr(w, http.StatusForbidden, "DEMO_LOGIN_DISABLED", "demo quick-login is disabled on this deployment")
 		return
 	}
 	u, err := h.Svc.Store.GetUserByUsername(r.Context(), strings.TrimSpace(req.Username))
 	if err != nil || u.Status != UserStatusActive {
 		writeErr(w, http.StatusNotFound, "USER_NOT_FOUND", "active demo user not found")
+		return
+	}
+	if org, _ := h.Svc.Store.GetOrganization(r.Context(), u.OrgID); !h.Svc.demoLoginAllowed(org) {
+		writeErr(w, http.StatusForbidden, "DEMO_LOGIN_DISABLED", "demo quick-login is disabled by organization policy")
 		return
 	}
 	res, err := h.Svc.ResolveIdentity(r.Context(), u.ID)
@@ -490,14 +531,15 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return
 	}
+	isAdmin := h.isAdmin(r.Context())
 	org, _ := h.Svc.Store.GetOrganization(r.Context(), cc.Identity.User.OrgID)
-	canDemo := h.Svc.DemoEnabled || (org != nil && org.DemoLoginEnabled)
-	if !h.Svc.IsPlatformAdmin(r.Context(), cc.Identity) && !canDemo {
+	if !isAdmin && !h.Svc.demoLoginAllowed(org) {
 		writeErr(w, http.StatusForbidden, "IMPERSONATION_DENIED", "only platform_admin (or demo-mode organizations) may switch identity")
 		return
 	}
 	target, err := h.Svc.Store.GetUserByUsername(r.Context(), strings.TrimSpace(req.Username))
-	if err != nil || target.Status != UserStatusActive {
+	sameOrg := err == nil && target.OrgID == cc.Identity.User.OrgID
+	if err != nil || target.Status != UserStatusActive || (!sameOrg && !(isAdmin && administersOrg(cc, target.OrgID))) {
 		writeErr(w, http.StatusNotFound, "USER_NOT_FOUND", "target user not found or disabled")
 		return
 	}
@@ -524,6 +566,23 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------- Runtime Policy & PAT Verification ----------
+
+// requireService admits platform services only. The endpoints behind it describe every account's clearances,
+// markings and revocations, which no user token may read.
+func (h *Handler) requireService(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if h.Svc.ServiceToken == "" {
+			writeErr(w, http.StatusServiceUnavailable, "SERVICE_TOKEN_NOT_CONFIGURED", "set ONTO_IAM_SERVICE_TOKEN on iam-service and the services that use it")
+			return
+		}
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || subtle.ConstantTimeCompare([]byte(SHA256Hex(token)), []byte(SHA256Hex(h.Svc.ServiceToken))) != 1 {
+			writeErr(w, http.StatusUnauthorized, "SERVICE_CREDENTIAL_REQUIRED", "this endpoint is for platform services only")
+			return
+		}
+		next(w, r)
+	}
+}
 
 func (h *Handler) handleRuntimePolicy(w http.ResponseWriter, r *http.Request) {
 	pol, err := h.Svc.RuntimePolicy(r.Context())
@@ -598,7 +657,7 @@ func (h *Handler) handleCheckPermission(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	user := req.User
-	if user == "" || !h.Svc.IsPlatformAdmin(r.Context(), cc.Identity) {
+	if user == "" || !h.isAdmin(r.Context()) {
 		user = "user:" + cc.Identity.User.Username
 	}
 	allowed, err := h.Svc.FGA.Check(r.Context(), user, req.Relation, req.Object)
@@ -646,81 +705,6 @@ func (h *Handler) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "UPDATED"})
 }
 
-func (h *Handler) handleMFAEnroll(w http.ResponseWriter, r *http.Request) {
-	cc := callerFrom(r.Context())
-	u, err := h.Svc.Store.GetUser(r.Context(), cc.Identity.User.ID)
-	if err != nil {
-		writeErr(w, http.StatusNotFound, "USER_NOT_FOUND", err.Error())
-		return
-	}
-	secret, otpURL, err := GenerateTOTP("Ontology-IAM", firstNonEmpty(u.Email, u.Username))
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "TOTP_ERROR", err.Error())
-		return
-	}
-	enc, err := h.Svc.Box.Encrypt([]byte(secret))
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "ENCRYPT_ERROR", err.Error())
-		return
-	}
-	u.MFASecretEnc = enc
-	if err := h.Svc.Store.UpsertUser(r.Context(), u); err != nil {
-		writeErr(w, http.StatusInternalServerError, "SAVE_ERROR", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"secret":     secret,
-		"otpauthUrl": otpURL,
-		"issuer":     "Ontology-IAM",
-		"account":    firstNonEmpty(u.Email, u.Username),
-	})
-}
-
-func (h *Handler) handleMFAConfirm(w http.ResponseWriter, r *http.Request) {
-	cc := callerFrom(r.Context())
-	var req struct {
-		Code string `json:"code"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
-		return
-	}
-	u, err := h.Svc.Store.GetUser(r.Context(), cc.Identity.User.ID)
-	if err != nil || len(u.MFASecretEnc) == 0 {
-		writeErr(w, http.StatusBadRequest, "MFA_NOT_ENROLLED", "call /account/mfa/enroll first")
-		return
-	}
-	sec, err := h.Svc.Box.Decrypt(u.MFASecretEnc)
-	if err != nil || !ValidateTOTP(req.Code, string(sec)) {
-		writeErr(w, http.StatusBadRequest, "INVALID_MFA_CODE", "6-digit TOTP verification failed")
-		return
-	}
-	plainCodes, hashes := GenerateRecoveryCodes(6)
-	u.MFAEnabled = true
-	u.MFARecoveryHashes = hashes
-	if err := h.Svc.Store.UpsertUser(r.Context(), u); err != nil {
-		writeErr(w, http.StatusInternalServerError, "SAVE_ERROR", err.Error())
-		return
-	}
-	h.Svc.audit(r.Context(), u.OrgID, u.Username, "account.mfa_enable", "user", u.ID, "SUCCESS", clientIP(r), r.UserAgent(), nil)
-	writeJSON(w, http.StatusOK, map[string]any{"mfaEnabled": true, "recoveryCodes": plainCodes})
-}
-
-func (h *Handler) handleMFADisable(w http.ResponseWriter, r *http.Request) {
-	cc := callerFrom(r.Context())
-	u, err := h.Svc.Store.GetUser(r.Context(), cc.Identity.User.ID)
-	if err != nil {
-		writeErr(w, http.StatusNotFound, "USER_NOT_FOUND", err.Error())
-		return
-	}
-	u.MFAEnabled = false
-	u.MFASecretEnc = nil
-	u.MFARecoveryHashes = nil
-	_ = h.Svc.Store.UpsertUser(r.Context(), u)
-	h.Svc.audit(r.Context(), u.OrgID, u.Username, "account.mfa_disable", "user", u.ID, "SUCCESS", clientIP(r), r.UserAgent(), nil)
-	writeJSON(w, http.StatusOK, map[string]any{"mfaEnabled": false})
-}
-
 func (h *Handler) handleListMySessions(w http.ResponseWriter, r *http.Request) {
 	cc := callerFrom(r.Context())
 	list, err := h.Svc.Store.ListSessions(r.Context(), cc.Identity.User.ID, true)
@@ -735,7 +719,7 @@ func (h *Handler) handleRevokeMySession(w http.ResponseWriter, r *http.Request) 
 	cc := callerFrom(r.Context())
 	sid := chi.URLParam(r, "sessionId")
 	sess, err := h.Svc.Store.GetSession(r.Context(), sid)
-	if err != nil || (sess.UserID != cc.Identity.User.ID && !h.Svc.IsPlatformAdmin(r.Context(), cc.Identity)) {
+	if err != nil || (sess.UserID != cc.Identity.User.ID && !(h.isAdmin(r.Context()) && administersOrg(cc, sess.OrgID))) {
 		writeErr(w, http.StatusNotFound, "SESSION_NOT_FOUND", "session not found")
 		return
 	}
@@ -770,6 +754,9 @@ func (h *Handler) handleCreateMyPAT(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Scopes) == 0 {
 		req.Scopes = []string{"ontology:read", "ontology:write"}
+	}
+	if !cc.mayGrant(w, req.Scopes) {
+		return
 	}
 	raw, prefix, hash := GeneratePAT()
 	var exp *time.Time
@@ -806,7 +793,7 @@ func (h *Handler) handleRevokeMyPAT(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	if !owned && !h.Svc.IsPlatformAdmin(r.Context(), cc.Identity) {
+	if !owned { // administrators use /pats/{id}, which checks the organization
 		writeErr(w, http.StatusNotFound, "PAT_NOT_FOUND", "personal access token not found")
 		return
 	}
@@ -832,6 +819,9 @@ func (h *Handler) handleDeviceDecision(w http.ResponseWriter, r *http.Request) {
 	dc, err := h.Svc.Store.GetDeviceCodeByUserCode(r.Context(), req.UserCode)
 	if err != nil || dc.Status != "PENDING" || time.Now().After(dc.ExpiresAt) {
 		writeErr(w, http.StatusBadRequest, "INVALID_USER_CODE", "device code invalid or expired")
+		return
+	}
+	if req.Approve && !cc.mayGrant(w, dc.Scopes) {
 		return
 	}
 	dc.UserID = cc.Identity.User.ID
@@ -865,7 +855,21 @@ func (h *Handler) handleFederationStart(w http.ResponseWriter, r *http.Request) 
 func (h *Handler) handleFederationCallback(w http.ResponseWriter, r *http.Request) {
 	pid := chi.URLParam(r, "providerId")
 	cb := h.issuerFor(r) + "/auth/federation/" + url.PathEscape(pid) + "/callback"
-	res, returnTo, err := h.Svc.FederationCallback(r.Context(), pid, r.URL.Query().Get("code"), r.URL.Query().Get("state"), cb, clientIP(r), r.UserAgent())
+	res, returnTo, err := h.Svc.FederationCallback(r.Context(), pid, r.URL.Query().Get("code"), r.URL.Query().Get("state"), cb, browserSessionID(r), clientIP(r), r.UserAgent())
+	// The browser shows the result, so known problems go to a page that explains the next step.
+	if errors.Is(err, ErrFederationLinkRequired) {
+		http.Redirect(w, r, "/login?error=FEDERATION_LINK_REQUIRED", http.StatusFound)
+		return
+	}
+	if errors.Is(err, ErrIdentityAlreadyLinked) {
+		http.Redirect(w, r, "/account?error=IDENTITY_ALREADY_LINKED", http.StatusFound)
+		return
+	}
+	if err != nil && h.sessionIdentity(r) != nil {
+		h.Svc.audit(r.Context(), "", "", "auth.federation", "provider", pid, "FAILED", clientIP(r), r.UserAgent(), map[string]any{"reason": err.Error()})
+		http.Redirect(w, r, "/account?error=FEDERATION_FAILED", http.StatusFound)
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusUnauthorized, "FEDERATION_FAILED", err.Error())
 		return
@@ -886,6 +890,8 @@ func (h *Handler) handleListOrgs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
 	}
+	cc := callerFrom(r.Context())
+	orgs = slices.DeleteFunc(orgs, func(o Organization) bool { return !administersOrg(cc, o.ID) })
 	writeJSON(w, http.StatusOK, map[string]any{"organizations": orgs})
 }
 
@@ -908,6 +914,9 @@ func (h *Handler) handleUpsertOrg(w http.ResponseWriter, r *http.Request) {
 	}
 	if o.DisplayName == "" {
 		o.DisplayName = o.Name
+	}
+	if !requireOrg(w, cc, o.ID) {
+		return
 	}
 	if err := h.Svc.Store.UpsertOrganization(r.Context(), &o); err != nil {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
@@ -932,7 +941,11 @@ func (h *Handler) handleDeleteOrg(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleListGroups(w http.ResponseWriter, r *http.Request) {
-	groups, err := h.Svc.Store.ListGroups(r.Context(), r.URL.Query().Get("orgId"))
+	orgID, ok := h.listedOrg(w, r)
+	if !ok {
+		return
+	}
+	groups, err := h.Svc.Store.ListGroups(r.Context(), orgID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
@@ -950,9 +963,6 @@ func (h *Handler) handleUpsertGroup(w http.ResponseWriter, r *http.Request) {
 	if pid := chi.URLParam(r, "id"); pid != "" {
 		g.ID = pid
 	}
-	if g.OrgID == "" {
-		g.OrgID = "default"
-	}
 	if strings.TrimSpace(g.Name) == "" {
 		writeErr(w, http.StatusBadRequest, "NAME_REQUIRED", "group name is required")
 		return
@@ -960,14 +970,27 @@ func (h *Handler) handleUpsertGroup(w http.ResponseWriter, r *http.Request) {
 	if g.ID == "" {
 		g.ID = "grp-" + g.Name
 	}
+	if cur, err := h.Svc.Store.GetGroup(r.Context(), g.ID); err == nil {
+		if !requireOrg(w, cc, cur.OrgID) {
+			return
+		}
+		g.OrgID = firstNonEmpty(g.OrgID, cur.OrgID)
+	}
+	g.OrgID = firstNonEmpty(g.OrgID, cc.Identity.User.OrgID)
+	if !requireOrg(w, cc, g.OrgID) {
+		return
+	}
 	if g.DisplayName == "" {
 		g.DisplayName = g.Name
 	}
 	parentPath := ""
 	if g.ParentID != "" {
-		if p, err := h.Svc.Store.GetGroup(r.Context(), g.ParentID); err == nil {
-			parentPath = p.Path
+		p, err := h.Svc.Store.GetGroup(r.Context(), g.ParentID)
+		if err != nil || p.OrgID != g.OrgID {
+			writeErr(w, http.StatusBadRequest, "INVALID_PARENT", "the parent group must exist in the same organization")
+			return
 		}
+		parentPath = p.Path
 	}
 	g.Path = ComputeGroupPath(parentPath, g.Name)
 	if err := h.Svc.Store.UpsertGroup(r.Context(), &g); err != nil {
@@ -983,28 +1006,44 @@ func (h *Handler) handleUpsertGroup(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 	cc := callerFrom(r.Context())
 	id := chi.URLParam(r, "id")
+	g, err := h.Svc.Store.GetGroup(r.Context(), id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "GROUP_NOT_FOUND", err.Error())
+		return
+	}
+	if !requireOrg(w, cc, g.OrgID) {
+		return
+	}
 	if err := h.Svc.Store.DeleteGroup(r.Context(), id); err != nil {
 		writeErr(w, http.StatusNotFound, "GROUP_NOT_FOUND", err.Error())
 		return
 	}
 	_, _ = h.Svc.SyncAllToOpenFGA(r.Context())
 	h.Svc.notifyIAM(r.Context(), "group_deleted:"+id)
-	h.Svc.audit(r.Context(), "default", cc.Identity.User.Username, "group.delete", "group", id, "SUCCESS", clientIP(r), r.UserAgent(), nil)
+	h.Svc.audit(r.Context(), g.OrgID, cc.Identity.User.Username, "group.delete", "group", id, "SUCCESS", clientIP(r), r.UserAgent(), nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "DELETED"})
 }
 
 func (h *Handler) handleListUsers(w http.ResponseWriter, r *http.Request) {
-	users, err := h.Svc.Store.ListUsers(r.Context(), r.URL.Query().Get("orgId"))
+	orgID, ok := h.listedOrg(w, r)
+	if !ok {
+		return
+	}
+	admin := h.isAdmin(r.Context())
+	users, err := h.Svc.Store.ListUsers(r.Context(), orgID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
 	}
-	out := make([]User, 0, len(users))
+	out := make([]any, 0, len(users))
 	for _, u := range users {
 		if res, err := h.Svc.ResolveIdentity(r.Context(), u.ID); err == nil {
-			out = append(out, *res.User)
-		} else {
+			u = *res.User
+		}
+		if admin {
 			out = append(out, u)
+		} else {
+			out = append(out, directoryEntryOf(u))
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"users": out})
@@ -1041,6 +1080,9 @@ func (h *Handler) handleCreateOrUpdateUser(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	isNew := u == nil
+	if !isNew && !requireOrg(w, cc, u.OrgID) {
+		return
+	}
 	if isNew {
 		if strings.TrimSpace(req.Username) == "" {
 			writeErr(w, http.StatusBadRequest, "USERNAME_REQUIRED", "username is required")
@@ -1052,10 +1094,22 @@ func (h *Handler) handleCreateOrUpdateUser(w http.ResponseWriter, r *http.Reques
 		}
 		u = &User{
 			ID:       id,
-			OrgID:    firstNonEmpty(req.OrgID, "default"),
+			OrgID:    firstNonEmpty(req.OrgID, cc.Identity.User.OrgID),
 			Username: strings.TrimSpace(req.Username),
 			Kind:     firstNonEmpty(req.Kind, "USER"),
 			Status:   firstNonEmpty(req.Status, UserStatusActive),
+		}
+		if !requireOrg(w, cc, u.OrgID) {
+			return
+		}
+	}
+	for _, gid := range append(slices.Clone(req.GroupIDs), req.PrimaryGroupID) {
+		if gid == "" {
+			continue
+		}
+		if g, err := h.Svc.Store.GetGroup(r.Context(), gid); err != nil || g.OrgID != u.OrgID {
+			writeErr(w, http.StatusForbidden, "GROUP_NOT_IN_ORGANIZATION", fmt.Sprintf("group %q does not belong to the organization of this account", gid))
+			return
 		}
 	}
 	if req.Email != "" || isNew {
@@ -1146,6 +1200,9 @@ func (h *Handler) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "USER_NOT_FOUND", err.Error())
 		return
 	}
+	if !requireOrg(w, cc, u.OrgID) {
+		return
+	}
 	_ = h.Svc.Store.RevokeAllUserSessions(r.Context(), id)
 	if err := h.Svc.Store.DeleteUser(r.Context(), id); err != nil {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
@@ -1171,6 +1228,17 @@ func (h *Handler) handleAdminResetPassword(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusNotFound, "USER_NOT_FOUND", err.Error())
 		return
 	}
+	if !requireOrg(w, cc, u.OrgID) {
+		return
+	}
+	policy := DefaultPasswordPolicy()
+	if org, err := h.Svc.Store.GetOrganization(r.Context(), u.OrgID); err == nil {
+		policy = org.PasswordPolicy
+	}
+	if err := ValidatePasswordPolicy(req.NewPassword, policy); err != nil {
+		writeErr(w, http.StatusBadRequest, "WEAK_PASSWORD", err.Error())
+		return
+	}
 	hash, err := HashPassword(req.NewPassword)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "HASH_ERROR", err.Error())
@@ -1182,7 +1250,12 @@ func (h *Handler) handleAdminResetPassword(w http.ResponseWriter, r *http.Reques
 	if u.Status == UserStatusLocked {
 		u.Status = UserStatusActive
 	}
-	_ = h.Svc.Store.UpsertUser(r.Context(), u)
+	if err := h.Svc.Store.UpsertUser(r.Context(), u); err != nil {
+		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	// Whoever knew the old password must not keep a session.
+	_ = h.Svc.Store.RevokeAllUserSessions(r.Context(), u.ID)
 	h.Svc.audit(r.Context(), u.OrgID, cc.Identity.User.Username, "user.reset_password", "user", u.Username, "SUCCESS", clientIP(r), r.UserAgent(), nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "PASSWORD_RESET"})
 }
@@ -1195,6 +1268,9 @@ func (h *Handler) handleAdminUnlockUser(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusNotFound, "USER_NOT_FOUND", err.Error())
 		return
 	}
+	if !requireOrg(w, cc, u.OrgID) {
+		return
+	}
 	u.FailedLoginCount = 0
 	u.LockedUntil = nil
 	u.Status = UserStatusActive
@@ -1205,12 +1281,28 @@ func (h *Handler) handleAdminUnlockUser(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *Handler) handleListRoles(w http.ResponseWriter, r *http.Request) {
-	roles, err := h.Svc.Store.ListRoles(r.Context(), r.URL.Query().Get("orgId"))
+	orgID, ok := h.listedOrg(w, r)
+	if !ok {
+		return
+	}
+	roles, err := h.Svc.Store.ListRoles(r.Context(), orgID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
 	}
-	assigns, _ := h.Svc.Store.ListRoleAssignments(r.Context(), "")
+	assigns := []RoleAssignment{}
+	if h.isAdmin(r.Context()) {
+		listed := map[string]bool{}
+		for _, role := range roles {
+			listed[role.ID] = true
+		}
+		all, _ := h.Svc.Store.ListRoleAssignments(r.Context(), "")
+		for _, a := range all {
+			if listed[a.RoleID] {
+				assigns = append(assigns, a)
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"roles": roles, "assignments": assigns})
 }
 
@@ -1224,15 +1316,22 @@ func (h *Handler) handleUpsertRole(w http.ResponseWriter, r *http.Request) {
 	if pid := chi.URLParam(r, "id"); pid != "" {
 		role.ID = pid
 	}
-	if role.OrgID == "" {
-		role.OrgID = "default"
-	}
 	if role.Name == "" {
 		writeErr(w, http.StatusBadRequest, "NAME_REQUIRED", "role name is required")
 		return
 	}
 	if role.ID == "" {
 		role.ID = "role-" + role.Name
+	}
+	if cur, err := h.Svc.Store.GetRole(r.Context(), role.ID); err == nil {
+		if !requireOrg(w, cc, cur.OrgID) {
+			return
+		}
+		role.OrgID = firstNonEmpty(role.OrgID, cur.OrgID)
+	}
+	role.OrgID = firstNonEmpty(role.OrgID, cc.Identity.User.OrgID)
+	if !requireOrg(w, cc, role.OrgID) {
+		return
 	}
 	if role.DisplayName == "" {
 		role.DisplayName = role.Name
@@ -1247,6 +1346,9 @@ func (h *Handler) handleUpsertRole(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleDeleteRole(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	if _, ok := h.administeredRole(w, r, id); !ok {
+		return
+	}
 	if err := h.Svc.Store.DeleteRole(r.Context(), id); err != nil {
 		writeErr(w, http.StatusBadRequest, "DELETE_FAILED", "role not found or is system_builtin")
 		return
@@ -1255,6 +1357,9 @@ func (h *Handler) handleDeleteRole(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleListRoleAssignments(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.administeredRole(w, r, chi.URLParam(r, "id")); !ok {
+		return
+	}
 	list, err := h.Svc.Store.ListRoleAssignments(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
@@ -1274,12 +1379,16 @@ func (h *Handler) handleAddRoleAssignment(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return
 	}
+	role, ok := h.administeredRole(w, r, roleID)
+	if !ok || !h.administeredSubject(w, r, req.SubjectType, req.SubjectID) {
+		return
+	}
 	if err := h.Svc.Store.AddRoleAssignment(r.Context(), RoleAssignment{RoleID: roleID, SubjectType: req.SubjectType, SubjectID: req.SubjectID}); err != nil {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
 	}
 	_, _ = h.Svc.SyncAllToOpenFGA(r.Context())
-	h.Svc.audit(r.Context(), "default", cc.Identity.User.Username, "role.assign", "role", roleID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{"subject": req.SubjectType + ":" + req.SubjectID})
+	h.Svc.audit(r.Context(), role.OrgID, cc.Identity.User.Username, "role.assign", "role", roleID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{"subject": req.SubjectType + ":" + req.SubjectID})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ASSIGNED"})
 }
 
@@ -1294,31 +1403,36 @@ func (h *Handler) handleRemoveRoleAssignment(w http.ResponseWriter, r *http.Requ
 		writeErr(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return
 	}
-	role, _ := h.Svc.Store.GetRole(r.Context(), roleID)
-	_ = h.Svc.Store.RemoveRoleAssignment(r.Context(), roleID, req.SubjectType, req.SubjectID)
-	if role != nil {
-		subjKey := req.SubjectID
-		if req.SubjectType == "user" {
-			if u, err := h.Svc.Store.GetUser(r.Context(), req.SubjectID); err == nil {
-				subjKey = u.Username
-			}
-		} else if req.SubjectType == "group" {
-			if g, err := h.Svc.Store.GetGroup(r.Context(), req.SubjectID); err == nil {
-				subjKey = g.Name
-			}
-		}
-		_ = h.Svc.FGA.WriteTuples(r.Context(), nil, []authz.Tuple{{
-			User:     SubjectToFGA(req.SubjectType, subjKey),
-			Relation: "assignee",
-			Object:   "role:" + role.Name,
-		}})
+	role, ok := h.administeredRole(w, r, roleID)
+	if !ok {
+		return
 	}
-	h.Svc.audit(r.Context(), "default", cc.Identity.User.Username, "role.unassign", "role", roleID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{"subject": req.SubjectType + ":" + req.SubjectID})
+	_ = h.Svc.Store.RemoveRoleAssignment(r.Context(), roleID, req.SubjectType, req.SubjectID)
+	subjKey := req.SubjectID
+	if req.SubjectType == "user" {
+		if u, err := h.Svc.Store.GetUser(r.Context(), req.SubjectID); err == nil {
+			subjKey = u.Username
+		}
+	} else if req.SubjectType == "group" {
+		if g, err := h.Svc.Store.GetGroup(r.Context(), req.SubjectID); err == nil {
+			subjKey = g.Name
+		}
+	}
+	_ = h.Svc.FGA.WriteTuples(r.Context(), nil, []authz.Tuple{{
+		User:     SubjectToFGA(req.SubjectType, subjKey),
+		Relation: "assignee",
+		Object:   "role:" + role.Name,
+	}})
+	h.Svc.audit(r.Context(), role.OrgID, cc.Identity.User.Username, "role.unassign", "role", roleID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{"subject": req.SubjectType + ":" + req.SubjectID})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "REMOVED"})
 }
 
 func (h *Handler) handleListGrants(w http.ResponseWriter, r *http.Request) {
-	list, err := h.Svc.Store.ListPermissionGrants(r.Context(), r.URL.Query().Get("orgId"))
+	orgID, ok := h.listedOrg(w, r)
+	if !ok {
+		return
+	}
+	list, err := h.Svc.Store.ListPermissionGrants(r.Context(), orgID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
@@ -1333,8 +1447,13 @@ func (h *Handler) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return
 	}
-	if g.OrgID == "" {
-		g.OrgID = "default"
+	g.OrgID = firstNonEmpty(g.OrgID, cc.Identity.User.OrgID)
+	if !requireOrg(w, cc, g.OrgID) || !h.administeredSubject(w, r, g.SubjectType, g.SubjectID) {
+		return
+	}
+	if !h.mayGrantOn(r.Context(), cc, g.ObjectType, g.ObjectID) {
+		writeErr(w, http.StatusForbidden, "OUTSIDE_ORGANIZATION", fmt.Sprintf("%s:%s is not administered by your organization", g.ObjectType, g.ObjectID))
+		return
 	}
 	if g.ID == "" {
 		g.ID = "grt-" + RandomToken(6)
@@ -1351,6 +1470,16 @@ func (h *Handler) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleDeleteGrant(w http.ResponseWriter, r *http.Request) {
 	cc := callerFrom(r.Context())
+	grants, err := h.Svc.Store.ListPermissionGrants(r.Context(), "")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	for _, cur := range grants {
+		if cur.ID == chi.URLParam(r, "id") && !requireOrg(w, cc, cur.OrgID) {
+			return
+		}
+	}
 	g, err := h.Svc.Store.DeletePermissionGrant(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "GRANT_NOT_FOUND", err.Error())
@@ -1377,7 +1506,11 @@ func (h *Handler) handleDeleteGrant(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleListApps(w http.ResponseWriter, r *http.Request) {
-	apps, err := h.Svc.Store.ListApplications(r.Context(), r.URL.Query().Get("orgId"))
+	orgID, ok := h.listedOrg(w, r)
+	if !ok {
+		return
+	}
+	apps, err := h.Svc.Store.ListApplications(r.Context(), orgID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
@@ -1399,9 +1532,6 @@ func (h *Handler) handleUpsertApp(w http.ResponseWriter, r *http.Request) {
 	if pid := chi.URLParam(r, "id"); pid != "" {
 		req.ClientID = pid
 	}
-	if req.OrgID == "" {
-		req.OrgID = "default"
-	}
 	if req.ClientID == "" {
 		req.ClientID = "app-" + RandomToken(6)
 	}
@@ -1416,7 +1546,15 @@ func (h *Handler) handleUpsertApp(w http.ResponseWriter, r *http.Request) {
 	}
 	// Preserve existing secret hash if updating without rotation.
 	if existing, err := h.Svc.Store.GetApplication(r.Context(), req.ClientID); err == nil {
+		if !requireOrg(w, cc, existing.OrgID) {
+			return
+		}
 		req.ClientSecretHash = existing.ClientSecretHash
+		req.OrgID = firstNonEmpty(req.OrgID, existing.OrgID)
+	}
+	req.OrgID = firstNonEmpty(req.OrgID, cc.Identity.User.OrgID)
+	if !requireOrg(w, cc, req.OrgID) {
+		return
 	}
 	plainSecret := ""
 	if req.ClientSecret != "" {
@@ -1446,7 +1584,15 @@ func (h *Handler) handleUpsertApp(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleDeleteApp(w http.ResponseWriter, r *http.Request) {
-	if err := h.Svc.Store.DeleteApplication(r.Context(), chi.URLParam(r, "id")); err != nil {
+	app, err := h.Svc.Store.GetApplication(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "APP_NOT_FOUND", err.Error())
+		return
+	}
+	if !requireOrg(w, callerFrom(r.Context()), app.OrgID) {
+		return
+	}
+	if err := h.Svc.Store.DeleteApplication(r.Context(), app.ClientID); err != nil {
 		writeErr(w, http.StatusNotFound, "APP_NOT_FOUND", err.Error())
 		return
 	}
@@ -1478,40 +1624,73 @@ func (h *Handler) handleRotateKey(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleListAllSessions(w http.ResponseWriter, r *http.Request) {
 	activeOnly := r.URL.Query().Get("all") != "true"
-	list, err := h.Svc.Store.ListSessions(r.Context(), r.URL.Query().Get("userId"), activeOnly)
+	userID := r.URL.Query().Get("userId")
+	if userID != "" && !h.administeredSubject(w, r, "user", userID) {
+		return
+	}
+	list, err := h.Svc.Store.ListSessions(r.Context(), userID, activeOnly)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
 	}
+	cc := callerFrom(r.Context())
+	list = slices.DeleteFunc(list, func(s Session) bool { return !administersOrg(cc, s.OrgID) })
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": list})
 }
 
 func (h *Handler) handleAdminRevokeSession(w http.ResponseWriter, r *http.Request) {
 	cc := callerFrom(r.Context())
 	id := chi.URLParam(r, "id")
+	sess, err := h.Svc.Store.GetSession(r.Context(), id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "SESSION_NOT_FOUND", "session not found")
+		return
+	}
+	if !requireOrg(w, cc, sess.OrgID) {
+		return
+	}
 	_ = h.Svc.Store.RevokeSession(r.Context(), id)
-	h.Svc.audit(r.Context(), "default", cc.Identity.User.Username, "session.force_revoke", "session", id, "SUCCESS", clientIP(r), r.UserAgent(), nil)
+	h.Svc.audit(r.Context(), sess.OrgID, cc.Identity.User.Username, "session.force_revoke", "session", id, "SUCCESS", clientIP(r), r.UserAgent(), nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "REVOKED"})
 }
 
 func (h *Handler) handleListAllPATs(w http.ResponseWriter, r *http.Request) {
-	list, err := h.Svc.Store.ListPATs(r.Context(), r.URL.Query().Get("userId"))
+	userID := r.URL.Query().Get("userId")
+	if userID != "" && !h.administeredSubject(w, r, "user", userID) {
+		return
+	}
+	list, err := h.Svc.Store.ListPATs(r.Context(), userID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
 	}
+	cc := callerFrom(r.Context())
+	list = slices.DeleteFunc(list, func(p PersonalAccessToken) bool { return !administersOrg(cc, p.OrgID) })
 	writeJSON(w, http.StatusOK, map[string]any{"pats": list})
 }
 
 func (h *Handler) handleAdminRevokePAT(w http.ResponseWriter, r *http.Request) {
 	cc := callerFrom(r.Context())
 	id := chi.URLParam(r, "id")
+	pats, err := h.Svc.Store.ListPATs(r.Context(), "")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		return
+	}
+	i := slices.IndexFunc(pats, func(p PersonalAccessToken) bool { return p.ID == id })
+	if i < 0 {
+		writeErr(w, http.StatusNotFound, "PAT_NOT_FOUND", "personal access token not found")
+		return
+	}
+	if !requireOrg(w, cc, pats[i].OrgID) {
+		return
+	}
 	if err := h.Svc.Store.RevokePAT(r.Context(), id); err != nil {
 		writeErr(w, http.StatusNotFound, "PAT_NOT_FOUND", err.Error())
 		return
 	}
 	h.Svc.notifyIAM(r.Context(), "pat_revoked:"+id)
-	h.Svc.audit(r.Context(), "default", cc.Identity.User.Username, "pat.admin_revoke", "pat", id, "SUCCESS", clientIP(r), r.UserAgent(), nil)
+	h.Svc.audit(r.Context(), pats[i].OrgID, cc.Identity.User.Username, "pat.admin_revoke", "pat", id, "SUCCESS", clientIP(r), r.UserAgent(), nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "REVOKED"})
 }
 
@@ -1522,7 +1701,11 @@ func (h *Handler) handleProviderTemplates(w http.ResponseWriter, _ *http.Request
 }
 
 func (h *Handler) handleListProviders(w http.ResponseWriter, r *http.Request) {
-	list, err := h.Svc.Store.ListIdentityProviders(r.Context(), r.URL.Query().Get("orgId"))
+	orgID, ok := h.listedOrg(w, r)
+	if !ok {
+		return
+	}
+	list, err := h.Svc.Store.ListIdentityProviders(r.Context(), orgID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
@@ -1543,9 +1726,6 @@ func (h *Handler) handleUpsertProvider(w http.ResponseWriter, r *http.Request) {
 	if pid := chi.URLParam(r, "id"); pid != "" {
 		req.ID = pid
 	}
-	if req.OrgID == "" {
-		req.OrgID = "default"
-	}
 	if req.ID == "" {
 		req.ID = "idp-" + RandomToken(6)
 	}
@@ -1556,7 +1736,15 @@ func (h *Handler) handleUpsertProvider(w http.ResponseWriter, r *http.Request) {
 		req.DisplayName = req.Name
 	}
 	if existing, err := h.Svc.Store.GetIdentityProvider(r.Context(), req.ID); err == nil {
+		if !requireOrg(w, cc, existing.OrgID) {
+			return
+		}
 		req.SecretEnc = existing.SecretEnc
+		req.OrgID = firstNonEmpty(req.OrgID, existing.OrgID)
+	}
+	req.OrgID = firstNonEmpty(req.OrgID, cc.Identity.User.OrgID)
+	if !requireOrg(w, cc, req.OrgID) {
+		return
 	}
 	if req.ClientSecret != "" {
 		enc, err := h.Svc.Box.Encrypt([]byte(req.ClientSecret))
@@ -1576,6 +1764,9 @@ func (h *Handler) handleUpsertProvider(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleDeleteProvider(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.administeredProvider(w, r); !ok {
+		return
+	}
 	if err := h.Svc.Store.DeleteIdentityProvider(r.Context(), chi.URLParam(r, "id")); err != nil {
 		writeErr(w, http.StatusNotFound, "PROVIDER_NOT_FOUND", err.Error())
 		return
@@ -1584,6 +1775,9 @@ func (h *Handler) handleDeleteProvider(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleTestProvider(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.administeredProvider(w, r); !ok {
+		return
+	}
 	res, err := h.Svc.TestIdentityProvider(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "PROVIDER_TEST_FAILED", err.Error())
@@ -1594,12 +1788,15 @@ func (h *Handler) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleSyncProvider(w http.ResponseWriter, r *http.Request) {
 	cc := callerFrom(r.Context())
-	n, err := h.Svc.SyncLDAPUsers(r.Context(), chi.URLParam(r, "id"), cc.Identity.User.Username)
+	if _, ok := h.administeredProvider(w, r); !ok {
+		return
+	}
+	res, err := h.Svc.SyncLDAPUsers(r.Context(), chi.URLParam(r, "id"), cc.Identity.User.Username)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, "SYNC_FAILED", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"syncedUsers": n})
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (h *Handler) handleSCIMSync(w http.ResponseWriter, r *http.Request) {
@@ -1609,7 +1806,15 @@ func (h *Handler) handleSCIMSync(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return
 	}
+	req.OrgID = firstNonEmpty(req.OrgID, cc.Identity.User.OrgID)
+	if !requireOrg(w, cc, req.OrgID) {
+		return
+	}
 	res, err := h.Svc.SyncSCIM(r.Context(), req, cc.Identity.User.Username)
+	if errors.Is(err, ErrUserInOtherOrganization) {
+		writeErr(w, http.StatusConflict, "USER_IN_OTHER_ORGANIZATION", err.Error())
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "SCIM_SYNC_FAILED", err.Error())
 		return
@@ -1619,7 +1824,11 @@ func (h *Handler) handleSCIMSync(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	list, err := h.Svc.Store.ListAuditLogs(r.Context(), limit, r.URL.Query().Get("actor"), r.URL.Query().Get("action"))
+	orgID, ok := h.listedOrg(w, r)
+	if !ok {
+		return
+	}
+	list, err := h.Svc.Store.ListAuditLogs(r.Context(), orgID, limit, r.URL.Query().Get("actor"), r.URL.Query().Get("action"))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return

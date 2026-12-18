@@ -19,9 +19,22 @@ Security & Multi-Tenancy:
   ONTO_OIDC_REQUIRE_ORG: {{ .Values.security.requireOrgClaim }}
   ONTO_STRICT_RLS:       {{ .Values.security.strictRls }}
   ONTO_ALLOW_ANY_ONTOLOGY: {{ .Values.security.allowAnyOntology }}
+  Ontology owner groups: {{ join ", " .Values.security.ontologyOwnerGroups | default "sys_admin, platform_admin" }}
+{{- $iam := index .Values.components "iam" }}
+{{- if $iam.enabled }}
+
+First administrator: put ONTO_IAM_BOOTSTRAP_ADMIN and ONTO_IAM_BOOTSTRAP_ADMIN_PASSWORD into the Secret, sign in,
+change the password, then remove both keys. No demo accounts are created.
+{{- if not .Values.security.iamPublicUrl }}
+
+WARNING: security.iamPublicUrl is empty, so tokens carry the in-cluster issuer. Browsers cannot sign in and the
+services reject a plain http issuer. Set it to the public https URL of the iam Service.
+{{- end }}
+{{- end }}
 
 Every Go backend pod serves /metrics and /healthz on port {{ .Values.metrics.port }}.
 {{- if not .Values.secrets.existingSecret }}
 
-WARNING: secrets.existingSecret is empty. The services need at least ONTO_DB_DSN (PostgreSQL postgis/postgis:19-3.7).
+WARNING: secrets.existingSecret is empty. The services need at least ONTO_DB_DSN (PostgreSQL postgis/postgis:19-3.7),
+ONTO_IAM_MASTER_KEY and ONTO_IAM_SERVICE_TOKEN.
 {{- end }}

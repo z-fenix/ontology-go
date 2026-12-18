@@ -30,6 +30,9 @@ type Principal struct {
 	// Scopes are the OAuth scopes granted to the token ("scope" or "scp" claim); nil for
 	// development header authentication.
 	Scopes []string
+	// AllowedOntologies limits the token to these ontologies ("allowed_ontologies" claim, set for applications
+	// restricted to some); nil means no limit.
+	AllowedOntologies []string
 	// Clearance is the effective sensitivity clearance from IAM ("PUBLIC"|"INTERNAL"|"CONFIDENTIAL"|"RESTRICTED").
 	Clearance string
 	// Markings are the caller's mandatory CBAC markings (e.g. "COMPARTMENT:FINANCE", "EXPORT_CONTROL:CN_ONLY").
@@ -97,6 +100,9 @@ func (m Mapping) Principal(c Claims) (Principal, error) {
 		Department: dept,
 		Attributes: attrs,
 	}
+	if v, ok := c["allowed_ontologies"]; ok && v != nil {
+		p.AllowedOntologies = append([]string{}, c.Strings("allowed_ontologies")...)
+	}
 	if act, ok := c["act"].(map[string]any); ok {
 		agent, _ := act["sub"].(string)
 		if agent == "" {
@@ -156,6 +162,8 @@ type BearerAuthenticator struct {
 	Verifier *Verifier
 	Mapping  Mapping
 	Policy   *RuntimePolicy // optional: enforces <1s JTI/user revocation, live clearance, and PAT verification
+	// EnforceScopes requires the platform scopes (see checkAccess). Only the built-in IAM issues them.
+	EnforceScopes bool
 }
 
 // Authenticate implements Authenticator.
@@ -169,6 +177,9 @@ func (b *BearerAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 		p, err := b.Policy.VerifyPAT(r.Context(), token)
 		if err != nil {
 			return Principal{}, unauthenticated("%v", err)
+		}
+		if err := checkAccess(p, r, b.EnforceScopes); err != nil {
+			return Principal{}, err
 		}
 		return ApplyOrgOverride(p, r)
 	}
@@ -190,6 +201,9 @@ func (b *BearerAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 		}
 		p.Clearance = b.Policy.EffectiveClearance(effectiveSub, p.Groups, p.Clearance)
 		p.Markings = b.Policy.EffectiveMarkings(p.OrgID, effectiveSub, p.Groups, p.Markings)
+	}
+	if err := checkAccess(p, r, b.EnforceScopes); err != nil {
+		return Principal{}, err
 	}
 	return ApplyOrgOverride(p, r)
 }
@@ -282,6 +296,8 @@ func HasAnyGroup(p Principal, groups []string) bool {
 //	ONTO_OIDC_AUDIENCE           comma-separated accepted audiences (required otherwise)
 //	ONTO_OIDC_GROUPS_CLAIM       default "groups"
 //	ONTO_OIDC_KIND_CLAIM         default "actor_kind"
+//	ONTO_IAM_URL                 built-in IAM; enables revocation, live clearances, PATs and token scopes
+//	ONTO_IAM_SERVICE_TOKEN       credential for the IAM policy endpoints (required with ONTO_IAM_URL)
 //	ONTO_OIDC_ALLOW_HTTP=true    allow a plain-http issuer on a non-loopback host (development only)
 //
 // The boolean result reports development mode.
@@ -310,7 +326,11 @@ func FromEnvAudiences(ctx context.Context, audiences []string) (Authenticator, b
 	iamURL := strings.TrimSpace(os.Getenv("ONTO_IAM_URL"))
 	var policy *RuntimePolicy
 	if iamURL != "" {
-		policy = NewRuntimePolicy(ctx, iamURL, os.Getenv("ONTO_DB_DSN"))
+		serviceToken := strings.TrimSpace(os.Getenv("ONTO_IAM_SERVICE_TOKEN"))
+		if serviceToken == "" {
+			return nil, false, fmt.Errorf("ONTO_IAM_URL is set, so ONTO_IAM_SERVICE_TOKEN is required to read revocations and clearances; use the same value as iam-service")
+		}
+		policy = NewRuntimePolicy(ctx, iamURL, serviceToken, os.Getenv("ONTO_DB_DSN"))
 	}
 	reqOrg := os.Getenv("ONTO_OIDC_REQUIRE_ORG") == "true" || (iamURL != "" && os.Getenv("ONTO_OIDC_REQUIRE_ORG") != "false")
 	return &BearerAuthenticator{
@@ -320,6 +340,7 @@ func FromEnvAudiences(ctx context.Context, audiences []string) (Authenticator, b
 			KindClaim:       os.Getenv("ONTO_OIDC_KIND_CLAIM"),
 			RequireOrgClaim: reqOrg,
 		},
-		Policy: policy,
+		Policy:        policy,
+		EnforceScopes: policy != nil,
 	}, false, nil
 }

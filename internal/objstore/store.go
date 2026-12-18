@@ -284,15 +284,15 @@ func getManyScoped(ctx context.Context, db DB, ont *spec.CompiledOntology, refs 
 			return nil, err
 		}
 		pkArg := b.raw(byType[typ], "::text[]")
-		tenantMarkCond, err := b.tenantAndMarkingsCond(m, "t0")
+		mandatory, err := b.mandatoryCond(m, "t0")
 		if err != nil {
 			return nil, err
 		}
-		if tenantMarkCond == "FALSE" {
+		if mandatory == "FALSE" {
 			continue
 		}
 		q := fmt.Sprintf(`SELECT %s FROM %s %s WHERE %s = ANY(%s) AND NOT %s AND (%s)`,
-			sel, rel, ident("t0"), ident("t0", "_pk"), pkArg, ident("t0", "_deleted"), tenantMarkCond)
+			sel, rel, ident("t0"), ident("t0", "_pk"), pkArg, ident("t0", "_deleted"), mandatory)
 		rows, err := db.Query(ctx, q, b.args...)
 		if err != nil {
 			return nil, fmt.Errorf("query %s: %w", typ, err)
@@ -315,8 +315,8 @@ func getManyScoped(ctx context.Context, db DB, ont *spec.CompiledOntology, refs 
 
 // Find returns live objects matching f, ordered by primary key, and the next page token ("" at the end).
 func (s *Store) Find(ctx context.Context, ont *spec.CompiledOntology, typ string, f Filter, page Page) ([]*Object, string, error) {
-	if ScenarioOverlayFromContext(ctx) != nil {
-		return s.findWithOverlay(ctx, ont, typ, f, page)
+	if ScenarioOverlayFromContext(ctx) != nil || RestrictedViewCompilerFrom(ctx) != nil {
+		return s.findBySearch(ctx, ont, typ, f, page)
 	}
 	var out []*Object
 	var next string
@@ -328,7 +328,8 @@ func (s *Store) Find(ctx context.Context, ont *spec.CompiledOntology, typ string
 	return out, next, err
 }
 
-func (s *Store) findWithOverlay(ctx context.Context, ont *spec.CompiledOntology, typ string, f Filter, page Page) ([]*Object, string, error) {
+// findBySearch answers Find through Search, which also applies scenario overlays and Restricted Views.
+func (s *Store) findBySearch(ctx context.Context, ont *spec.CompiledOntology, typ string, f Filter, page Page) ([]*Object, string, error) {
 	ot := ont.ObjectTypes[typ]
 	if ot == nil {
 		return nil, "", fmt.Errorf("%w: object type %q", ErrUnknownType, typ)

@@ -55,10 +55,13 @@ type ScenarioActionEntry struct {
 	ActionRID      string          `json:"actionRid"`
 	ActionType     string          `json:"actionType"`
 	ActorID        string          `json:"actorId"`
+	OnBehalfOf     string          `json:"onBehalfOf,omitempty"` // the user an agent staged it for
 	Parameters     map[string]any  `json:"parameters"`
 	Edits          []Edit          `json:"edits"`
 	PlannedEffects json.RawMessage `json:"plannedEffects,omitempty"`
-	CreatedAt      time.Time       `json:"createdAt"`
+	// RequiresApproval is the action's approval.when evaluated while staging; nil when unknown.
+	RequiresApproval *bool     `json:"requiresApproval,omitempty"`
+	CreatedAt        time.Time `json:"createdAt"`
 }
 
 // ScenarioObjectOverlay captures one simulated object state in a Copy-on-Write Scenario sandbox.
@@ -713,7 +716,7 @@ func (s *PGScenarioStore) GetScenario(ctx context.Context, ontology, scenarioID 
 	}
 
 	arows, err := s.DB.Query(ctx, `
-		SELECT seq, scenario_id, action_rid, action_type, actor_id, parameters::text, edits::text, planned_effects::text, created_at
+		SELECT seq, scenario_id, action_rid, action_type, actor_id, on_behalf_of, parameters::text, edits::text, planned_effects::text, requires_approval, created_at
 		FROM edits.scenario_action
 		WHERE org_id = $1 AND scenario_id = $2
 		ORDER BY seq ASC`, orgID, scenarioID)
@@ -724,7 +727,7 @@ func (s *PGScenarioStore) GetScenario(ctx context.Context, ontology, scenarioID 
 	for arows.Next() {
 		var e ScenarioActionEntry
 		var rawParams, rawEdits, rawEffects string
-		if err := arows.Scan(&e.Seq, &e.ScenarioID, &e.ActionRID, &e.ActionType, &e.ActorID, &rawParams, &rawEdits, &rawEffects, &e.CreatedAt); err != nil {
+		if err := arows.Scan(&e.Seq, &e.ScenarioID, &e.ActionRID, &e.ActionType, &e.ActorID, &e.OnBehalfOf, &rawParams, &rawEdits, &rawEffects, &e.RequiresApproval, &e.CreatedAt); err != nil {
 			arows.Close()
 			return nil, err
 		}
@@ -840,10 +843,10 @@ func (s *PGScenarioStore) AppendScenarioAction(ctx context.Context, ontology, sc
 	}
 	entry.ScenarioID = scenarioID
 	err = tx.QueryRow(ctx, `
-		INSERT INTO edits.scenario_action (org_id, scenario_id, action_rid, action_type, actor_id, parameters, edits, planned_effects)
-		VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb)
+		INSERT INTO edits.scenario_action (org_id, scenario_id, action_rid, action_type, actor_id, parameters, edits, planned_effects, on_behalf_of, requires_approval)
+		VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9, $10)
 		RETURNING seq, created_at`,
-		orgID, scenarioID, entry.ActionRID, entry.ActionType, entry.ActorID, string(paramsJSON), string(editsJSON), string(effectsJSON),
+		orgID, scenarioID, entry.ActionRID, entry.ActionType, entry.ActorID, string(paramsJSON), string(editsJSON), string(effectsJSON), entry.OnBehalfOf, entry.RequiresApproval,
 	).Scan(&entry.Seq, &entry.CreatedAt)
 	if err != nil {
 		return nil, err
@@ -940,10 +943,17 @@ func (s *PGScenarioStore) UpdateScenarioStatus(ctx context.Context, ontology, sc
 	return &meta, nil
 }
 
-// UpdateScenarioBaseVersion advances base_ontology_ver after explicit user confirmation.
+// UpdateScenarioBaseVersion advances base_ontology_ver after explicit user confirmation. Whether the steps need
+// approval was decided under the old version and becomes unknown.
 func (s *PGScenarioStore) UpdateScenarioBaseVersion(ctx context.Context, ontology, scenarioID string, expectVer, newVer int64) (*ScenarioMeta, error) {
 	orgID := tenant.OrgFrom(ctx)
 	meta, err := scanScenarioMeta(s.DB.QueryRow(ctx, `
+		WITH upgraded AS (
+			UPDATE edits.scenario_action a SET requires_approval = NULL
+			FROM edits.scenario s
+			WHERE s.org_id = $1 AND s.ontology = $2 AND s.scenario_id = $3 AND s.base_ontology_ver = $4
+			  AND s.status IN ('OPEN', 'PENDING_APPROVAL') AND a.org_id = s.org_id AND a.scenario_id = s.scenario_id
+		)
 		UPDATE edits.scenario
 		SET base_ontology_ver = $5, updated_at = now()
 		WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3 AND base_ontology_ver = $4
@@ -1155,6 +1165,9 @@ func (m *MemScenarioStore) UpdateScenarioBaseVersion(_ context.Context, ontology
 		return nil, fmt.Errorf("%w: base ontology version changed concurrently (%d != %d)", ErrScenarioState, r.Meta.BaseOntologyVer, expectVer)
 	}
 	r.Meta.BaseOntologyVer = newVer
+	for i := range r.Actions {
+		r.Actions[i].RequiresApproval = nil
+	}
 	r.Meta.UpdatedAt = time.Now().UTC()
 	cp := r.Meta
 	return &cp, nil

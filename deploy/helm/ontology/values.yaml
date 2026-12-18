@@ -22,8 +22,15 @@ serviceAccount:
   name: ""
   annotations: {}
 
-# Name of an existing Secret whose keys are loaded as environment variables into every pod, e.g.
-# ONTO_DB_DSN, ONTO_OMS_TOKEN, ONTO_FGA_STORE_ID, ONTO_MCP_CONFIRM_SECRET,
+# Name of an existing Secret whose keys are loaded as environment variables into every pod.
+# Required:
+#   ONTO_DB_DSN              PostgreSQL DSN of the migrations and the services
+#   ONTO_IAM_MASTER_KEY      32 bytes (hex or base64) that encrypt IAM signing keys and client secrets
+#   ONTO_IAM_SERVICE_TOKEN   at least 32 random characters; every service shows it to IAM to learn about
+#                            revoked tokens and refuses to start without it
+# First installation, until somebody has signed in (then remove both):
+#   ONTO_IAM_BOOTSTRAP_ADMIN, ONTO_IAM_BOOTSTRAP_ADMIN_PASSWORD
+# Depending on what you use: ONTO_OMS_TOKEN, ONTO_FGA_STORE_ID, ONTO_MCP_CONFIRM_SECRET, ONTO_AGENT_MCP_TOKENS,
 # ONTO_SECRETS_MASTER_KEY, ONTO_FUNCTION_RUNTIME_TOKEN, ONTO_S3_ACCESS_KEY, ONTO_S3_SECRET_KEY,
 # ONTO_EMBEDDING_API_KEY, ONTO_LLM_API_KEY, VAULT_TOKEN, ONTO_SOURCE_<CONNECTOR>_DSN.
 secrets:
@@ -35,11 +42,21 @@ security:
   allowAnyOntology: true
   # Require `org_id` / `org` claim on OIDC JWTs when IAM/OIDC is active (401 when missing).
   requireOrgClaim: true
-  # Execute `SET LOCAL ROLE onto_tenant_rls` inside tenant transactions to enforce PostgreSQL
-  # FORCE ROW LEVEL SECURITY even on superuser development connections.
-  strictRls: false
-  # Public browser-reachable OIDC issuer URL (Split-Horizon: pods verify JWKS via internal iam Service).
+  # Run every tenant transaction as the database role onto_tenant_rls, so PostgreSQL enforces row-level
+  # security whatever role the DSN uses. The migrations grant that role to the role they run as. When the
+  # services log in with another role, a database administrator runs once:
+  #   GRANT onto_tenant_rls TO <service role>;
+  # Services check the grant at start and print this statement when it is missing.
+  strictRls: true
+  # Public browser-reachable OIDC issuer URL, https in production (Split-Horizon: pods verify JWKS via the
+  # internal iam Service). It is the `iss` of every token: changing it signs everyone out. Empty: the in-cluster
+  # iam URL, which browsers cannot reach and services reject unless ONTO_OIDC_ALLOW_HTTP=true.
   iamPublicUrl: ""
+  # Browser URL of the console, registered as its OAuth redirect together with the first administrator.
+  consoleUrl: ""
+  # Groups that may publish and activate ontology versions, install packages and change runtimes, secrets and
+  # the egress policy.
+  ontologyOwnerGroups: ["sys_admin", "platform_admin"]
 
 # S3-compatible attachment & artifact storage (RustFS, MinIO, or AWS S3).
 storage:
@@ -76,6 +93,8 @@ config:
   # oidc:
   #   issuer: https://iam.example.com
   #   audience: ontology-api
+  # webhook:
+  #   allowedHosts: [erp.internal, "mes.internal:8443"] # outbound calls are denied unless listed here or in the console
   # otel:
   #   endpoint: otel-collector.observability:4317
   # mcp:

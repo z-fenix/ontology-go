@@ -64,7 +64,7 @@ func files(wo string, extra ...SourceFile) []SourceFile {
 func TestPublishLifecycle(t *testing.T) {
 	ctx, pool, svc, store := setup(t)
 
-	// First publish -> version 1, ACTIVE, obj.work_order created.
+	// First publish -> version 1, ACTIVE, obj.mro__work_order created.
 	res, err := svc.Publish(ctx, PublishInput{Ontology: "mro", GitCommit: "c1", Actor: "u", Files: files(woYAML(""))})
 	if err != nil {
 		t.Fatalf("publish v1: %v", err)
@@ -73,9 +73,9 @@ func TestPublishLifecycle(t *testing.T) {
 		t.Fatalf("v1 = %d %s", res.Version, res.Status)
 	}
 	var exists bool
-	pool.QueryRow(ctx, `SELECT to_regclass('obj.work_order') IS NOT NULL`).Scan(&exists)
+	pool.QueryRow(ctx, `SELECT to_regclass('obj.mro__work_order') IS NOT NULL`).Scan(&exists)
 	if !exists {
-		t.Error("obj.work_order table not created")
+		t.Error("obj.mro__work_order table not created")
 	}
 	var ridCount int
 	pool.QueryRow(ctx, `SELECT count(*) FROM oms.type_registry WHERE ontology='mro'`).Scan(&ridCount)
@@ -103,9 +103,9 @@ func TestPublishLifecycle(t *testing.T) {
 	if res3.Version != 2 {
 		t.Fatalf("v2 = %d", res3.Version)
 	}
-	pool.QueryRow(ctx, `SELECT to_regclass('obj.work_order') IS NOT NULL`).Scan(&exists)
+	pool.QueryRow(ctx, `SELECT to_regclass('obj.mro__work_order') IS NOT NULL`).Scan(&exists)
 	var hasNote bool
-	pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='obj' AND table_name='work_order' AND column_name='note')`).Scan(&hasNote)
+	pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='obj' AND table_name='mro__work_order' AND column_name='note')`).Scan(&hasNote)
 	if !hasNote {
 		t.Error("note column not added by DDL")
 	}

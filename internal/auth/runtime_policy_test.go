@@ -53,7 +53,7 @@ func TestRuntimePolicyRevocationClearanceAndPAT(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	rp := NewRuntimePolicy(ctx, iamSrv.URL, "")
+	rp := NewRuntimePolicy(ctx, iamSrv.URL, "service-token", "")
 	if err := rp.Refresh(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -91,4 +91,26 @@ func TestRuntimePolicyRevocationClearanceAndPAT(t *testing.T) {
 		t.Fatalf("PAT auth got p=%+v err=%v", p, err)
 	}
 	_ = time.Second
+}
+
+func TestServicesRefuseToStartWithoutTheIAMCredential(t *testing.T) {
+	iamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"issuer": "http://" + r.Host, "jwks_uri": "http://" + r.Host + "/jwks", "keys": []any{}})
+	}))
+	defer iamSrv.Close()
+	t.Setenv("ONTO_AUTH_DEV_HEADERS", "")
+	t.Setenv("ONTO_OIDC_ISSUER", iamSrv.URL)
+	t.Setenv("ONTO_OIDC_AUDIENCE", "ontology-api")
+	t.Setenv("ONTO_OIDC_JWKS_URL", iamSrv.URL+"/jwks")
+	t.Setenv("ONTO_IAM_URL", iamSrv.URL)
+	t.Setenv("ONTO_DB_DSN", "")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, _, err := FromEnv(ctx); err == nil {
+		t.Error("a service started that can never learn about revoked tokens")
+	}
+	t.Setenv("ONTO_IAM_SERVICE_TOKEN", "test-service-token-with-enough-length")
+	if _, _, err := FromEnv(ctx); err != nil {
+		t.Errorf("with the credential: %v", err)
+	}
 }

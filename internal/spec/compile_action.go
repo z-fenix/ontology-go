@@ -136,6 +136,17 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 				c.errf("AT007", fieldPos(f, n, "function"), p+".function.webhooks", "unknown webhook %q%s", wh, didYouMean(wh, keys(c.out.Webhooks)))
 			}
 		}
+		for _, typ := range keys(at.Function.EditRelations) {
+			path := p + ".function.editRelations." + typ
+			switch ot := c.out.ObjectTypes[typ]; {
+			case ot == nil:
+				c.errf("AT014", fieldPos(f, n, "function"), path, "unknown object type %q%s", typ, didYouMean(typ, keys(c.out.ObjectTypes)))
+			case ot.Authz == nil:
+				c.errf("AT014", fieldPos(f, n, "function"), path, "object type %q has no authz block, so there is no relation to check", typ)
+			case at.Function.EditRelations[typ] == "":
+				c.errf("AT014", fieldPos(f, n, "function"), path, "a relation is required")
+			}
+		}
 	}
 
 	// AT003: submission criteria must compile to bool.

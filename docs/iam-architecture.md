@@ -44,7 +44,7 @@ In single-store deployments, platform and domain types share the primary store s
 
 - **OIDC / OAuth 2.0**:
   - `GET /.well-known/openid-configuration`, `GET /.well-known/jwks.json`
-  - `GET /oauth/authorize`, `POST /oauth/authorize/decision` (Authorization Code + PKCE S256)
+  - `GET /oauth/authorize` (Authorization Code + PKCE S256), `GET|POST /api/v1/iam/oauth/consent` (details and approval of one request, browser session only)
   - `POST /oauth/token` (`authorization_code`, `refresh_token`, `client_credentials`, `urn:ietf:params:oauth:grant-type:token-exchange` RFC 8693, `urn:ietf:params:oauth:grant-type:device_code` RFC 8628, `password`)
   - `POST /oauth/device_authorization` (RFC 8628)
   - `POST /oauth/revoke` (RFC 7009), `POST /oauth/introspect` (RFC 7662), `GET /oauth/userinfo`, `GET|POST /oauth/logout`
@@ -56,8 +56,46 @@ In single-store deployments, platform and domain types share the primary store s
   - `POST /api/v1/iam/providers/{providerId}/test`, `POST /api/v1/iam/providers/{providerId}/sync`
   - `POST /api/v1/iam/scim/sync` (SCIM-lite batch HR/org upsert)
 - **IAM Management, Runtime Policy & OpenFGA Debugger**:
-  - `GET /api/v1/iam/runtime-policy` (dynamic clearances + active revocations + PAT verification)
+  - `GET /api/v1/iam/runtime-policy`, `POST /api/v1/iam/verify-pat` (dynamic clearances, active revocations, PAT verification; for platform services with `ONTO_IAM_SERVICE_TOKEN`, never for user tokens)
   - `POST /api/v1/iam/check`, `GET /api/v1/iam/my-permissions`
   - `GET|POST|PUT|DELETE` CRUD for `/organizations`, `/groups`, `/users`, `/roles`, `/grants`, `/applications`, `/keys`, `/sessions`, `/pats`, `/providers`, `/audit-logs`
-  - `POST /api/v1/iam/impersonate` (audited `sys_admin` or demo-mode token issuance)
+  - `POST /api/v1/iam/impersonate` (audited token issuance for administrators; for everyone only while demo login is on)
   - `GET /api/v1/iam/fga/model`, `GET|POST|DELETE /api/v1/iam/fga/tuples`, `POST /api/v1/iam/fga/debug`
+
+## 5. First Start & Demonstration Data
+
+`iam-service` and every service with `ONTO_IAM_URL` need the same `ONTO_IAM_SERVICE_TOKEN` (at least 32 random characters, from a Secret). It authenticates them on the policy endpoints; a service without it refuses to start, because it could not learn about revoked tokens.
+
+A production deployment starts without any account. Set these once, from a Secret:
+
+| Variable | Purpose |
+| --- | --- |
+| `ONTO_IAM_BOOTSTRAP_ADMIN` | Username of the first administrator |
+| `ONTO_IAM_BOOTSTRAP_ADMIN_PASSWORD` | Its initial password; must meet the password policy |
+| `ONTO_IAM_CONSOLE_URL` | Browser URL of the console, registered as its OAuth redirect |
+
+When no active administrator exists, `iam-service` creates the platform organization, the built-in roles, the `sys_admin`, `approvers` and `auditors` groups, the console and CLI clients, and that administrator. With an administrator present the settings are ignored, so a restart never resets a password. Without the settings the service logs an error and nobody can sign in.
+
+Demonstration data is off by default and is for development only:
+
+| Variable | Purpose |
+| --- | --- |
+| `ONTO_IAM_SEED_DEFAULTS=true` | Creates the demo organization, accounts, clients and grants |
+| `ONTO_IAM_DEMO_PASSWORD` | Shared password of the demo accounts; required when seeding |
+| `ONTO_IAM_DEMO_LOGIN=true` | Deployment switch for password-free login and identity switching |
+
+Password-free login also needs `demoLoginEnabled` on the organization of the account. Either switch being off disables it. `docker-compose.dev.yaml` turns all of this on explicitly.
+
+Earlier versions seeded the demo accounts by default. While seeding is off, `iam-service` logs every account and client that still accepts the published credentials; reset or disable them.
+
+## 6. Account Safety Rules
+
+- **Organizations**: administrators of the `default` organization administer every organization; administrators of any other organization only their own. Members see a directory of their own organization without login state, clearances or markings.
+- **Federated identities**: an external identity signs in to the account it is linked to, or to a new account when JIT provisioning is on. A matching username or email alone never links: the sign-in ends with `FEDERATION_LINK_REQUIRED`. The owner links it at `/account` after entering the local password again; an administrator uses `POST /api/v1/iam/providers/{id}/identities` with `userId` and the `externalSubject` from the denied `auth.federation` audit entry. Review existing links with `GET` on the same path and remove wrong ones with `DELETE ?externalSubject=`.
+- **Second factor**: when an organization sets `mfaRequired`, password and directory logins without an authenticator must enroll first. OIDC providers are expected to enforce their own second factor. Turning MFA off needs the password and a current code.
+- **Privilege elevation**: the requester can never approve their own JIT elevation.
+- **Token scopes**: with the built-in IAM (`ONTO_IAM_URL`) every service requires `ontology:read`, and `ontology:write` for requests that change something; `agent:execute` replaces it inside the agent API only. IAM administration requires `iam:admin`, which only the console and the CLI may request. Scopes narrow a token, they never replace groups, OpenFGA, markings or Restricted Views. Browser sessions of the hosted pages are not limited. Tokens of an external OIDC provider (no `ONTO_IAM_URL`) carry no platform scopes and are not checked for them.
+- **Application ontologies**: a token of an application with `allowedOntologies` works for these ontologies only, in every service (`ONTOLOGY_NOT_ALLOWED`). An empty list means all.
+- **Derived credentials**: a token exchange (RFC 8693), a personal access token or an approved device never gets a scope or an ontology that the token used to obtain it lacks.
+- **Action approvals**: nobody decides a request they made, administrators and an agent acting for the requester included; this cannot be switched off. Whoever uses several identities votes once. A Scenario with a staged Action that needs approval opens one request with the stages of all such Actions when it is committed, and is written in the requester's name after the last approval.
+- **Function edits**: an Action's `permission` covers its object parameters. Every other existing object that its function edits, links or unlinks must be visible to the caller, and for object types with an `authz` block the Action names the relation the caller needs under `function.editRelations` (e.g. `WorkOrder: can_update`). A protected type that is not listed there is refused with 403.

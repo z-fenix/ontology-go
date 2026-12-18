@@ -272,13 +272,17 @@ func (s *Service) BuildComplianceExportZIP(
 	orgID := res.User.OrgID
 	ctx = tenant.WithOrg(ctx, orgID)
 
-	iamLogs, err := s.Store.ListAuditLogs(ctx, 500, "", "")
+	auditOrg := orgID
+	if orgID == platformOrgID {
+		auditOrg = "" // events without an organization (sign-ins with unknown names) belong in the platform's bundle
+	}
+	iamLogs, err := s.Store.ListAuditLogs(ctx, auditOrg, 500, "", "")
 	if err != nil {
 		return nil, nil, err
 	}
 	filteredAudit := make([]AuditLog, 0, len(iamLogs))
 	for _, lg := range iamLogs {
-		if lg.OrgID != "" && lg.OrgID != orgID {
+		if lg.OrgID != orgID && !(lg.OrgID == "" && orgID == platformOrgID) {
 			continue
 		}
 		if from != nil && lg.CreatedAt.Before(*from) {
@@ -517,7 +521,7 @@ func (h *Handler) handleListJITElevations(w http.ResponseWriter, r *http.Request
 	ctx := tenant.WithOrg(r.Context(), cc.Identity.User.OrgID)
 	_, _ = h.Svc.Compliance.SweepExpiredJIT(ctx)
 	requesterFilter := ""
-	if !h.Svc.IsPlatformAdmin(ctx, cc.Identity) {
+	if !h.isAdmin(ctx) {
 		requesterFilter = cc.Identity.User.ID
 	}
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
@@ -625,6 +629,15 @@ func (h *Handler) handleDecideJITElevation(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	ctx := tenant.WithOrg(r.Context(), cc.Identity.User.OrgID)
+	cur, err := h.Svc.Compliance.GetJITElevation(ctx, cc.Identity.User.OrgID, id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "NOT_FOUND", "JIT elevation not found")
+		return
+	}
+	if cur.RequesterID == cc.Identity.User.ID {
+		writeErr(w, http.StatusForbidden, "SELF_APPROVAL_FORBIDDEN", "another administrator must decide your own elevation request")
+		return
+	}
 	updated, err := h.Svc.Compliance.DecideJITElevation(ctx, cc.Identity.User.OrgID, id, cc.Identity.User.Username, in.Decision, in.Note)
 	if err != nil {
 		if errors.Is(err, ErrComplianceNotFound) {
@@ -655,7 +668,7 @@ func (h *Handler) handleRevokeJITElevation(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusNotFound, "NOT_FOUND", "JIT elevation not found")
 		return
 	}
-	if !h.Svc.IsPlatformAdmin(ctx, cc.Identity) && cur.RequesterID != cc.Identity.User.ID {
+	if !h.isAdmin(ctx) && cur.RequesterID != cc.Identity.User.ID {
 		writeErr(w, http.StatusForbidden, "FORBIDDEN", "only requester or platform admin may revoke JIT elevation")
 		return
 	}

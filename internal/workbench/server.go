@@ -18,6 +18,7 @@ import (
 
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/platform/apperr"
 )
 
 // Server exposes Excel (.xlsx) ingestion/writeback/report export, R07 in-task assistant
@@ -89,7 +90,14 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.Auth != nil {
 			p, err := s.Auth.Authenticate(r)
+			if err == nil && !p.MayUseOntology(s.ont()) {
+				err = auth.OntologyNotAllowed(s.ont())
+			}
 			if err != nil {
+				if ae := apperr.As(err); ae.HTTPStatus == http.StatusForbidden { // signed in, but the token does not cover this
+					writeErr(w, ae.HTTPStatus, ae.Code, ae.Message)
+					return
+				}
 				writeErr(w, http.StatusUnauthorized, "UNAUTHENTICATED", "authentication required")
 				return
 			}

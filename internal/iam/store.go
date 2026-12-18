@@ -112,10 +112,13 @@ type Store interface {
 	DeleteIdentityProvider(ctx context.Context, id string) error
 	FindUserIdentity(ctx context.Context, providerID, externalSubject string) (*UserIdentity, error)
 	UpsertUserIdentity(ctx context.Context, ui *UserIdentity) error
+	// ListUserIdentities filters by provider and user; an empty value matches all.
+	ListUserIdentities(ctx context.Context, providerID, userID string) ([]UserIdentity, error)
+	DeleteUserIdentity(ctx context.Context, providerID, externalSubject string) error
 
 	// Audit Logs
 	InsertAuditLog(ctx context.Context, l *AuditLog) error
-	ListAuditLogs(ctx context.Context, limit int, actorID, action string) ([]AuditLog, error)
+	ListAuditLogs(ctx context.Context, orgID string, limit int, actorID, action string) ([]AuditLog, error)
 
 	// Notification helper
 	Notify(ctx context.Context, channel, payload string) error
@@ -1209,6 +1212,38 @@ func (s *PGStore) UpsertUserIdentity(ctx context.Context, ui *UserIdentity) erro
 	return err
 }
 
+func (s *PGStore) ListUserIdentities(ctx context.Context, providerID, userID string) ([]UserIdentity, error) {
+	rows, err := s.Pool.Query(ctx, `
+		SELECT provider_id, external_subject, user_id, linked_at
+		FROM iam.user_identity
+		WHERE ($1 = '' OR provider_id = $1) AND ($2 = '' OR user_id = $2)
+		ORDER BY provider_id, external_subject`, providerID, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []UserIdentity{}
+	for rows.Next() {
+		var ui UserIdentity
+		if err := rows.Scan(&ui.ProviderID, &ui.ExternalSubject, &ui.UserID, &ui.LinkedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, ui)
+	}
+	return out, rows.Err()
+}
+
+func (s *PGStore) DeleteUserIdentity(ctx context.Context, providerID, externalSubject string) error {
+	tag, err := s.Pool.Exec(ctx, `DELETE FROM iam.user_identity WHERE provider_id=$1 AND external_subject=$2`, providerID, externalSubject)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // ---------- Audit Logs ----------
 
 func (s *PGStore) InsertAuditLog(ctx context.Context, l *AuditLog) error {
@@ -1226,12 +1261,16 @@ func (s *PGStore) InsertAuditLog(ctx context.Context, l *AuditLog) error {
 		Scan(&l.ID, &l.CreatedAt)
 }
 
-func (s *PGStore) ListAuditLogs(ctx context.Context, limit int, actorID, action string) ([]AuditLog, error) {
+func (s *PGStore) ListAuditLogs(ctx context.Context, orgID string, limit int, actorID, action string) ([]AuditLog, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
 	q := `SELECT id, org_id, actor_id, action, target_type, target_id, outcome, ip_addr, user_agent, detail, created_at FROM iam.audit_log WHERE 1=1`
 	var args []any
+	if orgID != "" {
+		args = append(args, orgID)
+		q += fmt.Sprintf(" AND org_id=$%d", len(args))
+	}
 	if actorID != "" {
 		args = append(args, actorID)
 		q += fmt.Sprintf(" AND actor_id=$%d", len(args))

@@ -158,7 +158,7 @@ func (h *Handler) listWritebackStatus(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	eng := writeback.NewEngine(pool)
+	eng := writeback.NewEngine(pool, h.egress)
 	sinks, err := eng.ListStatus(r.Context(), ont)
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -178,7 +178,7 @@ func (h *Handler) runWritebackFlush(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	eng := writeback.NewEngine(pool)
+	eng := writeback.NewEngine(pool, h.egress)
 	res, err := eng.ProcessOnce(r.Context(), ont)
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -194,7 +194,7 @@ func (h *Handler) listWritebackDLQ(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	eng := writeback.NewEngine(pool)
+	eng := writeback.NewEngine(pool, h.egress)
 	items, err := eng.ListDLQ(r.Context(), chi.URLParam(r, "ont"), r.URL.Query().Get("status"), limit)
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -214,7 +214,7 @@ func (h *Handler) replayWritebackDLQ(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	eng := writeback.NewEngine(pool)
+	eng := writeback.NewEngine(pool, h.egress)
 	entry, rerr := eng.ReplayDLQ(r.Context(), ont, chi.URLParam(r, "id"))
 	if errors.Is(rerr, pgx.ErrNoRows) {
 		httpx.WriteError(w, r, apperr.NotFound("writeback DLQ entry %q not found", chi.URLParam(r, "id")))
@@ -237,7 +237,7 @@ func (h *Handler) discardWritebackDLQ(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	eng := writeback.NewEngine(pool)
+	eng := writeback.NewEngine(pool, h.egress)
 	if err := eng.DiscardDLQ(r.Context(), chi.URLParam(r, "ont"), chi.URLParam(r, "id")); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			httpx.WriteError(w, r, apperr.NotFound("writeback DLQ entry %q not found", chi.URLParam(r, "id")))

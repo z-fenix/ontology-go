@@ -866,6 +866,33 @@ func (m *MemStore) UpsertUserIdentity(_ context.Context, ui *UserIdentity) error
 	return nil
 }
 
+func (m *MemStore) ListUserIdentities(_ context.Context, providerID, userID string) ([]UserIdentity, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := []UserIdentity{}
+	for _, ui := range m.identities {
+		if (providerID == "" || ui.ProviderID == providerID) && (userID == "" || ui.UserID == userID) {
+			ui.RawProfile = nil
+			out = append(out, ui)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].ProviderID+"|"+out[i].ExternalSubject < out[j].ProviderID+"|"+out[j].ExternalSubject
+	})
+	return out, nil
+}
+
+func (m *MemStore) DeleteUserIdentity(_ context.Context, providerID, externalSubject string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := providerID + "|" + externalSubject
+	if _, ok := m.identities[key]; !ok {
+		return ErrNotFound
+	}
+	delete(m.identities, key)
+	return nil
+}
+
 func (m *MemStore) InsertAuditLog(_ context.Context, l *AuditLog) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -876,12 +903,15 @@ func (m *MemStore) InsertAuditLog(_ context.Context, l *AuditLog) error {
 	return nil
 }
 
-func (m *MemStore) ListAuditLogs(_ context.Context, limit int, actorID, action string) ([]AuditLog, error) {
+func (m *MemStore) ListAuditLogs(_ context.Context, orgID string, limit int, actorID, action string) ([]AuditLog, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	var out []AuditLog
 	for i := len(m.audits) - 1; i >= 0; i-- {
 		a := m.audits[i]
+		if orgID != "" && a.OrgID != orgID {
+			continue
+		}
 		if actorID != "" && a.ActorID != actorID {
 			continue
 		}

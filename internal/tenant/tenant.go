@@ -117,6 +117,30 @@ func ApplyStrictRLSTx(ctx context.Context, tx pgx.Tx) error {
 	return ApplyTx(WithStrictRLS(ctx, true), tx)
 }
 
+// CheckStrictRLS reports, when strict RLS is enabled, whether the pool's login role may switch to RLSRole. Every
+// tenant transaction would fail otherwise, so services check it once at start. The error names the statement
+// a database administrator has to run.
+func CheckStrictRLS(ctx context.Context, pool *pgxpool.Pool) error {
+	if !StrictRLSFrom(ctx) {
+		return nil
+	}
+	var login string
+	var exists, member bool
+	err := pool.QueryRow(ctx, `
+SELECT current_user, r.oid IS NOT NULL, COALESCE(pg_has_role(current_user, r.oid, 'SET'), false)
+FROM (SELECT 1) one LEFT JOIN pg_roles r ON r.rolname = $1`, RLSRole).Scan(&login, &exists, &member)
+	switch {
+	case err != nil:
+		return fmt.Errorf("check strict row-level security: %w", err)
+	case !exists:
+		return fmt.Errorf("strict row-level security needs the database role %s: apply the migrations first", RLSRole)
+	case !member:
+		return fmt.Errorf("strict row-level security is on, but the database role %q may not switch to %s; run: GRANT %s TO %s;",
+			login, RLSRole, RLSRole, pgx.Identifier{login}.Sanitize())
+	}
+	return nil
+}
+
 // WithTx runs fn inside a PostgreSQL transaction scoped to the active tenant on ctx.
 func WithTx(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) error {
 	return WithTxOptions(ctx, pool, pgx.TxOptions{}, fn)

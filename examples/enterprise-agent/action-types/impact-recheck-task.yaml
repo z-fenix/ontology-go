@@ -12,6 +12,7 @@ actionType:
   function:
     runtime: enterprise_fn
     ref: impactRecheckTask
+    editRelations: {ReconciliationItem: viewer, QuestionItem: viewer}
   permission:
     relation: viewer
     on: "{{task}}"

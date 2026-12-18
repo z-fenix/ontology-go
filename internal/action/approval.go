@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -36,37 +37,134 @@ const (
 
 // ApprovalDecision records one approver's vote on a stage of an ApprovalRequest.
 type ApprovalDecision struct {
-	ID           int64     `json:"id,omitempty"`
-	RequestID    string    `json:"requestId"`
-	StageIndex   int       `json:"stageIndex"`
-	ApproverID   string    `json:"approverId"`
-	ApproverName string    `json:"approverName,omitempty"`
-	Decision     string    `json:"decision"` // APPROVE | REJECT | ESCALATE
-	Comment      string    `json:"comment,omitempty"`
-	CreatedAt    time.Time `json:"createdAt"`
+	ID           int64  `json:"id,omitempty"`
+	RequestID    string `json:"requestId"`
+	StageIndex   int    `json:"stageIndex"`
+	ApproverID   string `json:"approverId"`
+	ApproverName string `json:"approverName,omitempty"`
+	Decision     string `json:"decision"` // APPROVE | REJECT | ESCALATE
+	Comment      string `json:"comment,omitempty"`
+	// Satisfies lists the stage requirements (see RequestStage.requirements) this approver meets.
+	Satisfies []string  `json:"satisfies,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// RequestStage is a declared approval stage with what was resolved when the request was opened.
+type RequestStage struct {
+	spec.ApprovalStage
+	// Object is the OpenFGA object ApproverRelation is checked on.
+	Object string `json:"object,omitempty"`
+	// AllOf lists the groups that must each be represented when Mode is ALL. Groups a timeout escalation adds
+	// to ApproverGroups stand in for any of them.
+	AllOf []string `json:"allOf,omitempty"`
+}
+
+// requestStages resolves at's approval stages for one set of parameters.
+func requestStages(ont *spec.CompiledOntology, at *spec.ActionType, params map[string]any) []RequestStage {
+	object := ""
+	if at.Permission != nil {
+		if rp, err := resolveParams(ont, at, params); err == nil {
+			if ref, ok := rp.refs[spec.ParamRef(at.Permission.On)]; ok {
+				if ot := ont.ObjectTypes[ref.Type]; ot != nil && ot.Authz != nil {
+					object = ot.Authz.FGAType + ":" + ref.PK
+				}
+			}
+		}
+	}
+	out := make([]RequestStage, len(at.Approval.Stages))
+	for i, st := range at.Approval.Stages {
+		out[i].ApprovalStage = st
+		out[i].ApproverGroups = slices.Clone(st.ApproverGroups)
+		if st.ApproverRelation != "" {
+			out[i].Object = object
+		}
+		if st.Mode == "ALL" {
+			out[i].AllOf = slices.Clone(st.ApproverGroups)
+		}
+	}
+	return out
+}
+
+// requirements names everyone the stage asks for: its groups and, if declared, its relation.
+func (st RequestStage) requirements() []string {
+	groups := st.AllOf
+	if groups == nil {
+		for _, g := range st.ApproverGroups {
+			if st.Mode != "ALL" || !slices.Contains(st.EscalateToGroups, g) {
+				groups = append(groups, g)
+			}
+		}
+	}
+	var out []string
+	for _, g := range groups {
+		out = append(out, "group:"+g)
+	}
+	if st.ApproverRelation != "" {
+		out = append(out, "relation:"+st.ApproverRelation)
+	}
+	return out
+}
+
+// satisfiedBy reports whether the approvals complete the stage: at least RequiredApprovals and, when Mode is
+// ALL, a different person for every requirement.
+func (st RequestStage) satisfiedBy(approvals []ApprovalDecision) bool {
+	if len(approvals) < max(st.RequiredApprovals, 1) {
+		return false
+	}
+	if st.Mode != "ALL" {
+		return true
+	}
+	// Assign approvers to requirements, moving earlier assignments when that makes room.
+	assigned := map[string]int{}
+	var assign func(requirement string, tried map[int]bool) bool
+	assign = func(requirement string, tried map[int]bool) bool {
+		for i, d := range approvals {
+			if tried[i] || !slices.Contains(d.Satisfies, requirement) {
+				continue
+			}
+			tried[i] = true
+			holder := ""
+			for r, j := range assigned {
+				if j == i {
+					holder = r
+				}
+			}
+			if holder == "" || assign(holder, tried) {
+				assigned[requirement] = i
+				return true
+			}
+		}
+		return false
+	}
+	for _, r := range st.requirements() {
+		if !assign(r, map[int]bool{}) {
+			return false
+		}
+	}
+	return true
 }
 
 // ApprovalRequest is a pending or completed multi-stage approval workflow for a governed ActionType.
 type ApprovalRequest struct {
-	ID               string               `json:"id"`
-	RID              string               `json:"rid"`
-	OrgID            string               `json:"orgId"`
-	Ontology         string               `json:"ontology"`
-	OntologyVersion  int64                `json:"ontologyVersion"`
-	ActionType       string               `json:"actionType"`
-	Status           string               `json:"status"`
-	CurrentStage     int                  `json:"currentStage"`
-	Stages           []spec.ApprovalStage `json:"stages"`
-	Parameters       map[string]any       `json:"parameters"`
-	Actor            Actor                `json:"actor"`
-	BaselineVersions map[string]int64     `json:"baselineVersions,omitempty"`
-	Summary          string               `json:"summary,omitempty"`
-	AppliedActionRID string               `json:"appliedActionRid,omitempty"`
-	ErrorMessage     string               `json:"errorMessage,omitempty"`
-	ExpiresAt        *time.Time           `json:"expiresAt,omitempty"`
-	CreatedAt        time.Time            `json:"createdAt"`
-	UpdatedAt        time.Time            `json:"updatedAt"`
-	Decisions        []ApprovalDecision   `json:"decisions"`
+	ID               string             `json:"id"`
+	RID              string             `json:"rid"`
+	OrgID            string             `json:"orgId"`
+	Ontology         string             `json:"ontology"`
+	OntologyVersion  int64              `json:"ontologyVersion"`
+	ActionType       string             `json:"actionType"`
+	Status           string             `json:"status"`
+	CurrentStage     int                `json:"currentStage"`
+	Stages           []RequestStage     `json:"stages"`
+	Parameters       map[string]any     `json:"parameters"`
+	Actor            Actor              `json:"actor"`
+	BaselineVersions map[string]int64   `json:"baselineVersions,omitempty"`
+	Summary          string             `json:"summary,omitempty"`
+	AppliedActionRID string             `json:"appliedActionRid,omitempty"`
+	ErrorMessage     string             `json:"errorMessage,omitempty"`
+	ExpiresAt        *time.Time         `json:"expiresAt,omitempty"`
+	CreatedAt        time.Time          `json:"createdAt"`
+	UpdatedAt        time.Time          `json:"updatedAt"`
+	Decisions        []ApprovalDecision `json:"decisions"`
 }
 
 // ApprovalDecisionResult is returned by POST /approvals/{id}/approve|reject.
@@ -187,9 +285,9 @@ func (s *PGApprovalStore) AddDecision(ctx context.Context, d ApprovalDecision) e
 			return err
 		}
 		_, err := tx.Exec(ctx, `
-INSERT INTO edits.approval_decision (org_id, request_id, stage_index, approver_id, approver_name, decision, comment, created_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-			orgID, d.RequestID, d.StageIndex, d.ApproverID, d.ApproverName, d.Decision, d.Comment, d.CreatedAt)
+INSERT INTO edits.approval_decision (org_id, request_id, stage_index, approver_id, approver_name, decision, comment, created_at, satisfies)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+			orgID, d.RequestID, d.StageIndex, d.ApproverID, d.ApproverName, d.Decision, d.Comment, d.CreatedAt, append([]string{}, d.Satisfies...))
 		return err
 	})
 }
@@ -232,7 +330,7 @@ func scanApprovalRequest(row pgx.Row) (*ApprovalRequest, error) {
 
 func loadApprovalDecisions(ctx context.Context, tx pgx.Tx, orgID, reqID string) ([]ApprovalDecision, error) {
 	rows, err := tx.Query(ctx, `
-SELECT id, request_id, stage_index, approver_id, approver_name, decision, comment, created_at
+SELECT id, request_id, stage_index, approver_id, approver_name, decision, comment, created_at, satisfies
 FROM edits.approval_decision
 WHERE org_id = $1 AND request_id = $2
 ORDER BY created_at ASC, id ASC`, orgID, reqID)
@@ -243,7 +341,7 @@ ORDER BY created_at ASC, id ASC`, orgID, reqID)
 	out := []ApprovalDecision{}
 	for rows.Next() {
 		var d ApprovalDecision
-		if err := rows.Scan(&d.ID, &d.RequestID, &d.StageIndex, &d.ApproverID, &d.ApproverName, &d.Decision, &d.Comment, &d.CreatedAt); err != nil {
+		if err := rows.Scan(&d.ID, &d.RequestID, &d.StageIndex, &d.ApproverID, &d.ApproverName, &d.Decision, &d.Comment, &d.CreatedAt, &d.Satisfies); err != nil {
 			return nil, err
 		}
 		out = append(out, d)
@@ -401,8 +499,7 @@ func (e *Engine) createApprovalRequest(ctx context.Context, ont *spec.CompiledOn
 		}
 	}
 
-	stages := make([]spec.ApprovalStage, len(at.Approval.Stages))
-	copy(stages, at.Approval.Stages)
+	stages := requestStages(ont, at, req.Parameters)
 	orgID := tenant.OrgFrom(ctx)
 	ar := &ApprovalRequest{
 		ID:               id,
@@ -418,7 +515,7 @@ func (e *Engine) createApprovalRequest(ctx context.Context, ont *spec.CompiledOn
 		Actor:            req.Actor,
 		BaselineVersions: baseline,
 		Summary:          fmt.Sprintf("%s submitted by %s (%d stage(s))", at.DisplayName, req.Actor.ID, len(stages)),
-		ExpiresAt:        stageDeadline(now, stages[0]),
+		ExpiresAt:        stageDeadline(now, stages[0].ApprovalStage),
 		CreatedAt:        now,
 		UpdatedAt:        now,
 		Decisions:        []ApprovalDecision{},
@@ -472,7 +569,7 @@ func (e *Engine) refreshApprovalTimeout(ctx context.Context, ar *ApprovalRequest
 					groupSet[g] = true
 				}
 			}
-			ar.ExpiresAt = stageDeadline(now, *st)
+			ar.ExpiresAt = stageDeadline(now, st.ApprovalStage)
 			ar.UpdatedAt = now
 			_ = e.Approvals.AddDecision(ctx, ApprovalDecision{
 				RequestID:    ar.ID,
@@ -495,33 +592,38 @@ func (e *Engine) refreshApprovalTimeout(ctx context.Context, ar *ApprovalRequest
 	if err := e.Approvals.Update(ctx, ar); err != nil {
 		return nil, err
 	}
+	e.reopenScenario(ctx, ar)
 	return ar, nil
 }
 
-func (e *Engine) canApproveStage(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, ar *ApprovalRequest, approver Actor, stage spec.ApprovalStage) (bool, error) {
-	if auth.HasAnyGroup(actorPrincipal(approver), []string{"platform_admin", "sys_admin"}) {
-		return true, nil
+// approverStanding returns the stage requirements an approver meets; none means they may not decide the stage.
+// Administrators and escalation groups may stand in for any one requirement.
+func (e *Engine) approverStanding(ctx context.Context, approver Actor, stage RequestStage) ([]string, error) {
+	all := stage.requirements()
+	principal := actorPrincipal(approver)
+	if auth.HasAnyGroup(principal, []string{"platform_admin", "sys_admin"}) {
+		return all, nil
 	}
-	if len(stage.ApproverGroups) > 0 && auth.HasAnyGroup(actorPrincipal(approver), stage.ApproverGroups) {
-		return true, nil
+	var met []string
+	for _, g := range stage.ApproverGroups {
+		if !auth.HasAnyGroup(principal, []string{g}) {
+			continue
+		}
+		if !slices.Contains(all, "group:"+g) {
+			return all, nil // added by an escalation
+		}
+		met = append(met, "group:"+g)
 	}
-	if stage.ApproverRelation != "" && at != nil && at.Permission != nil && e.Authz != nil {
-		rp, err := resolveParams(ont, at, ar.Parameters)
-		if err == nil {
-			if ref, ok := rp.refs[spec.ParamRef(at.Permission.On)]; ok {
-				if ot := ont.ObjectTypes[ref.Type]; ot != nil && ot.Authz != nil {
-					ok, err := e.allowed(ctx, approver, stage.ApproverRelation, ot.Authz.FGAType+":"+ref.PK)
-					if err != nil {
-						return false, err
-					}
-					if ok {
-						return true, nil
-					}
-				}
-			}
+	if stage.ApproverRelation != "" && stage.Object != "" && e.Authz != nil {
+		ok, err := e.allowed(ctx, approver, stage.ApproverRelation, stage.Object)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			met = append(met, "relation:"+stage.ApproverRelation)
 		}
 	}
-	return false, nil
+	return met, nil
 }
 
 // ListApprovals returns approval requests for ontology (evaluating any overdue timeouts first).
@@ -542,6 +644,21 @@ func (e *Engine) ListApprovals(ctx context.Context, ontology, status, actionType
 		list = []*ApprovalRequest{}
 	}
 	return list, nil
+}
+
+// canSeeApproval tells who may read a request and its parameters: whoever stands behind it, the approvers of any
+// of its stages, auditors and administrators.
+func (e *Engine) canSeeApproval(ctx context.Context, actor Actor, ar *ApprovalRequest) (bool, error) {
+	who := []string{actor.ID, person(actor)}
+	if slices.Contains(who, ar.Actor.ID) || slices.Contains(who, person(ar.Actor)) || auth.HasAnyGroup(actorPrincipal(actor), []string{"auditors"}) {
+		return true, nil
+	}
+	for _, stage := range ar.Stages {
+		if standing, err := e.approverStanding(ctx, actor, stage); err != nil || len(standing) > 0 {
+			return err == nil, err
+		}
+	}
+	return false, nil
 }
 
 // GetApproval returns one approval request by ID or RID.
@@ -576,26 +693,30 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 	if ar.CurrentStage < 0 || ar.CurrentStage >= len(ar.Stages) {
 		return nil, apperr.New(http.StatusInternalServerError, "INVALID_STAGE", "invalid approval stage index %d", ar.CurrentStage)
 	}
-	ont, err := e.resolveOntology(ctx, &ar.OntologyVersion)
-	if err != nil {
-		ont, err = e.resolveOntology(ctx, nil)
-		if err != nil {
+	stage := ar.Stages[ar.CurrentStage]
+	if stage.ApproverRelation != "" && stage.Object == "" { // opened before the object was recorded
+		if err := e.resolveStageObject(ctx, ar, &stage); err != nil {
 			return nil, err
 		}
 	}
-	at := ont.ActionTypes[ar.ActionType]
-	stage := ar.Stages[ar.CurrentStage]
-
-	ok, err := e.canApproveStage(ctx, ont, at, ar, approver, stage)
+	standing, err := e.approverStanding(ctx, approver, stage)
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
+	if len(standing) == 0 {
 		return nil, apperr.New(http.StatusForbidden, "APPROVAL_FORBIDDEN", "actor %q is not authorized to decide stage %q", approver.ID, stage.Name)
 	}
+	requesters, err := e.requesters(ctx, ar)
+	if err != nil {
+		return nil, err
+	}
+	voter := person(approver)
+	if requesters[voter] || requesters[approver.ID] {
+		return nil, apperr.New(http.StatusForbidden, "SELF_APPROVAL_FORBIDDEN", "%q took part in this request; another approver must decide it", voter)
+	}
 	for _, d := range ar.Decisions {
-		if d.StageIndex == ar.CurrentStage && d.ApproverID == approver.ID {
-			return nil, apperr.Conflict("ALREADY_DECIDED", "actor %q has already voted on stage %q", approver.ID, stage.Name)
+		if d.StageIndex == ar.CurrentStage && d.ApproverID == voter {
+			return nil, apperr.Conflict("ALREADY_DECIDED", "%q has already voted on stage %q", voter, stage.Name)
 		}
 	}
 
@@ -603,10 +724,11 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 	dec := ApprovalDecision{
 		RequestID:    ar.ID,
 		StageIndex:   ar.CurrentStage,
-		ApproverID:   approver.ID,
+		ApproverID:   voter,
 		ApproverName: approver.ID,
 		Decision:     decision,
 		Comment:      comment,
+		Satisfies:    standing,
 		CreatedAt:    now,
 	}
 	if err := e.Approvals.AddDecision(ctx, dec); err != nil {
@@ -621,21 +743,17 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 		if err := e.Approvals.Update(ctx, ar); err != nil {
 			return nil, err
 		}
+		e.reopenScenario(ctx, ar)
 		return &ApprovalDecisionResult{Request: ar}, nil
 	}
 
-	// Count approvals on current stage.
-	stageApprovals := 0
+	var approvals []ApprovalDecision
 	for _, d := range ar.Decisions {
 		if d.StageIndex == ar.CurrentStage && d.Decision == "APPROVE" {
-			stageApprovals++
+			approvals = append(approvals, d)
 		}
 	}
-	needed := stage.RequiredApprovals
-	if needed <= 0 {
-		needed = 1
-	}
-	if stageApprovals < needed {
+	if !stage.satisfiedBy(approvals) {
 		if err := e.Approvals.Update(ctx, ar); err != nil {
 			return nil, err
 		}
@@ -645,7 +763,7 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 	// Stage satisfied: advance to next stage or execute action on final approval.
 	if ar.CurrentStage+1 < len(ar.Stages) {
 		ar.CurrentStage++
-		ar.ExpiresAt = stageDeadline(now, ar.Stages[ar.CurrentStage])
+		ar.ExpiresAt = stageDeadline(now, ar.Stages[ar.CurrentStage].ApprovalStage)
 		if err := e.Approvals.Update(ctx, ar); err != nil {
 			return nil, err
 		}
@@ -658,17 +776,7 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 		return nil, err
 	}
 
-	// Execute the originally requested action as the original requester with optimistic baseline version check.
-	ver := ar.OntologyVersion
-	applyRes, applyErr := e.Apply(ctx, ApplyRequest{
-		ActionType:               ar.ActionType,
-		Parameters:               ar.Parameters,
-		OntologyVersion:          &ver,
-		Actor:                    ar.Actor,
-		Mode:                     ModeApply,
-		BypassApproval:           true,
-		ExpectedBaselineVersions: ar.BaselineVersions,
-	})
+	applyRes, applyErr := e.executeApproved(ctx, ar, voter)
 	ar.UpdatedAt = e.nowTime()
 	if applyErr != nil {
 		ae := apperr.As(applyErr)
@@ -679,6 +787,7 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 		}
 		ar.ErrorMessage = ae.Message
 		_ = e.Approvals.Update(ctx, ar)
+		e.reopenScenario(ctx, ar)
 		return nil, applyErr
 	}
 	ar.Status = ApprovalApplied
@@ -687,10 +796,54 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 	return &ApprovalDecisionResult{Request: ar, ApplyResult: applyRes}, nil
 }
 
+// executeApproved runs an approved request as its requester, with the requester's markings rather than those of
+// the approver, and checks that nothing it was approved for has changed.
+func (e *Engine) executeApproved(ctx context.Context, ar *ApprovalRequest, approver string) (*ApplyResult, error) {
+	ctx = objstore.WithCallerMarkings(ctx, ar.Actor.Markings)
+	if ar.ActionType == scenarioCommitAction {
+		id, _ := ar.Parameters["scenarioId"].(string)
+		digest, _ := ar.Parameters["contentDigest"].(string)
+		res, err := e.commitScenario(ctx, ar.Ontology, id, ar.Actor, &scenarioApproval{ContentDigest: digest, Approver: approver})
+		if err != nil {
+			return nil, err
+		}
+		return res.Commit, nil
+	}
+	ver := ar.OntologyVersion
+	return e.Apply(ctx, ApplyRequest{
+		ActionType:               ar.ActionType,
+		Parameters:               ar.Parameters,
+		OntologyVersion:          &ver,
+		Actor:                    ar.Actor,
+		Mode:                     ModeApply,
+		BypassApproval:           true,
+		ExpectedBaselineVersions: ar.BaselineVersions,
+	})
+}
+
+// resolveStageObject fills in the object of a relation stage from the request's parameters.
+func (e *Engine) resolveStageObject(ctx context.Context, ar *ApprovalRequest, stage *RequestStage) error {
+	ont, err := e.resolveOntology(ctx, &ar.OntologyVersion)
+	if err != nil {
+		if ont, err = e.resolveOntology(ctx, nil); err != nil {
+			return err
+		}
+	}
+	if at := ont.ActionTypes[ar.ActionType]; at != nil && at.Approval != nil {
+		for _, st := range requestStages(ont, at, ar.Parameters) {
+			if st.Name == stage.Name {
+				stage.Object = st.Object
+			}
+		}
+	}
+	return nil
+}
+
 // HTTP handlers mounted on action.Handler.
 
 func (h *Handler) listApprovals(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.prepare(w, r); !ok {
+	actor, ok := h.prepare(w, r)
+	if !ok {
 		return
 	}
 	status := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))
@@ -700,16 +853,38 @@ func (h *Handler) listApprovals(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"approvals": list})
+	visible := []*ApprovalRequest{}
+	for _, ar := range list {
+		ok, err := h.Engine.canSeeApproval(r.Context(), actor, ar)
+		if err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+		if ok {
+			visible = append(visible, ar)
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"approvals": visible})
 }
 
 func (h *Handler) getApproval(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.prepare(w, r); !ok {
+	actor, ok := h.prepare(w, r)
+	if !ok {
 		return
 	}
-	ar, err := h.Engine.GetApproval(r.Context(), h.requestOntology(r), chi.URLParam(r, "id"))
+	id := chi.URLParam(r, "id")
+	ar, err := h.Engine.GetApproval(r.Context(), h.requestOntology(r), id)
 	if err != nil {
 		httpx.WriteError(w, r, err)
+		return
+	}
+	visible, err := h.Engine.canSeeApproval(r.Context(), actor, ar)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if !visible {
+		httpx.WriteError(w, r, apperr.NotFound("approval request %q not found", id))
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, ar)

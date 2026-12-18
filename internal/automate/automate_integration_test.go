@@ -207,7 +207,7 @@ func TestIntegrationPollerFollowsOutbox(t *testing.T) {
 	}
 
 	// A watched MODIFY whose condition holds fires once; an unwatched type and a CREATE do not.
-	f.emit(t, "WorkOrder", "WO-1", "MODIFY")
+	f.emit(t, "Technician", "T-1", "MODIFY")
 	f.emit(t, "Aircraft", "B-1234", "CREATE")
 	hit := f.emit(t, "Aircraft", "B-1234", "MODIFY")
 	n, err := p.pollOnce(f.ctx, 100)

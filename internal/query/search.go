@@ -374,7 +374,7 @@ func (s *Service) runSearch(ctx context.Context, c Caller, ont *spec.CompiledOnt
 	vis := s.visibilityFor(ctx, c, ot)
 	metrics.CountQueryVisibility(mode, vis.strategy)
 	fetch := size
-	if vis.strategy == VisibilityPerObject {
+	if vis.strategy == VisibilityPerObject || hasRestrictedView(ot) {
 		fetch = size * overFetchFactor
 	}
 	if fetch > maxSearchFetch {
@@ -400,26 +400,14 @@ func (s *Service) runSearch(ctx context.Context, c Caller, ont *spec.CompiledOnt
 func (s *Service) hydrateSearchHits(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType, typ string,
 	hits []search.Hit, vis visibility, size int) (*SearchResultPage, error) {
 	page := &SearchResultPage{Data: []SearchHit{}, OntologyVersion: ont.Version, Visibility: vis.strategy}
-	var refs []objstore.ObjectRef
-	scores := map[string]float64{}
-	for _, h := range hits {
-		if vis.strategy == VisibilityPerObject {
-			ok, verr := s.visible(ctx, c, ot, h.ID)
-			if verr != nil {
-				return nil, verr
-			}
-			if !ok {
-				continue
-			}
-		}
-		refs = append(refs, objstore.ObjectRef{Type: typ, PK: h.ID})
-		scores[h.ID] = h.Score
-		if len(refs) == size {
-			break
-		}
-	}
-	if len(refs) == 0 {
+	if len(hits) == 0 {
 		return page, nil
+	}
+	refs := make([]objstore.ObjectRef, len(hits))
+	scores := make(map[string]float64, len(hits))
+	for i, h := range hits {
+		refs[i] = objstore.ObjectRef{Type: typ, PK: h.ID}
+		scores[h.ID] = h.Score
 	}
 	objs, err := s.storeFor(ctx).GetMany(ctx, ont, refs)
 	if err != nil {
@@ -427,8 +415,25 @@ func (s *Service) hydrateSearchHits(ctx context.Context, c Caller, ont *spec.Com
 	}
 	var ordered []*objstore.Object
 	for _, ref := range refs {
-		if o, ok := objs[ref]; ok && authz.SatisfiesMarkings(c.Markings, o.Markings) {
-			ordered = append(ordered, o)
+		o := objs[ref]
+		if o == nil {
+			continue
+		}
+		check := s.permitted
+		if vis.strategy == VisibilityPerObject {
+			check = func(c Caller, ot *spec.ObjectType, o *objstore.Object) (bool, error) {
+				return s.visibleObject(ctx, c, ot, o)
+			}
+		}
+		ok, err := check(c, ot, o)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		if ordered = append(ordered, o); len(ordered) == size {
+			break
 		}
 	}
 	views, err := s.views(ctx, c, ont, ordered)

@@ -26,6 +26,7 @@ import (
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/secrets"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 const service = "agent-service"
@@ -55,7 +56,8 @@ func main() {
 
 	var store agent.Store
 	var secProv *secrets.Provider
-	var egressStore *secrets.EgressStore
+	router := agent.NewProviderRouterFromEnv()
+	egressStore := secrets.EgressStoreFromEnv(nil, router.ServiceURLs()...)
 	dsn := strings.TrimSpace(os.Getenv("ONTO_DB_DSN"))
 	if dsn != "" {
 		pool, err := obs.NewPool(ctx, dsn)
@@ -64,6 +66,10 @@ func main() {
 			os.Exit(1)
 		}
 		defer pool.Close()
+		if err := tenant.CheckStrictRLS(ctx, pool); err != nil {
+			slog.Error("database roles", "err", err)
+			os.Exit(1)
+		}
 		store = agent.NewPGStore(pool)
 		vaultStore, verr := secrets.StoreFromEnv(pool)
 		if verr != nil {
@@ -71,7 +77,7 @@ func main() {
 			os.Exit(1)
 		}
 		secProv = &secrets.Provider{BuiltIn: vaultStore, Consumer: service}
-		egressStore = secrets.NewEgressStore(pool)
+		egressStore.Pool = pool
 	} else {
 		slog.Warn("ONTO_DB_DSN is empty: agent-service running with ephemeral in-memory store")
 		store = agent.NewMemoryStore()
@@ -98,15 +104,16 @@ func main() {
 		workspaceRoot, _ = os.Getwd()
 	}
 
-	router := agent.NewProviderRouterFromEnv()
-	if secProv != nil {
-		if router.Anthropic != nil {
-			router.Anthropic.SecretResolver = secProv.ResolveValue
-			router.Anthropic.EgressCheck = egressStore.AllowURL
+	if p := router.Anthropic; p != nil {
+		p.EgressCheck, p.HTTPClient = egressStore.AllowURL, egressStore.Client(0)
+		if secProv != nil {
+			p.SecretResolver = secProv.ResolveValue
 		}
-		if router.OpenAI != nil {
-			router.OpenAI.SecretResolver = secProv.ResolveValue
-			router.OpenAI.EgressCheck = egressStore.AllowURL
+	}
+	if p := router.OpenAI; p != nil {
+		p.EgressCheck, p.HTTPClient = egressStore.AllowURL, egressStore.Client(0)
+		if secProv != nil {
+			p.SecretResolver = secProv.ResolveValue
 		}
 	}
 	rt := agent.NewRuntime(store, reg, router, agent.RuntimeConfig{
@@ -117,6 +124,7 @@ func main() {
 		MaxTurns:          envInt("ONTO_AGENT_MAX_TURNS", 15),
 		MaxCostCNY:        envFloat("ONTO_AGENT_MAX_COST_CNY", 20.0),
 		AllowDevWorkspace: os.Getenv("ONTO_AGENT_DEV_ENABLED") == "true",
+		AdminGroups:       auth.SplitList(os.Getenv("ONTO_AGENT_ADMIN_GROUPS")),
 	})
 
 	if extraSkills := strings.TrimSpace(os.Getenv("ONTO_AGENT_SKILLS_DIRS")); extraSkills != "" {
@@ -124,10 +132,21 @@ func main() {
 		rt.Skills = agent.NewSkillRegistry(dirs...)
 	}
 	if mcpRaw := strings.TrimSpace(os.Getenv("ONTO_AGENT_MCP_SERVERS")); mcpRaw != "" {
-		rt.ExternalMCP = agent.NewExternalMCPManager(agent.ParseExternalMCPServers(mcpRaw))
-		go func() {
-			rt.ExternalMCP.Discover(ctx, agent.Caller{ID: omsActor, Kind: "SERVICE"})
-		}()
+		servers := agent.ParseExternalMCPServers(mcpRaw)
+		var resolve func(string) (string, error)
+		if secProv != nil {
+			resolve = func(raw string) (string, error) { return secProv.ResolveValue(ctx, raw) }
+		}
+		tokens, err := agent.ParseExternalMCPTokens(os.Getenv("ONTO_AGENT_MCP_TOKENS"), resolve)
+		if err != nil {
+			slog.Error("ONTO_AGENT_MCP_TOKENS", "err", err)
+			os.Exit(1)
+		}
+		for i := range servers {
+			servers[i].Token = tokens[servers[i].Name]
+		}
+		rt.ExternalMCP = agent.NewExternalMCPManager(servers)
+		go rt.ExternalMCP.Discover(ctx)
 	}
 
 	h := &agent.Handler{Runtime: rt, Auth: authn}

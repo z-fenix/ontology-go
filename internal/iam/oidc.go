@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -102,14 +103,7 @@ func (h *Handler) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		nq := nextURL.Query()
 		if prompt == "login" {
 			nq.Del("prompt")
-			http.SetCookie(w, &http.Cookie{
-				Name:     ssoCookieName,
-				Value:    "",
-				Path:     "/",
-				MaxAge:   -1,
-				HttpOnly: true,
-				SameSite: http.SameSiteLaxMode,
-			})
+			http.SetCookie(w, h.sessionCookie(r, "", -1))
 		}
 		nextURL.RawQuery = nq.Encode()
 		loginURL := "/login?return_to=" + url.QueryEscape(nextURL.RequestURI())
@@ -121,8 +115,9 @@ func (h *Handler) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// If application requires explicit consent and not yet approved, render consent UI.
-	if app.RequireConsent && q.Get("consent_approved") != "1" {
-		http.Redirect(w, r, "/authorize?"+r.URL.RawQuery, http.StatusFound)
+	if app.RequireConsent && !h.Svc.consentGiven(browserSessionID(r), q) {
+		q.Del("consent")
+		http.Redirect(w, r, "/authorize?"+q.Encode(), http.StatusFound)
 		return
 	}
 
@@ -340,7 +335,7 @@ func (h *Handler) grantTokenExchange(w http.ResponseWriter, r *http.Request, par
 		writeOAuthErr(w, http.StatusBadRequest, "invalid_request", "subject_token is required")
 		return
 	}
-	_, subjectRes, err := h.Svc.VerifyToken(r.Context(), subjectToken)
+	subject, subjectRes, err := h.Svc.VerifyToken(r.Context(), subjectToken)
 	if err != nil {
 		writeOAuthErr(w, http.StatusBadRequest, "invalid_grant", "invalid subject_token: "+err.Error())
 		return
@@ -353,12 +348,18 @@ func (h *Handler) grantTokenExchange(w http.ResponseWriter, r *http.Request, par
 	if resURI := strings.TrimSpace(params.Get("resource")); resURI != "" && !containsStr(auds, resURI) {
 		auds = append(auds, resURI)
 	}
-	scopes := filterScopes(strings.Fields(params.Get("scope")), app.AllowedScopes)
+	// Delegation never adds rights: the new token gets no scope and no ontology the subject token lacks.
+	scopes := narrowScopes(filterScopes(strings.Fields(params.Get("scope")), app.AllowedScopes), scopesOf(subject))
+	if len(scopes) == 0 || !slices.ContainsFunc(scopes, func(s string) bool { return s != "openid" }) {
+		writeOAuthErr(w, http.StatusBadRequest, "invalid_scope", "the subject token has none of the requested scopes")
+		return
+	}
 	tok, err := h.Svc.IssueTokens(r.Context(), subjectRes, IssueOptions{
-		ClientID:  app.ClientID,
-		Audiences: auds,
-		Scopes:    scopes,
-		ActSub:    actSub,
+		ClientID:   app.ClientID,
+		Audiences:  auds,
+		Scopes:     scopes,
+		Ontologies: tokenOntologies(subject),
+		ActSub:     actSub,
 	})
 	if err != nil {
 		writeOAuthErr(w, http.StatusInternalServerError, "server_error", err.Error())
@@ -582,14 +583,7 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 			h.Svc.audit(r.Context(), sess.OrgID, sess.Username, "auth.logout", "session", sess.ID, "SUCCESS", clientIP(r), r.UserAgent(), nil)
 		}
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     ssoCookieName,
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-	})
+	http.SetCookie(w, h.sessionCookie(r, "", -1))
 	postLogout := strings.TrimSpace(r.URL.Query().Get("post_logout_redirect_uri"))
 	if postLogout != "" {
 		// Validate post_logout_redirect_uri against registered applications to prevent open redirect.

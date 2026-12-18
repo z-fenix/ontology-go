@@ -137,7 +137,13 @@ export function DisruptionSimulatorView({
     setBusy(true);
     setMsg(null);
     try {
-      await transitionScenario(session, session.scenarioId, op);
+      const res = await transitionScenario(session, session.scenarioId, op);
+      const commit = res.commit as { status?: string; approvalId?: string } | undefined;
+      if (commit?.status === "PENDING_APPROVAL") {
+        await onRefresh();
+        setMsg({ intent: Intent.WARNING, text: `A staged action needs approval (${commit.approvalId}); the scenario commits once it is approved.` });
+        return;
+      }
       if (op === "commit" || op === "discard") {
         onSelectScenario("");
       } else {

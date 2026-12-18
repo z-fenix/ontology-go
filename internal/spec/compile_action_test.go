@@ -103,6 +103,16 @@ func TestActionRules(t *testing.T) {
   rules: [{ deleteObject: { object: "{{t}}" } }]
   permission: { relation: r, on: "{{t}}" }
 `, "AT009"},
+		{"AT014 edit relation for an unprotected type", `actionType:
+  apiName: act
+  parameters: { wo: { type: objectRef<WorkOrder>, required: true } }
+  function: { runtime: go, ref: act, editRelations: { Technician: can_update } }
+`, "AT014"},
+		{"AT014 edit relation for an unknown type", `actionType:
+  apiName: act
+  parameters: { wo: { type: objectRef<WorkOrder>, required: true } }
+  function: { runtime: go, ref: act, editRelations: { WorkOrderz: can_update } }
+`, "AT014"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

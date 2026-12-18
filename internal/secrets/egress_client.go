@@ -1,0 +1,150 @@
+package secrets
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/acme/ontology/internal/platform/obs"
+)
+
+// EgressStoreFromEnv creates an EgressStore that always allows the hosts the operator configured for the
+// deployment: ONTO_WEBHOOK_ALLOWED_HOSTS, the REST connector addresses in ONTO_SOURCE_<NAME>_URL, and serviceURLs
+// (e.g. the model service; empty ones are ignored). A nil pool leaves it at those.
+func EgressStoreFromEnv(pool *pgxpool.Pool, serviceURLs ...string) *EgressStore {
+	hosts := strings.Split(os.Getenv("ONTO_WEBHOOK_ALLOWED_HOSTS"), ",")
+	for _, kv := range os.Environ() {
+		if name, value, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "ONTO_SOURCE_") && strings.HasSuffix(name, "_URL") {
+			serviceURLs = append(serviceURLs, value)
+		}
+	}
+	for _, raw := range serviceURLs {
+		if u, err := url.Parse(strings.TrimSpace(raw)); err == nil {
+			hosts = append(hosts, u.Host)
+		}
+	}
+	return NewEgressStore(pool, hosts...)
+}
+
+// EgressDenied reports an outbound request the egress policy refuses.
+type EgressDenied struct {
+	Mode   string
+	Reason string
+}
+
+func (e *EgressDenied) Error() string {
+	return fmt.Sprintf("egress denied (%s): %s", e.Mode, e.Reason)
+}
+
+// Permanent tells webhook delivery that a retry cannot succeed.
+func (e *EgressDenied) Permanent() bool { return true }
+
+// Cloud metadata services outside the link-local range.
+var metadataAddresses = map[netip.Addr]bool{
+	netip.MustParseAddr("fd00:ec2::254"):   true,
+	netip.MustParseAddr("100.100.100.200"): true,
+}
+
+var carrierGradeNAT = netip.MustParsePrefix("100.64.0.0/10")
+
+// refuseAddress explains why a host that res allows by name may not be reached at ip ("" when it may). Names are
+// controlled by whoever runs their DNS, so internal addresses need a rule that names the host.
+func (p *EgressPolicy) refuseAddress(res EgressCheckResult, ip netip.Addr) string {
+	ip = ip.Unmap().WithZone("")
+	switch {
+	case metadataAddresses[ip] || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified():
+		return fmt.Sprintf("host %q resolves to the link-local, metadata or unspecified address %s", res.Host, ip)
+	case !ip.IsLoopback() && !ip.IsPrivate() && !carrierGradeNAT.Contains(ip):
+		return ""
+	case p.BlockPrivateIPs:
+		return fmt.Sprintf("host %q resolves to the private or loopback address %s blocked by egress policy", res.Host, ip)
+	case res.MatchedRule == "" || res.MatchedRule == "*":
+		return fmt.Sprintf("host %q resolves to the internal address %s: only allowlisted host names may", res.Host, ip)
+	case ip.IsLoopback() && !res.operatorHost && !isLoopbackName(res.hostname):
+		return fmt.Sprintf("host %q resolves to the loopback address %s", res.Host, ip)
+	}
+	return ""
+}
+
+func isLoopbackName(hostname string) bool {
+	ip, err := netip.ParseAddr(hostname)
+	return hostname == "localhost" || err == nil && ip.Unmap().IsLoopback()
+}
+
+// Client returns an HTTP client that applies the egress policy of the request's tenant to every request, redirects
+// included, and again to the address it connects to. With HTTP(S)_PROXY set the proxy resolves names, so only names
+// and literal addresses are checked. A nil store refuses everything.
+func (s *EgressStore) Client(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: &egressTransport{store: s, base: egressBase}}
+}
+
+type egressTransport struct {
+	store *EgressStore
+	base  http.RoundTripper
+}
+
+// egressBase opens a connection per request: a reused one would carry the address check of another tenant.
+var egressBase = obs.Transport(&http.Transport{
+	Proxy:                 http.ProxyFromEnvironment,
+	DialContext:           dialChecked,
+	DisableKeepAlives:     true,
+	TLSHandshakeTimeout:   10 * time.Second,
+	ExpectContinueTimeout: time.Second,
+})
+
+type addressCheckKey struct{}
+
+// RoundTrip implements http.RoundTripper.
+func (t *egressTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	refuse := func(err error) (*http.Response, error) {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
+	pol, err := t.store.GetPolicy(req.Context())
+	if err != nil {
+		return refuse(err)
+	}
+	res := EvaluateEgress(pol, req.URL.String())
+	if !res.Allowed {
+		return refuse(&EgressDenied{Mode: res.Mode, Reason: res.Reason})
+	}
+	proxy, err := http.ProxyFromEnvironment(req)
+	if err != nil {
+		return refuse(err)
+	}
+	check := func(ip netip.Addr) error {
+		if reason := pol.refuseAddress(res, ip); proxy == nil && reason != "" {
+			return &EgressDenied{Mode: res.Mode, Reason: reason}
+		}
+		return nil
+	}
+	return t.base.RoundTrip(req.WithContext(context.WithValue(req.Context(), addressCheckKey{}, check)))
+}
+
+// dialChecked applies the request's address check to each address right before connecting to it.
+func dialChecked(ctx context.Context, network, addr string) (net.Conn, error) {
+	check, ok := ctx.Value(addressCheckKey{}).(func(netip.Addr) error)
+	if !ok {
+		return nil, errors.New("egress: the connection has no address check")
+	}
+	d := net.Dialer{Timeout: 10 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+		ap, err := netip.ParseAddrPort(address)
+		if err != nil {
+			return err
+		}
+		return check(ap.Addr())
+	}}
+	return d.DialContext(ctx, network, addr)
+}

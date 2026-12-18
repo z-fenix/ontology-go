@@ -1413,7 +1413,9 @@ class ScenariosAPI:
         return _scenario(self._t.request("action", "POST", "/scenarios/" + _q(scenario_id) + "/propose", {}))
 
     def commit(self, scenario_id: str) -> Scenario:
-        return _scenario(self._t.request("action", "POST", "/scenarios/" + _q(scenario_id) + "/commit", {}))
+        """Commit the scenario. Its status is PENDING_APPROVAL when a staged action needs approval first."""
+        d = self._t.request("action", "POST", "/scenarios/" + _q(scenario_id) + "/commit", {})
+        return _scenario(_dict(d.get("scenario")))
 
     def upgrade(self, scenario_id: str) -> Scenario:
         return _scenario(self._t.request("action", "POST", "/scenarios/" + _q(scenario_id) + "/upgrade", {}))

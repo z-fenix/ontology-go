@@ -98,6 +98,14 @@
                 "type": "string",
                 "minLength": 1
               }
+            },
+            "editRelations": {
+              "type": "object",
+              "description": "Object type -> OpenFGA relation the caller needs on objects the function edits or links without them being parameters. Types with an authz block that are missing here cannot be touched (AT014).",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
             }
           }
         },
@@ -249,6 +257,7 @@
               },
               "mode": {
                 "type": "string",
+                "description": "ANY (default): requiredApprovals approvers from any listed group or relation. ALL: additionally a different person for every listed group and for approverRelation. Groups added by onTimeout ESCALATE can stand in for any of them.",
                 "enum": [
                   "ANY",
                   "ALL"
@@ -256,6 +265,7 @@
               },
               "requiredApprovals": {
                 "type": "integer",
+                "description": "Minimum number of people who approve the stage (default 1). Whoever requested the action never counts and cannot decide it.",
                 "minimum": 1
               },
               "approverGroups": {

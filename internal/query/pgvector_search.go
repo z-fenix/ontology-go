@@ -12,6 +12,7 @@ import (
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 type embeddingModeCtxKey struct{}
@@ -51,6 +52,9 @@ func (s *Service) ensurePgVectorIndexed(ctx context.Context, ont *spec.CompiledO
 		return err
 	}
 	// Backfill up to 500 live objects of this type for the current tenant into obj_vector.object_embedding.
+	// The index is shared, so it must not depend on what the caller who happens to come first may see.
+	ctx, cancel := tenantContext(ctx)
+	defer cancel()
 	objs, _, err := s.Store.Search(ctx, ont, ot.APIName, objstore.SearchQuery{Limit: 500})
 	if err != nil || len(objs) == 0 {
 		return err
@@ -81,6 +85,13 @@ func (s *Service) ensurePgVectorIndexed(ctx context.Context, ont *spec.CompiledO
 		}
 	}
 	return s.PgVector.UpsertObjects(ctx, ont.APIName, ot.APIName, docs)
+}
+
+// tenantContext keeps only the tenant of ctx: no caller markings, Restricted Views or scenario overlay.
+func tenantContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	out, cancel := context.WithCancel(tenant.WithOrg(context.Background(), tenant.OrgFrom(ctx)))
+	stop := context.AfterFunc(ctx, cancel)
+	return out, func() { stop(); cancel() }
 }
 
 func objectSearchableText(ot *spec.ObjectType, o *objstore.Object) string {
