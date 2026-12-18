@@ -115,7 +115,7 @@ type Store interface {
 
 	// Audit Logs
 	InsertAuditLog(ctx context.Context, l *AuditLog) error
-	ListAuditLogs(ctx context.Context, limit int, actorID, action string) ([]AuditLog, error)
+	ListAuditLogs(ctx context.Context, orgID string, limit int, actorID, action string) ([]AuditLog, error)
 
 	// Notification helper
 	Notify(ctx context.Context, channel, payload string) error
@@ -1226,12 +1226,16 @@ func (s *PGStore) InsertAuditLog(ctx context.Context, l *AuditLog) error {
 		Scan(&l.ID, &l.CreatedAt)
 }
 
-func (s *PGStore) ListAuditLogs(ctx context.Context, limit int, actorID, action string) ([]AuditLog, error) {
+func (s *PGStore) ListAuditLogs(ctx context.Context, orgID string, limit int, actorID, action string) ([]AuditLog, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
 	q := `SELECT id, org_id, actor_id, action, target_type, target_id, outcome, ip_addr, user_agent, detail, created_at FROM iam.audit_log WHERE 1=1`
 	var args []any
+	if orgID != "" {
+		args = append(args, orgID)
+		q += fmt.Sprintf(" AND org_id=$%d", len(args))
+	}
 	if actorID != "" {
 		args = append(args, actorID)
 		q += fmt.Sprintf(" AND actor_id=$%d", len(args))

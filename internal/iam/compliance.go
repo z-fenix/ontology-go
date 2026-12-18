@@ -272,13 +272,17 @@ func (s *Service) BuildComplianceExportZIP(
 	orgID := res.User.OrgID
 	ctx = tenant.WithOrg(ctx, orgID)
 
-	iamLogs, err := s.Store.ListAuditLogs(ctx, 500, "", "")
+	auditOrg := orgID
+	if orgID == platformOrgID {
+		auditOrg = "" // events without an organization (sign-ins with unknown names) belong in the platform's bundle
+	}
+	iamLogs, err := s.Store.ListAuditLogs(ctx, auditOrg, 500, "", "")
 	if err != nil {
 		return nil, nil, err
 	}
 	filteredAudit := make([]AuditLog, 0, len(iamLogs))
 	for _, lg := range iamLogs {
-		if lg.OrgID != "" && lg.OrgID != orgID {
+		if lg.OrgID != orgID && !(lg.OrgID == "" && orgID == platformOrgID) {
 			continue
 		}
 		if from != nil && lg.CreatedAt.Before(*from) {

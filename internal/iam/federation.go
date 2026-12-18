@@ -428,6 +428,9 @@ type SCIMSyncRequest struct {
 	} `json:"users"`
 }
 
+// ErrUserInOtherOrganization reports a directory entry whose username belongs to another organization.
+var ErrUserInOtherOrganization = errors.New("the username belongs to an account of another organization")
+
 // SyncSCIM performs batch idempotent HR/OA upsert and pushes updates to OpenFGA + NOTIFY iam_events.
 func (s *Service) SyncSCIM(ctx context.Context, req SCIMSyncRequest, actorID string) (map[string]int, error) {
 	orgID := req.OrgID
@@ -449,6 +452,8 @@ func (s *Service) SyncSCIM(ctx context.Context, req SCIMSyncRequest, actorID str
 		id := "grp-" + g.Name
 		if err == nil {
 			id = cur.ID
+		} else if taken, terr := s.Store.GetGroup(ctx, id); terr == nil && taken.OrgID != orgID {
+			id = "grp-" + orgID + "-" + g.Name
 		}
 		grp := &Group{
 			ID:          id,
@@ -473,6 +478,9 @@ func (s *Service) SyncSCIM(ctx context.Context, req SCIMSyncRequest, actorID str
 		cur, err := s.Store.GetUserByUsername(ctx, uin.Username)
 		var u *User
 		if err == nil {
+			if cur.OrgID != orgID {
+				return nil, fmt.Errorf("%w: %s", ErrUserInOtherOrganization, uin.Username)
+			}
 			u = cur
 			u.Email = firstNonEmpty(uin.Email, u.Email)
 			u.DisplayName = firstNonEmpty(uin.DisplayName, u.DisplayName)

@@ -339,6 +339,10 @@ func (h *Handler) handleListMarkings(w http.ResponseWriter, r *http.Request) {
 	if orgID == "" {
 		orgID = "default"
 	}
+	if orgID != cc.Identity.User.OrgID && !(h.Svc.IsPlatformAdmin(r.Context(), cc.Identity) && administersOrg(cc, orgID)) {
+		writeErr(w, http.StatusForbidden, "OUTSIDE_ORGANIZATION", "markings of another organization are not visible")
+		return
+	}
 	list, err := h.Svc.Store.ListMarkings(r.Context(), orgID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
@@ -393,6 +397,12 @@ func (h *Handler) handleUpsertMarking(w http.ResponseWriter, r *http.Request) {
 	if orgID == "" {
 		orgID = "default"
 	}
+	if cur, err := h.Svc.Store.GetMarking(r.Context(), canonID); err == nil && !requireOrg(w, cc, cur.OrgID) {
+		return
+	}
+	if !requireOrg(w, cc, orgID) {
+		return
+	}
 	mk := &Marking{
 		ID:          canonID,
 		OrgID:       orgID,
@@ -418,6 +428,14 @@ func (h *Handler) handleDeleteMarking(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "INVALID_MARKING", "marking id is required")
 		return
 	}
+	mk, err := h.Svc.Store.GetMarking(r.Context(), id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "MARKING_NOT_FOUND", "marking not found")
+		return
+	}
+	if !requireOrg(w, cc, mk.OrgID) {
+		return
+	}
 	if err := h.Svc.Store.DeleteMarking(r.Context(), id); err != nil {
 		writeErr(w, http.StatusInternalServerError, "DELETE_ERROR", err.Error())
 		return
@@ -433,6 +451,9 @@ func (h *Handler) handleListMarkingAssignments(w http.ResponseWriter, r *http.Re
 	orgID := strings.TrimSpace(r.URL.Query().Get("orgId"))
 	if orgID == "" && cc != nil && cc.Identity != nil {
 		orgID = cc.Identity.User.OrgID
+	}
+	if !requireOrg(w, cc, orgID) {
+		return
 	}
 	assigns, err := h.Svc.Store.ListMarkingAssignments(r.Context(), orgID, id)
 	if err != nil {
@@ -486,6 +507,9 @@ func (h *Handler) handleAddMarkingAssignment(w http.ResponseWriter, r *http.Requ
 		writeErr(w, http.StatusBadRequest, "INVALID_SUBJECT_ID", "subjectId is required")
 		return
 	}
+	if !requireOrg(w, cc, mk.OrgID) || !h.administeredSubject(w, r, st, sid) {
+		return
+	}
 	a := MarkingAssignment{
 		MarkingID:   mk.ID,
 		OrgID:       mk.OrgID,
@@ -522,6 +546,14 @@ func (h *Handler) handleRemoveMarkingAssignment(w http.ResponseWriter, r *http.R
 	}
 	if st == "" || sid == "" {
 		writeErr(w, http.StatusBadRequest, "INVALID_SUBJECT", "subjectType and subjectId are required")
+		return
+	}
+	mk, err := h.Svc.Store.GetMarking(r.Context(), id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "MARKING_NOT_FOUND", "marking not found")
+		return
+	}
+	if !requireOrg(w, cc, mk.OrgID) {
 		return
 	}
 	if err := h.Svc.Store.RemoveMarkingAssignment(r.Context(), id, st, sid); err != nil {

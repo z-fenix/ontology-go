@@ -876,12 +876,15 @@ func (m *MemStore) InsertAuditLog(_ context.Context, l *AuditLog) error {
 	return nil
 }
 
-func (m *MemStore) ListAuditLogs(_ context.Context, limit int, actorID, action string) ([]AuditLog, error) {
+func (m *MemStore) ListAuditLogs(_ context.Context, orgID string, limit int, actorID, action string) ([]AuditLog, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	var out []AuditLog
 	for i := len(m.audits) - 1; i >= 0; i-- {
 		a := m.audits[i]
+		if orgID != "" && a.OrgID != orgID {
+			continue
+		}
 		if actorID != "" && a.ActorID != actorID {
 			continue
 		}
