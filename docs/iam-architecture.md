@@ -59,5 +59,29 @@ In single-store deployments, platform and domain types share the primary store s
   - `GET /api/v1/iam/runtime-policy` (dynamic clearances + active revocations + PAT verification)
   - `POST /api/v1/iam/check`, `GET /api/v1/iam/my-permissions`
   - `GET|POST|PUT|DELETE` CRUD for `/organizations`, `/groups`, `/users`, `/roles`, `/grants`, `/applications`, `/keys`, `/sessions`, `/pats`, `/providers`, `/audit-logs`
-  - `POST /api/v1/iam/impersonate` (audited `sys_admin` or demo-mode token issuance)
+  - `POST /api/v1/iam/impersonate` (audited token issuance for administrators; for everyone only while demo login is on)
   - `GET /api/v1/iam/fga/model`, `GET|POST|DELETE /api/v1/iam/fga/tuples`, `POST /api/v1/iam/fga/debug`
+
+## 5. First Start & Demonstration Data
+
+A production deployment starts without any account. Set these once, from a Secret:
+
+| Variable | Purpose |
+| --- | --- |
+| `ONTO_IAM_BOOTSTRAP_ADMIN` | Username of the first administrator |
+| `ONTO_IAM_BOOTSTRAP_ADMIN_PASSWORD` | Its initial password; must meet the password policy |
+| `ONTO_IAM_CONSOLE_URL` | Browser URL of the console, registered as its OAuth redirect |
+
+When no active administrator exists, `iam-service` creates the platform organization, the built-in roles, the `sys_admin`, `approvers` and `auditors` groups, the console and CLI clients, and that administrator. With an administrator present the settings are ignored, so a restart never resets a password. Without the settings the service logs an error and nobody can sign in.
+
+Demonstration data is off by default and is for development only:
+
+| Variable | Purpose |
+| --- | --- |
+| `ONTO_IAM_SEED_DEFAULTS=true` | Creates the demo organization, accounts, clients and grants |
+| `ONTO_IAM_DEMO_PASSWORD` | Shared password of the demo accounts; required when seeding |
+| `ONTO_IAM_DEMO_LOGIN=true` | Deployment switch for password-free login and identity switching |
+
+Password-free login also needs `demoLoginEnabled` on the organization of the account. Either switch being off disables it. `docker-compose.dev.yaml` turns all of this on explicitly.
+
+Earlier versions seeded the demo accounts by default. While seeding is off, `iam-service` logs every account and client that still accepts the published credentials; reset or disable them.

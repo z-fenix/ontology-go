@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"log/slog"
 	"net/http"
@@ -30,9 +31,11 @@ func main() {
 		issuer     = flag.String("issuer", envDefault("ONTO_IAM_ISSUER", "http://127.0.0.1:8087"), "OIDC issuer URL")
 		devAutoKey = flag.Bool("dev-auto-key", os.Getenv("ONTO_IAM_DEV_AUTO_KEY") == "true", "auto-generate 0600 local master key when ONTO_IAM_MASTER_KEY is unset (development only)")
 		devKeyPath = flag.String("dev-key-path", os.Getenv("ONTO_IAM_DEV_KEY_PATH"), "path for dev auto-generated master key")
-		seedDemo   = flag.Bool("seed", envDefault("ONTO_IAM_SEED_DEFAULTS", "true") == "true", "idempotently seed default organization, users, roles, applications, and OpenFGA tuples")
-		demoPass   = flag.String("demo-password", envDefault("ONTO_IAM_DEMO_PASSWORD", "Ontology@2026"), "default password for seeded accounts")
-		demoLogin  = flag.Bool("demo-login", envDefault("ONTO_IAM_DEMO_LOGIN", "true") == "true", "enable policy-gated demo quick-login")
+		seedDemo   = flag.Bool("seed", os.Getenv("ONTO_IAM_SEED_DEFAULTS") == "true", "idempotently seed the demonstration organization, users, roles, applications, and OpenFGA tuples (development only)")
+		demoPass   = flag.String("demo-password", os.Getenv("ONTO_IAM_DEMO_PASSWORD"), "password of the seeded demo accounts; required with -seed")
+		demoLogin  = flag.Bool("demo-login", os.Getenv("ONTO_IAM_DEMO_LOGIN") == "true", "allow password-free demo login for organizations that also enable it (development only)")
+		adminName  = flag.String("bootstrap-admin", os.Getenv("ONTO_IAM_BOOTSTRAP_ADMIN"), "username of the first administrator, created when no administrator exists")
+		consoleURL = flag.String("console-url", os.Getenv("ONTO_IAM_CONSOLE_URL"), "browser URL of the platform console, registered as its OAuth redirect when bootstrapping")
 	)
 	flag.Parse()
 	config.MustLoad(serviceName, *cfgPath)
@@ -92,10 +95,35 @@ func main() {
 	}
 	svc.DemoEnabled = *demoLogin
 
+	if svc.DemoEnabled {
+		slog.Warn("password-free demo login is enabled; anyone who can reach this service can sign in as any account of a demo organization")
+	}
+
 	if *seedDemo {
 		if err := svc.SeedDefaults(ctx, *demoPass); err != nil {
 			slog.Error("iam seed failed", "err", err)
 			os.Exit(1)
+		}
+	} else {
+		// The password is read from the environment only, so it never shows in the process list.
+		created, err := svc.BootstrapAdmin(ctx, iam.BootstrapOptions{
+			Username:   *adminName,
+			Password:   os.Getenv("ONTO_IAM_BOOTSTRAP_ADMIN_PASSWORD"),
+			ConsoleURL: *consoleURL,
+		})
+		switch {
+		case errors.Is(err, iam.ErrNoAdministrator):
+			slog.Error("no administrator exists, so nobody can sign in: set ONTO_IAM_BOOTSTRAP_ADMIN and ONTO_IAM_BOOTSTRAP_ADMIN_PASSWORD and restart")
+		case err != nil:
+			slog.Error("administrator bootstrap failed", "err", err)
+			os.Exit(1)
+		case created:
+			slog.Info("first administrator created; remove ONTO_IAM_BOOTSTRAP_ADMIN_PASSWORD from the deployment after changing the password", "username", *adminName)
+		}
+		if leaked, err := svc.PublishedCredentialsInUse(ctx); err != nil {
+			slog.Error("check for published demo credentials", "err", err)
+		} else if len(leaked) > 0 {
+			slog.Error("these accounts and clients still use credentials published with the demo data; reset or disable them", "ids", leaked)
 		}
 	}
 	go svc.StartJITExpirySweeper(ctx, 15*time.Second)

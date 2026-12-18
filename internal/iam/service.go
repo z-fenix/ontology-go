@@ -27,7 +27,7 @@ type Service struct {
 	Issuer      string // e.g. http://127.0.0.1:8087
 	Audiences   []string
 	HTTP        *http.Client
-	DemoEnabled bool // allows demo quick-login for organizations with demo_login_enabled=true
+	DemoEnabled bool // deployment switch for demo quick-login; the organization must enable it too
 
 	keyMu      sync.RWMutex
 	activeKey  *SigningKey
@@ -981,12 +981,31 @@ func (s *Service) IsPlatformAdmin(ctx context.Context, res *ResolvedIdentity) bo
 
 // ---------- Default Seed Bootstrap ----------
 
-// SeedDefaults idempotently creates the default organization, hierarchical departments/groups,
-// built-in roles, all platform users, OAuth2 applications (4 Web SPAs + CLI + MCP/Agent),
-// platform OpenFGA grants, and synchronizes them into OpenFGA.
-func (s *Service) SeedDefaults(ctx context.Context, defaultDemoPassword string) error {
-	if defaultDemoPassword == "" {
-		defaultDemoPassword = "Ontology@2026"
+// demoLoginAllowed reports whether accounts of org may be used without a password. The deployment
+// switch and the organization switch must both be on.
+func (s *Service) demoLoginAllowed(org *Organization) bool {
+	return s.DemoEnabled && org != nil && org.DemoLoginEnabled
+}
+
+// builtinRoles returns the RBAC roles every default organization has (synced to OpenFGA role:<name>#assignee).
+func builtinRoles() []Role {
+	return []Role{
+		{ID: "role-platform-admin", OrgID: "default", Name: "platform_admin", DisplayName: "平台超级管理员", Description: "管理组织、用户、角色、应用、密钥、联邦及 OpenFGA 权限模型", SystemBuiltin: true},
+		{ID: "role-ontology-architect", OrgID: "default", Name: "ontology_architect", DisplayName: "本体架构师", Description: "编辑和发布本体定义、注册外部函数运行时", SystemBuiltin: true},
+		{ID: "role-business-approver", OrgID: "default", Name: "business_approver", DisplayName: "业务审核与审批人", Description: "批准 AI 智能体审批单、Scenario 晋升与正式交付锁定", SystemBuiltin: true},
+		{ID: "role-workbench-operator", OrgID: "default", Name: "workbench_operator", DisplayName: "智能体工作台操作员", Description: "使用企业智能体工作台与 AI 智能体助手", SystemBuiltin: true},
+		{ID: "role-knowledge-steward", OrgID: "default", Name: "knowledge_steward", DisplayName: "知识库管理员", Description: "维护企业知识库并查看/下载生产原件底稿", SystemBuiltin: true},
+		{ID: "role-marking-admin", OrgID: "default", Name: "marking_admin", DisplayName: "安全标签管理员", Description: "管理多维 CBAC Markings 与对象实例安全标签变更", SystemBuiltin: true},
+	}
+}
+
+// SeedDefaults idempotently creates the demonstration dataset: the default organization, hierarchical
+// departments/groups, built-in roles, demo users sharing demoPassword, OAuth2 applications (4 Web SPAs
+// + CLI + MCP/Agent), platform OpenFGA grants, and synchronizes them into OpenFGA. The accounts and the
+// agent client secret are public knowledge, so a production deployment uses BootstrapAdmin instead.
+func (s *Service) SeedDefaults(ctx context.Context, demoPassword string) error {
+	if demoPassword == "" {
+		return errors.New("seeding demo accounts requires an explicit password")
 	}
 	// Check if default organization already exists; still ensure missing apps/users are present idempotently.
 	org := &Organization{
@@ -997,7 +1016,7 @@ func (s *Service) SeedDefaults(ctx context.Context, defaultDemoPassword string) 
 		Status:            "ACTIVE",
 		PasswordPolicy:    DefaultPasswordPolicy(),
 		MFARequired:       false,
-		DemoLoginEnabled:  true,
+		DemoLoginEnabled:  s.DemoEnabled,
 		AccessTokenTTLS:   900,
 		RefreshTokenTTLS:  604800,
 		AllowedOntologies: []string{"mro", "supply_chain", "enterprise_agent"},
@@ -1031,15 +1050,7 @@ func (s *Service) SeedDefaults(ctx context.Context, defaultDemoPassword string) 
 		}
 	}
 
-	// Built-in RBAC roles (synced to OpenFGA role:<name>#assignee).
-	roles := []Role{
-		{ID: "role-platform-admin", OrgID: "default", Name: "platform_admin", DisplayName: "平台超级管理员", Description: "管理组织、用户、角色、应用、密钥、联邦及 OpenFGA 权限模型", SystemBuiltin: true},
-		{ID: "role-ontology-architect", OrgID: "default", Name: "ontology_architect", DisplayName: "本体架构师", Description: "编辑和发布本体定义、注册外部函数运行时", SystemBuiltin: true},
-		{ID: "role-business-approver", OrgID: "default", Name: "business_approver", DisplayName: "业务审核与审批人", Description: "批准 AI 智能体审批单、Scenario 晋升与正式交付锁定", SystemBuiltin: true},
-		{ID: "role-workbench-operator", OrgID: "default", Name: "workbench_operator", DisplayName: "智能体工作台操作员", Description: "使用企业智能体工作台与 AI 智能体助手", SystemBuiltin: true},
-		{ID: "role-knowledge-steward", OrgID: "default", Name: "knowledge_steward", DisplayName: "知识库管理员", Description: "维护企业知识库并查看/下载生产原件底稿", SystemBuiltin: true},
-		{ID: "role-marking-admin", OrgID: "default", Name: "marking_admin", DisplayName: "安全标签管理员", Description: "管理多维 CBAC Markings 与对象实例安全标签变更", SystemBuiltin: true},
-	}
+	roles := builtinRoles()
 	for i := range roles {
 		if _, err := s.Store.GetRole(ctx, roles[i].ID); errors.Is(err, ErrNotFound) {
 			if err := s.Store.UpsertRole(ctx, &roles[i]); err != nil {
@@ -1049,7 +1060,7 @@ func (s *Service) SeedDefaults(ctx context.Context, defaultDemoPassword string) 
 	}
 
 	// Pre-hash demo password once for fast idempotent seeding.
-	pwHash, err := HashPassword(defaultDemoPassword)
+	pwHash, err := HashPassword(demoPassword)
 	if err != nil {
 		return err
 	}
@@ -1165,7 +1176,7 @@ func (s *Service) SeedDefaults(ctx context.Context, defaultDemoPassword string) 
 	}
 
 	// Built-in OAuth2/OIDC Applications (4 Web SPAs + CLI Device Flow + MCP/Agent Delegation Client).
-	mcpSecretHash, _ := HashPassword("ontology-mcp-secret")
+	mcpSecretHash, _ := HashPassword(publishedAgentClientSecret)
 	apps := []Application{
 		{
 			ClientID:          "ontology-console",

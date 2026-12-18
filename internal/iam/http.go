@@ -307,7 +307,7 @@ func (h *Handler) setBrowserSessionCookie(w http.ResponseWriter, r *http.Request
 
 func (h *Handler) handlePublicConfig(w http.ResponseWriter, r *http.Request) {
 	org, _ := h.Svc.Store.GetOrganization(r.Context(), "default")
-	demoAllowed := h.Svc.DemoEnabled || (org != nil && org.DemoLoginEnabled)
+	demoAllowed := h.Svc.demoLoginAllowed(org)
 	providers, _ := h.Svc.Store.ListIdentityProviders(r.Context(), "default")
 	var pubProviders []map[string]any
 	for _, p := range providers {
@@ -448,14 +448,17 @@ func (h *Handler) handleDemoLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return
 	}
-	org, _ := h.Svc.Store.GetOrganization(r.Context(), "default")
-	if !h.Svc.DemoEnabled && (org == nil || !org.DemoLoginEnabled) {
-		writeErr(w, http.StatusForbidden, "DEMO_LOGIN_DISABLED", "demo quick-login is disabled by organization policy")
+	if !h.Svc.DemoEnabled {
+		writeErr(w, http.StatusForbidden, "DEMO_LOGIN_DISABLED", "demo quick-login is disabled on this deployment")
 		return
 	}
 	u, err := h.Svc.Store.GetUserByUsername(r.Context(), strings.TrimSpace(req.Username))
 	if err != nil || u.Status != UserStatusActive {
 		writeErr(w, http.StatusNotFound, "USER_NOT_FOUND", "active demo user not found")
+		return
+	}
+	if org, _ := h.Svc.Store.GetOrganization(r.Context(), u.OrgID); !h.Svc.demoLoginAllowed(org) {
+		writeErr(w, http.StatusForbidden, "DEMO_LOGIN_DISABLED", "demo quick-login is disabled by organization policy")
 		return
 	}
 	res, err := h.Svc.ResolveIdentity(r.Context(), u.ID)
@@ -490,14 +493,15 @@ func (h *Handler) handleImpersonate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return
 	}
+	isAdmin := h.Svc.IsPlatformAdmin(r.Context(), cc.Identity)
 	org, _ := h.Svc.Store.GetOrganization(r.Context(), cc.Identity.User.OrgID)
-	canDemo := h.Svc.DemoEnabled || (org != nil && org.DemoLoginEnabled)
-	if !h.Svc.IsPlatformAdmin(r.Context(), cc.Identity) && !canDemo {
+	if !isAdmin && !h.Svc.demoLoginAllowed(org) {
 		writeErr(w, http.StatusForbidden, "IMPERSONATION_DENIED", "only platform_admin (or demo-mode organizations) may switch identity")
 		return
 	}
 	target, err := h.Svc.Store.GetUserByUsername(r.Context(), strings.TrimSpace(req.Username))
-	if err != nil || target.Status != UserStatusActive {
+	sameOrg := err == nil && target.OrgID == cc.Identity.User.OrgID
+	if err != nil || target.Status != UserStatusActive || (!sameOrg && !(isAdmin && h.administersOrg(cc, target.OrgID))) {
 		writeErr(w, http.StatusNotFound, "USER_NOT_FOUND", "target user not found or disabled")
 		return
 	}
@@ -1782,4 +1786,14 @@ func clientIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+// administersOrg reports whether an administrator may read or change data of orgID. Callers must already
+// have passed requireAdmin: administrators of the platform organization administer every organization,
+// all others only their own.
+func (h *Handler) administersOrg(cc *callerCtx, orgID string) bool {
+	if orgID == "" {
+		orgID = platformOrgID
+	}
+	return cc.Identity.User.OrgID == platformOrgID || cc.Identity.User.OrgID == orgID
 }
