@@ -65,6 +65,8 @@ export const enUS = {
     mediaSetsDesc: "PDF / Excel / Markdown ingestion, pgvector HNSW search, and traceable citations",
     studio: "Branch Model Studio",
     studioDesc: "Branch-only hybrid YAML modeling, live Blast Radius, and Git Patch export",
+    pipelineBuilder: "Pipeline Builder",
+    pipelineBuilderDesc: "Visual multi-source DAG builder, read-only CTE SQL pushdown, quality gates & quarantine replay",
     workshop: "Workshop Apps",
     workshopDesc: "Declarative low-code operational apps with reactive ObjectViews & actions",
     quiver: "Quiver Visual Analysis",

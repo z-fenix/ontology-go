@@ -1118,6 +1118,29 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '403':
           description: 'PERMISSION_DENIED.'
+  /api/v1/ontologies/{ont}/pipelines:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listPipelineDefs
+      summary: List multi-source Pipeline Builder DAG definitions for an ontology
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: List of Pipeline Builder DAG definitions.
+    post:
+      operationId: upsertPipelineDef
+      summary: Create or update a validated multi-source Pipeline Builder DAG definition
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Saved pipeline definition.
   /api/v1/ontologies/{ont}/pipelines/runs:
     parameters:
     - name: ont
@@ -1148,6 +1171,149 @@ paths:
       responses:
         '200':
           description: Schema drift inspection results.
+  /api/v1/ontologies/{ont}/pipelines/quarantine:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listPipelineQuarantine
+      summary: List Data Quality Expectations quarantined rows
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Quarantined dirty records awaiting repair or discard.
+  /api/v1/ontologies/{ont}/pipelines/quarantine/{rowId}/replay:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: rowId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: replayPipelineQuarantine
+      summary: Patch, re-validate against Expectations, and replay a quarantined row into its target ObjectType
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Quarantined row replayed successfully.
+  /api/v1/ontologies/{ont}/pipelines/quarantine/{rowId}/discard:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: rowId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: discardPipelineQuarantine
+      summary: Discard a quarantined row without writing it to the target ObjectType
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Quarantined row marked DISCARDED.
+  /api/v1/ontologies/{ont}/pipelines/{id}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getPipelineDef
+      summary: Retrieve one Pipeline Builder DAG definition
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Pipeline DAG definition.
+    delete:
+      operationId: deletePipelineDef
+      summary: Delete one Pipeline Builder DAG definition
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Deleted pipeline ID.
+  /api/v1/ontologies/{ont}/pipelines/{id}/preview:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: previewPipelineDAG
+      summary: Compile and run a Pipeline Builder DAG in a read-only CTE transaction with Data Quality Expectations preview
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Preview output rows, compiled SQL, node metrics, and quality report.
+  /api/v1/ontologies/{ont}/pipelines/{id}/run:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: runPipelineDAG
+      summary: Execute a Pipeline Builder DAG, enforce Expectations (WARN/QUARANTINE/FAIL), and materialize valid rows
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Pipeline execution telemetry and quality gate outcome.
+  /api/v1/ontologies/{ont}/pipelines/{id}/runs:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listPipelineDAGRuns
+      summary: List historical preview and materialization runs for one Pipeline Builder DAG
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Pipeline execution run list.
   /api/v1/ontologies/{ont}/writeback/status:
     parameters:
     - name: ont

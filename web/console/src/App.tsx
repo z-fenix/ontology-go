@@ -13,6 +13,7 @@ import { ModelStudioView } from "./modules/ModelStudioView";
 import { ObjectExplorerView } from "./modules/ObjectExplorerView";
 import { OntologyManagerView } from "./modules/OntologyManagerView";
 import { PackageMarketplaceView } from "./modules/PackageMarketplaceView";
+import { PipelineBuilderView } from "./modules/PipelineBuilderView";
 import { PlatformMonitorView } from "./modules/PlatformMonitorView";
 import { PlatformOverviewView } from "./modules/PlatformOverviewView";
 import { QuiverAnalysisView } from "./modules/QuiverAnalysisView";
@@ -291,6 +292,10 @@ export function App() {
             onOntologyUpdated={() => void loadMetadata()}
           />
         </div>
+      )}
+
+      {activeCompiled && activePage === "pipeline-builder" && (
+        <PipelineBuilderView ontology={activeCompiled} session={session} />
       )}
 
       {activeCompiled && activePage === "ontology-manager" && (

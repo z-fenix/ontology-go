@@ -14,6 +14,7 @@ import (
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/oms"
+	"github.com/acme/ontology/internal/pipeline"
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
@@ -68,6 +69,7 @@ func main() {
 	h := oms.NewHandler(svc, store, authn, owners)
 	h.SetCodeEngine(codeEng)
 	h.SetSecrets(vaultStore, egressStore)
+	h.SetPipelineExecutor(pipeline.NewExecutor(pool, pipeline.NewPGStore(pool)))
 	h.SetDropEditsGroups(auth.SplitList(os.Getenv("ONTO_OMS_DROP_EDITS_GROUPS")))
 
 	srv := &http.Server{

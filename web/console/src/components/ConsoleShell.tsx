@@ -21,6 +21,7 @@ import {
   Sparkles,
   Sun,
   UserCheck,
+  Workflow,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -35,6 +36,7 @@ export type ConsolePageKey =
   | "overview"
   | "ontology-manager"
   | "model-studio"
+  | "pipeline-builder"
   | "workshop"
   | "quiver"
   | "packages"
@@ -59,6 +61,7 @@ const NAV_ITEMS: NavMeta[] = [
   { key: "quiver", domainKey: "groupOverview", labelKey: "nav.quiver", descKey: "nav.quiverDesc", icon: <BarChart3 size={16} /> },
   { key: "ontology-manager", domainKey: "groupModeling", labelKey: "nav.ontology", descKey: "nav.ontologyDesc", icon: <Share2 size={16} /> },
   { key: "model-studio", domainKey: "groupModeling", labelKey: "nav.studio", descKey: "nav.studioDesc", icon: <GitPullRequestDraft size={16} /> },
+  { key: "pipeline-builder", domainKey: "groupModeling", labelKey: "nav.pipelineBuilder", descKey: "nav.pipelineBuilderDesc", icon: <Workflow size={16} /> },
   { key: "packages", domainKey: "groupModeling", labelKey: "nav.packages", descKey: "nav.packagesDesc", icon: <Package size={16} /> },
   { key: "object-explorer", domainKey: "groupModeling", labelKey: "nav.explorer", descKey: "nav.explorerDesc", icon: <Database size={16} /> },
   { key: "media-sets", domainKey: "groupModeling", labelKey: "nav.mediaSets", descKey: "nav.mediaSetsDesc", icon: <FileText size={16} /> },

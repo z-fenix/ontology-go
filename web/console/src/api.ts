@@ -21,6 +21,10 @@ import type {
   OntologySummary,
   OpsStatus,
   Page,
+  PipelineDefinition,
+  PipelinePreviewResult,
+  PipelineQuarantineRow,
+  PipelineRunRecord,
   PromptABCompareResult,
   PromptVersion,
   ScenarioDetail,
@@ -1798,4 +1802,111 @@ export async function listAutonomousRuns(
     cfg,
   );
   return res.runs ?? [];
+}
+
+// ---------- Visual Multi-Source Pipeline Builder & Data Quality ----------
+
+export async function listPipelineDefs(cfg: SessionConfig): Promise<PipelineDefinition[]> {
+  const res = await requestJson<{ pipelines?: PipelineDefinition[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines`,
+    cfg,
+  );
+  return res.pipelines ?? [];
+}
+
+export function upsertPipelineDef(
+  cfg: SessionConfig,
+  def: Omit<PipelineDefinition, "id" | "ontology"> & { id?: string; ontology?: string },
+): Promise<PipelineDefinition> {
+  return requestJson<PipelineDefinition>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines`, cfg, {
+    method: "POST",
+    body: { ...def, ontology: def.ontology ?? cfg.ontology },
+  });
+}
+
+export function deletePipelineDef(cfg: SessionConfig, id: string): Promise<{ deleted: string }> {
+  return requestJson<{ deleted: string }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines/${enc(id)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export function previewPipelineDAG(
+  cfg: SessionConfig,
+  id: string,
+  draft?: PipelineDefinition,
+): Promise<PipelinePreviewResult> {
+  return requestJson<PipelinePreviewResult>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines/${enc(id)}/preview`,
+    cfg,
+    { method: "POST", body: draft },
+  );
+}
+
+export function runPipelineDAG(cfg: SessionConfig, id: string): Promise<PipelineRunRecord> {
+  return requestJson<PipelineRunRecord>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines/${enc(id)}/run`,
+    cfg,
+    { method: "POST", body: {} },
+  );
+}
+
+export async function listPipelineDAGRuns(
+  cfg: SessionConfig,
+  id: string,
+  limit = 30,
+): Promise<PipelineRunRecord[]> {
+  const res = await requestJson<{ runs?: PipelineRunRecord[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines/${enc(id)}/runs?limit=${limit}`,
+    cfg,
+  );
+  return res.runs ?? [];
+}
+
+export async function listPipelineQuarantine(
+  cfg: SessionConfig,
+  opts: { pipelineId?: string; status?: string; limit?: number } = {},
+): Promise<PipelineQuarantineRow[]> {
+  const qs = new URLSearchParams();
+  if (opts.pipelineId) qs.set("pipelineId", opts.pipelineId);
+  if (opts.status) qs.set("status", opts.status);
+  if (opts.limit) qs.set("limit", String(opts.limit));
+  const q = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await requestJson<{ rows?: PipelineQuarantineRow[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines/quarantine${q}`,
+    cfg,
+  );
+  return res.rows ?? [];
+}
+
+export function replayPipelineQuarantine(
+  cfg: SessionConfig,
+  rowId: string,
+  rowPayload: Record<string, unknown>,
+): Promise<PipelineQuarantineRow> {
+  return requestJson<PipelineQuarantineRow>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines/quarantine/${enc(rowId)}/replay`,
+    cfg,
+    { method: "POST", body: { rowPayload } },
+  );
+}
+
+export function discardPipelineQuarantine(
+  cfg: SessionConfig,
+  rowId: string,
+): Promise<PipelineQuarantineRow> {
+  return requestJson<PipelineQuarantineRow>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines/quarantine/${enc(rowId)}/discard`,
+    cfg,
+    { method: "POST", body: {} },
+  );
 }

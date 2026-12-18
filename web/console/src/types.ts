@@ -1669,3 +1669,194 @@ export interface AutonomousRun {
   createdAt: string;
   finishedAt?: string;
 }
+
+// ---------- Visual Multi-Source Pipeline Builder & Data Quality ----------
+
+export type PipelineNodeKind =
+  | "SOURCE"
+  | "FILTER"
+  | "JOIN"
+  | "UNION"
+  | "DERIVE"
+  | "EXPECTATIONS"
+  | "OUTPUT";
+
+export type PipelineQualitySeverity = "WARN" | "QUARANTINE" | "FAIL";
+export type PipelineRuleKind = "NOT_NULL" | "UNIQUE" | "RANGE" | "REGEX" | "ENUM" | "REF_INTEGRITY";
+
+export interface PipelineDeriveExpr {
+  outputField: string;
+  op: "COALESCE" | "CONCAT" | "UPPER" | "LOWER" | "ADD" | "SUB" | "MUL" | "DIV" | "LITERAL" | "RENAME" | "CAST_TEXT" | "CAST_NUM" | string;
+  leftField?: string;
+  rightField?: string;
+  literal?: string;
+}
+
+export interface PipelineQualityRule {
+  name: string;
+  kind: PipelineRuleKind;
+  field: string;
+  min?: number;
+  max?: number;
+  pattern?: string;
+  allowedValues?: string[];
+  refObjectType?: string;
+  severity: PipelineQualitySeverity;
+  message?: string;
+}
+
+export interface PipelineNodeConfig {
+  sourceKind?: "OBJECT_TYPE" | "PG_TABLE" | "INLINE" | string;
+  objectType?: string;
+  tableName?: string;
+  columns?: string[];
+  inlineRows?: Array<Record<string, unknown>>;
+  watermarkColumn?: string;
+  field?: string;
+  op?: string;
+  value?: string;
+  values?: string[];
+  joinType?: "INNER" | "LEFT" | string;
+  leftNodeId?: string;
+  rightNodeId?: string;
+  leftKey?: string;
+  rightKey?: string;
+  rightPrefix?: string;
+  selectRightColumns?: string[];
+  unionMode?: "UNION_ALL" | "UNION" | string;
+  expressions?: PipelineDeriveExpr[];
+  rules?: PipelineQualityRule[];
+  targetObjectType?: string;
+  pkField?: string;
+  columnMapping?: Record<string, string>;
+  writeMode?: string;
+}
+
+export interface PipelineNodeSpec {
+  id: string;
+  kind: PipelineNodeKind;
+  label: string;
+  position: { x: number; y: number };
+  config: PipelineNodeConfig;
+}
+
+export interface PipelineEdgeSpec {
+  id: string;
+  source: string;
+  target: string;
+}
+
+export interface PipelineDefinition {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  apiName: string;
+  displayName: string;
+  description?: string;
+  targetObjectType?: string;
+  nodes: PipelineNodeSpec[];
+  edges: PipelineEdgeSpec[];
+  scheduleCron?: string;
+  watermarkColumn?: string;
+  watermarkValue?: string;
+  status: "ACTIVE" | "PAUSED" | "DRAFT" | string;
+  createdBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface PipelineNodeMetric {
+  nodeId: string;
+  kind: PipelineNodeKind;
+  label: string;
+  inputRows: number;
+  outputRows: number;
+  warningRows?: number;
+  quarantinedRows?: number;
+  failedRows?: number;
+  durationMs: number;
+  status: "OK" | "WARN" | "QUARANTINE" | "BLOCKED" | string;
+}
+
+export interface PipelineRuleResult {
+  nodeId: string;
+  ruleName: string;
+  kind: PipelineRuleKind;
+  field: string;
+  severity: PipelineQualitySeverity;
+  evaluatedRows: number;
+  passedRows: number;
+  failedRows: number;
+  sampleReasons?: string[];
+}
+
+export interface PipelineQualityReport {
+  totalInputRows: number;
+  validRows: number;
+  warningRows: number;
+  quarantinedRows: number;
+  blockingErrors: number;
+  blocked: boolean;
+  rules: PipelineRuleResult[];
+}
+
+export interface PipelineQuarantineRow {
+  id: string;
+  orgId?: string;
+  pipelineId: string;
+  runId: string;
+  ontology: string;
+  pipelineName: string;
+  targetObjectType?: string;
+  nodeId: string;
+  ruleName: string;
+  severity: PipelineQualitySeverity;
+  rowPk?: string;
+  rowPayload: Record<string, unknown>;
+  failureReason: string;
+  status: "QUARANTINED" | "REPLAYED" | "DISCARDED" | string;
+  replayedBy?: string;
+  replayedAt?: string;
+  createdAt: string;
+}
+
+export interface PipelineRunRecord {
+  id: string;
+  orgId?: string;
+  pipelineId: string;
+  ontology: string;
+  pipelineName: string;
+  mode: "PREVIEW" | "RUN" | "REPLAY" | string;
+  status: "RUNNING" | "SUCCEEDED" | "BLOCKED_BY_QUALITY" | "FAILED" | string;
+  targetObjectType?: string;
+  inputRows: number;
+  outputRows: number;
+  insertedRows: number;
+  updatedRows: number;
+  warningRows: number;
+  quarantinedRows: number;
+  compiledSql?: string;
+  nodeMetrics: PipelineNodeMetric[];
+  qualityReport: PipelineQualityReport;
+  watermarkBefore?: string;
+  watermarkAfter?: string;
+  errorMessage?: string;
+  triggeredBy?: string;
+  durationMs: number;
+  startedAt: string;
+  finishedAt?: string;
+}
+
+export interface PipelinePreviewResult {
+  pipelineId: string;
+  pipelineName: string;
+  compiledSql: string;
+  columns: string[];
+  previewRows: Array<Record<string, unknown>>;
+  quarantineRows: PipelineQuarantineRow[];
+  nodeMetrics: PipelineNodeMetric[];
+  qualityReport: PipelineQualityReport;
+  watermarkBefore?: string;
+  watermarkAfter?: string;
+  durationMs: number;
+}

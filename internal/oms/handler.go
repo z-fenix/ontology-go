@@ -11,6 +11,7 @@ import (
 
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/idgen"
+	"github.com/acme/ontology/internal/pipeline"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/secrets"
@@ -29,6 +30,7 @@ type Handler struct {
 	codeGen         *idgen.Engine
 	vault           *secrets.Store
 	egress          *secrets.EgressStore
+	pipelines       *pipeline.Executor
 }
 
 // SetDropEditsGroups restricts confirming dropAllEdits migrations (which discard user edits) to
@@ -170,8 +172,18 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/health/run", h.runHealthChecks)
 		r.Post("/health/alerts/{id}/ack", h.ackHealthAlert)
 		r.Post("/health/alerts/{id}/resolve", h.resolveHealthAlert)
+		r.Get("/pipelines", h.listPipelineDefs)
+		r.Post("/pipelines", h.requireOwner(h.upsertPipelineDef))
 		r.Get("/pipelines/runs", h.listPipelineRuns)
 		r.Post("/pipelines/drift-check", h.runPipelineDriftCheck)
+		r.Get("/pipelines/quarantine", h.listPipelineQuarantine)
+		r.Post("/pipelines/quarantine/{rowId}/replay", h.requireOwner(h.replayPipelineQuarantine))
+		r.Post("/pipelines/quarantine/{rowId}/discard", h.requireOwner(h.discardPipelineQuarantine))
+		r.Get("/pipelines/{id}", h.getPipelineDef)
+		r.Delete("/pipelines/{id}", h.requireOwner(h.deletePipelineDef))
+		r.Post("/pipelines/{id}/preview", h.previewPipelineDAG)
+		r.Post("/pipelines/{id}/run", h.requireOwner(h.runPipelineDAG))
+		r.Get("/pipelines/{id}/runs", h.listPipelineDAGRuns)
 		r.Get("/writeback/status", h.listWritebackStatus)
 		r.Post("/writeback/run", h.requireOwner(h.runWritebackFlush))
 		r.Get("/writeback/dlq", h.listWritebackDLQ)

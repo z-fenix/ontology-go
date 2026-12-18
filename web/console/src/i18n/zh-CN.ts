@@ -65,6 +65,8 @@ export const zhCN = {
     mediaSetsDesc: "PDF / Excel / Markdown 文档解析、pgvector 向量检索与 RAG 引用溯源",
     studio: "分支建模工作室",
     studioDesc: "分支隔离 YAML 混合建模、实时爆炸半径预检与 Git Patch 导出",
+    pipelineBuilder: "数据管道编排 (Pipeline)",
+    pipelineBuilderDesc: "多源 DAG 可视化编排、只读 CTE 下推、数据质量门禁阻断与 Quarantine 修复重放",
     workshop: "声明式工作台",
     workshopDesc: "零代码低代码业务应用：联动对象视图、KPI 与受控动作面板",
     quiver: "Quiver 可视化分析",

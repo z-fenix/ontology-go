@@ -1,0 +1,260 @@
+package oms
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/acme/ontology/internal/pipeline"
+	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/platform/httpx"
+)
+
+// SetPipelineExecutor attaches the multi-source Pipeline Builder DAG executor & store.
+func (h *Handler) SetPipelineExecutor(exec *pipeline.Executor) {
+	h.pipelines = exec
+}
+
+func (h *Handler) requirePipelines(w http.ResponseWriter, r *http.Request) bool {
+	if h.pipelines == nil || h.pipelines.Store == nil {
+		httpx.WriteError(w, r, apperr.New(http.StatusServiceUnavailable, "PIPELINES_UNAVAILABLE", "pipeline builder store is not configured"))
+		return false
+	}
+	return true
+}
+
+func (h *Handler) listPipelineDefs(w http.ResponseWriter, r *http.Request) {
+	if !h.requirePipelines(w, r) {
+		return
+	}
+	ont := chi.URLParam(r, "ont")
+	defs, err := h.pipelines.Store.ListDefinitions(r.Context(), ont)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"pipelines": defs})
+}
+
+func (h *Handler) upsertPipelineDef(w http.ResponseWriter, r *http.Request) {
+	if !h.requirePipelines(w, r) {
+		return
+	}
+	ontName := chi.URLParam(r, "ont")
+	var def pipeline.PipelineDefinition
+	if err := httpx.DecodeJSON(r, &def); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	def.Ontology = ontName
+	def.CreatedBy = principalFrom(r).ID
+	compiled, err := h.store.GetActiveCompiled(r.Context(), ontName)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	dag, err := pipeline.ValidateAndSortDAG(&def, compiled)
+	if err != nil {
+		httpx.WriteError(w, r, apperr.BadRequest("INVALID_PIPELINE_DAG", "%s", err.Error()))
+		return
+	}
+	if def.TargetObjectType == "" && dag.OutputNode != nil {
+		def.TargetObjectType = dag.OutputNode.Config.TargetObjectType
+	}
+	saved, err := h.pipelines.Store.UpsertDefinition(r.Context(), def)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, saved)
+}
+
+func (h *Handler) getPipelineDef(w http.ResponseWriter, r *http.Request) {
+	if !h.requirePipelines(w, r) {
+		return
+	}
+	ont := chi.URLParam(r, "ont")
+	id := chi.URLParam(r, "id")
+	def, err := h.pipelines.Store.GetDefinition(r.Context(), ont, id)
+	if errors.Is(err, pipeline.ErrNotFound) {
+		httpx.WriteError(w, r, apperr.NotFound("pipeline %q not found", id))
+		return
+	}
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, def)
+}
+
+func (h *Handler) deletePipelineDef(w http.ResponseWriter, r *http.Request) {
+	if !h.requirePipelines(w, r) {
+		return
+	}
+	ont := chi.URLParam(r, "ont")
+	id := chi.URLParam(r, "id")
+	err := h.pipelines.Store.DeleteDefinition(r.Context(), ont, id)
+	if errors.Is(err, pipeline.ErrNotFound) {
+		httpx.WriteError(w, r, apperr.NotFound("pipeline %q not found", id))
+		return
+	}
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": id})
+}
+
+func (h *Handler) previewPipelineDAG(w http.ResponseWriter, r *http.Request) {
+	if !h.requirePipelines(w, r) {
+		return
+	}
+	ontName := chi.URLParam(r, "ont")
+	id := chi.URLParam(r, "id")
+	compiled, err := h.store.GetActiveCompiled(r.Context(), ontName)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	var def *pipeline.PipelineDefinition
+	if r.ContentLength > 0 {
+		var override pipeline.PipelineDefinition
+		if derr := httpx.DecodeJSON(r, &override); derr == nil && len(override.Nodes) > 0 {
+			override.Ontology = ontName
+			if override.ID == "" {
+				override.ID = id
+			}
+			def = &override
+		}
+	}
+	if def == nil {
+		loaded, lerr := h.pipelines.Store.GetDefinition(r.Context(), ontName, id)
+		if errors.Is(lerr, pipeline.ErrNotFound) {
+			httpx.WriteError(w, r, apperr.NotFound("pipeline %q not found", id))
+			return
+		}
+		if lerr != nil {
+			httpx.WriteError(w, r, lerr)
+			return
+		}
+		def = loaded
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	res, err := h.pipelines.Preview(r.Context(), compiled, def, limit)
+	if err != nil {
+		httpx.WriteError(w, r, apperr.BadRequest("PIPELINE_PREVIEW_FAILED", "%s", err.Error()))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) runPipelineDAG(w http.ResponseWriter, r *http.Request) {
+	if !h.requirePipelines(w, r) {
+		return
+	}
+	ontName := chi.URLParam(r, "ont")
+	id := chi.URLParam(r, "id")
+	compiled, err := h.store.GetActiveCompiled(r.Context(), ontName)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	def, err := h.pipelines.Store.GetDefinition(r.Context(), ontName, id)
+	if errors.Is(err, pipeline.ErrNotFound) {
+		httpx.WriteError(w, r, apperr.NotFound("pipeline %q not found", id))
+		return
+	}
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	run, err := h.pipelines.Run(r.Context(), compiled, def, principalFrom(r).ID)
+	if err != nil && run == nil {
+		httpx.WriteError(w, r, apperr.BadRequest("PIPELINE_RUN_FAILED", "%s", err.Error()))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, run)
+}
+
+func (h *Handler) listPipelineDAGRuns(w http.ResponseWriter, r *http.Request) {
+	if !h.requirePipelines(w, r) {
+		return
+	}
+	ont := chi.URLParam(r, "ont")
+	id := chi.URLParam(r, "id")
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	runs, err := h.pipelines.Store.ListRuns(r.Context(), ont, id, limit)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"runs": runs})
+}
+
+func (h *Handler) listPipelineQuarantine(w http.ResponseWriter, r *http.Request) {
+	if !h.requirePipelines(w, r) {
+		return
+	}
+	ont := chi.URLParam(r, "ont")
+	pipelineID := strings.TrimSpace(r.URL.Query().Get("pipelineId"))
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	rows, err := h.pipelines.Store.ListQuarantineRows(r.Context(), ont, pipelineID, status, limit)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"rows": rows})
+}
+
+func (h *Handler) replayPipelineQuarantine(w http.ResponseWriter, r *http.Request) {
+	if !h.requirePipelines(w, r) {
+		return
+	}
+	ontName := chi.URLParam(r, "ont")
+	rowID := chi.URLParam(r, "rowId")
+	compiled, err := h.store.GetActiveCompiled(r.Context(), ontName)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	var body struct {
+		RowPayload map[string]any `json:"rowPayload"`
+	}
+	if r.ContentLength > 0 {
+		if err := httpx.DecodeJSON(r, &body); err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+	}
+	updated, err := h.pipelines.ReplayQuarantineRow(r.Context(), compiled, ontName, rowID, body.RowPayload, principalFrom(r).ID)
+	if errors.Is(err, pipeline.ErrNotFound) {
+		httpx.WriteError(w, r, apperr.NotFound("quarantine row %q not found", rowID))
+		return
+	}
+	if err != nil {
+		httpx.WriteError(w, r, apperr.New(http.StatusUnprocessableEntity, "QUARANTINE_REPLAY_REJECTED", "%s", err.Error()))
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, updated)
+}
+
+func (h *Handler) discardPipelineQuarantine(w http.ResponseWriter, r *http.Request) {
+	if !h.requirePipelines(w, r) {
+		return
+	}
+	rowID := chi.URLParam(r, "rowId")
+	updated, err := h.pipelines.Store.UpdateQuarantineStatus(r.Context(), rowID, "DISCARDED", principalFrom(r).ID, nil)
+	if errors.Is(err, pipeline.ErrNotFound) {
+		httpx.WriteError(w, r, apperr.NotFound("quarantine row %q not found", rowID))
+		return
+	}
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, updated)
+}
