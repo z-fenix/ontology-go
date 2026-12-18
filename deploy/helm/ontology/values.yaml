@@ -155,7 +155,8 @@ networkPolicy:
 # One Deployment (and Service) per Go backend component. port: 0 means no API port (metrics only).
 # secretKeys: the keys of secrets.existingSecret that the component reads.
 # extraSecretKeys: more keys of that Secret for this component, for example
-#   - ONTO_SOURCE_<CONNECTOR>_DSN, connector name in upper case: indexer (synchronization), query (virtual object
+#   - ONTO_SOURCE_<CONNECTOR>_DSN, connector name in upper case: indexer (synchronization of the default
+#     organization; the others keep their addresses in their own secrets), query (virtual object
 #     types), automate and oms (write-back);
 #   - variables that env:// references in webhooks name: action-api, action-worker, automate, oms.
 # For a value from another Secret or under another key, use env with valueFrom; env and extraEnv win over both lists.
@@ -418,6 +419,7 @@ components:
     secretKeys:
       - ONTO_DB_DSN
       - ONTO_OMS_TOKEN
+      - ONTO_SECRETS_MASTER_KEY
       - ONTO_S3_ACCESS_KEY
       - ONTO_S3_SECRET_KEY
       - ONTO_S3_SESSION_TOKEN

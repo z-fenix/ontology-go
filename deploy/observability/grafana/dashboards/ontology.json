@@ -280,7 +280,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (source) (onto_indexer_cursor_lag_seconds)",
+          "expr": "max by (org, ontology, source) (onto_indexer_cursor_lag_seconds)",
           "legendFormat": "{{source}}"
         }
       ]
@@ -314,7 +314,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "time() - max by (source) (onto_indexer_last_success_timestamp_seconds)",
+          "expr": "time() - max by (org, ontology, source) (onto_indexer_last_success_timestamp_seconds)",
           "legendFormat": "{{source}}"
         }
       ]

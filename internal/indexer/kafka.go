@@ -305,11 +305,15 @@ func (ix *Indexer) SyncKafkaConnector(ctx context.Context, ont *spec.CompiledOnt
 	source := "kafka:" + connector
 	res = Result{Source: source, Mode: "incremental"}
 	start := time.Now()
-	defer func() { observeSync(res, err, time.Since(start)) }()
+	defer func() { observeSync(ctx, ont, res, err, time.Since(start)) }()
 
 	ks := ix.Kafka[connector]
 	if ks == nil {
 		err = fmt.Errorf("kafka connector %q is not configured", connector)
+		if ix.Connections != nil && ix.Connections.failed[connector] != nil {
+			err = ix.Connections.failed[connector]
+			ix.recordRun(ctx, ont.APIName, source, res.Stats, err)
+		}
 		res.Error = err.Error()
 		return res, err
 	}
@@ -359,7 +363,7 @@ func (ix *Indexer) SyncKafkaConnector(ctx context.Context, ont *spec.CompiledOnt
 func (ix *Indexer) applyEventTx(ctx context.Context, tx pgx.Tx, ont *spec.CompiledOntology, connector string, ev *ChangeEvent) (objstore.SyncStats, error) {
 	for _, name := range sortedKeys(ont.ObjectTypes) {
 		ot := ont.ObjectTypes[name]
-		if ot.Datasource == nil || ot.Datasource.Connector != connector || !sameTable(ot.Datasource.Table, ev.Table) {
+		if ot.Datasource == nil || ot.Datasource.Connector != connector || !sameTable(ot.Datasource.Table, ev.Table) || !ix.supplies(ot) {
 			continue
 		}
 		p, err := planFor(ot)

@@ -9,11 +9,17 @@ import (
 
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
-// IndexName is the OpenSearch index (or alias) for one object type of one ontology.
-func IndexName(ontology, objectType string) string {
-	return "onto-" + strings.ToLower(ontology) + "-" + spec.ToSnake(objectType)
+// IndexName is the OpenSearch index (or alias) for one object type of one ontology. Every organization but the default
+// one has its own, as objects of different organizations may have the same key.
+func IndexName(org, ontology, objectType string) string {
+	name := strings.ToLower(ontology) + "-" + spec.ToSnake(objectType)
+	if org != tenant.DefaultOrgID {
+		name = org + "." + name // neither organizations nor ontologies have a dot in their name
+	}
+	return "onto-" + name
 }
 
 // PhysicalIndexName returns a versioned physical index name for blue-green alias swaps.

@@ -90,7 +90,10 @@ func TestVectorPropertiesOnlyDerivedFrom(t *testing.T) {
 }
 
 func TestIndexName(t *testing.T) {
-	if got := IndexName("MRO", "WorkOrder"); got != "onto-mro-work_order" {
+	if got := IndexName("default", "MRO", "WorkOrder"); got != "onto-mro-work_order" {
 		t.Errorf("IndexName = %q", got)
+	}
+	if got := IndexName("acme", "MRO", "WorkOrder"); got != "onto-acme.mro-work_order" {
+		t.Errorf("index of another organization = %q", got)
 	}
 }

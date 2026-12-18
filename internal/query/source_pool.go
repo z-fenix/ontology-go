@@ -9,9 +9,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
-	"time"
 
-	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -20,12 +18,6 @@ import (
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
-)
-
-const (
-	sourceDialTimeout  = 10 * time.Second
-	sourceConnLifetime = 5 * time.Minute
-	sourceConnIdleTime = time.Minute
 )
 
 // sourcePool holds the connections to one external database.
@@ -90,13 +82,12 @@ func (v *VirtualTableExecutor) source(ctx context.Context, name string, conn spe
 	}
 	var err error
 	if kind == "mysql" {
-		err = want.openMySQL(ctx, name, dial)
+		want.mysql, err = indexer.OpenMySQL(ctx, want.dsn, dial)
 	} else {
-		err = want.openPostgres(ctx, name, dial)
+		want.pg, err = indexer.OpenPostgres(ctx, want.dsn, dial)
 	}
 	if err != nil {
-		want.close()
-		return nil, err
+		return nil, unreachable(name, err)
 	}
 	if p := v.cachedSource(key, want); p != nil { // another request was faster
 		want.close()
@@ -133,65 +124,13 @@ func (v *VirtualTableExecutor) cachedSource(key string, want *sourcePool) *sourc
 // unreachable hides connection details from the caller, except why the egress policy refused.
 func unreachable(name string, err error) error {
 	var denied *secrets.EgressDenied
-	if errors.As(err, &denied) {
+	switch {
+	case errors.As(err, &denied):
 		return connectorUnavailable(name, "may not be reached: %v", denied).Wrap(err)
-	}
-	return connectorUnavailable(name, "cannot be reached").Wrap(err)
-}
-
-func (p *sourcePool) openPostgres(ctx context.Context, name string, dial pgconn.DialFunc) error {
-	cfg, err := pgxpool.ParseConfig(p.dsn)
-	if err != nil {
-		return connectorUnavailable(name, "has an invalid PostgreSQL address") // the cause may quote the password
-	}
-	cfg.MaxConnLifetime, cfg.MaxConnIdleTime = sourceConnLifetime, sourceConnIdleTime
-	cfg.ConnConfig.ConnectTimeout = sourceDialTimeout
-	if dial != nil {
-		cfg.ConnConfig.DialFunc = dial
-		cfg.ConnConfig.LookupFunc = func(_ context.Context, host string) ([]string, error) { return []string{host}, nil }
-	}
-	if p.pg, err = pgxpool.NewWithConfig(ctx, cfg); err != nil {
-		return unreachable(name, err)
-	}
-	if dial == nil {
-		return nil
-	}
-	// The author of an ontology chooses the table. In a platform database that could be anybody's accounts,
-	// permissions or objects, past every check, so such a database is only read when the operator says so.
-	var platform bool
-	if err := p.pg.QueryRow(ctx, `
-SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-               WHERE n.nspname = 'edits' AND c.relname = 'outbox')`).Scan(&platform); err != nil {
-		return unreachable(name, err)
-	}
-	if platform {
+	case errors.Is(err, indexer.ErrInvalidAddress):
+		return connectorUnavailable(name, "has an invalid address")
+	case errors.Is(err, indexer.ErrPlatformDatabase):
 		return connectorUnavailable(name, "points at an ontology platform database, which its dsnRef may not")
 	}
-	return nil
-}
-
-func (p *sourcePool) openMySQL(ctx context.Context, name string, dial pgconn.DialFunc) error {
-	cfg, err := indexer.ParseMySQLDriverConfig(p.dsn)
-	if err != nil {
-		return connectorUnavailable(name, "has an invalid MySQL address")
-	}
-	if dial != nil {
-		cfg.DialFunc = dial
-	}
-	connector, err := mysql.NewConnector(cfg)
-	if err != nil {
-		return connectorUnavailable(name, "has an invalid MySQL address")
-	}
-	p.mysql = sql.OpenDB(connector)
-	p.mysql.SetMaxOpenConns(8)
-	p.mysql.SetMaxIdleConns(4)
-	p.mysql.SetConnMaxLifetime(sourceConnLifetime)
-	p.mysql.SetConnMaxIdleTime(sourceConnIdleTime)
-	if dial == nil {
-		return nil
-	}
-	if err := p.mysql.PingContext(ctx); err != nil {
-		return unreachable(name, err)
-	}
-	return nil
+	return connectorUnavailable(name, "cannot be reached").Wrap(err)
 }

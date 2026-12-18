@@ -118,6 +118,24 @@ func TestTextSearchReturnsRedactedObjects(t *testing.T) {
 	}
 }
 
+// The index of an organization is the one that the indexer fills for it.
+func TestSearchAsksTheIndexOfTheOrganization(t *testing.T) {
+	s, _ := searchFixture(t)
+	for org, want := range map[string]string{"": "/onto-mro-work_order/_search", "acme": "/onto-acme.mro-work_order/_search"} {
+		var asked []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			asked = append(asked, r.URL.Path)
+			_, _ = w.Write([]byte(`{"hits":{"hits":[]}}`))
+		}))
+		s.OpenSearch = &search.Client{URL: srv.URL}
+		_, err := s.TextSearch(context.Background(), Caller{ID: "alice", OrgID: org}, "WorkOrder", TextSearchRequest{Query: "brakes"})
+		srv.Close()
+		if err != nil || len(asked) != 1 || asked[0] != want {
+			t.Errorf("organization %q: asked %v, %v, want %s", org, asked, err, want)
+		}
+	}
+}
+
 func TestTextSearchRequestShape(t *testing.T) {
 	var captured map[string]any
 	s, _ := fixture(t)

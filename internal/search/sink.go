@@ -130,10 +130,10 @@ func (s *Sink) SyncObjectType(ctx context.Context, ont *spec.CompiledOntology, t
 	}
 	start := time.Now()
 	defer func() {
-		metrics.ObserveIndexerSync("search:"+typ, "incremental", metrics.IndexerRowCounts{Inserted: res.Indexed, Deleted: res.Deleted}, err, time.Since(start))
+		metrics.ObserveIndexerSync(metrics.IndexerSource{Org: tenant.OrgFrom(ctx), Ontology: ont.APIName, Source: "search:" + typ}, "incremental", metrics.IndexerRowCounts{Inserted: res.Indexed, Deleted: res.Deleted}, err, time.Since(start))
 	}()
 
-	alias := IndexName(ont.APIName, typ)
+	alias := IndexName(tenant.OrgFrom(ctx), ont.APIName, typ)
 	settings, mappings, err := BuildMapping(ot, s.embedderDim())
 	if err != nil {
 		return res, err

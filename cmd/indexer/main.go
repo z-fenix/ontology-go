@@ -1,16 +1,22 @@
-// Command indexer syncs datasource rows into the ontology's object tables (Spec §5).
+// Command indexer syncs datasource rows into the ontology's object tables (Spec §5), for every active organization.
 //
 //	indexer                    run continuously (poll every ONTO_INDEXER_INTERVAL, default 30s)
 //	indexer --once             one round, then exit (cron / CI)
 //	indexer --once --full      force full snapshots (catches hard deletes)
-//	indexer --force            allow a full sync to delete more than half of a type
+//	indexer --org acme         only for one organization
+//	indexer --force            allow a full sync to delete more than half of a type; for the default organization only,
+//	                           unless --org names another one
 //
-// Source connections come from ONTO_SOURCE_<CONNECTOR>_DSN (connector name upper-cased),
-// e.g. ONTO_SOURCE_MRO_DB_DSN for connector "mro_db" (or sources.mro_db.dsn in the config file).
-// The ontology is read from OMS.
+// The ontologies of ONTO_ONTOLOGIES (or ONTO_ONTOLOGY) are read from OMS: all of them for the default organization, for
+// the others those that they own or that are shared with them.
+//
+// The default organization reads the sources of the deployment, ONTO_SOURCE_<CONNECTOR>_DSN (connector name upper-cased),
+// e.g. ONTO_SOURCE_MRO_DB_DSN for connector "mro_db" (or sources.mro_db.dsn in the config file). Every other organization
+// reads only what it has configured itself: the secret that the connector's dsnRef names, within its egress policy.
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"flag"
@@ -18,6 +24,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -30,28 +37,40 @@ import (
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/config"
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/search"
+	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
 
 const service = "indexer"
 
+// organizationRefresh is how long it takes until a new organization is served, or a disabled one no longer is.
+const organizationRefresh = 30 * time.Second
+
+type options struct {
+	once, full, force bool
+	org               string
+}
+
 func main() {
 	cfgPath := config.Flag(flag.CommandLine)
-	once := flag.Bool("once", false, "run one sync round and exit")
-	full := flag.Bool("full", false, "force full snapshots in this run")
-	force := flag.Bool("force", false, "disable the mass-delete guard")
+	var opt options
+	flag.BoolVar(&opt.once, "once", false, "run one sync round and exit")
+	flag.BoolVar(&opt.full, "full", false, "force full snapshots in this run (with --once)")
+	flag.BoolVar(&opt.force, "force", false, "disable the mass-delete guard, for the organization of --org or else the default one")
+	flag.StringVar(&opt.org, "org", "", "serve this organization only")
 	flag.Parse()
 	config.MustLoad(service, *cfgPath)
-	if err := run(*once, *full, *force); err != nil {
+	if err := run(opt); err != nil {
 		slog.Error("indexer", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(once, full, force bool) error {
+func run(opt options) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	shutdown, err := obs.Setup(ctx, service)
@@ -59,7 +78,7 @@ func run(once, full, force bool) error {
 		return err
 	}
 	defer obs.Flush(shutdown)
-	if !once {
+	if !opt.once {
 		obs.StartMetricsServer(ctx)
 	}
 
@@ -76,145 +95,99 @@ func run(once, full, force bool) error {
 		slog.Error("database roles", "err", err)
 		os.Exit(1)
 	}
-
-	loader := omsclient.NewHTTPLoader(envOr("ONTO_OMS_URL", "http://localhost:8080"), envOr("ONTO_ONTOLOGY", "mro"))
-	loader.Token = os.Getenv("ONTO_OMS_TOKEN")
-	loader.Actor = envOr("ONTO_OMS_ACTOR", "indexer")
-	cache := omsclient.New(loader, 2)
-
-	ont, err := cache.Active(ctx)
-	if err != nil {
-		return fmt.Errorf("load ontology from OMS: %w", err)
-	}
-	sources, rowSources, kafkaSources, closeSources, err := openSources(ctx, ont)
+	// The sources of other organizations are not the operator's. One that hangs keeps a connection busy, which must
+	// not be one that the default organization needs.
+	orgPool, err := obs.NewPool(ctx, dsn)
 	if err != nil {
 		return err
 	}
-	defer closeSources()
-
-	ix := &indexer.Indexer{DB: pool, Store: objstore.New(pool), Sources: sources, RowSources: rowSources, Kafka: kafkaSources, Force: force,
-		FullInterval: envDuration("ONTO_INDEXER_FULL_INTERVAL", indexer.DefaultFullInterval)}
-	if sink := mustSearchSink(pool); sink != nil {
-		ix.Search = &searchAdapter{sink}
+	defer orgPool.Close()
+	vault, err := secrets.StoreFromEnv(orgPool)
+	if err != nil {
+		return fmt.Errorf("secrets vault: %w", err)
 	}
 
-	if once {
-		results := ix.SyncAll(ctx, ont, full)
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(results)
-		for _, r := range results {
-			if r.Error != "" {
-				return fmt.Errorf("%s failed: %s", r.Source, r.Error)
-			}
+	defaultOnt := envOr("ONTO_ONTOLOGY", "mro")
+	ontologies, _ := omsclient.ParseOntologyList(os.Getenv("ONTO_ONTOLOGIES"), defaultOnt)
+	if len(ontologies) == 0 {
+		ontologies = []string{defaultOnt}
+	}
+	scopes := func(ctx context.Context) ([]tenant.Scope, error) {
+		all, err := tenant.Scopes(ctx, pool, ontologies)
+		if opt.org != "" {
+			all = slices.DeleteFunc(all, func(sc tenant.Scope) bool { return sc.Org != opt.org })
 		}
-		return nil
+		return all, err
 	}
+	searchURL := os.Getenv("ONTO_SEARCH_URL")
+	indexerFor := func(sc tenant.Scope) *indexer.Indexer {
+		ix := &indexer.Indexer{DB: pool, Force: opt.force && sc.Org == cmp.Or(opt.org, tenant.DefaultOrgID),
+			Connections:  &indexer.Connections{Addresses: indexer.OperatorAddresses{}},
+			FullInterval: envDuration("ONTO_INDEXER_FULL_INTERVAL", indexer.DefaultFullInterval)}
+		if sc.Org != tenant.DefaultOrgID {
+			ix.DB = orgPool
+			ix.Connections.Addresses = indexer.OrganizationAddresses{Secrets: vault, Egress: secrets.EgressStoreFromEnv(orgPool)}
+		}
+		ix.Store = objstore.New(ix.DB)
+		if searchURL != "" {
+			ix.Search = &searchAdapter{searchSink(searchURL, ix.DB)}
+		}
+		return ix
+	}
+	// Every organization has its own cache: its own and a shared ontology may have the same name.
+	cacheFor := func(ontology string) *omsclient.Cache {
+		loader := omsclient.NewHTTPLoader(envOr("ONTO_OMS_URL", "http://localhost:8080"), ontology)
+		loader.Token = os.Getenv("ONTO_OMS_TOKEN")
+		loader.Actor = envOr("ONTO_OMS_ACTOR", "indexer")
+		return omsclient.New(loader, 2)
+	}
+
+	if opt.once {
+		all, err := scopes(ctx)
+		if err != nil {
+			return err
+		}
+		if len(all) == 0 {
+			return fmt.Errorf("organization %q has none of the ontologies %s, or is not active", opt.org, strings.Join(ontologies, ", "))
+		}
+		return syncOnce(ctx, all, opt.full, indexerFor, func(sc tenant.Scope) omsclient.Provider { return cacheFor(sc.Ontology) })
+	}
+
 	interval := envDuration("ONTO_INDEXER_INTERVAL", 30*time.Second)
-	slog.Info("indexer started", "interval", interval, "ontology", ont.APIName)
-	ix.Run(ctx, interval, func(ctx context.Context) (*spec.CompiledOntology, error) { return cache.Active(ctx) })
+	slog.Info("indexer started", "interval", interval, "ontologies", ontologies)
+	tenant.RunScopes(ctx, organizationRefresh, scopes, func(ctx context.Context, sc tenant.Scope) {
+		slog.InfoContext(ctx, "indexer runner started", "org", sc.Org, "ontology", sc.Ontology)
+		ix := indexerFor(sc)
+		defer metrics.ForgetIndexer(sc.Org, sc.Ontology)
+		defer ix.Connections.Close()
+		ix.Run(ctx, interval, cacheFor(sc.Ontology).Active)
+	})
 	return nil
 }
 
-func openSources(ctx context.Context, ont *spec.CompiledOntology) (map[string]indexer.Querier, map[string]indexer.RowSource, map[string]*indexer.KafkaSource, func(), error) {
-	pgOut := map[string]indexer.Querier{}
-	rowOut := map[string]indexer.RowSource{}
-	kafkaOut := map[string]*indexer.KafkaSource{}
-	var pools []*pgxpool.Pool
-	var closers []func() error
-	closeAll := func() {
-		for _, p := range pools {
-			p.Close()
-		}
-		for _, fn := range closers {
-			_ = fn()
-		}
-	}
-	for name, c := range ont.Connectors {
-		envPrefix := "ONTO_SOURCE_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
-		dsn := os.Getenv(envPrefix + "_DSN")
-		kind := c.Kind
-		if kind == "" {
-			kind = "postgres"
-		}
-		switch kind {
-		case "postgres":
-			if dsn == "" {
-				slog.Warn("connector has no source DSN; its object types are skipped", "connector", name, "env", envPrefix+"_DSN")
-				continue
-			}
-			p, err := obs.NewSourcePool(ctx, dsn)
-			if err != nil {
-				closeAll()
-				return nil, nil, nil, nil, fmt.Errorf("connector %s: %w", name, err)
-			}
-			pools = append(pools, p)
-			pgOut[name] = p
-			rowOut[name] = indexer.PostgresSource{Q: p}
-
-		case "mysql":
-			if dsn == "" {
-				slog.Warn("mysql connector has no source DSN; its object types are skipped", "connector", name, "env", envPrefix+"_DSN")
-				continue
-			}
-			ms, err := indexer.NewMySQLSource(dsn)
-			if err != nil {
-				closeAll()
-				return nil, nil, nil, nil, fmt.Errorf("connector %s: %w", name, err)
-			}
-			closers = append(closers, ms.Close)
-			rowOut[name] = ms
-
-		case "kafka":
-			if dsn == "" {
-				slog.Warn("kafka connector has no broker DSN; skipped", "connector", name, "env", envPrefix+"_DSN")
-				continue
-			}
-			brokers := indexer.ParseKafkaBrokers(dsn)
-			if len(brokers) == 0 {
-				closeAll()
-				return nil, nil, nil, nil, fmt.Errorf("connector %s: no kafka brokers in %q", name, dsn)
-			}
-			topic := c.Topic
-			if t := os.Getenv(envPrefix + "_TOPIC"); t != "" {
-				topic = t
-			}
-			kafkaOut[name] = &indexer.KafkaSource{Brokers: brokers, Topic: topic, ClientID: "ontology-indexer-" + name}
-
-		case "s3_parquet":
-			endpoint := envOr(envPrefix+"_ENDPOINT", os.Getenv("ONTO_S3_ENDPOINT"))
-			bucket := c.Bucket
-			if b := os.Getenv(envPrefix + "_BUCKET"); b != "" {
-				bucket = b
-			}
-			if endpoint == "" || bucket == "" {
-				slog.Warn("s3_parquet connector missing endpoint or bucket; skipped", "connector", name)
-				continue
-			}
-			region := c.Region
-			if r := os.Getenv(envPrefix + "_REGION"); r != "" {
-				region = r
-			}
-			s3 := &attachment.S3Client{
-				Endpoint:        endpoint,
-				Region:          region,
-				Bucket:          bucket,
-				AccessKeyID:     envOr(envPrefix+"_ACCESS_KEY", os.Getenv("ONTO_S3_ACCESS_KEY")),
-				SecretAccessKey: envOr(envPrefix+"_SECRET_KEY", os.Getenv("ONTO_S3_SECRET_KEY")),
-				PathStyle:       os.Getenv(envPrefix+"_PATH_STYLE") != "false",
-			}
-			rowOut[name] = indexer.NewS3ParquetSource(s3, c.Prefix)
-
-		case "rest", "timeseries_http", "timeseries_function":
-			slog.Info("skipping query-time federated connector in batch indexer", "connector", name, "kind", kind)
+// syncOnce runs one round for every scope and prints what it did. It returns the first error after the last round.
+func syncOnce(ctx context.Context, scopes []tenant.Scope, full bool, indexerFor func(tenant.Scope) *indexer.Indexer, ontologyFor func(tenant.Scope) omsclient.Provider) error {
+	results, failed := []indexer.Result{}, error(nil)
+	for _, sc := range scopes {
+		ctx := sc.Context(ctx)
+		ont, err := ontologyFor(sc).Active(ctx)
+		if err != nil {
+			failed = cmp.Or(failed, fmt.Errorf("load ontology %s of organization %s from OMS: %w", sc.Ontology, sc.Org, err))
 			continue
-
-		default:
-			closeAll()
-			return nil, nil, nil, nil, fmt.Errorf("connector %s: kind %q is not supported", name, c.Kind)
+		}
+		ix := indexerFor(sc)
+		results = append(results, ix.SyncAll(ctx, ont, full)...)
+		ix.Connections.Close()
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(results)
+	for _, r := range results {
+		if r.Error != "" {
+			failed = cmp.Or(failed, fmt.Errorf("%s of %s failed: %s", r.Source, r.Ontology, r.Error))
 		}
 	}
-	return pgOut, rowOut, kafkaOut, closeAll, nil
+	return failed
 }
 
 func envOr(k, d string) string {
@@ -246,14 +219,9 @@ func (a *searchAdapter) SyncAll(ctx context.Context, ont *spec.CompiledOntology)
 	return out
 }
 
-// mustSearchSink builds the OpenSearch sink from ONTO_SEARCH_URL and the ONTO_EMBEDDER_* trio;
-// nil (search disabled) when ONTO_SEARCH_URL is unset. See runtimes/README.md's sibling,
-// internal/search's package doc, for what gets indexed (object types with search.enabled: true).
-func mustSearchSink(pool *pgxpool.Pool) *search.Sink {
-	url := os.Getenv("ONTO_SEARCH_URL")
-	if url == "" {
-		return nil
-	}
+// searchSink builds the OpenSearch sink from ONTO_SEARCH_URL and the ONTO_EMBEDDER_* trio. See internal/search's
+// package doc for what gets indexed (object types with search.enabled: true).
+func searchSink(url string, pool *pgxpool.Pool) *search.Sink {
 	client := &search.Client{URL: url, Username: os.Getenv("ONTO_SEARCH_USERNAME"), Password: os.Getenv("ONTO_SEARCH_PASSWORD"),
 		InsecureSkipVerify: os.Getenv("ONTO_SEARCH_INSECURE_SKIP_VERIFY") == "true"}
 	sink := &search.Sink{DB: pool, Client: client}
