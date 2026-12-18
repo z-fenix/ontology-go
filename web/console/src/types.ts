@@ -774,6 +774,8 @@ export interface OpsStatus {
       cursorPk?: string;
       lastFullSync?: string;
       lastRunAt?: string;
+      /** The last run ended with an error; its text is for ontology owners. */
+      failed?: boolean;
       lastError?: string;
       stats?: Record<string, unknown>;
     }>;
@@ -781,6 +783,8 @@ export interface OpsStatus {
       objectType: string;
       cursorTs?: string;
       lastRunAt?: string;
+      /** The last run ended with an error; its text is for ontology owners. */
+      failed?: boolean;
       lastError?: string;
       mappingHash?: string;
     }>;
@@ -861,6 +865,9 @@ export interface LogicExecuteResult {
   provider: string;
   model: string;
   promptVersion?: string;
+  temperature?: number;
+  /** The model takes no temperature: the configured one had no effect. */
+  temperatureUnused?: boolean;
   output: unknown;
   toolTrace?: LogicToolTrace[];
   inputTokens: number;
@@ -885,6 +892,7 @@ export interface EvalCaseResult {
   toolTrace?: LogicToolTrace[];
   failures?: string[];
   rubricDetails?: Array<{ name: string; passed: boolean; weight: number; reason?: string }>;
+  temperatureUnused?: boolean;
 }
 
 export interface EvalSuite {
@@ -1340,6 +1348,8 @@ export interface WritebackSinkStatus {
   deliveredCount: number;
   failedCount: number;
   pendingDlq: number;
+  /** The last delivery ended with an error; its text is for ontology owners. */
+  failing?: boolean;
   lastError?: string;
   startedAt?: string;
   updatedAt?: string;
@@ -1713,7 +1723,8 @@ export interface PromptVersion {
   systemPrompt?: string;
   promptTemplate: string;
   model?: string;
-  temperature: number;
+  /** Empty: the temperature of the function. */
+  temperature?: number;
   isActive: boolean;
   evalSummary?: Record<string, unknown>;
   createdBy?: string;
@@ -1751,6 +1762,7 @@ export interface PromptABCompareResult {
     totalTokens: number;
     totalCostCny: number;
     durationMs: number;
+    results?: EvalCaseResult[];
   };
   runB?: {
     id: string;
@@ -1761,6 +1773,7 @@ export interface PromptABCompareResult {
     totalTokens: number;
     totalCostCny: number;
     durationMs: number;
+    results?: EvalCaseResult[];
   };
   passRateDelta: number;
   avgScoreDelta: number;

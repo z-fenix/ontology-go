@@ -54,7 +54,7 @@ type PromptVersion struct {
 	SystemPrompt   string         `json:"systemPrompt,omitempty"`
 	PromptTemplate string         `json:"promptTemplate"`
 	Model          string         `json:"model,omitempty"`
-	Temperature    float64        `json:"temperature"`
+	Temperature    *float64       `json:"temperature,omitempty"` // nil: that of the function
 	IsActive       bool           `json:"isActive"`
 	EvalSummary    map[string]any `json:"evalSummary,omitempty"`
 	CreatedBy      string         `json:"createdBy,omitempty"`
@@ -899,6 +899,7 @@ func (rt *Runtime) ComparePromptVersions(ctx context.Context, caller Caller, sui
 		PromptVersion:          verA.VersionTag,
 		SystemPromptOverride:   verA.SystemPrompt,
 		PromptTemplateOverride: verA.PromptTemplate,
+		Temperature:            verA.Temperature,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("eval prompt A (%s): %w", verA.VersionTag, err)
@@ -909,6 +910,7 @@ func (rt *Runtime) ComparePromptVersions(ctx context.Context, caller Caller, sui
 		PromptVersion:          verB.VersionTag,
 		SystemPromptOverride:   verB.SystemPrompt,
 		PromptTemplateOverride: verB.PromptTemplate,
+		Temperature:            verB.Temperature,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("eval prompt B (%s): %w", verB.VersionTag, err)

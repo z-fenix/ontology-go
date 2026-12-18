@@ -1,4 +1,4 @@
-package automate
+package tenant
 
 import (
 	"context"
@@ -8,8 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/acme/ontology/internal/tenant"
 )
 
 // Scope is an ontology as one organization sees it: its own, or one that is shared with everybody.
@@ -18,24 +16,37 @@ type Scope struct {
 	Ontology string
 }
 
+// Context returns ctx for work of the scope. The default organization is what an unmarked context means.
+func (sc Scope) Context(ctx context.Context) context.Context {
+	if sc.Org == DefaultOrgID {
+		return ctx
+	}
+	return WithOrg(ctx, sc.Org)
+}
+
+// Organizations returns the default organization, followed by every other active one.
+func Organizations(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {
+	rows, err := pool.Query(ctx, `SELECT id FROM iam.organization WHERE status = 'ACTIVE' AND id <> $1 ORDER BY id`, DefaultOrgID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.AppendRows([]string{DefaultOrgID}, rows, pgx.RowTo[string])
+}
+
 // Scopes returns where background work is due: every ontology of names for the default organization, and for
 // every other active organization those of names that it has an active version of. Together with an error it
 // returns the scopes found so far, the default organization's at least.
 func Scopes(ctx context.Context, pool *pgxpool.Pool, names []string) ([]Scope, error) {
 	var out []Scope
 	for _, name := range names {
-		out = append(out, Scope{Org: tenant.DefaultOrgID, Ontology: name})
+		out = append(out, Scope{Org: DefaultOrgID, Ontology: name})
 	}
-	rows, err := pool.Query(ctx, `SELECT id FROM iam.organization WHERE status = 'ACTIVE' AND id <> $1 ORDER BY id`, tenant.DefaultOrgID)
+	orgs, err := Organizations(ctx, pool)
 	if err != nil {
 		return out, err
 	}
-	orgs, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return out, err
-	}
-	for _, org := range orgs {
-		err := tenant.WithReadTx(tenant.WithOrg(ctx, org), pool, func(tx pgx.Tx) error {
+	for _, org := range orgs[1:] {
+		err := WithReadTx(WithOrg(ctx, org), pool, func(tx pgx.Tx) error {
 			rows, err := tx.Query(ctx, `
 SELECT DISTINCT api_name FROM oms.ontology
 WHERE (org_id = $1 OR shared) AND active_version IS NOT NULL AND api_name = ANY($2) ORDER BY api_name`, org, names)
@@ -69,7 +80,7 @@ func RunScopes(ctx context.Context, interval time.Duration, list func(context.Co
 	for {
 		scopes, err := list(ctx)
 		if err != nil && ctx.Err() == nil {
-			slog.WarnContext(ctx, "automate: cannot list organizations; the running ones go on", "err", err)
+			slog.WarnContext(ctx, "tenant: cannot list organizations; the running ones go on", "err", err)
 		}
 		wanted := map[Scope]bool{}
 		for _, sc := range scopes {
@@ -77,16 +88,13 @@ func RunScopes(ctx context.Context, interval time.Duration, list func(context.Co
 			if running[sc] != nil {
 				continue
 			}
-			sctx := ctx
-			if sc.Org != tenant.DefaultOrgID { // the default organization is what an unmarked context means
-				sctx = tenant.WithOrg(ctx, sc.Org)
-			}
+			sctx := sc.Context(ctx)
 			sctx, running[sc] = context.WithCancel(sctx)
 			wg.Go(func() { work(sctx, sc) })
 		}
 		for sc, stop := range running {
 			if err == nil && !wanted[sc] {
-				slog.InfoContext(ctx, "automate: background work ends", "org", sc.Org, "ontology", sc.Ontology)
+				slog.InfoContext(ctx, "tenant: background work ends", "org", sc.Org, "ontology", sc.Ontology)
 				stop()
 				delete(running, sc)
 			}

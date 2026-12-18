@@ -191,6 +191,14 @@ func (h *Handler) listPipelineDAGRuns(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	if !h.isOwner(r) { // error texts and the reasons of rejected rows quote values, like the quarantine list
+		for i := range runs {
+			runs[i].ErrorMessage = ""
+			for j := range runs[i].QualityReport.Rules {
+				runs[i].QualityReport.Rules[j].SampleReasons = nil
+			}
+		}
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"runs": runs})
 }
 

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/acme/ontology/internal/action"
+	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
@@ -210,5 +211,64 @@ func TestIntegrationMissedScheduleChecksAreMadeUp(t *testing.T) {
 	})
 	if len(windows) != 3 || !windows[1][0].Equal(windows[0][0]) || !windows[2][0].Equal(windows[1][1]) {
 		t.Fatalf("windows = %v", windows)
+	}
+}
+
+// An automation whose action needs approval opens a request, once per change, and says so in its runs. After the
+// approval the action takes effect in the name of the automation.
+func TestIntegrationActionsThatNeedApproval(t *testing.T) {
+	f := setup(t)
+	f.exec(t, `TRUNCATE edits.approval_decision, edits.approval_request CASCADE`)
+	f.aircraft(t, "B-1", "ACTIVE")
+	at := *f.ont.ActionTypes["groundAircraft"]
+	at.Approval = &spec.ActionApproval{Stages: []spec.ApprovalStage{{Name: "sign_off", Mode: "ANY", RequiredApprovals: 1, ApproverGroups: []string{"safety"}}}}
+	at.Function, at.Rules = nil, []spec.Rule{{Kind: spec.RuleModify, Object: "{{aircraft}}", Set: map[string]string{"status": "GROUNDED"}}}
+	f.ont.ActionTypes["groundAircraft"] = &at
+	f.ont.Automations["groundedFollowUp"].Trigger.Event.Condition = `object.status == "ACTIVE"`
+	engine := &action.Engine{Ontologies: staticOntology{f.ont}, Objects: f.store, Authz: authz.AllowAll{}, Functions: action.NewFunctionRegistry(),
+		Committer: action.NewPGCommitter(f.pool, f.store), Approvals: &action.PGApprovalStore{DB: f.pool}}
+	crash := true
+	p := f.poller(applierFunc(func(req action.ApplyRequest) (*action.ApplyResult, error) {
+		res, err := engine.Apply(f.ctx, req)
+		if crash && err == nil { // the request is there, but its outcome never reaches the automation
+			return nil, apperr.New(http.StatusServiceUnavailable, "AUTHZ_UNAVAILABLE", "connection lost")
+		}
+		return res, err
+	}))
+	f.poll(t, p)
+	f.emit(t, "Aircraft", "B-1", "MODIFY")
+	if _, err := p.pollOnce(f.ctx, 10); err == nil {
+		t.Error("the poll must report that a change waits")
+	}
+	crash = false
+	f.poll(t, p)
+	f.poll(t, p)
+
+	if t.Failed() {
+		t.Fatalf("runs = %+v", f.runs(t))
+	}
+	requests, err := engine.Approvals.List(f.ctx, f.ont.APIName, "", "", 10)
+	if err != nil || len(requests) != 1 || requests[0].Actor.ID != "automate:groundedFollowUp" || requests[0].CausalDepth != 1 {
+		t.Fatalf("requests = %+v, %v, want one of the automation", requests, err)
+	}
+	if runs := f.runs(t); len(runs) != 1 || runs[0].Status != "PENDING_APPROVAL" || runs[0].Error != "" {
+		t.Errorf("runs = %+v, want one that waits for approval", runs)
+	}
+	history, err := ListRunHistory(f.ctx, f.pool, f.ont.APIName, "", 10)
+	if err != nil || len(history) != 1 || history[0].Status != "PENDING_APPROVAL" || !strings.Contains(history[0].Summary, requests[0].ID) {
+		t.Errorf("history = %+v, %v, want the approval request named", history, err)
+	}
+	if dead, err := ListDeadLetters(f.ctx, f.pool, f.ont.APIName, "", 10); err != nil || len(dead) != 0 {
+		t.Errorf("dead letters = %+v, %v", dead, err)
+	}
+
+	lead := action.Actor{ID: "eve", OrgID: "default", Kind: action.ActorUser, Groups: []string{"safety"}}
+	res, err := engine.DecideApproval(f.ctx, f.ont.APIName, requests[0].ID, lead, "APPROVE", "")
+	if err != nil || res.Request.Status != action.ApprovalApplied {
+		t.Fatalf("approve: %+v, %v", res, err)
+	}
+	o, err := f.store.Get(f.ctx, f.ont, objstore.ObjectRef{Type: "Aircraft", PK: "B-1"})
+	if err != nil || o.Props["status"] != "GROUNDED" {
+		t.Errorf("aircraft = %+v, %v", o, err)
 	}
 }

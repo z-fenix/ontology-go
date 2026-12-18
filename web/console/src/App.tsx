@@ -20,7 +20,7 @@ import { PlatformOverviewView } from "./modules/PlatformOverviewView";
 import { QuiverAnalysisView } from "./modules/QuiverAnalysisView";
 import { VertexScenarioView } from "./modules/VertexScenarioView";
 import { WorkshopAppsView } from "./modules/WorkshopAppsView";
-import { demoQuickLogin, ensureValidSession, impersonateSession, logoutSSO, OIDC_CLIENT_ID, startPKCELogin } from "./oidc";
+import { demoQuickLogin, ensureValidSession, impersonateSession, logoutSSO, OIDC_CLIENT_ID, onSessionEnded, startPKCELogin } from "./oidc";
 import type { CompiledOntology, ObjectView, OntologySummary, ScenarioMeta } from "./types";
 
 
@@ -79,6 +79,15 @@ export function App() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(
+    () =>
+      onSessionEnded(() => {
+        setAuthErr(t("auth.sessionEnded"));
+        setSession((prev) => ({ ...prev, token: "" }));
+      }),
+    [t],
+  );
 
   const [ontologies, setOntologies] = useState<OntologySummary[]>([]);
   const [compiled, setCompiled] = useState<CompiledOntology | null>(null);

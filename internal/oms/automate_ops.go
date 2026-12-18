@@ -202,16 +202,24 @@ func (h *Handler) replayAutomationDLQ(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var actionOut struct {
-		ActionRID string `json:"actionRid"`
+		ActionRID  string `json:"actionRid"`
+		Status     string `json:"status"`
+		ApprovalID string `json:"approvalId"`
 	}
 	_ = json.Unmarshal(rawResp, &actionOut)
+	status, summary := "SUCCEEDED", "DLQ replay succeeded"
+	out := map[string]any{"replayed": true, "actionRid": actionOut.ActionRID}
+	if actionOut.Status == "PENDING_APPROVAL" { // nothing has changed yet
+		status, summary = actionOut.Status, "DLQ replay waits for approval "+actionOut.ApprovalID
+		out["status"], out["approvalId"] = actionOut.Status, actionOut.ApprovalID
+	}
 	_ = automate.UpdateDeadLetterStatus(r.Context(), pool, ont.APIName, id, "REPLAYED", "")
 	_ = automate.RecordRunHistory(r.Context(), pool, automate.RunHistoryEntry{
 		Ontology: ont.APIName, AutomationName: entry.AutomationName, TriggerKind: entry.TriggerKind,
-		Status: "SUCCEEDED", ObjectType: entry.ObjectType, PK: entry.PK, ActionType: entry.ActionType,
-		ActionRID: actionOut.ActionRID, Summary: "DLQ replay succeeded", DurationMs: durMs,
+		Status: status, ObjectType: entry.ObjectType, PK: entry.PK, ActionType: entry.ActionType,
+		ActionRID: actionOut.ActionRID, Summary: summary, DurationMs: durMs,
 	})
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"replayed": true, "actionRid": actionOut.ActionRID})
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 func (h *Handler) discardAutomationDLQ(w http.ResponseWriter, r *http.Request) {

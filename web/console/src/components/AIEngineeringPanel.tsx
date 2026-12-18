@@ -416,6 +416,15 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
                         <div className="rounded-lg border p-2.5" style={{ borderColor: "var(--border-subtle)" }}>
                           <div style={{ color: "var(--text-muted)" }}>{isEn ? "Model" : "模型"}</div>
                           <div className="font-mono-num font-semibold mt-0.5 truncate">{logicRes.result.model}</div>
+                          {logicRes.result.temperature != null && (
+                            <div className="mt-0.5" style={{ color: "var(--text-muted)" }}>
+                              {logicRes.result.temperatureUnused
+                                ? isEn
+                                  ? "This model takes no temperature; not used"
+                                  : "此模型不支持温度，未使用"
+                                : `${isEn ? "Temperature" : "温度"} ${logicRes.result.temperature}`}
+                            </div>
+                          )}
                         </div>
                         <div className="rounded-lg border p-2.5" style={{ borderColor: "var(--border-subtle)" }}>
                           <div style={{ color: "var(--text-muted)" }}>{isEn ? "Tokens" : "Token 消耗"}</div>
@@ -589,6 +598,9 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
                                 <Badge tone={cr.passed ? "green" : "red"}>{cr.passed ? "PASS" : "FAIL"}</Badge>
                                 <span className="font-mono-num font-semibold">{cr.caseId}</span>
                                 {cr.description && <span style={{ color: "var(--text-muted)" }}>— {cr.description}</span>}
+                                {cr.temperatureUnused && (
+                                  <Badge tone="amber">{isEn ? "Temperature not used by this model" : "此模型不支持温度，未使用"}</Badge>
+                                )}
                               </div>
                               <span className="font-mono-num">
                                 score={cr.score.toFixed(2)} · {cr.latencyMs}ms · {cr.inputTokens + cr.outputTokens} tok

@@ -77,7 +77,7 @@ func (l launcher) launch(ctx context.Context, ont *spec.CompiledOntology, at *sp
 			return l.skip(ctx, ont, at, o, "an earlier attempt at this run already invoked the action")
 		}
 		done := outcomeOf(at, o.trigger, res, err)
-		out.ActionRID, out.Status, out.Error = done.ActionRID, done.Status, done.Error
+		out.ActionRID, out.ApprovalID, out.Status, out.Error = done.ActionRID, done.ApprovalID, done.Status, done.Error
 		if out.Status == "FAILED" {
 			dead = &DeadLetterEntry{
 				Ontology: ont.APIName, AutomationName: at.APIName, TriggerKind: o.triggerKind,
@@ -91,8 +91,12 @@ func (l launcher) launch(ctx context.Context, ont *spec.CompiledOntology, at *sp
 		ObjectType: o.objectType, PK: o.pk, ActionType: actionType, ActionRID: out.ActionRID, Summary: o.trigger,
 		ErrorMessage: out.Error, CausalDepth: o.causalDepth, DurationMs: int(time.Since(started).Milliseconds()),
 	}
-	if out.Status == "FAILED" {
+	switch out.Status {
+	case "FAILED":
 		history.Status = "FAILED"
+	case "PENDING_APPROVAL":
+		history.Status = "PENDING_APPROVAL"
+		history.Summary += "; approval request " + out.ApprovalID
 	}
 	return l.store.recordOutcome(ctx, out, history, dead)
 }

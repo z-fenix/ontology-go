@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/outbox"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -81,22 +83,22 @@ type FGASync struct {
 var ErrNoAuthz = errors.New("object type has no authz block")
 
 func (s *FGASync) stored(ctx context.Context, ontology, typ string, pks []string) (map[string][]Tuple, error) {
-	rows, err := s.DB.Query(ctx, `SELECT object_pk, fga_user, relation, fga_object FROM authz.derived_tuple
-WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND object_pk = ANY($4::text[])`, tenant.OrgFrom(ctx), ontology, typ, pks)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	out := map[string][]Tuple{}
-	for rows.Next() {
+	err := tenant.WithReadTx(ctx, s.DB, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT object_pk, fga_user, relation, fga_object FROM authz.derived_tuple
+WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND object_pk = ANY($4::text[])`, tenant.OrgFrom(ctx), ontology, typ, pks)
+		if err != nil {
+			return err
+		}
 		var pk string
 		var t Tuple
-		if err := rows.Scan(&pk, &t.User, &t.Relation, &t.Object); err != nil {
-			return nil, err
-		}
-		out[pk] = append(out[pk], t)
-	}
-	return out, rows.Err()
+		_, err = pgx.ForEachRow(rows, []any{&pk, &t.User, &t.Relation, &t.Object}, func() error {
+			out[pk] = append(out[pk], t)
+			return nil
+		})
+		return err
+	})
+	return out, err
 }
 
 // SyncObjects reconciles the tuples of the given objects. Objects that no longer exist (or are
@@ -142,10 +144,7 @@ func (s *FGASync) SyncObjects(ctx context.Context, ont *spec.CompiledOntology, t
 		return 0, 0, err
 	}
 	orgID := tenant.OrgFrom(ctx)
-	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
-		if aerr := tenant.ApplyTx(ctx, tx); aerr != nil {
-			return aerr
-		}
+	err = tenant.WithTx(ctx, s.DB, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `DELETE FROM authz.derived_tuple WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND object_pk = ANY($4::text[])`, orgID, ont.APIName, typ, pks); err != nil {
 			return err
 		}
@@ -188,11 +187,15 @@ func (s *FGASync) FullSync(ctx context.Context, ont *spec.CompiledOntology, typ 
 ) all_pks WHERE pk > $4 ORDER BY pk LIMIT %d`, pgx.Identifier{schema, name}.Sanitize(), batch)
 	after := ""
 	for {
-		rows, err := s.DB.Query(ctx, q, orgID, ont.APIName, typ, after)
-		if err != nil {
-			return writes, deletes, err
-		}
-		pks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		var pks []string
+		err := tenant.WithReadTx(ctx, s.DB, func(tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, q, orgID, ont.APIName, typ, after)
+			if err != nil {
+				return err
+			}
+			pks, err = pgx.CollectRows(rows, pgx.RowTo[string])
+			return err
+		})
 		if err != nil {
 			return writes, deletes, err
 		}
@@ -211,49 +214,44 @@ func (s *FGASync) FullSync(ctx context.Context, ont *spec.CompiledOntology, typ 
 	}
 }
 
-// ProcessOutbox reconciles objects named by new ObjectEdited outbox events (written by the
-// action service). Progress is stored in authz.sync_cursor under name.
+// ProcessOutbox reconciles objects named by new ObjectEdited outbox events, up to limit of them, and returns how many
+// it read. Progress is stored in authz.sync_cursor under name. It reads nothing while a transaction that writes
+// changes is still open: such a change has a number already, and moving past it would lose it.
 func (s *FGASync) ProcessOutbox(ctx context.Context, ont *spec.CompiledOntology, name string, limit int) (int, error) {
 	if limit <= 0 {
 		limit = 1000
 	}
 	orgID := tenant.OrgFrom(ctx)
-	var last int64
-	err := s.DB.QueryRow(ctx, `SELECT last_id FROM authz.sync_cursor WHERE org_id = $1 AND name = $2`, orgID, name).Scan(&last)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	const due = `org_id = $1 AND (ontology = $2 OR ontology = '') AND event_type = 'ObjectEdited'`
+	var last, tail int64
+	if err := tenant.WithReadTx(ctx, s.DB, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT COALESCE((SELECT last_id FROM authz.sync_cursor WHERE org_id = $1 AND name = $3), 0),
+  COALESCE((SELECT max(id) FROM edits.outbox WHERE `+due+`), 0)`, orgID, ont.APIName, name).Scan(&last, &tail)
+	}); err != nil || tail <= last {
 		return 0, err
 	}
-	rows, err := s.DB.Query(ctx, `SELECT id, aggregate, aggregate_id FROM edits.outbox
-WHERE org_id = $1 AND id > $2 AND (ontology = $3 OR ontology = '') AND event_type = 'ObjectEdited' ORDER BY id LIMIT $4`, orgID, last, ont.APIName, limit)
-	if err != nil {
+	if settled, err := outbox.WaitForWriters(ctx, s.DB, 0); err != nil || !settled {
 		return 0, err
 	}
 	byType := map[string][]string{}
-	seen := map[string]bool{}
-	maxID := last
 	n := 0
-	for rows.Next() {
-		var id int64
+	if err := tenant.WithReadTx(ctx, s.DB, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id, aggregate, aggregate_id FROM edits.outbox
+WHERE `+due+` AND id > $3 AND id <= $4 ORDER BY id LIMIT $5`, orgID, ont.APIName, last, tail, limit)
+		if err != nil {
+			return err
+		}
 		var typ, pk string
-		if err := rows.Scan(&id, &typ, &pk); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		n++
-		if id > maxID {
-			maxID = id
-		}
-		if k := typ + "\x00" + pk; !seen[k] {
-			seen[k] = true
-			byType[typ] = append(byType[typ], pk)
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+		_, err = pgx.ForEachRow(rows, []any{&last, &typ, &pk}, func() error {
+			n++
+			if !slices.Contains(byType[typ], pk) {
+				byType[typ] = append(byType[typ], pk)
+			}
+			return nil
+		})
+		return err
+	}); err != nil || n == 0 {
 		return 0, err
-	}
-	if n == 0 {
-		return 0, nil
 	}
 	for _, typ := range sortedKeys(byType) {
 		ot := ont.ObjectTypes[typ]
@@ -264,9 +262,11 @@ WHERE org_id = $1 AND id > $2 AND (ontology = $3 OR ontology = '') AND event_typ
 			return 0, fmt.Errorf("sync %s: %w", typ, err) // cursor not advanced: retried next round
 		}
 	}
-	_, err = s.DB.Exec(ctx, `INSERT INTO authz.sync_cursor (org_id, name, last_id) VALUES ($1, $2, $3)
-ON CONFLICT (name) DO UPDATE SET org_id = EXCLUDED.org_id, last_id = EXCLUDED.last_id, updated_at = now()`, orgID, name, maxID)
-	return n, err
+	return n, tenant.WithTx(ctx, s.DB, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO authz.sync_cursor (org_id, name, last_id) VALUES ($1, $2, $3)
+ON CONFLICT (org_id, name) DO UPDATE SET last_id = EXCLUDED.last_id, updated_at = now()`, orgID, name, last)
+		return err
+	})
 }
 
 // Run processes the outbox continuously and does a full sync every fullInterval (which also

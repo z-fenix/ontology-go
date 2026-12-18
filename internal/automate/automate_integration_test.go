@@ -25,7 +25,8 @@ import (
 
 type staticOntology struct{ o *spec.CompiledOntology }
 
-func (s staticOntology) Active(context.Context) (*spec.CompiledOntology, error) { return s.o, nil }
+func (s staticOntology) Active(context.Context) (*spec.CompiledOntology, error)     { return s.o, nil }
+func (s staticOntology) Get(context.Context, int64) (*spec.CompiledOntology, error) { return s.o, nil }
 
 // recordingApplier stands in for action.Engine: it records each request and returns status.
 type recordingApplier struct {

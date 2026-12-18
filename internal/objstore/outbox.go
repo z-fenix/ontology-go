@@ -36,31 +36,54 @@ const OutboxNotifyChannel = "onto_outbox"
 
 // EmitObjectEdited inserts a unified ObjectEdited row into edits.outbox inside tx and fires a
 // lightweight transactional pg_notify so Live ObjectSet SSE subscribers wake immediately on commit.
+// From here until tx ends, consumers of the outbox wait for it; a transaction that goes on for long uses
+// HoldObjectEdited instead.
 func EmitObjectEdited(ctx context.Context, tx DB, objectType, pk string, p ObjectEditedPayload) error {
-	orgID := p.OrgID
-	if orgID == "" {
-		orgID = tenant.OrgFrom(ctx)
-		p.OrgID = orgID
-	}
-	raw, err := json.Marshal(p)
+	orgID, raw, err := encodeObjectEdited(ctx, &p)
 	if err != nil {
 		return err
 	}
-	var seq int64
-	if err := tx.QueryRow(ctx, `INSERT INTO edits.outbox (org_id, ontology, aggregate, aggregate_id, event_type, payload)
-VALUES ($1, $2, $3, $4, 'ObjectEdited', $5) RETURNING id`, orgID, p.Ontology, objectType, pk, raw).Scan(&seq); err != nil {
+	_, err = tx.Exec(ctx, `WITH e AS (
+  INSERT INTO edits.outbox (org_id, ontology, aggregate, aggregate_id, event_type, payload)
+  VALUES ($1, $2, $3, $4, 'ObjectEdited', $5) RETURNING *
+)`+notifyOutbox, orgID, p.Ontology, objectType, pk, raw)
+	return err
+}
+
+// notifyOutbox announces the new outbox rows e.
+const notifyOutbox = `
+SELECT pg_notify('` + OutboxNotifyChannel + `', jsonb_build_object('seq', id, 'orgId', org_id, 'ontology', ontology,
+  'objectType', aggregate, 'pk', aggregate_id, 'op', payload->>'op')::text) FROM e`
+
+// HoldObjectEdited keeps an ObjectEdited event back until ReleaseHeldEvents is called in the same transaction, so
+// that consumers of the outbox do not have to wait for a long transaction.
+func HoldObjectEdited(ctx context.Context, tx DB, objectType, pk string, p ObjectEditedPayload) error {
+	orgID, raw, err := encodeObjectEdited(ctx, &p)
+	if err != nil {
 		return err
 	}
-	notif, _ := json.Marshal(map[string]any{
-		"seq":        seq,
-		"orgId":      orgID,
-		"ontology":   p.Ontology,
-		"objectType": objectType,
-		"pk":         pk,
-		"op":         p.Op,
-	})
-	_, _ = tx.Exec(ctx, `SELECT pg_notify($1, $2)`, OutboxNotifyChannel, string(notif))
-	return nil
+	_, err = tx.Exec(ctx, `INSERT INTO edits.held_event (org_id, ontology, aggregate, aggregate_id, payload) VALUES ($1, $2, $3, $4, $5)`,
+		orgID, p.Ontology, objectType, pk, raw)
+	return err
+}
+
+// ReleaseHeldEvents writes the events held in tx to the outbox, in the order they were held. Call it last.
+func ReleaseHeldEvents(ctx context.Context, tx DB) error {
+	_, err := tx.Exec(ctx, `WITH held AS (
+  DELETE FROM edits.held_event RETURNING *
+), e AS (
+  INSERT INTO edits.outbox (org_id, ontology, aggregate, aggregate_id, event_type, payload)
+  SELECT org_id, ontology, aggregate, aggregate_id, 'ObjectEdited', payload FROM held ORDER BY id RETURNING *
+)`+notifyOutbox)
+	return err
+}
+
+func encodeObjectEdited(ctx context.Context, p *ObjectEditedPayload) (orgID string, raw []byte, err error) {
+	if p.OrgID == "" {
+		p.OrgID = tenant.OrgFrom(ctx)
+	}
+	raw, err = json.Marshal(p)
+	return p.OrgID, raw, err
 }
 
 // ChangedFields returns the sorted property names whose values differ between before and changes.

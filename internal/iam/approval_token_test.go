@@ -30,6 +30,7 @@ func TestApprovedRequestsGetATokenOfTheirRequester(t *testing.T) {
 	svc.Approvals = fakeApproved{
 		"default/action/fresh":    {Ontology: "sales", Requester: "bob", DecidedBy: "alice", DecidedAt: now},
 		"default/agent/fresh":     {Ontology: "sales", Requester: "bob", DecidedBy: "alice", DecidedAt: now},
+		"default/workflow/fresh":  {Ontology: "sales", Requester: "bob", DecidedBy: "alice", DecidedAt: now},
 		"default/action/by-agent": {Ontology: "mro", Requester: "bob", Agent: "agent:ontology-agent-delegator", DecidedBy: "alice", DecidedAt: now},
 		"default/action/ungrant":  {Ontology: "sales", Requester: "bob", Agent: "agent:ontology-agent-delegator", DecidedBy: "alice", DecidedAt: now},
 		"default/action/old":      {Ontology: "sales", Requester: "bob", DecidedBy: "alice", DecidedAt: now.Add(-time.Hour)},
@@ -51,6 +52,7 @@ func TestApprovedRequestsGetATokenOfTheirRequester(t *testing.T) {
 	}{
 		{"action", "fresh", "sales", "", []string{"ontology:read"}},
 		{"agent", "fresh", "sales", "", []string{"ontology:read", "ontology:write"}},
+		{"workflow", "fresh", "sales", "", []string{"ontology:read", "ontology:write"}},
 		{"action", "by-agent", "mro", "agent:ontology-agent-delegator", []string{"ontology:read"}},
 	} {
 		got := ask(testServiceToken, "default", tc.kind, tc.id)
@@ -107,7 +109,7 @@ func TestApprovedRequestsGetATokenOfTheirRequester(t *testing.T) {
 	for _, l := range logs {
 		results[l.Outcome]++
 	}
-	if err != nil || results["SUCCESS"] != 3 || results["DENIED"] != 5 {
-		t.Errorf("audit log: %v, %v, want 3 issued and 5 refused tokens", results, err)
+	if err != nil || results["SUCCESS"] != 4 || results["DENIED"] != 5 {
+		t.Errorf("audit log: %v, %v, want 4 issued and 5 refused tokens", results, err)
 	}
 }

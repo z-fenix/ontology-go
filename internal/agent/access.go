@@ -10,8 +10,13 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/omsclient"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // defaultAdminGroups administer the agent service when RuntimeConfig.AdminGroups is empty.
@@ -228,6 +233,70 @@ func openedApproval(out map[string]any) string {
 // ---------- Workflow runs ----------
 
 func workflowCallerKey(runID string) string { return "workflow:" + runID }
+
+// starter is who the steps of the run act as: the person who started it, or the agent that did so for them.
+func (run *WorkflowRun) starter(ctx context.Context) Caller {
+	c := Caller{ID: run.TriggeredBy, OrgID: tenant.OrgFrom(ctx)}
+	if run.StartedVia != "" {
+		c.ID, c.Kind, c.OnBehalfOf = run.StartedVia, auth.KindAgent, run.TriggeredBy
+	}
+	return c
+}
+
+// runIdentity is who a workflow run acts as while it advances.
+type runIdentity struct {
+	mu     sync.Mutex
+	caller Caller
+	// renew obtains new credentials. It is nil while whoever the run acts as drives it with a request of their own.
+	renew func(context.Context) (string, error)
+}
+
+// known returns the identity as it is.
+func (id *runIdentity) known() Caller {
+	id.mu.Lock()
+	defer id.mu.Unlock()
+	return id.caller
+}
+
+// current returns the identity with credentials that are still good for a while.
+func (id *runIdentity) current(ctx context.Context) (Caller, error) {
+	id.mu.Lock()
+	defer id.mu.Unlock()
+	if id.renew == nil || auth.Outlives(id.caller.RawAuthHeader, time.Minute) {
+		return id.caller, nil
+	}
+	header, err := id.renew(ctx)
+	if err == nil && header != "" {
+		id.caller.RawAuthHeader = header
+	}
+	return id.caller, err
+}
+
+// nodeCaller returns who a step acts as. A step that calls other services fails if it would need the starter's
+// credentials and they have run out: the starter can then retry it, which brings new ones.
+func (rt *Runtime) nodeCaller(ctx context.Context, who *runIdentity, def *WorkflowDef, run *WorkflowRun, node WorkflowNode) (Caller, error) {
+	if node.Kind != WFNodeActionExec && !(node.Kind == WFNodeLogicFn && run.ProviderMode != ProviderModeReplay && rt.logicReads(ctx, def.Ontology, node.Config.LogicFunction)) {
+		return who.known(), nil
+	}
+	c, err := who.current(ctx)
+	if err != nil {
+		return c, fmt.Errorf("REQUESTER_NEEDED: %s, who started the run, has to sign in and retry this step: %w", run.TriggeredBy, err)
+	}
+	return c, nil
+}
+
+// logicReads reports whether a logic function may read data as its caller.
+func (rt *Runtime) logicReads(ctx context.Context, ontology, function string) bool {
+	if rt.Ontologies == nil {
+		return false
+	}
+	ont, err := rt.Ontologies.Active(omsclient.WithOntology(ctx, ontology))
+	if err != nil {
+		return false // executing the function reports it
+	}
+	ft := ont.FunctionTypes[strings.TrimSpace(function)]
+	return ft != nil && ft.LLM != nil && (len(ft.LLM.AllowedTools) > 0 || ft.LLM.Prompt.ContextMaxHops > 0)
+}
 
 // workflowDigest identifies the steps of a workflow, so that an approval only covers what the approver saw.
 func workflowDigest(def *WorkflowDef) string {

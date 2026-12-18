@@ -103,6 +103,8 @@ type EvalCaseResult struct {
 	ToolTrace     []LogicToolTrace `json:"toolTrace,omitempty"`
 	Failures      []string         `json:"failures,omitempty"`
 	RubricDetails []RubricDetail   `json:"rubricDetails,omitempty"`
+	// TemperatureUnused is set when the model takes no temperature, so that the one configured had no effect.
+	TemperatureUnused bool `json:"temperatureUnused,omitempty"`
 }
 
 // EvalRun summarizes one full execution of an EvalSuite.
@@ -136,6 +138,7 @@ type EvalRunOptions struct {
 	PromptVersion          string
 	SystemPromptOverride   string
 	PromptTemplateOverride string
+	Temperature            *float64 // nil: that of the prompt version or function
 }
 
 // EvalStore persists EvalSuites and historical EvalRuns.
@@ -265,6 +268,7 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 			PromptVersion:          promptVer,
 			SystemPromptOverride:   opts.SystemPromptOverride,
 			PromptTemplateOverride: opts.PromptTemplateOverride,
+			Temperature:            opts.Temperature,
 			ReplayFixture:          tc.ReplayFixture,
 			SourceKind:             UsageSourceEval,
 		})
@@ -287,6 +291,7 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 		cr.ProviderMode = res.ProviderMode
 		cr.Output = res.Output
 		cr.ToolTrace = res.ToolTrace
+		cr.TemperatureUnused = res.TemperatureUnused
 		latencies = append(latencies, res.LatencyMS)
 		run.TotalTokens += res.InputTokens + res.OutputTokens
 		run.TotalCostCNY += res.CostCNY

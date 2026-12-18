@@ -52,6 +52,7 @@ function statusTone(st: string): BadgeTone {
       return "green";
     case "DRIFT_DETECTED":
     case "PENDING":
+    case "PENDING_APPROVAL":
     case "DRY_RUN":
       return "amber";
     case "FAILED":
@@ -278,8 +279,8 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
                     <td><Badge tone={statusTone(r.status)} mono>{r.status}</Badge></td>
                     <td className="font-mono-num text-[12px]">+{r.rowsSynced} / -{r.rowsDeleted}</td>
                     <td className="text-[11.5px] font-mono-num">
-                      {r.errorMessage ? (
-                        <span className="text-rose-600">{r.errorMessage}</span>
+                      {r.errorMessage || r.status === "FAILED" ? (
+                        <span className="text-rose-600">{r.errorMessage || t("common.errorForOwners")}</span>
                       ) : r.schemaDrift?.detected ? (
                         <span>
                           {r.schemaDrift.missingColumns?.length ? `missing:[${r.schemaDrift.missingColumns.join(",")}] ` : ""}
@@ -347,9 +348,9 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
                       </td>
                       <td className="font-mono-num text-[11.5px]">
                         {sv.sink.webhook ? `webhook:${sv.sink.webhook}` : `${sv.sink.connector}/${sv.sink.targetTable || sv.sink.topic}`}
-                        {sv.lastError && (
+                        {(sv.lastError || sv.failing) && (
                           <div className="text-[10.5px] max-w-[260px] break-words" style={{ color: "var(--danger)" }} data-testid={`writeback-error-${sv.sink.apiName}`}>
-                            {sv.lastError}
+                            {sv.lastError || t("common.errorForOwners")}
                           </div>
                         )}
                       </td>
@@ -611,7 +612,7 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
                       <td><Badge tone="neutral" mono>{r.triggerKind}</Badge></td>
                       <td><Badge tone={statusTone(r.status)} mono>{r.status}</Badge></td>
                       <td className="text-[11.5px] max-w-[240px] truncate" title={r.errorMessage || r.summary}>
-                        {r.errorMessage || r.summary || "—"}
+                        {r.errorMessage || (r.status === "FAILED" ? t("common.errorForOwners") : r.summary) || "—"}
                       </td>
                       <td className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
                         {new Date(r.executedAt).toLocaleString()}

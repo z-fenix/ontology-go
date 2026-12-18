@@ -105,7 +105,7 @@ func TestCompileMultiSourceJoinFilterDeriveWithWatermark(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ValidateAndSortDAG failed: %v", err)
 	}
-	cs, err := CompileCTE(dag, ont, def.WatermarkValue)
+	cs, err := CompileCTE(dag, ont, Watermark{Value: def.WatermarkValue})
 	if err != nil {
 		t.Fatalf("CompileCTE failed: %v", err)
 	}

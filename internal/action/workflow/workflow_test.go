@@ -6,12 +6,15 @@ import (
 	"sync"
 	"testing"
 
+	commonpb "go.temporal.io/api/common/v1"
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 
 	"github.com/acme/ontology/internal/action"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
 )
 
@@ -25,11 +28,26 @@ type memStore struct {
 	status    string
 	code      string
 	effects   map[string]action.EffectAttempt // name|mode
+	orgs      map[string]bool                 // the organizations activities worked for
 }
 
-func (m *memStore) LoadPlan(context.Context, string) (*action.Plan, error) { return m.plan, nil }
+func (m *memStore) LoadPlan(ctx context.Context, _ string) (*action.Plan, error) {
+	m.seen(ctx)
+	return m.plan, nil
+}
 
-func (m *memStore) LoadEffects(context.Context, string) ([]action.PlannedEffect, error) {
+// seen notes the organization an activity works for.
+func (m *memStore) seen(ctx context.Context) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.orgs == nil {
+		m.orgs = map[string]bool{}
+	}
+	m.orgs[tenant.OrgFromExplicit(ctx)] = true
+}
+
+func (m *memStore) LoadEffects(ctx context.Context, _ string) ([]action.PlannedEffect, error) {
+	m.seen(ctx)
 	var out []action.PlannedEffect
 	for _, ef := range m.plan.Effects {
 		if ef.Mode == action.ModeSideEffect {
@@ -114,6 +132,12 @@ func plan(withCompensate bool) *action.Plan {
 func run(t *testing.T, store *memStore, hooks *fakeHooks) action.WritebackOutcome {
 	t.Helper()
 	var s testsuite.WorkflowTestSuite
+	s.SetContextPropagators(ContextPropagators())
+	org, err := converter.GetDefaultDataConverter().ToPayload("acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetHeader(&commonpb.Header{Fields: map[string]*commonpb.Payload{orgHeader: org}})
 	env := s.NewTestWorkflowEnvironment()
 	env.RegisterWorkflow(ActionWorkflow)
 	env.RegisterWorkflow(SideEffectsWorkflow)
@@ -128,6 +152,9 @@ func run(t *testing.T, store *memStore, hooks *fakeHooks) action.WritebackOutcom
 	var out action.WritebackOutcome
 	if err := env.GetWorkflowResult(&out); err != nil {
 		t.Fatal(err)
+	}
+	if len(store.orgs) != 1 || !store.orgs["acme"] {
+		t.Errorf("activities worked for %v, want the organization that started the workflow", store.orgs)
 	}
 	return out
 }

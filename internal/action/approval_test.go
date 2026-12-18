@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
@@ -15,12 +16,14 @@ import (
 type approvalTestCommitter struct {
 	objs *fakeObjects
 	runs map[string]*RunRecord
+	last *CommitInput
 }
 
 func (c *approvalTestCommitter) FindByIdempotency(context.Context, string, string, string) (*PriorRun, error) {
 	return nil, nil
 }
 func (c *approvalTestCommitter) Commit(_ context.Context, in *CommitInput) (*ApplyResult, error) {
+	c.last = in
 	for _, ed := range in.Edits {
 		if ed.Op == objstore.OpModify {
 			o := c.objs.objs[ed.Ref]
@@ -254,5 +257,52 @@ func TestActionApprovalRejectAndExpire(t *testing.T) {
 	ar, err := eng.GetApproval(ctx, "mro", res2.ApprovalID)
 	if err != nil || ar.Status != ApprovalExpired {
 		t.Fatalf("expected EXPIRED after stage 1 timeout, got %+v err=%v", ar, err)
+	}
+}
+
+// An automation asks for approval like a person does: once per occasion. What the approved action changes still
+// counts as caused by the automation.
+func TestAutomationsAskForApprovalOnce(t *testing.T) {
+	eng, ms, store, _ := approvalTestFixture(t)
+	ctx := t.Context()
+	at := eng.Ontologies.(fakeOnt).o.ActionTypes["updateBudget"]
+	at.Approval.Stages = at.Approval.Stages[:1]
+	eng.RequesterToken = func(context.Context, string) (string, error) {
+		t.Error("asked for a token of an automation, which has no account")
+		return "", auth.ErrRequesterRefused
+	}
+	ask := func(key, cost string) (*ApplyResult, error) {
+		return eng.Apply(ctx, ApplyRequest{ActionType: "updateBudget", Actor: AutomationActor("budgetWatch"), IdempotencyKey: key, CausalDepth: 2,
+			Parameters: map[string]any{"wo": "WO-1", "cost": cost}})
+	}
+	first, err := ask("outbox-7", "85000.00")
+	if err != nil || first.Status != StatusPendingApproval {
+		t.Fatalf("first call: %+v, %v", first, err)
+	}
+	again, err := ask("outbox-7", "85000.00")
+	if err != nil || again.Status != StatusPendingApproval || again.ApprovalID != first.ApprovalID {
+		t.Errorf("the same occasion again: %+v, %v, want request %s", again, err, first.ApprovalID)
+	}
+	if _, err := ask("outbox-7", "99000.00"); apperr.As(err).Code != "IDEMPOTENCY_KEY_REUSED" {
+		t.Errorf("the same key for something else: %v", err)
+	}
+	other, err := ask("outbox-8", "85000.00")
+	if err != nil || other.ApprovalID == first.ApprovalID {
+		t.Errorf("another occasion: %+v, %v, want a request of its own", other, err)
+	}
+	if n := len(store.reqs); n != 2 {
+		t.Errorf("%d requests, want 2", n)
+	}
+
+	res, err := eng.DecideApproval(ctx, "mro", first.ApprovalID, member("eve", "managers"), "APPROVE", "")
+	if err != nil || res.Request.Status != ApprovalApplied {
+		t.Fatalf("approve: %+v, %v", res, err)
+	}
+	if got := ms.objs[objstore.ObjectRef{Type: "WorkOrder", PK: "WO-1"}].Props["estimatedCost"]; fmt.Sprint(got) != "85000" {
+		t.Errorf("cost after the approval = %v", got)
+	}
+	in := eng.Committer.(*approvalTestCommitter).last
+	if in == nil || in.CausalDepth != 2 || in.Actor.ID != "automate:budgetWatch" {
+		t.Errorf("committed %+v, want the automation as actor and its depth", in)
 	}
 }

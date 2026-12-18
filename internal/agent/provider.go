@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -12,9 +13,11 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go"
 	aopt "github.com/anthropics/anthropic-sdk-go/option"
+	aparam "github.com/anthropics/anthropic-sdk-go/packages/param"
 	"github.com/google/uuid"
 	"github.com/openai/openai-go"
 	oopt "github.com/openai/openai-go/option"
+	oparam "github.com/openai/openai-go/packages/param"
 	"github.com/openai/openai-go/shared"
 )
 
@@ -182,33 +185,21 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ProviderRequest, onD
 		}
 	}
 
-	stream := client.Messages.NewStreaming(ctx, params)
-	defer stream.Close()
-
-	acc := anthropic.Message{}
-	for stream.Next() {
-		ev := stream.Current()
-		_ = acc.Accumulate(ev)
-		if onDelta == nil {
-			continue
-		}
-		switch variant := ev.AsAny().(type) {
-		case anthropic.ContentBlockStartEvent:
-			if variant.ContentBlock.Type == "tool_use" {
-				onDelta(ProviderDelta{Kind: "tool_use_start", ToolUseID: variant.ContentBlock.ID, ToolName: variant.ContentBlock.Name})
-			}
-		case anthropic.ContentBlockDeltaEvent:
-			switch delta := variant.Delta.AsAny().(type) {
-			case anthropic.TextDelta:
-				onDelta(ProviderDelta{Kind: "text", Text: delta.Text})
-			case anthropic.ThinkingDelta:
-				onDelta(ProviderDelta{Kind: "thinking", Text: delta.Thinking})
-			case anthropic.InputJSONDelta:
-				onDelta(ProviderDelta{Kind: "tool_use_delta", Text: delta.PartialJSON})
-			}
+	temperatureUnused := false
+	if req.Temperature != nil {
+		// Thinking rules a temperature out, and later models take none at all.
+		if thinks := params.Thinking.GetType() != nil; thinks || !takesTemperature(model) {
+			temperatureUnused = true
+		} else {
+			params.Temperature = anthropic.Float(*req.Temperature)
 		}
 	}
-	if err := stream.Err(); err != nil {
+	acc, err := streamAnthropic(ctx, &client, params, onDelta)
+	if refusesTemperature(err) && params.Temperature.Valid() {
+		temperatureUnused, params.Temperature = true, aparam.Opt[float64]{}
+		acc, err = streamAnthropic(ctx, &client, params, onDelta)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("anthropic stream: %w", err)
 	}
 	if acc.StopReason == anthropic.StopReasonRefusal {
@@ -256,7 +247,39 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ProviderRequest, onD
 			CacheReadTokens:     cacheRead,
 			CostCNY:             costCNY,
 		},
+		TemperatureUnused: temperatureUnused,
 	}, nil
+}
+
+// streamAnthropic sends one request and returns the complete message.
+func streamAnthropic(ctx context.Context, client *anthropic.Client, params anthropic.MessageNewParams, onDelta func(ProviderDelta)) (*anthropic.Message, error) {
+	stream := client.Messages.NewStreaming(ctx, params)
+	defer stream.Close()
+
+	acc := anthropic.Message{}
+	for stream.Next() {
+		ev := stream.Current()
+		_ = acc.Accumulate(ev)
+		if onDelta == nil {
+			continue
+		}
+		switch variant := ev.AsAny().(type) {
+		case anthropic.ContentBlockStartEvent:
+			if variant.ContentBlock.Type == "tool_use" {
+				onDelta(ProviderDelta{Kind: "tool_use_start", ToolUseID: variant.ContentBlock.ID, ToolName: variant.ContentBlock.Name})
+			}
+		case anthropic.ContentBlockDeltaEvent:
+			switch delta := variant.Delta.AsAny().(type) {
+			case anthropic.TextDelta:
+				onDelta(ProviderDelta{Kind: "text", Text: delta.Text})
+			case anthropic.ThinkingDelta:
+				onDelta(ProviderDelta{Kind: "thinking", Text: delta.Thinking})
+			case anthropic.InputJSONDelta:
+				onDelta(ProviderDelta{Kind: "tool_use_delta", Text: delta.PartialJSON})
+			}
+		}
+	}
+	return &acc, stream.Err()
 }
 
 // adaptiveThinkingTokens is the room left for thinking on top of the reply.
@@ -276,6 +299,28 @@ func takesThinkingBudget(model string) bool {
 		}
 	}
 	return false
+}
+
+// takesTemperature reports whether model belongs to a generation that takes a temperature. Later models refuse it.
+func takesTemperature(model string) bool {
+	m := strings.ToLower(model)
+	return takesThinkingBudget(m) || strings.Contains(m, "claude-opus-4-6") || strings.Contains(m, "claude-sonnet-4-6")
+}
+
+// refusesTemperature reports whether the provider rejected a request because of its temperature. That is how models
+// behind an OpenAI-compatible interface, whose names say little, tell that they take none.
+func refusesTemperature(err error) bool {
+	var status int
+	var body string
+	var ae *anthropic.Error
+	var oe *openai.Error
+	switch {
+	case errors.As(err, &ae):
+		status, body = ae.StatusCode, ae.RawJSON()
+	case errors.As(err, &oe):
+		status, body = oe.StatusCode, oe.RawJSON()
+	}
+	return (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) && strings.Contains(strings.ToLower(body), "temperature")
 }
 
 func endsWithToolResult(msgs []Message) bool {
@@ -438,29 +483,16 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req ProviderRequest, onDelt
 		params.MaxCompletionTokens = openai.Int(req.MaxTokens)
 	}
 
-	stream := client.Chat.Completions.NewStreaming(ctx, params)
-	defer stream.Close()
-
-	acc := openai.ChatCompletionAccumulator{}
-	for stream.Next() {
-		chunk := stream.Current()
-		acc.AddChunk(chunk)
-		if onDelta != nil && len(chunk.Choices) > 0 {
-			d := chunk.Choices[0].Delta
-			if d.Content != "" {
-				onDelta(ProviderDelta{Kind: "text", Text: d.Content})
-			}
-			for _, tc := range d.ToolCalls {
-				if tc.Function.Name != "" {
-					onDelta(ProviderDelta{Kind: "tool_use_start", ToolUseID: tc.ID, ToolName: tc.Function.Name})
-				}
-				if tc.Function.Arguments != "" {
-					onDelta(ProviderDelta{Kind: "tool_use_delta", Text: tc.Function.Arguments})
-				}
-			}
-		}
+	if req.Temperature != nil {
+		params.Temperature = openai.Float(*req.Temperature)
 	}
-	if err := stream.Err(); err != nil {
+	temperatureUnused := false
+	acc, err := streamOpenAI(ctx, &client, params, onDelta)
+	if refusesTemperature(err) && params.Temperature.Valid() {
+		temperatureUnused, params.Temperature = true, oparam.Opt[float64]{}
+		acc, err = streamOpenAI(ctx, &client, params, onDelta)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("openai stream: %w", err)
 	}
 
@@ -500,7 +532,35 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req ProviderRequest, onDelt
 			CacheReadTokens: cacheRead,
 			CostCNY:         estimateCostCNY(model, inTok, outTok, cacheRead),
 		},
+		TemperatureUnused: temperatureUnused,
 	}, nil
+}
+
+// streamOpenAI sends one request and returns the complete answer.
+func streamOpenAI(ctx context.Context, client *openai.Client, params openai.ChatCompletionNewParams, onDelta func(ProviderDelta)) (*openai.ChatCompletionAccumulator, error) {
+	stream := client.Chat.Completions.NewStreaming(ctx, params)
+	defer stream.Close()
+
+	acc := openai.ChatCompletionAccumulator{}
+	for stream.Next() {
+		chunk := stream.Current()
+		acc.AddChunk(chunk)
+		if onDelta != nil && len(chunk.Choices) > 0 {
+			d := chunk.Choices[0].Delta
+			if d.Content != "" {
+				onDelta(ProviderDelta{Kind: "text", Text: d.Content})
+			}
+			for _, tc := range d.ToolCalls {
+				if tc.Function.Name != "" {
+					onDelta(ProviderDelta{Kind: "tool_use_start", ToolUseID: tc.ID, ToolName: tc.Function.Name})
+				}
+				if tc.Function.Arguments != "" {
+					onDelta(ProviderDelta{Kind: "tool_use_delta", Text: tc.Function.Arguments})
+				}
+			}
+		}
+	}
+	return &acc, stream.Err()
 }
 
 // ---------- 3. Built-in Deterministic Ontology Planner Provider ----------

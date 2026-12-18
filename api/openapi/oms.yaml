@@ -232,6 +232,7 @@ paths:
     get:
       operationId: getOpsStatus
       summary: Read operational health snapshot across Indexer, OpenFGA, Automate, and Temporal writebacks
+      description: '`failed` tells everybody whether the last run of a source ended with an error. Error texts and object keys are for ontology owners.'
       tags:
       - operations
       responses:
@@ -1155,6 +1156,7 @@ paths:
     get:
       operationId: listPipelineRuns
       summary: List configured pipeline transforms and recent sync/schema-drift runs
+      description: Error texts are for ontology owners.
       tags:
       - pipelines
       responses:
@@ -1517,6 +1519,7 @@ paths:
     post:
       operationId: replayAutomationDLQ
       summary: Replay one failed Automation dead-letter entry
+      description: 'If the action needs an approval, the answer has `status` PENDING_APPROVAL and the `approvalId`; nothing has changed yet.'
       tags:
       - automations
       responses:
@@ -1862,6 +1865,7 @@ paths:
   /api/v1/ontologies/{ont}/health:
     get:
       summary: Get latest Data Health check results and active alerts
+      description: 'Keys of sample objects and the errors of checks that could not be carried out, both in `details`, are for ontology owners.'
       tags:
       - governance
       parameters:

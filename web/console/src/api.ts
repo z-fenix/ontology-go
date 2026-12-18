@@ -43,7 +43,7 @@ import type {
   WatchDeltaEvent,
 } from "./types";
 import { getCurrentLocale } from "./i18n";
-import { ensureValidSession, OIDC_CLIENT_ID } from "./oidc";
+import { authorizedFetch, renewedToken } from "./oidc";
 
 const OMS_URL = import.meta.env.VITE_OMS_URL || "/oms";
 const ACTION_URL = import.meta.env.VITE_ACTION_URL || "/action";
@@ -120,7 +120,7 @@ async function requestJson<T>(
   if (opts.body !== undefined) {
     headers["Content-Type"] = "application/json";
   }
-  const resp = await fetch(`${base}${path}`, {
+  const resp = await authorizedFetch(`${base}${path}`, {
     method: opts.method ?? "GET",
     headers,
     body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
@@ -695,7 +695,7 @@ export function streamAgentEvents(
   const headers = buildHeaders(cfg, false, { Accept: "text/event-stream" });
   void (async () => {
     try {
-      const resp = await fetch(`${AGENT_URL}/api/v1/agent/sessions/${enc(sessionId)}/events`, {
+      const resp = await authorizedFetch(`${AGENT_URL}/api/v1/agent/sessions/${enc(sessionId)}/events`, {
         headers,
         signal: ctrl.signal,
       });
@@ -753,7 +753,7 @@ export async function probeServiceHealth(cfg?: SessionConfig): Promise<Record<st
       try {
         const resp =
           url === GRAPHQL_URL
-            ? await fetch(url, {
+            ? await authorizedFetch(url, {
                 method: "POST",
                 headers: cfg ? buildHeaders(cfg, false, { "Content-Type": "application/json" }) : { "Content-Type": "application/json" },
                 body: JSON.stringify({ query: "{ __typename }" }),
@@ -916,7 +916,7 @@ export function watchObjectSetStream(
     if (cursor > 0) {
       headers["Last-Event-ID"] = String(cursor);
     }
-    const resp = await fetch(`${QUERY_URL}/api/v1/ontologies/${enc(cfg.ontology)}/objectSets/watch`, {
+    const resp = await authorizedFetch(`${QUERY_URL}/api/v1/ontologies/${enc(cfg.ontology)}/objectSets/watch`, {
       method: "POST",
       headers,
       body: JSON.stringify({ objectSet, lastEventId: cursor || undefined }),
@@ -975,11 +975,11 @@ export function watchObjectSetStream(
         const started = Date.now();
         const reason = await stream();
         brief = Date.now() - started < 5_000 ? brief + 1 : 0;
-        const renewed = token ? await ensureValidSession(OIDC_CLIENT_ID) : null;
+        const renewed = token ? await renewedToken(token) : "";
         if (ctrl.signal.aborted) return;
         // If a renewed token is refused at once too, another one will not help.
-        if (!renewed || renewed.accessToken === token || brief > 1) throw new Error(reason);
-        token = renewed.accessToken;
+        if (!renewed || renewed === token || brief > 1) throw new Error(reason);
+        token = renewed;
       }
     } catch (e) {
       if (!ctrl.signal.aborted) {
@@ -1012,7 +1012,7 @@ export async function executeLogicFunction(
   const extra: Record<string, string> = {};
   if (opts.providerMode) extra["X-AI-Provider-Mode"] = opts.providerMode;
   const headers = buildHeaders(cfg, true, extra);
-  const resp = await fetch(
+  const resp = await authorizedFetch(
     `${AGENT_URL}/api/v1/agent/logic/${enc(cfg.ontology)}/${enc(fnName)}/execute`,
     {
       method: "POST",
@@ -1197,7 +1197,7 @@ export async function exportBranchBlob(
   format: "patch" | "tar.gz" = "patch",
 ): Promise<{ blob: Blob; filename: string; text?: string }> {
   const headers = buildHeaders(cfg, false);
-  const resp = await fetch(
+  const resp = await authorizedFetch(
     `${OMS_URL}/api/v1/ontologies/${enc(cfg.ontology)}/branches/${enc(branch)}/export?format=${enc(format)}`,
     { headers },
   );
@@ -1235,7 +1235,7 @@ export async function exportPackageBlob(
   input: { ontology: string; packageName?: string; packageVersion?: string; description?: string },
 ): Promise<{ blob: Blob; filename: string; checksum: string; base64: string }> {
   const headers = buildHeaders(cfg, true);
-  const resp = await fetch(`${OMS_URL}/api/v1/packages/export`, {
+  const resp = await authorizedFetch(`${OMS_URL}/api/v1/packages/export`, {
     method: "POST",
     headers,
     body: JSON.stringify(input),
@@ -1466,8 +1466,17 @@ export async function listAutomationDLQ(cfg: SessionConfig, status?: string): Pr
   return res.entries ?? [];
 }
 
-export function replayAutomationDLQ(cfg: SessionConfig, id: string): Promise<{ replayed: boolean; actionRid?: string; error?: string }> {
-  return requestJson<{ replayed: boolean; actionRid?: string; error?: string }>(
+export interface AutomationReplay {
+  replayed: boolean;
+  actionRid?: string;
+  error?: string;
+  /** PENDING_APPROVAL: the action waits for the approval request and has changed nothing yet. */
+  status?: string;
+  approvalId?: string;
+}
+
+export function replayAutomationDLQ(cfg: SessionConfig, id: string): Promise<AutomationReplay> {
+  return requestJson<AutomationReplay>(
     OMS_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/automations/dlq/${enc(id)}/replay`,
     cfg,
@@ -1634,7 +1643,7 @@ export async function uploadMediaFile(
   const headers = buildHeaders(cfg, false, extra);
   delete headers["Content-Type"];
 
-  const res = await fetch(
+  const res = await authorizedFetch(
     `${QUERY_URL}/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/documents`,
     { method: "POST", headers, body: form },
   );
@@ -1682,7 +1691,7 @@ export async function fetchMediaDocumentContent(
   docId: string,
 ): Promise<{ blobUrl: string; contentType: string; text?: string }> {
   const headers = buildHeaders(cfg, false);
-  const res = await fetch(
+  const res = await authorizedFetch(
     `${QUERY_URL}/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/documents/${enc(docId)}/content`,
     { method: "GET", headers },
   );
@@ -2349,7 +2358,7 @@ export async function exportComplianceBundleZIP(
     "Content-Type": "application/json",
     "X-Justification": payload.justification,
   });
-  const res = await fetch(`${IAM_URL}/api/v1/iam/compliance/export`, {
+  const res = await authorizedFetch(`${IAM_URL}/api/v1/iam/compliance/export`, {
     method: "POST",
     headers,
     body: JSON.stringify(payload),

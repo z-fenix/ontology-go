@@ -47,6 +47,8 @@ export const zhCN = {
     switchToZh: "切换为中文 (简体中文)",
     noResults: "未找到匹配结果",
     unknownError: "请求执行失败，请稍后重试",
+    sampleObjects: "示例对象",
+    errorForOwners: "执行失败，原因仅本体管理员可见",
     ownerOnlyTitle: "仅本体管理员可见",
     ownerOnlyDescription: "查看或处理这些记录需要本体管理员权限，请联系平台管理员加入管理员用户组。",
     totalCount: "共 {{count}} 项",
@@ -108,6 +110,7 @@ export const zhCN = {
     clearance_RESTRICTED: "受限",
   },
   auth: {
+    sessionEnded: "登录已结束，请重新登录。",
     signInTitle: "Ontology 数字化平台控制台",
     signInSubtitle: "通过内置统一身份认证中心（OIDC PKCE S256）安全登录，获取动态 OpenFGA 细粒度权限与数据密级。",
     signInButton: "前往统一身份认证登录 (SSO)",

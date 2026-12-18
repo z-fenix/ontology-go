@@ -88,6 +88,19 @@ function healthTone(status?: string): BadgeTone {
   }
 }
 
+/** Sample objects and the error behind a check; the server sends them to ontology owners only. */
+function HealthDetails({ details }: { details?: Record<string, unknown> }) {
+  const { t } = useTranslation();
+  const samples = Array.isArray(details?.samplePKs) ? details.samplePKs.map(String) : [];
+  const error = typeof details?.error === "string" ? details.error : "";
+  if (!samples.length && !error) return null;
+  return (
+    <p className="mt-0.5 break-words font-mono text-[11px] text-slate-500 dark:text-slate-400">
+      {error || `${t("common.sampleObjects")}: ${samples.join(", ")}`}
+    </p>
+  );
+}
+
 export function GovernanceLineageHealthPanel({ mode, ontology, session }: GovernanceLineageHealthPanelProps) {
   const isEn = getCurrentLocale() === "en-US";
   const { t } = useTranslation();
@@ -465,6 +478,7 @@ export function GovernanceLineageHealthPanel({ mode, ontology, session }: Govern
                               <Badge tone="neutral">{chk.checkKind}</Badge>
                             </div>
                             <p className="mt-0.5 text-slate-600 dark:text-slate-300">{chk.message}</p>
+                            <HealthDetails details={chk.details} />
                           </div>
                           <Badge tone={healthTone(chk.status)}>{chk.status}</Badge>
                         </div>
@@ -494,6 +508,7 @@ export function GovernanceLineageHealthPanel({ mode, ontology, session }: Govern
                         </span>
                       </div>
                       <p className="mt-0.5 text-slate-600 dark:text-slate-300">{al.message}</p>
+                      <HealthDetails details={al.details} />
                     </div>
                     {al.status !== "RESOLVED" && (
                       <div className="flex items-center gap-1.5">

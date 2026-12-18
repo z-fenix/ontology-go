@@ -3,43 +3,22 @@
 package action
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/tenant"
+	"github.com/acme/ontology/internal/tenant/tenanttest"
 )
 
 // Services log in with a role that row-level security applies to. Looking up objects and earlier runs must name the
 // organization to the database, or everything outside the default organization stays invisible.
 func TestIntegrationRepeatedRequestsInAnotherOrganization(t *testing.T) {
 	ctx, admin, e, _ := integrationEngine(t)
-	exec := func(sql string) {
-		t.Helper()
-		if _, err := admin.Exec(ctx, sql); err != nil {
-			t.Fatalf("%v\n%s", err, sql)
-		}
-	}
-	const role = "onto_action_test"
-	drop := `DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '` + role + `') THEN
-  DROP OWNED BY ` + role + `; DROP ROLE ` + role + `; END IF; END $$`
-	exec(drop)
-	exec(`CREATE ROLE ` + role + ` LOGIN PASSWORD 'onto' NOSUPERUSER NOBYPASSRLS`)
-	t.Cleanup(func() { exec(drop) })
-	for _, schema := range []string{"obj", "edits", "oms", "obj_history"} {
-		exec(`GRANT USAGE ON SCHEMA ` + schema + ` TO ` + role)
-		exec(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA ` + schema + ` TO ` + role)
-		exec(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA ` + schema + ` TO ` + role)
-	}
-	cfg := admin.Config().Copy()
-	cfg.ConnConfig.User, cfg.ConnConfig.Password = role, "onto"
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
+	pool := tenanttest.ServicePool(t, admin, "onto_action_test", "obj", "edits", "oms", "obj_history")
 
 	ctx = tenant.WithOrg(ctx, "org_a")
 	store := objstore.New(pool)
@@ -68,5 +47,63 @@ func TestIntegrationRepeatedRequestsInAnotherOrganization(t *testing.T) {
 	}
 	if o, err := store.Get(ctx, ont, objstore.ObjectRef{Type: "WorkOrder", PK: "WO-1"}); err != nil || o.Props["status"] != "IN_PROGRESS" {
 		t.Errorf("object after the action = %+v, %v", o, err)
+	}
+}
+
+// The history of actions, the write-back of a run and the search for stuck runs reach every organization, each with
+// its own rows only.
+func TestIntegrationRunsOfAnotherOrganization(t *testing.T) {
+	ctx, admin, _, _ := integrationEngine(t)
+	if _, err := admin.Exec(ctx, `INSERT INTO iam.organization (id, name, display_name) VALUES ('org_a', 'org_a', 'A'), ('org_b', 'org_b', 'B')
+ON CONFLICT (id) DO UPDATE SET status = 'ACTIVE'`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = admin.Exec(ctx, `DELETE FROM iam.organization WHERE id IN ('org_a', 'org_b')`) })
+	pool := tenanttest.ServicePool(t, admin, "onto_action_test", "obj", "edits", "oms", "obj_history", "iam")
+	ont := loadOntology(t)
+	c := NewPGCommitter(pool, objstore.New(pool))
+	for _, org := range []string{"default", "org_a", "org_b"} {
+		if err := c.Reserve(tenant.WithOrg(ctx, org), &CommitInput{Ontology: ont, ActionRID: "ri.action." + org, ActionType: "assignLocal",
+			Actor: Actor{ID: "alice", OrgID: org, Kind: ActorUser}, Result: &ApplyResult{},
+			Effects: []PlannedEffect{{Kind: EffectNotify, Name: "tell", Mode: ModeSideEffect, NotifyTo: "ops"}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := admin.Exec(ctx, `UPDATE edits.action_run SET updated_at = now() - interval '1 hour'`); err != nil {
+		t.Fatal(err)
+	}
+	stuck, err := c.StuckRuns(ctx, time.Minute, 10)
+	if err != nil || len(stuck) != 3 || stuck[1] != (StuckRun{"ri.action.org_a", SweepWriteback, "org_a"}) {
+		t.Fatalf("stuck runs = %+v, %v, want one of each organization", stuck, err)
+	}
+
+	const rid = "ri.action.org_a"
+	inOrg := tenant.WithOrg(ctx, "org_a")
+	if p, err := c.LoadPlan(inOrg, rid); err != nil || p.Actor.OrgID != "org_a" {
+		t.Errorf("plan = %+v, %v", p, err)
+	}
+	if err := c.RecordEffect(inOrg, rid, EffectAttempt{Kind: EffectWebhook, Name: "erp", Mode: ModeWriteback, Attempt: 1, Status: "SUCCEEDED"}); err != nil {
+		t.Errorf("record the write-back: %v", err)
+	}
+	if done, err := c.EffectSucceeded(inOrg, rid, "erp", ModeWriteback); err != nil || !done {
+		t.Errorf("recorded write-back is done = %v, %v", done, err)
+	}
+	if err := c.MarkRun(inOrg, rid, StatusFailed, "WRITEBACK_FAILED", "no answer"); err != nil {
+		t.Error(err)
+	}
+	run, err := c.GetRun(inOrg, rid)
+	if err != nil || run == nil || run.Status != StatusFailed || len(run.SideEffects) != 1 {
+		t.Errorf("run = %+v, %v, want it failed with one effect", run, err)
+	}
+	for org, want := range map[string]int{"default": 1, "org_a": 1, "org_none": 0} {
+		if runs, _, err := c.ListRuns(tenant.WithOrg(ctx, org), RunFilter{}); err != nil || len(runs) != want {
+			t.Errorf("%s lists %d runs (%v), want %d", org, len(runs), err, want)
+		}
+	}
+	if err := c.TouchRun(tenant.WithOrg(ctx, "org_b"), stuck[2]); err != nil {
+		t.Fatal(err)
+	}
+	if stuck, err = c.StuckRuns(context.Background(), time.Minute, 10); err != nil || len(stuck) != 1 || stuck[0].Org != "default" {
+		t.Errorf("stuck runs = %+v, %v, want that of the default organization", stuck, err)
 	}
 }

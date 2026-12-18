@@ -88,7 +88,8 @@ func (o *output) sourceRow(row map[string]any, ts time.Time) objstore.SourceRow 
 	return objstore.SourceRow{PK: pk, Props: props, TS: ts}
 }
 
-// materializeRows writes one batch of accepted rows inside tx.
+// materializeRows writes one batch of accepted rows inside tx. Their change events are held: the caller releases
+// them when all is written.
 func (e *Executor) materializeRows(ctx context.Context, tx pgx.Tx, ont *spec.CompiledOntology, out *output,
 	rows []map[string]any, actor string, ts time.Time) (inserted, updated int, err error) {
 	if len(rows) == 0 || e.Objects == nil {
@@ -106,7 +107,7 @@ func (e *Executor) materializeRows(ctx context.Context, tx pgx.Tx, ont *spec.Com
 	if out.ot.Datasource == nil {
 		return e.writeObjects(ctx, tx, ont, out.ot, src, actor)
 	}
-	opts := objstore.SyncOptions{EmitOutbox: true}
+	opts := objstore.SyncOptions{EmitOutbox: true, HoldEvents: true, PipelineActor: actor}
 	st, err := e.Objects.UpsertFromSourceWith(ctx, tx, ont, out.ot.APIName, src, opts)
 	if err != nil {
 		return 0, 0, err
@@ -216,7 +217,7 @@ func (e *Executor) writeObjects(ctx context.Context, tx pgx.Tx, ont *spec.Compil
 		}); err != nil {
 			return inserted, updated, fmt.Errorf("record history of %s/%s: %w", ot.APIName, r.PK, err)
 		}
-		if err := objstore.EmitObjectEdited(ctx, tx, ot.APIName, r.PK, objstore.ObjectEditedPayload{
+		if err := objstore.HoldObjectEdited(ctx, tx, ot.APIName, r.PK, objstore.ObjectEditedPayload{
 			Ontology: ont.APIName, Source: objstore.OutboxSourceDatasource, Op: op, OntologyVersion: ont.Version,
 			ChangedFields: changed, Before: before,
 		}); err != nil {

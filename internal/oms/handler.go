@@ -281,6 +281,9 @@ func (h *Handler) getOpsStatus(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	if !h.isOwner(r) {
+		res.withoutData()
+	}
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
 

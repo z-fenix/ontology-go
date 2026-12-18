@@ -9,11 +9,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/outbox"
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -50,7 +52,7 @@ func setup(t *testing.T) *fixture {
 	for _, s := range ddl {
 		f.sql(t, s)
 	}
-	f.sql(t, `TRUNCATE pipeline.definition, pipeline.run, pipeline.quarantine_row, obj_history.object_snapshot, edits.outbox`)
+	f.sql(t, `TRUNCATE pipeline.definition, pipeline.run, pipeline.quarantine_row, pipeline.watermark_row, obj_history.object_snapshot, edits.outbox`)
 	f.sql(t, `CREATE SCHEMA IF NOT EXISTS staging`)
 	f.sql(t, `DROP TABLE IF EXISTS staging.parts`)
 	f.sql(t, `CREATE TABLE staging.parts (sn TEXT, pn TEXT, info TEXT, seq BIGINT, changed_at TIMESTAMPTZ)`)
@@ -342,5 +344,212 @@ func TestIntegrationValuesArriveUnchanged(t *testing.T) {
 		f.ont.ObjectTypes["WorkOrder"].TableName, due)
 	if want := id + " 1234.56 true"; got != want {
 		t.Errorf("stored key, cost and equal time = %q, want %q", got, want)
+	}
+}
+
+func TestIntegrationLateRowsWithTheSameWatermarkAreRead(t *testing.T) {
+	f := setup(t)
+	f.ont.ObjectTypes["Part"].Datasource = nil // so that an action's change would be overwritten by a repeated row
+	f.sql(t, `INSERT INTO staging.parts VALUES ('SN-1', 'PN-1', 'pump', 1, '2026-03-01 08:00+00'),
+  ('SN-2', 'PN-2', 'valve', 2, '2026-03-01 09:00+00'), ('SN-BAD', NULL, 'seal', 3, '2026-03-01 09:00+00')`)
+	def := f.partsPipeline(t, nil, partNumberRule)
+	if run := f.run(t, def.ID); run.InsertedRows != 2 || run.QuarantinedRows != 1 {
+		t.Fatalf("first run inserted %d and quarantined %d, want 2 and 1", run.InsertedRows, run.QuarantinedRows)
+	}
+	edit := func(pk, info string) {
+		t.Helper()
+		if err := pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error {
+			_, err := f.exec.Objects.ApplyEdits(f.ctx, tx, f.ont, []objstore.Edit{{Op: objstore.OpModify,
+				Ref: objstore.ObjectRef{Type: "Part", PK: pk}, Changes: map[string]any{"description": info}}})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit("SN-2", "valve, checked")
+
+	f.sql(t, `INSERT INTO staging.parts VALUES ('SN-3', 'PN-3', 'hose', 4, '2026-03-01 09:00+00')`)
+	preview, err := f.exec.Store.GetDefinition(f.ctx, f.ont.APIName, def.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := f.exec.Preview(f.ctx, f.ont, preview, 10); err != nil || len(res.PreviewRows) != 1 || res.PreviewRows[0]["sn"] != "SN-3" {
+		t.Errorf("preview = %+v, %v, want the late row only", res, err)
+	}
+	if run := f.run(t, def.ID); run.InputRows != 1 || run.InsertedRows != 1 {
+		t.Fatalf("a late row with the same watermark: read %d, inserted %d, want 1 and 1", run.InputRows, run.InsertedRows)
+	}
+	if run := f.run(t, def.ID); run.InputRows != 0 {
+		t.Fatalf("a run without new rows read %d rows", run.InputRows)
+	}
+	// A changed row counts as new even if its watermark stays the same.
+	f.sql(t, `UPDATE staging.parts SET info = 'long hose' WHERE sn = 'SN-3'`)
+	if run := f.run(t, def.ID); run.InputRows != 1 || run.UpdatedRows != 1 {
+		t.Fatalf("a changed row with the same watermark: read %d, updated %d, want 1 and 1", run.InputRows, run.UpdatedRows)
+	}
+	f.sql(t, `INSERT INTO staging.parts VALUES ('SN-4', 'PN-4', 'bolt', 5, '2026-03-01 10:00+00')`)
+	f.run(t, def.ID)
+	f.sql(t, `INSERT INTO staging.parts VALUES ('SN-5', 'PN-5', 'nut', 6, '2026-03-01 10:00+00')`)
+	if run := f.run(t, def.ID); run.InputRows != 1 || run.InsertedRows != 1 {
+		t.Fatalf("after the watermark moved on: read %d, inserted %d, want 1 and 1", run.InputRows, run.InsertedRows)
+	}
+	got := query[string](t, f, `SELECT string_agg("_pk" || '=' || description, ',' ORDER BY "_pk") FROM `+f.objs)
+	if got != "SN-1=pump,SN-2=valve, checked,SN-3=long hose,SN-4=bolt,SN-5=nut" {
+		t.Errorf("objects = %s", got)
+	}
+	if n := query[int](t, f, `SELECT count(*) FROM pipeline.watermark_row`); n != 2 {
+		t.Errorf("%d rows kept for the watermark, want the 2 that have it", n)
+	}
+}
+
+func TestIntegrationWatermarkSetByHandSkipsItsRows(t *testing.T) {
+	f := setup(t)
+	f.sql(t, `INSERT INTO staging.parts SELECT 'SN-' || g, 'PN', 'part', g FROM generate_series(1, 9) g`)
+	def := f.partsPipeline(t, func(d *PipelineDefinition) { d.WatermarkColumn = "seq" })
+	f.run(t, def.ID)
+	f.sql(t, `UPDATE pipeline.definition SET watermark_value = '6'`)
+	if run := f.run(t, def.ID); run.InputRows != 3 || run.WatermarkAfter != "9" {
+		t.Fatalf("from 6: read %d up to %q, want 7 to 9", run.InputRows, run.WatermarkAfter)
+	}
+}
+
+// Rows are read exactly once while others are being written with the same watermark values.
+func TestIntegrationRowsWrittenDuringRunsAreNotLost(t *testing.T) {
+	f := setup(t)
+	def := f.partsPipeline(t, func(d *PipelineDefinition) { d.WatermarkColumn = "seq" })
+	const batches = 60
+	done := make(chan error, 1)
+	go func() {
+		for i := range batches {
+			if _, err := f.pool.Exec(f.ctx, `INSERT INTO staging.parts SELECT 'SN-' || $1::int || '-' || g, 'PN', 'part', $1::int / 20
+FROM generate_series(1, 50) g`, i); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	read := 0
+	for writing := true; writing; {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			writing = false
+		default:
+		}
+		read += f.run(t, def.ID).InputRows
+	}
+	if n := query[int](t, f, `SELECT count(*) FROM `+f.objs); n != batches*50 || read != n {
+		t.Fatalf("%d rows read, %d objects, want %d", read, n, batches*50)
+	}
+}
+
+func TestIntegrationObjectsOfAPipelineSurviveAFullSync(t *testing.T) {
+	f := setup(t)
+	if f.ont.ObjectTypes["Part"].Datasource == nil {
+		t.Fatal("the test needs a type with a datasource")
+	}
+	f.sql(t, `INSERT INTO staging.parts VALUES ('SN-1', 'PN-1', 'pump', 1)`)
+	def := f.partsPipeline(t, func(d *PipelineDefinition) { d.WatermarkColumn = "" })
+	sync := func(pks ...string) {
+		t.Helper()
+		if err := pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error {
+			rows := []objstore.SourceRow{}
+			for _, pk := range pks {
+				rows = append(rows, objstore.SourceRow{PK: pk, TS: time.Now(), Props: map[string]any{"partSerialNumber": pk, "partNumber": "PN-1", "description": "pump"}})
+			}
+			if _, err := f.exec.Objects.UpsertFromSource(f.ctx, tx, f.ont, "Part", rows); err != nil {
+				return err
+			}
+			_, err := f.exec.Objects.MarkMissingFromSource(f.ctx, tx, f.ont, "Part", pks)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live := func() string {
+		return query[string](t, f, `SELECT coalesce(string_agg("_pk", ',' ORDER BY "_pk"), '') FROM `+f.objs+` WHERE NOT "_deleted"`)
+	}
+
+	f.run(t, def.ID)
+	sync("SN-0")
+	if got := live(); got != "SN-0,SN-1" {
+		t.Fatalf("after a full sync that does not know the pipeline's object: %s, want SN-0,SN-1", got)
+	}
+	if n, err := f.exec.Objects.CountSourced(f.ctx, f.pool, f.ont, "Part"); err != nil || n != 1 {
+		t.Errorf("%d objects count as delivered by the datasource (%v), want 1", n, err)
+	}
+	history, err := f.exec.Objects.ListObjectHistory(f.ctx, f.ont.APIName, "Part", "SN-1", 10)
+	if err != nil || len(history) != 1 || history[0].Source != "PIPELINE" || history[0].Actor != "alice" {
+		t.Errorf("history = %+v, %v, want one entry of the pipeline", history, err)
+	}
+
+	// Once the datasource delivers the object too, even with the same values, it decides about it.
+	sync("SN-0", "SN-1")
+	sync("SN-0")
+	if got := live(); got != "SN-0" {
+		t.Fatalf("after the datasource dropped the object: %s, want SN-0", got)
+	}
+	// The pipeline brings it back, and the next full sync leaves it.
+	f.run(t, def.ID)
+	sync("SN-0")
+	if got := live(); got != "SN-0,SN-1" {
+		t.Fatalf("after the pipeline brought the object back: %s, want SN-0,SN-1", got)
+	}
+}
+
+func TestIntegrationLongRunDoesNotHoldUpOutboxConsumers(t *testing.T) {
+	for _, datasource := range []bool{true, false} {
+		t.Run(fmt.Sprintf("datasource=%v", datasource), func(t *testing.T) {
+			f := setup(t)
+			if !datasource {
+				f.ont.ObjectTypes["Part"].Datasource = nil
+			}
+			f.sql(t, `INSERT INTO staging.parts SELECT 'SN-' || g, 'PN', 'part', g FROM generate_series(1, 2500) g`)
+			def := f.partsPipeline(t, func(d *PipelineDefinition) { d.WatermarkColumn = "seq" })
+			// Another transaction holds the key of the last row, so that the run is stuck near its end.
+			blocker, err := f.pool.Begin(f.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = blocker.Rollback(f.ctx) }()
+			if _, err := f.exec.Objects.ApplyEdits(f.ctx, blocker, f.ont, []objstore.Edit{{Op: objstore.OpCreate,
+				Ref: objstore.ObjectRef{Type: "Part", PK: "SN-2500"}, Changes: map[string]any{"partNumber": "PN"}}}); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan *PipelineRun, 1)
+			go func() {
+				run, err := f.tryRun(def.ID)
+				if err != nil {
+					t.Error(err)
+				}
+				done <- run
+			}()
+			waiting := `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')`
+			for deadline := time.Now().Add(20 * time.Second); !query[bool](t, f, waiting); time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("the run never reached the last row")
+				}
+			}
+			if settled, err := outbox.WaitForWriters(f.ctx, f.pool, 100*time.Millisecond); err != nil || !settled {
+				t.Errorf("consumers of the outbox wait for the run: settled=%v err=%v", settled, err)
+			}
+			if err := blocker.Rollback(f.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if run := <-done; run == nil || run.InsertedRows != 2500 {
+				t.Fatalf("run = %+v", run)
+			}
+			got := query[string](t, f, `SELECT count(*) || ' ' || count(DISTINCT aggregate_id) || ' ' || bool_and(payload->>'op' = 'CREATE')
+FROM edits.outbox WHERE aggregate = 'Part'`)
+			if got != "2500 2500 true" {
+				t.Errorf("events = %s, want one CREATE for each of the 2500 objects", got)
+			}
+			if n := query[int](t, f, `SELECT count(*) FROM edits.held_event`); n != 0 {
+				t.Errorf("%d events are still held", n)
+			}
+		})
 	}
 }

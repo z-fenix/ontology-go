@@ -35,18 +35,26 @@ type ApprovedRequest struct {
 
 // ApprovedRequests finds approved requests that still have to be carried out.
 type ApprovedRequests interface {
-	// Approved returns pgx.ErrNoRows unless the request exists in the organization and its status is APPROVED.
+	// Approved returns pgx.ErrNoRows unless the request exists in the organization, was decided and still has to be
+	// carried out.
 	Approved(ctx context.Context, kind, id string) (*ApprovedRequest, error)
 }
 
-// pgApprovedRequests reads the approvals of the action and agent services.
+// pgApprovedRequests reads the approvals of the action and agent services, and the workflow runs of the latter.
 type pgApprovedRequests struct{ pool *pgxpool.Pool }
 
 func (s pgApprovedRequests) Approved(ctx context.Context, kind, id string) (*ApprovedRequest, error) {
 	var ar ApprovedRequest
 	err := tenant.WithReadTx(ctx, s.pool, func(tx pgx.Tx) error {
 		org := tenant.OrgFrom(ctx)
-		if kind == auth.ApprovalOfAgent {
+		switch kind {
+		case auth.ApprovalOfWorkflow: // a rejected run continues as well, if its workflow says how
+			return tx.QueryRow(ctx, `SELECT r.ontology, r.triggered_by, r.started_via, step.o->>'reviewedBy', (step.o->>'reviewedAt')::timestamptz
+FROM agent.workflow_run r, LATERAL (SELECT r.node_states->r.pending_approval_node_id->'output' AS o) step
+WHERE r.org_id = $1 AND r.id = $2 AND r.status = 'WAITING_APPROVAL' AND r.started_via IS NOT NULL
+  AND step.o->>'decision' IN ('APPROVE', 'REJECT')`, org, id).
+				Scan(&ar.Ontology, &ar.Requester, &ar.Agent, &ar.DecidedBy, &ar.DecidedAt)
+		case auth.ApprovalOfAgent:
 			return tx.QueryRow(ctx, `SELECT ontology, requester_id, decided_by, decided_at FROM agent.approval
 WHERE org_id = $1 AND approval_id = $2 AND status = 'APPROVED' AND decided_at IS NOT NULL`, org, id).
 				Scan(&ar.Ontology, &ar.Requester, &ar.DecidedBy, &ar.DecidedAt)
@@ -108,7 +116,7 @@ func (s *Service) IssueForApproval(ctx context.Context, kind, id string) (*Token
 		return nil, ar, err
 	}
 	opts := IssueOptions{Scopes: []string{"ontology:read"}, Ontologies: []string{ar.Ontology}, TTL: approvalTokenTTL}
-	if kind == auth.ApprovalOfAgent {
+	if kind != auth.ApprovalOfAction {
 		opts.Scopes = append(opts.Scopes, "ontology:write")
 	}
 	if ar.Agent != "" {
@@ -133,8 +141,9 @@ func (h *Handler) handleApprovalToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	org, err := tenant.NormalizeOrgID(req.OrgID)
-	if err != nil || req.ApprovalID == "" || req.Kind != auth.ApprovalOfAction && req.Kind != auth.ApprovalOfAgent {
-		writeErr(w, http.StatusBadRequest, "INVALID_REQUEST", "kind (action or agent), approvalId and a valid orgId are required")
+	kinds := []string{auth.ApprovalOfAction, auth.ApprovalOfAgent, auth.ApprovalOfWorkflow}
+	if err != nil || req.ApprovalID == "" || !slices.Contains(kinds, req.Kind) {
+		writeErr(w, http.StatusBadRequest, "INVALID_REQUEST", "kind (action, agent or workflow), approvalId and a valid orgId are required")
 		return
 	}
 	ctx := tenant.WithOrg(r.Context(), org)

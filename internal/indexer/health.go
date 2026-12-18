@@ -47,6 +47,39 @@ type HealthCheckResult struct {
 	CheckedAt      time.Time         `json:"checkedAt"`
 }
 
+// healthCheckFailed is the message of a check that could not be carried out. Why is in its details.
+const healthCheckFailed = "the check could not be carried out"
+
+func (r HealthCheckResult) failed(err error) HealthCheckResult {
+	r.Status, r.Message, r.Details = HealthError, healthCheckFailed, map[string]any{"error": err.Error()}
+	return r
+}
+
+// WithoutData removes what quotes rows of the data: sample keys, and error texts of the database. Status, counts and
+// ratios stay.
+func (rep *OntologyHealthReport) WithoutData() {
+	hide := func(message *string, details *map[string]any) {
+		if strings.Contains(*message, "(SQLSTATE ") { // stored before error texts had a place of their own
+			*message = healthCheckFailed
+		}
+		kept := map[string]any{}
+		for _, k := range []string{"lastUpdatedAt", "total", "nullCount", "orphanCount", "targetObjectType", "duplicateGroups"} {
+			if v, ok := (*details)[k]; ok {
+				kept[k] = v
+			}
+		}
+		*details = kept
+	}
+	for i := range rep.Objects {
+		for j := range rep.Objects[i].Checks {
+			hide(&rep.Objects[i].Checks[j].Message, &rep.Objects[i].Checks[j].Details)
+		}
+	}
+	for i := range rep.Alerts {
+		hide(&rep.Alerts[i].Message, &rep.Alerts[i].Details)
+	}
+}
+
 // HealthAlert is an active or historical alert stored in ops.health_alert.
 type HealthAlert struct {
 	ID         string         `json:"id"`
@@ -410,9 +443,7 @@ func (e *HealthEvaluator) evalCompleteness(ctx context.Context, tx pgx.Tx, ontNa
 	}
 	var total, nulls int64
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COUNT(*), COUNT(*) FILTER (WHERE %s) FROM %s WHERE NOT "_deleted"`, nullCond, tableSQL)).Scan(&total, &nulls); err != nil {
-		res.Status = HealthError
-		res.Message = err.Error()
-		return res
+		return res.failed(err)
 	}
 	res.SampleCount = total
 	ratio := 0.0
@@ -475,9 +506,7 @@ SELECT COUNT(*),
          SELECT 1 FROM %s t WHERE NOT t."_deleted" AND t."_pk" = s.%s::text
        ))
 FROM %s s WHERE NOT s."_deleted"`, fkCol, tgtSQL, fkCol, tableSQL)).Scan(&total, &orphans); err != nil {
-		res.Status = HealthError
-		res.Message = err.Error()
-		return res
+		return res.failed(err)
 	}
 	res.SampleCount = total
 	obs := float64(orphans)
@@ -530,17 +559,13 @@ func (e *HealthEvaluator) evalUniqueness(ctx context.Context, tx pgx.Tx, ontName
 	col := pgx.Identifier{objstore.ColumnName(prop)}.Sanitize()
 	var total, dupGroups int64
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE NOT "_deleted"`, tableSQL)).Scan(&total); err != nil {
-		res.Status = HealthError
-		res.Message = err.Error()
-		return res
+		return res.failed(err)
 	}
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`
 SELECT COUNT(*) FROM (
   SELECT %s FROM %s WHERE NOT "_deleted" AND %s IS NOT NULL GROUP BY %s HAVING COUNT(*) > 1
 ) d`, col, tableSQL, col, col)).Scan(&dupGroups); err != nil {
-		res.Status = HealthError
-		res.Message = err.Error()
-		return res
+		return res.failed(err)
 	}
 	res.SampleCount = total
 	obs := float64(dupGroups)

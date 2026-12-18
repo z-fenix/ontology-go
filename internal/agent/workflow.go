@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -22,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -138,7 +140,8 @@ type WorkflowRun struct {
 	CheckpointPayload     map[string]any               `json:"checkpointPayload,omitempty"`
 	FinalOutput           map[string]any               `json:"finalOutput,omitempty"`
 	ErrorMessage          string                       `json:"errorMessage,omitempty"`
-	TriggeredBy           string                       `json:"triggeredBy,omitempty"`
+	TriggeredBy           string                       `json:"triggeredBy,omitempty"` // the person accountable for the run
+	StartedVia            string                       `json:"startedVia,omitempty"`  // the agent that started it for them, if any
 	ResumedBy             string                       `json:"resumedBy,omitempty"`
 	StartedAt             time.Time                    `json:"startedAt"`
 	UpdatedAt             time.Time                    `json:"updatedAt"`
@@ -283,11 +286,14 @@ func (rt *Runtime) StartWorkflowRun(
 		StartedAt:    now,
 		UpdatedAt:    now,
 	}
+	if caller.OnBehalfOf != "" {
+		run.StartedVia = caller.ID
+	}
 	created, err := rt.Workflows.CreateWorkflowRun(ctx, run)
 	if err != nil {
 		return nil, err
 	}
-	return rt.advanceWorkflowRun(ctx, caller, def, created)
+	return rt.advanceWorkflowRun(ctx, &runIdentity{caller: caller}, def, created)
 }
 
 // ResumeWorkflowRun approves or rejects a WAITING_APPROVAL checkpoint and continues executing downstream nodes
@@ -322,7 +328,7 @@ func (rt *Runtime) ResumeWorkflowRun(
 	if err := rt.authorizeCheckpoint(caller, run, def, role, dec == "APPROVE", len(overrides) > 0); err != nil {
 		return nil, err
 	}
-	starter := rt.takeCaller(workflowCallerKey(run.ID), caller, Caller{ID: run.TriggeredBy, OrgID: tenant.OrgFrom(ctx)})
+	who := &runIdentity{caller: rt.takeCaller(workflowCallerKey(run.ID), caller, run.starter(ctx))}
 	now := time.Now().UTC()
 	st := run.NodeStates[nodeID]
 	st.FinishedAt = &now
@@ -337,6 +343,19 @@ func (rt *Runtime) ResumeWorkflowRun(
 
 		"approverRole":     role,
 		"definitionDigest": strArg(run.CheckpointPayload, "definitionDigest"),
+	}
+	if who.caller.ID != caller.ID {
+		// The decision is stored before anything is carried out: it is what the identity service issues a token of the
+		// starter for. Until the run gets further it still waits, so that a restart leaves it as it was.
+		who.renew = func(ctx context.Context) (string, error) {
+			return rt.RequesterTokens.Header(ctx, auth.ApprovalOfWorkflow, run.ID)
+		}
+		decided := *run
+		decided.NodeStates = maps.Clone(run.NodeStates)
+		decided.NodeStates[nodeID] = st
+		if _, err := rt.Workflows.UpdateWorkflowRun(ctx, decided); err != nil {
+			return nil, err
+		}
 	}
 	if run.ContextVars == nil {
 		run.ContextVars = map[string]any{}
@@ -373,13 +392,13 @@ func (rt *Runtime) ResumeWorkflowRun(
 			return rt.Workflows.UpdateWorkflowRun(ctx, *run)
 		}
 		run.Status = "RUNNING"
-		return rt.advanceWorkflowRun(ctx, starter, def, run)
+		return rt.advanceWorkflowRun(ctx, who, def, run)
 	}
 
 	st.Status = "SUCCEEDED"
 	run.NodeStates[nodeID] = st
 	run.Status = "RUNNING"
-	return rt.advanceWorkflowRun(ctx, starter, def, run)
+	return rt.advanceWorkflowRun(ctx, who, def, run)
 }
 
 // RetryWorkflowStep resets a FAILED step (and its unexecuted downstream nodes) and resumes execution. See
@@ -439,10 +458,10 @@ func (rt *Runtime) RetryWorkflowStep(
 	run.ErrorMessage = ""
 	run.FinishedAt = nil
 	run.ResumedBy = caller.ID
-	return rt.advanceWorkflowRun(ctx, caller, def, run)
+	return rt.advanceWorkflowRun(ctx, &runIdentity{caller: caller}, def, run)
 }
 
-func (rt *Runtime) advanceWorkflowRun(ctx context.Context, caller Caller, def *WorkflowDef, run *WorkflowRun) (*WorkflowRun, error) {
+func (rt *Runtime) advanceWorkflowRun(ctx context.Context, who *runIdentity, def *WorkflowDef, run *WorkflowRun) (*WorkflowRun, error) {
 	order, err := ValidateWorkflowDAG(def)
 	if err != nil {
 		return nil, err
@@ -551,11 +570,15 @@ func (rt *Runtime) advanceWorkflowRun(ctx context.Context, caller Caller, def *W
 				"definitionDigest": workflowDigest(def),
 			}
 			mu.Unlock()
-			rt.keepCaller(workflowCallerKey(run.ID), caller)
+			rt.keepCaller(workflowCallerKey(run.ID), who.known())
 			return true, false
 		}
 
-		out, execErr := rt.execWorkflowNode(ctx, caller, def, run, node, ctxSnap)
+		var out any
+		caller, execErr := rt.nodeCaller(ctx, who, def, run, node)
+		if execErr == nil {
+			out, execErr = rt.execWorkflowNode(ctx, caller, def, run, node, ctxSnap)
+		}
 		finished := time.Now().UTC()
 		durMs := int(finished.Sub(started).Milliseconds())
 
@@ -767,12 +790,16 @@ func (rt *Runtime) execWorkflowNode(
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{
+		out := map[string]any{
 			"function":     fnName,
 			"providerMode": res.ProviderMode,
 			"output":       res.Output,
 			"toolTrace":    res.ToolTrace,
-		}, nil
+		}
+		if res.TemperatureUnused {
+			out["temperatureUnused"] = true
+		}
+		return out, nil
 
 	case WFNodeActionExec:
 		actionType := strings.TrimSpace(node.Config.ActionType)
@@ -1390,11 +1417,11 @@ func (s *PGWorkflowStore) CreateWorkflowRun(ctx context.Context, run WorkflowRun
 		_, err := tx.Exec(ctx, `
 INSERT INTO agent.workflow_run
   (id, org_id, workflow_id, ontology, workflow_name, status, provider_mode, inputs, context_vars,
-   node_states, pending_approval_node_id, checkpoint_payload, final_output, error_message, triggered_by, resumed_by, started_at, updated_at, finished_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12::jsonb, $13::jsonb, $14, $15, $16, $17, $18, $19)`,
+   node_states, pending_approval_node_id, checkpoint_payload, final_output, error_message, triggered_by, resumed_by, started_at, updated_at, finished_at, started_via)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12::jsonb, $13::jsonb, $14, $15, $16, $17, $18, $19, $20)`,
 			run.ID, orgID, run.WorkflowID, run.Ontology, run.WorkflowName, run.Status, run.ProviderMode,
 			string(inputsJ), string(ctxJ), string(statesJ), run.PendingApprovalNodeID, string(chkJ), string(finalJ),
-			run.ErrorMessage, run.TriggeredBy, run.ResumedBy, run.StartedAt, run.UpdatedAt, run.FinishedAt)
+			run.ErrorMessage, run.TriggeredBy, run.ResumedBy, run.StartedAt, run.UpdatedAt, run.FinishedAt, run.StartedVia)
 		return err
 	})
 	if err != nil {
@@ -1443,12 +1470,12 @@ func (s *PGWorkflowStore) GetWorkflowRun(ctx context.Context, id string) (*Workf
 		return tx.QueryRow(ctx, `
 SELECT id, org_id, workflow_id, ontology, workflow_name, status, provider_mode, inputs, context_vars,
        node_states, pending_approval_node_id, checkpoint_payload, final_output, error_message,
-       triggered_by, resumed_by, started_at, updated_at, finished_at
+       triggered_by, resumed_by, started_at, updated_at, finished_at, COALESCE(started_via, '')
 FROM agent.workflow_run
 WHERE org_id = $1 AND id = $2`, orgID, id).Scan(
 			&r.ID, &r.OrgID, &r.WorkflowID, &r.Ontology, &r.WorkflowName, &r.Status, &r.ProviderMode,
 			&inputsR, &ctxR, &statesR, &r.PendingApprovalNodeID, &chkR, &finalR, &r.ErrorMessage,
-			&r.TriggeredBy, &r.ResumedBy, &r.StartedAt, &r.UpdatedAt, &r.FinishedAt)
+			&r.TriggeredBy, &r.ResumedBy, &r.StartedAt, &r.UpdatedAt, &r.FinishedAt, &r.StartedVia)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrWorkflowNotFound
@@ -1470,7 +1497,7 @@ func (s *PGWorkflowStore) ListWorkflowRuns(ctx context.Context, ontology, workfl
 		rows, err := tx.Query(ctx, `
 SELECT id, org_id, workflow_id, ontology, workflow_name, status, provider_mode, inputs, context_vars,
        node_states, pending_approval_node_id, checkpoint_payload, final_output, error_message,
-       triggered_by, resumed_by, started_at, updated_at, finished_at
+       triggered_by, resumed_by, started_at, updated_at, finished_at, COALESCE(started_via, '')
 FROM agent.workflow_run
 WHERE org_id = $1
   AND ($2 = '' OR ontology = $2)
@@ -1487,7 +1514,7 @@ LIMIT $5`, orgID, ontology, workflowID, status, limit)
 			var inputsR, ctxR, statesR, chkR, finalR []byte
 			if err := rows.Scan(&r.ID, &r.OrgID, &r.WorkflowID, &r.Ontology, &r.WorkflowName, &r.Status, &r.ProviderMode,
 				&inputsR, &ctxR, &statesR, &r.PendingApprovalNodeID, &chkR, &finalR, &r.ErrorMessage,
-				&r.TriggeredBy, &r.ResumedBy, &r.StartedAt, &r.UpdatedAt, &r.FinishedAt); err != nil {
+				&r.TriggeredBy, &r.ResumedBy, &r.StartedAt, &r.UpdatedAt, &r.FinishedAt, &r.StartedVia); err != nil {
 				return err
 			}
 			decodeWorkflowRunJSON(&r, inputsR, ctxR, statesR, chkR, finalR)

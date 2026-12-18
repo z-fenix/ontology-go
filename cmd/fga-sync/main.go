@@ -3,6 +3,8 @@
 //	fga-sync               run continuously: outbox every ONTO_FGA_SYNC_INTERVAL (default 5s),
 //	                       full reconcile every ONTO_FGA_FULL_INTERVAL (default 10m)
 //	fga-sync --once        one full reconcile of every authz-bound type, then exit
+//
+// It serves every active organization, each with its own ontologies and the shared ones.
 package main
 
 import (
@@ -10,10 +12,10 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"os/signal"
-	"sort"
-	"sync"
+	"slices"
 	"syscall"
 	"time"
 
@@ -22,11 +24,13 @@ import (
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/obs"
-	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
 
 const service = "fga-sync"
+
+// organizationRefresh is how long it takes until a new organization is served, or a disabled one no longer is.
+const organizationRefresh = 30 * time.Second
 
 func main() {
 	cfgPath := config.Flag(flag.CommandLine)
@@ -71,55 +75,61 @@ func run(once bool) error {
 	if len(allowedOnts) == 0 {
 		allowedOnts = []string{defaultOnt}
 	}
-	writer := authz.NewOpenFGA(fgaURL, store, os.Getenv("ONTO_FGA_MODEL_ID"))
-	objStore := objstore.New(pool)
+	// Every organization has its own cache: its own and a shared ontology may have the same name.
+	cacheFor := func(ontology string) *omsclient.Cache {
+		loader := omsclient.NewHTTPLoader(omsURL, ontology)
+		loader.Token, loader.Actor = omsToken, omsActor
+		return omsclient.New(loader, 2)
+	}
+	syncer := &authz.FGASync{DB: pool, Store: objstore.New(pool), Writer: authz.NewOpenFGA(fgaURL, store, os.Getenv("ONTO_FGA_MODEL_ID"))}
+	scopes := func(ctx context.Context) ([]tenant.Scope, error) { return tenant.Scopes(ctx, pool, allowedOnts) }
 
 	if once {
-		for _, ontName := range allowedOnts {
-			loader := omsclient.NewHTTPLoader(omsURL, ontName)
-			loader.Token = omsToken
-			loader.Actor = omsActor
-			cache := omsclient.New(loader, 2)
-			s := &authz.FGASync{DB: pool, Store: objStore, Writer: writer}
-			ont, err := cache.Active(ctx)
-			if err != nil {
-				return fmt.Errorf("%s: %w", ontName, err)
-			}
-			types := make([]string, 0, len(ont.ObjectTypes))
-			for name, ot := range ont.ObjectTypes {
-				if ot.Authz != nil {
-					types = append(types, name)
-				}
-			}
-			sort.Strings(types)
-			for _, typ := range types {
-				w, d, err := s.FullSync(ctx, ont, typ, 0)
-				if err != nil {
-					return fmt.Errorf("%s.%s: %w", ontName, typ, err)
-				}
-				fmt.Printf("%s.%s: %d written, %d deleted\n", ontName, typ, w, d)
+		all, err := scopes(ctx)
+		if err != nil {
+			return err
+		}
+		for _, sc := range all {
+			if err := fullSync(sc.Context(ctx), syncer, cacheFor(sc.Ontology), sc); err != nil {
+				return fmt.Errorf("%s: %w", scopeName(sc), err)
 			}
 		}
 		return nil
 	}
 
-	var wg sync.WaitGroup
-	for _, ontName := range allowedOnts {
-		loader := omsclient.NewHTTPLoader(omsURL, ontName)
-		loader.Token = omsToken
-		loader.Actor = omsActor
-		cache := omsclient.New(loader, 2)
-		s := &authz.FGASync{DB: pool, Store: objStore, Writer: writer}
-		slog.Info("fga-sync runner started", "ontology", ontName)
-		wg.Add(1)
-		go func(syncer *authz.FGASync, c *omsclient.Cache) {
-			defer wg.Done()
-			syncer.Run(ctx, envDuration("ONTO_FGA_SYNC_INTERVAL", 5*time.Second), envDuration("ONTO_FGA_FULL_INTERVAL", 10*time.Minute),
-				func(ctx context.Context) (*spec.CompiledOntology, error) { return c.Active(ctx) })
-		}(s, cache)
-	}
-	wg.Wait()
+	tenant.RunScopes(ctx, organizationRefresh, scopes, func(ctx context.Context, sc tenant.Scope) {
+		slog.InfoContext(ctx, "fga-sync runner started", "org", sc.Org, "ontology", sc.Ontology)
+		syncer.Run(ctx, envDuration("ONTO_FGA_SYNC_INTERVAL", 5*time.Second), envDuration("ONTO_FGA_FULL_INTERVAL", 10*time.Minute),
+			cacheFor(sc.Ontology).Active)
+	})
 	return nil
+}
+
+// fullSync reconciles every authz-bound type of one scope once.
+func fullSync(ctx context.Context, s *authz.FGASync, cache *omsclient.Cache, sc tenant.Scope) error {
+	ont, err := cache.Active(ctx)
+	if err != nil {
+		return err
+	}
+	for _, typ := range slices.Sorted(maps.Keys(ont.ObjectTypes)) {
+		if ont.ObjectTypes[typ].Authz == nil {
+			continue
+		}
+		w, d, err := s.FullSync(ctx, ont, typ, 0)
+		if err != nil {
+			return fmt.Errorf("%s: %w", typ, err)
+		}
+		fmt.Printf("%s.%s: %d written, %d deleted\n", scopeName(sc), typ, w, d)
+	}
+	return nil
+}
+
+// scopeName names an ontology, with its organization unless that is the default one.
+func scopeName(sc tenant.Scope) string {
+	if sc.Org == tenant.DefaultOrgID {
+		return sc.Ontology
+	}
+	return sc.Org + "/" + sc.Ontology
 }
 
 func envOr(k, d string) string {

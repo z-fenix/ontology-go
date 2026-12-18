@@ -47,6 +47,8 @@ export const enUS = {
     switchToZh: "Switch to Simplified Chinese (中文)",
     noResults: "No matching results",
     unknownError: "Request failed, please try again",
+    sampleObjects: "Sample objects",
+    errorForOwners: "Failed; the reason is visible to ontology owners only",
     ownerOnlyTitle: "Visible to ontology owners only",
     ownerOnlyDescription: "Reading or handling these records needs membership in an ontology owner group. Ask a platform administrator for access.",
     totalCount: "{{count}} total",
@@ -108,6 +110,7 @@ export const enUS = {
     clearance_RESTRICTED: "Restricted",
   },
   auth: {
+    sessionEnded: "Your sign-in has ended. Please sign in again.",
     signInTitle: "Ontology Digital Platform Console",
     signInSubtitle: "Sign in via built-in Unified IAM (OIDC PKCE S256) to receive live OpenFGA fine-grained authorization and sensitivity clearance.",
     signInButton: "Sign In with Unified SSO",

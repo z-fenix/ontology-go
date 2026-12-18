@@ -94,6 +94,7 @@ type SinkStatusView struct {
 	DeliveredCount int64               `json:"deliveredCount"`
 	FailedCount    int64               `json:"failedCount"`
 	PendingDLQ     int64               `json:"pendingDlq"`
+	Failing        bool                `json:"failing"` // the last delivery ended with an error
 	LastError      string              `json:"lastError,omitempty"`
 	StartedAt      *time.Time          `json:"startedAt,omitempty"`
 	UpdatedAt      *time.Time          `json:"updatedAt,omitempty"`
@@ -472,7 +473,7 @@ GROUP BY sink_name`, orgID, ont.APIName)
 			v.LastOutboxID = c.LastOutboxID
 			v.DeliveredCount = c.DeliveredCount
 			v.FailedCount = c.FailedCount
-			v.LastError = c.LastError
+			v.LastError, v.Failing = c.LastError, c.LastError != ""
 			v.StartedAt = c.StartedAt
 			ts := c.UpdatedAt
 			v.UpdatedAt = &ts

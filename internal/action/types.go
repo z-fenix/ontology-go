@@ -4,6 +4,7 @@ package action
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
@@ -18,6 +19,15 @@ const (
 	ActorAgent   ActorKind = "AGENT"
 	ActorService ActorKind = "SERVICE"
 )
+
+const automationActor = "automate:"
+
+// AutomationActor is the identity with which an automation runs its action.
+func AutomationActor(name string) Actor { return Actor{ID: automationActor + name, Kind: ActorService} }
+
+func isAutomation(a Actor) bool {
+	return a.Kind == ActorService && strings.HasPrefix(a.ID, automationActor)
+}
 
 // Actor is the authenticated caller.
 type Actor struct {

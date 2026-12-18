@@ -18,8 +18,9 @@ import (
 
 // The kinds of approved requests a requester's token can be obtained for.
 const (
-	ApprovalOfAction = "action" // an approval request of the action service
-	ApprovalOfAgent  = "agent"  // an approval an agent session waits for
+	ApprovalOfAction   = "action"   // an approval request of the action service
+	ApprovalOfAgent    = "agent"    // an approval an agent session waits for
+	ApprovalOfWorkflow = "workflow" // a workflow run whose current approval step has been decided
 )
 
 // ErrRequesterNeeded means that only the requester, with a token of their own, can have an approved request
