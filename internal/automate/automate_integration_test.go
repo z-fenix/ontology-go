@@ -110,7 +110,7 @@ func setup(t *testing.T) *fixture {
 	reset := append([]string{`DROP SCHEMA IF EXISTS obj CASCADE`}, ddl...)
 	reset = append(reset,
 		`TRUNCATE edits.side_effect_run, edits.outbox, edits.object_edit, edits.action_run`,
-		`TRUNCATE automate.partition_cursor, automate.cursor, automate.schedule_tick, automate.run`)
+		`TRUNCATE automate.partition_cursor, automate.cursor, automate.schedule_tick, automate.run, automate.run_history, automate.dead_letter, automate.trigger_watch, automate.trigger_state`)
 	for _, s := range reset {
 		if _, err := pool.Exec(ctx, s); err != nil {
 			t.Fatalf("%v\n%s", err, s)
@@ -265,7 +265,7 @@ func TestIntegrationScheduleRunsOncePerTick(t *testing.T) {
 		wg.Add(1)
 		go func(s *Scheduler) {
 			defer wg.Done()
-			s.fire(f.ctx, f.ont.APIName, at, when)
+			s.fire(f.ctx, f.ont, at, when)
 		}(s)
 	}
 	wg.Wait()
@@ -277,7 +277,7 @@ func TestIntegrationScheduleRunsOncePerTick(t *testing.T) {
 	}
 
 	// The next day's tick is a different key and runs.
-	a.fire(f.ctx, f.ont.APIName, at, when.Add(24*time.Hour))
+	a.fire(f.ctx, f.ont, at, when.Add(24*time.Hour))
 	if app.count() != 2 {
 		t.Errorf("next tick: calls = %d, want 2", app.count())
 	}

@@ -355,11 +355,11 @@ func TestMySQLSourceDriverEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected MySQL row[1]: %+v", rows[1])
 	}
 
-	from, to, err := ms.ReadJoinPairs(context.Background(), &spec.JoinTable{
+	links, err := ms.ReadLinks(context.Background(), &linkPlan{JoinTable: &spec.JoinTable{
 		Connector: "mysql_erp", Table: "aircraft_parts", FromColumn: "tail_no", ToColumn: "part_id",
-	})
-	if err != nil || len(from) != 1 || from[0] != "B-101" || to[0] != "P-1" {
-		t.Fatalf("MySQL ReadJoinPairs = (%v, %v, %v)", from, to, err)
+	}})
+	if err != nil || len(links) != 1 || links[0].From != "B-101" || links[0].To != "P-1" {
+		t.Fatalf("MySQL ReadLinks = %v, %v", links, err)
 	}
 }
 

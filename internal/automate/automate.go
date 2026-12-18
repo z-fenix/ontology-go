@@ -262,18 +262,15 @@ func scheduleVars(now time.Time) map[string]any {
 	return map[string]any{"now": now.UTC().Format(time.RFC3339)}
 }
 
-// Run invokes at's action with params, as a SERVICE actor (causalDepth = 1).
-func Run(ctx context.Context, applier Applier, at *spec.AutomationType, params map[string]any) (*action.ApplyResult, error) {
-	return RunWithDepth(ctx, applier, at, params, 1)
-}
-
-// RunWithDepth invokes at's action with params and explicit causal recursion depth.
-func RunWithDepth(ctx context.Context, applier Applier, at *spec.AutomationType, params map[string]any, causalDepth int) (*action.ApplyResult, error) {
+// invoke runs at's action with params as a SERVICE actor. causalDepth counts the automations in the chain so far;
+// a non-empty key makes a repeated call return the result of the first one.
+func invoke(ctx context.Context, applier Applier, at *spec.AutomationType, params map[string]any, causalDepth int, key string) (*action.ApplyResult, error) {
 	return applier.Apply(ctx, action.ApplyRequest{
-		ActionType:  at.Action.Type,
-		Parameters:  params,
-		Mode:        action.ModeApply,
-		Actor:       action.Actor{ID: "automate:" + at.APIName, Kind: action.ActorService},
-		CausalDepth: causalDepth,
+		ActionType:     at.Action.Type,
+		Parameters:     params,
+		Mode:           action.ModeApply,
+		Actor:          action.Actor{ID: "automate:" + at.APIName, Kind: action.ActorService},
+		CausalDepth:    causalDepth,
+		IdempotencyKey: key,
 	})
 }

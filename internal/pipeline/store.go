@@ -23,7 +23,6 @@ type Store interface {
 	ListDefinitions(ctx context.Context, ontology string) ([]PipelineDefinition, error)
 	GetDefinition(ctx context.Context, ontology, id string) (*PipelineDefinition, error)
 	UpsertDefinition(ctx context.Context, def PipelineDefinition) (*PipelineDefinition, error)
-	UpdateWatermark(ctx context.Context, id, watermarkValue string) error
 	DeleteDefinition(ctx context.Context, ontology, id string) error
 
 	InsertRun(ctx context.Context, run PipelineRun) error
@@ -149,17 +148,6 @@ RETURNING id, org_id, ontology, api_name, display_name, description, target_obje
 	return &saved, nil
 }
 
-func (s *PGStore) UpdateWatermark(ctx context.Context, id, watermarkValue string) error {
-	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if err := tenant.ApplyTx(ctx, tx); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `
-UPDATE pipeline.definition SET watermark_value = $2, updated_at = now() WHERE id = $1`, id, watermarkValue)
-		return err
-	})
-}
-
 func (s *PGStore) DeleteDefinition(ctx context.Context, ontology, id string) error {
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if err := tenant.ApplyTx(ctx, tx); err != nil {
@@ -177,6 +165,10 @@ func (s *PGStore) DeleteDefinition(ctx context.Context, ontology, id string) err
 }
 
 func (s *PGStore) InsertRun(ctx context.Context, run PipelineRun) error {
+	return tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error { return insertRun(ctx, tx, run) })
+}
+
+func insertRun(ctx context.Context, tx pgx.Tx, run PipelineRun) error {
 	orgID := tenant.OrgFrom(ctx)
 	if run.ID == "" {
 		run.ID = "prun_" + uuid.NewString()[:16]
@@ -189,23 +181,18 @@ func (s *PGStore) InsertRun(ctx context.Context, run PipelineRun) error {
 	}
 	nmRaw, _ := json.Marshal(run.NodeMetrics)
 	qrRaw, _ := json.Marshal(run.QualityReport)
-	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if err := tenant.ApplyTx(ctx, tx); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `
+	_, err := tx.Exec(ctx, `
 INSERT INTO pipeline.run
   (id, org_id, pipeline_id, ontology, pipeline_name, mode, status, target_object_type,
    input_rows, output_rows, inserted_rows, updated_rows, warning_rows, quarantined_rows,
    compiled_sql, node_metrics, quality_report, watermark_before, watermark_after,
    error_message, triggered_by, duration_ms, started_at, finished_at)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`,
-			run.ID, orgID, run.PipelineID, run.Ontology, run.PipelineName, run.Mode, run.Status, run.TargetObjectType,
-			run.InputRows, run.OutputRows, run.InsertedRows, run.UpdatedRows, run.WarningRows, run.QuarantinedRows,
-			run.CompiledSQL, nmRaw, qrRaw, run.WatermarkBefore, run.WatermarkAfter,
-			run.ErrorMessage, run.TriggeredBy, run.DurationMs, run.StartedAt, run.FinishedAt)
-		return err
-	})
+		run.ID, orgID, run.PipelineID, run.Ontology, run.PipelineName, run.Mode, run.Status, run.TargetObjectType,
+		run.InputRows, run.OutputRows, run.InsertedRows, run.UpdatedRows, run.WarningRows, run.QuarantinedRows,
+		run.CompiledSQL, nmRaw, qrRaw, run.WatermarkBefore, run.WatermarkAfter,
+		run.ErrorMessage, run.TriggeredBy, run.DurationMs, run.StartedAt, run.FinishedAt)
+	return err
 }
 
 func (s *PGStore) ListRuns(ctx context.Context, ontology, pipelineID string, limit int) ([]PipelineRun, error) {
@@ -256,34 +243,41 @@ LIMIT $2`, ontology, limit)
 }
 
 func (s *PGStore) InsertQuarantineRows(ctx context.Context, qrows []QuarantineRow) error {
+	return tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error { return insertQuarantineRows(ctx, tx, qrows) })
+}
+
+// insertQuarantineRows stores rejected rows. A row an earlier run already left open for repair is not stored
+// again, so a pipeline on a schedule does not pile up copies of the same record.
+func insertQuarantineRows(ctx context.Context, tx pgx.Tx, qrows []QuarantineRow) error {
 	if len(qrows) == 0 {
 		return nil
 	}
 	orgID := tenant.OrgFrom(ctx)
-	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if err := tenant.ApplyTx(ctx, tx); err != nil {
+	batch := &pgx.Batch{}
+	for _, qr := range qrows {
+		if qr.ID == "" {
+			qr.ID = "qrow_" + uuid.NewString()[:16]
+		}
+		if qr.Status == "" {
+			qr.Status = "QUARANTINED"
+		}
+		payload, err := json.Marshal(qr.RowPayload)
+		if err != nil {
 			return err
 		}
-		for _, qr := range qrows {
-			if qr.ID == "" {
-				qr.ID = "qrow_" + uuid.NewString()[:16]
-			}
-			if qr.Status == "" {
-				qr.Status = "QUARANTINED"
-			}
-			rawPayload, _ := json.Marshal(qr.RowPayload)
-			if _, err := tx.Exec(ctx, `
+		batch.Queue(`
 INSERT INTO pipeline.quarantine_row
   (id, org_id, pipeline_id, run_id, ontology, pipeline_name, target_object_type,
    node_id, rule_name, severity, row_pk, row_payload, failure_reason, status, created_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
-				qr.ID, orgID, qr.PipelineID, qr.RunID, qr.Ontology, qr.PipelineName, qr.TargetObjectType,
-				qr.NodeID, qr.RuleName, string(qr.Severity), qr.RowPK, rawPayload, qr.FailureReason, qr.Status, qr.CreatedAt); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15
+WHERE NOT EXISTS (
+  SELECT 1 FROM pipeline.quarantine_row q
+  WHERE q.org_id = $2 AND q.pipeline_id = $3 AND q.status = 'QUARANTINED' AND q.node_id = $8 AND q.run_id <> $4
+    AND md5(q.row_payload::text) = md5(($12::jsonb)::text))`,
+			qr.ID, orgID, qr.PipelineID, qr.RunID, qr.Ontology, qr.PipelineName, qr.TargetObjectType,
+			qr.NodeID, qr.RuleName, string(qr.Severity), qr.RowPK, string(payload), qr.FailureReason, qr.Status, qr.CreatedAt)
+	}
+	return tx.SendBatch(ctx, batch).Close()
 }
 
 func (s *PGStore) ListQuarantineRows(ctx context.Context, ontology, pipelineID, status string, limit int) ([]QuarantineRow, error) {
@@ -515,17 +509,6 @@ func (m *MemoryStore) UpsertDefinition(ctx context.Context, def PipelineDefiniti
 	m.defs[def.ID] = def
 	cp := def
 	return &cp, nil
-}
-
-func (m *MemoryStore) UpdateWatermark(ctx context.Context, id, watermarkValue string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if d, ok := m.defs[id]; ok && d.OrgID == tenant.OrgFrom(ctx) {
-		d.WatermarkValue = watermarkValue
-		d.UpdatedAt = time.Now().UTC()
-		m.defs[id] = d
-	}
-	return nil
 }
 
 func (m *MemoryStore) DeleteDefinition(ctx context.Context, ontology, id string) error {

@@ -158,28 +158,40 @@ func (s *MySQLSource) ReadPage(ctx context.Context, p *sourcePlan, afterPK strin
 	return scanMySQLPlanRows(p, rows)
 }
 
-// ReadJoinPairs reads every non-null (from, to) pair from a MySQL many-to-many join table.
-func (s *MySQLSource) ReadJoinPairs(ctx context.Context, jt *spec.JoinTable) ([]string, []string, error) {
-	fc, tc := mysqlIdent(jt.FromColumn), mysqlIdent(jt.ToColumn)
-	q := fmt.Sprintf("SELECT CAST(%s AS CHAR), CAST(%s AS CHAR) FROM %s WHERE %s IS NOT NULL AND %s IS NOT NULL",
-		fc, tc, mysqlTableIdent(jt.Table), fc, tc)
-	rows, err := s.DB.QueryContext(ctx, q)
+// ReadLinks reads every row of a MySQL join table that names both ends of a link.
+func (s *MySQLSource) ReadLinks(ctx context.Context, p *linkPlan) ([]objstore.LinkRow, error) {
+	fc, tc := mysqlIdent(p.FromColumn), mysqlIdent(p.ToColumn)
+	cols := []string{"CAST(" + fc + " AS CHAR)", "CAST(" + tc + " AS CHAR)"}
+	for _, c := range p.columns {
+		cols = append(cols, mysqlIdent(c.col))
+	}
+	rows, err := s.DB.QueryContext(ctx, fmt.Sprintf("SELECT %s FROM %s WHERE %s IS NOT NULL AND %s IS NOT NULL",
+		strings.Join(cols, ", "), mysqlTableIdent(p.Table), fc, tc))
 	if err != nil {
-		return nil, nil, fmt.Errorf("mysql read %s: %w", jt.Table, err)
+		return nil, fmt.Errorf("mysql read %s: %w", p.Table, err)
 	}
 	defer rows.Close()
-	var from, to []string
+	var out []objstore.LinkRow
 	for rows.Next() {
-		var f, t sql.NullString
-		if err := rows.Scan(&f, &t); err != nil {
-			return nil, nil, fmt.Errorf("mysql scan %s: %w", jt.Table, err)
+		var f, t string
+		vals := make([]any, len(p.columns))
+		dest := []any{&f, &t}
+		for i := range vals {
+			dest = append(dest, &vals[i])
 		}
-		if f.Valid && t.Valid {
-			from = append(from, f.String)
-			to = append(to, t.String)
+		if err := rows.Scan(dest...); err != nil {
+			return nil, fmt.Errorf("mysql scan %s: %w", p.Table, err)
 		}
+		for i, c := range p.columns {
+			vals[i] = mysqlCellToValue(c.base, vals[i])
+		}
+		r, err := p.row(f, t, vals)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
 	}
-	return from, to, rows.Err()
+	return out, rows.Err()
 }
 
 func scanMySQLPlanRows(p *sourcePlan, rows *sql.Rows) ([]objstore.SourceRow, error) {

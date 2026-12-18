@@ -39,6 +39,14 @@ const (
 	RuleRefIntegrity RuleKind = "REF_INTEGRITY"
 )
 
+// Write modes of an OUTPUT node. The default is WriteModeUpsert.
+const (
+	// WriteModeUpsert creates missing objects and updates existing ones.
+	WriteModeUpsert = "UPSERT"
+	// WriteModeAppendOnly creates missing objects. An object that exists, or existed and was deleted, stays untouched.
+	WriteModeAppendOnly = "APPEND_ONLY"
+)
+
 // NodePosition stores ReactFlow canvas coordinates.
 type NodePosition struct {
 	X float64 `json:"x"`
@@ -136,7 +144,7 @@ type PipelineDefinition struct {
 	TargetObjectType string         `json:"targetObjectType,omitempty"`
 	Nodes            []PipelineNode `json:"nodes"`
 	Edges            []PipelineEdge `json:"edges"`
-	ScheduleCron     string         `json:"scheduleCron,omitempty"`
+	ScheduleCron     string         `json:"scheduleCron,omitempty"` // 5-field cron expression in UTC; runs while ACTIVE
 	WatermarkColumn  string         `json:"watermarkColumn,omitempty"`
 	WatermarkValue   string         `json:"watermarkValue,omitempty"`
 	Status           string         `json:"status"` // ACTIVE | PAUSED | DRAFT

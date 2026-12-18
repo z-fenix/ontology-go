@@ -1,0 +1,128 @@
+package automate
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/spec"
+)
+
+// launcher runs automations and records what came of it, for every kind of trigger.
+type launcher struct {
+	store   *Store
+	applier Applier
+	agents  *AgentTaskDispatcher
+}
+
+// occasion is one reason to run an automation.
+type occasion struct {
+	cause       string // see RunOutcome.Cause
+	trigger     string // see RunOutcome.Trigger
+	triggerKind string
+	objectType  string
+	pk          string
+	vars        map[string]any // template variables
+	causalDepth int            // of the change that led here
+}
+
+// launch runs at for o. A failed action becomes a dead letter that an administrator can replay. launch returns an
+// error only when the outcome is open because the platform itself is not available: the caller has to come back
+// with the same occasion, and what was done by then is not repeated.
+func (l launcher) launch(ctx context.Context, ont *spec.CompiledOntology, at *spec.AutomationType, o occasion) error {
+	if o.cause != "" {
+		if done, err := l.store.hasRun(ctx, ont.APIName, at.APIName, o.cause); err != nil || done {
+			return err
+		}
+	}
+	started := time.Now()
+	out := RunOutcome{Ontology: ont.APIName, Automation: at.APIName, Trigger: o.trigger, Cause: o.cause}
+	actionType := at.Action.Type
+	var dead *DeadLetterEntry
+	if at.Effect != nil && at.Effect.AgentTask != nil {
+		actionType = "effect.agentTask"
+		res, err := l.agents.Dispatch(ctx, ont.APIName, at, o.triggerKind, o.objectType, o.pk, o.vars)
+		switch {
+		case err != nil && (ctx.Err() != nil || unavailable(err)):
+			return fmt.Errorf("automation %s: %w", at.APIName, err)
+		case err != nil:
+			out.Status, out.Error = "FAILED", err.Error()
+		case res.Status == "FAILED":
+			out.Status, out.Error = "FAILED", res.ErrorMsg
+		default:
+			out.Status = "COMMITTED"
+		}
+	} else {
+		params, err := renderParams(at.Action.Parameters, o.vars)
+		if err != nil {
+			return l.skip(ctx, ont, at, o, err.Error())
+		}
+		key := ""
+		if o.cause != "" {
+			key = "automate:" + ont.APIName + ":" + o.cause
+		}
+		res, err := invoke(ctx, l.applier, at, params, o.causalDepth+1, key)
+		var ae *apperr.Error
+		switch {
+		case err != nil && (ctx.Err() != nil || unavailable(err)):
+			return fmt.Errorf("automation %s: %w", at.APIName, err)
+		case errors.As(err, &ae) && ae.Code == "IDEMPOTENCY_KEY_REUSED":
+			// The object changed between two attempts, and the first one did run.
+			return l.skip(ctx, ont, at, o, "an earlier attempt at this run already invoked the action")
+		}
+		done := outcomeOf(at, o.trigger, res, err)
+		out.ActionRID, out.Status, out.Error = done.ActionRID, done.Status, done.Error
+		if out.Status == "FAILED" {
+			dead = &DeadLetterEntry{
+				Ontology: ont.APIName, AutomationName: at.APIName, TriggerKind: o.triggerKind,
+				ObjectType: o.objectType, PK: o.pk, ActionType: actionType, RenderedParams: params,
+				ErrorMessage: out.Error, Attempts: 1, Status: "PENDING",
+			}
+		}
+	}
+	history := &RunHistoryEntry{
+		Ontology: ont.APIName, AutomationName: at.APIName, TriggerKind: o.triggerKind, Status: "SUCCEEDED",
+		ObjectType: o.objectType, PK: o.pk, ActionType: actionType, ActionRID: out.ActionRID, Summary: o.trigger,
+		ErrorMessage: out.Error, CausalDepth: o.causalDepth, DurationMs: int(time.Since(started).Milliseconds()),
+	}
+	if out.Status == "FAILED" {
+		history.Status = "FAILED"
+	}
+	return l.store.recordOutcome(ctx, out, history, dead)
+}
+
+// skip records that at did not run for o.
+func (l launcher) skip(ctx context.Context, ont *spec.CompiledOntology, at *spec.AutomationType, o occasion, reason string) error {
+	return l.store.recordOutcome(ctx, RunOutcome{
+		Ontology: ont.APIName, Automation: at.APIName, Trigger: o.trigger, Cause: o.cause, Status: "SKIPPED", Error: reason,
+	}, nil, nil)
+}
+
+// unavailable reports whether err means that the platform could not decide, as opposed to an answer that another
+// attempt would only repeat.
+func unavailable(err error) bool {
+	var ae *apperr.Error
+	if errors.As(err, &ae) {
+		return ae.Code == "AUTHZ_UNAVAILABLE" || ae.Code == "ONTOLOGY_UNAVAILABLE"
+	}
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		switch pe.Code[:2] {
+		case "08", "40", "53", "57": // connection, serialization or deadlock, resources, operator intervention
+			return true
+		}
+		return pe.Code == "55P03" || pe.Code == "25006" // lock not available, standby after a failover
+	}
+	var ce *pgconn.ConnectError
+	if errors.As(err, &ce) || errors.Is(err, io.ErrUnexpectedEOF) || pgconn.SafeToRetry(err) {
+		return true
+	}
+	var ne *net.OpError
+	return errors.As(err, &ne) && ne.Op == "dial" // nothing was sent
+}

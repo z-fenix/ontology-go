@@ -1,9 +1,12 @@
 package objstore
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -506,45 +509,134 @@ func (s *Store) CountSourced(ctx context.Context, db DB, ont *spec.CompiledOntol
 	return n, err
 }
 
-// SyncLinkPairs merges a many-to-many link's join-table rows. Rows changed by actions
-// (_source = 'EDIT', including user unlinks) are never overwritten. With full=true, datasource
-// rows absent from pairs are soft-deleted.
-func (s *Store) SyncLinkPairs(ctx context.Context, tx DB, lt *spec.LinkType, from, to []string, full bool) (SyncStats, error) {
+// LinkRow is one row of a many-to-many link's join table. Props holds the edge properties that the link's
+// columnMapping reads from the source.
+type LinkRow struct {
+	From, To string
+	Props    map[string]any
+}
+
+const linkBatch = 5000
+
+// SyncLinks merges the rows of a many-to-many link's join table. What actions changed wins, as with objects whose
+// conflict strategy is APPLY_USER_EDITS: a link that a user removed stays removed, and an edge property that an
+// action set keeps its value, while the source fills in the others. With full=true, datasource links absent from
+// rows are soft-deleted; links an action changed are not.
+func (s *Store) SyncLinks(ctx context.Context, tx DB, lt *spec.LinkType, rows []LinkRow, full bool) (SyncStats, error) {
 	var st SyncStats
 	if !isManyToMany(lt) {
 		return st, fmt.Errorf("%w: link %s is not many-to-many", ErrUnknownType, lt.APIName)
 	}
-	if len(from) != len(to) {
-		return st, fmt.Errorf("%w: from/to length mismatch", ErrInvalidEdit)
+	var props []*spec.Property
+	for _, pn := range lt.PropertyOrder {
+		if p := lt.Properties[pn]; Stored(p) && lt.JoinTable.ColumnMapping[pn] != "" {
+			props = append(props, p)
+		}
 	}
-	seen := map[[2]string]bool{}
-	f, t := []string{}, []string{}
-	for i := range from {
-		k := [2]string{from[i], to[i]}
-		if from[i] == "" || to[i] == "" || seen[k] {
+	// Each link once. When the join table lists a pair with different values, the same row wins whatever order the
+	// source returns them in, so that the values do not change from sync to sync.
+	at := make(map[[2]string]int, len(rows))
+	encoded := make([]json.RawMessage, 0, len(rows))
+	from, to := make([]string, 0, len(rows)), make([]string, 0, len(rows))
+	for _, r := range rows {
+		if r.From == "" || r.To == "" {
 			continue
 		}
-		seen[k] = true
-		f, t = append(f, from[i]), append(t, to[i])
+		raw, err := encodeLinkRow(r, props)
+		if err != nil {
+			return st, fmt.Errorf("link %s %s -> %s: %w", lt.APIName, r.From, r.To, err)
+		}
+		k := [2]string{r.From, r.To}
+		if i, dup := at[k]; dup {
+			if bytes.Compare(raw, encoded[i]) < 0 {
+				encoded[i] = raw
+			}
+			continue
+		}
+		at[k] = len(encoded)
+		encoded, from, to = append(encoded, raw), append(from, r.From), append(to, r.To)
 	}
+
 	orgID := tenant.OrgFrom(ctx)
-	table := tableIdent(LinkTableName(lt))
-	tag, err := tx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s AS l ("_org_id", "from_pk", "to_pk", "_source", "_deleted")
-SELECT $1, s.f, s.t, 'DATASOURCE', false FROM unnest($2::text[], $3::text[]) AS s(f, t)
-ON CONFLICT ("_org_id", "from_pk", "to_pk") DO UPDATE SET "_deleted" = false, "_updated_at" = now()
-WHERE l."_source" = 'DATASOURCE' AND l."_deleted"`, table), orgID, f, t)
+	merge, err := mergeLinksSQL(lt, props)
 	if err != nil {
 		return st, err
 	}
-	st.Inserted = int(tag.RowsAffected())
+	for chunk := range slices.Chunk(encoded, linkBatch) {
+		raw, err := json.Marshal(chunk)
+		if err != nil {
+			return st, err
+		}
+		var inserted, updated int
+		if err := tx.QueryRow(ctx, merge, orgID, string(raw)).Scan(&inserted, &updated); err != nil {
+			return st, err
+		}
+		st.Inserted += inserted
+		st.Updated += updated
+		st.Unchanged += len(chunk) - inserted - updated
+	}
 	if full {
-		tag, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s AS l SET "_deleted" = true, "_updated_at" = now()
+		tag, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s AS l SET "_deleted" = true, "_updated_at" = now()
 WHERE l."_org_id" = $1 AND l."_source" = 'DATASOURCE' AND NOT l."_deleted"
-  AND NOT EXISTS (SELECT 1 FROM unnest($2::text[], $3::text[]) AS s(f, t) WHERE s.f = l."from_pk" AND s.t = l."to_pk")`, table), orgID, f, t)
+  AND NOT EXISTS (SELECT 1 FROM unnest($2::text[], $3::text[]) AS s(f, t) WHERE s.f = l."from_pk" AND s.t = l."to_pk")`,
+			tableIdent(LinkTableName(lt))), orgID, from, to)
 		if err != nil {
 			return st, err
 		}
 		st.Deleted = int(tag.RowsAffected())
 	}
 	return st, nil
+}
+
+// encodeLinkRow returns r as the JSON object that mergeLinksSQL reads.
+func encodeLinkRow(r LinkRow, props []*spec.Property) (json.RawMessage, error) {
+	cols := map[string]any{"from_pk": r.From, "to_pk": r.To}
+	for _, p := range props {
+		v, err := encodeValue(p, r.Props[p.APIName])
+		if err != nil {
+			return nil, err
+		}
+		if text, ok := v.(string); ok && isJSONType(p.Type) {
+			v = json.RawMessage(text)
+		}
+		cols[ColumnName(p)] = v
+	}
+	return json.Marshal(cols)
+}
+
+// mergeLinksSQL merges a JSON array ($2) of rows into the link table of one organization ($1) and returns how many
+// links are new and how many have changed.
+func mergeLinksSQL(lt *spec.LinkType, props []*spec.Property) (string, error) {
+	fields := []string{`"from_pk" TEXT`, `"to_pk" TEXT`}
+	var cols, vals, sets, changed strings.Builder
+	for _, p := range props {
+		c, val := ident(ColumnName(p)), ""
+		typ, err := PGType(p.Type)
+		if err != nil {
+			return "", fmt.Errorf("link %s.%s: %w", lt.APIName, p.APIName, err)
+		}
+		if val = "s." + c; p.Type.Base == spec.TGeoPoint {
+			typ, val = "TEXT", "ST_GeogFromText("+val+")"
+		}
+		fields = append(fields, c+" "+typ)
+		edited := fmt.Sprintf(`l."_edited_props" ? '%s'`, ColumnName(p)) // a snake_case identifier
+		fmt.Fprintf(&cols, ", %s", c)
+		fmt.Fprintf(&vals, ", %s", val)
+		fmt.Fprintf(&sets, ", %s = CASE WHEN %s THEN l.%s ELSE EXCLUDED.%s END", c, edited, c, c)
+		fmt.Fprintf(&changed, " OR (NOT %s AND l.%s IS DISTINCT FROM EXCLUDED.%s)", edited, c, c)
+	}
+	return fmt.Sprintf(`WITH s AS MATERIALIZED (
+  SELECT * FROM jsonb_to_recordset($2::text::jsonb) AS r(%[2]s)
+), live AS MATERIALIZED (
+  SELECT l."from_pk", l."to_pk" FROM %[1]s l JOIN s USING ("from_pk", "to_pk") WHERE l."_org_id" = $1 AND NOT l."_deleted"
+), merged AS (
+  INSERT INTO %[1]s AS l ("_org_id", "from_pk", "to_pk", "_source", "_deleted"%[3]s)
+  SELECT $1, s."from_pk", s."to_pk", 'DATASOURCE', false%[4]s FROM s
+  ON CONFLICT ("_org_id", "from_pk", "to_pk") DO UPDATE SET "_deleted" = false, "_updated_at" = now()%[5]s
+  WHERE (l."_source" = 'DATASOURCE' OR NOT l."_deleted") AND (l."_deleted"%[6]s)
+  RETURNING l."from_pk", l."to_pk"
+)
+SELECT count(*) FILTER (WHERE live."from_pk" IS NULL), count(live."from_pk")
+FROM merged LEFT JOIN live USING ("from_pk", "to_pk")`,
+		tableIdent(LinkTableName(lt)), strings.Join(fields, ", "), cols.String(), vals.String(), sets.String(), changed.String()), nil
 }

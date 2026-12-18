@@ -1,6 +1,12 @@
-// Command automate-service runs AutomationType rules (Spec 7.2's Automate): polls edits.outbox
-// for event triggers, and a cron-driven scheduler for schedule triggers. Both invoke their
-// target action as a SERVICE actor through the same action.Engine action-service uses.
+// Command automate-service runs AutomationType rules (Spec 7.2's Automate): it polls edits.outbox
+// for event triggers, evaluates object set thresholds and time series every
+// ONTO_AUTOMATE_WATCH_INTERVAL (default 1m; a trigger's pollIntervalSeconds wins), and has a
+// cron-driven scheduler for schedule triggers. All invoke their target action as a SERVICE actor
+// through the same action.Engine action-service uses.
+//
+// It does so for every active organization: the ontologies of ONTO_ONTOLOGIES for the default
+// organization, and for the others those of them that they own or that are shared. For the others
+// the identity of ONTO_OMS_TOKEN must be a platform administrator.
 //
 // Write-back actions: when ONTO_TEMPORAL_HOSTPORT is set, the engine dispatches them to Temporal
 // on the same task queue action-service uses. This process registers no worker: the workflows
@@ -11,7 +17,8 @@
 //
 // It also delivers object changes to the write-back sinks of the same ontologies (internal/writeback), every
 // ONTO_WRITEBACK_INTERVAL (default 2s). The addresses come from ONTO_SOURCE_<CONNECTOR>_DSN or the connector's
-// dsnRef; webhook sinks need their host in ONTO_WEBHOOK_ALLOWED_HOSTS or the console's egress allowlist.
+// dsnRef; webhook sinks and time series sources need their host in ONTO_WEBHOOK_ALLOWED_HOSTS or the console's
+// egress allowlist. And it runs the active pipelines of these ontologies at the times of their scheduleCron (UTC).
 //
 // There is no HTTP business API; /healthz and /metrics come from the shared metrics server
 // (ONTO_METRICS_ADDR), same as the indexer and fga-sync.
@@ -40,16 +47,21 @@ import (
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/omsclient"
+	"github.com/acme/ontology/internal/pipeline"
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/platform/obs/obstemporal"
 	"github.com/acme/ontology/internal/runtimeclient"
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/tenant"
+	"github.com/acme/ontology/internal/webhook"
 	"github.com/acme/ontology/internal/writeback"
 )
 
 const service = "automate-service"
+
+// organizationRefresh is how long it takes until a new organization is served, or a disabled one no longer is.
+const organizationRefresh = 30 * time.Second
 
 func main() {
 	cfgPath := config.Flag(flag.CommandLine)
@@ -101,8 +113,15 @@ func run() error {
 	}
 	pgConnect := func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }
 
+	secretProvider, err := secrets.ProviderFromEnv(pool, service)
+	if err != nil {
+		return err
+	}
+	egress := secrets.EgressStoreFromEnv(pool)
 	// Ephemeral loopback callback listener so automations can invoke pluggable function runtimes too.
 	callbacks := action.NewFunctionCallbacks()
+	callbacks.Webhooks = webhook.NewExecutor(secretProvider, nil)
+	callbacks.Webhooks.Egress = egress
 	callbacks.OSDKBaseURL = os.Getenv("ONTO_QUERY_URL")
 	cbAddr := envOr("ONTO_FUNCTION_CALLBACK_ADDR", "127.0.0.1:0")
 	cbLn, err := net.Listen("tcp", cbAddr)
@@ -121,13 +140,29 @@ func run() error {
 	rtReg := runtimeclient.New(runtimeclient.OptionsFromEnv(omsURL, omsToken, omsActor, "http://"+cbLn.Addr().String(), callbacks))
 	go rtReg.Watch(ctx, pgConnect)
 
-	ontReg := omsclient.NewRegistry(defaultOnt, allowedOnts, false, 2, func(ont string) omsclient.Loader {
-		loader := omsclient.NewHTTPLoader(omsURL, ont)
-		loader.Token = omsToken
-		loader.Actor = omsActor
-		return loader
-	}, nil)
-	go oms.ListenAllVersions(ctx, pgConnect, ontReg.OnVersionChange)
+	// Each organization has its own caches: a shared and an own ontology may have the same name.
+	var regMu sync.Mutex
+	registries := map[string]*omsclient.Registry{}
+	registryFor := func(org string) *omsclient.Registry {
+		regMu.Lock()
+		defer regMu.Unlock()
+		if registries[org] == nil {
+			registries[org] = omsclient.NewRegistry(defaultOnt, allowedOnts, false, 2, func(ont string) omsclient.Loader {
+				loader := omsclient.NewHTTPLoader(omsURL, ont)
+				loader.Token = omsToken
+				loader.Actor = omsActor
+				return loader
+			}, nil)
+		}
+		return registries[org]
+	}
+	go oms.ListenAllVersions(ctx, pgConnect, func(ont string, version int64) {
+		regMu.Lock()
+		defer regMu.Unlock()
+		for _, reg := range registries {
+			reg.OnVersionChange(ont, version)
+		}
+	})
 	var dispatcher action.Dispatcher
 	if hostport := os.Getenv("ONTO_TEMPORAL_HOSTPORT"); hostport != "" {
 		interceptors, err := obstemporal.ClientInterceptors()
@@ -150,22 +185,20 @@ func run() error {
 		slog.Warn("ONTO_TEMPORAL_HOSTPORT is not set: automations that invoke write-back actions will fail")
 	}
 
-	secretProvider, err := secrets.ProviderFromEnv(pool, service)
-	if err != nil {
-		return err
-	}
-	deliveries := writeback.NewEngine(pool, secrets.EgressStoreFromEnv(pool), secretProvider)
+	deliveries := writeback.NewEngine(pool, egress, secretProvider)
+	pipelines := pipeline.NewExecutor(pool, pipeline.NewPGStore(pool))
 
 	as := &automate.Store{Pool: pool}
 	var agentDisp *automate.AgentTaskDispatcher
 	if agentURL := envOr("ONTO_AGENT_URL", ""); agentURL != "" {
 		agentDisp = &automate.AgentTaskDispatcher{BaseURL: agentURL, Token: omsToken}
 	}
-	var wg sync.WaitGroup
-	for _, ont := range allowedOnts {
-		cache, err := ontReg.CacheFor(ont)
+	scopes := func(ctx context.Context) ([]automate.Scope, error) { return automate.Scopes(ctx, pool, allowedOnts) }
+	automate.RunScopes(ctx, organizationRefresh, scopes, func(ctx context.Context, sc automate.Scope) {
+		cache, err := registryFor(sc.Org).CacheFor(sc.Ontology)
 		if err != nil {
-			return err
+			slog.ErrorContext(ctx, "automate-service: cannot serve ontology", "org", sc.Org, "ontology", sc.Ontology, "err", err)
+			return
 		}
 		engine := &action.Engine{
 			Ontologies:      cache,
@@ -178,39 +211,38 @@ func run() error {
 			Dispatcher:      dispatcher,
 			SyncWait:        envDuration("ONTO_AUTOMATE_SYNC_WAIT", 5*time.Second),
 		}
-		poller := &automate.Poller{
-			Store:           as,
-			Objects:         store,
-			Ontologies:      cache,
-			Applier:         engine,
-			AgentDispatcher: agentDisp,
-			Interval:        envDuration("ONTO_AUTOMATE_POLL_INTERVAL", 2*time.Second),
-			Partitions:      envInt("ONTO_AUTOMATE_PARTITIONS", automate.DefaultPartitions),
-			MaxDepth:        envInt("ONTO_AUTOMATE_MAX_DEPTH", automate.DefaultMaxCausalDepth),
+		tick := envDuration("ONTO_AUTOMATE_SCHEDULE_TICK", time.Minute)
+		workers := []interface{ Run(context.Context) }{
+			&writeback.Worker{Engine: deliveries, Ontologies: cache, Interval: envDuration("ONTO_WRITEBACK_INTERVAL", 2*time.Second)},
+			&automate.Poller{
+				Store:           as,
+				Objects:         store,
+				Ontologies:      cache,
+				Applier:         engine,
+				AgentDispatcher: agentDisp,
+				Interval:        envDuration("ONTO_AUTOMATE_POLL_INTERVAL", 2*time.Second),
+				Partitions:      envInt("ONTO_AUTOMATE_PARTITIONS", automate.DefaultPartitions),
+				MaxDepth:        envInt("ONTO_AUTOMATE_MAX_DEPTH", automate.DefaultMaxCausalDepth),
+			},
+			&automate.Watcher{
+				Store:           as,
+				Objects:         store,
+				Ontologies:      cache,
+				Applier:         engine,
+				AgentDispatcher: agentDisp,
+				Series:          automate.SeriesReader{HTTP: egress.Client(10 * time.Second), Secrets: secretProvider},
+				Interval:        envDuration("ONTO_AUTOMATE_WATCH_INTERVAL", time.Minute),
+			},
+			&automate.Scheduler{Store: as, Ontologies: cache, Applier: engine, AgentDispatcher: agentDisp, Tick: tick},
+			&automate.PipelineScheduler{Store: as, Ontologies: cache, Pipelines: pipelines, Tick: tick},
 		}
-		sched := &automate.Scheduler{
-			Store:           as,
-			Ontologies:      cache,
-			Applier:         engine,
-			AgentDispatcher: agentDisp,
-			Tick:            envDuration("ONTO_AUTOMATE_SCHEDULE_TICK", time.Minute),
+		slog.InfoContext(ctx, "automate-service runner started", "org", sc.Org, "ontology", sc.Ontology)
+		var wg sync.WaitGroup
+		for _, w := range workers {
+			wg.Go(func() { w.Run(ctx) })
 		}
-		slog.Info("automate-service runner started", "ontology", ont)
-		wg.Add(3)
-		go func(w *writeback.Worker) {
-			defer wg.Done()
-			w.Run(ctx)
-		}(&writeback.Worker{Engine: deliveries, Ontologies: cache, Interval: envDuration("ONTO_WRITEBACK_INTERVAL", 2*time.Second)})
-		go func(p *automate.Poller) {
-			defer wg.Done()
-			p.Run(ctx)
-		}(poller)
-		go func(s *automate.Scheduler) {
-			defer wg.Done()
-			s.Run(ctx)
-		}(sched)
-	}
-	wg.Wait()
+		wg.Wait()
+	})
 	return nil
 }
 

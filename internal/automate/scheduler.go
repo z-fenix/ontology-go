@@ -2,9 +2,14 @@ package automate
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"maps"
+	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/robfig/cron"
 
 	"github.com/acme/ontology/internal/spec"
@@ -27,17 +32,22 @@ type Scheduler struct {
 	AgentDispatcher *AgentTaskDispatcher
 	// Tick is how often the scheduler wakes to check (default 1m; shorten only for tests).
 	Tick time.Duration
-
-	last time.Time
 }
 
 // Run ticks until ctx is cancelled.
-func (s *Scheduler) Run(ctx context.Context) {
-	tick := s.Tick
+func (s *Scheduler) Run(ctx context.Context) { everyTick(ctx, s.Tick, s.check) }
+
+// maxCatchUp limits how far back a scheduler looks after it could not check its schedules for a while.
+const maxCatchUp = time.Hour
+
+// everyTick calls check with the time that passed since the last call that succeeded. A check that fails, because
+// the ontology or the database cannot be reached, is repeated with the longer window, so its ticks are not lost;
+// the ticks that were claimed already stay claimed.
+func everyTick(ctx context.Context, tick time.Duration, check func(ctx context.Context, from, to time.Time) error) {
 	if tick <= 0 {
 		tick = time.Minute
 	}
-	s.last = time.Now().UTC()
+	last := time.Now().UTC()
 	t := time.NewTicker(tick)
 	defer t.Stop()
 	for {
@@ -45,33 +55,42 @@ func (s *Scheduler) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.checkOnce(ctx)
 		}
+		now := time.Now().UTC()
+		if from := now.Add(-maxCatchUp); last.Before(from) {
+			last = from
+		}
+		if err := check(ctx, last, now); err != nil {
+			if ctx.Err() == nil {
+				slog.WarnContext(ctx, "automate: checking schedules failed; trying again at the next tick", "err", err)
+			}
+			continue
+		}
+		last = now
 	}
 }
 
-func (s *Scheduler) checkOnce(ctx context.Context) {
-	now := time.Now().UTC()
-	windowStart, windowEnd := s.last, now
-	s.last = now
+func (s *Scheduler) check(ctx context.Context, from, to time.Time) error {
 	ont, err := s.Ontologies.Active(ctx)
 	if err != nil {
-		slog.WarnContext(ctx, "automate: scheduler cannot read ontology", "err", err)
-		return
+		return err
 	}
-	for _, at := range ont.Automations {
+	var failed []error
+	for _, name := range slices.Sorted(maps.Keys(ont.Automations)) {
+		at := ont.Automations[name]
 		if !at.Enabled || at.Trigger.Schedule == nil {
 			continue
 		}
-		due, err := dueTimes(at.Trigger.Schedule, windowStart, windowEnd)
+		due, err := dueTimes(at.Trigger.Schedule, from, to)
 		if err != nil {
 			slog.WarnContext(ctx, "automate: invalid schedule", "automation", at.APIName, "err", err)
 			continue
 		}
 		for _, when := range due {
-			s.fire(ctx, ont.APIName, at, when)
+			failed = append(failed, s.fire(ctx, ont, at, when))
 		}
 	}
+	return errors.Join(failed...)
 }
 
 // dueTimes returns every moment schedule would fire in (from, to]. 5-field cron is minute
@@ -102,52 +121,31 @@ func dueTimes(sc *spec.AutomationSchedule, from, to time.Time) ([]time.Time, err
 	}
 }
 
-func (s *Scheduler) fire(ctx context.Context, ontology string, at *spec.AutomationType, when time.Time) {
-	claimed, err := s.claim(ctx, ontology, at.APIName, when)
-	if err != nil {
-		slog.WarnContext(ctx, "automate: claiming schedule tick failed", "ontology", ontology, "automation", at.APIName, "err", err)
-		return
+// fire runs at for the tick when unless another tick (this instance retrying, or another instance) already did.
+// It returns an error when the tick could not be claimed.
+func (s *Scheduler) fire(ctx context.Context, ont *spec.CompiledOntology, at *spec.AutomationType, when time.Time) error {
+	claimed, err := claimTick(ctx, s.Store.Pool, ont.APIName, at.APIName, when)
+	if err != nil || !claimed {
+		return err
 	}
-	if !claimed {
-		return // another tick (this instance retrying, or another instance) already ran it
+	run := launcher{store: s.Store, applier: s.Applier, agents: s.AgentDispatcher}
+	if err := run.launch(ctx, ont, at, occasion{
+		trigger: "schedule:" + when.Format(time.RFC3339), triggerKind: "SCHEDULE", vars: scheduleVars(when),
+	}); err != nil {
+		slog.ErrorContext(ctx, "automate: scheduled run failed", "ontology", ont.APIName, "automation", at.APIName, "err", err)
 	}
-	trigger := "schedule:" + when.Format(time.RFC3339)
-	if at.Effect != nil && at.Effect.AgentTask != nil {
-		ares, aerr := s.AgentDispatcher.Dispatch(ctx, ontology, at, "SCHEDULE", "", "", scheduleVars(when))
-		out := RunOutcome{Ontology: ontology, Automation: at.APIName, Trigger: trigger, Status: "SUCCEEDED"}
-		if aerr != nil {
-			out.Status = "FAILED"
-			out.Error = aerr.Error()
-		} else if ares != nil && ares.Status == "FAILED" {
-			out.Status = "FAILED"
-			out.Error = ares.ErrorMsg
-		}
-		if err := s.Store.RecordRun(ctx, out); err != nil {
-			slog.ErrorContext(ctx, "automate: recording agentTask run failed", "ontology", ontology, "automation", at.APIName, "err", err)
-		}
-		return
-	}
-	params, err := renderParams(at.Action.Parameters, scheduleVars(when))
-	if err != nil {
-		_ = s.Store.RecordRun(ctx, RunOutcome{Ontology: ontology, Automation: at.APIName, Trigger: trigger, Status: "SKIPPED", Error: err.Error()})
-		return
-	}
-	res, err := Run(ctx, s.Applier, at, params)
-	out := outcomeOf(at, trigger, res, err)
-	out.Ontology = ontology
-	if err := s.Store.RecordRun(ctx, out); err != nil {
-		slog.ErrorContext(ctx, "automate: recording run failed", "ontology", ontology, "automation", at.APIName, "err", err)
-	}
+	return nil
 }
 
-// claim reports whether this call is the one that gets to run (ontology, automation, when): true only for
+// claimTick reports whether this call is the one that gets to run (ontology, name, when): true only for
 // the first INSERT across every scheduler instance and every retry.
-func (s *Scheduler) claim(ctx context.Context, ontology, automation string, when time.Time) (bool, error) {
-	tag, err := s.Store.Pool.Exec(ctx, `
+func claimTick(ctx context.Context, pool *pgxpool.Pool, ontology, name string, when time.Time) (claimed bool, err error) {
+	err = tenant.WithTx(ctx, pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
 INSERT INTO automate.schedule_tick (org_id, ontology, automation, scheduled_at) VALUES ($1, $2, $3, $4)
-ON CONFLICT (org_id, ontology, automation, scheduled_at) DO NOTHING`, tenant.OrgFrom(ctx), ontology, automation, when)
-	if err != nil {
-		return false, err
-	}
-	return tag.RowsAffected() == 1, nil
+ON CONFLICT (org_id, ontology, automation, scheduled_at) DO NOTHING`, tenant.OrgFrom(ctx), ontology, name, when)
+		claimed = tag.RowsAffected() == 1
+		return err
+	})
+	return claimed && err == nil, err
 }

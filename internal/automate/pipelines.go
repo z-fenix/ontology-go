@@ -1,0 +1,102 @@
+package automate
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/acme/ontology/internal/pipeline"
+	"github.com/acme/ontology/internal/spec"
+)
+
+// maxPipelineRuns is how many scheduled pipelines of one ontology a process runs at the same time.
+const maxPipelineRuns = 4
+
+// PipelineScheduler runs the ACTIVE pipelines of an ontology at the times their scheduleCron names (in UTC), once
+// per tick however many replicas there are.
+type PipelineScheduler struct {
+	Store      *Store
+	Ontologies OntologySource
+	Pipelines  *pipeline.Executor
+	// Tick is how often the scheduler wakes to check (default 1m).
+	Tick time.Duration
+
+	once  sync.Once
+	slots chan struct{}
+	wg    sync.WaitGroup
+}
+
+// Run schedules until ctx is cancelled and then waits for the runs it started.
+func (s *PipelineScheduler) Run(ctx context.Context) {
+	everyTick(ctx, s.Tick, s.check)
+	s.wg.Wait()
+}
+
+func (s *PipelineScheduler) check(ctx context.Context, from, to time.Time) error {
+	s.once.Do(func() { s.slots = make(chan struct{}, maxPipelineRuns) })
+	ont, err := s.Ontologies.Active(ctx)
+	if err != nil {
+		return err
+	}
+	defs, err := s.Pipelines.Store.ListDefinitions(ctx, ont.APIName)
+	if err != nil {
+		return err
+	}
+	var failed []error
+	for _, def := range defs {
+		if def.Status != "ACTIVE" || def.ScheduleCron == "" {
+			continue
+		}
+		due, err := dueTimes(&spec.AutomationSchedule{Cron: def.ScheduleCron}, from, to)
+		if err != nil {
+			slog.WarnContext(ctx, "pipeline: invalid schedule", "pipeline", def.APIName, "scheduleCron", def.ScheduleCron, "err", err)
+			continue
+		}
+		if len(due) == 0 {
+			continue
+		}
+		// One run picks up everything that is new, so the latest of several missed ticks is enough.
+		claimed, err := claimTick(ctx, s.Store.Pool, ont.APIName, "pipeline:"+def.ID, due[len(due)-1])
+		if err != nil {
+			failed = append(failed, err)
+			continue
+		}
+		if claimed {
+			s.wg.Go(func() { s.runPipeline(ctx, ont, &def) })
+		}
+	}
+	return errors.Join(failed...)
+}
+
+func (s *PipelineScheduler) runPipeline(ctx context.Context, ont *spec.CompiledOntology, def *pipeline.PipelineDefinition) {
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	case <-ctx.Done():
+		return
+	}
+	run, err := s.Pipelines.TryRun(ctx, ont, def, "schedule")
+	switch {
+	case errors.Is(err, pipeline.ErrRunning):
+		slog.InfoContext(ctx, "pipeline: still running, scheduled run left out", "ontology", ont.APIName, "pipeline", def.APIName)
+	case err != nil:
+		slog.ErrorContext(ctx, "pipeline: scheduled run failed", "ontology", ont.APIName, "pipeline", def.APIName, "err", err)
+		if run == nil { // the definition no longer fits the ontology; show that where the runs are listed
+			now := time.Now().UTC()
+			if err := s.Pipelines.Store.InsertRun(ctx, pipeline.PipelineRun{
+				ID: "prun_" + uuid.NewString()[:16], PipelineID: def.ID, Ontology: def.Ontology, PipelineName: def.APIName,
+				Mode: "RUN", Status: "FAILED", TargetObjectType: def.TargetObjectType, WatermarkBefore: def.WatermarkValue,
+				WatermarkAfter: def.WatermarkValue, ErrorMessage: err.Error(), TriggeredBy: "schedule", StartedAt: now, FinishedAt: &now,
+			}); err != nil {
+				slog.ErrorContext(ctx, "pipeline: cannot record failed run", "pipeline", def.APIName, "err", err)
+			}
+		}
+	default:
+		slog.InfoContext(ctx, "pipeline: scheduled run finished", "ontology", ont.APIName, "pipeline", def.APIName,
+			"status", run.Status, "input", run.InputRows, "inserted", run.InsertedRows, "updated", run.UpdatedRows, "quarantined", run.QuarantinedRows)
+	}
+}
