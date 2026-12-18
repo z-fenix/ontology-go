@@ -1650,6 +1650,290 @@ paths:
                 additionalProperties: true
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/media-sets/extract:
+    post:
+      operationId: extractMediaDraft
+      summary: Run Multimodal Vision LLM structured extraction into a human-reviewable draft
+      tags:
+      - media
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: X-AI-Provider-Mode
+        in: header
+        required: false
+        schema:
+          type: string
+          enum: [live, replay]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [documentId, targetActionType]
+              properties:
+                mediaSetId:
+                  type: string
+                documentId:
+                  type: string
+                targetObjectType:
+                  type: string
+                targetActionType:
+                  type: string
+                providerMode:
+                  type: string
+                  enum: [live, replay]
+                model:
+                  type: string
+                instructions:
+                  type: string
+      responses:
+        '201':
+          description: Persisted extraction draft with field-level citations and warnings.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '503':
+          description: Live Vision LLM provider is not configured.
+  /api/v1/ontologies/{ont}/media-sets/drafts:
+    get:
+      operationId: listMediaDrafts
+      summary: List Multimodal Vision extraction drafts in the active ontology
+      tags:
+      - media
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: mediaSetId
+        in: query
+        schema:
+          type: string
+      - name: documentId
+        in: query
+        schema:
+          type: string
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum: [PENDING_REVIEW, SUBMITTED, REJECTED]
+      responses:
+        '200':
+          description: Extraction draft list.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/ontologies/{ont}/media-sets/drafts/{draftId}:
+    get:
+      operationId: getMediaDraft
+      summary: Get a single Multimodal Vision extraction draft
+      tags:
+      - media
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: draftId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Extraction draft details.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: updateMediaDraft
+      summary: Edit extracted fields, reviewer notes, or reject a pending extraction draft
+      tags:
+      - media
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: draftId
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                extractedFields:
+                  type: object
+                  additionalProperties: true
+                targetActionType:
+                  type: string
+                reviewNotes:
+                  type: string
+                status:
+                  type: string
+                  enum: [PENDING_REVIEW, REJECTED]
+      responses:
+        '200':
+          description: Updated extraction draft.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/ontologies/{ont}/media-sets/drafts/{draftId}/commit:
+    post:
+      operationId: commitMediaDraft
+      summary: Commit a reviewed extraction draft strictly through standard action-service
+      tags:
+      - media
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: draftId
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                parameters:
+                  type: object
+                  additionalProperties: true
+                reviewNotes:
+                  type: string
+      responses:
+        '200':
+          description: Committed extraction draft and standard Action execution result.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/ontologies/{ont}/media-sets/{mediaSetId}/documents/{docId}/content:
+    get:
+      operationId: getMediaDocumentContent
+      summary: Stream raw uploaded document binary (image, PDF, text) under RLS and CBAC Markings
+      tags:
+      - media
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: mediaSetId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: docId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Raw document binary stream.
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/media-sets/{mediaSetId}/documents/{docId}/versions:
+    get:
+      operationId: listMediaDocumentVersions
+      summary: List immutable version snapshots of a logical Media Set document
+      tags:
+      - media
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: mediaSetId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: docId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Ordered list of document revisions (newest first).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/ontologies/{ont}/media-sets/{mediaSetId}/documents/{docId}/diff:
+    get:
+      operationId: diffMediaDocumentVersions
+      summary: Compute line-level and section/page-level Diff between two document versions
+      tags:
+      - media
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: mediaSetId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: docId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: from
+        in: query
+        schema:
+          type: string
+      - name: to
+        in: query
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Line-level and chunk/section-level document diff summary.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
 components:
   securitySchemes:
     bearerAuth:

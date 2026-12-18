@@ -146,11 +146,13 @@ type Service struct {
 
 	// OpenSearch and Embedder enable TextSearch/SemanticSearch/HybridSearch (Spec 4.2); when
 	// OpenSearch is nil, PgVector + EmbedderRouter provide built-in PostgreSQL pgvector search.
-	OpenSearch     *search.Client
-	Embedder       search.Embedder
-	PgVector       *search.PgVectorSink
-	EmbedderRouter *media.EmbedderRouter
-	Media          *media.Store
+	OpenSearch       *search.Client
+	Embedder         search.Embedder
+	PgVector         *search.PgVectorSink
+	EmbedderRouter   *media.EmbedderRouter
+	Media            *media.Store
+	Vision           *media.VisionExtractor
+	ActionServiceURL string
 
 	// Attachments serves two-phase S3 attachment upload presigning and authorization-gated downloads.
 	Attachments *attachment.Manager

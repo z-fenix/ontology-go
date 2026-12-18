@@ -50,13 +50,15 @@ type CreateMediaSetRequest struct {
 	Markings    []string `json:"markings,omitempty"`
 }
 
-// Document represents one ingested file inside a MediaSet.
+// Document represents one ingested file inside a MediaSet (always pointing at the latest version).
 type Document struct {
 	ID            string         `json:"id"`
 	OrgID         string         `json:"orgId"`
 	MediaSetID    string         `json:"mediaSetId"`
 	Ontology      string         `json:"ontology"`
 	Filename      string         `json:"filename"`
+	LogicalDocKey string         `json:"logicalDocKey,omitempty"`
+	VersionNum    int            `json:"versionNum"`
 	ContentType   string         `json:"contentType"`
 	FileExt       string         `json:"fileExt"`
 	ByteSize      int64          `json:"byteSize"`
@@ -71,6 +73,7 @@ type Document struct {
 	ErrorMessage  string         `json:"errorMessage,omitempty"`
 	Metadata      map[string]any `json:"metadata,omitempty"`
 	UploadedBy    string         `json:"uploadedBy,omitempty"`
+	HasRawContent bool           `json:"hasRawContent,omitempty"`
 	CreatedAt     time.Time      `json:"createdAt"`
 	UpdatedAt     time.Time      `json:"updatedAt"`
 }
@@ -93,11 +96,13 @@ type ChunkRecord struct {
 	CreatedAt     time.Time `json:"createdAt"`
 }
 
-// IngestDocumentRequest carries a document upload and optional ontology object binding.
+// IngestDocumentRequest carries a document upload and optional ontology object binding / version metadata.
 type IngestDocumentRequest struct {
 	Ontology      string
 	MediaSetID    string
 	Filename      string
+	LogicalDocKey string
+	ChangeSummary string
 	ContentType   string
 	Data          []byte
 	ObjectType    string
@@ -299,17 +304,51 @@ func (s *Store) IngestDocument(ctx context.Context, req IngestDocumentRequest) (
 	sum := sha256.Sum256(req.Data)
 	digest := hex.EncodeToString(sum[:])
 	orgID := tenant.OrgFrom(ctx)
-	docID := "doc_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	logicalKey := strings.TrimSpace(req.LogicalDocKey)
+	if logicalKey == "" {
+		logicalKey = req.Filename
+	}
+	metaMap := map[string]any{}
+	for k, v := range req.Metadata {
+		metaMap[k] = v
+	}
+	if extracted.IsImage {
+		metaMap["isImage"] = true
+		if extracted.ImageWidth > 0 && extracted.ImageHeight > 0 {
+			metaMap["imageWidth"] = extracted.ImageWidth
+			metaMap["imageHeight"] = extracted.ImageHeight
+		}
+	}
+	if extracted.NeedsVisionOCR {
+		metaMap["needsVisionOCR"] = true
+	}
 	metaJSON := []byte("{}")
-	if len(req.Metadata) > 0 {
-		if b, merr := json.Marshal(req.Metadata); merr == nil {
+	if len(metaMap) > 0 {
+		if b, merr := json.Marshal(metaMap); merr == nil {
 			metaJSON = b
 		}
 	}
 	ct := strings.TrimSpace(req.ContentType)
 	if ct == "" {
-		ct = "application/octet-stream"
+		ct = inferContentType(extracted.FileExt)
 	}
+	// Preserve raw bytes (up to 10 MiB) for inline browser preview and Vision LLM multimodal inference.
+	const maxInlineRawBytes = 10 << 20
+	var rawContent []byte
+	if len(req.Data) <= maxInlineRawBytes {
+		rawContent = req.Data
+	}
+
+	chunkSnaps := make([]ChunkSnapshot, len(extracted.Chunks))
+	for i, ch := range extracted.Chunks {
+		chunkSnaps[i] = ChunkSnapshot{
+			ChunkIndex:    ch.ChunkIndex,
+			PageNumber:    ch.PageNumber,
+			SourceLocator: ch.SourceLocator,
+			Content:       ch.Content,
+		}
+	}
+	chunksSnapJSON, _ := json.Marshal(chunkSnaps)
 
 	var out Document
 	var outMetaRaw []byte
@@ -334,19 +373,92 @@ WHERE org_id = $1 AND ontology = $2 AND (id = $3 OR api_name = $3)`,
 			effectiveMarks = []string{}
 		}
 
-		if err := tx.QueryRow(ctx, `
+		// Check if a logical document with the same logical_doc_key already exists in this Media Set.
+		var existingDocID string
+		var existingVer int
+		err = tx.QueryRow(ctx, `
+SELECT id, version_num FROM media.document
+WHERE org_id = $1 AND ontology = $2 AND media_set_id = $3 AND logical_doc_key = $4
+ORDER BY version_num DESC LIMIT 1`,
+			orgID, req.Ontology, resolvedMSID, logicalKey).Scan(&existingDocID, &existingVer)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+
+		var docID string
+		versionNum := 1
+		if existingDocID != "" {
+			docID = existingDocID
+			versionNum = existingVer + 1
+			// Update document head to latest revision and refresh indexed chunks.
+			if err := tx.QueryRow(ctx, `
+UPDATE media.document
+SET filename = $4, content_type = $5, file_ext = $6, byte_size = $7, sha256 = $8,
+    object_type = COALESCE(NULLIF($9, ''), object_type),
+    object_pk = COALESCE(NULLIF($10, ''), object_pk),
+    markings = $11, page_count = $12, chunk_count = $13, embedding_mode = $14,
+    status = 'INDEXED', error_message = '', metadata = $15::jsonb, uploaded_by = $16,
+    version_num = $17, raw_content = $18, updated_at = now()
+WHERE org_id = $1 AND ontology = $2 AND id = $3
+RETURNING id, org_id, media_set_id, ontology, filename, logical_doc_key, version_num, content_type, file_ext,
+          byte_size, sha256, object_type, object_pk, markings, page_count, chunk_count, embedding_mode,
+          status, error_message, metadata, uploaded_by, (raw_content IS NOT NULL), created_at, updated_at`,
+				orgID, req.Ontology, docID, req.Filename, ct, extracted.FileExt, int64(len(req.Data)), digest,
+				strings.TrimSpace(req.ObjectType), strings.TrimSpace(req.ObjectPK), effectiveMarks,
+				extracted.PageCount, len(extracted.Chunks), effectiveMode, string(metaJSON), req.UploadedBy,
+				versionNum, rawContent,
+			).Scan(&out.ID, &out.OrgID, &out.MediaSetID, &out.Ontology, &out.Filename, &out.LogicalDocKey, &out.VersionNum,
+				&out.ContentType, &out.FileExt, &out.ByteSize, &out.SHA256, &out.ObjectType, &out.ObjectPK, &out.Markings,
+				&out.PageCount, &out.ChunkCount, &out.EmbeddingMode, &out.Status, &out.ErrorMessage, &outMetaRaw,
+				&out.UploadedBy, &out.HasRawContent, &out.CreatedAt, &out.UpdatedAt); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `DELETE FROM media.chunk WHERE org_id = $1 AND document_id = $2`, orgID, docID); err != nil {
+				return err
+			}
+		} else {
+			docID = "doc_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+			if err := tx.QueryRow(ctx, `
 INSERT INTO media.document
-  (id, org_id, media_set_id, ontology, filename, content_type, file_ext, byte_size, sha256,
-   object_type, object_pk, markings, page_count, chunk_count, embedding_mode, status, metadata, uploaded_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'INDEXED', $16::jsonb, $17)
-RETURNING id, org_id, media_set_id, ontology, filename, content_type, file_ext, byte_size, sha256,
-          object_type, object_pk, markings, page_count, chunk_count, embedding_mode, status, error_message, metadata, uploaded_by, created_at, updated_at`,
-			docID, orgID, resolvedMSID, req.Ontology, req.Filename, ct, extracted.FileExt, int64(len(req.Data)), digest,
-			strings.TrimSpace(req.ObjectType), strings.TrimSpace(req.ObjectPK), effectiveMarks,
-			extracted.PageCount, len(extracted.Chunks), effectiveMode, string(metaJSON), req.UploadedBy,
-		).Scan(&out.ID, &out.OrgID, &out.MediaSetID, &out.Ontology, &out.Filename, &out.ContentType, &out.FileExt,
-			&out.ByteSize, &out.SHA256, &out.ObjectType, &out.ObjectPK, &out.Markings, &out.PageCount, &out.ChunkCount,
-			&out.EmbeddingMode, &out.Status, &out.ErrorMessage, &outMetaRaw, &out.UploadedBy, &out.CreatedAt, &out.UpdatedAt); err != nil {
+  (id, org_id, media_set_id, ontology, filename, logical_doc_key, version_num, content_type, file_ext,
+   byte_size, sha256, object_type, object_pk, markings, page_count, chunk_count, embedding_mode, status,
+   metadata, uploaded_by, raw_content)
+VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'INDEXED', $17::jsonb, $18, $19)
+RETURNING id, org_id, media_set_id, ontology, filename, logical_doc_key, version_num, content_type, file_ext,
+          byte_size, sha256, object_type, object_pk, markings, page_count, chunk_count, embedding_mode,
+          status, error_message, metadata, uploaded_by, (raw_content IS NOT NULL), created_at, updated_at`,
+				docID, orgID, resolvedMSID, req.Ontology, req.Filename, logicalKey, ct, extracted.FileExt,
+				int64(len(req.Data)), digest, strings.TrimSpace(req.ObjectType), strings.TrimSpace(req.ObjectPK),
+				effectiveMarks, extracted.PageCount, len(extracted.Chunks), effectiveMode, string(metaJSON),
+				req.UploadedBy, rawContent,
+			).Scan(&out.ID, &out.OrgID, &out.MediaSetID, &out.Ontology, &out.Filename, &out.LogicalDocKey, &out.VersionNum,
+				&out.ContentType, &out.FileExt, &out.ByteSize, &out.SHA256, &out.ObjectType, &out.ObjectPK, &out.Markings,
+				&out.PageCount, &out.ChunkCount, &out.EmbeddingMode, &out.Status, &out.ErrorMessage, &outMetaRaw,
+				&out.UploadedBy, &out.HasRawContent, &out.CreatedAt, &out.UpdatedAt); err != nil {
+				return err
+			}
+		}
+
+		// Record immutable version snapshot for cross-version timeline and Diff.
+		verID := "dver_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+		changeSummary := strings.TrimSpace(req.ChangeSummary)
+		if changeSummary == "" {
+			if versionNum == 1 {
+				changeSummary = "Initial upload"
+			} else {
+				changeSummary = fmt.Sprintf("Revision v%d", versionNum)
+			}
+		}
+		if _, err := tx.Exec(ctx, `
+INSERT INTO media.document_version
+  (id, org_id, media_set_id, document_id, ontology, logical_doc_key, version_num, filename,
+   content_type, file_ext, byte_size, sha256, page_count, chunk_count, text_snapshot,
+   chunks_snapshot, change_summary, uploaded_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, $17, $18)`,
+			verID, orgID, resolvedMSID, docID, req.Ontology, logicalKey, versionNum, req.Filename,
+			ct, extracted.FileExt, int64(len(req.Data)), digest, extracted.PageCount, len(extracted.Chunks),
+			extracted.FullText, string(chunksSnapJSON), changeSummary, req.UploadedBy,
+		); err != nil {
 			return err
 		}
 
@@ -360,7 +472,7 @@ INSERT INTO media.chunk
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
 				cid, orgID, resolvedMSID, docID, req.Ontology, ch.ChunkIndex, ch.Content, ch.TokenEstimate,
 				ch.PageNumber, ch.SheetName, ch.RowRange, ch.SourceLocator,
-				strings.TrimSpace(req.ObjectType), strings.TrimSpace(req.ObjectPK), effectiveMarks, vec,
+				out.ObjectType, out.ObjectPK, effectiveMarks, vec,
 			); err != nil {
 				return err
 			}
@@ -387,9 +499,10 @@ func (s *Store) ListDocuments(ctx context.Context, ontology, mediaSetID, objectT
 	out := []Document{}
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-SELECT d.id, d.org_id, d.media_set_id, d.ontology, d.filename, d.content_type, d.file_ext, d.byte_size, d.sha256,
-       d.object_type, d.object_pk, d.markings, d.page_count, d.chunk_count, d.embedding_mode, d.status, d.error_message,
-       d.metadata, d.uploaded_by, d.created_at, d.updated_at
+SELECT d.id, d.org_id, d.media_set_id, d.ontology, d.filename, d.logical_doc_key, d.version_num,
+       d.content_type, d.file_ext, d.byte_size, d.sha256, d.object_type, d.object_pk, d.markings,
+       d.page_count, d.chunk_count, d.embedding_mode, d.status, d.error_message,
+       d.metadata, d.uploaded_by, (d.raw_content IS NOT NULL), d.created_at, d.updated_at
 FROM media.document d
 JOIN media.media_set ms ON ms.id = d.media_set_id AND ms.org_id = d.org_id
 WHERE d.org_id = $1 AND d.ontology = $2
@@ -397,7 +510,7 @@ WHERE d.org_id = $1 AND d.ontology = $2
   AND ($4 = '' OR d.object_type = $4)
   AND ($5 = '' OR d.object_pk = $5)
   AND d.markings <@ $6::text[]
-ORDER BY d.created_at DESC`, orgID, ontology, mediaSetID, objectType, objectPK, normMarks)
+ORDER BY d.updated_at DESC, d.created_at DESC`, orgID, ontology, mediaSetID, objectType, objectPK, normMarks)
 		if err != nil {
 			return err
 		}
@@ -405,9 +518,10 @@ ORDER BY d.created_at DESC`, orgID, ontology, mediaSetID, objectType, objectPK, 
 		for rows.Next() {
 			var d Document
 			var metaRaw []byte
-			if err := rows.Scan(&d.ID, &d.OrgID, &d.MediaSetID, &d.Ontology, &d.Filename, &d.ContentType, &d.FileExt,
-				&d.ByteSize, &d.SHA256, &d.ObjectType, &d.ObjectPK, &d.Markings, &d.PageCount, &d.ChunkCount,
-				&d.EmbeddingMode, &d.Status, &d.ErrorMessage, &metaRaw, &d.UploadedBy, &d.CreatedAt, &d.UpdatedAt); err != nil {
+			if err := rows.Scan(&d.ID, &d.OrgID, &d.MediaSetID, &d.Ontology, &d.Filename, &d.LogicalDocKey, &d.VersionNum,
+				&d.ContentType, &d.FileExt, &d.ByteSize, &d.SHA256, &d.ObjectType, &d.ObjectPK, &d.Markings,
+				&d.PageCount, &d.ChunkCount, &d.EmbeddingMode, &d.Status, &d.ErrorMessage, &metaRaw,
+				&d.UploadedBy, &d.HasRawContent, &d.CreatedAt, &d.UpdatedAt); err != nil {
 				return err
 			}
 			if len(metaRaw) > 0 {
@@ -681,6 +795,33 @@ func formatCitation(filename, locator string) string {
 		return "[" + filename + "]"
 	}
 	return fmt.Sprintf("[%s · %s]", filename, locator)
+}
+
+func inferContentType(ext string) string {
+	switch strings.ToLower(strings.TrimSpace(ext)) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".webp":
+		return "image/webp"
+	case ".pdf":
+		return "application/pdf"
+	case ".md", ".markdown":
+		return "text/markdown; charset=utf-8"
+	case ".txt", ".log":
+		return "text/plain; charset=utf-8"
+	case ".csv":
+		return "text/csv; charset=utf-8"
+	case ".json":
+		return "application/json"
+	case ".yaml", ".yml":
+		return "application/yaml"
+	case ".xlsx":
+		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	default:
+		return "application/octet-stream"
+	}
 }
 
 func padOrTrimVector(v []float32, dim int) []float32 {

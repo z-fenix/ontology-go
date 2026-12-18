@@ -1,8 +1,11 @@
 import {
   BookOpen,
+  FileCheck2,
+  FileImage,
   FileSpreadsheet,
   FileText,
   FolderPlus,
+  GitCompare,
   Layers,
   Link2,
   RefreshCw,
@@ -19,11 +22,14 @@ import {
   ingestMediaText,
   listMediaChunks,
   listMediaDocuments,
+  listMediaDrafts,
   listMediaSets,
   searchMediaSets,
   uploadMediaFile,
   type SessionConfig,
 } from "../api";
+import { MediaDocumentDiffPanel } from "../components/MediaDocumentDiffPanel";
+import { MediaVisionExtractionDrawer } from "../components/MediaVisionExtractionDrawer";
 import {
   Badge,
   Button,
@@ -40,7 +46,7 @@ import {
   useToast,
 } from "../design-system";
 import { getCurrentLocale } from "../i18n";
-import type { CompiledOntology, MediaChunk, MediaChunkHit, MediaDocument, MediaSet } from "../types";
+import type { CompiledOntology, MediaChunk, MediaChunkHit, MediaDocument, MediaExtractionDraft, MediaSet } from "../types";
 
 export interface MediaSetsViewProps {
   ontology: CompiledOntology;
@@ -72,6 +78,8 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [pasteFilename, setPasteFilename] = useState("maintenance-sop.md");
   const [pasteText, setPasteText] = useState("");
+  const [logicalDocKey, setLogicalDocKey] = useState("");
+  const [changeSummary, setChangeSummary] = useState("");
   const [bindObjectType, setBindObjectType] = useState("");
   const [bindObjectPk, setBindObjectPk] = useState("");
   const [docMarkings, setDocMarkings] = useState("");
@@ -79,6 +87,11 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
   const [ingesting, setIngesting] = useState(false);
   const [ingestErr, setIngestErr] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Vision Structured Extraction Drawer & Document Version Diff Modal
+  const [visionDoc, setVisionDoc] = useState<MediaDocument | null>(null);
+  const [diffDoc, setDiffDoc] = useState<MediaDocument | null>(null);
+  const [drafts, setDrafts] = useState<MediaExtractionDraft[]>([]);
 
   // PgVector RAG Search Playground
   const [ragQuery, setRagQuery] = useState("");
@@ -120,13 +133,18 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
       setDocuments([]);
       setSelectedDoc(null);
       setChunks([]);
+      setDrafts([]);
       return;
     }
     setLoadingDocs(true);
     try {
-      const list = await listMediaDocuments(session, selectedSetId);
+      const [list, draftList] = await Promise.all([
+        listMediaDocuments(session, selectedSetId),
+        listMediaDrafts(session, { mediaSetId: selectedSetId, limit: 30 }).catch(() => [] as MediaExtractionDraft[]),
+      ]);
       setDocuments(list);
-      setSelectedDoc((prev) => (prev && list.some((d) => d.id === prev.id) ? prev : null));
+      setDrafts(draftList);
+      setSelectedDoc((prev) => (prev && list.some((d) => d.id === prev.id) ? list.find((d) => d.id === prev.id) || null : null));
     } catch (e) {
       toast(isEn ? "Failed to load documents" : "加载文档列表失败", { tone: "danger", detail: (e as Error).message });
     } finally {
@@ -200,11 +218,13 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
       let doc: MediaDocument;
       if (ingestTab === "file") {
         if (!uploadFile) {
-          setIngestErr(isEn ? "Please select a file (.pdf, .xlsx, .csv, .md, .txt)" : "请先选择要上传的文件（支持 .pdf / .xlsx / .csv / .md / .txt）");
+          setIngestErr(isEn ? "Please select a file (.png, .jpg, .webp, .pdf, .xlsx, .csv, .md, .txt)" : "请先选择要上传的文件（支持 .png/.jpg/.webp/.pdf/.xlsx/.csv/.md/.txt）");
           setIngesting(false);
           return;
         }
         doc = await uploadMediaFile(session, selectedSetId, uploadFile, {
+          logicalDocKey: logicalDocKey.trim() || undefined,
+          changeSummary: changeSummary.trim() || undefined,
           objectType: bindObjectType || undefined,
           objectPk: bindObjectPk.trim() || undefined,
           markings,
@@ -218,6 +238,8 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
         }
         doc = await ingestMediaText(session, selectedSetId, {
           filename: pasteFilename.trim(),
+          logicalDocKey: logicalDocKey.trim() || undefined,
+          changeSummary: changeSummary.trim() || undefined,
           textContent: pasteText,
           objectType: bindObjectType || undefined,
           objectPk: bindObjectPk.trim() || undefined,
@@ -228,8 +250,12 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
       setIngestOpen(false);
       setUploadFile(null);
       setPasteText("");
+      setLogicalDocKey("");
+      setChangeSummary("");
       toast(
-        isEn ? `Indexed ${doc.filename} (${doc.chunkCount} chunks)` : `已解析入库 ${doc.filename}（共 ${doc.chunkCount} 个向量分块）`,
+        isEn
+          ? `Indexed ${doc.filename} v${doc.versionNum || 1} (${doc.chunkCount} chunks)`
+          : `已解析入库 ${doc.filename} v${doc.versionNum || 1}（共 ${doc.chunkCount} 个向量分块）`,
         { tone: "success" },
       );
       await Promise.all([loadSets(), loadDocs()]);
@@ -285,17 +311,17 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
       {/* Header */}
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <h1 className="text-[18px] font-bold m-0">
-              {isEn ? "Media Sets & PgVector Document RAG" : "Media Sets 文档知识库与 pgvector 向量检索"}
+              {isEn ? "Media Sets, Vision Extraction & Document Diff" : "Media Sets 多模态文档知识库、视觉抽取与版本对比"}
             </h1>
-            <Badge tone="blue">pgvector HNSW · vector(1024)</Badge>
+            <Badge tone="blue">pgvector HNSW · Vision LLM</Badge>
             <Badge tone="green">PG 19 RLS + CBAC Markings</Badge>
           </div>
           <p className="text-[12.5px] mt-1 mb-0" style={{ color: "var(--text-muted)" }}>
             {isEn
-              ? "Ingest PDF, Excel, CSV, and Markdown manuals, bind them to Ontology objects, and run permission-filtered hybrid RAG with verifiable [file · page] citations."
-              : "上传 PDF / Excel / CSV / Markdown 技术手册与制度文档，绑定本体对象并生成可溯源页码/工作表分块；AIP Agent 通过 search_media_chunks 工具严格继承用户权限实时检索引用。"}
+              ? "Ingest images (.png/.jpg/.webp), PDF, Excel, CSV, and Markdown manuals, run Multimodal Vision structured extraction with human-in-the-loop Action commit, compare revisions with line/section Diff, and search via hybrid pgvector RAG."
+              : "支持上传图片（.png/.jpg/.webp）、扫描 PDF、Excel、CSV 与 Markdown 文档；提供多模态 Vision 结构化抽取草案（经人工核对后严格走标准 Action 入库）、多版本红绿 Diff 对比及 pgvector 混合权限检索。"}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -393,8 +419,11 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
                   icon={<Upload size={13} />}
                   onClick={() => {
                     setIngestErr("");
+                    setLogicalDocKey("");
+                    setChangeSummary("");
                     setIngestOpen(true);
                   }}
+                  data-testid="media-open-ingest-btn"
                 >
                   {isEn ? "Upload / Ingest Document" : "上传 / 导入文档"}
                 </Button>
@@ -447,13 +476,18 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
                         >
                           <td className="py-2.5 pr-3">
                             <div className="flex items-center gap-2">
-                              {doc.fileExt === ".xlsx" || doc.fileExt === ".csv" ? (
+                              {[".png", ".jpg", ".jpeg", ".webp"].includes((doc.fileExt || "").toLowerCase()) ? (
+                                <FileImage size={15} style={{ color: "#7c3aed" }} />
+                              ) : doc.fileExt === ".xlsx" || doc.fileExt === ".csv" ? (
                                 <FileSpreadsheet size={15} style={{ color: "var(--success)" }} />
                               ) : (
                                 <FileText size={15} style={{ color: "var(--accent)" }} />
                               )}
                               <div>
-                                <div className="font-medium">{doc.filename}</div>
+                                <div className="font-medium flex items-center gap-1.5">
+                                  <span>{doc.filename}</span>
+                                  <Badge tone="blue" mono>v{doc.versionNum || 1}</Badge>
+                                </div>
                                 <div className="font-mono-num text-[11px]" style={{ color: "var(--text-faint)" }}>
                                   {(doc.byteSize / 1024).toFixed(1)} KB · {doc.fileExt}
                                 </div>
@@ -490,7 +524,50 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
                             </div>
                           </td>
                           <td className="py-2.5 text-right">
-                            <div className="inline-flex items-center gap-1.5">
+                            <div className="inline-flex items-center gap-1 flex-wrap justify-end">
+                              <Button
+                                size="xs"
+                                variant="primary"
+                                icon={<Sparkles size={11} />}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setVisionDoc(doc);
+                                }}
+                                data-testid={`doc-vision-extract-btn-${doc.filename}`}
+                              >
+                                {isEn ? "Vision Extract" : "AI 视觉抽取"}
+                              </Button>
+                              <Button
+                                size="xs"
+                                icon={<GitCompare size={11} />}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setDiffDoc(doc);
+                                }}
+                                data-testid={`doc-version-diff-btn-${doc.filename}`}
+                              >
+                                {isEn ? "Diff" : "版本 Diff"}
+                              </Button>
+                              <Button
+                                size="xs"
+                                icon={<Upload size={11} />}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setIngestErr("");
+                                  setLogicalDocKey(doc.logicalDocKey || doc.filename);
+                                  setPasteFilename(doc.filename);
+                                  setChangeSummary(isEn ? `Update to v${(doc.versionNum || 1) + 1}` : `修订升级至 v${(doc.versionNum || 1) + 1}`);
+                                  setIngestTab(
+                                    [".md", ".txt", ".json", ".yaml", ".yml", ".csv"].includes((doc.fileExt || "").toLowerCase())
+                                      ? "text"
+                                      : "file",
+                                  );
+                                  setIngestOpen(true);
+                                }}
+                                data-testid={`doc-upload-new-version-btn-${doc.filename}`}
+                              >
+                                {isEn ? "New Ver" : "传新版"}
+                              </Button>
                               <Button
                                 size="xs"
                                 onClick={(e) => {
@@ -498,7 +575,7 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
                                   void openDocChunks(doc);
                                 }}
                               >
-                                {isEn ? "Chunks" : "查看分块"}
+                                {isEn ? "Chunks" : "分块"}
                               </Button>
                               <Button
                                 size="xs"
@@ -516,6 +593,50 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
                     })}
                   </tbody>
                 </table>
+              </div>
+            )}
+
+            {/* Extraction Drafts Queue Strip */}
+            {drafts.length > 0 && (
+              <div
+                className="rounded-[10px] border p-3 flex flex-col gap-2"
+                style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                data-testid="media-drafts-strip"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <FileCheck2 size={14} style={{ color: "var(--accent)" }} />
+                    <span className="text-[12.5px] font-semibold">
+                      {isEn ? "Vision Extraction Drafts (Human Review -> Action Commit)" : "AI 视觉结构化抽取草案队列（人工核对 -> 标准 Action 入库）"}
+                    </span>
+                    <Badge tone="amber">{drafts.filter((d) => d.status === "PENDING_REVIEW").length} {isEn ? "pending" : "待核对"}</Badge>
+                    <Badge tone="green">{drafts.filter((d) => d.status === "SUBMITTED").length} {isEn ? "submitted" : "已入库"}</Badge>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {drafts.slice(0, 8).map((dr) => {
+                    const matchedDoc = documents.find((x) => x.id === dr.documentId) || null;
+                    return (
+                      <button
+                        key={dr.id}
+                        type="button"
+                        onClick={() => matchedDoc && setVisionDoc(matchedDoc)}
+                        className="rounded-[8px] border px-2.5 py-1.5 text-[12px] flex items-center gap-2 cursor-pointer"
+                        style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)", color: "var(--text-primary)" }}
+                      >
+                        <span className="font-mono font-medium">{dr.targetActionType}</span>
+                        <Badge tone={dr.status === "SUBMITTED" ? "green" : dr.status === "REJECTED" ? "red" : "amber"}>
+                          {dr.status}
+                        </Badge>
+                        {dr.submittedActionRid && (
+                          <span className="font-mono text-[10.5px]" style={{ color: "var(--text-faint)" }}>
+                            {dr.submittedActionRid}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
 
@@ -579,6 +700,7 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
             <div className="md:col-span-5">
               <FieldLabel>{isEn ? "Query" : "自然语言或关键词查询"}</FieldLabel>
               <Input
+                className="w-full"
                 value={ragQuery}
                 onChange={(e) => setRagQuery(e.target.value)}
                 onKeyDown={(e) => {
@@ -589,7 +711,7 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
             </div>
             <div className="md:col-span-2">
               <FieldLabel>{isEn ? "Retrieval Mode" : "检索模式"}</FieldLabel>
-              <Select value={ragMode} onChange={(e) => setRagMode(e.target.value as "hybrid" | "semantic" | "keyword")}>
+              <Select className="w-full" value={ragMode} onChange={(e) => setRagMode(e.target.value as "hybrid" | "semantic" | "keyword")}>
                 <option value="hybrid">Hybrid (RRF)</option>
                 <option value="semantic">Semantic (HNSW)</option>
                 <option value="keyword">Keyword (tsvector)</option>
@@ -598,6 +720,7 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
             <div className="md:col-span-2">
               <FieldLabel>{isEn ? "Embedding Mode" : "向量模式 (Header)"}</FieldLabel>
               <Select
+                className="w-full"
                 value={ragEmbMode}
                 disabled={ragMode === "keyword"}
                 onChange={(e) => setRagEmbMode(e.target.value as "live" | "deterministic")}
@@ -608,7 +731,7 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
             </div>
             <div className="md:col-span-2">
               <FieldLabel>{isEn ? "Scope" : "检索范围"}</FieldLabel>
-              <Select value={ragScopeAll ? "all" : "selected"} onChange={(e) => setRagScopeAll(e.target.value === "all")}>
+              <Select className="w-full" value={ragScopeAll ? "all" : "selected"} onChange={(e) => setRagScopeAll(e.target.value === "all")}>
                 <option value="all">{isEn ? "All Media Sets" : "当前本体全部文档集"}</option>
                 <option value="selected" disabled={!selectedSetId}>
                   {isEn ? "Selected Media Set" : "仅当前选中文档集"}
@@ -738,7 +861,7 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
         <div className="flex flex-col gap-3">
           <div className="flex gap-2">
             <Button size="sm" variant={ingestTab === "file" ? "primary" : "default"} onClick={() => setIngestTab("file")}>
-              {isEn ? "Upload File (.pdf/.xlsx/.csv/.md/.txt)" : "上传本地文件 (.pdf/.xlsx/.csv/.md/.txt)"}
+              {isEn ? "Upload File (.png/.jpg/.pdf/.xlsx/.md)" : "上传本地文件 (.png/.jpg/.pdf/.xlsx/.md)"}
             </Button>
             <Button size="sm" variant={ingestTab === "text" ? "primary" : "default"} onClick={() => setIngestTab("text")}>
               {isEn ? "Paste Markdown / Text" : "在线录入 Markdown / 文本"}
@@ -747,11 +870,11 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
 
           {ingestTab === "file" ? (
             <div>
-              <FieldLabel required>{isEn ? "Choose Document File" : "选择文档文件"}</FieldLabel>
+              <FieldLabel required>{isEn ? "Choose Document or Image File" : "选择文档或影像文件"}</FieldLabel>
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".pdf,.xlsx,.csv,.md,.txt,.json,.yaml,.yml"
+                accept=".png,.jpg,.jpeg,.webp,.pdf,.xlsx,.csv,.md,.txt,.json,.yaml,.yml"
                 onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
                 className="block w-full text-[12.5px]"
               />
@@ -765,11 +888,12 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
             <>
               <div>
                 <FieldLabel required>{isEn ? "Filename" : "文件名（含扩展名）"}</FieldLabel>
-                <Input value={pasteFilename} onChange={(e) => setPasteFilename(e.target.value)} placeholder="cfm56-egt-sop.md" />
+                <Input className="w-full" value={pasteFilename} onChange={(e) => setPasteFilename(e.target.value)} placeholder="cfm56-egt-sop.md" />
               </div>
               <div>
                 <FieldLabel required>{isEn ? "Document Content" : "文档正文内容"}</FieldLabel>
                 <Textarea
+                  className="w-full"
                   rows={6}
                   value={pasteText}
                   onChange={(e) => setPasteText(e.target.value)}
@@ -781,8 +905,29 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
             <div>
+              <FieldLabel>{isEn ? "Logical Doc Key (groups v1/v2 versions)" : "逻辑文档标识（相同标识自动归组升级版本号）"}</FieldLabel>
+              <Input
+                className="w-full font-mono"
+                value={logicalDocKey}
+                onChange={(e) => setLogicalDocKey(e.target.value)}
+                placeholder={isEn ? "Defaults to filename" : "留空则默认按文件名自动归组"}
+              />
+            </div>
+            <div>
+              <FieldLabel>{isEn ? "Version Change Summary (optional)" : "版本变更说明（可选）"}</FieldLabel>
+              <Input
+                className="w-full"
+                value={changeSummary}
+                onChange={(e) => setChangeSummary(e.target.value)}
+                placeholder={isEn ? "e.g. Updated EGT limit to 660C" : "例如：更新液压检测压力阈值与排故步骤"}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            <div>
               <FieldLabel>{isEn ? "Bind ObjectType (optional)" : "绑定本体对象类型（可选）"}</FieldLabel>
-              <Select value={bindObjectType} onChange={(e) => setBindObjectType(e.target.value)}>
+              <Select className="w-full" value={bindObjectType} onChange={(e) => setBindObjectType(e.target.value)}>
                 <option value="">{isEn ? "None (Ontology-wide)" : "不绑定具体对象"}</option>
                 {objectTypeNames.map((n) => (
                   <option key={n} value={n}>
@@ -794,6 +939,7 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
             <div>
               <FieldLabel>{isEn ? "Bind Object PK (optional)" : "绑定对象主键 PK（可选）"}</FieldLabel>
               <Input
+                className="w-full"
                 value={bindObjectPk}
                 onChange={(e) => setBindObjectPk(e.target.value)}
                 disabled={!bindObjectType}
@@ -805,20 +951,50 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
             <div>
               <FieldLabel>{isEn ? "Embedding Mode" : "向量化模式"}</FieldLabel>
-              <Select value={ingestEmbeddingMode} onChange={(e) => setIngestEmbeddingMode(e.target.value as "live" | "deterministic")}>
+              <Select className="w-full" value={ingestEmbeddingMode} onChange={(e) => setIngestEmbeddingMode(e.target.value as "live" | "deterministic")}>
                 <option value="deterministic">deterministic (显式测试/离线模式)</option>
                 <option value="live">live (真实 Embedding API / 未配置返回 503)</option>
               </Select>
             </div>
             <div>
               <FieldLabel>{isEn ? "Document Markings (optional)" : "附加 CBAC 标记（可选）"}</FieldLabel>
-              <Input value={docMarkings} onChange={(e) => setDocMarkings(e.target.value)} placeholder="COMPARTMENT:FINANCE" />
+              <Input className="w-full" value={docMarkings} onChange={(e) => setDocMarkings(e.target.value)} placeholder="COMPARTMENT:FINANCE" />
             </div>
           </div>
 
           {ingestErr && <Callout tone="danger">{ingestErr}</Callout>}
         </div>
       </Modal>
+
+      {/* Multimodal Vision Extraction & Human-in-the-Loop Action Review Drawer */}
+      <MediaVisionExtractionDrawer
+        open={Boolean(visionDoc)}
+        onClose={() => setVisionDoc(null)}
+        ontology={ontology}
+        session={session}
+        document={visionDoc}
+        onDraftChanged={() => void loadDocs()}
+      />
+
+      {/* Document Version Timeline & Line/Section Diff Modal */}
+      <MediaDocumentDiffPanel
+        open={Boolean(diffDoc)}
+        onClose={() => setDiffDoc(null)}
+        session={session}
+        document={diffDoc}
+        onRequestUploadNewVersion={(target) => {
+          setIngestErr("");
+          setLogicalDocKey(target.logicalDocKey || target.filename);
+          setPasteFilename(target.filename);
+          setChangeSummary(isEn ? `Update to v${(target.versionNum || 1) + 1}` : `修订升级至 v${(target.versionNum || 1) + 1}`);
+          setIngestTab(
+            [".md", ".txt", ".json", ".yaml", ".yml", ".csv"].includes((target.fileExt || "").toLowerCase())
+              ? "text"
+              : "file",
+          );
+          setIngestOpen(true);
+        }}
+      />
     </div>
   );
 }

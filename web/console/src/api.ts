@@ -1217,7 +1217,11 @@ import type {
   EgressCheckResult,
   EgressPolicy,
   MediaChunk,
+  MediaCommitDraftResult,
   MediaDocument,
+  MediaDocumentDiffResult,
+  MediaDocumentVersion,
+  MediaExtractionDraft,
   MediaSearchResponse,
   MediaSet,
   RestrictedViewPolicy,
@@ -1525,10 +1529,19 @@ export async function uploadMediaFile(
   cfg: SessionConfig,
   mediaSetId: string,
   file: File,
-  opts?: { objectType?: string; objectPk?: string; markings?: string[]; embeddingMode?: string },
+  opts?: {
+    logicalDocKey?: string;
+    changeSummary?: string;
+    objectType?: string;
+    objectPk?: string;
+    markings?: string[];
+    embeddingMode?: string;
+  },
 ): Promise<MediaDocument> {
   const form = new FormData();
   form.append("file", file);
+  if (opts?.logicalDocKey) form.append("logicalDocKey", opts.logicalDocKey);
+  if (opts?.changeSummary) form.append("changeSummary", opts.changeSummary);
   if (opts?.objectType) form.append("objectType", opts.objectType);
   if (opts?.objectPk) form.append("objectPk", opts.objectPk);
   if (opts?.markings && opts.markings.length > 0) form.append("markings", opts.markings.join(","));
@@ -1562,6 +1575,8 @@ export function ingestMediaText(
   mediaSetId: string,
   payload: {
     filename: string;
+    logicalDocKey?: string;
+    changeSummary?: string;
     textContent: string;
     objectType?: string;
     objectPk?: string;
@@ -1576,6 +1591,137 @@ export function ingestMediaText(
     `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/documents`,
     cfg,
     { method: "POST", headers, body: payload },
+  );
+}
+
+export async function fetchMediaDocumentContent(
+  cfg: SessionConfig,
+  mediaSetId: string,
+  docId: string,
+): Promise<{ blobUrl: string; contentType: string; text?: string }> {
+  const headers = buildHeaders(cfg, false);
+  const res = await fetch(
+    `${QUERY_URL}/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/documents/${enc(docId)}/content`,
+    { method: "GET", headers },
+  );
+  if (!res.ok) {
+    const msg = await res.text();
+    throw new ApiError(res.status, `HTTP_${res.status}`, msg || res.statusText);
+  }
+  const contentType = res.headers.get("Content-Type") || "application/octet-stream";
+  const blob = await res.blob();
+  const blobUrl = URL.createObjectURL(blob);
+  let text: string | undefined;
+  if (
+    contentType.startsWith("text/") ||
+    contentType.includes("json") ||
+    contentType.includes("yaml") ||
+    contentType.includes("markdown")
+  ) {
+    text = await blob.text();
+  }
+  return { blobUrl, contentType, text };
+}
+
+export async function listMediaDocumentVersions(
+  cfg: SessionConfig,
+  mediaSetId: string,
+  docId: string,
+): Promise<MediaDocumentVersion[]> {
+  const res = await requestJson<{ versions?: MediaDocumentVersion[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/documents/${enc(docId)}/versions`,
+    cfg,
+  );
+  return res.versions ?? [];
+}
+
+export function diffMediaDocumentVersions(
+  cfg: SessionConfig,
+  mediaSetId: string,
+  docId: string,
+  fromVer?: number,
+  toVer?: number,
+): Promise<MediaDocumentDiffResult> {
+  const q = new URLSearchParams();
+  if (fromVer && fromVer > 0) q.set("from", String(fromVer));
+  if (toVer && toVer > 0) q.set("to", String(toVer));
+  const qs = q.toString() ? `?${q.toString()}` : "";
+  return requestJson<MediaDocumentDiffResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/documents/${enc(docId)}/diff${qs}`,
+    cfg,
+  );
+}
+
+export function extractMediaDraft(
+  cfg: SessionConfig,
+  payload: {
+    mediaSetId?: string;
+    documentId: string;
+    targetObjectType?: string;
+    targetActionType: string;
+    providerMode?: "live" | "replay";
+    model?: string;
+    instructions?: string;
+  },
+): Promise<MediaExtractionDraft> {
+  const headers: Record<string, string> = {};
+  if (payload.providerMode) headers["X-AI-Provider-Mode"] = payload.providerMode;
+  return requestJson<MediaExtractionDraft>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/extract`,
+    cfg,
+    { method: "POST", headers, body: payload },
+  );
+}
+
+export async function listMediaDrafts(
+  cfg: SessionConfig,
+  opts: { mediaSetId?: string; documentId?: string; status?: string; limit?: number } = {},
+): Promise<MediaExtractionDraft[]> {
+  const q = new URLSearchParams();
+  if (opts.mediaSetId) q.set("mediaSetId", opts.mediaSetId);
+  if (opts.documentId) q.set("documentId", opts.documentId);
+  if (opts.status) q.set("status", opts.status);
+  if (opts.limit) q.set("limit", String(opts.limit));
+  const qs = q.toString() ? `?${q.toString()}` : "";
+  const res = await requestJson<{ drafts?: MediaExtractionDraft[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/drafts${qs}`,
+    cfg,
+  );
+  return res.drafts ?? [];
+}
+
+export function updateMediaDraft(
+  cfg: SessionConfig,
+  draftId: string,
+  payload: {
+    extractedFields?: Record<string, unknown>;
+    targetActionType?: string;
+    reviewNotes?: string;
+    status?: "PENDING_REVIEW" | "REJECTED";
+  },
+): Promise<MediaExtractionDraft> {
+  return requestJson<MediaExtractionDraft>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/drafts/${enc(draftId)}`,
+    cfg,
+    { method: "PATCH", body: payload },
+  );
+}
+
+export function commitMediaDraft(
+  cfg: SessionConfig,
+  draftId: string,
+  payload?: { parameters?: Record<string, unknown>; reviewNotes?: string },
+): Promise<MediaCommitDraftResult> {
+  return requestJson<MediaCommitDraftResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/drafts/${enc(draftId)}/commit`,
+    cfg,
+    { method: "POST", body: payload ?? {} },
   );
 }
 

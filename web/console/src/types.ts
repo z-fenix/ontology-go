@@ -1494,6 +1494,8 @@ export interface MediaDocument {
   mediaSetId: string;
   ontology: string;
   filename: string;
+  logicalDocKey?: string;
+  versionNum?: number;
   contentType: string;
   fileExt: string;
   byteSize: number;
@@ -1506,9 +1508,109 @@ export interface MediaDocument {
   embeddingMode: string;
   status: string;
   errorMessage?: string;
+  metadata?: Record<string, unknown>;
   uploadedBy?: string;
+  hasRawContent?: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface MediaFieldCitation {
+  field: string;
+  value?: unknown;
+  pageNumber?: number;
+  sourceLocator: string;
+  quote?: string;
+  confidence: number;
+  boundingBox?: number[];
+}
+
+export interface MediaExtractionDraft {
+  id: string;
+  orgId: string;
+  ontology: string;
+  mediaSetId: string;
+  documentId: string;
+  documentVersion: number;
+  targetObjectType?: string;
+  targetActionType: string;
+  providerMode: "live" | "replay" | string;
+  providerName?: string;
+  modelName?: string;
+  instructions?: string;
+  extractedFields: Record<string, unknown>;
+  fieldCitations: MediaFieldCitation[];
+  warnings: string[];
+  status: "PENDING_REVIEW" | "SUBMITTED" | "REJECTED" | string;
+  submittedActionRid?: string;
+  actionResponse?: Record<string, unknown>;
+  createdBy?: string;
+  reviewer?: string;
+  reviewNotes?: string;
+  createdAt: string;
+  updatedAt: string;
+  submittedAt?: string;
+}
+
+export interface MediaCommitDraftResult {
+  draft: MediaExtractionDraft;
+  actionResult: Record<string, unknown>;
+}
+
+export interface MediaDocumentVersion {
+  id: string;
+  orgId: string;
+  mediaSetId: string;
+  documentId: string;
+  ontology: string;
+  logicalDocKey: string;
+  versionNum: number;
+  filename: string;
+  contentType: string;
+  fileExt: string;
+  byteSize: number;
+  sha256: string;
+  pageCount: number;
+  chunkCount: number;
+  changeSummary?: string;
+  uploadedBy?: string;
+  createdAt: string;
+}
+
+export interface MediaDiffLine {
+  op: "EQUAL" | "ADDED" | "REMOVED" | string;
+  oldLine?: number;
+  newLine?: number;
+  text: string;
+}
+
+export interface MediaChunkDiff {
+  status: "UNCHANGED" | "ADDED" | "REMOVED" | "MODIFIED" | string;
+  sourceLocator: string;
+  pageNumber?: number;
+  beforeContent?: string;
+  afterContent?: string;
+}
+
+export interface MediaDiffStats {
+  addedLines: number;
+  removedLines: number;
+  unchangedLines: number;
+  addedChunks: number;
+  removedChunks: number;
+  modifiedChunks: number;
+  unchangedChunks: number;
+}
+
+export interface MediaDocumentDiffResult {
+  documentId: string;
+  logicalDocKey: string;
+  fromVersion: MediaDocumentVersion;
+  toVersion: MediaDocumentVersion;
+  identical: boolean;
+  stats: MediaDiffStats;
+  lines: MediaDiffLine[];
+  chunks: MediaChunkDiff[];
 }
 
 export interface MediaChunk {

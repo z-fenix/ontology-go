@@ -1,0 +1,761 @@
+import {
+  CheckCircle2,
+  Eye,
+  FileCheck2,
+  FileImage,
+  FileText,
+  Save,
+  Send,
+  Sparkles,
+  XCircle,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  commitMediaDraft,
+  extractMediaDraft,
+  fetchMediaDocumentContent,
+  listMediaChunks,
+  listMediaDrafts,
+  updateMediaDraft,
+  type SessionConfig,
+} from "../api";
+import {
+  Badge,
+  Button,
+  Callout,
+  FieldLabel,
+  Input,
+  Modal,
+  SegmentedControl,
+  Select,
+  Spinner,
+  Textarea,
+  useToast,
+} from "../design-system";
+import { getCurrentLocale } from "../i18n";
+import type {
+  ActionParam,
+  ActionType,
+  CompiledOntology,
+  MediaChunk,
+  MediaDocument,
+  MediaExtractionDraft,
+  MediaFieldCitation,
+} from "../types";
+
+export interface MediaVisionExtractionDrawerProps {
+  open: boolean;
+  onClose: () => void;
+  ontology: CompiledOntology;
+  session: SessionConfig;
+  document: MediaDocument | null;
+  onDraftChanged?: () => void;
+}
+
+function isImageDoc(doc: MediaDocument | null): boolean {
+  if (!doc) return false;
+  const ext = (doc.fileExt || "").toLowerCase();
+  return ext === ".png" || ext === ".jpg" || ext === ".jpeg" || ext === ".webp" || doc.contentType.startsWith("image/");
+}
+
+function isPdfDoc(doc: MediaDocument | null): boolean {
+  if (!doc) return false;
+  return (doc.fileExt || "").toLowerCase() === ".pdf" || doc.contentType.includes("pdf");
+}
+
+function defaultActionName(ontology: CompiledOntology): string {
+  const actions = Object.values(ontology.actionTypes || {});
+  const createFirst = actions.find((a) => a.apiName.toLowerCase().startsWith("create"));
+  return createFirst?.apiName || actions[0]?.apiName || "";
+}
+
+function coerceInputVal(param: ActionParam | undefined, raw: string): unknown {
+  if (!param) return raw;
+  if (param.type.kind === "objectRefList") {
+    return raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  const base = param.type.base;
+  if (base === "integer" || base === "long") {
+    if (raw.trim() === "") return "";
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.trunc(n) : raw;
+  }
+  if (base === "double" || base === "decimal") {
+    if (raw.trim() === "") return "";
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : raw;
+  }
+  if (base === "boolean") {
+    return raw === "true";
+  }
+  return raw;
+}
+
+function formatCommitSummary(resp: Record<string, unknown> | undefined, isEn: boolean): string {
+  if (!resp) return "";
+  const parts: string[] = [];
+  if (resp.status) parts.push(`${isEn ? "Status" : "状态"}: ${String(resp.status)}`);
+  if (resp.ontologyVersion) parts.push(`v${String(resp.ontologyVersion)}`);
+  if (resp.consistencyToken) parts.push(String(resp.consistencyToken));
+  const edits = resp.edits as { created?: Array<{ type: string; pk: string }>; modified?: Array<{ type: string; pk: string }> } | undefined;
+  const touched = [...(edits?.created || []), ...(edits?.modified || [])];
+  if (touched.length > 0) {
+    parts.push(`${isEn ? "Objects" : "变更对象"}: ${touched.map((o) => `${o.type}/${o.pk}`).join(", ")}`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : JSON.stringify(resp);
+}
+
+export function MediaVisionExtractionDrawer({
+  open,
+  onClose,
+  ontology,
+  session,
+  document: doc,
+  onDraftChanged,
+}: MediaVisionExtractionDrawerProps) {
+  const isEn = getCurrentLocale() === "en-US";
+  const { toast } = useToast();
+
+  const actionTypes = useMemo(
+    () => Object.values(ontology.actionTypes || {}).sort((a, b) => a.apiName.localeCompare(b.apiName)),
+    [ontology.actionTypes],
+  );
+
+  const [previewTab, setPreviewTab] = useState<"source" | "chunks">("source");
+  const [contentBlobUrl, setContentBlobUrl] = useState<string>("");
+  const [contentType, setContentType] = useState<string>("");
+  const [contentText, setContentText] = useState<string>("");
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [chunks, setChunks] = useState<MediaChunk[]>([]);
+
+  const [targetActionType, setTargetActionType] = useState<string>(() => defaultActionName(ontology));
+  const [providerMode, setProviderMode] = useState<"live" | "replay">("replay");
+  const [instructions, setInstructions] = useState<string>("");
+
+  const [drafts, setDrafts] = useState<MediaExtractionDraft[]>([]);
+  const [activeDraft, setActiveDraft] = useState<MediaExtractionDraft | null>(null);
+  const [editableFields, setEditableFields] = useState<Record<string, unknown>>({});
+  const [reviewNotes, setReviewNotes] = useState<string>("");
+
+  const [extracting, setExtracting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [committing, setCommitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string>("");
+  const [commitBanner, setCommitBanner] = useState<{ rid: string; summary: string } | null>(null);
+
+  useEffect(() => {
+    if (!targetActionType || !ontology.actionTypes?.[targetActionType]) {
+      setTargetActionType(defaultActionName(ontology));
+    }
+  }, [ontology, targetActionType]);
+
+  const selectDraft = useCallback((d: MediaExtractionDraft | null) => {
+    setActiveDraft(d);
+    setEditableFields(d ? { ...(d.extractedFields || {}) } : {});
+    setReviewNotes(d?.reviewNotes || "");
+    if (d?.targetActionType) {
+      setTargetActionType(d.targetActionType);
+    }
+    setCommitBanner(
+      d?.status === "SUBMITTED"
+        ? {
+            rid: d.submittedActionRid || "APPLIED",
+            summary: formatCommitSummary(d.actionResponse, isEn),
+          }
+        : null,
+    );
+  }, [isEn]);
+
+  // Load original binary/text preview, chunks, and existing drafts whenever opened for a document.
+  useEffect(() => {
+    if (!open || !doc) return;
+    let active = true;
+    let createdUrl = "";
+
+    setErrorMsg("");
+    setCommitBanner(null);
+    setLoadingPreview(true);
+    setPreviewTab("source");
+
+    void (async () => {
+      try {
+        const [contentRes, chunkList, draftList] = await Promise.all([
+          fetchMediaDocumentContent(session, doc.mediaSetId, doc.id).catch(() => null),
+          listMediaChunks(session, doc.mediaSetId, doc.id).catch(() => [] as MediaChunk[]),
+          listMediaDrafts(session, { documentId: doc.id, limit: 20 }).catch(() => [] as MediaExtractionDraft[]),
+        ]);
+        if (!active) {
+          if (contentRes?.blobUrl) URL.revokeObjectURL(contentRes.blobUrl);
+          return;
+        }
+        if (contentRes) {
+          createdUrl = contentRes.blobUrl;
+          setContentBlobUrl(contentRes.blobUrl);
+          setContentType(contentRes.contentType);
+          setContentText(contentRes.text || "");
+        } else {
+          setContentBlobUrl("");
+          setContentType("");
+          setContentText("");
+        }
+        setChunks(chunkList);
+        setDrafts(draftList);
+        if (draftList.length > 0) {
+          selectDraft(draftList[0]);
+        } else {
+          selectDraft(null);
+        }
+      } finally {
+        if (active) setLoadingPreview(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [open, doc, session, selectDraft]);
+
+  const activeActionSpec: ActionType | undefined = useMemo(
+    () => ontology.actionTypes?.[activeDraft?.targetActionType || targetActionType],
+    [ontology.actionTypes, activeDraft?.targetActionType, targetActionType],
+  );
+
+  const citationByField = useMemo(() => {
+    const map: Record<string, MediaFieldCitation> = {};
+    for (const c of activeDraft?.fieldCitations || []) {
+      map[c.field] = c;
+    }
+    return map;
+  }, [activeDraft]);
+
+  const orderedFieldNames = useMemo(() => {
+    const set = new Set<string>();
+    const out: string[] = [];
+    for (const pn of activeActionSpec?.paramOrder || []) {
+      if (!set.has(pn)) {
+        set.add(pn);
+        out.push(pn);
+      }
+    }
+    for (const k of Object.keys(editableFields)) {
+      if (!set.has(k)) {
+        set.add(k);
+        out.push(k);
+      }
+    }
+    return out;
+  }, [activeActionSpec, editableFields]);
+
+  const handleRunExtract = async () => {
+    if (!doc || !targetActionType) return;
+    setExtracting(true);
+    setErrorMsg("");
+    setCommitBanner(null);
+    try {
+      const created = await extractMediaDraft(session, {
+        mediaSetId: doc.mediaSetId,
+        documentId: doc.id,
+        targetActionType,
+        providerMode,
+        instructions: instructions.trim() || undefined,
+      });
+      setDrafts((prev) => [created, ...prev.filter((d) => d.id !== created.id)]);
+      selectDraft(created);
+      onDraftChanged?.();
+      toast(
+        isEn
+          ? `Extracted ${Object.keys(created.extractedFields || {}).length} structured fields (${created.providerMode})`
+          : `已完成多模态结构化抽取（共 ${Object.keys(created.extractedFields || {}).length} 个字段 · 模式 ${created.providerMode}）`,
+        { tone: "success" },
+      );
+    } catch (e) {
+      const msg = (e as Error).message;
+      setErrorMsg(msg);
+      toast(isEn ? "Extraction failed" : "视觉抽取返回显式错误", { tone: "danger", detail: msg });
+    } finally {
+      setExtracting(false);
+    }
+  };
+
+  const handleSaveDraft = async (nextStatus?: "PENDING_REVIEW" | "REJECTED") => {
+    if (!activeDraft) return;
+    setSaving(true);
+    setErrorMsg("");
+    try {
+      const updated = await updateMediaDraft(session, activeDraft.id, {
+        extractedFields: editableFields,
+        reviewNotes,
+        status: nextStatus,
+      });
+      setDrafts((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+      selectDraft(updated);
+      onDraftChanged?.();
+      toast(
+        nextStatus === "REJECTED"
+          ? isEn
+            ? "Draft rejected"
+            : "已拒绝该抽取草案"
+          : isEn
+            ? "Saved reviewer edits"
+            : "已保存人工核对修改",
+        { tone: "success" },
+      );
+    } catch (e) {
+      setErrorMsg((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCommitDraft = async () => {
+    if (!activeDraft) return;
+    setCommitting(true);
+    setErrorMsg("");
+    try {
+      const res = await commitMediaDraft(session, activeDraft.id, {
+        parameters: editableFields,
+        reviewNotes: reviewNotes || undefined,
+      });
+      setDrafts((prev) => prev.map((d) => (d.id === res.draft.id ? res.draft : d)));
+      selectDraft(res.draft);
+      setCommitBanner({
+        rid: res.draft.submittedActionRid || "APPLIED",
+        summary: formatCommitSummary(res.actionResult, isEn),
+      });
+      onDraftChanged?.();
+      toast(
+        isEn
+          ? `Committed via standard action-service (${res.draft.submittedActionRid || "OK"})`
+          : `已通过标准 action-service 校验并落库（${res.draft.submittedActionRid || "已提交"}）`,
+        { tone: "success" },
+      );
+    } catch (e) {
+      const msg = (e as Error).message;
+      setErrorMsg(msg);
+      toast(isEn ? "Action commit rejected" : "Action 提交校验未通过", { tone: "danger", detail: msg });
+    } finally {
+      setCommitting(false);
+    }
+  };
+
+  const isReadOnlyDraft = activeDraft?.status === "SUBMITTED" || activeDraft?.status === "REJECTED";
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      width={1080}
+      title={
+        <div className="flex items-center gap-2 flex-wrap">
+          <Sparkles size={15} style={{ color: "var(--accent)" }} />
+          <span>{isEn ? "Multimodal Vision Extraction & Human Review" : "AI 视觉结构化抽取与人机核对落库"}</span>
+          {doc && (
+            <Badge tone="blue" mono>
+              {doc.filename} · v{doc.versionNum || 1}
+            </Badge>
+          )}
+        </div>
+      }
+    >
+      {!doc ? null : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4" data-testid="vision-extraction-workbench">
+          {/* Left Pane: Original Visual / PDF / Text Preview + Chunks */}
+          <div className="lg:col-span-5 flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <SegmentedControl
+                value={previewTab}
+                onChange={(v) => setPreviewTab(v as "source" | "chunks")}
+                options={[
+                  { value: "source", label: isEn ? "Original Preview" : "原件预览" },
+                  { value: "chunks", label: isEn ? `Chunks (${chunks.length})` : `解析分块 (${chunks.length})` },
+                ]}
+              />
+              <Badge tone="neutral" mono>
+                {doc.fileExt} · {(doc.byteSize / 1024).toFixed(1)} KB
+              </Badge>
+            </div>
+
+            <div
+              className="rounded-[10px] border p-3 overflow-auto max-h-[540px] min-h-[340px]"
+              style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+            >
+              {loadingPreview ? (
+                <div className="py-16 text-center">
+                  <Spinner />
+                </div>
+              ) : previewTab === "source" ? (
+                isImageDoc(doc) && contentBlobUrl ? (
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center gap-1.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                      <FileImage size={13} />
+                      <span>{isEn ? "Original image asset (base64 encoded for live Vision LLM)" : "原始影像件（live 模式将以 Base64 传给多模态 Vision 模型）"}</span>
+                    </div>
+                    <img
+                      src={contentBlobUrl}
+                      alt={doc.filename}
+                      className="max-w-full rounded-[8px] border object-contain"
+                      style={{ borderColor: "var(--border-subtle)", background: "#fff" }}
+                    />
+                  </div>
+                ) : isPdfDoc(doc) && contentBlobUrl ? (
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center gap-1.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                      <FileText size={13} />
+                      <span>{isEn ? `PDF preview (${doc.pageCount} pages)` : `PDF 原件预览（共 ${doc.pageCount} 页）`}</span>
+                    </div>
+                    <iframe
+                      src={contentBlobUrl}
+                      title={doc.filename}
+                      className="w-full h-[460px] rounded-[8px] border bg-white"
+                      style={{ borderColor: "var(--border-subtle)" }}
+                    />
+                  </div>
+                ) : contentText ? (
+                  <pre className="m-0 whitespace-pre-wrap text-[12px] leading-relaxed font-mono" style={{ color: "var(--text-secondary)" }}>
+                    {contentText}
+                  </pre>
+                ) : (
+                  <div className="py-12 text-center text-[12.5px]" style={{ color: "var(--text-muted)" }}>
+                    {isEn
+                      ? `Binary content (${contentType || doc.contentType}). Switch to Chunks tab to inspect extracted text.`
+                      : `二进制原件（${contentType || doc.contentType}），可切换至「解析分块」查看抽取片段。`}
+                  </div>
+                )
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {chunks.map((ch) => (
+                    <div
+                      key={ch.id}
+                      className="rounded-[8px] border p-2.5 text-[12px]"
+                      style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <Badge tone="blue">#{ch.chunkIndex + 1} · {ch.sourceLocator}</Badge>
+                        {ch.pageNumber ? <span className="text-[11px] font-mono" style={{ color: "var(--text-faint)" }}>P.{ch.pageNumber}</span> : null}
+                      </div>
+                      <div className="whitespace-pre-wrap leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+                        {ch.content}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right Pane: Vision Extraction Trigger + Structured Field Review + Action Commit */}
+          <div className="lg:col-span-7 flex flex-col gap-3">
+            <div
+              className="rounded-[10px] border p-3 flex flex-col gap-2.5"
+              style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <FieldLabel required>{isEn ? "Target ActionType" : "目标入库 ActionType"}</FieldLabel>
+                  <Select
+                    className="w-full"
+                    value={targetActionType}
+                    onChange={(e) => setTargetActionType(e.target.value)}
+                    data-testid="vision-action-select"
+                  >
+                    {actionTypes.map((at) => (
+                      <option key={at.apiName} value={at.apiName}>
+                        {at.apiName} ({at.displayName || at.apiName})
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div>
+                  <FieldLabel>{isEn ? "Vision Provider Mode (X-AI-Provider-Mode)" : "Vision 模型执行模式"}</FieldLabel>
+                  <Select
+                    className="w-full"
+                    value={providerMode}
+                    onChange={(e) => setProviderMode(e.target.value as "live" | "replay")}
+                    data-testid="vision-provider-mode-select"
+                  >
+                    <option value="replay">replay（{isEn ? "Explicit deterministic extraction" : "显式确定性结构化抽取演练"}）</option>
+                    <option value="live">live（{isEn ? "Live Vision LLM / strict 503 if unconfigured" : "真实多模态模型 / 未配置严格 503"}）</option>
+                  </Select>
+                </div>
+              </div>
+              <div className="flex items-end gap-2">
+                <div className="flex-1">
+                  <FieldLabel>{isEn ? "Extraction Instructions (optional)" : "附加抽取指令（可选）"}</FieldLabel>
+                  <Input
+                    className="w-full"
+                    value={instructions}
+                    onChange={(e) => setInstructions(e.target.value)}
+                    placeholder={isEn ? "e.g. Prioritize serial number and priority fields from page 1" : "例如：重点提取故障机号、优先级与预估维修费用"}
+                  />
+                </div>
+                <Button
+                  variant="primary"
+                  icon={<Sparkles size={13} />}
+                  loading={extracting}
+                  disabled={!targetActionType}
+                  onClick={() => void handleRunExtract()}
+                  data-testid="vision-run-extract-btn"
+                >
+                  {isEn ? "Run Vision Extract" : "运行 AI 视觉抽取"}
+                </Button>
+              </div>
+            </div>
+
+            {errorMsg && (
+              <Callout tone="danger" title={isEn ? "Explicit Vision / Action Error" : "显式校验或执行错误"}>
+                <span data-testid="vision-error-callout">{errorMsg}</span>
+              </Callout>
+            )}
+
+            {commitBanner && (
+              <Callout tone="success" title={isEn ? "Committed via Standard action-service" : "已通过标准 action-service 校验提交落库"}>
+                <div className="flex flex-col gap-1 text-[12px]" data-testid="vision-commit-success">
+                  <div>
+                    {isEn ? "Action RID:" : "Action 执行凭证："} <strong className="font-mono">{commitBanner.rid}</strong>
+                  </div>
+                  <div className="font-mono text-[11.5px] break-words opacity-85">{commitBanner.summary}</div>
+                </div>
+              </Callout>
+            )}
+
+            {/* Active Draft Review Form */}
+            {activeDraft ? (
+              <div
+                className="rounded-[10px] border p-3.5 flex flex-col gap-3 max-h-[380px] overflow-y-auto"
+                style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}
+                data-testid="vision-draft-review-form"
+              >
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <FileCheck2 size={14} style={{ color: "var(--accent)" }} />
+                    <span className="text-[13px] font-semibold">
+                      {isEn ? "Human Review Draft" : "待人工核对结构化草案"}
+                    </span>
+                    <Badge
+                      tone={
+                        activeDraft.status === "SUBMITTED"
+                          ? "green"
+                          : activeDraft.status === "REJECTED"
+                            ? "red"
+                            : "amber"
+                      }
+                      data-testid="vision-draft-status-badge"
+                    >
+                      {activeDraft.status}
+                    </Badge>
+                    <Badge tone="blue" mono>
+                      {activeDraft.providerMode} · {activeDraft.targetActionType}
+                    </Badge>
+                  </div>
+                  <span className="font-mono text-[11px]" style={{ color: "var(--text-faint)" }}>
+                    {activeDraft.id}
+                  </span>
+                </div>
+
+                {(activeDraft.warnings || []).length > 0 && (
+                  <Callout tone="warning">
+                    <ul className="m-0 pl-4 text-[11.5px] flex flex-col gap-0.5">
+                      {activeDraft.warnings.map((w, i) => (
+                        <li key={i}>{w}</li>
+                      ))}
+                    </ul>
+                  </Callout>
+                )}
+
+                <div className="flex flex-col gap-2.5">
+                  {orderedFieldNames.map((field) => {
+                    const param = activeActionSpec?.parameters?.[field];
+                    const cit = citationByField[field];
+                    const rawVal = editableFields[field];
+                    const strVal =
+                      rawVal === undefined || rawVal === null
+                        ? ""
+                        : Array.isArray(rawVal)
+                          ? rawVal.join(", ")
+                          : String(rawVal);
+                    const confPct = cit ? Math.round(cit.confidence * 100) : null;
+                    const confTone = confPct === null ? "neutral" : confPct >= 85 ? "green" : confPct >= 65 ? "amber" : "red";
+
+                    return (
+                      <div
+                        key={field}
+                        className="rounded-[8px] border p-2.5 flex flex-col gap-1.5"
+                        style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[12px] font-semibold">
+                              {param?.displayName || field}
+                            </span>
+                            <span className="font-mono text-[11px]" style={{ color: "var(--text-faint)" }}>
+                              {field}
+                            </span>
+                            {param?.required && <Badge tone="red">{isEn ? "Required" : "必填"}</Badge>}
+                          </div>
+                          {cit && (
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <Badge tone="blue">
+                                {cit.pageNumber ? `P.${cit.pageNumber} · ` : ""}
+                                {cit.sourceLocator}
+                              </Badge>
+                              <Badge tone={confTone} mono>
+                                {confPct}%
+                              </Badge>
+                            </div>
+                          )}
+                        </div>
+
+                        {param?.constraints?.enum && param.constraints.enum.length > 0 ? (
+                          <Select
+                            className="w-full"
+                            disabled={isReadOnlyDraft}
+                            value={strVal}
+                            onChange={(e) =>
+                              setEditableFields((prev) => ({
+                                ...prev,
+                                [field]: coerceInputVal(param, e.target.value),
+                              }))
+                            }
+                            data-testid={`vision-field-${field}`}
+                          >
+                            <option value="">--</option>
+                            {param.constraints.enum.map((ev) => (
+                              <option key={ev} value={ev}>
+                                {ev}
+                              </option>
+                            ))}
+                          </Select>
+                        ) : (
+                          <Input
+                            className="w-full"
+                            disabled={isReadOnlyDraft}
+                            type={
+                              param?.type?.base === "integer" ||
+                              param?.type?.base === "long" ||
+                              param?.type?.base === "double" ||
+                              param?.type?.base === "decimal"
+                                ? "number"
+                                : "text"
+                            }
+                            value={strVal}
+                            onChange={(e) =>
+                              setEditableFields((prev) => ({
+                                ...prev,
+                                [field]: coerceInputVal(param, e.target.value),
+                              }))
+                            }
+                            data-testid={`vision-field-${field}`}
+                          />
+                        )}
+
+                        {cit?.quote && (
+                          <div className="text-[11px] leading-snug truncate" style={{ color: "var(--text-muted)" }} title={cit.quote}>
+                            <Eye size={11} className="inline mr-1 align-middle" />
+                            {cit.quote}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div>
+                  <FieldLabel>{isEn ? "Reviewer Notes" : "核对审批备注"}</FieldLabel>
+                  <Textarea
+                    rows={2}
+                    className="w-full"
+                    disabled={isReadOnlyDraft}
+                    value={reviewNotes}
+                    onChange={(e) => setReviewNotes(e.target.value)}
+                    placeholder={isEn ? "Optional verification notes recorded in audit history..." : "可选：记录人工核对说明，将随草案归档留痕..."}
+                  />
+                </div>
+
+                {!isReadOnlyDraft && (
+                  <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t" style={{ borderColor: "var(--border-subtle)" }}>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        icon={<Save size={13} />}
+                        loading={saving}
+                        onClick={() => void handleSaveDraft("PENDING_REVIEW")}
+                        data-testid="vision-save-draft-btn"
+                      >
+                        {isEn ? "Save Edits" : "保存核对修改"}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        icon={<XCircle size={13} />}
+                        disabled={saving || committing}
+                        onClick={() => void handleSaveDraft("REJECTED")}
+                      >
+                        {isEn ? "Reject" : "拒绝草案"}
+                      </Button>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      icon={<Send size={13} />}
+                      loading={committing}
+                      onClick={() => void handleCommitDraft()}
+                      data-testid="vision-commit-action-btn"
+                    >
+                      {isEn ? "Commit via Action Service" : "通过标准 Action 校验提交入库"}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div
+                className="rounded-[10px] border border-dashed p-8 text-center text-[12.5px]"
+                style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
+              >
+                {isEn
+                  ? "Choose a target ActionType above and click 'Run Vision Extract' to generate a structured review draft with field-level citations."
+                  : "请在上方选择目标入库 ActionType，点击「运行 AI 视觉抽取」生成带页码引用与置信度的待核对结构化草案。"}
+              </div>
+            )}
+
+            {/* Existing Drafts History Switcher */}
+            {drafts.length > 0 && (
+              <div className="flex flex-col gap-1.5">
+                <div className="text-[11.5px] font-semibold" style={{ color: "var(--text-muted)" }}>
+                  {isEn ? `Extraction Draft History (${drafts.length})` : `该文档历史抽取草案 (${drafts.length})`}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {drafts.map((d) => {
+                    const selected = activeDraft?.id === d.id;
+                    return (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() => selectDraft(d)}
+                        className="px-2.5 py-1 rounded-[7px] border text-[11.5px] cursor-pointer inline-flex items-center gap-1.5"
+                        style={{
+                          background: selected ? "var(--accent-soft)" : "var(--bg-surface)",
+                          borderColor: selected ? "var(--accent)" : "var(--border-subtle)",
+                          color: "var(--text-primary)",
+                        }}
+                      >
+                        {d.status === "SUBMITTED" && <CheckCircle2 size={11} className="text-emerald-600" />}
+                        <span className="font-mono">{d.targetActionType}</span>
+                        <Badge tone={d.status === "SUBMITTED" ? "green" : d.status === "REJECTED" ? "red" : "amber"}>
+                          {d.status}
+                        </Badge>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+}

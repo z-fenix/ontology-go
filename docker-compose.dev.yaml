@@ -305,6 +305,7 @@ services:
       ONTO_ONTOLOGIES: mro,supply_chain,enterprise_agent
       ONTO_FGA_URL: http://openfga:8080
       ONTO_AGENT_URL: http://agent-service:8086
+      ONTO_ACTION_URL: http://action-service:8081
       ONTO_FUNCTION_CALLBACK_URL: http://query-service:8082
       ONTO_SCENARIO_APPROVER_GROUPS: approvers
       ONTO_EMBEDDING_URL: ${ONTO_EMBEDDING_URL:-}
@@ -312,6 +313,10 @@ services:
       ONTO_EMBEDDING_MODEL: ${ONTO_EMBEDDING_MODEL:-}
       ONTO_EMBEDDING_DIM: "${ONTO_EMBEDDING_DIM:-1024}"
       ONTO_EMBEDDING_MODE: ${ONTO_EMBEDDING_MODE:-live}
+      ONTO_VISION_PROVIDER: ${ONTO_VISION_PROVIDER:-}
+      ONTO_VISION_URL: ${ONTO_VISION_URL:-}
+      ONTO_VISION_API_KEY: ${ONTO_VISION_API_KEY:-}
+      ONTO_VISION_MODEL: ${ONTO_VISION_MODEL:-}
     ports: ["${ONTO_QUERY_PORT:-8082}:8082"]
     volumes:
       - bootstrap:/bootstrap:ro

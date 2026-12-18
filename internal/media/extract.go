@@ -6,6 +6,9 @@ import (
 	"bytes"
 	"encoding/csv"
 	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"path/filepath"
 	"strings"
@@ -32,14 +35,30 @@ type ExtractedChunk struct {
 	SourceLocator string `json:"sourceLocator"`
 }
 
-// ExtractionResult captures extracted metadata and ordered traceable chunks.
+// ExtractionResult captures extracted metadata, clean full text snapshot, and ordered traceable chunks.
 type ExtractionResult struct {
-	FileExt   string
-	PageCount int
-	Chunks    []ExtractedChunk
+	FileExt        string
+	PageCount      int
+	FullText       string
+	Chunks         []ExtractedChunk
+	IsImage        bool
+	ImageWidth     int
+	ImageHeight    int
+	NeedsVisionOCR bool
 }
 
-// ExtractDocument parses .pdf, .xlsx, .csv, .md, .txt, .json, or .yaml bytes into traceable chunks.
+// IsImageExt reports whether ext is a supported multimodal image file extension.
+func IsImageExt(ext string) bool {
+	switch strings.ToLower(strings.TrimSpace(ext)) {
+	case ".png", ".jpg", ".jpeg", ".webp":
+		return true
+	default:
+		return false
+	}
+}
+
+// ExtractDocument parses .pdf, .xlsx, .csv, .md, .txt, .json, .yaml, or multimodal images (.png, .jpg, .webp)
+// into a clean full-text snapshot and ordered traceable chunks.
 func ExtractDocument(filename, contentType string, data []byte) (*ExtractionResult, error) {
 	if len(data) == 0 {
 		return nil, fmt.Errorf("document %q is empty", filename)
@@ -48,15 +67,22 @@ func ExtractDocument(filename, contentType string, data []byte) (*ExtractionResu
 		return nil, fmt.Errorf("document %q exceeds maximum allowed size (%d bytes)", filename, MaxDocumentBytes)
 	}
 	ext := strings.ToLower(strings.TrimSpace(filepath.Ext(filename)))
+	ctLower := strings.ToLower(strings.TrimSpace(contentType))
 	if ext == "" {
 		switch {
-		case strings.Contains(contentType, "pdf"):
+		case strings.Contains(ctLower, "pdf"):
 			ext = ".pdf"
-		case strings.Contains(contentType, "spreadsheetml"):
+		case strings.Contains(ctLower, "png"):
+			ext = ".png"
+		case strings.Contains(ctLower, "jpeg") || strings.Contains(ctLower, "jpg"):
+			ext = ".jpg"
+		case strings.Contains(ctLower, "webp"):
+			ext = ".webp"
+		case strings.Contains(ctLower, "spreadsheetml"):
 			ext = ".xlsx"
-		case strings.Contains(contentType, "csv"):
+		case strings.Contains(ctLower, "csv"):
 			ext = ".csv"
-		case strings.Contains(contentType, "markdown"):
+		case strings.Contains(ctLower, "markdown"):
 			ext = ".md"
 		default:
 			ext = ".txt"
@@ -65,7 +91,9 @@ func ExtractDocument(filename, contentType string, data []byte) (*ExtractionResu
 
 	switch ext {
 	case ".pdf":
-		return extractPDF(data)
+		return extractPDF(filename, data)
+	case ".png", ".jpg", ".jpeg", ".webp":
+		return extractImage(filename, ext, data)
 	case ".xlsx":
 		return extractXLSX(data)
 	case ".csv":
@@ -73,11 +101,50 @@ func ExtractDocument(filename, contentType string, data []byte) (*ExtractionResu
 	case ".md", ".markdown", ".txt", ".json", ".yaml", ".yml", ".log":
 		return extractPlainText(ext, string(data))
 	default:
-		return nil, fmt.Errorf("unsupported document format %q (supported: .pdf, .xlsx, .csv, .md, .txt, .json, .yaml)", ext)
+		return nil, fmt.Errorf("unsupported document format %q (supported: .pdf, .png, .jpg, .webp, .xlsx, .csv, .md, .txt, .json, .yaml)", ext)
 	}
 }
 
-func extractPDF(data []byte) (*ExtractionResult, error) {
+func extractImage(filename, ext string, data []byte) (*ExtractionResult, error) {
+	width, height := 0, 0
+	if ext == ".webp" {
+		if len(data) < 12 || string(data[0:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
+			return nil, fmt.Errorf("invalid webp image header in %q", filename)
+		}
+	} else {
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+		if err != nil {
+			return nil, fmt.Errorf("decode image %q: %w", filename, err)
+		}
+		width, height = cfg.Width, cfg.Height
+	}
+	dimLabel := "unknown dimensions"
+	if width > 0 && height > 0 {
+		dimLabel = fmt.Sprintf("%dx%d", width, height)
+	}
+	desc := fmt.Sprintf("[Multimodal Image Asset] File: %s | Format: %s | Resolution: %s | Size: %d bytes\nVisual document stored for Multimodal Vision LLM structured extraction.",
+		filename, strings.ToUpper(strings.TrimPrefix(ext, ".")), dimLabel, len(data))
+	return &ExtractionResult{
+		FileExt:        ext,
+		PageCount:      1,
+		FullText:       desc,
+		IsImage:        true,
+		ImageWidth:     width,
+		ImageHeight:    height,
+		NeedsVisionOCR: true,
+		Chunks: []ExtractedChunk{
+			{
+				ChunkIndex:    0,
+				Content:       desc,
+				TokenEstimate: estimateTokens(desc),
+				PageNumber:    1,
+				SourceLocator: "视觉页面 1 (Image)",
+			},
+		},
+	}, nil
+}
+
+func extractPDF(filename string, data []byte) (*ExtractionResult, error) {
 	r, err := pdf.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return nil, fmt.Errorf("parse pdf: %w", err)
@@ -88,6 +155,7 @@ func extractPDF(data []byte) (*ExtractionResult, error) {
 	}
 	res := &ExtractionResult{FileExt: ".pdf", PageCount: numPages}
 	idx := 0
+	var pageTexts []string
 	for p := 1; p <= numPages; p++ {
 		page := r.Page(p)
 		if page.V.IsNull() {
@@ -101,6 +169,7 @@ func extractPDF(data []byte) (*ExtractionResult, error) {
 		if text == "" {
 			continue
 		}
+		pageTexts = append(pageTexts, fmt.Sprintf("[Page %d]\n%s", p, text))
 		parts := splitRunesWithOverlap(text, DefaultChunkRunes, DefaultOverlapRunes)
 		for _, part := range parts {
 			res.Chunks = append(res.Chunks, ExtractedChunk{
@@ -114,8 +183,23 @@ func extractPDF(data []byte) (*ExtractionResult, error) {
 		}
 	}
 	if len(res.Chunks) == 0 {
-		return nil, fmt.Errorf("no extractable text found in pdf (%d pages); scanned image-only PDFs require OCR", numPages)
+		// Scanned image-only PDF: preserve raw PDF binary so Multimodal Vision LLM can extract structured fields.
+		res.NeedsVisionOCR = true
+		placeholder := fmt.Sprintf("[Scanned PDF Asset] File: %s | Pages: %d | Size: %d bytes\nNo embedded text layer detected; ready for Multimodal Vision LLM extraction.",
+			filename, numPages, len(data))
+		res.FullText = placeholder
+		res.Chunks = []ExtractedChunk{
+			{
+				ChunkIndex:    0,
+				Content:       placeholder,
+				TokenEstimate: estimateTokens(placeholder),
+				PageNumber:    1,
+				SourceLocator: "第 1 页 (扫描影像)",
+			},
+		}
+		return res, nil
 	}
+	res.FullText = strings.Join(pageTexts, "\n\n")
 	return res, nil
 }
 
@@ -176,6 +260,11 @@ func extractXLSX(data []byte) (*ExtractionResult, error) {
 	if len(res.Chunks) == 0 {
 		return nil, fmt.Errorf("no non-empty rows found in xlsx workbook")
 	}
+	var allParts []string
+	for _, c := range res.Chunks {
+		allParts = append(allParts, fmt.Sprintf("[%s]\n%s", c.SourceLocator, c.Content))
+	}
+	res.FullText = strings.Join(allParts, "\n\n")
 	return res, nil
 }
 
@@ -232,6 +321,13 @@ func extractCSV(data []byte) (*ExtractionResult, error) {
 		})
 		idx++
 	}
+	var csvLines []string
+	for rIdx, row := range rows {
+		if line := formatTableRow(row); line != "" {
+			csvLines = append(csvLines, fmt.Sprintf("Row %d: %s", rIdx+1, line))
+		}
+	}
+	res.FullText = strings.Join(csvLines, "\n")
 	return res, nil
 }
 
@@ -242,7 +338,7 @@ func extractPlainText(ext, raw string) (*ExtractionResult, error) {
 	}
 	// Preserve section headings when chunking Markdown documents.
 	sections := splitMarkdownSections(text)
-	res := &ExtractionResult{FileExt: ext, PageCount: len(sections)}
+	res := &ExtractionResult{FileExt: ext, PageCount: len(sections), FullText: text}
 	idx := 0
 	for sIdx, sec := range sections {
 		parts := splitRunesWithOverlap(sec.body, DefaultChunkRunes, DefaultOverlapRunes)

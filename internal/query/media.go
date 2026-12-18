@@ -1,12 +1,17 @@
 package query
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -141,6 +146,8 @@ func (h *Handler) ingestMediaDocument(w http.ResponseWriter, r *http.Request) {
 		if fn := strings.TrimSpace(r.FormValue("filename")); fn != "" {
 			req.Filename = fn
 		}
+		req.LogicalDocKey = strings.TrimSpace(r.FormValue("logicalDocKey"))
+		req.ChangeSummary = strings.TrimSpace(r.FormValue("changeSummary"))
 		req.ContentType = hdr.Header.Get("Content-Type")
 		req.Data = data
 		req.ObjectType = strings.TrimSpace(r.FormValue("objectType"))
@@ -158,6 +165,8 @@ func (h *Handler) ingestMediaDocument(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var in struct {
 			Filename      string         `json:"filename"`
+			LogicalDocKey string         `json:"logicalDocKey,omitempty"`
+			ChangeSummary string         `json:"changeSummary,omitempty"`
 			ContentType   string         `json:"contentType,omitempty"`
 			ContentBase64 string         `json:"contentBase64,omitempty"`
 			TextContent   string         `json:"textContent,omitempty"`
@@ -172,6 +181,8 @@ func (h *Handler) ingestMediaDocument(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Filename = in.Filename
+		req.LogicalDocKey = in.LogicalDocKey
+		req.ChangeSummary = in.ChangeSummary
 		req.ContentType = in.ContentType
 		req.ObjectType = in.ObjectType
 		req.ObjectPK = in.ObjectPK
@@ -247,6 +258,355 @@ func (h *Handler) deleteMediaDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": docID})
+}
+
+func (h *Handler) getMediaDocumentContent(w http.ResponseWriter, r *http.Request) {
+	if !h.requireMedia(w, r) {
+		return
+	}
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	ont := chi.URLParam(r, "ont")
+	docID := chi.URLParam(r, "docId")
+	ctx := callerCtx(r.Context(), c)
+
+	doc, err := h.Service.Media.GetDocument(ctx, ont, docID, c.Markings)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if doc.ObjectType != "" && doc.ObjectPK != "" {
+		visOK, verr := h.Service.isBoundObjectVisible(ctx, c, doc.ObjectType, doc.ObjectPK)
+		if verr != nil {
+			httpx.WriteError(w, r, verr)
+			return
+		}
+		if !visOK {
+			httpx.WriteError(w, r, apperr.New(http.StatusForbidden, "BOUND_OBJECT_FORBIDDEN", "caller is not permitted to view media bound to %s/%s", doc.ObjectType, doc.ObjectPK))
+			return
+		}
+	}
+	content, err := h.Service.Media.GetDocumentContent(ctx, ont, docID, c.Markings)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	ct := content.ContentType
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", content.Filename))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(content.Data)
+}
+
+func (h *Handler) listMediaDocumentVersions(w http.ResponseWriter, r *http.Request) {
+	if !h.requireMedia(w, r) {
+		return
+	}
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	ont := chi.URLParam(r, "ont")
+	docID := chi.URLParam(r, "docId")
+	versions, err := h.Service.Media.ListDocumentVersions(callerCtx(r.Context(), c), ont, docID, c.Markings)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"versions": versions})
+}
+
+func (h *Handler) diffMediaDocumentVersions(w http.ResponseWriter, r *http.Request) {
+	if !h.requireMedia(w, r) {
+		return
+	}
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	ont := chi.URLParam(r, "ont")
+	docID := chi.URLParam(r, "docId")
+	parseVer := func(raw string) int {
+		raw = strings.TrimSpace(strings.TrimPrefix(strings.ToLower(raw), "v"))
+		if raw == "" {
+			return 0
+		}
+		n, _ := strconv.Atoi(raw)
+		return n
+	}
+	fromVer := parseVer(r.URL.Query().Get("from"))
+	toVer := parseVer(r.URL.Query().Get("to"))
+	diff, err := h.Service.Media.DiffDocumentVersions(callerCtx(r.Context(), c), ont, docID, fromVer, toVer, c.Markings)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, diff)
+}
+
+func (h *Handler) extractMediaDraft(w http.ResponseWriter, r *http.Request) {
+	if !h.requireMedia(w, r) {
+		return
+	}
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	var req media.ExtractDraftRequest
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if req.ProviderMode == "" {
+		req.ProviderMode = strings.TrimSpace(r.Header.Get(media.HeaderAIProviderMode))
+	}
+	ont := chi.URLParam(r, "ont")
+	ctx := callerCtx(r.Context(), c)
+
+	compiled, err := h.Service.ontology(ctx, nil)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	doc, err := h.Service.Media.GetDocument(ctx, ont, strings.TrimSpace(req.DocumentID), c.Markings)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if doc.ObjectType != "" && doc.ObjectPK != "" {
+		visOK, verr := h.Service.isBoundObjectVisible(ctx, c, doc.ObjectType, doc.ObjectPK)
+		if verr != nil {
+			httpx.WriteError(w, r, verr)
+			return
+		}
+		if !visOK {
+			httpx.WriteError(w, r, apperr.New(http.StatusForbidden, "BOUND_OBJECT_FORBIDDEN", "caller is not permitted to extract from media bound to %s/%s", doc.ObjectType, doc.ObjectPK))
+			return
+		}
+	}
+	chunks, err := h.Service.Media.ListChunks(ctx, ont, doc.ID, c.Markings)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	var rawBytes []byte
+	if content, cerr := h.Service.Media.GetDocumentContent(ctx, ont, doc.ID, c.Markings); cerr == nil && content != nil {
+		rawBytes = content.Data
+	}
+
+	visionExec := h.Service.Vision
+	if visionExec == nil {
+		visionExec = &media.VisionExtractor{Provider: "openai"}
+	}
+	out, err := visionExec.Extract(ctx, compiled, doc, chunks, rawBytes, req)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+
+	draft, err := h.Service.Media.CreateExtractionDraft(ctx, media.ExtractionDraft{
+		Ontology:         ont,
+		MediaSetID:       doc.MediaSetID,
+		DocumentID:       doc.ID,
+		DocumentVersion:  doc.VersionNum,
+		TargetObjectType: out.TargetObjectType,
+		TargetActionType: out.TargetActionType,
+		ProviderMode:     out.ProviderMode,
+		ProviderName:     out.ProviderName,
+		ModelName:        out.ModelName,
+		Instructions:     strings.TrimSpace(req.Instructions),
+		ExtractedFields:  out.Fields,
+		FieldCitations:   out.Citations,
+		Warnings:         out.Warnings,
+		Status:           "PENDING_REVIEW",
+		CreatedBy:        c.ID,
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	w.Header().Set(media.HeaderAIProviderMode, draft.ProviderMode)
+	httpx.WriteJSON(w, http.StatusCreated, draft)
+}
+
+func (h *Handler) listMediaDrafts(w http.ResponseWriter, r *http.Request) {
+	if !h.requireMedia(w, r) {
+		return
+	}
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	ont := chi.URLParam(r, "ont")
+	msID := strings.TrimSpace(r.URL.Query().Get("mediaSetId"))
+	docID := strings.TrimSpace(r.URL.Query().Get("documentId"))
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	drafts, err := h.Service.Media.ListExtractionDrafts(callerCtx(r.Context(), c), ont, msID, docID, status, limit)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"drafts": drafts})
+}
+
+func (h *Handler) getMediaDraft(w http.ResponseWriter, r *http.Request) {
+	if !h.requireMedia(w, r) {
+		return
+	}
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	ont := chi.URLParam(r, "ont")
+	draftID := chi.URLParam(r, "draftId")
+	draft, err := h.Service.Media.GetExtractionDraft(callerCtx(r.Context(), c), ont, draftID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, draft)
+}
+
+func (h *Handler) updateMediaDraft(w http.ResponseWriter, r *http.Request) {
+	if !h.requireMedia(w, r) {
+		return
+	}
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	var req media.UpdateDraftRequest
+	if err := httpx.DecodeJSON(r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	ont := chi.URLParam(r, "ont")
+	draftID := chi.URLParam(r, "draftId")
+	updated, err := h.Service.Media.UpdateExtractionDraft(callerCtx(r.Context(), c), ont, draftID, c.ID, req)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, updated)
+}
+
+func (h *Handler) commitMediaDraft(w http.ResponseWriter, r *http.Request) {
+	if !h.requireMedia(w, r) {
+		return
+	}
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	actionBase := strings.TrimRight(strings.TrimSpace(h.Service.ActionServiceURL), "/")
+	if actionBase == "" {
+		httpx.WriteError(w, r, apperr.New(http.StatusServiceUnavailable, "ACTION_SERVICE_UNAVAILABLE",
+			"ONTO_ACTION_URL is not configured on query-service; extraction drafts MUST commit strictly through action-service"))
+		return
+	}
+	ont := chi.URLParam(r, "ont")
+	draftID := chi.URLParam(r, "draftId")
+	ctx := callerCtx(r.Context(), c)
+
+	draft, err := h.Service.Media.GetExtractionDraft(ctx, ont, draftID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if draft.Status == "SUBMITTED" {
+		httpx.WriteError(w, r, apperr.New(http.StatusConflict, "DRAFT_ALREADY_SUBMITTED",
+			"extraction draft %q was already committed (actionRid=%s)", draftID, draft.SubmittedActionRID))
+		return
+	}
+	if draft.Status == "REJECTED" {
+		httpx.WriteError(w, r, apperr.New(http.StatusConflict, "DRAFT_REJECTED",
+			"extraction draft %q has been rejected and cannot be committed", draftID))
+		return
+	}
+
+	var body struct {
+		Parameters  map[string]any `json:"parameters,omitempty"`
+		ReviewNotes string         `json:"reviewNotes,omitempty"`
+	}
+	if r.ContentLength > 0 {
+		if err := httpx.DecodeJSON(r, &body); err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+	}
+	params := map[string]any{}
+	for k, v := range draft.ExtractedFields {
+		params[k] = v
+	}
+	for k, v := range body.Parameters {
+		params[k] = v
+	}
+
+	// Strictly execute target Action through standard action-service (preserving OpenFGA, Markings, Approvals, Code Rules & Audit).
+	endpoint := fmt.Sprintf("%s/api/v1/ontologies/%s/actions/%s/apply",
+		actionBase, url.PathEscape(ont), url.PathEscape(draft.TargetActionType))
+	reqPayload, _ := json.Marshal(map[string]any{"parameters": params})
+	outReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqPayload))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	outReq.Header.Set("Content-Type", "application/json")
+	outReq.Header.Set("X-Idempotency-Key", "draft-"+draft.ID)
+	for _, hdr := range []string{
+		"Authorization", "X-Actor", "X-Org-Id", "X-Actor-Kind", "X-On-Behalf-Of",
+		"X-Actor-Groups", "X-Actor-Roles", "X-Actor-Clearance", "X-Actor-Markings", "X-Onto-Scenario",
+	} {
+		if v := r.Header.Get(hdr); v != "" {
+			outReq.Header.Set(hdr, v)
+		}
+	}
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(outReq)
+	if err != nil {
+		httpx.WriteError(w, r, apperr.New(http.StatusBadGateway, "ACTION_SERVICE_CALL_FAILED", "call action-service: %v", err))
+		return
+	}
+	defer resp.Body.Close()
+	respRaw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+
+	if resp.StatusCode >= 400 {
+		// Propagate exact action-service validation / permission / marking error without mutating draft.
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(respRaw)
+		return
+	}
+
+	var actionResp map[string]any
+	if len(respRaw) > 0 {
+		_ = json.Unmarshal(respRaw, &actionResp)
+	}
+	actionRID := ""
+	for _, k := range []string{"actionRid", "rid", "approvalId", "id"} {
+		if s, ok := actionResp[k].(string); ok && strings.TrimSpace(s) != "" {
+			actionRID = strings.TrimSpace(s)
+			break
+		}
+	}
+
+	updated, err := h.Service.Media.MarkDraftSubmitted(ctx, ont, draft.ID, c.ID, body.ReviewNotes, actionRID, params, actionResp)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"draft":        updated,
+		"actionResult": actionResp,
+	})
 }
 
 func (h *Handler) searchMediaSets(w http.ResponseWriter, r *http.Request) {
