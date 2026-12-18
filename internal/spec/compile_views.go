@@ -16,6 +16,10 @@ var validWorkshopWidgetKinds = map[string]bool{
 	"map":              true,
 	"action_panel":     true,
 	"timeseries_chart": true,
+	"kanban_board":     true,
+	"gantt_timeline":   true,
+	"editable_grid":    true,
+	"document_preview": true,
 	"custom":           true,
 }
 
@@ -198,11 +202,33 @@ func (c *compiler) compileWorkshopApp(l located[WorkshopApp]) {
 						"widget %q references unknown column %q on %s", w.ID, col, ot.APIName)
 				}
 			}
+			for _, col := range w.EditableColumns {
+				if ot.Properties[col] == nil {
+					c.errf("VW003", fieldPos(f, n, "widgets"), wp+".editableColumns",
+						"widget %q references unknown editableColumn %q on %s", w.ID, col, ot.APIName)
+				}
+			}
 			for _, ff := range w.FilterFields {
 				if ot.Properties[ff] == nil {
 					c.errf("VW003", fieldPos(f, n, "widgets"), wp+".filterFields",
 						"widget %q references unknown filterField %q on %s", w.ID, ff, ot.APIName)
 				}
+			}
+			if w.GroupByProperty != "" && ot.Properties[w.GroupByProperty] == nil {
+				c.errf("VW003", fieldPos(f, n, "widgets"), wp+".groupByProperty",
+					"widget %q references unknown groupByProperty %q on %s", w.ID, w.GroupByProperty, ot.APIName)
+			}
+			if w.StartProperty != "" && ot.Properties[w.StartProperty] == nil {
+				c.errf("VW003", fieldPos(f, n, "widgets"), wp+".startProperty",
+					"widget %q references unknown startProperty %q on %s", w.ID, w.StartProperty, ot.APIName)
+			}
+			if w.EndProperty != "" && ot.Properties[w.EndProperty] == nil {
+				c.errf("VW003", fieldPos(f, n, "widgets"), wp+".endProperty",
+					"widget %q references unknown endProperty %q on %s", w.ID, w.EndProperty, ot.APIName)
+			}
+			if w.AttachmentProperty != "" && ot.Properties[w.AttachmentProperty] == nil {
+				c.errf("VW003", fieldPos(f, n, "widgets"), wp+".attachmentProperty",
+					"widget %q references unknown attachmentProperty %q on %s", w.ID, w.AttachmentProperty, ot.APIName)
 			}
 			if w.Metric != nil && w.Metric.Field != "" && ot.Properties[w.Metric.Field] == nil {
 				c.errf("VW003", fieldPos(f, n, "widgets"), wp+".metric.field",
@@ -222,6 +248,14 @@ func (c *compiler) compileWorkshopApp(l located[WorkshopApp]) {
 				c.errf("VW003", fieldPos(f, n, "widgets"), wp+".actionType",
 					"widget %q references unknown actionType %q%s", w.ID, w.ActionType, didYouMean(w.ActionType, keys(c.out.ActionTypes)))
 			} else {
+				if w.StatusParam != "" && at.Parameters[w.StatusParam] == nil {
+					c.errf("VW003", fieldPos(f, n, "widgets"), wp+".statusParam",
+						"widget %q statusParam %q not declared on actionType %s", w.ID, w.StatusParam, at.APIName)
+				}
+				if w.ObjectParam != "" && at.Parameters[w.ObjectParam] == nil {
+					c.errf("VW003", fieldPos(f, n, "widgets"), wp+".objectParam",
+						"widget %q objectParam %q not declared on actionType %s", w.ID, w.ObjectParam, at.APIName)
+				}
 				for paramName, bindExpr := range w.ParamBindings {
 					if at.Parameters[paramName] == nil {
 						c.errf("VW003", fieldPos(f, n, "widgets"), wp+".paramBindings",

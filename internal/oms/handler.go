@@ -31,6 +31,7 @@ type Handler struct {
 	vault           *secrets.Store
 	egress          *secrets.EgressStore
 	pipelines       *pipeline.Executor
+	compass         *CompassStore
 }
 
 // SetDropEditsGroups restricts confirming dropAllEdits migrations (which discard user edits) to
@@ -143,6 +144,16 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/", h.getEgressPolicy)
 		r.Put("/", h.requireOwner(h.putEgressPolicy))
 		r.Post("/check", h.checkEgressURL)
+	})
+	r.Route("/api/v1/projects", func(r chi.Router) {
+		r.Use(h.authenticate)
+		r.Get("/", h.listProjects)
+		r.Post("/", h.upsertProject)
+		r.Get("/{projectId}", h.getProject)
+		r.Delete("/{projectId}", h.requireOwner(h.deleteProject))
+		r.Get("/{projectId}/resources", h.listProjectResources)
+		r.Post("/{projectId}/resources", h.mountProjectResource)
+		r.Delete("/{projectId}/resources/{resourceRowId}", h.unmountProjectResource)
 	})
 	r.Route("/api/v1/ontologies/{ont}", func(r chi.Router) {
 		r.Use(h.authenticate)

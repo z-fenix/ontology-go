@@ -98,6 +98,7 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	go svc.StartJITExpirySweeper(ctx, 15*time.Second)
 
 	h := iam.NewHandler(svc)
 	srv := &http.Server{

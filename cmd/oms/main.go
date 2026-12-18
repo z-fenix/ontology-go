@@ -70,6 +70,7 @@ func main() {
 	h.SetCodeEngine(codeEng)
 	h.SetSecrets(vaultStore, egressStore)
 	h.SetPipelineExecutor(pipeline.NewExecutor(pool, pipeline.NewPGStore(pool)))
+	h.SetCompassStore(oms.NewCompassStore(pool))
 	h.SetDropEditsGroups(auth.SplitList(os.Getenv("ONTO_OMS_DROP_EDITS_GROUPS")))
 
 	srv := &http.Server{

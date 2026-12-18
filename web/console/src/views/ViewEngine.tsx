@@ -24,6 +24,12 @@ import {
 import { GeoMapCanvas, type GeoMapMarker } from "../components/GeoMapCanvas";
 import { TimeSeriesInlineChart } from "../components/TimeSeriesInlineChart";
 import {
+  WorkshopDocumentPreviewWidget,
+  WorkshopEditableGridWidget,
+  WorkshopGanttWidget,
+  WorkshopKanbanWidget,
+} from "./AdvancedWorkshopWidgets";
+import {
   Badge,
   Button,
   Callout,
@@ -685,9 +691,16 @@ export function WorkshopAppRenderer({
               [varName]: { ...cur, rows, total: rows.length, loading: false, error: undefined },
             };
           });
-          // Auto-select first row for any selectedObject variable bound to an object_table reading this objectSet.
+          // Auto-select first row for any selectedObject variable bound to an interactive set widget reading this objectSet.
           for (const w of appSpec.widgets) {
-            if (w.kind === "object_table" && w.inputVariable === varName && w.outputVariable) {
+            if (
+              (w.kind === "object_table" ||
+                w.kind === "kanban_board" ||
+                w.kind === "gantt_timeline" ||
+                w.kind === "editable_grid") &&
+              w.inputVariable === varName &&
+              w.outputVariable
+            ) {
               setVariables((prev) => {
                 const existing = prev[w.outputVariable!] as ObjectView | null | undefined;
                 if (existing) {
@@ -1106,6 +1119,81 @@ export function WorkshopAppRenderer({
                   />
                 </CardBody>
               </Card>
+            </div>
+          );
+        }
+
+        if (w.kind === "kanban_board") {
+          const setState = w.inputVariable ? objectSets[w.inputVariable] : undefined;
+          const selected = (w.outputVariable ? variables[w.outputVariable] : null) as ObjectView | null;
+          return (
+            <div key={w.id} className={spanCls}>
+              <WorkshopKanbanWidget
+                ontology={ontology}
+                session={effectiveSession}
+                widget={w}
+                title={title}
+                setState={setState}
+                selected={selected}
+                onSelect={(obj) => {
+                  if (w.outputVariable) setVariable(w.outputVariable, obj);
+                }}
+                onRefresh={refreshAll}
+              />
+            </div>
+          );
+        }
+
+        if (w.kind === "gantt_timeline") {
+          const setState = w.inputVariable ? objectSets[w.inputVariable] : undefined;
+          const selected = (w.outputVariable ? variables[w.outputVariable] : null) as ObjectView | null;
+          return (
+            <div key={w.id} className={spanCls}>
+              <WorkshopGanttWidget
+                ontology={ontology}
+                widget={w}
+                title={title}
+                setState={setState}
+                selected={selected}
+                onSelect={(obj) => {
+                  if (w.outputVariable) setVariable(w.outputVariable, obj);
+                }}
+              />
+            </div>
+          );
+        }
+
+        if (w.kind === "editable_grid") {
+          const setState = w.inputVariable ? objectSets[w.inputVariable] : undefined;
+          const selected = (w.outputVariable ? variables[w.outputVariable] : null) as ObjectView | null;
+          return (
+            <div key={w.id} className={spanCls}>
+              <WorkshopEditableGridWidget
+                ontology={ontology}
+                session={effectiveSession}
+                widget={w}
+                title={title}
+                setState={setState}
+                selected={selected}
+                onSelect={(obj) => {
+                  if (w.outputVariable) setVariable(w.outputVariable, obj);
+                }}
+                onRefresh={refreshAll}
+              />
+            </div>
+          );
+        }
+
+        if (w.kind === "document_preview") {
+          const selected = (w.inputVariable ? variables[w.inputVariable] : null) as ObjectView | null;
+          return (
+            <div key={w.id} className={spanCls}>
+              <WorkshopDocumentPreviewWidget
+                session={effectiveSession}
+                widget={w}
+                title={title}
+                selected={selected}
+              />
             </div>
           );
         }

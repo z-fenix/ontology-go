@@ -143,6 +143,10 @@
             "map",
             "action_panel",
             "timeseries_chart",
+            "kanban_board",
+            "gantt_timeline",
+            "editable_grid",
+            "document_preview",
             "custom"
           ]
         },
@@ -156,10 +160,21 @@
           "type": "array",
           "items": { "$ref": "common.schema.json#/$defs/memberName" }
         },
+        "editableColumns": {
+          "type": "array",
+          "items": { "$ref": "common.schema.json#/$defs/memberName" }
+        },
         "filterFields": {
           "type": "array",
           "items": { "$ref": "common.schema.json#/$defs/memberName" }
         },
+        "groupByProperty": { "$ref": "common.schema.json#/$defs/memberName" },
+        "startProperty": { "$ref": "common.schema.json#/$defs/memberName" },
+        "endProperty": { "$ref": "common.schema.json#/$defs/memberName" },
+        "statusParam": { "$ref": "common.schema.json#/$defs/memberName" },
+        "objectParam": { "$ref": "common.schema.json#/$defs/memberName" },
+        "attachmentProperty": { "$ref": "common.schema.json#/$defs/memberName" },
+        "mediaSet": { "type": "string" },
         "metric": {
           "type": "object",
           "additionalProperties": false,

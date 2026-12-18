@@ -2079,6 +2079,119 @@ paths:
                 additionalProperties: true
         '400':
           $ref: '#/components/responses/BadRequest'
+  /api/v1/projects:
+    get:
+      operationId: listProjects
+      summary: List Compass project spaces visible to the caller in the active tenant
+      tags: [compass]
+      responses:
+        '200':
+          description: Project space list.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+    post:
+      operationId: upsertProject
+      summary: Create or update a Compass project space with classification, markings, and member roles
+      tags: [compass]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Saved Compass project space.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/projects/{projectId}:
+    get:
+      operationId: getProject
+      summary: Get Compass project details and mounted resource catalog
+      tags: [compass]
+      parameters:
+        - { name: projectId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Project space details.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+    delete:
+      operationId: deleteProject
+      summary: Delete a Compass project space
+      tags: [compass]
+      parameters:
+        - { name: projectId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Deleted project confirmation.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/projects/{projectId}/resources:
+    get:
+      operationId: listProjectResources
+      summary: List platform resources mounted in a Compass project space
+      tags: [compass]
+      parameters:
+        - { name: projectId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Mounted resource list.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+    post:
+      operationId: mountProjectResource
+      summary: Mount an ontology, pipeline, Workshop app, Agent workflow, or Media Set into a Compass project
+      tags: [compass]
+      parameters:
+        - { name: projectId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '201':
+          description: Mounted resource record.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/projects/{projectId}/resources/{resourceRowId}:
+    delete:
+      operationId: unmountProjectResource
+      summary: Unmount a platform resource from a Compass project space
+      tags: [compass]
+      parameters:
+        - { name: projectId, in: path, required: true, schema: { type: string } }
+        - { name: resourceRowId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Unmounted resource confirmation.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
 components:
   securitySchemes:
     bearerAuth:

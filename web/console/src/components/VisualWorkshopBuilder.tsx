@@ -43,6 +43,10 @@ const WIDGET_KINDS: Array<{ value: WorkshopWidgetSpec["kind"]; zh: string; en: s
   { value: "filter_bar", zh: "条件筛选栏 (filter_bar)", en: "Filter Bar (filter_bar)" },
   { value: "metric_card", zh: "KPI 指标卡 (metric_card)", en: "Metric Card (metric_card)" },
   { value: "object_table", zh: "对象明细表 (object_table)", en: "Object Table (object_table)" },
+  { value: "kanban_board", zh: "拖拽状态看板 (kanban_board)", en: "Kanban Board (kanban_board)" },
+  { value: "gantt_timeline", zh: "甘特排程图 (gantt_timeline)", en: "Gantt Timeline (gantt_timeline)" },
+  { value: "editable_grid", zh: "批量可编辑表 (editable_grid)", en: "Editable Grid (editable_grid)" },
+  { value: "document_preview", zh: "媒体文档预览 (document_preview)", en: "Document Preview (document_preview)" },
   { value: "object_view", zh: "360° 对象视图 (object_view)", en: "Object 360° View (object_view)" },
   { value: "timeseries_chart", zh: "联邦时序曲线 (timeseries_chart)", en: "TimeSeries Chart (timeseries_chart)" },
   { value: "action_panel", zh: "受控动作面板 (action_panel)", en: "Action Panel (action_panel)" },
@@ -132,18 +136,37 @@ export function VisualWorkshopBuilder({
     const otSpec = ontology.objectTypes?.[firstOT];
     const cols = (otSpec?.propertyOrder ?? []).filter((p) => otSpec?.properties[p]?.type?.base !== "vector").slice(0, 4);
 
+    const timeProps = (otSpec?.propertyOrder ?? []).filter(
+      (p) => otSpec?.properties[p]?.type?.base === "timestamp" || otSpec?.properties[p]?.type?.base === "date",
+    );
+    const groupProp = (otSpec?.propertyOrder ?? []).find((p) => p === "status") || cols[0];
     const w: WorkshopWidgetSpec = {
       id: `widget_${kind.slice(0, 6)}_${Date.now().toString(36).slice(-3)}`,
       kind,
       title: WIDGET_KINDS.find((k) => k.value === kind)?.[isEn ? "en" : "zh"]?.split(" (")[0] || kind,
-      colSpan: kind === "filter_bar" || kind === "scenario_bar" ? 12 : 6,
+      colSpan:
+        kind === "filter_bar" || kind === "scenario_bar" || kind === "kanban_board" || kind === "gantt_timeline"
+          ? 12
+          : 6,
       inputVariable:
-        kind === "object_view" || kind === "timeseries_chart" ? firstSelVar || firstSetVar : firstSetVar,
-      outputVariable: kind === "object_table" ? firstSelVar : kind === "filter_bar" ? firstSetVar : undefined,
-      columns: kind === "object_table" ? cols : undefined,
+        kind === "object_view" || kind === "timeseries_chart" || kind === "document_preview"
+          ? firstSelVar || firstSetVar
+          : firstSetVar,
+      outputVariable:
+        kind === "object_table" || kind === "kanban_board" || kind === "gantt_timeline" || kind === "editable_grid"
+          ? firstSelVar
+          : kind === "filter_bar"
+            ? firstSetVar
+            : undefined,
+      columns: kind === "object_table" || kind === "editable_grid" || kind === "kanban_board" ? cols : undefined,
+      editableColumns: kind === "editable_grid" ? (groupProp ? [groupProp] : cols.slice(1, 2)) : undefined,
+      groupByProperty: kind === "kanban_board" ? groupProp : undefined,
+      startProperty: kind === "gantt_timeline" ? timeProps[0] || cols[0] : undefined,
+      endProperty: kind === "gantt_timeline" ? timeProps[1] || timeProps[0] || cols[0] : undefined,
       filterFields: kind === "filter_bar" ? cols.slice(0, 3) : undefined,
       metric: kind === "metric_card" ? { op: "count", tone: "blue" } : undefined,
-      actionType: kind === "action_panel" ? actionTypes[0] : undefined,
+      actionType:
+        kind === "action_panel" || kind === "kanban_board" || kind === "editable_grid" ? actionTypes[0] : undefined,
     };
     const nextWidgets = [...widgets, w];
     commitApp({ ...app, widgets: nextWidgets });
@@ -327,7 +350,18 @@ export function VisualWorkshopBuilder({
             action={
               !readOnly ? (
                 <div className="flex flex-wrap items-center gap-1">
-                  {(["filter_bar", "metric_card", "object_table", "timeseries_chart", "action_panel"] as const).map((k) => (
+                  {(
+                    [
+                      "filter_bar",
+                      "metric_card",
+                      "object_table",
+                      "kanban_board",
+                      "gantt_timeline",
+                      "editable_grid",
+                      "document_preview",
+                      "action_panel",
+                    ] as const
+                  ).map((k) => (
                     <Button key={k} size="xs" icon={<Plus size={11} />} onClick={() => addWidget(k)}>
                       {k.replace("_", " ")}
                     </Button>
@@ -562,22 +596,26 @@ export function VisualWorkshopBuilder({
                   </div>
                 )}
 
-                {(activeWidget.kind === "object_table" || activeWidget.kind === "filter_bar") && (
+                {(activeWidget.kind === "object_table" ||
+                  activeWidget.kind === "filter_bar" ||
+                  activeWidget.kind === "kanban_board" ||
+                  activeWidget.kind === "editable_grid") && (
                   <div>
                     <FieldLabel>
-                      {activeWidget.kind === "object_table"
+                      {activeWidget.kind === "filter_bar"
                         ? isEn
-                          ? "Visible Columns (comma-separated)"
-                          : "展示列 (逗号分隔)"
-                        : isEn
                           ? "Filter Fields (comma-separated)"
-                          : "筛选字段 (逗号分隔)"}
+                          : "筛选字段 (逗号分隔)"
+                        : isEn
+                          ? "Visible Columns / Card Fields (comma-separated)"
+                          : "展示列 / 卡片字段 (逗号分隔)"}
                     </FieldLabel>
                     <Input
+                      className="w-full"
                       value={
-                        activeWidget.kind === "object_table"
-                          ? (activeWidget.columns ?? []).join(", ")
-                          : (activeWidget.filterFields ?? []).join(", ")
+                        activeWidget.kind === "filter_bar"
+                          ? (activeWidget.filterFields ?? []).join(", ")
+                          : (activeWidget.columns ?? []).join(", ")
                       }
                       disabled={readOnly}
                       onChange={(e) => {
@@ -585,10 +623,157 @@ export function VisualWorkshopBuilder({
                           .split(",")
                           .map((s) => s.trim())
                           .filter(Boolean);
-                        if (activeWidget.kind === "object_table") updateWidget(safeIdx, { columns: list });
-                        else updateWidget(safeIdx, { filterFields: list });
+                        if (activeWidget.kind === "filter_bar") updateWidget(safeIdx, { filterFields: list });
+                        else updateWidget(safeIdx, { columns: list });
                       }}
                     />
+                  </div>
+                )}
+
+                {activeWidget.kind === "editable_grid" && (
+                  <div>
+                    <FieldLabel>{isEn ? "Editable Columns (comma-separated)" : "允许行内编辑列 (editableColumns)"}</FieldLabel>
+                    <Input
+                      className="w-full"
+                      value={(activeWidget.editableColumns ?? []).join(", ")}
+                      disabled={readOnly}
+                      onChange={(e) =>
+                        updateWidget(safeIdx, {
+                          editableColumns: e.target.value
+                            .split(",")
+                            .map((s) => s.trim())
+                            .filter(Boolean),
+                        })
+                      }
+                    />
+                  </div>
+                )}
+
+                {(activeWidget.kind === "kanban_board" || activeWidget.kind === "gantt_timeline") && (
+                  <div>
+                    <FieldLabel>groupByProperty</FieldLabel>
+                    <Select
+                      className="w-full"
+                      value={activeWidget.groupByProperty || ""}
+                      disabled={readOnly}
+                      onChange={(e) => updateWidget(safeIdx, { groupByProperty: e.target.value || undefined })}
+                    >
+                      <option value="">--</option>
+                      {widgetOTProps.map((p) => (
+                        <option key={p} value={p}>
+                          {p}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                )}
+
+                {activeWidget.kind === "gantt_timeline" && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <FieldLabel>startProperty</FieldLabel>
+                      <Select
+                        className="w-full"
+                        value={activeWidget.startProperty || ""}
+                        disabled={readOnly}
+                        onChange={(e) => updateWidget(safeIdx, { startProperty: e.target.value || undefined })}
+                      >
+                        <option value="">--</option>
+                        {widgetOTProps.map((p) => (
+                          <option key={p} value={p}>
+                            {p}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div>
+                      <FieldLabel>endProperty</FieldLabel>
+                      <Select
+                        className="w-full"
+                        value={activeWidget.endProperty || ""}
+                        disabled={readOnly}
+                        onChange={(e) => updateWidget(safeIdx, { endProperty: e.target.value || undefined })}
+                      >
+                        <option value="">--</option>
+                        {widgetOTProps.map((p) => (
+                          <option key={p} value={p}>
+                            {p}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                  </div>
+                )}
+
+                {activeWidget.kind === "document_preview" && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <FieldLabel>mediaSet</FieldLabel>
+                      <Input
+                        className="w-full"
+                        value={activeWidget.mediaSet || ""}
+                        disabled={readOnly}
+                        placeholder="mro_vision_manuals"
+                        onChange={(e) => updateWidget(safeIdx, { mediaSet: e.target.value || undefined })}
+                      />
+                    </div>
+                    <div>
+                      <FieldLabel>attachmentProperty</FieldLabel>
+                      <Select
+                        className="w-full"
+                        value={activeWidget.attachmentProperty || ""}
+                        disabled={readOnly}
+                        onChange={(e) => updateWidget(safeIdx, { attachmentProperty: e.target.value || undefined })}
+                      >
+                        <option value="">--</option>
+                        {widgetOTProps.map((p) => (
+                          <option key={p} value={p}>
+                            {p}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                  </div>
+                )}
+
+                {(activeWidget.kind === "kanban_board" || activeWidget.kind === "editable_grid") && (
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <FieldLabel>actionType</FieldLabel>
+                      <Select
+                        className="w-full"
+                        value={activeWidget.actionType || ""}
+                        disabled={readOnly}
+                        onChange={(e) => updateWidget(safeIdx, { actionType: e.target.value || undefined })}
+                      >
+                        <option value="">--</option>
+                        {actionTypes.map((a) => (
+                          <option key={a} value={a}>
+                            {a}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div>
+                      <FieldLabel>objectParam</FieldLabel>
+                      <Input
+                        className="w-full"
+                        value={activeWidget.objectParam || ""}
+                        disabled={readOnly}
+                        placeholder="workOrder"
+                        onChange={(e) => updateWidget(safeIdx, { objectParam: e.target.value || undefined })}
+                      />
+                    </div>
+                    <div>
+                      <FieldLabel>statusParam</FieldLabel>
+                      <Input
+                        className="w-full"
+                        value={activeWidget.statusParam || ""}
+                        disabled={readOnly}
+                        placeholder="status"
+                        onChange={(e) => updateWidget(safeIdx, { statusParam: e.target.value || undefined })}
+                      />
+                    </div>
                   </div>
                 )}
 

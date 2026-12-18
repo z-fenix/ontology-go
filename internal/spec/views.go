@@ -71,7 +71,7 @@ type WorkshopMetricConfig struct {
 // WorkshopWidget declares one reactive visual or operational widget in a WorkshopApp grid.
 type WorkshopWidget struct {
 	ID                 string                `yaml:"id" json:"id"`
-	Kind               string                `yaml:"kind" json:"kind"` // scenario_bar | filter_bar | metric_card | object_table | object_view | map | action_panel | timeseries_chart | custom
+	Kind               string                `yaml:"kind" json:"kind"` // scenario_bar | filter_bar | metric_card | object_table | object_view | map | action_panel | timeseries_chart | kanban_board | gantt_timeline | editable_grid | document_preview | custom
 	Title              string                `yaml:"title,omitempty" json:"title,omitempty"`
 	I18n               I18nMap               `yaml:"i18n,omitempty" json:"i18n,omitempty"`
 	ColSpan            int                   `yaml:"colSpan,omitempty" json:"colSpan,omitempty"`
@@ -79,7 +79,15 @@ type WorkshopWidget struct {
 	InputVariable      string                `yaml:"inputVariable,omitempty" json:"inputVariable,omitempty"`
 	OutputVariable     string                `yaml:"outputVariable,omitempty" json:"outputVariable,omitempty"`
 	Columns            []string              `yaml:"columns,omitempty" json:"columns,omitempty"`
+	EditableColumns    []string              `yaml:"editableColumns,omitempty" json:"editableColumns,omitempty"`
 	FilterFields       []string              `yaml:"filterFields,omitempty" json:"filterFields,omitempty"`
+	GroupByProperty    string                `yaml:"groupByProperty,omitempty" json:"groupByProperty,omitempty"`
+	StartProperty      string                `yaml:"startProperty,omitempty" json:"startProperty,omitempty"`
+	EndProperty        string                `yaml:"endProperty,omitempty" json:"endProperty,omitempty"`
+	StatusParam        string                `yaml:"statusParam,omitempty" json:"statusParam,omitempty"`
+	ObjectParam        string                `yaml:"objectParam,omitempty" json:"objectParam,omitempty"`
+	AttachmentProperty string                `yaml:"attachmentProperty,omitempty" json:"attachmentProperty,omitempty"`
+	MediaSet           string                `yaml:"mediaSet,omitempty" json:"mediaSet,omitempty"`
 	Metric             *WorkshopMetricConfig `yaml:"metric,omitempty" json:"metric,omitempty"`
 	ActionType         string                `yaml:"actionType,omitempty" json:"actionType,omitempty"`
 	ParamBindings      map[string]string     `yaml:"paramBindings,omitempty" json:"paramBindings,omitempty"`

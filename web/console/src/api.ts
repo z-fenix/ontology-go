@@ -1,19 +1,26 @@
 import type {
   ActionRunRecord,
+  AgentWorkflowDef,
+  AgentWorkflowRun,
   AggregateResult,
   AppliedMigration,
   ApplyResult,
   ApprovalRequest,
   AutonomousRun,
   BranchRecord,
+  CheckpointEvent,
+  CheckpointPolicy,
   CodeAllocateResult,
   CodeRule,
   CodeRuleView,
+  CompassProject,
+  CompassProjectResource,
   CompiledOntology,
   ContextResult,
   DomainMemory,
   HealthAlert,
   ImpactReport,
+  JITElevation,
   LineageResponse,
   ObjectRef,
   ObjectView,
@@ -2055,4 +2062,239 @@ export function discardPipelineQuarantine(
     cfg,
     { method: "POST", body: {} },
   );
+}
+
+// ---------- Visual Agent Workflow DAG Orchestrator ----------
+
+export async function listAgentWorkflows(cfg: SessionConfig): Promise<AgentWorkflowDef[]> {
+  const res = await requestJson<{ workflows?: AgentWorkflowDef[] }>(
+    AGENT_URL,
+    `/api/v1/agent/workflows?ontology=${enc(cfg.ontology)}`,
+    cfg,
+  );
+  return res.workflows ?? [];
+}
+
+export function upsertAgentWorkflow(cfg: SessionConfig, def: AgentWorkflowDef): Promise<AgentWorkflowDef> {
+  return requestJson<AgentWorkflowDef>(AGENT_URL, `/api/v1/agent/workflows`, cfg, {
+    method: "POST",
+    body: { ...def, ontology: cfg.ontology },
+  });
+}
+
+export function deleteAgentWorkflow(cfg: SessionConfig, id: string): Promise<{ deleted: string }> {
+  return requestJson<{ deleted: string }>(AGENT_URL, `/api/v1/agent/workflows/${enc(id)}`, cfg, { method: "DELETE" });
+}
+
+export function runAgentWorkflow(
+  cfg: SessionConfig,
+  id: string,
+  opts: { inputs?: Record<string, unknown>; providerMode?: "live" | "replay" } = {},
+): Promise<AgentWorkflowRun> {
+  const headers: Record<string, string> = {};
+  if (opts.providerMode) headers["X-AI-Provider-Mode"] = opts.providerMode;
+  return requestJson<AgentWorkflowRun>(AGENT_URL, `/api/v1/agent/workflows/${enc(id)}/run`, cfg, {
+    method: "POST",
+    headers,
+    body: { inputs: opts.inputs ?? {}, providerMode: opts.providerMode ?? "replay" },
+  });
+}
+
+export async function listAgentWorkflowRuns(
+  cfg: SessionConfig,
+  opts: { workflowId?: string; status?: string; limit?: number } = {},
+): Promise<AgentWorkflowRun[]> {
+  const qs = new URLSearchParams({ ontology: cfg.ontology });
+  if (opts.workflowId) qs.set("workflowId", opts.workflowId);
+  if (opts.status) qs.set("status", opts.status);
+  if (opts.limit) qs.set("limit", String(opts.limit));
+  const res = await requestJson<{ runs?: AgentWorkflowRun[] }>(
+    AGENT_URL,
+    `/api/v1/agent/workflows/runs?${qs.toString()}`,
+    cfg,
+  );
+  return res.runs ?? [];
+}
+
+export function resumeAgentWorkflowRun(
+  cfg: SessionConfig,
+  runId: string,
+  payload: { decision: "APPROVE" | "REJECT"; comment?: string; overrides?: Record<string, unknown> },
+): Promise<AgentWorkflowRun> {
+  return requestJson<AgentWorkflowRun>(AGENT_URL, `/api/v1/agent/workflows/runs/${enc(runId)}/resume`, cfg, {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export function retryAgentWorkflowStep(
+  cfg: SessionConfig,
+  runId: string,
+  payload: { nodeId?: string; inputOverrides?: Record<string, unknown> } = {},
+): Promise<AgentWorkflowRun> {
+  return requestJson<AgentWorkflowRun>(AGENT_URL, `/api/v1/agent/workflows/runs/${enc(runId)}/retry-step`, cfg, {
+    method: "POST",
+    body: payload,
+  });
+}
+
+// ---------- Enterprise Compliance Governance Center (Compass / Checkpoints / JIT / Export) ----------
+
+export async function listCompassProjects(cfg: SessionConfig): Promise<CompassProject[]> {
+  const res = await requestJson<{ projects?: CompassProject[] }>(OMS_URL, `/api/v1/projects`, cfg);
+  return res.projects ?? [];
+}
+
+export function upsertCompassProject(
+  cfg: SessionConfig,
+  payload: Partial<CompassProject> & { slug: string; displayName: string },
+): Promise<CompassProject> {
+  return requestJson<CompassProject>(OMS_URL, `/api/v1/projects`, cfg, { method: "POST", body: payload });
+}
+
+export function getCompassProject(cfg: SessionConfig, projectId: string): Promise<CompassProject> {
+  return requestJson<CompassProject>(OMS_URL, `/api/v1/projects/${enc(projectId)}`, cfg);
+}
+
+export function deleteCompassProject(cfg: SessionConfig, projectId: string): Promise<{ deleted: string }> {
+  return requestJson<{ deleted: string }>(OMS_URL, `/api/v1/projects/${enc(projectId)}`, cfg, { method: "DELETE" });
+}
+
+export function mountCompassResource(
+  cfg: SessionConfig,
+  projectId: string,
+  payload: { resourceKind: string; ontology?: string; resourceId: string; displayName?: string },
+): Promise<CompassProjectResource> {
+  return requestJson<CompassProjectResource>(OMS_URL, `/api/v1/projects/${enc(projectId)}/resources`, cfg, {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export function unmountCompassResource(cfg: SessionConfig, projectId: string, rowId: string): Promise<{ deleted: string }> {
+  return requestJson<{ deleted: string }>(
+    OMS_URL,
+    `/api/v1/projects/${enc(projectId)}/resources/${enc(rowId)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export async function listCheckpointPolicies(cfg: SessionConfig): Promise<CheckpointPolicy[]> {
+  const res = await requestJson<{ policies?: CheckpointPolicy[] }>(
+    IAM_URL,
+    `/api/v1/iam/compliance/checkpoints/policies`,
+    cfg,
+  );
+  return res.policies ?? [];
+}
+
+export function upsertCheckpointPolicy(cfg: SessionConfig, payload: Partial<CheckpointPolicy>): Promise<CheckpointPolicy> {
+  return requestJson<CheckpointPolicy>(IAM_URL, `/api/v1/iam/compliance/checkpoints/policies`, cfg, {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export function deleteCheckpointPolicy(cfg: SessionConfig, id: string): Promise<{ deleted: string }> {
+  return requestJson<{ deleted: string }>(IAM_URL, `/api/v1/iam/compliance/checkpoints/policies/${enc(id)}`, cfg, {
+    method: "DELETE",
+  });
+}
+
+export function verifyCheckpointJustification(
+  cfg: SessionConfig,
+  payload: { scopeKind: string; resourceType?: string; resourceId?: string; actionName?: string; justification: string },
+): Promise<CheckpointEvent> {
+  return requestJson<CheckpointEvent>(IAM_URL, `/api/v1/iam/compliance/checkpoints/verify`, cfg, {
+    method: "POST",
+    headers: { "X-Justification": payload.justification },
+    body: payload,
+  });
+}
+
+export async function listCheckpointEvents(
+  cfg: SessionConfig,
+  limit = 100,
+): Promise<{ events: CheckpointEvent[]; chainVerified: boolean }> {
+  const res = await requestJson<{ events?: CheckpointEvent[]; chainVerified?: boolean }>(
+    IAM_URL,
+    `/api/v1/iam/compliance/checkpoints/events?limit=${limit}`,
+    cfg,
+  );
+  return { events: res.events ?? [], chainVerified: Boolean(res.chainVerified) };
+}
+
+export async function listJITElevations(cfg: SessionConfig, status?: string): Promise<JITElevation[]> {
+  const qs = status ? `?status=${enc(status)}` : "";
+  const res = await requestJson<{ elevations?: JITElevation[] }>(IAM_URL, `/api/v1/iam/compliance/jit${qs}`, cfg);
+  return res.elevations ?? [];
+}
+
+export function createJITElevation(
+  cfg: SessionConfig,
+  payload: {
+    targetRoles?: string[];
+    targetClearance?: string;
+    targetMarkings?: string[];
+    durationMinutes: number;
+    justification: string;
+  },
+): Promise<JITElevation> {
+  return requestJson<JITElevation>(IAM_URL, `/api/v1/iam/compliance/jit`, cfg, {
+    method: "POST",
+    headers: { "X-Justification": payload.justification },
+    body: payload,
+  });
+}
+
+export function decideJITElevation(
+  cfg: SessionConfig,
+  id: string,
+  decision: "APPROVE" | "REJECT",
+  note?: string,
+): Promise<JITElevation> {
+  return requestJson<JITElevation>(IAM_URL, `/api/v1/iam/compliance/jit/${enc(id)}/decide`, cfg, {
+    method: "POST",
+    body: { decision, note: note ?? "" },
+  });
+}
+
+export function revokeJITElevation(cfg: SessionConfig, id: string, note?: string): Promise<JITElevation> {
+  return requestJson<JITElevation>(IAM_URL, `/api/v1/iam/compliance/jit/${enc(id)}/revoke`, cfg, {
+    method: "POST",
+    body: { note: note ?? "" },
+  });
+}
+
+export async function exportComplianceBundleZIP(
+  cfg: SessionConfig,
+  payload: { from?: string; to?: string; justification: string },
+): Promise<{ blob: Blob; filename: string; sha256: string; watermark: string }> {
+  const headers = buildHeaders(cfg, false, {
+    "Content-Type": "application/json",
+    "X-Justification": payload.justification,
+  });
+  const res = await fetch(`${IAM_URL}/api/v1/iam/compliance/export`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    let parsed: { errorCode?: string; message?: string } = {};
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = { message: text };
+    }
+    throw new ApiError(res.status, parsed.errorCode || `HTTP_${res.status}`, parsed.message || text || res.statusText);
+  }
+  const cd = res.headers.get("Content-Disposition") || "";
+  const m = cd.match(/filename="?([^"]+)"?/i);
+  const filename = m?.[1] || `compliance-audit-${Date.now()}.zip`;
+  const sha256 = res.headers.get("X-Compliance-Bundle-SHA256") || "";
+  const watermark = res.headers.get("X-Compliance-Watermark") || "";
+  const blob = await res.blob();
+  return { blob, filename, sha256, watermark };
 }

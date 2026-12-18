@@ -278,3 +278,73 @@ workshopApps:
 		}
 	}
 }
+
+func TestWorkshopAdvancedWidgetsSchemaAndCompiler(t *testing.T) {
+	fsys := baseFilesMapForViews()
+	fsys["views/advanced-ops.yaml"] = &fstest.MapFile{Data: []byte(`
+workshopApps:
+  - apiName: orderAdvancedSuite
+    displayName: Order Advanced Suite
+    variables:
+      - name: orders
+        kind: objectSet
+        objectType: Order
+      - name: selectedOrder
+        kind: selectedObject
+        objectType: Order
+    widgets:
+      - id: board
+        kind: kanban_board
+        title: Order Kanban
+        colSpan: 12
+        inputVariable: orders
+        outputVariable: selectedOrder
+        groupByProperty: status
+        actionType: expediteOrder
+        objectParam: order
+      - id: schedule
+        kind: gantt_timeline
+        title: Delivery Gantt
+        colSpan: 12
+        inputVariable: orders
+        outputVariable: selectedOrder
+        groupByProperty: status
+        startProperty: orderId
+        endProperty: status
+      - id: inlineGrid
+        kind: editable_grid
+        title: Inline Edit Grid
+        colSpan: 8
+        inputVariable: orders
+        outputVariable: selectedOrder
+        columns: [orderId, status, amount]
+        editableColumns: [status, amount]
+        actionType: expediteOrder
+        objectParam: order
+      - id: docPreview
+        kind: document_preview
+        title: Order Document Preview
+        colSpan: 4
+        inputVariable: selectedOrder
+        mediaSet: ops_docs
+`)}
+	files, ldiags := spec.LoadFS(fsys, ".")
+	if len(ldiags) != 0 {
+		t.Fatalf("LoadFS: %+v", ldiags)
+	}
+	chk, err := schemacheck.New()
+	if err != nil {
+		t.Fatalf("schemacheck.New: %v", err)
+	}
+	if diags := chk.Check(files); len(diags) != 0 {
+		t.Fatalf("schemacheck failed on advanced widgets: %+v", diags)
+	}
+	compiled, cdiags := spec.Compile(files)
+	if len(cdiags) != 0 {
+		t.Fatalf("Compile failed on advanced widgets: %+v", cdiags)
+	}
+	app := compiled.WorkshopApps["orderAdvancedSuite"]
+	if app == nil || len(app.Widgets) != 4 {
+		t.Fatalf("expected compiled advanced WorkshopApp with 4 widgets, got %+v", app)
+	}
+}

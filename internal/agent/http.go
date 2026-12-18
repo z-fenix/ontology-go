@@ -65,6 +65,17 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/autonomous/run", h.requireAuth(h.runAutonomousTask))
 		r.Get("/autonomous/runs", h.requireAuth(h.listAutonomousRuns))
 
+		// Persistent Multi-Agent Workflow DAG Orchestrator (Checkpoint Pause/Resume & Step Retry)
+		r.Get("/workflows", h.requireAuth(h.listWorkflowDefs))
+		r.Post("/workflows", h.requireAuth(h.upsertWorkflowDef))
+		r.Get("/workflows/runs", h.requireAuth(h.listWorkflowRuns))
+		r.Get("/workflows/runs/{runId}", h.requireAuth(h.getWorkflowRun))
+		r.Post("/workflows/runs/{runId}/resume", h.requireAuth(h.resumeWorkflowRun))
+		r.Post("/workflows/runs/{runId}/retry-step", h.requireAuth(h.retryWorkflowStep))
+		r.Get("/workflows/{id}", h.requireAuth(h.getWorkflowDef))
+		r.Delete("/workflows/{id}", h.requireAuth(h.deleteWorkflowDef))
+		r.Post("/workflows/{id}/run", h.requireAuth(h.runWorkflowDef))
+
 		// AIP Logic (read-only declarative LLM functions)
 		r.Post("/logic/{ont}/{fn}/execute", h.requireAuth(h.executeLogic))
 

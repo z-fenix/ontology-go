@@ -7,6 +7,7 @@ import { Button, Callout, Card, CardBody, Spinner, useToast } from "./design-sys
 import { getCurrentLocale } from "./i18n";
 import { resolveSensitivityLabel, translateApiError } from "./i18n/ontology";
 import { AipAgentStudioView } from "./modules/AipAgentStudioView";
+import { ComplianceGovernanceView } from "./modules/ComplianceGovernanceView";
 import { IamConsoleView } from "./modules/IamConsoleView";
 import { MediaSetsView } from "./modules/MediaSetsView";
 import { ModelStudioView } from "./modules/ModelStudioView";
@@ -217,7 +218,7 @@ export function App() {
         </div>
       )}
 
-      {session.token && err && activePage !== "iam-console" && activePage !== "overview" && (
+      {session.token && err && activePage !== "iam-console" && activePage !== "compliance-governance" && activePage !== "overview" && (
         <div className="p-5">
           <Callout tone="danger" title={i18n.language.startsWith("en") ? `Failed to load ontology (${session.ontology})` : `无法加载编译本体 (${session.ontology})`}>
             {err}
@@ -244,6 +245,10 @@ export function App() {
 
       {session.token && activePage === "iam-console" && <IamConsoleView session={session} ontology={activeCompiled} />}
 
+      {session.token && activePage === "compliance-governance" && (
+        <ComplianceGovernanceView session={session} ontology={activeCompiled} ontologies={ontologies} />
+      )}
+
       {session.token && activePage === "packages" && (
         <div className="p-5">
           <PackageMarketplaceView
@@ -258,7 +263,7 @@ export function App() {
         </div>
       )}
 
-      {session.token && !activeCompiled && !err && activePage !== "iam-console" && activePage !== "overview" && activePage !== "packages" && (
+      {session.token && !activeCompiled && !err && activePage !== "iam-console" && activePage !== "compliance-governance" && activePage !== "overview" && activePage !== "packages" && (
         <div className="flex-1 flex items-center justify-center">
           <Spinner label={i18n.language.startsWith("en") ? `Loading compiled metadata for ${session.ontology}...` : `正在加载本体 ${session.ontology} 编译元数据...`} />
         </div>

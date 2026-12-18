@@ -21,6 +21,7 @@ import (
 // dynamic clearances, real-time revocation, federation, and pure-OpenFGA synchronization.
 type Service struct {
 	Store       Store
+	Compliance  ComplianceStore
 	Box         *SecretBox
 	FGA         *FGABridge
 	Issuer      string // e.g. http://127.0.0.1:8087
@@ -58,14 +59,21 @@ func NewService(ctx context.Context, store Store, box *SecretBox, fga *FGABridge
 	if len(audiences) == 0 {
 		audiences = []string{"ontology-platform", "ontology-api", "ontology-console", "enterprise-workbench", "supply-chain-app", "mro-app", "ontology-cli"}
 	}
+	var comp ComplianceStore
+	if pg, ok := store.(*PGStore); ok && pg != nil && pg.Pool != nil {
+		comp = NewPGComplianceStore(pg.Pool)
+	} else {
+		comp = NewMemoryComplianceStore()
+	}
 	s := &Service{
-		Store:     store,
-		Box:       box,
-		FGA:       fga,
-		Issuer:    issuer,
-		Audiences: audiences,
-		HTTP:      &http.Client{Timeout: 10 * time.Second},
-		fedStates: map[string]fedState{},
+		Store:      store,
+		Compliance: comp,
+		Box:        box,
+		FGA:        fga,
+		Issuer:     issuer,
+		Audiences:  audiences,
+		HTTP:       &http.Client{Timeout: 10 * time.Second},
+		fedStates:  map[string]fedState{},
 	}
 	if err := s.EnsureSigningKey(ctx, "RS256"); err != nil {
 		return nil, err
@@ -284,6 +292,40 @@ func (s *Service) ResolveIdentity(ctx context.Context, userID string) (*Resolved
 		return nil, err
 	}
 	sort.Strings(markings)
+
+	// Merge active non-expired Just-In-Time (JIT) temporary privilege elevations dynamically.
+	if s.Compliance != nil {
+		if activeJITs, jerr := s.Compliance.ListActiveJITElevations(ctx, u.OrgID, u.ID, u.Username); jerr == nil && len(activeJITs) > 0 {
+			roleSet := map[string]bool{}
+			for _, rn := range roleNames {
+				roleSet[rn] = true
+			}
+			markSet := map[string]bool{}
+			for _, mk := range markings {
+				markSet[mk] = true
+			}
+			for _, jit := range activeJITs {
+				if jit.TargetClearance != "" {
+					clearance = higherClearance(clearance, jit.TargetClearance)
+				}
+				for _, r := range jit.TargetRoles {
+					if r = strings.TrimSpace(r); r != "" && !roleSet[r] {
+						roleSet[r] = true
+						roleNames = append(roleNames, r)
+					}
+				}
+				for _, mk := range jit.TargetMarkings {
+					if mk = strings.TrimSpace(mk); mk != "" && !markSet[mk] {
+						markSet[mk] = true
+						markings = append(markings, mk)
+					}
+				}
+			}
+			sort.Strings(roleNames)
+			sort.Strings(markings)
+		}
+	}
+
 	uCopy := *u
 	uCopy.Groups = effNames
 	uCopy.GroupIDs = effIDs

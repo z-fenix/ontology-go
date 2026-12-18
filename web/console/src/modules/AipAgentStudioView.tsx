@@ -35,6 +35,7 @@ import {
 } from "../api";
 import { AIEngineeringPanel } from "../components/AIEngineeringPanel";
 import { AgentMemoryPromptEvalPanel } from "../components/AgentMemoryPromptEvalPanel";
+import { AgentWorkflowBuilder } from "../components/AgentWorkflowBuilder";
 import { MarkdownContent } from "../components/MarkdownContent";
 import {
   Badge,
@@ -80,7 +81,7 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
   const [thinking, setThinking] = useState("");
   const [showThinking, setShowThinking] = useState(false);
   const [studioTab, setStudioTab] = useState<
-    "chat" | "logic" | "evals" | "quotas" | "memory" | "prompts" | "autonomous"
+    "chat" | "workflows" | "logic" | "evals" | "quotas" | "memory" | "prompts" | "autonomous"
   >("chat");
   const [rightTab, setRightTab] = useState<"skills" | "approvals" | "hooks">("skills");
   const [busy, setBusy] = useState(false);
@@ -240,10 +241,11 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
           <SegmentedControl
             value={studioTab}
             onChange={(v) =>
-              setStudioTab(v as "chat" | "logic" | "evals" | "quotas" | "memory" | "prompts" | "autonomous")
+              setStudioTab(v as "chat" | "workflows" | "logic" | "evals" | "quotas" | "memory" | "prompts" | "autonomous")
             }
             options={[
               { value: "chat", label: isEn ? "Agent Chat" : "智能体对话" },
+              { value: "workflows", label: isEn ? "Workflows" : "工作流编排" },
               { value: "logic", label: isEn ? `AIP Logic (${llmCount})` : `AIP Logic (${llmCount})` },
               { value: "evals", label: isEn ? "Evals" : "评测回归" },
               { value: "prompts", label: isEn ? "Prompt A/B" : "Prompt A/B" },
@@ -258,7 +260,9 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
         </span>
       </div>
 
-      {studioTab === "memory" || studioTab === "prompts" || studioTab === "autonomous" ? (
+      {studioTab === "workflows" ? (
+        <AgentWorkflowBuilder ontology={ontology} session={session} />
+      ) : studioTab === "memory" || studioTab === "prompts" || studioTab === "autonomous" ? (
         <AgentMemoryPromptEvalPanel ontology={ontology} session={session} section={studioTab} />
       ) : studioTab !== "chat" ? (
         <AIEngineeringPanel ontology={ontology} session={session} section={studioTab} />

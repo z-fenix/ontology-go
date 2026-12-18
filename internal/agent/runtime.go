@@ -44,6 +44,7 @@ type Runtime struct {
 	Quotas         QuotaStore
 	Evals          EvalStore
 	DomainGov      DomainGovernanceStore
+	Workflows      WorkflowStore
 	Embedder       *media.EmbedderRouter
 	DiskEvalSuites []EvalSuite
 	Ontologies     OntologySource
@@ -80,20 +81,24 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 	var quotas QuotaStore
 	var evals EvalStore
 	var domainGov DomainGovernanceStore
+	var workflows WorkflowStore
 	if pg, ok := store.(*PGStore); ok && pg != nil && pg.Pool != nil {
 		quotas = NewPGQuotaStore(pg.Pool)
 		evals = NewPGEvalStore(pg.Pool)
 		domainGov = NewPGDomainGovernanceStore(pg.Pool)
+		workflows = NewPGWorkflowStore(pg.Pool)
 	} else {
 		quotas = NewMemoryQuotaStore()
 		evals = NewMemoryEvalStore()
 		domainGov = NewMemoryDomainGovernanceStore()
+		workflows = NewMemoryWorkflowStore()
 	}
 	return &Runtime{
 		Store:          store,
 		Quotas:         quotas,
 		Evals:          evals,
 		DomainGov:      domainGov,
+		Workflows:      workflows,
 		Embedder:       media.NewEmbedderRouterFromEnv(nil),
 		DiskEvalSuites: LoadEvalSuitesFromGlobs("examples/*/evals/*.yaml", "/workspace/examples/*/evals/*.yaml"),
 		Ontologies:     ont,

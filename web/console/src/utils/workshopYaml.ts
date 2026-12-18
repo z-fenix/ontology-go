@@ -55,6 +55,12 @@ export function serializeWorkshopAppYaml(app: WorkshopAppSpec, asList = true): s
     if (w.columns && w.columns.length > 0) {
       lines.push(`${baseIndent}    columns: [${w.columns.map(yamlStr).join(", ")}]`);
     }
+    if (w.editableColumns && w.editableColumns.length > 0) {
+      lines.push(`${baseIndent}    editableColumns: [${w.editableColumns.map(yamlStr).join(", ")}]`);
+    }
+    if (w.groupByProperty) lines.push(`${baseIndent}    groupByProperty: ${yamlStr(w.groupByProperty)}`);
+    if (w.startProperty) lines.push(`${baseIndent}    startProperty: ${yamlStr(w.startProperty)}`);
+    if (w.endProperty) lines.push(`${baseIndent}    endProperty: ${yamlStr(w.endProperty)}`);
     if (w.filterFields && w.filterFields.length > 0) {
       lines.push(`${baseIndent}    filterFields: [${w.filterFields.map(yamlStr).join(", ")}]`);
     }
@@ -67,6 +73,8 @@ export function serializeWorkshopAppYaml(app: WorkshopAppSpec, asList = true): s
       lines.push(`${baseIndent}    metric: { ${parts.join(", ")} }`);
     }
     if (w.actionType) lines.push(`${baseIndent}    actionType: ${yamlStr(w.actionType)}`);
+    if (w.objectParam) lines.push(`${baseIndent}    objectParam: ${yamlStr(w.objectParam)}`);
+    if (w.statusParam) lines.push(`${baseIndent}    statusParam: ${yamlStr(w.statusParam)}`);
     if (w.paramBindings && Object.keys(w.paramBindings).length > 0) {
       lines.push(`${baseIndent}    paramBindings:`);
       for (const [pk, pv] of Object.entries(w.paramBindings)) {
@@ -74,6 +82,8 @@ export function serializeWorkshopAppYaml(app: WorkshopAppSpec, asList = true): s
       }
     }
     if (w.timeseriesProperty) lines.push(`${baseIndent}    timeseriesProperty: ${yamlStr(w.timeseriesProperty)}`);
+    if (w.attachmentProperty) lines.push(`${baseIndent}    attachmentProperty: ${yamlStr(w.attachmentProperty)}`);
+    if (w.mediaSet) lines.push(`${baseIndent}    mediaSet: ${yamlStr(w.mediaSet)}`);
     if (w.customComponent) lines.push(`${baseIndent}    customComponent: ${yamlStr(w.customComponent)}`);
     if (w.config && Object.keys(w.config).length > 0) {
       lines.push(`${baseIndent}    config:`);
@@ -146,7 +156,15 @@ export function parseWorkshopAppYaml(yamlText: string): { app: WorkshopAppSpec; 
   };
 
   type Section = "root" | "variables" | "widgets" | "i18n";
-  type SubSection = "" | "metric" | "paramBindings" | "config" | "columns" | "filterFields" | "widget_i18n";
+  type SubSection =
+    | ""
+    | "metric"
+    | "paramBindings"
+    | "config"
+    | "columns"
+    | "editableColumns"
+    | "filterFields"
+    | "widget_i18n";
   let section: Section = "root";
   let sub: SubSection = "";
   let curVar: WorkshopVariableSpec | null = null;
@@ -283,6 +301,10 @@ export function parseWorkshopAppYaml(yamlText: string): { app: WorkshopAppSpec; 
           curWidget.columns = [...(curWidget.columns ?? []), unquote(trimmed.slice(2))];
           continue;
         }
+        if (sub === "editableColumns" && trimmed.startsWith("- ")) {
+          curWidget.editableColumns = [...(curWidget.editableColumns ?? []), unquote(trimmed.slice(2))];
+          continue;
+        }
         if (sub === "filterFields" && trimmed.startsWith("- ")) {
           curWidget.filterFields = [...(curWidget.filterFields ?? []), unquote(trimmed.slice(2))];
           continue;
@@ -332,8 +354,29 @@ export function parseWorkshopAppYaml(yamlText: string): { app: WorkshopAppSpec; 
         case "actionType":
           curWidget.actionType = unquote(rawV);
           break;
+        case "objectParam":
+          curWidget.objectParam = unquote(rawV);
+          break;
+        case "statusParam":
+          curWidget.statusParam = unquote(rawV);
+          break;
+        case "groupByProperty":
+          curWidget.groupByProperty = unquote(rawV);
+          break;
+        case "startProperty":
+          curWidget.startProperty = unquote(rawV);
+          break;
+        case "endProperty":
+          curWidget.endProperty = unquote(rawV);
+          break;
         case "timeseriesProperty":
           curWidget.timeseriesProperty = unquote(rawV);
+          break;
+        case "attachmentProperty":
+          curWidget.attachmentProperty = unquote(rawV);
+          break;
+        case "mediaSet":
+          curWidget.mediaSet = unquote(rawV);
           break;
         case "customComponent":
           curWidget.customComponent = unquote(rawV);
@@ -343,6 +386,13 @@ export function parseWorkshopAppYaml(yamlText: string): { app: WorkshopAppSpec; 
           else {
             curWidget.columns = [];
             sub = "columns";
+          }
+          break;
+        case "editableColumns":
+          if (rawV.startsWith("[")) curWidget.editableColumns = parseInlineArray(rawV);
+          else {
+            curWidget.editableColumns = [];
+            sub = "editableColumns";
           }
           break;
         case "filterFields":

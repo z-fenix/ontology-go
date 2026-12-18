@@ -159,6 +159,21 @@ func (h *Handler) Routes() http.Handler {
 
 		r.Get("/audit-logs", h.requireAdmin(h.handleListAuditLogs))
 
+		// Enterprise Compliance Center: Checkpoints Justification Audit, JIT Elevation, Watermarked ZIP Export
+		r.Get("/compliance/checkpoints/policies", h.requireAuth(h.handleListCheckpointPolicies))
+		r.Post("/compliance/checkpoints/policies", h.requireAdmin(h.handleUpsertCheckpointPolicy))
+		r.Delete("/compliance/checkpoints/policies/{id}", h.requireAdmin(h.handleDeleteCheckpointPolicy))
+		r.Post("/compliance/checkpoints/verify", h.requireAuth(h.handleVerifyCheckpoint))
+		r.Get("/compliance/checkpoints/events", h.requireAuth(h.handleListCheckpointEvents))
+
+		r.Get("/compliance/jit", h.requireAuth(h.handleListJITElevations))
+		r.Get("/compliance/jit/active", h.requireAuth(h.handleListActiveJIT))
+		r.Post("/compliance/jit", h.requireAuth(h.handleCreateJITElevation))
+		r.Post("/compliance/jit/{id}/decide", h.requireAdmin(h.handleDecideJITElevation))
+		r.Post("/compliance/jit/{id}/revoke", h.requireAuth(h.handleRevokeJITElevation))
+
+		r.Post("/compliance/export", h.requireAdmin(h.handleExportComplianceBundle))
+
 		// Unified Pure-OpenFGA Console, Tuple Manager & Permission Debugger
 		r.Post("/fga/sync", h.requireAdmin(h.handleFGASync))
 		r.Get("/fga/model", h.requireAdmin(h.handleFGAModel))

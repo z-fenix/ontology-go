@@ -1,0 +1,1153 @@
+import {
+  CalendarRange,
+  Check,
+  Edit3,
+  FileText,
+  GripVertical,
+  Kanban,
+  Lock,
+  RotateCcw,
+  Save,
+  Table2,
+} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  applyAction,
+  fetchMediaDocumentContent,
+  listMediaChunks,
+  listMediaDocuments,
+  listMediaSets,
+  type SessionConfig,
+} from "../api";
+import {
+  Badge,
+  Button,
+  Callout,
+  Card,
+  CardBody,
+  CardHeader,
+  EmptyState,
+  Input,
+  Select,
+  Spinner,
+  useToast,
+  type BadgeTone,
+} from "../design-system";
+import { getCurrentLocale } from "../i18n";
+import type {
+  CompiledOntology,
+  MediaChunk,
+  MediaDocument,
+  ObjectView,
+  Property,
+  WorkshopWidgetSpec,
+} from "../types";
+import { resolveEnumLabel, resolveLabel } from "../i18n/ontology";
+
+export interface ObjectSetViewState {
+  objectType: string;
+  filters: Record<string, string>;
+  searchText: string;
+  rows: ObjectView[];
+  total: number;
+  loading: boolean;
+  error?: string;
+}
+
+function statusTone(raw: string): BadgeTone {
+  const s = raw.toUpperCase();
+  if (["ACTIVE", "ONLINE", "COMPLETED", "DONE", "APPROVED", "READY", "HEALTHY", "OK"].includes(s)) return "green";
+  if (["IN_PROGRESS", "PROCESSING", "PENDING", "OPEN", "IN_MAINTENANCE", "SCHEDULED", "WARNING"].includes(s))
+    return "amber";
+  if (["GROUNDED", "CANCELLED", "CRITICAL", "FAILED", "ERROR", "BLOCKED", "REJECTED", "OFFLINE"].includes(s))
+    return "red";
+  return "blue";
+}
+
+function barColor(raw: string): string {
+  const tone = statusTone(raw);
+  switch (tone) {
+    case "green":
+      return "#16a34a";
+    case "amber":
+      return "#d97706";
+    case "red":
+      return "#dc2626";
+    default:
+      return "#2563eb";
+  }
+}
+
+function formatCompact(v: unknown): string {
+  if (v === null || v === undefined || v === "") return "—";
+  if (typeof v === "boolean") return v ? "true" : "false";
+  if (typeof v === "object") return JSON.stringify(v);
+  return String(v);
+}
+
+function enumOptionsFor(prop: Property | undefined, ontology: CompiledOntology): string[] {
+  if (!prop) return [];
+  return (
+    prop.constraints?.enum ??
+    (prop.valueType ? ontology.valueTypes?.[prop.valueType]?.constraints?.enum : undefined) ??
+    []
+  );
+}
+
+function coerceFieldValue(raw: string, prop: Property | undefined): unknown {
+  const base = prop?.type?.base;
+  if (base === "integer" || base === "long") {
+    const n = Number(raw);
+    return Number.isNaN(n) ? raw : Math.trunc(n);
+  }
+  if (base === "double" || base === "decimal") {
+    const n = Number(raw);
+    return Number.isNaN(n) ? raw : n;
+  }
+  if (base === "boolean") {
+    return raw === "true" || raw === "1";
+  }
+  return raw;
+}
+
+// ============================================================================
+// 1. Kanban Board Widget (drag-and-drop & quick move -> Action Service)
+// ============================================================================
+
+export function WorkshopKanbanWidget({
+  ontology,
+  session,
+  widget,
+  title,
+  setState,
+  selected,
+  onSelect,
+  onRefresh,
+}: {
+  ontology: CompiledOntology;
+  session: SessionConfig;
+  widget: WorkshopWidgetSpec;
+  title: string;
+  setState?: ObjectSetViewState;
+  selected: ObjectView | null;
+  onSelect: (obj: ObjectView) => void;
+  onRefresh: () => void;
+}) {
+  const locale = getCurrentLocale();
+  const isEn = locale === "en-US";
+  const { toast } = useToast();
+
+  const otName = widget.objectType || setState?.objectType || "";
+  const ot = ontology.objectTypes[otName];
+  const groupPropName = widget.groupByProperty || "status";
+  const groupProp = ot?.properties?.[groupPropName];
+  const rows = setState?.rows ?? [];
+
+  const [draggingPk, setDraggingPk] = useState<string | null>(null);
+  const [dragOverCol, setDragOverCol] = useState<string | null>(null);
+  const [movingPk, setMovingPk] = useState<string | null>(null);
+  const [actionErr, setActionErr] = useState<string | null>(null);
+
+  const columns = useMemo(() => {
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    for (const ev of enumOptionsFor(groupProp, ontology)) {
+      if (!seen.has(ev)) {
+        seen.add(ev);
+        ordered.push(ev);
+      }
+    }
+    for (const r of rows) {
+      const val = String(r.properties?.[groupPropName] ?? "UNASSIGNED");
+      if (!seen.has(val)) {
+        seen.add(val);
+        ordered.push(val);
+      }
+    }
+    return ordered.length > 0 ? ordered : ["OPEN", "IN_PROGRESS", "DONE"];
+  }, [groupProp, ontology, rows, groupPropName]);
+
+  const cardFields = useMemo(() => {
+    if (widget.columns && widget.columns.length > 0) {
+      return widget.columns.filter((c) => c !== groupPropName).slice(0, 4);
+    }
+    return (ot?.propertyOrder ?? [])
+      .filter((p) => p !== groupPropName && p !== ot?.primaryKey && ot?.properties?.[p]?.type?.base !== "vector")
+      .slice(0, 3);
+  }, [widget.columns, ot, groupPropName]);
+
+  const moveCardToColumn = async (row: ObjectView, targetCol: string) => {
+    const currentCol = String(row.properties?.[groupPropName] ?? "");
+    if (currentCol === targetCol) return;
+    if (!widget.actionType) {
+      setActionErr(
+        isEn
+          ? "No actionType bound on this Kanban widget. Bind an ActionType to persist transitions."
+          : "当前看板组件未绑定 actionType，请绑定动作类型以通过 Action Service 受控回写状态。",
+      );
+      return;
+    }
+    setActionErr(null);
+    setMovingPk(row.pk);
+    try {
+      const actionSpec = ontology.actionTypes?.[widget.actionType];
+      const objectParam =
+        widget.objectParam ||
+        Object.entries(actionSpec?.parameters ?? {}).find(([, p]) => Boolean(p.type.objectType))?.[0] ||
+        "object";
+      const statusParam = widget.statusParam || groupPropName;
+      const payload: Record<string, unknown> = {
+        [objectParam]: row.pk,
+        [statusParam]: targetCol,
+      };
+      const res = await applyAction(session, widget.actionType, payload);
+      if (res.status === "PENDING_APPROVAL") {
+        toast(
+          isEn
+            ? `Transition queued for approval (${res.approvalId || res.actionRid || "pending"})`
+            : `状态流转已触发审批流程（${res.approvalId || res.actionRid || "待审批"}）`,
+          { tone: "warning" },
+        );
+      } else {
+        toast(
+          isEn ? `${row.pk} moved to ${targetCol}` : `已通过动作回写将 ${row.pk} 流转至 ${targetCol}`,
+          { tone: "success" },
+        );
+      }
+      onRefresh();
+    } catch (e) {
+      const msg = (e as Error).message;
+      setActionErr(`${row.pk} → ${targetCol}: ${msg}`);
+    } finally {
+      setMovingPk(null);
+      setDraggingPk(null);
+      setDragOverCol(null);
+    }
+  };
+
+  return (
+    <Card className="overflow-hidden h-full" data-testid={`workshop-kanban-${widget.id}`}>
+      <CardHeader
+        title={
+          <span className="flex items-center gap-1.5">
+            <Kanban size={14} style={{ color: "var(--accent)" }} />
+            {title}
+          </span>
+        }
+        action={
+          <div className="flex items-center gap-1.5">
+            <Badge tone="neutral" mono>
+              group:{groupPropName}
+            </Badge>
+            {widget.actionType && (
+              <Badge tone="blue" mono>
+                ⚡ {widget.actionType}
+              </Badge>
+            )}
+            <Badge mono>{rows.length}</Badge>
+          </div>
+        }
+      />
+      <CardBody className="flex flex-col gap-3">
+        {actionErr && <Callout tone="warning">{actionErr}</Callout>}
+        {setState?.error ? (
+          <Callout tone="danger">{setState.error}</Callout>
+        ) : setState?.loading ? (
+          <div className="py-10 text-center">
+            <Spinner label={isEn ? "Loading board..." : "正在加载看板泳道..."} />
+          </div>
+        ) : (
+          <div
+            className="grid gap-3 overflow-x-auto pb-1"
+            style={{ gridTemplateColumns: `repeat(${Math.max(1, columns.length)}, minmax(220px, 1fr))` }}
+          >
+            {columns.map((colVal) => {
+              const colRows = rows.filter((r) => String(r.properties?.[groupPropName] ?? "UNASSIGNED") === colVal);
+              const colLabel = resolveEnumLabel(colVal, groupProp, ontology, locale);
+              const isDropTarget = dragOverCol === colVal;
+              return (
+                <div
+                  key={colVal}
+                  data-testid={`kanban-col-${colVal}`}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragOverCol(colVal);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverCol === colVal) setDragOverCol(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragOverCol(null);
+                    const pk = e.dataTransfer.getData("text/plain") || draggingPk;
+                    const found = rows.find((r) => r.pk === pk);
+                    if (found) void moveCardToColumn(found, colVal);
+                  }}
+                  className="rounded-xl border p-2.5 flex flex-col gap-2 min-h-[240px] transition-colors"
+                  style={{
+                    borderColor: isDropTarget ? "var(--accent)" : "var(--border-subtle)",
+                    background: isDropTarget ? "var(--accent-soft)" : "var(--bg-subtle)",
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2 pb-1 border-b" style={{ borderColor: "var(--border-subtle)" }}>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Badge tone={statusTone(colVal)}>{colLabel.label}</Badge>
+                      <span className="text-[10.5px] font-mono truncate" style={{ color: "var(--text-muted)" }}>
+                        {colVal}
+                      </span>
+                    </div>
+                    <Badge tone="neutral" mono>
+                      {colRows.length}
+                    </Badge>
+                  </div>
+
+                  <div className="flex flex-col gap-2 flex-1">
+                    {colRows.map((row) => {
+                      const isSel = selected?.pk === row.pk && selected?.type === row.type;
+                      const isMoving = movingPk === row.pk;
+                      const cardTitle = ot?.titleProperty
+                        ? String(row.properties?.[ot.titleProperty] ?? row.pk)
+                        : row.pk;
+                      return (
+                        <div
+                          key={row.rid || row.pk}
+                          draggable={Boolean(widget.actionType) && !isMoving}
+                          onDragStart={(e) => {
+                            setDraggingPk(row.pk);
+                            e.dataTransfer.setData("text/plain", row.pk);
+                            e.dataTransfer.effectAllowed = "move";
+                          }}
+                          onDragEnd={() => {
+                            setDraggingPk(null);
+                            setDragOverCol(null);
+                          }}
+                          onClick={() => onSelect(row)}
+                          data-testid={`kanban-card-${row.pk}`}
+                          className="rounded-lg border p-2.5 cursor-pointer transition-all flex flex-col gap-1.5"
+                          style={{
+                            borderColor: isSel ? "var(--accent)" : "var(--border-subtle)",
+                            background: "var(--bg-surface)",
+                            opacity: isMoving ? 0.6 : 1,
+                          }}
+                        >
+                          <div className="flex items-start justify-between gap-1.5">
+                            <div className="flex items-center gap-1 min-w-0">
+                              <GripVertical size={12} style={{ color: "var(--text-muted)" }} className="shrink-0" />
+                              <span className="text-[11px] font-mono font-semibold truncate" style={{ color: "var(--accent)" }}>
+                                {row.pk}
+                              </span>
+                            </div>
+                            {isMoving && <Badge tone="amber">...</Badge>}
+                          </div>
+                          <div className="text-[12.5px] font-medium leading-snug" style={{ color: "var(--text-primary)" }}>
+                            {cardTitle}
+                          </div>
+                          <div className="flex flex-wrap gap-x-2.5 gap-y-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                            {cardFields.map((f) => {
+                              if (f === ot?.titleProperty) return null;
+                              const isR = (row.__redacted ?? []).includes(f);
+                              return (
+                                <span key={f} className="truncate max-w-[160px]">
+                                  <span className="opacity-70">{resolveLabel(ot?.properties?.[f], locale, f)}: </span>
+                                  <span className="font-mono-num" style={{ color: "var(--text-secondary)" }}>
+                                    {isR ? "•••" : formatCompact(row.properties?.[f])}
+                                  </span>
+                                </span>
+                              );
+                            })}
+                          </div>
+                          {widget.actionType && (
+                            <div className="pt-1 mt-0.5 border-t flex items-center gap-1.5" style={{ borderColor: "var(--border-subtle)" }} onClick={(e) => e.stopPropagation()}>
+                              <span className="text-[10px] shrink-0" style={{ color: "var(--text-muted)" }}>
+                                {isEn ? "Move:" : "流转:"}
+                              </span>
+                              <Select
+                                className="h-6 text-[11px] flex-1"
+                                value={colVal}
+                                disabled={isMoving}
+                                data-testid={`kanban-move-${row.pk}`}
+                                onChange={(e) => void moveCardToColumn(row, e.target.value)}
+                              >
+                                {columns.map((target) => (
+                                  <option key={target} value={target}>
+                                    {resolveEnumLabel(target, groupProp, ontology, locale).label} ({target})
+                                  </option>
+                                ))}
+                              </Select>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {colRows.length === 0 && (
+                      <div className="text-[11px] text-center py-6 opacity-60" style={{ color: "var(--text-muted)" }}>
+                        {isEn ? "Drop cards here" : "拖拽卡片至此泳道"}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </CardBody>
+    </Card>
+  );
+}
+
+// ============================================================================
+// 2. Gantt Timeline Widget (time-range bars grouped by optional swimlane)
+// ============================================================================
+
+export function WorkshopGanttWidget({
+  ontology,
+  widget,
+  title,
+  setState,
+  selected,
+  onSelect,
+}: {
+  ontology: CompiledOntology;
+  widget: WorkshopWidgetSpec;
+  title: string;
+  setState?: ObjectSetViewState;
+  selected: ObjectView | null;
+  onSelect: (obj: ObjectView) => void;
+}) {
+  const locale = getCurrentLocale();
+  const isEn = locale === "en-US";
+  const otName = widget.objectType || setState?.objectType || "";
+  const ot = ontology.objectTypes[otName];
+  const rows = setState?.rows ?? [];
+
+  const startProp = widget.startProperty || "dueAt";
+  const endProp = widget.endProperty || startProp;
+  const groupProp = widget.groupByProperty || "";
+
+  const parsedItems = useMemo(() => {
+    const now = Date.now();
+    const dayMs = 24 * 3600 * 1000;
+    const rawItems = rows.map((row, idx) => {
+      const sRaw = row.properties?.[startProp];
+      const eRaw = row.properties?.[endProp];
+      let sMs = sRaw ? Date.parse(String(sRaw)) : Number.NaN;
+      let eMs = eRaw ? Date.parse(String(eRaw)) : Number.NaN;
+      if (Number.isNaN(sMs) && Number.isNaN(eMs)) {
+        sMs = now + idx * dayMs;
+        eMs = sMs + 2 * dayMs;
+      } else if (Number.isNaN(sMs)) {
+        sMs = eMs - 2 * dayMs;
+      } else if (Number.isNaN(eMs) || eMs <= sMs) {
+        // When startProperty === endProperty (e.g. dueAt), render a 36h execution bar ending at dueAt
+        if (startProp === endProp) {
+          eMs = sMs;
+          sMs = eMs - 36 * 3600 * 1000;
+        } else {
+          eMs = sMs + 24 * 3600 * 1000;
+        }
+      }
+      const lane = groupProp ? String(row.properties?.[groupProp] ?? "—") : ot?.displayName || otName || "Timeline";
+      const label = ot?.titleProperty ? String(row.properties?.[ot.titleProperty] ?? row.pk) : row.pk;
+      const status = String(row.properties?.status ?? "");
+      return { row, sMs, eMs, lane, label, status };
+    });
+
+    if (rawItems.length === 0) {
+      return { items: [], minMs: now, maxMs: now + 7 * dayMs, lanes: [] as string[] };
+    }
+    let minMs = Math.min(...rawItems.map((x) => x.sMs));
+    let maxMs = Math.max(...rawItems.map((x) => x.eMs));
+    const pad = Math.max(12 * 3600 * 1000, (maxMs - minMs) * 0.08);
+    minMs -= pad;
+    maxMs += pad;
+    const lanes = Array.from(new Set(rawItems.map((x) => x.lane)));
+    return { items: rawItems, minMs, maxMs, lanes };
+  }, [rows, startProp, endProp, groupProp, ot, otName]);
+
+  const spanMs = Math.max(1, parsedItems.maxMs - parsedItems.minMs);
+  const ticks = useMemo(() => {
+    const out: Array<{ pct: number; label: string }> = [];
+    for (let i = 0; i <= 4; i++) {
+      const ts = parsedItems.minMs + (spanMs * i) / 4;
+      const d = new Date(ts);
+      out.push({
+        pct: i * 25,
+        label: `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:00`,
+      });
+    }
+    return out;
+  }, [parsedItems.minMs, spanMs]);
+
+  return (
+    <Card className="overflow-hidden h-full" data-testid={`workshop-gantt-${widget.id}`}>
+      <CardHeader
+        title={
+          <span className="flex items-center gap-1.5">
+            <CalendarRange size={14} style={{ color: "var(--accent)" }} />
+            {title}
+          </span>
+        }
+        action={
+          <div className="flex items-center gap-1.5">
+            <Badge tone="neutral" mono>
+              {startProp} → {endProp}
+            </Badge>
+            {groupProp && (
+              <Badge tone="blue" mono>
+                lane:{groupProp}
+              </Badge>
+            )}
+            <Badge mono>{rows.length}</Badge>
+          </div>
+        }
+      />
+      <CardBody>
+        {setState?.error ? (
+          <Callout tone="danger">{setState.error}</Callout>
+        ) : setState?.loading ? (
+          <div className="py-10 text-center">
+            <Spinner label={isEn ? "Building schedule..." : "正在渲染甘特时间轴..."} />
+          </div>
+        ) : parsedItems.items.length === 0 ? (
+          <EmptyState title={isEn ? "No scheduled objects" : "暂无排程对象"} />
+        ) : (
+          <div className="flex flex-col gap-2 overflow-x-auto">
+            {/* Time axis header */}
+            <div className="grid grid-cols-12 items-center pb-1.5 border-b text-[10.5px] font-mono" style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}>
+              <div className="col-span-3 font-sans font-semibold">
+                {groupProp ? resolveLabel(ot?.properties?.[groupProp], locale, groupProp) : isEn ? "Item" : "对象排程"}
+              </div>
+              <div className="col-span-9 relative h-4">
+                {ticks.map((tk, i) => (
+                  <span
+                    key={i}
+                    className="absolute -translate-x-1/2 whitespace-nowrap"
+                    style={{ left: `${Math.min(94, Math.max(6, tk.pct))}%` }}
+                  >
+                    {tk.label}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {/* Swimlanes */}
+            {parsedItems.lanes.map((lane) => {
+              const laneItems = parsedItems.items.filter((x) => x.lane === lane);
+              return (
+                <div key={lane} className="flex flex-col gap-1.5 py-1 border-b last:border-b-0" style={{ borderColor: "var(--border-subtle)" }}>
+                  {laneItems.map(({ row, sMs, eMs, label, status }, rowIdx) => {
+                    const leftPct = Math.max(0, Math.min(92, ((sMs - parsedItems.minMs) / spanMs) * 100));
+                    const widthPct = Math.max(6, Math.min(100 - leftPct, ((eMs - sMs) / spanMs) * 100));
+                    const isSel = selected?.pk === row.pk && selected?.type === row.type;
+                    const color = barColor(status);
+                    return (
+                      <div
+                        key={row.rid || row.pk}
+                        onClick={() => onSelect(row)}
+                        data-testid={`gantt-bar-${row.pk}`}
+                        className="grid grid-cols-12 items-center gap-2 rounded-md px-1.5 py-1 cursor-pointer transition-colors"
+                        style={isSel ? { background: "var(--accent-soft)" } : undefined}
+                      >
+                        <div className="col-span-3 min-w-0 flex items-center gap-1.5">
+                          {rowIdx === 0 ? (
+                            <Badge tone="neutral" mono className="shrink-0">
+                              {lane}
+                            </Badge>
+                          ) : (
+                            <span className="w-2 shrink-0" />
+                          )}
+                          <span className="text-[11.5px] truncate" style={{ color: "var(--text-primary)" }} title={`${row.pk} · ${label}`}>
+                            {row.pk}
+                          </span>
+                        </div>
+                        <div className="col-span-9 relative h-6 rounded" style={{ background: "var(--bg-subtle)" }}>
+                          <div
+                            className="absolute top-0.5 bottom-0.5 rounded px-2 flex items-center gap-1.5 text-[11px] font-medium text-white shadow-xs overflow-hidden whitespace-nowrap"
+                            style={{
+                              left: `${leftPct}%`,
+                              width: `${widthPct}%`,
+                              background: color,
+                              outline: isSel ? "2px solid var(--text-primary)" : undefined,
+                            }}
+                            title={`${row.pk} · ${label} (${new Date(sMs).toLocaleString()} → ${new Date(eMs).toLocaleString()})`}
+                          >
+                            <span className="truncate">{label}</span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </CardBody>
+    </Card>
+  );
+}
+
+// ============================================================================
+// 3. Editable Grid Widget (inline edits -> controlled Action Service batch submit)
+// ============================================================================
+
+export function WorkshopEditableGridWidget({
+  ontology,
+  session,
+  widget,
+  title,
+  setState,
+  selected,
+  onSelect,
+  onRefresh,
+}: {
+  ontology: CompiledOntology;
+  session: SessionConfig;
+  widget: WorkshopWidgetSpec;
+  title: string;
+  setState?: ObjectSetViewState;
+  selected: ObjectView | null;
+  onSelect: (obj: ObjectView) => void;
+  onRefresh: () => void;
+}) {
+  const locale = getCurrentLocale();
+  const isEn = locale === "en-US";
+  const { toast } = useToast();
+
+  const otName = widget.objectType || setState?.objectType || "";
+  const ot = ontology.objectTypes[otName];
+  const rows = setState?.rows ?? [];
+  const cols =
+    widget.columns && widget.columns.length > 0
+      ? widget.columns
+      : (ot?.propertyOrder ?? []).filter((p) => ot?.properties?.[p]?.type?.base !== "vector").slice(0, 6);
+  const editableSet = useMemo(() => new Set(widget.editableColumns ?? []), [widget.editableColumns]);
+
+  const [dirtyMap, setDirtyMap] = useState<Record<string, Record<string, string>>>({});
+  const [submitting, setSubmitting] = useState<string | null>(null);
+  const [gridMsg, setGridMsg] = useState<{ tone: "success" | "warning" | "danger"; text: string } | null>(null);
+
+  const dirtyRowPks = Object.keys(dirtyMap).filter((pk) => Object.keys(dirtyMap[pk] ?? {}).length > 0);
+
+  const setCell = (pk: string, col: string, origVal: string, nextVal: string) => {
+    setDirtyMap((prev) => {
+      const rowPatch = { ...(prev[pk] ?? {}) };
+      if (nextVal === origVal) {
+        delete rowPatch[col];
+      } else {
+        rowPatch[col] = nextVal;
+      }
+      const next = { ...prev };
+      if (Object.keys(rowPatch).length === 0) delete next[pk];
+      else next[pk] = rowPatch;
+      return next;
+    });
+  };
+
+  const commitRow = async (row: ObjectView) => {
+    const patch = dirtyMap[row.pk];
+    if (!patch || Object.keys(patch).length === 0) return;
+    if (!widget.actionType) {
+      setGridMsg({
+        tone: "warning",
+        text: isEn ? "Bind an actionType on editable_grid to commit inline edits." : "请为可编辑表格绑定 actionType 以执行受控回写。",
+      });
+      return;
+    }
+    setSubmitting(row.pk);
+    setGridMsg(null);
+    try {
+      const actionSpec = ontology.actionTypes?.[widget.actionType];
+      const objectParam =
+        widget.objectParam ||
+        Object.entries(actionSpec?.parameters ?? {}).find(([, p]) => Boolean(p.type.objectType))?.[0] ||
+        "object";
+      const payload: Record<string, unknown> = { [objectParam]: row.pk };
+      for (const [col, val] of Object.entries(patch)) {
+        const targetParam = col === "status" && widget.statusParam ? widget.statusParam : col;
+        payload[targetParam] = coerceFieldValue(val, ot?.properties?.[col]);
+      }
+      await applyAction(session, widget.actionType, payload);
+      setDirtyMap((prev) => {
+        const next = { ...prev };
+        delete next[row.pk];
+        return next;
+      });
+      toast(isEn ? `Committed changes for ${row.pk}` : `已通过动作回写提交 ${row.pk} 的行内编辑`, { tone: "success" });
+      onRefresh();
+    } catch (e) {
+      setGridMsg({ tone: "danger", text: `${row.pk}: ${(e as Error).message}` });
+    } finally {
+      setSubmitting(null);
+    }
+  };
+
+  const commitBatch = async () => {
+    if (dirtyRowPks.length === 0) return;
+    setSubmitting("__batch__");
+    setGridMsg(null);
+    let ok = 0;
+    const errs: string[] = [];
+    for (const pk of dirtyRowPks) {
+      const row = rows.find((r) => r.pk === pk);
+      if (!row) continue;
+      try {
+        const actionSpec = widget.actionType ? ontology.actionTypes?.[widget.actionType] : undefined;
+        const objectParam =
+          widget.objectParam ||
+          Object.entries(actionSpec?.parameters ?? {}).find(([, p]) => Boolean(p.type.objectType))?.[0] ||
+          "object";
+        const payload: Record<string, unknown> = { [objectParam]: row.pk };
+        for (const [col, val] of Object.entries(dirtyMap[pk] ?? {})) {
+          const targetParam = col === "status" && widget.statusParam ? widget.statusParam : col;
+          payload[targetParam] = coerceFieldValue(val, ot?.properties?.[col]);
+        }
+        await applyAction(session, widget.actionType || "", payload);
+        ok++;
+        setDirtyMap((prev) => {
+          const next = { ...prev };
+          delete next[pk];
+          return next;
+        });
+      } catch (e) {
+        errs.push(`${pk}: ${(e as Error).message}`);
+      }
+    }
+    setSubmitting(null);
+    if (ok > 0) onRefresh();
+    if (errs.length > 0) {
+      setGridMsg({
+        tone: "warning",
+        text: isEn
+          ? `${ok} succeeded, ${errs.length} failed: ${errs.join(" | ")}`
+          : `批量提交完成：成功 ${ok} 条，拦截 ${errs.length} 条（${errs.join("；")}）`,
+      });
+    } else if (ok > 0) {
+      setGridMsg({
+        tone: "success",
+        text: isEn ? `Batch committed ${ok} rows cleanly.` : `批量动作回写成功提交 ${ok} 条记录。`,
+      });
+    }
+  };
+
+  return (
+    <Card className="overflow-hidden h-full" data-testid={`workshop-editable-grid-${widget.id}`}>
+      <CardHeader
+        title={
+          <span className="flex items-center gap-1.5">
+            <Table2 size={14} style={{ color: "var(--accent)" }} />
+            {title}
+          </span>
+        }
+        action={
+          <div className="flex items-center gap-1.5">
+            {widget.actionType && (
+              <Badge tone="blue" mono>
+                ⚡ {widget.actionType}
+              </Badge>
+            )}
+            {dirtyRowPks.length > 0 && (
+              <>
+                <Button size="xs" icon={<RotateCcw size={11} />} onClick={() => setDirtyMap({})}>
+                  {isEn ? "Discard" : "撤销"}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="primary"
+                  icon={<Save size={11} />}
+                  loading={submitting === "__batch__"}
+                  onClick={() => void commitBatch()}
+                >
+                  {isEn ? `Batch Commit (${dirtyRowPks.length})` : `批量提交 (${dirtyRowPks.length})`}
+                </Button>
+              </>
+            )}
+          </div>
+        }
+      />
+      {gridMsg && (
+        <div className="px-4 pt-3">
+          <Callout tone={gridMsg.tone}>{gridMsg.text}</Callout>
+        </div>
+      )}
+      {setState?.error ? (
+        <CardBody>
+          <Callout tone="danger">{setState.error}</Callout>
+        </CardBody>
+      ) : setState?.loading ? (
+        <CardBody className="py-10 text-center">
+          <Spinner label={isEn ? "Loading editable grid..." : "正在加载可编辑表格..."} />
+        </CardBody>
+      ) : rows.length === 0 ? (
+        <CardBody className="py-8">
+          <EmptyState title={isEn ? "No matching objects" : "没有匹配对象"} />
+        </CardBody>
+      ) : (
+        <div className="overflow-x-auto max-h-[420px]">
+          <table className="console-table compact">
+            <thead>
+              <tr>
+                {cols.map((c) => (
+                  <th key={c}>
+                    <span className="inline-flex items-center gap-1">
+                      {resolveLabel(ot?.properties?.[c], locale, c)}
+                      {editableSet.has(c) && <Edit3 size={10} style={{ color: "var(--accent)" }} />}
+                    </span>
+                  </th>
+                ))}
+                <th className="w-[88px] text-right">{isEn ? "Action" : "提交"}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => {
+                const isSel = selected?.pk === row.pk && selected?.type === row.type;
+                const rowDirty = dirtyMap[row.pk] ?? {};
+                const hasDirty = Object.keys(rowDirty).length > 0;
+                return (
+                  <tr
+                    key={row.rid || row.pk}
+                    onClick={() => onSelect(row)}
+                    style={isSel ? { background: "var(--accent-soft)" } : undefined}
+                  >
+                    {cols.map((c) => {
+                      const prop = ot?.properties?.[c];
+                      const origRaw = c === ot?.primaryKey ? row.pk : row.properties?.[c];
+                      const origStr = origRaw === null || origRaw === undefined ? "" : String(origRaw);
+                      const isR = (row.__redacted ?? []).includes(c);
+                      const isEditable = editableSet.has(c) && !isR;
+                      const currentStr = rowDirty[c] !== undefined ? rowDirty[c] : origStr;
+                      const isCellDirty = rowDirty[c] !== undefined;
+                      const enumOpts = enumOptionsFor(prop, ontology);
+
+                      if (isR) {
+                        return (
+                          <td key={c}>
+                            <Badge tone="amber">
+                              <Lock size={9} />
+                            </Badge>
+                          </td>
+                        );
+                      }
+
+                      if (isEditable) {
+                        return (
+                          <td key={c} onClick={(e) => e.stopPropagation()} className="min-w-[130px]">
+                            {enumOpts.length > 0 ? (
+                              <Select
+                                className="h-7 text-[11.5px] w-full"
+                                style={isCellDirty ? { borderColor: "#d97706" } : undefined}
+                                value={currentStr}
+                                data-testid={`editable-cell-${row.pk}-${c}`}
+                                onChange={(e) => setCell(row.pk, c, origStr, e.target.value)}
+                              >
+                                {enumOpts.map((ev) => (
+                                  <option key={ev} value={ev}>
+                                    {resolveEnumLabel(ev, prop, ontology, locale).label} ({ev})
+                                  </option>
+                                ))}
+                              </Select>
+                            ) : (
+                              <Input
+                                className="h-7 text-[11.5px] w-full font-mono-num"
+                                style={isCellDirty ? { borderColor: "#d97706" } : undefined}
+                                value={currentStr}
+                                data-testid={`editable-cell-${row.pk}-${c}`}
+                                onChange={(e) => setCell(row.pk, c, origStr, e.target.value)}
+                              />
+                            )}
+                          </td>
+                        );
+                      }
+
+                      const enumRes =
+                        origRaw !== null && origRaw !== undefined && typeof origRaw !== "object"
+                          ? resolveEnumLabel(origRaw, prop, ontology, locale)
+                          : null;
+                      return (
+                        <td key={c} className="font-mono-num text-[12px]">
+                          {enumRes?.isLocalized ? (
+                            <Badge tone={statusTone(enumRes.raw)}>{enumRes.label}</Badge>
+                          ) : (
+                            formatCompact(origRaw)
+                          )}
+                        </td>
+                      );
+                    })}
+                    <td className="text-right" onClick={(e) => e.stopPropagation()}>
+                      {hasDirty ? (
+                        <Button
+                          size="xs"
+                          variant="primary"
+                          icon={<Check size={11} />}
+                          loading={submitting === row.pk}
+                          data-testid={`editable-save-${row.pk}`}
+                          onClick={() => void commitRow(row)}
+                        >
+                          {isEn ? "Save" : "保存"}
+                        </Button>
+                      ) : (
+                        <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                          —
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+// ============================================================================
+// 4. Document Preview Widget (inline Media Set preview + chunk viewer)
+// ============================================================================
+
+export function WorkshopDocumentPreviewWidget({
+  session,
+  widget,
+  title,
+  selected,
+}: {
+  session: SessionConfig;
+  widget: WorkshopWidgetSpec;
+  title: string;
+  selected: ObjectView | null;
+}) {
+  const locale = getCurrentLocale();
+  const isEn = locale === "en-US";
+
+  const [docs, setDocs] = useState<MediaDocument[]>([]);
+  const [matchMode, setMatchMode] = useState<"linked" | "mediaset">("linked");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [activeDocId, setActiveDocId] = useState<string>("");
+  const [previewUrl, setPreviewUrl] = useState<string>("");
+  const [previewText, setPreviewText] = useState<string>("");
+  const [chunks, setChunks] = useState<MediaChunk[]>([]);
+  const [tab, setTab] = useState<"preview" | "chunks">("preview");
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    (async () => {
+      try {
+        const sets = await listMediaSets(session);
+        const targetSets = widget.mediaSet
+          ? sets.filter((s) => s.id === widget.mediaSet || s.apiName === widget.mediaSet)
+          : sets;
+        const scanSets = targetSets.length > 0 ? targetSets : sets;
+
+        let linkedDocs: MediaDocument[] = [];
+        if (selected && scanSets.length > 0) {
+          const perSet = await Promise.all(
+            scanSets.slice(0, 4).map((s) => listMediaDocuments(session, s.id, selected.type, selected.pk).catch(() => [])),
+          );
+          linkedDocs = perSet.flat();
+        }
+        if (linkedDocs.length > 0) {
+          if (!cancelled) {
+            setDocs(linkedDocs);
+            setMatchMode("linked");
+            setActiveDocId(linkedDocs[0].id);
+          }
+          return;
+        }
+        // Fallback to listing the configured mediaSet catalog so users still preview reference manuals
+        const perSetAll = await Promise.all(
+          scanSets.slice(0, 3).map((s) => listMediaDocuments(session, s.id).catch(() => [])),
+        );
+        const setList = perSetAll.flat();
+        if (!cancelled) {
+          setDocs(setList);
+          setMatchMode("mediaset");
+          setActiveDocId(setList[0]?.id || "");
+        }
+      } catch (e) {
+        if (!cancelled) {
+          setError((e as Error).message);
+          setDocs([]);
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [session, widget.mediaSet, selected?.type, selected?.pk]);
+
+  const activeDoc = docs.find((d) => d.id === activeDocId) ?? docs[0] ?? null;
+
+  useEffect(() => {
+    let cancelled = false;
+    let revokeUrl = "";
+    setPreviewUrl("");
+    setPreviewText("");
+    setChunks([]);
+    if (!activeDoc) return;
+
+    (async () => {
+      try {
+        const [contentRes, chunkList] = await Promise.all([
+          fetchMediaDocumentContent(session, activeDoc.mediaSetId, activeDoc.id),
+          listMediaChunks(session, activeDoc.mediaSetId, activeDoc.id).catch(() => []),
+        ]);
+        if (cancelled) {
+          if (contentRes.blobUrl) URL.revokeObjectURL(contentRes.blobUrl);
+          return;
+        }
+        setChunks(chunkList);
+        if (contentRes.text !== undefined) {
+          if (contentRes.blobUrl) URL.revokeObjectURL(contentRes.blobUrl);
+          setPreviewText(contentRes.text);
+        } else if (contentRes.blobUrl) {
+          revokeUrl = contentRes.blobUrl;
+          setPreviewUrl(contentRes.blobUrl);
+        }
+      } catch (e) {
+        if (!cancelled) setPreviewText(`[Preview load error: ${(e as Error).message}]`);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (revokeUrl) URL.revokeObjectURL(revokeUrl);
+    };
+  }, [session, activeDoc?.id, activeDoc?.mediaSetId]);
+
+  return (
+    <Card className="overflow-hidden h-full" data-testid={`workshop-doc-preview-${widget.id}`}>
+      <CardHeader
+        title={
+          <span className="flex items-center gap-1.5">
+            <FileText size={14} style={{ color: "var(--accent)" }} />
+            {title}
+          </span>
+        }
+        action={
+          <div className="flex items-center gap-1.5">
+            {selected && (
+              <Badge tone="blue" mono>
+                {selected.pk}
+              </Badge>
+            )}
+            {widget.mediaSet && (
+              <Badge tone="neutral" mono>
+                {widget.mediaSet}
+              </Badge>
+            )}
+            <Badge tone={matchMode === "linked" ? "green" : "ai"}>
+              {matchMode === "linked"
+                ? isEn
+                  ? "Object Linked"
+                  : "对象关联文档"
+                : isEn
+                  ? "MediaSet Library"
+                  : "媒体集参考库"}
+            </Badge>
+          </div>
+        }
+      />
+      <CardBody className="flex flex-col gap-3">
+        {error ? (
+          <Callout tone="danger">{error}</Callout>
+        ) : loading ? (
+          <div className="py-8 text-center">
+            <Spinner label={isEn ? "Loading media documents..." : "正在检索关联文档..."} />
+          </div>
+        ) : docs.length === 0 ? (
+          <EmptyState
+            title={isEn ? "No media documents found" : "暂未检索到关联文档"}
+            description={
+              isEn
+                ? "Upload PDF, PNG, or Markdown files in Media Sets to preview inline."
+                : "请在「非结构化媒体集」上传 PDF、图纸或检修手册，即可在此实时联动预览。"
+            }
+          />
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {docs.slice(0, 6).map((d) => (
+                  <button
+                    key={d.id}
+                    type="button"
+                    onClick={() => setActiveDocId(d.id)}
+                    className="rounded-md border px-2 py-1 text-[11.5px] transition-colors flex items-center gap-1"
+                    style={
+                      d.id === activeDoc?.id
+                        ? { borderColor: "var(--accent)", background: "var(--accent-soft)", color: "var(--accent)" }
+                        : { borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }
+                    }
+                  >
+                    <FileText size={11} />
+                    <span className="max-w-[160px] truncate">{d.filename}</span>
+                    <span className="font-mono text-[10px] opacity-75">v{d.versionNum ?? 1}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1">
+                <Button size="xs" variant={tab === "preview" ? "primary" : "default"} onClick={() => setTab("preview")}>
+                  {isEn ? "Inline Preview" : "文档预览"}
+                </Button>
+                <Button size="xs" variant={tab === "chunks" ? "primary" : "default"} onClick={() => setTab("chunks")}>
+                  {isEn ? `Chunks (${chunks.length})` : `解析切片 (${chunks.length})`}
+                </Button>
+              </div>
+            </div>
+
+            {activeDoc && tab === "preview" && (
+              <div className="rounded-lg border overflow-hidden" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}>
+                <div className="px-3 py-1.5 border-b flex items-center justify-between text-[11px]" style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}>
+                  <span className="font-mono truncate">{activeDoc.filename}</span>
+                  <span className="font-mono">{activeDoc.contentType} · {Math.max(1, Math.round(activeDoc.byteSize / 1024))} KB</span>
+                </div>
+                {previewText ? (
+                  <pre className="p-3 text-[11.5px] font-mono whitespace-pre-wrap max-h-[300px] overflow-y-auto" style={{ color: "var(--text-primary)" }}>
+                    {previewText}
+                  </pre>
+                ) : previewUrl && activeDoc.contentType.startsWith("image/") ? (
+                  <div className="p-3 flex justify-center bg-black/5">
+                    <img src={previewUrl} alt={activeDoc.filename} className="max-h-[300px] rounded object-contain" />
+                  </div>
+                ) : previewUrl && activeDoc.contentType.includes("pdf") ? (
+                  <iframe src={previewUrl} title={activeDoc.filename} className="w-full h-[300px] border-0" />
+                ) : (
+                  <div className="p-6 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
+                    {isEn ? "Rendering document stream..." : "正在加载文档内容流..."}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeDoc && tab === "chunks" && (
+              <div className="flex flex-col gap-2 max-h-[300px] overflow-y-auto">
+                {chunks.length === 0 ? (
+                  <div className="text-[12px] py-4 text-center" style={{ color: "var(--text-muted)" }}>
+                    {isEn ? "No extracted chunks for this document." : "该文档暂无文本切片。"}
+                  </div>
+                ) : (
+                  chunks.map((c) => (
+                    <div key={c.id} className="rounded-lg border p-2.5 text-[12px]" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}>
+                      <div className="text-[10.5px] font-mono mb-1" style={{ color: "var(--text-muted)" }}>
+                        #{c.chunkIndex} {c.pageNumber ? `· P${c.pageNumber}` : ""} · {c.sourceLocator}
+                      </div>
+                      <div className="whitespace-pre-wrap leading-relaxed" style={{ color: "var(--text-primary)" }}>
+                        {c.content}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </CardBody>
+    </Card>
+  );
+}

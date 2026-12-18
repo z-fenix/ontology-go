@@ -1,0 +1,1590 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/acme/ontology/internal/tenant"
+)
+
+// WorkflowNodeKind enumerates supported Agent Workflow DAG node types.
+type WorkflowNodeKind string
+
+const (
+	WFNodeStart         WorkflowNodeKind = "START"
+	WFNodeAgentStep     WorkflowNodeKind = "AGENT_STEP"
+	WFNodeLogicFn       WorkflowNodeKind = "LOGIC_FN"
+	WFNodeCondition     WorkflowNodeKind = "CONDITION"
+	WFNodeParallel      WorkflowNodeKind = "PARALLEL"
+	WFNodeHumanApproval WorkflowNodeKind = "HUMAN_APPROVAL"
+	WFNodeActionExec    WorkflowNodeKind = "ACTION_EXEC"
+)
+
+// WorkflowPosition stores ReactFlow canvas coordinates.
+type WorkflowPosition struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+}
+
+// WorkflowNodeConfig configures a single Agent Workflow DAG node.
+type WorkflowNodeConfig struct {
+	OutputKey string `json:"outputKey,omitempty"`
+
+	// AGENT_STEP
+	PromptTemplate string `json:"promptTemplate,omitempty"`
+	SystemPrompt   string `json:"systemPrompt,omitempty"`
+	Model          string `json:"model,omitempty"`
+	SimulateError  bool   `json:"simulateError,omitempty"` // deterministic failure flag for retry testing
+
+	// LOGIC_FN
+	LogicFunction string         `json:"logicFunction,omitempty"`
+	LogicParams   map[string]any `json:"logicParams,omitempty"`
+
+	// CONDITION (e.g. "priority <= 2" or "triage.risk == HIGH" or field/op/value)
+	Expression string `json:"expression,omitempty"`
+	Field      string `json:"field,omitempty"`
+	Op         string `json:"op,omitempty"`
+	Value      string `json:"value,omitempty"`
+
+	// HUMAN_APPROVAL
+	ApprovalPrompt string `json:"approvalPrompt,omitempty"`
+	ApproverRole   string `json:"approverRole,omitempty"`
+
+	// ACTION_EXEC
+	ActionType   string         `json:"actionType,omitempty"`
+	ActionParams map[string]any `json:"actionParams,omitempty"`
+	ValidateOnly bool           `json:"validateOnly,omitempty"`
+}
+
+// WorkflowNode is one vertex in an Agent Workflow DAG.
+type WorkflowNode struct {
+	ID       string             `json:"id"`
+	Kind     WorkflowNodeKind   `json:"kind"`
+	Label    string             `json:"label"`
+	Position WorkflowPosition   `json:"position"`
+	Config   WorkflowNodeConfig `json:"config"`
+}
+
+// WorkflowEdge connects upstream source node to downstream target node with optional branch routing.
+type WorkflowEdge struct {
+	ID     string `json:"id"`
+	Source string `json:"source"`
+	Target string `json:"target"`
+	Branch string `json:"branch,omitempty"` // "" (always) | "true" | "false" | "approved" | "rejected"
+}
+
+// WorkflowDef is a persisted declarative Agent Workflow DAG in agent.workflow_def.
+type WorkflowDef struct {
+	ID            string         `json:"id"`
+	OrgID         string         `json:"orgId"`
+	Ontology      string         `json:"ontology"`
+	APIName       string         `json:"apiName"`
+	DisplayName   string         `json:"displayName"`
+	Description   string         `json:"description,omitempty"`
+	Nodes         []WorkflowNode `json:"nodes"`
+	Edges         []WorkflowEdge `json:"edges"`
+	DefaultInputs map[string]any `json:"defaultInputs,omitempty"`
+	Status        string         `json:"status"` // ACTIVE | PAUSED | DRAFT
+	CreatedBy     string         `json:"createdBy,omitempty"`
+	CreatedAt     time.Time      `json:"createdAt"`
+	UpdatedAt     time.Time      `json:"updatedAt"`
+}
+
+// WorkflowNodeState tracks execution status, outputs, retry count, and timing for one DAG node.
+type WorkflowNodeState struct {
+	NodeID     string           `json:"nodeId"`
+	Kind       WorkflowNodeKind `json:"kind"`
+	Label      string           `json:"label"`
+	Status     string           `json:"status"` // PENDING | RUNNING | WAITING_APPROVAL | SUCCEEDED | FAILED | SKIPPED | REJECTED
+	Attempts   int              `json:"attempts"`
+	Output     any              `json:"output,omitempty"`
+	Error      string           `json:"error,omitempty"`
+	DurationMs int              `json:"durationMs"`
+	StartedAt  *time.Time       `json:"startedAt,omitempty"`
+	FinishedAt *time.Time       `json:"finishedAt,omitempty"`
+}
+
+// WorkflowRun records one persisted execution of a WorkflowDef, including Checkpoint pause/resume state.
+type WorkflowRun struct {
+	ID                    string                       `json:"id"`
+	OrgID                 string                       `json:"orgId"`
+	WorkflowID            string                       `json:"workflowId"`
+	Ontology              string                       `json:"ontology"`
+	WorkflowName          string                       `json:"workflowName"`
+	Status                string                       `json:"status"` // RUNNING | WAITING_APPROVAL | SUCCEEDED | FAILED | CANCELLED
+	ProviderMode          string                       `json:"providerMode"`
+	Inputs                map[string]any               `json:"inputs"`
+	ContextVars           map[string]any               `json:"contextVars"`
+	NodeStates            map[string]WorkflowNodeState `json:"nodeStates"`
+	PendingApprovalNodeID string                       `json:"pendingApprovalNodeId,omitempty"`
+	CheckpointPayload     map[string]any               `json:"checkpointPayload,omitempty"`
+	FinalOutput           map[string]any               `json:"finalOutput,omitempty"`
+	ErrorMessage          string                       `json:"errorMessage,omitempty"`
+	TriggeredBy           string                       `json:"triggeredBy,omitempty"`
+	ResumedBy             string                       `json:"resumedBy,omitempty"`
+	StartedAt             time.Time                    `json:"startedAt"`
+	UpdatedAt             time.Time                    `json:"updatedAt"`
+	FinishedAt            *time.Time                   `json:"finishedAt,omitempty"`
+}
+
+// WorkflowStore persists WorkflowDefs and WorkflowRuns with strict multi-tenant isolation.
+type WorkflowStore interface {
+	ListWorkflowDefs(ctx context.Context, ontology string) ([]WorkflowDef, error)
+	GetWorkflowDef(ctx context.Context, id string) (*WorkflowDef, error)
+	UpsertWorkflowDef(ctx context.Context, def WorkflowDef) (*WorkflowDef, error)
+	DeleteWorkflowDef(ctx context.Context, id string) error
+
+	CreateWorkflowRun(ctx context.Context, run WorkflowRun) (*WorkflowRun, error)
+	UpdateWorkflowRun(ctx context.Context, run WorkflowRun) (*WorkflowRun, error)
+	GetWorkflowRun(ctx context.Context, id string) (*WorkflowRun, error)
+	ListWorkflowRuns(ctx context.Context, ontology, workflowID, status string, limit int) ([]WorkflowRun, error)
+}
+
+var ErrWorkflowNotFound = errors.New("workflow not found")
+
+// ValidateWorkflowDAG verifies node IDs, supported kinds, edge integrity, and acyclic topology (Kahn sort).
+func ValidateWorkflowDAG(def *WorkflowDef) ([]string, error) {
+	if def == nil {
+		return nil, errors.New("workflow definition is required")
+	}
+	if strings.TrimSpace(def.APIName) == "" {
+		return nil, errors.New("workflow apiName is required")
+	}
+	if len(def.Nodes) == 0 {
+		return nil, errors.New("workflow must contain at least one node")
+	}
+	byID := make(map[string]WorkflowNode, len(def.Nodes))
+	inDeg := make(map[string]int, len(def.Nodes))
+	adj := make(map[string][]string, len(def.Nodes))
+	for _, n := range def.Nodes {
+		if strings.TrimSpace(n.ID) == "" {
+			return nil, errors.New("every workflow node must have a non-empty id")
+		}
+		if _, dup := byID[n.ID]; dup {
+			return nil, fmt.Errorf("duplicate workflow node id %q", n.ID)
+		}
+		switch n.Kind {
+		case WFNodeStart, WFNodeAgentStep, WFNodeLogicFn, WFNodeCondition, WFNodeParallel, WFNodeHumanApproval, WFNodeActionExec:
+		default:
+			return nil, fmt.Errorf("unsupported workflow node kind %q on node %q", n.Kind, n.ID)
+		}
+		byID[n.ID] = n
+		inDeg[n.ID] = 0
+	}
+	for _, e := range def.Edges {
+		if _, ok := byID[e.Source]; !ok {
+			return nil, fmt.Errorf("edge %q references unknown source node %q", e.ID, e.Source)
+		}
+		if _, ok := byID[e.Target]; !ok {
+			return nil, fmt.Errorf("edge %q references unknown target node %q", e.ID, e.Target)
+		}
+		if e.Source == e.Target {
+			return nil, fmt.Errorf("self-loop edge on node %q is forbidden", e.Source)
+		}
+		adj[e.Source] = append(adj[e.Source], e.Target)
+		inDeg[e.Target]++
+	}
+	queue := []string{}
+	for _, n := range def.Nodes {
+		if inDeg[n.ID] == 0 {
+			queue = append(queue, n.ID)
+		}
+	}
+	order := make([]string, 0, len(def.Nodes))
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		order = append(order, cur)
+		for _, nxt := range adj[cur] {
+			inDeg[nxt]--
+			if inDeg[nxt] == 0 {
+				queue = append(queue, nxt)
+			}
+		}
+	}
+	if len(order) != len(def.Nodes) {
+		return nil, errors.New("workflow DAG contains a cycle")
+	}
+	return order, nil
+}
+
+// StartWorkflowRun initializes and executes a WorkflowDef until completion, failure, or HUMAN_APPROVAL checkpoint.
+func (rt *Runtime) StartWorkflowRun(
+	ctx context.Context,
+	caller Caller,
+	def *WorkflowDef,
+	inputs map[string]any,
+	providerMode string,
+) (*WorkflowRun, error) {
+	if rt.Workflows == nil {
+		return nil, errors.New("workflow store is not configured")
+	}
+	if _, err := ValidateWorkflowDAG(def); err != nil {
+		return nil, err
+	}
+	mode := strings.ToLower(strings.TrimSpace(providerMode))
+	if mode == "" {
+		mode = ProviderModeLive
+	}
+	mergedInputs := map[string]any{}
+	for k, v := range def.DefaultInputs {
+		mergedInputs[k] = v
+	}
+	for k, v := range inputs {
+		mergedInputs[k] = v
+	}
+	nodeStates := make(map[string]WorkflowNodeState, len(def.Nodes))
+	for _, n := range def.Nodes {
+		nodeStates[n.ID] = WorkflowNodeState{
+			NodeID: n.ID,
+			Kind:   n.Kind,
+			Label:  n.Label,
+			Status: "PENDING",
+		}
+	}
+	ctxVars := map[string]any{"inputs": mergedInputs}
+	for k, v := range mergedInputs {
+		ctxVars[k] = v
+	}
+	now := time.Now().UTC()
+	run := WorkflowRun{
+		ID:           "wfrun_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16],
+		OrgID:        tenant.OrgFrom(ctx),
+		WorkflowID:   def.ID,
+		Ontology:     def.Ontology,
+		WorkflowName: def.APIName,
+		Status:       "RUNNING",
+		ProviderMode: mode,
+		Inputs:       mergedInputs,
+		ContextVars:  ctxVars,
+		NodeStates:   nodeStates,
+		TriggeredBy:  caller.ID,
+		StartedAt:    now,
+		UpdatedAt:    now,
+	}
+	created, err := rt.Workflows.CreateWorkflowRun(ctx, run)
+	if err != nil {
+		return nil, err
+	}
+	return rt.advanceWorkflowRun(ctx, caller, def, created)
+}
+
+// ResumeWorkflowRun approves or rejects a WAITING_APPROVAL checkpoint and continues executing downstream nodes.
+func (rt *Runtime) ResumeWorkflowRun(
+	ctx context.Context,
+	caller Caller,
+	runID, decision, comment string,
+	overrides map[string]any,
+) (*WorkflowRun, error) {
+	if rt.Workflows == nil {
+		return nil, errors.New("workflow store is not configured")
+	}
+	run, err := rt.Workflows.GetWorkflowRun(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	if run.Status != "WAITING_APPROVAL" || run.PendingApprovalNodeID == "" {
+		return nil, fmt.Errorf("workflow run %q is in status %q (not WAITING_APPROVAL)", runID, run.Status)
+	}
+	def, err := rt.Workflows.GetWorkflowDef(ctx, run.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+
+	nodeID := run.PendingApprovalNodeID
+	dec := strings.ToUpper(strings.TrimSpace(decision))
+	if dec != "APPROVE" && dec != "REJECT" {
+		return nil, fmt.Errorf("decision must be APPROVE or REJECT; got %q", decision)
+	}
+	now := time.Now().UTC()
+	st := run.NodeStates[nodeID]
+	st.FinishedAt = &now
+	if st.StartedAt != nil {
+		st.DurationMs = int(now.Sub(*st.StartedAt).Milliseconds())
+	}
+	st.Output = map[string]any{
+		"decision":   dec,
+		"comment":    strings.TrimSpace(comment),
+		"reviewedBy": caller.ID,
+		"reviewedAt": now.Format(time.RFC3339),
+	}
+	if run.ContextVars == nil {
+		run.ContextVars = map[string]any{}
+	}
+	for k, v := range overrides {
+		run.ContextVars[k] = v
+	}
+	run.ContextVars[nodeID] = st.Output
+	run.ContextVars["approvalDecision"] = dec
+	run.ContextVars["approvalComment"] = strings.TrimSpace(comment)
+	run.ResumedBy = caller.ID
+	run.PendingApprovalNodeID = ""
+	run.CheckpointPayload = nil
+
+	if dec == "REJECT" {
+		st.Status = "REJECTED"
+		run.NodeStates[nodeID] = st
+		// Check if there is an explicit "rejected" edge; otherwise cancel run cleanly.
+		hasRejectedBranch := false
+		for _, e := range def.Edges {
+			if e.Source == nodeID && strings.EqualFold(e.Branch, "rejected") {
+				hasRejectedBranch = true
+				break
+			}
+		}
+		if !hasRejectedBranch {
+			run.Status = "CANCELLED"
+			run.ErrorMessage = "Rejected at approval checkpoint " + nodeID
+			if comment != "" {
+				run.ErrorMessage += ": " + comment
+			}
+			run.FinishedAt = &now
+			run.FinalOutput = map[string]any{"status": "CANCELLED", "rejectedBy": caller.ID, "comment": comment}
+			return rt.Workflows.UpdateWorkflowRun(ctx, *run)
+		}
+		run.Status = "RUNNING"
+		return rt.advanceWorkflowRun(ctx, caller, def, run)
+	}
+
+	st.Status = "SUCCEEDED"
+	run.NodeStates[nodeID] = st
+	run.Status = "RUNNING"
+	return rt.advanceWorkflowRun(ctx, caller, def, run)
+}
+
+// RetryWorkflowStep resets a FAILED step (and its unexecuted downstream nodes) and resumes execution.
+func (rt *Runtime) RetryWorkflowStep(
+	ctx context.Context,
+	caller Caller,
+	runID, nodeID string,
+	overrides map[string]any,
+) (*WorkflowRun, error) {
+	if rt.Workflows == nil {
+		return nil, errors.New("workflow store is not configured")
+	}
+	run, err := rt.Workflows.GetWorkflowRun(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	def, err := rt.Workflows.GetWorkflowDef(ctx, run.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	targetID := strings.TrimSpace(nodeID)
+	if targetID == "" {
+		for id, st := range run.NodeStates {
+			if st.Status == "FAILED" {
+				targetID = id
+				break
+			}
+		}
+	}
+	if targetID == "" {
+		return nil, errors.New("no failed node found to retry")
+	}
+	st, ok := run.NodeStates[targetID]
+	if !ok {
+		return nil, fmt.Errorf("node %q not found in workflow run %q", targetID, runID)
+	}
+	// Reset target node to PENDING while preserving Attempts counter and disabling simulateError override.
+	st.Status = "PENDING"
+	st.Error = ""
+	st.FinishedAt = nil
+	run.NodeStates[targetID] = st
+	if run.ContextVars == nil {
+		run.ContextVars = map[string]any{}
+	}
+	for k, v := range overrides {
+		run.ContextVars[k] = v
+	}
+	run.ContextVars["_retried_"+targetID] = true
+	run.Status = "RUNNING"
+	run.ErrorMessage = ""
+	run.FinishedAt = nil
+	run.ResumedBy = caller.ID
+	return rt.advanceWorkflowRun(ctx, caller, def, run)
+}
+
+func (rt *Runtime) advanceWorkflowRun(ctx context.Context, caller Caller, def *WorkflowDef, run *WorkflowRun) (*WorkflowRun, error) {
+	order, err := ValidateWorkflowDAG(def)
+	if err != nil {
+		return nil, err
+	}
+	nodeByID := make(map[string]WorkflowNode, len(def.Nodes))
+	for _, n := range def.Nodes {
+		nodeByID[n.ID] = n
+	}
+	inEdges := make(map[string][]WorkflowEdge, len(def.Nodes))
+	outEdges := make(map[string][]WorkflowEdge, len(def.Nodes))
+	for _, e := range def.Edges {
+		inEdges[e.Target] = append(inEdges[e.Target], e)
+		outEdges[e.Source] = append(outEdges[e.Source], e)
+	}
+
+	var mu sync.Mutex
+
+	edgeActive := func(e WorkflowEdge) bool {
+		srcSt := run.NodeStates[e.Source]
+		if srcSt.Status == "SKIPPED" || srcSt.Status == "FAILED" {
+			return false
+		}
+		if e.Branch == "" {
+			return srcSt.Status == "SUCCEEDED"
+		}
+		branch := strings.ToLower(strings.TrimSpace(e.Branch))
+		if srcSt.Kind == WFNodeCondition {
+			if m, ok := srcSt.Output.(map[string]any); ok {
+				matched, _ := m["matched"].(bool)
+				if branch == "true" {
+					return matched
+				}
+				if branch == "false" {
+					return !matched
+				}
+			}
+			return false
+		}
+		if srcSt.Kind == WFNodeHumanApproval {
+			if branch == "approved" {
+				return srcSt.Status == "SUCCEEDED"
+			}
+			if branch == "rejected" {
+				return srcSt.Status == "REJECTED"
+			}
+		}
+		return srcSt.Status == "SUCCEEDED"
+	}
+
+	shouldSkipNode := func(nodeID string) bool {
+		ins := inEdges[nodeID]
+		if len(ins) == 0 {
+			return false
+		}
+		anyActive := false
+		for _, e := range ins {
+			if edgeActive(e) {
+				anyActive = true
+				break
+			}
+		}
+		return !anyActive
+	}
+
+	executeOne := func(node WorkflowNode) (paused bool, failed bool) {
+		mu.Lock()
+		cur := run.NodeStates[node.ID]
+		if cur.Status == "SUCCEEDED" || cur.Status == "SKIPPED" || cur.Status == "REJECTED" {
+			mu.Unlock()
+			return false, false
+		}
+		if shouldSkipNode(node.ID) {
+			cur.Status = "SKIPPED"
+			run.NodeStates[node.ID] = cur
+			mu.Unlock()
+			return false, false
+		}
+		started := time.Now().UTC()
+		cur.Status = "RUNNING"
+		cur.Attempts++
+		cur.StartedAt = &started
+		cur.Error = ""
+		run.NodeStates[node.ID] = cur
+		ctxSnap := cloneMap(run.ContextVars)
+		mu.Unlock()
+
+		if node.Kind == WFNodeHumanApproval {
+			prompt := interpolateTemplate(node.Config.ApprovalPrompt, ctxSnap)
+			if prompt == "" {
+				prompt = fmt.Sprintf("Approve checkpoint %q before continuing workflow %s", node.Label, def.APIName)
+			}
+			mu.Lock()
+			cur.Status = "WAITING_APPROVAL"
+			cur.Output = map[string]any{"prompt": prompt, "approverRole": node.Config.ApproverRole}
+			run.NodeStates[node.ID] = cur
+			run.Status = "WAITING_APPROVAL"
+			run.PendingApprovalNodeID = node.ID
+			run.CheckpointPayload = map[string]any{
+				"nodeId":       node.ID,
+				"label":        node.Label,
+				"prompt":       prompt,
+				"approverRole": node.Config.ApproverRole,
+				"pausedAt":     started.Format(time.RFC3339),
+				"context":      ctxSnap,
+			}
+			mu.Unlock()
+			return true, false
+		}
+
+		out, execErr := rt.execWorkflowNode(ctx, caller, def, run, node, ctxSnap)
+		finished := time.Now().UTC()
+		durMs := int(finished.Sub(started).Milliseconds())
+
+		mu.Lock()
+		defer mu.Unlock()
+		cur = run.NodeStates[node.ID]
+		cur.FinishedAt = &finished
+		cur.DurationMs = durMs
+		if execErr != nil {
+			cur.Status = "FAILED"
+			cur.Error = execErr.Error()
+			run.NodeStates[node.ID] = cur
+			run.Status = "FAILED"
+			run.ErrorMessage = fmt.Sprintf("node %q (%s) failed: %v", node.ID, node.Kind, execErr)
+			run.FinishedAt = &finished
+			return false, true
+		}
+		cur.Status = "SUCCEEDED"
+		cur.Output = out
+		run.NodeStates[node.ID] = cur
+		outKey := strings.TrimSpace(node.Config.OutputKey)
+		if outKey == "" {
+			outKey = node.ID
+		}
+		run.ContextVars[outKey] = out
+		run.ContextVars[node.ID] = out
+		return false, false
+	}
+
+	// Walk DAG in topological order; whenever a PARALLEL node completes, execute its immediate fan-out targets concurrently!
+	executedParallelTargets := map[string]bool{}
+	for _, nodeID := range order {
+		if executedParallelTargets[nodeID] {
+			continue
+		}
+		node := nodeByID[nodeID]
+		paused, failed := executeOne(node)
+		if paused || failed {
+			return rt.Workflows.UpdateWorkflowRun(ctx, *run)
+		}
+
+		if node.Kind == WFNodeParallel && run.NodeStates[node.ID].Status == "SUCCEEDED" {
+			targets := []WorkflowNode{}
+			for _, e := range outEdges[node.ID] {
+				if e.Branch == "" {
+					if tn, ok := nodeByID[e.Target]; ok && tn.Kind != WFNodeHumanApproval {
+						targets = append(targets, tn)
+					}
+				}
+			}
+			if len(targets) > 1 {
+				var wg sync.WaitGroup
+				var anyPaused, anyFailed bool
+				var flagMu sync.Mutex
+				for _, tn := range targets {
+					executedParallelTargets[tn.ID] = true
+					wg.Add(1)
+					go func(target WorkflowNode) {
+						defer wg.Done()
+						p, f := executeOne(target)
+						flagMu.Lock()
+						if p {
+							anyPaused = true
+						}
+						if f {
+							anyFailed = true
+						}
+						flagMu.Unlock()
+					}(tn)
+				}
+				wg.Wait()
+				// Record parallel aggregate summary under the PARALLEL node output.
+				mu.Lock()
+				agg := map[string]any{}
+				for _, tn := range targets {
+					agg[tn.ID] = run.NodeStates[tn.ID].Output
+				}
+				run.ContextVars[node.ID+"_branches"] = agg
+				mu.Unlock()
+				if anyPaused || anyFailed {
+					return rt.Workflows.UpdateWorkflowRun(ctx, *run)
+				}
+			}
+		}
+	}
+
+	finished := time.Now().UTC()
+	run.Status = "SUCCEEDED"
+	run.FinishedAt = &finished
+	run.ErrorMessage = ""
+	finalOut := map[string]any{}
+	for _, id := range order {
+		st := run.NodeStates[id]
+		if st.Status == "SUCCEEDED" && st.Output != nil {
+			finalOut[id] = st.Output
+		}
+	}
+	run.FinalOutput = finalOut
+	return rt.Workflows.UpdateWorkflowRun(ctx, *run)
+}
+
+func (rt *Runtime) execWorkflowNode(
+	ctx context.Context,
+	caller Caller,
+	def *WorkflowDef,
+	run *WorkflowRun,
+	node WorkflowNode,
+	ctxVars map[string]any,
+) (any, error) {
+	// Support deterministic first-attempt failure simulation for retry verification.
+	if node.Config.SimulateError && ctxVars["_retried_"+node.ID] != true {
+		return nil, errors.New("simulated transient step error (retryable via /retry-step)")
+	}
+
+	switch node.Kind {
+	case WFNodeStart:
+		return map[string]any{
+			"startedAt": time.Now().UTC().Format(time.RFC3339),
+			"inputs":    run.Inputs,
+		}, nil
+
+	case WFNodeParallel:
+		return map[string]any{
+			"fanout":    true,
+			"startedAt": time.Now().UTC().Format(time.RFC3339),
+		}, nil
+
+	case WFNodeCondition:
+		matched, detail := evaluateWorkflowCondition(node.Config, ctxVars)
+		return map[string]any{
+			"matched":    matched,
+			"expression": detail,
+		}, nil
+
+	case WFNodeAgentStep:
+		prompt := interpolateTemplate(node.Config.PromptTemplate, ctxVars)
+		if strings.TrimSpace(prompt) == "" {
+			prompt = fmt.Sprintf("Analyze workflow inputs for %s (%s)", def.APIName, node.Label)
+		}
+		if run.ProviderMode == ProviderModeReplay {
+			return map[string]any{
+				"providerMode": ProviderModeReplay,
+				"model":        "workflow-replay-v1",
+				"prompt":       prompt,
+				"summary":      fmt.Sprintf("[Replay Agent Step · %s] Evaluated: %s", node.Label, truncateString(prompt, 160)),
+				"riskLevel":    inferReplayRisk(ctxVars),
+				"recommended":  true,
+			}, nil
+		}
+		// Live LLM provider execution (strict error if unconfigured — never silently fall back to Planner!).
+		if rt.Providers == nil || (rt.Providers.OpenAI == nil && rt.Providers.Anthropic == nil) {
+			return nil, errors.New("LLM_PROVIDER_NOT_CONFIGURED: no live LLM provider is configured (set ONTO_OPENAI_API_KEY / ONTO_ANTHROPIC_API_KEY, or opt in with X-AI-Provider-Mode: replay)")
+		}
+		var prov Provider
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(node.Config.Model)), "claude") && rt.Providers.Anthropic != nil {
+			prov = rt.Providers.Anthropic
+		} else if rt.Providers.OpenAI != nil {
+			prov = rt.Providers.OpenAI
+		} else {
+			prov = rt.Providers.Anthropic
+		}
+		model := strings.TrimSpace(node.Config.Model)
+		if model == "" {
+			model = prov.DefaultModel()
+		}
+		sys := strings.TrimSpace(node.Config.SystemPrompt)
+		if sys == "" {
+			sys = "You are an enterprise Ontology workflow step agent. Be concise and factual."
+		}
+		resp, err := prov.Stream(ctx, ProviderRequest{
+			Model:        model,
+			SystemBlocks: []SystemBlock{{Text: sys}},
+			Messages: []Message{
+				{Role: "user", Content: []ContentBlock{{Type: "text", Text: prompt}}},
+			},
+			MaxTokens: 1024,
+		}, nil)
+		if err != nil {
+			return nil, err
+		}
+		var textParts []string
+		for _, blk := range resp.Blocks {
+			if blk.Type == "text" && strings.TrimSpace(blk.Text) != "" {
+				textParts = append(textParts, blk.Text)
+			}
+		}
+		return map[string]any{
+			"providerMode": ProviderModeLive,
+			"provider":     resp.Provider,
+			"model":        resp.Model,
+			"summary":      strings.Join(textParts, "\n"),
+			"inputTokens":  resp.Usage.InputTokens,
+			"outputTokens": resp.Usage.OutputTokens,
+		}, nil
+
+	case WFNodeLogicFn:
+		fnName := strings.TrimSpace(node.Config.LogicFunction)
+		if fnName == "" {
+			return nil, errors.New("LOGIC_FN node requires config.logicFunction")
+		}
+		params := interpolateMap(node.Config.LogicParams, ctxVars)
+		res, err := rt.ExecuteLogic(ctx, caller, LogicExecuteRequest{
+			Ontology:     def.Ontology,
+			FunctionName: fnName,
+			Parameters:   params,
+			ProviderMode: run.ProviderMode,
+			Model:        node.Config.Model,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"function":     fnName,
+			"providerMode": res.ProviderMode,
+			"output":       res.Output,
+			"toolTrace":    res.ToolTrace,
+		}, nil
+
+	case WFNodeActionExec:
+		actionType := strings.TrimSpace(node.Config.ActionType)
+		if actionType == "" {
+			return nil, errors.New("ACTION_EXEC node requires config.actionType")
+		}
+		actionBase := strings.TrimRight(strings.TrimSpace(rt.Config.ActionURL), "/")
+		if actionBase == "" {
+			return nil, errors.New("ONTO_ACTION_URL is not configured on agent-service; ACTION_EXEC must invoke standard action-service")
+		}
+		params := interpolateMap(node.Config.ActionParams, ctxVars)
+		verb := "apply"
+		if node.Config.ValidateOnly {
+			verb = "validate"
+		}
+		endpoint := fmt.Sprintf("%s/api/v1/ontologies/%s/actions/%s/%s",
+			actionBase, url.PathEscape(def.Ontology), url.PathEscape(actionType), verb)
+		bodyBytes, _ := json.Marshal(map[string]any{"parameters": params})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Idempotency-Key", fmt.Sprintf("wf-%s-%s", run.ID, node.ID))
+		if caller.RawAuthHeader != "" {
+			req.Header.Set("Authorization", caller.RawAuthHeader)
+		} else {
+			req.Header.Set("X-Actor", caller.ID)
+			req.Header.Set("X-Org-Id", caller.OrgID)
+			if len(caller.Groups) > 0 {
+				req.Header.Set("X-Actor-Groups", strings.Join(caller.Groups, ","))
+			}
+			if len(caller.Roles) > 0 {
+				req.Header.Set("X-Actor-Roles", strings.Join(caller.Roles, ","))
+			}
+			if len(caller.Markings) > 0 {
+				req.Header.Set("X-Actor-Markings", strings.Join(caller.Markings, ","))
+			}
+		}
+		client := rt.Config.HTTPClient
+		if client == nil {
+			client = &http.Client{Timeout: 30 * time.Second}
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("call action-service: %w", err)
+		}
+		defer resp.Body.Close()
+		rawResp, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		if resp.StatusCode >= 400 {
+			return nil, fmt.Errorf("action-service HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(rawResp)))
+		}
+		var parsed map[string]any
+		_ = json.Unmarshal(rawResp, &parsed)
+		return map[string]any{
+			"actionType":   actionType,
+			"validateOnly": node.Config.ValidateOnly,
+			"result":       parsed,
+		}, nil
+
+	default:
+		return nil, fmt.Errorf("unsupported workflow node kind %q", node.Kind)
+	}
+}
+
+var reTemplateVar = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}`)
+
+func lookupNestedVar(vars map[string]any, path string) (any, bool) {
+	parts := strings.Split(strings.TrimSpace(path), ".")
+	var cur any = vars
+	for _, part := range parts {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		v, exists := m[part]
+		if !exists {
+			return nil, false
+		}
+		cur = v
+	}
+	return cur, true
+}
+
+func interpolateTemplate(tmpl string, vars map[string]any) string {
+	return reTemplateVar.ReplaceAllStringFunc(tmpl, func(m string) string {
+		sub := reTemplateVar.FindStringSubmatch(m)
+		if len(sub) < 2 {
+			return m
+		}
+		val, ok := lookupNestedVar(vars, sub[1])
+		if !ok || val == nil {
+			return ""
+		}
+		switch tv := val.(type) {
+		case string:
+			return tv
+		default:
+			b, err := json.Marshal(tv)
+			if err != nil {
+				return fmt.Sprint(tv)
+			}
+			return string(b)
+		}
+	})
+}
+
+func interpolateMap(in map[string]any, vars map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range in {
+		if s, ok := v.(string); ok {
+			// Preserve exact typed value when the entire string is a single {{var}} reference.
+			trimmed := strings.TrimSpace(s)
+			if sub := reTemplateVar.FindStringSubmatch(trimmed); len(sub) == 2 && sub[0] == trimmed {
+				if resolved, found := lookupNestedVar(vars, sub[1]); found {
+					out[k] = resolved
+					continue
+				}
+			}
+			out[k] = interpolateTemplate(s, vars)
+		} else {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func evaluateWorkflowCondition(cfg WorkflowNodeConfig, vars map[string]any) (bool, string) {
+	field := strings.TrimSpace(cfg.Field)
+	op := strings.ToLower(strings.TrimSpace(cfg.Op))
+	want := strings.TrimSpace(cfg.Value)
+	expr := strings.TrimSpace(cfg.Expression)
+
+	if field == "" && expr != "" {
+		// Parse simple expression "a.b == HIGH" / "priority <= 2" / "summary contains leak"
+		for _, sym := range []string{"==", "!=", ">=", "<=", ">", "<", " contains "} {
+			if idx := strings.Index(expr, sym); idx > 0 {
+				field = strings.TrimSpace(expr[:idx])
+				want = strings.Trim(strings.TrimSpace(expr[idx+len(sym):]), `"'`)
+				switch strings.TrimSpace(sym) {
+				case "==":
+					op = "eq"
+				case "!=":
+					op = "neq"
+				case ">=":
+					op = "gte"
+				case "<=":
+					op = "lte"
+				case ">":
+					op = "gt"
+				case "<":
+					op = "lt"
+				case "contains":
+					op = "contains"
+				}
+				break
+			}
+		}
+	}
+	if field == "" {
+		return true, expr
+	}
+	actual, ok := lookupNestedVar(vars, field)
+	if !ok {
+		return op == "is_null" || op == "neq", fmt.Sprintf("%s %s %s (missing)", field, op, want)
+	}
+	actualStr := strings.TrimSpace(fmt.Sprint(actual))
+	actualNum, aNumOK := parseAnyFloat(actual)
+	wantNum, wNumOK := strconv.ParseFloat(want, 64)
+	detail := fmt.Sprintf("%s (%s) %s %s", field, actualStr, op, want)
+
+	switch op {
+	case "eq", "==":
+		if aNumOK && wNumOK == nil {
+			return actualNum == wantNum, detail
+		}
+		return strings.EqualFold(actualStr, want), detail
+	case "neq", "!=":
+		if aNumOK && wNumOK == nil {
+			return actualNum != wantNum, detail
+		}
+		return !strings.EqualFold(actualStr, want), detail
+	case "gt", ">":
+		return aNumOK && wNumOK == nil && actualNum > wantNum, detail
+	case "gte", ">=":
+		return aNumOK && wNumOK == nil && actualNum >= wantNum, detail
+	case "lt", "<":
+		return aNumOK && wNumOK == nil && actualNum < wantNum, detail
+	case "lte", "<=":
+		return aNumOK && wNumOK == nil && actualNum <= wantNum, detail
+	case "contains":
+		return strings.Contains(strings.ToLower(actualStr), strings.ToLower(want)), detail
+	case "not_null":
+		return actualStr != "", detail
+	case "is_null":
+		return actualStr == "", detail
+	default:
+		return strings.EqualFold(actualStr, want), detail
+	}
+}
+
+func parseAnyFloat(v any) (float64, bool) {
+	switch tv := v.(type) {
+	case float64:
+		return tv, true
+	case int:
+		return float64(tv), true
+	case int64:
+		return float64(tv), true
+	case json.Number:
+		f, err := tv.Float64()
+		return f, err == nil
+	default:
+		f, err := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(v)), 64)
+		return f, err == nil
+	}
+}
+
+func inferReplayRisk(vars map[string]any) string {
+	if p, ok := lookupNestedVar(vars, "priority"); ok {
+		if f, fok := parseAnyFloat(p); fok && f <= 2 {
+			return "HIGH"
+		}
+	}
+	return "MEDIUM"
+}
+
+func cloneMap(in map[string]any) map[string]any {
+	b, _ := json.Marshal(in)
+	var out map[string]any
+	_ = json.Unmarshal(b, &out)
+	if out == nil {
+		out = map[string]any{}
+	}
+	return out
+}
+
+func truncateString(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max]) + "…"
+}
+
+// ============================================================================
+// HTTP Handlers mounted under /api/v1/agent/workflows*
+// ============================================================================
+
+func (h *Handler) listWorkflowDefs(w http.ResponseWriter, r *http.Request, _ Caller) {
+	if h.Runtime.Workflows == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"workflows": []WorkflowDef{}})
+		return
+	}
+	ont := strings.TrimSpace(r.URL.Query().Get("ontology"))
+	list, err := h.Runtime.Workflows.ListWorkflowDefs(r.Context(), ont)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "WORKFLOW_LIST_FAILED", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"workflows": list})
+}
+
+func (h *Handler) upsertWorkflowDef(w http.ResponseWriter, r *http.Request, caller Caller) {
+	if h.Runtime.Workflows == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"errorCode": "WORKFLOWS_UNAVAILABLE", "message": "workflow store unavailable"})
+		return
+	}
+	var def WorkflowDef
+	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&def); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_JSON", "message": err.Error()})
+		return
+	}
+	if strings.TrimSpace(def.Ontology) == "" {
+		def.Ontology = "mro"
+	}
+	if _, err := ValidateWorkflowDAG(&def); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_WORKFLOW_DAG", "message": err.Error()})
+		return
+	}
+	def.CreatedBy = caller.ID
+	saved, err := h.Runtime.Workflows.UpsertWorkflowDef(r.Context(), def)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "WORKFLOW_SAVE_FAILED", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, saved)
+}
+
+func (h *Handler) getWorkflowDef(w http.ResponseWriter, r *http.Request, _ Caller) {
+	if h.Runtime.Workflows == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"errorCode": "WORKFLOWS_UNAVAILABLE", "message": "workflow store unavailable"})
+		return
+	}
+	def, err := h.Runtime.Workflows.GetWorkflowDef(r.Context(), chi.URLParam(r, "id"))
+	if errors.Is(err, ErrWorkflowNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "WORKFLOW_NOT_FOUND", "message": "workflow not found"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "WORKFLOW_GET_FAILED", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, def)
+}
+
+func (h *Handler) deleteWorkflowDef(w http.ResponseWriter, r *http.Request, _ Caller) {
+	if h.Runtime.Workflows == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"errorCode": "WORKFLOWS_UNAVAILABLE", "message": "workflow store unavailable"})
+		return
+	}
+	id := chi.URLParam(r, "id")
+	err := h.Runtime.Workflows.DeleteWorkflowDef(r.Context(), id)
+	if errors.Is(err, ErrWorkflowNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "WORKFLOW_NOT_FOUND", "message": "workflow not found"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "WORKFLOW_DELETE_FAILED", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
+}
+
+func (h *Handler) runWorkflowDef(w http.ResponseWriter, r *http.Request, caller Caller) {
+	if h.Runtime.Workflows == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"errorCode": "WORKFLOWS_UNAVAILABLE", "message": "workflow store unavailable"})
+		return
+	}
+	id := chi.URLParam(r, "id")
+	def, err := h.Runtime.Workflows.GetWorkflowDef(r.Context(), id)
+	if errors.Is(err, ErrWorkflowNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "WORKFLOW_NOT_FOUND", "message": "workflow not found"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "WORKFLOW_GET_FAILED", "message": err.Error()})
+		return
+	}
+	var in struct {
+		Inputs       map[string]any `json:"inputs"`
+		ProviderMode string         `json:"providerMode"`
+	}
+	if r.ContentLength > 0 {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&in)
+	}
+	mode := strings.TrimSpace(in.ProviderMode)
+	if mode == "" {
+		mode = strings.TrimSpace(r.Header.Get(HeaderProviderMode))
+	}
+	run, err := h.Runtime.StartWorkflowRun(r.Context(), caller, def, in.Inputs, mode)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "WORKFLOW_RUN_FAILED", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, run)
+}
+
+func (h *Handler) listWorkflowRuns(w http.ResponseWriter, r *http.Request, _ Caller) {
+	if h.Runtime.Workflows == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"runs": []WorkflowRun{}})
+		return
+	}
+	ont := strings.TrimSpace(r.URL.Query().Get("ontology"))
+	wfID := strings.TrimSpace(r.URL.Query().Get("workflowId"))
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	runs, err := h.Runtime.Workflows.ListWorkflowRuns(r.Context(), ont, wfID, status, limit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "WORKFLOW_RUNS_LIST_FAILED", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+}
+
+func (h *Handler) getWorkflowRun(w http.ResponseWriter, r *http.Request, _ Caller) {
+	if h.Runtime.Workflows == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"errorCode": "WORKFLOWS_UNAVAILABLE", "message": "workflow store unavailable"})
+		return
+	}
+	run, err := h.Runtime.Workflows.GetWorkflowRun(r.Context(), chi.URLParam(r, "runId"))
+	if errors.Is(err, ErrWorkflowNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "WORKFLOW_RUN_NOT_FOUND", "message": "workflow run not found"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "WORKFLOW_RUN_GET_FAILED", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, run)
+}
+
+func (h *Handler) resumeWorkflowRun(w http.ResponseWriter, r *http.Request, caller Caller) {
+	var in struct {
+		Decision  string         `json:"decision"`
+		Comment   string         `json:"comment"`
+		Overrides map[string]any `json:"overrides"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_JSON", "message": err.Error()})
+		return
+	}
+	run, err := h.Runtime.ResumeWorkflowRun(r.Context(), caller, chi.URLParam(r, "runId"), in.Decision, in.Comment, in.Overrides)
+	if errors.Is(err, ErrWorkflowNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "WORKFLOW_RUN_NOT_FOUND", "message": "workflow run not found"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "WORKFLOW_RESUME_FAILED", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, run)
+}
+
+func (h *Handler) retryWorkflowStep(w http.ResponseWriter, r *http.Request, caller Caller) {
+	var in struct {
+		NodeID         string         `json:"nodeId"`
+		InputOverrides map[string]any `json:"inputOverrides"`
+	}
+	if r.ContentLength > 0 {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&in)
+	}
+	run, err := h.Runtime.RetryWorkflowStep(r.Context(), caller, chi.URLParam(r, "runId"), in.NodeID, in.InputOverrides)
+	if errors.Is(err, ErrWorkflowNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "WORKFLOW_RUN_NOT_FOUND", "message": "workflow run not found"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "WORKFLOW_RETRY_FAILED", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, run)
+}
+
+// ============================================================================
+// PostgreSQL WorkflowStore (PG 19 Strict Tenant RLS) + In-Memory Test Store
+// ============================================================================
+
+type PGWorkflowStore struct {
+	Pool *pgxpool.Pool
+}
+
+func NewPGWorkflowStore(pool *pgxpool.Pool) *PGWorkflowStore {
+	return &PGWorkflowStore{Pool: pool}
+}
+
+func (s *PGWorkflowStore) ListWorkflowDefs(ctx context.Context, ontology string) ([]WorkflowDef, error) {
+	orgID := tenant.OrgFrom(ctx)
+	out := []WorkflowDef{}
+	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+SELECT id, org_id, ontology, api_name, display_name, description, nodes, edges, default_inputs, status, created_by, created_at, updated_at
+FROM agent.workflow_def
+WHERE org_id = $1 AND ($2 = '' OR ontology = $2)
+ORDER BY updated_at DESC`, orgID, ontology)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var d WorkflowDef
+			var nodesRaw, edgesRaw, inputsRaw []byte
+			if err := rows.Scan(&d.ID, &d.OrgID, &d.Ontology, &d.APIName, &d.DisplayName, &d.Description,
+				&nodesRaw, &edgesRaw, &inputsRaw, &d.Status, &d.CreatedBy, &d.CreatedAt, &d.UpdatedAt); err != nil {
+				return err
+			}
+			_ = json.Unmarshal(nodesRaw, &d.Nodes)
+			_ = json.Unmarshal(edgesRaw, &d.Edges)
+			_ = json.Unmarshal(inputsRaw, &d.DefaultInputs)
+			out = append(out, d)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+func (s *PGWorkflowStore) GetWorkflowDef(ctx context.Context, id string) (*WorkflowDef, error) {
+	orgID := tenant.OrgFrom(ctx)
+	var d WorkflowDef
+	var nodesRaw, edgesRaw, inputsRaw []byte
+	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+SELECT id, org_id, ontology, api_name, display_name, description, nodes, edges, default_inputs, status, created_by, created_at, updated_at
+FROM agent.workflow_def
+WHERE org_id = $1 AND (id = $2 OR api_name = $2)
+LIMIT 1`, orgID, id).Scan(&d.ID, &d.OrgID, &d.Ontology, &d.APIName, &d.DisplayName, &d.Description,
+			&nodesRaw, &edgesRaw, &inputsRaw, &d.Status, &d.CreatedBy, &d.CreatedAt, &d.UpdatedAt)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrWorkflowNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal(nodesRaw, &d.Nodes)
+	_ = json.Unmarshal(edgesRaw, &d.Edges)
+	_ = json.Unmarshal(inputsRaw, &d.DefaultInputs)
+	return &d, nil
+}
+
+func (s *PGWorkflowStore) UpsertWorkflowDef(ctx context.Context, def WorkflowDef) (*WorkflowDef, error) {
+	orgID := tenant.OrgFrom(ctx)
+	if def.ID == "" {
+		def.ID = "wf_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	}
+	if def.Status == "" {
+		def.Status = "ACTIVE"
+	}
+	if def.DisplayName == "" {
+		def.DisplayName = def.APIName
+	}
+	nodesJSON, _ := json.Marshal(def.Nodes)
+	edgesJSON, _ := json.Marshal(def.Edges)
+	inputsJSON, _ := json.Marshal(def.DefaultInputs)
+	if len(inputsJSON) == 0 || string(inputsJSON) == "null" {
+		inputsJSON = []byte("{}")
+	}
+
+	var out WorkflowDef
+	var nodesRaw, edgesRaw, inputsRaw []byte
+	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+INSERT INTO agent.workflow_def
+  (id, org_id, ontology, api_name, display_name, description, nodes, edges, default_inputs, status, created_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10, $11)
+ON CONFLICT (org_id, ontology, api_name) DO UPDATE SET
+  display_name = EXCLUDED.display_name,
+  description = EXCLUDED.description,
+  nodes = EXCLUDED.nodes,
+  edges = EXCLUDED.edges,
+  default_inputs = EXCLUDED.default_inputs,
+  status = EXCLUDED.status,
+  updated_at = now()
+RETURNING id, org_id, ontology, api_name, display_name, description, nodes, edges, default_inputs, status, created_by, created_at, updated_at`,
+			def.ID, orgID, def.Ontology, def.APIName, def.DisplayName, def.Description,
+			string(nodesJSON), string(edgesJSON), string(inputsJSON), def.Status, def.CreatedBy,
+		).Scan(&out.ID, &out.OrgID, &out.Ontology, &out.APIName, &out.DisplayName, &out.Description,
+			&nodesRaw, &edgesRaw, &inputsRaw, &out.Status, &out.CreatedBy, &out.CreatedAt, &out.UpdatedAt)
+	})
+	if err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal(nodesRaw, &out.Nodes)
+	_ = json.Unmarshal(edgesRaw, &out.Edges)
+	_ = json.Unmarshal(inputsRaw, &out.DefaultInputs)
+	return &out, nil
+}
+
+func (s *PGWorkflowStore) DeleteWorkflowDef(ctx context.Context, id string) error {
+	orgID := tenant.OrgFrom(ctx)
+	return tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM agent.workflow_def WHERE org_id = $1 AND (id = $2 OR api_name = $2)`, orgID, id)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrWorkflowNotFound
+		}
+		return nil
+	})
+}
+
+func (s *PGWorkflowStore) CreateWorkflowRun(ctx context.Context, run WorkflowRun) (*WorkflowRun, error) {
+	orgID := tenant.OrgFrom(ctx)
+	inputsJ, _ := json.Marshal(run.Inputs)
+	ctxJ, _ := json.Marshal(run.ContextVars)
+	statesJ, _ := json.Marshal(run.NodeStates)
+	chkJ, _ := json.Marshal(run.CheckpointPayload)
+	finalJ, _ := json.Marshal(run.FinalOutput)
+	for _, ptr := range []*[]byte{&inputsJ, &ctxJ, &statesJ, &chkJ, &finalJ} {
+		if len(*ptr) == 0 || string(*ptr) == "null" {
+			*ptr = []byte("{}")
+		}
+	}
+	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+INSERT INTO agent.workflow_run
+  (id, org_id, workflow_id, ontology, workflow_name, status, provider_mode, inputs, context_vars,
+   node_states, pending_approval_node_id, checkpoint_payload, final_output, error_message, triggered_by, resumed_by, started_at, updated_at, finished_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12::jsonb, $13::jsonb, $14, $15, $16, $17, $18, $19)`,
+			run.ID, orgID, run.WorkflowID, run.Ontology, run.WorkflowName, run.Status, run.ProviderMode,
+			string(inputsJ), string(ctxJ), string(statesJ), run.PendingApprovalNodeID, string(chkJ), string(finalJ),
+			run.ErrorMessage, run.TriggeredBy, run.ResumedBy, run.StartedAt, run.UpdatedAt, run.FinishedAt)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	run.OrgID = orgID
+	return &run, nil
+}
+
+func (s *PGWorkflowStore) UpdateWorkflowRun(ctx context.Context, run WorkflowRun) (*WorkflowRun, error) {
+	orgID := tenant.OrgFrom(ctx)
+	run.UpdatedAt = time.Now().UTC()
+	ctxJ, _ := json.Marshal(run.ContextVars)
+	statesJ, _ := json.Marshal(run.NodeStates)
+	chkJ, _ := json.Marshal(run.CheckpointPayload)
+	finalJ, _ := json.Marshal(run.FinalOutput)
+	for _, ptr := range []*[]byte{&ctxJ, &statesJ, &chkJ, &finalJ} {
+		if len(*ptr) == 0 || string(*ptr) == "null" {
+			*ptr = []byte("{}")
+		}
+	}
+	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+UPDATE agent.workflow_run
+SET status = $3, context_vars = $4::jsonb, node_states = $5::jsonb,
+    pending_approval_node_id = $6, checkpoint_payload = $7::jsonb,
+    final_output = $8::jsonb, error_message = $9, resumed_by = $10,
+    updated_at = now(), finished_at = $11
+WHERE org_id = $1 AND id = $2`,
+			orgID, run.ID, run.Status, string(ctxJ), string(statesJ),
+			run.PendingApprovalNodeID, string(chkJ), string(finalJ),
+			run.ErrorMessage, run.ResumedBy, run.FinishedAt)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &run, nil
+}
+
+func (s *PGWorkflowStore) GetWorkflowRun(ctx context.Context, id string) (*WorkflowRun, error) {
+	orgID := tenant.OrgFrom(ctx)
+	var r WorkflowRun
+	var inputsR, ctxR, statesR, chkR, finalR []byte
+	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+SELECT id, org_id, workflow_id, ontology, workflow_name, status, provider_mode, inputs, context_vars,
+       node_states, pending_approval_node_id, checkpoint_payload, final_output, error_message,
+       triggered_by, resumed_by, started_at, updated_at, finished_at
+FROM agent.workflow_run
+WHERE org_id = $1 AND id = $2`, orgID, id).Scan(
+			&r.ID, &r.OrgID, &r.WorkflowID, &r.Ontology, &r.WorkflowName, &r.Status, &r.ProviderMode,
+			&inputsR, &ctxR, &statesR, &r.PendingApprovalNodeID, &chkR, &finalR, &r.ErrorMessage,
+			&r.TriggeredBy, &r.ResumedBy, &r.StartedAt, &r.UpdatedAt, &r.FinishedAt)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrWorkflowNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	decodeWorkflowRunJSON(&r, inputsR, ctxR, statesR, chkR, finalR)
+	return &r, nil
+}
+
+func (s *PGWorkflowStore) ListWorkflowRuns(ctx context.Context, ontology, workflowID, status string, limit int) ([]WorkflowRun, error) {
+	orgID := tenant.OrgFrom(ctx)
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	out := []WorkflowRun{}
+	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+SELECT id, org_id, workflow_id, ontology, workflow_name, status, provider_mode, inputs, context_vars,
+       node_states, pending_approval_node_id, checkpoint_payload, final_output, error_message,
+       triggered_by, resumed_by, started_at, updated_at, finished_at
+FROM agent.workflow_run
+WHERE org_id = $1
+  AND ($2 = '' OR ontology = $2)
+  AND ($3 = '' OR workflow_id = $3)
+  AND ($4 = '' OR status = $4)
+ORDER BY started_at DESC
+LIMIT $5`, orgID, ontology, workflowID, status, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r WorkflowRun
+			var inputsR, ctxR, statesR, chkR, finalR []byte
+			if err := rows.Scan(&r.ID, &r.OrgID, &r.WorkflowID, &r.Ontology, &r.WorkflowName, &r.Status, &r.ProviderMode,
+				&inputsR, &ctxR, &statesR, &r.PendingApprovalNodeID, &chkR, &finalR, &r.ErrorMessage,
+				&r.TriggeredBy, &r.ResumedBy, &r.StartedAt, &r.UpdatedAt, &r.FinishedAt); err != nil {
+				return err
+			}
+			decodeWorkflowRunJSON(&r, inputsR, ctxR, statesR, chkR, finalR)
+			out = append(out, r)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+func decodeWorkflowRunJSON(r *WorkflowRun, inputsR, ctxR, statesR, chkR, finalR []byte) {
+	r.Inputs = map[string]any{}
+	r.ContextVars = map[string]any{}
+	r.NodeStates = map[string]WorkflowNodeState{}
+	_ = json.Unmarshal(inputsR, &r.Inputs)
+	_ = json.Unmarshal(ctxR, &r.ContextVars)
+	_ = json.Unmarshal(statesR, &r.NodeStates)
+	if len(chkR) > 0 && string(chkR) != "{}" {
+		_ = json.Unmarshal(chkR, &r.CheckpointPayload)
+	}
+	if len(finalR) > 0 && string(finalR) != "{}" {
+		_ = json.Unmarshal(finalR, &r.FinalOutput)
+	}
+}
+
+// MemoryWorkflowStore implements WorkflowStore in memory for unit tests.
+type MemoryWorkflowStore struct {
+	mu   sync.Mutex
+	defs map[string]WorkflowDef
+	runs map[string]WorkflowRun
+}
+
+func NewMemoryWorkflowStore() *MemoryWorkflowStore {
+	return &MemoryWorkflowStore{
+		defs: map[string]WorkflowDef{},
+		runs: map[string]WorkflowRun{},
+	}
+}
+
+func (m *MemoryWorkflowStore) ListWorkflowDefs(ctx context.Context, ontology string) ([]WorkflowDef, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	orgID := tenant.OrgFrom(ctx)
+	out := []WorkflowDef{}
+	for _, d := range m.defs {
+		if d.OrgID == orgID && (ontology == "" || d.Ontology == ontology) {
+			out = append(out, d)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
+	return out, nil
+}
+
+func (m *MemoryWorkflowStore) GetWorkflowDef(ctx context.Context, id string) (*WorkflowDef, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	orgID := tenant.OrgFrom(ctx)
+	for _, d := range m.defs {
+		if d.OrgID == orgID && (d.ID == id || d.APIName == id) {
+			cp := d
+			return &cp, nil
+		}
+	}
+	return nil, ErrWorkflowNotFound
+}
+
+func (m *MemoryWorkflowStore) UpsertWorkflowDef(ctx context.Context, def WorkflowDef) (*WorkflowDef, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	orgID := tenant.OrgFrom(ctx)
+	now := time.Now().UTC()
+	for id, existing := range m.defs {
+		if existing.OrgID == orgID && existing.Ontology == def.Ontology && existing.APIName == def.APIName {
+			def.ID = id
+			def.CreatedAt = existing.CreatedAt
+			break
+		}
+	}
+	if def.ID == "" {
+		def.ID = "wf_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+		def.CreatedAt = now
+	}
+	def.OrgID = orgID
+	def.UpdatedAt = now
+	if def.Status == "" {
+		def.Status = "ACTIVE"
+	}
+	m.defs[def.ID] = def
+	cp := def
+	return &cp, nil
+}
+
+func (m *MemoryWorkflowStore) DeleteWorkflowDef(ctx context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	orgID := tenant.OrgFrom(ctx)
+	for k, d := range m.defs {
+		if d.OrgID == orgID && (d.ID == id || d.APIName == id) {
+			delete(m.defs, k)
+			return nil
+		}
+	}
+	return ErrWorkflowNotFound
+}
+
+func (m *MemoryWorkflowStore) CreateWorkflowRun(ctx context.Context, run WorkflowRun) (*WorkflowRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	run.OrgID = tenant.OrgFrom(ctx)
+	m.runs[run.ID] = run
+	cp := run
+	return &cp, nil
+}
+
+func (m *MemoryWorkflowStore) UpdateWorkflowRun(ctx context.Context, run WorkflowRun) (*WorkflowRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	run.OrgID = tenant.OrgFrom(ctx)
+	run.UpdatedAt = time.Now().UTC()
+	m.runs[run.ID] = run
+	cp := run
+	return &cp, nil
+}
+
+func (m *MemoryWorkflowStore) GetWorkflowRun(ctx context.Context, id string) (*WorkflowRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	orgID := tenant.OrgFrom(ctx)
+	r, ok := m.runs[id]
+	if !ok || r.OrgID != orgID {
+		return nil, ErrWorkflowNotFound
+	}
+	cp := r
+	return &cp, nil
+}
+
+func (m *MemoryWorkflowStore) ListWorkflowRuns(ctx context.Context, ontology, workflowID, status string, limit int) ([]WorkflowRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	orgID := tenant.OrgFrom(ctx)
+	out := []WorkflowRun{}
+	for _, r := range m.runs {
+		if r.OrgID != orgID {
+			continue
+		}
+		if ontology != "" && r.Ontology != ontology {
+			continue
+		}
+		if workflowID != "" && r.WorkflowID != workflowID {
+			continue
+		}
+		if status != "" && r.Status != status {
+			continue
+		}
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.After(out[j].StartedAt) })
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}

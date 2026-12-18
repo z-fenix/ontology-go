@@ -1063,6 +1063,10 @@ export interface WorkshopWidgetSpec {
     | "map"
     | "action_panel"
     | "timeseries_chart"
+    | "kanban_board"
+    | "gantt_timeline"
+    | "editable_grid"
+    | "document_preview"
     | "custom"
     | string;
   title?: string;
@@ -1072,7 +1076,15 @@ export interface WorkshopWidgetSpec {
   inputVariable?: string;
   outputVariable?: string;
   columns?: string[];
+  editableColumns?: string[];
   filterFields?: string[];
+  groupByProperty?: string;
+  startProperty?: string;
+  endProperty?: string;
+  statusParam?: string;
+  objectParam?: string;
+  attachmentProperty?: string;
+  mediaSet?: string;
   metric?: WorkshopMetricConfigSpec;
   actionType?: string;
   paramBindings?: Record<string, string>;
@@ -1961,4 +1973,191 @@ export interface PipelinePreviewResult {
   watermarkBefore?: string;
   watermarkAfter?: string;
   durationMs: number;
+}
+
+// ---------- Visual Agent Workflow DAG Orchestrator ----------
+
+export type AgentWorkflowNodeKind =
+  | "START"
+  | "AGENT_STEP"
+  | "LOGIC_FN"
+  | "CONDITION"
+  | "PARALLEL"
+  | "HUMAN_APPROVAL"
+  | "ACTION_EXEC";
+
+export interface AgentWorkflowNodeConfig {
+  outputKey?: string;
+  promptTemplate?: string;
+  systemPrompt?: string;
+  model?: string;
+  simulateError?: boolean;
+  logicFunction?: string;
+  logicParams?: Record<string, unknown>;
+  expression?: string;
+  field?: string;
+  op?: string;
+  value?: string;
+  approvalPrompt?: string;
+  approverRole?: string;
+  actionType?: string;
+  actionParams?: Record<string, unknown>;
+  validateOnly?: boolean;
+}
+
+export interface AgentWorkflowNode {
+  id: string;
+  kind: AgentWorkflowNodeKind;
+  label: string;
+  position: { x: number; y: number };
+  config: AgentWorkflowNodeConfig;
+}
+
+export interface AgentWorkflowEdge {
+  id: string;
+  source: string;
+  target: string;
+  branch?: string;
+}
+
+export interface AgentWorkflowDef {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  apiName: string;
+  displayName: string;
+  description?: string;
+  nodes: AgentWorkflowNode[];
+  edges: AgentWorkflowEdge[];
+  defaultInputs?: Record<string, unknown>;
+  status?: "ACTIVE" | "PAUSED" | "DRAFT" | string;
+  createdBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface AgentWorkflowNodeState {
+  nodeId: string;
+  kind: AgentWorkflowNodeKind;
+  label: string;
+  status: "PENDING" | "RUNNING" | "WAITING_APPROVAL" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "REJECTED" | string;
+  attempts: number;
+  output?: unknown;
+  error?: string;
+  durationMs: number;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+export interface AgentWorkflowRun {
+  id: string;
+  orgId?: string;
+  workflowId: string;
+  ontology: string;
+  workflowName: string;
+  status: "RUNNING" | "WAITING_APPROVAL" | "SUCCEEDED" | "FAILED" | "CANCELLED" | string;
+  providerMode: string;
+  inputs: Record<string, unknown>;
+  contextVars: Record<string, unknown>;
+  nodeStates: Record<string, AgentWorkflowNodeState>;
+  pendingApprovalNodeId?: string;
+  checkpointPayload?: Record<string, unknown>;
+  finalOutput?: Record<string, unknown>;
+  errorMessage?: string;
+  triggeredBy?: string;
+  resumedBy?: string;
+  startedAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+}
+
+// ---------- Enterprise Compliance Governance (Compass / Checkpoints / JIT) ----------
+
+export interface CompassProjectMember {
+  principal: string;
+  role: "OWNER" | "EDITOR" | "VIEWER" | string;
+}
+
+export interface CompassProjectResource {
+  id: string;
+  orgId: string;
+  projectId: string;
+  resourceKind: "ONTOLOGY" | "PIPELINE" | "WORKSHOP_APP" | "AGENT_WORKFLOW" | "MEDIA_SET" | "QUIVER_ANALYSIS" | string;
+  ontology?: string;
+  resourceId: string;
+  displayName: string;
+  metadata?: Record<string, unknown>;
+  addedBy?: string;
+  createdAt: string;
+}
+
+export interface CompassProject {
+  id: string;
+  orgId: string;
+  slug: string;
+  displayName: string;
+  description?: string;
+  classification: "PUBLIC" | "INTERNAL" | "CONFIDENTIAL" | "RESTRICTED" | string;
+  markings: string[];
+  members: CompassProjectMember[];
+  resourceCount: number;
+  resources?: CompassProjectResource[];
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CheckpointPolicy {
+  id: string;
+  orgId: string;
+  apiName: string;
+  displayName: string;
+  scopeKind: "COMPLIANCE_EXPORT" | "ACTION_HIGH_RISK" | "SENSITIVE_READ" | "JIT_ELEVATION" | "SECRET_ACCESS" | string;
+  targetPattern: string;
+  minClearance?: string;
+  requireJustification: boolean;
+  minLength: number;
+  enabled: boolean;
+  updatedBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface CheckpointEvent {
+  id: string;
+  orgId: string;
+  policyId?: string;
+  scopeKind: string;
+  actor: string;
+  actorRoles: string[];
+  resourceType?: string;
+  resourceId?: string;
+  actionName?: string;
+  justification: string;
+  outcome: "ALLOWED" | "DENIED" | string;
+  metadata?: Record<string, unknown>;
+  prevHash: string;
+  entryHash: string;
+  recordedAt: string;
+}
+
+export interface JITElevation {
+  id: string;
+  orgId: string;
+  requesterId: string;
+  requesterName: string;
+  targetRoles: string[];
+  targetClearance?: string;
+  targetMarkings: string[];
+  durationMinutes: number;
+  justification: string;
+  status: "PENDING" | "ACTIVE" | "EXPIRED" | "REVOKED" | "REJECTED" | string;
+  approverId?: string;
+  decisionNote?: string;
+  activatedAt?: string;
+  expiresAt?: string;
+  revokedAt?: string;
+  remainingSeconds?: number;
+  createdAt: string;
+  updatedAt: string;
 }

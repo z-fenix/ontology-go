@@ -1,6 +1,7 @@
 import {
   Activity,
   BarChart3,
+  Compass,
   Database,
   ExternalLink,
   FileText,
@@ -44,6 +45,7 @@ export type ConsolePageKey =
   | "media-sets"
   | "vertex"
   | "agent-studio"
+  | "compliance-governance"
   | "iam-console"
   | "platform-monitor";
 
@@ -67,6 +69,7 @@ const NAV_ITEMS: NavMeta[] = [
   { key: "media-sets", domainKey: "groupModeling", labelKey: "nav.mediaSets", descKey: "nav.mediaSetsDesc", icon: <FileText size={16} /> },
   { key: "vertex", domainKey: "groupModeling", labelKey: "nav.graph", descKey: "nav.graphDesc", icon: <GitBranch size={16} /> },
   { key: "agent-studio", domainKey: "groupStudio", labelKey: "nav.agent", descKey: "nav.agentDesc", icon: <Sparkles size={16} /> },
+  { key: "compliance-governance", domainKey: "groupStudio", labelKey: "nav.compliance", descKey: "nav.complianceDesc", icon: <Compass size={16} /> },
   { key: "iam-console", domainKey: "groupStudio", labelKey: "nav.iam", descKey: "nav.iamDesc", icon: <ShieldCheck size={16} /> },
   { key: "platform-monitor", domainKey: "groupStudio", labelKey: "nav.monitor", descKey: "nav.monitorDesc", icon: <Activity size={16} /> },
 ];
