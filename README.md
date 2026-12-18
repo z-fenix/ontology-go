@@ -204,7 +204,7 @@ curl -s -X POST localhost:8081/api/v1/ontologies/mro/actions/groundAircraft/appl
 5. 动作权限：按调用者检查；Agent 按它代表的用户检查（Agent 能否使用该本体由令牌决定，见“认证”一节）；授权服务不可用时返回 503，失败关闭
 6. 逐条执行前置条件（CEL），返回每条的结果
 7. 仅校验模式到这里结束，不写任何数据
-8. 内置规则展开为编辑，或调用注册的 Go 函数（函数只能通过受权限约束的只读视图读数据，上限 10 万个对象）
+8. 内置规则展开为编辑，或调用 TypeScript、Python 运行时中的函数（函数只能通过受权限约束的只读视图读数据，上限 10 万个对象）
 9. 编辑后校验：属性存在、类型和约束、必填属性，单次最多编辑 1 万个对象
 10. 一个事务内写入：`action_run` + 对象编辑（带乐观锁）+ `object_edit`（含编辑前快照）+ outbox 事件 + 待执行的副作用记录
 11. 版本冲突时从第 4 步重读重试一次，仍冲突返回 409 `STALE_OBJECT`；并发请求用同一个 key 时，靠数据库唯一索引保证只提交一次，其余请求返回赢家的结果
@@ -213,7 +213,6 @@ curl -s -X POST localhost:8081/api/v1/ontologies/mro/actions/groundAircraft/appl
 
 新增文件：
 - `internal/action/`：`engine.go`、`params.go`、`values.go`、`rules.go`、`function.go`、`pgcommit.go`、`handler.go`、`types.go`
-- `internal/action/functions/ground_aircraft.go`：示例 Go 函数（停场 + 提升该机未关闭工单优先级 + 新建检查工单），示例 YAML 已改为 `runtime: go`
 - `internal/authz/`：OpenFGA HTTP Check 客户端，以及仅供开发用的 `AllowAll`
 - `cmd/action-service/`：服务入口；监听 `oms_version` 通知刷新本地缓存
 
@@ -221,7 +220,6 @@ curl -s -X POST localhost:8081/api/v1/ontologies/mro/actions/groundAircraft/appl
 - 带 WRITEBACK webhook 的动作（例如示例里的 `assignWorkOrder`）目前直接返回 501 `WRITEBACK_NOT_SUPPORTED`，不会提交任何数据。
 - 副作用（通知、SIDE_EFFECT webhook）只记录为 PENDING，还没有执行它们的 worker。
 - 身份目前从 `X-Actor` 等请求头读取，仅限开发；正式环境必须换成 OIDC JWT 校验。
-- TypeScript / Python 函数运行时未实现，只支持 `runtime: go`。
 - 返回结果还没有做属性脱敏（Spec §8.2）。
 
 ## S3：Temporal 工作流 + Webhook 写回 + 补偿 + 副作用执行
@@ -249,6 +247,7 @@ make run-oms && make run-action   # action-service --role=all：HTTP + Temporal 
 
 Webhook 执行器（`internal/webhook`）：
 - 出站默认拒绝。Webhook（含 OAuth2 取令牌）、写回、REST 连接器和模型调用只能访问两类主机：运维配置的 `ONTO_WEBHOOK_ALLOWED_HOSTS`（支持 `*.internal` 后缀通配和 `host:port`）、`ONTO_SOURCE_<连接器>_URL`、模型服务地址，以及控制台“出站域名白名单”里的主机。
+- 虚拟表和 PostgreSQL 时序的数据库连接遵守同一规则：`ONTO_SOURCE_<连接器>_DSN`（query-service 也要配置）由运维指定，直接放行；本体 `dsnRef` 指向的主机必须在出站白名单里，且不能是平台数据库。没有可用地址时返回 503 `VIRTUAL_CONNECTOR_UNAVAILABLE`，不会改读平台数据库。
 - 建立连接时再检查实际解析到的 IP：云元数据和链路本地地址始终拒绝；内网地址只对明确列出的主机放行，控制台打开“拦截私网”后一律拒绝。经 `HTTPS_PROXY` 出站时由代理解析域名，只检查主机名。Webhook 还拒绝重定向，防止 SSRF。
 - 认证方式：bearer、basic、oauth2_client_credentials（token 会缓存）。密钥目前只支持 `env://NAME`，`vault://` 会明确报错。
 - 审计记录里只保存密钥引用，不保存密钥本身。
@@ -327,12 +326,15 @@ OMS 和 Action Service 现在都通过 `internal/auth` 认证调用方，只依�
 | `ONTO_OIDC_ISSUER` / `ONTO_OIDC_AUDIENCE` | 两个服务 | 生产环境必填；audience 可以用逗号分隔多个 |
 | `ONTO_OIDC_GROUPS_CLAIM` / `ONTO_OIDC_KIND_CLAIM` | 两个服务 | 默认 `groups` / `actor_kind` |
 | `ONTO_AUTH_DEV_HEADERS=true` | 两个服务 | 开发模式：信任 `X-Actor` 等请求头，`make run-oms` / `run-action` 已默认开启 |
-| `ONTO_OMS_OWNER_GROUPS` | OMS | 能发布和激活版本的组；为空时只有 `sys_admin`、`platform_admin` 能发布 |
+| `ONTO_OMS_OWNER_GROUPS` | OMS | 本体管理员组：发布和激活版本，管理项目、管道、写回、健康告警和凭据，并可查看隔离行与死信；为空时只有 `sys_admin`、`platform_admin` |
+| `ONTO_IAM_TRUSTED_PROXIES` | IAM | 可信反向代理的地址或 CIDR，逗号分隔。只采信这些代理写入的 `X-Forwarded-For`；默认为空，审计日志记录直接连接方的地址 |
 | `ONTO_OMS_TOKEN` / `ONTO_OMS_ACTOR` | Action Service | 读取 OMS 元数据时用的服务 token，或开发模式下的身份 |
 
 OMS 的所有 `/api/v1` 接口都要求登录，未登录返回 401；发布和激活版本还要求属于 owner 组，否则返回 403。`ontoctl publish` 已经会把 `ONTO_TOKEN` 作为 Bearer token 发送。
 
 **属性脱敏**（`internal/authz/redact.go`）：`ParseClearances("grp-finance=CONFIDENTIAL,...")` 把用户组映射到可读的最高敏感级别，所有已登录用户默认都能读 INTERNAL；`Redact` 把超过该级别的属性置为 null，并返回被隐藏的属性名列表（对外以 `__redacted` 字段返回）。Action Service 的返回结果目前只包含对象引用、不含属性值，所以还没有地方用到脱敏；后续的对象查询接口会接入。
+
+从旧版本升级前先看[升级说明](docs/upgrading.md)。
 
 **升级注意：** 在部署时设置 `ONTO_OIDC_*` 或 `ONTO_AUTH_DEV_HEADERS=true` 之前，两个服务都会拒绝启动。这是有意的：不允许在没有认证配置的情况下误上线。
 
@@ -351,7 +353,7 @@ make run-indexer            # 同步一轮，输出 JSON 统计
 | 策略 | 合并规则 |
 |---|---|
 | `APPLY_USER_EDITS`（默认） | 用户改过的属性一直保留用户的值，源数据只更新其余属性 |
-| `MOST_RECENT_VALUE` | 源数据行比对象最后一次编辑新时，覆盖所有属性（包括用户改过的），这些属性不再算“已编辑”；否则同上 |
+| `MOST_RECENT_VALUE` | 逐个属性比较：源数据行比该属性最后一次编辑新时用源数据的值，该属性不再算“已编辑”；否则同上 |
 
 两种策略共同的规则：
 - 用户通过 Action 删除的对象不会因为源数据还在而复活；源系统删除的对象软删除，源数据行重新出现时恢复。
@@ -362,14 +364,13 @@ make run-indexer            # 同步一轮，输出 JSON 统计
 - **增量**：对象类型配了 `timestampColumn` 时，按 (时间戳, 主键) 游标分页读取变化的行。游标和数据在同一个事务里提交，进程中途崩溃也不会丢数据或重复写。
 - **全量快照**：没有时间戳列的类型每轮都做全量；有时间戳列的类型每 `ONTO_INDEXER_FULL_INTERVAL`（默认 1 小时）做一次，用来发现源系统里被硬删除的行。整次快照在一个事务里提交。
 - **防误删保护**：全量快照要删除超过一半的对象（至少 10 个时才检查）会被拒绝，避免源查询出错时清空数据；确认源数据没问题后用 `--force` 执行。
-- **多对多关系**：每轮全量同步关联表。用户通过 Action 建立或解除的关系不会被源数据覆盖。
-- **Debezium**：`ParseDebezium` + `Indexer.ApplyEvent` 已经能处理 Debezium 的 JSON 变更事件（新增、更新、删除、快照读取），走同一套合并逻辑。还缺 Kafka 消费者——为了不改动 `go.sum` 没有引入 Kafka 客户端，需要时在有 Go 环境的机器上加依赖即可接入。
+- **多对多关系**：每轮全量同步关联表。用户通过 Action 建立或解除的关系不会被源数据覆盖。`joinTable.columnMapping` 列出的边属性一起同步，Action 改过的边属性保留修改值；没有列出的边属性不同步。每对链接在关联表里应只有一行。
+- **Debezium**：Kafka 连接器读取 Debezium 的 JSON 变更事件（新增、更新、删除、快照读取），走同一套合并逻辑。位点与数据在同一事务提交，只越过已读到的记录，或代理确认为空的区间；未结束的事务要等它提交后才读。
 
 配置：`ONTO_DB_DSN`（对象库）、`ONTO_SOURCE_<CONNECTOR>_DSN`（每个 connector 一个源库，如 `ONTO_SOURCE_MRO_DB_DSN`）、`ONTO_OMS_URL` / `ONTO_OMS_TOKEN`、`ONTO_INDEXER_INTERVAL`（默认 30s）、`ONTO_INDEXER_FULL_INTERVAL`（默认 1h）。
 
 限制：
-- 源库目前只支持 PostgreSQL。
-- `MOST_RECENT_VALUE` 按“对象最后一次编辑时间”比较，不是按单个属性的编辑时间。
+- 源可以是 PostgreSQL、MySQL、S3 上的 Parquet 文件和 Kafka（Debezium）。
 - 派生属性（如向量 embedding）不从源读取，也还没有生成。
 - 同步不检查必填属性：源数据缺必填值时照样写入。
 
@@ -404,13 +405,18 @@ curl -s -X POST localhost:8082/api/v1/ontologies/mro/objects/WorkOrder/search \
 - 超出调用方级别的属性返回 null，并列在 `__redacted` 里（`ONTO_CLEARANCE_GROUPS=组=级别,...`，所有登录用户默认能看 INTERNAL）。这样验收用例 E16 有了落脚点。
 - 不允许用超出级别的属性做过滤、排序或聚合，返回 403 `FIELD_NOT_PERMITTED`，否则可以通过“哪些对象匹配”推断出被隐藏的值。
 
+**实时订阅**：`POST /objectSets/watch` 每隔几秒复核调用者的权限。令牌过期或被吊销时发送 `closed` 事件并断开，客户端应换新令牌并带 `Last-Event-ID` 重连。
+
+**时序**：聚合对整个时间范围计算（PostgreSQL 数据源需要 14 及以上版本）；结果超过上限（默认 500，最多 5000）时保留最新的点，并返回 `truncated: true`。
+
+**虚拟表**：可以沿关系在虚拟表对象与本地对象之间导航。涉及虚拟表的关系过滤、派生属性、接口查询和对象集返回 501 `VIRTUAL_TABLE_UNSUPPORTED`。
+
 **分页**：分页令牌记录扫描位置，并绑定查询条件和 ontology 版本，换了条件或版本后旧令牌返回 400。被权限过滤掉的对象不会让后续页错位；一次请求最多扫描 1 万个候选对象，超过时返回已找到的结果和继续扫描的令牌。
 
 **限制：**
 - 权限过滤是“先查再逐个检查”，受保护的对象类型数据量很大、而调用方能看到的很少时会比较慢；下一步用 OpenFGA 的 ListObjects 或预先计算的可见范围下推到 SQL。
 - 受保护的对象类型做聚合时，最多只统计 1 万个匹配对象，超出返回 422。
 - 只按偏移量分页，翻页过程中数据有增删时可能重复或漏掉个别对象。
-- 还没有全文检索和向量语义检索（要等 OpenSearch）。
 
 ## CEL 多跳关系访问（AT011）
 
@@ -434,6 +440,7 @@ rules:
 - `authz.derived_tuple` 记录“由对象数据推导出的元组”，属性改变或对象删除时只删除这些元组，手工授予或其他系统维护的元组不受影响。
 - **增量**：读取 Action Service 写入的 `ObjectEdited` outbox 事件，处理到哪里记录在 `authz.sync_cursor`；失败时游标不前进，下一轮重试。
 - **全量**：定期（默认 10 分钟）或 `fga-sync --once` 全量对账；Indexer 写入的源数据变更没有 outbox 事件，靠全量对账覆盖。
+- **对象名**：默认组织是 `类型:主键`，其他组织是 `类型:org~<组织>~<主键>`，所以不同组织的同名主键不会共享授权。`base:`、`group:`、`user:`、`kb_space:` 由各组织共用。fga-sync 目前只为默认组织推导元组，其他组织要自己写入。
 - 先写 OpenFGA 再更新记录表，写入和删除都按幂等方式提交（`on_duplicate`/`on_missing: ignore`），中途崩溃下一轮会修复；单次请求按 OpenFGA 默认上限 100 条分批。
 
 配置：`ONTO_DB_DSN`、`ONTO_FGA_URL`、`ONTO_FGA_STORE_ID`、`ONTO_FGA_MODEL_ID`、`ONTO_OMS_URL`/`ONTO_OMS_TOKEN`、`ONTO_FGA_SYNC_INTERVAL`（5s）、`ONTO_FGA_FULL_INTERVAL`（10m）。迁移 000004 新建 `authz` schema。
@@ -672,11 +679,18 @@ webhook 的 `secretRef` 现在支持 `vault://<路径>[#<字段>]`，从 Vault K
 
 | 环境变量 | 说明 |
 |---|---|
-| `ONTO_SEARCH_URL`（indexer、query-service） | OpenSearch 地址；不设就不建索引，`/search/*` 返回 501 |
+| `ONTO_SEARCH_URL`（indexer、query-service） | OpenSearch 地址；不设时由 PostgreSQL 内置索引应答，见下文 |
 | `ONTO_SEARCH_USERNAME` / `ONTO_SEARCH_PASSWORD` | 可选 HTTP Basic 认证 |
 | `ONTO_SEARCH_INSECURE_SKIP_VERIFY` | 跳过证书校验，仅用于自签名证书的开发环境 |
-| `ONTO_EMBEDDER_URL`（indexer、query-service） | OpenAI 兼容的 `/v1/embeddings` 地址；不设就不生成向量，语义检索返回 501 |
+| `ONTO_EMBEDDER_URL`（indexer、query-service） | OpenAI 兼容的 `/v1/embeddings` 地址；不设时索引器不向 OpenSearch 写向量 |
 | `ONTO_EMBEDDER_API_KEY` / `ONTO_EMBEDDER_MODEL` / `ONTO_EMBEDDER_DIMENSIONS` | 维度必须和每个被索引的 `vector(N)` 属性的 N 一致，不一致在建索引时就会报错，不是等写入才发现 |
+
+### 没有 OpenSearch 时
+由 PostgreSQL 内置索引（pgvector）应答，过滤条件、权限和脱敏规则相同。
+
+- 首次检索某个类型时，在后台为它的全部对象建索引，之后按变更日志增量更新，每小时全量核对一次。检索最多等 2 秒，索引还没建完时结果带 `indexIncomplete: true`。
+- **费用**：首次语义或混合检索会为该类型的全部对象调用向量服务；之后只有文本变了的对象才重新计算。
+- 在场景内检索时按场景外的文本匹配，所以搜不到场景里新建的对象。
 
 本地起一个不校验安全插件的单机 OpenSearch：`make search-up`（`docker compose --profile search up -d`，端口 9200）。
 
@@ -685,12 +699,6 @@ webhook 的 `secretRef` 现在支持 `vault://<路径>[#<字段>]`，从 Vault K
 
 ### 客户端实现方式
 `internal/search` 用标准库 `net/http` 直接拼 OpenSearch 的 REST API（建索引、`_bulk`、`_search`），没有用 `opensearch-go` 这个官方 SDK——原因和本项目其它地方（OpenFGA、Vault 客户端）一样：这几个接口的 REST 形状比某个版本的类型化 SDK 更容易在不实际运行的情况下核对清楚。
-
-### 没有做的部分
-- 没有做增量重建映射：一个类型第一次建了索引之后改 `search.textFields`/`analyzer`，不会自动更新已存在的索引，需要手工删掉重建。
-- TypeScript / Python / Java SDK 生成器没有加 `textSearch`/`semanticSearch` 方法。
-- GraphQL 网关没有暴露这两个检索接口。
-- 没有做批量/混合检索（全文 + 向量一次查询、RRF 融合排序之类）。
 
 ## 配置文件
 
@@ -703,7 +711,7 @@ webhook 的 `secretRef` 现在支持 `vault://<路径>[#<字段>]`，从 Vault K
   - `vault.*` → `VAULT_*`；`sources.<连接器>.dsn` → `ONTO_SOURCE_<连接器>_DSN`；`env.<名称>` 原样设置任意变量。
   - 空值和 null 不设置变量。
 - **拼写检查**：文件里的键映射到没有任何服务读取的 `ONTO_*` 变量时，启动日志会给出警告。
-- 服务名：`oms`、`action-service`、`query-service`、`indexer`、`mcp-server`、`fga-sync`。
+- 服务名：`oms`、`action-service`、`query-service`、`indexer`、`mcp-server`、`fga-sync`、`automate-service`。
 - 密码、令牌等密钥放环境变量（Kubernetes Secret），不要写进文件。
 
 ## 可观测性
@@ -746,6 +754,8 @@ webhook 的 `secretRef` 现在支持 `vault://<路径>[#<字段>]`，从 Vault K
   - 共享配置文件放在 ConfigMap 里，集群内的服务地址自动填好；密钥通过 `secrets.existingSecret` 引用，必填 `ONTO_DB_DSN`、`ONTO_IAM_MASTER_KEY`、`ONTO_IAM_SERVICE_TOKEN`（至少 32 个随机字符），首次安装再加 `ONTO_IAM_BOOTSTRAP_ADMIN` 和 `ONTO_IAM_BOOTSTRAP_ADMIN_PASSWORD`。
   - `security.iamPublicUrl` 填浏览器能访问的 IAM https 地址；`security.ontologyOwnerGroups` 决定谁能发布本体。
   - 严格行级隔离（`security.strictRls`）默认开启。迁移会把 `onto_tenant_rls` 授予执行迁移的数据库角色；服务若用另一个角色登录，需由 DBA 执行一次 `GRANT onto_tenant_rls TO <服务角色>;`，否则服务拒绝启动并打印该语句。
+  - 每个组件只得到 `components.<name>.secretKeys` 列出的密钥。连接器地址（`ONTO_SOURCE_<CONNECTOR>_DSN`）和 `env://` 引用的变量要加到对应组件的 `extraSecretKeys`；Secret 里没有的键会被忽略。
+  - `security.trustedProxies` 填 Ingress 和前端 Pod 的网段，否则审计日志记录的是代理的地址。
   - 迁移作为 Helm hook Job 在安装和升级前执行。
   - 还包括 HPA、PodDisruptionBudget、可选的 ServiceMonitor、可选的函数运行时、探针。
   - `networkPolicy.enabled=true` 时，`action-api` 的函数读回调端口（`ONTO_FUNCTION_CALLBACK_ADDR`，默认 8091）只放行函数运行时 Pod，函数运行时只放行 `action-api`。
@@ -918,14 +928,24 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 ### SARIF（GitHub code scanning）
 `ontoctl validate <dir> --format sarif` 输出 SARIF 2.1.0：每个规则码一条规则（说明来自规则码表），每条诊断一个结果，位置是文件和行列。CI 用 `github/codeql-action/upload-sarif@v4` 上传示例本体的结果（`security-events: write`，上传失败不影响构建；需要公开仓库或开通 GitHub Advanced Security）。本地生成：`make sarif-example`。路径按命令行给的目录写，所以要在仓库根目录用相对路径运行。
 
+## 管道运行（Pipeline Builder）
+
+控制台里保存的管道把一条 SQL 的结果写成对象，可以手动运行，也可以定时运行。
+
+- **写入方式**：输出节点的 `writeMode` 为 `UPSERT`（默认）或 `APPEND_ONLY`。`APPEND_ONLY` 只新建对象，已有的对象（包括已删除的）保持不变。
+- **定时**：`scheduleCron` 是 5 段 cron（UTC），由 automate-service 执行，只对状态为 `ACTIVE` 的管道生效。多副本下每个时刻只执行一次；错过多次只补跑一次，最多补一小时。
+- **水位与隔离**：一次运行处理水位之后的全部行，没有行数上限；数据、隔离行与水位在同一事务提交。`FAIL` 规则拦截时不写入任何对象，水位不动。被隔离的行计入水位，修正后从隔离区重放。没有主键的行也会被隔离。
+- **限制**：管道应写入没有配置数据源的对象类型，否则索引器的全量同步会把它写入的对象当作源里已删除。水位只认更大的值。源表里后来写入、水位值与已保存的值相同的行不会被读到，水位列应选用严格递增的列。运行时间长的管道会推迟自动化与回写，直到它的事务结束。
+
 ## 自动化规则（automate-service）
 
-`cmd/automate-service` 执行本体里的 `automationType`：事件触发的规则消费统一的 `edits.outbox`（同时覆盖 Action 提交与 Indexer / Debezium 源数据变更），定时触发的规则按 5 段 cron 每分钟检查一次（`automate.schedule_tick` 的唯一约束保证同一时刻只执行一次，多实例也一样）。触发后以 SERVICE 身份调用目标动作，每次执行记一行 `automate.run`。
+`cmd/automate-service` 执行本体里的 `automationType`：事件触发的规则消费统一的 `edits.outbox`（同时覆盖 Action 提交与 Indexer / Debezium 源数据变更），定时触发的规则按 5 段 cron 每分钟检查一次（`automate.schedule_tick` 的唯一约束保证同一时刻只执行一次，多实例也一样），阈值与时序触发的规则按固定间隔评估。触发后以 SERVICE 身份调用目标动作，每次执行记一行 `automate.run`。
 
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
 | `ONTO_AUTOMATE_POLL_INTERVAL` | `2s` | outbox 追平后的轮询间隔 |
-| `ONTO_AUTOMATE_SCHEDULE_TICK` | `1m` | 定时规则的检查间隔 |
+| `ONTO_AUTOMATE_SCHEDULE_TICK` | `1m` | 定时规则与管道定时的检查间隔 |
+| `ONTO_AUTOMATE_WATCH_INTERVAL` | `1m` | 阈值与时序触发器的评估间隔；触发器自己的 `pollIntervalSeconds` 优先 |
 | `ONTO_WRITEBACK_INTERVAL` | `2s` | 把对象变更投递到回写目标的间隔，见下文“回写目标” |
 | `ONTO_AUTOMATE_PARTITIONS` | `16` | 虚拟分区数（按 `aggregate:aggregate_id` 哈希，跨副本租约认领） |
 | `ONTO_AUTOMATE_MAX_DEPTH` | `5` | 因果链最大递归深度，超限记 `FAILED`（`CYCLE_LIMIT_EXCEEDED`） |
@@ -934,6 +954,10 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 
 - **风暴抑制与边沿触发**：`trigger.event` 支持 `sources: [ACTION, DATASOURCE]` 过滤来源，以及 `includeInitialSync`（默认 `false`，跳过新对象类型首次全量同步）。`condition` CEL 环境提供 `object`、`previous`、`changedFields`、`source` 与 `changed("field")` 宏（如 `changed("status") && previous.status == "ACTIVE" && object.status == "GROUNDED"`）。
 - **多副本与防死循环**：事件轮询基于 `automate.partition_cursor` 分区租约，支持多副本水平扩展且严格保持单对象事件顺序；通过 `X-Onto-Causal-Depth` 追踪自动化级联深度，达到 `ONTO_AUTOMATE_MAX_DEPTH` 自动熔断。
+- **阈值与时序触发器**：条件从不成立变为成立时触发一次，持续成立期间不重复触发；重启或多副本不会重复或丢失。首次评估只记录现状，不触发。阈值规则的参数引用 `{{pk}}` 或 `{{object.*}}` 时，对集合内每个对象各执行一次，否则只执行一次。时序规则可用 `{{metricValue}}`；`cooldownMinutes` 内再次成立时，等冷却结束后仍成立才触发。时序规则只能读取 HTTP 连接器，主机要在出站白名单或 `ONTO_WEBHOOK_ALLOWED_HOSTS` 里。每次评估会读取该类型的全部对象，对象很多时应调大间隔。
+- **故障与重试**：授权服务、本体服务或数据库不可用时，事件留在原位，恢复后继续，同一事件对同一规则只执行一次。动作本身失败则记为 `FAILED` 并进入死信队列。
+- **审批**：自动化不能调用需要审批的动作，执行会记为 `FAILED`。
+- **多组织**：对每个启用的组织分别运行自动化、管道定时和回写，范围是 `ONTO_ONTOLOGIES` 中该组织自有或共享的本体。非默认组织要求 `ONTO_OMS_TOKEN` 的身份是平台管理员。新增或停用组织约 30 秒内生效。
 - **写回动作**：设置 `ONTO_TEMPORAL_HOSTPORT` 后，写回动作的工作流投递到和 action-service 相同的任务队列，由 action-service 的 worker 执行，所以 worker 必须在运行。自动化服务最多等 `ONTO_AUTOMATE_SYNC_WAIT`，写回还没结束就把这次执行记为 `PENDING`，最终结果看 `edits.action_run`。不设 `ONTO_TEMPORAL_HOSTPORT` 时，写回动作的执行记为 `FAILED`。本地用 `make run-automate`，需要先 `make run-action`。
 
 ## 回写目标（writebackSinks）
@@ -945,6 +969,14 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 - **地址**：数据库和 Kafka 用 `ONTO_SOURCE_<连接器>_DSN`，OMS（手动触发、重放）和 automate-service 都要配置。没有配置时用连接器的 `dsnRef`，这时目标主机还要在出站白名单里。webhook 的主机始终要在白名单里，URL 不能带模板。
 - **不能写平台数据库**：目标库里有平台自己的表时拒绝投递。
 - **出错时**：目标不可用（没有配置、连不上、没有权限、表或唯一键不存在、白名单拒绝）时该目标暂停，原因显示在控制台，每 30 秒重试，恢复后从原位置继续，不丢变更。目标拒绝单条变更（例如违反约束、HTTP 4xx）时，这一条进入死信队列，其他变更照常发送；重放时发送对象的当前状态。
+
+## AI 模型、提示词与向量
+
+- **默认用真实模型**：智能体会话、AI 函数、工作流、评测和文档抽取默认调用已配置的模型；没有配置密钥时返回 503。`replay`（固定样例）和脚本化模型只在明确选择时使用。没有指定 Claude 模型时用 `claude-sonnet-5-5`，可用 `ONTO_ANTHROPIC_MODEL` 修改。
+- **提示词版本**：控制台里“激活”的版本对所有真实模型调用生效，“停用”后恢复使用本体 YAML 中的提示词。调用时也可以用 `promptVersion` 指定版本，`declared` 表示 YAML 中的提示词。只有智能体管理员能修改、激活和停用。
+- **扫描件**：没有文字的 PDF 页面和图片会把原文件发给视觉模型。原文件没有保存时返回 422 `DOCUMENT_CONTENT_MISSING`，需要重新上传。
+- **向量**：文档和智能体记忆默认用 `ONTO_EMBEDDING_URL` 指定的向量服务，query-service 和 agent-service 都要配置。`deterministic`（哈希算法）只用于离线测试，要明确选择。两种方式生成的向量不会互相比较，另一种方式生成的内容只能按关键词搜到。
+- **获批后执行**：动作获批后始终以申请人的身份和当前权限执行，由内置 IAM 签发 5 分钟有效的令牌。使用外部身份提供方时，需要申请人回来点“执行”。
 
 ## 数据漏斗闭环、混合检索与多端 SDK 对齐
 
@@ -964,7 +996,7 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 ## Copy-on-Write 推演沙箱、只读 FunctionType、多模态属性与纯 Go 连接器
 
 - **Copy-on-Write `Scenarios` 数据推演沙箱（迁移 `000013`）**：新增 `/api/v1/ontologies/{ont}/scenarios`（`POST` 创建、`GET` 列表/详情、`POST /{id}/propose`、`POST /{id}/commit`、`POST /{id}/upgrade`、`POST /{id}/discard`）与 `X-Onto-Scenario` 请求头。沙箱内执行 Action 拦截全部外部 `WRITEBACK` 与 `SIDE_EFFECT` 副作用，仅写入 `edits.scenario_object_overlay`、`edits.scenario_link_overlay` 与 `edits.scenario_action`；读侧在 SQL 编译期通过 `UNION ALL` Overlay 零拷贝融合基线与沙箱增量，OpenSearch 全文/语义/混合检索自动剔除沙箱已删或失配对象并补齐脏对象匹配；`Commit` 严格校验基线 `_version` 乐观锁（冲突报 `409 STALE_OBJECT`）；当激活本体版本发生变更时默认阻断（非破坏性变更报 `409 SCENARIO_VERSION_CHANGED`，破坏性变更报 `409 SCENARIO_SCHEMA_OUTDATED`），必须由人工在 API / `web/console`（或经 MCP `scenario_upgrade` Elicitation 确认）显式调用 `POST /scenarios/{id}/upgrade` 确认适配至新版本后方可继续，通过后在 Temporal 工作流中按序重放多步写回（失败逆向补偿）并原子提交至主库。
-- **只读计算函数（`FunctionType`）与受控 Webhook / 内部 OSDK 代理**：新增顶层 `functionTypes` 元模型（规则 `FT001`–`FT005`，支持标量、`struct`、`geopoint`、`array`、`objectRef<T|@Iface>`、`objectRefList`、`objectSet` 入参与强类型返回）及 `POST /api/v1/ontologies/{ont}/functions/{function}/execute`。Go、TypeScript（`registerQuery`）与 Python（`@query_function`）运行时通过单次回调令牌访问宿主声明式 Webhook 代理（未在 `webhooks:` 白名单声明一律返回 `403 WEBHOOK_NOT_DECLARED`）以及绑定当前调用者身份与 `X-Onto-Scenario` 的内部只读 OSDK 代理。
+- **只读计算函数（`FunctionType`）与受控 Webhook / 内部 OSDK 代理**：新增顶层 `functionTypes` 元模型（规则 `FT001`–`FT005`，支持标量、`struct`、`geopoint`、`array`、`objectRef<T|@Iface>`、`objectRefList`、`objectSet` 入参与强类型返回）及 `POST /api/v1/ontologies/{ont}/functions/{function}/execute`。TypeScript（`registerQuery`）与 Python（`@query_function`）运行时通过单次回调令牌访问宿主声明式 Webhook 代理（未在 `webhooks:` 白名单声明一律返回 `403 WEBHOOK_NOT_DECLARED`）以及绑定当前调用者身份与 `X-Onto-Scenario` 的内部只读 OSDK 代理。
 - **两阶段 S3 附件（`attachment`）与文本抽取向量化**：新增 `POST /attachments/upload`（`staging/{uploader}/{id}` 暂存与 24h 孤儿自动清扫）、`GET /attachments/{id}` 与 `GET /attachments/{id}/download`；Action 提交引用后原子绑定至 `(object_type, pk, property)`，预签名下载 URL 严格受父对象 OpenFGA `viewer` 与属性敏感度脱敏双重门禁保护。`OT008` 扩展支持 `vector(N)` 从 `attachment` 派生（内置纯文本抽取，可选 `ONTO_TEXT_EXTRACTOR_URL` 对接 PDF/OCR）。
 - **强类型 `struct` 与原生 PostGIS `geopoint`（迁移 `000014`）**：`struct` 支持最多 3 层强类型 `fields` 嵌套 schema 校验（`OT020`）以及 `where` / `orderBy` / `groupBy` 点号路径下推；开发与 CI 数据库统一为 `postgis/postgis:19-3.7`，`geopoint` 列采用原生 PostGIS `GEOGRAPHY(Point, 4326)` 存储并自动创建 GiST 空间索引，支持 `ST_DWithin`（`withinDistance`）、`ST_MakeEnvelope` + `ST_Intersects`（`withinBoundingBox`）及 OpenSearch `geo_distance` / `geo_bounding_box`。
 - **成熟纯 Go 生态数据源连接器与 S3 客户端**：`attachment` 与 S3 Parquet 连接器基于官方 `aws-sdk-go-v2/service/s3`（含 SigV4 预签名上传/下载与分页列举）；`indexer` 集成纯 Go 零 CGO 的 **Kafka / Redpanda Debezium CDC 消费者**（`twmb/franz-go` `kgo`/`kadm`，`READ_COMMITTED` 隔离级别与 `indexer.kafka_offset` 原子位点）、**MySQL 连接器**（`go-sql-driver/mysql` + `database/sql` 连接池）与 **S3 Apache Parquet 批同步连接器**（`parquet-go/parquet-go`）。
