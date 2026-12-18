@@ -70,6 +70,7 @@ type Caller struct {
 	ID            string
 	OrgID         string
 	Kind          string
+	OnBehalfOf    string // for agents: the user the agent acts for
 	Groups        []string
 	Roles         []string
 	Clearance     string
@@ -104,6 +105,9 @@ func (c Caller) Headers(scenarioID string) http.Header {
 		h.Set("X-Actor-Kind", c.Kind)
 	} else {
 		h.Set("X-Actor-Kind", "USER")
+	}
+	if c.OnBehalfOf != "" {
+		h.Set("X-On-Behalf-Of", c.OnBehalfOf)
 	}
 	if len(c.Groups) > 0 {
 		h.Set("X-Actor-Groups", joinComma(c.Groups))

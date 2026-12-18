@@ -35,6 +35,8 @@ type RuntimeConfig struct {
 	CompactionBudget  int64
 	HTTPClient        *http.Client
 	AllowDevWorkspace bool
+	// AdminGroups may manage quotas and prompts and edit assets created by others.
+	AdminGroups []string
 }
 
 // Runtime orchestrates persistent multi-turn agent sessions, parallel read-only tool batches,
@@ -56,6 +58,7 @@ type Runtime struct {
 	Config         RuntimeConfig
 
 	mu      sync.Mutex
+	paused  map[string]Caller // see keepCaller
 	cancels map[string]context.CancelFunc
 	subs    map[string]map[chan StreamEvent]struct{}
 }
@@ -269,11 +272,8 @@ func (rt *Runtime) SendMessage(ctx context.Context, caller Caller, sessionID, te
 	if err != nil {
 		return nil, err
 	}
-	if sess.ActorID != caller.ID && !caller.HasGroup("auditors") && !caller.HasGroup("approvers") {
-		return nil, fmt.Errorf("FORBIDDEN: session belongs to %s", sess.ActorID)
-	}
-	if !authz.SatisfiesMarkings(caller.Markings, sess.Markings) {
-		return nil, fmt.Errorf("FORBIDDEN: session requires CBAC markings %v", authz.MissingMarkings(caller.Markings, sess.Markings))
+	if err := rt.ownSession(caller, sess); err != nil {
+		return nil, err
 	}
 	if modeOverride != "" {
 		sess.PermissionMode = modeOverride
@@ -328,6 +328,7 @@ func (rt *Runtime) AbortSession(ctx context.Context, sessionID string) error {
 	rt.mu.Lock()
 	cancel := rt.cancels[sessionID]
 	delete(rt.cancels, sessionID)
+	delete(rt.paused, sessionID)
 	rt.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -900,7 +901,7 @@ func (rt *Runtime) pauseForApproval(ctx context.Context, sess *Session, turnID s
 		CallID:               call.ToolUseID,
 		Ontology:             sess.Ontology,
 		TaskID:               sess.TaskID,
-		RequesterID:          caller.ID,
+		RequesterID:          caller.person(),
 		RequiredApproverRole: reqRole,
 		Kind:                 kind,
 		Title:                title,
@@ -909,6 +910,7 @@ func (rt *Runtime) pauseForApproval(ctx context.Context, sess *Session, turnID s
 		Diff:                 diff,
 		Status:               ApprovalPending,
 	}
+	rt.keepCaller(sess.SessionID, caller)
 	_ = rt.Store.CreateApproval(ctx, app)
 	_ = rt.Store.SaveToolCall(ctx, &ToolCallRecord{
 		CallID: call.ToolUseID, SessionID: sess.SessionID, TurnID: turnID,
@@ -924,7 +926,8 @@ func (rt *Runtime) pauseForApproval(ctx context.Context, sess *Session, turnID s
 }
 
 // DecideApproval approves or rejects a pending approval, executes the staged action/scenario/edit under
-// the decider's exact credentials, feeds the tool_result back into the session, and resumes the loop!
+// the decider's exact credentials, feeds the tool_result back into the session, and resumes the loop as the
+// session owner. See authorizeDecision for who may decide.
 func (rt *Runtime) DecideApproval(ctx context.Context, decider Caller, approvalID string, approve bool, note string, asyncResume bool) (*Approval, map[string]any, error) {
 	app, err := rt.Store.GetApproval(ctx, approvalID)
 	if err != nil {
@@ -933,10 +936,12 @@ func (rt *Runtime) DecideApproval(ctx context.Context, decider Caller, approvalI
 	if app.Status != ApprovalPending {
 		return nil, nil, fmt.Errorf("approval %s is already %s", approvalID, app.Status)
 	}
-	if app.RequiredApproverRole != "" && approve {
-		if !decider.HasGroup(app.RequiredApproverRole) && !decider.HasGroup("approvers") && !decider.HasGroup("sys_admin") {
-			return nil, nil, fmt.Errorf("FORBIDDEN: approval %s requires group %q (caller %s has %v)", approvalID, app.RequiredApproverRole, decider.ID, decider.Groups)
-		}
+	sess, err := rt.Store.GetSession(ctx, app.SessionID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := authorizeDecision(app, sess, decider, approve); err != nil {
+		return nil, nil, err
 	}
 
 	status := ApprovalRejected
@@ -947,11 +952,7 @@ func (rt *Runtime) DecideApproval(ctx context.Context, decider Caller, approvalI
 	if err != nil {
 		return nil, nil, err
 	}
-
-	sess, err := rt.Store.GetSession(ctx, app.SessionID)
-	if err != nil {
-		return updated, nil, err
-	}
+	owner := rt.takeCaller(sess.SessionID, decider, Caller{ID: sess.ActorID, OrgID: tenant.OrgFrom(ctx), Groups: sess.ActorGroups, Markings: sess.Markings})
 
 	var resultText string
 	var execPayload map[string]any
@@ -982,6 +983,11 @@ func (rt *Runtime) DecideApproval(ctx context.Context, decider Caller, approvalI
 			} else {
 				sess.ActiveScenarioID = ""
 				_ = rt.Store.UpdateSession(ctx, sess)
+				if id := openedApproval(commitOut); id != "" {
+					execPayload = awaitingActionApproval(app, id, fmt.Sprintf("CoW Scenario %s", sid))
+					resultText = string(mustJSON(execPayload))
+					break
+				}
 				execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "COMMITTED", "scenarioId": sid, "decidedBy": decider.ID, "result": commitOut, "message": fmt.Sprintf("CoW Scenario %s 已由 %s 审批并原子合并至生产基线。", sid, decider.ID)}
 			}
 			resultText = string(mustJSON(execPayload))
@@ -989,7 +995,7 @@ func (rt *Runtime) DecideApproval(ctx context.Context, decider Caller, approvalI
 		case ApprovalActionExecution:
 			if strings.HasPrefix(toolName, "mcp__") && rt.ExternalMCP != nil {
 				args, _ := app.Payload["arguments"].(map[string]any)
-				txt, errFlag := rt.ExternalMCP.Call(ctx, decider, toolName, args)
+				txt, errFlag := rt.ExternalMCP.Call(ctx, toolName, args)
 				isErr = errFlag
 				resultText = txt
 				execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "EXECUTED", "output": txt}
@@ -1000,6 +1006,8 @@ func (rt *Runtime) DecideApproval(ctx context.Context, decider Caller, approvalI
 				if aerr != nil {
 					isErr = true
 					execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "FAILED", "error": aerr.Error()}
+				} else if id := openedApproval(applyOut); id != "" {
+					execPayload = awaitingActionApproval(app, id, fmt.Sprintf("受控动作 %s", actName))
 				} else {
 					execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "COMMITTED", "actionName": actName, "decidedBy": decider.ID, "result": applyOut, "message": fmt.Sprintf("受控动作 %s 已由 %s 审批并成功提交。", actName, decider.ID)}
 				}
@@ -1061,12 +1069,18 @@ func (rt *Runtime) DecideApproval(ctx context.Context, decider Caller, approvalI
 		go func() {
 			rctx, cancel := context.WithTimeout(tenant.WithOrg(context.Background(), orgID), 2*time.Minute)
 			defer cancel()
-			_ = rt.runLoop(rctx, sess, decider)
+			_ = rt.runLoop(rctx, sess, owner)
 		}()
 	} else {
-		_ = rt.runLoop(ctx, sess, decider)
+		_ = rt.runLoop(ctx, sess, owner)
 	}
 	return updated, execPayload, nil
+}
+
+// awaitingActionApproval reports that the action type has approval stages of its own, so nothing is written yet.
+func awaitingActionApproval(app *Approval, actionApprovalID, what string) map[string]any {
+	return map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "PENDING_APPROVAL", "actionApprovalId": actionApprovalID,
+		"message": fmt.Sprintf("%s 尚未生效：该动作类型另有审批流程，已提交审批单 %s，全部审批通过后才会写入生产基线。", what, actionApprovalID)}
 }
 
 // extractToolMarkings scans JSON tool responses (such as objects_context, get_object, or search_objects)

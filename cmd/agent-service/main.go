@@ -117,6 +117,7 @@ func main() {
 		MaxTurns:          envInt("ONTO_AGENT_MAX_TURNS", 15),
 		MaxCostCNY:        envFloat("ONTO_AGENT_MAX_COST_CNY", 20.0),
 		AllowDevWorkspace: os.Getenv("ONTO_AGENT_DEV_ENABLED") == "true",
+		AdminGroups:       auth.SplitList(os.Getenv("ONTO_AGENT_ADMIN_GROUPS")),
 	})
 
 	if extraSkills := strings.TrimSpace(os.Getenv("ONTO_AGENT_SKILLS_DIRS")); extraSkills != "" {
@@ -124,10 +125,21 @@ func main() {
 		rt.Skills = agent.NewSkillRegistry(dirs...)
 	}
 	if mcpRaw := strings.TrimSpace(os.Getenv("ONTO_AGENT_MCP_SERVERS")); mcpRaw != "" {
-		rt.ExternalMCP = agent.NewExternalMCPManager(agent.ParseExternalMCPServers(mcpRaw))
-		go func() {
-			rt.ExternalMCP.Discover(ctx, agent.Caller{ID: omsActor, Kind: "SERVICE"})
-		}()
+		servers := agent.ParseExternalMCPServers(mcpRaw)
+		var resolve func(string) (string, error)
+		if secProv != nil {
+			resolve = func(raw string) (string, error) { return secProv.ResolveValue(ctx, raw) }
+		}
+		tokens, err := agent.ParseExternalMCPTokens(os.Getenv("ONTO_AGENT_MCP_TOKENS"), resolve)
+		if err != nil {
+			slog.Error("ONTO_AGENT_MCP_TOKENS", "err", err)
+			os.Exit(1)
+		}
+		for i := range servers {
+			servers[i].Token = tokens[servers[i].Name]
+		}
+		rt.ExternalMCP = agent.NewExternalMCPManager(servers)
+		go rt.ExternalMCP.Discover(ctx)
 	}
 
 	h := &agent.Handler{Runtime: rt, Auth: authn}

@@ -124,6 +124,8 @@ type DomainGovernanceStore interface {
 	UpsertDomainMemory(ctx context.Context, m DomainMemory, vec []float32) (*DomainMemory, error)
 	ListDomainMemories(ctx context.Context, ontology, objectType, objectPK string, limit int) ([]DomainMemory, error)
 	SearchDomainMemories(ctx context.Context, ontology, query string, qVec []float32, objectType, objectPK string, topK int) ([]DomainMemory, error)
+	// GetDomainMemory returns ErrNotFound when the organization has no such memory.
+	GetDomainMemory(ctx context.Context, id string) (*DomainMemory, error)
 	DeleteDomainMemory(ctx context.Context, id string) error
 
 	UpsertPromptVersion(ctx context.Context, pv PromptVersion) (*PromptVersion, error)
@@ -188,6 +190,7 @@ ON CONFLICT (id) DO UPDATE SET
   embedding = COALESCE(EXCLUDED.embedding, agent.domain_memory.embedding),
   embedding_mode = EXCLUDED.embedding_mode,
   updated_at = now()
+WHERE agent.domain_memory.org_id = EXCLUDED.org_id
 RETURNING id, org_id, ontology, scope, object_type, object_pk, title, content, tags, confidence,
           source_session_id, embedding_mode, created_by, created_at, updated_at`,
 			m.ID, m.OrgID, m.Ontology, m.Scope, m.ObjectType, m.ObjectPK,
@@ -305,6 +308,25 @@ LIMIT $7`, query, orgID, ontology, objectType, objectPK, likePat, topK)
 		return rows.Err()
 	})
 	return out, err
+}
+
+func (s *PGDomainGovernanceStore) GetDomainMemory(ctx context.Context, id string) (*DomainMemory, error) {
+	var m DomainMemory
+	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+SELECT id, org_id, ontology, scope, object_type, object_pk, title, content, tags, confidence,
+       source_session_id, embedding_mode, created_by, created_at, updated_at
+FROM agent.domain_memory WHERE org_id = $1 AND id = $2`, tenant.OrgFrom(ctx), id).Scan(
+			&m.ID, &m.OrgID, &m.Ontology, &m.Scope, &m.ObjectType, &m.ObjectPK, &m.Title, &m.Content, &m.Tags, &m.Confidence,
+			&m.SourceSessionID, &m.EmbeddingMode, &m.CreatedBy, &m.CreatedAt, &m.UpdatedAt)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
 }
 
 func (s *PGDomainGovernanceStore) DeleteDomainMemory(ctx context.Context, id string) error {
@@ -674,6 +696,16 @@ func (s *MemoryDomainGovernanceStore) SearchDomainMemories(ctx context.Context, 
 		out = out[:topK]
 	}
 	return out, nil
+}
+
+func (s *MemoryDomainGovernanceStore) GetDomainMemory(ctx context.Context, id string) (*DomainMemory, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	it, ok := s.memories[id]
+	if !ok || it.mem.OrgID != tenant.OrgFrom(ctx) {
+		return nil, ErrNotFound
+	}
+	return &it.mem, nil
 }
 
 func (s *MemoryDomainGovernanceStore) DeleteDomainMemory(ctx context.Context, id string) error {

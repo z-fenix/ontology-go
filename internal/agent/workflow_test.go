@@ -91,7 +91,8 @@ func TestWorkflowDAGCheckpointResumeParallelAndStepRetry(t *testing.T) {
 	}
 
 	// Resume with APPROVE -> executes ACTION_EXEC and finishes SUCCEEDED!
-	resumed, err := rt.ResumeWorkflowRun(ctx, caller, run.ID, "APPROVE", "Approved by Ops Lead", nil)
+	manager := Caller{ID: "olivia", OrgID: "default", Groups: []string{"ops_manager"}}
+	resumed, err := rt.ResumeWorkflowRun(ctx, manager, run.ID, "APPROVE", "Approved by Ops Lead", nil)
 	if err != nil {
 		t.Fatalf("ResumeWorkflowRun: %v", err)
 	}

@@ -1,0 +1,84 @@
+//go:build integration
+
+package agent
+
+import (
+	"context"
+	"errors"
+	"os"
+	"slices"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/acme/ontology/internal/tenant"
+)
+
+// Requires ONTO_TEST_DSN with migrations applied (make dev-up).
+func TestIntegrationApprovalListingVisibility(t *testing.T) {
+	dsn := os.Getenv("ONTO_TEST_DSN")
+	if dsn == "" {
+		t.Skip("ONTO_TEST_DSN not set")
+	}
+	ctx := tenant.WithOrg(context.Background(), "default")
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Exec(ctx, `TRUNCATE agent.session, agent.approval, agent.domain_memory CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	rt := NewRuntime(NewPGStore(pool), nil, nil, RuntimeConfig{})
+	pendingApproval(t, rt, "gated", "bob", "approvers")
+	pendingApproval(t, rt, "private", "bob", "")
+	pendingApproval(t, rt, "marked", "bob", "approvers")
+	sess, err := rt.Store.GetSession(ctx, "ags-marked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.Markings = []string{"COMPARTMENT:FINANCE"}
+	if err := rt.Store.UpdateSession(ctx, sess); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		who  *ApprovalViewer
+		want []string
+	}{
+		{"everything", nil, []string{"apr-gated", "apr-marked", "apr-private"}},
+		{"stranger", &ApprovalViewer{IDs: []string{"mallory"}}, nil},
+		{"requester", &ApprovalViewer{IDs: []string{"bob"}}, []string{"apr-gated", "apr-private"}},
+		{"role", &ApprovalViewer{IDs: []string{"sue"}, Groups: []string{"approvers"}}, []string{"apr-gated"}},
+		{"any role with marking", &ApprovalViewer{IDs: []string{"sam"}, AnyRole: true, Markings: []string{"COMPARTMENT:FINANCE"}}, []string{"apr-gated", "apr-marked"}},
+		{"auditor", &ApprovalViewer{IDs: []string{"ann"}, All: true}, []string{"apr-gated", "apr-private"}},
+	} {
+		list, err := rt.Store.ListApprovals(ctx, ApprovalFilter{VisibleTo: tc.who})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		var got []string
+		for _, a := range list {
+			got = append(got, a.ApprovalID)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	m, err := rt.DomainGov.UpsertDomainMemory(ctx, DomainMemory{Ontology: "mro", Title: "t", Content: "c", CreatedBy: "bob"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := rt.DomainGov.GetDomainMemory(ctx, m.ID); err != nil || got.CreatedBy != "bob" {
+		t.Errorf("memory = %+v, %v", got, err)
+	}
+	other := tenant.WithOrg(ctx, "acme")
+	if _, err := rt.DomainGov.GetDomainMemory(other, m.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("another organization reads the memory: %v", err)
+	}
+	if _, err := rt.DomainGov.UpsertDomainMemory(other, DomainMemory{ID: m.ID, Ontology: "mro", Title: "x", Content: "x"}, nil); err == nil {
+		t.Error("another organization overwrote the memory")
+	}
+}

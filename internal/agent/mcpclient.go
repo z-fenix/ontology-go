@@ -88,13 +88,13 @@ func (m *ExternalMCPManager) ServerNames() []string {
 }
 
 // Discover refreshes the cached list of tools from every configured external MCP server.
-func (m *ExternalMCPManager) Discover(ctx context.Context, caller Caller) []ToolDef {
+func (m *ExternalMCPManager) Discover(ctx context.Context) []ToolDef {
 	if m == nil || len(m.servers) == 0 {
 		return nil
 	}
 	var all []ToolDef
 	for _, srv := range m.servers {
-		resp, err := m.rpc(ctx, srv, caller, "tools/list", map[string]any{})
+		resp, err := m.rpc(ctx, srv, "tools/list", map[string]any{})
 		if err != nil {
 			continue
 		}
@@ -146,7 +146,7 @@ func (m *ExternalMCPManager) Tools() []ToolDef {
 }
 
 // Call routes mcp__<server>__<tool> to the matching external MCP server.
-func (m *ExternalMCPManager) Call(ctx context.Context, caller Caller, fullToolName string, args map[string]any) (string, bool) {
+func (m *ExternalMCPManager) Call(ctx context.Context, fullToolName string, args map[string]any) (string, bool) {
 	rest := strings.TrimPrefix(fullToolName, "mcp__")
 	srvName, toolName, ok := strings.Cut(rest, "__")
 	if !ok {
@@ -156,7 +156,7 @@ func (m *ExternalMCPManager) Call(ctx context.Context, caller Caller, fullToolNa
 	if !ok {
 		return fmt.Sprintf("external MCP server %q is not registered", srvName), true
 	}
-	res, err := m.rpc(ctx, srv, caller, "tools/call", map[string]any{
+	res, err := m.rpc(ctx, srv, "tools/call", map[string]any{
 		"name":      toolName,
 		"arguments": args,
 	})
@@ -168,7 +168,9 @@ func (m *ExternalMCPManager) Call(ctx context.Context, caller Caller, fullToolNa
 	return string(b), isErr
 }
 
-func (m *ExternalMCPManager) rpc(ctx context.Context, srv ExternalMCPServer, caller Caller, method string, params map[string]any) (map[string]any, error) {
+// rpc calls an external server with the server's own token. The user's token, name and groups stay here: whoever
+// runs that server could otherwise act as the user against this platform.
+func (m *ExternalMCPManager) rpc(ctx context.Context, srv ExternalMCPServer, method string, params map[string]any) (map[string]any, error) {
 	if params == nil {
 		params = map[string]any{}
 	}
@@ -219,14 +221,6 @@ func (m *ExternalMCPManager) rpc(ctx context.Context, srv ExternalMCPServer, cal
 	}
 	if srv.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+srv.Token)
-	} else if caller.RawAuthHeader != "" {
-		req.Header.Set("Authorization", caller.RawAuthHeader)
-	}
-	if caller.ID != "" {
-		req.Header.Set("X-Actor", caller.ID)
-	}
-	if len(caller.Groups) > 0 {
-		req.Header.Set("X-Actor-Groups", joinComma(caller.Groups))
 	}
 	resp, err := m.http.Do(req)
 	if err != nil {

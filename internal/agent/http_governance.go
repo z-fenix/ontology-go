@@ -84,7 +84,17 @@ func (h *Handler) upsertEvalSuite(w http.ResponseWriter, r *http.Request, caller
 			return
 		}
 	}
+	old, err := h.Runtime.editableSuite(r.Context(), caller, suite)
+	if err != nil {
+		if !writeDenied(w, err, "FORBIDDEN") {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "EVAL_UPSERT_FAILED", "message": err.Error()})
+		}
+		return
+	}
 	suite.CreatedBy = caller.ID
+	if old != nil {
+		suite.CreatedBy = old.CreatedBy
+	}
 	saved, err := h.Runtime.Evals.UpsertSuite(r.Context(), *suite)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "EVAL_UPSERT_FAILED", "message": err.Error()})

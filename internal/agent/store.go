@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -37,6 +38,24 @@ type ApprovalFilter struct {
 	TaskID    string
 	Status    ApprovalStatus
 	Limit     int
+	// VisibleTo limits the listing to what one caller may see; nil lists everything.
+	VisibleTo *ApprovalViewer
+}
+
+// ApprovalViewer describes who lists approvals: their own requests, the ones their groups may decide (AnyRole:
+// every request with an approver role) or All, always without sessions whose markings they do not hold.
+type ApprovalViewer struct {
+	IDs      []string
+	Groups   []string
+	AnyRole  bool
+	All      bool
+	Markings []string
+}
+
+func (v *ApprovalViewer) sees(a *Approval, sessionMarkings []string) bool {
+	role := a.RequiredApproverRole
+	return (v.All || slices.Contains(v.IDs, a.RequesterID) || role != "" && (v.AnyRole || slices.Contains(v.Groups, role))) &&
+		authz.SatisfiesMarkings(v.Markings, sessionMarkings)
 }
 
 // Store persists sessions, messages, turns, tool calls, approvals, SSE events, spills, and memory.
@@ -350,6 +369,15 @@ func (m *MemoryStore) ListApprovals(_ context.Context, f ApprovalFilter) ([]*App
 		}
 		if f.Status != "" && a.Status != f.Status {
 			continue
+		}
+		if f.VisibleTo != nil {
+			var markings []string
+			if s := m.sessions[a.SessionID]; s != nil {
+				markings = s.Markings
+			}
+			if !f.VisibleTo.sees(a, markings) {
+				continue
+			}
 		}
 		cp := *a
 		out = append(out, &cp)
@@ -878,6 +906,16 @@ func (p *PGStore) ListApprovals(ctx context.Context, f ApprovalFilter) ([]*Appro
 	}
 	if f.Status != "" {
 		add("status = $%d", string(f.Status))
+	}
+	if v := f.VisibleTo; v != nil {
+		if !v.All {
+			args = append(args, v.IDs, v.AnyRole, append([]string{}, v.Groups...))
+			n := len(args)
+			conds = append(conds, fmt.Sprintf(
+				"(requester_id = ANY($%d) OR required_approver_role <> '' AND ($%d OR required_approver_role = ANY($%d)))", n-2, n-1, n))
+		}
+		add(`NOT EXISTS (SELECT 1 FROM agent.session s WHERE s.org_id = approval.org_id AND s.session_id = approval.session_id
+			AND NOT s.markings <@ $%d)`, append([]string{}, v.Markings...))
 	}
 	q := `SELECT ` + approvalCols + ` FROM agent.approval WHERE ` + strings.Join(conds, " AND ")
 	limit := f.Limit

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -275,7 +276,7 @@ func (rt *Runtime) StartWorkflowRun(
 		Inputs:       mergedInputs,
 		ContextVars:  ctxVars,
 		NodeStates:   nodeStates,
-		TriggeredBy:  caller.ID,
+		TriggeredBy:  caller.person(),
 		StartedAt:    now,
 		UpdatedAt:    now,
 	}
@@ -286,7 +287,8 @@ func (rt *Runtime) StartWorkflowRun(
 	return rt.advanceWorkflowRun(ctx, caller, def, created)
 }
 
-// ResumeWorkflowRun approves or rejects a WAITING_APPROVAL checkpoint and continues executing downstream nodes.
+// ResumeWorkflowRun approves or rejects a WAITING_APPROVAL checkpoint and continues executing downstream nodes
+// as whoever started the run. See authorizeCheckpoint for who may decide.
 func (rt *Runtime) ResumeWorkflowRun(
 	ctx context.Context,
 	caller Caller,
@@ -313,6 +315,11 @@ func (rt *Runtime) ResumeWorkflowRun(
 	if dec != "APPROVE" && dec != "REJECT" {
 		return nil, fmt.Errorf("decision must be APPROVE or REJECT; got %q", decision)
 	}
+	role := strArg(run.CheckpointPayload, "approverRole")
+	if err := rt.authorizeCheckpoint(caller, run, def, role, dec == "APPROVE", len(overrides) > 0); err != nil {
+		return nil, err
+	}
+	starter := rt.takeCaller(workflowCallerKey(run.ID), caller, Caller{ID: run.TriggeredBy, OrgID: tenant.OrgFrom(ctx)})
 	now := time.Now().UTC()
 	st := run.NodeStates[nodeID]
 	st.FinishedAt = &now
@@ -324,6 +331,9 @@ func (rt *Runtime) ResumeWorkflowRun(
 		"comment":    strings.TrimSpace(comment),
 		"reviewedBy": caller.ID,
 		"reviewedAt": now.Format(time.RFC3339),
+
+		"approverRole":     role,
+		"definitionDigest": strArg(run.CheckpointPayload, "definitionDigest"),
 	}
 	if run.ContextVars == nil {
 		run.ContextVars = map[string]any{}
@@ -360,16 +370,17 @@ func (rt *Runtime) ResumeWorkflowRun(
 			return rt.Workflows.UpdateWorkflowRun(ctx, *run)
 		}
 		run.Status = "RUNNING"
-		return rt.advanceWorkflowRun(ctx, caller, def, run)
+		return rt.advanceWorkflowRun(ctx, starter, def, run)
 	}
 
 	st.Status = "SUCCEEDED"
 	run.NodeStates[nodeID] = st
 	run.Status = "RUNNING"
-	return rt.advanceWorkflowRun(ctx, caller, def, run)
+	return rt.advanceWorkflowRun(ctx, starter, def, run)
 }
 
-// RetryWorkflowStep resets a FAILED step (and its unexecuted downstream nodes) and resumes execution.
+// RetryWorkflowStep resets a FAILED step (and its unexecuted downstream nodes) and resumes execution. See
+// authorizeRetry for who may retry and what may change.
 func (rt *Runtime) RetryWorkflowStep(
 	ctx context.Context,
 	caller Caller,
@@ -387,6 +398,9 @@ func (rt *Runtime) RetryWorkflowStep(
 	if err != nil {
 		return nil, err
 	}
+	if err := rt.authorizeRetry(caller, run, def, len(overrides) > 0); err != nil {
+		return nil, err
+	}
 	targetID := strings.TrimSpace(nodeID)
 	if targetID == "" {
 		for id, st := range run.NodeStates {
@@ -402,6 +416,9 @@ func (rt *Runtime) RetryWorkflowStep(
 	st, ok := run.NodeStates[targetID]
 	if !ok {
 		return nil, fmt.Errorf("node %q not found in workflow run %q", targetID, runID)
+	}
+	if run.Status != "FAILED" || st.Status != "FAILED" {
+		return nil, fmt.Errorf("node %q is %s in a run that is %s; only a failed step can be retried", targetID, st.Status, run.Status)
 	}
 	// Reset target node to PENDING while preserving Attempts counter and disabling simulateError override.
 	st.Status = "PENDING"
@@ -527,8 +544,11 @@ func (rt *Runtime) advanceWorkflowRun(ctx context.Context, caller Caller, def *W
 				"approverRole": node.Config.ApproverRole,
 				"pausedAt":     started.Format(time.RFC3339),
 				"context":      ctxSnap,
+
+				"definitionDigest": workflowDigest(def),
 			}
 			mu.Unlock()
+			rt.keepCaller(workflowCallerKey(run.ID), caller)
 			return true, false
 		}
 
@@ -1030,7 +1050,17 @@ func (h *Handler) upsertWorkflowDef(w http.ResponseWriter, r *http.Request, call
 		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_WORKFLOW_DAG", "message": err.Error()})
 		return
 	}
+	old, err := h.Runtime.editableWorkflow(r.Context(), caller, &def)
+	if err != nil {
+		if !writeDenied(w, err, "FORBIDDEN") {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "WORKFLOW_SAVE_FAILED", "message": err.Error()})
+		}
+		return
+	}
 	def.CreatedBy = caller.ID
+	if old != nil {
+		def.CreatedBy = old.CreatedBy
+	}
 	saved, err := h.Runtime.Workflows.UpsertWorkflowDef(r.Context(), def)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "WORKFLOW_SAVE_FAILED", "message": err.Error()})
@@ -1056,13 +1086,19 @@ func (h *Handler) getWorkflowDef(w http.ResponseWriter, r *http.Request, _ Calle
 	writeJSON(w, http.StatusOK, def)
 }
 
-func (h *Handler) deleteWorkflowDef(w http.ResponseWriter, r *http.Request, _ Caller) {
+func (h *Handler) deleteWorkflowDef(w http.ResponseWriter, r *http.Request, caller Caller) {
 	if h.Runtime.Workflows == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"errorCode": "WORKFLOWS_UNAVAILABLE", "message": "workflow store unavailable"})
 		return
 	}
 	id := chi.URLParam(r, "id")
-	err := h.Runtime.Workflows.DeleteWorkflowDef(r.Context(), id)
+	def, err := h.Runtime.Workflows.GetWorkflowDef(r.Context(), id)
+	if err == nil {
+		if writeDenied(w, h.Runtime.requireEditor(caller, def.CreatedBy, "workflow "+def.APIName), "FORBIDDEN") {
+			return
+		}
+		err = h.Runtime.Workflows.DeleteWorkflowDef(r.Context(), def.ID)
+	}
 	if errors.Is(err, ErrWorkflowNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "WORKFLOW_NOT_FOUND", "message": "workflow not found"})
 		return
@@ -1108,7 +1144,7 @@ func (h *Handler) runWorkflowDef(w http.ResponseWriter, r *http.Request, caller 
 	writeJSON(w, http.StatusOK, run)
 }
 
-func (h *Handler) listWorkflowRuns(w http.ResponseWriter, r *http.Request, _ Caller) {
+func (h *Handler) listWorkflowRuns(w http.ResponseWriter, r *http.Request, caller Caller) {
 	if h.Runtime.Workflows == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"runs": []WorkflowRun{}})
 		return
@@ -1122,10 +1158,11 @@ func (h *Handler) listWorkflowRuns(w http.ResponseWriter, r *http.Request, _ Cal
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "WORKFLOW_RUNS_LIST_FAILED", "message": err.Error()})
 		return
 	}
+	runs = slices.DeleteFunc(runs, func(run WorkflowRun) bool { return !h.Runtime.canSeeRun(caller, &run) })
 	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
 }
 
-func (h *Handler) getWorkflowRun(w http.ResponseWriter, r *http.Request, _ Caller) {
+func (h *Handler) getWorkflowRun(w http.ResponseWriter, r *http.Request, caller Caller) {
 	if h.Runtime.Workflows == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"errorCode": "WORKFLOWS_UNAVAILABLE", "message": "workflow store unavailable"})
 		return
@@ -1137,6 +1174,10 @@ func (h *Handler) getWorkflowRun(w http.ResponseWriter, r *http.Request, _ Calle
 	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "WORKFLOW_RUN_GET_FAILED", "message": err.Error()})
+		return
+	}
+	if !h.Runtime.canSeeRun(caller, run) {
+		writeDenied(w, forbidden("run %s was started by someone else", run.ID), "FORBIDDEN")
 		return
 	}
 	writeJSON(w, http.StatusOK, run)
@@ -1158,6 +1199,9 @@ func (h *Handler) resumeWorkflowRun(w http.ResponseWriter, r *http.Request, call
 		return
 	}
 	if err != nil {
+		if writeDenied(w, err, "FORBIDDEN") {
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "WORKFLOW_RESUME_FAILED", "message": err.Error()})
 		return
 	}
@@ -1178,6 +1222,9 @@ func (h *Handler) retryWorkflowStep(w http.ResponseWriter, r *http.Request, call
 		return
 	}
 	if err != nil {
+		if writeDenied(w, err, "FORBIDDEN") {
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "WORKFLOW_RETRY_FAILED", "message": err.Error()})
 		return
 	}

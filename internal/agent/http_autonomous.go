@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -62,6 +63,19 @@ func (h *Handler) createDomainMemory(w http.ResponseWriter, r *http.Request, cal
 	if strings.TrimSpace(in.Ontology) == "" {
 		in.Ontology = "mro"
 	}
+	createdBy := caller.ID
+	if in.ID != "" {
+		switch old, err := h.Runtime.DomainGov.GetDomainMemory(r.Context(), in.ID); {
+		case err == nil:
+			if writeDenied(w, h.Runtime.requireEditor(caller, old.CreatedBy, "memory "+in.ID), "FORBIDDEN") {
+				return
+			}
+			createdBy = old.CreatedBy
+		case !errors.Is(err, ErrNotFound):
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "MEMORY_SAVE_FAILED", "message": err.Error()})
+			return
+		}
+	}
 	reqMode := strings.TrimSpace(in.EmbeddingMode)
 	if reqMode == "" {
 		reqMode = strings.TrimSpace(r.Header.Get(media.EmbeddingModeHeader))
@@ -95,7 +109,7 @@ func (h *Handler) createDomainMemory(w http.ResponseWriter, r *http.Request, cal
 		Tags:          in.Tags,
 		Confidence:    in.Confidence,
 		EmbeddingMode: effMode,
-		CreatedBy:     caller.ID,
+		CreatedBy:     createdBy,
 	}, vec)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "MEMORY_SAVE_FAILED", "message": err.Error()})
@@ -151,13 +165,20 @@ func (h *Handler) searchDomainMemories(w http.ResponseWriter, r *http.Request, _
 	writeJSON(w, http.StatusOK, map[string]any{"query": in.Query, "hits": hits})
 }
 
-func (h *Handler) deleteDomainMemory(w http.ResponseWriter, r *http.Request, _ Caller) {
+func (h *Handler) deleteDomainMemory(w http.ResponseWriter, r *http.Request, caller Caller) {
 	if h.Runtime.DomainGov == nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "NOT_FOUND", "message": "not found"})
 		return
 	}
 	id := chi.URLParam(r, "id")
-	if err := h.Runtime.DomainGov.DeleteDomainMemory(r.Context(), id); err != nil {
+	old, err := h.Runtime.DomainGov.GetDomainMemory(r.Context(), id)
+	if err == nil {
+		if writeDenied(w, h.Runtime.requireEditor(caller, old.CreatedBy, "memory "+id), "FORBIDDEN") {
+			return
+		}
+		err = h.Runtime.DomainGov.DeleteDomainMemory(r.Context(), id)
+	}
+	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "MEMORY_NOT_FOUND", "message": err.Error()})
 		return
 	}

@@ -56,9 +56,9 @@ func (h *Handler) Routes() http.Handler {
 
 		// Prompt Version Registry & Prompt A/B Eval Compare
 		r.Get("/prompts", h.requireAuth(h.listPromptVersions))
-		r.Post("/prompts", h.requireAuth(h.upsertPromptVersion))
-		r.Post("/prompts/{id}/activate", h.requireAuth(h.activatePromptVersion))
-		r.Delete("/prompts/{id}", h.requireAuth(h.deletePromptVersion))
+		r.Post("/prompts", h.requireAdmin(h.upsertPromptVersion))
+		r.Post("/prompts/{id}/activate", h.requireAdmin(h.activatePromptVersion))
+		r.Delete("/prompts/{id}", h.requireAdmin(h.deletePromptVersion))
 		r.Post("/prompts/compare", h.requireAuth(h.comparePromptVersions))
 
 		// Governed Autonomous Background Agent Runs (effect.agentTask)
@@ -87,8 +87,8 @@ func (h *Handler) Routes() http.Handler {
 
 		// Token & Cost Quotas + Usage Ledger
 		r.Get("/quotas", h.requireAuth(h.listQuotas))
-		r.Put("/quotas", h.requireAuth(h.upsertQuota))
-		r.Delete("/quotas/{id}", h.requireAuth(h.deleteQuota))
+		r.Put("/quotas", h.requireAdmin(h.upsertQuota))
+		r.Delete("/quotas/{id}", h.requireAdmin(h.deleteQuota))
 		r.Get("/usage", h.requireAuth(h.usageSummary))
 	})
 	return r
@@ -109,6 +109,7 @@ func (h *Handler) requireAuth(fn authedHandler) http.HandlerFunc {
 				ID:            p.ID,
 				OrgID:         p.OrgID,
 				Kind:          p.Kind,
+				OnBehalfOf:    p.OnBehalfOf,
 				Groups:        p.Groups,
 				Roles:         p.Roles,
 				Clearance:     p.Clearance,
@@ -131,6 +132,7 @@ func (h *Handler) requireAuth(fn authedHandler) http.HandlerFunc {
 				ID:            id,
 				OrgID:         orgID,
 				Kind:          strings.TrimSpace(r.Header.Get("X-Actor-Kind")),
+				OnBehalfOf:    strings.TrimSpace(r.Header.Get("X-On-Behalf-Of")),
 				Groups:        auth.SplitList(r.Header.Get("X-Actor-Groups")),
 				Roles:         auth.SplitList(r.Header.Get("X-Actor-Roles")),
 				Clearance:     strings.TrimSpace(r.Header.Get("X-Actor-Clearance")),
@@ -231,21 +233,8 @@ func (h *Handler) listSessions(w http.ResponseWriter, r *http.Request, caller Ca
 
 func (h *Handler) getSession(w http.ResponseWriter, r *http.Request, caller Caller) {
 	id := chi.URLParam(r, "id")
-	sess, err := h.Runtime.Store.GetSession(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "SESSION_NOT_FOUND", "message": "session not found"})
-			return
-		}
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "GET_FAILED", "message": err.Error()})
-		return
-	}
-	if sess.ActorID != caller.ID && !caller.HasGroup("auditors") && !caller.HasGroup("approvers") && !caller.HasGroup("sys_admin") {
-		writeJSON(w, http.StatusForbidden, map[string]any{"errorCode": "FORBIDDEN", "message": "cannot read another user's session"})
-		return
-	}
-	if !authz.SatisfiesMarkings(caller.Markings, sess.Markings) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"errorCode": "MARKING_REQUIRED", "message": "session contains CBAC markings not held by caller"})
+	sess, ok := h.withSession(w, r, id, func(s *Session) error { return h.Runtime.readSession(caller, s) })
+	if !ok {
 		return
 	}
 	msgs, _ := h.Runtime.Store.ListMessages(r.Context(), id)
@@ -282,11 +271,12 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request, caller Cal
 	}
 	sess, err := h.Runtime.SendMessage(r.Context(), caller, id, body.Text, body.PermissionMode, body.Provider, body.Model, !body.Sync)
 	if err != nil {
+		if writeDenied(w, err, "FORBIDDEN") {
+			return
+		}
 		status := http.StatusInternalServerError
 		if errors.Is(err, ErrNotFound) {
 			status = http.StatusNotFound
-		} else if strings.HasPrefix(err.Error(), "FORBIDDEN") {
-			status = http.StatusForbidden
 		}
 		writeJSON(w, status, map[string]any{"errorCode": "SEND_FAILED", "message": err.Error()})
 		return
@@ -307,17 +297,7 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request, caller Cal
 
 func (h *Handler) streamEvents(w http.ResponseWriter, r *http.Request, caller Caller) {
 	id := chi.URLParam(r, "id")
-	sess, err := h.Runtime.Store.GetSession(r.Context(), id)
-	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "SESSION_NOT_FOUND", "message": "session not found"})
-		return
-	}
-	if sess.ActorID != caller.ID && !caller.HasGroup("auditors") && !caller.HasGroup("approvers") && !caller.HasGroup("sys_admin") {
-		writeJSON(w, http.StatusForbidden, map[string]any{"errorCode": "FORBIDDEN", "message": "cannot subscribe to another user's session"})
-		return
-	}
-	if !authz.SatisfiesMarkings(caller.Markings, sess.Markings) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"errorCode": "MARKING_REQUIRED", "message": "session contains CBAC markings not held by caller"})
+	if _, ok := h.withSession(w, r, id, func(s *Session) error { return h.Runtime.readSession(caller, s) }); !ok {
 		return
 	}
 	var afterID int64
@@ -362,8 +342,16 @@ func (h *Handler) streamEvents(w http.ResponseWriter, r *http.Request, caller Ca
 	}
 }
 
-func (h *Handler) abortSession(w http.ResponseWriter, r *http.Request, _ Caller) {
+func (h *Handler) abortSession(w http.ResponseWriter, r *http.Request, caller Caller) {
 	id := chi.URLParam(r, "id")
+	if _, ok := h.withSession(w, r, id, func(s *Session) error {
+		if h.Runtime.isAdmin(caller) {
+			return nil // administrators may stop a runaway session
+		}
+		return h.Runtime.ownSession(caller, s)
+	}); !ok {
+		return
+	}
 	if err := h.Runtime.AbortSession(r.Context(), id); err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "SESSION_NOT_FOUND", "message": err.Error()})
 		return
@@ -371,8 +359,11 @@ func (h *Handler) abortSession(w http.ResponseWriter, r *http.Request, _ Caller)
 	writeJSON(w, http.StatusOK, map[string]any{"sessionId": id, "status": "ABORTED"})
 }
 
-func (h *Handler) compactSession(w http.ResponseWriter, r *http.Request, _ Caller) {
+func (h *Handler) compactSession(w http.ResponseWriter, r *http.Request, caller Caller) {
 	id := chi.URLParam(r, "id")
+	if _, ok := h.withSession(w, r, id, func(s *Session) error { return h.Runtime.ownSession(caller, s) }); !ok {
+		return
+	}
 	cp, err := h.Runtime.CompactSession(r.Context(), id, "manual /compact")
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "COMPACT_FAILED", "message": err.Error()})
@@ -383,6 +374,9 @@ func (h *Handler) compactSession(w http.ResponseWriter, r *http.Request, _ Calle
 
 func (h *Handler) forkSession(w http.ResponseWriter, r *http.Request, caller Caller) {
 	id := chi.URLParam(r, "id")
+	if _, ok := h.withSession(w, r, id, func(s *Session) error { return h.Runtime.ownSession(caller, s) }); !ok {
+		return
+	}
 	var body struct {
 		AtSeq int `json:"atSeq"`
 	}
@@ -396,13 +390,20 @@ func (h *Handler) forkSession(w http.ResponseWriter, r *http.Request, caller Cal
 	writeJSON(w, http.StatusCreated, forked)
 }
 
-func (h *Handler) listApprovals(w http.ResponseWriter, r *http.Request, _ Caller) {
+func (h *Handler) listApprovals(w http.ResponseWriter, r *http.Request, caller Caller) {
 	f := ApprovalFilter{
 		Ontology:  r.URL.Query().Get("ontology"),
 		SessionID: r.URL.Query().Get("sessionId"),
 		TaskID:    r.URL.Query().Get("taskId"),
 		Status:    ApprovalStatus(r.URL.Query().Get("status")),
 		Limit:     100,
+		VisibleTo: &ApprovalViewer{
+			IDs:      []string{caller.ID, caller.person()},
+			Groups:   caller.Groups,
+			AnyRole:  caller.hasAnyGroup("approvers", "sys_admin"),
+			All:      caller.hasAnyGroup("auditors", "sys_admin"),
+			Markings: authz.NormalizeMarkings(caller.Markings),
+		},
 	}
 	list, err := h.Runtime.Store.ListApprovals(r.Context(), f)
 	if err != nil {
@@ -428,10 +429,11 @@ func (h *Handler) decideApproval(w http.ResponseWriter, r *http.Request, caller 
 	}
 	app, execOut, err := h.Runtime.DecideApproval(r.Context(), caller, id, body.Approve, body.Note, !body.Sync)
 	if err != nil {
+		if writeDenied(w, err, "APPROVAL_DECIDE_FAILED") {
+			return
+		}
 		status := http.StatusBadRequest
-		if strings.HasPrefix(err.Error(), "FORBIDDEN") {
-			status = http.StatusForbidden
-		} else if errors.Is(err, ErrNotFound) {
+		if errors.Is(err, ErrNotFound) {
 			status = http.StatusNotFound
 		}
 		writeJSON(w, status, map[string]any{"errorCode": "APPROVAL_DECIDE_FAILED", "message": err.Error()})
