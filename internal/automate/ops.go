@@ -27,7 +27,7 @@ type RunHistoryEntry struct {
 	Ontology       string    `json:"ontology"`
 	AutomationName string    `json:"automationName"`
 	TriggerKind    string    `json:"triggerKind"` // EVENT | SCHEDULE | OBJECT_SET | TIMESERIES
-	Status         string    `json:"status"`      // SUCCEEDED | FAILED | SKIPPED | DRY_RUN
+	Status         string    `json:"status"`      // SUCCEEDED | PENDING_APPROVAL | FAILED | SKIPPED | DRY_RUN
 	ObjectType     string    `json:"objectType,omitempty"`
 	PK             string    `json:"pk,omitempty"`
 	ActionType     string    `json:"actionType,omitempty"`

@@ -15,6 +15,9 @@
 // after that is recorded as a PENDING run, whose final status is in edits.action_run. Without
 // ONTO_TEMPORAL_HOSTPORT, write-back actions fail (recorded as FAILED runs, not a crash).
 //
+// An action that needs approval opens an approval request in the name of the automation. Approvers decide it in
+// action-service, which then carries it out; the automation's run stays recorded as PENDING_APPROVAL.
+//
 // It also delivers object changes to the write-back sinks of the same ontologies (internal/writeback), every
 // ONTO_WRITEBACK_INTERVAL (default 2s). The addresses come from ONTO_SOURCE_<CONNECTOR>_DSN or the connector's
 // dsnRef; webhook sinks and time series sources need their host in ONTO_WEBHOOK_ALLOWED_HOSTS or the console's
@@ -210,6 +213,7 @@ func run() error {
 			Functions:       registry,
 			RuntimeResolver: rtReg.Resolve,
 			Dispatcher:      dispatcher,
+			Approvals:       &action.PGApprovalStore{DB: pool},
 			SyncWait:        envDuration("ONTO_AUTOMATE_SYNC_WAIT", 5*time.Second),
 		}
 		tick := envDuration("ONTO_AUTOMATE_SCHEDULE_TICK", time.Minute)

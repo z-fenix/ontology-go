@@ -254,6 +254,11 @@ func (e *Engine) apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 		if res, err := e.replay(ctx, req, hash); res != nil || err != nil {
 			return res, err
 		}
+		if !req.BypassApproval {
+			if res, err := e.openedRequest(ctx, ont, at, req, hash); res != nil || err != nil {
+				return res, err
+			}
+		}
 	}
 
 	var scenarioRec *objstore.ScenarioRecord
@@ -434,7 +439,7 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 			return nil, aerr
 		}
 		if need {
-			return e.createApprovalRequest(ctx, ont, at, req, val, edits, objs)
+			return e.createApprovalRequest(ctx, ont, at, req, hash, val, edits, objs)
 		}
 	}
 	// 10b. When executing a final-approved request, enforce optimistic baseline version match.

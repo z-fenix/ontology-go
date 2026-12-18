@@ -129,8 +129,9 @@ func (cc *conditionCache) evalEvent(automationName, expr string, ev Event) (bool
 }
 
 // outcomeOf turns an action result into an automate.run row: a write-back still in flight when
-// the dispatch wait ended is PENDING (its final status is in edits.action_run), anything other
-// than COMMITTED or PENDING is recorded as FAILED so the row always satisfies run_status_check.
+// the dispatch wait ended is PENDING (its final status is in edits.action_run), an action that asked
+// for approval is PENDING_APPROVAL (see edits.approval_request), and anything unknown is recorded as
+// FAILED so the row always satisfies run_status_check.
 func outcomeOf(at *spec.AutomationType, trigger string, res *action.ApplyResult, err error) RunOutcome {
 	out := RunOutcome{Automation: at.APIName, Trigger: trigger}
 	switch {
@@ -145,6 +146,8 @@ func outcomeOf(at *spec.AutomationType, trigger string, res *action.ApplyResult,
 			out.Status = "COMMITTED"
 		case action.StatusWritebackPending:
 			out.Status = "PENDING"
+		case action.StatusPendingApproval:
+			out.Status, out.ApprovalID = "PENDING_APPROVAL", res.ApprovalID
 		default:
 			out.Status, out.Error = "FAILED", "unexpected action status "+res.Status
 		}
@@ -269,7 +272,7 @@ func invoke(ctx context.Context, applier Applier, at *spec.AutomationType, param
 		ActionType:     at.Action.Type,
 		Parameters:     params,
 		Mode:           action.ModeApply,
-		Actor:          action.Actor{ID: "automate:" + at.APIName, Kind: action.ActorService},
+		Actor:          action.AutomationActor(at.APIName),
 		CausalDepth:    causalDepth,
 		IdempotencyKey: key,
 	})

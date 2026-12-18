@@ -1519,6 +1519,7 @@ paths:
     post:
       operationId: replayAutomationDLQ
       summary: Replay one failed Automation dead-letter entry
+      description: 'If the action needs an approval, the answer has `status` PENDING_APPROVAL and the `approvalId`; nothing has changed yet.'
       tags:
       - automations
       responses:

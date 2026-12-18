@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/auth"
@@ -167,6 +168,11 @@ type ApprovalRequest struct {
 	CreatedAt        time.Time          `json:"createdAt"`
 	UpdatedAt        time.Time          `json:"updatedAt"`
 	Decisions        []ApprovalDecision `json:"decisions"`
+	// CausalDepth is how many automations led to the request; carrying it out counts as the next link.
+	CausalDepth int `json:"causalDepth,omitempty"`
+	// RequestKey is the idempotency key of the call that opened the request, RequestHash what it asked for.
+	RequestKey  string `json:"-"`
+	RequestHash string `json:"-"`
 }
 
 // ApprovalDecisionResult is returned by POST /approvals/{id}/approve|reject.
@@ -177,7 +183,10 @@ type ApprovalDecisionResult struct {
 
 // ApprovalStore persists multi-stage Action approval requests and decisions.
 type ApprovalStore interface {
+	// Create stores req. It returns ErrIdempotencyRace if the actor already opened a request with its RequestKey.
 	Create(ctx context.Context, req *ApprovalRequest) error
+	// FindByKey returns the request an actor opened with an idempotency key, or nil.
+	FindByKey(ctx context.Context, ontology, actionType, actorID, key string) (*ApprovalRequest, error)
 	Get(ctx context.Context, ontology, id string) (*ApprovalRequest, error)
 	List(ctx context.Context, ontology, status, actionType string, limit int) ([]*ApprovalRequest, error)
 	AddDecision(ctx context.Context, d ApprovalDecision) error
@@ -201,23 +210,46 @@ func (s *PGApprovalStore) Create(ctx context.Context, req *ApprovalRequest) erro
 		_, err := tx.Exec(ctx, `
 INSERT INTO edits.approval_request
   (id, rid, org_id, ontology, ontology_version, action_type, status, current_stage,
-   stages, params, actor, baseline_versions, summary, expires_at, created_at, updated_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+   stages, params, actor, baseline_versions, summary, expires_at, created_at, updated_at,
+   causal_depth, request_key, request_hash)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
 			req.ID, req.RID, req.OrgID, req.Ontology, req.OntologyVersion, req.ActionType,
 			req.Status, req.CurrentStage, stagesJSON, paramsJSON, actorJSON, baseJSON,
-			req.Summary, req.ExpiresAt, req.CreatedAt, req.UpdatedAt)
+			req.Summary, req.ExpiresAt, req.CreatedAt, req.UpdatedAt,
+			req.CausalDepth, req.RequestKey, req.RequestHash)
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) && pe.ConstraintName == "ux_edits_approval_request_key" {
+			return ErrIdempotencyRace
+		}
 		return err
 	})
 }
+
+func (s *PGApprovalStore) FindByKey(ctx context.Context, ontology, actionType, actorID, key string) (*ApprovalRequest, error) {
+	var out *ApprovalRequest
+	err := tenant.WithReadTx(ctx, s.DB, func(tx pgx.Tx) error {
+		rec, err := scanApprovalRequest(tx.QueryRow(ctx, `SELECT `+approvalRequestCols+` FROM edits.approval_request
+WHERE org_id = $1 AND ontology = $2 AND action_type = $3 AND actor->>'ID' = $4 AND request_key = $5 AND request_key <> ''`,
+			tenant.OrgFrom(ctx), ontology, actionType, actorID, key))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		out = rec
+		return err
+	})
+	return out, err
+}
+
+const approvalRequestCols = `id, rid, org_id, ontology, ontology_version, action_type, status, current_stage,
+       stages, params, actor, baseline_versions, summary, applied_action_rid,
+       error_message, expires_at, created_at, updated_at, causal_depth, request_key, request_hash`
 
 func (s *PGApprovalStore) Get(ctx context.Context, ontology, id string) (*ApprovalRequest, error) {
 	orgID := tenant.OrgFrom(ctx)
 	var out *ApprovalRequest
 	err := tenant.WithReadTx(ctx, s.DB, func(tx pgx.Tx) error {
 		row := tx.QueryRow(ctx, `
-SELECT id, rid, org_id, ontology, ontology_version, action_type, status, current_stage,
-       stages, params, actor, baseline_versions, summary, applied_action_rid,
-       error_message, expires_at, created_at, updated_at
+SELECT `+approvalRequestCols+`
 FROM edits.approval_request
 WHERE org_id = $1 AND ontology = $2 AND (id = $3 OR rid = $3)`, orgID, ontology, id)
 		rec, err := scanApprovalRequest(row)
@@ -246,9 +278,7 @@ func (s *PGApprovalStore) List(ctx context.Context, ontology, status, actionType
 	var out []*ApprovalRequest
 	err := tenant.WithReadTx(ctx, s.DB, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-SELECT id, rid, org_id, ontology, ontology_version, action_type, status, current_stage,
-       stages, params, actor, baseline_versions, summary, applied_action_rid,
-       error_message, expires_at, created_at, updated_at
+SELECT `+approvalRequestCols+`
 FROM edits.approval_request
 WHERE org_id = $1 AND ontology = $2
   AND ($3 = '' OR status = $3)
@@ -317,7 +347,8 @@ func scanApprovalRequest(row pgx.Row) (*ApprovalRequest, error) {
 	var stagesB, paramsB, actorB, baseB []byte
 	if err := row.Scan(&r.ID, &r.RID, &r.OrgID, &r.Ontology, &r.OntologyVersion, &r.ActionType,
 		&r.Status, &r.CurrentStage, &stagesB, &paramsB, &actorB, &baseB,
-		&r.Summary, &r.AppliedActionRID, &r.ErrorMessage, &r.ExpiresAt, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		&r.Summary, &r.AppliedActionRID, &r.ErrorMessage, &r.ExpiresAt, &r.CreatedAt, &r.UpdatedAt,
+		&r.CausalDepth, &r.RequestKey, &r.RequestHash); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal(stagesB, &r.Stages)
@@ -364,9 +395,30 @@ func NewMemApprovalStore() *MemApprovalStore {
 func (m *MemApprovalStore) Create(ctx context.Context, req *ApprovalRequest) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.byKey(req.OrgID, req.Ontology, req.ActionType, req.Actor.ID, req.RequestKey) != nil {
+		return ErrIdempotencyRace
+	}
 	cp := cloneApprovalRequest(req)
 	m.reqs[cp.OrgID+":"+cp.ID] = cp
 	return nil
+}
+
+func (m *MemApprovalStore) byKey(org, ontology, actionType, actorID, key string) *ApprovalRequest {
+	for _, r := range m.reqs {
+		if key != "" && r.OrgID == org && r.Ontology == ontology && r.ActionType == actionType && r.Actor.ID == actorID && r.RequestKey == key {
+			return r
+		}
+	}
+	return nil
+}
+
+func (m *MemApprovalStore) FindByKey(ctx context.Context, ontology, actionType, actorID, key string) (*ApprovalRequest, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if r := m.byKey(tenant.OrgFrom(ctx), ontology, actionType, actorID, key); r != nil {
+		return cloneApprovalRequest(r), nil
+	}
+	return nil, nil
 }
 
 func (m *MemApprovalStore) Get(ctx context.Context, ontology, id string) (*ApprovalRequest, error) {
@@ -444,6 +496,7 @@ func cloneApprovalRequest(r *ApprovalRequest) *ApprovalRequest {
 	if cp.Decisions == nil {
 		cp.Decisions = []ApprovalDecision{}
 	}
+	cp.RequestKey, cp.RequestHash = r.RequestKey, r.RequestHash
 	return &cp
 }
 
@@ -481,7 +534,24 @@ func (e *Engine) shouldRequireApproval(ont *spec.CompiledOntology, at *spec.Acti
 	return prg.EvalBool(vars)
 }
 
-func (e *Engine) createApprovalRequest(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, req ApplyRequest, val Validation, edits []objstore.Edit, objs map[objstore.ObjectRef]*objstore.Object) (*ApplyResult, error) {
+// openedRequest returns the approval request that an earlier call with the same idempotency key opened, or nil.
+func (e *Engine) openedRequest(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, req ApplyRequest, hash string) (*ApplyResult, error) {
+	if e.Approvals == nil || at.Approval == nil {
+		return nil, nil
+	}
+	ar, err := e.Approvals.FindByKey(ctx, ont.APIName, at.APIName, req.Actor.ID, req.IdempotencyKey)
+	if err != nil || ar == nil {
+		return nil, err
+	}
+	if ar.RequestHash != hash {
+		return nil, apperr.New(http.StatusConflict, "IDEMPOTENCY_KEY_REUSED",
+			"idempotency key was already used with different parameters")
+	}
+	return &ApplyResult{Status: StatusPendingApproval, ApprovalID: ar.ID, ApprovalRID: ar.RID, CurrentStage: ar.CurrentStage,
+		OntologyVersion: ar.OntologyVersion, Validation: Validation{Result: StatusValid, Criteria: []CriterionResult{}}}, nil
+}
+
+func (e *Engine) createApprovalRequest(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, req ApplyRequest, hash string, val Validation, edits []objstore.Edit, objs map[objstore.ObjectRef]*objstore.Object) (*ApplyResult, error) {
 	if e.Approvals == nil {
 		return nil, apperr.New(http.StatusNotImplemented, "APPROVAL_STORE_UNAVAILABLE", "action %s requires approval but approval store is not configured", at.APIName)
 	}
@@ -521,8 +591,13 @@ func (e *Engine) createApprovalRequest(ctx context.Context, ont *spec.CompiledOn
 		CreatedAt:        now,
 		UpdatedAt:        now,
 		Decisions:        []ApprovalDecision{},
+		CausalDepth:      req.CausalDepth,
+		RequestKey:       req.IdempotencyKey,
+		RequestHash:      hash,
 	}
-	if err := e.Approvals.Create(ctx, ar); err != nil {
+	if err := e.Approvals.Create(ctx, ar); errors.Is(err, ErrIdempotencyRace) {
+		return e.openedRequest(ctx, ont, at, req, hash)
+	} else if err != nil {
 		return nil, apperr.New(http.StatusInternalServerError, "APPROVAL_CREATE_FAILED", "cannot create approval request").Wrap(err)
 	}
 	return &ApplyResult{
@@ -838,9 +913,10 @@ func (e *Engine) finishApproved(ctx context.Context, ar *ApprovalRequest, approv
 }
 
 // requesterAuth returns the credentials a remote function of the approved action reads objects with: those given, or
-// a token for the requester, whose own has usually expired by now. Other actions need none.
+// a token for the requester, whose own has usually expired by now. Other actions need none, and automations have none
+// when their actions take effect at once either.
 func (e *Engine) requesterAuth(ctx context.Context, ar *ApprovalRequest, given string) (string, error) {
-	if given != "" || e.RequesterToken == nil || ar.ActionType == scenarioCommitAction {
+	if given != "" || e.RequesterToken == nil || ar.ActionType == scenarioCommitAction || isAutomation(ar.Actor) {
 		return given, nil
 	}
 	ont, err := e.resolveOntology(ctx, &ar.OntologyVersion)
@@ -878,6 +954,7 @@ func (e *Engine) executeApproved(ctx context.Context, ar *ApprovalRequest, appro
 		IdempotencyKey:           "approval:" + ar.ID,
 		BypassApproval:           true,
 		ExpectedBaselineVersions: ar.BaselineVersions,
+		CausalDepth:              ar.CausalDepth,
 	})
 }
 

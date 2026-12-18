@@ -52,6 +52,7 @@ function statusTone(st: string): BadgeTone {
       return "green";
     case "DRIFT_DETECTED":
     case "PENDING":
+    case "PENDING_APPROVAL":
     case "DRY_RUN":
       return "amber";
     case "FAILED":

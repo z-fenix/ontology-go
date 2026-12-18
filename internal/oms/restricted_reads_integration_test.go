@@ -87,6 +87,45 @@ func TestOperationPagesHideRowDataFromOthers(t *testing.T) {
 	}
 }
 
+// Replaying a failed automation run may open an approval request; nothing has changed then.
+func TestReplayedAutomationsThatNeedApproval(t *testing.T) {
+	ctx, pool, svc, store := setup(t)
+	if _, err := svc.Publish(ctx, PublishInput{Ontology: "mro", Files: files(woYAML("")), Actor: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	clean := func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM automate.run_history WHERE ontology='mro'`)
+		_, _ = pool.Exec(ctx, `DELETE FROM automate.dead_letter WHERE ontology='mro'`)
+	}
+	clean()
+	t.Cleanup(clean)
+	answer := ""
+	actions := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(answer)) }))
+	defer actions.Close()
+	t.Setenv("ONTO_ACTION_URL", actions.URL)
+	h := NewHandler(svc, store, auth.HeaderAuthenticator{}, []string{"onto-owners"}).Routes()
+	for _, tc := range []struct{ answer, status, summary string }{
+		{`{"actionRid":"ri.1","status":"COMMITTED"}`, "SUCCEEDED", "DLQ replay succeeded"},
+		{`{"status":"PENDING_APPROVAL","approvalId":"apr_1"}`, "PENDING_APPROVAL", "DLQ replay waits for approval apr_1"},
+	} {
+		clean()
+		answer = tc.answer
+		dl, err := automate.RecordDeadLetter(ctx, pool, automate.DeadLetterEntry{Ontology: "mro", AutomationName: "a", TriggerKind: "EVENT", ActionType: "close"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("POST", "/api/v1/ontologies/mro/automations/dlq/"+dl.ID+"/replay", nil)
+		req.Header.Set("X-Actor", "alice")
+		req.Header.Set("X-Actor-Groups", "onto-owners")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		runs, err := automate.ListRunHistory(ctx, pool, "mro", "a", 5)
+		if err != nil || rec.Code != http.StatusOK || len(runs) != 1 || runs[0].Status != tc.status || runs[0].Summary != tc.summary {
+			t.Errorf("replay answered %s: %d %s, history %+v, %v; want %s", tc.answer, rec.Code, rec.Body, runs, err, tc.status)
+		}
+	}
+}
+
 // The resources of a project are as restricted as the project itself.
 func TestProjectResourcesFollowTheMarkingsOfTheProject(t *testing.T) {
 	ctx, pool, svc, store := setup(t)

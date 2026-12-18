@@ -1466,8 +1466,17 @@ export async function listAutomationDLQ(cfg: SessionConfig, status?: string): Pr
   return res.entries ?? [];
 }
 
-export function replayAutomationDLQ(cfg: SessionConfig, id: string): Promise<{ replayed: boolean; actionRid?: string; error?: string }> {
-  return requestJson<{ replayed: boolean; actionRid?: string; error?: string }>(
+export interface AutomationReplay {
+  replayed: boolean;
+  actionRid?: string;
+  error?: string;
+  /** PENDING_APPROVAL: the action waits for the approval request and has changed nothing yet. */
+  status?: string;
+  approvalId?: string;
+}
+
+export function replayAutomationDLQ(cfg: SessionConfig, id: string): Promise<AutomationReplay> {
+  return requestJson<AutomationReplay>(
     OMS_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/automations/dlq/${enc(id)}/replay`,
     cfg,

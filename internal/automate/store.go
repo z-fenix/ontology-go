@@ -142,7 +142,8 @@ type RunOutcome struct {
 	Automation string
 	Trigger    string // "event:<objectType>:<pk>:<op>" | "schedule:<ts>"
 	ActionRID  string
-	Status     string // COMMITTED | PENDING | FAILED | SKIPPED
+	ApprovalID string // the request a PENDING_APPROVAL run opened
+	Status     string // COMMITTED | PENDING | PENDING_APPROVAL | FAILED | SKIPPED
 	Error      string
 	// Cause identifies what the automation ran for ("event:<outboxId>" or "episode:<n>:<pk>"). An automation
 	// runs at most once for a cause, also when its event is read again after a failure.
