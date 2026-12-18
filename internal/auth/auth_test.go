@@ -215,8 +215,12 @@ func TestMappingPrincipal(t *testing.T) {
 		t.Fatalf("user = %+v, %v", p, err)
 	}
 	p, err = Mapping{}.Principal(Claims{"sub": "alice", "act": map[string]any{"sub": "agent-7"}})
-	if err != nil || p.ID != "agent-7" || p.Kind != KindAgent || p.OnBehalfOf != "alice" {
-		t.Fatalf("agent = %+v, %v", p, err)
+	if err != nil || p.ID != "agent-7" || p.Kind != KindAgent || p.OnBehalfOf != "alice" || p.MayUseOntology("mro") {
+		t.Fatalf("agent without granted ontologies = %+v, %v", p, err)
+	}
+	p, err = Mapping{}.Principal(Claims{"sub": "alice", "act": map[string]any{"sub": "agent-7"}, "allowed_ontologies": []any{"mro"}})
+	if err != nil || !p.MayUseOntology("mro") || p.MayUseOntology("supply_chain") {
+		t.Fatalf("agent granted mro = %+v, %v", p, err)
 	}
 	p, err = Mapping{GroupsClaim: "roles"}.Principal(Claims{"sub": "svc", "roles": "admin", "actor_kind": "service"})
 	if err != nil || p.Kind != KindService || len(p.Groups) != 1 || p.Groups[0] != "admin" {

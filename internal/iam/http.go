@@ -1575,7 +1575,7 @@ func (h *Handler) handleUpsertApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = h.Svc.SyncAllToOpenFGA(r.Context())
-	h.Svc.audit(r.Context(), req.OrgID, cc.Identity.User.Username, "application.upsert", "application", req.ClientID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{"clientType": req.ClientType})
+	h.Svc.audit(r.Context(), req.OrgID, cc.Identity.User.Username, "application.upsert", "application", req.ClientID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{"clientType": req.ClientType, "allowedOntologies": req.AllowedOntologies})
 	out := map[string]any{"application": req.Application}
 	if plainSecret != "" {
 		out["clientSecret"] = plainSecret

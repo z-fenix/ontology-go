@@ -223,6 +223,7 @@ services:
       ONTO_SERVER_ADDR: :8080
       ONTO_OMS_OWNER_GROUPS: sys_admin,approvers
       ONTO_WEBHOOK_ALLOWED_HOSTS: localhost,127.0.0.1,mock-mro,mro.internal,mro-functions:9101,supply-chain-functions:9102
+      ONTO_SOURCE_ERP_DB_DSN: &erp-dsn postgres://onto:onto@postgres:5432/erp?sslmode=disable
     ports: ["${ONTO_OMS_PORT:-8080}:8080"]
     healthcheck:
       test: ["CMD", "/usr/local/bin/seed", "healthcheck", "http://127.0.0.1:8080/healthz"]
@@ -511,6 +512,9 @@ services:
       ONTO_FUNCTION_CALLBACK_URL: http://automate-service:9198
       ONTO_TEMPORAL_HOSTPORT: temporal:7233
       ONTO_SECRETS_MASTER_KEY: "${ONTO_SECRETS_MASTER_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
+      # Targets of the examples' write-back sinks.
+      ONTO_SOURCE_ERP_DB_DSN: *erp-dsn
+      ONTO_WEBHOOK_ALLOWED_HOSTS: mro.internal
     ports: ["${ONTO_AUTOMATE_METRICS_PORT:-9099}:9099"]
     volumes:
       - bootstrap:/bootstrap:ro

@@ -150,37 +150,38 @@ func (e *Engine) visibleSet(ctx context.Context, actor Actor, ot *spec.ObjectTyp
 	if e.Visible == nil || ot == nil || ot.Authz == nil {
 		return nil
 	}
-	users := []string{"user:" + actor.ID}
-	if actor.Kind == ActorAgent {
-		if actor.OnBehalfOf == "" {
-			return authz.NewVisible(nil) // an agent must act for a user
-		}
-		users = append(users, "user:"+actor.OnBehalfOf)
+	user, ok := permissionsOf(actor)
+	if !ok {
+		return authz.NewVisible(nil)
 	}
-	set, err := e.Visible.For(ctx, users, "viewer", ot.Authz.FGAType)
+	set, err := e.Visible.For(ctx, []string{"user:" + user}, "viewer", ot.Authz.FGAType)
 	if err != nil || !set.Complete {
 		return nil
 	}
 	return set
 }
 
-// allowed checks one relation; backend failures fail closed with 503 (Spec §8.2).
+// allowed checks one relation of the actor; of the user it acts for if it is an agent. Whether an agent may use the
+// ontology at all is decided by its token (auth.Principal.MayUseOntology). Backend failures fail closed with 503.
 func (e *Engine) allowed(ctx context.Context, actor Actor, relation, object string) (bool, error) {
-	ok, err := e.Authz.Check(ctx, "user:"+actor.ID, relation, object)
-	if err != nil {
-		return false, apperr.New(http.StatusServiceUnavailable, "AUTHZ_UNAVAILABLE", "authorization check failed").Wrap(err)
+	user, ok := permissionsOf(actor)
+	if !ok {
+		return false, nil
 	}
-	if !ok || actor.Kind != ActorAgent {
-		return ok, nil
-	}
-	if actor.OnBehalfOf == "" {
-		return false, nil // an agent must act for a user
-	}
-	ok, err = e.Authz.Check(ctx, "user:"+actor.OnBehalfOf, relation, object)
+	ok, err := e.Authz.Check(ctx, "user:"+user, relation, object)
 	if err != nil {
 		return false, apperr.New(http.StatusServiceUnavailable, "AUTHZ_UNAVAILABLE", "authorization check failed").Wrap(err)
 	}
 	return ok, nil
+}
+
+// permissionsOf names the user whose permissions the actor has: an agent has those of the user it acts for, and
+// none when it acts for nobody.
+func permissionsOf(a Actor) (user string, ok bool) {
+	if a.Kind == ActorAgent {
+		return a.OnBehalfOf, a.OnBehalfOf != ""
+	}
+	return a.ID, true
 }
 
 // Apply runs one action (validate-only or apply) and records its outcome in the metrics.

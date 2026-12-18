@@ -28,7 +28,8 @@ func (h *Handler) isAuditor(a Actor) bool {
 
 // canSeeRun: auditors see all runs; others see runs they made, or that an agent made for them.
 func (h *Handler) canSeeRun(a Actor, actorID, onBehalfOf string) bool {
-	return h.isAuditor(a) || actorID == a.ID || (onBehalfOf != "" && onBehalfOf == a.ID)
+	user, ok := permissionsOf(a)
+	return h.isAuditor(a) || ok && (actorID == user || onBehalfOf == user)
 }
 
 func encodeCursor(c *RunCursor) string {
@@ -111,6 +112,9 @@ func (h *Handler) listRuns(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.ActorID = actor.ID
+		if actor.Kind == ActorAgent { // an agent's runs for one user are none of another user's business
+			f.OnBehalfOf = &actor.OnBehalfOf
+		}
 	}
 	runs, next, err := h.Audit.ListRuns(r.Context(), f)
 	if err != nil {

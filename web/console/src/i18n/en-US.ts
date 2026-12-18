@@ -601,6 +601,12 @@ export const enUS = {
     colGrantTypes: "Grant Types",
     colRedirectUris: "Redirect URIs",
     colAppOntologies: "Allowed Ontologies",
+    agentNoOntology: "No ontology granted",
+    appAllOntologies: "All ontologies",
+    grantAgentOntology: "Grant ontology…",
+    btnRevokeAgentOntology: "Revoke the grant for {{ontology}}",
+    toastAgentOntologies: "Ontologies of {{client}} updated; effective for new tokens",
+    toastAgentOntologiesFailed: "Updating the agent grant failed",
     // Providers & SCIM
     providersTitle: "External Identity Federation & SCIM Sync",
     providersAddTitle: "Add External Identity Provider (OIDC / LDAP / WeCom / DingTalk / Feishu)",

@@ -354,6 +354,11 @@ func (h *Handler) grantTokenExchange(w http.ResponseWriter, r *http.Request, par
 		writeOAuthErr(w, http.StatusBadRequest, "invalid_scope", "the subject token has none of the requested scopes")
 		return
 	}
+	if len(narrowOntologies(append([]string{}, app.AllowedOntologies...), tokenOntologies(subject))) == 0 {
+		h.Svc.audit(r.Context(), subjectRes.User.OrgID, actSub, "oauth.token_exchange", "user", subjectRes.User.Username, "DENIED", clientIP(r), r.UserAgent(), map[string]any{"clientId": app.ClientID, "reason": "no ontology granted"})
+		writeOAuthErr(w, http.StatusBadRequest, "invalid_target", "an administrator has not granted the agent "+app.ClientID+" any ontology that the subject token covers")
+		return
+	}
 	tok, err := h.Svc.IssueTokens(r.Context(), subjectRes, IssueOptions{
 		ClientID:   app.ClientID,
 		Audiences:  auds,

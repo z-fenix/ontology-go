@@ -13,8 +13,9 @@ import (
 )
 
 // SetSecrets attaches the AES-256-GCM Secrets Vault store and per-tenant Egress Allowlist store.
-func (h *Handler) SetSecrets(vault *secrets.Store, egress *secrets.EgressStore) {
-	h.vault = vault
+func (h *Handler) SetSecrets(provider *secrets.Provider, egress *secrets.EgressStore) {
+	h.vault = provider.BuiltIn
+	h.secrets = provider
 	h.egress = egress
 }
 

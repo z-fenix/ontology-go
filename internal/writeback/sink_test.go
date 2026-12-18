@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/twmb/franz-go/pkg/kfake"
+	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
@@ -52,7 +56,10 @@ func TestMapPayloadAndWebhookIdempotentDelivery(t *testing.T) {
 		t.Fatalf("unmapped property should be excluded when columnMapping is set")
 	}
 
-	adapter := &DefaultAdapter{HTTPClient: srv.Client()}
+	target, err := (&Connectors{Egress: secrets.NewEgressStore(nil, "127.0.0.1")}).Open(context.Background(), ont, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ev := DeliveryEvent{
 		Ontology:       "supply_chain",
 		SinkName:       sink.APIName,
@@ -64,7 +71,7 @@ func TestMapPayloadAndWebhookIdempotentDelivery(t *testing.T) {
 		MappedProps:    mapped,
 		OccurredAt:     time.Now().UTC(),
 	}
-	if err := adapter.Deliver(context.Background(), ont, sink, ev); err != nil {
+	if err := target.Deliver(context.Background(), ev); err != nil {
 		t.Fatalf("Deliver: %v", err)
 	}
 	if gotKey != "supply_chain:erpWebhookSync:42" || gotEvent.PK != "ORD-8801" {
@@ -83,9 +90,89 @@ func TestWebhookSinkStaysWithinTheEgressPolicy(t *testing.T) {
 		hits   int
 	}{"no policy": {nil, 0}, "unlisted host": {secrets.NewEgressStore(nil, "erp.internal"), 0}, "allowed host": {secrets.NewEgressStore(nil, "127.0.0.1"), 1}} {
 		hits = 0
-		err := NewEngine(nil, tc.egress).Adapter.Deliver(context.Background(), ont, sink, DeliveryEvent{PK: "ORD-1", Op: "MODIFY"})
+		target, err := (&Connectors{Egress: tc.egress}).Open(context.Background(), ont, sink)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = target.Deliver(context.Background(), DeliveryEvent{PK: "ORD-1", Op: "MODIFY"})
 		if hits != tc.hits || (err == nil) != (tc.hits == 1) {
 			t.Errorf("%s: err = %v, requests = %d, want %d", name, err, hits, tc.hits)
 		}
+		if err != nil && (!holdsSink(err) || retryable(err)) {
+			t.Errorf("%s: %v must make the sink wait without further attempts", name, err)
+		}
+	}
+}
+
+func TestWebhookAnswersDecideWhatHappensToTheChange(t *testing.T) {
+	status := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+	defer srv.Close()
+	ont := &spec.CompiledOntology{Webhooks: map[string]*spec.Webhook{"erpHook": {Name: "erpHook", URL: srv.URL}}}
+	c := &Connectors{Egress: secrets.NewEgressStore(nil, "127.0.0.1")}
+	target, err := c.Open(context.Background(), ont, &spec.WritebackSink{Webhook: "erpHook"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for code, want := range map[int]struct{ retry, hold bool }{
+		http.StatusUnprocessableEntity: {false, false}, http.StatusInternalServerError: {true, false},
+		http.StatusServiceUnavailable: {true, true}, http.StatusTooManyRequests: {true, true}, http.StatusUnauthorized: {false, true},
+	} {
+		status = code
+		err := target.Deliver(context.Background(), DeliveryEvent{PK: "ORD-1", Op: "MODIFY"})
+		if err == nil || retryable(err) != want.retry || holdsSink(err) != want.hold {
+			t.Errorf("HTTP %d: %v, retry = %v, hold = %v, want %+v", code, err, retryable(err), holdsSink(err), want)
+		}
+	}
+}
+
+func TestSinksNeedAConfiguredTarget(t *testing.T) {
+	ont := &spec.CompiledOntology{
+		Connectors: map[string]spec.Connector{"erp_db": {Kind: "postgres"}, "lake": {Kind: "s3_parquet"}},
+		Webhooks:   map[string]*spec.Webhook{"assign": {Name: "assign", URL: "https://erp.internal/orders/{{order.orderId}}"}},
+	}
+	t.Setenv("ONTO_DB_DSN", "postgres://platform")
+	t.Setenv("ONTO_SOURCE_LAKE_DSN", "s3://lake")
+	for want, sink := range map[string]*spec.WritebackSink{
+		"set ONTO_SOURCE_ERP_DB_DSN": {Connector: "erp_db", TargetTable: "orders"}, // never the platform's own database
+		"is not supported":           {Connector: "lake", TargetTable: "orders"},
+		"URL template":               {Webhook: "assign"},
+	} {
+		if _, err := (&Connectors{}).Open(context.Background(), ont, sink); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want one about %q", err, want)
+		}
+	}
+}
+
+func TestKafkaSinkKeysRecordsByObject(t *testing.T) {
+	cluster, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(1, "erp.orders"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cluster.Close()
+	t.Setenv("ONTO_SOURCE_EVENTS_DSN", strings.Join(cluster.ListenAddrs(), ","))
+	ont := &spec.CompiledOntology{Connectors: map[string]spec.Connector{"events": {Kind: "kafka", Topic: "erp.orders"}}}
+	target, err := (&Connectors{}).Open(context.Background(), ont, &spec.WritebackSink{Connector: "events"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	if err := target.Deliver(context.Background(), DeliveryEvent{PK: "ORD-1", Op: "MODIFY", IdempotencyKey: "k-1", MappedProps: map[string]any{"status": "OPEN"}}); err != nil {
+		t.Fatal(err)
+	}
+	consumer, err := kgo.NewClient(kgo.SeedBrokers(cluster.ListenAddrs()...), kgo.ConsumeTopics("erp.orders"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer consumer.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	records := consumer.PollFetches(ctx).Records()
+	if len(records) != 1 || string(records[0].Key) != "ORD-1" || string(records[0].Headers[0].Value) != "k-1" {
+		t.Fatalf("records = %+v", records)
+	}
+	var ev DeliveryEvent
+	if err := json.Unmarshal(records[0].Value, &ev); err != nil || ev.MappedProps["status"] != "OPEN" {
+		t.Errorf("value = %s, %v", records[0].Value, err)
 	}
 }

@@ -65,15 +65,15 @@ func main() {
 	store := oms.NewStore(pool)
 	svc := oms.NewService(store)
 	svc.SetCodeEngine(codeEng)
-	vaultStore, err := secrets.StoreFromEnv(pool)
+	secretProvider, err := secrets.ProviderFromEnv(pool, "oms")
 	if err != nil {
-		slog.Error("secrets vault configuration", "err", err)
+		slog.Error("secrets configuration", "err", err)
 		os.Exit(1)
 	}
 	egressStore := secrets.EgressStoreFromEnv(pool)
 	h := oms.NewHandler(svc, store, authn, owners)
 	h.SetCodeEngine(codeEng)
-	h.SetSecrets(vaultStore, egressStore)
+	h.SetSecrets(secretProvider, egressStore)
 	h.SetPipelineExecutor(pipeline.NewExecutor(pool, pipeline.NewPGStore(pool)))
 	h.SetCompassStore(oms.NewCompassStore(pool))
 	h.SetDropEditsGroups(auth.SplitList(os.Getenv("ONTO_OMS_DROP_EDITS_GROUPS")))

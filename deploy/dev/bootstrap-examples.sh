@@ -124,6 +124,13 @@ ONTO_DB_DSN="${DB_DSN}" \
 echo "[examples-bootstrap] Seeding Supply Chain Control Tower dataset..."
 psql "${DB_DSN}" -v ON_ERROR_STOP=1 -f /workspace/examples/supply-chain/seed.sql >/dev/null
 
+echo "[examples-bootstrap] Creating the external ERP database that receives supply order write-back..."
+if [[ "$(psql "${DB_DSN}" -tAc "SELECT count(*) FROM pg_database WHERE datname = 'erp'")" == "0" ]]; then
+  psql "${DB_DSN}" -v ON_ERROR_STOP=1 -c "CREATE DATABASE erp" >/dev/null
+fi
+psql "${DB_DSN/\/ontology?/\/erp?}" -v ON_ERROR_STOP=1 -c "CREATE TABLE IF NOT EXISTS public.erp_order_writeback (
+  order_id TEXT PRIMARY KEY, order_no TEXT, status_code TEXT, priority_code TEXT, risk_score NUMERIC)" >/dev/null
+
 echo "[examples-bootstrap] Seeding Enterprise Agent Workbench dataset..."
 psql "${DB_DSN}" -v ON_ERROR_STOP=1 -f /workspace/examples/enterprise-agent/seed.sql >/dev/null
 

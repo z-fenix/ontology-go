@@ -1241,6 +1241,7 @@ import type {
   ScenarioCompareMetricSpec,
   SyncRunRecord,
   WritebackDLQEntry,
+  WritebackFlushResult,
   WritebackSinkStatus,
 } from "./types";
 
@@ -1318,12 +1319,16 @@ export async function listWritebackStatus(cfg: SessionConfig): Promise<Writeback
   return res.sinks ?? [];
 }
 
-export function runWritebackFlush(
-  cfg: SessionConfig,
-): Promise<{ ontology: string; processed: number; delivered: number; failed: number }> {
-  return requestJson<{ ontology: string; processed: number; delivered: number; failed: number }>(
+export function runWritebackFlush(cfg: SessionConfig): Promise<WritebackFlushResult> {
+  return requestJson<WritebackFlushResult>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/writeback/run`, cfg, {
+    method: "POST",
+  });
+}
+
+export function backfillWritebackSink(cfg: SessionConfig, sink: string): Promise<{ sinkName: string; changes: number }> {
+  return requestJson<{ sinkName: string; changes: number }>(
     OMS_URL,
-    `/api/v1/ontologies/${enc(cfg.ontology)}/writeback/run`,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/writeback/sinks/${enc(sink)}/backfill`,
     cfg,
     { method: "POST" },
   );

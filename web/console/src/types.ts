@@ -1341,7 +1341,17 @@ export interface WritebackSinkStatus {
   failedCount: number;
   pendingDlq: number;
   lastError?: string;
+  startedAt?: string;
   updatedAt?: string;
+}
+
+export interface WritebackFlushResult {
+  ontology: string;
+  processed: number;
+  delivered: number;
+  failed: number;
+  held?: { sinkName: string; reason: string }[];
+  more?: boolean;
 }
 
 export interface WritebackDLQEntry {

@@ -1,6 +1,8 @@
 package spec_test
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -225,5 +227,26 @@ automationTypes:
 		if codes[want] == 0 {
 			t.Errorf("expected diagnostic %s, got codes=%+v all=%+v", want, codes, diags)
 		}
+	}
+}
+
+func TestWritebackSinksNeedAWebhookWithAFixedURL(t *testing.T) {
+	compile := func(url string) spec.Diagnostics {
+		files, _ := spec.LoadFS(fstest.MapFS{
+			"ontology.yaml": {Data: []byte("ontology: { apiName: erp }\n")},
+			"order.yaml": {Data: []byte("objectType:\n  apiName: Order\n  primaryKey: orderId\n  titleProperty: orderId\n" +
+				"  properties:\n    orderId: { type: string, required: true }\n")},
+			"hooks.yaml": {Data: []byte("webhooks:\n  - { name: erp_sync, method: POST, url: \"" + url + "\" }\n")},
+			"sinks.yaml": {Data: []byte("writebackSinks:\n  - { apiName: orderSync, objectType: Order, webhook: erp_sync }\n")},
+		}, ".")
+		_, diags := spec.Compile(files)
+		return diags
+	}
+	if diags := compile("https://erp.internal/orders"); diags.HasErrors(false) {
+		t.Errorf("fixed URL: %v", diags)
+	}
+	diags := compile("https://erp.internal/orders/{{order.orderId}}")
+	if !diags.HasErrors(false) || !strings.Contains(fmt.Sprint(diags), "fixed URL") {
+		t.Errorf("URL template: %v, want an error", diags)
 	}
 }

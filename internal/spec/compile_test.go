@@ -85,8 +85,8 @@ func TestExampleOntologyIsValid(t *testing.T) {
 	if got := len(ont.ActionTypes); got != 3 {
 		t.Errorf("action types = %d, want 3", got)
 	}
-	if got := len(ont.Webhooks); got != 1 {
-		t.Errorf("webhooks = %d, want 1", got)
+	if got := len(ont.Webhooks); got != 2 {
+		t.Errorf("webhooks = %d, want 2", got)
 	}
 	assign := ont.ActionTypes["assignWorkOrder"]
 	if assign == nil || assign.Parameters["workOrder"].Type.Kind != KindObjectRef {

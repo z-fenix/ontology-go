@@ -9,6 +9,10 @@
 // after that is recorded as a PENDING run, whose final status is in edits.action_run. Without
 // ONTO_TEMPORAL_HOSTPORT, write-back actions fail (recorded as FAILED runs, not a crash).
 //
+// It also delivers object changes to the write-back sinks of the same ontologies (internal/writeback), every
+// ONTO_WRITEBACK_INTERVAL (default 2s). The addresses come from ONTO_SOURCE_<CONNECTOR>_DSN or the connector's
+// dsnRef; webhook sinks need their host in ONTO_WEBHOOK_ALLOWED_HOSTS or the console's egress allowlist.
+//
 // There is no HTTP business API; /healthz and /metrics come from the shared metrics server
 // (ONTO_METRICS_ADDR), same as the indexer and fga-sync.
 package main
@@ -40,7 +44,9 @@ import (
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/platform/obs/obstemporal"
 	"github.com/acme/ontology/internal/runtimeclient"
+	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/tenant"
+	"github.com/acme/ontology/internal/writeback"
 )
 
 const service = "automate-service"
@@ -144,6 +150,12 @@ func run() error {
 		slog.Warn("ONTO_TEMPORAL_HOSTPORT is not set: automations that invoke write-back actions will fail")
 	}
 
+	secretProvider, err := secrets.ProviderFromEnv(pool, service)
+	if err != nil {
+		return err
+	}
+	deliveries := writeback.NewEngine(pool, secrets.EgressStoreFromEnv(pool), secretProvider)
+
 	as := &automate.Store{Pool: pool}
 	var agentDisp *automate.AgentTaskDispatcher
 	if agentURL := envOr("ONTO_AGENT_URL", ""); agentURL != "" {
@@ -184,7 +196,11 @@ func run() error {
 			Tick:            envDuration("ONTO_AUTOMATE_SCHEDULE_TICK", time.Minute),
 		}
 		slog.Info("automate-service runner started", "ontology", ont)
-		wg.Add(2)
+		wg.Add(3)
+		go func(w *writeback.Worker) {
+			defer wg.Done()
+			w.Run(ctx)
+		}(&writeback.Worker{Engine: deliveries, Ontologies: cache, Interval: envDuration("ONTO_WRITEBACK_INTERVAL", 2*time.Second)})
 		go func(p *automate.Poller) {
 			defer wg.Done()
 			p.Run(ctx)

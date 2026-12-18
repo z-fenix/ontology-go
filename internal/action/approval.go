@@ -649,8 +649,7 @@ func (e *Engine) ListApprovals(ctx context.Context, ontology, status, actionType
 // canSeeApproval tells who may read a request and its parameters: whoever stands behind it, the approvers of any
 // of its stages, auditors and administrators.
 func (e *Engine) canSeeApproval(ctx context.Context, actor Actor, ar *ApprovalRequest) (bool, error) {
-	who := []string{actor.ID, person(actor)}
-	if slices.Contains(who, ar.Actor.ID) || slices.Contains(who, person(ar.Actor)) || auth.HasAnyGroup(actorPrincipal(actor), []string{"auditors"}) {
+	if person(actor) == person(ar.Actor) || auth.HasAnyGroup(actorPrincipal(actor), []string{"auditors"}) {
 		return true, nil
 	}
 	for _, stage := range ar.Stages {

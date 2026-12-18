@@ -20,6 +20,7 @@ import (
 // strategy must return identical results.
 type setAuthz struct {
 	visible    map[string]map[string]bool
+	aircraft   []string // listed for every user; Check allows all aircraft
 	incomplete bool
 }
 
@@ -33,7 +34,7 @@ func (a *setAuthz) Check(_ context.Context, user, _, object string) (bool, error
 
 func (a *setAuthz) ListObjects(_ context.Context, user, _, objectType string) (authz.ListResult, error) {
 	if objectType != "work_order" {
-		return authz.ListResult{Complete: true}, nil
+		return authz.ListResult{IDs: a.aircraft, Complete: true}, nil
 	}
 	var ids []string
 	for id := range a.visible[user] {

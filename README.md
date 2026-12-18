@@ -201,7 +201,7 @@ curl -s -X POST localhost:8081/api/v1/ontologies/mro/actions/groundAircraft/appl
 2. 幂等检查：同一个 key、相同参数时直接返回原结果；参数不同返回 409 `IDEMPOTENCY_KEY_REUSED`
 3. 参数解析：一次收集全部问题（未知参数、缺必填、类型或约束不符），填默认值
 4. 加载引用对象：不存在和无权查看都返回 `OBJECT_NOT_FOUND`，避免泄露对象是否存在
-5. 动作权限：Agent 本身和它代表的用户都要通过；授权服务不可用时返回 503，失败关闭
+5. 动作权限：按调用者检查；Agent 按它代表的用户检查（Agent 能否使用该本体由令牌决定，见“认证”一节）；授权服务不可用时返回 503，失败关闭
 6. 逐条执行前置条件（CEL），返回每条的结果
 7. 仅校验模式到这里结束，不写任何数据
 8. 内置规则展开为编辑，或调用注册的 Go 函数（函数只能通过受权限约束的只读视图读数据，上限 10 万个对象）
@@ -320,7 +320,7 @@ OMS 和 Action Service 现在都通过 `internal/auth` 认证调用方，只依�
 - 通过 `{issuer}/.well-known/openid-configuration` 找到 JWKS。签名密钥会缓存，遇到未知的 `kid` 时自动重新拉取，以支持密钥轮换。
 - 只接受 RS256/384/512 和 ES256/384；`none` 和 HMAC 一律拒绝。校验 `iss`、`aud`、`exp`（必填）和 `nbf`，允许 60 秒时钟偏差。
 - issuer 必须是 https，本机地址除外；开发环境可以设置 `ONTO_OIDC_ALLOW_HTTP=true` 放开。
-- 身份映射：`sub` 是用户；带 RFC 8693 `act.sub` 的委托 token 视为 AI 代理，代表 `sub` 对应的用户执行；`actor_kind=SERVICE` 视为服务账号。用户组从 `groups` claim 读取，可配置。
+- 身份映射：`sub` 是用户；带 RFC 8693 `act.sub` 的委托 token 视为 AI 代理，代表 `sub` 对应的用户执行，只能用于 `allowed_ontologies` claim 列出的本体（没有这个 claim 就都不能用，使用外部身份提供方时要配置它）；`actor_kind=SERVICE` 视为服务账号。用户组从 `groups` claim 读取，可配置。
 
 | 环境变量 | 用于 | 说明 |
 |---|---|---|
@@ -400,7 +400,7 @@ curl -s -X POST localhost:8082/api/v1/ontologies/mro/objects/WorkOrder/search \
 **过滤语法**：`and`、`or`、`not`、`eq`（值为 null 时等价于 isNull）、`gt`、`gte`、`lt`、`lte`、`in`、`contains`（字符串不区分大小写；数组判断是否包含某元素）、`startsWith`、`isNull`、`link`（存在至少一个关联对象满足子条件，最多嵌套 3 层）。每个条件只能有一个运算符；字段名和值的类型都会按模型校验，所有值都用参数绑定，不拼接 SQL。
 
 **权限与脱敏：**
-- 配了 `authz` 的对象类型逐个检查 `viewer` 关系；看不到的对象和不存在的对象返回同样的 404。AI 代理需要它自己和它代表的用户都有权限；授权服务不可用时返回 503。
+- 配了 `authz` 的对象类型逐个检查 `viewer` 关系；看不到的对象和不存在的对象返回同样的 404。AI 代理按它代表的用户检查，没有代表用户的代理看不到受保护对象；授权服务不可用时返回 503。过滤条件沿关系或派生属性读到的对象同样受限：看不到的关联对象不参与匹配。
 - 超出调用方级别的属性返回 null，并列在 `__redacted` 里（`ONTO_CLEARANCE_GROUPS=组=级别,...`，所有登录用户默认能看 INTERNAL）。这样验收用例 E16 有了落脚点。
 - 不允许用超出级别的属性做过滤、排序或聚合，返回 403 `FIELD_NOT_PERMITTED`，否则可以通过“哪些对象匹配”推断出被隐藏的值。
 
@@ -495,7 +495,7 @@ make run-mcp                                      # http://127.0.0.1:8083/mcp
 | `action_validate` | 只校验动作的参数、权限和前置条件，不写数据 |
 | `action_<apiName>` | 每个 `ai.exposeToAgents: true` 的动作一个工具；参数 schema 由模型生成（类型、枚举、正则、范围），描述里带 `agentHint` 和前置条件说明 |
 
-**权限**：MCP Server 自己不连数据库，所有调用都带着调用方的凭证（`Authorization`，开发模式下是 `X-Actor` 等）转发给 query-service 和 action-service，由它们做认证、对象权限和属性脱敏。所以代理能看到和能做的，和它代表的用户完全一致；AI 代理用 RFC 8693 委托 token 时，两边的权限都会检查。
+**权限**：MCP Server 自己不连数据库，所有调用都带着调用方的凭证（`Authorization`，开发模式下是 `X-Actor` 等）转发给 query-service 和 action-service，由它们做认证、对象权限和属性脱敏。所以代理能看到和能做的不超过它代表的用户。AI 代理用 RFC 8693 委托 token 时两边都检查：管理员要先在 IAM 给代理应用授权本体（`allowedOntologies`，控制台“OAuth 2.0 / OIDC 应用”页），未授权的本体一律拒绝；在已授权的本体里，每个对象和动作按用户本人的权限检查。
 
 **人工确认**（`ai.requireHumanConfirmation: true`），按协议的 Multi Round-Trip Request 实现：
 1. 第一次调用先跑 `validate`；校验不通过直接返回错误，不会让用户确认一个注定失败的操作。
@@ -764,7 +764,7 @@ webhook 的 `secretRef` 现在支持 `vault://<路径>[#<字段>]`，从 Vault K
 | `per_object` | 下推关闭、ListObjects 出错、结果可能被截断或过大 | 原来的做法：逐个对象调 Check；搜索每页最多扫描 1 万个候选（`scanLimited` 标出没扫完的页），聚合最多 1 万个匹配对象 |
 
 - **截断判断**：OpenFGA 在达到 `OPENFGA_LIST_OBJECTS_MAX_RESULTS`（默认 1000）或 `OPENFGA_LIST_OBJECTS_DEADLINE`（默认 3s）时会静默返回部分结果。所以结果数等于上限、或耗时超过超时时间的 90%，都按"可能不完整"处理并退回逐对象检查。`ONTO_FGA_LIST_MAX_RESULTS` 和 `ONTO_FGA_LIST_DEADLINE` 必须和 OpenFGA 服务端这两个设置一致。想下推更大的集合，可以调大服务端上限，或者设 `ONTO_FGA_LIST_STREAMED=true` 改用流式接口（只受超时限制）。
-- **Agent**：取 Agent 自己和它代表的用户两个集合的交集；没有代表用户的 Agent 看不到受保护对象。
+- **Agent**：用它代表的用户的可见集合；没有代表用户的 Agent 看不到受保护对象。
 - **缓存**：可见集合按"用户 × 关系 × 类型 × 模型 ID"缓存，默认 10 秒（`ONTO_FGA_LIST_CACHE_TTL`，0 关闭）。fga-sync 每次写完元组发 PostgreSQL 通知 `fga_tuples`，查询服务和 Action 服务收到后清空缓存；其他工具直接写的元组最多晚一个 TTL 生效。请求头 `X-Onto-Consistency: HIGHER_CONSISTENCY` 跳过缓存，并让 OpenFGA 用高一致性模式。
 - **分页**：翻页令牌记住第一页用的策略，后续页沿用。下推得到的令牌如果在后续页时已无法下推（集合变大或被截断），返回 `409 PAGE_TOKEN_EXPIRED`，需要重新开始搜索。
 - **关闭**：`ONTO_QUERY_PUSHDOWN=off` 恢复原来的逐对象检查。
@@ -926,6 +926,7 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 |---|---|---|
 | `ONTO_AUTOMATE_POLL_INTERVAL` | `2s` | outbox 追平后的轮询间隔 |
 | `ONTO_AUTOMATE_SCHEDULE_TICK` | `1m` | 定时规则的检查间隔 |
+| `ONTO_WRITEBACK_INTERVAL` | `2s` | 把对象变更投递到回写目标的间隔，见下文“回写目标” |
 | `ONTO_AUTOMATE_PARTITIONS` | `16` | 虚拟分区数（按 `aggregate:aggregate_id` 哈希，跨副本租约认领） |
 | `ONTO_AUTOMATE_MAX_DEPTH` | `5` | 因果链最大递归深度，超限记 `FAILED`（`CYCLE_LIMIT_EXCEEDED`） |
 | `ONTO_TEMPORAL_HOSTPORT` | 不设 | 设了才能触发写回动作 |
@@ -934,6 +935,16 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 - **风暴抑制与边沿触发**：`trigger.event` 支持 `sources: [ACTION, DATASOURCE]` 过滤来源，以及 `includeInitialSync`（默认 `false`，跳过新对象类型首次全量同步）。`condition` CEL 环境提供 `object`、`previous`、`changedFields`、`source` 与 `changed("field")` 宏（如 `changed("status") && previous.status == "ACTIVE" && object.status == "GROUNDED"`）。
 - **多副本与防死循环**：事件轮询基于 `automate.partition_cursor` 分区租约，支持多副本水平扩展且严格保持单对象事件顺序；通过 `X-Onto-Causal-Depth` 追踪自动化级联深度，达到 `ONTO_AUTOMATE_MAX_DEPTH` 自动熔断。
 - **写回动作**：设置 `ONTO_TEMPORAL_HOSTPORT` 后，写回动作的工作流投递到和 action-service 相同的任务队列，由 action-service 的 worker 执行，所以 worker 必须在运行。自动化服务最多等 `ONTO_AUTOMATE_SYNC_WAIT`，写回还没结束就把这次执行记为 `PENDING`，最终结果看 `edits.action_run`。不设 `ONTO_TEMPORAL_HOSTPORT` 时，写回动作的执行记为 `FAILED`。本地用 `make run-automate`，需要先 `make run-action`。
+
+## 回写目标（writebackSinks）
+
+本体里的 `writebackSinks` 把某个对象类型的变更发到外部系统：PostgreSQL 或 MySQL 表、Kafka 主题、webhook。由 automate-service 在后台投递，可以运行多个副本，同一本体同一时刻只有一个副本在投递。
+
+- **内容**：按变更顺序发送对象的当前状态，至少一次。数据库目标用主键 upsert；Kafka 和 webhook 带 `X-Onto-Idempotency-Key`（Kafka 为 `idempotency-key` 消息头）供接收方去重。Kafka 消息键是对象主键。
+- **起点**：新的目标只发开始投递之后的变更。需要历史数据时，在控制台“补发历史”，或调用 `POST /api/v1/ontologies/{ont}/writeback/sinks/{sink}/backfill`。
+- **地址**：数据库和 Kafka 用 `ONTO_SOURCE_<连接器>_DSN`，OMS（手动触发、重放）和 automate-service 都要配置。没有配置时用连接器的 `dsnRef`，这时目标主机还要在出站白名单里。webhook 的主机始终要在白名单里，URL 不能带模板。
+- **不能写平台数据库**：目标库里有平台自己的表时拒绝投递。
+- **出错时**：目标不可用（没有配置、连不上、没有权限、表或唯一键不存在、白名单拒绝）时该目标暂停，原因显示在控制台，每 30 秒重试，恢复后从原位置继续，不丢变更。目标拒绝单条变更（例如违反约束、HTTP 4xx）时，这一条进入死信队列，其他变更照常发送；重放时发送对象的当前状态。
 
 ## 数据漏斗闭环、混合检索与多端 SDK 对齐
 

@@ -95,7 +95,10 @@ indexer:
   interval: 30s                     # ONTO_INDEXER_INTERVAL
   fullInterval: 1h                  # ONTO_INDEXER_FULL_INTERVAL
 
-# sources:                          # ONTO_SOURCE_<CONNECTOR>_DSN (indexer)
+# writeback:
+#   interval: 2s                    # ONTO_WRITEBACK_INTERVAL (automate-service): how often object changes go to write-back sinks
+
+# sources:                          # ONTO_SOURCE_<CONNECTOR>_DSN (indexer; oms and automate-service for write-back sinks)
 #   mro_db:
 #     dsn: postgres://...
 

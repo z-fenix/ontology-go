@@ -1343,7 +1343,28 @@ paths:
       - pipelines
       responses:
         '200':
-          description: Flush summary counts.
+          description: Flush summary counts, and the sinks whose target cannot be used at the moment with the reason.
+  /api/v1/ontologies/{ont}/writeback/sinks/{sink}/backfill:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: sink
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: backfillWritebackSink
+      summary: Send every recorded change to a Writeback Sink again
+      description: A sink otherwise receives the changes made after its delivery started. The background delivery sends each object in its current state, beginning with the oldest change.
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Number of recorded changes that will be sent.
   /api/v1/ontologies/{ont}/writeback/dlq:
     parameters:
     - name: ont

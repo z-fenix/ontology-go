@@ -28,5 +28,20 @@
       },
       "body": "{\"ok\":true}"
     }
+  },
+  {
+    "httpRequest": {
+      "method": "POST",
+      "path": "/api/work-orders/sync"
+    },
+    "httpResponse": {
+      "statusCode": 200,
+      "headers": {
+        "Content-Type": [
+          "application/json"
+        ]
+      },
+      "body": "{\"ok\":true}"
+    }
   }
 ]

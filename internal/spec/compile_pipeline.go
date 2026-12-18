@@ -145,6 +145,9 @@ func (c *compiler) compileWritebackSink(l located[rawWritebackSink]) {
 		if c.out.Webhooks[r.Webhook] == nil {
 			c.errf("WS002", fieldPos(f, n, "webhook"), p+".webhook",
 				"writebackSink %q references unknown webhook %q%s", r.APIName, r.Webhook, didYouMean(r.Webhook, keys(c.out.Webhooks)))
+		} else if strings.Contains(c.out.Webhooks[r.Webhook].URL, "{{") {
+			c.errf("WS001", fieldPos(f, n, "webhook"), p+".webhook",
+				"writebackSink %q needs a webhook with a fixed URL: the template in the URL of %q is filled in by actions only", r.APIName, r.Webhook)
 		}
 	}
 

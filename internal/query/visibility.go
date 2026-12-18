@@ -56,14 +56,21 @@ func (v visibility) toTypeAccess() (objstore.TypeAccess, bool) {
 	}
 }
 
-func callerUsers(c Caller) ([]string, bool) {
+// person is who c acts for: its permissions decide what c may view. Whether an agent may use the ontology at all
+// is decided by its token (auth.Principal.MayUseOntology). An agent that acts for nobody has no permissions.
+func (c Caller) person() (id string, ok bool) {
 	if c.Kind == "AGENT" {
-		if c.OnBehalfOf == "" {
-			return nil, false
-		}
-		return []string{"user:" + c.ID, "user:" + c.OnBehalfOf}, true
+		return c.OnBehalfOf, c.OnBehalfOf != ""
 	}
-	return []string{"user:" + c.ID}, true
+	return c.ID, true
+}
+
+func callerUsers(c Caller) ([]string, bool) {
+	id, ok := c.person()
+	if !ok {
+		return nil, false
+	}
+	return []string{"user:" + id}, true
 }
 
 func (s *Service) isAuditor(c Caller) bool {
@@ -81,10 +88,14 @@ func (s *Service) virtualLogScope(c Caller) visibility {
 	if s.isAuditor(c) {
 		return visibility{strategy: VisibilityNone}
 	}
+	person, ok := c.person()
+	if !ok {
+		return visibility{strategy: VisibilityPushdown, scope: &objstore.RowScope{None: true}}
+	}
 	sc := objstore.RowScope{
 		Or: []objstore.RowScope{
-			{PropIn: &objstore.PropInScope{Property: "actorId", Values: []string{c.ID}}},
-			{PropIn: &objstore.PropInScope{Property: "onBehalfOf", Values: []string{c.ID}}},
+			{PropIn: &objstore.PropInScope{Property: "actorId", Values: []string{person}}},
+			{PropIn: &objstore.PropInScope{Property: "onBehalfOf", Values: []string{person}}},
 		},
 	}
 	return visibility{strategy: VisibilityPushdown, scope: &sc}

@@ -165,15 +165,22 @@
 
 同批还修复了：内部策略接口无需认证、受限视图模拟器返回未脱敏数据、工作流审批角色不校验、智能体会话不检查所有者、令牌范围与应用本体范围不生效、多因素认证可直接关闭、外呼默认放行、函数只凭查看权限就能修改对象。
 
+第二批（2026-12-18，分支 `governed-access-and-writeback`，已合并），行号以 `dcae843` 为准：
+
+| 已修复的问题 | 修复前位置 | 现在的做法 |
+| :--- | :--- | :--- |
+| 智能体经 MCP 或令牌交换访问受保护对象时查不到数据 | `internal/iam/oidc.go:343`、`internal/query/visibility.go:64` | 管理员按本体给智能体授权，未授权一律拒绝；对象与动作按它代表的用户检查 |
+| 按关系过滤时不裁剪不可见的关联对象，可通过过滤条件推断其属性 | `internal/query/service.go:513` | 过滤条件与派生属性涉及的每个对象类型都按调用者裁剪 |
+| SQL 回写可写平台库的任意表，且不写声明的连接器，也不受外呼策略约束 | `internal/writeback/sink.go:607`、`:651` | 写到声明的连接器；目标是平台数据库时拒绝；由本体引用的地址要过白名单 |
+| 回写事件几乎全部被跳过，也没有后台进程 | `internal/writeback/sink.go:225` | automate-service 后台投递，多副本时只有一个在投递，晚提交的变更不会漏 |
+
 ### 2. 安全遗留项
 
 > 以下各表行号以 `43f9636` 为准。
 
 | 问题 | 位置 |
 | :--- | :--- |
-| 智能体经 MCP 或令牌交换访问受保护对象时查不到数据：默认主体 `agent:<客户端>` 含冒号，OpenFGA 不接受，智能体也没有自己的授权（修复会话实测）。结果是拒绝而非放行，但会阻塞企业智能体示例验收 | `internal/iam/oidc.go:343` |
-| SQL 回写可写平台库的任意表；SQL 回写与虚拟表的数据库连接都不受外呼策略约束 | `internal/writeback/sink.go:607`、`internal/query/virtual.go` |
-| 按关系过滤时不裁剪不可见的关联对象，可通过过滤条件推断其属性 | `internal/objstore/compile_sql.go:528` |
+| 虚拟表的数据库连接不受外呼策略约束 | `internal/query/virtual.go` |
 | OMS 的项目写入与资源挂载、健康告警处理、漂移检查不检查所有者；任何登录用户都能查看密钥元数据、隔离行与死信 | `internal/oms/handler.go:145`、`:159`、`:192`、`:197` |
 | 令牌内省接口不要求认证；吊销接口接受未验签的 JWT | `internal/iam/oidc.go:500`、`:532` |
 | 密码授权不检查客户端是否启用了该方式 | `internal/iam/oidc.go:467` |
@@ -206,8 +213,7 @@
 | 问题 | 位置 |
 | :--- | :--- |
 | 阈值与时序触发器只在试运行中计算，正式运行时不会触发 | `internal/automate/poller.go:192`、`internal/automate/ops.go:108` |
-| 回写目标按 `类型/主键` 解析事件，而事件只写主键，几乎全部被跳过；也没有后台进程，只能手动触发 | `internal/writeback/sink.go:225`、`internal/objstore/outbox.go:50` |
-| SQL 回写写入平台自己的数据库，而不是声明的连接器 | `internal/writeback/sink.go:651` |
+| 自动化与回写的后台进程只处理默认租户；仅影响实验性的多租户 | `cmd/automate-service/main.go` |
 | 管道的 `scheduleCron` 与 `writeMode` 只保存，不执行 | `internal/pipeline/types.go:109`、`:139` |
 | 提示词版本的“激活”只更新标记，执行时仍使用 YAML 中的提示词 | `internal/agent/domain_memory.go:449`、`internal/agent/logic.go:253` |
 | `runtime: go` 的动作函数一律返回 501 | `internal/action/engine.go:550` |

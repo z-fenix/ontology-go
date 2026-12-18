@@ -30,6 +30,7 @@ type Handler struct {
 	dropEditsGroups []string
 	codeGen         *idgen.Engine
 	vault           *secrets.Store
+	secrets         *secrets.Provider
 	egress          *secrets.EgressStore
 	pipelines       *pipeline.Executor
 	compass         *CompassStore
@@ -50,7 +51,7 @@ func NewHandler(svc *Service, store *Store, a auth.Authenticator, ownerGroups []
 	if len(ownerGroups) == 0 {
 		ownerGroups = DefaultOwnerGroups
 	}
-	return &Handler{svc: svc, store: store, auth: a, ownerGroups: ownerGroups}
+	return &Handler{svc: svc, store: store, auth: a, ownerGroups: ownerGroups, secrets: &secrets.Provider{}}
 }
 
 // DefaultOwnerGroups publish and activate versions when no owner groups are configured.
@@ -205,6 +206,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/pipelines/{id}/runs", h.listPipelineDAGRuns)
 		r.Get("/writeback/status", h.listWritebackStatus)
 		r.Post("/writeback/run", h.requireOwner(h.runWritebackFlush))
+		r.Post("/writeback/sinks/{sink}/backfill", h.requireOwner(h.backfillWritebackSink))
 		r.Get("/writeback/dlq", h.listWritebackDLQ)
 		r.Post("/writeback/dlq/{id}/replay", h.requireOwner(h.replayWritebackDLQ))
 		r.Post("/writeback/dlq/{id}/discard", h.requireOwner(h.discardWritebackDLQ))

@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Database,
+  History,
   Play,
   RefreshCw,
   RotateCcw,
@@ -12,6 +13,7 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import {
   discardAutomationDLQ,
+  backfillWritebackSink,
   discardWritebackDLQ,
   dryRunAutomation,
   listAutomationDLQ,
@@ -132,15 +134,39 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
     setBusy("flush");
     try {
       const res = await runWritebackFlush(session);
+      const held = res.held ?? [];
       toast(
         isEn
-          ? `Writeback flush: processed=${res.processed}, delivered=${res.delivered}, failed=${res.failed}`
-          : `Writeback 写回刷新完成：处理 ${res.processed} 条，成功 ${res.delivered} 条，死信 ${res.failed} 条`,
-        { tone: res.failed > 0 ? "warning" : "success" },
+          ? `Writeback flush: processed=${res.processed}, delivered=${res.delivered}, failed=${res.failed}, sinks on hold=${held.length}`
+          : `Writeback 写回刷新完成：处理 ${res.processed} 条，成功 ${res.delivered} 条，死信 ${res.failed} 条，暂停通道 ${held.length} 个`,
+        {
+          tone: res.failed > 0 || held.length > 0 ? "warning" : "success",
+          detail: held.map((h) => `${h.sinkName}: ${h.reason}`).join("\n") || undefined,
+        },
       );
       await load();
     } catch (e) {
       toast(isEn ? "Writeback flush failed" : "Writeback 执行失败", { tone: "danger", detail: (e as Error).message });
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const handleBackfill = async (sink: string) => {
+    const question = isEn
+      ? `Send every recorded change to "${sink}" again? The external system receives all objects that ever changed, in their current state.`
+      : `确定要向“${sink}”补发全部历史变更吗？外部系统会收到所有曾变更过的对象（按当前状态发送）。`;
+    if (!window.confirm(question)) return;
+    setBusy(`backfill:${sink}`);
+    try {
+      const res = await backfillWritebackSink(session, sink);
+      toast(
+        isEn ? `${res.changes} recorded changes will be sent in the background` : `已安排补发 ${res.changes} 条历史变更，将在后台发送`,
+        { tone: "success" },
+      );
+      await load();
+    } catch (e) {
+      toast(isEn ? "Backfill failed" : "补发失败", { tone: "danger", detail: (e as Error).message });
     } finally {
       setBusy("");
     }
@@ -303,6 +329,7 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
                     <th>Sink</th>
                     <th>{isEn ? "Target" : "目标系统"}</th>
                     <th>{isEn ? "Delivered / DLQ" : "已投递 / 死信"}</th>
+                    <th />
                   </tr>
                 </thead>
                 <tbody>
@@ -314,10 +341,26 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
                       </td>
                       <td className="font-mono-num text-[11.5px]">
                         {sv.sink.webhook ? `webhook:${sv.sink.webhook}` : `${sv.sink.connector}/${sv.sink.targetTable || sv.sink.topic}`}
+                        {sv.lastError && (
+                          <div className="text-[10.5px] max-w-[260px] break-words" style={{ color: "var(--danger)" }} data-testid={`writeback-error-${sv.sink.apiName}`}>
+                            {sv.lastError}
+                          </div>
+                        )}
                       </td>
                       <td className="font-mono-num text-[12px]">
                         <Badge tone="green">{sv.deliveredCount}</Badge>{" "}
                         <Badge tone={sv.pendingDlq > 0 ? "red" : "neutral"}>{sv.pendingDlq} DLQ</Badge>
+                      </td>
+                      <td className="text-right">
+                        <Button
+                          size="xs"
+                          icon={<History size={10} />}
+                          loading={busy === `backfill:${sv.sink.apiName}`}
+                          onClick={() => void handleBackfill(sv.sink.apiName)}
+                          data-testid={`writeback-backfill-${sv.sink.apiName}`}
+                        >
+                          {isEn ? "Backfill" : "补发历史"}
+                        </Button>
                       </td>
                     </tr>
                   ))}

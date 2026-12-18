@@ -11,7 +11,7 @@ writebackSinks:
         description: Idempotently push created/modified WorkOrders from edits.outbox to external MRO ERP webhook
     enabled: true
     objectType: WorkOrder
-    webhook: mro_assign_writeback
+    webhook: mro_work_order_sync
     operations: [CREATE, MODIFY]
     columnMapping:
       workOrderId: work_order_id

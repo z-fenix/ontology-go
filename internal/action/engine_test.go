@@ -289,9 +289,13 @@ func TestAgentNeedsOnBehalfPermission(t *testing.T) { // E13
 	e, _, _ := fixture(t)
 	e.Authz = fakeAuthz{deny: map[string]bool{"user:bob|can_assign|work_order:WO-1": true}}
 	req := assign("WO-1")
-	req.Actor = Actor{ID: "agent-1", Kind: ActorAgent, OnBehalfOf: "bob"}
+	req.Actor = Actor{ID: "agent:ontology-agent-delegator", Kind: ActorAgent, OnBehalfOf: "bob"}
 	if c := code(t, func() error { _, err := e.Apply(context.Background(), req); return err }()); c != "PERMISSION_DENIED" {
 		t.Fatalf("code = %s", c)
+	}
+	e.Authz = fakeAuthz{deny: map[string]bool{"user:agent:ontology-agent-delegator|can_assign|work_order:WO-1": true}}
+	if _, err := e.Apply(context.Background(), req); err != nil {
+		t.Fatalf("the user may, the agent has no object permissions of its own: %v", err)
 	}
 	req.Actor.OnBehalfOf = ""
 	if c := code(t, func() error { _, err := e.Apply(context.Background(), req); return err }()); c != "OBJECT_NOT_FOUND" {

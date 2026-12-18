@@ -182,12 +182,15 @@ func TestInvisibleLooksMissing(t *testing.T) {
 	}
 }
 
-func TestAgentNeedsBothPermissions(t *testing.T) {
+func TestAgentSeesWhatItsUserSees(t *testing.T) {
 	s, _ := fixture(t)
 	s.Authz = denyAuthz{deny: map[string]bool{"user:bob|work_order:WO-1": true}}
 	agent := Caller{ID: "agent-1", Kind: "AGENT", OnBehalfOf: "bob"}
 	if _, _, err := s.Get(context.Background(), agent, nil, "WorkOrder", "WO-1"); code(t, err) != "OBJECT_NOT_FOUND" {
 		t.Fatal("agent acting for a user without access must not see the object")
+	}
+	if _, _, err := s.Get(context.Background(), agent, nil, "WorkOrder", "WO-2"); err != nil {
+		t.Fatalf("object the user may view: %v", err)
 	}
 	if _, _, err := s.Get(context.Background(), Caller{ID: "agent-1", Kind: "AGENT"}, nil, "WorkOrder", "WO-2"); code(t, err) != "OBJECT_NOT_FOUND" {
 		t.Fatal("agent without on-behalf-of must not see protected objects")

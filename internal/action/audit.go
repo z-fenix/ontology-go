@@ -15,6 +15,7 @@ import (
 type RunFilter struct {
 	Ontology   string
 	ActorID    string
+	OnBehalfOf *string // nil: for anybody
 	ActionType string
 	Status     string
 	Object     *objstore.ObjectRef
@@ -86,6 +87,9 @@ func (c *PGCommitter) ListRuns(ctx context.Context, f RunFilter) ([]RunSummary, 
 	}
 	if f.ActorID != "" {
 		add("r.actor_id = $%d", f.ActorID)
+	}
+	if f.OnBehalfOf != nil {
+		add("COALESCE(r.on_behalf_of, '') = $%d", *f.OnBehalfOf)
 	}
 	if f.ActionType != "" {
 		add("r.action_type = $%d", f.ActionType)
