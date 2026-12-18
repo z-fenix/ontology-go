@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -135,5 +138,102 @@ func TestWorkflowRunsAreVisibleToTheirPeople(t *testing.T) {
 			b, _ := json.Marshal(list)
 			t.Errorf("%s: get = %d, list = %s; visible = %v wanted", tc.who.ID, status, b, tc.want)
 		}
+	}
+}
+
+// After an approval the run goes on as whoever started it, with credentials the identity service issues for the
+// decided run when the kept ones have run out, also after a restart.
+func TestApprovedWorkflowsRunWithCredentialsOfTheirStarter(t *testing.T) {
+	expired, live := jwtExpiring(time.Now().Add(-time.Minute)), jwtExpiring(time.Now().Add(time.Hour))
+	for name, tc := range map[string]struct {
+		kept    string // "-" after a restart
+		status  int    // of the identity service; 0 without one
+		answer  string
+		actor   string
+		outcome string
+	}{
+		"kept credentials still good": {live, 500, `{}`, live, "SUCCEEDED"},
+		"expired":                     {expired, 200, `{"access_token":"fresh"}`, "Bearer fresh", "SUCCEEDED"},
+		"restarted":                   {"-", 200, `{"access_token":"fresh"}`, "Bearer fresh", "SUCCEEDED"},
+		"account disabled":            {expired, 403, `{"message":"disabled"}`, "", "FAILED"},
+		"identity service down":       {expired, 502, `{}`, "", "FAILED"},
+		"other identity provider":     {expired, 0, ``, "", "FAILED"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt, call, id, actors, _ := checkpointRun(t, "finance")
+			ctx := tenant.WithOrg(t.Context(), "default")
+			iam := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var asked map[string]string
+				_ = json.NewDecoder(r.Body).Decode(&asked)
+				run, err := rt.Workflows.GetWorkflowRun(ctx, id)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				decided, _ := run.NodeStates["check"].Output.(map[string]any)
+				if asked["kind"] != auth.ApprovalOfWorkflow || asked["approvalId"] != id || run.Status != "WAITING_APPROVAL" || decided["decision"] != "APPROVE" || decided["reviewedBy"] != "carol" {
+					t.Errorf("asked for %v while the stored run is %s with %v", asked, run.Status, decided)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.answer))
+			}))
+			defer iam.Close()
+			rt.RequesterTokens = &auth.RequesterTokens{HTTP: iam.Client()}
+			if tc.status != 0 {
+				rt.RequesterTokens.IAMURL, rt.RequesterTokens.ServiceToken = iam.URL, "service"
+			}
+			if bob := someone("bob", "finance"); tc.kept == "-" {
+				rt.paused = nil
+			} else {
+				bob.RawAuthHeader = tc.kept
+				rt.keepCaller(workflowCallerKey(id), bob)
+			}
+
+			status, out := call(someone("carol", "finance"), "POST", "/workflows/runs/"+id+"/resume", `{"decision":"APPROVE"}`)
+			if status != 200 || out["status"] != tc.outcome {
+				t.Fatalf("resume = %d %v, want %s", status, out, tc.outcome)
+			}
+			if got := strings.Join(*actors, ","); got != tc.actor {
+				t.Errorf("the action ran as %q, want %q", got, tc.actor)
+			}
+			if tc.outcome == "SUCCEEDED" {
+				return
+			}
+			if msg, _ := out["errorMessage"].(string); !strings.Contains(msg, "REQUESTER_NEEDED: bob") {
+				t.Errorf("message = %q, want it to name who has to continue", msg)
+			}
+			// Coming back, bob continues with credentials of their own.
+			if status, out := call(someone("bob"), "POST", "/workflows/runs/"+id+"/retry-step", `{}`); status != 200 || out["status"] != "SUCCEEDED" {
+				t.Errorf("retry = %d %v", status, out)
+			}
+			if got := strings.Join(*actors, ","); got != "bob" {
+				t.Errorf("the action ran as %q, want bob once", got)
+			}
+		})
+	}
+}
+
+// A run that an agent started for a person goes on as that agent, not with all the rights of the person.
+func TestApprovedWorkflowsOfAnAgentStayItsOwn(t *testing.T) {
+	rt, _, id, _, _ := checkpointRun(t, "finance")
+	ctx := tenant.WithOrg(t.Context(), "default")
+	def, err := rt.Workflows.GetWorkflowDef(ctx, "release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := Caller{ID: "agent:helper", OrgID: "default", Kind: auth.KindAgent, OnBehalfOf: "bob"}
+	run, err := rt.StartWorkflowRun(ctx, helper, def, map[string]any{"amount": 1}, "")
+	if err != nil || run.TriggeredBy != "bob" || run.StartedVia != "agent:helper" {
+		t.Fatalf("run = %+v, %v", run, err)
+	}
+	if got := run.starter(ctx); got.ID != helper.ID || got.OnBehalfOf != "bob" || got.Kind != auth.KindAgent {
+		t.Errorf("the run goes on as %+v, want %+v", got, helper)
+	}
+	own, err := rt.Workflows.GetWorkflowRun(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := own.starter(ctx); got.ID != "bob" || got.OnBehalfOf != "" {
+		t.Errorf("a run of bob goes on as %+v", got)
 	}
 }

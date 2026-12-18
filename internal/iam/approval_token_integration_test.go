@@ -39,6 +39,7 @@ func TestApprovedRequestsAreReadFromPostgreSQL(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = pool.Exec(ctx, `DELETE FROM edits.approval_request WHERE id LIKE $1`, "%-"+run)
 		_, _ = pool.Exec(ctx, `DELETE FROM agent.session WHERE session_id = $1`, "s-"+run)
+		_, _ = pool.Exec(ctx, `DELETE FROM agent.workflow_def WHERE id = $1`, "wf-"+run)
 	})
 	for id, status := range map[string]string{"approved-": "APPROVED", "applied-": "APPLIED", "pending-": "PENDING_APPROVAL"} {
 		exec(`INSERT INTO edits.approval_request (id, rid, org_id, ontology, action_type, actor, status, ontology_version)
@@ -58,7 +59,28 @@ VALUES ($1, $2, 'default', 'sales', 'bob', 'ACTION_EXECUTION', 'Update', 'APPROV
 	if err != nil || ar.Requester != "bob" || ar.Agent != "" || ar.Ontology != "sales" || ar.DecidedBy != "alice" {
 		t.Errorf("agent approval: %+v, %v", ar, err)
 	}
+	exec(`INSERT INTO agent.workflow_def (id, org_id, ontology, api_name, display_name) VALUES ($1, 'default', 'sales', $1, 'Release')`, "wf-"+run)
+	for id, r := range map[string]struct {
+		status, output string
+		via            any
+	}{
+		"decided-":   {"WAITING_APPROVAL", `{"decision":"APPROVE","reviewedBy":"alice","reviewedAt":"` + time.Now().UTC().Format(time.RFC3339) + `"}`, "agent:helper"},
+		"undecided-": {"WAITING_APPROVAL", `{"prompt":"Release?"}`, ""},
+		"finished-":  {"SUCCEEDED", `{"decision":"APPROVE","reviewedBy":"alice","reviewedAt":"2026-01-01T00:00:00Z"}`, ""},
+		"unknown-":   {"WAITING_APPROVAL", `{"decision":"APPROVE","reviewedBy":"alice","reviewedAt":"2026-01-01T00:00:00Z"}`, nil},
+	} {
+		exec(`INSERT INTO agent.workflow_run (id, org_id, workflow_id, ontology, status, triggered_by, started_via, pending_approval_node_id, node_states)
+VALUES ($1, 'default', $2, 'sales', $3, 'bob', $4, 'check', jsonb_build_object('check', jsonb_build_object('output', $5::jsonb)))`, id+run, "wf-"+run, r.status, r.via, r.output)
+	}
+	ar, err = src.Approved(tenant.WithOrg(ctx, "default"), auth.ApprovalOfWorkflow, "decided-"+run)
+	if err != nil || ar.Requester != "bob" || ar.Agent != "agent:helper" || ar.Ontology != "sales" || ar.DecidedBy != "alice" || time.Since(ar.DecidedAt) > time.Minute {
+		t.Errorf("workflow approval: %+v, %v", ar, err)
+	}
 	for _, tc := range [][3]string{
+		{"default", auth.ApprovalOfWorkflow, "undecided-"},
+		{"default", auth.ApprovalOfWorkflow, "finished-"},
+		{"default", auth.ApprovalOfWorkflow, "unknown-"}, // it may have been started by an agent
+		{"acme", auth.ApprovalOfWorkflow, "decided-"},
 		{"default", auth.ApprovalOfAction, "pending-"},
 		{"default", auth.ApprovalOfAction, "applied-"}, // a token is for one execution
 		{"acme", auth.ApprovalOfAction, "approved-"},
