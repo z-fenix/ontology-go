@@ -20,3 +20,27 @@ automationTypes:
       parameters:
         alert: "{{object.alertId}}"
         note:  "Automated escalation triggered for CRITICAL disruption {{object.alertId}}"
+  - apiName: highRiskOrderSetWatch
+    displayName: 高断供风险订单集合阈值监控
+    description: 当断供风险评分 >= 75 的供应订单集合规模达到 2 单及以上时，触发保供加急评估
+    i18n:
+      zh-CN:
+        displayName: 高断供风险订单集合阈值监控
+        description: 当断供风险评分 >= 75 的供应订单集合规模达到 2 单及以上时，触发保供加急评估
+      en-US:
+        displayName: High-Risk SupplyOrder Set Threshold Watch
+        description: Trigger expedite response when at least 2 SupplyOrders have shortageRiskScore >= 75
+    enabled: true
+    trigger:
+      objectSet:
+        objectType: SupplyOrder
+        mode: THRESHOLD
+        condition: "object.shortageRiskScore >= 75"
+        thresholdOp: gte
+        thresholdValue: 2
+        pollIntervalSeconds: 60
+    action:
+      type: expediteSupplyOrder
+      parameters:
+        order: "{{pk}}"
+        riskScore: "25"

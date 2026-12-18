@@ -1,0 +1,23 @@
+writebackSinks:
+  - apiName: erpOrderStatusSync
+    displayName: 供应订单状态反向写回 ERP
+    description: 将控制塔中加急/调整后的供应订单幂等同步回写至外部 ERP 目标表
+    i18n:
+      zh-CN:
+        displayName: 供应订单状态反向写回 ERP
+        description: 将控制塔中加急/调整后的供应订单幂等同步回写至外部 ERP 目标表
+      en-US:
+        displayName: ERP SupplyOrder Status Writeback
+        description: Idempotently write expedited SupplyOrder edits back to the external ERP sync table
+    enabled: true
+    objectType: SupplyOrder
+    connector: erp_db
+    targetTable: public.erp_order_writeback
+    operations: [CREATE, MODIFY]
+    columnMapping:
+      orderId: order_id
+      orderNumber: order_no
+      status: status_code
+      priority: priority_code
+      shortageRiskScore: risk_score
+    batchSize: 100

@@ -68,6 +68,10 @@ objectType:
   datasource:
     connector: mro_db
     table: public.aircraft
+    schemaDriftPolicy: WARN
+    transformSql: |
+      SELECT tail_no, UPPER(TRIM(model_code)) AS model_code, status, COALESCE(total_fh, 0) AS total_fh, UPPER(base_iata) AS base_iata, engine_egt_series
+      FROM public.aircraft
     columnMapping:
       tailNumber: tail_no
       model: model_code

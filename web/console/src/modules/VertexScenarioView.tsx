@@ -15,6 +15,7 @@ import {
   ArrowRight,
   CheckCircle2,
   GitBranch,
+  GitCompare,
   Layers,
   Maximize2,
   Play,
@@ -42,6 +43,7 @@ import {
   type SessionConfig,
 } from "../api";
 import { ActionApprovalCenter } from "../components/ActionApprovalCenter";
+import { ScenarioCompareModal } from "../components/ScenarioCompareModal";
 import {
   Badge,
   Button,
@@ -273,6 +275,7 @@ function VertexScenarioInner({
   const [detail, setDetail] = useState<ScenarioDetail | null>(null);
   const [baselineMap, setBaselineMap] = useState<Record<string, ObjectView | null>>({});
   const [createOpen, setCreateOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
   const [newScnName, setNewScnName] = useState("");
   const [newScnDesc, setNewScnDesc] = useState("");
   const [versionMismatch, setVersionMismatch] = useState<{ msg: string } | null>(null);
@@ -866,6 +869,15 @@ function VertexScenarioInner({
         <div className="flex items-center gap-1.5 flex-wrap">
           <Button size="xs" icon={<Plus size={11} />} onClick={() => setCreateOpen(true)}>
             {t("graph.btnNewScenario")}
+          </Button>
+          <Button
+            size="xs"
+            icon={<GitCompare size={11} />}
+            disabled={scenarios.length === 0}
+            onClick={() => setCompareOpen(true)}
+            data-testid="vertex-compare-scenarios-btn"
+          >
+            {locale === "en-US" ? "Compare Scenarios" : "多沙箱对比"}
           </Button>
           {currentScn?.status === "OPEN" && (
             <Button size="xs" variant="warning" icon={<Send size={11} />} onClick={() => void handleTransition("propose")}>
@@ -1463,6 +1475,17 @@ function VertexScenarioInner({
           </div>
         </div>
       </Modal>
+
+      <ScenarioCompareModal
+        open={compareOpen}
+        onClose={() => setCompareOpen(false)}
+        session={session}
+        scenarios={scenarios}
+        onCommitWinner={(scnId) => {
+          setSelectedScnId(scnId);
+          onActivateScenario(scnId);
+        }}
+      />
     </div>
   );
 }

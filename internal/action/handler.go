@@ -101,6 +101,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/approvals/{id}/reject", wrap(h.rejectRequest))
 		r.Post("/scenarios", wrap(h.createScenario))
 		r.Get("/scenarios", wrap(h.listScenarios))
+		r.Post("/scenarios/compare", wrap(h.compareScenarios))
 		r.Get("/scenarios/{scenarioId}", wrap(h.getScenario))
 		r.Post("/scenarios/{scenarioId}/propose", wrap(h.proposeScenario))
 		r.Post("/scenarios/{scenarioId}/commit", wrap(h.commitScenario))

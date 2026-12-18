@@ -1118,6 +1118,211 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '403':
           description: 'PERMISSION_DENIED.'
+  /api/v1/ontologies/{ont}/pipelines/runs:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listPipelineRuns
+      summary: List configured pipeline transforms and recent sync/schema-drift runs
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Pipeline configurations and sync run history.
+  /api/v1/ontologies/{ont}/pipelines/drift-check:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: runPipelineDriftCheck
+      summary: Inspect source schemas for column drift and record sync run status
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Schema drift inspection results.
+  /api/v1/ontologies/{ont}/writeback/status:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listWritebackStatus
+      summary: List configured Writeback Sinks with outbox cursor and DLQ counts
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Writeback sink delivery metrics.
+  /api/v1/ontologies/{ont}/writeback/run:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: runWritebackFlush
+      summary: Trigger an on-demand outbox flush to enabled Writeback Sinks
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Flush summary counts.
+  /api/v1/ontologies/{ont}/writeback/dlq:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listWritebackDLQ
+      summary: List failed Writeback Sink dead-letter entries
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Dead-letter queue entries.
+  /api/v1/ontologies/{ont}/writeback/dlq/{id}/replay:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: replayWritebackDLQ
+      summary: Replay one Writeback Sink dead-letter entry
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Replay outcome.
+  /api/v1/ontologies/{ont}/writeback/dlq/{id}/discard:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: discardWritebackDLQ
+      summary: Discard one Writeback Sink dead-letter entry
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Entry discarded.
+  /api/v1/ontologies/{ont}/automations/runs:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listAutomationRuns
+      summary: List declared AutomationTypes and recent execution history
+      tags:
+      - automations
+      responses:
+        '200':
+          description: Automation definitions and execution log entries.
+  /api/v1/ontologies/{ont}/automations/{name}/dry-run:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: dryRunAutomation
+      summary: Simulate an AutomationType trigger against live objects without side effects
+      tags:
+      - automations
+      responses:
+        '200':
+          description: Dry-run match summary and rendered action parameters.
+  /api/v1/ontologies/{ont}/automations/dlq:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listAutomationDLQ
+      summary: List failed Automation dead-letter entries
+      tags:
+      - automations
+      responses:
+        '200':
+          description: Pending and historical automation dead-letter entries.
+  /api/v1/ontologies/{ont}/automations/dlq/{id}/replay:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: replayAutomationDLQ
+      summary: Replay one failed Automation dead-letter entry
+      tags:
+      - automations
+      responses:
+        '200':
+          description: Replay outcome.
+  /api/v1/ontologies/{ont}/automations/dlq/{id}/discard:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: discardAutomationDLQ
+      summary: Discard one failed Automation dead-letter entry
+      tags:
+      - automations
+      responses:
+        '200':
+          description: Dead-letter entry discarded.
   /api/v1/ontologies/{ont}/objectTypes:
     parameters:
     - name: ont

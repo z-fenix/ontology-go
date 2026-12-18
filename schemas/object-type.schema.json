@@ -513,6 +513,20 @@
     },
     "timestampColumn": {
      "type": "string"
+    },
+    "transformSql": {
+     "type": "string",
+     "minLength": 1,
+     "description": "Declarative read-only SELECT/CTE SQL transformation executed during pipeline ingestion (OT030)."
+    },
+    "schemaDriftPolicy": {
+     "type": "string",
+     "enum": [
+      "WARN",
+      "BLOCK",
+      "IGNORE"
+     ],
+     "description": "Behavior when source table columns drift from mapped properties (default WARN)."
     }
    }
   },

@@ -1186,3 +1186,184 @@ export function installPackageArchive(
     body: input,
   });
 }
+
+// ---------- Time-Travel History, Scenario Compare & Pipeline/Automate Ops ----------
+
+import type {
+  AutomationDeadLetterEntry,
+  AutomationDryRunResult,
+  AutomationRunHistoryEntry,
+  AutomationType,
+  CompareScenariosResult,
+  ObjectHistoryResult,
+  PipelineConfigSummary,
+  ScenarioCompareMetricSpec,
+  SyncRunRecord,
+  WritebackDLQEntry,
+  WritebackSinkStatus,
+} from "./types";
+
+export function getObjectHistory(
+  cfg: SessionConfig,
+  objectType: string,
+  pk: string,
+  limit = 50,
+): Promise<ObjectHistoryResult> {
+  return requestJson<ObjectHistoryResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/${enc(pk)}/history?limit=${limit}`,
+    cfg,
+  );
+}
+
+export function getObjectAtTimestamp(
+  cfg: SessionConfig,
+  objectType: string,
+  pk: string,
+  asOf: string,
+): Promise<ObjectView> {
+  return requestJson<ObjectView>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/${enc(pk)}?asOf=${enc(asOf)}`,
+    cfg,
+  );
+}
+
+export function compareScenarios(
+  cfg: SessionConfig,
+  scenarioIds: string[],
+  metrics?: ScenarioCompareMetricSpec[],
+): Promise<CompareScenariosResult> {
+  return requestJson<CompareScenariosResult>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/scenarios/compare`,
+    cfg,
+    { method: "POST", body: { scenarioIds, metrics: metrics?.length ? metrics : undefined } },
+  );
+}
+
+export async function listPipelineRuns(
+  cfg: SessionConfig,
+  objectType?: string,
+  limit = 50,
+): Promise<{ pipelines: PipelineConfigSummary[]; runs: SyncRunRecord[] }> {
+  const q = new URLSearchParams({ limit: String(limit) });
+  if (objectType) q.set("objectType", objectType);
+  const res = await requestJson<{ pipelines?: PipelineConfigSummary[]; runs?: SyncRunRecord[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines/runs?${q.toString()}`,
+    cfg,
+  );
+  return { pipelines: res.pipelines ?? [], runs: res.runs ?? [] };
+}
+
+export async function runPipelineDriftCheck(cfg: SessionConfig, objectType?: string): Promise<SyncRunRecord[]> {
+  const qs = objectType ? `?objectType=${enc(objectType)}` : "";
+  const res = await requestJson<{ runs?: SyncRunRecord[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines/drift-check${qs}`,
+    cfg,
+    { method: "POST" },
+  );
+  return res.runs ?? [];
+}
+
+export async function listWritebackStatus(cfg: SessionConfig): Promise<WritebackSinkStatus[]> {
+  const res = await requestJson<{ sinks?: WritebackSinkStatus[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/writeback/status`,
+    cfg,
+  );
+  return res.sinks ?? [];
+}
+
+export function runWritebackFlush(
+  cfg: SessionConfig,
+): Promise<{ ontology: string; processed: number; delivered: number; failed: number }> {
+  return requestJson<{ ontology: string; processed: number; delivered: number; failed: number }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/writeback/run`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export async function listWritebackDLQ(cfg: SessionConfig, status?: string): Promise<WritebackDLQEntry[]> {
+  const qs = status ? `?status=${enc(status)}` : "";
+  const res = await requestJson<{ entries?: WritebackDLQEntry[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/writeback/dlq${qs}`,
+    cfg,
+  );
+  return res.entries ?? [];
+}
+
+export function replayWritebackDLQ(cfg: SessionConfig, id: string): Promise<{ status: string; error?: string }> {
+  return requestJson<{ status: string; error?: string }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/writeback/dlq/${enc(id)}/replay`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export function discardWritebackDLQ(cfg: SessionConfig, id: string): Promise<{ discarded: boolean }> {
+  return requestJson<{ discarded: boolean }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/writeback/dlq/${enc(id)}/discard`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export async function listAutomationRuns(
+  cfg: SessionConfig,
+  automation?: string,
+  limit = 50,
+): Promise<{ automations: AutomationType[]; runs: AutomationRunHistoryEntry[] }> {
+  const q = new URLSearchParams({ limit: String(limit) });
+  if (automation) q.set("automation", automation);
+  const res = await requestJson<{ automations?: AutomationType[]; runs?: AutomationRunHistoryEntry[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/automations/runs?${q.toString()}`,
+    cfg,
+  );
+  return { automations: res.automations ?? [], runs: res.runs ?? [] };
+}
+
+export function dryRunAutomation(cfg: SessionConfig, name: string): Promise<AutomationDryRunResult> {
+  return requestJson<AutomationDryRunResult>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/automations/${enc(name)}/dry-run`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export async function listAutomationDLQ(cfg: SessionConfig, status?: string): Promise<AutomationDeadLetterEntry[]> {
+  const qs = status ? `?status=${enc(status)}` : "";
+  const res = await requestJson<{ entries?: AutomationDeadLetterEntry[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/automations/dlq${qs}`,
+    cfg,
+  );
+  return res.entries ?? [];
+}
+
+export function replayAutomationDLQ(cfg: SessionConfig, id: string): Promise<{ replayed: boolean; actionRid?: string; error?: string }> {
+  return requestJson<{ replayed: boolean; actionRid?: string; error?: string }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/automations/dlq/${enc(id)}/replay`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export function discardAutomationDLQ(cfg: SessionConfig, id: string): Promise<{ discarded: boolean }> {
+  return requestJson<{ discarded: boolean }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/automations/dlq/${enc(id)}/discard`,
+    cfg,
+    { method: "POST" },
+  );
+}

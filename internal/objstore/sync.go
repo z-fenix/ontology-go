@@ -244,6 +244,18 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 			}
 			if ok {
 				st.Inserted++
+				if err := RecordObjectSnapshot(ctx, tx, ObjectSnapshot{
+					Ontology:      ont.APIName,
+					ObjectType:    typ,
+					PK:            r.PK,
+					Op:            "SYNC",
+					Source:        "DATASOURCE",
+					Actor:         "indexer",
+					AfterProps:    cloneMap(props),
+					ChangedFields: ChangedFields(nil, props),
+				}); err != nil {
+					return st, err
+				}
 				if opts.EmitOutbox {
 					if err := EmitObjectEdited(ctx, tx, typ, r.PK, ObjectEditedPayload{
 						Ontology:        ont.APIName,
@@ -283,6 +295,23 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 				for k, v := range plan.write {
 					state.props[k] = v
 				}
+			}
+			afterSnap := cloneMap(state.props)
+			if afterSnap == nil {
+				afterSnap = cloneMap(plan.write)
+			}
+			if err := RecordObjectSnapshot(ctx, tx, ObjectSnapshot{
+				Ontology:      ont.APIName,
+				ObjectType:    typ,
+				PK:            r.PK,
+				Op:            "SYNC",
+				Source:        "DATASOURCE",
+				Actor:         "indexer",
+				BeforeProps:   before,
+				AfterProps:    afterSnap,
+				ChangedFields: ChangedFields(before, plan.write),
+			}); err != nil {
+				return st, err
 			}
 			if opts.EmitOutbox {
 				if wasDeleted {

@@ -1,0 +1,22 @@
+writebackSinks:
+  - apiName: mroWorkOrderErpSync
+    displayName: 维修工单 ERP 反向写回
+    description: 订阅 edits.outbox 将新建或修改的维修工单幂等推送至外部 MRO ERP 系统
+    i18n:
+      zh-CN:
+        displayName: 维修工单 ERP 反向写回
+        description: 订阅 edits.outbox 将新建或修改的维修工单幂等推送至外部 MRO ERP 系统
+      en-US:
+        displayName: MRO WorkOrder ERP Writeback
+        description: Idempotently push created/modified WorkOrders from edits.outbox to external MRO ERP webhook
+    enabled: true
+    objectType: WorkOrder
+    webhook: mro_assign_writeback
+    operations: [CREATE, MODIFY]
+    columnMapping:
+      workOrderId: work_order_id
+      tailNumber: tail_no
+      status: status
+      priority: priority
+      technicianId: technician_id
+    batchSize: 50

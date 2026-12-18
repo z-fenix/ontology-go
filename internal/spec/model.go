@@ -336,14 +336,16 @@ func (m DatasourceMode) Effective() DatasourceMode {
 }
 
 type Datasource struct {
-	Connector        string            `json:"connector"`
-	Table            string            `json:"table"`
-	Mode             DatasourceMode    `json:"mode,omitempty"`
-	Endpoint         string            `json:"endpoint,omitempty"`
-	ItemsPath        string            `json:"itemsPath,omitempty"`
-	ColumnMapping    map[string]string `json:"columnMapping,omitempty"`
-	ConflictStrategy ConflictStrategy  `json:"conflictStrategy"`
-	TimestampColumn  string            `json:"timestampColumn,omitempty"`
+	Connector         string            `json:"connector"`
+	Table             string            `json:"table"`
+	Mode              DatasourceMode    `json:"mode,omitempty"`
+	Endpoint          string            `json:"endpoint,omitempty"`
+	ItemsPath         string            `json:"itemsPath,omitempty"`
+	ColumnMapping     map[string]string `json:"columnMapping,omitempty"`
+	ConflictStrategy  ConflictStrategy  `json:"conflictStrategy"`
+	TimestampColumn   string            `json:"timestampColumn,omitempty"`
+	TransformSQL      string            `json:"transformSql,omitempty"`
+	SchemaDriftPolicy string            `json:"schemaDriftPolicy,omitempty"` // WARN | BLOCK | IGNORE
 }
 
 // AuthzTuple derives an OpenFGA relationship tuple from object data.
@@ -615,15 +617,42 @@ type CompiledOntology struct {
 	ObjectViews map[string]*ObjectView `json:"objectViews,omitempty"`
 	// WorkshopApps holds declarative multi-widget operational workbench pages validated with this version.
 	WorkshopApps map[string]*WorkshopApp `json:"workshopApps,omitempty"`
+	// WritebackSinks holds outbound writeback pipeline definitions subscribed to edits.outbox.
+	WritebackSinks map[string]*WritebackSink `json:"writebackSinks,omitempty"`
 	// Lineage is the compiler-built static field-level dependency DAG.
 	Lineage *LineageGraph `json:"lineage,omitempty"`
 }
 
-// AutomationTrigger fires an AutomationType either on an object event or on a schedule; exactly
-// one of Event and Schedule must be set (AU001).
+// AutomationTrigger fires an AutomationType on an object event, cron schedule, ObjectSet change,
+// or federated timeseries threshold; exactly one trigger block must be set (AU001).
 type AutomationTrigger struct {
-	Event    *AutomationEvent    `json:"event,omitempty"`
-	Schedule *AutomationSchedule `json:"schedule,omitempty"`
+	Event      *AutomationEvent             `json:"event,omitempty"`
+	Schedule   *AutomationSchedule          `json:"schedule,omitempty"`
+	ObjectSet  *AutomationObjectSetTrigger  `json:"objectSet,omitempty"`
+	TimeSeries *AutomationTimeSeriesTrigger `json:"timeseries,omitempty"`
+}
+
+// AutomationObjectSetTrigger fires when objects enter/leave a filtered ObjectSet or its cardinality
+// crosses a configured threshold.
+type AutomationObjectSetTrigger struct {
+	ObjectType          string `json:"objectType" yaml:"objectType"`
+	Mode                string `json:"mode" yaml:"mode"` // ADDED | REMOVED | THRESHOLD
+	Condition           string `json:"condition,omitempty" yaml:"condition,omitempty"`
+	ThresholdOp         string `json:"thresholdOp,omitempty" yaml:"thresholdOp,omitempty"` // gt | gte | lt | lte | eq
+	ThresholdValue      *int   `json:"thresholdValue,omitempty" yaml:"thresholdValue,omitempty"`
+	PollIntervalSeconds int    `json:"pollIntervalSeconds,omitempty" yaml:"pollIntervalSeconds,omitempty"`
+}
+
+// AutomationTimeSeriesTrigger fires when an object's external timeseries metric crosses a threshold.
+type AutomationTimeSeriesTrigger struct {
+	ObjectType      string  `json:"objectType" yaml:"objectType"`
+	Property        string  `json:"property" yaml:"property"`
+	Agg             string  `json:"agg,omitempty" yaml:"agg,omitempty"`           // avg | max | min | last
+	Interval        string  `json:"interval,omitempty" yaml:"interval,omitempty"` // e.g. 15m
+	WindowMinutes   int     `json:"windowMinutes,omitempty" yaml:"windowMinutes,omitempty"`
+	Op              string  `json:"op" yaml:"op"` // gt | gte | lt | lte
+	Threshold       float64 `json:"threshold" yaml:"threshold"`
+	CooldownMinutes int     `json:"cooldownMinutes,omitempty" yaml:"cooldownMinutes,omitempty"`
 }
 
 // AutomationEvent matches an edits.outbox row: ObjectType and On (CREATE, MODIFY or DELETE)

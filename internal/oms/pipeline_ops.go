@@ -1,0 +1,257 @@
+package oms
+
+import (
+	"errors"
+	"net/http"
+	"sort"
+	"strconv"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/acme/ontology/internal/indexer"
+	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/platform/httpx"
+	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/writeback"
+)
+
+// PipelineConfigSummary describes one ObjectType's configured datasource/transform pipeline.
+type PipelineConfigSummary struct {
+	ObjectType        string `json:"objectType"`
+	Connector         string `json:"connector"`
+	Table             string `json:"table"`
+	Mode              string `json:"mode"`
+	TransformSQL      string `json:"transformSql,omitempty"`
+	SchemaDriftPolicy string `json:"schemaDriftPolicy"`
+}
+
+func (h *Handler) pgPool() (*pgxpool.Pool, error) {
+	if h.store == nil || h.store.db == nil {
+		return nil, apperr.New(http.StatusServiceUnavailable, "DB_UNAVAILABLE", "database pool unavailable")
+	}
+	pool, ok := h.store.db.(*pgxpool.Pool)
+	if !ok {
+		return nil, apperr.New(http.StatusServiceUnavailable, "DB_UNAVAILABLE", "database pool unavailable")
+	}
+	return pool, nil
+}
+
+func (h *Handler) listPipelineRuns(w http.ResponseWriter, r *http.Request) {
+	ont, err := h.loadForRead(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	pool, err := h.pgPool()
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	runs, err := indexer.ListSyncRuns(r.Context(), pool, ont.APIName, r.URL.Query().Get("objectType"), limit)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	var pipelines []PipelineConfigSummary
+	names := make([]string, 0, len(ont.ObjectTypes))
+	for k := range ont.ObjectTypes {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		ot := ont.ObjectTypes[n]
+		if ot == nil || ot.Datasource == nil || ot.IsVirtual() {
+			continue
+		}
+		pipelines = append(pipelines, PipelineConfigSummary{
+			ObjectType:        ot.APIName,
+			Connector:         ot.Datasource.Connector,
+			Table:             ot.Datasource.Table,
+			Mode:              string(ot.Datasource.Mode.Effective()),
+			TransformSQL:      ot.Datasource.TransformSQL,
+			SchemaDriftPolicy: ot.Datasource.SchemaDriftPolicy,
+		})
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"ontology":  ont.APIName,
+		"pipelines": pipelines,
+		"runs":      runs,
+	})
+}
+
+func (h *Handler) runPipelineDriftCheck(w http.ResponseWriter, r *http.Request) {
+	ont, err := h.loadForRead(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	pool, err := h.pgPool()
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	filterOT := r.URL.Query().Get("objectType")
+	actor := principalFrom(r).ID
+	var results []indexer.SyncRunRecord
+
+	names := make([]string, 0, len(ont.ObjectTypes))
+	for k := range ont.ObjectTypes {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if filterOT != "" && filterOT != n {
+			continue
+		}
+		ot := ont.ObjectTypes[n]
+		if ot == nil || ot.Datasource == nil || ot.IsVirtual() || ot.Datasource.Mode.Effective() == spec.DatasourceModeVirtual {
+			continue
+		}
+		conn := ont.Connectors[ot.Datasource.Connector]
+		if conn.Kind != "" && conn.Kind != "postgres" {
+			continue
+		}
+		start := time.Now().UTC()
+		drift, derr := indexer.InspectPostgresSchemaDrift(r.Context(), pool, ot)
+		mode := "INCREMENTAL"
+		if ot.Datasource.TransformSQL != "" {
+			mode = "TRANSFORM"
+		}
+		status := "SUCCEEDED"
+		errMsg := ""
+		if derr != nil {
+			status = "FAILED"
+			errMsg = derr.Error()
+		} else if drift.Detected {
+			status = "DRIFT_DETECTED"
+		}
+		rec, rerr := indexer.RecordSyncRun(r.Context(), pool, indexer.SyncRunRecord{
+			Ontology:     ont.APIName,
+			ObjectType:   ot.APIName,
+			Connector:    ot.Datasource.Connector,
+			Mode:         mode,
+			Status:       status,
+			SchemaDrift:  drift,
+			ErrorMessage: errMsg,
+			TriggeredBy:  actor,
+			StartedAt:    start,
+		})
+		if rerr == nil && rec != nil {
+			results = append(results, *rec)
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"runs": results})
+}
+
+func (h *Handler) listWritebackStatus(w http.ResponseWriter, r *http.Request) {
+	ont, err := h.loadForRead(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	pool, err := h.pgPool()
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	eng := writeback.NewEngine(pool)
+	sinks, err := eng.ListStatus(r.Context(), ont)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"sinks": sinks})
+}
+
+func (h *Handler) runWritebackFlush(w http.ResponseWriter, r *http.Request) {
+	ont, err := h.loadForRead(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	pool, err := h.pgPool()
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	eng := writeback.NewEngine(pool)
+	res, err := eng.ProcessOnce(r.Context(), ont)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) listWritebackDLQ(w http.ResponseWriter, r *http.Request) {
+	pool, err := h.pgPool()
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	eng := writeback.NewEngine(pool)
+	items, err := eng.ListDLQ(r.Context(), chi.URLParam(r, "ont"), r.URL.Query().Get("status"), limit)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"entries": items})
+}
+
+func (h *Handler) replayWritebackDLQ(w http.ResponseWriter, r *http.Request) {
+	ont, err := h.loadForRead(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	pool, err := h.pgPool()
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	eng := writeback.NewEngine(pool)
+	entry, rerr := eng.ReplayDLQ(r.Context(), ont, chi.URLParam(r, "id"))
+	if errors.Is(rerr, pgx.ErrNoRows) {
+		httpx.WriteError(w, r, apperr.NotFound("writeback DLQ entry %q not found", chi.URLParam(r, "id")))
+		return
+	}
+	if rerr != nil && entry == nil {
+		httpx.WriteError(w, r, rerr)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"entry":  entry,
+		"error":  errString(rerr),
+		"status": entry.Status,
+	})
+}
+
+func (h *Handler) discardWritebackDLQ(w http.ResponseWriter, r *http.Request) {
+	pool, err := h.pgPool()
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	eng := writeback.NewEngine(pool)
+	if err := eng.DiscardDLQ(r.Context(), chi.URLParam(r, "ont"), chi.URLParam(r, "id")); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, r, apperr.NotFound("writeback DLQ entry %q not found", chi.URLParam(r, "id")))
+			return
+		}
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"discarded": true})
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}

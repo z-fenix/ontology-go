@@ -79,7 +79,7 @@ var DiagRules = []DiagRule{
 	{Code: "IM002", Severity: SevError, Title: "对象类型未满足接口契约", Description: "对象类型必须为接口的每个属性提供同名、同类型的属性（必填时也必须必填），并为接口的每个关系提供同名、同基数且目标兼容的链接。"},
 	{Code: "SP001", Severity: SevError, Title: "共享属性定义非法", Description: "sharedProperties 的 apiName 必须唯一且符合属性命名规则，type 必须合法且非 vector。"},
 	{Code: "SP002", Severity: SevError, Title: "sharedProperty 引用非法", Description: "属性引用的 sharedProperty 必须已定义，且若同时填写 type 或 valueType 必须与共享属性一致。"},
-	{Code: "AU001", Severity: SevError, Title: "触发条件非法", Description: "trigger 必须恰好有 event 或 schedule 之一。"},
+	{Code: "AU001", Severity: SevError, Title: "触发条件非法", Description: "trigger 必须恰好有 event、schedule、objectSet 或 timeseries 之一。"},
 	{Code: "AU002", Severity: SevError, Title: "event 触发器非法", Description: "event.objectType 必须存在，event.on 必须是 CREATE、MODIFY 或 DELETE 之一，event.sources（如果填写）必须是非空的 ACTION/DATASOURCE 列表。"},
 	{Code: "AU003", Severity: SevError, Title: "schedule 非法", Description: "schedule.cron 必须是合法的 5 段 cron 表达式，schedule.timezone（如果填写）必须是已知的 IANA 时区名。"},
 	{Code: "AU004", Severity: SevError, Title: "action 引用了未知动作类型", Description: "automationType.action.type 必须是已声明的 actionType。"},
@@ -99,6 +99,11 @@ var DiagRules = []DiagRule{
 	{Code: "VW002", Severity: SevError, Title: "ObjectView 引用了未知本体资产", Description: "objectView 中引用的属性、关联关系、动作类型或时序属性必须在目标对象类型上真实存在。"},
 	{Code: "VW003", Severity: SevError, Title: "WorkshopApp 组件绑定了未知资产或变量", Description: "workshopApp 组件引用的变量、对象类型、属性、动作或参数绑定必须已在当前应用或本体中声明。"},
 	{Code: "VW004", Severity: SevError, Title: "WorkshopApp 变量或组件配置非法", Description: "workshopApp 的变量名与组件 ID 必须唯一，且组件 kind 与变量 kind 必须是支持的枚举值。"},
+	{Code: "OT030", Severity: SevError, Title: "管道变换 SQL 或 Schema Drift 策略非法", Description: "datasource.transformSql 必须是单条只读 SELECT/CTE 查询且禁止 DML/DDL；schemaDriftPolicy 必须为 WARN、BLOCK 或 IGNORE。"},
+	{Code: "WS001", Severity: SevError, Title: "Writeback Sink 定义非法", Description: "writebackSink 必须具有唯一的 apiName，精确指定 connector 或 webhook 之一，并提供必填目标表或主题及合法操作列表。"},
+	{Code: "WS002", Severity: SevError, Title: "Writeback Sink 引用了未知本体资产", Description: "writebackSink 引用的 objectType、connector、webhook 或 columnMapping 属性必须在本体中已声明且类型受支持。"},
+	{Code: "AU006", Severity: SevError, Title: "ObjectSet 集合触发器配置非法", Description: "trigger.objectSet 必须引用已存在的 objectType、合法的 mode（ADDED/REMOVED/THRESHOLD），且 THRESHOLD 模式必须提供 thresholdOp 与 thresholdValue。"},
+	{Code: "AU007", Severity: SevError, Title: "时序阈值触发器配置非法", Description: "trigger.timeseries 必须引用已存在对象类型上的 timeseries 属性，并提供合法的 agg 与比较运算符 op。"},
 }
 
 // DiagRuleFor returns the rule for code, or a generic entry for codes not in DiagRules.

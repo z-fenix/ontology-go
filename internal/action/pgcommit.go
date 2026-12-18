@@ -256,6 +256,44 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING edit_id`,
 		if id > maxEdit {
 			maxEdit = id
 		}
+		if ed.Op == objstore.OpCreate || ed.Op == objstore.OpModify || ed.Op == objstore.OpDelete {
+			var afterProps map[string]any
+			switch ed.Op {
+			case objstore.OpCreate:
+				afterProps = make(map[string]any, len(ed.Changes))
+				for k, v := range ed.Changes {
+					afterProps[k] = v
+				}
+			case objstore.OpModify:
+				afterProps = make(map[string]any, len(beforeMap)+len(ed.Changes))
+				for k, v := range beforeMap {
+					afterProps[k] = v
+				}
+				for k, v := range ed.Changes {
+					afterProps[k] = v
+				}
+			case objstore.OpDelete:
+				afterProps = nil
+			}
+			histSource := "ACTION"
+			if in.ScenarioID != "" {
+				histSource = "SCENARIO_COMMIT"
+			}
+			if err := objstore.RecordObjectSnapshot(ctx, tx, objstore.ObjectSnapshot{
+				Ontology:      in.Ontology.APIName,
+				ObjectType:    ed.Ref.Type,
+				PK:            ed.Ref.PK,
+				Op:            string(ed.Op),
+				Source:        histSource,
+				Actor:         in.Actor.ID,
+				ActionRID:     in.ActionRID,
+				BeforeProps:   beforeMap,
+				AfterProps:    afterProps,
+				ChangedFields: changedFields,
+			}); err != nil {
+				return nil, err
+			}
+		}
 		if err := objstore.EmitObjectEdited(ctx, tx, ed.Ref.Type, ed.Ref.PK, objstore.ObjectEditedPayload{
 			Ontology:        in.Ontology.APIName,
 			Source:          objstore.OutboxSourceAction,

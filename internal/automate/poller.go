@@ -132,14 +132,21 @@ func (p *Poller) pollOnce(ctx context.Context, batch int) (int, error) {
 	return len(rows), nil
 }
 
-// eventObjectTypes lists the object types any enabled event-triggered automation watches.
+// eventObjectTypes lists the object types any enabled event- or objectSet-triggered automation watches.
 func eventObjectTypes(ont *spec.CompiledOntology) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, at := range ont.Automations {
-		if at.Enabled && at.Trigger.Event != nil && !seen[at.Trigger.Event.ObjectType] {
+		if !at.Enabled {
+			continue
+		}
+		if at.Trigger.Event != nil && !seen[at.Trigger.Event.ObjectType] {
 			seen[at.Trigger.Event.ObjectType] = true
 			out = append(out, at.Trigger.Event.ObjectType)
+		}
+		if at.Trigger.ObjectSet != nil && !seen[at.Trigger.ObjectSet.ObjectType] {
+			seen[at.Trigger.ObjectSet.ObjectType] = true
+			out = append(out, at.Trigger.ObjectSet.ObjectType)
 		}
 	}
 	return out
@@ -172,25 +179,46 @@ func (p *Poller) handle(ctx context.Context, ont *spec.CompiledOntology, row out
 	trigger := "event:" + ev.ObjectType + ":" + ev.PK + ":" + ev.Op
 	maxDepth := p.maxDepth()
 	for _, at := range ont.Automations {
-		if !at.Enabled || !matchesEvent(at, ev) {
+		if !at.Enabled {
 			continue
 		}
-		ok, err := p.cond.evalEvent(at.APIName, at.Trigger.Event.Condition, ev)
-		if err != nil {
-			_ = p.Store.RecordRun(ctx, RunOutcome{Ontology: ont.APIName, Automation: at.APIName, Trigger: trigger, Status: "SKIPPED", Error: err.Error()})
+		var (
+			matched     bool
+			condErr     error
+			triggerKind = TriggerKindOf(at)
+		)
+		switch {
+		case at.Trigger.Event != nil:
+			if !matchesEvent(at, ev) {
+				continue
+			}
+			matched, condErr = p.cond.evalEvent(at.APIName, at.Trigger.Event.Condition, ev)
+		case at.Trigger.ObjectSet != nil:
+			matched, condErr = EvaluateObjectSetTransition(p.cond, at, ev)
+		default:
 			continue
 		}
-		if !ok {
+		if condErr != nil {
+			_ = p.Store.RecordRun(ctx, RunOutcome{Ontology: ont.APIName, Automation: at.APIName, Trigger: trigger, Status: "SKIPPED", Error: condErr.Error()})
+			continue
+		}
+		if !matched {
 			continue
 		}
 		if ev.CausalDepth >= maxDepth {
 			metrics.CountAutomateCycleBreak(at.APIName)
+			errMsg := fmt.Sprintf("CYCLE_LIMIT_EXCEEDED: causal depth %d reached maxDepth %d", ev.CausalDepth, maxDepth)
 			_ = p.Store.RecordRun(ctx, RunOutcome{
 				Ontology:   ont.APIName,
 				Automation: at.APIName,
 				Trigger:    trigger,
 				Status:     "FAILED",
-				Error:      fmt.Sprintf("CYCLE_LIMIT_EXCEEDED: causal depth %d reached maxDepth %d", ev.CausalDepth, maxDepth),
+				Error:      errMsg,
+			})
+			_ = RecordRunHistory(ctx, p.Store.Pool, RunHistoryEntry{
+				Ontology: ont.APIName, AutomationName: at.APIName, TriggerKind: triggerKind,
+				Status: "FAILED", ObjectType: ev.ObjectType, PK: ev.PK, ActionType: at.Action.Type,
+				ErrorMessage: errMsg, CausalDepth: ev.CausalDepth,
 			})
 			continue
 		}
@@ -199,12 +227,44 @@ func (p *Poller) handle(ctx context.Context, ont *spec.CompiledOntology, row out
 			_ = p.Store.RecordRun(ctx, RunOutcome{Ontology: ont.APIName, Automation: at.APIName, Trigger: trigger, Status: "SKIPPED", Error: err.Error()})
 			continue
 		}
+		started := time.Now()
 		res, err := RunWithDepth(ctx, p.Applier, at, params, ev.CausalDepth+1)
+		durMs := int(time.Since(started).Milliseconds())
 		out := outcomeOf(at, trigger, res, err)
 		out.Ontology = ont.APIName
 		if recErr := p.Store.RecordRun(ctx, out); recErr != nil {
 			return recErr
 		}
+		histStatus := "SUCCEEDED"
+		if out.Status == "FAILED" {
+			histStatus = "FAILED"
+			_, _ = RecordDeadLetter(ctx, p.Store.Pool, DeadLetterEntry{
+				Ontology:       ont.APIName,
+				AutomationName: at.APIName,
+				TriggerKind:    triggerKind,
+				ObjectType:     ev.ObjectType,
+				PK:             ev.PK,
+				ActionType:     at.Action.Type,
+				RenderedParams: params,
+				ErrorMessage:   out.Error,
+				Attempts:       1,
+				Status:         "PENDING",
+			})
+		}
+		_ = RecordRunHistory(ctx, p.Store.Pool, RunHistoryEntry{
+			Ontology:       ont.APIName,
+			AutomationName: at.APIName,
+			TriggerKind:    triggerKind,
+			Status:         histStatus,
+			ObjectType:     ev.ObjectType,
+			PK:             ev.PK,
+			ActionType:     at.Action.Type,
+			ActionRID:      out.ActionRID,
+			Summary:        trigger,
+			ErrorMessage:   out.Error,
+			CausalDepth:    ev.CausalDepth,
+			DurationMs:     durMs,
+		})
 	}
 	return nil
 }

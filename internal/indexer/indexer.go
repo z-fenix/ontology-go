@@ -163,6 +163,30 @@ func (ix *Indexer) SyncObjectType(ctx context.Context, ont *spec.CompiledOntolog
 	}
 	initialSync := cur.lastFull == nil && cur.ts == nil
 	full := forceFull || plan.tsCol == "" || cur.lastFull == nil || time.Since(*cur.lastFull) > interval
+
+	// Inspect source schema drift before pulling rows when backed by PostgreSQL.
+	var drift SchemaDriftReport
+	if pgSrc, ok := q.(PostgresSource); ok && pgSrc.Q != nil {
+		if rep, derr := InspectPostgresSchemaDrift(ctx, pgSrc.Q, ot); derr == nil {
+			drift = rep
+			if rep.Detected && rep.Policy == "BLOCK" && len(rep.MissingColumns) > 0 {
+				blockErr := fmt.Errorf("%w: %s missing source columns %v", ErrSchemaDrift, typ, rep.MissingColumns)
+				res.Error = blockErr.Error()
+				ix.recordRun(ctx, ont.APIName, source, res.Stats, blockErr)
+				ix.recordPipelineRunBestEffort(ctx, SyncRunRecord{
+					Ontology:     ont.APIName,
+					ObjectType:   typ,
+					Connector:    ot.Datasource.Connector,
+					Mode:         syncModeLabel(full, plan.transformSQL != ""),
+					Status:       "DRIFT_DETECTED",
+					SchemaDrift:  rep,
+					ErrorMessage: blockErr.Error(),
+					StartedAt:    start,
+				})
+				return res, blockErr
+			}
+		}
+	}
 	if full {
 		res.Mode = "full"
 		res.Stats, err = ix.fullSync(ctx, ont, plan, q, source, initialSync)
@@ -174,10 +198,38 @@ func (ix *Indexer) SyncObjectType(ctx context.Context, ont *spec.CompiledOntolog
 		res.Stats, err = ix.incremental(ctx, ont, plan, q, source, cur, initialSync)
 	}
 	ix.recordRun(ctx, ont.APIName, source, res.Stats, err)
+	status := "SUCCEEDED"
+	errMsg := ""
 	if err != nil {
-		res.Error = err.Error()
+		status = "FAILED"
+		errMsg = err.Error()
+		res.Error = errMsg
+	} else if drift.Detected {
+		status = "DRIFT_DETECTED"
 	}
+	ix.recordPipelineRunBestEffort(ctx, SyncRunRecord{
+		Ontology:     ont.APIName,
+		ObjectType:   typ,
+		Connector:    ot.Datasource.Connector,
+		Mode:         syncModeLabel(full, plan.transformSQL != ""),
+		Status:       status,
+		RowsSynced:   int64(res.Stats.Inserted + res.Stats.Updated),
+		RowsDeleted:  int64(res.Stats.Deleted),
+		SchemaDrift:  drift,
+		ErrorMessage: errMsg,
+		StartedAt:    start,
+	})
 	return res, err
+}
+
+func syncModeLabel(full, hasTransform bool) string {
+	if hasTransform {
+		return "TRANSFORM"
+	}
+	if full {
+		return "FULL"
+	}
+	return "INCREMENTAL"
 }
 
 func (ix *Indexer) incremental(ctx context.Context, ont *spec.CompiledOntology, p *sourcePlan, q RowSource, source string, cur cursor, initialSync bool) (objstore.SyncStats, error) {

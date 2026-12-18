@@ -24,6 +24,7 @@ const (
 	LineageNodeWebhook          LineageNodeKind = "WEBHOOK"
 	LineageNodeObjectView       LineageNodeKind = "OBJECT_VIEW"
 	LineageNodeWorkshopApp      LineageNodeKind = "WORKSHOP_APP"
+	LineageNodeWritebackSink    LineageNodeKind = "WRITEBACK_SINK"
 )
 
 // LineageNode is a single artifact or field inside the static ontology dependency graph.
@@ -512,8 +513,52 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 				}
 			}
 		}
+		if au.Trigger.ObjectSet != nil && au.Trigger.ObjectSet.ObjectType != "" {
+			addEdge("ot:"+au.Trigger.ObjectSet.ObjectType, auID, "TRIGGERS_AUTOMATION")
+		}
+		if au.Trigger.TimeSeries != nil && au.Trigger.TimeSeries.ObjectType != "" {
+			otName := au.Trigger.TimeSeries.ObjectType
+			addEdge("ot:"+otName, auID, "TRIGGERS_AUTOMATION")
+			if au.Trigger.TimeSeries.Property != "" {
+				addEdge("prop:"+otName+"."+au.Trigger.TimeSeries.Property, auID, "TIMESERIES_THRESHOLD")
+			}
+		}
 		if au.Action.Type != "" {
 			addEdge(auID, "action:"+au.Action.Type, "INVOKES_ACTION")
+		}
+	}
+
+	// 9b. Writeback Sinks
+	for _, sinkName := range sortedMapKeys(ont.WritebackSinks) {
+		ws := ont.WritebackSinks[sinkName]
+		sinkID := "sink:" + sinkName
+		sMeta := map[string]string{
+			"objectType": ws.ObjectType,
+		}
+		if ws.Connector != "" {
+			sMeta["connector"] = ws.Connector
+		}
+		if ws.TargetTable != "" {
+			sMeta["targetTable"] = ws.TargetTable
+		}
+		if ws.Webhook != "" {
+			sMeta["webhook"] = ws.Webhook
+		}
+		addNode(LineageNode{
+			ID:         sinkID,
+			Kind:       LineageNodeWritebackSink,
+			Label:      firstNonEmpty(ws.DisplayName, sinkName),
+			ObjectType: ws.ObjectType,
+			Metadata:   sMeta,
+		})
+		if ws.ObjectType != "" {
+			addEdge("ot:"+ws.ObjectType, sinkID, "WRITEBACK_SINK")
+		}
+		for _, propName := range sortedMapKeys(ws.ColumnMapping) {
+			addEdge("prop:"+ws.ObjectType+"."+propName, sinkID, "WRITEBACK_MAPS_PROP")
+		}
+		if ws.Webhook != "" {
+			addEdge(sinkID, "webhook:"+ws.Webhook, "SIDE_EFFECT")
 		}
 	}
 
@@ -901,6 +946,8 @@ func changePathToLineageNode(path string) string {
 		return "view:" + parts[1]
 	case "workshopApps":
 		return "workshop:" + parts[1]
+	case "writebackSinks":
+		return "sink:" + parts[1]
 	}
 	return ""
 }

@@ -1,0 +1,643 @@
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Database,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Trash2,
+  Zap,
+} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import {
+  discardAutomationDLQ,
+  discardWritebackDLQ,
+  dryRunAutomation,
+  listAutomationDLQ,
+  listAutomationRuns,
+  listPipelineRuns,
+  listWritebackDLQ,
+  listWritebackStatus,
+  replayAutomationDLQ,
+  replayWritebackDLQ,
+  runPipelineDriftCheck,
+  runWritebackFlush,
+  type SessionConfig,
+} from "../api";
+import { Badge, Button, Callout, Card, CardBody, CardHeader, EmptyState, Spinner, useToast, type BadgeTone } from "../design-system";
+import { getCurrentLocale } from "../i18n";
+import type {
+  AutomationDeadLetterEntry,
+  AutomationDryRunResult,
+  AutomationRunHistoryEntry,
+  AutomationType,
+  PipelineConfigSummary,
+  SyncRunRecord,
+  WritebackDLQEntry,
+  WritebackSinkStatus,
+} from "../types";
+
+function statusTone(st: string): BadgeTone {
+  switch (st.toUpperCase()) {
+    case "SUCCEEDED":
+    case "REPLAYED":
+      return "green";
+    case "DRIFT_DETECTED":
+    case "PENDING":
+    case "DRY_RUN":
+      return "amber";
+    case "FAILED":
+      return "red";
+    default:
+      return "neutral";
+  }
+}
+
+function triggerLabel(at: AutomationType): { kind: string; detail: string } {
+  if (at.trigger.event) {
+    return { kind: "EVENT", detail: `${at.trigger.event.objectType} · ${at.trigger.event.on}` };
+  }
+  if (at.trigger.schedule) {
+    return { kind: "SCHEDULE", detail: at.trigger.schedule.cron };
+  }
+  if (at.trigger.objectSet) {
+    return {
+      kind: "OBJECT_SET",
+      detail: `${at.trigger.objectSet.objectType} · ${at.trigger.objectSet.mode}`,
+    };
+  }
+  if (at.trigger.timeseries) {
+    return {
+      kind: "TIMESERIES",
+      detail: `${at.trigger.timeseries.objectType}.${at.trigger.timeseries.property} ${at.trigger.timeseries.op} ${at.trigger.timeseries.threshold}`,
+    };
+  }
+  return { kind: "EVENT", detail: "" };
+}
+
+// ============================================================================
+// Pipeline Sync, Schema Drift & Writeback Sink DLQ Panel
+// ============================================================================
+
+export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig }) {
+  const isEn = getCurrentLocale() === "en-US";
+  const { toast } = useToast();
+
+  const [pipelines, setPipelines] = useState<PipelineConfigSummary[]>([]);
+  const [runs, setRuns] = useState<SyncRunRecord[]>([]);
+  const [sinks, setSinks] = useState<WritebackSinkStatus[]>([]);
+  const [dlq, setDlq] = useState<WritebackDLQEntry[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState("");
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [pRes, sList, dList] = await Promise.all([
+        listPipelineRuns(session),
+        listWritebackStatus(session).catch(() => [] as WritebackSinkStatus[]),
+        listWritebackDLQ(session).catch(() => [] as WritebackDLQEntry[]),
+      ]);
+      setPipelines(pRes.pipelines);
+      setRuns(pRes.runs);
+      setSinks(sList);
+      setDlq(dList);
+    } finally {
+      setLoading(false);
+    }
+  }, [session]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const handleDriftCheck = async () => {
+    setBusy("drift");
+    try {
+      const created = await runPipelineDriftCheck(session);
+      toast(
+        isEn ? `Schema drift scan finished (${created.length} tables)` : `Schema Drift 巡检完成（共扫描 ${created.length} 张源表）`,
+        { tone: "success" },
+      );
+      await load();
+    } catch (e) {
+      toast(isEn ? "Drift check failed" : "巡检失败", { tone: "danger", detail: (e as Error).message });
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const handleFlush = async () => {
+    setBusy("flush");
+    try {
+      const res = await runWritebackFlush(session);
+      toast(
+        isEn
+          ? `Writeback flush: processed=${res.processed}, delivered=${res.delivered}, failed=${res.failed}`
+          : `Writeback 写回刷新完成：处理 ${res.processed} 条，成功 ${res.delivered} 条，死信 ${res.failed} 条`,
+        { tone: res.failed > 0 ? "warning" : "success" },
+      );
+      await load();
+    } catch (e) {
+      toast(isEn ? "Writeback flush failed" : "Writeback 执行失败", { tone: "danger", detail: (e as Error).message });
+    } finally {
+      setBusy("");
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-4" data-testid="pipeline-writeback-ops">
+      {/* Declarative Pipeline Transforms & Drift Check */}
+      <Card className="overflow-hidden">
+        <CardHeader
+          title={
+            <span className="flex items-center gap-1.5">
+              <Database size={14} style={{ color: "var(--accent)" }} />
+              {isEn ? "Declarative Pipeline Transforms & Schema Drift" : "声明式数据管道变换（transformSql）与 Schema Drift 巡检"}
+            </span>
+          }
+          action={
+            <div className="flex items-center gap-2">
+              <Button
+                size="xs"
+                variant="primary"
+                icon={<ShieldCheck size={12} />}
+                loading={busy === "drift"}
+                onClick={() => void handleDriftCheck()}
+                data-testid="pipeline-drift-check-btn"
+              >
+                {isEn ? "Run Schema Drift Scan" : "立即执行 Schema Drift 巡检"}
+              </Button>
+              <Button size="xs" icon={<RefreshCw size={11} />} loading={loading} onClick={() => void load()} />
+            </div>
+          }
+        />
+        {pipelines.length === 0 ? (
+          <CardBody className="py-6"><EmptyState title={isEn ? "No materialized datasources" : "当前本体暂无物化同步源"} /></CardBody>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="console-table compact">
+              <thead>
+                <tr>
+                  <th>{isEn ? "ObjectType" : "对象类型"}</th>
+                  <th>{isEn ? "Connector / Source" : "连接器与源表"}</th>
+                  <th>{isEn ? "Drift Policy" : "漂移策略"}</th>
+                  <th>{isEn ? "SQL Transform" : "声明式 SQL 变换"}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pipelines.map((p) => (
+                  <tr key={p.objectType}>
+                    <td className="font-mono-num font-semibold text-[12px]">{p.objectType}</td>
+                    <td className="font-mono-num text-[12px]">
+                      <Badge tone="blue" mono>{p.connector}</Badge> {p.table}
+                    </td>
+                    <td>
+                      <Badge tone={p.schemaDriftPolicy === "BLOCK" ? "red" : "amber"} mono>
+                        {p.schemaDriftPolicy || "WARN"}
+                      </Badge>
+                    </td>
+                    <td className="font-mono-num text-[11px] max-w-[380px] truncate" title={p.transformSql || ""}>
+                      {p.transformSql ? (
+                        <Badge tone="ai" mono className="max-w-[360px] truncate">{p.transformSql}</Badge>
+                      ) : (
+                        <span style={{ color: "var(--text-muted)" }}>{isEn ? "Direct table mapping" : "直连表列映射"}</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      {/* Sync Run History */}
+      <Card className="overflow-hidden">
+        <CardHeader
+          title={isEn ? "Pipeline Sync & Drift Run History" : "管道同步与漂移检测运行历史（oms.sync_run）"}
+          action={<Badge mono>{runs.length}</Badge>}
+        />
+        {loading ? (
+          <CardBody className="py-6 text-center"><Spinner /></CardBody>
+        ) : runs.length === 0 ? (
+          <CardBody className="py-5 text-[12px]" style={{ color: "var(--text-muted)" }}>
+            {isEn ? "Click 'Run Schema Drift Scan' above or run indexer to record sync runs." : "点击上方「立即执行 Schema Drift 巡检」即可生成实时检测记录。"}
+          </CardBody>
+        ) : (
+          <div className="overflow-x-auto max-h-[260px]">
+            <table className="console-table compact">
+              <thead>
+                <tr>
+                  <th>{isEn ? "ObjectType" : "对象类型"}</th>
+                  <th>{isEn ? "Mode" : "模式"}</th>
+                  <th>{isEn ? "Status" : "状态"}</th>
+                  <th>{isEn ? "Rows" : "行数"}</th>
+                  <th>{isEn ? "Drift Detail" : "漂移明细"}</th>
+                  <th>{isEn ? "Time" : "执行时间"}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {runs.map((r) => (
+                  <tr key={r.id}>
+                    <td className="font-mono-num text-[12px] font-medium">{r.objectType}</td>
+                    <td><Badge tone="neutral" mono>{r.mode}</Badge></td>
+                    <td><Badge tone={statusTone(r.status)} mono>{r.status}</Badge></td>
+                    <td className="font-mono-num text-[12px]">+{r.rowsSynced} / -{r.rowsDeleted}</td>
+                    <td className="text-[11.5px] font-mono-num">
+                      {r.errorMessage ? (
+                        <span className="text-rose-600">{r.errorMessage}</span>
+                      ) : r.schemaDrift?.detected ? (
+                        <span>
+                          {r.schemaDrift.missingColumns?.length ? `missing:[${r.schemaDrift.missingColumns.join(",")}] ` : ""}
+                          {r.schemaDrift.extraColumns?.length ? `extra:[${r.schemaDrift.extraColumns.join(",")}]` : ""}
+                        </span>
+                      ) : (
+                        <span style={{ color: "var(--text-muted)" }}>Clean</span>
+                      )}
+                    </td>
+                    <td className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      {new Date(r.startedAt).toLocaleString()}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      {/* Writeback Sinks & DLQ */}
+      <div className="grid grid-cols-12 gap-4">
+        <Card className="col-span-12 lg:col-span-6 overflow-hidden">
+          <CardHeader
+            title={
+              <span className="flex items-center gap-1.5">
+                <ArrowUpRight size={14} style={{ color: "var(--accent)" }} />
+                {isEn ? "Outbound Writeback Sinks" : "外部反向写回通道（Writeback Sinks）"}
+              </span>
+            }
+            action={
+              <Button
+                size="xs"
+                variant="primary"
+                icon={<Play size={11} />}
+                loading={busy === "flush"}
+                onClick={() => void handleFlush()}
+                data-testid="writeback-flush-btn"
+              >
+                {isEn ? "Flush Outbox" : "立即刷出写回"}
+              </Button>
+            }
+          />
+          {sinks.length === 0 ? (
+            <CardBody className="py-6">
+              <EmptyState title={isEn ? "No writebackSinks declared" : "当前本体未配置 writebackSinks"} />
+            </CardBody>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="console-table compact">
+                <thead>
+                  <tr>
+                    <th>Sink</th>
+                    <th>{isEn ? "Target" : "目标系统"}</th>
+                    <th>{isEn ? "Delivered / DLQ" : "已投递 / 死信"}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sinks.map((sv) => (
+                    <tr key={sv.sink.apiName}>
+                      <td className="font-mono-num text-[12px]">
+                        <strong>{sv.sink.apiName}</strong>
+                        <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>{sv.sink.objectType}</div>
+                      </td>
+                      <td className="font-mono-num text-[11.5px]">
+                        {sv.sink.webhook ? `webhook:${sv.sink.webhook}` : `${sv.sink.connector}/${sv.sink.targetTable || sv.sink.topic}`}
+                      </td>
+                      <td className="font-mono-num text-[12px]">
+                        <Badge tone="green">{sv.deliveredCount}</Badge>{" "}
+                        <Badge tone={sv.pendingDlq > 0 ? "red" : "neutral"}>{sv.pendingDlq} DLQ</Badge>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+
+        <Card className="col-span-12 lg:col-span-6 overflow-hidden">
+          <CardHeader
+            title={
+              <span className="flex items-center gap-1.5">
+                <AlertTriangle size={14} className="text-amber-500" />
+                {isEn ? "Writeback Dead-Letter Queue (DLQ)" : "Writeback 写回死信队列（支持重放）"}
+              </span>
+            }
+            action={<Badge mono>{dlq.length}</Badge>}
+          />
+          {dlq.length === 0 ? (
+            <CardBody className="py-6">
+              <EmptyState title={isEn ? "Writeback DLQ is empty" : "写回死信队列为空，投递全部健康"} />
+            </CardBody>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="console-table compact">
+                <thead>
+                  <tr>
+                    <th>Sink / PK</th>
+                    <th>{isEn ? "Status" : "状态"}</th>
+                    <th>{isEn ? "Error" : "错误原因"}</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {dlq.map((d) => (
+                    <tr key={d.id}>
+                      <td className="font-mono-num text-[11.5px]">
+                        <strong>{d.sinkName}</strong> · {d.pk}
+                      </td>
+                      <td><Badge tone={statusTone(d.status)} mono>{d.status}</Badge></td>
+                      <td className="text-[11px] max-w-[180px] truncate" title={d.errorMessage}>{d.errorMessage || "—"}</td>
+                      <td className="text-right whitespace-nowrap">
+                        {d.status === "PENDING" && (
+                          <div className="flex items-center gap-1 justify-end">
+                            <Button
+                              size="xs"
+                              variant="primary"
+                              icon={<RotateCcw size={10} />}
+                              onClick={async () => {
+                                await replayWritebackDLQ(session, d.id);
+                                await load();
+                              }}
+                            >
+                              {isEn ? "Replay" : "重放"}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="danger"
+                              icon={<Trash2 size={10} />}
+                              onClick={async () => {
+                                await discardWritebackDLQ(session, d.id);
+                                await load();
+                              }}
+                            />
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// Enterprise Automate Dry-Run, Run History & DLQ Replay Panel
+// ============================================================================
+
+export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
+  const isEn = getCurrentLocale() === "en-US";
+  const { toast } = useToast();
+
+  const [automations, setAutomations] = useState<AutomationType[]>([]);
+  const [runs, setRuns] = useState<AutomationRunHistoryEntry[]>([]);
+  const [dlq, setDlq] = useState<AutomationDeadLetterEntry[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [dryBusy, setDryBusy] = useState("");
+  const [dryResult, setDryResult] = useState<AutomationDryRunResult | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [rRes, dList] = await Promise.all([
+        listAutomationRuns(session),
+        listAutomationDLQ(session).catch(() => [] as AutomationDeadLetterEntry[]),
+      ]);
+      setAutomations(rRes.automations);
+      setRuns(rRes.runs);
+      setDlq(dList);
+    } finally {
+      setLoading(false);
+    }
+  }, [session]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const handleDryRun = async (name: string) => {
+    setDryBusy(name);
+    try {
+      const res = await dryRunAutomation(session, name);
+      setDryResult(res);
+      toast(isEn ? `Dry-run completed: ${res.matchedCount} match(es)` : `模拟命中完成：命中 ${res.matchedCount} 条对象`, {
+        tone: res.wouldTrigger ? "success" : "info",
+      });
+      await load();
+    } catch (e) {
+      toast(isEn ? "Dry-run failed" : "模拟命中失败", { tone: "danger", detail: (e as Error).message });
+    } finally {
+      setDryBusy("");
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-4" data-testid="automate-ops-panel">
+      {/* Declared Automation Rules with 1-Click Dry-Run */}
+      <Card>
+        <CardHeader
+          title={
+            <span className="flex items-center gap-1.5">
+              <Zap size={14} style={{ color: "var(--accent)" }} />
+              {isEn ? "Automation Rules & Dry-Run Simulator" : "自动化规则列表（支持 ObjectSet / 时序触发与 Dry-Run 模拟命中）"}
+            </span>
+          }
+          action={
+            <Button size="xs" icon={<RefreshCw size={11} />} loading={loading} onClick={() => void load()} />
+          }
+        />
+        <CardBody className="flex flex-col gap-3">
+          {automations.length === 0 ? (
+            <EmptyState title={isEn ? "No automation rules declared in this ontology" : "当前本体尚未声明自动化规则"} />
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {automations.map((at) => {
+                const trig = triggerLabel(at);
+                return (
+                  <div
+                    key={at.apiName}
+                    className="rounded-xl border p-3 flex flex-col gap-2"
+                    style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <strong className="text-[13px] truncate">{at.displayName || at.apiName}</strong>
+                        <Badge tone={trig.kind === "TIMESERIES" ? "ai" : trig.kind === "OBJECT_SET" ? "amber" : "blue"} mono>
+                          {trig.kind}
+                        </Badge>
+                      </div>
+                      <Button
+                        size="xs"
+                        variant="primary"
+                        icon={<Play size={11} />}
+                        loading={dryBusy === at.apiName}
+                        onClick={() => void handleDryRun(at.apiName)}
+                        data-testid={`automate-dryrun-${at.apiName}`}
+                      >
+                        Dry-Run
+                      </Button>
+                    </div>
+                    <div className="text-[11.5px] font-mono-num" style={{ color: "var(--text-secondary)" }}>
+                      {trig.detail} → <strong>{at.action.type}</strong>
+                    </div>
+                    {at.description && (
+                      <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>{at.description}</div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {dryResult && (
+            <Callout
+              tone={dryResult.wouldTrigger ? "success" : "info"}
+              title={`Dry-Run · ${dryResult.automationName} (${dryResult.triggerKind})`}
+            >
+              <div className="flex flex-col gap-2 text-[12px]" data-testid="automate-dryrun-result">
+                <div>{dryResult.summary}</div>
+                {dryResult.matches.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {dryResult.matches.slice(0, 10).map((m, idx) => (
+                      <Badge key={idx} tone="blue" mono>
+                        {m.pk || m.note || `#${idx + 1}`}
+                        {m.metricValue !== undefined ? ` (${m.metricValue})` : ""}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </Callout>
+          )}
+        </CardBody>
+      </Card>
+
+      {/* Run History & DLQ */}
+      <div className="grid grid-cols-12 gap-4">
+        <Card className="col-span-12 lg:col-span-7 overflow-hidden">
+          <CardHeader
+            title={isEn ? "Automation Execution History" : "自动化执行与模拟历史（automate.run_history）"}
+            action={<Badge mono>{runs.length}</Badge>}
+          />
+          {runs.length === 0 ? (
+            <CardBody className="py-5 text-[12px]" style={{ color: "var(--text-muted)" }}>
+              {isEn ? "No automation executions recorded yet." : "暂无自动化运行记录，可点击上方 Dry-Run 立即测试。"}
+            </CardBody>
+          ) : (
+            <div className="overflow-x-auto max-h-[280px]">
+              <table className="console-table compact">
+                <thead>
+                  <tr>
+                    <th>{isEn ? "Automation" : "规则"}</th>
+                    <th>{isEn ? "Trigger" : "触发"}</th>
+                    <th>{isEn ? "Status" : "状态"}</th>
+                    <th>{isEn ? "Summary" : "摘要"}</th>
+                    <th>{isEn ? "Time" : "时间"}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {runs.map((r) => (
+                    <tr key={r.id}>
+                      <td className="font-mono-num text-[12px] font-medium">{r.automationName}</td>
+                      <td><Badge tone="neutral" mono>{r.triggerKind}</Badge></td>
+                      <td><Badge tone={statusTone(r.status)} mono>{r.status}</Badge></td>
+                      <td className="text-[11.5px] max-w-[240px] truncate" title={r.errorMessage || r.summary}>
+                        {r.errorMessage || r.summary || "—"}
+                      </td>
+                      <td className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
+                        {new Date(r.executedAt).toLocaleString()}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+
+        <Card className="col-span-12 lg:col-span-5 overflow-hidden">
+          <CardHeader
+            title={
+              <span className="flex items-center gap-1.5">
+                <AlertTriangle size={14} className="text-amber-500" />
+                {isEn ? "Automation Dead-Letter Queue" : "自动化死信重放队列（DLQ）"}
+              </span>
+            }
+            action={<Badge mono>{dlq.length}</Badge>}
+          />
+          {dlq.length === 0 ? (
+            <CardBody className="py-6">
+              <EmptyState title={isEn ? "No failed automation tasks in DLQ" : "自动化死信队列为空"} />
+            </CardBody>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="console-table compact">
+                <thead>
+                  <tr>
+                    <th>Rule / PK</th>
+                    <th>Status</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {dlq.map((d) => (
+                    <tr key={d.id}>
+                      <td className="font-mono-num text-[11.5px]">
+                        <strong>{d.automationName}</strong> · {d.pk || d.actionType}
+                        <div className="text-[10.5px] text-rose-600 truncate max-w-[180px]">{d.errorMessage}</div>
+                      </td>
+                      <td><Badge tone={statusTone(d.status)} mono>{d.status}</Badge></td>
+                      <td className="text-right whitespace-nowrap">
+                        {d.status === "PENDING" && (
+                          <div className="flex items-center gap-1 justify-end">
+                            <Button
+                              size="xs"
+                              variant="primary"
+                              icon={<RotateCcw size={10} />}
+                              onClick={async () => {
+                                await replayAutomationDLQ(session, d.id);
+                                await load();
+                              }}
+                            >
+                              {isEn ? "Replay" : "重放"}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="danger"
+                              icon={<Trash2 size={10} />}
+                              onClick={async () => {
+                                await discardAutomationDLQ(session, d.id);
+                                await load();
+                              }}
+                            />
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      </div>
+    </div>
+  );
+}

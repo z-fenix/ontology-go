@@ -71,11 +71,13 @@ type column struct {
 
 // sourcePlan is what the indexer reads for one object type.
 type sourcePlan struct {
-	ot      *spec.ObjectType
-	table   string
-	pkCol   string
-	tsCol   string
-	columns []column
+	ot           *spec.ObjectType
+	table        string
+	transformSQL string
+	driftPolicy  string
+	pkCol        string
+	tsCol        string
+	columns      []column
 }
 
 func planFor(ot *spec.ObjectType) (*sourcePlan, error) {
@@ -83,10 +85,27 @@ func planFor(ot *spec.ObjectType) (*sourcePlan, error) {
 	if ds == nil {
 		return nil, fmt.Errorf("object type %s has no datasource", ot.APIName)
 	}
-	p := &sourcePlan{ot: ot, table: ds.Table, tsCol: ds.TimestampColumn}
+	transform := strings.TrimSpace(ds.TransformSQL)
+	if transform != "" {
+		if err := spec.ValidateReadOnlyTransformSQL(transform); err != nil {
+			return nil, fmt.Errorf("object type %s: %w", ot.APIName, err)
+		}
+		transform = strings.TrimSuffix(transform, ";")
+	}
+	driftPolicy := strings.ToUpper(strings.TrimSpace(ds.SchemaDriftPolicy))
+	if driftPolicy == "" {
+		driftPolicy = "WARN"
+	}
+	p := &sourcePlan{
+		ot:           ot,
+		table:        ds.Table,
+		transformSQL: transform,
+		driftPolicy:  driftPolicy,
+		tsCol:        ds.TimestampColumn,
+	}
 	for _, name := range ot.PropertyOrder {
 		prop := ot.Properties[name]
-		if prop.Type.Base == spec.TVector || prop.DerivedFrom != "" {
+		if prop.Type.Base == spec.TVector || prop.DerivedFrom != "" || prop.IsDerived() {
 			continue // derived values are computed, not read from the source
 		}
 		p.columns = append(p.columns, column{prop: name, col: prop.Column, base: prop.Type.Base})
@@ -98,6 +117,13 @@ func planFor(ot *spec.ObjectType) (*sourcePlan, error) {
 		return nil, fmt.Errorf("object type %s: primary key %q has no source column", ot.APIName, ot.PrimaryKey)
 	}
 	return p, nil
+}
+
+func (p *sourcePlan) fromClause() string {
+	if p.transformSQL != "" {
+		return "(" + p.transformSQL + ") AS _onto_transform"
+	}
+	return tableIdent(p.table)
 }
 
 // selectList casts numeric and date-like columns to text so values reach objstore in the
@@ -163,7 +189,7 @@ func ReadChanges(ctx context.Context, q Querier, p *sourcePlan, afterTS *time.Ti
 		args = append(args, *afterTS, afterPK)
 	}
 	sql := fmt.Sprintf(`SELECT %s FROM %s WHERE %s IS NOT NULL AND %s ORDER BY %s, %s::text LIMIT %d`,
-		p.selectList(), tableIdent(p.table), ts, where, ts, pk, limit)
+		p.selectList(), p.fromClause(), ts, where, ts, pk, limit)
 	return collect(ctx, q, p, sql, args...)
 }
 
@@ -171,7 +197,7 @@ func ReadChanges(ctx context.Context, q Querier, p *sourcePlan, afterTS *time.Ti
 func ReadPage(ctx context.Context, q Querier, p *sourcePlan, afterPK string, limit int) ([]objstore.SourceRow, error) {
 	pk := ident(p.pkCol)
 	sql := fmt.Sprintf(`SELECT %s FROM %s WHERE %s::text > $1 ORDER BY %s::text LIMIT %d`,
-		p.selectList(), tableIdent(p.table), pk, pk, limit)
+		p.selectList(), p.fromClause(), pk, pk, limit)
 	return collect(ctx, q, p, sql, afterPK)
 }
 

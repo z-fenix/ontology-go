@@ -45,6 +45,7 @@ func (h *Handler) Routes() http.Handler {
 				r.Post("/search/semantic", wrap(h.semanticSearch))
 				r.Post("/search/hybrid", wrap(h.hybridSearch))
 				r.Get("/{pk}", wrap(h.get))
+				r.Get("/{pk}/history", wrap(h.getHistory))
 				r.Get("/{pk}/links/{link}", wrap(h.links))
 				r.Get("/{pk}/timeseries/{prop}/points", wrap(h.timeseriesPoints))
 			})
@@ -198,6 +199,22 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	v, err := versionParam(r)
 	if err != nil {
 		httpx.WriteError(w, r, err)
+		return
+	}
+	asOf, err := parseAsOfParam(r)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if asOf != nil {
+		obj, ver, err := h.Service.GetAt(r.Context(), c, v, chi.URLParam(r, "type"), chi.URLParam(r, "pk"), *asOf)
+		if err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+		setVersion(w, ver)
+		w.Header().Set("X-Time-Travel-AsOf", asOf.Format("2006-01-02T15:04:05.999999999Z07:00"))
+		httpx.WriteJSON(w, http.StatusOK, obj)
 		return
 	}
 	obj, ver, err := h.Service.Get(r.Context(), c, v, chi.URLParam(r, "type"), chi.URLParam(r, "pk"))

@@ -806,6 +806,40 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/objects/{type}/{pk}/history:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: pk
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getObjectHistory
+      summary: List chronological object version snapshots and field-level diffs
+      tags:
+      - objects
+      parameters:
+      - name: limit
+        in: query
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: Chronological object snapshots with property redaction enforced.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/v1/ontologies/{ont}/objects/{type}/{pk}/timeseries/{prop}/points:
     parameters:
     - name: ont

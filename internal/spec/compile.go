@@ -15,7 +15,7 @@ const MaxPropertiesPerObjectType = 500
 
 var knownKinds = []string{"ontology", "codeRule", "codeRules", "valueTypes", "sharedProperties", "objectType", "objectTypes", "linkTypes",
 	"actionType", "actionTypes", "functionType", "functionTypes", "webhooks", "migrations", "interfaceType", "interfaceTypes",
-	"automationType", "automationTypes", "objectView", "objectViews", "workshopApp", "workshopApps"}
+	"automationType", "automationTypes", "objectView", "objectViews", "workshopApp", "workshopApps", "writebackSink", "writebackSinks"}
 
 type located[T any] struct {
 	v    T
@@ -58,14 +58,16 @@ type rawProperty struct {
 }
 
 type rawDatasource struct {
-	Connector        string            `yaml:"connector"`
-	Table            string            `yaml:"table"`
-	Mode             string            `yaml:"mode"`
-	Endpoint         string            `yaml:"endpoint"`
-	ItemsPath        string            `yaml:"itemsPath"`
-	ColumnMapping    map[string]string `yaml:"columnMapping"`
-	ConflictStrategy string            `yaml:"conflictStrategy"`
-	TimestampColumn  string            `yaml:"timestampColumn"`
+	Connector         string            `yaml:"connector"`
+	Table             string            `yaml:"table"`
+	Mode              string            `yaml:"mode"`
+	Endpoint          string            `yaml:"endpoint"`
+	ItemsPath         string            `yaml:"itemsPath"`
+	ColumnMapping     map[string]string `yaml:"columnMapping"`
+	ConflictStrategy  string            `yaml:"conflictStrategy"`
+	TimestampColumn   string            `yaml:"timestampColumn"`
+	TransformSQL      string            `yaml:"transformSql"`
+	SchemaDriftPolicy string            `yaml:"schemaDriftPolicy"`
 }
 
 // properties are read directly from the YAML node to keep per-key positions.
@@ -135,8 +137,9 @@ type compiler struct {
 	// functionTypes holds read-only functionType/functionTypes blocks.
 	functionTypes []located[rawFunctionType]
 	// objectViews and workshopApps hold declarative UI views compiled after actions/links/objects.
-	objectViews  []located[ObjectView]
-	workshopApps []located[WorkshopApp]
+	objectViews    []located[ObjectView]
+	workshopApps   []located[WorkshopApp]
+	writebackSinks []located[rawWritebackSink]
 }
 
 // Compile turns loaded files into a CompiledOntology, collecting all diagnostics.
@@ -158,6 +161,7 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 			Automations:      map[string]*AutomationType{},
 			ObjectViews:      map[string]*ObjectView{},
 			WorkshopApps:     map[string]*WorkshopApp{},
+			WritebackSinks:   map[string]*WritebackSink{},
 		},
 	}
 	for _, f := range files {
@@ -213,6 +217,9 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 	}
 	for _, l := range c.workshopApps {
 		c.compileWorkshopApp(l)
+	}
+	for _, l := range c.writebackSinks {
+		c.compileWritebackSink(l)
 	}
 	for i, l := range c.migrations {
 		c.compileMigration(l, i)
@@ -322,6 +329,10 @@ func (c *compiler) collect(f *File) {
 		c.addWorkshopApp(f, val)
 	case "workshopApps":
 		c.eachItem(f, val, "workshopApps", func(n *yaml.Node) { c.addWorkshopApp(f, n) })
+	case "writebackSink":
+		c.addWritebackSink(f, val)
+	case "writebackSinks":
+		c.eachItem(f, val, "writebackSinks", func(n *yaml.Node) { c.addWritebackSink(f, n) })
 	case "functionType":
 		c.addFunctionType(f, val)
 	case "functionTypes":
@@ -739,7 +750,7 @@ func (c *compiler) compileDatasource(f string, n *yaml.Node, p string, ot *Objec
 	}
 	dn := fieldNode(n, "datasource")
 	dp := p + ".datasource"
-	c.checkKeys(f, dn, dp, "connector", "table", "mode", "endpoint", "itemsPath", "columnMapping", "conflictStrategy", "timestampColumn")
+	c.checkKeys(f, dn, dp, "connector", "table", "mode", "endpoint", "itemsPath", "columnMapping", "conflictStrategy", "timestampColumn", "transformSql", "schemaDriftPolicy")
 	mode := DatasourceMode(strings.ToUpper(strings.TrimSpace(rd.Mode)))
 	if mode == "" {
 		mode = DatasourceModeMaterialized
@@ -748,15 +759,30 @@ func (c *compiler) compileDatasource(f string, n *yaml.Node, p string, ot *Objec
 		c.errf("OT028", fieldPos(f, dn, "mode"), dp+".mode", "datasource.mode must be MATERIALIZED or VIRTUAL; got %q", rd.Mode)
 		mode = DatasourceModeMaterialized
 	}
+	driftPolicy := strings.ToUpper(strings.TrimSpace(rd.SchemaDriftPolicy))
+	if driftPolicy == "" {
+		driftPolicy = "WARN"
+	}
+	if driftPolicy != "WARN" && driftPolicy != "BLOCK" && driftPolicy != "IGNORE" {
+		c.errf("OT030", fieldPos(f, dn, "schemaDriftPolicy"), dp+".schemaDriftPolicy", "schemaDriftPolicy must be WARN, BLOCK, or IGNORE; got %q", rd.SchemaDriftPolicy)
+	}
+	transformSQL := strings.TrimSpace(rd.TransformSQL)
+	if transformSQL != "" {
+		if err := ValidateReadOnlyTransformSQL(transformSQL); err != nil {
+			c.errf("OT030", fieldPos(f, dn, "transformSql"), dp+".transformSql", "%v", err)
+		}
+	}
 	ds := &Datasource{
-		Connector:        rd.Connector,
-		Table:            rd.Table,
-		Mode:             mode,
-		Endpoint:         strings.TrimSpace(rd.Endpoint),
-		ItemsPath:        strings.TrimSpace(rd.ItemsPath),
-		ColumnMapping:    rd.ColumnMapping,
-		ConflictStrategy: ConflictStrategy(rd.ConflictStrategy),
-		TimestampColumn:  rd.TimestampColumn,
+		Connector:         rd.Connector,
+		Table:             rd.Table,
+		Mode:              mode,
+		Endpoint:          strings.TrimSpace(rd.Endpoint),
+		ItemsPath:         strings.TrimSpace(rd.ItemsPath),
+		ColumnMapping:     rd.ColumnMapping,
+		ConflictStrategy:  ConflictStrategy(rd.ConflictStrategy),
+		TimestampColumn:   rd.TimestampColumn,
+		TransformSQL:      transformSQL,
+		SchemaDriftPolicy: driftPolicy,
 	}
 	if ds.ConflictStrategy == "" {
 		ds.ConflictStrategy = ApplyUserEdits

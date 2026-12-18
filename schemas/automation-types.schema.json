@@ -114,6 +114,99 @@
        "type": "string"
       }
      }
+    },
+    "objectSet": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "objectType",
+      "mode"
+     ],
+     "properties": {
+      "objectType": {
+       "$ref": "common.schema.json#/$defs/typeName"
+      },
+      "mode": {
+       "type": "string",
+       "enum": [
+        "ADDED",
+        "REMOVED",
+        "THRESHOLD"
+       ]
+      },
+      "condition": {
+       "type": "string",
+       "description": "CEL filter defining membership in the monitored ObjectSet."
+      },
+      "thresholdOp": {
+       "type": "string",
+       "enum": [
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "eq"
+       ]
+      },
+      "thresholdValue": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "pollIntervalSeconds": {
+       "type": "integer",
+       "minimum": 5
+      }
+     }
+    },
+    "timeseries": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "objectType",
+      "property",
+      "op",
+      "threshold"
+     ],
+     "properties": {
+      "objectType": {
+       "$ref": "common.schema.json#/$defs/typeName"
+      },
+      "property": {
+       "$ref": "common.schema.json#/$defs/memberName"
+      },
+      "agg": {
+       "type": "string",
+       "enum": [
+        "avg",
+        "max",
+        "min",
+        "last"
+       ]
+      },
+      "interval": {
+       "type": "string"
+      },
+      "windowMinutes": {
+       "type": "integer",
+       "minimum": 1
+      },
+      "op": {
+       "type": "string",
+       "enum": [
+        "gt",
+        "gte",
+        "lt",
+        "lte"
+       ]
+      },
+      "threshold": {
+       "type": "number"
+      },
+      "cooldownMinutes": {
+       "type": "integer",
+       "minimum": 0
+      }
+     }
     }
    }
   },

@@ -1,0 +1,27 @@
+automationTypes:
+  - apiName: egtOverheatWatch
+    displayName: 发动机 EGT 过温遥测预警
+    description: 持续监控外接发动机排气温度（EGT）联邦时序流，峰值超过 650°C 时触发停场检修评估
+    i18n:
+      zh-CN:
+        displayName: 发动机 EGT 过温遥测预警
+        description: 持续监控外接发动机排气温度（EGT）联邦时序流，峰值超过 650°C 时触发停场检修评估
+      en-US:
+        displayName: Engine EGT Overheat Telemetry Watch
+        description: Monitor federated engine EGT timeseries stream and trigger grounding assessment when peak exceeds 650°C
+    enabled: true
+    trigger:
+      timeseries:
+        objectType: Aircraft
+        property: engineEgtSeries
+        agg: max
+        interval: 15m
+        windowMinutes: 60
+        op: gt
+        threshold: 650
+        cooldownMinutes: 15
+    action:
+      type: groundAircraft
+      parameters:
+        aircraft: "{{pk}}"
+        reason: "Federated EGT peak {{metricValue}}°C exceeded 650°C threshold"

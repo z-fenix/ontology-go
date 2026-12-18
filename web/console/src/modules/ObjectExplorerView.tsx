@@ -31,6 +31,7 @@ import {
 } from "../api";
 import { GeoMapCanvas, type GeoMapMarker, type GeoSpatialQuery } from "../components/GeoMapCanvas";
 import { MarkdownContent } from "../components/MarkdownContent";
+import { ObjectTimeTravelPanel } from "../components/ObjectTimeTravelPanel";
 import { TimeSeriesInlineChart } from "../components/TimeSeriesInlineChart";
 import { ObjectViewRenderer } from "../views/ViewEngine";
 import {
@@ -278,7 +279,7 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
   }, [currentOT, ontology.objectViews]);
 
   const [selectedObj, setSelectedObj] = useState<ObjectView | null>(null);
-  const [drawerTab, setDrawerTab] = useState<"view" | "props" | "links" | "actions" | "context">("props");
+  const [drawerTab, setDrawerTab] = useState<"view" | "props" | "links" | "actions" | "history" | "context">("props");
   const [linkedMap, setLinkedMap] = useState<Record<string, ObjectView[]>>({});
   const [linksLoading, setLinksLoading] = useState(false);
   const [contextRes, setContextRes] = useState<ContextResult | null>(null);
@@ -1184,9 +1185,14 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
                 { value: "props" as const, label: t("explorer.tabProps") },
                 { value: "links" as const, label: t("explorer.tabLinks") },
                 { value: "actions" as const, label: t("explorer.tabActions", { count: applicableActions.length }) },
+                { value: "history" as const, label: locale === "en-US" ? "Time-Travel" : "时间旅行" },
                 { value: "context" as const, label: t("explorer.tabContext") },
               ]}
             />
+
+            {drawerTab === "history" && (
+              <ObjectTimeTravelPanel ontology={ontology} session={session} object={selectedObj} />
+            )}
 
             {drawerTab === "view" && declaredObjectView && (
               <ObjectViewRenderer

@@ -344,8 +344,42 @@ export interface AutomationType {
   trigger: {
     event?: { objectType: string; on: string; condition?: string; sources?: string[]; includeInitialSync?: boolean };
     schedule?: { cron: string; timezone?: string };
+    objectSet?: {
+      objectType: string;
+      mode: "ADDED" | "REMOVED" | "THRESHOLD" | string;
+      condition?: string;
+      thresholdOp?: string;
+      thresholdValue?: number;
+      pollIntervalSeconds?: number;
+    };
+    timeseries?: {
+      objectType: string;
+      property: string;
+      agg?: string;
+      interval?: string;
+      windowMinutes?: number;
+      op: string;
+      threshold: number;
+      cooldownMinutes?: number;
+    };
   };
   action: { type: string; parameters?: Record<string, string> };
+}
+
+export interface WritebackSinkSpec {
+  apiName: string;
+  displayName?: string;
+  description?: string;
+  i18n?: I18nMap;
+  enabled: boolean;
+  objectType: string;
+  connector?: string;
+  targetTable?: string;
+  topic?: string;
+  webhook?: string;
+  operations?: string[];
+  columnMapping?: Record<string, string>;
+  batchSize?: number;
 }
 
 export interface Connector {
@@ -380,6 +414,7 @@ export interface CompiledOntology {
   webhooks?: Record<string, { name: string; method: string; url: string }>;
   objectViews?: Record<string, ObjectViewSpec>;
   workshopApps?: Record<string, WorkshopAppSpec>;
+  writebackSinks?: Record<string, WritebackSinkSpec>;
 }
 
 export interface OntologySummary {
@@ -1173,4 +1208,193 @@ export interface InstallPackageResult {
   publish: { version: number; status: string; reused?: boolean };
   manifest: PackageManifest;
   runtimes?: string[];
+}
+
+// ---------- Time-Travel History, Scenario Compare & Pipeline/Automate Ops ----------
+
+export interface ObjectHistorySnapshot {
+  id: number;
+  version: number;
+  op: "CREATE" | "MODIFY" | "DELETE" | "SYNC" | string;
+  source: "ACTION" | "DATASOURCE" | "SCENARIO_COMMIT" | "MIGRATION" | string;
+  actor: string;
+  actionRid?: string;
+  beforeProps?: Record<string, unknown>;
+  afterProps?: Record<string, unknown>;
+  changedFields: string[];
+  __redacted?: string[];
+  recordedAt: string;
+}
+
+export interface ObjectHistoryResult {
+  objectType: string;
+  pk: string;
+  ontologyVersion: number;
+  snapshots: ObjectHistorySnapshot[];
+}
+
+export interface ScenarioCompareMetricSpec {
+  id?: string;
+  label?: string;
+  objectType: string;
+  property: string;
+  op: "sum" | "avg" | "min" | "max" | "count" | string;
+}
+
+export interface ScenarioMetricValue {
+  metricId: string;
+  label: string;
+  objectType: string;
+  property: string;
+  op: string;
+  baseline: number;
+  scenarioValue: number;
+  delta: number;
+  deltaPercent?: number | null;
+}
+
+export interface ScenarioCompareColumn {
+  scenarioId: string;
+  name: string;
+  status: string;
+  baseOntologyVersion: number;
+  stepCount: number;
+  summary: EditSummary;
+  impactedByType: Record<string, number>;
+  pendingEffectCount: number;
+  metrics: ScenarioMetricValue[];
+}
+
+export interface ScenarioObjectDiffRow {
+  objectType: string;
+  pk: string;
+  touchedFields: string[];
+  baselineProps?: Record<string, unknown>;
+  byScenario: Record<
+    string,
+    {
+      op: string;
+      changedFields?: string[];
+      props?: Record<string, unknown>;
+    }
+  >;
+}
+
+export interface CompareScenariosResult {
+  ontology: string;
+  ontologyVersion: number;
+  metrics: ScenarioCompareMetricSpec[];
+  scenarios: ScenarioCompareColumn[];
+  objectDiffs: ScenarioObjectDiffRow[];
+}
+
+export interface PipelineConfigSummary {
+  objectType: string;
+  connector: string;
+  table: string;
+  mode: string;
+  transformSql?: string;
+  schemaDriftPolicy: string;
+}
+
+export interface SchemaDriftReport {
+  detected: boolean;
+  policy: string;
+  missingColumns?: string[];
+  extraColumns?: string[];
+  sourceColumns?: string[];
+}
+
+export interface SyncRunRecord {
+  id: string;
+  ontology: string;
+  objectType: string;
+  connector: string;
+  mode: string;
+  status: string;
+  rowsSynced: number;
+  rowsDeleted: number;
+  schemaDrift?: SchemaDriftReport;
+  errorMessage?: string;
+  triggeredBy: string;
+  startedAt: string;
+  finishedAt?: string;
+}
+
+export interface WritebackSinkStatus {
+  sink: WritebackSinkSpec;
+  lastOutboxId: number;
+  deliveredCount: number;
+  failedCount: number;
+  pendingDlq: number;
+  lastError?: string;
+  updatedAt?: string;
+}
+
+export interface WritebackDLQEntry {
+  id: string;
+  ontology: string;
+  sinkName: string;
+  outboxId: number;
+  objectType: string;
+  pk: string;
+  op: string;
+  payload: Record<string, unknown>;
+  errorMessage: string;
+  attempts: number;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AutomationRunHistoryEntry {
+  id: string;
+  ontology: string;
+  automationName: string;
+  triggerKind: string;
+  status: string;
+  objectType?: string;
+  pk?: string;
+  actionType?: string;
+  actionRid?: string;
+  summary?: string;
+  errorMessage?: string;
+  causalDepth: number;
+  durationMs: number;
+  executedAt: string;
+}
+
+export interface AutomationDeadLetterEntry {
+  id: string;
+  ontology: string;
+  automationName: string;
+  triggerKind: string;
+  objectType?: string;
+  pk?: string;
+  actionType: string;
+  renderedParams: Record<string, unknown>;
+  errorMessage: string;
+  attempts: number;
+  status: string;
+  createdAt: string;
+  replayedAt?: string;
+}
+
+export interface AutomationDryRunResult {
+  ontology: string;
+  automationName: string;
+  triggerKind: string;
+  actionType: string;
+  evaluatedCount: number;
+  matchedCount: number;
+  wouldTrigger: boolean;
+  matches: Array<{
+    objectType?: string;
+    pk?: string;
+    metricValue?: number;
+    renderedParams?: Record<string, unknown>;
+    note?: string;
+  }>;
+  summary: string;
+  nextFireTimes?: string[];
 }

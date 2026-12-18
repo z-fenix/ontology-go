@@ -25,9 +25,16 @@ type rawAutomationType struct {
 // of event/schedule was not written as a true nil (not a zero-valued struct), for the AU001
 // exactly-one check.
 type rawAutomationTrig struct {
-	Event    *AutomationEvent    `yaml:"event"`
-	Schedule *AutomationSchedule `yaml:"schedule"`
+	Event      *AutomationEvent             `yaml:"event"`
+	Schedule   *AutomationSchedule          `yaml:"schedule"`
+	ObjectSet  *AutomationObjectSetTrigger  `yaml:"objectSet"`
+	TimeSeries *AutomationTimeSeriesTrigger `yaml:"timeseries"`
 }
+
+var validObjectSetModes = map[string]bool{"ADDED": true, "REMOVED": true, "THRESHOLD": true}
+var validThresholdOps = map[string]bool{"gt": true, "gte": true, "lt": true, "lte": true, "eq": true}
+var validTimeSeriesAggs = map[string]bool{"": true, "avg": true, "max": true, "min": true, "last": true}
+var validTimeSeriesOps = map[string]bool{"gt": true, "gte": true, "lt": true, "lte": true}
 
 var validEventOn = map[string]bool{"CREATE": true, "MODIFY": true, "DELETE": true}
 
@@ -87,11 +94,24 @@ func (c *compiler) compileAutomationType(l located[rawAutomationType]) {
 
 func (c *compiler) compileAutomationTrigger(f string, n *yaml.Node, p string, at *AutomationType, raw rawAutomationTrig) {
 	tn := fieldNode(n, "trigger")
+	setCount := 0
+	if raw.Event != nil {
+		setCount++
+	}
+	if raw.Schedule != nil {
+		setCount++
+	}
+	if raw.ObjectSet != nil {
+		setCount++
+	}
+	if raw.TimeSeries != nil {
+		setCount++
+	}
+	if setCount != 1 {
+		c.errf("AU001", posOf(f, tn), p+".trigger", "trigger must have exactly one of event, schedule, objectSet, or timeseries")
+		return
+	}
 	switch {
-	case raw.Event != nil && raw.Schedule != nil:
-		c.errf("AU001", fieldPos(f, tn, "event"), p+".trigger", "trigger must have exactly one of event or schedule, not both")
-	case raw.Event == nil && raw.Schedule == nil:
-		c.errf("AU001", posOf(f, tn), p+".trigger", "trigger must have exactly one of event or schedule")
 	case raw.Event != nil:
 		c.checkKeys(f, fieldNode(tn, "event"), p+".trigger.event", "objectType", "on", "condition", "sources", "includeInitialSync")
 		ev := *raw.Event
@@ -122,6 +142,46 @@ func (c *compiler) compileAutomationTrigger(f string, n *yaml.Node, p string, at
 		}
 		if sc.Timezone != "" && !validTimezone(sc.Timezone) {
 			c.errf("AU003", fieldPos(f, tn, "schedule"), p+".trigger.schedule.timezone", "unknown IANA time zone %q", sc.Timezone)
+		}
+	case raw.ObjectSet != nil:
+		c.checkKeys(f, fieldNode(tn, "objectSet"), p+".trigger.objectSet", "objectType", "mode", "condition", "thresholdOp", "thresholdValue", "pollIntervalSeconds")
+		osTrig := *raw.ObjectSet
+		at.Trigger.ObjectSet = &osTrig
+		if _, ok := c.out.ObjectTypes[osTrig.ObjectType]; !ok {
+			c.errf("AU006", fieldPos(f, tn, "objectSet"), p+".trigger.objectSet.objectType", "unknown object type %q%s", osTrig.ObjectType, didYouMean(osTrig.ObjectType, keys(c.out.ObjectTypes)))
+		}
+		if !validObjectSetModes[osTrig.Mode] {
+			c.errf("AU006", fieldPos(f, tn, "objectSet"), p+".trigger.objectSet.mode", "objectSet.mode must be ADDED, REMOVED, or THRESHOLD; got %q", osTrig.Mode)
+		}
+		if osTrig.Mode == "THRESHOLD" {
+			if !validThresholdOps[osTrig.ThresholdOp] || osTrig.ThresholdValue == nil {
+				c.errf("AU006", fieldPos(f, tn, "objectSet"), p+".trigger.objectSet.thresholdOp", "THRESHOLD mode requires valid thresholdOp (gt|gte|lt|lte|eq) and thresholdValue")
+			}
+		}
+		if openN, closeN := countTemplates(osTrig.Condition); openN != closeN {
+			c.errf("AU005", fieldPos(f, tn, "objectSet"), p+".trigger.objectSet.condition", "unbalanced template braces in condition %q", osTrig.Condition)
+		}
+	case raw.TimeSeries != nil:
+		c.checkKeys(f, fieldNode(tn, "timeseries"), p+".trigger.timeseries", "objectType", "property", "agg", "interval", "windowMinutes", "op", "threshold", "cooldownMinutes")
+		tsTrig := *raw.TimeSeries
+		if tsTrig.Agg == "" {
+			tsTrig.Agg = "avg"
+		}
+		at.Trigger.TimeSeries = &tsTrig
+		ot := c.out.ObjectTypes[tsTrig.ObjectType]
+		if ot == nil {
+			c.errf("AU007", fieldPos(f, tn, "timeseries"), p+".trigger.timeseries.objectType", "unknown object type %q%s", tsTrig.ObjectType, didYouMean(tsTrig.ObjectType, keys(c.out.ObjectTypes)))
+		} else {
+			pr := ot.Properties[tsTrig.Property]
+			if pr == nil || pr.Type.Base != TTimeSeries {
+				c.errf("AU007", fieldPos(f, tn, "timeseries"), p+".trigger.timeseries.property", "property %q on %s must be a declared timeseries property", tsTrig.Property, ot.APIName)
+			}
+		}
+		if !validTimeSeriesAggs[tsTrig.Agg] {
+			c.errf("AU007", fieldPos(f, tn, "timeseries"), p+".trigger.timeseries.agg", "invalid timeseries agg %q (must be avg, max, min, or last)", tsTrig.Agg)
+		}
+		if !validTimeSeriesOps[tsTrig.Op] {
+			c.errf("AU007", fieldPos(f, tn, "timeseries"), p+".trigger.timeseries.op", "invalid timeseries op %q (must be gt, gte, lt, or lte)", tsTrig.Op)
 		}
 	}
 }

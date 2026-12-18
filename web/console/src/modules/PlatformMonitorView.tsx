@@ -10,7 +10,8 @@ import {
   type FunctionRuntimeRecord,
   type SessionConfig,
 } from "../api";
-import { Badge, Button, Callout, Card, CardBody, CardHeader, KpiCard, Spinner } from "../design-system";
+import { Badge, Button, Callout, Card, CardBody, CardHeader, KpiCard, SegmentedControl, Spinner } from "../design-system";
+import { AutomateOpsPanel, PipelineWritebackOpsPanel } from "../components/PipelineAndAutomateOpsPanel";
 import { getCurrentLocale } from "../i18n";
 import { resolveEnumLabel, resolveLabel, resolveOntologyName, translateApiError } from "../i18n/ontology";
 import type { ActionRunRecord, CompiledOntology, OpsStatus } from "../types";
@@ -41,6 +42,7 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
   const [runtimes, setRuntimes] = useState<FunctionRuntimeRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
+  const [tab, setTab] = useState<"telemetry" | "pipelines" | "automations">("telemetry");
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -100,6 +102,23 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
 
       {err && <Callout tone="danger" title={t("monitor.errTitle")}>{err}</Callout>}
 
+      <div>
+        <SegmentedControl
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: "telemetry", label: locale === "en-US" ? "Services & Telemetry" : "服务探活与运行遥测" },
+            { value: "pipelines", label: locale === "en-US" ? "Pipelines & Writeback DLQ" : "数据管道与写回死信" },
+            { value: "automations", label: locale === "en-US" ? "Automate Dry-Run & DLQ" : "自动化运维与模拟" },
+          ]}
+        />
+      </div>
+
+      {tab === "pipelines" && <PipelineWritebackOpsPanel session={session} />}
+      {tab === "automations" && <AutomateOpsPanel session={session} />}
+
+      {tab === "telemetry" && (
+        <>
       {/* 6 Core Services Matrix (Fixed Canonical Order) */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
         {CORE_SERVICE_ORDER.map((name) => {
@@ -323,6 +342,8 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
             </div>
           </>
         )
+      )}
+        </>
       )}
     </div>
   );

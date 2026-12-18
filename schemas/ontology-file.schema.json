@@ -106,10 +106,19 @@
   "workshopApp": {
    "$ref": "views.schema.json#/$defs/workshopApp"
   },
-  "workshopApps": {
+   "workshopApps": {
    "type": "array",
    "items": {
     "$ref": "views.schema.json#/$defs/workshopApp"
+   }
+  },
+  "writebackSink": {
+   "$ref": "writeback-sinks.schema.json#/$defs/writebackSink"
+  },
+  "writebackSinks": {
+   "type": "array",
+   "items": {
+    "$ref": "writeback-sinks.schema.json#/$defs/writebackSink"
    }
   }
  }

@@ -31,6 +31,8 @@ const (
 	DropObjectView     ChangeKind = "drop_object_view"
 	AddWorkshopApp     ChangeKind = "add_workshop_app"
 	DropWorkshopApp    ChangeKind = "drop_workshop_app"
+	AddWritebackSink   ChangeKind = "add_writeback_sink"
+	DropWritebackSink  ChangeKind = "drop_writeback_sink"
 )
 
 // Change is one difference. Breaking changes require a matching migration to publish.
@@ -169,6 +171,9 @@ func Diff(old, new *CompiledOntology) ChangeSet {
 	diffMapKeys(old.WorkshopApps, new.WorkshopApps,
 		func(name string) { add(AddWorkshopApp, "workshopApps."+name, false, "") },
 		func(name string) { add(DropWorkshopApp, "workshopApps."+name, false, "workshop app removed") })
+	diffMapKeys(old.WritebackSinks, new.WritebackSinks,
+		func(name string) { add(AddWritebackSink, "writebackSinks."+name, false, "") },
+		func(name string) { add(DropWritebackSink, "writebackSinks."+name, false, "writeback sink removed") })
 	return cs
 }
 

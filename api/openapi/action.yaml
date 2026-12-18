@@ -460,6 +460,27 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/scenarios/compare:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: compareScenarios
+      summary: Compare multiple Copy-on-Write Scenarios side-by-side against baseline
+      tags:
+      - scenarios
+      responses:
+        '200':
+          description: Parallel scenario KPI deltas and object-level diff matrix.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/v1/ontologies/{ont}/scenarios/{scenarioId}:
     parameters:
     - name: ont

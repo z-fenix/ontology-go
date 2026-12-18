@@ -1,0 +1,101 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "Ontology definitions: writeback sinks",
+ "description": "A `writebackSink:` or `writebackSinks:` file declaring outbound synchronization from edits.outbox to external systems.",
+ "type": "object",
+ "additionalProperties": false,
+ "minProperties": 1,
+ "maxProperties": 1,
+ "properties": {
+  "writebackSink": {
+   "$ref": "writeback-sinks.schema.json#/$defs/writebackSink"
+  },
+  "writebackSinks": {
+   "type": "array",
+   "items": {
+    "$ref": "writeback-sinks.schema.json#/$defs/writebackSink"
+   }
+  }
+ },
+ "$defs": {
+  "writebackSink": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "apiName",
+    "objectType"
+   ],
+   "properties": {
+    "apiName": {
+     "$ref": "common.schema.json#/$defs/memberName"
+    },
+    "displayName": {
+     "type": "string"
+    },
+    "description": {
+     "type": "string"
+    },
+    "i18n": {
+     "$ref": "common.schema.json#/$defs/i18nMap"
+    },
+    "enabled": {
+     "type": "boolean"
+    },
+    "objectType": {
+     "$ref": "common.schema.json#/$defs/typeName"
+    },
+    "connector": {
+     "type": "string",
+     "minLength": 1,
+     "description": "Target connector declared in ontology.connectors (postgres, mysql, or kafka)."
+    },
+    "targetTable": {
+     "type": "string",
+     "minLength": 1,
+     "description": "Destination table name for SQL writeback sinks."
+    },
+    "topic": {
+     "type": "string",
+     "minLength": 1,
+     "description": "Destination topic override for Kafka writeback sinks."
+    },
+    "webhook": {
+     "type": "string",
+     "minLength": 1,
+     "description": "Target HTTP webhook declared in webhooks for HTTP writeback delivery."
+    },
+    "operations": {
+     "type": "array",
+     "minItems": 1,
+     "uniqueItems": true,
+     "items": {
+      "type": "string",
+      "enum": [
+       "CREATE",
+       "MODIFY",
+       "DELETE"
+      ]
+     }
+    },
+    "columnMapping": {
+     "type": "object",
+     "propertyNames": {
+      "$ref": "common.schema.json#/$defs/memberName"
+     },
+     "additionalProperties": {
+      "type": "string"
+     }
+    },
+    "idempotencyKey": {
+     "type": "string",
+     "minLength": 1
+    },
+    "batchSize": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 5000
+    }
+   }
+  }
+ }
+}
