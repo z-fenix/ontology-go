@@ -2,6 +2,7 @@ package oms
 
 import (
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -38,6 +39,19 @@ func (h *Handler) listSecrets(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// secretName returns the name in the request's path. It may contain slashes (mro/db), which arrive escaped or, after a
+// proxy has decoded them, as further segments.
+func secretName(r *http.Request) string {
+	name := chi.URLParam(r, "name")
+	if rest := chi.URLParam(r, "*"); rest != "" {
+		name += "/" + rest
+	}
+	if decoded, err := url.PathUnescape(name); err == nil {
+		name = decoded
+	}
+	return strings.TrimSpace(name)
+}
+
 func (h *Handler) putSecret(w http.ResponseWriter, r *http.Request) {
 	if h.vault == nil {
 		httpx.WriteError(w, r, apperr.New(http.StatusServiceUnavailable, "SECRETS_VAULT_UNAVAILABLE",
@@ -49,7 +63,7 @@ func (h *Handler) putSecret(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	if pName := strings.TrimSpace(chi.URLParam(r, "name")); pName != "" {
+	if pName := secretName(r); pName != "" {
 		in.Name = pName
 	}
 	meta, err := h.vault.Set(r.Context(), principalFrom(r).ID, in)
@@ -66,7 +80,7 @@ func (h *Handler) deleteSecret(w http.ResponseWriter, r *http.Request) {
 			"Secrets Vault requires ONTO_SECRETS_MASTER_KEY to be configured"))
 		return
 	}
-	name := strings.TrimSpace(chi.URLParam(r, "name"))
+	name := secretName(r)
 	if err := h.vault.Delete(r.Context(), principalFrom(r).ID, name); err != nil {
 		httpx.WriteError(w, r, err)
 		return
