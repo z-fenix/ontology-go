@@ -93,6 +93,24 @@
    "items": {
     "$ref": "automation-types.schema.json#/$defs/automationType"
    }
+  },
+  "objectView": {
+   "$ref": "views.schema.json#/$defs/objectView"
+  },
+  "objectViews": {
+   "type": "array",
+   "items": {
+    "$ref": "views.schema.json#/$defs/objectView"
+   }
+  },
+  "workshopApp": {
+   "$ref": "views.schema.json#/$defs/workshopApp"
+  },
+  "workshopApps": {
+   "type": "array",
+   "items": {
+    "$ref": "views.schema.json#/$defs/workshopApp"
+   }
   }
  }
 }

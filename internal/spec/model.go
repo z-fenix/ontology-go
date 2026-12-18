@@ -611,6 +611,10 @@ type CompiledOntology struct {
 	FunctionTypes map[string]*FunctionType `json:"functionTypes,omitempty"`
 	// Automations holds event- and schedule-triggered rules (Spec 7.2's Automate).
 	Automations map[string]*AutomationType `json:"automations,omitempty"`
+	// ObjectViews holds declarative 360-degree object detail layouts validated with this version.
+	ObjectViews map[string]*ObjectView `json:"objectViews,omitempty"`
+	// WorkshopApps holds declarative multi-widget operational workbench pages validated with this version.
+	WorkshopApps map[string]*WorkshopApp `json:"workshopApps,omitempty"`
 	// Lineage is the compiler-built static field-level dependency DAG.
 	Lineage *LineageGraph `json:"lineage,omitempty"`
 }

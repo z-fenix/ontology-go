@@ -22,6 +22,8 @@ const (
 	LineageNodeFunctionType     LineageNodeKind = "FUNCTION_TYPE"
 	LineageNodeAutomationType   LineageNodeKind = "AUTOMATION_TYPE"
 	LineageNodeWebhook          LineageNodeKind = "WEBHOOK"
+	LineageNodeObjectView       LineageNodeKind = "OBJECT_VIEW"
+	LineageNodeWorkshopApp      LineageNodeKind = "WORKSHOP_APP"
 )
 
 // LineageNode is a single artifact or field inside the static ontology dependency graph.
@@ -515,6 +517,135 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 		}
 	}
 
+	// 10. Declarative ObjectViews
+	defaultViewByOT := map[string]string{}
+	for _, viewName := range sortedMapKeys(ont.ObjectViews) {
+		ov := ont.ObjectViews[viewName]
+		viewID := "view:" + viewName
+		if ov.IsDefault || defaultViewByOT[ov.ObjectType] == "" {
+			defaultViewByOT[ov.ObjectType] = viewName
+		}
+		vMeta := map[string]string{
+			"objectType": ov.ObjectType,
+		}
+		if ov.IsDefault {
+			vMeta["isDefault"] = "true"
+		}
+		addNode(LineageNode{
+			ID:         viewID,
+			Kind:       LineageNodeObjectView,
+			Label:      firstNonEmpty(ov.DisplayName, viewName),
+			ObjectType: ov.ObjectType,
+			Metadata:   vMeta,
+		})
+		if ov.ObjectType != "" {
+			addEdge("ot:"+ov.ObjectType, viewID, "RENDERS_OBJECT_VIEW")
+		}
+		ot := ont.ObjectTypes[ov.ObjectType]
+		addViewProp := func(propName string) {
+			if ot != nil && propName != "" && ot.Properties[propName] != nil {
+				addEdge("prop:"+ov.ObjectType+"."+propName, viewID, "VIEW_DISPLAYS_PROP")
+			}
+		}
+		for _, kpi := range ov.HeaderKpis {
+			addViewProp(kpi.Property)
+		}
+		for _, grp := range ov.PropertyGroups {
+			for _, pn := range grp.Properties {
+				addViewProp(pn)
+			}
+		}
+		for _, ts := range ov.TimeSeriesCharts {
+			addViewProp(ts.Property)
+		}
+		for _, lt := range ov.LinkedTables {
+			targetOT, links := resolveLinkPathLineage(ont, ov.ObjectType, lt.Link)
+			for _, ln := range links {
+				addEdge("link:"+ln, viewID, "VIEW_TRAVERSES_LINK")
+			}
+			if targetOT != "" {
+				if tOT := ont.ObjectTypes[targetOT]; tOT != nil {
+					for _, col := range lt.Columns {
+						if tOT.Properties[col] != nil {
+							addEdge("prop:"+targetOT+"."+col, viewID, "VIEW_DISPLAYS_PROP")
+						}
+					}
+				}
+			}
+		}
+		for _, act := range ov.Actions {
+			if ont.ActionTypes[act] != nil {
+				addEdge("action:"+act, viewID, "VIEW_EMBEDS_ACTION")
+			}
+		}
+	}
+
+	// 11. Declarative WorkshopApps
+	for _, appName := range sortedMapKeys(ont.WorkshopApps) {
+		app := ont.WorkshopApps[appName]
+		appID := "workshop:" + appName
+		addNode(LineageNode{
+			ID:    appID,
+			Kind:  LineageNodeWorkshopApp,
+			Label: firstNonEmpty(app.DisplayName, appName),
+			Metadata: map[string]string{
+				"widgets": fmt.Sprintf("%d", len(app.Widgets)),
+			},
+		})
+		varOT := map[string]string{}
+		for _, v := range app.Variables {
+			if v.ObjectType != "" {
+				varOT[v.Name] = v.ObjectType
+				addEdge("ot:"+v.ObjectType, appID, "WORKSHOP_USES_OBJECT_TYPE")
+			}
+		}
+		for _, w := range app.Widgets {
+			widgetOT := w.ObjectType
+			if widgetOT == "" && w.InputVariable != "" {
+				widgetOT = varOT[w.InputVariable]
+			}
+			if widgetOT != "" {
+				addEdge("ot:"+widgetOT, appID, "WORKSHOP_USES_OBJECT_TYPE")
+				if ot := ont.ObjectTypes[widgetOT]; ot != nil {
+					addWProp := func(propName string) {
+						if propName != "" && ot.Properties[propName] != nil {
+							addEdge("prop:"+widgetOT+"."+propName, appID, "WORKSHOP_USES_PROP")
+						}
+					}
+					for _, col := range w.Columns {
+						addWProp(col)
+					}
+					for _, ff := range w.FilterFields {
+						addWProp(ff)
+					}
+					if w.Metric != nil && w.Metric.Field != "" {
+						addWProp(w.Metric.Field)
+					}
+					if w.TimeSeriesProperty != "" {
+						addWProp(w.TimeSeriesProperty)
+					}
+				}
+				if w.Kind == "object_view" {
+					viewName := ""
+					if w.Config != nil {
+						if vn, ok := w.Config["objectView"].(string); ok {
+							viewName = vn
+						}
+					}
+					if viewName == "" {
+						viewName = defaultViewByOT[widgetOT]
+					}
+					if viewName != "" && ont.ObjectViews[viewName] != nil {
+						addEdge("view:"+viewName, appID, "WORKSHOP_EMBEDS_VIEW")
+					}
+				}
+			}
+			if w.ActionType != "" && ont.ActionTypes[w.ActionType] != nil {
+				addEdge("action:"+w.ActionType, appID, "WORKSHOP_INVOKES_ACTION")
+			}
+		}
+	}
+
 	out := &LineageGraph{
 		Nodes: make([]LineageNode, 0, len(nodes)),
 		Edges: make([]LineageEdge, 0, len(edgeSet)),
@@ -766,6 +897,10 @@ func changePathToLineageNode(path string) string {
 		return "code_rule:" + parts[1]
 	case "automations":
 		return "automation:" + parts[1]
+	case "objectViews":
+		return "view:" + parts[1]
+	case "workshopApps":
+		return "workshop:" + parts[1]
 	}
 	return ""
 }

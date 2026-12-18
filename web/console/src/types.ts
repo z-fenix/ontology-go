@@ -378,6 +378,8 @@ export interface CompiledOntology {
   functionTypes?: Record<string, FunctionType>;
   automations?: Record<string, AutomationType>;
   webhooks?: Record<string, { name: string; method: string; url: string }>;
+  objectViews?: Record<string, ObjectViewSpec>;
+  workshopApps?: Record<string, WorkshopAppSpec>;
 }
 
 export interface OntologySummary {
@@ -950,4 +952,225 @@ export interface TimeSeriesPointsResult {
   agg?: string;
   ontologyVersion: number;
   points: TimeSeriesPoint[];
+}
+
+// ---------- Declarative Views & Workshop Apps ----------
+
+export interface ViewHeaderKpiSpec {
+  label: string;
+  i18n?: I18nMap;
+  property: string;
+  unit?: string;
+  format?: "text" | "number" | "currency" | "badge" | "datetime" | string;
+}
+
+export interface ViewPropertyGroupSpec {
+  title: string;
+  i18n?: I18nMap;
+  columns?: number;
+  properties: string[];
+}
+
+export interface ViewLinkedTableSpec {
+  title?: string;
+  i18n?: I18nMap;
+  link: string;
+  columns?: string[];
+  showEdgeProperties?: boolean;
+}
+
+export interface ViewTimeSeriesSlotSpec {
+  title?: string;
+  i18n?: I18nMap;
+  property: string;
+  defaultInterval?: string;
+  defaultAgg?: string;
+}
+
+export interface ObjectViewSpec {
+  apiName: string;
+  displayName?: string;
+  description?: string;
+  i18n?: I18nMap;
+  objectType: string;
+  isDefault?: boolean;
+  headerKpis?: ViewHeaderKpiSpec[];
+  propertyGroups?: ViewPropertyGroupSpec[];
+  linkedTables?: ViewLinkedTableSpec[];
+  actions?: string[];
+  includeActionLogs?: boolean;
+  timeseriesCharts?: ViewTimeSeriesSlotSpec[];
+}
+
+export interface WorkshopVariableSpec {
+  name: string;
+  kind: "objectSet" | "selectedObject" | "scalar" | string;
+  objectType?: string;
+  defaultValue?: unknown;
+}
+
+export interface WorkshopMetricConfigSpec {
+  op?: "count" | "sum" | "avg" | "min" | "max" | string;
+  field?: string;
+  unit?: string;
+  tone?: "neutral" | "blue" | "green" | "amber" | "red" | "ai" | string;
+}
+
+export interface WorkshopWidgetSpec {
+  id: string;
+  kind:
+    | "scenario_bar"
+    | "filter_bar"
+    | "metric_card"
+    | "object_table"
+    | "object_view"
+    | "map"
+    | "action_panel"
+    | "timeseries_chart"
+    | "custom"
+    | string;
+  title?: string;
+  i18n?: I18nMap;
+  colSpan?: number;
+  objectType?: string;
+  inputVariable?: string;
+  outputVariable?: string;
+  columns?: string[];
+  filterFields?: string[];
+  metric?: WorkshopMetricConfigSpec;
+  actionType?: string;
+  paramBindings?: Record<string, string>;
+  timeseriesProperty?: string;
+  customComponent?: string;
+  config?: Record<string, unknown>;
+}
+
+export interface WorkshopAppSpec {
+  apiName: string;
+  displayName?: string;
+  description?: string;
+  i18n?: I18nMap;
+  icon?: string;
+  variables?: WorkshopVariableSpec[];
+  widgets: WorkshopWidgetSpec[];
+}
+
+// ---------- Branch-Only Model Studio ----------
+
+export interface SourceFile {
+  path: string;
+  content: string;
+}
+
+export interface BranchFilesResponse {
+  ontology: string;
+  branch: string;
+  status: "OPEN" | "MERGED" | "CLOSED" | string;
+  baseVersion: number;
+  headVersion: number;
+  files: SourceFile[];
+}
+
+export interface SpecDiagnostic {
+  code: string;
+  severity: "error" | "warning" | string;
+  message: string;
+  path?: string;
+  pos?: { file?: string; line?: number; col?: number };
+}
+
+export interface BranchValidateResult {
+  valid: boolean;
+  diagnostics?: SpecDiagnostic[];
+  changeset?: { changes?: SpecChange[] | null };
+  impact?: ImpactReport;
+  summary?: Record<string, number>;
+}
+
+export interface MergeBranchResult {
+  conflicts?: Array<{ path: string; base?: string; ours?: string; theirs?: string }>;
+  publish?: { version: number; status: string; reused?: boolean; changeset?: { changes?: SpecChange[] | null } };
+}
+
+export interface StudioAuditEntry {
+  id: number;
+  ontology: string;
+  branch: string;
+  action: "BRANCH_CREATE" | "BRANCH_SAVE" | "BRANCH_EXPORT" | "BRANCH_MERGE" | "BRANCH_CLOSE" | string;
+  actor: string;
+  summary: string;
+  details?: Record<string, unknown>;
+  createdAt: string;
+}
+
+// ---------- Ontology Package Marketplace ----------
+
+export interface PackageFileChecksum {
+  path: string;
+  sha256: string;
+  size: number;
+}
+
+export interface PackageBindingSlot {
+  key: string;
+  kind: "template" | "connector" | "runtime" | "approver" | "marking" | string;
+  label: string;
+  description?: string;
+  defaultValue?: string;
+  required: boolean;
+}
+
+export interface PackageRuntimeSlot {
+  name: string;
+  endpoint?: string;
+  description?: string;
+}
+
+export interface PackageManifest {
+  formatVersion: string;
+  name: string;
+  version: string;
+  sourceOntology: string;
+  displayName?: string;
+  description?: string;
+  createdAt: string;
+  createdBy?: string;
+  checksumSha256: string;
+  files: PackageFileChecksum[];
+  bindings?: PackageBindingSlot[];
+  runtimes?: PackageRuntimeSlot[];
+  counts?: Record<string, number>;
+}
+
+export interface PackageInstallRecord {
+  id: string;
+  orgId: string;
+  packageName: string;
+  packageVersion: string;
+  sourceOntology: string;
+  targetOntology: string;
+  installedVersion: number;
+  checksumSha256: string;
+  manifest: PackageManifest;
+  bindings?: Record<string, string>;
+  installedBy: string;
+  installedAt: string;
+}
+
+export interface InspectPackageResult {
+  checksumVerified: boolean;
+  manifest: PackageManifest;
+  targetOntology: string;
+  targetExists: boolean;
+  existingVersion?: number;
+  changeset?: { changes?: SpecChange[] | null };
+  bindings: PackageBindingSlot[];
+  filePaths: string[];
+}
+
+export interface InstallPackageResult {
+  install?: PackageInstallRecord;
+  publish: { version: number; status: string; reused?: boolean };
+  manifest: PackageManifest;
+  runtimes?: string[];
 }

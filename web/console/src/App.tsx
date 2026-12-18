@@ -8,11 +8,14 @@ import { getCurrentLocale } from "./i18n";
 import { resolveSensitivityLabel, translateApiError } from "./i18n/ontology";
 import { AipAgentStudioView } from "./modules/AipAgentStudioView";
 import { IamConsoleView } from "./modules/IamConsoleView";
+import { ModelStudioView } from "./modules/ModelStudioView";
 import { ObjectExplorerView } from "./modules/ObjectExplorerView";
 import { OntologyManagerView } from "./modules/OntologyManagerView";
+import { PackageMarketplaceView } from "./modules/PackageMarketplaceView";
 import { PlatformMonitorView } from "./modules/PlatformMonitorView";
 import { PlatformOverviewView } from "./modules/PlatformOverviewView";
 import { VertexScenarioView } from "./modules/VertexScenarioView";
+import { WorkshopAppsView } from "./modules/WorkshopAppsView";
 import { demoQuickLogin, ensureValidSession, impersonateSession, logoutSSO, startPKCELogin } from "./oidc";
 import type { CompiledOntology, ObjectView, OntologySummary, ScenarioMeta } from "./types";
 
@@ -22,7 +25,11 @@ export function App() {
   const { t, i18n } = useTranslation();
   const locale = getCurrentLocale();
   const { toast } = useToast();
-  const [activePage, setActivePage] = useState<ConsolePageKey>("overview");
+  const urlParams = new URLSearchParams(window.location.search);
+  const initialAppParam = urlParams.get("app") || "";
+  const initialOntologyParam = urlParams.get("ontology") || "";
+
+  const [activePage, setActivePage] = useState<ConsolePageKey>(() => (initialAppParam ? "workshop" : "overview"));
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [authErr, setAuthErr] = useState<string>("");
   const [userClearance, setUserClearance] = useState<string>("INTERNAL");
@@ -35,7 +42,7 @@ export function App() {
     actor: import.meta.env.VITE_ACTOR || "alice",
     groups: import.meta.env.VITE_ACTOR_GROUPS || "finance,approvers",
     token: import.meta.env.VITE_TOKEN || "",
-    ontology: import.meta.env.VITE_ONTOLOGY || "supply_chain",
+    ontology: initialOntologyParam || import.meta.env.VITE_ONTOLOGY || "supply_chain",
     scenarioId: "",
   }));
 
@@ -234,9 +241,45 @@ export function App() {
 
       {session.token && activePage === "iam-console" && <IamConsoleView session={session} />}
 
-      {session.token && !activeCompiled && !err && activePage !== "iam-console" && activePage !== "overview" && (
+      {session.token && activePage === "packages" && (
+        <div className="p-5">
+          <PackageMarketplaceView
+            session={session}
+            ontologies={ontologies}
+            onSwitchOntology={(apiName) => {
+              setSession((prev) => ({ ...prev, ontology: apiName, scenarioId: "" }));
+              setActivePage("ontology-manager");
+            }}
+            onOntologyUpdated={() => void loadMetadata()}
+          />
+        </div>
+      )}
+
+      {session.token && !activeCompiled && !err && activePage !== "iam-console" && activePage !== "overview" && activePage !== "packages" && (
         <div className="flex-1 flex items-center justify-center">
           <Spinner label={i18n.language.startsWith("en") ? `Loading compiled metadata for ${session.ontology}...` : `正在加载本体 ${session.ontology} 编译元数据...`} />
+        </div>
+      )}
+
+      {activeCompiled && activePage === "workshop" && (
+        <div className="p-5">
+          <WorkshopAppsView
+            ontology={activeCompiled}
+            session={session}
+            initialAppName={initialAppParam}
+            onSessionChange={(patch) => setSession((prev) => ({ ...prev, ...patch }))}
+            onOpenStudio={() => setActivePage("model-studio")}
+          />
+        </div>
+      )}
+
+      {activeCompiled && activePage === "model-studio" && (
+        <div className="p-5">
+          <ModelStudioView
+            ontology={activeCompiled}
+            session={session}
+            onOntologyUpdated={() => void loadMetadata()}
+          />
         </div>
       )}
 

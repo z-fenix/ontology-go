@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -232,6 +233,9 @@ func (s *Service) CreateBranch(ctx context.Context, ontology, name, actor string
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
+	s.recordStudioAudit(ctx, ontology, name, "BRANCH_CREATE", actor,
+		"Created draft branch from main v"+strconv.FormatInt(baseVersion, 10),
+		map[string]any{"baseVersion": baseVersion, "fileCount": len(files)})
 	return b, nil
 }
 
@@ -288,6 +292,9 @@ func (s *Service) PublishBranch(ctx context.Context, ontology, branch string, fi
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
+	s.recordStudioAudit(ctx, ontology, branch, "BRANCH_SAVE", actor,
+		"Saved draft version v"+strconv.FormatInt(version, 10),
+		map[string]any{"headVersion": version, "fileCount": len(files), "changes": len(cs.Changes)})
 	return &PublishResult{Version: version, Status: StatusActive, ChangeSet: cs, Diagnostics: diags}, nil
 }
 
@@ -331,6 +338,11 @@ func (s *Service) GetBranch(ctx context.Context, ontology, name string) (*Branch
 
 // CloseBranch abandons an OPEN branch (409 BRANCH_NOT_OPEN when it is MERGED or already CLOSED).
 func (s *Service) CloseBranch(ctx context.Context, ontology, name string) (*Branch, error) {
+	return s.CloseBranchBy(ctx, ontology, name, "")
+}
+
+// CloseBranchBy abandons an OPEN branch and records the acting user in the studio audit log.
+func (s *Service) CloseBranchBy(ctx context.Context, ontology, name, actor string) (*Branch, error) {
 	b, err := s.store.GetBranch(ctx, ontology, name)
 	if err != nil || b == nil {
 		return nil, errOrNotFound(err, name)
@@ -348,6 +360,9 @@ func (s *Service) CloseBranch(ctx context.Context, ontology, name string) (*Bran
 		return nil, apperr.Conflict("BRANCH_NOT_OPEN", "branch %q is %s, not OPEN", name, cur.Status)
 	}
 	b.Status = "CLOSED"
+	s.recordStudioAudit(ctx, ontology, name, "BRANCH_CLOSE", actor,
+		"Closed branch without merging",
+		map[string]any{"headVersion": b.HeadVersion})
 	return b, nil
 }
 
@@ -426,6 +441,9 @@ func (s *Service) MergeBranch(ctx context.Context, ontology, branch, actor strin
 		if err := tx.Commit(ctx); err != nil {
 			return nil, err
 		}
+		s.recordStudioAudit(ctx, ontology, branch, "BRANCH_MERGE", actor,
+			"Merged branch into main v"+strconv.FormatInt(res.Version, 10),
+			map[string]any{"mergedVersion": res.Version, "changes": len(res.ChangeSet.Changes)})
 	}
 	return &MergeResult{Publish: res}, nil
 }

@@ -1,0 +1,205 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ontology definitions: declarative Object Views and Workshop Apps",
+  "description": "Declarative 360-degree ObjectView layouts and reactive multi-widget WorkshopApp pages validated with the Ontology version (VW001-VW004).",
+  "type": "object",
+  "additionalProperties": false,
+  "minProperties": 1,
+  "maxProperties": 1,
+  "properties": {
+    "objectView": {
+      "$ref": "views.schema.json#/$defs/objectView"
+    },
+    "objectViews": {
+      "type": "array",
+      "items": {
+        "$ref": "views.schema.json#/$defs/objectView"
+      }
+    },
+    "workshopApp": {
+      "$ref": "views.schema.json#/$defs/workshopApp"
+    },
+    "workshopApps": {
+      "type": "array",
+      "items": {
+        "$ref": "views.schema.json#/$defs/workshopApp"
+      }
+    }
+  },
+  "$defs": {
+    "viewHeaderKpi": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "property"],
+      "properties": {
+        "label": { "type": "string", "minLength": 1 },
+        "i18n": { "$ref": "common.schema.json#/$defs/i18nMap" },
+        "property": { "$ref": "common.schema.json#/$defs/memberName" },
+        "unit": { "type": "string" },
+        "format": { "type": "string", "enum": ["text", "number", "currency", "badge", "datetime"] }
+      }
+    },
+    "viewPropertyGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "properties"],
+      "properties": {
+        "title": { "type": "string", "minLength": 1 },
+        "i18n": { "$ref": "common.schema.json#/$defs/i18nMap" },
+        "columns": { "type": "integer", "minimum": 1, "maximum": 4 },
+        "properties": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "common.schema.json#/$defs/memberName" }
+        }
+      }
+    },
+    "viewLinkedTable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["link"],
+      "properties": {
+        "title": { "type": "string" },
+        "i18n": { "$ref": "common.schema.json#/$defs/i18nMap" },
+        "link": { "$ref": "common.schema.json#/$defs/memberName" },
+        "columns": {
+          "type": "array",
+          "items": { "$ref": "common.schema.json#/$defs/memberName" }
+        },
+        "showEdgeProperties": { "type": "boolean" }
+      }
+    },
+    "viewTimeSeriesSlot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["property"],
+      "properties": {
+        "title": { "type": "string" },
+        "i18n": { "$ref": "common.schema.json#/$defs/i18nMap" },
+        "property": { "$ref": "common.schema.json#/$defs/memberName" },
+        "defaultInterval": { "type": "string" },
+        "defaultAgg": { "type": "string", "enum": ["raw", "avg", "min", "max", "sum", "last", "count"] }
+      }
+    },
+    "objectView": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["apiName", "objectType"],
+      "properties": {
+        "apiName": { "$ref": "common.schema.json#/$defs/memberName" },
+        "displayName": { "type": "string" },
+        "description": { "type": "string" },
+        "i18n": { "$ref": "common.schema.json#/$defs/i18nMap" },
+        "objectType": { "$ref": "common.schema.json#/$defs/typeName" },
+        "isDefault": { "type": "boolean" },
+        "headerKpis": {
+          "type": "array",
+          "items": { "$ref": "views.schema.json#/$defs/viewHeaderKpi" }
+        },
+        "propertyGroups": {
+          "type": "array",
+          "items": { "$ref": "views.schema.json#/$defs/viewPropertyGroup" }
+        },
+        "linkedTables": {
+          "type": "array",
+          "items": { "$ref": "views.schema.json#/$defs/viewLinkedTable" }
+        },
+        "actions": {
+          "type": "array",
+          "items": { "$ref": "common.schema.json#/$defs/memberName" }
+        },
+        "includeActionLogs": { "type": "boolean" },
+        "timeseriesCharts": {
+          "type": "array",
+          "items": { "$ref": "views.schema.json#/$defs/viewTimeSeriesSlot" }
+        }
+      }
+    },
+    "workshopVariable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "kind"],
+      "properties": {
+        "name": { "$ref": "common.schema.json#/$defs/memberName" },
+        "kind": { "type": "string", "enum": ["objectSet", "selectedObject", "scalar"] },
+        "objectType": { "$ref": "common.schema.json#/$defs/typeName" },
+        "defaultValue": {}
+      }
+    },
+    "workshopWidget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9_-]{0,63}$" },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "scenario_bar",
+            "filter_bar",
+            "metric_card",
+            "object_table",
+            "object_view",
+            "map",
+            "action_panel",
+            "timeseries_chart",
+            "custom"
+          ]
+        },
+        "title": { "type": "string" },
+        "i18n": { "$ref": "common.schema.json#/$defs/i18nMap" },
+        "colSpan": { "type": "integer", "minimum": 1, "maximum": 12 },
+        "objectType": { "$ref": "common.schema.json#/$defs/typeName" },
+        "inputVariable": { "$ref": "common.schema.json#/$defs/memberName" },
+        "outputVariable": { "$ref": "common.schema.json#/$defs/memberName" },
+        "columns": {
+          "type": "array",
+          "items": { "$ref": "common.schema.json#/$defs/memberName" }
+        },
+        "filterFields": {
+          "type": "array",
+          "items": { "$ref": "common.schema.json#/$defs/memberName" }
+        },
+        "metric": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "op": { "type": "string", "enum": ["count", "sum", "avg", "min", "max"] },
+            "field": { "$ref": "common.schema.json#/$defs/memberName" },
+            "unit": { "type": "string" },
+            "tone": { "type": "string", "enum": ["neutral", "blue", "green", "amber", "red", "ai"] }
+          }
+        },
+        "actionType": { "$ref": "common.schema.json#/$defs/memberName" },
+        "paramBindings": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "timeseriesProperty": { "$ref": "common.schema.json#/$defs/memberName" },
+        "customComponent": { "type": "string" },
+        "config": { "type": "object" }
+      }
+    },
+    "workshopApp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["apiName", "widgets"],
+      "properties": {
+        "apiName": { "$ref": "common.schema.json#/$defs/memberName" },
+        "displayName": { "type": "string" },
+        "description": { "type": "string" },
+        "i18n": { "$ref": "common.schema.json#/$defs/i18nMap" },
+        "icon": { "type": "string" },
+        "variables": {
+          "type": "array",
+          "items": { "$ref": "views.schema.json#/$defs/workshopVariable" }
+        },
+        "widgets": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "views.schema.json#/$defs/workshopWidget" }
+        }
+      }
+    }
+  }
+}

@@ -27,6 +27,10 @@ const (
 	ChangeFunctionSig  ChangeKind = "change_function_signature"
 	AddValueType       ChangeKind = "add_value_type"
 	DropValueType      ChangeKind = "drop_value_type"
+	AddObjectView      ChangeKind = "add_object_view"
+	DropObjectView     ChangeKind = "drop_object_view"
+	AddWorkshopApp     ChangeKind = "add_workshop_app"
+	DropWorkshopApp    ChangeKind = "drop_workshop_app"
 )
 
 // Change is one difference. Breaking changes require a matching migration to publish.
@@ -158,6 +162,13 @@ func Diff(old, new *CompiledOntology) ChangeSet {
 			}
 		}
 	}
+	// Declarative ObjectViews & WorkshopApps: metadata-only UI definitions, non-breaking.
+	diffMapKeys(old.ObjectViews, new.ObjectViews,
+		func(name string) { add(AddObjectView, "objectViews."+name, false, "") },
+		func(name string) { add(DropObjectView, "objectViews."+name, false, "object view removed") })
+	diffMapKeys(old.WorkshopApps, new.WorkshopApps,
+		func(name string) { add(AddWorkshopApp, "workshopApps."+name, false, "") },
+		func(name string) { add(DropWorkshopApp, "workshopApps."+name, false, "workshop app removed") })
 	return cs
 }
 

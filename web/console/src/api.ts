@@ -1021,3 +1021,168 @@ export function getTimeSeriesPoints(
     cfg,
   );
 }
+
+// ---------- Branch-Only Model Studio ----------
+
+import type {
+  BranchFilesResponse,
+  BranchValidateResult,
+  InspectPackageResult,
+  InstallPackageResult,
+  MergeBranchResult,
+  PackageInstallRecord,
+  SourceFile,
+  StudioAuditEntry,
+} from "./types";
+
+export function createBranch(cfg: SessionConfig, name: string): Promise<BranchRecord> {
+  return requestJson<BranchRecord>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/branches`, cfg, {
+    method: "POST",
+    body: { name },
+  });
+}
+
+export function closeBranch(cfg: SessionConfig, branch: string): Promise<BranchRecord> {
+  return requestJson<BranchRecord>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/branches/${enc(branch)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export function getBranchFiles(cfg: SessionConfig, branch: string): Promise<BranchFilesResponse> {
+  return requestJson<BranchFilesResponse>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/branches/${enc(branch)}/files`,
+    cfg,
+  );
+}
+
+export function validateBranchFiles(
+  cfg: SessionConfig,
+  branch: string,
+  files: SourceFile[],
+): Promise<BranchValidateResult> {
+  return requestJson<BranchValidateResult>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/branches/${enc(branch)}/validate`,
+    cfg,
+    { method: "POST", body: { files } },
+  );
+}
+
+export function publishBranchFiles(
+  cfg: SessionConfig,
+  branch: string,
+  files: SourceFile[],
+): Promise<{ version: number; status: string; changeset?: { changes?: SpecChange[] | null } }> {
+  return requestJson<{ version: number; status: string; changeset?: { changes?: SpecChange[] | null } }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/branches/${enc(branch)}/versions`,
+    cfg,
+    { method: "POST", body: { files } },
+  );
+}
+
+export function mergeBranch(cfg: SessionConfig, branch: string): Promise<MergeBranchResult> {
+  return requestJson<MergeBranchResult>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/branches/${enc(branch)}/merge`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export async function exportBranchBlob(
+  cfg: SessionConfig,
+  branch: string,
+  format: "patch" | "tar.gz" = "patch",
+): Promise<{ blob: Blob; filename: string; text?: string }> {
+  const headers = buildHeaders(cfg, false);
+  const resp = await fetch(
+    `${OMS_URL}/api/v1/ontologies/${enc(cfg.ontology)}/branches/${enc(branch)}/export?format=${enc(format)}`,
+    { headers },
+  );
+  if (!resp.ok) {
+    const msg = await resp.text();
+    throw new ApiError(resp.status, `HTTP_${resp.status}`, msg || resp.statusText);
+  }
+  const cd = resp.headers.get("Content-Disposition") || "";
+  const m = cd.match(/filename="?([^"]+)"?/i);
+  const filename = m?.[1] || `${cfg.ontology}-${branch}.${format}`;
+  const blob = await resp.blob();
+  const text = format === "patch" ? await blob.text() : undefined;
+  return { blob, filename, text };
+}
+
+export async function listStudioAudit(cfg: SessionConfig, limit = 50): Promise<StudioAuditEntry[]> {
+  const res = await requestJson<{ entries?: StudioAuditEntry[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/studio/audit?limit=${limit}`,
+    cfg,
+  );
+  return res.entries ?? [];
+}
+
+// ---------- Ontology Package Marketplace ----------
+
+export async function listPackages(cfg: SessionConfig, targetOntology?: string): Promise<PackageInstallRecord[]> {
+  const qs = targetOntology ? `?targetOntology=${enc(targetOntology)}` : "";
+  const res = await requestJson<{ packages?: PackageInstallRecord[] }>(OMS_URL, `/api/v1/packages${qs}`, cfg);
+  return res.packages ?? [];
+}
+
+export async function exportPackageBlob(
+  cfg: SessionConfig,
+  input: { ontology: string; packageName?: string; packageVersion?: string; description?: string },
+): Promise<{ blob: Blob; filename: string; checksum: string; base64: string }> {
+  const headers = buildHeaders(cfg, true);
+  const resp = await fetch(`${OMS_URL}/api/v1/packages/export`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(input),
+  });
+  if (!resp.ok) {
+    const msg = await resp.text();
+    throw new ApiError(resp.status, `HTTP_${resp.status}`, msg || resp.statusText);
+  }
+  const cd = resp.headers.get("Content-Disposition") || "";
+  const m = cd.match(/filename="?([^"]+)"?/i);
+  const filename = m?.[1] || `${input.ontology}.ontopkg.tar.gz`;
+  const checksum = resp.headers.get("X-Package-Checksum") || "";
+  const blob = await resp.blob();
+  const buf = await blob.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  const base64 = btoa(bin);
+  return { blob, filename, checksum, base64 };
+}
+
+export function inspectPackageArchive(
+  cfg: SessionConfig,
+  archiveBase64: string,
+  targetOntology?: string,
+): Promise<InspectPackageResult> {
+  return requestJson<InspectPackageResult>(OMS_URL, `/api/v1/packages/inspect`, cfg, {
+    method: "POST",
+    body: { archiveBase64, targetOntology: targetOntology || undefined },
+  });
+}
+
+export function installPackageArchive(
+  cfg: SessionConfig,
+  input: {
+    archiveBase64: string;
+    targetOntology?: string;
+    bindings?: Record<string, string>;
+    dryRun?: boolean;
+    allowConstraintTightening?: boolean;
+  },
+): Promise<InstallPackageResult> {
+  return requestJson<InstallPackageResult>(OMS_URL, `/api/v1/packages/install`, cfg, {
+    method: "POST",
+    body: input,
+  });
+}

@@ -15,7 +15,7 @@ const MaxPropertiesPerObjectType = 500
 
 var knownKinds = []string{"ontology", "codeRule", "codeRules", "valueTypes", "sharedProperties", "objectType", "objectTypes", "linkTypes",
 	"actionType", "actionTypes", "functionType", "functionTypes", "webhooks", "migrations", "interfaceType", "interfaceTypes",
-	"automationType", "automationTypes"}
+	"automationType", "automationTypes", "objectView", "objectViews", "workshopApp", "workshopApps"}
 
 type located[T any] struct {
 	v    T
@@ -134,6 +134,9 @@ type compiler struct {
 	automationTypes []located[rawAutomationType]
 	// functionTypes holds read-only functionType/functionTypes blocks.
 	functionTypes []located[rawFunctionType]
+	// objectViews and workshopApps hold declarative UI views compiled after actions/links/objects.
+	objectViews  []located[ObjectView]
+	workshopApps []located[WorkshopApp]
 }
 
 // Compile turns loaded files into a CompiledOntology, collecting all diagnostics.
@@ -153,6 +156,8 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 			FunctionTypes:    map[string]*FunctionType{},
 			Webhooks:         map[string]*Webhook{},
 			Automations:      map[string]*AutomationType{},
+			ObjectViews:      map[string]*ObjectView{},
+			WorkshopApps:     map[string]*WorkshopApp{},
 		},
 	}
 	for _, f := range files {
@@ -202,6 +207,12 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 	c.synthesizeActionLogs()
 	for _, l := range c.automationTypes {
 		c.compileAutomationType(l)
+	}
+	for _, l := range c.objectViews {
+		c.compileObjectView(l)
+	}
+	for _, l := range c.workshopApps {
+		c.compileWorkshopApp(l)
 	}
 	for i, l := range c.migrations {
 		c.compileMigration(l, i)
@@ -303,6 +314,14 @@ func (c *compiler) collect(f *File) {
 		c.addAutomationType(f, val)
 	case "automationTypes":
 		c.eachItem(f, val, "automationTypes", func(n *yaml.Node) { c.addAutomationType(f, n) })
+	case "objectView":
+		c.addObjectView(f, val)
+	case "objectViews":
+		c.eachItem(f, val, "objectViews", func(n *yaml.Node) { c.addObjectView(f, n) })
+	case "workshopApp":
+		c.addWorkshopApp(f, val)
+	case "workshopApps":
+		c.eachItem(f, val, "workshopApps", func(n *yaml.Node) { c.addWorkshopApp(f, n) })
 	case "functionType":
 		c.addFunctionType(f, val)
 	case "functionTypes":

@@ -964,6 +964,160 @@ paths:
                 $ref: '#/components/schemas/MergeResult'
         '500':
           $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/branches/{branch}/files:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: branch
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getBranchFiles
+      summary: Read YAML source files for a draft branch head
+      tags:
+      - branches
+      responses:
+        '200':
+          description: Source files on the branch head.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/branches/{branch}/validate:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: branch
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: validateBranch
+      summary: Live-validate candidate branch files and compute Blast Radius
+      tags:
+      - branches
+      responses:
+        '200':
+          description: Validation diagnostics, changeset, and Blast Radius impact report.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/branches/{branch}/export:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: branch
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: exportBranch
+      summary: Export branch changes as a unified Git patch or YAML tar.gz archive
+      tags:
+      - branches
+      parameters:
+      - name: format
+        in: query
+        required: false
+        schema:
+          type: string
+          enum: [patch, tar.gz]
+      responses:
+        '200':
+          description: Generated patch or archive bytes.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/studio/audit:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listStudioAudit
+      summary: List Model Studio branch governance audit entries
+      tags:
+      - branches
+      responses:
+        '200':
+          description: Recent studio audit log entries.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+  /api/v1/packages:
+    get:
+      operationId: listPackages
+      summary: List installed Ontology Packages for the active tenant
+      tags:
+      - packages
+      parameters:
+      - name: targetOntology
+        in: query
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Installed ontology package records.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+  /api/v1/packages/export:
+    post:
+      operationId: exportPackage
+      summary: Export an active ontology as a portable .ontopkg.tar.gz bundle
+      tags:
+      - packages
+      responses:
+        '200':
+          description: Binary .ontopkg.tar.gz archive with X-Package-Checksum header.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/packages/inspect:
+    post:
+      operationId: inspectPackage
+      summary: Verify SHA-256 checksums and preview conflicts/bindings of an .ontopkg.tar.gz bundle
+      tags:
+      - packages
+      responses:
+        '200':
+          description: Verified manifest, target conflict status, and binding slots.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+  /api/v1/packages/install:
+    post:
+      operationId: installPackage
+      summary: Install an .ontopkg.tar.gz package into a target ontology with parameter bindings
+      tags:
+      - packages
+      responses:
+        '201':
+          description: Package installed and published into target ontology.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          description: 'PERMISSION_DENIED.'
   /api/v1/ontologies/{ont}/objectTypes:
     parameters:
     - name: ont

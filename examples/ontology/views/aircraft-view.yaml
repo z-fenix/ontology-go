@@ -1,0 +1,54 @@
+objectViews:
+  - apiName: aircraft360
+    displayName: 飞机资产 360° 视图
+    description: 集成机队适航 KPI、发动机 EGT 联邦时序曲线、装机航材边属性明细与维修工单回写入口
+    i18n:
+      zh-CN:
+        displayName: 飞机资产 360° 视图
+        description: 集成机队适航 KPI、发动机 EGT 联邦时序曲线、装机航材边属性明细与维修工单回写入口
+      en-US:
+        displayName: Aircraft 360° View
+        description: Fleet airworthiness KPIs, federated Engine EGT telemetry chart, installed parts with edge properties, and maintenance actions
+    objectType: Aircraft
+    isDefault: true
+    headerKpis:
+      - label: 适航状态
+        i18n: { zh-CN: { displayName: 适航状态 }, en-US: { displayName: Airworthiness } }
+        property: status
+        format: badge
+      - label: 机型
+        i18n: { zh-CN: { displayName: 机型 }, en-US: { displayName: Model } }
+        property: model
+        format: text
+      - label: 累计飞行小时
+        i18n: { zh-CN: { displayName: 累计飞行小时 }, en-US: { displayName: Flight Hours } }
+        property: flightHours
+        unit: FH
+        format: number
+      - label: 基地机场
+        i18n: { zh-CN: { displayName: 基地机场 }, en-US: { displayName: Home Base } }
+        property: baseAirport
+        format: text
+    propertyGroups:
+      - title: 航空器档案
+        i18n: { zh-CN: { displayName: 航空器档案 }, en-US: { displayName: Aircraft Profile } }
+        columns: 2
+        properties: [tailNumber, model, status, flightHours, baseAirport]
+    timeseriesCharts:
+      - title: 发动机排气温度时序 (EGT)
+        i18n: { zh-CN: { displayName: 发动机排气温度时序 (EGT) }, en-US: { displayName: Engine EGT Telemetry } }
+        property: engineEgtSeries
+        defaultInterval: 15m
+        defaultAgg: avg
+    linkedTables:
+      - title: 装机航材部件（含边属性：装机数量 / 站位 / 单价）
+        i18n: { zh-CN: { displayName: 装机航材部件（含边属性） }, en-US: { displayName: Installed Parts (with Edge Properties) } }
+        link: parts
+        columns: [partSerialNumber, partNumber, description, remainingLifeHours]
+        showEdgeProperties: true
+      - title: 关联维修工单
+        i18n: { zh-CN: { displayName: 关联维修工单 }, en-US: { displayName: Maintenance Work Orders } }
+        link: workOrders
+        columns: [workOrderId, summary, status, priority, dueAt]
+    actions: [groundAircraft]
+    includeActionLogs: true

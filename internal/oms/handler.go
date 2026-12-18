@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
@@ -42,6 +43,46 @@ func NewHandler(svc *Service, store *Store, a auth.Authenticator, ownerGroups []
 }
 
 type principalKey struct{}
+type branchNameKey struct{}
+
+var branchSubRoutes = []string{"/versions", "/diff", "/impact", "/files", "/validate", "/export", "/merge"}
+
+// branchSlashMiddleware allows Git-style branch names containing "/" (e.g. "feat/studio-e2e")
+// to route cleanly through single-segment /branches/{branch}/... chi routes even after Nginx
+// or net/http decodes "%2F" to "/".
+func branchSlashMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		const marker = "/branches/"
+		if idx := strings.Index(p, marker); idx >= 0 {
+			prefix := p[:idx+len(marker)]
+			rest := p[idx+len(marker):]
+			suffix := ""
+			for _, s := range branchSubRoutes {
+				if strings.HasSuffix(rest, s) {
+					suffix = s
+					rest = strings.TrimSuffix(rest, s)
+					break
+				}
+			}
+			if strings.Contains(rest, "/") {
+				r2 := r.Clone(context.WithValue(r.Context(), branchNameKey{}, rest))
+				r2.URL.Path = prefix + "_slash_branch_" + suffix
+				r2.URL.RawPath = ""
+				next.ServeHTTP(w, r2)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func branchParam(r *http.Request) string {
+	if v, ok := r.Context().Value(branchNameKey{}).(string); ok && v != "" {
+		return v
+	}
+	return chi.URLParam(r, "branch")
+}
 
 func principalFrom(r *http.Request) auth.Principal {
 	p, _ := r.Context().Value(principalKey{}).(auth.Principal)
@@ -74,9 +115,17 @@ func (h *Handler) requireOwner(next http.HandlerFunc) http.HandlerFunc {
 // Routes mounts the OMS endpoints under /api/v1.
 func (h *Handler) Routes() http.Handler {
 	r := chi.NewRouter()
+	r.Use(branchSlashMiddleware)
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	r.With(h.authenticate).Get("/api/v1/ontologies", h.listOntologies)
 	r.With(h.authenticate).Get("/api/v1/runtimes", h.listAllRuntimes)
+	r.Route("/api/v1/packages", func(r chi.Router) {
+		r.Use(h.authenticate)
+		r.Get("/", h.listPackages)
+		r.Post("/export", h.exportPackage)
+		r.Post("/inspect", h.inspectPackage)
+		r.Post("/install", h.requireOwner(h.installPackage))
+	})
 	r.Route("/api/v1/ontologies/{ont}", func(r chi.Router) {
 		r.Use(h.authenticate)
 		r.Get("/runtimes", h.listOntologyRuntimes)
@@ -112,7 +161,11 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/branches/{branch}/versions", h.requireOwner(h.publishBranch))
 		r.Get("/branches/{branch}/diff", h.diffBranch)
 		r.Get("/branches/{branch}/impact", h.branchImpact)
+		r.Get("/branches/{branch}/files", h.getBranchFiles)
+		r.Post("/branches/{branch}/validate", h.validateBranch)
+		r.Get("/branches/{branch}/export", h.exportBranch)
 		r.Post("/branches/{branch}/merge", h.requireOwner(h.mergeBranch))
+		r.Get("/studio/audit", h.listStudioAudit)
 	})
 	return r
 }
@@ -187,7 +240,7 @@ func (h *Handler) listBranches(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) getBranch(w http.ResponseWriter, r *http.Request) {
-	b, err := h.svc.GetBranch(r.Context(), chi.URLParam(r, "ont"), chi.URLParam(r, "branch"))
+	b, err := h.svc.GetBranch(r.Context(), chi.URLParam(r, "ont"), branchParam(r))
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -197,7 +250,7 @@ func (h *Handler) getBranch(w http.ResponseWriter, r *http.Request) {
 
 // closeBranch abandons a branch: it is marked CLOSED, its versions are kept.
 func (h *Handler) closeBranch(w http.ResponseWriter, r *http.Request) {
-	b, err := h.svc.CloseBranch(r.Context(), chi.URLParam(r, "ont"), chi.URLParam(r, "branch"))
+	b, err := h.svc.CloseBranchBy(r.Context(), chi.URLParam(r, "ont"), branchParam(r), principalFrom(r).ID)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -211,7 +264,7 @@ func (h *Handler) publishBranch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	res, err := h.svc.PublishBranch(r.Context(), chi.URLParam(r, "ont"), chi.URLParam(r, "branch"), in.Files, principalFrom(r).ID)
+	res, err := h.svc.PublishBranch(r.Context(), chi.URLParam(r, "ont"), branchParam(r), in.Files, principalFrom(r).ID)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -220,7 +273,7 @@ func (h *Handler) publishBranch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) diffBranch(w http.ResponseWriter, r *http.Request) {
-	cs, err := h.svc.DiffBranch(r.Context(), chi.URLParam(r, "ont"), chi.URLParam(r, "branch"))
+	cs, err := h.svc.DiffBranch(r.Context(), chi.URLParam(r, "ont"), branchParam(r))
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -229,7 +282,7 @@ func (h *Handler) diffBranch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) mergeBranch(w http.ResponseWriter, r *http.Request) {
-	res, err := h.svc.MergeBranch(r.Context(), chi.URLParam(r, "ont"), chi.URLParam(r, "branch"), principalFrom(r).ID)
+	res, err := h.svc.MergeBranch(r.Context(), chi.URLParam(r, "ont"), branchParam(r), principalFrom(r).ID)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return

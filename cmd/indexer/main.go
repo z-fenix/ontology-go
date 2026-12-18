@@ -200,6 +200,10 @@ func openSources(ctx context.Context, ont *spec.CompiledOntology) (map[string]in
 			}
 			rowOut[name] = indexer.NewS3ParquetSource(s3, c.Prefix)
 
+		case "rest", "timeseries_http", "timeseries_function":
+			slog.Info("skipping query-time federated connector in batch indexer", "connector", name, "kind", kind)
+			continue
+
 		default:
 			closeAll()
 			return nil, nil, nil, nil, fmt.Errorf("connector %s: kind %q is not supported", name, c.Kind)

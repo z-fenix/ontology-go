@@ -32,6 +32,7 @@ import {
 import { GeoMapCanvas, type GeoMapMarker, type GeoSpatialQuery } from "../components/GeoMapCanvas";
 import { MarkdownContent } from "../components/MarkdownContent";
 import { TimeSeriesInlineChart } from "../components/TimeSeriesInlineChart";
+import { ObjectViewRenderer } from "../views/ViewEngine";
 import {
   Badge,
   Button,
@@ -270,8 +271,14 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
   const [aggField, setAggField] = useState<string>("");
 
   // 520px Object 360° Slide-over Drawer state
+  const declaredObjectView = useMemo(() => {
+    if (!currentOT) return undefined;
+    const matching = Object.values(ontology.objectViews ?? {}).filter((v) => v.objectType === currentOT.apiName);
+    return matching.find((v) => v.isDefault) ?? matching[0];
+  }, [currentOT, ontology.objectViews]);
+
   const [selectedObj, setSelectedObj] = useState<ObjectView | null>(null);
-  const [drawerTab, setDrawerTab] = useState<"props" | "links" | "actions" | "context">("props");
+  const [drawerTab, setDrawerTab] = useState<"view" | "props" | "links" | "actions" | "context">("props");
   const [linkedMap, setLinkedMap] = useState<Record<string, ObjectView[]>>({});
   const [linksLoading, setLinksLoading] = useState(false);
   const [contextRes, setContextRes] = useState<ContextResult | null>(null);
@@ -449,7 +456,9 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
 
   const open360Drawer = async (obj: ObjectView) => {
     setSelectedObj(obj);
-    setDrawerTab("props");
+    const matchedView = Object.values(ontology.objectViews ?? {}).find((v) => v.objectType === obj.type && v.isDefault) ??
+      Object.values(ontology.objectViews ?? {}).find((v) => v.objectType === obj.type);
+    setDrawerTab(matchedView ? "view" : "props");
     setActionMsg(null);
     setContextRes(null);
     setLinkedMap({});
@@ -1169,12 +1178,36 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
                 if (tab === "context" && !contextRes) void loadObjectContext();
               }}
               options={[
-                { value: "props", label: t("explorer.tabProps") },
-                { value: "links", label: t("explorer.tabLinks") },
-                { value: "actions", label: t("explorer.tabActions", { count: applicableActions.length }) },
-                { value: "context", label: t("explorer.tabContext") },
+                ...(declaredObjectView
+                  ? [{ value: "view" as const, label: locale === "en-US" ? "360° View" : "声明式视图" }]
+                  : []),
+                { value: "props" as const, label: t("explorer.tabProps") },
+                { value: "links" as const, label: t("explorer.tabLinks") },
+                { value: "actions" as const, label: t("explorer.tabActions", { count: applicableActions.length }) },
+                { value: "context" as const, label: t("explorer.tabContext") },
               ]}
             />
+
+            {drawerTab === "view" && declaredObjectView && (
+              <ObjectViewRenderer
+                ontology={ontology}
+                session={session}
+                viewSpec={declaredObjectView}
+                object={selectedObj}
+                compact
+                onTriggerAction={(actName, obj) => {
+                  setChosenAction(actName);
+                  const act = ontology.actionTypes[actName];
+                  const prefill: Record<string, string> = {};
+                  for (const [pk, param] of Object.entries(act?.parameters ?? {})) {
+                    if (param.type.objectType === obj.type) prefill[pk] = obj.pk;
+                    else if (param.default !== undefined && param.default !== null) prefill[pk] = String(param.default);
+                  }
+                  setActionParams(prefill);
+                  setDrawerTab("actions");
+                }}
+              />
+            )}
 
             {drawerTab === "props" && (
               <>

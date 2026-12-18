@@ -95,6 +95,10 @@ var DiagRules = []DiagRule{
 	{Code: "FT007", Severity: SevError, Title: "AIP Logic 严禁声明写操作工具", Description: "AIP Logic 是严格只读推理函数，llm.allowedTools 仅允许只读本体工具白名单，禁止调用任何写动作或沙箱修改工具。"},
 	{Code: "OT028", Severity: SevError, Title: "虚拟表数据源配置非法", Description: "datasource.mode 必须为 MATERIALIZED 或 VIRTUAL；VIRTUAL 模式仅支持 postgres、mysql 或 rest 连接器。"},
 	{Code: "OT029", Severity: SevError, Title: "时序属性联邦配置非法", Description: "timeseries 配置仅适用于 type=timeseries 属性，且引用的 connector 或 functionRef 必须已声明。"},
+	{Code: "VW001", Severity: SevError, Title: "视图或工作台应用定义非法", Description: "objectView / workshopApp 的 apiName 必须唯一且符合成员命名规范，objectView.objectType 必须存在。"},
+	{Code: "VW002", Severity: SevError, Title: "ObjectView 引用了未知本体资产", Description: "objectView 中引用的属性、关联关系、动作类型或时序属性必须在目标对象类型上真实存在。"},
+	{Code: "VW003", Severity: SevError, Title: "WorkshopApp 组件绑定了未知资产或变量", Description: "workshopApp 组件引用的变量、对象类型、属性、动作或参数绑定必须已在当前应用或本体中声明。"},
+	{Code: "VW004", Severity: SevError, Title: "WorkshopApp 变量或组件配置非法", Description: "workshopApp 的变量名与组件 ID 必须唯一，且组件 kind 与变量 kind 必须是支持的枚举值。"},
 }
 
 // DiagRuleFor returns the rule for code, or a generic entry for codes not in DiagRules.

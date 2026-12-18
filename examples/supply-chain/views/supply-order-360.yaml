@@ -1,0 +1,52 @@
+objectViews:
+  - apiName: supplyOrder360
+    displayName: 供应订单 360° 视图
+    description: 汇总保供订单核心 KPI、派生工厂与物料信息、关联发运与断链预警，以及直连加急动作与审计日志
+    i18n:
+      zh-CN:
+        displayName: 供应订单 360° 视图
+        description: 汇总保供订单核心 KPI、派生工厂与物料信息、关联发运与断链预警，以及直连加急动作与审计日志
+      en-US:
+        displayName: Supply Order 360° View
+        description: Unified view of fulfillment KPIs, derived plant/material context, linked shipments & alerts, and expedite actions
+    objectType: SupplyOrder
+    isDefault: true
+    headerKpis:
+      - label: 订单状态
+        i18n: { zh-CN: { displayName: 订单状态 }, en-US: { displayName: Status } }
+        property: status
+        format: badge
+      - label: 优先级
+        i18n: { zh-CN: { displayName: 优先级 }, en-US: { displayName: Priority } }
+        property: priority
+        format: badge
+      - label: 断供风险评分
+        i18n: { zh-CN: { displayName: 断供风险评分 }, en-US: { displayName: Shortage Risk } }
+        property: shortageRiskScore
+        unit: /100
+        format: number
+      - label: 订单总额
+        i18n: { zh-CN: { displayName: 订单总额 }, en-US: { displayName: Total Value } }
+        property: totalValueUsd
+        unit: USD
+        format: currency
+    propertyGroups:
+      - title: 核心需求与交付
+        i18n: { zh-CN: { displayName: 核心需求与交付 }, en-US: { displayName: Demand & Fulfillment } }
+        columns: 2
+        properties: [orderNumber, customerName, requestedQty, requestedDate, status, priority]
+      - title: 派生关联上下文
+        i18n: { zh-CN: { displayName: 派生关联上下文 }, en-US: { displayName: Derived Context } }
+        columns: 2
+        properties: [plantId, plantName, materialId, materialName, shortageRiskScore, totalValueUsd]
+    linkedTables:
+      - title: 关联在途发运单
+        i18n: { zh-CN: { displayName: 关联在途发运单 }, en-US: { displayName: Linked Shipments } }
+        link: shipments
+        columns: [trackingNumber, carrierName, transportMode, status, region]
+      - title: 关联断链风险预警
+        i18n: { zh-CN: { displayName: 关联断链风险预警 }, en-US: { displayName: Linked Supply Alerts } }
+        link: alerts
+        columns: [alertId, title, disruptionType, severity, status]
+    actions: [expediteSupplyOrder]
+    includeActionLogs: true

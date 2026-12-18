@@ -195,7 +195,7 @@ func (h *Handler) diffImpact(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) branchImpact(w http.ResponseWriter, r *http.Request) {
 	rep, err := h.svc.AnalyzeImpact(r.Context(), chi.URLParam(r, "ont"), 0, ImpactRequest{
-		Branch: chi.URLParam(r, "branch"),
+		Branch: branchParam(r),
 	})
 	if err != nil {
 		httpx.WriteError(w, r, err)

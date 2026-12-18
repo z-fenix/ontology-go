@@ -1,0 +1,78 @@
+workshopApps:
+  - apiName: supplyChainControlTower
+    displayName: 供应链保供控制塔
+    description: 声明式低代码运营工作台：联动筛选供应订单集合、查看聚合 KPI、联动 360° 对象详情并一键执行加急保供动作
+    i18n:
+      zh-CN:
+        displayName: 供应链保供控制塔
+        description: 声明式低代码运营工作台：联动筛选供应订单集合、查看聚合 KPI、联动 360° 对象详情并一键执行加急保供动作
+      en-US:
+        displayName: Supply Chain Control Tower
+        description: Declarative reactive workbench with live filters, KPI aggregations, 360° inspector, and bound expedite actions
+    icon: radar
+    variables:
+      - name: ordersSet
+        kind: objectSet
+        objectType: SupplyOrder
+      - name: selectedOrder
+        kind: selectedObject
+        objectType: SupplyOrder
+    widgets:
+      - id: scenarioBar
+        kind: scenario_bar
+        title: 沙箱推演切换
+        i18n: { zh-CN: { displayName: 沙箱推演切换 }, en-US: { displayName: Scenario Switcher } }
+        colSpan: 12
+      - id: orderFilters
+        kind: filter_bar
+        title: 订单多维筛选
+        i18n: { zh-CN: { displayName: 订单多维筛选 }, en-US: { displayName: Order Filters } }
+        colSpan: 12
+        inputVariable: ordersSet
+        outputVariable: ordersSet
+        filterFields: [status, priority, customerName]
+      - id: kpiOrderCount
+        kind: metric_card
+        title: 命中订单总数
+        i18n: { zh-CN: { displayName: 命中订单总数 }, en-US: { displayName: Matching Orders } }
+        colSpan: 4
+        inputVariable: ordersSet
+        metric: { op: count, tone: blue }
+      - id: kpiTotalValue
+        kind: metric_card
+        title: 订单总金额
+        i18n: { zh-CN: { displayName: 订单总金额 }, en-US: { displayName: Total Order Value } }
+        colSpan: 4
+        inputVariable: ordersSet
+        metric: { op: sum, field: totalValueUsd, unit: USD, tone: green }
+      - id: kpiAvgRisk
+        kind: metric_card
+        title: 平均断供风险分
+        i18n: { zh-CN: { displayName: 平均断供风险分 }, en-US: { displayName: Avg Shortage Risk } }
+        colSpan: 4
+        inputVariable: ordersSet
+        metric: { op: avg, field: shortageRiskScore, unit: pts, tone: amber }
+      - id: ordersTable
+        kind: object_table
+        title: 供应订单清单（点击行联动右侧视图与动作）
+        i18n: { zh-CN: { displayName: 供应订单清单（点击行联动右侧视图与动作） }, en-US: { displayName: Supply Orders (Click row to inspect & act) } }
+        colSpan: 7
+        inputVariable: ordersSet
+        outputVariable: selectedOrder
+        columns: [orderNumber, customerName, plantName, materialName, priority, status, shortageRiskScore, totalValueUsd]
+      - id: orderInspector
+        kind: object_view
+        title: 选中订单 360° 详情
+        i18n: { zh-CN: { displayName: 选中订单 360° 详情 }, en-US: { displayName: Selected Order 360° } }
+        colSpan: 5
+        inputVariable: selectedOrder
+        config:
+          objectView: supplyOrder360
+      - id: expediteActionPanel
+        kind: action_panel
+        title: 加急保供回写面板（自动绑定当前选中订单）
+        i18n: { zh-CN: { displayName: 加急保供回写面板（自动绑定当前选中订单） }, en-US: { displayName: Expedite Order Action (Auto-bound) } }
+        colSpan: 12
+        actionType: expediteSupplyOrder
+        paramBindings:
+          order: selectedOrder
