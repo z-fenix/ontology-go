@@ -100,12 +100,14 @@ jobs:
           npx tsc --noEmit -p tsconfig.json
           npx vite build
 
-      # The universal metadata-driven Ontology Console (web/console): strict type-check and production build.
+      # The universal metadata-driven Ontology Console (web/console): strict type-check, component tests and
+      # production build.
       - name: Ontology Console
         working-directory: web/console
         run: |
           npm install --no-audit --no-fund --no-package-lock
           npx tsc --noEmit -p tsconfig.json
+          npx vitest run
           npx vite build
 
       # The three service OpenAPI documents (internal/apidocs checks they list every route) and the
