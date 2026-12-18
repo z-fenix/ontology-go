@@ -409,6 +409,7 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 			"ontologyVersion": m{"type": "integer", "format": "int64"},
 			"visibility":      ref("Visibility"),
 			"scanLimited":     m{"type": "boolean"},
+			"indexIncomplete": m{"type": "boolean"},
 		}}
 		whereSchemas(schemas, tn)
 		schemas[tn+"OrderBy"] = m{"type": "object", "required": []string{"field"}, "properties": m{
@@ -534,6 +535,7 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 		schemas[itn+"Page"] = m{"type": "object", "required": []string{"data", "ontologyVersion"}, "properties": m{
 			"data": m{"type": "array", "items": ref(itn + "Object")}, "nextPageToken": m{"type": "string"},
 			"ontologyVersion": m{"type": "integer", "format": "int64"}, "visibility": ref("Visibility"), "scanLimited": m{"type": "boolean"},
+			"indexIncomplete": m{"type": "boolean"},
 		}}
 		whereSchemas(schemas, itn)
 		delete(schemas[itn+"Where"].(m)["properties"].(m), "link")
@@ -618,6 +620,7 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 	schemas["GenericPage"] = m{"type": "object", "required": []string{"data", "ontologyVersion"}, "properties": m{
 		"data": m{"type": "array", "items": ref("GenericObject")}, "nextPageToken": m{"type": "string"},
 		"ontologyVersion": m{"type": "integer", "format": "int64"}, "visibility": ref("Visibility"), "scanLimited": m{"type": "boolean"},
+		"indexIncomplete": m{"type": "boolean"},
 	}}
 	paths[base+"/objectSets"] = m{"servers": querySrv, "post": m{
 		"operationId": "createObjectSet", "summary": "Register a temporary 24h-TTL ObjectSet handle", "tags": []string{"objectSets"},

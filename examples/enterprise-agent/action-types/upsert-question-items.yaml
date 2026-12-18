@@ -6,6 +6,7 @@ actionType:
   parameters:
     task: {type: "objectRef<WorkbenchTask>", required: true}
     itemsJson: {type: string, required: true}
+    sourceAttachmentId: {type: string, displayName: 问卷原件附件}
     stepSummary: {type: string}
   function:
     runtime: enterprise_fn

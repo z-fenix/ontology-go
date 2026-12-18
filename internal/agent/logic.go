@@ -220,6 +220,14 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 	}
 
 	// ---------- Live Mode (strictly requires real configured LLM provider) ----------
+	prompt, err := rt.logicPrompt(ctx, ont.APIName, ft, req)
+	if err != nil {
+		return nil, err
+	}
+	promptVersion = prompt.VersionTag
+	if req.Model == "" {
+		req.Model = prompt.Model
+	}
 	prov, modelName, err := rt.selectLiveLogicProvider(req, ft.LLM.Model)
 	if err != nil {
 		return nil, err
@@ -238,11 +246,7 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 	}
 
 	// Render prompt & optionally enrich with caller-scoped objects_context.
-	tpl := ft.LLM.Prompt.Template
-	if strings.TrimSpace(req.PromptTemplateOverride) != "" {
-		tpl = req.PromptTemplateOverride
-	}
-	renderedPrompt := renderLogicPrompt(tpl, req.Parameters, req.ResolvedObjects)
+	renderedPrompt := renderLogicPrompt(prompt.PromptTemplate, req.Parameters, req.ResolvedObjects)
 	if ft.LLM.Prompt.ContextMaxHops > 0 && rt.Config.QueryURL != "" {
 		if ctxSnippet := rt.fetchLogicObjectContext(ctx, caller, ont, ft, req); ctxSnippet != "" {
 			renderedPrompt += "\n\n## Authorized Ontology Context\n" + ctxSnippet
@@ -250,10 +254,7 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 	}
 
 	schemaJSON, _ := json.MarshalIndent(schemaDoc, "", "  ")
-	sysPrompt := strings.TrimSpace(ft.LLM.Prompt.System)
-	if strings.TrimSpace(req.SystemPromptOverride) != "" {
-		sysPrompt = strings.TrimSpace(req.SystemPromptOverride)
-	}
+	sysPrompt := strings.TrimSpace(prompt.SystemPrompt)
 	if sysPrompt == "" {
 		sysPrompt = fmt.Sprintf("You are executing the read-only AIP Logic function %q on Ontology %q.", ft.APIName, ont.APIName)
 	}

@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { type ComponentType, useCallback, useEffect, useMemo, useState } from "react";
 import {
+  aggregateObjects,
   applyAction,
   getLinkedObjects,
   listScenarios,
@@ -66,9 +67,34 @@ export interface ObjectSetState {
   filters: Record<string, string>;
   searchText: string;
   rows: ObjectView[];
-  total: number;
   loading: boolean;
   error?: string;
+}
+
+interface MetricState {
+  value: number | null;
+  truncated?: boolean;
+  error?: string;
+}
+
+/** The server-side condition for the filters a user set on an object set. */
+function objectSetWhere(
+  ontology: CompiledOntology,
+  objectType: string,
+  filters: Record<string, string>,
+): Record<string, unknown> | undefined {
+  const properties = ontology.objectTypes[objectType]?.properties ?? {};
+  const clauses: Record<string, unknown>[] = [];
+  for (const [field, value] of Object.entries(filters)) {
+    if (!value.trim()) continue;
+    const prop = properties[field];
+    const hasEnum = Boolean(
+      prop?.constraints?.enum?.length ||
+        (prop?.valueType && ontology.valueTypes?.[prop.valueType]?.constraints?.enum?.length),
+    );
+    clauses.push(hasEnum ? { eq: { field, value } } : { contains: { field, value } });
+  }
+  return clauses.length > 1 ? { and: clauses } : clauses[0];
 }
 
 export interface CustomWidgetProps {
@@ -597,6 +623,7 @@ export function WorkshopAppRenderer({
   // objectSet variables live in `objectSets`.
   const [variables, setVariables] = useState<Record<string, unknown>>({});
   const [objectSets, setObjectSets] = useState<Record<string, ObjectSetState>>({});
+  const [metrics, setMetrics] = useState<Record<string, MetricState>>({});
   const [refreshTick, setRefreshTick] = useState(0);
   const [localScenarioId, setLocalScenarioId] = useState<string>(session.scenarioId || "");
   const [scenarios, setScenarios] = useState<ScenarioMeta[]>([]);
@@ -622,7 +649,6 @@ export function WorkshopAppRenderer({
           filters: {},
           searchText: "",
           rows: [],
-          total: 0,
           loading: true,
         };
       } else if (v.kind === "scalar") {
@@ -665,20 +691,33 @@ export function WorkshopAppRenderer({
     if (entries.length === 0) return;
 
     for (const [varName, st] of entries) {
-      const ot = ontology.objectTypes[st.objectType];
-      if (!ot) continue;
-      const clauses: Record<string, unknown>[] = [];
-      for (const [field, val] of Object.entries(st.filters)) {
-        if (!val.trim()) continue;
-        const prop = ot.properties[field];
-        const hasEnum = Boolean(prop?.constraints?.enum?.length || (prop?.valueType && ontology.valueTypes?.[prop.valueType]?.constraints?.enum?.length));
-        if (hasEnum) {
-          clauses.push({ eq: { field, value: val } });
-        } else {
-          clauses.push({ contains: { field, value: val } });
+      if (!ontology.objectTypes[st.objectType]) continue;
+      const where = objectSetWhere(ontology, st.objectType, st.filters);
+
+      // A metric covers the whole object set, so the server computes it; the rows below are only its first page.
+      for (const w of appSpec.widgets) {
+        if (w.kind !== "metric_card" || w.inputVariable !== varName) continue;
+        const op = w.metric?.op || "count";
+        const field = w.metric?.field;
+        const show = (state: MetricState) => {
+          if (!cancelled) setMetrics((prev) => ({ ...prev, [w.id]: state }));
+        };
+        if (op !== "count" && !field) {
+          show({ value: null, error: isEn ? `Metric ${op} needs a field` : `指标 ${op} 缺少字段` });
+          continue;
         }
+        show({ value: null });
+        aggregateObjects(effectiveSession, st.objectType, {
+          where,
+          metrics: [{ name: "value", op, ...(op === "count" ? {} : { field }) }],
+        })
+          .then((res) => {
+            const value = res.groups?.[0]?.metrics?.value;
+            show({ value: value == null ? (op === "count" ? 0 : null) : Number(value), truncated: res.truncated });
+          })
+          .catch((err) => show({ value: null, error: (err as Error).message }));
       }
-      const where = clauses.length === 0 ? undefined : clauses.length === 1 ? clauses[0] : { and: clauses };
+
       searchObjects(effectiveSession, st.objectType, { where, pageSize: 50 }, true)
         .then((page) => {
           if (cancelled) return;
@@ -688,7 +727,7 @@ export function WorkshopAppRenderer({
             if (!cur) return prev;
             return {
               ...prev,
-              [varName]: { ...cur, rows, total: rows.length, loading: false, error: undefined },
+              [varName]: { ...cur, rows, loading: false, error: undefined },
             };
           });
           // Auto-select first row for any selectedObject variable bound to an interactive set widget reading this objectSet.
@@ -877,24 +916,9 @@ export function WorkshopAppRenderer({
         }
 
         if (w.kind === "metric_card") {
-          const setState = w.inputVariable ? objectSets[w.inputVariable] : undefined;
-          const rows = setState?.rows ?? [];
           const op = w.metric?.op || "count";
           const field = w.metric?.field;
-          let metricValue = 0;
-          if (op === "count") {
-            metricValue = setState?.total ?? rows.length;
-          } else if (field) {
-            const nums = rows
-              .map((r) => Number(r.properties?.[field]))
-              .filter((n) => !Number.isNaN(n));
-            if (nums.length > 0) {
-              if (op === "sum") metricValue = nums.reduce((a, b) => a + b, 0);
-              else if (op === "avg") metricValue = nums.reduce((a, b) => a + b, 0) / nums.length;
-              else if (op === "min") metricValue = Math.min(...nums);
-              else if (op === "max") metricValue = Math.max(...nums);
-            }
-          }
+          const metric: MetricState = metrics[w.id] ?? { value: null };
           const tone = (w.metric?.tone as BadgeTone) || "blue";
           return (
             <div key={w.id} className={spanCls}>
@@ -905,15 +929,22 @@ export function WorkshopAppRenderer({
                       {title}
                     </div>
                     <div className="text-[22px] font-bold font-mono-num mt-1" style={{ color: "var(--text-primary)" }}>
-                      {op === "count"
-                        ? metricValue.toLocaleString()
-                        : metricValue.toLocaleString(undefined, { maximumFractionDigits: 1 })}
+                      {metric.value === null
+                        ? "—"
+                        : metric.value.toLocaleString(undefined, { maximumFractionDigits: op === "count" ? 0 : 1 })}
+                      {metric.truncated && "+"}
                       {w.metric?.unit && (
                         <span className="text-[12px] font-normal ml-1.5" style={{ color: "var(--text-muted)" }}>
                           {w.metric.unit}
                         </span>
                       )}
                     </div>
+                    {(metric.error || metric.truncated) && (
+                      <div className="text-[11px] mt-0.5" style={{ color: "var(--danger-text, var(--text-muted))" }}>
+                        {metric.error ||
+                          (isEn ? "Too many objects: only part of them is counted" : "对象过多，只统计了一部分")}
+                      </div>
+                    )}
                   </div>
                   <Badge tone={tone} mono>
                     {op.toUpperCase()}

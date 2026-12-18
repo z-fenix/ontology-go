@@ -68,8 +68,13 @@ func TestActionRules(t *testing.T) {
 		{"AT001 both rules and function", `actionType:
   apiName: act
   parameters: { wo: { type: objectRef<WorkOrder>, required: true } }
-  function: { runtime: go, ref: f }
+  function: { runtime: ops_fn, ref: f }
   rules: [{ deleteObject: { object: "{{wo}}" } }]
+`, "AT001"},
+		{"AT001 runtime nothing serves", `actionType:
+  apiName: act
+  parameters: { wo: { type: objectRef<WorkOrder>, required: true } }
+  function: { runtime: go, ref: f }
 `, "AT001"},
 		{"AT002 unknown objectRef", `actionType:
   apiName: act
@@ -106,12 +111,12 @@ func TestActionRules(t *testing.T) {
 		{"AT014 edit relation for an unprotected type", `actionType:
   apiName: act
   parameters: { wo: { type: objectRef<WorkOrder>, required: true } }
-  function: { runtime: go, ref: act, editRelations: { Technician: can_update } }
+  function: { runtime: ops_fn, ref: act, editRelations: { Technician: can_update } }
 `, "AT014"},
 		{"AT014 edit relation for an unknown type", `actionType:
   apiName: act
   parameters: { wo: { type: objectRef<WorkOrder>, required: true } }
-  function: { runtime: go, ref: act, editRelations: { WorkOrderz: can_update } }
+  function: { runtime: ops_fn, ref: act, editRelations: { WorkOrderz: can_update } }
 `, "AT014"},
 	}
 	for _, tc := range cases {

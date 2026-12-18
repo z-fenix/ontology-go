@@ -92,6 +92,7 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
   const [memTags, setMemTags] = useState("sop,best-practice");
   const [memSaving, setMemSaving] = useState(false);
   const [memQuery, setMemQuery] = useState("");
+  const [memEmbeddingMode, setMemEmbeddingMode] = useState<"live" | "deterministic">("live");
   const [memSearchHits, setMemSearchHits] = useState<DomainMemory[] | null>(null);
   const [memSearching, setMemSearching] = useState(false);
 
@@ -109,7 +110,7 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
   const [cmpSuiteName, setCmpSuiteName] = useState("");
   const [cmpPromptAId, setCmpPromptAId] = useState("");
   const [cmpPromptBId, setCmpPromptBId] = useState("");
-  const [cmpProviderMode, setCmpProviderMode] = useState<"replay" | "live">("replay");
+  const [cmpProviderMode, setCmpProviderMode] = useState<"replay" | "live">("live");
   const [cmpRunning, setCmpRunning] = useState(false);
   const [cmpResult, setCmpResult] = useState<PromptABCompareResult | null>(null);
 
@@ -211,7 +212,7 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
           .map((t) => t.trim())
           .filter(Boolean),
         confidence: 0.9,
-        embeddingMode: "deterministic",
+        embeddingMode: memEmbeddingMode,
       });
       setMemories((prev) => [saved, ...prev]);
       setMemTitle("");
@@ -238,7 +239,7 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
         ontology: ontology.apiName,
         query: memQuery.trim(),
         topK: 8,
-        embeddingMode: "deterministic",
+        embeddingMode: memEmbeddingMode,
       });
       setMemSearchHits(hits);
     } catch (e) {
@@ -478,6 +479,14 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
                 placeholder={isEn ? "Semantic recall query across domain memory..." : "输入关键词或自然语言语义检索跨会话记忆..."}
                 data-testid="domain-memory-search-input"
               />
+              <Select
+                value={memEmbeddingMode}
+                onChange={(e) => setMemEmbeddingMode(e.target.value as "live" | "deterministic")}
+                aria-label={isEn ? "Embedding mode" : "向量模式"}
+              >
+                <option value="live">live ({isEn ? "Embedding service" : "向量服务"})</option>
+                <option value="deterministic">deterministic ({isEn ? "Offline test" : "离线测试"})</option>
+              </Select>
               <Button variant="primary" icon={<Search size={13} />} loading={memSearching} onClick={() => void handleSearchMemory()} data-testid="domain-memory-search-btn">
                 {isEn ? "Recall" : "语义召回"}
               </Button>
@@ -636,8 +645,8 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
                   <div>
                     <FieldLabel>{isEn ? "Provider Mode" : "推理模式"}</FieldLabel>
                     <Select value={cmpProviderMode} onChange={(e) => setCmpProviderMode(e.target.value as "replay" | "live")}>
-                      <option value="replay">replay ({isEn ? "Deterministic" : "确定性回放"})</option>
                       <option value="live">live ({isEn ? "Live LLM" : "真实模型"})</option>
+                      <option value="replay">replay ({isEn ? "Deterministic" : "确定性回放"})</option>
                     </Select>
                   </div>
                 </div>
@@ -696,6 +705,18 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
                         </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
+                        {p.isActive && (
+                          <Button
+                            size="xs"
+                            onClick={async () => {
+                              await upsertPromptVersion(session, { ...p, isActive: false });
+                              toast(isEn ? "Back to the prompt of the ontology" : "已恢复使用本体中的提示词", { tone: "success" });
+                              void loadPromptsAndSuites();
+                            }}
+                          >
+                            {isEn ? "Deactivate" : "停用"}
+                          </Button>
+                        )}
                         {!p.isActive && (
                           <Button
                             size="xs"

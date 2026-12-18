@@ -12,8 +12,11 @@ db:
 
 oms:
   url: http://localhost:8080        # ONTO_OMS_URL
-  # ownerGroups: [ontology-admins]  # ONTO_OMS_OWNER_GROUPS (oms): who may publish and activate (default: sys_admin, platform_admin)
+  # ownerGroups: [ontology-admins]  # ONTO_OMS_OWNER_GROUPS (oms): who administers the ontologies (default: sys_admin, platform_admin)
   # dropEditsGroups: [ontology-admins]  # ONTO_OMS_DROP_EDITS_GROUPS (oms): who may confirm dropAllEdits
+
+# iam:
+#   trustedProxies: [10.0.0.0/8]    # ONTO_IAM_TRUSTED_PROXIES (iam-service): proxies whose X-Forwarded-For counts (default: none)
 
 queryUrl: http://localhost:8082     # ONTO_QUERY_URL  (mcp-server, graphql-gateway)
 actionUrl: http://localhost:8081    # ONTO_ACTION_URL (mcp-server, graphql-gateway)
@@ -55,6 +58,7 @@ automate:                           # automate-service (Spec 7.2)
   pollInterval: 2s                  # ONTO_AUTOMATE_POLL_INTERVAL: edits.outbox poll interval when caught up
   scheduleTick: 1m                  # ONTO_AUTOMATE_SCHEDULE_TICK
   syncWait: 5s                      # ONTO_AUTOMATE_SYNC_WAIT: wait for a write-back before recording PENDING
+  watchInterval: 1m                 # ONTO_AUTOMATE_WATCH_INTERVAL: how often thresholds and time series are evaluated
 
 sweep:
   interval: 1m                      # ONTO_SWEEP_INTERVAL ("off" disables)

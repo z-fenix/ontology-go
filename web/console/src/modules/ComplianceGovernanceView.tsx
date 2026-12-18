@@ -15,6 +15,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   createJITElevation,
   decideJITElevation,
@@ -51,6 +52,7 @@ import {
   type BadgeTone,
 } from "../design-system";
 import { getCurrentLocale } from "../i18n";
+import { translateApiError } from "../i18n/ontology";
 import type {
   CheckpointEvent,
   CheckpointPolicy,
@@ -121,6 +123,7 @@ export function ComplianceGovernanceView({
   ontology,
   ontologies = [],
 }: ComplianceGovernanceViewProps) {
+  const { t } = useTranslation();
   const locale = getCurrentLocale();
   const isEn = locale === "en-US";
   const { toast } = useToast();
@@ -215,11 +218,11 @@ export function ComplianceGovernanceView({
         setProjectResources([]);
       }
     } catch (e) {
-      setError((e as Error).message);
+      setError(translateApiError(e, t));
     } finally {
       setLoading(false);
     }
-  }, [session]);
+  }, [session, t]);
 
   useEffect(() => {
     void loadAll();
@@ -274,7 +277,7 @@ export function ComplianceGovernanceView({
       await loadAll();
       setSelectedProjectId(created.id);
     } catch (e) {
-      toast((e as Error).message, { tone: "danger" });
+      toast(translateApiError(e, t), { tone: "danger" });
     } finally {
       setBusyCompass(false);
     }
@@ -287,7 +290,7 @@ export function ComplianceGovernanceView({
       toast(isEn ? "Project deleted" : "项目空间已删除", { tone: "info" });
       await loadAll();
     } catch (e) {
-      toast((e as Error).message, { tone: "danger" });
+      toast(translateApiError(e, t), { tone: "danger" });
     } finally {
       setBusyCompass(false);
     }
@@ -310,7 +313,7 @@ export function ComplianceGovernanceView({
       toast(isEn ? "Resource mounted to project space" : "资源已挂载至当前项目空间", { tone: "success" });
       void loadAll();
     } catch (e) {
-      toast((e as Error).message, { tone: "danger" });
+      toast(translateApiError(e, t), { tone: "danger" });
     } finally {
       setBusyCompass(false);
     }
@@ -326,7 +329,7 @@ export function ComplianceGovernanceView({
       setProjectResources(proj.resources ?? []);
       toast(isEn ? "Resource unmounted" : "已解除资源挂载", { tone: "info" });
     } catch (e) {
-      toast((e as Error).message, { tone: "danger" });
+      toast(translateApiError(e, t), { tone: "danger" });
     } finally {
       setBusyCompass(false);
     }
@@ -353,7 +356,7 @@ export function ComplianceGovernanceView({
       );
       await loadAll();
     } catch (e) {
-      setVerifyErr((e as Error).message);
+      setVerifyErr(translateApiError(e, t));
     } finally {
       setVerifyBusy(false);
     }
@@ -375,7 +378,7 @@ export function ComplianceGovernanceView({
       toast(isEn ? "Checkpoint policy saved" : "事由门禁策略已更新", { tone: "success" });
       await loadAll();
     } catch (e) {
-      toast((e as Error).message, { tone: "danger" });
+      toast(translateApiError(e, t), { tone: "danger" });
     }
   };
 
@@ -387,7 +390,7 @@ export function ComplianceGovernanceView({
       });
       await loadAll();
     } catch (e) {
-      toast((e as Error).message, { tone: "danger" });
+      toast(translateApiError(e, t), { tone: "danger" });
     }
   };
 
@@ -415,7 +418,7 @@ export function ComplianceGovernanceView({
       });
       await loadAll();
     } catch (e) {
-      setJitErr((e as Error).message);
+      setJitErr(translateApiError(e, t));
     } finally {
       setJitBusy(false);
     }
@@ -441,7 +444,7 @@ export function ComplianceGovernanceView({
       );
       await loadAll();
     } catch (e) {
-      toast((e as Error).message, { tone: "danger" });
+      toast(translateApiError(e, t), { tone: "danger" });
     }
   };
 
@@ -451,7 +454,7 @@ export function ComplianceGovernanceView({
       toast(isEn ? "JIT elevation revoked immediately" : "已立即吊销该临时提权授权", { tone: "warning" });
       await loadAll();
     } catch (e) {
-      toast((e as Error).message, { tone: "danger" });
+      toast(translateApiError(e, t), { tone: "danger" });
     }
   };
 
@@ -488,7 +491,7 @@ export function ComplianceGovernanceView({
       );
       await loadAll();
     } catch (e) {
-      setExportErr((e as Error).message);
+      setExportErr(translateApiError(e, t));
     } finally {
       setExportBusy(false);
     }

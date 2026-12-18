@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/media"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -80,5 +81,60 @@ func TestIntegrationApprovalListingVisibility(t *testing.T) {
 	}
 	if _, err := rt.DomainGov.UpsertDomainMemory(other, DomainMemory{ID: m.ID, Ontology: "mro", Title: "x", Content: "x"}, nil); err == nil {
 		t.Error("another organization overwrote the memory")
+	}
+}
+
+func TestIntegrationMemorySearchComparesVectorsOfOneEmbedder(t *testing.T) {
+	dsn := os.Getenv("ONTO_TEST_DSN")
+	if dsn == "" {
+		t.Skip("ONTO_TEST_DSN not set")
+	}
+	ctx := tenant.WithOrg(context.Background(), "default")
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Exec(ctx, `TRUNCATE agent.domain_memory`); err != nil {
+		t.Fatal(err)
+	}
+	store := NewPGDomainGovernanceStore(pool)
+	same := make([]float32, media.DefaultEmbeddingDim)
+	same[0] = 1
+	save := func(id, title, mode string, vec []float32) {
+		t.Helper()
+		if _, err := store.UpsertDomainMemory(ctx, DomainMemory{ID: id, Ontology: "mro", Title: title, Content: "c", EmbeddingMode: mode, CreatedBy: "bob"}, vec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	find := func(query string, vec QueryVector) (titles []string) {
+		t.Helper()
+		hits, err := store.SearchDomainMemories(ctx, "mro", query, vec, "", "", 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range hits {
+			titles = append(titles, h.Title)
+		}
+		slices.Sort(titles)
+		return titles
+	}
+	save("m1", "embedded", "live", same)
+	save("m2", "hashed", "deterministic", same)
+	save("m3", "no vector", "live", nil)
+	live := QueryVector{Values: same, Mode: "live"}
+	if got := find("anything", live); !slices.Equal(got, []string{"embedded"}) {
+		t.Errorf("by meaning: %v, want only embedded", got)
+	}
+	if got := find("hashed", live); !slices.Equal(got, []string{"embedded", "hashed"}) {
+		t.Errorf("by meaning or word: %v", got)
+	}
+	if got := find("no vector", QueryVector{}); !slices.Equal(got, []string{"no vector"}) {
+		t.Errorf("by word alone: %v", got)
+	}
+	// A memory saved again without a vector loses the one of its former text.
+	save("m1", "embedded", "live", nil)
+	if got := find("anything", live); len(got) != 0 {
+		t.Errorf("after saving without a vector: %v, want nothing", got)
 	}
 }

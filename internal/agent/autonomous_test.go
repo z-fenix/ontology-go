@@ -71,7 +71,7 @@ func TestDomainMemoryPromptABCompareAndAutonomousRunner(t *testing.T) {
 		t.Fatalf("UpsertDomainMemory: %v", err)
 	}
 	qv, _ := emb.Embed(ctx, []string{"EGT overheat 650C borescope"})
-	hits, err := rt.DomainGov.SearchDomainMemories(ctx, "mro", "EGT overheat", qv[0], "", "", 5)
+	hits, err := rt.DomainGov.SearchDomainMemories(ctx, "mro", "EGT overheat", QueryVector{Values: qv[0], Mode: "deterministic"}, "", "", 5)
 	if err != nil || len(hits) != 1 || hits[0].ObjectPK != "9V-SKA" {
 		t.Fatalf("SearchDomainMemories unexpected: hits=%+v err=%v", hits, err)
 	}
@@ -131,5 +131,44 @@ func TestDomainMemoryPromptABCompareAndAutonomousRunner(t *testing.T) {
 	memsAfter, _ := rt.DomainGov.ListDomainMemories(ctx, "mro", "", "", 10)
 	if len(memsAfter) < 2 {
 		t.Fatalf("expected autonomous SaveMemory to persist distilled domain memory, got %d", len(memsAfter))
+	}
+}
+
+// fixedEmbedder gives every text the same vector.
+type fixedEmbedder struct{}
+
+func (fixedEmbedder) Dimensions() int { return media.DefaultEmbeddingDim }
+func (fixedEmbedder) Embed(_ context.Context, texts []string) ([][]float32, error) {
+	out := make([][]float32, len(texts))
+	for i := range out {
+		out[i] = make([]float32, media.DefaultEmbeddingDim)
+		out[i][0] = 1
+	}
+	return out, nil
+}
+
+func TestMemoriesAreEmbeddedWithTheConfiguredService(t *testing.T) {
+	rt, call := agentAPI(t, RuntimeConfig{})
+	bob := someone("bob")
+	save := func(title, mode string) (int, map[string]any) {
+		return call(bob, "POST", "/domain-memory", `{"ontology":"mro","title":"`+title+`","content":"c","embeddingMode":"`+mode+`"}`)
+	}
+	rt.Embedder = &media.EmbedderRouter{DefaultMode: media.EmbeddingModeLive, Dim: media.DefaultEmbeddingDim}
+	if status, out := save("no service", ""); status != 503 || out["errorCode"] != "EMBEDDING_PROVIDER_NOT_CONFIGURED" {
+		t.Errorf("without an embedding service: %d %v, want 503", status, out)
+	}
+	if status, out := save("hashed", "deterministic"); status != 201 || out["embeddingMode"] != "deterministic" {
+		t.Errorf("hashed on request: %d %v", status, out)
+	}
+
+	rt.Embedder.Live = fixedEmbedder{}
+	if status, out := save("embedded", ""); status != 201 || out["embeddingMode"] != "live" {
+		t.Errorf("with an embedding service: %d %v, want a live embedding", status, out)
+	}
+	// A vector of the service says nothing about a hashed one, so that memory is not a hit.
+	status, out := call(bob, "POST", "/domain-memory/search", `{"ontology":"mro","query":"anything"}`)
+	hits, _ := out["hits"].([]any)
+	if status != 200 || len(hits) != 1 || hits[0].(map[string]any)["title"] != "embedded" {
+		t.Errorf("search: %d %v, want only the memory embedded by the service", status, out)
 	}
 }

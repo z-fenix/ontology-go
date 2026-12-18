@@ -132,7 +132,7 @@ export function MediaVisionExtractionDrawer({
   const [chunks, setChunks] = useState<MediaChunk[]>([]);
 
   const [targetActionType, setTargetActionType] = useState<string>(() => defaultActionName(ontology));
-  const [providerMode, setProviderMode] = useState<"live" | "replay">("replay");
+  const [providerMode, setProviderMode] = useState<"live" | "replay">("live");
   const [instructions, setInstructions] = useState<string>("");
 
   const [drafts, setDrafts] = useState<MediaExtractionDraft[]>([]);

@@ -13,10 +13,12 @@ import {
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   checkEgressUrl,
   deleteSecret,
   getEgressPolicy,
+  isForbidden,
   listSecretAudit,
   listSecrets,
   simulateRestrictedView,
@@ -41,6 +43,8 @@ import {
   useToast,
 } from "../design-system";
 import { getCurrentLocale } from "../i18n";
+import { translateApiError } from "../i18n/ontology";
+import { OwnerOnlyNotice } from "./OwnerOnlyNotice";
 import type {
   CompiledOntology,
   EgressCheckResult,
@@ -59,6 +63,7 @@ export interface SecurityVaultAndAbacPanelProps {
 }
 
 export function SecurityVaultAndAbacPanel({ mode, session, ontology }: SecurityVaultAndAbacPanelProps) {
+  const { t } = useTranslation();
   const locale = getCurrentLocale();
   const isEn = locale === "en-US";
   const { toast } = useToast();
@@ -68,6 +73,7 @@ export function SecurityVaultAndAbacPanel({ mode, session, ontology }: SecurityV
   const [secretsList, setSecretsList] = useState<SecretMeta[]>([]);
   const [secretAudit, setSecretAudit] = useState<SecretAuditEntry[]>([]);
   const [vaultLoading, setVaultLoading] = useState(false);
+  const [vaultForbidden, setVaultForbidden] = useState(false);
   const [secretModalOpen, setSecretModalOpen] = useState(false);
   const [secretForm, setSecretForm] = useState({ name: "", value: "", scope: "WEBHOOK", description: "" });
   const [savingSecret, setSavingSecret] = useState(false);
@@ -122,12 +128,19 @@ export function SecurityVaultAndAbacPanel({ mode, session, ontology }: SecurityV
       setVaultEnabled(secRes.enabled);
       setSecretsList(secRes.secrets);
       setSecretAudit(audRes);
+      setVaultForbidden(false);
     } catch (e) {
-      toast(isEn ? "Failed to load Secrets Vault" : "加载加密凭据库失败", { tone: "danger", detail: (e as Error).message });
+      if (isForbidden(e)) {
+        setSecretsList([]);
+        setSecretAudit([]);
+        setVaultForbidden(true);
+        return;
+      }
+      toast(isEn ? "Failed to load Secrets Vault" : "加载加密凭据库失败", { tone: "danger", detail: translateApiError(e, t) });
     } finally {
       setVaultLoading(false);
     }
-  }, [session, isEn, toast]);
+  }, [session, isEn, toast, t]);
 
   const loadEgress = useCallback(async () => {
     setEgressLoading(true);
@@ -136,11 +149,11 @@ export function SecurityVaultAndAbacPanel({ mode, session, ontology }: SecurityV
       setEgress(pol);
       setHostsText((pol.allowedHosts || []).join("\n"));
     } catch (e) {
-      toast(isEn ? "Failed to load Egress Policy" : "加载出站白名单策略失败", { tone: "danger", detail: (e as Error).message });
+      toast(isEn ? "Failed to load Egress Policy" : "加载出站白名单策略失败", { tone: "danger", detail: translateApiError(e, t) });
     } finally {
       setEgressLoading(false);
     }
-  }, [session, isEn, toast]);
+  }, [session, isEn, toast, t]);
 
   useEffect(() => {
     if (mode === "secrets-vault") void loadVault();
@@ -166,7 +179,7 @@ export function SecurityVaultAndAbacPanel({ mode, session, ontology }: SecurityV
       );
       await loadVault();
     } catch (e) {
-      toast(isEn ? "Failed to store secret" : "保存凭据失败", { tone: "danger", detail: (e as Error).message });
+      toast(isEn ? "Failed to store secret" : "保存凭据失败", { tone: "danger", detail: translateApiError(e, t) });
     } finally {
       setSavingSecret(false);
     }
@@ -178,7 +191,7 @@ export function SecurityVaultAndAbacPanel({ mode, session, ontology }: SecurityV
       toast(isEn ? `Deleted vault://${name}` : `已删除凭据 vault://${name}`, { tone: "success" });
       await loadVault();
     } catch (e) {
-      toast(isEn ? "Delete failed" : "删除凭据失败", { tone: "danger", detail: (e as Error).message });
+      toast(isEn ? "Delete failed" : "删除凭据失败", { tone: "danger", detail: translateApiError(e, t) });
     }
   };
 
@@ -197,7 +210,7 @@ export function SecurityVaultAndAbacPanel({ mode, session, ontology }: SecurityV
       setHostsText((saved.allowedHosts || []).join("\n"));
       toast(isEn ? "Saved tenant egress policy" : "已更新租户出站域名白名单策略", { tone: "success" });
     } catch (e) {
-      toast(isEn ? "Save failed" : "保存策略失败", { tone: "danger", detail: (e as Error).message });
+      toast(isEn ? "Save failed" : "保存策略失败", { tone: "danger", detail: translateApiError(e, t) });
     } finally {
       setSavingEgress(false);
     }
@@ -209,7 +222,7 @@ export function SecurityVaultAndAbacPanel({ mode, session, ontology }: SecurityV
       const res = await checkEgressUrl(session, testUrl.trim());
       setCheckRes(res);
     } catch (e) {
-      toast(isEn ? "Check failed" : "校验失败", { tone: "danger", detail: (e as Error).message });
+      toast(isEn ? "Check failed" : "校验失败", { tone: "danger", detail: translateApiError(e, t) });
     }
   };
 
@@ -248,7 +261,7 @@ export function SecurityVaultAndAbacPanel({ mode, session, ontology }: SecurityV
       });
       setSimResult(res);
     } catch (e) {
-      setSimErr((e as Error).message);
+      setSimErr(translateApiError(e, t));
       setSimResult(null);
     } finally {
       setSimulating(false);
@@ -279,6 +292,7 @@ export function SecurityVaultAndAbacPanel({ mode, session, ontology }: SecurityV
             <Button
               variant="primary"
               icon={<Plus size={14} />}
+              disabled={vaultForbidden}
               onClick={() => {
                 setSecretForm({ name: "", value: "", scope: "WEBHOOK", description: "" });
                 setSecretModalOpen(true);
@@ -304,6 +318,8 @@ export function SecurityVaultAndAbacPanel({ mode, session, ontology }: SecurityV
               <div className="py-10 text-center">
                 <Spinner />
               </div>
+            ) : vaultForbidden ? (
+              <OwnerOnlyNotice />
             ) : secretsList.length === 0 ? (
               <div className="p-6 text-center text-[13px]" style={{ color: "var(--text-muted)" }}>
                 {isEn ? "No secrets stored yet." : "当前租户暂无托管凭据，点击右上角“新增 / 轮换凭据”添加。"}
@@ -367,7 +383,9 @@ export function SecurityVaultAndAbacPanel({ mode, session, ontology }: SecurityV
         <Card>
           <CardHeader title={isEn ? "Secret Access & Rotation Audit Log" : "凭据写入 / 轮换 / 运行时解析审计日志"} />
           <CardBody className="p-0 max-h-[260px] overflow-y-auto">
-            {secretAudit.length === 0 ? (
+            {vaultForbidden ? (
+              <OwnerOnlyNotice />
+            ) : secretAudit.length === 0 ? (
               <div className="p-5 text-center text-[12.5px]" style={{ color: "var(--text-muted)" }}>
                 {isEn ? "No audit entries recorded yet." : "暂无凭据操作审计记录。"}
               </div>

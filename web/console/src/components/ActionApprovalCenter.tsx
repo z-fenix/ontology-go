@@ -1,6 +1,6 @@
 import { CheckCircle2, Clock, RefreshCw, ShieldCheck, XCircle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { approveActionRequest, listActionApprovals, rejectActionRequest, type SessionConfig } from "../api";
+import { approveActionRequest, executeApprovedRequest, listActionApprovals, rejectActionRequest, type SessionConfig } from "../api";
 import { Badge, Button, Callout, Card, CardBody, CardHeader, EmptyState, Input, SegmentedControl, useToast, type BadgeTone } from "../design-system";
 import { getCurrentLocale } from "../i18n";
 import type { ApprovalRequest } from "../types";
@@ -66,6 +66,10 @@ export function ActionApprovalCenter({ session, onApprovalsChanged }: ActionAppr
             ? isEn
               ? "Final approval passed — Action executed & committed"
               : "终审通过 — 动作已自动复核并落盘执行"
+            : res.request.status === "APPROVED"
+            ? isEn
+              ? "Approved — runs once the requester signs in and executes it"
+              : "终审通过 — 等待发起人登录后执行"
             : isEn
               ? `Approved — advanced to stage ${res.request.currentStage + 1}`
               : `审批通过 — 已流转至第 ${res.request.currentStage + 1} 阶段`,
@@ -77,6 +81,21 @@ export function ActionApprovalCenter({ session, onApprovalsChanged }: ActionAppr
       }
       await load();
     } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExecute = async (id: string) => {
+    setBusy(true);
+    setErr("");
+    try {
+      await executeApprovedRequest(session, id);
+      toast(isEn ? "Action executed & committed" : "动作已执行", { tone: "success" });
+      await load();
+    } catch (e) {
+      await load();
       setErr((e as Error).message);
     } finally {
       setBusy(false);
@@ -186,7 +205,11 @@ export function ActionApprovalCenter({ session, onApprovalsChanged }: ActionAppr
                   {JSON.stringify(req.parameters, null, 2)}
                 </pre>
 
-                {req.errorMessage && <Callout tone="danger" className="mt-2">{req.errorMessage}</Callout>}
+                {req.errorMessage && (
+                  <Callout tone={req.status === "APPROVED" ? "warning" : "danger"} className="mt-2">
+                    {req.errorMessage}
+                  </Callout>
+                )}
 
                 {req.decisions.length > 0 && (
                   <div className="mt-2 space-y-1 text-xs text-slate-600 dark:text-slate-300">
@@ -200,6 +223,20 @@ export function ActionApprovalCenter({ session, onApprovalsChanged }: ActionAppr
                         {d.comment && <span className="text-slate-500">— {d.comment}</span>}
                       </div>
                     ))}
+                  </div>
+                )}
+
+                {req.status === "APPROVED" && requester === session.actor && (
+                  <div className="mt-3">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      icon={<CheckCircle2 size={13} />}
+                      onClick={() => void handleExecute(req.id)}
+                      disabled={busy}
+                    >
+                      {isEn ? "Execute" : "执行"}
+                    </Button>
                   </div>
                 )}
 

@@ -16,6 +16,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/anthropics/anthropic-sdk-go"
+	aopt "github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -153,7 +155,7 @@ func NewVisionExtractorFromEnv(secretProv webhook.SecretProvider) *VisionExtract
 	}
 	if model == "" {
 		if provider == "anthropic" {
-			model = "claude-3-5-sonnet-latest"
+			model = "claude-sonnet-5-5"
 		} else {
 			model = "gpt-4o-mini"
 		}
@@ -165,7 +167,7 @@ func NewVisionExtractorFromEnv(secretProv webhook.SecretProvider) *VisionExtract
 		APIKeyRef:  apiKey,
 		Model:      model,
 		SecretProv: secretProv,
-		HTTP:       &http.Client{Timeout: 60 * time.Second},
+		HTTP:       &http.Client{Timeout: visionTimeout},
 	}
 }
 
@@ -265,13 +267,24 @@ func (v *VisionExtractor) extractLive(
 	if mimeType == "" {
 		mimeType = inferContentType(doc.FileExt)
 	}
-	sendImage := IsImageExt(doc.FileExt) && len(rawBytes) > 0
+	var file *visionFile
+	if mustBeSeen(doc, chunks) {
+		// Documents from before files were kept yield their extracted text instead.
+		if len(rawBytes) == 0 || isPDF(doc) && !bytes.Contains(rawBytes[:min(len(rawBytes), 1024)], []byte("%PDF-")) {
+			return nil, apperr.New(http.StatusUnprocessableEntity, "DOCUMENT_CONTENT_MISSING",
+				"document %s has pages without text and its file is not stored, so there is nothing to show the vision model; upload it again", doc.ID)
+		}
+		file = &visionFile{name: doc.Filename, mimeType: mimeType, data: base64.StdEncoding.EncodeToString(rawBytes)}
+		if isPDF(doc) {
+			file.mimeType = "application/pdf"
+		}
+	}
 
 	var rawReply string
 	if strings.ToLower(v.Provider) == "anthropic" {
-		rawReply, err = v.callAnthropicVision(ctx, apiKey, model, prompt, mimeType, rawBytes, sendImage)
+		rawReply, err = v.callAnthropicVision(ctx, apiKey, model, prompt, file)
 	} else {
-		rawReply, err = v.callOpenAIVision(ctx, apiKey, model, prompt, mimeType, rawBytes, sendImage)
+		rawReply, err = v.callOpenAIVision(ctx, apiKey, model, prompt, file)
 	}
 	if err != nil {
 		return nil, apperr.New(http.StatusBadGateway, "VISION_LLM_FAILED", "vision extraction call failed: %v", err)
@@ -306,22 +319,61 @@ func (v *VisionExtractor) extractLive(
 	}, nil
 }
 
-func (v *VisionExtractor) callOpenAIVision(
-	ctx context.Context,
-	apiKey, model, prompt, mimeType string,
-	rawBytes []byte,
-	sendImage bool,
-) (string, error) {
+// visionTimeout bounds one extraction call; reading a long scan takes minutes.
+const visionTimeout = 5 * time.Minute
+
+// visionFile is a document the model has to look at, with its content in base64.
+type visionFile struct{ name, mimeType, data string }
+
+func (f *visionFile) dataURI() string { return "data:" + f.mimeType + ";base64," + f.data }
+
+func (f *visionFile) isPDF() bool { return f.mimeType == "application/pdf" }
+
+func isPDF(doc *Document) bool { return strings.EqualFold(doc.FileExt, ".pdf") }
+
+// mustBeSeen reports whether the text of doc is not all there is to it: an image,
+// or a PDF with pages no text could be read from, such as a scan.
+func mustBeSeen(doc *Document, chunks []ChunkRecord) bool {
+	if IsImageExt(doc.FileExt) {
+		return true
+	}
+	if !isPDF(doc) {
+		return false
+	}
+	if doc.Metadata["needsVisionOCR"] == true {
+		return true
+	}
+	withText := map[int]bool{}
+	for _, c := range chunks {
+		withText[c.PageNumber] = true
+	}
+	return len(withText) < doc.PageCount
+}
+
+const visionSystemPrompt = "You are a strict enterprise ontology document extraction engine. Return ONLY valid JSON matching the requested schema with field-level citations."
+
+func (v *VisionExtractor) httpClient() *http.Client {
+	if v.HTTP != nil {
+		return v.HTTP
+	}
+	return &http.Client{Timeout: visionTimeout}
+}
+
+func (v *VisionExtractor) callOpenAIVision(ctx context.Context, apiKey, model, prompt string, file *visionFile) (string, error) {
 	contentParts := []map[string]any{
 		{"type": "text", "text": prompt},
 	}
-	if sendImage {
-		dataURI := fmt.Sprintf("data:%s;base64,%s", mimeType, base64.StdEncoding.EncodeToString(rawBytes))
+	switch {
+	case file == nil:
+	case file.isPDF():
 		contentParts = append(contentParts, map[string]any{
-			"type": "image_url",
-			"image_url": map[string]any{
-				"url": dataURI,
-			},
+			"type": "file",
+			"file": map[string]any{"filename": file.name, "file_data": file.dataURI()},
+		})
+	default:
+		contentParts = append(contentParts, map[string]any{
+			"type":      "image_url",
+			"image_url": map[string]any{"url": file.dataURI()},
 		})
 	}
 	payload := map[string]any{
@@ -329,7 +381,7 @@ func (v *VisionExtractor) callOpenAIVision(
 		"temperature":     0,
 		"response_format": map[string]any{"type": "json_object"},
 		"messages": []map[string]any{
-			{"role": "system", "content": "You are a strict enterprise ontology document extraction engine. Return ONLY valid JSON matching the requested schema with field-level citations."},
+			{"role": "system", "content": visionSystemPrompt},
 			{"role": "user", "content": contentParts},
 		},
 	}
@@ -349,11 +401,7 @@ func (v *VisionExtractor) callOpenAIVision(
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+apiKey)
 
-	client := v.HTTP
-	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
-	}
-	resp, err := client.Do(httpReq)
+	resp, err := v.httpClient().Do(httpReq)
 	if err != nil {
 		return "", err
 	}
@@ -378,78 +426,38 @@ func (v *VisionExtractor) callOpenAIVision(
 	return out.Choices[0].Message.Content, nil
 }
 
-func (v *VisionExtractor) callAnthropicVision(
-	ctx context.Context,
-	apiKey, model, prompt, mimeType string,
-	rawBytes []byte,
-	sendImage bool,
-) (string, error) {
-	contentParts := []map[string]any{}
-	if sendImage {
-		contentParts = append(contentParts, map[string]any{
-			"type": "image",
-			"source": map[string]any{
-				"type":       "base64",
-				"media_type": mimeType,
-				"data":       base64.StdEncoding.EncodeToString(rawBytes),
-			},
-		})
-	}
-	contentParts = append(contentParts, map[string]any{
-		"type": "text",
-		"text": prompt,
-	})
-	payload := map[string]any{
-		"model":       model,
-		"max_tokens":  2048,
-		"temperature": 0,
-		"system":      "You are a strict enterprise ontology document extraction engine. Return ONLY valid JSON matching the requested schema with field-level citations.",
-		"messages": []map[string]any{
-			{"role": "user", "content": contentParts},
-		},
-	}
-	body, _ := json.Marshal(payload)
-	endpoint := v.BaseURL
-	if !strings.HasSuffix(endpoint, "/messages") {
-		if strings.HasSuffix(endpoint, "/v1") {
-			endpoint += "/messages"
-		} else {
-			endpoint += "/v1/messages"
-		}
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("x-api-key", apiKey)
-	httpReq.Header.Set("anthropic-version", "2023-06-01")
+func (v *VisionExtractor) callAnthropicVision(ctx context.Context, apiKey, model, prompt string, file *visionFile) (string, error) {
+	base := strings.TrimRight(v.BaseURL, "/")
+	base = strings.TrimSuffix(strings.TrimSuffix(base, "/messages"), "/v1")
+	client := anthropic.NewClient(aopt.WithAPIKey(apiKey), aopt.WithBaseURL(base), aopt.WithHTTPClient(v.httpClient()))
 
-	client := v.HTTP
-	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
+	var content []anthropic.ContentBlockParamUnion
+	switch {
+	case file == nil:
+	case file.isPDF():
+		content = append(content, anthropic.NewDocumentBlock(anthropic.Base64PDFSourceParam{Data: file.data}))
+	default:
+		content = append(content, anthropic.NewImageBlockBase64(file.mimeType, file.data))
 	}
-	resp, err := client.Do(httpReq)
+	content = append(content, anthropic.NewTextBlock(prompt))
+	msg, err := client.Messages.New(ctx, anthropic.MessageNewParams{
+		Model:     model,
+		MaxTokens: 16000,
+		System:    []anthropic.TextBlockParam{{Text: visionSystemPrompt}},
+		Messages:  []anthropic.MessageParam{anthropic.NewUserMessage(content...)},
+	})
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if resp.StatusCode >= 300 {
-		return "", fmt.Errorf("anthropic vision HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	switch msg.StopReason {
+	case anthropic.StopReasonRefusal:
+		return "", fmt.Errorf("model %s declined the document (category %q)", model, msg.StopDetails.Category)
+	case anthropic.StopReasonMaxTokens:
+		return "", fmt.Errorf("the answer of %s was cut off at %d tokens", model, msg.Usage.OutputTokens)
 	}
-	var out struct {
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-	}
-	if err := json.Unmarshal(respBody, &out); err != nil {
-		return "", err
-	}
-	for _, block := range out.Content {
-		if block.Type == "text" && strings.TrimSpace(block.Text) != "" {
-			return block.Text, nil
+	for _, block := range msg.Content {
+		if t, ok := block.AsAny().(anthropic.TextBlock); ok && strings.TrimSpace(t.Text) != "" {
+			return t.Text, nil
 		}
 	}
 	return "", errors.New("anthropic vision returned no text block")

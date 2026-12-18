@@ -63,7 +63,7 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
   }, [ontology]);
 
   const [selectedFn, setSelectedFn] = useState("");
-  const [providerMode, setProviderMode] = useState<"live" | "replay">("replay");
+  const [providerMode, setProviderMode] = useState<"live" | "replay">("live");
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
   const [refOptions, setRefOptions] = useState<Record<string, Array<{ pk: string; label: string }>>>({});
   const [logicBusy, setLogicBusy] = useState(false);
@@ -169,14 +169,14 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
     }
   }, [session, expandedRunId]);
 
-  const handleRunSuite = async (suite: EvalSuite) => {
+  const handleRunSuite = async (suite: EvalSuite, mode: "live" | "replay") => {
     setEvalBusy(true);
     setEvalErr("");
     try {
       const run = await runEvalSuiteApi(session, {
         suiteId: suite.id,
         suiteName: suite.name,
-        providerMode: "replay",
+        providerMode: mode,
       });
       setRuns((prev) => [run, ...prev]);
       setExpandedRunId(run.id);
@@ -328,8 +328,8 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
                         value={providerMode}
                         onChange={(v) => setProviderMode(v as "live" | "replay")}
                         options={[
-                          { value: "replay", label: isEn ? "Replay (Fixture)" : "Replay (确定性回放)" },
                           { value: "live", label: isEn ? "Live (Real LLM)" : "Live (真实模型)" },
+                          { value: "replay", label: isEn ? "Replay (Fixture)" : "Replay (确定性回放)" },
                         ]}
                       />
                     </div>
@@ -405,8 +405,8 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
                     title={isEn ? "Ready to execute" : "准备就绪"}
                     description={
                       isEn
-                        ? "Choose Replay for deterministic fixture verification or Live to test strict 503 enforcement when no LLM key is set."
-                        : "选择 Replay 进行确定性回放验证，或切换 Live 验证未配置模型 Key 时的严格 503 拦截。"
+                        ? "Live calls the configured model. Replay returns the fixtures stored with the function and calls no model."
+                        : "Live 调用已配置的模型；Replay 只返回函数自带的固定样例，不调用模型。"
                     }
                   />
                 ) : (
@@ -513,15 +513,20 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
                         {suite.promptVersion && <Badge tone="neutral" mono>{suite.promptVersion}</Badge>}
                       </div>
                     </div>
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      icon={<Play size={12} />}
-                      loading={evalBusy}
-                      onClick={() => void handleRunSuite(suite)}
-                    >
-                      {isEn ? "Run Regression Suite (Replay)" : "立即运行回归评测 (Replay)"}
-                    </Button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        icon={<Play size={12} />}
+                        loading={evalBusy}
+                        onClick={() => void handleRunSuite(suite, "live")}
+                      >
+                        {isEn ? "Evaluate the Model" : "用真实模型评测"}
+                      </Button>
+                      <Button size="sm" loading={evalBusy} onClick={() => void handleRunSuite(suite, "replay")}>
+                        {isEn ? "Replay Fixtures" : "回放固定样例"}
+                      </Button>
+                    </div>
                   </div>
                 ))}
               </div>

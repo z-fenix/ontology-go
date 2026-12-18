@@ -275,7 +275,7 @@ export function AgentWorkflowBuilder({ ontology, session }: AgentWorkflowBuilder
   const [activeDef, setActiveDef] = useState<AgentWorkflowDef>(() => buildApprovalWorkflowTemplate(ontology, isEn));
   const [activeRun, setActiveRun] = useState<AgentWorkflowRun | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string>("approve_lead");
-  const [providerMode, setProviderMode] = useState<"live" | "replay">("replay");
+  const [providerMode, setProviderMode] = useState<"live" | "replay">("live");
   const [inputsJson, setInputsJson] = useState<string>(() => JSON.stringify({ workOrder: "WO-20261201-0001", priority: 1 }, null, 2));
   const [approvalComment, setApprovalComment] = useState<string>("");
   const [loading, setLoading] = useState(false);

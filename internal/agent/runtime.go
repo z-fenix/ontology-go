@@ -3,14 +3,18 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/mcp"
 	"github.com/acme/ontology/internal/media"
@@ -56,6 +60,9 @@ type Runtime struct {
 	ExternalMCP    *ExternalMCPManager
 	Workspace      *DevWorkspace
 	Config         RuntimeConfig
+
+	// RequesterTokens obtains the owner's credentials for an approved request when the kept ones have expired.
+	RequesterTokens *auth.RequesterTokens
 
 	mu      sync.Mutex
 	paused  map[string]Caller // see keepCaller
@@ -285,6 +292,14 @@ func (rt *Runtime) SendMessage(ctx context.Context, caller Caller, sessionID, te
 		prov, model := rt.Providers.Select(providerOverride, modelOverride)
 		sess.ProviderName = prov.Name()
 		sess.ModelName = model
+	}
+
+	waiting, err := rt.waitingApprovals(ctx, sess.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	for _, app := range waiting { // approved while the owner's credentials had expired
+		rt.recordOutcome(ctx, sess, app, rt.carryOut(ctx, sess, app, caller))
 	}
 
 	userMsg := &Message{
@@ -868,20 +883,17 @@ func (rt *Runtime) runWriteToolWithGates(ctx context.Context, ont *spec.Compiled
 					diffDetail), true
 			}
 			// If validation/permission failed (422/403), return the real governance error to the model immediately rather than pausing!
-			if be, ok := serr.(*mcp.BackendError); ok && (be.Status == http.StatusUnprocessableEntity || be.Status == http.StatusBadRequest) {
+			if be, ok := serr.(*mcp.BackendError); ok && (be.Status == http.StatusUnprocessableEntity || be.Status == http.StatusBadRequest || be.Status == http.StatusForbidden) {
 				rt.recordDoneToolCall(ctx, sess.SessionID, turnID, call, "SCENARIO_STAGED", serr.Error(), true, time.Since(start))
 				return ContentBlock{Type: "tool_result", ToolUseID: call.ToolUseID, ToolName: call.ToolName, ToolOutput: serr.Error(), IsError: true}, false
 			}
 		}
 
-		// Fallback to direct ACTION_EXECUTION approval (e.g. when requester lacks direct write permission and needs cross-role reviewer approval!)
+		// Without a scenario the approval covers the action itself.
 		reqRole := "approvers"
-		if at := ont.ActionTypes[td.ActionName]; at != nil && at.Permission != nil && at.Permission.Relation == "can_review" {
-			reqRole = "approvers"
-		}
 		return rt.pauseForApproval(ctx, sess, turnID, caller, call, ApprovalActionExecution,
 			fmt.Sprintf("审批执行受控动作：%s", td.ActionName),
-			fmt.Sprintf("Agent 提请执行 `%s`（参数：%s），需授权审批人确认后以审批人身份提交至 Action Service。", td.ActionName, string(mustJSON(call.ToolInput))),
+			fmt.Sprintf("Agent 提请执行 `%s`（参数：%s），需授权审批人确认后以申请人身份提交至 Action Service。", td.ActionName, string(mustJSON(call.ToolInput))),
 			reqRole,
 			map[string]any{"toolName": td.Name, "actionName": td.ActionName, "parameters": call.ToolInput},
 			map[string]any{"actionName": td.ActionName, "parameters": call.ToolInput}), true
@@ -928,9 +940,9 @@ func (rt *Runtime) pauseForApproval(ctx context.Context, sess *Session, turnID s
 	return ContentBlock{}
 }
 
-// DecideApproval approves or rejects a pending approval, executes the staged action/scenario/edit under
-// the decider's exact credentials, feeds the tool_result back into the session, and resumes the loop as the
-// session owner. See authorizeDecision for who may decide.
+// DecideApproval approves or rejects a pending approval. What was approved is carried out as the session's owner,
+// who asked for it, never with the rights of the decider; then the session continues as its owner. See
+// authorizeDecision for who may decide.
 func (rt *Runtime) DecideApproval(ctx context.Context, decider Caller, approvalID string, approve bool, note string, asyncResume bool) (*Approval, map[string]any, error) {
 	app, err := rt.Store.GetApproval(ctx, approvalID)
 	if err != nil {
@@ -956,101 +968,202 @@ func (rt *Runtime) DecideApproval(ctx context.Context, decider Caller, approvalI
 		return nil, nil, err
 	}
 	owner := rt.takeCaller(sess.SessionID, decider, Caller{ID: sess.ActorID, OrgID: tenant.OrgFrom(ctx), Groups: sess.ActorGroups, Markings: sess.Markings})
+	if !approve {
+		out := outcome{failed: true, payload: map[string]any{
+			"approvalId": app.ApprovalID, "approvalStatus": "REJECTED",
+			"decidedBy": decider.ID, "message": fmt.Sprintf("审批人 %s 已拒绝此操作：%s", decider.ID, note),
+		}}
+		rt.recordOutcome(ctx, sess, updated, out)
+		rt.resume(ctx, sess, owner, asyncResume)
+		return updated, out.payload, nil
+	}
 
+	owner, err = rt.withCredentials(ctx, updated, owner, decider)
+	switch {
+	case errors.Is(err, auth.ErrRequesterRefused):
+		out := outcome{failed: true, payload: map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "FAILED", "error": err.Error()}}
+		rt.recordOutcome(ctx, sess, updated, out)
+		sess.Status = SessionFailed
+		_ = rt.Store.UpdateSession(ctx, sess)
+		return updated, out.payload, nil
+	case err != nil:
+		slog.InfoContext(ctx, "approved request waits for the session's owner", "approvalId", app.ApprovalID, "reason", err)
+		payload := map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "WAITING_FOR_REQUESTER", "decidedBy": decider.ID,
+			"message": fmt.Sprintf("已批准，尚未执行：%s 的登录已失效，待其回到会话后以其身份执行。", sess.ActorID)}
+		rt.emit(ctx, sess.SessionID, "approval.resolved", map[string]any{
+			"approvalId": app.ApprovalID, "status": updated.Status, "decidedBy": decider.ID, "note": note, "result": payload,
+		})
+		return updated, payload, nil
+	}
+	out := rt.carryOut(ctx, sess, updated, owner)
+	rt.recordOutcome(ctx, sess, updated, out)
+	rt.resume(ctx, sess, owner, asyncResume)
+	return updated, out.payload, nil
+}
+
+// ExecuteApproval carries out an approved request that waits for the session's owner, who calls it.
+func (rt *Runtime) ExecuteApproval(ctx context.Context, caller Caller, approvalID string, asyncResume bool) (*Approval, map[string]any, error) {
+	app, err := rt.Store.GetApproval(ctx, approvalID)
+	if err != nil {
+		return nil, nil, err
+	}
+	sess, err := rt.Store.GetSession(ctx, app.SessionID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := rt.ownSession(caller, sess); err != nil {
+		return nil, nil, err
+	}
+	waiting, err := rt.waitingApprovals(ctx, sess.SessionID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !slices.ContainsFunc(waiting, func(a *Approval) bool { return a.ApprovalID == approvalID }) {
+		return nil, nil, fmt.Errorf("approval %s is not waiting to be carried out", approvalID)
+	}
+	out := rt.carryOut(ctx, sess, app, caller)
+	rt.recordOutcome(ctx, sess, app, out)
+	rt.resume(ctx, sess, caller, asyncResume)
+	return app, out.payload, nil
+}
+
+// waitingApprovals lists the approved requests of a session that have not been carried out yet.
+func (rt *Runtime) waitingApprovals(ctx context.Context, sessionID string) ([]*Approval, error) {
+	approved, err := rt.Store.ListApprovals(ctx, ApprovalFilter{SessionID: sessionID, Status: ApprovalApproved, Limit: 100})
+	if err != nil || len(approved) == 0 {
+		return nil, err
+	}
+	calls, err := rt.Store.ListToolCalls(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	pending := map[string]bool{}
+	for _, c := range calls {
+		pending[c.CallID] = c.Status == "PENDING"
+	}
+	return slices.DeleteFunc(approved, func(a *Approval) bool { return !pending[a.CallID] }), nil
+}
+
+// withCredentials returns owner with credentials that are still good: those of the decider if that is the owner,
+// those the session was paused with, or a token issued for the approved request.
+func (rt *Runtime) withCredentials(ctx context.Context, app *Approval, owner, decider Caller) (Caller, error) {
+	if owner.ID == decider.ID || auth.Outlives(owner.RawAuthHeader, time.Minute) {
+		return owner, nil
+	}
+	header, err := rt.RequesterTokens.Header(ctx, auth.ApprovalOfAgent, app.ApprovalID)
+	if err != nil {
+		return owner, err
+	}
+	if header != "" {
+		owner.RawAuthHeader = header
+	}
+	return owner, nil
+}
+
+// outcome is what came of an approval.
+type outcome struct {
+	payload map[string]any
+	text    string // the tool result; the payload when empty
+	failed  bool
+}
+
+// carryOut does what was approved as requester.
+func (rt *Runtime) carryOut(ctx context.Context, sess *Session, app *Approval, requester Caller) outcome {
 	var resultText string
 	var execPayload map[string]any
 	isErr := false
-	decisionTag := "DENIED"
 	toolName := strArg(app.Payload, "toolName")
+	backend := rt.backendFor(sess.Ontology)
+	hdrs := requester.Headers("")
 
-	if !approve {
-		isErr = true
-		execPayload = map[string]any{
-			"approvalId": app.ApprovalID, "approvalStatus": "REJECTED",
-			"decidedBy": decider.ID, "message": fmt.Sprintf("审批人 %s 已拒绝此操作：%s", decider.ID, note),
+	switch app.Kind {
+	case ApprovalScenarioPromote:
+		sid := strArg(app.Payload, "scenarioId")
+		_, _ = backend.ProposeScenario(ctx, hdrs, sid)
+		commitOut, cerr := backend.CommitScenario(ctx, hdrs, sid)
+		if cerr != nil {
+			isErr = true
+			execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "FAILED", "error": cerr.Error()}
+		} else {
+			sess.ActiveScenarioID = ""
+			_ = rt.Store.UpdateSession(ctx, sess)
+			if id := openedApproval(commitOut); id != "" {
+				execPayload = awaitingActionApproval(app, id, fmt.Sprintf("CoW Scenario %s", sid))
+				resultText = string(mustJSON(execPayload))
+				break
+			}
+			execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "COMMITTED", "scenarioId": sid, "decidedBy": app.DecidedBy, "result": commitOut, "message": fmt.Sprintf("CoW Scenario %s 已由 %s 审批并原子合并至生产基线。", sid, app.DecidedBy)}
 		}
 		resultText = string(mustJSON(execPayload))
-	} else {
-		decisionTag = "APPROVED"
-		backend := rt.backendFor(sess.Ontology)
-		hdrs := decider.Headers("")
 
-		switch app.Kind {
-		case ApprovalScenarioPromote:
-			sid := strArg(app.Payload, "scenarioId")
-			_, _ = backend.ProposeScenario(ctx, hdrs, sid)
-			commitOut, cerr := backend.CommitScenario(ctx, hdrs, sid)
-			if cerr != nil {
-				isErr = true
-				execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "FAILED", "error": cerr.Error()}
-			} else {
-				sess.ActiveScenarioID = ""
-				_ = rt.Store.UpdateSession(ctx, sess)
-				if id := openedApproval(commitOut); id != "" {
-					execPayload = awaitingActionApproval(app, id, fmt.Sprintf("CoW Scenario %s", sid))
-					resultText = string(mustJSON(execPayload))
-					break
-				}
-				execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "COMMITTED", "scenarioId": sid, "decidedBy": decider.ID, "result": commitOut, "message": fmt.Sprintf("CoW Scenario %s 已由 %s 审批并原子合并至生产基线。", sid, decider.ID)}
-			}
-			resultText = string(mustJSON(execPayload))
-
-		case ApprovalActionExecution:
-			if strings.HasPrefix(toolName, "mcp__") && rt.ExternalMCP != nil {
-				args, _ := app.Payload["arguments"].(map[string]any)
-				txt, errFlag := rt.ExternalMCP.Call(ctx, toolName, args)
-				isErr = errFlag
-				resultText = txt
-				execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "EXECUTED", "output": txt}
-			} else {
-				actName := strArg(app.Payload, "actionName")
-				params, _ := app.Payload["parameters"].(map[string]any)
-				applyOut, aerr := backend.Apply(ctx, hdrs, actName, params, "apr-"+app.ApprovalID)
-				if aerr != nil {
-					isErr = true
-					execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "FAILED", "error": aerr.Error()}
-				} else if id := openedApproval(applyOut); id != "" {
-					execPayload = awaitingActionApproval(app, id, fmt.Sprintf("受控动作 %s", actName))
-				} else {
-					execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "COMMITTED", "actionName": actName, "decidedBy": decider.ID, "result": applyOut, "message": fmt.Sprintf("受控动作 %s 已由 %s 审批并成功提交。", actName, decider.ID)}
-				}
-				resultText = string(mustJSON(execPayload))
-			}
-
-		case ApprovalDevFileEdit:
+	case ApprovalActionExecution:
+		if strings.HasPrefix(toolName, "mcp__") && rt.ExternalMCP != nil {
 			args, _ := app.Payload["arguments"].(map[string]any)
-			var diff string
-			var werr error
-			if toolName == "fs_edit" {
-				diff, werr = rt.Workspace.ApplyEdit(sess.SessionID, strArg(args, "path"), strArg(args, "old_string"), strArg(args, "new_string"))
-			} else {
-				diff, werr = rt.Workspace.WriteFile(strArg(args, "path"), strArg(args, "content"))
-			}
-			if werr != nil {
+			txt, errFlag := rt.ExternalMCP.Call(ctx, toolName, args)
+			isErr = errFlag
+			resultText = txt
+			execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "EXECUTED", "output": txt}
+		} else {
+			actName := strArg(app.Payload, "actionName")
+			params, _ := app.Payload["parameters"].(map[string]any)
+			applyOut, aerr := backend.Apply(ctx, hdrs, actName, params, "apr-"+app.ApprovalID)
+			if aerr != nil {
 				isErr = true
-				execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "FAILED", "error": werr.Error()}
+				execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "FAILED", "error": aerr.Error()}
+			} else if id := openedApproval(applyOut); id != "" {
+				execPayload = awaitingActionApproval(app, id, fmt.Sprintf("受控动作 %s", actName))
 			} else {
-				execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "APPLIED", "unifiedDiff": diff, "message": "文件修改已审批落盘"}
-			}
-			resultText = string(mustJSON(execPayload))
-
-		case ApprovalDevBash:
-			args, _ := app.Payload["arguments"].(map[string]any)
-			out, code, berr := rt.Workspace.ExecBash(ctx, strArg(args, "command"), 60*time.Second)
-			isErr = code != 0 || berr != nil
-			execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "EXECUTED", "exitCode": code, "output": out}
-			if berr != nil {
-				execPayload["error"] = berr.Error()
+				execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "COMMITTED", "actionName": actName, "decidedBy": app.DecidedBy, "result": applyOut, "message": fmt.Sprintf("受控动作 %s 已由 %s 审批并成功提交。", actName, app.DecidedBy)}
 			}
 			resultText = string(mustJSON(execPayload))
 		}
-	}
 
+	case ApprovalDevFileEdit:
+		args, _ := app.Payload["arguments"].(map[string]any)
+		var diff string
+		var werr error
+		if toolName == "fs_edit" {
+			diff, werr = rt.Workspace.ApplyEdit(sess.SessionID, strArg(args, "path"), strArg(args, "old_string"), strArg(args, "new_string"))
+		} else {
+			diff, werr = rt.Workspace.WriteFile(strArg(args, "path"), strArg(args, "content"))
+		}
+		if werr != nil {
+			isErr = true
+			execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "FAILED", "error": werr.Error()}
+		} else {
+			execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "APPLIED", "unifiedDiff": diff, "message": "文件修改已审批落盘"}
+		}
+		resultText = string(mustJSON(execPayload))
+
+	case ApprovalDevBash:
+		args, _ := app.Payload["arguments"].(map[string]any)
+		out, code, berr := rt.Workspace.ExecBash(ctx, strArg(args, "command"), 60*time.Second)
+		isErr = code != 0 || berr != nil
+		execPayload = map[string]any{"approvalId": app.ApprovalID, "approvalStatus": "EXECUTED", "exitCode": code, "output": out}
+		if berr != nil {
+			execPayload["error"] = berr.Error()
+		}
+		resultText = string(mustJSON(execPayload))
+	}
+	return outcome{payload: execPayload, text: resultText, failed: isErr}
+}
+
+// recordOutcome answers the tool call the session waits for.
+func (rt *Runtime) recordOutcome(ctx context.Context, sess *Session, app *Approval, out outcome) {
+	if out.text == "" {
+		out.text = string(mustJSON(out.payload))
+	}
+	approved := app.Status == ApprovalApproved
+	decision := "DENIED"
+	if approved {
+		decision = "APPROVED"
+	}
+	toolName := strArg(app.Payload, "toolName")
 	_ = rt.Store.SaveToolCall(ctx, &ToolCallRecord{
 		CallID: app.CallID, SessionID: sess.SessionID, TurnID: app.TurnID,
 		ToolName: toolName, Arguments: app.Payload,
-		Decision: decisionTag, Status: statusFromErr(isErr, approve),
-		ResultSummary: truncateStr(resultText, 240),
+		Decision: decision, Status: statusFromErr(out.failed, approved),
+		ResultSummary: truncateStr(out.text, 240),
 	})
 	_ = rt.Store.AppendMessage(ctx, &Message{
 		SessionID: sess.SessionID,
@@ -1058,26 +1171,27 @@ func (rt *Runtime) DecideApproval(ctx context.Context, decider Caller, approvalI
 		Role:      "tool",
 		Content: []ContentBlock{{
 			Type: "tool_result", ToolUseID: app.CallID, ToolName: toolName,
-			ToolOutput: resultText, IsError: isErr,
+			ToolOutput: out.text, IsError: out.failed,
 		}},
 	})
 	rt.emit(ctx, sess.SessionID, "approval.resolved", map[string]any{
-		"approvalId": app.ApprovalID, "status": updated.Status, "decidedBy": decider.ID,
-		"note": note, "result": execPayload,
+		"approvalId": app.ApprovalID, "status": app.Status, "decidedBy": app.DecidedBy,
+		"note": app.DecisionNote, "result": out.payload,
 	})
+}
 
-	// Resume the agent loop to generate the post-approval summary!
-	if asyncResume {
-		orgID := tenant.OrgFrom(ctx)
-		go func() {
-			rctx, cancel := context.WithTimeout(tenant.WithOrg(context.Background(), orgID), 2*time.Minute)
-			defer cancel()
-			_ = rt.runLoop(rctx, sess, owner)
-		}()
-	} else {
+// resume continues the session after an approval, so that the model can report on it.
+func (rt *Runtime) resume(ctx context.Context, sess *Session, owner Caller, async bool) {
+	if !async {
 		_ = rt.runLoop(ctx, sess, owner)
+		return
 	}
-	return updated, execPayload, nil
+	orgID := tenant.OrgFrom(ctx)
+	go func() {
+		rctx, cancel := context.WithTimeout(tenant.WithOrg(context.Background(), orgID), 2*time.Minute)
+		defer cancel()
+		_ = rt.runLoop(rctx, sess, owner)
+	}()
 }
 
 // awaitingActionApproval reports that the action type has approval stages of its own, so nothing is written yet.

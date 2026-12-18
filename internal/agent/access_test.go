@@ -2,11 +2,15 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/tenant"
@@ -246,7 +250,7 @@ func TestSharedAgentAssetsAreEditedByTheirCreator(t *testing.T) {
 	bob, mallory, root := someone("bob"), someone("mallory"), someone("root", "sys_admin")
 	const workflow = `{"ontology":"mro","apiName":"triage","nodes":[{"id":"s","kind":"START","label":"Start"}],"edges":[]}`
 	const suite = `{"ontology":"mro","name":"triage","targetKind":"AIP_LOGIC","targetName":"triageWorkOrder","cases":[]}`
-	const memory = `{"ontology":"mro","title":"t","content":"c"}`
+	const memory = `{"ontology":"mro","title":"t","content":"c","embeddingMode":"deterministic"}`
 
 	_, wf := call(bob, "POST", "/workflows", workflow)
 	wfID, _ := wf["id"].(string)
@@ -365,5 +369,111 @@ func TestTokensLimitedToAnOntologyStayInsideIt(t *testing.T) {
 	allowed = []string{"supply_chain", "enterprise_agent"}
 	if status, out := call("GET", "/approvals", ""); status != http.StatusBadRequest || out["errorCode"] != "ONTOLOGY_REQUIRED" {
 		t.Errorf("list without choosing one of two ontologies: %d %v", status, out)
+	}
+}
+
+// requesterSession pauses a session of bob on an action that sue approves. The backend records with whose
+// credentials the action is called.
+func requesterSession(t *testing.T, tokens *auth.RequesterTokens, ownerAuth string) (*Runtime, *[]string, func() map[string]any) {
+	t.Helper()
+	var applied []string
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/apply") {
+			applied = append(applied, r.Header.Get("X-Actor")+" "+r.Header.Get("Authorization"))
+		}
+		_, _ = w.Write([]byte(`{"status":"COMMITTED"}`))
+	}))
+	t.Cleanup(backend.Close)
+	rt, _ := agentAPI(t, RuntimeConfig{ActionURL: backend.URL, QueryURL: backend.URL, HTTPClient: backend.Client()})
+	rt.RequesterTokens = tokens
+	pendingApproval(t, rt, "x", "bob", "approvers")
+	if err := rt.Store.SaveToolCall(t.Context(), &ToolCallRecord{SessionID: "ags-x", ToolName: "action_x", Status: "PENDING"}); err != nil {
+		t.Fatal(err)
+	}
+	owner := someone("bob")
+	owner.RawAuthHeader = ownerAuth
+	rt.keepCaller("ags-x", owner)
+	return rt, &applied, func() map[string]any {
+		t.Helper()
+		approver := someone("sue", "approvers")
+		approver.RawAuthHeader = "Bearer sue-token"
+		_, out, err := rt.DecideApproval(t.Context(), approver, "apr-x", true, "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+}
+
+func jwtExpiring(at time.Time) string {
+	payload := base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"exp":%d}`, at.Unix()))
+	return "Bearer h." + payload + ".s"
+}
+
+func TestApprovedActionsRunAsTheirRequester(t *testing.T) {
+	iam := func(status int, body string) *auth.RequesterTokens {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}))
+		t.Cleanup(srv.Close)
+		return &auth.RequesterTokens{IAMURL: srv.URL, ServiceToken: "service", HTTP: srv.Client()}
+	}
+	live, expired := jwtExpiring(time.Now().Add(time.Hour)), jwtExpiring(time.Now().Add(-time.Minute))
+
+	for name, tc := range map[string]struct {
+		tokens      *auth.RequesterTokens
+		kept        string
+		want        []string
+		wantOutcome string
+	}{
+		"kept credentials still good": {iam(500, `{}`), live, []string{"bob " + live}, "COMMITTED"},
+		"expired, issued by IAM":      {iam(200, `{"access_token":"fresh"}`), expired, []string{"bob Bearer fresh"}, "COMMITTED"},
+		"account disabled":            {iam(403, `{"message":"disabled"}`), expired, nil, "FAILED"},
+		"IAM down":                    {iam(502, `{}`), expired, nil, "WAITING_FOR_REQUESTER"},
+		"other identity provider":     {&auth.RequesterTokens{}, expired, nil, "WAITING_FOR_REQUESTER"},
+		"development, no credentials": {&auth.RequesterTokens{Unverified: true}, "", []string{"bob "}, "COMMITTED"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, applied, approve := requesterSession(t, tc.tokens, tc.kept)
+			if out := approve(); out["approvalStatus"] != tc.wantOutcome {
+				t.Errorf("outcome = %v, want %s", out, tc.wantOutcome)
+			}
+			if !slices.Equal(*applied, tc.want) {
+				t.Errorf("action applied by %q, want %q", *applied, tc.want)
+			}
+		})
+	}
+}
+
+func TestWaitingApprovalsRunWhenTheRequesterReturns(t *testing.T) {
+	back := someone("bob")
+	back.RawAuthHeader = "Bearer bob-again"
+	for name, returns := range map[string]func(rt *Runtime) error{
+		"executes the approval": func(rt *Runtime) error {
+			_, _, err := rt.ExecuteApproval(t.Context(), back, "apr-x", false)
+			return err
+		},
+		"continues the session": func(rt *Runtime) error {
+			_, err := rt.SendMessage(t.Context(), back, "ags-x", "go on", "", "", "", false)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt, applied, approve := requesterSession(t, &auth.RequesterTokens{}, "")
+			approve()
+			if _, _, err := rt.ExecuteApproval(t.Context(), someone("sue", "approvers"), "apr-x", false); err == nil {
+				t.Error("the approver carried out the request")
+			}
+			if err := returns(rt); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := rt.ExecuteApproval(t.Context(), back, "apr-x", false); err == nil {
+				t.Error("the request was carried out twice")
+			}
+			if want := []string{"bob Bearer bob-again"}; !slices.Equal(*applied, want) {
+				t.Errorf("action applied by %q, want %q", *applied, want)
+			}
+		})
 	}
 }

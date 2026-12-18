@@ -195,6 +195,8 @@ services:
       ONTO_IAM_ISSUER: http://127.0.0.1:${ONTO_IAM_PORT:-8087}
       ONTO_IAM_MASTER_KEY: ${ONTO_IAM_MASTER_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
       ONTO_IAM_SERVICE_TOKEN: *iam-service-token
+      # The web containers reach IAM from Docker's default address range; they forward the address of the browser.
+      ONTO_IAM_TRUSTED_PROXIES: ${ONTO_IAM_TRUSTED_PROXIES:-172.16.0.0/12}
       # Development only: publicly known demo accounts that anyone can use without a password.
       ONTO_IAM_DEMO_LOGIN: "true"
       ONTO_IAM_SEED_DEFAULTS: "true"
@@ -445,6 +447,11 @@ services:
       ONTO_OPENAI_API_KEY: ${ONTO_OPENAI_API_KEY:-}
       ONTO_OPENAI_BASE_URL: ${ONTO_OPENAI_BASE_URL:-}
       ONTO_OPENAI_MODEL: ${ONTO_OPENAI_MODEL:-}
+      ONTO_EMBEDDING_URL: ${ONTO_EMBEDDING_URL:-}
+      ONTO_EMBEDDING_API_KEY: ${ONTO_EMBEDDING_API_KEY:-}
+      ONTO_EMBEDDING_MODEL: ${ONTO_EMBEDDING_MODEL:-}
+      ONTO_EMBEDDING_DIM: "${ONTO_EMBEDDING_DIM:-1024}"
+      ONTO_EMBEDDING_MODE: ${ONTO_EMBEDDING_MODE:-live}
     ports: ["${ONTO_AGENT_PORT:-8086}:8086"]
     volumes:
       - bootstrap:/bootstrap:ro
