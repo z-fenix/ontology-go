@@ -98,6 +98,14 @@
                 "type": "string",
                 "minLength": 1
               }
+            },
+            "editRelations": {
+              "type": "object",
+              "description": "Object type -> OpenFGA relation the caller needs on objects the function edits or links without them being parameters. Types with an authz block that are missing here cannot be touched (AT014).",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
             }
           }
         },

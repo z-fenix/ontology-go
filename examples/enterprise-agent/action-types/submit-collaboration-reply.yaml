@@ -13,6 +13,7 @@ actionType:
   function:
     runtime: enterprise_fn
     ref: submitCollaborationReply
+    editRelations: {QuestionItem: can_reply}
   permission:
     relation: can_respond
     on: "{{collab}}"

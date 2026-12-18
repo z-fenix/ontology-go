@@ -563,7 +563,7 @@ func (e *Engine) commitScenario(ctx context.Context, ontology, scenarioID string
 		}, nil
 	}
 
-	before, err := e.checkEdits(ctx, activeOnt, edits, baselineObjs, actor)
+	before, err := e.checkEdits(ctx, activeOnt, nil, edits, baselineObjs, actor)
 	if err != nil {
 		return nil, err
 	}

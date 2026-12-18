@@ -10,6 +10,7 @@ actionType:
   function:
     runtime: enterprise_fn
     ref: upsertReconciliationItems
+    editRelations: {ReconciliationItem: viewer}
   permission:
     relation: viewer
     on: "{{task}}"

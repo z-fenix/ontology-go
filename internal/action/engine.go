@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -398,7 +399,7 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 	}
 
 	// 9. post-edit validation
-	before, err := e.checkEdits(ctx, ont, edits, objs, req.Actor)
+	before, err := e.checkEdits(ctx, ont, at, edits, objs, req.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -581,25 +582,54 @@ func (e *Engine) buildEdits(ctx context.Context, ont *spec.CompiledOntology, at 
 	return edits, nil
 }
 
-// checkEdits enforces types, constraints, target visibility, and required properties on the post-edit
-// state, and returns the pre-edit property snapshot of each modified/deleted object.
-func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, edits []objstore.Edit,
+// mayEdit checks one object that at's function edits or links without it being a parameter: the caller must see it
+// and hold the relation the action type declares for its type. Types without an authz block are not restricted.
+func (e *Engine) mayEdit(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, ref objstore.ObjectRef, actor Actor) error {
+	ot := ont.ObjectTypes[ref.Type]
+	if ot == nil || ot.Authz == nil {
+		return nil
+	}
+	relation := ""
+	if at != nil && at.Function != nil {
+		relation = at.Function.EditRelations[ref.Type]
+	}
+	if relation == "" {
+		return apperr.New(http.StatusForbidden, "PERMISSION_DENIED",
+			"the function may not edit %s objects that are not parameters: declare function.editRelations.%s", ref.Type, ref.Type)
+	}
+	for _, rel := range slices.Compact([]string{"viewer", relation}) {
+		ok, err := e.allowed(ctx, actor, rel, ot.Authz.FGAType+":"+ref.PK)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return apperr.New(http.StatusForbidden, "PERMISSION_DENIED", "not allowed to edit %s/%s", ref.Type, ref.PK)
+		}
+	}
+	return nil
+}
+
+// checkEdits enforces types, constraints, edit permissions, and required properties on the post-edit state, and
+// returns the pre-edit property snapshot of each modified/deleted object. known holds the objects whose access was
+// already checked: the parameters of at, or every object of a scenario being committed (at is nil).
+func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, edits []objstore.Edit,
 	known map[objstore.ObjectRef]*objstore.Object, actor Actor) (map[objstore.ObjectRef]map[string]any, error) {
 
 	fail := func(format string, args ...any) error {
 		return apperr.New(http.StatusUnprocessableEntity, "EDIT_VALIDATION_FAILED", format, args...)
 	}
 	touched := map[objstore.ObjectRef]bool{}
-	var missing []objstore.ObjectRef
+	var missing []objstore.ObjectRef // existing objects first touched by a function
 	for _, ed := range edits {
-		touched[ed.Ref] = true
+		refs := []objstore.ObjectRef{ed.Ref}
 		if ed.Op == objstore.OpLink || ed.Op == objstore.OpUpdateLink || ed.Op == objstore.OpUnlink {
-			touched[ed.Target] = true
+			refs = append(refs, ed.Target)
 		}
-		if ed.Op == objstore.OpModify || ed.Op == objstore.OpDelete {
-			if _, ok := known[ed.Ref]; !ok {
-				missing = append(missing, ed.Ref)
+		for _, ref := range refs {
+			if _, ok := known[ref]; !ok && !touched[ref] && ed.Op != objstore.OpCreate {
+				missing = append(missing, ref)
 			}
+			touched[ref] = true
 		}
 	}
 	if len(touched) > MaxEditedObjects {
@@ -610,17 +640,10 @@ func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, edi
 	for k, v := range known {
 		current[k] = v
 	}
-	if len(missing) > 0 { // objects first touched by a function — enforce caller authorization
+	if len(missing) > 0 {
 		for _, ref := range missing {
-			if ot := ont.ObjectTypes[ref.Type]; ot != nil && ot.Authz != nil && actor.ID != "" {
-				ok, aerr := e.allowed(ctx, actor, "viewer", ot.Authz.FGAType+":"+ref.PK)
-				if aerr != nil {
-					return nil, aerr
-				}
-				if !ok {
-					return nil, apperr.New(http.StatusForbidden, "PERMISSION_DENIED",
-						"not allowed to edit %s/%s", ref.Type, ref.PK)
-				}
+			if err := e.mayEdit(ctx, ont, at, ref, actor); err != nil {
+				return nil, err
 			}
 		}
 		loaded, err := e.loader(ctx).GetMany(ctx, ont, missing)

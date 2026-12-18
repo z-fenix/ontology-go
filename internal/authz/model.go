@@ -139,6 +139,14 @@ func CheckModel(ont *spec.CompiledOntology, m *Model) []Problem {
 	}
 	for _, name := range sortedKeys(ont.ActionTypes) {
 		at := ont.ActionTypes[name]
+		if at.Function != nil {
+			for _, typ := range sortedKeys(at.Function.EditRelations) {
+				ot, rel := ont.ObjectTypes[typ], at.Function.EditRelations[typ]
+				if ot != nil && ot.Authz != nil && !hasRel(ot.Authz.FGAType, rel) {
+					add("actionTypes."+name+".function.editRelations."+typ, "relation %q is not defined on type %q", rel, ot.Authz.FGAType)
+				}
+			}
+		}
 		if at.Permission == nil {
 			continue
 		}

@@ -49,7 +49,7 @@ func TestCheckModelFindsMismatches(t *testing.T) {
 	m, _ := loadRepoModel(t)
 	ont := exampleOnt(t)
 	// Problems, in order: relation missing, wrong user type, computed relation not writable,
-	// target without a fixed type, fgaType missing, action permission relation missing.
+	// target without a fixed type, fgaType missing, function edit and action permission relations missing.
 	ont.ObjectTypes["Aircraft"].Authz.Tuples = append(ont.ObjectTypes["Aircraft"].Authz.Tuples,
 		spec.AuthzTuple{Relation: "owner", Target: "user:{{tailNumber}}"},
 		spec.AuthzTuple{Relation: "base", Target: "user:{{baseAirport}}"},
@@ -57,9 +57,10 @@ func TestCheckModelFindsMismatches(t *testing.T) {
 		spec.AuthzTuple{Relation: "base", Target: "{{baseAirport}}"})
 	ont.ObjectTypes["Part"].Authz = &spec.ObjectAuthz{FGAType: "part"}
 	ont.ActionTypes["groundAircraft"].Permission.Relation = "can_fly"
+	ont.ActionTypes["groundAircraft"].Function.EditRelations = map[string]string{"WorkOrder": "can_rush"}
 	got := CheckModel(ont, m)
 	want := []string{`"owner" is not defined`, `does not accept "user"`, `cannot be written directly`,
-		`must start with a fixed type`, `type "part" is not defined`, `"can_fly" is not defined`}
+		`must start with a fixed type`, `type "part" is not defined`, `"can_rush" is not defined`, `"can_fly" is not defined`}
 	joined := ""
 	for _, p := range got {
 		joined += p.String() + "\n"

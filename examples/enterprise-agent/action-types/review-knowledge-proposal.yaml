@@ -13,6 +13,7 @@ actionType:
   function:
     runtime: enterprise_fn
     ref: reviewKnowledgeProposal
+    editRelations: {KnowledgeEntry: can_view_source}
   ai:
     exposeToAgents: false
     requireHumanConfirmation: true

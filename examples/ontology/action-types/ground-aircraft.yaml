@@ -22,7 +22,7 @@ actionType:
       i18n:
         zh-CN: { displayName: 停场原因 }
         en-US: { displayName: Grounding Reason }
-  function: { runtime: mro_fn, ref: groundAircraft }
+  function: { runtime: mro_fn, ref: groundAircraft, editRelations: {WorkOrder: can_update} }
   permission:
     relation: can_ground
     on: "{{aircraft}}"
