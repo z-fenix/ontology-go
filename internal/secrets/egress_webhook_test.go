@@ -16,6 +16,9 @@ import (
 type fixedSecret string
 
 func (s fixedSecret) Secret(context.Context, string) (string, error) { return string(s), nil }
+func (s fixedSecret) OrganizationSecret(context.Context, string) (string, error) {
+	return string(s), nil
+}
 
 func TestWebhookStaysWithinTheEgressPolicy(t *testing.T) {
 	hits := map[string]int{}

@@ -47,6 +47,9 @@ var ErrNotFound = errors.New("secret not found")
 // but ONTO_SECRETS_MASTER_KEY is unset.
 var ErrMasterKeyNotConfigured = errors.New("ONTO_SECRETS_MASTER_KEY is not configured")
 
+// ErrNotOrganizationSecret is returned for a reference that does not name a secret an organization can store.
+var ErrNotOrganizationSecret = errors.New("it does not name a secret of the organization (vault://<name>)")
+
 // ParseMasterKey decodes a 32-byte AES-256 key from 64-character hex or base64 encoding.
 func ParseMasterKey(raw string) ([]byte, error) {
 	s := strings.TrimSpace(raw)
@@ -517,6 +520,20 @@ func (p *Provider) Secret(ctx context.Context, ref string) (string, error) {
 		env = webhook.EnvSecrets{}
 	}
 	return env.Secret(ctx, ref)
+}
+
+// OrganizationSecret implements webhook.OrganizationSecrets: it resolves a vault:// reference to a secret that the
+// active tenant has stored itself. Unlike Secret it uses nothing that belongs to the deployment, neither the
+// environment nor an external Vault.
+func (p *Provider) OrganizationSecret(ctx context.Context, ref string) (string, error) {
+	name, ok := strings.CutPrefix(strings.TrimSpace(ref), "vault://")
+	if !ok {
+		return "", ErrNotOrganizationSecret
+	}
+	if p == nil {
+		return "", ErrMasterKeyNotConfigured
+	}
+	return p.BuiltIn.Resolve(ctx, name, "system", p.Consumer)
 }
 
 // ResolveValue resolves raw if it starts with vault:// or env://; otherwise returns raw unchanged.

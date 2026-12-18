@@ -3,11 +3,15 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
+	"github.com/acme/ontology/internal/webhook/webhooktest"
 )
 
 func server(status int, capture func(r *http.Request, body map[string]any)) *httptest.Server {
@@ -88,5 +92,68 @@ func TestWildcardAllowlist(t *testing.T) {
 	x := NewExecutor(nil, []string{"*.internal"})
 	if !x.hostAllowed("mro.internal") || x.hostAllowed("internal.evil.com") {
 		t.Error("wildcard matching is wrong")
+	}
+}
+
+// Whoever writes an ontology chooses both the host and the reference, so an organization must not be able to send the
+// deployment's secrets to a host of its own.
+func TestOrganizationsSendTheirOwnCredentialsOnly(t *testing.T) {
+	var requests []string
+	var header http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.URL.Path)
+		if r.URL.Path == "/token" {
+			id, secret, _ := r.BasicAuth()
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"access_token":"token-of-%s-%s","token_type":"Bearer","expires_in":3600}`, id, secret)
+			return
+		}
+		header = r.Header
+	}))
+	defer srv.Close()
+	client := func(owner string) string {
+		return `{"clientId":"` + owner + `","clientSecret":"s","tokenUrl":"` + srv.URL + `/token"}`
+	}
+	x := NewExecutor(webhooktest.Secrets{
+		Deployment: map[string]string{"env://ERP": "deployment:pw", "vault://erp": "external:pw", "env://CLIENT": client("deployment"), "vault://client": client("external")},
+		Organizations: map[string]map[string]string{"acme": {"vault://own": "acme:pw", "vault://own-client": client("acme")},
+			"other": {"vault://others": "other:pw"}},
+	}, []string{"127.0.0.1"})
+	call := func(org, kind, ref string) error {
+		requests, header = nil, nil
+		_, err := x.Do(tenant.WithOrg(context.Background(), org), Request{URL: srv.URL + "/hook", Body: map[string]any{"id": "1"}, Auth: spec.WebhookAuth{Type: kind, SecretRef: ref}}, "")
+		return err
+	}
+	for _, kind := range []string{"bearer", "basic", "hmac_sha256", "oauth2_client_credentials"} {
+		refs, own := []string{"env://ERP", "vault://erp", "vault://others"}, "vault://own"
+		if kind == "oauth2_client_credentials" {
+			refs, own = []string{"env://CLIENT", "vault://client"}, "vault://own-client"
+		}
+		for _, ref := range refs[:2] {
+			if err := call("default", kind, ref); err != nil {
+				t.Errorf("default organization, %s with %s: %v", kind, ref, err)
+			}
+		}
+		for _, ref := range refs {
+			if err := call("acme", kind, ref); err == nil || !IsPermanent(err) || !strings.Contains(err.Error(), ref) || len(requests) != 0 {
+				t.Errorf("acme, %s with %s: %v after requests to %v; want a permanent error that names the reference", kind, ref, err, requests)
+			}
+		}
+		if err := call("acme", kind, own); err != nil || len(header) == 0 {
+			t.Errorf("acme, %s with its own secret: %v", kind, err)
+		}
+		if auth := header.Get("Authorization"); kind != "hmac_sha256" && !map[string]bool{"Bearer acme:pw": true, "Basic YWNtZTpwdw==": true, "Bearer token-of-acme-s": true}[auth] {
+			t.Errorf("acme, %s: Authorization = %q", kind, auth)
+		}
+	}
+	if err := call("acme", "none", ""); err != nil {
+		t.Errorf("acme, no credentials: %v", err)
+	}
+
+	// EnvSecrets knows the deployment's secrets only.
+	t.Setenv("ERP", "deployment:pw")
+	x.Secrets = EnvSecrets{}
+	if err := call("acme", "bearer", "env://ERP"); err == nil || len(requests) != 0 {
+		t.Errorf("provider without secrets of organizations: %v, requests to %v", err, requests)
 	}
 }

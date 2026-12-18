@@ -3,6 +3,8 @@ package workflow
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
+	"github.com/acme/ontology/internal/webhook/webhooktest"
 )
 
 const rid = "ri.action-run.test"
@@ -129,7 +132,7 @@ func plan(withCompensate bool) *action.Plan {
 			Request: &webhook.Request{URL: "https://audit.internal/log"}}}}
 }
 
-func run(t *testing.T, store *memStore, hooks *fakeHooks) action.WritebackOutcome {
+func run(t *testing.T, store *memStore, hooks WebhookCaller) action.WritebackOutcome {
 	t.Helper()
 	var s testsuite.WorkflowTestSuite
 	s.SetContextPropagators(ContextPropagators())
@@ -223,5 +226,33 @@ func TestErrorCodeExtraction(t *testing.T) {
 	}
 	if c := errorCode(errors.New("plain"), ErrCommitFailed); c != ErrCommitFailed {
 		t.Errorf("code = %s", c)
+	}
+}
+
+func TestWritebackUsesTheCredentialsOfTheOrganization(t *testing.T) {
+	var sent []string
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { sent = append(sent, r.Header.Get("Authorization")) }))
+	defer srv.Close()
+	hooks := webhook.NewExecutor(webhooktest.Secrets{Deployment: map[string]string{"env://MRO": "deployment"},
+		Organizations: map[string]map[string]string{"acme": {"vault://mro": "acme"}}}, []string{"127.0.0.1"})
+	for ref, want := range map[string]struct {
+		status string
+		sent   int
+	}{"env://MRO": {action.StatusFailed, 0}, "vault://mro": {action.StatusCommitted, 2}} {
+		sent = nil
+		p := plan(false)
+		for i := range p.Effects {
+			p.Effects[i].Request.URL, p.Effects[i].Request.Auth = srv.URL, spec.WebhookAuth{Type: "bearer", SecretRef: ref}
+		}
+		store := &memStore{plan: p}
+		run(t, store, hooks)
+		if store.status != want.status || len(sent) != want.sent {
+			t.Errorf("%s: run %s, sent %q; want %+v", ref, store.status, sent, want)
+		}
+		for _, auth := range sent {
+			if auth != "Bearer acme" {
+				t.Errorf("%s: sent %q", ref, auth)
+			}
+		}
 	}
 }

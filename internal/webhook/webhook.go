@@ -216,6 +216,23 @@ func truncate(s string, n int) string {
 	return s[:n] + "…(truncated)"
 }
 
+// credential resolves the secret of a webhook. The author of an ontology chooses both the reference and the host, so
+// an organization other than the default one gets only what it has stored itself, never a secret of the deployment.
+func (x *Executor) credential(ctx context.Context, ref string) (string, error) {
+	if tenant.OrgFrom(ctx) == tenant.DefaultOrgID {
+		return x.Secrets.Secret(ctx, ref)
+	}
+	own, ok := x.Secrets.(OrganizationSecrets)
+	if !ok {
+		return "", fmt.Errorf("secretRef %s cannot be used: the secrets of organizations are not available to this service", ref)
+	}
+	secret, err := own.OrganizationSecret(ctx, ref)
+	if err != nil {
+		return "", fmt.Errorf("secretRef %s cannot be used: %w", ref, err)
+	}
+	return secret, nil
+}
+
 // authorize adds credentials. Secrets never appear in Response or in recorded requests.
 func (x *Executor) authorize(ctx context.Context, r *http.Request, a spec.WebhookAuth, rawBody []byte) error {
 	if a.Type == "" || a.Type == "none" {
@@ -224,7 +241,7 @@ func (x *Executor) authorize(ctx context.Context, r *http.Request, a spec.Webhoo
 	if x.Secrets == nil {
 		return fmt.Errorf("no secret provider configured")
 	}
-	secret, err := x.Secrets.Secret(ctx, a.SecretRef)
+	secret, err := x.credential(ctx, a.SecretRef)
 	if err != nil {
 		return err
 	}
