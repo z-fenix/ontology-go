@@ -164,6 +164,11 @@ func (h *Handler) listWritebackStatus(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	if !h.isOwner(r) { // the target's error text can quote a rejected row, like the dead-letter list
+		for i := range sinks {
+			sinks[i].LastError = ""
+		}
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"sinks": sinks})
 }
 

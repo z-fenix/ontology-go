@@ -121,7 +121,7 @@ func (h *Handler) handleLinkMyIdentity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cb := h.issuerFor(r) + "/auth/federation/" + url.PathEscape(idp.ID) + "/callback"
-	target, err := h.Svc.federationStart(r.Context(), idp.ID, cb, fedState{ReturnTo: "/account", LinkUserID: user.ID, LinkSession: browserSessionID(r)})
+	target, err := h.Svc.federationStart(r.Context(), idp.ID, cb, FederationState{ReturnTo: "/account", LinkUserID: user.ID, LinkSession: SHA256Hex(browserSessionID(r))})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "FEDERATION_ERROR", err.Error())
 		return

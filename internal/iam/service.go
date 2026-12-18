@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"sort"
 	"strings"
 	"sync"
@@ -30,24 +31,15 @@ type Service struct {
 	// ServiceToken authenticates platform services on the policy endpoints. Empty keeps them closed.
 	ServiceToken string
 	DemoEnabled  bool // deployment switch for demo quick-login; the organization must enable it too
+	// Approvals finds the approved requests IssueForApproval issues tokens for. Nil issues none.
+	Approvals ApprovedRequests
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For names the client. Empty: none.
+	TrustedProxies []netip.Prefix
 
 	keyMu      sync.RWMutex
 	activeKey  *SigningKey
 	activeSign crypto.Signer
 	verifier   *auth.Verifier
-
-	fedMu     sync.Mutex
-	fedStates map[string]fedState
-}
-
-type fedState struct {
-	ProviderID string
-	ReturnTo   string
-	ExpiresAt  time.Time
-	// LinkUserID and LinkSession are set when a signed-in user links the external identity to their account
-	// instead of signing in with it. Only the browser session that started the link may finish it.
-	LinkUserID  string
-	LinkSession string
 }
 
 // NewService constructs a Service and ensures at least one ACTIVE signing key exists.
@@ -79,7 +71,9 @@ func NewService(ctx context.Context, store Store, box *SecretBox, fga *FGABridge
 		Issuer:     issuer,
 		Audiences:  audiences,
 		HTTP:       &http.Client{Timeout: 10 * time.Second},
-		fedStates:  map[string]fedState{},
+	}
+	if pg, ok := store.(*PGStore); ok && pg != nil && pg.Pool != nil {
+		s.Approvals = pgApprovedRequests{pg.Pool}
 	}
 	if err := s.EnsureSigningKey(ctx, "RS256"); err != nil {
 		return nil, err
@@ -509,6 +503,7 @@ type IssueOptions struct {
 	Nonce          string
 	ActSub         string // RFC 8693 delegation: acting agent/service sub
 	ImpersonatorID string
+	TTL            time.Duration // lifetime of the access token when shorter than the configured one
 	IssueRefresh   bool
 	FamilyID       string
 	IPAddr         string
@@ -545,6 +540,9 @@ func (s *Service) IssueTokens(ctx context.Context, res *ResolvedIdentity, opts I
 				refreshTTL = a.RefreshTokenTTLS
 			}
 		}
+	}
+	if ttl := int(opts.TTL.Seconds()); ttl > 0 && ttl < accessTTL {
+		accessTTL = ttl
 	}
 	auds := opts.Audiences
 	if len(auds) == 0 {
@@ -721,17 +719,7 @@ func (s *Service) VerifyToken(ctx context.Context, rawToken string) (map[string]
 		return claims, res, nil
 	}
 
-	// Verify JWT against our own stored ACTIVE & VERIFY_ONLY keys without HTTP loopback.
-	keys, err := s.Store.ListSigningKeys(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	v := &auth.Verifier{
-		Issuer:    s.Issuer,
-		Audiences: s.Audiences,
-		Keys:      localKeySource{keys: keys, box: s.Box},
-	}
-	c, err := v.Verify(ctx, rawToken)
+	c, err := s.verifyJWT(ctx, rawToken, s.Audiences)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -786,6 +774,19 @@ func (s *Service) VerifyToken(ctx context.Context, rawToken string) (map[string]
 		return nil, nil, err
 	}
 	return map[string]any(c), res, nil
+}
+
+// errSigningKeysUnavailable means a token could not be checked, which says nothing about the token.
+var errSigningKeysUnavailable = errors.New("signing keys unavailable")
+
+// verifyJWT verifies a token against our own stored ACTIVE & VERIFY_ONLY keys without HTTP loopback.
+func (s *Service) verifyJWT(ctx context.Context, token string, audiences []string) (auth.Claims, error) {
+	keys, err := s.Store.ListSigningKeys(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errSigningKeysUnavailable, err)
+	}
+	v := &auth.Verifier{Issuer: s.Issuer, Audiences: audiences, Keys: localKeySource{keys: keys, box: s.Box}}
+	return v.Verify(ctx, token)
 }
 
 // RuntimePolicy builds the live clearance and revocation snapshot consumed by platform services.
@@ -1254,7 +1255,7 @@ func (s *Service) SeedDefaults(ctx context.Context, demoPassword string) error {
 			ClientType:     "PUBLIC",
 			RedirectURIs:   []string{"http://127.0.0.1:5174/auth/callback", "http://localhost:5174/auth/callback", "http://127.0.0.1:5174/"},
 			PostLogoutURIs: []string{"http://127.0.0.1:5174/", "http://localhost:5174/"},
-			GrantTypes:     []string{"authorization_code", "refresh_token"},
+			GrantTypes:     []string{GrantAuthorizationCode, GrantRefreshToken},
 			AllowedScopes:  []string{"openid", "profile", "email", "groups", "offline_access", "ontology:read", "ontology:write", "iam:admin"},
 			HomepageURL:    "http://127.0.0.1:5174/",
 			RequirePKCE:    true,
@@ -1269,7 +1270,7 @@ func (s *Service) SeedDefaults(ctx context.Context, demoPassword string) error {
 			ClientType:        "PUBLIC",
 			RedirectURIs:      []string{"http://127.0.0.1:5176/auth/callback", "http://localhost:5176/auth/callback", "http://127.0.0.1:5176/"},
 			PostLogoutURIs:    []string{"http://127.0.0.1:5176/", "http://localhost:5176/"},
-			GrantTypes:        []string{"authorization_code", "refresh_token"},
+			GrantTypes:        []string{GrantAuthorizationCode, GrantRefreshToken},
 			AllowedScopes:     []string{"openid", "profile", "email", "groups", "offline_access", "ontology:read", "ontology:write"},
 			AllowedOntologies: []string{"enterprise_agent"},
 			HomepageURL:       "http://127.0.0.1:5176/",
@@ -1285,7 +1286,7 @@ func (s *Service) SeedDefaults(ctx context.Context, demoPassword string) error {
 			ClientType:        "PUBLIC",
 			RedirectURIs:      []string{"http://127.0.0.1:5175/auth/callback", "http://localhost:5175/auth/callback", "http://127.0.0.1:5175/"},
 			PostLogoutURIs:    []string{"http://127.0.0.1:5175/", "http://localhost:5175/"},
-			GrantTypes:        []string{"authorization_code", "refresh_token"},
+			GrantTypes:        []string{GrantAuthorizationCode, GrantRefreshToken},
 			AllowedScopes:     []string{"openid", "profile", "email", "groups", "offline_access", "ontology:read", "ontology:write"},
 			AllowedOntologies: []string{"supply_chain"},
 			HomepageURL:       "http://127.0.0.1:5175/",
@@ -1301,7 +1302,7 @@ func (s *Service) SeedDefaults(ctx context.Context, demoPassword string) error {
 			ClientType:        "PUBLIC",
 			RedirectURIs:      []string{"http://127.0.0.1:5173/auth/callback", "http://localhost:5173/auth/callback", "http://127.0.0.1:5173/"},
 			PostLogoutURIs:    []string{"http://127.0.0.1:5173/", "http://localhost:5173/"},
-			GrantTypes:        []string{"authorization_code", "refresh_token"},
+			GrantTypes:        []string{GrantAuthorizationCode, GrantRefreshToken},
 			AllowedScopes:     []string{"openid", "profile", "email", "groups", "offline_access", "ontology:read", "ontology:write"},
 			AllowedOntologies: []string{"mro"},
 			HomepageURL:       "http://127.0.0.1:5173/",
@@ -1316,7 +1317,7 @@ func (s *Service) SeedDefaults(ctx context.Context, demoPassword string) error {
 			Description:   "支持 RFC 8628 Device Flow 浏览器授权登录与 PAT 的命令行工具客户端",
 			ClientType:    "PUBLIC",
 			RedirectURIs:  []string{},
-			GrantTypes:    []string{"urn:ietf:params:oauth:grant-type:device_code", "refresh_token", "password"},
+			GrantTypes:    []string{GrantDeviceCode, GrantRefreshToken, GrantPassword},
 			AllowedScopes: []string{"openid", "profile", "email", "groups", "offline_access", "ontology:read", "ontology:write", "iam:admin"},
 			RequirePKCE:   false,
 			Enabled:       true,
@@ -1329,7 +1330,7 @@ func (s *Service) SeedDefaults(ctx context.Context, demoPassword string) error {
 			Description:       "用于 MCP Server 与 AI Agent 执行 RFC 8693 Token Exchange 签发 act.sub 委托令牌",
 			ClientType:        "AGENT",
 			ClientSecretHash:  mcpSecretHash,
-			GrantTypes:        []string{"client_credentials", "urn:ietf:params:oauth:grant-type:token-exchange"},
+			GrantTypes:        []string{GrantClientCredentials, GrantTokenExchange},
 			AllowedScopes:     []string{"ontology:read", "ontology:write", "mcp:read", "mcp:write", "agent:execute"},
 			AllowedOntologies: []string{"mro", "supply_chain", "enterprise_agent"},
 			RequirePKCE:       false,

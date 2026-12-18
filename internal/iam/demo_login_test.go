@@ -29,6 +29,11 @@ func callAPI(t *testing.T, method, url, bearer, body string, cookies ...*http.Co
 	for _, c := range cookies {
 		req.AddCookie(c)
 	}
+	return doAPI(t, req)
+}
+
+func doAPI(t *testing.T, req *http.Request) apiReply {
+	t.Helper()
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {

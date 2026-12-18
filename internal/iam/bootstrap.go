@@ -139,14 +139,14 @@ func (s *Service) ensureBootstrapClients(ctx context.Context, consoleURL string)
 		{
 			ClientID: "ontology-console", OrgID: platformOrgID, Name: "ontology-console", DisplayName: "Ontology Console",
 			ClientType: "PUBLIC", RedirectURIs: redirects, PostLogoutURIs: logouts, HomepageURL: consoleURL,
-			GrantTypes:    []string{"authorization_code", "refresh_token"},
+			GrantTypes:    []string{GrantAuthorizationCode, GrantRefreshToken},
 			AllowedScopes: []string{"openid", "profile", "email", "groups", "offline_access", "ontology:read", "ontology:write", "iam:admin"},
 			RequirePKCE:   true, Enabled: true,
 		},
 		{
 			ClientID: "ontology-cli", OrgID: platformOrgID, Name: "ontology-cli", DisplayName: "ontoctl & onto-agent CLI",
 			ClientType: "PUBLIC", RedirectURIs: []string{}, PostLogoutURIs: []string{},
-			GrantTypes:    []string{"urn:ietf:params:oauth:grant-type:device_code", "refresh_token"},
+			GrantTypes:    []string{GrantDeviceCode, GrantRefreshToken},
 			AllowedScopes: []string{"openid", "profile", "email", "groups", "offline_access", "ontology:read", "ontology:write", "iam:admin"},
 			Enabled:       true,
 		},

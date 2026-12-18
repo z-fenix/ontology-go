@@ -116,11 +116,18 @@ func (h *Handler) authenticate(next http.Handler) http.Handler {
 	})
 }
 
+// isOwner reports whether the caller belongs to a group that administers the ontologies.
+func (h *Handler) isOwner(r *http.Request) bool {
+	return auth.HasAnyGroup(principalFrom(r), h.ownerGroups)
+}
+
+// requireOwner guards routes that change shared state, and routes that return source rows, rejected
+// records or secret metadata without applying the caller's object permissions.
 func (h *Handler) requireOwner(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !auth.HasAnyGroup(principalFrom(r), h.ownerGroups) {
+		if !h.isOwner(r) {
 			httpx.WriteError(w, r, apperr.New(http.StatusForbidden, "PERMISSION_DENIED",
-				"publishing or activating versions requires membership in one of %v", h.ownerGroups))
+				"this operation requires membership in one of %v", h.ownerGroups))
 			return
 		}
 		next(w, r)
@@ -143,8 +150,8 @@ func (h *Handler) Routes() http.Handler {
 	})
 	r.Route("/api/v1/secrets", func(r chi.Router) {
 		r.Use(h.authenticate)
-		r.Get("/", h.listSecrets)
-		r.Get("/audit", h.listSecretAudit)
+		r.Get("/", h.requireOwner(h.listSecrets))
+		r.Get("/audit", h.requireOwner(h.listSecretAudit))
 		r.Put("/{name}", h.requireOwner(h.putSecret))
 		r.Delete("/{name}", h.requireOwner(h.deleteSecret))
 	})
@@ -157,12 +164,12 @@ func (h *Handler) Routes() http.Handler {
 	r.Route("/api/v1/projects", func(r chi.Router) {
 		r.Use(h.authenticate)
 		r.Get("/", h.listProjects)
-		r.Post("/", h.upsertProject)
+		r.Post("/", h.requireOwner(h.upsertProject))
 		r.Get("/{projectId}", h.getProject)
 		r.Delete("/{projectId}", h.requireOwner(h.deleteProject))
 		r.Get("/{projectId}/resources", h.listProjectResources)
-		r.Post("/{projectId}/resources", h.mountProjectResource)
-		r.Delete("/{projectId}/resources/{resourceRowId}", h.unmountProjectResource)
+		r.Post("/{projectId}/resources", h.requireOwner(h.mountProjectResource))
+		r.Delete("/{projectId}/resources/{resourceRowId}", h.requireOwner(h.unmountProjectResource))
 	})
 	r.Route("/api/v1/ontologies/{ont}", func(r chi.Router) {
 		r.Use(h.authenticate)
@@ -189,30 +196,30 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/migrations", h.listMigrations)
 		r.Get("/ops/status", h.getOpsStatus)
 		r.Get("/health", h.getHealth)
-		r.Post("/health/run", h.runHealthChecks)
-		r.Post("/health/alerts/{id}/ack", h.ackHealthAlert)
-		r.Post("/health/alerts/{id}/resolve", h.resolveHealthAlert)
+		r.Post("/health/run", h.requireOwner(h.runHealthChecks))
+		r.Post("/health/alerts/{id}/ack", h.requireOwner(h.ackHealthAlert))
+		r.Post("/health/alerts/{id}/resolve", h.requireOwner(h.resolveHealthAlert))
 		r.Get("/pipelines", h.listPipelineDefs)
 		r.Post("/pipelines", h.requireOwner(h.upsertPipelineDef))
 		r.Get("/pipelines/runs", h.listPipelineRuns)
-		r.Post("/pipelines/drift-check", h.runPipelineDriftCheck)
-		r.Get("/pipelines/quarantine", h.listPipelineQuarantine)
+		r.Post("/pipelines/drift-check", h.requireOwner(h.runPipelineDriftCheck))
+		r.Get("/pipelines/quarantine", h.requireOwner(h.listPipelineQuarantine))
 		r.Post("/pipelines/quarantine/{rowId}/replay", h.requireOwner(h.replayPipelineQuarantine))
 		r.Post("/pipelines/quarantine/{rowId}/discard", h.requireOwner(h.discardPipelineQuarantine))
 		r.Get("/pipelines/{id}", h.getPipelineDef)
 		r.Delete("/pipelines/{id}", h.requireOwner(h.deletePipelineDef))
-		r.Post("/pipelines/{id}/preview", h.previewPipelineDAG)
+		r.Post("/pipelines/{id}/preview", h.requireOwner(h.previewPipelineDAG))
 		r.Post("/pipelines/{id}/run", h.requireOwner(h.runPipelineDAG))
 		r.Get("/pipelines/{id}/runs", h.listPipelineDAGRuns)
 		r.Get("/writeback/status", h.listWritebackStatus)
 		r.Post("/writeback/run", h.requireOwner(h.runWritebackFlush))
 		r.Post("/writeback/sinks/{sink}/backfill", h.requireOwner(h.backfillWritebackSink))
-		r.Get("/writeback/dlq", h.listWritebackDLQ)
+		r.Get("/writeback/dlq", h.requireOwner(h.listWritebackDLQ))
 		r.Post("/writeback/dlq/{id}/replay", h.requireOwner(h.replayWritebackDLQ))
 		r.Post("/writeback/dlq/{id}/discard", h.requireOwner(h.discardWritebackDLQ))
 		r.Get("/automations/runs", h.listAutomationRuns)
-		r.Post("/automations/{name}/dry-run", h.dryRunAutomation)
-		r.Get("/automations/dlq", h.listAutomationDLQ)
+		r.Post("/automations/{name}/dry-run", h.requireOwner(h.dryRunAutomation))
+		r.Get("/automations/dlq", h.requireOwner(h.listAutomationDLQ))
 		r.Post("/automations/dlq/{id}/replay", h.requireOwner(h.replayAutomationDLQ))
 		r.Post("/automations/dlq/{id}/discard", h.requireOwner(h.discardAutomationDLQ))
 		r.Post("/branches", h.requireOwner(h.createBranch))

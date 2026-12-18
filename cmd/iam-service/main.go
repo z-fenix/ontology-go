@@ -99,6 +99,10 @@ func main() {
 		os.Exit(1)
 	}
 	svc.DemoEnabled = *demoLogin
+	if svc.TrustedProxies, err = iam.ParseTrustedProxies(os.Getenv("ONTO_IAM_TRUSTED_PROXIES")); err != nil {
+		slog.Error("ONTO_IAM_TRUSTED_PROXIES", "err", err)
+		os.Exit(1)
+	}
 	svc.ServiceToken = strings.TrimSpace(os.Getenv("ONTO_IAM_SERVICE_TOKEN"))
 	if n := len(svc.ServiceToken); n == 0 {
 		slog.Error("ONTO_IAM_SERVICE_TOKEN is not set: platform services cannot read revocations and clearances and will refuse to start")

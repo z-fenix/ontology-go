@@ -559,6 +559,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/Internal'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/versions/{v}/activate:
     parameters:
     - name: ont
@@ -1141,6 +1143,8 @@ paths:
       responses:
         '200':
           description: Saved pipeline definition.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/pipelines/runs:
     parameters:
     - name: ont
@@ -1171,6 +1175,8 @@ paths:
       responses:
         '200':
           description: Schema drift inspection results.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/pipelines/quarantine:
     parameters:
     - name: ont
@@ -1186,6 +1192,8 @@ paths:
       responses:
         '200':
           description: Quarantined dirty records awaiting repair or discard.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/pipelines/quarantine/{rowId}/replay:
     parameters:
     - name: ont
@@ -1206,6 +1214,8 @@ paths:
       responses:
         '200':
           description: Quarantined row replayed successfully.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/pipelines/quarantine/{rowId}/discard:
     parameters:
     - name: ont
@@ -1226,6 +1236,8 @@ paths:
       responses:
         '200':
           description: Quarantined row marked DISCARDED.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/pipelines/{id}:
     parameters:
     - name: ont
@@ -1254,6 +1266,8 @@ paths:
       responses:
         '200':
           description: Deleted pipeline ID.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/pipelines/{id}/preview:
     parameters:
     - name: ont
@@ -1274,6 +1288,8 @@ paths:
       responses:
         '200':
           description: Preview output rows, compiled SQL, node metrics, and quality report.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/pipelines/{id}/run:
     parameters:
     - name: ont
@@ -1294,6 +1310,8 @@ paths:
       responses:
         '200':
           description: Pipeline execution telemetry and quality gate outcome.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/pipelines/{id}/runs:
     parameters:
     - name: ont
@@ -1328,7 +1346,7 @@ paths:
       - pipelines
       responses:
         '200':
-          description: Writeback sink delivery metrics.
+          description: Writeback sink delivery metrics. lastError is returned to ontology owners only.
   /api/v1/ontologies/{ont}/writeback/run:
     parameters:
     - name: ont
@@ -1344,6 +1362,8 @@ paths:
       responses:
         '200':
           description: Flush summary counts, and the sinks whose target cannot be used at the moment with the reason.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/writeback/sinks/{sink}/backfill:
     parameters:
     - name: ont
@@ -1365,6 +1385,8 @@ paths:
       responses:
         '200':
           description: Number of recorded changes that will be sent.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/writeback/dlq:
     parameters:
     - name: ont
@@ -1380,6 +1402,8 @@ paths:
       responses:
         '200':
           description: Dead-letter queue entries.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/writeback/dlq/{id}/replay:
     parameters:
     - name: ont
@@ -1400,6 +1424,8 @@ paths:
       responses:
         '200':
           description: Replay outcome.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/writeback/dlq/{id}/discard:
     parameters:
     - name: ont
@@ -1420,6 +1446,8 @@ paths:
       responses:
         '200':
           description: Entry discarded.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/automations/runs:
     parameters:
     - name: ont
@@ -1434,7 +1462,7 @@ paths:
       - automations
       responses:
         '200':
-          description: Automation definitions and execution log entries.
+          description: Automation definitions and execution log entries. pk and errorMessage are returned to ontology owners only.
   /api/v1/ontologies/{ont}/automations/{name}/dry-run:
     parameters:
     - name: ont
@@ -1455,6 +1483,8 @@ paths:
       responses:
         '200':
           description: Dry-run match summary and rendered action parameters.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/automations/dlq:
     parameters:
     - name: ont
@@ -1470,6 +1500,8 @@ paths:
       responses:
         '200':
           description: Pending and historical automation dead-letter entries.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/automations/dlq/{id}/replay:
     parameters:
     - name: ont
@@ -1490,6 +1522,8 @@ paths:
       responses:
         '200':
           description: Replay outcome.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/automations/dlq/{id}/discard:
     parameters:
     - name: ont
@@ -1510,6 +1544,8 @@ paths:
       responses:
         '200':
           description: Dead-letter entry discarded.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/objectTypes:
     parameters:
     - name: ont
@@ -1871,6 +1907,8 @@ paths:
                 additionalProperties: true
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/health/alerts/{id}/ack:
     post:
       summary: Acknowledge a Data Health alert
@@ -1897,6 +1935,8 @@ paths:
                 additionalProperties: true
         '404':
           $ref: '#/components/responses/NotFound'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/health/alerts/{id}/resolve:
     post:
       summary: Resolve a Data Health alert
@@ -1923,6 +1963,8 @@ paths:
                 additionalProperties: true
         '404':
           $ref: '#/components/responses/NotFound'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/secrets:
     get:
       operationId: listSecrets
@@ -1939,6 +1981,8 @@ paths:
                 additionalProperties: true
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/secrets/audit:
     get:
       operationId: listSecretAudit
@@ -1961,6 +2005,8 @@ paths:
                 additionalProperties: true
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/secrets/{name}:
     put:
       operationId: putSecret
@@ -2001,6 +2047,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
     delete:
       operationId: deleteSecret
       summary: Delete a tenant secret from the Secrets Vault
@@ -2022,6 +2070,8 @@ paths:
                 additionalProperties: true
         '404':
           $ref: '#/components/responses/NotFound'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/security/egress:
     get:
       operationId: getEgressPolicy
@@ -2073,6 +2123,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/security/egress/check:
     post:
       operationId: checkEgressURL
@@ -2132,6 +2184,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/projects/{projectId}:
     get:
       operationId: getProject
@@ -2161,6 +2215,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/projects/{projectId}/resources:
     get:
       operationId: listProjectResources
@@ -2176,6 +2232,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        '404':
+          $ref: '#/components/responses/NotFound'
     post:
       operationId: mountProjectResource
       summary: Mount an ontology, pipeline, Workshop app, Agent workflow, or Media Set into a Compass project
@@ -2197,6 +2255,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/projects/{projectId}/resources/{resourceRowId}:
     delete:
       operationId: unmountProjectResource
@@ -2213,6 +2273,8 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
 components:
   securitySchemes:
     bearerAuth:
@@ -2744,6 +2806,12 @@ components:
             $ref: '#/components/schemas/Error'
     Unauthenticated:
       description: No valid credentials (UNAUTHENTICATED).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: The caller is in no ontology owner group (PERMISSION_DENIED; ONTO_OMS_OWNER_GROUPS).
       content:
         application/json:
           schema:

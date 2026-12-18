@@ -28,8 +28,8 @@ func fakeIdentityProvider(t *testing.T, store Store, id, orgID string, profile m
 	}
 }
 
-// federatedSignIn runs the browser part of a federated login and returns the callback response.
-func federatedSignIn(t *testing.T, base, providerID string, cookies ...*http.Cookie) (*url.URL, []*http.Cookie) {
+// federationState starts a federated login and returns the state the provider is asked to send back.
+func federationState(t *testing.T, base, providerID string) string {
 	t.Helper()
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Get(base + "/auth/federation/" + providerID + "/start")
@@ -41,7 +41,13 @@ func federatedSignIn(t *testing.T, base, providerID string, cookies ...*http.Coo
 	if err != nil {
 		t.Fatalf("start: status %d", resp.StatusCode)
 	}
-	return federationCallback(t, base, providerID, loc.Query().Get("state"), cookies...)
+	return loc.Query().Get("state")
+}
+
+// federatedSignIn runs the browser part of a federated login and returns the callback response.
+func federatedSignIn(t *testing.T, base, providerID string, cookies ...*http.Cookie) (*url.URL, []*http.Cookie) {
+	t.Helper()
+	return federationCallback(t, base, providerID, federationState(t, base, providerID), cookies...)
 }
 
 func federationCallback(t *testing.T, base, providerID, state string, cookies ...*http.Cookie) (*url.URL, []*http.Cookie) {
