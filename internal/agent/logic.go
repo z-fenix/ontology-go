@@ -56,6 +56,7 @@ type LogicExecuteRequest struct {
 	PromptVersion          string                 `json:"promptVersion,omitempty"`
 	SystemPromptOverride   string                 `json:"systemPromptOverride,omitempty"`
 	PromptTemplateOverride string                 `json:"promptTemplateOverride,omitempty"`
+	Temperature            *float64               `json:"temperature,omitempty"` // default: that of the prompt version, then the function
 	ScenarioID             string                 `json:"scenarioId,omitempty"`
 	ReplayFixture          *spec.LLMReplayFixture `json:"replayFixture,omitempty"`
 	SourceKind             UsageSourceKind        `json:"-"`
@@ -65,21 +66,25 @@ type LogicExecuteRequest struct {
 
 // LogicExecuteResult returns the schema-validated structured output and observability metadata.
 type LogicExecuteResult struct {
-	Function        string           `json:"function"`
-	Ontology        string           `json:"ontology"`
-	OntologyVersion int64            `json:"ontologyVersion"`
-	ProviderMode    string           `json:"providerMode"`
-	Provider        string           `json:"provider"`
-	Model           string           `json:"model"`
-	PromptVersion   string           `json:"promptVersion,omitempty"`
-	Output          any              `json:"output"`
-	ToolTrace       []LogicToolTrace `json:"toolTrace,omitempty"`
-	InputTokens     int64            `json:"inputTokens"`
-	OutputTokens    int64            `json:"outputTokens"`
-	CacheReadTokens int64            `json:"cacheReadTokens,omitempty"`
-	CostCNY         float64          `json:"costCny"`
-	LatencyMS       int              `json:"latencyMs"`
-	Attempts        int              `json:"attempts"`
+	Function        string `json:"function"`
+	Ontology        string `json:"ontology"`
+	OntologyVersion int64  `json:"ontologyVersion"`
+	ProviderMode    string `json:"providerMode"`
+	Provider        string `json:"provider"`
+	Model           string `json:"model"`
+	PromptVersion   string `json:"promptVersion,omitempty"`
+	// Temperature is what the function was configured with for this run. TemperatureUnused is set when the model
+	// takes none, so that it had no effect.
+	Temperature       *float64         `json:"temperature,omitempty"`
+	TemperatureUnused bool             `json:"temperatureUnused,omitempty"`
+	Output            any              `json:"output"`
+	ToolTrace         []LogicToolTrace `json:"toolTrace,omitempty"`
+	InputTokens       int64            `json:"inputTokens"`
+	OutputTokens      int64            `json:"outputTokens"`
+	CacheReadTokens   int64            `json:"cacheReadTokens,omitempty"`
+	CostCNY           float64          `json:"costCny"`
+	LatencyMS         int              `json:"latencyMs"`
+	Attempts          int              `json:"attempts"`
 }
 
 var reLogicTemplateVar = regexp.MustCompile(`\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}`)
@@ -225,6 +230,13 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 		return nil, err
 	}
 	promptVersion = prompt.VersionTag
+	temperature, temperatureUnused := prompt.Temperature, false
+	if t := req.Temperature; t != nil {
+		if *t < 0 || *t > 2 {
+			return nil, &LogicError{Status: http.StatusBadRequest, Code: "INVALID_TEMPERATURE", Message: fmt.Sprintf("temperature must be between 0 and 2, got %v", *t)}
+		}
+		temperature = t
+	}
 	if req.Model == "" {
 		req.Model = prompt.Model
 	}
@@ -289,13 +301,17 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 		attempts++
 		var finalText string
 		for round := 0; round < maxToolRounds; round++ {
-			resp, serr := prov.Stream(ctx, ProviderRequest{
+			llmReq := ProviderRequest{
 				SystemBlocks: []SystemBlock{{Text: sysPrompt, CacheControl: true}},
 				Messages:     messages,
 				Tools:        toolDefs,
 				Model:        modelName,
 				MaxTokens:    int64(maxTokens),
-			}, nil)
+			}
+			if !temperatureUnused {
+				llmReq.Temperature = temperature
+			}
+			resp, serr := prov.Stream(ctx, llmReq, nil)
 			if serr != nil {
 				return nil, &LogicError{
 					Status:  http.StatusBadGateway,
@@ -303,6 +319,7 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 					Message: fmt.Sprintf("LLM provider %s failed: %v", prov.Name(), serr),
 				}
 			}
+			temperatureUnused = temperatureUnused || resp.TemperatureUnused
 			totalIn += resp.Usage.InputTokens
 			totalOut += resp.Usage.OutputTokens
 			totalCache += resp.Usage.CacheReadTokens
@@ -379,21 +396,23 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 					})
 				}
 				return &LogicExecuteResult{
-					Function:        ft.APIName,
-					Ontology:        ont.APIName,
-					OntologyVersion: ont.Version,
-					ProviderMode:    ProviderModeLive,
-					Provider:        prov.Name(),
-					Model:           modelName,
-					PromptVersion:   promptVersion,
-					Output:          validated,
-					ToolTrace:       traces,
-					InputTokens:     totalIn,
-					OutputTokens:    totalOut,
-					CacheReadTokens: totalCache,
-					CostCNY:         totalCost,
-					LatencyMS:       latMS,
-					Attempts:        attempts,
+					Function:          ft.APIName,
+					Ontology:          ont.APIName,
+					OntologyVersion:   ont.Version,
+					ProviderMode:      ProviderModeLive,
+					Provider:          prov.Name(),
+					Model:             modelName,
+					PromptVersion:     promptVersion,
+					Temperature:       temperature,
+					TemperatureUnused: temperatureUnused,
+					Output:            validated,
+					ToolTrace:         traces,
+					InputTokens:       totalIn,
+					OutputTokens:      totalOut,
+					CacheReadTokens:   totalCache,
+					CostCNY:           totalCost,
+					LatencyMS:         latMS,
+					Attempts:          attempts,
 				}, nil
 			}
 			lastErr = verr

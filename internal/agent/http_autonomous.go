@@ -206,6 +206,10 @@ func (h *Handler) upsertPromptVersion(w http.ResponseWriter, r *http.Request, ca
 		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_BODY", "message": "ontology, functionName, and promptTemplate are required"})
 		return
 	}
+	if t := in.Temperature; t != nil && (*t < 0 || *t > 2) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_BODY", "message": "temperature must be between 0 and 2"})
+		return
+	}
 	if writeDenied(w, caller.mayUse(in.Ontology), "") {
 		return
 	}

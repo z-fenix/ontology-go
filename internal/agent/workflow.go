@@ -790,12 +790,16 @@ func (rt *Runtime) execWorkflowNode(
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{
+		out := map[string]any{
 			"function":     fnName,
 			"providerMode": res.ProviderMode,
 			"output":       res.Output,
 			"toolTrace":    res.ToolTrace,
-		}, nil
+		}
+		if res.TemperatureUnused {
+			out["temperatureUnused"] = true
+		}
+		return out, nil
 
 	case WFNodeActionExec:
 		actionType := strings.TrimSpace(node.Config.ActionType)

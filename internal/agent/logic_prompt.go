@@ -22,6 +22,7 @@ func (rt *Runtime) logicPrompt(ctx context.Context, ontology string, ft *spec.Fu
 		VersionTag:     firstNonEmptyStr(ft.LLM.PromptVersion, DeclaredPromptVersion),
 		SystemPrompt:   ft.LLM.Prompt.System,
 		PromptTemplate: ft.LLM.Prompt.Template,
+		Temperature:    ft.LLM.Model.Temperature,
 	}
 	if strings.TrimSpace(req.SystemPromptOverride) != "" || strings.TrimSpace(req.PromptTemplateOverride) != "" {
 		given := declared
@@ -47,6 +48,9 @@ func (rt *Runtime) logicPrompt(ctx context.Context, ontology string, ft *spec.Fu
 			if (want == "" && v.IsActive) || (want != "" && v.VersionTag == want) {
 				v.SystemPrompt = firstNonEmptyStr(v.SystemPrompt, declared.SystemPrompt)
 				v.PromptTemplate = firstNonEmptyStr(v.PromptTemplate, declared.PromptTemplate)
+				if v.Temperature == nil {
+					v.Temperature = declared.Temperature
+				}
 				return v, nil
 			}
 		}

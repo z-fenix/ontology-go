@@ -298,6 +298,7 @@ type ProviderRequest struct {
 	Model        string
 	MaxTokens    int64
 	Thinking     bool
+	Temperature  *float64 // nil leaves it to the model
 	// Context hints used by the built-in Deterministic Ontology Planner when no external LLM key is active.
 	Ontology       string
 	TaskID         string
@@ -328,6 +329,8 @@ type ProviderResponse struct {
 	StopReason string // end_turn | tool_use | max_tokens
 	Blocks     []ContentBlock
 	Usage      Usage
+	// TemperatureUnused is set when the model takes no temperature, so that the one requested had no effect.
+	TemperatureUnused bool
 }
 
 func joinComma(ss []string) string {

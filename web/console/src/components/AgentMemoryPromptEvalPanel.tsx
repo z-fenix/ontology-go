@@ -105,6 +105,7 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
   const [pvDesc, setPvDesc] = useState("");
   const [pvSys, setPvSys] = useState("");
   const [pvTpl, setPvTpl] = useState("");
+  const [pvTemp, setPvTemp] = useState("");
   const [pvSaving, setPvSaving] = useState(false);
 
   const [cmpSuiteName, setCmpSuiteName] = useState("");
@@ -277,13 +278,14 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
         description: pvDesc.trim() || undefined,
         systemPrompt: pvSys.trim() || undefined,
         promptTemplate: pvTpl.trim(),
-        temperature: 0.1,
+        temperature: pvTemp.trim() === "" ? undefined : Number(pvTemp),
       });
       setPrompts((prev) => [saved, ...prev.filter((p) => p.id !== saved.id)]);
       if (!cmpPromptAId) setCmpPromptAId(saved.id);
       else setCmpPromptBId(saved.id);
       setPvTag("");
       setPvDesc("");
+      setPvTemp("");
       toast(isEn ? `Saved Prompt version "${saved.versionTag}"` : `已创建 Prompt 版本「${saved.versionTag}」`, { tone: "success" });
     } catch (e) {
       toast(isEn ? "Failed to save prompt version" : "保存 Prompt 版本失败", {
@@ -589,6 +591,24 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
                 <FieldLabel>{isEn ? "Prompt Template" : "Prompt 模板正文"}</FieldLabel>
                 <Textarea rows={4} value={pvTpl} onChange={(e) => setPvTpl(e.target.value)} placeholder="Analyze object {{workOrder}} with telemetry and return riskLevel..." data-testid="prompt-template-input" />
               </div>
+              <div>
+                <FieldLabel>{isEn ? "Temperature (Optional)" : "温度（可选）"}</FieldLabel>
+                <Input
+                  type="number"
+                  min={0}
+                  max={2}
+                  step={0.1}
+                  value={pvTemp}
+                  onChange={(e) => setPvTemp(e.target.value)}
+                  aria-label={isEn ? "Temperature" : "温度"}
+                  placeholder={isEn ? "Empty: that of the function" : "留空则用函数的设置"}
+                />
+                <div className="text-[11px] mt-1" style={{ color: "var(--text-muted)" }}>
+                  {isEn
+                    ? "Only for models that take a temperature. Claude 4.7 and later do not; a run then says that it was not used."
+                    : "仅对支持温度的模型生效。Claude 4.7 及以后的模型不支持，运行结果会注明未使用。"}
+                </div>
+              </div>
               <Button
                 variant="primary"
                 icon={<Plus size={14} />}
@@ -698,6 +718,7 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
                         <div className="flex items-center gap-2 flex-wrap">
                           <strong className="text-[12.5px] font-mono">{p.versionTag}</strong>
                           <Badge tone="blue" mono>{p.functionName}</Badge>
+                          {p.temperature != null && <Badge tone="neutral" mono>T={p.temperature}</Badge>}
                           {p.isActive && <Badge tone="green"><CheckCircle2 size={10} /> ACTIVE</Badge>}
                         </div>
                         <div className="text-[11.5px] truncate mt-0.5" style={{ color: "var(--text-muted)" }}>
@@ -758,6 +779,13 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
                     {isEn ? `Winner: ${cmpResult.winner}` : `胜出：${cmpResult.winner}`}
                   </Badge>
                   <Badge tone="ai" mono>{cmpResult.providerMode}</Badge>
+                  {(["A", "B"] as const)
+                    .filter((v) => (v === "A" ? cmpResult.runA : cmpResult.runB)?.results?.some((r) => r.temperatureUnused))
+                    .map((v) => (
+                      <Badge key={v} tone="amber">
+                        {isEn ? `${v}: this model takes no temperature; not used` : `${v}：此模型不支持温度，未使用`}
+                      </Badge>
+                    ))}
                 </div>
               }
             />
