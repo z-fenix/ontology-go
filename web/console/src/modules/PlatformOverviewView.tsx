@@ -165,6 +165,8 @@ export function PlatformOverviewView({
 
   const serviceList = Object.entries(health);
   const healthyCount = serviceList.filter(([, s]) => s.ok).length;
+  const probed = serviceList.length > 0;
+  const allHealthy = probed && healthyCount === serviceList.length;
   const avgLatency =
     serviceList.length > 0
       ? (serviceList.reduce((acc, [, s]) => acc + s.latencyMs, 0) / serviceList.length).toFixed(1)
@@ -291,7 +293,7 @@ export function PlatformOverviewView({
           label={t("overview.kpiHealthyServices")}
           value={
             <>
-              {healthyCount}
+              {probed ? healthyCount : "—"}
               <span className="text-[15px] font-medium" style={{ color: "var(--text-muted)" }}>
                 {" "}
                 / {serviceList.length || CORE_SERVICE_ORDER.length}
@@ -299,23 +301,25 @@ export function PlatformOverviewView({
             </>
           }
           badge={
-            <Badge tone={healthyCount === (serviceList.length || CORE_SERVICE_ORDER.length) ? "green" : "amber"}>
+            <Badge tone={!probed ? "neutral" : allHealthy ? "green" : "amber"}>
               <span
-                className={`pulse-dot ${healthyCount === (serviceList.length || CORE_SERVICE_ORDER.length) ? "" : "pulse-dot-amber"}`}
+                className={`pulse-dot ${allHealthy ? "" : "pulse-dot-amber"}`}
                 style={{ width: 6, height: 6, boxShadow: "none" }}
               />
-              {healthyCount === (serviceList.length || CORE_SERVICE_ORDER.length)
-                ? isEn
-                  ? "All Healthy"
-                  : "全部健康"
-                : isEn
-                  ? "Attention"
-                  : "需关注"}
+              {!probed
+                ? t("overview.serviceChecking")
+                : allHealthy
+                  ? isEn
+                    ? "All Healthy"
+                    : "全部健康"
+                  : isEn
+                    ? "Attention"
+                    : "需关注"}
             </Badge>
           }
           rightSlot={
             <span className="font-mono-num text-[12px] font-semibold" style={{ color: "var(--success-text)" }}>
-              {isEn ? "Avg" : "均延"} {avgLatency}ms
+              {isEn ? "Avg" : "均延"} {probed ? `${avgLatency}ms` : "—"}
             </span>
           }
           meta={
