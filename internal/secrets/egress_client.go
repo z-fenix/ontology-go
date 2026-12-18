@@ -148,3 +148,25 @@ func dialChecked(ctx context.Context, network, addr string) (net.Conn, error) {
 	}}
 	return d.DialContext(ctx, network, addr)
 }
+
+// DialContext connects to a database or message broker within the egress policy of ctx's tenant. addr must carry
+// the configured host name, not an address the caller resolved from it: rules name hosts.
+func (s *EgressStore) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if !strings.HasPrefix(network, "tcp") {
+		return nil, &EgressDenied{Mode: EgressModeAllowList, Reason: fmt.Sprintf("%s connections are not allowed", network)}
+	}
+	pol, err := s.GetPolicy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	res := EvaluateEgress(pol, "https://"+addr) // host rules are the same for every protocol
+	if !res.Allowed {
+		return nil, &EgressDenied{Mode: res.Mode, Reason: res.Reason}
+	}
+	return dialChecked(context.WithValue(ctx, addressCheckKey{}, func(ip netip.Addr) error {
+		if reason := pol.refuseAddress(res, ip); reason != "" {
+			return &EgressDenied{Mode: res.Mode, Reason: reason}
+		}
+		return nil
+	}), network, addr)
+}

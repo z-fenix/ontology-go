@@ -453,6 +453,24 @@ type Provider struct {
 	Consumer string
 }
 
+// ProviderFromEnv resolves secrets for a service: the built-in vault (ONTO_SECRETS_MASTER_KEY), an external
+// HashiCorp Vault when one is configured, and the environment.
+func ProviderFromEnv(pool *pgxpool.Pool, consumer string) (*Provider, error) {
+	builtIn, err := StoreFromEnv(pool)
+	if err != nil {
+		return nil, fmt.Errorf("secrets vault: %w", err)
+	}
+	p := &Provider{BuiltIn: builtIn, Consumer: consumer}
+	external, err := webhook.VaultFromEnv()
+	if err != nil {
+		return nil, fmt.Errorf("external vault: %w", err)
+	}
+	if external != nil {
+		p.External = external
+	}
+	return p, nil
+}
+
 // Secret implements webhook.SecretProvider.
 func (p *Provider) Secret(ctx context.Context, ref string) (string, error) {
 	ref = strings.TrimSpace(ref)

@@ -11,3 +11,10 @@ webhooks:
     compensate:
       method: POST
       url: "https://mro.internal/api/work-orders/{{workOrder.workOrderId}}/unassign"
+
+  # Receives every created or changed work order from the write-back sink mroWorkOrderErpSync.
+  - name: mro_work_order_sync
+    method: POST
+    url: "https://mro.internal/api/work-orders/sync"
+    auth: { type: oauth2_client_credentials, secretRef: "vault://mro/client" }
+    timeoutMs: 5000

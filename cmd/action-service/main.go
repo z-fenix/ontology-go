@@ -274,22 +274,12 @@ func mustNotifier(pool *pgxpool.Pool) workflow.Notifier {
 // mustSecrets resolves vault:// via built-in tenant AES-256-GCM vault (and optional HashiCorp Vault)
 // and env:// from process environment.
 func mustSecrets(pool *pgxpool.Pool) webhook.SecretProvider {
-	vaultStore, err := secrets.StoreFromEnv(pool)
+	p, err := secrets.ProviderFromEnv(pool, service)
 	if err != nil {
-		slog.Error("secrets vault configuration", "err", err)
+		slog.Error("secrets configuration", "err", err)
 		os.Exit(1)
 	}
-	ext, err := webhook.VaultFromEnv()
-	if err != nil {
-		slog.Error("external vault configuration", "err", err)
-		os.Exit(1)
-	}
-	var extProv webhook.SecretProvider
-	if ext != nil {
-		slog.Info("external hashicorp vault enabled", "addr", ext.Addr)
-		extProv = ext
-	}
-	return &secrets.Provider{BuiltIn: vaultStore, External: extProv, Consumer: service}
+	return p
 }
 
 func defaultCallbackURL(listenAddr string) string {

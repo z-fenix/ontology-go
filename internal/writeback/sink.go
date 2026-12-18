@@ -1,18 +1,22 @@
-// Package writeback consumes edits.outbox ObjectEdited events and idempotently delivers mapped
-// payloads to external PostgreSQL, MySQL, Kafka, or HTTP Webhook Writeback Sinks, recording
-// cursors in edits.writeback_sink_cursor and routing failed deliveries to edits.writeback_dlq.
+// Package writeback sends object changes to external systems. For every sink an ontology declares it reads the
+// changes of the sink's object type from edits.outbox and delivers the object's current state, at least once
+// and in order, to the PostgreSQL or MySQL table, Kafka topic or webhook the sink names.
+//
+// A change the target rejects goes to edits.writeback_dlq, where an administrator replays or discards it. A
+// target that cannot be used at all (not configured, unreachable, refused by the egress policy) holds the sink:
+// nothing is skipped, and delivery goes on from the same change once the target works.
 package writeback
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
+	"log/slog"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -24,17 +28,20 @@ import (
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
+	"github.com/acme/ontology/internal/webhook"
 )
 
 // SinkCursor mirrors one row of edits.writeback_sink_cursor.
 type SinkCursor struct {
-	Ontology       string    `json:"ontology"`
-	SinkName       string    `json:"sinkName"`
-	LastOutboxID   int64     `json:"lastOutboxId"`
-	DeliveredCount int64     `json:"deliveredCount"`
-	FailedCount    int64     `json:"failedCount"`
-	LastError      string    `json:"lastError,omitempty"`
-	UpdatedAt      time.Time `json:"updatedAt"`
+	Ontology       string `json:"ontology"`
+	SinkName       string `json:"sinkName"`
+	LastOutboxID   int64  `json:"lastOutboxId"`
+	DeliveredCount int64  `json:"deliveredCount"`
+	FailedCount    int64  `json:"failedCount"`
+	LastError      string `json:"lastError,omitempty"`
+	// StartedAt is when delivery began; nil until the first run after the sink was declared.
+	StartedAt *time.Time `json:"startedAt,omitempty"`
+	UpdatedAt time.Time  `json:"updatedAt"`
 }
 
 // DLQEntry mirrors one row of edits.writeback_dlq.
@@ -67,9 +74,17 @@ type DeliveryEvent struct {
 	OccurredAt     time.Time      `json:"occurredAt"`
 }
 
-// DeliveryAdapter transmits one mapped writeback event to an external target.
-type DeliveryAdapter interface {
-	Deliver(ctx context.Context, ont *spec.CompiledOntology, sink *spec.WritebackSink, ev DeliveryEvent) error
+// Target is an open connection to the external system of one sink.
+type Target interface {
+	// Deliver applies one change. Delivering the same change twice has the effect of delivering it once, or
+	// carries the same idempotency key.
+	Deliver(ctx context.Context, ev DeliveryEvent) error
+	Close()
+}
+
+// TargetOpener connects to the system a sink names.
+type TargetOpener interface {
+	Open(ctx context.Context, ont *spec.CompiledOntology, sink *spec.WritebackSink) (Target, error)
 }
 
 // SinkStatusView combines a declared WritebackSink with live cursor & pending DLQ counts.
@@ -80,36 +95,44 @@ type SinkStatusView struct {
 	FailedCount    int64               `json:"failedCount"`
 	PendingDLQ     int64               `json:"pendingDlq"`
 	LastError      string              `json:"lastError,omitempty"`
+	StartedAt      *time.Time          `json:"startedAt,omitempty"`
 	UpdatedAt      *time.Time          `json:"updatedAt,omitempty"`
 }
 
 // FlushResult summarizes one on-demand or periodic writeback run across an ontology's sinks.
 type FlushResult struct {
-	Ontology  string `json:"ontology"`
-	Processed int    `json:"processed"`
-	Delivered int    `json:"delivered"`
-	Failed    int    `json:"failed"`
+	Ontology  string     `json:"ontology"`
+	Processed int        `json:"processed"`
+	Delivered int        `json:"delivered"`
+	Failed    int        `json:"failed"` // rejected by the target and now in the dead-letter queue
+	Held      []HeldSink `json:"held,omitempty"`
+	// More reports that changes are left to deliver.
+	More bool `json:"more,omitempty"`
+}
+
+// HeldSink is a sink whose target cannot be used at the moment. Its changes wait.
+type HeldSink struct {
+	SinkName string `json:"sinkName"`
+	Reason   string `json:"reason"`
 }
 
 // Engine drives idempotent writeback delivery and DLQ replay for an ontology.
 type Engine struct {
 	Pool       *pgxpool.Pool
 	Store      *objstore.Store
-	Adapter    DeliveryAdapter
+	Targets    TargetOpener
 	MaxRetries int
+	// SettleWait is how long a run waits for transactions that are still writing changes (default 2s).
+	SettleWait time.Duration
 }
 
-// NewEngine builds a writeback Engine backed by pool. Webhook sinks deliver within egress, the policy of the
-// tenant; a nil one refuses them.
-func NewEngine(pool *pgxpool.Pool, egress *secrets.EgressStore) *Engine {
-	var st *objstore.Store
-	if pool != nil {
-		st = objstore.New(pool)
-	}
+// NewEngine builds a writeback Engine on the platform database pool. Deliveries stay within egress, the policy
+// of the tenant (a nil one refuses them), and use the credentials secrets resolves.
+func NewEngine(pool *pgxpool.Pool, egress *secrets.EgressStore, provider webhook.SecretProvider) *Engine {
 	return &Engine{
 		Pool:       pool,
-		Store:      st,
-		Adapter:    &DefaultAdapter{HTTPClient: egress.Client(10 * time.Second), PGPool: pool},
+		Store:      objstore.New(pool),
+		Targets:    &Connectors{Egress: egress, Secrets: provider},
 		MaxRetries: 3,
 	}
 }
@@ -149,142 +172,282 @@ func sinkAcceptsOp(sink *spec.WritebackSink, op string) bool {
 	return false
 }
 
-// ProcessOnce advances every enabled WritebackSink in ont through pending edits.outbox events.
+// ProcessOnce delivers the next batch of changes to every enabled sink of ont.
 func (e *Engine) ProcessOnce(ctx context.Context, ont *spec.CompiledOntology) (*FlushResult, error) {
-	if e.Pool == nil || ont == nil {
-		return &FlushResult{}, nil
-	}
+	return e.process(ctx, ont, nil)
+}
+
+// process is ProcessOnce without the sinks skip names.
+func (e *Engine) process(ctx context.Context, ont *spec.CompiledOntology, skip func(sink string) bool) (*FlushResult, error) {
 	res := &FlushResult{Ontology: ont.APIName}
-	orgID := tenant.OrgFrom(ctx)
-	adapter := e.Adapter
-	if adapter == nil {
-		adapter = &DefaultAdapter{PGPool: e.Pool}
-	}
-	maxRetries := e.MaxRetries
-	if maxRetries <= 0 {
-		maxRetries = 3
-	}
-
-	sinkNames := make([]string, 0, len(ont.WritebackSinks))
-	for k := range ont.WritebackSinks {
-		sinkNames = append(sinkNames, k)
-	}
-	sort.Strings(sinkNames)
-
-	for _, name := range sinkNames {
-		sink := ont.WritebackSinks[name]
-		if sink == nil || !sink.Enabled {
-			continue
+	var sinks []*spec.WritebackSink
+	for _, name := range slices.Sorted(maps.Keys(ont.WritebackSinks)) {
+		if sink := ont.WritebackSinks[name]; sink.Enabled && (skip == nil || !skip(name)) {
+			sinks = append(sinks, sink)
 		}
-		ot := ont.ObjectTypes[sink.ObjectType]
+	}
+	if len(sinks) == 0 {
+		return res, nil
+	}
+	tail, err := e.outboxTail(ctx, ont.APIName)
+	if err != nil {
+		return res, err
+	}
+	var pending []*spec.WritebackSink
+	for _, sink := range sinks {
 		cur, err := e.loadCursor(ctx, ont.APIName, sink.APIName)
 		if err != nil {
 			return res, err
 		}
-		batchLimit := sink.BatchSize
-		if batchLimit <= 0 {
-			batchLimit = 100
+		if cur.StartedAt == nil {
+			if err := e.startCursor(ctx, ont.APIName, sink.APIName, tail); err != nil {
+				return res, err
+			}
+		} else if cur.LastOutboxID < tail {
+			pending = append(pending, sink)
 		}
-
-		rows, err := e.Pool.Query(ctx, `
-SELECT id, aggregate_id, payload, created_at
-FROM edits.outbox
-WHERE org_id = $1 AND ontology = $2 AND event_type = 'ObjectEdited' AND id > $3
-ORDER BY id ASC
-LIMIT $4`, orgID, ont.APIName, cur.LastOutboxID, batchLimit)
-		if err != nil {
-			return res, err
-		}
-
-		type rawEvt struct {
-			id      int64
-			aggID   string
-			payload []byte
-			created time.Time
-		}
-		var batch []rawEvt
-		for rows.Next() {
-			var re rawEvt
-			if serr := rows.Scan(&re.id, &re.aggID, &re.payload, &re.created); serr != nil {
-				rows.Close()
-				return res, serr
-			}
-			batch = append(batch, re)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return res, err
-		}
-
-		for _, re := range batch {
-			var payload objstore.ObjectEditedPayload
-			if err := json.Unmarshal(re.payload, &payload); err != nil {
-				cur.LastOutboxID = re.id
-				continue
-			}
-			typ, pk, ok := strings.Cut(re.aggID, "/")
-			if !ok || typ != sink.ObjectType {
-				cur.LastOutboxID = re.id
-				continue
-			}
-			op := strings.ToUpper(string(payload.Op))
-			if !sinkAcceptsOp(sink, op) {
-				cur.LastOutboxID = re.id
-				continue
-			}
-			res.Processed++
-
-			props := map[string]any{}
-			if op != "DELETE" && e.Store != nil {
-				if objs, gerr := e.Store.GetMany(ctx, ont, []objstore.ObjectRef{{Type: typ, PK: pk}}); gerr == nil {
-					if obj := objs[objstore.ObjectRef{Type: typ, PK: pk}]; obj != nil {
-						props = obj.Props
-					}
-				}
-			}
-			mapped := MapPayload(ot, sink, pk, props)
-			ev := DeliveryEvent{
-				Ontology:       ont.APIName,
-				SinkName:       sink.APIName,
-				OutboxID:       re.id,
-				IdempotencyKey: fmt.Sprintf("%s:%s:%d", ont.APIName, sink.APIName, re.id),
-				ObjectType:     typ,
-				PK:             pk,
-				Op:             op,
-				MappedProps:    mapped,
-				OccurredAt:     re.created,
-			}
-
-			var delErr error
-			for attempt := 1; attempt <= maxRetries; attempt++ {
-				if delErr = adapter.Deliver(ctx, ont, sink, ev); delErr == nil {
-					break
-				}
-				if attempt < maxRetries {
-					select {
-					case <-ctx.Done():
-						return res, ctx.Err()
-					case <-time.After(time.Duration(attempt*100) * time.Millisecond):
-					}
-				}
-			}
-			cur.LastOutboxID = re.id
-			if delErr != nil {
-				res.Failed++
-				cur.FailedCount++
-				cur.LastError = delErr.Error()
-				_ = e.upsertDLQ(ctx, ev, delErr.Error(), maxRetries)
-			} else {
-				res.Delivered++
-				cur.DeliveredCount++
-				cur.LastError = ""
-			}
-		}
-		if err := e.saveCursor(ctx, cur); err != nil {
-			return res, err
+	}
+	if len(pending) == 0 {
+		return res, nil
+	}
+	if settled, err := e.waitForWriters(ctx); err != nil || !settled {
+		return res, err
+	}
+	unlock, locked, err := e.lock(ctx, ont.APIName, false)
+	if err != nil || !locked {
+		return res, err // another process is delivering
+	}
+	defer unlock()
+	for _, sink := range pending {
+		if err := e.processSink(ctx, ont, sink, tail, res); err != nil {
+			return res, fmt.Errorf("sink %s: %w", sink.APIName, err)
 		}
 	}
 	return res, nil
+}
+
+type outboxEvent struct {
+	id      int64
+	pk      string
+	op      string
+	created time.Time
+}
+
+// processSink delivers the sink's next batch of changes up to the outbox position tail.
+func (e *Engine) processSink(ctx context.Context, ont *spec.CompiledOntology, sink *spec.WritebackSink, tail int64, res *FlushResult) (err error) {
+	cur, err := e.loadCursor(ctx, ont.APIName, sink.APIName)
+	if err != nil || cur.LastOutboxID >= tail {
+		return err
+	}
+	limit := sink.BatchSize
+	if limit <= 0 {
+		limit = 100
+	}
+	batch, err := e.readEvents(ctx, ont.APIName, sink.ObjectType, cur.LastOutboxID, tail, limit)
+	if err != nil {
+		return err
+	}
+	// What was delivered is recorded even when the run is cut short.
+	defer func() {
+		err = errors.Join(err, e.saveCursor(context.WithoutCancel(ctx), cur))
+	}()
+
+	var target Target
+	defer func() {
+		if target != nil {
+			target.Close()
+		}
+	}()
+	hold := func(cause error) {
+		cur.LastError = cause.Error()
+		res.Held = append(res.Held, HeldSink{SinkName: sink.APIName, Reason: cause.Error()})
+	}
+	for _, change := range batch {
+		ev := DeliveryEvent{
+			Ontology:       ont.APIName,
+			SinkName:       sink.APIName,
+			OutboxID:       change.id,
+			IdempotencyKey: fmt.Sprintf("%s:%s:%d", ont.APIName, sink.APIName, change.id),
+			ObjectType:     sink.ObjectType,
+			PK:             change.pk,
+			Op:             change.op,
+			OccurredAt:     change.created,
+		}
+		needed := sinkAcceptsOp(sink, ev.Op)
+		if needed {
+			if needed, err = e.currentState(ctx, ont, sink, &ev); err != nil {
+				return err
+			}
+		}
+		if !needed {
+			cur.LastOutboxID = change.id
+			continue
+		}
+		if target == nil {
+			if target, err = e.Targets.Open(ctx, ont, sink); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				hold(err)
+				return nil
+			}
+		}
+		attempts, delErr := e.deliver(ctx, target, ev)
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case delErr == nil:
+			res.Delivered++
+			cur.DeliveredCount++
+			cur.LastError = ""
+		case holdsSink(delErr):
+			hold(delErr)
+			return nil
+		default:
+			if err := e.upsertDLQ(ctx, ev, delErr.Error(), attempts); err != nil {
+				return err
+			}
+			res.Failed++
+			cur.FailedCount++
+			cur.LastError = delErr.Error()
+		}
+		res.Processed++
+		cur.LastOutboxID = change.id
+	}
+	if len(batch) < limit {
+		cur.LastOutboxID = tail
+	} else if cur.LastOutboxID < tail {
+		res.More = true
+	}
+	return nil
+}
+
+// deliver tries to deliver ev until it succeeds, retrying cannot help, or the attempts are used up.
+func (e *Engine) deliver(ctx context.Context, target Target, ev DeliveryEvent) (attempts int, err error) {
+	for {
+		attempts++
+		if err = target.Deliver(ctx, ev); err == nil || attempts >= max(e.MaxRetries, 1) || !retryable(err) {
+			return attempts, err
+		}
+		select {
+		case <-ctx.Done():
+			return attempts, ctx.Err()
+		case <-time.After(time.Duration(attempts*100) * time.Millisecond):
+		}
+	}
+}
+
+// currentState sets the properties of ev from the object as it is now. It reports false when a later change
+// makes ev obsolete: the object was deleted since, or created again.
+func (e *Engine) currentState(ctx context.Context, ont *spec.CompiledOntology, sink *spec.WritebackSink, ev *DeliveryEvent) (bool, error) {
+	ref := objstore.ObjectRef{Type: ev.ObjectType, PK: ev.PK}
+	found, err := e.Store.GetManyScoped(ctx, ont, []objstore.ObjectRef{ref}, nil)
+	if err != nil {
+		return false, err
+	}
+	obj := found[ref]
+	if (obj == nil) != (ev.Op == string(objstore.OpDelete)) {
+		return false, nil
+	}
+	var props map[string]any
+	if obj != nil {
+		props = obj.Props
+	}
+	ev.MappedProps = MapPayload(ont.ObjectTypes[ev.ObjectType], sink, ev.PK, props)
+	return true, nil
+}
+
+// outboxTail returns the position of the ontology's latest committed change.
+func (e *Engine) outboxTail(ctx context.Context, ontology string) (tail int64, err error) {
+	err = tenant.WithReadTx(ctx, e.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT COALESCE(max(id), 0) FROM edits.outbox WHERE org_id = $1 AND ontology = $2`,
+			tenant.OrgFrom(ctx), ontology).Scan(&tail)
+	})
+	return tail, err
+}
+
+func (e *Engine) readEvents(ctx context.Context, ontology, objectType string, after, upTo int64, limit int) (out []outboxEvent, err error) {
+	err = tenant.WithReadTx(ctx, e.Pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+SELECT id, aggregate_id, upper(COALESCE(payload->>'op', '')), created_at
+FROM edits.outbox
+WHERE org_id = $1 AND ontology = $2 AND event_type = 'ObjectEdited' AND aggregate = $3 AND id > $4 AND id <= $5
+ORDER BY id
+LIMIT $6`, tenant.OrgFrom(ctx), ontology, objectType, after, upTo, limit)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (ev outboxEvent, err error) {
+			err = row.Scan(&ev.id, &ev.pk, &ev.op, &ev.created)
+			return ev, err
+		})
+		return err
+	})
+	return out, err
+}
+
+// waitForWriters waits until every transaction that may have written a change by now has ended. Changes are
+// numbered before they are committed, so a number seen now may be preceded by one that is still invisible;
+// moving the cursor past it would lose that change. Transactions that start writing later get higher numbers.
+// It reports false if a transaction is still open after SettleWait; the next run tries again.
+func (e *Engine) waitForWriters(ctx context.Context) (bool, error) {
+	wait := e.SettleWait
+	if wait <= 0 {
+		wait = 2 * time.Second
+	}
+	deadline := time.Now().Add(wait)
+	var writers []string // of the first look; nil until then
+	for {
+		var now []string
+		if err := e.Pool.QueryRow(ctx, `
+SELECT COALESCE(array_agg(DISTINCT virtualtransaction), '{}')
+FROM pg_locks
+WHERE locktype = 'relation' AND mode = 'RowExclusiveLock' AND granted
+  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+  AND relation = (SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'edits' AND c.relname = 'outbox')
+  AND ($1::text[] IS NULL OR virtualtransaction = ANY($1))`, writers).Scan(&now); err != nil {
+			return false, err
+		}
+		switch {
+		case len(now) == 0:
+			return true, nil
+		case time.Now().After(deadline):
+			slog.InfoContext(ctx, "writeback: waiting for open transactions before delivering their changes", "transactions", len(now))
+			return false, nil
+		}
+		writers = now
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// lock makes the caller the only one delivering the ontology's changes, so that changes of an object arrive in
+// order. The lock has its own connection: it must not compete with the work it protects for the pool.
+func (e *Engine) lock(ctx context.Context, ontology string, wait bool) (unlock func(), locked bool, err error) {
+	conn, err := pgx.ConnectConfig(ctx, e.Pool.Config().ConnConfig)
+	if err != nil {
+		return nil, false, err
+	}
+	unlock = func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = conn.Close(ctx) // releases the lock
+	}
+	key := "writeback:" + tenant.OrgFrom(ctx) + ":" + ontology
+	if wait {
+		_, err = conn.Exec(ctx, `SELECT pg_advisory_lock(hashtextextended($1, 0))`, key)
+		locked = err == nil
+	} else {
+		err = conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1, 0))`, key).Scan(&locked)
+	}
+	if err != nil || !locked {
+		unlock()
+		return nil, false, err
+	}
+	return unlock, true, nil
 }
 
 // ListStatus returns all declared WritebackSinks for ont merged with live cursor and DLQ counts.
@@ -298,14 +461,14 @@ func (e *Engine) ListStatus(ctx context.Context, ont *spec.CompiledOntology) ([]
 
 	if e.Pool != nil {
 		rows, err := e.Pool.Query(ctx, `
-SELECT sink_name, last_outbox_id, delivered_count, failed_count, last_error, updated_at
+SELECT sink_name, last_outbox_id, delivered_count, failed_count, last_error, started_at, updated_at
 FROM edits.writeback_sink_cursor
 WHERE org_id = $1 AND ontology = $2`, orgID, ont.APIName)
 		if err == nil {
 			for rows.Next() {
 				var c SinkCursor
 				c.Ontology = ont.APIName
-				if serr := rows.Scan(&c.SinkName, &c.LastOutboxID, &c.DeliveredCount, &c.FailedCount, &c.LastError, &c.UpdatedAt); serr == nil {
+				if serr := rows.Scan(&c.SinkName, &c.LastOutboxID, &c.DeliveredCount, &c.FailedCount, &c.LastError, &c.StartedAt, &c.UpdatedAt); serr == nil {
 					cursors[c.SinkName] = c
 				}
 			}
@@ -343,6 +506,7 @@ GROUP BY sink_name`, orgID, ont.APIName)
 			v.DeliveredCount = c.DeliveredCount
 			v.FailedCount = c.FailedCount
 			v.LastError = c.LastError
+			v.StartedAt = c.StartedAt
 			ts := c.UpdatedAt
 			v.UpdatedAt = &ts
 		}
@@ -424,10 +588,14 @@ WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ont.APIName, id).
 	if sink == nil {
 		return nil, fmt.Errorf("writebackSink %q not found in active ontology", d.SinkName)
 	}
-	adapter := e.Adapter
-	if adapter == nil {
-		adapter = &DefaultAdapter{PGPool: e.Pool}
+	lockCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	unlock, _, err := e.lock(lockCtx, ont.APIName, true)
+	if err != nil {
+		return nil, fmt.Errorf("wait for the running delivery: %w", err)
 	}
+	defer unlock()
+
 	ev := DeliveryEvent{
 		Ontology:       d.Ontology,
 		SinkName:       d.SinkName,
@@ -436,10 +604,25 @@ WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ont.APIName, id).
 		ObjectType:     d.ObjectType,
 		PK:             d.PK,
 		Op:             d.Op,
-		MappedProps:    d.Payload,
 		OccurredAt:     d.CreatedAt,
 	}
-	delErr := adapter.Deliver(ctx, ont, sink, ev)
+	// The stored payload may be older than what was delivered since, so the object's current state goes out.
+	needed, err := e.currentState(ctx, ont, sink, &ev)
+	if err != nil {
+		return nil, err
+	}
+	if !needed {
+		if err := e.DiscardDLQ(ctx, ont.APIName, d.ID); err != nil {
+			return nil, err
+		}
+		d.Status, d.ErrorMessage = "DISCARDED", "a later change of the object made this one obsolete"
+		return &d, nil
+	}
+	target, delErr := e.Targets.Open(ctx, ont, sink)
+	if delErr == nil {
+		defer target.Close()
+		_, delErr = e.deliver(ctx, target, ev)
+	}
 
 	tx, err := e.Pool.Begin(ctx)
 	if err != nil {
@@ -495,43 +678,74 @@ func (e *Engine) DiscardDLQ(ctx context.Context, ontology, id string) error {
 }
 
 func (e *Engine) loadCursor(ctx context.Context, ontology, sinkName string) (SinkCursor, error) {
-	orgID := tenant.OrgFrom(ctx)
 	cur := SinkCursor{Ontology: ontology, SinkName: sinkName}
-	err := e.Pool.QueryRow(ctx, `
-SELECT last_outbox_id, delivered_count, failed_count, last_error, updated_at
+	err := tenant.WithReadTx(ctx, e.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+SELECT last_outbox_id, delivered_count, failed_count, last_error, started_at, updated_at
 FROM edits.writeback_sink_cursor
-WHERE org_id = $1 AND ontology = $2 AND sink_name = $3`, orgID, ontology, sinkName).
-		Scan(&cur.LastOutboxID, &cur.DeliveredCount, &cur.FailedCount, &cur.LastError, &cur.UpdatedAt)
+WHERE org_id = $1 AND ontology = $2 AND sink_name = $3`, tenant.OrgFrom(ctx), ontology, sinkName).
+			Scan(&cur.LastOutboxID, &cur.DeliveredCount, &cur.FailedCount, &cur.LastError, &cur.StartedAt, &cur.UpdatedAt)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return cur, nil
 	}
 	return cur, err
 }
 
-func (e *Engine) saveCursor(ctx context.Context, cur SinkCursor) error {
-	orgID := tenant.OrgFrom(ctx)
-	tx, err := e.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	if err := tenant.ApplyTx(ctx, tx); err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `
-INSERT INTO edits.writeback_sink_cursor (org_id, ontology, sink_name, last_outbox_id, delivered_count, failed_count, last_error, updated_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,now())
+// startCursor begins delivery of a sink after the outbox position tail.
+func (e *Engine) startCursor(ctx context.Context, ontology, sinkName string, tail int64) error {
+	return tenant.WithTx(ctx, e.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+INSERT INTO edits.writeback_sink_cursor AS c (org_id, ontology, sink_name, last_outbox_id, started_at)
+VALUES ($1,$2,$3,$4,now())
 ON CONFLICT (org_id, ontology, sink_name) DO UPDATE SET
   last_outbox_id = EXCLUDED.last_outbox_id,
-  delivered_count = EXCLUDED.delivered_count,
-  failed_count = EXCLUDED.failed_count,
-  last_error = EXCLUDED.last_error,
-  updated_at = now()`,
-		orgID, cur.Ontology, cur.SinkName, cur.LastOutboxID, cur.DeliveredCount, cur.FailedCount, cur.LastError)
-	if err != nil {
+  started_at = now(),
+  updated_at = now()
+WHERE c.started_at IS NULL`, tenant.OrgFrom(ctx), ontology, sinkName, tail)
 		return err
+	})
+}
+
+// Backfill makes the sink deliver every recorded change again, beginning with the oldest, and returns how many
+// there are. Objects are sent in their current state.
+func (e *Engine) Backfill(ctx context.Context, ont *spec.CompiledOntology, sinkName string) (changes int64, err error) {
+	sink := ont.WritebackSinks[sinkName]
+	if sink == nil {
+		return 0, pgx.ErrNoRows
 	}
-	return tx.Commit(ctx)
+	lockCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	unlock, _, err := e.lock(lockCtx, ont.APIName, true)
+	if err != nil {
+		return 0, fmt.Errorf("wait for the running delivery: %w", err)
+	}
+	defer unlock()
+	err = tenant.WithTx(ctx, e.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+INSERT INTO edits.writeback_sink_cursor (org_id, ontology, sink_name, last_outbox_id, started_at)
+VALUES ($1,$2,$3,0,now())
+ON CONFLICT (org_id, ontology, sink_name) DO UPDATE SET last_outbox_id = 0, started_at = now(), updated_at = now()`,
+			tenant.OrgFrom(ctx), ont.APIName, sinkName); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `
+SELECT count(*) FROM edits.outbox
+WHERE org_id = $1 AND ontology = $2 AND event_type = 'ObjectEdited' AND aggregate = $3`,
+			tenant.OrgFrom(ctx), ont.APIName, sink.ObjectType).Scan(&changes)
+	})
+	return changes, err
+}
+
+func (e *Engine) saveCursor(ctx context.Context, cur SinkCursor) error {
+	return tenant.WithTx(ctx, e.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+UPDATE edits.writeback_sink_cursor
+SET last_outbox_id = $4, delivered_count = $5, failed_count = $6, last_error = $7, updated_at = now()
+WHERE org_id = $1 AND ontology = $2 AND sink_name = $3`,
+			tenant.OrgFrom(ctx), cur.Ontology, cur.SinkName, cur.LastOutboxID, cur.DeliveredCount, cur.FailedCount, cur.LastError)
+		return err
+	})
 }
 
 func (e *Engine) upsertDLQ(ctx context.Context, ev DeliveryEvent, errMsg string, attempts int) error {
@@ -559,106 +773,6 @@ ON CONFLICT (org_id, ontology, sink_name, outbox_id) DO UPDATE SET
 		return err
 	}
 	return tx.Commit(ctx)
-}
-
-// DefaultAdapter delivers writeback events via HTTP Webhook or PostgreSQL target table.
-type DefaultAdapter struct {
-	HTTPClient *http.Client // applies the egress policy; webhook sinks need it
-	PGPool     *pgxpool.Pool
-}
-
-// Deliver dispatches ev to either sink.Webhook (HTTP JSON with X-Onto-Idempotency-Key) or SQL targetTable.
-func (a *DefaultAdapter) Deliver(ctx context.Context, ont *spec.CompiledOntology, sink *spec.WritebackSink, ev DeliveryEvent) error {
-	if sink.Webhook != "" {
-		wh := ont.Webhooks[sink.Webhook]
-		if wh == nil {
-			return fmt.Errorf("webhook %q not found", sink.Webhook)
-		}
-		body, err := json.Marshal(ev)
-		if err != nil {
-			return err
-		}
-		method := wh.Method
-		if method == "" {
-			method = http.MethodPost
-		}
-		req, err := http.NewRequestWithContext(ctx, method, wh.URL, bytes.NewReader(body))
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Onto-Idempotency-Key", ev.IdempotencyKey)
-		client := a.HTTPClient
-		if client == nil {
-			return fmt.Errorf("writeback sink %q has no HTTP client", sink.APIName)
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode >= 300 {
-			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-			return fmt.Errorf("webhook %s returned HTTP %d: %s", sink.Webhook, resp.StatusCode, strings.TrimSpace(string(msg)))
-		}
-		return nil
-	}
-
-	if sink.Connector != "" && sink.TargetTable != "" && a.PGPool != nil {
-		// Execute idempotent upsert/delete against the target PostgreSQL table.
-		tbl := sanitizeTableIdent(sink.TargetTable)
-		ot := ont.ObjectTypes[sink.ObjectType]
-		pkCol := "id"
-		if ot != nil && ot.PrimaryKey != "" {
-			if mapped, ok := sink.ColumnMapping[ot.PrimaryKey]; ok && mapped != "" {
-				pkCol = mapped
-			} else {
-				pkCol = spec.ToSnake(ot.PrimaryKey)
-			}
-		}
-		if ev.Op == "DELETE" {
-			_, err := a.PGPool.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE %s = $1`, tbl, pgx.Identifier{pkCol}.Sanitize()), ev.PK)
-			return err
-		}
-		cols := make([]string, 0, len(ev.MappedProps))
-		for k := range ev.MappedProps {
-			cols = append(cols, k)
-		}
-		sort.Strings(cols)
-		if len(cols) == 0 {
-			return nil
-		}
-		identCols := make([]string, len(cols))
-		placeholders := make([]string, len(cols))
-		updates := make([]string, 0, len(cols))
-		args := make([]any, len(cols))
-		for i, c := range cols {
-			ic := pgx.Identifier{c}.Sanitize()
-			identCols[i] = ic
-			placeholders[i] = fmt.Sprintf("$%d", i+1)
-			args[i] = ev.MappedProps[c]
-			if c != pkCol {
-				updates = append(updates, fmt.Sprintf("%s = EXCLUDED.%s", ic, ic))
-			}
-		}
-		conflictClause := "DO NOTHING"
-		if len(updates) > 0 {
-			conflictClause = "DO UPDATE SET " + strings.Join(updates, ", ")
-		}
-		q := fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s) ON CONFLICT (%s) %s`,
-			tbl, strings.Join(identCols, ", "), strings.Join(placeholders, ", "),
-			pgx.Identifier{pkCol}.Sanitize(), conflictClause)
-		_, err := a.PGPool.Exec(ctx, q, args...)
-		return err
-	}
-	return fmt.Errorf("writeback sink %q has no active delivery adapter configured", sink.APIName)
-}
-
-func sanitizeTableIdent(raw string) string {
-	if s, t, ok := strings.Cut(raw, "."); ok {
-		return pgx.Identifier{s, t}.Sanitize()
-	}
-	return pgx.Identifier{raw}.Sanitize()
 }
 
 func newDLQID() string {

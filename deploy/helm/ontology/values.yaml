@@ -303,7 +303,8 @@ components:
     pdb: { enabled: false }
     env: []
 
-  # Automations (leased virtual partitions in automate.partition_cursor + cron schedule ticks).
+  # Automations (leased virtual partitions in automate.partition_cursor + cron schedule ticks) and delivery to
+  # write-back sinks: an ontology that declares any needs this component.
   automate:
     enabled: false
     command: ["/usr/local/bin/automate-service"]
