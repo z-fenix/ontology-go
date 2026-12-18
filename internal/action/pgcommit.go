@@ -26,9 +26,9 @@ type PGCommitter struct {
 	CodeGen *idgen.Engine
 }
 
-// NewPGCommitter builds a committer.
+// NewPGCommitter builds a committer that takes business codes from the same database.
 func NewPGCommitter(pool *pgxpool.Pool, store *objstore.Store) *PGCommitter {
-	return &PGCommitter{Pool: pool, Store: store}
+	return &PGCommitter{Pool: pool, Store: store, CodeGen: idgen.NewEngine(idgen.NewPGStore(pool))}
 }
 
 const idemConstraint = "action_run_idem"
@@ -43,19 +43,13 @@ func (c *PGCommitter) FindByIdempotency(ctx context.Context, actorID, actionType
 	orgID := tenant.OrgFrom(ctx)
 	var pr PriorRun
 	var result []byte
-	ont := omsclient.OntologyFromContext(ctx)
-	var err error
-	if ont != "" {
-		err = c.Pool.QueryRow(ctx, `
+	err := tenant.WithReadTx(ctx, c.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
 SELECT action_rid, request_hash, status, result FROM edits.action_run
-WHERE org_id = $1 AND ontology = $2 AND actor_id = $3 AND action_type = $4 AND idempotency_key = $5`, orgID, ont, actorID, actionType, key).
+WHERE org_id = $1 AND ($2 = '' OR ontology = $2) AND actor_id = $3 AND action_type = $4 AND idempotency_key = $5`,
+			orgID, omsclient.OntologyFromContext(ctx), actorID, actionType, key).
 			Scan(&pr.ActionRID, &pr.RequestHash, &pr.Status, &result)
-	} else {
-		err = c.Pool.QueryRow(ctx, `
-SELECT action_rid, request_hash, status, result FROM edits.action_run
-WHERE org_id = $1 AND actor_id = $2 AND action_type = $3 AND idempotency_key = $4`, orgID, actorID, actionType, key).
-			Scan(&pr.ActionRID, &pr.RequestHash, &pr.Status, &result)
-	}
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

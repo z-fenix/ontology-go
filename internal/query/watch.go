@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -187,6 +188,15 @@ type WatchObjectSetRequest struct {
 	OntologyVersion *int64                 `json:"ontologyVersion,omitempty"`
 	Heartbeat       time.Duration          `json:"-"`
 	PollInterval    time.Duration          `json:"-"`
+	// Reauthorize returns the caller with the rights it has now, or an error once its credential has expired or was
+	// revoked. It is asked every PollInterval and before changes are delivered. Nil keeps the caller as it is.
+	Reauthorize func(ctx context.Context) (Caller, error) `json:"-"`
+}
+
+// WatchClosed is the payload of the last event of a stream that the service ends.
+type WatchClosed struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 
 func (s *Service) resolveWatchTarget(ctx context.Context, c Caller, ont *spec.CompiledOntology, req WatchObjectSetRequest) (objstore.ObjectSetDef, map[string]bool, string, error) {
@@ -228,8 +238,10 @@ func (s *Service) resolveWatchTarget(ctx context.Context, c Caller, ont *spec.Co
 	return def, targetTypes, targetLabel, nil
 }
 
-// WatchObjectSet streams CREATED / UPDATED / DELETED deltas matching def for caller c until ctx is cancelled.
+// WatchObjectSet streams CREATED / UPDATED / DELETED deltas matching def for caller c until ctx is cancelled, or until
+// the caller may no longer read: the last event is then "closed".
 func (s *Service) WatchObjectSet(ctx context.Context, c Caller, req WatchObjectSetRequest, emit func(event string, seq int64, payload any) error) error {
+	base := ctx
 	ctx = callerCtx(ctx, c)
 	if s.Outbox == nil {
 		return apperr.New(http.StatusNotImplemented, "WATCH_UNAVAILABLE", "live ObjectSet watch requires an outbox watcher")
@@ -281,8 +293,29 @@ func (s *Service) WatchObjectSet(ctx context.Context, c Caller, req WatchObjectS
 
 	matchedBefore := map[string]bool{}
 
+	// reauthorize applies the caller's present rights to whatever is read from here on.
+	reauthorize := func() error {
+		if req.Reauthorize == nil {
+			return nil
+		}
+		now, err := req.Reauthorize(base)
+		if err == nil && (now.ID != c.ID || now.OrgID != c.OrgID || now.Kind != c.Kind || now.OnBehalfOf != c.OnBehalfOf) {
+			err = apperr.New(http.StatusUnauthorized, "UNAUTHENTICATED", "the credential now belongs to another identity")
+		}
+		if err != nil {
+			return &watchClosed{err}
+		}
+		c = now
+		// callerCtx keeps the markings already in the context when the caller has none left.
+		ctx = callerCtx(objstore.WithCallerMarkings(base, c.Markings), c)
+		return nil
+	}
+
 	drain := func() error {
 		for {
+			if err := reauthorize(); err != nil {
+				return err
+			}
 			events, err := s.Outbox.ListAfter(ctx, orgID, ont.APIName, cursor, 200)
 			if err != nil {
 				return err
@@ -351,24 +384,36 @@ func (s *Service) WatchObjectSet(ctx context.Context, c Caller, req WatchObjectS
 		}
 	}
 
+	end := func(err error) error {
+		var closed *watchClosed
+		if !errors.As(err, &closed) || base.Err() != nil {
+			return err
+		}
+		reason := apperr.As(closed.err)
+		if reason.HTTPStatus >= http.StatusInternalServerError {
+			slog.WarnContext(base, "object set watch: the caller cannot be checked", "err", closed.err)
+		}
+		return emit("closed", cursor, WatchClosed{Code: reason.Code, Message: reason.Message})
+	}
+
 	// Immediate catch-up when resuming from Last-Event-ID.
 	if req.LastEventID > 0 {
 		if err := drain(); err != nil {
-			return err
+			return end(err)
 		}
 	}
 
 	for {
 		select {
-		case <-ctx.Done():
+		case <-base.Done():
 			return nil
 		case <-subCh:
 			if err := drain(); err != nil {
-				return err
+				return end(err)
 			}
 		case <-pollTicker.C:
 			if err := drain(); err != nil {
-				return err
+				return end(err)
 			}
 		case <-hbTicker.C:
 			if err := emit("heartbeat", cursor, nil); err != nil {
@@ -377,6 +422,12 @@ func (s *Service) WatchObjectSet(ctx context.Context, c Caller, req WatchObjectS
 		}
 	}
 }
+
+// watchClosed ends a stream because the caller may no longer read it.
+type watchClosed struct{ err error }
+
+func (e *watchClosed) Error() string { return e.err.Error() }
+func (e *watchClosed) Unwrap() error { return e.err }
 
 // matchWatchedObject checks if (ot, pk) satisfies the watched ObjectSet AST, tenant, OpenFGA, and Markings.
 func (s *Service) matchWatchedObject(ctx context.Context, c Caller, ont *spec.CompiledOntology, def objstore.ObjectSetDef, ot *spec.ObjectType, pk string) (*ObjectView, bool, error) {
@@ -547,6 +598,12 @@ func (h *Handler) serveWatchSSE(w http.ResponseWriter, r *http.Request, objectSe
 		httpx.WriteError(w, r, apperr.New(http.StatusNotImplemented, "WATCH_UNAVAILABLE", "live ObjectSet watch requires an outbox watcher"))
 		return
 	}
+	if h.Auth != nil {
+		req.Reauthorize = func(ctx context.Context) (Caller, error) {
+			p, err := h.Auth.Authenticate(r.WithContext(ctx))
+			return callerOf(p), err
+		}
+	}
 	ctx := callerCtx(r.Context(), c)
 	ont, err := h.Service.ontology(ctx, req.OntologyVersion)
 	if err != nil {
@@ -588,4 +645,11 @@ func (h *Handler) serveWatchSSE(w http.ResponseWriter, r *http.Request, objectSe
 		flusher.Flush()
 		return nil
 	})
+}
+
+// tenantContext keeps only the tenant of ctx: no caller markings, Restricted Views or scenario overlay.
+func tenantContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	out, cancel := context.WithCancel(tenant.WithOrg(context.Background(), tenant.OrgFrom(ctx)))
+	stop := context.AfterFunc(ctx, cancel)
+	return out, func() { stop(); cancel() }
 }

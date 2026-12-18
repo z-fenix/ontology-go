@@ -38,7 +38,7 @@ func scenarioContentDigest(rec *objstore.ScenarioRecord) string {
 
 // scenarioStages merges the approval stages of every staged action that needs approval, in staging order.
 // Stages that ask the same people about the same object appear once.
-func (e *Engine) scenarioStages(ont *spec.CompiledOntology, rec *objstore.ScenarioRecord) ([]RequestStage, error) {
+func (e *Engine) scenarioStages(ctx context.Context, ont *spec.CompiledOntology, rec *objstore.ScenarioRecord) ([]RequestStage, error) {
 	var out []RequestStage
 	for _, step := range rec.Actions {
 		if step.RequiresApproval != nil && !*step.RequiresApproval {
@@ -52,7 +52,7 @@ func (e *Engine) scenarioStages(ont *spec.CompiledOntology, rec *objstore.Scenar
 			return nil, apperr.Conflict("SCENARIO_APPROVAL_UNRESOLVED",
 				"step %d (%s) needs approval, but ontology v%d no longer says by whom", step.Seq, step.ActionType, ont.Version)
 		}
-		for _, st := range requestStages(ont, at, step.Parameters) {
+		for _, st := range requestStages(ctx, ont, at, step.Parameters) {
 			known := false
 			for _, o := range out {
 				known = known || reflect.DeepEqual(o, st)
@@ -68,7 +68,7 @@ func (e *Engine) scenarioStages(ont *spec.CompiledOntology, rec *objstore.Scenar
 // requestScenarioApproval opens the approval request for committing a scenario, or returns the open one. It
 // returns nil when no staged action needs approval. The scenario accepts no further actions meanwhile.
 func (e *Engine) requestScenarioApproval(ctx context.Context, ont *spec.CompiledOntology, rec *objstore.ScenarioRecord, actor Actor, edits []objstore.Edit) (*CommitScenarioResult, error) {
-	stages, err := e.scenarioStages(ont, rec)
+	stages, err := e.scenarioStages(ctx, ont, rec)
 	if err != nil || len(stages) == 0 {
 		return nil, err
 	}
@@ -100,7 +100,7 @@ func (e *Engine) requestScenarioApproval(ctx context.Context, ont *spec.Compiled
 	if rec, err = e.Scenarios.GetScenario(ctx, meta.Ontology, meta.ScenarioID); err != nil {
 		return nil, mapScenarioErr(err)
 	}
-	if stages, err = e.scenarioStages(ont, rec); err != nil {
+	if stages, err = e.scenarioStages(ctx, ont, rec); err != nil {
 		return nil, err
 	}
 	steps := make([]map[string]any, 0, len(rec.Actions))

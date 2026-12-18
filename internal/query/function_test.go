@@ -77,7 +77,7 @@ functionTypes:
     output:
       type: string
     function:
-      runtime: go
+      runtime: in_process
       ref: goSummary
 `)},
 	}, "mem")
@@ -194,6 +194,8 @@ functionTypes:
 	}))
 	defer tsRuntimeSrv.Close()
 
+	// No ontology can name this runtime; the registry is for functions built into a service.
+	ont.FunctionTypes["goSummary"].Function.Runtime = "go"
 	goFns := NewQueryFunctionRegistry()
 	goFns.Register("goSummary", func(_ context.Context, in QueryFuncInput) (any, error) {
 		ac := in.Objects["aircraft"]

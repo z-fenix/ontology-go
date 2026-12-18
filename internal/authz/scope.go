@@ -384,7 +384,7 @@ func (r *ScopeResolver) evalThis(ctx context.Context, ot *spec.ObjectType, relat
 		if err != nil || !complete {
 			return ScopePred{}, false, err
 		}
-		if len(ids) > 0 {
+		if ids = objectPKs(ctx, ids); len(ids) > 0 {
 			branches = append(branches, ScopePred{PKIn: &PKInPred{PKs: ids}})
 		}
 	}
@@ -445,7 +445,7 @@ func (r *ScopeResolver) evalTupleToUserset(ctx context.Context, ont *spec.Compil
 		}
 
 		// Upper-level external scope type (e.g. "base"): list visible scope IDs via VisibleSets cache.
-		vis, err := r.Visible.For(ctx, []string{user}, compRel, tpl.targetType)
+		vis, err := r.Visible.ForScopes(ctx, []string{user}, compRel, tpl.targetType)
 		if err != nil || !vis.Complete {
 			return ScopePred{}, false, err
 		}
@@ -515,7 +515,7 @@ func BatchAllowed(ctx context.Context, az Authorizer, sets *VisibleSets, users [
 				return
 			}
 
-			obj := fgaType + ":" + pk
+			obj := ObjectName(ctx, fgaType, pk)
 			allowed := true
 			for _, u := range users {
 				ok, err := az.Check(ctx, u, relation, obj)

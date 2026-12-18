@@ -19,12 +19,12 @@ func woType() *spec.ObjectType {
 }
 
 func TestDesiredTuples(t *testing.T) {
-	got := DesiredTuples(woType(), "WO-1", map[string]any{"tailNumber": "B-1", "technicianId": nil}, false)
+	got := DesiredTuples(context.Background(), woOntology(), woType(), "WO-1", map[string]any{"tailNumber": "B-1", "technicianId": nil}, false)
 	want := []Tuple{{User: "aircraft:B-1", Relation: "aircraft", Object: "work_order:WO-1"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("tuples = %v", got)
 	}
-	if got := DesiredTuples(woType(), "WO-1", map[string]any{"tailNumber": "B-1"}, true); got != nil {
+	if got := DesiredTuples(context.Background(), woOntology(), woType(), "WO-1", map[string]any{"tailNumber": "B-1"}, true); got != nil {
 		t.Errorf("deleted object must have no tuples: %v", got)
 	}
 }

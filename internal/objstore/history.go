@@ -45,6 +45,9 @@ func RecordObjectSnapshot(ctx context.Context, tx DB, snap ObjectSnapshot) error
 	if snap.ChangedFields == nil {
 		snap.ChangedFields = computeChangedFields(snap.BeforeProps, snap.AfterProps)
 	}
+	if snap.ChangedFields == nil { // an edit that set the values the object already had
+		snap.ChangedFields = []string{}
+	}
 	var beforeJSON, afterJSON []byte
 	var err error
 	if snap.BeforeProps != nil {

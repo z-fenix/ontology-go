@@ -154,6 +154,7 @@ func main() {
 	webhookExec.Egress = egress
 	virtualExec := query.NewVirtualTableExecutor(secProvider, pool)
 	virtualExec.HTTPClient = egress.Client(20 * time.Second)
+	virtualExec.Egress = egress
 	defer virtualExec.Close()
 	callbacks := action.NewFunctionCallbacks()
 	callbacks.Webhooks = webhookExec

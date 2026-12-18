@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -74,6 +75,10 @@ type ScenarioObjectOverlay struct {
 	PropsDelta  map[string]any `json:"propsDelta,omitempty"`
 	FullProps   map[string]any `json:"fullProps,omitempty"`
 	Deleted     bool           `json:"deleted"`
+	// Markings are the instance markings of the simulated object: the baseline object's, or the ones an action in
+	// the scenario set (MarkingsSet). Reads add those the baseline object has by now.
+	Markings    []string `json:"markings,omitempty"`
+	MarkingsSet bool     `json:"markingsSet,omitempty"`
 }
 
 // ScenarioLinkOverlay captures one simulated M:N link edit in a Copy-on-Write Scenario sandbox.
@@ -110,6 +115,7 @@ func (o *ScenarioOverlay) Clone() *ScenarioOverlay {
 		for pk, ov := range m {
 			ov.PropsDelta = cloneProps(ov.PropsDelta)
 			ov.FullProps = cloneProps(ov.FullProps)
+			ov.Markings = slices.Clone(ov.Markings)
 			cp[pk] = ov
 		}
 		out.Objects[typ] = cp
@@ -218,7 +224,20 @@ func OverlayToObject(ov ScenarioObjectOverlay) *Object {
 		RID:     fmt.Sprintf("ri.scenario-object.%s.%s", ov.ObjectType, ov.ObjectPK),
 		Version: ov.SimVersion,
 		Props:   cloneProps(ov.FullProps),
+
+		Markings: slices.Clone(ov.Markings),
 	}
+}
+
+// overlayOn is OverlayToObject with the markings base, the same object outside the scenario, has by now.
+func overlayOn(ov ScenarioObjectOverlay, base *Object) *Object {
+	o := OverlayToObject(ov)
+	if o != nil && base != nil {
+		o.Markings = append(o.Markings, base.Markings...)
+		slices.Sort(o.Markings)
+		o.Markings = slices.Compact(o.Markings)
+	}
+	return o
 }
 
 // OverlayGetMany merges baseline GetMany results with ov for in-memory ObjectLoader/Store implementations.
@@ -236,7 +255,7 @@ func OverlayGetMany(base map[ObjectRef]*Object, ov *ScenarioOverlay, refs []Obje
 				if item.Deleted {
 					delete(out, r)
 				} else {
-					out[r] = OverlayToObject(item)
+					out[r] = overlayOn(item, base[r])
 				}
 			}
 		}
@@ -251,14 +270,17 @@ func OverlaySlice(base []*Object, ov *ScenarioOverlay, typ string) []*Object {
 	}
 	byPK := ov.Objects[typ]
 	out := make([]*Object, 0, len(base)+len(byPK))
+	touchedBase := make(map[string]*Object, len(byPK))
 	for _, o := range base {
-		if _, touched := byPK[o.Ref.PK]; !touched {
+		if _, touched := byPK[o.Ref.PK]; touched {
+			touchedBase[o.Ref.PK] = o
+		} else {
 			out = append(out, o)
 		}
 	}
-	for _, item := range byPK {
+	for pk, item := range byPK {
 		if !item.Deleted {
-			out = append(out, OverlayToObject(item))
+			out = append(out, overlayOn(item, touchedBase[pk]))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Ref.PK < out[j].Ref.PK })
@@ -279,7 +301,8 @@ func FoldScenarioEdits(ont *spec.CompiledOntology, prev *ScenarioOverlay, edits 
 	dirtyObjKeys := map[ObjectRef]bool{}
 	dirtyLinkKeys := map[string]ScenarioLinkOverlay{}
 
-	applyModifyInternal := func(ref ObjectRef, changes map[string]any) error {
+	// markings is nil unless the edit sets them.
+	applyModifyInternal := func(ref ObjectRef, changes map[string]any, markings *[]string) error {
 		byPK := next.Objects[ref.Type]
 		if byPK == nil {
 			byPK = map[string]ScenarioObjectOverlay{}
@@ -299,6 +322,9 @@ func FoldScenarioEdits(ont *spec.CompiledOntology, prev *ScenarioOverlay, edits 
 				cur.PropsDelta[k] = v
 				cur.FullProps[k] = v
 			}
+			if markings != nil {
+				cur.Markings, cur.MarkingsSet = nonNilStrings(*markings), true
+			}
 			cur.SimVersion++
 			byPK[ref.PK] = cur
 			dirtyObjKeys[ref] = true
@@ -317,7 +343,7 @@ func FoldScenarioEdits(ont *spec.CompiledOntology, prev *ScenarioOverlay, edits 
 			delta[k] = v
 			full[k] = v
 		}
-		byPK[ref.PK] = ScenarioObjectOverlay{
+		item := ScenarioObjectOverlay{
 			ObjectType:  ref.Type,
 			ObjectPK:    ref.PK,
 			BaseVersion: base.Version,
@@ -326,7 +352,12 @@ func FoldScenarioEdits(ont *spec.CompiledOntology, prev *ScenarioOverlay, edits 
 			PropsDelta:  delta,
 			FullProps:   full,
 			Deleted:     false,
+			Markings:    slices.Clone(base.Markings),
 		}
+		if markings != nil {
+			item.Markings, item.MarkingsSet = nonNilStrings(*markings), true
+		}
+		byPK[ref.PK] = item
 		dirtyObjKeys[ref] = true
 		return nil
 	}
@@ -379,11 +410,17 @@ func FoldScenarioEdits(ont *spec.CompiledOntology, prev *ScenarioOverlay, edits 
 				PropsDelta:  delta,
 				FullProps:   full,
 				Deleted:     false,
+				Markings:    nonNilStrings(ed.Markings),
+				MarkingsSet: ed.SetMarkings || len(ed.Markings) > 0,
 			}
 			dirtyObjKeys[ed.Ref] = true
 
 		case OpModify:
-			if err := applyModifyInternal(ed.Ref, ed.Changes); err != nil {
+			var markings *[]string
+			if ed.SetMarkings {
+				markings = &ed.Markings
+			}
+			if err := applyModifyInternal(ed.Ref, ed.Changes, markings); err != nil {
 				return nil, nil, nil, err
 			}
 
@@ -418,6 +455,7 @@ func FoldScenarioEdits(ont *spec.CompiledOntology, prev *ScenarioOverlay, edits 
 				Op:          OpDelete,
 				FullProps:   cloneProps(base.Props),
 				Deleted:     true,
+				Markings:    slices.Clone(base.Markings),
 			}
 			dirtyObjKeys[ed.Ref] = true
 
@@ -471,7 +509,7 @@ func FoldScenarioEdits(ont *spec.CompiledOntology, prev *ScenarioOverlay, edits 
 				if err != nil {
 					return nil, nil, nil, err
 				}
-				if err := applyModifyInternal(holder, map[string]any{fkProp: v}); err != nil {
+				if err := applyModifyInternal(holder, map[string]any{fkProp: v}, nil); err != nil {
 					return nil, nil, nil, err
 				}
 			} else {
@@ -487,7 +525,7 @@ func FoldScenarioEdits(ont *spec.CompiledOntology, prev *ScenarioOverlay, edits 
 				if curFK == nil || pkString(curFK) != target.PK {
 					return nil, nil, nil, fmt.Errorf("%w: link %s %s -> %s", ErrNotFound, lt.APIName, ed.Ref, ed.Target)
 				}
-				if err := applyModifyInternal(holder, map[string]any{fkProp: nil}); err != nil {
+				if err := applyModifyInternal(holder, map[string]any{fkProp: nil}, nil); err != nil {
 					return nil, nil, nil, err
 				}
 			}
@@ -558,23 +596,22 @@ func CoalesceScenarioEdits(ont *spec.CompiledOntology, ov *ScenarioOverlay) []Ed
 					// Deleted a live baseline row and recreated its PK inside the scenario.
 					creates = append(creates,
 						Edit{Op: OpDelete, Ref: ref, ExpectedVersion: item.BaseVersion},
-						Edit{Op: OpCreate, Ref: ref, Changes: changes},
+						Edit{Op: OpCreate, Ref: ref, Changes: changes, Markings: item.Markings, SetMarkings: item.MarkingsSet},
 					)
 				} else {
-					creates = append(creates, Edit{Op: OpCreate, Ref: ref, Changes: changes})
+					creates = append(creates, Edit{Op: OpCreate, Ref: ref, Changes: changes, Markings: item.Markings, SetMarkings: item.MarkingsSet})
 				}
 			case item.Op == OpModify:
 				changes := cloneProps(item.PropsDelta)
 				if ot != nil {
 					delete(changes, ot.PrimaryKey)
 				}
-				if len(changes) > 0 {
-					modifies = append(modifies, Edit{
-						Op:              OpModify,
-						Ref:             ref,
-						Changes:         changes,
-						ExpectedVersion: item.BaseVersion,
-					})
+				if len(changes) > 0 || item.MarkingsSet {
+					ed := Edit{Op: OpModify, Ref: ref, Changes: changes, ExpectedVersion: item.BaseVersion}
+					if item.MarkingsSet {
+						ed.Markings, ed.SetMarkings = item.Markings, true
+					}
+					modifies = append(modifies, ed)
 				}
 			}
 		}
@@ -749,7 +786,7 @@ func (s *PGScenarioStore) GetScenario(ctx context.Context, ontology, scenarioID 
 		Links:      map[string][]ScenarioLinkOverlay{},
 	}
 	orows, err := s.DB.Query(ctx, `
-		SELECT object_type, object_pk, base_version, sim_version, op, props_delta::text, full_props::text, deleted
+		SELECT object_type, object_pk, base_version, sim_version, op, props_delta::text, full_props::text, deleted, markings, markings_set
 		FROM edits.scenario_object_overlay
 		WHERE org_id = $1 AND scenario_id = $2`, orgID, scenarioID)
 	if err != nil {
@@ -758,7 +795,7 @@ func (s *PGScenarioStore) GetScenario(ctx context.Context, ontology, scenarioID 
 	for orows.Next() {
 		var item ScenarioObjectOverlay
 		var opStr, rawDelta, rawFull string
-		if err := orows.Scan(&item.ObjectType, &item.ObjectPK, &item.BaseVersion, &item.SimVersion, &opStr, &rawDelta, &rawFull, &item.Deleted); err != nil {
+		if err := orows.Scan(&item.ObjectType, &item.ObjectPK, &item.BaseVersion, &item.SimVersion, &opStr, &rawDelta, &rawFull, &item.Deleted, &item.Markings, &item.MarkingsSet); err != nil {
 			orows.Close()
 			return nil, err
 		}
@@ -863,8 +900,8 @@ func (s *PGScenarioStore) AppendScenarioAction(ctx context.Context, ontology, sc
 		}
 		_, err = tx.Exec(ctx, `
 			INSERT INTO edits.scenario_object_overlay
-				(org_id, scenario_id, object_type, object_pk, base_version, sim_version, op, props_delta, full_props, deleted, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, now())
+				(org_id, scenario_id, object_type, object_pk, base_version, sim_version, op, props_delta, full_props, deleted, markings, markings_set, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $12, now())
 			ON CONFLICT (scenario_id, object_type, object_pk) DO UPDATE SET
 				base_version = EXCLUDED.base_version,
 				sim_version  = EXCLUDED.sim_version,
@@ -872,9 +909,11 @@ func (s *PGScenarioStore) AppendScenarioAction(ctx context.Context, ontology, sc
 				props_delta  = EXCLUDED.props_delta,
 				full_props   = EXCLUDED.full_props,
 				deleted      = EXCLUDED.deleted,
+				markings     = EXCLUDED.markings,
+				markings_set = EXCLUDED.markings_set,
 				updated_at   = now()`,
 			orgID, scenarioID, item.ObjectType, item.ObjectPK, item.BaseVersion, item.SimVersion,
-			string(item.Op), string(deltaJSON), string(fullJSON), item.Deleted)
+			string(item.Op), string(deltaJSON), string(fullJSON), item.Deleted, nonNilStrings(item.Markings), item.MarkingsSet)
 		if err != nil {
 			return nil, err
 		}

@@ -45,6 +45,7 @@ func TestPostgresVirtualTableZeroCopyPushdown(t *testing.T) {
 	}
 	defer func() { _, _ = pool.Exec(ctx, `DROP TABLE IF EXISTS public.ext_freight_quotes`) }()
 
+	t.Setenv("ONTO_SOURCE_EXT_PG_DSN", dsn)
 	ont := &spec.CompiledOntology{
 		APIName: "freight",
 		Version: 1,

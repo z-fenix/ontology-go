@@ -17,13 +17,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/acme/ontology/internal/indexer"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
@@ -34,21 +33,21 @@ import (
 type VirtualTableExecutor struct {
 	Secrets    webhook.SecretProvider
 	HTTPClient *http.Client
-	DefaultPG  *pgxpool.Pool
+	// Egress decides which databases a dsnRef may point at; nil refuses all of them.
+	Egress *secrets.EgressStore
+	// DefaultPG serves connectors the operator points at the platform database (ONTO_DB_DSN).
+	DefaultPG *pgxpool.Pool
 
-	mu         sync.Mutex
-	pgPools    map[string]*pgxpool.Pool
-	mysqlPools map[string]*sql.DB
+	mu      sync.Mutex
+	sources map[string]*sourcePool
 }
 
 // NewVirtualTableExecutor constructs a pooled zero-copy federated virtual table executor.
-func NewVirtualTableExecutor(secrets webhook.SecretProvider, defaultPG *pgxpool.Pool) *VirtualTableExecutor {
+func NewVirtualTableExecutor(secretProvider webhook.SecretProvider, defaultPG *pgxpool.Pool) *VirtualTableExecutor {
 	return &VirtualTableExecutor{
-		Secrets:    secrets,
+		Secrets:    secretProvider,
 		HTTPClient: &http.Client{Timeout: 20 * time.Second},
 		DefaultPG:  defaultPG,
-		pgPools:    map[string]*pgxpool.Pool{},
-		mysqlPools: map[string]*sql.DB{},
 	}
 }
 
@@ -59,18 +58,10 @@ func (v *VirtualTableExecutor) Close() {
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	for k, p := range v.pgPools {
-		if p != nil && p != v.DefaultPG {
-			p.Close()
-		}
-		delete(v.pgPools, k)
+	for _, p := range v.sources {
+		p.close()
 	}
-	for k, db := range v.mysqlPools {
-		if db != nil {
-			_ = db.Close()
-		}
-		delete(v.mysqlPools, k)
-	}
+	v.sources = nil
 }
 
 func (v *VirtualTableExecutor) connectorFor(ont *spec.CompiledOntology, ot *spec.ObjectType) (string, spec.Connector, error) {
@@ -85,72 +76,20 @@ func (v *VirtualTableExecutor) connectorFor(ont *spec.CompiledOntology, ot *spec
 	return cname, conn, nil
 }
 
-func (v *VirtualTableExecutor) resolveDSN(ctx context.Context, connName string, conn spec.Connector) (string, error) {
-	envKey := "ONTO_SOURCE_" + strings.ToUpper(strings.ReplaceAll(connName, "-", "_")) + "_DSN"
-	if dsn := strings.TrimSpace(os.Getenv(envKey)); dsn != "" {
-		return dsn, nil
-	}
-	if conn.DSNRef != "" && v.Secrets != nil {
-		if s, err := v.Secrets.Secret(ctx, conn.DSNRef); err == nil && strings.TrimSpace(s) != "" {
-			return strings.TrimSpace(s), nil
-		}
-	}
-	if strings.EqualFold(conn.Kind, "postgres") {
-		if dsn := strings.TrimSpace(os.Getenv("ONTO_DB_DSN")); dsn != "" {
-			return dsn, nil
-		}
-	}
-	return "", fmt.Errorf("missing credentials for virtual connector %q (set %s or %s)", connName, envKey, conn.DSNRef)
-}
-
 func (v *VirtualTableExecutor) pgPool(ctx context.Context, connName string, conn spec.Connector) (*pgxpool.Pool, error) {
-	dsn, err := v.resolveDSN(ctx, connName, conn)
+	p, err := v.source(ctx, connName, conn)
 	if err != nil {
-		if v.DefaultPG != nil {
-			return v.DefaultPG, nil
-		}
-		return nil, apperr.New(http.StatusServiceUnavailable, "VIRTUAL_CONNECTOR_UNAVAILABLE", "%v", err)
+		return nil, err
 	}
-	if v.DefaultPG != nil && strings.TrimSpace(os.Getenv("ONTO_DB_DSN")) == dsn {
-		return v.DefaultPG, nil
-	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if p, ok := v.pgPools[dsn]; ok {
-		return p, nil
-	}
-	p, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		return nil, apperr.New(http.StatusServiceUnavailable, "VIRTUAL_CONNECTOR_UNAVAILABLE", "connect postgres connector %q: %v", connName, err)
-	}
-	v.pgPools[dsn] = p
-	return p, nil
+	return p.pg, nil
 }
 
 func (v *VirtualTableExecutor) mysqlDB(ctx context.Context, connName string, conn spec.Connector) (*sql.DB, error) {
-	dsn, err := v.resolveDSN(ctx, connName, conn)
+	p, err := v.source(ctx, connName, conn)
 	if err != nil {
-		return nil, apperr.New(http.StatusServiceUnavailable, "VIRTUAL_CONNECTOR_UNAVAILABLE", "%v", err)
+		return nil, err
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if db, ok := v.mysqlPools[dsn]; ok {
-		return db, nil
-	}
-	cfg, err := indexer.ParseMySQLDriverConfig(dsn)
-	if err != nil {
-		return nil, apperr.New(http.StatusServiceUnavailable, "VIRTUAL_CONNECTOR_UNAVAILABLE", "parse mysql connector %q: %v", connName, err)
-	}
-	connector, err := mysql.NewConnector(cfg)
-	if err != nil {
-		return nil, apperr.New(http.StatusServiceUnavailable, "VIRTUAL_CONNECTOR_UNAVAILABLE", "open mysql connector %q: %v", connName, err)
-	}
-	db := sql.OpenDB(connector)
-	db.SetMaxOpenConns(8)
-	db.SetMaxIdleConns(4)
-	db.SetConnMaxLifetime(5 * time.Minute)
-	v.mysqlPools[dsn] = db
-	return db, nil
+	return p.mysql, nil
 }
 
 // GetMany fetches virtual objects by primary key without reading any obj.* table.
@@ -1190,8 +1129,9 @@ func (a virtualStoreAdapter) GetMany(ctx context.Context, ont *spec.CompiledOnto
 	return out, nil
 }
 
-func (a virtualStoreAdapter) Links(_ context.Context, _ *spec.CompiledOntology, _ objstore.ObjectRef, _ string, _ int) ([]*objstore.Object, error) {
-	return []*objstore.Object{}, nil
+// Links is never asked: what is linked to a virtual object may be stored elsewhere, see federatedLinks.
+func (a virtualStoreAdapter) Links(_ context.Context, _ *spec.CompiledOntology, from objstore.ObjectRef, nav string, _ int) ([]*objstore.Object, error) {
+	return nil, fmt.Errorf("%w: following %s from virtual table %s in one data source", objstore.ErrUnsupported, nav, from.Type)
 }
 
 func (a virtualStoreAdapter) Search(ctx context.Context, ont *spec.CompiledOntology, typ string, q objstore.SearchQuery) ([]*objstore.Object, bool, error) {

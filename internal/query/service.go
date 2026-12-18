@@ -150,6 +150,7 @@ type Service struct {
 	OpenSearch       *search.Client
 	Embedder         search.Embedder
 	PgVector         *search.PgVectorSink
+	searchIndexes    searchIndexes
 	EmbedderRouter   *media.EmbedderRouter
 	Media            *media.Store
 	Vision           *media.VisionExtractor
@@ -233,7 +234,7 @@ func (s *Service) visible(ctx context.Context, c Caller, ot *spec.ObjectType, pk
 	if !ok {
 		return false, nil
 	}
-	ok, err := s.Authz.Check(ctx, "user:"+person, "viewer", ot.Authz.FGAType+":"+pk)
+	ok, err := s.Authz.Check(ctx, "user:"+person, "viewer", authz.ObjectName(ctx, ot.Authz.FGAType, pk))
 	if err != nil {
 		return false, apperr.New(http.StatusServiceUnavailable, "AUTHZ_UNAVAILABLE", "authorization check failed").Wrap(err)
 	}
@@ -550,7 +551,7 @@ func (s *Service) listVisiblePKsPerObject(ctx context.Context, c Caller, ont *sp
 	visible := []string{}
 	offset := 0
 	for {
-		objs, more, err := s.storeFor(ctx).Search(ctx, ont, ot.APIName, objstore.SearchQuery{Offset: offset, Limit: MaxPageSize})
+		objs, more, err := s.storeForObjectType(ctx, ot).Search(ctx, ont, ot.APIName, objstore.SearchQuery{Offset: offset, Limit: MaxPageSize})
 		if err != nil {
 			return nil, queryErr(err)
 		}
@@ -583,6 +584,8 @@ func queryErr(err error) error {
 		return ae
 	case errors.Is(err, objstore.ErrInvalidQuery), errors.Is(err, objstore.ErrInvalidValue):
 		return apperr.BadRequest("INVALID_QUERY", "%v", err)
+	case errors.Is(err, objstore.ErrUnsupported):
+		return apperr.New(http.StatusNotImplemented, "VIRTUAL_TABLE_UNSUPPORTED", "%v", err)
 	case errors.Is(err, objstore.ErrUnknownType):
 		return apperr.New(http.StatusNotFound, "NOT_FOUND", "%v", err)
 	case errors.Is(err, objstore.ErrNotFound):
@@ -610,13 +613,7 @@ func (s *Service) Get(ctx context.Context, c Caller, version *int64, typ, pk str
 	if err != nil {
 		return nil, 0, err
 	}
-	var found map[objstore.ObjectRef]*objstore.Object
-	store := s.storeForObjectType(ctx, ot)
-	if ss, ok := store.(SetStore); ok && len(visMap) > 0 {
-		found, err = ss.GetManyScoped(ctx, ont, []objstore.ObjectRef{ref}, visMap)
-	} else {
-		found, err = store.GetMany(ctx, ont, []objstore.ObjectRef{ref})
-	}
+	found, err := s.getObjects(ctx, ont, ot, []string{pk}, visMap)
 	if err != nil {
 		return nil, 0, queryErr(err)
 	}
@@ -661,7 +658,9 @@ func (s *Service) Links(ctx context.Context, c Caller, version *int64, typ, pk, 
 	}
 	var objs []*objstore.Object
 	store := s.storeFor(ctx)
-	if ss, ok := store.(SetStore); ok {
+	if n, ok := ont.Navigate(typ, nav); ok && crossesVirtualTable(ont, typ, n) {
+		objs, err = s.federatedLinks(ctx, ont, objstore.ObjectRef{Type: typ, PK: pk}, nav, n, limit, visMap)
+	} else if ss, ok := store.(SetStore); ok {
 		objs, err = ss.LinksScoped(ctx, ont, objstore.ObjectRef{Type: typ, PK: pk}, nav, limit, visMap)
 	} else {
 		objs, err = store.Links(ctx, ont, objstore.ObjectRef{Type: typ, PK: pk}, nav, limit)
@@ -849,29 +848,10 @@ func (s *Service) searchPushdown(ctx context.Context, c Caller, ont *spec.Compil
 	req SearchRequest, size, offset int, vis visibility, visMap objstore.VisMap) (*Page, error) {
 	page := &Page{Data: []ObjectView{}, OntologyVersion: ont.Version, Visibility: VisibilityPushdown}
 	sq := objstore.SearchQuery{Where: req.Where, OrderBy: req.OrderBy, Offset: offset, Limit: size, Vis: visMap}
-	if vis.scope != nil {
-		if vis.scope.None {
-			metrics.ObserveQueryScan("search", typ, 0)
-			return page, nil
-		}
-		sq.Scope = vis.scope
-		if extra, has := visMap[typ]; has {
-			merged := mergeTypeAccess(objstore.TypeAccess{Scope: vis.scope}, extra)
-			sq.Scope = merged.Scope
-			sq.RestrictPKs = merged.PKs
-		}
-	} else {
-		ids := vis.ids()
-		if extra, has := visMap[typ]; has {
-			merged := mergeTypeAccess(objstore.TypeAccess{PKs: ids}, extra)
-			ids = merged.PKs
-			sq.Scope = merged.Scope
-		}
-		if ids != nil && len(ids) == 0 {
-			metrics.ObserveQueryScan("search", typ, 0)
-			return page, nil
-		}
-		sq.RestrictPKs = ids
+	sq, none := vis.restrict(typ, sq)
+	if none {
+		metrics.ObserveQueryScan("search", typ, 0)
+		return page, nil
 	}
 	objs, more, err := s.storeForObjectType(ctx, ot).Search(ctx, ont, typ, sq)
 	if err != nil {

@@ -270,6 +270,12 @@ func decodeValue(p *spec.Property, v any) any {
 	return v
 }
 
+// PKValue converts a primary key string into a value of p, the property that holds it.
+func PKValue(p *spec.Property, pk string) (any, error) { return pkToValue(p, pk) }
+
+// PKString renders a primary key value as the canonical _pk string.
+func PKString(v any) string { return pkString(v) }
+
 // pkToValue converts a primary key string into a value of the property's type.
 func pkToValue(p *spec.Property, pk string) (any, error) {
 	switch p.Type.Base {

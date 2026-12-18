@@ -10,6 +10,10 @@ import (
 )
 
 func (b *builder) relationFrom(m *tableMeta) (string, error) {
+	if m.ot.IsVirtualTable() {
+		return "", fmt.Errorf("%w: %s is a virtual table, so it cannot be combined with other objects in link filters, derived properties, interfaces or object sets; search it on its own or follow its links",
+			ErrUnsupported, m.ot.APIName)
+	}
 	if !m.ot.IsVirtual() {
 		if b.overlay != nil && len(b.overlay.Objects[m.ot.APIName]) > 0 {
 			return b.overlayRelationSQL(m)
@@ -55,6 +59,18 @@ func (b *builder) overlayRelationSQL(m *tableMeta) (string, error) {
 		orgID = tenant.DefaultOrgID
 	}
 
+	// markings is what a simulated object needs of its reader: its own markings and those the same object has outside
+	// the scenario by now, deleted or not.
+	markings := func(own, pk string) string {
+		baseline := b.alias()
+		orgCond := ""
+		if m.ot.TenantScope.Effective() != spec.TenantScopeShared {
+			orgCond = fmt.Sprintf(` AND %s = %s`, ident(baseline, "_org_id"), b.raw(orgID, "::text"))
+		}
+		return fmt.Sprintf(`ARRAY(SELECT unnest(%s) UNION SELECT unnest(%s) FROM %s %s WHERE %s = %s%s ORDER BY 1) AS "_markings"`,
+			own, ident(baseline, "_markings"), m.ident, ident(baseline), ident(baseline, "_pk"), pk, orgCond)
+	}
+
 	// O(1) SQL parameter path backed directly by edits.scenario_object_overlay when ScenarioID is set,
 	// avoiding PostgreSQL's 65,535 bind-parameter limit on large scenarios.
 	if b.overlay.ScenarioID != "" {
@@ -68,7 +84,7 @@ func (b *builder) overlayRelationSQL(m *tableMeta) (string, error) {
 			ident(ovAlias, "object_pk") + ` AS "_pk"`,
 			fmt.Sprintf(`('ri.scenario-object.' || %s || '.' || %s) AS "_rid"`, ident(ovAlias, "object_type"), ident(ovAlias, "object_pk")),
 			ident(ovAlias, "sim_version") + ` AS "_version"`,
-			`'{}'::text[] AS "_markings"`,
+			markings(ident(ovAlias, "markings"), ident(ovAlias, "object_pk")),
 			`'{}'::jsonb AS "_edited_props"`,
 			`false AS "_deleted"`,
 		}
@@ -118,7 +134,7 @@ func (b *builder) overlayRelationSQL(m *tableMeta) (string, error) {
 			b.raw(item.ObjectPK, "::text") + ` AS "_pk"`,
 			b.raw(fmt.Sprintf("ri.scenario-object.%s.%s", item.ObjectType, item.ObjectPK), "::text") + ` AS "_rid"`,
 			b.raw(item.SimVersion, "::bigint") + ` AS "_version"`,
-			`'{}'::text[] AS "_markings"`,
+			markings(b.raw(nonNilStrings(item.Markings), "::text[]"), b.raw(item.ObjectPK, "::text")),
 			`'{}'::jsonb AS "_edited_props"`,
 			`false AS "_deleted"`,
 		}
@@ -783,39 +799,67 @@ func compileSearchSQL(ctx context.Context, ont *spec.CompiledOntology, typ strin
 	if err != nil {
 		return "", nil, nil, 0, err
 	}
-	where, err := b.cond(m, "t0", q.Where, 0)
+	where, err := b.searchCond(m, "t0", q)
 	if err != nil {
 		return "", nil, nil, 0, err
-	}
-	if q.RestrictPKs != nil {
-		where = "(" + where + ") AND " + ident("t0", "_pk") + " = ANY(" + b.raw(q.RestrictPKs, "::text[]") + ")"
-	}
-	if q.Scope != nil {
-		sc, err := b.scopeCond(m, "t0", *q.Scope)
-		if err != nil {
-			return "", nil, nil, 0, err
-		}
-		where = "(" + where + ") AND (" + sc + ")"
-	}
-	if mandatory, err := b.mandatoryCond(m, "t0"); err != nil {
-		return "", nil, nil, 0, err
-	} else if mandatory != "TRUE" {
-		where = "(" + where + ") AND (" + mandatory + ")"
-	}
-	if q.RestrictPKs == nil && q.Scope == nil {
-		if vc, err := b.visCond(m, "t0"); err != nil {
-			return "", nil, nil, 0, err
-		} else if vc != "TRUE" {
-			where = "(" + where + ") AND (" + vc + ")"
-		}
 	}
 	order, err := b.order(m, "t0", q.OrderBy)
 	if err != nil {
 		return "", nil, nil, 0, err
 	}
-	sql := fmt.Sprintf(`SELECT %s FROM %s %s WHERE NOT %s AND (%s) ORDER BY %s LIMIT %d OFFSET %d`,
-		sel, rel, ident("t0"), ident("t0", "_deleted"), where, order, limit+1, q.Offset)
+	sql := fmt.Sprintf(`SELECT %s FROM %s %s WHERE %s ORDER BY %s LIMIT %d OFFSET %d`,
+		sel, rel, ident("t0"), where, order, limit+1, q.Offset)
 	return sql, b.args, scanFn, limit, nil
+}
+
+// searchCond is the condition of the live objects q selects for the caller.
+func (b *builder) searchCond(m *tableMeta, alias string, q SearchQuery) (string, error) {
+	where, err := b.cond(m, alias, q.Where, 0)
+	if err != nil {
+		return "", err
+	}
+	if q.RestrictPKs != nil {
+		where = "(" + where + ") AND " + ident(alias, "_pk") + " = ANY(" + b.raw(q.RestrictPKs, "::text[]") + ")"
+	}
+	if q.Scope != nil {
+		sc, err := b.scopeCond(m, alias, *q.Scope)
+		if err != nil {
+			return "", err
+		}
+		where = "(" + where + ") AND (" + sc + ")"
+	}
+	if mandatory, err := b.mandatoryCond(m, alias); err != nil {
+		return "", err
+	} else if mandatory != "TRUE" {
+		where = "(" + where + ") AND (" + mandatory + ")"
+	}
+	if q.RestrictPKs == nil && q.Scope == nil {
+		if vc, err := b.visCond(m, alias); err != nil {
+			return "", err
+		} else if vc != "TRUE" {
+			where = "(" + where + ") AND (" + vc + ")"
+		}
+	}
+	return fmt.Sprintf("NOT %s AND (%s)", ident(alias, "_deleted"), where), nil
+}
+
+// CompileKeysSQL builds a statement that selects the primary keys, as column pk, of all objects q selects, for use
+// inside another statement. The order, limit and offset of q do not apply.
+func CompileKeysSQL(ctx context.Context, ont *spec.CompiledOntology, typ string, q SearchQuery) (string, []any, error) {
+	m, err := meta(ont, typ)
+	if err != nil {
+		return "", nil, err
+	}
+	b := newBuilder(ctx, ont, q.Vis)
+	rel, err := b.relationFrom(m)
+	if err != nil {
+		return "", nil, err
+	}
+	where, err := b.searchCond(m, "t0", q)
+	if err != nil {
+		return "", nil, err
+	}
+	return fmt.Sprintf(`SELECT %s AS pk FROM %s %s WHERE %s`, ident("t0", "_pk"), rel, ident("t0"), where), b.args, nil
 }
 
 func buildMetricSelect(b *builder, resolveProp func(field string) (string, *spec.Property, error), groupBy []string, reqMetrics []Metric) (sel []string, groups []*spec.Property, metrics []metricCol, err error) {

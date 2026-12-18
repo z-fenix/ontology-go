@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // Server exposes Excel (.xlsx) ingestion/writeback/report export, R07 in-task assistant
@@ -66,6 +68,11 @@ func (s *Server) ont() string {
 
 type principalKey struct{}
 
+// withPrincipal attaches the caller and its organization, which the names of OpenFGA objects include.
+func withPrincipal(ctx context.Context, p auth.Principal) context.Context {
+	return tenant.WithOrg(context.WithValue(ctx, principalKey{}, p), p.OrgID)
+}
+
 func principalFrom(ctx context.Context) auth.Principal {
 	p, _ := ctx.Value(principalKey{}).(auth.Principal)
 	return p
@@ -101,7 +108,7 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 				writeErr(w, http.StatusUnauthorized, "UNAUTHENTICATED", "authentication required")
 				return
 			}
-			r = r.WithContext(context.WithValue(r.Context(), principalKey{}, p))
+			r = r.WithContext(withPrincipal(r.Context(), p))
 		} else {
 			// Fallback when Auth is not injected in unit tests: parse headers without fabricating a default user.
 			p := auth.Principal{
@@ -112,7 +119,7 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 				writeErr(w, http.StatusUnauthorized, "UNAUTHENTICATED", "authentication required")
 				return
 			}
-			r = r.WithContext(context.WithValue(r.Context(), principalKey{}, p))
+			r = r.WithContext(withPrincipal(r.Context(), p))
 		}
 		next(w, r)
 	}
@@ -207,6 +214,9 @@ func (s *Server) newS3PresignedRequest(ctx context.Context, method, rawURL strin
 	return req, nil
 }
 
+// maxWorkbookBytes bounds a workbook that is uploaded, or read back for an export.
+const maxWorkbookBytes = 32 << 20
+
 // uploadAttachmentToS3 stages an attachment through query-service and PUTs the binary payload to S3.
 func (s *Server) uploadAttachmentToS3(ctx context.Context, srcReq *http.Request, fileName, contentType string, data []byte) (string, error) {
 	sum := sha256.Sum256(data)
@@ -299,47 +309,15 @@ func (s *Server) downloadAttachmentContent(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, "INVALID_ATTACHMENT_ID", "attachmentId is required")
 		return
 	}
-	u := fmt.Sprintf("%s/api/v1/ontologies/%s/attachments/%s/download", s.QueryURL, s.ont(), url.PathEscape(attID))
-	code, raw, err := s.doJSON(r.Context(), r, http.MethodGet, u, nil)
+	dl, err := s.openAttachment(r.Context(), r, attID)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, "QUERY_ERROR", err.Error())
+		writeAttachmentErr(w, err)
 		return
 	}
-	if code < 200 || code >= 300 {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(code)
-		_, _ = w.Write(raw)
-		return
-	}
-	var dl struct {
-		AttachmentID string `json:"attachmentId"`
-		Filename     string `json:"filename"`
-		ContentType  string `json:"contentType"`
-		DownloadURL  string `json:"downloadUrl"`
-	}
-	if err := json.Unmarshal(raw, &dl); err != nil || strings.TrimSpace(dl.DownloadURL) == "" {
-		writeErr(w, http.StatusBadGateway, "S3_DOWNLOAD_FAILED", "attachment download metadata missing presigned downloadUrl")
-		return
-	}
-	s3Req, err := s.newS3PresignedRequest(r.Context(), http.MethodGet, dl.DownloadURL, nil)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, "S3_DOWNLOAD_FAILED", err.Error())
-		return
-	}
-	s3Resp, err := s.client().Do(s3Req)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, "S3_DOWNLOAD_FAILED", fmt.Sprintf("MinIO S3 文件拉取失败：%v", err))
-		return
-	}
-	defer s3Resp.Body.Close()
-	if s3Resp.StatusCode < 200 || s3Resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(s3Resp.Body, 2048))
-		writeErr(w, http.StatusBadGateway, "S3_DOWNLOAD_FAILED", fmt.Sprintf("MinIO S3 返回 HTTP %d: %s", s3Resp.StatusCode, strings.TrimSpace(string(body))))
-		return
-	}
+	defer dl.Body.Close()
 	ct := strings.TrimSpace(dl.ContentType)
 	if ct == "" {
-		ct = strings.TrimSpace(s3Resp.Header.Get("Content-Type"))
+		ct = strings.TrimSpace(dl.Header.Get("Content-Type"))
 	}
 	if ct == "" {
 		ct = "application/octet-stream"
@@ -353,11 +331,87 @@ func (s *Server) downloadAttachmentContent(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, safeASCII, url.PathEscape(fn)))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, no-store")
-	if cl := s3Resp.Header.Get("Content-Length"); cl != "" {
+	if cl := dl.Header.Get("Content-Length"); cl != "" {
 		w.Header().Set("Content-Length", cl)
 	}
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, s3Resp.Body)
+	_, _ = io.Copy(w, dl.Body)
+}
+
+// openedAttachment is a stored attachment whose content is being read.
+type openedAttachment struct {
+	Filename    string
+	ContentType string
+	Header      http.Header
+	Body        io.ReadCloser
+}
+
+// attachmentErr says why an attachment could not be opened. raw is the answer of
+// query-service, when it refused.
+type attachmentErr struct {
+	status    int
+	code, msg string
+	raw       []byte
+}
+
+func (e *attachmentErr) Error() string {
+	if e.raw != nil {
+		return fmt.Sprintf("attachment download HTTP %d: %s", e.status, e.raw)
+	}
+	return e.msg
+}
+
+func writeAttachmentErr(w http.ResponseWriter, err error) {
+	var ae *attachmentErr
+	if !errors.As(err, &ae) {
+		writeErr(w, http.StatusBadGateway, "S3_DOWNLOAD_FAILED", err.Error())
+		return
+	}
+	if ae.raw != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(ae.status)
+		_, _ = w.Write(ae.raw)
+		return
+	}
+	writeErr(w, ae.status, ae.code, ae.msg)
+}
+
+// openAttachment opens a stored attachment with the rights of the caller of srcReq.
+// The caller closes Body.
+func (s *Server) openAttachment(ctx context.Context, srcReq *http.Request, attID string) (*openedAttachment, error) {
+	u := fmt.Sprintf("%s/api/v1/ontologies/%s/attachments/%s/download", s.QueryURL, s.ont(), url.PathEscape(attID))
+	code, raw, err := s.doJSON(ctx, srcReq, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, &attachmentErr{status: http.StatusBadGateway, code: "QUERY_ERROR", msg: err.Error()}
+	}
+	if code < 200 || code >= 300 {
+		return nil, &attachmentErr{status: code, raw: append([]byte{}, raw...)}
+	}
+	failed := func(format string, args ...any) error {
+		return &attachmentErr{status: http.StatusBadGateway, code: "S3_DOWNLOAD_FAILED", msg: fmt.Sprintf(format, args...)}
+	}
+	var dl struct {
+		Filename    string `json:"filename"`
+		ContentType string `json:"contentType"`
+		DownloadURL string `json:"downloadUrl"`
+	}
+	if err := json.Unmarshal(raw, &dl); err != nil || strings.TrimSpace(dl.DownloadURL) == "" {
+		return nil, failed("attachment download metadata missing presigned downloadUrl")
+	}
+	s3Req, err := s.newS3PresignedRequest(ctx, http.MethodGet, dl.DownloadURL, nil)
+	if err != nil {
+		return nil, failed("%v", err)
+	}
+	s3Resp, err := s.client().Do(s3Req)
+	if err != nil {
+		return nil, failed("MinIO S3 文件拉取失败：%v", err)
+	}
+	if s3Resp.StatusCode < 200 || s3Resp.StatusCode >= 300 {
+		defer s3Resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(s3Resp.Body, 2048))
+		return nil, failed("MinIO S3 返回 HTTP %d: %s", s3Resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return &openedAttachment{Filename: dl.Filename, ContentType: dl.ContentType, Header: s3Resp.Header, Body: s3Resp.Body}, nil
 }
 
 // ---------- 2. Real Excel Financial Reconciliation Parse / Compute / Export ----------
@@ -513,9 +567,9 @@ func (s *Server) persistReconItems(ctx context.Context, srcReq *http.Request, ta
 			},
 		})
 		fgaTuples = append(fgaTuples, authz.Tuple{
-			User:     "wb_task:" + taskID,
+			User:     authz.ObjectName(ctx, "wb_task", taskID),
 			Relation: "task",
-			Object:   "recon_item:" + pk,
+			Object:   authz.ObjectName(ctx, "recon_item", pk),
 		})
 	}
 	itemsJSON, _ := json.Marshal(payload)
@@ -706,9 +760,13 @@ func (s *Server) parseQuestionnaireExcel(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		defer file.Close()
-		data, err = io.ReadAll(io.LimitReader(file, 32<<20))
+		data, err = io.ReadAll(io.LimitReader(file, maxWorkbookBytes+1))
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, "READ_FAILED", err.Error())
+			return
+		}
+		if len(data) > maxWorkbookBytes {
+			writeErr(w, http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE", fmt.Sprintf("workbook exceeds %d bytes", maxWorkbookBytes))
 			return
 		}
 		fileName = hdr.Filename
@@ -777,9 +835,14 @@ func (s *Server) parseQuestionnaireExcel(w http.ResponseWriter, r *http.Request)
 		results = append(results, matchedRow{Parsed: pq, Decision: dec})
 	}
 
-	attID, _ := s.uploadAttachmentToS3(r.Context(), r, fileName, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data)
-
 	taskID := strings.TrimSpace(r.FormValue("taskId"))
+	attID, err := s.uploadAttachmentToS3(r.Context(), r, fileName, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data)
+	if err != nil && taskID != "" {
+		// The answers are written back into this file, so a task must not lose it.
+		writeErr(w, http.StatusBadGateway, "S3_UPLOAD_FAILED", fmt.Sprintf("问卷原件上传失败，题目未写入任务：%v", err))
+		return
+	}
+
 	if taskID != "" && s.ActionURL != "" {
 		payload := make([]map[string]any, 0, len(results))
 		var fgaTuples []authz.Tuple
@@ -812,9 +875,9 @@ func (s *Server) parseQuestionnaireExcel(w http.ResponseWriter, r *http.Request)
 				"writebackMode":       mr.Parsed.WritebackMode,
 			})
 			fgaTuples = append(fgaTuples, authz.Tuple{
-				User:     "wb_task:" + taskID,
+				User:     authz.ObjectName(r.Context(), "wb_task", taskID),
 				Relation: "task",
-				Object:   "question_item:" + pk,
+				Object:   authz.ObjectName(r.Context(), "question_item", pk),
 			})
 		}
 		itemsJSON, _ := json.Marshal(payload)
@@ -822,9 +885,10 @@ func (s *Server) parseQuestionnaireExcel(w http.ResponseWriter, r *http.Request)
 			fmt.Sprintf("%s/api/v1/ontologies/%s/actions/upsertQuestionItems/apply", s.ActionURL, s.ont()),
 			map[string]any{
 				"parameters": map[string]any{
-					"task":        taskID,
-					"itemsJson":   string(itemsJSON),
-					"stepSummary": fmt.Sprintf("双语问卷解析与匹配完成：共 %d 题，待人工审核确认", len(results)),
+					"task":               taskID,
+					"itemsJson":          string(itemsJSON),
+					"sourceAttachmentId": attID,
+					"stepSummary":        fmt.Sprintf("双语问卷解析与匹配完成：共 %d 题，待人工审核确认", len(results)),
 				},
 			})
 		if err != nil {
@@ -868,10 +932,19 @@ func (s *Server) exportQuestionnaire(w http.ResponseWriter, r *http.Request) {
 		req.DeliveryKind = "DRAFT"
 	}
 
-	code, _, err := s.doJSON(r.Context(), r, http.MethodGet,
+	code, taskRaw, err := s.doJSON(r.Context(), r, http.MethodGet,
 		fmt.Sprintf("%s/api/v1/ontologies/%s/objects/WorkbenchTask/%s", s.QueryURL, s.ont(), url.PathEscape(req.TaskID)), nil)
 	if err != nil || code != http.StatusOK {
 		writeErr(w, http.StatusForbidden, "PERMISSION_DENIED", "无权导出该客户问卷任务")
+		return
+	}
+	var task struct {
+		Properties map[string]any `json:"properties"`
+	}
+	_ = json.Unmarshal(taskRaw, &task)
+	sourceID := asString(task.Properties["sourceAttachmentId"])
+	if sourceID == "" {
+		writeErr(w, http.StatusConflict, "SOURCE_ATTACHMENT_MISSING", "该任务没有可读取的问卷原件，无法把答案写回客户的工作簿；请重新上传并解析问卷")
 		return
 	}
 	code, qRaw, err := s.doJSON(r.Context(), r, http.MethodPost,
@@ -911,7 +984,17 @@ func (s *Server) exportQuestionnaire(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	origBytes, _ := BuildSampleQuestionnaireWorkbook()
+	source, err := s.openAttachment(r.Context(), r, sourceID)
+	if err != nil {
+		writeAttachmentErr(w, err)
+		return
+	}
+	origBytes, err := io.ReadAll(io.LimitReader(source.Body, maxWorkbookBytes+1))
+	source.Body.Close()
+	if err != nil || len(origBytes) == 0 || len(origBytes) > maxWorkbookBytes {
+		writeErr(w, http.StatusBadGateway, "S3_DOWNLOAD_FAILED", fmt.Sprintf("问卷原件读取失败（%d 字节）：%v", len(origBytes), err))
+		return
+	}
 	isDraft := req.DeliveryKind != "OFFICIAL"
 	outBytes, directN, fallbackN, err := ExportQuestionnaireDelivery(origBytes, req.TaskID, isDraft, principalFrom(r.Context()).ID, wbItems)
 	if err != nil {
@@ -1088,6 +1171,17 @@ func (s *Server) notifyTupleChange(ctx context.Context, payload string) {
 	}
 }
 
+// objectName names, for the organization of ctx, the object an administrator wrote as "wb_task:TASK-1". Names of types
+// that no object type of the workbench is bound to (kb_space, base) have no organization and stay as written.
+func objectName(ctx context.Context, name string) string {
+	typ, pk, _ := strings.Cut(name, ":")
+	switch typ {
+	case "wb_task", "recon_item", "question_item", "collab_req", "kb_entry", "task_delivery", "wb_notice":
+		return authz.ObjectName(ctx, typ, pk)
+	}
+	return name
+}
+
 func (s *Server) managePermission(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r.Context())
 	if !s.isAdmin(p) {
@@ -1108,7 +1202,7 @@ func (s *Server) managePermission(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return
 	}
-	tup := authz.Tuple{User: "user:" + req.UserID, Relation: req.Relation, Object: req.Object}
+	tup := authz.Tuple{User: "user:" + req.UserID, Relation: req.Relation, Object: objectName(r.Context(), req.Object)}
 	var err error
 	if req.Op == "revoke" {
 		err = s.FGA.WriteTuples(r.Context(), nil, []authz.Tuple{tup})
@@ -1154,7 +1248,7 @@ func (s *Server) checkPermissions(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]checkRes, 0, len(targets))
 	for _, tg := range targets {
-		ok, _ := s.FGA.Check(r.Context(), "user:"+userID, tg.Relation, tg.Object)
+		ok, _ := s.FGA.Check(r.Context(), "user:"+userID, tg.Relation, objectName(r.Context(), tg.Object))
 		out = append(out, checkRes{Label: tg.Label, Relation: tg.Relation, Object: tg.Object, Allowed: ok})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"fgaEnabled": true, "userId": userID, "checks": out})
@@ -1215,9 +1309,9 @@ func (s *Server) syncCreatedDeliveryTuple(ctx context.Context, actRaw []byte, ta
 		for _, c := range res.Edits.Created {
 			if c.Type == "TaskDelivery" {
 				tuples = append(tuples, authz.Tuple{
-					User:     "wb_task:" + taskID,
+					User:     authz.ObjectName(ctx, "wb_task", taskID),
 					Relation: "task",
-					Object:   "task_delivery:" + c.PK,
+					Object:   authz.ObjectName(ctx, "task_delivery", c.PK),
 				})
 			}
 		}

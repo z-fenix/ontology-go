@@ -124,19 +124,7 @@ func (h *Handler) withOntologyAndScenario(next http.HandlerFunc) http.HandlerFun
 				httpx.WriteError(w, r, err)
 				return
 			}
-			c = Caller{
-				ID:         p.ID,
-				OrgID:      p.OrgID,
-				Kind:       p.Kind,
-				OnBehalfOf: p.OnBehalfOf,
-				Groups:     p.Groups,
-				Roles:      p.Roles,
-				Clearance:  p.Clearance,
-				Markings:   p.Markings,
-				Email:      p.Email,
-				Department: p.Department,
-				Attributes: p.Attributes,
-			}
+			c = callerOf(p)
 			ctx = withTrustedCaller(ctx, c)
 		}
 		if c.OrgID != "" {
@@ -172,6 +160,10 @@ func (h *Handler) caller(w http.ResponseWriter, r *http.Request) (Caller, bool) 
 		httpx.WriteError(w, r, err)
 		return Caller{}, false
 	}
+	return callerOf(p), true
+}
+
+func callerOf(p auth.Principal) Caller {
 	return Caller{
 		ID:         p.ID,
 		OrgID:      p.OrgID,
@@ -184,7 +176,7 @@ func (h *Handler) caller(w http.ResponseWriter, r *http.Request) (Caller, bool) 
 		Email:      p.Email,
 		Department: p.Department,
 		Attributes: p.Attributes,
-	}, true
+	}
 }
 
 func versionParam(r *http.Request) (*int64, error) {

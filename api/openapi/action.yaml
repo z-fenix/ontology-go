@@ -938,6 +938,31 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+  /api/v1/ontologies/{ont}/approvals/{id}/execute:
+    post:
+      summary: Carry out an approved Action that waits for its requester
+      description: An approved action runs at once as its requester. When its remote function needs the requester's credentials and the identity provider issues none on their behalf, the request stays APPROVED until the requester calls this operation.
+      tags:
+      - approvals
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The approval request and the result of the action.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
   /api/v1/ontologies/{ont}/approvals/{id}/reject:
     post:
       summary: Reject an Action approval request

@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/platform/apperr"
@@ -51,6 +53,8 @@ type TimeSeriesPointsResult struct {
 	Agg             string            `json:"agg,omitempty"`
 	OntologyVersion int64             `json:"ontologyVersion"`
 	Points          []TimeSeriesPoint `json:"points"`
+	// Truncated says that the range holds more points than limit: Points are the most recent ones.
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 // GetTimeSeriesPoints resolves a `timeseries` pointer property on an authorized object and federates
@@ -87,7 +91,7 @@ func (s *Service) GetTimeSeriesPoints(ctx context.Context, c Caller, typ, pk, pr
 		unlocked := false
 		if prop.VisibleToRelation != "" && ot.Authz != nil {
 			if person, acts := c.person(); acts {
-				ok, cerr := s.Authz.Check(ctx, "user:"+person, prop.VisibleToRelation, ot.Authz.FGAType+":"+pk)
+				ok, cerr := s.Authz.Check(ctx, "user:"+person, prop.VisibleToRelation, authz.ObjectName(ctx, ot.Authz.FGAType, pk))
 				unlocked = cerr == nil && ok
 			}
 		}
@@ -135,11 +139,21 @@ func (s *Service) GetTimeSeriesPoints(ctx context.Context, c Caller, typ, pk, pr
 		return nil, apperr.BadRequest("INVALID_QUERY", "timeseries 'to' must be >= 'from'")
 	}
 	limit := req.Limit
-	if limit <= 0 || limit > 5000 {
+	if limit <= 0 {
 		limit = 500
+	}
+	limit = min(limit, 5000)
+
+	// Only whole, positive intervals define buckets; with any other the points stay as they are.
+	var bucket time.Duration
+	if agg != "raw" && interval != "" {
+		if d, derr := parseTimeSeriesInterval(interval); derr == nil && d > 0 {
+			bucket = d
+		}
 	}
 
 	var pts []TimeSeriesPoint
+	truncated, fetched := false, false // fetched: the source has already done the steps below
 	sourceName := ptrSource
 	tsCfg := prop.TimeSeries
 
@@ -160,7 +174,8 @@ func (s *Service) GetTimeSeriesPoints(ctx context.Context, c Caller, typ, pk, pr
 		case "timeseries_http", "rest":
 			pts, err = s.fetchTimeSeriesViaHTTP(ctx, tsCfg.Connector, conn, tsCfg.Endpoint, seriesID, from, to, interval, agg)
 		case "postgres":
-			pts, err = s.fetchTimeSeriesViaPG(ctx, tsCfg.Connector, conn, tsCfg.Table, seriesID, from, to, limit)
+			pts, truncated, err = s.fetchTimeSeriesViaPG(ctx, tsCfg.Connector, conn, tsCfg.Table, seriesID, from, to, bucket, agg, limit)
+			fetched = true
 		default:
 			return nil, apperr.New(http.StatusNotImplemented, "TIMESERIES_CONNECTOR_UNSUPPORTED",
 				"timeseries connector kind %q is not supported", conn.Kind)
@@ -173,15 +188,12 @@ func (s *Service) GetTimeSeriesPoints(ctx context.Context, c Caller, typ, pk, pr
 			"timeseries property %s.%s has neither connector nor functionRef configured", typ, propName)
 	}
 
-	// Filter to [from, to], sort chronologically, optionally downsample if requested, and enforce limit.
-	pts = filterAndSortPoints(pts, from, to)
-	if interval != "" && agg != "raw" {
-		if dur, derr := parseTimeSeriesInterval(interval); derr == nil && dur > 0 {
-			pts = downsamplePoints(pts, dur, agg)
+	if !fetched {
+		// Filter to [from, to], sort chronologically, downsample if requested, and enforce limit.
+		pts = downsamplePoints(filterAndSortPoints(pts, from, to), bucket, agg)
+		if truncated = len(pts) > limit; truncated {
+			pts = pts[len(pts)-limit:]
 		}
-	}
-	if len(pts) > limit {
-		pts = pts[len(pts)-limit:]
 	}
 	if pts == nil {
 		pts = []TimeSeriesPoint{}
@@ -198,6 +210,7 @@ func (s *Service) GetTimeSeriesPoints(ctx context.Context, c Caller, typ, pk, pr
 		Agg:             agg,
 		OntologyVersion: ver,
 		Points:          pts,
+		Truncated:       truncated,
 	}, nil
 }
 
@@ -316,32 +329,81 @@ func (s *Service) fetchTimeSeriesViaFunction(ctx context.Context, c Caller, vers
 	return decodeTimeSeriesPointsPayload(raw)
 }
 
-func (s *Service) fetchTimeSeriesViaPG(ctx context.Context, cname string, conn spec.Connector, table, seriesID string, from, to time.Time, limit int) ([]TimeSeriesPoint, error) {
+// fetchTimeSeriesViaPG reads the most recent limit points of the range, or of its buckets when bucket is set. The
+// database aggregates the whole range, in the buckets downsamplePoints makes.
+func (s *Service) fetchTimeSeriesViaPG(ctx context.Context, cname string, conn spec.Connector, table, seriesID string,
+	from, to time.Time, bucket time.Duration, agg string, limit int) (pts []TimeSeriesPoint, truncated bool, err error) {
 	if strings.TrimSpace(table) == "" {
-		return nil, apperr.BadRequest("INVALID_TIMESERIES_CONFIG", "postgres timeseries source requires table name")
+		return nil, false, apperr.BadRequest("INVALID_TIMESERIES_CONFIG", "postgres timeseries source requires table name")
+	}
+	if bucket%time.Microsecond != 0 {
+		return nil, false, apperr.BadRequest("INVALID_QUERY", "timeseries interval %s is finer than the microseconds PostgreSQL stores", bucket)
 	}
 	pool, err := s.virtualExec().pgPool(ctx, cname, conn)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	b := &virtualSQLBuilder{dialect: dialectPG}
-	sqlStr := fmt.Sprintf(`SELECT ts, value FROM %s WHERE series_id = $1 AND ts >= $2 AND ts <= $3 ORDER BY ts ASC LIMIT $4`, b.tableIdent(table))
-	rows, err := pool.Query(ctx, sqlStr, seriesID, from, to, limit)
-	if err != nil {
-		return nil, apperr.New(http.StatusBadGateway, "TIMESERIES_QUERY_FAILED", "postgres timeseries query: %v", err)
-	}
-	defer rows.Close()
-	var pts []TimeSeriesPoint
-	for rows.Next() {
-		var ts time.Time
-		var val float64
-		if err := rows.Scan(&ts, &val); err != nil {
-			return nil, err
+	source := fmt.Sprintf(`FROM %s WHERE series_id = %s AND ts >= %s AND ts <= %s AND value IS NOT NULL`,
+		b.tableIdent(table), b.arg(seriesID), b.arg(from), b.arg(to))
+	query := `SELECT ts, value::float8, 1::bigint ` + source
+	if bucket > 0 {
+		// time.Time.Truncate counts from the year 1 in UTC. The offset in the literal is for timestamptz columns;
+		// timestamp columns are read as UTC and ignore it.
+		start := fmt.Sprintf(`date_bin(%s::bigint * interval '1 microsecond', ts, '0001-01-01 00:00:00+00')`, b.arg(bucket.Microseconds()))
+		switch agg {
+		case "last":
+			query = fmt.Sprintf(`SELECT DISTINCT ON (bucket) bucket, value, 1::bigint FROM (SELECT %s AS bucket, ts, value::float8 %s) p ORDER BY bucket DESC, ts DESC`, start, source)
+		default:
+			value := map[string]string{"avg": "sum(value::float8)", "sum": "sum(value::float8)", "min": "min(value::float8)",
+				"max": "max(value::float8)", "count": "count(*)::float8"}[agg]
+			query = fmt.Sprintf(`SELECT %s AS ts, %s, count(*) %s GROUP BY 1`, start, value, source)
 		}
-		pts = append(pts, TimeSeriesPoint{Timestamp: ts.UTC(), Value: val})
 	}
-	return pts, rows.Err()
+	if bucket == 0 || agg != "last" {
+		query += ` ORDER BY 1 DESC`
+	}
+	query += ` LIMIT ` + b.arg(limit+1)
+
+	// UTC for date columns, which become a timestamptz at midnight of the session's time zone.
+	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL TIME ZONE 'UTC'`); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, query, b.args...)
+		if err != nil {
+			return err
+		}
+		pts, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (TimeSeriesPoint, error) {
+			var p TimeSeriesPoint
+			var n int64
+			if err := row.Scan(&p.Timestamp, &p.Value, &n); err != nil {
+				return p, err
+			}
+			p.Timestamp = p.Timestamp.UTC()
+			if bucket > 0 {
+				switch agg {
+				case "avg":
+					p.Value = roundPoint(p.Value / float64(n))
+				case "sum":
+					p.Value = roundPoint(p.Value)
+				}
+			}
+			return p, nil
+		})
+		return err
+	})
+	if err != nil {
+		return nil, false, apperr.New(http.StatusBadGateway, "TIMESERIES_QUERY_FAILED", "postgres timeseries query: %v", err)
+	}
+	if truncated = len(pts) > limit; truncated {
+		pts = pts[:limit]
+	}
+	slices.Reverse(pts)
+	return pts, truncated, nil
 }
+
+func roundPoint(v float64) float64 { return math.Round(v*10000) / 10000 }
 
 func decodeTimeSeriesPointsPayload(body []byte) ([]TimeSeriesPoint, error) {
 	var raw any
@@ -461,12 +523,12 @@ func downsamplePoints(pts []TimeSeriesPoint, interval time.Duration, agg string)
 			for _, x := range bk.vals {
 				sum += x
 			}
-			val = math.Round((sum/float64(len(bk.vals)))*10000) / 10000
+			val = roundPoint(sum / float64(len(bk.vals)))
 		case "sum":
 			for _, x := range bk.vals {
 				val += x
 			}
-			val = math.Round(val*10000) / 10000
+			val = roundPoint(val)
 		case "min":
 			val = bk.vals[0]
 			for _, x := range bk.vals[1:] {
