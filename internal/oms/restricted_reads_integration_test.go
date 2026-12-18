@@ -11,6 +11,7 @@ import (
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/automate"
+	"github.com/acme/ontology/internal/pipeline"
 )
 
 // Pages that everyone may open show rejected rows and object keys to owners only.
@@ -25,6 +26,9 @@ func TestOperationPagesHideRowDataFromOthers(t *testing.T) {
 	clean := func() {
 		_, _ = pool.Exec(ctx, `DELETE FROM edits.writeback_sink_cursor WHERE sink_name='erpSync'`)
 		_, _ = pool.Exec(ctx, `DELETE FROM automate.run_history WHERE ontology='mro'`)
+		for _, table := range []string{"automate.run", "indexer.sync_state", "indexer.search_state", "oms.sync_run", "ops.health_check_result", "ops.health_alert", "pipeline.definition"} {
+			_, _ = pool.Exec(ctx, `DELETE FROM `+table+` WHERE ontology='mro'`)
+		}
 	}
 	clean()
 	t.Cleanup(clean)
@@ -36,8 +40,37 @@ func TestOperationPagesHideRowDataFromOthers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h := NewHandler(svc, store, auth.HeaderAuthenticator{}, []string{"onto-owners"}).Routes()
-	for _, path := range []string{"/writeback/status", "/automations/runs"} {
+	for _, stmt := range []string{
+		`INSERT INTO automate.run (ontology, automation, trigger, status, error) VALUES ('mro','a','event:WorkOrder:WO-7:MODIFY','FAILED','WO-7 is refused')`,
+		`INSERT INTO indexer.sync_state (ontology, source, cursor_pk, last_error) VALUES ('mro','WorkOrder','WO-7','Key (id)=(WO-7) exists')`,
+		`INSERT INTO indexer.search_state (ontology, object_type, cursor_pk, last_error) VALUES ('mro','WorkOrder','WO-7','mapping of WO-7')`,
+		`INSERT INTO oms.sync_run (id, ontology, object_type, status, error_message) VALUES ('r1','mro','WorkOrder','FAILED','Key (id)=(WO-7) exists')`,
+		`INSERT INTO ops.health_check_result (ontology, object_type, check_name, check_kind, status, message, details) VALUES
+			('mro','WorkOrder','links','REFERENTIAL_INTEGRITY','WARNING','1 orphan record(s)','{"orphanCount":1,"samplePKs":["WO-7"]}'),
+			('mro','WorkOrder','unique','UNIQUENESS','ERROR','the check could not be carried out','{"error":"invalid value WO-7"}'),
+			('mro','WorkOrder','fresh','FRESHNESS','ERROR','ERROR: invalid value WO-7 (SQLSTATE 22P02)','{}')`,
+		`INSERT INTO ops.health_alert (id, ontology, object_type, check_name, check_kind, message, details) VALUES
+			('al1','mro','WorkOrder','links','REFERENTIAL_INTEGRITY','1 orphan record(s)','{"orphanCount":1,"samplePKs":["WO-7"]}')`,
+		`INSERT INTO pipeline.definition (id, ontology, api_name) VALUES ('p1','mro','p1')`,
+		`INSERT INTO pipeline.run (id, pipeline_id, ontology, pipeline_name, status, error_message, quality_report) VALUES
+			('pr1','p1','mro','p1','FAILED','WO-7 is refused','{"rules":[{"ruleName":"r","failedRows":1,"sampleReasons":["value WO-7"]}]}')`,
+	} {
+		if _, err := pool.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%v\n%s", err, stmt)
+		}
+	}
+
+	hd := NewHandler(svc, store, auth.HeaderAuthenticator{}, []string{"onto-owners"})
+	hd.SetPipelineExecutor(pipeline.NewExecutor(pool, pipeline.NewPGStore(pool)))
+	h := hd.Routes()
+	for path, kept := range map[string]string{ // what everybody still sees
+		"/writeback/status":  `"failing":true`,
+		"/automations/runs":  `"FAILED"`,
+		"/ops/status":        `"failed":true`,
+		"/pipelines/runs":    `"FAILED"`,
+		"/pipelines/p1/runs": `"failedRows":1`,
+		"/health":            `"orphanCount":1`,
+	} {
 		for group, shown := range map[string]bool{"onto-owners": true, "staff": false} {
 			req := httptest.NewRequest("GET", "/api/v1/ontologies/mro"+path, nil)
 			req.Header.Set("X-Actor", "bob")
@@ -46,6 +79,9 @@ func TestOperationPagesHideRowDataFromOthers(t *testing.T) {
 			h.ServeHTTP(rec, req)
 			if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "WO-7") != shown {
 				t.Errorf("%s as a member of %s: %d, want row data %v: %s", path, group, rec.Code, shown, rec.Body)
+			}
+			if !strings.Contains(rec.Body.String(), kept) {
+				t.Errorf("%s as a member of %s lacks %s: %s", path, group, kept, rec.Body)
 			}
 		}
 	}

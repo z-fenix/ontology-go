@@ -3,6 +3,7 @@ package oms
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/acme/ontology/internal/platform/apperr"
@@ -93,7 +94,8 @@ type IndexerSourceStatus struct {
 	CursorPK     *string        `json:"cursorPk,omitempty"`
 	LastFullSync *time.Time     `json:"lastFullSync,omitempty"`
 	LastRunAt    *time.Time     `json:"lastRunAt,omitempty"`
-	LastError    *string        `json:"lastError,omitempty"`
+	Failed       bool           `json:"failed"`              // the last run ended with an error
+	LastError    *string        `json:"lastError,omitempty"` // for ontology owners
 	Stats        map[string]any `json:"stats,omitempty"`
 }
 
@@ -102,7 +104,8 @@ type SearchSyncStatus struct {
 	CursorTS    *time.Time `json:"cursorTs,omitempty"`
 	CursorPK    *string    `json:"cursorPk,omitempty"`
 	LastRunAt   *time.Time `json:"lastRunAt,omitempty"`
-	LastError   *string    `json:"lastError,omitempty"`
+	Failed      bool       `json:"failed"`              // the last run ended with an error
+	LastError   *string    `json:"lastError,omitempty"` // for ontology owners
 	MappingHash *string    `json:"mappingHash,omitempty"`
 }
 
@@ -180,6 +183,24 @@ type OpsStatus struct {
 	Scenarios map[string]int64 `json:"scenarios"`
 }
 
+// withoutData removes what quotes rows of the data: object keys and error texts. What failed stays visible.
+func (st *OpsStatus) withoutData() {
+	for i := range st.Indexer.Sources {
+		st.Indexer.Sources[i].CursorPK, st.Indexer.Sources[i].LastError = nil, nil
+	}
+	for i := range st.Indexer.Search {
+		st.Indexer.Search[i].CursorPK, st.Indexer.Search[i].LastError = nil, nil
+	}
+	for i := range st.Automate.RecentRuns {
+		run := &st.Automate.RecentRuns[i]
+		run.Error = nil
+		// Such as event:Aircraft:B-1:MODIFY; a schedule has no object.
+		if parts := strings.SplitN(run.Trigger, ":", 3); len(parts) == 3 && parts[0] != "schedule" {
+			run.Trigger = parts[0] + ":" + parts[1]
+		}
+	}
+}
+
 // GetOpsStatus collects operational health metrics for ontology from metadata tables.
 // Optional schemas that have not been migrated yet degrade gracefully to empty slices/maps.
 func (s *Store) GetOpsStatus(ctx context.Context, ontology string) (*OpsStatus, error) {
@@ -213,6 +234,7 @@ FROM indexer.sync_state WHERE org_id = $1 AND ontology = $2 ORDER BY source`, or
 				if len(rawStats) > 0 {
 					_ = json.Unmarshal(rawStats, &it.Stats)
 				}
+				it.Failed = it.LastError != nil && *it.LastError != ""
 				st.Indexer.Sources = append(st.Indexer.Sources, it)
 			}
 		}
@@ -225,6 +247,7 @@ FROM indexer.search_state WHERE org_id = $1 AND ontology = $2 ORDER BY object_ty
 		for rows.Next() {
 			var it SearchSyncStatus
 			if rows.Scan(&it.ObjectType, &it.CursorTS, &it.CursorPK, &it.LastRunAt, &it.LastError, &it.MappingHash) == nil {
+				it.Failed = it.LastError != nil && *it.LastError != ""
 				st.Indexer.Search = append(st.Indexer.Search, it)
 			}
 		}

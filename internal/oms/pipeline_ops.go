@@ -56,6 +56,11 @@ func (h *Handler) listPipelineRuns(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	if !h.isOwner(r) { // the error text of a source can quote a row
+		for i := range runs {
+			runs[i].ErrorMessage = ""
+		}
+	}
 	var pipelines []PipelineConfigSummary
 	names := make([]string, 0, len(ont.ObjectTypes))
 	for k := range ont.ObjectTypes {

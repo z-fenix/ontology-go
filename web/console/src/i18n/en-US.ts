@@ -47,6 +47,8 @@ export const enUS = {
     switchToZh: "Switch to Simplified Chinese (中文)",
     noResults: "No matching results",
     unknownError: "Request failed, please try again",
+    sampleObjects: "Sample objects",
+    errorForOwners: "Failed; the reason is visible to ontology owners only",
     ownerOnlyTitle: "Visible to ontology owners only",
     ownerOnlyDescription: "Reading or handling these records needs membership in an ontology owner group. Ask a platform administrator for access.",
     totalCount: "{{count}} total",

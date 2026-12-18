@@ -40,6 +40,9 @@ func (h *Handler) getHealth(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	if !h.isOwner(r) {
+		rep.WithoutData()
+	}
 	httpx.WriteJSON(w, http.StatusOK, rep)
 }
 

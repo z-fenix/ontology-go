@@ -288,7 +288,7 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
                           <td className="font-mono-num">{ix.source}</td>
                           <td className="font-mono-num">{ix.cursorPk || "—"}</td>
                           <td className="font-mono-num text-[11.5px]">{ix.lastRunAt ? new Date(ix.lastRunAt).toLocaleString(locale) : "—"}</td>
-                          <td><Badge tone={ix.lastError ? "red" : "green"} mono>{ix.lastError ? "ERROR" : "OK"}</Badge></td>
+                          <td><Badge tone={ix.failed ? "red" : "green"} title={ix.lastError} mono>{ix.failed ? "ERROR" : "OK"}</Badge></td>
                         </tr>
                       ))}
                     </tbody>

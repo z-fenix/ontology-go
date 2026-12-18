@@ -47,6 +47,8 @@ export const zhCN = {
     switchToZh: "切换为中文 (简体中文)",
     noResults: "未找到匹配结果",
     unknownError: "请求执行失败，请稍后重试",
+    sampleObjects: "示例对象",
+    errorForOwners: "执行失败，原因仅本体管理员可见",
     ownerOnlyTitle: "仅本体管理员可见",
     ownerOnlyDescription: "查看或处理这些记录需要本体管理员权限，请联系平台管理员加入管理员用户组。",
     totalCount: "共 {{count}} 项",

@@ -774,6 +774,8 @@ export interface OpsStatus {
       cursorPk?: string;
       lastFullSync?: string;
       lastRunAt?: string;
+      /** The last run ended with an error; its text is for ontology owners. */
+      failed?: boolean;
       lastError?: string;
       stats?: Record<string, unknown>;
     }>;
@@ -781,6 +783,8 @@ export interface OpsStatus {
       objectType: string;
       cursorTs?: string;
       lastRunAt?: string;
+      /** The last run ended with an error; its text is for ontology owners. */
+      failed?: boolean;
       lastError?: string;
       mappingHash?: string;
     }>;
@@ -1340,6 +1344,8 @@ export interface WritebackSinkStatus {
   deliveredCount: number;
   failedCount: number;
   pendingDlq: number;
+  /** The last delivery ended with an error; its text is for ontology owners. */
+  failing?: boolean;
   lastError?: string;
   startedAt?: string;
   updatedAt?: string;
