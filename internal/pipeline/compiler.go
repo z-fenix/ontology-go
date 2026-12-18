@@ -245,6 +245,9 @@ type CompiledSQL struct {
 	FinalCTE string
 	CTEMap   map[string]string // nodeID -> CTE alias
 	Columns  map[string][]string
+
+	watermark Watermark
+	sources   []incrementalSource
 }
 
 func cteAlias(nodeID string) string {
@@ -256,9 +259,28 @@ func qIdent(name string) string {
 	return pgx.Identifier{name}.Sanitize()
 }
 
+// Watermark is where an incremental run starts.
+type Watermark struct {
+	Value string
+	// RowsKnown means that the source rows already processed at Value itself are recorded in
+	// pipeline.watermark_row. Only then are rows read that were written later with the same value.
+	RowsKnown bool
+}
+
+// incrementalSource is a source node that skips rows up to the watermark.
+type incrementalSource struct {
+	nodeID string
+	from   string // table expression
+	row    string // the whole source row
+	column string // its watermark column
+}
+
+// rowDigest identifies a source row by its content.
+func (s incrementalSource) rowDigest() string { return fmt.Sprintf("md5(%s::text)::uuid", s.row) }
+
 // CompileCTE translates a validated DAG into a single parameterized, read-only PostgreSQL WITH CTE query.
-// Sources skip rows up to watermarkValue, compared in the type of the watermark column.
-func CompileCTE(dag *CompiledDAG, ont *spec.CompiledOntology, watermarkValue string) (*CompiledSQL, error) {
+// Sources skip the rows up to the watermark, compared in the type of the watermark column.
+func CompileCTE(dag *CompiledDAG, ont *spec.CompiledOntology, wm Watermark) (*CompiledSQL, error) {
 	if dag == nil {
 		return nil, fmt.Errorf("compiled DAG is nil")
 	}
@@ -267,6 +289,21 @@ func CompileCTE(dag *CompiledDAG, ont *spec.CompiledOntology, watermarkValue str
 	addArg := func(v any) string {
 		args = append(args, v)
 		return fmt.Sprintf("$%d", len(args))
+	}
+	var sources []incrementalSource
+	// unread notes an incremental source and returns the condition for the rows it has not processed yet.
+	unread := func(src incrementalSource) string {
+		sources = append(sources, src)
+		if wm.Value == "" {
+			return ""
+		}
+		at := addArg(wm.Value)
+		if !wm.RowsKnown {
+			return fmt.Sprintf("%s > %s", src.column, at)
+		}
+		return fmt.Sprintf(`(%[1]s > %[2]s OR (%[1]s = %[2]s AND NOT EXISTS (SELECT 1 FROM pipeline.watermark_row AS w
+    WHERE w.pipeline_id = %[3]s AND w.node_id = %[4]s AND w.digest = %[5]s)))`,
+			src.column, at, addArg(dag.Def.ID), addArg(src.nodeID), src.rowDigest())
 	}
 
 	cteMap := make(map[string]string, len(dag.Order))
@@ -322,14 +359,20 @@ func CompileCTE(dag *CompiledDAG, ont *spec.CompiledOntology, watermarkValue str
 				if wmCol == "" {
 					wmCol = strings.TrimSpace(dag.Def.WatermarkColumn)
 				}
-				if wmCol != "" && watermarkValue != "" {
+				if wmCol != "" {
+					src := incrementalSource{nodeID: n.ID, from: tblIdent + " AS _src", row: "(_src.*)"}
 					if p := ot.Properties[wmCol]; p != nil && objstore.Stored(p) {
-						where += fmt.Sprintf(" AND %s > %s", qIdent(objstore.ColumnName(p)), addArg(watermarkValue))
+						src.column = "_src." + qIdent(objstore.ColumnName(p))
 					} else if wmCol == "_updated_at" {
-						where += fmt.Sprintf(" AND \"_updated_at\" > %s", addArg(watermarkValue))
+						src.column = `_src."_updated_at"`
+					}
+					if src.column != "" {
+						if cond := unread(src); cond != "" {
+							where += " AND " + cond
+						}
 					}
 				}
-				ctes = append(ctes, fmt.Sprintf("%s AS (\n  SELECT %s\n  FROM %s\n  WHERE %s\n)",
+				ctes = append(ctes, fmt.Sprintf("%s AS (\n  SELECT %s\n  FROM %s AS _src\n  WHERE %s\n)",
 					qIdent(alias), strings.Join(sel, ", "), tblIdent, where))
 				colMap[n.ID] = cols
 
@@ -354,10 +397,12 @@ func CompileCTE(dag *CompiledDAG, ont *spec.CompiledOntology, watermarkValue str
 				if wmCol == "" {
 					wmCol = strings.TrimSpace(dag.Def.WatermarkColumn)
 				}
-				if wmCol != "" && watermarkValue != "" && reSafeCol.MatchString(wmCol) {
-					where = fmt.Sprintf(" WHERE %s > %s", qIdent(wmCol), addArg(watermarkValue))
+				if wmCol != "" && reSafeCol.MatchString(wmCol) {
+					if cond := unread(incrementalSource{nodeID: n.ID, from: tblIdent + " AS _src", row: "(_src.*)", column: "_src." + qIdent(wmCol)}); cond != "" {
+						where = " WHERE " + cond
+					}
 				}
-				ctes = append(ctes, fmt.Sprintf("%s AS (\n  SELECT %s FROM %s%s\n)", qIdent(alias), sel, tblIdent, where))
+				ctes = append(ctes, fmt.Sprintf("%s AS (\n  SELECT %s FROM %s AS _src%s\n)", qIdent(alias), sel, tblIdent, where))
 				colMap[n.ID] = cols
 
 			case "INLINE":
@@ -385,11 +430,15 @@ func CompileCTE(dag *CompiledDAG, ont *spec.CompiledOntology, watermarkValue str
 				if wmCol == "" {
 					wmCol = strings.TrimSpace(dag.Def.WatermarkColumn)
 				}
-				if wmCol != "" && watermarkValue != "" && reSafeCol.MatchString(wmCol) {
-					where = fmt.Sprintf(" WHERE COALESCE(elem->>%s, '') > %s", pgQuoteLiteral(wmCol), addArg(watermarkValue))
+				from := fmt.Sprintf("jsonb_array_elements(%s::jsonb) AS elem", pArg)
+				if wmCol != "" && reSafeCol.MatchString(wmCol) {
+					if cond := unread(incrementalSource{nodeID: n.ID, from: from, row: "elem",
+						column: fmt.Sprintf("COALESCE(elem->>%s, '')", pgQuoteLiteral(wmCol))}); cond != "" {
+						where = " WHERE " + cond
+					}
 				}
-				ctes = append(ctes, fmt.Sprintf("%s AS (\n  SELECT %s\n  FROM jsonb_array_elements(%s::jsonb) AS elem%s\n)",
-					qIdent(alias), strings.Join(sel, ", "), pArg, where))
+				ctes = append(ctes, fmt.Sprintf("%s AS (\n  SELECT %s\n  FROM %s%s\n)",
+					qIdent(alias), strings.Join(sel, ", "), from, where))
 				colMap[n.ID] = cols
 			}
 
@@ -533,11 +582,13 @@ func CompileCTE(dag *CompiledDAG, ont *spec.CompiledOntology, watermarkValue str
 	finalAlias := cteMap[dag.DataTerminalNode.ID]
 	fullSQL := fmt.Sprintf("WITH\n%s\nSELECT * FROM %s", strings.Join(ctes, ",\n"), qIdent(finalAlias))
 	return &CompiledSQL{
-		SQL:      fullSQL,
-		Args:     args,
-		FinalCTE: finalAlias,
-		CTEMap:   cteMap,
-		Columns:  colMap,
+		watermark: wm,
+		sources:   sources,
+		SQL:       fullSQL,
+		Args:      args,
+		FinalCTE:  finalAlias,
+		CTEMap:    cteMap,
+		Columns:   colMap,
 	}, nil
 }
 

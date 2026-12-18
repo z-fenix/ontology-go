@@ -272,7 +272,7 @@ func (ix *Indexer) fullSync(ctx context.Context, ont *spec.CompiledOntology, p *
 	var maxTS *time.Time
 	var maxPK string
 	present := []string{}
-	opts := objstore.SyncOptions{EmitOutbox: true, InitialSync: initialSync}
+	opts := objstore.SyncOptions{EmitOutbox: true, InitialSync: initialSync, HoldEvents: true}
 	err := pgx.BeginFunc(ctx, ix.DB, func(tx pgx.Tx) error {
 		after := ""
 		for {
@@ -314,7 +314,10 @@ func (ix *Indexer) fullSync(ctx context.Context, ont *spec.CompiledOntology, p *
 			return err
 		}
 		total.Deleted = deleted
-		return saveCursor(ctx, tx, ont.APIName, source, cursor{ts: maxTS, pk: maxPK}, true)
+		if err := saveCursor(ctx, tx, ont.APIName, source, cursor{ts: maxTS, pk: maxPK}, true); err != nil {
+			return err
+		}
+		return objstore.ReleaseHeldEvents(ctx, tx)
 	})
 	return total, err
 }

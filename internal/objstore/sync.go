@@ -36,6 +36,27 @@ type SyncOptions struct {
 	// InitialSync marks emitted outbox events as part of an object type's initial baseline load,
 	// allowing automate-service to suppress historical event storms by default.
 	InitialSync bool
+	// HoldEvents keeps the events back until ReleaseHeldEvents; see HoldObjectEdited.
+	HoldEvents bool
+	// PipelineActor is who started the pipeline run that the rows come from; empty for rows of the type's own
+	// datasource. Objects that a pipeline creates are not expected in the datasource, so that their absence
+	// there does not delete them.
+	PipelineActor string
+}
+
+func (o SyncOptions) emit(ctx context.Context, tx DB, objectType, pk string, p ObjectEditedPayload) error {
+	if o.HoldEvents {
+		return HoldObjectEdited(ctx, tx, objectType, pk, p)
+	}
+	return EmitObjectEdited(ctx, tx, objectType, pk, p)
+}
+
+// origin names the source and actor that the history of an object shows for a synced row.
+func (o SyncOptions) origin() (source, actor string) {
+	if o.PipelineActor != "" {
+		return "PIPELINE", o.PipelineActor
+	}
+	return "DATASOURCE", "indexer"
 }
 
 // SyncStats counts what a sync did.
@@ -61,6 +82,7 @@ type currentState struct {
 	editTS  *time.Time
 	props   map[string]any
 	deleted bool
+	sourced bool // the datasource has delivered this object
 }
 
 type mergePlan struct {
@@ -126,7 +148,7 @@ func loadState(ctx context.Context, tx DB, m *tableMeta, pks []string, withProps
 	}
 	orgID := tenant.OrgFrom(ctx)
 	if !withProps {
-		rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT "_pk", "_edited_props"::text, "_edit_ts", "_deleted" FROM %s WHERE "_org_id" = $1 AND "_pk" = ANY($2)`, m.ident), orgID, pks)
+		rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT "_pk", "_edited_props"::text, "_edit_ts", "_deleted", "_source_ts" IS NOT NULL FROM %s WHERE "_org_id" = $1 AND "_pk" = ANY($2)`, m.ident), orgID, pks)
 		if err != nil {
 			return nil, err
 		}
@@ -134,7 +156,7 @@ func loadState(ctx context.Context, tx DB, m *tableMeta, pks []string, withProps
 		for rows.Next() {
 			var pk, rawEdited string
 			st := &currentState{}
-			if err := rows.Scan(&pk, &rawEdited, &st.editTS, &st.deleted); err != nil {
+			if err := rows.Scan(&pk, &rawEdited, &st.editTS, &st.deleted, &st.sourced); err != nil {
 				return nil, err
 			}
 			_, st.edited = decodeEditedProps(rawEdited)
@@ -143,7 +165,7 @@ func loadState(ctx context.Context, tx DB, m *tableMeta, pks []string, withProps
 		return out, rows.Err()
 	}
 
-	q := fmt.Sprintf(`SELECT "_edit_ts", %s FROM %s WHERE "_org_id" = $1 AND "_pk" = ANY($2)`, m.selectList(), m.ident)
+	q := fmt.Sprintf(`SELECT "_edit_ts", "_source_ts" IS NOT NULL, %s FROM %s WHERE "_org_id" = $1 AND "_pk" = ANY($2)`, m.selectList(), m.ident)
 	rows, err := tx.Query(ctx, q, orgID, pks)
 	if err != nil {
 		return nil, err
@@ -155,8 +177,8 @@ func loadState(ctx context.Context, tx DB, m *tableMeta, pks []string, withProps
 		var rowOrg, pk, rid, rawEdited string
 		var rowMarkings []string
 		var ver int64
-		var deleted bool
-		dest := []any{&editTS, &rowOrg, &pk, &rid, &ver, &rowMarkings, &rawEdited, &deleted}
+		var deleted, sourced bool
+		dest := []any{&editTS, &sourced, &rowOrg, &pk, &rid, &ver, &rowMarkings, &rawEdited, &deleted}
 		for i := range vals {
 			dest = append(dest, &vals[i])
 		}
@@ -173,6 +195,7 @@ func loadState(ctx context.Context, tx DB, m *tableMeta, pks []string, withProps
 			editTS:  editTS,
 			props:   props,
 			deleted: deleted,
+			sourced: sourced,
 		}
 	}
 	return out, rows.Err()
@@ -229,6 +252,8 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 	if err != nil {
 		return st, err
 	}
+	source, actor := opts.origin()
+	fromPipeline := opts.PipelineActor != ""
 	for _, r := range rows {
 		if r.PK == "" {
 			st.Skipped++
@@ -241,7 +266,7 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 		row := SourceRow{PK: r.PK, Props: props, TS: r.TS}
 		state := cur[r.PK]
 		if state == nil {
-			ok, err := insertSource(ctx, tx, m, row)
+			ok, err := insertSource(ctx, tx, m, row, !fromPipeline)
 			if err != nil {
 				return st, fmt.Errorf("%s/%s: %w", typ, r.PK, err)
 			}
@@ -252,15 +277,15 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 					ObjectType:    typ,
 					PK:            r.PK,
 					Op:            "SYNC",
-					Source:        "DATASOURCE",
-					Actor:         "indexer",
+					Source:        source,
+					Actor:         actor,
 					AfterProps:    cloneMap(props),
 					ChangedFields: ChangedFields(nil, props),
 				}); err != nil {
 					return st, err
 				}
 				if opts.EmitOutbox {
-					if err := EmitObjectEdited(ctx, tx, typ, r.PK, ObjectEditedPayload{
+					if err := opts.emit(ctx, tx, typ, r.PK, ObjectEditedPayload{
 						Ontology:        ont.APIName,
 						Source:          OutboxSourceDatasource,
 						Op:              OpCreate,
@@ -271,7 +296,7 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 						return st, err
 					}
 				}
-				cur[r.PK] = &currentState{edited: map[string]time.Time{}, props: cloneMap(props)}
+				cur[r.PK] = &currentState{edited: map[string]time.Time{}, props: cloneMap(props), sourced: !fromPipeline}
 			} else {
 				st.Skipped++ // created concurrently (e.g. by an action); merged on the next run
 			}
@@ -284,7 +309,7 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 		}
 		wasDeleted := state.deleted
 		before := cloneMap(state.props)
-		changed, err := updateSource(ctx, tx, m, row, plan, strategy == spec.MostRecentValue)
+		changed, err := updateSource(ctx, tx, m, row, plan, fromPipeline, strategy == spec.MostRecentValue || !state.sourced)
 		if err != nil {
 			return st, fmt.Errorf("%s/%s: %w", typ, r.PK, err)
 		}
@@ -308,8 +333,8 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 				ObjectType:    typ,
 				PK:            r.PK,
 				Op:            "SYNC",
-				Source:        "DATASOURCE",
-				Actor:         "indexer",
+				Source:        source,
+				Actor:         actor,
 				BeforeProps:   before,
 				AfterProps:    afterSnap,
 				ChangedFields: ChangedFields(before, plan.write),
@@ -318,7 +343,7 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 			}
 			if opts.EmitOutbox {
 				if wasDeleted {
-					if err := EmitObjectEdited(ctx, tx, typ, r.PK, ObjectEditedPayload{
+					if err := opts.emit(ctx, tx, typ, r.PK, ObjectEditedPayload{
 						Ontology:        ont.APIName,
 						Source:          OutboxSourceDatasource,
 						Op:              OpCreate,
@@ -329,7 +354,7 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 						return st, err
 					}
 				} else if cf := ChangedFields(before, plan.write); len(cf) > 0 {
-					if err := EmitObjectEdited(ctx, tx, typ, r.PK, ObjectEditedPayload{
+					if err := opts.emit(ctx, tx, typ, r.PK, ObjectEditedPayload{
 						Ontology:        ont.APIName,
 						Source:          OutboxSourceDatasource,
 						Op:              OpModify,
@@ -349,11 +374,15 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 	return st, nil
 }
 
-func insertSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow) (bool, error) {
+// insertSource creates the object of a row. sourced says whether the datasource itself delivered it.
+func insertSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow, sourced bool) (bool, error) {
 	orgID := tenant.OrgFrom(ctx)
 	cols := []string{`"_org_id"`, `"_pk"`, `"_rid"`, `"_source_ts"`}
 	vals := []string{"$1", "$2", "$3", "$4"}
-	args := []any{orgID, row.PK, newRID(), row.TS}
+	args := []any{orgID, row.PK, newRID(), nil}
+	if sourced {
+		args[3] = row.TS
+	}
 	for _, name := range propNames(row.Props) {
 		c := m.byProp[name]
 		v, err := encodeValue(c.prop, row.Props[name])
@@ -375,14 +404,21 @@ func insertSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow) (bool
 }
 
 // updateSource writes the plan only when a value actually differs (compared in SQL, so numeric
-// scale and JSON key order never cause spurious version bumps), or to undo a source deletion.
-func updateSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow, plan mergePlan, trackTS bool) (bool, error) {
+// scale and JSON key order never cause spurious version bumps), or to undo a source deletion. With trackTS the
+// source timestamp is also noted when no value differs. A row of a pipeline leaves the timestamp alone; an object
+// that it brings back after the datasource dropped it no longer counts as delivered by the datasource.
+func updateSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow, plan mergePlan, fromPipeline, trackTS bool) (bool, error) {
 	clear := plan.clear
 	if clear == nil {
 		clear = []string{}
 	}
 	orgID := tenant.OrgFrom(ctx)
 	args := []any{orgID, row.PK, row.TS, clear}
+	sourceTS := `"_source_ts" = $3`
+	if fromPipeline {
+		args[2] = nil
+		sourceTS = `"_source_ts" = CASE WHEN "_deleted" THEN $3::timestamptz ELSE "_source_ts" END`
+	}
 	var sets, diffs []string
 	for _, name := range propNames(plan.write) {
 		if name == m.ot.PrimaryKey {
@@ -400,7 +436,7 @@ func updateSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow, plan 
 	}
 	diffs = append(diffs, `"_deleted"`, `EXISTS (SELECT 1 FROM unnest($4::text[]) AS k WHERE "_edited_props" ? k)`)
 	sets = append(sets,
-		`"_source_ts" = $3`,
+		sourceTS,
 		`"_deleted" = false`,
 		`"_version" = "_version" + 1`,
 		`"_updated_at" = now()`,
@@ -414,7 +450,7 @@ func updateSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow, plan 
 	if tag.RowsAffected() > 0 {
 		return true, nil
 	}
-	if trackTS { // keep the source timestamp current without bumping the version
+	if trackTS && !fromPipeline { // keep the source timestamp current without bumping the version
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET "_source_ts" = $3 WHERE "_org_id" = $1 AND "_pk" = $2 AND "_source_ts" IS DISTINCT FROM $3`, m.ident), orgID, row.PK, row.TS); err != nil {
 			return false, err
 		}
@@ -483,7 +519,7 @@ func (s *Store) deleteWhere(ctx context.Context, tx DB, ont *spec.CompiledOntolo
 		return 0, err
 	}
 	for _, o := range deleted {
-		if err := EmitObjectEdited(ctx, tx, typ, o.Ref.PK, ObjectEditedPayload{
+		if err := opts.emit(ctx, tx, typ, o.Ref.PK, ObjectEditedPayload{
 			Ontology:        ont.APIName,
 			Source:          OutboxSourceDatasource,
 			Op:              OpDelete,
