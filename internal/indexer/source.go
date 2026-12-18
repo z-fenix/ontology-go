@@ -54,6 +54,21 @@ func (s PostgresSource) ReadLinks(ctx context.Context, p *linkPlan) ([]objstore.
 	return ReadLinks(ctx, s.Q, p)
 }
 
+// Columns returns the names of the columns that the table or query of an object type has.
+func (s PostgresSource) Columns(ctx context.Context, p *sourcePlan) ([]string, error) {
+	rows, err := s.Q.Query(ctx, fmt.Sprintf(`SELECT * FROM %s WHERE false`, p.fromClause()))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for _, fd := range rows.FieldDescriptions() {
+		out = append(out, fd.Name)
+	}
+	rows.Close()
+	return out, rows.Err()
+}
+
 func ident(parts ...string) string { return pgx.Identifier(parts).Sanitize() }
 
 func tableIdent(name string) string {

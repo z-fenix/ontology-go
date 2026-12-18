@@ -6,13 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/pipeline"
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
@@ -187,6 +190,10 @@ func (ix *Indexer) SyncObjectType(ctx context.Context, ont *spec.CompiledOntolog
 			}
 		}
 	}
+	if err := ix.leaveToPipelines(ctx, ont, q, plan); err != nil {
+		ix.recordRun(ctx, ont.APIName, source, res.Stats, err)
+		return res, err
+	}
 	if full {
 		res.Mode = "full"
 		res.Stats, err = ix.fullSync(ctx, ont, plan, q, source, initialSync)
@@ -220,6 +227,34 @@ func (ix *Indexer) SyncObjectType(ctx context.Context, ont *spec.CompiledOntolog
 		StartedAt:    start,
 	})
 	return res, err
+}
+
+// leaveToPipelines takes the columns out of the plan that the source does not have and a pipeline supplies. A column
+// that nobody supplies stays in it, so that reading the source fails.
+func (ix *Indexer) leaveToPipelines(ctx context.Context, ont *spec.CompiledOntology, q RowSource, p *sourcePlan) error {
+	source, ok := q.(interface {
+		Columns(context.Context, *sourcePlan) ([]string, error)
+	})
+	if !ok { // Parquet files and change events tell row by row what they supply
+		return nil
+	}
+	defs, err := pipeline.NewPGStore(ix.DB).ListDefinitions(ctx, ont.APIName)
+	if err != nil {
+		return fmt.Errorf("list the pipelines of %s: %w", ont.APIName, err)
+	}
+	supplied := pipeline.SuppliedProperties(defs, p.ot)
+	if len(supplied) == 0 {
+		return nil
+	}
+	names, err := source.Columns(ctx, p)
+	if err != nil {
+		return err
+	}
+	p.columns = slices.DeleteFunc(p.columns, func(c column) bool {
+		return c.prop != p.ot.PrimaryKey && supplied[c.prop] &&
+			!slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, c.col) })
+	})
+	return nil
 }
 
 func syncModeLabel(full, hasTransform bool) string {

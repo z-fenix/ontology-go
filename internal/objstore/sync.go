@@ -38,9 +38,9 @@ type SyncOptions struct {
 	InitialSync bool
 	// HoldEvents keeps the events back until ReleaseHeldEvents; see HoldObjectEdited.
 	HoldEvents bool
-	// PipelineActor is who started the pipeline run that the rows come from; empty for rows of the type's own
-	// datasource. Objects that a pipeline creates are not expected in the datasource, so that their absence
-	// there does not delete them.
+	// PipelineID is the pipeline that supplies the rows, and PipelineActor who started its run. Both are empty for
+	// rows of the type's own datasource.
+	PipelineID    string
 	PipelineActor string
 }
 
@@ -53,7 +53,7 @@ func (o SyncOptions) emit(ctx context.Context, tx DB, objectType, pk string, p O
 
 // origin names the source and actor that the history of an object shows for a synced row.
 func (o SyncOptions) origin() (source, actor string) {
-	if o.PipelineActor != "" {
+	if o.PipelineID != "" {
 		return "PIPELINE", o.PipelineActor
 	}
 	return "DATASOURCE", "indexer"
@@ -82,7 +82,9 @@ type currentState struct {
 	editTS  *time.Time
 	props   map[string]any
 	deleted bool
-	sourced bool // the datasource has delivered this object
+	sourced bool // the datasource supplies this object, or did until it deleted it
+	// unsourced are the properties that it does not supply, sorted.
+	unsourced []string
 }
 
 type mergePlan struct {
@@ -148,7 +150,7 @@ func loadState(ctx context.Context, tx DB, m *tableMeta, pks []string, withProps
 	}
 	orgID := tenant.OrgFrom(ctx)
 	if !withProps {
-		rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT "_pk", "_edited_props"::text, "_edit_ts", "_deleted", "_source_ts" IS NOT NULL FROM %s WHERE "_org_id" = $1 AND "_pk" = ANY($2)`, m.ident), orgID, pks)
+		rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT "_pk", "_edited_props"::text, "_edit_ts", "_deleted", "_source_ts" IS NOT NULL, "_unsourced_props" FROM %s WHERE "_org_id" = $1 AND "_pk" = ANY($2)`, m.ident), orgID, pks)
 		if err != nil {
 			return nil, err
 		}
@@ -156,7 +158,7 @@ func loadState(ctx context.Context, tx DB, m *tableMeta, pks []string, withProps
 		for rows.Next() {
 			var pk, rawEdited string
 			st := &currentState{}
-			if err := rows.Scan(&pk, &rawEdited, &st.editTS, &st.deleted, &st.sourced); err != nil {
+			if err := rows.Scan(&pk, &rawEdited, &st.editTS, &st.deleted, &st.sourced, &st.unsourced); err != nil {
 				return nil, err
 			}
 			_, st.edited = decodeEditedProps(rawEdited)
@@ -165,7 +167,7 @@ func loadState(ctx context.Context, tx DB, m *tableMeta, pks []string, withProps
 		return out, rows.Err()
 	}
 
-	q := fmt.Sprintf(`SELECT "_edit_ts", "_source_ts" IS NOT NULL, %s FROM %s WHERE "_org_id" = $1 AND "_pk" = ANY($2)`, m.selectList(), m.ident)
+	q := fmt.Sprintf(`SELECT "_edit_ts", "_source_ts" IS NOT NULL, "_unsourced_props", %s FROM %s WHERE "_org_id" = $1 AND "_pk" = ANY($2)`, m.selectList(), m.ident)
 	rows, err := tx.Query(ctx, q, orgID, pks)
 	if err != nil {
 		return nil, err
@@ -178,7 +180,8 @@ func loadState(ctx context.Context, tx DB, m *tableMeta, pks []string, withProps
 		var rowMarkings []string
 		var ver int64
 		var deleted, sourced bool
-		dest := []any{&editTS, &sourced, &rowOrg, &pk, &rid, &ver, &rowMarkings, &rawEdited, &deleted}
+		var unsourced []string
+		dest := []any{&editTS, &sourced, &unsourced, &rowOrg, &pk, &rid, &ver, &rowMarkings, &rawEdited, &deleted}
 		for i := range vals {
 			dest = append(dest, &vals[i])
 		}
@@ -191,11 +194,12 @@ func loadState(ctx context.Context, tx DB, m *tableMeta, pks []string, withProps
 			props[c.prop.APIName] = decodeValue(c.prop, vals[i])
 		}
 		out[pk] = &currentState{
-			edited:  editedAt,
-			editTS:  editTS,
-			props:   props,
-			deleted: deleted,
-			sourced: sourced,
+			edited:    editedAt,
+			editTS:    editTS,
+			props:     props,
+			deleted:   deleted,
+			sourced:   sourced,
+			unsourced: unsourced,
 		}
 	}
 	return out, rows.Err()
@@ -234,8 +238,8 @@ func (s *Store) UpsertFromSource(ctx context.Context, tx DB, ont *spec.CompiledO
 	return s.UpsertFromSourceWith(ctx, tx, ont, typ, rows, SyncOptions{})
 }
 
-// UpsertFromSourceWith merges datasource rows into the object table inside tx. A changed object
-// gets a new _version, so actions that read it earlier fail with STALE_OBJECT and re-read; an
+// UpsertFromSourceWith merges datasource rows into the object table inside tx, or those of a pipeline. A changed
+// object gets a new _version, so actions that read it earlier fail with STALE_OBJECT and re-read; an
 // object whose values did not change keeps its version.
 func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.CompiledOntology, typ string, rows []SourceRow, opts SyncOptions) (SyncStats, error) {
 	var st SyncStats
@@ -253,7 +257,17 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 		return st, err
 	}
 	source, actor := opts.origin()
-	fromPipeline := opts.PipelineActor != ""
+	fromPipeline := opts.PipelineID != ""
+	supplied := map[string]map[string]any{} // by a pipeline
+	unsourced := map[string][]string{}      // objects by the properties the datasource does not supply, where that is new
+	note := func(pk string, props map[string]any, known []string) {
+		if fromPipeline {
+			supplied[pk] = props
+		} else if names := m.unsourced(props); !slices.Equal(names, known) {
+			key := strings.Join(names, ",")
+			unsourced[key] = append(unsourced[key], pk)
+		}
+	}
 	for _, r := range rows {
 		if r.PK == "" {
 			st.Skipped++
@@ -297,6 +311,7 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 					}
 				}
 				cur[r.PK] = &currentState{edited: map[string]time.Time{}, props: cloneMap(props), sourced: !fromPipeline}
+				note(r.PK, props, nil)
 			} else {
 				st.Skipped++ // created concurrently (e.g. by an action); merged on the next run
 			}
@@ -307,6 +322,19 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 			st.Skipped++
 			continue
 		}
+		switch {
+		case !fromPipeline || !state.sourced:
+		case state.deleted: // nothing is left of what the datasource supplied
+			for _, name := range m.unsourced(props) {
+				if _, edited := state.edited[name]; !edited {
+					plan.write[name] = nil
+				}
+			}
+			state.sourced = false
+		default:
+			plan.only(state.unsourced)
+		}
+		note(r.PK, props, state.unsourced)
 		wasDeleted := state.deleted
 		before := cloneMap(state.props)
 		changed, err := updateSource(ctx, tx, m, row, plan, fromPipeline, strategy == spec.MostRecentValue || !state.sourced)
@@ -371,7 +399,16 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 			st.Unchanged++
 		}
 	}
-	return st, nil
+	for names, pks := range unsourced {
+		props := []string{}
+		if names != "" {
+			props = strings.Split(names, ",")
+		}
+		if err := noteUnsourced(ctx, tx, m, props, pks); err != nil {
+			return st, err
+		}
+	}
+	return st, noteSupplied(ctx, tx, m, opts.PipelineID, supplied)
 }
 
 // insertSource creates the object of a row. sourced says whether the datasource itself delivered it.
@@ -417,7 +454,8 @@ func updateSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow, plan 
 	sourceTS := `"_source_ts" = $3`
 	if fromPipeline {
 		args[2] = nil
-		sourceTS = `"_source_ts" = CASE WHEN "_deleted" THEN $3::timestamptz ELSE "_source_ts" END`
+		sourceTS = `"_source_ts" = CASE WHEN "_deleted" THEN $3::timestamptz ELSE "_source_ts" END,
+  "_unsourced_props" = CASE WHEN "_deleted" THEN '{}' ELSE "_unsourced_props" END`
 	}
 	var sets, diffs []string
 	for _, name := range propNames(plan.write) {
@@ -459,10 +497,10 @@ func updateSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow, plan 
 }
 
 const deleteFromSource = `UPDATE %s SET "_deleted" = true, "_version" = "_version" + 1, "_updated_at" = now()
-WHERE "_org_id" = $1 AND "_source_ts" IS NOT NULL AND NOT "_deleted" AND %s`
+WHERE "_org_id" = $1 AND "_source_ts" IS NOT NULL AND NOT "_deleted" AND "_pipeline_ids" = '{}' AND %s`
 
 // DeleteFromSource soft-deletes objects whose source rows were deleted. Objects created only by
-// actions (no source timestamp) are never touched.
+// actions (no source timestamp) are never touched; those that a pipeline supplies too stay, with its values.
 func (s *Store) DeleteFromSource(ctx context.Context, tx DB, ont *spec.CompiledOntology, typ string, pks []string) (int, error) {
 	return s.DeleteFromSourceWith(ctx, tx, ont, typ, pks, SyncOptions{})
 }
@@ -490,6 +528,9 @@ func (s *Store) MarkMissingFromSourceWith(ctx context.Context, tx DB, ont *spec.
 func (s *Store) deleteWhere(ctx context.Context, tx DB, ont *spec.CompiledOntology, typ, cond string, pks []string, opts SyncOptions) (int, error) {
 	m, err := sourceMeta(ont, typ)
 	if err != nil {
+		return 0, err
+	}
+	if err := s.keepSupplied(ctx, tx, ont, m, cond, pks, opts); err != nil {
 		return 0, err
 	}
 	orgID := tenant.OrgFrom(ctx)
