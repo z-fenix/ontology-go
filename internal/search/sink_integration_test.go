@@ -22,22 +22,27 @@ import (
 const searchOntologyYAML = `ontology:
   apiName: search_it
   displayName: Search integration test
-objectTypes:
-  - apiName: Ticket
-    primaryKey: ticketId
-    titleProperty: ticketId
-    search: { enabled: true, textFields: [summary] }
-    properties:
-      ticketId: { type: string, required: true }
-      summary: { type: string }
-      secretNote: { type: string, sensitivity: CONFIDENTIAL }
-      priority: integer
-      summaryEmbedding: { type: vector(8), derivedFrom: summary }
+`
+
+const searchTicketYAML = `objectType:
+  apiName: Ticket
+  primaryKey: ticketId
+  titleProperty: ticketId
+  search: { enabled: true, textFields: [summary] }
+  properties:
+    ticketId: { type: string, required: true }
+    summary: { type: string }
+    secretNote: { type: string, sensitivity: CONFIDENTIAL }
+    priority: integer
+    summaryEmbedding: { type: vector(8), derivedFrom: summary }
 `
 
 func loadSearchOntology(t *testing.T) *spec.CompiledOntology {
 	t.Helper()
-	fsys := fstest.MapFS{"ontology.yaml": &fstest.MapFile{Data: []byte(searchOntologyYAML)}}
+	fsys := fstest.MapFS{
+		"ontology.yaml": &fstest.MapFile{Data: []byte(searchOntologyYAML)},
+		"ticket.yaml":   &fstest.MapFile{Data: []byte(searchTicketYAML)},
+	}
 	files, ld := spec.LoadFS(fsys, "mem")
 	ont, cd := spec.Compile(files)
 	if d := append(ld, cd...); d.HasErrors(false) {
