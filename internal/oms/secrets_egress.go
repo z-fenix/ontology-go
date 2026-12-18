@@ -93,13 +93,6 @@ func (h *Handler) listSecretAudit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) getEgressPolicy(w http.ResponseWriter, r *http.Request) {
-	if h.egress == nil {
-		httpx.WriteJSON(w, http.StatusOK, secrets.EgressPolicy{
-			Mode:         secrets.EgressModePermissive,
-			AllowedHosts: []string{},
-		})
-		return
-	}
 	pol, err := h.egress.GetPolicy(r.Context())
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -136,10 +129,6 @@ func (h *Handler) checkEgressURL(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(in.URL) == "" {
 		httpx.WriteError(w, r, apperr.BadRequest("INVALID_URL", "url is required"))
-		return
-	}
-	if h.egress == nil {
-		httpx.WriteJSON(w, http.StatusOK, secrets.EvaluateEgress(nil, in.URL))
 		return
 	}
 	res, err := h.egress.CheckURL(r.Context(), in.URL)

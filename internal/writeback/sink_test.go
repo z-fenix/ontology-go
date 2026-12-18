@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -68,5 +69,23 @@ func TestMapPayloadAndWebhookIdempotentDelivery(t *testing.T) {
 	}
 	if gotKey != "supply_chain:erpWebhookSync:42" || gotEvent.PK != "ORD-8801" {
 		t.Fatalf("unexpected webhook delivery: key=%q event=%+v", gotKey, gotEvent)
+	}
+}
+
+func TestWebhookSinkStaysWithinTheEgressPolicy(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits++ }))
+	defer srv.Close()
+	ont := &spec.CompiledOntology{APIName: "supply_chain", Webhooks: map[string]*spec.Webhook{"erpHook": {Name: "erpHook", URL: srv.URL}}}
+	sink := &spec.WritebackSink{APIName: "erpWebhookSync", Webhook: "erpHook", ObjectType: "SupplyOrder"}
+	for name, tc := range map[string]struct {
+		egress *secrets.EgressStore
+		hits   int
+	}{"no policy": {nil, 0}, "unlisted host": {secrets.NewEgressStore(nil, "erp.internal"), 0}, "allowed host": {secrets.NewEgressStore(nil, "127.0.0.1"), 1}} {
+		hits = 0
+		err := NewEngine(nil, tc.egress).Adapter.Deliver(context.Background(), ont, sink, DeliveryEvent{PK: "ORD-1", Op: "MODIFY"})
+		if hits != tc.hits || (err == nil) != (tc.hits == 1) {
+			t.Errorf("%s: err = %v, requests = %d, want %d", name, err, hits, tc.hits)
+		}
 	}
 }

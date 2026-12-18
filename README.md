@@ -248,7 +248,8 @@ make run-oms && make run-action   # action-service --role=all：HTTP + Temporal 
 每次调用外部系统都会写入 `side_effect_run`，包括请求、响应（截断到 8 KB）、尝试次数和状态。请求头带稳定的 `Idempotency-Key: <rid>:<name>:<mode>`，已成功的副作用重试时不会再发。
 
 Webhook 执行器（`internal/webhook`）：
-- 主机白名单 `ONTO_WEBHOOK_ALLOWED_HOSTS`（支持 `*.internal` 这种后缀通配），并且拒绝重定向，防止通过跳转绕过白名单（SSRF）。
+- 出站默认拒绝。Webhook（含 OAuth2 取令牌）、写回、REST 连接器和模型调用只能访问两类主机：运维配置的 `ONTO_WEBHOOK_ALLOWED_HOSTS`（支持 `*.internal` 后缀通配和 `host:port`）、`ONTO_SOURCE_<连接器>_URL`、模型服务地址，以及控制台“出站域名白名单”里的主机。
+- 建立连接时再检查实际解析到的 IP：云元数据和链路本地地址始终拒绝；内网地址只对明确列出的主机放行，控制台打开“拦截私网”后一律拒绝。经 `HTTPS_PROXY` 出站时由代理解析域名，只检查主机名。Webhook 还拒绝重定向，防止 SSRF。
 - 认证方式：bearer、basic、oauth2_client_credentials（token 会缓存）。密钥目前只支持 `env://NAME`，`vault://` 会明确报错。
 - 审计记录里只保存密钥引用，不保存密钥本身。
 

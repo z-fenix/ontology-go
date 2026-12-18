@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -98,8 +99,9 @@ type Engine struct {
 	MaxRetries int
 }
 
-// NewEngine builds a writeback Engine backed by pool with a default HTTP/SQL adapter.
-func NewEngine(pool *pgxpool.Pool) *Engine {
+// NewEngine builds a writeback Engine backed by pool. Webhook sinks deliver within egress, the policy of the
+// tenant; a nil one refuses them.
+func NewEngine(pool *pgxpool.Pool, egress *secrets.EgressStore) *Engine {
 	var st *objstore.Store
 	if pool != nil {
 		st = objstore.New(pool)
@@ -107,7 +109,7 @@ func NewEngine(pool *pgxpool.Pool) *Engine {
 	return &Engine{
 		Pool:       pool,
 		Store:      st,
-		Adapter:    &DefaultAdapter{HTTPClient: &http.Client{Timeout: 10 * time.Second}, PGPool: pool},
+		Adapter:    &DefaultAdapter{HTTPClient: egress.Client(10 * time.Second), PGPool: pool},
 		MaxRetries: 3,
 	}
 }
@@ -156,7 +158,7 @@ func (e *Engine) ProcessOnce(ctx context.Context, ont *spec.CompiledOntology) (*
 	orgID := tenant.OrgFrom(ctx)
 	adapter := e.Adapter
 	if adapter == nil {
-		adapter = &DefaultAdapter{HTTPClient: &http.Client{Timeout: 10 * time.Second}, PGPool: e.Pool}
+		adapter = &DefaultAdapter{PGPool: e.Pool}
 	}
 	maxRetries := e.MaxRetries
 	if maxRetries <= 0 {
@@ -424,7 +426,7 @@ WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ont.APIName, id).
 	}
 	adapter := e.Adapter
 	if adapter == nil {
-		adapter = &DefaultAdapter{HTTPClient: &http.Client{Timeout: 10 * time.Second}, PGPool: e.Pool}
+		adapter = &DefaultAdapter{PGPool: e.Pool}
 	}
 	ev := DeliveryEvent{
 		Ontology:       d.Ontology,
@@ -561,7 +563,7 @@ ON CONFLICT (org_id, ontology, sink_name, outbox_id) DO UPDATE SET
 
 // DefaultAdapter delivers writeback events via HTTP Webhook or PostgreSQL target table.
 type DefaultAdapter struct {
-	HTTPClient *http.Client
+	HTTPClient *http.Client // applies the egress policy; webhook sinks need it
 	PGPool     *pgxpool.Pool
 }
 
@@ -588,7 +590,7 @@ func (a *DefaultAdapter) Deliver(ctx context.Context, ont *spec.CompiledOntology
 		req.Header.Set("X-Onto-Idempotency-Key", ev.IdempotencyKey)
 		client := a.HTTPClient
 		if client == nil {
-			client = &http.Client{Timeout: 10 * time.Second}
+			return fmt.Errorf("writeback sink %q has no HTTP client", sink.APIName)
 		}
 		resp, err := client.Do(req)
 		if err != nil {

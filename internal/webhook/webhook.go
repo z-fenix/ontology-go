@@ -23,6 +23,7 @@ import (
 
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // Request is a fully rendered webhook call (templates already evaluated by the action engine).
@@ -60,6 +61,10 @@ func (e *Error) Error() string {
 
 // IsPermanent reports whether err must not be retried.
 func IsPermanent(err error) bool {
+	var refused interface{ Permanent() bool } // e.g. an egress policy denial
+	if errors.As(err, &refused) {
+		return refused.Permanent()
+	}
 	var we *Error
 	return errors.As(err, &we) && !we.Retryable
 }
@@ -68,15 +73,18 @@ func permanent(status int, format string, args ...any) *Error {
 	return &Error{Status: status, Msg: fmt.Sprintf(format, args...)}
 }
 
-// EgressChecker enforces per-tenant dynamic outbound URL allowlists when configured on Executor.
+// EgressChecker enforces the egress policy of the request's tenant (secrets.EgressStore).
 type EgressChecker interface {
+	// AllowURL refuses a URL before its secrets are resolved.
 	AllowURL(ctx context.Context, rawURL string) error
+	// Client checks every request again, including the addresses it connects to.
+	Client(timeout time.Duration) *http.Client
 }
 
 // Executor performs webhook calls.
 type Executor struct {
 	Secrets      SecretProvider
-	Egress       EgressChecker // optional per-tenant dynamic egress allowlist
+	Egress       EgressChecker // tenant policy; services always set it. It replaces AllowedHosts and Client.
 	AllowedHosts []string      // exact hostnames, or "*.example.com" suffix patterns
 	Client       *http.Client
 	MaxBodyLog   int
@@ -91,6 +99,19 @@ func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastRe
 func NewExecutor(secrets SecretProvider, allowedHosts []string) *Executor {
 	return &Executor{Secrets: secrets, AllowedHosts: allowedHosts, MaxBodyLog: 8192,
 		Client: &http.Client{CheckRedirect: noRedirect, Transport: obs.Transport(nil)}}
+}
+
+// client sends webhook and token requests. Redirects are refused.
+func (x *Executor) client(timeout time.Duration) *http.Client {
+	if x.Egress != nil {
+		c := x.Egress.Client(timeout)
+		c.CheckRedirect = noRedirect
+		return c
+	}
+	if x.Client != nil {
+		return x.Client
+	}
+	return &http.Client{CheckRedirect: noRedirect, Transport: obs.Transport(nil), Timeout: timeout}
 }
 
 func (x *Executor) hostAllowed(host string) bool {
@@ -164,13 +185,9 @@ func (x *Executor) Do(ctx context.Context, req Request, idempotencyKey string) (
 	if err := x.authorize(ctx, hreq, req.Auth, rawBody); err != nil {
 		return nil, permanent(0, "auth: %v", err)
 	}
-	client := x.Client
-	if client == nil {
-		client = &http.Client{CheckRedirect: noRedirect, Transport: obs.Transport(nil)}
-	}
-	resp, err := client.Do(hreq)
+	resp, err := x.client(0).Do(hreq)
 	if err != nil {
-		return nil, &Error{Retryable: true, Msg: fmt.Sprintf("request failed: %v", err)}
+		return nil, &Error{Retryable: !IsPermanent(err), Msg: fmt.Sprintf("request failed: %v", err)}
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
@@ -221,7 +238,7 @@ func (x *Executor) authorize(ctx context.Context, r *http.Request, a spec.Webhoo
 		}
 		r.SetBasicAuth(user, pass)
 	case "oauth2_client_credentials":
-		tok, err := x.token(a.SecretRef, secret)
+		tok, err := x.token(ctx, a.SecretRef, secret)
 		if err != nil {
 			return err
 		}
@@ -240,10 +257,12 @@ func (x *Executor) authorize(ctx context.Context, r *http.Request, a spec.Webhoo
 	return nil
 }
 
-// token caches one token source per secret so tokens are reused until they expire.
-func (x *Executor) token(ref, secret string) (*oauth2.Token, error) {
+// token caches one token source per tenant and secret so tokens are reused until they expire. The token endpoint is
+// subject to the same egress policy as the webhook.
+func (x *Executor) token(ctx context.Context, ref, secret string) (*oauth2.Token, error) {
+	key := tenant.OrgFrom(ctx) + "|" + ref
 	x.mu.Lock()
-	ts, ok := x.tokens[ref]
+	ts, ok := x.tokens[key]
 	if !ok {
 		var cfg struct {
 			ClientID     string   `json:"clientId"`
@@ -256,11 +275,11 @@ func (x *Executor) token(ref, secret string) (*oauth2.Token, error) {
 			return nil, fmt.Errorf("oauth2 secret must be JSON {clientId, clientSecret, tokenUrl}: %v", err)
 		}
 		cc := clientcredentials.Config{ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret, TokenURL: cfg.TokenURL, Scopes: cfg.Scopes}
-		ts = cc.TokenSource(context.Background())
+		ts = cc.TokenSource(context.WithValue(context.WithoutCancel(ctx), oauth2.HTTPClient, x.client(10*time.Second)))
 		if x.tokens == nil {
 			x.tokens = map[string]oauth2.TokenSource{}
 		}
-		x.tokens[ref] = ts
+		x.tokens[key] = ts
 	}
 	x.mu.Unlock()
 	return ts.Token()

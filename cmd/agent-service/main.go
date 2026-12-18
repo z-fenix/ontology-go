@@ -56,7 +56,8 @@ func main() {
 
 	var store agent.Store
 	var secProv *secrets.Provider
-	var egressStore *secrets.EgressStore
+	router := agent.NewProviderRouterFromEnv()
+	egressStore := secrets.EgressStoreFromEnv(nil, router.ServiceURLs()...)
 	dsn := strings.TrimSpace(os.Getenv("ONTO_DB_DSN"))
 	if dsn != "" {
 		pool, err := obs.NewPool(ctx, dsn)
@@ -76,7 +77,7 @@ func main() {
 			os.Exit(1)
 		}
 		secProv = &secrets.Provider{BuiltIn: vaultStore, Consumer: service}
-		egressStore = secrets.NewEgressStore(pool)
+		egressStore.Pool = pool
 	} else {
 		slog.Warn("ONTO_DB_DSN is empty: agent-service running with ephemeral in-memory store")
 		store = agent.NewMemoryStore()
@@ -103,15 +104,16 @@ func main() {
 		workspaceRoot, _ = os.Getwd()
 	}
 
-	router := agent.NewProviderRouterFromEnv()
-	if secProv != nil {
-		if router.Anthropic != nil {
-			router.Anthropic.SecretResolver = secProv.ResolveValue
-			router.Anthropic.EgressCheck = egressStore.AllowURL
+	if p := router.Anthropic; p != nil {
+		p.EgressCheck, p.HTTPClient = egressStore.AllowURL, egressStore.Client(0)
+		if secProv != nil {
+			p.SecretResolver = secProv.ResolveValue
 		}
-		if router.OpenAI != nil {
-			router.OpenAI.SecretResolver = secProv.ResolveValue
-			router.OpenAI.EgressCheck = egressStore.AllowURL
+	}
+	if p := router.OpenAI; p != nil {
+		p.EgressCheck, p.HTTPClient = egressStore.AllowURL, egressStore.Client(0)
+		if secProv != nil {
+			p.SecretResolver = secProv.ResolveValue
 		}
 	}
 	rt := agent.NewRuntime(store, reg, router, agent.RuntimeConfig{

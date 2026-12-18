@@ -119,9 +119,8 @@ func main() {
 		w := worker.New(tc, workflow.TaskQueue, worker.Options{})
 		w.RegisterWorkflow(workflow.ActionWorkflow)
 		w.RegisterWorkflow(workflow.SideEffectsWorkflow)
-		workerHosts := splitList(os.Getenv("ONTO_WEBHOOK_ALLOWED_HOSTS"))
-		workerWebhooks := webhook.NewExecutor(mustSecrets(pool), workerHosts)
-		workerWebhooks.Egress = secrets.NewEgressStore(pool, workerHosts...)
+		workerWebhooks := webhook.NewExecutor(mustSecrets(pool), nil)
+		workerWebhooks.Egress = secrets.EgressStoreFromEnv(pool)
 		w.RegisterActivity(&workflow.Activities{
 			Store:      committer,
 			Ontologies: reg,
@@ -156,9 +155,8 @@ func main() {
 			os.Exit(1)
 		}
 		registry := action.NewFunctionRegistry()
-		apiHosts := splitList(os.Getenv("ONTO_WEBHOOK_ALLOWED_HOSTS"))
-		webhookExec := webhook.NewExecutor(mustSecrets(pool), apiHosts)
-		webhookExec.Egress = secrets.NewEgressStore(pool, apiHosts...)
+		webhookExec := webhook.NewExecutor(mustSecrets(pool), nil)
+		webhookExec.Egress = secrets.EgressStoreFromEnv(pool)
 		callbacks := action.NewFunctionCallbacks()
 		callbacks.Webhooks = webhookExec
 		callbacks.OSDKBaseURL = os.Getenv("ONTO_QUERY_URL")

@@ -49,6 +49,13 @@ func (p *AnthropicProvider) IsCloud() bool {
 	return isExternalURL(p.BaseURL, true)
 }
 
+func (p *AnthropicProvider) serviceURL() string {
+	if p.BaseURL != "" {
+		return p.BaseURL
+	}
+	return "https://api.anthropic.com"
+}
+
 func (p *AnthropicProvider) Stream(ctx context.Context, req ProviderRequest, onDelta func(ProviderDelta)) (*ProviderResponse, error) {
 	apiKey := p.APIKey
 	if p.SecretResolver != nil && (strings.HasPrefix(apiKey, "vault://") || strings.HasPrefix(apiKey, "env://")) {
@@ -59,11 +66,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ProviderRequest, onD
 		apiKey = resolved
 	}
 	if p.EgressCheck != nil {
-		target := p.BaseURL
-		if target == "" {
-			target = "https://api.anthropic.com"
-		}
-		if err := p.EgressCheck(ctx, target); err != nil {
+		if err := p.EgressCheck(ctx, p.serviceURL()); err != nil {
 			return nil, fmt.Errorf("anthropic egress denied: %w", err)
 		}
 	}
@@ -260,6 +263,13 @@ func (p *OpenAIProvider) IsCloud() bool {
 	return isExternalURL(p.BaseURL, true)
 }
 
+func (p *OpenAIProvider) serviceURL() string {
+	if p.BaseURL != "" {
+		return p.BaseURL
+	}
+	return "https://api.openai.com"
+}
+
 func (p *OpenAIProvider) Stream(ctx context.Context, req ProviderRequest, onDelta func(ProviderDelta)) (*ProviderResponse, error) {
 	key := p.APIKey
 	if p.SecretResolver != nil && (strings.HasPrefix(key, "vault://") || strings.HasPrefix(key, "env://")) {
@@ -270,11 +280,7 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req ProviderRequest, onDelt
 		key = resolved
 	}
 	if p.EgressCheck != nil {
-		target := p.BaseURL
-		if target == "" {
-			target = "https://api.openai.com"
-		}
-		if err := p.EgressCheck(ctx, target); err != nil {
+		if err := p.EgressCheck(ctx, p.serviceURL()); err != nil {
 			return nil, fmt.Errorf("openai egress denied: %w", err)
 		}
 	}
@@ -939,6 +945,18 @@ func NewProviderRouterFromEnv() *ProviderRouter {
 		}
 	}
 	return r
+}
+
+// ServiceURLs returns the addresses of the configured model services.
+func (r *ProviderRouter) ServiceURLs() []string {
+	var out []string
+	if r.Anthropic != nil {
+		out = append(out, r.Anthropic.serviceURL())
+	}
+	if r.OpenAI != nil {
+		out = append(out, r.OpenAI.serviceURL())
+	}
+	return out
 }
 
 // Select resolves the appropriate provider & model, automatically enforcing D01/T18 cloud-egress policies.

@@ -222,6 +222,7 @@ services:
       ONTO_DB_DSN: *db-dsn
       ONTO_SERVER_ADDR: :8080
       ONTO_OMS_OWNER_GROUPS: sys_admin,approvers
+      ONTO_WEBHOOK_ALLOWED_HOSTS: localhost,127.0.0.1,mock-mro,mro.internal,mro-functions:9101,supply-chain-functions:9102
     ports: ["${ONTO_OMS_PORT:-8080}:8080"]
     healthcheck:
       test: ["CMD", "/usr/local/bin/seed", "healthcheck", "http://127.0.0.1:8080/healthz"]
@@ -313,6 +314,7 @@ services:
       ONTO_AGENT_URL: http://agent-service:8086
       ONTO_ACTION_URL: http://action-service:8081
       ONTO_FUNCTION_CALLBACK_URL: http://query-service:8082
+      ONTO_WEBHOOK_ALLOWED_HOSTS: localhost,127.0.0.1,mock-mro,mro.internal,mro-functions:9101,supply-chain-functions:9102
       ONTO_SCENARIO_APPROVER_GROUPS: approvers
       ONTO_EMBEDDING_URL: ${ONTO_EMBEDDING_URL:-}
       ONTO_EMBEDDING_API_KEY: ${ONTO_EMBEDDING_API_KEY:-}
@@ -353,7 +355,7 @@ services:
       ONTO_FUNCTION_CALLBACK_URL: http://action-service:8081
       ONTO_SCENARIO_APPROVER_GROUPS: approvers
       ONTO_TEMPORAL_HOSTPORT: temporal:7233
-      ONTO_WEBHOOK_ALLOWED_HOSTS: localhost,127.0.0.1,mock-mro,mro.internal
+      ONTO_WEBHOOK_ALLOWED_HOSTS: localhost,127.0.0.1,mock-mro,mro.internal,mro-functions:9101,supply-chain-functions:9102
     ports: ["${ONTO_ACTION_PORT:-8081}:8081"]
     volumes:
       - bootstrap:/bootstrap:ro

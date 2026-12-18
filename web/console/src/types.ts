@@ -1471,6 +1471,8 @@ export interface EgressPolicy {
   allowedHosts: string[];
   blockPrivateIps: boolean;
   requireHttps: boolean;
+  /** Allowed in addition by the deployment configuration (read-only). */
+  operatorHosts?: string[];
   updatedBy?: string;
   updatedAt?: string;
 }

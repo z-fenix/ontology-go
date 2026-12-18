@@ -148,16 +148,12 @@ func main() {
 		}()
 	}
 
-	var webhookHosts []string
-	for _, h := range strings.Split(os.Getenv("ONTO_WEBHOOK_ALLOWED_HOSTS"), ",") {
-		if h = strings.TrimSpace(h); h != "" {
-			webhookHosts = append(webhookHosts, h)
-		}
-	}
 	secProvider := mustSecrets(pool)
-	webhookExec := webhook.NewExecutor(secProvider, webhookHosts)
-	webhookExec.Egress = secrets.NewEgressStore(pool, webhookHosts...)
+	egress := secrets.EgressStoreFromEnv(pool)
+	webhookExec := webhook.NewExecutor(secProvider, nil)
+	webhookExec.Egress = egress
 	virtualExec := query.NewVirtualTableExecutor(secProvider, pool)
+	virtualExec.HTTPClient = egress.Client(20 * time.Second)
 	defer virtualExec.Close()
 	callbacks := action.NewFunctionCallbacks()
 	callbacks.Webhooks = webhookExec

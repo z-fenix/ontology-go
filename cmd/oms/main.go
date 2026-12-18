@@ -70,7 +70,7 @@ func main() {
 		slog.Error("secrets vault configuration", "err", err)
 		os.Exit(1)
 	}
-	egressStore := secrets.NewEgressStore(pool)
+	egressStore := secrets.EgressStoreFromEnv(pool)
 	h := oms.NewHandler(svc, store, authn, owners)
 	h.SetCodeEngine(codeEng)
 	h.SetSecrets(vaultStore, egressStore)

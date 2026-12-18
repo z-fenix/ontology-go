@@ -489,8 +489,8 @@ export function SecurityVaultAndAbacPanel({ mode, session, ontology }: SecurityV
                 <div>
                   <FieldLabel>{isEn ? "Enforcement Mode" : "执行模式"}</FieldLabel>
                   <Select value={egress.mode} onChange={(e) => setEgress((p) => ({ ...p, mode: e.target.value }))}>
-                    <option value="ALLOW_LIST">ALLOW_LIST（仅放行白名单内域名，默认拒绝）</option>
-                    <option value="PERMISSIVE">PERMISSIVE（允许所有外呼，仅受下方 HTTPS/私网开关约束）</option>
+                    <option value="ALLOW_LIST">{isEn ? "ALLOW_LIST (default: only listed hosts)" : "ALLOW_LIST（默认，仅放行白名单内域名）"}</option>
+                    <option value="PERMISSIVE">{isEn ? "PERMISSIVE (any public address; internal hosts must be listed)" : "PERMISSIVE（放行所有公网地址，内网主机仍需列入白名单）"}</option>
                   </Select>
                 </div>
 
@@ -508,7 +508,9 @@ export function SecurityVaultAndAbacPanel({ mode, session, ontology }: SecurityV
                   <div>
                     <div className="text-[13px] font-medium">{isEn ? "Block Private / Loopback / Metadata IPs (SSRF)" : "拦截私网 / 回环 / 云元数据 IP（防 SSRF）"}</div>
                     <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                      {isEn ? "Block 127.0.0.0/8, 10.0.0.0/8, 169.254.169.254, and localhost." : "拦截 127.0.0.1、10.x/192.168.x、169.254.169.254 与 localhost。"}
+                      {isEn
+                        ? "Also refuse listed hosts that resolve to 10.x, 192.168.x or loopback. Metadata and link-local addresses are always refused."
+                        : "白名单内的主机解析到 10.x、192.168.x 或回环地址时也拒绝。云元数据和链路本地地址始终拒绝。"}
                     </div>
                   </div>
                   <Switch checked={egress.blockPrivateIps} onChange={(v) => setEgress((p) => ({ ...p, blockPrivateIps: v }))} />
@@ -522,6 +524,10 @@ export function SecurityVaultAndAbacPanel({ mode, session, ontology }: SecurityV
                     onChange={(e) => setHostsText(e.target.value)}
                     placeholder={"api.erp.example.com\n*.sap.internal\nmock-mro:9090"}
                   />
+                  <div className="text-[11.5px] mt-1.5" style={{ color: "var(--text-muted)" }}>
+                    {isEn ? "Always allowed by the deployment, besides the model service: " : "部署配置始终放行（另有模型服务地址）："}
+                    {egress.operatorHosts?.join(", ") || (isEn ? "none" : "无")}
+                  </div>
                 </div>
               </CardBody>
             </Card>

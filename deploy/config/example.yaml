@@ -73,7 +73,9 @@ rateLimitFailClosed: false          # ONTO_RATE_LIMIT_FAIL_CLOSED: deny instead 
 #   addr: localhost:6379            # ONTO_REDIS_ADDR (action-service, only read when rateLimitStore: redis)
 
 webhook:
-  allowedHosts: []                  # ONTO_WEBHOOK_ALLOWED_HOSTS, e.g. [mro.internal]
+  # ONTO_WEBHOOK_ALLOWED_HOSTS: hosts every tenant may call from webhooks, write-back and REST connectors, e.g.
+  # [mro.internal, "erp.internal:8443"]. Anything else has to be allowed in the console; the default is to deny.
+  allowedHosts: []
 
 notify:
   url: ""                           # ONTO_NOTIFY_URL: one generic webhook for the "notify" side effect; "" keeps the log-only notifier

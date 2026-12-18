@@ -93,6 +93,8 @@ config:
   # oidc:
   #   issuer: https://iam.example.com
   #   audience: ontology-api
+  # webhook:
+  #   allowedHosts: [erp.internal, "mes.internal:8443"] # outbound calls are denied unless listed here or in the console
   # otel:
   #   endpoint: otel-collector.observability:4317
   # mcp:
