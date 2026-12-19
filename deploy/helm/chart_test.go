@@ -18,6 +18,7 @@ var vaultKeys = []string{"VAULT_ADDR", "VAULT_KV_MOUNT", "VAULT_NAMESPACE", "VAU
 var credentialsReadBy = map[string][]string{
 	"agent.NewProviderRouterFromEnv":  {"ANTHROPIC_API_KEY", "ONTO_ANTHROPIC_API_KEY", "ONTO_OPENAI_API_KEY", "OPENAI_API_KEY"},
 	"attachment.FromEnv":              {"ONTO_S3_ACCESS_KEY", "ONTO_S3_SECRET_KEY", "ONTO_S3_SESSION_TOKEN", "ONTO_TEXT_EXTRACTOR_API_KEY"},
+	"attachment.S3FromEnv":            {"ONTO_S3_ACCESS_KEY", "ONTO_S3_SECRET_KEY", "ONTO_S3_SESSION_TOKEN"},
 	"auth.FromEnv":                    {"ONTO_DB_DSN", "ONTO_IAM_SERVICE_TOKEN"},
 	"auth.FromEnvAudiences":           {"ONTO_DB_DSN", "ONTO_IAM_SERVICE_TOKEN"},
 	"auth.RequesterTokensFromEnv":     {"ONTO_IAM_SERVICE_TOKEN"},
@@ -86,11 +87,14 @@ func TestComponentsGetOnlyTheCredentialsTheyRead(t *testing.T) {
 			Command    []string `yaml:"command"`
 			SecretKeys []string `yaml:"secretKeys"`
 		} `yaml:"components"`
+		Recovery struct {
+			SecretKeys []string `yaml:"secretKeys"`
+		} `yaml:"recovery"`
 	}
 	if err := yaml.Unmarshal(raw, &values); err != nil {
 		t.Fatal(err)
 	}
-	listed := map[string][]string{} // by service: action-service runs as two components
+	listed := map[string][]string{"recovery": values.Recovery.SecretKeys} // by service: action-service runs as two components
 	for name, c := range values.Components {
 		service := filepath.Base(c.Command[0])
 		listed[service] = append(listed[service], c.SecretKeys...)
@@ -109,7 +113,7 @@ func TestComponentsGetOnlyTheCredentialsTheyRead(t *testing.T) {
 			reads = append(reads, names...)
 		}
 		if got, want := sorted(keys), sorted(reads); !slices.Equal(got, want) {
-			t.Errorf("%s reads\n  %v\nbut its components list\n  %v", service, want, got)
+			t.Errorf("%s reads\n  %v\nbut the chart lists\n  %v", service, want, got)
 		}
 	}
 }

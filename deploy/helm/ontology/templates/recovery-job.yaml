@@ -1,0 +1,76 @@
+{{- if .Values.recovery.enabled }}
+{{- $secret := required "secrets.existingSecret is required when recovery.enabled is true" .Values.secrets.existingSecret }}
+{{- $given := list }}
+{{- range .Values.extraEnv }}
+{{- $given = append $given .name }}
+{{- end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: {{ include "ontology.fullname" . }}-recovery-
+  labels:
+    {{- include "ontology.labels" . | nindent 4 }}
+    app.kubernetes.io/component: recovery
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        {{- include "ontology.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: recovery
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "ontology.serviceAccountName" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: recovery
+          image: {{ include "ontology.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/usr/local/bin/recovery"]
+          args: {{ toJson .Values.recovery.args }}
+          env:
+            {{- range .Values.recovery.secretKeys }}
+            {{- if not (has . $given) }}
+            - name: {{ . }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: {{ . }}
+                  optional: true
+            {{- end }}
+            {{- end }}
+            - name: ONTO_CONFIG
+              value: /etc/ontology/config.yaml
+            {{- with .Values.storage.s3 }}
+            {{- if .endpoint }}
+            - name: ONTO_S3_ENDPOINT
+              value: {{ .endpoint | quote }}
+            - name: ONTO_S3_BUCKET
+              value: {{ .bucket | quote }}
+            - name: ONTO_S3_REGION
+              value: {{ .region | quote }}
+            - name: ONTO_S3_PATH_STYLE
+              value: {{ .pathStyle | quote }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.recovery.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/ontology
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "ontology.fullname" . }}-config
+{{- end }}

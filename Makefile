@@ -1,8 +1,9 @@
 GO ?= go
 COMPOSE ?= docker compose -f docker-compose.dev.yaml
+BACKUP_COMPOSE ?= $(COMPOSE) -f docker-compose.backup.yaml
 TEST_DSN ?= postgres://onto:onto@localhost:5432/ontology?sslmode=disable
 
-.PHONY: web-install web-build web-dev console-install console-build console-test console-dev supply-chain-install supply-chain-build supply-chain-dev enterprise-workbench-install enterprise-workbench-build enterprise-workbench-dev validate-supply-chain publish-supply-chain validate-enterprise-agent publish-enterprise-agent tidy fmt vet test test-integration build validate-example sarif-example diff-server ddl-example lint dev-up dev-down dev-reset dev-full-up dev-full-down dev-full-logs run-oms run-action publish-example run-action-fga fga-init fga-sync-once run-indexer run-query run-mcp sdk-example test-runtimes run-py-functions obs-up obs-down docker-build helm-lint run-query-fga run-indexer-loop run-fga-sync-loop loadtest-ontology loadtest-seed loadtest-reopen loadtest-actions loadtest-actions-writeback loadtest-query loadtest-paging loadtest-indexer run-graphql openapi-example openapi-lint sdk-example-python sdk-example-java ratelimit-up ratelimit-down search-up search-down functions-up functions-down
+.PHONY: web-install web-build web-dev console-install console-build console-test console-dev supply-chain-install supply-chain-build supply-chain-dev enterprise-workbench-install enterprise-workbench-build enterprise-workbench-dev validate-supply-chain publish-supply-chain validate-enterprise-agent publish-enterprise-agent tidy fmt vet test test-integration build validate-example sarif-example diff-server ddl-example lint dev-up dev-down dev-reset backup-up restore-drill test-restore dev-full-up dev-full-down dev-full-logs run-oms run-action publish-example run-action-fga fga-init fga-sync-once run-indexer run-query run-mcp sdk-example test-runtimes run-py-functions obs-up obs-down docker-build helm-lint run-query-fga run-indexer-loop run-fga-sync-loop loadtest-ontology loadtest-seed loadtest-reopen loadtest-actions loadtest-actions-writeback loadtest-query loadtest-paging loadtest-indexer run-graphql openapi-example openapi-lint sdk-example-python sdk-example-java ratelimit-up ratelimit-down search-up search-down functions-up functions-down
 
 tidy:
 	$(GO) mod tidy
@@ -22,7 +23,7 @@ test:
 # concurrently. Without it, parallel CREATE TABLE on the same names races and fails with
 # "duplicate key value violates unique constraint pg_type_typname_nsp_index". CI passes -p 1 too.
 test-integration:
-	ONTO_TEST_DSN='$(TEST_DSN)' ONTO_TEST_TEMPORAL=$${ONTO_TEST_TEMPORAL-localhost:7233} ONTO_TEST_FGA_URL=$${ONTO_TEST_FGA_URL-http://localhost:8090} $(GO) test -tags integration -count=1 -p 1 ./internal/objstore/... ./internal/oms/... ./internal/action/... ./internal/indexer/... ./internal/authz/... ./internal/lease/... ./internal/query/... ./internal/automate/... ./internal/writeback/... ./internal/agent/... ./internal/iam/... ./internal/media/... ./internal/pipeline/... ./internal/tenant/... ./internal/search/... ./internal/pkgbundle/... ./internal/e2e/...
+	ONTO_TEST_DSN='$(TEST_DSN)' ONTO_TEST_TEMPORAL=$${ONTO_TEST_TEMPORAL-localhost:7233} ONTO_TEST_FGA_URL=$${ONTO_TEST_FGA_URL-http://localhost:8090} $(GO) test -tags integration -count=1 -p 1 ./internal/objstore/... ./internal/oms/... ./internal/action/... ./internal/indexer/... ./internal/authz/... ./internal/lease/... ./internal/recovery/... ./internal/query/... ./internal/automate/... ./internal/writeback/... ./internal/agent/... ./internal/iam/... ./internal/media/... ./internal/pipeline/... ./internal/tenant/... ./internal/search/... ./internal/pkgbundle/... ./internal/e2e/...
 
 run-oms: build
 	ONTO_DB_DSN='$(TEST_DSN)' ONTO_AUTH_DEV_HEADERS=true ./bin/oms
@@ -39,6 +40,7 @@ build:
 	$(GO) build -trimpath -o bin/indexer ./cmd/indexer
 	$(GO) build -trimpath -o bin/query-service ./cmd/query-service
 	$(GO) build -trimpath -o bin/fga-sync ./cmd/fga-sync
+	$(GO) build -trimpath -o bin/recovery ./cmd/recovery
 	$(GO) build -trimpath -o bin/mcp-server ./cmd/mcp-server
 	$(GO) build -trimpath -o bin/graphql-gateway ./cmd/graphql-gateway
 	$(GO) build -trimpath -o bin/automate-service ./cmd/automate-service
@@ -101,6 +103,23 @@ dev-full-logs:
 fga-init: build
 	./bin/ontoctl fga init examples/ontology --fga-url http://localhost:8090 --model examples/enterprise-agent/openfga-model.json --seed examples/enterprise-agent/openfga-tuples.json > .env.fga
 	@cat .env.fga
+
+# The infrastructure of dev-up with continuous backups (docs/backup-and-restore.md).
+backup-up: build
+	$(BACKUP_COMPOSE) up -d --build --wait postgres openfga rustfs temporal temporal-ui mock-mro postgres-backup
+	$(BACKUP_COMPOSE) run --rm migrate
+	$(MAKE) fga-init
+	ONTO_S3_ENDPOINT=http://localhost:9000 ONTO_S3_BUCKET=ontology-attachments ONTO_S3_ACCESS_KEY=onto ONTO_S3_SECRET_KEY=ontorustfssecret ./bin/seed s3-init
+	$(BACKUP_COMPOSE) up -d --wait attachments-backup
+
+# Restores the backups into containers of their own and checks them: those of backup-up, or those that ONTO_BACKUP_* name.
+restore-drill:
+	$(BACKUP_COMPOSE) build recovery
+	./deploy/backup/restore-drill.sh $(if $(TIME),"$(TIME)")
+
+# Loses and restores a whole platform with docker compose. Takes about five minutes.
+test-restore:
+	ONTO_TEST_BACKUPS=1 $(GO) test -tags integration -count=1 -timeout 15m -v -run TestRestoreFromBackups ./internal/e2e/
 
 dev-down:
 	$(COMPOSE) down
@@ -220,7 +239,10 @@ helm-lint:
 	helm template ontology deploy/helm/ontology --set secrets.existingSecret=ontology-secrets \
 	  --set networkPolicy.enabled=true --set metrics.serviceMonitor.enabled=true \
 	  --set runtimes.python.enabled=true --set runtimes.typescript.enabled=true \
-	  --set components.automate.enabled=true > /dev/null
+	  --set components.automate.enabled=true \
+	  --set storage.s3.endpoint=https://s3.example.com --set backup.attachments.enabled=true \
+	  --set backup.attachments.destination.endpoint=https://s3.backup.example.com --set backup.attachments.destination.bucket=ontology \
+	  --set recovery.enabled=true > /dev/null
 
 # ---------- load tests (loadtest/README.md) ----------
 K6 ?= k6

@@ -1,0 +1,162 @@
+# Continuous backups, on top of docker-compose.dev.yaml (docs/backup-and-restore.md):
+#
+#   docker compose -f docker-compose.dev.yaml -f docker-compose.backup.yaml up -d
+#
+# The backups go to backup-store, an object store of its own. Set the ONTO_BACKUP_* variables to use one that does not
+# share the fate of this machine.
+
+x-backup-store: &backup-store
+  ONTO_BACKUP_S3_BUCKET: ${ONTO_BACKUP_S3_BUCKET:-ontology-backup}
+  ONTO_BACKUP_S3_ACCESS_KEY: ${ONTO_BACKUP_S3_ACCESS_KEY:-backup}
+  ONTO_BACKUP_S3_SECRET_KEY: ${ONTO_BACKUP_S3_SECRET_KEY:-ontobackupsecret}
+
+x-pgbackrest: &pgbackrest
+  PGBACKREST_PG1_USER: ${ONTO_BACKUP_PG_USER:-onto}
+  PGBACKREST_REPO1_S3_ENDPOINT: ${ONTO_BACKUP_S3_ENDPOINT:-http://backup-store:9000}
+  PGBACKREST_REPO1_S3_REGION: ${ONTO_BACKUP_S3_REGION:-us-east-1}
+  PGBACKREST_REPO1_S3_BUCKET: ${ONTO_BACKUP_S3_BUCKET:-ontology-backup}
+  PGBACKREST_REPO1_S3_KEY: ${ONTO_BACKUP_S3_ACCESS_KEY:-backup}
+  PGBACKREST_REPO1_S3_KEY_SECRET: ${ONTO_BACKUP_S3_SECRET_KEY:-ontobackupsecret}
+  # Without it nobody can read the backups. Keep it, and the master keys of the platform, somewhere else.
+  PGBACKREST_REPO1_CIPHER_PASS: ${ONTO_BACKUP_CIPHER_PASS:-development-only}
+
+services:
+  postgres:
+    # A segment of the WAL is finished after a minute at the latest, so about a minute of changes can be lost.
+    command:
+      - postgres
+      - -c
+      - archive_mode=${ONTO_BACKUP_ARCHIVE_MODE:-on}
+      - -c
+      - archive_timeout=60
+      - -c
+      - archive_command=pgbackrest --stanza=ontology archive-push %p
+    environment: *pgbackrest
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - pgsocket:/var/run/postgresql
+
+  openfga: # what checks a restored platform has to wait for it
+    healthcheck:
+      test: ["CMD", "grpc_health_probe", "-addr=:8081"]
+      interval: 10s
+      start_period: 1m
+      start_interval: 1s
+
+  postgres-backup:
+    image: ontology-postgres:19-3.7-pgvector-pgbackrest
+    platform: linux/amd64
+    user: postgres
+    depends_on:
+      postgres: { condition: service_healthy }
+      backup-store-init: { condition: service_completed_successfully }
+    entrypoint: ["postgres-backup"]
+    command: ["loop"]
+    environment: *pgbackrest
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - pgsocket:/var/run/postgresql
+    healthcheck:
+      test: ["CMD", "postgres-backup", "status"]
+      interval: 30s
+      timeout: 20s
+      start_period: 10m
+      start_interval: 2s
+    restart: unless-stopped
+
+  # Copies new attachments every two minutes. What is deleted at the source stays in the backup; what is replaced
+  # moves to attachments-replaced/.
+  attachments-backup:
+    image: rclone/rclone:1.76.1
+    init: true
+    depends_on:
+      rustfs: { condition: service_started }
+      backup-store-init: { condition: service_completed_successfully }
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        while true; do
+          wait=10
+          if rclone copy "source:$$ONTO_S3_BUCKET" "backup:$$ONTO_BACKUP_S3_BUCKET/attachments" --checksum --fast-list \
+              --backup-dir "backup:$$ONTO_BACKUP_S3_BUCKET/attachments-replaced/$$(date -u +%Y-%m-%dT%H-%M-%SZ)"; then
+            touch /tmp/copied
+            wait=120
+          fi
+          sleep $$wait
+        done
+    environment:
+      <<: *backup-store
+      ONTO_S3_BUCKET: ontology-attachments
+      RCLONE_CONFIG_SOURCE_TYPE: s3
+      RCLONE_CONFIG_SOURCE_PROVIDER: Other
+      RCLONE_CONFIG_SOURCE_ENDPOINT: http://rustfs:9000
+      RCLONE_CONFIG_SOURCE_ACCESS_KEY_ID: ${ONTO_S3_ACCESS_KEY:-onto}
+      RCLONE_CONFIG_SOURCE_SECRET_ACCESS_KEY: ${ONTO_S3_SECRET_KEY:-ontorustfssecret}
+      RCLONE_CONFIG_BACKUP_TYPE: s3
+      RCLONE_CONFIG_BACKUP_PROVIDER: Other
+      RCLONE_CONFIG_BACKUP_ENDPOINT: ${ONTO_BACKUP_S3_ENDPOINT:-http://backup-store:9000}
+      RCLONE_CONFIG_BACKUP_REGION: ${ONTO_BACKUP_S3_REGION:-us-east-1}
+      RCLONE_CONFIG_BACKUP_ACCESS_KEY_ID: ${ONTO_BACKUP_S3_ACCESS_KEY:-backup}
+      RCLONE_CONFIG_BACKUP_SECRET_ACCESS_KEY: ${ONTO_BACKUP_S3_SECRET_KEY:-ontobackupsecret}
+    healthcheck:
+      test: ["CMD-SHELL", "[ -n \"$$(find /tmp/copied -mmin -5)\" ]"]
+      interval: 30s
+      start_period: 1m
+      start_interval: 2s
+    restart: unless-stopped
+
+  backup-store:
+    image: rustfs/rustfs:1.0.7
+    environment:
+      RUSTFS_VOLUMES: /data/rustfs
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_ACCESS_KEY: ${ONTO_BACKUP_S3_ACCESS_KEY:-backup}
+      RUSTFS_SECRET_KEY: ${ONTO_BACKUP_S3_SECRET_KEY:-ontobackupsecret}
+    ports: ["${ONTO_BACKUP_STORE_PORT:-9002}:9000"]
+    volumes:
+      - backup-data:/data
+    restart: unless-stopped
+
+  backup-store-init:
+    image: rclone/rclone:1.76.1
+    depends_on:
+      backup-store: { condition: service_started }
+    entrypoint: ["/bin/sh", "-ec"]
+    command: ['rclone mkdir "backup:$$ONTO_BACKUP_S3_BUCKET"']
+    environment:
+      <<: *backup-store
+      RCLONE_CONFIG_BACKUP_TYPE: s3
+      RCLONE_CONFIG_BACKUP_PROVIDER: Other
+      RCLONE_CONFIG_BACKUP_ENDPOINT: ${ONTO_BACKUP_S3_ENDPOINT:-http://backup-store:9000}
+      RCLONE_CONFIG_BACKUP_ACCESS_KEY_ID: ${ONTO_BACKUP_S3_ACCESS_KEY:-backup}
+      RCLONE_CONFIG_BACKUP_SECRET_ACCESS_KEY: ${ONTO_BACKUP_S3_SECRET_KEY:-ontobackupsecret}
+    restart: on-failure
+
+  # Checks restored databases against the attachments in the backup (deploy/backup/restore-drill.sh).
+  recovery:
+    profiles: ["recovery"]
+    image: ${ONTO_PLATFORM_IMAGE:-ontology-platform:dev}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: ontology
+    entrypoint: ["/usr/local/bin/recovery"]
+    command: ["check", "--attachment-prefix", "attachments/"]
+    environment:
+      ONTO_DB_DSN: ${ONTO_RECOVERY_DSN:-postgres://onto:onto@postgres:5432/ontology?sslmode=disable}
+      ONTO_FGA_URL: http://openfga:8080
+      ONTO_FGA_STORE_ID: ${ONTO_FGA_STORE_ID:-}
+      ONTO_FGA_STORES: ${ONTO_FGA_STORES:-}
+      ONTO_IAM_MASTER_KEY: ${ONTO_IAM_MASTER_KEY:-}
+      ONTO_SECRETS_MASTER_KEY: ${ONTO_SECRETS_MASTER_KEY:-}
+      ONTO_S3_ENDPOINT: ${ONTO_BACKUP_S3_ENDPOINT:-http://backup-store:9000}
+      ONTO_S3_REGION: ${ONTO_BACKUP_S3_REGION:-us-east-1}
+      ONTO_S3_BUCKET: ${ONTO_BACKUP_S3_BUCKET:-ontology-backup}
+      ONTO_S3_ACCESS_KEY: ${ONTO_BACKUP_S3_ACCESS_KEY:-backup}
+      ONTO_S3_SECRET_KEY: ${ONTO_BACKUP_S3_SECRET_KEY:-ontobackupsecret}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+
+volumes:
+  pgsocket:
+  backup-data:

@@ -50,7 +50,7 @@ services:
   # 1. Core Infrastructure (PostgreSQL 19 + PostGIS 3.7 + pgvector, OpenFGA, RustFS S3, Temporal)
   # ============================================================================
   postgres:
-    image: ontology-postgres:19-3.7-pgvector
+    image: ontology-postgres:19-3.7-pgvector-pgbackrest
     build:
       context: .
       dockerfile: deploy/dev/postgres.Dockerfile
@@ -66,7 +66,7 @@ services:
       # /var/lib/postgresql/19/docker), so mount the volume at /var/lib/postgresql.
       - pgdata:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U onto -d ontology"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U onto -d ontology"] # not the socket: that is also served while the databases are created
       interval: 3s
       timeout: 3s
       retries: 20
@@ -96,7 +96,7 @@ services:
     command: run
     environment:
       OPENFGA_DATASTORE_ENGINE: postgres
-      OPENFGA_DATASTORE_URI: postgres://onto:onto@postgres:5432/openfga?sslmode=disable
+      OPENFGA_DATASTORE_URI: ${ONTO_FGA_DATASTORE_URI:-postgres://onto:onto@postgres:5432/openfga?sslmode=disable}
       OPENFGA_PLAYGROUND_ENABLED: "false"
       OPENFGA_LIST_OBJECTS_MAX_RESULTS: "1000"
       OPENFGA_LIST_OBJECTS_DEADLINE: "3s"

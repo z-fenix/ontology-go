@@ -1,0 +1,78 @@
+{{- with .Values.backup.attachments }}
+{{- if .enabled }}
+{{- $secret := required "secrets.existingSecret is required when backup.attachments.enabled is true" $.Values.secrets.existingSecret }}
+{{- $s3 := $.Values.storage.s3 }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "ontology.fullname" $ }}-backup-attachments
+  labels:
+    {{- include "ontology.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: backup-attachments
+spec:
+  schedule: {{ .schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0 # the next run is due soon
+      template:
+        metadata:
+          labels:
+            {{- include "ontology.selectorLabels" $ | nindent 12 }}
+            app.kubernetes.io/component: backup-attachments
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ include "ontology.serviceAccountName" $ }}
+          {{- with $.Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml $.Values.podSecurityContext | nindent 12 }}
+          containers:
+            - name: rclone
+              image: "{{ .image.repository }}:{{ .image.tag }}"
+              imagePullPolicy: {{ $.Values.image.pullPolicy }}
+              command: ["/bin/sh", "-ec"]
+              # What is deleted at the source stays in the backup; what is replaced moves to attachments-replaced/.
+              args:
+                - >-
+                  exec rclone copy "source:$SOURCE_BUCKET" "backup:$BACKUP_BUCKET/attachments" --checksum --fast-list
+                  --backup-dir "backup:$BACKUP_BUCKET/attachments-replaced/$(date -u +%Y-%m-%dT%H-%M-%SZ)"
+              env:
+                - name: SOURCE_BUCKET
+                  value: {{ $s3.bucket | quote }}
+                - name: BACKUP_BUCKET
+                  value: {{ required "backup.attachments.destination.bucket is required" .destination.bucket | quote }}
+                {{- $source := dict "name" "SOURCE" "endpoint" $s3.endpoint "region" $s3.region "pathStyle" $s3.pathStyle "key" "ONTO_S3" }}
+                {{- $backup := dict "name" "BACKUP" "endpoint" .destination.endpoint "region" .destination.region "pathStyle" .destination.pathStyle "key" "ONTO_BACKUP_S3" }}
+                {{- range list $source $backup }}
+                - name: RCLONE_CONFIG_{{ .name }}_TYPE
+                  value: s3
+                - name: RCLONE_CONFIG_{{ .name }}_PROVIDER
+                  value: Other
+                - name: RCLONE_CONFIG_{{ .name }}_ENDPOINT
+                  value: {{ required "storage.s3.endpoint and backup.attachments.destination.endpoint are required" .endpoint | quote }}
+                - name: RCLONE_CONFIG_{{ .name }}_REGION
+                  value: {{ .region | quote }}
+                - name: RCLONE_CONFIG_{{ .name }}_FORCE_PATH_STYLE
+                  value: {{ .pathStyle | quote }}
+                - name: RCLONE_CONFIG_{{ .name }}_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ $secret }}
+                      key: {{ .key }}_ACCESS_KEY
+                - name: RCLONE_CONFIG_{{ .name }}_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ $secret }}
+                      key: {{ .key }}_SECRET_KEY
+                {{- end }}
+              resources:
+                {{- toYaml .resources | nindent 16 }}
+              securityContext:
+                {{- toYaml $.Values.securityContext | nindent 16 }}
+{{- end }}
+{{- end }}

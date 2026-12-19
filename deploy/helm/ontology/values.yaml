@@ -1,7 +1,7 @@
 # Default values for the ontology chart.
 #
 # External dependencies are not part of the chart: PostgreSQL (postgis/postgis:19-3.7 + native
-# pgvector extension via deploy/dev/postgres.Dockerfile, plus non-superuser onto_tenant_rls role),
+# pgvector extension and pgBackRest via deploy/dev/postgres.Dockerfile, plus non-superuser onto_tenant_rls role),
 # OpenFGA, Temporal, an S3-compatible object store (RustFS / MinIO / AWS S3), and (optionally)
 # OpenSearch, external Vault, and an OpenTelemetry collector.
 # Point the services at them with `config`, `security`, `storage`, and `secrets.existingSecret`.
@@ -146,6 +146,49 @@ migrations:
     repository: ghcr.io/acme/ontology-migrate
     tag: ""
   backoffLimit: 3
+
+# Backups, see docs/backup-and-restore.md. PostgreSQL is not part of the chart: pgBackRest backs it up from a container
+# beside it, together with the databases of OpenFGA and Temporal.
+backup:
+  # A CronJob that copies new attachments from storage.s3 to an object store that does not share its fate. It needs the
+  # keys ONTO_BACKUP_S3_ACCESS_KEY and ONTO_BACKUP_S3_SECRET_KEY in secrets.existingSecret.
+  attachments:
+    enabled: false
+    schedule: "*/2 * * * *"
+    image:
+      repository: rclone/rclone
+      tag: "1.76.1"
+    destination:
+      endpoint: ""   # e.g. https://s3.backup.example.com
+      bucket: ""     # attachments go below attachments/
+      region: "us-east-1"
+      pathStyle: true
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { memory: 1Gi }
+
+# A Job that compares a restored database with the attachments, OpenFGA and the master keys, or with args: ["rebuild"]
+# has the rest derived again. It is not for releases. After a restore, render it alone:
+#   helm template <release> <chart> -f <values> --set recovery.enabled=true -s templates/recovery-job.yaml | kubectl create -f -
+recovery:
+  enabled: false
+  args: ["check"]
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 2Gi }
+  secretKeys:
+    - ONTO_DB_DSN
+    - ONTO_IAM_MASTER_KEY
+    - ONTO_SECRETS_MASTER_KEY
+    - ONTO_FGA_STORE_ID
+    - ONTO_FGA_MODEL_ID
+    - ONTO_FGA_STORES
+    - ONTO_FGA_TOKEN
+    - ONTO_S3_ACCESS_KEY
+    - ONTO_S3_SECRET_KEY
+    - ONTO_S3_SESSION_TOKEN
+    - ONTO_SEARCH_USERNAME
+    - ONTO_SEARCH_PASSWORD
 
 networkPolicy:
   # When enabled: the function read-callback ports of action-api and query admit only the function
