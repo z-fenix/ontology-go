@@ -6,7 +6,7 @@ set -euo pipefail
 #   2. Mint (or reuse) a real RS256-backed service PAT from IAM and write /bootstrap/runtime.yaml
 #   3. Publish all 3 example ontologies (mro, supply_chain, enterprise_agent) to OMS
 #   4. Register all 3 pluggable function runtimes on OMS with live manifest discovery
-#   5. Seed demo datasets for all 3 examples (MRO via public.* + indexer, Supply Chain, Enterprise Agent)
+#   5. Fill the external source databases of all 3 examples and let the indexer synchronize them
 #   6. Seed one sample ServiceTicket (UUIDv7 + codeRule serial number) if none exists yet
 #   7. Run initial OpenFGA reconciliation (fga-sync --once + IAM /fga/sync)
 
@@ -91,7 +91,11 @@ publish_if_needed() {
   fi
 }
 
-publish_if_needed "mro" "/workspace/examples/ontology"
+# The maintenance system https://mro.internal is played by mock-mro.
+MRO_DIR="$(mktemp -d)"
+cp -R /workspace/examples/ontology/. "${MRO_DIR}/"
+/workspace/deploy/dev/local-webhooks.sh /workspace/examples/ontology "http://mock-mro:1080" > "${MRO_DIR}/webhooks.yaml"
+publish_if_needed "mro" "${MRO_DIR}"
 publish_if_needed "supply_chain" "/workspace/examples/supply-chain"
 publish_if_needed "enterprise_agent" "/workspace/examples/enterprise-agent"
 
@@ -109,30 +113,34 @@ register_runtime "mro" "mro_fn" "http://mro-functions:9101"
 register_runtime "supply_chain" "supply_chain_fn" "http://supply-chain-functions:9102"
 register_runtime "enterprise_agent" "enterprise_fn" "http://enterprise-agent-functions:9103"
 
-# 4. Seed all 3 example datasets idempotently.
-echo "[examples-bootstrap] Seeding MRO source tables (public.*)..."
-psql "${DB_DSN}" -v ON_ERROR_STOP=1 -f /workspace/examples/ontology/seed.sql >/dev/null
+# 4. Fill the source databases idempotently, then synchronize them into the ontologies. The maintenance tables live in
+# the platform database, the ERP and the workbench have databases of their own.
+source_dsn() { echo "${DB_DSN/\/ontology?/\/$1?}"; }
 
-echo "[examples-bootstrap] Running initial MRO indexer pass (public.* -> obj.mro__*)..."
+seed_source() {
+  local name="$1" file="$2"
+  if [[ "$(psql "${DB_DSN}" -tAc "SELECT count(*) FROM pg_database WHERE datname = '${name}'")" == "0" ]]; then
+    echo "[examples-bootstrap] Creating external source database '${name}'..."
+    psql "${DB_DSN}" -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${name}" >/dev/null
+  fi
+  echo "[examples-bootstrap] Seeding source tables in '${name}' from ${file}..."
+  psql "$(source_dsn "${name}")" -v ON_ERROR_STOP=1 -f "${file}" >/dev/null
+}
+
+seed_source "ontology" /workspace/examples/ontology/seed.sql
+seed_source "erp" /workspace/examples/supply-chain/seed.sql
+seed_source "workbench" /workspace/examples/enterprise-agent/seed.sql
+
+echo "[examples-bootstrap] Running the initial indexer pass for all 3 examples..."
 ONTO_DB_DSN="${DB_DSN}" \
   ONTO_SOURCE_MRO_DB_DSN="${DB_DSN}" \
+  ONTO_SOURCE_ERP_DB_DSN="$(source_dsn erp)" \
+  ONTO_SOURCE_WORKBENCH_DB_DSN="$(source_dsn workbench)" \
   ONTO_OMS_URL="${OMS_URL}" \
   ONTO_OMS_TOKEN="${SERVICE_PAT}" \
   ONTO_ONTOLOGY="mro" \
+  ONTO_ONTOLOGIES="mro,supply_chain,enterprise_agent" \
   indexer --once
-
-echo "[examples-bootstrap] Seeding Supply Chain Control Tower dataset..."
-psql "${DB_DSN}" -v ON_ERROR_STOP=1 -f /workspace/examples/supply-chain/seed.sql >/dev/null
-
-echo "[examples-bootstrap] Creating the external ERP database that receives supply order write-back..."
-if [[ "$(psql "${DB_DSN}" -tAc "SELECT count(*) FROM pg_database WHERE datname = 'erp'")" == "0" ]]; then
-  psql "${DB_DSN}" -v ON_ERROR_STOP=1 -c "CREATE DATABASE erp" >/dev/null
-fi
-psql "${DB_DSN/\/ontology?/\/erp?}" -v ON_ERROR_STOP=1 -c "CREATE TABLE IF NOT EXISTS public.erp_order_writeback (
-  order_id TEXT PRIMARY KEY, order_no TEXT, status_code TEXT, priority_code TEXT, risk_score NUMERIC)" >/dev/null
-
-echo "[examples-bootstrap] Seeding Enterprise Agent Workbench dataset..."
-psql "${DB_DSN}" -v ON_ERROR_STOP=1 -f /workspace/examples/enterprise-agent/seed.sql >/dev/null
 
 # Seed one sample dual-track ServiceTicket (native UUID + formal serviceTicketCode) if table is empty.
 TICKET_COUNT="$(psql "${DB_DSN}" -tAc "SELECT count(*) FROM obj.enterprise_agent__service_ticket WHERE NOT _deleted;")"

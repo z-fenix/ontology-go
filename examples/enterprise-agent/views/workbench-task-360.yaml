@@ -1,0 +1,62 @@
+objectViews:
+  - apiName: workbenchTask360
+    displayName: 交付任务 360° 视图
+    description: 汇总任务进度与成本、核对或问卷明细、运行记录和交付版本，并直连审核与交付动作
+    i18n:
+      zh-CN:
+        displayName: 交付任务 360° 视图
+        description: 汇总任务进度与成本、核对或问卷明细、运行记录和交付版本，并直连审核与交付动作
+      en-US:
+        displayName: Workbench Task 360° View
+        description: Task progress and cost, reconciliation or questionnaire items, runs and deliveries, with review and delivery actions
+    objectType: WorkbenchTask
+    isDefault: true
+    headerKpis:
+      - label: 任务状态
+        i18n: { zh-CN: { displayName: 任务状态 }, en-US: { displayName: Status } }
+        property: status
+        format: badge
+      - label: 数据密级
+        i18n: { zh-CN: { displayName: 数据密级 }, en-US: { displayName: Classification } }
+        property: dataClassification
+        format: badge
+      - label: 已处理项
+        i18n: { zh-CN: { displayName: 已处理项 }, en-US: { displayName: Processed Items } }
+        property: processedCount
+        format: number
+      - label: 总项数
+        i18n: { zh-CN: { displayName: 总项数 }, en-US: { displayName: Total Items } }
+        property: totalCount
+        format: number
+    propertyGroups:
+      - title: 任务与责任人
+        i18n: { zh-CN: { displayName: 任务与责任人 }, en-US: { displayName: Task & Owners } }
+        columns: 2
+        properties: [title, appName, taskType, period, department, ownerId, reviewerId, currentStep]
+      - title: 依据与保留期
+        i18n: { zh-CN: { displayName: 依据与保留期 }, en-US: { displayName: Basis & Retention } }
+        columns: 2
+        properties: [ruleId, ruleVersion, templateId, modelBindingId, kbIds, retentionExpiresAt, attachmentExpired]
+      - title: 范围与成本
+        i18n: { zh-CN: { displayName: 范围与成本 }, en-US: { displayName: Scope & Cost } }
+        columns: 2
+        properties: [scopeSummary, costSummary]
+    linkedTables:
+      - title: 财务核对明细
+        i18n: { zh-CN: { displayName: 财务核对明细 }, en-US: { displayName: Reconciliation Items } }
+        link: reconItems
+        columns: [workshop, batchNo, inboundQty, consumptionQty, diffQty, conclusion, reviewStatus]
+      - title: 问卷题目
+        i18n: { zh-CN: { displayName: 问卷题目 }, en-US: { displayName: Questionnaire Items } }
+        link: questionItems
+        columns: [questionNo, questionText, matchStatus, currentAnswer, reviewStatus]
+      - title: 运行记录
+        i18n: { zh-CN: { displayName: 运行记录 }, en-US: { displayName: Runs } }
+        link: runs
+        columns: [runNumber, triggerKind, status, costCny, startedAt]
+      - title: 交付版本
+        i18n: { zh-CN: { displayName: 交付版本 }, en-US: { displayName: Deliveries } }
+        link: deliveries
+        columns: [versionLabel, deliveryKind, fileName, hasUnresolvedGaps, confirmedBy]
+    actions: [transitionTaskState, impactRecheckTask, finalizeTaskDelivery]
+    includeActionLogs: true

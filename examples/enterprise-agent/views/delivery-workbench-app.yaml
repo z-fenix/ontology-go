@@ -1,0 +1,96 @@
+workshopApps:
+  - apiName: deliveryWorkbench
+    displayName: 业务交付工作台
+    description: 声明式低代码工作台：筛选任务、查看进度指标与差异明细、审核单条核对结果并生成交付版本
+    i18n:
+      zh-CN:
+        displayName: 业务交付工作台
+        description: 声明式低代码工作台：筛选任务、查看进度指标与差异明细、审核单条核对结果并生成交付版本
+      en-US:
+        displayName: Business Delivery Workbench
+        description: Declarative workbench to filter tasks, follow progress and discrepancies, review single items and create deliveries
+    icon: clipboard-check
+    variables:
+      - name: taskSet
+        kind: objectSet
+        objectType: WorkbenchTask
+      - name: selectedTask
+        kind: selectedObject
+        objectType: WorkbenchTask
+      - name: itemSet
+        kind: objectSet
+        objectType: ReconciliationItem
+      - name: selectedItem
+        kind: selectedObject
+        objectType: ReconciliationItem
+    widgets:
+      - id: taskFilters
+        kind: filter_bar
+        title: 任务筛选
+        i18n: { zh-CN: { displayName: 任务筛选 }, en-US: { displayName: Task Filters } }
+        colSpan: 12
+        inputVariable: taskSet
+        outputVariable: taskSet
+        filterFields: [taskType, status, department]
+      - id: taskCount
+        kind: metric_card
+        title: 任务数
+        i18n: { zh-CN: { displayName: 任务数 }, en-US: { displayName: Tasks } }
+        colSpan: 6
+        inputVariable: taskSet
+        metric: { op: count, tone: blue }
+      - id: itemsToReview
+        kind: metric_card
+        title: 核对明细数
+        i18n: { zh-CN: { displayName: 核对明细数 }, en-US: { displayName: Reconciliation Items } }
+        colSpan: 6
+        inputVariable: itemSet
+        metric: { op: count, tone: amber }
+      - id: taskTable
+        kind: object_table
+        title: 任务清单（点击行联动右侧详情）
+        i18n: { zh-CN: { displayName: 任务清单（点击行联动右侧详情） }, en-US: { displayName: Tasks (Click row to inspect) } }
+        colSpan: 7
+        inputVariable: taskSet
+        outputVariable: selectedTask
+        columns: [title, appName, taskType, status, department, processedCount, totalCount]
+      - id: taskDetail
+        kind: object_view
+        title: 选中任务 360° 详情
+        i18n: { zh-CN: { displayName: 选中任务 360° 详情 }, en-US: { displayName: Selected Task 360° } }
+        colSpan: 5
+        inputVariable: selectedTask
+        config:
+          objectView: workbenchTask360
+      - id: itemFilters
+        kind: filter_bar
+        title: 核对明细筛选
+        i18n: { zh-CN: { displayName: 核对明细筛选 }, en-US: { displayName: Item Filters } }
+        colSpan: 12
+        inputVariable: itemSet
+        outputVariable: itemSet
+        filterFields: [workshop, conclusion, reviewStatus]
+      - id: itemTable
+        kind: object_table
+        title: 核对明细
+        i18n: { zh-CN: { displayName: 核对明细 }, en-US: { displayName: Reconciliation Items } }
+        colSpan: 7
+        inputVariable: itemSet
+        outputVariable: selectedItem
+        columns: [workshop, batchNo, inboundQty, consumptionQty, diffQty, conclusion, reviewStatus]
+      - id: reviewPanel
+        kind: action_panel
+        title: 审核选中明细
+        i18n: { zh-CN: { displayName: 审核选中明细 }, en-US: { displayName: Review Selected Item } }
+        colSpan: 5
+        actionType: reviewReconciliationItem
+        paramBindings:
+          item: selectedItem
+      - id: deliveryPanel
+        kind: action_panel
+        title: 生成交付版本（自动绑定选中任务）
+        i18n: { zh-CN: { displayName: 生成交付版本（自动绑定选中任务） }, en-US: { displayName: Create Delivery (Auto-bound) } }
+        colSpan: 12
+        actionType: finalizeTaskDelivery
+        paramBindings:
+          task: selectedTask
