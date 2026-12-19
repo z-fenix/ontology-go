@@ -929,7 +929,7 @@ worker 进程里定期扫描两类卡住的执行，默认每分钟一次，只�
 
 ## 压测
 
-见 [loadtest/README.md](loadtest/README.md)：`cmd/seed` 生成种子数据并测索引延迟，k6 脚本测动作吞吐和查询延迟，`make loadtest-*` 串起整个流程。
+见 [loadtest/README.md](loadtest/README.md)：`cmd/seed` 生成种子数据并测索引延迟，k6 脚本测动作吞吐和查询延迟，`make loadtest-*` 串起整个流程。1000 万工单下的实测结果和前提条件也在那里。
 
 ## API 文档、多语言 SDK、GraphQL 与 MCP 授权
 

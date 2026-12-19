@@ -1,0 +1,26 @@
+# PostgreSQL settings for large load tests. Stack it on the development Compose file, with a project name and ports of
+# its own so that it does not touch the development database:
+#
+#   ONTO_PG_PORT=25432 docker compose -p ontology-scale-loadtest \
+#     -f docker-compose.dev.yaml -f loadtest/postgres.compose.yaml up -d --wait postgres
+services:
+  postgres:
+    shm_size: 2gb
+    command:
+      - postgres
+      - -c
+      - shared_buffers=4GB
+      - -c
+      - effective_cache_size=10GB
+      - -c
+      - maintenance_work_mem=1GB
+      - -c
+      - work_mem=32MB
+      - -c
+      - max_wal_size=8GB
+      - -c
+      - checkpoint_timeout=15min
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - effective_io_concurrency=200
