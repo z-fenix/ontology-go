@@ -1,0 +1,470 @@
+// Package recovery checks a platform whose databases and attachments were restored from backups, and rebuilds what
+// only follows from them. See docs/backup-and-restore.md.
+package recovery
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"hash/maphash"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/acme/ontology/internal/attachment"
+	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/iam"
+	"github.com/acme/ontology/internal/search"
+	"github.com/acme/ontology/internal/secrets"
+	"github.com/acme/ontology/internal/tenant"
+)
+
+// maxExamples is how many of the things that are missing a report names.
+const maxExamples = 20
+
+// Platform is what was restored. What is nil or empty is not checked, and the report says so.
+type Platform struct {
+	DB *pgxpool.Pool
+
+	Attachments *attachment.S3Client
+	// AttachmentPrefix is where the attachments begin in the bucket, if it is not the platform's own but a backup.
+	AttachmentPrefix string
+
+	FGA    *authz.OpenFGA
+	Search *search.Client
+
+	IAMMasterKey, SecretsMasterKey string
+}
+
+// Report is what Check found.
+type Report struct {
+	// Problems have to be solved before people work with the platform again.
+	Problems []string `json:"problems"`
+	// Unchecked names what could not be checked, because the configuration does not say where it is.
+	Unchecked []string `json:"unchecked,omitempty"`
+
+	// LastChange is when the last transaction that was restored was committed. It is missing if PostgreSQL has been
+	// restarted since the restore.
+	LastChange    *time.Time         `json:"lastChange,omitempty"`
+	SchemaVersion int64              `json:"schemaVersion,omitempty"`
+	Attachments   *AttachmentReport  `json:"attachments,omitempty"`
+	Permissions   *PermissionsReport `json:"permissions,omitempty"`
+}
+
+// AttachmentReport compares the attachments of objects with the object store.
+type AttachmentReport struct {
+	Bound    int      `json:"bound"`
+	Missing  int      `json:"missing"`
+	Examples []string `json:"examples,omitempty"`
+}
+
+// PermissionsReport compares the permissions derived from objects with OpenFGA.
+type PermissionsReport struct {
+	Recorded int `json:"recorded"`
+	// Missing are on record, but not in OpenFGA. Rebuild has fga-sync write them again.
+	Missing         int      `json:"missing"`
+	MissingExamples []string `json:"missingExamples,omitempty"`
+	// Unrecorded are in OpenFGA, look like those derived from objects, but are not on record. They were granted by
+	// hand, or are left over from a time after the one that the database was restored to.
+	Unrecorded         int      `json:"unrecorded"`
+	UnrecordedExamples []string `json:"unrecordedExamples,omitempty"`
+}
+
+func (r *Report) problem(format string, args ...any) {
+	r.Problems = append(r.Problems, fmt.Sprintf(format, args...))
+}
+
+func example(list *[]string, format string, args ...any) {
+	if len(*list) < maxExamples {
+		*list = append(*list, fmt.Sprintf(format, args...))
+	}
+}
+
+// Check compares the parts of the platform with each other. It changes nothing.
+func (p *Platform) Check(ctx context.Context) (*Report, error) {
+	r := &Report{Problems: []string{}}
+	if err := p.checkDatabase(ctx, r); err != nil {
+		return nil, fmt.Errorf("database: %w", err)
+	}
+	orgs, err := p.organizations(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("organizations: %w", err)
+	}
+	if err := p.checkKeys(ctx, r, orgs); err != nil {
+		return nil, fmt.Errorf("master keys: %w", err)
+	}
+	if err := p.checkAttachments(ctx, r, orgs); err != nil {
+		return nil, fmt.Errorf("attachments: %w", err)
+	}
+	if err := p.checkPermissions(ctx, r, orgs); err != nil {
+		return nil, fmt.Errorf("permissions: %w", err)
+	}
+	return r, nil
+}
+
+func (p *Platform) checkDatabase(ctx context.Context, r *Report) error {
+	var recovering, versioned bool
+	if err := p.DB.QueryRow(ctx, `SELECT pg_is_in_recovery(), pg_last_xact_replay_timestamp(), to_regclass('public.schema_migrations') IS NOT NULL`).
+		Scan(&recovering, &r.LastChange, &versioned); err != nil {
+		return err
+	}
+	if recovering {
+		r.problem("PostgreSQL is still replaying the archive, or waits to be promoted")
+	}
+	if !versioned {
+		r.Unchecked = append(r.Unchecked, "the version of the schema: there is no table schema_migrations")
+		return nil
+	}
+	var dirty bool
+	err := p.DB.QueryRow(ctx, `SELECT version, dirty FROM public.schema_migrations`).Scan(&r.SchemaVersion, &dirty)
+	if errors.Is(err, pgx.ErrNoRows) {
+		r.problem("the database has no schema")
+		return nil
+	}
+	if dirty {
+		r.problem("migration %d was interrupted", r.SchemaVersion)
+	}
+	return err
+}
+
+// organizations returns all of them, also those that are not active: they have data, too.
+func (p *Platform) organizations(ctx context.Context) ([]string, error) {
+	rows, err := p.DB.Query(ctx, `SELECT id FROM iam.organization UNION SELECT $1 ORDER BY 1`, tenant.DefaultOrgID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// checkKeys tries the master keys. They are not part of the database: with others than before, nobody can sign in and
+// the stored secrets are lost.
+func (p *Platform) checkKeys(ctx context.Context, r *Report, orgs []string) error {
+	const signing, stored = "ONTO_IAM_MASTER_KEY", "ONTO_SECRETS_MASTER_KEY"
+	rows, err := p.DB.Query(ctx, `SELECT private_pem_enc FROM iam.signing_key WHERE status <> 'RETIRED'`)
+	if err != nil {
+		return err
+	}
+	encrypted, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(encrypted) == 0:
+	case p.IAMMasterKey == "":
+		r.Unchecked = append(r.Unchecked, signing+": it is not set")
+	default:
+		key, err := iam.LoadOrInitMasterKey(p.IAMMasterKey, false, "")
+		if err != nil {
+			return err
+		}
+		box, err := iam.NewSecretBox(key)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(encrypted, func(b []byte) bool { _, err := box.Decrypt(b); return err != nil }) {
+			r.problem("%s is not the one that the signing keys in the database are encrypted with", signing)
+		}
+	}
+
+	var secretKey []byte
+	if p.SecretsMasterKey != "" {
+		if secretKey, err = secrets.ParseMasterKey(p.SecretsMasterKey); err != nil {
+			return err
+		}
+	}
+	count, unreadable := 0, 0
+	for _, org := range orgs {
+		if err := p.read(ctx, org, func(tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, `SELECT ciphertext, nonce FROM oms.tenant_secret WHERE org_id = $1`, org)
+			if err != nil {
+				return err
+			}
+			var ciphertext, nonce []byte
+			_, err = pgx.ForEachRow(rows, []any{&ciphertext, &nonce}, func() error {
+				count++
+				if _, err := secrets.Decrypt(secretKey, ciphertext, nonce); err != nil {
+					unreadable++
+				}
+				return nil
+			})
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	if count > 0 && secretKey == nil {
+		r.Unchecked = append(r.Unchecked, stored+": it is not set")
+	} else if unreadable > 0 {
+		r.problem("%s is not the one that %d of %d stored secrets are encrypted with", stored, unreadable, count)
+	}
+	return nil
+}
+
+func (p *Platform) read(ctx context.Context, org string, fn func(pgx.Tx) error) error {
+	return tenant.WithReadTx(tenant.WithOrg(ctx, org), p.DB, fn)
+}
+
+func (p *Platform) checkAttachments(ctx context.Context, r *Report, orgs []string) error {
+	if p.Attachments == nil {
+		r.Unchecked = append(r.Unchecked, "attachments: ONTO_S3_ENDPOINT and ONTO_S3_BUCKET are not set")
+		return nil
+	}
+	sizes := map[string]int64{}
+	if err := p.Attachments.EachObject(ctx, p.AttachmentPrefix, func(key string, size int64) {
+		sizes[strings.TrimPrefix(key, p.AttachmentPrefix)] = size
+	}); err != nil {
+		return err
+	}
+	rep := &AttachmentReport{}
+	r.Attachments = rep
+	for _, org := range orgs {
+		if err := p.read(ctx, org, func(tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, `
+SELECT attachment_id, s3_key, size_bytes, ontology, COALESCE(bound_object_type, ''), COALESCE(bound_object_pk, '')
+FROM edits.attachment WHERE org_id = $1 AND status = 'BOUND' ORDER BY bound_at DESC`, org)
+			if err != nil {
+				return err
+			}
+			var id, key, ontology, typ, pk string
+			var want int64
+			_, err = pgx.ForEachRow(rows, []any{&id, &key, &want, &ontology, &typ, &pk}, func() error {
+				rep.Bound++
+				size, ok := sizes[strings.TrimLeft(key, "/")]
+				if ok && (want <= 0 || size == want) {
+					return nil
+				}
+				rep.Missing++
+				state := "missing"
+				if ok {
+					state = fmt.Sprintf("%d bytes instead of %d", size, want)
+				}
+				example(&rep.Examples, "%s of %s %s/%s in organization %s: %s", id, ontology, typ, pk, org, state)
+				return nil
+			})
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	if rep.Missing > 0 {
+		r.problem("%d of %d attachments are missing or incomplete in the object store", rep.Missing, rep.Bound)
+	}
+	return nil
+}
+
+// record is a permission that fga-sync derived from an object.
+type record struct {
+	ontology, objectType, pk string
+	tuple                    authz.Tuple
+	confirmed                bool
+}
+
+func (p *Platform) eachRecord(ctx context.Context, org string, fn func(record) error) error {
+	return p.read(ctx, org, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT ontology, object_type, object_pk, fga_user, relation, fga_object, confirmed
+FROM authz.derived_tuple WHERE org_id = $1`, org)
+		if err != nil {
+			return err
+		}
+		var rec record
+		_, err = pgx.ForEachRow(rows, []any{&rec.ontology, &rec.objectType, &rec.pk, &rec.tuple.User, &rec.tuple.Relation, &rec.tuple.Object, &rec.confirmed},
+			func() error { return fn(rec) })
+		return err
+	})
+}
+
+// recorded are the permissions on record, as hashes: there can be tens of millions.
+type recorded struct {
+	seed   maphash.Seed
+	stores func(ontology string) string
+	// inStore tells whether one was found in OpenFGA. The state of those that fga-sync has not confirmed does not
+	// matter, it settles them itself.
+	inStore map[uint64]bool
+}
+
+type storedTuple struct {
+	store string
+	tuple authz.Tuple
+}
+
+func (r *recorded) hash(store string, t authz.Tuple) uint64 {
+	return maphash.Comparable(r.seed, storedTuple{store, t})
+}
+
+func (r *recorded) missing(rec record) bool {
+	found, ok := r.inStore[r.hash(r.stores(rec.ontology), rec.tuple)]
+	return ok && !found
+}
+
+// compare reads the permissions on record and those in OpenFGA. unrecorded gets the tuples of OpenFGA that are of the
+// same kind as derived ones but not on record.
+func (p *Platform) compare(ctx context.Context, orgs []string, unrecorded func(authz.Tuple)) (*recorded, error) {
+	known := &recorded{seed: maphash.MakeSeed(), stores: p.FGA.StoreOf, inStore: map[uint64]bool{}}
+	type kind struct{ store, objectType, relation string }
+	kinds, stores := map[kind]bool{}, map[string]bool{p.FGA.StoreID: true}
+	for _, org := range orgs {
+		if err := p.eachRecord(ctx, org, func(rec record) error {
+			store := p.FGA.StoreOf(rec.ontology)
+			stores[store] = true
+			objectType, _, _ := strings.Cut(rec.tuple.Object, ":")
+			kinds[kind{store, objectType, rec.tuple.Relation}] = true
+			h := known.hash(store, rec.tuple)
+			known.inStore[h] = known.inStore[h] || !rec.confirmed
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	for store := range stores {
+		if err := p.FGA.EachTuple(ctx, store, func(t authz.Tuple) {
+			h := known.hash(store, t)
+			if _, ok := known.inStore[h]; ok {
+				known.inStore[h] = true
+				return
+			}
+			objectType, _, _ := strings.Cut(t.Object, ":")
+			if kinds[kind{store, objectType, t.Relation}] {
+				unrecorded(t)
+			}
+		}); err != nil {
+			return nil, fmt.Errorf("store %s: %w", store, err)
+		}
+	}
+	return known, nil
+}
+
+func (p *Platform) checkPermissions(ctx context.Context, r *Report, orgs []string) error {
+	if p.FGA == nil {
+		r.Unchecked = append(r.Unchecked, "permissions: ONTO_FGA_URL and ONTO_FGA_STORE_ID are not set")
+		return nil
+	}
+	rep := &PermissionsReport{}
+	r.Permissions = rep
+	known, err := p.compare(ctx, orgs, func(t authz.Tuple) {
+		rep.Unrecorded++
+		example(&rep.UnrecordedExamples, "%s %s %s", t.User, t.Relation, t.Object)
+	})
+	if err != nil {
+		return err
+	}
+	for _, org := range orgs {
+		if err := p.eachRecord(ctx, org, func(rec record) error {
+			rep.Recorded++
+			if known.missing(rec) {
+				rep.Missing++
+				example(&rep.MissingExamples, "%s %s %s", rec.tuple.User, rec.tuple.Relation, rec.tuple.Object)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	if rep.Missing > 0 {
+		r.problem("%d of %d permissions derived from objects are missing in OpenFGA; `recovery rebuild` has them written again", rep.Missing, rep.Recorded)
+	}
+	return nil
+}
+
+// Rebuilt is what Rebuild did.
+type Rebuilt struct {
+	// Permissions is how many fga-sync will write again.
+	Permissions int `json:"permissions"`
+	// SearchIndexes are those that were deleted. The indexer fills new ones.
+	SearchIndexes []string `json:"searchIndexes"`
+	// NextChange is the number after which the changes of objects are counted from now on.
+	NextChange int64 `json:"nextChange"`
+}
+
+// skippedChanges is more than a platform makes in the time that a restore can take it back.
+const skippedChanges = 1_000_000_000
+
+// Rebuild prepares the platform for going on from an earlier state. It has the services derive again what does not
+// match the database: permissions that are missing in OpenFGA, and the whole search index, which may know of changes
+// that the database no longer does.
+//
+// It also skips the numbers of changes that were made and lost. External systems may have seen them in idempotency
+// keys, and would take new changes with the same numbers for repetitions.
+func (p *Platform) Rebuild(ctx context.Context) (*Rebuilt, error) {
+	out := &Rebuilt{SearchIndexes: []string{}}
+	if err := p.DB.QueryRow(ctx, `SELECT setval('edits.outbox_id_seq', last_value + $1) FROM edits.outbox_id_seq`, skippedChanges).Scan(&out.NextChange); err != nil {
+		return nil, fmt.Errorf("numbers of changes: %w", err)
+	}
+	orgs, err := p.organizations(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if p.FGA != nil {
+		known, err := p.compare(ctx, orgs, func(authz.Tuple) {})
+		if err != nil {
+			return nil, fmt.Errorf("permissions: %w", err)
+		}
+		for _, org := range orgs {
+			n, err := p.doubt(ctx, org, known)
+			if out.Permissions += n; err != nil {
+				return out, fmt.Errorf("permissions: %w", err)
+			}
+		}
+	}
+	if p.Search != nil {
+		indexes, err := p.Search.Indexes(ctx)
+		if err != nil {
+			return out, fmt.Errorf("search indexes: %w", err)
+		}
+		for _, name := range indexes {
+			if err := p.Search.DeleteIndex(ctx, name); err != nil {
+				return out, fmt.Errorf("search index %s: %w", name, err)
+			}
+			out.SearchIndexes = append(out.SearchIndexes, name)
+		}
+		for _, org := range orgs {
+			if err := tenant.WithTx(tenant.WithOrg(ctx, org), p.DB, func(tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `DELETE FROM indexer.search_state WHERE org_id = $1`, org)
+				return err
+			}); err != nil {
+				return out, fmt.Errorf("search indexes: %w", err)
+			}
+		}
+	}
+	return out, nil
+}
+
+// doubt records that the missing permissions of an organization may or may not exist, as fga-sync does before it
+// writes them. It settles such records when it starts.
+func (p *Platform) doubt(ctx context.Context, org string, known *recorded) (n int, err error) {
+	const batch = 5000
+	var columns [6][]string
+	flush := func() error {
+		if len(columns[0]) == 0 {
+			return nil
+		}
+		defer func() { columns = [6][]string{} }()
+		return tenant.WithTx(tenant.WithOrg(ctx, org), p.DB, func(tx pgx.Tx) error {
+			b := &pgx.Batch{}
+			for i := range columns[0] {
+				b.Queue(`UPDATE authz.derived_tuple SET confirmed = false WHERE org_id = $1 AND ontology = $2 AND object_type = $3
+AND object_pk = $4 AND fga_user = $5 AND relation = $6 AND fga_object = $7`, org, columns[0][i], columns[1][i], columns[2][i], columns[3][i], columns[4][i], columns[5][i])
+			}
+			return tx.SendBatch(ctx, b).Close()
+		})
+	}
+	err = p.eachRecord(ctx, org, func(rec record) error {
+		if !known.missing(rec) {
+			return nil
+		}
+		n++
+		for i, v := range []string{rec.ontology, rec.objectType, rec.pk, rec.tuple.User, rec.tuple.Relation, rec.tuple.Object} {
+			columns[i] = append(columns[i], v)
+		}
+		if len(columns[0]) < batch {
+			return nil
+		}
+		return flush()
+	})
+	if err != nil {
+		return n, err
+	}
+	return n, flush()
+}

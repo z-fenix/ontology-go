@@ -16,7 +16,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -249,6 +251,19 @@ func (c *Client) DeleteIndex(ctx context.Context, index string) error {
 		return nil
 	}
 	return err
+}
+
+// Indexes returns the names of the indexes of the platform.
+func (c *Client) Indexes(ctx context.Context) ([]string, error) {
+	raw, err := c.do(ctx, http.MethodGet, "/"+indexPrefix+"*/_alias", "", nil)
+	if err != nil {
+		return nil, err
+	}
+	var byName map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &byName); err != nil {
+		return nil, fmt.Errorf("opensearch: invalid _alias response: %w", err)
+	}
+	return slices.Sorted(maps.Keys(byName)), nil
 }
 
 // AliasTargets returns the physical index names currently pointed to by alias. If alias does not

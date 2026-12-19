@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -27,12 +26,12 @@ const leaseTTL = 3 * time.Second
 type replicaSet struct {
 	p       *platform
 	service string
-	procs   map[string]*os.Process // by address of the metrics
+	procs   map[string]*process // by address of the metrics
 }
 
 func (p *platform) replicaSet(t *testing.T, service string, n int) *replicaSet {
 	t.Helper()
-	s := &replicaSet{p: p, service: service, procs: map[string]*os.Process{}}
+	s := &replicaSet{p: p, service: service, procs: map[string]*process{}}
 	for range n {
 		s.add(t)
 	}

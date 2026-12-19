@@ -108,13 +108,26 @@ type Manager struct {
 
 // FromEnv constructs a Manager backed by PGStore and S3Client when ONTO_S3_ENDPOINT and ONTO_S3_BUCKET are set.
 func FromEnv(db objstore.DB) *Manager {
-	endpoint := strings.TrimSpace(os.Getenv("ONTO_S3_ENDPOINT"))
-	bucket := strings.TrimSpace(os.Getenv("ONTO_S3_BUCKET"))
-	if endpoint == "" || bucket == "" || db == nil {
+	s3 := S3FromEnv()
+	if s3 == nil || db == nil {
 		return nil
 	}
-	pathStyle := os.Getenv("ONTO_S3_PATH_STYLE") != "false"
-	s3 := &S3Client{
+	return &Manager{
+		Store:        &PGStore{DB: db},
+		Blobs:        s3,
+		ExtractorURL: os.Getenv("ONTO_TEXT_EXTRACTOR_URL"),
+		ExtractorKey: os.Getenv("ONTO_TEXT_EXTRACTOR_API_KEY"),
+	}
+}
+
+// S3FromEnv returns the object store that ONTO_S3_* name, nil if they name none.
+func S3FromEnv() *S3Client {
+	endpoint := strings.TrimSpace(os.Getenv("ONTO_S3_ENDPOINT"))
+	bucket := strings.TrimSpace(os.Getenv("ONTO_S3_BUCKET"))
+	if endpoint == "" || bucket == "" {
+		return nil
+	}
+	return &S3Client{
 		Endpoint:        endpoint,
 		PublicEndpoint:  strings.TrimSpace(os.Getenv("ONTO_S3_PUBLIC_ENDPOINT")),
 		Region:          os.Getenv("ONTO_S3_REGION"),
@@ -122,13 +135,7 @@ func FromEnv(db objstore.DB) *Manager {
 		AccessKeyID:     os.Getenv("ONTO_S3_ACCESS_KEY"),
 		SecretAccessKey: os.Getenv("ONTO_S3_SECRET_KEY"),
 		SessionToken:    os.Getenv("ONTO_S3_SESSION_TOKEN"),
-		PathStyle:       pathStyle,
-	}
-	return &Manager{
-		Store:        &PGStore{DB: db},
-		Blobs:        s3,
-		ExtractorURL: os.Getenv("ONTO_TEXT_EXTRACTOR_URL"),
-		ExtractorKey: os.Getenv("ONTO_TEXT_EXTRACTOR_API_KEY"),
+		PathStyle:       os.Getenv("ONTO_S3_PATH_STYLE") != "false",
 	}
 }
 

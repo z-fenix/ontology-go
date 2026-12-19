@@ -12,6 +12,9 @@ import (
 	"github.com/acme/ontology/internal/tenant"
 )
 
+// indexPrefix begins the names of all indexes of the platform.
+const indexPrefix = "onto-"
+
 // IndexName is the OpenSearch index (or alias) for one object type of one ontology. Every organization but the default
 // one has its own, as objects of different organizations may have the same key.
 func IndexName(org, ontology, objectType string) string {
@@ -19,7 +22,7 @@ func IndexName(org, ontology, objectType string) string {
 	if org != tenant.DefaultOrgID {
 		name = org + "." + name // neither organizations nor ontologies have a dot in their name
 	}
-	return "onto-" + name
+	return indexPrefix + name
 }
 
 // PhysicalIndexName returns a versioned physical index name for blue-green alias swaps.

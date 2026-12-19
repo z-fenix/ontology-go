@@ -1,0 +1,278 @@
+//go:build integration
+
+package recovery
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/xml"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/acme/ontology/internal/attachment"
+	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/iam"
+	"github.com/acme/ontology/internal/search"
+	"github.com/acme/ontology/internal/secrets"
+)
+
+var iamKey, secretsKey = strings.Repeat("a1", 32), strings.Repeat("b2", 32)
+
+// bucket answers requests for the list of its objects, two at a time.
+func bucket(t *testing.T, sizes map[string]int64) *attachment.S3Client {
+	t.Helper()
+	type content struct {
+		Key  string
+		Size int64
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var res struct {
+			XMLName               xml.Name `xml:"ListBucketResult"`
+			IsTruncated           bool
+			NextContinuationToken string
+			Contents              []content
+		}
+		after := r.URL.Query().Get("continuation-token")
+		for key, size := range sizes {
+			if key > after && strings.HasPrefix(key, r.URL.Query().Get("prefix")) {
+				res.Contents = append(res.Contents, content{key, size})
+			}
+		}
+		slices.SortFunc(res.Contents, func(a, b content) int { return strings.Compare(a.Key, b.Key) })
+		if len(res.Contents) > 2 {
+			res.Contents, res.IsTruncated = res.Contents[:2], true
+			res.NextContinuationToken = res.Contents[1].Key
+		}
+		_ = xml.NewEncoder(w).Encode(res)
+	}))
+	t.Cleanup(srv.Close)
+	return &attachment.S3Client{Endpoint: srv.URL, Bucket: "files", AccessKeyID: "a", SecretAccessKey: "b", PathStyle: true}
+}
+
+func database(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	dsn := os.Getenv("ONTO_TEST_DSN")
+	if dsn == "" {
+		t.Skip("ONTO_TEST_DSN not set")
+	}
+	pool, err := pgxpool.New(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean := func() {
+		for _, sql := range []string{`TRUNCATE edits.attachment, edits.outbox, authz.derived_tuple, oms.tenant_secret, iam.signing_key, indexer.search_state`,
+			`DELETE FROM iam.organization WHERE id = 'recovered'`} {
+			if _, err := pool.Exec(context.Background(), sql); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	clean()
+	t.Cleanup(func() { clean(); pool.Close() })
+	// An organization that is not active has data, too.
+	exec(t, pool, `INSERT INTO iam.organization (id, name, display_name, status) VALUES ('recovered', 'recovered', 'Recovered', 'DISABLED')`)
+	return pool
+}
+
+func exec(t *testing.T, db *pgxpool.Pool, sql string, args ...any) {
+	t.Helper()
+	if _, err := db.Exec(t.Context(), sql, args...); err != nil {
+		t.Fatalf("%v\n%s", err, sql)
+	}
+}
+
+func check(t *testing.T, p *Platform) *Report {
+	t.Helper()
+	r, err := p.Check(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestIntegrationCheckFindsMissingAttachments(t *testing.T) {
+	db := database(t)
+	for _, a := range []struct {
+		org, id, status string
+		size            int
+	}{
+		{"default", "complete", "BOUND", 5}, {"default", "unknown-size", "BOUND", 0}, {"default", "short", "BOUND", 5}, {"default", "gone", "BOUND", 5},
+		{"default", "upload-not-finished", "STAGING", 5}, {"recovered", "gone-too", "BOUND", 5},
+	} {
+		exec(t, db, `INSERT INTO edits.attachment (org_id, attachment_id, ontology, s3_key, filename, size_bytes, status, uploader_id, bound_object_type, bound_object_pk, expires_at)
+VALUES ($1, $2, 'mro', $1 || '/' || $2, 'f', $3, $4, 'alice', 'WorkOrder', 'WO-1', now())`, a.org, a.id, a.size, a.status)
+	}
+	objects := map[string]int64{"default/complete": 5, "default/unknown-size": 7, "default/short": 3, "default/nobody-knows": 1}
+	for prefix, name := range map[string]string{"": "the platform's bucket", "attachments/": "the bucket of a backup"} {
+		t.Run(name, func(t *testing.T) {
+			stored := map[string]int64{"postgres/archive": 1}
+			for key, size := range objects {
+				stored[prefix+key] = size
+			}
+			r := check(t, &Platform{DB: db, Attachments: bucket(t, stored), AttachmentPrefix: prefix})
+			if r.Attachments.Bound != 5 || r.Attachments.Missing != 3 || len(r.Problems) != 1 {
+				t.Fatalf("attachments = %+v, problems = %q", r.Attachments, r.Problems)
+			}
+			all := strings.Join(r.Attachments.Examples, "\n")
+			for _, want := range []string{"short of mro WorkOrder/WO-1 in organization default: 3 bytes instead of 5", "gone of mro", "gone-too of mro WorkOrder/WO-1 in organization recovered: missing"} {
+				if !strings.Contains(all, want) {
+					t.Errorf("no %q in\n%s", want, all)
+				}
+			}
+		})
+	}
+}
+
+func TestIntegrationCheckTriesTheMasterKeys(t *testing.T) {
+	db := database(t)
+	raw, _ := hex.DecodeString(iamKey)
+	box, err := iam.NewSecretBox(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pem, err := box.Encrypt([]byte("private key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(t, db, `INSERT INTO iam.signing_key (kid, alg, status, public_jwk, private_pem_enc) VALUES ('k1', 'RS256', 'ACTIVE', '{}', $1)`, pem)
+	raw, _ = hex.DecodeString(secretsKey)
+	for _, org := range []string{"default", "recovered"} {
+		ciphertext, nonce, err := secrets.Encrypt(raw, []byte("password"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(t, db, `INSERT INTO oms.tenant_secret (id, org_id, name, ciphertext, nonce) VALUES ($1, $1, 'erp', $2, $3)`, org, ciphertext, nonce)
+	}
+
+	if r := check(t, &Platform{DB: db, IAMMasterKey: iamKey, SecretsMasterKey: secretsKey}); len(r.Problems) > 0 {
+		t.Errorf("with the right keys: %q", r.Problems)
+	}
+	r := check(t, &Platform{DB: db, IAMMasterKey: secretsKey, SecretsMasterKey: iamKey})
+	if len(r.Problems) != 2 || !strings.Contains(r.Problems[0], "ONTO_IAM_MASTER_KEY is not") || !strings.Contains(r.Problems[1], "ONTO_SECRETS_MASTER_KEY is not the one that 2 of 2") {
+		t.Errorf("with the keys exchanged: %q", r.Problems)
+	}
+	r = check(t, &Platform{DB: db})
+	if unchecked := strings.Join(r.Unchecked, "\n"); len(r.Problems) > 0 || !strings.Contains(unchecked, "ONTO_IAM_MASTER_KEY") || !strings.Contains(unchecked, "ONTO_SECRETS_MASTER_KEY") {
+		t.Errorf("without keys: %+v", r)
+	}
+}
+
+func TestIntegrationPermissionsThatDoNotMatchTheDatabase(t *testing.T) {
+	url := os.Getenv("ONTO_TEST_FGA_URL")
+	if url == "" {
+		t.Skip("ONTO_TEST_FGA_URL not set")
+	}
+	db, ctx := database(t), t.Context()
+	admin := &authz.Admin{APIURL: url}
+	model, err := os.ReadFile("../../deploy/openfga/model.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The second ontology has a store of its own.
+	var fga *authz.OpenFGA
+	for _, name := range []string{"recovery-shared", "recovery-own"} {
+		store, _, err := admin.EnsureStore(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _, err := admin.EnsureModel(ctx, store.ID, model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fga == nil {
+			fga = authz.NewOpenFGA(url, store.ID, id)
+			continue
+		}
+		fga.StoreOverrides, fga.ModelOverrides = map[string]string{"second": store.ID}, map[string]string{"second": id}
+	}
+	order := func(user, pk string) authz.Tuple {
+		return authz.Tuple{User: "user:" + user, Relation: "assignee", Object: "work_order:" + pk}
+	}
+	var want []authz.Tuple
+	for i := range 250 { // more than one page of OpenFGA, and of the statements
+		want = append(want, order("T-1", "kept-"+string(rune('a'+i%26))+strings.Repeat("x", i/26)))
+	}
+	lost, unconfirmed := order("T-1", "lost"), order("T-1", "unconfirmed")
+	byHand := authz.Tuple{User: "user:alice", Relation: "engineer", Object: "base:SIN"} // not the kind that objects have
+	later := order("T-9", "from-a-later-time")
+	if err := fga.WriteTuples(ctx, append(slices.Clone(want), byHand, later), []authz.Tuple{lost, unconfirmed}); err != nil {
+		t.Fatal(err)
+	}
+	record := func(org, ontology string, confirmed bool, tuples ...authz.Tuple) {
+		for _, tu := range tuples {
+			exec(t, db, `INSERT INTO authz.derived_tuple (org_id, ontology, object_type, object_pk, fga_user, relation, fga_object, confirmed)
+VALUES ($1, $2, 'WorkOrder', $5, $3, $4, $5, $6)`, org, ontology, tu.User, tu.Relation, tu.Object, confirmed)
+		}
+	}
+	record("default", "mro", true, append(want, lost)...)
+	record("default", "mro", false, unconfirmed)
+	record("recovered", "second", true, want[0]) // which is in the other store only
+
+	r := check(t, &Platform{DB: db, FGA: fga})
+	if p := r.Permissions; p.Recorded != 253 || p.Missing != 2 || p.Unrecorded != 1 || len(r.Problems) != 1 ||
+		!slices.Equal(p.UnrecordedExamples, []string{"user:T-9 assignee work_order:from-a-later-time"}) {
+		t.Fatalf("permissions = %+v, problems = %q", p, r.Problems)
+	}
+	done, err := (&Platform{DB: db, FGA: fga}).Rebuild(ctx)
+	if err != nil || done.Permissions != 2 {
+		t.Fatalf("rebuild = %+v, %v", done, err)
+	}
+	var doubtful []string
+	if err := db.QueryRow(ctx, `SELECT array_agg(org_id || ' ' || fga_object ORDER BY org_id, fga_object) FROM authz.derived_tuple WHERE NOT confirmed`).Scan(&doubtful); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(doubtful, []string{"default " + lost.Object, "default " + unconfirmed.Object, "recovered " + want[0].Object}) {
+		t.Errorf("fga-sync will settle %q", doubtful)
+	}
+}
+
+// External systems recognize a change by its number.
+func TestIntegrationRebuildNeverUsesTheNumberOfALostChangeAgain(t *testing.T) {
+	db := database(t)
+	number := func() (n int64) {
+		t.Helper()
+		if err := db.QueryRow(t.Context(), `INSERT INTO edits.outbox (aggregate, aggregate_id, event_type, payload) VALUES ('WorkOrder', 'WO-1', 'ObjectEdited', '{}') RETURNING id`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	restored := number()
+	done, err := (&Platform{DB: db}).Rebuild(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next := number(); next != done.NextChange+1 || next < restored+skippedChanges {
+		t.Errorf("after %d comes %d; rebuild said %d", restored, next, done.NextChange)
+	}
+}
+
+func TestIntegrationRebuildDeletesTheSearchIndexes(t *testing.T) {
+	db := database(t)
+	exec(t, db, `INSERT INTO indexer.search_state (org_id, ontology, object_type) VALUES ('default', 'mro', 'WorkOrder'), ('recovered', 'mro', 'WorkOrder')`)
+	var deleted []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/onto-*/_alias":
+			_, _ = w.Write([]byte(`{"onto-mro-work_order":{"aliases":{}},"onto-mro-aircraft-0123":{"aliases":{"onto-mro-aircraft":{}}}}`))
+		case r.Method == http.MethodDelete:
+			deleted = append(deleted, r.URL.Path)
+		default:
+			t.Errorf("%s %s", r.Method, r.URL)
+		}
+	}))
+	defer srv.Close()
+	done, err := (&Platform{DB: db, Search: &search.Client{URL: srv.URL}}).Rebuild(t.Context())
+	if err != nil || len(done.SearchIndexes) != 2 || !slices.Equal(deleted, []string{"/onto-mro-aircraft-0123", "/onto-mro-work_order"}) {
+		t.Errorf("rebuild = %+v, %v; deleted %q", done, err, deleted)
+	}
+	var left int
+	if err := db.QueryRow(t.Context(), `SELECT count(*) FROM indexer.search_state`).Scan(&left); err != nil || left != 0 {
+		t.Errorf("%d positions are left, %v", left, err)
+	}
+}
