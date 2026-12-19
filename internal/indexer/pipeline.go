@@ -203,7 +203,7 @@ LIMIT $3`
 }
 
 func (ix *Indexer) recordPipelineRunBestEffort(ctx context.Context, rec SyncRunRecord) {
-	if ix == nil || ix.DB == nil {
+	if ix == nil || ix.DB == nil || ctx.Err() != nil {
 		return
 	}
 	if _, err := RecordSyncRun(ctx, ix.DB, rec); err != nil {

@@ -247,3 +247,73 @@ func TestIntegrationSinkSkipsDisabledType(t *testing.T) {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
 }
+
+// Objects carry the time at which the transaction that changed them began. One that takes long, like the run of a
+// pipeline, ends when the index has long been past that time.
+func TestIntegrationSinkFindsTheChangesOfLongTransactions(t *testing.T) {
+	pool := searchPool(t)
+	ont := loadSearchOntology(t)
+	ddl, err := objstore.GenerateDDL(ont)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	for _, s := range append([]string{`DROP TABLE IF EXISTS ` + ont.ObjectTypes["Ticket"].TableName}, ddl...) {
+		if _, err := pool.Exec(ctx, s); err != nil {
+			t.Fatalf("%v\n%s", err, s)
+		}
+	}
+	srv, cluster := recordingOpenSearch()
+	defer srv.Close()
+	store := objstore.New(pool)
+	create := func(tx pgx.Tx, pk string) {
+		t.Helper()
+		if _, err := store.ApplyEdits(ctx, tx, ont, []objstore.Edit{{Op: objstore.OpCreate, Ref: objstore.ObjectRef{Type: "Ticket", PK: pk},
+			Changes: map[string]any{"summary": pk}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	begin := func() pgx.Tx {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		return tx
+	}
+	commit := func(tx pgx.Tx) {
+		t.Helper()
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sink := &Sink{DB: pool, Client: &Client{URL: srv.URL}, BatchSize: 1}
+	index := func(s *Sink, want int) {
+		t.Helper()
+		if res, err := s.SyncObjectType(ctx, ont, "Ticket"); err != nil || res.Indexed != want {
+			t.Fatalf("indexed %d %v, want %d", res.Indexed, err, want)
+		}
+	}
+
+	long := begin() // has not written anything yet, so that nothing tells what it is going to change
+	short := begin()
+	create(short, "T-short")
+	commit(short)
+	index(sink, 1)
+	index(sink, 0) // once is enough, although the long transaction is still open
+	create(long, "T-long")
+	commit(long)
+	index(sink, 1)
+	index(sink, 0)
+	docs := cluster.docs[IndexName("default", "search_it", "Ticket")]
+	if docs["T-long"] == nil || docs["T-short"] == nil {
+		t.Fatalf("indexed %v", docs)
+	}
+
+	// Another replica does not know what has been indexed past the stored position. It indexes that again.
+	if _, err := pool.Exec(ctx, `UPDATE indexer.search_state SET cursor_ts = NULL, cursor_pk = NULL`); err != nil {
+		t.Fatal(err)
+	}
+	index(&Sink{DB: pool, Client: &Client{URL: srv.URL}}, 2)
+}

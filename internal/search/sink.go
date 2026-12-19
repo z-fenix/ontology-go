@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/lease"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
@@ -30,6 +33,10 @@ type Sink struct {
 	Embedder    Embedder
 	Attachments AttachmentTextReader
 	BatchSize   int
+
+	// indexed are, by type, the objects past the stored cursor that are in the index already, with the time of their
+	// last change. See settled.
+	indexed map[string]map[string]time.Time
 }
 
 func (s *Sink) batch() int {
@@ -78,7 +85,18 @@ func (s *Sink) loadCursor(ctx context.Context, ont, typ string) (searchCursor, e
 	return c, err
 }
 
-func (s *Sink) saveCursor(ctx context.Context, ont, typ string, c searchCursor, runErr error) error {
+// settled returns the time before which no change is still to come. Objects carry the time at which the transaction
+// that changed them began, and become visible when it ends, which can be an hour later for a pipeline. The stored
+// cursor stays before that time, or such changes would be passed over. (PostgreSQL shows a login only the transactions
+// of its own; the services share one.)
+func (s *Sink) settled(ctx context.Context) (t time.Time, err error) {
+	err = s.DB.QueryRow(ctx, `
+SELECT LEAST(now() - interval '1 second', min(xact_start)) FROM pg_stat_activity
+WHERE datname = current_database() AND backend_type = 'client backend' AND pid <> pg_backend_pid()`).Scan(&t)
+	return t, err
+}
+
+func saveCursor(ctx context.Context, tx pgx.Tx, ont, typ string, c searchCursor, runErr error) error {
 	var msg *string
 	if runErr != nil {
 		m := runErr.Error()
@@ -89,7 +107,7 @@ func (s *Sink) saveCursor(ctx context.Context, ont, typ string, c searchCursor, 
 		h := c.mappingHash
 		hash = &h
 	}
-	_, err := s.DB.Exec(ctx, `
+	_, err := tx.Exec(ctx, `
 INSERT INTO indexer.search_state (org_id, ontology, object_type, cursor_ts, cursor_pk, mapping_hash, last_run_at, last_error)
 VALUES ($1, $2, $3, $4, $5, $6, now(), $7)
 ON CONFLICT (org_id, ontology, object_type) DO UPDATE SET
@@ -121,7 +139,8 @@ func indexableColumns(ot *spec.ObjectType) (cols []string, vectors []*spec.Prope
 }
 
 // SyncObjectType indexes every obj.<table> row of typ changed since the last sync, automatically
-// evolving mappings (in-place when additive, blue-green physical index + alias swap when breaking).
+// evolving mappings (in-place when additive, blue-green physical index + alias swap when breaking). While it writes to
+// OpenSearch a transaction is open that keeps another replica from taking over, see lease.Guard.
 func (s *Sink) SyncObjectType(ctx context.Context, ont *spec.CompiledOntology, typ string) (res SyncResult, err error) {
 	res = SyncResult{ObjectType: typ}
 	ot := ont.ObjectTypes[typ]
@@ -145,6 +164,16 @@ func (s *Sink) SyncObjectType(ctx context.Context, ont *spec.CompiledOntology, t
 	cur, err := s.loadCursor(ctx, ont.APIName, typ)
 	if err != nil {
 		return res, err
+	}
+
+	settled, err := s.settled(ctx)
+	if err != nil {
+		return res, err
+	}
+	key := tenant.OrgFrom(ctx) + "/" + ont.APIName + "/" + typ
+	indexed := s.indexed[key]
+	if cur.mappingHash != wantHash {
+		indexed = nil // every object is indexed again
 	}
 
 	targetIndex := alias
@@ -174,11 +203,16 @@ func (s *Sink) SyncObjectType(ctx context.Context, ont *spec.CompiledOntology, t
 				return res, fmt.Errorf("inspect alias %s: %w", alias, err)
 			}
 			targetIndex = PhysicalIndexName(alias, wantHash)
-			if err := s.Client.DeleteIndex(ctx, targetIndex); err != nil {
-				return res, fmt.Errorf("reset staging index %s: %w", targetIndex, err)
-			}
-			if err := s.Client.EnsureIndex(ctx, targetIndex, settings, mappings); err != nil {
-				return res, fmt.Errorf("create staging index %s: %w", targetIndex, err)
+			if err := lease.InTx(ctx, s.DB, func(pgx.Tx) error {
+				if err := s.Client.DeleteIndex(ctx, targetIndex); err != nil {
+					return fmt.Errorf("reset staging index %s: %w", targetIndex, err)
+				}
+				if err := s.Client.EnsureIndex(ctx, targetIndex, settings, mappings); err != nil {
+					return fmt.Errorf("create staging index %s: %w", targetIndex, err)
+				}
+				return nil
+			}); err != nil {
+				return res, err
 			}
 			cur = searchCursor{mappingHash: wantHash}
 			needSwap = true
@@ -187,6 +221,7 @@ func (s *Sink) SyncObjectType(ctx context.Context, ont *spec.CompiledOntology, t
 	}
 
 	cols, vectors := indexableColumns(ot)
+	stored, unsettled := cur, map[string]time.Time{} // what the next run starts from, see settled
 	for {
 		rows, next, rerr := s.readBatch(ctx, ot, cols, cur, s.batch())
 		if rerr != nil {
@@ -196,29 +231,30 @@ func (s *Sink) SyncObjectType(ctx context.Context, ont *spec.CompiledOntology, t
 		if len(rows) == 0 {
 			break
 		}
-		next.mappingHash = wantHash
+		read, upTo, late := len(rows), stored, map[string]time.Time{}
+		for _, r := range rows {
+			if r.ts.Before(settled) {
+				upTo = searchCursor{ts: &r.ts, pk: r.pk, mappingHash: wantHash}
+			} else {
+				late[r.pk] = r.ts
+			}
+		}
+		rows = slices.DeleteFunc(rows, func(r objRow) bool { return indexed[r.pk].Equal(r.ts) })
 		ops, ierr := s.buildOps(ctx, ont.APIName, ot, targetIndex, vectors, rows, needSwap)
 		if ierr != nil {
 			err = ierr
 			break
 		}
-		if len(ops) > 0 {
-			results, berr := s.Client.Bulk(ctx, ops)
-			if berr != nil {
-				err = berr
-				break
+		if err = lease.InTx(ctx, s.DB, func(tx pgx.Tx) error {
+			if err := s.bulk(ctx, ops); err != nil || needSwap {
+				return err
 			}
-			var failed []string
-			for _, r := range results {
-				if r.Error != "" && r.Status != 404 {
-					failed = append(failed, fmt.Sprintf("%s(status=%d): %s", r.ID, r.Status, r.Error))
-				}
-			}
-			if len(failed) > 0 {
-				err = fmt.Errorf("opensearch bulk failed for %d doc(s) (first: %s)", len(failed), failed[0])
-				break
-			}
+			return saveCursor(ctx, tx, ont.APIName, typ, upTo, nil)
+		}); err != nil {
+			break
 		}
+		stored = upTo
+		maps.Copy(unsettled, late)
 		for _, r := range rows {
 			if r.deleted {
 				if !needSwap {
@@ -229,30 +265,57 @@ func (s *Sink) SyncObjectType(ctx context.Context, ont *spec.CompiledOntology, t
 			}
 		}
 		cur = next
-		if !needSwap {
-			if serr := s.saveCursor(ctx, ont.APIName, typ, cur, nil); serr != nil {
-				err = serr
-				break
-			}
-		}
-		if len(rows) < s.batch() {
+		if read < s.batch() {
 			break
 		}
 	}
-	if err == nil && needSwap {
-		if serr := s.Client.SwapAlias(ctx, alias, targetIndex, oldTargets, isBare); serr != nil {
-			err = fmt.Errorf("swap alias %s -> %s: %w", alias, targetIndex, serr)
-		} else {
-			err = s.saveCursor(ctx, ont.APIName, typ, cur, nil)
+	if err == nil && (needSwap || stored.ts == nil) {
+		err = lease.InTx(ctx, s.DB, func(tx pgx.Tx) error {
+			if needSwap {
+				if err := s.Client.SwapAlias(ctx, alias, targetIndex, oldTargets, isBare); err != nil {
+					return fmt.Errorf("swap alias %s -> %s: %w", alias, targetIndex, err)
+				}
+			}
+			// Also if the table was empty: the mapping_hash tells that the index matches wantHash.
+			return saveCursor(ctx, tx, ont.APIName, typ, stored, nil)
+		})
+	}
+	if err != nil && needSwap {
+		return res, err // the index in use is as it was
+	}
+	if s.indexed == nil {
+		s.indexed = map[string]map[string]time.Time{}
+	}
+	if err != nil {
+		for pk, ts := range indexed {
+			if _, again := unsettled[pk]; !again {
+				unsettled[pk] = ts
+			}
 		}
-	} else if err == nil && cur.ts == nil {
-		// Table was empty, still persist mapping_hash so we know the index matches wantHash.
-		err = s.saveCursor(ctx, ont.APIName, typ, cur, nil)
+		_ = lease.InTx(ctx, s.DB, func(tx pgx.Tx) error { return saveCursor(ctx, tx, ont.APIName, typ, stored, err) })
 	}
-	if err != nil && !needSwap {
-		_ = s.saveCursor(ctx, ont.APIName, typ, cur, err)
-	}
+	s.indexed[key] = unsettled
 	return res, err
+}
+
+func (s *Sink) bulk(ctx context.Context, ops []BulkOp) error {
+	if len(ops) == 0 {
+		return nil
+	}
+	results, err := s.Client.Bulk(ctx, ops)
+	if err != nil {
+		return err
+	}
+	var failed []string
+	for _, r := range results {
+		if r.Error != "" && r.Status != 404 {
+			failed = append(failed, fmt.Sprintf("%s(status=%d): %s", r.ID, r.Status, r.Error))
+		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("opensearch bulk failed for %d doc(s) (first: %s)", len(failed), failed[0])
+	}
+	return nil
 }
 
 // SyncAll runs SyncObjectType for every object type that has search.enabled: true.
