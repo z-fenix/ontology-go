@@ -5,10 +5,13 @@ package authz
 import (
 	"context"
 	"os"
+	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -211,5 +214,194 @@ func TestIntegrationFGASyncServesEveryOrganization(t *testing.T) {
 	want = ObjectName(ctx, "work_order", "WO-1") + "=user:T-1 " + ObjectName(inA, "work_order", "WO-1") + "=user:T-3 " + ObjectName(inA, "work_order", "WO-2") + "=user:T-4"
 	if got := assigned(); got != want {
 		t.Errorf("after a change that was committed late: %s, want %s", got, want)
+	}
+}
+
+// stoppingFGA stops the replica that writes to it, as if its process had been killed, right after OpenFGA has
+// applied the change.
+type stoppingFGA struct {
+	*memFGA
+	stop func()
+}
+
+func (f *stoppingFGA) WriteTuples(ctx context.Context, w, d []Tuple) error {
+	if err := f.memFGA.WriteTuples(ctx, w, d); err != nil || f.stop == nil {
+		return err
+	}
+	f.stop()
+	runtime.Goexit()
+	return nil
+}
+
+type syncFixture struct {
+	ont   *spec.CompiledOntology
+	pool  *pgxpool.Pool
+	store *objstore.Store
+}
+
+func newSyncFixture(t *testing.T) *syncFixture {
+	t.Helper()
+	dsn := os.Getenv("ONTO_TEST_DSN")
+	if dsn == "" {
+		t.Skip("ONTO_TEST_DSN not set")
+	}
+	pool, err := pgxpool.New(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	files, ld := spec.LoadFS(os.DirFS("../../examples/ontology"), "examples/ontology")
+	ont, cd := spec.Compile(files)
+	if d := append(ld, cd...); d.HasErrors(false) {
+		t.Fatal(d.Codes())
+	}
+	ddl, _ := objstore.GenerateDDL(ont)
+	for _, s := range append([]string{`DROP SCHEMA IF EXISTS obj CASCADE`, `DELETE FROM authz.derived_tuple`, `DELETE FROM authz.sync_cursor`,
+		`TRUNCATE edits.side_effect_run, edits.outbox, edits.object_edit, edits.action_run, ops.work_lease`}, ddl...) {
+		if _, err := pool.Exec(t.Context(), s); err != nil {
+			t.Fatalf("%v\n%s", err, s)
+		}
+	}
+	return &syncFixture{ont: ont, pool: pool, store: objstore.New(pool)}
+}
+
+// change edits a work order and announces it, as an action does.
+func (f *syncFixture) change(t *testing.T, op objstore.EditOp, pk string, changes map[string]any) {
+	t.Helper()
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, f.pool, func(tx pgx.Tx) error {
+		if _, err := f.store.ApplyEdits(ctx, tx, f.ont, []objstore.Edit{{Op: op, Ref: objstore.ObjectRef{Type: "WorkOrder", PK: pk}, Changes: changes}}); err != nil {
+			return err
+		}
+		return objstore.EmitObjectEdited(ctx, tx, "WorkOrder", pk, objstore.ObjectEditedPayload{Ontology: f.ont.APIName, Source: objstore.OutboxSourceAction, Op: op})
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assignees(fga *memFGA) []string {
+	var out []string
+	for _, tu := range fga.list() {
+		if tu.Relation == "assignee" {
+			out = append(out, tu.User+" "+tu.Object)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// A replica is killed after OpenFGA has its change and before that is recorded. Then the object changes again: the
+// next replica has to take back what the first one granted, and to grant again what it took.
+func TestIntegrationInterruptedTupleChangesAreSettled(t *testing.T) {
+	for _, next := range []struct {
+		name, technician string
+		want             []string
+	}{
+		{"to somebody else", "T-3", []string{"user:T-3 work_order:WO-1"}},
+		{"back to the first", "T-1", []string{"user:T-1 work_order:WO-1"}},
+	} {
+		t.Run(next.name, func(t *testing.T) {
+			f := newSyncFixture(t)
+			fga := &stoppingFGA{memFGA: &memFGA{tuples: map[Tuple]bool{}}}
+			s := &FGASync{DB: f.pool, Store: f.store, Writer: fga}
+			f.change(t, objstore.OpCreate, "WO-1", map[string]any{"summary": "s", "status": "OPEN", "tailNumber": "B-1", "technicianId": "T-1"})
+			if _, err := s.ProcessOutbox(t.Context(), f.ont, "fga:mro", 0); err != nil {
+				t.Fatal(err)
+			}
+
+			f.change(t, objstore.OpModify, "WO-1", map[string]any{"technicianId": "T-2"})
+			ctx, kill := context.WithCancel(t.Context())
+			fga.stop = kill
+			var killed sync.WaitGroup
+			killed.Go(func() { _, _ = s.ProcessOutbox(ctx, f.ont, "fga:mro", 0) })
+			killed.Wait()
+			if got := assignees(fga.memFGA); !slices.Equal(got, []string{"user:T-2 work_order:WO-1"}) {
+				t.Fatalf("the killed replica left %v", got)
+			}
+
+			fga.stop = nil
+			f.change(t, objstore.OpModify, "WO-1", map[string]any{"technicianId": next.technician})
+			ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+			defer stop()
+			go (&FGASync{DB: f.pool, Store: f.store, Writer: fga}).Run(ctx, 20*time.Millisecond, time.Hour,
+				func(context.Context) (*spec.CompiledOntology, error) { return f.ont, nil })
+			for !slices.Equal(assignees(fga.memFGA), next.want) {
+				if ctx.Err() != nil {
+					t.Fatalf("tuples = %v, want %v", assignees(fga.memFGA), next.want)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			var open int
+			for open = -1; open != 0 && ctx.Err() == nil; time.Sleep(20 * time.Millisecond) {
+				if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM authz.derived_tuple WHERE NOT confirmed`).Scan(&open); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if open != 0 {
+				t.Errorf("%d tuples are still in doubt", open)
+			}
+		})
+	}
+}
+
+// A replica that takes over goes on where the last one stopped instead of comparing every object first.
+func TestIntegrationTakingOverDoesNotCompareEverythingAgain(t *testing.T) {
+	f := newSyncFixture(t)
+	fga := &memFGA{tuples: map[Tuple]bool{}}
+	f.change(t, objstore.OpCreate, "WO-1", map[string]any{"summary": "s", "status": "OPEN", "tailNumber": "B-1", "technicianId": "T-1"})
+	until := func(done func() bool) {
+		t.Helper()
+		ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+		defer stop()
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			(&FGASync{DB: f.pool, Store: f.store, Writer: fga}).Run(ctx, 20*time.Millisecond, time.Hour,
+				func(context.Context) (*spec.CompiledOntology, error) { return f.ont, nil })
+		}()
+		for !done() {
+			if ctx.Err() != nil {
+				t.Fatalf("tuples = %v", fga.list())
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		stop()
+		<-finished
+	}
+	until(func() bool {
+		var recorded bool
+		_ = f.pool.QueryRow(t.Context(), `SELECT last_full_at IS NOT NULL AND last_id > 0 FROM authz.sync_cursor WHERE name = 'fga:mro'`).Scan(&recorded)
+		return recorded
+	})
+
+	// Only a full comparison would find this one: nothing announces it.
+	if _, err := f.pool.Exec(t.Context(), `UPDATE `+f.ont.ObjectTypes["WorkOrder"].TableName+` SET technician_id = 'T-9' WHERE "_pk" = 'WO-1'`); err != nil {
+		t.Fatal(err)
+	}
+	f.change(t, objstore.OpCreate, "WO-2", map[string]any{"summary": "s", "status": "OPEN", "tailNumber": "B-1", "technicianId": "T-2"})
+	until(func() bool { return slices.Contains(assignees(fga), "user:T-2 work_order:WO-2") })
+	if got := assignees(fga); !slices.Contains(got, "user:T-1 work_order:WO-1") {
+		t.Errorf("everything was compared again: %v", got)
+	}
+}
+
+// The object's name in OpenFGA changes with the type's fgaType, while user and relation stay.
+func TestIntegrationChangedObjectNamesReplaceTheTuples(t *testing.T) {
+	f := newSyncFixture(t)
+	fga := &memFGA{tuples: map[Tuple]bool{}}
+	s := &FGASync{DB: f.pool, Store: f.store, Writer: fga}
+	f.change(t, objstore.OpCreate, "WO-1", map[string]any{"summary": "s", "status": "OPEN", "tailNumber": "B-1", "technicianId": "T-1"})
+	if _, _, err := s.FullSync(t.Context(), f.ont, "WorkOrder", 0); err != nil {
+		t.Fatal(err)
+	}
+	f.ont.ObjectTypes["WorkOrder"].Authz.FGAType = "job"
+	if w, d, err := s.FullSync(t.Context(), f.ont, "WorkOrder", 0); err != nil || w != 2 || d != 2 {
+		t.Fatalf("renamed = %d/%d %v", w, d, err)
+	}
+	if got := assignees(fga); !slices.Equal(got, []string{"user:T-1 job:WO-1"}) {
+		t.Errorf("tuples = %v", got)
+	}
+	if w, d, err := s.FullSync(t.Context(), f.ont, "WorkOrder", 0); err != nil || w+d != 0 {
+		t.Errorf("again = %d/%d %v", w, d, err)
 	}
 }
