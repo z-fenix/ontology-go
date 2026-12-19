@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -217,7 +218,7 @@ func TestEveryCodeHasARule(t *testing.T) {
 		}
 		known[r.Code] = true
 	}
-	re := regexp.MustCompile(`"((?:G|VT|OT|LT|AT|WH|MG)\d{3})"`)
+	re := regexp.MustCompile(`"([A-Z]{1,3}\d{3})"`)
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
@@ -234,6 +235,24 @@ func TestEveryCodeHasARule(t *testing.T) {
 			if !known[m[1]] {
 				t.Errorf("%s uses %s, which has no entry in DiagRules", e.Name(), m[1])
 			}
+		}
+	}
+}
+
+// TestReadmeListsEveryRule keeps the rule table of the README in sync with DiagRules.
+func TestReadmeListsEveryRule(t *testing.T) {
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range DiagRules {
+		level := "错误"
+		if r.Severity == SevWarning {
+			level = "警告"
+		}
+		row := fmt.Sprintf("| %s | %s | %s：%s |\n", r.Code, level, r.Title, r.Description)
+		if !strings.Contains(string(readme), row) {
+			t.Errorf("README.md lacks the row\n%s", row)
 		}
 	}
 }

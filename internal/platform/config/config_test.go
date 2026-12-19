@@ -1,8 +1,10 @@
 package config
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -159,6 +161,35 @@ func TestParseErrors(t *testing.T) {
 	} {
 		if _, err := Parse([]byte(doc), "oms"); err == nil {
 			t.Errorf("%q must fail", doc)
+		}
+	}
+}
+
+// TestServiceVariablesAreKnown keeps Known in sync with the services: a valid key must not be reported as misspelt.
+func TestServiceVariablesAreKnown(t *testing.T) {
+	variable := regexp.MustCompile(`"(ONTO_[A-Z0-9_]*[A-Z0-9])"`)
+	tools := regexp.MustCompile(`/cmd/(ontoctl|onto-agent|seed)$`) // command lines read no configuration file
+	for _, dir := range []string{"../../../cmd", "../../../internal", "../../../pkg"} {
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() && tools.MatchString(filepath.ToSlash(path)) {
+				return filepath.SkipDir
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			src, err := os.ReadFile(path)
+			for _, m := range variable.FindAllStringSubmatch(string(src), -1) {
+				if !isKnown(m[1]) && !strings.HasPrefix(m[1], "ONTO_CLI_") {
+					t.Errorf("%s reads %s, which is not in Known", path, m[1])
+				}
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
 	}
 }

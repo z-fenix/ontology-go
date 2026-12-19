@@ -109,11 +109,11 @@ ready() {
 
 start_api oms "$oms_port" "$state/bin/oms"
 cp -R examples/ontology/. "$local_ontology/"
-bash "$skill/local-webhook.sh" "$local_ontology" "$MRO_MOCK_PORT" > "$local_ontology/webhooks.tmp"
+bash "$root/deploy/dev/local-webhooks.sh" "$local_ontology" "http://localhost:$MRO_MOCK_PORT" > "$local_ontology/webhooks.tmp"
 mv -- "$local_ontology/webhooks.tmp" "$local_ontology/webhooks.yaml"
-"${local_env[@]}" "$state/bin/ontoctl" publish "$local_ontology" --oms "$oms_url" \
+"${local_env[@]}" ONTO_ACTOR_GROUPS=sys_admin "$state/bin/ontoctl" publish "$local_ontology" --oms "$oms_url" \
   --git-commit "$(git rev-parse HEAD)" --actor dev@local
-"${compose[@]}" exec -T postgres psql -v ON_ERROR_STOP=1 -U onto -d ontology < "$skill/demo.sql"
+cat examples/ontology/seed.sql "$skill/demo.sql" | "${compose[@]}" exec -T postgres psql -q -v ON_ERROR_STOP=1 -U onto -d ontology
 "${local_env[@]}" "ONTO_OMS_URL=$oms_url" "ONTO_SOURCE_MRO_DB_DSN=$dsn" "$state/bin/indexer" --once
 
 start_api query-service "$query_port" "ONTO_OMS_URL=$oms_url" ONTO_AUTHZ_ALLOW_ALL=true "$state/bin/query-service"

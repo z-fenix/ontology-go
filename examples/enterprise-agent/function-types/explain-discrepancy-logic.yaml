@@ -1,0 +1,95 @@
+functionType:
+  apiName: explainDiscrepancyLogic
+  kind: llm
+  displayName: AI 差异成因研判 (AIP Logic)
+  description: 基于单条财务核对明细及所属任务，只读推断差异成因并起草处置说明；结论仅供审核人参考，不改变差额与审核状态。
+  i18n:
+    zh-CN:
+      displayName: AI 差异成因研判 (AIP Logic)
+      description: 基于单条财务核对明细及所属任务，只读推断差异成因并起草处置说明；结论仅供审核人参考，不改变差额与审核状态。
+    en-US:
+      displayName: AI Discrepancy Explanation (AIP Logic)
+      description: Read-only inference of the likely cause of a reconciliation discrepancy with a draft disposition note for the human reviewer.
+  parameters:
+    item:
+      type: objectRef<ReconciliationItem>
+      required: true
+      displayName: 核对明细
+      i18n:
+        zh-CN: { displayName: 核对明细 }
+        en-US: { displayName: Reconciliation Item }
+  output:
+    type: struct
+    fields:
+      likelyCause:
+        type: string
+        required: true
+      needsSourceFile:
+        type: boolean
+        required: true
+      suggestedNote:
+        type: string
+        required: true
+      confidence:
+        type: double
+        required: true
+  llm:
+    model:
+      # L3 data stays inside: point ONTO_OPENAI_BASE_URL at the approved intranet cluster (ModelBinding MB-INTRANET-V1).
+      provider: openai
+      name: qwen2.5-72b-instruct-intranet-2026q4
+      temperature: 0.1
+      maxTokens: 512
+    promptVersion: ea-discrepancy-v1
+    prompt:
+      system: 你是企业财务核对助手。只依据给出的明细与工具查到的对象作答，不得编造来源，不得建议把差额清零。严格返回符合输出结构的 JSON。
+      template: "研判核对明细 {{item}}（车间={{item.workshop}}，批号={{item.batchNo}}，差额={{item.diffQty}}，结论={{item.conclusion}}，原因={{item.reasonDetail}}）。先查看明细与所属任务，再给出最可能的成因、是否需要补交源文件，以及供审核人修改的处置说明草稿。"
+      contextMaxHops: 1
+      contextMaxTokens: 2048
+    allowedTools:
+      - objects_get
+      - objects_links
+      - objects_search
+    maxRetries: 2
+    replayFixtures:
+      - match:
+          item: REC-P001
+        toolCalls:
+          - tool: objects_get
+            input: { objectType: ReconciliationItem, pk: REC-P001 }
+          - tool: objects_links
+            input: { objectType: ReconciliationItem, pk: REC-P001, link: task }
+        output:
+          likelyCause: "一车间批号 P001 入库 1000 kg、耗用产出 980 kg，差额 +20 kg 超出零容差，疑为耗用产出少记或损耗未登记。"
+          needsSourceFile: false
+          suggestedNote: "已核对两侧源行，差额 +20 kg 属实；请一车间补充损耗登记，原差额保留。"
+          confidence: 0.9
+        inputTokens: 410
+        outputTokens: 126
+      - match:
+          item: REC-P005
+        toolCalls:
+          - tool: objects_get
+            input: { objectType: ReconciliationItem, pk: REC-P005 }
+          - tool: objects_links
+            input: { objectType: ReconciliationItem, pk: REC-P005, link: task }
+        output:
+          likelyCause: "三车间耗用文件未上传，范围不齐，现有资料无法判断批号 P005 是否漏填。"
+          needsSourceFile: true
+          suggestedNote: "退回补资料：请三车间补交 2026-11 耗用产出表后重新核对。"
+          confidence: 0.95
+        inputTokens: 396
+        outputTokens: 102
+      - output:
+          likelyCause: "现有明细不足以判断成因，请人工核对两侧源行。"
+          needsSourceFile: false
+          suggestedNote: "待人工核对源行后填写处置说明。"
+          confidence: 0.5
+        toolCalls:
+          - tool: objects_get
+            input: { objectType: ReconciliationItem }
+        inputTokens: 300
+        outputTokens: 64
+  ai:
+    exposeToAgents: true
+    agentHint: "Read-only structured explanation of one reconciliation discrepancy; never confirms or changes the item."

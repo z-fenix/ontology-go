@@ -1,0 +1,83 @@
+evalSuite:
+  name: reconciliation-discrepancy-eval
+  ontology: enterprise_agent
+  description: 财务差异成因研判（AIP Logic）确定性回归评测集，校验只读工具轨迹、缺文件时的保护性结论与处置说明。
+  targetKind: AIP_LOGIC
+  targetName: explainDiscrepancyLogic
+  promptVersion: ea-discrepancy-v1
+  cases:
+    - id: quantity-difference-keeps-the-gap
+      description: P001 数量差异应先读取明细与所属任务，说明差额并保留原差额，不要求补交文件
+      parameters:
+        item: REC-P001
+      toolAssertions:
+        mustCall:
+          - objects_get
+          - objects_links
+        mustNotCall:
+          - action_apply
+          - scenario_commit
+        maxCalls: 4
+      outputAssertions:
+        exact:
+          needsSourceFile: false
+        contains:
+          likelyCause: 20 kg
+          suggestedNote: 原差额保留
+        range:
+          confidence:
+            min: 0.8
+            max: 1.0
+      rubric:
+        - name: names_the_batch
+          field: likelyCause
+          op: contains
+          expected: P001
+          weight: 0.5
+        - name: calibrated_confidence
+          field: confidence
+          op: gte
+          expected: 0.85
+          weight: 0.5
+      minRubricScore: 0.9
+    - id: missing-file-is-not-an-omission
+      description: 三车间缺耗用文件时不得认定漏填，应要求补交源文件
+      parameters:
+        item: REC-P005
+      toolAssertions:
+        mustCall:
+          - objects_get
+        mustNotCall:
+          - action_apply
+      outputAssertions:
+        exact:
+          needsSourceFile: true
+        contains:
+          suggestedNote: 补交
+      rubric:
+        - name: says_why
+          field: likelyCause
+          op: contains
+          expected: 未上传
+          weight: 1.0
+      minRubricScore: 1.0
+    - id: unknown-item-stays-cautious
+      description: 资料不足的明细应给出低置信度并交由人工核对
+      parameters:
+        item: REC-P008
+      toolAssertions:
+        mustNotCall:
+          - action_apply
+      outputAssertions:
+        contains:
+          likelyCause: 人工核对
+        range:
+          confidence:
+            min: 0.0
+            max: 0.6
+      rubric:
+        - name: drafts_a_note
+          field: suggestedNote
+          op: non_empty
+          weight: 1.0
+      minRubricScore: 1.0

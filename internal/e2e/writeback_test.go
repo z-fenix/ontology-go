@@ -135,13 +135,20 @@ type env struct {
 
 func temporalClient(t *testing.T) client.Client {
 	t.Helper()
+	hp := temporalAddress(t)
+	c, err := client.Dial(client.Options{HostPort: hp, ContextPropagators: workflow.ContextPropagators()})
+	if err != nil {
+		t.Fatalf("dial temporal %s: %v", hp, err)
+	}
+	t.Cleanup(c.Close)
+	return c
+}
+
+// temporalAddress returns the host:port of the Temporal server to use.
+func temporalAddress(t *testing.T) string {
+	t.Helper()
 	if hp := os.Getenv("ONTO_TEST_TEMPORAL"); hp != "" {
-		c, err := client.Dial(client.Options{HostPort: hp, ContextPropagators: workflow.ContextPropagators()})
-		if err != nil {
-			t.Fatalf("dial temporal %s: %v", hp, err)
-		}
-		t.Cleanup(c.Close)
-		return c
+		return hp
 	}
 	// Left unset, the SDK downloads the CLI into os.TempDir(), which on CI is per-job and so
 	// can never be reused. TEMPORAL_CLI_DIR points the download at a stable, cacheable path;
@@ -153,7 +160,6 @@ func temporalClient(t *testing.T) client.Client {
 		}
 	}
 	srv, err := testsuite.StartDevServer(context.Background(), testsuite.DevServerOptions{
-		ClientOptions:  &client.Options{ContextPropagators: workflow.ContextPropagators()},
 		ExistingPath:   os.Getenv("TEMPORAL_CLI_PATH"),
 		CachedDownload: testsuite.CachedDownload{DestDir: destDir},
 		LogLevel:       "warn",
@@ -162,7 +168,7 @@ func temporalClient(t *testing.T) client.Client {
 		t.Fatalf("start Temporal dev server: %v", err)
 	}
 	t.Cleanup(func() { _ = srv.Stop() })
-	return srv.Client()
+	return srv.FrontendHostPort()
 }
 
 func setup(t *testing.T) *env {

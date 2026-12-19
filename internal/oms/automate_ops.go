@@ -102,9 +102,10 @@ func (h *Handler) dryRunAutomation(w http.ResponseWriter, r *http.Request) {
 	}
 
 	started := time.Now()
-	series := automate.SeriesReader{HTTP: &http.Client{Timeout: 8 * time.Second}}
-	if tenant.OrgFrom(r.Context()) != tenant.DefaultOrgID { // reads what its automations read
-		series.Egress, series.Secrets = h.egress, h.secrets
+	// It reads what the automation reads: the same addresses, credentials and egress policy.
+	series := automate.SeriesReader{HTTP: h.egress.Client(8 * time.Second), Egress: h.egress}
+	if h.secrets != nil {
+		series.Secrets = h.secrets
 	}
 	res, err := automate.DryRunObjects(r.Context(), ont, at, candidates, series)
 	if err != nil {

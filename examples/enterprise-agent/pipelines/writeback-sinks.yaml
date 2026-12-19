@@ -1,0 +1,26 @@
+writebackSinks:
+  - apiName: knowledgePortalSync
+    displayName: 已审批知识同步至企业知识门户
+    description: 知识条目经独立审批发布、修订或下线后，幂等写入外部知识门户的条目表；财务核对结果只交付文件，不写回业务系统
+    i18n:
+      zh-CN:
+        displayName: 已审批知识同步至企业知识门户
+        description: 知识条目经独立审批发布、修订或下线后，幂等写入外部知识门户的条目表；财务核对结果只交付文件，不写回业务系统
+      en-US:
+        displayName: Approved Knowledge Portal Sync
+        description: Idempotently write knowledge entries to the external portal after they are approved, revised or retired; reconciliation results are delivered as files only
+    enabled: true
+    objectType: KnowledgeEntry
+    connector: workbench_db
+    targetTable: public.knowledge_portal_entries
+    operations: [CREATE, MODIFY]
+    columnMapping:
+      entryId: entry_id
+      standardQuestion: question
+      entityCode: entity_code
+      approvedZh: answer_zh
+      approvedEn: answer_en
+      status: status
+      versionNumber: version_number
+      effectiveTo: effective_to
+    batchSize: 100

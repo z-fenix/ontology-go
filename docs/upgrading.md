@@ -6,6 +6,7 @@
 
 | 迁移 | 内容 | 注意 |
 | :--- | :--- | :--- |
+| `000011`（新） | 把“哪些属性被人工改过”的列表转换为带时间的记录 | 只影响 2026-12-16 之前建的库：旧写法在有对象表时必然失败，库停在版本 11 并标为 dirty。已修正；停在这里的库先执行 `UPDATE schema_migrations SET version = 10, dirty = false`，再重新迁移。这类库的对象表还是不带本体前缀的旧表名（`obj.aircraft`），发布当前版本的本体会被 PUB003 拒绝；演示库请重建 |
 | `000034` | 外部登录状态入库 | 正在进行的外部登录需要重新开始 |
 | `000035` | 管道历史来源、隔离行索引 | 会全表检查 `obj_history.object_snapshot` |
 | `000036` | 触发器状态、边属性编辑标记 | 动作改过的链接，其现有边属性值记为“已编辑”，不会被数据源覆盖 |
@@ -29,6 +30,7 @@
 - **反向代理**：在 `ONTO_IAM_TRUSTED_PROXIES`（Helm 为 `security.trustedProxies`）填写代理网段，否则审计日志记录的是代理地址。
 - **虚拟表与时序**：query-service 需要 `ONTO_SOURCE_<连接器>_DSN`；使用 `dsnRef` 时，主机要在出站白名单里。否则返回 503 `VIRTUAL_CONNECTOR_UNAVAILABLE`。PostgreSQL 时序源需要 14 以上版本。
 - **时序触发器**：数据源主机要在 automate-service 的 `ONTO_WEBHOOK_ALLOWED_HOSTS` 或出站白名单里。
+- （新）**自动化试运行**：默认组织试运行时序自动化时，也带连接器凭据并受出站白名单限制。OMS 要配置与 automate-service 相同的 `ONTO_SOURCE_<连接器>_URL`、`ONTO_WEBHOOK_ALLOWED_HOSTS` 和 `authSecretRef` 引用的变量，否则试运行会提示主机不在白名单。
 - **向量服务**：query-service 和 agent-service 都要配置 `ONTO_EMBEDDING_URL`。
 - **多组织**：automate-service 和（新）indexer 的 `ONTO_OMS_TOKEN` 需要平台管理员身份，才能处理非默认组织。
 - （新）**非默认组织的外部系统地址**：虚拟表、时序（含时序触发器）与回写不再使用 `ONTO_SOURCE_<连接器>_DSN`、`ONTO_SOURCE_<连接器>_URL`、`env://` 和外部 Vault。升级前，每个用到它们的非默认组织要：
@@ -100,3 +102,8 @@
 **本体**
 
 - `runtime: go` 的函数在发布时被拒绝。此前它能发布，但执行时总是返回 501。
+
+**示例与开发环境**
+
+- （新）`examples/supply-chain/seed.sql` 和 `examples/enterprise-agent/seed.sql` 改为填充源表，不再直接写对象表。要在 `erp_db`、`workbench_db` 指向的数据库里执行，再运行索引器。
+- （新）`make dev-full-up` 的供应链和智能体工作台数据放在单独的数据库 `erp` 与 `workbench`。已有的开发数据卷不会自动重新发布本体，要得到新的视图、写回目标和评测函数，执行 `make dev-reset` 后重新启动；这会清空开发数据。

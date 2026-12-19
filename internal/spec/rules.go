@@ -17,7 +17,7 @@ var DiagRules = []DiagRule{
 	{Code: "G004", Severity: SevError, Title: "保留的属性名", Description: "以 `_` 开头的名字留给系统列。"},
 	{Code: "G005", Severity: SevError, Title: "结构错误或未知字段", Description: "字段类型不对，或出现了未知字段（拼写错误不会被静默忽略）。"},
 	{Code: "G006", Severity: SevError, Title: "顶层 kind 不唯一", Description: "每个文件只能有一个顶层 kind 键。"},
-	{Code: "G007", Severity: SevError, Title: "未知的顶层 kind", Description: "顶层键必须是 ontology、codeRule、codeRules、valueTypes、sharedProperties、objectType、objectTypes、interfaceType、interfaceTypes、linkTypes、actionType、actionTypes、functionType、functionTypes、automationType、automationTypes、webhooks、migrations 之一。"},
+	{Code: "G007", Severity: SevError, Title: "未知的顶层 kind", Description: "顶层键必须是 ontology、codeRule、codeRules、valueTypes、sharedProperties、objectType、objectTypes、interfaceType、interfaceTypes、linkTypes、actionType、actionTypes、functionType、functionTypes、automationType、automationTypes、objectView、objectViews、workshopApp、workshopApps、writebackSink、writebackSinks、webhooks、migrations 之一。"},
 	{Code: "VT001", Severity: SevError, Title: "值类型的 baseType 非法", Description: "baseType 必须是标量类型。"},
 	{Code: "VT002", Severity: SevError, Title: "约束与类型不匹配", Description: "regex 和长度只用于 string，min/max 只用于数值和时间类型，enum 只用于 string 和 integer。"},
 	{Code: "VT003", Severity: SevError, Title: "正则表达式无法编译", Description: "regex 必须能被 Go RE2 编译。"},

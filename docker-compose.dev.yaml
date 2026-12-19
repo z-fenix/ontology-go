@@ -225,7 +225,9 @@ services:
       ONTO_SERVER_ADDR: :8080
       ONTO_OMS_OWNER_GROUPS: sys_admin,approvers
       ONTO_WEBHOOK_ALLOWED_HOSTS: localhost,127.0.0.1,mock-mro,mro.internal,mro-functions:9101,supply-chain-functions:9102
+      # Trial runs of automations and backfills of write-back sinks use the same sources as automate-service.
       ONTO_SOURCE_ERP_DB_DSN: &erp-dsn postgres://onto:onto@postgres:5432/erp?sslmode=disable
+      ONTO_SOURCE_WORKBENCH_DB_DSN: &workbench-dsn postgres://onto:onto@postgres:5432/workbench?sslmode=disable
     ports: ["${ONTO_OMS_PORT:-8080}:8080"]
     healthcheck:
       test: ["CMD", "/usr/local/bin/seed", "healthcheck", "http://127.0.0.1:8080/healthz"]
@@ -521,7 +523,9 @@ services:
       ONTO_SECRETS_MASTER_KEY: "${ONTO_SECRETS_MASTER_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
       # Targets of the examples' write-back sinks.
       ONTO_SOURCE_ERP_DB_DSN: *erp-dsn
-      ONTO_WEBHOOK_ALLOWED_HOSTS: mro.internal
+      ONTO_SOURCE_WORKBENCH_DB_DSN: *workbench-dsn
+      # mock-mro receives the write-back, mro-functions serves the telemetry that time-series automations read.
+      ONTO_WEBHOOK_ALLOWED_HOSTS: mock-mro,mro-functions:9101
     ports: ["${ONTO_AUTOMATE_METRICS_PORT:-9099}:9099"]
     volumes:
       - bootstrap:/bootstrap:ro
@@ -553,9 +557,12 @@ services:
       ONTO_CONFIG: /bootstrap/runtime.yaml
       ONTO_DB_DSN: *db-dsn
       ONTO_SOURCE_MRO_DB_DSN: *db-dsn
+      ONTO_SOURCE_ERP_DB_DSN: *erp-dsn
+      ONTO_SOURCE_WORKBENCH_DB_DSN: *workbench-dsn
       ONTO_SECRETS_MASTER_KEY: "${ONTO_SECRETS_MASTER_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
       ONTO_OMS_URL: http://oms:8080
       ONTO_ONTOLOGY: mro
+      ONTO_ONTOLOGIES: mro,supply_chain,enterprise_agent
       ONTO_INDEXER_INTERVAL: 15s
     volumes:
       - bootstrap:/bootstrap:ro

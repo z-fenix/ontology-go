@@ -12,12 +12,14 @@ BEGIN
       AND column_name = '_edited_props'
       AND data_type = 'ARRAY'
   LOOP
-    EXECUTE format('ALTER TABLE %I.%I ALTER COLUMN "_edited_props" DROP DEFAULT', r.table_schema, r.table_name);
+    -- ALTER COLUMN ... TYPE cannot use a subquery, so a new column takes the place of the list.
+    EXECUTE format('ALTER TABLE %I.%I ADD COLUMN "_edited_props_ts" JSONB NOT NULL DEFAULT ''{}''::jsonb', r.table_schema, r.table_name);
     EXECUTE format(
-      'ALTER TABLE %I.%I ALTER COLUMN "_edited_props" TYPE JSONB USING COALESCE((SELECT jsonb_object_agg(p, to_jsonb(COALESCE("_edit_ts", "_updated_at", now()))) FROM unnest("_edited_props") AS p), ''{}''::jsonb)',
+      'UPDATE %I.%I SET "_edited_props_ts" = (SELECT jsonb_object_agg(p, to_jsonb(COALESCE("_edit_ts", "_updated_at", now()))) FROM unnest("_edited_props") AS p) WHERE cardinality("_edited_props") > 0',
       r.table_schema, r.table_name
     );
-    EXECUTE format('ALTER TABLE %I.%I ALTER COLUMN "_edited_props" SET DEFAULT ''{}''::jsonb', r.table_schema, r.table_name);
+    EXECUTE format('ALTER TABLE %I.%I DROP COLUMN "_edited_props"', r.table_schema, r.table_name);
+    EXECUTE format('ALTER TABLE %I.%I RENAME COLUMN "_edited_props_ts" TO "_edited_props"', r.table_schema, r.table_name);
   END LOOP;
 END $$;
 
