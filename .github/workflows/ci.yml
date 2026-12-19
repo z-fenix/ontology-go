@@ -60,12 +60,16 @@ jobs:
       - name: Unit tests
         run: go test -race -count=1 -coverprofile=coverage.out ./...
 
-      - name: Validate example ontology
+      # The warning of enterprise-agent is intended: service tickets exist only in the platform and have no datasource.
+      - name: Validate example ontologies
         run: |
           go build -o bin/ontoctl ./cmd/ontoctl
           ./bin/ontoctl validate examples/ontology --strict --schema
+          ./bin/ontoctl validate examples/supply-chain --strict --schema
+          ./bin/ontoctl validate examples/enterprise-agent --schema
           ./bin/ontoctl ddl examples/ontology > /dev/null
           ./bin/ontoctl fga check examples/ontology --model deploy/openfga/model.json
+          ./bin/ontoctl fga check examples/enterprise-agent --model examples/enterprise-agent/openfga-model.json
 
       # Diagnostics of the example ontology as code-scanning alerts. Uploading needs code scanning
       # (a public repository, or GitHub Advanced Security) and write access to security events,
@@ -200,6 +204,7 @@ jobs:
     env:
       ONTO_TEST_DSN: postgres://onto:onto@localhost:5432/ontology?sslmode=disable
       ONTO_TEST_REDIS_ADDR: localhost:6379
+      ONTO_TEST_FGA_URL: http://localhost:8080
     steps:
       - uses: actions/checkout@v4
 
@@ -220,6 +225,10 @@ jobs:
           done
           docker logs ontology-ci-postgres
           exit 1
+
+      # internal/e2e runs the examples with real permission checks.
+      - name: Start OpenFGA
+        run: docker run -d --name ontology-ci-openfga -p 8080:8080 openfga/openfga run
 
       - uses: actions/setup-go@v5
         with:
@@ -248,7 +257,7 @@ jobs:
 
       # -p 1: packages share one database and reset schemas, so they must not run concurrently.
       - name: Integration tests
-        timeout-minutes: 15
+        timeout-minutes: 20
         run: |
           export TEMPORAL_CLI_DIR="$HOME/.cache/temporal-cli"
-          go test -tags integration -count=1 -p 1 -timeout 10m ./internal/objstore/... ./internal/oms/... ./internal/action/... ./internal/indexer/... ./internal/authz/... ./internal/query/... ./internal/automate/... ./internal/writeback/... ./internal/agent/... ./internal/iam/... ./internal/media/... ./internal/pipeline/... ./internal/tenant/... ./internal/search/... ./internal/e2e/...
+          go test -tags integration -count=1 -p 1 -timeout 10m ./internal/objstore/... ./internal/oms/... ./internal/action/... ./internal/indexer/... ./internal/authz/... ./internal/query/... ./internal/automate/... ./internal/writeback/... ./internal/agent/... ./internal/iam/... ./internal/media/... ./internal/pipeline/... ./internal/tenant/... ./internal/search/... ./internal/pkgbundle/... ./internal/e2e/...
