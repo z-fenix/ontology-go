@@ -43,6 +43,7 @@
 
   query-service、automate-service 和 oms 都需要 `ONTO_SECRETS_MASTER_KEY`（Helm 已配置）。默认组织不受影响。
 - （新）**非默认组织的 webhook 凭据**：`secretRef` 不再使用 `env://` 和外部 Vault。升级前，把这些组织用到的 webhook 改成 `vault://<名称>` 并重新发布本体，每个组织把凭据存进自己的密钥。共享本体改成 `vault://` 后，默认组织也要存一份，或在外部 Vault 里提供同名密钥。action-service、query-service、automate-service 和 oms 都需要 `ONTO_SECRETS_MASTER_KEY`（Helm 已配置）。`ONTO_NOTIFY_SECRET` 属于部署配置，不受影响。
+- （新）**备份**：平台现在提供备份与恢复的工具，升级不会自动开启，按[备份与恢复](backup-and-restore.md)设置。主密钥不在备份里，请现在就另外保管一份。
 - （新）**索引器**：要为非默认组织同步，需配置 `ONTO_SECRETS_MASTER_KEY`（Helm 已加入 indexer 的 `secretKeys`），并用 `ONTO_ONTOLOGIES` 列出本体；不设时只处理 `ONTO_ONTOLOGY`。如果已经为所有服务统一设置了 `ONTO_ONTOLOGIES`，索引器会开始同步其中的其他本体。
 
 ## 3. 升级后会开始执行的内容
@@ -124,5 +125,6 @@
 
 **示例与开发环境**
 
+- （新）PostgreSQL 镜像加入了 pgBackRest，开发环境的镜像名改为 `ontology-postgres:19-3.7-pgvector-pgbackrest`。下次 `make dev-up` 会重新构建镜像并重启数据库，已有数据保留。
 - （新）`examples/supply-chain/seed.sql` 和 `examples/enterprise-agent/seed.sql` 改为填充源表，不再直接写对象表。要在 `erp_db`、`workbench_db` 指向的数据库里执行，再运行索引器。
 - （新）`make dev-full-up` 的供应链和智能体工作台数据放在单独的数据库 `erp` 与 `workbench`。已有的开发数据卷不会自动重新发布本体，要得到新的视图、写回目标和评测函数，执行 `make dev-reset` 后重新启动；这会清空开发数据。

@@ -17,7 +17,7 @@ make validate-example            # 构建并校验 examples/ontology
 
 ```
 cmd/                    服务：oms、action-service、query-service、indexer、fga-sync、automate-service、agent-service、
-                        iam-service、mcp-server、graphql-gateway、workbench-service；命令行：ontoctl、onto-agent、seed
+                        iam-service、mcp-server、graphql-gateway、workbench-service；命令行：ontoctl、onto-agent、seed、recovery
 internal/spec/          元模型、YAML 加载与编译校验（compile*.go）、规则码表（rules.go）、版本对比与迁移
 internal/               各服务的实现：oms、action、query、indexer、authz、search、automate、mcp、graphqlgw、iam、agent 等
 pkg/functionsdk/        Go 函数运行时 SDK
@@ -907,6 +907,17 @@ worker 进程里定期扫描两类卡住的执行，默认每分钟一次，只�
 - `make helm-lint`：lint 并渲染全部模板。CI 的 deploy 任务会跑这一步和镜像构建（不推送）。
 
 外部依赖不在 chart 里：PostgreSQL、OpenFGA、Temporal、S3 兼容存储，以及可选的 OpenSearch、OIDC、Vault、OTel Collector。
+
+## 备份与恢复
+
+最多丢失 5 分钟数据，4 小时内恢复。步骤见[备份与恢复](docs/backup-and-restore.md)。
+
+- **数据库**：pgBackRest 连续归档日志并定时备份，业务库、OpenFGA 和 Temporal 一起恢复到任意时刻。
+- **附件**：rclone 每 2 分钟复制到另一个对象存储（Helm 的 `backup.attachments`）。
+- **恢复后核对**：`recovery check` 检查主密钥、附件和权限，`recovery rebuild` 补写缺少的权限并重建搜索索引。
+- **演练**：`make backup-up` 在本机启动带备份的基础设施；`make restore-drill` 把备份恢复到临时容器并核对，不影响正在运行的平台；`make test-restore` 演练整个平台的损毁与恢复。
+
+主密钥和备份的加密口令不在备份里，要另外保管。
 
 ## 查询权限下推
 
