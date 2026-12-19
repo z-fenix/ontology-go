@@ -452,9 +452,11 @@ type ObjectType struct {
 	// (see TVector) — this only covers full-text.
 	Search       *SearchConfig       `json:"search,omitempty"`
 	HealthChecks *HealthChecksConfig `json:"healthChecks,omitempty"`
-	Virtual      *VirtualObject      `json:"virtual,omitempty"`
-	TableName    string              `json:"tableName"`
-	Pos          SourcePos           `json:"-"`
+	// Indexes are the database indexes that searches of this type need.
+	Indexes   []ObjectIndex  `json:"indexes,omitempty"`
+	Virtual   *VirtualObject `json:"virtual,omitempty"`
+	TableName string         `json:"tableName"`
+	Pos       SourcePos      `json:"-"`
 }
 
 // HealthSeverity classifies the alert severity of a Data Health check.

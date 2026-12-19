@@ -87,6 +87,7 @@ type rawObjectType struct {
 	PKReuse            string                `yaml:"pkReuse"`
 	Search             *SearchConfig         `yaml:"search"`
 	HealthChecks       *HealthChecksConfig   `yaml:"healthChecks"`
+	Indexes            []ObjectIndex         `yaml:"indexes"`
 	// Implements lists the interface types (Spec 7.2) this object type satisfies.
 	Implements []string `yaml:"implements"`
 }
@@ -191,6 +192,7 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 		if ot := c.out.ObjectTypes[l.v.APIName]; ot != nil {
 			c.checkHealthChecks(l.file, l.node, "objectTypes."+l.v.APIName, ot)
 			c.checkRestrictedView(l.file, l.node, "objectTypes."+l.v.APIName, ot)
+			c.checkIndexes(l.file, l.node, "objectTypes."+l.v.APIName, ot)
 		}
 	}
 	c.checkInterfaceLinks()
@@ -532,7 +534,7 @@ func (c *compiler) compileValueType(l located[rawValueType]) {
 func (c *compiler) compileObjectType(l located[rawObjectType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "objectTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "authz", "restrictedView", "markings", "tenantScope", "pkReuse", "search", "healthChecks", "implements")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "authz", "restrictedView", "markings", "tenantScope", "pkReuse", "search", "healthChecks", "indexes", "implements")
 	if !reTypeName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "object type apiName %q must match %s", r.APIName, reTypeName)
 	}
@@ -556,6 +558,7 @@ func (c *compiler) compileObjectType(l located[rawObjectType]) {
 		PKReuse:            PKReuse(r.PKReuse),
 		Search:             r.Search,
 		HealthChecks:       r.HealthChecks,
+		Indexes:            r.Indexes,
 		TableName:          ObjectTableName(c.out.APIName, r.APIName),
 		Pos:                posOf(f, n),
 		// Implements is also kept on raw r so checkImplements can report precise field positions.

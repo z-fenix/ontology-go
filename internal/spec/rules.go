@@ -101,6 +101,8 @@ var DiagRules = []DiagRule{
 	{Code: "VW003", Severity: SevError, Title: "WorkshopApp 组件绑定了未知资产或变量", Description: "workshopApp 组件引用的变量、对象类型、属性、动作或参数绑定必须已在当前应用或本体中声明。"},
 	{Code: "VW004", Severity: SevError, Title: "WorkshopApp 变量或组件配置非法", Description: "workshopApp 的变量名与组件 ID 必须唯一，且组件 kind 与变量 kind 必须是支持的枚举值。"},
 	{Code: "OT030", Severity: SevError, Title: "管道变换 SQL 或 Schema Drift 策略非法", Description: "datasource.transformSql 必须是单条只读 SELECT/CTE 查询且禁止 DML/DDL；schemaDriftPolicy 必须为 WARN、BLOCK 或 IGNORE。"},
+	{Code: "OT031", Severity: SevError, Title: "索引声明非法", Description: "indexes 的每一项须有 1 到 8 个不重复的字段，且是本类型已声明、可排序的存储属性（不能是派生、向量、数组、结构或地理类型）；direction 为 asc 或 desc；不能有两个相同的索引；VIRTUAL 数据源的类型不能声明索引。"},
+	{Code: "OT032", Severity: SevWarning, Title: "索引字段可能过长", Description: "PostgreSQL 会拒绝索引项超过约 2700 字节的行，写入时才报错。建议给索引里的 string 字段设置 maxLength 或 enum，各字段合计不超过 600 个字符。主键、唯一属性和外键除外，它们本来就有索引。"},
 	{Code: "WS001", Severity: SevError, Title: "Writeback Sink 定义非法", Description: "writebackSink 必须具有唯一的 apiName，精确指定 connector 或 webhook 之一，并提供必填目标表或主题及合法操作列表。"},
 	{Code: "WS002", Severity: SevError, Title: "Writeback Sink 引用了未知本体资产", Description: "writebackSink 引用的 objectType、connector、webhook 或 columnMapping 属性必须在本体中已声明且类型受支持。"},
 	{Code: "AU006", Severity: SevError, Title: "ObjectSet 集合触发器配置非法", Description: "trigger.objectSet 必须引用已存在的 objectType、合法的 mode（ADDED/REMOVED/THRESHOLD），且 THRESHOLD 模式必须提供 thresholdOp 与 thresholdValue。"},

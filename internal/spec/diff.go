@@ -33,6 +33,8 @@ const (
 	DropWorkshopApp    ChangeKind = "drop_workshop_app"
 	AddWritebackSink   ChangeKind = "add_writeback_sink"
 	DropWritebackSink  ChangeKind = "drop_writeback_sink"
+	AddIndex           ChangeKind = "add_index"
+	DropIndex          ChangeKind = "drop_index"
 )
 
 // Change is one difference. Breaking changes require a matching migration to publish.
@@ -97,6 +99,7 @@ func Diff(old, new *CompiledOntology) ChangeSet {
 		switch {
 		case o == nil:
 			add(AddObjectType, path, false, "")
+			diffIndexes(nil, no.Indexes, path, add)
 		case no == nil:
 			add(DropObjectTypeC, path, true, "object type removed")
 		default:
@@ -225,6 +228,23 @@ func diffObjectType(o, no *ObjectType, path string, add func(ChangeKind, string,
 			}
 		}
 	}
+	diffIndexes(o.Indexes, no.Indexes, path, add)
+}
+
+// diffIndexes compares declared indexes. They only change how fast searches are, and follow after the publish.
+func diffIndexes(old, new []ObjectIndex, path string, add func(ChangeKind, string, bool, string)) {
+	byFields := func(list []ObjectIndex) map[string]bool {
+		m := make(map[string]bool, len(list))
+		for _, ix := range list {
+			m[ix.String()] = true
+		}
+		return m
+	}
+	diffMapKeys(byFields(old), byFields(new),
+		func(fields string) {
+			add(AddIndex, path+".indexes", false, "index on "+fields+", created in the background")
+		},
+		func(fields string) { add(DropIndex, path+".indexes", false, "index on "+fields+" removed") })
 }
 
 // tightened reports whether new constraints reject values the old ones accepted (conservative).
