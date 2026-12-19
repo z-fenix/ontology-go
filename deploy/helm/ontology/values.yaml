@@ -403,19 +403,21 @@ components:
     extraSecretKeys: []
     env: []
 
-  # The indexer and fga-sync keep cursors in the database; run exactly one replica of each.
+  # One replica of the indexer and of fga-sync works on an ontology; the other takes over when it stops, at once, or
+  # when nothing was heard of it for ONTO_LEASE_TTL (default 30s). An update stops all of them first, because releases
+  # before migration 000050 do not know about each other.
   indexer:
     enabled: true
     command: ["/usr/local/bin/indexer"]
     args: []
     port: 0
-    replicas: 1
+    replicas: 2
     strategy: { type: Recreate }
     resources:
       requests: { cpu: 100m, memory: 128Mi }
       limits: { memory: 512Mi }
     autoscaling: { enabled: false }
-    pdb: { enabled: false }
+    pdb: { enabled: true, minAvailable: 1 }
     secretKeys:
       - ONTO_DB_DSN
       - ONTO_OMS_TOKEN
@@ -435,13 +437,13 @@ components:
     command: ["/usr/local/bin/fga-sync"]
     args: []
     port: 0
-    replicas: 1
+    replicas: 2
     strategy: { type: Recreate }
     resources:
       requests: { cpu: 50m, memory: 64Mi }
       limits: { memory: 256Mi }
     autoscaling: { enabled: false }
-    pdb: { enabled: false }
+    pdb: { enabled: true, minAvailable: 1 }
     secretKeys:
       - ONTO_DB_DSN
       - ONTO_OMS_TOKEN

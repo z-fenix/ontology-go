@@ -70,7 +70,7 @@ make loadtest-indexer PROBE_ARGS="--count 50 --p95 3s"   # 需要 make run-index
 
 - 探针默认让 `seed` 挑一个能看到第一架飞机的经理作为查询身份。
 - **用 `make run-query`（不检查权限）测的是纯索引延迟**。
-- 用 `make run-query-fga` 测的是"索引 + 权限元组派生"：indexer 写入的对象不经过 outbox，fga-sync 只在全量对账时（`ONTO_FGA_FULL_INTERVAL`，`run-fga-sync-loop` 设成 10 秒）给它们写元组，所以这个延迟主要取决于对账间隔。这是目前的一个已知缺口：让 indexer 也写 outbox 事件后，增量同步就能覆盖。
+- 用 `make run-query-fga` 测的是"索引 + 权限元组派生"：indexer 写入对象时也写 outbox 事件，fga-sync 每 `ONTO_FGA_SYNC_INTERVAL`（`run-fga-sync-loop` 设成 1 秒）读取一次并写元组，所以还要加上这个间隔。
 
 ## 实测结果：1000 万工单（2026-12-19）
 
