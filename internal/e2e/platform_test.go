@@ -56,6 +56,15 @@ type platform struct {
 	token   map[string]string // by user
 	service string            // the token the services use
 	mro     *externalMRO
+	running []*process // the services, in the order in which they were started
+}
+
+// infrastructure is what a platform needs but does not bring.
+type infrastructure struct {
+	dsn     string // a PostgreSQL instance for the database of the platform
+	sources string // one for the external databases
+	fga     string
+	env     map[string]string // for every service
 }
 
 func startPlatform(t *testing.T) *platform {
@@ -64,12 +73,18 @@ func startPlatform(t *testing.T) *platform {
 	if dsn == "" || fga == "" {
 		t.Skip("ONTO_TEST_DSN or ONTO_TEST_FGA_URL not set")
 	}
+	return startPlatformOn(t, infrastructure{dsn: dsn, sources: dsn, fga: fga})
+}
+
+func startPlatformOn(t *testing.T, on infrastructure) *platform {
+	t.Helper()
+	fga := on.fga
 	p := &platform{ctx: t.Context(), dir: t.TempDir(), temp: t.TempDir(), url: map[string]string{}, token: map[string]string{}}
 	var setup sync.WaitGroup
 	setup.Go(func() { p.build(t) })
 	temporal := make(chan string, 1)
 	setup.Go(func() { temporal <- temporalAddress(t) })
-	p.createDatabases(t, dsn)
+	p.createDatabases(t, on)
 	setup.Wait()
 	if t.Failed() {
 		t.FailNow()
@@ -82,7 +97,7 @@ func startPlatform(t *testing.T) *platform {
 	}
 	p.env = map[string]string{
 		"PATH": os.Getenv("PATH"), "HOME": p.temp, "ONTO_CLI_CREDENTIALS": filepath.Join(p.temp, "credentials.json"),
-		"ONTO_DB_DSN": database(t, dsn, "e2e_platform"), "ONTO_STRICT_RLS": "true", "ONTO_SECRETS_MASTER_KEY": masterKey,
+		"ONTO_DB_DSN": database(t, on.dsn, "e2e_platform"), "ONTO_STRICT_RLS": "true", "ONTO_SECRETS_MASTER_KEY": masterKey,
 		"ONTO_IAM_URL": p.url["iam-service"], "ONTO_IAM_SERVICE_TOKEN": serviceToken,
 		"ONTO_OIDC_ISSUER": p.url["iam-service"], "ONTO_OIDC_AUDIENCE": "ontology-platform,ontology-api,ontology-console",
 		"ONTO_FGA_URL": fga, "ONTO_OMS_URL": p.url["oms"], "ONTO_QUERY_URL": p.url["query-service"],
@@ -97,8 +112,9 @@ func startPlatform(t *testing.T) *platform {
 		"ONTO_AUTOMATE_POLL_INTERVAL":   "200ms",
 		"ONTO_WRITEBACK_INTERVAL":       "200ms",
 	}
+	maps.Copy(p.env, on.env)
 	for connector, name := range sourceDatabases {
-		p.env["ONTO_SOURCE_"+connector+"_DSN"] = database(t, dsn, name)
+		p.env["ONTO_SOURCE_"+connector+"_DSN"] = database(t, on.sources, name)
 	}
 
 	// The permission model comes first: IAM writes its own grants into the store.
@@ -165,7 +181,7 @@ func (p *platform) build(t *testing.T) {
 		})
 	}
 	build("-o", p.dir+"/", "./cmd/oms", "./cmd/iam-service", "./cmd/query-service", "./cmd/action-service", "./cmd/agent-service",
-		"./cmd/automate-service", "./cmd/indexer", "./cmd/fga-sync", "./cmd/ontoctl")
+		"./cmd/automate-service", "./cmd/indexer", "./cmd/fga-sync", "./cmd/ontoctl", "./cmd/recovery")
 	build("-o", filepath.Join(p.dir, "mro-functions"), "./examples/ontology/functions")
 	build("-o", filepath.Join(p.dir, "supply-chain-functions"), "./examples/supply-chain/functions")
 	build("-o", filepath.Join(p.dir, "enterprise-agent-functions"), "./examples/enterprise-agent/functions")
@@ -183,14 +199,14 @@ func database(t *testing.T, dsn, name string) string {
 }
 
 // createDatabases sets up an empty platform database and the external databases with the examples' source data.
-func (p *platform) createDatabases(t *testing.T, dsn string) {
+func (p *platform) createDatabases(t *testing.T, on infrastructure) {
 	t.Helper()
-	admin, err := pgx.Connect(p.ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer admin.Close(p.ctx)
-	create := func(name string, files ...string) {
+	create := func(dsn, name string, files ...string) {
+		admin, err := pgx.Connect(p.ctx, dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer admin.Close(p.ctx)
 		for _, stmt := range []string{`DROP DATABASE IF EXISTS ` + name + ` WITH (FORCE)`, `CREATE DATABASE ` + name} {
 			if _, err := admin.Exec(p.ctx, stmt); err != nil {
 				t.Fatalf("%s: %v", stmt, err)
@@ -222,10 +238,10 @@ func (p *platform) createDatabases(t *testing.T, dsn string) {
 		t.Fatalf("no migrations: %v", err)
 	}
 	slices.Sort(migrations)
-	create("e2e_platform", migrations...)
-	create(sourceDatabases["MRO_DB"], repo+"/examples/ontology/seed.sql")
-	create(sourceDatabases["ERP_DB"], repo+"/examples/supply-chain/seed.sql")
-	create(sourceDatabases["WORKBENCH_DB"], repo+"/examples/enterprise-agent/seed.sql")
+	create(on.dsn, "e2e_platform", migrations...)
+	create(on.sources, sourceDatabases["MRO_DB"], repo+"/examples/ontology/seed.sql")
+	create(on.sources, sourceDatabases["ERP_DB"], repo+"/examples/supply-chain/seed.sql")
+	create(on.sources, sourceDatabases["WORKBENCH_DB"], repo+"/examples/enterprise-agent/seed.sql")
 }
 
 // source runs a statement in the external database of a connector.
@@ -306,17 +322,36 @@ func (p *platform) run(t *testing.T, env map[string]string, name string, args ..
 	return stdout.String()
 }
 
+// process is a service that runs, or did.
+type process struct {
+	*os.Process
+	service string
+	env     map[string]string
+	exited  chan struct{}
+}
+
+func (s *process) stop(t *testing.T) {
+	t.Helper()
+	_ = s.Signal(syscall.SIGTERM)
+	select {
+	case <-s.exited:
+	case <-time.After(15 * time.Second):
+		_ = s.Kill()
+		t.Errorf("%s did not stop", s.service)
+	}
+}
+
 // start runs a service until the test ends. If the test fails, the end of its log is shown.
 func (p *platform) start(t *testing.T, name string, env map[string]string) {
 	t.Helper()
-	p.startReplica(t, name, "", env)
+	p.running = append(p.running, p.startReplica(t, name, "", env))
 }
 
 // startReplica is start for one of several processes of a service.
-func (p *platform) startReplica(t *testing.T, name, replica string, env map[string]string) *os.Process {
+func (p *platform) startReplica(t *testing.T, name, replica string, env map[string]string) *process {
 	t.Helper()
 	path := filepath.Join(p.temp, name+replica+".log")
-	log, err := os.Create(path)
+	log, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,23 +360,17 @@ func (p *platform) startReplica(t *testing.T, name, replica string, env map[stri
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
+	s := &process{Process: cmd.Process, service: name + replica, env: env, exited: make(chan struct{})}
+	go func() { defer close(s.exited); _ = cmd.Wait() }()
 	t.Cleanup(func() {
 		defer log.Close()
-		_ = cmd.Process.Signal(syscall.SIGTERM)
-		select {
-		case <-exited:
-		case <-time.After(15 * time.Second):
-			_ = cmd.Process.Kill()
-			t.Errorf("%s%s did not stop", name, replica)
-		}
+		s.stop(t)
 		if t.Failed() {
 			lines := strings.Split(strings.TrimSpace(string(must(os.ReadFile(path)))), "\n")
 			t.Logf("--- %s%s\n%s", name, replica, strings.Join(lines[max(0, len(lines)-25):], "\n"))
 		}
 	})
-	return cmd.Process
+	return s
 }
 
 func must[T any](v T, err error) T {

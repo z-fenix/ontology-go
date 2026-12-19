@@ -188,6 +188,28 @@ jobs:
           make docker-build VERSION=ci
           docker build -f deploy/dev/postgres.Dockerfile -t ontology-postgres:ci .
 
+  # Runs a platform with continuous backups, destroys its databases and attachments, and restores them.
+  restore:
+    name: restore from backups
+    runs-on: ubuntu-latest
+    needs: unit
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: go.mod
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/temporal-cli
+          key: temporal-cli-${{ runner.os }}-${{ hashFiles('go.sum') }}
+
+      - name: Lose and restore a platform
+        timeout-minutes: 20
+        run: TEMPORAL_CLI_DIR="$HOME/.cache/temporal-cli" make test-restore
+
   integration:
     name: integration tests (PostgreSQL 19 + PostGIS + pgvector)
     runs-on: ubuntu-latest
@@ -260,4 +282,4 @@ jobs:
         timeout-minutes: 20
         run: |
           export TEMPORAL_CLI_DIR="$HOME/.cache/temporal-cli"
-          go test -tags integration -count=1 -p 1 -timeout 10m ./internal/objstore/... ./internal/oms/... ./internal/action/... ./internal/indexer/... ./internal/authz/... ./internal/lease/... ./internal/query/... ./internal/automate/... ./internal/writeback/... ./internal/agent/... ./internal/iam/... ./internal/media/... ./internal/pipeline/... ./internal/tenant/... ./internal/search/... ./internal/pkgbundle/... ./internal/e2e/...
+          go test -tags integration -count=1 -p 1 -timeout 10m ./internal/objstore/... ./internal/oms/... ./internal/action/... ./internal/indexer/... ./internal/authz/... ./internal/lease/... ./internal/recovery/... ./internal/query/... ./internal/automate/... ./internal/writeback/... ./internal/agent/... ./internal/iam/... ./internal/media/... ./internal/pipeline/... ./internal/tenant/... ./internal/search/... ./internal/pkgbundle/... ./internal/e2e/...
