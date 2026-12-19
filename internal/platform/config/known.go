@@ -3,11 +3,12 @@ package config
 import "strings"
 
 // Known lists every ONTO_* variable read by the services (ONTO_SOURCE_<CONNECTOR>_DSN is matched
-// by pattern). Keep it in sync when adding settings: Load warns about file keys that map to a
+// by pattern). Load warns about file keys that map to a
 // variable outside this list, which catches misspelt keys.
 var Known = []string{
 	"ONTO_ACTION_SYNC_WAIT",
 	"ONTO_ACTION_URL",
+	"ONTO_AGENT_URL",
 	"ONTO_AUDIT_GROUPS",
 	"ONTO_AUTHZ_ALLOW_ALL",
 	"ONTO_AUTH_DEV_HEADERS",
@@ -24,6 +25,11 @@ var Known = []string{
 	"ONTO_EMBEDDER_DIMENSIONS",
 	"ONTO_EMBEDDER_MODEL",
 	"ONTO_EMBEDDER_URL",
+	"ONTO_EMBEDDING_API_KEY",
+	"ONTO_EMBEDDING_DIM",
+	"ONTO_EMBEDDING_MODE",
+	"ONTO_EMBEDDING_MODEL",
+	"ONTO_EMBEDDING_URL",
 	"ONTO_FGA_FULL_INTERVAL",
 	"ONTO_FGA_LIST_CACHE_TTL",
 	"ONTO_FGA_LIST_DEADLINE",
@@ -111,6 +117,7 @@ var Known = []string{
 	"ONTO_SEARCH_PASSWORD",
 	"ONTO_SEARCH_URL",
 	"ONTO_SEARCH_USERNAME",
+	"ONTO_SECRETS_MASTER_KEY",
 	"ONTO_SERVER_ADDR",
 	"ONTO_STRICT_RLS",
 	"ONTO_SWEEP_INTERVAL",
@@ -142,6 +149,10 @@ var Known = []string{
 	"ONTO_OPENAI_API_KEY",
 	"ONTO_OPENAI_BASE_URL",
 	"ONTO_OPENAI_MODEL",
+	"ONTO_VISION_API_KEY",
+	"ONTO_VISION_MODEL",
+	"ONTO_VISION_PROVIDER",
+	"ONTO_VISION_URL",
 	"ONTO_WRITEBACK_INTERVAL",
 	"ONTO_WORKBENCH_ADDR",
 	"ONTO_WORKBENCH_ADMIN_GROUPS",
@@ -167,7 +178,7 @@ var Known = []string{
 
 func isKnown(name string) bool {
 	if strings.HasPrefix(name, "ONTO_SOURCE_") {
-		for _, sfx := range []string{"_DSN", "_BROKERS", "_ENDPOINT", "_ACCESS_KEY", "_SECRET_KEY", "_REGION", "_TOPIC", "_BUCKET", "_PATH_STYLE"} {
+		for _, sfx := range []string{"_DSN", "_URL", "_BROKERS", "_ENDPOINT", "_ACCESS_KEY", "_SECRET_KEY", "_REGION", "_TOPIC", "_BUCKET", "_PATH_STYLE"} {
 			if strings.HasSuffix(name, sfx) {
 				return true
 			}
