@@ -308,9 +308,20 @@ func (c *S3Client) DeleteObject(ctx context.Context, key string) error {
 
 // ListObjects returns sorted keys under prefix via S3 ListObjectsV2 pagination.
 func (c *S3Client) ListObjects(ctx context.Context, prefix string) ([]string, error) {
-	cli, err := c.client()
+	var keys []string
+	err := c.EachObject(ctx, prefix, func(key string, _ int64) { keys = append(keys, key) })
 	if err != nil {
 		return nil, err
+	}
+	sort.Strings(keys)
+	return keys, nil
+}
+
+// EachObject calls fn with the key and the size of every object under prefix.
+func (c *S3Client) EachObject(ctx context.Context, prefix string, fn func(key string, size int64)) error {
+	cli, err := c.client()
+	if err != nil {
+		return err
 	}
 	in := &s3.ListObjectsV2Input{
 		Bucket: aws.String(c.Bucket),
@@ -319,20 +330,18 @@ func (c *S3Client) ListObjects(ctx context.Context, prefix string) ([]string, er
 		in.Prefix = aws.String(prefix)
 	}
 	paginator := s3.NewListObjectsV2Paginator(cli, in)
-	var keys []string
 	for paginator.HasMorePages() {
 		page, err := paginator.NextPage(ctx)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, obj := range page.Contents {
 			if obj.Key != nil {
-				keys = append(keys, *obj.Key)
+				fn(*obj.Key, aws.ToInt64(obj.Size))
 			}
 		}
 	}
-	sort.Strings(keys)
-	return keys, nil
+	return nil
 }
 
 // MemBlobStorage is an in-memory BlobStorage for unit tests and local single-binary dev mode.

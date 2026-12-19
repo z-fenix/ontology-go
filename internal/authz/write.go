@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/acme/ontology/internal/omsclient"
 )
 
 // Tuple is an OpenFGA relationship tuple.
@@ -82,4 +84,52 @@ func (f *OpenFGA) write(ctx context.Context, writes, deletes []Tuple) error {
 		return fmt.Errorf("openfga write: %s: %s", resp.Status, strings.TrimSpace(string(msg)))
 	}
 	return nil
+}
+
+// StoreOf returns the OpenFGA store that has the tuples of an ontology.
+func (f *OpenFGA) StoreOf(ontology string) string {
+	storeID, _ := f.storeAndModelFor(omsclient.WithOntology(context.Background(), ontology))
+	return storeID
+}
+
+// EachTuple calls fn with every tuple of a store.
+func (f *OpenFGA) EachTuple(ctx context.Context, storeID string, fn func(Tuple)) error {
+	for token := ""; ; {
+		body, err := json.Marshal(map[string]any{"page_size": 100, "continuation_token": token})
+		if err != nil {
+			return err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/stores/%s/read", strings.TrimRight(f.APIURL, "/"), storeID), bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		f.setAuth(req)
+		resp, err := f.HTTP.Do(req)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrUnavailable, err)
+		}
+		var page struct {
+			Tuples []struct {
+				Key Tuple `json:"key"`
+			} `json:"tuples"`
+			ContinuationToken string `json:"continuation_token"`
+		}
+		if resp.StatusCode != http.StatusOK {
+			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+			err = fmt.Errorf("openfga read: %s: %s", resp.Status, strings.TrimSpace(string(msg)))
+		} else {
+			err = json.NewDecoder(resp.Body).Decode(&page)
+		}
+		resp.Body.Close()
+		if err != nil {
+			return err
+		}
+		for _, t := range page.Tuples {
+			fn(t.Key)
+		}
+		if token = page.ContinuationToken; token == "" {
+			return nil
+		}
+	}
 }
