@@ -111,6 +111,12 @@ var (
 		Help: "Unix time of the last successful sync, by organization, ontology and source.",
 	}, []string{"org", "ontology", "source"})
 
+	// WorkLeaseHeld is 1 on the replica that does the work of a background service, and 0 on those that wait.
+	WorkLeaseHeld = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "onto_work_lease_held",
+		Help: "1 if this replica does the work of a background service, 0 if it waits to take over, by service, organization and ontology.",
+	}, []string{"worker", "org", "ontology"})
+
 	// FGACheckDuration observes OpenFGA Check calls.
 	FGACheckDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "onto_fga_check_duration_seconds",
@@ -213,7 +219,7 @@ func init() {
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		HTTPRequests, HTTPDuration, HTTPClientRequests, HTTPClientDuration, DBQueryDuration,
 		ActionRuns, ActionDuration, EffectDuration, SweeperItems, RateLimited,
-		IndexerSyncDuration, IndexerRows, IndexerCursorLag, IndexerLastSuccess,
+		IndexerSyncDuration, IndexerRows, IndexerCursorLag, IndexerLastSuccess, WorkLeaseHeld,
 		FGACheckDuration, QueryScanned,
 		QueryVisibility, QueryPushdownFallbacks, FGAListDuration, FGAListResults, FGAListCache,
 		RateLimitStoreErrors, RuntimeCallDuration, RuntimeRejections, RuntimeCircuitOpen,
@@ -342,6 +348,20 @@ func ForgetIndexer(org, ontology string) {
 	labels := prometheus.Labels{"org": org, "ontology": ontology}
 	IndexerCursorLag.DeletePartialMatch(labels)
 	IndexerLastSuccess.DeletePartialMatch(labels)
+}
+
+// SetWorkLease records whether this replica does the work of a background service for an ontology.
+func SetWorkLease(worker, org, ontology string, held bool) {
+	v := 0.0
+	if held {
+		v = 1
+	}
+	WorkLeaseHeld.WithLabelValues(worker, org, ontology).Set(v)
+}
+
+// ForgetWorkLease drops an ontology that the service no longer works on.
+func ForgetWorkLease(worker, org, ontology string) {
+	WorkLeaseHeld.DeleteLabelValues(worker, org, ontology)
 }
 
 // CountRateLimited records one rejected request.

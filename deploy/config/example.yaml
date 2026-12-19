@@ -99,6 +99,9 @@ indexer:
   interval: 30s                     # ONTO_INDEXER_INTERVAL
   fullInterval: 1h                  # ONTO_INDEXER_FULL_INTERVAL
 
+lease:
+  ttl: 30s                          # ONTO_LEASE_TTL (indexer, fga-sync): when a replica that is gone without a word is replaced
+
 # writeback:
 #   interval: 2s                    # ONTO_WRITEBACK_INTERVAL (automate-service): how often object changes go to write-back sinks
 
