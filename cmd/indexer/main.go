@@ -7,6 +7,9 @@
 //	indexer --force            allow a full sync to delete more than half of a type; for the default organization only,
 //	                           unless --org names another one
 //
+// Any number of replicas may run. One of them synchronizes an ontology; another takes over when it stops, at once, or
+// when nothing was heard of it for ONTO_LEASE_TTL (default 30s). --once waits for the round under way to end.
+//
 // The ontologies of ONTO_ONTOLOGIES (or ONTO_ONTOLOGY) are read from OMS: all of them for the default organization, for
 // the others those that they own or that are shared with them.
 //
@@ -34,6 +37,7 @@ import (
 
 	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/indexer"
+	"github.com/acme/ontology/internal/lease"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/config"
@@ -86,7 +90,7 @@ func run(opt options) error {
 	if dsn == "" {
 		return fmt.Errorf("ONTO_DB_DSN is required")
 	}
-	pool, err := obs.NewPool(ctx, dsn)
+	pool, err := obs.NewWorkerPool(ctx, dsn)
 	if err != nil {
 		return err
 	}
@@ -97,11 +101,17 @@ func run(opt options) error {
 	}
 	// The sources of other organizations are not the operator's. One that hangs keeps a connection busy, which must
 	// not be one that the default organization needs.
-	orgPool, err := obs.NewPool(ctx, dsn)
+	orgPool, err := obs.NewWorkerPool(ctx, dsn)
 	if err != nil {
 		return err
 	}
 	defer orgPool.Close()
+	leasePool, err := obs.NewWorkerPool(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer leasePool.Close()
+	leases := lease.New(leasePool, service, envDuration("ONTO_LEASE_TTL", lease.DefaultTTL))
 	vault, err := secrets.StoreFromEnv(orgPool)
 	if err != nil {
 		return fmt.Errorf("secrets vault: %w", err)
@@ -150,34 +160,39 @@ func run(opt options) error {
 		if len(all) == 0 {
 			return fmt.Errorf("organization %q has none of the ontologies %s, or is not active", opt.org, strings.Join(ontologies, ", "))
 		}
-		return syncOnce(ctx, all, opt.full, indexerFor, func(sc tenant.Scope) omsclient.Provider { return cacheFor(sc.Ontology) })
+		return syncOnce(ctx, leases, all, opt.full, indexerFor, func(sc tenant.Scope) omsclient.Provider { return cacheFor(sc.Ontology) })
 	}
 
 	interval := envDuration("ONTO_INDEXER_INTERVAL", 30*time.Second)
-	slog.Info("indexer started", "interval", interval, "ontologies", ontologies)
+	slog.Info("indexer started", "interval", interval, "ontologies", ontologies, "replica", leases.Holder)
 	tenant.RunScopes(ctx, organizationRefresh, scopes, func(ctx context.Context, sc tenant.Scope) {
-		slog.InfoContext(ctx, "indexer runner started", "org", sc.Org, "ontology", sc.Ontology)
-		ix := indexerFor(sc)
-		defer metrics.ForgetIndexer(sc.Org, sc.Ontology)
-		defer ix.Connections.Close()
-		ix.Run(ctx, interval, cacheFor(sc.Ontology).Active)
+		leases.Run(ctx, sc.Ontology, func(ctx context.Context) {
+			ix := indexerFor(sc)
+			defer metrics.ForgetIndexer(sc.Org, sc.Ontology)
+			defer ix.Connections.Close()
+			ix.Run(ctx, interval, cacheFor(sc.Ontology).Active)
+		})
 	})
 	return nil
 }
 
 // syncOnce runs one round for every scope and prints what it did. It returns the first error after the last round.
-func syncOnce(ctx context.Context, scopes []tenant.Scope, full bool, indexerFor func(tenant.Scope) *indexer.Indexer, ontologyFor func(tenant.Scope) omsclient.Provider) error {
+func syncOnce(ctx context.Context, leases *lease.Leases, scopes []tenant.Scope, full bool, indexerFor func(tenant.Scope) *indexer.Indexer, ontologyFor func(tenant.Scope) omsclient.Provider) error {
 	results, failed := []indexer.Result{}, error(nil)
 	for _, sc := range scopes {
-		ctx := sc.Context(ctx)
-		ont, err := ontologyFor(sc).Active(ctx)
-		if err != nil {
-			failed = cmp.Or(failed, fmt.Errorf("load ontology %s of organization %s from OMS: %w", sc.Ontology, sc.Org, err))
-			continue
-		}
 		ix := indexerFor(sc)
-		results = append(results, ix.SyncAll(ctx, ont, full)...)
+		err := leases.Once(sc.Context(ctx), sc.Ontology, func(ctx context.Context) error {
+			ont, err := ontologyFor(sc).Active(ctx)
+			if err != nil {
+				return fmt.Errorf("load it from OMS: %w", err)
+			}
+			results = append(results, ix.SyncAll(ctx, ont, full)...)
+			return ctx.Err()
+		})
 		ix.Connections.Close()
+		if err != nil {
+			failed = cmp.Or(failed, fmt.Errorf("ontology %s of organization %s: %w", sc.Ontology, sc.Org, err))
+		}
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/lease"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/pipeline"
 	"github.com/acme/ontology/internal/platform/metrics"
@@ -97,6 +98,11 @@ func (ix *Indexer) batch() int {
 	return ix.BatchSize
 }
 
+// write runs fn in a transaction, unless another replica has taken over since the source was read.
+func (ix *Indexer) write(ctx context.Context, fn func(pgx.Tx) error) error {
+	return lease.InTx(ctx, ix.DB, fn)
+}
+
 func (ix *Indexer) loadCursor(ctx context.Context, ont, source string) (cursor, error) {
 	var c cursor
 	var pk *string
@@ -132,6 +138,9 @@ ON CONFLICT (org_id, ontology, source) DO UPDATE SET last_error = EXCLUDED.last_
 }
 
 func (ix *Indexer) recordRun(ctx context.Context, ont, source string, stats objstore.SyncStats, runErr error) {
+	if ctx.Err() != nil {
+		return // the run was cut short; what it did not finish is not a failure of the source
+	}
 	statsJSON, _ := json.Marshal(stats)
 	var msg *string
 	if runErr != nil {
@@ -303,7 +312,7 @@ func (ix *Indexer) incremental(ctx context.Context, ont *spec.CompiledOntology, 
 		}
 		last := rows[len(rows)-1]
 		next := cursor{ts: &last.TS, pk: last.PK}
-		err = pgx.BeginFunc(ctx, ix.DB, func(tx pgx.Tx) error {
+		err = ix.write(ctx, func(tx pgx.Tx) error {
 			st, err := ix.Store.UpsertFromSourceWith(ctx, tx, ont, p.ot.APIName, rows, opts)
 			if err != nil {
 				return err
@@ -331,7 +340,7 @@ func (ix *Indexer) fullSync(ctx context.Context, ont *spec.CompiledOntology, p *
 	var maxPK string
 	present := []string{}
 	opts := objstore.SyncOptions{EmitOutbox: true, InitialSync: initialSync, HoldEvents: true}
-	err := pgx.BeginFunc(ctx, ix.DB, func(tx pgx.Tx) error {
+	err := ix.write(ctx, func(tx pgx.Tx) error {
 		after := ""
 		for {
 			rows, err := q.ReadPage(ctx, p, after, ix.batch())
@@ -397,7 +406,7 @@ func (ix *Indexer) SyncLinkType(ctx context.Context, ont *spec.CompiledOntology,
 	}
 	rows, err := q.ReadLinks(ctx, linkPlanFor(lt))
 	if err == nil {
-		err = pgx.BeginFunc(ctx, ix.DB, func(tx pgx.Tx) error {
+		err = ix.write(ctx, func(tx pgx.Tx) error {
 			st, err := ix.Store.SyncLinks(ctx, tx, lt, rows, true)
 			res.Stats = st
 			if err != nil {
@@ -433,7 +442,9 @@ func (ix *Indexer) isGuest(ctx context.Context, ont string) (guest bool, err err
 func (ix *Indexer) SyncAll(ctx context.Context, ont *spec.CompiledOntology, forceFull bool) (out []Result) {
 	add := func(r Result, err error, what string) {
 		if err != nil {
-			slog.ErrorContext(ctx, "indexer: "+what+" failed", "organization", tenant.OrgFrom(ctx), "ontology", ont.APIName, "source", r.Source, "err", err)
+			if ctx.Err() == nil { // else the service stops, or another replica has taken over
+				slog.ErrorContext(ctx, "indexer: "+what+" failed", "organization", tenant.OrgFrom(ctx), "ontology", ont.APIName, "source", r.Source, "err", err)
+			}
 			if r.Error == "" {
 				r.Error = err.Error()
 			}
@@ -518,8 +529,8 @@ func (ix *Indexer) SyncAll(ctx context.Context, ont *spec.CompiledOntology, forc
 	return out
 }
 
-// Run syncs on every tick until ctx is cancelled. ontologyFn is called each round so a newly
-// published version is picked up without a restart.
+// Run syncs on every tick until ctx is cancelled, or until somebody else asks for a turn (see lease.Requested).
+// ontologyFn is called each round so a newly published version is picked up without a restart.
 func (ix *Indexer) Run(ctx context.Context, interval time.Duration, ontologyFn func(context.Context) (*spec.CompiledOntology, error)) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
@@ -535,6 +546,8 @@ func (ix *Indexer) Run(ctx context.Context, interval time.Duration, ontologyFn f
 		}
 		select {
 		case <-ctx.Done():
+			return
+		case <-lease.Requested(ctx):
 			return
 		case <-t.C:
 		}

@@ -5,6 +5,9 @@
 //	fga-sync --once        one full reconcile of every authz-bound type, then exit
 //
 // It serves every active organization, each with its own ontologies and the shared ones.
+//
+// Any number of replicas may run. One of them works on an ontology; another takes over when it stops, at once, or when
+// nothing was heard of it for ONTO_LEASE_TTL (default 30s). --once waits for the round under way to end.
 package main
 
 import (
@@ -20,6 +23,7 @@ import (
 	"time"
 
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/lease"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/config"
@@ -58,7 +62,7 @@ func run(once bool) error {
 	if dsn == "" || fgaURL == "" || store == "" {
 		return fmt.Errorf("ONTO_DB_DSN, ONTO_FGA_URL and ONTO_FGA_STORE_ID are required")
 	}
-	pool, err := obs.NewPool(ctx, dsn)
+	pool, err := obs.NewWorkerPool(ctx, dsn)
 	if err != nil {
 		return err
 	}
@@ -67,6 +71,12 @@ func run(once bool) error {
 		slog.Error("database roles", "err", err)
 		os.Exit(1)
 	}
+	leasePool, err := obs.NewWorkerPool(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer leasePool.Close()
+	leases := lease.New(leasePool, service, envDuration("ONTO_LEASE_TTL", lease.DefaultTTL))
 	omsURL := envOr("ONTO_OMS_URL", "http://localhost:8080")
 	omsToken := os.Getenv("ONTO_OMS_TOKEN")
 	omsActor := envOr("ONTO_OMS_ACTOR", "fga-sync")
@@ -90,7 +100,9 @@ func run(once bool) error {
 			return err
 		}
 		for _, sc := range all {
-			if err := fullSync(sc.Context(ctx), syncer, cacheFor(sc.Ontology), sc); err != nil {
+			if err := leases.Once(sc.Context(ctx), sc.Ontology, func(ctx context.Context) error {
+				return fullSync(ctx, syncer, cacheFor(sc.Ontology), sc)
+			}); err != nil {
 				return fmt.Errorf("%s: %w", scopeName(sc), err)
 			}
 		}
@@ -98,9 +110,10 @@ func run(once bool) error {
 	}
 
 	tenant.RunScopes(ctx, organizationRefresh, scopes, func(ctx context.Context, sc tenant.Scope) {
-		slog.InfoContext(ctx, "fga-sync runner started", "org", sc.Org, "ontology", sc.Ontology)
-		syncer.Run(ctx, envDuration("ONTO_FGA_SYNC_INTERVAL", 5*time.Second), envDuration("ONTO_FGA_FULL_INTERVAL", 10*time.Minute),
-			cacheFor(sc.Ontology).Active)
+		leases.Run(ctx, sc.Ontology, func(ctx context.Context) {
+			syncer.Run(ctx, envDuration("ONTO_FGA_SYNC_INTERVAL", 5*time.Second), envDuration("ONTO_FGA_FULL_INTERVAL", 10*time.Minute),
+				cacheFor(sc.Ontology).Active)
+		})
 	})
 	return nil
 }

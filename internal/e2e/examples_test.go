@@ -19,6 +19,7 @@ func TestExamples(t *testing.T) {
 	t.Run("aircraft maintenance", p.aircraftMaintenance)
 	t.Run("supply chain", p.supplyChain)
 	t.Run("enterprise agent", p.enterpriseAgent)
+	t.Run("replicas take over", p.replicasTakeOver)
 }
 
 // The suites of all examples pass against the agent service.

@@ -332,7 +332,7 @@ func (ix *Indexer) SyncKafkaConnector(ctx context.Context, ont *spec.CompiledOnt
 			return off, qerr == nil, qerr
 		},
 		func(ctx context.Context, partition int32, nextOffset int64, events []*ChangeEvent) error {
-			return pgx.BeginFunc(ctx, ix.DB, func(tx pgx.Tx) error {
+			return ix.write(ctx, func(tx pgx.Tx) error {
 				if aerr := tenant.ApplyTx(ctx, tx); aerr != nil {
 					return aerr
 				}

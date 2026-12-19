@@ -87,6 +87,19 @@ func NewPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	return newPool(ctx, dsn, tenant.ConfigurePool)
 }
 
+// NewWorkerPool is NewPool for a service whose replicas take over from each other. The transactions of a replica keep
+// the next one waiting, so PostgreSQL has to notice within half a minute when the replica or its machine is gone.
+func NewWorkerPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	return newPool(ctx, dsn, func(cfg *pgxpool.Config) {
+		tenant.ConfigurePool(cfg)
+		cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			_, err := conn.Exec(ctx, `SET tcp_keepalives_idle = 10; SET tcp_keepalives_interval = 5; SET tcp_keepalives_count = 3;
+SET tcp_user_timeout = '25s'; SET client_connection_check_interval = '5s'`)
+			return err
+		}
+	})
+}
+
 // NewSourcePool opens a pool to a database of somebody else, such as the source of a connector.
 func NewSourcePool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	return newPool(ctx, dsn, func(*pgxpool.Config) {})

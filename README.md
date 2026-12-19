@@ -472,7 +472,15 @@ make run-indexer            # 同步一轮，输出 JSON 统计
 - **多对多关系**：每轮全量同步关联表。用户通过 Action 建立或解除的关系不会被源数据覆盖。`joinTable.columnMapping` 列出的边属性一起同步，Action 改过的边属性保留修改值；没有列出的边属性不同步。每对链接在关联表里应只有一行。
 - **Debezium**：Kafka 连接器读取 Debezium 的 JSON 变更事件（新增、更新、删除、快照读取），走同一套合并逻辑。位点与数据在同一事务提交，只越过已读到的记录，或代理确认为空的区间；未结束的事务要等它提交后才读。
 
-配置：`ONTO_DB_DSN`（对象库）、`ONTO_SOURCE_<CONNECTOR>_DSN`（每个 connector 一个源库，如 `ONTO_SOURCE_MRO_DB_DSN`）、`ONTO_ONTOLOGIES`（逗号分隔；不设时为 `ONTO_ONTOLOGY`，默认 `mro`）、`ONTO_OMS_URL` / `ONTO_OMS_TOKEN`、`ONTO_INDEXER_INTERVAL`（默认 30s）、`ONTO_INDEXER_FULL_INTERVAL`（默认 1h）。
+配置：`ONTO_DB_DSN`（对象库）、`ONTO_SOURCE_<CONNECTOR>_DSN`（每个 connector 一个源库，如 `ONTO_SOURCE_MRO_DB_DSN`）、`ONTO_ONTOLOGIES`（逗号分隔；不设时为 `ONTO_ONTOLOGY`，默认 `mro`）、`ONTO_OMS_URL` / `ONTO_OMS_TOKEN`、`ONTO_INDEXER_INTERVAL`（默认 30s）、`ONTO_INDEXER_FULL_INTERVAL`（默认 1h）、`ONTO_LEASE_TTL`（默认 30s，见下文）。
+
+**多副本**（fga-sync 相同）：可以运行任意多个副本，每个组织的每个本体同一时刻只由一个副本处理，其余等待接管。多个副本用于容灾，不会加快同步。
+- **正常停止**：立即释放，其他副本几秒内接管。
+- **崩溃或失联**：`ONTO_LEASE_TTL` 到期后接管。它没写完的事务先回滚；整台机器断开时，PostgreSQL 约半分钟后发现并回滚。
+- **旧副本恢复后**：每次写入前都要确认自己没有被接替，已被接替的写不进去，所以不会重复写，也不会用旧数据覆盖新数据。
+- **`--once`**：等正在工作的副本做完这一轮，插队执行，之后由副本继续。全量同步进行中时要等它结束。
+- **全量同步中途接管**：已做的部分回滚，接管的副本从头开始。
+- **监控**：指标 `onto_work_lease_held` 在工作的副本上为 1。某个本体在所有副本上都是 0，说明没有副本在处理。
 
 **多组织（实验性）**：索引器为每个启用的组织同步它自有或共享的本体，新增或停用组织约 30 秒内生效。
 - 默认组织使用部署配置的 `ONTO_SOURCE_<CONNECTOR>_DSN`。其他组织只用自己的地址：连接器的 `dsnRef` 写成 `vault://<名称>`，组织把地址存进自己的密钥（控制台或 `ontoctl secret`），并把主机加进自己的出站白名单。`env://` 和外部 Vault 属于部署方，不用于其他组织。
@@ -557,9 +565,10 @@ rules:
 - **增量**：读取 action-service 和 indexer 写入的 `ObjectEdited` outbox 事件，处理到哪里记录在 `authz.sync_cursor`；失败时游标不前进，下一轮重试。
 - **全量**：定期（默认 10 分钟）或 `fga-sync --once` 全量对账，修复遗漏。
 - **对象名**：默认组织是 `类型:主键`，其他组织是 `类型:org~<组织>~<主键>`，所以不同组织的同名主键不会共享授权。`base:`、`group:`、`user:`、`kb_space:` 由各组织共用。fga-sync 对每个启用的组织分别推导元组，各有自己的游标。
-- 先写 OpenFGA 再更新记录表，写入和删除都按幂等方式提交（`on_duplicate`/`on_missing: ignore`），中途崩溃下一轮会修复；单次请求按 OpenFGA 默认上限 100 条分批。
+- **中途崩溃**：要写入和删除的元组先在 `authz.derived_tuple` 里记为未确认，OpenFGA 完成后再确认。未确认的由下一轮（或接管的副本）重新处理，即使对象已经又变了，也不会留下多余的权限。写入和删除都是幂等的（`on_duplicate`/`on_missing: ignore`）；单次请求按 OpenFGA 默认上限 100 条分批。
+- **多副本**：与索引器相同，见[上文](#数据同步管道indexer)。上次全量对账的时间存在数据库里，接管或重启后不必立刻重做。
 
-配置：`ONTO_DB_DSN`、`ONTO_FGA_URL`、`ONTO_FGA_STORE_ID`、`ONTO_FGA_MODEL_ID`、`ONTO_OMS_URL`/`ONTO_OMS_TOKEN`、`ONTO_FGA_SYNC_INTERVAL`（5s）、`ONTO_FGA_FULL_INTERVAL`（10m）。迁移 000004 新建 `authz` schema。
+配置：`ONTO_DB_DSN`、`ONTO_FGA_URL`、`ONTO_FGA_STORE_ID`、`ONTO_FGA_MODEL_ID`、`ONTO_OMS_URL`/`ONTO_OMS_TOKEN`、`ONTO_FGA_SYNC_INTERVAL`（5s）、`ONTO_FGA_FULL_INTERVAL`（10m）、`ONTO_LEASE_TTL`（30s）。迁移 000004 新建 `authz` schema。
 
 `on_duplicate`/`on_missing` 需要 OpenFGA 1.8 及以上。
 
