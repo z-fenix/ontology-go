@@ -9,8 +9,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"net/url"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -654,21 +652,17 @@ func (v *VirtualTableExecutor) aggregateMySQL(ctx context.Context, ont *spec.Com
 // ---------- REST JSON Virtual Table Federation ----------
 
 func (v *VirtualTableExecutor) fetchRESTRecords(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType, cname string, conn spec.Connector, w *objstore.Where) ([]*objstore.Object, error) {
-	base := strings.TrimSpace(conn.BaseURL)
-	if envURL := strings.TrimSpace(os.Getenv("ONTO_SOURCE_" + strings.ToUpper(strings.ReplaceAll(cname, "-", "_")) + "_URL")); envURL != "" {
-		base = envURL
-	}
-	if base == "" {
-		return nil, apperr.New(http.StatusServiceUnavailable, "VIRTUAL_CONNECTOR_UNAVAILABLE", "rest connector %q has no baseUrl", cname)
+	base, err := v.addresses().BaseURL(ctx, cname, conn)
+	if err != nil {
+		return nil, connectorError("VIRTUAL_CONNECTOR_UNAVAILABLE", "rest connector", cname, err)
 	}
 	pathSuffix := ot.Datasource.Endpoint
 	if pathSuffix == "" {
 		pathSuffix = ot.Datasource.Table
 	}
-	fullURL := strings.TrimRight(base, "/") + "/" + strings.TrimLeft(pathSuffix, "/")
-	parsedURL, err := url.Parse(fullURL)
+	parsedURL, err := base.Join(pathSuffix)
 	if err != nil {
-		return nil, apperr.New(http.StatusBadGateway, "VIRTUAL_QUERY_FAILED", "invalid rest connector URL %q: %v", fullURL, err)
+		return nil, apperr.New(http.StatusBadGateway, "VIRTUAL_QUERY_FAILED", "invalid rest connector URL: %v", err)
 	}
 	// Push down simple top-level equality predicates as query parameters when present.
 	if w != nil && w.Eq != nil {
@@ -681,31 +675,18 @@ func (v *VirtualTableExecutor) fetchRESTRecords(ctx context.Context, ont *spec.C
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "application/json")
-	for k, val := range conn.Headers {
-		req.Header.Set(k, val)
+	if err := v.prepare(req, cname, conn); err != nil {
+		return nil, connectorError("VIRTUAL_CONNECTOR_UNAVAILABLE", "rest connector", cname, err)
 	}
-	if conn.AuthSecretRef != "" && v.Secrets != nil {
-		if tok, serr := v.Secrets.Secret(ctx, conn.AuthSecretRef); serr == nil && strings.TrimSpace(tok) != "" {
-			if strings.Contains(tok, " ") {
-				req.Header.Set("Authorization", tok)
-			} else {
-				req.Header.Set("Authorization", "Bearer "+tok)
-			}
-		}
-	}
-	client := v.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
-	}
-	resp, err := client.Do(req)
+	resp, err := v.httpClient(req).Do(req)
 	if err != nil {
-		return nil, apperr.New(http.StatusBadGateway, "VIRTUAL_QUERY_FAILED", "rest virtual fetch %s: %v", parsedURL.String(), err)
+		return nil, apperr.New(http.StatusBadGateway, "VIRTUAL_QUERY_FAILED", "rest virtual fetch %s: %s",
+			requestTarget(base, cname, parsedURL), requestFailure(base, err)).Wrap(err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode >= 400 {
-		return nil, apperr.New(http.StatusBadGateway, "VIRTUAL_QUERY_FAILED", "rest virtual endpoint %s returned %d", parsedURL.String(), resp.StatusCode)
+		return nil, apperr.New(http.StatusBadGateway, "VIRTUAL_QUERY_FAILED", "rest virtual endpoint %s returned %d", requestTarget(base, cname, parsedURL), resp.StatusCode)
 	}
 
 	var decoded any

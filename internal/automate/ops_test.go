@@ -93,7 +93,7 @@ func TestObjectSetTransitionAndTimeSeriesDryRun(t *testing.T) {
 		{Ref: objstore.ObjectRef{Type: "SupplyOrder", PK: "ORD-1"}, Props: map[string]any{"shortageRiskScore": 90}},
 		{Ref: objstore.ObjectRef{Type: "SupplyOrder", PK: "ORD-2"}, Props: map[string]any{"shortageRiskScore": 84}},
 		{Ref: objstore.ObjectRef{Type: "SupplyOrder", PK: "ORD-3"}, Props: map[string]any{"shortageRiskScore": 30}},
-	}, tsSrv.Client())
+	}, SeriesReader{HTTP: tsSrv.Client()})
 	if err != nil {
 		t.Fatalf("DryRunObjects objectSet: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestObjectSetTransitionAndTimeSeriesDryRun(t *testing.T) {
 	drTS, err := DryRunObjects(context.Background(), ont, tsAuto, []*objstore.Object{
 		{Ref: objstore.ObjectRef{Type: "Aircraft", PK: "9V-SKA"}, Props: map[string]any{"engineEgtSeries": map[string]any{"seriesId": "egt-HOT"}}},
 		{Ref: objstore.ObjectRef{Type: "Aircraft", PK: "9V-SKB"}, Props: map[string]any{"engineEgtSeries": map[string]any{"seriesId": "egt-COOL"}}},
-	}, tsSrv.Client())
+	}, SeriesReader{HTTP: tsSrv.Client()})
 	if err != nil {
 		t.Fatalf("DryRunObjects timeseries: %v", err)
 	}

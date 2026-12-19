@@ -246,16 +246,21 @@ make run-oms && make run-action   # action-service --role=all：HTTP + Temporal 
 每次调用外部系统都会写入 `side_effect_run`，包括请求、响应（截断到 8 KB）、尝试次数和状态。请求头带稳定的 `Idempotency-Key: <rid>:<name>:<mode>`，已成功的副作用重试时不会再发。
 
 Webhook 执行器（`internal/webhook`）：
-- 出站默认拒绝。Webhook（含 OAuth2 取令牌）、写回、REST 连接器和模型调用只能访问两类主机：运维配置的 `ONTO_WEBHOOK_ALLOWED_HOSTS`（支持 `*.internal` 后缀通配和 `host:port`）、`ONTO_SOURCE_<连接器>_URL`、模型服务地址，以及控制台“出站域名白名单”里的主机。
+- 出站默认拒绝。Webhook（含 OAuth2 取令牌）、写回、REST 连接器和模型调用只能访问两类主机：运维配置的 `ONTO_WEBHOOK_ALLOWED_HOSTS`（支持 `*.internal` 后缀通配和 `host:port`）、`ONTO_SOURCE_<连接器>_URL`（只对默认组织放行）、模型服务地址，以及控制台“出站域名白名单”里的主机。
 - 虚拟表和 PostgreSQL 时序的数据库连接遵守同一规则：`ONTO_SOURCE_<连接器>_DSN`（query-service 也要配置）由运维指定，直接放行；本体 `dsnRef` 指向的主机必须在出站白名单里，且不能是平台数据库。没有可用地址时返回 503 `VIRTUAL_CONNECTOR_UNAVAILABLE`，不会改读平台数据库。
+- **多组织（实验性）**：`ONTO_SOURCE_<连接器>_DSN` 和 `_URL` 只给默认组织用。其他组织的虚拟表、时序（含时序触发器和自动化试运行）与回写，和索引器一样只用自己的地址：
+  - 连接器的 `dsnRef` 写成 `vault://<名称>`，组织把地址存进自己的密钥，并把主机加进自己的出站白名单。REST 和 HTTP 时序连接器的密钥值为 `http(s)://<主机>[/<路径>]`。
+  - REST 和 HTTP 时序连接器没有写 `dsnRef` 时使用本体里的 `baseUrl`，主机同样要在该组织的白名单或 `ONTO_WEBHOOK_ALLOWED_HOSTS` 里。共享本体可以两者都写：默认组织用 `baseUrl`，其他组织用自己的密钥。
+  - 这两类连接器的 `authSecretRef` 也只能指向自己的密钥，`env://` 和外部 Vault 不可用，不满足时不发请求。
+  - 缺少配置时，查询返回 503 并说明缺什么；回写目标暂停，原因显示在控制台。
 - 建立连接时再检查实际解析到的 IP：云元数据和链路本地地址始终拒绝；内网地址只对明确列出的主机放行，控制台打开“拦截私网”后一律拒绝。经 `HTTPS_PROXY` 出站时由代理解析域名，只检查主机名。Webhook 还拒绝重定向，防止 SSRF。
-- 认证方式：bearer、basic、oauth2_client_credentials（token 会缓存）。密钥目前只支持 `env://NAME`，`vault://` 会明确报错。
+- 认证方式：bearer、basic、oauth2_client_credentials（token 会缓存）、hmac_sha256。`secretRef` 支持 `env://NAME` 和 `vault://<名称>`，见“Vault 密钥”。
+- 非默认组织的 `secretRef` 只能是自己密钥里的 `vault://<名称>`，适用于动作的写回与副作用、场景提交、函数声明的 webhook 和 webhook 类回写目标。`env://` 和外部 Vault 属于部署方，引用它们时不发请求，错误里写明是哪个引用。共享本体请用 `vault://<名称>`，由每个组织各存一份。
 - 审计记录里只保存密钥引用，不保存密钥本身。
 
 部署：`--role=api`（只跑 HTTP，负责启动工作流）、`--role=worker`（只跑 Temporal worker）、`--role=all`（本地开发用）。
 
 已知限制：
-- `vault://` 密钥未接入。
 - 通知只写日志（`LogNotifier`），还没有真正的邮件或消息集成。
 - 工作流已启动但服务在返回前崩溃时，执行记录会停在 `WRITEBACK_PENDING`，直到工作流完成后被更新；还没有清扫任务处理 Temporal 启动失败后遗留的 PENDING 副作用。
 - 写回路径还没有基于真实 PG + Temporal 的端到端集成测试，目前靠单元测试和 Temporal 测试环境覆盖。
@@ -663,7 +668,7 @@ webhook 的 `secretRef` 现在支持 `vault://<路径>[#<字段>]`，从 Vault K
 | `VAULT_KV_MOUNT` | KV v2 挂载点，默认 `secret` |
 | `VAULT_NAMESPACE` | Vault Enterprise 命名空间 |
 
-读到的密钥缓存 5 分钟。`env://` 照常可用。
+读到的密钥缓存 5 分钟。`env://` 照常可用。外部 Vault 和 `env://` 只给默认组织用。
 
 ### TypeScript / Python 函数
 函数动作现在可以用 `runtime: typescript` 或 `runtime: python`，跑在独立的运行时服务里，配置和调用协议见 [runtimes/README.md](runtimes/README.md)。两个运行时都没有第三方依赖，`make test-runtimes` 运行它们的测试。
@@ -978,7 +983,7 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 
 - **内容**：按变更顺序发送对象的当前状态，至少一次。数据库目标用主键 upsert；Kafka 和 webhook 带 `X-Onto-Idempotency-Key`（Kafka 为 `idempotency-key` 消息头）供接收方去重。Kafka 消息键是对象主键。
 - **起点**：新的目标只发开始投递之后的变更。需要历史数据时，在控制台“补发历史”，或调用 `POST /api/v1/ontologies/{ont}/writeback/sinks/{sink}/backfill`。
-- **地址**：数据库和 Kafka 用 `ONTO_SOURCE_<连接器>_DSN`，OMS（手动触发、重放）和 automate-service 都要配置。没有配置时用连接器的 `dsnRef`，这时目标主机还要在出站白名单里。webhook 的主机始终要在白名单里，URL 不能带模板。
+- **地址**：数据库和 Kafka 用 `ONTO_SOURCE_<连接器>_DSN`，OMS（手动触发、重放）和 automate-service 都要配置。没有配置时用连接器的 `dsnRef`，这时目标主机还要在出站白名单里。非默认组织只用自己密钥里的地址（`dsnRef: vault://<名称>`），见“Webhook 执行器”下的多组织规则。webhook 的主机始终要在白名单里，URL 不能带模板。
 - **不能写平台数据库**：目标库里有平台自己的表时拒绝投递。
 - **出错时**：目标不可用（没有配置、连不上、没有权限、表或唯一键不存在、白名单拒绝）时该目标暂停，原因显示在控制台，每 30 秒重试，恢复后从原位置继续，不丢变更。目标拒绝单条变更（例如违反约束、HTTP 4xx）时，这一条进入死信队列，其他变更照常发送；重放时发送对象的当前状态。
 

@@ -102,7 +102,7 @@ indexer:
 # writeback:
 #   interval: 2s                    # ONTO_WRITEBACK_INTERVAL (automate-service): how often object changes go to write-back sinks
 
-# sources:                          # ONTO_SOURCE_<CONNECTOR>_DSN (indexer; oms and automate-service for write-back sinks)
+# sources:                          # ONTO_SOURCE_<CONNECTOR>_DSN (indexer and query-service; oms and automate-service for write-back sinks); default organization only
 #   mro_db:
 #     dsn: postgres://...
 

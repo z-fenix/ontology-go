@@ -27,11 +27,15 @@ import (
 // sourceDatabase creates an empty database that is not the platform's, as a connector would point at.
 func sourceDatabase(t *testing.T) (dsn string, pool *pgxpool.Pool) {
 	t.Helper()
+	return namedSourceDatabase(t, "onto_query_source")
+}
+
+func namedSourceDatabase(t *testing.T, name string) (dsn string, pool *pgxpool.Pool) {
+	t.Helper()
 	if os.Getenv("ONTO_TEST_DSN") == "" {
 		t.Skip("ONTO_TEST_DSN not set")
 	}
 	ctx, platform := context.Background(), testPool(t)
-	const name = "onto_query_source"
 	for _, stmt := range []string{`DROP DATABASE IF EXISTS ` + name + ` WITH (FORCE)`, `CREATE DATABASE ` + name} {
 		if _, err := platform.Exec(ctx, stmt); err != nil {
 			t.Fatal(err)
@@ -111,7 +115,7 @@ func TestIntegrationVirtualTablesStayWithinTheEgressPolicy(t *testing.T) {
 	if err := read("default", "env://STOCK"); err != nil {
 		t.Errorf("allowed address: %v", err)
 	}
-	refused("another organization", "egress denied", read("acme", "env://STOCK"))
+	refused("another organization", "has no address", read("acme", "env://STOCK"))
 	allow("default", "elsewhere.example.com")
 	refused("after the host was taken off the allowlist", "egress denied", read("default", "env://STOCK")) // connections are pooled
 

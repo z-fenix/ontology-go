@@ -4,15 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"net"
 	"net/http"
 	"os"
 	"reflect"
 	"strings"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/connector"
 	"github.com/acme/ontology/internal/indexer"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/secrets"
@@ -43,36 +42,36 @@ func connectorUnavailable(name, format string, args ...any) *apperr.Error {
 	return apperr.New(http.StatusServiceUnavailable, "VIRTUAL_CONNECTOR_UNAVAILABLE", "connector %q "+format, append([]any{name}, args...)...)
 }
 
-// source returns the connections to the database a connector points at. ONTO_SOURCE_<CONNECTOR>_DSN is the operator's
-// own choice. An address that comes from the ontology's dsnRef has to be allowed by the egress policy of the caller's
-// organization, when a connection is opened and whenever the policy has changed since. There is no default: without
-// an address, an ontology must not end up reading the platform's own tables.
+// connectorError tells the caller why a connector cannot be used, and only the log what caused it.
+func connectorError(code, what, name string, err error) error {
+	var unusable *connector.Error
+	if !errors.As(err, &unusable) {
+		return err
+	}
+	return apperr.New(http.StatusServiceUnavailable, code, "%s %q %s", what, name, unusable.Reason).Wrap(unusable.Unwrap())
+}
+
+func (v *VirtualTableExecutor) addresses() connector.Addresses {
+	return connector.Addresses{Secrets: v.Secrets, Egress: v.Egress}
+}
+
+// source returns the connections to the database a connector points at for the caller's organization. An address that
+// is not the deployment's has to be allowed by the egress policy of the organization, when a connection is opened and
+// whenever the policy has changed since. There is no default: without an address, an ontology must not end up reading
+// the platform's own tables.
 func (v *VirtualTableExecutor) source(ctx context.Context, name string, conn spec.Connector) (*sourcePool, error) {
-	env := "ONTO_SOURCE_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_DSN"
+	dsn, dial, err := v.addresses().DSN(ctx, name, conn)
+	if err != nil {
+		return nil, connectorError("VIRTUAL_CONNECTOR_UNAVAILABLE", "connector", name, err)
+	}
 	kind := strings.ToLower(strings.TrimSpace(conn.Kind))
 	key := kind + "\x00" + name
-	want := &sourcePool{dsn: strings.TrimSpace(os.Getenv(env))}
-	var dial pgconn.DialFunc
-	if want.dsn == "" {
-		if conn.DSNRef == "" || v.Secrets == nil {
-			return nil, connectorUnavailable(name, "has no address: set %s", env)
-		}
-		dsn, err := v.Secrets.Secret(ctx, conn.DSNRef)
-		if err == nil && strings.TrimSpace(dsn) == "" {
-			err = errors.New("the secret is empty")
-		}
-		if err != nil {
-			return nil, connectorUnavailable(name, "has no address: set %s or its dsnRef", env).Wrap(err)
-		}
-		want.dsn = strings.TrimSpace(dsn)
+	want := &sourcePool{dsn: dsn}
+	if dial != nil {
 		if want.policy, err = v.Egress.GetPolicy(ctx); err != nil {
 			return nil, connectorUnavailable(name, "cannot be used: the egress policy is not available").Wrap(err)
 		}
-		org := tenant.OrgFrom(ctx)
-		key = kind + "\x00" + org + "\x00" + conn.DSNRef
-		dial = func(ctx context.Context, network, addr string) (net.Conn, error) { // pools also dial on their own
-			return v.Egress.DialContext(tenant.WithOrg(ctx, org), network, addr)
-		}
+		key = kind + "\x00" + tenant.OrgFrom(ctx) + "\x00" + conn.DSNRef
 	} else if v.DefaultPG != nil && kind == "postgres" && want.dsn == strings.TrimSpace(os.Getenv("ONTO_DB_DSN")) {
 		return &sourcePool{pg: v.DefaultPG}, nil // the operator points the connector at the platform database
 	}
@@ -80,7 +79,6 @@ func (v *VirtualTableExecutor) source(ctx context.Context, name string, conn spe
 	if p := v.cachedSource(key, want); p != nil {
 		return p, nil
 	}
-	var err error
 	if kind == "mysql" {
 		want.mysql, err = indexer.OpenMySQL(ctx, want.dsn, dial)
 	} else {

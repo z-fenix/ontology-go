@@ -7,8 +7,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"net/url"
-	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -243,21 +241,18 @@ func parseTimeSeriesPointer(raw any, pk, propName string, cfg *spec.TimeSeriesCo
 }
 
 func (s *Service) fetchTimeSeriesViaHTTP(ctx context.Context, cname string, conn spec.Connector, endpoint, seriesID string, from, to time.Time, interval, agg string) ([]TimeSeriesPoint, error) {
-	base := strings.TrimSpace(conn.BaseURL)
-	if envURL := strings.TrimSpace(os.Getenv("ONTO_SOURCE_" + strings.ToUpper(strings.ReplaceAll(cname, "-", "_")) + "_URL")); envURL != "" {
-		base = envURL
-	}
-	if base == "" {
-		return nil, apperr.New(http.StatusServiceUnavailable, "TIMESERIES_SOURCE_UNAVAILABLE", "timeseries connector %q has no baseUrl", cname)
+	vexec := s.virtualExec()
+	base, err := vexec.addresses().BaseURL(ctx, cname, conn)
+	if err != nil {
+		return nil, connectorError("TIMESERIES_SOURCE_UNAVAILABLE", "timeseries connector", cname, err)
 	}
 	ep := strings.TrimSpace(endpoint)
 	if ep == "" {
 		ep = "/points"
 	}
-	fullURL := strings.TrimRight(base, "/") + "/" + strings.TrimLeft(ep, "/")
-	u, err := url.Parse(fullURL)
+	u, err := base.Join(ep)
 	if err != nil {
-		return nil, apperr.New(http.StatusBadGateway, "TIMESERIES_QUERY_FAILED", "invalid timeseries URL %q: %v", fullURL, err)
+		return nil, apperr.New(http.StatusBadGateway, "TIMESERIES_QUERY_FAILED", "invalid timeseries URL: %v", err)
 	}
 	q := u.Query()
 	q.Set("seriesId", seriesID)
@@ -275,32 +270,18 @@ func (s *Service) fetchTimeSeriesViaHTTP(ctx context.Context, cname string, conn
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "application/json")
-	for k, v := range conn.Headers {
-		req.Header.Set(k, v)
+	if err := vexec.prepare(req, cname, conn); err != nil {
+		return nil, connectorError("TIMESERIES_SOURCE_UNAVAILABLE", "timeseries connector", cname, err)
 	}
-	vexec := s.virtualExec()
-	if conn.AuthSecretRef != "" && vexec.Secrets != nil {
-		if tok, serr := vexec.Secrets.Secret(ctx, conn.AuthSecretRef); serr == nil && strings.TrimSpace(tok) != "" {
-			if strings.Contains(tok, " ") {
-				req.Header.Set("Authorization", tok)
-			} else {
-				req.Header.Set("Authorization", "Bearer "+tok)
-			}
-		}
-	}
-	client := vexec.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
-	}
-	resp, err := client.Do(req)
+	resp, err := vexec.httpClient(req).Do(req)
 	if err != nil {
-		return nil, apperr.New(http.StatusBadGateway, "TIMESERIES_QUERY_FAILED", "fetch external timeseries %s: %v", u.String(), err)
+		return nil, apperr.New(http.StatusBadGateway, "TIMESERIES_QUERY_FAILED", "fetch external timeseries %s: %s",
+			requestTarget(base, cname, u), requestFailure(base, err)).Wrap(err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return nil, apperr.New(http.StatusBadGateway, "TIMESERIES_QUERY_FAILED", "external timeseries %s returned %d", u.String(), resp.StatusCode)
+		return nil, apperr.New(http.StatusBadGateway, "TIMESERIES_QUERY_FAILED", "external timeseries %s returned %d", requestTarget(base, cname, u), resp.StatusCode)
 	}
 	return decodeTimeSeriesPointsPayload(body)
 }

@@ -19,21 +19,27 @@ import (
 )
 
 // EgressStoreFromEnv creates an EgressStore that always allows the hosts the operator configured for the
-// deployment: ONTO_WEBHOOK_ALLOWED_HOSTS, the REST connector addresses in ONTO_SOURCE_<NAME>_URL, and serviceURLs
-// (e.g. the model service; empty ones are ignored). A nil pool leaves it at those.
+// deployment: ONTO_WEBHOOK_ALLOWED_HOSTS and serviceURLs (e.g. the model service; empty ones are ignored) for every
+// tenant, the REST connector addresses in ONTO_SOURCE_<NAME>_URL for the default one. A nil pool leaves it at those.
 func EgressStoreFromEnv(pool *pgxpool.Pool, serviceURLs ...string) *EgressStore {
-	hosts := strings.Split(os.Getenv("ONTO_WEBHOOK_ALLOWED_HOSTS"), ",")
+	var connectorURLs []string
 	for _, kv := range os.Environ() {
 		if name, value, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "ONTO_SOURCE_") && strings.HasSuffix(name, "_URL") {
-			serviceURLs = append(serviceURLs, value)
+			connectorURLs = append(connectorURLs, value)
 		}
 	}
-	for _, raw := range serviceURLs {
+	s := NewEgressStore(pool, append(strings.Split(os.Getenv("ONTO_WEBHOOK_ALLOWED_HOSTS"), ","), hostsOf(serviceURLs)...)...)
+	s.ConnectorHosts = normalizeHosts(hostsOf(connectorURLs))
+	return s
+}
+
+func hostsOf(urls []string) (hosts []string) {
+	for _, raw := range urls {
 		if u, err := url.Parse(strings.TrimSpace(raw)); err == nil {
 			hosts = append(hosts, u.Host)
 		}
 	}
-	return NewEgressStore(pool, hosts...)
+	return hosts
 }
 
 // EgressDenied reports an outbound request the egress policy refuses.

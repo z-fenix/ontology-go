@@ -15,6 +15,7 @@ import (
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/webhook"
+	"github.com/acme/ontology/internal/webhook/webhooktest"
 )
 
 func TestExecuteFunctionTypeWebhookAllowlistAndScenarioOSDKProxy(t *testing.T) {
@@ -267,5 +268,34 @@ functionTypes:
 	_ = json.NewDecoder(goResp.Body).Decode(&goRes)
 	if goResp.StatusCode != http.StatusOK || goRes["output"] != "B-101:ACTIVE" {
 		t.Fatalf("goSummary = %d (%v), want B-101:ACTIVE", goResp.StatusCode, goRes)
+	}
+}
+
+func TestWebhooksOfFunctionsUseTheCredentialsOfTheOrganization(t *testing.T) {
+	var sent []string
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { sent = append(sent, r.Header.Get("Authorization")) }))
+	defer srv.Close()
+	fns := NewQueryFunctionRegistry()
+	fns.Register("forecast", func(ctx context.Context, in QueryFuncInput) (any, error) {
+		if _, err := in.CallHook(ctx, "weather", FunctionWebhookCall{}); err != nil {
+			return nil, err
+		}
+		return "ok", nil
+	})
+	for _, tc := range []struct{ org, ref, want string }{
+		{"default", "env://WEATHER", "Bearer deployment"}, {"acme", "env://WEATHER", ""}, {"acme", "vault://weather", "Bearer acme"},
+	} {
+		sent = nil
+		ont := &spec.CompiledOntology{APIName: "mro", Version: 1,
+			Webhooks: map[string]*spec.Webhook{"weather": {Name: "weather", URL: srv.URL, Auth: spec.WebhookAuth{Type: "bearer", SecretRef: tc.ref}}},
+			FunctionTypes: map[string]*spec.FunctionType{"forecast": {APIName: "forecast", Webhooks: []string{"weather"},
+				Output: spec.FunctionOutput{Type: spec.FunctionDataType{Kind: spec.FKindValue, Value: spec.TypeRef{Base: spec.TString}}}, Function: spec.ActionFunction{Runtime: "go", Ref: "forecast"}}}}
+		svc := &Service{Ontologies: fakeOnt{o: ont}, Authz: authz.AllowAll{}, Functions: fns,
+			Webhooks: webhook.NewExecutor(webhooktest.Secrets{Deployment: map[string]string{"env://WEATHER": "deployment"},
+				Organizations: map[string]map[string]string{"acme": {"vault://weather": "acme"}}}, []string{"127.0.0.1"})}
+		_, err := svc.ExecuteFunction(context.Background(), Caller{ID: "ann", OrgID: tc.org}, "forecast", ExecuteFunctionRequest{})
+		if len(sent) > 1 || (len(sent) == 1) != (tc.want != "") || len(sent) == 1 && sent[0] != tc.want || (err == nil) != (tc.want != "") {
+			t.Errorf("%s with %s: sent %q, %v; want %q", tc.org, tc.ref, sent, err, tc.want)
+		}
 	}
 }

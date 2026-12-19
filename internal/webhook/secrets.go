@@ -12,6 +12,12 @@ type SecretProvider interface {
 	Secret(ctx context.Context, ref string) (string, error)
 }
 
+// OrganizationSecrets is implemented by providers that can tell the secrets an organization has stored itself from
+// those of the deployment. What an ontology refers to is resolved with it for every organization but the default one.
+type OrganizationSecrets interface {
+	OrganizationSecret(ctx context.Context, ref string) (string, error)
+}
+
 // EnvSecrets resolves env://NAME from the process environment (see Secrets for vault://).
 type EnvSecrets struct{}
 

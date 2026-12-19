@@ -31,6 +31,13 @@
 - **时序触发器**：数据源主机要在 automate-service 的 `ONTO_WEBHOOK_ALLOWED_HOSTS` 或出站白名单里。
 - **向量服务**：query-service 和 agent-service 都要配置 `ONTO_EMBEDDING_URL`。
 - **多组织**：automate-service 和（新）indexer 的 `ONTO_OMS_TOKEN` 需要平台管理员身份，才能处理非默认组织。
+- （新）**非默认组织的外部系统地址**：虚拟表、时序（含时序触发器）与回写不再使用 `ONTO_SOURCE_<连接器>_DSN`、`ONTO_SOURCE_<连接器>_URL`、`env://` 和外部 Vault。升级前，每个用到它们的非默认组织要：
+  1. 把地址存进自己的密钥，连接器的 `dsnRef` 写成 `vault://<名称>`；REST 和 HTTP 时序连接器也可以不写 `dsnRef`，继续用本体里的 `baseUrl`；
+  2. 把 `authSecretRef` 改成 `vault://<名称>`，凭据存进自己的密钥；
+  3. 把这些主机加进自己的出站白名单。
+
+  query-service、automate-service 和 oms 都需要 `ONTO_SECRETS_MASTER_KEY`（Helm 已配置）。默认组织不受影响。
+- （新）**非默认组织的 webhook 凭据**：`secretRef` 不再使用 `env://` 和外部 Vault。升级前，把这些组织用到的 webhook 改成 `vault://<名称>` 并重新发布本体，每个组织把凭据存进自己的密钥。共享本体改成 `vault://` 后，默认组织也要存一份，或在外部 Vault 里提供同名密钥。action-service、query-service、automate-service 和 oms 都需要 `ONTO_SECRETS_MASTER_KEY`（Helm 已配置）。`ONTO_NOTIFY_SECRET` 属于部署配置，不受影响。
 - （新）**索引器**：要为非默认组织同步，需配置 `ONTO_SECRETS_MASTER_KEY`（Helm 已加入 indexer 的 `secretKeys`），并用 `ONTO_ONTOLOGIES` 列出本体；不设时只处理 `ONTO_ONTOLOGY`。如果已经为所有服务统一设置了 `ONTO_ONTOLOGIES`，索引器会开始同步其中的其他本体。
 
 ## 3. 升级后会开始执行的内容
@@ -82,6 +89,13 @@
 - （新）非默认组织有自己的 OpenSearch 索引 `onto-<组织>.<本体>-<类型>`，由索引器建立。索引器第一次同步前，这些组织的检索返回 502。默认组织的索引名不变。
 - （新）索引器指标增加 `org` 和 `ontology` 标签。按 `source` 聚合的查询仍可用，多组织时请改为按三者聚合。
 - （新）索引器启动时遇到无效的数据源地址不再退出，而是在日志和运行状态里报错，其他数据源照常同步。`--force` 只对默认组织或 `--org` 指定的组织生效。
+
+**外部系统（多组织）**
+
+- （新）非默认组织没有配置自己的地址时，虚拟表和时序查询返回 503（`VIRTUAL_CONNECTOR_UNAVAILABLE` 或 `TIMESERIES_SOURCE_UNAVAILABLE`），时序触发器报错，回写目标暂停。变更不会丢，配置后从原位置继续投递。
+- （新）`ONTO_SOURCE_<连接器>_URL` 的主机不再对非默认组织自动放行，这些组织的 webhook 如果用到，也要把主机加进自己的白名单。
+- （新）非默认组织的 webhook 引用 `env://`、外部 Vault 或自己没有的密钥时，不发请求：动作写回返回 424 `WRITEBACK_FAILED`，本体不变；副作用记为失败；webhook 类回写目标暂停，配置后继续。升级前这些请求会带上部署方的凭据，如果目标主机不归部署方管理，请更换这些凭据。
+- 升级前，非默认组织的回写会写进 `ONTO_SOURCE_<连接器>_DSN` 指向的外部库。这些数据不会自动清理，请自行核对。
 
 **本体**
 
