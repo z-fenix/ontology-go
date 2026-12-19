@@ -380,12 +380,12 @@ func (s *Service) ObjectSetSearch(ctx context.Context, c Caller, req ObjectSetSe
 		size = MaxPageSize
 	}
 	hash := objectSetHash(expanded, req.OrderBy)
-	offset, _, err := decodeToken(req.PageToken, ont.Version, hash)
+	after, err := s.pageTokens().decode(req.PageToken, ont.Version, hash)
 	if err != nil {
 		return nil, err
 	}
-	objs, more, err := ss.ObjectSetSearch(ctx, ont, objstore.ObjectSetSearchQuery{
-		Set: expanded, OrderBy: req.OrderBy, Offset: offset, Limit: size, Vis: visMap,
+	objs, next, err := ss.ObjectSetSearch(ctx, ont, objstore.ObjectSetSearchQuery{
+		Set: expanded, OrderBy: req.OrderBy, After: after, Limit: size, Vis: visMap,
 	})
 	if err != nil {
 		return nil, queryErr(err)
@@ -398,8 +398,8 @@ func (s *Service) ObjectSetSearch(ctx context.Context, c Caller, req ObjectSetSe
 		vis = VisibilityScatter
 	}
 	page := &Page{Data: vs, OntologyVersion: ont.Version, Visibility: vis}
-	if more {
-		page.NextPageToken = encodeToken(offset+len(objs), ont.Version, hash, vis)
+	if next != nil {
+		page.NextPageToken = s.pageTokens().encode(next, ont.Version, hash)
 	}
 	return page, nil
 }

@@ -18,6 +18,7 @@ import (
 type Service struct {
 	store   *Store
 	codeGen *idgen.Engine
+	indexes *IndexBuilder
 }
 
 // NewService builds the OMS service.
@@ -221,7 +222,11 @@ func (s *Service) activate(ctx context.Context, apiName string, version int64) e
 	if err := s.store.Activate(ctx, tx, apiName, version); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.indexes.Wake()
+	return nil
 }
 
 // ActivateVersion is used by the :activate endpoint for rollback. It refuses an activation

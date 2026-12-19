@@ -95,6 +95,16 @@ objectType:
     tuples:
       - { relation: aircraft, target: "aircraft:{{tailNumber}}" }
       - { relation: assignee, target: "user:{{technicianId}}" }
+  # The console lists work orders by status with the most urgent first.
+  indexes:
+    - fields:
+        - { field: status }
+        - { field: priority, direction: desc }
+    # Engineers see the work orders of the aircraft at their base; this counts them by status and averages the priority.
+    - fields:
+        - { field: tailNumber }
+        - { field: status }
+        - { field: priority }
   healthChecks:
     freshness:
       maxSyncLagMinutes: 1440

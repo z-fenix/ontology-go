@@ -264,12 +264,12 @@ func (s *Service) InterfaceSearch(ctx context.Context, c Caller, iface string, r
 		visMap, _, verr := s.resolveTypesVisMap(ctx, c, ont, types, extraVis)
 		if verr == nil {
 			hash := queryHash("@"+iface, req)
-			offset, _, terr := decodeToken(req.PageToken, ont.Version, hash)
+			after, terr := s.pageTokens().decode(req.PageToken, ont.Version, hash)
 			if terr != nil {
 				return nil, terr
 			}
-			objs, more, qerr := ss.InterfaceSearch(ctx, ont, iface, objstore.InterfaceSearchQuery{
-				Types: types, Where: req.Where, OrderBy: req.OrderBy, Offset: offset, Limit: size, Vis: visMap,
+			objs, next, qerr := ss.InterfaceSearch(ctx, ont, iface, objstore.InterfaceSearchQuery{
+				Types: types, Where: req.Where, OrderBy: req.OrderBy, After: after, Limit: size, Vis: visMap,
 			})
 			if qerr != nil {
 				return nil, queryErr(qerr)
@@ -279,8 +279,8 @@ func (s *Service) InterfaceSearch(ctx context.Context, c Caller, iface string, r
 				return nil, verr
 			}
 			page := &Page{Data: vs, OntologyVersion: ont.Version, Visibility: VisibilityScatter}
-			if more {
-				page.NextPageToken = encodeToken(offset+len(objs), ont.Version, hash, VisibilityScatter)
+			if next != nil {
+				page.NextPageToken = s.pageTokens().encode(next, ont.Version, hash)
 			}
 			return page, nil
 		}

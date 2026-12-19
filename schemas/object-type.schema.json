@@ -118,6 +118,13 @@
     "healthChecks": {
      "$ref": "object-type.schema.json#/$defs/healthChecks"
     },
+    "indexes": {
+     "description": "Database indexes for searches that filter by the leading fields and sort by the following ones (OT031, OT032). They are built in the background after a publish, without blocking writes.",
+     "type": "array",
+     "items": {
+      "$ref": "object-type.schema.json#/$defs/index"
+     }
+    },
     "implements": {
      "description": "Interface types (Spec 7.2) this object type satisfies; every interface property must exist here with the same type, and required if the interface requires it (IM001, IM002).",
      "type": "array",
@@ -156,6 +163,42 @@
     "WARNING",
     "CRITICAL"
    ]
+  },
+  "index": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "fields"
+   ],
+   "properties": {
+    "fields": {
+     "description": "Put the fields that are compared with = first, then those that are sorted by.",
+     "type": "array",
+     "minItems": 1,
+     "maxItems": 8,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "field"
+      ],
+      "properties": {
+       "field": {
+        "$ref": "common.schema.json#/$defs/memberName"
+       },
+       "direction": {
+        "description": "The direction that searches sort by; it does not matter for a field that is only filtered.",
+        "type": "string",
+        "enum": [
+         "asc",
+         "desc"
+        ],
+        "default": "asc"
+       }
+      }
+     }
+    }
+   }
   },
   "healthChecks": {
    "description": "Declarative Data Health quality checks evaluated after sync or on schedule (HC001-HC004).",

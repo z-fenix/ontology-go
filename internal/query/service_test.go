@@ -98,15 +98,7 @@ func (f *fakeStore) Search(_ context.Context, _ *spec.CompiledOntology, typ stri
 		}
 		all = in
 	}
-	if q.Offset >= len(all) {
-		return nil, false, nil
-	}
-	end := q.Offset + q.Limit
-	more := end < len(all)
-	if !more {
-		end = len(all)
-	}
-	return all[q.Offset:end], more, nil
+	return pageObjects(all, q, compareNullsLast)
 }
 
 func (f *fakeStore) Aggregate(_ context.Context, _ *spec.CompiledOntology, _ string, q objstore.AggQuery) ([]objstore.AggRow, bool, error) {

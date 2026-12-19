@@ -55,6 +55,8 @@ type Object struct {
 	EditedProps []string
 	EditedAt    map[string]time.Time
 	Deleted     bool
+	// Position is where Search found the object in the requested order. Other reads leave it nil.
+	Position *Position
 }
 
 // EditOp is the kind of an edit.

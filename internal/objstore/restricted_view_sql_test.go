@@ -27,7 +27,7 @@ func TestRestrictedViewIsPartOfEveryObjectQuery(t *testing.T) {
 		"unrestricted": {}, "visible keys": {PKs: []string{"WO-1"}},
 		"relational scope": {Scope: &RowScope{PropIn: &PropInScope{Property: "status", Values: []string{"OPEN"}}}},
 	} {
-		sql, args, _, _, err := compileSearchSQL(ctx, ont, "WorkOrder", SearchQuery{RestrictPKs: access.PKs, Scope: access.Scope}, nil)
+		sql, args, _, err := compileSearchSQL(ctx, ont, "WorkOrder", SearchQuery{RestrictPKs: access.PKs, Scope: access.Scope}, KeyRange{}, 11, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

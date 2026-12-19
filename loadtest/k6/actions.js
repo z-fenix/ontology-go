@@ -32,7 +32,12 @@ export const options = {
 const managers = byBase(users, (u) => u.role === 'manager');
 const techs = byBase(technicians);
 
-export function apply() {
+// The keys differ from run to run: a key used before would return the earlier result instead of running the action.
+export function setup() {
+  return { run: Date.now().toString(36) };
+}
+
+export function apply(data) {
   const i = exec.scenario.iterationInTest;
   if (i >= workOrders.length) {
     exhausted.add(1);
@@ -43,7 +48,7 @@ export function apply() {
   const tech = pick(techs[wo.base] || technicians);
   const body = JSON.stringify({ parameters: { workOrder: wo.id, technician: tech.id, note: 'load test' } });
   const res = http.post(`${ACTION_URL}/api/v1/ontologies/${ONTOLOGY}/actions/${ACTION}/apply`, body, {
-    headers: headers(mgr.id, { 'Idempotency-Key': `lt-${ACTION}-${wo.id}` }),
+    headers: headers(mgr.id, { 'Idempotency-Key': `lt-${data.run}-${ACTION}-${wo.id}` }),
     tags: { name: 'apply' },
   });
   if (res.status === 202) pending.add(1);

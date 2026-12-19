@@ -537,7 +537,7 @@ func collectWhereLinkTypes(ont *spec.CompiledOntology, srcType string, w *Where,
 type ObjectSetSearchQuery struct {
 	Set     *ObjectSetDef
 	OrderBy []OrderBy
-	Offset  int
+	After   *Position // nil starts at the beginning
 	Limit   int
 	Vis     VisMap
 }
@@ -558,122 +558,80 @@ func CompileObjectSetSearchSQL(ont *spec.CompiledOntology, q ObjectSetSearchQuer
 
 // CompileObjectSetSearchSQLWithOverlay builds the ObjectSet search SQL with an optional ScenarioOverlay.
 func CompileObjectSetSearchSQLWithOverlay(ont *spec.CompiledOntology, q ObjectSetSearchQuery, ov *ScenarioOverlay) (string, []any, SetTarget, int, error) {
-	return compileObjectSetSearchSQL(context.Background(), ont, q, ov)
+	limit := searchLimit(q.Limit)
+	sql, args, target, err := compileObjectSetSearchSQL(context.Background(), ont, q, q.After.Ranges(true, nil)[0], limit+1, ov)
+	return sql, args, target, limit, err
 }
 
-func compileObjectSetSearchSQL(ctx context.Context, ont *spec.CompiledOntology, q ObjectSetSearchQuery, ov *ScenarioOverlay) (string, []any, SetTarget, int, error) {
-	limit := q.Limit
-	if limit <= 0 {
-		limit = defaultPageSize
-	}
-	if limit > MaxSearchLimit {
-		limit = MaxSearchLimit
-	}
-	if q.Offset < 0 {
-		return "", nil, SetTarget{}, 0, fmt.Errorf("%w: negative offset", ErrInvalidQuery)
+func compileObjectSetSearchSQL(ctx context.Context, ont *spec.CompiledOntology, q ObjectSetSearchQuery, r KeyRange, rows int, ov *ScenarioOverlay) (string, []any, SetTarget, error) {
+	fail := func(err error) (string, []any, SetTarget, error) { return "", nil, SetTarget{}, err }
+	if err := q.After.Check(len(q.OrderBy)); err != nil {
+		return fail(err)
 	}
 	b := newBuilder(ctx, ont, q.Vis)
 	b.overlay = ov
 	keysSQL, target, err := compileSetKeysSQL(b, q.Set, 0, nil)
 	if err != nil {
-		return "", nil, SetTarget{}, 0, err
+		return fail(err)
 	}
 	switch target.Kind {
 	case SetTargetObject:
 		m, err := meta(ont, target.Name)
 		if err != nil {
-			return "", nil, SetTarget{}, 0, err
+			return fail(err)
 		}
 		rel, err := b.relationFrom(m)
 		if err != nil {
-			return "", nil, SetTarget{}, 0, err
+			return fail(err)
 		}
-		order, err := b.order(m, "t0", q.OrderBy)
+		keys, err := b.sortKeys(m, "t0", q.OrderBy)
 		if err != nil {
-			return "", nil, SetTarget{}, 0, err
+			return fail(err)
 		}
-		sql := fmt.Sprintf(`SELECT %s."_type", %s FROM %s %s JOIN %s %s ON %s = %s."_pk" WHERE NOT %s ORDER BY %s LIMIT %d OFFSET %d`,
-			ident("s"), ident("t0", "_pk"), keysSQL, ident("s"), rel, ident("t0"),
-			ident("t0", "_pk"), ident("s"), ident("t0", "_deleted"), order, limit+1, q.Offset)
-		return sql, b.args, target, limit, nil
+		typ, pk := ident("s", "_type"), ident("t0", "_pk")
+		sql := fmt.Sprintf(`SELECT %s, %s%s FROM %s %s JOIN %s %s ON %s = %s WHERE NOT %s AND %s ORDER BY %s LIMIT %d`,
+			typ, pk, keyTexts(keys), keysSQL, ident("s"), rel, ident("t0"), pk, ident("s", "_pk"),
+			ident("t0", "_deleted"), b.rangeCond(keys, "", pk, q.After, r), orderSQL(keys, "", pk), rows)
+		return sql, b.args, target, nil
 
 	case SetTargetInterface:
 		it := ont.InterfaceTypes[target.Name]
 		impls := implementingTypesOf(ont, target.Name)
 		unionSQL, err := buildInterfaceUnionSQL(b, it, impls, nil)
 		if err != nil {
-			return "", nil, SetTarget{}, 0, err
+			return fail(err)
 		}
-		var orderParts []string
-		for _, ob := range q.OrderBy {
-			ip, ok := it.Properties[ob.Field]
-			if !ok {
-				return "", nil, SetTarget{}, 0, fmt.Errorf("%w: %q is not a property of interface %q", ErrInvalidQuery, ob.Field, target.Name)
-			}
-			if !orderable(ip.Type.Base) && ip.Type.Base != spec.TBoolean {
-				return "", nil, SetTarget{}, 0, fmt.Errorf("%w: cannot sort by %s (%s)", ErrInvalidQuery, ob.Field, ip.Type)
-			}
-			dir := strings.ToUpper(ob.Direction)
-			if dir == "" {
-				dir = "ASC"
-			}
-			if dir != "ASC" && dir != "DESC" {
-				return "", nil, SetTarget{}, 0, fmt.Errorf("%w: direction must be asc or desc", ErrInvalidQuery)
-			}
-			orderParts = append(orderParts, ident("u", ColumnName(ip))+" "+dir+" NULLS LAST")
+		keys, err := interfaceSortKeys(it, "u", q.OrderBy)
+		if err != nil {
+			return fail(err)
 		}
-		orderParts = append(orderParts, ident("u", "_type")+" ASC", ident("u", "_pk")+" ASC")
-		sql := fmt.Sprintf(`SELECT %s."_type", %s."_pk" FROM %s %s JOIN %s %s ON %s."_type" = %s."_type" AND %s."_pk" = %s."_pk" ORDER BY %s LIMIT %d OFFSET %d`,
-			ident("u"), ident("u"), keysSQL, ident("s"), unionSQL, ident("u"),
-			ident("u"), ident("s"), ident("u"), ident("s"), strings.Join(orderParts, ", "), limit+1, q.Offset)
-		return sql, b.args, target, limit, nil
+		typ, pk := ident("u", "_type"), ident("u", "_pk")
+		sql := fmt.Sprintf(`SELECT %s, %s%s FROM %s %s JOIN %s %s ON %s = %s AND %s = %s WHERE %s ORDER BY %s LIMIT %d`,
+			typ, pk, keyTexts(keys), keysSQL, ident("s"), unionSQL, ident("u"), typ, ident("s", "_type"), pk, ident("s", "_pk"),
+			b.rangeCond(keys, typ, pk, q.After, r), orderSQL(keys, typ, pk), rows)
+		return sql, b.args, target, nil
 	}
-	return "", nil, SetTarget{}, 0, fmt.Errorf("%w: unsupported set target %v", ErrInvalidQuery, target)
+	return fail(fmt.Errorf("%w: unsupported set target %v", ErrInvalidQuery, target))
 }
 
-// ObjectSetSearch executes q and hydrates matching objects in exact sorted order.
-func (s *Store) ObjectSetSearch(ctx context.Context, ont *spec.CompiledOntology, q ObjectSetSearchQuery) ([]*Object, bool, error) {
-	sql, args, _, limit, err := compileObjectSetSearchSQL(ctx, ont, q, ScenarioOverlayFromContext(ctx))
+// ObjectSetSearch executes q and hydrates matching objects in exact sorted order. next is the position that the
+// following page continues after, nil when there is none.
+func (s *Store) ObjectSetSearch(ctx context.Context, ont *spec.CompiledOntology, q ObjectSetSearchQuery) (objs []*Object, next *Position, err error) {
+	plan, err := InspectObjectSet(ont, q.Set, nil)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
-	var refs []ObjectRef
-	if err := s.withReadDB(ctx, func(db DB) error {
-		rows, qerr := db.Query(ctx, sql, args...)
-		if qerr != nil {
-			return fmt.Errorf("objectSet search: %w", qerr)
-		}
-		for rows.Next() {
-			var r ObjectRef
-			if serr := rows.Scan(&r.Type, &r.PK); serr != nil {
-				rows.Close()
-				return serr
-			}
-			refs = append(refs, r)
-		}
-		rows.Close()
-		return rows.Err()
-	}); err != nil {
-		return nil, false, err
-	}
-	more := len(refs) > limit
-	if more {
-		refs = refs[:limit]
-	}
-	if len(refs) == 0 {
-		return nil, false, nil
-	}
-	found, err := s.GetManyScoped(ctx, ont, refs, q.Vis)
+	spansTypes := plan.Target.Kind == SetTargetInterface
+	refs, next, err := s.searchRefs(ctx, ont, q.Vis, q.After.Ranges(spansTypes, nil), q.Limit, len(q.OrderBy), func(vis VisMap, r KeyRange, rows int) (string, []any, error) {
+		q.Vis = vis
+		sql, args, _, err := compileObjectSetSearchSQL(ctx, ont, q, r, rows, ScenarioOverlayFromContext(ctx))
+		return sql, args, err
+	})
 	if err != nil {
-		return nil, false, err
+		return nil, nil, fmt.Errorf("objectSet search: %w", err)
 	}
-	out := make([]*Object, 0, len(refs))
-	for _, r := range refs {
-		if o, ok := found[r]; ok {
-			out = append(out, o)
-		}
-	}
-	return out, more, nil
+	objs, err = s.hydrate(ctx, ont, refs, q.Vis)
+	return objs, next, err
 }
 
 // CompileObjectSetAggregateSQL builds the parameterized SQL statement for ObjectSetAggQuery.
@@ -764,23 +722,14 @@ func compileObjectSetAggregateSQL(ctx context.Context, ont *spec.CompiledOntolog
 
 // ObjectSetAggregate executes an aggregation over q.
 func (s *Store) ObjectSetAggregate(ctx context.Context, ont *spec.CompiledOntology, q ObjectSetAggQuery) ([]AggRow, bool, error) {
-	sql, args, groups, metrics, limit, err := compileObjectSetAggregateSQL(ctx, ont, q, ScenarioOverlayFromContext(ctx))
-	if err != nil {
-		return nil, false, err
-	}
-	var res []AggRow
-	var more bool
-	if err := s.withReadDB(ctx, func(db DB) error {
-		rows, qerr := db.Query(ctx, sql, args...)
-		if qerr != nil {
-			return fmt.Errorf("objectSet aggregate: %w", qerr)
+	res, more, err := s.aggregate(ctx, func(db DB) (_ string, _ []any, _ []*spec.Property, _ []metricCol, _ int, err error) {
+		if q.Vis, err = visByKeys(ctx, db, ont, q.Vis); err != nil {
+			return
 		}
-		defer rows.Close()
-		var serr error
-		res, more, serr = scanAggRows(rows, groups, metrics, limit)
-		return serr
-	}); err != nil {
-		return nil, false, err
+		return compileObjectSetAggregateSQL(ctx, ont, q, ScenarioOverlayFromContext(ctx))
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("objectSet aggregate: %w", err)
 	}
 	return res, more, nil
 }

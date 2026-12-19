@@ -65,6 +65,8 @@ func main() {
 	store := oms.NewStore(pool)
 	svc := oms.NewService(store)
 	svc.SetCodeEngine(codeEng)
+	indexes := oms.NewIndexBuilder(pool)
+	svc.SetIndexBuilder(indexes)
 	secretProvider, err := secrets.ProviderFromEnv(pool, "oms")
 	if err != nil {
 		slog.Error("secrets configuration", "err", err)
@@ -90,10 +92,16 @@ func main() {
 			stop()
 		}
 	}()
+	builderStopped := make(chan struct{})
+	go func() { indexes.Run(ctx); close(builderStopped) }()
 	<-ctx.Done()
 	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutCtx)
+	select {
+	case <-builderStopped:
+	case <-shutCtx.Done():
+	}
 	slog.Info("oms stopped")
 }
 

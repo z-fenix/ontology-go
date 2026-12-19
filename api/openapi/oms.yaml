@@ -698,6 +698,70 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '500':
           $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/indexes:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    get:
+      operationId: listIndexes
+      summary: List declared indexes
+      tags:
+      - versions
+      description: The database indexes that the active version declares, and how far their creation is. They are created
+        in the background after a publish, without blocking reads or writes.
+      responses:
+        '200':
+          description: Declared indexes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IndexList'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/indexes/{index}/retry:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: index
+      in: path
+      required: true
+      description: Index name from the list.
+      schema:
+        type: string
+    post:
+      operationId: retryIndex
+      summary: Create a failed index again now
+      tags:
+      - versions
+      description: A failed index is tried again by itself, after 30 seconds and then at growing intervals up to an hour.
+        This does not wait. An index that is being created or ready stays as it is.
+      responses:
+        '200':
+          description: The index as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IndexStatus'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
   /api/v1/ontologies/{ont}/branches:
     parameters:
     - name: ont
@@ -2435,6 +2499,94 @@ components:
         pos:
           type: object
           additionalProperties: true
+    IndexList:
+      type: object
+      required:
+      - ontology
+      - version
+      - indexes
+      properties:
+        ontology:
+          type: string
+        version:
+          type: integer
+          format: int64
+        indexes:
+          type: array
+          items:
+            $ref: '#/components/schemas/IndexStatus'
+    IndexStatus:
+      type: object
+      required:
+      - name
+      - objectType
+      - fields
+      - status
+      - attempts
+      properties:
+        name:
+          type: string
+          description: Name in the database schema obj.
+        objectType:
+          type: string
+        fields:
+          type: array
+          items:
+            type: object
+            required:
+            - field
+            properties:
+              field:
+                type: string
+              direction:
+                type: string
+                enum:
+                - asc
+                - desc
+                description: asc when missing.
+        status:
+          type: string
+          enum:
+          - PENDING
+          - BUILDING
+          - READY
+          - FAILED
+        attempts:
+          type: integer
+        error:
+          type: string
+          description: Why the last attempt failed. Only owners of the ontology see it.
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+        nextAttemptAt:
+          type: string
+          format: date-time
+        progress:
+          type: object
+          description: What PostgreSQL reports about a running creation. It has several phases, and each counts from zero.
+          required:
+          - phase
+          - done
+          - total
+          properties:
+            phase:
+              type: string
+            unit:
+              type: string
+              enum:
+              - blocks
+              - rows
+              - transactions
+            done:
+              type: integer
+              format: int64
+            total:
+              type: integer
+              format: int64
     Change:
       type: object
       required:
@@ -2444,6 +2596,7 @@ components:
       properties:
         kind:
           type: string
+          description: Such as add_property, drop_property, add_index or drop_index.
         path:
           type: string
         breaking:

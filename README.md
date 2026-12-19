@@ -139,6 +139,8 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | VW003 | 错误 | WorkshopApp 组件绑定了未知资产或变量：workshopApp 组件引用的变量、对象类型、属性、动作或参数绑定必须已在当前应用或本体中声明。 |
 | VW004 | 错误 | WorkshopApp 变量或组件配置非法：workshopApp 的变量名与组件 ID 必须唯一，且组件 kind 与变量 kind 必须是支持的枚举值。 |
 | OT030 | 错误 | 管道变换 SQL 或 Schema Drift 策略非法：datasource.transformSql 必须是单条只读 SELECT/CTE 查询且禁止 DML/DDL；schemaDriftPolicy 必须为 WARN、BLOCK 或 IGNORE。 |
+| OT031 | 错误 | 索引声明非法：indexes 的每一项须有 1 到 8 个不重复的字段，且是本类型已声明、可排序的存储属性（不能是派生、向量、数组、结构或地理类型）；direction 为 asc 或 desc；不能有两个相同的索引；VIRTUAL 数据源的类型不能声明索引。 |
+| OT032 | 警告 | 索引字段可能过长：PostgreSQL 会拒绝索引项超过约 2700 字节的行，写入时才报错。建议给索引里的 string 字段设置 maxLength 或 enum，各字段合计不超过 600 个字符。主键、唯一属性和外键除外，它们本来就有索引。 |
 | WS001 | 错误 | Writeback Sink 定义非法：writebackSink 必须具有唯一的 apiName，精确指定 connector 或 webhook 之一，并提供必填目标表或主题及合法操作列表。 |
 | WS002 | 错误 | Writeback Sink 引用了未知本体资产：writebackSink 引用的 objectType、connector、webhook 或 columnMapping 属性必须在本体中已声明且类型受支持。 |
 | AU006 | 错误 | ObjectSet 集合触发器配置非法：trigger.objectSet 必须引用已存在的 objectType、合法的 mode（ADDED/REMOVED/THRESHOLD），且 THRESHOLD 模式必须提供 thresholdOp 与 thresholdValue。 |
@@ -246,6 +248,29 @@ RID 规则：同一 `(ontology, kind, apiName)` 跨版本复用同一个 RID；�
 与 Spec 的差异：
 - `dropProperty` 迁移只做软删除，保留物理列。
 
+### 过滤和排序的索引
+
+主键、外键和唯一属性自动有索引，其他常用的过滤和排序字段在对象类型里用 `indexes` 声明：
+
+```yaml
+objectType:
+  apiName: WorkOrder
+  # ...
+  indexes:
+    - fields:
+        - { field: status }                      # 先写用“等于”过滤的字段
+        - { field: priority, direction: desc }   # 再写排序字段，方向与查询一致
+```
+
+- **用法**：索引按“等于条件的字段在前、排序字段在后”匹配查询，上例适合“按状态过滤、按优先级从高到低排序”，翻到多深都一样快。排序方向相反的查询用不上它，需要另外声明一个。索引会拖慢写入并占磁盘，只给常用的查询声明。
+- **带权限的聚合**：权限来自父对象时（例如工程师能看本基地飞机的工单），把指向父对象的外键放第一个，后面跟分组和统计用到的字段，例如 `tailNumber, status, priority`。聚合只读索引，不读表。
+- **限制**：严格行级隔离开启时（Helm 默认），PostgreSQL 不用索引比较 `decimal` 值，所以按 `decimal` 排序翻得越深越慢，结果不受影响。
+- **校验**：规则 OT031、OT032。`VIRTUAL` 类型不能声明，请在源库里建索引。
+- **创建**：发布只登记，激活后由 OMS 在后台用 `CREATE INDEX CONCURRENTLY` 逐个创建，不阻塞读写，多个副本中只有一个在做。创建期间如果有发布或迁移要改这张表，它会让路，之后自动重来。长事务（例如首次全量同步）会让创建一直等到它结束。
+- **改动与删除**：改了定义就先建新索引，就绪后再删旧的；不再被任何组织的激活版本声明的索引自动删除。
+- **失败**：清掉没建完的索引，30 秒后重试，间隔逐次加倍，最长 1 小时。OMS 中途退出后，重启或其他副本会重建。
+- **查看**：`ontoctl indexes mro` 或 `GET /api/v1/ontologies/{ont}/indexes`，显示状态、进度和失败原因（原因只给本体管理员看）；有失败的索引时命令退出码为 1。`ontoctl indexes mro --retry <索引名>` 立即重试。`ontoctl ddl` 会打印建索引语句。
+
 ## 动作服务（action-service）：执行、幂等与乐观锁
 
 ```bash
@@ -329,7 +354,7 @@ make publish-example              # 终端 2：发布 examples/ontology
 2. 收集目录下所有 `*.yaml` / `*.yml`，路径一律为相对路径、`/` 分隔、排序后发送（总大小上限 8 MB）。
 3. `POST {oms}/api/v1/ontologies/{apiName}/versions`，OMS 重新编译、diff、检查迁移、建表、激活。
 4. 输出结果：
-   - 新版本：`published mro version 3 (ACTIVE)`，并列出变更
+   - 新版本：`published mro version 3 (ACTIVE)`，并列出变更；新声明的索引在后台创建，用 `ontoctl indexes` 查看
    - 内容没变：`unchanged: mro version 2 already has this content`
    - `--dry-run`：只列出会发生的变更
    - 被拒绝（校验失败、MG001 迁移有误、PUB002 缺迁移、PUB003 建表失败、`MIGRATION_CONFIRMATION_REQUIRED`）：打印错误码和明细，退出码 1
@@ -887,7 +912,8 @@ worker 进程里定期扫描两类卡住的执行，默认每分钟一次，只�
 - **截断判断**：OpenFGA 在达到 `OPENFGA_LIST_OBJECTS_MAX_RESULTS`（默认 1000）或 `OPENFGA_LIST_OBJECTS_DEADLINE`（默认 3s）时会静默返回部分结果。所以结果数等于上限、或耗时超过超时时间的 90%，都按"可能不完整"处理并退回逐对象检查。`ONTO_FGA_LIST_MAX_RESULTS` 和 `ONTO_FGA_LIST_DEADLINE` 必须和 OpenFGA 服务端这两个设置一致。想下推更大的集合，可以调大服务端上限，或者设 `ONTO_FGA_LIST_STREAMED=true` 改用流式接口（只受超时限制）。
 - **Agent**：用它代表的用户的可见集合；没有代表用户的 Agent 看不到受保护对象。
 - **缓存**：可见集合按"用户 × 关系 × 类型 × 模型 ID"缓存，默认 10 秒（`ONTO_FGA_LIST_CACHE_TTL`，0 关闭）。fga-sync 每次写完元组发 PostgreSQL 通知 `fga_tuples`，查询服务和 Action 服务收到后清空缓存；其他工具直接写的元组最多晚一个 TTL 生效。请求头 `X-Onto-Consistency: HIGHER_CONSISTENCY` 跳过缓存，并让 OpenFGA 用高一致性模式。
-- **分页**：翻页令牌记住第一页用的策略，后续页沿用。下推得到的令牌如果在后续页时已无法下推（集合变大或被截断），返回 `409 PAGE_TOKEN_EXPIRED`，需要重新开始搜索。
+- **分页**：翻页令牌记录上一页最后一个对象的排序值和主键，下一页从它之后继续，不用 `OFFSET`。翻页途中有对象增删也不会重复或漏掉其他对象，翻到多深耗时都一样。后续页可以使用与第一页不同的策略。令牌已加密，密钥存在表 `query.page_token_key`，所有副本共用。升级前签发的旧令牌返回 `409 PAGE_TOKEN_EXPIRED`，需要重新开始搜索。
+- **按父对象授权**：搜索和聚合前先查出满足条件的父对象主键，再按外键筛选，这样能用上外键的索引。父对象超过 1 万个时改用子查询，大表上会慢很多。父类型很大时，给它决定权限的字段声明索引。
 - **关闭**：`ONTO_QUERY_PUSHDOWN=off` 恢复原来的逐对象检查。
 
 | 环境变量 | 默认 | 配置文件键 |
@@ -903,7 +929,7 @@ worker 进程里定期扫描两类卡住的执行，默认每分钟一次，只�
 
 ## 压测
 
-见 [loadtest/README.md](loadtest/README.md)：`cmd/seed` 生成种子数据并测索引延迟，k6 脚本测动作吞吐和查询延迟，`make loadtest-*` 串起整个流程。
+见 [loadtest/README.md](loadtest/README.md)：`cmd/seed` 生成种子数据并测索引延迟，k6 脚本测动作吞吐和查询延迟，`make loadtest-*` 串起整个流程。1000 万工单下的实测结果和前提条件也在那里。
 
 ## API 文档、多语言 SDK、GraphQL 与 MCP 授权
 

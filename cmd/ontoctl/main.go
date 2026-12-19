@@ -51,6 +51,7 @@ func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 		newDDLCmd(stdout, stderr),
 		newDiffCmd(stdout, stderr),
 		newPublishCmd(stdout, stderr),
+		newIndexesCmd(stdout, stderr),
 		newBranchCmd(stdout, stderr),
 		newRuntimeCmd(stdout, stderr),
 		newFGACmd(stdout, stderr),
@@ -173,6 +174,16 @@ func newDDLCmd(stdout, stderr io.Writer) *cobra.Command {
 			}
 			for _, st := range stmts {
 				fmt.Fprintln(stdout, st+";")
+			}
+			indexes, err := objstore.DeclaredIndexes(ont)
+			if err != nil {
+				return err
+			}
+			if len(indexes) > 0 {
+				fmt.Fprintln(stdout, "\n-- Declared indexes. Run them one by one, outside a transaction; OMS does so after a publish.")
+			}
+			for _, ix := range indexes {
+				fmt.Fprintln(stdout, ix.Create+";")
 			}
 			return nil
 		},

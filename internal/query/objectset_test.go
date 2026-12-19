@@ -114,19 +114,16 @@ func (m *scopedMemSetStore) filterVisible(ont *spec.CompiledOntology, typ string
 
 func (m *scopedMemSetStore) Search(_ context.Context, ont *spec.CompiledOntology, typ string, q objstore.SearchQuery) ([]*objstore.Object, bool, error) {
 	all := m.filterVisible(ont, typ, q.RestrictPKs, q.Scope, q.Vis)
-	if q.Offset >= len(all) {
-		return nil, false, nil
+	return pageObjects(all, q, compareNullsLast)
+}
+
+// nextPage is the page after a position, and the position that the next one continues after.
+func nextPage(all []*objstore.Object, after *objstore.Position, limit int) ([]*objstore.Object, *objstore.Position, error) {
+	objs, more, err := pageObjects(all, objstore.SearchQuery{After: after, Limit: limit}, compareNullsLast)
+	if err != nil || !more {
+		return objs, nil, err
 	}
-	limit := q.Limit
-	if limit <= 0 {
-		limit = 100
-	}
-	end := q.Offset + limit
-	more := end < len(all)
-	if !more {
-		end = len(all)
-	}
-	return all[q.Offset:end], more, nil
+	return objs, objs[len(objs)-1].Position, nil
 }
 
 func (m *scopedMemSetStore) Aggregate(_ context.Context, ont *spec.CompiledOntology, typ string, q objstore.AggQuery) ([]objstore.AggRow, bool, error) {
@@ -142,20 +139,12 @@ func (m *scopedMemSetStore) LinksScoped(ctx context.Context, ont *spec.CompiledO
 	return m.Links(ctx, ont, from, nav, limit)
 }
 
-func (m *scopedMemSetStore) InterfaceSearch(_ context.Context, ont *spec.CompiledOntology, _ string, q objstore.InterfaceSearchQuery) ([]*objstore.Object, bool, error) {
+func (m *scopedMemSetStore) InterfaceSearch(_ context.Context, ont *spec.CompiledOntology, _ string, q objstore.InterfaceSearchQuery) ([]*objstore.Object, *objstore.Position, error) {
 	var all []*objstore.Object
 	for _, t := range q.Types {
 		all = append(all, m.filterVisible(ont, t, nil, nil, q.Vis)...)
 	}
-	if q.Offset >= len(all) {
-		return nil, false, nil
-	}
-	end := q.Offset + q.Limit
-	more := end < len(all)
-	if !more {
-		end = len(all)
-	}
-	return all[q.Offset:end], more, nil
+	return nextPage(all, q.After, q.Limit)
 }
 
 func (m *scopedMemSetStore) InterfaceAggregate(_ context.Context, ont *spec.CompiledOntology, _ string, q objstore.InterfaceAggQuery) ([]objstore.AggRow, bool, error) {
@@ -178,21 +167,13 @@ func (m *scopedMemSetStore) InterfaceAggregate(_ context.Context, ont *spec.Comp
 	return rows, false, nil
 }
 
-func (m *scopedMemSetStore) ObjectSetSearch(_ context.Context, ont *spec.CompiledOntology, q objstore.ObjectSetSearchQuery) ([]*objstore.Object, bool, error) {
+func (m *scopedMemSetStore) ObjectSetSearch(_ context.Context, ont *spec.CompiledOntology, q objstore.ObjectSetSearchQuery) ([]*objstore.Object, *objstore.Position, error) {
 	plan, err := objstore.InspectObjectSet(ont, q.Set, nil)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	all := m.filterVisible(ont, plan.Target.Name, nil, nil, q.Vis)
-	if q.Offset >= len(all) {
-		return nil, false, nil
-	}
-	end := q.Offset + q.Limit
-	more := end < len(all)
-	if !more {
-		end = len(all)
-	}
-	return all[q.Offset:end], more, nil
+	return nextPage(all, q.After, q.Limit)
 }
 
 func (m *scopedMemSetStore) ObjectSetAggregate(_ context.Context, ont *spec.CompiledOntology, q objstore.ObjectSetAggQuery) ([]objstore.AggRow, bool, error) {

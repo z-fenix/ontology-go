@@ -111,33 +111,25 @@ func TestPushdownFallsBackWhenIncomplete(t *testing.T) {
 	}
 }
 
-func TestPageTokenKeepsItsStrategy(t *testing.T) {
-	// A per-object first page continues per-object even once push-down is available.
-	s, _ := pushdownFixture(t)
+func TestPagesContinueUnderAnotherStrategy(t *testing.T) {
+	// Push-down becomes available after the first page, and is gone again after the second.
+	s, fl := pushdownFixture(t)
 	vis := s.Visible
 	s.Visible = nil
-	first, err := s.Search(context.Background(), alice, "WorkOrder", SearchRequest{PageSize: 1})
-	if err != nil || first.Visibility != VisibilityPerObject {
-		t.Fatalf("first = %+v, %v", first, err)
+	next := func(token, wantMode, wantPK string) string {
+		t.Helper()
+		page, err := s.Search(context.Background(), alice, "WorkOrder", SearchRequest{PageSize: 1, PageToken: token})
+		if err != nil || page.Visibility != wantMode || len(page.Data) != 1 || page.Data[0].PK != wantPK {
+			t.Fatalf("page = %+v, %v; want %s by %s", page, err, wantPK, wantMode)
+		}
+		return page.NextPageToken
 	}
+	token := next("", VisibilityPerObject, "WO-1")
 	s.Visible = vis
-	next, err := s.Search(context.Background(), alice, "WorkOrder", SearchRequest{PageSize: 1, PageToken: first.NextPageToken})
-	if err != nil || next.Visibility != VisibilityPerObject || next.Data[0].PK != "WO-3" {
-		t.Fatalf("next = %+v, %v", next, err)
-	}
-
-	// A push-down page cannot continue once the visible set is no longer usable.
-	s2, fl := pushdownFixture(t)
-	first, err = s2.Search(context.Background(), alice, "WorkOrder", SearchRequest{PageSize: 1})
-	if err != nil || first.Visibility != VisibilityPushdown || first.NextPageToken == "" {
-		t.Fatalf("pushdown first = %+v, %v", first, err)
-	}
+	token = next(token, VisibilityPushdown, "WO-3")
 	fl.incomplete = true
-	s2.Visible.Flush()
-	_, err = s2.Search(context.Background(), alice, "WorkOrder", SearchRequest{PageSize: 1, PageToken: first.NextPageToken})
-	if code(t, err) != "PAGE_TOKEN_EXPIRED" {
-		t.Fatalf("err = %v", err)
-	}
+	s.Visible.Flush()
+	next(token, VisibilityPerObject, "WO-5")
 }
 
 func TestPushdownAggregate(t *testing.T) {

@@ -220,9 +220,9 @@ func (m *memOverlayStore) Links(ctx context.Context, ont *spec.CompiledOntology,
 
 func (m *memOverlayStore) allMerged(ctx context.Context, ont *spec.CompiledOntology, typ string, restrict []string, w *objstore.Where) ([]*objstore.Object, error) {
 	var baseAll []*objstore.Object
-	offset := 0
+	var after *objstore.Position
 	for {
-		chunk, more, err := m.base.Search(ctx, ont, typ, objstore.SearchQuery{Offset: offset, Limit: 1000})
+		chunk, more, err := m.base.Search(ctx, ont, typ, objstore.SearchQuery{After: after, Limit: 1000})
 		if err != nil {
 			return nil, err
 		}
@@ -230,7 +230,7 @@ func (m *memOverlayStore) allMerged(ctx context.Context, ont *spec.CompiledOntol
 		if !more || len(chunk) == 0 {
 			break
 		}
-		offset += len(chunk)
+		after = chunk[len(chunk)-1].Position
 	}
 	merged := objstore.OverlaySlice(baseAll, m.ov, typ)
 	var allow map[string]bool
@@ -265,36 +265,16 @@ func (m *memOverlayStore) Search(ctx context.Context, ont *spec.CompiledOntology
 	if err != nil {
 		return nil, false, err
 	}
-	if len(q.OrderBy) > 0 {
-		sort.SliceStable(matched, func(i, j int) bool {
-			for _, ob := range q.OrderBy {
-				vi := nestedFieldVal(matched[i].Props, ob.Field)
-				vj := nestedFieldVal(matched[j].Props, ob.Field)
-				cmp := compareAny(vi, vj)
-				if cmp == 0 {
-					continue
-				}
-				if strings.EqualFold(ob.Direction, "desc") {
-					return cmp > 0
-				}
-				return cmp < 0
-			}
-			return matched[i].Ref.PK < matched[j].Ref.PK
-		})
+	return pageObjects(matched, q, compareNullsLast)
+}
+
+// compareNullsLast orders values as the SQL store does.
+func compareNullsLast(a, b any, desc bool) int {
+	c := compareAny(a, b)
+	if desc && a != nil && b != nil {
+		return -c
 	}
-	limit := q.Limit
-	if limit <= 0 {
-		limit = 100
-	}
-	if q.Offset >= len(matched) {
-		return nil, false, nil
-	}
-	end := q.Offset + limit
-	more := end < len(matched)
-	if !more {
-		end = len(matched)
-	}
-	return matched[q.Offset:end], more, nil
+	return c
 }
 
 func (m *memOverlayStore) Aggregate(ctx context.Context, ont *spec.CompiledOntology, typ string, q objstore.AggQuery) ([]objstore.AggRow, bool, error) {
