@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestExamples takes every example through a complete deployment: its data comes from the external databases, users
@@ -56,6 +57,19 @@ func (p *platform) aircraftMaintenance(t *testing.T) {
 		if code, _ := p.call(t, "alice", http.MethodGet, "query-service", "/api/v1/ontologies/mro/objects/Aircraft/B-8810", nil); code != http.StatusNotFound && code != http.StatusForbidden {
 			t.Errorf("alice opens an aircraft in Beijing: %d", code)
 		}
+	})
+
+	t.Run("declared indexes are created after the publish", func(t *testing.T) {
+		var out map[string]any
+		for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+			out = p.must(t, "alice", http.MethodGet, "oms", "/api/v1/ontologies/mro/indexes", nil)
+			list, _ := out["indexes"].([]any)
+			ready := map[string]any{"objectType": "WorkOrder", "status": "READY"}
+			if len(list) == 2 && has(list[0].(map[string]any), ready) && has(list[1].(map[string]any), ready) {
+				return
+			}
+		}
+		t.Errorf("indexes = %v", out)
 	})
 
 	t.Run("links, aggregation and telemetry", func(t *testing.T) {

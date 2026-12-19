@@ -196,6 +196,8 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/actionTypes", h.listActionTypes)
 		r.Get("/actionTypes/{apiName}", h.getActionType)
 		r.Get("/migrations", h.listMigrations)
+		r.Get("/indexes", h.listIndexes)
+		r.Post("/indexes/{index}/retry", h.requireOwner(h.retryIndex))
 		r.Get("/ops/status", h.getOpsStatus)
 		r.Get("/health", h.getHealth)
 		r.Post("/health/run", h.requireOwner(h.runHealthChecks))

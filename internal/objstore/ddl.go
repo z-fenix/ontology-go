@@ -116,6 +116,68 @@ func namedIndex(prefix, table, col string) string {
 	return name[:maxIdentLen-9] + "_" + hex.EncodeToString(sum[:4])
 }
 
+// createIndexIfMissing runs create only when the index does not exist. CREATE INDEX IF NOT EXISTS alone locks the table
+// against writes before it looks, so that every publish would wait for running writers and stop the next ones.
+func createIndexIfMissing(table, index, create string) string {
+	schema, _ := splitTable(table)
+	return fmt.Sprintf(`DO $$ BEGIN IF to_regclass(%s) IS NULL THEN %s; END IF; END $$`, sqlLiteral(ident(schema, index)), create)
+}
+
+// Index is a declared index of an object type (spec.ObjectIndex) as it exists in the database.
+type Index struct {
+	Name       string
+	ObjectType string
+	Table      string // with its schema
+	Declared   spec.ObjectIndex
+	// Create builds the index while the table stays writable. It must run outside a transaction, and leaves an invalid
+	// index behind when it fails.
+	Create string
+}
+
+// DropIndex removes an index while the table stays writable. It must run outside a transaction.
+func DropIndex(name string) string {
+	return "DROP INDEX CONCURRENTLY IF EXISTS " + ident(Schema, name)
+}
+
+// DeclaredIndexes returns the indexes that the object types of ont declare. They are not part of PlanDDL, because
+// building one can take long and cannot be done in the transaction of a publish.
+//
+// An index holds the objects in the order of a search: the organization, the declared fields with NULLs last, and the
+// primary key, which ends every order. It includes the markings, which every caller is checked against, so that a query
+// which needs only fields of the index does not read the table. Its name contains a hash of the definition, so a changed
+// one gets another name.
+func DeclaredIndexes(ont *spec.CompiledOntology) ([]Index, error) {
+	var out []Index
+	for _, name := range sortedKeys(ont.ObjectTypes) {
+		ot := ont.ObjectTypes[name]
+		if !ot.HasMaterializedTable() {
+			continue
+		}
+		_, table := splitTable(ot.TableName)
+		for _, ix := range ot.Indexes {
+			var cols []string
+			if ot.TenantScope.Effective() != spec.TenantScopeShared {
+				cols = append(cols, ident("_org_id"))
+			}
+			id := "qx_" + table
+			for _, f := range ix.Fields {
+				p := ot.Properties[f.Field]
+				if p == nil || !Stored(p) {
+					return nil, fmt.Errorf("%s: index on unknown or computed property %q", name, f.Field)
+				}
+				cols = append(cols, sortKey{expr: ident(ColumnName(p)), desc: f.Descending()}.orderSQL())
+				id += "_" + ColumnName(p)
+			}
+			on := fmt.Sprintf(`%s (%s) INCLUDE ("_markings") WHERE NOT "_deleted"`, tableIdent(ot.TableName), strings.Join(append(cols, ident("_pk")), ", "))
+			sum := sha1.Sum([]byte(on))
+			id = id[:min(len(id), maxIdentLen-9)] + "_" + hex.EncodeToString(sum[:4])
+			out = append(out, Index{Name: id, ObjectType: name, Table: ot.TableName, Declared: ix,
+				Create: "CREATE INDEX CONCURRENTLY " + ident(id) + " ON " + on})
+		}
+	}
+	return out, nil
+}
+
 func sortedKeys[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
@@ -165,7 +227,8 @@ func rlsObjectTableDDL(ot *spec.ObjectType) []string {
 	t := tableIdent(ot.TableName)
 	_, tbl := splitTable(ot.TableName)
 	stmts := []string{
-		fmt.Sprintf(`CREATE INDEX IF NOT EXISTS %s ON %s USING GIN ("_markings")`, ident(indexName(tbl, "markings")), t),
+		createIndexIfMissing(ot.TableName, indexName(tbl, "markings"),
+			fmt.Sprintf(`CREATE INDEX IF NOT EXISTS %s ON %s USING GIN ("_markings")`, ident(indexName(tbl, "markings")), t)),
 		fmt.Sprintf(`ALTER TABLE %s ENABLE ROW LEVEL SECURITY`, t),
 		fmt.Sprintf(`ALTER TABLE %s FORCE ROW LEVEL SECURITY`, t),
 		fmt.Sprintf(`DROP POLICY IF EXISTS tenant_isolation ON %s`, t),
@@ -212,7 +275,8 @@ func createLinkTable(lt *spec.LinkType) ([]string, error) {
 	cols = append(cols, `PRIMARY KEY ("_org_id", "from_pk", "to_pk")`)
 	return []string{
 		fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (\n  %s\n)", t, strings.Join(cols, ",\n  ")),
-		fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s (\"_org_id\", %s)", ident(indexName(table, "to_pk")), t, ident("to_pk")),
+		createIndexIfMissing(LinkTableName(lt), indexName(table, "to_pk"),
+			fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s (\"_org_id\", %s)", ident(indexName(table, "to_pk")), t, ident("to_pk"))),
 		fmt.Sprintf(`ALTER TABLE %s ENABLE ROW LEVEL SECURITY`, t),
 		fmt.Sprintf(`ALTER TABLE %s FORCE ROW LEVEL SECURITY`, t),
 		fmt.Sprintf(`DROP POLICY IF EXISTS tenant_isolation ON %s`, t),
@@ -274,8 +338,8 @@ func linkDDL(old, ont *spec.CompiledOntology) ([]string, error) {
 		}
 		_, table := splitTable(ot.TableName)
 		col := ColumnName(p)
-		stmts = append(stmts, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s (%s)",
-			ident(indexName(table, col)), tableIdent(ot.TableName), ident(col)))
+		stmts = append(stmts, createIndexIfMissing(ot.TableName, indexName(table, col), fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s (%s)",
+			ident(indexName(table, col)), tableIdent(ot.TableName), ident(col))))
 	}
 	return stmts, nil
 }
@@ -330,12 +394,13 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 			col := ColumnName(p)
 			if p.Type.Base == spec.TGeoPoint {
 				needsPostGIS = true
-				spatialIndexes = append(spatialIndexes, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s USING GIST (%s)",
-					ident(indexName(tbl, col+"_gist")), tableIdent(ot.TableName), ident(col)))
+				spatialIndexes = append(spatialIndexes, createIndexIfMissing(ot.TableName, indexName(tbl, col+"_gist"),
+					fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s USING GIST (%s)", ident(indexName(tbl, col+"_gist")), tableIdent(ot.TableName), ident(col))))
 			}
 			if (p.Unique || p.CodeRule != "") && p.APIName != ot.PrimaryKey {
-				uniqueIndexes = append(uniqueIndexes, fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS %s ON %s ("_org_id", %s) WHERE NOT "_deleted"`,
-					ident(uniqueIndexName(tbl, col)), tableIdent(ot.TableName), ident(col)))
+				uniqueIndexes = append(uniqueIndexes, createIndexIfMissing(ot.TableName, uniqueIndexName(tbl, col),
+					fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS %s ON %s ("_org_id", %s) WHERE NOT "_deleted"`,
+						ident(uniqueIndexName(tbl, col)), tableIdent(ot.TableName), ident(col))))
 			}
 		}
 	}

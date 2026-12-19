@@ -70,7 +70,7 @@ func newSecretSetCmd(stdout, stderr io.Writer) *cobra.Command {
 				"description": description,
 			})
 			endpoint := fmt.Sprintf("%s/api/v1/secrets/%s", strings.TrimRight(omsURL, "/"), url.PathEscape(name))
-			respBytes, err := doSecretOMS(cmd.Context(), timeout, http.MethodPut, endpoint, body, actor, orgID, stderr)
+			respBytes, err := callOMS(cmd.Context(), timeout, http.MethodPut, endpoint, body, actor, orgID, stderr)
 			if err != nil {
 				return err
 			}
@@ -119,7 +119,7 @@ func newSecretListCmd(stdout, stderr io.Writer) *cobra.Command {
 				return fmt.Errorf("--oms is required (or set $ONTO_OMS_URL)")
 			}
 			endpoint := fmt.Sprintf("%s/api/v1/secrets", strings.TrimRight(omsURL, "/"))
-			respBytes, err := doSecretOMS(cmd.Context(), timeout, http.MethodGet, endpoint, nil, actor, orgID, stderr)
+			respBytes, err := callOMS(cmd.Context(), timeout, http.MethodGet, endpoint, nil, actor, orgID, stderr)
 			if err != nil {
 				return err
 			}
@@ -170,7 +170,7 @@ func newSecretDeleteCmd(stdout, stderr io.Writer) *cobra.Command {
 			}
 			name := strings.TrimSpace(args[0])
 			endpoint := fmt.Sprintf("%s/api/v1/secrets/%s", strings.TrimRight(omsURL, "/"), url.PathEscape(name))
-			if _, err := doSecretOMS(cmd.Context(), timeout, http.MethodDelete, endpoint, nil, actor, orgID, stderr); err != nil {
+			if _, err := callOMS(cmd.Context(), timeout, http.MethodDelete, endpoint, nil, actor, orgID, stderr); err != nil {
 				return err
 			}
 			fmt.Fprintf(stdout, "deleted vault://%s\n", name)
@@ -184,7 +184,7 @@ func newSecretDeleteCmd(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-func doSecretOMS(parent context.Context, timeout time.Duration, method, endpoint string, body []byte, actor, orgID string, stderr io.Writer) ([]byte, error) {
+func callOMS(parent context.Context, timeout time.Duration, method, endpoint string, body []byte, actor, orgID string, stderr io.Writer) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	var rdr io.Reader

@@ -248,6 +248,29 @@ RID 规则：同一 `(ontology, kind, apiName)` 跨版本复用同一个 RID；�
 与 Spec 的差异：
 - `dropProperty` 迁移只做软删除，保留物理列。
 
+### 过滤和排序的索引
+
+主键、外键和唯一属性自动有索引，其他常用的过滤和排序字段在对象类型里用 `indexes` 声明：
+
+```yaml
+objectType:
+  apiName: WorkOrder
+  # ...
+  indexes:
+    - fields:
+        - { field: status }                      # 先写用“等于”过滤的字段
+        - { field: priority, direction: desc }   # 再写排序字段，方向与查询一致
+```
+
+- **用法**：索引按“等于条件的字段在前、排序字段在后”匹配查询，上例适合“按状态过滤、按优先级从高到低排序”，翻到多深都一样快。排序方向相反的查询用不上它，需要另外声明一个。索引会拖慢写入并占磁盘，只给常用的查询声明。
+- **带权限的聚合**：权限来自父对象时（例如工程师能看本基地飞机的工单），把指向父对象的外键放第一个，后面跟分组和统计用到的字段，例如 `tailNumber, status, priority`。聚合只读索引，不读表。
+- **限制**：严格行级隔离开启时（Helm 默认），PostgreSQL 不用索引比较 `decimal` 值，所以按 `decimal` 排序翻得越深越慢，结果不受影响。
+- **校验**：规则 OT031、OT032。`VIRTUAL` 类型不能声明，请在源库里建索引。
+- **创建**：发布只登记，激活后由 OMS 在后台用 `CREATE INDEX CONCURRENTLY` 逐个创建，不阻塞读写，多个副本中只有一个在做。创建期间如果有发布或迁移要改这张表，它会让路，之后自动重来。长事务（例如首次全量同步）会让创建一直等到它结束。
+- **改动与删除**：改了定义就先建新索引，就绪后再删旧的；不再被任何组织的激活版本声明的索引自动删除。
+- **失败**：清掉没建完的索引，30 秒后重试，间隔逐次加倍，最长 1 小时。OMS 中途退出后，重启或其他副本会重建。
+- **查看**：`ontoctl indexes mro` 或 `GET /api/v1/ontologies/{ont}/indexes`，显示状态、进度和失败原因（原因只给本体管理员看）；有失败的索引时命令退出码为 1。`ontoctl indexes mro --retry <索引名>` 立即重试。`ontoctl ddl` 会打印建索引语句。
+
 ## 动作服务（action-service）：执行、幂等与乐观锁
 
 ```bash
@@ -331,7 +354,7 @@ make publish-example              # 终端 2：发布 examples/ontology
 2. 收集目录下所有 `*.yaml` / `*.yml`，路径一律为相对路径、`/` 分隔、排序后发送（总大小上限 8 MB）。
 3. `POST {oms}/api/v1/ontologies/{apiName}/versions`，OMS 重新编译、diff、检查迁移、建表、激活。
 4. 输出结果：
-   - 新版本：`published mro version 3 (ACTIVE)`，并列出变更
+   - 新版本：`published mro version 3 (ACTIVE)`，并列出变更；新声明的索引在后台创建，用 `ontoctl indexes` 查看
    - 内容没变：`unchanged: mro version 2 already has this content`
    - `--dry-run`：只列出会发生的变更
    - 被拒绝（校验失败、MG001 迁移有误、PUB002 缺迁移、PUB003 建表失败、`MIGRATION_CONFIRMATION_REQUIRED`）：打印错误码和明细，退出码 1

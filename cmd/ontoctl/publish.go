@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -205,6 +206,11 @@ func printPublishResult(w io.Writer, ontology string, pr publishResponse, format
 		fmt.Fprintf(w, "  [%s] %s %s\n", tag, c.Kind, c.Path)
 	}
 	printMigrationSteps(w, pr.Migrations)
+	if pr.Status == "ACTIVE" && !pr.Reused && slices.ContainsFunc(pr.ChangeSet.Changes, func(c spec.Change) bool {
+		return c.Kind == spec.AddIndex
+	}) {
+		fmt.Fprintf(w, "declared indexes are created in the background; see `ontoctl indexes %s`\n", ontology)
+	}
 	for _, d := range pr.Diagnostics {
 		fmt.Fprintf(w, "  %s %s %s: %s\n", d.Severity, d.Code, d.Path, d.Message)
 	}
