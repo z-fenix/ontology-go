@@ -309,7 +309,13 @@ func (p *platform) run(t *testing.T, env map[string]string, name string, args ..
 // start runs a service until the test ends. If the test fails, the end of its log is shown.
 func (p *platform) start(t *testing.T, name string, env map[string]string) {
 	t.Helper()
-	path := filepath.Join(p.temp, name+".log")
+	p.startReplica(t, name, "", env)
+}
+
+// startReplica is start for one of several processes of a service.
+func (p *platform) startReplica(t *testing.T, name, replica string, env map[string]string) *os.Process {
+	t.Helper()
+	path := filepath.Join(p.temp, name+replica+".log")
 	log, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)
@@ -328,13 +334,14 @@ func (p *platform) start(t *testing.T, name string, env map[string]string) {
 		case <-exited:
 		case <-time.After(15 * time.Second):
 			_ = cmd.Process.Kill()
-			t.Errorf("%s did not stop", name)
+			t.Errorf("%s%s did not stop", name, replica)
 		}
 		if t.Failed() {
 			lines := strings.Split(strings.TrimSpace(string(must(os.ReadFile(path)))), "\n")
-			t.Logf("--- %s\n%s", name, strings.Join(lines[max(0, len(lines)-25):], "\n"))
+			t.Logf("--- %s%s\n%s", name, replica, strings.Join(lines[max(0, len(lines)-25):], "\n"))
 		}
 	})
+	return cmd.Process
 }
 
 func must[T any](v T, err error) T {
