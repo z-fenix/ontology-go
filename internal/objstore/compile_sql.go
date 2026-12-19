@@ -3,7 +3,10 @@ package objstore
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
@@ -396,6 +399,15 @@ func (b *builder) accessCond(m *tableMeta, alias string) (string, error) {
 	return mandatory + " AND " + vis, nil
 }
 
+// orgCond keeps the rows of m to the caller's organization, as a condition followed by AND. It is empty where every
+// organization reads the same rows.
+func (b *builder) orgCond(m *tableMeta, alias string) string {
+	if b.orgID == "" || m.ot.IsVirtual() || m.ot.TenantScope.Effective() == spec.TenantScopeShared {
+		return ""
+	}
+	return ident(alias, "_org_id") + " = " + b.raw(b.orgID, "::text") + " AND "
+}
+
 func (b *builder) scopeCond(m *tableMeta, alias string, sc RowScope) (string, error) {
 	switch {
 	case sc.All:
@@ -489,10 +501,82 @@ func (b *builder) scopeCond(m *tableMeta, alias string, sc RowScope) (string, er
 		if pCond == "FALSE" {
 			return "FALSE", nil
 		}
-		return fmt.Sprintf("EXISTS (SELECT 1 FROM %s %s WHERE NOT %s AND %s = %s::text AND (%s))",
-			pRel, ident(pAlias), ident(pAlias, "_deleted"), ident(pAlias, "_pk"), ident(alias, fc.name), pCond), nil
+		return fmt.Sprintf("EXISTS (SELECT 1 FROM %s %s WHERE NOT %s AND %s%s = %s::text AND (%s))",
+			pRel, ident(pAlias), ident(pAlias, "_deleted"), b.orgCond(pm, pAlias), ident(pAlias, "_pk"), ident(alias, fc.name), pCond), nil
 	}
 	return "TRUE", nil
+}
+
+// maxDisjointScopes is how many alternatives a permission may be split into.
+const maxDisjointScopes = 4
+
+// disjointScopes splits a permission of alternatives into conditions that together accept the same rows, and each of
+// them only once. PostgreSQL reads an index without the table for one alternative, but not for several at a time. That
+// pays off where an index declared for one of them may hold all the fields of the query; elsewhere, and where the rows
+// do not come straight from the table, the permission stays one condition.
+func (b *builder) disjointScopes(m *tableMeta, alias string, sc RowScope, table bool) ([]string, error) {
+	declared := func(alt RowScope) bool {
+		return alt.PropIn != nil && slices.ContainsFunc(m.ot.Indexes, func(ix spec.ObjectIndex) bool {
+			return len(ix.Fields) > 0 && ix.Fields[0].Field == alt.PropIn.Property
+		})
+	}
+	if !table || !slices.ContainsFunc(sc.Or, declared) || len(sc.Or) < 2 || len(sc.Or) > maxDisjointScopes {
+		cond, err := b.scopeCond(m, alias, sc)
+		return []string{cond}, err
+	}
+	// Those with an index come first: the others also have to exclude what the earlier ones accept, which takes fields
+	// that the index may not hold.
+	alts := slices.Clone(sc.Or)
+	slices.SortStableFunc(alts, func(x, y RowScope) int {
+		switch dx, dy := declared(x), declared(y); {
+		case dx && !dy:
+			return -1
+		case dy && !dx:
+			return 1
+		}
+		return 0
+	})
+	var out, earlier []string
+	for _, alt := range alts {
+		cond, err := b.scopeCond(m, alias, alt)
+		if err != nil {
+			return nil, err
+		}
+		if cond == "TRUE" {
+			return []string{"TRUE"}, nil
+		}
+		if cond != "FALSE" {
+			out = append(out, strings.Join(append([]string{"(" + cond + ")"}, earlier...), " AND "))
+			earlier = append(earlier, "("+cond+") IS NOT TRUE")
+		}
+	}
+	if len(out) == 0 {
+		return []string{"FALSE"}, nil
+	}
+	return out, nil
+}
+
+// usedColumns lists the columns of alias that the expressions refer to, for a subquery that has to provide them.
+func usedColumns(m *tableMeta, alias string, exprs []string) string {
+	all := strings.Join(exprs, " ")
+	var out []string
+	for _, name := range append([]string{"_org_id", "_pk", "_rid", "_version", "_markings", "_deleted"}, columnNames(m)...) {
+		if col := ident(alias, name); strings.Contains(all, col) {
+			out = append(out, col)
+		}
+	}
+	if len(out) == 0 {
+		return "TRUE"
+	}
+	return strings.Join(out, ", ")
+}
+
+func columnNames(m *tableMeta) []string {
+	out := make([]string, len(m.cols))
+	for i, c := range m.cols {
+		out[i] = c.name
+	}
+	return out
 }
 
 func (b *builder) linkJoinCond(srcMeta *tableMeta, srcAlias string, rl *resolvedLink, tgtMeta *tableMeta, tgtAlias string) (extraFrom, joinWhere string, err error) {
@@ -771,45 +855,60 @@ func CompileSearchSQL(ont *spec.CompiledOntology, typ string, q SearchQuery) (st
 
 // CompileSearchSQLWithOverlay builds the parameterized SQL statement for SearchQuery with an optional ScenarioOverlay.
 func CompileSearchSQLWithOverlay(ont *spec.CompiledOntology, typ string, q SearchQuery, ov *ScenarioOverlay) (string, []any, func(func(...any) error) (*Object, error), int, error) {
-	return compileSearchSQL(context.Background(), ont, typ, q, ov)
+	limit := searchLimit(q.Limit)
+	sql, args, scan, err := compileSearchSQL(context.Background(), ont, typ, q, q.After.Ranges(false, nil)[0], limit+1, ov)
+	return sql, args, scan, limit, err
 }
 
-func compileSearchSQL(ctx context.Context, ont *spec.CompiledOntology, typ string, q SearchQuery, ov *ScenarioOverlay) (string, []any, func(func(...any) error) (*Object, error), int, error) {
+// compileSearchSQL builds the statement that reads at most rows of the objects that q selects in the range r after its
+// position.
+func compileSearchSQL(ctx context.Context, ont *spec.CompiledOntology, typ string, q SearchQuery, r KeyRange, rows int, ov *ScenarioOverlay) (string, []any, func(func(...any) error) (*Object, error), error) {
 	m, err := meta(ont, typ)
 	if err != nil {
-		return "", nil, nil, 0, err
+		return "", nil, nil, err
 	}
-	limit := q.Limit
-	if limit <= 0 {
-		limit = defaultPageSize
-	}
-	if limit > MaxSearchLimit {
-		limit = MaxSearchLimit
-	}
-	if q.Offset < 0 {
-		return "", nil, nil, 0, fmt.Errorf("%w: negative offset", ErrInvalidQuery)
+	if err := q.After.Check(len(q.OrderBy)); err != nil {
+		return "", nil, nil, err
 	}
 	b := newBuilder(ctx, ont, q.Vis)
 	b.overlay = ov
 	rel, err := b.relationFrom(m)
 	if err != nil {
-		return "", nil, nil, 0, err
+		return "", nil, nil, err
 	}
-	sel, scanFn, err := b.selectObjectList(m, "t0")
+	sel, scanObject, err := b.selectObjectList(m, "t0")
 	if err != nil {
-		return "", nil, nil, 0, err
+		return "", nil, nil, err
 	}
 	where, err := b.searchCond(m, "t0", q)
 	if err != nil {
-		return "", nil, nil, 0, err
+		return "", nil, nil, err
 	}
-	order, err := b.order(m, "t0", q.OrderBy)
+	keys, err := b.sortKeys(m, "t0", q.OrderBy)
 	if err != nil {
-		return "", nil, nil, 0, err
+		return "", nil, nil, err
 	}
-	sql := fmt.Sprintf(`SELECT %s FROM %s %s WHERE %s ORDER BY %s LIMIT %d OFFSET %d`,
-		sel, rel, ident("t0"), where, order, limit+1, q.Offset)
-	return sql, b.args, scanFn, limit, nil
+	pk := ident("t0", "_pk")
+	if after := b.rangeCond(keys, "", pk, q.After, r); after != "TRUE" {
+		where += " AND " + after
+	}
+	scan := func(scan func(dest ...any) error) (*Object, error) {
+		values := make([]*string, len(keys))
+		o, err := scanObject(func(dest ...any) error {
+			for i := range values {
+				dest = append(dest, &values[i])
+			}
+			return scan(dest...)
+		})
+		if err != nil {
+			return nil, err
+		}
+		o.Position = &Position{Keys: values, PK: o.Ref.PK}
+		return o, nil
+	}
+	sql := fmt.Sprintf(`SELECT %s%s FROM %s %s WHERE %s ORDER BY %s LIMIT %d`,
+		sel, keyTexts(keys), rel, ident("t0"), where, orderSQL(keys, "", pk), rows)
+	return sql, b.args, scan, nil
 }
 
 // searchCond is the condition of the live objects q selects for the caller.
@@ -844,7 +943,7 @@ func (b *builder) searchCond(m *tableMeta, alias string, q SearchQuery) (string,
 }
 
 // CompileKeysSQL builds a statement that selects the primary keys, as column pk, of all objects q selects, for use
-// inside another statement. The order, limit and offset of q do not apply.
+// inside another statement. The order, position and limit of q do not apply.
 func CompileKeysSQL(ctx context.Context, ont *spec.CompiledOntology, typ string, q SearchQuery) (string, []any, error) {
 	m, err := meta(ont, typ)
 	if err != nil {
@@ -963,33 +1062,41 @@ func compileAggregateSQL(ctx context.Context, ont *spec.CompiledOntology, typ st
 	if err != nil {
 		return "", nil, nil, nil, 0, err
 	}
+	where = "NOT " + ident("t0", "_deleted") + " AND (" + where + ")"
 	if q.RestrictPKs != nil {
-		where = "(" + where + ") AND " + ident("t0", "_pk") + " = ANY(" + b.raw(q.RestrictPKs, "::text[]") + ")"
-	}
-	if q.Scope != nil {
-		sc, err := b.scopeCond(m, "t0", *q.Scope)
-		if err != nil {
-			return "", nil, nil, nil, 0, err
-		}
-		where = "(" + where + ") AND (" + sc + ")"
+		where += " AND " + ident("t0", "_pk") + " = ANY(" + b.raw(q.RestrictPKs, "::text[]") + ")"
 	}
 	if mandatory, err := b.mandatoryCond(m, "t0"); err != nil {
 		return "", nil, nil, nil, 0, err
 	} else if mandatory != "TRUE" {
-		where = "(" + where + ") AND (" + mandatory + ")"
-	}
-	if q.RestrictPKs == nil && q.Scope == nil {
-		if vc, err := b.visCond(m, "t0"); err != nil {
-			return "", nil, nil, nil, 0, err
-		} else if vc != "TRUE" {
-			where = "(" + where + ") AND (" + vc + ")"
-		}
+		where += " AND (" + mandatory + ")"
 	}
 	sel, groups, metrics, err := buildMetricSelect(b, func(field string) (string, *spec.Property, error) {
 		return b.propExpr(m, "t0", field)
 	}, q.GroupBy, q.Metrics)
 	if err != nil {
 		return "", nil, nil, nil, 0, err
+	}
+	from := rel + " " + ident("t0") + " WHERE " + where
+	switch {
+	case q.Scope != nil:
+		scopes, err := b.disjointScopes(m, "t0", *q.Scope, rel == m.ident)
+		if err != nil {
+			return "", nil, nil, nil, 0, err
+		}
+		for i, sc := range scopes {
+			scopes[i] = from + " AND (" + sc + ")"
+		}
+		if from = scopes[0]; len(scopes) > 1 {
+			every := "SELECT " + usedColumns(m, "t0", sel) + " FROM "
+			from = "(" + every + strings.Join(scopes, " UNION ALL "+every) + ") " + ident("t0")
+		}
+	case q.RestrictPKs == nil:
+		if vc, err := b.visCond(m, "t0"); err != nil {
+			return "", nil, nil, nil, 0, err
+		} else if vc != "TRUE" {
+			from += " AND (" + vc + ")"
+		}
 	}
 	clause := ""
 	if len(groups) > 0 {
@@ -999,8 +1106,7 @@ func compileAggregateSQL(ctx context.Context, ont *spec.CompiledOntology, typ st
 		}
 		clause = " GROUP BY " + strings.Join(pos, ", ") + " ORDER BY " + strings.Join(pos, ", ")
 	}
-	sql := fmt.Sprintf(`SELECT %s FROM %s %s WHERE NOT %s AND (%s)%s LIMIT %d`,
-		strings.Join(sel, ", "), rel, ident("t0"), ident("t0", "_deleted"), where, clause, limit+1)
+	sql := fmt.Sprintf(`SELECT %s FROM %s%s LIMIT %d`, strings.Join(sel, ", "), from, clause, limit+1)
 	return sql, b.args, groups, metrics, limit, nil
 }
 
@@ -1011,7 +1117,7 @@ type InterfaceSearchQuery struct {
 	Types   []string
 	Where   *Where
 	OrderBy []OrderBy
-	Offset  int
+	After   *Position // nil starts at the beginning
 	Limit   int
 	Vis     VisMap
 }
@@ -1078,89 +1184,107 @@ func CompileInterfaceSearchSQL(ont *spec.CompiledOntology, iface string, q Inter
 
 // CompileInterfaceSearchSQLWithOverlay builds the interface search SQL with an optional ScenarioOverlay.
 func CompileInterfaceSearchSQLWithOverlay(ont *spec.CompiledOntology, iface string, q InterfaceSearchQuery, ov *ScenarioOverlay) (string, []any, int, error) {
-	return compileInterfaceSearchSQL(context.Background(), ont, iface, q, ov)
+	limit := searchLimit(q.Limit)
+	sql, args, err := compileInterfaceSearchSQL(context.Background(), ont, iface, q, q.After.Ranges(true, nil)[0], limit+1, ov)
+	return sql, args, limit, err
 }
 
-func compileInterfaceSearchSQL(ctx context.Context, ont *spec.CompiledOntology, iface string, q InterfaceSearchQuery, ov *ScenarioOverlay) (string, []any, int, error) {
+func compileInterfaceSearchSQL(ctx context.Context, ont *spec.CompiledOntology, iface string, q InterfaceSearchQuery, r KeyRange, rows int, ov *ScenarioOverlay) (string, []any, error) {
 	it := ont.InterfaceTypes[iface]
 	if it == nil {
-		return "", nil, 0, fmt.Errorf("%w: interface type %q", ErrUnknownType, iface)
+		return "", nil, fmt.Errorf("%w: interface type %q", ErrUnknownType, iface)
 	}
-	limit := q.Limit
-	if limit <= 0 {
-		limit = defaultPageSize
-	}
-	if limit > MaxSearchLimit {
-		limit = MaxSearchLimit
-	}
-	if q.Offset < 0 {
-		return "", nil, 0, fmt.Errorf("%w: negative offset", ErrInvalidQuery)
+	if err := q.After.Check(len(q.OrderBy)); err != nil {
+		return "", nil, err
 	}
 	b := newBuilder(ctx, ont, q.Vis)
 	b.overlay = ov
 	unionSQL, err := buildInterfaceUnionSQL(b, it, q.Types, q.Where)
 	if err != nil {
-		return "", nil, 0, err
+		return "", nil, err
 	}
-	var orderParts []string
-	for _, ob := range q.OrderBy {
-		ip, ok := it.Properties[ob.Field]
-		if !ok {
-			return "", nil, 0, fmt.Errorf("%w: %q is not a property of interface %q", ErrInvalidQuery, ob.Field, iface)
-		}
-		if !orderable(ip.Type.Base) && ip.Type.Base != spec.TBoolean {
-			return "", nil, 0, fmt.Errorf("%w: cannot sort by %s (%s)", ErrInvalidQuery, ob.Field, ip.Type)
-		}
-		dir := strings.ToUpper(ob.Direction)
-		if dir == "" {
-			dir = "ASC"
-		}
-		if dir != "ASC" && dir != "DESC" {
-			return "", nil, 0, fmt.Errorf("%w: direction must be asc or desc", ErrInvalidQuery)
-		}
-		orderParts = append(orderParts, ident("u", ColumnName(ip))+" "+dir+" NULLS LAST")
+	keys, err := interfaceSortKeys(it, "u", q.OrderBy)
+	if err != nil {
+		return "", nil, err
 	}
-	orderParts = append(orderParts, ident("u", "_type")+" ASC", ident("u", "_pk")+" ASC")
-	sql := fmt.Sprintf(`SELECT %s, %s FROM %s %s ORDER BY %s LIMIT %d OFFSET %d`,
-		ident("u", "_type"), ident("u", "_pk"), unionSQL, ident("u"), strings.Join(orderParts, ", "), limit+1, q.Offset)
-	return sql, b.args, limit, nil
+	typ, pk := ident("u", "_type"), ident("u", "_pk")
+	sql := fmt.Sprintf(`SELECT %s, %s%s FROM %s %s WHERE %s ORDER BY %s LIMIT %d`, typ, pk, keyTexts(keys),
+		unionSQL, ident("u"), b.rangeCond(keys, typ, pk, q.After, r), orderSQL(keys, typ, pk), rows)
+	return sql, b.args, nil
 }
 
 // InterfaceSearch executes a globally sorted UNION ALL search across iface's implementing types and hydrates full objects.
-func (s *Store) InterfaceSearch(ctx context.Context, ont *spec.CompiledOntology, iface string, q InterfaceSearchQuery) ([]*Object, bool, error) {
-	sql, args, limit, err := compileInterfaceSearchSQL(ctx, ont, iface, q, ScenarioOverlayFromContext(ctx))
+// next is the position that the following page continues after, nil when there is none.
+func (s *Store) InterfaceSearch(ctx context.Context, ont *spec.CompiledOntology, iface string, q InterfaceSearchQuery) (objs []*Object, next *Position, err error) {
+	refs, next, err := s.searchRefs(ctx, ont, q.Vis, q.After.Ranges(true, nil), q.Limit, len(q.OrderBy), func(vis VisMap, r KeyRange, rows int) (string, []any, error) {
+		q.Vis = vis
+		return compileInterfaceSearchSQL(ctx, ont, iface, q, r, rows, ScenarioOverlayFromContext(ctx))
+	})
 	if err != nil {
-		return nil, false, err
+		return nil, nil, fmt.Errorf("interface search %s: %w", iface, err)
 	}
+	objs, err = s.hydrate(ctx, ont, refs, q.Vis)
+	return objs, next, err
+}
+
+// searchRefs runs the statements that compile builds for the ranges until it has a page of object references. They
+// select the type, the key and the sort values as text.
+func (s *Store) searchRefs(ctx context.Context, ont *spec.CompiledOntology, vis VisMap, ranges []KeyRange, pageSize, sortValues int,
+	compile func(vis VisMap, r KeyRange, rows int) (string, []any, error)) ([]ObjectRef, *Position, error) {
+	limit := searchLimit(pageSize)
 	var refs []ObjectRef
-	if err := s.withReadDB(ctx, func(db DB) error {
-		rows, qerr := db.Query(ctx, sql, args...)
-		if qerr != nil {
-			return fmt.Errorf("interface search %s: %w", iface, qerr)
+	var last *Position // of the last object on the page
+	err := s.withQueryDB(ctx, func(db DB) error {
+		vis, err := visByKeys(ctx, db, ont, vis)
+		if err != nil {
+			return err
 		}
-		for rows.Next() {
-			var r ObjectRef
-			if serr := rows.Scan(&r.Type, &r.PK); serr != nil {
-				rows.Close()
-				return serr
+		for _, r := range ranges {
+			sql, args, err := compile(vis, r, limit+1-len(refs))
+			if err != nil {
+				return err
 			}
-			refs = append(refs, r)
+			rows, err := db.Query(ctx, sql, args...)
+			if err != nil {
+				return err
+			}
+			var ref ObjectRef
+			values := make([]*string, sortValues)
+			dest := []any{&ref.Type, &ref.PK}
+			for i := range values {
+				dest = append(dest, &values[i])
+			}
+			if _, err := pgx.ForEachRow(rows, dest, func() error {
+				if refs = append(refs, ref); len(refs) == limit {
+					last = &Position{Keys: slices.Clone(values), Type: ref.Type, PK: ref.PK}
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+			if len(refs) > limit {
+				break
+			}
 		}
-		rows.Close()
-		return rows.Err()
-	}); err != nil {
-		return nil, false, err
-	}
-	more := len(refs) > limit
-	if more {
-		refs = refs[:limit]
-	}
-	if len(refs) == 0 {
-		return nil, false, nil
-	}
-	found, err := s.GetManyScoped(ctx, ont, refs, q.Vis)
+		return nil
+	})
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
+	}
+	if len(refs) <= limit {
+		return refs, nil, nil
+	}
+	return refs[:limit], last, nil
+}
+
+// hydrate reads the objects that refs name, in the same order. Those gone in the meantime are left out.
+func (s *Store) hydrate(ctx context.Context, ont *spec.CompiledOntology, refs []ObjectRef, vis VisMap) ([]*Object, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	found, err := s.GetManyScoped(ctx, ont, refs, vis)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]*Object, 0, len(refs))
 	for _, r := range refs {
@@ -1168,7 +1292,7 @@ func (s *Store) InterfaceSearch(ctx context.Context, ont *spec.CompiledOntology,
 			out = append(out, o)
 		}
 	}
-	return out, more, nil
+	return out, nil
 }
 
 // CompileInterfaceAggregateSQL builds a UNION ALL aggregation query supporting cross-type groupBy and weighted avg.
@@ -1224,23 +1348,14 @@ func compileInterfaceAggregateSQL(ctx context.Context, ont *spec.CompiledOntolog
 
 // InterfaceAggregate executes a single-pass SQL UNION ALL aggregation across implementing types.
 func (s *Store) InterfaceAggregate(ctx context.Context, ont *spec.CompiledOntology, iface string, q InterfaceAggQuery) ([]AggRow, bool, error) {
-	sql, args, groups, metrics, limit, err := compileInterfaceAggregateSQL(ctx, ont, iface, q, ScenarioOverlayFromContext(ctx))
-	if err != nil {
-		return nil, false, err
-	}
-	var res []AggRow
-	var more bool
-	if err := s.withReadDB(ctx, func(db DB) error {
-		rows, qerr := db.Query(ctx, sql, args...)
-		if qerr != nil {
-			return fmt.Errorf("interface aggregate %s: %w", iface, qerr)
+	res, more, err := s.aggregate(ctx, func(db DB) (_ string, _ []any, _ []*spec.Property, _ []metricCol, _ int, err error) {
+		if q.Vis, err = visByKeys(ctx, db, ont, q.Vis); err != nil {
+			return
 		}
-		defer rows.Close()
-		var serr error
-		res, more, serr = scanAggRows(rows, groups, metrics, limit)
-		return serr
-	}); err != nil {
-		return nil, false, err
+		return compileInterfaceAggregateSQL(ctx, ont, iface, q, ScenarioOverlayFromContext(ctx))
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("interface aggregate %s: %w", iface, err)
 	}
 	return res, more, nil
 }

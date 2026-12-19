@@ -1,6 +1,8 @@
 package query
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -160,6 +162,35 @@ type virtualSQLBuilder struct {
 	dialect sqlDialect
 	ot      *spec.ObjectType
 	args    []any
+	types   mysqlTypes // of the columns that a search sorts by, for MySQL only
+}
+
+// mysqlTypes are the types of columns by their quoted names. How a value has to be compared depends on the column, not
+// on the property: an ENUM sorts by the position of its labels, but compares with text as text.
+type mysqlTypes map[string]string
+
+type mysqlKind int
+
+const (
+	mysqlText mysqlKind = iota
+	mysqlInteger
+	mysqlOrdinal // sorts by a number behind the value
+	mysqlFloat
+	mysqlDecimal
+)
+
+func (t mysqlTypes) kind(col string) mysqlKind {
+	switch name := strings.TrimPrefix(t[col], "UNSIGNED "); name {
+	case "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "BIGINT", "YEAR":
+		return mysqlInteger
+	case "ENUM", "SET", "BIT":
+		return mysqlOrdinal
+	case "FLOAT", "DOUBLE":
+		return mysqlFloat
+	case "DECIMAL":
+		return mysqlDecimal
+	}
+	return mysqlText
 }
 
 func (b *virtualSQLBuilder) ident(name string) string {
@@ -311,8 +342,124 @@ func (b *virtualSQLBuilder) compileWhere(w *objstore.Where) (string, error) {
 	}
 }
 
-func buildVirtualSearchSQL(dialect sqlDialect, ot *spec.ObjectType, q objstore.SearchQuery) (string, []any, []*spec.Property, error) {
-	b := &virtualSQLBuilder{dialect: dialect, ot: ot}
+const virtualTableAlias = "source_row"
+
+// virtualSortKey is one column that a virtual search sorts by.
+type virtualSortKey struct {
+	col  string
+	prop *spec.Property
+	desc bool
+}
+
+// sortKeys resolves what a search is sorted by. The primary key comes last, so that no two objects tie.
+func (b *virtualSQLBuilder) sortKeys(orderBy []objstore.OrderBy) (keys []virtualSortKey, pk virtualSortKey, err error) {
+	for _, o := range orderBy {
+		col, p, err := b.propCol(o.Field)
+		if err != nil {
+			return nil, pk, err
+		}
+		keys = append(keys, virtualSortKey{col: col, prop: p, desc: strings.EqualFold(o.Direction, "DESC")})
+	}
+	pk.col, pk.prop, err = b.propCol(b.ot.PrimaryKey)
+	return keys, pk, err
+}
+
+// text selects a sort value as text that reads back as the very same value.
+func (b *virtualSQLBuilder) text(k virtualSortKey) string {
+	if b.dialect == dialectPG {
+		return k.col + "::text"
+	}
+	switch b.types.kind(k.col) {
+	case mysqlFloat:
+		return "CAST(CAST(" + k.col + " AS DOUBLE) AS CHAR)" // a FLOAT column prints fewer digits than it has
+	case mysqlOrdinal:
+		return "CAST(CAST(" + k.col + " AS UNSIGNED) AS CHAR)"
+	}
+	return "CAST(" + k.col + " AS CHAR)"
+}
+
+// value binds the text of a sort value, or a primary key, to compare the column with. PostgreSQL reads it as the type
+// of the column. MySQL would compare a number with text as floating point.
+func (b *virtualSQLBuilder) value(k virtualSortKey, text string) (string, error) {
+	if b.dialect == dialectPG {
+		return b.arg(text), nil
+	}
+	var v any
+	var err error
+	switch b.types.kind(k.col) {
+	case mysqlInteger, mysqlOrdinal:
+		if v, err = strconv.ParseInt(text, 10, 64); err != nil {
+			v, err = strconv.ParseUint(text, 10, 64)
+		}
+	case mysqlFloat:
+		v, err = strconv.ParseFloat(text, 64)
+	case mysqlDecimal:
+		return "CAST(" + b.arg(text) + " AS DECIMAL(65,30))", nil
+	default:
+		v = text
+	}
+	if err != nil {
+		return "", fmt.Errorf("%w: %q is no value of %s", objstore.ErrInvalidQuery, text, k.prop.APIName)
+	}
+	return b.arg(v), nil
+}
+
+// rangeConds are the conditions of the rows in one range after a position.
+func (b *virtualSQLBuilder) rangeConds(keys []virtualSortKey, pk virtualSortKey, after *objstore.Position, r objstore.KeyRange) ([]string, error) {
+	if r.Next == objstore.NextAny {
+		return nil, nil
+	}
+	var conds []string
+	compare := func(k virtualSortKey, op, text string) error {
+		v, err := b.value(k, text)
+		conds = append(conds, k.col+" "+op+" "+v)
+		return err
+	}
+	for i, k := range keys[:r.Same] {
+		if after.Keys[i] == nil {
+			conds = append(conds, k.col+" IS NULL")
+		} else if err := compare(k, "=", *after.Keys[i]); err != nil {
+			return nil, err
+		}
+	}
+	switch r.Next {
+	case objstore.NextPK:
+		return conds, compare(pk, ">", after.PK)
+	case objstore.NextNull:
+		conds = append(conds, keys[r.Same].col+" IS NULL")
+	case objstore.NextNotNull:
+		conds = append(conds, keys[r.Same].col+" IS NOT NULL")
+	case objstore.NextAfter:
+		op := ">"
+		if keys[r.Same].desc {
+			op = "<"
+		}
+		return conds, compare(keys[r.Same], op, *after.Keys[r.Same])
+	}
+	return conds, nil
+}
+
+// virtualRanges splits what follows the position of q. Each database keeps its own place for NULLs, which lets it sort
+// with an index: PostgreSQL takes them as the greatest values, MySQL as the smallest.
+func virtualRanges(dialect sqlDialect, q objstore.SearchQuery) []objstore.KeyRange {
+	return q.After.Ranges(false, func(i int) bool {
+		return strings.EqualFold(q.OrderBy[i].Direction, "DESC") == (dialect == dialectPG)
+	})
+}
+
+func virtualLimit(limit int) int {
+	if limit <= 0 {
+		return 100
+	}
+	return limit
+}
+
+// buildVirtualSearchSQL reads at most rows of the objects in the range r. The sort values follow the properties, as text.
+func buildVirtualSearchSQL(dialect sqlDialect, types mysqlTypes, ot *spec.ObjectType, q objstore.SearchQuery, r objstore.KeyRange, rows int) (string, []any, []*spec.Property, error) {
+	if err := q.After.Check(len(q.OrderBy)); err != nil {
+		return "", nil, nil, err
+	}
+	b := &virtualSQLBuilder{dialect: dialect, ot: ot, types: types}
 	var props []*spec.Property
 	var selectCols []string
 	for _, pname := range ot.PropertyOrder {
@@ -338,7 +485,7 @@ func buildVirtualSearchSQL(dialect sqlDialect, ot *spec.ObjectType, q objstore.S
 			return "", nil, nil, err
 		}
 		if c != "" {
-			conds = append(conds, c)
+			conds = append(conds, "("+c+")")
 		}
 	}
 	if q.RestrictPKs != nil {
@@ -360,45 +507,39 @@ func buildVirtualSearchSQL(dialect sqlDialect, ot *spec.ObjectType, q objstore.S
 			}
 		}
 	}
+	keys, pk, err := b.sortKeys(q.OrderBy)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	for _, k := range keys {
+		selectCols = append(selectCols, b.text(k))
+	}
+	after, err := b.rangeConds(keys, pk, q.After, r)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	conds = append(conds, after...)
 
 	var sb strings.Builder
 	sb.WriteString("SELECT ")
 	sb.WriteString(strings.Join(selectCols, ", "))
 	sb.WriteString(" FROM ")
-	sb.WriteString(b.tableIdent(ot.Datasource.Table))
+	sb.WriteString(b.tableIdent(ot.Datasource.Table) + " AS " + virtualTableAlias)
 	if len(conds) > 0 {
 		sb.WriteString(" WHERE ")
 		sb.WriteString(strings.Join(conds, " AND "))
 	}
-	if len(q.OrderBy) > 0 {
-		parts := make([]string, 0, len(q.OrderBy))
-		for _, ob := range q.OrderBy {
-			col, _, err := b.propCol(ob.Field)
-			if err != nil {
-				return "", nil, nil, err
-			}
-			dir := "ASC"
-			if strings.EqualFold(string(ob.Direction), "DESC") {
-				dir = "DESC"
-			}
-			parts = append(parts, col+" "+dir)
+	// Qualified, for a bare name would mean the selected column: a number that was cast to text.
+	sb.WriteString(" ORDER BY ")
+	for _, k := range keys {
+		sb.WriteString(virtualTableAlias + "." + k.col)
+		if k.desc {
+			sb.WriteString(" DESC, ")
+		} else {
+			sb.WriteString(" ASC, ")
 		}
-		sb.WriteString(" ORDER BY ")
-		sb.WriteString(strings.Join(parts, ", "))
-	} else if pkCol, _, err := b.propCol(ot.PrimaryKey); err == nil {
-		sb.WriteString(" ORDER BY " + pkCol + " ASC")
 	}
-
-	limit := q.Limit
-	if limit <= 0 {
-		limit = 100
-	}
-	sb.WriteString(" LIMIT ")
-	sb.WriteString(b.arg(limit + 1))
-	if q.Offset > 0 {
-		sb.WriteString(" OFFSET ")
-		sb.WriteString(b.arg(q.Offset))
-	}
+	sb.WriteString(virtualTableAlias + "." + pk.col + " ASC LIMIT " + b.arg(rows))
 	return sb.String(), b.args, props, nil
 }
 
@@ -447,7 +588,7 @@ func buildVirtualAggregateSQL(dialect sqlDialect, ot *spec.ObjectType, q objstor
 			return "", nil, err
 		}
 		if c != "" {
-			conds = append(conds, c)
+			conds = append(conds, "("+c+")")
 		}
 	}
 	if q.RestrictPKs != nil {
@@ -495,37 +636,62 @@ func (v *VirtualTableExecutor) searchPG(ctx context.Context, ont *spec.CompiledO
 	if err != nil {
 		return nil, false, err
 	}
-	sqlStr, args, props, err := buildVirtualSearchSQL(dialectPG, ot, q)
-	if err != nil {
-		return nil, false, err
-	}
-	rows, err := pool.Query(ctx, sqlStr, args...)
-	if err != nil {
-		return nil, false, apperr.New(http.StatusBadGateway, "VIRTUAL_QUERY_FAILED", "postgres virtual query on %s: %v", ot.APIName, err)
-	}
-	defer rows.Close()
-	orgID := tenant.OrgFrom(ctx)
+	return searchVirtualRanges(dialectPG, nil, ont, ot, tenant.OrgFrom(ctx), q, func(sqlStr string, args []any, columns int, row func([]any)) error {
+		rows, err := pool.Query(ctx, sqlStr, args...)
+		if err != nil {
+			return apperr.New(http.StatusBadGateway, "VIRTUAL_QUERY_FAILED", "postgres virtual query on %s: %v", ot.APIName, err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			vals, err := rows.Values()
+			if err != nil {
+				return err
+			}
+			row(vals)
+		}
+		return rows.Err()
+	})
+}
+
+// searchVirtualRanges reads one page, range by range. query runs a statement and hands each row to row.
+func searchVirtualRanges(dialect sqlDialect, types mysqlTypes, ont *spec.CompiledOntology, ot *spec.ObjectType, orgID string, q objstore.SearchQuery,
+	query func(sqlStr string, args []any, columns int, row func([]any)) error) ([]*objstore.Object, bool, error) {
+	limit := virtualLimit(q.Limit)
 	var out []*objstore.Object
-	for rows.Next() {
-		vals, err := rows.Values()
+	for _, r := range virtualRanges(dialect, q) {
+		sqlStr, args, props, err := buildVirtualSearchSQL(dialect, types, ot, q, r, limit+1-len(out))
 		if err != nil {
 			return nil, false, err
 		}
-		obj := virtualRowToObject(ont, ot, orgID, props, vals)
-		out = append(out, obj)
+		if err := query(sqlStr, args, len(props)+len(q.OrderBy), func(vals []any) {
+			o := virtualRowToObject(ont, ot, orgID, props, vals[:len(props)])
+			o.Position = &objstore.Position{PK: o.Ref.PK}
+			for _, v := range vals[len(props):] {
+				o.Position.Keys = append(o.Position.Keys, columnText(v))
+			}
+			out = append(out, o)
+		}); err != nil {
+			return nil, false, err
+		}
+		if len(out) > limit {
+			return out[:limit], true, nil
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, false, err
+	return out, false, nil
+}
+
+// columnText is the value of a column that was selected as text.
+func columnText(v any) *string {
+	var s string
+	switch x := v.(type) {
+	case nil:
+		return nil
+	case []byte:
+		s = string(x)
+	default:
+		s = fmt.Sprint(x)
 	}
-	limit := q.Limit
-	if limit <= 0 {
-		limit = 100
-	}
-	more := len(out) > limit
-	if more {
-		out = out[:limit]
-	}
-	return out, more, nil
+	return &s
 }
 
 func (v *VirtualTableExecutor) aggregatePG(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType, cname string, conn spec.Connector, q objstore.AggQuery) ([]objstore.AggRow, bool, error) {
@@ -569,40 +735,56 @@ func (v *VirtualTableExecutor) searchMySQL(ctx context.Context, ont *spec.Compil
 	if err != nil {
 		return nil, false, err
 	}
-	sqlStr, args, props, err := buildVirtualSearchSQL(dialectMySQL, ot, q)
+	types, err := sortColumnTypes(ctx, db, ot, q.OrderBy)
 	if err != nil {
 		return nil, false, err
 	}
-	rows, err := db.QueryContext(ctx, sqlStr, args...)
+	return searchVirtualRanges(dialectMySQL, types, ont, ot, tenant.OrgFrom(ctx), q, func(sqlStr string, args []any, columns int, row func([]any)) error {
+		rows, err := db.QueryContext(ctx, sqlStr, args...)
+		if err != nil {
+			return apperr.New(http.StatusBadGateway, "VIRTUAL_QUERY_FAILED", "mysql virtual query on %s: %v", ot.APIName, err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			vals := make([]any, columns)
+			ptrs := make([]any, columns)
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				return err
+			}
+			row(vals)
+		}
+		return rows.Err()
+	})
+}
+
+// sortColumnTypes asks MySQL for the types of the columns that a search sorts by.
+func sortColumnTypes(ctx context.Context, db *sql.DB, ot *spec.ObjectType, orderBy []objstore.OrderBy) (mysqlTypes, error) {
+	b := &virtualSQLBuilder{dialect: dialectMySQL, ot: ot}
+	keys, pk, err := b.sortKeys(orderBy)
 	if err != nil {
-		return nil, false, apperr.New(http.StatusBadGateway, "VIRTUAL_QUERY_FAILED", "mysql virtual query on %s: %v", ot.APIName, err)
+		return nil, err
+	}
+	var cols []string
+	for _, k := range append(keys, pk) {
+		cols = append(cols, k.col)
+	}
+	rows, err := db.QueryContext(ctx, "SELECT "+strings.Join(cols, ", ")+" FROM "+b.tableIdent(ot.Datasource.Table)+" LIMIT 0")
+	if err != nil {
+		return nil, apperr.New(http.StatusBadGateway, "VIRTUAL_QUERY_FAILED", "mysql virtual query on %s: %v", ot.APIName, err)
 	}
 	defer rows.Close()
-	orgID := tenant.OrgFrom(ctx)
-	var out []*objstore.Object
-	for rows.Next() {
-		rawVals := make([]any, len(props))
-		ptrs := make([]any, len(props))
-		for i := range rawVals {
-			ptrs[i] = &rawVals[i]
-		}
-		if err := rows.Scan(ptrs...); err != nil {
-			return nil, false, err
-		}
-		out = append(out, virtualRowToObject(ont, ot, orgID, props, rawVals))
+	found, err := rows.ColumnTypes()
+	if err != nil {
+		return nil, err
 	}
-	if err := rows.Err(); err != nil {
-		return nil, false, err
+	out := mysqlTypes{}
+	for i, t := range found {
+		out[cols[i]] = t.DatabaseTypeName()
 	}
-	limit := q.Limit
-	if limit <= 0 {
-		limit = 100
-	}
-	more := len(out) > limit
-	if more {
-		out = out[:limit]
-	}
-	return out, more, nil
+	return out, rows.Err()
 }
 
 func (v *VirtualTableExecutor) aggregateMySQL(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType, cname string, conn spec.Connector, q objstore.AggQuery) ([]objstore.AggRow, bool, error) {
@@ -690,7 +872,15 @@ func (v *VirtualTableExecutor) fetchRESTRecords(ctx context.Context, ont *spec.C
 	}
 
 	var decoded any
-	if err := json.Unmarshal(body, &decoded); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber() // a key may have more digits than a float64
+	err = dec.Decode(&decoded)
+	if err == nil {
+		if _, end := dec.Token(); end != io.EOF {
+			err = errors.New("there is more than one value")
+		}
+	}
+	if err != nil {
 		return nil, apperr.New(http.StatusBadGateway, "VIRTUAL_QUERY_FAILED", "decode rest JSON response: %v", err)
 	}
 	items, err := extractRESTArray(decoded, ot.Datasource.ItemsPath)
@@ -716,6 +906,11 @@ func (v *VirtualTableExecutor) fetchRESTRecords(ctx context.Context, ont *spec.C
 				raw = val
 			} else if val, ok := m[pname]; ok {
 				raw = val
+			}
+			if n, ok := raw.(json.Number); ok && pname == ot.PrimaryKey && p.Type.Base == spec.TString {
+				raw = n.String()
+			} else if p.Type.Base != spec.TInteger && p.Type.Base != spec.TLong {
+				raw = plainNumbers(raw)
 			}
 			props[pname] = normalizeVirtualValue(p, raw)
 		}
@@ -762,20 +957,7 @@ func (v *VirtualTableExecutor) searchREST(ctx context.Context, ont *spec.Compile
 		}
 		filtered = append(filtered, o)
 	}
-	sortVirtualObjects(filtered, ot, q.OrderBy)
-	if q.Offset >= len(filtered) {
-		return []*objstore.Object{}, false, nil
-	}
-	filtered = filtered[q.Offset:]
-	limit := q.Limit
-	if limit <= 0 {
-		limit = 100
-	}
-	more := len(filtered) > limit
-	if more {
-		filtered = filtered[:limit]
-	}
-	return filtered, more, nil
+	return pageObjects(filtered, q, compareVirtualVals)
 }
 
 func (v *VirtualTableExecutor) aggregateREST(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType, cname string, conn spec.Connector, q objstore.AggQuery) ([]objstore.AggRow, bool, error) {
@@ -944,9 +1126,7 @@ func normalizeVirtualValue(p *spec.Property, v any) any {
 	}
 	switch p.Type.Base {
 	case spec.TInteger, spec.TLong:
-		if f, ok := parseNumberAny(v); ok {
-			return int64(f)
-		}
+		return wholeNumber(v)
 	case spec.TDouble:
 		if f, ok := parseNumberAny(v); ok {
 			return f
@@ -969,6 +1149,51 @@ func normalizeVirtualValue(p *spec.Property, v any) any {
 	case spec.TDate:
 		if t, ok := v.(time.Time); ok {
 			return t.UTC().Format("2006-01-02")
+		}
+	}
+	return v
+}
+
+// wholeNumber reads v as an integer without going through floating point, which would confuse keys above 2^53.
+func wholeNumber(v any) any {
+	switch x := v.(type) {
+	case int64:
+		return x
+	case uint64:
+		if x > math.MaxInt64 {
+			return x
+		}
+		return int64(x)
+	case json.Number:
+		if n, err := x.Int64(); err == nil {
+			return n
+		}
+	case string:
+		if n, err := strconv.ParseInt(strings.TrimSpace(x), 10, 64); err == nil {
+			return n
+		}
+	}
+	if f, ok := parseNumberAny(v); ok {
+		return int64(f)
+	}
+	return v
+}
+
+// plainNumbers turns the numbers of a decoded JSON value into float64, as the decoder does unless told otherwise.
+func plainNumbers(v any) any {
+	switch x := v.(type) {
+	case json.Number:
+		if f, err := x.Float64(); err == nil {
+			return f
+		}
+		return x.String()
+	case []any:
+		for i := range x {
+			x[i] = plainNumbers(x[i])
+		}
+	case map[string]any:
+		for k := range x {
+			x[k] = plainNumbers(x[k])
 		}
 	}
 	return v
@@ -1031,52 +1256,27 @@ func buildAggRow(q objstore.AggQuery, vals []any) objstore.AggRow {
 	return objstore.AggRow{Group: group, Metrics: metricsOut}
 }
 
-func sortVirtualObjects(objs []*objstore.Object, ot *spec.ObjectType, orderBy []objstore.OrderBy) {
-	if len(orderBy) == 0 {
-		sort.Slice(objs, func(i, j int) bool { return objs[i].Ref.PK < objs[j].Ref.PK })
-		return
+// compareVirtualVals orders the values of a REST source: NULL, then numbers, then text.
+func compareVirtualVals(a, b any, desc bool) int {
+	if desc {
+		a, b = b, a
 	}
-	sort.SliceStable(objs, func(i, j int) bool {
-		for _, ob := range orderBy {
-			a, b := objs[i].Props[ob.Field], objs[j].Props[ob.Field]
-			cmp := compareVirtualVals(a, b)
-			if cmp != 0 {
-				if strings.EqualFold(string(ob.Direction), "DESC") {
-					return cmp > 0
-				}
-				return cmp < 0
-			}
-		}
-		return objs[i].Ref.PK < objs[j].Ref.PK
-	})
+	if a == nil || b == nil {
+		return cmp.Compare(boolInt(a != nil), boolInt(b != nil))
+	}
+	af, aNumber := parseNumberAny(a)
+	bf, bNumber := parseNumberAny(b)
+	switch {
+	case aNumber && bNumber:
+		return cmp.Compare(af, bf)
+	case aNumber != bNumber:
+		return cmp.Compare(boolInt(bNumber), boolInt(aNumber))
+	}
+	return strings.Compare(fmt.Sprint(a), fmt.Sprint(b))
 }
 
-func compareVirtualVals(a, b any) int {
-	if a == nil && b == nil {
-		return 0
-	}
-	if a == nil {
-		return -1
-	}
-	if b == nil {
-		return 1
-	}
-	if af, aok := parseNumberAny(a); aok {
-		if bf, bok := parseNumberAny(b); bok {
-			if af < bf {
-				return -1
-			}
-			if af > bf {
-				return 1
-			}
-			return 0
-		}
-	}
-	as, bs := fmt.Sprint(a), fmt.Sprint(b)
-	if as < bs {
-		return -1
-	}
-	if as > bs {
+func boolInt(b bool) int {
+	if b {
 		return 1
 	}
 	return 0

@@ -242,7 +242,7 @@ func TestCompileSearchWithTenantAndMarkings(t *testing.T) {
 	ont.ObjectTypes["Aircraft"].TenantScope = spec.TenantScopeShared
 
 	ctx := WithCallerMarkings(tenant.WithOrg(context.Background(), "acme"), []string{"COMPARTMENT:FINANCE"})
-	sql, args, _, _, err := compileSearchSQL(ctx, ont, "WorkOrder", SearchQuery{Limit: 10}, nil)
+	sql, args, _, err := compileSearchSQL(ctx, ont, "WorkOrder", SearchQuery{}, KeyRange{}, 11, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestCompileSearchWithTenantAndMarkings(t *testing.T) {
 	}
 
 	ctxDenied := WithCallerMarkings(tenant.WithOrg(context.Background(), "acme"), []string{"COMPARTMENT:PII"})
-	deniedSQL, _, _, _, err := compileSearchSQL(ctxDenied, ont, "WorkOrder", SearchQuery{Limit: 10}, nil)
+	deniedSQL, _, _, err := compileSearchSQL(ctxDenied, ont, "WorkOrder", SearchQuery{}, KeyRange{}, 11, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +259,7 @@ func TestCompileSearchWithTenantAndMarkings(t *testing.T) {
 		t.Fatalf("expected FALSE short-circuit when missing object-type marking:\n%s", deniedSQL)
 	}
 
-	sharedSQL, _, _, _, err := compileSearchSQL(ctx, ont, "Aircraft", SearchQuery{Limit: 10}, nil)
+	sharedSQL, _, _, err := compileSearchSQL(ctx, ont, "Aircraft", SearchQuery{}, KeyRange{}, 11, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

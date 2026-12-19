@@ -118,12 +118,7 @@ paths:
         '500':
           $ref: '#/components/responses/Internal'
         '409':
-          description: 'PAGE_TOKEN_EXPIRED: the page token used push-down but the caller''s visible set can no longer
-            be pushed down; search again.'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+          $ref: '#/components/responses/PageTokenExpired'
   /api/v1/ontologies/{ont}/objects/{type}/aggregate:
     parameters:
     - name: ont
@@ -235,6 +230,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/PageTokenExpired'
         '422':
           description: 'INTERFACE_NOT_IMPLEMENTED: the interface has no implementing object type.'
           content:
@@ -361,6 +358,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/PageTokenExpired'
         '500':
           $ref: '#/components/responses/Internal'
   /api/v1/ontologies/{ont}/objectSets/aggregate:
@@ -478,6 +477,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/PageTokenExpired'
         '500':
           $ref: '#/components/responses/Internal'
   /api/v1/ontologies/{ont}/objectSets/{objectSetId}/aggregate:
@@ -2018,7 +2019,8 @@ components:
             $ref: '#/components/schemas/ObjectView'
         nextPageToken:
           type: string
-          description: Opaque; pass back as pageToken. Bound to the query and ontology version.
+          description: Opaque; pass back as pageToken. Bound to the query and ontology version. It names the last object
+            of this page, so objects added or removed in the meantime do not repeat or hide others.
         ontologyVersion:
           type: integer
           format: int64
@@ -2861,6 +2863,13 @@ components:
             $ref: '#/components/schemas/Error'
     NotFound:
       description: Not found, or not visible to the caller.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    PageTokenExpired:
+      description: 'PAGE_TOKEN_EXPIRED: the page token was issued before an upgrade that changed how pages are
+        continued; start the search again without it.'
       content:
         application/json:
           schema:

@@ -889,7 +889,8 @@ worker 进程里定期扫描两类卡住的执行，默认每分钟一次，只�
 - **截断判断**：OpenFGA 在达到 `OPENFGA_LIST_OBJECTS_MAX_RESULTS`（默认 1000）或 `OPENFGA_LIST_OBJECTS_DEADLINE`（默认 3s）时会静默返回部分结果。所以结果数等于上限、或耗时超过超时时间的 90%，都按"可能不完整"处理并退回逐对象检查。`ONTO_FGA_LIST_MAX_RESULTS` 和 `ONTO_FGA_LIST_DEADLINE` 必须和 OpenFGA 服务端这两个设置一致。想下推更大的集合，可以调大服务端上限，或者设 `ONTO_FGA_LIST_STREAMED=true` 改用流式接口（只受超时限制）。
 - **Agent**：用它代表的用户的可见集合；没有代表用户的 Agent 看不到受保护对象。
 - **缓存**：可见集合按"用户 × 关系 × 类型 × 模型 ID"缓存，默认 10 秒（`ONTO_FGA_LIST_CACHE_TTL`，0 关闭）。fga-sync 每次写完元组发 PostgreSQL 通知 `fga_tuples`，查询服务和 Action 服务收到后清空缓存；其他工具直接写的元组最多晚一个 TTL 生效。请求头 `X-Onto-Consistency: HIGHER_CONSISTENCY` 跳过缓存，并让 OpenFGA 用高一致性模式。
-- **分页**：翻页令牌记住第一页用的策略，后续页沿用。下推得到的令牌如果在后续页时已无法下推（集合变大或被截断），返回 `409 PAGE_TOKEN_EXPIRED`，需要重新开始搜索。
+- **分页**：翻页令牌记录上一页最后一个对象的排序值和主键，下一页从它之后继续，不用 `OFFSET`。翻页途中有对象增删也不会重复或漏掉其他对象，翻到多深耗时都一样。后续页可以使用与第一页不同的策略。令牌已加密，密钥存在表 `query.page_token_key`，所有副本共用。升级前签发的旧令牌返回 `409 PAGE_TOKEN_EXPIRED`，需要重新开始搜索。
+- **按父对象授权**：搜索和聚合前先查出满足条件的父对象主键，再按外键筛选，这样能用上外键的索引。父对象超过 1 万个时改用子查询，大表上会慢很多。父类型很大时，给它决定权限的字段声明索引。
 - **关闭**：`ONTO_QUERY_PUSHDOWN=off` 恢复原来的逐对象检查。
 
 | 环境变量 | 默认 | 配置文件键 |

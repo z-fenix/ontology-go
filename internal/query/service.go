@@ -114,9 +114,9 @@ type Store interface {
 type SetStore interface {
 	GetManyScoped(ctx context.Context, ont *spec.CompiledOntology, refs []objstore.ObjectRef, vis objstore.VisMap) (map[objstore.ObjectRef]*objstore.Object, error)
 	LinksScoped(ctx context.Context, ont *spec.CompiledOntology, from objstore.ObjectRef, nav string, limit int, vis objstore.VisMap) ([]*objstore.Object, error)
-	InterfaceSearch(ctx context.Context, ont *spec.CompiledOntology, iface string, q objstore.InterfaceSearchQuery) ([]*objstore.Object, bool, error)
+	InterfaceSearch(ctx context.Context, ont *spec.CompiledOntology, iface string, q objstore.InterfaceSearchQuery) ([]*objstore.Object, *objstore.Position, error)
 	InterfaceAggregate(ctx context.Context, ont *spec.CompiledOntology, iface string, q objstore.InterfaceAggQuery) ([]objstore.AggRow, bool, error)
-	ObjectSetSearch(ctx context.Context, ont *spec.CompiledOntology, q objstore.ObjectSetSearchQuery) ([]*objstore.Object, bool, error)
+	ObjectSetSearch(ctx context.Context, ont *spec.CompiledOntology, q objstore.ObjectSetSearchQuery) ([]*objstore.Object, *objstore.Position, error)
 	ObjectSetAggregate(ctx context.Context, ont *spec.CompiledOntology, q objstore.ObjectSetAggQuery) ([]objstore.AggRow, bool, error)
 }
 
@@ -158,6 +158,9 @@ type Service struct {
 
 	// Attachments serves two-phase S3 attachment upload presigning and authorization-gated downloads.
 	Attachments *attachment.Manager
+
+	// PageTokens encrypts the positions in page tokens. Replicas must share the key (LoadPageTokens).
+	PageTokens *PageTokens
 
 	// Scenarios resolves X-Onto-Scenario Copy-on-Write overlays for read/search/aggregate requests.
 	Scenarios objstore.ScenarioStore
@@ -549,9 +552,10 @@ func (s *Service) resolveVisibility(ctx context.Context, c Caller, ont *spec.Com
 
 func (s *Service) listVisiblePKsPerObject(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType) ([]string, error) {
 	visible := []string{}
-	offset := 0
+	scanned := 0
+	var after *objstore.Position
 	for {
-		objs, more, err := s.storeForObjectType(ctx, ot).Search(ctx, ont, ot.APIName, objstore.SearchQuery{Offset: offset, Limit: MaxPageSize})
+		objs, more, err := s.storeForObjectType(ctx, ot).Search(ctx, ont, ot.APIName, objstore.SearchQuery{After: after, Limit: MaxPageSize})
 		if err != nil {
 			return nil, queryErr(err)
 		}
@@ -564,11 +568,12 @@ func (s *Service) listVisiblePKsPerObject(ctx context.Context, c Caller, ont *sp
 				visible = append(visible, o.Ref.PK)
 			}
 		}
-		offset += len(objs)
+		scanned += len(objs)
 		if !more {
 			break
 		}
-		if offset >= MaxAggregateObjects {
+		after = objs[len(objs)-1].Position
+		if scanned >= MaxAggregateObjects {
 			return nil, apperr.New(http.StatusUnprocessableEntity, "AGGREGATION_TOO_LARGE",
 				"querying %s without push-down is limited to %d objects; enable OpenFGA push-down or narrow the filter",
 				ot.APIName, MaxAggregateObjects)
@@ -764,23 +769,12 @@ func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRe
 	if size > MaxPageSize {
 		size = MaxPageSize
 	}
-	offset, mode, err := decodeToken(req.PageToken, ont.Version, queryHash(typ, req))
+	after, err := s.pageTokens().decode(req.PageToken, ont.Version, queryHash(typ, req))
 	if err != nil {
 		return nil, err
 	}
-	vis := visibility{strategy: VisibilityNone}
-	if ot.Authz != nil || ot.IsVirtual() {
-		if mode == VisibilityPerObject {
-			vis = visibility{strategy: VisibilityPerObject}
-		} else {
-			vis = s.sqlVisibilityFor(ctx, c, ont, ot)
-			if mode == VisibilityPushdown && vis.strategy != VisibilityPushdown {
-				metrics.CountPushdownFallback("page_token")
-				return nil, apperr.New(http.StatusConflict, "PAGE_TOKEN_EXPIRED",
-					"the objects you may see can no longer be listed the way the first page was read; start the search again")
-			}
-		}
-	}
+	// A position means the same under every strategy, so each page may use the one that fits by then.
+	vis := s.sqlVisibilityFor(ctx, c, ont, ot)
 	if extra := visMap[typ]; vis.strategy == VisibilityNone && (extra.PKs != nil || extra.Scope != nil) {
 		vis = visibility{strategy: VisibilityPushdown, scope: extra.Scope}
 		if extra.PKs != nil {
@@ -789,7 +783,7 @@ func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRe
 	}
 	metrics.CountQueryVisibility("search", vis.strategy)
 	if vis.strategy == VisibilityPushdown {
-		return s.searchPushdown(ctx, c, ont, ot, typ, req, size, offset, vis, visMap)
+		return s.searchPushdown(ctx, c, ont, ot, typ, req, size, after, vis, visMap)
 	}
 	page := &Page{Data: []ObjectView{}, OntologyVersion: ont.Version, Visibility: vis.strategy}
 	var visibleObjs []*objstore.Object
@@ -800,7 +794,7 @@ func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRe
 			chunk = 100
 		}
 		objs, more, err := s.storeForObjectType(ctx, ot).Search(ctx, ont, typ, objstore.SearchQuery{
-			Where: req.Where, OrderBy: req.OrderBy, Offset: offset, Limit: chunk, Vis: visMap,
+			Where: req.Where, OrderBy: req.OrderBy, After: after, Limit: chunk, Vis: visMap,
 		})
 		if err != nil {
 			return nil, queryErr(err)
@@ -808,6 +802,7 @@ func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRe
 		consumed := 0
 		for _, o := range objs {
 			consumed++
+			after = o.Position
 			ok, err := s.visibleObject(ctx, c, ot, o)
 			if err != nil {
 				return nil, err
@@ -819,10 +814,9 @@ func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRe
 				}
 			}
 		}
-		offset += consumed
 		scanned += consumed
 		if consumed < len(objs) || more {
-			page.NextPageToken = encodeToken(offset, ont.Version, queryHash(typ, req), vis.strategy)
+			page.NextPageToken = s.pageTokens().encode(after, ont.Version, queryHash(typ, req))
 		} else {
 			page.NextPageToken = ""
 		}
@@ -845,9 +839,9 @@ func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRe
 
 // searchPushdown reads one page restricted to the caller's visible set or 2-phase SQL scope.
 func (s *Service) searchPushdown(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType, typ string,
-	req SearchRequest, size, offset int, vis visibility, visMap objstore.VisMap) (*Page, error) {
+	req SearchRequest, size int, after *objstore.Position, vis visibility, visMap objstore.VisMap) (*Page, error) {
 	page := &Page{Data: []ObjectView{}, OntologyVersion: ont.Version, Visibility: VisibilityPushdown}
-	sq := objstore.SearchQuery{Where: req.Where, OrderBy: req.OrderBy, Offset: offset, Limit: size, Vis: visMap}
+	sq := objstore.SearchQuery{Where: req.Where, OrderBy: req.OrderBy, After: after, Limit: size, Vis: visMap}
 	sq, none := vis.restrict(typ, sq)
 	if none {
 		metrics.ObserveQueryScan("search", typ, 0)
@@ -873,7 +867,7 @@ func (s *Service) searchPushdown(ctx context.Context, c Caller, ont *spec.Compil
 	}
 	page.Data = vs
 	if more {
-		page.NextPageToken = encodeToken(offset+len(objs), ont.Version, queryHash(typ, req), VisibilityPushdown)
+		page.NextPageToken = s.pageTokens().encode(objs[len(objs)-1].Position, ont.Version, queryHash(typ, req))
 	}
 	metrics.ObserveQueryScan("search", typ, len(objs))
 	return page, nil
@@ -952,9 +946,10 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 		q.Scope = baseTA.Scope
 	case VisibilityPerObject:
 		visible := []string{}
-		offset := 0
+		scanned := 0
+		var after *objstore.Position
 		for {
-			objs, more, err := s.storeForObjectType(ctx, ot).Search(ctx, ont, typ, objstore.SearchQuery{Where: req.Where, Offset: offset, Limit: MaxPageSize, Vis: visMap})
+			objs, more, err := s.storeForObjectType(ctx, ot).Search(ctx, ont, typ, objstore.SearchQuery{Where: req.Where, After: after, Limit: MaxPageSize, Vis: visMap})
 			if err != nil {
 				return nil, queryErr(err)
 			}
@@ -967,11 +962,12 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 					visible = append(visible, o.Ref.PK)
 				}
 			}
-			offset += len(objs)
+			scanned += len(objs)
 			if !more {
 				break
 			}
-			if offset >= MaxAggregateObjects {
+			after = objs[len(objs)-1].Position
+			if scanned >= MaxAggregateObjects {
 				return nil, apperr.New(http.StatusUnprocessableEntity, "AGGREGATION_TOO_LARGE",
 					"aggregations over %s are limited to %d matching objects; narrow the filter", typ, MaxAggregateObjects)
 			}
@@ -979,7 +975,7 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 		merged := mergeTypeAccess(objstore.TypeAccess{PKs: visible}, visMap[typ])
 		q.RestrictPKs = merged.PKs
 		q.Scope = merged.Scope
-		metrics.ObserveQueryScan("aggregate", typ, offset)
+		metrics.ObserveQueryScan("aggregate", typ, scanned)
 	}
 	rows, more, err := s.storeForObjectType(ctx, ot).Aggregate(ctx, ont, typ, q)
 	if err != nil {

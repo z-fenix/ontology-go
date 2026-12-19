@@ -65,6 +65,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	pageTokens, err := query.LoadPageTokens(ctx, pool)
+	if err != nil {
+		fatal("page tokens", err)
+	}
+
 	pgConnect := func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) }
 	omsURL := envOr("ONTO_OMS_URL", "http://localhost:8080")
 	omsToken := os.Getenv("ONTO_OMS_TOKEN")
@@ -196,6 +201,7 @@ func main() {
 			ActionServiceURL: strings.TrimRight(strings.TrimSpace(os.Getenv("ONTO_ACTION_URL")), "/"),
 			Embedder:         searchEmbedder(),
 			Attachments:      attMgr,
+			PageTokens:       pageTokens,
 			Scenarios:        &objstore.PGScenarioStore{DB: pool},
 			Functions:        qFuncs,
 			RuntimeResolver:  rtReg.Resolve,

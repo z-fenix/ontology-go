@@ -135,7 +135,7 @@ var (
 	// QueryPushdownFallbacks counts reads that could not use push-down, by reason.
 	QueryPushdownFallbacks = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "onto_query_pushdown_fallbacks_total",
-		Help: "Reads that fell back to per-object checks, by reason (truncated|too_many|error|page_token).",
+		Help: "Reads that fell back to per-object checks, by reason (truncated|too_many|error).",
 	}, []string{"reason"})
 
 	// FGAListDuration observes OpenFGA ListObjects latency.

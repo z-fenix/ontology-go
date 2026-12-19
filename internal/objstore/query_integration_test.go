@@ -59,7 +59,8 @@ func TestSearchIntegration(t *testing.T) {
 	}}}), []string{"WO-1", "WO-2"})
 	check("priority desc", pks("WorkOrder", SearchQuery{OrderBy: []OrderBy{{Field: "priority", Direction: "desc"}}}),
 		[]string{"WO-4", "WO-2", "WO-3", "WO-1"})
-	check("page 2", pks("WorkOrder", SearchQuery{OrderBy: []OrderBy{{Field: "priority", Direction: "desc"}}, Offset: 2, Limit: 2}),
+	check("page 2", pks("WorkOrder", SearchQuery{OrderBy: []OrderBy{{Field: "priority", Direction: "desc"}}, Limit: 2,
+		After: &Position{Keys: []*string{text("3")}, PK: "WO-2"}}),
 		[]string{"WO-3", "WO-1"})
 	check("gt + isNull", pks("WorkOrder", SearchQuery{Where: &Where{And: []Where{
 		{Gt: &Cmp{Field: "priority", Value: 2}}, {IsNull: &FieldRef{Field: "estimatedCost"}}}}}), []string{"WO-4"})

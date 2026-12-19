@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -375,29 +377,6 @@ type OrderBy struct {
 	Direction string `json:"direction,omitempty"` // asc (default) | desc
 }
 
-func (b *builder) order(m *tableMeta, alias string, ob []OrderBy) (string, error) {
-	parts := make([]string, 0, len(ob)+1)
-	for _, o := range ob {
-		col, prop, err := b.propExpr(m, alias, o.Field)
-		if err != nil {
-			return "", err
-		}
-		if !orderable(prop.Type.Base) && prop.Type.Base != spec.TBoolean {
-			return "", fmt.Errorf("%w: cannot sort by %s (%s)", ErrInvalidQuery, o.Field, prop.Type)
-		}
-		dir := strings.ToUpper(o.Direction)
-		if dir == "" {
-			dir = "ASC"
-		}
-		if dir != "ASC" && dir != "DESC" {
-			return "", fmt.Errorf("%w: direction must be asc or desc", ErrInvalidQuery)
-		}
-		parts = append(parts, col+" "+dir+" NULLS LAST")
-	}
-	parts = append(parts, ident(alias, "_pk")+" ASC") // deterministic pagination
-	return strings.Join(parts, ", "), nil
-}
-
 // QueryFields validates a filter (plus extra root-type fields) and lists every property it reads,
 // including properties of linked object types and underlying sources of derived properties.
 func QueryFields(ont *spec.CompiledOntology, typ string, w *Where, extra []string) ([]QueryField, error) {
@@ -421,8 +400,9 @@ func QueryFields(ont *spec.CompiledOntology, typ string, w *Where, extra []strin
 type SearchQuery struct {
 	Where   *Where
 	OrderBy []OrderBy
-	Offset  int
-	Limit   int
+	// After continues a search behind the object at this position (Object.Position); nil starts at the beginning.
+	After *Position
+	Limit int
 	// RestrictPKs, when non-nil, limits the search to those primary keys (1-phase push-down).
 	RestrictPKs []string
 	// Scope, when non-nil, limits the search by a 2-phase relational scope predicate.
@@ -431,28 +411,34 @@ type SearchQuery struct {
 	Vis VisMap
 }
 
-// Search returns live objects matching q and whether more rows follow.
+// Search returns live objects matching q, with their positions, and whether more rows follow.
 func (s *Store) Search(ctx context.Context, ont *spec.CompiledOntology, typ string, q SearchQuery) ([]*Object, bool, error) {
-	sql, args, scanFn, limit, err := compileSearchSQL(ctx, ont, typ, q, ScenarioOverlayFromContext(ctx))
-	if err != nil {
-		return nil, false, err
-	}
+	limit := searchLimit(q.Limit)
 	var out []*Object
-	if err := s.withReadDB(ctx, func(db DB) error {
-		rows, qerr := db.Query(ctx, sql, args...)
-		if qerr != nil {
-			return fmt.Errorf("search %s: %w", typ, qerr)
+	err := s.withQueryDB(ctx, func(db DB) error {
+		if err := rootByKeys(ctx, db, ont, typ, q.RestrictPKs, &q.Scope, &q.Vis); err != nil {
+			return fmt.Errorf("search %s: %w", typ, err)
 		}
-		defer rows.Close()
-		for rows.Next() {
-			o, serr := scanFn(rows.Scan)
-			if serr != nil {
-				return serr
+		for _, r := range q.After.Ranges(false, nil) {
+			sql, args, scan, err := compileSearchSQL(ctx, ont, typ, q, r, limit+1-len(out), ScenarioOverlayFromContext(ctx))
+			if err != nil {
+				return err
 			}
-			out = append(out, o)
+			rows, err := db.Query(ctx, sql, args...)
+			if err != nil {
+				return fmt.Errorf("search %s: %w", typ, err)
+			}
+			found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*Object, error) { return scan(row.Scan) })
+			if err != nil {
+				return fmt.Errorf("search %s: %w", typ, err)
+			}
+			if out = append(out, found...); len(out) > limit {
+				break
+			}
 		}
-		return rows.Err()
-	}); err != nil {
+		return nil
+	})
+	if err != nil {
 		return nil, false, err
 	}
 	more := len(out) > limit
@@ -519,23 +505,14 @@ type metricCol struct {
 
 // Aggregate computes metrics per group; the bool reports that more groups than Limit exist.
 func (s *Store) Aggregate(ctx context.Context, ont *spec.CompiledOntology, typ string, q AggQuery) ([]AggRow, bool, error) {
-	sql, args, groups, metrics, limit, err := compileAggregateSQL(ctx, ont, typ, q, ScenarioOverlayFromContext(ctx))
-	if err != nil {
-		return nil, false, err
-	}
-	var res []AggRow
-	var more bool
-	if err := s.withReadDB(ctx, func(db DB) error {
-		rows, qerr := db.Query(ctx, sql, args...)
-		if qerr != nil {
-			return fmt.Errorf("aggregate %s: %w", typ, qerr)
+	res, more, err := s.aggregate(ctx, func(db DB) (string, []any, []*spec.Property, []metricCol, int, error) {
+		if err := rootByKeys(ctx, db, ont, typ, q.RestrictPKs, &q.Scope, &q.Vis); err != nil {
+			return "", nil, nil, nil, 0, err
 		}
-		defer rows.Close()
-		var serr error
-		res, more, serr = scanAggRows(rows, groups, metrics, limit)
-		return serr
-	}); err != nil {
-		return nil, false, err
+		return compileAggregateSQL(ctx, ont, typ, q, ScenarioOverlayFromContext(ctx))
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("aggregate %s: %w", typ, err)
 	}
 	return res, more, nil
 }
