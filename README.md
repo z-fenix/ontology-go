@@ -407,10 +407,11 @@ CI 示例（GitHub Actions）：
 
 ## CI（GitHub Actions）
 
-`.github/workflows/ci.yml` 在 push 到 main 和每个 PR 上运行三个 job：
+`.github/workflows/ci.yml` 在 push 到 main 和每个 PR 上运行四个 job，发布版本时也先运行它们：
 - **unit**：gofmt、构建、`go vet`（含 integration tag）、`go test -race`；校验三个示例本体并上传 SARIF；检查 TypeScript、Python、Java、Go SDK，OpenAPI 文档和函数运行时；示例前端和控制台的类型检查、测试与构建。覆盖率作为 artifact 上传。
-- **deploy**（unit 通过后）：Helm lint 和镜像构建，不推送。
-- **integration**（unit 通过后）：启动 PostgreSQL 19 + PostGIS + pgvector、Redis 和 OpenFGA，执行全部迁移后跑带 `integration` 标签的测试，包括三个示例的端到端用例。各包共用一个数据库，所以用 `-p 1` 串行执行。
+- **deploy**（unit 通过后）：Helm lint；构建全部镜像和离线安装包，在没有外网的 k3s 里照[离线安装](docs/offline-installation.md)装一遍。不发布。
+- **restore**（unit 通过后）：毁掉一个平台的数据库和附件，再从备份恢复。
+- **integration**（unit 通过后）：启动 PostgreSQL 19 + PostGIS + pgvector、Redis 和 OpenFGA，执行全部迁移后跑带 `integration` 标签的测试，包括三个示例的端到端用例，以及从上一个正式版本升级到当前版本的 `TestUpgrade`。各包共用一个数据库，所以用 `-p 1` 串行执行。
 
 Temporal 工作流的单元测试用 SDK 自带的测试环境；端到端测试会启动 Temporal 开发服务器。
 
@@ -420,7 +421,7 @@ Temporal 工作流的单元测试用 SDK 自带的测试环境；端到端测试
 
 - 通过 `{issuer}/.well-known/openid-configuration` 找到 JWKS。签名密钥会缓存，遇到未知的 `kid` 时自动重新拉取，以支持密钥轮换。
 - 只接受 RS256/384/512 和 ES256/384；`none` 和 HMAC 一律拒绝。校验 `iss`、`aud`、`exp`（必填）和 `nbf`，允许 60 秒时钟偏差。
-- issuer 必须是 https，本机地址除外；开发环境可以设置 `ONTO_OIDC_ALLOW_HTTP=true` 放开。
+- issuer 和公钥地址必须是 https，本机地址除外；开发环境可以设置 `ONTO_OIDC_ALLOW_HTTP=true` 放开。唯一的例外：`ONTO_OIDC_JWKS_URL` 与 `ONTO_IAM_URL` 主机和端口相同时可以是 http，用于集群内直接访问内置 IAM（Helm 就是这样配置的）。这条连接本来就用于核验个人令牌和吊销记录，请只在可信的集群网络里这样部署。
 - 身份映射：`sub` 是用户；带 RFC 8693 `act.sub` 的委托 token 视为 AI 代理，代表 `sub` 对应的用户执行，只能用于 `allowed_ontologies` claim 列出的本体（没有这个 claim 就都不能用，使用外部身份提供方时要配置它）；`actor_kind=SERVICE` 视为服务账号。用户组从 `groups` claim 读取，可配置。
 
 | 环境变量 | 用于 | 说明 |
@@ -893,8 +894,12 @@ worker 进程里定期扫描两类卡住的执行，默认每分钟一次，只�
 
 ## 容器镜像与 Helm
 
-- `make docker-build`：用根目录 `Dockerfile` 构建一个包含全部二进制的镜像（distroless、非 root），以及迁移镜像（`--target migrate`）和两个函数运行时镜像。也可以用 `--target oms` 等只构建单个服务。
+- **已发布的版本**：镜像在 `ghcr.io/z-fenix/ontology*`，chart 在 `oci://ghcr.io/z-fenix/charts/ontology`，都有签名。版本号、发布步骤与核对签名的方法见[发布](docs/releasing.md)，升级前读[升级说明](docs/upgrading.md)。
+- **离线安装**：没有外网的集群用发布页的离线安装包，步骤见[离线安装](docs/offline-installation.md)。`make offline-package` 制作安装包，`make test-offline` 在断网的 k3s 里照文档装一遍；它会让内核加载 `br_netfilter`，可能干扰本机其他容器，所以只在 CI 或虚拟机里运行。
+- `make docker-build`：按 `docker-bake.hcl` 构建一个版本的全部 9 个镜像：包含全部二进制的 `ontology`（distroless、非 root）、迁移、两个函数运行时、4 套前端和 PostgreSQL。只要其中一个时用 `docker buildx bake web-console` 这样的写法。
 - `deploy/helm/ontology`：
+  - `imageRegistry` 让全部镜像改从你的内部仓库拉取。
+  - 前端镜像不含任何地址：登录服务和其他页面的地址由 chart 写入 `/config.js`，来自 `security.iamPublicUrl` 和 `ingress.hosts`。
   - 各服务各一个 Deployment 和 Service；Action Service 拆成 `action-api` 和 `action-worker` 两个 Deployment。
   - 共享配置文件放在 ConfigMap 里，集群内的服务地址自动填好；密钥通过 `secrets.existingSecret` 引用，必填 `ONTO_DB_DSN`、`ONTO_IAM_MASTER_KEY`、`ONTO_IAM_SERVICE_TOKEN`（至少 32 个随机字符），首次安装再加 `ONTO_IAM_BOOTSTRAP_ADMIN` 和 `ONTO_IAM_BOOTSTRAP_ADMIN_PASSWORD`。
   - `security.iamPublicUrl` 填浏览器能访问的 IAM https 地址；`security.ontologyOwnerGroups` 决定谁能发布本体。
@@ -904,9 +909,10 @@ worker 进程里定期扫描两类卡住的执行，默认每分钟一次，只�
   - 迁移作为 Helm hook Job 在安装和升级前执行。
   - 还包括 HPA、PodDisruptionBudget、可选的 ServiceMonitor、可选的函数运行时、探针。
   - `networkPolicy.enabled=true` 时，`action-api`（8091）和 `query`（8092）的函数读回调端口（`ONTO_FUNCTION_CALLBACK_ADDR`）只放行函数运行时 Pod，函数运行时也只放行这两个组件。
-- `make helm-lint`：lint 并渲染全部模板。CI 的 deploy 任务会跑这一步和镜像构建（不推送）。
+- `deploy/helm/dependencies`：单副本的 PostgreSQL、OpenFGA、Temporal 和对象存储，供试用和可以停机的小规模部署。
+- `make helm-lint`：lint 并渲染全部模板。
 
-外部依赖不在 chart 里：PostgreSQL、OpenFGA、Temporal、S3 兼容存储，以及可选的 OpenSearch、OIDC、Vault、OTel Collector。
+外部依赖不在 `ontology` chart 里：PostgreSQL、OpenFGA、Temporal、S3 兼容存储，以及可选的 OpenSearch、OIDC、Vault、OTel Collector。
 
 ## 备份与恢复
 

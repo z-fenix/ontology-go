@@ -1,6 +1,13 @@
 # 升级说明
 
-从 `a154a31`（2026-12-18 合并）或之后的版本升级到当前版本时，按本页操作。已经在 `732adb1` 上的部署只需处理迁移 `000039` 及以后的内容和标有“（新）”的条目。先执行数据库迁移，再更新服务。
+本页说明如何升级到 **0.3.0**，第一个带版本号的版本。起点可以是 `a154a31`（2026-12-18 合并）或之后的任何提交；已经在 `732adb1` 上的部署只需处理迁移 `000039` 及以后的内容和标有“（新）”的条目。
+
+1. [备份](backup-and-restore.md)，并通读本页，处理第 2、3 节。
+2. 执行数据库迁移。Helm 在 `helm upgrade` 时自动先做这一步。迁移后、更新前，旧版服务可以继续工作，除非第 1 节另有说明。
+3. 更新服务。先停下所有旧版索引器和 fga-sync，见第 4 节“索引与检索”。
+4. 用 `recovery check` 核对密钥、附件和权限，再发布新版本的本体。
+
+CI 用 `a154a31` 的程序和数据按这个顺序升级，并核对对象、权限、登录、审批与场景，见[发布](releasing.md#升级测试)。
 
 ## 1. 数据库迁移
 
@@ -43,6 +50,10 @@
 
   query-service、automate-service 和 oms 都需要 `ONTO_SECRETS_MASTER_KEY`（Helm 已配置）。默认组织不受影响。
 - （新）**非默认组织的 webhook 凭据**：`secretRef` 不再使用 `env://` 和外部 Vault。升级前，把这些组织用到的 webhook 改成 `vault://<名称>` 并重新发布本体，每个组织把凭据存进自己的密钥。共享本体改成 `vault://` 后，默认组织也要存一份，或在外部 Vault 里提供同名密钥。action-service、query-service、automate-service 和 oms 都需要 `ONTO_SECRETS_MASTER_KEY`（Helm 已配置）。`ONTO_NOTIFY_SECRET` 属于部署配置，不受影响。
+- （新）**Helm 首次可以直接安装**：以前各服务拒绝 chart 配置的集群内公钥地址（`http://…-iam:8087`），必须另外设置 `ONTO_OIDC_ALLOW_HTTP=true`。现在不需要，请从 `extraEnv` 中删掉它。设置了 `ONTO_OIDC_JWKS_URL` 时，issuer 也必须是 https，以前不检查。
+- （新）**Helm 的 `security.allowAnyOntology` 开始生效**：默认开启，查询、动作、GraphQL、MCP 和智能体服务提供所有已发布的本体；以前这个设置没有作用，只提供 `config.ontology`。要维持原状就设为 `false`。索引器、权限同步和自动化处理哪些本体由 `config.ontologies` 决定。
+- （新）**镜像名**：镜像现在发布在 `ghcr.io/z-fenix/`，chart 默认使用与自己版本相同的镜像，以前是占位名 `ghcr.io/acme/`。自己构建镜像并改过 `image.repository` 的，删掉这些设置即可用官方镜像。
+- （新）**前端地址**：4 套前端不再在构建时写入地址（`VITE_*` 只用于本地开发），改为读取 `/config.js`。Helm 根据 `security.iamPublicUrl` 和 `ingress.hosts` 生成它；用其他方式部署的，自己提供这个文件，字段见 `web/console/src/deployment.ts`。
 - （新）**备份**：平台现在提供备份与恢复的工具，升级不会自动开启，按[备份与恢复](backup-and-restore.md)设置。主密钥不在备份里，请现在就另外保管一份。
 - （新）**索引器**：要为非默认组织同步，需配置 `ONTO_SECRETS_MASTER_KEY`（Helm 已加入 indexer 的 `secretKeys`），并用 `ONTO_ONTOLOGIES` 列出本体；不设时只处理 `ONTO_ONTOLOGY`。如果已经为所有服务统一设置了 `ONTO_ONTOLOGIES`，索引器会开始同步其中的其他本体。
 
