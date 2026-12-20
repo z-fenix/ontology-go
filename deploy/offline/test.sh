@@ -10,8 +10,9 @@ package=$(realpath "${1:?usage: test.sh PACKAGE.tar}")
 guide=$(realpath "$(dirname "$0")/../../docs/offline-installation.md")
 name=${NAME:-ontology-offline-test}
 k3s=rancher/k3s:v1.37.4-k3s1
-# What k3s itself runs, from the k3s-images.txt of its release.
-system=(rancher/mirrored-pause:3.10.2 rancher/mirrored-coredns-coredns:1.15.0 rancher/local-path-provisioner:v0.0.38 rancher/mirrored-library-busybox:1.38.0)
+# The images that k3s itself runs, from the same release, and the checksum from its sha256sum-amd64.txt.
+system=https://github.com/k3s-io/k3s/releases/download/v1.37.4%2Bk3s1/k3s-airgap-images-amd64.tar.zst
+system_sum=9bd1081c012605c23abab108706f6b6e6a21901018c7525ae189893dbfe7dc08
 tools=alpine/helm:4.3.3 # with bash and curl
 
 # k3s makes the kernel load br_netfilter, and it stays loaded. From then on the firewall rules of this machine also apply
@@ -43,15 +44,16 @@ finish() {
 }
 trap finish EXIT
 
-for image in "$k3s" "$tools" "${system[@]}"; do
+curl -fsSL --retry 3 -o "$work/system.tar.zst" "$system"
+sha256sum -c <<<"$system_sum  $work/system.tar.zst"
+for image in "$k3s" "$tools"; do
   docker image inspect "$image" >/dev/null 2>&1 || docker pull -q --platform linux/amd64 "$image"
 done
-docker save --platform linux/amd64 -o "$work/system.tar" "${system[@]}"
 
 # Without a network of Docker there is no way out, not even through a proxy of this machine. k3s wants an interface with
 # a default route all the same, see "Air-Gap Install" in its documentation.
 docker run -d --name "$name" --network none --privileged --tmpfs /run --tmpfs /var/run \
-  -v "$work/system.tar:/var/lib/rancher/k3s/agent/images/system.tar:ro" -v /run/k3s -v /etc/rancher/k3s --entrypoint sh "$k3s" -c '
+  -v "$work/system.tar.zst:/var/lib/rancher/k3s/agent/images/system.tar.zst:ro" -v /run/k3s -v /etc/rancher/k3s --entrypoint sh "$k3s" -c '
     ip link add nowhere type dummy && ip link set nowhere up && ip addr add 203.0.113.254/31 dev nowhere &&
     ip route add default via 203.0.113.255 && exec k3s server --disable traefik,metrics-server,servicelb --disable-helm-controller' >/dev/null
 
