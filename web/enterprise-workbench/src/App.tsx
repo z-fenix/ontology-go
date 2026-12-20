@@ -10,6 +10,7 @@ import {
 } from "@blueprintjs/core";
 import { applyAction, getObject, searchObjects } from "./api";
 import { RoleBadge } from "./components/StatusTags";
+import { deployment } from "./deployment";
 import { demoQuickLogin, ensureValidSession, IAM_PUBLIC_URL, impersonateSession, logoutSSO, OIDC_CLIENT_ID, onSessionEnded, startPKCELogin } from "./oidc";
 import { PERSONAS } from "./types";
 import type {
@@ -32,8 +33,8 @@ import { TaskCenterView } from "./views/TaskCenterView";
 import { TodoCollabView } from "./views/TodoCollabView";
 import { WorkbenchHomeView } from "./views/WorkbenchHomeView";
 
-const CONSOLE_URL = import.meta.env.VITE_CONSOLE_URL || "http://127.0.0.1:5174/";
-const SUPPLY_CHAIN_URL = import.meta.env.VITE_SUPPLY_CHAIN_URL || "http://127.0.0.1:5175/";
+const CONSOLE_URL = deployment.consoleUrl || import.meta.env.VITE_CONSOLE_URL || "http://127.0.0.1:5174/";
+const SUPPLY_CHAIN_URL = deployment.supplyChainUrl || import.meta.env.VITE_SUPPLY_CHAIN_URL || "http://127.0.0.1:5175/";
 function bindSessionToPersona(username: string, accessToken: string, groups: string[]): Persona {
   const matched = PERSONAS.find((p) => p.userId === username);
   if (matched) {

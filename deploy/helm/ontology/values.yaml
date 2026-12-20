@@ -6,9 +6,13 @@
 # OpenSearch, external Vault, and an OpenTelemetry collector.
 # Point the services at them with `config`, `security`, `storage`, and `secrets.existingSecret`.
 
+# Takes every image of the chart from this registry instead of the one in its repository, e.g. registry.internal:5000.
+# The path stays: registry.internal:5000/z-fenix/ontology. See docs/offline-installation.md.
+imageRegistry: ""
+
 image:
   # One image containing every Go binary (the Dockerfile's default target).
-  repository: ghcr.io/acme/ontology
+  repository: ghcr.io/z-fenix/ontology
   # Defaults to the chart's appVersion.
   tag: ""
   pullPolicy: IfNotPresent
@@ -39,7 +43,7 @@ secrets:
 
 # Multi-tenant isolation, CBAC Markings, and Split-Horizon IAM / OIDC configuration.
 security:
-  # Allow OMS/Query/Action/GraphQL/MCP to serve any published ontology dynamically via Registry.
+  # query, action, graphql, mcp and agent serve every published ontology. false: only those of config.ontologies.
   allowAnyOntology: true
   # Require `org_id` / `org` claim on OIDC JWTs when IAM/OIDC is active (401 when missing).
   requireOrgClaim: true
@@ -51,7 +55,7 @@ security:
   strictRls: true
   # Public browser-reachable OIDC issuer URL, https in production (Split-Horizon: pods verify JWKS via the
   # internal iam Service). It is the `iss` of every token: changing it signs everyone out. Empty: the in-cluster
-  # iam URL, which browsers cannot reach and services reject unless ONTO_OIDC_ALLOW_HTTP=true.
+  # iam URL, which browsers cannot reach and services reject because it is not https.
   iamPublicUrl: ""
   # Browser URL of the console, registered as its OAuth redirect together with the first administrator.
   consoleUrl: ""
@@ -76,6 +80,8 @@ storage:
 # Environment variables (Secret, extraEnv) win over the file.
 config:
   ontology: mro
+  # The ontologies that indexer, fga-sync and automate work on; only the one above if unset.
+  # ontologies: [mro, supply_chain]
   log:
     format: json
   # temporal:
@@ -143,7 +149,7 @@ metrics:
 migrations:
   enabled: true
   image:
-    repository: ghcr.io/acme/ontology-migrate
+    repository: ghcr.io/z-fenix/ontology-migrate
     tag: ""
   backoffLimit: 3
 
@@ -539,7 +545,7 @@ runtimes:
   mro-functions:
     enabled: false
     image:
-      repository: ghcr.io/acme/ontology
+      repository: ghcr.io/z-fenix/ontology
       tag: ""
     command: ["/usr/local/bin/mro-functions"]
     port: 9101
@@ -550,7 +556,7 @@ runtimes:
   supply-chain-functions:
     enabled: false
     image:
-      repository: ghcr.io/acme/ontology
+      repository: ghcr.io/z-fenix/ontology
       tag: ""
     command: ["/usr/local/bin/supply-chain-functions"]
     port: 9102
@@ -561,7 +567,7 @@ runtimes:
   enterprise-agent-functions:
     enabled: false
     image:
-      repository: ghcr.io/acme/ontology
+      repository: ghcr.io/z-fenix/ontology
       tag: ""
     command: ["/usr/local/bin/enterprise-agent-functions"]
     port: 9103
@@ -572,7 +578,7 @@ runtimes:
   python:
     enabled: false
     image:
-      repository: ghcr.io/acme/ontology-runtime-python
+      repository: ghcr.io/z-fenix/ontology-runtime-python
       tag: ""
     port: 9100
     replicas: 1
@@ -588,7 +594,7 @@ runtimes:
   typescript:
     enabled: false
     image:
-      repository: ghcr.io/acme/ontology-runtime-typescript
+      repository: ghcr.io/z-fenix/ontology-runtime-typescript
       tag: ""
     port: 9200
     replicas: 1
@@ -608,7 +614,7 @@ frontends:
   console:
     enabled: true
     image:
-      repository: ghcr.io/acme/ontology-web-console
+      repository: ghcr.io/z-fenix/ontology-web-console
       tag: ""
     port: 80
     replicas: 1
@@ -618,7 +624,7 @@ frontends:
   mro:
     enabled: false
     image:
-      repository: ghcr.io/acme/ontology-web-mro
+      repository: ghcr.io/z-fenix/ontology-web-mro
       tag: ""
     port: 80
     replicas: 1
@@ -628,7 +634,7 @@ frontends:
   supply-chain:
     enabled: false
     image:
-      repository: ghcr.io/acme/ontology-web-supply-chain
+      repository: ghcr.io/z-fenix/ontology-web-supply-chain
       tag: ""
     port: 80
     replicas: 1
@@ -638,7 +644,7 @@ frontends:
   enterprise-workbench:
     enabled: false
     image:
-      repository: ghcr.io/acme/ontology-web-enterprise-workbench
+      repository: ghcr.io/z-fenix/ontology-web-enterprise-workbench
       tag: ""
     port: 80
     replicas: 1

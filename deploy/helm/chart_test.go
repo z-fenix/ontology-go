@@ -149,3 +149,83 @@ func TestNoPodLoadsTheWholeSecret(t *testing.T) {
 		}
 	}
 }
+
+// The charts are released together with the images, under one version.
+func TestChartsShareOneVersion(t *testing.T) {
+	type chart struct{ Version, AppVersion string }
+	read := func(name string) (c chart) {
+		b, err := os.ReadFile(filepath.Join(name, "Chart.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var raw struct {
+			Version    string `yaml:"version"`
+			AppVersion string `yaml:"appVersion"`
+		}
+		if err := yaml.Unmarshal(b, &raw); err != nil {
+			t.Fatal(err)
+		}
+		return chart(raw)
+	}
+	platform := read("ontology")
+	if platform.Version == "" || platform.Version != platform.AppVersion {
+		t.Errorf("version %q and appVersion %q of the ontology chart differ", platform.Version, platform.AppVersion)
+	}
+	if dependencies := read("dependencies"); dependencies != platform {
+		t.Errorf("the dependencies chart has %+v, the ontology chart %+v", dependencies, platform)
+	}
+}
+
+// The dependencies chart installs what the platform is developed and tested with.
+func TestDependenciesAreTheOnesOfTheDevelopmentStack(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("dependencies", "values.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type component struct {
+		Image struct{ Repository, Tag string }
+	}
+	var values struct{ Openfga, Temporal, Objects component }
+	if err := yaml.Unmarshal(b, &values); err != nil {
+		t.Fatal(err)
+	}
+	compose, err := os.ReadFile(filepath.Join("..", "..", "docker-compose.dev.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []component{values.Openfga, values.Temporal, values.Objects} {
+		if image := c.Image.Repository + ":" + c.Image.Tag; !strings.Contains(string(compose), "image: "+image+"\n") {
+			t.Errorf("docker-compose.dev.yaml does not use %s", image)
+		}
+	}
+}
+
+// A setting that the chart gives to the services under a name that none of them reads has no effect.
+func TestTemplatesSetOnlyWhatIsRead(t *testing.T) {
+	var code strings.Builder
+	for _, dir := range []string{"cmd", "internal", "runtimes"} {
+		err := filepath.WalkDir(filepath.Join("..", "..", dir), func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || strings.HasSuffix(path, "_test.go") || d.Name() == "known.go" || !slices.Contains([]string{".go", ".py", ".ts"}, filepath.Ext(path)) {
+				return err
+			}
+			b, err := os.ReadFile(path)
+			code.Write(b)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	templates, _ := filepath.Glob("ontology/templates/*")
+	for _, f := range templates {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range regexp.MustCompile(`- name: (ONTO_\w+)`).FindAllStringSubmatch(string(b), -1) {
+			if !strings.Contains(code.String(), m[1]) {
+				t.Errorf("%s sets %s, which no service reads", f, m[1])
+			}
+		}
+	}
+}

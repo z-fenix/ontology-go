@@ -7,6 +7,7 @@ import {
   runNetworkResilience,
   type ControlTowerSession,
 } from "./api";
+import { deployment } from "./deployment";
 import { demoQuickLogin, ensureValidSession, impersonateSession, logoutSSO, OIDC_CLIENT_ID, onSessionEnded, startPKCELogin } from "./oidc";
 import type {
   InventoryPositionProps,
@@ -29,8 +30,8 @@ import { OrdersInventoryView } from "./views/OrdersInventoryView";
 
 type ViewKey = "inbox" | "map" | "graph" | "inventory" | "simulator";
 
-const CONSOLE_URL = import.meta.env.VITE_CONSOLE_URL || "http://127.0.0.1:5174/";
-const MRO_URL = import.meta.env.VITE_MRO_URL || "http://127.0.0.1:5173/";
+const CONSOLE_URL = deployment.consoleUrl || import.meta.env.VITE_CONSOLE_URL || "http://127.0.0.1:5174/";
+const MRO_URL = deployment.mroUrl || import.meta.env.VITE_MRO_URL || "http://127.0.0.1:5173/";
 function formatDelta(base: number, cur: number, unit = "", lowerIsBetter = false) {
   const diff = Number((cur - base).toFixed(1));
   if (diff === 0) return null;

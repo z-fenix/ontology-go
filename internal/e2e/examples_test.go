@@ -217,7 +217,7 @@ func (p *platform) supplyChain(t *testing.T) {
 	})
 
 	t.Run("a critical alert from the ERP is escalated", func(t *testing.T) {
-		p.source(t, "ERP_DB", `INSERT INTO public.sc_alerts SELECT * FROM jsonb_populate_record((SELECT a FROM public.sc_alerts a WHERE alert_id = 'ALT-1001'),
+		p.external(t, "ERP_DB", `INSERT INTO public.sc_alerts SELECT * FROM jsonb_populate_record((SELECT a FROM public.sc_alerts a WHERE alert_id = 'ALT-1001'),
 			'{"alert_id":"ALT-2001","severity":"CRITICAL","status":"OPEN"}')`)
 		p.run(t, nil, "indexer", "--once")
 		eventually(t, "the escalation", func() bool {
@@ -226,7 +226,7 @@ func (p *platform) supplyChain(t *testing.T) {
 	})
 
 	t.Run("edits survive the next synchronization", func(t *testing.T) {
-		p.source(t, "ERP_DB", `UPDATE public.sc_orders SET customer_name = 'Pacific Grid Storage Inc' WHERE order_id = 'ORD-8804'`)
+		p.external(t, "ERP_DB", `UPDATE public.sc_orders SET customer_name = 'Pacific Grid Storage Inc' WHERE order_id = 'ORD-8804'`)
 		p.run(t, nil, "indexer", "--once")
 		expect(t, "order", p.object(t, "alice", ont, "SupplyOrder", "ORD-8804"), map[string]any{"customerName": "Pacific Grid Storage Inc", "status": "EXPEDITED"})
 	})

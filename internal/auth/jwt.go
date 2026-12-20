@@ -375,6 +375,18 @@ type Options struct {
 	HTTP      *http.Client
 	AllowHTTP bool   // permit plain http to non-loopback hosts (development only)
 	JWKSURL   string // optional internal JWKS endpoint when Issuer differs from container-reachable URL
+	IAMURL    string // the built-in IAM, which JWKSURL may name over plain http
+}
+
+// fromIAM reports whether the keys come from the built-in IAM. The services already believe what it says over this
+// connection about personal access tokens and revocations, so plain http for the keys trusts nobody new.
+func (o Options) fromIAM() bool {
+	keys, err := url.Parse(o.JWKSURL)
+	if err != nil {
+		return false
+	}
+	iam, err := url.Parse(o.IAMURL)
+	return err == nil && iam.Host != "" && keys.Scheme == iam.Scheme && keys.Host == iam.Host
 }
 
 func checkURL(raw string, allowHTTP bool) error {
@@ -448,6 +460,10 @@ func NewOIDCVerifier(ctx context.Context, issuer string, audiences []string, opt
 	}
 	uri := strings.TrimSpace(opts.JWKSURL)
 	if uri != "" {
+		if err := checkURL(issuer, opts.AllowHTTP); err != nil {
+			return nil, fmt.Errorf("OIDC issuer: %w", err)
+		}
+		opts.AllowHTTP = opts.AllowHTTP || opts.fromIAM()
 		if err := checkURL(uri, opts.AllowHTTP); err != nil {
 			return nil, fmt.Errorf("OIDC JWKS URL: %w", err)
 		}

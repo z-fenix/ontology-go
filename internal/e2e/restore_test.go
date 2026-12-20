@@ -248,6 +248,13 @@ func sameView(t *testing.T, got, want map[string]string) {
 	}
 }
 
+// report adds an open work order to the external maintenance system.
+func (p *platform) report(t *testing.T, id string) {
+	t.Helper()
+	p.external(t, "MRO_DB", `INSERT INTO public.work_orders SELECT * FROM jsonb_populate_record((SELECT w FROM public.work_orders w WHERE work_order_id = 'WO-20261201-0001'),
+		jsonb_build_object('work_order_id', $1::text, 'status', 'OPEN'))`, id)
+}
+
 func (p *platform) review(t *testing.T, note string) {
 	t.Helper()
 	p.apply(t, "reviewer_chen", "enterprise_agent", "reviewReconciliationItem", map[string]any{"item": "REC-P001", "decision": "CONFIRMED", "dispositionNote": note})
@@ -355,8 +362,7 @@ func (b *backedUp) recoverFromLoss(t *testing.T) {
 	b.compose(t, "rm", "-f", "-s", "postgres", "postgres-backup", "openfga", "openfga-migrate", "rustfs", "attachments-backup")
 	run(t, "docker", "volume", "rm", b.project+"_pgdata", b.project+"_rustfs-data")
 	p.stopServices(t)
-	p.source(t, "MRO_DB", `INSERT INTO public.work_orders SELECT * FROM jsonb_populate_record((SELECT w FROM public.work_orders w WHERE work_order_id = 'WO-20261201-0001'),
-		'{"work_order_id":"WO-20261219-0001","summary":"reported during the outage"}')`)
+	p.report(t, "WO-20261219-0001")
 
 	began := time.Now()
 	b.compose(t, "run", "--rm", "--no-deps", "-T", "postgres-backup", "restore")

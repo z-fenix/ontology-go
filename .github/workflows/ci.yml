@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call: # the release workflow
 
 permissions:
   contents: read
@@ -169,8 +170,9 @@ jobs:
           path: coverage.out
           if-no-files-found: ignore
 
+  # Builds the images of a release without publishing them, and installs them in a cluster without internet.
   deploy:
-    name: docker build + helm lint
+    name: images + helm lint + offline installation
     runs-on: ubuntu-latest
     needs: unit
     steps:
@@ -182,11 +184,12 @@ jobs:
       - name: Helm lint
         run: make helm-lint
 
-      # Builds the platform and PostGIS 19 + pgvector images without pushing them.
       - name: Docker build
-        run: |
-          make docker-build VERSION=ci
-          docker build -f deploy/dev/postgres.Dockerfile -t ontology-postgres:ci .
+        run: make docker-build
+
+      - name: Offline installation
+        timeout-minutes: 30
+        run: make offline-package test-offline
 
   # Runs a platform with continuous backups, destroys its databases and attachments, and restores them.
   restore:
@@ -229,6 +232,8 @@ jobs:
       ONTO_TEST_FGA_URL: http://localhost:8080
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the upgrade test starts from the previous release
 
       - name: Start PostgreSQL 19 + PostGIS 3.7 + pgvector
         run: |
@@ -250,7 +255,7 @@ jobs:
 
       # internal/e2e runs the examples with real permission checks.
       - name: Start OpenFGA
-        run: docker run -d --name ontology-ci-openfga -p 8080:8080 openfga/openfga run
+        run: docker run -d --name ontology-ci-openfga -p 8080:8080 openfga/openfga:v1.23.0 run
 
       - uses: actions/setup-go@v5
         with:

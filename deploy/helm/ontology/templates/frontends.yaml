@@ -101,10 +101,21 @@ data:
         }
         {{- end }}
 
+        location = /config.js {
+            add_header Cache-Control "no-store";
+        }
+
         location / {
             try_files $uri $uri/ /index.html;
         }
     }
+  # The addresses that the browser needs, see web/*/src/deployment.ts.
+  config.js: |
+    window.ontologyConfig = {{ dict
+      "iamPublicUrl" .Values.security.iamPublicUrl
+      "consoleUrl" (default (include "ontology.ingressUrl" (list . .Values.ingress.hosts.console)) .Values.security.consoleUrl)
+      "mroUrl" (include "ontology.ingressUrl" (list . .Values.ingress.hosts.mro))
+      "supplyChainUrl" (include "ontology.ingressUrl" (list . .Values.ingress.hosts.supplyChain)) | toJson }};
 {{- range $fname, $fe := .Values.frontends }}
 {{- if $fe.enabled }}
 ---
@@ -126,6 +137,8 @@ spec:
       labels:
         {{- include "ontology.selectorLabels" $root | nindent 8 }}
         app.kubernetes.io/component: web-{{ $fname }}
+      annotations:
+        checksum/config: {{ printf "%s %s %s" (toJson $root.Values.components) (toJson $root.Values.security) (toJson $root.Values.ingress) | sha256sum }}
     spec:
       automountServiceAccountToken: false
       {{- with $root.Values.imagePullSecrets }}
@@ -134,7 +147,7 @@ spec:
       {{- end }}
       containers:
         - name: web-{{ $fname }}
-          image: "{{ $fe.image.repository }}:{{ default $root.Chart.AppVersion $fe.image.tag }}"
+          image: {{ include "ontology.imageOf" (list $root $fe.image) | quote }}
           imagePullPolicy: {{ $root.Values.image.pullPolicy }}
           ports:
             - name: http
@@ -158,6 +171,10 @@ spec:
             - name: nginx-conf
               mountPath: /etc/nginx/conf.d/default.conf
               subPath: default.conf
+              readOnly: true
+            - name: nginx-conf
+              mountPath: /usr/share/nginx/html/config.js
+              subPath: config.js
               readOnly: true
       volumes:
         - name: nginx-conf

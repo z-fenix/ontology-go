@@ -18,7 +18,7 @@ Enabled web frontends:
 Security & Multi-Tenancy:
   ONTO_OIDC_REQUIRE_ORG: {{ .Values.security.requireOrgClaim }}
   ONTO_STRICT_RLS:       {{ .Values.security.strictRls }}
-  ONTO_ALLOW_ANY_ONTOLOGY: {{ .Values.security.allowAnyOntology }}
+  Any published ontology is served: {{ .Values.security.allowAnyOntology }}
   Ontology owner groups: {{ join ", " .Values.security.ontologyOwnerGroups | default "sys_admin, platform_admin" }}
 {{- $iam := index .Values.components "iam" }}
 {{- if $iam.enabled }}

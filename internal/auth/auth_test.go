@@ -282,6 +282,32 @@ func TestHeaderAuthenticator(t *testing.T) {
 	}
 }
 
+// Inside a cluster the keys come from the built-in IAM over the connection that its policy already uses. Nothing else may
+// use plain http.
+func TestOnlyTheBuiltInIAMGivesKeysOverHTTP(t *testing.T) {
+	const issuer, iam = "https://iam.example.com", "http://ontology-iam:8087"
+	for _, c := range []struct {
+		name, issuer, iam, keys string
+		ok                      bool
+	}{
+		{"built-in IAM", issuer, iam, iam + "/.well-known/jwks.json", true},
+		{"https elsewhere", issuer, iam, "https://keys.example.com/jwks.json", true},
+		{"another port", issuer, iam, "http://ontology-iam:8088/jwks.json", false},
+		{"another host", issuer, iam, "http://elsewhere:8087/jwks.json", false},
+		{"a name in front of the host", issuer, iam, "http://ontology-iam:8087@elsewhere/jwks.json", false},
+		{"IAM is known over https only", issuer, "https://ontology-iam:8087", iam + "/.well-known/jwks.json", false},
+		{"no built-in IAM", issuer, "", iam + "/.well-known/jwks.json", false},
+		{"issuer over http", "http://iam.example.com", iam, iam + "/.well-known/jwks.json", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := NewOIDCVerifier(t.Context(), c.issuer, []string{"ontology-api"}, Options{JWKSURL: c.keys, IAMURL: c.iam})
+			if (err == nil) != c.ok {
+				t.Errorf("err = %v", err)
+			}
+		})
+	}
+}
+
 func TestSplitHorizonJWKSURL(t *testing.T) {
 	f := setup(t)
 	externalIssuer := "http://127.0.0.1:8087"

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	_ "time/tzdata" // definitions name time zones, and the machine that checks them may have no list of them
 
 	"github.com/spf13/cobra"
 
