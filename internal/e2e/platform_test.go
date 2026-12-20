@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -43,13 +44,15 @@ const (
 )
 
 // sourceDatabases are the external databases behind the connectors of the examples.
-var sourceDatabases = map[string]string{"MRO_DB": "e2e_mro", "ERP_DB": "e2e_erp", "WORKBENCH_DB": "e2e_workbench"}
+var sourceDatabases = []struct{ connector, name, example string }{
+	{"MRO_DB", "e2e_mro", "ontology"}, {"ERP_DB", "e2e_erp", "supply-chain"}, {"WORKBENCH_DB", "e2e_workbench", "enterprise-agent"}}
 
 // platform is a complete deployment: the services' own binaries with sign-in, permissions and row-level security on,
 // serving the unmodified examples.
 type platform struct {
 	ctx     context.Context
-	dir     string
+	source  string // the directory of the source code, with the examples
+	dir     string // of the binaries
 	temp    string
 	env     map[string]string // for every service
 	url     map[string]string // by service
@@ -65,6 +68,7 @@ type infrastructure struct {
 	sources string // one for the external databases
 	fga     string
 	env     map[string]string // for every service
+	source  string            // the version of the platform; the current one if empty
 }
 
 func startPlatform(t *testing.T) *platform {
@@ -79,12 +83,14 @@ func startPlatform(t *testing.T) *platform {
 func startPlatformOn(t *testing.T, on infrastructure) *platform {
 	t.Helper()
 	fga := on.fga
-	p := &platform{ctx: t.Context(), dir: t.TempDir(), temp: t.TempDir(), url: map[string]string{}, token: map[string]string{}}
+	p := &platform{ctx: t.Context(), source: cmp.Or(on.source, repo), dir: t.TempDir(), temp: t.TempDir(),
+		env: map[string]string{}, url: map[string]string{}, token: map[string]string{}}
 	var setup sync.WaitGroup
-	setup.Go(func() { p.build(t) })
+	setup.Go(func() { build(t, p.source, p.dir) })
 	temporal := make(chan string, 1)
 	setup.Go(func() { temporal <- temporalAddress(t) })
-	p.createDatabases(t, on)
+	p.createDatabase(t, on.dsn)
+	seeds := p.createSources(t, on.sources)
 	setup.Wait()
 	if t.Failed() {
 		t.FailNow()
@@ -95,7 +101,7 @@ func startPlatformOn(t *testing.T, on infrastructure) *platform {
 		"mro-functions", "supply-chain-functions", "enterprise-agent-functions"} {
 		p.url[name] = "http://" + freeAddress(t)
 	}
-	p.env = map[string]string{
+	maps.Copy(p.env, map[string]string{
 		"PATH": os.Getenv("PATH"), "HOME": p.temp, "ONTO_CLI_CREDENTIALS": filepath.Join(p.temp, "credentials.json"),
 		"ONTO_DB_DSN": database(t, on.dsn, "e2e_platform"), "ONTO_STRICT_RLS": "true", "ONTO_SECRETS_MASTER_KEY": masterKey,
 		"ONTO_IAM_URL": p.url["iam-service"], "ONTO_IAM_SERVICE_TOKEN": serviceToken,
@@ -111,11 +117,8 @@ func startPlatformOn(t *testing.T, on infrastructure) *platform {
 		"SSL_CERT_FILE":                 p.mro.certificate,
 		"ONTO_AUTOMATE_POLL_INTERVAL":   "200ms",
 		"ONTO_WRITEBACK_INTERVAL":       "200ms",
-	}
+	})
 	maps.Copy(p.env, on.env)
-	for connector, name := range sourceDatabases {
-		p.env["ONTO_SOURCE_"+connector+"_DSN"] = database(t, on.sources, name)
-	}
 
 	// The permission model comes first: IAM writes its own grants into the store.
 	out := p.run(t, nil, "ontoctl", "fga", "init", "examples/ontology", "--fga-url", fga, "--store", "e2e",
@@ -147,17 +150,10 @@ func startPlatformOn(t *testing.T, on infrastructure) *platform {
 	p.service, _ = pat["token"].(string)
 	p.env["ONTO_OMS_TOKEN"], p.env["ONTO_TOKEN"] = p.service, p.service
 
-	for _, e := range []struct{ ontology, dir, runtime, service string }{
-		{"mro", "ontology", "mro_fn", "mro-functions"},
-		{"supply_chain", "supply-chain", "supply_chain_fn", "supply-chain-functions"},
-		{"enterprise_agent", "enterprise-agent", "enterprise_fn", "enterprise-agent-functions"},
-	} {
-		p.run(t, nil, "ontoctl", "publish", "examples/"+e.dir, "--oms", p.url["oms"], "--git-commit", "e2e")
-		p.run(t, nil, "ontoctl", "runtime", "register", e.runtime, "--oms", p.url["oms"], "--ontology", e.ontology, "--token", p.service, "--url", p.url[e.service])
+	p.publish(t)
+	for _, seed := range seeds {
+		execute(t, p.env["ONTO_DB_DSN"], seed)
 	}
-	p.run(t, nil, "ontoctl", "secret", "set", "mro/client", "--oms", p.url["oms"],
-		"--value", `{"clientId":"ontology","clientSecret":"mro-secret","tokenUrl":"https://mro.internal/oauth/token"}`)
-
 	p.sync(t)
 	p.start(t, "query-service", map[string]string{"ONTO_SERVER_ADDR": p.host("query-service")})
 	p.start(t, "action-service", map[string]string{"ONTO_SERVER_ADDR": p.host("action-service"), "ONTO_TEMPORAL_HOSTPORT": <-temporal})
@@ -168,23 +164,38 @@ func startPlatformOn(t *testing.T, on infrastructure) *platform {
 	return p
 }
 
+// publish activates the examples, with the functions and the secret that they need.
+func (p *platform) publish(t *testing.T) {
+	t.Helper()
+	for _, e := range []struct{ ontology, dir, runtime, service string }{
+		{"mro", "ontology", "mro_fn", "mro-functions"},
+		{"supply_chain", "supply-chain", "supply_chain_fn", "supply-chain-functions"},
+		{"enterprise_agent", "enterprise-agent", "enterprise_fn", "enterprise-agent-functions"},
+	} {
+		p.run(t, nil, "ontoctl", "publish", "examples/"+e.dir, "--oms", p.url["oms"], "--git-commit", "e2e")
+		p.run(t, nil, "ontoctl", "runtime", "register", e.runtime, "--oms", p.url["oms"], "--ontology", e.ontology, "--token", p.service, "--url", p.url[e.service])
+	}
+	secret := regexp.MustCompile(`vault://([^"]+)"`).FindSubmatch(must(os.ReadFile(p.source + "/examples/ontology/webhooks.yaml")))
+	p.run(t, nil, "ontoctl", "secret", "set", string(secret[1]), "--oms", p.url["oms"],
+		"--value", `{"clientId":"ontology","clientSecret":"mro-secret","tokenUrl":"https://mro.internal/oauth/token"}`)
+}
+
 // build compiles the services, the command line and the function runtimes of the examples.
-func (p *platform) build(t *testing.T) {
+func build(t *testing.T, source, dir string) {
 	var all sync.WaitGroup
 	build := func(args ...string) {
 		all.Go(func() {
 			cmd := exec.Command("go", append([]string{"build", "-buildvcs=false"}, args...)...)
-			cmd.Dir = repo
+			cmd.Dir = source
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Errorf("go build %s: %v\n%s", strings.Join(args, " "), err, out)
 			}
 		})
 	}
-	build("-o", p.dir+"/", "./cmd/oms", "./cmd/iam-service", "./cmd/query-service", "./cmd/action-service", "./cmd/agent-service",
-		"./cmd/automate-service", "./cmd/indexer", "./cmd/fga-sync", "./cmd/ontoctl", "./cmd/recovery")
-	build("-o", filepath.Join(p.dir, "mro-functions"), "./examples/ontology/functions")
-	build("-o", filepath.Join(p.dir, "supply-chain-functions"), "./examples/supply-chain/functions")
-	build("-o", filepath.Join(p.dir, "enterprise-agent-functions"), "./examples/enterprise-agent/functions")
+	build("-o", dir+"/", "./cmd/...")
+	build("-o", filepath.Join(dir, "mro-functions"), "./examples/ontology/functions")
+	build("-o", filepath.Join(dir, "supply-chain-functions"), "./examples/supply-chain/functions")
+	build("-o", filepath.Join(dir, "enterprise-agent-functions"), "./examples/enterprise-agent/functions")
 	all.Wait()
 }
 
@@ -198,54 +209,71 @@ func database(t *testing.T, dsn, name string) string {
 	return u.String()
 }
 
-// createDatabases sets up an empty platform database and the external databases with the examples' source data.
-func (p *platform) createDatabases(t *testing.T, on infrastructure) {
+// createDatabase sets up the empty database of the platform.
+func (p *platform) createDatabase(t *testing.T, dsn string) {
 	t.Helper()
-	create := func(dsn, name string, files ...string) {
-		admin, err := pgx.Connect(p.ctx, dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer admin.Close(p.ctx)
-		for _, stmt := range []string{`DROP DATABASE IF EXISTS ` + name + ` WITH (FORCE)`, `CREATE DATABASE ` + name} {
-			if _, err := admin.Exec(p.ctx, stmt); err != nil {
-				t.Fatalf("%s: %v", stmt, err)
-			}
-		}
-		conn, err := pgx.Connect(p.ctx, database(t, dsn, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer conn.Close(p.ctx)
-		for _, file := range files {
-			sql, err := os.ReadFile(file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := conn.PgConn().Exec(p.ctx, string(sql)).ReadAll(); err != nil {
-				t.Fatalf("%s: %v", file, err)
-			}
-		}
-		t.Cleanup(func() {
-			if conn, err := pgx.Connect(context.Background(), dsn); err == nil {
-				_, _ = conn.Exec(context.Background(), `DROP DATABASE IF EXISTS `+name+` WITH (FORCE)`)
-				_ = conn.Close(context.Background())
-			}
-		})
-	}
-	migrations, err := filepath.Glob(repo + "/migrations/*.up.sql")
+	migrations, err := filepath.Glob(p.source + "/migrations/*.up.sql")
 	if err != nil || len(migrations) == 0 {
 		t.Fatalf("no migrations: %v", err)
 	}
 	slices.Sort(migrations)
-	create(on.dsn, "e2e_platform", migrations...)
-	create(on.sources, sourceDatabases["MRO_DB"], repo+"/examples/ontology/seed.sql")
-	create(on.sources, sourceDatabases["ERP_DB"], repo+"/examples/supply-chain/seed.sql")
-	create(on.sources, sourceDatabases["WORKBENCH_DB"], repo+"/examples/enterprise-agent/seed.sql")
+	var sql []string
+	for _, file := range migrations {
+		sql = append(sql, string(must(os.ReadFile(file))))
+	}
+	create(t, dsn, "e2e_platform", sql...)
 }
 
-// source runs a statement in the external database of a connector.
-func (p *platform) source(t *testing.T, connector, sql string, args ...any) {
+// createSources sets up the external databases that are missing, with the source data of the examples. Some examples
+// of versions before 0.3.0 had none: their seeds, which it returns, fill the tables of the objects.
+func (p *platform) createSources(t *testing.T, dsn string) (seeds []string) {
+	t.Helper()
+	for _, s := range sourceDatabases {
+		variable := "ONTO_SOURCE_" + s.connector + "_DSN"
+		seed := string(must(os.ReadFile(p.source + "/examples/" + s.example + "/seed.sql")))
+		switch {
+		case p.env[variable] != "":
+		case strings.Contains(seed, "INSERT INTO obj."):
+			seeds = append(seeds, seed)
+		default:
+			create(t, dsn, s.name, seed)
+			p.env[variable] = database(t, dsn, s.name)
+		}
+	}
+	return seeds
+}
+
+// create makes a new database, which is dropped after the test.
+func create(t *testing.T, dsn, name string, sql ...string) {
+	t.Helper()
+	execute(t, dsn, `DROP DATABASE IF EXISTS `+name+` WITH (FORCE)`)
+	execute(t, dsn, `CREATE DATABASE `+name)
+	t.Cleanup(func() {
+		if conn, err := pgx.Connect(context.Background(), dsn); err == nil {
+			_, _ = conn.Exec(context.Background(), `DROP DATABASE IF EXISTS `+name+` WITH (FORCE)`)
+			_ = conn.Close(context.Background())
+		}
+	})
+	for _, statements := range sql {
+		execute(t, database(t, dsn, name), statements)
+	}
+}
+
+// execute runs statements in a database.
+func execute(t *testing.T, dsn, sql string) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(t.Context())
+	if _, err := conn.PgConn().Exec(t.Context(), sql).ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// external runs a statement in the external database of a connector.
+func (p *platform) external(t *testing.T, connector, sql string, args ...any) {
 	t.Helper()
 	conn, err := pgx.Connect(p.ctx, p.env["ONTO_SOURCE_"+connector+"_DSN"])
 	if err != nil {
@@ -300,7 +328,7 @@ func (p *platform) host(service string) string { return strings.TrimPrefix(p.url
 
 func (p *platform) command(name string, env map[string]string, args ...string) *exec.Cmd {
 	cmd := exec.Command(filepath.Join(p.dir, name), args...)
-	cmd.Dir = repo
+	cmd.Dir = p.source
 	all := maps.Clone(p.env)
 	maps.Copy(all, env)
 	cmd.Env = []string{}
