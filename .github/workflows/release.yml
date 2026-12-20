@@ -1,0 +1,111 @@
+# Publishes a release when a version tag is pushed, see docs/releasing.md.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  version:
+    name: version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compare the tag with the charts
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          for chart in ontology dependencies; do
+            file=deploy/helm/$chart/Chart.yaml
+            if ! grep -qxF "version: $version" "$file" || ! grep -qxF "appVersion: \"$version\"" "$file"; then
+              echo "::error file=$file::the tag $GITHUB_REF_NAME needs version and appVersion $version"
+              exit 1
+            fi
+          done
+          if gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::$GITHUB_REF_NAME is released already; a release never changes, publish a new version"
+            exit 1
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+
+  test:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+
+  publish:
+    name: publish
+    needs: [version, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the GitHub release
+      packages: write
+      id-token: write # cosign signs as this workflow
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      REGISTRY: ghcr.io/z-fenix
+    # This job can sign and publish, so its actions are pinned to commits.
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Publish the images with SBOM and provenance
+        run: |
+          REVISION=$GITHUB_SHA docker buildx bake --push --sbom=true --provenance=mode=max --metadata-file images.json
+          jq -r '.[] | objects | select(has("containerimage.digest"))
+            | (."image.name" | sub(":[^:/]*$"; "")) + "@" + ."containerimage.digest"' images.json | tee published.txt
+
+      - name: Publish the charts
+        run: |
+          for chart in ontology dependencies; do
+            helm package "deploy/helm/$chart" --destination charts
+          done
+          for chart in charts/*.tgz; do
+            digest=$(helm push "$chart" "oci://$REGISTRY/charts" 2>&1 | tee /dev/stderr | sed -n 's/^Digest: //p')
+            name=$(basename "$chart" "-$VERSION.tgz")
+            echo "$REGISTRY/charts/$name@${digest:?}" >>published.txt
+          done
+
+      - name: Sign
+        run: xargs -a published.txt cosign sign --yes
+
+      # From the published images, and installed once more before anybody can download it.
+      - name: Offline package
+        run: |
+          make offline-package test-offline
+          cosign sign-blob --yes --bundle "dist/ontology-offline-$VERSION.tar.sigstore.json" "dist/ontology-offline-$VERSION.tar"
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "升级前请阅读[升级说明](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/upgrading.md)。镜像与 chart 均已签名，镜像附 SBOM 和构建来源："
+            echo
+            sed 's/.*/- `&`/' published.txt
+          } >notes.md
+          flags=()
+          if [[ $VERSION == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md --generate-notes \
+            "${flags[@]}" dist/* charts/*.tgz

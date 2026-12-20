@@ -1,0 +1,62 @@
+{{- $labels := list . "openfga" }}
+{{- $name := printf "%s-openfga" .Release.Name }}
+{{- $image := include "dependencies.imageOf" (list . .Values.openfga.image) }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "dependencies.labels" $labels | nindent 4 }}
+spec:
+  selector:
+    {{- include "dependencies.selectorLabels" $labels | nindent 4 }}
+  ports:
+    - { name: http, port: 8080, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "dependencies.labels" $labels | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "dependencies.selectorLabels" $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "dependencies.selectorLabels" $labels | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        - name: migrate # fails and is repeated until PostgreSQL is there
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args: ["migrate"]
+          env: &env
+            {{- include "dependencies.secretEnv" (list . "POSTGRES_PASSWORD" "POSTGRES_PASSWORD") | nindent 12 }}
+            - name: OPENFGA_DATASTORE_ENGINE
+              value: postgres
+            - name: OPENFGA_DATASTORE_URI
+              value: postgres://onto:$(POSTGRES_PASSWORD)@{{ .Release.Name }}-postgres:5432/openfga?sslmode=disable
+            - name: OPENFGA_PLAYGROUND_ENABLED
+              value: "false"
+      containers:
+        - name: openfga
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args: ["run"]
+          env: *env
+          ports:
+            - { name: http, containerPort: 8080 }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.openfga.resources | nindent 12 }}

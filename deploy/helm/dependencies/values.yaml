@@ -1,0 +1,54 @@
+# What the ontology chart needs but does not install. One replica each and no backups: for trying the platform and for
+# small installations that can be down. For production use your own, and see docs/backup-and-restore.md.
+
+# Takes every image from this registry, see deploy/helm/ontology/values.yaml.
+imageRegistry: ""
+imagePullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# A Secret with the keys POSTGRES_PASSWORD (only letters and digits: it becomes part of a URL), ONTO_S3_ACCESS_KEY and
+# ONTO_S3_SECRET_KEY. It can be the one of the ontology chart.
+existingSecret: ""
+
+# Empty: the default class of the cluster.
+storageClassName: ""
+
+postgres:
+  image:
+    repository: ghcr.io/z-fenix/ontology-postgres
+    tag: "" # the chart's appVersion
+  storage: 20Gi
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { memory: 4Gi }
+
+openfga:
+  image:
+    repository: openfga/openfga
+    tag: v1.23.0
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 1Gi }
+
+temporal:
+  image:
+    repository: temporalio/auto-setup
+    tag: 1.29.3
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 2Gi }
+
+objects:
+  image:
+    repository: rustfs/rustfs
+    tag: 1.0.7
+  bucket: ontology-attachments
+  storage: 20Gi
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 2Gi }
+
+# Creates the bucket.
+platformImage:
+  repository: ghcr.io/z-fenix/ontology
+  tag: "" # the chart's appVersion

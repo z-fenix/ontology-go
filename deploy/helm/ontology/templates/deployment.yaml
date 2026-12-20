@@ -91,9 +91,9 @@ spec:
             - name: ONTO_FUNCTION_CALLBACK_URL
               value: {{ printf "http://%s-%s:%v" $fullname $name $c.callbackPort | quote }}
             {{- end }}
-            {{- if $root.Values.security.allowAnyOntology }}
-            - name: ONTO_ALLOW_ANY_ONTOLOGY
-              value: "true"
+            {{- if and $root.Values.security.allowAnyOntology (has $name (list "action-api" "action-worker" "query" "mcp" "graphql" "agent")) }}
+            - name: ONTO_ONTOLOGIES
+              value: "*"
             {{- end }}
             - name: ONTO_OIDC_REQUIRE_ORG
               value: {{ $root.Values.security.requireOrgClaim | quote }}
@@ -122,10 +122,6 @@ spec:
             {{- if eq $name "oms" }}
             - name: ONTO_OMS_OWNER_GROUPS
               value: {{ join "," $root.Values.security.ontologyOwnerGroups | quote }}
-            {{- end }}
-            {{- if $iamPublic }}
-            - name: ONTO_IAM_PUBLIC_URL
-              value: {{ $iamPublic | quote }}
             {{- end }}
             {{- if and (eq $name "agent") $wb $wb.enabled }}
             - name: ONTO_WORKBENCH_URL

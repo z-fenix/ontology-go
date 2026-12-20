@@ -34,7 +34,7 @@ spec:
         {{- toYaml $root.Values.podSecurityContext | nindent 8 }}
       containers:
         - name: runtime
-          image: "{{ $rt.image.repository }}:{{ default $root.Chart.AppVersion $rt.image.tag }}"
+          image: {{ include "ontology.imageOf" (list $root $rt.image) | quote }}
           {{- with $rt.command }}
           command: {{ toJson . }}
           {{- end }}

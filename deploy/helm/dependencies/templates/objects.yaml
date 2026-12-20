@@ -1,0 +1,97 @@
+{{- $labels := list . "objects" }}
+{{- $name := printf "%s-objects" .Release.Name }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "dependencies.labels" $labels | nindent 4 }}
+spec:
+  selector:
+    {{- include "dependencies.selectorLabels" $labels | nindent 4 }}
+  ports:
+    - { name: s3, port: 9000, targetPort: s3 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "dependencies.labels" $labels | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "dependencies.selectorLabels" $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "dependencies.selectorLabels" $labels | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: { fsGroup: 10001 }
+      containers:
+        - name: rustfs
+          image: {{ include "dependencies.imageOf" (list . .Values.objects.image) | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          env:
+            - { name: RUSTFS_VOLUMES, value: /data/rustfs }
+            - { name: RUSTFS_ADDRESS, value: "0.0.0.0:9000" }
+            {{- include "dependencies.secretEnv" (list . "RUSTFS_ACCESS_KEY" "ONTO_S3_ACCESS_KEY") | nindent 12 }}
+            {{- include "dependencies.secretEnv" (list . "RUSTFS_SECRET_KEY" "ONTO_S3_SECRET_KEY") | nindent 12 }}
+          ports:
+            - { name: s3, containerPort: 9000 }
+          readinessProbe:
+            tcpSocket: { port: s3 }
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.objects.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /data }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with .Values.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.objects.storage }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}-bucket-{{ .Release.Revision }}
+  labels:
+    {{- include "dependencies.labels" (list . "bucket") | nindent 4 }}
+spec:
+  backoffLimit: 20
+  template:
+    metadata:
+      labels:
+        {{- include "dependencies.selectorLabels" (list . "bucket") | nindent 8 }}
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: create
+          image: {{ include "dependencies.imageOf" (list . .Values.platformImage) | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: ["/usr/local/bin/seed", "s3-init"]
+          env:
+            - { name: ONTO_S3_ENDPOINT, value: "http://{{ $name }}:9000" }
+            - { name: ONTO_S3_BUCKET, value: {{ .Values.objects.bucket | quote }} }
+            {{- include "dependencies.secretEnv" (list . "ONTO_S3_ACCESS_KEY" "ONTO_S3_ACCESS_KEY") | nindent 12 }}
+            {{- include "dependencies.secretEnv" (list . "ONTO_S3_SECRET_KEY" "ONTO_S3_SECRET_KEY") | nindent 12 }}

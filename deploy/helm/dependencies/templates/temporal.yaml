@@ -1,0 +1,54 @@
+{{- $labels := list . "temporal" }}
+{{- $name := printf "%s-temporal" .Release.Name }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "dependencies.labels" $labels | nindent 4 }}
+spec:
+  selector:
+    {{- include "dependencies.selectorLabels" $labels | nindent 4 }}
+  ports:
+    - { name: grpc, port: 7233, targetPort: grpc }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "dependencies.labels" $labels | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels:
+      {{- include "dependencies.selectorLabels" $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "dependencies.selectorLabels" $labels | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false # TEMPORAL_* variables of the Service would be taken for settings
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: temporal
+          image: {{ include "dependencies.imageOf" (list . .Values.temporal.image) | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          env:
+            - { name: DB, value: postgres12 }
+            - { name: DB_PORT, value: "5432" }
+            - { name: POSTGRES_USER, value: onto }
+            - { name: POSTGRES_SEEDS, value: "{{ .Release.Name }}-postgres" }
+            {{- include "dependencies.secretEnv" (list . "POSTGRES_PWD" "POSTGRES_PASSWORD") | nindent 12 }}
+          ports:
+            - { name: grpc, containerPort: 7233 }
+          readinessProbe:
+            tcpSocket: { port: grpc }
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.temporal.resources | nindent 12 }}

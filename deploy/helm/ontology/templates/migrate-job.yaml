@@ -27,7 +27,7 @@ spec:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
         - name: migrate
-          image: "{{ .Values.migrations.image.repository }}:{{ default .Chart.AppVersion .Values.migrations.image.tag }}"
+          image: {{ include "ontology.imageOf" (list . .Values.migrations.image) | quote }}
           args: ["-database", "$(ONTO_DB_DSN)", "up"]
           env:
             - name: ONTO_DB_DSN

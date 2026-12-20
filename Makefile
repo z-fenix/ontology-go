@@ -3,7 +3,7 @@ COMPOSE ?= docker compose -f docker-compose.dev.yaml
 BACKUP_COMPOSE ?= $(COMPOSE) -f docker-compose.backup.yaml
 TEST_DSN ?= postgres://onto:onto@localhost:5432/ontology?sslmode=disable
 
-.PHONY: web-install web-build web-dev console-install console-build console-test console-dev supply-chain-install supply-chain-build supply-chain-dev enterprise-workbench-install enterprise-workbench-build enterprise-workbench-dev validate-supply-chain publish-supply-chain validate-enterprise-agent publish-enterprise-agent tidy fmt vet test test-integration build validate-example sarif-example diff-server ddl-example lint dev-up dev-down dev-reset backup-up restore-drill test-restore dev-full-up dev-full-down dev-full-logs run-oms run-action publish-example run-action-fga fga-init fga-sync-once run-indexer run-query run-mcp sdk-example test-runtimes run-py-functions obs-up obs-down docker-build helm-lint run-query-fga run-indexer-loop run-fga-sync-loop loadtest-ontology loadtest-seed loadtest-reopen loadtest-actions loadtest-actions-writeback loadtest-query loadtest-paging loadtest-indexer run-graphql openapi-example openapi-lint sdk-example-python sdk-example-java ratelimit-up ratelimit-down search-up search-down functions-up functions-down
+.PHONY: web-install web-build web-dev console-install console-build console-test console-dev supply-chain-install supply-chain-build supply-chain-dev enterprise-workbench-install enterprise-workbench-build enterprise-workbench-dev validate-supply-chain publish-supply-chain validate-enterprise-agent publish-enterprise-agent tidy fmt vet test test-integration build validate-example sarif-example diff-server ddl-example lint dev-up dev-down dev-reset backup-up restore-drill test-restore dev-full-up dev-full-down dev-full-logs run-oms run-action publish-example run-action-fga fga-init fga-sync-once run-indexer run-query run-mcp sdk-example test-runtimes run-py-functions obs-up obs-down docker-build offline-package test-offline test-upgrade helm-lint run-query-fga run-indexer-loop run-fga-sync-loop loadtest-ontology loadtest-seed loadtest-reopen loadtest-actions loadtest-actions-writeback loadtest-query loadtest-paging loadtest-indexer run-graphql openapi-example openapi-lint sdk-example-python sdk-example-java ratelimit-up ratelimit-down search-up search-down functions-up functions-down
 
 tidy:
 	$(GO) mod tidy
@@ -224,17 +224,29 @@ functions-up:
 functions-down:
 	$(COMPOSE) --profile functions stop py-functions ts-functions
 
-IMAGE ?= ontology
-VERSION ?= dev
+# The version of the next release, see docs/releasing.md.
+VERSION ?= $(shell sed -n 's/^version: //p' deploy/helm/ontology/Chart.yaml)
 
-# All service binaries in one image, plus the migration image and both function runtimes.
+# All images of a release, see docker-bake.hcl.
 docker-build:
-	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE):$(VERSION) .
-	docker build --target migrate -t $(IMAGE)-migrate:$(VERSION) .
-	docker build -t $(IMAGE)-runtime-python:$(VERSION) runtimes/python
-	docker build -t $(IMAGE)-runtime-typescript:$(VERSION) runtimes/typescript
+	VERSION=$(VERSION) docker buildx bake
+
+# The package for installing without internet (docs/offline-installation.md), from the images of docker-build.
+offline-package:
+	deploy/offline/build.sh dist
+
+# Follows docs/offline-installation.md with that package in a k3s cluster without internet. Needs Docker, 8 GB of memory
+# and 15 GB of disk. Run it in CI or in a virtual machine: it can disturb the other containers of the machine.
+test-offline:
+	deploy/offline/test.sh dist/ontology-offline-$(VERSION).tar
+
+# Installs the previous release, puts data into it and upgrades it to this version. Drops and recreates the databases
+# e2e_* next to TEST_DSN.
+test-upgrade:
+	ONTO_TEST_DSN='$(TEST_DSN)' ONTO_TEST_FGA_URL=$${ONTO_TEST_FGA_URL-http://localhost:8090} $(GO) test -tags integration -count=1 -timeout 15m -v -run 'TestUpgrade$$' ./internal/e2e/
 
 helm-lint:
+	helm lint deploy/helm/dependencies --set existingSecret=ontology-secrets
 	helm lint deploy/helm/ontology --set secrets.existingSecret=ontology-secrets
 	helm template ontology deploy/helm/ontology --set secrets.existingSecret=ontology-secrets \
 	  --set networkPolicy.enabled=true --set metrics.serviceMonitor.enabled=true \

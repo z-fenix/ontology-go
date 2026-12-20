@@ -1,0 +1,7 @@
+apiVersion: v2
+name: ontology-dependencies
+description: PostgreSQL, OpenFGA, Temporal and an S3-compatible object store for trying the ontology chart, one replica each
+type: application
+# The same as deploy/helm/ontology/Chart.yaml: the PostgreSQL image belongs to the release.
+version: 0.3.0
+appVersion: "0.3.0"

@@ -33,7 +33,7 @@ spec:
             {{- toYaml $.Values.podSecurityContext | nindent 12 }}
           containers:
             - name: rclone
-              image: "{{ .image.repository }}:{{ .image.tag }}"
+              image: {{ include "ontology.imageOf" (list $ .image) | quote }}
               imagePullPolicy: {{ $.Values.image.pullPolicy }}
               command: ["/bin/sh", "-ec"]
               # What is deleted at the source stays in the backup; what is replaced moves to attachments-replaced/.
