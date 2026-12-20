@@ -314,14 +314,23 @@ func (p *platform) sync(t *testing.T) {
 	p.run(t, nil, "fga-sync", "--once")
 }
 
+var givenAddresses sync.Map
+
+// freeAddress returns an address that nothing listens on. The system may offer the same port again before its service
+// has started, so no address is given twice.
 func freeAddress(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		address := l.Addr().String()
+		l.Close()
+		if _, given := givenAddresses.LoadOrStore(address, true); !given {
+			return address
+		}
 	}
-	defer l.Close()
-	return l.Addr().String()
 }
 
 func (p *platform) host(service string) string { return strings.TrimPrefix(p.url[service], "http://") }
