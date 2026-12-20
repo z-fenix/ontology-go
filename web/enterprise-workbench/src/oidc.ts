@@ -1,8 +1,10 @@
 // Built-in OIDC / OAuth 2.0 PKCE (S256) browser client for Ontology IAM (:8087).
 
+import { deployment } from "./deployment";
+
 export const OIDC_CLIENT_ID = "enterprise-workbench";
 export const IAM_API_BASE = import.meta.env.VITE_IAM_URL || "/iam";
-export const IAM_PUBLIC_URL = (import.meta.env.VITE_IAM_PUBLIC_URL || "http://127.0.0.1:8087").replace(/\/+$/, "");
+export const IAM_PUBLIC_URL = (deployment.iamPublicUrl || import.meta.env.VITE_IAM_PUBLIC_URL || "http://127.0.0.1:8087").replace(/\/+$/, "");
 
 export interface OidcUserInfo {
   sub: string;
