@@ -307,6 +307,7 @@ func HasAnyGroup(p Principal, groups []string) bool {
 //	ONTO_OIDC_KIND_CLAIM         default "actor_kind"
 //	ONTO_IAM_URL                 built-in IAM; enables revocation, live clearances, PATs and token scopes
 //	ONTO_IAM_SERVICE_TOKEN       credential for the IAM policy endpoints (required with ONTO_IAM_URL)
+//	ONTO_OIDC_JWKS_URL           where the signing keys are, if not where the issuer says; plain http only at ONTO_IAM_URL
 //	ONTO_OIDC_ALLOW_HTTP=true    allow a plain-http issuer on a non-loopback host (development only)
 //
 // The boolean result reports development mode.
@@ -325,14 +326,15 @@ func FromEnvAudiences(ctx context.Context, audiences []string) (Authenticator, b
 	if issuer == "" || len(audiences) == 0 {
 		return nil, false, fmt.Errorf("set ONTO_OIDC_ISSUER and ONTO_OIDC_AUDIENCE (or ONTO_AUTH_DEV_HEADERS=true for local development)")
 	}
+	iamURL := strings.TrimSpace(os.Getenv("ONTO_IAM_URL"))
 	v, err := NewOIDCVerifier(ctx, issuer, audiences, Options{
 		AllowHTTP: os.Getenv("ONTO_OIDC_ALLOW_HTTP") == "true",
-		JWKSURL:   os.Getenv("ONTO_OIDC_JWKS_URL"),
+		JWKSURL:   strings.TrimSpace(os.Getenv("ONTO_OIDC_JWKS_URL")),
+		IAMURL:    iamURL,
 	})
 	if err != nil {
 		return nil, false, err
 	}
-	iamURL := strings.TrimSpace(os.Getenv("ONTO_IAM_URL"))
 	var policy *RuntimePolicy
 	if iamURL != "" {
 		serviceToken := strings.TrimSpace(os.Getenv("ONTO_IAM_SERVICE_TOKEN"))
