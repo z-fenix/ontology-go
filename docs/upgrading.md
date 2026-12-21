@@ -139,3 +139,16 @@ CI 用 `a154a31` 的程序和数据按这个顺序升级，并核对对象、权
 - （新）PostgreSQL 镜像加入了 pgBackRest，开发环境的镜像名改为 `ontology-postgres:19-3.7-pgvector-pgbackrest`。下次 `make dev-up` 会重新构建镜像并重启数据库，已有数据保留。
 - （新）`examples/supply-chain/seed.sql` 和 `examples/enterprise-agent/seed.sql` 改为填充源表，不再直接写对象表。要在 `erp_db`、`workbench_db` 指向的数据库里执行，再运行索引器。
 - （新）`make dev-full-up` 的供应链和智能体工作台数据放在单独的数据库 `erp` 与 `workbench`。已有的开发数据卷不会自动重新发布本体，要得到新的视图、写回目标和评测函数，执行 `make dev-reset` 后重新启动；这会清空开发数据。
+
+**等保三级合规与主密钥零停机轮换**
+
+- （新）迁移 `000051` 启用读操作审计账本（`audit.read_log`）、4 张审计账本统一微秒级 SHA-256 哈希链（`iam.audit_log`、`oms.secret_audit`、`iam.checkpoint_event`、`audit.read_log`）、≥180 天留存基线（`iam.audit_retention_policy`）以及 PostgreSQL 行级防篡改触发器（`audit.enforce_audit_immutability()`）。升级后旧的历史审计行保持可读，新写入行均自动挂接哈希链；可通过 `GET /api/v1/iam/compliance/integrity` 校验全部 4 张账本完整性。
+- （新）物理数据擦除（对象级 `POST /api/v1/ontologies/{ont}/objects/{type}/{pk}/erase` 与用户级 `POST /api/v1/iam/compliance/erasure/users/{userId}`）强制触发 `DATA_ERASURE` Checkpoint 事由门禁（HTTP 428，至少 12 字），并写入不可变 `iam.erasure_receipt` 回执与防回灌墓碑 `edits.erased_object`。
+- （新）**双主密钥（`ONTO_IAM_MASTER_KEY` / `ONTO_SECRETS_MASTER_KEY`）零停机轮换 SOP**：
+  1. **生成新 32 字节主密钥**：`openssl rand -hex 32` 分别生成新的 `ONTO_IAM_MASTER_KEY` 或 `ONTO_SECRETS_MASTER_KEY`。
+  2. **双密钥滚动发布（零停机窗口）**：在 Kubernetes Secret 或环境变量中将当前旧密钥移入 `ONTO_IAM_MASTER_KEY_PREVIOUS` / `ONTO_SECRETS_MASTER_KEY_PREVIOUS`（支持逗号分隔多把历史密钥），将新密钥写入 `ONTO_IAM_MASTER_KEY` / `ONTO_SECRETS_MASTER_KEY`，并滚动重启相关服务（`iam`、`oms`、`action-api`、`action-worker`、`query`、`agent`、`indexer`、`automate`）。此时所有新写入立即使用新密钥，存量密文自动回退旧密钥解密并累加指标 `onto_crypto_legacy_key_decrypts_total{scope}`。
+  3. **在线预检与批量重加密**：
+     - 先执行 `recovery rotate-keys --scope all --dry-run` 查看待重加密行数（覆盖 `iam.signing_key`、`iam.user.mfa_secret_enc`、`iam.identity_provider.secret_enc`、`oms.tenant_secret`）；
+     - 确认无误后执行 `recovery rotate-keys --scope all` 在事务内完成幂等重加密，并在 `iam.audit_log` / `oms.secret_audit` 自动记录 `crypto.rotate_kek` / `ROTATE_KEK` 哈希链审计。
+  4. **清零确认与下线旧密钥**：执行 `recovery check`，确认输出中 `legacyEncrypted.total == 0` 且 Prometheus 中 `rate(onto_crypto_legacy_key_decrypts_total[15m]) == 0` 后，从 Secret 中移除 `*_PREVIOUS` 变量并滚动重启，完成轮换闭环。
+

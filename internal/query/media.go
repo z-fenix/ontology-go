@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/media"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
@@ -274,6 +275,7 @@ func (h *Handler) getMediaDocumentContent(w http.ResponseWriter, r *http.Request
 
 	doc, err := h.Service.Media.GetDocument(ctx, ont, docID, c.Markings)
 	if err != nil {
+		h.recordDeniedRead(r, c, "MEDIA_DOWNLOAD", "MediaDocument", docID, err)
 		httpx.WriteError(w, r, err)
 		return
 	}
@@ -284,13 +286,33 @@ func (h *Handler) getMediaDocumentContent(w http.ResponseWriter, r *http.Request
 			return
 		}
 		if !visOK {
-			httpx.WriteError(w, r, apperr.New(http.StatusForbidden, "BOUND_OBJECT_FORBIDDEN", "caller is not permitted to view media bound to %s/%s", doc.ObjectType, doc.ObjectPK))
+			ferr := apperr.New(http.StatusForbidden, "BOUND_OBJECT_FORBIDDEN", "caller is not permitted to view media bound to %s/%s", doc.ObjectType, doc.ObjectPK)
+			h.recordDeniedRead(r, c, "MEDIA_DOWNLOAD", doc.ObjectType, doc.ObjectPK, ferr)
+			httpx.WriteError(w, r, ferr)
 			return
 		}
 	}
 	content, err := h.Service.Media.GetDocumentContent(ctx, ont, docID, c.Markings)
 	if err != nil {
+		h.recordDeniedRead(r, c, "MEDIA_DOWNLOAD", "MediaDocument", docID, err)
 		httpx.WriteError(w, r, err)
+		return
+	}
+	objType, objPK := doc.ObjectType, doc.ObjectPK
+	if objType == "" {
+		objType = "MediaDocument"
+		objPK = docID
+	}
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:     "MEDIA_DOWNLOAD",
+		ObjectType:    objType,
+		ObjectPK:      objPK,
+		Markings:      doc.Markings,
+		ReturnedCount: 1,
+		SamplePKs:     []string{docID},
+		Outcome:       "ALLOWED",
+		Metadata:      map[string]any{"docId": docID, "filename": content.Filename},
+	}) {
 		return
 	}
 	ct := content.ContentType
@@ -641,7 +663,17 @@ func (h *Handler) searchMediaSets(w http.ResponseWriter, r *http.Request) {
 		return h.Service.isBoundObjectVisible(vctx, c, objType, objPK)
 	})
 	if err != nil {
+		h.recordDeniedRead(r, c, "MEDIA_SEARCH", "MediaSet", "", err)
 		httpx.WriteError(w, r, err)
+		return
+	}
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:     "MEDIA_SEARCH",
+		ObjectType:    "MediaSet",
+		QueryHash:     audit.QueryHash(req),
+		ReturnedCount: len(resp.Hits),
+		Outcome:       "ALLOWED",
+	}) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, resp)

@@ -6,6 +6,8 @@ import type {
   AppliedMigration,
   ApplyResult,
   ApprovalRequest,
+  AuditIntegrityReport,
+  AuditRetentionPolicy,
   AutonomousRun,
   BranchRecord,
   CheckpointEvent,
@@ -18,6 +20,8 @@ import type {
   CompiledOntology,
   ContextResult,
   DomainMemory,
+  ErasedTombstone,
+  ErasureReceipt,
   HealthAlert,
   ImpactReport,
   JITElevation,
@@ -34,6 +38,8 @@ import type {
   PipelineRunRecord,
   PromptABCompareResult,
   PromptVersion,
+  PurgeResult,
+  ReadAuditEvent,
   ScenarioDetail,
   ScenarioMeta,
   SequenceWatermark,
@@ -2389,4 +2395,129 @@ export async function exportComplianceBundleZIP(
   const watermark = res.headers.get("X-Compliance-Watermark") || "";
   const blob = await res.blob();
   return { blob, filename, sha256, watermark };
+}
+
+export async function listReadAudits(
+  cfg: SessionConfig,
+  params?: {
+    ontology?: string;
+    actor?: string;
+    objectType?: string;
+    operation?: string;
+    outcome?: string;
+    limit?: number;
+  },
+): Promise<{ events: ReadAuditEvent[]; chainVerified: boolean }> {
+  const sp = new URLSearchParams();
+  if (params?.ontology) sp.set("ontology", params.ontology);
+  if (params?.actor) sp.set("actor", params.actor);
+  if (params?.objectType) sp.set("objectType", params.objectType);
+  if (params?.operation) sp.set("operation", params.operation);
+  if (params?.outcome) sp.set("outcome", params.outcome);
+  if (params?.limit) sp.set("limit", String(params.limit));
+  const qs = sp.toString() ? `?${sp.toString()}` : "";
+  const res = await requestJson<{ events?: ReadAuditEvent[]; chainVerified?: boolean }>(
+    IAM_URL,
+    `/api/v1/iam/compliance/read-audits${qs}`,
+    cfg,
+  );
+  return { events: res.events ?? [], chainVerified: Boolean(res.chainVerified) };
+}
+
+export function getAuditIntegrity(cfg: SessionConfig): Promise<AuditIntegrityReport> {
+  return requestJson<AuditIntegrityReport>(IAM_URL, `/api/v1/iam/compliance/integrity`, cfg);
+}
+
+export function getAuditRetentionPolicy(cfg: SessionConfig): Promise<AuditRetentionPolicy> {
+  return requestJson<AuditRetentionPolicy>(IAM_URL, `/api/v1/iam/compliance/retention`, cfg);
+}
+
+export function updateAuditRetentionPolicy(
+  cfg: SessionConfig,
+  payload: { retentionDays: number; readAuditMode: string; archiveS3Prefix?: string },
+): Promise<AuditRetentionPolicy> {
+  return requestJson<AuditRetentionPolicy>(IAM_URL, `/api/v1/iam/compliance/retention`, cfg, {
+    method: "PUT",
+    body: payload,
+  });
+}
+
+export function purgeExpiredAudits(
+  cfg: SessionConfig,
+  payload: { dryRun: boolean; justification?: string },
+): Promise<PurgeResult> {
+  const headers: Record<string, string> = {};
+  if (payload.justification) {
+    headers["X-Justification"] = payload.justification;
+  }
+  return requestJson<PurgeResult>(IAM_URL, `/api/v1/iam/compliance/retention/purge`, cfg, {
+    method: "POST",
+    headers,
+    body: payload,
+  });
+}
+
+export async function listErasureReceipts(cfg: SessionConfig, limit = 100): Promise<ErasureReceipt[]> {
+  const res = await requestJson<{ receipts?: ErasureReceipt[] }>(
+    IAM_URL,
+    `/api/v1/iam/compliance/erasure/receipts?limit=${limit}`,
+    cfg,
+  );
+  return res.receipts ?? [];
+}
+
+export function eraseIAMUser(cfg: SessionConfig, userId: string, justification: string): Promise<ErasureReceipt> {
+  return requestJson<ErasureReceipt>(IAM_URL, `/api/v1/iam/compliance/erasure/users/${enc(userId)}`, cfg, {
+    method: "POST",
+    headers: { "X-Justification": justification },
+    body: { justification },
+  });
+}
+
+export function eraseOntologyObject(
+  cfg: SessionConfig,
+  ontology: string,
+  objectType: string,
+  pk: string,
+  justification: string,
+  suppressResync = true,
+): Promise<ErasureReceipt> {
+  return requestJson<ErasureReceipt>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(ontology)}/objects/${enc(objectType)}/${enc(pk)}/erase`,
+    cfg,
+    {
+      method: "POST",
+      headers: { "X-Justification": justification },
+      body: { justification, suppressResync },
+    },
+  );
+}
+
+export async function listErasureTombstones(
+  cfg: SessionConfig,
+  ontology: string,
+  objectType?: string,
+): Promise<ErasedTombstone[]> {
+  const qs = objectType ? `?objectType=${enc(objectType)}` : "";
+  const res = await requestJson<{ tombstones?: ErasedTombstone[] }>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(ontology)}/erasure/tombstones${qs}`,
+    cfg,
+  );
+  return res.tombstones ?? [];
+}
+
+export function clearErasureTombstone(
+  cfg: SessionConfig,
+  ontology: string,
+  objectType: string,
+  pk: string,
+): Promise<{ cleared: string }> {
+  return requestJson<{ cleared: string }>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(ontology)}/erasure/tombstones/${enc(objectType)}/${enc(pk)}`,
+    cfg,
+    { method: "DELETE" },
+  );
 }

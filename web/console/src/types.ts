@@ -2190,3 +2190,91 @@ export interface JITElevation {
   createdAt: string;
   updatedAt: string;
 }
+
+export interface ReadAuditEvent {
+  id: string;
+  orgId: string;
+  ontology: string;
+  channel: string;
+  operation: string;
+  actor: string;
+  actorRoles: string[];
+  ipAddr?: string;
+  objectType?: string;
+  objectPk?: string;
+  sensitivity?: string;
+  markings?: string[];
+  queryHash?: string;
+  returnedCount: number;
+  samplePks?: string[];
+  redactedFields?: string[];
+  outcome: "ALLOWED" | "DENIED" | string;
+  metadata?: Record<string, unknown>;
+  prevHash: string;
+  entryHash: string;
+  recordedAt: string;
+}
+
+export interface AuditRetentionPolicy {
+  orgId: string;
+  retentionDays: number;
+  archiveS3Prefix?: string;
+  readAuditMode: "sensitive" | "all_sync" | string;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export interface AuditLedgerStatus {
+  table: string;
+  totalRows: number;
+  hashedRows: number;
+  chainVerified: boolean;
+  oldestRecord?: string;
+  newestRecord?: string;
+  latestHash?: string;
+}
+
+export interface AuditIntegrityReport {
+  orgId: string;
+  verifiedAt: string;
+  allChainsValid: boolean;
+  retentionDays: number;
+  readAuditMode: string;
+  minRetentionDays: number;
+  ledgers: AuditLedgerStatus[];
+}
+
+export interface PurgeResult {
+  orgId: string;
+  dryRun: boolean;
+  retentionDays: number;
+  cutoff: string;
+  deletedByTable: Record<string, number>;
+  totalDeleted: number;
+  anchorCreated: boolean;
+}
+
+export interface ErasureReceipt {
+  id: string;
+  orgId: string;
+  targetKind: "OBJECT" | "USER" | string;
+  ontology?: string;
+  objectType?: string;
+  targetId: string;
+  actor: string;
+  justification: string;
+  suppressResync: boolean;
+  summary?: Record<string, unknown>;
+  receiptSha256: string;
+  recordedAt: string;
+}
+
+export interface ErasedTombstone {
+  orgId: string;
+  ontology: string;
+  objectType: string;
+  pk: string;
+  receiptId?: string;
+  erasedBy?: string;
+  erasedAt: string;
+}

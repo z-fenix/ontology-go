@@ -79,6 +79,8 @@ type Handler struct {
 	AuditGroups []string
 	// Limiter rate-limits validate/apply per actor and action type; nil disables limiting.
 	Limiter *Limiter
+	// Eraser serves physical object erasure and anti-resync tombstone management.
+	Eraser ObjectEraser
 }
 
 // Routes mounts the endpoints.
@@ -108,6 +110,9 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/scenarios/{scenarioId}/commit", wrap(h.commitScenario))
 		r.Post("/scenarios/{scenarioId}/discard", wrap(h.discardScenario))
 		r.Post("/scenarios/{scenarioId}/upgrade", wrap(h.upgradeScenario))
+		r.Post("/objects/{type}/{pk}/erase", wrap(h.eraseObject))
+		r.Get("/erasure/tombstones", wrap(h.listErasureTombstones))
+		r.Delete("/erasure/tombstones/{type}/{pk}", wrap(h.clearErasureTombstone))
 	})
 	return r
 }

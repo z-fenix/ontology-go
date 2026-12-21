@@ -53,10 +53,18 @@ func main() {
 		slog.Error("IAM master key initialization failed", "err", err)
 		os.Exit(1)
 	}
-	box, err := iam.NewSecretBox(masterKey)
+	prevKeys, err := iam.ParsePreviousKeys(os.Getenv("ONTO_IAM_MASTER_KEY_PREVIOUS"))
+	if err != nil {
+		slog.Error("IAM previous master key parsing failed", "err", err)
+		os.Exit(1)
+	}
+	box, err := iam.NewSecretBoxWithPrevious(masterKey, prevKeys)
 	if err != nil {
 		slog.Error("IAM secret box init failed", "err", err)
 		os.Exit(1)
+	}
+	if len(prevKeys) > 0 {
+		slog.Info("IAM master key rotation keyring active", "previousKeys", len(prevKeys))
 	}
 
 	pool, err := obs.NewPool(ctx, *dsn)

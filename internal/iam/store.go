@@ -10,6 +10,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/acme/ontology/internal/audit"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // ErrNotFound is returned when a requested IAM entity does not exist.
@@ -1286,18 +1289,70 @@ func (s *PGStore) InsertAuditLog(ctx context.Context, l *AuditLog) error {
 	if l.Outcome == "" {
 		l.Outcome = "SUCCESS"
 	}
-	return s.Pool.QueryRow(ctx, `
-		INSERT INTO iam.audit_log (org_id, actor_id, action, target_type, target_id, outcome, ip_addr, user_agent, detail)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id, created_at`,
-		l.OrgID, l.ActorID, l.Action, l.TargetType, l.TargetID, l.Outcome, l.IPAddr, l.UserAgent, detailRaw).
-		Scan(&l.ID, &l.CreatedAt)
+	if l.CreatedAt.IsZero() {
+		l.CreatedAt = time.Now().UTC()
+	}
+	l.CreatedAt = l.CreatedAt.UTC().Truncate(time.Microsecond)
+
+	chainOrg := l.OrgID
+	if chainOrg == "" {
+		chainOrg = tenant.DefaultOrgID
+	}
+
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "iam_audit_log:"+chainOrg); err != nil {
+		return err
+	}
+	var prevHash string
+	var prevTime time.Time
+	if chainOrg == tenant.DefaultOrgID {
+		err = tx.QueryRow(ctx, `
+			SELECT entry_hash, created_at FROM iam.audit_log
+			WHERE (org_id = $1 OR org_id = '') AND entry_hash <> ''
+			ORDER BY created_at DESC, id DESC
+			LIMIT 1`, chainOrg).Scan(&prevHash, &prevTime)
+	} else {
+		err = tx.QueryRow(ctx, `
+			SELECT entry_hash, created_at FROM iam.audit_log
+			WHERE org_id = $1 AND entry_hash <> ''
+			ORDER BY created_at DESC, id DESC
+			LIMIT 1`, chainOrg).Scan(&prevHash, &prevTime)
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	prevTime = prevTime.UTC().Truncate(time.Microsecond)
+	if !prevTime.IsZero() && !l.CreatedAt.After(prevTime) {
+		l.CreatedAt = prevTime.Add(time.Microsecond)
+	}
+	l.PrevHash = prevHash
+	l.EntryHash = audit.ComputeIAMAuditHash(
+		l.PrevHash, l.OrgID, l.ActorID, l.Action, l.TargetType, l.TargetID, l.Outcome, l.IPAddr, l.CreatedAt,
+	)
+
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO iam.audit_log
+			(org_id, actor_id, action, target_type, target_id, outcome, ip_addr, user_agent, detail, prev_hash, entry_hash, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+		RETURNING id, created_at`,
+		l.OrgID, l.ActorID, l.Action, l.TargetType, l.TargetID, l.Outcome, l.IPAddr, l.UserAgent, detailRaw,
+		l.PrevHash, l.EntryHash, l.CreatedAt).
+		Scan(&l.ID, &l.CreatedAt); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *PGStore) ListAuditLogs(ctx context.Context, orgID string, limit int, actorID, action string) ([]AuditLog, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	q := `SELECT id, org_id, actor_id, action, target_type, target_id, outcome, ip_addr, user_agent, detail, created_at FROM iam.audit_log WHERE 1=1`
+	q := `SELECT id, org_id, actor_id, action, target_type, target_id, outcome, ip_addr, user_agent, detail, prev_hash, entry_hash, created_at FROM iam.audit_log WHERE 1=1`
 	var args []any
 	if orgID != "" {
 		args = append(args, orgID)
@@ -1312,7 +1367,7 @@ func (s *PGStore) ListAuditLogs(ctx context.Context, orgID string, limit int, ac
 		q += fmt.Sprintf(" AND action=$%d", len(args))
 	}
 	args = append(args, limit)
-	q += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d", len(args))
+	q += fmt.Sprintf(" ORDER BY created_at DESC, id DESC LIMIT $%d", len(args))
 	rows, err := s.Pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -1323,7 +1378,7 @@ func (s *PGStore) ListAuditLogs(ctx context.Context, orgID string, limit int, ac
 		var l AuditLog
 		var detailRaw []byte
 		if err := rows.Scan(&l.ID, &l.OrgID, &l.ActorID, &l.Action, &l.TargetType, &l.TargetID,
-			&l.Outcome, &l.IPAddr, &l.UserAgent, &detailRaw, &l.CreatedAt); err != nil {
+			&l.Outcome, &l.IPAddr, &l.UserAgent, &detailRaw, &l.PrevHash, &l.EntryHash, &l.CreatedAt); err != nil {
 			return nil, err
 		}
 		if len(detailRaw) > 0 {

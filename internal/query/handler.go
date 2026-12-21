@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/acme/ontology/internal/attachment"
+	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/media"
 	"github.com/acme/ontology/internal/objstore"
@@ -227,10 +228,25 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	typ, pk := chi.URLParam(r, "type"), chi.URLParam(r, "pk")
 	if asOf != nil {
-		obj, ver, err := h.Service.GetAt(r.Context(), c, v, chi.URLParam(r, "type"), chi.URLParam(r, "pk"), *asOf)
+		obj, ver, err := h.Service.GetAt(r.Context(), c, v, typ, pk, *asOf)
 		if err != nil {
+			h.recordDeniedRead(r, c, "HISTORY", typ, pk, err)
 			httpx.WriteError(w, r, err)
+			return
+		}
+		if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+			Operation:      "HISTORY",
+			ObjectType:     typ,
+			ObjectPK:       pk,
+			Markings:       obj.Markings,
+			ReturnedCount:  1,
+			SamplePKs:      []string{obj.PK},
+			RedactedFields: obj.Redacted,
+			Outcome:        "ALLOWED",
+			Metadata:       map[string]any{"asOf": asOf.Format("2006-01-02T15:04:05Z")},
+		}) {
 			return
 		}
 		setVersion(w, ver)
@@ -238,9 +254,22 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, obj)
 		return
 	}
-	obj, ver, err := h.Service.Get(r.Context(), c, v, chi.URLParam(r, "type"), chi.URLParam(r, "pk"))
+	obj, ver, err := h.Service.Get(r.Context(), c, v, typ, pk)
 	if err != nil {
+		h.recordDeniedRead(r, c, "GET", typ, pk, err)
 		httpx.WriteError(w, r, err)
+		return
+	}
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:      "GET",
+		ObjectType:     typ,
+		ObjectPK:       pk,
+		Markings:       obj.Markings,
+		ReturnedCount:  1,
+		SamplePKs:      []string{obj.PK},
+		RedactedFields: obj.Redacted,
+		Outcome:        "ALLOWED",
+	}) {
 		return
 	}
 	setVersion(w, ver)
@@ -258,9 +287,25 @@ func (h *Handler) links(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("pageSize"))
-	page, err := h.Service.Links(r.Context(), c, v, chi.URLParam(r, "type"), chi.URLParam(r, "pk"), chi.URLParam(r, "link"), limit)
+	typ, pk, link := chi.URLParam(r, "type"), chi.URLParam(r, "pk"), chi.URLParam(r, "link")
+	page, err := h.Service.Links(r.Context(), c, v, typ, pk, link, limit)
 	if err != nil {
+		h.recordDeniedRead(r, c, "LINKS", typ, pk, err)
 		httpx.WriteError(w, r, err)
+		return
+	}
+	cnt, pks, marks, red := collectPageAudit(page)
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:      "LINKS",
+		ObjectType:     typ,
+		ObjectPK:       pk,
+		Markings:       marks,
+		ReturnedCount:  cnt,
+		SamplePKs:      pks,
+		RedactedFields: red,
+		Outcome:        "ALLOWED",
+		Metadata:       map[string]any{"link": link},
+	}) {
 		return
 	}
 	setVersion(w, page.OntologyVersion)
@@ -277,9 +322,24 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	page, err := h.Service.Search(r.Context(), c, chi.URLParam(r, "type"), req)
+	typ := chi.URLParam(r, "type")
+	page, err := h.Service.Search(r.Context(), c, typ, req)
 	if err != nil {
+		h.recordDeniedRead(r, c, "SEARCH", typ, "", err)
 		httpx.WriteError(w, r, err)
+		return
+	}
+	cnt, pks, marks, red := collectPageAudit(page)
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:      "SEARCH",
+		ObjectType:     typ,
+		Markings:       marks,
+		QueryHash:      audit.QueryHash(req),
+		ReturnedCount:  cnt,
+		SamplePKs:      pks,
+		RedactedFields: red,
+		Outcome:        "ALLOWED",
+	}) {
 		return
 	}
 	setVersion(w, page.OntologyVersion)
@@ -296,9 +356,20 @@ func (h *Handler) aggregate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	res, err := h.Service.Aggregate(r.Context(), c, chi.URLParam(r, "type"), req)
+	typ := chi.URLParam(r, "type")
+	res, err := h.Service.Aggregate(r.Context(), c, typ, req)
 	if err != nil {
+		h.recordDeniedRead(r, c, "AGGREGATE", typ, "", err)
 		httpx.WriteError(w, r, err)
+		return
+	}
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:     "AGGREGATE",
+		ObjectType:    typ,
+		QueryHash:     audit.QueryHash(req),
+		ReturnedCount: len(res.Groups),
+		Outcome:       "ALLOWED",
+	}) {
 		return
 	}
 	setVersion(w, res.OntologyVersion)
@@ -315,9 +386,25 @@ func (h *Handler) textSearch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	page, err := h.Service.TextSearch(r.Context(), c, chi.URLParam(r, "type"), req)
+	typ := chi.URLParam(r, "type")
+	page, err := h.Service.TextSearch(r.Context(), c, typ, req)
 	if err != nil {
+		h.recordDeniedRead(r, c, "SEARCH", typ, "", err)
 		httpx.WriteError(w, r, err)
+		return
+	}
+	cnt, pks, marks, red := collectSearchPageAudit(page)
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:      "SEARCH",
+		ObjectType:     typ,
+		Markings:       marks,
+		QueryHash:      audit.QueryHash(req),
+		ReturnedCount:  cnt,
+		SamplePKs:      pks,
+		RedactedFields: red,
+		Outcome:        "ALLOWED",
+		Metadata:       map[string]any{"searchKind": "text"},
+	}) {
 		return
 	}
 	setVersion(w, page.OntologyVersion)
@@ -334,9 +421,25 @@ func (h *Handler) semanticSearch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	page, err := h.Service.SemanticSearch(r.Context(), c, chi.URLParam(r, "type"), req)
+	typ := chi.URLParam(r, "type")
+	page, err := h.Service.SemanticSearch(r.Context(), c, typ, req)
 	if err != nil {
+		h.recordDeniedRead(r, c, "SEARCH", typ, "", err)
 		httpx.WriteError(w, r, err)
+		return
+	}
+	cnt, pks, marks, red := collectSearchPageAudit(page)
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:      "SEARCH",
+		ObjectType:     typ,
+		Markings:       marks,
+		QueryHash:      audit.QueryHash(req),
+		ReturnedCount:  cnt,
+		SamplePKs:      pks,
+		RedactedFields: red,
+		Outcome:        "ALLOWED",
+		Metadata:       map[string]any{"searchKind": "semantic"},
+	}) {
 		return
 	}
 	setVersion(w, page.OntologyVersion)
@@ -353,9 +456,25 @@ func (h *Handler) hybridSearch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	page, err := h.Service.HybridSearch(r.Context(), c, chi.URLParam(r, "type"), req)
+	typ := chi.URLParam(r, "type")
+	page, err := h.Service.HybridSearch(r.Context(), c, typ, req)
 	if err != nil {
+		h.recordDeniedRead(r, c, "SEARCH", typ, "", err)
 		httpx.WriteError(w, r, err)
+		return
+	}
+	cnt, pks, marks, red := collectSearchPageAudit(page)
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:      "SEARCH",
+		ObjectType:     typ,
+		Markings:       marks,
+		QueryHash:      audit.QueryHash(req),
+		ReturnedCount:  cnt,
+		SamplePKs:      pks,
+		RedactedFields: red,
+		Outcome:        "ALLOWED",
+		Metadata:       map[string]any{"searchKind": "hybrid"},
+	}) {
 		return
 	}
 	setVersion(w, page.OntologyVersion)
@@ -372,9 +491,25 @@ func (h *Handler) interfaceSearch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	page, err := h.Service.InterfaceSearch(r.Context(), c, chi.URLParam(r, "iface"), req)
+	iface := chi.URLParam(r, "iface")
+	page, err := h.Service.InterfaceSearch(r.Context(), c, iface, req)
 	if err != nil {
+		h.recordDeniedRead(r, c, "SEARCH", iface, "", err)
 		httpx.WriteError(w, r, err)
+		return
+	}
+	cnt, pks, marks, red := collectPageAudit(page)
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:      "SEARCH",
+		ObjectType:     iface,
+		Markings:       marks,
+		QueryHash:      audit.QueryHash(req),
+		ReturnedCount:  cnt,
+		SamplePKs:      pks,
+		RedactedFields: red,
+		Outcome:        "ALLOWED",
+		Metadata:       map[string]any{"searchKind": "interface"},
+	}) {
 		return
 	}
 	setVersion(w, page.OntologyVersion)
@@ -391,9 +526,21 @@ func (h *Handler) interfaceAggregate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	res, err := h.Service.InterfaceAggregate(r.Context(), c, chi.URLParam(r, "iface"), req)
+	iface := chi.URLParam(r, "iface")
+	res, err := h.Service.InterfaceAggregate(r.Context(), c, iface, req)
 	if err != nil {
+		h.recordDeniedRead(r, c, "AGGREGATE", iface, "", err)
 		httpx.WriteError(w, r, err)
+		return
+	}
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:     "AGGREGATE",
+		ObjectType:    iface,
+		QueryHash:     audit.QueryHash(req),
+		ReturnedCount: len(res.Groups),
+		Outcome:       "ALLOWED",
+		Metadata:      map[string]any{"aggregateKind": "interface"},
+	}) {
 		return
 	}
 	setVersion(w, res.OntologyVersion)
@@ -450,7 +597,25 @@ func (h *Handler) objectSetSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	page, err := h.Service.ObjectSetSearch(r.Context(), c, req)
 	if err != nil {
+		h.recordDeniedRead(r, c, "OBJECT_SET", "", "", err)
 		httpx.WriteError(w, r, err)
+		return
+	}
+	cnt, pks, marks, red := collectPageAudit(page)
+	objType := ""
+	if len(page.Data) > 0 {
+		objType = page.Data[0].Type
+	}
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:      "OBJECT_SET",
+		ObjectType:     objType,
+		Markings:       marks,
+		QueryHash:      audit.QueryHash(req),
+		ReturnedCount:  cnt,
+		SamplePKs:      pks,
+		RedactedFields: red,
+		Outcome:        "ALLOWED",
+	}) {
 		return
 	}
 	setVersion(w, page.OntologyVersion)
@@ -469,7 +634,17 @@ func (h *Handler) objectSetAggregate(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.Service.ObjectSetAggregate(r.Context(), c, req)
 	if err != nil {
+		h.recordDeniedRead(r, c, "OBJECT_SET", "", "", err)
 		httpx.WriteError(w, r, err)
+		return
+	}
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:     "OBJECT_SET",
+		QueryHash:     audit.QueryHash(req),
+		ReturnedCount: len(res.Groups),
+		Outcome:       "ALLOWED",
+		Metadata:      map[string]any{"kind": "aggregate"},
+	}) {
 		return
 	}
 	setVersion(w, res.OntologyVersion)
@@ -491,15 +666,35 @@ func (h *Handler) objectSetHandleSearch(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteError(w, r, err)
 		return
 	}
+	osID := chi.URLParam(r, "objectSetId")
 	page, err := h.Service.ObjectSetSearch(r.Context(), c, ObjectSetSearchRequest{
-		ObjectSet:       objstore.ObjectSetDef{Ref: &objstore.RefObjectSet{ObjectSetID: chi.URLParam(r, "objectSetId")}},
+		ObjectSet:       objstore.ObjectSetDef{Ref: &objstore.RefObjectSet{ObjectSetID: osID}},
 		OrderBy:         body.OrderBy,
 		PageSize:        body.PageSize,
 		PageToken:       body.PageToken,
 		OntologyVersion: body.OntologyVersion,
 	})
 	if err != nil {
+		h.recordDeniedRead(r, c, "OBJECT_SET", "", osID, err)
 		httpx.WriteError(w, r, err)
+		return
+	}
+	cnt, pks, marks, red := collectPageAudit(page)
+	objType := ""
+	if len(page.Data) > 0 {
+		objType = page.Data[0].Type
+	}
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:      "OBJECT_SET",
+		ObjectType:     objType,
+		ObjectPK:       osID,
+		Markings:       marks,
+		QueryHash:      audit.QueryHash(body),
+		ReturnedCount:  cnt,
+		SamplePKs:      pks,
+		RedactedFields: red,
+		Outcome:        "ALLOWED",
+	}) {
 		return
 	}
 	setVersion(w, page.OntologyVersion)
@@ -521,15 +716,27 @@ func (h *Handler) objectSetHandleAggregate(w http.ResponseWriter, r *http.Reques
 		httpx.WriteError(w, r, err)
 		return
 	}
+	osID := chi.URLParam(r, "objectSetId")
 	res, err := h.Service.ObjectSetAggregate(r.Context(), c, ObjectSetAggregateRequest{
-		ObjectSet:       objstore.ObjectSetDef{Ref: &objstore.RefObjectSet{ObjectSetID: chi.URLParam(r, "objectSetId")}},
+		ObjectSet:       objstore.ObjectSetDef{Ref: &objstore.RefObjectSet{ObjectSetID: osID}},
 		GroupBy:         body.GroupBy,
 		Metrics:         body.Metrics,
 		Limit:           body.Limit,
 		OntologyVersion: body.OntologyVersion,
 	})
 	if err != nil {
+		h.recordDeniedRead(r, c, "OBJECT_SET", "", osID, err)
 		httpx.WriteError(w, r, err)
+		return
+	}
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:     "OBJECT_SET",
+		ObjectPK:      osID,
+		QueryHash:     audit.QueryHash(body),
+		ReturnedCount: len(res.Groups),
+		Outcome:       "ALLOWED",
+		Metadata:      map[string]any{"kind": "aggregate"},
+	}) {
 		return
 	}
 	setVersion(w, res.OntologyVersion)
@@ -589,9 +796,22 @@ func (h *Handler) downloadAttachment(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	res, ver, err := h.Service.DownloadAttachment(r.Context(), c, v, chi.URLParam(r, "attachmentId"))
+	attID := chi.URLParam(r, "attachmentId")
+	res, ver, err := h.Service.DownloadAttachment(r.Context(), c, v, attID)
 	if err != nil {
+		h.recordDeniedRead(r, c, "ATTACHMENT_DOWNLOAD", "Attachment", attID, err)
 		httpx.WriteError(w, r, err)
+		return
+	}
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:     "ATTACHMENT_DOWNLOAD",
+		ObjectType:    "Attachment",
+		ObjectPK:      attID,
+		ReturnedCount: 1,
+		SamplePKs:     []string{attID},
+		Outcome:       "ALLOWED",
+		Metadata:      map[string]any{"filename": res.Filename},
+	}) {
 		return
 	}
 	setVersion(w, ver)
@@ -638,7 +858,17 @@ func (h *Handler) objectsContext(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.Service.ObjectsContext(r.Context(), c, req)
 	if err != nil {
+		h.recordDeniedRead(r, c, "CONTEXT", "", "", err)
 		httpx.WriteError(w, r, err)
+		return
+	}
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:     "CONTEXT",
+		Markings:      res.Markings,
+		QueryHash:     audit.QueryHash(req),
+		ReturnedCount: len(res.Nodes),
+		Outcome:       "ALLOWED",
+	}) {
 		return
 	}
 	setVersion(w, res.OntologyVersion)

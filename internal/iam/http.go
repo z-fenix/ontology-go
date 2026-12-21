@@ -188,6 +188,13 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/compliance/jit/{id}/revoke", h.requireAuth(h.handleRevokeJITElevation))
 
 		r.Post("/compliance/export", h.requireAdmin(h.handleExportComplianceBundle))
+		r.Get("/compliance/read-audits", h.requireAdmin(h.handleListReadAudits))
+		r.Get("/compliance/integrity", h.requireAdmin(h.handleVerifyAuditIntegrity))
+		r.Get("/compliance/retention", h.requireAdmin(h.handleGetRetentionPolicy))
+		r.Put("/compliance/retention", h.requireAdmin(h.handleUpsertRetentionPolicy))
+		r.Post("/compliance/retention/purge", h.requireAdmin(h.handlePurgeExpiredAudits))
+		r.Get("/compliance/erasure/receipts", h.requireAdmin(h.handleListErasureReceipts))
+		r.Post("/compliance/erasure/users/{userId}", h.requireAdmin(h.handleEraseUser))
 
 		// Unified Pure-OpenFGA Console, Tuple Manager & Permission Debugger
 		r.Post("/fga/sync", h.requirePlatformOrgAdmin(h.handleFGASync))
@@ -1276,6 +1283,10 @@ func (h *Handler) handleAdminUnlockUser(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if !requireOrg(w, cc, u.OrgID) {
+		return
+	}
+	if u.Status == UserStatusErased {
+		writeErr(w, http.StatusConflict, "USER_ERASED", "erased users cannot be unlocked or reactivated")
 		return
 	}
 	u.FailedLoginCount = 0

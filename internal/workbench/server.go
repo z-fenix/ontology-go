@@ -171,6 +171,7 @@ func (s *Server) observeOp(op string, next http.HandlerFunc) http.HandlerFunc {
 }
 
 func forwardIdentity(dst *http.Request, src *http.Request) {
+	dst.Header.Set("X-Onto-Channel", "workbench")
 	for _, h := range []string{"Authorization", "X-Actor", "X-Org-Id", "X-Actor-Kind", "X-On-Behalf-Of", "X-Actor-Groups", "X-Actor-Roles", "X-Actor-Clearance", "X-Actor-Markings", "X-Onto-Scenario", "Idempotency-Key"} {
 		if v := src.Header.Get(h); v != "" {
 			dst.Header.Set(h, v)

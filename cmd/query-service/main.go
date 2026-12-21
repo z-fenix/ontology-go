@@ -18,6 +18,7 @@ import (
 
 	"github.com/acme/ontology/internal/action"
 	"github.com/acme/ontology/internal/attachment"
+	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/media"
@@ -201,6 +202,7 @@ func main() {
 			ActionServiceURL: strings.TrimRight(strings.TrimSpace(os.Getenv("ONTO_ACTION_URL")), "/"),
 			Embedder:         searchEmbedder(),
 			Attachments:      attMgr,
+			ReadAudit:        audit.NewPGReadAuditStore(pool),
 			PageTokens:       pageTokens,
 			Scenarios:        &objstore.PGScenarioStore{DB: pool},
 			Functions:        qFuncs,

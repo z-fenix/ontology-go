@@ -30,6 +30,7 @@ const (
 	UserStatusActive   = "ACTIVE"
 	UserStatusDisabled = "DISABLED"
 	UserStatusLocked   = "LOCKED"
+	UserStatusErased   = "ERASED"
 )
 
 // Signing key statuses.
@@ -349,6 +350,8 @@ type AuditLog struct {
 	IPAddr     string         `json:"ipAddr"`
 	UserAgent  string         `json:"userAgent"`
 	Detail     map[string]any `json:"detail,omitempty"`
+	PrevHash   string         `json:"prevHash,omitempty"`
+	EntryHash  string         `json:"entryHash,omitempty"`
 	CreatedAt  time.Time      `json:"createdAt"`
 }
 

@@ -257,6 +257,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request) {
 			h.Set(k, v)
 		}
 	}
+	h.Set("X-Onto-Channel", "graphql")
 	res := gql.Do(gql.Params{
 		Schema:         b.schema,
 		RequestString:  req.Query,

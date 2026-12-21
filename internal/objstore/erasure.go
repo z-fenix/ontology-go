@@ -1,0 +1,310 @@
+package objstore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
+)
+
+// ErasureOptions configures one physical object erasure operation.
+type ErasureOptions struct {
+	ReceiptID      string
+	Actor          string
+	SuppressResync bool
+}
+
+// ErasureResult reports physical rows deleted/scrubbed and S3 object keys to purge.
+type ErasureResult struct {
+	ObjectsDeleted     int64    `json:"objectsDeleted"`
+	LinksDeleted       int64    `json:"linksDeleted"`
+	SnapshotsDeleted   int64    `json:"snapshotsDeleted"`
+	OverlaysDeleted    int64    `json:"overlaysDeleted"`
+	EditsScrubbed      int64    `json:"editsScrubbed"`
+	OutboxScrubbed     int64    `json:"outboxScrubbed"`
+	AttachmentsDeleted int64    `json:"attachmentsDeleted"`
+	MediaDocsDeleted   int64    `json:"mediaDocsDeleted"`
+	EmbeddingsDeleted  int64    `json:"embeddingsDeleted"`
+	AttachmentS3Keys   []string `json:"-"`
+	TombstoneWritten   bool     `json:"tombstoneWritten"`
+}
+
+// ErasedTombstone is one row in edits.erased_object blocking Indexer re-import of an erased PK.
+type ErasedTombstone struct {
+	OrgID      string    `json:"orgId"`
+	Ontology   string    `json:"ontology"`
+	ObjectType string    `json:"objectType"`
+	PK         string    `json:"pk"`
+	ReceiptID  string    `json:"receiptId,omitempty"`
+	ErasedBy   string    `json:"erasedBy,omitempty"`
+	ErasedAt   time.Time `json:"erasedAt"`
+}
+
+// EraseObject physically hard-deletes an object across obj.*, link join tables, version history,
+// scenario overlays, attachments, linked media documents/chunks, and pgvector embeddings,
+// irreversibly scrubs field payloads in edits.object_edit & edits.outbox, and optionally inserts
+// an anti-resync tombstone in edits.erased_object.
+func (s *Store) EraseObject(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	ont *spec.CompiledOntology,
+	objectType, pk string,
+	opts ErasureOptions,
+) (*ErasureResult, error) {
+	if pool == nil {
+		return nil, errors.New("objstore erase requires a PostgreSQL pool")
+	}
+	if ont == nil {
+		return nil, errors.New("compiled ontology is required")
+	}
+	ot := ont.ObjectTypes[objectType]
+	if ot == nil {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownType, objectType)
+	}
+	if !ot.HasMaterializedTable() {
+		return nil, fmt.Errorf("%w: object type %q is not backed by a materialized table", ErrUnsupported, objectType)
+	}
+	pk = strings.TrimSpace(pk)
+	if pk == "" {
+		return nil, fmt.Errorf("%w: primary key is required", ErrInvalidEdit)
+	}
+	orgID := tenant.OrgFrom(ctx)
+	res := &ErasureResult{}
+
+	err := tenant.WithTx(ctx, pool, func(tx pgx.Tx) error {
+		// 1. Hard-delete materialized object row in obj.*
+		tag, err := tx.Exec(ctx,
+			fmt.Sprintf(`DELETE FROM %s WHERE "_org_id" = $1 AND "_pk" = $2`, tableIdent(ot.TableName)),
+			orgID, pk)
+		if err != nil {
+			return fmt.Errorf("delete object %s/%s: %w", objectType, pk, err)
+		}
+		res.ObjectsDeleted = tag.RowsAffected()
+
+		// 2. Hard-delete referencing/referenced rows in many-to-many link join tables
+		for _, lt := range ont.LinkTypes {
+			if lt == nil || !isManyToMany(lt) {
+				continue
+			}
+			tbl := tableIdent(LinkTableName(lt))
+			if lt.From.ObjectType == objectType {
+				ltTag, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE "_org_id" = $1 AND "from_pk" = $2`, tbl), orgID, pk)
+				if err != nil {
+					return fmt.Errorf("delete outgoing links %s: %w", lt.APIName, err)
+				}
+				res.LinksDeleted += ltTag.RowsAffected()
+			}
+			if lt.To.ObjectType == objectType {
+				ltTag, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE "_org_id" = $1 AND "to_pk" = $2`, tbl), orgID, pk)
+				if err != nil {
+					return fmt.Errorf("delete incoming links %s: %w", lt.APIName, err)
+				}
+				res.LinksDeleted += ltTag.RowsAffected()
+			}
+		}
+
+		// 3. Hard-delete time-travel version snapshots
+		tag, err = tx.Exec(ctx, `
+DELETE FROM obj_history.object_snapshot
+WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND pk = $4`,
+			orgID, ont.APIName, objectType, pk)
+		if err != nil {
+			return fmt.Errorf("delete object snapshots: %w", err)
+		}
+		res.SnapshotsDeleted = tag.RowsAffected()
+
+		// 4. Hard-delete Copy-on-Write scenario overlays
+		tag, err = tx.Exec(ctx, `
+DELETE FROM edits.scenario_object_overlay
+WHERE org_id = $1 AND object_type = $2 AND object_pk = $3`,
+			orgID, objectType, pk)
+		if err != nil {
+			return fmt.Errorf("delete scenario object overlays: %w", err)
+		}
+		res.OverlaysDeleted += tag.RowsAffected()
+
+		tag, err = tx.Exec(ctx, `
+DELETE FROM edits.scenario_link_overlay
+WHERE org_id = $1 AND (from_pk = $2 OR to_pk = $2)`,
+			orgID, pk)
+		if err != nil {
+			return fmt.Errorf("delete scenario link overlays: %w", err)
+		}
+		res.OverlaysDeleted += tag.RowsAffected()
+
+		// 5. Irreversibly scrub property payloads in edits.object_edit (preserving structural action trace)
+		tag, err = tx.Exec(ctx, `
+UPDATE edits.object_edit
+SET changes = '{"_erased":true}'::jsonb, before = NULL
+WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND object_pk = $4`,
+			orgID, ont.APIName, objectType, pk)
+		if err != nil {
+			return fmt.Errorf("scrub edits.object_edit: %w", err)
+		}
+		res.EditsScrubbed = tag.RowsAffected()
+
+		// 6. Irreversibly scrub payloads in edits.outbox
+		tag, err = tx.Exec(ctx, `
+UPDATE edits.outbox
+SET payload = jsonb_build_object('_erased', true, 'ontology', ontology, 'objectType', aggregate, 'pk', aggregate_id)
+WHERE org_id = $1 AND ontology = $2 AND aggregate = $3 AND aggregate_id = $4`,
+			orgID, ont.APIName, objectType, pk)
+		if err != nil {
+			return fmt.Errorf("scrub edits.outbox: %w", err)
+		}
+		res.OutboxScrubbed = tag.RowsAffected()
+
+		// 7. Delete bound attachment metadata rows and collect their S3 keys for blob removal
+		rows, err := tx.Query(ctx, `
+DELETE FROM edits.attachment
+WHERE org_id = $1 AND ontology = $2 AND bound_object_type = $3 AND bound_object_pk = $4
+RETURNING s3_key`,
+			orgID, ont.APIName, objectType, pk)
+		if err != nil {
+			return fmt.Errorf("delete bound attachments: %w", err)
+		}
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				rows.Close()
+				return err
+			}
+			res.AttachmentsDeleted++
+			if key != "" {
+				res.AttachmentS3Keys = append(res.AttachmentS3Keys, key)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+
+		// 8. Delete linked media documents (cascades to media.chunk & media.document_version)
+		tag, err = tx.Exec(ctx, `
+DELETE FROM media.document
+WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND object_pk = $4`,
+			orgID, ont.APIName, objectType, pk)
+		if err != nil {
+			return fmt.Errorf("delete linked media documents: %w", err)
+		}
+		res.MediaDocsDeleted = tag.RowsAffected()
+
+		// 9. Delete built-in pgvector embeddings for this object
+		tag, err = tx.Exec(ctx, `
+DELETE FROM obj_vector.object_embedding
+WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND pk = $4`,
+			orgID, ont.APIName, objectType, pk)
+		if err != nil {
+			return fmt.Errorf("delete object embeddings: %w", err)
+		}
+		res.EmbeddingsDeleted = tag.RowsAffected()
+
+		// 10. Write anti-resync tombstone so Indexer/CDC/Pipelines do not re-import this PK
+		if opts.SuppressResync {
+			if _, err := tx.Exec(ctx, `
+INSERT INTO edits.erased_object (org_id, ontology, object_type, pk, receipt_id, erased_by, erased_at)
+VALUES ($1, $2, $3, $4, $5, $6, now())
+ON CONFLICT (org_id, ontology, object_type, pk) DO UPDATE SET
+  receipt_id = EXCLUDED.receipt_id,
+  erased_by = EXCLUDED.erased_by,
+  erased_at = now()`,
+				orgID, ont.APIName, objectType, pk, opts.ReceiptID, opts.Actor); err != nil {
+				return fmt.Errorf("insert erased_object tombstone: %w", err)
+			}
+			res.TombstoneWritten = true
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// ListErasedTombstones returns anti-resync tombstones for the active tenant and ontology.
+func ListErasedTombstones(ctx context.Context, pool *pgxpool.Pool, ontology, objectType string, limit int) ([]ErasedTombstone, error) {
+	if pool == nil {
+		return []ErasedTombstone{}, nil
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	orgID := tenant.OrgFrom(ctx)
+	out := []ErasedTombstone{}
+	err := tenant.WithReadTx(ctx, pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+SELECT org_id, ontology, object_type, pk, receipt_id, erased_by, erased_at
+FROM edits.erased_object
+WHERE org_id = $1
+  AND ($2 = '' OR ontology = $2)
+  AND ($3 = '' OR object_type = $3)
+ORDER BY erased_at DESC
+LIMIT $4`, orgID, ontology, objectType, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var tb ErasedTombstone
+			if err := rows.Scan(&tb.OrgID, &tb.Ontology, &tb.ObjectType, &tb.PK, &tb.ReceiptID, &tb.ErasedBy, &tb.ErasedAt); err != nil {
+				return err
+			}
+			out = append(out, tb)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+// ClearErasedTombstone explicitly removes a tombstone so future Indexer syncs may re-import pk.
+func ClearErasedTombstone(ctx context.Context, pool *pgxpool.Pool, ontology, objectType, pk string) error {
+	if pool == nil {
+		return ErrNotFound
+	}
+	orgID := tenant.OrgFrom(ctx)
+	return tenant.WithTx(ctx, pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+DELETE FROM edits.erased_object
+WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND pk = $4`,
+			orgID, ontology, objectType, pk)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
+// loadErasedPKs returns the subset of pks that hold an active anti-resync tombstone in edits.erased_object.
+func loadErasedPKs(ctx context.Context, tx DB, ontology, objectType string, pks []string) (map[string]bool, error) {
+	if len(pks) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `
+SELECT pk FROM edits.erased_object
+WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND pk = ANY($4)`,
+		tenant.OrgFrom(ctx), ontology, objectType, pks)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var pk string
+		if err := rows.Scan(&pk); err != nil {
+			return nil, err
+		}
+		out[pk] = true
+	}
+	return out, rows.Err()
+}

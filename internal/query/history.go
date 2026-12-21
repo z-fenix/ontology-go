@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
@@ -238,9 +239,21 @@ func (h *Handler) getHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	res, err := h.Service.History(r.Context(), c, v, chi.URLParam(r, "type"), chi.URLParam(r, "pk"), limit)
+	typ, pk := chi.URLParam(r, "type"), chi.URLParam(r, "pk")
+	res, err := h.Service.History(r.Context(), c, v, typ, pk, limit)
 	if err != nil {
+		h.recordDeniedRead(r, c, "HISTORY", typ, pk, err)
 		httpx.WriteError(w, r, err)
+		return
+	}
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:     "HISTORY",
+		ObjectType:    typ,
+		ObjectPK:      pk,
+		ReturnedCount: len(res.Snapshots),
+		SamplePKs:     []string{pk},
+		Outcome:       "ALLOWED",
+	}) {
 		return
 	}
 	setVersion(w, res.OntologyVersion)

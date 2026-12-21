@@ -1000,6 +1000,129 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+  /api/v1/ontologies/{ont}/objects/{type}/{pk}/erase:
+    post:
+      operationId: eraseObject
+      summary: Physically erase an object and scrub its edit/outbox payloads with an immutable receipt
+      tags:
+      - compliance
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: type
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: pk
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: X-Justification
+        in: header
+        required: false
+        schema:
+          type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                justification:
+                  type: string
+                suppressResync:
+                  type: boolean
+                  default: true
+      responses:
+        '200':
+          description: Immutable SHA-256 physical erasure receipt.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '428':
+          description: JUSTIFICATION_REQUIRED (DATA_ERASURE Checkpoint policy gate).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/ontologies/{ont}/erasure/tombstones:
+    get:
+      operationId: listErasureTombstones
+      summary: List anti-resync tombstones blocking Indexer re-import of physically erased objects
+      tags:
+      - compliance
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: objectType
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: Tombstone records for the active tenant and ontology.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/erasure/tombstones/{type}/{pk}:
+    delete:
+      operationId: clearErasureTombstone
+      summary: Clear an anti-resync tombstone to allow future Indexer re-import
+      tags:
+      - compliance
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: type
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: pk
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Tombstone cleared.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
 components:
   securitySchemes:
     bearerAuth:

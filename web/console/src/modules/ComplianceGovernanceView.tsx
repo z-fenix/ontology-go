@@ -3,6 +3,8 @@ import {
   Clock,
   Compass,
   Download,
+  Eraser,
+  Eye,
   FileArchive,
   FolderPlus,
   KeyRound,
@@ -17,18 +19,28 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  clearErasureTombstone,
   createJITElevation,
   decideJITElevation,
   deleteCompassProject,
+  eraseIAMUser,
+  eraseOntologyObject,
   exportComplianceBundleZIP,
+  getAuditIntegrity,
+  getAuditRetentionPolicy,
   getCompassProject,
   listCheckpointEvents,
   listCheckpointPolicies,
   listCompassProjects,
+  listErasureReceipts,
+  listErasureTombstones,
   listJITElevations,
+  listReadAudits,
   mountCompassResource,
+  purgeExpiredAudits,
   revokeJITElevation,
   unmountCompassResource,
+  updateAuditRetentionPolicy,
   upsertCheckpointPolicy,
   upsertCompassProject,
   verifyCheckpointJustification,
@@ -54,13 +66,19 @@ import {
 import { getCurrentLocale } from "../i18n";
 import { translateApiError } from "../i18n/ontology";
 import type {
+  AuditIntegrityReport,
+  AuditRetentionPolicy,
   CheckpointEvent,
   CheckpointPolicy,
   CompassProject,
   CompassProjectResource,
   CompiledOntology,
+  ErasedTombstone,
+  ErasureReceipt,
   JITElevation,
   OntologySummary,
+  PurgeResult,
+  ReadAuditEvent,
 } from "../types";
 
 interface ComplianceGovernanceViewProps {
@@ -69,7 +87,7 @@ interface ComplianceGovernanceViewProps {
   ontologies?: OntologySummary[];
 }
 
-type ComplianceTab = "compass" | "checkpoints" | "jit" | "export";
+type ComplianceTab = "compass" | "checkpoints" | "read-audit" | "erasure" | "jit" | "export";
 
 const RESOURCE_KINDS = [
   { value: "ONTOLOGY", zh: "本体域 (ONTOLOGY)", en: "Ontology (ONTOLOGY)" },
@@ -191,11 +209,44 @@ export function ComplianceGovernanceView({
     exportedAt: string;
   } | null>(null);
 
+  // Read-Access Audit, 4-Ledger Integrity & >=180-day Retention state
+  const [readAudits, setReadAudits] = useState<ReadAuditEvent[]>([]);
+  const [readChainVerified, setReadChainVerified] = useState<boolean>(true);
+  const [readActorFilter, setReadActorFilter] = useState("");
+  const [readTypeFilter, setReadTypeFilter] = useState("");
+  const [readOpFilter, setReadOpFilter] = useState("");
+  const [readOutcomeFilter, setReadOutcomeFilter] = useState("");
+  const [integrityReport, setIntegrityReport] = useState<AuditIntegrityReport | null>(null);
+  const [retentionPolicy, setRetentionPolicy] = useState<AuditRetentionPolicy | null>(null);
+  const [retentionDaysInput, setRetentionDaysInput] = useState("180");
+  const [readAuditModeInput, setReadAuditModeInput] = useState("sensitive");
+  const [archivePrefixInput, setArchivePrefixInput] = useState("");
+  const [retentionBusy, setRetentionBusy] = useState(false);
+  const [purgeBusy, setPurgeBusy] = useState(false);
+  const [lastPurgeResult, setLastPurgeResult] = useState<PurgeResult | null>(null);
+
+  // Physical Data Erasure & Tombstones state
+  const [erasureReceipts, setErasureReceipts] = useState<ErasureReceipt[]>([]);
+  const [tombstones, setTombstones] = useState<ErasedTombstone[]>([]);
+  const [eraseOnt, setEraseOnt] = useState(ontology?.apiName || session.ontology || "mro");
+  const [eraseType, setEraseType] = useState("WorkOrder");
+  const [erasePk, setErasePk] = useState("");
+  const [eraseJust, setEraseJust] = useState("");
+  const [eraseSuppressResync, setEraseSuppressResync] = useState(true);
+  const [eraseObjBusy, setEraseObjBusy] = useState(false);
+  const [eraseObjErr, setEraseObjErr] = useState("");
+  const [eraseUserId, setEraseUserId] = useState("");
+  const [eraseUserJust, setEraseUserJust] = useState("");
+  const [eraseUserBusy, setEraseUserBusy] = useState(false);
+  const [eraseUserErr, setEraseUserErr] = useState("");
+
+  const activeOntName = eraseOnt || ontology?.apiName || session.ontology || "mro";
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const [projList, polList, evRes, jitList] = await Promise.all([
+      const [projList, polList, evRes, jitList, readRes, integrity, retPol, receipts, tbList] = await Promise.all([
         listCompassProjects(session).catch(() => []),
         listCheckpointPolicies(session).catch(() => []),
         listCheckpointEvents(session, 100).catch(() => ({
@@ -203,12 +254,34 @@ export function ComplianceGovernanceView({
           chainVerified: true,
         })),
         listJITElevations(session).catch(() => []),
+        listReadAudits(session, {
+          actor: readActorFilter.trim() || undefined,
+          objectType: readTypeFilter.trim() || undefined,
+          operation: readOpFilter || undefined,
+          outcome: readOutcomeFilter || undefined,
+          limit: 100,
+        }).catch(() => ({ events: [], chainVerified: true })),
+        getAuditIntegrity(session).catch(() => null),
+        getAuditRetentionPolicy(session).catch(() => null),
+        listErasureReceipts(session, 100).catch(() => []),
+        listErasureTombstones(session, activeOntName).catch(() => []),
       ]);
       setProjects(projList);
       setPolicies(polList);
       setEvents(evRes.events ?? []);
       setChainVerified(evRes.chainVerified);
       setElevations(jitList);
+      setReadAudits(readRes.events ?? []);
+      setReadChainVerified(readRes.chainVerified);
+      setIntegrityReport(integrity);
+      if (retPol) {
+        setRetentionPolicy(retPol);
+        setRetentionDaysInput(String(retPol.retentionDays));
+        setReadAuditModeInput(retPol.readAuditMode || "sensitive");
+        setArchivePrefixInput(retPol.archiveS3Prefix || "");
+      }
+      setErasureReceipts(receipts);
+      setTombstones(tbList);
 
       if (projList.length > 0) {
         setSelectedProjectId((prev) => (prev && projList.some((p) => p.id === prev) ? prev : projList[0].id));
@@ -222,7 +295,7 @@ export function ComplianceGovernanceView({
     } finally {
       setLoading(false);
     }
-  }, [session, t]);
+  }, [session, t, readActorFilter, readTypeFilter, readOpFilter, readOutcomeFilter, activeOntName]);
 
   useEffect(() => {
     void loadAll();
@@ -497,6 +570,129 @@ export function ComplianceGovernanceView({
     }
   };
 
+  const handleSaveRetention = async () => {
+    const days = Number(retentionDaysInput);
+    if (!Number.isFinite(days) || days < 180) {
+      toast(
+        isEn
+          ? "Retention period must be at least 180 days (6-month statutory compliance floor)"
+          : "审计留存期不得低于 180 天（等保三级 6 个月法定下限）",
+        { tone: "danger" },
+      );
+      return;
+    }
+    setRetentionBusy(true);
+    try {
+      const saved = await updateAuditRetentionPolicy(session, {
+        retentionDays: Math.floor(days),
+        readAuditMode: readAuditModeInput,
+        archiveS3Prefix: archivePrefixInput.trim(),
+      });
+      setRetentionPolicy(saved);
+      toast(
+        isEn
+          ? `Retention policy updated (${saved.retentionDays}d, mode=${saved.readAuditMode})`
+          : `审计留存策略已更新（${saved.retentionDays} 天，读审计模式：${saved.readAuditMode}）`,
+        { tone: "success" },
+      );
+      await loadAll();
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setRetentionBusy(false);
+    }
+  };
+
+  const handlePurgeAudits = async (dryRun: boolean) => {
+    setPurgeBusy(true);
+    try {
+      const res = await purgeExpiredAudits(session, {
+        dryRun,
+        justification: dryRun ? undefined : "Scheduled compliance retention cleanup beyond statutory window",
+      });
+      setLastPurgeResult(res);
+      toast(
+        dryRun
+          ? isEn
+            ? `Dry-run complete: ${res.totalDeleted} expired rows eligible before ${res.cutoff.slice(0, 10)}`
+            : `预检完成：${res.cutoff.slice(0, 10)} 之前共有 ${res.totalDeleted} 条超期记录可清理`
+          : isEn
+            ? `Purged ${res.totalDeleted} expired audit rows safely`
+            : `已受控清理 ${res.totalDeleted} 条超期审计记录`,
+        { tone: "info" },
+      );
+      if (!dryRun) await loadAll();
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setPurgeBusy(false);
+    }
+  };
+
+  const handleEraseObject = async () => {
+    if (!eraseType.trim() || !erasePk.trim()) return;
+    setEraseObjBusy(true);
+    setEraseObjErr("");
+    try {
+      const receipt = await eraseOntologyObject(
+        session,
+        activeOntName,
+        eraseType.trim(),
+        erasePk.trim(),
+        eraseJust,
+        eraseSuppressResync,
+      );
+      setErasePk("");
+      setEraseJust("");
+      toast(
+        isEn
+          ? `Object physically erased (receipt ${receipt.id}, SHA-256 ${receipt.receiptSha256.slice(0, 12)}...)`
+          : `对象已物理擦除（回执 ${receipt.id}，SHA-256: ${receipt.receiptSha256.slice(0, 12)}...）`,
+        { tone: "success" },
+      );
+      await loadAll();
+    } catch (e) {
+      setEraseObjErr(translateApiError(e, t));
+    } finally {
+      setEraseObjBusy(false);
+    }
+  };
+
+  const handleEraseUser = async () => {
+    if (!eraseUserId.trim()) return;
+    setEraseUserBusy(true);
+    setEraseUserErr("");
+    try {
+      const receipt = await eraseIAMUser(session, eraseUserId.trim(), eraseUserJust);
+      setEraseUserId("");
+      setEraseUserJust("");
+      toast(
+        isEn
+          ? `IAM user erased & anonymized (receipt ${receipt.id})`
+          : `IAM 用户已脱敏擦除（回执 ${receipt.id}，历史审计链路保持完整）`,
+        { tone: "success" },
+      );
+      await loadAll();
+    } catch (e) {
+      setEraseUserErr(translateApiError(e, t));
+    } finally {
+      setEraseUserBusy(false);
+    }
+  };
+
+  const handleClearTombstone = async (tb: ErasedTombstone) => {
+    try {
+      await clearErasureTombstone(session, tb.ontology, tb.objectType, tb.pk);
+      toast(
+        isEn ? `Tombstone cleared: ${tb.objectType}/${tb.pk}` : `已解除防回灌墓碑：${tb.objectType}/${tb.pk}`,
+        { tone: "info" },
+      );
+      await loadAll();
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    }
+  };
+
   const activeJitCount = elevations.filter((e) => e.status === "ACTIVE").length;
   const enabledPoliciesCount = policies.filter((p) => p.enabled).length;
 
@@ -512,6 +708,18 @@ export function ComplianceGovernanceView({
       label: isEn ? "Checkpoints Audit Chain" : "Checkpoints 事由强审计",
       icon: ShieldCheck,
       count: events.length,
+    },
+    {
+      key: "read-audit",
+      label: isEn ? "Read Audit & Retention" : "读操作审计与留存",
+      icon: Eye,
+      count: readAudits.length,
+    },
+    {
+      key: "erasure",
+      label: isEn ? "Data Erasure & Key Health" : "数据擦除与密钥健康",
+      icon: Eraser,
+      count: erasureReceipts.length,
     },
     {
       key: "jit",
@@ -1170,8 +1378,8 @@ export function ComplianceGovernanceView({
                 <CardBody className="flex flex-col gap-4">
                   <Callout tone="info">
                     {isEn
-                      ? "Every export enforces the COMPLIANCE_EXPORT Checkpoint gate (HTTP 428 if justification is missing), logs an immutable SHA-256 chain entry, and packages 5 tamper-evident files: iam_audit_log.jsonl, checkpoint_events.jsonl, jit_elevations.jsonl, secret_audit.jsonl, and manifest.json."
-                      : "每次导出均受 COMPLIANCE_EXPORT 事由门禁强约束（未填事由将返回 HTTP 428 阻断），自动写入 SHA-256 防篡改审计链，并打包输出 5 份带导出人/组织/时间戳数字水印的证据文件：iam_audit_log.jsonl、checkpoint_events.jsonl、jit_elevations.jsonl、secret_audit.jsonl 与 manifest.json。"}
+                      ? "Every export enforces the COMPLIANCE_EXPORT Checkpoint gate (HTTP 428 if justification is missing), logs an immutable SHA-256 chain entry, and packages 6 tamper-evident files: iam_audit_log.jsonl, checkpoint_events.jsonl, jit_elevations.jsonl, secret_audit.jsonl, read_audit_log.jsonl, and manifest.json."
+                      : "每次导出均受 COMPLIANCE_EXPORT 事由门禁强约束（未填事由将返回 HTTP 428 阻断），自动写入 SHA-256 防篡改审计链，并打包输出 6 份带导出人/组织/时间戳数字水印的证据文件：iam_audit_log.jsonl、checkpoint_events.jsonl、jit_elevations.jsonl、secret_audit.jsonl、read_audit_log.jsonl 与 manifest.json。"}
                   </Callout>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1248,6 +1456,534 @@ export function ComplianceGovernanceView({
                       title={isEn ? "No bundle exported in this session" : "当前会话尚未执行合规包导出"}
                       description={isEn ? "SHA-256 digest and watermark metadata will appear here after export." : "执行导出后，将在此展示响应头返回的 SHA-256 摘要与数字水印核验回执。"}
                     />
+                  )}
+                </CardBody>
+              </Card>
+            </div>
+          )}
+
+          {/* TAB: READ-ACCESS AUDIT, 4-LEDGER SHA-256 INTEGRITY & >=180-DAY RETENTION */}
+          {activeTab === "read-audit" && (
+            <div className="flex flex-col gap-4" data-testid="compliance-read-audit-tab">
+              {/* 4-Ledger Integrity Strip */}
+              <Card>
+                <CardHeader
+                  title={isEn ? "4-Ledger SHA-256 Tamper-Evidence Verification" : "4 张等保合规账本 SHA-256 哈希链核验"}
+                  subtitle={
+                    isEn
+                      ? "PostgreSQL BEFORE UPDATE/DELETE triggers reject direct tampering across all compliance ledgers"
+                      : "PostgreSQL 行级 BEFORE UPDATE/DELETE 触发器阻断一切绕过接口的篡改或提前删除"
+                  }
+                  action={
+                    <div className="flex items-center gap-2">
+                      <Badge tone={integrityReport?.allChainsValid !== false ? "green" : "red"} data-testid="all-chains-status-badge">
+                        {integrityReport?.allChainsValid !== false ? (
+                          <>
+                            <ShieldCheck size={12} /> {isEn ? "All 4 Chains Intact" : "全部 4 条哈希链完整"}
+                          </>
+                        ) : (
+                          <>
+                            <ShieldAlert size={12} /> {isEn ? "Chain Anomaly" : "检测到链校验异常"}
+                          </>
+                        )}
+                      </Badge>
+                      <Button size="sm" icon={<RefreshCw size={12} />} onClick={() => void loadAll()}>
+                        {isEn ? "Re-verify" : "重新核验"}
+                      </Button>
+                    </div>
+                  }
+                />
+                <CardBody>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    {(integrityReport?.ledgers ?? [
+                      { table: "iam.audit_log", totalRows: 0, hashedRows: 0, chainVerified: true },
+                      { table: "oms.secret_audit", totalRows: 0, hashedRows: 0, chainVerified: true },
+                      { table: "iam.checkpoint_event", totalRows: 0, hashedRows: 0, chainVerified: true },
+                      { table: "audit.read_log", totalRows: readAudits.length, hashedRows: readAudits.length, chainVerified: readChainVerified },
+                    ]).map((lg) => (
+                      <div
+                        key={lg.table}
+                        className="rounded-lg border p-3 flex flex-col gap-1.5"
+                        style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[12px] font-semibold">{lg.table}</span>
+                          <Badge tone={lg.chainVerified ? "green" : "red"}>
+                            {lg.chainVerified ? (isEn ? "VALID" : "完整") : (isEn ? "TAMPERED" : "异常")}
+                          </Badge>
+                        </div>
+                        <div className="text-[11.5px] font-mono-num" style={{ color: "var(--text-muted)" }}>
+                          {isEn ? "Rows" : "记录数"}: {lg.totalRows} · {isEn ? "Chained" : "已上链"}: {lg.hashedRows}
+                        </div>
+                        {lg.latestHash && (
+                          <div className="text-[10.5px] font-mono truncate" style={{ color: "var(--text-muted)" }}>
+                            HEAD: {lg.latestHash.slice(0, 16)}…
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </CardBody>
+              </Card>
+
+              {/* >=180-Day Retention Policy & Controlled Purge */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                <Card className="lg:col-span-7">
+                  <CardHeader
+                    title={isEn ? "Audit Retention Policy (≥ 180-Day Statutory Floor)" : "审计留存策略与读审计模式（法定 ≥180 天下限）"}
+                    subtitle={
+                      retentionPolicy?.updatedBy
+                        ? `${isEn ? "Last updated by" : "最近更新"}: ${retentionPolicy.updatedBy}`
+                        : undefined
+                    }
+                  />
+                  <CardBody className="flex flex-col gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <FieldLabel required>{isEn ? "Retention Days (min 180)" : "留存天数（≥180 天）"}</FieldLabel>
+                        <Input
+                          className="w-full font-mono"
+                          type="number"
+                          min={180}
+                          value={retentionDaysInput}
+                          onChange={(e) => setRetentionDaysInput(e.target.value)}
+                          data-testid="input-retention-days"
+                        />
+                      </div>
+                      <div>
+                        <FieldLabel required>{isEn ? "Read Audit Strictness" : "读操作审计模式"}</FieldLabel>
+                        <Select
+                          className="w-full"
+                          value={readAuditModeInput}
+                          onChange={(e) => setReadAuditModeInput(e.target.value)}
+                          data-testid="select-read-audit-mode"
+                        >
+                          <option value="sensitive">
+                            {isEn ? "sensitive (Sensitive fail-closed)" : "sensitive（敏感数据同步 fail-closed）"}
+                          </option>
+                          <option value="all_sync">
+                            {isEn ? "all_sync (All reads fail-closed)" : "all_sync（全量读操作同步 fail-closed）"}
+                          </option>
+                        </Select>
+                      </div>
+                      <div>
+                        <FieldLabel>{isEn ? "Archive S3 Prefix (Optional)" : "冷归档 S3 前缀（可选）"}</FieldLabel>
+                        <Input
+                          className="w-full font-mono"
+                          value={archivePrefixInput}
+                          onChange={(e) => setArchivePrefixInput(e.target.value)}
+                          placeholder="s3://audit-archive/mlps/"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div className="flex items-center gap-2">
+                        <Button size="sm" onClick={() => void handlePurgeAudits(true)} loading={purgeBusy}>
+                          {isEn ? "Dry-Run Expired Purge" : "预检超期可清理行数"}
+                        </Button>
+                        <Button size="sm" variant="danger" onClick={() => void handlePurgeAudits(false)} loading={purgeBusy}>
+                          {isEn ? "Purge Expired (>Retention)" : "受控清理超期日志"}
+                        </Button>
+                      </div>
+                      <Button size="sm" variant="primary" onClick={() => void handleSaveRetention()} loading={retentionBusy} data-testid="btn-save-retention">
+                        {isEn ? "Save Policy" : "保存留存策略"}
+                      </Button>
+                    </div>
+                    {lastPurgeResult && (
+                      <Callout tone="info">
+                        {isEn
+                          ? `${lastPurgeResult.dryRun ? "[DRY-RUN]" : "[EXECUTED]"} Cutoff ${lastPurgeResult.cutoff.slice(0, 10)} (${lastPurgeResult.retentionDays}d) — Total: ${lastPurgeResult.totalDeleted} rows`
+                          : `${lastPurgeResult.dryRun ? "【预检结果】" : "【执行结果】"}清理截止日 ${lastPurgeResult.cutoff.slice(0, 10)}（留存 ${lastPurgeResult.retentionDays} 天）— 合计 ${lastPurgeResult.totalDeleted} 条`}
+                      </Callout>
+                    )}
+                  </CardBody>
+                </Card>
+
+                <Card className="lg:col-span-5">
+                  <CardHeader title={isEn ? "Read Audit Filters" : "读操作审计检索筛选"} />
+                  <CardBody className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <FieldLabel>{isEn ? "Actor" : "操作人"}</FieldLabel>
+                      <Input
+                        className="w-full font-mono"
+                        value={readActorFilter}
+                        onChange={(e) => setReadActorFilter(e.target.value)}
+                        placeholder="alice"
+                      />
+                    </div>
+                    <div>
+                      <FieldLabel>{isEn ? "Object Type" : "对象类型"}</FieldLabel>
+                      <Input
+                        className="w-full font-mono"
+                        value={readTypeFilter}
+                        onChange={(e) => setReadTypeFilter(e.target.value)}
+                        placeholder="WorkOrder"
+                      />
+                    </div>
+                    <div>
+                      <FieldLabel>{isEn ? "Operation" : "读操作类型"}</FieldLabel>
+                      <Select className="w-full" value={readOpFilter} onChange={(e) => setReadOpFilter(e.target.value)}>
+                        <option value="">{isEn ? "All" : "全部"}</option>
+                        <option value="GET">GET</option>
+                        <option value="SEARCH">SEARCH</option>
+                        <option value="AGGREGATE">AGGREGATE</option>
+                        <option value="OBJECT_SET">OBJECT_SET</option>
+                        <option value="HISTORY">HISTORY</option>
+                        <option value="ATTACHMENT_DOWNLOAD">ATTACHMENT_DOWNLOAD</option>
+                        <option value="MEDIA_DOWNLOAD">MEDIA_DOWNLOAD</option>
+                      </Select>
+                    </div>
+                    <div>
+                      <FieldLabel>{isEn ? "Outcome" : "访问结果"}</FieldLabel>
+                      <Select className="w-full" value={readOutcomeFilter} onChange={(e) => setReadOutcomeFilter(e.target.value)}>
+                        <option value="">{isEn ? "All" : "全部"}</option>
+                        <option value="ALLOWED">ALLOWED</option>
+                        <option value="DENIED">DENIED</option>
+                      </Select>
+                    </div>
+                  </CardBody>
+                </Card>
+              </div>
+
+              {/* Read Audit Table */}
+              <Card>
+                <CardHeader
+                  title={isEn ? "Read-Access Audit Ledger (audit.read_log)" : "敏感与全渠道读操作审计账本（audit.read_log）"}
+                  action={
+                    <Badge tone={readChainVerified ? "green" : "red"}>
+                      {readChainVerified ? (isEn ? "SHA-256 Chain OK" : "哈希链校验通过") : (isEn ? "Chain Broken" : "哈希链异常")}
+                    </Badge>
+                  }
+                />
+                <CardBody className="p-0 overflow-x-auto">
+                  {readAudits.length === 0 ? (
+                    <div className="p-6">
+                      <EmptyState
+                        title={isEn ? "No read-access audit records yet" : "暂无读操作审计记录"}
+                        description={
+                          isEn
+                            ? "Reads via REST, GraphQL, MCP, and Workbench automatically append tamper-evident SHA-256 records here."
+                            : "通过 REST、GraphQL、MCP 或 Workbench 执行对象查询、历史溯源、附件/媒体下载时将自动上链记账。"
+                        }
+                      />
+                    </div>
+                  ) : (
+                    <table className="w-full text-left border-collapse text-[12px]">
+                      <thead>
+                        <tr className="border-b" style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}>
+                          <th className="py-2 px-3">{isEn ? "Time" : "时间"}</th>
+                          <th className="py-2 px-3">{isEn ? "Actor / Channel" : "主体 / 渠道"}</th>
+                          <th className="py-2 px-3">{isEn ? "Operation" : "操作"}</th>
+                          <th className="py-2 px-3">{isEn ? "Target" : "目标对象"}</th>
+                          <th className="py-2 px-3">{isEn ? "Sensitivity / Markings" : "密级 / 标记"}</th>
+                          <th className="py-2 px-3">{isEn ? "Rows / Outcome" : "返回行数 / 结果"}</th>
+                          <th className="py-2 px-3">SHA-256</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {readAudits.map((ev) => (
+                          <tr key={ev.id} className="border-b" style={{ borderColor: "var(--border-subtle)" }}>
+                            <td className="py-2 px-3 font-mono text-[11px] whitespace-nowrap">
+                              {new Date(ev.recordedAt).toLocaleString()}
+                            </td>
+                            <td className="py-2 px-3">
+                              <span className="font-mono font-medium">{ev.actor || "-"}</span>{" "}
+                              <Badge tone="blue" mono>
+                                {ev.channel}
+                              </Badge>
+                            </td>
+                            <td className="py-2 px-3 font-mono">{ev.operation}</td>
+                            <td className="py-2 px-3 font-mono">
+                              {ev.ontology ? `${ev.ontology}/` : ""}
+                              {ev.objectType || "-"}
+                              {ev.objectPk ? `/${ev.objectPk}` : ""}
+                            </td>
+                            <td className="py-2 px-3">
+                              <div className="flex flex-wrap gap-1">
+                                {ev.sensitivity && <Badge tone={classificationTone(ev.sensitivity)}>{ev.sensitivity}</Badge>}
+                                {(ev.markings ?? []).map((m) => (
+                                  <Badge key={m} tone="amber" mono>
+                                    {m}
+                                  </Badge>
+                                ))}
+                              </div>
+                            </td>
+                            <td className="py-2 px-3 whitespace-nowrap">
+                              <span className="font-mono-num mr-1.5">{ev.returnedCount}</span>
+                              <Badge tone={ev.outcome === "DENIED" ? "red" : "green"}>{ev.outcome}</Badge>
+                            </td>
+                            <td className="py-2 px-3 font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
+                              {ev.entryHash.slice(0, 12)}…
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </CardBody>
+              </Card>
+            </div>
+          )}
+
+          {/* TAB: PHYSICAL DATA ERASURE, ANTI-RESYNC TOMBSTONES & MASTER KEY ROTATION */}
+          {activeTab === "erasure" && (
+            <div className="flex flex-col gap-4" data-testid="compliance-erasure-tab">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                {/* Object Physical Erasure */}
+                <Card className="lg:col-span-6">
+                  <CardHeader
+                    title={isEn ? "Physical Object Erasure (DATA_ERASURE Gate)" : "对象物理彻底擦除（DATA_ERASURE 门禁）"}
+                    subtitle={
+                      isEn
+                        ? "Hard-deletes obj.*, links, history, S3 attachments, media, search, OpenFGA & scrubs edit/outbox payloads"
+                        : "级联硬删对象、链接、历史快照、S3 附件、媒体、搜索与 OpenFGA 权限，并脱敏编辑/出箱日志"
+                    }
+                  />
+                  <CardBody className="flex flex-col gap-3">
+                    {eraseObjErr && <Callout tone="danger">{eraseObjErr}</Callout>}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div>
+                        <FieldLabel required>{isEn ? "Ontology" : "本体域"}</FieldLabel>
+                        <Input
+                          className="w-full font-mono"
+                          value={eraseOnt}
+                          onChange={(e) => setEraseOnt(e.target.value)}
+                          placeholder="mro"
+                        />
+                      </div>
+                      <div>
+                        <FieldLabel required>{isEn ? "Object Type" : "对象类型"}</FieldLabel>
+                        <Input
+                          className="w-full font-mono"
+                          value={eraseType}
+                          onChange={(e) => setEraseType(e.target.value)}
+                          placeholder="WorkOrder"
+                        />
+                      </div>
+                      <div>
+                        <FieldLabel required>{isEn ? "Primary Key" : "对象主键"}</FieldLabel>
+                        <Input
+                          className="w-full font-mono"
+                          value={erasePk}
+                          onChange={(e) => setErasePk(e.target.value)}
+                          placeholder="WO-9999"
+                          data-testid="input-erase-object-pk"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <FieldLabel required>{isEn ? "Mandatory Justification (min 12 chars)" : "强制擦除事由（至少 12 字，触发 428 门禁）"}</FieldLabel>
+                      <Textarea
+                        className="w-full"
+                        rows={2}
+                        value={eraseJust}
+                        onChange={(e) => setEraseJust(e.target.value)}
+                        placeholder={isEn ? "Data subject deletion request ticket #DSR-2026-001..." : "例：依据个人信息保护法工单 #DSR-2026-001 执行不可逆物理擦除..."}
+                        data-testid="input-erase-object-justification"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="flex items-center gap-2 text-[12px] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={eraseSuppressResync}
+                          onChange={(e) => setEraseSuppressResync(e.target.checked)}
+                        />
+                        <span>
+                          {isEn ? "Write anti-resync tombstone (edits.erased_object)" : "写入防索引回灌墓碑（edits.erased_object）"}
+                        </span>
+                      </label>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        icon={<Eraser size={13} />}
+                        onClick={() => void handleEraseObject()}
+                        loading={eraseObjBusy}
+                        data-testid="btn-execute-object-erasure"
+                      >
+                        {isEn ? "Physically Erase Object" : "执行物理彻底擦除"}
+                      </Button>
+                    </div>
+                  </CardBody>
+                </Card>
+
+                {/* IAM User Erasure / Anonymization */}
+                <Card className="lg:col-span-6">
+                  <CardHeader
+                    title={isEn ? "IAM User Erasure & Anonymization" : "IAM 用户主体物理擦除与匿名化"}
+                    subtitle={
+                      isEn
+                        ? "Scrubs PII/MFA/credentials, revokes sessions/PATs/JITs, marks ERASED while keeping audit chains unbroken"
+                        : "彻底清除 PII/密码/MFA 并吊销全部会话/PAT/JIT，标记为 ERASED 且保持历史审计链完整"
+                    }
+                  />
+                  <CardBody className="flex flex-col gap-3">
+                    {eraseUserErr && <Callout tone="danger">{eraseUserErr}</Callout>}
+                    <div>
+                      <FieldLabel required>{isEn ? "Target IAM User ID" : "目标用户 ID"}</FieldLabel>
+                      <Input
+                        className="w-full font-mono"
+                        value={eraseUserId}
+                        onChange={(e) => setEraseUserId(e.target.value)}
+                        placeholder="usr-temp-demo"
+                        data-testid="input-erase-user-id"
+                      />
+                    </div>
+                    <div>
+                      <FieldLabel required>{isEn ? "Mandatory Justification (min 12 chars)" : "强制擦除事由（至少 12 字）"}</FieldLabel>
+                      <Textarea
+                        className="w-full"
+                        rows={2}
+                        value={eraseUserJust}
+                        onChange={(e) => setEraseUserJust(e.target.value)}
+                        placeholder={isEn ? "Offboarding & right-to-erasure ticket #HR-2026-088..." : "例：员工离职合规清退工单 #HR-2026-088 执行个人身份信息脱敏擦除..."}
+                        data-testid="input-erase-user-justification"
+                      />
+                    </div>
+                    <div className="flex justify-end">
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        icon={<Trash2 size={13} />}
+                        onClick={() => void handleEraseUser()}
+                        loading={eraseUserBusy}
+                        data-testid="btn-execute-user-erasure"
+                      >
+                        {isEn ? "Erase & Anonymize User" : "擦除并匿名化用户"}
+                      </Button>
+                    </div>
+                  </CardBody>
+                </Card>
+              </div>
+
+              {/* Anti-Resync Tombstones & Master Key Rotation Health */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                <Card className="lg:col-span-7">
+                  <CardHeader
+                    title={isEn ? `Anti-Resync Tombstones (${activeOntName})` : `防数据源回灌墓碑（${activeOntName}）`}
+                    subtitle={isEn ? "Indexer, Kafka CDC & Pipelines skip tombstoned PKs until explicitly cleared" : "Indexer、Kafka CDC 与数据管道将自动跳过墓碑主键，直至管理员显式解除"}
+                  />
+                  <CardBody className="p-0 overflow-x-auto">
+                    {tombstones.length === 0 ? (
+                      <div className="p-5">
+                        <EmptyState
+                          title={isEn ? "No active erasure tombstones" : "当前本体域暂无防回灌墓碑"}
+                          description={isEn ? "Objects erased with suppressResync=true will be protected here." : "启用防回灌开关执行物理擦除后，墓碑记录将在此展示。"}
+                        />
+                      </div>
+                    ) : (
+                      <table className="w-full text-left border-collapse text-[12px]">
+                        <thead>
+                          <tr className="border-b" style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}>
+                            <th className="py-2 px-3">{isEn ? "Object" : "对象"}</th>
+                            <th className="py-2 px-3">{isEn ? "Receipt" : "回执"}</th>
+                            <th className="py-2 px-3">{isEn ? "Erased By" : "执行人"}</th>
+                            <th className="py-2 px-3">{isEn ? "Erased At" : "擦除时间"}</th>
+                            <th className="py-2 px-3 text-right">{isEn ? "Action" : "操作"}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {tombstones.map((tb) => (
+                            <tr key={`${tb.ontology}:${tb.objectType}:${tb.pk}`} className="border-b" style={{ borderColor: "var(--border-subtle)" }}>
+                              <td className="py-2 px-3 font-mono font-medium">
+                                {tb.objectType}/{tb.pk}
+                              </td>
+                              <td className="py-2 px-3 font-mono text-[11px]">{tb.receiptId || "-"}</td>
+                              <td className="py-2 px-3 font-mono">{tb.erasedBy || "-"}</td>
+                              <td className="py-2 px-3 font-mono text-[11px]">{new Date(tb.erasedAt).toLocaleString()}</td>
+                              <td className="py-2 px-3 text-right">
+                                <Button size="sm" onClick={() => void handleClearTombstone(tb)}>
+                                  {isEn ? "Clear" : "解除墓碑"}
+                                </Button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </CardBody>
+                </Card>
+
+                <Card className="lg:col-span-5">
+                  <CardHeader
+                    title={isEn ? "Zero-Downtime Master Key Rotation SOP" : "双主密钥零停机轮换（KEK Rotation）"}
+                    subtitle="ONTO_IAM_MASTER_KEY · ONTO_SECRETS_MASTER_KEY"
+                  />
+                  <CardBody className="flex flex-col gap-2 text-[12px]">
+                    <p className="m-0" style={{ color: "var(--text-secondary)" }}>
+                      {isEn
+                        ? "Rotate AES-256-GCM master keys without service downtime using *_PREVIOUS keyrings and the recovery CLI:"
+                        : "支持 IAM 签名/MFA/IdP 密钥与租户 Secrets Vault 双主密钥零停机轮换，全流程可观测、可回滚："}
+                    </p>
+                    <pre
+                      className="rounded-lg border p-2.5 text-[11px] font-mono overflow-x-auto m-0"
+                      style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
+                    >{`# 1. Roll out new primary + *_PREVIOUS keys
+# 2. Dry-run legacy ciphertext counts
+recovery rotate-keys --scope all --dry-run
+# 3. Transactional idempotent re-encryption
+recovery rotate-keys --scope all
+# 4. Confirm legacyEncrypted.total == 0
+recovery check`}</pre>
+                    <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      {isEn
+                        ? "Monitor metric: onto_crypto_legacy_key_decrypts_total{scope} (alert fires when legacy key remains > 7d)."
+                        : "监控指标：onto_crypto_legacy_key_decrypts_total{scope}（Prometheus 告警规则已覆盖旧密钥残留检测）。"}
+                    </div>
+                  </CardBody>
+                </Card>
+              </div>
+
+              {/* Immutable Erasure Receipts Table */}
+              <Card>
+                <CardHeader
+                  title={isEn ? "Immutable Erasure Receipts (iam.erasure_receipt)" : "不可篡改物理擦除回执账本（iam.erasure_receipt）"}
+                />
+                <CardBody className="p-0 overflow-x-auto">
+                  {erasureReceipts.length === 0 ? (
+                    <div className="p-5">
+                      <EmptyState
+                        title={isEn ? "No erasure receipts recorded yet" : "暂无物理擦除回执"}
+                        description={isEn ? "Every completed object or IAM user erasure emits a SHA-256 receipt here." : "每次对象或用户物理擦除完成后，将生成永久不可删除的 SHA-256 存证回执。"}
+                      />
+                    </div>
+                  ) : (
+                    <table className="w-full text-left border-collapse text-[12px]">
+                      <thead>
+                        <tr className="border-b" style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}>
+                          <th className="py-2 px-3">{isEn ? "Time" : "时间"}</th>
+                          <th className="py-2 px-3">{isEn ? "Kind" : "类型"}</th>
+                          <th className="py-2 px-3">{isEn ? "Target" : "擦除目标"}</th>
+                          <th className="py-2 px-3">{isEn ? "Actor" : "执行人"}</th>
+                          <th className="py-2 px-3">{isEn ? "Justification" : "合规事由"}</th>
+                          <th className="py-2 px-3">Receipt SHA-256</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {erasureReceipts.map((rc) => (
+                          <tr key={rc.id} className="border-b" style={{ borderColor: "var(--border-subtle)" }}>
+                            <td className="py-2 px-3 font-mono text-[11px] whitespace-nowrap">
+                              {new Date(rc.recordedAt).toLocaleString()}
+                            </td>
+                            <td className="py-2 px-3">
+                              <Badge tone={rc.targetKind === "USER" ? "amber" : "red"} mono>
+                                {rc.targetKind}
+                              </Badge>
+                            </td>
+                            <td className="py-2 px-3 font-mono">
+                              {rc.targetKind === "OBJECT" ? `${rc.ontology}/${rc.objectType}/${rc.targetId}` : rc.targetId}
+                            </td>
+                            <td className="py-2 px-3 font-mono">{rc.actor}</td>
+                            <td className="py-2 px-3 max-w-[280px] truncate" title={rc.justification}>
+                              {rc.justification}
+                            </td>
+                            <td className="py-2 px-3 font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
+                              {rc.receiptSha256.slice(0, 16)}…
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   )}
                 </CardBody>
               </Card>
@@ -1383,6 +2119,7 @@ export function ComplianceGovernanceView({
                 <option value="JIT_ELEVATION">JIT_ELEVATION</option>
                 <option value="SENSITIVE_READ">SENSITIVE_READ</option>
                 <option value="SECRET_ACCESS">SECRET_ACCESS</option>
+                <option value="DATA_ERASURE">DATA_ERASURE</option>
               </Select>
             </div>
           </div>

@@ -48,7 +48,7 @@ func setupOrganizations(t *testing.T) *organizations {
 	}
 	clean := func() {
 		for _, stmt := range []string{`DELETE FROM oms.ontology WHERE api_name = 'mro' AND display_name = 'organizations test'`,
-			`DELETE FROM oms.tenant_secret WHERE org_id = 'acme'`, `DELETE FROM oms.secret_audit WHERE org_id = 'acme'`,
+			`DELETE FROM oms.tenant_secret WHERE org_id = 'acme'`, `TRUNCATE oms.secret_audit`,
 			`DELETE FROM oms.egress_policy`, `DELETE FROM indexer.sync_state`, `DELETE FROM indexer.kafka_offset`,
 			`DELETE FROM edits.outbox WHERE org_id = 'acme'`, `DELETE FROM oms.sync_run WHERE org_id = 'acme'`} {
 			exec(t, admin, stmt)

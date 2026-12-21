@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"hash/maphash"
-	"slices"
 	"strings"
 	"time"
 
@@ -36,7 +35,8 @@ type Platform struct {
 	FGA    *authz.OpenFGA
 	Search *search.Client
 
-	IAMMasterKey, SecretsMasterKey string
+	IAMMasterKey, IAMMasterKeyPrevious         string
+	SecretsMasterKey, SecretsMasterKeyPrevious string
 }
 
 // Report is what Check found.
@@ -48,10 +48,21 @@ type Report struct {
 
 	// LastChange is when the last transaction that was restored was committed. It is missing if PostgreSQL has been
 	// restarted since the restore.
-	LastChange    *time.Time         `json:"lastChange,omitempty"`
-	SchemaVersion int64              `json:"schemaVersion,omitempty"`
-	Attachments   *AttachmentReport  `json:"attachments,omitempty"`
-	Permissions   *PermissionsReport `json:"permissions,omitempty"`
+	LastChange      *time.Time         `json:"lastChange,omitempty"`
+	SchemaVersion   int64              `json:"schemaVersion,omitempty"`
+	Attachments     *AttachmentReport  `json:"attachments,omitempty"`
+	Permissions     *PermissionsReport `json:"permissions,omitempty"`
+	LegacyEncrypted *LegacyKeyReport   `json:"legacyEncrypted,omitempty"`
+}
+
+// LegacyKeyReport counts encrypted rows that still require *_PREVIOUS keys for decryption.
+// Once Total == 0, operators can safely drop ONTO_IAM_MASTER_KEY_PREVIOUS / ONTO_SECRETS_MASTER_KEY_PREVIOUS.
+type LegacyKeyReport struct {
+	IAMSigningKeys int `json:"iamSigningKeys"`
+	IAMMFASecrets  int `json:"iamMfaSecrets"`
+	IAMIdPSecrets  int `json:"iamIdpSecrets"`
+	TenantSecrets  int `json:"tenantSecrets"`
+	Total          int `json:"total"`
 }
 
 // AttachmentReport compares the attachments of objects with the object store.
@@ -143,6 +154,8 @@ func (p *Platform) organizations(ctx context.Context) ([]string, error) {
 // the stored secrets are lost.
 func (p *Platform) checkKeys(ctx context.Context, r *Report, orgs []string) error {
 	const signing, stored = "ONTO_IAM_MASTER_KEY", "ONTO_SECRETS_MASTER_KEY"
+	legacy := &LegacyKeyReport{}
+
 	rows, err := p.DB.Query(ctx, `SELECT private_pem_enc FROM iam.signing_key WHERE status <> 'RETIRED'`)
 	if err != nil {
 		return err
@@ -151,8 +164,17 @@ func (p *Platform) checkKeys(ctx context.Context, r *Report, orgs []string) erro
 	if err != nil {
 		return err
 	}
+	var mfaRows [][]byte
+	if mr, merr := p.DB.Query(ctx, `SELECT mfa_secret_enc FROM iam.user WHERE mfa_secret_enc IS NOT NULL AND octet_length(mfa_secret_enc) > 0`); merr == nil {
+		mfaRows, _ = pgx.CollectRows(mr, pgx.RowTo[[]byte])
+	}
+	var idpRows [][]byte
+	if ir, ierr := p.DB.Query(ctx, `SELECT secret_enc FROM iam.identity_provider WHERE secret_enc IS NOT NULL AND octet_length(secret_enc) > 0`); ierr == nil {
+		idpRows, _ = pgx.CollectRows(ir, pgx.RowTo[[]byte])
+	}
+
 	switch {
-	case len(encrypted) == 0:
+	case len(encrypted) == 0 && len(mfaRows) == 0 && len(idpRows) == 0:
 	case p.IAMMasterKey == "":
 		r.Unchecked = append(r.Unchecked, signing+": it is not set")
 	default:
@@ -160,18 +182,59 @@ func (p *Platform) checkKeys(ctx context.Context, r *Report, orgs []string) erro
 		if err != nil {
 			return err
 		}
-		box, err := iam.NewSecretBox(key)
+		prevKeys, err := iam.ParsePreviousKeys(p.IAMMasterKeyPrevious)
 		if err != nil {
 			return err
 		}
-		if slices.ContainsFunc(encrypted, func(b []byte) bool { _, err := box.Decrypt(b); return err != nil }) {
+		box, err := iam.NewSecretBoxWithPrevious(key, prevKeys)
+		if err != nil {
+			return err
+		}
+		badSigning := false
+		for _, b := range encrypted {
+			needs, _, derr := box.NeedsReencrypt(b)
+			if derr != nil {
+				badSigning = true
+			} else if needs {
+				legacy.IAMSigningKeys++
+			}
+		}
+		if badSigning {
 			r.problem("%s is not the one that the signing keys in the database are encrypted with", signing)
+		}
+		badMFA := 0
+		for _, b := range mfaRows {
+			needs, _, derr := box.NeedsReencrypt(b)
+			if derr != nil {
+				badMFA++
+			} else if needs {
+				legacy.IAMMFASecrets++
+			}
+		}
+		if badMFA > 0 {
+			r.problem("%s cannot decrypt %d of %d IAM MFA secrets", signing, badMFA, len(mfaRows))
+		}
+		badIdP := 0
+		for _, b := range idpRows {
+			needs, _, derr := box.NeedsReencrypt(b)
+			if derr != nil {
+				badIdP++
+			} else if needs {
+				legacy.IAMIdPSecrets++
+			}
+		}
+		if badIdP > 0 {
+			r.problem("%s cannot decrypt %d of %d IAM IdP client secrets", signing, badIdP, len(idpRows))
 		}
 	}
 
 	var secretKey []byte
+	var prevSecretKeys [][]byte
 	if p.SecretsMasterKey != "" {
 		if secretKey, err = secrets.ParseMasterKey(p.SecretsMasterKey); err != nil {
+			return err
+		}
+		if prevSecretKeys, err = secrets.ParsePreviousMasterKeys(p.SecretsMasterKeyPrevious); err != nil {
 			return err
 		}
 	}
@@ -185,8 +248,14 @@ func (p *Platform) checkKeys(ctx context.Context, r *Report, orgs []string) erro
 			var ciphertext, nonce []byte
 			_, err = pgx.ForEachRow(rows, []any{&ciphertext, &nonce}, func() error {
 				count++
-				if _, err := secrets.Decrypt(secretKey, ciphertext, nonce); err != nil {
+				if secretKey == nil {
+					return nil
+				}
+				_, usedLegacy, derr := secrets.DecryptWithKeyring(secretKey, prevSecretKeys, ciphertext, nonce)
+				if derr != nil {
 					unreadable++
+				} else if usedLegacy {
+					legacy.TenantSecrets++
 				}
 				return nil
 			})
@@ -199,6 +268,10 @@ func (p *Platform) checkKeys(ctx context.Context, r *Report, orgs []string) erro
 		r.Unchecked = append(r.Unchecked, stored+": it is not set")
 	} else if unreadable > 0 {
 		r.problem("%s is not the one that %d of %d stored secrets are encrypted with", stored, unreadable, count)
+	}
+	legacy.Total = legacy.IAMSigningKeys + legacy.IAMMFASecrets + legacy.IAMIdPSecrets + legacy.TenantSecrets
+	if legacy.Total > 0 || p.IAMMasterKeyPrevious != "" || p.SecretsMasterKeyPrevious != "" {
+		r.LegacyEncrypted = legacy
 	}
 	return nil
 }

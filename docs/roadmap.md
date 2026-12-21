@@ -34,7 +34,7 @@
 | **函数** | TypeScript、Python、Go（`pkg/functionsdk`）、CEL 与 LLM 函数；超时、并发上限与熔断 | 版本、灰度与回滚；托管部署 | 门槛三 |
 | **自动化** | 事件、对象集进出、阈值、时序与定时触发；分区租约、防环、死信；平台不可用时自动重试 | 动作失败不自动重试；时序触发只支持 HTTP 源；阈值每次评估读取全部对象 | 门槛二、三 |
 | **变更流程** | 草稿分支、三方合并、影响分析 | 合并前评审；覆盖函数、管道与视图的全局分支 | 门槛三 |
-| **安全治理** | 对象、属性、密级标记三层权限；受限视图覆盖所有读取路径；令牌范围与应用本体范围；OIDC、LDAP、TOTP | 读操作审计、数据留存与擦除 | 门槛二 |
+| **安全治理** | 对象、属性、密级标记三层权限；受限视图覆盖所有读取路径；令牌范围与应用本体范围；OIDC、LDAP、TOTP；全渠道读操作审计（`audit.read_log`）与高敏/全量 fail-closed；4 张审计账本微秒级 SHA-256 哈希链与数据库行级防篡改、≥180 天留存；对象与 IAM 用户物理擦除（HTTP 428 门禁、不可变回执与防回灌墓碑）；双主密钥零停机轮换 | 审计日志冷归档到外部对象存储的自动调度 | 门槛二（已达成） |
 | **AI** | MCP 服务端、会话与流式输出、LLM 配额账本、带引用的 RAG | 可版本化的智能体；可恢复的工作流；模型打分与在线评测；提示注入防护 | 门槛三 |
 | **应用** | 对象浏览、对象视图、看板与网格经动作写入 | 通用图表、多页面、事件、应用级权限；Quiver 看板只存在浏览器本地 | 门槛三 |
 | **生产运维** | 核心 API、索引器与权限同步多副本、链路追踪、全服务 `/metrics`、32 条 Prometheus 告警规则（含 Helm `PrometheusRule`）与 Grafana 面板；持续备份、按时间点恢复与恢复演练；带版本号和签名的发布、自动化升级测试、离线安装 | 升级时索引器与权限同步要停下片刻；只提供 amd64 镜像 | 门槛二 |
@@ -304,7 +304,7 @@
 | 测试覆盖补齐（完成） | `pkgbundle` 与 `search` 进入 CI 集成测试；4 套前端都在 CI 构建；控制台关键流程（执行动作、审批、提交场景、合并分支、运行管道、安装软件包）有自动化测试 |
 | 文档与实际一致（完成） | `README.md` 逐节核对，没有过期说明；规则码表由测试保证与代码一致 |
 
-### 门槛二：能交付运维
+### 门槛二：能交付运维（2026-12-21 完成）
 
 | 交付项 | 验收标准 |
 | :--- | :--- |
@@ -314,7 +314,7 @@
 | 备份与恢复（完成，2026-12-19，见 [备份与恢复](backup-and-restore.md)） | 覆盖 PostgreSQL、对象存储与 OpenFGA；恢复演练可重复执行（`make test-restore`，CI 每次运行）。目标：最多丢失 5 分钟数据，4 小时内恢复；实测丢失 45 秒，22 GB 数据库加 32 GB 日志 10 分 20 秒恢复 |
 | 发布与升级（完成，2026-12-19，见 [发布](releasing.md) 与 [离线安装](offline-installation.md)） | 镜像带版本号发布；从上一版本升级有自动化测试；支持离线安装。推送版本标签即发布 9 个镜像和 2 个 chart，附签名、SBOM 与来源证明；首个版本 [`v0.3.0`](https://github.com/z-fenix/ontology-go/releases/tag/v0.3.0) 已发布，11 个包的签名和离线安装包均已核对。升级测试从 `a154a31` 的真实程序和数据开始（`TestUpgrade`，CI 每次运行）；1.0 GB 的离线包在没有外网的 k3s 里照文档装通（`make test-offline`，CI 每次运行） |
 | 监控告警（完成，2026-12-21） | 关键服务（含 `iam-service` 与 `workbench-service`）均接入 `/metrics` 与 HTTP/业务域指标；提供 32 条 Prometheus 告警规则（`deploy/observability/alerts.yaml` 及 Helm `PrometheusRule` 模板）与 18 面板 Grafana 看板；CI 运行 `promtool` 与指标注册对齐测试 |
-| 等保三级基线 | 读操作审计；审计日志留存不少于 6 个月且可防篡改；数据擦除；主密钥轮换 |
+| 等保三级基线（完成，2026-12-21） | 全渠道读操作审计（`audit.read_log` + `X-Onto-Channel` + `ONTO_READ_AUDIT_MODE` fail-closed，纳入 6 文件水印合规 ZIP）；4 张审计账本（`iam.audit_log`、`oms.secret_audit`、`iam.checkpoint_event`、`audit.read_log`）统一 SHA-256 哈希链 + ≥180 天留存基线 + PostgreSQL `BEFORE UPDATE/DELETE` 防篡改触发器与受控过期清理；对象级与 IAM 用户级物理数据擦除（强制 `DATA_ERASURE` HTTP 428 门禁、不可变 `iam.erasure_receipt`、`edits.erased_object` 防索引回灌墓碑及 `ontoctl erase`）；双主密钥零停机轮换（`ONTO_IAM_MASTER_KEY_PREVIOUS` / `ONTO_SECRETS_MASTER_KEY_PREVIOUS`、`recovery rotate-keys` / `recovery check` 及 `docs/upgrading.md` SOP） |
 
 ### 门槛三：能力对齐
 

@@ -27,15 +27,42 @@ import (
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 	"golang.org/x/crypto/argon2"
+
+	"github.com/acme/ontology/internal/platform/metrics"
 )
 
-// SecretBox encrypts and decrypts secrets at rest using AES-256-GCM.
+// EnvMasterKeyPrevious holds comma-separated retired 32-byte IAM KEKs kept for zero-downtime rotation reads.
+const EnvMasterKeyPrevious = "ONTO_IAM_MASTER_KEY_PREVIOUS"
+
+// SecretBox encrypts with the current primary key and decrypts with primary or previous keys (AES-256-GCM).
 type SecretBox struct {
-	aead cipher.AEAD
+	aead     cipher.AEAD
+	previous []cipher.AEAD
 }
 
-// NewSecretBox constructs a SecretBox from a 32-byte key.
+// NewSecretBox constructs a SecretBox from a single 32-byte primary key.
 func NewSecretBox(key []byte) (*SecretBox, error) {
+	return NewSecretBoxWithPrevious(key, nil)
+}
+
+// NewSecretBoxWithPrevious constructs a SecretBox with a primary key for writes/reads and optional retired keys for fallback reads.
+func NewSecretBoxWithPrevious(key []byte, previous [][]byte) (*SecretBox, error) {
+	aead, err := newGCM(key)
+	if err != nil {
+		return nil, err
+	}
+	prev := make([]cipher.AEAD, 0, len(previous))
+	for i, pk := range previous {
+		pa, err := newGCM(pk)
+		if err != nil {
+			return nil, fmt.Errorf("previous master key #%d: %w", i+1, err)
+		}
+		prev = append(prev, pa)
+	}
+	return &SecretBox{aead: aead, previous: prev}, nil
+}
+
+func newGCM(key []byte) (cipher.AEAD, error) {
 	if len(key) != 32 {
 		return nil, fmt.Errorf("master key must be exactly 32 bytes, got %d", len(key))
 	}
@@ -43,11 +70,28 @@ func NewSecretBox(key []byte) (*SecretBox, error) {
 	if err != nil {
 		return nil, err
 	}
-	aead, err := cipher.NewGCM(blk)
-	if err != nil {
-		return nil, err
+	return cipher.NewGCM(blk)
+}
+
+// ParsePreviousKeys decodes a comma-separated list of 32-byte keys (64-char hex or base64).
+func ParsePreviousKeys(raw string) ([][]byte, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
 	}
-	return &SecretBox{aead: aead}, nil
+	var keys [][]byte
+	for idx, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		k, err := parseKeyMaterial(part)
+		if err != nil {
+			return nil, fmt.Errorf("%s entry #%d: %w", EnvMasterKeyPrevious, idx+1, err)
+		}
+		keys = append(keys, k)
+	}
+	return keys, nil
 }
 
 // LoadOrInitMasterKey parses rawKey (64 hex chars or 32-byte base64).
@@ -104,13 +148,47 @@ func (b *SecretBox) Encrypt(plaintext []byte) ([]byte, error) {
 	return b.aead.Seal(nonce, nonce, plaintext, nil), nil
 }
 
-// Decrypt authenticates and decrypts nonce||ciphertext.
+// Decrypt authenticates and decrypts nonce||ciphertext, falling back to configured previous keys
+// during zero-downtime master key rotation.
 func (b *SecretBox) Decrypt(ciphertext []byte) ([]byte, error) {
+	pt, usedLegacy, err := b.decryptWithKeyring(ciphertext)
+	if err != nil {
+		return nil, err
+	}
+	if usedLegacy {
+		metrics.CountCryptoLegacyDecrypt("iam")
+	}
+	return pt, nil
+}
+
+// NeedsReencrypt checks whether ciphertext decrypts only under a previous key (and therefore needs re-encryption).
+func (b *SecretBox) NeedsReencrypt(ciphertext []byte) (needs bool, plaintext []byte, err error) {
+	pt, usedLegacy, derr := b.decryptWithKeyring(ciphertext)
+	if derr != nil {
+		return false, nil, derr
+	}
+	return usedLegacy, pt, nil
+}
+
+func (b *SecretBox) decryptWithKeyring(ciphertext []byte) (plaintext []byte, usedLegacy bool, err error) {
 	ns := b.aead.NonceSize()
 	if len(ciphertext) < ns {
-		return nil, errors.New("ciphertext too short")
+		return nil, false, errors.New("ciphertext too short")
 	}
-	return b.aead.Open(nil, ciphertext[:ns], ciphertext[ns:], nil)
+	pt, primaryErr := b.aead.Open(nil, ciphertext[:ns], ciphertext[ns:], nil)
+	if primaryErr == nil {
+		return pt, false, nil
+	}
+	for _, prev := range b.previous {
+		pns := prev.NonceSize()
+		if len(ciphertext) < pns {
+			continue
+		}
+		if pt, err := prev.Open(nil, ciphertext[:pns], ciphertext[pns:], nil); err == nil {
+			return pt, true, nil
+		}
+	}
+	return nil, false, primaryErr
 }
 
 // Argon2id parameters (OWASP recommended baseline for interactive logins).

@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
@@ -575,9 +576,23 @@ func (h *Handler) timeseriesPoints(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Limit = n
 	}
-	res, err := h.Service.GetTimeSeriesPoints(r.Context(), c, chi.URLParam(r, "type"), chi.URLParam(r, "pk"), chi.URLParam(r, "prop"), req)
+	typ, pk, prop := chi.URLParam(r, "type"), chi.URLParam(r, "pk"), chi.URLParam(r, "prop")
+	res, err := h.Service.GetTimeSeriesPoints(r.Context(), c, typ, pk, prop, req)
 	if err != nil {
+		h.recordDeniedRead(r, c, "TIMESERIES", typ, pk, err)
 		httpx.WriteError(w, r, err)
+		return
+	}
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:     "TIMESERIES",
+		ObjectType:    typ,
+		ObjectPK:      pk,
+		QueryHash:     audit.QueryHash(req),
+		ReturnedCount: len(res.Points),
+		SamplePKs:     []string{pk},
+		Outcome:       "ALLOWED",
+		Metadata:      map[string]any{"property": prop},
+	}) {
 		return
 	}
 	setVersion(w, res.OntologyVersion)

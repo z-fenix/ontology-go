@@ -36,6 +36,7 @@ import (
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/platform/obs/obstemporal"
 	"github.com/acme/ontology/internal/runtimeclient"
+	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
@@ -178,13 +179,23 @@ func main() {
 			approverGroups = auditGroups
 		}
 		requesterTokens := auth.RequesterTokensFromEnv()
+		attMgr := attachment.FromEnv(pool)
+		var osClient *search.Client
+		if sURL := strings.TrimSpace(os.Getenv("ONTO_SEARCH_URL")); sURL != "" {
+			osClient = &search.Client{
+				URL:                sURL,
+				Username:           os.Getenv("ONTO_SEARCH_USERNAME"),
+				Password:           os.Getenv("ONTO_SEARCH_PASSWORD"),
+				InsecureSkipVerify: os.Getenv("ONTO_SEARCH_INSECURE_SKIP_VERIFY") == "true",
+			}
+		}
 		h := &action.Handler{
 			Engine: &action.Engine{Ontologies: reg, Objects: store, Authz: az, Clearances: clearances, Committer: committer,
 				Functions: registry, Dispatcher: &workflow.Dispatcher{Client: tc},
 				SyncWait:        envDuration("ONTO_ACTION_SYNC_WAIT", 10*time.Second),
 				RuntimeResolver: rtReg.Resolve,
 				Visible:         visible,
-				Attachments:     attachment.FromEnv(pool),
+				Attachments:     attMgr,
 				Scenarios:       &objstore.PGScenarioStore{DB: pool},
 				Approvals:       &action.PGApprovalStore{DB: pool},
 				RequesterToken: func(ctx context.Context, approvalID string) (string, error) {
@@ -201,6 +212,14 @@ func main() {
 			MaxBatch:          100,
 			Audit:             committer,
 			Limiter:           mustLimiter(pool),
+			Eraser: &action.PGObjectEraser{
+				Pool:        pool,
+				Ontologies:  reg,
+				Store:       store,
+				Attachments: attMgr,
+				OpenSearch:  osClient,
+				Authz:       az,
+			},
 		}
 		h.AuditGroups = auditGroups
 		routes := http.NewServeMux()

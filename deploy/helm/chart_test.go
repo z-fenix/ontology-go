@@ -28,14 +28,14 @@ var credentialsReadBy = map[string][]string{
 	"media.NewVisionExtractorFromEnv": {"ONTO_ANTHROPIC_API_KEY", "ONTO_OPENAI_API_KEY", "ONTO_VISION_API_KEY"},
 	"runtimeclient.OptionsFromEnv":    {"ONTO_FUNCTION_RUNTIME_TOKEN"},
 	"secrets.EgressStoreFromEnv":      nil,
-	"secrets.ProviderFromEnv":         append([]string{"ONTO_SECRETS_MASTER_KEY"}, vaultKeys...),
-	"secrets.StoreFromEnv":            {"ONTO_SECRETS_MASTER_KEY"},
+	"secrets.ProviderFromEnv":         append([]string{"ONTO_SECRETS_MASTER_KEY", "ONTO_SECRETS_MASTER_KEY_PREVIOUS"}, vaultKeys...),
+	"secrets.StoreFromEnv":            {"ONTO_SECRETS_MASTER_KEY", "ONTO_SECRETS_MASTER_KEY_PREVIOUS"},
 	"webhook.VaultFromEnv":            vaultKeys,
 }
 
 var (
 	constructorCall = regexp.MustCompile(`\b(\w+\.(?:\w*FromEnv\w*|NewOpenFGA))\(`)
-	credentialName  = regexp.MustCompile(`"(VAULT_\w+|(?:ONTO|ANTHROPIC|OPENAI)_\w*(?:KEY|TOKENS?|SECRET|PASSWORD|DSN|USERNAME|STORE_ID|STORES|MODEL_ID|BOOTSTRAP_ADMIN))"`)
+	credentialName  = regexp.MustCompile(`"(VAULT_\w+|(?:ONTO|ANTHROPIC|OPENAI)_\w*(?:KEY(?:_PREVIOUS)?|TOKENS?|SECRET|PASSWORD|DSN|USERNAME|STORE_ID|STORES|MODEL_ID|BOOTSTRAP_ADMIN))"`)
 	// Switches that only look like credentials, and what the command-line tools read.
 	notCredentials = []string{"ONTO_IAM_DEV_AUTO_KEY", "ONTO_MCP_FORWARD_TOKENS", "ONTO_API_TOKEN"}
 )
@@ -100,6 +100,9 @@ func TestComponentsGetOnlyTheCredentialsTheyRead(t *testing.T) {
 		listed[service] = append(listed[service], c.SecretKeys...)
 		if slices.Contains(c.SecretKeys, "ONTO_IAM_MASTER_KEY") != (name == "iam") {
 			t.Errorf("%s: only iam may have the key that protects the signing keys", name)
+		}
+		if slices.Contains(c.SecretKeys, "ONTO_IAM_MASTER_KEY_PREVIOUS") != (name == "iam") {
+			t.Errorf("%s: only iam may have ONTO_IAM_MASTER_KEY_PREVIOUS", name)
 		}
 	}
 	for service, keys := range listed {

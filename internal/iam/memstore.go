@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/acme/ontology/internal/audit"
 )
 
 // MemStore is a thread-safe in-memory Store for unit tests.
@@ -918,7 +920,32 @@ func (m *MemStore) InsertAuditLog(_ context.Context, l *AuditLog) error {
 	defer m.mu.Unlock()
 	m.auditSeq++
 	l.ID = m.auditSeq
-	l.CreatedAt = time.Now().UTC()
+	if l.Outcome == "" {
+		l.Outcome = "SUCCESS"
+	}
+	l.CreatedAt = time.Now().UTC().Truncate(time.Microsecond)
+	chainOrg := l.OrgID
+	if chainOrg == "" {
+		chainOrg = "default"
+	}
+	var prev string
+	var prevTime time.Time
+	for i := len(m.audits) - 1; i >= 0; i-- {
+		aOrg := m.audits[i].OrgID
+		if aOrg == "" {
+			aOrg = "default"
+		}
+		if aOrg == chainOrg && m.audits[i].EntryHash != "" {
+			prev = m.audits[i].EntryHash
+			prevTime = m.audits[i].CreatedAt
+			break
+		}
+	}
+	if !prevTime.IsZero() && !l.CreatedAt.After(prevTime) {
+		l.CreatedAt = prevTime.Add(time.Microsecond)
+	}
+	l.PrevHash = prev
+	l.EntryHash = audit.ComputeIAMAuditHash(l.PrevHash, l.OrgID, l.ActorID, l.Action, l.TargetType, l.TargetID, l.Outcome, l.IPAddr, l.CreatedAt)
 	m.audits = append(m.audits, *l)
 	return nil
 }

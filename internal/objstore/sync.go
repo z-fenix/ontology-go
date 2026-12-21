@@ -256,6 +256,10 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 	if err != nil {
 		return st, err
 	}
+	erased, err := loadErasedPKs(ctx, tx, ont.APIName, typ, pks)
+	if err != nil {
+		return st, err
+	}
 	source, actor := opts.origin()
 	fromPipeline := opts.PipelineID != ""
 	supplied := map[string]map[string]any{} // by a pipeline
@@ -269,7 +273,7 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 		}
 	}
 	for _, r := range rows {
-		if r.PK == "" {
+		if r.PK == "" || erased[r.PK] {
 			st.Skipped++
 			continue
 		}

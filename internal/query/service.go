@@ -21,6 +21,7 @@ import (
 
 	"github.com/acme/ontology/internal/action"
 	"github.com/acme/ontology/internal/attachment"
+	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/media"
 	"github.com/acme/ontology/internal/objstore"
@@ -158,6 +159,9 @@ type Service struct {
 
 	// Attachments serves two-phase S3 attachment upload presigning and authorization-gated downloads.
 	Attachments *attachment.Manager
+
+	// ReadAudit persists tamper-evident read-access audit records (audit.read_log).
+	ReadAudit audit.ReadAuditStore
 
 	// PageTokens encrypts the positions in page tokens. Replicas must share the key (LoadPageTokens).
 	PageTokens *PageTokens

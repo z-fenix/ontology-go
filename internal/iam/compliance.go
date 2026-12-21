@@ -22,11 +22,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/tenant"
 )
 
-const HeaderJustification = "X-Justification"
+const HeaderJustification = audit.HeaderJustification
 
 // CheckpointPolicy configures mandatory justification rules for sensitive operations.
 type CheckpointPolicy struct {
@@ -95,8 +97,56 @@ type SecretAuditRecord struct {
 	Actor      string    `json:"actor"`
 	Consumer   string    `json:"consumer"`
 	Detail     string    `json:"detail"`
+	PrevHash   string    `json:"prevHash,omitempty"`
+	EntryHash  string    `json:"entryHash,omitempty"`
 	RecordedAt time.Time `json:"recordedAt"`
 }
+
+// AuditRetentionPolicy configures per-tenant audit retention (>= 180 days statutory floor) and read audit mode.
+type AuditRetentionPolicy struct {
+	OrgID           string    `json:"orgId"`
+	RetentionDays   int       `json:"retentionDays"`
+	ArchiveS3Prefix string    `json:"archiveS3Prefix,omitempty"`
+	ReadAuditMode   string    `json:"readAuditMode"` // sensitive | all_sync
+	UpdatedBy       string    `json:"updatedBy,omitempty"`
+	UpdatedAt       time.Time `json:"updatedAt"`
+}
+
+// AuditLedgerStatus reports SHA-256 chain verification status and time bounds for one compliance ledger.
+type AuditLedgerStatus struct {
+	Table         string     `json:"table"`
+	TotalRows     int        `json:"totalRows"`
+	HashedRows    int        `json:"hashedRows"`
+	ChainVerified bool       `json:"chainVerified"`
+	OldestRecord  *time.Time `json:"oldestRecord,omitempty"`
+	NewestRecord  *time.Time `json:"newestRecord,omitempty"`
+	LatestHash    string     `json:"latestHash,omitempty"`
+}
+
+// AuditIntegrityReport summarizes SHA-256 tamper-evidence across all 4 compliance audit ledgers.
+type AuditIntegrityReport struct {
+	OrgID            string              `json:"orgId"`
+	VerifiedAt       time.Time           `json:"verifiedAt"`
+	AllChainsValid   bool                `json:"allChainsValid"`
+	RetentionDays    int                 `json:"retentionDays"`
+	ReadAuditMode    string              `json:"readAuditMode"`
+	MinRetentionDays int                 `json:"minRetentionDays"`
+	Ledgers          []AuditLedgerStatus `json:"ledgers"`
+}
+
+// PurgeResult summarizes an authorized expired-audit purge (or dry-run) respecting the >=180-day floor.
+type PurgeResult struct {
+	OrgID          string           `json:"orgId"`
+	DryRun         bool             `json:"dryRun"`
+	RetentionDays  int              `json:"retentionDays"`
+	Cutoff         time.Time        `json:"cutoff"`
+	DeletedByTable map[string]int64 `json:"deletedByTable"`
+	TotalDeleted   int64            `json:"totalDeleted"`
+	AnchorCreated  bool             `json:"anchorCreated"`
+}
+
+// ErasureReceipt is an immutable tamper-evident record proving physical erasure of an Object or IAM User.
+type ErasureReceipt = audit.ErasureReceipt
 
 // ComplianceBundleManifest is written as manifest.json inside every exported compliance ZIP archive.
 type ComplianceBundleManifest struct {
@@ -138,6 +188,17 @@ type ComplianceStore interface {
 	SweepExpiredJIT(ctx context.Context) (int64, error)
 
 	ListSecretAudits(ctx context.Context, orgID string, from, to *time.Time, limit int) ([]SecretAuditRecord, error)
+
+	// Read-access audit ledger, >=180-day retention policy & authorized expired purge
+	RecordReadAudit(ctx context.Context, evt audit.ReadAuditEvent) (*audit.ReadAuditEvent, error)
+	ListReadAudits(ctx context.Context, f audit.ReadAuditFilter) ([]audit.ReadAuditEvent, error)
+	GetRetentionPolicy(ctx context.Context, orgID string) (*AuditRetentionPolicy, error)
+	UpsertRetentionPolicy(ctx context.Context, pol AuditRetentionPolicy) (*AuditRetentionPolicy, error)
+	PurgeExpiredAudits(ctx context.Context, orgID, actor string, dryRun bool) (*PurgeResult, error)
+
+	// Immutable physical data erasure receipts
+	InsertErasureReceipt(ctx context.Context, rec ErasureReceipt) (*ErasureReceipt, error)
+	ListErasureReceipts(ctx context.Context, orgID string, limit int) ([]ErasureReceipt, error)
 }
 
 var ErrComplianceNotFound = errors.New("compliance resource not found")
@@ -174,6 +235,84 @@ func VerifyCheckpointChain(events []CheckpointEvent) bool {
 		}
 	}
 	return true
+}
+
+// VerifyIAMAuditChain verifies SHA-256 hash-chain integrity across chronological iam.audit_log rows.
+// Pre-migration legacy rows with empty EntryHash are skipped so upgraded databases remain verifiable.
+func VerifyIAMAuditChain(logs []AuditLog) bool {
+	if len(logs) == 0 {
+		return true
+	}
+	byChain := map[string][]AuditLog{}
+	for _, lg := range logs {
+		chainOrg := lg.OrgID
+		if chainOrg == "" {
+			chainOrg = platformOrgID
+		}
+		byChain[chainOrg] = append(byChain[chainOrg], lg)
+	}
+	for _, group := range byChain {
+		sort.Slice(group, func(i, j int) bool {
+			if group[i].CreatedAt.Equal(group[j].CreatedAt) {
+				return group[i].ID < group[j].ID
+			}
+			return group[i].CreatedAt.Before(group[j].CreatedAt)
+		})
+		var lastHashed string
+		for _, lg := range group {
+			if lg.EntryHash == "" {
+				continue
+			}
+			want := audit.ComputeIAMAuditHash(
+				lg.PrevHash, lg.OrgID, lg.ActorID, lg.Action, lg.TargetType, lg.TargetID, lg.Outcome, lg.IPAddr, lg.CreatedAt,
+			)
+			if lg.EntryHash != want {
+				return false
+			}
+			if lastHashed != "" && lg.PrevHash != "" && lg.PrevHash != lastHashed {
+				return false
+			}
+			lastHashed = lg.EntryHash
+		}
+	}
+	return true
+}
+
+// VerifySecretAuditChain verifies SHA-256 hash-chain integrity across chronological oms.secret_audit rows.
+func VerifySecretAuditChain(entries []SecretAuditRecord) bool {
+	if len(entries) == 0 {
+		return true
+	}
+	ordered := make([]SecretAuditRecord, len(entries))
+	copy(ordered, entries)
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].RecordedAt.Equal(ordered[j].RecordedAt) {
+			return ordered[i].ID < ordered[j].ID
+		}
+		return ordered[i].RecordedAt.Before(ordered[j].RecordedAt)
+	})
+	var lastHashed string
+	for _, ev := range ordered {
+		if ev.EntryHash == "" {
+			continue
+		}
+		want := audit.ComputeSecretAuditHash(
+			ev.PrevHash, ev.OrgID, ev.SecretName, ev.Action, ev.Actor, ev.Consumer, ev.Detail, ev.RecordedAt,
+		)
+		if ev.EntryHash != want {
+			return false
+		}
+		if lastHashed != "" && ev.PrevHash != "" && ev.PrevHash != lastHashed {
+			return false
+		}
+		lastHashed = ev.EntryHash
+	}
+	return true
+}
+
+// ComputeErasureReceiptSHA256 computes a deterministic tamper-evident digest over an ErasureReceipt.
+func ComputeErasureReceiptSHA256(r ErasureReceipt) string {
+	return audit.ComputeErasureReceiptSHA256(r)
 }
 
 // StartJITExpirySweeper periodically transitions expired ACTIVE JIT elevations to EXPIRED.
@@ -230,9 +369,15 @@ func (s *Service) EvaluateAndRecordCheckpoint(
 			}
 		}
 	}
-	// Built-in baseline safety for compliance export & JIT elevation even if no custom policy row exists yet.
+	// Built-in baseline safety for compliance export, JIT elevation & physical data erasure even if no custom policy row exists yet.
 	if scopeKind == "COMPLIANCE_EXPORT" || scopeKind == "JIT_ELEVATION" {
 		required = true
+	}
+	if scopeKind == "DATA_ERASURE" {
+		required = true
+		if minLen < 12 {
+			minLen = 12
+		}
 	}
 	trimmed := strings.TrimSpace(justification)
 	if required && len([]rune(trimmed)) < minLen {
@@ -305,6 +450,12 @@ func (s *Service) BuildComplianceExportZIP(
 	if err != nil {
 		secAudits = []SecretAuditRecord{}
 	}
+	readAudits, err := s.Compliance.ListReadAudits(ctx, audit.ReadAuditFilter{
+		OrgID: orgID, From: from, To: to, Limit: 1000,
+	})
+	if err != nil {
+		readAudits = []audit.ReadAuditEvent{}
+	}
 
 	now := time.Now().UTC()
 	watermark := fmt.Sprintf("ONTOLOGY-COMPLIANCE|%s|%s|%s", orgID, res.User.Username, now.Format(time.RFC3339))
@@ -335,6 +486,10 @@ func (s *Service) BuildComplianceExportZIP(
 	for i, v := range secAudits {
 		secAny[i] = v
 	}
+	readAny := make([]any, len(readAudits))
+	for i, v := range readAudits {
+		readAny[i] = v
+	}
 
 	fileData := map[string]struct {
 		bytes []byte
@@ -344,16 +499,22 @@ func (s *Service) BuildComplianceExportZIP(
 		"checkpoint_events.jsonl": {toJSONL(ckAny), len(ckAny)},
 		"jit_elevations.jsonl":    {toJSONL(jitAny), len(jitAny)},
 		"secret_audit.jsonl":      {toJSONL(secAny), len(secAny)},
+		"read_audit_log.jsonl":    {toJSONL(readAny), len(readAny)},
 	}
 
+	allChainsOK := VerifyCheckpointChain(ckEvents) &&
+		VerifyIAMAuditChain(filteredAudit) &&
+		VerifySecretAuditChain(secAudits) &&
+		audit.VerifyReadLogChain(readAudits)
+
 	manifest := &ComplianceBundleManifest{
-		SchemaVersion: "1.0",
+		SchemaVersion: "1.1",
 		OrgID:         orgID,
 		ExportedBy:    res.User.Username,
 		ExportedAt:    now.Format(time.RFC3339),
 		Justification: justification,
 		Watermark:     watermark,
-		ChainVerified: VerifyCheckpointChain(ckEvents),
+		ChainVerified: allChainsOK,
 		Files:         map[string]ComplianceDigest{},
 	}
 	if from != nil {
@@ -363,7 +524,7 @@ func (s *Service) BuildComplianceExportZIP(
 		manifest.WindowTo = to.UTC().Format(time.RFC3339)
 	}
 
-	fileNames := []string{"iam_audit_log.jsonl", "checkpoint_events.jsonl", "jit_elevations.jsonl", "secret_audit.jsonl"}
+	fileNames := []string{"iam_audit_log.jsonl", "checkpoint_events.jsonl", "jit_elevations.jsonl", "secret_audit.jsonl", "read_audit_log.jsonl"}
 	bundleHash := sha256.New()
 	bundleHash.Write([]byte(watermark))
 	for _, fn := range fileNames {
@@ -398,6 +559,309 @@ func (s *Service) BuildComplianceExportZIP(
 		return nil, nil, err
 	}
 	return zipBuf.Bytes(), manifest, nil
+}
+
+// VerifyAllAuditChains checks SHA-256 hash-chain integrity across all 4 Level-3 MLPS compliance ledgers.
+func (s *Service) VerifyAllAuditChains(ctx context.Context, orgID string) (*AuditIntegrityReport, error) {
+	if s.Compliance == nil {
+		return nil, errors.New("compliance store is not configured")
+	}
+	if orgID == "" {
+		orgID = platformOrgID
+	}
+	ctx = tenant.WithOrg(ctx, orgID)
+	pol, err := s.Compliance.GetRetentionPolicy(ctx, orgID)
+	if err != nil {
+		pol = &AuditRetentionPolicy{OrgID: orgID, RetentionDays: audit.MinRetentionDays, ReadAuditMode: audit.ModeFromEnv()}
+	}
+
+	auditOrg := orgID
+	if orgID == platformOrgID {
+		auditOrg = ""
+	}
+	iamLogs, err := s.Store.ListAuditLogs(ctx, auditOrg, 500, "", "")
+	if err != nil {
+		return nil, err
+	}
+	filteredIAM := make([]AuditLog, 0, len(iamLogs))
+	for _, lg := range iamLogs {
+		if lg.OrgID == orgID || (lg.OrgID == "" && orgID == platformOrgID) {
+			filteredIAM = append(filteredIAM, lg)
+		}
+	}
+	secAudits, err := s.Compliance.ListSecretAudits(ctx, orgID, nil, nil, 1000)
+	if err != nil {
+		return nil, err
+	}
+	ckEvents, err := s.Compliance.ListCheckpointEvents(ctx, orgID, nil, nil, 1000)
+	if err != nil {
+		return nil, err
+	}
+	readEvents, err := s.Compliance.ListReadAudits(ctx, audit.ReadAuditFilter{OrgID: orgID, Limit: 1000})
+	if err != nil {
+		return nil, err
+	}
+
+	iamStatus := AuditLedgerStatus{Table: "iam.audit_log", TotalRows: len(filteredIAM), ChainVerified: VerifyIAMAuditChain(filteredIAM)}
+	for _, r := range filteredIAM {
+		t := r.CreatedAt
+		if r.EntryHash != "" {
+			iamStatus.HashedRows++
+		}
+		if iamStatus.OldestRecord == nil || t.Before(*iamStatus.OldestRecord) {
+			cp := t
+			iamStatus.OldestRecord = &cp
+		}
+		if iamStatus.NewestRecord == nil || t.After(*iamStatus.NewestRecord) {
+			cp := t
+			iamStatus.NewestRecord = &cp
+			if r.EntryHash != "" {
+				iamStatus.LatestHash = r.EntryHash
+			}
+		}
+	}
+
+	secStatus := AuditLedgerStatus{Table: "oms.secret_audit", TotalRows: len(secAudits), ChainVerified: VerifySecretAuditChain(secAudits)}
+	for _, r := range secAudits {
+		t := r.RecordedAt
+		if r.EntryHash != "" {
+			secStatus.HashedRows++
+		}
+		if secStatus.OldestRecord == nil || t.Before(*secStatus.OldestRecord) {
+			cp := t
+			secStatus.OldestRecord = &cp
+		}
+		if secStatus.NewestRecord == nil || t.After(*secStatus.NewestRecord) {
+			cp := t
+			secStatus.NewestRecord = &cp
+			if r.EntryHash != "" {
+				secStatus.LatestHash = r.EntryHash
+			}
+		}
+	}
+
+	ckStatus := AuditLedgerStatus{Table: "iam.checkpoint_event", TotalRows: len(ckEvents), ChainVerified: VerifyCheckpointChain(ckEvents)}
+	for _, r := range ckEvents {
+		t := r.RecordedAt
+		if r.EntryHash != "" {
+			ckStatus.HashedRows++
+		}
+		if ckStatus.OldestRecord == nil || t.Before(*ckStatus.OldestRecord) {
+			cp := t
+			ckStatus.OldestRecord = &cp
+		}
+		if ckStatus.NewestRecord == nil || t.After(*ckStatus.NewestRecord) {
+			cp := t
+			ckStatus.NewestRecord = &cp
+			if r.EntryHash != "" {
+				ckStatus.LatestHash = r.EntryHash
+			}
+		}
+	}
+
+	readStatus := AuditLedgerStatus{Table: "audit.read_log", TotalRows: len(readEvents), ChainVerified: audit.VerifyReadLogChain(readEvents)}
+	for _, r := range readEvents {
+		t := r.RecordedAt
+		if r.EntryHash != "" {
+			readStatus.HashedRows++
+		}
+		if readStatus.OldestRecord == nil || t.Before(*readStatus.OldestRecord) {
+			cp := t
+			readStatus.OldestRecord = &cp
+		}
+		if readStatus.NewestRecord == nil || t.After(*readStatus.NewestRecord) {
+			cp := t
+			readStatus.NewestRecord = &cp
+			if r.EntryHash != "" {
+				readStatus.LatestHash = r.EntryHash
+			}
+		}
+	}
+
+	ledgers := []AuditLedgerStatus{iamStatus, secStatus, ckStatus, readStatus}
+	allValid := true
+	for _, l := range ledgers {
+		if !l.ChainVerified {
+			allValid = false
+		}
+	}
+	return &AuditIntegrityReport{
+		OrgID:            orgID,
+		VerifiedAt:       time.Now().UTC(),
+		AllChainsValid:   allValid,
+		RetentionDays:    pol.RetentionDays,
+		ReadAuditMode:    pol.ReadAuditMode,
+		MinRetentionDays: audit.MinRetentionDays,
+		Ledgers:          ledgers,
+	}, nil
+}
+
+// EraseUser irreversibly scrubs PII, credentials, MFA secrets, sessions, PATs, external links,
+// and active privilege assignments for targetUserID while keeping audit actor references intact.
+func (s *Service) EraseUser(
+	ctx context.Context,
+	actor *ResolvedIdentity,
+	targetUserID, justification, ip, ua string,
+) (*ErasureReceipt, int, string, error) {
+	if s.Compliance == nil {
+		return nil, http.StatusServiceUnavailable, "COMPLIANCE_UNAVAILABLE", errors.New("compliance store is not configured")
+	}
+	target, err := s.Store.GetUser(ctx, targetUserID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, http.StatusNotFound, "USER_NOT_FOUND", fmt.Errorf("user %q not found", targetUserID)
+		}
+		return nil, http.StatusInternalServerError, "USER_LOOKUP_FAILED", err
+	}
+	if target.ID == actor.User.ID {
+		return nil, http.StatusBadRequest, "SELF_ERASURE_FORBIDDEN", errors.New("administrators cannot erase their own account")
+	}
+	if target.Status == UserStatusErased {
+		return nil, http.StatusConflict, "USER_ALREADY_ERASED", fmt.Errorf("user %q is already erased", target.ID)
+	}
+
+	// Enforce mandatory DATA_ERASURE Checkpoint justification gate (HTTP 428).
+	if _, st, code, err := s.EvaluateAndRecordCheckpoint(
+		ctx, actor, "DATA_ERASURE", "IAMUser", target.ID, "erase_user", justification,
+		map[string]any{"targetUsername": target.Username, "targetOrg": target.OrgID},
+	); err != nil {
+		return nil, st, code, err
+	}
+
+	// Protect against erasing the last active administrator in the target organization.
+	isAdminIdentity := func(r *ResolvedIdentity) bool {
+		if r == nil {
+			return false
+		}
+		for _, role := range r.Roles {
+			if role == "sys_admin" || role == "org_admin" || role == "platform_admin" {
+				return true
+			}
+		}
+		return false
+	}
+	targetRes, _ := s.ResolveIdentity(ctx, target.ID)
+	if isAdminIdentity(targetRes) {
+		orgUsers, uerr := s.Store.ListUsers(ctx, target.OrgID)
+		if uerr != nil {
+			return nil, http.StatusInternalServerError, "USER_LIST_FAILED", uerr
+		}
+		otherActiveAdmins := 0
+		for _, cand := range orgUsers {
+			if cand.ID == target.ID || cand.Status != UserStatusActive {
+				continue
+			}
+			if cr, rerr := s.ResolveIdentity(ctx, cand.ID); rerr == nil && isAdminIdentity(cr) {
+				otherActiveAdmins++
+			}
+		}
+		if otherActiveAdmins == 0 {
+			return nil, http.StatusConflict, "LAST_ADMIN_ERASURE_FORBIDDEN",
+				errors.New("cannot erase the last active administrator in the organization")
+		}
+	}
+
+	// Revoke active sessions, PATs, JIT elevations, external identities, groups, roles, and markings.
+	activeSessions, _ := s.Store.ListSessions(ctx, target.ID, true)
+	_ = s.Store.RevokeAllUserSessions(ctx, target.ID)
+
+	pats, _ := s.Store.ListPATs(ctx, target.ID)
+	revokedPATs := 0
+	for _, p := range pats {
+		if p.RevokedAt == nil {
+			if err := s.Store.RevokePAT(ctx, p.ID); err == nil {
+				revokedPATs++
+			}
+		}
+	}
+
+	orgCtx := tenant.WithOrg(ctx, target.OrgID)
+	jits, _ := s.Compliance.ListJITElevations(orgCtx, target.OrgID, target.ID, "", nil, nil, 200)
+	revokedJITs := 0
+	for _, j := range jits {
+		if j.Status == "PENDING" || j.Status == "ACTIVE" {
+			if _, err := s.Compliance.RevokeJITElevation(orgCtx, target.OrgID, j.ID, actor.User.Username, "user physically erased"); err == nil {
+				revokedJITs++
+			}
+		}
+	}
+
+	extIDs, _ := s.Store.ListUserIdentities(ctx, "", target.ID)
+	unlinkedIdentities := 0
+	for _, ei := range extIDs {
+		if err := s.Store.DeleteUserIdentity(ctx, ei.ProviderID, ei.ExternalSubject); err == nil {
+			unlinkedIdentities++
+		}
+	}
+
+	removedRoles := 0
+	if roles, err := s.Store.ListRoles(ctx, target.OrgID); err == nil {
+		for _, role := range roles {
+			if err := s.Store.RemoveRoleAssignment(ctx, role.ID, "user", target.ID); err == nil {
+				removedRoles++
+			}
+		}
+	}
+	removedMarkings := 0
+	if markings, err := s.Store.ListMarkings(ctx, target.OrgID); err == nil {
+		for _, mk := range markings {
+			if err := s.Store.RemoveMarkingAssignment(ctx, mk.ID, "user", target.ID); err == nil {
+				removedMarkings++
+			}
+		}
+	}
+	_ = s.Store.SetUserGroups(ctx, target.ID, []string{})
+
+	// Irreversibly scrub PII & credentials while preserving the ID & username reference for immutable audit ledgers.
+	target.Email = ""
+	target.Phone = ""
+	target.DisplayName = "Erased User"
+	target.AvatarURL = ""
+	target.PrimaryGroupID = ""
+	target.Clearance = ClearancePublic
+	target.PasswordHash = ""
+	target.MFAEnabled = false
+	target.MFASecretEnc = nil
+	target.MFARecoveryHashes = []string{}
+	target.FailedLoginCount = 0
+	target.LockedUntil = nil
+	target.Status = UserStatusErased
+	target.Attributes = map[string]any{"erased": true, "erasedAt": time.Now().UTC().Format(time.RFC3339)}
+	if err := s.Store.UpsertUser(ctx, target); err != nil {
+		return nil, http.StatusInternalServerError, "USER_SCRUB_FAILED", err
+	}
+	_, _ = s.SyncAllToOpenFGA(ctx)
+	s.notifyIAM(ctx, "user_erased:"+target.Username)
+
+	summary := map[string]any{
+		"username":           target.Username,
+		"revokedSessions":    len(activeSessions),
+		"revokedPats":        revokedPATs,
+		"revokedJits":        revokedJITs,
+		"unlinkedIdentities": unlinkedIdentities,
+		"removedRoles":       removedRoles,
+		"removedMarkings":    removedMarkings,
+		"scrubbedFields":     []string{"email", "phone", "displayName", "avatarUrl", "passwordHash", "mfaSecret", "mfaRecoveryHashes", "attributes"},
+	}
+	receipt, err := s.Compliance.InsertErasureReceipt(orgCtx, ErasureReceipt{
+		OrgID:          target.OrgID,
+		TargetKind:     "USER",
+		TargetID:       target.ID,
+		Actor:          actor.User.Username,
+		Justification:  strings.TrimSpace(justification),
+		SuppressResync: false,
+		Summary:        summary,
+		RecordedAt:     time.Now().UTC(),
+	})
+	if err != nil {
+		return nil, http.StatusInternalServerError, "RECEIPT_RECORD_FAILED", err
+	}
+	s.audit(ctx, target.OrgID, actor.User.Username, "user.erased", "user", target.ID, "SUCCESS", ip, ua, map[string]any{
+		"receiptId":     receipt.ID,
+		"receiptSha256": receipt.ReceiptSHA256,
+		"username":      target.Username,
+	})
+	return receipt, http.StatusOK, "", nil
 }
 
 // ============================================================================
@@ -733,6 +1197,199 @@ func (h *Handler) handleExportComplianceBundle(w http.ResponseWriter, r *http.Re
 	_, _ = w.Write(zipBytes)
 }
 
+func (h *Handler) handleListReadAudits(w http.ResponseWriter, r *http.Request) {
+	if h.Svc.Compliance == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"events": []audit.ReadAuditEvent{}, "chainVerified": true})
+		return
+	}
+	cc := callerFrom(r.Context())
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	filter := audit.ReadAuditFilter{
+		OrgID:      cc.Identity.User.OrgID,
+		Ontology:   strings.TrimSpace(q.Get("ontology")),
+		Actor:      strings.TrimSpace(q.Get("actor")),
+		ObjectType: strings.TrimSpace(q.Get("objectType")),
+		ObjectPK:   strings.TrimSpace(q.Get("objectPk")),
+		Operation:  strings.TrimSpace(q.Get("operation")),
+		Outcome:    strings.TrimSpace(q.Get("outcome")),
+		From:       parseOptionalRFC3339(q.Get("from")),
+		To:         parseOptionalRFC3339(q.Get("to")),
+		Limit:      limit,
+	}
+	ctx := tenant.WithOrg(r.Context(), filter.OrgID)
+	events, err := h.Svc.Compliance.ListReadAudits(ctx, filter)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "READ_AUDIT_LIST_FAILED", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"events":        events,
+		"chainVerified": audit.VerifyReadLogChain(events),
+	})
+}
+
+func (h *Handler) handleVerifyAuditIntegrity(w http.ResponseWriter, r *http.Request) {
+	if h.Svc.Compliance == nil {
+		writeErr(w, http.StatusServiceUnavailable, "COMPLIANCE_UNAVAILABLE", "compliance store unavailable")
+		return
+	}
+	cc := callerFrom(r.Context())
+	report, err := h.Svc.VerifyAllAuditChains(r.Context(), cc.Identity.User.OrgID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "INTEGRITY_CHECK_FAILED", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
+func (h *Handler) handleGetRetentionPolicy(w http.ResponseWriter, r *http.Request) {
+	if h.Svc.Compliance == nil {
+		writeErr(w, http.StatusServiceUnavailable, "COMPLIANCE_UNAVAILABLE", "compliance store unavailable")
+		return
+	}
+	cc := callerFrom(r.Context())
+	ctx := tenant.WithOrg(r.Context(), cc.Identity.User.OrgID)
+	pol, err := h.Svc.Compliance.GetRetentionPolicy(ctx, cc.Identity.User.OrgID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "RETENTION_GET_FAILED", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, pol)
+}
+
+func (h *Handler) handleUpsertRetentionPolicy(w http.ResponseWriter, r *http.Request) {
+	if h.Svc.Compliance == nil {
+		writeErr(w, http.StatusServiceUnavailable, "COMPLIANCE_UNAVAILABLE", "compliance store unavailable")
+		return
+	}
+	cc := callerFrom(r.Context())
+	var in AuditRetentionPolicy
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	if in.RetentionDays < audit.MinRetentionDays {
+		writeErr(w, http.StatusBadRequest, "INVALID_RETENTION_DAYS",
+			fmt.Sprintf("retentionDays must be >= %d days (6-month statutory compliance floor)", audit.MinRetentionDays))
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(in.ReadAuditMode))
+	if mode == "" {
+		mode = audit.ModeSensitive
+	}
+	if mode != audit.ModeSensitive && mode != audit.ModeAllSync {
+		writeErr(w, http.StatusBadRequest, "INVALID_READ_AUDIT_MODE", "readAuditMode must be 'sensitive' or 'all_sync'")
+		return
+	}
+	in.OrgID = cc.Identity.User.OrgID
+	in.ReadAuditMode = mode
+	in.UpdatedBy = cc.Identity.User.Username
+	ctx := tenant.WithOrg(r.Context(), in.OrgID)
+	saved, err := h.Svc.Compliance.UpsertRetentionPolicy(ctx, in)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "RETENTION_SAVE_FAILED", err.Error())
+		return
+	}
+	h.Svc.audit(ctx, in.OrgID, cc.Identity.User.Username, "compliance.retention_updated", "audit_retention_policy", in.OrgID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{
+		"retentionDays": saved.RetentionDays,
+		"readAuditMode": saved.ReadAuditMode,
+	})
+	writeJSON(w, http.StatusOK, saved)
+}
+
+func (h *Handler) handlePurgeExpiredAudits(w http.ResponseWriter, r *http.Request) {
+	if h.Svc.Compliance == nil {
+		writeErr(w, http.StatusServiceUnavailable, "COMPLIANCE_UNAVAILABLE", "compliance store unavailable")
+		return
+	}
+	cc := callerFrom(r.Context())
+	var in struct {
+		DryRun        bool   `json:"dryRun"`
+		Justification string `json:"justification"`
+	}
+	if r.ContentLength > 0 {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in)
+	}
+	if !in.DryRun {
+		just := strings.TrimSpace(in.Justification)
+		if just == "" {
+			just = strings.TrimSpace(r.Header.Get(HeaderJustification))
+		}
+		if _, st, code, err := h.Svc.EvaluateAndRecordCheckpoint(
+			r.Context(), cc.Identity, "DATA_ERASURE", "AuditLedger", cc.Identity.User.OrgID, "purge_expired_audits", just,
+			map[string]any{"dryRun": false},
+		); err != nil {
+			writeErr(w, st, code, err.Error())
+			return
+		}
+	}
+	ctx := tenant.WithOrg(r.Context(), cc.Identity.User.OrgID)
+	res, err := h.Svc.Compliance.PurgeExpiredAudits(ctx, cc.Identity.User.OrgID, cc.Identity.User.Username, in.DryRun)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "AUDIT_PURGE_FAILED", err.Error())
+		return
+	}
+	if !in.DryRun && res.TotalDeleted > 0 {
+		h.Svc.audit(ctx, cc.Identity.User.OrgID, cc.Identity.User.Username, "audit.purge_anchor", "audit_ledger", cc.Identity.User.OrgID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{
+			"cutoff":         res.Cutoff.Format(time.RFC3339),
+			"retentionDays":  res.RetentionDays,
+			"deletedByTable": res.DeletedByTable,
+			"totalDeleted":   res.TotalDeleted,
+		})
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handleListErasureReceipts(w http.ResponseWriter, r *http.Request) {
+	if h.Svc.Compliance == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"receipts": []ErasureReceipt{}})
+		return
+	}
+	cc := callerFrom(r.Context())
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	ctx := tenant.WithOrg(r.Context(), cc.Identity.User.OrgID)
+	receipts, err := h.Svc.Compliance.ListErasureReceipts(ctx, cc.Identity.User.OrgID, limit)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "ERASURE_RECEIPTS_FAILED", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"receipts": receipts})
+}
+
+func (h *Handler) handleEraseUser(w http.ResponseWriter, r *http.Request) {
+	if h.Svc.Compliance == nil {
+		writeErr(w, http.StatusServiceUnavailable, "COMPLIANCE_UNAVAILABLE", "compliance store unavailable")
+		return
+	}
+	cc := callerFrom(r.Context())
+	targetUserID := strings.TrimSpace(chi.URLParam(r, "userId"))
+	target, err := h.Svc.Store.GetUser(r.Context(), targetUserID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "USER_NOT_FOUND", err.Error())
+		return
+	}
+	if !requireOrg(w, cc, target.OrgID) {
+		return
+	}
+	var in struct {
+		Justification string `json:"justification"`
+	}
+	if r.ContentLength > 0 {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in)
+	}
+	just := strings.TrimSpace(in.Justification)
+	if just == "" {
+		just = strings.TrimSpace(r.Header.Get(HeaderJustification))
+	}
+	receipt, st, code, err := h.Svc.EraseUser(r.Context(), cc.Identity, targetUserID, just, clientIP(r), r.UserAgent())
+	if err != nil {
+		writeErr(w, st, code, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, receipt)
+}
+
 func parseOptionalRFC3339(raw string) *time.Time {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -864,14 +1521,22 @@ func (s *PGComplianceStore) AppendCheckpointEvent(ctx context.Context, evt Check
 	var out CheckpointEvent
 	var outMeta []byte
 	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "iam_checkpoint_event:"+evt.OrgID); err != nil {
+			return err
+		}
 		var prevHash string
+		var prevTime time.Time
 		err := tx.QueryRow(ctx, `
-SELECT entry_hash FROM iam.checkpoint_event
+SELECT entry_hash, recorded_at FROM iam.checkpoint_event
 WHERE org_id = $1
 ORDER BY recorded_at DESC, id DESC
-LIMIT 1`, evt.OrgID).Scan(&prevHash)
+LIMIT 1`, evt.OrgID).Scan(&prevHash, &prevTime)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		prevTime = prevTime.UTC().Truncate(time.Microsecond)
+		if !prevTime.IsZero() && !evt.RecordedAt.After(prevTime) {
+			evt.RecordedAt = prevTime.Add(time.Microsecond)
 		}
 		evt.PrevHash = prevHash
 		evt.EntryHash = ComputeCheckpointHash(evt)
@@ -1158,12 +1823,12 @@ func (s *PGComplianceStore) ListSecretAudits(ctx context.Context, orgID string, 
 	out := []SecretAuditRecord{}
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-SELECT id, org_id, secret_name, action, actor, consumer, detail, recorded_at
+SELECT id, org_id, secret_name, action, actor, consumer, detail, prev_hash, entry_hash, recorded_at
 FROM oms.secret_audit
 WHERE org_id = $1
   AND ($2::timestamptz IS NULL OR recorded_at >= $2)
   AND ($3::timestamptz IS NULL OR recorded_at <= $3)
-ORDER BY recorded_at DESC
+ORDER BY recorded_at DESC, id DESC
 LIMIT $4`, orgID, from, to, limit)
 		if err != nil {
 			return err
@@ -1171,8 +1836,260 @@ LIMIT $4`, orgID, from, to, limit)
 		defer rows.Close()
 		for rows.Next() {
 			var r SecretAuditRecord
-			if err := rows.Scan(&r.ID, &r.OrgID, &r.SecretName, &r.Action, &r.Actor, &r.Consumer, &r.Detail, &r.RecordedAt); err != nil {
+			if err := rows.Scan(&r.ID, &r.OrgID, &r.SecretName, &r.Action, &r.Actor, &r.Consumer, &r.Detail, &r.PrevHash, &r.EntryHash, &r.RecordedAt); err != nil {
 				return err
+			}
+			out = append(out, r)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+func (s *PGComplianceStore) RecordReadAudit(ctx context.Context, evt audit.ReadAuditEvent) (*audit.ReadAuditEvent, error) {
+	return audit.NewPGReadAuditStore(s.Pool).RecordRead(ctx, evt)
+}
+
+func (s *PGComplianceStore) ListReadAudits(ctx context.Context, f audit.ReadAuditFilter) ([]audit.ReadAuditEvent, error) {
+	return audit.NewPGReadAuditStore(s.Pool).ListReads(ctx, f)
+}
+
+func (s *PGComplianceStore) GetRetentionPolicy(ctx context.Context, orgID string) (*AuditRetentionPolicy, error) {
+	if orgID == "" {
+		orgID = platformOrgID
+	}
+	ctx = tenant.WithOrg(ctx, orgID)
+	var pol AuditRetentionPolicy
+	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+SELECT org_id, retention_days, archive_s3_prefix, read_audit_mode, updated_by, updated_at
+FROM iam.audit_retention_policy
+WHERE org_id = $1`, orgID).Scan(
+			&pol.OrgID, &pol.RetentionDays, &pol.ArchiveS3Prefix, &pol.ReadAuditMode, &pol.UpdatedBy, &pol.UpdatedAt,
+		)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &AuditRetentionPolicy{
+			OrgID:         orgID,
+			RetentionDays: audit.MinRetentionDays,
+			ReadAuditMode: audit.ModeFromEnv(),
+			UpdatedBy:     "system",
+		}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &pol, nil
+}
+
+func (s *PGComplianceStore) UpsertRetentionPolicy(ctx context.Context, pol AuditRetentionPolicy) (*AuditRetentionPolicy, error) {
+	if pol.OrgID == "" {
+		pol.OrgID = platformOrgID
+	}
+	if pol.RetentionDays < audit.MinRetentionDays {
+		return nil, fmt.Errorf("retention_days must be >= %d", audit.MinRetentionDays)
+	}
+	if pol.ReadAuditMode == "" {
+		pol.ReadAuditMode = audit.ModeSensitive
+	}
+	ctx = tenant.WithOrg(ctx, pol.OrgID)
+	var out AuditRetentionPolicy
+	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+INSERT INTO iam.audit_retention_policy (org_id, retention_days, archive_s3_prefix, read_audit_mode, updated_by, updated_at)
+VALUES ($1, $2, $3, $4, $5, now())
+ON CONFLICT (org_id) DO UPDATE SET
+  retention_days = EXCLUDED.retention_days,
+  archive_s3_prefix = EXCLUDED.archive_s3_prefix,
+  read_audit_mode = EXCLUDED.read_audit_mode,
+  updated_by = EXCLUDED.updated_by,
+  updated_at = now()
+RETURNING org_id, retention_days, archive_s3_prefix, read_audit_mode, updated_by, updated_at`,
+			pol.OrgID, pol.RetentionDays, strings.TrimSpace(pol.ArchiveS3Prefix), pol.ReadAuditMode, pol.UpdatedBy,
+		).Scan(&out.OrgID, &out.RetentionDays, &out.ArchiveS3Prefix, &out.ReadAuditMode, &out.UpdatedBy, &out.UpdatedAt)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (s *PGComplianceStore) PurgeExpiredAudits(ctx context.Context, orgID, actor string, dryRun bool) (*PurgeResult, error) {
+	if orgID == "" {
+		orgID = platformOrgID
+	}
+	pol, err := s.GetRetentionPolicy(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	days := pol.RetentionDays
+	if days < audit.MinRetentionDays {
+		days = audit.MinRetentionDays
+	}
+	cutoff := time.Now().UTC().AddDate(0, 0, -days)
+	res := &PurgeResult{
+		OrgID:          orgID,
+		DryRun:         dryRun,
+		RetentionDays:  days,
+		Cutoff:         cutoff,
+		DeletedByTable: map[string]int64{},
+	}
+	ctx = tenant.WithOrg(ctx, orgID)
+	err = tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		if dryRun {
+			var n int64
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM iam.audit_log WHERE (org_id = $1 OR ($1 = 'default' AND org_id = '')) AND created_at < $2`, orgID, cutoff).Scan(&n); err != nil {
+				return err
+			}
+			res.DeletedByTable["iam.audit_log"] = n
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM oms.secret_audit WHERE org_id = $1 AND recorded_at < $2`, orgID, cutoff).Scan(&n); err != nil {
+				return err
+			}
+			res.DeletedByTable["oms.secret_audit"] = n
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM iam.checkpoint_event WHERE org_id = $1 AND recorded_at < $2`, orgID, cutoff).Scan(&n); err != nil {
+				return err
+			}
+			res.DeletedByTable["iam.checkpoint_event"] = n
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM audit.read_log WHERE org_id = $1 AND recorded_at < $2`, orgID, cutoff).Scan(&n); err != nil {
+				return err
+			}
+			res.DeletedByTable["audit.read_log"] = n
+			for _, c := range res.DeletedByTable {
+				res.TotalDeleted += c
+			}
+			return nil
+		}
+
+		if _, err := tx.Exec(ctx, `SET LOCAL app.audit_purge_authorized = 'true'`); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `DELETE FROM iam.audit_log WHERE (org_id = $1 OR ($1 = 'default' AND org_id = '')) AND created_at < $2`, orgID, cutoff)
+		if err != nil {
+			return err
+		}
+		res.DeletedByTable["iam.audit_log"] = tag.RowsAffected()
+
+		tag, err = tx.Exec(ctx, `DELETE FROM oms.secret_audit WHERE org_id = $1 AND recorded_at < $2`, orgID, cutoff)
+		if err != nil {
+			return err
+		}
+		res.DeletedByTable["oms.secret_audit"] = tag.RowsAffected()
+
+		tag, err = tx.Exec(ctx, `DELETE FROM iam.checkpoint_event WHERE org_id = $1 AND recorded_at < $2`, orgID, cutoff)
+		if err != nil {
+			return err
+		}
+		res.DeletedByTable["iam.checkpoint_event"] = tag.RowsAffected()
+
+		tag, err = tx.Exec(ctx, `DELETE FROM audit.read_log WHERE org_id = $1 AND recorded_at < $2`, orgID, cutoff)
+		if err != nil {
+			return err
+		}
+		res.DeletedByTable["audit.read_log"] = tag.RowsAffected()
+
+		for _, c := range res.DeletedByTable {
+			res.TotalDeleted += c
+		}
+		if res.DeletedByTable["oms.secret_audit"] > 0 {
+			if err := secrets.InsertSecretAudit(ctx, tx, orgID, "_retention_purge", "PURGE_ANCHOR", actor, "compliance-purge",
+				fmt.Sprintf("purged=%d cutoff=%s", res.DeletedByTable["oms.secret_audit"], cutoff.Format(time.RFC3339))); err != nil {
+				return err
+			}
+			res.AnchorCreated = true
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !dryRun && res.DeletedByTable["audit.read_log"] > 0 {
+		_, _ = s.RecordReadAudit(ctx, audit.ReadAuditEvent{
+			OrgID:     orgID,
+			Channel:   "rest",
+			Operation: "PURGE_ANCHOR",
+			Actor:     actor,
+			Outcome:   "ALLOWED",
+			Metadata: map[string]any{
+				"purged":        res.DeletedByTable["audit.read_log"],
+				"cutoff":        cutoff.Format(time.RFC3339),
+				"retentionDays": days,
+			},
+		})
+		res.AnchorCreated = true
+	}
+	return res, nil
+}
+
+func (s *PGComplianceStore) InsertErasureReceipt(ctx context.Context, rec ErasureReceipt) (*ErasureReceipt, error) {
+	if rec.OrgID == "" {
+		rec.OrgID = platformOrgID
+	}
+	ctx = tenant.WithOrg(ctx, rec.OrgID)
+	if rec.ID == "" {
+		rec.ID = "ers_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	}
+	if rec.RecordedAt.IsZero() {
+		rec.RecordedAt = time.Now().UTC()
+	}
+	rec.RecordedAt = rec.RecordedAt.UTC().Truncate(time.Microsecond)
+	if rec.Summary == nil {
+		rec.Summary = map[string]any{}
+	}
+	if rec.ReceiptSHA256 == "" {
+		rec.ReceiptSHA256 = ComputeErasureReceiptSHA256(rec)
+	}
+	sumJSON, _ := json.Marshal(rec.Summary)
+	var out ErasureReceipt
+	var outSum []byte
+	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+INSERT INTO iam.erasure_receipt
+  (id, org_id, target_kind, ontology, object_type, target_id, actor, justification, suppress_resync, summary, receipt_sha256, recorded_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12)
+RETURNING id, org_id, target_kind, ontology, object_type, target_id, actor, justification, suppress_resync, summary, receipt_sha256, recorded_at`,
+			rec.ID, rec.OrgID, rec.TargetKind, rec.Ontology, rec.ObjectType, rec.TargetID,
+			rec.Actor, rec.Justification, rec.SuppressResync, string(sumJSON), rec.ReceiptSHA256, rec.RecordedAt,
+		).Scan(&out.ID, &out.OrgID, &out.TargetKind, &out.Ontology, &out.ObjectType, &out.TargetID,
+			&out.Actor, &out.Justification, &out.SuppressResync, &outSum, &out.ReceiptSHA256, &out.RecordedAt)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(outSum) > 0 {
+		_ = json.Unmarshal(outSum, &out.Summary)
+	}
+	return &out, nil
+}
+
+func (s *PGComplianceStore) ListErasureReceipts(ctx context.Context, orgID string, limit int) ([]ErasureReceipt, error) {
+	if orgID == "" {
+		orgID = platformOrgID
+	}
+	ctx = tenant.WithOrg(ctx, orgID)
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	out := []ErasureReceipt{}
+	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+SELECT id, org_id, target_kind, ontology, object_type, target_id, actor, justification, suppress_resync, summary, receipt_sha256, recorded_at
+FROM iam.erasure_receipt
+WHERE org_id = $1
+ORDER BY recorded_at DESC, id DESC
+LIMIT $2`, orgID, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r ErasureReceipt
+			var sumRaw []byte
+			if err := rows.Scan(&r.ID, &r.OrgID, &r.TargetKind, &r.Ontology, &r.ObjectType, &r.TargetID,
+				&r.Actor, &r.Justification, &r.SuppressResync, &sumRaw, &r.ReceiptSHA256, &r.RecordedAt); err != nil {
+				return err
+			}
+			if len(sumRaw) > 0 {
+				_ = json.Unmarshal(sumRaw, &r.Summary)
 			}
 			out = append(out, r)
 		}
@@ -1196,10 +2113,13 @@ func populateRemaining(j *JITElevation) {
 // ============================================================================
 
 type MemoryComplianceStore struct {
-	mu       sync.Mutex
-	policies map[string]CheckpointPolicy
-	events   []CheckpointEvent
-	jits     map[string]JITElevation
+	mu         sync.Mutex
+	policies   map[string]CheckpointPolicy
+	events     []CheckpointEvent
+	jits       map[string]JITElevation
+	readAudits *audit.MemoryReadAuditStore
+	retention  map[string]AuditRetentionPolicy
+	receipts   []ErasureReceipt
 }
 
 func NewMemoryComplianceStore() *MemoryComplianceStore {
@@ -1210,8 +2130,17 @@ func NewMemoryComplianceStore() *MemoryComplianceStore {
 				DisplayName: "Export Justification", ScopeKind: "COMPLIANCE_EXPORT", TargetPattern: "*",
 				RequireJustification: true, MinLength: 6, Enabled: true,
 			},
+			"ckp_default_data_erasure": {
+				ID: "ckp_default_data_erasure", OrgID: "default", APIName: "data_erasure_gate",
+				DisplayName: "Data Erasure Justification", ScopeKind: "DATA_ERASURE", TargetPattern: "*",
+				RequireJustification: true, MinLength: 12, Enabled: true,
+			},
 		},
-		jits: map[string]JITElevation{},
+		jits:       map[string]JITElevation{},
+		readAudits: audit.NewMemoryReadAuditStore(),
+		retention: map[string]AuditRetentionPolicy{
+			"default": {OrgID: "default", RetentionDays: audit.MinRetentionDays, ReadAuditMode: audit.ModeSensitive, UpdatedBy: "system"},
+		},
 	}
 }
 
@@ -1261,11 +2190,16 @@ func (m *MemoryComplianceStore) AppendCheckpointEvent(_ context.Context, evt Che
 		evt.RecordedAt = time.Now().UTC()
 	}
 	evt.RecordedAt = evt.RecordedAt.UTC().Truncate(time.Microsecond)
+	var prevTime time.Time
 	for i := len(m.events) - 1; i >= 0; i-- {
 		if m.events[i].OrgID == evt.OrgID {
 			evt.PrevHash = m.events[i].EntryHash
+			prevTime = m.events[i].RecordedAt
 			break
 		}
+	}
+	if !prevTime.IsZero() && !evt.RecordedAt.After(prevTime) {
+		evt.RecordedAt = prevTime.Add(time.Microsecond)
 	}
 	evt.EntryHash = ComputeCheckpointHash(evt)
 	m.events = append(m.events, evt)
@@ -1414,4 +2348,133 @@ func (m *MemoryComplianceStore) SweepExpiredJIT(_ context.Context) (int64, error
 
 func (m *MemoryComplianceStore) ListSecretAudits(_ context.Context, _ string, _, _ *time.Time, _ int) ([]SecretAuditRecord, error) {
 	return []SecretAuditRecord{}, nil
+}
+
+func (m *MemoryComplianceStore) RecordReadAudit(ctx context.Context, evt audit.ReadAuditEvent) (*audit.ReadAuditEvent, error) {
+	return m.readAudits.RecordRead(ctx, evt)
+}
+
+func (m *MemoryComplianceStore) ListReadAudits(ctx context.Context, f audit.ReadAuditFilter) ([]audit.ReadAuditEvent, error) {
+	return m.readAudits.ListReads(ctx, f)
+}
+
+func (m *MemoryComplianceStore) GetRetentionPolicy(_ context.Context, orgID string) (*AuditRetentionPolicy, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if orgID == "" {
+		orgID = platformOrgID
+	}
+	if p, ok := m.retention[orgID]; ok {
+		cp := p
+		return &cp, nil
+	}
+	return &AuditRetentionPolicy{
+		OrgID:         orgID,
+		RetentionDays: audit.MinRetentionDays,
+		ReadAuditMode: audit.ModeSensitive,
+		UpdatedBy:     "system",
+	}, nil
+}
+
+func (m *MemoryComplianceStore) UpsertRetentionPolicy(_ context.Context, pol AuditRetentionPolicy) (*AuditRetentionPolicy, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if pol.OrgID == "" {
+		pol.OrgID = platformOrgID
+	}
+	if pol.RetentionDays < audit.MinRetentionDays {
+		return nil, fmt.Errorf("retention_days must be >= %d", audit.MinRetentionDays)
+	}
+	if pol.ReadAuditMode == "" {
+		pol.ReadAuditMode = audit.ModeSensitive
+	}
+	pol.UpdatedAt = time.Now().UTC()
+	m.retention[pol.OrgID] = pol
+	cp := pol
+	return &cp, nil
+}
+
+func (m *MemoryComplianceStore) PurgeExpiredAudits(_ context.Context, orgID, _ string, dryRun bool) (*PurgeResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if orgID == "" {
+		orgID = platformOrgID
+	}
+	days := audit.MinRetentionDays
+	if p, ok := m.retention[orgID]; ok && p.RetentionDays >= audit.MinRetentionDays {
+		days = p.RetentionDays
+	}
+	cutoff := time.Now().UTC().AddDate(0, 0, -days)
+	var ckDel int64
+	kept := make([]CheckpointEvent, 0, len(m.events))
+	for _, ev := range m.events {
+		if ev.OrgID == orgID && ev.RecordedAt.Before(cutoff) {
+			ckDel++
+			if !dryRun {
+				continue
+			}
+		}
+		kept = append(kept, ev)
+	}
+	if !dryRun {
+		m.events = kept
+	}
+	return &PurgeResult{
+		OrgID:         orgID,
+		DryRun:        dryRun,
+		RetentionDays: days,
+		Cutoff:        cutoff,
+		DeletedByTable: map[string]int64{
+			"iam.audit_log":        0,
+			"oms.secret_audit":     0,
+			"iam.checkpoint_event": ckDel,
+			"audit.read_log":       0,
+		},
+		TotalDeleted: ckDel,
+	}, nil
+}
+
+func (m *MemoryComplianceStore) InsertErasureReceipt(_ context.Context, rec ErasureReceipt) (*ErasureReceipt, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rec.OrgID == "" {
+		rec.OrgID = platformOrgID
+	}
+	if rec.ID == "" {
+		rec.ID = "ers_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	}
+	if rec.RecordedAt.IsZero() {
+		rec.RecordedAt = time.Now().UTC()
+	}
+	rec.RecordedAt = rec.RecordedAt.UTC().Truncate(time.Microsecond)
+	if rec.Summary == nil {
+		rec.Summary = map[string]any{}
+	}
+	if rec.ReceiptSHA256 == "" {
+		rec.ReceiptSHA256 = ComputeErasureReceiptSHA256(rec)
+	}
+	m.receipts = append(m.receipts, rec)
+	cp := rec
+	return &cp, nil
+}
+
+func (m *MemoryComplianceStore) ListErasureReceipts(_ context.Context, orgID string, limit int) ([]ErasureReceipt, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if orgID == "" {
+		orgID = platformOrgID
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	out := []ErasureReceipt{}
+	for i := len(m.receipts) - 1; i >= 0; i-- {
+		if m.receipts[i].OrgID == orgID {
+			out = append(out, m.receipts[i])
+			if len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
 }

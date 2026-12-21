@@ -23,7 +23,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
 )
@@ -31,6 +33,8 @@ import (
 const (
 	// EnvMasterKey is the 32-byte KEK (64 hex chars or standard/raw base64) encrypting oms.tenant_secret rows.
 	EnvMasterKey = "ONTO_SECRETS_MASTER_KEY"
+	// EnvMasterKeyPrevious holds comma-separated retired 32-byte KEKs kept for zero-downtime decryption during rotation.
+	EnvMasterKeyPrevious = "ONTO_SECRETS_MASTER_KEY_PREVIOUS"
 
 	ScopeGlobal    = "GLOBAL"
 	ScopeConnector = "CONNECTOR"
@@ -67,6 +71,27 @@ func ParseMasterKey(raw string) ([]byte, error) {
 		}
 	}
 	return nil, fmt.Errorf("invalid %s: must be 32 bytes encoded as 64-char hex or base64", EnvMasterKey)
+}
+
+// ParsePreviousMasterKeys decodes a comma-separated list of retired 32-byte KEKs.
+func ParsePreviousMasterKeys(raw string) ([][]byte, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	var out [][]byte
+	for idx, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		k, err := ParseMasterKey(part)
+		if err != nil {
+			return nil, fmt.Errorf("%s entry #%d: %w", EnvMasterKeyPrevious, idx+1, err)
+		}
+		out = append(out, k)
+	}
+	return out, nil
 }
 
 // Encrypt seals plaintext using AES-256-GCM with a freshly generated 12-byte random nonce.
@@ -111,6 +136,22 @@ func Decrypt(key, ciphertext, nonce []byte) ([]byte, error) {
 		return nil, fmt.Errorf("decrypt secret: %w", err)
 	}
 	return pt, nil
+}
+
+// DecryptWithKeyring tries primary first, then falls back through previous keys during KEK rotation.
+// When a previous key succeeds, usedLegacy is true and onto_crypto_legacy_key_decrypts_total{scope="secrets"} is incremented.
+func DecryptWithKeyring(primary []byte, previous [][]byte, ciphertext, nonce []byte) (plaintext []byte, usedLegacy bool, err error) {
+	pt, primaryErr := Decrypt(primary, ciphertext, nonce)
+	if primaryErr == nil {
+		return pt, false, nil
+	}
+	for _, pk := range previous {
+		if pt, err := Decrypt(pk, ciphertext, nonce); err == nil {
+			metrics.CountCryptoLegacyDecrypt("secrets")
+			return pt, true, nil
+		}
+	}
+	return nil, false, primaryErr
 }
 
 // MaskSecret returns a safe display preview that never leaks the full secret value.
@@ -180,31 +221,79 @@ type AuditEntry struct {
 	ID         int64     `json:"id"`
 	OrgID      string    `json:"orgId"`
 	SecretName string    `json:"secretName"`
-	Action     string    `json:"action"` // SET | ROTATE | DELETE | RESOLVE | DENIED
+	Action     string    `json:"action"` // SET | ROTATE | ROTATE_KEK | DELETE | RESOLVE | DENIED | PURGE_ANCHOR
 	Actor      string    `json:"actor"`
 	Consumer   string    `json:"consumer"`
 	Detail     string    `json:"detail,omitempty"`
+	PrevHash   string    `json:"prevHash,omitempty"`
+	EntryHash  string    `json:"entryHash,omitempty"`
 	RecordedAt time.Time `json:"recordedAt"`
+}
+
+// InsertSecretAudit appends a SHA-256 hash-chained row into oms.secret_audit within tx.
+func InsertSecretAudit(ctx context.Context, tx pgx.Tx, orgID, secretName, action, actor, consumer, detail string) error {
+	if orgID == "" {
+		orgID = tenant.DefaultOrgID
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "oms_secret_audit:"+orgID); err != nil {
+		return err
+	}
+	var prevHash string
+	var prevTime time.Time
+	err := tx.QueryRow(ctx, `
+SELECT entry_hash, recorded_at FROM oms.secret_audit
+WHERE org_id = $1 AND entry_hash <> ''
+ORDER BY recorded_at DESC, id DESC
+LIMIT 1`, orgID).Scan(&prevHash, &prevTime)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	prevTime = prevTime.UTC().Truncate(time.Microsecond)
+	if !prevTime.IsZero() && !now.After(prevTime) {
+		now = prevTime.Add(time.Microsecond)
+	}
+	entryHash := audit.ComputeSecretAuditHash(prevHash, orgID, secretName, action, actor, consumer, detail, now)
+	_, err = tx.Exec(ctx, `
+INSERT INTO oms.secret_audit (org_id, secret_name, action, actor, consumer, detail, prev_hash, entry_hash, recorded_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		orgID, secretName, action, actor, consumer, detail, prevHash, entryHash, now)
+	return err
 }
 
 // Store persists tenant-isolated AES-256-GCM encrypted secrets in PostgreSQL (oms.tenant_secret).
 type Store struct {
-	Pool      *pgxpool.Pool
-	MasterKey []byte
+	Pool         *pgxpool.Pool
+	MasterKey    []byte
+	PreviousKeys [][]byte
 }
 
 // NewStore builds a Store with an explicit 32-byte AES-256 master key.
 func NewStore(pool *pgxpool.Pool, masterKey []byte) (*Store, error) {
+	return NewStoreWithPrevious(pool, masterKey, nil)
+}
+
+// NewStoreWithPrevious builds a Store with a primary master key and optional retired previous keys for fallback reads.
+func NewStoreWithPrevious(pool *pgxpool.Pool, masterKey []byte, previousKeys [][]byte) (*Store, error) {
 	if len(masterKey) != 32 {
 		return nil, fmt.Errorf("master key must be 32 bytes")
 	}
 	cp := make([]byte, 32)
 	copy(cp, masterKey)
-	return &Store{Pool: pool, MasterKey: cp}, nil
+	prev := make([][]byte, 0, len(previousKeys))
+	for i, pk := range previousKeys {
+		if len(pk) != 32 {
+			return nil, fmt.Errorf("previous master key #%d must be 32 bytes", i+1)
+		}
+		pcp := make([]byte, 32)
+		copy(pcp, pk)
+		prev = append(prev, pcp)
+	}
+	return &Store{Pool: pool, MasterKey: cp, PreviousKeys: prev}, nil
 }
 
-// StoreFromEnv builds a Store from ONTO_SECRETS_MASTER_KEY. Returns (nil, nil) if unset,
-// or an explicit error if the configured key is malformed.
+// StoreFromEnv builds a Store from ONTO_SECRETS_MASTER_KEY (and optional ONTO_SECRETS_MASTER_KEY_PREVIOUS).
+// Returns (nil, nil) if primary key is unset, or an explicit error if any configured key is malformed.
 func StoreFromEnv(pool *pgxpool.Pool) (*Store, error) {
 	raw := strings.TrimSpace(os.Getenv(EnvMasterKey))
 	if raw == "" {
@@ -214,7 +303,11 @@ func StoreFromEnv(pool *pgxpool.Pool) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewStore(pool, key)
+	prev, err := ParsePreviousMasterKeys(os.Getenv(EnvMasterKeyPrevious))
+	if err != nil {
+		return nil, err
+	}
+	return NewStoreWithPrevious(pool, key, prev)
 }
 
 // Set inserts a new encrypted secret or rotates an existing secret for the active tenant.
@@ -279,11 +372,7 @@ RETURNING id, org_id, name, description, scope, key_version, masked_preview, met
 			&out.MaskedPreview, &metaRaw, &out.CreatedBy, &out.UpdatedBy, &out.CreatedAt, &out.UpdatedAt); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `
-INSERT INTO oms.secret_audit (org_id, secret_name, action, actor, consumer, detail)
-VALUES ($1, $2, $3, $4, 'oms-api', $5)`,
-			orgID, req.Name, action, actor, fmt.Sprintf("scope=%s version=%d", scope, out.KeyVersion))
-		return err
+		return InsertSecretAudit(ctx, tx, orgID, req.Name, action, actor, "oms-api", fmt.Sprintf("scope=%s version=%d", scope, out.KeyVersion))
 	})
 	if err != nil {
 		return nil, err
@@ -343,10 +432,7 @@ func (s *Store) Delete(ctx context.Context, actor, name string) error {
 		if tag.RowsAffected() == 0 {
 			return apperr.New(http.StatusNotFound, "SECRET_NOT_FOUND", "secret %q not found", name)
 		}
-		_, err = tx.Exec(ctx, `
-INSERT INTO oms.secret_audit (org_id, secret_name, action, actor, consumer, detail)
-VALUES ($1, $2, 'DELETE', $3, 'oms-api', 'deleted')`, orgID, name, actor)
-		return err
+		return InsertSecretAudit(ctx, tx, orgID, name, "DELETE", actor, "oms-api", "deleted")
 	})
 }
 
@@ -362,7 +448,7 @@ func (s *Store) ListAudit(ctx context.Context, limit int) ([]AuditEntry, error) 
 	out := []AuditEntry{}
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-SELECT id, org_id, secret_name, action, actor, consumer, detail, recorded_at
+SELECT id, org_id, secret_name, action, actor, consumer, detail, prev_hash, entry_hash, recorded_at
 FROM oms.secret_audit
 WHERE org_id = $1
 ORDER BY recorded_at DESC, id DESC
@@ -373,7 +459,7 @@ LIMIT $2`, orgID, limit)
 		defer rows.Close()
 		for rows.Next() {
 			var e AuditEntry
-			if err := rows.Scan(&e.ID, &e.OrgID, &e.SecretName, &e.Action, &e.Actor, &e.Consumer, &e.Detail, &e.RecordedAt); err != nil {
+			if err := rows.Scan(&e.ID, &e.OrgID, &e.SecretName, &e.Action, &e.Actor, &e.Consumer, &e.Detail, &e.PrevHash, &e.EntryHash, &e.RecordedAt); err != nil {
 				return err
 			}
 			out = append(out, e)
@@ -410,15 +496,13 @@ WHERE org_id = $1 AND name = $2`, orgID, name).Scan(&ct, &nonce, &keyVer)
 		if consumer == "" {
 			consumer = "runtime"
 		}
-		_, _ = tx.Exec(ctx, `
-INSERT INTO oms.secret_audit (org_id, secret_name, action, actor, consumer, detail)
-VALUES ($1, $2, 'RESOLVE', $3, $4, $5)`, orgID, name, actor, consumer, fmt.Sprintf("version=%d", keyVer))
+		_ = InsertSecretAudit(ctx, tx, orgID, name, "RESOLVE", actor, consumer, fmt.Sprintf("version=%d", keyVer))
 		return nil
 	})
 	if err != nil {
 		return "", err
 	}
-	pt, err := Decrypt(s.MasterKey, ct, nonce)
+	pt, _, err := DecryptWithKeyring(s.MasterKey, s.PreviousKeys, ct, nonce)
 	if err != nil {
 		return "", err
 	}

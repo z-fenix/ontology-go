@@ -72,6 +72,7 @@ func (b *Backend) call(ctx context.Context, from http.Header, method, base, path
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Onto-Channel", "mcp")
 	for _, h := range forwardedHeaders {
 		if v := from.Get(h); v != "" {
 			req.Header.Set(h, v)

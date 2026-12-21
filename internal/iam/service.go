@@ -396,9 +396,9 @@ func (s *Service) Reauthenticate(ctx context.Context, userID, password, mfaCode,
 // verifyCredentials checks status, lockout, password and second factor of u, counting failures towards the
 // lockout. It updates u in the store and records the outcome as action.
 func (s *Service) verifyCredentials(ctx context.Context, u *User, password, mfaCode, action, ip, ua string) error {
-	if u.Status == UserStatusDisabled {
+	if u.Status == UserStatusDisabled || u.Status == UserStatusErased {
 		metrics.CountIAMAuthAttempt(action, "disabled")
-		s.audit(ctx, u.OrgID, u.Username, action, "user", u.ID, "DENIED", ip, ua, map[string]any{"reason": "disabled"})
+		s.audit(ctx, u.OrgID, u.Username, action, "user", u.ID, "DENIED", ip, ua, map[string]any{"reason": strings.ToLower(u.Status)})
 		return ErrAccountDisabled
 	}
 	now := time.Now().UTC()
@@ -924,6 +924,9 @@ func (s *Service) SyncAllToOpenFGA(ctx context.Context) (int, error) {
 	}
 	// 2. Users in organizations & groups.
 	for _, u := range users {
+		if u.Status == UserStatusErased {
+			continue
+		}
 		subj := "user:" + u.Username
 		if u.Kind == "SERVICE" {
 			subj = "service_account:" + u.Username
