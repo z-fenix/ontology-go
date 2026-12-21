@@ -1,0 +1,306 @@
+package pipeline
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+)
+
+// ErrRunnerUnavailable is returned when standalone pipeline-runner is required but not configured or unreachable.
+var ErrRunnerUnavailable = errors.New("standalone pipeline-runner service is not configured or unavailable")
+
+// RunnerAPIError preserves structured HTTP status and machine error codes from pipeline-runner.
+type RunnerAPIError struct {
+	Status  int    `json:"status"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *RunnerAPIError) Error() string {
+	if e.Code != "" {
+		return fmt.Sprintf("pipeline-runner (%d %s): %s", e.Status, e.Code, e.Message)
+	}
+	return fmt.Sprintf("pipeline-runner (HTTP %d): %s", e.Status, e.Message)
+}
+
+// RunnerConnectorSecret carries least-privilege, per-job decrypted credentials for one referenced connector.
+// Registered as a DuckDB TEMPORARY SECRET in memory only and destroyed when the job finishes.
+type RunnerConnectorSecret struct {
+	Name        string            `json:"name"`
+	Kind        string            `json:"kind"` // postgres | mysql | s3_parquet | rest
+	DSN         string            `json:"dsn,omitempty"`
+	BaseURL     string            `json:"baseUrl,omitempty"`
+	AuthHeader  string            `json:"authHeader,omitempty"`
+	Headers     map[string]string `json:"headers,omitempty"`
+	S3Endpoint  string            `json:"s3Endpoint,omitempty"`
+	S3Region    string            `json:"s3Region,omitempty"`
+	S3Bucket    string            `json:"s3Bucket,omitempty"`
+	S3Prefix    string            `json:"s3Prefix,omitempty"`
+	S3AccessKey string            `json:"s3AccessKey,omitempty"`
+	S3SecretKey string            `json:"s3SecretKey,omitempty"`
+	S3PathStyle bool              `json:"s3PathStyle,omitempty"`
+}
+
+// RunnerPythonTarget carries resolved HTTP endpoint metadata for one PYTHON @transform node.
+type RunnerPythonTarget struct {
+	RuntimeName string `json:"runtimeName"`
+	BaseURL     string `json:"baseUrl"`
+	Token       string `json:"token,omitempty"`
+}
+
+// RunnerObjectSourceMeta tells pipeline-runner how to read an Ontology OBJECT_TYPE source table safely.
+type RunnerObjectSourceMeta struct {
+	ObjectType string   `json:"objectType"`
+	TableName  string   `json:"tableName"` // e.g. obj.mro_work_order
+	PKColumn   string   `json:"pkColumn"`
+	Columns    []string `json:"columns,omitempty"`
+}
+
+// RunnerJobRequest is the complete self-contained execution payload sent from OMS/Automate to pipeline-runner.
+type RunnerJobRequest struct {
+	RunID            string                            `json:"runId"`
+	OrgID            string                            `json:"orgId"`
+	Ontology         string                            `json:"ontology"`
+	CatalogNamespace string                            `json:"catalogNamespace"`
+	Mode             string                            `json:"mode"` // PREVIEW | RUN
+	Limit            int                               `json:"limit,omitempty"`
+	TriggeredBy      string                            `json:"triggeredBy,omitempty"`
+	Definition       PipelineDefinition                `json:"definition"`
+	ObjectSources    map[string]RunnerObjectSourceMeta `json:"objectSources,omitempty"`
+	Connectors       map[string]RunnerConnectorSecret  `json:"connectors,omitempty"`
+	PythonTargets    map[string]RunnerPythonTarget     `json:"pythonTargets,omitempty"`
+	CallbackURL      string                            `json:"callbackUrl,omitempty"`
+	CallbackToken    string                            `json:"callbackToken,omitempty"`
+}
+
+// RunnerMaterializeRequest is POSTed by pipeline-runner to OMS /internal/pipelines/runs/{runId}/materialize
+// when a pipeline has an OBJECT_TYPE OUTPUT node.
+type RunnerMaterializeRequest struct {
+	RunID            string             `json:"runId"`
+	OrgID            string             `json:"orgId"`
+	Ontology         string             `json:"ontology"`
+	PipelineID       string             `json:"pipelineId"`
+	PipelineName     string             `json:"pipelineName"`
+	TargetObjectType string             `json:"targetObjectType"`
+	OutputNodeID     string             `json:"outputNodeId"`
+	Rows             []map[string]any   `json:"rows"`
+	WatermarkAfter   string             `json:"watermarkAfter,omitempty"`
+	IcebergCommits   []IcebergCommitRef `json:"icebergCommits,omitempty"`
+	SourceCursors    map[string]int64   `json:"sourceCursors,omitempty"`
+	CompiledSQL      string             `json:"compiledSql,omitempty"`
+	NodeMetrics      []NodeMetric       `json:"nodeMetrics,omitempty"`
+	TriggeredBy      string             `json:"triggeredBy,omitempty"`
+	FinalBatch       bool               `json:"finalBatch"`
+}
+
+// RunnerMaterializeResult summarizes rows materialized and quarantined by OMS/objstore.
+type RunnerMaterializeResult struct {
+	Status          string        `json:"status"`
+	InputRows       int           `json:"inputRows"`
+	OutputRows      int           `json:"outputRows"`
+	InsertedRows    int           `json:"insertedRows"`
+	UpdatedRows     int           `json:"updatedRows"`
+	WarningRows     int           `json:"warningRows"`
+	QuarantinedRows int           `json:"quarantinedRows"`
+	QualityReport   QualityReport `json:"qualityReport"`
+}
+
+// RunnerDatasetRequest carries catalog coordinates for dataset lifecycle endpoints on pipeline-runner.
+type RunnerDatasetRequest struct {
+	OrgID           string               `json:"orgId"`
+	Ontology        string               `json:"ontology"`
+	Namespace       string               `json:"namespace"`
+	Dataset         string               `json:"dataset"`
+	Branch          string               `json:"branch,omitempty"`
+	TargetBranch    string               `json:"targetBranch,omitempty"`
+	FromBranch      string               `json:"fromBranch,omitempty"`
+	SnapshotID      int64                `json:"snapshotId,omitempty"`
+	Limit           int                  `json:"limit,omitempty"`
+	Schema          []DatasetSchemaField `json:"schema,omitempty"`
+	SchemaEvolution string               `json:"schemaEvolution,omitempty"`
+}
+
+// RunnerClient communicates with the standalone DuckDB + Apache Iceberg pipeline-runner service.
+type RunnerClient struct {
+	BaseURL string
+	Token   string
+	HTTP    *http.Client
+}
+
+// NewRunnerClient creates a client pointing at baseURL with bearer authentication token.
+func NewRunnerClient(baseURL, token string) *RunnerClient {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		return nil
+	}
+	return &RunnerClient{
+		BaseURL: baseURL,
+		Token:   strings.TrimSpace(token),
+		HTTP:    &http.Client{Timeout: 60 * time.Second},
+	}
+}
+
+// NewRunnerClientFromEnv reads ONTO_PIPELINE_RUNNER_URL and ONTO_PIPELINE_RUNNER_TOKEN.
+func NewRunnerClientFromEnv() *RunnerClient {
+	return NewRunnerClient(os.Getenv("ONTO_PIPELINE_RUNNER_URL"), os.Getenv("ONTO_PIPELINE_RUNNER_TOKEN"))
+}
+
+func (c *RunnerClient) doJSON(ctx context.Context, method, path string, reqBody, respBody any) error {
+	if c == nil || c.BaseURL == "" {
+		return ErrRunnerUnavailable
+	}
+	var bodyReader io.Reader
+	if reqBody != nil {
+		raw, err := json.Marshal(reqBody)
+		if err != nil {
+			return fmt.Errorf("marshal runner request: %w", err)
+		}
+		bodyReader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, bodyReader)
+	if err != nil {
+		return err
+	}
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	cli := c.HTTP
+	if cli == nil {
+		cli = &http.Client{Timeout: 60 * time.Second}
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrRunnerUnavailable, err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 400 {
+		apiErr := &RunnerAPIError{Status: resp.StatusCode, Message: strings.TrimSpace(string(data))}
+		var parsed struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+			Error   string `json:"error"`
+		}
+		if json.Unmarshal(data, &parsed) == nil {
+			if parsed.Code != "" {
+				apiErr.Code = parsed.Code
+			}
+			if parsed.Message != "" {
+				apiErr.Message = parsed.Message
+			} else if parsed.Error != "" {
+				apiErr.Message = parsed.Error
+			}
+		}
+		return apiErr
+	}
+	if respBody != nil && len(data) > 0 {
+		if err := json.Unmarshal(data, respBody); err != nil {
+			return fmt.Errorf("decode runner response: %w", err)
+		}
+	}
+	return nil
+}
+
+// Preview runs a short-timeout synchronous preview DAG in DuckDB.
+func (c *RunnerClient) Preview(ctx context.Context, req RunnerJobRequest) (*PreviewResult, error) {
+	var out PreviewResult
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/preview", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SubmitJob dispatches an asynchronous pipeline execution job to pipeline-runner.
+func (c *RunnerClient) SubmitJob(ctx context.Context, req RunnerJobRequest) (*PipelineRun, error) {
+	var out PipelineRun
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/jobs", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CancelJob interrupts an in-flight pipeline execution job.
+func (c *RunnerClient) CancelJob(ctx context.Context, runID string) error {
+	return c.doJSON(ctx, http.MethodPost, "/v1/jobs/"+url.PathEscape(runID)+"/cancel", nil, nil)
+}
+
+// CreateDataset initializes an Iceberg v2 table in the PostgreSQL SQL Catalog + S3 warehouse.
+func (c *RunnerClient) CreateDataset(ctx context.Context, req RunnerDatasetRequest) (map[string]any, error) {
+	var out map[string]any
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/datasets/create", req, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// DeleteDataset drops the Iceberg table metadata entry from the catalog.
+func (c *RunnerClient) DeleteDataset(ctx context.Context, req RunnerDatasetRequest) error {
+	return c.doJSON(ctx, http.MethodPost, "/v1/datasets/drop", req, nil)
+}
+
+// InspectDataset returns schema, snapshots, and branch/tag refs for an Iceberg table.
+type DatasetInspectResult struct {
+	Schema            []DatasetSchemaField `json:"schema"`
+	Snapshots         []DatasetSnapshot    `json:"snapshots"`
+	Branches          []DatasetBranch      `json:"branches"`
+	CurrentSnapshotID int64                `json:"currentSnapshotId"`
+	WarehouseLocation string               `json:"warehouseLocation,omitempty"`
+}
+
+func (c *RunnerClient) InspectDataset(ctx context.Context, req RunnerDatasetRequest) (*DatasetInspectResult, error) {
+	var out DatasetInspectResult
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/datasets/inspect", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CreateBranch creates a named Iceberg branch (at snapshotId or current main snapshot).
+func (c *RunnerClient) CreateBranch(ctx context.Context, req RunnerDatasetRequest) (*DatasetBranch, error) {
+	var out DatasetBranch
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/datasets/branches/create", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// MergeBranch performs an atomic Fast-Forward merge of FromBranch into TargetBranch (409 BRANCH_DIVERGED if diverged).
+func (c *RunnerClient) MergeBranch(ctx context.Context, req RunnerDatasetRequest) (map[string]any, error) {
+	var out map[string]any
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/datasets/branches/merge", req, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// RollbackDataset rolls the dataset's target branch back to snapshotId while preserving snapshot history.
+func (c *RunnerClient) RollbackDataset(ctx context.Context, req RunnerDatasetRequest) (map[string]any, error) {
+	var out map[string]any
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/datasets/rollback", req, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// PreviewDataset scans a sample of rows at the given branch or historical snapshotId (Time-Travel).
+func (c *RunnerClient) PreviewDataset(ctx context.Context, req RunnerDatasetRequest) (*DatasetPreviewResult, error) {
+	var out DatasetPreviewResult
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/datasets/preview", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

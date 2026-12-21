@@ -31,12 +31,14 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -48,6 +50,7 @@ import (
 	"github.com/acme/ontology/internal/action/workflow"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/automate"
+	"github.com/acme/ontology/internal/connector"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/omsclient"
@@ -192,6 +195,35 @@ func run() error {
 
 	deliveries := writeback.NewEngine(pool, egress, secretProvider)
 	pipelines := pipeline.NewExecutor(pool, pipeline.NewPGStore(pool))
+	pipelines.RequireRunner = true
+	pipelines.Runner = pipeline.NewRunnerClientFromEnv()
+	pipelines.Connectors = pipeline.NewConnectorResolver(connector.Addresses{Secrets: secretProvider, Egress: egress})
+	pipelines.CallbackBaseURL = envOr("ONTO_OMS_INTERNAL_URL", omsURL)
+	pipelines.CallbackToken = strings.TrimSpace(os.Getenv("ONTO_PIPELINE_RUNNER_TOKEN"))
+	omsStore := oms.NewStore(pool)
+	staticPy := pipeline.ParseStaticPythonTargets(os.Getenv("ONTO_FUNCTION_RUNTIMES"), strings.TrimSpace(os.Getenv("ONTO_FUNCTION_RUNTIME_TOKEN")))
+	pipelines.PythonTargets = func(ctx context.Context, ontology, runtimeName string) (pipeline.RunnerPythonTarget, error) {
+		if rts, err := omsStore.ListRuntimes(ctx, ontology); err == nil {
+			for _, rt := range rts {
+				if rt.RuntimeName == runtimeName && strings.EqualFold(rt.Status, "ACTIVE") {
+					tok := strings.TrimSpace(os.Getenv("ONTO_FUNCTION_RUNTIME_TOKEN"))
+					if rt.AuthTokenRef != "" && secretProvider != nil {
+						if resolved, serr := secretProvider.Secret(ctx, rt.AuthTokenRef); serr == nil && resolved != "" {
+							tok = resolved
+						}
+					}
+					return pipeline.RunnerPythonTarget{RuntimeName: rt.RuntimeName, BaseURL: rt.BaseURL, Token: tok}, nil
+				}
+			}
+		}
+		if t, ok := staticPy[ontology+":"+runtimeName]; ok {
+			return t, nil
+		}
+		if t, ok := staticPy[runtimeName]; ok {
+			return t, nil
+		}
+		return pipeline.RunnerPythonTarget{}, fmt.Errorf("python runtime %q is not registered for ontology %q", runtimeName, ontology)
+	}
 
 	as := &automate.Store{Pool: pool}
 	var agentDisp *automate.AgentTaskDispatcher

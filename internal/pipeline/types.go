@@ -14,6 +14,8 @@ const (
 	NodeJoin         NodeKind = "JOIN"
 	NodeUnion        NodeKind = "UNION"
 	NodeDerive       NodeKind = "DERIVE"
+	NodeSQL          NodeKind = "SQL"
+	NodePython       NodeKind = "PYTHON"
 	NodeExpectations NodeKind = "EXPECTATIONS"
 	NodeOutput       NodeKind = "OUTPUT"
 )
@@ -39,12 +41,27 @@ const (
 	RuleRefIntegrity RuleKind = "REF_INTEGRITY"
 )
 
-// Write modes of an OUTPUT node. The default is WriteModeUpsert.
+// Write modes and target kinds of an OUTPUT node. The default is TargetObjectType + WriteModeUpsert.
 const (
+	// TargetObjectType materializes rows into an Ontology object table.
+	TargetObjectType = "OBJECT_TYPE"
+	// TargetIcebergDataset writes rows as an atomic Apache Iceberg snapshot on S3.
+	TargetIcebergDataset = "ICEBERG_DATASET"
+
 	// WriteModeUpsert creates missing objects and updates existing ones.
 	WriteModeUpsert = "UPSERT"
 	// WriteModeAppendOnly creates missing objects. An object that exists, or existed and was deleted, stays untouched.
 	WriteModeAppendOnly = "APPEND_ONLY"
+
+	// IcebergModeAppend appends a new snapshot onto the target dataset branch.
+	IcebergModeAppend = "APPEND"
+	// IcebergModeOverwrite atomically replaces the target dataset branch contents with a new snapshot.
+	IcebergModeOverwrite = "OVERWRITE"
+
+	// SchemaEvolutionStrict rejects incompatible schema drift (including extra columns).
+	SchemaEvolutionStrict = "STRICT"
+	// SchemaEvolutionAddColumns automatically evolves the Iceberg schema when new nullable columns appear.
+	SchemaEvolutionAddColumns = "ADD_COLUMNS"
 )
 
 // NodePosition stores ReactFlow canvas coordinates.
@@ -79,12 +96,19 @@ type QualityRule struct {
 // NodeConfig holds typed parameters for each PipelineNode kind.
 type NodeConfig struct {
 	// SOURCE
-	SourceKind      string           `json:"sourceKind,omitempty"` // OBJECT_TYPE | PG_TABLE | INLINE
-	ObjectType      string           `json:"objectType,omitempty"`
-	TableName       string           `json:"tableName,omitempty"`
-	Columns         []string         `json:"columns,omitempty"`
-	InlineRows      []map[string]any `json:"inlineRows,omitempty"`
-	WatermarkColumn string           `json:"watermarkColumn,omitempty"`
+	SourceKind        string           `json:"sourceKind,omitempty"` // OBJECT_TYPE | PG_TABLE | INLINE | CONNECTOR | ICEBERG_DATASET
+	ObjectType        string           `json:"objectType,omitempty"`
+	TableName         string           `json:"tableName,omitempty"`
+	Columns           []string         `json:"columns,omitempty"`
+	InlineRows        []map[string]any `json:"inlineRows,omitempty"`
+	WatermarkColumn   string           `json:"watermarkColumn,omitempty"`
+	ConnectorName     string           `json:"connectorName,omitempty"`
+	ConnectorFormat   string           `json:"connectorFormat,omitempty"` // parquet | csv | json (for s3_parquet/rest connectors)
+	ResourcePath      string           `json:"resourcePath,omitempty"`    // table name, S3 prefix/glob, or REST endpoint path
+	DatasetName       string           `json:"datasetName,omitempty"`     // for SOURCE(ICEBERG_DATASET) or OUTPUT(ICEBERG_DATASET)
+	DatasetBranch     string           `json:"datasetBranch,omitempty"`   // branch or tag ref (default "main")
+	DatasetSnapshotID int64            `json:"datasetSnapshotId,omitempty"`
+	IncrementalMode   string           `json:"incrementalMode,omitempty"` // FULL | WATERMARK | SNAPSHOT
 
 	// FILTER
 	Field  string   `json:"field,omitempty"`
@@ -107,14 +131,30 @@ type NodeConfig struct {
 	// DERIVE
 	Expressions []DeriveExpr `json:"expressions,omitempty"`
 
+	// SQL (read-only DuckDB SQL referencing upstream node IDs or aliases)
+	SQL          string            `json:"sql,omitempty"`
+	InputAliases map[string]string `json:"inputAliases,omitempty"` // nodeID -> SQL view alias
+
+	// PYTHON (external Python function container @transform invocation)
+	RuntimeName    string         `json:"runtimeName,omitempty"`
+	FunctionRef    string         `json:"functionRef,omitempty"`
+	TransferMode   string         `json:"transferMode,omitempty"` // AUTO | JSON_BATCH | S3_PARQUET
+	BatchSize      int            `json:"batchSize,omitempty"`
+	TimeoutSeconds int            `json:"timeoutSeconds,omitempty"`
+	Params         map[string]any `json:"params,omitempty"`
+
 	// EXPECTATIONS
 	Rules []QualityRule `json:"rules,omitempty"`
 
 	// OUTPUT
+	TargetKind       string            `json:"targetKind,omitempty"`       // OBJECT_TYPE (default) | ICEBERG_DATASET
 	TargetObjectType string            `json:"targetObjectType,omitempty"`
 	PKField          string            `json:"pkField,omitempty"`
 	ColumnMapping    map[string]string `json:"columnMapping,omitempty"` // sourceCol -> targetProp
 	WriteMode        string            `json:"writeMode,omitempty"`     // UPSERT | APPEND_ONLY
+	DatasetWriteMode string            `json:"datasetWriteMode,omitempty"` // APPEND | OVERWRITE
+	SchemaEvolution  string            `json:"schemaEvolution,omitempty"`  // STRICT | ADD_COLUMNS
+	DatasetMarkings  []string          `json:"datasetMarkings,omitempty"`
 }
 
 // PipelineNode is one node in a Pipeline Builder DAG.
@@ -149,11 +189,12 @@ type PipelineDefinition struct {
 	WatermarkValue   string         `json:"watermarkValue,omitempty"`
 	// WatermarkLookback is how far below the watermark a run looks for rows written late: a duration such as 24h for
 	// timestamp and date columns, a number for numeric ones. Empty means not at all.
-	WatermarkLookback string    `json:"watermarkLookback,omitempty"`
-	Status            string    `json:"status"` // ACTIVE | PAUSED | DRAFT
-	CreatedBy         string    `json:"createdBy,omitempty"`
-	CreatedAt         time.Time `json:"createdAt"`
-	UpdatedAt         time.Time `json:"updatedAt"`
+	WatermarkLookback string           `json:"watermarkLookback,omitempty"`
+	SnapshotCursors   map[string]int64 `json:"snapshotCursors,omitempty"` // SOURCE(ICEBERG_DATASET) nodeID -> last consumed snapshotId
+	Status            string           `json:"status"`                    // ACTIVE | PAUSED | DRAFT
+	CreatedBy         string           `json:"createdBy,omitempty"`
+	CreatedAt         time.Time        `json:"createdAt"`
+	UpdatedAt         time.Time        `json:"updatedAt"`
 }
 
 // NodeMetric captures execution metrics for one DAG node.
@@ -215,32 +256,46 @@ type QuarantineRow struct {
 	CreatedAt        time.Time       `json:"createdAt"`
 }
 
+// IcebergCommitRef records one atomic Apache Iceberg snapshot commit produced during a pipeline run.
+type IcebergCommitRef struct {
+	Dataset     string `json:"dataset"`
+	Branch      string `json:"branch"`
+	SnapshotID  int64  `json:"snapshotId"`
+	RowsWritten int64  `json:"rowsWritten"`
+	Mode        string `json:"mode"` // APPEND | OVERWRITE
+}
+
 // PipelineRun records one persisted preview/materialization/replay execution in pipeline.run.
 type PipelineRun struct {
-	ID               string        `json:"id"`
-	OrgID            string        `json:"orgId"`
-	PipelineID       string        `json:"pipelineId"`
-	Ontology         string        `json:"ontology"`
-	PipelineName     string        `json:"pipelineName"`
-	Mode             string        `json:"mode"`   // PREVIEW | RUN | REPLAY
-	Status           string        `json:"status"` // RUNNING | SUCCEEDED | BLOCKED_BY_QUALITY | FAILED
-	TargetObjectType string        `json:"targetObjectType,omitempty"`
-	InputRows        int           `json:"inputRows"`
-	OutputRows       int           `json:"outputRows"`
-	InsertedRows     int           `json:"insertedRows"`
-	UpdatedRows      int           `json:"updatedRows"`
-	WarningRows      int           `json:"warningRows"`
-	QuarantinedRows  int           `json:"quarantinedRows"`
-	CompiledSQL      string        `json:"compiledSql,omitempty"`
-	NodeMetrics      []NodeMetric  `json:"nodeMetrics"`
-	QualityReport    QualityReport `json:"qualityReport"`
-	WatermarkBefore  string        `json:"watermarkBefore,omitempty"`
-	WatermarkAfter   string        `json:"watermarkAfter,omitempty"`
-	ErrorMessage     string        `json:"errorMessage,omitempty"`
-	TriggeredBy      string        `json:"triggeredBy,omitempty"`
-	DurationMs       int           `json:"durationMs"`
-	StartedAt        time.Time     `json:"startedAt"`
-	FinishedAt       *time.Time    `json:"finishedAt,omitempty"`
+	ID               string             `json:"id"`
+	OrgID            string             `json:"orgId"`
+	PipelineID       string             `json:"pipelineId"`
+	Ontology         string             `json:"ontology"`
+	PipelineName     string             `json:"pipelineName"`
+	Mode             string             `json:"mode"`   // PREVIEW | RUN | REPLAY
+	Status           string             `json:"status"` // QUEUED | RUNNING | SUCCEEDED | BLOCKED_BY_QUALITY | FAILED | CANCELLED
+	TargetObjectType string             `json:"targetObjectType,omitempty"`
+	InputRows        int                `json:"inputRows"`
+	OutputRows       int                `json:"outputRows"`
+	InsertedRows     int                `json:"insertedRows"`
+	UpdatedRows      int                `json:"updatedRows"`
+	WarningRows      int                `json:"warningRows"`
+	QuarantinedRows  int                `json:"quarantinedRows"`
+	CompiledSQL      string             `json:"compiledSql,omitempty"`
+	NodeMetrics      []NodeMetric       `json:"nodeMetrics"`
+	QualityReport    QualityReport      `json:"qualityReport"`
+	WatermarkBefore  string             `json:"watermarkBefore,omitempty"`
+	WatermarkAfter   string             `json:"watermarkAfter,omitempty"`
+	ErrorMessage     string             `json:"errorMessage,omitempty"`
+	TriggeredBy      string             `json:"triggeredBy,omitempty"`
+	RunnerID         string             `json:"runnerId,omitempty"`
+	HeartbeatAt      *time.Time         `json:"heartbeatAt,omitempty"`
+	CancelRequested  bool               `json:"cancelRequested,omitempty"`
+	IcebergCommits   []IcebergCommitRef `json:"icebergCommits,omitempty"`
+	SourceCursors    map[string]int64   `json:"sourceCursors,omitempty"`
+	DurationMs       int                `json:"durationMs"`
+	StartedAt        time.Time          `json:"startedAt"`
+	FinishedAt       *time.Time         `json:"finishedAt,omitempty"`
 }
 
 // PreviewResult is returned by POST .../pipelines/{id}/preview (strictly read-only).

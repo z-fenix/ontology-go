@@ -4,14 +4,18 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/connector"
 	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/pipeline"
@@ -76,7 +80,48 @@ func main() {
 	h := oms.NewHandler(svc, store, authn, owners)
 	h.SetCodeEngine(codeEng)
 	h.SetSecrets(secretProvider, egressStore)
-	h.SetPipelineExecutor(pipeline.NewExecutor(pool, pipeline.NewPGStore(pool)))
+	h.SetReadAuditStore(audit.NewPGReadAuditStore(pool))
+	runnerToken := strings.TrimSpace(os.Getenv("ONTO_PIPELINE_RUNNER_TOKEN"))
+	h.SetPipelineRunnerToken(runnerToken)
+
+	pipeExec := pipeline.NewExecutor(pool, pipeline.NewPGStore(pool))
+	pipeExec.RequireRunner = true
+	pipeExec.Runner = pipeline.NewRunnerClientFromEnv()
+	pipeExec.Connectors = pipeline.NewConnectorResolver(connector.Addresses{Secrets: secretProvider, Egress: egressStore})
+	staticPy := pipeline.ParseStaticPythonTargets(os.Getenv("ONTO_FUNCTION_RUNTIMES"), strings.TrimSpace(os.Getenv("ONTO_FUNCTION_RUNTIME_TOKEN")))
+	pipeExec.PythonTargets = func(ctx context.Context, ontology, runtimeName string) (pipeline.RunnerPythonTarget, error) {
+		if rts, err := store.ListRuntimes(ctx, ontology); err == nil {
+			for _, rt := range rts {
+				if rt.RuntimeName == runtimeName && strings.EqualFold(rt.Status, "ACTIVE") {
+					tok := strings.TrimSpace(os.Getenv("ONTO_FUNCTION_RUNTIME_TOKEN"))
+					if rt.AuthTokenRef != "" && secretProvider != nil {
+						if resolved, serr := secretProvider.Secret(ctx, rt.AuthTokenRef); serr == nil && resolved != "" {
+							tok = resolved
+						}
+					}
+					return pipeline.RunnerPythonTarget{RuntimeName: rt.RuntimeName, BaseURL: rt.BaseURL, Token: tok}, nil
+				}
+			}
+		}
+		if t, ok := staticPy[ontology+":"+runtimeName]; ok {
+			return t, nil
+		}
+		if t, ok := staticPy[runtimeName]; ok {
+			return t, nil
+		}
+		return pipeline.RunnerPythonTarget{}, fmt.Errorf("python runtime %q is not registered for ontology %q", runtimeName, ontology)
+	}
+	cbBase := strings.TrimSpace(os.Getenv("ONTO_OMS_INTERNAL_URL"))
+	if cbBase == "" {
+		if strings.HasPrefix(addr, ":") {
+			cbBase = "http://127.0.0.1" + addr
+		} else {
+			cbBase = "http://" + addr
+		}
+	}
+	pipeExec.CallbackBaseURL = cbBase
+	pipeExec.CallbackToken = runnerToken
+	h.SetPipelineExecutor(pipeExec)
 	h.SetCompassStore(oms.NewCompassStore(pool))
 	h.SetDropEditsGroups(auth.SplitList(os.Getenv("ONTO_OMS_DROP_EDITS_GROUPS")))
 

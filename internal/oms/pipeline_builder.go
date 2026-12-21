@@ -150,7 +150,7 @@ func (h *Handler) previewPipelineDAG(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	res, err := h.pipelines.Preview(r.Context(), compiled, def, limit)
 	if err != nil {
-		httpx.WriteError(w, r, apperr.BadRequest("PIPELINE_PREVIEW_FAILED", "%s", err.Error()))
+		writeRunnerError(w, r, "PIPELINE_PREVIEW_FAILED", err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, res)
@@ -178,10 +178,14 @@ func (h *Handler) runPipelineDAG(w http.ResponseWriter, r *http.Request) {
 	}
 	run, err := h.pipelines.Run(r.Context(), compiled, def, principalFrom(r).ID)
 	if err != nil && run == nil {
-		httpx.WriteError(w, r, apperr.BadRequest("PIPELINE_RUN_FAILED", "%s", err.Error()))
+		writeRunnerError(w, r, "PIPELINE_RUN_FAILED", err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, run)
+	status := http.StatusOK
+	if run != nil && (run.Status == "QUEUED" || run.Status == "RUNNING") {
+		status = http.StatusAccepted
+	}
+	httpx.WriteJSON(w, status, run)
 }
 
 func (h *Handler) listPipelineDAGRuns(w http.ResponseWriter, r *http.Request) {

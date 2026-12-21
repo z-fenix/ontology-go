@@ -22,22 +22,40 @@ import (
 	"github.com/acme/ontology/internal/tenant"
 )
 
-// Executor compiles Pipeline Builder DAGs, executes read-only CTE queries, evaluates Data Quality
-// Expectations, persists Quarantine rows, and materializes valid rows into Ontology object tables.
+// ConnectorResolver resolves least-privilege decrypted credentials for a connector referenced by a pipeline.
+type ConnectorResolver func(ctx context.Context, ont *spec.CompiledOntology, connectorName string) (RunnerConnectorSecret, error)
+
+// PythonTargetResolver resolves the HTTP base URL and auth token for a registered Python function runtime.
+type PythonTargetResolver func(ctx context.Context, ontology, runtimeName string) (RunnerPythonTarget, error)
+
+// Executor compiles Pipeline Builder DAGs, dispatches execution to the standalone DuckDB/Iceberg
+// pipeline-runner service, evaluates Data Quality Expectations, persists Quarantine rows, and
+// materializes valid rows into Ontology object tables.
 type Executor struct {
-	Pool       *pgxpool.Pool
-	Store      Store
-	Objects    *objstore.Store
-	RefChecker RefExistenceChecker
+	Pool            *pgxpool.Pool
+	Store           Store
+	Datasets        DatasetStore
+	Objects         *objstore.Store
+	RefChecker      RefExistenceChecker
+	Runner          *RunnerClient
+	RequireRunner   bool // true in production services (oms, automate-service): refuses silent PG fallback
+	Connectors      ConnectorResolver
+	PythonTargets   PythonTargetResolver
+	CallbackBaseURL string // OMS base URL reachable by pipeline-runner for /internal/pipelines/runs/{id}/materialize
+	CallbackToken   string
 }
 
 // NewExecutor creates a Pipeline Builder executor backed by PostgreSQL & objstore.
 func NewExecutor(pool *pgxpool.Pool, store Store) *Executor {
 	var objs *objstore.Store
+	var ds DatasetStore
 	if pool != nil {
 		objs = objstore.New(pool)
+		ds = NewPGDatasetStore(pool)
+	} else {
+		ds = NewMemoryDatasetStore()
 	}
-	return &Executor{Pool: pool, Store: store, Objects: objs}
+	return &Executor{Pool: pool, Store: store, Datasets: ds, Objects: objs}
 }
 
 // fetchRows is how many rows a run holds in memory at once.
@@ -55,6 +73,12 @@ func (e *Executor) Preview(ctx context.Context, ont *spec.CompiledOntology, def 
 	dag, err := ValidateAndSortDAG(def, ont)
 	if err != nil {
 		return nil, err
+	}
+	if e.Runner != nil {
+		return e.previewViaRunner(ctx, ont, dag, limit)
+	}
+	if e.RequireRunner || dag.RequiresRunner() {
+		return nil, ErrRunnerUnavailable
 	}
 	from := Watermark{Value: def.WatermarkValue}
 	if from.Lookback, err = parseLookback(def.WatermarkLookback); err != nil {
@@ -156,6 +180,12 @@ func (e *Executor) run(ctx context.Context, ont *spec.CompiledOntology, def *Pip
 	dag, err := ValidateAndSortDAG(def, ont)
 	if err != nil {
 		return nil, err
+	}
+	if e.Runner != nil {
+		return e.startRunViaRunner(ctx, ont, dag, actor)
+	}
+	if e.RequireRunner || dag.RequiresRunner() {
+		return nil, ErrRunnerUnavailable
 	}
 	out, err := newOutput(ont, dag)
 	if err != nil {

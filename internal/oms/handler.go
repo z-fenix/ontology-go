@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/pipeline"
@@ -34,6 +35,8 @@ type Handler struct {
 	egress          *secrets.EgressStore
 	pipelines       *pipeline.Executor
 	compass         *CompassStore
+	readAudit       audit.ReadAuditStore
+	runnerToken     string
 }
 
 // SetDropEditsGroups restricts confirming dropAllEdits migrations (which discard user edits) to
@@ -139,6 +142,7 @@ func (h *Handler) Routes() http.Handler {
 	r := chi.NewRouter()
 	r.Use(branchSlashMiddleware)
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	r.Post("/internal/pipelines/runs/{runId}/materialize", h.materializePipelineRun)
 	r.With(h.authenticate).Get("/api/v1/ontologies", h.listOntologies)
 	r.With(h.authenticate).Get("/api/v1/runtimes", h.listAllRuntimes)
 	r.Route("/api/v1/packages", func(r chi.Router) {
@@ -206,6 +210,8 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/pipelines", h.listPipelineDefs)
 		r.Post("/pipelines", h.requireOwner(h.upsertPipelineDef))
 		r.Get("/pipelines/runs", h.listPipelineRuns)
+		r.Get("/pipelines/runs/{runId}", h.getPipelineDAGRun)
+		r.Post("/pipelines/runs/{runId}/cancel", h.requireOwner(h.cancelPipelineDAGRun))
 		r.Post("/pipelines/drift-check", h.requireOwner(h.runPipelineDriftCheck))
 		r.Get("/pipelines/quarantine", h.requireOwner(h.listPipelineQuarantine))
 		r.Post("/pipelines/quarantine/{rowId}/replay", h.requireOwner(h.replayPipelineQuarantine))
@@ -215,6 +221,16 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/pipelines/{id}/preview", h.requireOwner(h.previewPipelineDAG))
 		r.Post("/pipelines/{id}/run", h.requireOwner(h.runPipelineDAG))
 		r.Get("/pipelines/{id}/runs", h.listPipelineDAGRuns)
+		r.Get("/datasets", h.listDatasets)
+		r.Post("/datasets", h.requireOwner(h.createDataset))
+		r.Get("/datasets/{dataset}", h.getDataset)
+		r.Delete("/datasets/{dataset}", h.requireOwner(h.deleteDataset))
+		r.Get("/datasets/{dataset}/snapshots", h.listDatasetSnapshots)
+		r.Get("/datasets/{dataset}/preview", h.previewDataset)
+		r.Get("/datasets/{dataset}/branches", h.listDatasetBranches)
+		r.Post("/datasets/{dataset}/branches", h.requireOwner(h.createDatasetBranch))
+		r.Post("/datasets/{dataset}/branches/{branch}/merge", h.requireOwner(h.mergeDatasetBranch))
+		r.Post("/datasets/{dataset}/rollback", h.requireOwner(h.rollbackDataset))
 		r.Get("/writeback/status", h.listWritebackStatus)
 		r.Post("/writeback/run", h.requireOwner(h.runWritebackFlush))
 		r.Post("/writeback/sinks/{sink}/backfill", h.requireOwner(h.backfillWritebackSink))

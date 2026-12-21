@@ -16,10 +16,29 @@ import (
 )
 
 var (
-	reNodeID  = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,48}$`)
-	reSafeCol = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,62}$`)
-	reSafeTbl = regexp.MustCompile(`^(public|staging|obj)\.[a-zA-Z_][a-zA-Z0-9_]{0,62}$`)
+	reNodeID        = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,48}$`)
+	reSafeCol       = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,62}$`)
+	reSafeTbl       = regexp.MustCompile(`^(public|staging|obj)\.[a-zA-Z_][a-zA-Z0-9_]{0,62}$`)
+	reDatasetName   = regexp.MustCompile(`^[a-z][a-z0-9_]{1,62}$`)
+	reBranchName    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,63}$`)
+	reDuckForbidden = regexp.MustCompile(`(?i)\b(PRAGMA|ATTACH|DETACH|INSTALL|LOAD|EXPORT|IMPORT|CHECKPOINT|SECRET|FORCE|USE)\b`)
 )
+
+// ValidateReadOnlyDuckDBSQL enforces that a DAG SQL node contains a single read-only SELECT / WITH query
+// without mutating SQL or DuckDB administrative / external-access commands.
+func ValidateReadOnlyDuckDBSQL(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fmt.Errorf("sql node requires non-empty SELECT or WITH query")
+	}
+	if err := spec.ValidateReadOnlyTransformSQL(trimmed); err != nil {
+		return err
+	}
+	if m := reDuckForbidden.FindString(trimmed); m != "" {
+		return fmt.Errorf("sql node forbids DuckDB administrative keyword %q", strings.ToUpper(m))
+	}
+	return nil
+}
 
 // CompiledDAG is the topologically ordered, validated representation of a PipelineDefinition.
 type CompiledDAG struct {
@@ -28,9 +47,37 @@ type CompiledDAG struct {
 	ByID             map[string]*PipelineNode
 	Inputs           map[string][]string // nodeID -> upstream nodeIDs
 	Outputs          map[string][]string // nodeID -> downstream nodeIDs
-	OutputNode       *PipelineNode
+	OutputNode       *PipelineNode       // primary OBJECT_TYPE output (or first output) for compatibility
+	OutputNodes      []*PipelineNode     // all OUTPUT nodes in topological order
 	ExpectationNodes []*PipelineNode
 	DataTerminalNode *PipelineNode // last SQL-producing node before/at OUTPUT
+}
+
+// RequiresRunner reports whether this DAG uses features exclusive to the standalone DuckDB/Iceberg pipeline-runner.
+func (d *CompiledDAG) RequiresRunner() bool {
+	if d == nil {
+		return false
+	}
+	if len(d.OutputNodes) > 1 {
+		return true
+	}
+	for _, n := range d.Order {
+		switch n.Kind {
+		case NodeSQL, NodePython:
+			return true
+		case NodeSource:
+			sk := strings.ToUpper(strings.TrimSpace(n.Config.SourceKind))
+			if sk == "CONNECTOR" || sk == "ICEBERG_DATASET" {
+				return true
+			}
+		case NodeOutput:
+			tk := strings.ToUpper(strings.TrimSpace(n.Config.TargetKind))
+			if tk == TargetIcebergDataset {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ValidateAndSortDAG validates DAG acyclicity, node schemas, identifiers, and ontology bindings.
@@ -156,8 +203,71 @@ func ValidateAndSortDAG(def *PipelineDefinition, ont *spec.CompiledOntology) (*C
 				}
 			case "INLINE":
 				// Allowed even if empty (returns 0 rows).
+			case "CONNECTOR":
+				if strings.TrimSpace(n.Config.ConnectorName) == "" {
+					return nil, fmt.Errorf("SOURCE node %q requires connectorName", n.ID)
+				}
+				if ont != nil {
+					conn, ok := ont.Connectors[n.Config.ConnectorName]
+					if !ok {
+						return nil, fmt.Errorf("SOURCE node %q references unknown connector %q", n.ID, n.Config.ConnectorName)
+					}
+					kind := strings.ToLower(strings.TrimSpace(conn.Kind))
+					if kind == "" {
+						kind = "postgres"
+					}
+					switch kind {
+					case "postgres", "mysql":
+						if strings.TrimSpace(n.Config.ResourcePath) == "" && strings.TrimSpace(n.Config.TableName) == "" {
+							return nil, fmt.Errorf("SOURCE node %q targeting %s connector requires resourcePath or tableName", n.ID, kind)
+						}
+					case "s3_parquet", "rest":
+						// resourcePath optional (connector prefix or baseUrl may be used directly)
+					default:
+						return nil, fmt.Errorf("SOURCE node %q connector %q has unsupported batch pipeline kind %q (supported: postgres, mysql, s3_parquet, rest)", n.ID, n.Config.ConnectorName, kind)
+					}
+				}
+			case "ICEBERG_DATASET":
+				if !reDatasetName.MatchString(n.Config.DatasetName) {
+					return nil, fmt.Errorf("SOURCE node %q has invalid datasetName %q (must match %s)", n.ID, n.Config.DatasetName, reDatasetName.String())
+				}
+				if n.Config.DatasetBranch != "" && !reBranchName.MatchString(n.Config.DatasetBranch) {
+					return nil, fmt.Errorf("SOURCE node %q has invalid datasetBranch %q", n.ID, n.Config.DatasetBranch)
+				}
+				switch strings.ToUpper(strings.TrimSpace(n.Config.IncrementalMode)) {
+				case "", "FULL", "WATERMARK", "SNAPSHOT":
+				default:
+					return nil, fmt.Errorf("SOURCE node %q has unsupported incrementalMode %q", n.ID, n.Config.IncrementalMode)
+				}
 			default:
 				return nil, fmt.Errorf("SOURCE node %q has unsupported sourceKind %q", n.ID, sk)
+			}
+		case NodeSQL:
+			if len(ups) == 0 {
+				return nil, fmt.Errorf("SQL node %q requires at least 1 upstream input", n.ID)
+			}
+			if err := ValidateReadOnlyDuckDBSQL(n.Config.SQL); err != nil {
+				return nil, fmt.Errorf("SQL node %q: %w", n.ID, err)
+			}
+			for upID, alias := range n.Config.InputAliases {
+				if !reSafeCol.MatchString(alias) {
+					return nil, fmt.Errorf("SQL node %q has invalid input alias %q for %q", n.ID, alias, upID)
+				}
+			}
+		case NodePython:
+			if len(ups) != 1 {
+				return nil, fmt.Errorf("PYTHON node %q requires exactly 1 upstream input, got %d", n.ID, len(ups))
+			}
+			if strings.TrimSpace(n.Config.RuntimeName) == "" {
+				return nil, fmt.Errorf("PYTHON node %q requires runtimeName", n.ID)
+			}
+			if strings.TrimSpace(n.Config.FunctionRef) == "" {
+				return nil, fmt.Errorf("PYTHON node %q requires functionRef", n.ID)
+			}
+			switch strings.ToUpper(strings.TrimSpace(n.Config.TransferMode)) {
+			case "", "AUTO", "JSON_BATCH", "S3_PARQUET":
+			default:
+				return nil, fmt.Errorf("PYTHON node %q has unsupported transferMode %q", n.ID, n.Config.TransferMode)
 			}
 		case NodeFilter:
 			if len(ups) != 1 {
@@ -217,18 +327,52 @@ func ValidateAndSortDAG(def *PipelineDefinition, ont *spec.CompiledOntology) (*C
 			if len(ups) != 1 {
 				return nil, fmt.Errorf("OUTPUT node %q requires exactly 1 upstream input, got %d", n.ID, len(ups))
 			}
-			if dag.OutputNode != nil {
-				return nil, fmt.Errorf("pipeline may have at most one OUTPUT node")
+			tk := strings.ToUpper(strings.TrimSpace(n.Config.TargetKind))
+			if tk == "" {
+				if n.Config.DatasetName != "" && n.Config.TargetObjectType == "" {
+					tk = TargetIcebergDataset
+				} else {
+					tk = TargetObjectType
+				}
 			}
-			if n.Config.TargetObjectType != "" && ont != nil && ont.ObjectTypes[n.Config.TargetObjectType] == nil {
-				return nil, fmt.Errorf("OUTPUT node %q references unknown targetObjectType %q", n.ID, n.Config.TargetObjectType)
-			}
-			switch n.Config.WriteMode {
-			case "", WriteModeUpsert, WriteModeAppendOnly:
+			switch tk {
+			case TargetObjectType:
+				if n.Config.TargetObjectType != "" && ont != nil && ont.ObjectTypes[n.Config.TargetObjectType] == nil {
+					return nil, fmt.Errorf("OUTPUT node %q references unknown targetObjectType %q", n.ID, n.Config.TargetObjectType)
+				}
+				switch n.Config.WriteMode {
+				case "", WriteModeUpsert, WriteModeAppendOnly:
+				default:
+					return nil, fmt.Errorf("OUTPUT node %q has unsupported writeMode %q (use %s or %s)", n.ID, n.Config.WriteMode, WriteModeUpsert, WriteModeAppendOnly)
+				}
+				if dag.OutputNode != nil && strings.ToUpper(strings.TrimSpace(dag.OutputNode.Config.TargetKind)) != TargetIcebergDataset {
+					return nil, fmt.Errorf("pipeline may have at most one OBJECT_TYPE OUTPUT node")
+				}
+				dag.OutputNode = n
+			case TargetIcebergDataset:
+				if !reDatasetName.MatchString(n.Config.DatasetName) {
+					return nil, fmt.Errorf("OUTPUT node %q has invalid datasetName %q (must match %s)", n.ID, n.Config.DatasetName, reDatasetName.String())
+				}
+				if n.Config.DatasetBranch != "" && !reBranchName.MatchString(n.Config.DatasetBranch) {
+					return nil, fmt.Errorf("OUTPUT node %q has invalid datasetBranch %q", n.ID, n.Config.DatasetBranch)
+				}
+				switch strings.ToUpper(strings.TrimSpace(n.Config.DatasetWriteMode)) {
+				case "", IcebergModeAppend, IcebergModeOverwrite:
+				default:
+					return nil, fmt.Errorf("OUTPUT node %q has unsupported datasetWriteMode %q (use APPEND or OVERWRITE)", n.ID, n.Config.DatasetWriteMode)
+				}
+				switch strings.ToUpper(strings.TrimSpace(n.Config.SchemaEvolution)) {
+				case "", SchemaEvolutionStrict, SchemaEvolutionAddColumns:
+				default:
+					return nil, fmt.Errorf("OUTPUT node %q has unsupported schemaEvolution %q (use STRICT or ADD_COLUMNS)", n.ID, n.Config.SchemaEvolution)
+				}
+				if dag.OutputNode == nil {
+					dag.OutputNode = n
+				}
 			default:
-				return nil, fmt.Errorf("OUTPUT node %q has unsupported writeMode %q (use %s or %s)", n.ID, n.Config.WriteMode, WriteModeUpsert, WriteModeAppendOnly)
+				return nil, fmt.Errorf("OUTPUT node %q has unsupported targetKind %q", n.ID, tk)
 			}
-			dag.OutputNode = n
+			dag.OutputNodes = append(dag.OutputNodes, n)
 		default:
 			return nil, fmt.Errorf("unsupported node kind %q on node %q", n.Kind, n.ID)
 		}

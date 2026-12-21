@@ -26,6 +26,10 @@ type Store interface {
 	DeleteDefinition(ctx context.Context, ontology, id string) error
 
 	InsertRun(ctx context.Context, run PipelineRun) error
+	GetRun(ctx context.Context, ontology, runID string) (*PipelineRun, error)
+	UpdateRun(ctx context.Context, run PipelineRun) error
+	MarkRunCancelRequested(ctx context.Context, ontology, runID string) (*PipelineRun, error)
+	UpdateDefinitionCursors(ctx context.Context, id, watermark string, snapshotCursors map[string]int64) error
 	ListRuns(ctx context.Context, ontology, pipelineID string, limit int) ([]PipelineRun, error)
 
 	InsertQuarantineRows(ctx context.Context, rows []QuarantineRow) error
@@ -47,7 +51,7 @@ func (s *PGStore) ListDefinitions(ctx context.Context, ontology string) ([]Pipel
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 SELECT id, org_id, ontology, api_name, display_name, description, target_object_type,
-       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, status,
+       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
        created_by, created_at, updated_at
 FROM pipeline.definition
 WHERE ontology = $1
@@ -73,7 +77,7 @@ func (s *PGStore) GetDefinition(ctx context.Context, ontology, id string) (*Pipe
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		row := tx.QueryRow(ctx, `
 SELECT id, org_id, ontology, api_name, display_name, description, target_object_type,
-       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, status,
+       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
        created_by, created_at, updated_at
 FROM pipeline.definition
 WHERE ontology = $1 AND (id = $2 OR api_name = $2)
@@ -109,8 +113,12 @@ func (s *PGStore) UpsertDefinition(ctx context.Context, def PipelineDefinition) 
 	if def.DisplayName == "" {
 		def.DisplayName = def.APIName
 	}
+	if def.SnapshotCursors == nil {
+		def.SnapshotCursors = map[string]int64{}
+	}
 	nodesRaw, _ := json.Marshal(def.Nodes)
 	edgesRaw, _ := json.Marshal(def.Edges)
+	cursorsRaw, _ := json.Marshal(def.SnapshotCursors)
 
 	var saved PipelineDefinition
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
@@ -120,8 +128,8 @@ func (s *PGStore) UpsertDefinition(ctx context.Context, def PipelineDefinition) 
 		row := tx.QueryRow(ctx, `
 INSERT INTO pipeline.definition
   (id, org_id, ontology, api_name, display_name, description, target_object_type,
-   nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, status, created_by, updated_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,now())
+   nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status, created_by, updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,now())
 ON CONFLICT (org_id, ontology, api_name) DO UPDATE SET
   display_name = EXCLUDED.display_name,
   description = EXCLUDED.description,
@@ -132,13 +140,14 @@ ON CONFLICT (org_id, ontology, api_name) DO UPDATE SET
   watermark_column = EXCLUDED.watermark_column,
   watermark_value = CASE WHEN EXCLUDED.watermark_value <> '' THEN EXCLUDED.watermark_value ELSE pipeline.definition.watermark_value END,
   watermark_lookback = EXCLUDED.watermark_lookback,
+  snapshot_cursors = CASE WHEN EXCLUDED.snapshot_cursors <> '{}'::jsonb THEN EXCLUDED.snapshot_cursors ELSE pipeline.definition.snapshot_cursors END,
   status = EXCLUDED.status,
   updated_at = now()
 RETURNING id, org_id, ontology, api_name, display_name, description, target_object_type,
-          nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, status,
+          nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
           created_by, created_at, updated_at`,
 			def.ID, orgID, def.Ontology, def.APIName, def.DisplayName, def.Description, def.TargetObjectType,
-			nodesRaw, edgesRaw, def.ScheduleCron, def.WatermarkColumn, def.WatermarkValue, strings.TrimSpace(def.WatermarkLookback), def.Status, def.CreatedBy)
+			nodesRaw, edgesRaw, def.ScheduleCron, def.WatermarkColumn, def.WatermarkValue, strings.TrimSpace(def.WatermarkLookback), cursorsRaw, def.Status, def.CreatedBy)
 		var err error
 		saved, err = scanDef(row)
 		return err
@@ -180,20 +189,149 @@ func insertRun(ctx context.Context, tx pgx.Tx, run PipelineRun) error {
 	if run.QualityReport.Rules == nil {
 		run.QualityReport.Rules = []RuleResult{}
 	}
+	if run.IcebergCommits == nil {
+		run.IcebergCommits = []IcebergCommitRef{}
+	}
+	if run.SourceCursors == nil {
+		run.SourceCursors = map[string]int64{}
+	}
 	nmRaw, _ := json.Marshal(run.NodeMetrics)
 	qrRaw, _ := json.Marshal(run.QualityReport)
+	icRaw, _ := json.Marshal(run.IcebergCommits)
+	scRaw, _ := json.Marshal(run.SourceCursors)
 	_, err := tx.Exec(ctx, `
 INSERT INTO pipeline.run
   (id, org_id, pipeline_id, ontology, pipeline_name, mode, status, target_object_type,
    input_rows, output_rows, inserted_rows, updated_rows, warning_rows, quarantined_rows,
    compiled_sql, node_metrics, quality_report, watermark_before, watermark_after,
-   error_message, triggered_by, duration_ms, started_at, finished_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`,
+   error_message, triggered_by, runner_id, heartbeat_at, cancel_requested,
+   iceberg_commits, source_cursors, duration_ms, started_at, finished_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)`,
 		run.ID, orgID, run.PipelineID, run.Ontology, run.PipelineName, run.Mode, run.Status, run.TargetObjectType,
 		run.InputRows, run.OutputRows, run.InsertedRows, run.UpdatedRows, run.WarningRows, run.QuarantinedRows,
 		run.CompiledSQL, nmRaw, qrRaw, run.WatermarkBefore, run.WatermarkAfter,
-		run.ErrorMessage, run.TriggeredBy, run.DurationMs, run.StartedAt, run.FinishedAt)
+		run.ErrorMessage, run.TriggeredBy, run.RunnerID, run.HeartbeatAt, run.CancelRequested,
+		icRaw, scRaw, run.DurationMs, run.StartedAt, run.FinishedAt)
 	return err
+}
+
+func (s *PGStore) GetRun(ctx context.Context, ontology, runID string) (*PipelineRun, error) {
+	var out *PipelineRun
+	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		row := tx.QueryRow(ctx, `
+SELECT id, org_id, pipeline_id, ontology, pipeline_name, mode, status, target_object_type,
+       input_rows, output_rows, inserted_rows, updated_rows, warning_rows, quarantined_rows,
+       compiled_sql, node_metrics, quality_report, watermark_before, watermark_after,
+       error_message, triggered_by, runner_id, heartbeat_at, cancel_requested,
+       iceberg_commits, source_cursors, duration_ms, started_at, finished_at
+FROM pipeline.run
+WHERE ontology = $1 AND id = $2`, ontology, runID)
+		r, err := scanRun(row)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		out = &r
+		return nil
+	})
+	return out, err
+}
+
+func (s *PGStore) UpdateRun(ctx context.Context, run PipelineRun) error {
+	if run.NodeMetrics == nil {
+		run.NodeMetrics = []NodeMetric{}
+	}
+	if run.QualityReport.Rules == nil {
+		run.QualityReport.Rules = []RuleResult{}
+	}
+	if run.IcebergCommits == nil {
+		run.IcebergCommits = []IcebergCommitRef{}
+	}
+	if run.SourceCursors == nil {
+		run.SourceCursors = map[string]int64{}
+	}
+	nmRaw, _ := json.Marshal(run.NodeMetrics)
+	qrRaw, _ := json.Marshal(run.QualityReport)
+	icRaw, _ := json.Marshal(run.IcebergCommits)
+	scRaw, _ := json.Marshal(run.SourceCursors)
+	return tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+UPDATE pipeline.run
+SET status = $2,
+    input_rows = $3,
+    output_rows = $4,
+    inserted_rows = $5,
+    updated_rows = $6,
+    warning_rows = $7,
+    quarantined_rows = $8,
+    compiled_sql = CASE WHEN $9 <> '' THEN $9 ELSE compiled_sql END,
+    node_metrics = $10,
+    quality_report = $11,
+    watermark_after = CASE WHEN $12 <> '' THEN $12 ELSE watermark_after END,
+    error_message = $13,
+    runner_id = CASE WHEN $14 <> '' THEN $14 ELSE runner_id END,
+    heartbeat_at = COALESCE($15, heartbeat_at),
+    iceberg_commits = $16,
+    source_cursors = $17,
+    duration_ms = $18,
+    finished_at = COALESCE($19, finished_at)
+WHERE id = $1`,
+			run.ID, run.Status, run.InputRows, run.OutputRows, run.InsertedRows, run.UpdatedRows,
+			run.WarningRows, run.QuarantinedRows, run.CompiledSQL, nmRaw, qrRaw, run.WatermarkAfter,
+			run.ErrorMessage, run.RunnerID, run.HeartbeatAt, icRaw, scRaw, run.DurationMs, run.FinishedAt)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
+func (s *PGStore) MarkRunCancelRequested(ctx context.Context, ontology, runID string) (*PipelineRun, error) {
+	var out *PipelineRun
+	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		row := tx.QueryRow(ctx, `
+UPDATE pipeline.run
+SET cancel_requested = true,
+    status = CASE WHEN status = 'QUEUED' THEN 'CANCELLED' ELSE status END,
+    finished_at = CASE WHEN status = 'QUEUED' THEN now() ELSE finished_at END
+WHERE ontology = $1 AND id = $2
+RETURNING id, org_id, pipeline_id, ontology, pipeline_name, mode, status, target_object_type,
+          input_rows, output_rows, inserted_rows, updated_rows, warning_rows, quarantined_rows,
+          compiled_sql, node_metrics, quality_report, watermark_before, watermark_after,
+          error_message, triggered_by, runner_id, heartbeat_at, cancel_requested,
+          iceberg_commits, source_cursors, duration_ms, started_at, finished_at`, ontology, runID)
+		r, err := scanRun(row)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		out = &r
+		return nil
+	})
+	return out, err
+}
+
+func (s *PGStore) UpdateDefinitionCursors(ctx context.Context, id, watermark string, snapshotCursors map[string]int64) error {
+	var cursorsRaw []byte
+	if len(snapshotCursors) > 0 {
+		cursorsRaw, _ = json.Marshal(snapshotCursors)
+	}
+	return tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+UPDATE pipeline.definition
+SET watermark_value = CASE WHEN $2 <> '' THEN $2 ELSE watermark_value END,
+    snapshot_cursors = CASE WHEN $3::jsonb IS NOT NULL THEN snapshot_cursors || $3::jsonb ELSE snapshot_cursors END,
+    updated_at = now()
+WHERE id = $1`, id, watermark, nullableBytes(cursorsRaw))
+		return err
+	})
 }
 
 func (s *PGStore) ListRuns(ctx context.Context, ontology, pipelineID string, limit int) ([]PipelineRun, error) {
@@ -211,7 +349,8 @@ func (s *PGStore) ListRuns(ctx context.Context, ontology, pipelineID string, lim
 SELECT id, org_id, pipeline_id, ontology, pipeline_name, mode, status, target_object_type,
        input_rows, output_rows, inserted_rows, updated_rows, warning_rows, quarantined_rows,
        compiled_sql, node_metrics, quality_report, watermark_before, watermark_after,
-       error_message, triggered_by, duration_ms, started_at, finished_at
+       error_message, triggered_by, runner_id, heartbeat_at, cancel_requested,
+       iceberg_commits, source_cursors, duration_ms, started_at, finished_at
 FROM pipeline.run
 WHERE ontology = $1 AND pipeline_id = $2
 ORDER BY started_at DESC
@@ -221,7 +360,8 @@ LIMIT $3`, ontology, pipelineID, limit)
 SELECT id, org_id, pipeline_id, ontology, pipeline_name, mode, status, target_object_type,
        input_rows, output_rows, inserted_rows, updated_rows, warning_rows, quarantined_rows,
        compiled_sql, node_metrics, quality_report, watermark_before, watermark_after,
-       error_message, triggered_by, duration_ms, started_at, finished_at
+       error_message, triggered_by, runner_id, heartbeat_at, cancel_requested,
+       iceberg_commits, source_cursors, duration_ms, started_at, finished_at
 FROM pipeline.run
 WHERE ontology = $1
 ORDER BY started_at DESC
@@ -382,43 +522,56 @@ type rowScanner interface {
 
 func scanDef(r rowScanner) (PipelineDefinition, error) {
 	var d PipelineDefinition
-	var nodesRaw, edgesRaw []byte
+	var nodesRaw, edgesRaw, cursorsRaw []byte
 	if err := r.Scan(
 		&d.ID, &d.OrgID, &d.Ontology, &d.APIName, &d.DisplayName, &d.Description, &d.TargetObjectType,
-		&nodesRaw, &edgesRaw, &d.ScheduleCron, &d.WatermarkColumn, &d.WatermarkValue, &d.WatermarkLookback, &d.Status,
+		&nodesRaw, &edgesRaw, &d.ScheduleCron, &d.WatermarkColumn, &d.WatermarkValue, &d.WatermarkLookback, &cursorsRaw, &d.Status,
 		&d.CreatedBy, &d.CreatedAt, &d.UpdatedAt,
 	); err != nil {
 		return d, err
 	}
 	_ = json.Unmarshal(nodesRaw, &d.Nodes)
 	_ = json.Unmarshal(edgesRaw, &d.Edges)
+	_ = json.Unmarshal(cursorsRaw, &d.SnapshotCursors)
 	if d.Nodes == nil {
 		d.Nodes = []PipelineNode{}
 	}
 	if d.Edges == nil {
 		d.Edges = []PipelineEdge{}
 	}
+	if d.SnapshotCursors == nil {
+		d.SnapshotCursors = map[string]int64{}
+	}
 	return d, nil
 }
 
 func scanRun(r rowScanner) (PipelineRun, error) {
 	var run PipelineRun
-	var nmRaw, qrRaw []byte
+	var nmRaw, qrRaw, icRaw, scRaw []byte
 	if err := r.Scan(
 		&run.ID, &run.OrgID, &run.PipelineID, &run.Ontology, &run.PipelineName, &run.Mode, &run.Status, &run.TargetObjectType,
 		&run.InputRows, &run.OutputRows, &run.InsertedRows, &run.UpdatedRows, &run.WarningRows, &run.QuarantinedRows,
 		&run.CompiledSQL, &nmRaw, &qrRaw, &run.WatermarkBefore, &run.WatermarkAfter,
-		&run.ErrorMessage, &run.TriggeredBy, &run.DurationMs, &run.StartedAt, &run.FinishedAt,
+		&run.ErrorMessage, &run.TriggeredBy, &run.RunnerID, &run.HeartbeatAt, &run.CancelRequested,
+		&icRaw, &scRaw, &run.DurationMs, &run.StartedAt, &run.FinishedAt,
 	); err != nil {
 		return run, err
 	}
 	_ = json.Unmarshal(nmRaw, &run.NodeMetrics)
 	_ = json.Unmarshal(qrRaw, &run.QualityReport)
+	_ = json.Unmarshal(icRaw, &run.IcebergCommits)
+	_ = json.Unmarshal(scRaw, &run.SourceCursors)
 	if run.NodeMetrics == nil {
 		run.NodeMetrics = []NodeMetric{}
 	}
 	if run.QualityReport.Rules == nil {
 		run.QualityReport.Rules = []RuleResult{}
+	}
+	if run.IcebergCommits == nil {
+		run.IcebergCommits = []IcebergCommitRef{}
+	}
+	if run.SourceCursors == nil {
+		run.SourceCursors = map[string]int64{}
 	}
 	return run, nil
 }
@@ -530,6 +683,75 @@ func (m *MemoryStore) InsertRun(ctx context.Context, run PipelineRun) error {
 	defer m.mu.Unlock()
 	run.OrgID = tenant.OrgFrom(ctx)
 	m.runs = append([]PipelineRun{run}, m.runs...)
+	return nil
+}
+
+func (m *MemoryStore) GetRun(ctx context.Context, ontology, runID string) (*PipelineRun, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	org := tenant.OrgFrom(ctx)
+	for _, r := range m.runs {
+		if r.OrgID == org && r.Ontology == ontology && r.ID == runID {
+			cp := r
+			return &cp, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *MemoryStore) UpdateRun(ctx context.Context, run PipelineRun) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	org := tenant.OrgFrom(ctx)
+	for i, r := range m.runs {
+		if r.OrgID == org && r.ID == run.ID {
+			run.OrgID = org
+			m.runs[i] = run
+			return nil
+		}
+	}
+	return ErrNotFound
+}
+
+func (m *MemoryStore) MarkRunCancelRequested(ctx context.Context, ontology, runID string) (*PipelineRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	org := tenant.OrgFrom(ctx)
+	for i, r := range m.runs {
+		if r.OrgID == org && r.Ontology == ontology && r.ID == runID {
+			r.CancelRequested = true
+			if r.Status == "QUEUED" {
+				r.Status = "CANCELLED"
+				now := time.Now().UTC()
+				r.FinishedAt = &now
+			}
+			m.runs[i] = r
+			cp := r
+			return &cp, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *MemoryStore) UpdateDefinitionCursors(ctx context.Context, id, watermark string, snapshotCursors map[string]int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d, ok := m.defs[id]
+	if !ok {
+		return ErrNotFound
+	}
+	if watermark != "" {
+		d.WatermarkValue = watermark
+	}
+	if len(snapshotCursors) > 0 {
+		if d.SnapshotCursors == nil {
+			d.SnapshotCursors = map[string]int64{}
+		}
+		for k, v := range snapshotCursors {
+			d.SnapshotCursors[k] = v
+		}
+	}
+	m.defs[id] = d
 	return nil
 }
 
