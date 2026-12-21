@@ -60,6 +60,14 @@ func main() {
 			RunnerID:     runnerID,
 		},
 		Iceberg: catMgr,
+		S3Exchange: engine.NewParquetExchanger(engine.S3ExchangeConfig{
+			Endpoint:  catCfg.S3Endpoint,
+			Region:    catCfg.S3Region,
+			Bucket:    catCfg.S3Bucket,
+			AccessKey: catCfg.S3AccessKey,
+			SecretKey: catCfg.S3SecretKey,
+			PathStyle: catCfg.S3PathStyle,
+		}),
 	}
 
 	srv := server.New(

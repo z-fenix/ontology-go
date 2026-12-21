@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 
 import example_functions  # noqa: E402,F401  (registers groundAircraft)
-from ontology_runtime import _Handler, function, invoke, query_function  # noqa: E402
+from ontology_runtime import _Handler, Rejected, function, invoke, invoke_transform, query_function, transform  # noqa: E402
 
 
 @query_function("estimateTurnaround")
@@ -191,3 +191,90 @@ class IsolationTest(unittest.TestCase):
         port = self._serve()
         status, body = _post(port, {"params": {"seconds": 0}})
         self.assertEqual(status, 200, body)
+
+
+@transform("rawParquetCopy", raw_parquet=True)
+def _raw_parquet_copy(ctx):
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        in_p = os.path.join(td, "in.bin")
+        out_p = os.path.join(td, "out.bin")
+        ctx.download_input(in_p)
+        with open(in_p, "rb") as src, open(out_p, "wb") as dst:
+            data = src.read()
+            dst.write(data + b"|TRANSFORMED")
+        ctx.upload_output(out_p)
+    return 42
+
+
+@transform("rejectNegative")
+def _reject_negative(ctx):
+    for r in ctx.rows:
+        if r.get("cost", 0) < 0:
+            raise Rejected("NEGATIVE_COST", "cost must be >= 0")
+    return ctx.rows
+
+
+class TransformTest(unittest.TestCase):
+    def test_json_batch_transform_over_http(self):
+        _Handler.semaphore = None
+        _Handler.call_timeout = 0
+        _Handler.isolate_process = False
+        _Handler.token = ""
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        port = srv.server_address[1]
+
+        status, body = _post(port, {
+            "mode": "JSON_BATCH",
+            "params": {"taxRate": 1.2, "highThreshold": 500},
+            "rows": [{"id": "WO-1", "cost": 100}, {"id": "WO-2", "cost": 500}],
+        }, path="/transforms/enrichWorkOrderCost")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(len(body["rows"]), 2)
+        self.assertEqual(body["rows"][0]["gross_cost"], 120.0)
+        self.assertEqual(body["rows"][0]["risk_tier"], "STANDARD")
+        self.assertEqual(body["rows"][1]["gross_cost"], 600.0)
+        self.assertEqual(body["rows"][1]["risk_tier"], "HIGH")
+
+    def test_transform_rejection_and_not_found(self):
+        st, body = invoke_transform({"ref": "missingTransform", "rows": []})
+        self.assertEqual((st, body["errorCode"]), (404, "TRANSFORM_NOT_REGISTERED"))
+        st, body = invoke_transform({"ref": "rejectNegative", "rows": [{"cost": -1}]})
+        self.assertEqual((st, body["errorCode"]), (422, "NEGATIVE_COST"))
+
+    def test_s3_parquet_presigned_roundtrip(self):
+        storage = {"in": b"PAR1-MOCK-INPUT", "out": b""}
+
+        class PresignedMock(BaseHTTPRequestHandler):
+            def do_GET(self):
+                raw = storage["in"]
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_PUT(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                storage["out"] = self.rfile.read(n)
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        s3_srv = ThreadingHTTPServer(("127.0.0.1", 0), PresignedMock)
+        threading.Thread(target=s3_srv.serve_forever, daemon=True).start()
+        self.addCleanup(s3_srv.shutdown)
+        base = "http://127.0.0.1:%d" % s3_srv.server_address[1]
+
+        st, body = invoke_transform({
+            "ref": "rawParquetCopy",
+            "mode": "S3_PARQUET",
+            "inputUrl": base + "/in.parquet?sig=1",
+            "outputUrl": base + "/out.parquet?sig=2",
+        })
+        self.assertEqual(st, 200, body)
+        self.assertEqual(body["rowsWritten"], 42)
+        self.assertEqual(storage["out"], b"PAR1-MOCK-INPUT|TRANSFORMED")

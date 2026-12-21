@@ -14,6 +14,7 @@ import {
 import {
   CheckCircle2,
   Code2,
+  Database,
   Eye,
   GitMerge,
   Play,
@@ -24,6 +25,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Square,
   Trash2,
   Workflow,
   XCircle,
@@ -31,8 +33,12 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  cancelPipelineDAGRun,
   deletePipelineDef,
   discardPipelineQuarantine,
+  getPipelineDAGRun,
+  listDatasets,
+  listFunctionRuntimes,
   listPipelineDAGRuns,
   listPipelineDefs,
   listPipelineQuarantine,
@@ -41,8 +47,10 @@ import {
   replayPipelineQuarantine,
   runPipelineDAG,
   upsertPipelineDef,
+  type FunctionRuntimeRecord,
   type SessionConfig,
 } from "../api";
+import { IcebergDatasetCenter } from "./IcebergDatasetCenter";
 import {
   Badge,
   Button,
@@ -66,6 +74,7 @@ import { translateApiError } from "../i18n/ontology";
 import { OwnerOnlyNotice } from "../components/OwnerOnlyNotice";
 import type {
   CompiledOntology,
+  DatasetRecord,
   PipelineDefinition,
   PipelineDeriveExpr,
   PipelineEdgeSpec,
@@ -91,6 +100,8 @@ const NODE_COLORS: Record<PipelineNodeKind, { bg: string; border: string; badge:
   JOIN: { bg: "rgba(124,58,237,0.08)", border: "#7c3aed", badge: "ai", labelZh: "多源关联", labelEn: "Join" },
   UNION: { bg: "rgba(99,102,241,0.08)", border: "#4f46e5", badge: "ai", labelZh: "多源合并", labelEn: "Union" },
   DERIVE: { bg: "rgba(245,158,11,0.08)", border: "#d97706", badge: "amber", labelZh: "派生变换", labelEn: "Derive" },
+  SQL: { bg: "rgba(8,145,178,0.08)", border: "#0891b2", badge: "blue", labelZh: "DuckDB SQL", labelEn: "DuckDB SQL" },
+  PYTHON: { bg: "rgba(147,51,234,0.08)", border: "#9333ea", badge: "ai", labelZh: "Python 容器", labelEn: "Python Container" },
   EXPECTATIONS: { bg: "rgba(220,38,38,0.08)", border: "#dc2626", badge: "red", labelZh: "质量门禁", labelEn: "Expectations" },
   OUTPUT: { bg: "rgba(16,185,129,0.08)", border: "#059669", badge: "green", labelZh: "目标落库", labelEn: "Output" },
 };
@@ -119,13 +130,20 @@ function PipelineDAGNode({ data }: NodeProps<Node<DAGNodeData>>) {
     if (spec.kind === "SOURCE") {
       if (c.sourceKind === "INLINE") return `INLINE (${c.inlineRows?.length ?? 0} rows)`;
       if (c.sourceKind === "PG_TABLE") return c.tableName || "PG_TABLE";
+      if (c.sourceKind === "CONNECTOR") return `${c.connectorName || "connector"}:${c.resourcePath || "*"}`;
+      if (c.sourceKind === "ICEBERG_DATASET") return `iceberg://${c.datasetName || "?"}@${c.datasetBranch || "main"}`;
       return c.objectType || "ObjectType";
     }
     if (spec.kind === "FILTER") return `${c.field || "?"} ${c.op || "eq"} ${c.value || ""}`;
     if (spec.kind === "JOIN") return `${c.joinType || "LEFT"} ON ${c.leftKey || "?"}=${c.rightKey || "?"}`;
     if (spec.kind === "UNION") return c.unionMode || "UNION_ALL";
     if (spec.kind === "DERIVE") return `${c.expressions?.length ?? 0} ${isEn ? "exprs" : "派生列"}`;
+    if (spec.kind === "SQL") return (c.sql || "SELECT * FROM ...").replace(/\s+/g, " ").slice(0, 32);
+    if (spec.kind === "PYTHON") return `${c.runtimeName || "python"}::${c.functionRef || "?"}`;
     if (spec.kind === "EXPECTATIONS") return `${c.rules?.length ?? 0} ${isEn ? "rules" : "条质量规则"}`;
+    if (c.targetKind === "ICEBERG_DATASET" || (c.datasetName && !c.targetObjectType)) {
+      return `→ iceberg://${c.datasetName || "?"}@${c.datasetBranch || "main"}`;
+    }
     return c.targetObjectType ? `→ ${c.targetObjectType}` : "Output";
   })();
 
@@ -404,7 +422,17 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
     () => Object.values(ontology.objectTypes ?? {}).filter((o) => !o.virtual).sort((a, b) => a.apiName.localeCompare(b.apiName)),
     [ontology.objectTypes],
   );
+  const batchConnectors = useMemo(
+    () =>
+      Object.entries(ontology.connectors ?? {})
+        .filter(([, c]) => (c.kind || "postgres").toLowerCase() !== "kafka")
+        .sort(([a], [b]) => a.localeCompare(b)),
+    [ontology.connectors],
+  );
 
+  const [workspaceTab, setWorkspaceTab] = useState<"builder" | "datasets">("builder");
+  const [datasets, setDatasets] = useState<DatasetRecord[]>([]);
+  const [runtimes, setRuntimes] = useState<FunctionRuntimeRecord[]>([]);
   const [defs, setDefs] = useState<PipelineDefinition[]>([]);
   const [loadingDefs, setLoadingDefs] = useState(false);
   const [activeDef, setActiveDef] = useState<PipelineDefinition>(() => buildSampleMultiSourcePipeline(ontology, isEn));
@@ -417,6 +445,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
   const [bottomTab, setBottomTab] = useState<"preview" | "quality" | "quarantine" | "runs">("preview");
   const [busy, setBusy] = useState<string>("");
   const [showSQL, setShowSQL] = useState(false);
+  const [activeAsyncRunId, setActiveAsyncRunId] = useState<string>("");
 
   // Inline Quarantine Repair & Replay Modal
   const [repairRow, setRepairRow] = useState<PipelineQuarantineRow | null>(null);
@@ -426,11 +455,15 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
   const loadAll = useCallback(async () => {
     setLoadingDefs(true);
     try {
-      const [list, qRows] = await Promise.all([
+      const [list, qRows, dsList, rtList] = await Promise.all([
         listPipelineDefs(session).catch(() => []),
         ownerRows(listPipelineQuarantine(session, { limit: 100 })),
+        listDatasets(session).catch(() => []),
+        listFunctionRuntimes(session).catch(() => []),
       ]);
       setDefs(list);
+      setDatasets(dsList);
+      setRuntimes(rtList);
       setQuarantine(qRows.rows);
       setQuarantineForbidden(qRows.forbidden);
       if (list.length > 0) {
@@ -460,6 +493,35 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
       .then(setRuns)
       .catch(() => setRuns([]));
   }, [activeDef.id, session]);
+
+  useEffect(() => {
+    if (!activeAsyncRunId) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const latest = await getPipelineDAGRun(session, activeAsyncRunId);
+        setRuns((prev) => [latest, ...prev.filter((r) => r.id !== latest.id)]);
+        if (latest.status !== "QUEUED" && latest.status !== "RUNNING") {
+          setActiveAsyncRunId("");
+          const [qRows, dsList] = await Promise.all([
+            ownerRows(listPipelineQuarantine(session, { limit: 100 })),
+            listDatasets(session).catch(() => []),
+          ]);
+          setQuarantine(qRows.rows);
+          setQuarantineForbidden(qRows.forbidden);
+          setDatasets(dsList);
+          toast(
+            isEn
+              ? `Run ${latest.id} finished (${latest.status}): ${latest.outputRows} rows`
+              : `异步作业 ${latest.id} 已结束（${latest.status}）：产出 ${latest.outputRows} 行`,
+            { tone: latest.status === "SUCCEEDED" ? "success" : latest.status === "CANCELLED" ? "warning" : "danger" },
+          );
+        }
+      } catch {
+        // transient poll error; keep polling
+      }
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [activeAsyncRunId, session, isEn, toast]);
 
   const metricByNode = useMemo(() => {
     const map = new Map<string, PipelineNodeMetric>();
@@ -534,9 +596,13 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                 ? { unionMode: "UNION_ALL" }
                 : kind === "DERIVE"
                   ? { expressions: [{ outputField: "derivedCol", op: "LITERAL", literal: "ok" }] }
-                  : kind === "EXPECTATIONS"
-                    ? { rules: [{ name: "not_null_check", kind: "NOT_NULL", field: objectTypes[0]?.primaryKey || "id", severity: "QUARANTINE" }] }
-                    : { targetObjectType: firstOT, pkField: objectTypes[0]?.primaryKey || "id", writeMode: "UPSERT" },
+                  : kind === "SQL"
+                    ? { sql: `SELECT * FROM ${activeDef.nodes[activeDef.nodes.length - 1]?.id || "src"}` }
+                    : kind === "PYTHON"
+                      ? { runtimeName: runtimes[0]?.runtimeName || "python", functionRef: "enrichWorkOrderCost", transferMode: "AUTO", batchSize: 5000 }
+                      : kind === "EXPECTATIONS"
+                        ? { rules: [{ name: "not_null_check", kind: "NOT_NULL", field: objectTypes[0]?.primaryKey || "id", severity: "QUARANTINE" }] }
+                        : { targetKind: "OBJECT_TYPE", targetObjectType: firstOT, pkField: objectTypes[0]?.primaryKey || "id", writeMode: "UPSERT" },
     };
     const prevLast = activeDef.nodes[activeDef.nodes.length - 1];
     const nextEdges =
@@ -620,7 +686,18 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
         current = saved;
       }
       const run = await runPipelineDAG(session, current.id);
-      setRuns((prev) => [run, ...prev]);
+      setRuns((prev) => [run, ...prev.filter((r) => r.id !== run.id)]);
+      if (run.status === "QUEUED" || run.status === "RUNNING") {
+        setActiveAsyncRunId(run.id);
+        setBottomTab("runs");
+        toast(
+          isEn
+            ? `Dispatched async DuckDB job ${run.id} (${run.status})`
+            : `已提交 DuckDB 独立异步作业 ${run.id}（${run.status}），正在实时轮询进度`,
+          { tone: "success" },
+        );
+        return;
+      }
       const qRows = await ownerRows(listPipelineQuarantine(session, { limit: 100 }));
       setQuarantine(qRows.rows);
       setQuarantineForbidden(qRows.forbidden);
@@ -666,11 +743,58 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
     }
   };
 
+  const handleCancelRun = async (runId: string) => {
+    try {
+      const updated = await cancelPipelineDAGRun(session, runId);
+      setRuns((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      if (updated.status === "CANCELLED" && activeAsyncRunId === runId) {
+        setActiveAsyncRunId("");
+      }
+      toast(isEn ? `Cancel requested for ${runId}` : `已向作业 ${runId} 发送取消中断信号`, { tone: "warning" });
+    } catch (e) {
+      toast(isEn ? "Cancel failed" : "取消作业失败", { tone: "danger", detail: translateApiError(e, t) });
+    }
+  };
+
   const activeQualityReport = preview?.qualityReport ?? runs[0]?.qualityReport ?? null;
   const openQuarantineCount = quarantine.filter((q) => q.status === "QUARANTINED").length;
+  const upstreamForSelected = useMemo(
+    () => (selectedNode ? activeDef.edges.filter((e) => e.target === selectedNode.id).map((e) => e.source) : []),
+    [activeDef.edges, selectedNode],
+  );
 
   return (
     <div className="p-5 flex flex-col gap-4">
+      {/* Top Workspace Switch: Visual Pipeline Builder | Apache Iceberg Dataset Center */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <SegmentedControl
+          value={workspaceTab}
+          onChange={(v) => setWorkspaceTab(v as "builder" | "datasets")}
+          options={[
+            {
+              value: "builder",
+              label: isEn ? "Pipeline Builder (DuckDB)" : "可视化管道编排器 (DuckDB)",
+            },
+            {
+              value: "datasets",
+              label: isEn ? `Iceberg Datasets (${datasets.length})` : `Iceberg 数据集中心 (${datasets.length})`,
+            },
+          ]}
+        />
+        {activeAsyncRunId && (
+          <div className="flex items-center gap-2 rounded-lg border px-3 py-1.5" style={{ borderColor: "var(--accent)", background: "var(--accent-soft)" }}>
+            <Badge tone="blue" mono>RUNNING · {activeAsyncRunId}</Badge>
+            <Button size="xs" variant="danger" icon={<Square size={10} />} onClick={() => void handleCancelRun(activeAsyncRunId)}>
+              {isEn ? "Cancel Run" : "取消作业"}
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {workspaceTab === "datasets" ? (
+        <IcebergDatasetCenter session={session} onDatasetsChanged={setDatasets} />
+      ) : (
+      <>
       {/* Top Header & Governance Toolbar */}
       <Card>
         <CardBody className="py-3.5 flex flex-wrap items-center justify-between gap-3">
@@ -684,9 +808,9 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-[15px] font-semibold m-0" style={{ color: "var(--text-primary)" }}>
-                  {isEn ? "Pipeline Builder DAG & Data Quality Gate" : "多源 Pipeline Builder 与数据质量阻断中心"}
+                  {isEn ? "Pipeline Builder (DuckDB + Apache Iceberg)" : "数据管道编排中心（DuckDB + Apache Iceberg）"}
                 </h2>
-                <Badge tone="blue" mono>Read-Only CTE SQL</Badge>
+                <Badge tone="blue" mono>DuckDB + Iceberg v2</Badge>
                 {!quarantineForbidden && (
                   <Badge tone={openQuarantineCount > 0 ? "amber" : "green"}>
                     {isEn ? `${openQuarantineCount} Quarantined` : `${openQuarantineCount} 条待修复隔离行`}
@@ -695,13 +819,76 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
               </div>
               <p className="text-[12px] mt-0.5 mb-0" style={{ color: "var(--text-muted)" }}>
                 {isEn
-                  ? "Compose multi-source Join/Union/Filter/Derive DAGs, compile to parameterized PostgreSQL CTEs, and enforce WARN / QUARANTINE / FAIL quality expectations."
-                  : "以可视化 DAG 编排多源 Join/Union/清洗/派生管道，安全下推为只读 PostgreSQL CTE SQL 执行，通过 Expectations 阻断或隔离脏数据并支持在线修复重放。"}
+                  ? "Execute visual, read-only DuckDB SQL, and Python container nodes in an isolated runner; read connectors directly and commit versioned Apache Iceberg datasets or Ontology objects."
+                  : "在独立 pipeline-runner 进程中执行可视化算子、受沙箱保护的 DuckDB SQL 与 Python 容器节点；直读外部连接器并原子提交支持分支/回滚的 Apache Iceberg 数据集或本体对象表。"}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              icon={<Database size={13} />}
+              onClick={() => {
+                setActiveDef({
+                  id: "",
+                  ontology: ontology.apiName,
+                  apiName: `${ontology.apiName}IcebergSqlPipeline`,
+                  displayName: isEn ? "DuckDB SQL → Iceberg Dataset" : "DuckDB SQL → Iceberg 版本化数据集模板",
+                  description: isEn
+                    ? "Computes metrics in a sandboxed DuckDB SQL node and commits an atomic Apache Iceberg v2 snapshot."
+                    : "在 DuckDB 只读沙箱 SQL 节点中聚合清洗，并原子提交至 Apache Iceberg v2 数据集（支持分支/回滚/时间旅行）。",
+                  nodes: [
+                    {
+                      id: "src_batch",
+                      kind: "SOURCE",
+                      label: isEn ? "Inline Batch" : "样例输入批次",
+                      position: { x: 40, y: 100 },
+                      config: {
+                        sourceKind: "INLINE",
+                        inlineRows: [
+                          { id: "REC-1", category: "ENGINE", cost: 1200 },
+                          { id: "REC-2", category: "AVIONICS", cost: 850 },
+                          { id: "REC-3", category: "ENGINE", cost: 2400 },
+                        ],
+                      },
+                    },
+                    {
+                      id: "sql_agg",
+                      kind: "SQL",
+                      label: isEn ? "DuckDB SQL Aggregate" : "DuckDB 只读 SQL 聚合",
+                      position: { x: 340, y: 100 },
+                      config: {
+                        sql: "SELECT category, COUNT(*) AS order_count, SUM(cost) AS total_cost FROM src_batch GROUP BY category",
+                      },
+                    },
+                    {
+                      id: "out_iceberg",
+                      kind: "OUTPUT",
+                      label: isEn ? "Iceberg Dataset" : "写入 Iceberg 数据集",
+                      position: { x: 660, y: 100 },
+                      config: {
+                        targetKind: "ICEBERG_DATASET",
+                        datasetName: `${ontology.apiName}_category_metrics`,
+                        datasetBranch: "main",
+                        datasetWriteMode: "OVERWRITE",
+                        schemaEvolution: "ADD_COLUMNS",
+                      },
+                    },
+                  ],
+                  edges: [
+                    { id: "e1", source: "src_batch", target: "sql_agg" },
+                    { id: "e2", source: "sql_agg", target: "out_iceberg" },
+                  ],
+                  status: "ACTIVE",
+                });
+                setSelectedNodeId("sql_agg");
+                setPreview(null);
+              }}
+              data-testid="pipeline-load-iceberg-template-btn"
+            >
+              {isEn ? "SQL → Iceberg Template" : "SQL → Iceberg 模板"}
+            </Button>
             <Button
               size="sm"
               icon={<Sparkles size={13} />}
@@ -871,8 +1058,8 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
               <div className="pt-1 border-t" style={{ borderColor: "var(--border-subtle)" }}>
                 <FieldLabel>{isEn ? "Append DAG Node" : "添加 DAG 算子节点"}</FieldLabel>
                 <div className="grid grid-cols-2 gap-1.5 mt-1">
-                  {(["SOURCE", "FILTER", "JOIN", "UNION", "DERIVE", "EXPECTATIONS", "OUTPUT"] as PipelineNodeKind[]).map((k) => (
-                    <Button key={k} size="xs" icon={<Plus size={11} />} onClick={() => addNode(k)}>
+                  {(["SOURCE", "FILTER", "JOIN", "UNION", "DERIVE", "SQL", "PYTHON", "EXPECTATIONS", "OUTPUT"] as PipelineNodeKind[]).map((k) => (
+                    <Button key={k} size="xs" icon={<Plus size={11} />} onClick={() => addNode(k)} data-testid={`pipeline-add-node-${k.toLowerCase()}`}>
                       {isEn ? NODE_COLORS[k].labelEn : NODE_COLORS[k].labelZh}
                     </Button>
                   ))}
@@ -977,10 +1164,108 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                           onChange={(e) => updateNodeConfig(selectedNode.id, { sourceKind: e.target.value })}
                         >
                           <option value="OBJECT_TYPE">OBJECT_TYPE ({isEn ? "Materialized Ontology Table" : "本体物化对象表"})</option>
+                          <option value="CONNECTOR">CONNECTOR ({isEn ? "External PG / MySQL / S3 / REST" : "外部连接器（PG/MySQL/S3/REST）"})</option>
+                          <option value="ICEBERG_DATASET">ICEBERG_DATASET ({isEn ? "Managed Iceberg Dataset" : "Iceberg 版本化数据集"})</option>
                           <option value="INLINE">INLINE ({isEn ? "Staging JSON Batch" : "在线暂存 JSON 批次"})</option>
                           <option value="PG_TABLE">PG_TABLE ({isEn ? "PostgreSQL Table (public/staging/obj)" : "PostgreSQL 只读表"})</option>
                         </Select>
                       </div>
+                      {selectedNode.config.sourceKind === "CONNECTOR" && (
+                        <>
+                          <div>
+                            <FieldLabel>{isEn ? "Connector (from Ontology YAML)" : "外部连接器（本体已声明）"}</FieldLabel>
+                            <Select
+                              className="w-full font-mono"
+                              value={selectedNode.config.connectorName || ""}
+                              onChange={(e) => updateNodeConfig(selectedNode.id, { connectorName: e.target.value })}
+                            >
+                              <option value="">-- {isEn ? "Select connector" : "选择连接器"} --</option>
+                              {batchConnectors.map(([name, c]) => (
+                                <option key={name} value={name}>
+                                  {name} ({c.kind || "postgres"})
+                                </option>
+                              ))}
+                            </Select>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <FieldLabel>{isEn ? "Table / S3 Path / Endpoint" : "表名 / S3 路径 / 接口路径"}</FieldLabel>
+                              <Input
+                                className="w-full font-mono"
+                                value={selectedNode.config.resourcePath || ""}
+                                onChange={(e) => updateNodeConfig(selectedNode.id, { resourcePath: e.target.value })}
+                                placeholder="public.orders or raw/*.parquet"
+                              />
+                            </div>
+                            <div>
+                              <FieldLabel>{isEn ? "File Format (S3)" : "文件格式（S3）"}</FieldLabel>
+                              <Select
+                                className="w-full"
+                                value={selectedNode.config.connectorFormat || "parquet"}
+                                onChange={(e) => updateNodeConfig(selectedNode.id, { connectorFormat: e.target.value })}
+                              >
+                                <option value="parquet">Parquet</option>
+                                <option value="csv">CSV</option>
+                                <option value="json">JSON / NDJSON</option>
+                              </Select>
+                            </div>
+                          </div>
+                        </>
+                      )}
+                      {selectedNode.config.sourceKind === "ICEBERG_DATASET" && (
+                        <>
+                          <div>
+                            <FieldLabel>{isEn ? "Iceberg Dataset" : "Apache Iceberg 数据集"}</FieldLabel>
+                            <Select
+                              className="w-full font-mono"
+                              value={selectedNode.config.datasetName || ""}
+                              onChange={(e) => updateNodeConfig(selectedNode.id, { datasetName: e.target.value })}
+                            >
+                              <option value="">-- {isEn ? "Select dataset" : "选择数据集"} --</option>
+                              {datasets.map((d) => (
+                                <option key={d.id} value={d.name}>
+                                  {d.name} ({d.defaultBranch || "main"})
+                                </option>
+                              ))}
+                            </Select>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <FieldLabel>{isEn ? "Branch / Tag" : "分支 / 标签"}</FieldLabel>
+                              <Input
+                                className="w-full font-mono"
+                                value={selectedNode.config.datasetBranch || "main"}
+                                onChange={(e) => updateNodeConfig(selectedNode.id, { datasetBranch: e.target.value })}
+                              />
+                            </div>
+                            <div>
+                              <FieldLabel>{isEn ? "Incremental Mode" : "增量消费模式"}</FieldLabel>
+                              <Select
+                                className="w-full"
+                                value={selectedNode.config.incrementalMode || "FULL"}
+                                onChange={(e) => updateNodeConfig(selectedNode.id, { incrementalMode: e.target.value })}
+                              >
+                                <option value="FULL">FULL ({isEn ? "Full snapshot" : "全量读取"})</option>
+                                <option value="SNAPSHOT">SNAPSHOT ({isEn ? "Iceberg snapshot delta" : "Iceberg 快照增量"})</option>
+                                <option value="WATERMARK">WATERMARK ({isEn ? "Watermark column" : "水位列增量"})</option>
+                              </Select>
+                            </div>
+                          </div>
+                          <div>
+                            <FieldLabel>{isEn ? "Pin Snapshot ID (optional Time-Travel)" : "固定快照 ID（可选时间旅行）"}</FieldLabel>
+                            <Input
+                              className="w-full font-mono"
+                              type="number"
+                              value={selectedNode.config.datasetSnapshotId || ""}
+                              onChange={(e) =>
+                                updateNodeConfig(selectedNode.id, {
+                                  datasetSnapshotId: e.target.value ? Number(e.target.value) : undefined,
+                                })
+                              }
+                            />
+                          </div>
+                        </>
+                      )}
                       {(selectedNode.config.sourceKind || "OBJECT_TYPE") === "OBJECT_TYPE" && (
                         <div>
                           <FieldLabel>{isEn ? "Object Type" : "对象类型"}</FieldLabel>
@@ -1363,35 +1648,223 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                     </div>
                   )}
 
+                  {/* SQL node config */}
+                  {selectedNode.kind === "SQL" && (
+                    <div className="flex flex-col gap-2.5">
+                      <Callout tone="info">
+                        <div className="text-[11.5px]">
+                          {isEn
+                            ? "Executes read-only DuckDB SQL with enable_external_access=false. Reference upstream nodes directly as views:"
+                            : "在 enable_external_access=false 沙箱内执行只读 DuckDB SQL，可直接以表名引用上游节点："}
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {upstreamForSelected.length > 0 ? (
+                              upstreamForSelected.map((u) => (
+                                <Badge key={u} tone="blue" mono>{u}</Badge>
+                              ))
+                            ) : (
+                              <span style={{ color: "var(--text-muted)" }}>{isEn ? "(connect an upstream node)" : "（请先从上游节点连线）"}</span>
+                            )}
+                          </div>
+                        </div>
+                      </Callout>
+                      <div>
+                        <FieldLabel>{isEn ? "DuckDB Read-Only SQL (SELECT / WITH)" : "DuckDB 只读 SQL（仅限 SELECT / WITH）"}</FieldLabel>
+                        <Textarea
+                          rows={8}
+                          className="w-full font-mono text-[11.5px]"
+                          value={selectedNode.config.sql || ""}
+                          onChange={(e) => updateNodeConfig(selectedNode.id, { sql: e.target.value })}
+                          placeholder="SELECT * FROM src_node WHERE cost > 0"
+                          data-testid="pipeline-sql-editor"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* PYTHON container node config */}
+                  {selectedNode.kind === "PYTHON" && (
+                    <div className="flex flex-col gap-2.5">
+                      <div>
+                        <FieldLabel>{isEn ? "Registered Python Runtime" : "已注册 Python 函数容器"}</FieldLabel>
+                        <Select
+                          className="w-full font-mono"
+                          value={selectedNode.config.runtimeName || ""}
+                          onChange={(e) => updateNodeConfig(selectedNode.id, { runtimeName: e.target.value })}
+                        >
+                          <option value="">-- {isEn ? "Select runtime or type below" : "选择运行时"} --</option>
+                          {runtimes.map((rt) => (
+                            <option key={rt.runtimeName} value={rt.runtimeName}>
+                              {rt.runtimeName} ({rt.baseUrl})
+                            </option>
+                          ))}
+                          {selectedNode.config.runtimeName &&
+                            !runtimes.some((r) => r.runtimeName === selectedNode.config.runtimeName) && (
+                              <option value={selectedNode.config.runtimeName}>{selectedNode.config.runtimeName}</option>
+                            )}
+                        </Select>
+                      </div>
+                      <div>
+                        <FieldLabel>{isEn ? "@transform Function Ref" : "@transform 函数标识 (functionRef)"}</FieldLabel>
+                        <Input
+                          className="w-full font-mono"
+                          value={selectedNode.config.functionRef || ""}
+                          onChange={(e) => updateNodeConfig(selectedNode.id, { functionRef: e.target.value })}
+                          placeholder="enrichWorkOrderCost"
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <FieldLabel>{isEn ? "Data Exchange Mode" : "数据交换协议"}</FieldLabel>
+                          <Select
+                            className="w-full"
+                            value={selectedNode.config.transferMode || "AUTO"}
+                            onChange={(e) => updateNodeConfig(selectedNode.id, { transferMode: e.target.value })}
+                          >
+                            <option value="AUTO">AUTO ({isEn ? "JSON <10k / Parquet ≥10k" : "自动切换"})</option>
+                            <option value="JSON_BATCH">JSON_BATCH ({isEn ? "Chunked HTTP JSON" : "分块 JSON"})</option>
+                            <option value="S3_PARQUET">S3_PARQUET ({isEn ? "Presigned S3 Parquet" : "S3 预签名 Parquet"})</option>
+                          </Select>
+                        </div>
+                        <div>
+                          <FieldLabel>{isEn ? "Batch Size" : "单批行数"}</FieldLabel>
+                          <Input
+                            className="w-full font-mono"
+                            type="number"
+                            value={selectedNode.config.batchSize || 5000}
+                            onChange={(e) => updateNodeConfig(selectedNode.id, { batchSize: Number(e.target.value) || 5000 })}
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <FieldLabel>{isEn ? "Transform Params (JSON)" : "透传参数 (JSON)"}</FieldLabel>
+                        <Textarea
+                          rows={4}
+                          className="w-full font-mono text-[11px]"
+                          value={JSON.stringify(selectedNode.config.params ?? {}, null, 2)}
+                          onChange={(e) => {
+                            try {
+                              const parsed = JSON.parse(e.target.value);
+                              if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                                updateNodeConfig(selectedNode.id, { params: parsed });
+                              }
+                            } catch {
+                              // ignore transient invalid JSON while typing
+                            }
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
                   {/* OUTPUT config */}
                   {selectedNode.kind === "OUTPUT" && (
                     <div className="flex flex-col gap-2">
                       <div>
-                        <FieldLabel>{isEn ? "Target ObjectType" : "目标落库对象类型"}</FieldLabel>
+                        <FieldLabel>{isEn ? "Output Target Kind" : "输出目标类型"}</FieldLabel>
                         <Select
                           className="w-full"
-                          value={selectedNode.config.targetObjectType || ""}
-                          onChange={(e) => {
-                            const otName = e.target.value;
-                            const pk = ontology.objectTypes?.[otName]?.primaryKey || "id";
-                            updateNodeConfig(selectedNode.id, { targetObjectType: otName, pkField: pk });
-                            setActiveDef((p) => ({ ...p, targetObjectType: otName }));
-                          }}
+                          value={
+                            selectedNode.config.targetKind ||
+                            (selectedNode.config.datasetName && !selectedNode.config.targetObjectType
+                              ? "ICEBERG_DATASET"
+                              : "OBJECT_TYPE")
+                          }
+                          onChange={(e) => updateNodeConfig(selectedNode.id, { targetKind: e.target.value })}
                         >
-                          <option value="">({isEn ? "Preview Only" : "仅只读分析"})</option>
-                          {objectTypes.map((ot) => (
-                            <option key={ot.apiName} value={ot.apiName}>{ot.apiName}</option>
-                          ))}
+                          <option value="OBJECT_TYPE">OBJECT_TYPE ({isEn ? "Materialize to Ontology Objects" : "物化到本体对象表"})</option>
+                          <option value="ICEBERG_DATASET">ICEBERG_DATASET ({isEn ? "Commit to Apache Iceberg Dataset" : "提交至 Apache Iceberg 数据集"})</option>
                         </Select>
                       </div>
-                      <div>
-                        <FieldLabel>{isEn ? "Primary Key Field" : "主键字段 (pkField)"}</FieldLabel>
-                        <Input
-                          className="w-full font-mono"
-                          value={selectedNode.config.pkField || ""}
-                          onChange={(e) => updateNodeConfig(selectedNode.id, { pkField: e.target.value })}
-                        />
-                      </div>
+                      {(selectedNode.config.targetKind ||
+                        (selectedNode.config.datasetName && !selectedNode.config.targetObjectType
+                          ? "ICEBERG_DATASET"
+                          : "OBJECT_TYPE")) === "ICEBERG_DATASET" ? (
+                        <>
+                          <div>
+                            <FieldLabel>{isEn ? "Dataset Name (lowercase_snake)" : "目标数据集标识"}</FieldLabel>
+                            <Input
+                              className="w-full font-mono"
+                              value={selectedNode.config.datasetName || ""}
+                              onChange={(e) => updateNodeConfig(selectedNode.id, { datasetName: e.target.value })}
+                              placeholder="work_order_metrics"
+                            />
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <FieldLabel>{isEn ? "Target Branch" : "写入分支"}</FieldLabel>
+                              <Input
+                                className="w-full font-mono"
+                                value={selectedNode.config.datasetBranch || "main"}
+                                onChange={(e) => updateNodeConfig(selectedNode.id, { datasetBranch: e.target.value })}
+                              />
+                            </div>
+                            <div>
+                              <FieldLabel>{isEn ? "Write Mode" : "提交模式"}</FieldLabel>
+                              <Select
+                                className="w-full"
+                                value={selectedNode.config.datasetWriteMode || "APPEND"}
+                                onChange={(e) => updateNodeConfig(selectedNode.id, { datasetWriteMode: e.target.value })}
+                              >
+                                <option value="APPEND">APPEND ({isEn ? "Append snapshot" : "追加快照"})</option>
+                                <option value="OVERWRITE">OVERWRITE ({isEn ? "Atomic overwrite" : "原子覆写"})</option>
+                              </Select>
+                            </div>
+                          </div>
+                          <div>
+                            <FieldLabel>{isEn ? "Schema Evolution Policy" : "Schema 演化策略"}</FieldLabel>
+                            <Select
+                              className="w-full"
+                              value={selectedNode.config.schemaEvolution || "STRICT"}
+                              onChange={(e) => updateNodeConfig(selectedNode.id, { schemaEvolution: e.target.value })}
+                            >
+                              <option value="STRICT">STRICT ({isEn ? "Reject drift" : "严格校验"})</option>
+                              <option value="ADD_COLUMNS">ADD_COLUMNS ({isEn ? "Auto-add nullable columns" : "允许新增可空列"})</option>
+                            </Select>
+                          </div>
+                          <div>
+                            <FieldLabel>{isEn ? "Dataset Markings (comma-separated)" : "数据集密级标记 Markings"}</FieldLabel>
+                            <Input
+                              className="w-full font-mono"
+                              value={(selectedNode.config.datasetMarkings ?? []).join(", ")}
+                              onChange={(e) =>
+                                updateNodeConfig(selectedNode.id, {
+                                  datasetMarkings: e.target.value.split(",").map((s) => s.trim()).filter(Boolean),
+                                })
+                              }
+                              placeholder="COMPARTMENT:FINANCE"
+                            />
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div>
+                            <FieldLabel>{isEn ? "Target ObjectType" : "目标落库对象类型"}</FieldLabel>
+                            <Select
+                              className="w-full"
+                              value={selectedNode.config.targetObjectType || ""}
+                              onChange={(e) => {
+                                const otName = e.target.value;
+                                const pk = ontology.objectTypes?.[otName]?.primaryKey || "id";
+                                updateNodeConfig(selectedNode.id, { targetObjectType: otName, pkField: pk });
+                                setActiveDef((p) => ({ ...p, targetObjectType: otName }));
+                              }}
+                            >
+                              <option value="">({isEn ? "Preview Only" : "仅只读分析"})</option>
+                              {objectTypes.map((ot) => (
+                                <option key={ot.apiName} value={ot.apiName}>{ot.apiName}</option>
+                              ))}
+                            </Select>
+                          </div>
+                          <div>
+                            <FieldLabel>{isEn ? "Primary Key Field" : "主键字段 (pkField)"}</FieldLabel>
+                            <Input
+                              className="w-full font-mono"
+                              value={selectedNode.config.pkField || ""}
+                              onChange={(e) => updateNodeConfig(selectedNode.id, { pkField: e.target.value })}
+                            />
+                          </div>
+                        </>
+                      )}
                     </div>
                   )}
                 </>
@@ -1637,11 +2110,29 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                 <tbody>
                   {runs.map((r) => (
                     <tr key={r.id} className="border-t" style={{ borderColor: "var(--border-subtle)" }}>
-                      <td className="px-3 py-2 font-mono">{r.id}</td>
+                      <td className="px-3 py-2 font-mono">
+                        <div>{r.id}</div>
+                        {r.icebergCommits && r.icebergCommits.length > 0 && (
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {r.icebergCommits.map((c, idx) => (
+                              <Badge key={`${c.dataset}-${idx}`} tone="blue" mono>
+                                {c.dataset}@{c.branch} #{String(c.snapshotId).slice(-6)}
+                              </Badge>
+                            ))}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-3 py-2">
-                        <Badge tone={r.status === "SUCCEEDED" ? "green" : r.status === "BLOCKED_BY_QUALITY" ? "red" : "amber"}>
-                          {r.status}
-                        </Badge>
+                        <div className="flex items-center gap-1.5">
+                          <Badge tone={r.status === "SUCCEEDED" ? "green" : r.status === "BLOCKED_BY_QUALITY" || r.status === "FAILED" ? "red" : r.status === "RUNNING" || r.status === "QUEUED" ? "blue" : "amber"}>
+                            {r.status}
+                          </Badge>
+                          {(r.status === "QUEUED" || r.status === "RUNNING") && (
+                            <Button size="xs" variant="danger" icon={<Square size={9} />} onClick={() => void handleCancelRun(r.id)}>
+                              {isEn ? "Cancel" : "取消"}
+                            </Button>
+                          )}
+                        </div>
                       </td>
                       <td className="px-3 py-2 font-mono">
                         {r.inputRows} / {r.outputRows} / +{r.insertedRows} / ~{r.updatedRows} / Q:{r.quarantinedRows}
@@ -1705,6 +2196,8 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
           </div>
         )}
       </Modal>
+      </>
+      )}
     </div>
   );
 }

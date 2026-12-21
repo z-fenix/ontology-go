@@ -1817,6 +1817,8 @@ export type PipelineNodeKind =
   | "JOIN"
   | "UNION"
   | "DERIVE"
+  | "SQL"
+  | "PYTHON"
   | "EXPECTATIONS"
   | "OUTPUT";
 
@@ -1845,12 +1847,19 @@ export interface PipelineQualityRule {
 }
 
 export interface PipelineNodeConfig {
-  sourceKind?: "OBJECT_TYPE" | "PG_TABLE" | "INLINE" | string;
+  sourceKind?: "OBJECT_TYPE" | "PG_TABLE" | "INLINE" | "CONNECTOR" | "ICEBERG_DATASET" | string;
   objectType?: string;
   tableName?: string;
   columns?: string[];
   inlineRows?: Array<Record<string, unknown>>;
   watermarkColumn?: string;
+  connectorName?: string;
+  connectorFormat?: "parquet" | "csv" | "json" | string;
+  resourcePath?: string;
+  datasetName?: string;
+  datasetBranch?: string;
+  datasetSnapshotId?: number;
+  incrementalMode?: "FULL" | "WATERMARK" | "SNAPSHOT" | string;
   field?: string;
   op?: string;
   value?: string;
@@ -1864,11 +1873,23 @@ export interface PipelineNodeConfig {
   selectRightColumns?: string[];
   unionMode?: "UNION_ALL" | "UNION" | string;
   expressions?: PipelineDeriveExpr[];
+  sql?: string;
+  inputAliases?: Record<string, string>;
+  runtimeName?: string;
+  functionRef?: string;
+  transferMode?: "AUTO" | "JSON_BATCH" | "S3_PARQUET" | string;
+  batchSize?: number;
+  timeoutSeconds?: number;
+  params?: Record<string, unknown>;
   rules?: PipelineQualityRule[];
+  targetKind?: "OBJECT_TYPE" | "ICEBERG_DATASET" | string;
   targetObjectType?: string;
   pkField?: string;
   columnMapping?: Record<string, string>;
   writeMode?: string;
+  datasetWriteMode?: "APPEND" | "OVERWRITE" | string;
+  schemaEvolution?: "STRICT" | "ADD_COLUMNS" | string;
+  datasetMarkings?: string[];
 }
 
 export interface PipelineNodeSpec {
@@ -1900,6 +1921,7 @@ export interface PipelineDefinition {
   watermarkValue?: string;
   /** How far below the watermark a run looks for late rows: "24h" for timestamps and dates, "1000" for numbers. */
   watermarkLookback?: string;
+  snapshotCursors?: Record<string, number>;
   status: "ACTIVE" | "PAUSED" | "DRAFT" | string;
   createdBy?: string;
   createdAt?: string;
@@ -1961,6 +1983,14 @@ export interface PipelineQuarantineRow {
   createdAt: string;
 }
 
+export interface IcebergCommitRef {
+  dataset: string;
+  branch: string;
+  snapshotId: number;
+  rowsWritten: number;
+  mode: "APPEND" | "OVERWRITE" | string;
+}
+
 export interface PipelineRunRecord {
   id: string;
   orgId?: string;
@@ -1968,7 +1998,7 @@ export interface PipelineRunRecord {
   ontology: string;
   pipelineName: string;
   mode: "PREVIEW" | "RUN" | "REPLAY" | string;
-  status: "RUNNING" | "SUCCEEDED" | "BLOCKED_BY_QUALITY" | "FAILED" | string;
+  status: "QUEUED" | "RUNNING" | "SUCCEEDED" | "BLOCKED_BY_QUALITY" | "FAILED" | "CANCELLED" | string;
   targetObjectType?: string;
   inputRows: number;
   outputRows: number;
@@ -1983,9 +2013,75 @@ export interface PipelineRunRecord {
   watermarkAfter?: string;
   errorMessage?: string;
   triggeredBy?: string;
+  runnerId?: string;
+  heartbeatAt?: string;
+  cancelRequested?: boolean;
+  icebergCommits?: IcebergCommitRef[];
+  sourceCursors?: Record<string, number>;
   durationMs: number;
   startedAt: string;
   finishedAt?: string;
+}
+
+export interface DatasetRecord {
+  id: string;
+  orgId: string;
+  ontology: string;
+  name: string;
+  displayName: string;
+  description?: string;
+  catalogNamespace: string;
+  tableName: string;
+  warehouseLocation?: string;
+  defaultBranch: string;
+  markings: string[];
+  schemaEvolutionPolicy: "STRICT" | "ADD_COLUMNS" | string;
+  lastSnapshotId: number;
+  lastRunId?: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DatasetSchemaField {
+  id: number;
+  name: string;
+  type: string;
+  required: boolean;
+}
+
+export interface DatasetSnapshot {
+  snapshotId: number;
+  parentSnapshotId?: number;
+  sequenceNumber: number;
+  timestampMs: number;
+  operation: string;
+  summary?: Record<string, string>;
+  manifestList?: string;
+}
+
+export interface DatasetBranch {
+  name: string;
+  type: "branch" | "tag" | string;
+  snapshotId: number;
+}
+
+export interface DatasetDetailResponse {
+  dataset: DatasetRecord;
+  schema?: DatasetSchemaField[];
+  snapshots?: DatasetSnapshot[];
+  branches?: DatasetBranch[];
+  currentSnapshotId?: number;
+}
+
+export interface DatasetPreviewResult {
+  dataset: string;
+  branch?: string;
+  snapshotId: number;
+  schema: DatasetSchemaField[];
+  columns: string[];
+  rows: Array<Record<string, unknown>>;
+  durationMs: number;
 }
 
 export interface PipelinePreviewResult {

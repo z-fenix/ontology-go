@@ -28,7 +28,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 _FUNCTIONS = {}
 _QUERY_FUNCTIONS = {}
-MAX_REQUEST = 8 << 20
+_TRANSFORMS = {}
+MAX_REQUEST = 32 << 20
 
 # Per-call isolation (Spec 5.3). All four are read once by serve(); see runtimes/README.md.
 #   ONTO_RUNTIME_MAX_CONCURRENCY   calls in flight at once, 0 = unlimited (default 0)
@@ -200,8 +201,114 @@ def query_function(ref):
     return deco
 
 
+class TransformContext:
+    """Context passed to a @transform("<ref>") pipeline batch function."""
+
+    def __init__(self, req):
+        self.ref = req.get("ref") or ""
+        self.mode = (req.get("mode") or "JSON_BATCH").upper()
+        self.ontology = req.get("ontology") or ""
+        self.params = req.get("params") or {}
+        self.rows = list(req.get("rows") or [])
+        self.input_url = req.get("inputUrl") or ""
+        self.output_url = req.get("outputUrl") or ""
+
+    def download_input(self, dest_path, timeout=120):
+        """Downloads the S3_PARQUET input file from presigned input_url to dest_path."""
+        if not self.input_url:
+            raise ValueError("input_url is empty (mode=%s)" % self.mode)
+        req = urllib.request.Request(self.input_url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp, open(dest_path, "wb") as f:
+            while True:
+                chunk = resp.read(1 << 20)
+                if not chunk:
+                    break
+                f.write(chunk)
+        return dest_path
+
+    def upload_output(self, src_path, timeout=120):
+        """Uploads a Parquet file at src_path to the presigned S3 output_url."""
+        if not self.output_url:
+            raise ValueError("output_url is empty (mode=%s)" % self.mode)
+        with open(src_path, "rb") as f:
+            data = f.read()
+        req = urllib.request.Request(
+            self.output_url,
+            data=data,
+            method="PUT",
+            headers={"Content-Type": "application/octet-stream", "Content-Length": str(len(data))},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            resp.read()
+
+
+def transform(ref, raw_parquet=False):
+    """Registers a batch pipeline transform exposed at POST /transforms/<ref>.
+
+    In JSON_BATCH mode the function receives ctx.rows (list of dicts) and returns a list of dicts.
+    In S3_PARQUET mode:
+      - If raw_parquet=True, the function manages ctx.download_input() / ctx.upload_output() directly
+        and returns rows_written (int) or {"rowsWritten": int}.
+      - If raw_parquet=False (default), the runtime transparently loads Parquet via pyarrow into
+        ctx.rows, calls fn(ctx), and uploads the resulting rows back as Parquet to ctx.output_url.
+    """
+    def deco(fn):
+        _TRANSFORMS[ref] = (fn, bool(raw_parquet))
+        return fn
+    return deco
+
+
+def invoke_transform(req):
+    """Runs one pipeline @transform invocation and returns (status, body). Exposed for tests."""
+    ref = req.get("ref", "")
+    entry = _TRANSFORMS.get(ref)
+    if entry is None:
+        return 404, {"errorCode": "TRANSFORM_NOT_REGISTERED", "message": "transform %r is not registered" % ref}
+    fn, raw_parquet = entry
+    ctx = TransformContext(req)
+    try:
+        if ctx.mode == "S3_PARQUET":
+            if raw_parquet:
+                out = fn(ctx)
+                if isinstance(out, dict):
+                    return 200, out
+                return 200, {"rowsWritten": int(out or 0)}
+            return _invoke_parquet_via_rows(fn, ctx)
+        out_rows = fn(ctx)
+        return 200, {"rows": list(out_rows or [])}
+    except Rejected as r:
+        return 422, {"errorCode": r.code, "message": r.message}
+    except Exception as e:  # noqa: BLE001
+        return 500, {"message": "%s: %s" % (type(e).__name__, e)}
+
+
+def _invoke_parquet_via_rows(fn, ctx):
+    import tempfile
+    try:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+    except ImportError:
+        return 501, {
+            "errorCode": "PYARROW_NOT_INSTALLED",
+            "message": "S3_PARQUET row-bridge mode requires pyarrow in the Python container, or register @transform(..., raw_parquet=True)",
+        }
+    with tempfile.TemporaryDirectory(prefix="onto-py-transform-") as tmpdir:
+        in_path = os.path.join(tmpdir, "in.parquet")
+        out_path = os.path.join(tmpdir, "out.parquet")
+        ctx.download_input(in_path)
+        tbl = pq.read_table(in_path)
+        ctx.rows = tbl.to_pylist()
+        out_rows = list(fn(ctx) or [])
+        out_tbl = pa.Table.from_pylist(out_rows) if out_rows else pa.table({})
+        pq.write_table(out_tbl, out_path, compression="zstd")
+        ctx.upload_output(out_path)
+        return 200, {"rowsWritten": len(out_rows)}
+
+
 def invoke(req):
     """Runs one invocation request and returns (status, body). Exposed for tests."""
+    if req.get("_kind") == "transform":
+        return invoke_transform(req)
     ref = req.get("ref", "")
     kind = req.get("kind", "")
     qfn = _QUERY_FUNCTIONS.get(ref)
@@ -286,7 +393,19 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/healthz":
-            self._send(200, {"functions": sorted(set(_FUNCTIONS) | set(_QUERY_FUNCTIONS))})
+            self._send(200, {
+                "functions": sorted(set(_FUNCTIONS) | set(_QUERY_FUNCTIONS)),
+                "transforms": sorted(_TRANSFORMS),
+            })
+        elif self.path == "/functions":
+            items = []
+            for ref in sorted(_FUNCTIONS):
+                items.append({"ref": ref, "kind": "action"})
+            for ref in sorted(_QUERY_FUNCTIONS):
+                items.append({"ref": ref, "kind": "query"})
+            for ref in sorted(_TRANSFORMS):
+                items.append({"ref": ref, "kind": "transform"})
+            self._send(200, {"functions": items})
         else:
             self._send(404, {"message": "not found"})
 
@@ -320,7 +439,13 @@ class _Handler(BaseHTTPRequestHandler):
         if self.token and self.headers.get("Authorization") != "Bearer " + self.token:
             self._send(401, {"message": "unauthorized"})
             return
-        if not self.path.startswith("/functions/"):
+        if self.path.startswith("/functions/"):
+            kind = "function"
+            ref = urllib.request.unquote(self.path[len("/functions/"):])
+        elif self.path.startswith("/transforms/"):
+            kind = "transform"
+            ref = urllib.request.unquote(self.path[len("/transforms/"):])
+        else:
             self._send(404, {"message": "not found"})
             return
         n = int(self.headers.get("Content-Length") or 0)
@@ -332,7 +457,9 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError:
             self._send(400, {"message": "invalid JSON"})
             return
-        req["ref"] = urllib.request.unquote(self.path[len("/functions/"):])
+        req["ref"] = ref
+        if kind == "transform":
+            req["_kind"] = "transform"
 
         if self.semaphore is not None and not self.semaphore.acquire(blocking=False):
             self._send(503, {"message": "at ONTO_RUNTIME_MAX_CONCURRENCY; try again shortly"})
@@ -371,7 +498,7 @@ def serve(host="0.0.0.0", port=9100, token=None):
     if _Handler.call_timeout and not _Handler.isolate_process:
         _Handler._executor = ThreadPoolExecutor(max_workers=max_concurrency if max_concurrency > 0 else 8)
     srv = ThreadingHTTPServer((host, port), _Handler)
-    print("python function runtime on %s:%d: %s (maxConcurrency=%s callTimeout=%ss isolateProcess=%s)" % (
-        host, port, ", ".join(sorted(_FUNCTIONS)) or "(none)",
+    print("python function runtime on %s:%d: functions=[%s] transforms=[%s] (maxConcurrency=%s callTimeout=%ss isolateProcess=%s)" % (
+        host, port, ", ".join(sorted(_FUNCTIONS)) or "(none)", ", ".join(sorted(_TRANSFORMS)) or "(none)",
         max_concurrency or "unlimited", _Handler.call_timeout or "unlimited", _Handler.isolate_process))
     srv.serve_forever()

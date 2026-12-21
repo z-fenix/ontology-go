@@ -8,7 +8,7 @@ the action type's function to { runtime: python, ref: groundAircraft }.
 import os
 import uuid
 
-from ontology_runtime import Rejected, edit, function, serve
+from ontology_runtime import Rejected, edit, function, serve, transform
 
 
 @function("groundAircraft")
@@ -24,6 +24,23 @@ def ground_aircraft(ctx):
     edits.append(edit.create("WorkOrder", wo_id, workOrderId=wo_id, summary="停场检查：" + reason,
                              status="OPEN", priority=1, tailNumber=ac.pk))
     return edits
+
+
+@transform("enrichWorkOrderCost")
+def enrich_work_order_cost(ctx):
+    """Pipeline @transform example: computes tax-adjusted cost and risk tier for a batch of rows."""
+    rate = float(ctx.params.get("taxRate", 1.13))
+    high_threshold = float(ctx.params.get("highThreshold", 10000.0))
+    out = []
+    for row in ctx.rows:
+        enriched = dict(row)
+        raw_cost = row.get("cost")
+        if raw_cost is not None:
+            total = round(float(raw_cost) * rate, 2)
+            enriched["gross_cost"] = total
+            enriched["risk_tier"] = "HIGH" if total >= high_threshold else "STANDARD"
+        out.append(enriched)
+    return out
 
 
 if __name__ == "__main__":

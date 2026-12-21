@@ -32,6 +32,12 @@ import type {
   OntologySummary,
   OpsStatus,
   Page,
+  DatasetBranch,
+  DatasetDetailResponse,
+  DatasetPreviewResult,
+  DatasetRecord,
+  DatasetSchemaField,
+  DatasetSnapshot,
   PipelineDefinition,
   PipelinePreviewResult,
   PipelineQuarantineRow,
@@ -2113,6 +2119,138 @@ export async function listPipelineDAGRuns(
     cfg,
   );
   return res.runs ?? [];
+}
+
+export function getPipelineDAGRun(cfg: SessionConfig, runId: string): Promise<PipelineRunRecord> {
+  return requestJson<PipelineRunRecord>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines/runs/${enc(runId)}`,
+    cfg,
+  );
+}
+
+export function cancelPipelineDAGRun(cfg: SessionConfig, runId: string): Promise<PipelineRunRecord> {
+  return requestJson<PipelineRunRecord>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines/runs/${enc(runId)}/cancel`,
+    cfg,
+    { method: "POST", body: {} },
+  );
+}
+
+// ---------- Apache Iceberg Managed Datasets ----------
+
+export async function listDatasets(cfg: SessionConfig): Promise<DatasetRecord[]> {
+  const res = await requestJson<{ datasets?: DatasetRecord[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/datasets`,
+    cfg,
+  );
+  return res.datasets ?? [];
+}
+
+export function createDataset(
+  cfg: SessionConfig,
+  body: {
+    name: string;
+    displayName?: string;
+    description?: string;
+    defaultBranch?: string;
+    markings?: string[];
+    schemaEvolutionPolicy?: "STRICT" | "ADD_COLUMNS";
+    schema?: DatasetSchemaField[];
+  },
+): Promise<DatasetRecord> {
+  return requestJson<DatasetRecord>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/datasets`, cfg, {
+    method: "POST",
+    body,
+  });
+}
+
+export function getDatasetDetail(cfg: SessionConfig, name: string): Promise<DatasetDetailResponse> {
+  return requestJson<DatasetDetailResponse>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/datasets/${enc(name)}`,
+    cfg,
+  );
+}
+
+export function deleteDataset(cfg: SessionConfig, name: string): Promise<{ deleted: string }> {
+  return requestJson<{ deleted: string }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/datasets/${enc(name)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export async function listDatasetSnapshots(
+  cfg: SessionConfig,
+  name: string,
+): Promise<{ currentSnapshotId: number; snapshots: DatasetSnapshot[] }> {
+  const res = await requestJson<{ currentSnapshotId?: number; snapshots?: DatasetSnapshot[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/datasets/${enc(name)}/snapshots`,
+    cfg,
+  );
+  return { currentSnapshotId: res.currentSnapshotId ?? 0, snapshots: res.snapshots ?? [] };
+}
+
+export function previewDataset(
+  cfg: SessionConfig,
+  name: string,
+  opts: { branch?: string; snapshotId?: number; limit?: number } = {},
+): Promise<DatasetPreviewResult> {
+  const qs = new URLSearchParams();
+  if (opts.branch) qs.set("branch", opts.branch);
+  if (opts.snapshotId) qs.set("snapshotId", String(opts.snapshotId));
+  if (opts.limit) qs.set("limit", String(opts.limit));
+  const q = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<DatasetPreviewResult>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/datasets/${enc(name)}/preview${q}`,
+    cfg,
+  );
+}
+
+export function createDatasetBranch(
+  cfg: SessionConfig,
+  name: string,
+  body: { branch: string; snapshotId?: number },
+): Promise<DatasetBranch> {
+  return requestJson<DatasetBranch>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/datasets/${enc(name)}/branches`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function mergeDatasetBranch(
+  cfg: SessionConfig,
+  name: string,
+  fromBranch: string,
+  targetBranch = "main",
+): Promise<{ dataset: string; fromBranch: string; targetBranch: string; snapshotId: number; strategy: string }> {
+  return requestJson(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/datasets/${enc(name)}/branches/${enc(fromBranch)}/merge`,
+    cfg,
+    { method: "POST", body: { targetBranch } },
+  );
+}
+
+export function rollbackDataset(
+  cfg: SessionConfig,
+  name: string,
+  body: { snapshotId: number; targetBranch?: string },
+): Promise<{ dataset: string; targetBranch: string; snapshotId: number }> {
+  return requestJson(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/datasets/${enc(name)}/rollback`,
+    cfg,
+    { method: "POST", body },
+  );
 }
 
 export async function listPipelineQuarantine(

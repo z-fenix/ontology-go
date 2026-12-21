@@ -53,9 +53,10 @@ type Config struct {
 
 // Engine executes declarative Pipeline Builder DAGs in an isolated in-memory DuckDB instance.
 type Engine struct {
-	Cfg     Config
-	Iceberg IcebergBackend
-	HTTP    *http.Client
+	Cfg        Config
+	Iceberg    IcebergBackend
+	S3Exchange *ParquetExchanger
+	HTTP       *http.Client
 }
 
 var (
@@ -914,6 +915,14 @@ func (e *Engine) invokePythonTransform(
 
 	if len(inRows) == 0 {
 		return []map[string]any{}, inCols, nil
+	}
+	mode := strings.ToUpper(strings.TrimSpace(n.Config.TransferMode))
+	if mode == "S3_PARQUET" || ((mode == "" || mode == "AUTO") && len(inRows) >= 10000 && e.S3Exchange != nil) {
+		if e.S3Exchange == nil {
+			return nil, nil, NewAPIError(http.StatusServiceUnavailable, "S3_EXCHANGE_UNAVAILABLE",
+				"S3_PARQUET transferMode requires S3 exchange configuration on pipeline-runner")
+		}
+		return e.S3Exchange.Exchange(ctx, cli, target, req, n, inCols, inRows)
 	}
 	var allOut []map[string]any
 	for i := 0; i < len(inRows); i += batchSize {
