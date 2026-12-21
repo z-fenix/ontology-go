@@ -32,6 +32,7 @@ function servicesWithPendingProbe(down: string[]) {
     "GET /action/healthz": probe("action"),
     "GET /query/healthz": probe("query"),
     "POST /graphql": probe("graphql"),
+    "GET /workbench/healthz": probe("workbench"),
     "GET /agent/healthz": probe("agent"),
     "GET /iam/healthz": probe("iam"),
   });
@@ -57,7 +58,7 @@ describe("service health", () => {
     expect(healthCard().queryByText("Attention")).toBeNull();
 
     services.answer();
-    expect(await monitorEntry().findByText("6/6")).toBeTruthy();
+    expect(await monitorEntry().findByText("7/7")).toBeTruthy();
     expect(healthCard().getByText("All Healthy")).toBeTruthy();
   });
 
@@ -67,7 +68,7 @@ describe("service health", () => {
     renderPage(<App />);
     services.answer();
 
-    expect(await monitorEntry().findByText("4/6")).toBeTruthy();
+    expect(await monitorEntry().findByText("5/7")).toBeTruthy();
     expect(healthCard().getByText("Attention")).toBeTruthy();
   });
 });

@@ -184,6 +184,16 @@ jobs:
       - name: Helm lint
         run: make helm-lint
 
+      - name: Prometheus alert rules
+        run: |
+          docker run --rm -v "${{ github.workspace }}/deploy/observability:/etc/prometheus" --entrypoint promtool prom/prometheus:v3.2.1 check rules /etc/prometheus/alerts.yaml
+          docker run --rm -v "${{ github.workspace }}/deploy/observability:/etc/prometheus" --entrypoint promtool prom/prometheus:v3.2.1 check config --syntax-only /etc/prometheus/prometheus.yaml
+          TMPDIR_PROM="$(mktemp -d)"
+          helm template ontology deploy/helm/ontology --namespace prod --set secrets.existingSecret=ontology-secrets --set metrics.prometheusRule.enabled=true -s templates/prometheusrule.yaml \
+            | awk '/^spec:/{p=1; next} p{sub(/^  /, ""); print}' > "$TMPDIR_PROM/helm-alerts.yaml"
+          docker run --rm -v "$TMPDIR_PROM:/rules" --entrypoint promtool prom/prometheus:v3.2.1 check rules /rules/helm-alerts.yaml
+          rm -rf "$TMPDIR_PROM"
+
       - name: Docker build
         run: make docker-build
 

@@ -1,8 +1,12 @@
 # Prometheus for local development. The services run on the host (make run-*), so targets are
 # reached through host.docker.internal. Processes without an API port need ONTO_METRICS_ADDR,
-# e.g. ONTO_METRICS_ADDR=:9464 for the indexer and :9465 for fga-sync (see README).
+# e.g. ONTO_METRICS_ADDR=:9464 for the indexer, :9465 for fga-sync, and :9466 for automate-service.
 global:
   scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - alerts.yaml
 
 scrape_configs:
   - job_name: oms
@@ -11,7 +15,19 @@ scrape_configs:
     static_configs: [{ targets: ["host.docker.internal:8081"] }]
   - job_name: query-service
     static_configs: [{ targets: ["host.docker.internal:8082"] }]
+  - job_name: mcp-server
+    static_configs: [{ targets: ["host.docker.internal:8083"] }]
+  - job_name: graphql-gateway
+    static_configs: [{ targets: ["host.docker.internal:8084"] }]
+  - job_name: workbench-service
+    static_configs: [{ targets: ["host.docker.internal:8085"] }]
+  - job_name: agent-service
+    static_configs: [{ targets: ["host.docker.internal:8086"] }]
+  - job_name: iam-service
+    static_configs: [{ targets: ["host.docker.internal:8087"] }]
   - job_name: indexer
     static_configs: [{ targets: ["host.docker.internal:9464"] }]
   - job_name: fga-sync
     static_configs: [{ targets: ["host.docker.internal:9465"] }]
+  - job_name: automate-service
+    static_configs: [{ targets: ["host.docker.internal:9466"] }]

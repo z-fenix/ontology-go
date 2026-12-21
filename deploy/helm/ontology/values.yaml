@@ -143,6 +143,29 @@ metrics:
     enabled: false
     interval: 30s
     labels: {}
+  prometheusRule:
+    # Requires the Prometheus Operator CRDs (monitoring.coreos.com/v1).
+    enabled: false
+    labels: {}
+    thresholds:
+      http5xxWarningRatio: 0.01
+      http5xxCriticalRatio: 0.05
+      httpLatencyP95Seconds: 0.5
+      iamLoginFailures5m: 20
+      iamLockouts5m: 3
+      iamMFAFailures5m: 10
+      indexerLagWarningSeconds: 300
+      indexerLagCriticalSeconds: 1800
+      pipelineQuarantineRows15m: 100
+      agentLLMErrorRatio: 0.10
+      agentQuotaRejections15m: 20
+      workbenchErrorRatio: 0.05
+    extraGroups: []
+  grafanaDashboard:
+    # Creates a ConfigMap labelled grafana_dashboard=1 for kube-prometheus-stack sidecar discovery.
+    enabled: false
+    labels: {}
+    annotations: {}
 
 # Database migrations run as a Helm hook before install and upgrade. The DSN is read from
 # key ONTO_DB_DSN of secrets.existingSecret and must be a postgres:// URL.

@@ -743,6 +743,7 @@ export const zhCN = {
     svc_action: "Action 执行引擎",
     svc_query: "Query 检索与空间引擎",
     svc_graphql: "GraphQL 统一网关",
+    svc_workbench: "Workbench 表格工作台服务",
     svc_agent: "AIP Agent 编排引擎",
     svc_iam: "IAM 统一身份中心",
     kpiOutbox: "Outbox 事务事件流",

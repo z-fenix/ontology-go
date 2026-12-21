@@ -1,0 +1,19 @@
+{{- if .Values.metrics.grafanaDashboard.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ontology.fullname" . }}-grafana-dashboard
+  labels:
+    {{- include "ontology.labels" . | nindent 4 }}
+    grafana_dashboard: "1"
+    {{- with .Values.metrics.grafanaDashboard.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .Values.metrics.grafanaDashboard.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+data:
+  ontology.json: |-
+{{ .Files.Get "files/grafana-ontology-dashboard.json" | indent 4 }}
+{{- end }}

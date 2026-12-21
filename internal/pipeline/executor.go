@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -176,6 +177,7 @@ func (e *Executor) run(ctx context.Context, ont *spec.CompiledOntology, def *Pip
 		now := time.Now().UTC()
 		run.Status, run.FinishedAt = status, &now
 		run.DurationMs = int(now.Sub(run.StartedAt).Milliseconds())
+		metrics.CountPipelineRun(status, run.QuarantinedRows)
 	}
 	if e.Pool == nil { // no database to read from or write to
 		finish("SUCCEEDED")

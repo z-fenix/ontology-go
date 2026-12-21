@@ -121,3 +121,70 @@ func TestRateLimitAndRuntimeMetrics(t *testing.T) {
 		t.Errorf("embedding duration series = %d, want 1", n)
 	}
 }
+
+func TestOperationalDomainMetrics(t *testing.T) {
+	CountIAMAuthAttempt("auth.login", "success")
+	CountIAMAuthAttempt("auth.login", "failed")
+	CountIAMAccountLockout()
+	CountIAMMFAVerification(false)
+	CountIAMMFAVerification(true)
+	CountIAMTokenIssued("access")
+	CountIAMTokenRevoked("oauth_access_revoke")
+	if got := testutil.ToFloat64(IAMAuthAttempts.WithLabelValues("auth.login", "failed")); got != 1 {
+		t.Errorf("iam auth failed = %v", got)
+	}
+	if got := testutil.ToFloat64(IAMAccountLockouts); got != 1 {
+		t.Errorf("iam lockouts = %v", got)
+	}
+	if got := testutil.ToFloat64(IAMMFAVerifications.WithLabelValues("failed")); got != 1 {
+		t.Errorf("iam mfa failed = %v", got)
+	}
+
+	ObserveWorkbenchOperation("recon_parse", nil, 5*time.Millisecond)
+	ObserveWorkbenchOperation("recon_export", errors.New("boom"), 10*time.Millisecond)
+	if got := testutil.ToFloat64(WorkbenchOperations.WithLabelValues("recon_export", "error")); got != 1 {
+		t.Errorf("workbench errors = %v", got)
+	}
+
+	ObserveAgentLLM("openai", "live", errors.New("timeout"), 120*time.Millisecond)
+	CountAgentQuotaRejection("org")
+	CountAgentWorkflowRun("FAILED")
+	if got := testutil.ToFloat64(AgentLLMRequests.WithLabelValues("openai", "live", "error")); got != 1 {
+		t.Errorf("agent llm errors = %v", got)
+	}
+	if got := testutil.ToFloat64(AgentQuotaRejections.WithLabelValues("org")); got != 1 {
+		t.Errorf("agent quota rejections = %v", got)
+	}
+	if got := testutil.ToFloat64(AgentWorkflowRuns.WithLabelValues("FAILED")); got != 1 {
+		t.Errorf("agent workflow runs = %v", got)
+	}
+
+	CountAutomateRun("FAILED")
+	CountAutomateDLQ()
+	CountWritebackDLQ("erp_pg")
+	CountPipelineRun("BLOCKED_BY_QUALITY", 3)
+	if got := testutil.ToFloat64(AutomateDeadLetters); got != 1 {
+		t.Errorf("automate dlq = %v", got)
+	}
+	if got := testutil.ToFloat64(WritebackDeadLetters.WithLabelValues("erp_pg")); got != 1 {
+		t.Errorf("writeback dlq = %v", got)
+	}
+	if got := testutil.ToFloat64(PipelineQuarantinedRows); got != 3 {
+		t.Errorf("pipeline quarantined = %v", got)
+	}
+
+	CountFGASyncError("outbox")
+	SetFGASyncUnconfirmed("default", "mro", 7)
+	if got := testutil.ToFloat64(FGASyncUnconfirmed.WithLabelValues("default", "mro")); got != 7 {
+		t.Errorf("fga unconfirmed = %v", got)
+	}
+	ForgetFGASync("default", "mro")
+	if n := testutil.CollectAndCount(FGASyncUnconfirmed); n != 0 {
+		t.Errorf("fga unconfirmed series after forget = %d, want 0", n)
+	}
+
+	CountCryptoLegacyDecrypt("iam")
+	if got := testutil.ToFloat64(CryptoLegacyDecrypts.WithLabelValues("iam")); got != 1 {
+		t.Errorf("legacy decrypts = %v", got)
+	}
+}

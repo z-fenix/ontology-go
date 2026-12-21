@@ -16,6 +16,7 @@ import (
 	"github.com/robfig/cron"
 
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -165,6 +166,9 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
 		entry.ObjectType, entry.PK, entry.ActionType, entry.ActionRID, entry.Summary, entry.ErrorMessage,
 		entry.CausalDepth, entry.DurationMs,
 	)
+	if err == nil && entry.Status != "" {
+		metrics.CountAutomateRun(entry.Status)
+	}
 	return err
 }
 
@@ -259,14 +263,18 @@ func insertDeadLetter(ctx context.Context, tx pgx.Tx, entry *DeadLetterEntry) er
 	if err != nil {
 		return err
 	}
-	return tx.QueryRow(ctx, `
+	if err := tx.QueryRow(ctx, `
 INSERT INTO automate.dead_letter
   (id, org_id, ontology, automation_name, trigger_kind, object_type, pk, action_type, rendered_params, error_message, attempts, status)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
 RETURNING created_at`,
 		entry.ID, tenant.OrgFrom(ctx), entry.Ontology, entry.AutomationName, entry.TriggerKind,
 		entry.ObjectType, entry.PK, entry.ActionType, rawParams, entry.ErrorMessage, entry.Attempts, entry.Status,
-	).Scan(&entry.CreatedAt)
+	).Scan(&entry.CreatedAt); err != nil {
+		return err
+	}
+	metrics.CountAutomateDLQ()
+	return nil
 }
 
 // ListDeadLetters returns dead-letter entries for the active tenant and ontology.

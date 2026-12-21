@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/platform/metrics"
 )
 
 const ssoCookieName = "onto_iam_session"
@@ -561,6 +562,7 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request) {
 			writeOAuthErr(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the token was not revoked; try again")
 			return
 		}
+		metrics.CountIAMTokenRevoked("oauth_refresh_revoke")
 		h.Svc.audit(r.Context(), sess.OrgID, sess.Username, "oauth.revoke", "session", sess.ID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{"clientId": app.ClientID})
 		w.WriteHeader(http.StatusOK)
 		return
@@ -587,6 +589,7 @@ func (h *Handler) handleRevoke(w http.ResponseWriter, r *http.Request) {
 		writeOAuthErr(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the token was not revoked; try again")
 		return
 	}
+	metrics.CountIAMTokenRevoked("oauth_access_revoke")
 	h.Svc.notifyIAM(r.Context(), "token_revoked:"+jti)
 	h.Svc.audit(r.Context(), org, sub, "oauth.revoke", "token", jti, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{"clientId": app.ClientID})
 	w.WriteHeader(http.StatusOK)

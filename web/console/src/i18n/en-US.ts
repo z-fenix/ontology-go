@@ -743,6 +743,7 @@ export const enUS = {
     svc_action: "Action Execution Engine",
     svc_query: "Query & Spatial Engine",
     svc_graphql: "GraphQL Gateway",
+    svc_workbench: "Workbench Service",
     svc_agent: "AIP Agent Runtime",
     svc_iam: "Unified IAM & OIDC",
     kpiOutbox: "Outbox Event Stream",

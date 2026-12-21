@@ -16,6 +16,7 @@ import (
 
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/platform/metrics"
 )
 
 // Service orchestrates identity management, OIDC/OAuth2 token issuance, MFA,
@@ -396,11 +397,13 @@ func (s *Service) Reauthenticate(ctx context.Context, userID, password, mfaCode,
 // lockout. It updates u in the store and records the outcome as action.
 func (s *Service) verifyCredentials(ctx context.Context, u *User, password, mfaCode, action, ip, ua string) error {
 	if u.Status == UserStatusDisabled {
+		metrics.CountIAMAuthAttempt(action, "disabled")
 		s.audit(ctx, u.OrgID, u.Username, action, "user", u.ID, "DENIED", ip, ua, map[string]any{"reason": "disabled"})
 		return ErrAccountDisabled
 	}
 	now := time.Now().UTC()
 	if u.LockedUntil != nil && now.Before(*u.LockedUntil) {
+		metrics.CountIAMAuthAttempt(action, "locked")
 		s.audit(ctx, u.OrgID, u.Username, action, "user", u.ID, "DENIED", ip, ua, map[string]any{"reason": "locked"})
 		return ErrAccountLocked
 	}
@@ -424,6 +427,7 @@ func (s *Service) verifyCredentials(ctx context.Context, u *User, password, mfaC
 			until := now.Add(time.Duration(mins) * time.Minute)
 			u.LockedUntil = &until
 			u.Status = UserStatusLocked
+			metrics.CountIAMAccountLockout()
 		}
 		_ = s.Store.UpsertUser(ctx, u)
 		s.audit(ctx, u.OrgID, u.Username, event, "user", u.ID, "FAILED", ip, ua, map[string]any{"failedCount": u.FailedLoginCount})
@@ -433,6 +437,7 @@ func (s *Service) verifyCredentials(ctx context.Context, u *User, password, mfaC
 	// with the second factor alone.
 	passwordOptional := action == actionDirectoryLogin || (action == actionReauthenticate && u.PasswordHash == "")
 	if !passwordOptional && !VerifyPassword(password, u.PasswordHash) {
+		metrics.CountIAMAuthAttempt(action, "failed")
 		fail(action)
 		return ErrInvalidCredentials
 	}
@@ -442,9 +447,12 @@ func (s *Service) verifyCredentials(ctx context.Context, u *User, password, mfaC
 			return ErrMFARequired
 		}
 		if !s.verifySecondFactor(u, mfaCode) {
+			metrics.CountIAMMFAVerification(false)
+			metrics.CountIAMAuthAttempt(action, "mfa_failed")
 			fail("auth.mfa")
 			return ErrInvalidMFA
 		}
+		metrics.CountIAMMFAVerification(true)
 	} else if org != nil && org.MFARequired && action != actionReauthenticate {
 		ticket, err := s.sealMFAEnrollment(u)
 		if err != nil {
@@ -459,6 +467,7 @@ func (s *Service) verifyCredentials(ctx context.Context, u *User, password, mfaC
 		u.Status = UserStatusActive
 	}
 	_ = s.Store.UpsertUser(ctx, u)
+	metrics.CountIAMAuthAttempt(action, "success")
 	s.audit(ctx, u.OrgID, u.Username, action, "user", u.ID, "SUCCESS", ip, ua, map[string]any{"mfa": u.MFAEnabled})
 	return nil
 }
@@ -608,6 +617,13 @@ func (s *Service) IssueTokens(ctx context.Context, res *ResolvedIdentity, opts I
 	if err != nil {
 		return nil, err
 	}
+	tokenKind := "access"
+	if opts.ActSub != "" {
+		tokenKind = "delegated"
+	} else if opts.ImpersonatorID != "" {
+		tokenKind = "impersonated"
+	}
+	metrics.CountIAMTokenIssued(tokenKind)
 	resp := &TokenResponse{
 		AccessToken: accessJWT,
 		TokenType:   "Bearer",

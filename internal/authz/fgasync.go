@@ -16,6 +16,7 @@ import (
 	"github.com/acme/ontology/internal/lease"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/outbox"
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -437,6 +438,7 @@ func (s *FGASync) fullSyncAll(ctx context.Context, ont *spec.CompiledOntology, c
 		}
 		w, d, err := s.FullSync(ctx, ont, typ, 0)
 		if err != nil && ctx.Err() == nil {
+			metrics.CountFGASyncError("full")
 			slog.ErrorContext(ctx, "fga sync: full sync failed", "objectType", typ, "err", err)
 		}
 		failed = failed || err != nil
@@ -460,13 +462,23 @@ ON CONFLICT (org_id, name) DO UPDATE SET last_full_at = now()`, tenant.OrgFrom(c
 // else asks for a turn (see lease.Requested). It starts where the last run stopped, also if that was another replica's.
 func (s *FGASync) Run(ctx context.Context, interval, fullInterval time.Duration, ontologyFn func(context.Context) (*spec.CompiledOntology, error)) {
 	var lastFull time.Time
+	var lastOntology string
 	resumed := false
 	t := time.NewTicker(interval)
 	defer t.Stop()
+	defer func() {
+		if lastOntology != "" {
+			metrics.ForgetFGASync(tenant.OrgFrom(ctx), lastOntology)
+		}
+	}()
 	for {
 		if ont, err := ontologyFn(ctx); err != nil {
+			if ctx.Err() == nil {
+				metrics.CountFGASyncError("ontology")
+			}
 			slog.WarnContext(ctx, "fga sync: no ontology", "err", err)
 		} else {
+			lastOntology = ont.APIName
 			cursorName := "fga:" + ont.APIName
 			if !resumed {
 				if lastFull, err = s.lastFull(ctx, cursorName); err != nil {
@@ -475,6 +487,7 @@ func (s *FGASync) Run(ctx context.Context, interval, fullInterval time.Duration,
 				resumed = err == nil
 			}
 			if err := s.Settle(ctx, ont, 1000); err != nil && ctx.Err() == nil {
+				metrics.CountFGASyncError("settle")
 				slog.ErrorContext(ctx, "fga sync: unfinished changes", "err", err)
 			}
 			if time.Since(lastFull) >= fullInterval {
@@ -484,12 +497,14 @@ func (s *FGASync) Run(ctx context.Context, interval, fullInterval time.Duration,
 			for {
 				n, err := s.ProcessOutbox(ctx, ont, cursorName, 1000)
 				if err != nil && ctx.Err() == nil {
+					metrics.CountFGASyncError("outbox")
 					slog.ErrorContext(ctx, "fga sync: outbox", "err", err)
 				}
 				if err != nil || n < 1000 {
 					break
 				}
 			}
+			s.observeUnconfirmedBacklog(ctx, ont.APIName)
 		}
 		select {
 		case <-ctx.Done():
@@ -498,6 +513,20 @@ func (s *FGASync) Run(ctx context.Context, interval, fullInterval time.Duration,
 			return
 		case <-t.C:
 		}
+	}
+}
+
+func (s *FGASync) observeUnconfirmedBacklog(ctx context.Context, ontology string) {
+	if s.DB == nil {
+		return
+	}
+	orgID := tenant.OrgFrom(ctx)
+	var backlog int
+	err := tenant.WithReadTx(ctx, s.DB, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT COUNT(*) FROM authz.derived_tuple WHERE org_id = $1 AND ontology = $2 AND NOT confirmed`, orgID, ontology).Scan(&backlog)
+	})
+	if err == nil {
+		metrics.SetFGASyncUnconfirmed(orgID, ontology, backlog)
 	}
 }
 

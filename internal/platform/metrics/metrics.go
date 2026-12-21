@@ -211,6 +211,122 @@ var (
 		Name: "onto_automate_cycle_breaks_total",
 		Help: "Automation triggers halted because causalDepth reached maxDepth, by automation.",
 	}, []string{"automation"})
+
+	// IAMAuthAttempts counts credential verifications by method and outcome (success|failed|locked|disabled|mfa_failed).
+	IAMAuthAttempts = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_iam_auth_attempts_total",
+		Help: "IAM authentication attempts, by method and outcome.",
+	}, []string{"method", "outcome"})
+
+	// IAMAccountLockouts counts accounts locked after consecutive failed logins.
+	IAMAccountLockouts = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "onto_iam_account_lockouts_total",
+		Help: "Accounts locked after exceeding consecutive login failures.",
+	})
+
+	// IAMMFAVerifications counts TOTP / recovery-code verifications by outcome (success|failed).
+	IAMMFAVerifications = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_iam_mfa_verifications_total",
+		Help: "IAM second-factor verifications, by outcome (success|failed).",
+	}, []string{"outcome"})
+
+	// IAMTokensIssued counts minted access tokens by kind (access|delegated|impersonated).
+	IAMTokensIssued = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_iam_tokens_issued_total",
+		Help: "Access tokens issued by IAM, by kind.",
+	}, []string{"kind"})
+
+	// IAMTokensRevoked counts revoked sessions and access tokens by reason.
+	IAMTokensRevoked = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_iam_tokens_revoked_total",
+		Help: "Sessions and access tokens revoked by IAM, by reason.",
+	}, []string{"reason"})
+
+	// WorkbenchOperations counts workbench-service operations by operation name and result (ok|error).
+	WorkbenchOperations = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_workbench_operations_total",
+		Help: "Workbench operations handled, by operation and result (ok|error).",
+	}, []string{"operation", "result"})
+
+	// WorkbenchDuration observes workbench-service operation latency by operation name.
+	WorkbenchDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "onto_workbench_operation_duration_seconds",
+		Help:    "Workbench operation latency, by operation.",
+		Buckets: durationBuckets,
+	}, []string{"operation"})
+
+	// AgentLLMRequests counts LLM provider calls by provider, mode (live|replay|planner), and result (ok|error).
+	AgentLLMRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_agent_llm_requests_total",
+		Help: "Agent LLM provider calls, by provider, mode and result (ok|error).",
+	}, []string{"provider", "mode", "result"})
+
+	// AgentLLMDuration observes LLM provider latency by provider and mode.
+	AgentLLMDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "onto_agent_llm_duration_seconds",
+		Help:    "Agent LLM provider call latency, by provider and mode.",
+		Buckets: durationBuckets,
+	}, []string{"provider", "mode"})
+
+	// AgentQuotaRejections counts AI requests rejected with HTTP 429 due to token/cost quota limits.
+	AgentQuotaRejections = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_agent_quota_rejections_total",
+		Help: "Agent/Logic requests rejected by AI token/cost quotas, by scope.",
+	}, []string{"scope"})
+
+	// AgentWorkflowRuns counts terminal and paused workflow transitions by status.
+	AgentWorkflowRuns = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_agent_workflow_runs_total",
+		Help: "Agent workflow run outcomes, by status (SUCCEEDED|FAILED|WAITING_APPROVAL|CANCELLED).",
+	}, []string{"status"})
+
+	// AutomateRuns counts recorded automation runs by status.
+	AutomateRuns = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_automate_runs_total",
+		Help: "Automation executions recorded, by status.",
+	}, []string{"status"})
+
+	// AutomateDeadLetters counts failed automation invocations written to the dead-letter queue.
+	AutomateDeadLetters = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "onto_automate_dlq_total",
+		Help: "Failed automation invocations written to automate.dead_letter.",
+	})
+
+	// WritebackDeadLetters counts failed external writeback deliveries written to edits.writeback_dlq.
+	WritebackDeadLetters = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_writeback_dlq_total",
+		Help: "Failed external writeback deliveries written to edits.writeback_dlq, by sink.",
+	}, []string{"sink"})
+
+	// PipelineRuns counts executed pipeline runs by terminal status.
+	PipelineRuns = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_pipeline_runs_total",
+		Help: "Pipeline execution runs, by status (SUCCEEDED|FAILED|BLOCKED_BY_QUALITY).",
+	}, []string{"status"})
+
+	// PipelineQuarantinedRows counts rows diverted to pipeline.quarantine_row by quality rules.
+	PipelineQuarantinedRows = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "onto_pipeline_quarantined_rows_total",
+		Help: "Rows diverted to pipeline quarantine by quality expectations.",
+	})
+
+	// FGASyncErrors counts permission sync failures by stage (settle|full|outbox|ontology).
+	FGASyncErrors = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_fga_sync_errors_total",
+		Help: "OpenFGA synchronization errors, by stage (settle|full|outbox|ontology).",
+	}, []string{"stage"})
+
+	// FGASyncUnconfirmed reports unconfirmed derived tuples awaiting OpenFGA confirmation.
+	FGASyncUnconfirmed = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "onto_fga_sync_unconfirmed_backlog",
+		Help: "Unconfirmed derived tuples awaiting OpenFGA confirmation, by organization and ontology.",
+	}, []string{"org", "ontology"})
+
+	// CryptoLegacyDecrypts counts decryptions served by a previous master key during key rotation.
+	CryptoLegacyDecrypts = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_crypto_legacy_key_decrypts_total",
+		Help: "Decryptions using a previous master key during rotation, by scope (iam|secrets).",
+	}, []string{"scope"})
 )
 
 func init() {
@@ -224,6 +340,13 @@ func init() {
 		QueryVisibility, QueryPushdownFallbacks, FGAListDuration, FGAListResults, FGAListCache,
 		RateLimitStoreErrors, RuntimeCallDuration, RuntimeRejections, RuntimeCircuitOpen,
 		SearchDuration, EmbeddingDuration, AutomateCycleBreaks,
+		IAMAuthAttempts, IAMAccountLockouts, IAMMFAVerifications, IAMTokensIssued, IAMTokensRevoked,
+		WorkbenchOperations, WorkbenchDuration,
+		AgentLLMRequests, AgentLLMDuration, AgentQuotaRejections, AgentWorkflowRuns,
+		AutomateRuns, AutomateDeadLetters, WritebackDeadLetters,
+		PipelineRuns, PipelineQuarantinedRows,
+		FGASyncErrors, FGASyncUnconfirmed,
+		CryptoLegacyDecrypts,
 	)
 }
 
@@ -457,4 +580,110 @@ func ObserveEmbedding(err error, d time.Duration) {
 // CountAutomateCycleBreak records one automation trigger halted by the recursion depth guard.
 func CountAutomateCycleBreak(automation string) {
 	AutomateCycleBreaks.WithLabelValues(actionTypes.bound(automation)).Inc()
+}
+
+// CountIAMAuthAttempt records one IAM credential verification attempt.
+func CountIAMAuthAttempt(method, outcome string) {
+	IAMAuthAttempts.WithLabelValues(method, outcome).Inc()
+}
+
+// CountIAMAccountLockout records one account lockout triggered by repeated failures.
+func CountIAMAccountLockout() {
+	IAMAccountLockouts.Inc()
+}
+
+// CountIAMMFAVerification records one TOTP / recovery-code check outcome.
+func CountIAMMFAVerification(ok bool) {
+	if ok {
+		IAMMFAVerifications.WithLabelValues("success").Inc()
+		return
+	}
+	IAMMFAVerifications.WithLabelValues("failed").Inc()
+}
+
+// CountIAMTokenIssued records one minted access token.
+func CountIAMTokenIssued(kind string) {
+	IAMTokensIssued.WithLabelValues(kind).Inc()
+}
+
+// CountIAMTokenRevoked records one revoked session or token.
+func CountIAMTokenRevoked(reason string) {
+	IAMTokensRevoked.WithLabelValues(reason).Inc()
+}
+
+// ObserveWorkbenchOperation records one workbench-service business operation.
+func ObserveWorkbenchOperation(operation string, err error, d time.Duration) {
+	WorkbenchOperations.WithLabelValues(operation, result(err)).Inc()
+	WorkbenchDuration.WithLabelValues(operation).Observe(d.Seconds())
+}
+
+// ObserveAgentLLM records one Agent/Logic/Workflow LLM provider call.
+func ObserveAgentLLM(provider, mode string, err error, d time.Duration) {
+	if provider == "" {
+		provider = "unknown"
+	}
+	if mode == "" {
+		mode = "live"
+	}
+	AgentLLMRequests.WithLabelValues(provider, mode, result(err)).Inc()
+	AgentLLMDuration.WithLabelValues(provider, mode).Observe(d.Seconds())
+}
+
+// CountAgentQuotaRejection records one HTTP 429 AI quota rejection.
+func CountAgentQuotaRejection(scope string) {
+	if scope == "" {
+		scope = "default"
+	}
+	AgentQuotaRejections.WithLabelValues(scope).Inc()
+}
+
+// CountAgentWorkflowRun records one Agent workflow terminal or paused transition.
+func CountAgentWorkflowRun(status string) {
+	AgentWorkflowRuns.WithLabelValues(status).Inc()
+}
+
+// CountAutomateRun records one automation run history status.
+func CountAutomateRun(status string) {
+	AutomateRuns.WithLabelValues(status).Inc()
+}
+
+// CountAutomateDLQ records one automation dead-letter entry.
+func CountAutomateDLQ() {
+	AutomateDeadLetters.Inc()
+}
+
+// CountWritebackDLQ records one external writeback dead-letter entry.
+func CountWritebackDLQ(sink string) {
+	WritebackDeadLetters.WithLabelValues(actionTypes.bound(sink)).Inc()
+}
+
+// CountPipelineRun records one executed pipeline run and any quarantined rows.
+func CountPipelineRun(status string, quarantined int) {
+	PipelineRuns.WithLabelValues(status).Inc()
+	if quarantined > 0 {
+		PipelineQuarantinedRows.Add(float64(quarantined))
+	}
+}
+
+// CountFGASyncError records one OpenFGA synchronization failure.
+func CountFGASyncError(stage string) {
+	FGASyncErrors.WithLabelValues(stage).Inc()
+}
+
+// SetFGASyncUnconfirmed sets the unconfirmed derived tuple backlog gauge.
+func SetFGASyncUnconfirmed(org, ontology string, count int) {
+	if count < 0 {
+		count = 0
+	}
+	FGASyncUnconfirmed.WithLabelValues(org, ontology).Set(float64(count))
+}
+
+// ForgetFGASync removes the FGA sync backlog gauge when a replica drops an ontology lease.
+func ForgetFGASync(org, ontology string) {
+	FGASyncUnconfirmed.DeleteLabelValues(org, ontology)
+}
+
+// CountCryptoLegacyDecrypt records one decryption served by a rotated previous master key.
+func CountCryptoLegacyDecrypt(scope string) {
+	CryptoLegacyDecrypts.WithLabelValues(scope).Inc()
 }

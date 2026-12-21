@@ -25,6 +25,7 @@ import (
 
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/outbox"
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
@@ -748,7 +749,11 @@ ON CONFLICT (org_id, ontology, sink_name, outbox_id) DO UPDATE SET
 	if err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	metrics.CountWritebackDLQ(ev.SinkName)
+	return nil
 }
 
 func newDLQID() string {

@@ -23,12 +23,13 @@ interface PlatformMonitorViewProps {
 }
 
 const SERVICE_META: Record<string, { titleKey: string; subtitle: string }> = {
-  "OMS (:8080)": { titleKey: "monitor.svc_oms", subtitle: "127.0.0.1:8080 · OIDC RS256" },
-  "Action (:8081)": { titleKey: "monitor.svc_action", subtitle: "127.0.0.1:8081 · Temporal + CoW" },
-  "Query (:8082)": { titleKey: "monitor.svc_query", subtitle: "127.0.0.1:8082 · PostGIS + OpenFGA" },
-  "GraphQL (:8084)": { titleKey: "monitor.svc_graphql", subtitle: "127.0.0.1:8084 · Dynamic Schema" },
-  "Agent (:8086)": { titleKey: "monitor.svc_agent", subtitle: "127.0.0.1:8086 · SSE + MCP" },
-  "IAM (:8087)": { titleKey: "monitor.svc_iam", subtitle: "127.0.0.1:8087 · OIDC + OpenFGA" },
+  "OMS (:8080)": { titleKey: "monitor.svc_oms", subtitle: "127.0.0.1:8080 · OIDC RS256 · /metrics" },
+  "Action (:8081)": { titleKey: "monitor.svc_action", subtitle: "127.0.0.1:8081 · Temporal + CoW · /metrics" },
+  "Query (:8082)": { titleKey: "monitor.svc_query", subtitle: "127.0.0.1:8082 · PostGIS + OpenFGA · /metrics" },
+  "GraphQL (:8084)": { titleKey: "monitor.svc_graphql", subtitle: "127.0.0.1:8084 · Dynamic Schema · /metrics" },
+  "Workbench (:8085)": { titleKey: "monitor.svc_workbench", subtitle: "127.0.0.1:8085 · Excel + Assistant · /metrics" },
+  "Agent (:8086)": { titleKey: "monitor.svc_agent", subtitle: "127.0.0.1:8086 · SSE + MCP · /metrics" },
+  "IAM (:8087)": { titleKey: "monitor.svc_iam", subtitle: "127.0.0.1:8087 · OIDC + OpenFGA · /metrics" },
 };
 
 export function PlatformMonitorView({ ontology, session, onHealthUpdate }: PlatformMonitorViewProps) {

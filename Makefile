@@ -250,6 +250,7 @@ helm-lint:
 	helm lint deploy/helm/ontology --set secrets.existingSecret=ontology-secrets
 	helm template ontology deploy/helm/ontology --set secrets.existingSecret=ontology-secrets \
 	  --set networkPolicy.enabled=true --set metrics.serviceMonitor.enabled=true \
+	  --set metrics.prometheusRule.enabled=true --set metrics.grafanaDashboard.enabled=true \
 	  --set runtimes.python.enabled=true --set runtimes.typescript.enabled=true \
 	  --set components.automate.enabled=true \
 	  --set storage.s3.endpoint=https://s3.example.com --set backup.attachments.enabled=true \

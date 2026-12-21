@@ -49,6 +49,7 @@ const OMS_URL = import.meta.env.VITE_OMS_URL || "/oms";
 const ACTION_URL = import.meta.env.VITE_ACTION_URL || "/action";
 const QUERY_URL = import.meta.env.VITE_QUERY_URL || "/query";
 const GRAPHQL_URL = import.meta.env.VITE_GRAPHQL_URL || "/graphql";
+const WORKBENCH_URL = import.meta.env.VITE_WORKBENCH_URL || "/workbench";
 const AGENT_URL = import.meta.env.VITE_AGENT_URL || "/agent";
 const IAM_URL = import.meta.env.VITE_IAM_URL || "/iam";
 
@@ -734,6 +735,7 @@ export const CORE_SERVICE_ORDER = [
   "Action (:8081)",
   "Query (:8082)",
   "GraphQL (:8084)",
+  "Workbench (:8085)",
   "Agent (:8086)",
   "IAM (:8087)",
 ] as const;
@@ -744,6 +746,7 @@ export async function probeServiceHealth(cfg?: SessionConfig): Promise<Record<st
     ["Action (:8081)", `${ACTION_URL}/healthz`],
     ["Query (:8082)", `${QUERY_URL}/healthz`],
     ["GraphQL (:8084)", GRAPHQL_URL],
+    ["Workbench (:8085)", `${WORKBENCH_URL}/healthz`],
     ["Agent (:8086)", `${AGENT_URL}/healthz`],
     ["IAM (:8087)", `${IAM_URL}/healthz`],
   ];

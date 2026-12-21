@@ -19,6 +19,7 @@ import (
 	"github.com/acme/ontology/internal/mcp"
 	"github.com/acme/ontology/internal/media"
 	"github.com/acme/ontology/internal/omsclient"
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -425,6 +426,12 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 		}
 		if rt.Quotas != nil {
 			if qerr := rt.Quotas.CheckQuota(ctx, caller.ID, sess.Ontology, ""); qerr != nil {
+				scope := "session"
+				var qe *QuotaExceededError
+				if errors.As(qerr, &qe) && qe.ScopeKind != "" {
+					scope = string(qe.ScopeKind)
+				}
+				metrics.CountAgentQuotaRejection(scope)
 				sess.Status = SessionFailed
 				_ = rt.Store.UpdateSession(ctx, sess)
 				rt.emit(ctx, sess.SessionID, "quota.exceeded", map[string]any{"error": qerr.Error()})
@@ -482,6 +489,7 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 		})
 
 		sysBlocks := BuildSystemBlocks(ont, sess, caller, skills, memories, rt.Config.WorkspaceRoot)
+		llmStart := time.Now()
 		resp, err := prov.Stream(ctx, ProviderRequest{
 			SystemBlocks:   sysBlocks,
 			Messages:       EffectiveHistory(msgs),
@@ -505,6 +513,11 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 				rt.emit(ctx, sess.SessionID, "tool.proposed", map[string]any{"turnId": turn.TurnID, "callId": d.ToolUseID, "toolName": d.ToolName})
 			}
 		})
+		llmMode := ProviderModeLive
+		if !prov.IsCloud() && prov.Name() == "planner" {
+			llmMode = "planner"
+		}
+		metrics.ObserveAgentLLM(prov.Name(), llmMode, err, time.Since(llmStart))
 		if err != nil {
 			now := time.Now().UTC()
 			turn.Status = "FAILED"

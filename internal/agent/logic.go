@@ -15,6 +15,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/acme/ontology/internal/omsclient"
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -120,6 +121,12 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 	// Enforce AI token/cost quotas BEFORE invoking any provider.
 	if rt.Quotas != nil {
 		if qerr := rt.Quotas.CheckQuota(ctx, caller.ID, ont.APIName, ft.APIName); qerr != nil {
+			scope := "logic"
+			var qe *QuotaExceededError
+			if errors.As(qerr, &qe) && qe.ScopeKind != "" {
+				scope = string(qe.ScopeKind)
+			}
+			metrics.CountAgentQuotaRejection(scope)
 			return nil, qerr
 		}
 	}
@@ -311,7 +318,9 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 			if !temperatureUnused {
 				llmReq.Temperature = temperature
 			}
+			llmStart := time.Now()
 			resp, serr := prov.Stream(ctx, llmReq, nil)
+			metrics.ObserveAgentLLM(prov.Name(), mode, serr, time.Since(llmStart))
 			if serr != nil {
 				return nil, &LogicError{
 					Status:  http.StatusBadGateway,

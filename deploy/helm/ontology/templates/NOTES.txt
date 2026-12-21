@@ -33,6 +33,12 @@ services reject a plain http issuer. Set it to the public https URL of the iam S
 {{- end }}
 
 Every Go backend pod serves /metrics and /healthz on port {{ .Values.metrics.port }}.
+{{- if .Values.metrics.prometheusRule.enabled }}
+PrometheusRule alerting rules are installed for release {{ .Release.Name }}.
+{{- end }}
+{{- if .Values.metrics.grafanaDashboard.enabled }}
+Grafana dashboard ConfigMap {{ include "ontology.fullname" . }}-grafana-dashboard is installed.
+{{- end }}
 {{- if .Values.secrets.existingSecret }}
 
 Each component gets only the keys of Secret {{ .Values.secrets.existingSecret }} that its secretKeys and extraSecretKeys list.

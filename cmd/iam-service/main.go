@@ -42,6 +42,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	defer obs.Flush(obs.MustSetup(ctx, serviceName))
+	obs.StartMetricsServer(ctx)
 
 	if strings.TrimSpace(*dsn) == "" {
 		slog.Error("ONTO_DB_DSN is required")
@@ -145,7 +146,7 @@ func main() {
 	h := iam.NewHandler(svc)
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           httpx.CORS(h.Routes()),
+		Handler:           obs.Handler(httpx.CORS(h.Routes())),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

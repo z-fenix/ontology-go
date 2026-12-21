@@ -1,0 +1,351 @@
+groups:
+  - name: ontology.availability_and_http
+    rules:
+      - alert: OntologyServiceDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: critical
+          domain: availability
+        annotations:
+          summary: "Ontology service {{ $labels.job }} ({{ $labels.instance }}) is down"
+          description: "Prometheus failed to scrape {{ $labels.job }} for more than 1 minute."
+
+      - alert: OntologyHTTP5xxRatioWarning
+        expr: |
+          sum by (job) (rate(onto_http_requests_total{code=~"5.."}[5m]))
+          / clamp_min(sum by (job) (rate(onto_http_requests_total[5m])), 0.001) > 0.01
+        for: 5m
+        labels:
+          severity: warning
+          domain: http
+        annotations:
+          summary: "Elevated HTTP 5xx ratio on {{ $labels.job }}"
+          description: "HTTP 5xx ratio exceeded 1% on {{ $labels.job }} for 5 minutes (current: {{ $value | humanizePercentage }})."
+
+      - alert: OntologyHTTP5xxRatioCritical
+        expr: |
+          sum by (job) (rate(onto_http_requests_total{code=~"5.."}[5m]))
+          / clamp_min(sum by (job) (rate(onto_http_requests_total[5m])), 0.001) > 0.05
+        for: 2m
+        labels:
+          severity: critical
+          domain: http
+        annotations:
+          summary: "High HTTP 5xx ratio on {{ $labels.job }}"
+          description: "HTTP 5xx ratio exceeded 5% on {{ $labels.job }} for 2 minutes (current: {{ $value | humanizePercentage }})."
+
+      - alert: OntologyHTTPHighLatencyP95
+        expr: |
+          histogram_quantile(0.95, sum by (le, job) (rate(onto_http_request_duration_seconds_bucket{job=~".*(oms|query|action|iam).*"}[5m]))) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+          domain: http
+        annotations:
+          summary: "High HTTP p95 latency on {{ $labels.job }}"
+          description: "HTTP p95 latency on {{ $labels.job }} exceeded 500ms for 5 minutes (current: {{ $value | humanizeDuration }})."
+
+  - name: ontology.iam_security
+    rules:
+      - alert: OntologyIAMLoginFailureSpike
+        expr: sum(increase(onto_iam_auth_attempts_total{outcome=~"failed|mfa_failed"}[5m])) > 20
+        for: 1m
+        labels:
+          severity: warning
+          domain: security
+        annotations:
+          summary: "Spike in IAM authentication failures"
+          description: "More than 20 failed login or MFA attempts observed in the last 5 minutes (current: {{ $value }})."
+
+      - alert: OntologyIAMAccountLockoutSpike
+        expr: increase(onto_iam_account_lockouts_total[5m]) > 3
+        for: 0m
+        labels:
+          severity: warning
+          domain: security
+        annotations:
+          summary: "Multiple IAM accounts locked out"
+          description: "More than 3 accounts were locked due to consecutive authentication failures in 5 minutes."
+
+      - alert: OntologyIAMMFAFailureSpike
+        expr: increase(onto_iam_mfa_verifications_total{outcome="failed"}[5m]) > 10
+        for: 1m
+        labels:
+          severity: warning
+          domain: security
+        annotations:
+          summary: "Spike in IAM MFA verification failures"
+          description: "More than 10 TOTP/recovery-code verifications failed in the last 5 minutes."
+
+      - alert: OntologyIAM5xxErrors
+        expr: sum(rate(onto_http_requests_total{job=~".*iam.*",code=~"5.."}[5m])) > 0
+        for: 2m
+        labels:
+          severity: critical
+          domain: security
+        annotations:
+          summary: "IAM service returning HTTP 5xx responses"
+          description: "iam-service returned server errors for more than 2 minutes; authentication and token validation may be impacted."
+
+  - name: ontology.dependencies
+    rules:
+      - alert: OntologyDBQueryErrorRatio
+        expr: |
+          sum(rate(onto_db_query_duration_seconds_count{result="error"}[5m]))
+          / clamp_min(sum(rate(onto_db_query_duration_seconds_count[5m])), 0.001) > 0.01
+        for: 5m
+        labels:
+          severity: warning
+          domain: database
+        annotations:
+          summary: "Elevated PostgreSQL query error ratio"
+          description: "PostgreSQL statement error ratio exceeded 1% over 5 minutes."
+
+      - alert: OntologyDBQueryHighLatencyP95
+        expr: |
+          histogram_quantile(0.95, sum by (le, operation) (rate(onto_db_query_duration_seconds_bucket[5m]))) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+          domain: database
+        annotations:
+          summary: "High PostgreSQL p95 latency for {{ $labels.operation }}"
+          description: "PostgreSQL {{ $labels.operation }} p95 latency exceeded 500ms for 5 minutes."
+
+      - alert: OntologyOpenFGACheckErrorRatio
+        expr: |
+          sum(rate(onto_fga_check_duration_seconds_count{result="error"}[5m]))
+          / clamp_min(sum(rate(onto_fga_check_duration_seconds_count[5m])), 0.001) > 0.01
+        for: 2m
+        labels:
+          severity: critical
+          domain: authz
+        annotations:
+          summary: "OpenFGA permission checks failing"
+          description: "OpenFGA Check error ratio exceeded 1% for 2 minutes; object authorization is fail-closed."
+
+      - alert: OntologyOpenFGACheckHighLatencyP95
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(onto_fga_check_duration_seconds_bucket[5m]))) > 0.2
+        for: 5m
+        labels:
+          severity: warning
+          domain: authz
+        annotations:
+          summary: "High OpenFGA Check p95 latency"
+          description: "OpenFGA Check p95 latency exceeded 200ms for 5 minutes."
+
+      - alert: OntologyFunctionRuntimeCircuitOpen
+        expr: onto_function_runtime_circuit_open == 1
+        for: 1m
+        labels:
+          severity: critical
+          domain: runtime
+        annotations:
+          summary: "Function runtime circuit breaker open ({{ $labels.runtime }})"
+          description: "Out-of-process function runtime {{ $labels.runtime }} circuit breaker has remained open for over 1 minute."
+
+      - alert: OntologySearchErrorRatio
+        expr: |
+          sum(rate(onto_search_duration_seconds_count{result="error"}[5m]))
+          / clamp_min(sum(rate(onto_search_duration_seconds_count[5m])), 0.001) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+          domain: search
+        annotations:
+          summary: "Elevated OpenSearch query error ratio"
+          description: "OpenSearch query error ratio exceeded 5% over 5 minutes."
+
+  - name: ontology.sync_and_leases
+    rules:
+      - alert: OntologyIndexerSyncErrors
+        expr: sum by (org, ontology, source) (increase(onto_indexer_sync_duration_seconds_count{result="error"}[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          domain: sync
+        annotations:
+          summary: "Indexer sync errors for {{ $labels.ontology }}/{{ $labels.source }}"
+          description: "Indexer encountered sync errors for org={{ $labels.org }} ontology={{ $labels.ontology }} source={{ $labels.source }}."
+
+      - alert: OntologyIndexerLagWarning
+        expr: max by (org, ontology, source) (onto_indexer_cursor_lag_seconds) > 300
+        for: 5m
+        labels:
+          severity: warning
+          domain: sync
+        annotations:
+          summary: "Indexer cursor lag above 5m ({{ $labels.ontology }}/{{ $labels.source }})"
+          description: "Indexer lag has exceeded 300s for 5 minutes."
+
+      - alert: OntologyIndexerLagCritical
+        expr: max by (org, ontology, source) (onto_indexer_cursor_lag_seconds) > 1800
+        for: 5m
+        labels:
+          severity: critical
+          domain: sync
+        annotations:
+          summary: "Indexer cursor lag above 30m ({{ $labels.ontology }}/{{ $labels.source }})"
+          description: "Indexer lag has exceeded 1800s for 5 minutes."
+
+      - alert: OntologyWorkLeaseUnheld
+        expr: sum by (worker, org, ontology) (onto_work_lease_held) == 0
+        for: 2m
+        labels:
+          severity: critical
+          domain: ha
+        annotations:
+          summary: "Background worker lease unheld ({{ $labels.worker }} {{ $labels.org }}/{{ $labels.ontology }})"
+          description: "No replica holds the active lease for {{ $labels.worker }} on {{ $labels.org }}/{{ $labels.ontology }} for 2 minutes."
+
+      - alert: OntologyFGASyncErrors
+        expr: sum by (stage) (increase(onto_fga_sync_errors_total[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          domain: authz
+        annotations:
+          summary: "OpenFGA tuple synchronization errors ({{ $labels.stage }})"
+          description: "fga-sync encountered errors during stage {{ $labels.stage }} over the last 5 minutes."
+
+      - alert: OntologyFGASyncUnconfirmedBacklog
+        expr: max by (org, ontology) (onto_fga_sync_unconfirmed_backlog) > 0
+        for: 5m
+        labels:
+          severity: warning
+          domain: authz
+        annotations:
+          summary: "Unconfirmed OpenFGA tuple backlog ({{ $labels.org }}/{{ $labels.ontology }})"
+          description: "Unconfirmed derived permission tuples have remained above 0 for 5 minutes."
+
+  - name: ontology.actions_automate_pipelines
+    rules:
+      - alert: OntologyActionEffectErrors
+        expr: |
+          sum(rate(onto_action_effect_duration_seconds_count{result="error"}[5m]))
+          / clamp_min(sum(rate(onto_action_effect_duration_seconds_count[5m])), 0.001) > 0.02
+        for: 5m
+        labels:
+          severity: warning
+          domain: actions
+        annotations:
+          summary: "Elevated action writeback/side-effect error ratio"
+          description: "Action effect error ratio exceeded 2% over 5 minutes."
+
+      - alert: OntologyActionSweeperErrors
+        expr: increase(onto_sweeper_items_total{kind="error"}[10m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+          domain: actions
+        annotations:
+          summary: "Action stuck-run sweeper encountered errors"
+          description: "The action sweeper reported errors reconciling in-flight writebacks or side effects."
+
+      - alert: OntologyAutomateCycleBreak
+        expr: sum by (automation) (increase(onto_automate_cycle_breaks_total[10m])) > 0
+        for: 0m
+        labels:
+          severity: warning
+          domain: automate
+        annotations:
+          summary: "Automation recursion depth guard triggered ({{ $labels.automation }})"
+          description: "Automation {{ $labels.automation }} was halted by the causal depth guard."
+
+      - alert: OntologyAutomateDeadLetterIncrease
+        expr: increase(onto_automate_dlq_total[10m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+          domain: automate
+        annotations:
+          summary: "New automation dead-letter entries recorded"
+          description: "Failed automation invocations were written to automate.dead_letter."
+
+      - alert: OntologyWritebackDeadLetterIncrease
+        expr: sum by (sink) (increase(onto_writeback_dlq_total[10m])) > 0
+        for: 0m
+        labels:
+          severity: warning
+          domain: writeback
+        annotations:
+          summary: "New writeback dead-letter entries for sink {{ $labels.sink }}"
+          description: "External writeback deliveries failed and were moved to edits.writeback_dlq for sink {{ $labels.sink }}."
+
+      - alert: OntologyPipelineFailures
+        expr: sum by (status) (increase(onto_pipeline_runs_total{status=~"FAILED|BLOCKED_BY_QUALITY"}[15m])) > 0
+        for: 0m
+        labels:
+          severity: warning
+          domain: pipeline
+        annotations:
+          summary: "Pipeline runs failed or blocked by quality gate ({{ $labels.status }})"
+          description: "One or more pipeline runs ended with status {{ $labels.status }} in the last 15 minutes."
+
+      - alert: OntologyPipelineQuarantineSpike
+        expr: increase(onto_pipeline_quarantined_rows_total[15m]) > 100
+        for: 5m
+        labels:
+          severity: warning
+          domain: pipeline
+        annotations:
+          summary: "High volume of quarantined pipeline rows"
+          description: "More than 100 rows were diverted to pipeline.quarantine_row in 15 minutes."
+
+  - name: ontology.agent_and_workbench
+    rules:
+      - alert: OntologyAgentLLMErrorRatio
+        expr: |
+          sum by (provider) (rate(onto_agent_llm_requests_total{result="error"}[5m]))
+          / clamp_min(sum by (provider) (rate(onto_agent_llm_requests_total[5m])), 0.001) > 0.10
+        for: 5m
+        labels:
+          severity: warning
+          domain: agent
+        annotations:
+          summary: "High LLM provider error ratio ({{ $labels.provider }})"
+          description: "Agent LLM call error ratio for {{ $labels.provider }} exceeded 10% over 5 minutes."
+
+      - alert: OntologyAgentQuotaRejectionSpike
+        expr: sum by (scope) (increase(onto_agent_quota_rejections_total[15m])) > 20
+        for: 5m
+        labels:
+          severity: warning
+          domain: agent
+        annotations:
+          summary: "Frequent AI quota rejections ({{ $labels.scope }})"
+          description: "More than 20 AI requests were rejected with HTTP 429 for scope {{ $labels.scope }} in 15 minutes."
+
+      - alert: OntologyAgentWorkflowFailures
+        expr: increase(onto_agent_workflow_runs_total{status="FAILED"}[15m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          domain: agent
+        annotations:
+          summary: "Agent workflow runs failing"
+          description: "One or more Agent Workflow DAG runs terminated in FAILED status."
+
+      - alert: OntologyWorkbenchErrorRatio
+        expr: |
+          sum by (operation) (rate(onto_workbench_operations_total{result="error"}[5m]))
+          / clamp_min(sum by (operation) (rate(onto_workbench_operations_total[5m])), 0.001) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+          domain: workbench
+        annotations:
+          summary: "Elevated workbench operation errors ({{ $labels.operation }})"
+          description: "Workbench {{ $labels.operation }} 5xx error ratio exceeded 5% over 5 minutes."
+
+      - alert: OntologyLegacyKeyDecryptActive
+        expr: sum by (scope) (increase(onto_crypto_legacy_key_decrypts_total[15m])) > 0
+        for: 5m
+        labels:
+          severity: info
+          domain: security
+        annotations:
+          summary: "Previous master key still decrypting data ({{ $labels.scope }})"
+          description: "Decryptions for scope {{ $labels.scope }} are still using a rotated previous master key; run recovery rotate-keys and verify zero remaining legacy rows."

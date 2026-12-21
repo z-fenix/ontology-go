@@ -448,7 +448,7 @@ export function PlatformOverviewView({
               }
             />
             <CardBody>
-              <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2.5">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-2.5">
                 {CORE_SERVICE_ORDER.map((label) => {
                   const [svcName, portPart] = label.split(" ");
                   const state = health[label];

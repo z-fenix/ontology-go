@@ -20,6 +20,7 @@ import (
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -131,19 +132,42 @@ func (s *Server) Routes() http.Handler {
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 
 	r.Route("/api/workbench", func(r chi.Router) {
-		r.Get("/samples/{name}", s.downloadSample)
-		r.Get("/attachments/{attachmentId}/content", s.requireAuth(s.downloadAttachmentContent))
-		r.Post("/recon/parse", s.requireAuth(s.parseReconExcel))
-		r.Post("/recon/compute", s.requireAuth(s.computeAndSaveRecon))
-		r.Post("/recon/export", s.requireAuth(s.exportReconReport))
-		r.Post("/questionnaire/parse", s.requireAuth(s.parseQuestionnaireExcel))
-		r.Post("/questionnaire/export", s.requireAuth(s.exportQuestionnaire))
-		r.Post("/assistant/ask", s.requireAuth(s.askAssistant))
-		r.Post("/admin/permissions", s.requireAuth(s.managePermission))
-		r.Get("/admin/permissions/check", s.requireAuth(s.checkPermissions))
-		r.Post("/admin/seed-source-attachment", s.requireAuth(s.seedSourceAttachment))
+		r.Get("/samples/{name}", s.observeOp("sample_download", s.downloadSample))
+		r.Get("/attachments/{attachmentId}/content", s.observeOp("attachment_download", s.requireAuth(s.downloadAttachmentContent)))
+		r.Post("/recon/parse", s.observeOp("recon_parse", s.requireAuth(s.parseReconExcel)))
+		r.Post("/recon/compute", s.observeOp("recon_compute", s.requireAuth(s.computeAndSaveRecon)))
+		r.Post("/recon/export", s.observeOp("recon_export", s.requireAuth(s.exportReconReport)))
+		r.Post("/questionnaire/parse", s.observeOp("questionnaire_parse", s.requireAuth(s.parseQuestionnaireExcel)))
+		r.Post("/questionnaire/export", s.observeOp("questionnaire_export", s.requireAuth(s.exportQuestionnaire)))
+		r.Post("/assistant/ask", s.observeOp("assistant_ask", s.requireAuth(s.askAssistant)))
+		r.Post("/admin/permissions", s.observeOp("admin_permissions", s.requireAuth(s.managePermission)))
+		r.Get("/admin/permissions/check", s.observeOp("admin_permissions_check", s.requireAuth(s.checkPermissions)))
+		r.Post("/admin/seed-source-attachment", s.observeOp("seed_source_attachment", s.requireAuth(s.seedSourceAttachment)))
 	})
 	return r
+}
+
+type opStatusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *opStatusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (s *Server) observeOp(op string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &opStatusWriter{ResponseWriter: w, status: http.StatusOK}
+		next(sw, r)
+		var err error
+		if sw.status >= 500 {
+			err = fmt.Errorf("status %d", sw.status)
+		}
+		metrics.ObserveWorkbenchOperation(op, err, time.Since(start))
+	}
 }
 
 func forwardIdentity(dst *http.Request, src *http.Request) {

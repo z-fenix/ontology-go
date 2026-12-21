@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -394,6 +395,7 @@ func (rt *Runtime) ResumeWorkflowRun(
 		}
 		if !hasRejectedBranch {
 			run.Status = "CANCELLED"
+			metrics.CountAgentWorkflowRun("CANCELLED")
 			run.ErrorMessage = "Rejected at approval checkpoint " + nodeID
 			if comment != "" {
 				run.ErrorMessage += ": " + comment
@@ -608,6 +610,7 @@ func (rt *Runtime) advanceWorkflowRun(ctx context.Context, who *runIdentity, def
 			cur.Output = map[string]any{"prompt": prompt, "approverRole": node.Config.ApproverRole}
 			run.NodeStates[node.ID] = cur
 			run.Status = "WAITING_APPROVAL"
+			metrics.CountAgentWorkflowRun("WAITING_APPROVAL")
 			run.PendingApprovalNodeID = node.ID
 			run.CheckpointPayload = map[string]any{
 				"nodeId":       node.ID,
@@ -651,6 +654,7 @@ func (rt *Runtime) advanceWorkflowRun(ctx context.Context, who *runIdentity, def
 			cur.Error = execErr.Error()
 			run.NodeStates[node.ID] = cur
 			run.Status = "FAILED"
+			metrics.CountAgentWorkflowRun("FAILED")
 			run.ErrorMessage = fmt.Sprintf("node %q (%s) failed: %v", node.ID, node.Kind, execErr)
 			run.FinishedAt = &finished
 			return false, true
@@ -726,6 +730,7 @@ func (rt *Runtime) advanceWorkflowRun(ctx context.Context, who *runIdentity, def
 
 	finished := time.Now().UTC()
 	run.Status = "SUCCEEDED"
+	metrics.CountAgentWorkflowRun("SUCCEEDED")
 	run.FinishedAt = &finished
 	run.ErrorMessage = ""
 	finalOut := map[string]any{}
@@ -807,6 +812,7 @@ func (rt *Runtime) execWorkflowNode(
 		if sys == "" {
 			sys = "You are an enterprise Ontology workflow step agent. Be concise and factual."
 		}
+		llmStart := time.Now()
 		resp, err := prov.Stream(ctx, ProviderRequest{
 			Model:        model,
 			SystemBlocks: []SystemBlock{{Text: sys}},
@@ -815,6 +821,7 @@ func (rt *Runtime) execWorkflowNode(
 			},
 			MaxTokens: 1024,
 		}, nil)
+		metrics.ObserveAgentLLM(prov.Name(), ProviderModeLive, err, time.Since(llmStart))
 		if err != nil {
 			return nil, err
 		}

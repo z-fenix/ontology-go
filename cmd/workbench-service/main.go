@@ -34,6 +34,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	defer obs.Flush(obs.MustSetup(ctx, service))
+	obs.StartMetricsServer(ctx)
 
 	authn, _, err := auth.FromEnv(ctx)
 	if err != nil {
