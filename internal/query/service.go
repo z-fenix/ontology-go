@@ -919,11 +919,12 @@ func (s *Service) searchPushdown(ctx context.Context, c Caller, ont *spec.Compil
 
 // AggregateRequest aggregates visible objects.
 type AggregateRequest struct {
-	Where           *objstore.Where   `json:"where,omitempty"`
-	GroupBy         []string          `json:"groupBy,omitempty"`
-	Metrics         []objstore.Metric `json:"metrics,omitempty"`
-	Limit           int               `json:"limit,omitempty"`
-	OntologyVersion *int64            `json:"ontologyVersion,omitempty"`
+	Where           *objstore.Where        `json:"where,omitempty"`
+	GroupBy         []string               `json:"groupBy,omitempty"`
+	GroupByBuckets  []objstore.GroupBucket `json:"groupByBuckets,omitempty"`
+	Metrics         []objstore.Metric      `json:"metrics,omitempty"`
+	Limit           int                    `json:"limit,omitempty"`
+	OntologyVersion *int64                 `json:"ontologyVersion,omitempty"`
 }
 
 // AggregateResult is the aggregation output.
@@ -948,7 +949,7 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 	if err != nil {
 		return nil, err
 	}
-	extra := append([]string(nil), req.GroupBy...)
+	extra := objstore.GroupFields(req.GroupBy, req.GroupByBuckets)
 	for _, m := range req.Metrics {
 		if m.Field != "" {
 			extra = append(extra, m.Field)
@@ -969,7 +970,7 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 	if err != nil {
 		return nil, err
 	}
-	q := objstore.AggQuery{Where: req.Where, GroupBy: req.GroupBy, Metrics: req.Metrics, Limit: req.Limit, Vis: visMap}
+	q := objstore.AggQuery{Where: req.Where, GroupBy: req.GroupBy, GroupByBuckets: req.GroupByBuckets, Metrics: req.Metrics, Limit: req.Limit, Vis: visMap}
 	vis := s.sqlVisibilityFor(ctx, c, ont, ot)
 	if hasRestrictedView(ot) && !s.pushesRestrictedViews(ctx, ot) {
 		vis = visibility{strategy: VisibilityPerObject} // only the rows themselves tell which ones count

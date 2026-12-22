@@ -141,7 +141,7 @@ func compileParentKeysSQL(ctx context.Context, ont *spec.CompiledOntology, p Par
 }
 
 // aggregate runs the statement that compile builds, in the transaction that compile may look things up in.
-func (s *Store) aggregate(ctx context.Context, compile func(db DB) (string, []any, []*spec.Property, []metricCol, int, error)) (res []AggRow, more bool, err error) {
+func (s *Store) aggregate(ctx context.Context, compile func(db DB) (string, []any, []groupCol, []metricCol, int, error)) (res []AggRow, more bool, err error) {
 	err = s.withQueryDB(ctx, func(db DB) error {
 		sql, args, groups, metrics, limit, err := compile(db)
 		if err != nil {

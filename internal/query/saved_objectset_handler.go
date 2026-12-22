@@ -192,10 +192,11 @@ func (h *Handler) savedObjectSetAggregate(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var body struct {
-		GroupBy         []string          `json:"groupBy,omitempty"`
-		Metrics         []objstore.Metric `json:"metrics,omitempty"`
-		Limit           int               `json:"limit,omitempty"`
-		OntologyVersion *int64            `json:"ontologyVersion,omitempty"`
+		GroupBy         []string               `json:"groupBy,omitempty"`
+		GroupByBuckets  []objstore.GroupBucket `json:"groupByBuckets,omitempty"`
+		Metrics         []objstore.Metric      `json:"metrics,omitempty"`
+		Limit           int                    `json:"limit,omitempty"`
+		OntologyVersion *int64                 `json:"ontologyVersion,omitempty"`
 	}
 	if err := decode(w, r, &body); err != nil {
 		httpx.WriteError(w, r, err)
@@ -204,6 +205,7 @@ func (h *Handler) savedObjectSetAggregate(w http.ResponseWriter, r *http.Request
 	res, err := h.Service.ObjectSetAggregate(r.Context(), c, ObjectSetAggregateRequest{
 		ObjectSet:       objstore.ObjectSetDef{Ref: &objstore.RefObjectSet{ObjectSetID: osID}},
 		GroupBy:         body.GroupBy,
+		GroupByBuckets:  body.GroupByBuckets,
 		Metrics:         body.Metrics,
 		Limit:           body.Limit,
 		OntologyVersion: body.OntologyVersion,

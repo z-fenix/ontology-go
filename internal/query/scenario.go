@@ -347,10 +347,29 @@ func (m *memOverlayStore) Aggregate(ctx context.Context, ont *spec.CompiledOntol
 	if err != nil {
 		return nil, false, err
 	}
+	ot := ont.ObjectTypes[typ]
 	reqMetrics := q.Metrics
 	if len(reqMetrics) == 0 {
 		reqMetrics = []objstore.Metric{{Op: "count"}}
 	}
+	// Validate percentile & bucket configs upfront so invalid queries always fail consistently.
+	for _, mt := range reqMetrics {
+		if _, isPct, perr := objstore.ResolvePercentile(mt); isPct && perr != nil {
+			return nil, false, perr
+		}
+	}
+	for _, gb := range q.GroupByBuckets {
+		kind := strings.ToLower(strings.TrimSpace(gb.Kind))
+		if kind == "datehistogram" || kind == "date_histogram" {
+			if _, verr := objstore.ValidateDateInterval(gb.Interval); verr != nil {
+				return nil, false, verr
+			}
+			if _, _, zerr := objstore.ValidateTimeZone(gb.TimeZone); zerr != nil {
+				return nil, false, zerr
+			}
+		}
+	}
+	hasGrouping := len(q.GroupBy) > 0 || len(q.GroupByBuckets) > 0
 	type bucket struct {
 		key   string
 		group map[string]any
@@ -361,13 +380,39 @@ func (m *memOverlayStore) Aggregate(ctx context.Context, ont *spec.CompiledOntol
 	for _, o := range matched {
 		var grp map[string]any
 		key := ""
-		if len(q.GroupBy) > 0 {
-			grp = make(map[string]any, len(q.GroupBy))
-			parts := make([]string, len(q.GroupBy))
-			for i, g := range q.GroupBy {
+		if hasGrouping {
+			grp = make(map[string]any, len(q.GroupBy)+len(q.GroupByBuckets))
+			parts := make([]string, 0, len(q.GroupBy)+len(q.GroupByBuckets))
+			for _, g := range q.GroupBy {
 				v := nestedFieldVal(o.Props, g)
 				grp[g] = v
-				parts[i] = fmt.Sprintf("%v", v)
+				parts = append(parts, fmt.Sprintf("%v", v))
+			}
+			for _, gb := range q.GroupByBuckets {
+				raw := nestedFieldVal(o.Props, gb.Field)
+				var bv any
+				kind := strings.ToLower(strings.TrimSpace(gb.Kind))
+				switch kind {
+				case "", "exact":
+					bv = raw
+				case "datehistogram", "date_histogram":
+					var prop *spec.Property
+					if ot != nil {
+						prop = ot.Properties[gb.Field]
+					}
+					var berr error
+					bv, berr = objstore.EvalDateHistogramBucket(raw, prop, gb.Interval, gb.TimeZone)
+					if berr != nil {
+						return nil, false, berr
+					}
+				case "range", "rangebuckets", "range_buckets":
+					bv = objstore.EvalRangeBucket(raw, gb.Ranges)
+				default:
+					return nil, false, fmt.Errorf("%w: unsupported groupByBuckets kind %q", objstore.ErrInvalidQuery, gb.Kind)
+				}
+				k := objstore.GroupBucketKey(gb)
+				grp[k] = bv
+				parts = append(parts, fmt.Sprintf("%v", bv))
 			}
 			key = strings.Join(parts, "\x00")
 		}
@@ -379,7 +424,7 @@ func (m *memOverlayStore) Aggregate(ctx context.Context, ont *spec.CompiledOntol
 		}
 		b.objs = append(b.objs, o)
 	}
-	if len(q.GroupBy) == 0 && len(order) == 0 {
+	if !hasGrouping && len(order) == 0 {
 		buckets[""] = &bucket{}
 		order = []string{""}
 	}
@@ -398,7 +443,17 @@ func (m *memOverlayStore) Aggregate(ctx context.Context, ont *spec.CompiledOntol
 		metricsMap := make(map[string]any, len(reqMetrics))
 		for _, mt := range reqMetrics {
 			name := objstore.MetricName(mt)
-			op := strings.ToLower(mt.Op)
+			op := strings.ToLower(strings.TrimSpace(mt.Op))
+			if p, isPct, _ := objstore.ResolvePercentile(mt); isPct {
+				vals := make([]float64, 0, len(b.objs))
+				for _, o := range b.objs {
+					if f, ok := asFloat(nestedFieldVal(o.Props, mt.Field)); ok {
+						vals = append(vals, f)
+					}
+				}
+				metricsMap[name] = objstore.EvalPercentile(vals, p)
+				continue
+			}
 			switch op {
 			case "count":
 				if mt.Field == "" {
@@ -412,6 +467,15 @@ func (m *memOverlayStore) Aggregate(ctx context.Context, ont *spec.CompiledOntol
 					}
 					metricsMap[name] = cnt
 				}
+			case "countdistinct", "distinct_count", "count_distinct":
+				uniq := map[string]bool{}
+				for _, o := range b.objs {
+					v := nestedFieldVal(o.Props, mt.Field)
+					if v != nil {
+						uniq[fmt.Sprintf("%T:%v", v, v)] = true
+					}
+				}
+				metricsMap[name] = int64(len(uniq))
 			case "sum", "avg":
 				var sum float64
 				var cnt int64

@@ -338,11 +338,12 @@ type ObjectSetSearchRequest struct {
 
 // ObjectSetAggregateRequest aggregates an inline or handle-referenced ObjectSet AST.
 type ObjectSetAggregateRequest struct {
-	ObjectSet       objstore.ObjectSetDef `json:"objectSet"`
-	GroupBy         []string              `json:"groupBy,omitempty"`
-	Metrics         []objstore.Metric     `json:"metrics,omitempty"`
-	Limit           int                   `json:"limit,omitempty"`
-	OntologyVersion *int64                `json:"ontologyVersion,omitempty"`
+	ObjectSet       objstore.ObjectSetDef  `json:"objectSet"`
+	GroupBy         []string               `json:"groupBy,omitempty"`
+	GroupByBuckets  []objstore.GroupBucket `json:"groupByBuckets,omitempty"`
+	Metrics         []objstore.Metric      `json:"metrics,omitempty"`
+	Limit           int                    `json:"limit,omitempty"`
+	OntologyVersion *int64                 `json:"ontologyVersion,omitempty"`
 }
 
 func objectSetHash(def *objstore.ObjectSetDef, ob []objstore.OrderBy) string {
@@ -441,6 +442,7 @@ func (s *Service) ObjectSetAggregate(ctx context.Context, c Caller, req ObjectSe
 		return s.Aggregate(ctx, c, vType, AggregateRequest{
 			Where:           vWhere,
 			GroupBy:         req.GroupBy,
+			GroupByBuckets:  req.GroupByBuckets,
 			Metrics:         req.Metrics,
 			Limit:           req.Limit,
 			OntologyVersion: req.OntologyVersion,
@@ -450,7 +452,7 @@ func (s *Service) ObjectSetAggregate(ctx context.Context, c Caller, req ObjectSe
 	if !ok {
 		return nil, apperr.New(http.StatusNotImplemented, "OBJECT_SET_UNAVAILABLE", "objectSet queries require a SQL store")
 	}
-	extraFields := append([]string(nil), req.GroupBy...)
+	extraFields := objstore.GroupFields(req.GroupBy, req.GroupByBuckets)
 	for _, m := range req.Metrics {
 		if m.Field != "" {
 			extraFields = append(extraFields, m.Field)
@@ -469,7 +471,7 @@ func (s *Service) ObjectSetAggregate(ctx context.Context, c Caller, req ObjectSe
 		return nil, err
 	}
 	rows, truncated, err := ss.ObjectSetAggregate(ctx, ont, objstore.ObjectSetAggQuery{
-		Set: expanded, GroupBy: req.GroupBy, Metrics: req.Metrics, Limit: req.Limit, Vis: visMap,
+		Set: expanded, GroupBy: req.GroupBy, GroupByBuckets: req.GroupByBuckets, Metrics: req.Metrics, Limit: req.Limit, Vis: visMap,
 	})
 	if err != nil {
 		return nil, queryErr(err)

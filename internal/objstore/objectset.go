@@ -561,11 +561,12 @@ type ObjectSetSearchQuery struct {
 
 // ObjectSetAggQuery executes an aggregation over an expanded ObjectSetDef.
 type ObjectSetAggQuery struct {
-	Set     *ObjectSetDef
-	GroupBy []string
-	Metrics []Metric
-	Limit   int
-	Vis     VisMap
+	Set            *ObjectSetDef
+	GroupBy        []string
+	GroupByBuckets []GroupBucket
+	Metrics        []Metric
+	Limit          int
+	Vis            VisMap
 }
 
 // CompileObjectSetSearchSQL builds the parameterized SQL returning (_type, _pk) in requested order.
@@ -652,16 +653,16 @@ func (s *Store) ObjectSetSearch(ctx context.Context, ont *spec.CompiledOntology,
 }
 
 // CompileObjectSetAggregateSQL builds the parameterized SQL statement for ObjectSetAggQuery.
-func CompileObjectSetAggregateSQL(ont *spec.CompiledOntology, q ObjectSetAggQuery) (string, []any, []*spec.Property, []metricCol, int, error) {
+func CompileObjectSetAggregateSQL(ont *spec.CompiledOntology, q ObjectSetAggQuery) (string, []any, []groupCol, []metricCol, int, error) {
 	return CompileObjectSetAggregateSQLWithOverlay(ont, q, nil)
 }
 
 // CompileObjectSetAggregateSQLWithOverlay builds the ObjectSet aggregate SQL with an optional ScenarioOverlay.
-func CompileObjectSetAggregateSQLWithOverlay(ont *spec.CompiledOntology, q ObjectSetAggQuery, ov *ScenarioOverlay) (string, []any, []*spec.Property, []metricCol, int, error) {
+func CompileObjectSetAggregateSQLWithOverlay(ont *spec.CompiledOntology, q ObjectSetAggQuery, ov *ScenarioOverlay) (string, []any, []groupCol, []metricCol, int, error) {
 	return compileObjectSetAggregateSQL(context.Background(), ont, q, ov)
 }
 
-func compileObjectSetAggregateSQL(ctx context.Context, ont *spec.CompiledOntology, q ObjectSetAggQuery, ov *ScenarioOverlay) (string, []any, []*spec.Property, []metricCol, int, error) {
+func compileObjectSetAggregateSQL(ctx context.Context, ont *spec.CompiledOntology, q ObjectSetAggQuery, ov *ScenarioOverlay) (string, []any, []groupCol, []metricCol, int, error) {
 	limit := q.Limit
 	if limit <= 0 {
 		limit = DefaultAggLimit
@@ -687,7 +688,7 @@ func compileObjectSetAggregateSQL(ctx context.Context, ont *spec.CompiledOntolog
 		}
 		sel, groups, metrics, err := buildMetricSelect(b, func(field string) (string, *spec.Property, error) {
 			return b.propExpr(m, "t0", field)
-		}, q.GroupBy, q.Metrics)
+		}, q.GroupBy, q.GroupByBuckets, q.Metrics)
 		if err != nil {
 			return "", nil, nil, nil, 0, err
 		}
@@ -717,7 +718,7 @@ func compileObjectSetAggregateSQL(ctx context.Context, ont *spec.CompiledOntolog
 				return "", nil, fmt.Errorf("%w: %q is not a property of interface %q", ErrInvalidQuery, field, target.Name)
 			}
 			return ident("u", ColumnName(ip)), ip, nil
-		}, q.GroupBy, q.Metrics)
+		}, q.GroupBy, q.GroupByBuckets, q.Metrics)
 		if err != nil {
 			return "", nil, nil, nil, 0, err
 		}
@@ -739,7 +740,7 @@ func compileObjectSetAggregateSQL(ctx context.Context, ont *spec.CompiledOntolog
 
 // ObjectSetAggregate executes an aggregation over q.
 func (s *Store) ObjectSetAggregate(ctx context.Context, ont *spec.CompiledOntology, q ObjectSetAggQuery) ([]AggRow, bool, error) {
-	res, more, err := s.aggregate(ctx, func(db DB) (_ string, _ []any, _ []*spec.Property, _ []metricCol, _ int, err error) {
+	res, more, err := s.aggregate(ctx, func(db DB) (_ string, _ []any, _ []groupCol, _ []metricCol, _ int, err error) {
 		if q.Vis, err = visByKeys(ctx, db, ont, q.Vis); err != nil {
 			return
 		}

@@ -353,6 +353,26 @@
    - **资产包 SemVer 依赖解析、租户仓库与升级回滚（`internal/pkgbundle`、`internal/oms`，迁移 `000060`）**：升级 `PackageManifest` 至向后兼容的 `formatVersion: "2"`（保留 v1 无损读取），内置纯 Go SemVer v2 解析器与确定性拓扑解析器 `ResolveInstallPlan`（阻断 `409 DEPENDENCY_CYCLE`、`409 MISSING_DEPENDENCY`、`409 VERSION_CONFLICT`）；新增租户 RLS 不可变包仓库 `oms.package_release`（PostgreSQL `BYTEA <= 32 MiB`）与扩展后的 `oms.package_install`（`ACTIVE` / `SUPERSEDED` / `ROLLED_BACK` / `UNINSTALLED`、`previous_install_id`、`resolved_dependencies`、`owned_assets`）；支持多包合入同一目标本体（跨包同名资产拦截 `409 ASSET_OWNERSHIP_CONFLICT`）、被依赖保护（`409 PACKAGE_IN_USE`）、拓扑级联安装、安全升级、回滚至历史版本与卸载，通过 PostgreSQL 19 引擎级 `onto_tenant_rls` 严格隔离集成测试。
    - **CLI、OpenAPI 与纯双语控制台**：扩展 `ontoctl sdk`（`generate --lang react|react-package --app`、`apps list|create|releases`）与 `ontoctl package`（`export --dep`、`publish`、`releases`、`plan`、`upgrade`、`rollback`、`uninstall`、`tree`），补齐 `api/openapi/oms.yaml` 全部新路由并过 `TestOMSRoutesDocumented` 与 `TestRoutesThatNeedAnOwner`；`web/console` 新增纯中英双语**开发者中心与 SDK**（`DeveloperConsoleView.tsx` 三页签）并将**本体应用包市场**（`PackageMarketplaceView.tsx`）全量迁至 `t("packages.*")` 词典并升级三页签（租户版本仓库、导出/拓扑计划与安装、已安装生命周期升级回滚），通过 72/72 Vitest 单测、9/9 全栈实时 API + `tsc --strict` E2E 与 `zh-CN` / `en-US` 双语 1440×900 实机浏览器验收。
 
+### 门槛四：内核硬化与高阶商业闭环（规划已确认，2026-12-22）
+
+> 门槛一～三全部达标后，针对第一节矩阵剩余内核短板与高客户感知商业闭环设立的四个顺序交付项；继续严守第二节轻量单机与不做项边界。
+
+1. **分析聚合与检索引擎增强**（当前首期）：
+   - **聚合扩展**：`countDistinct`（`COUNT(DISTINCT ...)`）、`percentile`（PG 原生 `percentile_cont`，支持 `p50`/`p90`/`p95`/`p99` 或任意 `0..1`）、`dateHistogram`（`date_trunc` + `AT TIME ZONE` 时区）与数值 `rangeBuckets`，全量继承 OpenFGA/受限视图/Markings SQL 安全下推与 `403 FIELD_NOT_PERMITTED` 脱敏字段防护，同步透传至 `ObjectSetAggregate`、`InterfaceAggregate`、CoW Scenario 内存叠加、SDK/OpenAPI 及 Quiver/Workshop 图表。
+   - **检索增强与沙箱一致**：OpenSearch 与内置 `pgvector` 双后端补齐动态 **Facets（分面聚合）**、**游标翻页（`pageToken` / `search_after`）**、标准 HTTP **Rerank 重排**（`ONTO_RERANK_URL`，未配置但显式请求 `rerank: true` 严格报 `503 RERANK_NOT_CONFIGURED`），并彻底打通 **CoW 沙箱内新建/修改对象的全文/语义/混合检索融合**（零污染共享索引），同步升级 Object Explorer 分面筛选栏与纯双语交互。
+2. **数据同步与自动化可靠性硬化**：
+   - **分批全量同步与 PG 逻辑复制 CDC**：全量同步改为按主键游标每批 `5,000` 行独立事务提交与断点续传（同步期间增量可见，`sync_epoch` 末尾安全对账软删）；引入纯 Go 零 CGO 官方生态库 `github.com/jackc/pglogrepl` 实现可选 `syncMode: logical_replication` 实时 WAL CDC（未开 `wal_level=logical` 时显式报错不静默降级）。
+   - **Automate 三项硬化**：动作执行瞬态失败按规则 `retryPolicy` 自动指数退避重试（`403`/`422` 等永久错误直落死信）；阈值触发下推至 `objstore.Aggregate` SQL 聚合；时序触发扩展支持直接复用 `postgres` / `mysql` 连接器执行窗口聚合。
+3. **高阶业务与 AIP 闭环**：
+   - **文档到对象自动抽取流水线**：串联 Media Sets 视觉抽取、双轨置信度门禁（自动入库阈值 + 低置信度进入 `PENDING_REVIEW` 复核队列并经通知中心提醒人工校对）与受控 `ActionType` 落盘，自动绑定溯源 `attachment`。
+   - **受控 Excel/CSV 批量导入向导**：复用 `github.com/xuri/excelize/v2` 与 `encoding/csv` 在 `action-service` 服务端提供 `POST /import/preview`（列头探测、映射建议、逐行预检与错误行 CSV 下载）与 `POST /import/commit`（上限 10,000 行，100% 过受控 `ActionType`/权限/Scenario/审计）。
+   - **对象级协作评论与 @提及**：新增 PG 19 严格 RLS 表 `oms.object_comment`，读写强制校验对象 OpenFGA `viewer` 与 CBAC Markings，自动解析 `@userId`/`@group` 并经 `internal/notify` 推送全渠道通知与对象 360° 深链。
+   - **7 层全局端到端血缘图**：扩展 `GET /api/v1/ontologies/{ont}/lineage?scope=full` 贯通 `连接器 → Pipeline → Iceberg Dataset → ObjectType/Interface/LinkType → ActionType/FunctionType → View/Workshop/Quiver → AgentType/SDK App`，支持上下游溯源与爆炸半径联动高亮。
+4. **企业合规运维与多架构交付**：
+   - **审计自动冷归档调度**：`automate-service` 按天调度，复用 `github.com/parquet-go/parquet-go` 将超过热保留期的 4 张不可篡改审计表按 `(org_id, table, day)` 导出至 S3 Parquet + SHA-256 哈希链 `manifest.json`，核验并记录 `iam.audit_archive_receipt` 后安全裁剪热库。
+   - **IAM SCIM 2.0 目录同步**：`iam-service` 实现 RFC 7643/7644 `/scim/v2/Users`、`/Groups` 与 `/ServiceProviderConfig`（租户级 Bearer Token 鉴权，变更全量入不可篡改 `iam.audit_log`）。
+   - **全栈 `linux/amd64,linux/arm64` 双架构镜像**：应用镜像、`pipeline-runner`、`web/console` 与数据库镜像（基于官方双架构 `postgres:19` 安装原生 `postgresql-19-postgis-3` + `pgvector`）全量升级为双架构构建并同步 Compose/CI。
+
 ---
 
 ## 六、 决策记录（2026-12-17）

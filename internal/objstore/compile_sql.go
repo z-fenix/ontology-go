@@ -1047,17 +1047,34 @@ func CompileKeysSQL(ctx context.Context, ont *spec.CompiledOntology, typ string,
 	return fmt.Sprintf(`SELECT %s AS pk FROM %s %s WHERE %s`, ident("t0", "_pk"), rel, ident("t0"), where), b.args, nil
 }
 
-func buildMetricSelect(b *builder, resolveProp func(field string) (string, *spec.Property, error), groupBy []string, reqMetrics []Metric) (sel []string, groups []*spec.Property, metrics []metricCol, err error) {
+func buildMetricSelect(b *builder, resolveProp func(field string) (string, *spec.Property, error), groupBy []string, groupBuckets []GroupBucket, reqMetrics []Metric) (sel []string, groups []groupCol, metrics []metricCol, err error) {
 	if len(reqMetrics) == 0 {
 		reqMetrics = []Metric{{Op: "count"}}
 	}
+	seenGroup := map[string]bool{}
 	for _, g := range groupBy {
 		colSQL, prop, gerr := resolveProp(g)
 		if gerr != nil {
 			return nil, nil, nil, gerr
 		}
-		groups = append(groups, prop)
+		if seenGroup[prop.APIName] {
+			return nil, nil, nil, fmt.Errorf("%w: duplicate groupBy key %q", ErrInvalidQuery, prop.APIName)
+		}
+		seenGroup[prop.APIName] = true
+		groups = append(groups, groupCol{key: prop.APIName, prop: prop})
 		sel = append(sel, exprCastForRead(colSQL, prop))
+	}
+	for _, gb := range groupBuckets {
+		expr, gc, gerr := compileGroupBucketSQL(b, resolveProp, gb)
+		if gerr != nil {
+			return nil, nil, nil, gerr
+		}
+		if seenGroup[gc.key] {
+			return nil, nil, nil, fmt.Errorf("%w: duplicate groupBy key %q", ErrInvalidQuery, gc.key)
+		}
+		seenGroup[gc.key] = true
+		groups = append(groups, gc)
+		sel = append(sel, expr)
 	}
 	seen := map[string]bool{}
 	for _, mt := range reqMetrics {
@@ -1066,20 +1083,13 @@ func buildMetricSelect(b *builder, resolveProp func(field string) (string, *spec
 			return nil, nil, nil, fmt.Errorf("%w: duplicate metric name %q", ErrInvalidQuery, name)
 		}
 		seen[name] = true
-		op := strings.ToLower(mt.Op)
+		op := strings.ToLower(strings.TrimSpace(mt.Op))
 		mc := metricCol{name: name, op: op}
 		var expr string
-		switch op {
-		case "count":
-			expr = "count(*)"
-			if mt.Field != "" {
-				colSQL, _, cerr := resolveProp(mt.Field)
-				if cerr != nil {
-					return nil, nil, nil, cerr
-				}
-				expr = "count(" + colSQL + ")"
+		if p, isPct, perr := ResolvePercentile(mt); isPct {
+			if perr != nil {
+				return nil, nil, nil, perr
 			}
-		case "sum", "avg", "min", "max":
 			if mt.Field == "" {
 				return nil, nil, nil, fmt.Errorf("%w: %s needs a field", ErrInvalidQuery, op)
 			}
@@ -1087,28 +1097,65 @@ func buildMetricSelect(b *builder, resolveProp func(field string) (string, *spec
 			if cerr != nil {
 				return nil, nil, nil, cerr
 			}
-			mc.prop = prop
-			base := prop.Type.Base
-			if op == "sum" || op == "avg" {
-				if !numeric(base) {
-					return nil, nil, nil, fmt.Errorf("%w: %s needs a numeric field, %s is %s", ErrInvalidQuery, op, mt.Field, prop.Type)
-				}
-				cast := "::double precision"
-				if base == spec.TDecimal {
-					cast = "::text"
-				}
-				expr = op + "(" + colSQL + ")" + cast
-			} else {
-				if !orderable(base) {
-					return nil, nil, nil, fmt.Errorf("%w: %s is not supported on %s (%s)", ErrInvalidQuery, op, mt.Field, prop.Type)
-				}
-				expr = op + "(" + colSQL + ")"
-				if base == spec.TDecimal || base == spec.TDate {
-					expr += "::text"
-				}
+			if !numeric(prop.Type.Base) {
+				return nil, nil, nil, fmt.Errorf("%w: %s needs a numeric field, %s is %s", ErrInvalidQuery, op, mt.Field, prop.Type)
 			}
-		default:
-			return nil, nil, nil, fmt.Errorf("%w: unknown metric %q (count, sum, avg, min, max)", ErrInvalidQuery, mt.Op)
+			mc.prop = prop
+			expr = fmt.Sprintf("percentile_cont(%s) WITHIN GROUP (ORDER BY (%s)::double precision)", b.raw(p, "::double precision"), colSQL)
+		} else {
+			switch op {
+			case "count":
+				expr = "count(*)"
+				if mt.Field != "" {
+					colSQL, _, cerr := resolveProp(mt.Field)
+					if cerr != nil {
+						return nil, nil, nil, cerr
+					}
+					expr = "count(" + colSQL + ")"
+				}
+			case "countdistinct", "distinct_count", "count_distinct":
+				if mt.Field == "" {
+					return nil, nil, nil, fmt.Errorf("%w: countDistinct needs a field", ErrInvalidQuery)
+				}
+				colSQL, prop, cerr := resolveProp(mt.Field)
+				if cerr != nil {
+					return nil, nil, nil, cerr
+				}
+				if prop.Type.Base == spec.TVector {
+					return nil, nil, nil, fmt.Errorf("%w: countDistinct is not supported on vector field %s", ErrInvalidQuery, mt.Field)
+				}
+				expr = "count(DISTINCT " + colSQL + ")::bigint"
+			case "sum", "avg", "min", "max":
+				if mt.Field == "" {
+					return nil, nil, nil, fmt.Errorf("%w: %s needs a field", ErrInvalidQuery, op)
+				}
+				colSQL, prop, cerr := resolveProp(mt.Field)
+				if cerr != nil {
+					return nil, nil, nil, cerr
+				}
+				mc.prop = prop
+				base := prop.Type.Base
+				if op == "sum" || op == "avg" {
+					if !numeric(base) {
+						return nil, nil, nil, fmt.Errorf("%w: %s needs a numeric field, %s is %s", ErrInvalidQuery, op, mt.Field, prop.Type)
+					}
+					cast := "::double precision"
+					if base == spec.TDecimal {
+						cast = "::text"
+					}
+					expr = op + "(" + colSQL + ")" + cast
+				} else {
+					if !orderable(base) {
+						return nil, nil, nil, fmt.Errorf("%w: %s is not supported on %s (%s)", ErrInvalidQuery, op, mt.Field, prop.Type)
+					}
+					expr = op + "(" + colSQL + ")"
+					if base == spec.TDecimal || base == spec.TDate {
+						expr += "::text"
+					}
+				}
+			default:
+				return nil, nil, nil, fmt.Errorf("%w: unknown metric %q (count, countDistinct, sum, avg, min, max, percentile, p50, p90, p95, p99)", ErrInvalidQuery, mt.Op)
+			}
 		}
 		metrics = append(metrics, mc)
 		sel = append(sel, expr)
@@ -1117,16 +1164,16 @@ func buildMetricSelect(b *builder, resolveProp func(field string) (string, *spec
 }
 
 // CompileAggregateSQL builds the parameterized SQL statement for AggQuery.
-func CompileAggregateSQL(ont *spec.CompiledOntology, typ string, q AggQuery) (string, []any, []*spec.Property, []metricCol, int, error) {
+func CompileAggregateSQL(ont *spec.CompiledOntology, typ string, q AggQuery) (string, []any, []groupCol, []metricCol, int, error) {
 	return CompileAggregateSQLWithOverlay(ont, typ, q, nil)
 }
 
 // CompileAggregateSQLWithOverlay builds the parameterized SQL statement for AggQuery with an optional ScenarioOverlay.
-func CompileAggregateSQLWithOverlay(ont *spec.CompiledOntology, typ string, q AggQuery, ov *ScenarioOverlay) (string, []any, []*spec.Property, []metricCol, int, error) {
+func CompileAggregateSQLWithOverlay(ont *spec.CompiledOntology, typ string, q AggQuery, ov *ScenarioOverlay) (string, []any, []groupCol, []metricCol, int, error) {
 	return compileAggregateSQL(context.Background(), ont, typ, q, ov)
 }
 
-func compileAggregateSQL(ctx context.Context, ont *spec.CompiledOntology, typ string, q AggQuery, ov *ScenarioOverlay) (string, []any, []*spec.Property, []metricCol, int, error) {
+func compileAggregateSQL(ctx context.Context, ont *spec.CompiledOntology, typ string, q AggQuery, ov *ScenarioOverlay) (string, []any, []groupCol, []metricCol, int, error) {
 	m, err := meta(ont, typ)
 	if err != nil {
 		return "", nil, nil, nil, 0, err
@@ -1159,7 +1206,7 @@ func compileAggregateSQL(ctx context.Context, ont *spec.CompiledOntology, typ st
 	}
 	sel, groups, metrics, err := buildMetricSelect(b, func(field string) (string, *spec.Property, error) {
 		return b.propExpr(m, "t0", field)
-	}, q.GroupBy, q.Metrics)
+	}, q.GroupBy, q.GroupByBuckets, q.Metrics)
 	if err != nil {
 		return "", nil, nil, nil, 0, err
 	}
@@ -1210,12 +1257,13 @@ type InterfaceSearchQuery struct {
 
 // InterfaceAggQuery aggregates across all implementing types of an interface via UNION ALL (with GroupBy).
 type InterfaceAggQuery struct {
-	Types   []string
-	Where   *Where
-	GroupBy []string
-	Metrics []Metric
-	Limit   int
-	Vis     VisMap
+	Types          []string
+	Where          *Where
+	GroupBy        []string
+	GroupByBuckets []GroupBucket
+	Metrics        []Metric
+	Limit          int
+	Vis            VisMap
 }
 
 func buildInterfaceUnionSQL(b *builder, it *spec.InterfaceType, types []string, w *Where) (string, error) {
@@ -1382,16 +1430,16 @@ func (s *Store) hydrate(ctx context.Context, ont *spec.CompiledOntology, refs []
 }
 
 // CompileInterfaceAggregateSQL builds a UNION ALL aggregation query supporting cross-type groupBy and weighted avg.
-func CompileInterfaceAggregateSQL(ont *spec.CompiledOntology, iface string, q InterfaceAggQuery) (string, []any, []*spec.Property, []metricCol, int, error) {
+func CompileInterfaceAggregateSQL(ont *spec.CompiledOntology, iface string, q InterfaceAggQuery) (string, []any, []groupCol, []metricCol, int, error) {
 	return CompileInterfaceAggregateSQLWithOverlay(ont, iface, q, nil)
 }
 
 // CompileInterfaceAggregateSQLWithOverlay builds a UNION ALL interface aggregation query with an optional ScenarioOverlay.
-func CompileInterfaceAggregateSQLWithOverlay(ont *spec.CompiledOntology, iface string, q InterfaceAggQuery, ov *ScenarioOverlay) (string, []any, []*spec.Property, []metricCol, int, error) {
+func CompileInterfaceAggregateSQLWithOverlay(ont *spec.CompiledOntology, iface string, q InterfaceAggQuery, ov *ScenarioOverlay) (string, []any, []groupCol, []metricCol, int, error) {
 	return compileInterfaceAggregateSQL(context.Background(), ont, iface, q, ov)
 }
 
-func compileInterfaceAggregateSQL(ctx context.Context, ont *spec.CompiledOntology, iface string, q InterfaceAggQuery, ov *ScenarioOverlay) (string, []any, []*spec.Property, []metricCol, int, error) {
+func compileInterfaceAggregateSQL(ctx context.Context, ont *spec.CompiledOntology, iface string, q InterfaceAggQuery, ov *ScenarioOverlay) (string, []any, []groupCol, []metricCol, int, error) {
 	it := ont.InterfaceTypes[iface]
 	if it == nil {
 		return "", nil, nil, nil, 0, fmt.Errorf("%w: interface type %q", ErrUnknownType, iface)
@@ -1415,7 +1463,7 @@ func compileInterfaceAggregateSQL(ctx context.Context, ont *spec.CompiledOntolog
 			return "", nil, fmt.Errorf("%w: %q is not a property of interface %q", ErrInvalidQuery, field, iface)
 		}
 		return ident("u", ColumnName(ip)), ip, nil
-	}, q.GroupBy, q.Metrics)
+	}, q.GroupBy, q.GroupByBuckets, q.Metrics)
 	if err != nil {
 		return "", nil, nil, nil, 0, err
 	}
@@ -1434,7 +1482,7 @@ func compileInterfaceAggregateSQL(ctx context.Context, ont *spec.CompiledOntolog
 
 // InterfaceAggregate executes a single-pass SQL UNION ALL aggregation across implementing types.
 func (s *Store) InterfaceAggregate(ctx context.Context, ont *spec.CompiledOntology, iface string, q InterfaceAggQuery) ([]AggRow, bool, error) {
-	res, more, err := s.aggregate(ctx, func(db DB) (_ string, _ []any, _ []*spec.Property, _ []metricCol, _ int, err error) {
+	res, more, err := s.aggregate(ctx, func(db DB) (_ string, _ []any, _ []groupCol, _ []metricCol, _ int, err error) {
 		if q.Vis, err = visByKeys(ctx, db, ont, q.Vis); err != nil {
 			return
 		}

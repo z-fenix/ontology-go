@@ -336,7 +336,7 @@ func (s *Service) InterfaceAggregate(ctx context.Context, c Caller, iface string
 		return nil, err
 	}
 	var extraFields []string
-	for _, g := range req.GroupBy {
+	for _, g := range objstore.GroupFields(req.GroupBy, req.GroupByBuckets) {
 		if _, ok := it.Properties[g]; !ok {
 			return nil, apperr.New(http.StatusBadRequest, "FIELD_NOT_PERMITTED",
 				"%q is not a property of interface %q; interface aggregations can only group on the interface's own properties", g, it.APIName)
@@ -363,7 +363,7 @@ func (s *Service) InterfaceAggregate(ctx context.Context, c Caller, iface string
 			return nil, err
 		}
 		rows, truncated, err := ss.InterfaceAggregate(ctx, ont, iface, objstore.InterfaceAggQuery{
-			Types: types, Where: req.Where, GroupBy: req.GroupBy, Metrics: req.Metrics, Limit: req.Limit, Vis: visMap,
+			Types: types, Where: req.Where, GroupBy: req.GroupBy, GroupByBuckets: req.GroupByBuckets, Metrics: req.Metrics, Limit: req.Limit, Vis: visMap,
 		})
 		if err != nil {
 			return nil, queryErr(err)

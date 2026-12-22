@@ -450,11 +450,12 @@ func (s *Store) Search(ctx context.Context, ont *spec.CompiledOntology, typ stri
 	return out, more, nil
 }
 
-// Metric is one aggregate (count, sum, avg, min, max).
+// Metric is one aggregate (count, countDistinct, sum, avg, min, max, percentile/p50/p90/p95/p99).
 type Metric struct {
-	Op    string `json:"op"`
-	Field string `json:"field,omitempty"`
-	Name  string `json:"name,omitempty"`
+	Op         string   `json:"op"`
+	Field      string   `json:"field,omitempty"`
+	Name       string   `json:"name,omitempty"`
+	Percentile *float64 `json:"percentile,omitempty"`
 }
 
 // MetricName is the key a metric's value is reported under.
@@ -462,21 +463,34 @@ func MetricName(mt Metric) string {
 	if mt.Name != "" {
 		return mt.Name
 	}
-	if mt.Field == "" {
-		return strings.ToLower(mt.Op)
+	op := strings.ToLower(strings.TrimSpace(mt.Op))
+	if op == "percentile" && mt.Percentile != nil {
+		pct := *mt.Percentile * 100
+		label := fmt.Sprintf("p%g", pct)
+		if mt.Field == "" {
+			return label
+		}
+		return label + "_" + mt.Field
 	}
-	return strings.ToLower(mt.Op) + "_" + mt.Field
+	if op == "distinct_count" || op == "count_distinct" || op == "countdistinct" {
+		op = "countDistinct"
+	}
+	if mt.Field == "" {
+		return op
+	}
+	return op + "_" + mt.Field
 }
 
 // AggQuery aggregates live objects matching Where.
 type AggQuery struct {
-	Where       *Where
-	GroupBy     []string
-	Metrics     []Metric
-	Limit       int
-	RestrictPKs []string
-	Scope       *RowScope
-	Vis         VisMap
+	Where          *Where
+	GroupBy        []string
+	GroupByBuckets []GroupBucket
+	Metrics        []Metric
+	Limit          int
+	RestrictPKs    []string
+	Scope          *RowScope
+	Vis            VisMap
 }
 
 // AggRow is one aggregation group.
@@ -507,7 +521,7 @@ type metricCol struct {
 
 // Aggregate computes metrics per group; the bool reports that more groups than Limit exist.
 func (s *Store) Aggregate(ctx context.Context, ont *spec.CompiledOntology, typ string, q AggQuery) ([]AggRow, bool, error) {
-	res, more, err := s.aggregate(ctx, func(db DB) (string, []any, []*spec.Property, []metricCol, int, error) {
+	res, more, err := s.aggregate(ctx, func(db DB) (string, []any, []groupCol, []metricCol, int, error) {
 		if err := rootByKeys(ctx, db, ont, typ, q.RestrictPKs, &q.Scope, &q.Vis); err != nil {
 			return "", nil, nil, nil, 0, err
 		}
@@ -523,7 +537,7 @@ func scanAggRows(rows interface {
 	Next() bool
 	Scan(dest ...any) error
 	Err() error
-}, groups []*spec.Property, metrics []metricCol, limit int) ([]AggRow, bool, error) {
+}, groups []groupCol, metrics []metricCol, limit int) ([]AggRow, bool, error) {
 	nCols := len(groups) + len(metrics)
 	var out []AggRow
 	for rows.Next() {
@@ -539,7 +553,11 @@ func scanAggRows(rows interface {
 		if len(groups) > 0 {
 			row.Group = make(map[string]any, len(groups))
 			for i, g := range groups {
-				row.Group[g.APIName] = decodeValue(g, vals[i])
+				if g.prop != nil {
+					row.Group[g.key] = decodeValue(g.prop, vals[i])
+				} else {
+					row.Group[g.key] = vals[i]
+				}
 			}
 		}
 		for j, mc := range metrics {
