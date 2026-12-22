@@ -4,9 +4,11 @@ import {
   ArrowRight,
   CheckCircle2,
   GitBranch,
+  Layers,
   Play,
   RefreshCw,
   ShieldAlert,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -19,7 +21,7 @@ import {
   runOntologyHealth,
   type SessionConfig,
 } from "../api";
-import { Badge, Button, Callout, Card, CardBody, CardHeader, EmptyState, Select, type BadgeTone } from "../design-system";
+import { Badge, Button, Callout, Card, CardBody, CardHeader, EmptyState, SegmentedControl, Select, type BadgeTone } from "../design-system";
 import { getCurrentLocale } from "../i18n";
 import { translateApiError } from "../i18n/ontology";
 import type { CompiledOntology, ImpactReport, LineageNode, LineageResponse, OntologyHealthReport } from "../types";
@@ -30,26 +32,53 @@ interface GovernanceLineageHealthPanelProps {
   session: SessionConfig;
 }
 
-const NODE_KIND_ORDER = [
-  "DATASOURCE_COLUMN",
-  "CODE_RULE",
-  "OBJECT_TYPE",
-  "PROPERTY",
-  "LINK_TYPE",
-  "LINK_PROPERTY",
-  "INTERFACE_TYPE",
-  "ACTION_TYPE",
-  "FUNCTION_TYPE",
-  "AUTOMATION_TYPE",
-  "WEBHOOK",
-];
+const LAYER_ORDER = [1, 2, 3, 4, 5, 6, 7] as const;
+
+function layerForNode(n: LineageNode): number {
+  if (n.layer && n.layer >= 1 && n.layer <= 7) return n.layer;
+  switch (n.kind) {
+    case "CONNECTOR":
+    case "DATASOURCE_COLUMN":
+      return 1;
+    case "PIPELINE":
+      return 2;
+    case "ICEBERG_DATASET":
+      return 3;
+    case "OBJECT_TYPE":
+    case "INTERFACE_TYPE":
+    case "LINK_TYPE":
+    case "PROPERTY":
+    case "LINK_PROPERTY":
+    case "CODE_RULE":
+      return 4;
+    case "ACTION_TYPE":
+    case "FUNCTION_TYPE":
+    case "AUTOMATION_TYPE":
+    case "WRITEBACK_SINK":
+    case "WEBHOOK":
+      return 5;
+    case "OBJECT_VIEW":
+    case "WORKSHOP_APP":
+    case "QUIVER_BOARD":
+      return 6;
+    case "AGENT_TYPE":
+    case "SDK_APPLICATION":
+      return 7;
+    default:
+      return 4;
+  }
+}
 
 function kindTone(kind: string): BadgeTone {
   switch (kind) {
+    case "CONNECTOR":
     case "DATASOURCE_COLUMN":
       return "neutral";
+    case "PIPELINE":
+    case "ICEBERG_DATASET":
+      return "amber";
     case "OBJECT_TYPE":
-      return "blue";
+    case "INTERFACE_TYPE":
     case "PROPERTY":
     case "LINK_PROPERTY":
       return "blue";
@@ -58,9 +87,15 @@ function kindTone(kind: string): BadgeTone {
       return "amber";
     case "ACTION_TYPE":
     case "AUTOMATION_TYPE":
+    case "WRITEBACK_SINK":
       return "green";
     case "FUNCTION_TYPE":
     case "WEBHOOK":
+    case "OBJECT_VIEW":
+    case "WORKSHOP_APP":
+    case "QUIVER_BOARD":
+    case "AGENT_TYPE":
+    case "SDK_APPLICATION":
       return "ai";
     default:
       return "neutral";
@@ -106,11 +141,12 @@ export function GovernanceLineageHealthPanel({ mode, ontology, session }: Govern
   const { t } = useTranslation();
 
   // Lineage & Blast Radius state
+  const [scope, setScope] = useState<"full" | "static">("full");
   const [fullLineage, setFullLineage] = useState<LineageResponse | null>(null);
   const [lineage, setLineage] = useState<LineageResponse | null>(null);
   const [selectedNode, setSelectedNode] = useState<string>("");
   const [direction, setDirection] = useState<"both" | "upstream" | "downstream">("both");
-  const [depth, setDepth] = useState<number>(4);
+  const [depth, setDepth] = useState<number>(6);
   const [impact, setImpact] = useState<ImpactReport | null>(null);
   const [lineageBusy, setLineageBusy] = useState(false);
   const [lineageErr, setLineageErr] = useState("");
@@ -124,10 +160,10 @@ export function GovernanceLineageHealthPanel({ mode, ontology, session }: Govern
     setLineageBusy(true);
     setLineageErr("");
     try {
-      const full = await getLineage(session, { version: ontology.version });
+      const full = await getLineage(session, { version: ontology.version, scope });
       setFullLineage(full);
       if (selectedNode) {
-        const sub = await getLineage(session, { node: selectedNode, direction, depth, version: ontology.version });
+        const sub = await getLineage(session, { node: selectedNode, direction, depth, version: ontology.version, scope });
         setLineage(sub);
       } else {
         setLineage(full);
@@ -137,7 +173,7 @@ export function GovernanceLineageHealthPanel({ mode, ontology, session }: Govern
     } finally {
       setLineageBusy(false);
     }
-  }, [session, ontology.version, selectedNode, direction, depth, t]);
+  }, [session, ontology.version, scope, selectedNode, direction, depth, t]);
 
   const runImpact = useCallback(async () => {
     setLineageBusy(true);
@@ -205,38 +241,76 @@ export function GovernanceLineageHealthPanel({ mode, ontology, session }: Govern
     }
   }, [mode, loadLineage, loadHealth]);
 
-  const groupedNodes = useMemo(() => {
-    const map = new Map<string, LineageNode[]>();
+  const groupedByLayer = useMemo(() => {
+    const map = new Map<number, LineageNode[]>();
+    for (const layer of LAYER_ORDER) map.set(layer, []);
     for (const n of lineage?.nodes ?? []) {
-      const list = map.get(n.kind) ?? [];
-      list.push(n);
-      map.set(n.kind, list);
+      const l = layerForNode(n);
+      map.get(l)?.push(n);
     }
-    return NODE_KIND_ORDER.filter((k) => (map.get(k)?.length ?? 0) > 0).map((k) => ({
-      kind: k,
-      nodes: map.get(k)!,
+    return LAYER_ORDER.map((layer) => ({
+      layer,
+      title: t(`globalLineage.layer${layer}`),
+      nodes: map.get(layer) ?? [],
     }));
-  }, [lineage]);
+  }, [lineage, t]);
+
+  const impactedNodeSet = useMemo(() => {
+    const s = new Set<string>();
+    for (const it of impact?.impacted ?? []) s.add(it.node.id);
+    return s;
+  }, [impact]);
+
+  const focusCounts = useMemo(() => {
+    if (!selectedNode || !lineage) return null;
+    const up = new Set<string>();
+    const down = new Set<string>();
+    for (const e of lineage.edges) {
+      if (e.to === selectedNode) up.add(e.from);
+      if (e.from === selectedNode) down.add(e.to);
+    }
+    const focused = lineage.nodes.find((n) => n.id === selectedNode);
+    return focused ? { label: focused.label, up: up.size, down: down.size } : null;
+  }, [selectedNode, lineage]);
+
+  const kindLabel = useCallback(
+    (kind: string) => {
+      const key = `globalLineage.kind_${kind}`;
+      const translated = t(key);
+      return translated === key ? kind : translated;
+    },
+    [t],
+  );
 
   if (mode === "lineage") {
     const allNodes = fullLineage?.nodes ?? [];
     return (
-      <div className="space-y-4">
+      <div className="space-y-4" data-testid="seven-layer-lineage-panel">
         <Card>
           <CardHeader
-            title={isEn ? "Field-Level Data Lineage DAG" : "字段级数据血缘图谱 (Lineage DAG)"}
-            subtitle={
-              isEn
-                ? `${lineage?.nodes.length ?? 0} nodes · ${lineage?.edges.length ?? 0} directed dependencies`
-                : `${lineage?.nodes.length ?? 0} 个节点 · ${lineage?.edges.length ?? 0} 条字段级依赖边`
-            }
+            title={t("globalLineage.title")}
+            subtitle={t("globalLineage.subtitle", {
+              nodes: lineage?.nodes.length ?? 0,
+              edges: lineage?.edges.length ?? 0,
+            })}
             action={
               <div className="flex flex-wrap items-center gap-2">
+                <SegmentedControl
+                  value={scope}
+                  onChange={(val) => {
+                    setScope(val);
+                    setSelectedNode("");
+                  }}
+                  options={[
+                    { value: "full", label: t("globalLineage.scopeFull"), icon: <Layers size={12} /> },
+                    { value: "static", label: t("globalLineage.scopeStatic") },
+                  ]}
+                />
                 <Button size="sm" variant="default" icon={<GitBranch size={13} />} onClick={() => void runImpact()} disabled={lineageBusy}>
-                  {isEn ? "Analyze Blast Radius" : "评估发布爆炸半径"}
+                  {t("globalLineage.analyzeImpactBtn")}
                 </Button>
                 <Button size="sm" variant="default" icon={<RefreshCw size={13} />} onClick={() => void loadLineage()} disabled={lineageBusy}>
-                  {isEn ? "Refresh" : "刷新"}
+                  {t("globalLineage.refreshBtn")}
                 </Button>
               </div>
             }
@@ -249,11 +323,12 @@ export function GovernanceLineageHealthPanel({ mode, ontology, session }: Govern
                   value={selectedNode}
                   onChange={(e) => setSelectedNode(e.target.value)}
                   aria-label="Focus Lineage Node"
+                  data-testid="lineage-node-select"
                 >
-                  <option value="">{isEn ? "All ontology nodes (full DAG)" : "全部本体节点（完整 DAG）"}</option>
+                  <option value="">{t("globalLineage.allNodesOption")}</option>
                   {allNodes.map((n) => (
                     <option key={n.id} value={n.id}>
-                      [{n.kind}] {n.label}
+                      L{layerForNode(n)} · [{kindLabel(n.kind)}] {n.label}
                     </option>
                   ))}
                 </Select>
@@ -263,18 +338,29 @@ export function GovernanceLineageHealthPanel({ mode, ontology, session }: Govern
                 onChange={(e) => setDirection(e.target.value as "both" | "upstream" | "downstream")}
                 disabled={!selectedNode}
               >
-                <option value="both">{isEn ? "Upstream + Downstream" : "上下游双向"}</option>
-                <option value="upstream">{isEn ? "Upstream Sources Only" : "仅看上游来源"}</option>
-                <option value="downstream">{isEn ? "Downstream Consumers Only" : "仅看下游影响"}</option>
+                <option value="both">{t("globalLineage.directionBoth")}</option>
+                <option value="upstream">{t("globalLineage.directionUpstream")}</option>
+                <option value="downstream">{t("globalLineage.directionDownstream")}</option>
               </Select>
               <Select value={String(depth)} onChange={(e) => setDepth(Number(e.target.value))} disabled={!selectedNode}>
                 {[1, 2, 3, 4, 6, 8].map((d) => (
                   <option key={d} value={d}>
-                    {isEn ? `Depth: ${d} hops` : `追踪深度: ${d} 跳`}
+                    {t("globalLineage.depthLabel", { hops: d })}
                   </option>
                 ))}
               </Select>
             </div>
+
+            {focusCounts && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs dark:border-blue-900 dark:bg-blue-950/40">
+                <span className="font-medium text-blue-900 dark:text-blue-100">
+                  {t("globalLineage.focusSummary", focusCounts)}
+                </span>
+                <Button size="xs" icon={<X size={11} />} onClick={() => setSelectedNode("")}>
+                  {t("globalLineage.clearFocusBtn")}
+                </Button>
+              </div>
+            )}
 
             {impact && (
               <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-3 dark:border-slate-700 dark:bg-slate-800/60">
@@ -330,7 +416,7 @@ export function GovernanceLineageHealthPanel({ mode, ontology, session }: Govern
                         onClick={() => setSelectedNode(item.node.id)}
                         className="rounded border border-slate-200 bg-white px-2 py-0.5 text-xs text-slate-700 hover:border-blue-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                       >
-                        [{item.node.kind}] {item.node.label} (d={item.depth})
+                        [{kindLabel(item.node.kind)}] {item.node.label} (d={item.depth})
                       </button>
                     ))}
                   </div>
@@ -338,45 +424,50 @@ export function GovernanceLineageHealthPanel({ mode, ontology, session }: Govern
               </div>
             )}
 
-            {groupedNodes.length === 0 ? (
-              <EmptyState
-                title={isEn ? "No lineage nodes matched" : "暂无匹配的血缘节点"}
-                description={isEn ? "Select another node or switch back to the full DAG." : "请切换关注节点或恢复查看完整血缘图。"}
-              />
+            {(lineage?.nodes.length ?? 0) === 0 ? (
+              <EmptyState title={t("globalLineage.emptyTitle")} description={t("globalLineage.emptyDesc")} />
             ) : (
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
-                {groupedNodes.map((col) => (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" data-testid="lineage-seven-layers-grid">
+                {groupedByLayer.map((col) => (
                   <div
-                    key={col.kind}
+                    key={col.layer}
                     className="rounded-lg border border-slate-200 bg-slate-50/50 p-3 dark:border-slate-700/80 dark:bg-slate-900/40"
+                    data-testid={`lineage-layer-${col.layer}`}
                   >
-                    <div className="mb-2 flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                        {col.kind}
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <span className="text-[11.5px] font-semibold text-slate-700 dark:text-slate-200 truncate">
+                        {col.title}
                       </span>
-                      <Badge tone={kindTone(col.kind)}>{col.nodes.length}</Badge>
+                      <Badge tone={col.nodes.length > 0 ? "blue" : "neutral"}>{col.nodes.length}</Badge>
                     </div>
                     <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
-                      {col.nodes.map((n) => {
-                        const active = selectedNode === n.id;
-                        return (
-                          <button
-                            key={n.id}
-                            type="button"
-                            onClick={() => setSelectedNode(active ? "" : n.id)}
-                            className={`w-full rounded-md border px-2.5 py-1.5 text-left text-xs transition ${
-                              active
-                                ? "border-blue-500 bg-blue-50 text-blue-900 dark:bg-blue-950/60 dark:text-blue-100"
-                                : "border-slate-200 bg-white text-slate-700 hover:border-blue-300 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                            }`}
-                          >
-                            <div className="truncate font-mono font-medium">{n.label}</div>
-                            {n.metadata?.derived === "true" && (
-                              <span className="text-[10px] text-amber-600">{isEn ? "derived" : "派生属性"}</span>
-                            )}
-                          </button>
-                        );
-                      })}
+                      {col.nodes.length === 0 ? (
+                        <div className="py-4 text-center text-[11.5px] text-slate-400">—</div>
+                      ) : (
+                        col.nodes.map((n) => {
+                          const active = selectedNode === n.id;
+                          const blasted = impactedNodeSet.has(n.id);
+                          return (
+                            <button
+                              key={n.id}
+                              type="button"
+                              onClick={() => setSelectedNode(active ? "" : n.id)}
+                              className={`w-full rounded-md border px-2.5 py-1.5 text-left text-xs transition ${
+                                active
+                                  ? "border-blue-500 bg-blue-50 text-blue-900 dark:bg-blue-950/60 dark:text-blue-100"
+                                  : blasted
+                                    ? "border-amber-400 bg-amber-50/80 text-amber-950 dark:border-amber-600 dark:bg-amber-950/40 dark:text-amber-100"
+                                    : "border-slate-200 bg-white text-slate-700 hover:border-blue-300 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="truncate font-mono font-medium">{n.label}</span>
+                                <Badge tone={kindTone(n.kind)}>{kindLabel(n.kind)}</Badge>
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
                     </div>
                   </div>
                 ))}
@@ -386,10 +477,10 @@ export function GovernanceLineageHealthPanel({ mode, ontology, session }: Govern
             {(lineage?.edges.length ?? 0) > 0 && (
               <div className="rounded-lg border border-slate-200 dark:border-slate-700">
                 <div className="border-b border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300">
-                  {isEn ? "Directed Dependency Edges" : "有向依赖链路明细"} ({lineage!.edges.length})
+                  {t("globalLineage.edgesHeading")} ({lineage!.edges.length})
                 </div>
                 <div className="max-h-56 divide-y divide-slate-100 overflow-y-auto text-xs dark:divide-slate-800">
-                  {lineage!.edges.slice(0, 60).map((e, idx) => (
+                  {lineage!.edges.slice(0, 80).map((e, idx) => (
                     <div key={`${e.from}-${e.to}-${idx}`} className="flex items-center gap-2 px-3 py-1.5 font-mono">
                       <span className="truncate text-slate-700 dark:text-slate-200">{e.from}</span>
                       <ArrowRight size={12} className="shrink-0 text-slate-400" />

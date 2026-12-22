@@ -43,13 +43,16 @@ export function App() {
   const { t, i18n } = useTranslation();
   const locale = getCurrentLocale();
   const { toast } = useToast();
-  const [{ initialAppParam, initialPageParam, initialOntologyParam, initialBranchParam }] = useState(() => {
+  const [{ initialAppParam, initialPageParam, initialOntologyParam, initialBranchParam, initialTypeParam, initialPkParam, initialTabParam }] = useState(() => {
     const urlParams = new URLSearchParams(window.location.search);
     return {
       initialAppParam: urlParams.get("app") || "",
       initialPageParam: urlParams.get("page") || "",
       initialOntologyParam: urlParams.get("ontology") || "",
       initialBranchParam: urlParams.get("branch") || "main",
+      initialTypeParam: urlParams.get("type") || "",
+      initialPkParam: urlParams.get("pk") || "",
+      initialTabParam: urlParams.get("tab") || "",
     };
   });
 
@@ -62,6 +65,8 @@ export function App() {
     if (initialPageParam === "agent") return "agent-studio";
     if (initialPageParam === "ontology") return "model-studio";
     if (initialPageParam === "ops") return "platform-monitor";
+    if (initialPageParam === "media-sets") return "media-sets";
+    if (initialPageParam === "object-explorer" || initialPageParam === "explorer") return "object-explorer";
     return "overview";
   });
   const [authReady, setAuthReady] = useState<boolean>(false);
@@ -133,7 +138,10 @@ export function App() {
   const [loading, setLoading] = useState<boolean>(false);
   const [err, setErr] = useState<string>("");
 
-  const [explorerTypeHint, setExplorerTypeHint] = useState<string>("");
+  const [explorerTypeHint, setExplorerTypeHint] = useState<string>(initialTypeParam);
+  const [explorerFocusHint, setExplorerFocusHint] = useState<{ type: string; pk: string; tab?: string } | null>(
+    initialTypeParam && initialPkParam ? { type: initialTypeParam, pk: initialPkParam, tab: initialTabParam || undefined } : null,
+  );
   const [vertexSeedHint, setVertexSeedHint] = useState<ObjectView | null>(null);
 
   const loadMetadata = useCallback(async () => {
@@ -255,6 +263,19 @@ export function App() {
         case "ops":
           setActivePage("platform-monitor");
           break;
+        case "media-sets":
+          setActivePage("media-sets");
+          break;
+        case "object-explorer":
+        case "explorer": {
+          const objType = params.get("type") || "";
+          const objPk = params.get("pk") || "";
+          const tab = params.get("tab") || "";
+          if (objType) setExplorerTypeHint(objType);
+          if (objType && objPk) setExplorerFocusHint({ type: objType, pk: objPk, tab: tab || undefined });
+          setActivePage("object-explorer");
+          break;
+        }
         default:
           setActivePage("notifications");
           break;
@@ -503,6 +524,8 @@ export function App() {
           ontology={activeCompiled}
           session={session}
           initialObjectType={explorerTypeHint}
+          initialFocusObject={explorerFocusHint}
+          onFocusConsumed={() => setExplorerFocusHint(null)}
           onOpenInVertex={(obj) => {
             setVertexSeedHint(obj);
             setActivePage("vertex");

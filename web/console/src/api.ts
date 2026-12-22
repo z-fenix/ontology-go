@@ -10,6 +10,8 @@ import type {
   AuditRetentionPolicy,
   AutonomousRun,
   BranchRecord,
+  BulkImportCommitResponse,
+  BulkImportPreviewResponse,
   CheckpointEvent,
   CheckpointPolicy,
   CodeAllocateResult,
@@ -27,6 +29,11 @@ import type {
   ImpactReport,
   JITElevation,
   LineageResponse,
+  MediaExtractionPipeline,
+  MediaExtractionPipelineInput,
+  MediaPipelineRunResult,
+  ObjectComment,
+  ObjectCommentMutationResult,
   ObjectRef,
   ObjectView,
   OntologyHealthReport,
@@ -957,13 +964,14 @@ export async function iamRequest<T>(
 
 export function getLineage(
   cfg: SessionConfig,
-  opts: { node?: string; direction?: "upstream" | "downstream" | "both"; depth?: number; version?: number } = {},
+  opts: { node?: string; direction?: "upstream" | "downstream" | "both"; depth?: number; version?: number; scope?: "static" | "full" } = {},
 ): Promise<LineageResponse> {
   const params = new URLSearchParams();
   if (opts.node) params.set("node", opts.node);
   if (opts.direction) params.set("direction", opts.direction);
   if (opts.depth) params.set("depth", String(opts.depth));
   if (opts.version) params.set("version", String(opts.version));
+  if (opts.scope) params.set("scope", opts.scope);
   const qs = params.toString() ? `?${params.toString()}` : "";
   return requestJson<LineageResponse>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/lineage${qs}`, cfg);
 }
@@ -2330,6 +2338,220 @@ export function commitMediaDraft(
     `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/drafts/${enc(draftId)}/commit`,
     cfg,
     { method: "POST", body: payload ?? {} },
+  );
+}
+
+export async function listMediaPipelines(cfg: SessionConfig, mediaSetId: string): Promise<MediaExtractionPipeline[]> {
+  const res = await requestJson<{ pipelines?: MediaExtractionPipeline[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/pipelines`,
+    cfg,
+  );
+  return res.pipelines ?? [];
+}
+
+export function createMediaPipeline(
+  cfg: SessionConfig,
+  mediaSetId: string,
+  payload: MediaExtractionPipelineInput,
+): Promise<MediaExtractionPipeline> {
+  return requestJson<MediaExtractionPipeline>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/pipelines`,
+    cfg,
+    { method: "POST", body: payload },
+  );
+}
+
+export function updateMediaPipeline(
+  cfg: SessionConfig,
+  mediaSetId: string,
+  pipelineId: string,
+  payload: MediaExtractionPipelineInput,
+): Promise<MediaExtractionPipeline> {
+  return requestJson<MediaExtractionPipeline>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/pipelines/${enc(pipelineId)}`,
+    cfg,
+    { method: "PUT", body: payload },
+  );
+}
+
+export function deleteMediaPipeline(
+  cfg: SessionConfig,
+  mediaSetId: string,
+  pipelineId: string,
+): Promise<{ deleted: string }> {
+  return requestJson<{ deleted: string }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/pipelines/${enc(pipelineId)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export function runMediaPipeline(
+  cfg: SessionConfig,
+  mediaSetId: string,
+  pipelineId: string,
+  payload: { documentId: string; providerMode?: "live" | "replay" },
+): Promise<MediaPipelineRunResult> {
+  const headers: Record<string, string> = {};
+  if (payload.providerMode) {
+    headers["X-AI-Provider-Mode"] = payload.providerMode;
+  }
+  return requestJson<MediaPipelineRunResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/media-sets/${enc(mediaSetId)}/pipelines/${enc(pipelineId)}/run`,
+    cfg,
+    { method: "POST", headers, body: payload },
+  );
+}
+
+// ---------- Controlled Excel/CSV Bulk Import (Action Service) ----------
+
+async function postBulkImportMultipart<T>(
+  cfg: SessionConfig,
+  path: string,
+  file: File,
+  opts: {
+    actionType: string;
+    sheet?: string;
+    headerRow?: number;
+    columnMapping?: Record<string, string>;
+    defaults?: Record<string, unknown>;
+    atomic?: boolean;
+  },
+): Promise<T> {
+  const fd = new FormData();
+  fd.append("file", file, file.name);
+  fd.append("actionType", opts.actionType);
+  if (opts.sheet) fd.append("sheet", opts.sheet);
+  if (opts.headerRow && opts.headerRow > 0) fd.append("headerRow", String(opts.headerRow));
+  if (opts.columnMapping && Object.keys(opts.columnMapping).length > 0) {
+    fd.append("columnMapping", JSON.stringify(opts.columnMapping));
+  }
+  if (opts.defaults && Object.keys(opts.defaults).length > 0) {
+    fd.append("defaults", JSON.stringify(opts.defaults));
+  }
+  if (opts.atomic !== undefined) {
+    fd.append("atomic", String(opts.atomic));
+  }
+  const headers = buildHeaders(cfg, true);
+  delete headers["Content-Type"];
+  const res = await authorizedFetch(`${ACTION_URL}${path}`, {
+    method: "POST",
+    headers,
+    body: fd,
+  });
+  const text = await res.text();
+  let parsed: unknown = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = null;
+  }
+  if (!res.ok) {
+    const errObj = (parsed as { errorCode?: string; message?: string; details?: Record<string, unknown> } | null) || {};
+    throw new ApiError(res.status, errObj.errorCode || `HTTP_${res.status}`, errObj.message || text || res.statusText, errObj.details);
+  }
+  return parsed as T;
+}
+
+export function previewBulkImport(
+  cfg: SessionConfig,
+  file: File,
+  opts: {
+    actionType: string;
+    sheet?: string;
+    headerRow?: number;
+    columnMapping?: Record<string, string>;
+    defaults?: Record<string, unknown>;
+  },
+): Promise<BulkImportPreviewResponse> {
+  return postBulkImportMultipart<BulkImportPreviewResponse>(
+    cfg,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/import/preview`,
+    file,
+    opts,
+  );
+}
+
+export function commitBulkImport(
+  cfg: SessionConfig,
+  file: File,
+  opts: {
+    actionType: string;
+    sheet?: string;
+    headerRow?: number;
+    columnMapping?: Record<string, string>;
+    defaults?: Record<string, unknown>;
+    atomic?: boolean;
+  },
+): Promise<BulkImportCommitResponse> {
+  return postBulkImportMultipart<BulkImportCommitResponse>(
+    cfg,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/import/commit`,
+    file,
+    opts,
+  );
+}
+
+// ---------- Object-Level Collaboration Comments & @Mentions (Query Service) ----------
+
+export async function listObjectComments(
+  cfg: SessionConfig,
+  objectType: string,
+  objectPk: string,
+): Promise<ObjectComment[]> {
+  const res = await requestJson<{ comments?: ObjectComment[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/${enc(objectPk)}/comments`,
+    cfg,
+  );
+  return res.comments ?? [];
+}
+
+export function createObjectComment(
+  cfg: SessionConfig,
+  objectType: string,
+  objectPk: string,
+  payload: { body: string; parentId?: string },
+): Promise<ObjectCommentMutationResult> {
+  return requestJson<ObjectCommentMutationResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/${enc(objectPk)}/comments`,
+    cfg,
+    { method: "POST", body: payload },
+  );
+}
+
+export function updateObjectComment(
+  cfg: SessionConfig,
+  objectType: string,
+  objectPk: string,
+  commentId: string,
+  payload: { body: string },
+): Promise<ObjectCommentMutationResult> {
+  return requestJson<ObjectCommentMutationResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/${enc(objectPk)}/comments/${enc(commentId)}`,
+    cfg,
+    { method: "PATCH", body: payload },
+  );
+}
+
+export function deleteObjectComment(
+  cfg: SessionConfig,
+  objectType: string,
+  objectPk: string,
+  commentId: string,
+): Promise<{ deleted: string }> {
+  return requestJson<{ deleted: string }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/${enc(objectPk)}/comments/${enc(commentId)}`,
+    cfg,
+    { method: "DELETE" },
   );
 }
 

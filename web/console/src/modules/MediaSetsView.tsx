@@ -8,22 +8,31 @@ import {
   GitCompare,
   Layers,
   Link2,
+  Paperclip,
+  Play,
+  Plus,
   RefreshCw,
   Search,
   Sparkles,
   Trash2,
   Upload,
+  Workflow,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
+  createMediaPipeline,
   createMediaSet,
   deleteMediaDocument,
+  deleteMediaPipeline,
   deleteMediaSet,
   ingestMediaText,
   listMediaChunks,
   listMediaDocuments,
   listMediaDrafts,
+  listMediaPipelines,
   listMediaSets,
+  runMediaPipeline,
   searchMediaSets,
   uploadMediaFile,
   type SessionConfig,
@@ -42,11 +51,21 @@ import {
   Modal,
   Select,
   Spinner,
+  Switch,
   Textarea,
   useToast,
 } from "../design-system";
 import { getCurrentLocale } from "../i18n";
-import type { CompiledOntology, MediaChunk, MediaChunkHit, MediaDocument, MediaExtractionDraft, MediaSet } from "../types";
+import { resolveLabel, translateApiError } from "../i18n/ontology";
+import type {
+  CompiledOntology,
+  MediaChunk,
+  MediaChunkHit,
+  MediaDocument,
+  MediaExtractionDraft,
+  MediaExtractionPipeline,
+  MediaSet,
+} from "../types";
 
 export interface MediaSetsViewProps {
   ontology: CompiledOntology;
@@ -54,6 +73,7 @@ export interface MediaSetsViewProps {
 }
 
 export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
+  const { t } = useTranslation();
   const locale = getCurrentLocale();
   const isEn = locale === "en-US";
   const { toast } = useToast();
@@ -92,6 +112,25 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
   const [visionDoc, setVisionDoc] = useState<MediaDocument | null>(null);
   const [diffDoc, setDiffDoc] = useState<MediaDocument | null>(null);
   const [drafts, setDrafts] = useState<MediaExtractionDraft[]>([]);
+
+  // Automated Document-to-Object Extraction Pipelines
+  const [pipelines, setPipelines] = useState<MediaExtractionPipeline[]>([]);
+  const [pipeModalOpen, setPipeModalOpen] = useState(false);
+  const [pipeBusy, setPipeBusy] = useState(false);
+  const [runningPipeId, setRunningPipeId] = useState<string>("");
+  const [pipeErr, setPipeErr] = useState("");
+  const actionList = useMemo(() => Object.values(ontology.actionTypes || {}).sort((a, b) => a.apiName.localeCompare(b.apiName)), [ontology.actionTypes]);
+  const [pipeForm, setPipeForm] = useState({
+    name: "",
+    targetActionType: "",
+    attachmentParam: "",
+    providerMode: "live" as "live" | "replay",
+    autoCommitEnabled: true,
+    autoCommitThreshold: 0.9,
+    triggerOnIngest: true,
+    reviewers: "",
+    instructions: "",
+  });
 
   // PgVector RAG Search Playground
   const [ragQuery, setRagQuery] = useState("");
@@ -134,16 +173,19 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
       setSelectedDoc(null);
       setChunks([]);
       setDrafts([]);
+      setPipelines([]);
       return;
     }
     setLoadingDocs(true);
     try {
-      const [list, draftList] = await Promise.all([
+      const [list, draftList, pipeList] = await Promise.all([
         listMediaDocuments(session, selectedSetId),
         listMediaDrafts(session, { mediaSetId: selectedSetId, limit: 30 }).catch(() => [] as MediaExtractionDraft[]),
+        listMediaPipelines(session, selectedSetId).catch(() => [] as MediaExtractionPipeline[]),
       ]);
       setDocuments(list);
       setDrafts(draftList);
+      setPipelines(pipeList);
       setSelectedDoc((prev) => (prev && list.some((d) => d.id === prev.id) ? list.find((d) => d.id === prev.id) || null : null));
     } catch (e) {
       toast(isEn ? "Failed to load documents" : "加载文档列表失败", { tone: "danger", detail: (e as Error).message });
@@ -151,6 +193,81 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
       setLoadingDocs(false);
     }
   }, [session, selectedSetId, isEn, toast]);
+
+  const handleCreatePipeline = async () => {
+    if (!selectedSetId || !pipeForm.name.trim() || !pipeForm.targetActionType) return;
+    setPipeBusy(true);
+    setPipeErr("");
+    try {
+      const tokens = pipeForm.reviewers
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const reviewerGroups: string[] = [];
+      const reviewerUsers: string[] = [];
+      for (const tok of tokens) {
+        if (tok.toLowerCase().startsWith("group:")) {
+          const grp = tok.slice(6).trim();
+          if (grp) reviewerGroups.push(grp);
+        } else {
+          reviewerUsers.push(tok);
+        }
+      }
+      await createMediaPipeline(session, selectedSetId, {
+        name: pipeForm.name.trim(),
+        targetActionType: pipeForm.targetActionType,
+        attachmentParam: pipeForm.attachmentParam || undefined,
+        providerMode: pipeForm.providerMode,
+        autoCommitEnabled: pipeForm.autoCommitEnabled,
+        autoCommitThreshold: pipeForm.autoCommitThreshold,
+        triggerOnIngest: pipeForm.triggerOnIngest,
+        reviewerGroups,
+        reviewerUsers,
+        instructions: pipeForm.instructions.trim() || undefined,
+      });
+      setPipeModalOpen(false);
+      setPipeForm((prev) => ({ ...prev, name: "", instructions: "", reviewers: "" }));
+      toast(t("extractionPipelines.createdToast"), { tone: "success" });
+      await loadDocs();
+    } catch (e) {
+      setPipeErr(translateApiError(e, t));
+    } finally {
+      setPipeBusy(false);
+    }
+  };
+
+  const handleRunPipeline = async (pipe: MediaExtractionPipeline) => {
+    const targetDoc = selectedDoc || documents[0];
+    if (!selectedSetId || !targetDoc) {
+      toast(t("extractionPipelines.selectDocHint"), { tone: "warning" });
+      return;
+    }
+    setRunningPipeId(pipe.id);
+    try {
+      const res = await runMediaPipeline(session, selectedSetId, pipe.id, { documentId: targetDoc.id });
+      if (res.outcome === "AUTO_COMMITTED") {
+        toast(t("extractionPipelines.runAutoCommittedToast"), { tone: "success" });
+      } else {
+        toast(t("extractionPipelines.runPendingToast", { count: res.notifiedCount ?? 0 }), { tone: "info" });
+      }
+      await loadDocs();
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setRunningPipeId("");
+    }
+  };
+
+  const handleDeletePipeline = async (pipe: MediaExtractionPipeline) => {
+    if (!selectedSetId) return;
+    try {
+      await deleteMediaPipeline(session, selectedSetId, pipe.id);
+      toast(t("extractionPipelines.deletedToast"), { tone: "success" });
+      await loadDocs();
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    }
+  };
 
   useEffect(() => {
     void loadDocs();
@@ -596,6 +713,95 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
               </div>
             )}
 
+            {/* Automated Document-to-Object Extraction Pipelines */}
+            {selectedSetId && (
+              <div
+                className="rounded-[10px] border p-3.5 flex flex-col gap-2.5"
+                style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                data-testid="media-extraction-pipelines-panel"
+              >
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <Workflow size={14} style={{ color: "var(--accent)" }} />
+                    <span className="text-[12.5px] font-semibold">{t("extractionPipelines.title")}</span>
+                    <Badge tone="blue">{pipelines.length}</Badge>
+                  </div>
+                  <Button
+                    size="xs"
+                    variant="primary"
+                    icon={<Plus size={12} />}
+                    onClick={() => {
+                      setPipeErr("");
+                      setPipeForm((prev) => ({
+                        ...prev,
+                        targetActionType: prev.targetActionType || actionList[0]?.apiName || "",
+                      }));
+                      setPipeModalOpen(true);
+                    }}
+                    data-testid="new-extraction-pipeline-btn"
+                  >
+                    {t("extractionPipelines.newBtn")}
+                  </Button>
+                </div>
+                <p className="text-[12px] m-0" style={{ color: "var(--text-muted)" }}>
+                  {t("extractionPipelines.subtitle")}
+                </p>
+                {pipelines.length === 0 ? (
+                  <div className="text-[12px] py-1" style={{ color: "var(--text-faint)" }}>
+                    {t("extractionPipelines.empty")}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {pipelines.map((pipe) => (
+                      <div
+                        key={pipe.id}
+                        className="rounded-[8px] border p-2.5 flex flex-col gap-2"
+                        style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-[12.5px] font-semibold truncate">{pipe.name}</div>
+                            <div className="font-mono text-[11px] truncate" style={{ color: "var(--text-muted)" }}>
+                              {pipe.targetActionType} · {pipe.providerMode}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <Button
+                              size="xs"
+                              variant="primary"
+                              icon={<Play size={11} />}
+                              disabled={runningPipeId === pipe.id || documents.length === 0}
+                              onClick={() => void handleRunPipeline(pipe)}
+                              data-testid={`run-pipeline-btn-${pipe.name}`}
+                            >
+                              {t("extractionPipelines.runBtn")}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="danger"
+                              icon={<Trash2 size={11} />}
+                              onClick={() => void handleDeletePipeline(pipe)}
+                            >
+                              {t("extractionPipelines.deleteBtn")}
+                            </Button>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge tone={pipe.autoCommitEnabled ? "green" : "amber"}>
+                            {pipe.autoCommitEnabled ? t("extractionPipelines.autoCommitBadge") : t("extractionPipelines.manualReviewBadge")}
+                          </Badge>
+                          <Badge tone="blue" mono>
+                            {t("extractionPipelines.thresholdBadge", { pct: Math.round(pipe.autoCommitThreshold * 100) })}
+                          </Badge>
+                          {pipe.triggerOnIngest && <Badge tone="ai">{t("extractionPipelines.onIngestBadge")}</Badge>}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Extraction Drafts Queue Strip */}
             {drafts.length > 0 && (
               <div
@@ -603,31 +809,63 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
                 style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
                 data-testid="media-drafts-strip"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <FileCheck2 size={14} style={{ color: "var(--accent)" }} />
                     <span className="text-[12.5px] font-semibold">
-                      {isEn ? "Vision Extraction Drafts (Human Review -> Action Commit)" : "AI 视觉结构化抽取草案队列（人工核对 -> 标准 Action 入库）"}
+                      {isEn ? "Vision Extraction Drafts Queue" : "视觉结构化抽取草案队列"}
                     </span>
-                    <Badge tone="amber">{drafts.filter((d) => d.status === "PENDING_REVIEW").length} {isEn ? "pending" : "待核对"}</Badge>
-                    <Badge tone="green">{drafts.filter((d) => d.status === "SUBMITTED").length} {isEn ? "submitted" : "已入库"}</Badge>
+                    <Badge tone="amber">
+                      {drafts.filter((d) => d.status === "PENDING_REVIEW").length} {t("extractionPipelines.statusPendingReview")}
+                    </Badge>
+                    <Badge tone="blue">
+                      {drafts.filter((d) => d.status === "AUTO_COMMITTED").length} {t("extractionPipelines.statusAutoCommitted")}
+                    </Badge>
+                    <Badge tone="green">
+                      {drafts.filter((d) => d.status === "SUBMITTED").length} {t("extractionPipelines.statusSubmitted")}
+                    </Badge>
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {drafts.slice(0, 8).map((dr) => {
+                  {drafts.slice(0, 10).map((dr) => {
                     const matchedDoc = documents.find((x) => x.id === dr.documentId) || null;
+                    const statusLabel =
+                      dr.status === "AUTO_COMMITTED"
+                        ? t("extractionPipelines.statusAutoCommitted")
+                        : dr.status === "SUBMITTED"
+                          ? t("extractionPipelines.statusSubmitted")
+                          : dr.status === "REJECTED"
+                            ? t("extractionPipelines.statusRejected")
+                            : t("extractionPipelines.statusPendingReview");
+                    const statusTone =
+                      dr.status === "AUTO_COMMITTED" || dr.status === "SUBMITTED"
+                        ? "green"
+                        : dr.status === "REJECTED"
+                          ? "red"
+                          : "amber";
                     return (
                       <button
                         key={dr.id}
                         type="button"
                         onClick={() => matchedDoc && setVisionDoc(matchedDoc)}
-                        className="rounded-[8px] border px-2.5 py-1.5 text-[12px] flex items-center gap-2 cursor-pointer"
+                        className="rounded-[8px] border px-2.5 py-1.5 text-[12px] flex items-center gap-2 flex-wrap cursor-pointer"
                         style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)", color: "var(--text-primary)" }}
                       >
                         <span className="font-mono font-medium">{dr.targetActionType}</span>
-                        <Badge tone={dr.status === "SUBMITTED" ? "green" : dr.status === "REJECTED" ? "red" : "amber"}>
-                          {dr.status}
-                        </Badge>
+                        <Badge tone={statusTone}>{statusLabel}</Badge>
+                        {typeof dr.minConfidence === "number" && dr.minConfidence > 0 && (
+                          <Badge tone="neutral" mono>
+                            {t("extractionPipelines.confidenceBadge", { pct: Math.round(dr.minConfidence * 100) })}
+                          </Badge>
+                        )}
+                        {dr.boundAttachmentId && (
+                          <Badge tone="blue" mono>
+                            <span className="inline-flex items-center gap-1">
+                              <Paperclip size={10} />
+                              {t("extractionPipelines.provenanceBadge", { id: dr.boundAttachmentId.slice(0, 12) })}
+                            </span>
+                          </Badge>
+                        )}
                         {dr.submittedActionRid && (
                           <span className="font-mono text-[10.5px]" style={{ color: "var(--text-faint)" }}>
                             {dr.submittedActionRid}
@@ -725,8 +963,12 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
                 disabled={ragMode === "keyword"}
                 onChange={(e) => setRagEmbMode(e.target.value as "live" | "deterministic")}
               >
-                <option value="deterministic">deterministic (测试/离线)</option>
-                <option value="live">live (实时 API / 503 守卫)</option>
+                <option value="deterministic">
+                  {isEn ? "Deterministic (offline test)" : "确定性模式（测试/离线）"}
+                </option>
+                <option value="live">
+                  {isEn ? "Live API (strict 503 guard)" : "实时向量接口（缺密钥严报 503）"}
+                </option>
               </Select>
             </div>
             <div className="md:col-span-2">
@@ -952,8 +1194,12 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
             <div>
               <FieldLabel>{isEn ? "Embedding Mode" : "向量化模式"}</FieldLabel>
               <Select className="w-full" value={ingestEmbeddingMode} onChange={(e) => setIngestEmbeddingMode(e.target.value as "live" | "deterministic")}>
-                <option value="deterministic">deterministic (显式测试/离线模式)</option>
-                <option value="live">live (真实 Embedding API / 未配置返回 503)</option>
+                <option value="deterministic">
+                  {isEn ? "Deterministic (offline test)" : "确定性模式（显式测试/离线）"}
+                </option>
+                <option value="live">
+                  {isEn ? "Live API (strict 503 guard)" : "实时向量接口（未配置严报 503）"}
+                </option>
               </Select>
             </div>
             <div>
@@ -963,6 +1209,105 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
           </div>
 
           {ingestErr && <Callout tone="danger">{ingestErr}</Callout>}
+        </div>
+      </Modal>
+
+      {/* Create Automated Document-to-Object Extraction Pipeline Modal */}
+      <Modal
+        open={pipeModalOpen}
+        onClose={() => setPipeModalOpen(false)}
+        title={t("extractionPipelines.newBtn")}
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button onClick={() => setPipeModalOpen(false)}>{t("common.cancel")}</Button>
+            <Button
+              variant="primary"
+              disabled={pipeBusy || !pipeForm.name.trim() || !pipeForm.targetActionType}
+              onClick={() => void handleCreatePipeline()}
+              data-testid="save-extraction-pipeline-btn"
+            >
+              {t("extractionPipelines.createSubmit")}
+            </Button>
+          </div>
+        }
+      >
+        <div className="flex flex-col gap-3">
+          {pipeErr && <Callout tone="danger">{pipeErr}</Callout>}
+          <div>
+            <FieldLabel required>{t("extractionPipelines.nameLabel")}</FieldLabel>
+            <Input
+              value={pipeForm.name}
+              onChange={(e) => setPipeForm((s) => ({ ...s, name: e.target.value }))}
+              placeholder={t("extractionPipelines.namePlaceholder")}
+            />
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            <div>
+              <FieldLabel required>{t("extractionPipelines.targetActionLabel")}</FieldLabel>
+              <Select
+                className="w-full"
+                value={pipeForm.targetActionType}
+                onChange={(e) => setPipeForm((s) => ({ ...s, targetActionType: e.target.value, attachmentParam: "" }))}
+              >
+                {actionList.map((a) => (
+                  <option key={a.apiName} value={a.apiName}>
+                    {resolveLabel(a)} ({a.apiName})
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <FieldLabel>{t("extractionPipelines.providerModeLabel")}</FieldLabel>
+              <Select
+                className="w-full"
+                value={pipeForm.providerMode}
+                onChange={(e) => setPipeForm((s) => ({ ...s, providerMode: e.target.value as "live" | "replay" }))}
+              >
+                <option value="live">{t("extractionPipelines.modeLive")}</option>
+                <option value="replay">{t("extractionPipelines.modeReplay")}</option>
+              </Select>
+            </div>
+          </div>
+          <div>
+            <FieldLabel>
+              {t("extractionPipelines.thresholdLabel")}: {Math.round(pipeForm.autoCommitThreshold * 100)}%
+            </FieldLabel>
+            <input
+              type="range"
+              min={50}
+              max={100}
+              step={1}
+              value={Math.round(pipeForm.autoCommitThreshold * 100)}
+              onChange={(e) => setPipeForm((s) => ({ ...s, autoCommitThreshold: Number(e.target.value) / 100 }))}
+              className="w-full"
+            />
+          </div>
+          <div className="flex flex-col gap-2">
+            <label className="flex items-center gap-2 text-[12.5px]">
+              <Switch checked={pipeForm.autoCommitEnabled} onChange={(v) => setPipeForm((s) => ({ ...s, autoCommitEnabled: v }))} />
+              <span>{t("extractionPipelines.autoCommitLabel")}</span>
+            </label>
+            <label className="flex items-center gap-2 text-[12.5px]">
+              <Switch checked={pipeForm.triggerOnIngest} onChange={(v) => setPipeForm((s) => ({ ...s, triggerOnIngest: v }))} />
+              <span>{t("extractionPipelines.triggerOnIngestLabel")}</span>
+            </label>
+          </div>
+          <div>
+            <FieldLabel>{t("extractionPipelines.reviewersLabel")}</FieldLabel>
+            <Input
+              value={pipeForm.reviewers}
+              onChange={(e) => setPipeForm((s) => ({ ...s, reviewers: e.target.value }))}
+              placeholder={t("extractionPipelines.reviewersPlaceholder")}
+            />
+          </div>
+          <div>
+            <FieldLabel>{t("extractionPipelines.instructionsLabel")}</FieldLabel>
+            <Textarea
+              rows={2}
+              value={pipeForm.instructions}
+              onChange={(e) => setPipeForm((s) => ({ ...s, instructions: e.target.value }))}
+            />
+          </div>
         </div>
       </Modal>
 

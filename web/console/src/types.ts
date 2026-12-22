@@ -662,7 +662,10 @@ export interface ApplyResult {
 export interface LineageNode {
   id: string;
   kind:
+    | "CONNECTOR"
     | "DATASOURCE_COLUMN"
+    | "PIPELINE"
+    | "ICEBERG_DATASET"
     | "OBJECT_TYPE"
     | "PROPERTY"
     | "CODE_RULE"
@@ -672,8 +675,15 @@ export interface LineageNode {
     | "ACTION_TYPE"
     | "FUNCTION_TYPE"
     | "AUTOMATION_TYPE"
+    | "WRITEBACK_SINK"
     | "WEBHOOK"
+    | "OBJECT_VIEW"
+    | "WORKSHOP_APP"
+    | "QUIVER_BOARD"
+    | "AGENT_TYPE"
+    | "SDK_APPLICATION"
     | string;
+  layer?: number;
   label: string;
   objectType?: string;
   property?: string;
@@ -689,9 +699,11 @@ export interface LineageEdge {
 export interface LineageResponse {
   ontology: string;
   version: number;
+  scope?: "static" | "full" | string;
   node?: string;
   direction?: string;
   depth?: number;
+  layerCounts?: Record<string, number>;
   nodes: LineageNode[];
   edges: LineageEdge[];
 }
@@ -2271,6 +2283,7 @@ export interface MediaExtractionDraft {
   mediaSetId: string;
   documentId: string;
   documentVersion: number;
+  pipelineId?: string;
   targetObjectType?: string;
   targetActionType: string;
   providerMode: "live" | "replay" | string;
@@ -2279,8 +2292,10 @@ export interface MediaExtractionDraft {
   instructions?: string;
   extractedFields: Record<string, unknown>;
   fieldCitations: MediaFieldCitation[];
+  minConfidence?: number;
   warnings: string[];
-  status: "PENDING_REVIEW" | "SUBMITTED" | "REJECTED" | string;
+  status: "PENDING_REVIEW" | "AUTO_COMMITTED" | "SUBMITTED" | "REJECTED" | string;
+  boundAttachmentId?: string;
   submittedActionRid?: string;
   actionResponse?: Record<string, unknown>;
   createdBy?: string;
@@ -2289,6 +2304,133 @@ export interface MediaExtractionDraft {
   createdAt: string;
   updatedAt: string;
   submittedAt?: string;
+}
+
+export interface MediaExtractionPipeline {
+  id: string;
+  orgId: string;
+  ontology: string;
+  mediaSetId: string;
+  name: string;
+  enabled: boolean;
+  triggerOnIngest: boolean;
+  targetObjectType?: string;
+  targetActionType: string;
+  attachmentParam?: string;
+  providerMode: "live" | "replay" | string;
+  modelName?: string;
+  instructions?: string;
+  autoCommitEnabled: boolean;
+  autoCommitThreshold: number;
+  reviewerGroups: string[];
+  reviewerUsers: string[];
+  createdBy?: string;
+  updatedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MediaExtractionPipelineInput {
+  name: string;
+  enabled?: boolean;
+  triggerOnIngest?: boolean;
+  targetObjectType?: string;
+  targetActionType: string;
+  attachmentParam?: string;
+  providerMode?: "live" | "replay";
+  modelName?: string;
+  instructions?: string;
+  autoCommitEnabled?: boolean;
+  autoCommitThreshold?: number;
+  reviewerGroups?: string[];
+  reviewerUsers?: string[];
+}
+
+export interface MediaPipelineRunResult {
+  pipelineId: string;
+  pipelineName: string;
+  documentId: string;
+  outcome: "AUTO_COMMITTED" | "PENDING_REVIEW" | "ERROR" | string;
+  minConfidence: number;
+  threshold: number;
+  boundAttachmentId?: string;
+  draft?: MediaExtractionDraft;
+  actionResult?: Record<string, unknown>;
+  notifiedCount?: number;
+  error?: string;
+}
+
+export interface BulkImportRowError {
+  rowNumber: number;
+  code: string;
+  message: string;
+}
+
+export interface BulkImportPreviewRow {
+  rowNumber: number;
+  raw: Record<string, string>;
+  parameters: Record<string, unknown>;
+  valid: boolean;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+export interface BulkImportPreviewResponse {
+  actionType: string;
+  filename: string;
+  format: "xlsx" | "csv" | string;
+  sheets: string[];
+  selectedSheet?: string;
+  headerRow: number;
+  headers: string[];
+  suggestedMapping: Record<string, string>;
+  appliedMapping: Record<string, string>;
+  totalRows: number;
+  validRows: number;
+  invalidRows: number;
+  previewRows: BulkImportPreviewRow[];
+  rowErrors: BulkImportRowError[];
+  errorCsv?: string;
+}
+
+export interface BulkImportCommitRowResult {
+  rowNumber: number;
+  result?: Record<string, unknown>;
+  error?: { errorCode?: string; code?: string; message?: string };
+}
+
+export interface BulkImportCommitResponse {
+  actionType: string;
+  atomic: boolean;
+  scenarioId?: string;
+  totalRows: number;
+  committed: number;
+  pendingApproval: number;
+  failed: number;
+  results: BulkImportCommitRowResult[];
+  rowErrors: BulkImportRowError[];
+  errorCsv?: string;
+}
+
+export interface ObjectComment {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  objectType: string;
+  objectPk: string;
+  parentId?: string;
+  authorId: string;
+  authorName?: string;
+  body: string;
+  mentions: string[];
+  createdAt: string;
+  updatedAt: string;
+  editedAt?: string;
+}
+
+export interface ObjectCommentMutationResult {
+  comment: ObjectComment;
+  notifiedCount: number;
 }
 
 export interface MediaCommitDraftResult {
@@ -3261,7 +3403,9 @@ export type NotificationCategory =
   | "SCENARIO_APPROVAL"
   | "AGENT_APPROVAL"
   | "PROPOSAL_REVIEW"
-  | "ACTION_NOTIFY";
+  | "ACTION_NOTIFY"
+  | "COMMENT_MENTION"
+  | "EXTRACTION_REVIEW";
 export type NotificationSeverity = "INFO" | "WARNING" | "URGENT";
 export type NotificationDeliveryStatus = "PENDING" | "SENDING" | "SENT" | "DEAD_LETTER";
 

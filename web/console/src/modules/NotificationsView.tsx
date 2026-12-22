@@ -67,6 +67,8 @@ const ALL_CATEGORIES: NotificationCategory[] = [
   "AGENT_APPROVAL",
   "PROPOSAL_REVIEW",
   "ACTION_NOTIFY",
+  "COMMENT_MENTION",
+  "EXTRACTION_REVIEW",
 ];
 
 type NotifyTab = "inbox" | "preferences" | "channels";

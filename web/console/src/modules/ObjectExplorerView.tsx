@@ -3,6 +3,7 @@ import {
   Bookmark,
   Download,
   ExternalLink,
+  FileSpreadsheet,
   Filter,
   GitBranch,
   Lock,
@@ -24,6 +25,7 @@ import {
   assembleObjectsContext,
   downloadAttachmentUrl,
   getLinkedObjects,
+  getObject,
   searchByMode,
   searchObjects,
   searchSavedObjectSet,
@@ -31,8 +33,10 @@ import {
   watchObjectSetStream,
   type SessionConfig,
 } from "../api";
+import { BulkImportWizardModal } from "../components/BulkImportWizardModal";
 import { GeoMapCanvas, type GeoMapMarker, type GeoSpatialQuery } from "../components/GeoMapCanvas";
 import { MarkdownContent } from "../components/MarkdownContent";
+import { ObjectCommentsPanel } from "../components/ObjectCommentsPanel";
 import { ObjectTimeTravelPanel } from "../components/ObjectTimeTravelPanel";
 import { SavedObjectSetsDrawer } from "../components/SavedObjectSetsDrawer";
 import { TimeSeriesInlineChart } from "../components/TimeSeriesInlineChart";
@@ -70,6 +74,8 @@ interface ObjectExplorerViewProps {
   ontology: CompiledOntology;
   session: SessionConfig;
   initialObjectType?: string;
+  initialFocusObject?: { type: string; pk: string; tab?: string } | null;
+  onFocusConsumed?: () => void;
   onOpenInVertex?: (obj: ObjectView) => void;
 }
 
@@ -219,7 +225,14 @@ function evalVisibleWhen(expr: string | undefined, values: Record<string, string
 
 const CHART_COLORS = ["#2563eb", "#059669", "#d97706", "#4f46e5", "#e11d48", "#0284c7", "#64748b"];
 
-export function ObjectExplorerView({ ontology, session, initialObjectType, onOpenInVertex }: ObjectExplorerViewProps) {
+export function ObjectExplorerView({
+  ontology,
+  session,
+  initialObjectType,
+  initialFocusObject,
+  onFocusConsumed,
+  onOpenInVertex,
+}: ObjectExplorerViewProps) {
   const { t, i18n } = useTranslation();
   const locale = getCurrentLocale();
   const { toast } = useToast();
@@ -244,6 +257,37 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
       setSelectedOTName(objectTypes[0]?.apiName ?? "");
     }
   }, [initialObjectType, ontology, objectTypes, selectedOTName]);
+
+  useEffect(() => {
+    if (!initialFocusObject?.type || !initialFocusObject?.pk) return;
+    if (!ontology.objectTypes[initialFocusObject.type]) return;
+    setSelectedOTName(initialFocusObject.type);
+    const targetTab =
+      initialFocusObject.tab === "comments" ||
+      initialFocusObject.tab === "history" ||
+      initialFocusObject.tab === "actions" ||
+      initialFocusObject.tab === "links" ||
+      initialFocusObject.tab === "props" ||
+      initialFocusObject.tab === "context" ||
+      initialFocusObject.tab === "view"
+        ? initialFocusObject.tab
+        : undefined;
+    let cancelled = false;
+    void getObject(session, initialFocusObject.type, initialFocusObject.pk)
+      .then((obj) => {
+        if (!cancelled) {
+          void open360Drawer(obj, targetTab);
+          onFocusConsumed?.();
+        }
+      })
+      .catch(() => {
+        if (!cancelled) onFocusConsumed?.();
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialFocusObject, ontology, session]);
 
   const currentOT = ontology.objectTypes[selectedOTName] ?? objectTypes[0];
   const currentOTLabel = currentOT ? resolveLabel(currentOT, locale, currentOT.apiName) : "";
@@ -278,6 +322,7 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
   const [loadingMore, setLoadingMore] = useState(false);
   const [err, setErr] = useState("");
   const [savedDrawerOpen, setSavedDrawerOpen] = useState(false);
+  const [bulkImportOpen, setBulkImportOpen] = useState(false);
   const [activeSavedSet, setActiveSavedSet] = useState<SavedObjectSet | null>(null);
   const [aggBuckets, setAggBuckets] = useState<Array<{ name: string; raw: string; value: number }>>([]);
   const [aggField, setAggField] = useState<string>("");
@@ -293,7 +338,7 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
   }, [currentOT, ontology.objectViews]);
 
   const [selectedObj, setSelectedObj] = useState<ObjectView | null>(null);
-  const [drawerTab, setDrawerTab] = useState<"view" | "props" | "links" | "actions" | "history" | "context">("props");
+  const [drawerTab, setDrawerTab] = useState<"view" | "props" | "links" | "actions" | "comments" | "history" | "context">("props");
   const [linkedMap, setLinkedMap] = useState<Record<string, ObjectView[]>>({});
   const [linksLoading, setLinksLoading] = useState(false);
   const [contextRes, setContextRes] = useState<ContextResult | null>(null);
@@ -610,11 +655,11 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
     })();
   }, [viewMode, currentOT, aggField, aggDateInterval, aggMetricOp, aggMetricField, numericAggProps, nonVectorAggProps, session, ontology, locale, i18n.language, t]);
 
-  const open360Drawer = async (obj: ObjectView) => {
+  const open360Drawer = async (obj: ObjectView, initialTab?: "view" | "props" | "links" | "actions" | "comments" | "history" | "context") => {
     setSelectedObj(obj);
     const matchedView = Object.values(ontology.objectViews ?? {}).find((v) => v.objectType === obj.type && v.isDefault) ??
       Object.values(ontology.objectViews ?? {}).find((v) => v.objectType === obj.type);
-    setDrawerTab(matchedView ? "view" : "props");
+    setDrawerTab(initialTab ?? (matchedView ? "view" : "props"));
     setActionMsg(null);
     setContextRes(null);
     setLinkedMap({});
@@ -857,6 +902,15 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
         </div>
 
         <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="default"
+            icon={<FileSpreadsheet size={13} />}
+            onClick={() => setBulkImportOpen(true)}
+            data-testid="open-bulk-import-btn"
+          >
+            {t("bulkImport.openBtn")}
+          </Button>
           <Button
             size="sm"
             variant={activeSavedSet ? "primary" : "default"}
@@ -1535,23 +1589,30 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
       >
         {selectedObj && (
           <div className="flex flex-col gap-4">
-            <SegmentedControl
-              value={drawerTab}
-              onChange={(tab) => {
-                setDrawerTab(tab);
-                if (tab === "context" && !contextRes) void loadObjectContext();
-              }}
-              options={[
-                ...(declaredObjectView
-                  ? [{ value: "view" as const, label: locale === "en-US" ? "360° View" : "声明式视图" }]
-                  : []),
-                { value: "props" as const, label: t("explorer.tabProps") },
-                { value: "links" as const, label: t("explorer.tabLinks") },
-                { value: "actions" as const, label: t("explorer.tabActions", { count: applicableActions.length }) },
-                { value: "history" as const, label: locale === "en-US" ? "Time-Travel" : "时间旅行" },
-                { value: "context" as const, label: t("explorer.tabContext") },
-              ]}
-            />
+            <div className="overflow-x-auto pb-0.5">
+              <SegmentedControl
+                value={drawerTab}
+                onChange={(tab) => {
+                  setDrawerTab(tab);
+                  if (tab === "context" && !contextRes) void loadObjectContext();
+                }}
+                options={[
+                  ...(declaredObjectView
+                    ? [{ value: "view" as const, label: locale === "en-US" ? "360° View" : "声明式视图" }]
+                    : []),
+                  { value: "props" as const, label: t("explorer.tabProps") },
+                  { value: "links" as const, label: t("explorer.tabLinks") },
+                  { value: "actions" as const, label: t("explorer.tabActions", { count: applicableActions.length }) },
+                  { value: "comments" as const, label: t("comments.tabLabel") },
+                  { value: "history" as const, label: locale === "en-US" ? "Time-Travel" : "时间旅行" },
+                  { value: "context" as const, label: t("explorer.tabContext") },
+                ]}
+              />
+            </div>
+
+            {drawerTab === "comments" && (
+              <ObjectCommentsPanel session={session} objectType={selectedObj.type} objectPk={selectedObj.pk} />
+            )}
 
             {drawerTab === "history" && (
               <ObjectTimeTravelPanel ontology={ontology} session={session} object={selectedObj} />
@@ -1919,6 +1980,15 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
             setSelectedOTName(saved.resultType);
           }
         }}
+      />
+
+      <BulkImportWizardModal
+        open={bulkImportOpen}
+        onClose={() => setBulkImportOpen(false)}
+        ontology={ontology}
+        session={session}
+        preferredObjectType={currentOT?.apiName}
+        onImported={() => void fetchObjects()}
       />
     </div>
   );
