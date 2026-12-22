@@ -782,15 +782,19 @@ export function WorkshopAppRenderer({
     return pages[0]?.id ?? "main";
   });
 
+  // Sync activePageId only when app changes or initialPageId explicitly changes — never fight manual tab clicks.
   useEffect(() => {
     if (initialPageId && pages.some((p) => p.id === initialPageId)) {
       setActivePageId(initialPageId);
-      return;
     }
+  }, [appSpec.apiName, initialPageId]);
+
+  // Fall back to first page if current activePageId is no longer present in the new app/pages list.
+  useEffect(() => {
     if (!pages.some((p) => p.id === activePageId)) {
       setActivePageId(pages[0]?.id ?? "main");
     }
-  }, [appSpec.apiName, initialPageId, pages, activePageId]);
+  }, [pages, activePageId]);
 
   const selectPage = useCallback(
     (nextPageId: string) => {
@@ -829,7 +833,7 @@ export function WorkshopAppRenderer({
     setLocalScenarioId(session.scenarioId || "");
   }, [session.scenarioId]);
 
-  // Initialize variable slots whenever appSpec or ontology changes.
+  // Initialize variable slots whenever the active WorkshopApp or ontology changes (not on locale reload).
   useEffect(() => {
     const initVars: Record<string, unknown> = {};
     const initSets: Record<string, ObjectSetState> = {};
@@ -851,7 +855,9 @@ export function WorkshopAppRenderer({
     setVariables(initVars);
     setObjectSets(initSets);
     setDrawerState(null);
-  }, [appSpec, ontology.apiName]);
+    setRefreshTick((t) => t + 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appSpec.apiName, ontology.apiName]);
 
   // Load scenarios when any page in the app includes a scenario_bar widget.
   useEffect(() => {
@@ -1216,9 +1222,9 @@ export function WorkshopAppRenderer({
           const tone = (w.metric?.tone as BadgeTone) || "blue";
           return (
             <div key={w.id} className={spanCls}>
-              <Card>
-                <CardBody className="py-3.5 flex items-center justify-between gap-3">
-                  <div>
+              <Card className="overflow-hidden">
+                <CardBody className="py-3.5 flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
                     <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
                       {title}
                     </div>
@@ -1240,7 +1246,7 @@ export function WorkshopAppRenderer({
                       </div>
                     )}
                   </div>
-                  <Badge tone={tone} mono>
+                  <Badge tone={tone} mono className="max-w-full truncate">
                     {op.toUpperCase()}
                     {field ? `(${field})` : ""}
                   </Badge>
@@ -1968,6 +1974,7 @@ function WorkshopChartWidget({
                       dataKey="value"
                       stroke={primaryColor}
                       strokeWidth={2}
+                      isAnimationActive={false}
                       dot={{ r: 4, cursor: clickable ? "pointer" : "default" }}
                       onClick={(entry) => {
                         const rawKey = (entry as unknown as { payload?: { rawKey?: string } })?.payload?.rawKey;
@@ -1987,6 +1994,7 @@ function WorkshopChartWidget({
                       stroke={primaryColor}
                       fill={primaryColor}
                       fillOpacity={0.22}
+                      isAnimationActive={false}
                     />
                   </AreaChart>
                 ) : chartType === "pie" || chartType === "donut" ? (
@@ -2000,6 +2008,7 @@ function WorkshopChartWidget({
                       innerRadius={chartType === "donut" ? 46 : 0}
                       outerRadius={82}
                       paddingAngle={2}
+                      isAnimationActive={false}
                       onClick={(entry) => {
                         const rawKey = (entry as { rawKey?: string })?.rawKey;
                         if (clickable && rawKey !== undefined) onGroupClick(rawKey);
@@ -2025,6 +2034,7 @@ function WorkshopChartWidget({
                       dataKey="value"
                       fill={primaryColor}
                       radius={[4, 4, 0, 0]}
+                      isAnimationActive={false}
                       onClick={(entry) => {
                         const rawKey = (entry as unknown as { rawKey?: string; payload?: { rawKey?: string } })?.rawKey ??
                           (entry as unknown as { payload?: { rawKey?: string } })?.payload?.rawKey;

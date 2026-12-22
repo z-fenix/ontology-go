@@ -1,0 +1,42 @@
+actionType:
+  apiName: rescheduleSupplyOrder
+  displayName: 调整供应订单交期
+  description: 通过可编辑甘特图或批量编辑表调整供应订单期望到货日期及可选优先级，原生支持 CoW 沙箱无副作用推演
+  i18n:
+    zh-CN:
+      displayName: 调整供应订单交期
+      description: 通过可编辑甘特图或批量编辑表调整供应订单期望到货日期及可选优先级，原生支持沙箱推演
+    en-US:
+      displayName: Reschedule Supply Order
+      description: Update a SupplyOrder requested delivery date (and optional priority) from the editable Gantt or inline grid
+  actionLog: true
+  parameters:
+    order:
+      type: objectRef<SupplyOrder>
+      required: true
+      optionsFrom:
+        objectType: SupplyOrder
+        valueField: orderId
+        labelField: orderNumber
+      i18n: { zh-CN: { displayName: 目标供应订单 }, en-US: { displayName: Supply Order } }
+    requestedDate:
+      type: date
+      required: true
+      i18n: { zh-CN: { displayName: 新期望到货日 }, en-US: { displayName: New Requested Date } }
+    priority:
+      type: string
+      valueType: OrderPriority
+      required: false
+      i18n: { zh-CN: { displayName: 优先级（可选） }, en-US: { displayName: Priority (Optional) } }
+  submissionCriteria:
+    - expr: 'order.status != "FULFILLED"'
+      message: 已交付完成的订单不可调整期望到货日
+  rules:
+    - modifyObject:
+        object: "{{order}}"
+        set:
+          requestedDate: "{{requestedDate}}"
+          priority: '{{priority != "" ? priority : order.priority}}'
+  ai:
+    exposeToAgents: true
+    agentHint: Reschedule a SupplyOrder requestedDate (and optional priority) in production or inside a CoW Scenario sandbox.

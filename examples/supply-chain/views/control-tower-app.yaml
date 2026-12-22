@@ -1,78 +1,350 @@
 workshopApps:
   - apiName: supplyChainControlTower
-    displayName: 供应链保供控制塔
-    description: 声明式低代码运营工作台：联动筛选供应订单集合、查看聚合 KPI、联动 360° 对象详情并一键执行加急保供动作
+    displayName: 全球供应链保供控制塔
+    description: 四页面声明式控制塔应用：覆盖断链预警收件箱与韧性图表、全球在途态势地图、订单与库存调度、以及支持 CoW 沙箱的可编辑甘特排程推演
     i18n:
       zh-CN:
-        displayName: 供应链保供控制塔
-        description: 声明式低代码运营工作台：联动筛选供应订单集合、查看聚合 KPI、联动 360° 对象详情并一键执行加急保供动作
+        displayName: 全球供应链保供控制塔
+        description: 四页面声明式控制塔应用：覆盖断链预警收件箱与韧性图表、全球在途态势地图、订单与库存调度、以及支持 CoW 沙箱的可编辑甘特排程推演
       en-US:
-        displayName: Supply Chain Control Tower
-        description: Declarative reactive workbench with live filters, KPI aggregations, 360° inspector, and bound expedite actions
+        displayName: Global Supply Chain Control Tower
+        description: Four-page declarative control tower uniting disruption alert triage, global shipment map, inventory & order operations, and sandbox-aware editable Gantt scheduling
     icon: radar
+    navigation: tabs
     variables:
+      - name: alertSet
+        kind: objectSet
+        objectType: SupplyAlert
+      - name: selectedAlert
+        kind: selectedObject
+        objectType: SupplyAlert
+      - name: shipmentSet
+        kind: objectSet
+        objectType: Shipment
+      - name: selectedShipment
+        kind: selectedObject
+        objectType: Shipment
       - name: ordersSet
         kind: objectSet
         objectType: SupplyOrder
       - name: selectedOrder
         kind: selectedObject
         objectType: SupplyOrder
-    widgets:
-      - id: scenarioBar
-        kind: scenario_bar
-        title: 沙箱推演切换
-        i18n: { zh-CN: { displayName: 沙箱推演切换 }, en-US: { displayName: Scenario Switcher } }
-        colSpan: 12
-      - id: orderFilters
-        kind: filter_bar
-        title: 订单多维筛选
-        i18n: { zh-CN: { displayName: 订单多维筛选 }, en-US: { displayName: Order Filters } }
-        colSpan: 12
-        inputVariable: ordersSet
-        outputVariable: ordersSet
-        filterFields: [status, priority, customerName]
-      - id: kpiOrderCount
-        kind: metric_card
-        title: 命中订单总数
-        i18n: { zh-CN: { displayName: 命中订单总数 }, en-US: { displayName: Matching Orders } }
-        colSpan: 4
-        inputVariable: ordersSet
-        metric: { op: count, tone: blue }
-      - id: kpiTotalValue
-        kind: metric_card
-        title: 订单总金额
-        i18n: { zh-CN: { displayName: 订单总金额 }, en-US: { displayName: Total Order Value } }
-        colSpan: 4
-        inputVariable: ordersSet
-        metric: { op: sum, field: totalValueUsd, unit: USD, tone: green }
-      - id: kpiAvgRisk
-        kind: metric_card
-        title: 平均断供风险分
-        i18n: { zh-CN: { displayName: 平均断供风险分 }, en-US: { displayName: Avg Shortage Risk } }
-        colSpan: 4
-        inputVariable: ordersSet
-        metric: { op: avg, field: shortageRiskScore, unit: pts, tone: amber }
-      - id: ordersTable
-        kind: object_table
-        title: 供应订单清单（点击行联动右侧视图与动作）
-        i18n: { zh-CN: { displayName: 供应订单清单（点击行联动右侧视图与动作） }, en-US: { displayName: Supply Orders (Click row to inspect & act) } }
-        colSpan: 7
-        inputVariable: ordersSet
-        outputVariable: selectedOrder
-        columns: [orderNumber, customerName, plantName, materialName, priority, status, shortageRiskScore, totalValueUsd]
-      - id: orderInspector
-        kind: object_view
-        title: 选中订单 360° 详情
-        i18n: { zh-CN: { displayName: 选中订单 360° 详情 }, en-US: { displayName: Selected Order 360° } }
-        colSpan: 5
-        inputVariable: selectedOrder
-        config:
-          objectView: supplyOrder360
-      - id: expediteActionPanel
-        kind: action_panel
-        title: 加急保供回写面板（自动绑定当前选中订单）
-        i18n: { zh-CN: { displayName: 加急保供回写面板（自动绑定当前选中订单） }, en-US: { displayName: Expedite Order Action (Auto-bound) } }
-        colSpan: 12
-        actionType: expediteSupplyOrder
-        paramBindings:
-          order: selectedOrder
+      - name: inventorySet
+        kind: objectSet
+        objectType: InventoryPosition
+      - name: selectedInventory
+        kind: selectedObject
+        objectType: InventoryPosition
+    pages:
+      - id: alertsOverview
+        title: 告警收件箱与韧性总览
+        description: 监控全局断链预警分布与订单风险指标，点击图表下钻并一键打开确认或解决抽屉
+        i18n:
+          zh-CN:
+            displayName: 告警收件箱与韧性总览
+            description: 监控全局断链预警分布与订单风险指标，点击图表下钻并一键打开确认或解决抽屉
+          en-US:
+            displayName: Alert Inbox & Resilience Overview
+            description: Monitor disruption alerts and order risk KPIs with clickable drilldown charts and instant triage drawers
+        widgets:
+          - id: scenarioBarOverview
+            kind: scenario_bar
+            title: 沙箱推演切换
+            i18n: { zh-CN: { displayName: 沙箱推演切换 }, en-US: { displayName: Scenario Switcher } }
+            colSpan: 12
+          - id: overviewActions
+            kind: button_group
+            title: 控制塔快捷导航
+            i18n: { zh-CN: { displayName: 控制塔快捷导航 }, en-US: { displayName: Control Tower Quick Actions } }
+            colSpan: 12
+            buttons:
+              - id: btnAckSelectedAlert
+                label: 确认选中预警
+                i18n: { zh-CN: { displayName: 确认选中预警 }, en-US: { displayName: Acknowledge Selected Alert } }
+                variant: primary
+                events:
+                  - kind: openDrawer
+                    actionType: acknowledgeSupplyAlert
+                    title: 确认并指派断链预警
+                    i18n: { zh-CN: { displayName: 确认并指派断链预警 }, en-US: { displayName: Acknowledge Supply Alert } }
+                    paramBindings:
+                      alert: selectedAlert
+              - id: btnResolveSelectedAlert
+                label: 关闭解决预警
+                i18n: { zh-CN: { displayName: 关闭解决预警 }, en-US: { displayName: Resolve Selected Alert } }
+                variant: default
+                events:
+                  - kind: openDrawer
+                    actionType: resolveSupplyAlert
+                    title: 解决并关闭预警
+                    i18n: { zh-CN: { displayName: 解决并关闭预警 }, en-US: { displayName: Resolve Supply Alert } }
+                    paramBindings:
+                      alert: selectedAlert
+              - id: btnGoScheduleSandbox
+                label: 进入沙箱排程推演
+                i18n: { zh-CN: { displayName: 进入沙箱排程推演 }, en-US: { displayName: Open Disruption Gantt } }
+                variant: default
+                events:
+                  - kind: navigatePage
+                    pageId: scheduleSandbox
+              - id: btnResetAlertFilters
+                label: 重置预警筛选
+                i18n: { zh-CN: { displayName: 重置预警筛选 }, en-US: { displayName: Reset Alert Filters } }
+                variant: ghost
+                events:
+                  - kind: resetFilters
+                    targetVariable: alertSet
+          - id: kpiAlertCount
+            kind: metric_card
+            title: 命中预警总数
+            i18n: { zh-CN: { displayName: 命中预警总数 }, en-US: { displayName: Matching Alerts } }
+            colSpan: 4
+            inputVariable: alertSet
+            metric: { op: count, tone: red }
+          - id: kpiOrderTotalValue
+            kind: metric_card
+            title: 供应订单总金额
+            i18n: { zh-CN: { displayName: 供应订单总金额 }, en-US: { displayName: Total Order Value } }
+            colSpan: 4
+            inputVariable: ordersSet
+            metric: { op: sum, field: totalValueUsd, unit: USD, tone: green }
+          - id: kpiAvgShortageRisk
+            kind: metric_card
+            title: 平均断供风险评分
+            i18n: { zh-CN: { displayName: 平均断供风险评分 }, en-US: { displayName: Avg Shortage Risk } }
+            colSpan: 4
+            inputVariable: ordersSet
+            metric: { op: avg, field: shortageRiskScore, unit: pts, tone: amber }
+          - id: alertSeverityChart
+            kind: chart
+            title: 断链预警按严重级别分布（点击下钻）
+            i18n: { zh-CN: { displayName: 断链预警按严重级别分布（点击下钻） }, en-US: { displayName: Alerts by Severity (Click to filter) } }
+            colSpan: 6
+            inputVariable: alertSet
+            chart:
+              chartType: bar
+              groupBy: severity
+              metricOp: count
+              tone: red
+            events:
+              onChartClick:
+                - kind: setVariable
+                  targetVariable: alertSet
+                  filterField: severity
+                  value: "{{clicked.group}}"
+          - id: orderStatusDonut
+            kind: chart
+            title: 供应订单履约状态占比（点击下钻）
+            i18n: { zh-CN: { displayName: 供应订单履约状态占比（点击下钻） }, en-US: { displayName: Supply Orders by Status } }
+            colSpan: 6
+            inputVariable: ordersSet
+            chart:
+              chartType: donut
+              groupBy: status
+              metricOp: count
+              tone: blue
+            events:
+              onChartClick:
+                - kind: setVariable
+                  targetVariable: ordersSet
+                  filterField: status
+                  value: "{{clicked.group}}"
+          - id: alertFilterBar
+            kind: filter_bar
+            title: 断链预警筛选
+            i18n: { zh-CN: { displayName: 断链预警筛选 }, en-US: { displayName: Supply Alert Filters } }
+            colSpan: 12
+            inputVariable: alertSet
+            outputVariable: alertSet
+            filterFields: [severity, status, region, disruptionType]
+          - id: alertsTable
+            kind: object_table
+            title: 断链预警收件箱（点击行打开确认抽屉）
+            i18n: { zh-CN: { displayName: 断链预警收件箱（点击行打开确认抽屉） }, en-US: { displayName: Supply Alerts Inbox (Click row to triage) } }
+            colSpan: 12
+            inputVariable: alertSet
+            outputVariable: selectedAlert
+            columns: [alertId, title, disruptionType, severity, status, region, plantName, orderNumber, assignedTo]
+            events:
+              onRowClick:
+                - kind: openDrawer
+                  actionType: acknowledgeSupplyAlert
+                  title: 确认并指派预警
+                  i18n: { zh-CN: { displayName: 确认并指派预警 }, en-US: { displayName: Acknowledge Supply Alert } }
+                  paramBindings:
+                    alert: "{{row.pk}}"
+
+      - id: globalMap
+        title: 全球态势地图
+        description: 实时追踪跨区域在途运单空间位置，按运输方式统计延误并一键发起海运改空运改线动作
+        i18n:
+          zh-CN:
+            displayName: 全球态势地图
+            description: 实时追踪跨区域在途运单空间位置，按运输方式统计延误并一键发起海运改空运改线动作
+          en-US:
+            displayName: Global Network Map
+            description: Track live geospatial shipments, analyze transport delays, and trigger shipment reroute drawers
+        widgets:
+          - id: shipmentFilters
+            kind: filter_bar
+            title: 在途运单筛选
+            i18n: { zh-CN: { displayName: 在途运单筛选 }, en-US: { displayName: Shipment Filters } }
+            colSpan: 12
+            inputVariable: shipmentSet
+            outputVariable: shipmentSet
+            filterFields: [status, transportMode, region]
+          - id: globalShipmentMap
+            kind: map
+            title: 全球在途运单空间态势图 (PostGIS)
+            i18n: { zh-CN: { displayName: 全球在途运单空间态势图 (PostGIS) }, en-US: { displayName: Global Shipment Geospatial Map } }
+            colSpan: 8
+            inputVariable: shipmentSet
+            outputVariable: selectedShipment
+          - id: shipmentModeChart
+            kind: chart
+            title: 按运输方式统计平均延误（小时）
+            i18n: { zh-CN: { displayName: 按运输方式统计平均延误（小时） }, en-US: { displayName: Avg Delay Hours by Transport Mode } }
+            colSpan: 4
+            inputVariable: shipmentSet
+            chart:
+              chartType: bar
+              groupBy: transportMode
+              metricOp: avg
+              metricField: delayHours
+              unit: h
+              tone: amber
+            events:
+              onChartClick:
+                - kind: setVariable
+                  targetVariable: shipmentSet
+                  filterField: transportMode
+                  value: "{{clicked.group}}"
+          - id: shipmentsTable
+            kind: object_table
+            title: 货运单清单（点击行打开改线转运抽屉）
+            i18n: { zh-CN: { displayName: 货运单清单（点击行打开改线转运抽屉） }, en-US: { displayName: Active Shipments (Click row to reroute) } }
+            colSpan: 12
+            inputVariable: shipmentSet
+            outputVariable: selectedShipment
+            columns: [shipmentId, trackingNumber, carrierName, transportMode, status, region, delayHours, etaHours, orderNumber]
+            events:
+              onRowClick:
+                - kind: openDrawer
+                  actionType: rerouteShipment
+                  title: 货运单改线转运
+                  i18n: { zh-CN: { displayName: 货运单改线转运 }, en-US: { displayName: Reroute Shipment } }
+                  paramBindings:
+                    shipment: "{{row.pk}}"
+
+      - id: ordersInventory
+        title: 订单与库存调度
+        description: 批量行内调整订单交期与优先级，联动 360° 订单详情、仓库库存水位柱图与加急保供回写
+        i18n:
+          zh-CN:
+            displayName: 订单与库存调度
+            description: 批量行内调整订单交期与优先级，联动 360° 订单详情、仓库库存水位柱图与加急保供回写
+          en-US:
+            displayName: Orders & Inventory Operations
+            description: Batch edit order schedules inline, inspect 360° fulfillment context, analyze warehouse stock, and expedite at-risk orders
+        widgets:
+          - id: orderFilters
+            kind: filter_bar
+            title: 供应订单筛选
+            i18n: { zh-CN: { displayName: 供应订单筛选 }, en-US: { displayName: Supply Order Filters } }
+            colSpan: 12
+            inputVariable: ordersSet
+            outputVariable: ordersSet
+            filterFields: [status, priority, customerName]
+          - id: ordersEditableGrid
+            kind: editable_grid
+            title: 供应订单批量调度表（支持行内修改期望到货日与优先级）
+            i18n: { zh-CN: { displayName: 供应订单批量调度表（支持行内修改期望到货日与优先级） }, en-US: { displayName: Inline Editable Supply Order Grid } }
+            colSpan: 7
+            inputVariable: ordersSet
+            outputVariable: selectedOrder
+            columns: [orderNumber, customerName, plantName, materialName, requestedDate, priority, status, shortageRiskScore]
+            editableColumns: [requestedDate, priority]
+            actionType: rescheduleSupplyOrder
+            objectParam: order
+          - id: orderInspector
+            kind: object_view
+            title: 选中订单 360° 详情
+            i18n: { zh-CN: { displayName: 选中订单 360° 详情 }, en-US: { displayName: Selected Order 360° } }
+            colSpan: 5
+            inputVariable: selectedOrder
+            objectView: supplyOrder360
+          - id: warehouseStockChart
+            kind: chart
+            title: 各分拨仓在库总件数分布
+            i18n: { zh-CN: { displayName: 各分拨仓在库总件数分布 }, en-US: { displayName: On-Hand Stock by Warehouse } }
+            colSpan: 6
+            inputVariable: inventorySet
+            chart:
+              chartType: bar
+              groupBy: warehouseId
+              metricOp: sum
+              metricField: onHandQty
+              tone: green
+            events:
+              onChartClick:
+                - kind: setVariable
+                  targetVariable: inventorySet
+                  filterField: warehouseId
+                  value: "{{clicked.group}}"
+          - id: inventoryTable
+            kind: object_table
+            title: 仓库库存头寸明细
+            i18n: { zh-CN: { displayName: 仓库库存头寸明细 }, en-US: { displayName: Warehouse Inventory Positions } }
+            colSpan: 6
+            inputVariable: inventorySet
+            outputVariable: selectedInventory
+            columns: [positionId, warehouseName, materialName, onHandQty, allocatedQty, availableQty, safetyStockQty]
+          - id: expediteActionPanel
+            kind: action_panel
+            title: 加急保供回写面板（低风险阈值自动触发多级审批）
+            i18n: { zh-CN: { displayName: 加急保供回写面板（低风险阈值自动触发多级审批） }, en-US: { displayName: Expedite Supply Order Action } }
+            colSpan: 12
+            actionType: expediteSupplyOrder
+            paramBindings:
+              order: selectedOrder
+
+      - id: scheduleSandbox
+        title: 断供排程与沙箱推演
+        description: 在 Copy-on-Write 仿真沙箱内无副作用拖拽甘特条重排供应订单期望到货日与优先级
+        i18n:
+          zh-CN:
+            displayName: 断供排程与沙箱推演
+            description: 在 Copy-on-Write 仿真沙箱内无副作用拖拽甘特条重排供应订单期望到货日与优先级
+          en-US:
+            displayName: Disruption Schedule & Scenario Gantt
+            description: Drag or edit SupplyOrder delivery schedules inside a Copy-on-Write Scenario sandbox without mutating production
+        widgets:
+          - id: scenarioBarGantt
+            kind: scenario_bar
+            title: 排程推演沙箱（选择沙箱后拖拽甘特条不污染生产）
+            i18n: { zh-CN: { displayName: 排程推演沙箱（选择沙箱后拖拽甘特条不污染生产） }, en-US: { displayName: Schedule Sandbox Switcher } }
+            colSpan: 12
+          - id: supplyOrderGantt
+            kind: gantt_timeline
+            title: 供应订单交付排程甘特图（可拖拽改期）
+            i18n: { zh-CN: { displayName: 供应订单交付排程甘特图（可拖拽改期） }, en-US: { displayName: Editable Supply Order Delivery Gantt } }
+            colSpan: 8
+            inputVariable: ordersSet
+            outputVariable: selectedOrder
+            groupByProperty: priority
+            startProperty: requestedDate
+            endProperty: requestedDate
+            editable: true
+            actionType: rescheduleSupplyOrder
+            objectParam: order
+            startParam: requestedDate
+            laneParam: priority
+            stepHours: 24
+          - id: ganttOrderInspector
+            kind: object_view
+            title: 当前排程订单 360° 上下文
+            i18n: { zh-CN: { displayName: 当前排程订单 360° 上下文 }, en-US: { displayName: Selected Order 360° Context } }
+            colSpan: 4
+            inputVariable: selectedOrder
+            objectView: supplyOrder360

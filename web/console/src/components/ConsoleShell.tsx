@@ -487,7 +487,7 @@ export function ConsoleShell({
 
             {/* Compact Global Branch Switcher */}
             <div
-              className="relative inline-flex items-center gap-1 h-[30px] px-2 rounded-[8px] border shrink-0 overflow-hidden max-w-[138px] xl:max-w-[170px]"
+              className="relative inline-flex items-center gap-1 h-[30px] px-2 rounded-[8px] border shrink-0 overflow-hidden max-w-[175px] xl:max-w-[205px]"
               style={
                 isNonMainBranch
                   ? {

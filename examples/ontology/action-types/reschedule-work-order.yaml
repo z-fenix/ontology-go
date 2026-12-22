@@ -1,0 +1,46 @@
+actionType:
+  apiName: rescheduleWorkOrder
+  displayName: 调整工单排程
+  description: 通过可编辑甘特图或排程抽屉受控调整维修工单的截止时间及可选归属机号，完整兼容沙箱与权限校验
+  i18n:
+    zh-CN:
+      displayName: 调整工单排程
+      description: 通过可编辑甘特图或排程抽屉受控调整维修工单的截止时间及可选归属机号
+    en-US:
+      displayName: Reschedule Work Order
+      description: Update a maintenance work order deadline (and optional tail number) from the editable Gantt timeline
+  parameters:
+    workOrder:
+      type: objectRef<WorkOrder>
+      required: true
+      i18n:
+        zh-CN: { displayName: 目标工单 }
+        en-US: { displayName: Work Order }
+    dueAt:
+      type: timestamp
+      required: true
+      i18n:
+        zh-CN: { displayName: 新截止时间 }
+        en-US: { displayName: New Due At }
+    tailNumber:
+      type: string
+      required: false
+      i18n:
+        zh-CN: { displayName: 关联机号（可选） }
+        en-US: { displayName: Tail Number (Optional) }
+  submissionCriteria:
+    - expr: 'workOrder.status != "CANCELLED"'
+      message: 已取消的工单不可调整排程
+  rules:
+    - modifyObject:
+        object: "{{workOrder}}"
+        set:
+          dueAt: "{{dueAt}}"
+          tailNumber: '{{tailNumber != "" ? tailNumber : workOrder.tailNumber}}'
+  permission:
+    relation: can_update
+    on: "{{workOrder}}"
+  ai:
+    exposeToAgents: true
+    requireHumanConfirmation: true
+    agentHint: Reschedule an open or in-progress maintenance work order dueAt timestamp.

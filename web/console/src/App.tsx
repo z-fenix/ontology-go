@@ -37,11 +37,15 @@ export function App() {
   const { t, i18n } = useTranslation();
   const locale = getCurrentLocale();
   const { toast } = useToast();
-  const urlParams = new URLSearchParams(window.location.search);
-  const initialAppParam = urlParams.get("app") || "";
-  const initialPageParam = urlParams.get("page") || "";
-  const initialOntologyParam = urlParams.get("ontology") || "";
-  const initialBranchParam = urlParams.get("branch") || "main";
+  const [{ initialAppParam, initialPageParam, initialOntologyParam, initialBranchParam }] = useState(() => {
+    const urlParams = new URLSearchParams(window.location.search);
+    return {
+      initialAppParam: urlParams.get("app") || "",
+      initialPageParam: urlParams.get("page") || "",
+      initialOntologyParam: urlParams.get("ontology") || "",
+      initialBranchParam: urlParams.get("branch") || "main",
+    };
+  });
 
   const [activePage, setActivePage] = useState<ConsolePageKey>(() => (initialAppParam ? "workshop" : "overview"));
   const [authReady, setAuthReady] = useState<boolean>(false);

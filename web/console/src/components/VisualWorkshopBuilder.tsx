@@ -150,7 +150,7 @@ export function VisualWorkshopBuilder({
   const addPage = () => {
     const idx = pages.length + 1;
     const newPage: WorkshopPageSpec = {
-      id: `page_${idx}`,
+      id: `page${idx}`,
       title: isEn ? `Page ${idx}` : `页面 ${idx}`,
       widgets: [],
     };

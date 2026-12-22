@@ -984,7 +984,7 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
 
           <div className="flex flex-wrap items-center gap-1.5">
             <Select
-              className="h-7 text-[12px] min-w-[170px] max-w-[230px]"
+              className="h-8 text-[12px] min-w-[200px] max-w-[280px] leading-normal"
               value={activeBoard?.boardId || ""}
               disabled={boardsLoading}
               onChange={(e) => handleSelectServerBoard(e.target.value)}

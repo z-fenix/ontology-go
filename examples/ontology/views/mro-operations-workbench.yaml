@@ -1,0 +1,281 @@
+workshopApps:
+  - apiName: mroOperationsWorkbench
+    displayName: 航空维修综合运营工作台
+    description: 多页面声明式航空维修工作台：融合工单拖拽看板与派工、可编辑机队排程甘特与发动机 EGT 遥测、故障聚合分析与混合语义检索
+    i18n:
+      zh-CN:
+        displayName: 航空维修综合运营工作台
+        description: 多页面声明式航空维修工作台：融合工单拖拽看板与派工、可编辑机队排程甘特与发动机 EGT 遥测、故障聚合分析与混合语义检索
+      en-US:
+        displayName: Aviation MRO Operations Workbench
+        description: Multi-page declarative MRO workbench uniting Kanban dispatch, editable fleet Gantt & EGT telemetry, fault analytics, and hybrid semantic search
+    icon: plane
+    navigation: tabs
+    variables:
+      - name: woSet
+        kind: objectSet
+        objectType: WorkOrder
+      - name: selectedWO
+        kind: selectedObject
+        objectType: WorkOrder
+      - name: fleetSet
+        kind: objectSet
+        objectType: Aircraft
+      - name: selectedAircraft
+        kind: selectedObject
+        objectType: Aircraft
+    pages:
+      - id: dispatch
+        title: 工单看板与派工
+        description: 实时筛选维修工单、拖拽看板流转状态，并点击工单打开 360° 抽屉或指派技师
+        i18n:
+          zh-CN:
+            displayName: 工单看板与派工
+            description: 实时筛选维修工单、拖拽看板流转状态，并点击工单打开 360° 抽屉或指派技师
+          en-US:
+            displayName: Work Order Kanban & Dispatch
+            description: Filter work orders, drag across Kanban lanes, and open 360° details or technician assignment drawers
+        widgets:
+          - id: mroScenarioBar
+            kind: scenario_bar
+            title: 维修仿真沙箱切换
+            i18n: { zh-CN: { displayName: 维修仿真沙箱切换 }, en-US: { displayName: Maintenance Scenario Switcher } }
+            colSpan: 12
+          - id: dispatchToolbar
+            kind: button_group
+            title: 快捷调度操作
+            i18n: { zh-CN: { displayName: 快捷调度操作 }, en-US: { displayName: Quick Dispatch Actions } }
+            colSpan: 12
+            buttons:
+              - id: btnOpenAssign
+                label: 指派选中工单
+                i18n: { zh-CN: { displayName: 指派选中工单 }, en-US: { displayName: Assign Selected Work Order } }
+                variant: primary
+                events:
+                  - kind: openDrawer
+                    actionType: assignWorkOrder
+                    title: 指派维修工单
+                    i18n: { zh-CN: { displayName: 指派维修工单 }, en-US: { displayName: Assign Work Order } }
+                    paramBindings:
+                      workOrder: selectedWO
+              - id: btnGoSchedule
+                label: 前往机队排程甘特
+                i18n: { zh-CN: { displayName: 前往机队排程甘特 }, en-US: { displayName: Open Fleet Schedule Gantt } }
+                variant: default
+                events:
+                  - kind: navigatePage
+                    pageId: fleetSchedule
+              - id: btnResetDispatchFilters
+                label: 重置工单筛选
+                i18n: { zh-CN: { displayName: 重置工单筛选 }, en-US: { displayName: Reset Filters } }
+                variant: ghost
+                events:
+                  - kind: resetFilters
+                    targetVariable: woSet
+          - id: woFilter
+            kind: filter_bar
+            title: 工单筛选
+            i18n: { zh-CN: { displayName: 工单筛选 }, en-US: { displayName: Work Order Filters } }
+            colSpan: 12
+            inputVariable: woSet
+            outputVariable: woSet
+            filterFields: [status, tailNumber, technicianId]
+          - id: kpiWoCount
+            kind: metric_card
+            title: 命中工单总数
+            i18n: { zh-CN: { displayName: 命中工单总数 }, en-US: { displayName: Matching Work Orders } }
+            colSpan: 4
+            inputVariable: woSet
+            metric: { op: count, tone: blue }
+          - id: kpiAvgPriority
+            kind: metric_card
+            title: 平均工单优先级
+            i18n: { zh-CN: { displayName: 平均工单优先级 }, en-US: { displayName: Avg Work Order Priority } }
+            colSpan: 4
+            inputVariable: woSet
+            metric: { op: avg, field: priority, tone: amber }
+          - id: kpiFleetCount
+            kind: metric_card
+            title: 在册机队数量
+            i18n: { zh-CN: { displayName: 在册机队数量 }, en-US: { displayName: Fleet Aircraft Count } }
+            colSpan: 4
+            inputVariable: fleetSet
+            metric: { op: count, tone: green }
+          - id: woKanban
+            kind: kanban_board
+            title: 维修工单拖拽看板（点击卡片打开 360° 抽屉）
+            i18n: { zh-CN: { displayName: 维修工单拖拽看板（点击卡片打开 360° 抽屉） }, en-US: { displayName: Work Order Kanban Board (Click card for 360° drawer) } }
+            colSpan: 12
+            inputVariable: woSet
+            outputVariable: selectedWO
+            groupByProperty: status
+            columns: [summary, tailNumber, priority, technicianId, dueAt]
+            actionType: updateWorkOrderStatus
+            objectParam: workOrder
+            statusParam: status
+            events:
+              onCardClick:
+                - kind: openDrawer
+                  objectView: workOrder360
+                  title: 维修工单 360° 详情
+                  i18n: { zh-CN: { displayName: 维修工单 360° 详情 }, en-US: { displayName: Work Order 360° Inspector } }
+          - id: woEditableGrid
+            kind: editable_grid
+            title: 工单行内批量状态流转表
+            i18n: { zh-CN: { displayName: 工单行内批量状态流转表 }, en-US: { displayName: Inline Editable Work Order Grid } }
+            colSpan: 12
+            inputVariable: woSet
+            outputVariable: selectedWO
+            columns: [workOrderId, summary, status, priority, tailNumber, technicianId, dueAt]
+            editableColumns: [status]
+            actionType: updateWorkOrderStatus
+            objectParam: workOrder
+            statusParam: status
+
+      - id: fleetSchedule
+        title: 机队排程甘特与运维
+        description: 拖拽或弹窗调整工单排程时间轴，并联动查看机队适航档案、发动机 EGT 遥测与停场检修动作
+        i18n:
+          zh-CN:
+            displayName: 机队排程甘特与运维
+            description: 拖拽或弹窗调整工单排程时间轴，并联动查看机队适航档案、发动机 EGT 遥测与停场检修动作
+          en-US:
+            displayName: Fleet Gantt & Operations
+            description: Drag or edit work order schedules on the Gantt timeline alongside fleet health, Engine EGT telemetry, and grounding actions
+        widgets:
+          - id: woEditableGantt
+            kind: gantt_timeline
+            title: 可编辑机号泳道维修排程甘特图（拖拽改期）
+            i18n: { zh-CN: { displayName: 可编辑机号泳道维修排程甘特图（拖拽改期） }, en-US: { displayName: Editable Fleet Maintenance Gantt Timeline } }
+            colSpan: 12
+            inputVariable: woSet
+            outputVariable: selectedWO
+            groupByProperty: tailNumber
+            startProperty: dueAt
+            endProperty: dueAt
+            editable: true
+            actionType: rescheduleWorkOrder
+            objectParam: workOrder
+            startParam: dueAt
+            laneParam: tailNumber
+            stepHours: 6
+          - id: fleetFilter
+            kind: filter_bar
+            title: 机队筛选
+            i18n: { zh-CN: { displayName: 机队筛选 }, en-US: { displayName: Fleet Filter } }
+            colSpan: 12
+            inputVariable: fleetSet
+            outputVariable: fleetSet
+            filterFields: [status, baseAirport, model]
+          - id: fleetTable
+            kind: object_table
+            title: 机队适航台账
+            i18n: { zh-CN: { displayName: 机队适航台账 }, en-US: { displayName: Fleet Registry } }
+            colSpan: 6
+            inputVariable: fleetSet
+            outputVariable: selectedAircraft
+            columns: [tailNumber, model, status, flightHours, baseAirport]
+          - id: egtChart
+            kind: timeseries_chart
+            title: 选中飞机发动机 EGT 时序遥测
+            i18n: { zh-CN: { displayName: 选中飞机发动机 EGT 时序遥测 }, en-US: { displayName: Selected Aircraft EGT Telemetry } }
+            colSpan: 6
+            inputVariable: selectedAircraft
+            timeseriesProperty: engineEgtSeries
+          - id: aircraftDetail
+            kind: object_view
+            title: 选中飞机 360° 详情
+            i18n: { zh-CN: { displayName: 选中飞机 360° 详情 }, en-US: { displayName: Selected Aircraft 360° } }
+            colSpan: 7
+            inputVariable: selectedAircraft
+            objectView: aircraft360
+          - id: groundPanel
+            kind: action_panel
+            title: 停场检修受控动作
+            i18n: { zh-CN: { displayName: 停场检修受控动作 }, en-US: { displayName: Ground Aircraft Action } }
+            colSpan: 5
+            actionType: groundAircraft
+            paramBindings:
+              aircraft: selectedAircraft
+
+      - id: analyticsSearch
+        title: 故障分析与语义检索
+        description: 服务端实时聚合工单状态与机号分布（点击图表联动下钻过滤），结合混合语义检索引擎与检修手册预览
+        i18n:
+          zh-CN:
+            displayName: 故障分析与语义检索
+            description: 服务端实时聚合工单状态与机号分布（点击图表联动下钻过滤），结合混合语义检索引擎与检修手册预览
+          en-US:
+            displayName: Fault Analytics & Semantic Search
+            description: Server-side work order aggregations with click-to-filter drilldown, hybrid semantic search, and manual preview
+        widgets:
+          - id: woStatusChart
+            kind: chart
+            title: 工单状态分布（点击下钻过滤）
+            i18n: { zh-CN: { displayName: 工单状态分布（点击下钻过滤） }, en-US: { displayName: Work Orders by Status (Click to filter) } }
+            colSpan: 6
+            inputVariable: woSet
+            chart:
+              chartType: bar
+              groupBy: status
+              metricOp: count
+              tone: blue
+            events:
+              onChartClick:
+                - kind: setVariable
+                  targetVariable: woSet
+                  filterField: status
+                  value: "{{clicked.group}}"
+          - id: woTailDonut
+            kind: chart
+            title: 按机号统计维修负载（点击下钻）
+            i18n: { zh-CN: { displayName: 按机号统计维修负载（点击下钻） }, en-US: { displayName: Maintenance Load by Tail Number } }
+            colSpan: 6
+            inputVariable: woSet
+            chart:
+              chartType: donut
+              groupBy: tailNumber
+              metricOp: count
+              tone: amber
+            events:
+              onChartClick:
+                - kind: setVariable
+                  targetVariable: woSet
+                  filterField: tailNumber
+                  value: "{{clicked.group}}"
+          - id: woSemanticSearch
+            kind: semantic_search
+            title: 故障工单语义与全文混合检索
+            i18n: { zh-CN: { displayName: 故障工单语义与全文混合检索 }, en-US: { displayName: Hybrid Fault Work Order Search } }
+            colSpan: 7
+            objectType: WorkOrder
+            inputVariable: woSet
+            outputVariable: selectedWO
+            columns: [workOrderId, summary, status, tailNumber, priority]
+            events:
+              onRowClick:
+                - kind: openDrawer
+                  objectView: workOrder360
+                  title: 命中工单 360° 详情
+                  i18n: { zh-CN: { displayName: 命中工单 360° 详情 }, en-US: { displayName: Matched Work Order 360° } }
+          - id: woDocPreview
+            kind: document_preview
+            title: 检修手册与图纸内嵌预览
+            i18n: { zh-CN: { displayName: 检修手册与图纸内嵌预览 }, en-US: { displayName: Maintenance Manual Preview } }
+            colSpan: 5
+            inputVariable: selectedWO
+            mediaSet: mro_vision_manuals
+          - id: analyticsWoTable
+            kind: object_table
+            title: 联动过滤工单明细
+            i18n: { zh-CN: { displayName: 联动过滤工单明细 }, en-US: { displayName: Filtered Work Order Table } }
+            colSpan: 12
+            inputVariable: woSet
+            outputVariable: selectedWO
+            columns: [workOrderId, summary, status, priority, tailNumber, technicianId, dueAt]
+            events:
+              onRowClick:
+                - kind: openDrawer
+                  objectView: workOrder360
+                  title: 维修工单 360° 详情
+                  i18n: { zh-CN: { displayName: 维修工单 360° 详情 }, en-US: { displayName: Work Order 360° Inspector } }

@@ -1,15 +1,16 @@
 workshopApps:
   - apiName: deliveryWorkbench
-    displayName: 业务交付工作台
-    description: 声明式低代码工作台：筛选任务、查看进度指标与差异明细、审核单条核对结果并生成交付版本
+    displayName: 企业智能体交付工作台
+    description: 多页面声明式企业交付工作台：融合任务总览与聚合分析、财务核对与问卷复核、知识库与跨部门协办，以及受服务端权限保护的治理规则配置页
     i18n:
       zh-CN:
-        displayName: 业务交付工作台
-        description: 声明式低代码工作台：筛选任务、查看进度指标与差异明细、审核单条核对结果并生成交付版本
+        displayName: 企业智能体交付工作台
+        description: 多页面声明式企业交付工作台：融合任务总览与聚合分析、财务核对与问卷复核、知识库与跨部门协办，以及受服务端权限保护的治理规则配置页
       en-US:
-        displayName: Business Delivery Workbench
-        description: Declarative workbench to filter tasks, follow progress and discrepancies, review single items and create deliveries
+        displayName: Enterprise Delivery Workbench
+        description: Multi-page declarative workbench covering task analytics, finance reconciliation & questionnaire review, knowledge & collaboration, plus a restricted admin governance page
     icon: clipboard-check
+    navigation: sidebar
     variables:
       - name: taskSet
         kind: objectSet
@@ -23,74 +24,347 @@ workshopApps:
       - name: selectedItem
         kind: selectedObject
         objectType: ReconciliationItem
+      - name: questionSet
+        kind: objectSet
+        objectType: QuestionItem
+      - name: selectedQuestion
+        kind: selectedObject
+        objectType: QuestionItem
+      - name: kbEntrySet
+        kind: objectSet
+        objectType: KnowledgeEntry
+      - name: selectedKbEntry
+        kind: selectedObject
+        objectType: KnowledgeEntry
+      - name: proposalSet
+        kind: objectSet
+        objectType: KnowledgeProposal
+      - name: selectedProposal
+        kind: selectedObject
+        objectType: KnowledgeProposal
+      - name: collabSet
+        kind: objectSet
+        objectType: CollaborationRequest
+      - name: selectedCollab
+        kind: selectedObject
+        objectType: CollaborationRequest
+      - name: ruleSet
+        kind: objectSet
+        objectType: ReconciliationRule
+      - name: modelSet
+        kind: objectSet
+        objectType: ModelBinding
+      - name: retentionSet
+        kind: objectSet
+        objectType: RetentionPolicy
+    pages:
+      - id: overview
+        title: 工作台总览与任务中心
+        description: 实时统计任务状态与类型分布，点击图表下钻筛选并点击任务行打开 360° 抽屉
+        i18n:
+          zh-CN:
+            displayName: 工作台总览与任务中心
+            description: 实时统计任务状态与类型分布，点击图表下钻筛选并点击任务行打开 360° 抽屉
+          en-US:
+            displayName: Workbench Overview & Tasks
+            description: Track task counts and breakdowns with clickable drilldown charts and 360° task drawers
+        widgets:
+          - id: overviewButtons
+            kind: button_group
+            title: 工作台快捷操作
+            i18n: { zh-CN: { displayName: 工作台快捷操作 }, en-US: { displayName: Workbench Quick Actions } }
+            colSpan: 12
+            buttons:
+              - id: btnNewTask
+                label: 新建业务交付任务
+                i18n: { zh-CN: { displayName: 新建业务交付任务 }, en-US: { displayName: New Delivery Task } }
+                variant: primary
+                events:
+                  - kind: openDrawer
+                    actionType: createWorkbenchTask
+                    title: 新建业务交付任务
+                    i18n: { zh-CN: { displayName: 新建业务交付任务 }, en-US: { displayName: Create Workbench Task } }
+              - id: btnGoReview
+                label: 前往财务与问卷复核台
+                i18n: { zh-CN: { displayName: 前往财务与问卷复核台 }, en-US: { displayName: Open Review Desk } }
+                variant: default
+                events:
+                  - kind: navigatePage
+                    pageId: review
+              - id: btnResetTaskFilters
+                label: 重置筛选
+                i18n: { zh-CN: { displayName: 重置筛选 }, en-US: { displayName: Reset Filters } }
+                variant: ghost
+                events:
+                  - kind: resetFilters
+                    targetVariable: taskSet
+          - id: taskFilters
+            kind: filter_bar
+            title: 任务筛选
+            i18n: { zh-CN: { displayName: 任务筛选 }, en-US: { displayName: Task Filters } }
+            colSpan: 12
+            inputVariable: taskSet
+            outputVariable: taskSet
+            filterFields: [taskType, status, department]
+          - id: taskCount
+            kind: metric_card
+            title: 交付任务总数
+            i18n: { zh-CN: { displayName: 交付任务总数 }, en-US: { displayName: Total Tasks } }
+            colSpan: 4
+            inputVariable: taskSet
+            metric: { op: count, tone: blue }
+          - id: itemsToReview
+            kind: metric_card
+            title: 核对明细总数
+            i18n: { zh-CN: { displayName: 核对明细总数 }, en-US: { displayName: Reconciliation Items } }
+            colSpan: 4
+            inputVariable: itemSet
+            metric: { op: count, tone: amber }
+          - id: collabPendingCount
+            kind: metric_card
+            title: 跨部门协办总数
+            i18n: { zh-CN: { displayName: 跨部门协办总数 }, en-US: { displayName: Collaboration Requests } }
+            colSpan: 4
+            inputVariable: collabSet
+            metric: { op: count, tone: green }
+          - id: taskStatusChart
+            kind: chart
+            title: 任务状态分布（点击下钻筛选）
+            i18n: { zh-CN: { displayName: 任务状态分布（点击下钻筛选） }, en-US: { displayName: Tasks by Status (Click to filter) } }
+            colSpan: 6
+            inputVariable: taskSet
+            chart:
+              chartType: bar
+              groupBy: status
+              metricOp: count
+              tone: blue
+            events:
+              onChartClick:
+                - kind: setVariable
+                  targetVariable: taskSet
+                  filterField: status
+                  value: "{{clicked.group}}"
+          - id: taskTypeDonut
+            kind: chart
+            title: 任务业务类型占比（点击下钻）
+            i18n: { zh-CN: { displayName: 任务业务类型占比（点击下钻） }, en-US: { displayName: Tasks by Type } }
+            colSpan: 6
+            inputVariable: taskSet
+            chart:
+              chartType: donut
+              groupBy: taskType
+              metricOp: count
+              tone: ai
+            events:
+              onChartClick:
+                - kind: setVariable
+                  targetVariable: taskSet
+                  filterField: taskType
+                  value: "{{clicked.group}}"
+          - id: taskTable
+            kind: object_table
+            title: 交付任务清单（点击行打开 360° 抽屉）
+            i18n: { zh-CN: { displayName: 交付任务清单（点击行打开 360° 抽屉） }, en-US: { displayName: Delivery Tasks (Click row for 360° drawer) } }
+            colSpan: 12
+            inputVariable: taskSet
+            outputVariable: selectedTask
+            columns: [title, appName, taskType, status, department, processedCount, totalCount]
+            events:
+              onRowClick:
+                - kind: openDrawer
+                  objectView: workbenchTask360
+                  title: 交付任务 360° 详情
+                  i18n: { zh-CN: { displayName: 交付任务 360° 详情 }, en-US: { displayName: Workbench Task 360° } }
+
+      - id: review
+        title: 财务核对与问卷复核
+        description: 逐项审阅财务入库/耗用差异明细、复核客户合规问卷题目，并生成可追溯交付版本
+        i18n:
+          zh-CN:
+            displayName: 财务核对与问卷复核
+            description: 逐项审阅财务入库/耗用差异明细、复核客户合规问卷题目，并生成可追溯交付版本
+          en-US:
+            displayName: Finance Reconciliation & Questionnaire Review
+            description: Review finance discrepancy items, verify customer questionnaire answers, and finalize deliveries
+        widgets:
+          - id: itemFilters
+            kind: filter_bar
+            title: 核对明细筛选
+            i18n: { zh-CN: { displayName: 核对明细筛选 }, en-US: { displayName: Reconciliation Item Filters } }
+            colSpan: 12
+            inputVariable: itemSet
+            outputVariable: itemSet
+            filterFields: [workshop, conclusion, reviewStatus]
+          - id: itemTable
+            kind: object_table
+            title: 财务核对明细
+            i18n: { zh-CN: { displayName: 财务核对明细 }, en-US: { displayName: Reconciliation Items } }
+            colSpan: 7
+            inputVariable: itemSet
+            outputVariable: selectedItem
+            columns: [workshop, batchNo, inboundQty, consumptionQty, diffQty, conclusion, reviewStatus]
+          - id: reviewPanel
+            kind: action_panel
+            title: 审核选中财务差异明细
+            i18n: { zh-CN: { displayName: 审核选中财务差异明细 }, en-US: { displayName: Review Selected Reconciliation Item } }
+            colSpan: 5
+            actionType: reviewReconciliationItem
+            paramBindings:
+              item: selectedItem
+          - id: questionTable
+            kind: object_table
+            title: 客户合规问卷题目清单
+            i18n: { zh-CN: { displayName: 客户合规问卷题目清单 }, en-US: { displayName: Customer Questionnaire Items } }
+            colSpan: 7
+            inputVariable: questionSet
+            outputVariable: selectedQuestion
+            columns: [questionNo, questionText, matchStatus, targetLang, reviewStatus]
+          - id: deliveryPanel
+            kind: action_panel
+            title: 生成任务交付版本（绑定当前任务）
+            i18n: { zh-CN: { displayName: 生成任务交付版本（绑定当前任务） }, en-US: { displayName: Finalize Task Delivery } }
+            colSpan: 5
+            actionType: finalizeTaskDelivery
+            paramBindings:
+              task: selectedTask
+
+      - id: knowledgeCollab
+        title: 企业知识库与协作待办
+        description: 检索标准双语知识条目、审批知识发布提案，并处理跨部门单题协办回复
+        i18n:
+          zh-CN:
+            displayName: 企业知识库与协作待办
+            description: 检索标准双语知识条目、审批知识发布提案，并处理跨部门单题协办回复
+          en-US:
+            displayName: Knowledge Base & Collaboration
+            description: Browse approved knowledge entries, approve knowledge proposals, and respond to cross-department requests
+        widgets:
+          - id: kbFilters
+            kind: filter_bar
+            title: 标准知识条目筛选
+            i18n: { zh-CN: { displayName: 标准知识条目筛选 }, en-US: { displayName: Knowledge Entry Filters } }
+            colSpan: 12
+            inputVariable: kbEntrySet
+            outputVariable: kbEntrySet
+            filterFields: [status, ownerDept, productScope]
+          - id: kbEntryTable
+            kind: object_table
+            title: 已发布企业标准知识库
+            i18n: { zh-CN: { displayName: 已发布企业标准知识库 }, en-US: { displayName: Approved Knowledge Entries } }
+            colSpan: 12
+            inputVariable: kbEntrySet
+            outputVariable: selectedKbEntry
+            columns: [entryId, standardQuestion, kbName, ownerDept, status, versionNumber, effectiveTo]
+          - id: proposalTable
+            kind: object_table
+            title: 知识发布与修订审批单
+            i18n: { zh-CN: { displayName: 知识发布与修订审批单 }, en-US: { displayName: Knowledge Proposals } }
+            colSpan: 7
+            inputVariable: proposalSet
+            outputVariable: selectedProposal
+            columns: [proposalId, proposalKind, standardQuestion, status, reviewerId]
+          - id: reviewProposalPanel
+            kind: action_panel
+            title: 审批选中知识提案
+            i18n: { zh-CN: { displayName: 审批选中知识提案 }, en-US: { displayName: Review Knowledge Proposal } }
+            colSpan: 5
+            actionType: reviewKnowledgeProposal
+            paramBindings:
+              proposal: selectedProposal
+          - id: collabTable
+            kind: object_table
+            title: 跨部门协作待办清单
+            i18n: { zh-CN: { displayName: 跨部门协作待办清单 }, en-US: { displayName: Collaboration Requests } }
+            colSpan: 7
+            inputVariable: collabSet
+            outputVariable: selectedCollab
+            columns: [collabId, questionNo, questionSummary, assigneeDept, assigneeId, status]
+          - id: collabReplyPanel
+            kind: action_panel
+            title: 提交协办答复
+            i18n: { zh-CN: { displayName: 提交协办答复 }, en-US: { displayName: Submit Collaboration Reply } }
+            colSpan: 5
+            actionType: submitCollaborationReply
+            paramBindings:
+              collab: selectedCollab
+
+      - id: governance
+        title: 治理规则与平台配置
+        description: 仅管理员与审批主管可见的财务核对规则、模型绑定状态与数据保留策略控制台
+        i18n:
+          zh-CN:
+            displayName: 治理规则与平台配置
+            description: 仅管理员与审批主管可见的财务核对规则、模型绑定状态与数据保留策略控制台
+          en-US:
+            displayName: Governance Rules & Admin Config
+            description: Restricted administration page for reconciliation rules, model bindings, and retention policies
+        access:
+          allowedGroups: [sys_admin, approvers]
+        widgets:
+          - id: reconRuleTable
+            kind: object_table
+            title: 财务核对容差规则表
+            i18n: { zh-CN: { displayName: 财务核对容差规则表 }, en-US: { displayName: Reconciliation Rules } }
+            colSpan: 6
+            inputVariable: ruleSet
+            columns: [ruleId, ruleName, versionNumber, status, tolerance, effectiveScope]
+          - id: modelBindingTable
+            kind: object_table
+            title: 模型环境与密级绑定清单
+            i18n: { zh-CN: { displayName: 模型环境与密级绑定清单 }, en-US: { displayName: Model Environment Bindings } }
+            colSpan: 6
+            inputVariable: modelSet
+            columns: [bindingId, displayName, provider, deploymentEnv, maxAllowedLevel, status]
+          - id: retentionPolicyTable
+            kind: object_table
+            title: 数据保留与清理策略
+            i18n: { zh-CN: { displayName: 数据保留与清理策略 }, en-US: { displayName: Data Retention Policies } }
+            colSpan: 7
+            inputVariable: retentionSet
+            columns: [policyId, objectCategory, retentionDays, cleanupAction, enabled]
+          - id: toggleGovernancePanel
+            kind: action_panel
+            title: 启停应用或切换模型绑定状态
+            i18n: { zh-CN: { displayName: 启停应用或切换模型绑定状态 }, en-US: { displayName: Toggle App or Model Binding } }
+            colSpan: 5
+            actionType: toggleAppOrModel
+
+  - apiName: enterpriseGovernanceConsole
+    displayName: 企业智能体治理专属控制台
+    description: 受应用级权限策略保护的管理员专属控制台，普通业务用户无法查看且直访将被 OMS 服务端拦截
+    i18n:
+      zh-CN:
+        displayName: 企业智能体治理专属控制台
+        description: 受应用级权限策略保护的管理员专属控制台，普通业务用户无法查看且直访将被 OMS 服务端拦截
+      en-US:
+        displayName: Enterprise Governance Admin Console
+        description: Access-controlled administration app strictly enforced by OMS server-side policy
+    icon: shield
+    access:
+      allowedGroups: [sys_admin, approvers]
+    variables:
+      - name: govModels
+        kind: objectSet
+        objectType: ModelBinding
+      - name: govPolicies
+        kind: objectSet
+        objectType: RetentionPolicy
     widgets:
-      - id: taskFilters
-        kind: filter_bar
-        title: 任务筛选
-        i18n: { zh-CN: { displayName: 任务筛选 }, en-US: { displayName: Task Filters } }
-        colSpan: 12
-        inputVariable: taskSet
-        outputVariable: taskSet
-        filterFields: [taskType, status, department]
-      - id: taskCount
-        kind: metric_card
-        title: 任务数
-        i18n: { zh-CN: { displayName: 任务数 }, en-US: { displayName: Tasks } }
+      - id: govModelChart
+        kind: chart
+        title: 模型绑定状态分布
+        i18n: { zh-CN: { displayName: 模型绑定状态分布 }, en-US: { displayName: Model Bindings by Status } }
         colSpan: 6
-        inputVariable: taskSet
-        metric: { op: count, tone: blue }
-      - id: itemsToReview
-        kind: metric_card
-        title: 核对明细数
-        i18n: { zh-CN: { displayName: 核对明细数 }, en-US: { displayName: Reconciliation Items } }
+        inputVariable: govModels
+        chart:
+          chartType: donut
+          groupBy: status
+          metricOp: count
+          tone: blue
+      - id: govRetentionTable
+        kind: object_table
+        title: 保留策略清单
+        i18n: { zh-CN: { displayName: 保留策略清单 }, en-US: { displayName: Retention Policies } }
         colSpan: 6
-        inputVariable: itemSet
-        metric: { op: count, tone: amber }
-      - id: taskTable
-        kind: object_table
-        title: 任务清单（点击行联动右侧详情）
-        i18n: { zh-CN: { displayName: 任务清单（点击行联动右侧详情） }, en-US: { displayName: Tasks (Click row to inspect) } }
-        colSpan: 7
-        inputVariable: taskSet
-        outputVariable: selectedTask
-        columns: [title, appName, taskType, status, department, processedCount, totalCount]
-      - id: taskDetail
-        kind: object_view
-        title: 选中任务 360° 详情
-        i18n: { zh-CN: { displayName: 选中任务 360° 详情 }, en-US: { displayName: Selected Task 360° } }
-        colSpan: 5
-        inputVariable: selectedTask
-        config:
-          objectView: workbenchTask360
-      - id: itemFilters
-        kind: filter_bar
-        title: 核对明细筛选
-        i18n: { zh-CN: { displayName: 核对明细筛选 }, en-US: { displayName: Item Filters } }
-        colSpan: 12
-        inputVariable: itemSet
-        outputVariable: itemSet
-        filterFields: [workshop, conclusion, reviewStatus]
-      - id: itemTable
-        kind: object_table
-        title: 核对明细
-        i18n: { zh-CN: { displayName: 核对明细 }, en-US: { displayName: Reconciliation Items } }
-        colSpan: 7
-        inputVariable: itemSet
-        outputVariable: selectedItem
-        columns: [workshop, batchNo, inboundQty, consumptionQty, diffQty, conclusion, reviewStatus]
-      - id: reviewPanel
-        kind: action_panel
-        title: 审核选中明细
-        i18n: { zh-CN: { displayName: 审核选中明细 }, en-US: { displayName: Review Selected Item } }
-        colSpan: 5
-        actionType: reviewReconciliationItem
-        paramBindings:
-          item: selectedItem
-      - id: deliveryPanel
-        kind: action_panel
-        title: 生成交付版本（自动绑定选中任务）
-        i18n: { zh-CN: { displayName: 生成交付版本（自动绑定选中任务） }, en-US: { displayName: Create Delivery (Auto-bound) } }
-        colSpan: 12
-        actionType: finalizeTaskDelivery
-        paramBindings:
-          task: selectedTask
+        inputVariable: govPolicies
+        columns: [policyId, objectCategory, retentionDays, cleanupAction, enabled]

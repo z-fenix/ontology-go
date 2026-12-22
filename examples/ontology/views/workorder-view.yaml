@@ -1,0 +1,46 @@
+objectViews:
+  - apiName: workOrder360
+    displayName: 维修工单 360° 视图
+    description: 汇总工单状态、优先级、故障详述、关联飞机与指派技师，并支持一键指派、状态变更与改期动作
+    i18n:
+      zh-CN:
+        displayName: 维修工单 360° 视图
+        description: 汇总工单状态、优先级、故障详述、关联飞机与指派技师，并支持一键指派、状态变更与改期动作
+      en-US:
+        displayName: Work Order 360° View
+        description: Unified work order inspector with status KPIs, fault description, linked aircraft & technician, and actions
+    objectType: WorkOrder
+    isDefault: true
+    headerKpis:
+      - label: 工单状态
+        i18n: { zh-CN: { displayName: 工单状态 }, en-US: { displayName: Status } }
+        property: status
+        format: badge
+      - label: 优先级
+        i18n: { zh-CN: { displayName: 优先级 }, en-US: { displayName: Priority } }
+        property: priority
+        format: number
+      - label: 关联机号
+        i18n: { zh-CN: { displayName: 关联机号 }, en-US: { displayName: Tail Number } }
+        property: tailNumber
+        format: text
+      - label: 截止时间
+        i18n: { zh-CN: { displayName: 截止时间 }, en-US: { displayName: Due At } }
+        property: dueAt
+        format: datetime
+    propertyGroups:
+      - title: 工单详情与派工信息
+        i18n: { zh-CN: { displayName: 工单详情与派工信息 }, en-US: { displayName: Work Order Details } }
+        columns: 2
+        properties: [workOrderId, summary, description, tailNumber, technicianId, priority, dueAt, estimatedCost]
+    linkedTables:
+      - title: 关联飞机
+        i18n: { zh-CN: { displayName: 关联飞机 }, en-US: { displayName: Linked Aircraft } }
+        link: aircraft
+        columns: [tailNumber, model, status, flightHours, baseAirport]
+      - title: 指派技师
+        i18n: { zh-CN: { displayName: 指派技师 }, en-US: { displayName: Assigned Technician } }
+        link: technician
+        columns: [technicianId, name, email, baseAirport]
+    actions: [assignWorkOrder, updateWorkOrderStatus, rescheduleWorkOrder]
+    includeActionLogs: true
