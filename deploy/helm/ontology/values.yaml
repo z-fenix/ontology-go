@@ -275,6 +275,8 @@ components:
     secretKeys:
       - ONTO_DB_DSN
       - ONTO_IAM_SERVICE_TOKEN
+      - ONTO_FUNCTION_ROUTING_TOKEN
+      - ONTO_FUNCTION_RUNTIME_TOKEN
       - ONTO_PIPELINE_RUNNER_TOKEN
       - ONTO_S3_ACCESS_KEY
       - ONTO_S3_SECRET_KEY
@@ -306,6 +308,7 @@ components:
       - ONTO_DB_DSN
       - ONTO_IAM_SERVICE_TOKEN
       - ONTO_OMS_TOKEN
+      - ONTO_FUNCTION_ROUTING_TOKEN
       - ONTO_FUNCTION_RUNTIME_TOKEN
       - ONTO_FGA_STORE_ID
       - ONTO_FGA_MODEL_ID
@@ -371,6 +374,7 @@ components:
       - ONTO_DB_DSN
       - ONTO_IAM_SERVICE_TOKEN
       - ONTO_OMS_TOKEN
+      - ONTO_FUNCTION_ROUTING_TOKEN
       - ONTO_FUNCTION_RUNTIME_TOKEN
       - ONTO_FGA_STORE_ID
       - ONTO_FGA_MODEL_ID
@@ -556,7 +560,9 @@ components:
     pdb: { enabled: false }
     secretKeys:
       - ONTO_DB_DSN
+      - ONTO_IAM_SERVICE_TOKEN
       - ONTO_OMS_TOKEN
+      - ONTO_FUNCTION_ROUTING_TOKEN
       - ONTO_FUNCTION_RUNTIME_TOKEN
       - ONTO_FGA_STORE_ID
       - ONTO_FGA_MODEL_ID
