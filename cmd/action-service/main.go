@@ -199,7 +199,7 @@ func main() {
 		}
 		h := &action.Handler{
 			Engine: &action.Engine{Ontologies: reg, Objects: store, Authz: az, Clearances: clearances, Committer: committer,
-				Dispatcher: &workflow.Dispatcher{Client: tc},
+				Dispatcher:      &workflow.Dispatcher{Client: tc},
 				SyncWait:        envDuration("ONTO_ACTION_SYNC_WAIT", 10*time.Second),
 				RuntimeResolver: rtReg.Resolve,
 				RuntimeSelector: rtReg.Select,

@@ -138,7 +138,7 @@ func TestIntegrationObjectifiedLinksDualLayerSecurityTrimming(t *testing.T) {
 		{Op: objstore.OpCreate, Ref: objstore.ObjectRef{Type: "WorkOrderPartAllocation", PK: "ALLOC-1"},
 			Changes: map[string]any{"id": "ALLOC-1", "workOrderId": "WO-1", "partId": "P-1", "quantity": int64(4), "unitCost": 12.5}},
 		{Op: objstore.OpCreate, Ref: objstore.ObjectRef{Type: "WorkOrderPartAllocation", PK: "ALLOC-2"},
-			Changes: map[string]any{"id": "ALLOC-2", "workOrderId": "WO-1", "partId": "P-2", "quantity": int64(1), "unitCost": 9500.0},
+			Changes:  map[string]any{"id": "ALLOC-2", "workOrderId": "WO-1", "partId": "P-2", "quantity": int64(1), "unitCost": 9500.0},
 			Markings: []string{"COMPARTMENT:FINANCE"}},
 	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {

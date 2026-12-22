@@ -49,7 +49,7 @@ func TestIntegrationSavedObjectSetsPGAndCrossUserTrimming(t *testing.T) {
 		{Op: objstore.OpCreate, Ref: objstore.ObjectRef{Type: "WorkOrder", PK: "WO-1"},
 			Changes: map[string]any{"summary": "Public Order", "status": "OPEN", "tailNumber": "B-1001", "priority": int64(1)}},
 		{Op: objstore.OpCreate, Ref: objstore.ObjectRef{Type: "WorkOrder", PK: "WO-2"},
-			Changes: map[string]any{"summary": "Restricted Order", "status": "OPEN", "tailNumber": "B-1002", "priority": int64(2)},
+			Changes:  map[string]any{"summary": "Restricted Order", "status": "OPEN", "tailNumber": "B-1002", "priority": int64(2)},
 			Markings: []string{"SECRET"}},
 		{Op: objstore.OpCreate, Ref: objstore.ObjectRef{Type: "WorkOrder", PK: "WO-3"},
 			Changes: map[string]any{"summary": "Closed Order", "status": "DONE", "tailNumber": "B-1003", "priority": int64(3)}},

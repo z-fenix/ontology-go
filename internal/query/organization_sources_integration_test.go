@@ -67,8 +67,9 @@ func newOrganizationSources(t *testing.T) *organizationSources {
 	t.Helper()
 	admin := testPool(t)
 	clean := func() {
-		for _, table := range []string{"oms.tenant_secret", "oms.secret_audit", "oms.egress_policy"} {
-			if _, err := admin.Exec(context.Background(), `DELETE FROM `+table); err != nil {
+		// The audit ledger refuses DELETE.
+		for _, stmt := range []string{`DELETE FROM oms.tenant_secret`, `TRUNCATE oms.secret_audit`, `DELETE FROM oms.egress_policy`} {
+			if _, err := admin.Exec(context.Background(), stmt); err != nil {
 				t.Fatal(err)
 			}
 		}

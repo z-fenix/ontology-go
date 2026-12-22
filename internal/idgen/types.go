@@ -90,16 +90,16 @@ type LocalizedText struct {
 
 // Rule is a persistent or spec-declared business code / serial number rule.
 type Rule struct {
-	Ontology    string                   `json:"ontology,omitempty"`
-	APIName     string                   `yaml:"apiName" json:"apiName"`
-	DisplayName string                   `yaml:"displayName,omitempty" json:"displayName,omitempty"`
-	Description string                   `yaml:"description,omitempty" json:"description,omitempty"`
-	I18n        map[string]LocalizedText `yaml:"i18n,omitempty" json:"i18n,omitempty"`
-	ResetPolicy ResetPolicy              `yaml:"resetPolicy,omitempty" json:"resetPolicy"`
-	Timezone    string                   `yaml:"timezone,omitempty" json:"timezone,omitempty"`
-	ScopeFields []string                 `yaml:"scopeFields,omitempty" json:"scopeFields,omitempty"`
-	Segments    []Segment                `yaml:"segments" json:"segments"`
-	Enabled     bool                     `yaml:"enabled" json:"enabled"`
+	Ontology        string                   `json:"ontology,omitempty"`
+	APIName         string                   `yaml:"apiName" json:"apiName"`
+	DisplayName     string                   `yaml:"displayName,omitempty" json:"displayName,omitempty"`
+	Description     string                   `yaml:"description,omitempty" json:"description,omitempty"`
+	I18n            map[string]LocalizedText `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+	ResetPolicy     ResetPolicy              `yaml:"resetPolicy,omitempty" json:"resetPolicy"`
+	Timezone        string                   `yaml:"timezone,omitempty" json:"timezone,omitempty"`
+	ScopeFields     []string                 `yaml:"scopeFields,omitempty" json:"scopeFields,omitempty"`
+	Segments        []Segment                `yaml:"segments" json:"segments"`
+	Enabled         bool                     `yaml:"enabled" json:"enabled"`
 	Source          string                   `json:"source,omitempty"`
 	Branch          string                   `json:"branch,omitempty"`
 	DeletedInBranch bool                     `json:"deletedInBranch,omitempty"`

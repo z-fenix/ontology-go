@@ -13,6 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/acme/ontology/pipeline-runner/catalog"
@@ -188,6 +192,22 @@ func TestDuckDBRESTConnectorAndPythonTransformNode(t *testing.T) {
 	}
 }
 
+// createBucket creates the bucket of the warehouse unless it exists.
+func createBucket(t *testing.T, cfg catalog.Config) {
+	t.Helper()
+	client := s3.New(s3.Options{
+		Region:       cfg.S3Region,
+		BaseEndpoint: aws.String(cfg.S3Endpoint),
+		UsePathStyle: cfg.S3PathStyle,
+		Credentials:  credentials.NewStaticCredentialsProvider(cfg.S3AccessKey, cfg.S3SecretKey, ""),
+	})
+	_, err := client.CreateBucket(t.Context(), &s3.CreateBucketInput{Bucket: aws.String(cfg.S3Bucket)})
+	var owned *types.BucketAlreadyOwnedByYou
+	if err != nil && !errors.As(err, &owned) {
+		t.Fatalf("create bucket %s: %v", cfg.S3Bucket, err)
+	}
+}
+
 func TestIcebergCatalogBranchesMergeRollbackAndSchemaEvolutionLive(t *testing.T) {
 	if os.Getenv("ONTO_LIVE_ICEBERG_TEST") != "1" {
 		t.Skip("set ONTO_LIVE_ICEBERG_TEST=1 to run live PostgreSQL + RustFS Iceberg catalog integration test")
@@ -203,7 +223,7 @@ func TestIcebergCatalogBranchesMergeRollbackAndSchemaEvolutionLive(t *testing.T)
 		}
 	}()
 
-	mgr, err := catalog.Open(ctx, catalog.Config{
+	cfg := catalog.Config{
 		PGDSN:       pgDSN,
 		PGSchema:    schemaName,
 		S3Endpoint:  envOr("ONTO_S3_ENDPOINT", "http://127.0.0.1:9000"),
@@ -213,7 +233,9 @@ func TestIcebergCatalogBranchesMergeRollbackAndSchemaEvolutionLive(t *testing.T)
 		S3SecretKey: envOr("ONTO_S3_SECRET_KEY", "ontorustfssecret"),
 		S3PathStyle: true,
 		Prefix:      "iceberg-it-" + schemaName,
-	})
+	}
+	createBucket(t, cfg)
+	mgr, err := catalog.Open(ctx, cfg)
 	if err != nil {
 		t.Fatalf("catalog.Open: %v", err)
 	}

@@ -202,11 +202,11 @@ type NodeConfig struct {
 	Rules []QualityRule `json:"rules,omitempty"`
 
 	// OUTPUT
-	TargetKind       string            `json:"targetKind,omitempty"`       // OBJECT_TYPE (default) | ICEBERG_DATASET
+	TargetKind       string            `json:"targetKind,omitempty"` // OBJECT_TYPE (default) | ICEBERG_DATASET
 	TargetObjectType string            `json:"targetObjectType,omitempty"`
 	PKField          string            `json:"pkField,omitempty"`
-	ColumnMapping    map[string]string `json:"columnMapping,omitempty"` // sourceCol -> targetProp
-	WriteMode        string            `json:"writeMode,omitempty"`     // UPSERT | APPEND_ONLY
+	ColumnMapping    map[string]string `json:"columnMapping,omitempty"`    // sourceCol -> targetProp
+	WriteMode        string            `json:"writeMode,omitempty"`        // UPSERT | APPEND_ONLY
 	DatasetWriteMode string            `json:"datasetWriteMode,omitempty"` // APPEND | OVERWRITE
 	SchemaEvolution  string            `json:"schemaEvolution,omitempty"`  // STRICT | ADD_COLUMNS
 	DatasetMarkings  []string          `json:"datasetMarkings,omitempty"`

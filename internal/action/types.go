@@ -157,13 +157,13 @@ type ObjectLoader interface {
 
 // CommitInput is everything the committer writes in one transaction.
 type CommitInput struct {
-	Ontology       *spec.CompiledOntology
-	ActionRID      string
-	ActionType     string
-	Actor          Actor
-	IdempotencyKey string
-	RequestHash    string
-	Parameters     map[string]any
+	Ontology         *spec.CompiledOntology
+	ActionRID        string
+	ActionType       string
+	Actor            Actor
+	IdempotencyKey   string
+	RequestHash      string
+	Parameters       map[string]any
 	Edits            []objstore.Edit
 	Before           map[objstore.ObjectRef]map[string]any
 	BeforeVersions   map[objstore.ObjectRef]int64

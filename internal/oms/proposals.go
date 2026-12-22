@@ -116,22 +116,22 @@ type ProposalCheck struct {
 
 // ProposalDetail is the enriched view returned by GET /proposals/{id}.
 type ProposalDetail struct {
-	Proposal            ChangeProposal    `json:"proposal"`
-	Protection          BranchProtection  `json:"protection"`
-	Checks              []ProposalCheck   `json:"checks"`
-	CanMerge            bool              `json:"canMerge"`
-	BlockingReasons     []string          `json:"blockingReasons"`
+	Proposal            ChangeProposal     `json:"proposal"`
+	Protection          BranchProtection   `json:"protection"`
+	Checks              []ProposalCheck    `json:"checks"`
+	CanMerge            bool               `json:"canMerge"`
+	BlockingReasons     []string           `json:"blockingReasons"`
 	ChangeSet           spec.ChangeSet     `json:"changeset"`
 	GlobalDiff          *GlobalBranchDiff  `json:"globalDiff,omitempty"`
 	Impact              *spec.ImpactReport `json:"impact,omitempty"`
-	Conflicts           []MergeConflict   `json:"conflicts,omitempty"`
-	Diagnostics         spec.Diagnostics  `json:"diagnostics,omitempty"`
-	Reviews             []ProposalReview  `json:"reviews"`
-	Comments            []ProposalComment `json:"comments"`
-	ApprovalsCount      int               `json:"approvalsCount"`
-	RequiredApprovals   int               `json:"requiredApprovals"`
-	StaleApprovalsCount int               `json:"staleApprovalsCount"`
-	HasBreakingChanges  bool              `json:"hasBreakingChanges"`
+	Conflicts           []MergeConflict    `json:"conflicts,omitempty"`
+	Diagnostics         spec.Diagnostics   `json:"diagnostics,omitempty"`
+	Reviews             []ProposalReview   `json:"reviews"`
+	Comments            []ProposalComment  `json:"comments"`
+	ApprovalsCount      int                `json:"approvalsCount"`
+	RequiredApprovals   int                `json:"requiredApprovals"`
+	StaleApprovalsCount int                `json:"staleApprovalsCount"`
+	HasBreakingChanges  bool               `json:"hasBreakingChanges"`
 }
 
 // ProposalFilter restricts ListProposals queries.
@@ -178,10 +178,10 @@ type MergeProposalInput struct {
 
 // ProposalMergeOutcome is returned by POST /proposals/{id}/merge.
 type ProposalMergeOutcome struct {
-	Proposal        ChangeProposal  `json:"proposal"`
-	Publish         *PublishResult  `json:"publish"`
-	CheckpointID    string          `json:"checkpointId,omitempty"`
-	PartialWarnings []string        `json:"partialWarnings,omitempty"`
+	Proposal        ChangeProposal `json:"proposal"`
+	Publish         *PublishResult `json:"publish"`
+	CheckpointID    string         `json:"checkpointId,omitempty"`
+	PartialWarnings []string       `json:"partialWarnings,omitempty"`
 }
 
 func isProposalActive(status string) bool {

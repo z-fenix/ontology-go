@@ -218,9 +218,6 @@ jobs:
             except Exception as e:
               if hasattr(e, 'code'): break
               time.sleep(1)"
-          # Create bucket via AWS SigV4 using pipeline-runner's own S3 client or curl/mc
-          docker run --rm --network=host --entrypoint /bin/sh minio/mc:latest -c \
-            "mc alias set local http://127.0.0.1:9000 onto ontorustfssecret && mc mb --ignore-existing local/ontology-attachments"
           cd pipeline-runner
           ONTO_LIVE_ICEBERG_TEST=1 \
           ONTO_DB_DSN="postgres://onto:onto@127.0.0.1:15432/ontology?sslmode=disable" \
@@ -249,6 +246,7 @@ jobs:
           docker run --rm -v "${{ github.workspace }}/deploy/observability:/etc/prometheus" --entrypoint promtool prom/prometheus:v3.2.1 check rules /etc/prometheus/alerts.yaml
           docker run --rm -v "${{ github.workspace }}/deploy/observability:/etc/prometheus" --entrypoint promtool prom/prometheus:v3.2.1 check config --syntax-only /etc/prometheus/prometheus.yaml
           TMPDIR_PROM="$(mktemp -d)"
+          chmod 755 "$TMPDIR_PROM" # promtool runs as nobody
           helm template ontology deploy/helm/ontology --namespace prod --set secrets.existingSecret=ontology-secrets --set metrics.prometheusRule.enabled=true -s templates/prometheusrule.yaml \
             | awk '/^spec:/{p=1; next} p{sub(/^  /, ""); print}' > "$TMPDIR_PROM/helm-alerts.yaml"
           docker run --rm -v "$TMPDIR_PROM:/rules" --entrypoint promtool prom/prometheus:v3.2.1 check rules /rules/helm-alerts.yaml

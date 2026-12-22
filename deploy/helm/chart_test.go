@@ -24,9 +24,13 @@ var credentialsReadBy = map[string][]string{
 	"auth.RequesterTokensFromEnv":     {"ONTO_IAM_SERVICE_TOKEN"},
 	"authz.NewOpenFGA":                {"ONTO_FGA_STORES", "ONTO_FGA_TOKEN"},
 	"authz.VisibleSetsFromEnv":        nil,
+	"fnhost.DockerConfigFromEnv":      nil,
+	"fnhost.TokenCipherFromEnv":       {"ONTO_SECRETS_MASTER_KEY", "ONTO_SECRETS_MASTER_KEY_PREVIOUS"},
 	"media.NewEmbedderRouterFromEnv":  {"ONTO_EMBEDDER_API_KEY", "ONTO_EMBEDDING_API_KEY"},
 	"media.NewVisionExtractorFromEnv": {"ONTO_ANTHROPIC_API_KEY", "ONTO_OPENAI_API_KEY", "ONTO_VISION_API_KEY"},
-	"runtimeclient.OptionsFromEnv":    {"ONTO_FUNCTION_RUNTIME_TOKEN"},
+	"pipeline.NewConnectorResolver":   {"ONTO_S3_ACCESS_KEY", "ONTO_S3_SECRET_KEY"},
+	"pipeline.NewRunnerClientFromEnv": {"ONTO_PIPELINE_RUNNER_TOKEN"},
+	"runtimeclient.OptionsFromEnv":    {"ONTO_FUNCTION_ROUTING_TOKEN", "ONTO_FUNCTION_RUNTIME_TOKEN", "ONTO_IAM_SERVICE_TOKEN"},
 	"secrets.EgressStoreFromEnv":      nil,
 	"secrets.ProviderFromEnv":         append([]string{"ONTO_SECRETS_MASTER_KEY", "ONTO_SECRETS_MASTER_KEY_PREVIOUS"}, vaultKeys...),
 	"secrets.StoreFromEnv":            {"ONTO_SECRETS_MASTER_KEY", "ONTO_SECRETS_MASTER_KEY_PREVIOUS"},
@@ -34,8 +38,10 @@ var credentialsReadBy = map[string][]string{
 }
 
 var (
-	constructorCall = regexp.MustCompile(`\b(\w+\.(?:\w*FromEnv\w*|NewOpenFGA))\(`)
+	constructorCall = regexp.MustCompile(`\b(\w+\.(?:\w*FromEnv\w*|NewOpenFGA|NewConnectorResolver))\(`)
 	credentialName  = regexp.MustCompile(`"(VAULT_\w+|(?:ONTO|ANTHROPIC|OPENAI)_\w*(?:KEY(?:_PREVIOUS)?|TOKENS?|SECRET|PASSWORD|DSN|USERNAME|STORE_ID|STORES|MODEL_ID|BOOTSTRAP_ADMIN))"`)
+	// What a service puts into the environment of a container that it starts, instead of reading it.
+	givenToContainer = regexp.MustCompile(`\benv\["\w+"\] = `)
 	// Switches that only look like credentials, and what the command-line tools read.
 	notCredentials = []string{"ONTO_IAM_DEV_AUTO_KEY", "ONTO_MCP_FORWARD_TOKENS", "ONTO_API_TOKEN"}
 )
@@ -63,6 +69,7 @@ func source(t *testing.T, dir string) string {
 
 func credentialsNamedIn(code string) []string {
 	var names []string
+	code = givenToContainer.ReplaceAllString(code, "")
 	for _, m := range credentialName.FindAllStringSubmatch(code, -1) {
 		if !slices.Contains(notCredentials, m[1]) {
 			names = append(names, m[1])
@@ -90,6 +97,9 @@ func TestComponentsGetOnlyTheCredentialsTheyRead(t *testing.T) {
 		Recovery struct {
 			SecretKeys []string `yaml:"secretKeys"`
 		} `yaml:"recovery"`
+		PipelineRunner struct {
+			SecretKeys []string `yaml:"secretKeys"`
+		} `yaml:"pipelineRunner"`
 	}
 	if err := yaml.Unmarshal(raw, &values); err != nil {
 		t.Fatal(err)
@@ -105,8 +115,13 @@ func TestComponentsGetOnlyTheCredentialsTheyRead(t *testing.T) {
 			t.Errorf("%s: only iam may have ONTO_IAM_MASTER_KEY_PREVIOUS", name)
 		}
 	}
+	listed["pipeline-runner"] = values.PipelineRunner.SecretKeys
 	for service, keys := range listed {
-		code := source(t, "cmd/"+service)
+		dir := "cmd/" + service
+		if service == "pipeline-runner" { // a Go module of its own
+			dir = "pipeline-runner/" + dir
+		}
+		code := source(t, dir)
 		reads := credentialsNamedIn(code)
 		for _, call := range constructorCall.FindAllStringSubmatch(code, -1) {
 			names, known := credentialsReadBy[call[1]]
@@ -206,7 +221,7 @@ func TestDependenciesAreTheOnesOfTheDevelopmentStack(t *testing.T) {
 // A setting that the chart gives to the services under a name that none of them reads has no effect.
 func TestTemplatesSetOnlyWhatIsRead(t *testing.T) {
 	var code strings.Builder
-	for _, dir := range []string{"cmd", "internal", "runtimes"} {
+	for _, dir := range []string{"cmd", "internal", "pipeline-runner", "runtimes"} {
 		err := filepath.WalkDir(filepath.Join("..", "..", dir), func(path string, d os.DirEntry, err error) error {
 			if err != nil || d.IsDir() || strings.HasSuffix(path, "_test.go") || d.Name() == "known.go" || !slices.Contains([]string{".go", ".py", ".ts"}, filepath.Ext(path)) {
 				return err

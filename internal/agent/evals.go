@@ -276,10 +276,10 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 			ProviderMode: mode,
 		}
 		var (
-			caseOut       any
-			caseTrace     []LogicToolTrace
-			caseInput     any = tc.Parameters
-			injBlocked    bool
+			caseOut    any
+			caseTrace  []LogicToolTrace
+			caseInput  any = tc.Parameters
+			injBlocked bool
 		)
 		if targetKind == "AGENT_TYPE" {
 			caseInput = map[string]any{"prompt": tc.Prompt, "parameters": tc.Parameters}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -254,11 +255,11 @@ func TestToolsListIsGeneratedAndDeterministic(t *testing.T) {
 	for _, x := range tools {
 		names = append(names, x.(map[string]any)["name"].(string))
 	}
-	want := "ontology_describe,objects_get,objects_links,objects_search,objects_aggregate,objects_context,object_sets_create,object_sets_search,object_sets_aggregate,interfaces_search,interfaces_aggregate,function_triageWorkOrderLogic,scenario_create,scenario_list,scenario_apply_action,scenario_diff,scenario_propose,scenario_upgrade,scenario_discard,action_validate,action_assignWorkOrder"
+	want := "ontology_describe,objects_get,objects_links,objects_search,objects_aggregate,objects_context,object_sets_create,object_sets_search,object_sets_aggregate,interfaces_search,interfaces_aggregate,function_triageWorkOrderLogic,scenario_create,scenario_list,scenario_apply_action,scenario_diff,scenario_propose,scenario_upgrade,scenario_discard,action_validate,action_assignWorkOrder,action_rescheduleWorkOrder"
 	if strings.Join(names, ",") != want {
 		t.Fatalf("tools = %v (groundAircraft is not exposed to agents)", names)
 	}
-	assign := tools[len(tools)-1].(map[string]any)
+	assign := tools[slices.Index(names, "action_assignWorkOrder")].(map[string]any)
 	schema := assign["inputSchema"].(map[string]any)
 	req := schema["required"].([]any)
 	if len(req) != 2 || schema["additionalProperties"] != false {

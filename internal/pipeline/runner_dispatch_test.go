@@ -17,9 +17,9 @@ func TestValidateAndSortDAGSupportsSQLPythonConnectorAndIceberg(t *testing.T) {
 	ont := &spec.CompiledOntology{
 		APIName: "mro",
 		Connectors: map[string]spec.Connector{
-			"erp_pg":   {Kind: "postgres", DSNRef: "vault://erp_pg"},
-			"raw_s3":   {Kind: "s3_parquet", Bucket: "landing"},
-			"cdc_bus":  {Kind: "kafka", Topic: "work_orders"},
+			"erp_pg":  {Kind: "postgres", DSNRef: "vault://erp_pg"},
+			"raw_s3":  {Kind: "s3_parquet", Bucket: "landing"},
+			"cdc_bus": {Kind: "kafka", Topic: "work_orders"},
 		},
 		ObjectTypes: map[string]*spec.ObjectType{
 			"WorkOrder": {APIName: "WorkOrder", PrimaryKey: "id", TableName: "obj.mro_work_order"},

@@ -34,15 +34,15 @@ type DiscoveredFunction struct {
 
 // FunctionRuntimeRecord is a row in oms.function_runtime.
 type FunctionRuntimeRecord struct {
-	Ontology            string               `json:"ontology"`
-	Branch              string               `json:"branch,omitempty"`
-	RuntimeName         string               `json:"runtimeName"`
-	BaseURL             string               `json:"baseUrl"`
-	AuthTokenRef        string               `json:"authTokenRef,omitempty"`
-	TimeoutMs           int                  `json:"timeoutMs"`
-	MaxConcurrency      int                  `json:"maxConcurrency"`
-	Status              string               `json:"status"` // ACTIVE | DISABLED
-	DiscoveredFunctions []DiscoveredFunction `json:"discoveredFunctions"`
+	Ontology             string               `json:"ontology"`
+	Branch               string               `json:"branch,omitempty"`
+	RuntimeName          string               `json:"runtimeName"`
+	BaseURL              string               `json:"baseUrl"`
+	AuthTokenRef         string               `json:"authTokenRef,omitempty"`
+	TimeoutMs            int                  `json:"timeoutMs"`
+	MaxConcurrency       int                  `json:"maxConcurrency"`
+	Status               string               `json:"status"` // ACTIVE | DISABLED
+	DiscoveredFunctions  []DiscoveredFunction `json:"discoveredFunctions"`
 	HealthStatus         string               `json:"healthStatus"`
 	LastCheckedAt        *time.Time           `json:"lastCheckedAt,omitempty"`
 	DeletedInBranch      bool                 `json:"deletedInBranch,omitempty"`

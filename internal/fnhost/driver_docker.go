@@ -489,13 +489,13 @@ func (d *DockerDriver) InspectHealth(ctx context.Context, containerIDs []string)
 
 func buildContainerEnv(spec DeploySpec, port int) []string {
 	env := map[string]string{
-		"PORT":                strconv.Itoa(port),
-		"ONTO_SERVER_ADDR":    fmt.Sprintf(":%d", port),
-		"ONTO_FUNCTION_ADDR":  fmt.Sprintf(":%d", port),
-		"ONTO_RUNTIME_ADDR":   fmt.Sprintf(":%d", port),
-		"ONTO_ONTOLOGY":       spec.Ontology,
-		"ONTO_RUNTIME_NAME":   spec.RuntimeName,
-		"ONTO_RUNTIME_VER":    spec.Version,
+		"PORT":               strconv.Itoa(port),
+		"ONTO_SERVER_ADDR":   fmt.Sprintf(":%d", port),
+		"ONTO_FUNCTION_ADDR": fmt.Sprintf(":%d", port),
+		"ONTO_RUNTIME_ADDR":  fmt.Sprintf(":%d", port),
+		"ONTO_ONTOLOGY":      spec.Ontology,
+		"ONTO_RUNTIME_NAME":  spec.RuntimeName,
+		"ONTO_RUNTIME_VER":   spec.Version,
 	}
 	if spec.BearerToken != "" {
 		env["ONTO_FUNCTION_RUNTIME_TOKEN"] = spec.BearerToken
