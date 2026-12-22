@@ -12,6 +12,7 @@ import {
   type NodeProps,
 } from "@xyflow/react";
 import {
+  Ban,
   CheckCircle2,
   GitBranch,
   Play,
@@ -26,7 +27,9 @@ import {
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
+  cancelAgentWorkflowRun,
   deleteAgentWorkflow,
   listAgentWorkflowRuns,
   listAgentWorkflows,
@@ -54,6 +57,7 @@ import {
   type BadgeTone,
 } from "../design-system";
 import { getCurrentLocale } from "../i18n";
+import { resolveEnumLabel, resolveLabel, translateApiError } from "../i18n/ontology";
 import type {
   AgentWorkflowDef,
   AgentWorkflowEdge,
@@ -271,7 +275,9 @@ function buildApprovalWorkflowTemplate(ontology: CompiledOntology, isEn: boolean
 }
 
 export function AgentWorkflowBuilder({ ontology, session }: AgentWorkflowBuilderProps) {
-  const isEn = getCurrentLocale() === "en-US";
+  const { t } = useTranslation();
+  const locale = getCurrentLocale();
+  const isEn = locale === "en-US";
   const { toast } = useToast();
 
   const [defs, setDefs] = useState<AgentWorkflowDef[]>([]);
@@ -286,6 +292,10 @@ export function AgentWorkflowBuilder({ ontology, session }: AgentWorkflowBuilder
   const [busy, setBusy] = useState<string>("");
 
   const actionTypes = useMemo(() => Object.values(ontology.actionTypes || {}).sort((a, b) => a.apiName.localeCompare(b.apiName)), [ontology.actionTypes]);
+  const agentTypes = useMemo(
+    () => Object.values(ontology.agentTypes || {}).sort((a, b) => a.apiName.localeCompare(b.apiName)),
+    [ontology.agentTypes],
+  );
   const logicFns = useMemo(
     () => Object.values(ontology.functionTypes || {}).filter((f) => f.kind === "llm" || Boolean(f.llm)),
     [ontology.functionTypes],
@@ -522,18 +532,33 @@ export function AgentWorkflowBuilder({ ontology, session }: AgentWorkflowBuilder
     }
   };
 
-  const handleRetryStep = async (nodeId: string) => {
-    if (!activeRun) return;
+  const handleRetryStep = async (nodeId: string, runIdOverride?: string) => {
+    const targetRunId = runIdOverride || activeRun?.id;
+    if (!targetRunId) return;
     setBusy("retry");
     try {
-      const updated = await retryAgentWorkflowStep(session, activeRun.id, { nodeId });
+      const updated = await retryAgentWorkflowStep(session, targetRunId, { nodeId });
       setActiveRun(updated);
       setRuns((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
       toast(isEn ? `Retried step ${nodeId} -> ${updated.status}` : `单步重试 ${nodeId} 完成 -> ${updated.status}`, {
         tone: updated.status === "SUCCEEDED" ? "success" : "warning",
       });
     } catch (e) {
-      toast(isEn ? "Step retry failed" : "单步重试失败", { tone: "danger", detail: (e as Error).message });
+      toast(isEn ? "Step retry failed" : "单步重试失败", { tone: "danger", detail: translateApiError(e, t) });
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const handleCancelRun = async (runId: string) => {
+    setBusy("cancel");
+    try {
+      const updated = await cancelAgentWorkflowRun(session, runId);
+      setActiveRun((prev) => (prev?.id === updated.id ? updated : prev));
+      setRuns((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      toast(t("agentPlatform.wfCancelSuccess"), { tone: "info" });
+    } catch (e) {
+      toast(t("agentPlatform.wfCancelFailed"), { tone: "danger", detail: translateApiError(e, t) });
     } finally {
       setBusy("");
     }
@@ -548,9 +573,9 @@ export function AgentWorkflowBuilder({ ontology, session }: AgentWorkflowBuilder
         <div className="flex items-center gap-2 flex-wrap">
           <Workflow size={16} style={{ color: "var(--accent)" }} />
           <span className="text-[14px] font-bold">
-            {isEn ? "Visual Agent Workflow DAG Orchestrator" : "可视化多 Agent Workflow DAG 编排器"}
+            {isEn ? "Visual Agent Workflow DAG Orchestrator" : "可视化多智能体工作流编排器"}
           </span>
-          <Badge tone="ai">Checkpoint Resume · Parallel · Step Retry</Badge>
+          <Badge tone="ai">{t("agentPlatform.wfTemporalBadge")}</Badge>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <Button
@@ -724,8 +749,8 @@ export function AgentWorkflowBuilder({ ontology, session }: AgentWorkflowBuilder
               <div>
                 <FieldLabel>{isEn ? "Provider Mode" : "模型执行模式"}</FieldLabel>
                 <Select className="w-full" value={providerMode} onChange={(e) => setProviderMode(e.target.value as "live" | "replay")}>
-                  <option value="replay">replay（{isEn ? "Deterministic Replay" : "显式确定性演练"}）</option>
-                  <option value="live">live（{isEn ? "Live LLM / Strict Guard" : "真实 LLM / 未配置显式报错"}）</option>
+                  <option value="replay">{isEn ? "replay (Deterministic Replay)" : "回放演练（确定性模拟）"}</option>
+                  <option value="live">{isEn ? "live (Live LLM / Strict Guard)" : "真实模型（未配置显式阻断）"}</option>
                 </Select>
               </div>
               <div>
@@ -751,26 +776,47 @@ export function AgentWorkflowBuilder({ ontology, session }: AgentWorkflowBuilder
           <Card className="h-full flex flex-col">
             <CardHeader
               title={
-                <div className="flex items-center gap-2 text-[13px]">
+                <div className="flex items-center gap-2 text-[13px] flex-wrap">
                   <GitBranch size={14} style={{ color: "var(--accent)" }} />
-                  {isEn ? "Workflow DAG Canvas" : "Agent Workflow 编排画布"}
+                  {isEn ? "Workflow DAG Canvas" : "智能体工作流编排画布"}
                   {activeRun && (
-                    <Badge
-                      tone={
-                        activeRun.status === "SUCCEEDED"
-                          ? "green"
-                          : WAITING.has(activeRun.status)
-                            ? "amber"
-                            : activeRun.status === "FAILED"
-                              ? "red"
-                              : "blue"
-                      }
-                      data-testid="wf-active-run-status"
-                    >
-                      {activeRun.status}
-                    </Badge>
+                    <>
+                      <Badge
+                        tone={
+                          activeRun.status === "SUCCEEDED"
+                            ? "green"
+                            : WAITING.has(activeRun.status)
+                              ? "amber"
+                              : activeRun.status === "FAILED"
+                                ? "red"
+                                : "blue"
+                        }
+                        data-testid="wf-active-run-status"
+                      >
+                        {resolveEnumLabel(activeRun.status, undefined, ontology, locale).label}
+                      </Badge>
+                      {activeRun.executionEngine && (
+                        <Badge tone={activeRun.executionEngine === "TEMPORAL" ? "ai" : "neutral"} mono>
+                          {resolveEnumLabel(activeRun.executionEngine, undefined, ontology, locale).label}
+                        </Badge>
+                      )}
+                    </>
                   )}
                 </div>
+              }
+              action={
+                activeRun && (activeRun.status === "RUNNING" || WAITING.has(activeRun.status)) ? (
+                  <Button
+                    size="xs"
+                    variant="danger"
+                    icon={<Ban size={11} />}
+                    loading={busy === "cancel"}
+                    onClick={() => void handleCancelRun(activeRun.id)}
+                    data-testid="wf-cancel-run-btn"
+                  >
+                    {t("agentPlatform.wfCancelRun")}
+                  </Button>
+                ) : undefined
               }
             />
             <div className="h-[430px] w-full" data-testid="wf-dag-canvas">
@@ -824,14 +870,65 @@ export function AgentWorkflowBuilder({ ontology, session }: AgentWorkflowBuilder
                   </div>
 
                   {selectedNode.kind === "AGENT_STEP" && (
-                    <div>
-                      <FieldLabel>{isEn ? "Prompt Template ({{var}})" : "提示词模板（支持 {{变量}} 插值）"}</FieldLabel>
-                      <Textarea
-                        className="w-full font-mono text-[11.5px]"
-                        rows={4}
-                        value={selectedNode.config.promptTemplate || ""}
-                        onChange={(e) => updateNodeConfig(selectedNode.id, { promptTemplate: e.target.value })}
-                      />
+                    <div className="flex flex-col gap-2">
+                      {agentTypes.length > 0 && (
+                        <div>
+                          <FieldLabel>{t("agentPlatform.wfBoundAgentType")}</FieldLabel>
+                          <Select
+                            className="w-full"
+                            value={selectedNode.config.agentType || ""}
+                            onChange={(e) => updateNodeConfig(selectedNode.id, { agentType: e.target.value || undefined })}
+                          >
+                            <option value="">{t("agentPlatform.wfBoundAgentNone")}</option>
+                            {agentTypes.map((ag) => (
+                              <option key={ag.apiName} value={ag.apiName}>
+                                {resolveLabel(ag, locale, ag.apiName)} ({ag.apiName})
+                              </option>
+                            ))}
+                          </Select>
+                        </div>
+                      )}
+                      <div>
+                        <FieldLabel>{isEn ? "Prompt Template ({{var}})" : "提示词模板（支持 {{变量}} 插值）"}</FieldLabel>
+                        <Textarea
+                          className="w-full font-mono text-[11.5px]"
+                          rows={4}
+                          value={selectedNode.config.promptTemplate || ""}
+                          onChange={(e) => updateNodeConfig(selectedNode.id, { promptTemplate: e.target.value })}
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 pt-1 border-t" style={{ borderColor: "var(--border-subtle)" }}>
+                        <div>
+                          <FieldLabel>{t("agentPlatform.wfRetryMaxAttempts")}</FieldLabel>
+                          <Input
+                            type="number"
+                            min={1}
+                            max={10}
+                            className="w-full font-mono-num"
+                            value={selectedNode.config.retryPolicy?.maxAttempts ?? 1}
+                            onChange={(e) =>
+                              updateNodeConfig(selectedNode.id, {
+                                retryPolicy: { ...selectedNode.config.retryPolicy, maxAttempts: Number(e.target.value) || 1 },
+                              })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <FieldLabel>{t("agentPlatform.wfRetryTimeoutSec")}</FieldLabel>
+                          <Input
+                            type="number"
+                            min={5}
+                            max={600}
+                            className="w-full font-mono-num"
+                            value={selectedNode.config.retryPolicy?.timeoutSec ?? 60}
+                            onChange={(e) =>
+                              updateNodeConfig(selectedNode.id, {
+                                retryPolicy: { ...selectedNode.config.retryPolicy, timeoutSec: Number(e.target.value) || 60 },
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
                     </div>
                   )}
 
@@ -871,6 +968,17 @@ export function AgentWorkflowBuilder({ ontology, session }: AgentWorkflowBuilder
                           className="w-full font-mono"
                           value={selectedNode.config.approverRole || ""}
                           onChange={(e) => updateNodeConfig(selectedNode.id, { approverRole: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <FieldLabel>{t("agentPlatform.wfApprovalTimeoutHours")}</FieldLabel>
+                        <Input
+                          type="number"
+                          min={1}
+                          max={720}
+                          className="w-full font-mono-num"
+                          value={selectedNode.config.approvalTimeoutHours ?? 24}
+                          onChange={(e) => updateNodeConfig(selectedNode.id, { approvalTimeoutHours: Number(e.target.value) || 24 })}
                         />
                       </div>
                       <div>
@@ -948,15 +1056,15 @@ export function AgentWorkflowBuilder({ ontology, session }: AgentWorkflowBuilder
           }
         />
         <CardBody className="p-0 overflow-x-auto">
-          <table className="w-full text-[12px] border-collapse">
+          <table className="w-full text-[11.5px] border-collapse table-auto">
             <thead>
               <tr style={{ background: "var(--bg-surface-muted)", color: "var(--text-muted)" }}>
-                <th className="text-left px-3 py-2">{isEn ? "Run ID" : "运行编号"}</th>
-                <th className="text-left px-3 py-2">{isEn ? "Workflow" : "工作流"}</th>
-                <th className="text-left px-3 py-2">{isEn ? "Status" : "状态"}</th>
-                <th className="text-left px-3 py-2">{isEn ? "Checkpoint / Mode" : "断点 / 模式"}</th>
-                <th className="text-left px-3 py-2">{isEn ? "Operator" : "发起 / 审批人"}</th>
-                <th className="text-right px-3 py-2">{isEn ? "Actions" : "操作"}</th>
+                <th className="text-left px-2.5 py-2">{isEn ? "Run ID" : "运行编号"}</th>
+                <th className="text-left px-2.5 py-2">{isEn ? "Workflow" : "工作流"}</th>
+                <th className="text-left px-2.5 py-2">{isEn ? "Status" : "状态"}</th>
+                <th className="text-left px-2.5 py-2">{isEn ? "Checkpoint / Mode" : "断点 / 模式"}</th>
+                <th className="text-left px-2.5 py-2">{isEn ? "Operator" : "发起 / 审批人"}</th>
+                <th className="text-right px-2.5 py-2">{isEn ? "Actions" : "操作"}</th>
               </tr>
             </thead>
             <tbody>
@@ -970,34 +1078,56 @@ export function AgentWorkflowBuilder({ ontology, session }: AgentWorkflowBuilder
                     background: activeRun?.id === r.id ? "var(--accent-soft)" : "transparent",
                   }}
                 >
-                  <td className="px-3 py-2 font-mono">{r.id}</td>
-                  <td className="px-3 py-2 font-medium">{r.workflowName}</td>
-                  <td className="px-3 py-2">
-                    <Badge tone={r.status === "SUCCEEDED" ? "green" : WAITING.has(r.status) ? "amber" : r.status === "FAILED" ? "red" : "neutral"}>
-                      {r.status}
-                    </Badge>
+                  <td className="px-2.5 py-2 font-mono max-w-[130px] truncate" title={r.id}>{r.id}</td>
+                  <td className="px-2.5 py-2 font-medium max-w-[155px] truncate" title={r.workflowName}>{r.workflowName}</td>
+                  <td className="px-2.5 py-2">
+                    <div className="flex items-center gap-1 flex-wrap">
+                      <Badge tone={r.status === "SUCCEEDED" ? "green" : WAITING.has(r.status) ? "amber" : r.status === "FAILED" ? "red" : "neutral"}>
+                        {isEn ? r.status : resolveEnumLabel(r.status, undefined, ontology, locale).label}
+                      </Badge>
+                      {r.executionEngine && (
+                        <Badge tone={r.executionEngine === "TEMPORAL" ? "ai" : "neutral"} mono>
+                          {resolveEnumLabel(r.executionEngine, undefined, ontology, locale).label}
+                        </Badge>
+                      )}
+                    </div>
                   </td>
-                  <td className="px-3 py-2 font-mono text-[11px]">
+                  <td className="px-2.5 py-2 font-mono text-[10.5px] max-w-[135px] truncate" title={r.temporalWorkflowId || r.providerMode}>
                     {r.pendingApprovalNodeId ? `WAIT:${r.pendingApprovalNodeId}` : r.providerMode}
                   </td>
-                  <td className="px-3 py-2 text-[11.5px]">
+                  <td className="px-2.5 py-2 text-[11px] whitespace-nowrap">
                     {r.triggeredBy || "—"}
                     {r.resumedBy ? ` → ${r.resumedBy}` : ""}
                   </td>
-                  <td className="px-3 py-2 text-right">
-                    {r.status === "FAILED" && (
-                      <Button
-                        size="xs"
-                        icon={<RotateCcw size={11} />}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setActiveRun(r);
-                          void handleRetryStep("");
-                        }}
-                      >
-                        {isEn ? "Retry" : "重试失败步"}
-                      </Button>
-                    )}
+                  <td className="px-2.5 py-2 text-right whitespace-nowrap">
+                    <div className="inline-flex items-center gap-1.5">
+                      {(r.status === "RUNNING" || WAITING.has(r.status)) && (
+                        <Button
+                          size="xs"
+                          variant="danger"
+                          icon={<Ban size={11} />}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleCancelRun(r.id);
+                          }}
+                        >
+                          {t("agentPlatform.wfCancelRun")}
+                        </Button>
+                      )}
+                      {r.status === "FAILED" && (
+                        <Button
+                          size="xs"
+                          icon={<RotateCcw size={11} />}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActiveRun(r);
+                            void handleRetryStep("", r.id);
+                          }}
+                        >
+                          {isEn ? "Retry" : "重试失败步"}
+                        </Button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}

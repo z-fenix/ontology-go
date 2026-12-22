@@ -10,6 +10,7 @@ import {
   Layers,
   Link2,
   Search,
+  ShieldCheck,
   Sparkles,
   Workflow,
   Zap,
@@ -62,7 +63,7 @@ import type {
   VersionRecord,
 } from "../types";
 
-type AssetKind = "object" | "codeRule" | "link" | "action" | "function" | "interface" | "automation" | "connector";
+type AssetKind = "object" | "codeRule" | "link" | "action" | "function" | "agent" | "interface" | "automation" | "connector";
 
 interface SelectedAsset {
   kind: AssetKind;
@@ -113,6 +114,10 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
   const linkTypes = useMemo(() => Object.values(ontology.linkTypes ?? {}).filter((l) => !l.virtual), [ontology]);
   const actionTypes = useMemo(() => Object.values(ontology.actionTypes ?? {}), [ontology]);
   const functionTypes = useMemo(() => Object.values(ontology.functionTypes ?? {}), [ontology]);
+  const agentTypes = useMemo(
+    () => Object.values(ontology.agentTypes ?? {}).sort((a, b) => a.apiName.localeCompare(b.apiName)),
+    [ontology],
+  );
   const interfaceTypes = useMemo(() => Object.values(ontology.interfaceTypes ?? {}), [ontology]);
   const automations = useMemo(() => Object.values(ontology.automations ?? {}), [ontology]);
   const connectors = useMemo(() => Object.entries(ontology.connectors ?? {}), [ontology]);
@@ -234,6 +239,7 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
   const filteredLinks = linkTypes.filter((l) => matches(l.apiName, resolveLabel(l, locale)));
   const filteredActions = actionTypes.filter((a) => matches(a.apiName, resolveLabel(a, locale)));
   const filteredFunctions = functionTypes.filter((f) => matches(f.apiName, resolveLabel(f, locale)));
+  const filteredAgentTypes = agentTypes.filter((ag) => matches(ag.apiName, resolveLabel(ag, locale)));
   const filteredInterfaces = interfaceTypes.filter((i) => matches(i.apiName, resolveLabel(i, locale)));
   const filteredAutomations = automations.filter((a) => matches(a.apiName, resolveLabel(a, locale)));
 
@@ -242,6 +248,7 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
   const currentLink = selected.kind === "link" ? ontology.linkTypes[selected.id] : null;
   const currentAction = selected.kind === "action" ? ontology.actionTypes[selected.id] : null;
   const currentFunction = selected.kind === "function" ? ontology.functionTypes?.[selected.id] : null;
+  const currentAgent = selected.kind === "agent" ? ontology.agentTypes?.[selected.id] : null;
   const currentInterface = selected.kind === "interface" ? ontology.interfaceTypes?.[selected.id] : null;
   const currentAutomation = selected.kind === "automation" ? ontology.automations?.[selected.id] : null;
   const currentConnector = selected.kind === "connector" ? ontology.connectors?.[selected.id] : null;
@@ -301,8 +308,10 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
           ? resolveLabel(currentAction, locale, currentAction.apiName)
           : currentFunction
             ? resolveLabel(currentFunction, locale, currentFunction.apiName)
-            : currentInterface
-              ? resolveLabel(currentInterface, locale, currentInterface.apiName)
+            : currentAgent
+              ? resolveLabel(currentAgent, locale, currentAgent.apiName)
+              : currentInterface
+                ? resolveLabel(currentInterface, locale, currentInterface.apiName)
               : currentAutomation
                 ? resolveLabel(currentAutomation, locale, currentAutomation.apiName)
                 : selected.id || resolveOntologyName(ontology.apiName, ontology.displayName, ontology.i18n, locale);
@@ -388,6 +397,18 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                 <span className="font-mono-num">{filteredFunctions.length}</span>
               </div>
               {filteredFunctions.map((f) => renderTreeBtn("function", f.apiName, resolveLabel(f, locale, f.apiName), f.apiName, "ƒ", "var(--ai)"))}
+            </div>
+          )}
+
+          {filteredAgentTypes.length > 0 && (
+            <div>
+              <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold" style={{ color: "var(--text-faint)" }}>
+                <span>{t("agentPlatform.groupAgentTypes")}</span>
+                <span className="font-mono-num">{filteredAgentTypes.length}</span>
+              </div>
+              {filteredAgentTypes.map((ag) =>
+                renderTreeBtn("agent", ag.apiName, resolveLabel(ag, locale, ag.apiName), ag.apiName, "◈", "var(--ai)"),
+              )}
             </div>
           )}
 
@@ -510,7 +531,7 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
               ]}
             />
             <Button icon={<GitCompare size={13} />} onClick={openGitOpsDrawer}>
-              {isEn ? "Diff / Spec JSON" : "版本对比 / Spec"}
+              {isEn ? "Diff / Spec JSON" : "版本对比与规范"}
             </Button>
             {currentOT && onExploreType && (
               <Button variant="primary" onClick={() => onExploreType(currentOT.apiName)}>
@@ -1119,6 +1140,177 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
               </tbody>
             </table>
           </Card>
+        ) : currentAgent ? (
+          <div className="flex flex-col gap-4" data-testid="ontology-agent-type-card">
+            <Card className="overflow-hidden">
+              <CardHeader
+                title={
+                  <>
+                    <Sparkles size={15} style={{ color: "var(--ai)" }} />
+                    {resolveLabel(currentAgent, locale, currentAgent.apiName)}
+                  </>
+                }
+                subtitle={resolveDescription(currentAgent, locale)}
+                action={
+                  <Badge tone="blue">{t("agentPlatform.agentTypePinnedBadge", { version: ontology.version })}</Badge>
+                }
+              />
+              <CardBody className="flex flex-col gap-4">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge tone="ai" mono>{currentAgent.apiName}</Badge>
+                  {currentAgent.permissionMode && (
+                    <Badge tone={currentAgent.permissionMode === "plan" ? "green" : currentAgent.permissionMode === "auto_safe" ? "amber" : "blue"}>
+                      {t(`agent.mode_${currentAgent.permissionMode}`, { defaultValue: currentAgent.permissionMode })}
+                    </Badge>
+                  )}
+                  {currentAgent.model?.name && <Badge tone="neutral" mono>{currentAgent.model.name}</Badge>}
+                </div>
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <span className="text-[12px] font-semibold">{t("agentPlatform.agentTypePromptSection")}</span>
+                    {currentAgent.promptVersionRef && (
+                      <Badge tone="neutral" mono>
+                        {t("agentPlatform.agentTypePromptRef")}: {currentAgent.promptVersionRef}
+                      </Badge>
+                    )}
+                  </div>
+                  {currentAgent.systemPrompt && (
+                    <pre
+                      className="m-0 rounded-lg border p-3 text-[12px] whitespace-pre-wrap leading-relaxed"
+                      style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
+                    >
+                      {currentAgent.systemPrompt}
+                    </pre>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="rounded-lg border p-3 space-y-2.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
+                    <div className="text-[12px] font-semibold">{t("agentPlatform.agentTypeCapabilitiesSection")}</div>
+                    <div className="space-y-1.5 text-[12px]">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span style={{ color: "var(--text-muted)" }}>{t("agentPlatform.agentTypeCapObjects")}:</span>
+                        {(currentAgent.capabilities?.objectTypes ?? []).length > 0 ? (
+                          currentAgent.capabilities!.objectTypes!.map((ot) => (
+                            <button
+                              key={ot}
+                              type="button"
+                              onClick={() => setSelected({ kind: "object", id: ot })}
+                              className="bg-transparent border-0 p-0 cursor-pointer"
+                            >
+                              <Badge tone="blue" mono>{resolveLabel(ontology.objectTypes?.[ot], locale, ot)}</Badge>
+                            </button>
+                          ))
+                        ) : (
+                          <span style={{ color: "var(--text-faint)" }}>{t("agentPlatform.agentTypeCapAll")}</span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span style={{ color: "var(--text-muted)" }}>{t("agentPlatform.agentTypeCapActions")}:</span>
+                        {(currentAgent.capabilities?.actionTypes ?? []).length > 0 ? (
+                          currentAgent.capabilities!.actionTypes!.map((ac) => (
+                            <button
+                              key={ac}
+                              type="button"
+                              onClick={() => setSelected({ kind: "action", id: ac })}
+                              className="bg-transparent border-0 p-0 cursor-pointer"
+                            >
+                              <Badge tone="amber" mono>{resolveLabel(ontology.actionTypes?.[ac], locale, ac)}</Badge>
+                            </button>
+                          ))
+                        ) : (
+                          <span style={{ color: "var(--text-faint)" }}>{t("agentPlatform.agentTypeCapAll")}</span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span style={{ color: "var(--text-muted)" }}>{t("agentPlatform.agentTypeCapFunctions")}:</span>
+                        {(currentAgent.capabilities?.functionTypes ?? []).length > 0 ? (
+                          currentAgent.capabilities!.functionTypes!.map((fn) => (
+                            <button
+                              key={fn}
+                              type="button"
+                              onClick={() => setSelected({ kind: "function", id: fn })}
+                              className="bg-transparent border-0 p-0 cursor-pointer"
+                            >
+                              <Badge tone="ai" mono>{resolveLabel(ontology.functionTypes?.[fn], locale, fn)}</Badge>
+                            </button>
+                          ))
+                        ) : (
+                          <span style={{ color: "var(--text-faint)" }}>{t("agentPlatform.agentTypeCapAll")}</span>
+                        )}
+                      </div>
+                      {(currentAgent.capabilities?.mcpServers ?? []).length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span style={{ color: "var(--text-muted)" }}>{t("agentPlatform.agentTypeCapMcp")}:</span>
+                          {currentAgent.capabilities!.mcpServers!.map((srv) => (
+                            <Badge key={srv} tone="neutral" mono>{srv}</Badge>
+                          ))}
+                        </div>
+                      )}
+                      <div className="flex items-center gap-1.5">
+                        <span style={{ color: "var(--text-muted)" }}>{t("agentPlatform.agentTypeCapReadTools")}:</span>
+                        <Badge tone={currentAgent.capabilities?.allowReadTools !== false ? "green" : "neutral"}>
+                          {currentAgent.capabilities?.allowReadTools !== false
+                            ? t("agentPlatform.guardrailEnabled")
+                            : t("agentPlatform.guardrailDisabled")}
+                        </Badge>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border p-3 space-y-2.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
+                    <div className="flex items-center gap-1.5 text-[12px] font-semibold">
+                      <ShieldCheck size={14} style={{ color: "var(--success)" }} />
+                      <span>{t("agentPlatform.agentTypeGuardrailsSection")}</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-[12px]">
+                      <div className="rounded border px-2.5 py-1.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}>
+                        <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>{t("agentPlatform.guardrailDirect")}</div>
+                        <div className="mt-1">
+                          <Badge tone={(currentAgent.guardrails?.directInjection || "BLOCK") === "BLOCK" ? "red" : "amber"}>
+                            {resolveEnumLabel(currentAgent.guardrails?.directInjection || "BLOCK", undefined, ontology, locale).label}
+                          </Badge>
+                        </div>
+                      </div>
+                      <div className="rounded border px-2.5 py-1.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}>
+                        <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>{t("agentPlatform.guardrailIndirect")}</div>
+                        <div className="mt-1">
+                          <Badge tone={(currentAgent.guardrails?.indirectInjection || "SANITIZE") === "BLOCK" ? "red" : "blue"}>
+                            {resolveEnumLabel(currentAgent.guardrails?.indirectInjection || "SANITIZE", undefined, ontology, locale).label}
+                          </Badge>
+                        </div>
+                      </div>
+                      <div className="rounded border px-2.5 py-1.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}>
+                        <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>{t("agentPlatform.guardrailTaintHitl")}</div>
+                        <div className="mt-1">
+                          <Badge tone={currentAgent.guardrails?.taintDowngradeToApproval !== false ? "green" : "neutral"}>
+                            {currentAgent.guardrails?.taintDowngradeToApproval !== false
+                              ? t("agentPlatform.guardrailEnabled")
+                              : t("agentPlatform.guardrailDisabled")}
+                          </Badge>
+                        </div>
+                      </div>
+                      <div className="rounded border px-2.5 py-1.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}>
+                        <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>{t("agentPlatform.guardrailCanary")}</div>
+                        <div className="mt-1">
+                          <Badge tone={currentAgent.guardrails?.canaryProtection !== false ? "green" : "neutral"}>
+                            {currentAgent.guardrails?.canaryProtection !== false
+                              ? t("agentPlatform.guardrailEnabled")
+                              : t("agentPlatform.guardrailDisabled")}
+                          </Badge>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="pt-2 border-t flex flex-wrap gap-3 text-[11.5px] font-mono-num" style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}>
+                      <span>{t("agentPlatform.agentTypeMaxTurns", { count: currentAgent.budgets?.maxTurns ?? 12 })}</span>
+                      <span>{t("agentPlatform.agentTypeMaxCost", { cost: (currentAgent.budgets?.maxCostCny ?? 5).toFixed(2) })}</span>
+                    </div>
+                  </div>
+                </div>
+              </CardBody>
+            </Card>
+          </div>
         ) : currentInterface ? (
           <Card className="overflow-hidden">
             <CardHeader

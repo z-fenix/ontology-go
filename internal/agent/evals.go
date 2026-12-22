@@ -767,50 +767,64 @@ func (s *PGEvalStore) UpsertSuite(ctx context.Context, st EvalSuite) (*EvalSuite
 	if err != nil {
 		return nil, err
 	}
+	var judgeJSON []byte
+	if st.LLMJudge != nil {
+		judgeJSON, err = json.Marshal(st.LLMJudge)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var out EvalSuite
-	var rawCases []byte
+	var rawCases, rawJudge []byte
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if err := tenant.ApplyTx(ctx, tx); err != nil {
 			return err
 		}
 		return tx.QueryRow(ctx, `
 INSERT INTO agent.eval_suite (
-  id, org_id, ontology, name, description, target_kind, target_name, prompt_version, cases, created_by, updated_at
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now())
+  id, org_id, ontology, name, description, target_kind, target_name, prompt_version, llm_judge, cases, created_by, updated_at
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now())
 ON CONFLICT (org_id, ontology, name) DO UPDATE SET
   description = EXCLUDED.description,
   target_kind = EXCLUDED.target_kind,
   target_name = EXCLUDED.target_name,
   prompt_version = EXCLUDED.prompt_version,
+  llm_judge = EXCLUDED.llm_judge,
   cases = EXCLUDED.cases,
   updated_at = now()
-RETURNING id, org_id, ontology, name, description, target_kind, target_name, prompt_version, cases, created_by, created_at, updated_at`,
-			st.ID, orgID, st.Ontology, st.Name, st.Description, st.TargetKind, st.TargetName, st.PromptVersion, casesJSON, st.CreatedBy,
+RETURNING id, org_id, ontology, name, description, target_kind, target_name, prompt_version, llm_judge, cases, created_by, created_at, updated_at`,
+			st.ID, orgID, st.Ontology, st.Name, st.Description, st.TargetKind, st.TargetName, st.PromptVersion, judgeJSON, casesJSON, st.CreatedBy,
 		).Scan(
 			&out.ID, &out.OrgID, &out.Ontology, &out.Name, &out.Description, &out.TargetKind, &out.TargetName,
-			&out.PromptVersion, &rawCases, &out.CreatedBy, &out.CreatedAt, &out.UpdatedAt,
+			&out.PromptVersion, &rawJudge, &rawCases, &out.CreatedBy, &out.CreatedAt, &out.UpdatedAt,
 		)
 	})
 	if err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal(rawCases, &out.Cases)
+	if len(rawJudge) > 0 {
+		var jc LLMJudgeConfig
+		if json.Unmarshal(rawJudge, &jc) == nil {
+			out.LLMJudge = &jc
+		}
+	}
 	return &out, nil
 }
 
 func (s *PGEvalStore) GetSuite(ctx context.Context, id string) (*EvalSuite, error) {
 	orgID := tenant.OrgFrom(ctx)
 	var out EvalSuite
-	var rawCases []byte
+	var rawCases, rawJudge []byte
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if err := tenant.ApplyTx(ctx, tx); err != nil {
 			return err
 		}
 		return tx.QueryRow(ctx, `
-SELECT id, org_id, ontology, name, description, target_kind, target_name, prompt_version, cases, created_by, created_at, updated_at
+SELECT id, org_id, ontology, name, description, target_kind, target_name, prompt_version, llm_judge, cases, created_by, created_at, updated_at
 FROM agent.eval_suite WHERE org_id = $1 AND id = $2`, orgID, id).
 			Scan(&out.ID, &out.OrgID, &out.Ontology, &out.Name, &out.Description, &out.TargetKind, &out.TargetName,
-				&out.PromptVersion, &rawCases, &out.CreatedBy, &out.CreatedAt, &out.UpdatedAt)
+				&out.PromptVersion, &rawJudge, &rawCases, &out.CreatedBy, &out.CreatedAt, &out.UpdatedAt)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -819,6 +833,12 @@ FROM agent.eval_suite WHERE org_id = $1 AND id = $2`, orgID, id).
 		return nil, err
 	}
 	_ = json.Unmarshal(rawCases, &out.Cases)
+	if len(rawJudge) > 0 {
+		var jc LLMJudgeConfig
+		if json.Unmarshal(rawJudge, &jc) == nil {
+			out.LLMJudge = &jc
+		}
+	}
 	return &out, nil
 }
 
@@ -830,7 +850,7 @@ func (s *PGEvalStore) ListSuites(ctx context.Context, ontology string) ([]EvalSu
 			return err
 		}
 		rows, err := tx.Query(ctx, `
-SELECT id, org_id, ontology, name, description, target_kind, target_name, prompt_version, cases, created_by, created_at, updated_at
+SELECT id, org_id, ontology, name, description, target_kind, target_name, prompt_version, llm_judge, cases, created_by, created_at, updated_at
 FROM agent.eval_suite
 WHERE org_id = $1 AND ($2 = '' OR ontology = $2)
 ORDER BY name`, orgID, ontology)
@@ -840,12 +860,18 @@ ORDER BY name`, orgID, ontology)
 		defer rows.Close()
 		for rows.Next() {
 			var st EvalSuite
-			var rawCases []byte
+			var rawCases, rawJudge []byte
 			if err := rows.Scan(&st.ID, &st.OrgID, &st.Ontology, &st.Name, &st.Description, &st.TargetKind, &st.TargetName,
-				&st.PromptVersion, &rawCases, &st.CreatedBy, &st.CreatedAt, &st.UpdatedAt); err != nil {
+				&st.PromptVersion, &rawJudge, &rawCases, &st.CreatedBy, &st.CreatedAt, &st.UpdatedAt); err != nil {
 				return err
 			}
 			_ = json.Unmarshal(rawCases, &st.Cases)
+			if len(rawJudge) > 0 {
+				var jc LLMJudgeConfig
+				if json.Unmarshal(rawJudge, &jc) == nil {
+					st.LLMJudge = &jc
+				}
+			}
 			out = append(out, st)
 		}
 		return rows.Err()

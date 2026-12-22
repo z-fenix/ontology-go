@@ -403,6 +403,51 @@ export interface Connector {
   region?: string;
 }
 
+export interface AgentModelConfig {
+  provider?: string;
+  name?: string;
+  temperature?: number;
+  maxTokens?: number;
+}
+
+export interface AgentTypeCapabilities {
+  objectTypes?: string[];
+  linkTypes?: string[];
+  actionTypes?: string[];
+  functionTypes?: string[];
+  savedObjectSets?: string[];
+  mcpServers?: string[];
+  allowReadTools?: boolean;
+}
+
+export interface AgentBudgetConfig {
+  maxTurns?: number;
+  maxCostCny?: number;
+}
+
+export interface AgentGuardrailConfig {
+  directInjection?: "OFF" | "AUDIT" | "BLOCK" | string;
+  indirectInjection?: "OFF" | "AUDIT" | "SANITIZE" | "BLOCK" | string;
+  taintDowngradeToApproval?: boolean;
+  canaryProtection?: boolean;
+  maxPromptLeakChars?: number;
+}
+
+export interface AgentType {
+  apiName: string;
+  displayName?: string;
+  description?: string;
+  i18n?: I18nMap;
+  systemPrompt?: string;
+  promptVersionRef?: string;
+  permissionMode?: "plan" | "default" | "auto_safe" | string;
+  model?: AgentModelConfig;
+  capabilities?: AgentTypeCapabilities;
+  budgets?: AgentBudgetConfig;
+  guardrails?: AgentGuardrailConfig;
+  tags?: string[];
+}
+
 export interface CompiledOntology {
   apiName: string;
   displayName?: string;
@@ -426,6 +471,7 @@ export interface CompiledOntology {
   objectViews?: Record<string, ObjectViewSpec>;
   workshopApps?: Record<string, WorkshopAppSpec>;
   writebackSinks?: Record<string, WritebackSinkSpec>;
+  agentTypes?: Record<string, AgentType>;
 }
 
 export interface OntologySummary {
@@ -989,7 +1035,139 @@ export interface EvalCaseResult {
   toolTrace?: LogicToolTrace[];
   failures?: string[];
   rubricDetails?: Array<{ name: string; passed: boolean; weight: number; reason?: string }>;
+  judgeResult?: LLMJudgeOutcome;
+  judgeCostCny?: number;
   temperatureUnused?: boolean;
+}
+
+export interface LLMJudgeCriterion {
+  name: string;
+  description: string;
+  weight?: number;
+}
+
+export interface LLMJudgeReplayFixture {
+  scores: Record<string, number>;
+  rationale?: string;
+}
+
+export interface LLMJudgeConfig {
+  provider?: string;
+  model?: string;
+  minScore?: number;
+  criteria: LLMJudgeCriterion[];
+  replayFixture?: LLMJudgeReplayFixture;
+}
+
+export interface JudgeCriterionScore {
+  name: string;
+  score: number;
+  weight: number;
+  reason?: string;
+}
+
+export interface LLMJudgeOutcome {
+  provider: string;
+  model: string;
+  providerMode: string;
+  score: number;
+  passed: boolean;
+  criteria: JudgeCriterionScore[];
+  rationale?: string;
+  inputTokens: number;
+  outputTokens: number;
+  costCny: number;
+  latencyMs: number;
+}
+
+export interface OnlineEvalPolicy {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  name: string;
+  targetKind: "AIP_LOGIC" | "AGENT_TYPE" | string;
+  targetName: string;
+  enabled: boolean;
+  sampleRate: number;
+  dailyMaxSamples: number;
+  dailyMaxCostCny: number;
+  judgeProvider?: string;
+  judgeModel?: string;
+  providerMode: "live" | "replay" | string;
+  criteria: LLMJudgeCriterion[];
+  minScore: number;
+  alertWindowSize: number;
+  alertMinAvgScore: number;
+  createdBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface OnlineEvalResult {
+  id: string;
+  orgId?: string;
+  policyId: string;
+  ontology: string;
+  targetKind: string;
+  targetName: string;
+  sourceId?: string;
+  actorId?: string;
+  judgeModel?: string;
+  providerMode: string;
+  score: number;
+  passed: boolean;
+  criteriaScores?: JudgeCriterionScore[];
+  rationale?: string;
+  inputExcerpt?: string;
+  outputExcerpt?: string;
+  judgeTokens: number;
+  judgeCostCny: number;
+  latencyMs: number;
+  errorMessage?: string;
+  createdAt: string;
+}
+
+export interface OnlineEvalSummary {
+  totalSamples: number;
+  passedSamples: number;
+  passRate: number;
+  avgScore: number;
+  totalCostCny: number;
+  alertTriggered: boolean;
+}
+
+export interface SecurityEvent {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  sessionId?: string;
+  agentType?: string;
+  actorId?: string;
+  category: string;
+  severity: string;
+  actionTaken: string;
+  detectorRule: string;
+  sourceTool?: string;
+  excerptRedacted?: string;
+  details?: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface InjectionDetection {
+  matched: boolean;
+  rule?: string;
+  severity?: string;
+  excerpt?: string;
+  decoded?: boolean;
+}
+
+export interface PromptInjectionProbeResult {
+  mode: "direct" | "indirect" | string;
+  detection: InjectionDetection;
+  actionTaken: string;
+  tainted?: boolean;
+  wrappedOutput?: string;
+  policy: AgentGuardrailConfig;
 }
 
 export interface EvalSuite {
@@ -1001,6 +1179,7 @@ export interface EvalSuite {
   targetKind: string;
   targetName: string;
   promptVersion?: string;
+  llmJudge?: LLMJudgeConfig;
   cases: Array<{ id: string; description?: string; parameters?: Record<string, unknown> }>;
 }
 
@@ -2367,8 +2546,18 @@ export type AgentWorkflowNodeKind =
   | "HUMAN_APPROVAL"
   | "ACTION_EXEC";
 
+export interface AgentWorkflowRetryPolicy {
+  maxAttempts?: number;
+  initialIntervalSec?: number;
+  backoffCoefficient?: number;
+  timeoutSec?: number;
+}
+
 export interface AgentWorkflowNodeConfig {
   outputKey?: string;
+  retryPolicy?: AgentWorkflowRetryPolicy;
+  delayMs?: number;
+  agentType?: string;
   promptTemplate?: string;
   systemPrompt?: string;
   model?: string;
@@ -2381,6 +2570,7 @@ export interface AgentWorkflowNodeConfig {
   value?: string;
   approvalPrompt?: string;
   approverRole?: string;
+  approvalTimeoutHours?: number;
   actionType?: string;
   actionParams?: Record<string, unknown>;
   validateOnly?: boolean;
@@ -2449,6 +2639,9 @@ export interface AgentWorkflowRun {
   /** The agent that started the run for triggeredBy, if any. */
   startedVia?: string;
   resumedBy?: string;
+  executionEngine?: "TEMPORAL" | "INLINE" | string;
+  temporalWorkflowId?: string;
+  temporalRunId?: string;
   startedAt: string;
   updatedAt: string;
   finishedAt?: string;

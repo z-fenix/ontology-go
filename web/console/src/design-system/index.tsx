@@ -190,10 +190,10 @@ export function CardHeader({
 }) {
   return (
     <div
-      className={`flex items-center justify-between gap-3 px-4 py-3 ${className}`}
+      className={`flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 ${className}`}
       style={{ borderBottom: "1px solid var(--border-subtle)" }}
     >
-      <div className="min-w-0">
+      <div className="min-w-0 flex-1 basis-[220px]">
         <div className="flex items-center gap-2 text-[13.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
           {title}
         </div>
@@ -203,7 +203,7 @@ export function CardHeader({
           </div>
         )}
       </div>
-      {action && <div className="flex items-center gap-2 shrink-0">{action}</div>}
+      {action && <div className="flex flex-wrap items-center gap-1.5 max-w-full">{action}</div>}
     </div>
   );
 }

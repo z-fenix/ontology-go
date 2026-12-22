@@ -7,6 +7,7 @@ import {
   Minimize2,
   Plus,
   Send,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Square,
@@ -35,6 +36,7 @@ import {
   type SessionConfig,
 } from "../api";
 import { AIEngineeringPanel } from "../components/AIEngineeringPanel";
+import { AgentGuardrailsPanel } from "../components/AgentGuardrailsPanel";
 import { AgentMemoryPromptEvalPanel } from "../components/AgentMemoryPromptEvalPanel";
 import { AgentWorkflowBuilder } from "../components/AgentWorkflowBuilder";
 import { MarkdownContent } from "../components/MarkdownContent";
@@ -52,7 +54,7 @@ import {
   useToast,
 } from "../design-system";
 import { getCurrentLocale } from "../i18n";
-import { resolveEnumLabel, resolveOntologyName, translateApiError } from "../i18n/ontology";
+import { resolveEnumLabel, resolveLabel, resolveOntologyName, translateApiError } from "../i18n/ontology";
 import type { CompiledOntology } from "../types";
 
 interface Props {
@@ -77,13 +79,14 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
   const [waiting, setWaiting] = useState<AgentApproval[]>([]);
 
   const [mode, setMode] = useState<"plan" | "default" | "auto_safe">("default");
+  const [selectedAgentType, setSelectedAgentType] = useState<string>("");
   const [modelKey, setModelKey] = useState("");
   const [prompt, setPrompt] = useState("");
   const [streaming, setStreaming] = useState("");
   const [thinking, setThinking] = useState("");
   const [showThinking, setShowThinking] = useState(false);
   const [studioTab, setStudioTab] = useState<
-    "chat" | "workflows" | "logic" | "evals" | "quotas" | "memory" | "prompts" | "autonomous"
+    "chat" | "workflows" | "logic" | "evals" | "security" | "quotas" | "memory" | "prompts" | "autonomous"
   >("chat");
   const [rightTab, setRightTab] = useState<"skills" | "approvals" | "hooks">("skills");
   const [busy, setBusy] = useState(false);
@@ -188,7 +191,12 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
 
   async function startNewSession() {
     const [prov, mod] = modelKey.includes(":") ? modelKey.split(":", 2) : ["", ""];
-    const created = await createAgentSession(session, { permissionMode: mode, provider: prov, model: mod });
+    const created = await createAgentSession(session, {
+      permissionMode: mode,
+      agentType: selectedAgentType || undefined,
+      provider: prov,
+      model: mod,
+    });
     setActive(created);
     setSessions((prev) => [created, ...prev]);
     setMessages([]);
@@ -246,12 +254,13 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
   }
 
   const rootSessions = sessions.filter((s) => !s.parentSessionId);
+  const agentTypes = Object.values(ontology.agentTypes ?? {}).sort((a, b) => a.apiName.localeCompare(b.apiName));
   const llmCount = Object.values(ontology.functionTypes ?? {}).filter((f) => f.kind === "llm" || Boolean(f.llm)).length;
   const isEn = locale === "en-US";
 
   return (
     <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
-      {/* Top Studio Mode Switcher: Conversational Agent | AIP Logic | AIP Evals | Quotas & Usage */}
+      {/* Top Studio Mode Switcher: Conversational Agent | Workflows | AIP Logic | Evals | Guardrails | Prompts | Memory | Autonomous | Quotas */}
       <div
         className="flex flex-wrap items-center justify-between gap-2 px-5 py-2 border-b shrink-0"
         style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
@@ -260,16 +269,19 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
           <SegmentedControl
             value={studioTab}
             onChange={(v) =>
-              setStudioTab(v as "chat" | "workflows" | "logic" | "evals" | "quotas" | "memory" | "prompts" | "autonomous")
+              setStudioTab(
+                v as "chat" | "workflows" | "logic" | "evals" | "security" | "quotas" | "memory" | "prompts" | "autonomous",
+              )
             }
             options={[
               { value: "chat", label: isEn ? "Agent Chat" : "智能体对话" },
               { value: "workflows", label: isEn ? "Workflows" : "工作流编排" },
-              { value: "logic", label: isEn ? `AIP Logic (${llmCount})` : `AIP Logic (${llmCount})` },
+              { value: "logic", label: isEn ? `AIP Logic (${llmCount})` : `AI 函数 (${llmCount})` },
               { value: "evals", label: isEn ? "Evals" : "评测回归" },
-              { value: "prompts", label: isEn ? "Prompt A/B" : "Prompt A/B" },
+              { value: "security", label: t("agentPlatform.tabSecurity") },
+              { value: "prompts", label: isEn ? "Prompt A/B" : "提示词对比" },
               { value: "memory", label: isEn ? "Memory" : "领域记忆" },
-              { value: "autonomous", label: isEn ? "Autonomous" : "自主 Agent" },
+              { value: "autonomous", label: isEn ? "Autonomous" : "自主智能体" },
               { value: "quotas", label: isEn ? "Quotas" : "配额账本" },
             ]}
           />
@@ -281,6 +293,8 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
 
       {studioTab === "workflows" ? (
         <AgentWorkflowBuilder ontology={ontology} session={session} />
+      ) : studioTab === "security" ? (
+        <AgentGuardrailsPanel ontology={ontology} session={session} />
       ) : studioTab === "memory" || studioTab === "prompts" || studioTab === "autonomous" ? (
         <AgentMemoryPromptEvalPanel ontology={ontology} session={session} section={studioTab} />
       ) : studioTab !== "chat" ? (
@@ -295,6 +309,34 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
         <Button variant="primary" icon={<Plus size={14} />} className="w-full" onClick={() => void startNewSession()}>
           {t("agent.newSession")}
         </Button>
+
+        {agentTypes.length > 0 && (
+          <div className="flex flex-col gap-1">
+            <label className="text-[11px] font-semibold px-0.5" style={{ color: "var(--text-faint)" }}>
+              {t("agentPlatform.agentTypeSelectorLabel")}
+            </label>
+            <Select
+              value={selectedAgentType}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSelectedAgentType(next);
+                const ag = ontology.agentTypes?.[next];
+                if (ag?.permissionMode === "plan" || ag?.permissionMode === "default" || ag?.permissionMode === "auto_safe") {
+                  setMode(ag.permissionMode);
+                }
+              }}
+              className="w-full text-[12px]"
+              data-testid="agent-type-selector"
+            >
+              <option value="">{t("agentPlatform.agentTypeGeneralExplorer")}</option>
+              {agentTypes.map((ag) => (
+                <option key={ag.apiName} value={ag.apiName}>
+                  {resolveLabel(ag, locale, ag.apiName)} (v{ontology.version})
+                </option>
+              ))}
+            </Select>
+          </div>
+        )}
 
         <div
           className="rounded-[8px] border px-3 py-2.5"
@@ -339,7 +381,8 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
                   }
                 >
                   <span className="text-[12.5px] font-semibold truncate w-full">{s.title || t("agent.untitledSession")}</span>
-                  <span className="font-mono-num text-[10.5px] opacity-80">
+                  <span className="font-mono-num text-[10.5px] opacity-80 truncate w-full">
+                    {s.agentType ? `${s.agentType} v${s.agentVersion || ontology.version} · ` : ""}
                     {resolveEnumLabel(s.status, undefined, ontology, locale).label} · {s.totalInputTokens + s.totalOutputTokens} tok
                   </span>
                 </button>
@@ -358,6 +401,17 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
           <div className="flex items-center gap-2 flex-wrap min-w-0">
             <strong className="text-[13.5px] truncate">{active?.title || t("agent.workspaceTitle")}</strong>
             <Badge tone="ai">{t("agent.delegatedIdentity", { actor: session.actor })}</Badge>
+            {active?.agentType && (
+              <Badge tone="blue" mono>
+                {active.agentType} · {t("agentPlatform.agentTypePinnedBadge", { version: active.agentVersion || ontology.version })}
+              </Badge>
+            )}
+            {active?.tainted && (
+              <Badge tone="amber">
+                <ShieldAlert size={11} />
+                {t("agentPlatform.taintedSessionBadge")}
+              </Badge>
+            )}
             {active?.activeScenarioId && onActivateScenario && (
               <Button size="xs" variant="warning" icon={<GitBranch size={11} />} onClick={() => onActivateScenario(active.activeScenarioId!)}>
                 {t("agent.viewSandbox", { id: active.activeScenarioId.slice(0, 10) })}

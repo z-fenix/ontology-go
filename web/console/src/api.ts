@@ -666,6 +666,10 @@ export interface AgentSession {
   parentSessionId?: string;
   forkedFromSessionId?: string;
   ontology: string;
+  agentType?: string;
+  agentVersion?: number;
+  tainted?: boolean;
+  taintReason?: string;
   taskId?: string;
   actorId: string;
   permissionMode: "plan" | "default" | "auto_safe";
@@ -753,12 +757,21 @@ export async function listAgentSessions(cfg: SessionConfig): Promise<AgentSessio
 
 export function createAgentSession(
   cfg: SessionConfig,
-  opts: { permissionMode: "plan" | "default" | "auto_safe"; provider?: string; model?: string; title?: string },
+  opts: {
+    permissionMode: "plan" | "default" | "auto_safe";
+    agentType?: string;
+    agentVersion?: number;
+    provider?: string;
+    model?: string;
+    title?: string;
+  },
 ): Promise<AgentSession> {
   return requestJson<AgentSession>(AGENT_URL, `/api/v1/agent/sessions`, cfg, {
     method: "POST",
     body: {
       ontology: cfg.ontology,
+      agentType: opts.agentType || undefined,
+      agentVersion: opts.agentVersion || undefined,
       surface: "web_console",
       toolDomain: "business",
       permissionMode: opts.permissionMode,
@@ -1211,7 +1224,7 @@ export async function listEvalSuites(cfg: SessionConfig): Promise<EvalSuite[]> {
 
 export function runEvalSuiteApi(
   cfg: SessionConfig,
-  opts: { suiteId?: string; suiteName?: string; providerMode: "live" | "replay"; model?: string },
+  opts: { suiteId?: string; suiteName?: string; providerMode: "live" | "replay"; judgeMode?: "live" | "replay"; model?: string },
 ): Promise<EvalRun> {
   return requestJson<EvalRun>(AGENT_URL, `/api/v1/agent/evals/run`, cfg, {
     method: "POST",
@@ -1220,6 +1233,7 @@ export function runEvalSuiteApi(
       suiteId: opts.suiteId,
       suiteName: opts.suiteName,
       providerMode: opts.providerMode,
+      judgeMode: opts.judgeMode || undefined,
       model: opts.model || undefined,
     },
   });
@@ -2742,6 +2756,172 @@ export function retryAgentWorkflowStep(
     method: "POST",
     body: payload,
   });
+}
+
+export function cancelAgentWorkflowRun(
+  cfg: SessionConfig,
+  runId: string,
+  reason?: string,
+): Promise<AgentWorkflowRun> {
+  return requestJson<AgentWorkflowRun>(AGENT_URL, `/api/v1/agent/workflows/runs/${enc(runId)}/cancel`, cfg, {
+    method: "POST",
+    body: reason ? { reason } : {},
+  });
+}
+
+// ---------- Versioned Agent Types, Guardrails & Online Evals ----------
+
+import type {
+  AgentType,
+  LLMJudgeReplayFixture,
+  OnlineEvalPolicy,
+  OnlineEvalResult,
+  OnlineEvalSummary,
+  PromptInjectionProbeResult,
+  SecurityEvent,
+} from "./types";
+
+export async function listAgentTypes(
+  cfg: SessionConfig,
+  version?: number,
+): Promise<{ ontology: string; version: number; agentTypes: AgentType[] }> {
+  const qs = new URLSearchParams({ ontology: cfg.ontology });
+  if (version && version > 0) qs.set("version", String(version));
+  const res = await requestJson<{ ontology?: string; version?: number; agentTypes?: AgentType[] }>(
+    AGENT_URL,
+    `/api/v1/agent/types?${qs.toString()}`,
+    cfg,
+  );
+  return {
+    ontology: res.ontology ?? cfg.ontology,
+    version: res.version ?? 0,
+    agentTypes: res.agentTypes ?? [],
+  };
+}
+
+export async function getAgentType(
+  cfg: SessionConfig,
+  name: string,
+  version?: number,
+): Promise<{ ontology: string; version: number; agentType: AgentType }> {
+  const qs = new URLSearchParams({ ontology: cfg.ontology });
+  if (version && version > 0) qs.set("version", String(version));
+  return requestJson<{ ontology: string; version: number; agentType: AgentType }>(
+    AGENT_URL,
+    `/api/v1/agent/types/${enc(name)}?${qs.toString()}`,
+    cfg,
+  );
+}
+
+export async function listSecurityEvents(
+  cfg: SessionConfig,
+  opts: { sessionId?: string; category?: string; severity?: string; limit?: number } = {},
+): Promise<SecurityEvent[]> {
+  const qs = new URLSearchParams({ ontology: cfg.ontology });
+  if (opts.sessionId) qs.set("sessionId", opts.sessionId);
+  if (opts.category) qs.set("category", opts.category);
+  if (opts.severity) qs.set("severity", opts.severity);
+  if (opts.limit) qs.set("limit", String(opts.limit));
+  const res = await requestJson<{ events?: SecurityEvent[] }>(
+    AGENT_URL,
+    `/api/v1/agent/security/events?${qs.toString()}`,
+    cfg,
+  );
+  return res.events ?? [];
+}
+
+export function probePromptInjection(
+  cfg: SessionConfig,
+  payload: { mode: "direct" | "indirect"; text: string; agentType?: string },
+): Promise<PromptInjectionProbeResult> {
+  return requestJson<PromptInjectionProbeResult>(AGENT_URL, `/api/v1/agent/security/probe`, cfg, {
+    method: "POST",
+    body: {
+      ontology: cfg.ontology,
+      mode: payload.mode,
+      text: payload.text,
+      agentType: payload.agentType || undefined,
+    },
+  });
+}
+
+export async function listOnlineEvalPolicies(cfg: SessionConfig): Promise<OnlineEvalPolicy[]> {
+  const qs = new URLSearchParams({ ontology: cfg.ontology });
+  const res = await requestJson<{ policies?: OnlineEvalPolicy[] }>(
+    AGENT_URL,
+    `/api/v1/agent/evals/online-policies?${qs.toString()}`,
+    cfg,
+  );
+  return res.policies ?? [];
+}
+
+export function upsertOnlineEvalPolicy(
+  cfg: SessionConfig,
+  policy: Partial<OnlineEvalPolicy> & { name: string; targetKind: string; targetName: string },
+): Promise<OnlineEvalPolicy> {
+  const hasId = Boolean(policy.id);
+  const path = hasId
+    ? `/api/v1/agent/evals/online-policies/${enc(policy.id!)}`
+    : `/api/v1/agent/evals/online-policies`;
+  return requestJson<OnlineEvalPolicy>(AGENT_URL, path, cfg, {
+    method: hasId ? "PUT" : "POST",
+    body: { ...policy, ontology: policy.ontology ?? cfg.ontology },
+  });
+}
+
+export function deleteOnlineEvalPolicy(cfg: SessionConfig, id: string): Promise<{ deleted: boolean; id: string }> {
+  return requestJson<{ deleted: boolean; id: string }>(
+    AGENT_URL,
+    `/api/v1/agent/evals/online-policies/${enc(id)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export function sampleOnlineEvalNow(
+  cfg: SessionConfig,
+  policyId: string,
+  payload: {
+    sourceId?: string;
+    inputPayload: unknown;
+    outputPayload: unknown;
+    replayFixture?: LLMJudgeReplayFixture;
+  },
+): Promise<OnlineEvalResult> {
+  return requestJson<OnlineEvalResult>(
+    AGENT_URL,
+    `/api/v1/agent/evals/online-policies/${enc(policyId)}/sample-now`,
+    cfg,
+    { method: "POST", body: payload },
+  );
+}
+
+export async function listOnlineEvalResults(
+  cfg: SessionConfig,
+  opts: { policyId?: string; targetKind?: string; targetName?: string; onlyFailed?: boolean; limit?: number } = {},
+): Promise<{ results: OnlineEvalResult[]; summary: OnlineEvalSummary }> {
+  const qs = new URLSearchParams({ ontology: cfg.ontology });
+  if (opts.policyId) qs.set("policyId", opts.policyId);
+  if (opts.targetKind) qs.set("targetKind", opts.targetKind);
+  if (opts.targetName) qs.set("targetName", opts.targetName);
+  if (opts.onlyFailed) qs.set("onlyFailed", "true");
+  if (opts.limit) qs.set("limit", String(opts.limit));
+  const res = await requestJson<{ results?: OnlineEvalResult[]; summary?: OnlineEvalSummary }>(
+    AGENT_URL,
+    `/api/v1/agent/evals/online-results?${qs.toString()}`,
+    cfg,
+  );
+  return {
+    results: res.results ?? [],
+    summary: res.summary ?? {
+      totalSamples: 0,
+      passedSamples: 0,
+      passRate: 0,
+      avgScore: 0,
+      totalCostCny: 0,
+      alertTriggered: false,
+    },
+  };
 }
 
 // ---------- Enterprise Compliance Governance Center (Compass / Checkpoints / JIT / Export) ----------

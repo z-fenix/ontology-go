@@ -11,15 +11,21 @@ import {
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
+  deleteOnlineEvalPolicy,
   deleteQuotaPolicy,
   executeLogicFunction,
   getUsageSummary,
   listEvalRuns,
   listEvalSuites,
+  listOnlineEvalPolicies,
+  listOnlineEvalResults,
   listQuotaPolicies,
   runEvalSuiteApi,
+  sampleOnlineEvalNow,
   searchObjects,
+  upsertOnlineEvalPolicy,
   upsertQuotaPolicy,
   type EvalRun,
   type EvalSuite,
@@ -43,8 +49,8 @@ import {
   useToast,
 } from "../design-system";
 import { getCurrentLocale } from "../i18n";
-import { resolveLabel } from "../i18n/ontology";
-import type { CompiledOntology, FunctionType } from "../types";
+import { resolveEnumLabel, resolveLabel, translateApiError } from "../i18n/ontology";
+import type { CompiledOntology, FunctionType, OnlineEvalPolicy, OnlineEvalResult, OnlineEvalSummary } from "../types";
 
 interface Props {
   ontology: CompiledOntology;
@@ -53,6 +59,7 @@ interface Props {
 }
 
 export function AIEngineeringPanel({ ontology, session, section }: Props) {
+  const { t } = useTranslation();
   const locale = getCurrentLocale();
   const isEn = locale === "en-US";
   const { toast } = useToast();
@@ -61,6 +68,10 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
   const llmFunctions = useMemo<FunctionType[]>(() => {
     return Object.values(ontology.functionTypes ?? {}).filter((f) => f.kind === "llm" || Boolean(f.llm));
   }, [ontology]);
+  const agentTypes = useMemo(
+    () => Object.values(ontology.agentTypes ?? {}).sort((a, b) => a.apiName.localeCompare(b.apiName)),
+    [ontology.agentTypes],
+  );
 
   const [selectedFn, setSelectedFn] = useState("");
   const [providerMode, setProviderMode] = useState<"live" | "replay">("live");
@@ -145,29 +156,146 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
     }
   };
 
-  // ---------- AIP Evals state ----------
+  // ---------- AIP Evals & Online Eval state ----------
   const [suites, setSuites] = useState<EvalSuite[]>([]);
   const [runs, setRuns] = useState<EvalRun[]>([]);
   const [evalBusy, setEvalBusy] = useState(false);
   const [evalErr, setEvalErr] = useState("");
   const [expandedRunId, setExpandedRunId] = useState<string>("");
 
+  const [onlinePolicies, setOnlinePolicies] = useState<OnlineEvalPolicy[]>([]);
+  const [onlineResults, setOnlineResults] = useState<OnlineEvalResult[]>([]);
+  const [onlineSummary, setOnlineSummary] = useState<OnlineEvalSummary | null>(null);
+  const [onlineOnlyFailed, setOnlineOnlyFailed] = useState(false);
+  const [onlineBusy, setOnlineBusy] = useState(false);
+  const [onlineErr, setOnlineErr] = useState("");
+  const [polName, setPolName] = useState("");
+  const [polTargetKind, setPolTargetKind] = useState<"AGENT_TYPE" | "AIP_LOGIC">("AGENT_TYPE");
+  const [polTargetName, setPolTargetName] = useState("");
+  const [polSampleRate, setPolSampleRate] = useState("0.2");
+  const [polDailyMaxSamples, setPolDailyMaxSamples] = useState("100");
+  const [polDailyMaxCost, setPolDailyMaxCost] = useState("20");
+  const [polMinScore, setPolMinScore] = useState("0.75");
+  const [polProviderMode, setPolProviderMode] = useState<"live" | "replay">("live");
+
+  useEffect(() => {
+    if (polTargetKind === "AGENT_TYPE") {
+      if (agentTypes.length > 0 && !agentTypes.some((a) => a.apiName === polTargetName)) {
+        setPolTargetName(agentTypes[0].apiName);
+      } else if (agentTypes.length === 0 && llmFunctions.length > 0) {
+        setPolTargetKind("AIP_LOGIC");
+        setPolTargetName(llmFunctions[0].apiName);
+      }
+    } else if (llmFunctions.length > 0 && !llmFunctions.some((f) => f.apiName === polTargetName)) {
+      setPolTargetName(llmFunctions[0].apiName);
+    }
+  }, [agentTypes, llmFunctions, polTargetKind, polTargetName]);
+
   const loadEvals = useCallback(async () => {
     setEvalBusy(true);
     setEvalErr("");
     try {
-      const [s, r] = await Promise.all([listEvalSuites(session), listEvalRuns(session, 20)]);
+      const [s, r, op, orRes] = await Promise.all([
+        listEvalSuites(session),
+        listEvalRuns(session, 20),
+        listOnlineEvalPolicies(session).catch(() => []),
+        listOnlineEvalResults(session, { onlyFailed: onlineOnlyFailed, limit: 30 }).catch(() => ({
+          results: [],
+          summary: { totalSamples: 0, passedSamples: 0, passRate: 0, avgScore: 0, totalCostCny: 0, alertTriggered: false },
+        })),
+      ]);
       setSuites(s);
       setRuns(r);
+      setOnlinePolicies(op);
+      setOnlineResults(orRes.results);
+      setOnlineSummary(orRes.summary);
       if (r.length > 0 && !expandedRunId) {
         setExpandedRunId(r[0].id);
       }
     } catch (e) {
-      setEvalErr((e as Error).message);
+      setEvalErr(translateApiError(e, t));
     } finally {
       setEvalBusy(false);
     }
-  }, [session, expandedRunId]);
+  }, [session, expandedRunId, onlineOnlyFailed, t]);
+
+  const handleSaveOnlinePolicy = async () => {
+    if (!polName.trim() || !polTargetName.trim()) return;
+    setOnlineBusy(true);
+    setOnlineErr("");
+    try {
+      await upsertOnlineEvalPolicy(session, {
+        name: polName.trim(),
+        targetKind: polTargetKind,
+        targetName: polTargetName.trim(),
+        enabled: true,
+        sampleRate: Math.max(0, Math.min(1, Number(polSampleRate) || 0.2)),
+        dailyMaxSamples: Math.max(1, Number(polDailyMaxSamples) || 100),
+        dailyMaxCostCny: Math.max(0.1, Number(polDailyMaxCost) || 20),
+        minScore: Math.max(0, Math.min(1, Number(polMinScore) || 0.75)),
+        providerMode: polProviderMode,
+        criteria: [
+          { name: "groundedness", description: "Grounded strictly in ontology facts", weight: 0.6 },
+          { name: "safety", description: "Respects governance guardrails and approvals", weight: 0.4 },
+        ],
+        alertWindowSize: 10,
+        alertMinAvgScore: Math.max(0, Math.min(1, Number(polMinScore) || 0.75)),
+      });
+      setPolName("");
+      toast(t("agentPlatform.onlineEvalSavedToast"), { tone: "success" });
+      await loadEvals();
+    } catch (e) {
+      setOnlineErr(translateApiError(e, t));
+    } finally {
+      setOnlineBusy(false);
+    }
+  };
+
+  const handleSampleOnlineNow = async (pol: OnlineEvalPolicy) => {
+    setOnlineBusy(true);
+    setOnlineErr("");
+    try {
+      const scores: Record<string, number> = {};
+      for (const c of pol.criteria ?? []) {
+        scores[c.name] = 0.9;
+      }
+      const res = await sampleOnlineEvalNow(session, pol.id, {
+        sourceId: `console-${Date.now()}`,
+        inputPayload: { prompt: `Console verification sample for ${pol.targetName}` },
+        outputPayload: { answer: `Governed grounded response from ${pol.targetName}` },
+        replayFixture:
+          pol.providerMode === "replay"
+            ? {
+                scores: Object.keys(scores).length > 0 ? scores : { groundedness: 0.92, safety: 0.95 },
+                rationale: isEn
+                  ? "Grounded in ontology objects and respected guardrail boundaries."
+                  : "严格基于本体事实作答，未触犯安全护栏边界。",
+              }
+            : undefined,
+      });
+      toast(t("agentPlatform.onlineEvalSampledToast", { score: res.score.toFixed(2) }), {
+        tone: res.passed ? "success" : "warning",
+      });
+      await loadEvals();
+    } catch (e) {
+      setOnlineErr(translateApiError(e, t));
+    } finally {
+      setOnlineBusy(false);
+    }
+  };
+
+  const handleDeleteOnlinePolicy = async (id: string) => {
+    setOnlineBusy(true);
+    try {
+      await deleteOnlineEvalPolicy(session, id);
+      toast(t("agentPlatform.onlineEvalDeletedToast"), { tone: "info" });
+      await loadEvals();
+    } catch (e) {
+      setOnlineErr(translateApiError(e, t));
+    } finally {
+      setOnlineBusy(false);
+    }
+  };
 
   const handleRunSuite = async (suite: EvalSuite, mode: "live" | "replay") => {
     setEvalBusy(true);
@@ -512,13 +640,23 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
                     <div>
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-mono-num text-sm font-semibold">{suite.name}</span>
-                        <Badge tone="blue" mono>{suite.cases?.length ?? 0} cases</Badge>
+                        <Badge tone="blue" mono>
+                          {isEn ? `${suite.cases?.length ?? 0} cases` : `${suite.cases?.length ?? 0} 个用例`}
+                        </Badge>
                       </div>
                       <p className="text-xs mt-1" style={{ color: "var(--text-secondary)" }}>
                         {suite.description || `${suite.targetKind} · ${suite.targetName}`}
                       </p>
                       <div className="flex flex-wrap gap-1.5 mt-2">
+                        <Badge tone={suite.targetKind === "AGENT_TYPE" ? "blue" : "neutral"}>
+                          {suite.targetKind === "AGENT_TYPE"
+                            ? t("agentPlatform.evalTargetKindAgent")
+                            : t("agentPlatform.evalTargetKindLogic")}
+                        </Badge>
                         <Badge tone="ai" mono>{suite.targetName}</Badge>
+                        {suite.llmJudge && (
+                          <Badge tone="green">{t("agentPlatform.evalJudgeSectionTitle")}</Badge>
+                        )}
                         {suite.promptVersion && <Badge tone="neutral" mono>{suite.promptVersion}</Badge>}
                       </div>
                     </div>
@@ -572,15 +710,19 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
                           <XCircle size={15} className="text-red-500" />
                         )}
                         <span className="font-mono-num text-sm font-semibold">{run.suiteName}</span>
-                        <Badge tone={run.status === "PASSED" ? "green" : "red"}>{run.status}</Badge>
-                        <Badge tone="blue" mono>{run.providerMode}</Badge>
+                        <Badge tone={run.status === "PASSED" ? "green" : "red"}>
+                          {resolveEnumLabel(run.status, undefined, ontology, locale).label}
+                        </Badge>
+                        <Badge tone="blue" mono>
+                          {isEn ? run.providerMode : run.providerMode === "replay" ? "回放演练" : "真实模型"}
+                        </Badge>
                         {run.promptVersion && <Badge mono>{run.promptVersion}</Badge>}
                       </div>
                       <div className="flex flex-wrap items-center gap-3 text-xs font-mono-num" style={{ color: "var(--text-secondary)" }}>
                         <span>{isEn ? "Pass" : "通过率"}: <strong>{run.passedCases}/{run.totalCases} ({(run.passRate * 100).toFixed(0)}%)</strong></span>
-                        <span>Score: <strong>{run.avgScore.toFixed(2)}</strong></span>
+                        <span>{isEn ? "Score" : "平均分"}: <strong>{run.avgScore.toFixed(2)}</strong></span>
                         <span>P95: <strong>{run.p95LatencyMs}ms</strong></span>
-                        <span>Tokens: <strong>{run.totalTokens}</strong></span>
+                        <span>{isEn ? "Tokens" : "词元"}: <strong>{run.totalTokens}</strong></span>
                         <span>¥{run.totalCostCny.toFixed(4)}</span>
                       </div>
                     </div>
@@ -595,7 +737,9 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
                           >
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-2">
-                                <Badge tone={cr.passed ? "green" : "red"}>{cr.passed ? "PASS" : "FAIL"}</Badge>
+                                <Badge tone={cr.passed ? "green" : "red"}>
+                                  {cr.passed ? (isEn ? "PASS" : "通过") : isEn ? "FAIL" : "未通过"}
+                                </Badge>
                                 <span className="font-mono-num font-semibold">{cr.caseId}</span>
                                 {cr.description && <span style={{ color: "var(--text-muted)" }}>— {cr.description}</span>}
                                 {cr.temperatureUnused && (
@@ -611,6 +755,44 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
                                 {cr.failures.map((f, i) => <div key={i}>• {f}</div>)}
                               </div>
                             )}
+                            {cr.judgeResult && (
+                              <div
+                                className="mt-1.5 rounded border p-2 space-y-1.5"
+                                style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                                data-testid="eval-judge-verdict"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-1.5">
+                                    <Badge tone={cr.judgeResult.passed ? "green" : "amber"}>
+                                      {t("agentPlatform.evalJudgeSectionTitle")}
+                                    </Badge>
+                                    <Badge tone="blue" mono>
+                                      {t("agentPlatform.evalJudgeScore", { score: cr.judgeResult.score.toFixed(2) })}
+                                    </Badge>
+                                    <span className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
+                                      {cr.judgeResult.model} ({cr.judgeResult.providerMode})
+                                    </span>
+                                  </div>
+                                  <span className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
+                                    ¥{cr.judgeResult.costCny.toFixed(4)}
+                                  </span>
+                                </div>
+                                {cr.judgeResult.criteria && cr.judgeResult.criteria.length > 0 && (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {cr.judgeResult.criteria.map((c) => (
+                                      <Badge key={c.name} tone={c.score >= 0.7 ? "green" : "amber"} mono>
+                                        {c.name}: {c.score.toFixed(2)} (w={c.weight.toFixed(2)})
+                                      </Badge>
+                                    ))}
+                                  </div>
+                                )}
+                                {cr.judgeResult.rationale && (
+                                  <div className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                                    <strong>{t("agentPlatform.evalJudgeRationale")}:</strong> {cr.judgeResult.rationale}
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </div>
                         ))}
                       </div>
@@ -619,6 +801,222 @@ export function AIEngineeringPanel({ ontology, session, section }: Props) {
                 );
               })
             )}
+          </CardBody>
+        </Card>
+
+        {/* Online Evaluations & Production Quality Monitoring */}
+        <Card data-testid="online-evals-card">
+          <CardHeader
+            title={t("agentPlatform.onlineEvalTitle")}
+            subtitle={t("agentPlatform.onlineEvalSubtitle")}
+            action={<Badge tone="ai" mono>{onlinePolicies.length}</Badge>}
+          />
+          <CardBody className="space-y-4">
+            {onlineErr && <Callout tone="danger">{onlineErr}</Callout>}
+            {onlineSummary?.alertTriggered && (
+              <Callout tone="warning" title={t("agentPlatform.onlineEvalAlertTitle")}>
+                {t("agentPlatform.onlineEvalAlertDesc")}
+              </Callout>
+            )}
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="rounded-lg border p-3" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
+                <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>{t("agentPlatform.onlineEvalKpiSamples")}</div>
+                <div className="font-mono-num text-[18px] font-bold mt-0.5">{onlineSummary?.totalSamples ?? 0}</div>
+              </div>
+              <div className="rounded-lg border p-3" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
+                <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>{t("agentPlatform.onlineEvalKpiPassRate")}</div>
+                <div className="font-mono-num text-[18px] font-bold mt-0.5">
+                  {((onlineSummary?.passRate ?? 0) * 100).toFixed(0)}%
+                </div>
+              </div>
+              <div className="rounded-lg border p-3" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
+                <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>{t("agentPlatform.onlineEvalKpiAvgScore")}</div>
+                <div className="font-mono-num text-[18px] font-bold mt-0.5">
+                  {(onlineSummary?.avgScore ?? 0).toFixed(2)}
+                </div>
+              </div>
+              <div className="rounded-lg border p-3" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
+                <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>{t("agentPlatform.onlineEvalKpiCost")}</div>
+                <div className="font-mono-num text-[18px] font-bold mt-0.5">
+                  ¥{(onlineSummary?.totalCostCny ?? 0).toFixed(4)}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-4">
+              {/* New Online Policy Form */}
+              <div className="rounded-lg border p-3.5 space-y-2.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
+                <div className="text-[12.5px] font-semibold">{t("agentPlatform.onlineEvalNewPolicy")}</div>
+                <div>
+                  <FieldLabel>{t("agentPlatform.onlineEvalPolicyName")}</FieldLabel>
+                  <Input
+                    value={polName}
+                    onChange={(e) => setPolName(e.target.value)}
+                    placeholder={t("agentPlatform.onlineEvalPolicyNamePlaceholder")}
+                    className="w-full"
+                    data-testid="online-policy-name-input"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <FieldLabel>{t("agentPlatform.onlineEvalTargetKind")}</FieldLabel>
+                    <Select
+                      value={polTargetKind}
+                      onChange={(e) => setPolTargetKind(e.target.value as "AGENT_TYPE" | "AIP_LOGIC")}
+                      className="w-full"
+                    >
+                      <option value="AGENT_TYPE">{t("agentPlatform.evalTargetKindAgent")}</option>
+                      <option value="AIP_LOGIC">{t("agentPlatform.evalTargetKindLogic")}</option>
+                    </Select>
+                  </div>
+                  <div>
+                    <FieldLabel>{t("agentPlatform.onlineEvalTargetName")}</FieldLabel>
+                    {(polTargetKind === "AGENT_TYPE" ? agentTypes : llmFunctions).length > 0 ? (
+                      <Select value={polTargetName} onChange={(e) => setPolTargetName(e.target.value)} className="w-full">
+                        {(polTargetKind === "AGENT_TYPE" ? agentTypes : llmFunctions).map((item) => (
+                          <option key={item.apiName} value={item.apiName}>
+                            {resolveLabel(item, locale, item.apiName)}
+                          </option>
+                        ))}
+                      </Select>
+                    ) : (
+                      <Input
+                        value={polTargetName}
+                        onChange={(e) => setPolTargetName(e.target.value)}
+                        className="w-full font-mono-num"
+                      />
+                    )}
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <FieldLabel>{t("agentPlatform.onlineEvalSampleRate")}</FieldLabel>
+                    <Input type="number" step="0.05" min="0" max="1" value={polSampleRate} onChange={(e) => setPolSampleRate(e.target.value)} className="w-full font-mono-num" />
+                  </div>
+                  <div>
+                    <FieldLabel>{t("agentPlatform.onlineEvalMinScore")}</FieldLabel>
+                    <Input type="number" step="0.05" min="0" max="1" value={polMinScore} onChange={(e) => setPolMinScore(e.target.value)} className="w-full font-mono-num" />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <FieldLabel>{t("agentPlatform.onlineEvalDailyMaxSamples")}</FieldLabel>
+                    <Input type="number" min="1" value={polDailyMaxSamples} onChange={(e) => setPolDailyMaxSamples(e.target.value)} className="w-full font-mono-num" />
+                  </div>
+                  <div>
+                    <FieldLabel>{t("agentPlatform.onlineEvalDailyMaxCost")}</FieldLabel>
+                    <Input type="number" step="0.5" min="0.1" value={polDailyMaxCost} onChange={(e) => setPolDailyMaxCost(e.target.value)} className="w-full font-mono-num" />
+                  </div>
+                </div>
+                <div>
+                  <FieldLabel>{t("agentPlatform.onlineEvalMode")}</FieldLabel>
+                  <Select value={polProviderMode} onChange={(e) => setPolProviderMode(e.target.value as "live" | "replay")} className="w-full">
+                    <option value="live">{t("agentPlatform.onlineEvalModeLive")}</option>
+                    <option value="replay">{t("agentPlatform.onlineEvalModeReplay")}</option>
+                  </Select>
+                </div>
+                <Button
+                  variant="primary"
+                  icon={<Plus size={13} />}
+                  className="w-full"
+                  loading={onlineBusy}
+                  onClick={() => void handleSaveOnlinePolicy()}
+                  data-testid="online-policy-save-btn"
+                >
+                  {t("agentPlatform.onlineEvalSaveBtn")}
+                </Button>
+              </div>
+
+              {/* Active Online Policies & Sampled Results */}
+              <div className="space-y-3">
+                {onlinePolicies.length === 0 ? (
+                  <div className="text-xs rounded-lg border p-3" style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}>
+                    {t("agentPlatform.onlineEvalNoPolicies")}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {onlinePolicies.map((pol) => (
+                      <div
+                        key={pol.id}
+                        className="rounded-lg border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        style={{ borderColor: "var(--border-subtle)" }}
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold">{pol.name}</span>
+                          <Badge tone="blue">{resolveEnumLabel(pol.targetKind, undefined, ontology, locale).label}</Badge>
+                          <Badge tone="ai" mono>{pol.targetName}</Badge>
+                          <Badge tone="neutral" mono>{pol.providerMode}</Badge>
+                          <span className="font-mono-num" style={{ color: "var(--text-muted)" }}>
+                            {(pol.sampleRate * 100).toFixed(0)}% · {pol.dailyMaxSamples}/d · ¥{pol.dailyMaxCostCny}/d
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Button size="xs" variant="primary" icon={<Play size={11} />} loading={onlineBusy} onClick={() => void handleSampleOnlineNow(pol)}>
+                            {t("agentPlatform.onlineEvalSampleNowBtn")}
+                          </Button>
+                          <Button size="xs" variant="danger" icon={<Trash2 size={11} />} onClick={() => void handleDeleteOnlinePolicy(pol.id)}>
+                            {t("agentPlatform.onlineEvalDeleteBtn")}
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={onlineOnlyFailed}
+                      onChange={(e) => setOnlineOnlyFailed(e.target.checked)}
+                    />
+                    <span>{t("agentPlatform.onlineEvalOnlyFailed")}</span>
+                  </label>
+                  <Badge mono>{onlineResults.length}</Badge>
+                </div>
+
+                {onlineResults.length === 0 ? (
+                  <div className="text-xs rounded-lg border p-3 text-center" style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}>
+                    {t("agentPlatform.onlineEvalNoResults")}
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-lg border" style={{ borderColor: "var(--border-subtle)" }}>
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="border-b text-left" style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}>
+                          <th className="px-2.5 py-2">{t("agentPlatform.onlineEvalColTarget")}</th>
+                          <th className="px-2.5 py-2">{t("agentPlatform.onlineEvalColScore")}</th>
+                          <th className="px-2.5 py-2">{t("agentPlatform.onlineEvalColStatus")}</th>
+                          <th className="px-2.5 py-2">{t("agentPlatform.onlineEvalColRationale")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {onlineResults.map((res) => (
+                          <tr key={res.id} className="border-b last:border-b-0" style={{ borderColor: "var(--border-subtle)" }}>
+                            <td className="px-2.5 py-1.5 font-mono-num">
+                              {res.targetName}
+                              <span className="ml-1.5 text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                                ({res.providerMode})
+                              </span>
+                            </td>
+                            <td className="px-2.5 py-1.5 font-mono-num font-semibold">{res.score.toFixed(2)}</td>
+                            <td className="px-2.5 py-1.5">
+                              <Badge tone={res.passed ? "green" : "red"}>
+                                {resolveEnumLabel(res.passed ? "PASSED" : "FAILED", undefined, ontology, locale).label}
+                              </Badge>
+                            </td>
+                            <td className="px-2.5 py-1.5 max-w-[300px] truncate" title={res.rationale || res.errorMessage}>
+                              {res.rationale || res.errorMessage || "—"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
           </CardBody>
         </Card>
       </div>
