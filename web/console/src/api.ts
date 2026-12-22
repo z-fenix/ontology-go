@@ -3496,3 +3496,196 @@ export async function replaceQuiverBoardShares(
   );
   return res.data ?? [];
 }
+
+// ---------- Notification Center & Delivery Channels ----------
+
+import type {
+  NotificationChannel,
+  NotificationChannelInput,
+  NotificationDeliveriesResponse,
+  NotificationDelivery,
+  NotificationInboxItem,
+  NotificationInboxResponse,
+  NotificationPreference,
+  NotificationStreamEvent,
+  NotificationTestResult,
+} from "./types";
+
+export async function listNotificationInbox(
+  cfg: SessionConfig,
+  filters: { unreadOnly?: boolean; category?: string; ontology?: string; limit?: number } = {},
+): Promise<NotificationInboxResponse> {
+  const sp = new URLSearchParams();
+  if (filters.unreadOnly) sp.set("unreadOnly", "true");
+  if (filters.category) sp.set("category", filters.category);
+  if (filters.ontology) sp.set("ontology", filters.ontology);
+  if (filters.limit) sp.set("limit", String(filters.limit));
+  const qs = sp.toString() ? `?${sp.toString()}` : "";
+  const res = await requestJson<NotificationInboxResponse>(OMS_URL, `/api/v1/notifications/inbox${qs}`, cfg);
+  return { data: res.data ?? [], unreadCount: res.unreadCount ?? 0 };
+}
+
+export function markNotificationRead(cfg: SessionConfig, id: string): Promise<NotificationInboxItem> {
+  return requestJson<NotificationInboxItem>(OMS_URL, `/api/v1/notifications/inbox/${enc(id)}/read`, cfg, {
+    method: "POST",
+  });
+}
+
+export function markAllNotificationsRead(cfg: SessionConfig): Promise<{ updated: number }> {
+  return requestJson<{ updated: number }>(OMS_URL, `/api/v1/notifications/inbox/read-all`, cfg, {
+    method: "POST",
+  });
+}
+
+export async function getNotificationPreferences(cfg: SessionConfig): Promise<NotificationPreference[]> {
+  const res = await requestJson<{ data?: NotificationPreference[] }>(OMS_URL, `/api/v1/notifications/preferences`, cfg);
+  return res.data ?? [];
+}
+
+export async function updateNotificationPreferences(
+  cfg: SessionConfig,
+  preferences: NotificationPreference[],
+): Promise<NotificationPreference[]> {
+  const res = await requestJson<{ data?: NotificationPreference[] }>(OMS_URL, `/api/v1/notifications/preferences`, cfg, {
+    method: "PUT",
+    body: { preferences },
+  });
+  return res.data ?? [];
+}
+
+export async function listNotificationChannels(cfg: SessionConfig): Promise<NotificationChannel[]> {
+  const res = await requestJson<{ data?: NotificationChannel[] }>(OMS_URL, `/api/v1/notifications/channels`, cfg);
+  return res.data ?? [];
+}
+
+export function createNotificationChannel(
+  cfg: SessionConfig,
+  input: NotificationChannelInput,
+): Promise<NotificationChannel> {
+  return requestJson<NotificationChannel>(OMS_URL, `/api/v1/notifications/channels`, cfg, {
+    method: "POST",
+    body: input,
+  });
+}
+
+export function updateNotificationChannel(
+  cfg: SessionConfig,
+  channelId: string,
+  input: NotificationChannelInput,
+): Promise<NotificationChannel> {
+  return requestJson<NotificationChannel>(OMS_URL, `/api/v1/notifications/channels/${enc(channelId)}`, cfg, {
+    method: "PUT",
+    body: input,
+  });
+}
+
+export async function deleteNotificationChannel(cfg: SessionConfig, channelId: string): Promise<void> {
+  await requestJson<unknown>(OMS_URL, `/api/v1/notifications/channels/${enc(channelId)}`, cfg, {
+    method: "DELETE",
+  });
+}
+
+export function testNotificationChannel(
+  cfg: SessionConfig,
+  channelId: string,
+  targetEmail?: string,
+): Promise<NotificationTestResult> {
+  return requestJson<NotificationTestResult>(OMS_URL, `/api/v1/notifications/channels/${enc(channelId)}/test`, cfg, {
+    method: "POST",
+    body: targetEmail ? { targetEmail } : {},
+  });
+}
+
+export async function listNotificationDeliveries(
+  cfg: SessionConfig,
+  filters: { status?: string; channelId?: string; limit?: number } = {},
+): Promise<NotificationDeliveriesResponse> {
+  const sp = new URLSearchParams();
+  if (filters.status) sp.set("status", filters.status);
+  if (filters.channelId) sp.set("channelId", filters.channelId);
+  if (filters.limit) sp.set("limit", String(filters.limit));
+  const qs = sp.toString() ? `?${sp.toString()}` : "";
+  const res = await requestJson<NotificationDeliveriesResponse>(OMS_URL, `/api/v1/notifications/deliveries${qs}`, cfg);
+  return { data: res.data ?? [], deadLetterCount: res.deadLetterCount ?? 0 };
+}
+
+export function retryNotificationDelivery(cfg: SessionConfig, deliveryId: string): Promise<NotificationDelivery> {
+  return requestJson<NotificationDelivery>(OMS_URL, `/api/v1/notifications/deliveries/${enc(deliveryId)}/retry`, cfg, {
+    method: "POST",
+  });
+}
+
+export function streamNotifications(
+  cfg: SessionConfig,
+  handlers: {
+    onReady?: (payload: { unreadCount: number; recipientId: string }) => void;
+    onNotification?: (event: NotificationStreamEvent) => void;
+    onError?: (err: Error) => void;
+  },
+): AbortController {
+  const ctrl = new AbortController();
+  void (async () => {
+    let retryMs = 1500;
+    while (!ctrl.signal.aborted) {
+      try {
+        const headers = buildHeaders(cfg, false);
+        headers.Accept = "text/event-stream";
+        const resp = await authorizedFetch(`${OMS_URL}/api/v1/notifications/stream`, {
+          method: "GET",
+          headers,
+          signal: ctrl.signal,
+        });
+        if (!resp.ok || !resp.body) {
+          if (resp.status === 401 || resp.status === 403 || resp.status === 501) {
+            return;
+          }
+          throw new Error(`HTTP ${resp.status}`);
+        }
+        retryMs = 1500;
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let eventName = "message";
+        while (!ctrl.signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let idx: number;
+          while ((idx = buffer.indexOf("\n\n")) !== -1) {
+            const rawBlock = buffer.slice(0, idx);
+            buffer = buffer.slice(idx + 2);
+            eventName = "message";
+            const dataLines: string[] = [];
+            for (const line of rawBlock.split(/\r?\n/)) {
+              if (line.startsWith("event:")) {
+                eventName = line.slice(6).trim();
+              } else if (line.startsWith("data:")) {
+                dataLines.push(line.slice(5).trim());
+              }
+            }
+            if (dataLines.length === 0) continue;
+            const rawData = dataLines.join("\n");
+            try {
+              const parsed = JSON.parse(rawData);
+              if (eventName === "ready") {
+                handlers.onReady?.(parsed);
+              } else if (eventName === "notification") {
+                handlers.onNotification?.(parsed as NotificationStreamEvent);
+              }
+            } catch {
+              // Ignore non-JSON SSE keepalive or malformed frame.
+            }
+          }
+        }
+      } catch (e) {
+        if (ctrl.signal.aborted) return;
+        handlers.onError?.(e as Error);
+      }
+      if (!ctrl.signal.aborted) {
+        await new Promise((r) => window.setTimeout(r, retryMs));
+        retryMs = Math.min(retryMs * 2, 15000);
+      }
+    }
+  })();
+  return ctrl;
+}

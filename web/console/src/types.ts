@@ -3099,3 +3099,121 @@ export interface FunctionReleaseLogsResponse {
   tail: number;
   logs: string;
 }
+
+// ---------- Notification Center (In-App Inbox, Preferences, SMTP / Feishu / DingTalk) ----------
+
+export type NotificationChannelKind = "EMAIL_SMTP" | "FEISHU" | "DINGTALK";
+export type NotificationCategory =
+  | "ACTION_APPROVAL"
+  | "SCENARIO_APPROVAL"
+  | "AGENT_APPROVAL"
+  | "PROPOSAL_REVIEW"
+  | "ACTION_NOTIFY";
+export type NotificationSeverity = "INFO" | "WARNING" | "URGENT";
+export type NotificationDeliveryStatus = "PENDING" | "SENDING" | "SENT" | "DEAD_LETTER";
+
+export interface NotificationInboxItem {
+  id: string;
+  orgId?: string;
+  recipientId: string;
+  ontology?: string;
+  category: NotificationCategory;
+  severity: NotificationSeverity;
+  title: string;
+  body: string;
+  deepLink?: string;
+  resourceKind?: string;
+  resourceId?: string;
+  requesterId?: string;
+  metadata?: Record<string, unknown>;
+  dedupeKey?: string;
+  readAt?: string | null;
+  createdAt: string;
+}
+
+export interface NotificationInboxResponse {
+  data: NotificationInboxItem[];
+  unreadCount: number;
+}
+
+export interface NotificationPreference {
+  orgId?: string;
+  userId?: string;
+  category: NotificationCategory;
+  inAppEnabled: boolean;
+  emailEnabled: boolean;
+  feishuEnabled: boolean;
+  dingtalkEnabled: boolean;
+  updatedAt?: string;
+}
+
+export interface NotificationChannel {
+  channelId: string;
+  orgId?: string;
+  name: string;
+  kind: NotificationChannelKind;
+  enabled: boolean;
+  eventTypes: NotificationCategory[];
+  ontologyScope: string[];
+  config: Record<string, unknown>;
+  secretRef?: string;
+  createdBy?: string;
+  updatedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NotificationChannelInput {
+  name: string;
+  kind: NotificationChannelKind;
+  enabled?: boolean;
+  eventTypes?: NotificationCategory[];
+  ontologyScope?: string[];
+  config: Record<string, unknown>;
+  secretRef?: string;
+}
+
+export interface NotificationTestResult {
+  channelId: string;
+  channelKind: NotificationChannelKind;
+  success: boolean;
+  target?: string;
+  error?: string;
+  latencyMs: number;
+}
+
+export interface NotificationDelivery {
+  deliveryId: string;
+  orgId?: string;
+  inboxItemId?: string;
+  channelId: string;
+  channelKind: NotificationChannelKind;
+  recipientId?: string;
+  recipientTarget?: string;
+  subject: string;
+  payload?: Record<string, unknown>;
+  status: NotificationDeliveryStatus;
+  attempts: number;
+  maxAttempts: number;
+  nextAttemptAt: string;
+  lastError?: string;
+  dedupeKey?: string;
+  sentAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NotificationDeliveriesResponse {
+  data: NotificationDelivery[];
+  deadLetterCount: number;
+}
+
+export interface NotificationStreamEvent {
+  orgId?: string;
+  recipientId: string;
+  itemId: string;
+  category: NotificationCategory;
+  severity: NotificationSeverity;
+  title: string;
+  ontology?: string;
+}

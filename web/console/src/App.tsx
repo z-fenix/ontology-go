@@ -5,9 +5,13 @@ import {
   getCompiledOntology,
   listActionApprovals,
   listBranches,
+  listNotificationInbox,
   listOntologies,
   listProposals,
   listScenarios,
+  markAllNotificationsRead,
+  markNotificationRead,
+  streamNotifications,
   type SessionConfig,
 } from "./api";
 import { ConsoleShell, type ConsolePageKey } from "./components/ConsoleShell";
@@ -20,6 +24,7 @@ import { FunctionHostingView } from "./modules/FunctionHostingView";
 import { IamConsoleView } from "./modules/IamConsoleView";
 import { MediaSetsView } from "./modules/MediaSetsView";
 import { ModelStudioView } from "./modules/ModelStudioView";
+import { NotificationsView } from "./modules/NotificationsView";
 import { ObjectExplorerView } from "./modules/ObjectExplorerView";
 import { OntologyManagerView } from "./modules/OntologyManagerView";
 import { PackageMarketplaceView } from "./modules/PackageMarketplaceView";
@@ -30,7 +35,7 @@ import { QuiverAnalysisView } from "./modules/QuiverAnalysisView";
 import { VertexScenarioView } from "./modules/VertexScenarioView";
 import { WorkshopAppsView } from "./modules/WorkshopAppsView";
 import { demoQuickLogin, ensureValidSession, impersonateSession, logoutSSO, OIDC_CLIENT_ID, onSessionEnded, startPKCELogin } from "./oidc";
-import type { BranchRecord, CompiledOntology, ObjectView, OntologySummary, ScenarioMeta } from "./types";
+import type { BranchRecord, CompiledOntology, NotificationInboxItem, ObjectView, OntologySummary, ScenarioMeta } from "./types";
 
 
 export function App() {
@@ -47,7 +52,15 @@ export function App() {
     };
   });
 
-  const [activePage, setActivePage] = useState<ConsolePageKey>(() => (initialAppParam ? "workshop" : "overview"));
+  const [activePage, setActivePage] = useState<ConsolePageKey>(() => {
+    if (initialAppParam) return "workshop";
+    if (initialPageParam === "notifications") return "notifications";
+    if (initialPageParam === "approvals") return "vertex";
+    if (initialPageParam === "agent") return "agent-studio";
+    if (initialPageParam === "ontology") return "model-studio";
+    if (initialPageParam === "ops") return "platform-monitor";
+    return "overview";
+  });
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [authErr, setAuthErr] = useState<string>("");
   const [userClearance, setUserClearance] = useState<string>("INTERNAL");
@@ -111,6 +124,9 @@ export function App() {
   const [compiled, setCompiled] = useState<CompiledOntology | null>(null);
   const [scenarios, setScenarios] = useState<ScenarioMeta[]>([]);
   const [pendingActionApprovals, setPendingActionApprovals] = useState<number>(0);
+  const [recentNotifications, setRecentNotifications] = useState<NotificationInboxItem[]>([]);
+  const [unreadNotifications, setUnreadNotifications] = useState<number>(0);
+  const [notifyLiveConnected, setNotifyLiveConnected] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [err, setErr] = useState<string>("");
 
@@ -169,6 +185,96 @@ export function App() {
     if (!authReady || !session.token) return;
     void loadMetadata();
   }, [authReady, session.token, loadMetadata]);
+
+  const refreshInbox = useCallback(async () => {
+    if (!session.token) return;
+    try {
+      const res = await listNotificationInbox(session, { limit: 20 });
+      setRecentNotifications(res.data);
+      setUnreadNotifications(res.unreadCount);
+    } catch {
+      // Ignore transient inbox load errors when OMS is restarting.
+    }
+  }, [session]);
+
+  useEffect(() => {
+    if (!authReady || !session.token) return;
+    void refreshInbox();
+    const ctrl = streamNotifications(session, {
+      onReady: (payload) => {
+        setNotifyLiveConnected(true);
+        if (typeof payload.unreadCount === "number") {
+          setUnreadNotifications(payload.unreadCount);
+        }
+      },
+      onNotification: (ev) => {
+        void refreshInbox();
+        toast(`${t("notifications.liveToastPrefix")}: ${ev.title}`, { tone: ev.severity === "URGENT" ? "warning" : "info" });
+      },
+      onError: () => {
+        setNotifyLiveConnected(false);
+      },
+    });
+    return () => {
+      setNotifyLiveConnected(false);
+      ctrl.abort();
+    };
+  }, [authReady, session.token, session.actor, session.groups, refreshInbox, toast, t]);
+
+  const handleOpenNotification = useCallback(
+    (item: NotificationInboxItem) => {
+      if (!item.readAt) {
+        void markNotificationRead(session, item.id)
+          .then(() => {
+            setRecentNotifications((prev) => prev.map((it) => (it.id === item.id ? { ...it, readAt: new Date().toISOString() } : it)));
+            setUnreadNotifications((c) => Math.max(0, c - 1));
+          })
+          .catch(() => {});
+      }
+      const raw = (item.deepLink || "").trim();
+      const query = raw.startsWith("?") ? raw.slice(1) : raw.includes("?") ? raw.split("?")[1] : "";
+      const params = new URLSearchParams(query);
+      const targetOnt = params.get("ontology") || item.ontology || "";
+      if (targetOnt && targetOnt !== "platform" && targetOnt !== session.ontology) {
+        setSession((prev) => ({ ...prev, ontology: targetOnt, branch: "main", scenarioId: "" }));
+      }
+      const targetPage = params.get("page") || "";
+      switch (targetPage) {
+        case "approvals":
+          setActivePage("vertex");
+          break;
+        case "ontology":
+          setActivePage("model-studio");
+          break;
+        case "agent":
+          setActivePage("agent-studio");
+          break;
+        case "ops":
+          setActivePage("platform-monitor");
+          break;
+        default:
+          setActivePage("notifications");
+          break;
+      }
+    },
+    [session],
+  );
+
+  const handleInboxChanged = useCallback((items: NotificationInboxItem[], unread: number) => {
+    setRecentNotifications(items.slice(0, 20));
+    setUnreadNotifications(unread);
+  }, []);
+
+  const handleMarkAllNotificationsRead = useCallback(() => {
+    void markAllNotificationsRead(session)
+      .then((res) => {
+        const nowISO = new Date().toISOString();
+        setRecentNotifications((prev) => prev.map((it) => (it.readAt ? it : { ...it, readAt: nowISO })));
+        setUnreadNotifications(0);
+        toast(t("notifications.markAllDoneToast", { count: res.updated }), { tone: "success" });
+      })
+      .catch(() => {});
+  }, [session, toast, t]);
 
   const pendingApprovals = scenarios.filter((s) => s.status === "PENDING_APPROVAL").length + pendingActionApprovals;
   const activeCompiled = compiled && compiled.apiName === session.ontology ? compiled : null;
@@ -232,6 +338,10 @@ export function App() {
       compiled={activeCompiled}
       scenarios={scenarios}
       pendingApprovals={pendingApprovals}
+      unreadNotifications={unreadNotifications}
+      recentNotifications={recentNotifications}
+      onOpenNotification={handleOpenNotification}
+      onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
       serviceHealth={healthRatio}
       loading={loading}
       onReload={() => void loadMetadata()}
@@ -268,7 +378,7 @@ export function App() {
         </div>
       )}
 
-      {session.token && err && activePage !== "iam-console" && activePage !== "compliance-governance" && activePage !== "overview" && (
+      {session.token && err && activePage !== "iam-console" && activePage !== "compliance-governance" && activePage !== "overview" && activePage !== "notifications" && (
         <div className="p-5">
           <Callout tone="danger" title={i18n.language.startsWith("en") ? `Failed to load ontology (${session.ontology})` : `无法加载编译本体 (${session.ontology})`}>
             {err}
@@ -295,6 +405,15 @@ export function App() {
 
       {session.token && activePage === "iam-console" && <IamConsoleView session={session} ontology={activeCompiled} />}
 
+      {session.token && activePage === "notifications" && (
+        <NotificationsView
+          session={session}
+          liveConnected={notifyLiveConnected}
+          onInboxChanged={handleInboxChanged}
+          onOpenNotification={handleOpenNotification}
+        />
+      )}
+
       {session.token && activePage === "compliance-governance" && (
         <ComplianceGovernanceView session={session} ontology={activeCompiled} ontologies={ontologies} />
       )}
@@ -313,7 +432,7 @@ export function App() {
         </div>
       )}
 
-      {session.token && !activeCompiled && !err && activePage !== "iam-console" && activePage !== "compliance-governance" && activePage !== "overview" && activePage !== "packages" && (
+      {session.token && !activeCompiled && !err && activePage !== "iam-console" && activePage !== "compliance-governance" && activePage !== "overview" && activePage !== "packages" && activePage !== "notifications" && (
         <div className="flex-1 flex items-center justify-center">
           <Spinner label={i18n.language.startsWith("en") ? `Loading compiled metadata for ${session.ontology}...` : `正在加载本体 ${session.ontology} 编译元数据...`} />
         </div>

@@ -1,7 +1,9 @@
 import {
   Activity,
   BarChart3,
+  Bell,
   Box,
+  CheckCheck,
   Compass,
   Database,
   ExternalLink,
@@ -32,7 +34,7 @@ import { Badge, Button, useTheme } from "../design-system";
 import { getCurrentLocale, setAppLocale } from "../i18n";
 import { resolveLabel, resolveOntologyName, resolveSensitivityLabel } from "../i18n/ontology";
 import { IAM_PUBLIC_URL } from "../oidc";
-import type { BranchRecord, CompiledOntology, OntologySummary, ScenarioMeta } from "../types";
+import type { BranchRecord, CompiledOntology, NotificationInboxItem, OntologySummary, ScenarioMeta } from "../types";
 
 export type ConsolePageKey =
   | "overview"
@@ -49,6 +51,7 @@ export type ConsolePageKey =
   | "agent-studio"
   | "compliance-governance"
   | "iam-console"
+  | "notifications"
   | "platform-monitor";
 
 interface NavMeta {
@@ -74,6 +77,7 @@ const NAV_ITEMS: NavMeta[] = [
   { key: "agent-studio", domainKey: "groupStudio", labelKey: "nav.agent", descKey: "nav.agentDesc", icon: <Sparkles size={16} /> },
   { key: "compliance-governance", domainKey: "groupStudio", labelKey: "nav.compliance", descKey: "nav.complianceDesc", icon: <Compass size={16} /> },
   { key: "iam-console", domainKey: "groupStudio", labelKey: "nav.iam", descKey: "nav.iamDesc", icon: <ShieldCheck size={16} /> },
+  { key: "notifications", domainKey: "groupStudio", labelKey: "nav.notifications", descKey: "nav.notificationsDesc", icon: <Bell size={16} /> },
   { key: "platform-monitor", domainKey: "groupStudio", labelKey: "nav.monitor", descKey: "nav.monitorDesc", icon: <Activity size={16} /> },
 ];
 
@@ -103,6 +107,10 @@ export interface ConsoleShellProps {
   compiled: CompiledOntology | null;
   scenarios: ScenarioMeta[];
   pendingApprovals: number;
+  unreadNotifications?: number;
+  recentNotifications?: NotificationInboxItem[];
+  onOpenNotification?: (item: NotificationInboxItem) => void;
+  onMarkAllNotificationsRead?: () => void;
   /** How many services answered the last health probe; null until there has been one. */
   serviceHealth: { ok: number; total: number } | null;
   loading: boolean;
@@ -129,6 +137,10 @@ export function ConsoleShell({
   compiled,
   scenarios,
   pendingApprovals,
+  unreadNotifications = 0,
+  recentNotifications = [],
+  onOpenNotification,
+  onMarkAllNotificationsRead,
   serviceHealth,
   loading,
   onReload,
@@ -142,7 +154,9 @@ export function ConsoleShell({
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [cmdkQuery, setCmdkQuery] = useState("");
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [bellOpen, setBellOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
+  const bellRef = useRef<HTMLDivElement>(null);
   const cmdkInputRef = useRef<HTMLInputElement>(null);
 
   const currentNav = NAV_ITEMS.find((n) => n.key === activePage) ?? NAV_ITEMS[0];
@@ -159,6 +173,7 @@ export function ConsoleShell({
       } else if (e.key === "Escape") {
         setCmdkOpen(false);
         setUserMenuOpen(false);
+        setBellOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -173,15 +188,18 @@ export function ConsoleShell({
   }, [cmdkOpen]);
 
   useEffect(() => {
-    if (!userMenuOpen) return;
+    if (!userMenuOpen && !bellOpen) return;
     const onDocClick = (e: MouseEvent) => {
       if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
         setUserMenuOpen(false);
       }
+      if (bellRef.current && !bellRef.current.contains(e.target as Node)) {
+        setBellOpen(false);
+      }
     };
     document.addEventListener("mousedown", onDocClick);
     return () => document.removeEventListener("mousedown", onDocClick);
-  }, [userMenuOpen]);
+  }, [userMenuOpen, bellOpen]);
 
   const cmdkResults = useMemo(() => {
     const q = cmdkQuery.trim().toLowerCase();
@@ -371,6 +389,13 @@ export function ConsoleShell({
                         <span className="ml-auto">
                           <Badge tone="amber" mono className="px-1.5 py-0 text-[10.5px]">
                             {pendingApprovals}
+                          </Badge>
+                        </span>
+                      )}
+                      {item.key === "notifications" && unreadNotifications > 0 && (
+                        <span className="ml-auto">
+                          <Badge tone="red" mono className="px-1.5 py-0 text-[10.5px]">
+                            {unreadNotifications > 99 ? "99+" : unreadNotifications}
                           </Badge>
                         </span>
                       )}
@@ -595,6 +620,134 @@ export function ConsoleShell({
                 {activeScenario ? `${t("common.scenarioTag")}: ${activeScenario.name}` : t("nav.branchMain")}
               </span>
             </button>
+
+            {/* Top-Bar Notification Bell + Live Dropdown */}
+            <div className="relative shrink-0" ref={bellRef}>
+              <button
+                type="button"
+                data-testid="notification-bell-btn"
+                onClick={() => setBellOpen((v) => !v)}
+                title={t("nav.bellTitle")}
+                className="relative flex h-8 w-8 items-center justify-center rounded-[8px] border cursor-pointer transition-colors shrink-0"
+                style={{
+                  background: bellOpen ? "var(--accent-soft)" : "var(--bg-surface)",
+                  borderColor: bellOpen ? "var(--accent-border)" : "var(--border-subtle)",
+                  color: bellOpen ? "var(--accent-text)" : "var(--text-secondary)",
+                }}
+              >
+                <Bell size={14} />
+                {unreadNotifications > 0 && (
+                  <span
+                    data-testid="notification-bell-badge"
+                    className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full text-[9.5px] font-bold font-mono-num text-white flex items-center justify-center leading-none"
+                    style={{ background: "#dc2626" }}
+                  >
+                    {unreadNotifications > 99 ? "99+" : unreadNotifications}
+                  </span>
+                )}
+              </button>
+
+              {bellOpen && (
+                <div
+                  data-testid="notification-bell-popover"
+                  className="absolute right-0 mt-1.5 w-[370px] max-w-[90vw] rounded-[12px] border overflow-hidden z-50"
+                  style={{
+                    background: "var(--bg-surface)",
+                    borderColor: "var(--border-subtle)",
+                    boxShadow: "var(--shadow-lg)",
+                  }}
+                >
+                  <div
+                    className="px-3.5 py-2.5 flex items-center justify-between gap-2"
+                    style={{ borderBottom: "1px solid var(--border-subtle)" }}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                        {t("nav.bellTitle")}
+                      </span>
+                      {unreadNotifications > 0 && (
+                        <Badge tone="red" mono>
+                          {unreadNotifications}
+                        </Badge>
+                      )}
+                    </div>
+                    {unreadNotifications > 0 && onMarkAllNotificationsRead && (
+                      <button
+                        type="button"
+                        data-testid="bell-mark-all-read"
+                        onClick={() => onMarkAllNotificationsRead()}
+                        className="inline-flex items-center gap-1 text-[11.5px] font-medium cursor-pointer bg-transparent border-0"
+                        style={{ color: "var(--accent-text)" }}
+                      >
+                        <CheckCheck size={12} />
+                        {t("notifications.markAllRead")}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-[340px] overflow-y-auto divide-y" style={{ borderColor: "var(--border-subtle)" }}>
+                    {recentNotifications.length === 0 ? (
+                      <div className="py-8 px-4 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
+                        {t("notifications.emptyInbox")}
+                      </div>
+                    ) : (
+                      recentNotifications.slice(0, 8).map((item) => {
+                        const isUnread = !item.readAt;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              setBellOpen(false);
+                              onOpenNotification?.(item);
+                            }}
+                            className="w-full text-left px-3.5 py-2.5 cursor-pointer border-0 transition-colors block"
+                            style={{
+                              background: isUnread ? "var(--accent-soft)" : "transparent",
+                            }}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-semibold" style={{ color: "var(--accent-text)" }}>
+                                {t(`notifications.category_${item.category}`)}
+                              </span>
+                              <span className="text-[10.5px] font-mono-num" style={{ color: "var(--text-muted)" }}>
+                                {new Date(item.createdAt).toLocaleTimeString()}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-[12.5px] font-semibold truncate" style={{ color: "var(--text-primary)" }}>
+                              {item.title}
+                            </div>
+                            {item.body && (
+                              <div className="mt-0.5 text-[11.5px] line-clamp-2" style={{ color: "var(--text-secondary)" }}>
+                                {item.body}
+                              </div>
+                            )}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <div
+                    className="px-3.5 py-2 flex items-center justify-center"
+                    style={{ borderTop: "1px solid var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                  >
+                    <button
+                      type="button"
+                      data-testid="bell-open-center"
+                      onClick={() => {
+                        setBellOpen(false);
+                        onSelectPage("notifications");
+                      }}
+                      className="text-[12px] font-semibold cursor-pointer bg-transparent border-0"
+                      style={{ color: "var(--accent-text)" }}
+                    >
+                      {t("notifications.openCenter")}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
 
             {/* Compact Bilingual Toggle (中 / EN) */}
             <button
