@@ -3,6 +3,7 @@ package query
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sort"
@@ -28,35 +29,49 @@ const maxSearchFetch = 500
 // defaultRRFK is the standard Reciprocal Rank Fusion smoothing constant.
 const defaultRRFK = 60.0
 
-// TextSearchRequest is a full-text query (Spec 4.2) with an optional scalar pre-filter.
+// TextSearchRequest is a full-text query (Spec 4.2) with an optional scalar pre-filter, facets, cursor pagination, and reranking.
 type TextSearchRequest struct {
 	Query           string          `json:"query"`
 	Where           *objstore.Where `json:"where,omitempty"`
 	PageSize        int             `json:"pageSize,omitempty"`
+	PageToken       string          `json:"pageToken,omitempty"`
+	Facets          []FacetRequest  `json:"facets,omitempty"`
+	Rerank          bool            `json:"rerank,omitempty"`
+	RerankTopN      int             `json:"rerankTopN,omitempty"`
 	OntologyVersion *int64          `json:"ontologyVersion,omitempty"`
 }
 
-// SemanticSearchRequest is a vector (k-NN) query with an optional scalar pre-filter.
+// SemanticSearchRequest is a vector (k-NN) query with an optional scalar pre-filter, facets, cursor pagination, and reranking.
 type SemanticSearchRequest struct {
 	Query           string          `json:"query"`
 	Where           *objstore.Where `json:"where,omitempty"`
 	K               int             `json:"k,omitempty"`
+	PageSize        int             `json:"pageSize,omitempty"`
+	PageToken       string          `json:"pageToken,omitempty"`
+	Facets          []FacetRequest  `json:"facets,omitempty"`
+	Rerank          bool            `json:"rerank,omitempty"`
+	RerankTopN      int             `json:"rerankTopN,omitempty"`
 	OntologyVersion *int64          `json:"ontologyVersion,omitempty"`
 }
 
-// HybridSearchRequest combines full-text BM25 and vector k-NN via Reciprocal Rank Fusion (RRF).
+// HybridSearchRequest combines full-text BM25 and vector k-NN via Reciprocal Rank Fusion (RRF),
+// with optional facets, cursor pagination, and reranking.
 type HybridSearchRequest struct {
 	Query           string          `json:"query"`
 	Where           *objstore.Where `json:"where,omitempty"`
 	PageSize        int             `json:"pageSize,omitempty"`
+	PageToken       string          `json:"pageToken,omitempty"`
 	K               int             `json:"k,omitempty"`
 	TextWeight      *float64        `json:"textWeight,omitempty"`
 	VectorWeight    *float64        `json:"vectorWeight,omitempty"`
+	Facets          []FacetRequest  `json:"facets,omitempty"`
+	Rerank          bool            `json:"rerank,omitempty"`
+	RerankTopN      int             `json:"rerankTopN,omitempty"`
 	OntologyVersion *int64          `json:"ontologyVersion,omitempty"`
 }
 
 // SearchHit is one result: the object as Service.Search would return it (so the same redaction
-// applies), plus the OpenSearch or RRF relevance score.
+// applies), plus the OpenSearch, RRF, or Reranker relevance score.
 type SearchHit struct {
 	ObjectView
 	Score float64 `json:"score"`
@@ -64,9 +79,13 @@ type SearchHit struct {
 
 // SearchResultPage is a text/semantic/hybrid search result.
 type SearchResultPage struct {
-	Data            []SearchHit `json:"data"`
-	OntologyVersion int64       `json:"ontologyVersion"`
-	Visibility      string      `json:"visibility,omitempty"`
+	Data            []SearchHit              `json:"data"`
+	NextPageToken   string                   `json:"nextPageToken,omitempty"`
+	TotalCount      int                      `json:"totalCount,omitempty"`
+	Facets          map[string][]FacetBucket `json:"facets,omitempty"`
+	Reranked        bool                     `json:"reranked,omitempty"`
+	OntologyVersion int64                    `json:"ontologyVersion"`
+	Visibility      string                   `json:"visibility,omitempty"`
 	// IndexIncomplete reports that the built-in index is still being filled or brought up to date, so that hits may
 	// be missing or ranked by an older text. The search continues to fill it; ask again later.
 	IndexIncomplete bool `json:"indexIncomplete,omitempty"`
@@ -128,8 +147,14 @@ func (s *Service) TextSearch(ctx context.Context, c Caller, typ string, req Text
 	if req.Query == "" {
 		return nil, apperr.BadRequest("INVALID_QUERY", "query must not be empty")
 	}
+	opts := searchPageOptions{
+		PageToken:  req.PageToken,
+		Facets:     req.Facets,
+		Rerank:     req.Rerank,
+		RerankTopN: req.RerankTopN,
+	}
 	if s.OpenSearch == nil && s.PgVector != nil {
-		return s.pgVectorSearchObjects(ctx, c, ont, ot, typ, "text", req.Query, req.Where, req.PageSize, 1.0, 0.0)
+		return s.pgVectorSearchObjects(ctx, c, ont, ot, typ, "text", req.Query, req.Where, req.PageSize, 1.0, 0.0, opts)
 	}
 	fields := ot.Search.TextFields
 	if len(fields) == 0 {
@@ -139,17 +164,28 @@ func (s *Service) TextSearch(ctx context.Context, c Caller, typ string, req Text
 	if err != nil {
 		return nil, err
 	}
+	cur, qHash, err := s.validateSearchOptions(c, ont, ot, "text", typ, req.Query, req.Where, opts)
+	if err != nil {
+		return nil, err
+	}
 	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
-		return &SearchResultPage{Data: []SearchHit{}, OntologyVersion: ont.Version, Visibility: VisibilityPushdown}, nil
+		return &SearchResultPage{
+			Data:            []SearchHit{},
+			Facets:          computeFacetsFromObjects(ot, nil, opts.Facets),
+			Reranked:        opts.Rerank,
+			OntologyVersion: ont.Version,
+			Visibility:      VisibilityPushdown,
+		}, nil
 	}
 	cols := make([]any, len(fields))
 	for i, f := range fields {
 		cols[i] = objstore.ColumnName(ot.Properties[f])
 	}
 	baseClause := map[string]any{"multi_match": map[string]any{"query": req.Query, "fields": cols}}
-	return s.runSearch(ctx, c, ont, ot, typ, baseClause, whereDSL, "text", req.PageSize, func(hits []search.Hit, vis visibility) ([]search.Hit, error) {
-		return s.patchTextSearchHits(ctx, ot, typ, hits, req.Where, req.Query, vis)
-	})
+	return s.runSearch(ctx, c, ont, ot, typ, req.Query, baseClause, whereDSL, "text", req.PageSize, opts, cur, qHash,
+		func(hits []search.Hit, vis visibility) ([]search.Hit, error) {
+			return s.patchTextSearchHits(ctx, c, ot, typ, hits, req.Where, req.Query, vis, false)
+		})
 }
 
 // SemanticSearch runs a k-NN query over ot's vector(N)+derivedFrom property and returns the
@@ -167,8 +203,18 @@ func (s *Service) SemanticSearch(ctx context.Context, c Caller, typ string, req 
 	if req.Query == "" {
 		return nil, apperr.BadRequest("INVALID_QUERY", "query must not be empty")
 	}
+	opts := searchPageOptions{
+		PageToken:  req.PageToken,
+		Facets:     req.Facets,
+		Rerank:     req.Rerank,
+		RerankTopN: req.RerankTopN,
+	}
+	size := req.PageSize
+	if size <= 0 {
+		size = req.K
+	}
 	if s.OpenSearch == nil && s.PgVector != nil {
-		return s.pgVectorSearchObjects(ctx, c, ont, ot, typ, "semantic", req.Query, req.Where, req.K, 0.0, 1.0)
+		return s.pgVectorSearchObjects(ctx, c, ont, ot, typ, "semantic", req.Query, req.Where, size, 0.0, 1.0, opts)
 	}
 	if s.Embedder == nil {
 		return nil, apperr.New(http.StatusNotImplemented, "SEARCH_UNAVAILABLE", "no embedder is configured; semantic search is unavailable")
@@ -181,8 +227,18 @@ func (s *Service) SemanticSearch(ctx context.Context, c Caller, typ string, req 
 	if err != nil {
 		return nil, err
 	}
+	cur, qHash, err := s.validateSearchOptions(c, ont, ot, "semantic", typ, req.Query, req.Where, opts)
+	if err != nil {
+		return nil, err
+	}
 	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
-		return &SearchResultPage{Data: []SearchHit{}, OntologyVersion: ont.Version, Visibility: VisibilityPushdown}, nil
+		return &SearchResultPage{
+			Data:            []SearchHit{},
+			Facets:          computeFacetsFromObjects(ot, nil, opts.Facets),
+			Reranked:        opts.Rerank,
+			OntologyVersion: ont.Version,
+			Visibility:      VisibilityPushdown,
+		}, nil
 	}
 	embStart := time.Now()
 	vectors, err := s.Embedder.Embed(ctx, []string{req.Query})
@@ -194,11 +250,33 @@ func (s *Service) SemanticSearch(ctx context.Context, c Caller, typ string, req 
 	if k <= 0 {
 		k = 10
 	}
+	if size <= 0 {
+		size = k
+	}
+	knnK := k
+	if opts.Rerank {
+		pool := opts.RerankTopN
+		if pool <= 0 {
+			pool = max(size*3, 20)
+		}
+		if pool > maxRerankPool {
+			pool = maxRerankPool
+		}
+		if pool > knnK {
+			knnK = pool
+		}
+	}
+	if len(opts.Facets) > 0 || cur != nil {
+		if knnK < size*overFetchFactor {
+			knnK = min(max(size*overFetchFactor, 50), maxSearchFetch)
+		}
+	}
 	col := objstore.ColumnName(vecs[0])
-	baseClause := map[string]any{"knn": map[string]any{col: map[string]any{"vector": vectors[0], "k": k}}}
-	return s.runSearch(ctx, c, ont, ot, typ, baseClause, whereDSL, "semantic", k, func(hits []search.Hit, vis visibility) ([]search.Hit, error) {
-		return s.patchVectorSearchHits(ctx, ont, ot, typ, hits, req.Where, vecs[0], vectors[0], vis)
-	})
+	baseClause := map[string]any{"knn": map[string]any{col: map[string]any{"vector": vectors[0], "k": knnK}}}
+	return s.runSearch(ctx, c, ont, ot, typ, req.Query, baseClause, whereDSL, "semantic", size, opts, cur, qHash,
+		func(hits []search.Hit, vis visibility) ([]search.Hit, error) {
+			return s.patchVectorSearchHits(ctx, c, ont, ot, typ, hits, req.Where, vecs[0], s.Embedder, vectors[0], vis)
+		})
 }
 
 // HybridSearch runs BM25 full-text and k-NN vector search concurrently and fuses rankings via RRF.
@@ -215,6 +293,12 @@ func (s *Service) HybridSearch(ctx context.Context, c Caller, typ string, req Hy
 	if req.Query == "" {
 		return nil, apperr.BadRequest("INVALID_QUERY", "query must not be empty")
 	}
+	opts := searchPageOptions{
+		PageToken:  req.PageToken,
+		Facets:     req.Facets,
+		Rerank:     req.Rerank,
+		RerankTopN: req.RerankTopN,
+	}
 	if s.OpenSearch == nil && s.PgVector != nil {
 		tw, vw := 1.0, 1.0
 		if req.TextWeight != nil {
@@ -223,11 +307,14 @@ func (s *Service) HybridSearch(ctx context.Context, c Caller, typ string, req Hy
 		if req.VectorWeight != nil {
 			vw = *req.VectorWeight
 		}
+		if tw < 0 || vw < 0 || tw+vw <= 0 {
+			return nil, apperr.BadRequest("INVALID_QUERY", "textWeight and vectorWeight must be >= 0 with a positive sum")
+		}
 		size := req.PageSize
 		if size <= 0 {
 			size = req.K
 		}
-		return s.pgVectorSearchObjects(ctx, c, ont, ot, typ, "hybrid", req.Query, req.Where, size, tw, vw)
+		return s.pgVectorSearchObjects(ctx, c, ont, ot, typ, "hybrid", req.Query, req.Where, size, tw, vw, opts)
 	}
 	if len(ot.Search.TextFields) == 0 {
 		return nil, apperr.New(http.StatusBadRequest, "SEARCH_NOT_CONFIGURED", "object type %q has search.textFields empty", typ)
@@ -253,8 +340,18 @@ func (s *Service) HybridSearch(ctx context.Context, c Caller, typ string, req Hy
 	if err != nil {
 		return nil, err
 	}
+	cur, qHash, err := s.validateSearchOptions(c, ont, ot, "hybrid", typ, req.Query, req.Where, opts)
+	if err != nil {
+		return nil, err
+	}
 	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
-		return &SearchResultPage{Data: []SearchHit{}, OntologyVersion: ont.Version, Visibility: VisibilityPushdown}, nil
+		return &SearchResultPage{
+			Data:            []SearchHit{},
+			Facets:          computeFacetsFromObjects(ot, nil, opts.Facets),
+			Reranked:        opts.Rerank,
+			OntologyVersion: ont.Version,
+			Visibility:      VisibilityPushdown,
+		}, nil
 	}
 
 	embStart := time.Now()
@@ -274,9 +371,15 @@ func (s *Service) HybridSearch(ctx context.Context, c Caller, typ string, req Hy
 	}
 	vis := s.visibilityFor(ctx, c, ot)
 	metrics.CountQueryVisibility("hybrid", vis.strategy)
+	hasScen := hasScenarioOverlay(ctx, typ)
 	fetch := candK
 	if vis.strategy == VisibilityPerObject && fetch < size*overFetchFactor {
 		fetch = size * overFetchFactor
+	}
+	if len(opts.Facets) > 0 || opts.Rerank || cur != nil || hasScen {
+		if fetch < 200 {
+			fetch = 200
+		}
 	}
 	if fetch > maxSearchFetch {
 		fetch = maxSearchFetch
@@ -315,16 +418,16 @@ func (s *Service) HybridSearch(ctx context.Context, c Caller, typ string, req Hy
 		return nil, apperr.New(http.StatusBadGateway, "SEARCH_FAILED", "search failed").Wrap(vecErr)
 	}
 
-	textHits, err = s.patchTextSearchHits(ctx, ot, typ, textHits, req.Where, req.Query, vis)
+	textHits, err = s.patchTextSearchHits(ctx, c, ot, typ, textHits, req.Where, req.Query, vis, false)
 	if err != nil {
 		return nil, queryErr(err)
 	}
-	vecHits, err = s.patchVectorSearchHits(ctx, ont, ot, typ, vecHits, req.Where, vecs[0], vectors[0], vis)
+	vecHits, err = s.patchVectorSearchHits(ctx, c, ont, ot, typ, vecHits, req.Where, vecs[0], s.Embedder, vectors[0], vis)
 	if err != nil {
 		return nil, queryErr(err)
 	}
 	fused := rrfFuse(textHits, vecHits, tw, vw)
-	return s.hydrateSearchHits(ctx, c, ont, ot, typ, fused, vis, size)
+	return s.hydrateSearchHits(ctx, c, ont, ot, typ, req.Query, fused, vis, size, opts, cur, qHash, len(fused), nil, false, hasScen, false)
 }
 
 func rrfFuse(textHits, vecHits []search.Hit, textWeight, vecWeight float64) []search.Hit {
@@ -370,8 +473,8 @@ func buildFilteredQuery(baseClause, whereDSL map[string]any, vis visibility, fet
 	return map[string]any{"size": fetch, "query": q}
 }
 
-func (s *Service) runSearch(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType, typ string,
-	baseClause, whereDSL map[string]any, mode string, wantSize int,
+func (s *Service) runSearch(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType, typ, queryText string,
+	baseClause, whereDSL map[string]any, mode string, wantSize int, opts searchPageOptions, cur *searchCursor, qHash string,
 	patch func([]search.Hit, visibility) ([]search.Hit, error)) (*SearchResultPage, error) {
 	size := wantSize
 	if size <= 0 {
@@ -379,70 +482,169 @@ func (s *Service) runSearch(ctx context.Context, c Caller, ont *spec.CompiledOnt
 	}
 	vis := s.visibilityFor(ctx, c, ot)
 	metrics.CountQueryVisibility(mode, vis.strategy)
-	fetch := size
+	hasScen := hasScenarioOverlay(ctx, typ)
+
+	var aggs map[string]any
+	useNativeAggs := len(opts.Facets) > 0 && !hasScen && vis.strategy != VisibilityPerObject && !hasRestrictedView(ot)
+	if useNativeAggs {
+		var ok bool
+		if aggs, ok = buildOpenSearchAggs(ot, opts.Facets); !ok {
+			useNativeAggs = false
+		}
+	}
+	useSearchAfter := cur != nil && !hasScen && !opts.Rerank && vis.strategy != VisibilityPerObject && !hasRestrictedView(ot)
+
+	fetch := size + 1
 	if vis.strategy == VisibilityPerObject || hasRestrictedView(ot) {
-		fetch = size * overFetchFactor
+		fetch = max(fetch, size*overFetchFactor)
+	}
+	if opts.Rerank {
+		pool := opts.RerankTopN
+		if pool <= 0 {
+			pool = max(size*3, 20)
+		}
+		if pool > maxRerankPool {
+			pool = maxRerankPool
+		}
+		fetch = max(fetch, pool)
+	}
+	if len(opts.Facets) > 0 && !useNativeAggs {
+		fetch = max(fetch, 200)
+	}
+	if cur != nil && !useSearchAfter {
+		fetch = maxSearchFetch
+	}
+	if hasScen {
+		fetch = max(fetch, size*3)
 	}
 	if fetch > maxSearchFetch {
 		fetch = maxSearchFetch
 	}
+
 	query := buildFilteredQuery(baseClause, whereDSL, vis, fetch)
+	query["sort"] = []any{
+		map[string]any{"_score": "desc"},
+		map[string]any{"_pk": "asc"},
+	}
+	if useSearchAfter {
+		query["search_after"] = []any{cur.Score, cur.PK}
+	}
+	if useNativeAggs {
+		query["aggs"] = aggs
+	}
+
 	index := search.IndexName(tenant.OrgFrom(ctx), ont.APIName, typ)
 	st := time.Now()
-	hits, _, err := s.OpenSearch.Search(ctx, index, query)
+	hits, osTotal, rawAggs, err := s.OpenSearch.SearchWithAggs(ctx, index, query)
 	metrics.ObserveSearch(mode, err, time.Since(st))
 	if err != nil {
 		return nil, apperr.New(http.StatusBadGateway, "SEARCH_FAILED", "search failed").Wrap(err)
 	}
+	osMore := len(hits) >= fetch
 	if patch != nil {
 		hits, err = patch(hits, vis)
 		if err != nil {
 			return nil, queryErr(err)
 		}
 	}
-	return s.hydrateSearchHits(ctx, c, ont, ot, typ, hits, vis, size)
+	return s.hydrateSearchHits(ctx, c, ont, ot, typ, queryText, hits, vis, size, opts, cur, qHash, osTotal, rawAggs, useNativeAggs, hasScen, osMore)
 }
 
-func (s *Service) hydrateSearchHits(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType, typ string,
-	hits []search.Hit, vis visibility, size int) (*SearchResultPage, error) {
-	page := &SearchResultPage{Data: []SearchHit{}, OntologyVersion: ont.Version, Visibility: vis.strategy}
+func (s *Service) hydrateSearchHits(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType, typ, queryText string,
+	hits []search.Hit, vis visibility, size int, opts searchPageOptions, cur *searchCursor, qHash string,
+	osTotal int, rawAggs map[string]json.RawMessage, useNativeAggs, hasScen, osMore bool) (*SearchResultPage, error) {
+	page := &SearchResultPage{
+		Data:            []SearchHit{},
+		OntologyVersion: ont.Version,
+		Visibility:      vis.strategy,
+		Reranked:        opts.Rerank,
+	}
 	if len(hits) == 0 {
+		if len(opts.Facets) > 0 {
+			page.Facets = computeFacetsFromObjects(ot, nil, opts.Facets)
+		}
 		return page, nil
 	}
-	refs := make([]objstore.ObjectRef, len(hits))
+
+	refs := make([]objstore.ObjectRef, 0, len(hits))
 	scores := make(map[string]float64, len(hits))
-	for i, h := range hits {
-		refs[i] = objstore.ObjectRef{Type: typ, PK: h.ID}
+	seenRef := make(map[string]bool, len(hits))
+	for _, h := range hits {
+		if seenRef[h.ID] {
+			continue
+		}
+		seenRef[h.ID] = true
+		refs = append(refs, objstore.ObjectRef{Type: typ, PK: h.ID})
 		scores[h.ID] = h.Score
 	}
 	objs, err := s.storeFor(ctx).GetMany(ctx, ont, refs)
 	if err != nil {
 		return nil, err
 	}
-	var ordered []*objstore.Object
+
+	needFullWindow := len(opts.Facets) > 0 || opts.Rerank || cur != nil
+	var visibleObjs []*objstore.Object
+	rejectedByPermitted := 0
 	for _, ref := range refs {
 		o := objs[ref]
 		if o == nil {
 			continue
 		}
-		check := s.permitted
+		var ok bool
 		if vis.strategy == VisibilityPerObject {
-			check = func(c Caller, ot *spec.ObjectType, o *objstore.Object) (bool, error) {
-				return s.visibleObject(ctx, c, ot, o)
+			ok, err = s.visibleObject(ctx, c, ot, o)
+		} else {
+			ok, err = s.permitted(c, ot, o)
+			if err == nil && !ok {
+				rejectedByPermitted++
 			}
 		}
-		ok, err := check(c, ot, o)
 		if err != nil {
 			return nil, err
 		}
 		if !ok {
 			continue
 		}
-		if ordered = append(ordered, o); len(ordered) == size {
+		visibleObjs = append(visibleObjs, o)
+		if !needFullWindow && len(visibleObjs) >= size+1 {
 			break
 		}
 	}
-	views, err := s.views(ctx, c, ont, ordered)
+
+	sortScoredObjects(visibleObjs, scores)
+	page.TotalCount = len(visibleObjs)
+	if !hasScen && vis.strategy != VisibilityPerObject && !hasRestrictedView(ot) && rejectedByPermitted == 0 && cur == nil && osTotal > len(visibleObjs) {
+		page.TotalCount = osTotal
+	}
+
+	if len(opts.Facets) > 0 {
+		if useNativeAggs && rejectedByPermitted == 0 {
+			if parsed, ok := parseOpenSearchAggs(rawAggs, opts.Facets); ok {
+				page.Facets = parsed
+			}
+		}
+		if page.Facets == nil {
+			page.Facets = computeFacetsFromObjects(ot, visibleObjs, opts.Facets)
+		}
+	}
+
+	if opts.Rerank {
+		visibleObjs, err = s.applyRerank(ctx, c, ot, queryText, visibleObjs, scores, size, opts.RerankTopN)
+		if err != nil {
+			return nil, err
+		}
+		if opts.RerankTopN > 0 && len(visibleObjs) < page.TotalCount {
+			page.TotalCount = len(visibleObjs)
+		}
+	}
+
+	pageObjs, hasMore := sliceSearchPage(visibleObjs, scores, cur, size, osMore && !opts.Rerank && !hasScen && len(opts.Facets) == 0)
+	if hasMore && len(pageObjs) > 0 {
+		last := pageObjs[len(pageObjs)-1]
+		page.NextPageToken = s.pageTokens().encodeSearchCursor(searchCursor{Score: scores[last.Ref.PK], PK: last.Ref.PK}, ont.Version, qHash)
+	}
+
+	views, err := s.views(ctx, c, ont, pageObjs)
 	if err != nil {
 		return nil, err
 	}

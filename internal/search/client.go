@@ -197,21 +197,28 @@ func (c *Client) Bulk(ctx context.Context, ops []BulkOp) ([]BulkResult, error) {
 }
 
 // Search runs query (an OpenSearch query DSL body, e.g. {"size":10,"query":{...}}) against index
-// and returns the raw hits (each with its _id, _score and _source).
+// and returns the raw hits (each with its _id, _score, _source, and optional sort tuple).
 type Hit struct {
 	ID     string         `json:"_id"`
 	Score  float64        `json:"_score"`
 	Source map[string]any `json:"_source"`
+	Sort   []any          `json:"sort,omitempty"`
 }
 
 func (c *Client) Search(ctx context.Context, index string, query map[string]any) ([]Hit, int, error) {
+	hits, total, _, err := c.SearchWithAggs(ctx, index, query)
+	return hits, total, err
+}
+
+// SearchWithAggs runs an OpenSearch query DSL body and returns hits, total match count, and raw aggregations.
+func (c *Client) SearchWithAggs(ctx context.Context, index string, query map[string]any) ([]Hit, int, map[string]json.RawMessage, error) {
 	body, err := json.Marshal(query)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	raw, err := c.do(ctx, http.MethodPost, "/"+index+"/_search", "application/json", body)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	var resp struct {
 		Hits struct {
@@ -220,11 +227,12 @@ func (c *Client) Search(ctx context.Context, index string, query map[string]any)
 			} `json:"total"`
 			Hits []Hit `json:"hits"`
 		} `json:"hits"`
+		Aggregations map[string]json.RawMessage `json:"aggregations"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, 0, fmt.Errorf("opensearch: invalid search response: %w", err)
+		return nil, 0, nil, fmt.Errorf("opensearch: invalid search response: %w", err)
 	}
-	return resp.Hits.Hits, resp.Hits.Total.Value, nil
+	return resp.Hits.Hits, resp.Hits.Total.Value, resp.Aggregations, nil
 }
 
 // Ping checks the cluster is reachable (used for readiness, not on the request path).

@@ -62,12 +62,14 @@ class OrderBy(Generic[F]):
 
 
 class Metric(Generic[F]):
-    __slots__ = ("op", "field", "name")
+    __slots__ = ("op", "field", "name", "percentile")
 
-    def __init__(self, op: str, field: Optional[F] = None, name: Optional[str] = None) -> None:
+    def __init__(self, op: str, field: Optional[F] = None, name: Optional[str] = None,
+                 percentile: Optional[float] = None) -> None:
         self.op = op
         self.field = field
         self.name = name
+        self.percentile = percentile
 
     def to_json(self) -> JSONObject:
         out: JSONObject = {"op": self.op}
@@ -75,7 +77,15 @@ class Metric(Generic[F]):
             out["field"] = self.field
         if self.name is not None:
             out["name"] = self.name
+        if self.percentile is not None:
+            out["percentile"] = self.percentile
         return out
+
+
+@dataclass(frozen=True)
+class FacetBucket:
+    value: str
+    count: int
 
 
 @dataclass(frozen=True)
@@ -121,6 +131,10 @@ class SearchResultPage(Generic[P]):
     data: List[SearchHit[P]]
     ontology_version: int
     visibility: Optional[str] = None
+    next_page_token: Optional[str] = None
+    total_count: Optional[int] = None
+    facets: Optional[Dict[str, List[FacetBucket]]] = None
+    reranked: bool = False
 
 
 @dataclass(frozen=True)
@@ -560,10 +574,23 @@ def _search_hit(d: Mapping[str, Any], parse: Callable[[Mapping[str, Any]], P]) -
 
 
 def _search_page(d: Mapping[str, Any], parse: Callable[[Mapping[str, Any]], P]) -> SearchResultPage[P]:
+    raw_facets = d.get("facets")
+    facets: Optional[Dict[str, List[FacetBucket]]] = None
+    if isinstance(raw_facets, dict):
+        facets = {
+            str(k): [FacetBucket(value=str(_dict(b).get("value", "")), count=_int(_dict(b).get("count")))
+                     for b in _list(v)]
+            for k, v in raw_facets.items()
+        }
+    total_raw = d.get("totalCount")
     return SearchResultPage(
         data=[_search_hit(_dict(x), parse) for x in _list(d.get("data"))],
         ontology_version=_int(d.get("ontologyVersion")),
         visibility=_str(d.get("visibility")),
+        next_page_token=_str(d.get("nextPageToken")),
+        total_count=_int(total_raw) if total_raw is not None else None,
+        facets=facets,
+        reranked=bool(d.get("reranked", False)),
     )
 
 
@@ -851,12 +878,15 @@ class ObjectSet(Generic[P, F, L]):
                 return
 
     def aggregate(self, where: Optional[Where[F]] = None, group_by: Sequence[F] = (),
-                  metrics: Sequence[Metric[F]] = (), limit: Optional[int] = None) -> AggregateResult:
+                  metrics: Sequence[Metric[F]] = (), limit: Optional[int] = None,
+                  group_by_buckets: Sequence[JSONObject] = ()) -> AggregateResult:
         body: JSONObject = {}
         if where is not None:
             body["where"] = where.to_json()
         if group_by:
             body["groupBy"] = list(group_by)
+        if group_by_buckets:
+            body["groupByBuckets"] = list(group_by_buckets)
         if metrics:
             body["metrics"] = [m.to_json() for m in metrics]
         if limit is not None:
@@ -871,25 +901,48 @@ class ObjectSet(Generic[P, F, L]):
         )
 
     def text_search(self, query: str, where: Optional[Where[F]] = None, page_size: Optional[int] = None,
-                    ontology_version: Optional[int] = None) -> SearchResultPage[P]:
-        """Full-text BM25 search with an optional scalar pre-filter."""
+                    ontology_version: Optional[int] = None, *,
+                    page_token: Optional[str] = None, facets: Sequence[JSONObject] = (),
+                    rerank: Optional[bool] = None, rerank_top_n: Optional[int] = None) -> SearchResultPage[P]:
+        """Full-text BM25 search with an optional scalar pre-filter, facets, cursor pagination, and reranking."""
         body: JSONObject = {"query": query}
         if where is not None:
             body["where"] = where.to_json()
         if page_size is not None:
             body["pageSize"] = page_size
+        if page_token:
+            body["pageToken"] = page_token
+        if facets:
+            body["facets"] = list(facets)
+        if rerank is not None:
+            body["rerank"] = rerank
+        if rerank_top_n is not None:
+            body["rerankTopN"] = rerank_top_n
         if ontology_version is not None:
             body["ontologyVersion"] = ontology_version
         return _search_page(self._t.request("query", "POST", self._path("search", "text"), body), self._parse)
 
     def semantic_search(self, query: str, where: Optional[Where[F]] = None, k: Optional[int] = None,
-                        ontology_version: Optional[int] = None) -> SearchResultPage[P]:
-        """Vector k-NN semantic search with an optional scalar pre-filter."""
+                        ontology_version: Optional[int] = None, *,
+                        page_size: Optional[int] = None, page_token: Optional[str] = None,
+                        facets: Sequence[JSONObject] = (), rerank: Optional[bool] = None,
+                        rerank_top_n: Optional[int] = None) -> SearchResultPage[P]:
+        """Vector k-NN semantic search with an optional scalar pre-filter, facets, cursor pagination, and reranking."""
         body: JSONObject = {"query": query}
         if where is not None:
             body["where"] = where.to_json()
         if k is not None:
             body["k"] = k
+        if page_size is not None:
+            body["pageSize"] = page_size
+        if page_token:
+            body["pageToken"] = page_token
+        if facets:
+            body["facets"] = list(facets)
+        if rerank is not None:
+            body["rerank"] = rerank
+        if rerank_top_n is not None:
+            body["rerankTopN"] = rerank_top_n
         if ontology_version is not None:
             body["ontologyVersion"] = ontology_version
         return _search_page(self._t.request("query", "POST", self._path("search", "semantic"), body), self._parse)
@@ -897,19 +950,29 @@ class ObjectSet(Generic[P, F, L]):
     def hybrid_search(self, query: str, where: Optional[Where[F]] = None, page_size: Optional[int] = None,
                       k: Optional[int] = None, text_weight: Optional[float] = None,
                       vector_weight: Optional[float] = None,
-                      ontology_version: Optional[int] = None) -> SearchResultPage[P]:
-        """Hybrid Reciprocal Rank Fusion (BM25 + k-NN) search with an optional scalar pre-filter."""
+                      ontology_version: Optional[int] = None, *,
+                      page_token: Optional[str] = None, facets: Sequence[JSONObject] = (),
+                      rerank: Optional[bool] = None, rerank_top_n: Optional[int] = None) -> SearchResultPage[P]:
+        """Hybrid Reciprocal Rank Fusion (BM25 + k-NN) search with facets, cursor pagination, and reranking."""
         body: JSONObject = {"query": query}
         if where is not None:
             body["where"] = where.to_json()
         if page_size is not None:
             body["pageSize"] = page_size
+        if page_token:
+            body["pageToken"] = page_token
         if k is not None:
             body["k"] = k
         if text_weight is not None:
             body["textWeight"] = text_weight
         if vector_weight is not None:
             body["vectorWeight"] = vector_weight
+        if facets:
+            body["facets"] = list(facets)
+        if rerank is not None:
+            body["rerank"] = rerank
+        if rerank_top_n is not None:
+            body["rerankTopN"] = rerank_top_n
         if ontology_version is not None:
             body["ontologyVersion"] = ontology_version
         return _search_page(self._t.request("query", "POST", self._path("search", "hybrid"), body), self._parse)
@@ -997,6 +1060,12 @@ class ObjectSet(Generic[P, F, L]):
     def min(self, field: F, name: Optional[str] = None) -> Metric[F]:
         return Metric("min", field, name)
 
+    def count_distinct(self, field: F, name: Optional[str] = None) -> Metric[F]:
+        return Metric("countDistinct", field, name)
+
+    def percentile(self, field: F, p: float, name: Optional[str] = None) -> Metric[F]:
+        return Metric("percentile", field, name, p)
+
     def max(self, field: F, name: Optional[str] = None) -> Metric[F]:
         return Metric("max", field, name)
 
@@ -1044,12 +1113,15 @@ class InterfaceSet(Generic[P, F]):
 
     def aggregate(self, where: Optional[Where[F]] = None, metrics: Sequence[Metric[F]] = (),
                   group_by: Sequence[F] = (), limit: Optional[int] = None,
-                  ontology_version: Optional[int] = None) -> AggregateResult:
+                  ontology_version: Optional[int] = None,
+                  group_by_buckets: Sequence[JSONObject] = ()) -> AggregateResult:
         body: JSONObject = {}
         if where is not None:
             body["where"] = where.to_json()
         if group_by:
             body["groupBy"] = list(group_by)
+        if group_by_buckets:
+            body["groupByBuckets"] = list(group_by_buckets)
         if metrics:
             body["metrics"] = [m.to_json() for m in metrics]
         if limit is not None:
@@ -1129,6 +1201,12 @@ class InterfaceSet(Generic[P, F]):
     def min(self, field: F, name: Optional[str] = None) -> Metric[F]:
         return Metric("min", field, name)
 
+    def count_distinct(self, field: F, name: Optional[str] = None) -> Metric[F]:
+        return Metric("countDistinct", field, name)
+
+    def percentile(self, field: F, p: float, name: Optional[str] = None) -> Metric[F]:
+        return Metric("percentile", field, name, p)
+
     def max(self, field: F, name: Optional[str] = None) -> Metric[F]:
         return Metric("max", field, name)
 
@@ -1184,8 +1262,8 @@ class ObjectSetExpr:
         return ObjectSetsAPI(self._t).search(self._ast, order_by=order_by, page_size=page_size, page_token=page_token)
 
     def aggregate(self, group_by: Sequence[str] = (), metrics: Sequence[Metric[Any]] = (),
-                  limit: Optional[int] = None) -> AggregateResult:
-        return ObjectSetsAPI(self._t).aggregate(self._ast, group_by=group_by, metrics=metrics, limit=limit)
+                  limit: Optional[int] = None, group_by_buckets: Sequence[JSONObject] = ()) -> AggregateResult:
+        return ObjectSetsAPI(self._t).aggregate(self._ast, group_by=group_by, metrics=metrics, limit=limit, group_by_buckets=group_by_buckets)
 
     def subscribe(self, *, last_event_id: Optional[int] = None,
                   ontology_version: Optional[int] = None) -> Iterator[WatchEvent]:
@@ -1244,10 +1322,13 @@ class ObjectSetsAPI:
         return _page(d, lambda x: _object(x, _dict))
 
     def aggregate(self, object_set: Union[ObjectSetExpr, JSONObject], group_by: Sequence[str] = (),
-                  metrics: Sequence[Metric[Any]] = (), limit: Optional[int] = None) -> AggregateResult:
+                  metrics: Sequence[Metric[Any]] = (), limit: Optional[int] = None,
+                  group_by_buckets: Sequence[JSONObject] = ()) -> AggregateResult:
         body: JSONObject = {"objectSet": _unwrap_object_set(object_set)}
         if group_by:
             body["groupBy"] = list(group_by)
+        if group_by_buckets:
+            body["groupByBuckets"] = list(group_by_buckets)
         if metrics:
             body["metrics"] = [m.to_json() for m in metrics]
         if limit is not None:

@@ -80,8 +80,9 @@ func objectSearchableText(ot *spec.ObjectType, o *objstore.Object) string {
 
 // pgVectorSearchObjects answers a text, semantic or hybrid search from the built-in index, with the field checks of
 // the OpenSearch path. Filter and permissions are part of the SQL, or, where OpenFGA has to be asked about each
-// object, more candidates are read until the page is full.
-func (s *Service) pgVectorSearchObjects(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType, typ, mode, queryText string, where *objstore.Where, limit int, textWeight, vecWeight float64) (*SearchResultPage, error) {
+// object, more candidates are read until the page is full. Supports security-trimmed facets, cursor pagination,
+// pluggable reranking, and Copy-on-Write Scenario overlay fusion.
+func (s *Service) pgVectorSearchObjects(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType, typ, mode, queryText string, where *objstore.Where, limit int, textWeight, vecWeight float64, opts searchPageOptions) (*SearchResultPage, error) {
 	if !ot.HasMaterializedTable() {
 		return nil, apperr.BadRequest("SEARCH_NOT_CONFIGURED", "the objects of %q are not stored here, so there is no search index for them", typ)
 	}
@@ -92,8 +93,18 @@ func (s *Service) pgVectorSearchObjects(ctx context.Context, c Caller, ont *spec
 	if err := s.checkFields(c, ont, fields); err != nil {
 		return nil, err
 	}
+	cur, qHash, err := s.validateSearchOptions(c, ont, ot, mode, typ, queryText, where, opts)
+	if err != nil {
+		return nil, err
+	}
 	if !authz.ObjectTypePermittedByMarkings(ot, c.Markings) {
-		return &SearchResultPage{Data: []SearchHit{}, OntologyVersion: ont.Version, Visibility: VisibilityPushdown}, nil
+		return &SearchResultPage{
+			Data:            []SearchHit{},
+			Facets:          computeFacetsFromObjects(ot, nil, opts.Facets),
+			Reranked:        opts.Rerank,
+			OntologyVersion: ont.Version,
+			Visibility:      VisibilityPushdown,
+		}, nil
 	}
 	if limit <= 0 {
 		limit = 10
@@ -118,7 +129,12 @@ func (s *Service) pgVectorSearchObjects(ctx context.Context, c Caller, ont *spec
 	if err != nil {
 		return nil, err
 	}
-	page := &SearchResultPage{Data: []SearchHit{}, OntologyVersion: ont.Version, IndexIncomplete: !indexed}
+	page := &SearchResultPage{
+		Data:            []SearchHit{},
+		OntologyVersion: ont.Version,
+		IndexIncomplete: !indexed,
+		Reranked:        opts.Rerank,
+	}
 
 	visMap, err := s.linkedVisFor(ctx, c, ont, ot, where, nil)
 	if err != nil {
@@ -127,50 +143,114 @@ func (s *Service) pgVectorSearchObjects(ctx context.Context, c Caller, ont *spec
 	vis := s.sqlVisibilityFor(ctx, c, ont, ot)
 	page.Visibility = vis.strategy
 	metrics.CountQueryVisibility(mode, vis.strategy)
+	hasScen := hasScenarioOverlay(ctx, typ)
 	sq, none := vis.restrict(typ, objstore.SearchQuery{Where: where, Vis: visMap})
-	if none {
+	if none && !hasScen {
+		if len(opts.Facets) > 0 {
+			page.Facets = computeFacetsFromObjects(ot, nil, opts.Facets)
+		}
 		return page, nil
 	}
 	var filter search.KeyFilter
-	if filter.SQL, filter.Args, err = objstore.CompileKeysSQL(ctx, ont, typ, sq); err != nil {
-		return nil, queryErr(err)
+	if !none {
+		if filter.SQL, filter.Args, err = objstore.CompileKeysSQL(ctx, ont, typ, sq); err != nil {
+			return nil, queryErr(err)
+		}
 	}
-	fetch := limit
+
+	needFullWindow := len(opts.Facets) > 0 || opts.Rerank || cur != nil || hasScen
+	fetch := limit + 1
 	if vis.strategy == VisibilityPerObject {
-		fetch = limit * overFetchFactor
+		fetch = max(fetch, (limit+1)*overFetchFactor)
 	}
+	if needFullWindow {
+		fetch = max(fetch, maxSearchFetch)
+	}
+	if fetch > MaxScan {
+		fetch = MaxScan
+	}
+
 	known := map[string]*objstore.Object{} // the candidates seen so far, nil if the caller may not see them
 	var visible []*objstore.Object
 	scores := map[string]float64{}
+	var more bool
 	for {
 		var hits []search.Hit
-		var more bool
-		switch mode {
-		case "semantic":
-			hits, err = s.PgVector.Semantic(ctx, ix, qVec, filter, fetch)
-			more = len(hits) == fetch
-		case "text":
-			hits, err = s.PgVector.Text(ctx, ix, queryText, filter, fetch)
-			more = len(hits) == fetch
-		default:
-			hits, more, err = s.PgVector.Hybrid(ctx, ix, queryText, qVec, filter, textWeight, vecWeight, fetch)
+		more = false
+		if !none {
+			switch {
+			case mode == "hybrid" && hasScen:
+				textHits, terr := s.PgVector.Text(ctx, ix, queryText, filter, fetch)
+				if terr != nil {
+					return nil, apperr.New(http.StatusInternalServerError, "PGVECTOR_SEARCH_FAILED", "pgvector search failed").Wrap(terr)
+				}
+				vecHits, verr := s.PgVector.Semantic(ctx, ix, qVec, filter, fetch)
+				if verr != nil {
+					return nil, apperr.New(http.StatusInternalServerError, "PGVECTOR_SEARCH_FAILED", "pgvector search failed").Wrap(verr)
+				}
+				more = len(textHits) == fetch || len(vecHits) == fetch
+				if textHits, err = s.patchTextSearchHits(ctx, c, ot, typ, textHits, where, queryText, vis, true); err != nil {
+					return nil, queryErr(err)
+				}
+				if vecHits, err = s.patchVectorSearchHits(ctx, c, ont, ot, typ, vecHits, where, nil, emb, qVec, vis); err != nil {
+					return nil, queryErr(err)
+				}
+				hits = rrfFuse(textHits, vecHits, textWeight, vecWeight)
+			case mode == "semantic":
+				hits, err = s.PgVector.Semantic(ctx, ix, qVec, filter, fetch)
+				more = len(hits) == fetch
+			case mode == "text":
+				hits, err = s.PgVector.Text(ctx, ix, queryText, filter, fetch)
+				more = len(hits) == fetch
+			default:
+				hits, more, err = s.PgVector.Hybrid(ctx, ix, queryText, qVec, filter, textWeight, vecWeight, fetch)
+			}
+			if err != nil {
+				return nil, apperr.New(http.StatusInternalServerError, "PGVECTOR_SEARCH_FAILED", "pgvector search failed").Wrap(err)
+			}
 		}
-		if err != nil {
-			return nil, apperr.New(http.StatusInternalServerError, "PGVECTOR_SEARCH_FAILED", "pgvector search failed").Wrap(err)
+		if hasScen && !(mode == "hybrid" && !none) {
+			switch mode {
+			case "text":
+				hits, err = s.patchTextSearchHits(ctx, c, ot, typ, hits, where, queryText, vis, true)
+			case "semantic":
+				hits, err = s.patchVectorSearchHits(ctx, c, ont, ot, typ, hits, where, nil, emb, qVec, vis)
+			default: // hybrid when none == true (only Scenario-created objects)
+				var textHits, vecHits []search.Hit
+				if textHits, err = s.patchTextSearchHits(ctx, c, ot, typ, nil, where, queryText, vis, true); err == nil {
+					vecHits, err = s.patchVectorSearchHits(ctx, c, ont, ot, typ, nil, where, nil, emb, qVec, vis)
+				}
+				if err == nil {
+					hits = rrfFuse(textHits, vecHits, textWeight, vecWeight)
+				}
+			}
+			if err != nil {
+				return nil, queryErr(err)
+			}
 		}
+
 		var unseen []objstore.ObjectRef
+		seenUnseen := map[string]bool{}
 		for _, h := range hits {
 			scores[h.ID] = h.Score
-			if _, seen := known[h.ID]; !seen {
+			if _, seen := known[h.ID]; !seen && !seenUnseen[h.ID] {
+				seenUnseen[h.ID] = true
 				unseen = append(unseen, objstore.ObjectRef{Type: typ, PK: h.ID})
 			}
 		}
-		objs, err := s.storeFor(ctx).GetMany(ctx, ont, unseen)
-		if err != nil {
-			return nil, queryErr(err)
+		var objs map[objstore.ObjectRef]*objstore.Object
+		if len(unseen) > 0 {
+			objs, err = s.storeFor(ctx).GetMany(ctx, ont, unseen)
+			if err != nil {
+				return nil, queryErr(err)
+			}
 		}
 		visible = visible[:0]
+		seenVisible := make(map[string]bool, len(hits))
 		for _, h := range hits {
+			if seenVisible[h.ID] {
+				continue
+			}
 			o, seen := known[h.ID]
 			if !seen {
 				if o = objs[objstore.ObjectRef{Type: typ, PK: h.ID}]; o != nil {
@@ -189,22 +269,46 @@ func (s *Service) pgVectorSearchObjects(ctx context.Context, c Caller, ont *spec
 				known[h.ID] = o
 			}
 			if o != nil {
-				if visible = append(visible, o); len(visible) == limit {
+				seenVisible[h.ID] = true
+				visible = append(visible, o)
+				if !needFullWindow && len(visible) >= limit+1 {
 					break
 				}
 			}
 		}
-		if len(visible) == limit || !more {
+		if needFullWindow || len(visible) >= limit+1 || !more {
 			break
 		}
 		if fetch >= MaxScan {
-			page.ScanLimited = true
+			page.ScanLimited = len(visible) < limit
 			break
 		}
 		fetch = min(fetch*4, MaxScan)
 	}
 	metrics.ObserveQueryScan(mode, typ, len(known))
-	views, err := s.views(ctx, c, ont, visible)
+
+	sortScoredObjects(visible, scores)
+	page.TotalCount = len(visible)
+	if len(opts.Facets) > 0 {
+		page.Facets = computeFacetsFromObjects(ot, visible, opts.Facets)
+	}
+	if opts.Rerank {
+		visible, err = s.applyRerank(ctx, c, ot, queryText, visible, scores, limit, opts.RerankTopN)
+		if err != nil {
+			return nil, err
+		}
+		if opts.RerankTopN > 0 && len(visible) < page.TotalCount {
+			page.TotalCount = len(visible)
+		}
+	}
+
+	pageObjs, hasMore := sliceSearchPage(visible, scores, cur, limit, more && !needFullWindow)
+	if hasMore && len(pageObjs) > 0 {
+		last := pageObjs[len(pageObjs)-1]
+		page.NextPageToken = s.pageTokens().encodeSearchCursor(searchCursor{Score: scores[last.Ref.PK], PK: last.Ref.PK}, ont.Version, qHash)
+	}
+
+	views, err := s.views(ctx, c, ont, pageObjs)
 	if err != nil {
 		return nil, err
 	}

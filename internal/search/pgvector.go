@@ -259,7 +259,7 @@ func (p *PgVectorSink) Semantic(ctx context.Context, ix PgVectorIndex, queryVec 
 	s := &statement{args: append([]any(nil), filter.Args...)}
 	from := p.from(ctx, s, ix) + ` AND ` + filter.selects()
 	distance := `(e.embedding <=> ` + s.arg(pgvector.NewVector(p.fitDim(queryVec))) + `)`
-	sql := `SELECT e.pk, GREATEST(0.0, 1.0 - ` + distance + `) ` + from + ` AND e.embedding IS NOT NULL ORDER BY ` + distance
+	sqlBase := `SELECT e.pk, GREATEST(0.0, 1.0 - ` + distance + `) ` + from + ` AND e.embedding IS NOT NULL`
 	top := ` LIMIT ` + s.arg(limit)
 	err = p.search(ctx, func(tx pgx.Tx) error {
 		// The HNSW index covers all types and tenants and knows no filter, so it has to be read until enough of its
@@ -268,12 +268,12 @@ func (p *PgVectorSink) Semantic(ctx context.Context, ix PgVectorIndex, queryVec 
 			fmt.Sprint(min(max(limit, 40), 1000))); err != nil {
 			return err
 		}
-		if hits, err = queryHits(ctx, tx, sql+top, s.args); err != nil || len(hits) >= limit {
+		if hits, err = queryHits(ctx, tx, sqlBase+` ORDER BY `+distance+top, s.args); err != nil || len(hits) >= limit {
 			return err
 		}
 		// It gives up after hnsw.max_scan_tuples. Then few objects qualify: compare all of those ("+ 0" keeps
 		// PostgreSQL from using the index).
-		hits, err = queryHits(ctx, tx, sql+" + 0"+top, s.args)
+		hits, err = queryHits(ctx, tx, sqlBase+` ORDER BY `+distance+` + 0, e.pk`+top, s.args)
 		return err
 	})
 	return hits, err

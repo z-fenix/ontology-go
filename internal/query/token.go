@@ -134,3 +134,59 @@ func countsObjects(tok string) bool {
 	}
 	return err == nil && json.Unmarshal(b, &old) == nil && old.Offset != nil
 }
+
+// searchTokenPrefix authenticates encrypted search-cursor page tokens.
+const searchTokenPrefix = "s1."
+
+type searchCursor struct {
+	Score float64 `json:"s"`
+	PK    string  `json:"pk"`
+}
+
+type searchPageTokenPayload struct {
+	Cursor  searchCursor `json:"c"`
+	Version int64        `json:"v"`
+	Query   string       `json:"q"`
+}
+
+func searchQueryHash(mode, typ, queryText string, where *objstore.Where, rerank bool, rerankTopN int) string {
+	b, _ := json.Marshal(struct {
+		M string
+		T string
+		Q string
+		W any
+		R bool
+		N int
+	}{mode, typ, queryText, where, rerank, rerankTopN})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
+}
+
+func (t *PageTokens) encodeSearchCursor(cur searchCursor, version int64, hash string) string {
+	b, _ := json.Marshal(searchPageTokenPayload{Cursor: cur, Version: version, Query: hash})
+	nonce := make([]byte, t.aead.NonceSize())
+	_, _ = rand.Read(nonce) // never fails
+	return searchTokenPrefix + base64.RawURLEncoding.EncodeToString(t.aead.Seal(nonce, nonce, b, []byte(searchTokenPrefix)))
+}
+
+func (t *PageTokens) decodeSearchCursor(tok string, version int64, hash string) (*searchCursor, error) {
+	if tok == "" {
+		return nil, nil
+	}
+	sealed, ok := strings.CutPrefix(tok, searchTokenPrefix)
+	malformed := apperr.BadRequest("INVALID_PAGE_TOKEN", "the search page token is malformed")
+	raw, err := base64.RawURLEncoding.DecodeString(sealed)
+	if !ok || err != nil || len(raw) < t.aead.NonceSize() {
+		return nil, malformed
+	}
+	nonce, box := raw[:t.aead.NonceSize()], raw[t.aead.NonceSize():]
+	b, err := t.aead.Open(nil, nonce, box, []byte(searchTokenPrefix))
+	var pt searchPageTokenPayload
+	if err != nil || json.Unmarshal(b, &pt) != nil || pt.Cursor.PK == "" {
+		return nil, malformed
+	}
+	if pt.Version != version || pt.Query != hash {
+		return nil, apperr.BadRequest("INVALID_PAGE_TOKEN", "the search page token belongs to a different query or ontology version; start over")
+	}
+	return &pt.Cursor, nil
+}

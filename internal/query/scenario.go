@@ -572,10 +572,50 @@ func compareAny(a, b any) int {
 	}
 }
 
-// ---------- OpenSearch Scenario Overlay Patching ----------
+// ---------- Search Scenario Overlay Patching ----------
 
-func (s *Service) patchTextSearchHits(ctx context.Context, ot *spec.ObjectType, typ string, hits []search.Hit,
-	where *objstore.Where, queryText string, vis visibility) ([]search.Hit, error) {
+func isScenarioCreated(ctx context.Context, typ, pk string) bool {
+	ov := objstore.ScenarioOverlayFromContext(ctx)
+	if ov == nil {
+		return false
+	}
+	item, ok := ov.Objects[typ][pk]
+	return ok && !item.Deleted && item.Op == objstore.OpCreate
+}
+
+func hasScenarioOverlay(ctx context.Context, typ string) bool {
+	ov := objstore.ScenarioOverlayFromContext(ctx)
+	return ov != nil && len(ov.Objects[typ]) > 0
+}
+
+func (s *Service) scenarioItemVisible(ctx context.Context, c Caller, ot *spec.ObjectType, pk string, item objstore.ScenarioObjectOverlay, vis visibility) (bool, error) {
+	synth := objstore.OverlayToObject(item)
+	if synth == nil {
+		return false, nil
+	}
+	if ok, err := s.permitted(c, ot, synth); err != nil || !ok {
+		return false, err
+	}
+	if item.Op == objstore.OpCreate {
+		// Caller access to the Scenario was authorized by WithScenario and s.permitted above
+		// enforced Markings & RestrictedView on the uncommitted simulated object.
+		return true, nil
+	}
+	switch vis.strategy {
+	case VisibilityNone:
+		return true, nil
+	case VisibilityPushdown:
+		if vis.set != nil {
+			return vis.set.Has(pk), nil
+		}
+		return s.visible(ctx, c, ot, pk)
+	default:
+		return s.visible(ctx, c, ot, pk)
+	}
+}
+
+func (s *Service) patchTextSearchHits(ctx context.Context, c Caller, ot *spec.ObjectType, typ string, hits []search.Hit,
+	where *objstore.Where, queryText string, vis visibility, allStringFields bool) ([]search.Hit, error) {
 	ov := objstore.ScenarioOverlayFromContext(ctx)
 	if ov == nil || len(ov.Objects[typ]) == 0 {
 		return hits, nil
@@ -599,7 +639,11 @@ func (s *Service) patchTextSearchHits(ctx context.Context, ot *spec.ObjectType, 
 		if item.Deleted {
 			continue
 		}
-		if vis.strategy == VisibilityPushdown && !vis.set.Has(pk) {
+		okVis, err := s.scenarioItemVisible(ctx, c, ot, pk, item, vis)
+		if err != nil {
+			return nil, err
+		}
+		if !okVis {
 			continue
 		}
 		if where != nil {
@@ -611,7 +655,7 @@ func (s *Service) patchTextSearchHits(ctx context.Context, ot *spec.ObjectType, 
 				continue
 			}
 		}
-		matched := matchTextTokens(ot, item.FullProps, tokens)
+		matched := matchTextTokens(ot, item.FullProps, tokens, allStringFields)
 		if matched == 0 {
 			continue
 		}
@@ -622,11 +666,14 @@ func (s *Service) patchTextSearchHits(ctx context.Context, ot *spec.ObjectType, 
 	return out, nil
 }
 
-func (s *Service) patchVectorSearchHits(ctx context.Context, ont *spec.CompiledOntology, ot *spec.ObjectType, typ string, hits []search.Hit,
-	where *objstore.Where, vecProp *spec.Property, queryVec []float32, vis visibility) ([]search.Hit, error) {
+func (s *Service) patchVectorSearchHits(ctx context.Context, c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType, typ string, hits []search.Hit,
+	where *objstore.Where, vecProp *spec.Property, embedder search.Embedder, queryVec []float32, vis visibility) ([]search.Hit, error) {
 	ov := objstore.ScenarioOverlayFromContext(ctx)
 	if ov == nil || len(ov.Objects[typ]) == 0 {
 		return hits, nil
+	}
+	if embedder == nil {
+		embedder = s.Embedder
 	}
 	touched := ov.Objects[typ]
 	var out []search.Hit
@@ -639,7 +686,11 @@ func (s *Service) patchVectorSearchHits(ctx context.Context, ont *spec.CompiledO
 		if item.Deleted {
 			continue
 		}
-		if vis.strategy == VisibilityPushdown && !vis.set.Has(pk) {
+		okVis, err := s.scenarioItemVisible(ctx, c, ot, pk, item, vis)
+		if err != nil {
+			return nil, err
+		}
+		if !okVis {
 			continue
 		}
 		if where != nil {
@@ -651,11 +702,16 @@ func (s *Service) patchVectorSearchHits(ctx context.Context, ont *spec.CompiledO
 				continue
 			}
 		}
-		srcText := s.extractOverlaySourceText(ctx, ont.APIName, ot, vecProp, item.FullProps)
-		if srcText == "" || s.Embedder == nil {
+		var srcText string
+		if vecProp != nil {
+			srcText = s.extractOverlaySourceText(ctx, ont.APIName, ot, vecProp, item.FullProps)
+		} else {
+			srcText = objectSearchableText(ot, objstore.OverlayToObject(item))
+		}
+		if srcText == "" || embedder == nil {
 			continue
 		}
-		vecs, err := s.Embedder.Embed(ctx, []string{srcText})
+		vecs, err := embedder.Embed(ctx, []string{srcText})
 		if err != nil || len(vecs) == 0 {
 			continue
 		}
@@ -699,18 +755,23 @@ func tokenizeSearch(q string) []string {
 	return out
 }
 
-func matchTextTokens(ot *spec.ObjectType, props map[string]any, tokens []string) int {
-	if ot == nil || ot.Search == nil {
+func matchTextTokens(ot *spec.ObjectType, props map[string]any, tokens []string, allStringFields bool) int {
+	if ot == nil {
 		return 0
 	}
-	var sb strings.Builder
-	for _, f := range ot.Search.TextFields {
-		if v := props[f]; v != nil {
-			sb.WriteString(strings.ToLower(fmt.Sprint(v)))
-			sb.WriteByte(' ')
+	var corpus string
+	if !allStringFields && ot.Search != nil && len(ot.Search.TextFields) > 0 {
+		var sb strings.Builder
+		for _, f := range ot.Search.TextFields {
+			if v := props[f]; v != nil {
+				sb.WriteString(strings.ToLower(fmt.Sprint(v)))
+				sb.WriteByte(' ')
+			}
 		}
+		corpus = sb.String()
+	} else {
+		corpus = strings.ToLower(objectSearchableText(ot, &objstore.Object{Props: props}))
 	}
-	corpus := sb.String()
 	matched := 0
 	for _, tok := range tokens {
 		if strings.Contains(corpus, tok) {

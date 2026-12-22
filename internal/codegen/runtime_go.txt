@@ -60,11 +60,47 @@ type SearchHit[P any] struct {
 	Score      float64  `json:"score"`
 }
 
+// FacetBucket is one value-count bucket returned by a faceted search.
+type FacetBucket struct {
+	Value string `json:"value"`
+	Count int64  `json:"count"`
+}
+
+// RangeBucket defines a half-open [from, to) numeric bucket.
+type RangeBucket struct {
+	Label string   `json:"label,omitempty"`
+	From  *float64 `json:"from,omitempty"`
+	To    *float64 `json:"to,omitempty"`
+}
+
+// FacetRequest requests terms or numeric range facet counts on one property.
+type FacetRequest struct {
+	Field  string        `json:"field"`
+	Size   int           `json:"size,omitempty"`
+	Ranges []RangeBucket `json:"ranges,omitempty"`
+}
+
+// GroupBucket specifies an exact, dateHistogram, or range grouping bucket.
+type GroupBucket struct {
+	Field    string        `json:"field"`
+	Kind     string        `json:"kind,omitempty"`
+	Name     string        `json:"name,omitempty"`
+	Interval string        `json:"interval,omitempty"`
+	TimeZone string        `json:"timeZone,omitempty"`
+	Ranges   []RangeBucket `json:"ranges,omitempty"`
+}
+
 // SearchResultPage wraps ranked search hits.
 type SearchResultPage[P any] struct {
-	Data            []SearchHit[P] `json:"data"`
-	OntologyVersion int64          `json:"ontologyVersion"`
-	Visibility      string         `json:"visibility,omitempty"`
+	Data            []SearchHit[P]           `json:"data"`
+	NextPageToken   string                   `json:"nextPageToken,omitempty"`
+	TotalCount      int                      `json:"totalCount,omitempty"`
+	Facets          map[string][]FacetBucket `json:"facets,omitempty"`
+	Reranked        bool                     `json:"reranked,omitempty"`
+	OntologyVersion int64                    `json:"ontologyVersion"`
+	Visibility      string                   `json:"visibility,omitempty"`
+	IndexIncomplete bool                     `json:"indexIncomplete,omitempty"`
+	ScanLimited     bool                     `json:"scanLimited,omitempty"`
 }
 
 // Where is a structured ontology filter AST.
@@ -118,11 +154,12 @@ type OrderBy struct {
 	Direction string `json:"direction,omitempty"`
 }
 
-// Metric specifies an aggregation metric (count, sum, avg, min, max).
+// Metric specifies an aggregation metric (count, sum, avg, min, max, countDistinct, percentile, p50, p90, p95, p99).
 type Metric struct {
-	Op    string `json:"op"`
-	Field string `json:"field,omitempty"`
-	Name  string `json:"name,omitempty"`
+	Op         string   `json:"op"`
+	Field      string   `json:"field,omitempty"`
+	Name       string   `json:"name,omitempty"`
+	Percentile *float64 `json:"percentile,omitempty"`
 }
 
 // SearchRequest parameterizes an object or interface search.
@@ -136,38 +173,52 @@ type SearchRequest struct {
 
 // TextSearchRequest parameterizes full-text BM25 search.
 type TextSearchRequest struct {
-	Query           string `json:"query"`
-	Where           Where  `json:"where,omitempty"`
-	PageSize        int    `json:"pageSize,omitempty"`
-	OntologyVersion *int64 `json:"ontologyVersion,omitempty"`
+	Query           string         `json:"query"`
+	Where           Where          `json:"where,omitempty"`
+	PageSize        int            `json:"pageSize,omitempty"`
+	PageToken       string         `json:"pageToken,omitempty"`
+	Facets          []FacetRequest `json:"facets,omitempty"`
+	Rerank          bool           `json:"rerank,omitempty"`
+	RerankTopN      int            `json:"rerankTopN,omitempty"`
+	OntologyVersion *int64         `json:"ontologyVersion,omitempty"`
 }
 
 // SemanticSearchRequest parameterizes k-NN vector search.
 type SemanticSearchRequest struct {
-	Query           string `json:"query"`
-	Where           Where  `json:"where,omitempty"`
-	K               int    `json:"k,omitempty"`
-	OntologyVersion *int64 `json:"ontologyVersion,omitempty"`
+	Query           string         `json:"query"`
+	Where           Where          `json:"where,omitempty"`
+	K               int            `json:"k,omitempty"`
+	PageSize        int            `json:"pageSize,omitempty"`
+	PageToken       string         `json:"pageToken,omitempty"`
+	Facets          []FacetRequest `json:"facets,omitempty"`
+	Rerank          bool           `json:"rerank,omitempty"`
+	RerankTopN      int            `json:"rerankTopN,omitempty"`
+	OntologyVersion *int64         `json:"ontologyVersion,omitempty"`
 }
 
 // HybridSearchRequest parameterizes RRF BM25 + vector search.
 type HybridSearchRequest struct {
-	Query           string   `json:"query"`
-	Where           Where    `json:"where,omitempty"`
-	PageSize        int      `json:"pageSize,omitempty"`
-	K               int      `json:"k,omitempty"`
-	TextWeight      *float64 `json:"textWeight,omitempty"`
-	VectorWeight    *float64 `json:"vectorWeight,omitempty"`
-	OntologyVersion *int64   `json:"ontologyVersion,omitempty"`
+	Query           string         `json:"query"`
+	Where           Where          `json:"where,omitempty"`
+	PageSize        int            `json:"pageSize,omitempty"`
+	PageToken       string         `json:"pageToken,omitempty"`
+	K               int            `json:"k,omitempty"`
+	TextWeight      *float64       `json:"textWeight,omitempty"`
+	VectorWeight    *float64       `json:"vectorWeight,omitempty"`
+	Facets          []FacetRequest `json:"facets,omitempty"`
+	Rerank          bool           `json:"rerank,omitempty"`
+	RerankTopN      int            `json:"rerankTopN,omitempty"`
+	OntologyVersion *int64         `json:"ontologyVersion,omitempty"`
 }
 
 // AggregateRequest parameterizes a GROUP BY aggregation.
 type AggregateRequest struct {
-	Where           Where    `json:"where,omitempty"`
-	GroupBy         []string `json:"groupBy,omitempty"`
-	Metrics         []Metric `json:"metrics,omitempty"`
-	Limit           int      `json:"limit,omitempty"`
-	OntologyVersion *int64   `json:"ontologyVersion,omitempty"`
+	Where           Where         `json:"where,omitempty"`
+	GroupBy         []string      `json:"groupBy,omitempty"`
+	GroupByBuckets  []GroupBucket `json:"groupByBuckets,omitempty"`
+	Metrics         []Metric      `json:"metrics,omitempty"`
+	Limit           int           `json:"limit,omitempty"`
+	OntologyVersion *int64        `json:"ontologyVersion,omitempty"`
 }
 
 // AggregateGroup is one grouped aggregation bucket.
@@ -1132,6 +1183,9 @@ func (c *ObjectSetClient) Aggregate(ctx context.Context, def ObjectSetDef, req A
 	body := map[string]any{"objectSet": def}
 	if len(req.GroupBy) > 0 {
 		body["groupBy"] = req.GroupBy
+	}
+	if len(req.GroupByBuckets) > 0 {
+		body["groupByBuckets"] = req.GroupByBuckets
 	}
 	if len(req.Metrics) > 0 {
 		body["metrics"] = req.Metrics

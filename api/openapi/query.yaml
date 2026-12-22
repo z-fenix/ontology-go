@@ -2533,6 +2533,84 @@ components:
           type: boolean
           description: A per_object search stopped after the scan limit with fewer results than requested; the page
             token continues the scan.
+    FacetRequest:
+      type: object
+      required:
+      - field
+      properties:
+        field:
+          type: string
+          description: Property apiName to compute facet counts over (subject to caller clearance and CBAC markings).
+        size:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: Maximum number of terms buckets to return (default 20).
+        ranges:
+          type: array
+          items:
+            $ref: '#/components/schemas/RangeBucket'
+          description: Optional numeric half-open [from, to) range buckets instead of exact terms.
+    FacetBucket:
+      type: object
+      required:
+      - value
+      - count
+      properties:
+        value:
+          type: string
+        count:
+          type: integer
+          format: int64
+    RangeBucket:
+      type: object
+      properties:
+        label:
+          type: string
+          description: Optional human-readable bucket label.
+        from:
+          type: number
+          format: double
+          description: Inclusive lower bound.
+        to:
+          type: number
+          format: double
+          description: Exclusive upper bound.
+    GroupBucket:
+      type: object
+      required:
+      - field
+      properties:
+        field:
+          type: string
+        kind:
+          type: string
+          enum:
+          - exact
+          - dateHistogram
+          - range
+          description: Grouping bucket mode (default exact).
+        name:
+          type: string
+          description: Output key inside each group map (defaults to field).
+        interval:
+          type: string
+          enum:
+          - hour
+          - day
+          - week
+          - month
+          - quarter
+          - year
+          description: Required when kind is dateHistogram.
+        timeZone:
+          type: string
+          description: IANA time zone for dateHistogram truncation (default UTC).
+        ranges:
+          type: array
+          items:
+            $ref: '#/components/schemas/RangeBucket'
+          description: Required when kind is range.
     TextSearchRequest:
       type: object
       required:
@@ -2545,6 +2623,21 @@ components:
         pageSize:
           type: integer
           description: Default 10.
+        pageToken:
+          type: string
+          description: Opaque encrypted (score, pk) cursor token returned by a previous search page.
+        facets:
+          type: array
+          items:
+            $ref: '#/components/schemas/FacetRequest'
+          description: Security-trimmed terms or numeric range facet aggregations.
+        rerank:
+          type: boolean
+          description: Re-score candidate hits via configured HTTP Reranker (returns 503 RERANK_NOT_CONFIGURED if unset).
+        rerankTopN:
+          type: integer
+          minimum: 1
+          maximum: 50
         ontologyVersion:
           type: integer
           format: int64
@@ -2561,6 +2654,22 @@ components:
         k:
           type: integer
           description: Nearest neighbours to return. Default 10.
+        pageSize:
+          type: integer
+          description: Page size (defaults to k).
+        pageToken:
+          type: string
+          description: Opaque encrypted (score, pk) cursor token returned by a previous search page.
+        facets:
+          type: array
+          items:
+            $ref: '#/components/schemas/FacetRequest'
+        rerank:
+          type: boolean
+        rerankTopN:
+          type: integer
+          minimum: 1
+          maximum: 50
         ontologyVersion:
           type: integer
           format: int64
@@ -2577,6 +2686,9 @@ components:
         pageSize:
           type: integer
           description: Results to return. Default 10.
+        pageToken:
+          type: string
+          description: Opaque encrypted (score, pk) cursor token returned by a previous search page.
         k:
           type: integer
           description: Candidate pool size per branch before RRF fusion (defaults to max(2*pageSize, 20)).
@@ -2588,6 +2700,16 @@ components:
           type: number
           format: double
           description: RRF weight for vector similarity ranking (default 1.0).
+        facets:
+          type: array
+          items:
+            $ref: '#/components/schemas/FacetRequest'
+        rerank:
+          type: boolean
+        rerankTopN:
+          type: integer
+          minimum: 1
+          maximum: 50
         ontologyVersion:
           type: integer
           format: int64
@@ -2631,6 +2753,22 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SearchHit'
+        nextPageToken:
+          type: string
+          description: Opaque (score, pk) cursor to fetch the next page of search results.
+        totalCount:
+          type: integer
+          description: Approximate or exact number of visible matched hits.
+        facets:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              $ref: '#/components/schemas/FacetBucket'
+          description: Security-trimmed facet counts keyed by property apiName.
+        reranked:
+          type: boolean
+          description: True when hits were re-scored by the configured HTTP Reranker.
         ontologyVersion:
           type: integer
           format: int64
@@ -2776,6 +2914,10 @@ components:
           type: array
           items:
             type: string
+        groupByBuckets:
+          type: array
+          items:
+            $ref: '#/components/schemas/GroupBucket'
         metrics:
           type: array
           items:
@@ -2956,12 +3098,25 @@ components:
           - avg
           - min
           - max
+          - countDistinct
+          - distinct_count
+          - percentile
+          - p50
+          - p90
+          - p95
+          - p99
         field:
           type: string
           description: Required except for count.
         name:
           type: string
           description: Result key (default op or op_field).
+        percentile:
+          type: number
+          format: double
+          exclusiveMinimum: 0
+          exclusiveMaximum: 1
+          description: Required when op is percentile (strictly between 0 and 1, e.g. 0.95).
     AggregateRequest:
       type: object
       properties:
@@ -2971,6 +3126,10 @@ components:
           type: array
           items:
             type: string
+        groupByBuckets:
+          type: array
+          items:
+            $ref: '#/components/schemas/GroupBucket'
         metrics:
           type: array
           items:

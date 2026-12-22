@@ -422,10 +422,15 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 			"ontologyVersion": m{"type": "integer", "format": "int64"},
 		}}
 		schemas[tn+"AggregateRequest"] = m{"type": "object", "additionalProperties": false, "properties": m{
-			"where":   ref(tn + "Where"),
-			"groupBy": m{"type": "array", "items": ref(tn + "Field")},
+			"where":          ref(tn + "Where"),
+			"groupBy":        m{"type": "array", "items": ref(tn + "Field")},
+			"groupByBuckets": m{"type": "array", "items": ref("GroupBucket")},
 			"metrics": m{"type": "array", "items": m{"type": "object", "required": []string{"op"}, "properties": m{
-				"op": m{"type": "string", "enum": []string{"count", "sum", "avg", "min", "max"}}, "field": ref(tn + "Field"), "name": m{"type": "string"}}}},
+				"op":         m{"type": "string", "enum": []string{"count", "sum", "avg", "min", "max", "countDistinct", "distinct_count", "percentile", "p50", "p90", "p95", "p99"}},
+				"field":      ref(tn + "Field"),
+				"name":       m{"type": "string"},
+				"percentile": m{"type": "number", "format": "double", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+			}}},
 			"limit":           m{"type": "integer", "minimum": 1},
 			"ontologyVersion": m{"type": "integer", "format": "int64"},
 		}}
@@ -470,15 +475,23 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 						"score":      m{"type": "number", "format": "double"},
 					}}
 				schemas[tn+"SearchResultPage"] = m{"type": "object", "required": []string{"data", "ontologyVersion"}, "properties": m{
-					"data": m{"type": "array", "items": ref(tn + "SearchHit")}, "ontologyVersion": m{"type": "integer", "format": "int64"},
-					"visibility": ref("Visibility"),
+					"data":            m{"type": "array", "items": ref(tn + "SearchHit")},
+					"nextPageToken":   m{"type": "string"},
+					"totalCount":      m{"type": "integer"},
+					"facets":          m{"type": "object", "additionalProperties": m{"type": "array", "items": ref("FacetBucket")}},
+					"reranked":        m{"type": "boolean"},
+					"ontologyVersion": m{"type": "integer", "format": "int64"},
+					"visibility":      ref("Visibility"),
 				}}
 			}
-			searchErrors := mergeM(stdErrors(), m{"403": errorResponse("FIELD_NOT_PERMITTED."), "501": errorResponse("SEARCH_UNAVAILABLE."), "502": errorResponse("SEARCH_FAILED.")})
+			searchErrors := mergeM(stdErrors(), m{"403": errorResponse("FIELD_NOT_PERMITTED."), "501": errorResponse("SEARCH_UNAVAILABLE."), "502": errorResponse("SEARCH_FAILED."), "503": errorResponse("RERANK_NOT_CONFIGURED.")})
 			if hasText {
 				schemas[tn+"TextSearchRequest"] = m{"type": "object", "required": []string{"query"}, "additionalProperties": false, "properties": m{
 					"query": m{"type": "string"}, "where": ref(tn + "Where"),
-					"pageSize": m{"type": "integer", "minimum": 1, "maximum": 500}, "ontologyVersion": m{"type": "integer", "format": "int64"},
+					"pageSize": m{"type": "integer", "minimum": 1, "maximum": 500}, "pageToken": m{"type": "string"},
+					"facets": m{"type": "array", "items": ref("FacetRequest")}, "rerank": m{"type": "boolean"},
+					"rerankTopN": m{"type": "integer", "minimum": 1, "maximum": 50},
+					"ontologyVersion": m{"type": "integer", "format": "int64"},
 				}}
 				paths[objBase+"/search/text"] = m{"servers": querySrv, "post": m{
 					"operationId": "textSearch" + tn, "summary": "Full-text search " + name, "tags": []string{name},
@@ -489,7 +502,10 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 			if hasVec {
 				schemas[tn+"SemanticSearchRequest"] = m{"type": "object", "required": []string{"query"}, "additionalProperties": false, "properties": m{
 					"query": m{"type": "string"}, "where": ref(tn + "Where"),
-					"k": m{"type": "integer", "minimum": 1, "maximum": 500}, "ontologyVersion": m{"type": "integer", "format": "int64"},
+					"k": m{"type": "integer", "minimum": 1, "maximum": 500}, "pageSize": m{"type": "integer", "minimum": 1, "maximum": 500},
+					"pageToken": m{"type": "string"}, "facets": m{"type": "array", "items": ref("FacetRequest")},
+					"rerank": m{"type": "boolean"}, "rerankTopN": m{"type": "integer", "minimum": 1, "maximum": 50},
+					"ontologyVersion": m{"type": "integer", "format": "int64"},
 				}}
 				paths[objBase+"/search/semantic"] = m{"servers": querySrv, "post": m{
 					"operationId": "semanticSearch" + tn, "summary": "Semantic search " + name, "tags": []string{name},
@@ -500,8 +516,11 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 			if hasText && hasVec {
 				schemas[tn+"HybridSearchRequest"] = m{"type": "object", "required": []string{"query"}, "additionalProperties": false, "properties": m{
 					"query": m{"type": "string"}, "where": ref(tn + "Where"),
-					"pageSize": m{"type": "integer", "minimum": 1, "maximum": 500}, "k": m{"type": "integer", "minimum": 1, "maximum": 500},
+					"pageSize": m{"type": "integer", "minimum": 1, "maximum": 500}, "pageToken": m{"type": "string"},
+					"k": m{"type": "integer", "minimum": 1, "maximum": 500},
 					"textWeight": m{"type": "number", "format": "double"}, "vectorWeight": m{"type": "number", "format": "double"},
+					"facets": m{"type": "array", "items": ref("FacetRequest")}, "rerank": m{"type": "boolean"},
+					"rerankTopN": m{"type": "integer", "minimum": 1, "maximum": 50},
 					"ontologyVersion": m{"type": "integer", "format": "int64"},
 				}}
 				paths[objBase+"/search/hybrid"] = m{"servers": querySrv, "post": m{
@@ -547,10 +566,15 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 			"ontologyVersion": m{"type": "integer", "format": "int64"},
 		}}
 		schemas[itn+"AggregateRequest"] = m{"type": "object", "additionalProperties": false, "properties": m{
-			"where":   ref(itn + "Where"),
-			"groupBy": m{"type": "array", "items": ref(itn + "Field")},
+			"where":          ref(itn + "Where"),
+			"groupBy":        m{"type": "array", "items": ref(itn + "Field")},
+			"groupByBuckets": m{"type": "array", "items": ref("GroupBucket")},
 			"metrics": m{"type": "array", "items": m{"type": "object", "required": []string{"op"}, "properties": m{
-				"op": m{"type": "string", "enum": []string{"count", "sum", "avg", "min", "max"}}, "field": ref(itn + "Field"), "name": m{"type": "string"}}}},
+				"op":         m{"type": "string", "enum": []string{"count", "sum", "avg", "min", "max", "countDistinct", "distinct_count", "percentile", "p50", "p90", "p95", "p99"}},
+				"field":      ref(itn + "Field"),
+				"name":       m{"type": "string"},
+				"percentile": m{"type": "number", "format": "double", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+			}}},
 			"limit":           m{"type": "integer", "minimum": 1},
 			"ontologyVersion": m{"type": "integer", "format": "int64"},
 		}}
@@ -604,11 +628,30 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 		"pageSize": m{"type": "integer", "minimum": 1, "maximum": 1000}, "pageToken": m{"type": "string"},
 		"ontologyVersion": m{"type": "integer", "format": "int64"},
 	}}
+	schemas["RangeBucket"] = m{"type": "object", "properties": m{
+		"label": m{"type": "string"}, "from": m{"type": "number", "format": "double"}, "to": m{"type": "number", "format": "double"},
+	}}
+	schemas["GroupBucket"] = m{"type": "object", "required": []string{"field"}, "properties": m{
+		"field": m{"type": "string"}, "kind": m{"type": "string", "enum": []string{"exact", "dateHistogram", "range"}},
+		"name": m{"type": "string"}, "interval": m{"type": "string", "enum": []string{"hour", "day", "week", "month", "quarter", "year"}},
+		"timeZone": m{"type": "string"}, "ranges": m{"type": "array", "items": ref("RangeBucket")},
+	}}
+	schemas["FacetRequest"] = m{"type": "object", "required": []string{"field"}, "properties": m{
+		"field": m{"type": "string"}, "size": m{"type": "integer", "minimum": 1, "maximum": 100},
+		"ranges": m{"type": "array", "items": ref("RangeBucket")},
+	}}
+	schemas["FacetBucket"] = m{"type": "object", "required": []string{"value", "count"}, "properties": m{
+		"value": m{"type": "string"}, "count": m{"type": "integer", "format": "int64"},
+	}}
 	schemas["ObjectSetAggregateRequest"] = m{"type": "object", "required": []string{"objectSet"}, "additionalProperties": false, "properties": m{
-		"objectSet": ref("ObjectSetDef"),
-		"groupBy":   m{"type": "array", "items": m{"type": "string"}},
+		"objectSet":      ref("ObjectSetDef"),
+		"groupBy":        m{"type": "array", "items": m{"type": "string"}},
+		"groupByBuckets": m{"type": "array", "items": ref("GroupBucket")},
 		"metrics": m{"type": "array", "items": m{"type": "object", "required": []string{"op"}, "properties": m{
-			"op": m{"type": "string", "enum": []string{"count", "sum", "avg", "min", "max"}}, "field": m{"type": "string"}, "name": m{"type": "string"},
+			"op":         m{"type": "string", "enum": []string{"count", "sum", "avg", "min", "max", "countDistinct", "distinct_count", "percentile", "p50", "p90", "p95", "p99"}},
+			"field":      m{"type": "string"},
+			"name":       m{"type": "string"},
+			"percentile": m{"type": "number", "format": "double", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
 		}}},
 		"limit": m{"type": "integer", "minimum": 1}, "ontologyVersion": m{"type": "integer", "format": "int64"},
 	}}

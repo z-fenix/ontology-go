@@ -563,30 +563,42 @@
     }
 
     /** An aggregation metric (count, sum, avg, min, max). */
-    public record Metric<F extends Name>(String op, F field, String name) {
+    public record Metric<F extends Name>(String op, F field, String name, Double percentile) {
+        public Metric(String op, F field, String name) {
+            this(op, field, name, null);
+        }
+
         public static <F extends Name> Metric<F> count() {
-            return new Metric<>("count", null, null);
+            return new Metric<>("count", null, null, null);
         }
 
         public static <F extends Name> Metric<F> sum(F field) {
-            return new Metric<>("sum", field, null);
+            return new Metric<>("sum", field, null, null);
         }
 
         public static <F extends Name> Metric<F> avg(F field) {
-            return new Metric<>("avg", field, null);
+            return new Metric<>("avg", field, null, null);
         }
 
         public static <F extends Name> Metric<F> min(F field) {
-            return new Metric<>("min", field, null);
+            return new Metric<>("min", field, null, null);
         }
 
         public static <F extends Name> Metric<F> max(F field) {
-            return new Metric<>("max", field, null);
+            return new Metric<>("max", field, null, null);
+        }
+
+        public static <F extends Name> Metric<F> countDistinct(F field) {
+            return new Metric<>("countDistinct", field, null, null);
+        }
+
+        public static <F extends Name> Metric<F> percentile(F field, double p) {
+            return new Metric<>("percentile", field, null, p);
         }
 
         /** The same metric under another result key. */
         public Metric<F> as(String resultName) {
-            return new Metric<>(op, field, resultName);
+            return new Metric<>(op, field, resultName, percentile);
         }
 
         Map<String, Object> toJson() {
@@ -597,6 +609,9 @@
             }
             if (name != null) {
                 m.put("name", name);
+            }
+            if (percentile != null) {
+                m.put("percentile", percentile);
             }
             return m;
         }
@@ -619,8 +634,16 @@
     public record SearchHit<P>(String type, String pk, String rid, long version, P properties, List<String> redacted, double score) {
     }
 
+    /** One facet value-count bucket returned by faceted search. */
+    public record FacetBucket(String value, long count) {
+    }
+
     /** A full-text, semantic or hybrid search result page. */
-    public record SearchResultPage<P>(List<SearchHit<P>> data, long ontologyVersion, String visibility) {
+    public record SearchResultPage<P>(List<SearchHit<P>> data, long ontologyVersion, String visibility,
+            String nextPageToken, Integer totalCount, Map<String, List<FacetBucket>> facets, boolean reranked) {
+        public SearchResultPage(List<SearchHit<P>> data, long ontologyVersion, String visibility) {
+            this(data, ontologyVersion, visibility, null, null, null, false);
+        }
     }
 
     /** One group of an aggregation. */
@@ -1232,7 +1255,23 @@
                 data.add(searchHit(Json.obj(x), parse));
             }
             Long version = Json.lng(d.get("ontologyVersion"));
-            return new SearchResultPage<>(data, version == null ? 0L : version.longValue(), Json.str(d.get("visibility")));
+            Long totalLng = Json.lng(d.get("totalCount"));
+            Integer total = totalLng == null ? null : totalLng.intValue();
+            Map<String, List<FacetBucket>> facets = null;
+            if (d.get("facets") instanceof Map<?, ?> rawFacets) {
+                facets = new LinkedHashMap<>();
+                for (Map.Entry<?, ?> e : rawFacets.entrySet()) {
+                    List<FacetBucket> buckets = new ArrayList<>();
+                    for (Object item : Json.list(e.getValue())) {
+                        Map<String, Object> b = Json.obj(item);
+                        Long cnt = Json.lng(b.get("count"));
+                        buckets.add(new FacetBucket(String.valueOf(b.get("value")), cnt == null ? 0L : cnt.longValue()));
+                    }
+                    facets.put(String.valueOf(e.getKey()), buckets);
+                }
+            }
+            return new SearchResultPage<>(data, version == null ? 0L : version.longValue(), Json.str(d.get("visibility")),
+                    Json.str(d.get("nextPageToken")), total, facets, Boolean.TRUE.equals(d.get("reranked")));
         }
 
         private static List<ObjectRef> refs(Object v) {

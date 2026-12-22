@@ -195,6 +195,7 @@ func main() {
 			Outbox:           outboxWatcher,
 			OpenSearch:       searchClient(),
 			PgVector:         pgVecSink,
+			Reranker:         search.NewHTTPRerankerFromEnv(),
 			EmbedderRouter:   embedRouter,
 			Media:            mediaStore,
 			Vision:           visionExtractor,

@@ -42,10 +42,42 @@ export interface SearchHit<T extends string, P> extends OntologyObject<T, P> {
   score: number;
 }
 
+export interface FacetBucket {
+  value: string;
+  count: number;
+}
+
+export interface RangeBucket {
+  label?: string;
+  from?: number;
+  to?: number;
+}
+
+export interface FacetRequest<F extends string = string> {
+  field: F;
+  size?: number;
+  ranges?: RangeBucket[];
+}
+
+export interface GroupBucket<F extends string = string> {
+  field: F;
+  kind?: "exact" | "dateHistogram" | "range";
+  name?: string;
+  interval?: "hour" | "day" | "week" | "month" | "quarter" | "year";
+  timeZone?: string;
+  ranges?: RangeBucket[];
+}
+
 export interface SearchResultPage<T extends string, P> {
   data: Array<SearchHit<T, P>>;
+  nextPageToken?: string;
+  totalCount?: number;
+  facets?: Record<string, FacetBucket[]>;
+  reranked?: boolean;
   ontologyVersion: number;
   visibility?: Visibility;
+  indexIncomplete?: boolean;
+  scanLimited?: boolean;
 }
 
 export type Scalar = string | number | boolean | null;
@@ -94,6 +126,10 @@ export interface TextSearchRequest<W = Where<string>> {
   query: string;
   where?: W;
   pageSize?: number;
+  pageToken?: string;
+  facets?: FacetRequest[];
+  rerank?: boolean;
+  rerankTopN?: number;
   ontologyVersion?: number;
 }
 
@@ -101,6 +137,11 @@ export interface SemanticSearchRequest<W = Where<string>> {
   query: string;
   where?: W;
   k?: number;
+  pageSize?: number;
+  pageToken?: string;
+  facets?: FacetRequest[];
+  rerank?: boolean;
+  rerankTopN?: number;
   ontologyVersion?: number;
 }
 
@@ -108,21 +149,27 @@ export interface HybridSearchRequest<W = Where<string>> {
   query: string;
   where?: W;
   pageSize?: number;
+  pageToken?: string;
   k?: number;
   textWeight?: number;
   vectorWeight?: number;
+  facets?: FacetRequest[];
+  rerank?: boolean;
+  rerankTopN?: number;
   ontologyVersion?: number;
 }
 
 export interface Metric<F extends string = string> {
-  op: "count" | "sum" | "avg" | "min" | "max";
+  op: "count" | "sum" | "avg" | "min" | "max" | "countDistinct" | "distinct_count" | "percentile" | "p50" | "p90" | "p95" | "p99";
   field?: F;
   name?: string;
+  percentile?: number;
 }
 
 export interface AggregateRequest<F extends string = string, W = Where<F>> {
   where?: W;
   groupBy?: F[];
+  groupByBuckets?: GroupBucket<F>[];
   metrics?: Metric<F>[];
   limit?: number;
   ontologyVersion?: number;
@@ -131,6 +178,7 @@ export interface AggregateRequest<F extends string = string, W = Where<F>> {
 export interface InterfaceAggregateRequest<F extends string = string, W = Where<F>> {
   where?: W;
   groupBy?: F[];
+  groupByBuckets?: GroupBucket<F>[];
   metrics?: Metric<F>[];
   limit?: number;
   ontologyVersion?: number;
@@ -166,6 +214,7 @@ export interface ObjectSetSearchRequest<F extends string = string> {
 export interface ObjectSetAggregateRequest<F extends string = string> {
   objectSet: ObjectSetDef;
   groupBy?: F[];
+  groupByBuckets?: GroupBucket<F>[];
   metrics?: Metric<F>[];
   limit?: number;
   ontologyVersion?: number;

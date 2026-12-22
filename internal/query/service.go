@@ -146,11 +146,12 @@ type Service struct {
 	// Outbox powers Live ObjectSet SSE subscriptions (/objectSets/{id}/watch).
 	Outbox OutboxWatcher
 
-	// OpenSearch and Embedder enable TextSearch/SemanticSearch/HybridSearch (Spec 4.2); when
-	// OpenSearch is nil, PgVector + EmbedderRouter provide built-in PostgreSQL pgvector search.
+	// OpenSearch, Embedder, PgVector, and Reranker enable TextSearch/SemanticSearch/HybridSearch (Spec 4.2);
+	// when OpenSearch is nil, PgVector + EmbedderRouter provide built-in PostgreSQL pgvector search.
 	OpenSearch       *search.Client
 	Embedder         search.Embedder
 	PgVector         *search.PgVectorSink
+	Reranker         search.Reranker
 	searchIndexes    searchIndexes
 	EmbedderRouter   *media.EmbedderRouter
 	Media            *media.Store
@@ -285,6 +286,9 @@ func hasRestrictedView(ot *spec.ObjectType) bool {
 func (s *Service) visibleObject(ctx context.Context, c Caller, ot *spec.ObjectType, o *objstore.Object) (bool, error) {
 	if ok, err := s.permitted(c, ot, o); err != nil || !ok {
 		return false, err
+	}
+	if isScenarioCreated(ctx, ot.APIName, o.Ref.PK) {
+		return true, nil
 	}
 	if ot.IsVirtual() && ot.Virtual.Kind == spec.VirtualActionLog {
 		if s.isAuditor(c) {
