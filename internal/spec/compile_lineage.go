@@ -11,7 +11,10 @@ import (
 type LineageNodeKind string
 
 const (
+	LineageNodeConnector        LineageNodeKind = "CONNECTOR"
 	LineageNodeDatasourceColumn LineageNodeKind = "DATASOURCE_COLUMN"
+	LineageNodePipeline         LineageNodeKind = "PIPELINE"
+	LineageNodeIcebergDataset   LineageNodeKind = "ICEBERG_DATASET"
 	LineageNodeObjectType       LineageNodeKind = "OBJECT_TYPE"
 	LineageNodeProperty         LineageNodeKind = "PROPERTY"
 	LineageNodeCodeRule         LineageNodeKind = "CODE_RULE"
@@ -24,14 +27,44 @@ const (
 	LineageNodeWebhook          LineageNodeKind = "WEBHOOK"
 	LineageNodeObjectView       LineageNodeKind = "OBJECT_VIEW"
 	LineageNodeWorkshopApp      LineageNodeKind = "WORKSHOP_APP"
+	LineageNodeQuiverBoard      LineageNodeKind = "QUIVER_BOARD"
 	LineageNodeWritebackSink    LineageNodeKind = "WRITEBACK_SINK"
 	LineageNodeAgentType        LineageNodeKind = "AGENT_TYPE"
+	LineageNodeSDKApplication   LineageNodeKind = "SDK_APPLICATION"
 )
 
-// LineageNode is a single artifact or field inside the static ontology dependency graph.
+// LineageLayerForKind maps every LineageNodeKind to its architectural tier (Layers 1..7):
+// 1: Connectors & Datasource Columns, 2: Data Pipelines, 3: Iceberg Datasets,
+// 4: Semantic Core (Object/Interface/Link/Property/CodeRule), 5: Logic & Automation,
+// 6: Applications & Analytics (ObjectView/Workshop/Quiver), 7: AI & Developer Ecosystem (AgentType/SDK Apps).
+func LineageLayerForKind(kind LineageNodeKind) int {
+	switch kind {
+	case LineageNodeConnector, LineageNodeDatasourceColumn:
+		return 1
+	case LineageNodePipeline:
+		return 2
+	case LineageNodeIcebergDataset:
+		return 3
+	case LineageNodeObjectType, LineageNodeInterfaceType, LineageNodeLinkType,
+		LineageNodeProperty, LineageNodeLinkProperty, LineageNodeCodeRule:
+		return 4
+	case LineageNodeActionType, LineageNodeFunctionType, LineageNodeAutomationType,
+		LineageNodeWritebackSink, LineageNodeWebhook:
+		return 5
+	case LineageNodeObjectView, LineageNodeWorkshopApp, LineageNodeQuiverBoard:
+		return 6
+	case LineageNodeAgentType, LineageNodeSDKApplication:
+		return 7
+	default:
+		return 4
+	}
+}
+
+// LineageNode is a single artifact or field inside the static or full 7-layer ontology dependency graph.
 type LineageNode struct {
 	ID         string            `json:"id"`
 	Kind       LineageNodeKind   `json:"kind"`
+	Layer      int               `json:"layer,omitempty"`
 	Label      string            `json:"label"`
 	ObjectType string            `json:"objectType,omitempty"`
 	Property   string            `json:"property,omitempty"`
@@ -84,6 +117,9 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 	edgeSet := map[string]LineageEdge{}
 
 	addNode := func(n LineageNode) {
+		if n.Layer == 0 {
+			n.Layer = LineageLayerForKind(n.Kind)
+		}
 		if _, exists := nodes[n.ID]; !exists {
 			nodes[n.ID] = n
 		}
@@ -205,6 +241,18 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 						continue
 					}
 					dsID := fmt.Sprintf("ds:%s.%s.%s", ds.Connector, ds.Table, col)
+					if ds.Connector != "" {
+						connID := "conn:" + ds.Connector
+						addNode(LineageNode{
+							ID:    connID,
+							Kind:  LineageNodeConnector,
+							Label: ds.Connector,
+							Metadata: map[string]string{
+								"connector": ds.Connector,
+							},
+						})
+						addEdge(connID, dsID, "PROVIDES_SOURCE")
+					}
 					addNode(LineageNode{
 						ID:    dsID,
 						Kind:  LineageNodeDatasourceColumn,
@@ -299,6 +347,18 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 					col = ToSnake(epName)
 				}
 				dsID := fmt.Sprintf("ds:%s.%s.%s", lt.JoinTable.Connector, lt.JoinTable.Table, col)
+				if lt.JoinTable.Connector != "" {
+					connID := "conn:" + lt.JoinTable.Connector
+					addNode(LineageNode{
+						ID:    connID,
+						Kind:  LineageNodeConnector,
+						Label: lt.JoinTable.Connector,
+						Metadata: map[string]string{
+							"connector": lt.JoinTable.Connector,
+						},
+					})
+					addEdge(connID, dsID, "PROVIDES_SOURCE")
+				}
 				addNode(LineageNode{
 					ID:    dsID,
 					Kind:  LineageNodeDatasourceColumn,
@@ -633,6 +693,18 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 		}
 		if ws.Webhook != "" {
 			addEdge(sinkID, "webhook:"+ws.Webhook, "SIDE_EFFECT")
+		}
+		if ws.Connector != "" {
+			connID := "conn:" + ws.Connector
+			addNode(LineageNode{
+				ID:    connID,
+				Kind:  LineageNodeConnector,
+				Label: ws.Connector,
+				Metadata: map[string]string{
+					"connector": ws.Connector,
+				},
+			})
+			addEdge(sinkID, connID, "WRITES_TO_CONNECTOR")
 		}
 	}
 

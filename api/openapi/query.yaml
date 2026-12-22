@@ -1347,6 +1347,139 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/objects/{type}/{pk}/comments:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: pk
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listObjectComments
+      summary: List collaboration comments on an object (enforces OpenFGA viewer, RestrictedView, and Markings)
+      tags:
+      - objects
+      responses:
+        '200':
+          description: Chronological object comments.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: createObjectComment
+      summary: Post an object-level collaboration comment with @mention notification dispatch
+      tags:
+      - objects
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - body
+              properties:
+                body:
+                  type: string
+                parentId:
+                  type: string
+      responses:
+        '201':
+          description: Created comment and @mention notification count.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/objects/{type}/{pk}/comments/{commentId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: pk
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: commentId
+      in: path
+      required: true
+      schema:
+        type: string
+    patch:
+      operationId: updateObjectComment
+      summary: Edit an existing object comment (author or ontology admin only)
+      tags:
+      - objects
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - body
+              properties:
+                body:
+                  type: string
+      responses:
+        '200':
+          description: Updated comment and newly notified @mention count.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: deleteObjectComment
+      summary: Soft-delete an object comment (author or ontology admin only)
+      tags:
+      - objects
+      responses:
+        '200':
+          description: Deleted comment ID.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/v1/ontologies/{ont}/objects/{type}/{pk}/timeseries/{prop}/points:
     parameters:
     - name: ont

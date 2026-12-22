@@ -3026,7 +3026,7 @@ paths:
           description: 'SDK_RELEASE_EXISTS or SDK_SCOPE_DRIFT.'
   /api/v1/ontologies/{ont}/lineage:
     get:
-      summary: Get static field-level lineage DAG for an ontology
+      summary: Get static or full 7-layer end-to-end lineage DAG for an ontology
       tags:
       - governance
       parameters:
@@ -3040,6 +3040,12 @@ paths:
         schema:
           type: integer
           format: int64
+      - name: scope
+        in: query
+        description: Lineage scope ('static' default, or 'full' to merge Pipelines, Iceberg Datasets, Quiver Boards, and SDK Applications across Layers 1..7).
+        schema:
+          type: string
+          enum: [static, full]
       - name: node
         in: query
         schema:
@@ -3055,7 +3061,7 @@ paths:
           type: integer
       responses:
         '200':
-          description: Static lineage graph (nodes and edges).
+          description: Lineage graph (nodes with 1..7 layer tags, edges, and per-layer counts).
           content:
             application/json:
               schema:

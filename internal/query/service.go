@@ -165,6 +165,9 @@ type Service struct {
 	// Notify emits in-app & multi-channel notifications for extraction review alerts and object @mentions.
 	Notify *notify.Service
 
+	// Comments persists object-level collaboration comments with tenant RLS (oms.object_comment).
+	Comments CommentStore
+
 	// ReadAudit persists tamper-evident read-access audit records (audit.read_log).
 	ReadAudit audit.ReadAuditStore
 

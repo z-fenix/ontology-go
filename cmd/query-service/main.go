@@ -205,6 +205,7 @@ func main() {
 			Embedder:         searchEmbedder(),
 			Attachments:      attMgr,
 			Notify:           notifySvc,
+			Comments:         query.NewPGCommentStore(pool),
 			ReadAudit:        audit.NewPGReadAuditStore(pool),
 			PageTokens:       pageTokens,
 			Scenarios:        &objstore.PGScenarioStore{DB: pool},
