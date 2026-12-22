@@ -60,6 +60,7 @@ services:
       POSTGRES_USER: onto
       POSTGRES_PASSWORD: onto
       POSTGRES_DB: ontology
+    command: ["postgres", "-c", "max_connections=300"]
     ports: ["${ONTO_PG_PORT:-5432}:5432"]
     volumes:
       - ./deploy/dev/init-db.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
