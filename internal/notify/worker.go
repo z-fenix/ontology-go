@@ -18,7 +18,7 @@ var BackoffSchedule = []time.Duration{
 }
 
 // DeliveryMetricHook is invoked after each delivery attempt so services can record Prometheus counters/gauges.
-type DeliveryMetricHook func(channelKind, outcome string, deadLetterCount int64)
+type DeliveryMetricHook func(orgID, channelKind, outcome string, deadLetterCount int64)
 
 // Worker polls notify.delivery for each active tenant using FOR UPDATE SKIP LOCKED,
 // dispatches pending messages across SMTP/Feishu/DingTalk, applies exponential backoff on
@@ -104,7 +104,7 @@ func (w *Worker) ProcessOnce(ctx context.Context) (processed int, err error) {
 
 		if w.OnMetric != nil {
 			dlCount, _ := w.Service.Store.CountDeadLetters(ctx)
-			w.OnMetric(d.ChannelKind, outcome, dlCount)
+			w.OnMetric(tenant.OrgFrom(ctx), d.ChannelKind, outcome, dlCount)
 		}
 		processed++
 	}

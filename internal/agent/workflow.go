@@ -470,6 +470,7 @@ func (rt *Runtime) ResumeWorkflowRun(
 		}); err != nil {
 			return nil, fmt.Errorf("signal Temporal workflow approval: %w", err)
 		}
+		rt.notifyWorkflowApprovalDecided(ctx, run, nodeID, caller.ID, dec, comment)
 		return rt.waitBrieflyForWorkflowState(ctx, run.ID, 1200*time.Millisecond), nil
 	}
 	who := &runIdentity{caller: rt.takeCaller(workflowCallerKey(run.ID), caller, run.starter(ctx))}
@@ -513,6 +514,7 @@ func (rt *Runtime) ResumeWorkflowRun(
 	run.ResumedBy = caller.ID
 	run.PendingApprovalNodeID = ""
 	run.CheckpointPayload = nil
+	rt.notifyWorkflowApprovalDecided(ctx, run, nodeID, caller.ID, dec, comment)
 
 	if dec == "REJECT" {
 		st.Status = "REJECTED"
@@ -924,6 +926,9 @@ func (rt *Runtime) PauseWorkflowForApprovalActivity(ctx context.Context, runID, 
 	}
 	metrics.CountAgentWorkflowRun("WAITING_APPROVAL")
 	_, err = rt.Workflows.UpdateWorkflowRun(ctx, *run)
+	if err == nil {
+		rt.notifyWorkflowApprovalRequested(ctx, run, node, prompt)
+	}
 	return err
 }
 
@@ -1181,6 +1186,7 @@ func (rt *Runtime) advanceWorkflowRun(ctx context.Context, who *runIdentity, def
 			}
 			mu.Unlock()
 			rt.keepCaller(workflowCallerKey(run.ID), who.known())
+			rt.notifyWorkflowApprovalRequested(ctx, run, node, prompt)
 			return true, false
 		}
 

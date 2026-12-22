@@ -51,11 +51,13 @@ import (
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/automate"
 	"github.com/acme/ontology/internal/connector"
+	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/pipeline"
 	"github.com/acme/ontology/internal/platform/config"
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/platform/obs/obstemporal"
 	"github.com/acme/ontology/internal/runtimeclient"
@@ -229,7 +231,33 @@ func run() error {
 	if agentURL := envOr("ONTO_AGENT_URL", ""); agentURL != "" {
 		agentDisp = &automate.AgentTaskDispatcher{BaseURL: agentURL, Token: omsToken}
 	}
+	notifySvc := notify.NewService(notify.NewPGStore(pool), notify.NewPGIAMRecipientResolver(pool), secretProvider, egress)
+	notifyWorker := notify.NewWorker(notifySvc)
+	notifyWorker.Interval = envDuration("ONTO_NOTIFY_POLL_INTERVAL", 2*time.Second)
+	notifyWorker.OnMetric = func(orgID, channelKind, outcome string, deadLetters int64) {
+		metrics.RecordNotifyDelivery(channelKind, outcome)
+		metrics.SetNotifyDeadLetters(orgID, deadLetters)
+	}
 	scopes := func(ctx context.Context) ([]tenant.Scope, error) { return tenant.Scopes(ctx, pool, allowedOnts) }
+	go notifyWorker.Run(ctx, func(ctx context.Context) ([]string, error) {
+		sc, err := scopes(ctx)
+		if err != nil {
+			return nil, err
+		}
+		seen := map[string]bool{}
+		var orgs []string
+		for _, s := range sc {
+			if !seen[s.Org] {
+				seen[s.Org] = true
+				orgs = append(orgs, s.Org)
+			}
+		}
+		if len(orgs) == 0 {
+			orgs = []string{tenant.DefaultOrgID}
+		}
+		return orgs, nil
+	})
+	slog.Info("notification delivery worker started", "interval", notifyWorker.Interval)
 	tenant.RunScopes(ctx, organizationRefresh, scopes, func(ctx context.Context, sc tenant.Scope) {
 		cache, err := registryFor(sc.Org).CacheFor(sc.Ontology)
 		if err != nil {
@@ -246,6 +274,7 @@ func run() error {
 			RuntimeSelector: rtReg.Select,
 			Dispatcher:      dispatcher,
 			Approvals:       &action.PGApprovalStore{DB: pool},
+			Notify:          notifySvc,
 			SyncWait:        envDuration("ONTO_AUTOMATE_SYNC_WAIT", 5*time.Second),
 		}
 		tick := envDuration("ONTO_AUTOMATE_SCHEDULE_TICK", time.Minute)

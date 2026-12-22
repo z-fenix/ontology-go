@@ -28,6 +28,7 @@ import (
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/idgen"
+	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/omsclient"
@@ -117,17 +118,25 @@ func main() {
 	}
 	defer tc.Close()
 
+	secretProvider, err := secrets.ProviderFromEnv(pool, service)
+	if err != nil {
+		slog.Error("secrets configuration", "err", err)
+		os.Exit(1)
+	}
+	egressStore := secrets.EgressStoreFromEnv(pool)
+	notifySvc := notify.NewService(notify.NewPGStore(pool), notify.NewPGIAMRecipientResolver(pool), secretProvider, egressStore)
+
 	if runWorker {
 		w := worker.New(tc, workflow.TaskQueue, worker.Options{})
 		w.RegisterWorkflow(workflow.ActionWorkflow)
 		w.RegisterWorkflow(workflow.SideEffectsWorkflow)
-		workerWebhooks := webhook.NewExecutor(mustSecrets(pool), nil)
-		workerWebhooks.Egress = secrets.EgressStoreFromEnv(pool)
+		workerWebhooks := webhook.NewExecutor(secretProvider, nil)
+		workerWebhooks.Egress = egressStore
 		w.RegisterActivity(&workflow.Activities{
 			Store:      committer,
 			Ontologies: reg,
 			Webhooks:   workerWebhooks,
-			Notifier:   mustNotifier(pool),
+			Notifier:   mustNotifier(pool, notifySvc),
 		})
 		if err := w.Start(); err != nil {
 			slog.Error("start worker", "err", err)
@@ -198,6 +207,7 @@ func main() {
 				Attachments:     attMgr,
 				Scenarios:       &objstore.PGScenarioStore{DB: pool},
 				Approvals:       &action.PGApprovalStore{DB: pool},
+				Notify:          notifySvc,
 				RequesterToken: func(ctx context.Context, approvalID string) (string, error) {
 					return requesterTokens.Header(ctx, auth.ApprovalOfAction, approvalID)
 				},
@@ -279,20 +289,21 @@ func mustAuthorizer() authz.Authorizer {
 // keeps action.LogNotifier (log-only, same as before this was configurable); set, it wires up
 // webhook.WebhookNotifier, optionally signing requests with ONTO_NOTIFY_SECRET (env:// or
 // vault://, via the same SecretProvider the write-back webhooks use).
-func mustNotifier(pool *pgxpool.Pool) workflow.Notifier {
+func mustNotifier(pool *pgxpool.Pool, notifySvc *notify.Service) workflow.Notifier {
 	url := os.Getenv("ONTO_NOTIFY_URL")
-	if url == "" {
-		return action.LogNotifier{}
+	var fallback workflow.Notifier = action.LogNotifier{}
+	if url != "" {
+		n := &webhook.WebhookNotifier{
+			URL:       url,
+			SecretRef: os.Getenv("ONTO_NOTIFY_SECRET"),
+			Secrets:   mustSecrets(pool),
+			Client:    &http.Client{Transport: obs.Transport(nil)},
+			TimeoutMs: int(envDuration("ONTO_NOTIFY_TIMEOUT", 5*time.Second).Milliseconds()),
+		}
+		slog.Info("notifications delivered by platform notification center + webhook", "url", url, "signed", n.SecretRef != "")
+		fallback = n
 	}
-	n := &webhook.WebhookNotifier{
-		URL:       url,
-		SecretRef: os.Getenv("ONTO_NOTIFY_SECRET"),
-		Secrets:   mustSecrets(pool),
-		Client:    &http.Client{Transport: obs.Transport(nil)},
-		TimeoutMs: int(envDuration("ONTO_NOTIFY_TIMEOUT", 5*time.Second).Milliseconds()),
-	}
-	slog.Info("notifications delivered by webhook", "url", url, "signed", n.SecretRef != "")
-	return n
+	return &action.ServiceNotifier{Service: notifySvc, Fallback: fallback}
 }
 
 // mustSecrets resolves vault:// via built-in tenant AES-256-GCM vault (and optional HashiCorp Vault)

@@ -427,7 +427,7 @@ func TestFeishuAndDingTalkSignedWebhooksAndEgressEnforcement(t *testing.T) {
 	// - Blocked channel denied by egress -> permanent DEAD_LETTER (without calling secret provider for unreached-secret)
 	worker := NewWorker(svc)
 	var metrics []string
-	worker.OnMetric = func(kind, outcome string, dl int64) {
+	worker.OnMetric = func(_ string, kind, outcome string, dl int64) {
 		metrics = append(metrics, fmt.Sprintf("%s:%s:%d", kind, outcome, dl))
 	}
 	n, err := worker.ProcessOnce(ctx)

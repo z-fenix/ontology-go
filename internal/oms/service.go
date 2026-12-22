@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/idgen"
+	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/pipeline"
 	"github.com/acme/ontology/internal/platform/apperr"
@@ -21,10 +22,14 @@ type Service struct {
 	codeGen   *idgen.Engine
 	indexes   *IndexBuilder
 	pipelines *pipeline.Executor
+	notifySvc *notify.Service
 }
 
 // NewService builds the OMS service.
 func NewService(store *Store) *Service { return &Service{store: store} }
+
+// SetNotifications attaches the platform Notification Center service for proposal review events.
+func (s *Service) SetNotifications(svc *notify.Service) { s.notifySvc = svc }
 
 // SetCodeEngine attaches the business code rule engine so spec-declared codeRules are synced on publish.
 func (s *Service) SetCodeEngine(eng *idgen.Engine) { s.codeGen = eng }

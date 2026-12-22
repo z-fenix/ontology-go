@@ -77,12 +77,18 @@ func TestRoutesThatNeedAnOwner(t *testing.T) {
 	const ont = "/api/v1/ontologies/{ont}"
 	ownerReads := map[string]bool{
 		"/api/v1/secrets/": true, "/api/v1/secrets/audit": true,
+		"/api/v1/notifications/channels": true, "/api/v1/notifications/deliveries": true,
 		ont + "/pipelines/quarantine": true, ont + "/writeback/dlq": true, ont + "/automations/dlq": true,
 	}
 	computeOnly := map[string]bool{ // POST carries the question; nothing is stored and no rows are returned
 		"/api/v1/packages/export": true, "/api/v1/packages/inspect": true, "/api/v1/security/egress/check": true,
 		ont + "/code-rules/{rule}/preview": true, ont + "/versions/{v}/impact": true, ont + "/diff/impact": true,
 		ont + "/branches/{branch}/validate": true,
+	}
+	callerOwnState := map[string]bool{ // mutates only principalFrom(r).ID's personal inbox read flags or preferences
+		"/api/v1/notifications/inbox/read-all":  true,
+		"/api/v1/notifications/inbox/{id}/read": true,
+		"/api/v1/notifications/preferences":     true,
 	}
 
 	routes := NewHandler(nil, nil, auth.HeaderAuthenticator{}, []string{"onto-owners"}).Routes()
@@ -102,7 +108,7 @@ func TestRoutesThatNeedAnOwner(t *testing.T) {
 	checked := 0
 	err := chi.Walk(routes.(chi.Routes), func(method, pattern string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
 		read := method == http.MethodGet
-		if read && !ownerReads[pattern] || !read && computeOnly[pattern] {
+		if read && !ownerReads[pattern] || !read && (computeOnly[pattern] || callerOwnState[pattern]) {
 			return nil
 		}
 		checked++

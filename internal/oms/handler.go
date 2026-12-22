@@ -14,6 +14,7 @@ import (
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/fnhost"
 	"github.com/acme/ontology/internal/idgen"
+	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/pipeline"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
@@ -40,6 +41,8 @@ type Handler struct {
 	runnerToken     string
 	fnhost          *fnhost.Service
 	serviceToken    string
+	notifySvc       *notify.Service
+	notifyHub       *NotifyHub
 }
 
 // SetDropEditsGroups restricts confirming dropAllEdits migrations (which discard user edits) to
@@ -171,6 +174,22 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/", h.getEgressPolicy)
 		r.Put("/", h.requireOwner(h.putEgressPolicy))
 		r.Post("/check", h.checkEgressURL)
+	})
+	r.Route("/api/v1/notifications", func(r chi.Router) {
+		r.Use(h.authenticate)
+		r.Get("/inbox", h.listNotificationInbox)
+		r.Get("/stream", h.streamNotificationInbox)
+		r.Post("/inbox/read-all", h.markAllNotificationsRead)
+		r.Post("/inbox/{id}/read", h.markNotificationRead)
+		r.Get("/preferences", h.getNotificationPreferences)
+		r.Put("/preferences", h.putNotificationPreferences)
+		r.Get("/channels", h.requireOwner(h.listNotificationChannels))
+		r.Post("/channels", h.requireOwner(h.createNotificationChannel))
+		r.Put("/channels/{channelId}", h.requireOwner(h.updateNotificationChannel))
+		r.Delete("/channels/{channelId}", h.requireOwner(h.deleteNotificationChannel))
+		r.Post("/channels/{channelId}/test", h.requireOwner(h.testNotificationChannel))
+		r.Get("/deliveries", h.requireOwner(h.listNotificationDeliveries))
+		r.Post("/deliveries/{deliveryId}/retry", h.requireOwner(h.retryNotificationDelivery))
 	})
 	r.Route("/api/v1/projects", func(r chi.Router) {
 		r.Use(h.authenticate)
