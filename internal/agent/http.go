@@ -79,6 +79,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/workflows/runs/{runId}/resume", h.requireAuth(h.resumeWorkflowRun))
 		r.Post("/workflows/runs/{runId}/continue", h.requireAuth(h.continueWorkflowRun))
 		r.Post("/workflows/runs/{runId}/retry-step", h.requireAuth(h.retryWorkflowStep))
+		r.Post("/workflows/runs/{runId}/cancel", h.requireAuth(h.cancelWorkflowRun))
 		r.Get("/workflows/{id}", h.requireAuth(h.getWorkflowDef))
 		r.Delete("/workflows/{id}", h.requireAuth(h.deleteWorkflowDef))
 		r.Post("/workflows/{id}/run", h.requireAuth(h.runWorkflowDef))
@@ -86,11 +87,17 @@ func (h *Handler) Routes() http.Handler {
 		// AIP Logic (read-only declarative LLM functions)
 		r.Post("/logic/{ont}/{fn}/execute", h.requireAuth(h.executeLogic))
 
-		// AIP Evals suites & historical regression runs
+		// AIP Evals suites, LLM-as-a-Judge & Online Evaluation Policies
 		r.Get("/evals/suites", h.requireAuth(h.listEvalSuites))
 		r.Put("/evals/suites", h.requireAuth(h.upsertEvalSuite))
 		r.Post("/evals/run", h.requireAuth(h.runEvalSuite))
 		r.Get("/evals/runs", h.requireAuth(h.listEvalRuns))
+		r.Get("/evals/online-policies", h.requireAuth(h.listOnlineEvalPolicies))
+		r.Post("/evals/online-policies", h.requireAuth(h.upsertOnlineEvalPolicy))
+		r.Put("/evals/online-policies/{id}", h.requireAuth(h.upsertOnlineEvalPolicy))
+		r.Delete("/evals/online-policies/{id}", h.requireAuth(h.deleteOnlineEvalPolicy))
+		r.Post("/evals/online-policies/{id}/sample-now", h.requireAuth(h.sampleOnlineEvalNow))
+		r.Get("/evals/online-results", h.requireAuth(h.listOnlineEvalResults))
 
 		// Token & Cost Quotas + Usage Ledger
 		r.Get("/quotas", h.requireAuth(h.listQuotas))

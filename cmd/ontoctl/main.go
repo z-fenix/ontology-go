@@ -61,6 +61,7 @@ func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 		newSDKCmd(stdout, stderr),
 		newOpenAPICmd(stdout, stderr),
 		newEvalCmd(stdout, stderr),
+		newAgentCmd(stdout, stderr),
 		newPackageCmd(stdout, stderr),
 		newSecretCmd(stdout, stderr),
 		newEraseCmd(stdout, stderr),

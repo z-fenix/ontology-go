@@ -361,7 +361,7 @@ func TestPGAgentTypesAndSecurityEventsIntegration(t *testing.T) {
 	store := NewPGStore(pool)
 	sess := &Session{
 		OrgID:          "default",
-		SessionID:      "ags-pgtest-001",
+		SessionID:      "ags-pgtest-" + NewCanaryToken(),
 		Ontology:       "supply_chain",
 		AgentType:      "supplyChainCopilot",
 		AgentVersion:   7,

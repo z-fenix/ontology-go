@@ -404,7 +404,7 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 						LatencyMS:       latMS,
 					})
 				}
-				return &LogicExecuteResult{
+				outRes := &LogicExecuteResult{
 					Function:          ft.APIName,
 					Ontology:          ont.APIName,
 					OntologyVersion:   ont.Version,
@@ -422,7 +422,19 @@ func (rt *Runtime) ExecuteLogic(ctx context.Context, caller Caller, req LogicExe
 					CostCNY:           totalCost,
 					LatencyMS:         latMS,
 					Attempts:          attempts,
-				}, nil
+				}
+				if sourceKind != UsageSourceEval {
+					rt.MaybeScheduleOnlineEval(ctx, caller, OnlineEvalSample{
+						Ontology:      ont.APIName,
+						TargetKind:    "AIP_LOGIC",
+						TargetName:    ft.APIName,
+						SourceID:      ft.APIName + ":" + time.Now().UTC().Format("20060102T150405Z"),
+						InputPayload:  req.Parameters,
+						OutputPayload: validated,
+						ToolTrace:     traces,
+					})
+				}
+				return outRes, nil
 			}
 			lastErr = verr
 		} else {

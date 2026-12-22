@@ -1,0 +1,396 @@
+openapi: 3.1.0
+info:
+  title: Ontology Platform — Agent Service API
+  version: 1.0.0
+  description: >-
+    Governed AIP Agent Runtime (:8086) providing version-pinned AgentType sessions,
+    four-layer prompt injection defense and security audit ledger, Temporal-backed
+    crash-recoverable Agent Workflows, AIP Logic functions, LLM-as-a-Judge offline
+    regression suites, asynchronous Online Evaluations, Domain Memory, and Quotas.
+servers:
+  - url: http://127.0.0.1:8086
+    description: Local agent-service
+security:
+  - bearerAuth: []
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  responses:
+    OK:
+      description: Operation succeeded.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: true
+    Error:
+      description: Structured error response.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              errorCode: { type: string }
+              message: { type: string }
+              details: { type: object, additionalProperties: true }
+paths:
+  /healthz:
+    get:
+      summary: Liveness probe
+      responses:
+        "200": { description: Healthy }
+  /metrics:
+    get:
+      summary: Prometheus metrics scrape endpoint
+      responses:
+        "200": { description: Prometheus text exposition }
+
+  /api/v1/agent/capabilities:
+    get:
+      summary: List caller capabilities, configured models, skills, hooks, and versioned AgentTypes
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/types:
+    get:
+      summary: List versioned AgentTypes declared in an ontology version
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/types/{name}:
+    get:
+      summary: Inspect one versioned AgentType contract
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/v1/agent/security/events:
+    get:
+      summary: List prompt injection guardrail detections, sanitizations, HITL downgrades, and blocks
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/security/probe:
+    post:
+      summary: Dry-run direct or indirect prompt injection detection against a sample payload
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+
+  /api/v1/agent/sessions:
+    get:
+      summary: List persistent multi-turn agent sessions
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+    post:
+      summary: Create a new agent session (optionally pinned to a versioned AgentType)
+      responses:
+        "201": { $ref: "#/components/responses/OK" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/agent/sessions/{id}:
+    get:
+      summary: Inspect session metadata, messages, turns, tool calls, approvals, and subagents
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/sessions/{id}/messages:
+    post:
+      summary: Send a user message into an agent session (enforces four-layer prompt injection defense)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+        "202": { $ref: "#/components/responses/OK" }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/v1/agent/sessions/{id}/events:
+    get:
+      summary: Subscribe to resumable SSE stream of session events
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Server-Sent Events stream }
+  /api/v1/agent/sessions/{id}/abort:
+    post:
+      summary: Abort an in-flight agent run
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/sessions/{id}/compact:
+    post:
+      summary: Trigger context compaction checkpoint
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/sessions/{id}/fork:
+    post:
+      summary: Fork an agent session at a chosen message sequence
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "201": { $ref: "#/components/responses/OK" }
+
+  /api/v1/agent/approvals:
+    get:
+      summary: List pending or historical agent tool/scenario approvals
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/approvals/{id}/decide:
+    post:
+      summary: Approve or reject a staged agent action or scenario promotion
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/approvals/{id}/execute:
+    post:
+      summary: Carry out an approved request with the requester's active credentials
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+
+  /api/v1/agent/skills:
+    get:
+      summary: List domain skills available to the ontology
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/memory:
+    get:
+      summary: List user-scoped session memories
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+    put:
+      summary: Upsert one user memory entry
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/memory/{key}:
+    delete:
+      summary: Delete one user memory entry
+      parameters:
+        - { name: key, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+
+  /api/v1/agent/domain-memory:
+    get:
+      summary: List tenant domain memory records
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+    post:
+      summary: Create or update a pgvector-indexed domain memory record
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/domain-memory/search:
+    post:
+      summary: Semantic recall across tenant domain memory
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/domain-memory/{id}:
+    delete:
+      summary: Delete one domain memory record
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+
+  /api/v1/agent/prompts:
+    get:
+      summary: List registered prompt versions
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+    post:
+      summary: Register or update a prompt version
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/prompts/{id}/activate:
+    post:
+      summary: Activate a prompt version for live inference
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/prompts/{id}:
+    delete:
+      summary: Delete a prompt version
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/prompts/compare:
+    post:
+      summary: Run A/B evaluation comparison between two prompt versions
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+
+  /api/v1/agent/autonomous/run:
+    post:
+      summary: Execute a governed autonomous background agent task
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/autonomous/runs:
+    get:
+      summary: List autonomous background agent runs
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+
+  /api/v1/agent/workflows:
+    get:
+      summary: List declarative Agent Workflow DAG definitions
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+    post:
+      summary: Create or update an Agent Workflow DAG definition
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/workflows/{id}:
+    get:
+      summary: Get one Agent Workflow DAG definition
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+    delete:
+      summary: Delete an Agent Workflow DAG definition
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/workflows/{id}/run:
+    post:
+      summary: Launch a crash-recoverable Temporal Agent Workflow run
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/v1/agent/workflows/runs:
+    get:
+      summary: List durable Agent Workflow runs
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/workflows/runs/{runId}:
+    get:
+      summary: Get detailed node states and Temporal metadata for one workflow run
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/workflows/runs/{runId}/resume:
+    post:
+      summary: Deliver an APPROVE or REJECT Temporal Signal to a paused HUMAN_APPROVAL checkpoint
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/workflows/runs/{runId}/continue:
+    post:
+      summary: Deliver a continue Signal for a WAITING_FOR_REQUESTER run under the requester's live token
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/workflows/runs/{runId}/retry-step:
+    post:
+      summary: Deliver a retry_step Temporal Signal to re-execute a failed node without repeating completed upstream nodes
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/workflows/runs/{runId}/cancel:
+    post:
+      summary: Cancel a running or suspended Temporal Agent Workflow run
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+
+  /api/v1/agent/logic/{ont}/{fn}/execute:
+    post:
+      summary: Execute a read-only declarative AIP Logic LLM function
+      parameters:
+        - { name: ont, in: path, required: true, schema: { type: string } }
+        - { name: fn, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+        "503": { $ref: "#/components/responses/Error" }
+
+  /api/v1/agent/evals/suites:
+    get:
+      summary: List AIP Logic and AgentType evaluation suites
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+    put:
+      summary: Create or update an evaluation suite (JSON or YAML)
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/evals/run:
+    post:
+      summary: Execute an offline regression evaluation suite with optional LLM-as-a-Judge scoring
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/evals/runs:
+    get:
+      summary: List historical evaluation suite runs
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/evals/online-policies:
+    get:
+      summary: List Online Evaluation sampling policies
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+    post:
+      summary: Create or update an Online Evaluation sampling policy with daily count and cost caps
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/evals/online-policies/{id}:
+    put:
+      summary: Update an Online Evaluation sampling policy
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+    delete:
+      summary: Delete an Online Evaluation sampling policy
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/evals/online-policies/{id}/sample-now:
+    post:
+      summary: Trigger an on-demand online evaluation sample against a policy (enforces daily budget caps)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+        "429": { $ref: "#/components/responses/Error" }
+  /api/v1/agent/evals/online-results:
+    get:
+      summary: List sampled Online Evaluation results and rolling quality summary
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+
+  /api/v1/agent/quotas:
+    get:
+      summary: List LLM token and cost quota policies
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+    put:
+      summary: Create or update a quota policy
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/quotas/{id}:
+    delete:
+      summary: Delete a quota policy
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/usage:
+    get:
+      summary: Summarize LLM token and cost usage ledger
+      responses:
+        "200": { $ref: "#/components/responses/OK" }

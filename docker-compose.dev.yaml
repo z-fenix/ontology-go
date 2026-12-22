@@ -499,6 +499,7 @@ services:
     entrypoint: ["/usr/local/bin/agent-service"]
     depends_on:
       examples-bootstrap: { condition: service_completed_successfully }
+      temporal: { condition: service_started }
       query-service: { condition: service_healthy }
       action-service: { condition: service_healthy }
       workbench-service: { condition: service_healthy }
@@ -510,6 +511,8 @@ services:
       ONTO_QUERY_URL: http://query-service:8082
       ONTO_ACTION_URL: http://action-service:8081
       ONTO_WORKBENCH_URL: http://workbench-service:8085
+      ONTO_TEMPORAL_HOSTPORT: temporal:7233
+      ONTO_TEMPORAL_NAMESPACE: default
       ONTO_AGENT_ADDR: :8086
       ONTO_ONTOLOGY: enterprise_agent
       ONTO_ONTOLOGIES: mro,supply_chain,enterprise_agent

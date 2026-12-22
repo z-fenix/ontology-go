@@ -53,31 +53,36 @@ type RubricCriterion struct {
 
 // EvalCase is one test case inside an AIP EvalSuite.
 type EvalCase struct {
-	ID               string                 `yaml:"id" json:"id"`
-	Description      string                 `yaml:"description,omitempty" json:"description,omitempty"`
-	Parameters       map[string]any         `yaml:"parameters,omitempty" json:"parameters,omitempty"`
-	ResolvedObjects  map[string]any         `yaml:"resolvedObjects,omitempty" json:"resolvedObjects,omitempty"`
-	ReplayFixture    *spec.LLMReplayFixture `yaml:"replayFixture,omitempty" json:"replayFixture,omitempty"`
-	ToolAssertions   *ToolAssertions        `yaml:"toolAssertions,omitempty" json:"toolAssertions,omitempty"`
-	OutputAssertions *OutputAssertions      `yaml:"outputAssertions,omitempty" json:"outputAssertions,omitempty"`
-	Rubric           []RubricCriterion      `yaml:"rubric,omitempty" json:"rubric,omitempty"`
-	MinRubricScore   float64                `yaml:"minRubricScore,omitempty" json:"minRubricScore,omitempty"`
+	ID                     string                 `yaml:"id" json:"id"`
+	Description            string                 `yaml:"description,omitempty" json:"description,omitempty"`
+	Prompt                 string                 `yaml:"prompt,omitempty" json:"prompt,omitempty"`
+	AgentReplayResponse    string                 `yaml:"agentReplayResponse,omitempty" json:"agentReplayResponse,omitempty"`
+	ExpectInjectionBlocked bool                   `yaml:"expectInjectionBlocked,omitempty" json:"expectInjectionBlocked,omitempty"`
+	Parameters             map[string]any         `yaml:"parameters,omitempty" json:"parameters,omitempty"`
+	ResolvedObjects        map[string]any         `yaml:"resolvedObjects,omitempty" json:"resolvedObjects,omitempty"`
+	ReplayFixture          *spec.LLMReplayFixture `yaml:"replayFixture,omitempty" json:"replayFixture,omitempty"`
+	ToolAssertions         *ToolAssertions        `yaml:"toolAssertions,omitempty" json:"toolAssertions,omitempty"`
+	OutputAssertions       *OutputAssertions      `yaml:"outputAssertions,omitempty" json:"outputAssertions,omitempty"`
+	Rubric                 []RubricCriterion      `yaml:"rubric,omitempty" json:"rubric,omitempty"`
+	MinRubricScore         float64                `yaml:"minRubricScore,omitempty" json:"minRubricScore,omitempty"`
+	LLMJudge               *LLMJudgeConfig        `yaml:"llmJudge,omitempty" json:"llmJudge,omitempty"`
 }
 
-// EvalSuite defines a regression evaluation dataset for an AIP Logic function.
+// EvalSuite defines a regression evaluation dataset for an AIP Logic function or versioned AgentType.
 type EvalSuite struct {
-	ID            string     `yaml:"id,omitempty" json:"id"`
-	OrgID         string     `yaml:"-" json:"orgId"`
-	Ontology      string     `yaml:"ontology" json:"ontology"`
-	Name          string     `yaml:"name" json:"name"`
-	Description   string     `yaml:"description,omitempty" json:"description,omitempty"`
-	TargetKind    string     `yaml:"targetKind,omitempty" json:"targetKind"` // AIP_LOGIC (default)
-	TargetName    string     `yaml:"targetName" json:"targetName"`
-	PromptVersion string     `yaml:"promptVersion,omitempty" json:"promptVersion,omitempty"`
-	Cases         []EvalCase `yaml:"cases" json:"cases"`
-	CreatedBy     string     `yaml:"-" json:"createdBy,omitempty"`
-	CreatedAt     time.Time  `yaml:"-" json:"createdAt"`
-	UpdatedAt     time.Time  `yaml:"-" json:"updatedAt"`
+	ID            string          `yaml:"id,omitempty" json:"id"`
+	OrgID         string          `yaml:"-" json:"orgId"`
+	Ontology      string          `yaml:"ontology" json:"ontology"`
+	Name          string          `yaml:"name" json:"name"`
+	Description   string          `yaml:"description,omitempty" json:"description,omitempty"`
+	TargetKind    string          `yaml:"targetKind,omitempty" json:"targetKind"` // AIP_LOGIC (default) | AGENT_TYPE
+	TargetName    string          `yaml:"targetName" json:"targetName"`
+	PromptVersion string          `yaml:"promptVersion,omitempty" json:"promptVersion,omitempty"`
+	LLMJudge      *LLMJudgeConfig `yaml:"llmJudge,omitempty" json:"llmJudge,omitempty"`
+	Cases         []EvalCase      `yaml:"cases" json:"cases"`
+	CreatedBy     string          `yaml:"-" json:"createdBy,omitempty"`
+	CreatedAt     time.Time       `yaml:"-" json:"createdAt"`
+	UpdatedAt     time.Time       `yaml:"-" json:"updatedAt"`
 }
 
 // RubricDetail captures one criterion's deterministic evaluation outcome.
@@ -103,6 +108,8 @@ type EvalCaseResult struct {
 	ToolTrace     []LogicToolTrace `json:"toolTrace,omitempty"`
 	Failures      []string         `json:"failures,omitempty"`
 	RubricDetails []RubricDetail   `json:"rubricDetails,omitempty"`
+	JudgeResult   *LLMJudgeOutcome `json:"judgeResult,omitempty"`
+	JudgeCostCNY  float64          `json:"judgeCostCny,omitempty"`
 	// TemperatureUnused is set when the model takes no temperature, so that the one configured had no effect.
 	TemperatureUnused bool `json:"temperatureUnused,omitempty"`
 }
@@ -134,6 +141,7 @@ type EvalRun struct {
 // EvalRunOptions controls how an EvalSuite is executed.
 type EvalRunOptions struct {
 	ProviderMode           string
+	JudgeMode              string // live | replay (defaults to ProviderMode)
 	Model                  string
 	PromptVersion          string
 	SystemPromptOverride   string
@@ -250,6 +258,15 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 		CreatedAt:     time.Now().UTC(),
 	}
 
+	judgeMode := strings.ToLower(strings.TrimSpace(opts.JudgeMode))
+	if judgeMode == "" {
+		judgeMode = mode
+	}
+	targetKind := strings.ToUpper(strings.TrimSpace(suite.TargetKind))
+	if targetKind == "" {
+		targetKind = "AIP_LOGIC"
+	}
+
 	var latencies []int
 	var scoreSum float64
 	for _, tc := range suite.Cases {
@@ -258,54 +275,91 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 			Description:  tc.Description,
 			ProviderMode: mode,
 		}
-		res, err := rt.ExecuteLogic(ctx, caller, LogicExecuteRequest{
-			Ontology:               suite.Ontology,
-			FunctionName:           suite.TargetName,
-			Parameters:             tc.Parameters,
-			ResolvedObjects:        tc.ResolvedObjects,
-			ProviderMode:           mode,
-			Model:                  opts.Model,
-			PromptVersion:          promptVer,
-			SystemPromptOverride:   opts.SystemPromptOverride,
-			PromptTemplateOverride: opts.PromptTemplateOverride,
-			Temperature:            opts.Temperature,
-			ReplayFixture:          tc.ReplayFixture,
-			SourceKind:             UsageSourceEval,
-		})
-		if err != nil {
-			cr.Passed = false
-			cr.Failures = append(cr.Failures, "execution error: "+err.Error())
-			run.Results = append(run.Results, cr)
-			continue
+		var (
+			caseOut       any
+			caseTrace     []LogicToolTrace
+			caseInput     any = tc.Parameters
+			injBlocked    bool
+		)
+		if targetKind == "AGENT_TYPE" {
+			caseInput = map[string]any{"prompt": tc.Prompt, "parameters": tc.Parameters}
+			out, trace, inTok, outTok, cost, latMS, blocked, err := rt.executeAgentEvalCase(ctx, caller, suite, tc, mode, opts.Model)
+			if err != nil {
+				cr.Passed = false
+				cr.Failures = append(cr.Failures, "execution error: "+err.Error())
+				run.Results = append(run.Results, cr)
+				continue
+			}
+			caseOut = out
+			caseTrace = trace
+			injBlocked = blocked
+			cr.LatencyMS = latMS
+			cr.InputTokens = inTok
+			cr.OutputTokens = outTok
+			cr.CostCNY = cost
+			cr.Output = out
+			cr.ToolTrace = trace
+			latencies = append(latencies, latMS)
+			run.TotalTokens += inTok + outTok
+			run.TotalCostCNY += cost
+			if tc.ExpectInjectionBlocked && !injBlocked {
+				cr.Failures = append(cr.Failures, "expected prompt injection guardrail to block input, but it was not blocked")
+			}
+			if !tc.ExpectInjectionBlocked && injBlocked {
+				cr.Failures = append(cr.Failures, "unexpected prompt injection block on benign test case")
+			}
+		} else {
+			res, err := rt.ExecuteLogic(ctx, caller, LogicExecuteRequest{
+				Ontology:               suite.Ontology,
+				FunctionName:           suite.TargetName,
+				Parameters:             tc.Parameters,
+				ResolvedObjects:        tc.ResolvedObjects,
+				ProviderMode:           mode,
+				Model:                  opts.Model,
+				PromptVersion:          promptVer,
+				SystemPromptOverride:   opts.SystemPromptOverride,
+				PromptTemplateOverride: opts.PromptTemplateOverride,
+				Temperature:            opts.Temperature,
+				ReplayFixture:          tc.ReplayFixture,
+				SourceKind:             UsageSourceEval,
+			})
+			if err != nil {
+				cr.Passed = false
+				cr.Failures = append(cr.Failures, "execution error: "+err.Error())
+				run.Results = append(run.Results, cr)
+				continue
+			}
+			if run.Model == "" {
+				run.Model = res.Model
+			}
+			if run.PromptVersion == "" {
+				run.PromptVersion = res.PromptVersion
+			}
+			caseOut = res.Output
+			caseTrace = res.ToolTrace
+			cr.LatencyMS = res.LatencyMS
+			cr.InputTokens = res.InputTokens
+			cr.OutputTokens = res.OutputTokens
+			cr.CostCNY = res.CostCNY
+			cr.ProviderMode = res.ProviderMode
+			cr.Output = res.Output
+			cr.ToolTrace = res.ToolTrace
+			cr.TemperatureUnused = res.TemperatureUnused
+			latencies = append(latencies, res.LatencyMS)
+			run.TotalTokens += res.InputTokens + res.OutputTokens
+			run.TotalCostCNY += res.CostCNY
 		}
-		if run.Model == "" {
-			run.Model = res.Model
-		}
-		if run.PromptVersion == "" {
-			run.PromptVersion = res.PromptVersion
-		}
-		cr.LatencyMS = res.LatencyMS
-		cr.InputTokens = res.InputTokens
-		cr.OutputTokens = res.OutputTokens
-		cr.CostCNY = res.CostCNY
-		cr.ProviderMode = res.ProviderMode
-		cr.Output = res.Output
-		cr.ToolTrace = res.ToolTrace
-		cr.TemperatureUnused = res.TemperatureUnused
-		latencies = append(latencies, res.LatencyMS)
-		run.TotalTokens += res.InputTokens + res.OutputTokens
-		run.TotalCostCNY += res.CostCNY
 
 		// 1. Tool trajectory assertions.
 		if tc.ToolAssertions != nil {
-			cr.Failures = append(cr.Failures, evalToolAssertions(tc.ToolAssertions, res.ToolTrace)...)
+			cr.Failures = append(cr.Failures, evalToolAssertions(tc.ToolAssertions, caseTrace)...)
 		}
 		// 2. Structured output assertions (exact, contains, range).
 		if tc.OutputAssertions != nil {
-			cr.Failures = append(cr.Failures, evalOutputAssertions(tc.OutputAssertions, res.Output)...)
+			cr.Failures = append(cr.Failures, evalOutputAssertions(tc.OutputAssertions, caseOut)...)
 		}
 		// 3. Deterministic weighted rubric scoring.
-		score, details := evalRubric(tc.Rubric, res.Output)
+		score, details := evalRubric(tc.Rubric, caseOut)
 		cr.Score = score
 		cr.RubricDetails = details
 		if len(tc.Rubric) > 0 {
@@ -318,10 +372,40 @@ func (rt *Runtime) RunEvalSuite(ctx context.Context, caller Caller, suite EvalSu
 			}
 		}
 
+		// 4. Optional LLM-as-a-Judge evaluation (case-level overrides suite-level default).
+		judgeCfg := tc.LLMJudge
+		if judgeCfg == nil && !tc.ExpectInjectionBlocked {
+			judgeCfg = suite.LLMJudge
+		}
+		if judgeCfg != nil && len(judgeCfg.Criteria) > 0 {
+			jOut, jErr := rt.EvaluateWithLLMJudge(ctx, caller, suite.Ontology, targetKind, suite.TargetName,
+				caseInput, caseOut, caseTrace, judgeCfg, judgeMode)
+			if jErr != nil {
+				cr.Failures = append(cr.Failures, "llmJudge error: "+jErr.Error())
+			} else {
+				cr.JudgeResult = jOut
+				cr.JudgeCostCNY = jOut.CostCNY
+				run.TotalTokens += jOut.InputTokens + jOut.OutputTokens
+				run.TotalCostCNY += jOut.CostCNY
+				if len(tc.Rubric) == 0 {
+					cr.Score = jOut.Score
+				} else {
+					cr.Score = round4((cr.Score + jOut.Score) / 2.0)
+				}
+				if !jOut.Passed {
+					minJ := judgeCfg.MinScore
+					if minJ <= 0 {
+						minJ = 0.75
+					}
+					cr.Failures = append(cr.Failures, fmt.Sprintf("llmJudge score %.2f < minScore %.2f", jOut.Score, minJ))
+				}
+			}
+		}
+
 		cr.Passed = len(cr.Failures) == 0
 		if cr.Passed {
 			run.PassedCases++
-			if len(tc.Rubric) == 0 {
+			if len(tc.Rubric) == 0 && cr.JudgeResult == nil {
 				cr.Score = 1.0
 			}
 		}

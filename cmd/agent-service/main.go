@@ -17,8 +17,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/worker"
 
+	actionwf "github.com/acme/ontology/internal/action/workflow"
 	"github.com/acme/ontology/internal/agent"
+	"github.com/acme/ontology/internal/agent/temporalwf"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/media"
 	"github.com/acme/ontology/internal/oms"
@@ -26,6 +30,7 @@ import (
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
+	"github.com/acme/ontology/internal/platform/obs/obstemporal"
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -125,6 +130,7 @@ func main() {
 		MaxTurns:          envInt("ONTO_AGENT_MAX_TURNS", 15),
 		MaxCostCNY:        envFloat("ONTO_AGENT_MAX_COST_CNY", 20.0),
 		AllowDevWorkspace: os.Getenv("ONTO_AGENT_DEV_ENABLED") == "true",
+		RequireTemporal:   true,
 		AdminGroups:       auth.SplitList(os.Getenv("ONTO_AGENT_ADMIN_GROUPS")),
 	})
 
@@ -153,6 +159,47 @@ func main() {
 		}
 		rt.ExternalMCP = agent.NewExternalMCPManager(servers)
 		go rt.ExternalMCP.Discover(ctx)
+	}
+
+	// Connect Temporal client and host the durable "agent-workflows" worker inside agent-service.
+	if temporalHP := strings.TrimSpace(os.Getenv("ONTO_TEMPORAL_HOSTPORT")); temporalHP != "" {
+		interceptors, err := obstemporal.ClientInterceptors()
+		if err != nil {
+			slog.Error("temporal tracing interceptors", "err", err)
+			os.Exit(1)
+		}
+		var tc client.Client
+		for attempt := 1; attempt <= 15; attempt++ {
+			tc, err = client.Dial(client.Options{
+				HostPort:           temporalHP,
+				Namespace:          envOr("ONTO_TEMPORAL_NAMESPACE", "default"),
+				Interceptors:       interceptors,
+				ContextPropagators: actionwf.ContextPropagators(),
+			})
+			if err == nil {
+				break
+			}
+			slog.Warn("waiting for Temporal server", "hostPort", temporalHP, "attempt", attempt, "err", err)
+			time.Sleep(2 * time.Second)
+		}
+		if err != nil {
+			slog.Error("connect temporal", "hostPort", temporalHP, "err", err)
+			os.Exit(1)
+		}
+		defer tc.Close()
+
+		rt.WorkflowRunner = temporalwf.NewDispatcher(tc)
+		w := worker.New(tc, temporalwf.TaskQueue, worker.Options{})
+		w.RegisterWorkflow(temporalwf.AgentDAGWorkflow)
+		w.RegisterActivity(&temporalwf.Activities{Runtime: rt})
+		if err := w.Start(); err != nil {
+			slog.Error("start agent temporal worker", "err", err)
+			os.Exit(1)
+		}
+		defer w.Stop()
+		slog.Info("agent temporal worker started", "taskQueue", temporalwf.TaskQueue, "hostPort", temporalHP)
+	} else {
+		slog.Warn("ONTO_TEMPORAL_HOSTPORT is empty: durable Agent Workflows will return 503 TEMPORAL_NOT_CONFIGURED")
 	}
 
 	h := &agent.Handler{Runtime: rt, Auth: authn}

@@ -47,11 +47,22 @@ type WorkflowPosition struct {
 	Y float64 `json:"y"`
 }
 
+// WorkflowRetryPolicy configures per-node Temporal Activity retries and timeouts.
+type WorkflowRetryPolicy struct {
+	MaxAttempts        int     `json:"maxAttempts,omitempty"`
+	InitialIntervalSec int     `json:"initialIntervalSec,omitempty"`
+	BackoffCoefficient float64 `json:"backoffCoefficient,omitempty"`
+	TimeoutSec         int     `json:"timeoutSec,omitempty"`
+}
+
 // WorkflowNodeConfig configures a single Agent Workflow DAG node.
 type WorkflowNodeConfig struct {
-	OutputKey string `json:"outputKey,omitempty"`
+	OutputKey   string               `json:"outputKey,omitempty"`
+	RetryPolicy *WorkflowRetryPolicy `json:"retryPolicy,omitempty"`
+	DelayMs     int                  `json:"delayMs,omitempty"` // optional bounded delay (<=30000ms) for durable crash-recovery tests
 
 	// AGENT_STEP
+	AgentType      string `json:"agentType,omitempty"`
 	PromptTemplate string `json:"promptTemplate,omitempty"`
 	SystemPrompt   string `json:"systemPrompt,omitempty"`
 	Model          string `json:"model,omitempty"`
@@ -68,8 +79,9 @@ type WorkflowNodeConfig struct {
 	Value      string `json:"value,omitempty"`
 
 	// HUMAN_APPROVAL
-	ApprovalPrompt string `json:"approvalPrompt,omitempty"`
-	ApproverRole   string `json:"approverRole,omitempty"`
+	ApprovalPrompt       string `json:"approvalPrompt,omitempty"`
+	ApproverRole         string `json:"approverRole,omitempty"`
+	ApprovalTimeoutHours int    `json:"approvalTimeoutHours,omitempty"`
 
 	// ACTION_EXEC
 	ActionType   string         `json:"actionType,omitempty"`
@@ -144,10 +156,47 @@ type WorkflowRun struct {
 	TriggeredBy           string                       `json:"triggeredBy,omitempty"` // the person accountable for the run
 	StartedVia            string                       `json:"startedVia,omitempty"`  // the agent that started it for them, if any
 	ResumedBy             string                       `json:"resumedBy,omitempty"`
+	ExecutionEngine       string                       `json:"executionEngine,omitempty"` // TEMPORAL | INLINE
+	TemporalWorkflowID    string                       `json:"temporalWorkflowId,omitempty"`
+	TemporalRunID         string                       `json:"temporalRunId,omitempty"`
 	StartedAt             time.Time                    `json:"startedAt"`
 	UpdatedAt             time.Time                    `json:"updatedAt"`
 	FinishedAt            *time.Time                   `json:"finishedAt,omitempty"`
 }
+
+// ApprovalSignalPayload carries a human approval decision into a suspended Temporal workflow.
+type ApprovalSignalPayload struct {
+	NodeID       string         `json:"nodeId"`
+	Decision     string         `json:"decision"` // APPROVE | REJECT
+	Comment      string         `json:"comment,omitempty"`
+	ReviewedBy   string         `json:"reviewedBy"`
+	ApproverRole string         `json:"approverRole,omitempty"`
+	Overrides    map[string]any `json:"overrides,omitempty"`
+}
+
+// ContinueSignalPayload wakes a Temporal workflow waiting on external IdP requester sign-in.
+type ContinueSignalPayload struct {
+	ResumedBy string `json:"resumedBy"`
+}
+
+// RetryStepSignalPayload asks a failed Temporal workflow to retry a specific failed node.
+type RetryStepSignalPayload struct {
+	NodeID     string         `json:"nodeId"`
+	ResumedBy  string         `json:"resumedBy"`
+	Overrides  map[string]any `json:"overrides,omitempty"`
+}
+
+// WorkflowDispatcher bridges Runtime workflow operations to Temporal (internal/agent/temporalwf).
+type WorkflowDispatcher interface {
+	StartRun(ctx context.Context, run *WorkflowRun) (workflowID, runID string, err error)
+	SignalApproval(ctx context.Context, workflowID, runID string, sig ApprovalSignalPayload) error
+	SignalContinue(ctx context.Context, workflowID, runID string, sig ContinueSignalPayload) error
+	SignalRetryStep(ctx context.Context, workflowID, runID string, sig RetryStepSignalPayload) error
+	CancelRun(ctx context.Context, workflowID, runID string) error
+}
+
+// ErrTemporalNotConfigured is returned when RequireTemporal is enabled and no Temporal runner is attached.
+var ErrTemporalNotConfigured = errors.New("TEMPORAL_NOT_CONFIGURED: Temporal workflow runner is not configured (set ONTO_TEMPORAL_HOSTPORT)")
 
 // WorkflowStore persists WorkflowDefs and WorkflowRuns with strict multi-tenant isolation.
 type WorkflowStore interface {
@@ -283,20 +332,32 @@ func (rt *Runtime) StartWorkflowRun(
 		ctxVars[k] = v
 	}
 	now := time.Now().UTC()
+	engine := "INLINE"
+	if rt.WorkflowRunner != nil || rt.Config.RequireTemporal {
+		engine = "TEMPORAL"
+	}
+	if rt.WorkflowRunner == nil && rt.Config.RequireTemporal {
+		return nil, ErrTemporalNotConfigured
+	}
+	runID := "wfrun_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
 	run := WorkflowRun{
-		ID:           "wfrun_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16],
-		OrgID:        tenant.OrgFrom(ctx),
-		WorkflowID:   def.ID,
-		Ontology:     def.Ontology,
-		WorkflowName: def.APIName,
-		Status:       "RUNNING",
-		ProviderMode: mode,
-		Inputs:       mergedInputs,
-		ContextVars:  ctxVars,
-		NodeStates:   nodeStates,
-		TriggeredBy:  caller.person(),
-		StartedAt:    now,
-		UpdatedAt:    now,
+		ID:              runID,
+		OrgID:           tenant.OrgFrom(ctx),
+		WorkflowID:      def.ID,
+		Ontology:        def.Ontology,
+		WorkflowName:    def.APIName,
+		Status:          "RUNNING",
+		ProviderMode:    mode,
+		Inputs:          mergedInputs,
+		ContextVars:     ctxVars,
+		NodeStates:      nodeStates,
+		TriggeredBy:     caller.person(),
+		ExecutionEngine: engine,
+		StartedAt:       now,
+		UpdatedAt:       now,
+	}
+	if engine == "TEMPORAL" {
+		run.TemporalWorkflowID = "agent-wf:" + runID
 	}
 	if caller.OnBehalfOf != "" {
 		run.StartedVia = caller.ID
@@ -305,7 +366,44 @@ func (rt *Runtime) StartWorkflowRun(
 	if err != nil {
 		return nil, err
 	}
+	if rt.WorkflowRunner != nil {
+		// Cache caller in local memory only (never serialized into Temporal history).
+		rt.keepCaller(workflowCallerKey(created.ID), caller)
+		wfID, tRunID, err := rt.WorkflowRunner.StartRun(ctx, created)
+		if err != nil {
+			fin := time.Now().UTC()
+			created.Status = "FAILED"
+			created.ErrorMessage = "failed to dispatch Temporal workflow: " + err.Error()
+			created.FinishedAt = &fin
+			_, _ = rt.Workflows.UpdateWorkflowRun(ctx, *created)
+			return nil, err
+		}
+		created.TemporalWorkflowID = wfID
+		created.TemporalRunID = tRunID
+		_, _ = rt.Workflows.UpdateWorkflowRun(ctx, *created)
+		return rt.waitBrieflyForWorkflowState(ctx, created.ID, 1200*time.Millisecond), nil
+	}
 	return rt.advanceWorkflowRun(ctx, &runIdentity{caller: caller}, def, created)
+}
+
+func (rt *Runtime) waitBrieflyForWorkflowState(ctx context.Context, runID string, maxWait time.Duration) *WorkflowRun {
+	deadline := time.Now().Add(maxWait)
+	for {
+		latest, err := rt.Workflows.GetWorkflowRun(ctx, runID)
+		if err == nil && latest != nil {
+			if latest.Status != "RUNNING" || time.Now().After(deadline) {
+				return latest
+			}
+		}
+		select {
+		case <-ctx.Done():
+			if latest, err := rt.Workflows.GetWorkflowRun(ctx, runID); err == nil {
+				return latest
+			}
+			return nil
+		case <-time.After(60 * time.Millisecond):
+		}
+	}
 }
 
 // ResumeWorkflowRun approves or rejects a WAITING_APPROVAL checkpoint and continues executing downstream nodes
@@ -339,6 +437,40 @@ func (rt *Runtime) ResumeWorkflowRun(
 	role := strArg(run.CheckpointPayload, "approverRole")
 	if err := rt.authorizeCheckpoint(caller, run, def, role, dec == "APPROVE", len(overrides) > 0); err != nil {
 		return nil, err
+	}
+	if run.ExecutionEngine == "TEMPORAL" && rt.WorkflowRunner != nil && run.TemporalWorkflowID != "" {
+		// Record the approval decision in DB first so requester-token minting verifies approval.
+		now := time.Now().UTC()
+		st := run.NodeStates[nodeID]
+		st.FinishedAt = &now
+		if st.StartedAt != nil {
+			st.DurationMs = int(now.Sub(*st.StartedAt).Milliseconds())
+		}
+		st.Output = map[string]any{
+			"decision":         dec,
+			"comment":          strings.TrimSpace(comment),
+			"reviewedBy":       caller.ID,
+			"reviewedAt":       now.Format(time.RFC3339),
+			"approverRole":     role,
+			"definitionDigest": strArg(run.CheckpointPayload, "definitionDigest"),
+		}
+		decided := *run
+		decided.NodeStates = maps.Clone(run.NodeStates)
+		decided.NodeStates[nodeID] = st
+		if _, err := rt.Workflows.UpdateWorkflowRun(ctx, decided); err != nil {
+			return nil, err
+		}
+		if err := rt.WorkflowRunner.SignalApproval(ctx, run.TemporalWorkflowID, run.TemporalRunID, ApprovalSignalPayload{
+			NodeID:       nodeID,
+			Decision:     dec,
+			Comment:      strings.TrimSpace(comment),
+			ReviewedBy:   caller.ID,
+			ApproverRole: role,
+			Overrides:    overrides,
+		}); err != nil {
+			return nil, fmt.Errorf("signal Temporal workflow approval: %w", err)
+		}
+		return rt.waitBrieflyForWorkflowState(ctx, run.ID, 1200*time.Millisecond), nil
 	}
 	who := &runIdentity{caller: rt.takeCaller(workflowCallerKey(run.ID), caller, run.starter(ctx))}
 	now := time.Now().UTC()
@@ -455,6 +587,17 @@ func (rt *Runtime) RetryWorkflowStep(
 	if run.Status != "FAILED" || st.Status != "FAILED" {
 		return nil, fmt.Errorf("node %q is %s in a run that is %s; only a failed step can be retried", targetID, st.Status, run.Status)
 	}
+	if run.ExecutionEngine == "TEMPORAL" && rt.WorkflowRunner != nil && run.TemporalWorkflowID != "" {
+		rt.keepCaller(workflowCallerKey(run.ID), caller)
+		if err := rt.WorkflowRunner.SignalRetryStep(ctx, run.TemporalWorkflowID, run.TemporalRunID, RetryStepSignalPayload{
+			NodeID:    targetID,
+			ResumedBy: caller.ID,
+			Overrides: overrides,
+		}); err != nil {
+			return nil, fmt.Errorf("signal Temporal workflow retry: %w", err)
+		}
+		return rt.waitBrieflyForWorkflowState(ctx, run.ID, 1200*time.Millisecond), nil
+	}
 	// Reset target node to PENDING while preserving Attempts counter and disabling simulateError override.
 	st.Status = "PENDING"
 	st.Error = ""
@@ -495,6 +638,21 @@ func (rt *Runtime) ContinueWorkflowRun(ctx context.Context, caller Caller, runID
 	if run.Status != waitingForRequester {
 		return run, nil
 	}
+	if run.ExecutionEngine == "TEMPORAL" && rt.WorkflowRunner != nil && run.TemporalWorkflowID != "" {
+		if denied != nil {
+			now := time.Now().UTC()
+			run.Status, run.ErrorMessage, run.FinishedAt = "FAILED", errWorkflowChanged.Message, &now
+			_ = rt.WorkflowRunner.CancelRun(ctx, run.TemporalWorkflowID, run.TemporalRunID)
+			return rt.Workflows.UpdateWorkflowRun(ctx, *run)
+		}
+		rt.keepCaller(workflowCallerKey(run.ID), caller)
+		if err := rt.WorkflowRunner.SignalContinue(ctx, run.TemporalWorkflowID, run.TemporalRunID, ContinueSignalPayload{
+			ResumedBy: caller.ID,
+		}); err != nil {
+			return nil, fmt.Errorf("signal Temporal workflow continue: %w", err)
+		}
+		return rt.waitBrieflyForWorkflowState(ctx, run.ID, 1200*time.Millisecond), nil
+	}
 	claimed, err := rt.Workflows.ClaimWorkflowRun(ctx, run.ID, waitingForRequester)
 	if err != nil {
 		return nil, err
@@ -511,6 +669,405 @@ func (rt *Runtime) ContinueWorkflowRun(ctx context.Context, caller Caller, runID
 	}
 	run.Status, run.ErrorMessage = "RUNNING", ""
 	return rt.advanceWorkflowRun(ctx, &runIdentity{caller: caller}, def, run)
+}
+
+// CancelWorkflowRun cancels a RUNNING, WAITING_APPROVAL, or WAITING_FOR_REQUESTER workflow run
+// (signaling Temporal cancellation when durable) and records CANCELLED status.
+func (rt *Runtime) CancelWorkflowRun(ctx context.Context, caller Caller, runID string) (*WorkflowRun, error) {
+	if rt.Workflows == nil {
+		return nil, errors.New("workflow store is not configured")
+	}
+	run, err := rt.Workflows.GetWorkflowRun(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	if !rt.canSeeRun(caller, run) {
+		return nil, forbidden("cannot cancel run %s started by another user", runID)
+	}
+	if run.Status == "SUCCEEDED" || run.Status == "CANCELLED" {
+		return run, nil
+	}
+	if run.ExecutionEngine == "TEMPORAL" && rt.WorkflowRunner != nil && run.TemporalWorkflowID != "" {
+		_ = rt.WorkflowRunner.CancelRun(ctx, run.TemporalWorkflowID, run.TemporalRunID)
+	}
+	now := time.Now().UTC()
+	run.Status = "CANCELLED"
+	run.ErrorMessage = "Cancelled by " + caller.ID
+	run.PendingApprovalNodeID = ""
+	run.CheckpointPayload = nil
+	run.FinishedAt = &now
+	metrics.CountAgentWorkflowRun("CANCELLED")
+	return rt.Workflows.UpdateWorkflowRun(ctx, *run)
+}
+
+// NodeActivityOutcome is the compact, JWT-free result returned by one Temporal node activity.
+type NodeActivityOutcome struct {
+	NodeID              string `json:"nodeId"`
+	Status              string `json:"status"` // SUCCEEDED | SKIPPED | WAITING_FOR_REQUESTER | FAILED
+	Skipped             bool   `json:"skipped,omitempty"`
+	WaitingForRequester bool   `json:"waitingForRequester,omitempty"`
+	Error               string `json:"error,omitempty"`
+}
+
+// WorkflowPlanSnapshot carries the minimal DAG structure required by the deterministic Temporal workflow.
+type WorkflowPlanSnapshot struct {
+	Def   WorkflowDef `json:"def"`
+	Order []string    `json:"order"`
+}
+
+// LoadWorkflowPlanActivity loads the WorkflowDef and topological order for a durable Temporal workflow.
+func (rt *Runtime) LoadWorkflowPlanActivity(ctx context.Context, runID string) (*WorkflowPlanSnapshot, error) {
+	run, err := rt.Workflows.GetWorkflowRun(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	def, err := rt.Workflows.GetWorkflowDef(ctx, run.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	order, err := ValidateWorkflowDAG(def)
+	if err != nil {
+		return nil, err
+	}
+	return &WorkflowPlanSnapshot{Def: *def, Order: order}, nil
+}
+
+// ExecuteWorkflowNodeActivity executes one DAG node inside a Temporal Activity, keeping all credentials
+// strictly out of Temporal history by minting short-lived requester tokens via IAM when needed.
+func (rt *Runtime) ExecuteWorkflowNodeActivity(ctx context.Context, runID, nodeID string) (*NodeActivityOutcome, error) {
+	run, err := rt.Workflows.GetWorkflowRun(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	def, err := rt.Workflows.GetWorkflowDef(ctx, run.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	var node WorkflowNode
+	found := false
+	for _, n := range def.Nodes {
+		if n.ID == nodeID {
+			node = n
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, fmt.Errorf("workflow node %q not found", nodeID)
+	}
+
+	cur := run.NodeStates[nodeID]
+	if cur.Status == "SUCCEEDED" || cur.Status == "SKIPPED" || cur.Status == "REJECTED" {
+		return &NodeActivityOutcome{NodeID: nodeID, Status: cur.Status, Skipped: cur.Status == "SKIPPED"}, nil
+	}
+
+	// Evaluate incoming edges to check whether this node should be skipped.
+	inEdges := []WorkflowEdge{}
+	for _, e := range def.Edges {
+		if e.Target == nodeID {
+			inEdges = append(inEdges, e)
+		}
+	}
+	if len(inEdges) > 0 {
+		anyActive := false
+		for _, e := range inEdges {
+			srcSt := run.NodeStates[e.Source]
+			if srcSt.Status == "SKIPPED" || srcSt.Status == "FAILED" {
+				continue
+			}
+			if e.Branch == "" {
+				if srcSt.Status == "SUCCEEDED" {
+					anyActive = true
+					break
+				}
+				continue
+			}
+			branch := strings.ToLower(strings.TrimSpace(e.Branch))
+			if srcSt.Kind == WFNodeCondition {
+				if m, ok := srcSt.Output.(map[string]any); ok {
+					matched, _ := m["matched"].(bool)
+					if (branch == "true" && matched) || (branch == "false" && !matched) {
+						anyActive = true
+						break
+					}
+				}
+			} else if srcSt.Kind == WFNodeHumanApproval {
+				if (branch == "approved" && srcSt.Status == "SUCCEEDED") || (branch == "rejected" && srcSt.Status == "REJECTED") {
+					anyActive = true
+					break
+				}
+			}
+		}
+		if !anyActive {
+			cur.Status = "SKIPPED"
+			run.NodeStates[nodeID] = cur
+			_, _ = rt.Workflows.UpdateWorkflowRun(ctx, *run)
+			return &NodeActivityOutcome{NodeID: nodeID, Status: "SKIPPED", Skipped: true}, nil
+		}
+	}
+
+	started := time.Now().UTC()
+	cur.Status = "RUNNING"
+	cur.Attempts++
+	cur.StartedAt = &started
+	cur.Error = ""
+	run.NodeStates[nodeID] = cur
+	_, _ = rt.Workflows.UpdateWorkflowRun(ctx, *run)
+
+	who := &runIdentity{
+		caller: rt.takeCaller(workflowCallerKey(run.ID), Caller{}, run.starter(ctx)),
+		renew: func(c context.Context) (string, error) {
+			return rt.RequesterTokens.Header(c, auth.ApprovalOfWorkflow, run.ID)
+		},
+	}
+	// Preserve caller in memory for subsequent activities in the same fast burst.
+	if who.known().RawAuthHeader != "" {
+		rt.keepCaller(workflowCallerKey(run.ID), who.known())
+	}
+
+	ctxSnap := cloneMap(run.ContextVars)
+	var out any
+	caller, execErr := rt.nodeCaller(ctx, who, def, run, node)
+	if execErr == nil {
+		out, execErr = rt.execWorkflowNode(ctx, caller, def, run, node, ctxSnap)
+	}
+	finished := time.Now().UTC()
+	durMs := int(finished.Sub(started).Milliseconds())
+
+	// Re-read latest run state before merging this node's output (protects PARALLEL sibling writes!).
+	latest, rerr := rt.Workflows.GetWorkflowRun(ctx, runID)
+	if rerr == nil && latest != nil {
+		run = latest
+	}
+	if run.ContextVars == nil {
+		run.ContextVars = map[string]any{}
+	}
+	cur = run.NodeStates[nodeID]
+	cur.StartedAt = &started
+	cur.FinishedAt = &finished
+	cur.DurationMs = durMs
+	if cur.Attempts == 0 {
+		cur.Attempts = 1
+	}
+
+	if errors.Is(execErr, errWaitForRequester) {
+		cur.Status = waitingForRequester
+		cur.Error = execErr.Error()
+		run.NodeStates[nodeID] = cur
+		run.Status = waitingForRequester
+		run.ErrorMessage = execErr.Error()
+		_, _ = rt.Workflows.UpdateWorkflowRun(ctx, *run)
+		return &NodeActivityOutcome{NodeID: nodeID, Status: waitingForRequester, WaitingForRequester: true, Error: execErr.Error()}, nil
+	}
+	if execErr != nil {
+		cur.Status = "FAILED"
+		cur.Error = execErr.Error()
+		run.NodeStates[nodeID] = cur
+		_, _ = rt.Workflows.UpdateWorkflowRun(ctx, *run)
+		return nil, execErr
+	}
+
+	cur.Status = "SUCCEEDED"
+	cur.Output = out
+	cur.Error = ""
+	run.NodeStates[nodeID] = cur
+	outKey := strings.TrimSpace(node.Config.OutputKey)
+	if outKey == "" {
+		outKey = node.ID
+	}
+	run.ContextVars[outKey] = out
+	run.ContextVars[node.ID] = out
+	if _, err := rt.Workflows.UpdateWorkflowRun(ctx, *run); err != nil {
+		return nil, err
+	}
+	return &NodeActivityOutcome{NodeID: nodeID, Status: "SUCCEEDED"}, nil
+}
+
+// PauseWorkflowForApprovalActivity persists WAITING_APPROVAL checkpoint state for a Temporal workflow.
+func (rt *Runtime) PauseWorkflowForApprovalActivity(ctx context.Context, runID, nodeID string) error {
+	run, err := rt.Workflows.GetWorkflowRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	def, err := rt.Workflows.GetWorkflowDef(ctx, run.WorkflowID)
+	if err != nil {
+		return err
+	}
+	var node WorkflowNode
+	for _, n := range def.Nodes {
+		if n.ID == nodeID {
+			node = n
+			break
+		}
+	}
+	now := time.Now().UTC()
+	ctxSnap := cloneMap(run.ContextVars)
+	prompt := interpolateTemplate(node.Config.ApprovalPrompt, ctxSnap)
+	if prompt == "" {
+		prompt = fmt.Sprintf("Approve checkpoint %q before continuing workflow %s", node.Label, def.APIName)
+	}
+	st := run.NodeStates[nodeID]
+	st.Status = "WAITING_APPROVAL"
+	st.StartedAt = &now
+	st.Output = map[string]any{"prompt": prompt, "approverRole": node.Config.ApproverRole}
+	run.NodeStates[nodeID] = st
+	run.Status = "WAITING_APPROVAL"
+	run.PendingApprovalNodeID = nodeID
+	run.CheckpointPayload = map[string]any{
+		"nodeId":           nodeID,
+		"label":            node.Label,
+		"prompt":           prompt,
+		"approverRole":     node.Config.ApproverRole,
+		"pausedAt":         now.Format(time.RFC3339),
+		"context":          ctxSnap,
+		"definitionDigest": workflowDigest(def),
+	}
+	metrics.CountAgentWorkflowRun("WAITING_APPROVAL")
+	_, err = rt.Workflows.UpdateWorkflowRun(ctx, *run)
+	return err
+}
+
+// ApplyApprovalDecisionActivity applies an approval Signal decision and returns whether the run should terminate (cancelled).
+func (rt *Runtime) ApplyApprovalDecisionActivity(ctx context.Context, runID string, sig ApprovalSignalPayload) (cancelled bool, err error) {
+	run, err := rt.Workflows.GetWorkflowRun(ctx, runID)
+	if err != nil {
+		return false, err
+	}
+	def, err := rt.Workflows.GetWorkflowDef(ctx, run.WorkflowID)
+	if err != nil {
+		return false, err
+	}
+	now := time.Now().UTC()
+	st := run.NodeStates[sig.NodeID]
+	st.FinishedAt = &now
+	if st.StartedAt != nil {
+		st.DurationMs = int(now.Sub(*st.StartedAt).Milliseconds())
+	}
+	st.Output = map[string]any{
+		"decision":         sig.Decision,
+		"comment":          sig.Comment,
+		"reviewedBy":       sig.ReviewedBy,
+		"reviewedAt":       now.Format(time.RFC3339),
+		"approverRole":     sig.ApproverRole,
+		"definitionDigest": workflowDigest(def),
+	}
+	if run.ContextVars == nil {
+		run.ContextVars = map[string]any{}
+	}
+	for k, v := range sig.Overrides {
+		run.ContextVars[k] = v
+	}
+	run.ContextVars[sig.NodeID] = st.Output
+	run.ContextVars["approvalDecision"] = sig.Decision
+	run.ContextVars["approvalComment"] = sig.Comment
+	run.ResumedBy = sig.ReviewedBy
+	run.PendingApprovalNodeID = ""
+	run.CheckpointPayload = nil
+
+	if sig.Decision == "REJECT" {
+		st.Status = "REJECTED"
+		run.NodeStates[sig.NodeID] = st
+		hasRejected := false
+		for _, e := range def.Edges {
+			if e.Source == sig.NodeID && strings.EqualFold(e.Branch, "rejected") {
+				hasRejected = true
+				break
+			}
+		}
+		if !hasRejected {
+			run.Status = "CANCELLED"
+			run.ErrorMessage = "Rejected at approval checkpoint " + sig.NodeID
+			if sig.Comment != "" {
+				run.ErrorMessage += ": " + sig.Comment
+			}
+			run.FinishedAt = &now
+			run.FinalOutput = map[string]any{"status": "CANCELLED", "rejectedBy": sig.ReviewedBy, "comment": sig.Comment}
+			metrics.CountAgentWorkflowRun("CANCELLED")
+			_, err = rt.Workflows.UpdateWorkflowRun(ctx, *run)
+			return true, err
+		}
+		run.Status = "RUNNING"
+		_, err = rt.Workflows.UpdateWorkflowRun(ctx, *run)
+		return false, err
+	}
+
+	st.Status = "SUCCEEDED"
+	run.NodeStates[sig.NodeID] = st
+	run.Status = "RUNNING"
+	_, err = rt.Workflows.UpdateWorkflowRun(ctx, *run)
+	return false, err
+}
+
+// MarkWorkflowNodeFailedActivity persists a terminal node failure while waiting for a retry-step Signal.
+func (rt *Runtime) MarkWorkflowNodeFailedActivity(ctx context.Context, runID, nodeID, errMsg string) error {
+	run, err := rt.Workflows.GetWorkflowRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	st := run.NodeStates[nodeID]
+	st.Status = "FAILED"
+	st.Error = errMsg
+	st.FinishedAt = &now
+	run.NodeStates[nodeID] = st
+	run.Status = "FAILED"
+	run.ErrorMessage = fmt.Sprintf("node %q failed: %s", nodeID, errMsg)
+	run.FinishedAt = &now
+	metrics.CountAgentWorkflowRun("FAILED")
+	_, err = rt.Workflows.UpdateWorkflowRun(ctx, *run)
+	return err
+}
+
+// PrepareRetryNodeActivity resets a failed node upon receiving a retry-step Temporal Signal.
+func (rt *Runtime) PrepareRetryNodeActivity(ctx context.Context, runID string, sig RetryStepSignalPayload) error {
+	run, err := rt.Workflows.GetWorkflowRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	st := run.NodeStates[sig.NodeID]
+	st.Status = "PENDING"
+	st.Error = ""
+	st.FinishedAt = nil
+	run.NodeStates[sig.NodeID] = st
+	if run.ContextVars == nil {
+		run.ContextVars = map[string]any{}
+	}
+	for k, v := range sig.Overrides {
+		run.ContextVars[k] = v
+	}
+	run.ContextVars["_retried_"+sig.NodeID] = true
+	run.Status = "RUNNING"
+	run.ErrorMessage = ""
+	run.FinishedAt = nil
+	run.ResumedBy = sig.ResumedBy
+	_, err = rt.Workflows.UpdateWorkflowRun(ctx, *run)
+	return err
+}
+
+// FinalizeWorkflowRunActivity marks a Temporal workflow run SUCCEEDED or CANCELLED and collects FinalOutput.
+func (rt *Runtime) FinalizeWorkflowRunActivity(ctx context.Context, runID, status, errMsg string) error {
+	run, err := rt.Workflows.GetWorkflowRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	run.Status = status
+	run.ErrorMessage = errMsg
+	run.PendingApprovalNodeID = ""
+	run.CheckpointPayload = nil
+	run.FinishedAt = &now
+	if status == "SUCCEEDED" {
+		finalOut := map[string]any{}
+		for id, st := range run.NodeStates {
+			if st.Status == "SUCCEEDED" && st.Output != nil {
+				finalOut[id] = st.Output
+			}
+		}
+		run.FinalOutput = finalOut
+	}
+	metrics.CountAgentWorkflowRun(status)
+	_, err = rt.Workflows.UpdateWorkflowRun(ctx, *run)
+	return err
 }
 
 func (rt *Runtime) advanceWorkflowRun(ctx context.Context, who *runIdentity, def *WorkflowDef, run *WorkflowRun) (*WorkflowRun, error) {
@@ -752,6 +1309,19 @@ func (rt *Runtime) execWorkflowNode(
 	node WorkflowNode,
 	ctxVars map[string]any,
 ) (any, error) {
+	// Optional bounded delay (e.g. for deterministic durable crash-recovery tests).
+	if node.Config.DelayMs > 0 {
+		delay := node.Config.DelayMs
+		if delay > 30000 {
+			delay = 30000
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Duration(delay) * time.Millisecond):
+		}
+	}
+
 	// Support deterministic first-attempt failure simulation for retry verification.
 	if node.Config.SimulateError && ctxVars["_retried_"+node.ID] != true {
 		return nil, errors.New("simulated transient step error (retryable via /retry-step)")
@@ -782,9 +1352,50 @@ func (rt *Runtime) execWorkflowNode(
 		if strings.TrimSpace(prompt) == "" {
 			prompt = fmt.Sprintf("Analyze workflow inputs for %s (%s)", def.APIName, node.Label)
 		}
+		// Resolve optional versioned AgentType contract (inherits system prompt, model, and prompt injection guardrails).
+		sys := strings.TrimSpace(node.Config.SystemPrompt)
+		modelPref := strings.TrimSpace(node.Config.Model)
+		guardCfg := DefaultGuardrailConfig()
+		if agName := strings.TrimSpace(node.Config.AgentType); agName != "" {
+			if ont, oerr := rt.resolveOntologyVersion(ctx, def.Ontology, 0); oerr == nil && ont != nil {
+				if ag := ont.AgentTypes[agName]; ag != nil {
+					if sys == "" && strings.TrimSpace(ag.SystemPrompt) != "" {
+						sys = ag.SystemPrompt
+					}
+					if modelPref == "" && ag.Model != nil {
+						modelPref = ag.Model.Name
+					}
+					guardCfg = ag.Guardrails
+				}
+			}
+		}
+		if strings.ToUpper(strings.TrimSpace(guardCfg.DirectInjection)) != "OFF" {
+			if det := DetectDirectInjection(prompt); det.Matched {
+				actionTaken := SecActionBlocked
+				if strings.EqualFold(guardCfg.DirectInjection, "AUDIT") {
+					actionTaken = SecActionAudited
+				}
+				rt.recordSecurityEvent(ctx, SecurityEvent{
+					OrgID:           tenant.OrgFrom(ctx),
+					Ontology:        def.Ontology,
+					AgentType:       node.Config.AgentType,
+					ActorID:         caller.ID,
+					Category:        SecCatDirectInjection,
+					Severity:        det.Severity,
+					ActionTaken:     actionTaken,
+					DetectorRule:    det.Rule,
+					SourceTool:      "workflow:" + node.ID,
+					ExcerptRedacted: det.Excerpt,
+				})
+				if actionTaken == SecActionBlocked {
+					return nil, &PromptInjectionBlockedError{Rule: det.Rule, Severity: det.Severity, Excerpt: det.Excerpt}
+				}
+			}
+		}
 		if run.ProviderMode == ProviderModeReplay {
 			return map[string]any{
 				"providerMode": ProviderModeReplay,
+				"agentType":    node.Config.AgentType,
 				"model":        "workflow-replay-v1",
 				"prompt":       prompt,
 				"summary":      fmt.Sprintf("[Replay Agent Step · %s] Evaluated: %s", node.Label, truncateString(prompt, 160)),
@@ -797,18 +1408,17 @@ func (rt *Runtime) execWorkflowNode(
 			return nil, errors.New("LLM_PROVIDER_NOT_CONFIGURED: no live LLM provider is configured (set ONTO_OPENAI_API_KEY / ONTO_ANTHROPIC_API_KEY, or opt in with X-AI-Provider-Mode: replay)")
 		}
 		var prov Provider
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(node.Config.Model)), "claude") && rt.Providers.Anthropic != nil {
+		if strings.HasPrefix(strings.ToLower(modelPref), "claude") && rt.Providers.Anthropic != nil {
 			prov = rt.Providers.Anthropic
 		} else if rt.Providers.OpenAI != nil {
 			prov = rt.Providers.OpenAI
 		} else {
 			prov = rt.Providers.Anthropic
 		}
-		model := strings.TrimSpace(node.Config.Model)
+		model := modelPref
 		if model == "" {
 			model = prov.DefaultModel()
 		}
-		sys := strings.TrimSpace(node.Config.SystemPrompt)
 		if sys == "" {
 			sys = "You are an enterprise Ontology workflow step agent. Be concise and factual."
 		}
@@ -1242,6 +1852,10 @@ func (h *Handler) runWorkflowDef(w http.ResponseWriter, r *http.Request, caller 
 	if writeDenied(w, err, "FORBIDDEN") {
 		return
 	}
+	if errors.Is(err, ErrTemporalNotConfigured) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"errorCode": "TEMPORAL_NOT_CONFIGURED", "message": err.Error()})
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "WORKFLOW_RUN_FAILED", "message": err.Error()})
 		return
@@ -1350,6 +1964,22 @@ func (h *Handler) retryWorkflowStep(w http.ResponseWriter, r *http.Request, call
 			return
 		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "WORKFLOW_RETRY_FAILED", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, run)
+}
+
+func (h *Handler) cancelWorkflowRun(w http.ResponseWriter, r *http.Request, caller Caller) {
+	run, err := h.Runtime.CancelWorkflowRun(r.Context(), caller, chi.URLParam(r, "runId"))
+	if errors.Is(err, ErrWorkflowNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "WORKFLOW_RUN_NOT_FOUND", "message": "workflow run not found"})
+		return
+	}
+	if err != nil {
+		if writeDenied(w, err, "FORBIDDEN") {
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "WORKFLOW_CANCEL_FAILED", "message": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, run)
@@ -1499,11 +2129,13 @@ func (s *PGWorkflowStore) CreateWorkflowRun(ctx context.Context, run WorkflowRun
 		_, err := tx.Exec(ctx, `
 INSERT INTO agent.workflow_run
   (id, org_id, workflow_id, ontology, workflow_name, status, provider_mode, inputs, context_vars,
-   node_states, pending_approval_node_id, checkpoint_payload, final_output, error_message, triggered_by, resumed_by, started_at, updated_at, finished_at, started_via)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12::jsonb, $13::jsonb, $14, $15, $16, $17, $18, $19, $20)`,
+   node_states, pending_approval_node_id, checkpoint_payload, final_output, error_message, triggered_by, resumed_by,
+   started_at, updated_at, finished_at, started_via, execution_engine, temporal_workflow_id, temporal_run_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12::jsonb, $13::jsonb, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
 			run.ID, orgID, run.WorkflowID, run.Ontology, run.WorkflowName, run.Status, run.ProviderMode,
 			string(inputsJ), string(ctxJ), string(statesJ), run.PendingApprovalNodeID, string(chkJ), string(finalJ),
-			run.ErrorMessage, run.TriggeredBy, run.ResumedBy, run.StartedAt, run.UpdatedAt, run.FinishedAt, run.StartedVia)
+			run.ErrorMessage, run.TriggeredBy, run.ResumedBy, run.StartedAt, run.UpdatedAt, run.FinishedAt, run.StartedVia,
+			firstNonEmptyStr(run.ExecutionEngine, "TEMPORAL"), run.TemporalWorkflowID, run.TemporalRunID)
 		return err
 	})
 	if err != nil {
@@ -1531,11 +2163,15 @@ UPDATE agent.workflow_run
 SET status = $3, context_vars = $4::jsonb, node_states = $5::jsonb,
     pending_approval_node_id = $6, checkpoint_payload = $7::jsonb,
     final_output = $8::jsonb, error_message = $9, resumed_by = $10,
-    updated_at = now(), finished_at = $11
+    updated_at = now(), finished_at = $11,
+    execution_engine = COALESCE(NULLIF($12, ''), execution_engine),
+    temporal_workflow_id = COALESCE(NULLIF($13, ''), temporal_workflow_id),
+    temporal_run_id = COALESCE(NULLIF($14, ''), temporal_run_id)
 WHERE org_id = $1 AND id = $2`,
 			orgID, run.ID, run.Status, string(ctxJ), string(statesJ),
 			run.PendingApprovalNodeID, string(chkJ), string(finalJ),
-			run.ErrorMessage, run.ResumedBy, run.FinishedAt)
+			run.ErrorMessage, run.ResumedBy, run.FinishedAt,
+			run.ExecutionEngine, run.TemporalWorkflowID, run.TemporalRunID)
 		return err
 	})
 	if err != nil {
@@ -1552,12 +2188,14 @@ func (s *PGWorkflowStore) GetWorkflowRun(ctx context.Context, id string) (*Workf
 		return tx.QueryRow(ctx, `
 SELECT id, org_id, workflow_id, ontology, workflow_name, status, provider_mode, inputs, context_vars,
        node_states, pending_approval_node_id, checkpoint_payload, final_output, error_message,
-       triggered_by, resumed_by, started_at, updated_at, finished_at, COALESCE(started_via, '')
+       triggered_by, resumed_by, started_at, updated_at, finished_at, COALESCE(started_via, ''),
+       COALESCE(execution_engine, 'TEMPORAL'), COALESCE(temporal_workflow_id, ''), COALESCE(temporal_run_id, '')
 FROM agent.workflow_run
 WHERE org_id = $1 AND id = $2`, orgID, id).Scan(
 			&r.ID, &r.OrgID, &r.WorkflowID, &r.Ontology, &r.WorkflowName, &r.Status, &r.ProviderMode,
 			&inputsR, &ctxR, &statesR, &r.PendingApprovalNodeID, &chkR, &finalR, &r.ErrorMessage,
-			&r.TriggeredBy, &r.ResumedBy, &r.StartedAt, &r.UpdatedAt, &r.FinishedAt, &r.StartedVia)
+			&r.TriggeredBy, &r.ResumedBy, &r.StartedAt, &r.UpdatedAt, &r.FinishedAt, &r.StartedVia,
+			&r.ExecutionEngine, &r.TemporalWorkflowID, &r.TemporalRunID)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrWorkflowNotFound
@@ -1589,7 +2227,8 @@ func (s *PGWorkflowStore) ListWorkflowRuns(ctx context.Context, filter WorkflowR
 		rows, err := tx.Query(ctx, `
 SELECT id, org_id, workflow_id, ontology, workflow_name, status, provider_mode, inputs, context_vars,
        node_states, pending_approval_node_id, checkpoint_payload, final_output, error_message,
-       triggered_by, resumed_by, started_at, updated_at, finished_at, COALESCE(started_via, '')
+       triggered_by, resumed_by, started_at, updated_at, finished_at, COALESCE(started_via, ''),
+       COALESCE(execution_engine, 'TEMPORAL'), COALESCE(temporal_workflow_id, ''), COALESCE(temporal_run_id, '')
 FROM agent.workflow_run
 WHERE org_id = $1
   AND ($2 = '' OR ontology = $2)
@@ -1607,7 +2246,8 @@ LIMIT $6`, orgID, filter.Ontology, filter.WorkflowID, filter.Status, filter.Trig
 			var inputsR, ctxR, statesR, chkR, finalR []byte
 			if err := rows.Scan(&r.ID, &r.OrgID, &r.WorkflowID, &r.Ontology, &r.WorkflowName, &r.Status, &r.ProviderMode,
 				&inputsR, &ctxR, &statesR, &r.PendingApprovalNodeID, &chkR, &finalR, &r.ErrorMessage,
-				&r.TriggeredBy, &r.ResumedBy, &r.StartedAt, &r.UpdatedAt, &r.FinishedAt, &r.StartedVia); err != nil {
+				&r.TriggeredBy, &r.ResumedBy, &r.StartedAt, &r.UpdatedAt, &r.FinishedAt, &r.StartedVia,
+				&r.ExecutionEngine, &r.TemporalWorkflowID, &r.TemporalRunID); err != nil {
 				return err
 			}
 			decodeWorkflowRunJSON(&r, inputsR, ctxR, statesR, chkR, finalR)

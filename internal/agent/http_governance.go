@@ -114,6 +114,7 @@ func (h *Handler) runEvalSuite(w http.ResponseWriter, r *http.Request, caller Ca
 		Suite         *EvalSuite `json:"suite"`
 		SuiteYAML     string     `json:"suiteYaml"`
 		ProviderMode  string     `json:"providerMode"`
+		JudgeMode     string     `json:"judgeMode"`
 		Model         string     `json:"model"`
 		PromptVersion string     `json:"promptVersion"`
 	}
@@ -183,6 +184,7 @@ func (h *Handler) runEvalSuite(w http.ResponseWriter, r *http.Request, caller Ca
 	}
 	run, err := h.Runtime.RunEvalSuite(r.Context(), caller, *suite, EvalRunOptions{
 		ProviderMode:  mode,
+		JudgeMode:     body.JudgeMode,
 		Model:         body.Model,
 		PromptVersion: body.PromptVersion,
 	})
@@ -209,6 +211,145 @@ func (h *Handler) listEvalRuns(w http.ResponseWriter, r *http.Request, caller Ca
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+}
+
+func (h *Handler) listOnlineEvalPolicies(w http.ResponseWriter, r *http.Request, caller Caller) {
+	ont, ok := h.listedOntology(w, r, caller)
+	if !ok {
+		return
+	}
+	if h.Runtime.OnlineEvals == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"policies": []OnlineEvalPolicy{}})
+		return
+	}
+	list, err := h.Runtime.OnlineEvals.ListOnlinePolicies(r.Context(), ont)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "ONLINE_EVAL_LIST_FAILED", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"policies": list})
+}
+
+func (h *Handler) upsertOnlineEvalPolicy(w http.ResponseWriter, r *http.Request, caller Caller) {
+	if h.Runtime.OnlineEvals == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"errorCode": "ONLINE_EVAL_UNAVAILABLE", "message": "online eval store unavailable"})
+		return
+	}
+	var p OnlineEvalPolicy
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&p); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_JSON", "message": err.Error()})
+		return
+	}
+	if idParam := chi.URLParam(r, "id"); idParam != "" {
+		p.ID = idParam
+	}
+	if writeDenied(w, caller.mayUse(p.Ontology), "") {
+		return
+	}
+	if !h.Runtime.isAdmin(caller) && !caller.HasGroup("approvers") {
+		writeJSON(w, http.StatusForbidden, map[string]any{"errorCode": "FORBIDDEN", "message": "admin or approver role required to manage online eval policies"})
+		return
+	}
+	p.CreatedBy = caller.ID
+	saved, err := h.Runtime.OnlineEvals.UpsertOnlinePolicy(r.Context(), p)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_ONLINE_EVAL_POLICY", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, saved)
+}
+
+func (h *Handler) deleteOnlineEvalPolicy(w http.ResponseWriter, r *http.Request, caller Caller) {
+	if h.Runtime.OnlineEvals == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"errorCode": "ONLINE_EVAL_UNAVAILABLE", "message": "online eval store unavailable"})
+		return
+	}
+	if !h.Runtime.isAdmin(caller) && !caller.HasGroup("approvers") {
+		writeJSON(w, http.StatusForbidden, map[string]any{"errorCode": "FORBIDDEN", "message": "admin or approver role required to delete online eval policies"})
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if err := h.Runtime.OnlineEvals.DeleteOnlinePolicy(r.Context(), id); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "NOT_FOUND", "message": "online eval policy not found"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "ONLINE_EVAL_DELETE_FAILED", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
+}
+
+func (h *Handler) sampleOnlineEvalNow(w http.ResponseWriter, r *http.Request, caller Caller) {
+	id := chi.URLParam(r, "id")
+	var body struct {
+		SourceID      string                 `json:"sourceId"`
+		InputPayload  any                    `json:"inputPayload"`
+		OutputPayload any                    `json:"outputPayload"`
+		ReplayFixture *LLMJudgeReplayFixture `json:"replayFixture"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_JSON", "message": err.Error()})
+		return
+	}
+	res, err := h.Runtime.ExecuteOnlinePolicyNow(r.Context(), caller, id, OnlineEvalSample{
+		SourceID:      body.SourceID,
+		InputPayload:  body.InputPayload,
+		OutputPayload: body.OutputPayload,
+		ReplayFixture: body.ReplayFixture,
+	})
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "NOT_FOUND", "message": "online eval policy not found"})
+			return
+		}
+		if writeDenied(w, err, "FORBIDDEN") {
+			return
+		}
+		var lerr *LogicError
+		if errors.As(err, &lerr) {
+			writeLogicErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"errorCode": "ONLINE_EVAL_SKIPPED", "message": err.Error(), "result": res})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) listOnlineEvalResults(w http.ResponseWriter, r *http.Request, caller Caller) {
+	ont, ok := h.listedOntology(w, r, caller)
+	if !ok {
+		return
+	}
+	if h.Runtime.OnlineEvals == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"results": []OnlineEvalResult{}, "summary": OnlineEvalSummary{}})
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	policyID := strings.TrimSpace(r.URL.Query().Get("policyId"))
+	results, err := h.Runtime.OnlineEvals.ListOnlineResults(r.Context(), OnlineEvalResultFilter{
+		Ontology:   ont,
+		PolicyID:   policyID,
+		TargetKind: strings.TrimSpace(r.URL.Query().Get("targetKind")),
+		TargetName: strings.TrimSpace(r.URL.Query().Get("targetName")),
+		OnlyFailed: r.URL.Query().Get("onlyFailed") == "true",
+		Limit:      limit,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "ONLINE_EVAL_RESULTS_FAILED", "message": err.Error()})
+		return
+	}
+	minAvg := 0.70
+	if policyID != "" {
+		if pol, perr := h.Runtime.OnlineEvals.GetOnlinePolicy(r.Context(), policyID); perr == nil && pol.AlertMinAvgScore > 0 {
+			minAvg = pol.AlertMinAvgScore
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"results": results,
+		"summary": ComputeOnlineEvalSummary(results, minAvg),
+	})
 }
 
 func (h *Handler) listQuotas(w http.ResponseWriter, r *http.Request, _ Caller) {

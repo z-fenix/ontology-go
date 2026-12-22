@@ -40,6 +40,7 @@ func newEvalRunCmd(stdout, stderr io.Writer) *cobra.Command {
 		ontologyDir string
 		agentURL    string
 		mode        string
+		judgeMode   string
 		model       string
 		minPassRate float64
 		asJSON      bool
@@ -102,10 +103,11 @@ func newEvalRunCmd(stdout, stderr io.Writer) *cobra.Command {
 				}
 				var run *agent.EvalRun
 				if strings.TrimSpace(agentURL) != "" {
-					run, err = runRemoteEval(ctx, agentURL, actor, orgID, string(raw), mode, model)
+					run, err = runRemoteEval(ctx, agentURL, actor, orgID, string(raw), mode, judgeMode, model)
 				} else {
 					run, err = localRT.RunEvalSuite(ctx, caller, *suite, agent.EvalRunOptions{
 						ProviderMode: mode,
+						JudgeMode:    judgeMode,
 						Model:        model,
 					})
 				}
@@ -133,6 +135,10 @@ func newEvalRunCmd(stdout, stderr io.Writer) *cobra.Command {
 							mark = "FAIL"
 						}
 						fmt.Fprintf(stdout, "  - [%s] %s (score=%.2f, %dms)\n", mark, cr.CaseID, cr.Score, cr.LatencyMS)
+						if cr.JudgeResult != nil {
+							fmt.Fprintf(stdout, "      judge=%s/%s score=%.2f passed=%v (%s)\n",
+								cr.JudgeResult.Provider, cr.JudgeResult.Model, cr.JudgeResult.Score, cr.JudgeResult.Passed, cr.JudgeResult.Rationale)
+						}
 						for _, f := range cr.Failures {
 							fmt.Fprintf(stdout, "      * %s\n", f)
 						}
@@ -150,6 +156,7 @@ func newEvalRunCmd(stdout, stderr io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&ontologyDir, "ontology-dir", "", "local ontology directory for standalone offline eval execution")
 	cmd.Flags().StringVar(&agentURL, "agent-url", "", "optional remote agent-service URL (e.g. http://127.0.0.1:8086)")
 	cmd.Flags().StringVar(&mode, "mode", agent.ProviderModeReplay, "provider execution mode: replay (deterministic CI) or live")
+	cmd.Flags().StringVar(&judgeMode, "judge-mode", "", "LLM-as-a-Judge execution mode: replay or live (defaults to --mode)")
 	cmd.Flags().StringVar(&model, "model", "", "optional model override")
 	cmd.Flags().Float64Var(&minPassRate, "min-pass-rate", 1.0, "minimum pass rate in [0,1] required for exit code 0")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output structured JSON report")
@@ -181,10 +188,11 @@ func collectEvalFiles(target string) ([]string, error) {
 	return out, err
 }
 
-func runRemoteEval(ctx context.Context, baseURL, actor, orgID, suiteYAML, mode, model string) (*agent.EvalRun, error) {
+func runRemoteEval(ctx context.Context, baseURL, actor, orgID, suiteYAML, mode, judgeMode, model string) (*agent.EvalRun, error) {
 	payload, _ := json.Marshal(map[string]any{
 		"suiteYaml":    suiteYAML,
 		"providerMode": mode,
+		"judgeMode":    judgeMode,
 		"model":        model,
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/api/v1/agent/evals/run", bytes.NewReader(payload))

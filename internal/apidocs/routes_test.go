@@ -11,6 +11,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/acme/ontology/internal/action"
+	"github.com/acme/ontology/internal/agent"
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/query"
 )
@@ -125,4 +126,8 @@ func TestActionRoutesDocumented(t *testing.T) {
 
 func TestQueryRoutesDocumented(t *testing.T) {
 	compare(t, "query.yaml", routerRoutes(t, (&query.Handler{}).Routes(), ""))
+}
+
+func TestAgentRoutesDocumented(t *testing.T) {
+	compare(t, "agent.yaml", routerRoutes(t, (&agent.Handler{}).Routes(), ""))
 }

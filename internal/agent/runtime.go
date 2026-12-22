@@ -40,6 +40,8 @@ type RuntimeConfig struct {
 	CompactionBudget  int64
 	HTTPClient        *http.Client
 	AllowDevWorkspace bool
+	// RequireTemporal fails closed (503 TEMPORAL_NOT_CONFIGURED) when starting workflows without a Temporal dispatcher.
+	RequireTemporal bool
 	// AdminGroups may manage quotas and prompts and edit assets created by others.
 	AdminGroups []string
 }
@@ -52,7 +54,9 @@ type Runtime struct {
 	Evals          EvalStore
 	DomainGov      DomainGovernanceStore
 	Workflows      WorkflowStore
+	WorkflowRunner WorkflowDispatcher
 	Security       SecurityEventStore
+	OnlineEvals    OnlineEvalStore
 	Embedder       *media.EmbedderRouter
 	DiskEvalSuites []EvalSuite
 	Ontologies     OntologySource
@@ -95,18 +99,21 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 	var domainGov DomainGovernanceStore
 	var workflows WorkflowStore
 	var security SecurityEventStore
+	var onlineEvals OnlineEvalStore
 	if pg, ok := store.(*PGStore); ok && pg != nil && pg.Pool != nil {
 		quotas = NewPGQuotaStore(pg.Pool)
 		evals = NewPGEvalStore(pg.Pool)
 		domainGov = NewPGDomainGovernanceStore(pg.Pool)
 		workflows = NewPGWorkflowStore(pg.Pool)
 		security = NewPGSecurityEventStore(pg.Pool)
+		onlineEvals = NewPGOnlineEvalStore(pg.Pool)
 	} else {
 		quotas = NewMemoryQuotaStore()
 		evals = NewMemoryEvalStore()
 		domainGov = NewMemoryDomainGovernanceStore()
 		workflows = NewMemoryWorkflowStore()
 		security = NewMemorySecurityEventStore()
+		onlineEvals = NewMemoryOnlineEvalStore()
 	}
 	return &Runtime{
 		Store:          store,
@@ -115,6 +122,7 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 		DomainGov:      domainGov,
 		Workflows:      workflows,
 		Security:       security,
+		OnlineEvals:    onlineEvals,
 		Embedder:       media.NewEmbedderRouterFromEnv(nil),
 		DiskEvalSuites: LoadEvalSuitesFromGlobs("examples/*/evals/*.yaml", "/workspace/examples/*/evals/*.yaml"),
 		Ontologies:     ont,
@@ -779,6 +787,23 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 			rt.emit(ctx, sess.SessionID, "session.completed", map[string]any{
 				"sessionId": sess.SessionID, "status": sess.Status,
 			})
+			if sess.AgentType != "" {
+				var lastUser string
+				for i := len(msgs) - 1; i >= 0; i-- {
+					if msgs[i].Role == "user" && len(msgs[i].Content) > 0 {
+						lastUser = msgs[i].Content[0].Text
+						break
+					}
+				}
+				rt.MaybeScheduleOnlineEval(ctx, caller, OnlineEvalSample{
+					Ontology:      sess.Ontology,
+					TargetKind:    "AGENT_TYPE",
+					TargetName:    sess.AgentType,
+					SourceID:      sess.SessionID,
+					InputPayload:  map[string]any{"prompt": lastUser},
+					OutputPayload: map[string]any{"answer": lastAssistantText([]Message{*asstMsg})},
+				})
+			}
 			return nil
 		}
 

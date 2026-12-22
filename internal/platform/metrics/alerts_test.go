@@ -59,6 +59,7 @@ func registeredMetricNames(t *testing.T) map[string]bool {
 		FGASyncErrors, FGASyncUnconfirmed,
 		CryptoLegacyDecrypts,
 		FunctionReleaseCalls, FunctionCanaryRollbacks,
+		AgentSecurityEvents, AgentOnlineEvalScore, AgentOnlineEvalRuns,
 	} {
 		col.Describe(ch)
 	}
