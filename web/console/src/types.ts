@@ -542,9 +542,52 @@ export interface ObjectView {
   score?: number;
 }
 
+export interface FacetBucket {
+  value: string;
+  count: number;
+}
+
+export interface RangeBucket {
+  label?: string;
+  from?: number;
+  to?: number;
+}
+
+export interface FacetRequest {
+  field: string;
+  size?: number;
+  ranges?: RangeBucket[];
+}
+
+export interface GroupBucket {
+  field: string;
+  kind?: "exact" | "dateHistogram" | "range";
+  name?: string;
+  interval?: "hour" | "day" | "week" | "month" | "quarter" | "year";
+  timeZone?: string;
+  ranges?: RangeBucket[];
+}
+
+export type AggregateMetricOp =
+  | "count"
+  | "countDistinct"
+  | "sum"
+  | "avg"
+  | "min"
+  | "max"
+  | "p50"
+  | "p90"
+  | "p95"
+  | "p99"
+  | "percentile";
+
 export interface Page<T = ObjectView> {
   data: T[];
   nextPageToken?: string;
+  totalCount?: number;
+  facets?: Record<string, FacetBucket[]>;
+  reranked?: boolean;
+  indexIncomplete?: boolean;
   ontologyVersion: number;
   visibility?: string;
   scanLimited?: boolean;
@@ -1372,8 +1415,9 @@ export interface WorkshopVariableSpec {
 }
 
 export interface WorkshopMetricConfigSpec {
-  op?: "count" | "sum" | "avg" | "min" | "max" | string;
+  op?: AggregateMetricOp | string;
   field?: string;
+  percentile?: number;
   unit?: string;
   tone?: "neutral" | "blue" | "green" | "amber" | "red" | "ai" | string;
 }
@@ -1381,8 +1425,11 @@ export interface WorkshopMetricConfigSpec {
 export interface WorkshopChartConfigSpec {
   chartType: "bar" | "line" | "area" | "pie" | "donut" | string;
   groupBy: string;
-  metricOp?: "count" | "sum" | "avg" | "min" | "max" | string;
+  dateInterval?: "hour" | "day" | "week" | "month" | "quarter" | "year" | string;
+  timeZone?: string;
+  metricOp?: AggregateMetricOp | string;
   metricField?: string;
+  percentile?: number;
   limit?: number;
   sortDesc?: boolean;
   unit?: string;

@@ -64,16 +64,17 @@ func TestHTTPRerankerErrorStatus(t *testing.T) {
 func TestNewHTTPRerankerFromEnv(t *testing.T) {
 	t.Setenv("ONTO_RERANK_URL", "")
 	if got := NewHTTPRerankerFromEnv(); got != nil {
-		t.Fatalf("expected nil reranker when ONTO_RERANK_URL is empty, got %+v", got)
+		t.Fatalf("expected untyped nil Reranker interface when ONTO_RERANK_URL is empty, got %#v", got)
 	}
 
 	t.Setenv("ONTO_RERANK_URL", "https://rerank.example.test/v1/rerank")
 	t.Setenv("ONTO_RERANK_API_KEY", "k-123")
 	t.Setenv("ONTO_RERANK_MODEL", "rerank-english-v3.0")
 	t.Setenv("ONTO_RERANK_TIMEOUT", "7s")
-	got := NewHTTPRerankerFromEnv()
-	if got == nil {
-		t.Fatal("expected non-nil HTTPReranker")
+	raw := NewHTTPRerankerFromEnv()
+	got, ok := raw.(*HTTPReranker)
+	if !ok || got == nil {
+		t.Fatalf("expected *HTTPReranker, got %#v", raw)
 	}
 	if got.URL != "https://rerank.example.test/v1/rerank" || got.APIKey != "k-123" || got.Model != "rerank-english-v3.0" {
 		t.Fatalf("unexpected config: %+v", got)

@@ -57,7 +57,7 @@ import {
 } from "../design-system";
 import { getCurrentLocale } from "../i18n";
 import { resolveEnumLabel, resolveLabel, resolveSensitivityLabel, translateApiError } from "../i18n/ontology";
-import type { ActionParam, ActionType, CompiledOntology, ContextResult, ObjectView, SavedObjectSet } from "../types";
+import type { ActionParam, ActionType, AggregateMetricOp, CompiledOntology, ContextResult, FacetBucket, ObjectView, SavedObjectSet } from "../types";
 
 interface FilterPill {
   id: string;
@@ -260,7 +260,8 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
   const [viewMode, setViewMode] = useState<"table" | "map" | "aggregate">("table");
   const [compact, setCompact] = useState(false);
   const [searchText, setSearchText] = useState("");
-  const [searchMode, setSearchMode] = useState<"filter" | "text" | "hybrid">("filter");
+  const [searchMode, setSearchMode] = useState<"filter" | "text" | "semantic" | "hybrid">("filter");
+  const [rerankEnabled, setRerankEnabled] = useState(false);
   const [pills, setPills] = useState<FilterPill[]>([]);
   const [addingFilter, setAddingFilter] = useState(false);
   const [newField, setNewField] = useState("");
@@ -269,12 +270,20 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
   const [spatialQuery, setSpatialQuery] = useState<GeoSpatialQuery | null>(null);
 
   const [rows, setRows] = useState<ObjectView[]>([]);
+  const [nextPageToken, setNextPageToken] = useState("");
+  const [totalMatched, setTotalMatched] = useState<number | null>(null);
+  const [facets, setFacets] = useState<Record<string, FacetBucket[]>>({});
+  const [rerankedResult, setRerankedResult] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [err, setErr] = useState("");
   const [savedDrawerOpen, setSavedDrawerOpen] = useState(false);
   const [activeSavedSet, setActiveSavedSet] = useState<SavedObjectSet | null>(null);
-  const [aggBuckets, setAggBuckets] = useState<Array<{ name: string; raw: string; count: number }>>([]);
+  const [aggBuckets, setAggBuckets] = useState<Array<{ name: string; raw: string; value: number }>>([]);
   const [aggField, setAggField] = useState<string>("");
+  const [aggDateInterval, setAggDateInterval] = useState<"" | "hour" | "day" | "week" | "month">("");
+  const [aggMetricOp, setAggMetricOp] = useState<Exclude<AggregateMetricOp, "percentile">>("count");
+  const [aggMetricField, setAggMetricField] = useState<string>("");
 
   // 520px Object 360° Slide-over Drawer state
   const declaredObjectView = useMemo(() => {
@@ -386,10 +395,50 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
     };
   }, [chosenAction, ontology, session]);
 
+  const eligibleFacetFields = useMemo(() => {
+    if (!currentOT) return [];
+    const textFieldSet = new Set(currentOT.search?.textFields ?? []);
+    const prioritized: string[] = [];
+    const secondary: string[] = [];
+    for (const k of propOrder) {
+      const p = currentOT.properties[k];
+      if (!p || p.derived || k === currentOT.primaryKey || k === currentOT.titleProperty) continue;
+      if (textFieldSet.has(k) || /^(summary|description|notes|body|content|details|comment)$/i.test(k)) continue;
+      if (p.sensitivity === "CONFIDENTIAL" || p.sensitivity === "RESTRICTED" || (p.markings && p.markings.length > 0)) continue;
+      const base = p.type?.base;
+      if (base === "vector" || base === "geopoint" || base === "attachment" || base === "timeseries" || base === "struct") continue;
+      const hasEnum = Boolean(p.constraints?.enum?.length) || Boolean(p.valueType && ontology.valueTypes?.[p.valueType]?.constraints?.enum?.length);
+      if (hasEnum || /^(status|severity|priority|category|type|stage|state|tier|region|fleet|department|tailNumber|aircraftType)$/i.test(k)) {
+        prioritized.push(k);
+      } else if (base === "boolean") {
+        secondary.push(k);
+      }
+    }
+    return [...prioritized, ...secondary].slice(0, 4);
+  }, [currentOT, propOrder, ontology.valueTypes]);
+
+  const numericAggProps = useMemo(() => {
+    if (!currentOT) return [];
+    return propOrder.filter((k) => {
+      const b = currentOT.properties[k]?.type?.base;
+      return b === "integer" || b === "long" || b === "double" || b === "decimal";
+    });
+  }, [currentOT, propOrder]);
+
+  const nonVectorAggProps = useMemo(() => {
+    if (!currentOT) return [];
+    return propOrder.filter((k) => currentOT.properties[k]?.type?.base !== "vector");
+  }, [currentOT, propOrder]);
+
   useEffect(() => {
     setPills([]);
     setSpatialQuery(null);
     setSearchText("");
+    setRerankEnabled(false);
+    setFacets({});
+    setNextPageToken("");
+    setTotalMatched(null);
+    setRerankedResult(false);
     setSelectedObj(null);
     setActiveSavedSet((prev) => (prev && prev.resultType === selectedOTName ? prev : null));
     setViewMode("table");
@@ -398,7 +447,15 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
     const enumOrStatus =
       propOrder.find((k) => k === "status" || k === "severity" || Boolean(currentOT?.properties[k]?.constraints?.enum)) ?? defaultField;
     setAggField(enumOrStatus);
-  }, [selectedOTName, currentOT, propOrder]);
+    setAggDateInterval("");
+    setAggMetricOp("count");
+    setAggMetricField(numericAggProps[0] ?? defaultField);
+  }, [selectedOTName, currentOT, propOrder, numericAggProps]);
+
+  const isRankedSearch = Boolean(
+    currentOT && !activeSavedSet && searchText.trim() && (searchMode !== "filter" || currentOT.search?.enabled),
+  );
+  const activeSearchMode: "text" | "semantic" | "hybrid" = searchMode === "filter" ? "text" : searchMode;
 
   const fetchObjects = useCallback(async () => {
     if (!currentOT) return;
@@ -406,35 +463,97 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
     setErr("");
     try {
       if (activeSavedSet) {
-        const page = await searchSavedObjectSet(session, activeSavedSet.objectSetId, { pageSize: 60 });
+        const page = await searchSavedObjectSet(session, activeSavedSet.objectSetId, { pageSize: 25 });
         setRows(page.data ?? []);
+        setNextPageToken(page.nextPageToken ?? "");
+        setTotalMatched(null);
+        setFacets({});
+        setRerankedResult(false);
         return;
       }
       const where = buildWhereClause(pills, spatialQuery, geoField, currentOT.properties ?? {});
-      let page;
-      if (searchText.trim() && searchMode !== "filter") {
-        page = await searchByMode(session, currentOT.apiName, searchMode, {
+      if (searchText.trim() && (searchMode !== "filter" || currentOT.search?.enabled)) {
+        const mode: "text" | "semantic" | "hybrid" = searchMode === "filter" ? "text" : searchMode;
+        const page = await searchByMode(session, currentOT.apiName, mode, {
           query: searchText.trim(),
           where,
-          pageSize: 60,
+          pageSize: 20,
+          facets: eligibleFacetFields.map((field) => ({ field, size: 12 })),
+          ...(rerankEnabled ? { rerank: true } : {}),
         });
-      } else if (searchText.trim() && currentOT.search?.enabled) {
-        page = await searchByMode(session, currentOT.apiName, "text", {
-          query: searchText.trim(),
-          where,
-          pageSize: 60,
-        });
+        setRows(page.data ?? []);
+        setNextPageToken(page.nextPageToken ?? "");
+        setTotalMatched(typeof page.totalCount === "number" ? page.totalCount : (page.data ?? []).length);
+        setFacets(page.facets ?? {});
+        setRerankedResult(Boolean(page.reranked));
       } else {
-        page = await searchObjects(session, currentOT.apiName, { where, pageSize: 60 });
+        const page = await searchObjects(session, currentOT.apiName, { where, pageSize: 25 });
+        setRows(page.data ?? []);
+        setNextPageToken(page.nextPageToken ?? "");
+        setTotalMatched(null);
+        setFacets({});
+        setRerankedResult(false);
       }
-      setRows(page.data ?? []);
     } catch (e) {
       setErr(translateApiError(e, t));
       setRows([]);
+      setNextPageToken("");
+      setTotalMatched(null);
+      setFacets({});
+      setRerankedResult(false);
     } finally {
       setLoading(false);
     }
-  }, [activeSavedSet, currentOT, pills, spatialQuery, geoField, searchText, searchMode, session, t]);
+  }, [activeSavedSet, currentOT, pills, spatialQuery, geoField, searchText, searchMode, rerankEnabled, eligibleFacetFields, session, t]);
+
+  const loadMoreObjects = useCallback(async () => {
+    if (!currentOT || !nextPageToken || loadingMore) return;
+    setLoadingMore(true);
+    setErr("");
+    try {
+      let page;
+      if (activeSavedSet) {
+        page = await searchSavedObjectSet(session, activeSavedSet.objectSetId, { pageSize: 25, pageToken: nextPageToken });
+      } else {
+        const where = buildWhereClause(pills, spatialQuery, geoField, currentOT.properties ?? {});
+        if (searchText.trim() && (searchMode !== "filter" || currentOT.search?.enabled)) {
+          const mode: "text" | "semantic" | "hybrid" = searchMode === "filter" ? "text" : searchMode;
+          page = await searchByMode(session, currentOT.apiName, mode, {
+            query: searchText.trim(),
+            where,
+            pageSize: 20,
+            pageToken: nextPageToken,
+            facets: eligibleFacetFields.map((field) => ({ field, size: 12 })),
+            ...(rerankEnabled ? { rerank: true } : {}),
+          });
+        } else {
+          page = await searchObjects(session, currentOT.apiName, { where, pageSize: 25, pageToken: nextPageToken });
+        }
+      }
+      setRows((prev) => {
+        const seen = new Set(prev.map((r) => r.pk));
+        const extra = (page.data ?? []).filter((r) => !seen.has(r.pk));
+        return [...prev, ...extra];
+      });
+      setNextPageToken(page.nextPageToken ?? "");
+      if (page.facets) setFacets(page.facets);
+    } catch (e) {
+      setErr(translateApiError(e, t));
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [activeSavedSet, currentOT, nextPageToken, loadingMore, pills, spatialQuery, geoField, searchText, searchMode, rerankEnabled, eligibleFacetFields, session, t]);
+
+  const toggleFacetValue = useCallback((field: string, value: string) => {
+    setPills((prev) => {
+      const exists = prev.some((p) => p.field === field && p.op === "eq" && p.value === value);
+      if (exists) {
+        return prev.filter((p) => !(p.field === field && p.op === "eq" && p.value === value));
+      }
+      const withoutSameField = prev.filter((p) => !(p.id.startsWith("facet:") && p.field === field));
+      return [...withoutSameField, { id: `facet:${field}:${value}`, field, op: "eq", value }];
+    });
+  }, []);
 
   useEffect(() => {
     void fetchObjects();
@@ -444,19 +563,44 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
     if (viewMode !== "aggregate" || !currentOT || !aggField) return;
     void (async () => {
       try {
-        const res = await aggregateObjects(session, currentOT.apiName, {
-          groupBy: [aggField],
-          metrics: [{ name: "count", op: "count" }],
-        });
         const prop = currentOT.properties[aggField];
+        const isDateProp = prop?.type?.base === "date" || prop?.type?.base === "timestamp";
+        const useDateBucket = Boolean(isDateProp && aggDateInterval);
+        const metricField =
+          aggMetricOp === "count"
+            ? undefined
+            : aggMetricOp === "countDistinct"
+              ? aggMetricField || nonVectorAggProps[0]
+              : numericAggProps.includes(aggMetricField)
+                ? aggMetricField
+                : numericAggProps[0];
+        const metricSpec: Record<string, unknown> = {
+          name: "value",
+          op: aggMetricOp !== "count" && !metricField ? "count" : aggMetricOp,
+        };
+        if (metricSpec.op !== "count" && metricField) {
+          metricSpec.field = metricField;
+        }
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+        const res = await aggregateObjects(session, currentOT.apiName, {
+          ...(useDateBucket
+            ? { groupByBuckets: [{ field: aggField, kind: "dateHistogram", interval: aggDateInterval, timeZone: tz }] }
+            : { groupBy: [aggField] }),
+          metrics: [metricSpec],
+        });
         const buckets = (res.groups ?? []).map((g) => {
           const rawVal = g.group?.[aggField];
           const rawStr = rawVal == null ? "" : String(rawVal);
-          const resolved = rawStr ? resolveEnumLabel(rawStr, prop, ontology, locale).label : t("explorer.aggUncategorized");
+          const resolved = useDateBucket
+            ? rawStr.replace("T", " ").slice(0, 16) || t("explorer.aggUncategorized")
+            : rawStr
+              ? resolveEnumLabel(rawStr, prop, ontology, locale).label
+              : t("explorer.aggUncategorized");
+          const num = Number(g.metrics?.value ?? 0);
           return {
             name: resolved,
             raw: rawStr,
-            count: Number(g.metrics?.count ?? 0),
+            value: Number.isFinite(num) ? Number(num.toFixed(2)) : 0,
           };
         });
         setAggBuckets(buckets);
@@ -464,7 +608,7 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
         setAggBuckets([]);
       }
     })();
-  }, [viewMode, currentOT, aggField, session, ontology, locale, i18n.language, t]);
+  }, [viewMode, currentOT, aggField, aggDateInterval, aggMetricOp, aggMetricField, numericAggProps, nonVectorAggProps, session, ontology, locale, i18n.language, t]);
 
   const open360Drawer = async (obj: ObjectView) => {
     setSelectedObj(obj);
@@ -626,6 +770,8 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
     }
     for (const k of propOrder) {
       if (cols.length >= 6) break;
+      const b = currentOT.properties[k]?.type?.base;
+      if (b === "vector") continue;
       if (!cols.includes(k)) cols.push(k);
     }
     return cols;
@@ -760,9 +906,19 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
         <Card className="px-3.5 py-2.5 flex items-center justify-between">
           <div>
             <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>{t("explorer.kpiHits")}</div>
-            <div className="font-mono-num text-[20px] font-bold">{rows.length}</div>
+            <div className="font-mono-num text-[20px] font-bold flex items-baseline gap-2">
+              <span>{rows.length}</span>
+              {totalMatched !== null && totalMatched > rows.length && (
+                <span className="text-[11.5px] font-normal" style={{ color: "var(--text-muted)" }}>
+                  {t("explorer.totalMatched", { count: totalMatched })}
+                </span>
+              )}
+            </div>
           </div>
-          <Badge tone="blue">{t("explorer.kpiLiveSearch")}</Badge>
+          <div className="flex items-center gap-1.5">
+            {rerankedResult && <Badge tone="ai">{t("explorer.rerankedBadge")}</Badge>}
+            <Badge tone="blue">{t("explorer.kpiLiveSearch")}</Badge>
+          </div>
         </Card>
         <Card className="px-3.5 py-2.5 flex items-center justify-between">
           <div className="min-w-0">
@@ -810,11 +966,34 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
             className="w-[240px] pl-8"
           />
         </div>
-        <Select value={searchMode} onChange={(e) => setSearchMode(e.target.value as typeof searchMode)} className="w-[116px]">
+        <Select value={searchMode} onChange={(e) => setSearchMode(e.target.value as typeof searchMode)} className="w-[124px]">
           <option value="filter">{t("explorer.modeFilter")}</option>
           <option value="text">{t("explorer.modeText")}</option>
+          <option value="semantic">{t("explorer.modeSemantic")}</option>
           <option value="hybrid">{t("explorer.modeHybrid")}</option>
         </Select>
+        <label
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] cursor-pointer select-none border transition-colors"
+          style={{
+            borderColor: rerankEnabled ? "var(--accent)" : "var(--border-subtle)",
+            background: rerankEnabled ? "var(--accent-subtle)" : "var(--bg-surface)",
+            color: rerankEnabled ? "var(--accent-text)" : "var(--text-secondary)",
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={rerankEnabled}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              setRerankEnabled(checked);
+              if (checked && searchMode === "filter") {
+                setSearchMode("text");
+              }
+            }}
+            className="accent-[var(--accent)]"
+          />
+          <span>{t("explorer.rerankToggle")}</span>
+        </label>
 
         {pills.map((p) => {
           const propLabel = resolveLabel(currentOT.properties[p.field], locale, p.field);
@@ -890,136 +1069,235 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
 
       {err && <Callout tone="danger" title={t("explorer.queryFailed")}>{err}</Callout>}
 
-      {/* View Mode 1: Data Table */}
+      {/* View Mode 1: Data Table (+ Dynamic Facets Sidebar in Ranked Search Mode) */}
       {viewMode === "table" && (
-        <Card className="overflow-hidden">
-          {loading ? (
-            <CardBody className="py-12 text-center">
-              <Spinner label={t("explorer.queryLoading", { name: currentOTLabel })} />
-            </CardBody>
-          ) : rows.length === 0 ? (
-            <EmptyState
-              icon={<Table2 size={20} />}
-              title={t("explorer.emptyObjects")}
-              description={t("explorer.emptyObjectsDesc")}
-            />
-          ) : (
-            <div className="overflow-x-auto">
-              <table className={`console-table ${compact ? "compact" : ""}`}>
-                <thead>
-                  <tr>
-                    {visibleCols.map((col) => {
-                      const prop = currentOT.properties[col];
-                      const colLabel = resolveLabel(prop, locale, col);
-                      return (
-                        <th key={col} title={col}>
-                          {colLabel}
-                          {col === currentOT.primaryKey && (
-                            <span className="ml-1 text-[10.5px] opacity-65">({t("common.primaryKey")})</span>
-                          )}
-                        </th>
-                      );
-                    })}
-                    <th>{t("common.actions")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((obj) => {
-                    const redactedSet = new Set(obj.__redacted ?? []);
+        <div className="flex flex-col md:flex-row gap-3 items-start">
+          {isRankedSearch && Object.keys(facets).length > 0 && (
+            <Card className="w-full md:w-[224px] shrink-0" data-testid="explorer-facets-sidebar">
+              <CardHeader
+                title={
+                  <span className="flex items-center gap-1.5 text-[12.5px]">
+                    <Filter size={13} style={{ color: "var(--accent)" }} />
+                    {t("explorer.facetsTitle")}
+                  </span>
+                }
+                action={
+                  pills.some((p) => p.id.startsWith("facet:")) ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => setPills((prev) => prev.filter((p) => !p.id.startsWith("facet:")))}
+                    >
+                      {t("explorer.facetsClearAll")}
+                    </Button>
+                  ) : (
+                    <Badge tone="neutral">
+                      {activeSearchMode === "semantic"
+                        ? t("explorer.modeSemantic")
+                        : activeSearchMode === "hybrid"
+                          ? t("explorer.modeHybrid")
+                          : t("explorer.modeText")}
+                    </Badge>
+                  )
+                }
+              />
+              <CardBody className="flex flex-col gap-3">
+                {Object.entries(facets).every(([, buckets]) => buckets.length === 0) ? (
+                  <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                    {t("explorer.facetsEmpty")}
+                  </div>
+                ) : (
+                  Object.entries(facets).map(([field, buckets]) => {
+                    if (buckets.length === 0) return null;
+                    const prop = currentOT.properties[field];
+                    const fieldLabel = resolveLabel(prop, locale, field);
                     return (
-                      <tr key={obj.rid || obj.pk} className="cursor-pointer" onClick={() => void open360Drawer(obj)}>
-                        {visibleCols.map((col, idx) => {
-                          const prop = currentOT.properties[col];
-                          const isRedacted = redactedSet.has(col);
-                          const val = col === currentOT.primaryKey ? obj.pk : obj.properties[col];
-                          if (isRedacted) {
+                      <div key={field} className="flex flex-col gap-1.5">
+                        <div className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: "var(--text-muted)" }}>
+                          {fieldLabel}
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          {buckets.map((b) => {
+                            const active = pills.some((p) => p.field === field && p.op === "eq" && p.value === b.value);
+                            const label = resolveEnumLabel(b.value, prop, ontology, locale).label || b.value;
                             return (
-                              <td key={col}>
-                                <Badge tone="neutral">
-                                  <Lock size={10} /> {t("explorer.redactedBadge")}
-                                </Badge>
-                              </td>
-                            );
-                          }
-                          if (idx === 0) {
-                            const isSim = String(val).startsWith("SIM-");
-                            return (
-                              <td key={col} className="font-mono-num font-semibold" style={{ color: "var(--accent-text)" }}>
-                                <span className="inline-flex items-center gap-1.5">
-                                  <span>{String(val)}</span>
-                                  {isSim && <Badge tone="amber">{t("graph.draftBadge")}</Badge>}
-                                </span>
-                              </td>
-                            );
-                          }
-                          const isEnumOrStatus =
-                            col === "status" ||
-                            col === "severity" ||
-                            col === "priority" ||
-                            col === "visibility" ||
-                            Boolean(prop?.constraints?.enum?.length) ||
-                            Boolean(prop?.valueType && ontology.valueTypes?.[prop.valueType]?.constraints?.enum?.length);
-                          if (isEnumOrStatus && val !== null && val !== undefined && val !== "") {
-                            const resolved = resolveEnumLabel(val, prop, ontology, locale);
-                            return (
-                              <td key={col}>
-                                <Badge tone={statusBadgeTone(resolved.raw)} title={resolved.raw}>
-                                  {resolved.label || "—"}
-                                </Badge>
-                              </td>
-                            );
-                          }
-                          if (prop?.codeRule && typeof val === "string") {
-                            const isSim = val.startsWith("SIM-");
-                            return (
-                              <td key={col} className="font-mono-num font-medium">
-                                <span className="inline-flex items-center gap-1.5">
-                                  <span>{val}</span>
-                                  {isSim && <Badge tone="amber">{t("graph.draftBadge")}</Badge>}
-                                </span>
-                              </td>
-                            );
-                          }
-                          return (
-                            <td key={col} className={typeof val === "number" ? "font-mono-num" : "max-w-[260px] truncate"}>
-                              {formatCellValue(val)}
-                            </td>
-                          );
-                        })}
-                        <td>
-                          <div className="flex items-center gap-1.5 whitespace-nowrap">
-                            <Button
-                              size="xs"
-                              variant="primary"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void open360Drawer(obj);
-                              }}
-                            >
-                              {t("explorer.btnDetail360")}
-                            </Button>
-                            {onOpenInVertex && (
-                              <Button
-                                size="xs"
-                                icon={<GitBranch size={11} />}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onOpenInVertex(obj);
+                              <button
+                                key={`${field}:${b.value}`}
+                                type="button"
+                                onClick={() => toggleFacetValue(field, b.value)}
+                                className="flex items-center justify-between gap-2 px-2 py-1 rounded text-left text-[12px] transition-colors cursor-pointer border"
+                                style={{
+                                  borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                                  background: active ? "var(--accent-subtle)" : "var(--bg-subtle)",
+                                  color: active ? "var(--accent-text)" : "var(--text-primary)",
                                 }}
                               >
-                                {t("explorer.btnGraph")}
-                              </Button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
+                                <span className="truncate" title={label}>{label}</span>
+                                <span className="font-mono-num text-[11px] px-1.5 py-0.5 rounded-full shrink-0" style={{ background: "var(--bg-surface)", color: "var(--text-muted)" }}>
+                                  {b.count}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                  })
+                )}
+              </CardBody>
+            </Card>
           )}
-        </Card>
+          <Card className="overflow-hidden flex-1 min-w-0 w-full">
+            {loading ? (
+              <CardBody className="py-12 text-center">
+                <Spinner label={t("explorer.queryLoading", { name: currentOTLabel })} />
+              </CardBody>
+            ) : rows.length === 0 ? (
+              <EmptyState
+                icon={<Table2 size={20} />}
+                title={t("explorer.emptyObjects")}
+                description={t("explorer.emptyObjectsDesc")}
+              />
+            ) : (
+              <>
+                <div className="overflow-x-auto">
+                  <table className={`console-table ${compact ? "compact" : ""}`}>
+                    <thead>
+                      <tr>
+                        {visibleCols.map((col) => {
+                          const prop = currentOT.properties[col];
+                          const colLabel = resolveLabel(prop, locale, col);
+                          return (
+                            <th key={col} title={col}>
+                              {colLabel}
+                              {col === currentOT.primaryKey && (
+                                <span className="ml-1 text-[10.5px] opacity-65">({t("common.primaryKey")})</span>
+                              )}
+                            </th>
+                          );
+                        })}
+                        <th>{t("common.actions")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((obj) => {
+                        const redactedSet = new Set(obj.__redacted ?? []);
+                        return (
+                          <tr key={obj.rid || obj.pk} className="cursor-pointer" onClick={() => void open360Drawer(obj)}>
+                            {visibleCols.map((col, idx) => {
+                              const prop = currentOT.properties[col];
+                              const isRedacted = redactedSet.has(col);
+                              const val = col === currentOT.primaryKey ? obj.pk : obj.properties[col];
+                              if (isRedacted) {
+                                return (
+                                  <td key={col}>
+                                    <Badge tone="neutral">
+                                      <Lock size={10} /> {t("explorer.redactedBadge")}
+                                    </Badge>
+                                  </td>
+                                );
+                              }
+                              if (idx === 0) {
+                                const isSim = String(val).startsWith("SIM-");
+                                return (
+                                  <td key={col} className="font-mono-num font-semibold" style={{ color: "var(--accent-text)" }}>
+                                    <span className="inline-flex items-center gap-1.5">
+                                      <span>{String(val)}</span>
+                                      {isSim && <Badge tone="amber">{t("graph.draftBadge")}</Badge>}
+                                    </span>
+                                  </td>
+                                );
+                              }
+                              const isEnumOrStatus =
+                                col === "status" ||
+                                col === "severity" ||
+                                col === "priority" ||
+                                col === "visibility" ||
+                                Boolean(prop?.constraints?.enum?.length) ||
+                                Boolean(prop?.valueType && ontology.valueTypes?.[prop.valueType]?.constraints?.enum?.length);
+                              if (isEnumOrStatus && val !== null && val !== undefined && val !== "") {
+                                const resolved = resolveEnumLabel(val, prop, ontology, locale);
+                                return (
+                                  <td key={col}>
+                                    <Badge tone={statusBadgeTone(resolved.raw)} title={resolved.raw}>
+                                      {resolved.label || "—"}
+                                    </Badge>
+                                  </td>
+                                );
+                              }
+                              if (prop?.codeRule && typeof val === "string") {
+                                const isSim = val.startsWith("SIM-");
+                                return (
+                                  <td key={col} className="font-mono-num font-medium">
+                                    <span className="inline-flex items-center gap-1.5">
+                                      <span>{val}</span>
+                                      {isSim && <Badge tone="amber">{t("graph.draftBadge")}</Badge>}
+                                    </span>
+                                  </td>
+                                );
+                              }
+                              return (
+                                <td key={col} className={typeof val === "number" ? "font-mono-num" : "max-w-[260px] truncate"}>
+                                  {formatCellValue(val)}
+                                </td>
+                              );
+                            })}
+                            <td>
+                              <div className="flex items-center gap-1.5 whitespace-nowrap">
+                                <Button
+                                  size="xs"
+                                  variant="primary"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void open360Drawer(obj);
+                                  }}
+                                >
+                                  {t("explorer.btnDetail360")}
+                                </Button>
+                                {onOpenInVertex && (
+                                  <Button
+                                    size="xs"
+                                    icon={<GitBranch size={11} />}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onOpenInVertex(obj);
+                                    }}
+                                  >
+                                    {t("explorer.btnGraph")}
+                                  </Button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <div
+                  className="px-3.5 py-2 flex items-center justify-between gap-2 border-t text-[12px]"
+                  style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
+                >
+                  <span>
+                    {t("explorer.totalLoaded", { count: rows.length })}
+                    {totalMatched !== null ? ` · ${t("explorer.totalMatched", { count: totalMatched })}` : ""}
+                  </span>
+                  {nextPageToken && (
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      loading={loadingMore}
+                      onClick={() => void loadMoreObjects()}
+                      data-testid="explorer-next-page"
+                    >
+                      {loadingMore ? t("explorer.loadingMore") : t("explorer.nextPage")}
+                    </Button>
+                  )}
+                </div>
+              </>
+            )}
+          </Card>
+        </div>
       )}
 
       {/* View Mode 2: PostGIS Geo Map */}
@@ -1037,19 +1315,73 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
         />
       )}
 
-      {/* View Mode 3: Recharts Aggregation */}
+      {/* View Mode 3: Recharts Aggregation (countDistinct / percentiles / dateHistogram) */}
       {viewMode === "aggregate" && (
         <Card>
           <CardHeader
             title={t("explorer.aggTitle", { name: currentOTLabel })}
             action={
-              <Select value={aggField} onChange={(e) => setAggField(e.target.value)} className="h-7 text-[12px]">
-                {propOrder.map((k) => (
-                  <option key={k} value={k}>
-                    {t("explorer.aggGroupBy")}: {resolveLabel(currentOT.properties[k], locale, k)}
-                  </option>
-                ))}
-              </Select>
+              <div className="flex items-center gap-2 flex-wrap">
+                <Select
+                  value={aggField}
+                  onChange={(e) => {
+                    const nextField = e.target.value;
+                    setAggField(nextField);
+                    const nextBase = currentOT.properties[nextField]?.type?.base;
+                    if (nextBase !== "date" && nextBase !== "timestamp") setAggDateInterval("");
+                  }}
+                  className="h-7 text-[12px]"
+                >
+                  {nonVectorAggProps.map((k) => (
+                    <option key={k} value={k}>
+                      {t("explorer.aggGroupBy")}: {resolveLabel(currentOT.properties[k], locale, k)}
+                    </option>
+                  ))}
+                </Select>
+                {(currentOT.properties[aggField]?.type?.base === "date" ||
+                  currentOT.properties[aggField]?.type?.base === "timestamp") && (
+                  <Select
+                    value={aggDateInterval}
+                    onChange={(e) => setAggDateInterval(e.target.value as typeof aggDateInterval)}
+                    className="h-7 text-[12px]"
+                  >
+                    <option value="">{t("explorer.aggIntervalExact")}</option>
+                    <option value="hour">{t("explorer.aggIntervalHour")}</option>
+                    <option value="day">{t("explorer.aggIntervalDay")}</option>
+                    <option value="week">{t("explorer.aggIntervalWeek")}</option>
+                    <option value="month">{t("explorer.aggIntervalMonth")}</option>
+                  </Select>
+                )}
+                <Select
+                  value={aggMetricOp}
+                  onChange={(e) => setAggMetricOp(e.target.value as typeof aggMetricOp)}
+                  className="h-7 text-[12px]"
+                >
+                  <option value="count">{t("explorer.aggMetricCount")}</option>
+                  <option value="countDistinct">{t("explorer.aggMetricCountDistinct")}</option>
+                  <option value="sum">{t("explorer.aggMetricSum")}</option>
+                  <option value="avg">{t("explorer.aggMetricAvg")}</option>
+                  <option value="min">{t("explorer.aggMetricMin")}</option>
+                  <option value="max">{t("explorer.aggMetricMax")}</option>
+                  <option value="p50">{t("explorer.aggMetricP50")}</option>
+                  <option value="p90">{t("explorer.aggMetricP90")}</option>
+                  <option value="p95">{t("explorer.aggMetricP95")}</option>
+                  <option value="p99">{t("explorer.aggMetricP99")}</option>
+                </Select>
+                {aggMetricOp !== "count" && (
+                  <Select
+                    value={aggMetricField}
+                    onChange={(e) => setAggMetricField(e.target.value)}
+                    className="h-7 text-[12px]"
+                  >
+                    {(aggMetricOp === "countDistinct" ? nonVectorAggProps : numericAggProps).map((k) => (
+                      <option key={k} value={k}>
+                        {t("explorer.aggMetricField")}: {resolveLabel(currentOT.properties[k], locale, k)}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </div>
             }
           />
           <CardBody style={{ height: 340 }}>
@@ -1068,7 +1400,7 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
                       fontSize: 12,
                     }}
                   />
-                  <Bar dataKey="count" radius={[6, 6, 0, 0]}>
+                  <Bar dataKey="value" radius={[6, 6, 0, 0]}>
                     {aggBuckets.map((_, idx) => (
                       <Cell key={idx} fill={CHART_COLORS[idx % CHART_COLORS.length]} />
                     ))}

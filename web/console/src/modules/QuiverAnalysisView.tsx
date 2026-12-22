@@ -114,7 +114,8 @@ export interface QuiverCardConfig {
   rightCardId?: string;
   // aggregate
   groupBy?: string;
-  metricOp?: "count" | "sum" | "avg" | "min" | "max";
+  dateInterval?: "" | "hour" | "day" | "week" | "month";
+  metricOp?: "count" | "countDistinct" | "sum" | "avg" | "min" | "max" | "p50" | "p90" | "p95" | "p99";
   metricField?: string;
   chartType?: "bar" | "line" | "area";
   // timeseries overlay
@@ -439,15 +440,32 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
             }));
             return;
           }
+          const otName = resolved.otMap[card.id];
+          const otDef = otName ? ontology.objectTypes[otName] : undefined;
+          const groupProp = card.groupBy ? otDef?.properties[card.groupBy] : undefined;
+          const isDateGroup = groupProp?.type?.base === "date" || groupProp?.type?.base === "timestamp";
+          const useDateBucket = Boolean(card.groupBy && isDateGroup && card.dateInterval);
           const metric: Record<string, unknown> = { op: card.metricOp || "count", name: "value" };
           if (card.metricOp && card.metricOp !== "count" && card.metricField) {
             metric.field = card.metricField;
           }
+          const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
           const agg = await aggregateObjectSet(session, {
             objectSet: ast,
-            groupBy: card.groupBy ? [card.groupBy] : [],
+            ...(useDateBucket
+              ? {
+                  groupByBuckets: [
+                    {
+                      field: card.groupBy,
+                      kind: "dateHistogram",
+                      interval: card.dateInterval,
+                      timeZone: tz,
+                    },
+                  ],
+                }
+              : { groupBy: card.groupBy ? [card.groupBy] : [] }),
             metrics: [metric],
-            limit: 20,
+            limit: 30,
           });
           setRuntime((prev) => ({ ...prev, [card.id]: { loading: false, aggregate: agg } }));
           return;
@@ -495,7 +513,7 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
         }));
       }
     },
-    [resolved.astMap, session, isEn, tsProps, tsCandidates],
+    [resolved.astMap, resolved.otMap, ontology.objectTypes, session, isEn, tsProps, tsCandidates],
   );
 
   const runAllCards = useCallback(async () => {
@@ -787,6 +805,7 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
         chart: {
           chartType: aggCard.chartType || "bar",
           groupBy: aggCard.groupBy,
+          ...(aggCard.dateInterval ? { dateInterval: aggCard.dateInterval } : {}),
           metricOp: aggCard.metricOp || "count",
           ...(aggCard.metricOp && aggCard.metricOp !== "count" && aggCard.metricField
             ? { metricField: aggCard.metricField }
@@ -1102,8 +1121,11 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
             );
             const numericProps = propNames.filter((pn) => {
               const b = otSpec?.properties[pn]?.type?.base;
-              return b === "integer" || b === "long" || b === "double";
+              return b === "integer" || b === "long" || b === "double" || b === "decimal";
             });
+            const groupPropDef = card.groupBy ? otSpec?.properties[card.groupBy] : undefined;
+            const isDateGroupProp = groupPropDef?.type?.base === "date" || groupPropDef?.type?.base === "timestamp";
+            const metricFieldChoices = card.metricOp === "countDistinct" ? propNames : numericProps;
             const upstreamOptions = objectSetCards.filter((c) => c.id !== card.id);
             const sourceOT = card.sourceCardId ? resolved.otMap[card.sourceCardId] : "";
             const navOptions = sourceOT ? getNavOptions(ontology, sourceOT) : [];
@@ -1113,7 +1135,13 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
               card.kind === "aggregate" && st.aggregate
                 ? (st.aggregate.groups ?? []).map((g, gi) => {
                     const groupVal = card.groupBy ? g.group?.[card.groupBy] : undefined;
-                    const label = groupVal !== undefined && groupVal !== null ? String(groupVal) : `#${gi + 1}`;
+                    const rawStr = groupVal !== undefined && groupVal !== null ? String(groupVal) : "";
+                    const label =
+                      isDateGroupProp && card.dateInterval && rawStr
+                        ? rawStr.replace("T", " ").slice(0, 16)
+                        : rawStr
+                          ? resolveEnumLabel(rawStr, groupPropDef, ontology, locale).label || rawStr
+                          : `#${gi + 1}`;
                     const metricVal = Number(g.metrics?.value ?? Object.values(g.metrics ?? {})[0] ?? 0);
                     return { name: label, value: Number.isFinite(metricVal) ? Number(metricVal.toFixed(2)) : 0 };
                   })
@@ -1335,9 +1363,9 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                   )}
 
                   {card.kind === "aggregate" && (
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
                       <div>
-                        <FieldLabel>{isEn ? "Source" : "上游对象集"}</FieldLabel>
+                        <FieldLabel>{t("quiver.sourceCard")}</FieldLabel>
                         <Select
                           value={card.sourceCardId || ""}
                           onChange={(e) => updateCard(card.id, { sourceCardId: e.target.value })}
@@ -1350,56 +1378,95 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                         </Select>
                       </div>
                       <div>
-                        <FieldLabel>{isEn ? "Group By" : "分组维度"}</FieldLabel>
+                        <FieldLabel>{t("quiver.groupBy")}</FieldLabel>
                         <Select
+                          data-testid="quiver-agg-groupby"
                           value={card.groupBy || ""}
-                          onChange={(e) => updateCard(card.id, { groupBy: e.target.value })}
+                          onChange={(e) => {
+                            const nextGroup = e.target.value;
+                            const nextBase = nextGroup ? otSpec?.properties[nextGroup]?.type?.base : undefined;
+                            updateCard(card.id, {
+                              groupBy: nextGroup,
+                              dateInterval: nextBase === "date" || nextBase === "timestamp" ? card.dateInterval || "day" : "",
+                            });
+                          }}
                         >
-                          <option value="">({isEn ? "Total" : "总计"})</option>
+                          <option value="">({t("quiver.groupTotal")})</option>
                           {propNames.map((p) => (
                             <option key={p} value={p}>
-                              {p}
+                              {resolveLabel(otSpec?.properties[p], locale, p)}
                             </option>
                           ))}
                         </Select>
                       </div>
                       <div>
-                        <FieldLabel>{isEn ? "Metric" : "聚合函数"}</FieldLabel>
+                        <FieldLabel>{t("quiver.timeBucket")}</FieldLabel>
                         <Select
-                          value={card.metricOp || "count"}
-                          onChange={(e) => updateCard(card.id, { metricOp: e.target.value as QuiverCardConfig["metricOp"] })}
+                          data-testid="quiver-agg-date-interval"
+                          disabled={!isDateGroupProp}
+                          value={isDateGroupProp ? card.dateInterval || "" : ""}
+                          onChange={(e) => updateCard(card.id, { dateInterval: e.target.value as QuiverCardConfig["dateInterval"] })}
                         >
-                          <option value="count">COUNT</option>
-                          <option value="sum">SUM</option>
-                          <option value="avg">AVG</option>
-                          <option value="min">MIN</option>
-                          <option value="max">MAX</option>
+                          <option value="">{t("quiver.bucketExact")}</option>
+                          <option value="hour">{t("quiver.bucketHour")}</option>
+                          <option value="day">{t("quiver.bucketDay")}</option>
+                          <option value="week">{t("quiver.bucketWeek")}</option>
+                          <option value="month">{t("quiver.bucketMonth")}</option>
                         </Select>
                       </div>
                       <div>
-                        <FieldLabel>{isEn ? "Metric Field" : "度量字段"}</FieldLabel>
+                        <FieldLabel>{t("quiver.metricOp")}</FieldLabel>
+                        <Select
+                          data-testid="quiver-agg-metric-op"
+                          value={card.metricOp || "count"}
+                          onChange={(e) => {
+                            const nextOp = e.target.value as QuiverCardConfig["metricOp"];
+                            const choices = nextOp === "countDistinct" ? propNames : numericProps;
+                            const nextField =
+                              nextOp === "count"
+                                ? card.metricField
+                                : card.metricField && choices.includes(card.metricField)
+                                  ? card.metricField
+                                  : choices[0] || "";
+                            updateCard(card.id, { metricOp: nextOp, metricField: nextField });
+                          }}
+                        >
+                          <option value="count">{t("quiver.metricCount")}</option>
+                          <option value="countDistinct">{t("quiver.metricCountDistinct")}</option>
+                          <option value="sum">{t("quiver.metricSum")}</option>
+                          <option value="avg">{t("quiver.metricAvg")}</option>
+                          <option value="min">{t("quiver.metricMin")}</option>
+                          <option value="max">{t("quiver.metricMax")}</option>
+                          <option value="p50">{t("quiver.metricP50")}</option>
+                          <option value="p90">{t("quiver.metricP90")}</option>
+                          <option value="p95">{t("quiver.metricP95")}</option>
+                          <option value="p99">{t("quiver.metricP99")}</option>
+                        </Select>
+                      </div>
+                      <div>
+                        <FieldLabel>{t("quiver.metricField")}</FieldLabel>
                         <Select
                           disabled={(card.metricOp || "count") === "count"}
                           value={card.metricField || ""}
                           onChange={(e) => updateCard(card.id, { metricField: e.target.value })}
                         >
                           <option value="">--</option>
-                          {numericProps.map((p) => (
+                          {metricFieldChoices.map((p) => (
                             <option key={p} value={p}>
-                              {p}
+                              {resolveLabel(otSpec?.properties[p], locale, p)}
                             </option>
                           ))}
                         </Select>
                       </div>
                       <div>
-                        <FieldLabel>{isEn ? "Chart" : "图表形态"}</FieldLabel>
+                        <FieldLabel>{t("quiver.chartType")}</FieldLabel>
                         <Select
                           value={card.chartType || "bar"}
                           onChange={(e) => updateCard(card.id, { chartType: e.target.value as QuiverCardConfig["chartType"] })}
                         >
-                          <option value="bar">{isEn ? "Bar" : "柱状图"}</option>
-                          <option value="line">{isEn ? "Line" : "折线图"}</option>
-                          <option value="area">{isEn ? "Area" : "面积图"}</option>
+                          <option value="bar">{t("quiver.chartBar")}</option>
+                          <option value="line">{t("quiver.chartLine")}</option>
+                          <option value="area">{t("quiver.chartArea")}</option>
                         </Select>
                       </div>
                     </div>

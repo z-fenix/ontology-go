@@ -14,6 +14,7 @@ import (
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/spec"
 )
 
@@ -44,8 +45,18 @@ type searchPageOptions struct {
 	RerankTopN int
 }
 
+func isRerankerConfigured(r search.Reranker) bool {
+	if r == nil {
+		return false
+	}
+	if hr, ok := r.(*search.HTTPReranker); ok && hr == nil {
+		return false
+	}
+	return true
+}
+
 func (s *Service) validateSearchOptions(c Caller, ont *spec.CompiledOntology, ot *spec.ObjectType, mode, typ, queryText string, where *objstore.Where, opts searchPageOptions) (*searchCursor, string, error) {
-	if opts.Rerank && s.Reranker == nil {
+	if opts.Rerank && !isRerankerConfigured(s.Reranker) {
 		return nil, "", apperr.New(http.StatusServiceUnavailable, "RERANK_NOT_CONFIGURED",
 			"rerank was requested, but no reranker is configured on this service (set ONTO_RERANK_URL)")
 	}

@@ -33,8 +33,9 @@ type HTTPReranker struct {
 }
 
 // NewHTTPRerankerFromEnv configures an HTTPReranker from ONTO_RERANK_* environment variables.
-// Returns nil when ONTO_RERANK_URL is unset so callers fail closed with 503 RERANK_NOT_CONFIGURED.
-func NewHTTPRerankerFromEnv() *HTTPReranker {
+// Returns an untyped nil Reranker interface when ONTO_RERANK_URL is unset so callers fail closed
+// with 503 RERANK_NOT_CONFIGURED without risking a typed-nil interface value.
+func NewHTTPRerankerFromEnv() Reranker {
 	u := strings.TrimSpace(os.Getenv("ONTO_RERANK_URL"))
 	if u == "" {
 		return nil

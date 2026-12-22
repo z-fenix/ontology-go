@@ -907,7 +907,14 @@ export function WorkshopAppRenderer({
         show({ value: null });
         aggregateObjects(effectiveSession, st.objectType, {
           where,
-          metrics: [{ name: "value", op, ...(op === "count" ? {} : { field }) }],
+          metrics: [
+            {
+              name: "value",
+              op,
+              ...(op === "count" ? {} : { field }),
+              ...(w.metric?.percentile != null ? { percentile: w.metric.percentile } : {}),
+            },
+          ],
         })
           .then((res) => {
             const value = res.groups?.[0]?.metrics?.value;
@@ -1866,6 +1873,9 @@ function WorkshopChartWidget({
   const groupBy = chart?.groupBy || "";
   const metricOp = chart?.metricOp || "count";
   const metricField = chart?.metricField;
+  const dateInterval = chart?.dateInterval || "";
+  const timeZone = chart?.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const percentile = chart?.percentile;
   const limit = chart?.limit || 12;
   const sortDesc = chart?.sortDesc !== false;
   const primaryColor = toneColor(chart?.tone);
@@ -1890,10 +1900,21 @@ function WorkshopChartWidget({
     setLoading(true);
     setError(null);
     const where = objectSetWhere(ontology, objectType, filters);
+    const isDateProp = groupProp?.type?.base === "date" || groupProp?.type?.base === "timestamp";
+    const useDateBucket = Boolean(isDateProp && dateInterval);
     aggregateObjects(session, objectType, {
       where,
-      groupBy: [groupBy],
-      metrics: [{ name: "value", op: metricOp, ...(metricOp === "count" ? {} : { field: metricField }) }],
+      ...(useDateBucket
+        ? { groupByBuckets: [{ field: groupBy, kind: "dateHistogram", interval: dateInterval, timeZone }] }
+        : { groupBy: [groupBy] }),
+      metrics: [
+        {
+          name: "value",
+          op: metricOp,
+          ...(metricOp === "count" ? {} : { field: metricField }),
+          ...(percentile != null ? { percentile } : {}),
+        },
+      ],
       limit,
     })
       .then((res) => {
@@ -1925,7 +1946,7 @@ function WorkshopChartWidget({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [objectType, groupBy, metricOp, metricField, limit, sortDesc, filterKey, session.scenarioId, session.ontology, refreshTick, locale]);
+  }, [objectType, groupBy, dateInterval, timeZone, metricOp, metricField, percentile, limit, sortDesc, filterKey, session.scenarioId, session.ontology, refreshTick, locale]);
 
   return (
     <Card className="h-full" data-testid={`workshop-chart-${widget.id}`}>

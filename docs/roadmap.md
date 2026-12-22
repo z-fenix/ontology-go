@@ -25,8 +25,8 @@
 | 领域 | 较扎实的部分 | 缺失或待完善 | 归属 |
 | :--- | :--- | :--- | :--- |
 | **语义模型** | 标量、数组、`struct`、`geopoint`、附件、向量；共享属性；派生属性；多数据源融合绑定（`PRIMARY`/`ENRICHMENT` 优先级与属性级 `_edited_props` 保护）；对象化关系（`viaObjectType` 双向写与双层权限裁剪）；接口多继承 DAG（`extends`、协变收窄、传递实现与跨层多态查询/聚合） | 暂无（已达成闭环） | 门槛三（已达成） |
-| **对象集与查询** | 并交差与 `searchAround` 在 SQL 内执行；精确聚合；单对象历史回溯；可为过滤和排序字段声明索引，后台在线创建；翻页不用 `OFFSET`，深页与首页一样快；永久可保存与共享对象集（`sos_*` 动态 AST 与静态主键集、`USER`/`GROUP` ACL 共享、调用者实时权限与 Marking 裁剪） | 去重计数、分位数、日期分桶 | 门槛三（已达成） |
-| **检索** | 全文、向量与 RRF 混合检索；OpenSearch 蓝绿重建 | 重排、分面、翻页；场景内搜不到场景新建的对象 | 门槛三 |
+| **对象集与查询** | 并交差与 `searchAround` 在 SQL 内执行；精确聚合与高阶分析聚合（`countDistinct`、`percentile` P50/P90/P95/P99、`dateHistogram` 含 IANA 时区、`range` 数值区间桶，覆盖对象/对象集/接口与 CoW 沙箱叠加，严格执行 `403 FIELD_NOT_PERMITTED` 脱敏守门）；单对象历史回溯；可为过滤和排序字段声明索引，后台在线创建；翻页不用 `OFFSET`，深页与首页一样快；永久可保存与共享对象集（`sos_*` 动态 AST 与静态主键集、`USER`/`GROUP` ACL 共享、调用者实时权限与 Marking 裁剪） | 暂无（已达成闭环） | 门槛四（已达成） |
+| **检索** | 全文、向量与 RRF 混合检索；OpenSearch 与内置 `pgvector` 双后端安全裁剪动态分面（`facets`）、加密 `(score, pk)` 游标翻页（`pageToken` / `search_after`）、标准 HTTP 语义重排（`ONTO_RERANK_URL`，未配置严格报 `503 RERANK_NOT_CONFIGURED`）与 CoW 沙箱新建/修改/删除对象零污染实时融合检索；OpenSearch 蓝绿重建；控制台纯双语分面筛选侧栏与重排开关 | 暂无（已达成闭环） | 门槛四（已达成） |
 | **数据接入** | PostgreSQL、MySQL、S3 Parquet、Kafka（Debezium）；游标与数据同事务提交 | 30 秒轮询；全量同步在一个事务里完成，1000 万行实测约 78 分钟，提交前查不到新数据；增量同步的延迟没有在 1000 万对象下测过 | 门槛二 |
 | **数据管道** | 独立 CGO `pipeline-runner` 进程（DuckDB v2.0.1，主仓零 CGO）与 Apache Iceberg v2（PostgreSQL SQL Catalog + S3）数据湖表；可视化 9 种算子 + 只读 DuckDB SQL 沙箱（`enable_external_access=false`）+ Python 函数容器 `@transform`（`JSON_BATCH` / ≥10k 行自动切换 `S3_PARQUET`）；直连 PG/MySQL/S3/REST 外部连接器；数据集版本、分支隔离、Fast-Forward 合并（分叉报 `409 BRANCH_DIVERGED`）、回滚、不可变 Time-Travel 与 O(delta) 增量快照消费；CBAC Markings 拦截与等保三级 `audit.read_log` 读审计；异步并发池、心跳、取消与僵尸回收 | 50 GB 单机大规模压测已提供可复现脚本（`pipeline-runner/README.md`），待专机环境补跑验收 | 门槛三（已达成） |
 | **动作** | 跨对象事务、乐观锁、幂等键、Temporal 写回与补偿；单次最多 1 万对象；动作撤销（严格乐观版本校验 `409 UNDO_CONFLICT`、管理员强制覆盖、外部写回补偿、`undoable: false` 与物理擦除墓碑拦截）；声明式与函数型 `createOrModifyObject`；单事务原子批量提交 `applyBatch(atomic: true)` | 暂无（已达成闭环） | 门槛三（已达成） |
@@ -357,9 +357,9 @@
 
 > 门槛一～三全部达标后，针对第一节矩阵剩余内核短板与高客户感知商业闭环设立的四个顺序交付项；继续严守第二节轻量单机与不做项边界。
 
-1. **分析聚合与检索引擎增强**（当前首期）：
-   - **聚合扩展**：`countDistinct`（`COUNT(DISTINCT ...)`）、`percentile`（PG 原生 `percentile_cont`，支持 `p50`/`p90`/`p95`/`p99` 或任意 `0..1`）、`dateHistogram`（`date_trunc` + `AT TIME ZONE` 时区）与数值 `rangeBuckets`，全量继承 OpenFGA/受限视图/Markings SQL 安全下推与 `403 FIELD_NOT_PERMITTED` 脱敏字段防护，同步透传至 `ObjectSetAggregate`、`InterfaceAggregate`、CoW Scenario 内存叠加、SDK/OpenAPI 及 Quiver/Workshop 图表。
-   - **检索增强与沙箱一致**：OpenSearch 与内置 `pgvector` 双后端补齐动态 **Facets（分面聚合）**、**游标翻页（`pageToken` / `search_after`）**、标准 HTTP **Rerank 重排**（`ONTO_RERANK_URL`，未配置但显式请求 `rerank: true` 严格报 `503 RERANK_NOT_CONFIGURED`），并彻底打通 **CoW 沙箱内新建/修改对象的全文/语义/混合检索融合**（零污染共享索引），同步升级 Object Explorer 分面筛选栏与纯双语交互。
+1. **分析聚合与检索引擎增强**（**已完成**，2026-12-22）：
+   - **聚合扩展**：已在 `internal/objstore`、`internal/query` 全路径落地 `countDistinct`（`COUNT(DISTINCT ...)`）、`percentile`（PG 原生 `percentile_cont`，支持 `p50`/`p90`/`p95`/`p99` 或任意 `0..1`）、`dateHistogram`（`date_trunc` + `AT TIME ZONE` IANA 时区校验）与数值 `range` 分桶，全量继承 OpenFGA/受限视图/Markings SQL 安全下推与 `403 FIELD_NOT_PERMITTED` 脱敏字段防护，同步透传至 `ObjectSetAggregate`、`InterfaceAggregate`、CoW Scenario 内存叠加、OpenAPI、TS/React/Python/Java/Go SDK 及 Quiver/Workshop/Explorer 图表；通过 PostgreSQL 19 实测与全栈 E2E。
+   - **检索增强与沙箱一致**：已在 OpenSearch 与内置 `pgvector` 双后端补齐安全裁剪动态 **Facets（分面聚合）**、加密 `(score, pk)` **游标翻页（`pageToken` / `search_after`）**、标准 HTTP **Rerank 重排**（`ONTO_RERANK_URL` 白名单注册，未配置但显式请求 `rerank: true` 严格 fail-closed 报 `503 RERANK_NOT_CONFIGURED`），并彻底修复 **CoW 沙箱内新建/修改/删除对象的全文/语义/混合检索实时融合**（含 `VisibilityPushdown` 下未提交 `CREATE` 对象的 Marking/RestrictedView 实时校验，零污染共享索引）；同步升级 Object Explorer 纯双语左侧动态分面筛选栏、游标翻页与重排开关，通过 75/75 控制台单测、8 项实时全栈 E2E 及 1440×900 `zh-CN`/`en-US` 双语浏览器验收。
 2. **数据同步与自动化可靠性硬化**：
    - **分批全量同步与 PG 逻辑复制 CDC**：全量同步改为按主键游标每批 `5,000` 行独立事务提交与断点续传（同步期间增量可见，`sync_epoch` 末尾安全对账软删）；引入纯 Go 零 CGO 官方生态库 `github.com/jackc/pglogrepl` 实现可选 `syncMode: logical_replication` 实时 WAL CDC（未开 `wal_level=logical` 时显式报错不静默降级）。
    - **Automate 三项硬化**：动作执行瞬态失败按规则 `retryPolicy` 自动指数退避重试（`403`/`422` 等永久错误直落死信）；阈值触发下推至 `objstore.Aggregate` SQL 聚合；时序触发扩展支持直接复用 `postgres` / `mysql` 连接器执行窗口聚合。
