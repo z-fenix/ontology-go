@@ -278,6 +278,8 @@ func run() error {
 			SyncWait:        envDuration("ONTO_AUTOMATE_SYNC_WAIT", 5*time.Second),
 		}
 		tick := envDuration("ONTO_AUTOMATE_SCHEDULE_TICK", time.Minute)
+		seriesCache := automate.NewSQLSeriesCache()
+		defer seriesCache.Close()
 		workers := []interface{ Run(context.Context) }{
 			&writeback.Worker{Engine: deliveries, Ontologies: cache, Interval: envDuration("ONTO_WRITEBACK_INTERVAL", 2*time.Second)},
 			&automate.Poller{
@@ -296,8 +298,14 @@ func run() error {
 				Ontologies:      cache,
 				Applier:         engine,
 				AgentDispatcher: agentDisp,
-				Series:          automate.SeriesReader{HTTP: egress.Client(10 * time.Second), Egress: egress, Secrets: secretProvider},
+				Series:          automate.SeriesReader{HTTP: egress.Client(10 * time.Second), Egress: egress, Secrets: secretProvider, SQLCache: seriesCache},
 				Interval:        envDuration("ONTO_AUTOMATE_WATCH_INTERVAL", time.Minute),
+			},
+			&automate.RetryWorker{
+				Store:      as,
+				Ontologies: cache,
+				Applier:    engine,
+				Interval:   envDuration("ONTO_AUTOMATE_RETRY_INTERVAL", 5*time.Second),
 			},
 			&automate.Scheduler{Store: as, Ontologies: cache, Applier: engine, AgentDispatcher: agentDisp, Tick: tick},
 			&automate.PipelineScheduler{Store: as, Ontologies: cache, Pipelines: pipelines, Tick: tick},

@@ -60,9 +60,10 @@ func (e *setEvaluation) reached(tr *spec.AutomationObjectSetTrigger) bool {
 
 // SeriesReader reads the external series that time series triggers watch.
 type SeriesReader struct {
-	HTTP    *http.Client           // for the default organization
-	Egress  *secrets.EgressStore   // limits the requests of the others; nil refuses them
-	Secrets webhook.SecretProvider // resolves the connector's references; may be nil
+	HTTP     *http.Client           // for the default organization
+	Egress   *secrets.EgressStore   // limits the requests of the others; nil refuses them
+	Secrets  webhook.SecretProvider // resolves the connector's references; may be nil
+	SQLCache *SQLSeriesCache        // optional connection pool cache for postgres/mysql timeseries connectors
 }
 
 type seriesPoint struct {
@@ -89,6 +90,27 @@ func (r SeriesReader) metric(ctx context.Context, ont *spec.CompiledOntology, ob
 	conn, ok := ont.Connectors[cfg.Connector]
 	if !ok {
 		return 0, false, fmt.Errorf("the source of %s.%s is no connector; triggers cannot read it", tr.ObjectType, tr.Property)
+	}
+	kind := strings.ToLower(strings.TrimSpace(conn.Kind))
+	switch kind {
+	case "postgres":
+		val, hasVal, err := r.metricPostgres(ctx, conn, cfg, seriesID, tr)
+		var unusable *connector.Error
+		if errors.As(err, &unusable) {
+			return 0, false, fmt.Errorf("triggers cannot read the source of %s.%s: connector %q %w", tr.ObjectType, tr.Property, cfg.Connector, err)
+		}
+		return val, hasVal, err
+	case "mysql":
+		val, hasVal, err := r.metricMySQL(ctx, conn, cfg, seriesID, tr)
+		var unusable *connector.Error
+		if errors.As(err, &unusable) {
+			return 0, false, fmt.Errorf("triggers cannot read the source of %s.%s: connector %q %w", tr.ObjectType, tr.Property, cfg.Connector, err)
+		}
+		return val, hasVal, err
+	case "", "timeseries_http", "rest":
+		// HTTP telemetry connector path below.
+	default:
+		return 0, false, fmt.Errorf("triggers do not support timeseries connector kind %q on %s.%s", conn.Kind, tr.ObjectType, tr.Property)
 	}
 	points, err := r.fetch(ctx, conn, cfg, seriesID, tr)
 	var unusable *connector.Error

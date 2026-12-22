@@ -51,7 +51,11 @@ type DeadLetterEntry struct {
 	RenderedParams map[string]any `json:"renderedParams"`
 	ErrorMessage   string         `json:"errorMessage"`
 	Attempts       int            `json:"attempts"`
-	Status         string         `json:"status"` // PENDING | REPLAYED | DISCARDED
+	MaxAttempts    int            `json:"maxAttempts"`
+	Status         string         `json:"status"` // PENDING | RETRYING | REPLAYED | DISCARDED
+	NextRetryAt    *time.Time     `json:"nextRetryAt,omitempty"`
+	LastErrorCode  string         `json:"lastErrorCode,omitempty"`
+	Retryable      bool           `json:"retryable"`
 	CreatedAt      time.Time      `json:"createdAt"`
 	ReplayedAt     *time.Time     `json:"replayedAt,omitempty"`
 }
@@ -71,6 +75,7 @@ type DryRunResult struct {
 	AutomationName string        `json:"automationName"`
 	TriggerKind    string        `json:"triggerKind"`
 	ActionType     string        `json:"actionType"`
+	EvaluationMode string        `json:"evaluationMode,omitempty"` // SQL_AGGREGATE | CEL_SCAN
 	EvaluatedCount int           `json:"evaluatedCount"`
 	MatchedCount   int           `json:"matchedCount"`
 	WouldTrigger   bool          `json:"wouldTrigger"`
@@ -228,8 +233,12 @@ func scanDeadLetter(row pgx.CollectableRow) (d DeadLetterEntry, err error) {
 	var raw []byte
 	if err := row.Scan(&d.ID, &d.Ontology, &d.AutomationName, &d.TriggerKind,
 		&d.ObjectType, &d.PK, &d.ActionType, &raw, &d.ErrorMessage,
-		&d.Attempts, &d.Status, &d.CreatedAt, &d.ReplayedAt); err != nil {
+		&d.Attempts, &d.MaxAttempts, &d.Status, &d.NextRetryAt, &d.LastErrorCode, &d.Retryable,
+		&d.CreatedAt, &d.ReplayedAt); err != nil {
 		return d, err
+	}
+	if d.MaxAttempts <= 0 {
+		d.MaxAttempts = 1
 	}
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &d.RenderedParams)
@@ -259,17 +268,22 @@ func insertDeadLetter(ctx context.Context, tx pgx.Tx, entry *DeadLetterEntry) er
 	if entry.Attempts <= 0 {
 		entry.Attempts = 1
 	}
+	if entry.MaxAttempts <= 0 {
+		entry.MaxAttempts = 1
+	}
 	rawParams, err := json.Marshal(entry.RenderedParams)
 	if err != nil {
 		return err
 	}
 	if err := tx.QueryRow(ctx, `
 INSERT INTO automate.dead_letter
-  (id, org_id, ontology, automation_name, trigger_kind, object_type, pk, action_type, rendered_params, error_message, attempts, status)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+  (id, org_id, ontology, automation_name, trigger_kind, object_type, pk, action_type, rendered_params,
+   error_message, attempts, max_attempts, status, next_retry_at, last_error_code, retryable)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
 RETURNING created_at`,
 		entry.ID, tenant.OrgFrom(ctx), entry.Ontology, entry.AutomationName, entry.TriggerKind,
-		entry.ObjectType, entry.PK, entry.ActionType, rawParams, entry.ErrorMessage, entry.Attempts, entry.Status,
+		entry.ObjectType, entry.PK, entry.ActionType, rawParams, entry.ErrorMessage,
+		entry.Attempts, entry.MaxAttempts, entry.Status, entry.NextRetryAt, entry.LastErrorCode, entry.Retryable,
 	).Scan(&entry.CreatedAt); err != nil {
 		return err
 	}
@@ -293,7 +307,8 @@ func ListDeadLetters(ctx context.Context, pool *pgxpool.Pool, ontology, status s
 	if strings.TrimSpace(status) != "" {
 		query = `
 SELECT id, ontology, automation_name, trigger_kind, object_type, pk, action_type,
-       rendered_params, error_message, attempts, status, created_at, replayed_at
+       rendered_params, error_message, attempts, max_attempts, status,
+       next_retry_at, last_error_code, retryable, created_at, replayed_at
 FROM automate.dead_letter
 WHERE org_id = $1 AND ontology = $2 AND status = $3
 ORDER BY created_at DESC LIMIT $4`
@@ -301,7 +316,8 @@ ORDER BY created_at DESC LIMIT $4`
 	} else {
 		query = `
 SELECT id, ontology, automation_name, trigger_kind, object_type, pk, action_type,
-       rendered_params, error_message, attempts, status, created_at, replayed_at
+       rendered_params, error_message, attempts, max_attempts, status,
+       next_retry_at, last_error_code, retryable, created_at, replayed_at
 FROM automate.dead_letter
 WHERE org_id = $1 AND ontology = $2
 ORDER BY created_at DESC LIMIT $3`
@@ -314,7 +330,8 @@ ORDER BY created_at DESC LIMIT $3`
 func GetDeadLetter(ctx context.Context, pool *pgxpool.Pool, ontology, id string) (*DeadLetterEntry, error) {
 	found, err := tenantRows(ctx, pool, `
 SELECT id, ontology, automation_name, trigger_kind, object_type, pk, action_type,
-       rendered_params, error_message, attempts, status, created_at, replayed_at
+       rendered_params, error_message, attempts, max_attempts, status,
+       next_retry_at, last_error_code, retryable, created_at, replayed_at
 FROM automate.dead_letter
 WHERE org_id = $1 AND ontology = $2 AND id = $3`, []any{tenant.OrgFrom(ctx), ontology, id}, scanDeadLetter)
 	if err != nil {
@@ -337,18 +354,16 @@ func UpdateDeadLetterStatus(ctx context.Context, pool *pgxpool.Pool, ontology, i
 	if err := tenant.ApplyTx(ctx, tx); err != nil {
 		return err
 	}
-	var tag pgx.Tx
-	_ = tag
 	var q string
 	var args []any
 	if status == "REPLAYED" {
-		q = `UPDATE automate.dead_letter SET status = 'REPLAYED', attempts = attempts + 1, error_message = '', replayed_at = now() WHERE org_id = $1 AND ontology = $2 AND id = $3`
+		q = `UPDATE automate.dead_letter SET status = 'REPLAYED', attempts = attempts + 1, error_message = '', last_error_code = '', next_retry_at = NULL, replayed_at = now() WHERE org_id = $1 AND ontology = $2 AND id = $3`
 		args = []any{orgID, ontology, id}
 	} else if status == "DISCARDED" {
-		q = `UPDATE automate.dead_letter SET status = 'DISCARDED' WHERE org_id = $1 AND ontology = $2 AND id = $3`
+		q = `UPDATE automate.dead_letter SET status = 'DISCARDED', next_retry_at = NULL WHERE org_id = $1 AND ontology = $2 AND id = $3`
 		args = []any{orgID, ontology, id}
 	} else {
-		q = `UPDATE automate.dead_letter SET attempts = attempts + 1, error_message = $1 WHERE org_id = $2 AND ontology = $3 AND id = $4`
+		q = `UPDATE automate.dead_letter SET status = 'PENDING', attempts = attempts + 1, error_message = $1, next_retry_at = NULL WHERE org_id = $2 AND ontology = $3 AND id = $4`
 		args = []any{errMsg, orgID, ontology, id}
 	}
 	ct, err := tx.Exec(ctx, q, args...)
@@ -363,6 +378,12 @@ func UpdateDeadLetterStatus(ctx context.Context, pool *pgxpool.Pool, ontology, i
 
 // DryRunObjects simulates an AutomationType against a slice of candidate objects without invoking side effects.
 func DryRunObjects(ctx context.Context, ont *spec.CompiledOntology, at *spec.AutomationType, candidates []*objstore.Object, series SeriesReader) (*DryRunResult, error) {
+	return DryRunWithStore(ctx, ont, at, nil, candidates, series)
+}
+
+// DryRunWithStore simulates an AutomationType, pushing OBJECT_SET THRESHOLD rules down to
+// objects.Aggregate SQL COUNT(*) whenever the CEL condition translates to objstore.Where.
+func DryRunWithStore(ctx context.Context, ont *spec.CompiledOntology, at *spec.AutomationType, objects *objstore.Store, candidates []*objstore.Object, series SeriesReader) (*DryRunResult, error) {
 	cc, err := newConditionCache()
 	if err != nil {
 		return nil, err
@@ -436,6 +457,48 @@ func DryRunObjects(ctx context.Context, ont *spec.CompiledOntology, at *spec.Aut
 
 	case "OBJECT_SET":
 		tr := at.Trigger.ObjectSet
+		ot := ont.ObjectTypes[tr.ObjectType]
+		if tr.Mode == "THRESHOLD" && objects != nil && ot != nil && !ot.IsVirtual() {
+			if where, ok := TranslateConditionToWhere(ot, tr.Condition); ok {
+				rows, _, aggErr := objects.Aggregate(ctx, ont, tr.ObjectType, objstore.AggQuery{
+					Where:   where,
+					Metrics: []objstore.Metric{{Op: "count", Name: "n"}},
+				})
+				if aggErr != nil {
+					return nil, aggErr
+				}
+				totalRows, _, _ := objects.Aggregate(ctx, ont, tr.ObjectType, objstore.AggQuery{
+					Metrics: []objstore.Metric{{Op: "count", Name: "n"}},
+				})
+				matched := extractAggCount(rows)
+				evaluated := extractAggCount(totalRows)
+				if evaluated < matched {
+					evaluated = matched
+				}
+				res.EvaluationMode = EvalModeSQLAggregate
+				res.EvaluatedCount = evaluated
+				res.MatchedCount = matched
+				if tr.ThresholdValue != nil {
+					res.WouldTrigger = CompareThreshold(float64(matched), tr.ThresholdOp, float64(*tr.ThresholdValue))
+					res.Summary = fmt.Sprintf("SQL COUNT(*) ObjectSet size %d (threshold %s %d) -> trigger=%v",
+						matched, tr.ThresholdOp, *tr.ThresholdValue, res.WouldTrigger)
+				}
+				if sample, _, sErr := objects.Search(ctx, ont, tr.ObjectType, objstore.SearchQuery{Where: where, Limit: 25}); sErr == nil {
+					for _, obj := range sample {
+						ev := Event{ObjectType: tr.ObjectType, PK: obj.Ref.PK, Op: "MODIFY", Object: obj.Props}
+						params, _ := renderParams(at.Action.Parameters, eventVars(ev))
+						res.Matches = append(res.Matches, DryRunMatch{
+							ObjectType:     tr.ObjectType,
+							PK:             obj.Ref.PK,
+							RenderedParams: params,
+							Note:           "ObjectSet member (THRESHOLD/SQL_AGGREGATE)",
+						})
+					}
+				}
+				return res, nil
+			}
+		}
+		res.EvaluationMode = EvalModeCELScan
 		var set setEvaluation
 		for _, obj := range candidates {
 			if set.add(cc, at, obj.Props) {

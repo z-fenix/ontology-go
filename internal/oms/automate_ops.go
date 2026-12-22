@@ -91,14 +91,23 @@ func (h *Handler) dryRunAutomation(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var candidates []*objstore.Object
+	var objStore *objstore.Store
 	if targetOT != "" && ont.ObjectTypes[targetOT] != nil && !ont.ObjectTypes[targetOT].IsVirtual() {
-		st := objstore.New(pool)
-		objs, _, serr := st.Search(r.Context(), ont, targetOT, objstore.SearchQuery{Limit: 100})
-		if serr != nil {
-			httpx.WriteError(w, r, serr)
-			return
+		objStore = objstore.New(pool)
+		needCandidates := at.Trigger.ObjectSet == nil || at.Trigger.ObjectSet.Mode != "THRESHOLD"
+		if !needCandidates {
+			if _, ok := automate.TranslateConditionToWhere(ont.ObjectTypes[targetOT], at.Trigger.ObjectSet.Condition); !ok {
+				needCandidates = true
+			}
 		}
-		candidates = objs
+		if needCandidates {
+			objs, _, serr := objStore.Search(r.Context(), ont, targetOT, objstore.SearchQuery{Limit: 100})
+			if serr != nil {
+				httpx.WriteError(w, r, serr)
+				return
+			}
+			candidates = objs
+		}
 	}
 
 	started := time.Now()
@@ -107,7 +116,7 @@ func (h *Handler) dryRunAutomation(w http.ResponseWriter, r *http.Request) {
 	if h.secrets != nil {
 		series.Secrets = h.secrets
 	}
-	res, err := automate.DryRunObjects(r.Context(), ont, at, candidates, series)
+	res, err := automate.DryRunWithStore(r.Context(), ont, at, objStore, candidates, series)
 	if err != nil {
 		httpx.WriteError(w, r, apperr.BadRequest("DRY_RUN_FAILED", "%v", err))
 		return

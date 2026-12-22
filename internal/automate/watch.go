@@ -153,6 +153,27 @@ func (w *Watcher) watch(ctx context.Context, ont *spec.CompiledOntology, at *spe
 
 func (w *Watcher) evaluateSet(ctx context.Context, ont *spec.CompiledOntology, at *spec.AutomationType, l *watchLeaseHeld) error {
 	tr := at.Trigger.ObjectSet
+	ot := ont.ObjectTypes[tr.ObjectType]
+	if ot == nil || ot.IsVirtual() {
+		return fmt.Errorf("objects of type %s are not stored here and cannot be watched", tr.ObjectType)
+	}
+	if where, ok := TranslateConditionToWhere(ot, tr.Condition); ok {
+		if err := l.renew(ctx); err != nil {
+			return err
+		}
+		rows, _, err := w.Objects.Aggregate(ctx, ont, tr.ObjectType, objstore.AggQuery{
+			Where:   where,
+			Metrics: []objstore.Metric{{Op: "count", Name: "n"}},
+		})
+		if err != nil {
+			return err
+		}
+		matched := extractAggCount(rows)
+		active := tr.ThresholdValue != nil && CompareThreshold(float64(matched), tr.ThresholdOp, float64(*tr.ThresholdValue))
+		slog.DebugContext(ctx, "automate: evaluated threshold trigger via SQL aggregate pushdown",
+			"ontology", ont.APIName, "automation", at.APIName, "evaluationMode", EvalModeSQLAggregate, "matched", matched, "active", active)
+		return l.save(ctx, []observation{{active: active, metric: float64(matched)}})
+	}
 	var set setEvaluation
 	if err := w.eachObject(ctx, ont, tr.ObjectType, setPage, l, func(objs []*objstore.Object) error {
 		for _, o := range objs {
@@ -165,6 +186,8 @@ func (w *Watcher) evaluateSet(ctx context.Context, ont *spec.CompiledOntology, a
 	if err := set.check(); err != nil {
 		return err
 	}
+	slog.DebugContext(ctx, "automate: evaluated threshold trigger via CEL scan fallback",
+		"ontology", ont.APIName, "automation", at.APIName, "evaluationMode", EvalModeCELScan, "matched", set.matched)
 	return l.save(ctx, []observation{{active: set.reached(tr), metric: float64(set.matched)}})
 }
 

@@ -79,10 +79,22 @@ func (l launcher) launch(ctx context.Context, ont *spec.CompiledOntology, at *sp
 		done := outcomeOf(at, o.trigger, res, err)
 		out.ActionRID, out.ApprovalID, out.Status, out.Error = done.ActionRID, done.ApprovalID, done.Status, done.Error
 		if out.Status == "FAILED" {
+			classifyErr := err
+			if classifyErr == nil && out.Error != "" {
+				classifyErr = errors.New(out.Error)
+			}
+			retryable, errCode := classifyActionError(classifyErr)
+			pol := at.RetryPolicy.Effective()
 			dead = &DeadLetterEntry{
 				Ontology: ont.APIName, AutomationName: at.APIName, TriggerKind: o.triggerKind,
 				ObjectType: o.objectType, PK: o.pk, ActionType: actionType, RenderedParams: params,
-				ErrorMessage: out.Error, Attempts: 1, Status: "PENDING",
+				ErrorMessage: out.Error, Attempts: 1, MaxAttempts: pol.MaxAttempts,
+				Status: "PENDING", LastErrorCode: errCode, Retryable: retryable,
+			}
+			if retryable && pol.MaxAttempts > 1 {
+				nextAt := time.Now().UTC().Add(nextRetryDelay(pol, 1))
+				dead.Status = "RETRYING"
+				dead.NextRetryAt = &nextAt
 			}
 		}
 	}
