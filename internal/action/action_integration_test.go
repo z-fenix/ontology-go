@@ -52,7 +52,7 @@ func integrationEngine(t *testing.T) (context.Context, *pgxpool.Pool, *Engine, *
 		t.Fatal(err)
 	}
 	e := &Engine{Ontologies: fakeOnt{ont}, Objects: store, Authz: authz.AllowAll{},
-		Committer: NewPGCommitter(pool, store), Functions: NewFunctionRegistry()}
+		Committer: NewPGCommitter(pool, store)}
 	return ctx, pool, e, store
 }
 

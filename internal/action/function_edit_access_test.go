@@ -8,6 +8,7 @@ import (
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/pkg/functionsdk"
 )
 
 // groundWith makes groundAircraft return edits and declares the relations its function needs to edit objects that
@@ -17,9 +18,30 @@ func groundWith(t *testing.T, declared map[string]string, deny map[string]bool, 
 	e, c, objs := fixture(t)
 	other := obj("Aircraft", "B-9999", map[string]any{"tailNumber": "B-9999", "status": "ACTIVE"})
 	objs.objs[other.Ref] = other
-	e.Ontologies.(fakeOnt).o.ActionTypes["groundAircraft"].Function.EditRelations = declared
+	ga := e.Ontologies.(fakeOnt).o.ActionTypes["groundAircraft"]
+	ga.Function.EditRelations = declared
 	e.Authz = fakeAuthz{deny: deny}
-	e.Functions.Register("groundAircraft", func(context.Context, FuncInput) ([]objstore.Edit, error) { return edits, nil })
+	sdkEdits := make([]functionsdk.Edit, 0, len(edits))
+	for _, ed := range edits {
+		se := functionsdk.Edit{
+			Op:       functionsdk.EditOp(ed.Op),
+			Type:     ed.Ref.Type,
+			PK:       ed.Ref.PK,
+			Changes:  ed.Changes,
+			LinkType: ed.LinkType,
+		}
+		if ed.ExpectedVersion != 0 {
+			v := ed.ExpectedVersion
+			se.ExpectedVersion = &v
+		}
+		if ed.Target.Type != "" || ed.Target.PK != "" {
+			se.Target = &functionsdk.TargetRef{Type: ed.Target.Type, PK: ed.Target.PK}
+		}
+		sdkEdits = append(sdkEdits, se)
+	}
+	mountActionSDK(t, e, ga.Function.Runtime, ga.Function.Ref, func(context.Context, *functionsdk.Request) ([]functionsdk.Edit, error) {
+		return sdkEdits, nil
+	})
 	return e, c, func() error {
 		_, err := e.Apply(context.Background(), ApplyRequest{ActionType: "groundAircraft", Actor: user, Mode: ModeApply,
 			Parameters: map[string]any{"aircraft": "B-1234", "reason": "bird strike"}})

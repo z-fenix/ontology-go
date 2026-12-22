@@ -9,6 +9,7 @@ import (
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/pkg/functionsdk"
 )
 
 func TestActionMarkingsAccessAndMutationGating(t *testing.T) {
@@ -20,27 +21,8 @@ func TestActionMarkingsAccessAndMutationGating(t *testing.T) {
 			"target": {APIName: "target", Type: spec.ParamType{Kind: spec.KindPrimitive, Base: spec.TString}, Required: true},
 		},
 		ParamOrder: []string{"wo", "target"},
-		Function:   &spec.ActionFunction{Runtime: "go", Ref: "test.retag"},
+		Function:   &spec.ActionFunction{Runtime: "mro_fn", Ref: "test.retag"},
 	}
-
-	fns := NewFunctionRegistry()
-	fns.Register("test.retag", func(_ context.Context, in FuncInput) ([]objstore.Edit, error) {
-		wo := in.Objects["wo"]
-		raw, _ := in.Params["target"].(string)
-		var next []string
-		for _, s := range strings.Split(raw, ",") {
-			if s = strings.TrimSpace(s); s != "" {
-				next = append(next, s)
-			}
-		}
-		return []objstore.Edit{{
-			Op:          objstore.OpModify,
-			Ref:         wo.Ref,
-			Markings:    next,
-			SetMarkings: true,
-			Changes:     map[string]any{"status": "IN_PROGRESS"},
-		}}, nil
-	})
 
 	objs := &fakeObjects{objs: map[objstore.ObjectRef]*objstore.Object{
 		{Type: "WorkOrder", PK: "WO-1"}: {
@@ -55,8 +37,25 @@ func TestActionMarkingsAccessAndMutationGating(t *testing.T) {
 		Objects:    objs,
 		Authz:      fakeAuthz{},
 		Committer:  cm,
-		Functions:  fns,
 	}
+	mountActionSDK(t, eng, "mro_fn", "test.retag", func(_ context.Context, req *functionsdk.Request) ([]functionsdk.Edit, error) {
+		wo := req.Objects["wo"]
+		raw, _ := req.Params["target"].(string)
+		var next []string
+		for _, s := range strings.Split(raw, ",") {
+			if s = strings.TrimSpace(s); s != "" {
+				next = append(next, s)
+			}
+		}
+		return []functionsdk.Edit{{
+			Op:          functionsdk.OpModify,
+			Type:        wo.Type,
+			PK:          wo.PK,
+			Markings:    next,
+			SetMarkings: true,
+			Changes:     map[string]any{"status": "IN_PROGRESS"},
+		}}, nil
+	})
 
 	// 1. Caller missing object's existing marking gets OBJECT_NOT_FOUND (no existence leak).
 	_, err := eng.Apply(context.Background(), ApplyRequest{

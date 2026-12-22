@@ -69,6 +69,8 @@ type Edit struct {
 	PK              string         `json:"pk"`
 	ExpectedVersion *int64         `json:"expectedVersion,omitempty"`
 	Changes         map[string]any `json:"changes,omitempty"`
+	Markings        []string       `json:"markings,omitempty"`
+	SetMarkings     bool           `json:"setMarkings,omitempty"`
 	LinkType        string         `json:"linkType,omitempty"`
 	Target          *TargetRef     `json:"target,omitempty"`
 }
@@ -407,6 +409,33 @@ func (r *Reader) Find(ctx context.Context, objectType string, eq map[string]any,
 		return out.Data, nil
 	}
 	return out.Objects, nil
+}
+
+// CallWebhook invokes a declarative ontology webhook through the platform's host-governed egress proxy.
+func (r *Reader) CallWebhook(ctx context.Context, webhookName string, payload map[string]any) (map[string]any, error) {
+	if r == nil {
+		return nil, fmt.Errorf("reader callback unavailable")
+	}
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	u := fmt.Sprintf("%s/webhooks/%s", r.baseURL, url.PathEscape(webhookName))
+	code, raw, err := postJSON(ctx, r.http, u, payload)
+	if err != nil {
+		return nil, err
+	}
+	if code < 200 || code >= 300 {
+		return nil, fmt.Errorf("webhook %s HTTP %d: %s", webhookName, code, string(raw))
+	}
+	var out map[string]any
+	if len(raw) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if err := dec.Decode(&out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // OSDKClient calls back to the platform's read-only OSDK query API (/objects/*/search, /aggregate).

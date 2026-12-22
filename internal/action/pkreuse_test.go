@@ -7,6 +7,7 @@ import (
 
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/pkg/functionsdk"
 )
 
 // deletedObjects adds soft-deleted objects (DeletedLoader) to the fake store.
@@ -30,8 +31,9 @@ func TestCreateReusingDeletedPrimaryKey(t *testing.T) {
 	gone := obj("WorkOrder", "WO-OLD", map[string]any{"workOrderId": "WO-OLD", "summary": "old", "status": "DONE", "tailNumber": "B-1234"})
 	gone.RID = "ri.object.old"
 	e.Objects = deletedObjects{objs, map[objstore.ObjectRef]*objstore.Object{gone.Ref: gone}}
-	e.Functions.Register("groundAircraft", func(context.Context, FuncInput) ([]objstore.Edit, error) {
-		return []objstore.Edit{{Op: objstore.OpCreate, Ref: gone.Ref, Changes: map[string]any{
+	ga := e.Ontologies.(fakeOnt).o.ActionTypes["groundAircraft"]
+	mountActionSDK(t, e, ga.Function.Runtime, ga.Function.Ref, func(context.Context, *functionsdk.Request) ([]functionsdk.Edit, error) {
+		return []functionsdk.Edit{{Op: functionsdk.OpCreate, Type: gone.Ref.Type, PK: gone.Ref.PK, Changes: map[string]any{
 			"workOrderId": "WO-OLD", "summary": "new", "status": "OPEN", "tailNumber": "B-1234"}}}, nil
 	})
 	req := ApplyRequest{ActionType: "groundAircraft", Actor: user, Mode: ModeApply,

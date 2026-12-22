@@ -12,6 +12,7 @@ import (
 
 	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/fnhost"
 	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/pipeline"
 	"github.com/acme/ontology/internal/platform/apperr"
@@ -37,6 +38,8 @@ type Handler struct {
 	compass         *CompassStore
 	readAudit       audit.ReadAuditStore
 	runnerToken     string
+	fnhost          *fnhost.Service
+	serviceToken    string
 }
 
 // SetDropEditsGroups restricts confirming dropAllEdits migrations (which discard user edits) to
@@ -143,6 +146,8 @@ func (h *Handler) Routes() http.Handler {
 	r.Use(branchSlashMiddleware)
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	r.Post("/internal/pipelines/runs/{runId}/materialize", h.materializePipelineRun)
+	r.Get("/api/v1/internal/runtimes/routing", h.getInternalRuntimeRouting)
+	r.Post("/api/v1/internal/runtimes/auto-rollback", h.postInternalRuntimeAutoRollback)
 	r.With(h.authenticate).Get("/api/v1/ontologies", h.listOntologies)
 	r.With(h.authenticate).Get("/api/v1/runtimes", h.listAllRuntimes)
 	r.Route("/api/v1/packages", func(r chi.Router) {
@@ -182,6 +187,18 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/runtimes", h.listOntologyRuntimes)
 		r.Put("/runtimes/{name}", h.requireOwner(h.upsertRuntime))
 		r.Delete("/runtimes/{name}", h.requireOwner(h.deleteRuntime))
+		r.Get("/functions/packages", h.listFunctionPackages)
+		r.Get("/functions/audit", h.listFunctionHostAudit)
+		r.Get("/functions/packages/{name}", h.getFunctionPackage)
+		r.Put("/functions/packages/{name}", h.requireOwner(h.upsertFunctionPackage))
+		r.Post("/functions/packages/{name}/rotate-token", h.requireOwner(h.rotateFunctionPackageToken))
+		r.Get("/functions/packages/{name}/releases", h.listFunctionReleases)
+		r.Post("/functions/packages/{name}/releases", h.requireOwner(h.deployFunctionRelease))
+		r.Put("/functions/packages/{name}/rollout", h.requireOwner(h.updateFunctionRollout))
+		r.Post("/functions/packages/{name}/promote", h.requireOwner(h.promoteFunctionRelease))
+		r.Post("/functions/packages/{name}/rollback", h.requireOwner(h.rollbackFunctionPackage))
+		r.Post("/functions/packages/{name}/releases/{version}/retire", h.requireOwner(h.retireFunctionRelease))
+		r.Get("/functions/packages/{name}/releases/{version}/logs", h.requireOwner(h.getFunctionReleaseLogs))
 		r.Get("/code-rules", h.listCodeRules)
 		r.Put("/code-rules/{rule}", h.requireOwner(h.upsertCodeRule))
 		r.Post("/code-rules/{rule}/preview", h.previewCodeRule)

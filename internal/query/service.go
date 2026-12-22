@@ -171,8 +171,7 @@ type Service struct {
 	// ApproverGroups may query PENDING_APPROVAL scenarios created by other principals.
 	ApproverGroups []string
 
-	// Functions, Runtimes, RuntimeResolver, Logic, Virtual, and Webhooks serve governed read-only compute & federation.
-	Functions       *QueryFunctionRegistry
+	// Runtimes, RuntimeResolver, Logic, Virtual, and Webhooks serve governed read-only compute & federation.
 	Runtimes        map[string]*action.RemoteRuntime
 	RuntimeResolver func(ontology, runtimeName string) *action.RemoteRuntime
 	Logic           LogicExecutor

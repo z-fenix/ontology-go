@@ -228,7 +228,7 @@ func setup(t *testing.T) *env {
 
 	e := &env{ctx: ctx, pool: pool, ont: ont, store: store, mro: m, notify: n,
 		engine: &action.Engine{Ontologies: src, Objects: store, Authz: authz.AllowAll{}, Committer: committer,
-			Functions: action.NewFunctionRegistry(), Dispatcher: &workflow.Dispatcher{Client: tc}, SyncWait: 45 * time.Second}}
+			Dispatcher: &workflow.Dispatcher{Client: tc}, SyncWait: 45 * time.Second}}
 	m.onStale = func() {
 		e.edit(objstore.Edit{Op: objstore.OpModify, Ref: wo("WO-1"), Changes: map[string]any{"priority": int64(1)}})
 	}

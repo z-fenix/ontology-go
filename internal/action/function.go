@@ -29,34 +29,8 @@ type FuncInput struct {
 }
 
 // Func returns the edits an action should make. It must not write anything itself.
+// All Go, TypeScript, and Python functions run out-of-process via RemoteRuntime.
 type Func func(ctx context.Context, in FuncInput) ([]objstore.Edit, error)
-
-// FunctionRegistry maps a function ref (actionType.function.ref) to a Go implementation.
-// TypeScript and Python functions run out of process; see RemoteRuntime.
-type FunctionRegistry struct {
-	mu    sync.RWMutex
-	funcs map[string]Func
-}
-
-// NewFunctionRegistry builds an empty registry.
-func NewFunctionRegistry() *FunctionRegistry {
-	return &FunctionRegistry{funcs: map[string]Func{}}
-}
-
-// Register adds an implementation for ref.
-func (r *FunctionRegistry) Register(ref string, f Func) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.funcs[ref] = f
-}
-
-// Lookup returns the implementation for ref.
-func (r *FunctionRegistry) Lookup(ref string) (Func, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	f, ok := r.funcs[ref]
-	return f, ok
-}
 
 type scopedReader struct {
 	ont    *spec.CompiledOntology

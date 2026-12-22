@@ -167,7 +167,6 @@ func main() {
 	rtReg := runtimeclient.New(runtimeclient.OptionsFromEnv(omsURL, omsToken, omsActor, defaultCallbackURL(addr), callbacks))
 	go rtReg.Watch(ctx, pgConnect)
 
-	qFuncs := query.NewQueryFunctionRegistry()
 	outboxWatcher := query.NewPGOutboxWatcher(pool, pgConnect)
 	go outboxWatcher.Run(ctx)
 
@@ -205,7 +204,6 @@ func main() {
 			ReadAudit:        audit.NewPGReadAuditStore(pool),
 			PageTokens:       pageTokens,
 			Scenarios:        &objstore.PGScenarioStore{DB: pool},
-			Functions:        qFuncs,
 			RuntimeResolver:  rtReg.Resolve,
 			Logic:            logicExec,
 			Virtual:          virtualExec,

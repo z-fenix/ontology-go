@@ -8,11 +8,9 @@ import (
 	"math"
 	"math/big"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -24,7 +22,6 @@ import (
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
-	"github.com/acme/ontology/internal/webhook"
 )
 
 // ExecuteFunctionRequest invokes a read-only FunctionType.
@@ -43,58 +40,6 @@ type ExecuteFunctionResult struct {
 	ProviderMode    string `json:"providerMode,omitempty"`
 	Provider        string `json:"provider,omitempty"`
 	Model           string `json:"model,omitempty"`
-}
-
-// FunctionWebhookCall is an optional override payload for declarative webhook calls inside a Go QueryFunc.
-type FunctionWebhookCall struct {
-	PathSuffix string
-	Query      map[string]string
-	Headers    map[string]string
-	Body       map[string]any
-}
-
-// QueryFuncInput carries validated inputs and governed capabilities for a Go read-only FunctionType.
-type QueryFuncInput struct {
-	Caller     Caller
-	ScenarioID string
-	Params     map[string]any
-	Objects    map[string]*objstore.Object
-	Lists      map[string][]*objstore.Object
-	ObjectSets map[string]objstore.ObjectSetDef
-	Service    *Service
-	CallHook   func(ctx context.Context, name string, call FunctionWebhookCall) (*webhook.Response, error)
-}
-
-// QueryFunc implements a read-only FunctionType in Go.
-type QueryFunc func(ctx context.Context, in QueryFuncInput) (any, error)
-
-// QueryFunctionRegistry stores registered Go read-only FunctionType implementations by ref.
-type QueryFunctionRegistry struct {
-	mu  sync.RWMutex
-	fns map[string]QueryFunc
-}
-
-// NewQueryFunctionRegistry allocates an empty QueryFunctionRegistry.
-func NewQueryFunctionRegistry() *QueryFunctionRegistry {
-	return &QueryFunctionRegistry{fns: map[string]QueryFunc{}}
-}
-
-// Register binds ref to fn.
-func (r *QueryFunctionRegistry) Register(ref string, fn QueryFunc) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.fns[ref] = fn
-}
-
-// Lookup resolves ref.
-func (r *QueryFunctionRegistry) Lookup(ref string) (QueryFunc, bool) {
-	if r == nil {
-		return nil, false
-	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	fn, ok := r.fns[ref]
-	return fn, ok
 }
 
 type trustedCallerCtxKey struct{}
@@ -164,7 +109,6 @@ func (s *Service) ExecuteFunction(ctx context.Context, c Caller, fnName string, 
 	paramsOut := map[string]any{}
 	objectsOut := map[string]*objstore.Object{}
 	listsOut := map[string][]*objstore.Object{}
-	setsOut := map[string]objstore.ObjectSetDef{}
 	wireSets := map[string]any{}
 
 	for _, pname := range ft.ParamOrder {
@@ -223,7 +167,6 @@ func (s *Service) ExecuteFunction(ctx context.Context, c Caller, fnName string, 
 			if serr != nil {
 				return nil, serr
 			}
-			setsOut[pname] = expanded
 			rawExpanded, _ := toGenericMap(expanded)
 			wireSets[pname] = rawExpanded
 			rawOrig, _ := toGenericMap(def)
@@ -286,66 +229,32 @@ func (s *Service) ExecuteFunction(ctx context.Context, c Caller, fnName string, 
 		if rt == nil && s.Runtimes != nil {
 			rt = s.Runtimes[ft.Function.Runtime]
 		}
-		switch {
-		case ft.Function.Runtime == "go":
-			fn, ok := s.Functions.Lookup(ft.Function.Ref)
-			if !ok {
-				return nil, apperr.New(http.StatusNotImplemented, "FUNCTION_NOT_REGISTERED",
-					"function %q is not registered", ft.Function.Ref)
-			}
-			allowSet := map[string]bool{}
-			for _, w := range allowedHooks {
-				allowSet[w] = true
-			}
-			in := QueryFuncInput{
-				Caller:     c,
-				ScenarioID: scenarioID,
-				Params:     paramsOut,
-				Objects:    objectsOut,
-				Lists:      listsOut,
-				ObjectSets: setsOut,
-				Service:    s,
-				CallHook: func(hctx context.Context, name string, call FunctionWebhookCall) (*webhook.Response, error) {
-					return s.execDeclaredWebhook(hctx, ont, allowSet, name, call)
-				},
-			}
-			rawOut, err = fn(ctx, in)
-			if err != nil {
-				var ae *apperr.Error
-				if errors.As(err, &ae) {
-					return nil, ae
-				}
-				return nil, apperr.New(http.StatusInternalServerError, "FUNCTION_FAILED", "function %s failed", ft.Function.Ref).Wrap(err)
-			}
-
-		case rt != nil:
-			rawOut, err = rt.CallQuery(ctx, ont, ft.Function.Ref, action.QueryInvokeInput{
-				Ontology:   ont.APIName,
-				ScenarioID: scenarioID,
-				Actor: action.QueryActor{
-					ID:         c.ID,
-					OrgID:      c.OrgID,
-					Kind:       c.Kind,
-					OnBehalfOf: c.OnBehalfOf,
-					Groups:     c.Groups,
-					Roles:      c.Roles,
-					Clearance:  c.Clearance,
-					Markings:   c.Markings,
-				},
-				Params:          paramsOut,
-				Objects:         objectsOut,
-				Lists:           listsOut,
-				ObjectSets:      wireSets,
-				Reader:          &queryCallbackReader{svc: s, caller: c, version: req.OntologyVersion},
-				AllowedWebhooks: allowedHooks,
-			})
-			if err != nil {
-				return nil, err
-			}
-
-		default:
+		if rt == nil {
 			return nil, apperr.New(http.StatusNotImplemented, "FUNCTION_RUNTIME_UNAVAILABLE",
 				"function runtime %q is not configured for ontology %q", ft.Function.Runtime, ont.APIName)
+		}
+		rawOut, err = rt.CallQuery(ctx, ont, ft.Function.Ref, action.QueryInvokeInput{
+			Ontology:   ont.APIName,
+			ScenarioID: scenarioID,
+			Actor: action.QueryActor{
+				ID:         c.ID,
+				OrgID:      c.OrgID,
+				Kind:       c.Kind,
+				OnBehalfOf: c.OnBehalfOf,
+				Groups:     c.Groups,
+				Roles:      c.Roles,
+				Clearance:  c.Clearance,
+				Markings:   c.Markings,
+			},
+			Params:          paramsOut,
+			Objects:         objectsOut,
+			Lists:           listsOut,
+			ObjectSets:      wireSets,
+			Reader:          &queryCallbackReader{svc: s, caller: c, version: req.OntologyVersion},
+			AllowedWebhooks: allowedHooks,
+		})
+		if err != nil {
+			return nil, err
 		}
 	}
 
@@ -415,52 +324,6 @@ func evalDeclarativeFunctionCEL(ft *spec.FunctionType, params map[string]any, ob
 		return nil, err
 	}
 	return val.Value(), nil
-}
-
-func (s *Service) execDeclaredWebhook(ctx context.Context, ont *spec.CompiledOntology, allow map[string]bool, name string, call FunctionWebhookCall) (*webhook.Response, error) {
-	if !allow[name] {
-		return nil, apperr.New(http.StatusForbidden, "WEBHOOK_NOT_DECLARED",
-			"webhook %q is not declared in this function's webhooks allowlist", name)
-	}
-	wh := ont.Webhooks[name]
-	if wh == nil {
-		return nil, apperr.New(http.StatusNotFound, "WEBHOOK_NOT_FOUND", "webhook %q not found", name)
-	}
-	if s.Webhooks == nil {
-		return nil, apperr.New(http.StatusNotImplemented, "WEBHOOK_UNAVAILABLE", "webhook executor is not configured")
-	}
-	u, err := url.Parse(wh.URL)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return nil, apperr.BadRequest("INVALID_WEBHOOK_URL", "invalid webhook URL")
-	}
-	if sfx := strings.TrimSpace(call.PathSuffix); sfx != "" {
-		if strings.Contains(sfx, "..") || strings.HasPrefix(sfx, "//") || strings.Contains(sfx, "://") {
-			return nil, apperr.BadRequest("INVALID_WEBHOOK_PATH", "invalid pathSuffix %q", sfx)
-		}
-		u.Path = strings.TrimRight(u.Path, "/") + "/" + strings.TrimLeft(sfx, "/")
-	}
-	if len(call.Query) > 0 {
-		q := u.Query()
-		for k, v := range call.Query {
-			q.Set(k, v)
-		}
-		u.RawQuery = q.Encode()
-	}
-	body := call.Body
-	if body == nil {
-		body = wh.Body
-	}
-	headers := map[string]string{}
-	for k, v := range call.Headers {
-		if strings.EqualFold(k, "authorization") || strings.EqualFold(k, "host") {
-			continue
-		}
-		headers[k] = v
-	}
-	return s.Webhooks.Do(ctx, webhook.Request{
-		Name: wh.Name, Method: wh.Method, URL: u.String(), Headers: headers,
-		Body: body, TimeoutMs: wh.TimeoutMs, Retry: wh.Retry, Auth: wh.Auth,
-	}, "")
 }
 
 type queryCallbackReader struct {

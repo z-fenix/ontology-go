@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/acme/ontology/internal/authz"
-	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/pkg/functionsdk"
 )
 
 type staticLister []string
@@ -21,16 +21,18 @@ func TestFunctionReadsUseVisibleSet(t *testing.T) {
 	// Check allows everything; only the visible set can hide WO-1 and WO-DONE from the function.
 	e.Visible = &authz.VisibleSets{Lister: staticLister{"WO-2"}}
 	var seen []string
-	e.Functions.Register("groundAircraft", func(ctx context.Context, in FuncInput) ([]objstore.Edit, error) {
-		found, err := in.Reader.Find(ctx, "WorkOrder", objstore.Filter{Eq: map[string]any{"tailNumber": "B-1234"}}, 100)
+	ga := e.Ontologies.(fakeOnt).o.ActionTypes["groundAircraft"]
+	mountActionSDK(t, e, ga.Function.Runtime, ga.Function.Ref, func(ctx context.Context, req *functionsdk.Request) ([]functionsdk.Edit, error) {
+		found, err := req.Reader.Find(ctx, "WorkOrder", map[string]any{"tailNumber": "B-1234"}, 100)
 		if err != nil {
 			return nil, err
 		}
 		for _, o := range found {
-			seen = append(seen, o.Ref.PK)
+			seen = append(seen, o.PK)
 		}
-		ac := in.Objects["aircraft"]
-		return []objstore.Edit{{Op: objstore.OpModify, Ref: ac.Ref, ExpectedVersion: ac.Version,
+		ac := req.Objects["aircraft"]
+		acVer := ac.Version
+		return []functionsdk.Edit{{Op: functionsdk.OpModify, Type: ac.Type, PK: ac.PK, ExpectedVersion: &acVer,
 			Changes: map[string]any{"status": "GROUNDED"}}}, nil
 	})
 	if _, err := e.Apply(context.Background(), ApplyRequest{ActionType: "groundAircraft", Actor: user, Mode: ModeApply,

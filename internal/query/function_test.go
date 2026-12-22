@@ -16,6 +16,7 @@ import (
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/webhook"
 	"github.com/acme/ontology/internal/webhook/webhooktest"
+	"github.com/acme/ontology/pkg/functionsdk"
 )
 
 func TestExecuteFunctionTypeWebhookAllowlistAndScenarioOSDKProxy(t *testing.T) {
@@ -78,7 +79,7 @@ functionTypes:
     output:
       type: string
     function:
-      runtime: in_process
+      runtime: go_fn
       ref: goSummary
 `)},
 	}, "mem")
@@ -195,20 +196,20 @@ functionTypes:
 	}))
 	defer tsRuntimeSrv.Close()
 
-	// No ontology can name this runtime; the registry is for functions built into a service.
-	ont.FunctionTypes["goSummary"].Function.Runtime = "go"
-	goFns := NewQueryFunctionRegistry()
-	goFns.Register("goSummary", func(_ context.Context, in QueryFuncInput) (any, error) {
-		ac := in.Objects["aircraft"]
-		return ac.Ref.PK + ":" + ac.Props["status"].(string), nil
+	// Standalone Go function runtime using pkg/functionsdk (unified protocol with TypeScript/Python).
+	goSDK := functionsdk.NewServer(functionsdk.Options{})
+	goSDK.RegisterQuery("goSummary", "aircraft status summary", func(_ context.Context, req *functionsdk.Request) (any, error) {
+		ac := req.Objects["aircraft"]
+		return ac.PK + ":" + ac.Props["status"].(string), nil
 	})
+	goRuntimeSrv := httptest.NewServer(goSDK.Handler())
+	defer goRuntimeSrv.Close()
 
 	svc := &Service{
 		Ontologies: fakeOnt{o: ont},
 		Store:      baseStore,
 		Authz:      authz.AllowAll{},
 		Scenarios:  scenarios,
-		Functions:  goFns,
 		Webhooks:   webhookExec,
 	}
 	h := &Handler{Service: svc, Ontology: "mro", Auth: auth.HeaderAuthenticator{}}
@@ -224,6 +225,12 @@ functionTypes:
 		"typescript": {
 			Name:        "typescript",
 			URL:         tsRuntimeSrv.URL,
+			CallbackURL: hostSrv.URL,
+			Callbacks:   callbacks,
+		},
+		"go_fn": {
+			Name:        "go_fn",
+			URL:         goRuntimeSrv.URL,
 			CallbackURL: hostSrv.URL,
 			Callbacks:   callbacks,
 		},
@@ -273,15 +280,23 @@ functionTypes:
 
 func TestWebhooksOfFunctionsUseTheCredentialsOfTheOrganization(t *testing.T) {
 	var sent []string
-	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { sent = append(sent, r.Header.Get("Authorization")) }))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent = append(sent, r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
 	defer srv.Close()
-	fns := NewQueryFunctionRegistry()
-	fns.Register("forecast", func(ctx context.Context, in QueryFuncInput) (any, error) {
-		if _, err := in.CallHook(ctx, "weather", FunctionWebhookCall{}); err != nil {
+
+	sdk := functionsdk.NewServer(functionsdk.Options{})
+	sdk.RegisterQuery("forecast", "weather forecast via host proxy", func(ctx context.Context, req *functionsdk.Request) (any, error) {
+		if _, err := req.Reader.CallWebhook(ctx, "weather", nil); err != nil {
 			return nil, err
 		}
 		return "ok", nil
 	})
+	rtSrv := httptest.NewServer(sdk.Handler())
+	defer rtSrv.Close()
+
 	for _, tc := range []struct{ org, ref, want string }{
 		{"default", "env://WEATHER", "Bearer deployment"}, {"acme", "env://WEATHER", ""}, {"acme", "vault://weather", "Bearer acme"},
 	} {
@@ -289,11 +304,25 @@ func TestWebhooksOfFunctionsUseTheCredentialsOfTheOrganization(t *testing.T) {
 		ont := &spec.CompiledOntology{APIName: "mro", Version: 1,
 			Webhooks: map[string]*spec.Webhook{"weather": {Name: "weather", URL: srv.URL, Auth: spec.WebhookAuth{Type: "bearer", SecretRef: tc.ref}}},
 			FunctionTypes: map[string]*spec.FunctionType{"forecast": {APIName: "forecast", Webhooks: []string{"weather"},
-				Output: spec.FunctionOutput{Type: spec.FunctionDataType{Kind: spec.FKindValue, Value: spec.TypeRef{Base: spec.TString}}}, Function: spec.ActionFunction{Runtime: "go", Ref: "forecast"}}}}
-		svc := &Service{Ontologies: fakeOnt{o: ont}, Authz: authz.AllowAll{}, Functions: fns,
-			Webhooks: webhook.NewExecutor(webhooktest.Secrets{Deployment: map[string]string{"env://WEATHER": "deployment"},
-				Organizations: map[string]map[string]string{"acme": {"vault://weather": "acme"}}}, []string{"127.0.0.1"})}
+				Output: spec.FunctionOutput{Type: spec.FunctionDataType{Kind: spec.FKindValue, Value: spec.TypeRef{Base: spec.TString}}}, Function: spec.ActionFunction{Runtime: "go_fn", Ref: "forecast"}}}}
+		whExec := webhook.NewExecutor(webhooktest.Secrets{Deployment: map[string]string{"env://WEATHER": "deployment"},
+			Organizations: map[string]map[string]string{"acme": {"vault://weather": "acme"}}}, []string{"127.0.0.1"})
+		cbs := action.NewFunctionCallbacks()
+		cbs.Webhooks = whExec
+		cbMux := http.NewServeMux()
+		cbMux.Handle("/internal/function-reads/", http.StripPrefix("/internal/function-reads", cbs.Handler()))
+		cbSrv := httptest.NewServer(cbMux)
+
+		svc := &Service{
+			Ontologies: fakeOnt{o: ont},
+			Authz:      authz.AllowAll{},
+			Webhooks:   whExec,
+			Runtimes: map[string]*action.RemoteRuntime{
+				"go_fn": {Name: "go_fn", URL: rtSrv.URL, CallbackURL: cbSrv.URL, Callbacks: cbs},
+			},
+		}
 		_, err := svc.ExecuteFunction(context.Background(), Caller{ID: "ann", OrgID: tc.org}, "forecast", ExecuteFunctionRequest{})
+		cbSrv.Close()
 		if len(sent) > 1 || (len(sent) == 1) != (tc.want != "") || len(sent) == 1 && sent[0] != tc.want || (err == nil) != (tc.want != "") {
 			t.Errorf("%s with %s: sent %q, %v; want %q", tc.org, tc.ref, sent, err, tc.want)
 		}

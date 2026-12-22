@@ -11,6 +11,7 @@ import (
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/pkg/functionsdk"
 )
 
 // The function of an approved action reads objects with credentials of the requester: a token obtained for the
@@ -22,13 +23,23 @@ func TestApprovedFunctionsReadWithTheRequestersCredentials(t *testing.T) {
 	start := func(t *testing.T, token func(context.Context, string) (string, error)) (eng *Engine, id string, usedBy *[]string) {
 		eng, _, _, _ = approvalTestFixture(t)
 		at := eng.Ontologies.(fakeOnt).o.ActionTypes["updateBudget"]
-		at.Rules, at.Function = nil, &spec.ActionFunction{Runtime: "go", Ref: "test.budget"}
+		at.Rules, at.Function = nil, &spec.ActionFunction{Runtime: "mro_fn", Ref: "test.budget"}
 		at.Approval.Stages = at.Approval.Stages[:1]
 		usedBy = &[]string{}
-		eng.Functions = NewFunctionRegistry()
-		eng.Functions.Register("test.budget", func(_ context.Context, in FuncInput) ([]objstore.Edit, error) {
-			*usedBy = append(*usedBy, in.Actor.ID+" "+in.Actor.RawAuthHeader)
-			return []objstore.Edit{{Op: objstore.OpModify, Ref: wo, Changes: map[string]any{"estimatedCost": in.Params["cost"]}}}, nil
+		mountActionSDK(t, eng, "mro_fn", "test.budget", func(ctx context.Context, req *functionsdk.Request) ([]functionsdk.Edit, error) {
+			if req.OSDK != nil {
+				_, _ = req.OSDK.Get(ctx, "WorkOrder", "WO-1")
+			}
+			return []functionsdk.Edit{{Op: functionsdk.OpModify, Type: wo.Type, PK: wo.PK, Changes: map[string]any{"estimatedCost": req.Params["cost"]}}}, nil
+		}, func(cbs *FunctionCallbacks) {
+			cbs.OSDKHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"type":"WorkOrder","pk":"WO-1","version":1,"properties":{}}`))
+			})
+			cbs.OSDKPrepare = func(ctx context.Context, actor QueryActor, _ string) context.Context {
+				*usedBy = append(*usedBy, actor.ID+" "+actor.RawAuthHeader)
+				return ctx
+			}
 		})
 		eng.RequesterToken = token
 		res, err := eng.Apply(t.Context(), ApplyRequest{ActionType: "updateBudget", Actor: bob, Parameters: map[string]any{"wo": "WO-1", "cost": "85000.00"}})

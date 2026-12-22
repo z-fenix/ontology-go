@@ -37,7 +37,6 @@ type Engine struct {
 	Objects    ObjectLoader
 	Authz      authz.Authorizer
 	Committer  Committer
-	Functions  *FunctionRegistry
 	// Dispatcher runs write-back and side-effect workflows. nil disables both: write-back actions
 	// are rejected with 501 and side effects stay PENDING.
 	Dispatcher Dispatcher
@@ -572,19 +571,11 @@ func (e *Engine) buildEdits(ctx context.Context, ont *spec.CompiledOntology, at 
 	if rt == nil && e.Runtimes != nil {
 		rt = e.Runtimes[at.Function.Runtime]
 	}
-	switch {
-	case at.Function.Runtime == "go" && e.Functions != nil:
-		f, ok := e.Functions.Lookup(at.Function.Ref)
-		if !ok {
-			return nil, apperr.New(http.StatusNotImplemented, "FUNCTION_NOT_REGISTERED", "function %q is not registered", at.Function.Ref)
-		}
-		fn = f
-	case rt != nil:
-		fn = rt.Func(ont, at.Function.Ref, at.Function.Webhooks...)
-	default:
+	if rt == nil {
 		return nil, apperr.New(http.StatusNotImplemented, "FUNCTION_RUNTIME_UNAVAILABLE",
 			"function runtime %q is not configured for ontology %q", at.Function.Runtime, ont.APIName)
 	}
+	fn = rt.Func(ont, at.Function.Ref, at.Function.Webhooks...)
 	in := FuncInput{
 		Params: rp.values, Objects: map[string]*objstore.Object{}, Lists: map[string][]*objstore.Object{},
 		Reader: &scopedReader{ont: ont, loader: e.loader(ctx), e: e, actor: actor}, Actor: actor,

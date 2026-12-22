@@ -112,7 +112,6 @@ func run() error {
 
 	store := objstore.New(pool)
 	committer := action.NewPGCommitter(pool, store)
-	registry := action.NewFunctionRegistry()
 	az := mustAuthorizer()
 	clearances, err := authz.ParseClearances(os.Getenv("ONTO_CLEARANCE_GROUPS"))
 	if err != nil {
@@ -243,7 +242,6 @@ func run() error {
 			Authz:           az,
 			Clearances:      clearances,
 			Committer:       committer,
-			Functions:       registry,
 			RuntimeResolver: rtReg.Resolve,
 			Dispatcher:      dispatcher,
 			Approvals:       &action.PGApprovalStore{DB: pool},

@@ -72,7 +72,7 @@ func interfaceEngine(t *testing.T) (*Engine, *fakeCommitter) {
 		{Type: "Gadget", PK: "G-1"}: obj("Gadget", "G-1", map[string]any{"gadgetId": "G-1", "tag": "old"}),
 	}}
 	c := &fakeCommitter{}
-	return &Engine{Ontologies: fakeOnt{ont}, Objects: objs, Authz: fakeAuthz{}, Committer: c, Functions: NewFunctionRegistry()}, c
+	return &Engine{Ontologies: fakeOnt{ont}, Objects: objs, Authz: fakeAuthz{}, Committer: c}, c
 }
 
 func setTag(target map[string]any, tag string) ApplyRequest {

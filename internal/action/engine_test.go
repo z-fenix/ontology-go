@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/pkg/functionsdk"
 
 	_ "github.com/acme/ontology/internal/expr" // CEL validators for spec.Compile
 )
@@ -158,15 +160,37 @@ func obj(typ, pk string, props map[string]any) *objstore.Object {
 	return &objstore.Object{Ref: objstore.ObjectRef{Type: typ, PK: pk}, Version: 1, Props: props}
 }
 
+func mountActionSDK(t *testing.T, e *Engine, runtimeName, ref string, fn functionsdk.ActionFunc, extra ...func(*FunctionCallbacks)) {
+	t.Helper()
+	cbs := NewFunctionCallbacks()
+	for _, opt := range extra {
+		if opt != nil {
+			opt(cbs)
+		}
+	}
+	cbMux := http.NewServeMux()
+	cbMux.Handle("/internal/function-reads/", http.StripPrefix("/internal/function-reads", cbs.Handler()))
+	cbSrv := httptest.NewServer(cbMux)
+	t.Cleanup(cbSrv.Close)
+
+	sdkSrv := functionsdk.NewServer(functionsdk.Options{})
+	sdkSrv.RegisterAction(ref, "", fn)
+	fnSrv := httptest.NewServer(sdkSrv.Handler())
+	t.Cleanup(fnSrv.Close)
+
+	if e.Runtimes == nil {
+		e.Runtimes = map[string]*RemoteRuntime{}
+	}
+	e.Runtimes[runtimeName] = &RemoteRuntime{
+		Name:        runtimeName,
+		URL:         fnSrv.URL,
+		CallbackURL: cbSrv.URL,
+		Callbacks:   cbs,
+	}
+}
+
 func fixture(t *testing.T) (*Engine, *fakeCommitter, *fakeObjects) {
 	ont := loadOntology(t)
-	if ga := ont.ActionTypes["groundAircraft"]; ga != nil && ga.Function != nil {
-		cp := *ga
-		fn := *ga.Function
-		fn.Runtime = "go"
-		cp.Function = &fn
-		ont.ActionTypes["groundAircraft"] = &cp
-	}
 	objs := &fakeObjects{objs: map[objstore.ObjectRef]*objstore.Object{}}
 	for _, o := range []*objstore.Object{
 		obj("WorkOrder", "WO-1", map[string]any{"workOrderId": "WO-1", "summary": "s", "status": "OPEN", "tailNumber": "B-1234", "priority": int64(3)}),
@@ -177,8 +201,7 @@ func fixture(t *testing.T) (*Engine, *fakeCommitter, *fakeObjects) {
 		objs.objs[o.Ref] = o
 	}
 	c := &fakeCommitter{}
-	reg := NewFunctionRegistry()
-	return &Engine{Ontologies: fakeOnt{ont}, Objects: objs, Authz: fakeAuthz{}, Committer: c, Functions: reg}, c, objs
+	return &Engine{Ontologies: fakeOnt{ont}, Objects: objs, Authz: fakeAuthz{}, Committer: c}, c, objs
 }
 
 func code(t *testing.T, err error) string {
@@ -435,15 +458,18 @@ func TestStaleRetriedThenReported(t *testing.T) {
 
 func TestFunctionBackedAction(t *testing.T) { // E14 (engine side)
 	e, c, objs := fixture(t)
-	e.Functions.Register("groundAircraft", func(ctx context.Context, in FuncInput) ([]objstore.Edit, error) {
-		ac := in.Objects["aircraft"]
-		open, err := in.Reader.Find(ctx, "WorkOrder", objstore.Filter{Eq: map[string]any{"tailNumber": ac.Ref.PK, "status": "OPEN"}}, 100)
+	ga := e.Ontologies.(fakeOnt).o.ActionTypes["groundAircraft"]
+	mountActionSDK(t, e, ga.Function.Runtime, ga.Function.Ref, func(ctx context.Context, req *functionsdk.Request) ([]functionsdk.Edit, error) {
+		ac := req.Objects["aircraft"]
+		open, err := req.Reader.Find(ctx, "WorkOrder", map[string]any{"tailNumber": ac.PK, "status": "OPEN"}, 100)
 		if err != nil {
 			return nil, err
 		}
-		edits := []objstore.Edit{{Op: objstore.OpModify, Ref: ac.Ref, ExpectedVersion: ac.Version, Changes: map[string]any{"status": "GROUNDED"}}}
+		acVer := ac.Version
+		edits := []functionsdk.Edit{{Op: functionsdk.OpModify, Type: ac.Type, PK: ac.PK, ExpectedVersion: &acVer, Changes: map[string]any{"status": "GROUNDED"}}}
 		for _, wo := range open {
-			edits = append(edits, objstore.Edit{Op: objstore.OpModify, Ref: wo.Ref, ExpectedVersion: wo.Version, Changes: map[string]any{"priority": int64(1)}})
+			woVer := wo.Version
+			edits = append(edits, functionsdk.Edit{Op: functionsdk.OpModify, Type: wo.Type, PK: wo.PK, ExpectedVersion: &woVer, Changes: map[string]any{"priority": int64(1)}})
 		}
 		return edits, nil
 	})
@@ -460,8 +486,10 @@ func TestFunctionBackedAction(t *testing.T) { // E14 (engine side)
 
 func TestEditValidation(t *testing.T) {
 	e, _, _ := fixture(t)
-	e.Functions.Register("groundAircraft", func(_ context.Context, in FuncInput) ([]objstore.Edit, error) {
-		return []objstore.Edit{{Op: objstore.OpModify, Ref: in.Objects["aircraft"].Ref, Changes: map[string]any{"status": "FLYING"}}}, nil
+	ga := e.Ontologies.(fakeOnt).o.ActionTypes["groundAircraft"]
+	mountActionSDK(t, e, ga.Function.Runtime, ga.Function.Ref, func(_ context.Context, req *functionsdk.Request) ([]functionsdk.Edit, error) {
+		ac := req.Objects["aircraft"]
+		return []functionsdk.Edit{{Op: functionsdk.OpModify, Type: ac.Type, PK: ac.PK, Changes: map[string]any{"status": "FLYING"}}}, nil
 	})
 	_, err := e.Apply(context.Background(), ApplyRequest{ActionType: "groundAircraft", Actor: user, Mode: ModeApply,
 		Parameters: map[string]any{"aircraft": "B-1234", "reason": "x"}})

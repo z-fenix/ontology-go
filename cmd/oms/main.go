@@ -16,6 +16,7 @@ import (
 	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/connector"
+	"github.com/acme/ontology/internal/fnhost"
 	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/pipeline"
@@ -83,6 +84,40 @@ func main() {
 	h.SetReadAuditStore(audit.NewPGReadAuditStore(pool))
 	runnerToken := strings.TrimSpace(os.Getenv("ONTO_PIPELINE_RUNNER_TOKEN"))
 	h.SetPipelineRunnerToken(runnerToken)
+	serviceToken := strings.TrimSpace(os.Getenv("ONTO_FUNCTION_ROUTING_TOKEN"))
+	if serviceToken == "" {
+		serviceToken = strings.TrimSpace(os.Getenv("ONTO_IAM_SERVICE_TOKEN"))
+	}
+	h.SetServiceToken(serviceToken)
+
+	// Lightweight container function hosting (Docker/Rootless Podman + External dual-driver).
+	fnCipher, err := fnhost.TokenCipherFromEnv()
+	if err != nil {
+		slog.Error("function hosting token cipher configuration", "err", err)
+		os.Exit(1)
+	}
+	dockerCfg := fnhost.DockerConfigFromEnv()
+	var dockerDrv fnhost.HostDriver
+	if dockerCfg.Host != "" || strings.EqualFold(strings.TrimSpace(os.Getenv("ONTO_FNHOST_DOCKER_ENABLED")), "true") {
+		dd, derr := fnhost.NewDockerDriver(dockerCfg)
+		if derr != nil {
+			slog.Warn("docker function host driver unavailable; continuing with EXTERNAL driver", "err", derr)
+		} else {
+			dockerDrv = dd
+			defer dd.Close()
+			slog.Info("docker function host driver enabled", "host", dockerCfg.Host, "network", dockerCfg.Network, "internal", dockerCfg.InternalNetwork)
+		}
+	}
+	fnHostSvc := fnhost.NewService(fnhost.ServiceOptions{
+		Store:           fnhost.NewStore(pool),
+		DockerDriver:    dockerDrv,
+		ExternalDriver:  fnhost.NewExternalDriver(),
+		Cipher:          fnCipher,
+		CompiledLoader:  svc.GetBranchCompiled,
+		SecretResolver:  secretProvider.Secret,
+		AllowedPrefixes: dockerCfg.AllowedImagePrefixes,
+	})
+	h.SetFunctionHost(fnHostSvc)
 
 	pipeExec := pipeline.NewExecutor(pool, pipeline.NewPGStore(pool))
 	pipeExec.RequireRunner = true

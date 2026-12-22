@@ -419,8 +419,9 @@ DELETE FROM oms.function_runtime WHERE org_id = $1 AND ontology = $2 AND branch 
 		if _, err := tx.Exec(ctx, `
 INSERT INTO oms.function_runtime (
   org_id, ontology, branch, runtime_name, base_url, auth_token_ref, timeout_ms, max_concurrency,
-  status, discovered_functions, health_status, last_checked_at, deleted_in_branch, base_hash, updated_by, updated_at
-) VALUES ($1,$2,'main',$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,false,'',$12,now())
+  status, discovered_functions, health_status, last_checked_at, deleted_in_branch, base_hash,
+  target_release_version, updated_by, updated_at
+) VALUES ($1,$2,'main',$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,false,'',$12,$13,now())
 ON CONFLICT (org_id, ontology, branch, runtime_name) DO UPDATE SET
   base_url = EXCLUDED.base_url,
   auth_token_ref = EXCLUDED.auth_token_ref,
@@ -431,10 +432,11 @@ ON CONFLICT (org_id, ontology, branch, runtime_name) DO UPDATE SET
   health_status = EXCLUDED.health_status,
   last_checked_at = EXCLUDED.last_checked_at,
   deleted_in_branch = false,
+  target_release_version = EXCLUDED.target_release_version,
   updated_by = EXCLUDED.updated_by,
   updated_at = now()`,
 			orgID, ontology, br.RuntimeName, br.BaseURL, br.AuthTokenRef, br.TimeoutMs, br.MaxConcurrency,
-			br.Status, string(fnsRaw), br.HealthStatus, br.LastCheckedAt, actor); err != nil {
+			br.Status, string(fnsRaw), br.HealthStatus, br.LastCheckedAt, br.TargetReleaseVersion, actor); err != nil {
 			return nil, fmt.Errorf("merge runtime %q: %w", br.RuntimeName, err)
 		}
 		notifiedRuntimes = append(notifiedRuntimes, br.RuntimeName)
@@ -624,7 +626,8 @@ func (s *Service) loadRawBranchRuntimesTx(ctx context.Context, tx pgx.Tx, orgID,
 func (s *Service) loadRawBranchRuntimesQ(ctx context.Context, q queryer, orgID, ontology, branch string) ([]FunctionRuntimeRecord, error) {
 	rows, err := q.Query(ctx, `
 SELECT ontology, branch, runtime_name, base_url, auth_token_ref, timeout_ms, max_concurrency,
-       status, discovered_functions, health_status, last_checked_at, deleted_in_branch, base_hash, updated_by, updated_at
+       status, discovered_functions, health_status, last_checked_at, deleted_in_branch, base_hash,
+       target_release_version, updated_by, updated_at
 FROM oms.function_runtime
 WHERE org_id = $1 AND ontology = $2 AND branch = $3
 ORDER BY runtime_name`, orgID, ontology, branch)
@@ -638,7 +641,8 @@ ORDER BY runtime_name`, orgID, ontology, branch)
 		var rawFns []byte
 		if err := rows.Scan(
 			&r.Ontology, &r.Branch, &r.RuntimeName, &r.BaseURL, &r.AuthTokenRef, &r.TimeoutMs, &r.MaxConcurrency,
-			&r.Status, &rawFns, &r.HealthStatus, &r.LastCheckedAt, &r.DeletedInBranch, &r.BaseHash, &r.UpdatedBy, &r.UpdatedAt,
+			&r.Status, &rawFns, &r.HealthStatus, &r.LastCheckedAt, &r.DeletedInBranch, &r.BaseHash,
+			&r.TargetReleaseVersion, &r.UpdatedBy, &r.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

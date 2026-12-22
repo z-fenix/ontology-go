@@ -225,7 +225,7 @@ func TestIntegrationActionsThatNeedApproval(t *testing.T) {
 	at.Function, at.Rules = nil, []spec.Rule{{Kind: spec.RuleModify, Object: "{{aircraft}}", Set: map[string]string{"status": "GROUNDED"}}}
 	f.ont.ActionTypes["groundAircraft"] = &at
 	f.ont.Automations["groundedFollowUp"].Trigger.Event.Condition = `object.status == "ACTIVE"`
-	engine := &action.Engine{Ontologies: staticOntology{f.ont}, Objects: f.store, Authz: authz.AllowAll{}, Functions: action.NewFunctionRegistry(),
+	engine := &action.Engine{Ontologies: staticOntology{f.ont}, Objects: f.store, Authz: authz.AllowAll{},
 		Committer: action.NewPGCommitter(f.pool, f.store), Approvals: &action.PGApprovalStore{DB: f.pool}}
 	crash := true
 	p := f.poller(applierFunc(func(req action.ApplyRequest) (*action.ApplyResult, error) {

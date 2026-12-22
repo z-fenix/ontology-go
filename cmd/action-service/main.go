@@ -156,7 +156,6 @@ func main() {
 			slog.Error("ONTO_CLEARANCE_GROUPS", "err", err)
 			os.Exit(1)
 		}
-		registry := action.NewFunctionRegistry()
 		webhookExec := webhook.NewExecutor(mustSecrets(pool), nil)
 		webhookExec.Egress = secrets.EgressStoreFromEnv(pool)
 		callbacks := action.NewFunctionCallbacks()
@@ -191,7 +190,7 @@ func main() {
 		}
 		h := &action.Handler{
 			Engine: &action.Engine{Ontologies: reg, Objects: store, Authz: az, Clearances: clearances, Committer: committer,
-				Functions: registry, Dispatcher: &workflow.Dispatcher{Client: tc},
+				Dispatcher: &workflow.Dispatcher{Client: tc},
 				SyncWait:        envDuration("ONTO_ACTION_SYNC_WAIT", 10*time.Second),
 				RuntimeResolver: rtReg.Resolve,
 				Visible:         visible,
