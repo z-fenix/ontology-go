@@ -2,13 +2,16 @@ import {
   ArrowDown,
   ArrowUp,
   Eye,
+  FilePlus2,
   LayoutGrid,
   Lock,
   Plus,
+  Shield,
   Sliders,
   Trash2,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { SessionConfig } from "../api";
 import {
   Badge,
@@ -20,11 +23,14 @@ import {
   FieldLabel,
   Input,
   Select,
+  Switch,
 } from "../design-system";
 import { getCurrentLocale } from "../i18n";
 import type {
   CompiledOntology,
+  WorkshopAccessPolicy,
   WorkshopAppSpec,
+  WorkshopPageSpec,
   WorkshopVariableSpec,
   WorkshopWidgetSpec,
 } from "../types";
@@ -42,9 +48,12 @@ interface VisualWorkshopBuilderProps {
 const WIDGET_KINDS: Array<{ value: WorkshopWidgetSpec["kind"]; zh: string; en: string }> = [
   { value: "filter_bar", zh: "条件筛选栏 (filter_bar)", en: "Filter Bar (filter_bar)" },
   { value: "metric_card", zh: "KPI 指标卡 (metric_card)", en: "Metric Card (metric_card)" },
+  { value: "chart", zh: "通用聚合图表 (chart)", en: "Aggregate Chart (chart)" },
   { value: "object_table", zh: "对象明细表 (object_table)", en: "Object Table (object_table)" },
+  { value: "button_group", zh: "事件按钮组 (button_group)", en: "Button Group (button_group)" },
+  { value: "semantic_search", zh: "语义混合检索 (semantic_search)", en: "Semantic Search (semantic_search)" },
   { value: "kanban_board", zh: "拖拽状态看板 (kanban_board)", en: "Kanban Board (kanban_board)" },
-  { value: "gantt_timeline", zh: "甘特排程图 (gantt_timeline)", en: "Gantt Timeline (gantt_timeline)" },
+  { value: "gantt_timeline", zh: "可编辑甘特图 (gantt_timeline)", en: "Editable Gantt (gantt_timeline)" },
   { value: "editable_grid", zh: "批量可编辑表 (editable_grid)", en: "Editable Grid (editable_grid)" },
   { value: "document_preview", zh: "媒体文档预览 (document_preview)", en: "Document Preview (document_preview)" },
   { value: "object_view", zh: "360° 对象视图 (object_view)", en: "Object 360° View (object_view)" },
@@ -54,6 +63,22 @@ const WIDGET_KINDS: Array<{ value: WorkshopWidgetSpec["kind"]; zh: string; en: s
   { value: "map", zh: "空间态势地图 (map)", en: "Geo Map (map)" },
 ];
 
+function parseCsvList(raw: string): string[] | undefined {
+  const list = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return list.length > 0 ? list : undefined;
+}
+
+function cleanAccess(pol: WorkshopAccessPolicy): WorkshopAccessPolicy | undefined {
+  const out: WorkshopAccessPolicy = {};
+  if (pol.allowedGroups?.length) out.allowedGroups = pol.allowedGroups;
+  if (pol.allowedRoles?.length) out.allowedRoles = pol.allowedRoles;
+  if (pol.requiredMarkings?.length) out.requiredMarkings = pol.requiredMarkings;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function VisualWorkshopBuilder({
   yamlText,
   readOnly,
@@ -61,10 +86,12 @@ export function VisualWorkshopBuilder({
   session,
   onChangeYaml,
 }: VisualWorkshopBuilderProps) {
+  const { t } = useTranslation();
   const locale = getCurrentLocale();
   const isEn = locale === "en-US";
 
   const parsed = useMemo(() => parseWorkshopAppYaml(yamlText), [yamlText]);
+  const [selectedPageIdx, setSelectedPageIdx] = useState<number>(0);
   const [selectedWidgetIdx, setSelectedWidgetIdx] = useState<number>(0);
   const [showLivePreview, setShowLivePreview] = useState<boolean>(true);
 
@@ -95,7 +122,13 @@ export function VisualWorkshopBuilder({
   }
 
   const { app, asList } = parsed;
-  const widgets = app.widgets ?? [];
+  const isMultiPage = Boolean(app.pages && app.pages.length > 0);
+  const pages: WorkshopPageSpec[] = isMultiPage
+    ? (app.pages as WorkshopPageSpec[])
+    : [{ id: "main", title: app.displayName || app.apiName || "Overview", widgets: app.widgets ?? [] }];
+  const safePageIdx = Math.min(selectedPageIdx, Math.max(0, pages.length - 1));
+  const activePage = pages[safePageIdx] ?? pages[0];
+  const widgets = activePage?.widgets ?? [];
   const variables = app.variables ?? [];
   const safeIdx = Math.min(selectedWidgetIdx, Math.max(0, widgets.length - 1));
   const activeWidget = widgets[safeIdx] ?? null;
@@ -103,6 +136,41 @@ export function VisualWorkshopBuilder({
   const commitApp = (nextApp: WorkshopAppSpec) => {
     if (readOnly) return;
     onChangeYaml(serializeWorkshopAppYaml(nextApp, asList));
+  };
+
+  const commitActivePageWidgets = (nextWidgets: WorkshopWidgetSpec[]) => {
+    if (isMultiPage) {
+      const nextPages = pages.map((pg, idx) => (idx === safePageIdx ? { ...pg, widgets: nextWidgets } : pg));
+      commitApp({ ...app, pages: nextPages, widgets: undefined });
+    } else {
+      commitApp({ ...app, widgets: nextWidgets });
+    }
+  };
+
+  const addPage = () => {
+    const idx = pages.length + 1;
+    const newPage: WorkshopPageSpec = {
+      id: `page_${idx}`,
+      title: isEn ? `Page ${idx}` : `页面 ${idx}`,
+      widgets: [],
+    };
+    const nextPages = [...pages, newPage];
+    commitApp({ ...app, navigation: app.navigation || "tabs", pages: nextPages, widgets: undefined });
+    setSelectedPageIdx(nextPages.length - 1);
+    setSelectedWidgetIdx(0);
+  };
+
+  const updatePage = (idx: number, patch: Partial<WorkshopPageSpec>) => {
+    const nextPages = pages.map((pg, i) => (i === idx ? { ...pg, ...patch } : pg));
+    commitApp({ ...app, pages: nextPages, widgets: undefined });
+  };
+
+  const removePage = (idx: number) => {
+    if (pages.length <= 1) return;
+    const nextPages = pages.filter((_, i) => i !== idx);
+    commitApp({ ...app, pages: nextPages, widgets: undefined });
+    setSelectedPageIdx(Math.max(0, Math.min(safePageIdx, nextPages.length - 1)));
+    setSelectedWidgetIdx(0);
   };
 
   const updateMeta = (patch: Partial<WorkshopAppSpec>) => {
@@ -145,37 +213,66 @@ export function VisualWorkshopBuilder({
       kind,
       title: WIDGET_KINDS.find((k) => k.value === kind)?.[isEn ? "en" : "zh"]?.split(" (")[0] || kind,
       colSpan:
-        kind === "filter_bar" || kind === "scenario_bar" || kind === "kanban_board" || kind === "gantt_timeline"
+        kind === "filter_bar" ||
+        kind === "scenario_bar" ||
+        kind === "kanban_board" ||
+        kind === "gantt_timeline" ||
+        kind === "button_group"
           ? 12
           : 6,
+      objectType: kind === "semantic_search" ? firstOT : undefined,
       inputVariable:
         kind === "object_view" || kind === "timeseries_chart" || kind === "document_preview"
           ? firstSelVar || firstSetVar
-          : firstSetVar,
+          : kind === "button_group"
+            ? undefined
+            : firstSetVar,
       outputVariable:
-        kind === "object_table" || kind === "kanban_board" || kind === "gantt_timeline" || kind === "editable_grid"
+        kind === "object_table" ||
+        kind === "kanban_board" ||
+        kind === "gantt_timeline" ||
+        kind === "editable_grid" ||
+        kind === "semantic_search"
           ? firstSelVar
           : kind === "filter_bar"
             ? firstSetVar
             : undefined,
-      columns: kind === "object_table" || kind === "editable_grid" || kind === "kanban_board" ? cols : undefined,
+      columns:
+        kind === "object_table" || kind === "editable_grid" || kind === "kanban_board" || kind === "semantic_search"
+          ? cols
+          : undefined,
       editableColumns: kind === "editable_grid" ? (groupProp ? [groupProp] : cols.slice(1, 2)) : undefined,
       groupByProperty: kind === "kanban_board" ? groupProp : undefined,
       startProperty: kind === "gantt_timeline" ? timeProps[0] || cols[0] : undefined,
       endProperty: kind === "gantt_timeline" ? timeProps[1] || timeProps[0] || cols[0] : undefined,
       filterFields: kind === "filter_bar" ? cols.slice(0, 3) : undefined,
       metric: kind === "metric_card" ? { op: "count", tone: "blue" } : undefined,
+      chart:
+        kind === "chart"
+          ? { chartType: "bar", groupBy: groupProp || cols[0] || "id", metricOp: "count", tone: "blue" }
+          : undefined,
+      buttons:
+        kind === "button_group"
+          ? [
+              {
+                id: "btn_reset",
+                label: isEn ? "Reset Filters" : "重置筛选",
+                variant: "default",
+                events: [{ kind: "resetFilters", targetVariable: firstSetVar }],
+              },
+            ]
+          : undefined,
       actionType:
         kind === "action_panel" || kind === "kanban_board" || kind === "editable_grid" ? actionTypes[0] : undefined,
     };
     const nextWidgets = [...widgets, w];
-    commitApp({ ...app, widgets: nextWidgets });
+    commitActivePageWidgets(nextWidgets);
     setSelectedWidgetIdx(nextWidgets.length - 1);
   };
 
   const updateWidget = (i: number, patch: Partial<WorkshopWidgetSpec>) => {
     const next = widgets.map((w, idx) => (idx === i ? { ...w, ...patch } : w));
-    commitApp({ ...app, widgets: next });
+    commitActivePageWidgets(next);
   };
 
   const moveWidget = (i: number, delta: -1 | 1) => {
@@ -185,13 +282,13 @@ export function VisualWorkshopBuilder({
     const tmp = next[i];
     next[i] = next[target];
     next[target] = tmp;
-    commitApp({ ...app, widgets: next });
+    commitActivePageWidgets(next);
     setSelectedWidgetIdx(target);
   };
 
   const removeWidget = (i: number) => {
     const next = widgets.filter((_, idx) => idx !== i);
-    commitApp({ ...app, widgets: next });
+    commitActivePageWidgets(next);
     setSelectedWidgetIdx(Math.max(0, Math.min(selectedWidgetIdx, next.length - 1)));
   };
 
@@ -269,6 +366,30 @@ export function VisualWorkshopBuilder({
                 onChange={(e) => updateMeta({ description: e.target.value })}
               />
             </div>
+            <div>
+              <FieldLabel>{t("appBuilder.builderAppNavLabel")}</FieldLabel>
+              <Select
+                value={app.navigation || "tabs"}
+                disabled={readOnly}
+                onChange={(e) => updateMeta({ navigation: e.target.value })}
+              >
+                <option value="tabs">{t("appBuilder.navModeTabs")}</option>
+                <option value="sidebar">{t("appBuilder.navModeSidebar")}</option>
+              </Select>
+            </div>
+            <div>
+              <FieldLabel>{t("appBuilder.builderAppAccessLabel")}</FieldLabel>
+              <Input
+                value={(app.access?.allowedGroups ?? []).join(", ")}
+                disabled={readOnly}
+                placeholder={t("appBuilder.builderCommaGroupsPlaceholder")}
+                onChange={(e) =>
+                  updateMeta({
+                    access: cleanAccess({ ...(app.access ?? {}), allowedGroups: parseCsvList(e.target.value) }),
+                  })
+                }
+              />
+            </div>
           </CardBody>
         </Card>
 
@@ -336,6 +457,98 @@ export function VisualWorkshopBuilder({
         </Card>
       </div>
 
+      {/* Multi-Page Tabs & Page Access Control Bar */}
+      <Card>
+        <CardHeader
+          title={
+            <div className="flex items-center gap-2 text-[12.5px]">
+              <FilePlus2 size={13} />
+              {t("appBuilder.builderPagesTitle")} ({pages.length})
+            </div>
+          }
+          action={
+            !readOnly ? (
+              <Button size="xs" icon={<Plus size={12} />} onClick={addPage} data-testid="builder-add-page-btn">
+                {t("appBuilder.builderAddPageBtn")}
+              </Button>
+            ) : undefined
+          }
+        />
+        <CardBody className="flex flex-col gap-2.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {pages.map((pg, idx) => {
+              const active = idx === safePageIdx;
+              const restricted = Boolean(
+                pg.access?.allowedGroups?.length || pg.access?.allowedRoles?.length || pg.access?.requiredMarkings?.length,
+              );
+              return (
+                <div
+                  key={`${pg.id}-${idx}`}
+                  className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12px] cursor-pointer"
+                  style={
+                    active
+                      ? { background: "var(--accent)", color: "#fff", borderColor: "var(--accent)" }
+                      : { borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }
+                  }
+                  onClick={() => {
+                    setSelectedPageIdx(idx);
+                    setSelectedWidgetIdx(0);
+                  }}
+                >
+                  <span>{pg.title || pg.id}</span>
+                  {restricted && <Shield size={11} />}
+                  {!readOnly && pages.length > 1 && (
+                    <button
+                      type="button"
+                      className="ml-1 opacity-75 hover:opacity-100"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        removePage(idx);
+                      }}
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {isMultiPage && activePage && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 border-t" style={{ borderColor: "var(--border-subtle)" }}>
+              <div>
+                <FieldLabel>{t("appBuilder.builderPageIdLabel")}</FieldLabel>
+                <Input
+                  value={activePage.id}
+                  disabled={readOnly}
+                  onChange={(e) => updatePage(safePageIdx, { id: e.target.value })}
+                />
+              </div>
+              <div>
+                <FieldLabel>{t("appBuilder.builderPageTitleLabel")}</FieldLabel>
+                <Input
+                  value={activePage.title}
+                  disabled={readOnly}
+                  onChange={(e) => updatePage(safePageIdx, { title: e.target.value })}
+                />
+              </div>
+              <div>
+                <FieldLabel>{t("appBuilder.builderPageAccessLabel")}</FieldLabel>
+                <Input
+                  value={(activePage.access?.allowedGroups ?? []).join(", ")}
+                  disabled={readOnly}
+                  placeholder={t("appBuilder.builderCommaGroupsPlaceholder")}
+                  onChange={(e) =>
+                    updatePage(safePageIdx, {
+                      access: cleanAccess({ ...(activePage.access ?? {}), allowedGroups: parseCsvList(e.target.value) }),
+                    })
+                  }
+                />
+              </div>
+            </div>
+          )}
+        </CardBody>
+      </Card>
+
       {/* 12-Col Layout Grid & Selected Widget Inspector */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
         {/* Left: 12-column visual widget layout */}
@@ -354,11 +567,13 @@ export function VisualWorkshopBuilder({
                     [
                       "filter_bar",
                       "metric_card",
+                      "chart",
                       "object_table",
+                      "button_group",
+                      "semantic_search",
                       "kanban_board",
                       "gantt_timeline",
                       "editable_grid",
-                      "document_preview",
                       "action_panel",
                     ] as const
                   ).map((k) => (
@@ -668,39 +883,237 @@ export function VisualWorkshopBuilder({
                   </div>
                 )}
 
-                {activeWidget.kind === "gantt_timeline" && (
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <FieldLabel>startProperty</FieldLabel>
-                      <Select
-                        className="w-full"
-                        value={activeWidget.startProperty || ""}
-                        disabled={readOnly}
-                        onChange={(e) => updateWidget(safeIdx, { startProperty: e.target.value || undefined })}
-                      >
-                        <option value="">--</option>
-                        {widgetOTProps.map((p) => (
-                          <option key={p} value={p}>
-                            {p}
-                          </option>
-                        ))}
-                      </Select>
+                {activeWidget.kind === "chart" && (
+                  <div className="flex flex-col gap-2 rounded-lg border p-2.5" style={{ borderColor: "var(--border-subtle)" }}>
+                    <div className="text-[11.5px] font-semibold" style={{ color: "var(--text-secondary)" }}>
+                      {t("appBuilder.builderChartConfigTitle")}
                     </div>
-                    <div>
-                      <FieldLabel>endProperty</FieldLabel>
-                      <Select
-                        className="w-full"
-                        value={activeWidget.endProperty || ""}
-                        disabled={readOnly}
-                        onChange={(e) => updateWidget(safeIdx, { endProperty: e.target.value || undefined })}
-                      >
-                        <option value="">--</option>
-                        {widgetOTProps.map((p) => (
-                          <option key={p} value={p}>
-                            {p}
-                          </option>
-                        ))}
-                      </Select>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <FieldLabel>{t("appBuilder.builderChartTypeLabel")}</FieldLabel>
+                        <Select
+                          value={activeWidget.chart?.chartType || "bar"}
+                          disabled={readOnly}
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              chart: {
+                                groupBy: activeWidget.chart?.groupBy || widgetOTProps[0] || "id",
+                                ...(activeWidget.chart ?? {}),
+                                chartType: e.target.value,
+                              },
+                            })
+                          }
+                        >
+                          <option value="bar">{t("appBuilder.chartTypeBar")}</option>
+                          <option value="line">{t("appBuilder.chartTypeLine")}</option>
+                          <option value="area">{t("appBuilder.chartTypeArea")}</option>
+                          <option value="pie">{t("appBuilder.chartTypePie")}</option>
+                          <option value="donut">{t("appBuilder.chartTypeDonut")}</option>
+                        </Select>
+                      </div>
+                      <div>
+                        <FieldLabel>{t("appBuilder.builderChartGroupByLabel")}</FieldLabel>
+                        <Select
+                          value={activeWidget.chart?.groupBy || ""}
+                          disabled={readOnly}
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              chart: {
+                                chartType: activeWidget.chart?.chartType || "bar",
+                                ...(activeWidget.chart ?? {}),
+                                groupBy: e.target.value,
+                              },
+                            })
+                          }
+                        >
+                          <option value="">--</option>
+                          {widgetOTProps.map((p) => (
+                            <option key={p} value={p}>
+                              {p}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <FieldLabel>{t("appBuilder.builderChartMetricOpLabel")}</FieldLabel>
+                        <Select
+                          value={activeWidget.chart?.metricOp || "count"}
+                          disabled={readOnly}
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              chart: {
+                                chartType: activeWidget.chart?.chartType || "bar",
+                                groupBy: activeWidget.chart?.groupBy || widgetOTProps[0] || "id",
+                                ...(activeWidget.chart ?? {}),
+                                metricOp: e.target.value,
+                              },
+                            })
+                          }
+                        >
+                          <option value="count">count</option>
+                          <option value="sum">sum</option>
+                          <option value="avg">avg</option>
+                          <option value="min">min</option>
+                          <option value="max">max</option>
+                        </Select>
+                      </div>
+                      <div>
+                        <FieldLabel>{t("appBuilder.builderChartMetricFieldLabel")}</FieldLabel>
+                        <Select
+                          value={activeWidget.chart?.metricField || ""}
+                          disabled={readOnly || (activeWidget.chart?.metricOp || "count") === "count"}
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              chart: {
+                                chartType: activeWidget.chart?.chartType || "bar",
+                                groupBy: activeWidget.chart?.groupBy || widgetOTProps[0] || "id",
+                                ...(activeWidget.chart ?? {}),
+                                metricField: e.target.value || undefined,
+                              },
+                            })
+                          }
+                        >
+                          <option value="">--</option>
+                          {widgetOTProps.map((p) => (
+                            <option key={p} value={p}>
+                              {p}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                      <div>
+                        <FieldLabel>{t("appBuilder.builderChartLimitLabel")}</FieldLabel>
+                        <Input
+                          type="number"
+                          value={String(activeWidget.chart?.limit ?? 12)}
+                          disabled={readOnly}
+                          onChange={(e) =>
+                            updateWidget(safeIdx, {
+                              chart: {
+                                chartType: activeWidget.chart?.chartType || "bar",
+                                groupBy: activeWidget.chart?.groupBy || widgetOTProps[0] || "id",
+                                ...(activeWidget.chart ?? {}),
+                                limit: Number(e.target.value) || 12,
+                              },
+                            })
+                          }
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {activeWidget.kind === "gantt_timeline" && (
+                  <div className="flex flex-col gap-2">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <FieldLabel>startProperty</FieldLabel>
+                        <Select
+                          className="w-full"
+                          value={activeWidget.startProperty || ""}
+                          disabled={readOnly}
+                          onChange={(e) => updateWidget(safeIdx, { startProperty: e.target.value || undefined })}
+                        >
+                          <option value="">--</option>
+                          {widgetOTProps.map((p) => (
+                            <option key={p} value={p}>
+                              {p}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                      <div>
+                        <FieldLabel>endProperty</FieldLabel>
+                        <Select
+                          className="w-full"
+                          value={activeWidget.endProperty || ""}
+                          disabled={readOnly}
+                          onChange={(e) => updateWidget(safeIdx, { endProperty: e.target.value || undefined })}
+                        >
+                          <option value="">--</option>
+                          {widgetOTProps.map((p) => (
+                            <option key={p} value={p}>
+                              {p}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                    </div>
+                    <div className="rounded-lg border p-2.5 flex flex-col gap-2" style={{ borderColor: "var(--border-subtle)" }}>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11.5px] font-semibold" style={{ color: "var(--text-secondary)" }}>
+                          {t("appBuilder.builderGanttEditTitle")}
+                        </span>
+                        <Switch
+                          checked={Boolean(activeWidget.editable)}
+                          onChange={(next) => {
+                            if (!readOnly) updateWidget(safeIdx, { editable: next || undefined });
+                          }}
+                          label={t("appBuilder.builderGanttEditableLabel")}
+                        />
+                      </div>
+                      {activeWidget.editable && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <FieldLabel>actionType</FieldLabel>
+                            <Select
+                              value={activeWidget.actionType || ""}
+                              disabled={readOnly}
+                              onChange={(e) => updateWidget(safeIdx, { actionType: e.target.value || undefined })}
+                            >
+                              <option value="">--</option>
+                              {actionTypes.map((a) => (
+                                <option key={a} value={a}>
+                                  {a}
+                                </option>
+                              ))}
+                            </Select>
+                          </div>
+                          <div>
+                            <FieldLabel>objectParam</FieldLabel>
+                            <Input
+                              value={activeWidget.objectParam || ""}
+                              disabled={readOnly}
+                              onChange={(e) => updateWidget(safeIdx, { objectParam: e.target.value || undefined })}
+                            />
+                          </div>
+                          <div>
+                            <FieldLabel>{t("appBuilder.builderGanttStartParamLabel")}</FieldLabel>
+                            <Input
+                              value={activeWidget.startParam || ""}
+                              disabled={readOnly}
+                              onChange={(e) => updateWidget(safeIdx, { startParam: e.target.value || undefined })}
+                            />
+                          </div>
+                          <div>
+                            <FieldLabel>{t("appBuilder.builderGanttEndParamLabel")}</FieldLabel>
+                            <Input
+                              value={activeWidget.endParam || ""}
+                              disabled={readOnly}
+                              onChange={(e) => updateWidget(safeIdx, { endParam: e.target.value || undefined })}
+                            />
+                          </div>
+                          <div>
+                            <FieldLabel>{t("appBuilder.builderGanttLaneParamLabel")}</FieldLabel>
+                            <Input
+                              value={activeWidget.laneParam || ""}
+                              disabled={readOnly}
+                              onChange={(e) => updateWidget(safeIdx, { laneParam: e.target.value || undefined })}
+                            />
+                          </div>
+                          <div>
+                            <FieldLabel>{t("appBuilder.builderGanttStepHoursLabel")}</FieldLabel>
+                            <Input
+                              type="number"
+                              value={String(activeWidget.stepHours ?? 6)}
+                              disabled={readOnly}
+                              onChange={(e) => updateWidget(safeIdx, { stepHours: Number(e.target.value) || undefined })}
+                            />
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}

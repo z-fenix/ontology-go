@@ -8,13 +8,16 @@ import {
   Download,
   Filter,
   GitBranch,
+  Globe2,
   Layers,
+  Lock,
   Play,
   Plus,
   Save,
   Share2,
   Sparkles,
   Trash2,
+  Users,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -35,12 +38,18 @@ import {
 import {
   aggregateObjectSet,
   createBranch,
+  createQuiverBoard,
+  deleteQuiverBoard,
   getBranchFiles,
   getTimeSeriesPoints,
   listBranches,
+  listQuiverBoards,
+  listQuiverBoardShares,
   publishBranchFiles,
+  replaceQuiverBoardShares,
   searchObjects,
   searchObjectSet,
+  updateQuiverBoard,
   type SessionConfig,
 } from "../api";
 import { SavedObjectSetsDrawer } from "../components/SavedObjectSetsDrawer";
@@ -60,13 +69,15 @@ import {
   useToast,
 } from "../design-system";
 import { getCurrentLocale } from "../i18n";
-import { resolveLabel } from "../i18n/ontology";
+import { resolveEnumLabel, resolveLabel, translateApiError } from "../i18n/ontology";
 import type {
   AggregateResult,
   BranchRecord,
   CompiledOntology,
   ObjectType,
   ObjectView,
+  QuiverBoard,
+  QuiverBoardShare,
   TimeSeriesPointsResult,
   WorkshopAppSpec,
   WorkshopWidgetSpec,
@@ -121,12 +132,6 @@ interface CardRuntimeState {
   totalSampled?: number;
   aggregate?: AggregateResult;
   tsSeries?: Array<{ pk: string; label: string; result: TimeSeriesPointsResult }>;
-}
-
-interface SavedQuiverBoard {
-  name: string;
-  savedAt: string;
-  cards: QuiverCardConfig[];
 }
 
 interface QuiverAnalysisViewProps {
@@ -260,13 +265,25 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
   );
   const tsProps = useMemo(() => getTimeSeriesProps(ontology), [ontology]);
 
-  const storageKey = `quiver_boards:${ontology.apiName}`;
   const [cards, setCards] = useState<QuiverCardConfig[]>(() => makeDefaultCards(ontology, isEn));
   const [runtime, setRuntime] = useState<Record<string, CardRuntimeState>>({});
   const [tsCandidates, setTsCandidates] = useState<Record<string, ObjectView[]>>({});
-  const [savedBoards, setSavedBoards] = useState<SavedQuiverBoard[]>([]);
+  const [serverBoards, setServerBoards] = useState<QuiverBoard[]>([]);
+  const [boardsLoading, setBoardsLoading] = useState(false);
+  const [activeBoard, setActiveBoard] = useState<QuiverBoard | null>(null);
   const [boardName, setBoardName] = useState("");
+  const [boardDescription, setBoardDescription] = useState("");
+  const [savingBoard, setSavingBoard] = useState(false);
   const [runningAll, setRunningAll] = useState(false);
+
+  // Share & ACL Modal state
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareVis, setShareVis] = useState<"PRIVATE" | "SHARED" | "ORG">("PRIVATE");
+  const [shares, setShares] = useState<QuiverBoardShare[]>([]);
+  const [newPrincipalKind, setNewPrincipalKind] = useState<"USER" | "GROUP">("USER");
+  const [newPrincipalId, setNewPrincipalId] = useState("");
+  const [newRole, setNewRole] = useState<"VIEWER" | "EDITOR" | "OWNER">("VIEWER");
+  const [shareBusy, setShareBusy] = useState(false);
 
   // Export to WorkshopApp modal state
   const [exportOpen, setExportOpen] = useState(false);
@@ -278,22 +295,27 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
   const [newBranchName, setNewBranchName] = useState("");
   const [pushingBranch, setPushingBranch] = useState(false);
 
+  const loadServerBoards = useCallback(async () => {
+    setBoardsLoading(true);
+    try {
+      const list = await listQuiverBoards(session);
+      setServerBoards(list);
+    } catch {
+      setServerBoards([]);
+    } finally {
+      setBoardsLoading(false);
+    }
+  }, [session]);
+
   useEffect(() => {
     setCards(makeDefaultCards(ontology, isEn));
     setRuntime({});
     setTsCandidates({});
-    try {
-      const raw = localStorage.getItem(storageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as SavedQuiverBoard[];
-        if (Array.isArray(parsed)) setSavedBoards(parsed);
-      } else {
-        setSavedBoards([]);
-      }
-    } catch {
-      setSavedBoards([]);
-    }
-  }, [ontology.apiName, storageKey]);
+    setActiveBoard(null);
+    setBoardName("");
+    setBoardDescription("");
+    void loadServerBoards();
+  }, [ontology.apiName, session.actor, session.token]);
 
   // Resolve each card's effective ObjectType and ObjectSet AST recursively.
   const resolved = useMemo(() => {
@@ -485,14 +507,15 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
     }
   }, [cards, executeCard]);
 
-  // Run initial evaluation automatically when ontology changes or cards initialize.
+  // Run initial evaluation automatically when ontology, scenario, or loaded server board changes.
   useEffect(() => {
     if (cards.length === 0) return;
-    const t = window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
       void runAllCards();
     }, 120);
-    return () => window.clearTimeout(t);
-  }, [ontology.apiName, session.scenarioId]);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ontology.apiName, session.scenarioId, activeBoard?.boardId]);
 
   const updateCard = (id: string, patch: Partial<QuiverCardConfig>) => {
     setCards((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
@@ -577,18 +600,131 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
     setCards((prev) => [...prev, next]);
   };
 
-  const handleSaveBoard = () => {
+  const canEditActiveBoard = !activeBoard || activeBoard.myRole === "EDITOR" || activeBoard.myRole === "OWNER";
+  const isOwnerOfActiveBoard = Boolean(activeBoard && activeBoard.myRole === "OWNER");
+
+  const handleSaveAsNewBoard = async () => {
     const name = boardName.trim() || `${ontology.apiName} Analysis ${new Date().toLocaleTimeString()}`;
-    const entry: SavedQuiverBoard = { name, savedAt: new Date().toISOString(), cards };
-    const next = [entry, ...savedBoards.filter((b) => b.name !== name)].slice(0, 12);
-    setSavedBoards(next);
-    setBoardName("");
+    setSavingBoard(true);
     try {
-      localStorage.setItem(storageKey, JSON.stringify(next));
-    } catch {
-      // ignore storage quota errors
+      const created = await createQuiverBoard(session, {
+        name,
+        description: boardDescription.trim() || undefined,
+        visibility: "PRIVATE",
+        cards: cards as unknown as Array<Record<string, unknown>>,
+      });
+      setActiveBoard(created);
+      setBoardName(created.name);
+      setBoardDescription(created.description || "");
+      await loadServerBoards();
+      toast(t("appBuilder.quiverBoardCreatedToast", { name: created.name }), { tone: "success" });
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setSavingBoard(false);
     }
-    toast(isEn ? `Saved Quiver board "${name}"` : `已保存分析画布「${name}」`, { tone: "success" });
+  };
+
+  const handleUpdateActiveBoard = async () => {
+    if (!activeBoard) {
+      await handleSaveAsNewBoard();
+      return;
+    }
+    const name = boardName.trim() || activeBoard.name;
+    setSavingBoard(true);
+    try {
+      const updated = await updateQuiverBoard(session, activeBoard.boardId, {
+        name,
+        description: boardDescription.trim(),
+        cards: cards as unknown as Array<Record<string, unknown>>,
+      });
+      setActiveBoard(updated);
+      setBoardName(updated.name);
+      await loadServerBoards();
+      toast(t("appBuilder.quiverBoardUpdatedToast", { name: updated.name }), { tone: "success" });
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setSavingBoard(false);
+    }
+  };
+
+  const handleSelectServerBoard = (boardId: string) => {
+    if (!boardId) {
+      setActiveBoard(null);
+      setBoardName("");
+      setBoardDescription("");
+      setCards(makeDefaultCards(ontology, isEn));
+      setRuntime({});
+      return;
+    }
+    const found = serverBoards.find((b) => b.boardId === boardId);
+    if (!found) return;
+    setActiveBoard(found);
+    setBoardName(found.name);
+    setBoardDescription(found.description || "");
+    const nextCards = Array.isArray(found.cards) ? (found.cards as unknown as QuiverCardConfig[]) : [];
+    setCards(nextCards);
+    setRuntime({});
+    toast(t("appBuilder.quiverBoardLoadedToast", { name: found.name }), { tone: "info" });
+  };
+
+  const handleDeleteActiveBoard = async () => {
+    if (!activeBoard || !isOwnerOfActiveBoard) return;
+    try {
+      const deletedName = activeBoard.name;
+      await deleteQuiverBoard(session, activeBoard.boardId);
+      setActiveBoard(null);
+      setBoardName("");
+      setBoardDescription("");
+      await loadServerBoards();
+      toast(t("appBuilder.quiverBoardDeletedToast", { name: deletedName }), { tone: "success" });
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    }
+  };
+
+  const openShareModal = async () => {
+    if (!activeBoard || !isOwnerOfActiveBoard) return;
+    setShareVis(activeBoard.visibility);
+    setNewPrincipalId("");
+    setShareOpen(true);
+    setShareBusy(true);
+    try {
+      const list = await listQuiverBoardShares(session, activeBoard.boardId);
+      setShares(list);
+    } catch (e) {
+      setShares(activeBoard.shares ?? []);
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
+  const addShareGrant = () => {
+    const pid = newPrincipalId.trim();
+    if (!pid) return;
+    setShares((prev) => {
+      const filtered = prev.filter((s) => !(s.principalKind === newPrincipalKind && s.principalId === pid));
+      return [...filtered, { principalKind: newPrincipalKind, principalId: pid, role: newRole }];
+    });
+    setNewPrincipalId("");
+  };
+
+  const handleSaveShares = async () => {
+    if (!activeBoard) return;
+    setShareBusy(true);
+    try {
+      const updatedShares = await replaceQuiverBoardShares(session, activeBoard.boardId, shares, shareVis);
+      setActiveBoard((prev) => (prev ? { ...prev, visibility: shareVis, shares: updatedShares } : prev));
+      setShareOpen(false);
+      await loadServerBoards();
+      toast(t("appBuilder.quiverSharesSavedToast"), { tone: "success" });
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setShareBusy(false);
+    }
   };
 
   // Synthesize a schema-valid WorkshopAppSpec from the active Quiver analysis cards.
@@ -641,7 +777,23 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
       },
     ];
 
-    if (aggCard && aggCard.metricOp && aggCard.metricOp !== "count" && aggCard.metricField) {
+    if (aggCard && aggCard.groupBy) {
+      widgets.push({
+        id: "quiverAggChart",
+        kind: "chart",
+        title: aggCard.title || `${aggCard.groupBy} Chart`,
+        colSpan: 6,
+        inputVariable: "analysisSet",
+        chart: {
+          chartType: aggCard.chartType || "bar",
+          groupBy: aggCard.groupBy,
+          metricOp: aggCard.metricOp || "count",
+          ...(aggCard.metricOp && aggCard.metricOp !== "count" && aggCard.metricField
+            ? { metricField: aggCard.metricField }
+            : {}),
+        },
+      });
+    } else if (aggCard && aggCard.metricOp && aggCard.metricOp !== "count" && aggCard.metricField) {
       widgets.push({
         id: "quiverMetricKpi",
         kind: "metric_card",
@@ -783,9 +935,7 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                 {session.scenarioId && <Badge tone="amber">{isEn ? "Sandbox Mode" : "沙箱推演中"}</Badge>}
               </div>
               <p className="text-[12px] mt-0.5 mb-0" style={{ color: "var(--text-muted)" }}>
-                {isEn
-                  ? "Chain ObjectSet filters, link traversals, set algebra (Intersect/Union/Subtract), aggregate charts, and multi-object TimeSeries overlays — then export to a WorkshopApp branch."
-                  : "以卡片流编排对象集过滤、关系遍历、集合交并差运算、实时聚合图表与多对象时序叠加，支持一键导出为标准 WorkshopApp YAML 并导入模型分支工作室。"}
+                {t("appBuilder.quiverSubtitle")}
               </p>
             </div>
           </div>
@@ -832,39 +982,99 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
             </Button>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Select
+              className="h-7 text-[12px] min-w-[170px] max-w-[230px]"
+              value={activeBoard?.boardId || ""}
+              disabled={boardsLoading}
+              onChange={(e) => handleSelectServerBoard(e.target.value)}
+              data-testid="quiver-board-select"
+            >
+              <option value="">
+                {t("appBuilder.quiverUnsavedBoard")} ({serverBoards.length})
+              </option>
+              {serverBoards.map((b) => (
+                <option key={b.boardId} value={b.boardId}>
+                  {b.name} [{resolveEnumLabel(b.visibility, undefined, ontology, locale).label}]
+                </option>
+              ))}
+            </Select>
+            {activeBoard && (
+              <Badge
+                tone={activeBoard.visibility === "ORG" ? "green" : activeBoard.visibility === "SHARED" ? "blue" : "neutral"}
+              >
+                <span className="inline-flex items-center gap-1">
+                  {activeBoard.visibility === "ORG" ? (
+                    <Globe2 size={10} />
+                  ) : activeBoard.visibility === "SHARED" ? (
+                    <Users size={10} />
+                  ) : (
+                    <Lock size={10} />
+                  )}
+                  {resolveEnumLabel(activeBoard.visibility, undefined, ontology, locale).label}
+                </span>
+              </Badge>
+            )}
+            {activeBoard?.myRole && (
+              <Badge tone="neutral">{resolveEnumLabel(activeBoard.myRole, undefined, ontology, locale).label}</Badge>
+            )}
             <Input
               value={boardName}
               onChange={(e) => setBoardName(e.target.value)}
-              placeholder={isEn ? "Template name..." : "分析画布模板名..."}
+              placeholder={t("appBuilder.quiverBoardNamePlaceholder")}
               className="w-40 h-7 text-[12px]"
+              data-testid="quiver-board-name-input"
             />
-            <Button size="xs" icon={<Save size={12} />} onClick={handleSaveBoard}>
-              {isEn ? "Save" : "保存模板"}
-            </Button>
-            {savedBoards.length > 0 && (
-              <Select
-                className="h-7 text-[12px] w-40"
-                value=""
-                onChange={(e) => {
-                  const found = savedBoards.find((b) => b.name === e.target.value);
-                  if (found) {
-                    setCards(found.cards);
-                    toast(isEn ? `Loaded "${found.name}"` : `已加载画布「${found.name}」`, { tone: "info" });
-                  }
-                }}
+            {activeBoard && canEditActiveBoard ? (
+              <Button
+                size="xs"
+                variant="primary"
+                icon={<Save size={12} />}
+                loading={savingBoard}
+                onClick={() => void handleUpdateActiveBoard()}
+                data-testid="quiver-save-board-btn"
               >
-                <option value="">{isEn ? `Saved (${savedBoards.length})` : `加载模板 (${savedBoards.length})`}</option>
-                {savedBoards.map((b) => (
-                  <option key={b.name} value={b.name}>
-                    {b.name}
-                  </option>
-                ))}
-              </Select>
+                {t("appBuilder.quiverUpdateBoardBtn")}
+              </Button>
+            ) : null}
+            <Button
+              size="xs"
+              icon={<Plus size={12} />}
+              loading={savingBoard}
+              onClick={() => void handleSaveAsNewBoard()}
+              data-testid="quiver-save-new-btn"
+            >
+              {t("appBuilder.quiverSaveNewBtn")}
+            </Button>
+            {isOwnerOfActiveBoard && (
+              <>
+                <Button
+                  size="xs"
+                  icon={<Share2 size={12} />}
+                  onClick={() => void openShareModal()}
+                  data-testid="quiver-share-board-btn"
+                >
+                  {t("appBuilder.quiverShareBtn")}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  icon={<Trash2 size={12} />}
+                  onClick={() => void handleDeleteActiveBoard()}
+                  title={t("appBuilder.quiverDeleteBoardBtn")}
+                  data-testid="quiver-delete-board-btn"
+                />
+              </>
             )}
           </div>
         </div>
       </Card>
+
+      {activeBoard && activeBoard.myRole === "VIEWER" && (
+        <div data-testid="quiver-readonly-banner">
+          <Callout tone="info">{t("appBuilder.quiverReadOnlyBanner")}</Callout>
+        </div>
+      )}
 
       {cards.length === 0 ? (
         <Card>
@@ -1399,6 +1609,130 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
           })}
         </div>
       )}
+
+      {/* Server Board Share & ACL Modal */}
+      <Modal
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+        title={t("appBuilder.quiverShareModalTitle")}
+        subtitle={t("appBuilder.quiverShareModalSubtitle")}
+        width={560}
+        footer={
+          <>
+            <Button size="sm" onClick={() => setShareOpen(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              icon={<Save size={13} />}
+              loading={shareBusy}
+              onClick={() => void handleSaveShares()}
+              data-testid="quiver-share-save-btn"
+            >
+              {t("appBuilder.quiverSaveSharesBtn")}
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-3.5" data-testid="quiver-share-modal">
+          <div>
+            <FieldLabel>{t("appBuilder.quiverVisibilityLabel")}</FieldLabel>
+            <Select
+              value={shareVis}
+              onChange={(e) => setShareVis(e.target.value as "PRIVATE" | "SHARED" | "ORG")}
+              className="w-full"
+              data-testid="quiver-share-visibility"
+            >
+              <option value="PRIVATE">{t("appBuilder.quiverVisPrivate")}</option>
+              <option value="SHARED">{t("appBuilder.quiverVisShared")}</option>
+              <option value="ORG">{t("appBuilder.quiverVisOrg")}</option>
+            </Select>
+          </div>
+
+          <div className="grid grid-cols-12 gap-2 items-end">
+            <div className="col-span-3">
+              <FieldLabel>{t("common.type")}</FieldLabel>
+              <Select
+                value={newPrincipalKind}
+                onChange={(e) => setNewPrincipalKind(e.target.value as "USER" | "GROUP")}
+                className="w-full"
+              >
+                <option value="USER">{t("appBuilder.quiverPrincipalKindUser")}</option>
+                <option value="GROUP">{t("appBuilder.quiverPrincipalKindGroup")}</option>
+              </Select>
+            </div>
+            <div className="col-span-5">
+              <FieldLabel>{t("common.name")}</FieldLabel>
+              <Input
+                value={newPrincipalId}
+                onChange={(e) => setNewPrincipalId(e.target.value)}
+                placeholder={t("appBuilder.quiverPrincipalPlaceholder")}
+                className="w-full"
+                data-testid="quiver-share-principal-input"
+              />
+            </div>
+            <div className="col-span-2">
+              <FieldLabel>{t("common.status")}</FieldLabel>
+              <Select
+                value={newRole}
+                onChange={(e) => setNewRole(e.target.value as "VIEWER" | "EDITOR" | "OWNER")}
+                className="w-full"
+              >
+                <option value="VIEWER">{resolveEnumLabel("VIEWER", undefined, ontology, locale).label}</option>
+                <option value="EDITOR">{resolveEnumLabel("EDITOR", undefined, ontology, locale).label}</option>
+                <option value="OWNER">{resolveEnumLabel("OWNER", undefined, ontology, locale).label}</option>
+              </Select>
+            </div>
+            <div className="col-span-2">
+              <Button
+                size="sm"
+                icon={<Plus size={12} />}
+                onClick={addShareGrant}
+                disabled={!newPrincipalId.trim()}
+                className="w-full"
+                data-testid="quiver-share-add-btn"
+              >
+                {t("appBuilder.quiverAddGrantBtn")}
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1.5 border rounded-lg p-2.5" style={{ borderColor: "var(--border-subtle)" }}>
+            {shares.length === 0 ? (
+              <div className="text-[12px] py-2 text-center" style={{ color: "var(--text-muted)" }}>
+                {t("appBuilder.quiverNoSharesHint")}
+              </div>
+            ) : (
+              shares.map((sh) => (
+                <div
+                  key={`${sh.principalKind}:${sh.principalId}`}
+                  className="flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5"
+                  style={{ background: "var(--bg-subtle)" }}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Badge tone="neutral">{sh.principalKind === "GROUP" ? t("appBuilder.quiverPrincipalKindGroup") : t("appBuilder.quiverPrincipalKindUser")}</Badge>
+                    <span className="font-mono text-[12px] font-medium truncate">{sh.principalId}</span>
+                    <Badge tone={sh.role === "OWNER" ? "amber" : sh.role === "EDITOR" ? "blue" : "neutral"}>
+                      {resolveEnumLabel(sh.role, undefined, ontology, locale).label}
+                    </Badge>
+                  </div>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    icon={<Trash2 size={12} />}
+                    onClick={() =>
+                      setShares((prev) =>
+                        prev.filter((x) => !(x.principalKind === sh.principalKind && x.principalId === sh.principalId)),
+                      )
+                    }
+                  />
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </Modal>
 
       {/* Export to WorkshopApp YAML / Draft Branch Modal */}
       <Modal

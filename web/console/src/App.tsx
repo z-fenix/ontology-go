@@ -39,6 +39,7 @@ export function App() {
   const { toast } = useToast();
   const urlParams = new URLSearchParams(window.location.search);
   const initialAppParam = urlParams.get("app") || "";
+  const initialPageParam = urlParams.get("page") || "";
   const initialOntologyParam = urlParams.get("ontology") || "";
   const initialBranchParam = urlParams.get("branch") || "main";
 
@@ -320,6 +321,7 @@ export function App() {
             ontology={activeCompiled}
             session={session}
             initialAppName={initialAppParam}
+            initialPageId={initialPageParam}
             onSessionChange={(patch) => setSession((prev) => ({ ...prev, ...patch }))}
             onOpenStudio={() => setActivePage("model-studio")}
           />

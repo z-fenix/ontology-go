@@ -991,6 +991,42 @@ export interface UpdateSavedObjectSetRequest {
   visibility?: "PRIVATE" | "SHARED" | "ORG";
 }
 
+export type QuiverBoardShare = SavedObjectSetShare;
+
+export interface QuiverBoard {
+  boardId: string;
+  orgId?: string;
+  ontology: string;
+  name: string;
+  description?: string;
+  tags: string[];
+  visibility: "PRIVATE" | "SHARED" | "ORG";
+  cards: Array<Record<string, unknown>>;
+  createdBy: string;
+  updatedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  myRole?: "VIEWER" | "EDITOR" | "OWNER";
+  shares?: QuiverBoardShare[];
+}
+
+export interface CreateQuiverBoardRequest {
+  name: string;
+  description?: string;
+  tags?: string[];
+  visibility?: "PRIVATE" | "SHARED" | "ORG";
+  cards: Array<Record<string, unknown>>;
+  shares?: QuiverBoardShare[];
+}
+
+export interface UpdateQuiverBoardRequest {
+  name?: string;
+  description?: string;
+  tags?: string[];
+  visibility?: "PRIVATE" | "SHARED" | "ORG";
+  cards?: Array<Record<string, unknown>>;
+}
+
 // ---------- AIP Logic, AIP Evals, Quotas & External Timeseries Federation ----------
 
 export interface LogicToolTrace {
@@ -1322,6 +1358,12 @@ export interface ObjectViewSpec {
   timeseriesCharts?: ViewTimeSeriesSlotSpec[];
 }
 
+export interface WorkshopAccessPolicy {
+  allowedGroups?: string[];
+  allowedRoles?: string[];
+  requiredMarkings?: string[];
+}
+
 export interface WorkshopVariableSpec {
   name: string;
   kind: "objectSet" | "selectedObject" | "scalar" | string;
@@ -1336,12 +1378,61 @@ export interface WorkshopMetricConfigSpec {
   tone?: "neutral" | "blue" | "green" | "amber" | "red" | "ai" | string;
 }
 
+export interface WorkshopChartConfigSpec {
+  chartType: "bar" | "line" | "area" | "pie" | "donut" | string;
+  groupBy: string;
+  metricOp?: "count" | "sum" | "avg" | "min" | "max" | string;
+  metricField?: string;
+  limit?: number;
+  sortDesc?: boolean;
+  unit?: string;
+  tone?: "neutral" | "blue" | "green" | "amber" | "red" | "ai" | string;
+}
+
+export interface WorkshopEventActionSpec {
+  kind:
+    | "navigatePage"
+    | "setVariable"
+    | "openDrawer"
+    | "closeDrawer"
+    | "runAction"
+    | "refreshObjectSet"
+    | "resetFilters"
+    | string;
+  pageId?: string;
+  targetVariable?: string;
+  value?: string;
+  filterField?: string;
+  objectView?: string;
+  actionType?: string;
+  paramBindings?: Record<string, string>;
+  title?: string;
+  i18n?: I18nMap;
+}
+
+export interface WorkshopWidgetEventsSpec {
+  onRowClick?: WorkshopEventActionSpec[];
+  onChartClick?: WorkshopEventActionSpec[];
+  onCardClick?: WorkshopEventActionSpec[];
+  onActionSuccess?: WorkshopEventActionSpec[];
+}
+
+export interface WorkshopButtonSpec {
+  id: string;
+  label: string;
+  i18n?: I18nMap;
+  variant?: "default" | "primary" | "danger" | "ghost" | "success" | "warning" | string;
+  icon?: string;
+  events: WorkshopEventActionSpec[];
+}
+
 export interface WorkshopWidgetSpec {
   id: string;
   kind:
     | "scenario_bar"
     | "filter_bar"
     | "metric_card"
+    | "chart"
     | "object_table"
     | "object_view"
     | "map"
@@ -1351,12 +1442,15 @@ export interface WorkshopWidgetSpec {
     | "gantt_timeline"
     | "editable_grid"
     | "document_preview"
+    | "button_group"
+    | "semantic_search"
     | "custom"
     | string;
   title?: string;
   i18n?: I18nMap;
   colSpan?: number;
   objectType?: string;
+  objectView?: string;
   inputVariable?: string;
   outputVariable?: string;
   columns?: string[];
@@ -1365,16 +1459,34 @@ export interface WorkshopWidgetSpec {
   groupByProperty?: string;
   startProperty?: string;
   endProperty?: string;
+  startParam?: string;
+  endParam?: string;
+  laneParam?: string;
+  editable?: boolean;
+  stepHours?: number;
   statusParam?: string;
   objectParam?: string;
   attachmentProperty?: string;
   mediaSet?: string;
   metric?: WorkshopMetricConfigSpec;
+  chart?: WorkshopChartConfigSpec;
+  events?: WorkshopWidgetEventsSpec;
+  buttons?: WorkshopButtonSpec[];
   actionType?: string;
   paramBindings?: Record<string, string>;
   timeseriesProperty?: string;
   customComponent?: string;
   config?: Record<string, unknown>;
+}
+
+export interface WorkshopPageSpec {
+  id: string;
+  title: string;
+  description?: string;
+  i18n?: I18nMap;
+  icon?: string;
+  access?: WorkshopAccessPolicy;
+  widgets: WorkshopWidgetSpec[];
 }
 
 export interface WorkshopAppSpec {
@@ -1383,8 +1495,11 @@ export interface WorkshopAppSpec {
   description?: string;
   i18n?: I18nMap;
   icon?: string;
+  navigation?: "tabs" | "sidebar" | string;
+  access?: WorkshopAccessPolicy;
   variables?: WorkshopVariableSpec[];
-  widgets: WorkshopWidgetSpec[];
+  pages?: WorkshopPageSpec[];
+  widgets?: WorkshopWidgetSpec[];
 }
 
 // ---------- Branch-Only Model Studio ----------

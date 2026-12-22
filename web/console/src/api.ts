@@ -3377,3 +3377,122 @@ export async function listFunctionHostAudit(
   );
   return res.events ?? [];
 }
+
+// ---------- Server-Enforced Workshop Apps & Shared Quiver Boards ----------
+
+import type {
+  CreateQuiverBoardRequest,
+  QuiverBoard,
+  QuiverBoardShare,
+  UpdateQuiverBoardRequest,
+  WorkshopAppSpec,
+} from "./types";
+
+export async function listWorkshopApps(
+  cfg: SessionConfig,
+  includeRestrictedApps = false,
+): Promise<{ ontology: string; ontologyVersion: number; workshopApps: WorkshopAppSpec[] }> {
+  const qs = includeRestrictedApps ? "?includeRestrictedApps=true" : "";
+  const res = await requestJson<{
+    ontology?: string;
+    ontologyVersion?: number;
+    workshopApps?: WorkshopAppSpec[];
+  }>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/workshopApps${qs}`, cfg);
+  return {
+    ontology: res.ontology ?? cfg.ontology,
+    ontologyVersion: res.ontologyVersion ?? 0,
+    workshopApps: res.workshopApps ?? [],
+  };
+}
+
+export function getWorkshopApp(
+  cfg: SessionConfig,
+  appName: string,
+  includeRestrictedApps = false,
+): Promise<WorkshopAppSpec> {
+  const qs = includeRestrictedApps ? "?includeRestrictedApps=true" : "";
+  return requestJson<WorkshopAppSpec>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/workshopApps/${enc(appName)}${qs}`,
+    cfg,
+  );
+}
+
+export async function listQuiverBoards(
+  cfg: SessionConfig,
+  filters: { q?: string; visibility?: string } = {},
+): Promise<QuiverBoard[]> {
+  const sp = new URLSearchParams();
+  if (filters.q) sp.set("q", filters.q);
+  if (filters.visibility) sp.set("visibility", filters.visibility);
+  const qs = sp.toString() ? `?${sp.toString()}` : "";
+  const res = await requestJson<{ data?: QuiverBoard[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/quiverBoards${qs}`,
+    cfg,
+  );
+  return res.data ?? [];
+}
+
+export function createQuiverBoard(cfg: SessionConfig, req: CreateQuiverBoardRequest): Promise<QuiverBoard> {
+  return requestJson<QuiverBoard>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/quiverBoards`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
+export function getQuiverBoard(cfg: SessionConfig, boardId: string): Promise<QuiverBoard> {
+  return requestJson<QuiverBoard>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/quiverBoards/${enc(boardId)}`,
+    cfg,
+  );
+}
+
+export function updateQuiverBoard(
+  cfg: SessionConfig,
+  boardId: string,
+  req: UpdateQuiverBoardRequest,
+): Promise<QuiverBoard> {
+  return requestJson<QuiverBoard>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/quiverBoards/${enc(boardId)}`,
+    cfg,
+    { method: "PUT", body: req },
+  );
+}
+
+export async function deleteQuiverBoard(cfg: SessionConfig, boardId: string): Promise<void> {
+  await requestJson<unknown>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/quiverBoards/${enc(boardId)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export async function listQuiverBoardShares(cfg: SessionConfig, boardId: string): Promise<QuiverBoardShare[]> {
+  const res = await requestJson<{ data?: QuiverBoardShare[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/quiverBoards/${enc(boardId)}/shares`,
+    cfg,
+  );
+  return res.data ?? [];
+}
+
+export async function replaceQuiverBoardShares(
+  cfg: SessionConfig,
+  boardId: string,
+  shares: QuiverBoardShare[],
+  visibility?: "PRIVATE" | "SHARED" | "ORG",
+): Promise<QuiverBoardShare[]> {
+  const res = await requestJson<{ data?: QuiverBoardShare[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/quiverBoards/${enc(boardId)}/shares`,
+    cfg,
+    { method: "PUT", body: { shares, ...(visibility ? { visibility } : {}) } },
+  );
+  return res.data ?? [];
+}

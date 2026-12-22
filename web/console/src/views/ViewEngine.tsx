@@ -1,5 +1,6 @@
 import {
   Activity,
+  BarChart3,
   CheckCircle2,
   Filter,
   GitBranch,
@@ -9,15 +10,34 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Search,
   Sparkles,
   Table2,
 } from "lucide-react";
 import { type ComponentType, useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Line,
+  LineChart,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 import {
   aggregateObjects,
   applyAction,
   getLinkedObjects,
   listScenarios,
+  searchByMode,
   searchObjects,
   validateAction,
   type SessionConfig,
@@ -37,9 +57,11 @@ import {
   Card,
   CardBody,
   CardHeader,
+  Drawer,
   EmptyState,
   FieldLabel,
   Input,
+  SegmentedControl,
   Select,
   Spinner,
   useToast,
@@ -55,6 +77,8 @@ import type {
   ObjectViewSpec,
   ScenarioMeta,
   WorkshopAppSpec,
+  WorkshopEventActionSpec,
+  WorkshopPageSpec,
   WorkshopWidgetSpec,
 } from "../types";
 
@@ -599,13 +623,129 @@ export function ObjectViewRenderer({
 }
 
 // ============================================================================
-// 3. WorkshopAppRenderer — Reactive Low-Code Workbench Engine
+// 3. WorkshopAppRenderer — Multi-Page Reactive Low-Code Workbench Engine
 // ============================================================================
+
+const WORKSHOP_CHART_PALETTE = [
+  "#2563eb",
+  "#10b981",
+  "#f59e0b",
+  "#ef4444",
+  "#8b5cf6",
+  "#06b6d4",
+  "#ec4899",
+  "#14b8a6",
+];
+
+function toneColor(tone?: string): string {
+  switch (tone) {
+    case "green":
+      return "#10b981";
+    case "amber":
+      return "#f59e0b";
+    case "red":
+      return "#ef4444";
+    case "ai":
+      return "#8b5cf6";
+    case "neutral":
+      return "#64748b";
+    default:
+      return "#2563eb";
+  }
+}
+
+function isPolicyRestricted(pol?: { allowedGroups?: string[]; allowedRoles?: string[]; requiredMarkings?: string[] }): boolean {
+  return Boolean(
+    pol && ((pol.allowedGroups?.length ?? 0) > 0 || (pol.allowedRoles?.length ?? 0) > 0 || (pol.requiredMarkings?.length ?? 0) > 0),
+  );
+}
+
+interface EventContext {
+  row?: ObjectView | null;
+  clickedGroup?: string;
+}
+
+type WorkshopDrawerState =
+  | {
+      kind: "objectView";
+      title: string;
+      object: ObjectView;
+      viewSpecName?: string;
+    }
+  | {
+      kind: "action";
+      title: string;
+      actionType: string;
+      paramBindings?: Record<string, string>;
+      initialValues?: Record<string, string>;
+    };
+
+function resolveEventTemplate(
+  raw: string | undefined,
+  ctx: EventContext,
+  variables: Record<string, unknown>,
+): string {
+  if (!raw) return "";
+  const lookupToken = (expr: string): string => {
+    const trimmed = expr.trim();
+    if (trimmed === "row.pk") return ctx.row?.pk ?? "";
+    if (trimmed.startsWith("row.")) {
+      const prop = trimmed.slice(4);
+      const val = ctx.row?.properties?.[prop];
+      return val === undefined || val === null ? "" : String(val);
+    }
+    if (trimmed === "clicked.group") return ctx.clickedGroup ?? "";
+    if (trimmed.startsWith("vars.")) {
+      const parts = trimmed.slice(5).split(".");
+      const v = variables[parts[0]];
+      if (v && typeof v === "object" && "pk" in (v as Record<string, unknown>)) {
+        const obj = v as ObjectView;
+        if (!parts[1] || parts[1] === "pk") return obj.pk;
+        const pv = obj.properties?.[parts[1]];
+        return pv === undefined || pv === null ? "" : String(pv);
+      }
+      return v === undefined || v === null ? "" : String(v);
+    }
+    return "";
+  };
+  if (raw.includes("{{")) {
+    return raw.replace(/\{\{([^}]+)\}\}/g, (_, expr: string) => lookupToken(expr));
+  }
+  return raw;
+}
+
+function resolveBindingValue(
+  bindExpr: string,
+  ctx: EventContext,
+  variables: Record<string, unknown>,
+): string {
+  if (bindExpr.includes("{{")) {
+    return resolveEventTemplate(bindExpr, ctx, variables);
+  }
+  const [head, fieldPath] = bindExpr.split(".");
+  if (head === "row" && ctx.row) {
+    if (!fieldPath || fieldPath === "pk") return ctx.row.pk;
+    return String(ctx.row.properties?.[fieldPath] ?? "");
+  }
+  if (head === "clicked" && fieldPath === "group") {
+    return ctx.clickedGroup ?? "";
+  }
+  const raw = variables[head];
+  if (raw && typeof raw === "object" && "pk" in (raw as Record<string, unknown>)) {
+    const obj = raw as ObjectView;
+    if (!fieldPath || fieldPath === "pk") return obj.pk;
+    return String(obj.properties?.[fieldPath] ?? "");
+  }
+  return raw !== null && raw !== undefined ? String(raw) : bindExpr;
+}
 
 export interface WorkshopAppRendererProps {
   ontology: CompiledOntology;
   session: SessionConfig;
   appSpec: WorkshopAppSpec;
+  initialPageId?: string;
+  syncUrl?: boolean;
+  onPageChange?: (pageId: string) => void;
   onSessionChange?: (patch: Partial<SessionConfig>) => void;
 }
 
@@ -613,17 +753,68 @@ export function WorkshopAppRenderer({
   ontology,
   session,
   appSpec,
+  initialPageId,
+  syncUrl = false,
+  onPageChange,
   onSessionChange,
 }: WorkshopAppRendererProps) {
+  const { t } = useTranslation();
   const locale = getCurrentLocale();
   const isEn = locale === "en-US";
   const { toast } = useToast();
+
+  // Normalize pages: support both first-class multi-page specs and legacy single-page widgets[].
+  const pages = useMemo<WorkshopPageSpec[]>(() => {
+    if (appSpec.pages && appSpec.pages.length > 0) return appSpec.pages;
+    return [
+      {
+        id: "main",
+        title: localizeText(appSpec.i18n, appSpec.displayName || appSpec.apiName, locale),
+        widgets: appSpec.widgets ?? [],
+      },
+    ];
+  }, [appSpec, locale]);
+
+  const allWidgets = useMemo(() => pages.flatMap((p) => p.widgets ?? []), [pages]);
+
+  const [activePageId, setActivePageId] = useState<string>(() => {
+    if (initialPageId && pages.some((p) => p.id === initialPageId)) return initialPageId;
+    return pages[0]?.id ?? "main";
+  });
+
+  useEffect(() => {
+    if (initialPageId && pages.some((p) => p.id === initialPageId)) {
+      setActivePageId(initialPageId);
+      return;
+    }
+    if (!pages.some((p) => p.id === activePageId)) {
+      setActivePageId(pages[0]?.id ?? "main");
+    }
+  }, [appSpec.apiName, initialPageId, pages, activePageId]);
+
+  const selectPage = useCallback(
+    (nextPageId: string) => {
+      if (!pages.some((p) => p.id === nextPageId)) return;
+      setActivePageId(nextPageId);
+      onPageChange?.(nextPageId);
+      if (syncUrl && typeof window !== "undefined") {
+        const url = new URL(window.location.href);
+        url.searchParams.set("page", nextPageId);
+        window.history.replaceState(null, "", url.toString());
+      }
+    },
+    [onPageChange, pages, syncUrl],
+  );
+
+  const activePage = pages.find((p) => p.id === activePageId) ?? pages[0];
+  const activeWidgets = activePage?.widgets ?? [];
 
   // Reactive variable store: selectedObject & scalar variables live in `variables`;
   // objectSet variables live in `objectSets`.
   const [variables, setVariables] = useState<Record<string, unknown>>({});
   const [objectSets, setObjectSets] = useState<Record<string, ObjectSetState>>({});
   const [metrics, setMetrics] = useState<Record<string, MetricState>>({});
+  const [drawerState, setDrawerState] = useState<WorkshopDrawerState | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [localScenarioId, setLocalScenarioId] = useState<string>(session.scenarioId || "");
   const [scenarios, setScenarios] = useState<ScenarioMeta[]>([]);
@@ -659,16 +850,17 @@ export function WorkshopAppRenderer({
     }
     setVariables(initVars);
     setObjectSets(initSets);
+    setDrawerState(null);
   }, [appSpec, ontology.apiName]);
 
-  // Load scenarios when app includes a scenario_bar widget.
+  // Load scenarios when any page in the app includes a scenario_bar widget.
   useEffect(() => {
-    const hasScenarioBar = (appSpec.widgets ?? []).some((w) => w.kind === "scenario_bar");
+    const hasScenarioBar = allWidgets.some((w) => w.kind === "scenario_bar");
     if (!hasScenarioBar) return;
     listScenarios(session)
       .then((list) => setScenarios(list))
       .catch(() => setScenarios([]));
-  }, [appSpec.widgets, session]);
+  }, [allWidgets, session]);
 
   const setVariable = useCallback((name: string, value: unknown) => {
     setVariables((prev) => ({ ...prev, [name]: value }));
@@ -678,7 +870,7 @@ export function WorkshopAppRenderer({
     setRefreshTick((t) => t + 1);
   }, []);
 
-  // Fetch every declared objectSet variable whenever its filters, scenario, or refreshTick change.
+  // Fetch every declared objectSet variable whenever its filters, scenario, active page, or refreshTick change.
   const objectSetFilterSignature = useMemo(() => {
     return Object.entries(objectSets)
       .map(([k, s]) => `${k}:${s.objectType}:${JSON.stringify(s.filters)}:${s.searchText}`)
@@ -695,7 +887,7 @@ export function WorkshopAppRenderer({
       const where = objectSetWhere(ontology, st.objectType, st.filters);
 
       // A metric covers the whole object set, so the server computes it; the rows below are only its first page.
-      for (const w of appSpec.widgets) {
+      for (const w of activeWidgets) {
         if (w.kind !== "metric_card" || w.inputVariable !== varName) continue;
         const op = w.metric?.op || "count";
         const field = w.metric?.field;
@@ -731,7 +923,7 @@ export function WorkshopAppRenderer({
             };
           });
           // Auto-select first row for any selectedObject variable bound to an interactive set widget reading this objectSet.
-          for (const w of appSpec.widgets) {
+          for (const w of allWidgets) {
             if (
               (w.kind === "object_table" ||
                 w.kind === "kanban_board" ||
@@ -764,7 +956,7 @@ export function WorkshopAppRenderer({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [objectSetFilterSignature, effectiveSession.scenarioId, effectiveSession.ontology, refreshTick]);
+  }, [objectSetFilterSignature, activePageId, effectiveSession.scenarioId, effectiveSession.ontology, refreshTick]);
 
   const updateFilter = useCallback((varName: string, field: string, value: string) => {
     setObjectSets((prev) => {
@@ -777,16 +969,116 @@ export function WorkshopAppRenderer({
     });
   }, []);
 
-  const resetFilters = useCallback((varName: string) => {
+  const resetFilters = useCallback((varName?: string) => {
     setObjectSets((prev) => {
-      const cur = prev[varName];
-      if (!cur) return prev;
-      return {
-        ...prev,
-        [varName]: { ...cur, loading: true, filters: {}, searchText: "" },
-      };
+      if (varName) {
+        const cur = prev[varName];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [varName]: { ...cur, loading: true, filters: {}, searchText: "" },
+        };
+      }
+      const next: Record<string, ObjectSetState> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        next[k] = { ...v, loading: true, filters: {}, searchText: "" };
+      }
+      return next;
     });
   }, []);
+
+  // Declarative strongly-typed event pipeline runner (strictly zero eval).
+  const executeEvents = useCallback(
+    async (actions: WorkshopEventActionSpec[] | undefined, ctx: EventContext) => {
+      if (!actions || actions.length === 0) return;
+      for (const act of actions) {
+        switch (act.kind) {
+          case "navigatePage":
+            if (act.pageId) selectPage(act.pageId);
+            break;
+          case "setVariable": {
+            if (!act.targetVariable) break;
+            if (act.filterField && objectSets[act.targetVariable]) {
+              const resolved = resolveEventTemplate(act.value, ctx, variables);
+              updateFilter(act.targetVariable, act.filterField, resolved);
+            } else if (act.value === "{{row}}" && ctx.row) {
+              setVariable(act.targetVariable, ctx.row);
+            } else {
+              setVariable(act.targetVariable, resolveEventTemplate(act.value, ctx, variables));
+            }
+            break;
+          }
+          case "openDrawer": {
+            const drawerTitle = localizeText(act.i18n, act.title || "", locale);
+            if (act.objectView) {
+              const targetObj =
+                ctx.row ??
+                ((act.targetVariable ? variables[act.targetVariable] : null) as ObjectView | null);
+              if (targetObj) {
+                setDrawerState({
+                  kind: "objectView",
+                  title: drawerTitle || t("appBuilder.drawerObjectTitle"),
+                  object: targetObj,
+                  viewSpecName: act.objectView,
+                });
+              }
+            } else if (act.actionType) {
+              const initVals: Record<string, string> = {};
+              for (const [pk, expr] of Object.entries(act.paramBindings ?? {})) {
+                initVals[pk] = resolveBindingValue(expr, ctx, variables);
+              }
+              setDrawerState({
+                kind: "action",
+                title: drawerTitle || resolveLabel(ontology.actionTypes?.[act.actionType], locale, act.actionType),
+                actionType: act.actionType,
+                paramBindings: act.paramBindings,
+                initialValues: initVals,
+              });
+            }
+            break;
+          }
+          case "closeDrawer":
+            setDrawerState(null);
+            break;
+          case "runAction": {
+            if (!act.actionType) break;
+            const actionSpec = ontology.actionTypes?.[act.actionType];
+            const payload: Record<string, unknown> = {};
+            for (const [pk, expr] of Object.entries(act.paramBindings ?? {})) {
+              const rawVal = resolveBindingValue(expr, ctx, variables);
+              const paramMeta = actionSpec?.parameters?.[pk];
+              payload[pk] = paramMeta ? coerceActionParam(rawVal, paramMeta) : rawVal;
+            }
+            try {
+              const res = await applyAction(effectiveSession, act.actionType, payload);
+              if (res.status === "PENDING_APPROVAL") {
+                toast(
+                  t("appBuilder.eventActionPendingApproval", { id: res.approvalId || res.actionRid || "pending" }),
+                  { tone: "warning" },
+                );
+              } else {
+                toast(t("appBuilder.eventActionSubmitted"), { tone: "success" });
+              }
+              refreshAll();
+            } catch (e) {
+              toast((e as Error).message, { tone: "danger" });
+            }
+            break;
+          }
+          case "refreshObjectSet":
+            refreshAll();
+            break;
+          case "resetFilters":
+            resetFilters(act.targetVariable || undefined);
+            toast(t("appBuilder.eventFiltersReset"), { tone: "info" });
+            break;
+          default:
+            break;
+        }
+      }
+    },
+    [effectiveSession, locale, objectSets, ontology.actionTypes, refreshAll, resetFilters, selectPage, setVariable, t, toast, updateFilter, variables],
+  );
 
   const colSpanClass = (span?: number) => {
     switch (span) {
@@ -807,9 +1099,9 @@ export function WorkshopAppRenderer({
     }
   };
 
-  return (
-    <div className="grid grid-cols-12 gap-4" data-testid={`workshop-app-${appSpec.apiName}`}>
-      {(appSpec.widgets ?? []).map((w) => {
+  const renderWidgetGrid = () => (
+    <div className="grid grid-cols-12 gap-4" data-testid={`workshop-page-${activePage?.id ?? "main"}`}>
+      {activeWidgets.map((w) => {
         const title = localizeText(w.i18n, w.title || w.id, locale);
         const spanCls = colSpanClass(w.colSpan);
 
@@ -822,9 +1114,11 @@ export function WorkshopAppRenderer({
                     <GitBranch size={14} style={{ color: "var(--accent)" }} />
                     <span>{title}</span>
                     {localScenarioId ? (
-                      <Badge tone="amber" mono>Sandbox: {localScenarioId}</Badge>
+                      <Badge tone="amber" mono>
+                        {t("appBuilder.sandboxTag")}: {localScenarioId}
+                      </Badge>
                     ) : (
-                      <Badge tone="green">Production · Live</Badge>
+                      <Badge tone="green">{t("appBuilder.productionLive")}</Badge>
                     )}
                   </div>
                   <div className="flex items-center gap-2">
@@ -837,7 +1131,7 @@ export function WorkshopAppRenderer({
                       }}
                       className="h-8 text-[12px] min-w-[200px]"
                     >
-                      <option value="">{isEn ? "Production Trunk (Live)" : "生产主干 (Live)"}</option>
+                      <option value="">{t("appBuilder.productionLive")}</option>
                       {scenarios.map((sc) => (
                         <option key={sc.scenarioId} value={sc.scenarioId}>
                           {sc.name} ({sc.status})
@@ -845,7 +1139,7 @@ export function WorkshopAppRenderer({
                       ))}
                     </Select>
                     <Button size="xs" icon={<RefreshCw size={12} />} onClick={refreshAll}>
-                      {isEn ? "Refresh" : "刷新数据"}
+                      {t("common.refresh")}
                     </Button>
                   </div>
                 </CardBody>
@@ -884,7 +1178,7 @@ export function WorkshopAppRenderer({
                             className="h-8 text-[12px]"
                             data-testid={`filter-${w.id}-${ff}`}
                           >
-                            <option value="">{isEn ? "All" : "全部"}</option>
+                            <option value="">{t("common.all")}</option>
                             {enumOpts.map((ev) => {
                               const lbl = resolveEnumLabel(ev, prop, ontology, locale);
                               return (
@@ -898,7 +1192,7 @@ export function WorkshopAppRenderer({
                           <Input
                             value={curVal}
                             onChange={(e) => updateFilter(targetVar, ff, e.target.value)}
-                            placeholder={isEn ? `Filter ${ff}...` : `搜索 ${resolveLabel(prop, locale, ff)}...`}
+                            placeholder={isEn ? `Filter ${resolveLabel(prop, locale, ff)}...` : `搜索 ${resolveLabel(prop, locale, ff)}...`}
                             className="h-8 text-[12px]"
                             data-testid={`filter-${w.id}-${ff}`}
                           />
@@ -907,7 +1201,7 @@ export function WorkshopAppRenderer({
                     );
                   })}
                   <Button size="xs" icon={<RotateCcw size={11} />} onClick={() => resetFilters(targetVar)}>
-                    {isEn ? "Reset" : "重置"}
+                    {t("common.reset")}
                   </Button>
                 </CardBody>
               </Card>
@@ -952,6 +1246,81 @@ export function WorkshopAppRenderer({
                   </Badge>
                 </CardBody>
               </Card>
+            </div>
+          );
+        }
+
+        if (w.kind === "chart") {
+          const setState = w.inputVariable ? objectSets[w.inputVariable] : undefined;
+          const otName = w.objectType || setState?.objectType || "";
+          return (
+            <div key={w.id} className={spanCls}>
+              <WorkshopChartWidget
+                ontology={ontology}
+                session={effectiveSession}
+                widget={w}
+                title={title}
+                objectType={otName}
+                filters={setState?.filters ?? {}}
+                refreshTick={refreshTick}
+                onGroupClick={(groupVal) => {
+                  void executeEvents(w.events?.onChartClick, { clickedGroup: groupVal });
+                }}
+              />
+            </div>
+          );
+        }
+
+        if (w.kind === "button_group") {
+          return (
+            <div key={w.id} className={spanCls}>
+              <Card data-testid={`workshop-buttons-${w.id}`}>
+                <CardBody className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                  {w.title && (
+                    <span className="text-[12.5px] font-semibold" style={{ color: "var(--text-secondary)" }}>
+                      {title}
+                    </span>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(w.buttons ?? []).map((btn) => (
+                      <Button
+                        key={btn.id}
+                        size="sm"
+                        variant={
+                          btn.variant === "primary" || btn.variant === "danger" || btn.variant === "ghost"
+                            ? btn.variant
+                            : "default"
+                        }
+                        data-testid={`workshop-btn-${btn.id}`}
+                        onClick={() => void executeEvents(btn.events, {})}
+                      >
+                        {localizeText(btn.i18n, btn.label, locale)}
+                      </Button>
+                    ))}
+                  </div>
+                </CardBody>
+              </Card>
+            </div>
+          );
+        }
+
+        if (w.kind === "semantic_search") {
+          const setState = w.inputVariable ? objectSets[w.inputVariable] : undefined;
+          const otName = w.objectType || setState?.objectType || "";
+          return (
+            <div key={w.id} className={spanCls}>
+              <WorkshopSemanticSearchWidget
+                ontology={ontology}
+                session={effectiveSession}
+                widget={w}
+                title={title}
+                objectType={otName}
+                filters={setState?.filters ?? {}}
+                onSelectRow={(row) => {
+                  if (w.outputVariable) setVariable(w.outputVariable, row);
+                  void executeEvents(w.events?.onRowClick, { row });
+                }}
+              />
             </div>
           );
         }
@@ -1012,6 +1381,7 @@ export function WorkshopAppRenderer({
                               data-testid={`workshop-row-${row.pk}`}
                               onClick={() => {
                                 if (w.outputVariable) setVariable(w.outputVariable, row);
+                                void executeEvents(w.events?.onRowClick, { row });
                               }}
                             >
                               {cols.map((c) => {
@@ -1048,7 +1418,7 @@ export function WorkshopAppRenderer({
 
         if (w.kind === "object_view") {
           const obj = (w.inputVariable ? variables[w.inputVariable] : null) as ObjectView | null;
-          const preferredName = typeof w.config?.objectView === "string" ? w.config.objectView : "";
+          const preferredName = w.objectView || (typeof w.config?.objectView === "string" ? w.config.objectView : "");
           const viewSpec =
             (preferredName ? ontology.objectViews?.[preferredName] : undefined) ??
             Object.values(ontology.objectViews ?? {}).find((v) => v.objectType === obj?.type && v.isDefault) ??
@@ -1068,7 +1438,25 @@ export function WorkshopAppRenderer({
                       description={isEn ? "This 360° inspector binds reactively to the selected object." : "该 360° 对象视图面板会随选中对象实时联动刷新。"}
                     />
                   ) : viewSpec ? (
-                    <ObjectViewRenderer ontology={ontology} session={effectiveSession} viewSpec={viewSpec} object={obj} compact />
+                    <ObjectViewRenderer
+                      ontology={ontology}
+                      session={effectiveSession}
+                      viewSpec={viewSpec}
+                      object={obj}
+                      compact
+                      onTriggerAction={(actName, targetObj) => {
+                        const actMeta = ontology.actionTypes?.[actName];
+                        const objParam = Object.entries(actMeta?.parameters ?? {}).find(
+                          ([, p]) => p.type.objectType === targetObj.type,
+                        )?.[0];
+                        setDrawerState({
+                          kind: "action",
+                          title: resolveLabel(actMeta, locale, actName),
+                          actionType: actName,
+                          initialValues: objParam ? { [objParam]: targetObj.pk } : {},
+                        });
+                      }}
+                    />
                   ) : (
                     <div className="text-[12px] font-mono-num">
                       <pre className="whitespace-pre-wrap">{JSON.stringify(obj.properties, null, 2)}</pre>
@@ -1145,7 +1533,10 @@ export function WorkshopAppRenderer({
                     markers={markers}
                     onSelectMarker={(marker) => {
                       const found = setState?.rows.find((r) => r.pk === marker.id);
-                      if (found && w.outputVariable) setVariable(w.outputVariable, found);
+                      if (found) {
+                        if (w.outputVariable) setVariable(w.outputVariable, found);
+                        void executeEvents(w.events?.onRowClick, { row: found });
+                      }
                     }}
                   />
                 </CardBody>
@@ -1168,8 +1559,10 @@ export function WorkshopAppRenderer({
                 selected={selected}
                 onSelect={(obj) => {
                   if (w.outputVariable) setVariable(w.outputVariable, obj);
+                  void executeEvents(w.events?.onCardClick, { row: obj });
                 }}
                 onRefresh={refreshAll}
+                onActionSuccess={(obj) => void executeEvents(w.events?.onActionSuccess, { row: obj })}
               />
             </div>
           );
@@ -1182,13 +1575,17 @@ export function WorkshopAppRenderer({
             <div key={w.id} className={spanCls}>
               <WorkshopGanttWidget
                 ontology={ontology}
+                session={effectiveSession}
                 widget={w}
                 title={title}
                 setState={setState}
                 selected={selected}
                 onSelect={(obj) => {
                   if (w.outputVariable) setVariable(w.outputVariable, obj);
+                  void executeEvents(w.events?.onCardClick, { row: obj });
                 }}
+                onRefresh={refreshAll}
+                onActionSuccess={(obj) => void executeEvents(w.events?.onActionSuccess, { row: obj })}
               />
             </div>
           );
@@ -1208,8 +1605,10 @@ export function WorkshopAppRenderer({
                 selected={selected}
                 onSelect={(obj) => {
                   if (w.outputVariable) setVariable(w.outputVariable, obj);
+                  void executeEvents(w.events?.onRowClick, { row: obj });
                 }}
                 onRefresh={refreshAll}
+                onActionSuccess={(obj) => void executeEvents(w.events?.onActionSuccess, { row: obj })}
               />
             </div>
           );
@@ -1241,6 +1640,7 @@ export function WorkshopAppRenderer({
                 onApplied={() => {
                   toast(isEn ? "Action executed" : "动作回写已执行", { tone: "success" });
                   refreshAll();
+                  void executeEvents(w.events?.onActionSuccess, {});
                 }}
               />
             </div>
@@ -1284,6 +1684,570 @@ export function WorkshopAppRenderer({
       })}
     </div>
   );
+
+  const isSidebarNav = pages.length > 1 && appSpec.navigation === "sidebar";
+
+  // Resolve drawer view spec if objectView drawer is open
+  const drawerViewSpec =
+    drawerState?.kind === "objectView"
+      ? (drawerState.viewSpecName ? ontology.objectViews?.[drawerState.viewSpecName] : undefined) ??
+        Object.values(ontology.objectViews ?? {}).find((v) => v.objectType === drawerState.object.type && v.isDefault) ??
+        Object.values(ontology.objectViews ?? {}).find((v) => v.objectType === drawerState.object.type)
+      : undefined;
+
+  return (
+    <div className="flex flex-col gap-4" data-testid={`workshop-app-${appSpec.apiName}`}>
+      {/* Top Tabs Navigation when multi-page & tabs mode */}
+      {pages.length > 1 && !isSidebarNav && (
+        <Card data-testid="workshop-page-nav-tabs">
+          <CardBody className="py-2 px-3 flex flex-wrap items-center gap-1.5">
+            {pages.map((pg) => {
+              const active = pg.id === activePage?.id;
+              const restricted = isPolicyRestricted(pg.access);
+              return (
+                <button
+                  key={pg.id}
+                  type="button"
+                  data-testid={`workshop-page-tab-${pg.id}`}
+                  onClick={() => selectPage(pg.id)}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-colors cursor-pointer"
+                  style={
+                    active
+                      ? { background: "var(--accent)", color: "#fff" }
+                      : { color: "var(--text-secondary)", background: "transparent" }
+                  }
+                >
+                  <span>{localizeText(pg.i18n, pg.title, locale)}</span>
+                  {restricted && (
+                    <span title={t("appBuilder.restrictedPageBadge")}>
+                      <Lock size={11} />
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </CardBody>
+        </Card>
+      )}
+
+      {/* Sidebar Layout or Full-Width Content */}
+      {isSidebarNav ? (
+        <div className="flex flex-col lg:flex-row items-start gap-4">
+          <Card className="w-full lg:w-60 shrink-0" data-testid="workshop-page-nav-sidebar">
+            <CardHeader title={t("appBuilder.pageNavigationTitle")} action={<Badge mono>{pages.length}</Badge>} />
+            <CardBody className="p-2 flex flex-col gap-1">
+              {pages.map((pg) => {
+                const active = pg.id === activePage?.id;
+                const restricted = isPolicyRestricted(pg.access);
+                return (
+                  <button
+                    key={pg.id}
+                    type="button"
+                    data-testid={`workshop-page-tab-${pg.id}`}
+                    onClick={() => selectPage(pg.id)}
+                    className="w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-[12.5px] font-medium transition-colors cursor-pointer"
+                    style={
+                      active
+                        ? { background: "var(--accent)", color: "#fff" }
+                        : { color: "var(--text-secondary)", background: "transparent" }
+                    }
+                  >
+                    <span className="truncate">{localizeText(pg.i18n, pg.title, locale)}</span>
+                    {restricted && (
+                      <Lock size={12} className="shrink-0" />
+                    )}
+                  </button>
+                );
+              })}
+            </CardBody>
+          </Card>
+          <div className="flex-1 min-w-0 w-full">{renderWidgetGrid()}</div>
+        </div>
+      ) : (
+        renderWidgetGrid()
+      )}
+
+      {/* Declarative Event Slide-Over Drawer (Object 360° or Action Execution) */}
+      <Drawer
+        open={drawerState !== null}
+        onClose={() => setDrawerState(null)}
+        title={drawerState?.title || ""}
+        width={620}
+      >
+        {drawerState?.kind === "objectView" && (
+          <div data-testid="workshop-drawer-object-view">
+            {drawerViewSpec ? (
+              <ObjectViewRenderer
+                ontology={ontology}
+                session={effectiveSession}
+                viewSpec={drawerViewSpec}
+                object={drawerState.object}
+                compact
+                onTriggerAction={(actName, targetObj) => {
+                  const actMeta = ontology.actionTypes?.[actName];
+                  const objParam = Object.entries(actMeta?.parameters ?? {}).find(
+                    ([, p]) => p.type.objectType === targetObj.type,
+                  )?.[0];
+                  setDrawerState({
+                    kind: "action",
+                    title: resolveLabel(actMeta, locale, actName),
+                    actionType: actName,
+                    initialValues: objParam ? { [objParam]: targetObj.pk } : {},
+                  });
+                }}
+              />
+            ) : (
+              <pre className="text-[12px] font-mono-num whitespace-pre-wrap">
+                {JSON.stringify(drawerState.object.properties, null, 2)}
+              </pre>
+            )}
+          </div>
+        )}
+        {drawerState?.kind === "action" && (
+          <div data-testid="workshop-drawer-action">
+            <WorkshopActionPanelWidget
+              ontology={ontology}
+              session={effectiveSession}
+              widget={{
+                id: `drawer_${drawerState.actionType}`,
+                kind: "action_panel",
+                title: drawerState.title,
+                actionType: drawerState.actionType,
+                paramBindings: drawerState.paramBindings,
+              }}
+              title={drawerState.title}
+              variables={variables}
+              initialValues={drawerState.initialValues}
+              onApplied={() => {
+                toast(isEn ? "Action executed" : "动作回写已执行", { tone: "success" });
+                refreshAll();
+              }}
+            />
+          </div>
+        )}
+      </Drawer>
+    </div>
+  );
+}
+
+// ============================================================================
+// 3b. General Server-Aggregated Chart Widget (bar/line/area/pie/donut + click drilldown)
+// ============================================================================
+
+function WorkshopChartWidget({
+  ontology,
+  session,
+  widget,
+  title,
+  objectType,
+  filters,
+  refreshTick,
+  onGroupClick,
+}: {
+  ontology: CompiledOntology;
+  session: SessionConfig;
+  widget: WorkshopWidgetSpec;
+  title: string;
+  objectType: string;
+  filters: Record<string, string>;
+  refreshTick: number;
+  onGroupClick: (groupValue: string) => void;
+}) {
+  const { t } = useTranslation();
+  const locale = getCurrentLocale();
+  const chart = widget.chart;
+  const chartType = chart?.chartType || "bar";
+  const groupBy = chart?.groupBy || "";
+  const metricOp = chart?.metricOp || "count";
+  const metricField = chart?.metricField;
+  const limit = chart?.limit || 12;
+  const sortDesc = chart?.sortDesc !== false;
+  const primaryColor = toneColor(chart?.tone);
+  const ot = ontology.objectTypes?.[objectType];
+  const groupProp = groupBy ? ot?.properties?.[groupBy] : undefined;
+  const clickable = (widget.events?.onChartClick?.length ?? 0) > 0;
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [truncated, setTruncated] = useState(false);
+  const [data, setData] = useState<Array<{ rawKey: string; label: string; value: number }>>([]);
+
+  const filterKey = JSON.stringify(filters);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!objectType || !groupBy || !ontology.objectTypes?.[objectType]) {
+      setLoading(false);
+      setData([]);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    const where = objectSetWhere(ontology, objectType, filters);
+    aggregateObjects(session, objectType, {
+      where,
+      groupBy: [groupBy],
+      metrics: [{ name: "value", op: metricOp, ...(metricOp === "count" ? {} : { field: metricField }) }],
+      limit,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        const rows = (res.groups ?? []).map((g) => {
+          const groupMap = g.group ?? ((g as unknown as { key?: Record<string, unknown> }).key ?? {});
+          const rawVal = groupMap[groupBy];
+          const rawKey = rawVal === null || rawVal === undefined || rawVal === "" ? "" : String(rawVal);
+          const enumRes = rawKey ? resolveEnumLabel(rawKey, groupProp, ontology, locale) : null;
+          const label = enumRes?.isLocalized ? enumRes.label : rawKey || "—";
+          const num = Number(g.metrics?.value ?? Object.values(g.metrics ?? {})[0] ?? 0);
+          return {
+            rawKey,
+            label,
+            value: Number.isFinite(num) ? Number(num.toFixed(2)) : 0,
+          };
+        });
+        rows.sort((a, b) => (sortDesc ? b.value - a.value : a.value - b.value));
+        setData(rows);
+        setTruncated(Boolean(res.truncated));
+      })
+      .catch((e) => {
+        if (!cancelled) setError((e as Error).message);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [objectType, groupBy, metricOp, metricField, limit, sortDesc, filterKey, session.scenarioId, session.ontology, refreshTick, locale]);
+
+  return (
+    <Card className="h-full" data-testid={`workshop-chart-${widget.id}`}>
+      <CardHeader
+        title={
+          <span className="flex items-center gap-1.5">
+            <BarChart3 size={14} style={{ color: primaryColor }} />
+            {title}
+          </span>
+        }
+        action={
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <Badge tone="neutral" mono>
+              {metricOp.toUpperCase()}
+              {metricField ? `(${metricField})` : ""}
+            </Badge>
+            {groupBy && (
+              <Badge tone="blue" mono>
+                {groupBy}
+              </Badge>
+            )}
+          </div>
+        }
+      />
+      <CardBody className="flex flex-col gap-2.5">
+        {error ? (
+          <Callout tone="danger">{error}</Callout>
+        ) : loading ? (
+          <div className="py-10 text-center">
+            <Spinner label={t("appBuilder.chartLoading")} />
+          </div>
+        ) : data.length === 0 ? (
+          <EmptyState title={t("appBuilder.chartEmpty")} />
+        ) : (
+          <>
+            <div className="h-[220px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                {chartType === "line" ? (
+                  <LineChart data={data}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
+                    <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                    <YAxis tick={{ fontSize: 11 }} />
+                    <Tooltip />
+                    <Line
+                      type="monotone"
+                      dataKey="value"
+                      stroke={primaryColor}
+                      strokeWidth={2}
+                      dot={{ r: 4, cursor: clickable ? "pointer" : "default" }}
+                      onClick={(entry) => {
+                        const rawKey = (entry as unknown as { payload?: { rawKey?: string } })?.payload?.rawKey;
+                        if (clickable && rawKey !== undefined) onGroupClick(rawKey);
+                      }}
+                    />
+                  </LineChart>
+                ) : chartType === "area" ? (
+                  <AreaChart data={data}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
+                    <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                    <YAxis tick={{ fontSize: 11 }} />
+                    <Tooltip />
+                    <Area
+                      type="monotone"
+                      dataKey="value"
+                      stroke={primaryColor}
+                      fill={primaryColor}
+                      fillOpacity={0.22}
+                    />
+                  </AreaChart>
+                ) : chartType === "pie" || chartType === "donut" ? (
+                  <PieChart>
+                    <Pie
+                      data={data}
+                      dataKey="value"
+                      nameKey="label"
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={chartType === "donut" ? 46 : 0}
+                      outerRadius={82}
+                      paddingAngle={2}
+                      onClick={(entry) => {
+                        const rawKey = (entry as { rawKey?: string })?.rawKey;
+                        if (clickable && rawKey !== undefined) onGroupClick(rawKey);
+                      }}
+                    >
+                      {data.map((entry, idx) => (
+                        <Cell
+                          key={`${entry.rawKey}-${idx}`}
+                          fill={WORKSHOP_CHART_PALETTE[idx % WORKSHOP_CHART_PALETTE.length]}
+                          style={{ cursor: clickable ? "pointer" : "default" }}
+                        />
+                      ))}
+                    </Pie>
+                    <Tooltip />
+                  </PieChart>
+                ) : (
+                  <BarChart data={data}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
+                    <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                    <YAxis tick={{ fontSize: 11 }} />
+                    <Tooltip />
+                    <Bar
+                      dataKey="value"
+                      fill={primaryColor}
+                      radius={[4, 4, 0, 0]}
+                      onClick={(entry) => {
+                        const rawKey = (entry as unknown as { rawKey?: string; payload?: { rawKey?: string } })?.rawKey ??
+                          (entry as unknown as { payload?: { rawKey?: string } })?.payload?.rawKey;
+                        if (clickable && rawKey !== undefined) onGroupClick(rawKey);
+                      }}
+                    >
+                      {data.map((entry, idx) => (
+                        <Cell
+                          key={`${entry.rawKey}-${idx}`}
+                          fill={WORKSHOP_CHART_PALETTE[idx % WORKSHOP_CHART_PALETTE.length]}
+                          style={{ cursor: clickable ? "pointer" : "default" }}
+                        />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                )}
+              </ResponsiveContainer>
+            </div>
+
+            {/* Interactive legend chips for accessible drilldown / cross-filtering */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {data.map((item, idx) => (
+                <button
+                  key={`${item.rawKey}-${idx}`}
+                  type="button"
+                  data-testid={`chart-group-${widget.id}-${item.rawKey || "empty"}`}
+                  disabled={!clickable}
+                  onClick={() => clickable && onGroupClick(item.rawKey)}
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
+                    clickable ? "cursor-pointer hover:border-[var(--accent)]" : "cursor-default"
+                  }`}
+                  style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)", color: "var(--text-primary)" }}
+                >
+                  <span
+                    className="h-2 w-2 rounded-full shrink-0"
+                    style={{ background: WORKSHOP_CHART_PALETTE[idx % WORKSHOP_CHART_PALETTE.length] }}
+                  />
+                  <span>{item.label}</span>
+                  <span className="font-mono-num font-semibold">
+                    {item.value}
+                    {chart?.unit ? ` ${chart.unit}` : ""}
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            {clickable && (
+              <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                {t("appBuilder.chartClickHint")}
+              </div>
+            )}
+            {truncated && (
+              <div className="text-[11px]" style={{ color: "var(--warning-text)" }}>
+                {t("appBuilder.chartTruncatedNotice")}
+              </div>
+            )}
+          </>
+        )}
+      </CardBody>
+    </Card>
+  );
+}
+
+// ============================================================================
+// 3c. Semantic / Hybrid Search Widget
+// ============================================================================
+
+function WorkshopSemanticSearchWidget({
+  ontology,
+  session,
+  widget,
+  title,
+  objectType,
+  filters,
+  onSelectRow,
+}: {
+  ontology: CompiledOntology;
+  session: SessionConfig;
+  widget: WorkshopWidgetSpec;
+  title: string;
+  objectType: string;
+  filters: Record<string, string>;
+  onSelectRow: (row: ObjectView) => void;
+}) {
+  const { t } = useTranslation();
+  const locale = getCurrentLocale();
+  const ot = ontology.objectTypes?.[objectType];
+  const [mode, setMode] = useState<"hybrid" | "semantic" | "text">("hybrid");
+  const [queryText, setQueryText] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [results, setResults] = useState<ObjectView[] | null>(null);
+
+  const runSearch = async () => {
+    const q = queryText.trim();
+    if (!q || !objectType) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const where = objectSetWhere(ontology, objectType, filters);
+      const page = await searchByMode(session, objectType, mode, {
+        query: q,
+        where,
+        pageSize: 15,
+        k: 15,
+      });
+      setResults(page.data ?? []);
+    } catch (e) {
+      setError((e as Error).message);
+      setResults([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const cols =
+    widget.columns && widget.columns.length > 0
+      ? widget.columns
+      : (ot?.propertyOrder ?? []).filter((p) => ot?.properties?.[p]?.type?.base !== "vector").slice(0, 4);
+
+  return (
+    <Card className="h-full" data-testid={`workshop-search-${widget.id}`}>
+      <CardHeader
+        title={
+          <span className="flex items-center gap-1.5">
+            <Search size={14} style={{ color: "var(--accent)" }} />
+            {title}
+          </span>
+        }
+        action={
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <SegmentedControl
+              value={mode}
+              onChange={setMode}
+              options={[
+                { value: "hybrid", label: t("appBuilder.semanticSearchModeHybrid") },
+                { value: "semantic", label: t("appBuilder.semanticSearchModeSemantic") },
+                { value: "text", label: t("appBuilder.semanticSearchModeText") },
+              ]}
+            />
+            {results !== null && (
+              <Badge tone="blue">{t("appBuilder.semanticSearchCount", { count: results.length })}</Badge>
+            )}
+          </div>
+        }
+      />
+      <CardBody className="flex flex-col gap-3">
+        <form
+          className="flex items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void runSearch();
+          }}
+        >
+          <Input
+            value={queryText}
+            onChange={(e) => setQueryText(e.target.value)}
+            placeholder={t("appBuilder.semanticSearchPlaceholder")}
+            className="flex-1"
+            data-testid={`semantic-search-input-${widget.id}`}
+          />
+          <Button
+            type="submit"
+            size="sm"
+            variant="primary"
+            icon={<Search size={13} />}
+            loading={loading}
+            disabled={!queryText.trim()}
+            data-testid={`semantic-search-btn-${widget.id}`}
+          >
+            {t("appBuilder.semanticSearchBtn")}
+          </Button>
+        </form>
+
+        {error && <Callout tone="danger">{error}</Callout>}
+
+        {results === null ? (
+          <div className="text-[12px] py-4 text-center" style={{ color: "var(--text-muted)" }}>
+            {t("appBuilder.semanticSearchEmpty")}
+          </div>
+        ) : results.length === 0 ? (
+          <EmptyState title={t("appBuilder.semanticSearchNoMatch")} />
+        ) : (
+          <div className="flex flex-col gap-1.5 max-h-[320px] overflow-y-auto">
+            {results.map((row) => {
+              const titleText = ot?.titleProperty ? String(row.properties?.[ot.titleProperty] ?? row.pk) : row.pk;
+              return (
+                <button
+                  key={row.rid || row.pk}
+                  type="button"
+                  onClick={() => onSelectRow(row)}
+                  data-testid={`semantic-hit-${row.pk}`}
+                  className="w-full text-left rounded-lg border px-3 py-2 transition-colors hover:border-[var(--accent)] cursor-pointer"
+                  style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono-num text-[12px] font-semibold" style={{ color: "var(--accent)" }}>
+                      {row.pk}
+                    </span>
+                    <span className="text-[12.5px] font-medium truncate flex-1" style={{ color: "var(--text-primary)" }}>
+                      {titleText}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    {cols.map((c) => {
+                      if (c === ot?.primaryKey || c === ot?.titleProperty) return null;
+                      const val = row.properties?.[c];
+                      if (val === undefined || val === null || val === "") return null;
+                      return (
+                        <span key={c} className="truncate max-w-[200px]">
+                          {resolveLabel(ot?.properties?.[c], locale, c)}: {formatVal(val)}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </CardBody>
+    </Card>
+  );
 }
 
 // ============================================================================
@@ -1296,6 +2260,7 @@ function WorkshopActionPanelWidget({
   widget,
   title,
   variables,
+  initialValues,
   onApplied,
 }: {
   ontology: CompiledOntology;
@@ -1303,13 +2268,14 @@ function WorkshopActionPanelWidget({
   widget: WorkshopWidgetSpec;
   title: string;
   variables: Record<string, unknown>;
+  initialValues?: Record<string, string>;
   onApplied: () => void;
 }) {
   const locale = getCurrentLocale();
   const isEn = locale === "en-US";
   const action = widget.actionType ? ontology.actionTypes?.[widget.actionType] : undefined;
 
-  const [values, setValues] = useState<Record<string, string>>({});
+  const [values, setValues] = useState<Record<string, string>>(() => ({ ...(initialValues ?? {}) }));
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ tone: "success" | "warning" | "danger" | "info"; text: string } | null>(null);
 
@@ -1317,7 +2283,7 @@ function WorkshopActionPanelWidget({
   useEffect(() => {
     if (!action) return;
     setValues((prev) => {
-      const next = { ...prev };
+      const next = { ...prev, ...(initialValues ?? {}) };
       for (const pn of action.paramOrder ?? Object.keys(action.parameters ?? {})) {
         const param = action.parameters[pn];
         if (next[pn] === undefined && param?.default !== undefined && param?.default !== null) {
@@ -1325,6 +2291,7 @@ function WorkshopActionPanelWidget({
         }
       }
       for (const [paramName, bindExpr] of Object.entries(widget.paramBindings ?? {})) {
+        if (initialValues && initialValues[paramName] !== undefined) continue;
         const [varName, fieldPath] = bindExpr.split(".");
         const raw = variables[varName];
         if (raw && typeof raw === "object" && "pk" in (raw as Record<string, unknown>)) {
@@ -1340,7 +2307,7 @@ function WorkshopActionPanelWidget({
       }
       return next;
     });
-  }, [action, variables, widget.paramBindings]);
+  }, [action, initialValues, variables, widget.paramBindings]);
 
   if (!action) {
     return (

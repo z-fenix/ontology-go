@@ -10,7 +10,8 @@ import {
   Save,
   Table2,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   applyAction,
   fetchMediaDocumentContent,
@@ -27,7 +28,9 @@ import {
   CardBody,
   CardHeader,
   EmptyState,
+  FieldLabel,
   Input,
+  Modal,
   Select,
   Spinner,
   useToast,
@@ -122,6 +125,7 @@ export function WorkshopKanbanWidget({
   selected,
   onSelect,
   onRefresh,
+  onActionSuccess,
 }: {
   ontology: CompiledOntology;
   session: SessionConfig;
@@ -131,6 +135,7 @@ export function WorkshopKanbanWidget({
   selected: ObjectView | null;
   onSelect: (obj: ObjectView) => void;
   onRefresh: () => void;
+  onActionSuccess?: (obj: ObjectView) => void;
 }) {
   const locale = getCurrentLocale();
   const isEn = locale === "en-US";
@@ -214,6 +219,7 @@ export function WorkshopKanbanWidget({
         );
       }
       onRefresh();
+      onActionSuccess?.(row);
     } catch (e) {
       const msg = (e as Error).message;
       setActionErr(`${row.pk} → ${targetCol}: ${msg}`);
@@ -395,26 +401,73 @@ export function WorkshopKanbanWidget({
 }
 
 // ============================================================================
-// 2. Gantt Timeline Widget (time-range bars grouped by optional swimlane)
+// 2. Gantt Timeline Widget (editable drag/resize + exact modal -> Action Service)
 // ============================================================================
+
+function formatTimestampForAction(ms: number, base?: string): string {
+  const d = new Date(ms);
+  if (base === "date") {
+    return d.toISOString().slice(0, 10);
+  }
+  return d.toISOString();
+}
+
+function formatTimestampForInput(ms: number, base?: string): string {
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return "";
+  if (base === "date") {
+    return d.toISOString().slice(0, 10);
+  }
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function formatShortDateTime(ms: number, isDateOnly: boolean): string {
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return "—";
+  if (isDateOnly) return d.toISOString().slice(0, 10);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+interface GanttDragState {
+  pk: string;
+  row: ObjectView;
+  mode: "move" | "resize-start" | "resize-end";
+  originX: number;
+  trackWidth: number;
+  origStartMs: number;
+  origEndMs: number;
+  previewStartMs: number;
+  previewEndMs: number;
+  moved: boolean;
+}
 
 export function WorkshopGanttWidget({
   ontology,
+  session,
   widget,
   title,
   setState,
   selected,
   onSelect,
+  onRefresh,
+  onActionSuccess,
 }: {
   ontology: CompiledOntology;
+  session?: SessionConfig;
   widget: WorkshopWidgetSpec;
   title: string;
   setState?: ObjectSetViewState;
   selected: ObjectView | null;
   onSelect: (obj: ObjectView) => void;
+  onRefresh?: () => void;
+  onActionSuccess?: (obj: ObjectView) => void;
 }) {
+  const { t } = useTranslation();
   const locale = getCurrentLocale();
   const isEn = locale === "en-US";
+  const { toast } = useToast();
   const otName = widget.objectType || setState?.objectType || "";
   const ot = ontology.objectTypes[otName];
   const rows = setState?.rows ?? [];
@@ -422,6 +475,27 @@ export function WorkshopGanttWidget({
   const startProp = widget.startProperty || "dueAt";
   const endProp = widget.endProperty || startProp;
   const groupProp = widget.groupByProperty || "";
+  const startBase = ot?.properties?.[startProp]?.type?.base;
+  const endBase = ot?.properties?.[endProp]?.type?.base;
+  const isDateOnly = startBase === "date" || endBase === "date";
+  const isSingleDeadline = startProp === endProp && (!widget.endParam || widget.endParam === widget.startParam);
+  const isEditable = Boolean(widget.editable && widget.actionType && session);
+  const actionSpec = widget.actionType ? ontology.actionTypes?.[widget.actionType] : undefined;
+  const stepMs =
+    (widget.stepHours && widget.stepHours > 0 ? widget.stepHours : isDateOnly ? 24 : 6) * 3600 * 1000;
+
+  const [dragState, setDragState] = useState<GanttDragState | null>(null);
+  const dragRef = useRef<GanttDragState | null>(null);
+  const [committingPk, setCommittingPk] = useState<string | null>(null);
+  const [ganttErr, setGanttErr] = useState<string | null>(null);
+
+  const [editTarget, setEditTarget] = useState<{
+    row: ObjectView;
+    label: string;
+    startVal: string;
+    endVal: string;
+    laneVal: string;
+  } | null>(null);
 
   const parsedItems = useMemo(() => {
     const now = Date.now();
@@ -437,7 +511,6 @@ export function WorkshopGanttWidget({
       } else if (Number.isNaN(sMs)) {
         sMs = eMs - 2 * dayMs;
       } else if (Number.isNaN(eMs) || eMs <= sMs) {
-        // When startProperty === endProperty (e.g. dueAt), render a 36h execution bar ending at dueAt
         if (startProp === endProp) {
           eMs = sMs;
           sMs = eMs - 36 * 3600 * 1000;
@@ -456,7 +529,7 @@ export function WorkshopGanttWidget({
     }
     let minMs = Math.min(...rawItems.map((x) => x.sMs));
     let maxMs = Math.max(...rawItems.map((x) => x.eMs));
-    const pad = Math.max(12 * 3600 * 1000, (maxMs - minMs) * 0.08);
+    const pad = Math.max(12 * 3600 * 1000, (maxMs - minMs) * 0.12);
     minMs -= pad;
     maxMs += pad;
     const lanes = Array.from(new Set(rawItems.map((x) => x.lane)));
@@ -471,11 +544,192 @@ export function WorkshopGanttWidget({
       const d = new Date(ts);
       out.push({
         pct: i * 25,
-        label: `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:00`,
+        label: isDateOnly
+          ? `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+          : `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:00`,
       });
     }
     return out;
-  }, [parsedItems.minMs, spanMs]);
+  }, [parsedItems.minMs, spanMs, isDateOnly]);
+
+  const commitReschedule = useCallback(
+    async (row: ObjectView, nextStartMs: number, nextEndMs: number, nextLane?: string) => {
+      if (!widget.actionType || !session) {
+        setGanttErr(t("appBuilder.ganttNoActionHint"));
+        return false;
+      }
+      setGanttErr(null);
+      setCommittingPk(row.pk);
+      try {
+        const objectParam =
+          widget.objectParam ||
+          Object.entries(actionSpec?.parameters ?? {}).find(([, p]) => Boolean(p.type.objectType))?.[0] ||
+          "object";
+        const payload: Record<string, unknown> = { [objectParam]: row.pk };
+        if (widget.startParam) {
+          const pBase = actionSpec?.parameters?.[widget.startParam]?.type?.base ?? startBase;
+          const targetMs = isSingleDeadline ? nextEndMs : nextStartMs;
+          payload[widget.startParam] = formatTimestampForAction(targetMs, pBase);
+        }
+        if (widget.endParam && widget.endParam !== widget.startParam) {
+          const pBase = actionSpec?.parameters?.[widget.endParam]?.type?.base ?? endBase;
+          payload[widget.endParam] = formatTimestampForAction(nextEndMs, pBase);
+        }
+        if (widget.laneParam && nextLane !== undefined && nextLane.trim() !== "") {
+          payload[widget.laneParam] = coerceFieldValue(nextLane.trim(), ot?.properties?.[groupProp]);
+        }
+        const res = await applyAction(session, widget.actionType, payload);
+        if (res.status === "PENDING_APPROVAL") {
+          toast(
+            t("appBuilder.ganttPendingApprovalToast", {
+              pk: row.pk,
+              id: res.approvalId || res.actionRid || "pending",
+            }),
+            { tone: "warning" },
+          );
+        } else {
+          toast(t("appBuilder.ganttSavedToast", { pk: row.pk }), { tone: "success" });
+        }
+        onRefresh?.();
+        onActionSuccess?.(row);
+        return true;
+      } catch (e) {
+        setGanttErr(`${row.pk}: ${(e as Error).message}`);
+        return false;
+      } finally {
+        setCommittingPk(null);
+      }
+    },
+    [
+      actionSpec,
+      endBase,
+      groupProp,
+      isSingleDeadline,
+      onActionSuccess,
+      onRefresh,
+      ot,
+      session,
+      startBase,
+      t,
+      toast,
+      widget.actionType,
+      widget.endParam,
+      widget.laneParam,
+      widget.objectParam,
+      widget.startParam,
+    ],
+  );
+
+  const isDragging = dragState !== null;
+  useEffect(() => {
+    if (!isDragging) return;
+    const onMove = (e: PointerEvent) => {
+      const cur = dragRef.current;
+      if (!cur) return;
+      const dx = e.clientX - cur.originX;
+      if (Math.abs(dx) < 3 && !cur.moved) return;
+      const rawDeltaMs = (dx / Math.max(120, cur.trackWidth)) * spanMs;
+      const snappedDelta = Math.round(rawDeltaMs / stepMs) * stepMs;
+      let nextStart = cur.origStartMs;
+      let nextEnd = cur.origEndMs;
+      if (cur.mode === "move") {
+        nextStart = cur.origStartMs + snappedDelta;
+        nextEnd = cur.origEndMs + snappedDelta;
+      } else if (cur.mode === "resize-start") {
+        nextStart = Math.min(cur.origEndMs - stepMs, cur.origStartMs + snappedDelta);
+      } else {
+        nextEnd = Math.max(cur.origStartMs + stepMs, cur.origEndMs + snappedDelta);
+      }
+      const next: GanttDragState = {
+        ...cur,
+        previewStartMs: nextStart,
+        previewEndMs: nextEnd,
+        moved: true,
+      };
+      dragRef.current = next;
+      setDragState(next);
+    };
+    const onUp = () => {
+      const cur = dragRef.current;
+      dragRef.current = null;
+      setDragState(null);
+      if (cur && cur.moved && (cur.previewStartMs !== cur.origStartMs || cur.previewEndMs !== cur.origEndMs)) {
+        void commitReschedule(cur.row, cur.previewStartMs, cur.previewEndMs);
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+  }, [isDragging, spanMs, stepMs, commitReschedule]);
+
+  const startDrag = (
+    e: React.PointerEvent,
+    row: ObjectView,
+    mode: "move" | "resize-start" | "resize-end",
+    sMs: number,
+    eMs: number,
+  ) => {
+    if (!isEditable || committingPk) return;
+    e.stopPropagation();
+    const trackEl = (e.currentTarget as HTMLElement).closest("[data-gantt-track]") as HTMLElement | null;
+    const trackWidth = trackEl?.getBoundingClientRect().width || 480;
+    const next: GanttDragState = {
+      pk: row.pk,
+      row,
+      mode,
+      originX: e.clientX,
+      trackWidth,
+      origStartMs: sMs,
+      origEndMs: eMs,
+      previewStartMs: sMs,
+      previewEndMs: eMs,
+      moved: false,
+    };
+    dragRef.current = next;
+    setDragState(next);
+  };
+
+  const openEditModal = (row: ObjectView, label: string, sMs: number, eMs: number, lane: string) => {
+    if (!isEditable) return;
+    const sBase = widget.startParam ? actionSpec?.parameters?.[widget.startParam]?.type?.base ?? startBase : startBase;
+    const eBase = widget.endParam ? actionSpec?.parameters?.[widget.endParam]?.type?.base ?? endBase : endBase;
+    setEditTarget({
+      row,
+      label,
+      startVal: formatTimestampForInput(isSingleDeadline ? eMs : sMs, sBase),
+      endVal: formatTimestampForInput(eMs, eBase),
+      laneVal: groupProp ? String(row.properties?.[groupProp] ?? "") : lane,
+    });
+  };
+
+  const submitEditModal = async () => {
+    if (!editTarget) return;
+    const sBase = widget.startParam ? actionSpec?.parameters?.[widget.startParam]?.type?.base ?? startBase : startBase;
+    const eBase = widget.endParam ? actionSpec?.parameters?.[widget.endParam]?.type?.base ?? endBase : endBase;
+    const parseInputMs = (raw: string, base?: string): number => {
+      if (!raw) return Number.NaN;
+      if (base === "date") return Date.parse(`${raw}T00:00:00.000Z`);
+      return new Date(raw).getTime();
+    };
+    const nextStart = parseInputMs(editTarget.startVal, sBase);
+    const nextEnd =
+      widget.endParam && widget.endParam !== widget.startParam
+        ? parseInputMs(editTarget.endVal, eBase)
+        : nextStart;
+    if (Number.isNaN(nextStart) && Number.isNaN(nextEnd)) return;
+    const ok = await commitReschedule(
+      editTarget.row,
+      Number.isNaN(nextStart) ? nextEnd : nextStart,
+      Number.isNaN(nextEnd) ? nextStart : nextEnd,
+      widget.laneParam ? editTarget.laneVal : undefined,
+    );
+    if (ok) setEditTarget(null);
+  };
+
+  const laneEnumOpts = groupProp ? enumOptionsFor(ot?.properties?.[groupProp], ontology) : [];
 
   return (
     <Card className="overflow-hidden h-full" data-testid={`workshop-gantt-${widget.id}`}>
@@ -487,20 +741,35 @@ export function WorkshopGanttWidget({
           </span>
         }
         action={
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {isEditable && <Badge tone="green">{t("appBuilder.ganttEditableBadge")}</Badge>}
             <Badge tone="neutral" mono>
               {startProp} → {endProp}
             </Badge>
             {groupProp && (
               <Badge tone="blue" mono>
-                lane:{groupProp}
+                {groupProp}
               </Badge>
             )}
             <Badge mono>{rows.length}</Badge>
           </div>
         }
       />
-      <CardBody>
+      <CardBody className="flex flex-col gap-2.5">
+        {isEditable && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+            <span>{t("appBuilder.ganttDragHint")}</span>
+            {dragState && (
+              <Badge tone="amber" mono>
+                {t("appBuilder.ganttPreviewRange", {
+                  start: formatShortDateTime(dragState.previewStartMs, isDateOnly),
+                  end: formatShortDateTime(dragState.previewEndMs, isDateOnly),
+                })}
+              </Badge>
+            )}
+          </div>
+        )}
+        {ganttErr && <Callout tone="danger">{ganttErr}</Callout>}
         {setState?.error ? (
           <Callout tone="danger">{setState.error}</Callout>
         ) : setState?.loading ? (
@@ -535,9 +804,13 @@ export function WorkshopGanttWidget({
               return (
                 <div key={lane} className="flex flex-col gap-1.5 py-1 border-b last:border-b-0" style={{ borderColor: "var(--border-subtle)" }}>
                   {laneItems.map(({ row, sMs, eMs, label, status }, rowIdx) => {
-                    const leftPct = Math.max(0, Math.min(92, ((sMs - parsedItems.minMs) / spanMs) * 100));
-                    const widthPct = Math.max(6, Math.min(100 - leftPct, ((eMs - sMs) / spanMs) * 100));
+                    const isDraggingThis = dragState?.pk === row.pk;
+                    const effStartMs = isDraggingThis ? dragState.previewStartMs : sMs;
+                    const effEndMs = isDraggingThis ? dragState.previewEndMs : eMs;
+                    const leftPct = Math.max(0, Math.min(92, ((effStartMs - parsedItems.minMs) / spanMs) * 100));
+                    const widthPct = Math.max(6, Math.min(100 - leftPct, ((effEndMs - effStartMs) / spanMs) * 100));
                     const isSel = selected?.pk === row.pk && selected?.type === row.type;
+                    const isBusy = committingPk === row.pk;
                     const color = barColor(status);
                     return (
                       <div
@@ -547,30 +820,77 @@ export function WorkshopGanttWidget({
                         className="grid grid-cols-12 items-center gap-2 rounded-md px-1.5 py-1 cursor-pointer transition-colors"
                         style={isSel ? { background: "var(--accent-soft)" } : undefined}
                       >
-                        <div className="col-span-3 min-w-0 flex items-center gap-1.5">
-                          {rowIdx === 0 ? (
-                            <Badge tone="neutral" mono className="shrink-0">
-                              {lane}
-                            </Badge>
-                          ) : (
-                            <span className="w-2 shrink-0" />
+                        <div className="col-span-3 min-w-0 flex items-center justify-between gap-1">
+                          <div className="min-w-0 flex items-center gap-1.5">
+                            {rowIdx === 0 ? (
+                              <Badge tone="neutral" mono className="shrink-0">
+                                {lane}
+                              </Badge>
+                            ) : (
+                              <span className="w-2 shrink-0" />
+                            )}
+                            <span className="text-[11.5px] truncate" style={{ color: "var(--text-primary)" }} title={`${row.pk} · ${label}`}>
+                              {row.pk}
+                            </span>
+                          </div>
+                          {isEditable && (
+                            <button
+                              type="button"
+                              data-testid={`gantt-edit-${row.pk}`}
+                              title={t("appBuilder.ganttEditBtn")}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openEditModal(row, label, sMs, eMs, lane);
+                              }}
+                              className="shrink-0 rounded p-1 hover:bg-black/10 transition-colors cursor-pointer"
+                              style={{ color: "var(--accent)" }}
+                            >
+                              <Edit3 size={12} />
+                            </button>
                           )}
-                          <span className="text-[11.5px] truncate" style={{ color: "var(--text-primary)" }} title={`${row.pk} · ${label}`}>
-                            {row.pk}
-                          </span>
                         </div>
-                        <div className="col-span-9 relative h-6 rounded" style={{ background: "var(--bg-subtle)" }}>
+                        <div
+                          data-gantt-track
+                          className="col-span-9 relative h-7 rounded select-none"
+                          style={{ background: "var(--bg-subtle)" }}
+                        >
                           <div
-                            className="absolute top-0.5 bottom-0.5 rounded px-2 flex items-center gap-1.5 text-[11px] font-medium text-white shadow-xs overflow-hidden whitespace-nowrap"
+                            onPointerDown={isEditable ? (e) => startDrag(e, row, "move", sMs, eMs) : undefined}
+                            onDoubleClick={
+                              isEditable
+                                ? (e) => {
+                                    e.stopPropagation();
+                                    openEditModal(row, label, sMs, eMs, lane);
+                                  }
+                                : undefined
+                            }
+                            className={`absolute top-0.5 bottom-0.5 rounded px-2 flex items-center gap-1.5 text-[11px] font-medium text-white shadow-xs overflow-hidden whitespace-nowrap ${
+                              isEditable ? "cursor-grab active:cursor-grabbing" : ""
+                            }`}
                             style={{
                               left: `${leftPct}%`,
                               width: `${widthPct}%`,
                               background: color,
-                              outline: isSel ? "2px solid var(--text-primary)" : undefined,
+                              opacity: isBusy ? 0.55 : isDraggingThis ? 0.9 : 1,
+                              outline: isSel || isDraggingThis ? "2px solid var(--text-primary)" : undefined,
                             }}
-                            title={`${row.pk} · ${label} (${new Date(sMs).toLocaleString()} → ${new Date(eMs).toLocaleString()})`}
+                            title={`${row.pk} · ${label} (${formatShortDateTime(effStartMs, isDateOnly)} → ${formatShortDateTime(effEndMs, isDateOnly)})`}
                           >
-                            <span className="truncate">{label}</span>
+                            {isEditable && !isSingleDeadline && (
+                              <span
+                                data-testid={`gantt-resize-start-${row.pk}`}
+                                onPointerDown={(e) => startDrag(e, row, "resize-start", sMs, eMs)}
+                                className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize bg-white/30 hover:bg-white/60"
+                              />
+                            )}
+                            <span className="truncate px-0.5">{label}</span>
+                            {isEditable && (
+                              <span
+                                data-testid={`gantt-resize-end-${row.pk}`}
+                                onPointerDown={(e) => startDrag(e, row, "resize-end", sMs, eMs)}
+                                className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize bg-white/30 hover:bg-white/60"
+                              />
+                            )}
                           </div>
                         </div>
                       </div>
@@ -582,6 +902,97 @@ export function WorkshopGanttWidget({
           </div>
         )}
       </CardBody>
+
+      {/* Exact Schedule Reschedule Modal */}
+      <Modal
+        open={editTarget !== null}
+        onClose={() => setEditTarget(null)}
+        title={t("appBuilder.ganttModalTitle")}
+        subtitle={editTarget ? `${editTarget.row.pk} · ${editTarget.label}` : undefined}
+        width={460}
+        footer={
+          <>
+            <Button size="sm" onClick={() => setEditTarget(null)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              icon={<Save size={13} />}
+              loading={committingPk !== null}
+              onClick={() => void submitEditModal()}
+              data-testid="gantt-edit-save-btn"
+            >
+              {t("appBuilder.ganttSaveBtn")}
+            </Button>
+          </>
+        }
+      >
+        {editTarget && (
+          <div className="flex flex-col gap-3" data-testid="gantt-edit-modal">
+            {widget.startParam && (
+              <div>
+                <FieldLabel required>
+                  {isSingleDeadline ? t("appBuilder.ganttEndLabel") : t("appBuilder.ganttStartLabel")}
+                </FieldLabel>
+                <Input
+                  type={
+                    (actionSpec?.parameters?.[widget.startParam]?.type?.base ?? startBase) === "date"
+                      ? "date"
+                      : "datetime-local"
+                  }
+                  value={editTarget.startVal}
+                  onChange={(e) => setEditTarget((prev) => (prev ? { ...prev, startVal: e.target.value } : prev))}
+                  className="w-full"
+                  data-testid="gantt-edit-start-input"
+                />
+              </div>
+            )}
+            {widget.endParam && widget.endParam !== widget.startParam && (
+              <div>
+                <FieldLabel required>{t("appBuilder.ganttEndLabel")}</FieldLabel>
+                <Input
+                  type={
+                    (actionSpec?.parameters?.[widget.endParam]?.type?.base ?? endBase) === "date"
+                      ? "date"
+                      : "datetime-local"
+                  }
+                  value={editTarget.endVal}
+                  onChange={(e) => setEditTarget((prev) => (prev ? { ...prev, endVal: e.target.value } : prev))}
+                  className="w-full"
+                  data-testid="gantt-edit-end-input"
+                />
+              </div>
+            )}
+            {widget.laneParam && (
+              <div>
+                <FieldLabel>{t("appBuilder.ganttLaneLabel")}</FieldLabel>
+                {laneEnumOpts.length > 0 ? (
+                  <Select
+                    value={editTarget.laneVal}
+                    onChange={(e) => setEditTarget((prev) => (prev ? { ...prev, laneVal: e.target.value } : prev))}
+                    className="w-full"
+                    data-testid="gantt-edit-lane-input"
+                  >
+                    {laneEnumOpts.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {resolveEnumLabel(opt, ot?.properties?.[groupProp], ontology, locale).label} ({opt})
+                      </option>
+                    ))}
+                  </Select>
+                ) : (
+                  <Input
+                    value={editTarget.laneVal}
+                    onChange={(e) => setEditTarget((prev) => (prev ? { ...prev, laneVal: e.target.value } : prev))}
+                    className="w-full"
+                    data-testid="gantt-edit-lane-input"
+                  />
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
     </Card>
   );
 }
@@ -599,6 +1010,7 @@ export function WorkshopEditableGridWidget({
   selected,
   onSelect,
   onRefresh,
+  onActionSuccess,
 }: {
   ontology: CompiledOntology;
   session: SessionConfig;
@@ -608,6 +1020,7 @@ export function WorkshopEditableGridWidget({
   selected: ObjectView | null;
   onSelect: (obj: ObjectView) => void;
   onRefresh: () => void;
+  onActionSuccess?: (obj?: ObjectView) => void;
 }) {
   const locale = getCurrentLocale();
   const isEn = locale === "en-US";
@@ -674,6 +1087,7 @@ export function WorkshopEditableGridWidget({
       });
       toast(isEn ? `Committed changes for ${row.pk}` : `已通过动作回写提交 ${row.pk} 的行内编辑`, { tone: "success" });
       onRefresh();
+      onActionSuccess?.(row);
     } catch (e) {
       setGridMsg({ tone: "danger", text: `${row.pk}: ${(e as Error).message}` });
     } finally {
@@ -713,7 +1127,10 @@ export function WorkshopEditableGridWidget({
       }
     }
     setSubmitting(null);
-    if (ok > 0) onRefresh();
+    if (ok > 0) {
+      onRefresh();
+      onActionSuccess?.();
+    }
     if (errs.length > 0) {
       setGridMsg({
         tone: "warning",
