@@ -327,6 +327,18 @@ var (
 		Name: "onto_crypto_legacy_key_decrypts_total",
 		Help: "Decryptions using a previous master key during rotation, by scope (iam|secrets).",
 	}, []string{"scope"})
+
+	// FunctionReleaseCalls counts hosted function calls by runtime, release version, and result.
+	FunctionReleaseCalls = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_function_release_calls_total",
+		Help: "Hosted function runtime invocations, by runtime, release version, and result (ok|error).",
+	}, []string{"runtime", "version", "result"})
+
+	// FunctionCanaryRollbacks counts automatic canary rollbacks triggered by error-rate or breaker guards.
+	FunctionCanaryRollbacks = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_function_canary_rollbacks_total",
+		Help: "Automatic function canary rollbacks triggered by data-plane health guards, by ontology and runtime.",
+	}, []string{"ontology", "runtime"})
 )
 
 func init() {
@@ -347,6 +359,7 @@ func init() {
 		PipelineRuns, PipelineQuarantinedRows,
 		FGASyncErrors, FGASyncUnconfirmed,
 		CryptoLegacyDecrypts,
+		FunctionReleaseCalls, FunctionCanaryRollbacks,
 	)
 }
 
@@ -686,4 +699,17 @@ func ForgetFGASync(org, ontology string) {
 // CountCryptoLegacyDecrypt records one decryption served by a rotated previous master key.
 func CountCryptoLegacyDecrypt(scope string) {
 	CryptoLegacyDecrypts.WithLabelValues(scope).Inc()
+}
+
+// ObserveFunctionReleaseCall records one hosted function invocation tagged with its release version.
+func ObserveFunctionReleaseCall(runtime, version string, err error) {
+	if version == "" {
+		version = "default"
+	}
+	FunctionReleaseCalls.WithLabelValues(runtime, actionTypes.bound(version), result(err)).Inc()
+}
+
+// CountFunctionCanaryRollback increments the automatic canary rollback counter.
+func CountFunctionCanaryRollback(ontology, runtime string) {
+	FunctionCanaryRollbacks.WithLabelValues(actionTypes.bound(ontology), actionTypes.bound(runtime)).Inc()
 }

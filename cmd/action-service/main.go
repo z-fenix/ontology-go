@@ -193,6 +193,7 @@ func main() {
 				Dispatcher: &workflow.Dispatcher{Client: tc},
 				SyncWait:        envDuration("ONTO_ACTION_SYNC_WAIT", 10*time.Second),
 				RuntimeResolver: rtReg.Resolve,
+				RuntimeSelector: rtReg.Select,
 				Visible:         visible,
 				Attachments:     attMgr,
 				Scenarios:       &objstore.PGScenarioStore{DB: pool},

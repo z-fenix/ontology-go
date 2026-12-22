@@ -37,11 +37,23 @@ import (
 // MaxFunctionResponse bounds a runtime's response body.
 const MaxFunctionResponse = 4 << 20
 
+// RuntimeRouteContext supplies caller, branch, and version-pin signals for multi-version canary routing.
+type RuntimeRouteContext struct {
+	Ontology         string
+	RuntimeName      string
+	Branch           string
+	ActorID          string
+	Groups           []string
+	RequestedVersion string
+}
+
 // RemoteRuntime calls functions hosted by an out-of-process runtime.
 type RemoteRuntime struct {
-	// Name is the runtime as written in action type YAML (typescript | python).
+	// Name is the logical runtime name declared in ontology YAML (e.g. mro_fn, typescript, python).
 	Name string
-	// URL is the runtime service's base URL, e.g. http://py-functions:9100.
+	// Version identifies the hosted release version served by this endpoint (e.g. v1, v2).
+	Version string
+	// URL is the runtime service's base URL, e.g. http://ont-fn-mro-v1:9100.
 	URL string
 	// CallbackURL is this service's base URL as reachable from the runtime.
 	CallbackURL string
@@ -62,6 +74,8 @@ type RemoteRuntime struct {
 	// Timeout one at a time. Business rejections (the runtime answering 422) do not count
 	// towards it.
 	Breaker *CircuitBreaker
+	// OnOutcome, when set, observes each invocation's infrastructure outcome for canary auto-rollback guards.
+	OnOutcome func(infraErr bool, breakerOpen bool, dur time.Duration)
 
 	semOnce sync.Once
 	sem     chan struct{}
@@ -616,6 +630,9 @@ func (rt *RemoteRuntime) CallQuery(ctx context.Context, ont *spec.CompiledOntolo
 func (rt *RemoteRuntime) withAdmission(run func() error) error {
 	if rt.Breaker != nil && !rt.Breaker.Allow() {
 		metrics.CountRuntimeRejection(rt.Name, "circuit_open")
+		if rt.OnOutcome != nil {
+			rt.OnOutcome(true, true, 0)
+		}
 		return apperr.New(http.StatusServiceUnavailable, "FUNCTION_RUNTIME_UNAVAILABLE",
 			"the %s function runtime is temporarily unavailable (circuit open after repeated failures)", rt.Name)
 	}
@@ -631,10 +648,22 @@ func (rt *RemoteRuntime) withAdmission(run func() error) error {
 	}
 	start := time.Now()
 	err := run()
+	dur := time.Since(start)
+	infraErr := isRuntimeInfraError(err)
+	breakerOpen := false
 	if rt.Breaker != nil {
-		rt.Breaker.RecordResult(!isRuntimeInfraError(err))
+		rt.Breaker.RecordResult(!infraErr)
+		if infraErr {
+			breakerOpen = !rt.Breaker.Allow()
+		}
 	}
-	metrics.ObserveRuntimeCall(rt.Name, err, time.Since(start))
+	metrics.ObserveRuntimeCall(rt.Name, err, dur)
+	if rt.Version != "" {
+		metrics.ObserveFunctionReleaseCall(rt.Name, rt.Version, err)
+	}
+	if rt.OnOutcome != nil {
+		rt.OnOutcome(infraErr, breakerOpen, dur)
+	}
 	return err
 }
 

@@ -1440,6 +1440,230 @@ paths:
       responses:
         '200':
           description: Closed change proposal.
+  /api/v1/ontologies/{ont}/functions/packages:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listFunctionPackages
+      summary: List hosted function packages, active/canary releases, and available host drivers
+      tags:
+      - functions
+      responses:
+        '200':
+          description: List of hosted function packages.
+  /api/v1/ontologies/{ont}/functions/audit:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listFunctionHostAudit
+      summary: List immutable function hosting lifecycle audit events
+      tags:
+      - functions
+      responses:
+        '200':
+          description: Audit events list.
+  /api/v1/ontologies/{ont}/functions/packages/{name}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getFunctionPackage
+      summary: Get one hosted function package with release history and audit trail
+      tags:
+      - functions
+      responses:
+        '200':
+          description: Function package detail.
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: upsertFunctionPackage
+      summary: Create or update function package hosting policy (driver, standby retention, auto-rollback)
+      tags:
+      - functions
+      responses:
+        '200':
+          description: Saved function package policy.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/functions/packages/{name}/rotate-token:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: rotateFunctionPackageToken
+      summary: Rotate per-package encrypted runtime bearer token
+      tags:
+      - functions
+      responses:
+        '200':
+          description: Rotated token metadata.
+  /api/v1/ontologies/{ont}/functions/packages/{name}/releases:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listFunctionReleases
+      summary: List immutable releases of a function package
+      tags:
+      - functions
+      responses:
+        '200':
+          description: Release list.
+    post:
+      operationId: deployFunctionRelease
+      summary: Deploy a new versioned Docker or External release with /healthz and /functions contract gates
+      tags:
+      - functions
+      responses:
+        '201':
+          description: Deployed function release.
+        '422':
+          description: Manifest failed ontology function contract validation (FUNCTION_CONTRACT_MISMATCH).
+  /api/v1/ontologies/{ont}/functions/packages/{name}/rollout:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    put:
+      operationId: updateFunctionRollout
+      summary: Update canary traffic weight (0-100%) and targeted HEADER/GROUP/BRANCH routing rules
+      tags:
+      - functions
+      responses:
+        '200':
+          description: Updated rollout state.
+  /api/v1/ontologies/{ont}/functions/packages/{name}/promote:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: promoteFunctionRelease
+      summary: Promote a READY or CANARY release to ACTIVE (100% traffic) and enforce standby GC
+      tags:
+      - functions
+      responses:
+        '200':
+          description: Promoted release.
+  /api/v1/ontologies/{ont}/functions/packages/{name}/rollback:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: rollbackFunctionPackage
+      summary: Instantly abort canary or cut 100% traffic back to a warm standby release
+      tags:
+      - functions
+      responses:
+        '200':
+          description: Updated package routing after rollback.
+  /api/v1/ontologies/{ont}/functions/packages/{name}/releases/{version}/retire:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: version
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: retireFunctionRelease
+      summary: Stop containers and retire a non-active function release
+      tags:
+      - functions
+      responses:
+        '200':
+          description: Retired release.
+        '409':
+          description: Release is actively serving traffic (RELEASE_IN_USE).
+  /api/v1/ontologies/{ont}/functions/packages/{name}/releases/{version}/logs:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: version
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getFunctionReleaseLogs
+      summary: Retrieve recent container stdout/stderr logs for a DOCKER-hosted release
+      tags:
+      - functions
+      responses:
+        '200':
+          description: Container logs text.
   /api/v1/ontologies/{ont}/studio/audit:
     parameters:
     - name: ont
@@ -2968,6 +3192,58 @@ paths:
                 additionalProperties: true
         '403':
           $ref: '#/components/responses/Forbidden'
+  /api/v1/internal/runtimes/routing:
+    get:
+      operationId: getInternalRuntimeRouting
+      summary: Fetch multi-version function runtime routing snapshot (service-token authenticated)
+      tags:
+      - functions
+      responses:
+        '200':
+          description: Routing entries with active/canary endpoints, targeted rules, and decrypted per-package bearer tokens.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/internal/runtimes/auto-rollback:
+    post:
+      operationId: reportInternalCanaryAutoRollback
+      summary: Trigger canary auto-rollback to active release on sustained canary failures (service-token authenticated)
+      tags:
+      - functions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ontology, runtime, canaryVersion]
+              properties:
+                ontology: { type: string }
+                runtime: { type: string }
+                canaryVersion: { type: string }
+                reason: { type: string }
+                errorRate: { type: number }
+                samples: { type: integer }
+      responses:
+        '200':
+          description: Auto-rollback result and updated package routing state.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '500':
+          $ref: '#/components/responses/Internal'
 components:
   securitySchemes:
     bearerAuth:

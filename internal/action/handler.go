@@ -183,6 +183,9 @@ func (h *Handler) withOntology(next http.HandlerFunc) http.HandlerFunc {
 		if branch != tenant.DefaultBranch {
 			w.Header().Set(tenant.BranchHeader, branch)
 		}
+		if fnVer := strings.TrimSpace(r.Header.Get(tenant.FunctionVersionHeader)); fnVer != "" {
+			ctx = tenant.WithFunctionVersion(ctx, fnVer)
+		}
 		ctx = objstore.WithCallerMarkings(ctx, actor.Markings)
 		ctx = context.WithValue(ctx, actorCtxKey{}, actor)
 		next(w, r.WithContext(ctx))

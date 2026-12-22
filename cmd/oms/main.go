@@ -125,6 +125,24 @@ func main() {
 	pipeExec.Connectors = pipeline.NewConnectorResolver(connector.Addresses{Secrets: secretProvider, Egress: egressStore})
 	staticPy := pipeline.ParseStaticPythonTargets(os.Getenv("ONTO_FUNCTION_RUNTIMES"), strings.TrimSpace(os.Getenv("ONTO_FUNCTION_RUNTIME_TOKEN")))
 	pipeExec.PythonTargets = func(ctx context.Context, ontology, runtimeName string) (pipeline.RunnerPythonTarget, error) {
+		// Prefer hosted function releases (honoring branch pins and encrypted per-package bearer tokens).
+		if entries, err := fnHostSvc.BuildRoutingSnapshot(ctx); err == nil {
+			branch := tenant.BranchFrom(ctx)
+			for _, e := range entries {
+				if e.Ontology != ontology || e.RuntimeName != runtimeName || !strings.EqualFold(e.Status, "ACTIVE") {
+					continue
+				}
+				ver := e.ActiveVersion
+				if branch != "" && branch != tenant.DefaultBranch {
+					if pinned, ok := e.BranchPins[branch]; ok && pinned != "" {
+						ver = pinned
+					}
+				}
+				if tgt, ok := e.Targets[ver]; ok && len(tgt.Endpoints) > 0 {
+					return pipeline.RunnerPythonTarget{RuntimeName: e.RuntimeName, BaseURL: tgt.Endpoints[0], Token: e.BearerToken}, nil
+				}
+			}
+		}
 		if rts, err := store.ListRuntimes(ctx, ontology); err == nil {
 			for _, rt := range rts {
 				if rt.RuntimeName == runtimeName && strings.EqualFold(rt.Status, "ACTIVE") {

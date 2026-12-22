@@ -223,7 +223,17 @@ func (s *Service) ExecuteFunction(ctx context.Context, c Caller, fnName string, 
 		}
 	} else {
 		var rt *action.RemoteRuntime
-		if s.RuntimeResolver != nil {
+		if s.RuntimeSelector != nil {
+			rt = s.RuntimeSelector(ctx, action.RuntimeRouteContext{
+				Ontology:         ont.APIName,
+				RuntimeName:      ft.Function.Runtime,
+				Branch:           tenant.BranchFrom(ctx),
+				ActorID:          c.ID,
+				Groups:           c.Groups,
+				RequestedVersion: tenant.FunctionVersionFrom(ctx),
+			})
+		}
+		if rt == nil && s.RuntimeResolver != nil {
 			rt = s.RuntimeResolver(ont.APIName, ft.Function.Runtime)
 		}
 		if rt == nil && s.Runtimes != nil {

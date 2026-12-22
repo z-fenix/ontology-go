@@ -10,9 +10,32 @@ const (
 	DefaultBranch = "main"
 	// BranchHeader is the HTTP header selecting an ontology draft branch context.
 	BranchHeader = "X-Onto-Branch"
+	// FunctionVersionHeader pins function runtime invocations to a specific hosted release version.
+	FunctionVersionHeader = "X-Onto-Function-Version"
 )
 
 type branchKey struct{}
+type functionVersionKey struct{}
+
+// WithFunctionVersion attaches an explicit hosted function release version header to ctx.
+func WithFunctionVersion(ctx context.Context, version string) context.Context {
+	v := strings.TrimSpace(version)
+	if v == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, functionVersionKey{}, v)
+}
+
+// FunctionVersionFrom extracts any explicit X-Onto-Function-Version pinned on ctx.
+func FunctionVersionFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if s, ok := ctx.Value(functionVersionKey{}).(string); ok {
+		return s
+	}
+	return ""
+}
 
 // NormalizeBranch returns DefaultBranch when raw is blank.
 func NormalizeBranch(raw string) string {

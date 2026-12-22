@@ -359,3 +359,13 @@ groups:
         annotations:
           summary: "Previous master key still decrypting data ({{ $labels.scope }})"
           description: "Decryptions for scope {{ $labels.scope }} are still using a rotated previous master key; run recovery rotate-keys and verify zero remaining legacy rows."
+
+      - alert: OntologyFunctionCanaryAutoRollback
+        expr: sum by (ontology, runtime) (increase(onto_function_canary_rollbacks_total[15m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+          domain: functions
+        annotations:
+          summary: "Automatic canary rollback triggered ({{ $labels.ontology }}/{{ $labels.runtime }})"
+          description: "Function runtime {{ $labels.runtime }} on ontology {{ $labels.ontology }} automatically rolled back a failing canary release."

@@ -243,6 +243,7 @@ func run() error {
 			Clearances:      clearances,
 			Committer:       committer,
 			RuntimeResolver: rtReg.Resolve,
+			RuntimeSelector: rtReg.Select,
 			Dispatcher:      dispatcher,
 			Approvals:       &action.PGApprovalStore{DB: pool},
 			SyncWait:        envDuration("ONTO_AUTOMATE_SYNC_WAIT", 5*time.Second),

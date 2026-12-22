@@ -48,6 +48,8 @@ type Engine struct {
 	Runtimes map[string]*RemoteRuntime
 	// RuntimeResolver, when set, dynamically resolves (ontology, runtimeName) from OMS / env registry.
 	RuntimeResolver func(ontology, runtimeName string) *RemoteRuntime
+	// RuntimeSelector, when set, resolves a versioned runtime using branch, caller groups, and version-pin headers.
+	RuntimeSelector func(ctx context.Context, rc RuntimeRouteContext) *RemoteRuntime
 	// Visible, when set, lets function reads filter Find results by the actor's visible set
 	// (OpenFGA ListObjects) instead of one Check per object.
 	Visible *authz.VisibleSets
@@ -565,7 +567,17 @@ func (e *Engine) buildEdits(ctx context.Context, ont *spec.CompiledOntology, at 
 	}
 	var fn Func
 	var rt *RemoteRuntime
-	if e.RuntimeResolver != nil {
+	if e.RuntimeSelector != nil {
+		rt = e.RuntimeSelector(ctx, RuntimeRouteContext{
+			Ontology:         ont.APIName,
+			RuntimeName:      at.Function.Runtime,
+			Branch:           tenant.BranchFrom(ctx),
+			ActorID:          actor.ID,
+			Groups:           actor.Groups,
+			RequestedVersion: tenant.FunctionVersionFrom(ctx),
+		})
+	}
+	if rt == nil && e.RuntimeResolver != nil {
 		rt = e.RuntimeResolver(ont.APIName, at.Function.Runtime)
 	}
 	if rt == nil && e.Runtimes != nil {

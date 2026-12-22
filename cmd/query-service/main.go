@@ -205,6 +205,7 @@ func main() {
 			PageTokens:       pageTokens,
 			Scenarios:        &objstore.PGScenarioStore{DB: pool},
 			RuntimeResolver:  rtReg.Resolve,
+			RuntimeSelector:  rtReg.Select,
 			Logic:            logicExec,
 			Virtual:          virtualExec,
 			Webhooks:         webhookExec,

@@ -141,6 +141,9 @@ func (h *Handler) withOntologyAndScenario(next http.HandlerFunc) http.HandlerFun
 			w.Header().Set(tenant.BranchHeader, branch)
 			ctx = h.Service.withBranchMain(ctx)
 		}
+		if fnVer := strings.TrimSpace(r.Header.Get(tenant.FunctionVersionHeader)); fnVer != "" {
+			ctx = tenant.WithFunctionVersion(ctx, fnVer)
+		}
 		ctx = objstore.WithCallerMarkings(ctx, c.Markings)
 		if embMode := r.Header.Get(media.EmbeddingModeHeader); embMode != "" {
 			ctx = withEmbeddingMode(ctx, embMode)
