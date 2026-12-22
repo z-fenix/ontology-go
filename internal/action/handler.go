@@ -95,6 +95,8 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/actions/{action}/validate", wrap(h.run(ModeValidate)))
 		r.Post("/actions/{action}/apply", wrap(h.run(ModeApply)))
 		r.Post("/actions/{action}/applyBatch", wrap(h.applyBatch))
+		r.Post("/import/preview", wrap(h.importPreview))
+		r.Post("/import/commit", wrap(h.importCommit))
 		r.Get("/actionRuns", wrap(h.listRuns))
 		r.Get("/actionRuns/{rid}", wrap(h.getRun))
 		r.Get("/actionRuns/{rid}/edits", wrap(h.getRunEdits))

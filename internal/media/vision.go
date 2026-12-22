@@ -55,6 +55,7 @@ type ExtractionDraft struct {
 	MediaSetID         string          `json:"mediaSetId"`
 	DocumentID         string          `json:"documentId"`
 	DocumentVersion    int             `json:"documentVersion"`
+	PipelineID         string          `json:"pipelineId,omitempty"`
 	TargetObjectType   string          `json:"targetObjectType,omitempty"`
 	TargetActionType   string          `json:"targetActionType"`
 	ProviderMode       string          `json:"providerMode"`
@@ -63,8 +64,10 @@ type ExtractionDraft struct {
 	Instructions       string          `json:"instructions,omitempty"`
 	ExtractedFields    map[string]any  `json:"extractedFields"`
 	FieldCitations     []FieldCitation `json:"fieldCitations"`
+	MinConfidence      float64         `json:"minConfidence"`
 	Warnings           []string        `json:"warnings"`
-	Status             string          `json:"status"` // PENDING_REVIEW | SUBMITTED | REJECTED
+	Status             string          `json:"status"` // PENDING_REVIEW | AUTO_COMMITTED | SUBMITTED | REJECTED
+	BoundAttachmentID  string          `json:"boundAttachmentId,omitempty"`
 	SubmittedActionRID string          `json:"submittedActionRid,omitempty"`
 	ActionResponse     map[string]any  `json:"actionResponse,omitempty"`
 	CreatedBy          string          `json:"createdBy,omitempty"`
@@ -1061,7 +1064,31 @@ func maxInt(a, b int) int {
 // Extraction Draft PostgreSQL Persistence (Strict PG 19 Tenant RLS)
 // ============================================================================
 
-// CreateExtractionDraft persists a newly generated Vision extraction draft in PENDING_REVIEW status.
+const extractionDraftSelectCols = `
+id, org_id, ontology, media_set_id, document_id, document_version, pipeline_id,
+target_object_type, target_action_type, provider_mode, provider_name, model_name, instructions,
+extracted_fields, field_citations, min_confidence, warnings, status, bound_attachment_id,
+submitted_action_rid, action_response, created_by, reviewer, review_notes,
+created_at, updated_at, submitted_at`
+
+func scanExtractionDraft(row pgx.Row) (ExtractionDraft, error) {
+	var out ExtractionDraft
+	var outFieldsRaw, outCitationsRaw, outActionRespRaw []byte
+	err := row.Scan(
+		&out.ID, &out.OrgID, &out.Ontology, &out.MediaSetID, &out.DocumentID, &out.DocumentVersion, &out.PipelineID,
+		&out.TargetObjectType, &out.TargetActionType, &out.ProviderMode, &out.ProviderName, &out.ModelName,
+		&out.Instructions, &outFieldsRaw, &outCitationsRaw, &out.MinConfidence, &out.Warnings, &out.Status,
+		&out.BoundAttachmentID, &out.SubmittedActionRID, &outActionRespRaw, &out.CreatedBy, &out.Reviewer,
+		&out.ReviewNotes, &out.CreatedAt, &out.UpdatedAt, &out.SubmittedAt,
+	)
+	if err != nil {
+		return out, err
+	}
+	decodeDraftJSON(&out, outFieldsRaw, outCitationsRaw, outActionRespRaw)
+	return out, nil
+}
+
+// CreateExtractionDraft persists a newly generated Vision extraction draft.
 func (s *Store) CreateExtractionDraft(ctx context.Context, draft ExtractionDraft) (*ExtractionDraft, error) {
 	orgID := tenant.OrgFrom(ctx)
 	if draft.ID == "" {
@@ -1079,34 +1106,32 @@ func (s *Store) CreateExtractionDraft(ctx context.Context, draft ExtractionDraft
 	if draft.Warnings == nil {
 		draft.Warnings = []string{}
 	}
+	if draft.MinConfidence == 0 && len(draft.FieldCitations) > 0 {
+		draft.MinConfidence = ComputeMinConfidence(draft.FieldCitations)
+	}
 	fieldsJSON, _ := json.Marshal(draft.ExtractedFields)
 	citationsJSON, _ := json.Marshal(draft.FieldCitations)
 
 	var out ExtractionDraft
-	var outFieldsRaw, outCitationsRaw, outActionRespRaw []byte
 	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
+		var serr error
+		out, serr = scanExtractionDraft(tx.QueryRow(ctx, `
 INSERT INTO media.extraction_draft
-  (id, org_id, ontology, media_set_id, document_id, document_version, target_object_type,
-   target_action_type, provider_mode, provider_name, model_name, instructions,
-   extracted_fields, field_citations, warnings, status, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14::jsonb, $15, $16, $17)
-RETURNING id, org_id, ontology, media_set_id, document_id, document_version, target_object_type,
-          target_action_type, provider_mode, provider_name, model_name, instructions,
-          extracted_fields, field_citations, warnings, status, submitted_action_rid, action_response,
-          created_by, reviewer, review_notes, created_at, updated_at, submitted_at`,
+  (id, org_id, ontology, media_set_id, document_id, document_version, pipeline_id,
+   target_object_type, target_action_type, provider_mode, provider_name, model_name, instructions,
+   extracted_fields, field_citations, min_confidence, warnings, status, bound_attachment_id, created_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15::jsonb, $16, $17, $18, $19, $20)
+RETURNING `+extractionDraftSelectCols,
 			draft.ID, orgID, draft.Ontology, draft.MediaSetID, draft.DocumentID, maxInt(draft.DocumentVersion, 1),
-			draft.TargetObjectType, draft.TargetActionType, draft.ProviderMode, draft.ProviderName, draft.ModelName,
-			draft.Instructions, string(fieldsJSON), string(citationsJSON), draft.Warnings, draft.Status, draft.CreatedBy,
-		).Scan(&out.ID, &out.OrgID, &out.Ontology, &out.MediaSetID, &out.DocumentID, &out.DocumentVersion,
-			&out.TargetObjectType, &out.TargetActionType, &out.ProviderMode, &out.ProviderName, &out.ModelName,
-			&out.Instructions, &outFieldsRaw, &outCitationsRaw, &out.Warnings, &out.Status, &out.SubmittedActionRID,
-			&outActionRespRaw, &out.CreatedBy, &out.Reviewer, &out.ReviewNotes, &out.CreatedAt, &out.UpdatedAt, &out.SubmittedAt)
+			draft.PipelineID, draft.TargetObjectType, draft.TargetActionType, draft.ProviderMode, draft.ProviderName,
+			draft.ModelName, draft.Instructions, string(fieldsJSON), string(citationsJSON), draft.MinConfidence,
+			draft.Warnings, draft.Status, draft.BoundAttachmentID, draft.CreatedBy,
+		))
+		return serr
 	})
 	if err != nil {
 		return nil, err
 	}
-	decodeDraftJSON(&out, outFieldsRaw, outCitationsRaw, outActionRespRaw)
 	return &out, nil
 }
 
@@ -1114,19 +1139,13 @@ RETURNING id, org_id, ontology, media_set_id, document_id, document_version, tar
 func (s *Store) GetExtractionDraft(ctx context.Context, ontology, draftID string) (*ExtractionDraft, error) {
 	orgID := tenant.OrgFrom(ctx)
 	var out ExtractionDraft
-	var outFieldsRaw, outCitationsRaw, outActionRespRaw []byte
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
-SELECT id, org_id, ontology, media_set_id, document_id, document_version, target_object_type,
-       target_action_type, provider_mode, provider_name, model_name, instructions,
-       extracted_fields, field_citations, warnings, status, submitted_action_rid, action_response,
-       created_by, reviewer, review_notes, created_at, updated_at, submitted_at
+		var serr error
+		out, serr = scanExtractionDraft(tx.QueryRow(ctx, `
+SELECT `+extractionDraftSelectCols+`
 FROM media.extraction_draft
-WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ontology, draftID,
-		).Scan(&out.ID, &out.OrgID, &out.Ontology, &out.MediaSetID, &out.DocumentID, &out.DocumentVersion,
-			&out.TargetObjectType, &out.TargetActionType, &out.ProviderMode, &out.ProviderName, &out.ModelName,
-			&out.Instructions, &outFieldsRaw, &outCitationsRaw, &out.Warnings, &out.Status, &out.SubmittedActionRID,
-			&outActionRespRaw, &out.CreatedBy, &out.Reviewer, &out.ReviewNotes, &out.CreatedAt, &out.UpdatedAt, &out.SubmittedAt)
+WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ontology, draftID))
+		return serr
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, apperr.New(http.StatusNotFound, "EXTRACTION_DRAFT_NOT_FOUND", "extraction draft %q not found", draftID)
@@ -1134,7 +1153,6 @@ WHERE org_id = $1 AND ontology = $2 AND id = $3`, orgID, ontology, draftID,
 	if err != nil {
 		return nil, err
 	}
-	decodeDraftJSON(&out, outFieldsRaw, outCitationsRaw, outActionRespRaw)
 	return &out, nil
 }
 
@@ -1147,10 +1165,7 @@ func (s *Store) ListExtractionDrafts(ctx context.Context, ontology, mediaSetID, 
 	out := []ExtractionDraft{}
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-SELECT id, org_id, ontology, media_set_id, document_id, document_version, target_object_type,
-       target_action_type, provider_mode, provider_name, model_name, instructions,
-       extracted_fields, field_citations, warnings, status, submitted_action_rid, action_response,
-       created_by, reviewer, review_notes, created_at, updated_at, submitted_at
+SELECT `+extractionDraftSelectCols+`
 FROM media.extraction_draft
 WHERE org_id = $1 AND ontology = $2
   AND ($3 = '' OR media_set_id = $3)
@@ -1163,15 +1178,10 @@ LIMIT $6`, orgID, ontology, mediaSetID, documentID, status, limit)
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var d ExtractionDraft
-			var outFieldsRaw, outCitationsRaw, outActionRespRaw []byte
-			if err := rows.Scan(&d.ID, &d.OrgID, &d.Ontology, &d.MediaSetID, &d.DocumentID, &d.DocumentVersion,
-				&d.TargetObjectType, &d.TargetActionType, &d.ProviderMode, &d.ProviderName, &d.ModelName,
-				&d.Instructions, &outFieldsRaw, &outCitationsRaw, &d.Warnings, &d.Status, &d.SubmittedActionRID,
-				&outActionRespRaw, &d.CreatedBy, &d.Reviewer, &d.ReviewNotes, &d.CreatedAt, &d.UpdatedAt, &d.SubmittedAt); err != nil {
-				return err
+			d, serr := scanExtractionDraft(rows)
+			if serr != nil {
+				return serr
 			}
-			decodeDraftJSON(&d, outFieldsRaw, outCitationsRaw, outActionRespRaw)
 			out = append(out, d)
 		}
 		return rows.Err()
@@ -1186,7 +1196,6 @@ func (s *Store) UpdateExtractionDraft(ctx context.Context, ontology, draftID, re
 		return nil, apperr.BadRequest("INVALID_DRAFT_STATUS", "status must be PENDING_REVIEW or REJECTED; use /commit to submit")
 	}
 	var out ExtractionDraft
-	var outFieldsRaw, outCitationsRaw, outActionRespRaw []byte
 	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		var curStatus, curAction, curNotes string
 		var curFields []byte
@@ -1201,7 +1210,7 @@ FOR UPDATE`, orgID, ontology, draftID).Scan(&curStatus, &curAction, &curNotes, &
 		if err != nil {
 			return err
 		}
-		if curStatus == "SUBMITTED" {
+		if curStatus == "SUBMITTED" || curStatus == "AUTO_COMMITTED" {
 			return apperr.New(http.StatusConflict, "DRAFT_ALREADY_SUBMITTED", "extraction draft %q has already been submitted via action-service", draftID)
 		}
 		nextStatus := curStatus
@@ -1224,7 +1233,8 @@ FOR UPDATE`, orgID, ontology, draftID).Scan(&curStatus, &curAction, &curNotes, &
 			}
 			nextFields = b
 		}
-		return tx.QueryRow(ctx, `
+		var serr error
+		out, serr = scanExtractionDraft(tx.QueryRow(ctx, `
 UPDATE media.extraction_draft
 SET extracted_fields = $4::jsonb,
     target_action_type = $5,
@@ -1233,30 +1243,60 @@ SET extracted_fields = $4::jsonb,
     reviewer = $8,
     updated_at = now()
 WHERE org_id = $1 AND ontology = $2 AND id = $3
-RETURNING id, org_id, ontology, media_set_id, document_id, document_version, target_object_type,
-          target_action_type, provider_mode, provider_name, model_name, instructions,
-          extracted_fields, field_citations, warnings, status, submitted_action_rid, action_response,
-          created_by, reviewer, review_notes, created_at, updated_at, submitted_at`,
+RETURNING `+extractionDraftSelectCols,
 			orgID, ontology, draftID, string(nextFields), nextAction, nextNotes, nextStatus, reviewer,
-		).Scan(&out.ID, &out.OrgID, &out.Ontology, &out.MediaSetID, &out.DocumentID, &out.DocumentVersion,
-			&out.TargetObjectType, &out.TargetActionType, &out.ProviderMode, &out.ProviderName, &out.ModelName,
-			&out.Instructions, &outFieldsRaw, &outCitationsRaw, &out.Warnings, &out.Status, &out.SubmittedActionRID,
-			&outActionRespRaw, &out.CreatedBy, &out.Reviewer, &out.ReviewNotes, &out.CreatedAt, &out.UpdatedAt, &out.SubmittedAt)
+		))
+		return serr
 	})
 	if err != nil {
 		return nil, err
 	}
-	decodeDraftJSON(&out, outFieldsRaw, outCitationsRaw, outActionRespRaw)
 	return &out, nil
 }
 
-// MarkDraftSubmitted records the Action execution RID and response once action-service accepts the commit.
+// AppendDraftWarning records an additional pipeline warning on a PENDING_REVIEW draft.
+func (s *Store) AppendDraftWarning(ctx context.Context, ontology, draftID, warning string) (*ExtractionDraft, error) {
+	orgID := tenant.OrgFrom(ctx)
+	var out ExtractionDraft
+	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		var serr error
+		out, serr = scanExtractionDraft(tx.QueryRow(ctx, `
+UPDATE media.extraction_draft
+SET warnings = array_append(warnings, $4),
+    updated_at = now()
+WHERE org_id = $1 AND ontology = $2 AND id = $3
+RETURNING `+extractionDraftSelectCols, orgID, ontology, draftID, warning))
+		return serr
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, apperr.New(http.StatusNotFound, "EXTRACTION_DRAFT_NOT_FOUND", "extraction draft %q not found", draftID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// MarkDraftSubmitted records the Action execution RID and response once action-service accepts a human-reviewed commit.
 func (s *Store) MarkDraftSubmitted(
 	ctx context.Context,
 	ontology, draftID, reviewer, reviewNotes, actionRID string,
 	finalFields map[string]any,
 	actionResp map[string]any,
 ) (*ExtractionDraft, error) {
+	return s.MarkDraftCommitResult(ctx, ontology, draftID, "SUBMITTED", reviewer, reviewNotes, actionRID, "", finalFields, actionResp)
+}
+
+// MarkDraftCommitResult records SUBMITTED or AUTO_COMMITTED status, provenance attachment ID, and Action response.
+func (s *Store) MarkDraftCommitResult(
+	ctx context.Context,
+	ontology, draftID, status, reviewer, reviewNotes, actionRID, boundAttachmentID string,
+	finalFields map[string]any,
+	actionResp map[string]any,
+) (*ExtractionDraft, error) {
+	if status != "SUBMITTED" && status != "AUTO_COMMITTED" {
+		status = "SUBMITTED"
+	}
 	orgID := tenant.OrgFrom(ctx)
 	fieldsJSON := ""
 	if finalFields != nil {
@@ -1269,28 +1309,24 @@ func (s *Store) MarkDraftSubmitted(
 	}
 
 	var out ExtractionDraft
-	var outFieldsRaw, outCitationsRaw, outActionRespRaw []byte
 	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
+		var serr error
+		out, serr = scanExtractionDraft(tx.QueryRow(ctx, `
 UPDATE media.extraction_draft
-SET status = 'SUBMITTED',
-    submitted_action_rid = $4,
-    action_response = $5::jsonb,
-    reviewer = $6,
-    review_notes = COALESCE(NULLIF($7, ''), review_notes),
-    extracted_fields = CASE WHEN $8 <> '' THEN $8::jsonb ELSE extracted_fields END,
+SET status = $4,
+    submitted_action_rid = $5,
+    action_response = $6::jsonb,
+    reviewer = $7,
+    review_notes = COALESCE(NULLIF($8, ''), review_notes),
+    extracted_fields = CASE WHEN $9 <> '' THEN $9::jsonb ELSE extracted_fields END,
+    bound_attachment_id = COALESCE(NULLIF($10, ''), bound_attachment_id),
     submitted_at = now(),
     updated_at = now()
 WHERE org_id = $1 AND ontology = $2 AND id = $3
-RETURNING id, org_id, ontology, media_set_id, document_id, document_version, target_object_type,
-          target_action_type, provider_mode, provider_name, model_name, instructions,
-          extracted_fields, field_citations, warnings, status, submitted_action_rid, action_response,
-          created_by, reviewer, review_notes, created_at, updated_at, submitted_at`,
-			orgID, ontology, draftID, actionRID, string(respJSON), reviewer, reviewNotes, fieldsJSON,
-		).Scan(&out.ID, &out.OrgID, &out.Ontology, &out.MediaSetID, &out.DocumentID, &out.DocumentVersion,
-			&out.TargetObjectType, &out.TargetActionType, &out.ProviderMode, &out.ProviderName, &out.ModelName,
-			&out.Instructions, &outFieldsRaw, &outCitationsRaw, &out.Warnings, &out.Status, &out.SubmittedActionRID,
-			&outActionRespRaw, &out.CreatedBy, &out.Reviewer, &out.ReviewNotes, &out.CreatedAt, &out.UpdatedAt, &out.SubmittedAt)
+RETURNING `+extractionDraftSelectCols,
+			orgID, ontology, draftID, status, actionRID, string(respJSON), reviewer, reviewNotes, fieldsJSON, boundAttachmentID,
+		))
+		return serr
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, apperr.New(http.StatusNotFound, "EXTRACTION_DRAFT_NOT_FOUND", "extraction draft %q not found", draftID)
@@ -1298,7 +1334,6 @@ RETURNING id, org_id, ontology, media_set_id, document_id, document_version, tar
 	if err != nil {
 		return nil, err
 	}
-	decodeDraftJSON(&out, outFieldsRaw, outCitationsRaw, outActionRespRaw)
 	return &out, nil
 }
 

@@ -297,8 +297,8 @@ func (c *compiler) parseParamType(f string, n *yaml.Node, p, s string) ParamType
 		return ParamType{Kind: KindObjectRefList, ObjectType: m[1]}
 	}
 	tr, err := ParseTypeRef(s)
-	if err != nil || !tr.Base.IsScalar() {
-		c.errf("AT002", posOf(f, n), p, "parameter type must be a scalar, objectRef<T>, objectRefList<T>, objectRef<@I> or objectRefList<@I>; got %q", s)
+	if err != nil || (!tr.Base.IsScalar() && tr.Base != TAttachment) {
+		c.errf("AT002", posOf(f, n), p, "parameter type must be a scalar, attachment, objectRef<T>, objectRefList<T>, objectRef<@I> or objectRefList<@I>; got %q", s)
 		return ParamType{Kind: KindPrimitive, Base: TString}
 	}
 	return ParamType{Kind: KindPrimitive, Base: tr.Base}

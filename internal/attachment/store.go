@@ -3,6 +3,7 @@ package attachment
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -252,6 +253,66 @@ func (m *Manager) InitiateUpload(ctx context.Context, ontology, uploaderID strin
 		Headers:      ps.Headers,
 		ExpiresAt:    ps.ExpiresAt,
 	}, nil
+}
+
+// StageDirect uploads raw document bytes directly to S3 and creates a STAGING record owned by uploaderID.
+// Used by Document-to-Object Extraction Pipelines to bind source provenance attachments into Action commits.
+func (m *Manager) StageDirect(
+	ctx context.Context,
+	ontology, uploaderID, filename, contentType string,
+	data []byte,
+	markings []string,
+) (*Record, error) {
+	if m == nil || m.Store == nil || m.Blobs == nil {
+		return nil, apperr.New(http.StatusNotImplemented, "ATTACHMENTS_NOT_CONFIGURED", "attachment storage is not configured")
+	}
+	if strings.TrimSpace(filename) == "" {
+		return nil, apperr.BadRequest("INVALID_FILENAME", "filename is required")
+	}
+	maxSize := m.MaxFileSize
+	if maxSize <= 0 {
+		maxSize = DefaultMaxFileSize
+	}
+	if int64(len(data)) > maxSize {
+		return nil, apperr.BadRequest("ATTACHMENT_TOO_LARGE", "attachment size %d exceeds maximum %d", len(data), maxSize)
+	}
+	ct := strings.TrimSpace(contentType)
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	now := m.now()
+	stagingTTL := m.StagingTTL
+	if stagingTTL <= 0 {
+		stagingTTL = DefaultStagingTTL
+	}
+	orgID := tenant.OrgFrom(ctx)
+	id := newAttachmentID()
+	cleanName := sanitizeFilename(filename)
+	s3Key := fmt.Sprintf("%s/%s/staging/%s/%s/%s", orgID, ontology, uploaderID, id, cleanName)
+	if err := m.Blobs.PutObject(ctx, s3Key, ct, data); err != nil {
+		return nil, apperr.New(http.StatusInternalServerError, "ATTACHMENT_UPLOAD_FAILED", "stage attachment blob failed").Wrap(err)
+	}
+	sum := sha256.Sum256(data)
+	rec := Record{
+		OrgID:        orgID,
+		AttachmentID: id,
+		Ontology:     ontology,
+		S3Key:        s3Key,
+		Filename:     cleanName,
+		ContentType:  ct,
+		SizeBytes:    int64(len(data)),
+		SHA256:       hex.EncodeToString(sum[:]),
+		Status:       StatusStaging,
+		UploaderID:   uploaderID,
+		Markings:     authz.NormalizeMarkings(markings),
+		CreatedAt:    now,
+		ExpiresAt:    now.Add(stagingTTL),
+	}
+	if err := m.Store.SaveStaging(ctx, rec); err != nil {
+		_ = m.Blobs.DeleteObject(ctx, s3Key)
+		return nil, err
+	}
+	return &rec, nil
 }
 
 // ValidateEdits checks every attachment property written in edits before commit (also used inside Scenarios,

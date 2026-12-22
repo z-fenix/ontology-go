@@ -3,6 +3,7 @@
 package attachment
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -33,6 +34,7 @@ type PresignedRequest struct {
 type BlobStorage interface {
 	PresignPut(key, contentType string, expires time.Duration, now time.Time) (PresignedRequest, error)
 	PresignGet(key, filename, contentType string, expires time.Duration, now time.Time) (PresignedRequest, error)
+	PutObject(ctx context.Context, key, contentType string, data []byte) error
 	GetObject(ctx context.Context, key string, maxBytes int64) ([]byte, error)
 	HeadObject(ctx context.Context, key string) (size int64, exists bool, err error)
 	DeleteObject(ctx context.Context, key string) error
@@ -234,6 +236,35 @@ func isS3NotFound(err error) bool {
 	return false
 }
 
+// PutObject uploads raw bytes directly to S3 under key.
+func (c *S3Client) PutObject(ctx context.Context, key, contentType string, data []byte) error {
+	cli, err := c.client()
+	if err != nil {
+		return err
+	}
+	cleanKey := strings.TrimLeft(key, "/")
+	in := &s3.PutObjectInput{
+		Bucket:        aws.String(c.Bucket),
+		Key:           aws.String(cleanKey),
+		Body:          bytes.NewReader(data),
+		ContentLength: aws.Int64(int64(len(data))),
+	}
+	if contentType != "" {
+		in.ContentType = aws.String(contentType)
+	}
+	_, err = cli.PutObject(ctx, in)
+	if err != nil {
+		var noBucket *types.NoSuchBucket
+		if errors.As(err, &noBucket) {
+			if berr := c.EnsureBucket(ctx); berr == nil {
+				in.Body = bytes.NewReader(data)
+				_, err = cli.PutObject(ctx, in)
+			}
+		}
+	}
+	return err
+}
+
 // GetObject downloads an S3 object up to maxBytes.
 func (c *S3Client) GetObject(ctx context.Context, key string, maxBytes int64) ([]byte, error) {
 	cli, err := c.client()
@@ -396,6 +427,11 @@ func (m *MemBlobStorage) PresignGet(key, filename, _ string, expires time.Durati
 		Method:    http.MethodGet,
 		ExpiresAt: now.UTC().Add(expires),
 	}, nil
+}
+
+func (m *MemBlobStorage) PutObject(_ context.Context, key, _ string, data []byte) error {
+	m.PutBytes(key, data)
+	return nil
 }
 
 func (m *MemBlobStorage) GetObject(_ context.Context, key string, maxBytes int64) ([]byte, error) {

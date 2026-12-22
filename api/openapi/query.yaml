@@ -2446,6 +2446,144 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+  /api/v1/ontologies/{ont}/media-sets/{mediaSetId}/pipelines:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: mediaSetId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listMediaExtractionPipelines
+      summary: List Document-to-Object Extraction Pipelines for a Media Set
+      tags:
+      - media
+      responses:
+        '200':
+          description: Configured extraction pipelines.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+    post:
+      operationId: createMediaExtractionPipeline
+      summary: Create a Document-to-Object Extraction Pipeline on a Media Set
+      tags:
+      - media
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '201':
+          description: Created extraction pipeline.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/ontologies/{ont}/media-sets/{mediaSetId}/pipelines/{pipelineId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: mediaSetId
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: pipelineId
+      in: path
+      required: true
+      schema:
+        type: string
+    put:
+      operationId: updateMediaExtractionPipeline
+      summary: Update a Document-to-Object Extraction Pipeline
+      tags:
+      - media
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Updated extraction pipeline.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+    delete:
+      operationId: deleteMediaExtractionPipeline
+      summary: Delete a Document-to-Object Extraction Pipeline
+      tags:
+      - media
+      responses:
+        '200':
+          description: Deleted pipeline ID.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/ontologies/{ont}/media-sets/{mediaSetId}/pipelines/{pipelineId}/run:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: mediaSetId
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: pipelineId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: runMediaExtractionPipeline
+      summary: Run a Document-to-Object Extraction Pipeline on a specific document with dual-track confidence gating
+      tags:
+      - media
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - documentId
+              properties:
+                documentId:
+                  type: string
+                providerMode:
+                  type: string
+      responses:
+        '200':
+          description: Pipeline execution result (AUTO_COMMITTED or PENDING_REVIEW with draft and notification count).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
 components:
   securitySchemes:
     bearerAuth:

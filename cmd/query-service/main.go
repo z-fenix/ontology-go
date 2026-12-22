@@ -22,6 +22,7 @@ import (
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/media"
+	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/omsclient"
@@ -179,6 +180,7 @@ func main() {
 	mediaStore := media.NewStore(pool, embedRouter)
 	visionExtractor := media.NewVisionExtractorFromEnv(secProvider)
 	pgVecSink := search.NewPgVectorSink(pool, embedRouter.Dimensions())
+	notifySvc := notify.NewService(notify.NewPGStore(pool), notify.NewPGIAMRecipientResolver(pool), secProvider, egress)
 
 	h := &query.Handler{
 		Service: &query.Service{
@@ -202,6 +204,7 @@ func main() {
 			ActionServiceURL: strings.TrimRight(strings.TrimSpace(os.Getenv("ONTO_ACTION_URL")), "/"),
 			Embedder:         searchEmbedder(),
 			Attachments:      attMgr,
+			Notify:           notifySvc,
 			ReadAudit:        audit.NewPGReadAuditStore(pool),
 			PageTokens:       pageTokens,
 			Scenarios:        &objstore.PGScenarioStore{DB: pool},

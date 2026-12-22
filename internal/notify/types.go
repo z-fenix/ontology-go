@@ -25,6 +25,8 @@ const (
 	CategoryAgentApproval    = "AGENT_APPROVAL"
 	CategoryProposalReview   = "PROPOSAL_REVIEW"
 	CategoryActionNotify     = "ACTION_NOTIFY"
+	CategoryCommentMention   = "COMMENT_MENTION"
+	CategoryExtractionReview = "EXTRACTION_REVIEW"
 )
 
 // AllCategories enumerates every valid notification category in stable display order.
@@ -34,6 +36,8 @@ var AllCategories = []string{
 	CategoryAgentApproval,
 	CategoryProposalReview,
 	CategoryActionNotify,
+	CategoryCommentMention,
+	CategoryExtractionReview,
 }
 
 // Severity classifies notification urgency.
@@ -62,7 +66,7 @@ func ValidChannelKind(kind string) bool {
 // ValidCategory reports whether cat is a supported notification category.
 func ValidCategory(cat string) bool {
 	switch cat {
-	case CategoryActionApproval, CategoryScenarioApproval, CategoryAgentApproval, CategoryProposalReview, CategoryActionNotify:
+	case CategoryActionApproval, CategoryScenarioApproval, CategoryAgentApproval, CategoryProposalReview, CategoryActionNotify, CategoryCommentMention, CategoryExtractionReview:
 		return true
 	default:
 		return false

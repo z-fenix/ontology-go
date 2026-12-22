@@ -24,6 +24,7 @@ import (
 	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/media"
+	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/metrics"
@@ -160,6 +161,9 @@ type Service struct {
 
 	// Attachments serves two-phase S3 attachment upload presigning and authorization-gated downloads.
 	Attachments *attachment.Manager
+
+	// Notify emits in-app & multi-channel notifications for extraction review alerts and object @mentions.
+	Notify *notify.Service
 
 	// ReadAudit persists tamper-evident read-access audit records (audit.read_log).
 	ReadAudit audit.ReadAuditStore

@@ -1168,6 +1168,131 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/import/preview:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: previewBulkImport
+      summary: Parse and dry-run validate an Excel (.xlsx) or CSV file against an ActionType
+      tags:
+      - actions
+      parameters:
+      - name: X-Onto-Scenario
+        in: header
+        required: false
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+              - file
+              - actionType
+              properties:
+                file:
+                  type: string
+                  format: binary
+                actionType:
+                  type: string
+                sheet:
+                  type: string
+                headerRow:
+                  type: integer
+                columnMapping:
+                  type: string
+                defaults:
+                  type: string
+      responses:
+        '200':
+          description: Preview summary with suggestedMapping, previewRows, rowErrors, and RFC 4180 errorCsv.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/import/commit:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: commitBulkImport
+      summary: Execute controlled Excel (.xlsx) or CSV bulk import strictly through an ActionType
+      tags:
+      - actions
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: false
+        schema:
+          type: string
+      - name: X-Onto-Scenario
+        in: header
+        required: false
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+              - file
+              - actionType
+              properties:
+                file:
+                  type: string
+                  format: binary
+                actionType:
+                  type: string
+                sheet:
+                  type: string
+                headerRow:
+                  type: integer
+                columnMapping:
+                  type: string
+                defaults:
+                  type: string
+                atomic:
+                  type: boolean
+      responses:
+        '200':
+          description: Controlled bulk import summary (committed, pendingApproval, failed, results, rowErrors, errorCsv).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: Atomic import validation or execution failure with errorCsv in details.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
 components:
   securitySchemes:
     bearerAuth:
