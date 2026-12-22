@@ -206,7 +206,12 @@ type WorkflowStore interface {
 	DeleteWorkflowDef(ctx context.Context, id string) error
 
 	CreateWorkflowRun(ctx context.Context, run WorkflowRun) (*WorkflowRun, error)
+	// UpdateWorkflowRun replaces a run as a whole. That is for a run that only the caller works on; see ModifyWorkflowRun.
 	UpdateWorkflowRun(ctx context.Context, run WorkflowRun) (*WorkflowRun, error)
+	// ModifyWorkflowRun applies change to the current state of a run and stores the result, while nobody else can write
+	// the run. Parallel steps, decisions and cancellations of a durable run meet there. If change fails, nothing is
+	// stored. It must be quick and must not use the store.
+	ModifyWorkflowRun(ctx context.Context, id string, change func(run *WorkflowRun) error) (*WorkflowRun, error)
 	GetWorkflowRun(ctx context.Context, id string) (*WorkflowRun, error)
 	ListWorkflowRuns(ctx context.Context, filter WorkflowRunFilter, limit int) ([]WorkflowRun, error)
 	// ClaimWorkflowRun moves a run from one status to RUNNING. It returns false if the run does not have that status
@@ -371,16 +376,19 @@ func (rt *Runtime) StartWorkflowRun(
 		rt.keepCaller(workflowCallerKey(created.ID), caller)
 		wfID, tRunID, err := rt.WorkflowRunner.StartRun(ctx, created)
 		if err != nil {
-			fin := time.Now().UTC()
-			created.Status = "FAILED"
-			created.ErrorMessage = "failed to dispatch Temporal workflow: " + err.Error()
-			created.FinishedAt = &fin
-			_, _ = rt.Workflows.UpdateWorkflowRun(ctx, *created)
+			_, _ = rt.Workflows.ModifyWorkflowRun(ctx, created.ID, func(run *WorkflowRun) error {
+				fin := time.Now().UTC()
+				run.Status = "FAILED"
+				run.ErrorMessage = "failed to dispatch Temporal workflow: " + err.Error()
+				run.FinishedAt = &fin
+				return nil
+			})
 			return nil, err
 		}
-		created.TemporalWorkflowID = wfID
-		created.TemporalRunID = tRunID
-		_, _ = rt.Workflows.UpdateWorkflowRun(ctx, *created)
+		_, _ = rt.Workflows.ModifyWorkflowRun(ctx, created.ID, func(run *WorkflowRun) error { // which may be under way
+			run.TemporalWorkflowID, run.TemporalRunID = wfID, tRunID
+			return nil
+		})
 		return rt.waitBrieflyForWorkflowState(ctx, created.ID, 1200*time.Millisecond), nil
 	}
 	return rt.advanceWorkflowRun(ctx, &runIdentity{caller: caller}, def, created)
@@ -421,8 +429,11 @@ func (rt *Runtime) ResumeWorkflowRun(
 	if err != nil {
 		return nil, err
 	}
+	notWaiting := func(run *WorkflowRun) error {
+		return fmt.Errorf("workflow run %q is in status %q (not WAITING_APPROVAL)", runID, run.Status)
+	}
 	if run.Status != "WAITING_APPROVAL" || run.PendingApprovalNodeID == "" {
-		return nil, fmt.Errorf("workflow run %q is in status %q (not WAITING_APPROVAL)", runID, run.Status)
+		return nil, notWaiting(run)
 	}
 	def, err := rt.Workflows.GetWorkflowDef(ctx, run.WorkflowID)
 	if err != nil {
@@ -440,24 +451,27 @@ func (rt *Runtime) ResumeWorkflowRun(
 	}
 	if run.ExecutionEngine == "TEMPORAL" && rt.WorkflowRunner != nil && run.TemporalWorkflowID != "" {
 		// Record the approval decision in DB first so requester-token minting verifies approval.
-		now := time.Now().UTC()
-		st := run.NodeStates[nodeID]
-		st.FinishedAt = &now
-		if st.StartedAt != nil {
-			st.DurationMs = int(now.Sub(*st.StartedAt).Milliseconds())
-		}
-		st.Output = map[string]any{
-			"decision":         dec,
-			"comment":          strings.TrimSpace(comment),
-			"reviewedBy":       caller.ID,
-			"reviewedAt":       now.Format(time.RFC3339),
-			"approverRole":     role,
-			"definitionDigest": strArg(run.CheckpointPayload, "definitionDigest"),
-		}
-		decided := *run
-		decided.NodeStates = maps.Clone(run.NodeStates)
-		decided.NodeStates[nodeID] = st
-		if _, err := rt.Workflows.UpdateWorkflowRun(ctx, decided); err != nil {
+		if _, err := rt.Workflows.ModifyWorkflowRun(ctx, run.ID, func(run *WorkflowRun) error {
+			if run.Status != "WAITING_APPROVAL" || run.PendingApprovalNodeID != nodeID { // somebody else decided meanwhile
+				return notWaiting(run)
+			}
+			now := time.Now().UTC()
+			st := run.NodeStates[nodeID]
+			st.FinishedAt = &now
+			if st.StartedAt != nil {
+				st.DurationMs = int(now.Sub(*st.StartedAt).Milliseconds())
+			}
+			st.Output = map[string]any{
+				"decision":         dec,
+				"comment":          strings.TrimSpace(comment),
+				"reviewedBy":       caller.ID,
+				"reviewedAt":       now.Format(time.RFC3339),
+				"approverRole":     role,
+				"definitionDigest": strArg(run.CheckpointPayload, "definitionDigest"),
+			}
+			run.NodeStates[nodeID] = st
+			return nil
+		}); err != nil {
 			return nil, err
 		}
 		if err := rt.WorkflowRunner.SignalApproval(ctx, run.TemporalWorkflowID, run.TemporalRunID, ApprovalSignalPayload{
@@ -642,10 +656,12 @@ func (rt *Runtime) ContinueWorkflowRun(ctx context.Context, caller Caller, runID
 	}
 	if run.ExecutionEngine == "TEMPORAL" && rt.WorkflowRunner != nil && run.TemporalWorkflowID != "" {
 		if denied != nil {
-			now := time.Now().UTC()
-			run.Status, run.ErrorMessage, run.FinishedAt = "FAILED", errWorkflowChanged.Message, &now
 			_ = rt.WorkflowRunner.CancelRun(ctx, run.TemporalWorkflowID, run.TemporalRunID)
-			return rt.Workflows.UpdateWorkflowRun(ctx, *run)
+			return rt.Workflows.ModifyWorkflowRun(ctx, run.ID, func(run *WorkflowRun) error {
+				now := time.Now().UTC()
+				run.Status, run.ErrorMessage, run.FinishedAt = "FAILED", errWorkflowChanged.Message, &now
+				return nil
+			})
 		}
 		rt.keepCaller(workflowCallerKey(run.ID), caller)
 		if err := rt.WorkflowRunner.SignalContinue(ctx, run.TemporalWorkflowID, run.TemporalRunID, ContinueSignalPayload{
@@ -692,14 +708,22 @@ func (rt *Runtime) CancelWorkflowRun(ctx context.Context, caller Caller, runID s
 	if run.ExecutionEngine == "TEMPORAL" && rt.WorkflowRunner != nil && run.TemporalWorkflowID != "" {
 		_ = rt.WorkflowRunner.CancelRun(ctx, run.TemporalWorkflowID, run.TemporalRunID)
 	}
-	now := time.Now().UTC()
-	run.Status = "CANCELLED"
-	run.ErrorMessage = "Cancelled by " + caller.ID
-	run.PendingApprovalNodeID = ""
-	run.CheckpointPayload = nil
-	run.FinishedAt = &now
-	metrics.CountAgentWorkflowRun("CANCELLED")
-	return rt.Workflows.UpdateWorkflowRun(ctx, *run)
+	run, err = rt.Workflows.ModifyWorkflowRun(ctx, runID, func(run *WorkflowRun) error {
+		if run.Status == "SUCCEEDED" { // it finished meanwhile
+			return nil
+		}
+		now := time.Now().UTC()
+		run.Status = "CANCELLED"
+		run.ErrorMessage = "Cancelled by " + caller.ID
+		run.PendingApprovalNodeID = ""
+		run.CheckpointPayload = nil
+		run.FinishedAt = &now
+		return nil
+	})
+	if err == nil && run.Status == "CANCELLED" {
+		metrics.CountAgentWorkflowRun("CANCELLED")
+	}
+	return run, err
 }
 
 // NodeActivityOutcome is the compact, JWT-free result returned by one Temporal node activity.
@@ -758,63 +782,32 @@ func (rt *Runtime) ExecuteWorkflowNodeActivity(ctx context.Context, runID, nodeI
 		return nil, fmt.Errorf("workflow node %q not found", nodeID)
 	}
 
-	cur := run.NodeStates[nodeID]
-	if cur.Status == "SUCCEEDED" || cur.Status == "SKIPPED" || cur.Status == "REJECTED" {
-		return &NodeActivityOutcome{NodeID: nodeID, Status: cur.Status, Skipped: cur.Status == "SKIPPED"}, nil
-	}
-
-	// Evaluate incoming edges to check whether this node should be skipped.
-	inEdges := []WorkflowEdge{}
-	for _, e := range def.Edges {
-		if e.Target == nodeID {
-			inEdges = append(inEdges, e)
-		}
-	}
-	if len(inEdges) > 0 {
-		anyActive := false
-		for _, e := range inEdges {
-			srcSt := run.NodeStates[e.Source]
-			if srcSt.Status == "SKIPPED" || srcSt.Status == "FAILED" {
-				continue
-			}
-			if e.Branch == "" {
-				if srcSt.Status == "SUCCEEDED" {
-					anyActive = true
-					break
-				}
-				continue
-			}
-			branch := strings.ToLower(strings.TrimSpace(e.Branch))
-			if srcSt.Kind == WFNodeCondition {
-				if m, ok := srcSt.Output.(map[string]any); ok {
-					matched, _ := m["matched"].(bool)
-					if (branch == "true" && matched) || (branch == "false" && !matched) {
-						anyActive = true
-						break
-					}
-				}
-			} else if srcSt.Kind == WFNodeHumanApproval {
-				if (branch == "approved" && srcSt.Status == "SUCCEEDED") || (branch == "rejected" && srcSt.Status == "REJECTED") {
-					anyActive = true
-					break
-				}
-			}
-		}
-		if !anyActive {
-			cur.Status = "SKIPPED"
-			run.NodeStates[nodeID] = cur
-			_, _ = rt.Workflows.UpdateWorkflowRun(ctx, *run)
-			return &NodeActivityOutcome{NodeID: nodeID, Status: "SKIPPED", Skipped: true}, nil
-		}
-	}
-
+	var done *NodeActivityOutcome // without doing anything
 	started := time.Now().UTC()
-	cur.Status = "RUNNING"
-	cur.Attempts++
-	cur.StartedAt = &started
-	cur.Error = ""
-	run.NodeStates[nodeID] = cur
-	_, _ = rt.Workflows.UpdateWorkflowRun(ctx, *run)
+	run, err = rt.Workflows.ModifyWorkflowRun(ctx, runID, func(run *WorkflowRun) error {
+		cur := run.NodeStates[nodeID]
+		switch {
+		case cur.Status == "SUCCEEDED" || cur.Status == "SKIPPED" || cur.Status == "REJECTED":
+			done = &NodeActivityOutcome{NodeID: nodeID, Status: cur.Status, Skipped: cur.Status == "SKIPPED"}
+			return nil
+		case !hasActiveEdge(def, run, nodeID):
+			cur.Status = "SKIPPED"
+			done = &NodeActivityOutcome{NodeID: nodeID, Status: "SKIPPED", Skipped: true}
+		default:
+			cur.Status = "RUNNING"
+			cur.Attempts++
+			cur.StartedAt = &started
+			cur.Error = ""
+		}
+		run.NodeStates[nodeID] = cur
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if done != nil {
+		return done, nil
+	}
 
 	who := &runIdentity{
 		caller: rt.takeCaller(workflowCallerKey(run.ID), Caller{}, run.starter(ctx)),
@@ -836,53 +829,89 @@ func (rt *Runtime) ExecuteWorkflowNodeActivity(ctx context.Context, runID, nodeI
 	finished := time.Now().UTC()
 	durMs := int(finished.Sub(started).Milliseconds())
 
-	// Re-read latest run state before merging this node's output (protects PARALLEL sibling writes!).
-	latest, rerr := rt.Workflows.GetWorkflowRun(ctx, runID)
-	if rerr == nil && latest != nil {
-		run = latest
+	// merge records how the step ended, next to what parallel steps recorded in the meantime.
+	merge := func(status string, record func(run *WorkflowRun, st *WorkflowNodeState)) error {
+		_, err := rt.Workflows.ModifyWorkflowRun(ctx, runID, func(run *WorkflowRun) error {
+			st := run.NodeStates[nodeID]
+			st.Status, st.Error = status, ""
+			st.StartedAt, st.FinishedAt, st.DurationMs = &started, &finished, durMs
+			if execErr != nil {
+				st.Error = execErr.Error()
+			}
+			record(run, &st)
+			run.NodeStates[nodeID] = st
+			return nil
+		})
+		return err
 	}
-	if run.ContextVars == nil {
-		run.ContextVars = map[string]any{}
-	}
-	cur = run.NodeStates[nodeID]
-	cur.StartedAt = &started
-	cur.FinishedAt = &finished
-	cur.DurationMs = durMs
-	if cur.Attempts == 0 {
-		cur.Attempts = 1
-	}
-
 	if errors.Is(execErr, errWaitForRequester) {
-		cur.Status = waitingForRequester
-		cur.Error = execErr.Error()
-		run.NodeStates[nodeID] = cur
-		run.Status = waitingForRequester
-		run.ErrorMessage = execErr.Error()
-		_, _ = rt.Workflows.UpdateWorkflowRun(ctx, *run)
+		if err := merge(waitingForRequester, func(run *WorkflowRun, _ *WorkflowNodeState) {
+			run.Status = waitingForRequester
+			run.ErrorMessage = execErr.Error()
+		}); err != nil {
+			return nil, err
+		}
 		return &NodeActivityOutcome{NodeID: nodeID, Status: waitingForRequester, WaitingForRequester: true, Error: execErr.Error()}, nil
 	}
 	if execErr != nil {
-		cur.Status = "FAILED"
-		cur.Error = execErr.Error()
-		run.NodeStates[nodeID] = cur
-		_, _ = rt.Workflows.UpdateWorkflowRun(ctx, *run)
+		_ = merge("FAILED", func(*WorkflowRun, *WorkflowNodeState) {})
 		return nil, execErr
 	}
-
-	cur.Status = "SUCCEEDED"
-	cur.Output = out
-	cur.Error = ""
-	run.NodeStates[nodeID] = cur
-	outKey := strings.TrimSpace(node.Config.OutputKey)
-	if outKey == "" {
-		outKey = node.ID
-	}
-	run.ContextVars[outKey] = out
-	run.ContextVars[node.ID] = out
-	if _, err := rt.Workflows.UpdateWorkflowRun(ctx, *run); err != nil {
+	if err := merge("SUCCEEDED", func(run *WorkflowRun, st *WorkflowNodeState) {
+		st.Output = out
+		outKey := strings.TrimSpace(node.Config.OutputKey)
+		if outKey == "" {
+			outKey = node.ID
+		}
+		run.setContext(outKey, out)
+		run.setContext(node.ID, out)
+	}); err != nil {
 		return nil, err
 	}
 	return &NodeActivityOutcome{NodeID: nodeID, Status: "SUCCEEDED"}, nil
+}
+
+// hasActiveEdge reports whether a step is to be carried out: it is the first one, or one of the steps before it leads to it.
+func hasActiveEdge(def *WorkflowDef, run *WorkflowRun, nodeID string) bool {
+	first := true
+	for _, e := range def.Edges {
+		if e.Target != nodeID {
+			continue
+		}
+		first = false
+		srcSt := run.NodeStates[e.Source]
+		if srcSt.Status == "SKIPPED" || srcSt.Status == "FAILED" {
+			continue
+		}
+		if e.Branch == "" {
+			if srcSt.Status == "SUCCEEDED" {
+				return true
+			}
+			continue
+		}
+		branch := strings.ToLower(strings.TrimSpace(e.Branch))
+		switch srcSt.Kind {
+		case WFNodeCondition:
+			if m, ok := srcSt.Output.(map[string]any); ok {
+				matched, _ := m["matched"].(bool)
+				if (branch == "true" && matched) || (branch == "false" && !matched) {
+					return true
+				}
+			}
+		case WFNodeHumanApproval:
+			if (branch == "approved" && srcSt.Status == "SUCCEEDED") || (branch == "rejected" && srcSt.Status == "REJECTED") {
+				return true
+			}
+		}
+	}
+	return first
+}
+
+func (run *WorkflowRun) setContext(name string, value any) {
+	if run.ContextVars == nil {
+		run.ContextVars = map[string]any{}
+	}
+	run.ContextVars[name] = value
 }
 
 // PauseWorkflowForApprovalActivity persists WAITING_APPROVAL checkpoint state for a Temporal workflow.
@@ -902,34 +931,38 @@ func (rt *Runtime) PauseWorkflowForApprovalActivity(ctx context.Context, runID, 
 			break
 		}
 	}
-	now := time.Now().UTC()
-	ctxSnap := cloneMap(run.ContextVars)
-	prompt := interpolateTemplate(node.Config.ApprovalPrompt, ctxSnap)
-	if prompt == "" {
-		prompt = fmt.Sprintf("Approve checkpoint %q before continuing workflow %s", node.Label, def.APIName)
-	}
-	st := run.NodeStates[nodeID]
-	st.Status = "WAITING_APPROVAL"
-	st.StartedAt = &now
-	st.Output = map[string]any{"prompt": prompt, "approverRole": node.Config.ApproverRole}
-	run.NodeStates[nodeID] = st
-	run.Status = "WAITING_APPROVAL"
-	run.PendingApprovalNodeID = nodeID
-	run.CheckpointPayload = map[string]any{
-		"nodeId":           nodeID,
-		"label":            node.Label,
-		"prompt":           prompt,
-		"approverRole":     node.Config.ApproverRole,
-		"pausedAt":         now.Format(time.RFC3339),
-		"context":          ctxSnap,
-		"definitionDigest": workflowDigest(def),
+	var prompt string
+	run, err = rt.Workflows.ModifyWorkflowRun(ctx, runID, func(run *WorkflowRun) error {
+		now := time.Now().UTC()
+		ctxSnap := cloneMap(run.ContextVars)
+		prompt = interpolateTemplate(node.Config.ApprovalPrompt, ctxSnap)
+		if prompt == "" {
+			prompt = fmt.Sprintf("Approve checkpoint %q before continuing workflow %s", node.Label, def.APIName)
+		}
+		st := run.NodeStates[nodeID]
+		st.Status = "WAITING_APPROVAL"
+		st.StartedAt = &now
+		st.Output = map[string]any{"prompt": prompt, "approverRole": node.Config.ApproverRole}
+		run.NodeStates[nodeID] = st
+		run.Status = "WAITING_APPROVAL"
+		run.PendingApprovalNodeID = nodeID
+		run.CheckpointPayload = map[string]any{
+			"nodeId":           nodeID,
+			"label":            node.Label,
+			"prompt":           prompt,
+			"approverRole":     node.Config.ApproverRole,
+			"pausedAt":         now.Format(time.RFC3339),
+			"context":          ctxSnap,
+			"definitionDigest": workflowDigest(def),
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	metrics.CountAgentWorkflowRun("WAITING_APPROVAL")
-	_, err = rt.Workflows.UpdateWorkflowRun(ctx, *run)
-	if err == nil {
-		rt.notifyWorkflowApprovalRequested(ctx, run, node, prompt)
-	}
-	return err
+	rt.notifyWorkflowApprovalRequested(ctx, run, node, prompt)
+	return nil
 }
 
 // ApplyApprovalDecisionActivity applies an approval Signal decision and returns whether the run should terminate (cancelled).
@@ -942,44 +975,40 @@ func (rt *Runtime) ApplyApprovalDecisionActivity(ctx context.Context, runID stri
 	if err != nil {
 		return false, err
 	}
-	now := time.Now().UTC()
-	st := run.NodeStates[sig.NodeID]
-	st.FinishedAt = &now
-	if st.StartedAt != nil {
-		st.DurationMs = int(now.Sub(*st.StartedAt).Milliseconds())
-	}
-	st.Output = map[string]any{
-		"decision":         sig.Decision,
-		"comment":          sig.Comment,
-		"reviewedBy":       sig.ReviewedBy,
-		"reviewedAt":       now.Format(time.RFC3339),
-		"approverRole":     sig.ApproverRole,
-		"definitionDigest": workflowDigest(def),
-	}
-	if run.ContextVars == nil {
-		run.ContextVars = map[string]any{}
-	}
-	for k, v := range sig.Overrides {
-		run.ContextVars[k] = v
-	}
-	run.ContextVars[sig.NodeID] = st.Output
-	run.ContextVars["approvalDecision"] = sig.Decision
-	run.ContextVars["approvalComment"] = sig.Comment
-	run.ResumedBy = sig.ReviewedBy
-	run.PendingApprovalNodeID = ""
-	run.CheckpointPayload = nil
-
-	if sig.Decision == "REJECT" {
-		st.Status = "REJECTED"
-		run.NodeStates[sig.NodeID] = st
-		hasRejected := false
-		for _, e := range def.Edges {
-			if e.Source == sig.NodeID && strings.EqualFold(e.Branch, "rejected") {
-				hasRejected = true
-				break
-			}
+	_, err = rt.Workflows.ModifyWorkflowRun(ctx, runID, func(run *WorkflowRun) error {
+		now := time.Now().UTC()
+		st := run.NodeStates[sig.NodeID]
+		st.FinishedAt = &now
+		if st.StartedAt != nil {
+			st.DurationMs = int(now.Sub(*st.StartedAt).Milliseconds())
 		}
-		if !hasRejected {
+		st.Output = map[string]any{
+			"decision":         sig.Decision,
+			"comment":          sig.Comment,
+			"reviewedBy":       sig.ReviewedBy,
+			"reviewedAt":       now.Format(time.RFC3339),
+			"approverRole":     sig.ApproverRole,
+			"definitionDigest": workflowDigest(def),
+		}
+		for k, v := range sig.Overrides {
+			run.setContext(k, v)
+		}
+		run.setContext(sig.NodeID, st.Output)
+		run.setContext("approvalDecision", sig.Decision)
+		run.setContext("approvalComment", sig.Comment)
+		run.ResumedBy = sig.ReviewedBy
+		run.PendingApprovalNodeID = ""
+		run.CheckpointPayload = nil
+		run.Status = "RUNNING"
+		st.Status = "SUCCEEDED"
+		if sig.Decision == "REJECT" {
+			st.Status = "REJECTED"
+			cancelled = !slices.ContainsFunc(def.Edges, func(e WorkflowEdge) bool {
+				return e.Source == sig.NodeID && strings.EqualFold(e.Branch, "rejected")
+			})
+		}
+		run.NodeStates[sig.NodeID] = st
+		if cancelled {
 			run.Status = "CANCELLED"
 			run.ErrorMessage = "Rejected at approval checkpoint " + sig.NodeID
 			if sig.Comment != "" {
@@ -987,91 +1016,79 @@ func (rt *Runtime) ApplyApprovalDecisionActivity(ctx context.Context, runID stri
 			}
 			run.FinishedAt = &now
 			run.FinalOutput = map[string]any{"status": "CANCELLED", "rejectedBy": sig.ReviewedBy, "comment": sig.Comment}
-			metrics.CountAgentWorkflowRun("CANCELLED")
-			_, err = rt.Workflows.UpdateWorkflowRun(ctx, *run)
-			return true, err
 		}
-		run.Status = "RUNNING"
-		_, err = rt.Workflows.UpdateWorkflowRun(ctx, *run)
-		return false, err
+		return nil
+	})
+	if err == nil && cancelled {
+		metrics.CountAgentWorkflowRun("CANCELLED")
 	}
-
-	st.Status = "SUCCEEDED"
-	run.NodeStates[sig.NodeID] = st
-	run.Status = "RUNNING"
-	_, err = rt.Workflows.UpdateWorkflowRun(ctx, *run)
-	return false, err
+	return cancelled, err
 }
 
 // MarkWorkflowNodeFailedActivity persists a terminal node failure while waiting for a retry-step Signal.
 func (rt *Runtime) MarkWorkflowNodeFailedActivity(ctx context.Context, runID, nodeID, errMsg string) error {
-	run, err := rt.Workflows.GetWorkflowRun(ctx, runID)
-	if err != nil {
-		return err
+	_, err := rt.Workflows.ModifyWorkflowRun(ctx, runID, func(run *WorkflowRun) error {
+		now := time.Now().UTC()
+		st := run.NodeStates[nodeID]
+		st.Status = "FAILED"
+		st.Error = errMsg
+		st.FinishedAt = &now
+		run.NodeStates[nodeID] = st
+		run.Status = "FAILED"
+		run.ErrorMessage = fmt.Sprintf("node %q failed: %s", nodeID, errMsg)
+		run.FinishedAt = &now
+		return nil
+	})
+	if err == nil {
+		metrics.CountAgentWorkflowRun("FAILED")
 	}
-	now := time.Now().UTC()
-	st := run.NodeStates[nodeID]
-	st.Status = "FAILED"
-	st.Error = errMsg
-	st.FinishedAt = &now
-	run.NodeStates[nodeID] = st
-	run.Status = "FAILED"
-	run.ErrorMessage = fmt.Sprintf("node %q failed: %s", nodeID, errMsg)
-	run.FinishedAt = &now
-	metrics.CountAgentWorkflowRun("FAILED")
-	_, err = rt.Workflows.UpdateWorkflowRun(ctx, *run)
 	return err
 }
 
 // PrepareRetryNodeActivity resets a failed node upon receiving a retry-step Temporal Signal.
 func (rt *Runtime) PrepareRetryNodeActivity(ctx context.Context, runID string, sig RetryStepSignalPayload) error {
-	run, err := rt.Workflows.GetWorkflowRun(ctx, runID)
-	if err != nil {
-		return err
-	}
-	st := run.NodeStates[sig.NodeID]
-	st.Status = "PENDING"
-	st.Error = ""
-	st.FinishedAt = nil
-	run.NodeStates[sig.NodeID] = st
-	if run.ContextVars == nil {
-		run.ContextVars = map[string]any{}
-	}
-	for k, v := range sig.Overrides {
-		run.ContextVars[k] = v
-	}
-	run.ContextVars["_retried_"+sig.NodeID] = true
-	run.Status = "RUNNING"
-	run.ErrorMessage = ""
-	run.FinishedAt = nil
-	run.ResumedBy = sig.ResumedBy
-	_, err = rt.Workflows.UpdateWorkflowRun(ctx, *run)
+	_, err := rt.Workflows.ModifyWorkflowRun(ctx, runID, func(run *WorkflowRun) error {
+		st := run.NodeStates[sig.NodeID]
+		st.Status = "PENDING"
+		st.Error = ""
+		st.FinishedAt = nil
+		run.NodeStates[sig.NodeID] = st
+		for k, v := range sig.Overrides {
+			run.setContext(k, v)
+		}
+		run.setContext("_retried_"+sig.NodeID, true)
+		run.Status = "RUNNING"
+		run.ErrorMessage = ""
+		run.FinishedAt = nil
+		run.ResumedBy = sig.ResumedBy
+		return nil
+	})
 	return err
 }
 
 // FinalizeWorkflowRunActivity marks a Temporal workflow run SUCCEEDED or CANCELLED and collects FinalOutput.
 func (rt *Runtime) FinalizeWorkflowRunActivity(ctx context.Context, runID, status, errMsg string) error {
-	run, err := rt.Workflows.GetWorkflowRun(ctx, runID)
-	if err != nil {
-		return err
-	}
-	now := time.Now().UTC()
-	run.Status = status
-	run.ErrorMessage = errMsg
-	run.PendingApprovalNodeID = ""
-	run.CheckpointPayload = nil
-	run.FinishedAt = &now
-	if status == "SUCCEEDED" {
-		finalOut := map[string]any{}
-		for id, st := range run.NodeStates {
-			if st.Status == "SUCCEEDED" && st.Output != nil {
-				finalOut[id] = st.Output
+	_, err := rt.Workflows.ModifyWorkflowRun(ctx, runID, func(run *WorkflowRun) error {
+		now := time.Now().UTC()
+		run.Status = status
+		run.ErrorMessage = errMsg
+		run.PendingApprovalNodeID = ""
+		run.CheckpointPayload = nil
+		run.FinishedAt = &now
+		if status == "SUCCEEDED" {
+			finalOut := map[string]any{}
+			for id, st := range run.NodeStates {
+				if st.Status == "SUCCEEDED" && st.Output != nil {
+					finalOut[id] = st.Output
+				}
 			}
+			run.FinalOutput = finalOut
 		}
-		run.FinalOutput = finalOut
+		return nil
+	})
+	if err == nil {
+		metrics.CountAgentWorkflowRun(status)
 	}
-	metrics.CountAgentWorkflowRun(status)
-	_, err = rt.Workflows.UpdateWorkflowRun(ctx, *run)
 	return err
 }
 
@@ -2152,7 +2169,29 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12::
 }
 
 func (s *PGWorkflowStore) UpdateWorkflowRun(ctx context.Context, run WorkflowRun) (*WorkflowRun, error) {
-	orgID := tenant.OrgFrom(ctx)
+	if err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error { return writeWorkflowRun(ctx, tx, &run) }); err != nil {
+		return nil, err
+	}
+	return &run, nil
+}
+
+func (s *PGWorkflowStore) ModifyWorkflowRun(ctx context.Context, id string, change func(run *WorkflowRun) error) (run *WorkflowRun, err error) {
+	err = tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		if run, err = readWorkflowRun(ctx, tx, id, "FOR UPDATE"); err != nil {
+			return err
+		}
+		if err := change(run); err != nil {
+			return err
+		}
+		return writeWorkflowRun(ctx, tx, run)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return run, nil
+}
+
+func writeWorkflowRun(ctx context.Context, tx pgx.Tx, run *WorkflowRun) error {
 	run.UpdatedAt = time.Now().UTC()
 	ctxJ, _ := json.Marshal(run.ContextVars)
 	statesJ, _ := json.Marshal(run.NodeStates)
@@ -2163,8 +2202,7 @@ func (s *PGWorkflowStore) UpdateWorkflowRun(ctx context.Context, run WorkflowRun
 			*ptr = []byte("{}")
 		}
 	}
-	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
+	_, err := tx.Exec(ctx, `
 UPDATE agent.workflow_run
 SET status = $3, context_vars = $4::jsonb, node_states = $5::jsonb,
     pending_approval_node_id = $6, checkpoint_payload = $7::jsonb,
@@ -2174,35 +2212,39 @@ SET status = $3, context_vars = $4::jsonb, node_states = $5::jsonb,
     temporal_workflow_id = COALESCE(NULLIF($13, ''), temporal_workflow_id),
     temporal_run_id = COALESCE(NULLIF($14, ''), temporal_run_id)
 WHERE org_id = $1 AND id = $2`,
-			orgID, run.ID, run.Status, string(ctxJ), string(statesJ),
-			run.PendingApprovalNodeID, string(chkJ), string(finalJ),
-			run.ErrorMessage, run.ResumedBy, run.FinishedAt,
-			run.ExecutionEngine, run.TemporalWorkflowID, run.TemporalRunID)
+		tenant.OrgFrom(ctx), run.ID, run.Status, string(ctxJ), string(statesJ),
+		run.PendingApprovalNodeID, string(chkJ), string(finalJ),
+		run.ErrorMessage, run.ResumedBy, run.FinishedAt,
+		run.ExecutionEngine, run.TemporalWorkflowID, run.TemporalRunID)
+	return err
+}
+
+func (s *PGWorkflowStore) GetWorkflowRun(ctx context.Context, id string) (run *WorkflowRun, err error) {
+	err = tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		run, err = readWorkflowRun(ctx, tx, id, "")
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &run, nil
+	return run, nil
 }
 
-func (s *PGWorkflowStore) GetWorkflowRun(ctx context.Context, id string) (*WorkflowRun, error) {
-	orgID := tenant.OrgFrom(ctx)
+// readWorkflowRun reads a run; lock is empty or a locking clause.
+func readWorkflowRun(ctx context.Context, tx pgx.Tx, id, lock string) (*WorkflowRun, error) {
 	var r WorkflowRun
 	var inputsR, ctxR, statesR, chkR, finalR []byte
-	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 SELECT id, org_id, workflow_id, ontology, workflow_name, status, provider_mode, inputs, context_vars,
        node_states, pending_approval_node_id, checkpoint_payload, final_output, error_message,
        triggered_by, resumed_by, started_at, updated_at, finished_at, COALESCE(started_via, ''),
        COALESCE(execution_engine, 'TEMPORAL'), COALESCE(temporal_workflow_id, ''), COALESCE(temporal_run_id, '')
 FROM agent.workflow_run
-WHERE org_id = $1 AND id = $2`, orgID, id).Scan(
-			&r.ID, &r.OrgID, &r.WorkflowID, &r.Ontology, &r.WorkflowName, &r.Status, &r.ProviderMode,
-			&inputsR, &ctxR, &statesR, &r.PendingApprovalNodeID, &chkR, &finalR, &r.ErrorMessage,
-			&r.TriggeredBy, &r.ResumedBy, &r.StartedAt, &r.UpdatedAt, &r.FinishedAt, &r.StartedVia,
-			&r.ExecutionEngine, &r.TemporalWorkflowID, &r.TemporalRunID)
-	})
+WHERE org_id = $1 AND id = $2 `+lock, tenant.OrgFrom(ctx), id).Scan(
+		&r.ID, &r.OrgID, &r.WorkflowID, &r.Ontology, &r.WorkflowName, &r.Status, &r.ProviderMode,
+		&inputsR, &ctxR, &statesR, &r.PendingApprovalNodeID, &chkR, &finalR, &r.ErrorMessage,
+		&r.TriggeredBy, &r.ResumedBy, &r.StartedAt, &r.UpdatedAt, &r.FinishedAt, &r.StartedVia,
+		&r.ExecutionEngine, &r.TemporalWorkflowID, &r.TemporalRunID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrWorkflowNotFound
 	}
@@ -2379,6 +2421,22 @@ func (m *MemoryWorkflowStore) UpdateWorkflowRun(ctx context.Context, run Workflo
 	run.OrgID = tenant.OrgFrom(ctx)
 	run.UpdatedAt = time.Now().UTC()
 	m.runs[run.ID] = run.copied()
+	return &run, nil
+}
+
+func (m *MemoryWorkflowStore) ModifyWorkflowRun(ctx context.Context, id string, change func(run *WorkflowRun) error) (*WorkflowRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.runs[id]
+	if !ok || r.OrgID != tenant.OrgFrom(ctx) {
+		return nil, ErrWorkflowNotFound
+	}
+	run := r.copied()
+	if err := change(&run); err != nil {
+		return nil, err
+	}
+	run.UpdatedAt = time.Now().UTC()
+	m.runs[id] = run.copied()
 	return &run, nil
 }
 
