@@ -63,7 +63,7 @@ var DefaultOwnerGroups = []string{"sys_admin", "platform_admin"}
 type principalKey struct{}
 type branchNameKey struct{}
 
-var branchSubRoutes = []string{"/versions", "/diff", "/impact", "/files", "/validate", "/export", "/merge"}
+var branchSubRoutes = []string{"/versions", "/diff", "/impact", "/files", "/validate", "/export", "/merge", "/sync-main", "/resolve-conflicts"}
 
 // branchSlashMiddleware allows Git-style branch names containing "/" (e.g. "feat/studio-e2e")
 // to route cleanly through single-segment /branches/{branch}/... chi routes even after Nginx
@@ -242,17 +242,31 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/automations/dlq", h.requireOwner(h.listAutomationDLQ))
 		r.Post("/automations/dlq/{id}/replay", h.requireOwner(h.replayAutomationDLQ))
 		r.Post("/automations/dlq/{id}/discard", h.requireOwner(h.discardAutomationDLQ))
-		r.Post("/branches", h.requireOwner(h.createBranch))
+		r.Get("/branch-protection", h.getBranchProtection)
+		r.Put("/branch-protection", h.requireOwner(h.putBranchProtection))
+		r.Post("/branches", h.requireContributor(h.createBranch))
 		r.Get("/branches", h.listBranches)
 		r.Get("/branches/{branch}", h.getBranch)
-		r.Delete("/branches/{branch}", h.requireOwner(h.closeBranch))
-		r.Post("/branches/{branch}/versions", h.requireOwner(h.publishBranch))
+		r.Delete("/branches/{branch}", h.requireContributor(h.closeBranch))
+		r.Post("/branches/{branch}/versions", h.requireContributor(h.publishBranch))
 		r.Get("/branches/{branch}/diff", h.diffBranch)
 		r.Get("/branches/{branch}/impact", h.branchImpact)
 		r.Get("/branches/{branch}/files", h.getBranchFiles)
 		r.Post("/branches/{branch}/validate", h.validateBranch)
 		r.Get("/branches/{branch}/export", h.exportBranch)
-		r.Post("/branches/{branch}/merge", h.requireOwner(h.mergeBranch))
+		r.Post("/branches/{branch}/sync-main", h.requireContributor(h.syncBranchFromMain))
+		r.Post("/branches/{branch}/resolve-conflicts", h.requireContributor(h.resolveBranchConflicts))
+		r.Post("/branches/{branch}/merge", h.requireMerger(h.mergeBranch))
+		r.Get("/proposals", h.listProposals)
+		r.Post("/proposals", h.requireContributor(h.createProposal))
+		r.Get("/proposals/{proposalId}", h.getProposal)
+		r.Post("/proposals/{proposalId}/submit", h.requireContributor(h.submitProposal))
+		r.Post("/proposals/{proposalId}/reviews", h.requireReviewer(h.reviewProposal))
+		r.Post("/proposals/{proposalId}/reviews/{reviewId}/dismiss", h.requireReviewer(h.dismissProposalReview))
+		r.Post("/proposals/{proposalId}/comments", h.requireContributor(h.addProposalComment))
+		r.Post("/proposals/{proposalId}/comments/{commentId}/resolve", h.requireContributor(h.resolveProposalComment))
+		r.Post("/proposals/{proposalId}/merge", h.requireMerger(h.mergeProposal))
+		r.Post("/proposals/{proposalId}/close", h.requireContributor(h.closeProposal))
 		r.Get("/studio/audit", h.listStudioAudit)
 	})
 	return r
@@ -375,6 +389,12 @@ func (h *Handler) diffBranch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) mergeBranch(w http.ResponseWriter, r *http.Request) {
+	prot := h.loadProtection(r)
+	if prot.Mode == ProtectionProtected && !prot.CanBypassMain(principalFrom(r)) {
+		httpx.WriteError(w, r, apperr.Conflict("PROPOSAL_REQUIRED",
+			"main branch is protected; open and merge an approved change proposal instead"))
+		return
+	}
 	res, err := h.svc.MergeBranch(r.Context(), chi.URLParam(r, "ont"), branchParam(r), principalFrom(r).ID)
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -395,6 +415,14 @@ func (h *Handler) publish(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Ontology = chi.URLParam(r, "ont")
 	in.Actor = principalFrom(r).ID
+	prot := h.loadProtection(r)
+	if prot.Mode == ProtectionProtected && !in.DryRun && !prot.CanBypassMain(principalFrom(r)) && h.store != nil {
+		if active, err := h.store.GetActiveCompiled(r.Context(), in.Ontology); err == nil && active != nil {
+			httpx.WriteError(w, r, apperr.Conflict("MAIN_BRANCH_PROTECTED",
+				"direct publish to protected main branch is forbidden; create a branch and merge via an approved change proposal"))
+			return
+		}
+	}
 	if len(in.ConfirmDropAllEdits) > 0 && len(h.dropEditsGroups) > 0 && !auth.HasAnyGroup(principalFrom(r), h.dropEditsGroups) {
 		httpx.WriteError(w, r, apperr.New(http.StatusForbidden, "PERMISSION_DENIED",
 			"confirming dropAllEdits requires membership in one of %v", h.dropEditsGroups))

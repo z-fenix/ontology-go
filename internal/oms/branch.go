@@ -265,6 +265,7 @@ func (s *Service) PublishBranch(ctx context.Context, ontology, branch string, fi
 		return nil, err
 	}
 	cs := spec.Diff(headCompiled, ont)
+	prot, _ := s.store.GetBranchProtection(ctx, ontology)
 
 	tx, err := s.store.db.Begin(ctx)
 	if err != nil {
@@ -287,6 +288,10 @@ func (s *Service) PublishBranch(ctx context.Context, ontology, branch string, fi
 		return nil, err
 	}
 	if err := s.store.UpdateBranchHead(ctx, tx, ontology, branch, version); err != nil {
+		return nil, err
+	}
+	dismissStale := prot == nil || prot.DismissStaleApprovals
+	if err := s.store.SyncActiveProposalOnBranchAdvance(ctx, tx, ontology, branch, version, 0, dismissStale); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {

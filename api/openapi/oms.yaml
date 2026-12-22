@@ -1110,6 +1110,272 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/branches/{branch}/sync-main:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: branch
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: syncBranchFromMain
+      summary: Three-way sync latest main changes into a draft branch
+      tags:
+      - branches
+      responses:
+        '200':
+          description: Branch synced cleanly with latest main.
+        '409':
+          description: Merge conflicts detected; returns per-file base/ours/theirs conflicts.
+  /api/v1/ontologies/{ont}/branches/{branch}/resolve-conflicts:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: branch
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: resolveBranchConflicts
+      summary: Commit resolved branch files against an expected main version
+      tags:
+      - branches
+      responses:
+        '200':
+          description: Conflicts resolved and stored as a new branch head version.
+        '409':
+          description: Main moved forward while resolving conflicts (MAIN_VERSION_CHANGED).
+  /api/v1/ontologies/{ont}/branch-protection:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getBranchProtection
+      summary: Get main branch protection and change-review role policy
+      tags:
+      - branches
+      responses:
+        '200':
+          description: Effective branch protection policy.
+    put:
+      operationId: putBranchProtection
+      summary: Configure main branch protection and change-review role policy
+      tags:
+      - branches
+      responses:
+        '200':
+          description: Updated branch protection policy.
+  /api/v1/ontologies/{ont}/proposals:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listProposals
+      summary: List ontology change proposals
+      tags:
+      - branches
+      responses:
+        '200':
+          description: List of change proposals.
+    post:
+      operationId: createProposal
+      summary: Create a change proposal from an open draft branch
+      tags:
+      - branches
+      responses:
+        '201':
+          description: Created change proposal.
+  /api/v1/ontologies/{ont}/proposals/{proposalId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: proposalId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getProposal
+      summary: Inspect a change proposal with live pre-merge checks, diff, impact, reviews, and comments
+      tags:
+      - branches
+      responses:
+        '200':
+          description: Enriched change proposal detail.
+  /api/v1/ontologies/{ont}/proposals/{proposalId}/submit:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: proposalId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: submitProposal
+      summary: Submit a draft or updated change proposal for review
+      tags:
+      - branches
+      responses:
+        '200':
+          description: Updated proposal detail in IN_REVIEW state.
+  /api/v1/ontologies/{ont}/proposals/{proposalId}/reviews:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: proposalId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: reviewProposal
+      summary: Submit a reviewer decision (APPROVE, REQUEST_CHANGES, or COMMENT)
+      tags:
+      - branches
+      responses:
+        '200':
+          description: Updated proposal detail with recalculated approval gates.
+        '403':
+          description: SELF_APPROVAL_FORBIDDEN or PERMISSION_DENIED.
+  /api/v1/ontologies/{ont}/proposals/{proposalId}/reviews/{reviewId}/dismiss:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: proposalId
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: reviewId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: dismissProposalReview
+      summary: Dismiss an outdated or superseded proposal review with an audit reason
+      tags:
+      - branches
+      responses:
+        '200':
+          description: Updated proposal detail after dismissing the review.
+  /api/v1/ontologies/{ont}/proposals/{proposalId}/comments:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: proposalId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: addProposalComment
+      summary: Add a general, file/line, or semantic-asset comment to a change proposal
+      tags:
+      - branches
+      responses:
+        '201':
+          description: Created proposal comment.
+  /api/v1/ontologies/{ont}/proposals/{proposalId}/comments/{commentId}/resolve:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: proposalId
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: commentId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: resolveProposalComment
+      summary: Resolve an open comment thread on a change proposal
+      tags:
+      - branches
+      responses:
+        '200':
+          description: Resolved proposal comment.
+  /api/v1/ontologies/{ont}/proposals/{proposalId}/merge:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: proposalId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: mergeProposal
+      summary: Merge an approved change proposal into main with breaking-change checkpoint verification
+      tags:
+      - branches
+      responses:
+        '200':
+          description: Proposal merged and published into main.
+        '409':
+          description: Pre-merge gate failed (APPROVALS_REQUIRED, CHANGES_REQUESTED, or MERGE_CONFLICT).
+        '428':
+          description: BREAKING_CHANGE_ACK_REQUIRED for breaking/high-risk changes without justification.
+  /api/v1/ontologies/{ont}/proposals/{proposalId}/close:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: proposalId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: closeProposal
+      summary: Close an unmerged change proposal
+      tags:
+      - branches
+      responses:
+        '200':
+          description: Closed change proposal.
   /api/v1/ontologies/{ont}/studio/audit:
     parameters:
     - name: ont
