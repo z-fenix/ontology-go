@@ -1435,7 +1435,7 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
             />
             <CardBody className="font-mono-num text-[12px] flex flex-col gap-2">
               <div>{isEn ? "Trigger:" : "触发器:"} {JSON.stringify(currentAutomation.trigger)}</div>
-              <div>{isEn ? "Action:" : "目标动作:"} {currentAutomation.action.type}</div>
+              <div>{isEn ? "Action:" : "目标动作:"} {currentAutomation.action?.type || (currentAutomation.effect?.agentTask ? (isEn ? "Autonomous Agent Task" : "自主智能体任务") : "—")}</div>
             </CardBody>
           </Card>
         ) : currentConnector ? (

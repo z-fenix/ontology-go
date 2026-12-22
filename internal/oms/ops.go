@@ -89,14 +89,20 @@ func (s *Service) DiffVersions(ctx context.Context, ontology string, baseVer, ta
 // ---------- Operational Health Snapshot ----------
 
 type IndexerSourceStatus struct {
-	Source       string         `json:"source"`
-	CursorTS     *time.Time     `json:"cursorTs,omitempty"`
-	CursorPK     *string        `json:"cursorPk,omitempty"`
-	LastFullSync *time.Time     `json:"lastFullSync,omitempty"`
-	LastRunAt    *time.Time     `json:"lastRunAt,omitempty"`
-	Failed       bool           `json:"failed"`              // the last run ended with an error
-	LastError    *string        `json:"lastError,omitempty"` // for ontology owners
-	Stats        map[string]any `json:"stats,omitempty"`
+	Source            string         `json:"source"`
+	CursorTS          *time.Time     `json:"cursorTs,omitempty"`
+	CursorPK          *string        `json:"cursorPk,omitempty"`
+	LastFullSync      *time.Time     `json:"lastFullSync,omitempty"`
+	LastRunAt         *time.Time     `json:"lastRunAt,omitempty"`
+	Failed            bool           `json:"failed"`              // the last run ended with an error
+	LastError         *string        `json:"lastError,omitempty"` // for ontology owners
+	Stats             map[string]any `json:"stats,omitempty"`
+	FullSyncEpoch     int64          `json:"fullSyncEpoch,omitempty"`
+	FullSyncAfterPK   *string        `json:"fullSyncAfterPk,omitempty"` // for ontology owners
+	FullSyncStartedAt *time.Time     `json:"fullSyncStartedAt,omitempty"`
+	FullSyncSeen      int64          `json:"fullSyncSeen,omitempty"`
+	CDCLSN            *string        `json:"cdcLsn,omitempty"`
+	CDCSlot           *string        `json:"cdcSlot,omitempty"`
 }
 
 type SearchSyncStatus struct {
@@ -171,9 +177,10 @@ type OpsStatus struct {
 		TotalTuples   int64             `json:"totalTuples"`
 	} `json:"fga"`
 	Automate struct {
-		Partitions   []AutomatePartitionStatus `json:"partitions"`
-		StatusCounts map[string]int64          `json:"statusCounts"`
-		RecentRuns   []AutomateRunSummary      `json:"recentRuns"`
+		Partitions       []AutomatePartitionStatus `json:"partitions"`
+		StatusCounts     map[string]int64          `json:"statusCounts"`
+		DeadLetterCounts map[string]int64          `json:"deadLetterCounts,omitempty"`
+		RecentRuns       []AutomateRunSummary      `json:"recentRuns"`
 	} `json:"automate"`
 	Writebacks struct {
 		ActionStatusCounts map[string]int64         `json:"actionStatusCounts"`
@@ -186,7 +193,7 @@ type OpsStatus struct {
 // withoutData removes what quotes rows of the data: object keys and error texts. What failed stays visible.
 func (st *OpsStatus) withoutData() {
 	for i := range st.Indexer.Sources {
-		st.Indexer.Sources[i].CursorPK, st.Indexer.Sources[i].LastError = nil, nil
+		st.Indexer.Sources[i].CursorPK, st.Indexer.Sources[i].LastError, st.Indexer.Sources[i].FullSyncAfterPK = nil, nil, nil
 	}
 	for i := range st.Indexer.Search {
 		st.Indexer.Search[i].CursorPK, st.Indexer.Search[i].LastError = nil, nil
@@ -216,6 +223,7 @@ func (s *Store) GetOpsStatus(ctx context.Context, ontology string) (*OpsStatus, 
 	st.FGA.DerivedTuples = map[string]int64{}
 	st.Automate.Partitions = []AutomatePartitionStatus{}
 	st.Automate.StatusCounts = map[string]int64{}
+	st.Automate.DeadLetterCounts = map[string]int64{}
 	st.Automate.RecentRuns = []AutomateRunSummary{}
 	st.Writebacks.ActionStatusCounts = map[string]int64{}
 	st.Writebacks.SideEffectCounts = map[string]int64{}
@@ -225,12 +233,14 @@ func (s *Store) GetOpsStatus(ctx context.Context, ontology string) (*OpsStatus, 
 	_ = s.db.QueryRow(ctx, `SELECT COALESCE(MAX(id), 0), COUNT(*) FROM edits.outbox WHERE org_id = $1 AND (ontology = $2 OR ontology = '')`, orgID, ontology).Scan(&st.Outbox.HeadID, &st.Outbox.TotalEvents)
 
 	if rows, err := s.db.Query(ctx, `
-SELECT source, cursor_ts, cursor_pk, last_full_sync, last_run_at, last_error, stats
+SELECT source, cursor_ts, cursor_pk, last_full_sync, last_run_at, last_error, stats,
+       full_sync_epoch, full_sync_after_pk, full_sync_started_at, full_sync_seen, cdc_lsn, cdc_slot
 FROM indexer.sync_state WHERE org_id = $1 AND ontology = $2 ORDER BY source`, orgID, ontology); err == nil {
 		for rows.Next() {
 			var it IndexerSourceStatus
 			var rawStats []byte
-			if rows.Scan(&it.Source, &it.CursorTS, &it.CursorPK, &it.LastFullSync, &it.LastRunAt, &it.LastError, &rawStats) == nil {
+			if rows.Scan(&it.Source, &it.CursorTS, &it.CursorPK, &it.LastFullSync, &it.LastRunAt, &it.LastError, &rawStats,
+				&it.FullSyncEpoch, &it.FullSyncAfterPK, &it.FullSyncStartedAt, &it.FullSyncSeen, &it.CDCLSN, &it.CDCSlot) == nil {
 				if len(rawStats) > 0 {
 					_ = json.Unmarshal(rawStats, &it.Stats)
 				}
@@ -308,6 +318,17 @@ FROM automate.partition_cursor WHERE org_id = $1 AND ontology = $2 ORDER BY part
 			var cnt int64
 			if rows.Scan(&sname, &cnt) == nil {
 				st.Automate.StatusCounts[sname] = cnt
+			}
+		}
+		rows.Close()
+	}
+
+	if rows, err := s.db.Query(ctx, `SELECT status, COUNT(*) FROM automate.dead_letter WHERE org_id = $1 AND ontology = $2 GROUP BY status`, orgID, ontology); err == nil {
+		for rows.Next() {
+			var sname string
+			var cnt int64
+			if rows.Scan(&sname, &cnt) == nil {
+				st.Automate.DeadLetterCounts[sname] = cnt
 			}
 		}
 		rows.Close()

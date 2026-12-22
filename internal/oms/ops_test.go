@@ -113,7 +113,9 @@ func (d *opsFakeDB) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, er
 	case strings.Contains(sql, "FROM oms.ontology"):
 		return &fakeRows{rows: [][]any{{"default", "mro", "Aviation MRO", false, int64(2), d.now}}}, nil
 	case strings.Contains(sql, "FROM indexer.sync_state"):
-		return &fakeRows{rows: [][]any{{"object:WorkOrder", d.now, "WO-9", d.now, d.now, nil, []byte(`{"upserted":42}`)}}}, nil
+		return &fakeRows{rows: [][]any{{"object:WorkOrder", d.now, "WO-9", d.now, d.now, nil, []byte(`{"upserted":42}`), int64(2), nil, nil, int64(0), "0/16B3748", "onto_slot_mro_wo"}}}, nil
+	case strings.Contains(sql, "FROM automate.dead_letter"):
+		return &fakeRows{rows: [][]any{{"RETRYING", int64(2)}, {"PENDING", int64(1)}}}, nil
 	case strings.Contains(sql, "FROM authz.sync_cursor"):
 		return &fakeRows{rows: [][]any{{"default", int64(115), d.now}}}, nil
 	case strings.Contains(sql, "FROM authz.derived_tuple"):

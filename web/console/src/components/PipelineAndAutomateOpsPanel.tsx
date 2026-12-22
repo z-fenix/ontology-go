@@ -32,7 +32,7 @@ import {
 } from "../api";
 import { Badge, Button, Callout, Card, CardBody, CardHeader, EmptyState, Spinner, useToast, type BadgeTone } from "../design-system";
 import { getCurrentLocale } from "../i18n";
-import { translateApiError } from "../i18n/ontology";
+import { resolveDescription, resolveLabel, translateApiError } from "../i18n/ontology";
 import { OwnerOnlyNotice } from "./OwnerOnlyNotice";
 import type {
   AutomationDeadLetterEntry,
@@ -50,6 +50,8 @@ function statusTone(st: string): BadgeTone {
     case "SUCCEEDED":
     case "REPLAYED":
       return "green";
+    case "RETRYING":
+      return "blue";
     case "DRIFT_DETECTED":
     case "PENDING":
     case "PENDING_APPROVAL":
@@ -59,6 +61,46 @@ function statusTone(st: string): BadgeTone {
       return "red";
     default:
       return "neutral";
+  }
+}
+
+function localizedTriggerKind(kind: string, t: (k: string) => string): string {
+  switch (kind.toUpperCase()) {
+    case "EVENT":
+      return t("automateOps.triggerEvent");
+    case "SCHEDULE":
+      return t("automateOps.triggerSchedule");
+    case "OBJECT_SET":
+      return t("automateOps.triggerObjectSet");
+    case "TIMESERIES":
+      return t("automateOps.triggerTimeseries");
+    default:
+      return kind;
+  }
+}
+
+function localizedAutomateStatus(st: string, t: (k: string) => string): string {
+  switch (st.toUpperCase()) {
+    case "SUCCEEDED":
+      return t("automateOps.statusSucceeded");
+    case "FAILED":
+      return t("automateOps.statusFailed");
+    case "SKIPPED":
+      return t("automateOps.statusSkipped");
+    case "DRY_RUN":
+      return t("automateOps.statusDryRun");
+    case "PENDING_APPROVAL":
+      return t("automateOps.statusPendingApproval");
+    case "PENDING":
+      return t("automateOps.statusPending");
+    case "RETRYING":
+      return t("automateOps.statusRetrying");
+    case "REPLAYED":
+      return t("automateOps.statusReplayed");
+    case "DISCARDED":
+      return t("automateOps.statusDiscarded");
+    default:
+      return st;
   }
 }
 
@@ -456,7 +498,7 @@ export function PipelineWritebackOpsPanel({ session }: { session: SessionConfig 
 
 export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
   const { t } = useTranslation();
-  const isEn = getCurrentLocale() === "en-US";
+  const locale = getCurrentLocale();
   const { toast } = useToast();
 
   const [automations, setAutomations] = useState<AutomationType[]>([]);
@@ -490,16 +532,19 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
     try {
       const res = await dryRunAutomation(session, name);
       setDryResult(res);
-      toast(isEn ? `Dry-run completed: ${res.matchedCount} match(es)` : `模拟命中完成：命中 ${res.matchedCount} 条对象`, {
+      toast(t("automateOps.dryRunSuccess", { count: res.matchedCount }), {
         tone: res.wouldTrigger ? "success" : "info",
       });
       await load();
     } catch (e) {
-      toast(isEn ? "Dry-run failed" : "模拟命中失败", { tone: "danger", detail: translateApiError(e, t) });
+      toast(t("automateOps.dryRunFailed"), { tone: "danger", detail: translateApiError(e, t) });
     } finally {
       setDryBusy("");
     }
   };
+
+  const retryingCount = dlq.rows.filter((d) => d.status === "RETRYING").length;
+  const pendingCount = dlq.rows.filter((d) => d.status === "PENDING").length;
 
   return (
     <div className="flex flex-col gap-4" data-testid="automate-ops-panel">
@@ -509,7 +554,7 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
           title={
             <span className="flex items-center gap-1.5">
               <Zap size={14} style={{ color: "var(--accent)" }} />
-              {isEn ? "Automation Rules & Dry-Run Simulator" : "自动化规则列表（支持 ObjectSet / 时序触发与 Dry-Run 模拟命中）"}
+              {t("automateOps.rulesTitle")}
             </span>
           }
           action={
@@ -518,11 +563,15 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
         />
         <CardBody className="flex flex-col gap-3">
           {automations.length === 0 ? (
-            <EmptyState title={isEn ? "No automation rules declared in this ontology" : "当前本体尚未声明自动化规则"} />
+            <EmptyState title={t("automateOps.noRules")} />
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {automations.map((at) => {
                 const trig = triggerLabel(at);
+                const rp = at.retryPolicy;
+                const ruleTitle = resolveLabel(at, locale, at.apiName);
+                const ruleDesc = resolveDescription(at, locale);
+                const targetEffect = at.action?.type || (at.effect?.agentTask ? t("automateOps.effectAgentTask") : "—");
                 return (
                   <div
                     key={at.apiName}
@@ -530,11 +579,20 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
                     style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <strong className="text-[13px] truncate">{at.displayName || at.apiName}</strong>
-                        <Badge tone={trig.kind === "TIMESERIES" ? "ai" : trig.kind === "OBJECT_SET" ? "amber" : "blue"} mono>
-                          {trig.kind}
+                      <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                        <strong className="text-[13px] truncate">{ruleTitle}</strong>
+                        <Badge tone={trig.kind === "TIMESERIES" ? "ai" : trig.kind === "OBJECT_SET" ? "amber" : "blue"}>
+                          {localizedTriggerKind(trig.kind, t)}
                         </Badge>
+                        {rp && (rp.maxAttempts ?? 1) > 1 && (
+                          <Badge tone="blue" data-testid={`automate-retry-policy-${at.apiName}`}>
+                            {t("automateOps.retryPolicyBadge", {
+                              max: rp.maxAttempts ?? 3,
+                              init: rp.initialBackoffSeconds ?? 5,
+                              cap: rp.maxBackoffSeconds ?? 300,
+                            })}
+                          </Badge>
+                        )}
                       </div>
                       <Button
                         size="xs"
@@ -544,14 +602,14 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
                         onClick={() => void handleDryRun(at.apiName)}
                         data-testid={`automate-dryrun-${at.apiName}`}
                       >
-                        Dry-Run
+                        {t("automateOps.btnDryRun")}
                       </Button>
                     </div>
                     <div className="text-[11.5px] font-mono-num" style={{ color: "var(--text-secondary)" }}>
-                      {trig.detail} → <strong>{at.action.type}</strong>
+                      {trig.detail} → <strong>{targetEffect}</strong>
                     </div>
-                    {at.description && (
-                      <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>{at.description}</div>
+                    {ruleDesc && (
+                      <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>{ruleDesc}</div>
                     )}
                   </div>
                 );
@@ -562,10 +620,25 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
           {dryResult && (
             <Callout
               tone={dryResult.wouldTrigger ? "success" : "info"}
-              title={`Dry-Run · ${dryResult.automationName} (${dryResult.triggerKind})`}
+              title={t("automateOps.dryRunTitle", {
+                name: dryResult.automationName,
+                kind: localizedTriggerKind(dryResult.triggerKind, t),
+              })}
             >
               <div className="flex flex-col gap-2 text-[12px]" data-testid="automate-dryrun-result">
-                <div>{dryResult.summary}</div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span>{dryResult.summary}</span>
+                  {dryResult.evaluationMode && (
+                    <Badge
+                      tone={dryResult.evaluationMode === "SQL_AGGREGATE" ? "green" : "neutral"}
+                      data-testid="automate-eval-mode"
+                    >
+                      {dryResult.evaluationMode === "SQL_AGGREGATE"
+                        ? t("automateOps.evalModeSqlAggregate")
+                        : t("automateOps.evalModeCelScan")}
+                    </Badge>
+                  )}
+                </div>
                 {dryResult.matches.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
                     {dryResult.matches.slice(0, 10).map((m, idx) => (
@@ -582,108 +655,155 @@ export function AutomateOpsPanel({ session }: { session: SessionConfig }) {
         </CardBody>
       </Card>
 
-      {/* Run History & DLQ */}
-      <div className="grid grid-cols-12 gap-4">
-        <Card className="col-span-12 lg:col-span-7 overflow-hidden">
+      {/* Retry & DLQ Queue + Run History (full-width stacked cards so zero columns clip at 1440px) */}
+      <div className="flex flex-col gap-4">
+        <Card className="overflow-hidden">
           <CardHeader
-            title={isEn ? "Automation Execution History" : "自动化执行与模拟历史（automate.run_history）"}
-            action={<Badge mono>{runs.length}</Badge>}
+            title={
+              <span className="flex items-center gap-1.5">
+                <AlertTriangle size={14} className="text-amber-500" />
+                {t("automateOps.dlqTitle")}
+              </span>
+            }
+            action={
+              <div className="flex items-center gap-1.5">
+                {!dlq.forbidden && retryingCount > 0 && (
+                  <Badge tone="blue" data-testid="automate-dlq-retrying-count">
+                    {t("automateOps.dlqRetryingBadge", { count: retryingCount })}
+                  </Badge>
+                )}
+                {!dlq.forbidden && pendingCount > 0 && (
+                  <Badge tone="amber" data-testid="automate-dlq-pending-count">
+                    {t("automateOps.dlqPendingBadge", { count: pendingCount })}
+                  </Badge>
+                )}
+                <Badge mono>{dlq.forbidden ? "—" : dlq.rows.length}</Badge>
+              </div>
+            }
           />
-          {runs.length === 0 ? (
-            <CardBody className="py-5 text-[12px]" style={{ color: "var(--text-muted)" }}>
-              {isEn ? "No automation executions recorded yet." : "暂无自动化运行记录，可点击上方 Dry-Run 立即测试。"}
+          {dlq.forbidden ? (
+            <OwnerOnlyNotice />
+          ) : dlq.rows.length === 0 ? (
+            <CardBody className="py-6">
+              <EmptyState title={t("automateOps.noDlq")} />
             </CardBody>
           ) : (
-            <div className="overflow-x-auto max-h-[280px]">
-              <table className="console-table compact">
+            <div className="overflow-x-auto max-h-[320px]">
+              <table className="console-table compact" data-testid="automate-dlq-table">
                 <thead>
                   <tr>
-                    <th>{isEn ? "Automation" : "规则"}</th>
-                    <th>{isEn ? "Trigger" : "触发"}</th>
-                    <th>{isEn ? "Status" : "状态"}</th>
-                    <th>{isEn ? "Summary" : "摘要"}</th>
-                    <th>{isEn ? "Time" : "时间"}</th>
+                    <th>{t("automateOps.colRuleTarget")}</th>
+                    <th>{t("automateOps.colStatus")}</th>
+                    <th>{t("automateOps.colAttempts")}</th>
+                    <th>{t("automateOps.colNextRetry")}</th>
+                    <th className="text-right">{t("automateOps.colActions")}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {runs.map((r) => (
-                    <tr key={r.id}>
-                      <td className="font-mono-num text-[12px] font-medium">{r.automationName}</td>
-                      <td><Badge tone="neutral" mono>{r.triggerKind}</Badge></td>
-                      <td><Badge tone={statusTone(r.status)} mono>{r.status}</Badge></td>
-                      <td className="text-[11.5px] max-w-[240px] truncate" title={r.errorMessage || r.summary}>
-                        {r.errorMessage || (r.status === "FAILED" ? t("common.errorForOwners") : r.summary) || "—"}
-                      </td>
-                      <td className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
-                        {new Date(r.executedAt).toLocaleString()}
-                      </td>
-                    </tr>
-                  ))}
+                  {dlq.rows.map((d) => {
+                    const maxAttempts = d.maxAttempts && d.maxAttempts > 0 ? d.maxAttempts : Math.max(d.attempts, 1);
+                    const canAct = d.status === "PENDING" || d.status === "RETRYING";
+                    return (
+                      <tr key={d.id} data-testid={`automate-dlq-row-${d.id}`}>
+                        <td className="font-mono-num text-[11.5px]">
+                          <strong>{d.automationName}</strong> · {d.pk || d.actionType}
+                          <div className="text-[11px] text-rose-600 truncate max-w-[320px]" title={d.errorMessage}>
+                            {d.errorMessage}
+                          </div>
+                        </td>
+                        <td className="whitespace-nowrap">
+                          <Badge tone={statusTone(d.status)} data-testid={`automate-dlq-status-${d.id}`}>
+                            {localizedAutomateStatus(d.status, t)}
+                          </Badge>
+                        </td>
+                        <td className="font-mono-num text-[11.5px] whitespace-nowrap">
+                          {t("automateOps.attemptsProgress", { attempts: d.attempts, max: maxAttempts })}
+                        </td>
+                        <td className="text-[11.5px]">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <Badge tone={d.retryable ? "blue" : "red"} title={d.lastErrorCode || undefined}>
+                              {d.retryable ? t("automateOps.errorTransient") : t("automateOps.errorPermanent")}
+                            </Badge>
+                            {d.lastErrorCode && (
+                              <span className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
+                                {d.lastErrorCode}
+                              </span>
+                            )}
+                            {d.status === "RETRYING" && d.nextRetryAt && (
+                              <span className="font-mono-num text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                                {t("automateOps.nextRetryAt", { time: new Date(d.nextRetryAt).toLocaleString(locale) })}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="text-right whitespace-nowrap">
+                          {canAct && (
+                            <div className="flex items-center gap-1.5 justify-end">
+                              <Button
+                                size="xs"
+                                variant="primary"
+                                icon={<RotateCcw size={10} />}
+                                onClick={async () => {
+                                  await replayAutomationDLQ(session, d.id);
+                                  await load();
+                                }}
+                              >
+                                {t("automateOps.btnReplayNow")}
+                              </Button>
+                              <Button
+                                size="xs"
+                                variant="danger"
+                                icon={<Trash2 size={10} />}
+                                title={t("automateOps.btnDiscard")}
+                                onClick={async () => {
+                                  await discardAutomationDLQ(session, d.id);
+                                  await load();
+                                }}
+                              />
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           )}
         </Card>
 
-        <Card className="col-span-12 lg:col-span-5 overflow-hidden">
+        <Card className="overflow-hidden">
           <CardHeader
-            title={
-              <span className="flex items-center gap-1.5">
-                <AlertTriangle size={14} className="text-amber-500" />
-                {isEn ? "Automation Dead-Letter Queue" : "自动化死信重放队列（DLQ）"}
-              </span>
-            }
-            action={<Badge mono>{dlq.forbidden ? "—" : dlq.rows.length}</Badge>}
+            title={t("automateOps.historyTitle")}
+            action={<Badge mono>{runs.length}</Badge>}
           />
-          {dlq.forbidden ? (
-            <OwnerOnlyNotice />
-          ) : dlq.rows.length === 0 ? (
-            <CardBody className="py-6">
-              <EmptyState title={isEn ? "No failed automation tasks in DLQ" : "自动化死信队列为空"} />
+          {runs.length === 0 ? (
+            <CardBody className="py-5 text-[12px]" style={{ color: "var(--text-muted)" }}>
+              {t("automateOps.noHistory")}
             </CardBody>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto max-h-[320px]">
               <table className="console-table compact">
                 <thead>
                   <tr>
-                    <th>Rule / PK</th>
-                    <th>Status</th>
-                    <th />
+                    <th>{t("automateOps.colAutomation")}</th>
+                    <th>{t("automateOps.colTrigger")}</th>
+                    <th>{t("automateOps.colStatus")}</th>
+                    <th>{t("automateOps.colSummary")}</th>
+                    <th>{t("automateOps.colTime")}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {dlq.rows.map((d) => (
-                    <tr key={d.id}>
-                      <td className="font-mono-num text-[11.5px]">
-                        <strong>{d.automationName}</strong> · {d.pk || d.actionType}
-                        <div className="text-[10.5px] text-rose-600 truncate max-w-[180px]">{d.errorMessage}</div>
+                  {runs.map((r) => (
+                    <tr key={r.id}>
+                      <td className="font-mono-num text-[12px] font-medium whitespace-nowrap">{r.automationName}</td>
+                      <td className="whitespace-nowrap"><Badge tone="neutral">{localizedTriggerKind(r.triggerKind, t)}</Badge></td>
+                      <td className="whitespace-nowrap"><Badge tone={statusTone(r.status)}>{localizedAutomateStatus(r.status, t)}</Badge></td>
+                      <td className="text-[11.5px] max-w-[460px] truncate" title={r.errorMessage || r.summary}>
+                        {r.errorMessage || (r.status === "FAILED" ? t("common.errorForOwners") : r.summary) || "—"}
                       </td>
-                      <td><Badge tone={statusTone(d.status)} mono>{d.status}</Badge></td>
-                      <td className="text-right whitespace-nowrap">
-                        {d.status === "PENDING" && (
-                          <div className="flex items-center gap-1 justify-end">
-                            <Button
-                              size="xs"
-                              variant="primary"
-                              icon={<RotateCcw size={10} />}
-                              onClick={async () => {
-                                await replayAutomationDLQ(session, d.id);
-                                await load();
-                              }}
-                            >
-                              {isEn ? "Replay" : "重放"}
-                            </Button>
-                            <Button
-                              size="xs"
-                              variant="danger"
-                              icon={<Trash2 size={10} />}
-                              onClick={async () => {
-                                await discardAutomationDLQ(session, d.id);
-                                await load();
-                              }}
-                            />
-                          </div>
-                        )}
+                      <td className="font-mono-num text-[11px] whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
+                        {new Date(r.executedAt).toLocaleString(locale)}
                       </td>
                     </tr>
                   ))}

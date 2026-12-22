@@ -374,7 +374,14 @@ export interface AutomationType {
       cooldownMinutes?: number;
     };
   };
-  action: { type: string; parameters?: Record<string, string> };
+  action?: { type?: string; parameters?: Record<string, string> };
+  effect?: { agentTask?: { agentType?: string; prompt?: string; guardrailMode?: string } };
+  retryPolicy?: {
+    maxAttempts?: number;
+    initialBackoffSeconds?: number;
+    maxBackoffSeconds?: number;
+    backoffMultiplier?: number;
+  };
 }
 
 export interface WritebackSinkSpec {
@@ -878,6 +885,12 @@ export interface OpsStatus {
       failed?: boolean;
       lastError?: string;
       stats?: Record<string, unknown>;
+      fullSyncEpoch?: number;
+      fullSyncAfterPk?: string;
+      fullSyncStartedAt?: string;
+      fullSyncSeen?: number;
+      cdcLsn?: string;
+      cdcSlot?: string;
     }>;
     search: Array<{
       objectType: string;
@@ -911,6 +924,7 @@ export interface OpsStatus {
       updatedAt: string;
     }>;
     statusCounts: Record<string, number>;
+    deadLetterCounts?: Record<string, number>;
     recentRuns: Array<{
       id: number;
       automation: string;
@@ -2094,7 +2108,11 @@ export interface AutomationDeadLetterEntry {
   renderedParams: Record<string, unknown>;
   errorMessage: string;
   attempts: number;
+  maxAttempts?: number;
   status: string;
+  nextRetryAt?: string;
+  lastErrorCode?: string;
+  retryable?: boolean;
   createdAt: string;
   replayedAt?: string;
 }
@@ -2104,6 +2122,7 @@ export interface AutomationDryRunResult {
   automationName: string;
   triggerKind: string;
   actionType: string;
+  evaluationMode?: "SQL_AGGREGATE" | "CEL_SCAN" | string;
   evaluatedCount: number;
   matchedCount: number;
   wouldTrigger: boolean;

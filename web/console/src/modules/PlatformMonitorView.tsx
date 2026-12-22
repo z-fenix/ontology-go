@@ -110,9 +110,9 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
           value={tab}
           onChange={setTab}
           options={[
-            { value: "telemetry", label: locale === "en-US" ? "Services & Telemetry" : "服务探活与运行遥测" },
-            { value: "pipelines", label: locale === "en-US" ? "Pipelines & Writeback DLQ" : "数据管道与写回死信" },
-            { value: "automations", label: locale === "en-US" ? "Automate Dry-Run & DLQ" : "自动化运维与模拟" },
+            { value: "telemetry", label: t("monitor.tabTelemetry") },
+            { value: "pipelines", label: t("monitor.tabPipelines") },
+            { value: "automations", label: t("monitor.tabAutomations") },
           ]}
         />
       </div>
@@ -184,8 +184,20 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
               <KpiCard
                 label={t("monitor.kpiAutomate")}
                 value={`${activeLeases} / ${ops.automate.partitions.length}`}
-                badge={<Badge tone="green">{t("common.enabled")}</Badge>}
-                meta={t("monitor.kpiAutomateMeta", { failed: ops.automate.statusCounts["FAILED"] ?? 0 })}
+                badge={
+                  (ops.automate.deadLetterCounts?.["RETRYING"] ?? 0) > 0 ? (
+                    <Badge tone="amber">
+                      {t("automateOps.dlqRetryingBadge", { count: ops.automate.deadLetterCounts?.["RETRYING"] ?? 0 })}
+                    </Badge>
+                  ) : (
+                    <Badge tone="green">{t("common.enabled")}</Badge>
+                  )
+                }
+                meta={t("monitor.kpiAutomateMeta", {
+                  failed: ops.automate.statusCounts["FAILED"] ?? 0,
+                  retrying: ops.automate.deadLetterCounts?.["RETRYING"] ?? 0,
+                  pending: ops.automate.deadLetterCounts?.["PENDING"] ?? 0,
+                })}
               />
               <KpiCard
                 label={t("monitor.kpiScenarios")}
@@ -261,7 +273,7 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
             </Card>
 
             {/* Indexer Watermarks + Recent Action Runs */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 2xl:grid-cols-2 gap-4">
               <Card className="overflow-hidden">
                 <CardHeader
                   title={
@@ -276,26 +288,73 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
                     {t("monitor.noIndexer")}
                   </CardBody>
                 ) : (
-                  <table className="console-table compact">
-                    <thead>
-                      <tr>
-                        <th>{t("monitor.colSource")}</th>
-                        <th>{t("monitor.colCursorPk")}</th>
-                        <th>{t("monitor.colLastRun")}</th>
-                        <th>{t("common.status")}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {ops.indexer.sources.map((ix, i) => (
-                        <tr key={i}>
-                          <td className="font-mono-num">{ix.source}</td>
-                          <td className="font-mono-num">{ix.cursorPk || "—"}</td>
-                          <td className="font-mono-num text-[11.5px]">{ix.lastRunAt ? new Date(ix.lastRunAt).toLocaleString(locale) : "—"}</td>
-                          <td><Badge tone={ix.failed ? "red" : "green"} title={ix.lastError} mono>{ix.failed ? "ERROR" : "OK"}</Badge></td>
+                  <div className="overflow-x-auto">
+                    <table className="console-table compact" data-testid="monitor-indexer-table">
+                      <thead>
+                        <tr>
+                          <th>{t("monitor.colSource")}</th>
+                          <th>{t("monitor.colSyncModeProgress")}</th>
+                          <th>{t("monitor.colCursorPk")}</th>
+                          <th>{t("monitor.colLastRun")}</th>
+                          <th>{t("common.status")}</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {ops.indexer.sources.map((ix, i) => {
+                          const chunkedInProgress = Boolean(ix.fullSyncAfterPk) || (ix.fullSyncSeen ?? 0) > 0;
+                          const hasWalCdc = Boolean(ix.cdcSlot || ix.cdcLsn);
+                          return (
+                            <tr key={i} data-testid={`monitor-indexer-row-${ix.source}`}>
+                              <td className="font-mono-num">{ix.source}</td>
+                              <td className="text-[11.5px]">
+                                <div className="flex flex-wrap items-center gap-1">
+                                  {chunkedInProgress ? (
+                                    <>
+                                      <Badge tone="amber" data-testid="sync-chunked-progress">
+                                        {t("monitor.syncChunkedInProgress", {
+                                          epoch: ix.fullSyncEpoch ?? 1,
+                                          seen: ix.fullSyncSeen ?? 0,
+                                        })}
+                                      </Badge>
+                                      {ix.fullSyncAfterPk && (
+                                        <span className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
+                                          {t("monitor.syncChunkedAfterPk", { pk: ix.fullSyncAfterPk })}
+                                        </span>
+                                      )}
+                                    </>
+                                  ) : hasWalCdc ? (
+                                    <>
+                                      <Badge tone="blue" data-testid="sync-wal-cdc">
+                                        {t("monitor.syncWalCdc", { slot: ix.cdcSlot || "default" })}
+                                      </Badge>
+                                      {ix.cdcLsn && (
+                                        <span className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
+                                          {t("monitor.syncWalLsn", { lsn: ix.cdcLsn })}
+                                        </span>
+                                      )}
+                                    </>
+                                  ) : (ix.fullSyncEpoch ?? 0) > 0 ? (
+                                    <Badge tone="neutral">
+                                      {t("monitor.syncEpochDone", { epoch: ix.fullSyncEpoch })}
+                                    </Badge>
+                                  ) : (
+                                    <span style={{ color: "var(--text-muted)" }}>{t("monitor.syncPollingReady")}</span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="font-mono-num">{ix.cursorPk || "—"}</td>
+                              <td className="font-mono-num text-[11.5px]">{ix.lastRunAt ? new Date(ix.lastRunAt).toLocaleString(locale) : "—"}</td>
+                              <td>
+                                <Badge tone={ix.failed ? "red" : "green"} title={ix.lastError}>
+                                  {ix.failed ? t("monitor.statusError") : t("monitor.statusOk")}
+                                </Badge>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 )}
               </Card>
 
