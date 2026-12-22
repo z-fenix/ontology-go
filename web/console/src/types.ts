@@ -1734,6 +1734,41 @@ export interface PackageRuntimeSlot {
   description?: string;
 }
 
+export interface PackageDependency {
+  name: string;
+  versionRange: string;
+  optional?: boolean;
+}
+
+export interface PackageAssetOwnership {
+  objectTypes?: string[];
+  interfaces?: string[];
+  sharedProperties?: string[];
+  linkTypes?: string[];
+  actionTypes?: string[];
+  functionTypes?: string[];
+  objectViews?: string[];
+  workshopApps?: string[];
+  agentTypes?: string[];
+  codeRules?: string[];
+  files?: string[];
+}
+
+export interface PackageOwnershipConflict {
+  assetKind: string;
+  assetName: string;
+  ownerPackage: string;
+}
+
+export interface PackageInstallPlanStep {
+  packageName: string;
+  version: string;
+  action: "INSTALL" | "UPGRADE" | "SATISFIED" | string;
+  currentVersion?: string;
+  requiredBy?: string;
+  source: "ARCHIVE" | "REGISTRY" | "INSTALLED" | string;
+}
+
 export interface PackageManifest {
   formatVersion: string;
   name: string;
@@ -1741,12 +1776,15 @@ export interface PackageManifest {
   sourceOntology: string;
   displayName?: string;
   description?: string;
+  minPlatformVersion?: string;
   createdAt: string;
   createdBy?: string;
   checksumSha256: string;
   files: PackageFileChecksum[];
   bindings?: PackageBindingSlot[];
   runtimes?: PackageRuntimeSlot[];
+  dependencies?: PackageDependency[];
+  ownedAssets?: PackageAssetOwnership;
   counts?: Record<string, number>;
 }
 
@@ -1763,6 +1801,50 @@ export interface PackageInstallRecord {
   bindings?: Record<string, string>;
   installedBy: string;
   installedAt: string;
+  status?: "ACTIVE" | "SUPERSEDED" | "ROLLED_BACK" | "UNINSTALLED" | string;
+  previousInstallId?: string;
+  resolvedDependencies?: PackageInstallPlanStep[];
+  ownedAssets?: PackageAssetOwnership;
+}
+
+export interface PackageReleaseRecord {
+  id: string;
+  orgId: string;
+  packageName: string;
+  packageVersion: string;
+  sourceOntology: string;
+  formatVersion: string;
+  description?: string;
+  checksumSha256: string;
+  archiveSize: number;
+  manifest: PackageManifest;
+  dependencies: PackageDependency[];
+  ownedAssets: PackageAssetOwnership;
+  yanked: boolean;
+  publishedBy: string;
+  publishedAt: string;
+}
+
+export interface PackagePlanResult {
+  packageName: string;
+  packageVersion: string;
+  targetOntology: string;
+  steps: PackageInstallPlanStep[];
+  ownershipConflicts: PackageOwnershipConflict[];
+  bindings: PackageBindingSlot[];
+  manifest: PackageManifest;
+}
+
+export interface PackageLifecycleResult {
+  action: "UPGRADE" | "ROLLBACK" | "UNINSTALL" | string;
+  packageName: string;
+  fromVersion: string;
+  toVersion?: string;
+  targetOntology: string;
+  install?: PackageInstallRecord;
+  installedSteps?: PackageInstallRecord[];
+  publish?: { version: number; status: string; reused?: boolean };
+  remainingActive: number;
 }
 
 export interface InspectPackageResult {
@@ -1774,10 +1856,15 @@ export interface InspectPackageResult {
   changeset?: { changes?: SpecChange[] | null };
   bindings: PackageBindingSlot[];
   filePaths: string[];
+  dependencyPlan?: PackageInstallPlanStep[];
+  dependencyError?: string;
+  ownershipConflicts?: PackageOwnershipConflict[];
 }
 
 export interface InstallPackageResult {
   install?: PackageInstallRecord;
+  installedSteps?: PackageInstallRecord[];
+  plan?: PackageInstallPlanStep[];
   publish: { version: number; status: string; reused?: boolean };
   manifest: PackageManifest;
   runtimes?: string[];
@@ -3216,4 +3303,93 @@ export interface NotificationStreamEvent {
   severity: NotificationSeverity;
   title: string;
   ontology?: string;
+}
+
+// ---------- Developer Ecosystem (App-Scoped SDKs & Releases) ----------
+
+export type SDKLanguage = "ts" | "react" | "react-package" | "python" | "java" | "go";
+
+export interface SDKDriftIssue {
+  kind: string;
+  assetKind: string;
+  assetName: string;
+  message: string;
+}
+
+export interface SDKSubsetReport {
+  explicitObjectTypes: string[];
+  inferredObjectTypes: string[];
+  explicitInterfaces: string[];
+  inferredInterfaces: string[];
+  explicitLinkTypes: string[];
+  inferredLinkTypes: string[];
+  explicitActionTypes: string[];
+  explicitFunctionTypes: string[];
+  drift?: SDKDriftIssue[];
+}
+
+export interface SDKApplication {
+  id: string;
+  orgId: string;
+  ontology: string;
+  apiName: string;
+  displayName: string;
+  description?: string;
+  oauthClientId?: string;
+  objectTypes: string[];
+  interfaces: string[];
+  linkTypes: string[];
+  actionTypes: string[];
+  functionTypes: string[];
+  latestSdkVersion: string;
+  createdBy: string;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+  ontologyVersion: number;
+  closure: SDKSubsetReport;
+  drift: SDKDriftIssue[];
+  driftCount: number;
+}
+
+export interface SDKApplicationInput {
+  apiName: string;
+  displayName: string;
+  description?: string;
+  oauthClientId?: string;
+  objectTypes: string[];
+  interfaces: string[];
+  linkTypes: string[];
+  actionTypes: string[];
+  functionTypes: string[];
+  latestSdkVersion?: string;
+}
+
+export interface SDKApplicationRelease {
+  id: string;
+  orgId: string;
+  appId: string;
+  ontology: string;
+  sdkVersion: string;
+  ontologyVersion: number;
+  languages: string[];
+  scopeSnapshot: SDKSubsetReport;
+  checksumSha256: string;
+  notes?: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface GeneratedSDKPreview {
+  lang: SDKLanguage;
+  filename: string;
+  contentType: string;
+  checksumSha256: string;
+  ontologyVersion: number;
+  sdkVersion: string;
+  closure: SDKSubsetReport;
+  drift: SDKDriftIssue[];
+  isBinary: boolean;
+  code?: string;
+  archiveBase64?: string;
 }

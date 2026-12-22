@@ -1631,7 +1631,14 @@ export async function listPackages(cfg: SessionConfig, targetOntology?: string):
 
 export async function exportPackageBlob(
   cfg: SessionConfig,
-  input: { ontology: string; packageName?: string; packageVersion?: string; description?: string },
+  input: {
+    ontology: string;
+    packageName?: string;
+    packageVersion?: string;
+    description?: string;
+    minPlatformVersion?: string;
+    dependencies?: PackageDependency[];
+  },
 ): Promise<{ blob: Blob; filename: string; checksum: string; base64: string }> {
   const headers = buildHeaders(cfg, true);
   const resp = await authorizedFetch(`${OMS_URL}/api/v1/packages/export`, {
@@ -1670,14 +1677,125 @@ export function inspectPackageArchive(
 export function installPackageArchive(
   cfg: SessionConfig,
   input: {
-    archiveBase64: string;
+    archiveBase64?: string;
+    packageName?: string;
+    packageVersion?: string;
     targetOntology?: string;
     bindings?: Record<string, string>;
+    installDependencies?: boolean;
     dryRun?: boolean;
     allowConstraintTightening?: boolean;
   },
 ): Promise<InstallPackageResult> {
   return requestJson<InstallPackageResult>(OMS_URL, `/api/v1/packages/install`, cfg, {
+    method: "POST",
+    body: input,
+  });
+}
+
+export async function listPackageReleases(
+  cfg: SessionConfig,
+  opts?: { packageName?: string; includeYanked?: boolean },
+): Promise<PackageReleaseRecord[]> {
+  const qs = new URLSearchParams();
+  if (opts?.packageName) qs.set("packageName", opts.packageName);
+  if (opts?.includeYanked) qs.set("includeYanked", "true");
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await requestJson<{ releases?: PackageReleaseRecord[] }>(OMS_URL, `/api/v1/packages/releases${suffix}`, cfg);
+  return res.releases ?? [];
+}
+
+export function publishPackageRelease(
+  cfg: SessionConfig,
+  archiveBase64: string,
+): Promise<PackageReleaseRecord> {
+  return requestJson<PackageReleaseRecord>(OMS_URL, `/api/v1/packages/releases`, cfg, {
+    method: "POST",
+    body: { archiveBase64 },
+  });
+}
+
+export async function downloadPackageReleaseBlob(
+  cfg: SessionConfig,
+  name: string,
+  version: string,
+): Promise<{ blob: Blob; filename: string; checksum: string }> {
+  const headers = buildHeaders(cfg, false);
+  const resp = await authorizedFetch(`${OMS_URL}/api/v1/packages/releases/${enc(name)}/${enc(version)}/download`, {
+    method: "GET",
+    headers,
+  });
+  if (!resp.ok) {
+    const msg = await resp.text();
+    throw new ApiError(resp.status, `HTTP_${resp.status}`, msg || resp.statusText);
+  }
+  const cd = resp.headers.get("Content-Disposition") || "";
+  const m = cd.match(/filename="?([^"]+)"?/i);
+  const filename = m?.[1] || `${name}-${version}.ontopkg.tar.gz`;
+  const checksum = resp.headers.get("X-Package-Checksum") || "";
+  const blob = await resp.blob();
+  return { blob, filename, checksum };
+}
+
+export function yankPackageRelease(
+  cfg: SessionConfig,
+  name: string,
+  version: string,
+  yanked: boolean,
+): Promise<PackageReleaseRecord> {
+  return requestJson<PackageReleaseRecord>(OMS_URL, `/api/v1/packages/releases/${enc(name)}/${enc(version)}/yank`, cfg, {
+    method: "POST",
+    body: { yanked },
+  });
+}
+
+export function planPackageInstall(
+  cfg: SessionConfig,
+  input: { archiveBase64?: string; packageName?: string; packageVersion?: string; targetOntology?: string },
+): Promise<PackagePlanResult> {
+  return requestJson<PackagePlanResult>(OMS_URL, `/api/v1/packages/plan`, cfg, {
+    method: "POST",
+    body: input,
+  });
+}
+
+export function upgradePackage(
+  cfg: SessionConfig,
+  input: {
+    packageName: string;
+    targetOntology: string;
+    targetVersion?: string;
+    bindings?: Record<string, string>;
+    installDependencies?: boolean;
+    allowConstraintTightening?: boolean;
+  },
+): Promise<PackageLifecycleResult> {
+  return requestJson<PackageLifecycleResult>(OMS_URL, `/api/v1/packages/upgrade`, cfg, {
+    method: "POST",
+    body: input,
+  });
+}
+
+export function rollbackPackage(
+  cfg: SessionConfig,
+  input: {
+    packageName: string;
+    targetOntology: string;
+    targetVersion?: string;
+    bindings?: Record<string, string>;
+  },
+): Promise<PackageLifecycleResult> {
+  return requestJson<PackageLifecycleResult>(OMS_URL, `/api/v1/packages/rollback`, cfg, {
+    method: "POST",
+    body: input,
+  });
+}
+
+export function uninstallPackage(
+  cfg: SessionConfig,
+  input: { packageName: string; targetOntology: string; allowBreaking?: boolean },
+): Promise<PackageLifecycleResult> {
+  return requestJson<PackageLifecycleResult>(OMS_URL, `/api/v1/packages/uninstall`, cfg, {
     method: "POST",
     body: input,
   });
@@ -3688,4 +3806,119 @@ export function streamNotifications(
     }
   })();
   return ctrl;
+}
+
+// ---------- Developer Ecosystem (Per-App SDKs & Releases) ----------
+
+import type {
+  GeneratedSDKPreview,
+  PackageDependency,
+  PackageLifecycleResult,
+  PackagePlanResult,
+  PackageReleaseRecord,
+  SDKApplication,
+  SDKApplicationInput,
+  SDKApplicationRelease,
+  SDKLanguage,
+} from "./types";
+
+export async function listSDKApps(cfg: SessionConfig): Promise<SDKApplication[]> {
+  const res = await requestJson<{ applications?: SDKApplication[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps`,
+    cfg,
+  );
+  return res.applications ?? [];
+}
+
+export function getSDKApp(cfg: SessionConfig, appId: string): Promise<SDKApplication> {
+  return requestJson<SDKApplication>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}`,
+    cfg,
+  );
+}
+
+export function createSDKApp(cfg: SessionConfig, input: SDKApplicationInput): Promise<SDKApplication> {
+  return requestJson<SDKApplication>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps`,
+    cfg,
+    { method: "POST", body: input },
+  );
+}
+
+export function updateSDKApp(cfg: SessionConfig, appId: string, input: SDKApplicationInput): Promise<SDKApplication> {
+  return requestJson<SDKApplication>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}`,
+    cfg,
+    { method: "PUT", body: input },
+  );
+}
+
+export async function deleteSDKApp(cfg: SessionConfig, appId: string): Promise<void> {
+  await requestJson<unknown>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export function previewGeneratedSDK(
+  cfg: SessionConfig,
+  appId: string,
+  input: { lang: SDKLanguage; sdkVersion?: string; javaPackage?: string; javaClass?: string; goPackage?: string },
+): Promise<GeneratedSDKPreview> {
+  return requestJson<GeneratedSDKPreview>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}/generate?format=json`,
+    cfg,
+    { method: "POST", body: input },
+  );
+}
+
+export async function downloadGeneratedSDKBlob(
+  cfg: SessionConfig,
+  appId: string,
+  input: { lang: SDKLanguage; sdkVersion?: string; javaPackage?: string; javaClass?: string; goPackage?: string },
+): Promise<{ blob: Blob; filename: string; checksum: string }> {
+  const headers = buildHeaders(cfg, true);
+  const resp = await authorizedFetch(
+    `${OMS_URL}/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}/generate`,
+    { method: "POST", headers, body: JSON.stringify(input) },
+  );
+  if (!resp.ok) {
+    const msg = await resp.text();
+    throw new ApiError(resp.status, `HTTP_${resp.status}`, msg || resp.statusText);
+  }
+  const cd = resp.headers.get("Content-Disposition") || "";
+  const m = cd.match(/filename="?([^"]+)"?/i);
+  const filename = m?.[1] || `${appId}-sdk`;
+  const checksum = resp.headers.get("X-SDK-Checksum") || "";
+  const blob = await resp.blob();
+  return { blob, filename, checksum };
+}
+
+export async function listSDKAppReleases(cfg: SessionConfig, appId: string): Promise<SDKApplicationRelease[]> {
+  const res = await requestJson<{ releases?: SDKApplicationRelease[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}/releases`,
+    cfg,
+  );
+  return res.releases ?? [];
+}
+
+export function publishSDKAppRelease(
+  cfg: SessionConfig,
+  appId: string,
+  input: { sdkVersion: string; languages?: string[]; notes?: string },
+): Promise<SDKApplicationRelease> {
+  return requestJson<SDKApplicationRelease>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/sdkApps/${enc(appId)}/releases`,
+    cfg,
+    { method: "POST", body: input },
+  );
 }

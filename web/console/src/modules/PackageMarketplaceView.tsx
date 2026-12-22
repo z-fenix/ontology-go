@@ -1,20 +1,36 @@
 import {
+  Archive,
   ArrowRight,
+  ArrowUpCircle,
   CheckCircle2,
   Download,
   ExternalLink,
+  GitBranch,
+  Layers,
   Package,
+  Plus,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
+  Trash2,
   Upload,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
+  downloadPackageReleaseBlob,
   exportPackageBlob,
   inspectPackageArchive,
   installPackageArchive,
+  listPackageReleases,
   listPackages,
+  planPackageInstall,
+  publishPackageRelease,
+  rollbackPackage,
+  uninstallPackage,
+  upgradePackage,
+  yankPackageRelease,
   type SessionConfig,
 } from "../api";
 import {
@@ -31,8 +47,15 @@ import {
   Spinner,
   useToast,
 } from "../design-system";
-import { getCurrentLocale } from "../i18n";
-import type { InspectPackageResult, OntologySummary, PackageInstallRecord } from "../types";
+import { resolveOntologyName } from "../i18n/ontology";
+import type {
+  InspectPackageResult,
+  OntologySummary,
+  PackageDependency,
+  PackageInstallRecord,
+  PackagePlanResult,
+  PackageReleaseRecord,
+} from "../types";
 
 interface PackageMarketplaceViewProps {
   session: SessionConfig;
@@ -40,6 +63,8 @@ interface PackageMarketplaceViewProps {
   onSwitchOntology?: (apiName: string) => void;
   onOntologyUpdated?: () => void;
 }
+
+type PackageTab = "registry" | "workflow" | "installed";
 
 function triggerDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -52,21 +77,36 @@ function triggerDownload(blob: Blob, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 export function PackageMarketplaceView({
   session,
   ontologies,
   onSwitchOntology,
   onOntologyUpdated,
 }: PackageMarketplaceViewProps) {
-  const locale = getCurrentLocale();
-  const isEn = locale === "en-US";
+  const { t } = useTranslation();
   const { toast } = useToast();
+
+  const [tab, setTab] = useState<PackageTab>("workflow");
+
+  // Registry state
+  const [releases, setReleases] = useState<PackageReleaseRecord[]>([]);
+  const [loadingReleases, setLoadingReleases] = useState(false);
+  const [filterPkg, setFilterPkg] = useState("");
+  const [showYanked, setShowYanked] = useState(false);
+  const [publishing, setPublishing] = useState(false);
 
   // Export form state
   const [exportOnt, setExportOnt] = useState(session.ontology);
   const [pkgName, setPkgName] = useState(`${session.ontology}-package`);
   const [pkgVersion, setPkgVersion] = useState("1.0.0");
   const [pkgDesc, setPkgDesc] = useState("");
+  const [exportDeps, setExportDeps] = useState<PackageDependency[]>([]);
   const [exporting, setExporting] = useState(false);
   const [lastExport, setLastExport] = useState<{
     filename: string;
@@ -75,12 +115,16 @@ export function PackageMarketplaceView({
     blob: Blob;
   } | null>(null);
 
-  // Inspect & Install state
+  // Inspect / Plan & Install state
   const [archiveBase64, setArchiveBase64] = useState("");
   const [archiveFilename, setArchiveFilename] = useState("");
+  const [selectedReleaseRef, setSelectedReleaseRef] = useState<{ name: string; version: string } | null>(null);
   const [targetOntology, setTargetOntology] = useState("");
   const [inspectRes, setInspectRes] = useState<InspectPackageResult | null>(null);
+  const [planRes, setPlanRes] = useState<PackagePlanResult | null>(null);
+  const [planError, setPlanError] = useState("");
   const [bindings, setBindings] = useState<Record<string, string>>({});
+  const [installDeps, setInstallDeps] = useState(true);
   const [inspecting, setInspecting] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [installMsg, setInstallMsg] = useState<{ tone: "success" | "info" | "danger"; text: string } | null>(null);
@@ -88,11 +132,24 @@ export function PackageMarketplaceView({
   // Installed ledger state
   const [installed, setInstalled] = useState<PackageInstallRecord[]>([]);
   const [loadingList, setLoadingList] = useState(false);
+  const [busyInstallId, setBusyInstallId] = useState("");
 
   useEffect(() => {
     setExportOnt(session.ontology);
     setPkgName(`${session.ontology}-package`);
   }, [session.ontology]);
+
+  const loadReleases = useCallback(async () => {
+    setLoadingReleases(true);
+    try {
+      const list = await listPackageReleases(session, { includeYanked: showYanked });
+      setReleases(list);
+    } catch {
+      setReleases([]);
+    } finally {
+      setLoadingReleases(false);
+    }
+  }, [session, showYanked]);
 
   const loadInstalled = useCallback(async () => {
     setLoadingList(true);
@@ -107,447 +164,953 @@ export function PackageMarketplaceView({
   }, [session]);
 
   useEffect(() => {
+    void loadReleases();
     void loadInstalled();
-  }, [loadInstalled]);
+  }, [loadReleases, loadInstalled]);
 
-  const handleExport = async (autoInspect: boolean) => {
-    setExporting(true);
-    try {
-      const res = await exportPackageBlob(session, {
-        ontology: exportOnt,
-        packageName: pkgName.trim() || undefined,
-        packageVersion: pkgVersion.trim() || undefined,
-        description: pkgDesc.trim() || undefined,
-      });
-      setLastExport(res);
-      if (!autoInspect) {
-        triggerDownload(res.blob, res.filename);
+  // Map latest non-yanked release per packageName so Installed table can offer 1-click Upgrade.
+  const latestReleaseByPkg = useMemo(() => {
+    const map = new Map<string, PackageReleaseRecord>();
+    for (const rel of releases) {
+      if (rel.yanked) continue;
+      if (!map.has(rel.packageName)) {
+        map.set(rel.packageName, rel);
       }
-      toast(
-        isEn ? `Built package ${res.filename} (SHA-256 verified)` : `已构建本体包 ${res.filename}（含 SHA-256 完整性摘要）`,
-        { tone: "success" },
-      );
-      if (autoInspect) {
-        setArchiveBase64(res.base64);
-        setArchiveFilename(res.filename);
-        await runInspect(res.base64, `${exportOnt}_pkg_demo`);
-      }
-    } catch (e) {
-      toast(isEn ? "Export package failed" : "导出本体包失败", { tone: "danger", detail: (e as Error).message });
-    } finally {
-      setExporting(false);
     }
-  };
+    return map;
+  }, [releases]);
 
-  const runInspect = async (b64: string, nextTarget?: string) => {
+  const filteredReleases = useMemo(() => {
+    const q = filterPkg.trim().toLowerCase();
+    if (!q) return releases;
+    return releases.filter((r) => r.packageName.toLowerCase().includes(q) || r.packageVersion.toLowerCase().includes(q));
+  }, [releases, filterPkg]);
+
+  const runPlanFromArchive = async (b64: string, nextTarget?: string) => {
     if (!b64) return;
     setInspecting(true);
     setInstallMsg(null);
+    setPlanError("");
+    setSelectedReleaseRef(null);
     try {
       const res = await inspectPackageArchive(session, b64, nextTarget);
       setInspectRes(res);
-      const t = nextTarget ?? res.targetOntology;
-      setTargetOntology(t);
+      const tOnt = nextTarget ?? res.targetOntology;
+      setTargetOntology(tOnt);
       const initBindings: Record<string, string> = {};
       for (const slot of res.bindings ?? []) {
         initBindings[slot.key] = slot.defaultValue || "";
       }
       setBindings(initBindings);
+      if (res.dependencyError) {
+        setPlanError(res.dependencyError);
+        setPlanRes(null);
+      } else {
+        setPlanRes({
+          packageName: res.manifest.name,
+          packageVersion: res.manifest.version,
+          targetOntology: tOnt,
+          steps: res.dependencyPlan ?? [],
+          ownershipConflicts: res.ownershipConflicts ?? [],
+          bindings: res.bindings ?? [],
+          manifest: res.manifest,
+        });
+      }
     } catch (e) {
       setInspectRes(null);
-      toast(isEn ? "Package inspection failed" : "本体包校验与解析失败", {
-        tone: "danger",
-        detail: (e as Error).message,
-      });
+      setPlanRes(null);
+      toast(t("packages.installFailedToast"), { tone: "danger", detail: (e as Error).message });
     } finally {
       setInspecting(false);
     }
   };
 
-  const handleFileUpload = (file: File | undefined) => {
+  const runPlanFromRegistry = async (name: string, version: string, nextTarget?: string) => {
+    setTab("workflow");
+    setInspecting(true);
+    setInstallMsg(null);
+    setPlanError("");
+    setArchiveBase64("");
+    setArchiveFilename("");
+    setInspectRes(null);
+    setSelectedReleaseRef({ name, version });
+    try {
+      const plan = await planPackageInstall(session, {
+        packageName: name,
+        packageVersion: version,
+        targetOntology: nextTarget || undefined,
+      });
+      setPlanRes(plan);
+      setTargetOntology(plan.targetOntology);
+      const initBindings: Record<string, string> = {};
+      for (const slot of plan.bindings ?? []) {
+        initBindings[slot.key] = slot.defaultValue || "";
+      }
+      setBindings(initBindings);
+    } catch (e) {
+      setPlanRes(null);
+      setPlanError((e as Error).message);
+    } finally {
+      setInspecting(false);
+    }
+  };
+
+  const handleExport = async (mode: "download" | "publish" | "inspect") => {
+    setExporting(true);
+    try {
+      const cleanDeps = exportDeps.filter((d) => d.name.trim() && d.versionRange.trim());
+      const res = await exportPackageBlob(session, {
+        ontology: exportOnt,
+        packageName: pkgName.trim() || undefined,
+        packageVersion: pkgVersion.trim() || undefined,
+        description: pkgDesc.trim() || undefined,
+        dependencies: cleanDeps.length > 0 ? cleanDeps : undefined,
+      });
+      setLastExport(res);
+      if (mode === "download") {
+        triggerDownload(res.blob, res.filename);
+        toast(t("packages.exportBuiltToast", { filename: res.filename }), { tone: "success" });
+      } else if (mode === "publish") {
+        const rel = await publishPackageRelease(session, res.base64);
+        toast(t("packages.releasePublishedToast", { name: rel.packageName, version: rel.packageVersion }), { tone: "success" });
+        await loadReleases();
+        setTab("registry");
+      } else {
+        toast(t("packages.exportBuiltToast", { filename: res.filename }), { tone: "success" });
+        setArchiveBase64(res.base64);
+        setArchiveFilename(res.filename);
+        await runPlanFromArchive(res.base64, `${exportOnt}_pkg_demo`);
+      }
+    } catch (e) {
+      toast(t("packages.exportFailedToast"), { tone: "danger", detail: (e as Error).message });
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleUploadFile = (file: File | undefined, publishDirectly: boolean) => {
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       const dataUrl = String(reader.result || "");
       const idx = dataUrl.indexOf(",");
       const b64 = idx >= 0 ? dataUrl.slice(idx + 1) : dataUrl;
-      setArchiveBase64(b64);
-      setArchiveFilename(file.name);
-      void runInspect(b64, targetOntology || undefined);
+      if (publishDirectly) {
+        setPublishing(true);
+        try {
+          const rel = await publishPackageRelease(session, b64);
+          toast(t("packages.releasePublishedToast", { name: rel.packageName, version: rel.packageVersion }), { tone: "success" });
+          await loadReleases();
+        } catch (e) {
+          toast((e as Error).message, { tone: "danger" });
+        } finally {
+          setPublishing(false);
+        }
+      } else {
+        setArchiveBase64(b64);
+        setArchiveFilename(file.name);
+        await runPlanFromArchive(b64, targetOntology || undefined);
+      }
     };
     reader.readAsDataURL(file);
   };
 
   const handleInstall = async (dryRun: boolean) => {
-    if (!archiveBase64) return;
+    if (!archiveBase64 && !selectedReleaseRef) return;
     setInstalling(true);
     setInstallMsg(null);
     try {
-      const res = await installPackageArchive(session, {
-        archiveBase64,
+      const hasExternalDeps =
+        (activeManifest?.dependencies?.length ?? 0) > 0 ||
+        activeSteps.some((s) => s.packageName !== activeManifest?.name && s.action !== "SATISFIED");
+      const payload: {
+        archiveBase64?: string;
+        packageName?: string;
+        packageVersion?: string;
+        targetOntology?: string;
+        bindings?: Record<string, string>;
+        installDependencies?: boolean;
+        dryRun?: boolean;
+      } = {
         targetOntology: targetOntology.trim() || undefined,
         bindings,
         dryRun,
-      });
+      };
+      if (archiveBase64) payload.archiveBase64 = archiveBase64;
+      if (selectedReleaseRef) {
+        payload.packageName = selectedReleaseRef.name;
+        payload.packageVersion = selectedReleaseRef.version;
+      }
+      if (installDeps && hasExternalDeps) {
+        payload.installDependencies = true;
+      }
+      const res = await installPackageArchive(session, payload);
       if (dryRun) {
         setInstallMsg({
           tone: "info",
-          text: isEn
-            ? `Dry-run passed for ${res.manifest.name}@${res.manifest.version} -> ${targetOntology || res.manifest.sourceOntology} (${res.publish.status}).`
-            : `预检通过：${res.manifest.name}@${res.manifest.version} 可安全安装至目标本体「${targetOntology || res.manifest.sourceOntology}」。`,
+          text: t("packages.dryRunPassedMsg", {
+            name: res.manifest.name,
+            version: res.manifest.version,
+            target: targetOntology || res.manifest.sourceOntology,
+            status: res.publish.status,
+          }),
         });
       } else {
         setInstallMsg({
           tone: "success",
-          text: isEn
-            ? `Installed ${res.manifest.name}@${res.manifest.version} -> ${res.install?.targetOntology} v${res.publish.version} (ID: ${res.install?.id}).`
-            : `安装成功！已将 ${res.manifest.name}@${res.manifest.version} 发布为目标本体「${res.install?.targetOntology}」v${res.publish.version}（安装单号：${res.install?.id}）。`,
+          text: t("packages.installSuccessMsg", {
+            name: res.manifest.name,
+            version: res.manifest.version,
+            steps: res.installedSteps?.length || 1,
+            target: res.install?.targetOntology || targetOntology,
+            ontVersion: res.publish.version,
+          }),
         });
-        toast(isEn ? "Ontology package installed" : "本体包安装并发布成功", { tone: "success" });
+        toast(t("packages.installSuccessToast"), { tone: "success" });
         await loadInstalled();
         onOntologyUpdated?.();
       }
     } catch (e) {
       setInstallMsg({ tone: "danger", text: (e as Error).message });
-      toast(isEn ? "Package install failed" : "安装失败", { tone: "danger", detail: (e as Error).message });
+      toast(t("packages.installFailedToast"), { tone: "danger", detail: (e as Error).message });
     } finally {
       setInstalling(false);
     }
   };
 
+  const handleYankToggle = async (rel: PackageReleaseRecord) => {
+    try {
+      await yankPackageRelease(session, rel.packageName, rel.packageVersion, !rel.yanked);
+      toast(t("packages.yankUpdatedToast", { name: rel.packageName, version: rel.packageVersion }), { tone: "success" });
+      await loadReleases();
+    } catch (e) {
+      toast((e as Error).message, { tone: "danger" });
+    }
+  };
+
+  const handleDownloadRelease = async (rel: PackageReleaseRecord) => {
+    try {
+      const res = await downloadPackageReleaseBlob(session, rel.packageName, rel.packageVersion);
+      triggerDownload(res.blob, res.filename);
+    } catch (e) {
+      toast((e as Error).message, { tone: "danger" });
+    }
+  };
+
+  const handleUpgrade = async (rec: PackageInstallRecord, targetVer: string) => {
+    setBusyInstallId(rec.id);
+    try {
+      const res = await upgradePackage(session, {
+        packageName: rec.packageName,
+        targetOntology: rec.targetOntology,
+        targetVersion: targetVer,
+        installDependencies: true,
+      });
+      toast(t("packages.upgradeSuccessToast", { name: res.packageName, from: res.fromVersion, to: res.toVersion }), { tone: "success" });
+      await loadInstalled();
+      onOntologyUpdated?.();
+    } catch (e) {
+      toast((e as Error).message, { tone: "danger" });
+    } finally {
+      setBusyInstallId("");
+    }
+  };
+
+  const handleRollback = async (rec: PackageInstallRecord) => {
+    setBusyInstallId(rec.id);
+    try {
+      const res = await rollbackPackage(session, {
+        packageName: rec.packageName,
+        targetOntology: rec.targetOntology,
+      });
+      toast(t("packages.rollbackSuccessToast", { name: res.packageName, from: res.fromVersion, to: res.toVersion }), { tone: "success" });
+      await loadInstalled();
+      onOntologyUpdated?.();
+    } catch (e) {
+      toast((e as Error).message, { tone: "danger" });
+    } finally {
+      setBusyInstallId("");
+    }
+  };
+
+  const handleUninstall = async (rec: PackageInstallRecord) => {
+    setBusyInstallId(rec.id);
+    try {
+      await uninstallPackage(session, {
+        packageName: rec.packageName,
+        targetOntology: rec.targetOntology,
+      });
+      toast(t("packages.uninstallSuccessToast", { name: rec.packageName, version: rec.packageVersion }), { tone: "success" });
+      await loadInstalled();
+      onOntologyUpdated?.();
+    } catch (e) {
+      toast((e as Error).message, { tone: "danger" });
+    } finally {
+      setBusyInstallId("");
+    }
+  };
+
+  const activeManifest = inspectRes?.manifest ?? planRes?.manifest ?? null;
+  const activeBindings = inspectRes?.bindings ?? planRes?.bindings ?? [];
+  const activeSteps = planRes?.steps ?? inspectRes?.dependencyPlan ?? [];
+  const activeConflicts = planRes?.ownershipConflicts ?? inspectRes?.ownershipConflicts ?? [];
+
   return (
     <div className="flex flex-col gap-4" data-testid="package-marketplace-view">
-      {/* Top 2-column Export & Install workflow */}
-      <div className="grid grid-cols-12 gap-4 items-start">
-        {/* Left: Export Active Ontology Package */}
-        <Card className="col-span-12 lg:col-span-5">
+      {/* Tab Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2" style={{ borderColor: "var(--border-subtle)" }}>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant={tab === "registry" ? "primary" : "default"}
+            icon={<Archive size={13} />}
+            onClick={() => setTab("registry")}
+            data-testid="pkg-tab-registry"
+          >
+            {t("packages.tabRegistry")} ({releases.length})
+          </Button>
+          <Button
+            size="sm"
+            variant={tab === "workflow" ? "primary" : "default"}
+            icon={<GitBranch size={13} />}
+            onClick={() => setTab("workflow")}
+            data-testid="pkg-tab-workflow"
+          >
+            {t("packages.tabWorkflow")}
+          </Button>
+          <Button
+            size="sm"
+            variant={tab === "installed" ? "primary" : "default"}
+            icon={<ShieldCheck size={13} />}
+            onClick={() => setTab("installed")}
+            data-testid="pkg-tab-installed"
+          >
+            {t("packages.tabInstalled")} ({installed.length})
+          </Button>
+        </div>
+        <Button
+          size="xs"
+          icon={<RefreshCw size={11} />}
+          onClick={() => {
+            void loadReleases();
+            void loadInstalled();
+          }}
+        >
+          {t("packages.refreshBtn")}
+        </Button>
+      </div>
+
+      {/* TAB 1: TENANT IMMUTABLE RELEASE REGISTRY */}
+      {tab === "registry" && (
+        <Card className="overflow-hidden">
           <CardHeader
             title={
               <span className="flex items-center gap-1.5">
-                <Package size={15} style={{ color: "var(--accent)" }} />
-                {isEn ? "Export Portable Ontology Package" : "打包导出本体应用包 (.ontopkg.tar.gz)"}
-              </span>
-            }
-          />
-          <CardBody className="flex flex-col gap-3">
-            <p className="text-[12px] m-0" style={{ color: "var(--text-muted)" }}>
-              {isEn
-                ? "Bundle an active ontology (ObjectTypes, LinkTypes, ActionTypes, Logic Functions, Views, Workshop Apps, and Runtime slots) into a SHA-256 verified archive."
-                : "将在线本体（含对象/关系/动作/AI 逻辑函数/声明式视图/工作台与运行时槽位）打包为带 SHA-256 完整性清单的可移植归档包，支持跨租户参数化安装。"}
-            </p>
-            <div>
-              <FieldLabel required>{isEn ? "Source Ontology" : "源本体域"}</FieldLabel>
-              <Select
-                value={exportOnt}
-                onChange={(e) => {
-                  setExportOnt(e.target.value);
-                  setPkgName(`${e.target.value}-package`);
-                }}
-              >
-                {ontologies.map((o) => (
-                  <option key={o.apiName} value={o.apiName}>
-                    {o.displayName} ({o.apiName} · v{o.activeVersion ?? 0})
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <FieldLabel>{isEn ? "Package Name" : "包名称"}</FieldLabel>
-                <Input value={pkgName} onChange={(e) => setPkgName(e.target.value)} className="font-mono-num text-[12px]" />
-              </div>
-              <div>
-                <FieldLabel>{isEn ? "SemVer Version" : "语义版本号"}</FieldLabel>
-                <Input value={pkgVersion} onChange={(e) => setPkgVersion(e.target.value)} className="font-mono-num text-[12px]" />
-              </div>
-            </div>
-            <div>
-              <FieldLabel>{isEn ? "Release Notes" : "版本说明"}</FieldLabel>
-              <Input
-                value={pkgDesc}
-                onChange={(e) => setPkgDesc(e.target.value)}
-                placeholder={isEn ? "Optional package summary..." : "可选：记录发布内容或依赖说明..."}
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <Button
-                variant="primary"
-                icon={<Download size={13} />}
-                loading={exporting}
-                onClick={() => void handleExport(false)}
-                data-testid="pkg-export-download-btn"
-              >
-                {isEn ? "Export & Download" : "导出并下载归档"}
-              </Button>
-              <Button
-                icon={<ArrowRight size={13} />}
-                loading={exporting}
-                onClick={() => void handleExport(true)}
-                data-testid="pkg-export-inspect-btn"
-              >
-                {isEn ? "Build & Inspect Install" : "打包并送入右侧检视"}
-              </Button>
-            </div>
-
-            {lastExport && (
-              <Callout tone="success" title={lastExport.filename}>
-                <div className="flex items-center justify-between gap-2 text-[11.5px] font-mono-num">
-                  <span className="truncate">SHA-256: {lastExport.checksum}</span>
-                  <Button size="xs" icon={<Download size={11} />} onClick={() => triggerDownload(lastExport.blob, lastExport.filename)}>
-                    {isEn ? "Save" : "下载"}
-                  </Button>
-                </div>
-              </Callout>
-            )}
-          </CardBody>
-        </Card>
-
-        {/* Right: Inspect, Parameterize Bindings & Install */}
-        <Card className="col-span-12 lg:col-span-7">
-          <CardHeader
-            title={
-              <span className="flex items-center gap-1.5">
-                <Upload size={15} style={{ color: "var(--accent)" }} />
-                {isEn ? "Inspect & Parameterized Install" : "本体包校验、参数化绑定与安装"}
+                <Archive size={15} style={{ color: "var(--accent)" }} />
+                {t("packages.registryTitle")}
               </span>
             }
             action={
-              inspectRes?.checksumVerified ? (
-                <Badge tone="green">
-                  <ShieldCheck size={11} /> SHA-256 Verified
-                </Badge>
-              ) : undefined
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  value={filterPkg}
+                  onChange={(e) => setFilterPkg(e.target.value)}
+                  placeholder={t("packages.filterPackagePlaceholder")}
+                  className="h-7 w-44 text-[12px]"
+                />
+                <label className="inline-flex items-center gap-1.5 text-[12px] cursor-pointer" style={{ color: "var(--text-muted)" }}>
+                  <input
+                    type="checkbox"
+                    checked={showYanked}
+                    onChange={(e) => setShowYanked(e.target.checked)}
+                  />
+                  {t("packages.showYankedLabel")}
+                </label>
+                <label className="cursor-pointer">
+                  <input
+                    type="file"
+                    accept=".gz,.tar.gz,.ontopkg.tar.gz"
+                    className="hidden"
+                    onChange={(e) => handleUploadFile(e.target.files?.[0], true)}
+                  />
+                  <span
+                    className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] font-medium"
+                    style={{ borderColor: "var(--accent)", background: "var(--bg-surface-muted)", color: "var(--text-primary)" }}
+                  >
+                    <Upload size={12} /> {publishing ? "..." : t("packages.uploadReleaseBtn")}
+                  </span>
+                </label>
+              </div>
             }
           />
-          <CardBody className="flex flex-col gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed p-3" style={{ borderColor: "var(--border-strong)" }}>
-              <div className="text-[12px]">
-                <div className="font-medium" style={{ color: "var(--text-primary)" }}>
-                  {archiveFilename || (isEn ? "Upload .ontopkg.tar.gz archive" : "上传 .ontopkg.tar.gz 本体归档包")}
-                </div>
-                <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  {isEn ? "Or click 'Build & Inspect Install' on the left to test immediately." : "或直接点击左侧「打包并送入右侧检视」进行一站式验证安装。"}
-                </div>
-              </div>
-              <label className="cursor-pointer">
-                <input
-                  type="file"
-                  accept=".gz,.tar.gz,.ontopkg.tar.gz"
-                  className="hidden"
-                  onChange={(e) => handleFileUpload(e.target.files?.[0])}
-                />
-                <span
-                  className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12px] font-medium"
-                  style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
-                >
-                  <Upload size={12} /> {isEn ? "Choose File" : "选择归档文件"}
-                </span>
-              </label>
-            </div>
-
-            {inspecting ? (
-              <div className="py-8 text-center">
-                <Spinner label={isEn ? "Verifying SHA-256 digests and parsing manifest..." : "正在校验 SHA-256 摘要并解析包清单..."} />
-              </div>
-            ) : !inspectRes ? (
-              <EmptyState
-                title={isEn ? "No package loaded" : "尚未加载待安装本体包"}
-                description={
-                  isEn
-                    ? "Upload a .ontopkg.tar.gz file or export one from the left panel to inspect contents, conflicts, and binding slots."
-                    : "上传归档包或从左侧导出后，此处将展示完整性校验、冲突检测与连接器/运行时参数绑定表单。"
-                }
-              />
-            ) : (
-              <>
-                {/* Verified Manifest Overview */}
-                <div
-                  className="rounded-lg border p-3 flex flex-col gap-2"
-                  style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <strong className="font-mono-num text-[13px]">{inspectRes.manifest.name}</strong>
-                      <Badge tone="blue" mono>v{inspectRes.manifest.version}</Badge>
-                      <Badge tone="neutral" mono>{inspectRes.filePaths.length} files</Badge>
-                    </div>
-                    <Badge tone={inspectRes.targetExists ? "amber" : "green"}>
-                      {inspectRes.targetExists
-                        ? isEn
-                          ? `Target exists (v${inspectRes.existingVersion})`
-                          : `目标已存在 (v${inspectRes.existingVersion}，将升级)`
-                        : isEn
-                          ? "Clean New Ontology"
-                          : "全新目标本体（无冲突）"}
-                    </Badge>
-                  </div>
-                  <div className="text-[11px] font-mono-num truncate" style={{ color: "var(--text-muted)" }}>
-                    SHA-256: {inspectRes.manifest.checksumSha256}
-                  </div>
-                  {inspectRes.manifest.counts && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {Object.entries(inspectRes.manifest.counts).map(([k, v]) => (
-                        <Badge key={k} tone="neutral" mono>
-                          {k}: {v}
-                        </Badge>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* Target Ontology Rename Input */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-                  <div>
-                    <FieldLabel required>{isEn ? "Target Ontology apiName" : "安装目标本体 apiName"}</FieldLabel>
-                    <Input
-                      value={targetOntology}
-                      onChange={(e) => setTargetOntology(e.target.value)}
-                      className="font-mono-num text-[12px]"
-                      data-testid="pkg-target-ontology-input"
-                    />
-                  </div>
-                  <Button
-                    size="sm"
-                    icon={<RefreshCw size={12} />}
-                    onClick={() => void runInspect(archiveBase64, targetOntology)}
-                  >
-                    {isEn ? "Re-check Conflicts" : "重新检测目标冲突"}
-                  </Button>
-                </div>
-
-                {/* Dynamic Parameterized Bindings */}
-                {(inspectRes.bindings ?? []).length > 0 && (
-                  <div className="border-t pt-3 flex flex-col gap-2" style={{ borderColor: "var(--border-subtle)" }}>
-                    <div className="text-[12px] font-semibold flex items-center gap-1.5">
-                      <SlidersHorizontal size={13} style={{ color: "var(--accent)" }} />
-                      {isEn ? "Target Environment Bindings" : "目标环境参数化绑定槽位"}
-                    </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                      {inspectRes.bindings.map((slot) => (
-                        <div key={slot.key}>
-                          <div className="flex items-center justify-between gap-1 mb-1">
-                            <FieldLabel required={slot.required}>{slot.label}</FieldLabel>
-                            <Badge tone={slot.required ? "amber" : "neutral"} mono className="text-[10px]">
-                              {slot.kind}
-                            </Badge>
-                          </div>
-                          <Input
-                            value={bindings[slot.key] ?? ""}
-                            onChange={(e) => setBindings((prev) => ({ ...prev, [slot.key]: e.target.value }))}
-                            placeholder={slot.defaultValue || slot.key}
-                            className="h-8 text-[12px] font-mono-num"
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <Button
-                    size="sm"
-                    icon={<CheckCircle2 size={13} />}
-                    loading={installing}
-                    onClick={() => void handleInstall(true)}
-                  >
-                    {isEn ? "Dry-Run Verify" : "安装前预检 (Dry Run)"}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    icon={<Package size={13} />}
-                    loading={installing}
-                    onClick={() => void handleInstall(false)}
-                    data-testid="pkg-install-btn"
-                  >
-                    {isEn ? "Install & Activate Package" : "确认安装并激活目标本体"}
-                  </Button>
-                </div>
-
-                {installMsg && <Callout tone={installMsg.tone}>{installMsg.text}</Callout>}
-              </>
-            )}
+          <CardBody className="pb-2 pt-2">
+            <p className="text-[12px] m-0" style={{ color: "var(--text-muted)" }}>
+              {t("packages.registrySubtitle")}
+            </p>
           </CardBody>
-        </Card>
-      </div>
-
-      {/* Bottom: Installed Packages Table (PG RLS isolated by tenant) */}
-      <Card className="overflow-hidden">
-        <CardHeader
-          title={
-            <span className="flex items-center gap-1.5">
-              <ShieldCheck size={15} style={{ color: "var(--accent)" }} />
-              {isEn ? "Installed Packages Registry (Tenant Isolated)" : "当前租户已安装本体包台账（PG RLS 隔离）"}
-            </span>
-          }
-          action={
-            <div className="flex items-center gap-2">
-              <Badge mono>{installed.length}</Badge>
-              <Button size="xs" icon={<RefreshCw size={11} />} onClick={() => void loadInstalled()} loading={loadingList} />
+          {loadingReleases ? (
+            <CardBody className="py-8 text-center"><Spinner /></CardBody>
+          ) : filteredReleases.length === 0 ? (
+            <CardBody className="py-8">
+              <EmptyState title={t("packages.emptyReleasesTitle")} description={t("packages.emptyReleasesDesc")} />
+            </CardBody>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="console-table compact">
+                <thead>
+                  <tr>
+                    <th>{t("packages.colPkgVer")}</th>
+                    <th>{t("packages.colDeps")}</th>
+                    <th>{t("packages.colOwned")}</th>
+                    <th>{t("packages.colStatus")}</th>
+                    <th className="text-right whitespace-nowrap">{t("packages.colActions")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredReleases.map((rel) => (
+                    <tr key={rel.id} data-testid={`pkg-release-${rel.packageName}-${rel.packageVersion}`}>
+                      <td className="font-mono-num text-[12px]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <strong>{rel.packageName}</strong>
+                          <Badge tone="blue" mono>v{rel.packageVersion}</Badge>
+                          <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                            {rel.sourceOntology || "—"} · {formatBytes(rel.archiveSize)}
+                          </span>
+                        </div>
+                        {rel.description && (
+                          <div className="text-[11px] font-sans mt-0.5 truncate max-w-[340px]" style={{ color: "var(--text-muted)" }}>
+                            {rel.description}
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        {(rel.dependencies ?? []).length === 0 ? (
+                          <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>{t("packages.noDepsLabel")}</span>
+                        ) : (
+                          <div className="flex flex-wrap gap-1">
+                            {rel.dependencies.map((d) => (
+                              <Badge key={`${d.name}-${d.versionRange}`} tone="neutral" mono>
+                                {d.name} {d.versionRange}
+                              </Badge>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                      <td className="text-[11.5px] whitespace-nowrap" style={{ color: "var(--text-muted)" }}>
+                        {t("packages.ownedSummary", {
+                          objects: rel.ownedAssets?.objectTypes?.length ?? 0,
+                          actions: rel.ownedAssets?.actionTypes?.length ?? 0,
+                          links: rel.ownedAssets?.linkTypes?.length ?? 0,
+                        })}
+                      </td>
+                      <td className="whitespace-nowrap">
+                        <Badge tone={rel.yanked ? "amber" : "green"}>
+                          {rel.yanked ? t("packages.statusYanked") : t("packages.statusPublished")}
+                        </Badge>
+                      </td>
+                      <td className="text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <Button
+                            size="xs"
+                            variant="primary"
+                            icon={<ArrowRight size={11} />}
+                            onClick={() => void runPlanFromRegistry(rel.packageName, rel.packageVersion)}
+                            data-testid={`pkg-plan-rel-${rel.packageName}-${rel.packageVersion}`}
+                          >
+                            {t("packages.planInstallBtn")}
+                          </Button>
+                          <Button size="xs" icon={<Download size={11} />} onClick={() => void handleDownloadRelease(rel)}>
+                            {t("packages.downloadBtn")}
+                          </Button>
+                          <Button size="xs" onClick={() => void handleYankToggle(rel)}>
+                            {rel.yanked ? t("packages.unyankBtn") : t("packages.yankBtn")}
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          }
-        />
-        {loadingList ? (
-          <CardBody className="py-8 text-center"><Spinner /></CardBody>
-        ) : installed.length === 0 ? (
-          <CardBody className="py-8">
-            <EmptyState
-              title={isEn ? "No packages installed in this tenant yet" : "当前租户尚无通过本体包市场安装的记录"}
-              description={
-                isEn
-                  ? "Use the export & install workflow above or run `ontoctl package import` to deploy portable packages."
-                  : "可通过上方导出并检视安装，或在 CI/CD 中运行 `ontoctl package import` 跨租户一键交付。"
+          )}
+        </Card>
+      )}
+
+      {/* TAB 2: EXPORT, DEPENDENCY PLAN & PARAMETERIZED INSTALL */}
+      {tab === "workflow" && (
+        <div className="grid grid-cols-12 gap-4 items-start">
+          {/* Left: Export with SemVer Dependencies */}
+          <Card className="col-span-12 lg:col-span-5">
+            <CardHeader
+              title={
+                <span className="flex items-center gap-1.5">
+                  <Package size={15} style={{ color: "var(--accent)" }} />
+                  {t("packages.exportCardTitle")}
+                </span>
               }
             />
-          </CardBody>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="console-table compact">
-              <thead>
-                <tr>
-                  <th>{isEn ? "Package" : "包名称与版本"}</th>
-                  <th>{isEn ? "Source → Target" : "源本体 → 目标本体"}</th>
-                  <th>{isEn ? "Active Ver" : "安装版本"}</th>
-                  <th>SHA-256</th>
-                  <th>{isEn ? "Installed By" : "安装人"}</th>
-                  <th>{isEn ? "Installed At" : "安装时间"}</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {installed.map((rec) => (
-                  <tr key={rec.id} data-testid={`pkg-installed-${rec.targetOntology}`}>
-                    <td className="font-mono-num text-[12px]">
-                      <strong>{rec.packageName}</strong> <Badge tone="blue" mono>v{rec.packageVersion}</Badge>
-                    </td>
-                    <td className="font-mono-num text-[12px]">
-                      {rec.sourceOntology} → <strong>{rec.targetOntology}</strong>
-                    </td>
-                    <td>
-                      <Badge tone="green" mono>v{rec.installedVersion}</Badge>
-                    </td>
-                    <td className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
-                      {rec.checksumSha256.slice(0, 14)}…
-                    </td>
-                    <td className="text-[12px]">{rec.installedBy || "—"}</td>
-                    <td className="font-mono-num text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                      {new Date(rec.installedAt).toLocaleString()}
-                    </td>
-                    <td className="text-right">
-                      {onSwitchOntology && (
-                        <Button size="xs" icon={<ExternalLink size={11} />} onClick={() => onSwitchOntology(rec.targetOntology)}>
-                          {isEn ? "Open" : "切换进入"}
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
+            <CardBody className="flex flex-col gap-3">
+              <p className="text-[12px] m-0" style={{ color: "var(--text-muted)" }}>
+                {t("packages.exportCardDesc")}
+              </p>
+              <div>
+                <FieldLabel required>{t("packages.sourceOntLabel")}</FieldLabel>
+                <Select
+                  value={exportOnt}
+                  onChange={(e) => {
+                    setExportOnt(e.target.value);
+                    setPkgName(`${e.target.value}-package`);
+                  }}
+                >
+                  {ontologies.map((o) => (
+                    <option key={o.apiName} value={o.apiName}>
+                      {resolveOntologyName(o.apiName, o.displayName)} ({o.apiName} · v{o.activeVersion ?? 0})
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <FieldLabel>{t("packages.pkgNameLabel")}</FieldLabel>
+                  <Input value={pkgName} onChange={(e) => setPkgName(e.target.value)} className="font-mono-num text-[12px]" />
+                </div>
+                <div>
+                  <FieldLabel>{t("packages.pkgVersionLabel")}</FieldLabel>
+                  <Input value={pkgVersion} onChange={(e) => setPkgVersion(e.target.value)} className="font-mono-num text-[12px]" />
+                </div>
+              </div>
+              <div>
+                <FieldLabel>{t("packages.pkgDescLabel")}</FieldLabel>
+                <Input
+                  value={pkgDesc}
+                  onChange={(e) => setPkgDesc(e.target.value)}
+                  placeholder={t("packages.pkgDescPlaceholder")}
+                />
+              </div>
+
+              {/* SemVer Dependencies Builder */}
+              <div className="border-t pt-2.5 flex flex-col gap-2" style={{ borderColor: "var(--border-subtle)" }}>
+                <div className="flex items-center justify-between gap-2">
+                  <FieldLabel>{t("packages.depsEditorLabel")}</FieldLabel>
+                  <Button
+                    size="xs"
+                    icon={<Plus size={11} />}
+                    onClick={() => setExportDeps((prev) => [...prev, { name: "", versionRange: "^1.0.0" }])}
+                  >
+                    {t("packages.addDepBtn")}
+                  </Button>
+                </div>
+                {exportDeps.map((dep, idx) => (
+                  <div key={idx} className="flex items-center gap-1.5">
+                    <Input
+                      value={dep.name}
+                      onChange={(e) =>
+                        setExportDeps((prev) => prev.map((it, i) => (i === idx ? { ...it, name: e.target.value } : it)))
+                      }
+                      placeholder={t("packages.depNamePlaceholder")}
+                      className="h-8 text-[12px] font-mono-num"
+                    />
+                    <Input
+                      value={dep.versionRange}
+                      onChange={(e) =>
+                        setExportDeps((prev) => prev.map((it, i) => (i === idx ? { ...it, versionRange: e.target.value } : it)))
+                      }
+                      placeholder={t("packages.depRangePlaceholder")}
+                      className="h-8 w-28 text-[12px] font-mono-num"
+                    />
+                    <Button
+                      size="xs"
+                      onClick={() => setExportDeps((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      {t("packages.removeDepBtn")}
+                    </Button>
+                  </div>
                 ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon={<Upload size={13} />}
+                  loading={exporting}
+                  onClick={() => void handleExport("publish")}
+                  data-testid="pkg-export-publish-btn"
+                >
+                  {t("packages.exportPublishBtn")}
+                </Button>
+                <Button
+                  size="sm"
+                  icon={<ArrowRight size={13} />}
+                  loading={exporting}
+                  onClick={() => void handleExport("inspect")}
+                  data-testid="pkg-export-inspect-btn"
+                >
+                  {t("packages.exportInspectBtn")}
+                </Button>
+                <Button
+                  size="sm"
+                  icon={<Download size={13} />}
+                  loading={exporting}
+                  onClick={() => void handleExport("download")}
+                  data-testid="pkg-export-download-btn"
+                >
+                  {t("packages.exportDownloadBtn")}
+                </Button>
+              </div>
+
+              {lastExport && (
+                <Callout tone="success" title={lastExport.filename}>
+                  <div className="flex items-center justify-between gap-2 text-[11.5px] font-mono-num">
+                    <span className="truncate">SHA-256: {lastExport.checksum}</span>
+                    <Button size="xs" icon={<Download size={11} />} onClick={() => triggerDownload(lastExport.blob, lastExport.filename)}>
+                      {t("packages.saveBtn")}
+                    </Button>
+                  </div>
+                </Callout>
+              )}
+            </CardBody>
+          </Card>
+
+          {/* Right: Plan, Ownership Conflicts, Bindings & Install */}
+          <Card className="col-span-12 lg:col-span-7">
+            <CardHeader
+              title={
+                <span className="flex items-center gap-1.5">
+                  <Layers size={15} style={{ color: "var(--accent)" }} />
+                  {t("packages.inspectCardTitle")}
+                </span>
+              }
+              action={
+                activeManifest ? (
+                  <Badge tone="green">
+                    <ShieldCheck size={11} /> {t("packages.verifiedBadge")}
+                  </Badge>
+                ) : undefined
+              }
+            />
+            <CardBody className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed p-3" style={{ borderColor: "var(--border-strong)" }}>
+                <div className="text-[12px]">
+                  <div className="font-medium" style={{ color: "var(--text-primary)" }}>
+                    {selectedReleaseRef
+                      ? t("packages.registrySourceBadge", { name: selectedReleaseRef.name, version: selectedReleaseRef.version })
+                      : archiveFilename || t("packages.uploadPromptTitle")}
+                  </div>
+                  <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    {t("packages.uploadPromptDesc")}
+                  </div>
+                </div>
+                <label className="cursor-pointer">
+                  <input
+                    type="file"
+                    accept=".gz,.tar.gz,.ontopkg.tar.gz"
+                    className="hidden"
+                    onChange={(e) => handleUploadFile(e.target.files?.[0], false)}
+                  />
+                  <span
+                    className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12px] font-medium"
+                    style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                  >
+                    <Upload size={12} /> {t("packages.chooseFileBtn")}
+                  </span>
+                </label>
+              </div>
+
+              {inspecting ? (
+                <div className="py-8 text-center">
+                  <Spinner label={t("packages.inspectingLabel")} />
+                </div>
+              ) : planError && !activeManifest ? (
+                <Callout tone="danger" title={t("packages.dependencyErrorTitle")}>
+                  {planError}
+                </Callout>
+              ) : !activeManifest ? (
+                <EmptyState title={t("packages.noPackageTitle")} description={t("packages.noPackageDesc")} />
+              ) : (
+                <>
+                  {/* Verified Manifest Overview */}
+                  <div
+                    className="rounded-lg border p-3 flex flex-col gap-2"
+                    style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <strong className="font-mono-num text-[13px]">{activeManifest.name}</strong>
+                        <Badge tone="blue" mono>v{activeManifest.version}</Badge>
+                        <Badge tone="neutral" mono>
+                          {t("packages.filesCount", { count: activeManifest.files?.length ?? 0 })}
+                        </Badge>
+                      </div>
+                      {inspectRes && (
+                        <Badge tone={inspectRes.targetExists ? "amber" : "green"}>
+                          {inspectRes.targetExists
+                            ? t("packages.targetExistsBadge", { version: inspectRes.existingVersion ?? 0 })
+                            : t("packages.cleanTargetBadge")}
+                        </Badge>
+                      )}
+                    </div>
+                    <div className="text-[11px] font-mono-num truncate" style={{ color: "var(--text-muted)" }}>
+                      SHA-256: {activeManifest.checksumSha256}
+                    </div>
+                  </div>
+
+                  {/* Target Ontology & Re-check */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                    <div>
+                      <FieldLabel required>{t("packages.targetOntLabel")}</FieldLabel>
+                      <Input
+                        value={targetOntology}
+                        onChange={(e) => setTargetOntology(e.target.value)}
+                        className="font-mono-num text-[12px]"
+                        data-testid="pkg-target-ontology-input"
+                      />
+                    </div>
+                    <Button
+                      size="sm"
+                      icon={<RefreshCw size={12} />}
+                      onClick={() => {
+                        if (selectedReleaseRef) {
+                          void runPlanFromRegistry(selectedReleaseRef.name, selectedReleaseRef.version, targetOntology);
+                        } else if (archiveBase64) {
+                          void runPlanFromArchive(archiveBase64, targetOntology);
+                        }
+                      }}
+                    >
+                      {t("packages.recheckPlanBtn")}
+                    </Button>
+                  </div>
+
+                  {/* Dependency Resolution Error */}
+                  {planError && (
+                    <Callout tone="danger" title={t("packages.dependencyErrorTitle")}>
+                      {planError}
+                    </Callout>
+                  )}
+
+                  {/* Ownership Conflicts */}
+                  {activeConflicts.length > 0 && (
+                    <Callout tone="danger" title={t("packages.ownershipConflictTitle")}>
+                      <ul className="m-0 pl-4 list-disc text-[12px]">
+                        {activeConflicts.map((c, idx) => (
+                          <li key={idx}>
+                            {t("packages.ownershipConflictItem", { kind: c.assetKind, name: c.assetName, owner: c.ownerPackage })}
+                          </li>
+                        ))}
+                      </ul>
+                    </Callout>
+                  )}
+
+                  {/* Topological Execution Plan */}
+                  {activeSteps.length > 0 && (
+                    <div className="rounded-lg border p-3 flex flex-col gap-2" style={{ borderColor: "var(--border-subtle)" }}>
+                      <div className="text-[12px] font-semibold flex items-center gap-1.5" style={{ color: "var(--text-primary)" }}>
+                        <GitBranch size={13} style={{ color: "var(--accent)" }} />
+                        {t("packages.planHeading")}
+                      </div>
+                      <ol className="m-0 pl-5 flex flex-col gap-1.5 text-[12px]">
+                        {activeSteps.map((st, idx) => (
+                          <li key={`${st.packageName}-${idx}`} className="flex flex-wrap items-center gap-2">
+                            <Badge
+                              tone={st.action === "SATISFIED" ? "green" : st.action === "UPGRADE" ? "amber" : "blue"}
+                              mono
+                            >
+                              {t(`packages.planStep_${st.action}`, st.action)}
+                            </Badge>
+                            <span className="font-mono-num font-medium">
+                              {st.packageName}@{st.version}
+                            </span>
+                            <Badge tone="neutral" mono>
+                              {t(`packages.planSource_${st.source}`, st.source)}
+                            </Badge>
+                          </li>
+                        ))}
+                      </ol>
+                    </div>
+                  )}
+
+                  {/* Bindings */}
+                  {activeBindings.length > 0 && (
+                    <div className="border-t pt-3 flex flex-col gap-2" style={{ borderColor: "var(--border-subtle)" }}>
+                      <div className="text-[12px] font-semibold flex items-center gap-1.5">
+                        <SlidersHorizontal size={13} style={{ color: "var(--accent)" }} />
+                        {t("packages.bindingsHeading")}
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                        {activeBindings.map((slot) => (
+                          <div key={slot.key}>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <FieldLabel required={slot.required}>{slot.label}</FieldLabel>
+                              <Badge tone={slot.required ? "amber" : "neutral"} mono className="text-[10px]">
+                                {slot.kind}
+                              </Badge>
+                            </div>
+                            <Input
+                              value={bindings[slot.key] ?? ""}
+                              onChange={(e) => setBindings((prev) => ({ ...prev, [slot.key]: e.target.value }))}
+                              placeholder={slot.defaultValue || slot.key}
+                              className="h-8 text-[12px] font-mono-num"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Install Options & CTA */}
+                  <label className="inline-flex items-center gap-2 text-[12px] cursor-pointer" style={{ color: "var(--text-primary)" }}>
+                    <input
+                      type="checkbox"
+                      checked={installDeps}
+                      onChange={(e) => setInstallDeps(e.target.checked)}
+                      data-testid="pkg-install-deps-toggle"
+                    />
+                    {t("packages.installDepsToggle")}
+                  </label>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <Button
+                      size="sm"
+                      icon={<CheckCircle2 size={13} />}
+                      loading={installing}
+                      onClick={() => void handleInstall(true)}
+                    >
+                      {t("packages.dryRunBtn")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      icon={<Package size={13} />}
+                      loading={installing}
+                      disabled={activeConflicts.length > 0}
+                      onClick={() => void handleInstall(false)}
+                      data-testid="pkg-install-btn"
+                    >
+                      {t("packages.installBtn")}
+                    </Button>
+                  </div>
+
+                  {installMsg && <Callout tone={installMsg.tone}>{installMsg.text}</Callout>}
+                </>
+              )}
+            </CardBody>
+          </Card>
+        </div>
+      )}
+
+      {/* TAB 3: INSTALLED LIFECYCLE LEDGER (UPGRADE / ROLLBACK / UNINSTALL) */}
+      {tab === "installed" && (
+        <Card className="overflow-hidden">
+          <CardHeader
+            title={
+              <span className="flex items-center gap-1.5">
+                <ShieldCheck size={15} style={{ color: "var(--accent)" }} />
+                {t("packages.installedTitle")}
+              </span>
+            }
+            action={<Badge mono>{installed.length}</Badge>}
+          />
+          {loadingList ? (
+            <CardBody className="py-8 text-center"><Spinner /></CardBody>
+          ) : installed.length === 0 ? (
+            <CardBody className="py-8">
+              <EmptyState title={t("packages.installedEmptyTitle")} description={t("packages.installedEmptyDesc")} />
+            </CardBody>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="console-table compact">
+                <thead>
+                  <tr>
+                    <th>{t("packages.colPkgVer")}</th>
+                    <th>{t("packages.colTarget")}</th>
+                    <th>{t("packages.colActiveVer")}</th>
+                    <th>{t("packages.colStatus")}</th>
+                    <th>{t("packages.colInstalledBy")}</th>
+                    <th>{t("packages.colInstalledAt")}</th>
+                    <th className="text-right">{t("packages.colActions")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {installed.map((rec) => {
+                    const status = rec.status || "ACTIVE";
+                    const isActive = status === "ACTIVE";
+                    const latestRel = latestReleaseByPkg.get(rec.packageName);
+                    const canUpgrade = isActive && latestRel && latestRel.packageVersion !== rec.packageVersion;
+                    const busy = busyInstallId === rec.id;
+                    return (
+                      <tr key={rec.id} data-testid={`pkg-installed-${rec.targetOntology}`}>
+                        <td className="font-mono-num text-[12px]">
+                          <strong>{rec.packageName}</strong>{" "}
+                          <Badge tone="blue" mono>v{rec.packageVersion}</Badge>
+                        </td>
+                        <td className="font-mono-num text-[12px]">
+                          {rec.sourceOntology} → <strong>{rec.targetOntology}</strong>
+                        </td>
+                        <td>
+                          <Badge tone="green" mono>v{rec.installedVersion}</Badge>
+                        </td>
+                        <td>
+                          <Badge tone={isActive ? "green" : status === "ROLLED_BACK" ? "amber" : "neutral"}>
+                            {t(`packages.status_${status}`, status)}
+                          </Badge>
+                        </td>
+                        <td className="text-[12px]">{rec.installedBy || "—"}</td>
+                        <td className="font-mono-num text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                          {new Date(rec.installedAt).toLocaleString()}
+                        </td>
+                        <td className="text-right">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                            {canUpgrade && latestRel && (
+                              <Button
+                                size="xs"
+                                variant="primary"
+                                icon={<ArrowUpCircle size={11} />}
+                                loading={busy}
+                                onClick={() => void handleUpgrade(rec, latestRel.packageVersion)}
+                                data-testid={`pkg-upgrade-${rec.packageName}`}
+                              >
+                                {t("packages.upgradeBtn", { version: latestRel.packageVersion })}
+                              </Button>
+                            )}
+                            {isActive && rec.previousInstallId && (
+                              <Button
+                                size="xs"
+                                icon={<RotateCcw size={11} />}
+                                loading={busy}
+                                onClick={() => void handleRollback(rec)}
+                                data-testid={`pkg-rollback-${rec.packageName}`}
+                              >
+                                {t("packages.rollbackBtn")}
+                              </Button>
+                            )}
+                            {isActive && (
+                              <Button
+                                size="xs"
+                                variant="danger"
+                                icon={<Trash2 size={11} />}
+                                loading={busy}
+                                onClick={() => void handleUninstall(rec)}
+                                data-testid={`pkg-uninstall-${rec.packageName}`}
+                              >
+                                {t("packages.uninstallBtn")}
+                              </Button>
+                            )}
+                            {onSwitchOntology && (
+                              <Button size="xs" icon={<ExternalLink size={11} />} onClick={() => onSwitchOntology(rec.targetOntology)}>
+                                {t("packages.openOntBtn")}
+                              </Button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      )}
     </div>
   );
 }

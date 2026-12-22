@@ -4,6 +4,7 @@ import {
   Bell,
   Box,
   CheckCheck,
+  Code2,
   Compass,
   Database,
   ExternalLink,
@@ -45,6 +46,7 @@ export type ConsolePageKey =
   | "workshop"
   | "quiver"
   | "packages"
+  | "developer-console"
   | "object-explorer"
   | "media-sets"
   | "vertex"
@@ -71,6 +73,7 @@ const NAV_ITEMS: NavMeta[] = [
   { key: "pipeline-builder", domainKey: "groupModeling", labelKey: "nav.pipelineBuilder", descKey: "nav.pipelineBuilderDesc", icon: <Workflow size={16} /> },
   { key: "function-hosting", domainKey: "groupModeling", labelKey: "nav.functionHosting", descKey: "nav.functionHostingDesc", icon: <Box size={16} /> },
   { key: "packages", domainKey: "groupModeling", labelKey: "nav.packages", descKey: "nav.packagesDesc", icon: <Package size={16} /> },
+  { key: "developer-console", domainKey: "groupModeling", labelKey: "nav.developer", descKey: "nav.developerDesc", icon: <Code2 size={16} /> },
   { key: "object-explorer", domainKey: "groupModeling", labelKey: "nav.explorer", descKey: "nav.explorerDesc", icon: <Database size={16} /> },
   { key: "media-sets", domainKey: "groupModeling", labelKey: "nav.mediaSets", descKey: "nav.mediaSetsDesc", icon: <FileText size={16} /> },
   { key: "vertex", domainKey: "groupModeling", labelKey: "nav.graph", descKey: "nav.graphDesc", icon: <GitBranch size={16} /> },

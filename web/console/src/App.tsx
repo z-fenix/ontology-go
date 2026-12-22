@@ -22,6 +22,7 @@ import { AipAgentStudioView } from "./modules/AipAgentStudioView";
 import { ComplianceGovernanceView } from "./modules/ComplianceGovernanceView";
 import { FunctionHostingView } from "./modules/FunctionHostingView";
 import { IamConsoleView } from "./modules/IamConsoleView";
+import { DeveloperConsoleView } from "./modules/DeveloperConsoleView";
 import { MediaSetsView } from "./modules/MediaSetsView";
 import { ModelStudioView } from "./modules/ModelStudioView";
 import { NotificationsView } from "./modules/NotificationsView";
@@ -55,6 +56,8 @@ export function App() {
   const [activePage, setActivePage] = useState<ConsolePageKey>(() => {
     if (initialAppParam) return "workshop";
     if (initialPageParam === "notifications") return "notifications";
+    if (initialPageParam === "developer-console" || initialPageParam === "developer") return "developer-console";
+    if (initialPageParam === "packages") return "packages";
     if (initialPageParam === "approvals") return "vertex";
     if (initialPageParam === "agent") return "agent-studio";
     if (initialPageParam === "ontology") return "model-studio";
@@ -430,6 +433,10 @@ export function App() {
             onOntologyUpdated={() => void loadMetadata()}
           />
         </div>
+      )}
+
+      {session.token && activePage === "developer-console" && (
+        <DeveloperConsoleView session={session} ontology={activeCompiled} />
       )}
 
       {session.token && !activeCompiled && !err && activePage !== "iam-console" && activePage !== "compliance-governance" && activePage !== "overview" && activePage !== "packages" && activePage !== "notifications" && (
