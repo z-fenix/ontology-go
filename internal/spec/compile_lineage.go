@@ -110,14 +110,24 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 		})
 	}
 
-	// 2. Interfaces
+	// 2. Interfaces (including EXTENDS inheritance edges)
 	for _, name := range sortedMapKeys(ont.InterfaceTypes) {
 		it := ont.InterfaceTypes[name]
+		meta := map[string]string{}
+		if len(it.Extends) > 0 {
+			meta["extends"] = strings.Join(it.Extends, ",")
+		}
 		addNode(LineageNode{
-			ID:    "iface:" + name,
-			Kind:  LineageNodeInterfaceType,
-			Label: firstNonEmpty(it.DisplayName, name),
+			ID:       "iface:" + name,
+			Kind:     LineageNodeInterfaceType,
+			Label:    firstNonEmpty(it.DisplayName, name),
+			Metadata: meta,
 		})
+		for _, parent := range it.Extends {
+			if ont.InterfaceTypes[parent] != nil {
+				addEdge("iface:"+parent, "iface:"+name, "EXTENDS")
+			}
+		}
 	}
 
 	// 3. ObjectTypes, Datasource columns, Properties, CodeRule bindings, Interfaces

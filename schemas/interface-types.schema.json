@@ -37,6 +37,13 @@
     "i18n": {
      "$ref": "common.schema.json#/$defs/i18nMap"
     },
+    "extends": {
+     "description": "Parent interfaces inherited in a multiple-inheritance DAG (IF005, IF006).",
+     "type": "array",
+     "items": {
+      "$ref": "common.schema.json#/$defs/typeName"
+     }
+    },
     "properties": {
      "type": "object",
      "propertyNames": {

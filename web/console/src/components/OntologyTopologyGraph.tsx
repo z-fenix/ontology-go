@@ -392,6 +392,11 @@ function TopologyCanvasInner({
                   ? ` (${ot.primaryKeyStrategy.strategy})`
                   : ""}
                 {hasGeo ? " · PostGIS" : ""}
+                {ot.datasources && ot.datasources.length > 1
+                  ? isEn
+                    ? ` · ${ot.datasources.length} sources`
+                    : ` · ${ot.datasources.length}源融合`
+                  : ""}
                 {isLog ? (isEn ? " · Log" : " · 日志") : ot.virtual ? (isEn ? " · Virtual" : " · 虚拟") : ""}
               </div>
             </div>
@@ -419,7 +424,12 @@ function TopologyCanvasInner({
         Boolean(activeFocusId) && (lt.from.objectType === activeFocusId || lt.to.objectType === activeFocusId);
       const shouldShowLabel = scope === "focus" || showAllLabels || isConnected || visibleLinks.length <= 8;
       const edgeName = resolveLabel(lt, locale, lt.from.apiName || lt.apiName);
-      const shortLabel = `${edgeName} (${cardinalityTag(lt)})`;
+      const viaTag = lt.viaObjectType
+        ? isEn
+          ? ` · via ${lt.viaObjectType.objectType}`
+          : ` · 经由 ${lt.viaObjectType.objectType}`
+        : "";
+      const shortLabel = `${edgeName} (${cardinalityTag(lt)})${viaTag}`;
 
       return {
         id: `${lt.apiName}:${lt.from.objectType}->${lt.to.objectType}`,
@@ -430,8 +440,9 @@ function TopologyCanvasInner({
         label: shouldShowLabel ? shortLabel : undefined,
         zIndex: isConnected ? 10 : 1,
         style: {
-          stroke: isConnected ? "var(--accent)" : "var(--border-strong)",
-          strokeWidth: isConnected ? 2.2 : 1.25,
+          stroke: isConnected ? "var(--accent)" : lt.viaObjectType ? "var(--ai)" : "var(--border-strong)",
+          strokeWidth: isConnected ? 2.2 : lt.viaObjectType ? 1.6 : 1.25,
+          strokeDasharray: lt.viaObjectType ? "6 3" : undefined,
           opacity: scope === "full" && activeFocusId && !isConnected ? 0.35 : 0.92,
         },
         labelStyle: {

@@ -77,6 +77,8 @@ var DiagRules = []DiagRule{
 	{Code: "IF002", Severity: SevError, Title: "接口属性非法", Description: "接口属性必须是有效属性类型（标量、array、geopoint、attachment 或 struct）；不能是 objectRef 或 vector，也不能带 derivedFrom 或 derived。"},
 	{Code: "IF003", Severity: SevWarning, Title: "接口没有属性", Description: "没有属性也没有关系的接口无法用于筛选，可能是遗漏了 properties。"},
 	{Code: "IF004", Severity: SevError, Title: "接口关系契约非法", Description: "interfaceType.links 的 apiName 必须唯一且符合成员命名规则，cardinality 必须是 ONE 或 MANY，target 必须是已声明的对象类型或 @<InterfaceType>。"},
+	{Code: "IF005", Severity: SevError, Title: "接口继承声明非法或循环继承", Description: "interfaceType.extends 中的父接口必须已声明、不可重复、不可自继承且不得构成继承环（DAG）。"},
+	{Code: "IF006", Severity: SevError, Title: "接口继承属性或关系契约冲突", Description: "多继承或子接口覆写时，同名属性的类型必须一致且不得放宽父接口的 required: true；同名关系的 cardinality 必须一致且目标类型须相同或协变收紧。"},
 	{Code: "IM001", Severity: SevError, Title: "implements 引用了未知接口", Description: "对象类型的 implements 列表中的名字必须是已声明的 interfaceType。"},
 	{Code: "IM002", Severity: SevError, Title: "对象类型未满足接口契约", Description: "对象类型必须为接口的每个属性提供同名、同类型的属性（必填时也必须必填），并为接口的每个关系提供同名、同基数且目标兼容的链接。"},
 	{Code: "SP001", Severity: SevError, Title: "共享属性定义非法", Description: "sharedProperties 的 apiName 必须唯一且符合属性命名规则，type 必须合法且非 vector。"},

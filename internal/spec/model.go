@@ -293,6 +293,7 @@ type Property struct {
 	Fields            map[string]*StructField `json:"fields,omitempty"`
 	FieldOrder        []string                `json:"fieldOrder,omitempty"`
 	TimeSeries        *TimeSeriesConfig       `json:"timeseries,omitempty"`
+	InheritedFrom     string                  `json:"inheritedFrom,omitempty"`
 	Column            string                  `json:"column"`
 	Pos               SourcePos               `json:"-"`
 }
@@ -303,9 +304,10 @@ func (p *Property) IsDerived() bool { return p != nil && p.Derived != nil }
 // InterfaceLink is a relationship requirement declared on an InterfaceType (Interfaces v2).
 // Target is either a concrete ObjectType name or "@<InterfaceName>".
 type InterfaceLink struct {
-	APIName     string      `yaml:"apiName" json:"apiName"`
-	Target      string      `yaml:"target" json:"target"`
-	Cardinality Cardinality `yaml:"cardinality" json:"cardinality"`
+	APIName       string      `yaml:"apiName" json:"apiName"`
+	Target        string      `yaml:"target" json:"target"`
+	Cardinality   Cardinality `yaml:"cardinality" json:"cardinality"`
+	InheritedFrom string      `yaml:"-" json:"inheritedFrom,omitempty"`
 }
 
 // InterfaceType is a shared property and link contract an object type may implement (Spec 7.2).
@@ -316,10 +318,25 @@ type InterfaceType struct {
 	DisplayName   string               `json:"displayName"`
 	Description   string               `json:"description,omitempty"`
 	I18n          I18nMap              `json:"i18n,omitempty"`
+	Extends       []string             `json:"extends,omitempty"`
+	Ancestors     []string             `json:"ancestors,omitempty"`
 	Properties    map[string]*Property `json:"properties"`
 	PropertyOrder []string             `json:"propertyOrder"`
 	Links         []InterfaceLink      `json:"links,omitempty"`
 	Pos           SourcePos            `json:"-"`
+}
+
+// ExtendsInterface reports whether it inherits from ancestor (directly or transitively).
+func (it *InterfaceType) ExtendsInterface(ancestor string) bool {
+	if it == nil {
+		return false
+	}
+	for _, a := range it.Ancestors {
+		if a == ancestor {
+			return true
+		}
+	}
+	return false
 }
 
 // DatasourceMode selects materialized sync (default) vs zero-copy federated query push-down.
@@ -524,6 +541,7 @@ type ObjectType struct {
 	// an interface declares must exist here with the same base type, dimension, and (if the
 	// interface requires it) be required too; see IM002.
 	Implements         []string              `json:"implements,omitempty"`
+	DirectImplements   []string              `json:"directImplements,omitempty"`
 	RID                string                `json:"rid,omitempty"`
 	APIName            string                `json:"apiName"`
 	DisplayName        string                `json:"displayName"`

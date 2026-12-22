@@ -1,6 +1,7 @@
 import {
   Activity,
   BarChart3,
+  Bookmark,
   Check,
   Copy,
   Database,
@@ -16,6 +17,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   Area,
   AreaChart,
@@ -41,6 +43,7 @@ import {
   searchObjectSet,
   type SessionConfig,
 } from "../api";
+import { SavedObjectSetsDrawer } from "../components/SavedObjectSetsDrawer";
 import {
   Badge,
   Button,
@@ -84,6 +87,8 @@ export interface QuiverCardConfig {
   title: string;
   // base
   objectType?: string;
+  savedObjectSetId?: string;
+  savedObjectSetName?: string;
   // filter / traverse / aggregate
   sourceCardId?: string;
   // filter
@@ -240,9 +245,11 @@ function makeDefaultCards(ontology: CompiledOntology, isEn: boolean): QuiverCard
 }
 
 export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: QuiverAnalysisViewProps) {
+  const { t } = useTranslation();
   const locale = getCurrentLocale();
   const isEn = locale === "en-US";
   const { toast } = useToast();
+  const [savedSetsOpen, setSavedSetsOpen] = useState(false);
 
   const objectTypes = useMemo(
     () =>
@@ -303,7 +310,11 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
 
       if (c.kind === "base") {
         const ot = c.objectType || objectTypes[0]?.apiName || "";
-        const ast = ot ? { base: { objectType: ot } } : null;
+        const ast = c.savedObjectSetId
+          ? { ref: { objectSetId: c.savedObjectSetId } }
+          : ot
+            ? { base: { objectType: ot } }
+            : null;
         otMap[id] = ot;
         astMap[id] = ast;
         return { ot, ast };
@@ -780,6 +791,9 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" icon={<Bookmark size={13} />} onClick={() => setSavedSetsOpen(true)} data-testid="quiver-saved-sets-btn">
+              {t("savedSets.btnOpen")}
+            </Button>
             <Button size="sm" variant="primary" icon={<Play size={13} />} loading={runningAll} onClick={() => void runAllCards()}>
               {isEn ? "Run Pipeline" : "执行全部卡片"}
             </Button>
@@ -926,6 +940,11 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                         style={{ color: "var(--text-primary)" }}
                       />
                       {resolvedOT && <Badge tone="blue" mono>{resolvedOT}</Badge>}
+                      {card.savedObjectSetId && (
+                        <Badge tone="ai" mono>
+                          {card.savedObjectSetName || card.savedObjectSetId}
+                        </Badge>
+                      )}
                       {st.objects && (
                         <Badge tone="green">{st.objects.length} {isEn ? "rows" : "条"}</Badge>
                       )}
@@ -949,7 +968,13 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                         <FieldLabel>{isEn ? "Object Type" : "对象类型"}</FieldLabel>
                         <Select
                           value={card.objectType || ""}
-                          onChange={(e) => updateCard(card.id, { objectType: e.target.value })}
+                          onChange={(e) =>
+                            updateCard(card.id, {
+                              objectType: e.target.value,
+                              savedObjectSetId: undefined,
+                              savedObjectSetName: undefined,
+                            })
+                          }
                         >
                           {objectTypes.map((ot) => (
                             <option key={ot.apiName} value={ot.apiName}>
@@ -1478,6 +1503,40 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
           </div>
         </div>
       </Modal>
+
+      <SavedObjectSetsDrawer
+        open={savedSetsOpen}
+        onClose={() => setSavedSetsOpen(false)}
+        ontology={ontology}
+        session={session}
+        currentObjectType={(() => {
+          const lastSet = [...objectSetCards].reverse()[0];
+          return lastSet ? resolved.otMap[lastSet.id] : objectTypes[0]?.apiName;
+        })()}
+        currentAst={(() => {
+          const lastSet = [...objectSetCards].reverse()[0];
+          return lastSet ? resolved.astMap[lastSet.id] : null;
+        })()}
+        currentStaticPks={(() => {
+          const lastSet = [...objectSetCards].reverse()[0];
+          return lastSet ? (runtime[lastSet.id]?.objects ?? []).map((o) => o.pk) : [];
+        })()}
+        onLoadSavedSet={(saved) => {
+          const newId = `c_saved_${Date.now()}`;
+          setCards((prev) => [
+            ...prev,
+            {
+              id: newId,
+              kind: "base",
+              title: saved.name,
+              objectType: saved.resultType,
+              savedObjectSetId: saved.objectSetId,
+              savedObjectSetName: saved.name,
+            },
+          ]);
+          toast(t("savedSets.loadedBanner", { name: saved.name }), { tone: "info" });
+        }}
+      />
     </div>
   );
 }

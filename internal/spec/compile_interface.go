@@ -12,7 +12,7 @@ import (
 func (c *compiler) compileInterfaceType(l located[rawInterfaceType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "interfaceTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "properties", "links")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "extends", "properties", "links")
 	if !reTypeName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "interface type apiName %q must match %s", r.APIName, reTypeName)
 	}
@@ -28,6 +28,7 @@ func (c *compiler) compileInterfaceType(l located[rawInterfaceType]) {
 		DisplayName: r.DisplayName,
 		Description: r.Description,
 		I18n:        r.I18n,
+		Extends:     r.Extends,
 		Properties:  map[string]*Property{},
 		Links:       r.Links,
 		Pos:         posOf(f, n),
@@ -44,7 +45,7 @@ func (c *compiler) compileInterfaceType(l located[rawInterfaceType]) {
 func (c *compiler) compileInterfaceProperties(f string, n *yaml.Node, p string, it *InterfaceType) {
 	propsNode := fieldNode(n, "properties")
 	if propsNode == nil || propsNode.Kind != yaml.MappingNode || len(propsNode.Content) == 0 {
-		if len(it.Links) == 0 {
+		if len(it.Links) == 0 && len(it.Extends) == 0 {
 			c.warnf("IF003", fieldPos(f, n, "properties"), p, "interface %q has no properties; it cannot be used to filter or narrow a query", it.APIName)
 		}
 		return
@@ -108,6 +109,322 @@ func (c *compiler) compileInterfaceProperties(f string, n *yaml.Node, p string, 
 		it.Properties[name] = prop
 		it.PropertyOrder = append(it.PropertyOrder, name)
 	}
+}
+
+// resolveInterfaceInheritance validates InterfaceType.Extends (multiple-inheritance DAG),
+// detects unknown parents and cycles (IF005), merges inherited properties and links with diamond
+// deduplication and covariant narrowing checks (IF006), and expands ObjectType.Implements into
+// its transitive closure so all polymorphic queries, ObjectSets, actions, GraphQL, and SDKs
+// inherit sub-interface polymorphism automatically.
+func (c *compiler) resolveInterfaceInheritance() {
+	if len(c.out.InterfaceTypes) == 0 {
+		return
+	}
+	names := keys(c.out.InterfaceTypes)
+
+	// 1. Validate parent references and detect duplicates / self-inheritance (IF005).
+	for _, iname := range names {
+		it := c.out.InterfaceTypes[iname]
+		seen := map[string]bool{}
+		for _, parent := range it.Extends {
+			ep := "interfaceTypes." + iname + ".extends"
+			if parent == iname {
+				c.errf("IF005", it.Pos, ep, "interface %q cannot extend itself", iname)
+				continue
+			}
+			if seen[parent] {
+				c.errf("IF005", it.Pos, ep, "interface %q lists parent %q more than once in extends", iname, parent)
+				continue
+			}
+			seen[parent] = true
+			if _, ok := c.out.InterfaceTypes[parent]; !ok {
+				c.errf("IF005", it.Pos, ep, "interface %q extends unknown interface %q%s", iname, parent, didYouMean(parent, names))
+			}
+		}
+	}
+
+	// 2. Topological sort + DFS cycle detection (IF005).
+	state := map[string]int{} // 0=unvisited, 1=visiting, 2=done
+	inCycle := map[string]bool{}
+	var topo []string
+	var visit func(name string, stack []string)
+	visit = func(name string, stack []string) {
+		state[name] = 1
+		it := c.out.InterfaceTypes[name]
+		for _, parent := range it.Extends {
+			if _, ok := c.out.InterfaceTypes[parent]; !ok || parent == name {
+				continue
+			}
+			if state[parent] == 1 {
+				cyclePath := append(append([]string{}, stack...), name, parent)
+				c.errf("IF005", it.Pos, "interfaceTypes."+name+".extends",
+					"circular interface inheritance detected: %s", strings.Join(cyclePath, " -> "))
+				inCycle[name] = true
+				inCycle[parent] = true
+				continue
+			}
+			if state[parent] == 0 {
+				visit(parent, append(stack, name))
+			}
+		}
+		state[name] = 2
+		topo = append(topo, name)
+	}
+	for _, name := range names {
+		if state[name] == 0 {
+			visit(name, nil)
+		}
+	}
+
+	// 3. Populate Ancestors in topological order (parents before children).
+	for _, name := range topo {
+		if inCycle[name] {
+			continue
+		}
+		it := c.out.InterfaceTypes[name]
+		if len(it.Extends) == 0 {
+			continue
+		}
+		ancSeen := map[string]bool{}
+		var ancestors []string
+		addAnc := func(a string) {
+			if !ancSeen[a] && a != name {
+				ancSeen[a] = true
+				ancestors = append(ancestors, a)
+			}
+		}
+		for _, parent := range it.Extends {
+			pit := c.out.InterfaceTypes[parent]
+			if pit == nil || inCycle[parent] {
+				continue
+			}
+			for _, gp := range pit.Ancestors {
+				addAnc(gp)
+			}
+			addAnc(parent)
+		}
+		it.Ancestors = ancestors
+	}
+
+	// 4. Expand ObjectType.Implements into transitive closure (direct + all ancestors).
+	for _, otName := range keys(c.out.ObjectTypes) {
+		ot := c.out.ObjectTypes[otName]
+		if ot == nil || len(ot.Implements) == 0 {
+			continue
+		}
+		direct := append([]string(nil), ot.Implements...)
+		seen := map[string]bool{}
+		var full []string
+		addImpl := func(iface string) {
+			if !seen[iface] {
+				seen[iface] = true
+				full = append(full, iface)
+			}
+		}
+		for _, iface := range direct {
+			addImpl(iface)
+			if it := c.out.InterfaceTypes[iface]; it != nil {
+				for _, anc := range it.Ancestors {
+					addImpl(anc)
+				}
+			}
+		}
+		if len(full) > len(direct) {
+			ot.DirectImplements = direct
+			ot.Implements = full
+		}
+	}
+
+	// 5. Merge inherited properties and links top-down in topological order (parents before children).
+	for _, name := range topo {
+		if inCycle[name] {
+			continue
+		}
+		it := c.out.InterfaceTypes[name]
+		if len(it.Extends) == 0 {
+			continue
+		}
+
+		// Collect merged inherited properties across all parents (diamond dedup + conflict detection IF006).
+		inheritedProps := map[string]*Property{}
+		var inheritedPropOrder []string
+		for _, parent := range it.Extends {
+			pit := c.out.InterfaceTypes[parent]
+			if pit == nil || inCycle[parent] {
+				continue
+			}
+			for _, pname := range pit.PropertyOrder {
+				pp := pit.Properties[pname]
+				if pp == nil {
+					continue
+				}
+				origin := pp.InheritedFrom
+				if origin == "" {
+					origin = parent
+				}
+				if existing, dup := inheritedProps[pname]; dup {
+					if errMsg := checkInheritedPropCompat(existing, pp); errMsg != "" {
+						c.errf("IF006", it.Pos, "interfaceTypes."+name+".extends",
+							"inherited property %q conflicts between parent interfaces (%s vs %s): %s",
+							pname, existing.InheritedFrom, origin, errMsg)
+						continue
+					}
+					if pp.Required && !existing.Required {
+						existing.Required = true
+					}
+					continue
+				}
+				cp := *pp
+				cp.InheritedFrom = origin
+				inheritedProps[pname] = &cp
+				inheritedPropOrder = append(inheritedPropOrder, pname)
+			}
+		}
+
+		// Merge own properties over inherited properties (covariant required tightening allowed; weakening -> IF006).
+		finalProps := make(map[string]*Property, len(inheritedProps)+len(it.Properties))
+		var finalOrder []string
+		for _, pname := range inheritedPropOrder {
+			inh := inheritedProps[pname]
+			if own, overrides := it.Properties[pname]; overrides {
+				if errMsg := checkInheritedPropCompat(inh, own); errMsg != "" {
+					c.errf("IF006", own.Pos, "interfaceTypes."+name+".properties."+pname,
+						"property %q conflicts with inherited definition from %q: %s", pname, inh.InheritedFrom, errMsg)
+				} else if inh.Required && !own.Required {
+					c.errf("IF006", own.Pos, "interfaceTypes."+name+".properties."+pname,
+						"property %q cannot relax required: true inherited from interface %q", pname, inh.InheritedFrom)
+				}
+				finalProps[pname] = own
+			} else {
+				finalProps[pname] = inh
+			}
+			finalOrder = append(finalOrder, pname)
+		}
+		for _, pname := range it.PropertyOrder {
+			if _, already := finalProps[pname]; !already {
+				finalProps[pname] = it.Properties[pname]
+				finalOrder = append(finalOrder, pname)
+			}
+		}
+		it.Properties = finalProps
+		it.PropertyOrder = finalOrder
+
+		// Merge inherited links across all parents with diamond dedup and covariant target narrowing.
+		inheritedLinks := map[string]InterfaceLink{}
+		var inheritedLinkOrder []string
+		for _, parent := range it.Extends {
+			pit := c.out.InterfaceTypes[parent]
+			if pit == nil || inCycle[parent] {
+				continue
+			}
+			for _, pl := range pit.Links {
+				origin := pl.InheritedFrom
+				if origin == "" {
+					origin = parent
+				}
+				if existing, dup := inheritedLinks[pl.APIName]; dup {
+					if existing.Cardinality != pl.Cardinality {
+						c.errf("IF006", it.Pos, "interfaceTypes."+name+".extends",
+							"inherited link %q has conflicting cardinalities (%s vs %s) across parents",
+							pl.APIName, existing.Cardinality, pl.Cardinality)
+						continue
+					}
+					narrower, ok := c.narrowerLinkTarget(existing.Target, pl.Target)
+					if !ok {
+						c.errf("IF006", it.Pos, "interfaceTypes."+name+".extends",
+							"inherited link %q has incompatible targets (%s vs %s) across parents",
+							pl.APIName, existing.Target, pl.Target)
+						continue
+					}
+					existing.Target = narrower
+					inheritedLinks[pl.APIName] = existing
+					continue
+				}
+				cp := pl
+				cp.InheritedFrom = origin
+				inheritedLinks[pl.APIName] = cp
+				inheritedLinkOrder = append(inheritedLinkOrder, pl.APIName)
+			}
+		}
+
+		ownLinks := map[string]InterfaceLink{}
+		for _, ol := range it.Links {
+			ownLinks[ol.APIName] = ol
+		}
+		var finalLinks []InterfaceLink
+		addedLinks := map[string]bool{}
+		for _, lname := range inheritedLinkOrder {
+			inh := inheritedLinks[lname]
+			if own, overrides := ownLinks[lname]; overrides {
+				if inh.Cardinality != own.Cardinality {
+					c.errf("IF006", it.Pos, "interfaceTypes."+name+".links."+lname,
+						"link %q cannot change cardinality %s inherited from %q to %s", lname, inh.Cardinality, inh.InheritedFrom, own.Cardinality)
+				} else if !c.isLinkTargetAssignable(own.Target, inh.Target) {
+					c.errf("IF006", it.Pos, "interfaceTypes."+name+".links."+lname,
+						"link %q target %q does not covariantly satisfy target %q inherited from %q", lname, own.Target, inh.Target, inh.InheritedFrom)
+				}
+				finalLinks = append(finalLinks, own)
+			} else {
+				finalLinks = append(finalLinks, inh)
+			}
+			addedLinks[lname] = true
+		}
+		for _, ol := range it.Links {
+			if !addedLinks[ol.APIName] {
+				finalLinks = append(finalLinks, ol)
+				addedLinks[ol.APIName] = true
+			}
+		}
+		it.Links = finalLinks
+
+		if len(it.Properties) == 0 && len(it.Links) == 0 {
+			c.warnf("IF003", it.Pos, "interfaceTypes."+name, "interface %q has no properties; it cannot be used to filter or narrow a query", it.APIName)
+		}
+	}
+}
+
+func checkInheritedPropCompat(a, b *Property) string {
+	if a.Type.String() != b.Type.String() {
+		return a.Type.String() + " vs " + b.Type.String()
+	}
+	if a.Type.Base == TStruct {
+		if err := structFieldsCompatible(a.Fields, b.Fields); err != nil {
+			return err.Error()
+		}
+	}
+	return ""
+}
+
+// isLinkTargetAssignable reports whether subTarget is equal to or covariantly narrower than superTarget.
+func (c *compiler) isLinkTargetAssignable(subTarget, superTarget string) bool {
+	if subTarget == superTarget {
+		return true
+	}
+	if !strings.HasPrefix(superTarget, "@") {
+		return false // concrete ObjectType cannot be narrowed to a different concrete ObjectType
+	}
+	superIf := strings.TrimPrefix(superTarget, "@")
+	if strings.HasPrefix(subTarget, "@") {
+		subIf := strings.TrimPrefix(subTarget, "@")
+		if sit := c.out.InterfaceTypes[subIf]; sit != nil {
+			return sit.ExtendsInterface(superIf)
+		}
+		return false
+	}
+	if ot := c.out.ObjectTypes[subTarget]; ot != nil {
+		return ot.ImplementsInterface(superIf)
+	}
+	return false
+}
+
+func (c *compiler) narrowerLinkTarget(a, b string) (string, bool) {
+	if c.isLinkTargetAssignable(a, b) {
+		return a, true
+	}
+	if c.isLinkTargetAssignable(b, a) {
+		return b, true
+	}
+	return "", false
 }
 
 // checkInterfaceLinks validates interfaceType.links after all object types and interfaces exist.

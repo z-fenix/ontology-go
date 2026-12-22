@@ -605,6 +605,78 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                     </Card>
                   </div>
 
+                  {currentOT.datasources && currentOT.datasources.length > 1 && (
+                    <Card>
+                      <CardHeader
+                        title={
+                          <>
+                            <Database size={14} style={{ color: "var(--accent)" }} />
+                            {t("modelingExtra.multiDatasourceTitle", { count: currentOT.datasources.length })}
+                          </>
+                        }
+                      />
+                      <CardBody className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                        {currentOT.datasources.map((ds, idx) => {
+                          const lifecycle = (ds.lifecycle || (idx === 0 ? "PRIMARY" : "ENRICHMENT")).toUpperCase();
+                          const isPrimary = lifecycle === "PRIMARY";
+                          const mappedCount = Object.keys(ds.columnMapping ?? {}).length;
+                          return (
+                            <div
+                              key={ds.id || `${ds.connector}-${ds.table}-${idx}`}
+                              className="rounded-lg border p-3 text-[12px] flex flex-col gap-1.5"
+                              style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                            >
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-mono-num font-semibold">{ds.id || `src_${idx + 1}`}</span>
+                                  <Badge tone={isPrimary ? "blue" : "ai"}>
+                                    {isPrimary ? t("modelingExtra.primaryBadge") : t("modelingExtra.enrichmentBadge")}
+                                  </Badge>
+                                </div>
+                                {typeof ds.priority === "number" && (
+                                  <Badge tone="neutral" mono>
+                                    {t("modelingExtra.priorityLabel", { priority: ds.priority })}
+                                  </Badge>
+                                )}
+                              </div>
+                              <div className="font-mono-num text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                                {ds.connector}.{ds.table} · {t("modelingExtra.pkColLabel")}: {ds.primaryKeyColumn}
+                                {mappedCount > 0
+                                  ? isEn
+                                    ? ` · ${mappedCount} cols`
+                                    : ` · ${mappedCount} 个映射字段`
+                                  : ""}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </CardBody>
+                    </Card>
+                  )}
+
+                  {currentOT.implements && currentOT.implements.length > 0 && (
+                    <div className="flex items-center gap-2 flex-wrap px-0.5 text-[12px]">
+                      <span style={{ color: "var(--text-muted)" }}>{t("modelingExtra.transitiveImplementsLabel")}:</span>
+                      {currentOT.implements.map((ifaceName) => {
+                        const isDirect = !currentOT.directImplements?.length || currentOT.directImplements.includes(ifaceName);
+                        const ifaceSpec = ontology.interfaceTypes?.[ifaceName];
+                        return (
+                          <button
+                            key={ifaceName}
+                            type="button"
+                            onClick={() => setSelected({ kind: "interface", id: ifaceName })}
+                            className="inline-flex items-center gap-1 bg-transparent border-0 p-0 cursor-pointer"
+                          >
+                            <Badge tone={isDirect ? "blue" : "ai"} mono>
+                              {resolveLabel(ifaceSpec, locale, ifaceName)}
+                              {isDirect ? "" : ` (${t("modelingExtra.extendsLabel")})`}
+                            </Badge>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   <Card className="overflow-hidden">
                     <CardHeader
                       title={
@@ -743,13 +815,15 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                             return (
                               <div
                                 key={l.apiName}
-                                className="flex items-center justify-between gap-2 rounded-[7px] border px-3 py-2 text-[12.5px]"
+                                onClick={() => setSelected({ kind: "link", id: l.apiName })}
+                                className="flex items-center justify-between gap-2 rounded-[7px] border px-3 py-2 text-[12.5px] cursor-pointer"
                                 style={{ borderColor: "var(--border-subtle)" }}
                               >
-                                <div className="flex items-center gap-1.5 min-w-0">
+                                <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                                   <span className="font-semibold truncate">{resolveLabel(l, locale, l.apiName)}</span>
                                   <span style={{ color: "var(--text-muted)" }}>→</span>
                                   <Badge tone="blue">{tgtLabel}</Badge>
+                                  {l.viaObjectType && <Badge tone="ai">{t("modelingExtra.objectifiedBadge")}</Badge>}
                                 </div>
                                 <Badge mono>
                                   {l.from.cardinality === "ONE" ? "1" : "N"} : {l.to.cardinality === "ONE" ? "1" : "N"}
@@ -810,7 +884,12 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
           <Card>
             <CardHeader
               title={<><Link2 size={15} /> {resolveLabel(currentLink, locale, currentLink.apiName)}</>}
-              action={<Badge tone="blue" mono>{currentLink.apiName}</Badge>}
+              action={
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {currentLink.viaObjectType && <Badge tone="ai">{t("modelingExtra.objectifiedBadge")}</Badge>}
+                  <Badge tone="blue" mono>{currentLink.apiName}</Badge>
+                </div>
+              }
             />
             <CardBody className="grid grid-cols-1 md:grid-cols-2 gap-4 text-[12.5px]">
               <div className="rounded-lg border p-3.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
@@ -841,6 +920,40 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
               {currentLink.joinTable && (
                 <div className="md:col-span-2 font-mono-num text-[12px]" style={{ color: "var(--text-secondary)" }}>
                   {isEn ? "Join Table:" : "关联表:"} {currentLink.joinTable.connector}.{currentLink.joinTable.table} ({currentLink.joinTable.fromColumn} ↔ {currentLink.joinTable.toColumn})
+                </div>
+              )}
+              {currentLink.viaObjectType && (
+                <div
+                  className="md:col-span-2 rounded-lg border p-3.5 flex flex-col gap-2"
+                  style={{ borderColor: "var(--ai-border, var(--border-subtle))", background: "var(--bg-surface-muted)" }}
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <Badge tone="ai">{t("modelingExtra.objectifiedBadge")}</Badge>
+                      <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                        {t("modelingExtra.viaObjectTypeLabel")}:
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSelected({ kind: "object", id: currentLink.viaObjectType!.objectType })}
+                        className="font-semibold underline bg-transparent border-0 p-0 cursor-pointer"
+                        style={{ color: "var(--accent-text)" }}
+                      >
+                        {resolveLabel(
+                          ontology.objectTypes[currentLink.viaObjectType.objectType],
+                          locale,
+                          currentLink.viaObjectType.objectType,
+                        )}
+                      </button>
+                      <span className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
+                        ({currentLink.viaObjectType.objectType})
+                      </span>
+                    </div>
+                    <span className="font-mono-num text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                      {t("modelingExtra.viaMappingLabel")}: {currentLink.viaObjectType.fromProperty} ↔{" "}
+                      {currentLink.viaObjectType.toProperty}
+                    </span>
+                  </div>
                 </div>
               )}
               {currentLink.properties && Object.keys(currentLink.properties).length > 0 && (
@@ -892,8 +1005,11 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
               title={<><Zap size={15} style={{ color: "var(--warning)" }} /> {resolveLabel(currentAction, locale, currentAction.apiName)}</>}
               subtitle={resolveDescription(currentAction, locale)}
               action={
-                <div className="flex gap-1.5">
+                <div className="flex gap-1.5 flex-wrap">
                   <Badge tone="neutral" mono>{currentAction.apiName}</Badge>
+                  {currentAction.undoable === false && (
+                    <Badge tone="red">{t("modelingExtra.undoableDisabledBadge")}</Badge>
+                  )}
                   {currentAction.function && <Badge tone="blue" mono>{currentAction.function.runtime}:{currentAction.function.ref}</Badge>}
                   {currentAction.ai?.exposeToAgents && <Badge tone="ai">{isEn ? "AIP Tool" : "AIP 可调用"}</Badge>}
                   {currentAction.ai?.requireHumanConfirmation && <Badge tone="amber">{isEn ? "HITL Gate" : "强制人工确认"}</Badge>}
@@ -1004,20 +1120,118 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
             </table>
           </Card>
         ) : currentInterface ? (
-          <Card>
+          <Card className="overflow-hidden">
             <CardHeader
               title={<><Layers size={15} /> {resolveLabel(currentInterface, locale, currentInterface.apiName)}</>}
               subtitle={resolveDescription(currentInterface, locale)}
               action={<Badge tone="blue" mono>{currentInterface.apiName}</Badge>}
             />
-            <CardBody>
-              <div className="flex flex-wrap gap-2">
-                {Object.values(currentInterface.properties ?? {}).map((p) => (
-                  <Badge key={p.apiName} tone="blue">
-                    {resolveLabel(p, locale, p.apiName)} ({p.apiName}: {formatTypeRef(p)})
-                  </Badge>
-                ))}
+            <CardBody className="flex flex-col gap-3">
+              {currentInterface.extends && currentInterface.extends.length > 0 && (
+                <div className="flex items-center gap-2 flex-wrap text-[12px]">
+                  <span style={{ color: "var(--text-muted)" }}>{t("modelingExtra.extendsLabel")}:</span>
+                  {currentInterface.extends.map((parentName) => (
+                    <button
+                      key={parentName}
+                      type="button"
+                      onClick={() => setSelected({ kind: "interface", id: parentName })}
+                      className="bg-transparent border-0 p-0 cursor-pointer"
+                    >
+                      <Badge tone="ai" mono>
+                        {resolveLabel(ontology.interfaceTypes?.[parentName], locale, parentName)}
+                      </Badge>
+                    </button>
+                  ))}
+                  {currentInterface.ancestors &&
+                    currentInterface.ancestors.length > currentInterface.extends.length && (
+                      <>
+                        <span className="ml-2" style={{ color: "var(--text-muted)" }}>
+                          {t("modelingExtra.ancestorsLabel")}:
+                        </span>
+                        {currentInterface.ancestors
+                          .filter((a) => !currentInterface.extends?.includes(a))
+                          .map((anc) => (
+                            <button
+                              key={anc}
+                              type="button"
+                              onClick={() => setSelected({ kind: "interface", id: anc })}
+                              className="bg-transparent border-0 p-0 cursor-pointer"
+                            >
+                              <Badge tone="neutral" mono>
+                                {resolveLabel(ontology.interfaceTypes?.[anc], locale, anc)}
+                              </Badge>
+                            </button>
+                          ))}
+                      </>
+                    )}
+                </div>
+              )}
+
+              <div className="rounded-lg border overflow-hidden" style={{ borderColor: "var(--border-subtle)" }}>
+                <table className="console-table compact">
+                  <thead>
+                    <tr>
+                      <th>{t("ontology.colPropName")}</th>
+                      <th>{t("ontology.colPropType")}</th>
+                      <th>{t("common.required")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {Object.values(currentInterface.properties ?? {}).map((p) => (
+                      <tr key={p.apiName}>
+                        <td>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-semibold">{resolveLabel(p, locale, p.apiName)}</span>
+                            <span className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>
+                              {p.apiName}
+                            </span>
+                            {p.inheritedFrom && (
+                              <Badge tone="ai">
+                                {t("modelingExtra.inheritedFromBadge", { iface: p.inheritedFrom })}
+                              </Badge>
+                            )}
+                          </div>
+                        </td>
+                        <td className="font-mono-num text-[11.5px]">{formatTypeRef(p)}</td>
+                        <td>
+                          {p.required ? (
+                            <Badge tone="red">{t("common.required")}</Badge>
+                          ) : (
+                            <Badge>{t("common.optional")}</Badge>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
+
+              {currentInterface.links && Object.keys(currentInterface.links).length > 0 && (
+                <div className="flex flex-col gap-1.5">
+                  <div className="text-[11.5px] font-semibold" style={{ color: "var(--text-muted)" }}>
+                    {t("ontology.groupLinks")} ({Object.keys(currentInterface.links).length})
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {Object.values(currentInterface.links).map((lk) => (
+                      <div
+                        key={lk.apiName}
+                        className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px]"
+                        style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                      >
+                        <span className="font-mono-num font-semibold">{lk.apiName}</span>
+                        <span style={{ color: "var(--text-muted)" }}>→</span>
+                        <Badge tone="blue" mono>{lk.target}</Badge>
+                        {lk.cardinality && <Badge mono>{lk.cardinality}</Badge>}
+                        {lk.inheritedFrom && (
+                          <Badge tone="ai">
+                            {t("modelingExtra.inheritedFromBadge", { iface: lk.inheritedFrom })}
+                          </Badge>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </CardBody>
           </Card>
         ) : currentAutomation ? (

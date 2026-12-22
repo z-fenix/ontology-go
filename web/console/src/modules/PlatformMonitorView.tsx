@@ -1,4 +1,4 @@
-import { Cpu, Database, History, RefreshCw } from "lucide-react";
+import { Cpu, Database, History, RefreshCw, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -11,6 +11,7 @@ import {
   type SessionConfig,
 } from "../api";
 import { Badge, Button, Callout, Card, CardBody, CardHeader, KpiCard, SegmentedControl, Spinner } from "../design-system";
+import { ActionUndoModal } from "../components/ActionUndoModal";
 import { AutomateOpsPanel, PipelineWritebackOpsPanel } from "../components/PipelineAndAutomateOpsPanel";
 import { getCurrentLocale } from "../i18n";
 import { resolveEnumLabel, resolveLabel, resolveOntologyName, translateApiError } from "../i18n/ontology";
@@ -44,6 +45,7 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
   const [tab, setTab] = useState<"telemetry" | "pipelines" | "automations">("telemetry");
+  const [undoTarget, setUndoTarget] = useState<ActionRunRecord | null>(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -318,21 +320,44 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
                         <th>{t("common.status")}</th>
                         <th>{t("monitor.colActor")}</th>
                         <th>{t("monitor.colTime")}</th>
+                        <th>{t("actionUndo.colOperations")}</th>
                       </tr>
                     </thead>
                     <tbody>
                       {runs.slice(0, 12).map((r) => {
                         const act = ontology.actionTypes[r.actionType];
+                        const isUndoable = act?.undoable !== false && !r.actionType.startsWith("undo:");
+                        const canUndo = r.status === "COMMITTED" && !r.undoneByRid && isUndoable;
                         return (
                           <tr key={r.actionRid}>
                             <td className="font-semibold" title={r.actionType}>{resolveLabel(act, locale, r.actionType)}</td>
                             <td>
-                              <Badge tone={r.status === "COMMITTED" ? "green" : "amber"} title={r.status}>
+                              <Badge tone={r.status === "COMMITTED" ? "green" : r.status === "UNDONE" ? "neutral" : "amber"} title={r.status}>
                                 {resolveEnumLabel(r.status, undefined, ontology, locale).label}
                               </Badge>
                             </td>
                             <td className="font-mono-num">{r.actorId}</td>
                             <td className="font-mono-num text-[11.5px]">{new Date(r.createdAt).toLocaleTimeString(locale)}</td>
+                            <td>
+                              {canUndo ? (
+                                <Button
+                                  size="xs"
+                                  icon={<RotateCcw size={11} />}
+                                  onClick={() => setUndoTarget(r)}
+                                  data-testid={`undo-run-${r.actionRid}`}
+                                >
+                                  {t("actionUndo.btnUndo")}
+                                </Button>
+                              ) : r.status === "UNDONE" ? (
+                                <Badge tone="neutral">{t("actionUndo.undoneBadge")}</Badge>
+                              ) : !isUndoable && r.status === "COMMITTED" ? (
+                                <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                                  {t("actionUndo.nonUndoable")}
+                                </span>
+                              ) : (
+                                "—"
+                              )}
+                            </td>
                           </tr>
                         );
                       })}
@@ -346,6 +371,15 @@ export function PlatformMonitorView({ ontology, session, onHealthUpdate }: Platf
       )}
         </>
       )}
+
+      <ActionUndoModal
+        open={Boolean(undoTarget)}
+        run={undoTarget}
+        ontology={ontology}
+        session={session}
+        onClose={() => setUndoTarget(null)}
+        onUndone={() => void refresh()}
+      />
     </div>
   );
 }

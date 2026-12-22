@@ -141,6 +141,7 @@ export interface Property {
   visibleToRelation?: string;
   derivedFrom?: string;
   derived?: DerivedSpec;
+  inheritedFrom?: string;
   fields?: Record<string, StructField>;
   fieldOrder?: string[];
   timeseries?: {
@@ -154,8 +155,12 @@ export interface Property {
 }
 
 export interface Datasource {
+  id?: string;
   connector: string;
   table: string;
+  primaryKeyColumn?: string;
+  lifecycle?: "PRIMARY" | "ENRICHMENT" | string;
+  priority?: number;
   mode?: "MATERIALIZED" | "VIRTUAL" | string;
   endpoint?: string;
   itemsPath?: string;
@@ -184,11 +189,13 @@ export interface ObjectType {
   primaryKeyStrategy?: PrimaryKeyStrategy;
   titleProperty?: string;
   implements?: string[];
+  directImplements?: string[];
   tenantScope?: "TENANT_ISOLATED" | "SHARED" | string;
   markings?: string[];
   properties: Record<string, Property>;
   propertyOrder: string[];
   datasource?: Datasource;
+  datasources?: Datasource[];
   authz?: AuthzConfig;
   restrictedView?: RestrictedViewPolicy;
   search?: SearchConfig;
@@ -210,6 +217,7 @@ export interface LinkType {
   to: LinkSide;
   foreignKey?: { on: string; property: string };
   joinTable?: { connector: string; table: string; fromColumn: string; toColumn: string; columnMapping?: Record<string, string> };
+  viaObjectType?: { objectType: string; fromProperty: string; toProperty: string };
   properties?: Record<string, Property>;
   propertyOrder?: string[];
   virtual?: { kind: string; actionType?: string };
@@ -222,9 +230,10 @@ export interface InterfaceType {
   description?: string;
   i18n?: I18nMap;
   extends?: string[];
+  ancestors?: string[];
   properties: Record<string, Property>;
   propertyOrder: string[];
-  links?: Array<{ apiName: string; target: string; cardinality: string }>;
+  links?: Array<{ apiName: string; target: string; cardinality: string; inheritedFrom?: string }>;
 }
 
 export interface ValueType {
@@ -278,6 +287,7 @@ export interface ActionType {
   description?: string;
   i18n?: I18nMap;
   actionLog?: boolean;
+  undoable?: boolean;
   parameters: Record<string, ActionParam>;
   paramOrder: string[];
   permission?: { on: string; relation: string };
@@ -845,8 +855,94 @@ export interface ActionRunRecord {
   onBehalfOf?: string;
   status: string;
   ontologyVersion?: number;
+  revertedActionRid?: string;
+  undoneByRid?: string;
+  undoReason?: string;
   createdAt: string;
   updatedAt?: string;
+}
+
+export interface UndoConflict {
+  objectType: string;
+  pk: string;
+  expectedVersion: number;
+  currentVersion: number;
+  currentDeleted: boolean;
+  reason: string;
+}
+
+export interface UndoActionRequest {
+  reason?: string;
+  force?: boolean;
+  skipWriteback?: boolean;
+}
+
+export interface UndoActionResult {
+  undoActionRid: string;
+  revertedActionRid: string;
+  status: string;
+  ontologyVersion: number;
+  consistencyToken?: string;
+  compensatedWritebacks?: string[];
+  notices?: string[];
+}
+
+export interface SavedObjectSetShare {
+  principalKind: "USER" | "GROUP";
+  principalId: string;
+  role: "VIEWER" | "EDITOR" | "OWNER";
+  grantedBy?: string;
+  createdAt?: string;
+}
+
+export interface SavedObjectSet {
+  objectSetId: string;
+  orgId?: string;
+  ontology: string;
+  name: string;
+  description?: string;
+  tags: string[];
+  projectId?: string;
+  kind: "DYNAMIC" | "STATIC";
+  objectSet?: Record<string, unknown>;
+  staticTargetType?: string;
+  staticPks?: string[];
+  staticCount?: number;
+  resultKind: string;
+  resultType: string;
+  visibility: "PRIVATE" | "SHARED" | "ORG";
+  createdBy: string;
+  updatedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  myRole?: "VIEWER" | "EDITOR" | "OWNER";
+  shares?: SavedObjectSetShare[];
+}
+
+export interface CreateSavedObjectSetRequest {
+  name: string;
+  description?: string;
+  tags?: string[];
+  projectId?: string;
+  kind?: "DYNAMIC" | "STATIC";
+  objectSet?: Record<string, unknown>;
+  staticTargetType?: string;
+  staticPks?: string[];
+  visibility?: "PRIVATE" | "SHARED" | "ORG";
+  shares?: SavedObjectSetShare[];
+}
+
+export interface UpdateSavedObjectSetRequest {
+  name?: string;
+  description?: string;
+  tags?: string[];
+  projectId?: string;
+  objectSet?: Record<string, unknown>;
+  staticTargetType?: string;
+  staticPks?: string[];
+  addPks?: string[];
+  removePks?: string[];
+  visibility?: "PRIVATE" | "SHARED" | "ORG";
 }
 
 // ---------- AIP Logic, AIP Evals, Quotas & External Timeseries Federation ----------

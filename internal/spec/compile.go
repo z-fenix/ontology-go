@@ -103,6 +103,7 @@ type rawInterfaceType struct {
 	DisplayName string          `yaml:"displayName"`
 	Description string          `yaml:"description"`
 	I18n        I18nMap         `yaml:"i18n"`
+	Extends     []string        `yaml:"extends"`
 	Links       []InterfaceLink `yaml:"links"`
 }
 
@@ -201,10 +202,11 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 			c.checkIndexes(l.file, l.node, "objectTypes."+l.v.APIName, ot)
 		}
 	}
+	c.resolveInterfaceInheritance()
 	c.checkInterfaceLinks()
 	for _, l := range c.objectTypes {
 		if ot := c.out.ObjectTypes[l.v.APIName]; ot != nil {
-			c.checkImplements(l.file, l.node, "objectTypes."+l.v.APIName, ot, l.v.Implements)
+			c.checkImplements(l.file, l.node, "objectTypes."+l.v.APIName, ot, ot.Implements)
 		}
 	}
 	c.checkDerivedProperties()

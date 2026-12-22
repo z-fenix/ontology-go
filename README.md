@@ -115,6 +115,8 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | IF002 | 错误 | 接口属性非法：接口属性必须是有效属性类型（标量、array、geopoint、attachment 或 struct）；不能是 objectRef 或 vector，也不能带 derivedFrom 或 derived。 |
 | IF003 | 警告 | 接口没有属性：没有属性也没有关系的接口无法用于筛选，可能是遗漏了 properties。 |
 | IF004 | 错误 | 接口关系契约非法：interfaceType.links 的 apiName 必须唯一且符合成员命名规则，cardinality 必须是 ONE 或 MANY，target 必须是已声明的对象类型或 @<InterfaceType>。 |
+| IF005 | 错误 | 接口继承声明非法或循环继承：interfaceType.extends 中的父接口必须已声明、不可重复、不可自继承且不得构成继承环（DAG）。 |
+| IF006 | 错误 | 接口继承属性或关系契约冲突：多继承或子接口覆写时，同名属性的类型必须一致且不得放宽父接口的 required: true；同名关系的 cardinality 必须一致且目标类型须相同或协变收紧。 |
 | IM001 | 错误 | implements 引用了未知接口：对象类型的 implements 列表中的名字必须是已声明的 interfaceType。 |
 | IM002 | 错误 | 对象类型未满足接口契约：对象类型必须为接口的每个属性提供同名、同类型的属性（必填时也必须必填），并为接口的每个关系提供同名、同基数且目标兼容的链接。 |
 | SP001 | 错误 | 共享属性定义非法：sharedProperties 的 apiName 必须唯一且符合属性命名规则，type 必须合法且非 vector。 |

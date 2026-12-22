@@ -1,5 +1,6 @@
 import {
   BarChart3,
+  Bookmark,
   Download,
   ExternalLink,
   Filter,
@@ -25,6 +26,7 @@ import {
   getLinkedObjects,
   searchByMode,
   searchObjects,
+  searchSavedObjectSet,
   validateAction,
   watchObjectSetStream,
   type SessionConfig,
@@ -32,6 +34,7 @@ import {
 import { GeoMapCanvas, type GeoMapMarker, type GeoSpatialQuery } from "../components/GeoMapCanvas";
 import { MarkdownContent } from "../components/MarkdownContent";
 import { ObjectTimeTravelPanel } from "../components/ObjectTimeTravelPanel";
+import { SavedObjectSetsDrawer } from "../components/SavedObjectSetsDrawer";
 import { TimeSeriesInlineChart } from "../components/TimeSeriesInlineChart";
 import { ObjectViewRenderer } from "../views/ViewEngine";
 import {
@@ -54,7 +57,7 @@ import {
 } from "../design-system";
 import { getCurrentLocale } from "../i18n";
 import { resolveEnumLabel, resolveLabel, resolveSensitivityLabel, translateApiError } from "../i18n/ontology";
-import type { ActionParam, ActionType, CompiledOntology, ContextResult, ObjectView } from "../types";
+import type { ActionParam, ActionType, CompiledOntology, ContextResult, ObjectView, SavedObjectSet } from "../types";
 
 interface FilterPill {
   id: string;
@@ -268,6 +271,8 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
   const [rows, setRows] = useState<ObjectView[]>([]);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
+  const [savedDrawerOpen, setSavedDrawerOpen] = useState(false);
+  const [activeSavedSet, setActiveSavedSet] = useState<SavedObjectSet | null>(null);
   const [aggBuckets, setAggBuckets] = useState<Array<{ name: string; raw: string; count: number }>>([]);
   const [aggField, setAggField] = useState<string>("");
 
@@ -386,6 +391,7 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
     setSpatialQuery(null);
     setSearchText("");
     setSelectedObj(null);
+    setActiveSavedSet((prev) => (prev && prev.resultType === selectedOTName ? prev : null));
     setViewMode("table");
     const defaultField = propOrder.find((k) => currentOT?.properties[k]?.type?.base === "string") ?? propOrder[0] ?? "";
     setNewField(defaultField);
@@ -399,6 +405,11 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
     setLoading(true);
     setErr("");
     try {
+      if (activeSavedSet) {
+        const page = await searchSavedObjectSet(session, activeSavedSet.objectSetId, { pageSize: 60 });
+        setRows(page.data ?? []);
+        return;
+      }
       const where = buildWhereClause(pills, spatialQuery, geoField, currentOT.properties ?? {});
       let page;
       if (searchText.trim() && searchMode !== "filter") {
@@ -423,7 +434,7 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
     } finally {
       setLoading(false);
     }
-  }, [currentOT, pills, spatialQuery, geoField, searchText, searchMode, session, t]);
+  }, [activeSavedSet, currentOT, pills, spatialQuery, geoField, searchText, searchMode, session, t]);
 
   useEffect(() => {
     void fetchObjects();
@@ -662,6 +673,17 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
         </Callout>
       )}
 
+      {activeSavedSet && (
+        <Callout tone="info">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <span>{t("savedSets.loadedBanner", { name: activeSavedSet.name })}</span>
+            <Button size="xs" onClick={() => setActiveSavedSet(null)}>
+              {t("savedSets.btnClearLoaded")}
+            </Button>
+          </div>
+        </Callout>
+      )}
+
       {/* Top ObjectType Selector Strip + View Switcher */}
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-1.5 flex-wrap">
@@ -689,6 +711,15 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
         </div>
 
         <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant={activeSavedSet ? "primary" : "default"}
+            icon={<Bookmark size={13} />}
+            onClick={() => setSavedDrawerOpen(true)}
+            data-testid="open-saved-sets-btn"
+          >
+            {t("savedSets.btnOpen")}
+          </Button>
           <SegmentedControl
             value={viewMode}
             onChange={setViewMode}
@@ -1532,6 +1563,31 @@ export function ObjectExplorerView({ ontology, session, initialObjectType, onOpe
           </div>
         )}
       </Drawer>
+
+      <SavedObjectSetsDrawer
+        open={savedDrawerOpen}
+        onClose={() => setSavedDrawerOpen(false)}
+        ontology={ontology}
+        session={session}
+        currentObjectType={currentOT?.apiName}
+        currentAst={
+          currentOT
+            ? (() => {
+                const where = buildWhereClause(pills, spatialQuery, geoField, currentOT.properties ?? {});
+                return where
+                  ? { filter: { from: { base: { objectType: currentOT.apiName } }, where } }
+                  : { base: { objectType: currentOT.apiName } };
+              })()
+            : null
+        }
+        currentStaticPks={rows.map((r) => r.pk)}
+        onLoadSavedSet={(saved) => {
+          setActiveSavedSet(saved);
+          if (saved.resultType && ontology.objectTypes[saved.resultType] && saved.resultType !== selectedOTName) {
+            setSelectedOTName(saved.resultType);
+          }
+        }}
+      />
     </div>
   );
 }

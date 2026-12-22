@@ -19,6 +19,7 @@ import type {
   CompassProjectResource,
   CompiledOntology,
   ContextResult,
+  CreateSavedObjectSetRequest,
   DomainMemory,
   ErasedTombstone,
   ErasureReceipt,
@@ -46,10 +47,15 @@ import type {
   PromptVersion,
   PurgeResult,
   ReadAuditEvent,
+  SavedObjectSet,
+  SavedObjectSetShare,
   ScenarioDetail,
   ScenarioMeta,
   SequenceWatermark,
   SpecChange,
+  UndoActionRequest,
+  UndoActionResult,
+  UpdateSavedObjectSetRequest,
   VersionDiffResult,
   VersionRecord,
   WatchDeltaEvent,
@@ -526,6 +532,131 @@ export async function listActionRuns(cfg: SessionConfig, limit = 25): Promise<Ac
     cfg,
   );
   return res.runs ?? res.data ?? [];
+}
+
+export async function undoActionRun(
+  cfg: SessionConfig,
+  actionRid: string,
+  body: UndoActionRequest = {},
+): Promise<UndoActionResult> {
+  return requestJson<UndoActionResult>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/actionRuns/${enc(actionRid)}/undo`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+// ---------- Saved & Shared ObjectSets (:8082) ----------
+
+export async function listSavedObjectSets(
+  cfg: SessionConfig,
+  params?: { q?: string; kind?: string; visibility?: string; projectId?: string },
+): Promise<SavedObjectSet[]> {
+  const qs = new URLSearchParams();
+  if (params?.q) qs.set("q", params.q);
+  if (params?.kind) qs.set("kind", params.kind);
+  if (params?.visibility) qs.set("visibility", params.visibility);
+  if (params?.projectId) qs.set("projectId", params.projectId);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await requestJson<{ data?: SavedObjectSet[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/savedObjectSets${suffix}`,
+    cfg,
+  );
+  return res.data ?? [];
+}
+
+export async function createSavedObjectSet(
+  cfg: SessionConfig,
+  req: CreateSavedObjectSetRequest,
+): Promise<SavedObjectSet> {
+  return requestJson<SavedObjectSet>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/savedObjectSets`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
+export async function getSavedObjectSet(cfg: SessionConfig, id: string): Promise<SavedObjectSet> {
+  return requestJson<SavedObjectSet>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/savedObjectSets/${enc(id)}`,
+    cfg,
+  );
+}
+
+export async function updateSavedObjectSet(
+  cfg: SessionConfig,
+  id: string,
+  req: UpdateSavedObjectSetRequest,
+): Promise<SavedObjectSet> {
+  return requestJson<SavedObjectSet>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/savedObjectSets/${enc(id)}`,
+    cfg,
+    { method: "PUT", body: req },
+  );
+}
+
+export async function deleteSavedObjectSet(cfg: SessionConfig, id: string): Promise<void> {
+  await requestJson<void>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/savedObjectSets/${enc(id)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export async function listSavedObjectSetShares(cfg: SessionConfig, id: string): Promise<SavedObjectSetShare[]> {
+  const res = await requestJson<{ data?: SavedObjectSetShare[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/savedObjectSets/${enc(id)}/shares`,
+    cfg,
+  );
+  return res.data ?? [];
+}
+
+export async function replaceSavedObjectSetShares(
+  cfg: SessionConfig,
+  id: string,
+  shares: SavedObjectSetShare[],
+  visibility?: "PRIVATE" | "SHARED" | "ORG",
+): Promise<SavedObjectSetShare[]> {
+  const res = await requestJson<{ data?: SavedObjectSetShare[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/savedObjectSets/${enc(id)}/shares`,
+    cfg,
+    { method: "PUT", body: { shares, visibility } },
+  );
+  return res.data ?? [];
+}
+
+export async function searchSavedObjectSet(
+  cfg: SessionConfig,
+  id: string,
+  body: { pageSize?: number; pageToken?: string; orderBy?: Array<{ field: string; direction?: string }> } = {},
+): Promise<Page> {
+  return requestJson<Page>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/savedObjectSets/${enc(id)}/search`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export async function aggregateSavedObjectSet(
+  cfg: SessionConfig,
+  id: string,
+  body: { groupBy?: string[]; metrics?: Array<{ op: string; field?: string; name?: string }>; limit?: number } = {},
+): Promise<AggregateResult> {
+  return requestJson<AggregateResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/savedObjectSets/${enc(id)}/aggregate`,
+    cfg,
+    { method: "POST", body },
+  );
 }
 
 // ---------- AIP Agent Studio (:8086) ----------
