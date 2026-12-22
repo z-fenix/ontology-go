@@ -222,17 +222,17 @@ func (m *Manager) InspectDataset(ctx context.Context, namespace, dataset string)
 		WarehouseLocation: tbl.Location(),
 	}
 	if cur := tbl.CurrentSnapshot(); cur != nil {
-		res.CurrentSnapshotID = cur.SnapshotID
+		res.CurrentSnapshotID = engine.SnapshotID(cur.SnapshotID)
 	}
 	for _, s := range meta.Snapshots() {
 		snap := engine.DatasetSnapshot{
-			SnapshotID:     s.SnapshotID,
+			SnapshotID:     engine.SnapshotID(s.SnapshotID),
 			SequenceNumber: s.SequenceNumber,
 			TimestampMs:    s.TimestampMs,
 			ManifestList:   s.ManifestList,
 		}
 		if s.ParentSnapshotID != nil {
-			snap.ParentSnapshotID = *s.ParentSnapshotID
+			snap.ParentSnapshotID = engine.SnapshotID(*s.ParentSnapshotID)
 		}
 		if s.Summary != nil {
 			snap.Operation = string(s.Summary.Operation)
@@ -252,7 +252,7 @@ func (m *Manager) InspectDataset(ctx context.Context, namespace, dataset string)
 		res.Branches = append(res.Branches, engine.DatasetBranch{
 			Name:       name,
 			Type:       string(ref.Type),
-			SnapshotID: ref.SnapshotID,
+			SnapshotID: engine.SnapshotID(ref.SnapshotID),
 		})
 	}
 	sort.Slice(res.Branches, func(i, j int) bool {
@@ -300,7 +300,7 @@ func (m *Manager) CreateBranch(ctx context.Context, namespace, dataset, branch s
 	if err != nil {
 		return nil, fmt.Errorf("create branch %q: %w", branch, err)
 	}
-	return &engine.DatasetBranch{Name: branch, Type: string(table.BranchRef), SnapshotID: snapshotID}, nil
+	return &engine.DatasetBranch{Name: branch, Type: string(table.BranchRef), SnapshotID: engine.SnapshotID(snapshotID)}, nil
 }
 
 // MergeBranchFastForward atomically fast-forwards targetBranch (default "main") to fromBranch.
@@ -576,7 +576,7 @@ func (m *Manager) ScanDataset(
 			return nil, engine.NewAPIError(http.StatusNotFound, "SNAPSHOT_NOT_FOUND", "snapshot %d not found in dataset %q", snapshotID, dataset)
 		}
 		scan = tbl.Scan(table.WithSnapshotID(snapshotID))
-		res.SnapshotID = snapshotID
+		res.SnapshotID = engine.SnapshotID(snapshotID)
 	case branch != "":
 		snap := tbl.SnapshotByName(branch)
 		if snap == nil {
@@ -590,7 +590,7 @@ func (m *Manager) ScanDataset(
 		if err != nil {
 			return nil, err
 		}
-		res.SnapshotID = snap.SnapshotID
+		res.SnapshotID = engine.SnapshotID(snap.SnapshotID)
 	default:
 		cur := tbl.CurrentSnapshot()
 		if cur == nil {
@@ -598,7 +598,7 @@ func (m *Manager) ScanDataset(
 			return res, nil
 		}
 		scan = tbl.Scan()
-		res.SnapshotID = cur.SnapshotID
+		res.SnapshotID = engine.SnapshotID(cur.SnapshotID)
 	}
 
 	rows, err := readScanRows(ctx, scan, limit)

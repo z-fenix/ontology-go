@@ -9,7 +9,7 @@ variable "REVISION" { default = "" }
 
 # What the chart installs, and PostgreSQL with the extensions and the backup tool that the platform needs.
 group "default" {
-  targets = ["ontology", "migrate", "runtime-python", "runtime-typescript", "web", "postgres"]
+  targets = ["ontology", "pipeline-runner", "migrate", "runtime-python", "runtime-typescript", "web", "postgres"]
 }
 
 target "image" {
@@ -26,6 +26,12 @@ target "ontology" {
   target   = "ontology"
   args     = { VERSION = VERSION }
   tags     = ["${REGISTRY}/ontology:${VERSION}"]
+}
+
+target "pipeline-runner" {
+  inherits = ["image"]
+  context  = "pipeline-runner"
+  tags     = ["${REGISTRY}/ontology-pipeline-runner:${VERSION}"]
 }
 
 target "migrate" {

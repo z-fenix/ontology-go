@@ -25,6 +25,7 @@ x-bootstrap-image: &bootstrap-image
 x-db-dsn: &db-dsn postgres://onto:onto@postgres:5432/ontology?sslmode=disable
 
 x-iam-service-token: &iam-service-token ${ONTO_IAM_SERVICE_TOKEN:-dev-only-iam-service-token-0123456789}
+x-pipeline-runner-token: &pipeline-runner-token ${ONTO_PIPELINE_RUNNER_TOKEN:-dev-only-pipeline-runner-token-0123456789}
 
 x-oidc-env: &oidc-env
   ONTO_OIDC_ISSUER: http://127.0.0.1:${ONTO_IAM_PORT:-8087}
@@ -219,11 +220,15 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
       iam-service: { condition: service_healthy }
+      pipeline-runner: { condition: service_healthy }
     environment:
-      <<: *oidc-env
+      <<: [*oidc-env, *s3-env]
       ONTO_DB_DSN: *db-dsn
       ONTO_SERVER_ADDR: :8080
+      ONTO_OMS_INTERNAL_URL: http://oms:8080
       ONTO_OMS_OWNER_GROUPS: sys_admin,approvers
+      ONTO_PIPELINE_RUNNER_URL: http://pipeline-runner:8092
+      ONTO_PIPELINE_RUNNER_TOKEN: *pipeline-runner-token
       ONTO_WEBHOOK_ALLOWED_HOSTS: localhost,127.0.0.1,mock-mro,mro.internal,mro-functions:9101,supply-chain-functions:9102
       # Trial runs of automations and backfills of write-back sinks use the same sources as automate-service.
       ONTO_SOURCE_ERP_DB_DSN: &erp-dsn postgres://onto:onto@postgres:5432/erp?sslmode=disable
@@ -234,6 +239,36 @@ services:
       interval: 3s
       timeout: 3s
       retries: 25
+    restart: unless-stopped
+
+  pipeline-runner:
+    image: ontology-pipeline-runner:dev
+    build:
+      context: ./pipeline-runner
+      dockerfile: Dockerfile
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      rustfs: { condition: service_started }
+      fga-init: { condition: service_completed_successfully }
+    environment:
+      <<: *s3-env
+      ONTO_DB_DSN: *db-dsn
+      ONTO_PIPELINE_RUNNER_ADDR: :8092
+      ONTO_PIPELINE_RUNNER_TOKEN: *pipeline-runner-token
+      ONTO_ICEBERG_PG_SCHEMA: iceberg_catalog
+      ONTO_DUCKDB_MEMORY_LIMIT: ${ONTO_DUCKDB_MEMORY_LIMIT:-1536MB}
+      ONTO_DUCKDB_MAX_TEMP_SIZE: ${ONTO_DUCKDB_MAX_TEMP_SIZE:-10GB}
+      ONTO_DUCKDB_THREADS: "${ONTO_DUCKDB_THREADS:-4}"
+      ONTO_RUNNER_MAX_CONCURRENCY: "${ONTO_RUNNER_MAX_CONCURRENCY:-4}"
+    mem_limit: 2g
+    ports: ["${ONTO_PIPELINE_RUNNER_PORT:-8092}:8092"]
+    volumes:
+      - pipeline-runner-tmp:/var/lib/pipeline-runner/tmp
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8092 && printf \"GET /healthz HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n\" >&3 && grep -q \"200 OK\" <&3'"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
     restart: unless-stopped
 
   mro-functions:
@@ -508,9 +543,13 @@ services:
       query-service: { condition: service_healthy }
       temporal: { condition: service_started }
     environment:
+      <<: *s3-env
       ONTO_CONFIG: /bootstrap/runtime.yaml
       ONTO_DB_DSN: *db-dsn
       ONTO_OMS_URL: http://oms:8080
+      ONTO_OMS_INTERNAL_URL: http://oms:8080
+      ONTO_PIPELINE_RUNNER_URL: http://pipeline-runner:8092
+      ONTO_PIPELINE_RUNNER_TOKEN: *pipeline-runner-token
       ONTO_QUERY_URL: http://query-service:8082
       ONTO_AGENT_URL: http://agent-service:8086
       ONTO_ONTOLOGY: mro
@@ -743,3 +782,4 @@ volumes:
   pgdata:
   rustfs-data:
   bootstrap:
+  pipeline-runner-tmp:

@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/acme/ontology/internal/audit"
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/pipeline"
 	"github.com/acme/ontology/internal/platform/apperr"
@@ -91,15 +92,26 @@ func (h *Handler) cancelPipelineDAGRun(w http.ResponseWriter, r *http.Request) {
 // to execute Expectations (including REF_INTEGRITY), quarantine dead-letter persistence,
 // tombstone checks, and objstore upsert + edits.outbox delivery.
 func (h *Handler) materializePipelineRun(w http.ResponseWriter, r *http.Request) {
-	if !h.requirePipelines(w, r) {
-		return
-	}
 	if h.runnerToken != "" {
 		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if subtle.ConstantTimeCompare([]byte(got), []byte(h.runnerToken)) != 1 {
 			httpx.WriteError(w, r, apperr.New(http.StatusUnauthorized, "UNAUTHORIZED", "invalid pipeline-runner callback token"))
 			return
 		}
+	} else {
+		p, err := h.auth.Authenticate(r)
+		if err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+		if !auth.HasAnyGroup(p, h.ownerGroups) {
+			httpx.WriteError(w, r, apperr.New(http.StatusForbidden, "PERMISSION_DENIED",
+				"this operation requires a pipeline-runner callback token or membership in one of %v", h.ownerGroups))
+			return
+		}
+	}
+	if !h.requirePipelines(w, r) {
+		return
 	}
 	var req pipeline.RunnerMaterializeRequest
 	if err := httpx.DecodeJSON(r, &req); err != nil {
@@ -371,7 +383,7 @@ func (h *Handler) previewDataset(w http.ResponseWriter, r *http.Request) {
 		Namespace:  rec.CatalogNamespace,
 		Dataset:    rec.TableName,
 		Branch:     branch,
-		SnapshotID: snapID,
+		SnapshotID: pipeline.SnapshotID(snapID),
 		Limit:      limit,
 	})
 	if err != nil {
@@ -468,8 +480,8 @@ func (h *Handler) createDatasetBranch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Branch     string `json:"branch"`
-		SnapshotID int64  `json:"snapshotId"`
+		Branch     string              `json:"branch"`
+		SnapshotID pipeline.SnapshotID `json:"snapshotId"`
 	}
 	if err := httpx.DecodeJSON(r, &body); err != nil {
 		httpx.WriteError(w, r, err)
@@ -527,8 +539,8 @@ func (h *Handler) mergeDatasetBranch(w http.ResponseWriter, r *http.Request) {
 		writeRunnerError(w, r, "DATASET_MERGE_FAILED", err)
 		return
 	}
-	if f, ok := res["snapshotId"].(float64); ok && int64(f) > 0 && body.TargetBranch == rec.DefaultBranch {
-		_ = h.pipelines.Datasets.UpdateDatasetSnapshot(r.Context(), ont, rec.Name, int64(f), "")
+	if res != nil && res.SnapshotID > 0 && body.TargetBranch == rec.DefaultBranch {
+		_ = h.pipelines.Datasets.UpdateDatasetSnapshot(r.Context(), ont, rec.Name, int64(res.SnapshotID), "")
 	}
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
@@ -549,8 +561,8 @@ func (h *Handler) rollbackDataset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		SnapshotID   int64  `json:"snapshotId"`
-		TargetBranch string `json:"targetBranch"`
+		SnapshotID   pipeline.SnapshotID `json:"snapshotId"`
+		TargetBranch string              `json:"targetBranch"`
 	}
 	if err := httpx.DecodeJSON(r, &body); err != nil {
 		httpx.WriteError(w, r, err)
@@ -572,7 +584,7 @@ func (h *Handler) rollbackDataset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.TargetBranch == rec.DefaultBranch {
-		_ = h.pipelines.Datasets.UpdateDatasetSnapshot(r.Context(), ont, rec.Name, body.SnapshotID, "")
+		_ = h.pipelines.Datasets.UpdateDatasetSnapshot(r.Context(), ont, rec.Name, int64(body.SnapshotID), "")
 	}
 	httpx.WriteJSON(w, http.StatusOK, res)
 }

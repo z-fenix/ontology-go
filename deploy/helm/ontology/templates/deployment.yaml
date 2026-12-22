@@ -122,6 +122,16 @@ spec:
             {{- if eq $name "oms" }}
             - name: ONTO_OMS_OWNER_GROUPS
               value: {{ join "," $root.Values.security.ontologyOwnerGroups | quote }}
+            - name: ONTO_OMS_INTERNAL_URL
+              value: {{ printf "http://%s-oms:%v" $fullname $c.port | quote }}
+            {{- end }}
+            {{- if and (or (eq $name "oms") (eq $name "automate")) $root.Values.pipelineRunner.enabled }}
+            - name: ONTO_PIPELINE_RUNNER_URL
+              value: {{ printf "http://%s-pipeline-runner:%v" $fullname ($root.Values.pipelineRunner.port | default 8092) | quote }}
+            {{- end }}
+            {{- if and (eq $name "automate") $oms $oms.enabled }}
+            - name: ONTO_OMS_INTERNAL_URL
+              value: {{ printf "http://%s-oms:%v" $fullname $oms.port | quote }}
             {{- end }}
             {{- if and (eq $name "agent") $wb $wb.enabled }}
             - name: ONTO_WORKBENCH_URL
@@ -131,7 +141,7 @@ spec:
             - name: ONTO_AGENT_URL
               value: {{ printf "http://%s-agent:%v" $fullname $agent.port | quote }}
             {{- end }}
-            {{- if and (or (eq $name "action-api") (eq $name "query") (eq $name "workbench") (eq $name "indexer")) $root.Values.storage.s3.endpoint }}
+            {{- if and (or (eq $name "oms") (eq $name "automate") (eq $name "action-api") (eq $name "query") (eq $name "workbench") (eq $name "indexer")) $root.Values.storage.s3.endpoint }}
             - name: ONTO_S3_ENDPOINT
               value: {{ $root.Values.storage.s3.endpoint | quote }}
             {{- if $root.Values.storage.s3.publicEndpoint }}

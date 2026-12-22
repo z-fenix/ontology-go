@@ -14,7 +14,7 @@
 
 PostgreSQL（含 PostGIS、pgvector）、OpenFGA、Temporal 和对象存储可以用包里的 `ontology-dependencies` chart 安装。它们**各只有一个副本，也不备份**，适合试用和可以停机的小规模部署；正式环境请使用自己的高可用服务，并按[备份与恢复](https://github.com/z-fenix/ontology-go/blob/main/docs/backup-and-restore.md)设置备份。
 
-不在包里的：OpenSearch（不装时用 PostgreSQL 检索）、模型服务、集群本身。地图的在线底图需要外网，离线时自动改用内置的经纬网格。
+不在包里的：OpenSearch（不装时用 PostgreSQL 检索）、模型服务、集群本身。地图的在线底图需要外网，离线时自动改用内置的经纬网格。独立的 `ontology-pipeline-runner` 镜像已在构建期预置 DuckDB 离线扩展（`httpfs`、`postgres`、`mysql`、`iceberg`、`avro`），运行时无需外网下载。
 
 ## 1. 下载并核对
 
@@ -68,6 +68,7 @@ kubectl create secret generic ontology-secrets \
   --from-literal=ONTO_IAM_MASTER_KEY="$(random)" \
   --from-literal=ONTO_IAM_SERVICE_TOKEN="$(random)" \
   --from-literal=ONTO_SECRETS_MASTER_KEY="$(random)" \
+  --from-literal=ONTO_PIPELINE_RUNNER_TOKEN="$(random)" \
   --from-literal=ONTO_FUNCTION_RUNTIME_TOKEN="$(random)" \
   --from-literal=ONTO_MCP_CONFIRM_SECRET="$(random)" \
   --from-literal=ONTO_IAM_BOOTSTRAP_ADMIN=admin \

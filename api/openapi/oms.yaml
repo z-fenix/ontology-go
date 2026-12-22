@@ -1398,6 +1398,253 @@ paths:
       responses:
         '200':
           description: Pipeline execution run list.
+  /api/v1/ontologies/{ont}/pipelines/runs/{runId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: runId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getPipelineDAGRun
+      summary: Inspect one asynchronous or completed pipeline execution run
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Pipeline run status, node metrics, quality report, and Iceberg commit metadata.
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/pipelines/runs/{runId}/cancel:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: runId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: cancelPipelineDAGRun
+      summary: Request cancellation of an in-flight asynchronous DuckDB pipeline job
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Updated run status with cancelRequested=true.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /internal/pipelines/runs/{runId}/materialize:
+    parameters:
+    - name: runId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: materializePipelineRun
+      summary: Internal callback invoked by pipeline-runner to materialize OBJECT_TYPE output batches
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Materialization counts and Expectations quality report.
+        '401':
+          description: Invalid pipeline-runner service token.
+  /api/v1/ontologies/{ont}/datasets:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listDatasets
+      summary: List managed Apache Iceberg datasets for an ontology
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Registered Iceberg datasets with Markings and schema evolution policies.
+    post:
+      operationId: createDataset
+      summary: Register and initialize a managed Apache Iceberg v2 dataset
+      tags:
+      - pipelines
+      responses:
+        '201':
+          description: Created Iceberg dataset metadata record.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/datasets/{dataset}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: dataset
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getDataset
+      summary: Inspect one managed Apache Iceberg dataset including schema, snapshots, and branches
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Dataset metadata enriched with Iceberg schema, snapshots, and branch refs.
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: deleteDataset
+      summary: Drop an Apache Iceberg dataset from the catalog and registry
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Dataset removed.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/datasets/{dataset}/snapshots:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: dataset
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listDatasetSnapshots
+      summary: List immutable Apache Iceberg snapshots for a dataset
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Snapshot timeline ordered newest first.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/datasets/{dataset}/preview:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: dataset
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: previewDataset
+      summary: Time-travel sample read of an Apache Iceberg dataset (enforces CBAC Markings and read audit)
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Sampled dataset rows at the requested branch or historical snapshotId.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/datasets/{dataset}/branches:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: dataset
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listDatasetBranches
+      summary: List Iceberg branches and tags on a dataset
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Dataset branch and tag references.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      operationId: createDatasetBranch
+      summary: Create a named Apache Iceberg branch anchored at a snapshot
+      tags:
+      - pipelines
+      responses:
+        '201':
+          description: Created branch reference.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/datasets/{dataset}/branches/{branch}/merge:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: dataset
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: branch
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: mergeDatasetBranch
+      summary: Atomically fast-forward merge a dataset branch into targetBranch (409 BRANCH_DIVERGED if diverged)
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Fast-forward merge outcome and new head snapshotId.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Branches have diverged and cannot be fast-forwarded.
+  /api/v1/ontologies/{ont}/datasets/{dataset}/rollback:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: dataset
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: rollbackDataset
+      summary: Roll back a dataset branch to a historical immutable Iceberg snapshot
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Branch rolled back while preserving full snapshot history.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/writeback/status:
     parameters:
     - name: ont

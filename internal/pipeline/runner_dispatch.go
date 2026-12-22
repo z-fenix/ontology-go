@@ -338,7 +338,7 @@ func (e *Executor) MaterializeBatch(ctx context.Context, ont *spec.CompiledOntol
 	}
 	if e.Datasets != nil && len(req.IcebergCommits) > 0 {
 		for _, c := range req.IcebergCommits {
-			_ = e.Datasets.UpdateDatasetSnapshot(ctx, req.Ontology, c.Dataset, c.SnapshotID, req.RunID)
+			_ = e.Datasets.UpdateDatasetSnapshot(ctx, req.Ontology, c.Dataset, int64(c.SnapshotID), req.RunID)
 		}
 	}
 	metrics.CountPipelineRun(res.Status, res.QuarantinedRows)

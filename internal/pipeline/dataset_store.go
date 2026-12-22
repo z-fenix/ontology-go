@@ -29,9 +29,9 @@ type DatasetRecord struct {
 	WarehouseLocation     string    `json:"warehouseLocation,omitempty"`
 	DefaultBranch         string    `json:"defaultBranch"`
 	Markings              []string  `json:"markings"`
-	SchemaEvolutionPolicy string    `json:"schemaEvolutionPolicy"` // STRICT | ADD_COLUMNS
-	LastSnapshotID        int64     `json:"lastSnapshotId"`
-	LastRunID             string    `json:"lastRunId,omitempty"`
+	SchemaEvolutionPolicy string     `json:"schemaEvolutionPolicy"` // STRICT | ADD_COLUMNS
+	LastSnapshotID        SnapshotID `json:"lastSnapshotId"`
+	LastRunID             string     `json:"lastRunId,omitempty"`
 	CreatedBy             string    `json:"createdBy,omitempty"`
 	CreatedAt             time.Time `json:"createdAt"`
 	UpdatedAt             time.Time `json:"updatedAt"`
@@ -47,8 +47,8 @@ type DatasetSchemaField struct {
 
 // DatasetSnapshot describes one immutable Apache Iceberg snapshot.
 type DatasetSnapshot struct {
-	SnapshotID       int64             `json:"snapshotId"`
-	ParentSnapshotID int64             `json:"parentSnapshotId,omitempty"`
+	SnapshotID       SnapshotID        `json:"snapshotId"`
+	ParentSnapshotID SnapshotID        `json:"parentSnapshotId,omitempty"`
 	SequenceNumber   int64             `json:"sequenceNumber"`
 	TimestampMs      int64             `json:"timestampMs"`
 	Operation        string            `json:"operation"`
@@ -58,16 +58,16 @@ type DatasetSnapshot struct {
 
 // DatasetBranch describes an Apache Iceberg branch or tag reference.
 type DatasetBranch struct {
-	Name       string `json:"name"`
-	Type       string `json:"type"` // branch | tag
-	SnapshotID int64  `json:"snapshotId"`
+	Name       string     `json:"name"`
+	Type       string     `json:"type"` // branch | tag
+	SnapshotID SnapshotID `json:"snapshotId"`
 }
 
 // DatasetPreviewResult holds sampled rows read from a dataset branch or historical snapshot.
 type DatasetPreviewResult struct {
 	Dataset    string               `json:"dataset"`
 	Branch     string               `json:"branch,omitempty"`
-	SnapshotID int64                `json:"snapshotId"`
+	SnapshotID SnapshotID           `json:"snapshotId"`
 	Schema     []DatasetSchemaField `json:"schema"`
 	Columns    []string             `json:"columns"`
 	Rows       []map[string]any     `json:"rows"`
@@ -219,7 +219,7 @@ RETURNING id, org_id, ontology, name, display_name, description,
           created_by, created_at, updated_at`,
 			rec.ID, orgID, rec.Ontology, rec.Name, rec.DisplayName, rec.Description,
 			rec.CatalogNamespace, rec.TableName, rec.WarehouseLocation, rec.DefaultBranch,
-			rec.Markings, rec.SchemaEvolutionPolicy, rec.LastSnapshotID, rec.LastRunID, rec.CreatedBy)
+			rec.Markings, rec.SchemaEvolutionPolicy, int64(rec.LastSnapshotID), rec.LastRunID, rec.CreatedBy)
 		var err error
 		saved, err = scanDataset(row)
 		return err
@@ -257,14 +257,16 @@ WHERE ontology = $1 AND name = $2`, ontology, name, snapshotID, runID)
 
 func scanDataset(r rowScanner) (DatasetRecord, error) {
 	var rec DatasetRecord
+	var lastSnap int64
 	if err := r.Scan(
 		&rec.ID, &rec.OrgID, &rec.Ontology, &rec.Name, &rec.DisplayName, &rec.Description,
 		&rec.CatalogNamespace, &rec.TableName, &rec.WarehouseLocation, &rec.DefaultBranch,
-		&rec.Markings, &rec.SchemaEvolutionPolicy, &rec.LastSnapshotID, &rec.LastRunID,
+		&rec.Markings, &rec.SchemaEvolutionPolicy, &lastSnap, &rec.LastRunID,
 		&rec.CreatedBy, &rec.CreatedAt, &rec.UpdatedAt,
 	); err != nil {
 		return rec, err
 	}
+	rec.LastSnapshotID = SnapshotID(lastSnap)
 	if rec.Markings == nil {
 		rec.Markings = []string{}
 	}
@@ -384,7 +386,7 @@ func (m *MemoryDatasetStore) UpdateDatasetSnapshot(ctx context.Context, ontology
 	if !ok {
 		return ErrNotFound
 	}
-	r.LastSnapshotID = snapshotID
+	r.LastSnapshotID = SnapshotID(snapshotID)
 	if runID != "" {
 		r.LastRunID = runID
 	}

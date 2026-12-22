@@ -28,7 +28,7 @@
 | **对象集与查询** | 并交差与 `searchAround` 在 SQL 内执行；精确聚合；单对象历史回溯；可为过滤和排序字段声明索引，后台在线创建；翻页不用 `OFFSET`，深页与首页一样快 | 可保存和共享的对象集（现为 24 小时句柄）；去重计数、分位数、日期分桶 | 门槛三 |
 | **检索** | 全文、向量与 RRF 混合检索；OpenSearch 蓝绿重建 | 重排、分面、翻页；场景内搜不到场景新建的对象 | 门槛三 |
 | **数据接入** | PostgreSQL、MySQL、S3 Parquet、Kafka（Debezium）；游标与数据同事务提交 | 30 秒轮询；全量同步在一个事务里完成，1000 万行实测约 78 分钟，提交前查不到新数据；增量同步的延迟没有在 1000 万对象下测过 | 门槛二 |
-| **数据管道** | 7 种节点编译为单条 SQL；质量规则、隔离与重放；定时执行；整次运行一个事务 | 无数据集版本与分支；不能直接读外部连接器 | 门槛三 |
+| **数据管道** | 独立 CGO `pipeline-runner` 进程（DuckDB v2.0.1，主仓零 CGO）与 Apache Iceberg v2（PostgreSQL SQL Catalog + S3）数据湖表；可视化 9 种算子 + 只读 DuckDB SQL 沙箱（`enable_external_access=false`）+ Python 函数容器 `@transform`（`JSON_BATCH` / ≥10k 行自动切换 `S3_PARQUET`）；直连 PG/MySQL/S3/REST 外部连接器；数据集版本、分支隔离、Fast-Forward 合并（分叉报 `409 BRANCH_DIVERGED`）、回滚、不可变 Time-Travel 与 O(delta) 增量快照消费；CBAC Markings 拦截与等保三级 `audit.read_log` 读审计；异步并发池、心跳、取消与僵尸回收 | 50 GB 单机大规模压测已提供可复现脚本（`pipeline-runner/README.md`），待专机环境补跑验收 | 门槛三（已达成） |
 | **动作** | 跨对象事务、乐观锁、幂等键、Temporal 写回与补偿；单次最多 1 万对象 | 撤销、create-or-modify；批量执行非原子 | 门槛三 |
 | **审批与场景** | 多级审批，禁止自批，场景提交同样走审批；写时复制沙箱、冲突检测、多方案对比 | 审批人收不到通知 | 门槛三 |
 | **函数** | TypeScript、Python、Go（`pkg/functionsdk`）、CEL 与 LLM 函数；超时、并发上限与熔断 | 版本、灰度与回滚；托管部署 | 门槛三 |
@@ -37,7 +37,7 @@
 | **安全治理** | 对象、属性、密级标记三层权限；受限视图覆盖所有读取路径；令牌范围与应用本体范围；OIDC、LDAP、TOTP；全渠道读操作审计（`audit.read_log`）与高敏/全量 fail-closed；4 张审计账本微秒级 SHA-256 哈希链与数据库行级防篡改、≥180 天留存；对象与 IAM 用户物理擦除（HTTP 428 门禁、不可变回执与防回灌墓碑）；双主密钥零停机轮换 | 审计日志冷归档到外部对象存储的自动调度 | 门槛二（已达成） |
 | **AI** | MCP 服务端、会话与流式输出、LLM 配额账本、带引用的 RAG | 可版本化的智能体；可恢复的工作流；模型打分与在线评测；提示注入防护 | 门槛三 |
 | **应用** | 对象浏览、对象视图、看板与网格经动作写入 | 通用图表、多页面、事件、应用级权限；Quiver 看板只存在浏览器本地 | 门槛三 |
-| **生产运维** | 核心 API、索引器与权限同步多副本、链路追踪、全服务 `/metrics`、32 条 Prometheus 告警规则（含 Helm `PrometheusRule`）与 Grafana 面板；持续备份、按时间点恢复与恢复演练；带版本号和签名的发布、自动化升级测试、离线安装 | 升级时索引器与权限同步要停下片刻；只提供 amd64 镜像 | 门槛二 |
+| **生产运维** | 核心 API、索引器与权限同步多副本、链路追踪、全服务 `/metrics`、33 条 Prometheus 告警规则（含 `pipeline-runner` 及 Helm `PrometheusRule`）与 Grafana 面板；持续备份、按时间点恢复与恢复演练；带版本号和签名的发布、自动化升级测试、离线安装 | 升级时索引器与权限同步要停下片刻；只提供 amd64 镜像 | 门槛二 |
 
 **不算差距**：Palantir 的对象类型同样[只有一个主键属性](https://www.palantir.com/docs/foundry/object-link-types/create-object-type)，因此不做联合主键。
 
@@ -318,10 +318,10 @@
 
 ### 门槛三：能力对齐
 
-1. **数据管道**
-   - 先做技术验证：DuckDB 单机处理 50 GB 不耗尽内存，扩展可离线安装；`iceberg-go` 以 PostgreSQL 为目录完成提交、回滚与分支。任何一项不通过，停下来重新选型。
-   - 管道在独立进程中执行；数据集以 Apache Iceberg 格式存放在 S3，支持版本、事务、分支与回滚。
-   - 支持可视化节点与 SQL 节点；需要代码时调用 Python 函数容器；可直接读取已有连接器。
+1. **数据管道（完成，2026-12-22；50 GB 单机压测待专机环境补跑）**
+   - 技术验证（见 `pipeline-runner/verify/` 与 `pipeline-runner/README.md`）：DuckDB 扩展离线预打镜像（`--network=none` 实测通过）；`apache/iceberg-go` 基于 PostgreSQL SQL Catalog + RustFS S3 完成提交、回滚、分支、Fast-Forward 合并与 O(delta) 增量消费验证；50 GB 单机压测工具（`pipeline-verify duckdb-bench`）已就绪并按用户要求暂缓在本机执行，留待专机补跑。
+   - 独立进程执行（`pipeline-runner/`，CGO 仅限该子模块与镜像，主仓 CI 强制 `CGO_ENABLED=0` 守门）；数据集以 Apache Iceberg v2 格式存放在 S3，支持无损 64 位快照 ID、事务提交、`STRICT`/`ADD_COLUMNS` 模式演进、分支隔离、回滚与不可变 Time-Travel；数据集访问强制执行 CBAC Markings 与等保三级 `audit.read_log` 读审计。
+   - 支持可视化 9 种 DAG 节点与 DuckDB SQL 沙箱节点（`enable_external_access=false`），支持调用 Python 函数容器 `@transform`（自动按 10k 行切换 `JSON_BATCH` / `S3_PARQUET` 预签名直传）与直连 PG/MySQL/S3/REST 外部连接器；`web/console` 已上线双页签工作台（可视化管道编排器 + Iceberg 数据集中心），Compose / Bake / Helm / Prometheus 告警（33 条）/ OpenAPI / 离线安装文档与 CI 全部接通。
 2. **本体变更流程**：先做“提交、评审、合并”，再做覆盖模型、函数、管道与视图的全局分支。分支不复制业务数据，试写沿用场景隔离。
 3. **函数托管**：每个函数包一个容器镜像，部署在客户的 Kubernetes 上；平台管理版本、灰度与回滚；TypeScript、Python、Go 走同一路径，移除 Go 进程内方式。
 4. **语义与动作**，按此顺序：动作撤销与 create-or-modify → 可保存和共享的对象集 → 多数据源对象 → 对象化关系 → 接口继承。

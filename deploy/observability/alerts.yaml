@@ -294,6 +294,16 @@ groups:
           summary: "High volume of quarantined pipeline rows"
           description: "More than 100 rows were diverted to pipeline.quarantine_row in 15 minutes."
 
+      - alert: OntologyPipelineRunnerJobFailures
+        expr: increase(ontology_pipeline_runner_jobs_total{status="FAILED"}[15m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+          domain: pipeline
+        annotations:
+          summary: "Standalone pipeline-runner DuckDB/Iceberg jobs failing"
+          description: "One or more asynchronous DuckDB/Iceberg pipeline jobs failed in pipeline-runner over the last 15 minutes."
+
   - name: ontology.agent_and_workbench
     rules:
       - alert: OntologyAgentLLMErrorRatio

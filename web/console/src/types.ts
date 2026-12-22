@@ -1858,7 +1858,7 @@ export interface PipelineNodeConfig {
   resourcePath?: string;
   datasetName?: string;
   datasetBranch?: string;
-  datasetSnapshotId?: number;
+  datasetSnapshotId?: string;
   incrementalMode?: "FULL" | "WATERMARK" | "SNAPSHOT" | string;
   field?: string;
   op?: string;
@@ -1986,7 +1986,7 @@ export interface PipelineQuarantineRow {
 export interface IcebergCommitRef {
   dataset: string;
   branch: string;
-  snapshotId: number;
+  snapshotId: string;
   rowsWritten: number;
   mode: "APPEND" | "OVERWRITE" | string;
 }
@@ -2036,7 +2036,7 @@ export interface DatasetRecord {
   defaultBranch: string;
   markings: string[];
   schemaEvolutionPolicy: "STRICT" | "ADD_COLUMNS" | string;
-  lastSnapshotId: number;
+  lastSnapshotId: string;
   lastRunId?: string;
   createdBy?: string;
   createdAt: string;
@@ -2051,8 +2051,8 @@ export interface DatasetSchemaField {
 }
 
 export interface DatasetSnapshot {
-  snapshotId: number;
-  parentSnapshotId?: number;
+  snapshotId: string;
+  parentSnapshotId?: string;
   sequenceNumber: number;
   timestampMs: number;
   operation: string;
@@ -2063,7 +2063,7 @@ export interface DatasetSnapshot {
 export interface DatasetBranch {
   name: string;
   type: "branch" | "tag" | string;
-  snapshotId: number;
+  snapshotId: string;
 }
 
 export interface DatasetDetailResponse {
@@ -2071,13 +2071,13 @@ export interface DatasetDetailResponse {
   schema?: DatasetSchemaField[];
   snapshots?: DatasetSnapshot[];
   branches?: DatasetBranch[];
-  currentSnapshotId?: number;
+  currentSnapshotId?: string;
 }
 
 export interface DatasetPreviewResult {
   dataset: string;
   branch?: string;
-  snapshotId: number;
+  snapshotId: string;
   schema: DatasetSchemaField[];
   columns: string[];
   rows: Array<Record<string, unknown>>;

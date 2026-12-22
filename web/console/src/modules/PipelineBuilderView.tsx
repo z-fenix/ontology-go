@@ -100,7 +100,7 @@ const NODE_COLORS: Record<PipelineNodeKind, { bg: string; border: string; badge:
   JOIN: { bg: "rgba(124,58,237,0.08)", border: "#7c3aed", badge: "ai", labelZh: "多源关联", labelEn: "Join" },
   UNION: { bg: "rgba(99,102,241,0.08)", border: "#4f46e5", badge: "ai", labelZh: "多源合并", labelEn: "Union" },
   DERIVE: { bg: "rgba(245,158,11,0.08)", border: "#d97706", badge: "amber", labelZh: "派生变换", labelEn: "Derive" },
-  SQL: { bg: "rgba(8,145,178,0.08)", border: "#0891b2", badge: "blue", labelZh: "DuckDB SQL", labelEn: "DuckDB SQL" },
+  SQL: { bg: "rgba(8,145,178,0.08)", border: "#0891b2", badge: "blue", labelZh: "SQL 查询", labelEn: "DuckDB SQL" },
   PYTHON: { bg: "rgba(147,51,234,0.08)", border: "#9333ea", badge: "ai", labelZh: "Python 容器", labelEn: "Python Container" },
   EXPECTATIONS: { bg: "rgba(220,38,38,0.08)", border: "#dc2626", badge: "red", labelZh: "质量门禁", labelEn: "Expectations" },
   OUTPUT: { bg: "rgba(16,185,129,0.08)", border: "#059669", badge: "green", labelZh: "目标落库", labelEn: "Output" },
@@ -128,23 +128,26 @@ function PipelineDAGNode({ data }: NodeProps<Node<DAGNodeData>>) {
   const subtitle = (() => {
     const c = spec.config;
     if (spec.kind === "SOURCE") {
-      if (c.sourceKind === "INLINE") return `INLINE (${c.inlineRows?.length ?? 0} rows)`;
-      if (c.sourceKind === "PG_TABLE") return c.tableName || "PG_TABLE";
-      if (c.sourceKind === "CONNECTOR") return `${c.connectorName || "connector"}:${c.resourcePath || "*"}`;
+      if (c.sourceKind === "INLINE") {
+        const n = c.inlineRows?.length ?? 0;
+        return isEn ? `INLINE (${n} rows)` : `内联批次（${n} 行）`;
+      }
+      if (c.sourceKind === "PG_TABLE") return c.tableName || (isEn ? "PG Table" : "数据库表");
+      if (c.sourceKind === "CONNECTOR") return `${c.connectorName || (isEn ? "connector" : "连接器")}:${c.resourcePath || "*"}`;
       if (c.sourceKind === "ICEBERG_DATASET") return `iceberg://${c.datasetName || "?"}@${c.datasetBranch || "main"}`;
-      return c.objectType || "ObjectType";
+      return c.objectType || (isEn ? "ObjectType" : "本体对象类型");
     }
     if (spec.kind === "FILTER") return `${c.field || "?"} ${c.op || "eq"} ${c.value || ""}`;
     if (spec.kind === "JOIN") return `${c.joinType || "LEFT"} ON ${c.leftKey || "?"}=${c.rightKey || "?"}`;
-    if (spec.kind === "UNION") return c.unionMode || "UNION_ALL";
-    if (spec.kind === "DERIVE") return `${c.expressions?.length ?? 0} ${isEn ? "exprs" : "派生列"}`;
+    if (spec.kind === "UNION") return c.unionMode === "UNION" ? (isEn ? "UNION (dedup)" : "合并去重") : (isEn ? "UNION ALL" : "合并全部");
+    if (spec.kind === "DERIVE") return `${c.expressions?.length ?? 0} ${isEn ? "exprs" : "个派生列"}`;
     if (spec.kind === "SQL") return (c.sql || "SELECT * FROM ...").replace(/\s+/g, " ").slice(0, 32);
     if (spec.kind === "PYTHON") return `${c.runtimeName || "python"}::${c.functionRef || "?"}`;
     if (spec.kind === "EXPECTATIONS") return `${c.rules?.length ?? 0} ${isEn ? "rules" : "条质量规则"}`;
     if (c.targetKind === "ICEBERG_DATASET" || (c.datasetName && !c.targetObjectType)) {
       return `→ iceberg://${c.datasetName || "?"}@${c.datasetBranch || "main"}`;
     }
-    return c.targetObjectType ? `→ ${c.targetObjectType}` : "Output";
+    return c.targetObjectType ? `→ ${c.targetObjectType}` : isEn ? "Output" : "目标落库";
   })();
 
   return (
@@ -158,12 +161,12 @@ function PipelineDAGNode({ data }: NodeProps<Node<DAGNodeData>>) {
     >
       {spec.kind !== "SOURCE" && <Handle type="target" position={Position.Left} style={{ background: meta.border }} />}
       <div className="flex items-center justify-between gap-1.5 mb-1">
-        <Badge tone={meta.badge} mono>
-          {spec.kind}
+        <Badge tone={meta.badge} mono={isEn}>
+          {isEn ? spec.kind : meta.labelZh}
         </Badge>
         {metric && (
-          <Badge tone={statusTone} mono>
-            {metric.outputRows}r
+          <Badge tone={statusTone} mono={isEn}>
+            {isEn ? `${metric.outputRows}r` : `${metric.outputRows} 行`}
           </Badge>
         )}
       </div>
@@ -176,7 +179,13 @@ function PipelineDAGNode({ data }: NodeProps<Node<DAGNodeData>>) {
       {metric && (metric.quarantinedRows || metric.failedRows) ? (
         <div className="mt-1 flex items-center gap-1 text-[10.5px] text-red-600 font-medium">
           <ShieldAlert size={11} />
-          {metric.failedRows ? `${metric.failedRows} FAIL` : `${metric.quarantinedRows} QUAR`}
+          {metric.failedRows
+            ? isEn
+              ? `${metric.failedRows} FAIL`
+              : `${metric.failedRows} 条阻断`
+            : isEn
+              ? `${metric.quarantinedRows} QUAR`
+              : `${metric.quarantinedRows} 条隔离`}
         </div>
       ) : null}
       {spec.kind !== "OUTPUT" && <Handle type="source" position={Position.Right} style={{ background: meta.border }} />}
@@ -375,24 +384,24 @@ function buildDirtyQuarantineDemoPipeline(ontology: CompiledOntology, isEn: bool
     id: "",
     ontology: ontology.apiName,
     apiName: `${ontology.apiName}QualityQuarantineDemo`,
-    displayName: isEn ? "Dirty-Data Quarantine & Replay Demo" : "脏数据质量拦截与 Quarantine 修复重放演练",
+    displayName: isEn ? "Dirty-Data Quarantine & Replay Demo" : "脏数据质量拦截与隔离重放演练",
     description: isEn
       ? "Stages 1 clean row and 1 out-of-range dirty row so you can verify QUARANTINE isolation and online repair replay."
-      : "内置 1 条合规数据与 1 条超范围脏数据，用于一键验证 QUARANTINE 自动隔离与在线修正重放闭环。",
+      : "内置 1 条合规数据与 1 条超范围脏数据，用于一键验证质量自动隔离与在线修正重放闭环。",
     targetObjectType: otName,
     watermarkColumn: "batchSeq",
     nodes: [
       {
         id: "src_staging",
         kind: "SOURCE",
-        label: isEn ? "Staging Batch (Inline)" : "外部暂存批次 (Inline)",
+        label: isEn ? "Staging Batch (Inline)" : "外部暂存批次",
         position: { x: 60, y: 100 },
         config: { sourceKind: "INLINE", inlineRows, watermarkColumn: "batchSeq" },
       },
       {
         id: "gate_quality",
         kind: "EXPECTATIONS",
-        label: isEn ? "Expectations Gate" : "Expectations 质量阻断门禁",
+        label: isEn ? "Expectations Gate" : "数据质量阻断门禁",
         position: { x: 360, y: 100 },
         config: { rules },
       },
@@ -413,10 +422,49 @@ function buildDirtyQuarantineDemoPipeline(ontology: CompiledOntology, isEn: bool
 }
 
 export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewProps) {
-  const { t } = useTranslation();
-  const locale = getCurrentLocale();
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language || getCurrentLocale();
   const isEn = locale === "en-US";
   const { toast } = useToast();
+
+  const fmtRunStatus = (st: string) => {
+    if (isEn) return st;
+    const map: Record<string, string> = {
+      QUEUED: "排队中",
+      RUNNING: "运行中",
+      SUCCEEDED: "成功",
+      FAILED: "失败",
+      CANCELLED: "已取消",
+      BLOCKED_BY_QUALITY: "质量阻断",
+    };
+    return map[st] ?? st;
+  };
+  const fmtQuarStatus = (st: string) => {
+    if (isEn) return st;
+    const map: Record<string, string> = {
+      QUARANTINED: "待修复",
+      REPLAYED: "已重放",
+      DISCARDED: "已丢弃",
+    };
+    return map[st] ?? st;
+  };
+  const fmtSeverity = (sv: string) => {
+    if (isEn) return sv;
+    const map: Record<string, string> = { WARN: "告警", QUARANTINE: "隔离", FAIL: "阻断" };
+    return map[sv] ?? sv;
+  };
+  const fmtRuleKind = (rk: string) => {
+    if (isEn) return rk;
+    const map: Record<string, string> = {
+      NOT_NULL: "非空校验",
+      UNIQUE: "唯一性",
+      RANGE: "数值范围",
+      REGEX: "正则匹配",
+      ENUM: "枚举值",
+      REF_INTEGRITY: "引用完整性",
+    };
+    return map[rk] ?? rk;
+  };
 
   const objectTypes = useMemo(
     () => Object.values(ontology.objectTypes ?? {}).filter((o) => !o.virtual).sort((a, b) => a.apiName.localeCompare(b.apiName)),
@@ -512,7 +560,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
           toast(
             isEn
               ? `Run ${latest.id} finished (${latest.status}): ${latest.outputRows} rows`
-              : `异步作业 ${latest.id} 已结束（${latest.status}）：产出 ${latest.outputRows} 行`,
+              : `异步作业 ${latest.id} 已结束（${fmtRunStatus(latest.status)}）：产出 ${latest.outputRows} 行`,
             { tone: latest.status === "SUCCEEDED" ? "success" : latest.status === "CANCELLED" ? "warning" : "danger" },
           );
         }
@@ -693,7 +741,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
         toast(
           isEn
             ? `Dispatched async DuckDB job ${run.id} (${run.status})`
-            : `已提交 DuckDB 独立异步作业 ${run.id}（${run.status}），正在实时轮询进度`,
+            : `已提交独立异步作业 ${run.id}（${fmtRunStatus(run.status)}），正在实时轮询进度`,
           { tone: "success" },
         );
         return;
@@ -706,7 +754,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
         run.status === "BLOCKED_BY_QUALITY"
           ? isEn
             ? `Blocked by FAIL quality rule (0 rows written)`
-            : `已触发 FAIL 质量阻断（0 行脏数据入库）`
+            : `已触发质量阻断规则（0 行脏数据入库）`
           : isEn
             ? `Run ${run.status}: +${run.insertedRows} ins, ${run.updatedRows} upd, ${run.quarantinedRows} quarantined`
             : `管道执行完成：新增 ${run.insertedRows} / 更新 ${run.updatedRows} / 隔离 ${run.quarantinedRows} 行`,
@@ -773,17 +821,17 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
           options={[
             {
               value: "builder",
-              label: isEn ? "Pipeline Builder (DuckDB)" : "可视化管道编排器 (DuckDB)",
+              label: isEn ? "Pipeline Builder" : "可视化管道编排",
             },
             {
               value: "datasets",
-              label: isEn ? `Iceberg Datasets (${datasets.length})` : `Iceberg 数据集中心 (${datasets.length})`,
+              label: isEn ? `Iceberg Datasets (${datasets.length})` : `版本化数据集中心 (${datasets.length})`,
             },
           ]}
         />
         {activeAsyncRunId && (
           <div className="flex items-center gap-2 rounded-lg border px-3 py-1.5" style={{ borderColor: "var(--accent)", background: "var(--accent-soft)" }}>
-            <Badge tone="blue" mono>RUNNING · {activeAsyncRunId}</Badge>
+            <Badge tone="blue" mono={isEn}>{isEn ? `RUNNING · ${activeAsyncRunId}` : `运行中 · ${activeAsyncRunId}`}</Badge>
             <Button size="xs" variant="danger" icon={<Square size={10} />} onClick={() => void handleCancelRun(activeAsyncRunId)}>
               {isEn ? "Cancel Run" : "取消作业"}
             </Button>
@@ -808,9 +856,9 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-[15px] font-semibold m-0" style={{ color: "var(--text-primary)" }}>
-                  {isEn ? "Pipeline Builder (DuckDB + Apache Iceberg)" : "数据管道编排中心（DuckDB + Apache Iceberg）"}
+                  {isEn ? "Pipeline Builder" : "数据管道编排中心"}
                 </h2>
-                <Badge tone="blue" mono>DuckDB + Iceberg v2</Badge>
+                <Badge tone="blue" mono>DuckDB · Iceberg v2</Badge>
                 {!quarantineForbidden && (
                   <Badge tone={openQuarantineCount > 0 ? "amber" : "green"}>
                     {isEn ? `${openQuarantineCount} Quarantined` : `${openQuarantineCount} 条待修复隔离行`}
@@ -820,7 +868,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
               <p className="text-[12px] mt-0.5 mb-0" style={{ color: "var(--text-muted)" }}>
                 {isEn
                   ? "Execute visual, read-only DuckDB SQL, and Python container nodes in an isolated runner; read connectors directly and commit versioned Apache Iceberg datasets or Ontology objects."
-                  : "在独立 pipeline-runner 进程中执行可视化算子、受沙箱保护的 DuckDB SQL 与 Python 容器节点；直读外部连接器并原子提交支持分支/回滚的 Apache Iceberg 数据集或本体对象表。"}
+                  : "在独立管道引擎中执行可视化算子、受沙箱保护的 SQL 与 Python 容器节点；直读外部连接器并原子提交支持分支与回滚的版本化数据集或本体对象表。"}
               </p>
             </div>
           </div>
@@ -887,7 +935,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
               }}
               data-testid="pipeline-load-iceberg-template-btn"
             >
-              {isEn ? "SQL → Iceberg Template" : "SQL → Iceberg 模板"}
+              {isEn ? "SQL → Iceberg Template" : "SQL 入湖模板"}
             </Button>
             <Button
               size="sm"
@@ -899,7 +947,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
               }}
               data-testid="pipeline-load-multisource-btn"
             >
-              {isEn ? "Multi-Source Join Template" : "多源 Join 模板"}
+              {isEn ? "Multi-Source Join Template" : "多源关联模板"}
             </Button>
             <Button
               size="sm"
@@ -983,7 +1031,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                     <div className="min-w-0">
                       <div className="text-[12.5px] font-semibold truncate">{d.displayName || d.apiName}</div>
                       <div className="text-[10.5px] font-mono truncate" style={{ color: "var(--text-muted)" }}>
-                        {d.nodes.length} nodes · {d.targetObjectType || "-"}
+                        {isEn ? `${d.nodes.length} nodes` : `${d.nodes.length} 个节点`} · {d.targetObjectType || "-"}
                       </div>
                     </div>
                     <Button
@@ -1009,7 +1057,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
             <CardHeader title={isEn ? "Pipeline Metadata & Add Nodes" : "管道配置与节点工具箱"} />
             <CardBody className="flex flex-col gap-2.5">
               <div>
-                <FieldLabel>{isEn ? "API Name" : "管道标识 (apiName)"}</FieldLabel>
+                <FieldLabel>{isEn ? "API Name" : "管道标识"}</FieldLabel>
                 <Input
                   className="w-full font-mono"
                   value={activeDef.apiName}
@@ -1056,7 +1104,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                 />
               </div>
               <div className="pt-1 border-t" style={{ borderColor: "var(--border-subtle)" }}>
-                <FieldLabel>{isEn ? "Append DAG Node" : "添加 DAG 算子节点"}</FieldLabel>
+                <FieldLabel>{isEn ? "Append DAG Node" : "添加算子节点"}</FieldLabel>
                 <div className="grid grid-cols-2 gap-1.5 mt-1">
                   {(["SOURCE", "FILTER", "JOIN", "UNION", "DERIVE", "SQL", "PYTHON", "EXPECTATIONS", "OUTPUT"] as PipelineNodeKind[]).map((k) => (
                     <Button key={k} size="xs" icon={<Plus size={11} />} onClick={() => addNode(k)} data-testid={`pipeline-add-node-${k.toLowerCase()}`}>
@@ -1076,7 +1124,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
               title={
                 <div className="flex items-center gap-2 text-[13px]">
                   <GitMerge size={14} style={{ color: "var(--accent)" }} />
-                  {isEn ? "Interactive DAG Canvas" : "可视化 DAG 编排画布"}
+                  {isEn ? "Interactive DAG Canvas" : "可视化编排画布"}
                   <Badge tone="neutral" mono>
                     {isEn
                       ? `${activeDef.nodes.length} nodes / ${activeDef.edges.length} edges`
@@ -1114,7 +1162,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                 <div className="flex items-center gap-2 text-[13px]">
                   <span>
                     {selectedNode
-                      ? `${selectedNode.kind}: ${selectedNode.label || selectedNode.id}`
+                      ? `${isEn ? selectedNode.kind : (NODE_COLORS[selectedNode.kind]?.labelZh ?? selectedNode.kind)}：${selectedNode.label || selectedNode.id}`
                       : isEn
                         ? "Select a DAG node"
                         : "点击画布节点配置参数"}
@@ -1163,11 +1211,11 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                           value={selectedNode.config.sourceKind || "OBJECT_TYPE"}
                           onChange={(e) => updateNodeConfig(selectedNode.id, { sourceKind: e.target.value })}
                         >
-                          <option value="OBJECT_TYPE">OBJECT_TYPE ({isEn ? "Materialized Ontology Table" : "本体物化对象表"})</option>
-                          <option value="CONNECTOR">CONNECTOR ({isEn ? "External PG / MySQL / S3 / REST" : "外部连接器（PG/MySQL/S3/REST）"})</option>
-                          <option value="ICEBERG_DATASET">ICEBERG_DATASET ({isEn ? "Managed Iceberg Dataset" : "Iceberg 版本化数据集"})</option>
-                          <option value="INLINE">INLINE ({isEn ? "Staging JSON Batch" : "在线暂存 JSON 批次"})</option>
-                          <option value="PG_TABLE">PG_TABLE ({isEn ? "PostgreSQL Table (public/staging/obj)" : "PostgreSQL 只读表"})</option>
+                          <option value="OBJECT_TYPE">{isEn ? "OBJECT_TYPE (Materialized Ontology Table)" : "本体物化对象表"}</option>
+                          <option value="CONNECTOR">{isEn ? "CONNECTOR (External PG / MySQL / S3 / REST)" : "外部连接器（PG / MySQL / S3 / REST）"}</option>
+                          <option value="ICEBERG_DATASET">{isEn ? "ICEBERG_DATASET (Managed Iceberg Dataset)" : "版本化数据集（Iceberg）"}</option>
+                          <option value="INLINE">{isEn ? "INLINE (Staging JSON Batch)" : "在线暂存批次（JSON）"}</option>
+                          <option value="PG_TABLE">{isEn ? "PG_TABLE (PostgreSQL Table)" : "PostgreSQL 只读表"}</option>
                         </Select>
                       </div>
                       {selectedNode.config.sourceKind === "CONNECTOR" && (
@@ -1215,7 +1263,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                       {selectedNode.config.sourceKind === "ICEBERG_DATASET" && (
                         <>
                           <div>
-                            <FieldLabel>{isEn ? "Iceberg Dataset" : "Apache Iceberg 数据集"}</FieldLabel>
+                            <FieldLabel>{isEn ? "Iceberg Dataset" : "版本化数据集"}</FieldLabel>
                             <Select
                               className="w-full font-mono"
                               value={selectedNode.config.datasetName || ""}
@@ -1245,21 +1293,20 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                                 value={selectedNode.config.incrementalMode || "FULL"}
                                 onChange={(e) => updateNodeConfig(selectedNode.id, { incrementalMode: e.target.value })}
                               >
-                                <option value="FULL">FULL ({isEn ? "Full snapshot" : "全量读取"})</option>
-                                <option value="SNAPSHOT">SNAPSHOT ({isEn ? "Iceberg snapshot delta" : "Iceberg 快照增量"})</option>
-                                <option value="WATERMARK">WATERMARK ({isEn ? "Watermark column" : "水位列增量"})</option>
+                                <option value="FULL">{isEn ? "FULL (Full snapshot)" : "全量读取"}</option>
+                                <option value="SNAPSHOT">{isEn ? "SNAPSHOT (Iceberg snapshot delta)" : "快照增量消费"}</option>
+                                <option value="WATERMARK">{isEn ? "WATERMARK (Watermark column)" : "水位列增量消费"}</option>
                               </Select>
                             </div>
                           </div>
                           <div>
-                            <FieldLabel>{isEn ? "Pin Snapshot ID (optional Time-Travel)" : "固定快照 ID（可选时间旅行）"}</FieldLabel>
+                            <FieldLabel>{isEn ? "Pin Snapshot ID (optional Time-Travel)" : "固定快照编号（可选历史回溯）"}</FieldLabel>
                             <Input
                               className="w-full font-mono"
-                              type="number"
                               value={selectedNode.config.datasetSnapshotId || ""}
                               onChange={(e) =>
                                 updateNodeConfig(selectedNode.id, {
-                                  datasetSnapshotId: e.target.value ? Number(e.target.value) : undefined,
+                                  datasetSnapshotId: e.target.value.trim() || undefined,
                                 })
                               }
                             />
@@ -1402,8 +1449,8 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                         value={selectedNode.config.unionMode || "UNION_ALL"}
                         onChange={(e) => updateNodeConfig(selectedNode.id, { unionMode: e.target.value })}
                       >
-                        <option value="UNION_ALL">UNION ALL ({isEn ? "Keep All" : "保留全部"})</option>
-                        <option value="UNION">UNION ({isEn ? "Deduplicate" : "自动去重"})</option>
+                        <option value="UNION_ALL">{isEn ? "UNION ALL (Keep All)" : "保留全部（不去重）"}</option>
+                        <option value="UNION">{isEn ? "UNION (Deduplicate)" : "合并去重"}</option>
                       </Select>
                     </div>
                   )}
@@ -1537,9 +1584,9 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                                 updateNodeConfig(selectedNode.id, { rules: next });
                               }}
                             >
-                              <option value="WARN">WARN</option>
-                              <option value="QUARANTINE">QUARANTINE</option>
-                              <option value="FAIL">FAIL (阻断)</option>
+                              <option value="WARN">{isEn ? "WARN" : "告警"}</option>
+                              <option value="QUARANTINE">{isEn ? "QUARANTINE" : "隔离"}</option>
+                              <option value="FAIL">{isEn ? "FAIL (Block)" : "阻断"}</option>
                             </Select>
                             <Button
                               size="xs"
@@ -1563,7 +1610,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                               }}
                             >
                               {["NOT_NULL", "UNIQUE", "RANGE", "REGEX", "ENUM", "REF_INTEGRITY"].map((rk) => (
-                                <option key={rk} value={rk}>{rk}</option>
+                                <option key={rk} value={rk}>{fmtRuleKind(rk)}</option>
                               ))}
                             </Select>
                             <Input
@@ -1655,7 +1702,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                         <div className="text-[11.5px]">
                           {isEn
                             ? "Executes read-only DuckDB SQL with enable_external_access=false. Reference upstream nodes directly as views:"
-                            : "在 enable_external_access=false 沙箱内执行只读 DuckDB SQL，可直接以表名引用上游节点："}
+                            : "在禁止外部访问的安全沙箱内执行只读 SQL，可直接以表名引用上游节点："}
                           <div className="flex flex-wrap gap-1 mt-1">
                             {upstreamForSelected.length > 0 ? (
                               upstreamForSelected.map((u) => (
@@ -1668,7 +1715,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                         </div>
                       </Callout>
                       <div>
-                        <FieldLabel>{isEn ? "DuckDB Read-Only SQL (SELECT / WITH)" : "DuckDB 只读 SQL（仅限 SELECT / WITH）"}</FieldLabel>
+                        <FieldLabel>{isEn ? "DuckDB Read-Only SQL (SELECT / WITH)" : "只读 SQL 查询（仅限 SELECT / WITH）"}</FieldLabel>
                         <Textarea
                           rows={8}
                           className="w-full font-mono text-[11.5px]"
@@ -1704,7 +1751,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                         </Select>
                       </div>
                       <div>
-                        <FieldLabel>{isEn ? "@transform Function Ref" : "@transform 函数标识 (functionRef)"}</FieldLabel>
+                        <FieldLabel>{isEn ? "@transform Function Ref" : "转换函数标识"}</FieldLabel>
                         <Input
                           className="w-full font-mono"
                           value={selectedNode.config.functionRef || ""}
@@ -1720,9 +1767,9 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                             value={selectedNode.config.transferMode || "AUTO"}
                             onChange={(e) => updateNodeConfig(selectedNode.id, { transferMode: e.target.value })}
                           >
-                            <option value="AUTO">AUTO ({isEn ? "JSON <10k / Parquet ≥10k" : "自动切换"})</option>
-                            <option value="JSON_BATCH">JSON_BATCH ({isEn ? "Chunked HTTP JSON" : "分块 JSON"})</option>
-                            <option value="S3_PARQUET">S3_PARQUET ({isEn ? "Presigned S3 Parquet" : "S3 预签名 Parquet"})</option>
+                            <option value="AUTO">{isEn ? "AUTO (JSON <10k / Parquet ≥10k)" : "自动切换（<1万行 JSON / ≥1万行 Parquet）"}</option>
+                            <option value="JSON_BATCH">{isEn ? "JSON_BATCH (Chunked HTTP JSON)" : "分块 JSON 传输"}</option>
+                            <option value="S3_PARQUET">{isEn ? "S3_PARQUET (Presigned S3 Parquet)" : "对象存储 Parquet 预签名直传"}</option>
                           </Select>
                         </div>
                         <div>
@@ -1771,8 +1818,8 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                           }
                           onChange={(e) => updateNodeConfig(selectedNode.id, { targetKind: e.target.value })}
                         >
-                          <option value="OBJECT_TYPE">OBJECT_TYPE ({isEn ? "Materialize to Ontology Objects" : "物化到本体对象表"})</option>
-                          <option value="ICEBERG_DATASET">ICEBERG_DATASET ({isEn ? "Commit to Apache Iceberg Dataset" : "提交至 Apache Iceberg 数据集"})</option>
+                          <option value="OBJECT_TYPE">{isEn ? "OBJECT_TYPE (Materialize to Ontology Objects)" : "物化到本体对象表"}</option>
+                          <option value="ICEBERG_DATASET">{isEn ? "ICEBERG_DATASET (Commit to Apache Iceberg Dataset)" : "提交至版本化数据集（Iceberg）"}</option>
                         </Select>
                       </div>
                       {(selectedNode.config.targetKind ||
@@ -1805,24 +1852,24 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                                 value={selectedNode.config.datasetWriteMode || "APPEND"}
                                 onChange={(e) => updateNodeConfig(selectedNode.id, { datasetWriteMode: e.target.value })}
                               >
-                                <option value="APPEND">APPEND ({isEn ? "Append snapshot" : "追加快照"})</option>
-                                <option value="OVERWRITE">OVERWRITE ({isEn ? "Atomic overwrite" : "原子覆写"})</option>
+                                <option value="APPEND">{isEn ? "APPEND (Append snapshot)" : "追加快照"}</option>
+                                <option value="OVERWRITE">{isEn ? "OVERWRITE (Atomic overwrite)" : "原子覆写"}</option>
                               </Select>
                             </div>
                           </div>
                           <div>
-                            <FieldLabel>{isEn ? "Schema Evolution Policy" : "Schema 演化策略"}</FieldLabel>
+                            <FieldLabel>{isEn ? "Schema Evolution Policy" : "表结构演化策略"}</FieldLabel>
                             <Select
                               className="w-full"
                               value={selectedNode.config.schemaEvolution || "STRICT"}
                               onChange={(e) => updateNodeConfig(selectedNode.id, { schemaEvolution: e.target.value })}
                             >
-                              <option value="STRICT">STRICT ({isEn ? "Reject drift" : "严格校验"})</option>
-                              <option value="ADD_COLUMNS">ADD_COLUMNS ({isEn ? "Auto-add nullable columns" : "允许新增可空列"})</option>
+                              <option value="STRICT">{isEn ? "STRICT (Reject drift)" : "严格校验"}</option>
+                              <option value="ADD_COLUMNS">{isEn ? "ADD_COLUMNS (Auto-add nullable columns)" : "自动加列（允许新增可空列）"}</option>
                             </Select>
                           </div>
                           <div>
-                            <FieldLabel>{isEn ? "Dataset Markings (comma-separated)" : "数据集密级标记 Markings"}</FieldLabel>
+                            <FieldLabel>{isEn ? "Dataset Markings (comma-separated)" : "数据集密级标记"}</FieldLabel>
                             <Input
                               className="w-full font-mono"
                               value={(selectedNode.config.datasetMarkings ?? []).join(", ")}
@@ -1856,7 +1903,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                             </Select>
                           </div>
                           <div>
-                            <FieldLabel>{isEn ? "Primary Key Field" : "主键字段 (pkField)"}</FieldLabel>
+                            <FieldLabel>{isEn ? "Primary Key Field" : "主键字段"}</FieldLabel>
                             <Input
                               className="w-full font-mono"
                               value={selectedNode.config.pkField || ""}
@@ -1892,7 +1939,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
           />
           {preview?.compiledSql && (
             <Button size="xs" icon={<Code2 size={12} />} onClick={() => setShowSQL((v) => !v)}>
-              {showSQL ? (isEn ? "Hide CTE SQL" : "收起 CTE SQL") : (isEn ? "Inspect CTE SQL" : "查看编译 CTE SQL")}
+              {showSQL ? (isEn ? "Hide SQL" : "收起编译 SQL") : (isEn ? "Inspect SQL" : "查看编译 SQL")}
             </Button>
           )}
         </div>
@@ -1913,7 +1960,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                 <EmptyState
                   icon={<Eye size={24} />}
                   title={isEn ? "Run a Read-Only Preview to inspect output rows" : "点击「只读试运行预览」实时查看管道输出与编译 SQL"}
-                  description={isEn ? "Executes inside a PostgreSQL READ ONLY transaction under strict tenant RLS without modifying target objects." : "在严格租户 RLS 与只读事务中执行编译后的 PostgreSQL CTE SQL，不会修改目标业务表。"}
+                  description={isEn ? "Executes inside an isolated read-only sandbox without modifying target datasets or ontology objects." : "在独立沙箱中只读执行管道逻辑，不会修改目标数据集或业务对象表。"}
                 />
               ) : (
                 <div className="overflow-x-auto border rounded-lg" style={{ borderColor: "var(--border-subtle)" }}>
@@ -1955,7 +2002,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                 <EmptyState
                   icon={<ShieldCheck size={24} />}
                   title={isEn ? "No quality evaluation yet" : "暂无质量门禁评估结果"}
-                  description={isEn ? "Click Preview or Run & Materialize to evaluate Expectations rules." : "点击「只读试运行预览」或「执行并物化入库」即可生成 Expectations 质量报告。"}
+                  description={isEn ? "Click Preview or Run & Materialize to evaluate Expectations rules." : "点击「只读试运行预览」或「执行并物化入库」即可生成质量门禁评估报告。"}
                 />
               ) : (
                 <div className="flex flex-col gap-3" data-testid="pipeline-quality-report">
@@ -1969,15 +2016,15 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                       <div className="text-[18px] font-bold font-mono text-emerald-600">{activeQualityReport.validRows}</div>
                     </div>
                     <div className="rounded-lg border p-2.5" style={{ borderColor: "var(--border-subtle)" }}>
-                      <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>{isEn ? "Warnings" : "WARN 告警"}</div>
+                      <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>{isEn ? "Warnings" : "告警行数"}</div>
                       <div className="text-[18px] font-bold font-mono text-amber-600">{activeQualityReport.warningRows}</div>
                     </div>
                     <div className="rounded-lg border p-2.5" style={{ borderColor: "var(--border-subtle)" }}>
-                      <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>{isEn ? "Quarantined" : "QUARANTINE 隔离"}</div>
+                      <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>{isEn ? "Quarantined" : "隔离行数"}</div>
                       <div className="text-[18px] font-bold font-mono text-orange-600">{activeQualityReport.quarantinedRows}</div>
                     </div>
                     <div className="rounded-lg border p-2.5" style={{ borderColor: "var(--border-subtle)" }}>
-                      <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>{isEn ? "Blocking FAIL" : "FAIL 阻断"}</div>
+                      <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>{isEn ? "Blocking Errors" : "阻断错误"}</div>
                       <div className="text-[18px] font-bold font-mono text-red-600">{activeQualityReport.blockingErrors}</div>
                     </div>
                   </div>
@@ -1996,10 +2043,10 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                         {(activeQualityReport.rules ?? []).map((r, i) => (
                           <tr key={`${r.ruleName}-${i}`} className="border-t" style={{ borderColor: "var(--border-subtle)" }}>
                             <td className="px-3 py-2 font-mono font-medium">{r.ruleName}</td>
-                            <td className="px-3 py-2 font-mono">{r.kind} · {r.field}</td>
+                            <td className="px-3 py-2 font-mono">{fmtRuleKind(r.kind)} · {r.field}</td>
                             <td className="px-3 py-2">
                               <Badge tone={r.severity === "FAIL" ? "red" : r.severity === "QUARANTINE" ? "amber" : "blue"}>
-                                {r.severity}
+                                {fmtSeverity(r.severity)}
                               </Badge>
                             </td>
                             <td className="px-3 py-2 font-mono">
@@ -2027,7 +2074,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                 <EmptyState
                   icon={<CheckCircle2 size={24} />}
                   title={isEn ? "Quarantine queue is clean" : "脏数据隔离队列为空"}
-                  description={isEn ? "Any row violating a QUARANTINE or FAIL expectation will appear here for online repair and replay." : "当管道运行命中 QUARANTINE 或 FAIL 质量门禁时，脏数据将自动隔离在此支持在线修复与重放。"}
+                  description={isEn ? "Any row violating a QUARANTINE or FAIL expectation will appear here for online repair and replay." : "当管道运行命中隔离或阻断质量门禁时，脏数据将自动隔离在此支持在线修复与重放。"}
                 />
               ) : (
                 <div className="overflow-x-auto border rounded-lg" style={{ borderColor: "var(--border-subtle)" }}>
@@ -2050,12 +2097,12 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                           </td>
                           <td className="px-3 py-2">
                             <div className="font-mono">{q.ruleName}</div>
-                            <Badge tone={q.severity === "FAIL" ? "red" : "amber"}>{q.severity}</Badge>
+                            <Badge tone={q.severity === "FAIL" ? "red" : "amber"}>{fmtSeverity(q.severity)}</Badge>
                           </td>
                           <td className="px-3 py-2 max-w-[300px] text-[11.5px] text-red-600">{q.failureReason}</td>
                           <td className="px-3 py-2">
                             <Badge tone={q.status === "REPLAYED" ? "green" : q.status === "DISCARDED" ? "neutral" : "amber"}>
-                              {q.status}
+                              {fmtQuarStatus(q.status)}
                             </Badge>
                           </td>
                           <td className="px-3 py-2 text-right">
@@ -2125,7 +2172,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                       <td className="px-3 py-2">
                         <div className="flex items-center gap-1.5">
                           <Badge tone={r.status === "SUCCEEDED" ? "green" : r.status === "BLOCKED_BY_QUALITY" || r.status === "FAILED" ? "red" : r.status === "RUNNING" || r.status === "QUEUED" ? "blue" : "amber"}>
-                            {r.status}
+                            {fmtRunStatus(r.status)}
                           </Badge>
                           {(r.status === "QUEUED" || r.status === "RUNNING") && (
                             <Button size="xs" variant="danger" icon={<Square size={9} />} onClick={() => void handleCancelRun(r.id)}>
@@ -2141,7 +2188,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                         {r.watermarkBefore || "—"} → {r.watermarkAfter || "—"}
                       </td>
                       <td className="px-3 py-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                        {r.durationMs} ms · {r.startedAt?.slice(0, 19).replace("T", " ")}
+                        {isEn ? `${r.durationMs} ms` : `${r.durationMs} 毫秒`} · {r.startedAt?.slice(0, 19).replace("T", " ")}
                       </td>
                     </tr>
                   ))}

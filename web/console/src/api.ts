@@ -2187,23 +2187,23 @@ export function deleteDataset(cfg: SessionConfig, name: string): Promise<{ delet
 export async function listDatasetSnapshots(
   cfg: SessionConfig,
   name: string,
-): Promise<{ currentSnapshotId: number; snapshots: DatasetSnapshot[] }> {
-  const res = await requestJson<{ currentSnapshotId?: number; snapshots?: DatasetSnapshot[] }>(
+): Promise<{ currentSnapshotId: string; snapshots: DatasetSnapshot[] }> {
+  const res = await requestJson<{ currentSnapshotId?: string; snapshots?: DatasetSnapshot[] }>(
     OMS_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/datasets/${enc(name)}/snapshots`,
     cfg,
   );
-  return { currentSnapshotId: res.currentSnapshotId ?? 0, snapshots: res.snapshots ?? [] };
+  return { currentSnapshotId: res.currentSnapshotId ?? "0", snapshots: res.snapshots ?? [] };
 }
 
 export function previewDataset(
   cfg: SessionConfig,
   name: string,
-  opts: { branch?: string; snapshotId?: number; limit?: number } = {},
+  opts: { branch?: string; snapshotId?: string; limit?: number } = {},
 ): Promise<DatasetPreviewResult> {
   const qs = new URLSearchParams();
   if (opts.branch) qs.set("branch", opts.branch);
-  if (opts.snapshotId) qs.set("snapshotId", String(opts.snapshotId));
+  if (opts.snapshotId) qs.set("snapshotId", opts.snapshotId);
   if (opts.limit) qs.set("limit", String(opts.limit));
   const q = qs.toString() ? `?${qs.toString()}` : "";
   return requestJson<DatasetPreviewResult>(
@@ -2216,7 +2216,7 @@ export function previewDataset(
 export function createDatasetBranch(
   cfg: SessionConfig,
   name: string,
-  body: { branch: string; snapshotId?: number },
+  body: { branch: string; snapshotId?: string },
 ): Promise<DatasetBranch> {
   return requestJson<DatasetBranch>(
     OMS_URL,
@@ -2231,7 +2231,7 @@ export function mergeDatasetBranch(
   name: string,
   fromBranch: string,
   targetBranch = "main",
-): Promise<{ dataset: string; fromBranch: string; targetBranch: string; snapshotId: number; strategy: string }> {
+): Promise<{ dataset: string; fromBranch: string; targetBranch: string; snapshotId: string; strategy: string }> {
   return requestJson(
     OMS_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/datasets/${enc(name)}/branches/${enc(fromBranch)}/merge`,
@@ -2243,8 +2243,8 @@ export function mergeDatasetBranch(
 export function rollbackDataset(
   cfg: SessionConfig,
   name: string,
-  body: { snapshotId: number; targetBranch?: string },
-): Promise<{ dataset: string; targetBranch: string; snapshotId: number }> {
+  body: { snapshotId: string; targetBranch?: string },
+): Promise<{ dataset: string; targetBranch: string; snapshotId: string }> {
   return requestJson(
     OMS_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/datasets/${enc(name)}/rollback`,

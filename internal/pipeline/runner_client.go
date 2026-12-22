@@ -122,7 +122,7 @@ type RunnerDatasetRequest struct {
 	Branch          string               `json:"branch,omitempty"`
 	TargetBranch    string               `json:"targetBranch,omitempty"`
 	FromBranch      string               `json:"fromBranch,omitempty"`
-	SnapshotID      int64                `json:"snapshotId,omitempty"`
+	SnapshotID      SnapshotID           `json:"snapshotId,omitempty"`
 	Limit           int                  `json:"limit,omitempty"`
 	Schema          []DatasetSchemaField `json:"schema,omitempty"`
 	SchemaEvolution string               `json:"schemaEvolution,omitempty"`
@@ -252,13 +252,29 @@ func (c *RunnerClient) DeleteDataset(ctx context.Context, req RunnerDatasetReque
 	return c.doJSON(ctx, http.MethodPost, "/v1/datasets/drop", req, nil)
 }
 
-// InspectDataset returns schema, snapshots, and branch/tag refs for an Iceberg table.
+// DatasetInspectResult holds schema, snapshots, and branches for an Iceberg table.
 type DatasetInspectResult struct {
 	Schema            []DatasetSchemaField `json:"schema"`
 	Snapshots         []DatasetSnapshot    `json:"snapshots"`
 	Branches          []DatasetBranch      `json:"branches"`
-	CurrentSnapshotID int64                `json:"currentSnapshotId"`
+	CurrentSnapshotID SnapshotID           `json:"currentSnapshotId"`
 	WarehouseLocation string               `json:"warehouseLocation,omitempty"`
+}
+
+// DatasetMergeResult is the lossless typed result of an Iceberg Fast-Forward branch merge.
+type DatasetMergeResult struct {
+	Dataset      string     `json:"dataset"`
+	FromBranch   string     `json:"fromBranch"`
+	TargetBranch string     `json:"targetBranch"`
+	SnapshotID   SnapshotID `json:"snapshotId"`
+	Strategy     string     `json:"strategy"`
+}
+
+// DatasetRollbackResult is the lossless typed result of an Iceberg snapshot rollback.
+type DatasetRollbackResult struct {
+	Dataset      string     `json:"dataset"`
+	TargetBranch string     `json:"targetBranch"`
+	SnapshotID   SnapshotID `json:"snapshotId"`
 }
 
 func (c *RunnerClient) InspectDataset(ctx context.Context, req RunnerDatasetRequest) (*DatasetInspectResult, error) {
@@ -279,21 +295,21 @@ func (c *RunnerClient) CreateBranch(ctx context.Context, req RunnerDatasetReques
 }
 
 // MergeBranch performs an atomic Fast-Forward merge of FromBranch into TargetBranch (409 BRANCH_DIVERGED if diverged).
-func (c *RunnerClient) MergeBranch(ctx context.Context, req RunnerDatasetRequest) (map[string]any, error) {
-	var out map[string]any
+func (c *RunnerClient) MergeBranch(ctx context.Context, req RunnerDatasetRequest) (*DatasetMergeResult, error) {
+	var out DatasetMergeResult
 	if err := c.doJSON(ctx, http.MethodPost, "/v1/datasets/branches/merge", req, &out); err != nil {
 		return nil, err
 	}
-	return out, nil
+	return &out, nil
 }
 
 // RollbackDataset rolls the dataset's target branch back to snapshotId while preserving snapshot history.
-func (c *RunnerClient) RollbackDataset(ctx context.Context, req RunnerDatasetRequest) (map[string]any, error) {
-	var out map[string]any
+func (c *RunnerClient) RollbackDataset(ctx context.Context, req RunnerDatasetRequest) (*DatasetRollbackResult, error) {
+	var out DatasetRollbackResult
 	if err := c.doJSON(ctx, http.MethodPost, "/v1/datasets/rollback", req, &out); err != nil {
 		return nil, err
 	}
-	return out, nil
+	return &out, nil
 }
 
 // PreviewDataset scans a sample of rows at the given branch or historical snapshotId (Time-Travel).

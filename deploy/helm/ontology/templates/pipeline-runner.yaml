@@ -1,0 +1,155 @@
+{{- if .Values.pipelineRunner.enabled }}
+{{- $fullname := include "ontology.fullname" . -}}
+{{- $pr := .Values.pipelineRunner -}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-pipeline-runner
+  labels:
+    {{- include "ontology.labels" . | nindent 4 }}
+    app.kubernetes.io/component: pipeline-runner
+spec:
+  replicas: {{ $pr.replicas | default 1 }}
+  selector:
+    matchLabels:
+      {{- include "ontology.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: pipeline-runner
+  template:
+    metadata:
+      labels:
+        {{- include "ontology.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: pipeline-runner
+    spec:
+      serviceAccountName: {{ include "ontology.serviceAccountName" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: pipeline-runner
+          image: {{ include "ontology.imageOf" (list . $pr.image) | quote }}
+          imagePullPolicy: {{ $pr.image.pullPolicy | default .Values.image.pullPolicy }}
+          env:
+            {{- with .Values.secrets.existingSecret }}
+            {{- $secret := . }}
+            {{- range concat (default (list) $pr.secretKeys) (default (list) $pr.extraSecretKeys) | uniq }}
+            - name: {{ . }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: {{ . }}
+                  optional: true
+            {{- end }}
+            {{- end }}
+            - name: ONTO_PIPELINE_RUNNER_ADDR
+              value: {{ printf ":%v" ($pr.port | default 8092) | quote }}
+            - name: ONTO_ICEBERG_PG_SCHEMA
+              value: {{ $pr.iceberg.pgSchema | default "iceberg_catalog" | quote }}
+            - name: ONTO_ICEBERG_PREFIX
+              value: {{ $pr.iceberg.prefix | default "iceberg" | quote }}
+            {{- if $pr.iceberg.bucket }}
+            - name: ONTO_ICEBERG_BUCKET
+              value: {{ $pr.iceberg.bucket | quote }}
+            {{- end }}
+            - name: ONTO_DUCKDB_MEMORY_LIMIT
+              value: {{ $pr.duckdb.memoryLimit | default "1536MB" | quote }}
+            - name: ONTO_DUCKDB_MAX_TEMP_SIZE
+              value: {{ $pr.duckdb.maxTempSize | default "20GB" | quote }}
+            - name: ONTO_DUCKDB_THREADS
+              value: {{ $pr.duckdb.threads | default 4 | quote }}
+            - name: ONTO_RUNNER_MAX_CONCURRENCY
+              value: {{ $pr.duckdb.maxConcurrency | default 4 | quote }}
+            - name: ONTO_DUCKDB_TEMP_DIR
+              value: /var/lib/pipeline-runner/tmp
+            - name: ONTO_DUCKDB_EXTENSION_DIR
+              value: /opt/duckdb-extensions
+            {{- if .Values.storage.s3.endpoint }}
+            - name: ONTO_S3_ENDPOINT
+              value: {{ .Values.storage.s3.endpoint | quote }}
+            - name: ONTO_S3_BUCKET
+              value: {{ .Values.storage.s3.bucket | quote }}
+            - name: ONTO_S3_REGION
+              value: {{ .Values.storage.s3.region | quote }}
+            - name: ONTO_S3_PATH_STYLE
+              value: {{ .Values.storage.s3.pathStyle | quote }}
+            {{- end }}
+            {{- with $pr.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ $pr.port | default 8092 }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          {{- with $pr.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: scratch
+              mountPath: /var/lib/pipeline-runner/tmp
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: scratch
+          emptyDir:
+            {{- if and $pr.scratchVolume $pr.scratchVolume.sizeLimit }}
+            sizeLimit: {{ $pr.scratchVolume.sizeLimit | quote }}
+            {{- end }}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-pipeline-runner
+  labels:
+    {{- include "ontology.labels" . | nindent 4 }}
+    app.kubernetes.io/component: pipeline-runner
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "ontology.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: pipeline-runner
+  ports:
+    - name: http
+      port: {{ $pr.port | default 8092 }}
+      targetPort: http
+{{- if .Values.metrics.serviceMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $fullname }}-pipeline-runner
+  labels:
+    {{- include "ontology.labels" . | nindent 4 }}
+    app.kubernetes.io/component: pipeline-runner
+    {{- with .Values.metrics.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "ontology.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: pipeline-runner
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.metrics.serviceMonitor.interval | default "30s" }}
+{{- end }}
+{{- end }}

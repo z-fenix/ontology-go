@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
+	"math/big"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/duckdb/duckdb-go/v2"
+	duckdb "github.com/duckdb/duckdb-go/v2"
 )
 
 // IcebergBackend abstracts catalog.Manager so engine has no circular dependency on catalog.
@@ -481,7 +483,7 @@ func (e *Engine) Execute(ctx context.Context, req JobRequest) (*RunResult, error
 			run.IcebergCommits = append(run.IcebergCommits, IcebergCommitRef{
 				Dataset:     outNode.Config.DatasetName,
 				Branch:      branch,
-				SnapshotID:  snapID,
+				SnapshotID:  SnapshotID(snapID),
 				RowsWritten: written,
 				Mode:        mode,
 			})
@@ -693,11 +695,11 @@ func (e *Engine) loadSourceNode(
 				descExtra = " (incremental fallback->full)"
 			}
 		} else {
-			prev, serr := e.Iceberg.ScanDataset(ctx, req.CatalogNamespace, n.Config.DatasetName, branch, n.Config.DatasetSnapshotID, 0)
+			prev, serr := e.Iceberg.ScanDataset(ctx, req.CatalogNamespace, n.Config.DatasetName, branch, int64(n.Config.DatasetSnapshotID), 0)
 			if serr != nil {
 				scanErr = serr
 			} else {
-				rows, cols, snapID = prev.Rows, prev.Columns, prev.SnapshotID
+				rows, cols, snapID = prev.Rows, prev.Columns, int64(prev.SnapshotID)
 			}
 		}
 		if scanErr != nil {
@@ -1447,6 +1449,33 @@ func normalizeScanValue(v any) any {
 		return string(x)
 	case time.Time:
 		return x.UTC().Format(time.RFC3339Nano)
+	case duckdb.Decimal:
+		return x.Float64()
+	case *duckdb.Decimal:
+		if x == nil {
+			return nil
+		}
+		return x.Float64()
+	case *big.Int:
+		if x == nil {
+			return nil
+		}
+		if x.IsInt64() {
+			return x.Int64()
+		}
+		f, _ := new(big.Float).SetInt(x).Float64()
+		return f
+	case big.Int:
+		if x.IsInt64() {
+			return x.Int64()
+		}
+		f, _ := new(big.Float).SetInt(&x).Float64()
+		return f
+	case uint64:
+		if x <= math.MaxInt64 {
+			return int64(x)
+		}
+		return float64(x)
 	default:
 		return x
 	}

@@ -3,7 +3,60 @@
 // and quarantine row repair & replay.
 package pipeline
 
-import "time"
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// SnapshotID is a 64-bit Apache Iceberg snapshot identifier serialized as a JSON string
+// to prevent IEEE-754 float64 precision loss in JavaScript/browser clients, while accepting
+// both JSON string and integer inputs when unmarshaling.
+type SnapshotID int64
+
+func (s SnapshotID) MarshalJSON() ([]byte, error) {
+	return []byte(`"` + strconv.FormatInt(int64(s), 10) + `"`), nil
+}
+
+func (s *SnapshotID) UnmarshalJSON(b []byte) error {
+	trimmed := strings.TrimSpace(string(b))
+	if trimmed == "" || trimmed == "null" {
+		*s = 0
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var str string
+		if err := json.Unmarshal(b, &str); err != nil {
+			return err
+		}
+		str = strings.TrimSpace(str)
+		if str == "" {
+			*s = 0
+			return nil
+		}
+		v, err := strconv.ParseInt(str, 10, 64)
+		if err != nil {
+			return fmt.Errorf("invalid snapshotId %q: %w", str, err)
+		}
+		*s = SnapshotID(v)
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var num json.Number
+	if err := dec.Decode(&num); err != nil {
+		return err
+	}
+	v, err := num.Int64()
+	if err != nil {
+		return fmt.Errorf("invalid numeric snapshotId %q: %w", num.String(), err)
+	}
+	*s = SnapshotID(v)
+	return nil
+}
 
 // NodeKind enumerates supported Pipeline Builder DAG node types.
 type NodeKind string
@@ -107,7 +160,7 @@ type NodeConfig struct {
 	ResourcePath      string           `json:"resourcePath,omitempty"`    // table name, S3 prefix/glob, or REST endpoint path
 	DatasetName       string           `json:"datasetName,omitempty"`     // for SOURCE(ICEBERG_DATASET) or OUTPUT(ICEBERG_DATASET)
 	DatasetBranch     string           `json:"datasetBranch,omitempty"`   // branch or tag ref (default "main")
-	DatasetSnapshotID int64            `json:"datasetSnapshotId,omitempty"`
+	DatasetSnapshotID SnapshotID       `json:"datasetSnapshotId,omitempty"`
 	IncrementalMode   string           `json:"incrementalMode,omitempty"` // FULL | WATERMARK | SNAPSHOT
 
 	// FILTER
@@ -258,11 +311,11 @@ type QuarantineRow struct {
 
 // IcebergCommitRef records one atomic Apache Iceberg snapshot commit produced during a pipeline run.
 type IcebergCommitRef struct {
-	Dataset     string `json:"dataset"`
-	Branch      string `json:"branch"`
-	SnapshotID  int64  `json:"snapshotId"`
-	RowsWritten int64  `json:"rowsWritten"`
-	Mode        string `json:"mode"` // APPEND | OVERWRITE
+	Dataset     string     `json:"dataset"`
+	Branch      string     `json:"branch"`
+	SnapshotID  SnapshotID `json:"snapshotId"`
+	RowsWritten int64      `json:"rowsWritten"`
+	Mode        string     `json:"mode"` // APPEND | OVERWRITE
 }
 
 // PipelineRun records one persisted preview/materialization/replay execution in pipeline.run.

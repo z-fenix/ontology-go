@@ -31,3 +31,5 @@ scrape_configs:
     static_configs: [{ targets: ["host.docker.internal:9465"] }]
   - job_name: automate-service
     static_configs: [{ targets: ["host.docker.internal:9466"] }]
+  - job_name: pipeline-runner
+    static_configs: [{ targets: ["host.docker.internal:8092"] }]

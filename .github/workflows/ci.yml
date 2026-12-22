@@ -50,8 +50,8 @@ jobs:
             exit 1
           fi
 
-      - name: Build
-        run: go build ./...
+      - name: Build (strict pure Go CGO_ENABLED=0)
+        run: CGO_ENABLED=0 go build ./...
 
       - name: Vet
         run: |
@@ -169,6 +169,66 @@ jobs:
           name: coverage
           path: coverage.out
           if-no-files-found: ignore
+
+  pipeline-runner:
+    name: pipeline-runner (DuckDB air-gapped + Iceberg PG/S3 integration)
+    runs-on: ubuntu-latest
+    needs: unit
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: pipeline-runner/go.mod
+
+      - name: Build, vet, and unit tests (including DuckDB SQL sandbox)
+        working-directory: pipeline-runner
+        run: |
+          go build ./...
+          go vet ./...
+          go test -v -count=1 ./...
+
+      - name: Air-gapped (--network=none) pre-bundled DuckDB extensions check
+        working-directory: pipeline-runner
+        run: |
+          docker build -t ontology-pipeline-runner:ci .
+          docker run --rm --network=none --entrypoint /usr/local/bin/pipeline-verify ontology-pipeline-runner:ci \
+            duckdb-offline --ext-dir /opt/duckdb-extensions --extensions parquet,json,httpfs,postgres,mysql,iceberg
+
+      - name: Live PostgreSQL 19 + RustFS S3 Iceberg catalog integration tests
+        run: |
+          docker build -f deploy/dev/postgres.Dockerfile -t ontology-postgres:ci .
+          docker run -d --name ci-iceberg-pg \
+            -e POSTGRES_USER=onto -e POSTGRES_PASSWORD=onto -e POSTGRES_DB=ontology \
+            -p 15432:5432 ontology-postgres:ci
+          docker run -d --name ci-iceberg-rustfs \
+            -e RUSTFS_VOLUMES=/data/rustfs -e RUSTFS_ADDRESS=0.0.0.0:9000 \
+            -e RUSTFS_ACCESS_KEY=onto -e RUSTFS_SECRET_KEY=ontorustfssecret \
+            -p 9000:9000 rustfs/rustfs:1.0.7
+          for i in $(seq 1 30); do
+            if docker exec ci-iceberg-pg pg_isready -U onto -d ontology >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          python3 -c "import urllib.request, time
+          for _ in range(30):
+            try:
+              urllib.request.urlopen('http://127.0.0.1:9000', timeout=1)
+              break
+            except Exception as e:
+              if hasattr(e, 'code'): break
+              time.sleep(1)"
+          # Create bucket via AWS SigV4 using pipeline-runner's own S3 client or curl/mc
+          docker run --rm --network=host --entrypoint /bin/sh minio/mc:latest -c \
+            "mc alias set local http://127.0.0.1:9000 onto ontorustfssecret && mc mb --ignore-existing local/ontology-attachments"
+          cd pipeline-runner
+          ONTO_LIVE_ICEBERG_TEST=1 \
+          ONTO_DB_DSN="postgres://onto:onto@127.0.0.1:15432/ontology?sslmode=disable" \
+          ONTO_S3_ENDPOINT="http://127.0.0.1:9000" \
+          ONTO_S3_BUCKET="ontology-attachments" \
+          ONTO_S3_ACCESS_KEY="onto" \
+          ONTO_S3_SECRET_KEY="ontorustfssecret" \
+          go test -v -count=1 ./engine/...
 
   # Builds the images of a release without publishing them, and installs them in a cluster without internet.
   deploy:

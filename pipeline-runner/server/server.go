@@ -399,7 +399,7 @@ WHERE id = $1`,
 			_, _ = tx.ExecContext(ctx, `
 UPDATE pipeline.dataset
 SET last_snapshot_id = $3, last_run_id = $4, updated_at = now()
-WHERE ontology = $1 AND name = $2`, req.Ontology, c.Dataset, c.SnapshotID, run.ID)
+WHERE ontology = $1 AND name = $2`, req.Ontology, c.Dataset, int64(c.SnapshotID), run.ID)
 		}
 		if run.WatermarkAfter != "" || len(run.SourceCursors) > 0 {
 			var scParam any
@@ -489,7 +489,7 @@ func (s *Server) handleDatasetPreview(w http.ResponseWriter, r *http.Request) {
 	if req.Limit <= 0 || req.Limit > 500 {
 		req.Limit = 50
 	}
-	res, err := s.Catalog.ScanDataset(r.Context(), req.Namespace, req.Dataset, req.Branch, req.SnapshotID, req.Limit)
+	res, err := s.Catalog.ScanDataset(r.Context(), req.Namespace, req.Dataset, req.Branch, int64(req.SnapshotID), req.Limit)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -506,7 +506,7 @@ func (s *Server) handleBranchCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, engine.NewAPIError(http.StatusBadRequest, "INVALID_JSON", "%v", err))
 		return
 	}
-	br, err := s.Catalog.CreateBranch(r.Context(), req.Namespace, req.Dataset, req.Branch, req.SnapshotID)
+	br, err := s.Catalog.CreateBranch(r.Context(), req.Namespace, req.Dataset, req.Branch, int64(req.SnapshotID))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -532,7 +532,7 @@ func (s *Server) handleBranchMerge(w http.ResponseWriter, r *http.Request) {
 		"dataset":      req.Dataset,
 		"fromBranch":   req.FromBranch,
 		"targetBranch": req.TargetBranch,
-		"snapshotId":   snapID,
+		"snapshotId":   engine.SnapshotID(snapID),
 		"strategy":     "FAST_FORWARD",
 	})
 }
@@ -546,7 +546,7 @@ func (s *Server) handleDatasetRollback(w http.ResponseWriter, r *http.Request) {
 		writeError(w, engine.NewAPIError(http.StatusBadRequest, "INVALID_JSON", "%v", err))
 		return
 	}
-	snapID, err := s.Catalog.RollbackDataset(r.Context(), req.Namespace, req.Dataset, req.TargetBranch, req.SnapshotID)
+	snapID, err := s.Catalog.RollbackDataset(r.Context(), req.Namespace, req.Dataset, req.TargetBranch, int64(req.SnapshotID))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -554,7 +554,7 @@ func (s *Server) handleDatasetRollback(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"dataset":      req.Dataset,
 		"targetBranch": req.TargetBranch,
-		"snapshotId":   snapID,
+		"snapshotId":   engine.SnapshotID(snapID),
 	})
 }
 

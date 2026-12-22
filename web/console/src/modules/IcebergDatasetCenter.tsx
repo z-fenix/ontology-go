@@ -55,9 +55,26 @@ interface IcebergDatasetCenterProps {
 }
 
 export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergDatasetCenterProps) {
-  const { t } = useTranslation();
-  const isEn = getCurrentLocale() === "en-US";
+  const { t, i18n } = useTranslation();
+  const isEn = (i18n.language || getCurrentLocale()) === "en-US";
   const { toast } = useToast();
+
+  const fmtPolicy = (p?: string) => {
+    if (isEn) return p || "STRICT";
+    return p === "ADD_COLUMNS" ? "自动加列" : "严格校验";
+  };
+  const fmtRefType = (refType?: string) => {
+    if (isEn) return refType || "branch";
+    return refType === "tag" ? "标签" : "分支";
+  };
+  const fmtOperation = (op?: string) => {
+    const v = (op || "append").toLowerCase();
+    if (isEn) return v;
+    if (v === "overwrite") return "覆写";
+    if (v === "replace") return "替换";
+    if (v === "delete") return "删除";
+    return "追加";
+  };
 
   const [datasets, setDatasets] = useState<DatasetRecord[]>([]);
   const [loading, setLoading] = useState(false);
@@ -102,7 +119,7 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
         setDetail(null);
       }
     } catch (e) {
-      toast(isEn ? "Failed to load Iceberg datasets" : "加载 Iceberg 数据集列表失败", {
+      toast(isEn ? "Failed to load Iceberg datasets" : "加载数据集列表失败", {
         tone: "danger",
         detail: translateApiError(e, t),
       });
@@ -143,7 +160,7 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
     }
   }, [selectedName, loadDetail]);
 
-  const handlePreview = async (opts: { branch?: string; snapshotId?: number } = {}) => {
+  const handlePreview = async (opts: { branch?: string; snapshotId?: string } = {}) => {
     if (!selectedName) return;
     setLoadingPreview(true);
     setPreviewError("");
@@ -188,7 +205,7 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
       setNewMarkings("");
       await loadList();
       setSelectedName(created.name);
-      toast(isEn ? `Created Iceberg dataset "${created.name}"` : `已创建 Iceberg 数据集「${created.name}」`, {
+      toast(isEn ? `Created Iceberg dataset "${created.name}"` : `已创建数据集「${created.name}」`, {
         tone: "success",
       });
     } catch (e) {
@@ -205,13 +222,13 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
     if (!selectedName || !newBranchName.trim()) return;
     setBranchBusy(true);
     try {
-      const snapId = newBranchSnapId.trim() ? Number(newBranchSnapId.trim()) : undefined;
+      const snapId = newBranchSnapId.trim() || undefined;
       await createDatasetBranch(session, selectedName, { branch: newBranchName.trim(), snapshotId: snapId });
       setBranchModalOpen(false);
       setNewBranchName("");
       setNewBranchSnapId("");
       await loadDetail(selectedName);
-      toast(isEn ? "Iceberg branch created" : "已创建 Iceberg 数据集分支", { tone: "success" });
+      toast(isEn ? "Iceberg branch created" : "已创建数据集分支", { tone: "success" });
     } catch (e) {
       toast(isEn ? "Create branch failed" : "创建分支失败", {
         tone: "danger",
@@ -280,7 +297,7 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
       <div className="col-span-12 lg:col-span-3 flex flex-col gap-3">
         <Card>
           <CardHeader
-            title={isEn ? `Iceberg Datasets (${datasets.length})` : `Apache Iceberg 数据集 (${datasets.length})`}
+            title={isEn ? `Iceberg Datasets (${datasets.length})` : `版本化数据集 (${datasets.length})`}
             action={
               <div className="flex items-center gap-1">
                 <Button size="xs" icon={<RefreshCw size={11} />} onClick={() => void loadList()} />
@@ -302,11 +319,11 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
             ) : datasets.length === 0 ? (
               <EmptyState
                 icon={<Database size={22} />}
-                title={isEn ? "No Iceberg datasets" : "暂无 Iceberg 数据集"}
+                title={isEn ? "No Iceberg datasets" : "暂无版本化数据集"}
                 description={
                   isEn
                     ? "Create a dataset here or run a pipeline with an ICEBERG_DATASET output node."
-                    : "可点击右上角新建，或在管道中配置 ICEBERG_DATASET 目标节点自动创建。"
+                    : "可点击右上角新建，或在管道中配置版本化数据集目标节点自动创建。"
                 }
               />
             ) : (
@@ -324,10 +341,10 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
                   <div className="min-w-0 flex-1">
                     <div className="text-[12.5px] font-semibold truncate">{d.displayName || d.name}</div>
                     <div className="text-[10.5px] font-mono truncate mt-0.5" style={{ color: "var(--text-muted)" }}>
-                      {d.name} · {d.schemaEvolutionPolicy}
+                      {d.name} · {fmtPolicy(d.schemaEvolutionPolicy)}
                     </div>
                     <div className="flex flex-wrap gap-1 mt-1">
-                      {d.lastSnapshotId > 0 && (
+                      {d.lastSnapshotId && d.lastSnapshotId !== "0" && (
                         <Badge tone="blue" mono>
                           #{String(d.lastSnapshotId).slice(-6)}
                         </Badge>
@@ -374,11 +391,11 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
               ) : (
                 <EmptyState
                   icon={<Layers size={26} />}
-                  title={isEn ? "Select an Apache Iceberg dataset" : "选择左侧 Apache Iceberg 数据集查看详情"}
+                  title={isEn ? "Select an Apache Iceberg dataset" : "选择左侧版本化数据集查看详情"}
                   description={
                     isEn
                       ? "Inspect table schema, snapshot timeline, isolated branches, Fast-Forward merges, rollback, and audited Time-Travel previews."
-                      : "查看表 Schema、不可变快照时间轴、命名分支隔离与快进合并、一键回滚，以及受 Markings 管控与等保读审计的 Time-Travel 数据预览。"
+                      : "查看表结构、不可变快照时间轴、命名分支隔离与快进合并、一键回滚，以及受密级标记管控与等保读审计的历史回溯预览。"
                   }
                 />
               )}
@@ -394,7 +411,7 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
                     <h3 className="text-[15px] font-semibold m-0">{detail.dataset.displayName || detail.dataset.name}</h3>
                     <Badge tone="blue" mono>Iceberg v2</Badge>
                     <Badge tone="neutral" mono>{detail.dataset.catalogNamespace}.{detail.dataset.tableName}</Badge>
-                    <Badge tone="green" mono>{detail.dataset.schemaEvolutionPolicy}</Badge>
+                    <Badge tone="green" mono={isEn}>{fmtPolicy(detail.dataset.schemaEvolutionPolicy)}</Badge>
                     {(detail.dataset.markings ?? []).map((m) => (
                       <Badge key={m} tone="amber" mono>
                         <Lock size={10} className="inline mr-1" />
@@ -423,7 +440,7 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
                       ) : (
                         branches.map((b) => (
                           <option key={b.name} value={b.name}>
-                            {b.name} ({b.type}) · #{String(b.snapshotId).slice(-6)}
+                            {b.name}（{fmtRefType(b.type)}）· #{String(b.snapshotId).slice(-6)}
                           </option>
                         ))
                       )}
@@ -467,14 +484,14 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
             <div className="grid grid-cols-12 gap-4">
               <div className="col-span-12 xl:col-span-4">
                 <Card className="h-full">
-                  <CardHeader title={isEn ? `Schema (${detail.schema?.length ?? 0} cols)` : `表结构 Schema (${detail.schema?.length ?? 0} 列)`} />
+                  <CardHeader title={isEn ? `Schema (${detail.schema?.length ?? 0} cols)` : `表结构（${detail.schema?.length ?? 0} 列）`} />
                   <CardBody className="max-h-[300px] overflow-y-auto p-0">
                     <table className="w-full text-[12px] border-collapse">
                       <thead>
                         <tr style={{ background: "var(--bg-subtle)", color: "var(--text-muted)" }}>
-                          <th className="text-left px-3 py-2 font-mono">ID</th>
+                          <th className="text-left px-3 py-2 font-mono">{isEn ? "ID" : "列号"}</th>
                           <th className="text-left px-3 py-2">{isEn ? "Column" : "字段名"}</th>
-                          <th className="text-left px-3 py-2">{isEn ? "Type" : "类型"}</th>
+                          <th className="text-left px-3 py-2">{isEn ? "Type" : "数据类型"}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -488,7 +505,7 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
                         {(detail.schema ?? []).length === 0 && (
                           <tr>
                             <td colSpan={3} className="px-3 py-5 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
-                              {isEn ? "Schema will be inferred on first write." : "首次管道写入时自动推导并注册 Schema。"}
+                              {isEn ? "Schema will be inferred on first write." : "首次管道写入时自动推导并注册表结构。"}
                             </td>
                           </tr>
                         )}
@@ -512,10 +529,10 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
                     <table className="w-full text-[12px] border-collapse" data-testid="dataset-snapshots-table">
                       <thead>
                         <tr style={{ background: "var(--bg-subtle)", color: "var(--text-muted)" }}>
-                          <th className="text-left px-3 py-2">Snapshot ID</th>
-                          <th className="text-left px-3 py-2">{isEn ? "Operation" : "操作"}</th>
+                          <th className="text-left px-3 py-2">{isEn ? "Snapshot ID" : "快照编号"}</th>
+                          <th className="text-left px-3 py-2">{isEn ? "Operation" : "提交操作"}</th>
                           <th className="text-left px-3 py-2">{isEn ? "Committed At" : "提交时间"}</th>
-                          <th className="text-right px-3 py-2">{isEn ? "Time-Travel / Rollback" : "时间旅行 / 回滚"}</th>
+                          <th className="text-right px-3 py-2">{isEn ? "Time-Travel / Rollback" : "历史回溯 / 回滚"}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -526,17 +543,17 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
                               <td className="px-3 py-2 font-mono text-[11.5px]">
                                 <div className="flex items-center gap-1.5">
                                   <span>{s.snapshotId}</span>
-                                  {isHead && <Badge tone="green">HEAD</Badge>}
+                                  {isHead && <Badge tone="green">{isEn ? "HEAD" : "当前最新"}</Badge>}
                                 </div>
                                 {s.summary?.["ontology.run_id"] && (
                                   <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-                                    run: {s.summary["ontology.run_id"]}
+                                    {isEn ? "run" : "作业"}: {s.summary["ontology.run_id"]}
                                   </div>
                                 )}
                               </td>
                               <td className="px-3 py-2">
-                                <Badge tone={s.operation === "overwrite" ? "amber" : "blue"} mono>
-                                  {s.operation || "append"}
+                                <Badge tone={s.operation === "overwrite" ? "amber" : "blue"} mono={isEn}>
+                                  {fmtOperation(s.operation)}
                                 </Badge>
                               </td>
                               <td className="px-3 py-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
@@ -584,14 +601,14 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
               <CardHeader
                 title={
                   <div className="flex items-center gap-2">
-                    <span>{isEn ? "Time-Travel Data Preview (Audited)" : "Time-Travel 样本预览（受 Markings 与等保读审计管控）"}</span>
+                    <span>{isEn ? "Time-Travel Data Preview (Audited)" : "历史回溯样本预览（受密级标记与等保读审计管控）"}</span>
                     {preview && (
                       <>
                         <Badge tone="blue" mono>
                           {preview.branch ? `${preview.branch} · ` : ""}#{preview.snapshotId}
                         </Badge>
-                        <Badge tone="neutral" mono>
-                          {preview.rows.length} rows · {preview.durationMs} ms
+                        <Badge tone="neutral" mono={isEn}>
+                          {isEn ? `${preview.rows.length} rows · ${preview.durationMs} ms` : `${preview.rows.length} 行 · ${preview.durationMs} 毫秒`}
                         </Badge>
                       </>
                     )}
@@ -611,7 +628,7 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
                     description={
                       isEn
                         ? "Every preview enforces dataset CBAC Markings intersection and appends a tamper-evident entry to audit.read_log."
-                        : "每次预览均实时校验调用者 CBAC Markings 交集，并自动向 audit.read_log 写入防篡改等保读审计流水。"
+                        : "每次预览均实时校验调用者密级标记交集，并自动向等保读审计账本写入防篡改流水。"
                     }
                   />
                 ) : (
@@ -659,7 +676,7 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
       <Modal
         open={createOpen}
         onClose={() => setCreateOpen(false)}
-        title={isEn ? "Create Managed Apache Iceberg Dataset" : "新建 Apache Iceberg 托管数据集"}
+        title={isEn ? "Create Managed Apache Iceberg Dataset" : "新建版本化托管数据集"}
         width={520}
       >
         <div className="flex flex-col gap-3">
@@ -678,18 +695,18 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
             <Input className="w-full" value={newDisplay} onChange={(e) => setNewDisplay(e.target.value)} />
           </div>
           <div>
-            <FieldLabel>{isEn ? "Schema Evolution Policy" : "Schema 演化策略"}</FieldLabel>
+            <FieldLabel>{isEn ? "Schema Evolution Policy" : "表结构演化策略"}</FieldLabel>
             <Select
               className="w-full"
               value={newPolicy}
               onChange={(e) => setNewPolicy(e.target.value as "STRICT" | "ADD_COLUMNS")}
             >
-              <option value="STRICT">STRICT ({isEn ? "Reject incompatible drift" : "严格模式：拒绝未知新增列与不兼容变更"})</option>
-              <option value="ADD_COLUMNS">ADD_COLUMNS ({isEn ? "Allow additive nullable columns" : "增量加列模式：允许安全新增可空列"})</option>
+              <option value="STRICT">{isEn ? "STRICT (Reject incompatible drift)" : "严格校验（拒绝未知新增列与不兼容变更）"}</option>
+              <option value="ADD_COLUMNS">{isEn ? "ADD_COLUMNS (Allow additive nullable columns)" : "自动加列（允许安全新增可空列）"}</option>
             </Select>
           </div>
           <div>
-            <FieldLabel>{isEn ? "CBAC Markings (comma-separated, optional)" : "密级标记 Markings（逗号分隔，可选）"}</FieldLabel>
+            <FieldLabel>{isEn ? "CBAC Markings (comma-separated, optional)" : "密级标记（逗号分隔，可选）"}</FieldLabel>
             <Input
               className="w-full font-mono"
               value={newMarkings}
@@ -733,7 +750,7 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
             />
           </div>
           <div>
-            <FieldLabel>{isEn ? "Anchor Snapshot ID (leave empty for current HEAD)" : "基线快照 ID（留空默认当前 HEAD）"}</FieldLabel>
+            <FieldLabel>{isEn ? "Anchor Snapshot ID (leave empty for current HEAD)" : "基线快照编号（留空默认当前最新）"}</FieldLabel>
             <Input
               className="w-full font-mono"
               value={newBranchSnapId}
@@ -754,7 +771,7 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
       <Modal
         open={Boolean(rollbackTarget)}
         onClose={() => setRollbackTarget(null)}
-        title={isEn ? "Confirm Iceberg Snapshot Rollback" : "确认回滚 Apache Iceberg 快照"}
+        title={isEn ? "Confirm Iceberg Snapshot Rollback" : "确认回滚数据集快照"}
         width={480}
       >
         {rollbackTarget && (

@@ -70,6 +70,9 @@ func TestDuckDBSQLNodeSandboxBlocksExternalAccess(t *testing.T) {
 	if len(res.Preview.PreviewRows) != 1 || res.Preview.PreviewRows[0]["id"] != "WO-1" {
 		t.Fatalf("unexpected preview rows: %+v", res.Preview.PreviewRows)
 	}
+	if gc, ok := res.Preview.PreviewRows[0]["gross_cost"].(float64); !ok || gc != 120.0 {
+		t.Fatalf("expected DuckDB DECIMAL gross_cost to normalize to float64 120.0, got %T (%v)", res.Preview.PreviewRows[0]["gross_cost"], res.Preview.PreviewRows[0]["gross_cost"])
+	}
 	if len(res.Preview.QuarantineRows) != 1 || res.Preview.QuarantineRows[0].RuleName != "non_negative_cost" {
 		t.Fatalf("expected 1 quarantined row, got %+v", res.Preview.QuarantineRows)
 	}
@@ -295,7 +298,7 @@ func TestIcebergCatalogBranchesMergeRollbackAndSchemaEvolutionLive(t *testing.T)
 		t.Fatalf("RollbackDataset: %v", err)
 	}
 	afterRB, err := mgr.ScanDataset(ctx, ns, ds, "main", 0, 100)
-	if err != nil || len(afterRB.Rows) != 2 || afterRB.SnapshotID != snap1 {
+	if err != nil || len(afterRB.Rows) != 2 || int64(afterRB.SnapshotID) != snap1 {
 		t.Fatalf("after rollback want 2 rows at snap1=%d, got rows=%d snap=%d err=%v", snap1, len(afterRB.Rows), afterRB.SnapshotID, err)
 	}
 	rbRows, _, _, rbFallback, err := mgr.ScanDatasetIncremental(ctx, ns, ds, "main", snap2)

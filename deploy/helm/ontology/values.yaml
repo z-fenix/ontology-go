@@ -275,6 +275,9 @@ components:
     secretKeys:
       - ONTO_DB_DSN
       - ONTO_IAM_SERVICE_TOKEN
+      - ONTO_PIPELINE_RUNNER_TOKEN
+      - ONTO_S3_ACCESS_KEY
+      - ONTO_S3_SECRET_KEY
       - ONTO_SECRETS_MASTER_KEY
       - ONTO_SECRETS_MASTER_KEY_PREVIOUS
       - VAULT_ADDR
@@ -559,6 +562,9 @@ components:
       - ONTO_FGA_MODEL_ID
       - ONTO_FGA_STORES
       - ONTO_FGA_TOKEN
+      - ONTO_PIPELINE_RUNNER_TOKEN
+      - ONTO_S3_ACCESS_KEY
+      - ONTO_S3_SECRET_KEY
       - ONTO_SECRETS_MASTER_KEY
       - ONTO_SECRETS_MASTER_KEY_PREVIOUS
       - VAULT_ADDR
@@ -569,6 +575,38 @@ components:
       - VAULT_SECRET_ID
     extraSecretKeys: []
     env: []
+
+# Standalone CGO-enabled DuckDB + Apache Iceberg pipeline execution engine.
+# Runs in its own isolated container image with pre-bundled air-gapped DuckDB extensions and a dedicated scratch volume.
+pipelineRunner:
+  enabled: true
+  image:
+    repository: ghcr.io/z-fenix/ontology-pipeline-runner
+    tag: ""
+    pullPolicy: IfNotPresent
+  port: 8092
+  replicas: 1
+  iceberg:
+    pgSchema: "iceberg_catalog"
+    bucket: "" # defaults to storage.s3.bucket
+    prefix: "iceberg"
+  duckdb:
+    memoryLimit: "1536MB"
+    maxTempSize: "20GB"
+    threads: 4
+    maxConcurrency: 4
+  scratchVolume:
+    sizeLimit: "25Gi"
+  resources:
+    requests: { cpu: 500m, memory: 1Gi }
+    limits: { memory: 3Gi }
+  secretKeys:
+    - ONTO_DB_DSN
+    - ONTO_PIPELINE_RUNNER_TOKEN
+    - ONTO_S3_ACCESS_KEY
+    - ONTO_S3_SECRET_KEY
+  extraSecretKeys: []
+  env: []
 
 # Out-of-process pluggable function runtimes (Go domain runtimes, Python, TypeScript).
 function:

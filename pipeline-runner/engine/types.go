@@ -1,9 +1,59 @@
 package engine
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
+
+// SnapshotID is a 64-bit Apache Iceberg snapshot identifier serialized as a JSON string
+// to preserve full 64-bit precision across JavaScript/browser clients while accepting both
+// string and integer JSON inputs.
+type SnapshotID int64
+
+func (s SnapshotID) MarshalJSON() ([]byte, error) {
+	return []byte(`"` + strconv.FormatInt(int64(s), 10) + `"`), nil
+}
+
+func (s *SnapshotID) UnmarshalJSON(b []byte) error {
+	trimmed := strings.TrimSpace(string(b))
+	if trimmed == "" || trimmed == "null" {
+		*s = 0
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var str string
+		if err := json.Unmarshal(b, &str); err != nil {
+			return err
+		}
+		str = strings.TrimSpace(str)
+		if str == "" {
+			*s = 0
+			return nil
+		}
+		v, err := strconv.ParseInt(str, 10, 64)
+		if err != nil {
+			return fmt.Errorf("invalid snapshotId %q: %w", str, err)
+		}
+		*s = SnapshotID(v)
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var num json.Number
+	if err := dec.Decode(&num); err != nil {
+		return err
+	}
+	v, err := num.Int64()
+	if err != nil {
+		return fmt.Errorf("invalid numeric snapshotId %q: %w", num.String(), err)
+	}
+	*s = SnapshotID(v)
+	return nil
+}
 
 // APIError carries an HTTP status code and machine-readable code across pipeline-runner HTTP responses.
 type APIError struct {
@@ -71,7 +121,7 @@ type NodeConfig struct {
 	ResourcePath      string           `json:"resourcePath,omitempty"`
 	DatasetName       string           `json:"datasetName,omitempty"`
 	DatasetBranch     string           `json:"datasetBranch,omitempty"`
-	DatasetSnapshotID int64            `json:"datasetSnapshotId,omitempty"`
+	DatasetSnapshotID SnapshotID       `json:"datasetSnapshotId,omitempty"`
 	IncrementalMode   string           `json:"incrementalMode,omitempty"`
 
 	Field  string   `json:"field,omitempty"`
@@ -243,11 +293,11 @@ type QuarantineRow struct {
 }
 
 type IcebergCommitRef struct {
-	Dataset     string `json:"dataset"`
-	Branch      string `json:"branch"`
-	SnapshotID  int64  `json:"snapshotId"`
-	RowsWritten int64  `json:"rowsWritten"`
-	Mode        string `json:"mode"`
+	Dataset     string     `json:"dataset"`
+	Branch      string     `json:"branch"`
+	SnapshotID  SnapshotID `json:"snapshotId"`
+	RowsWritten int64      `json:"rowsWritten"`
+	Mode        string     `json:"mode"`
 }
 
 type PipelineRun struct {
@@ -333,8 +383,8 @@ type DatasetSchemaField struct {
 }
 
 type DatasetSnapshot struct {
-	SnapshotID       int64             `json:"snapshotId"`
-	ParentSnapshotID int64             `json:"parentSnapshotId,omitempty"`
+	SnapshotID       SnapshotID        `json:"snapshotId"`
+	ParentSnapshotID SnapshotID        `json:"parentSnapshotId,omitempty"`
 	SequenceNumber   int64             `json:"sequenceNumber"`
 	TimestampMs      int64             `json:"timestampMs"`
 	Operation        string            `json:"operation"`
@@ -343,23 +393,23 @@ type DatasetSnapshot struct {
 }
 
 type DatasetBranch struct {
-	Name       string `json:"name"`
-	Type       string `json:"type"`
-	SnapshotID int64  `json:"snapshotId"`
+	Name       string     `json:"name"`
+	Type       string     `json:"type"`
+	SnapshotID SnapshotID `json:"snapshotId"`
 }
 
 type DatasetInspectResult struct {
 	Schema            []DatasetSchemaField `json:"schema"`
 	Snapshots         []DatasetSnapshot    `json:"snapshots"`
 	Branches          []DatasetBranch      `json:"branches"`
-	CurrentSnapshotID int64                `json:"currentSnapshotId"`
+	CurrentSnapshotID SnapshotID           `json:"currentSnapshotId"`
 	WarehouseLocation string               `json:"warehouseLocation,omitempty"`
 }
 
 type DatasetPreviewResult struct {
 	Dataset    string               `json:"dataset"`
 	Branch     string               `json:"branch,omitempty"`
-	SnapshotID int64                `json:"snapshotId"`
+	SnapshotID SnapshotID           `json:"snapshotId"`
 	Schema     []DatasetSchemaField `json:"schema"`
 	Columns    []string             `json:"columns"`
 	Rows       []map[string]any     `json:"rows"`
@@ -374,7 +424,7 @@ type DatasetRequest struct {
 	Branch          string               `json:"branch,omitempty"`
 	TargetBranch    string               `json:"targetBranch,omitempty"`
 	FromBranch      string               `json:"fromBranch,omitempty"`
-	SnapshotID      int64                `json:"snapshotId,omitempty"`
+	SnapshotID      SnapshotID           `json:"snapshotId,omitempty"`
 	Limit           int                  `json:"limit,omitempty"`
 	Schema          []DatasetSchemaField `json:"schema,omitempty"`
 	SchemaEvolution string               `json:"schemaEvolution,omitempty"`
