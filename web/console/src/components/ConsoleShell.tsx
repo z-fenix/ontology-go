@@ -31,7 +31,7 @@ import { Badge, Button, useTheme } from "../design-system";
 import { getCurrentLocale, setAppLocale } from "../i18n";
 import { resolveLabel, resolveOntologyName, resolveSensitivityLabel } from "../i18n/ontology";
 import { IAM_PUBLIC_URL } from "../oidc";
-import type { CompiledOntology, OntologySummary, ScenarioMeta } from "../types";
+import type { BranchRecord, CompiledOntology, OntologySummary, ScenarioMeta } from "../types";
 
 export type ConsolePageKey =
   | "overview"
@@ -95,6 +95,8 @@ export interface ConsoleShellProps {
   onLogoutSSO: () => void;
   onSwitchDemoUser: (username: string) => void;
   ontologies: OntologySummary[];
+  branches?: BranchRecord[];
+  openProposalsCount?: number;
   compiled: CompiledOntology | null;
   scenarios: ScenarioMeta[];
   pendingApprovals: number;
@@ -119,6 +121,8 @@ export function ConsoleShell({
   onLogoutSSO,
   onSwitchDemoUser,
   ontologies,
+  branches = [],
+  openProposalsCount = 0,
   compiled,
   scenarios,
   pendingApprovals,
@@ -140,6 +144,9 @@ export function ConsoleShell({
 
   const currentNav = NAV_ITEMS.find((n) => n.key === activePage) ?? NAV_ITEMS[0];
   const activeScenario = scenarios.find((s) => s.scenarioId === session.scenarioId) ?? null;
+  const activeBranch = (session.branch || "main").trim() || "main";
+  const isNonMainBranch = activeBranch !== "main";
+  const openBranches = useMemo(() => branches.filter((b) => b.status === "OPEN"), [branches]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -350,6 +357,13 @@ export function ConsoleShell({
                     >
                       <span style={{ color: active ? "var(--accent)" : "var(--text-muted)" }}>{item.icon}</span>
                       <span className="truncate">{t(item.labelKey)}</span>
+                      {item.key === "model-studio" && openProposalsCount > 0 && (
+                        <span className="ml-auto">
+                          <Badge tone="blue" mono className="px-1.5 py-0 text-[10.5px]">
+                            {openProposalsCount}
+                          </Badge>
+                        </span>
+                      )}
                       {item.key === "vertex" && pendingApprovals > 0 && (
                         <span className="ml-auto">
                           <Badge tone="amber" mono className="px-1.5 py-0 text-[10.5px]">
@@ -433,7 +447,7 @@ export function ConsoleShell({
             <div className="h-4 w-px shrink-0" style={{ background: "var(--border-subtle)" }} />
 
             <div
-              className="relative inline-flex items-center gap-1.5 h-[30px] px-2 rounded-[8px] border shrink-0 whitespace-nowrap"
+              className="relative inline-flex items-center gap-1.5 h-[30px] px-2 rounded-[8px] border shrink-0 overflow-hidden max-w-[155px] xl:max-w-[195px]"
               style={{ background: "var(--bg-surface-muted)", borderColor: "var(--border-subtle)" }}
               title={t("nav.switchOntology")}
             >
@@ -442,7 +456,7 @@ export function ConsoleShell({
                 aria-label={t("nav.switchOntology")}
                 value={session.ontology}
                 onChange={(e) => onUpdateSession({ ...session, ontology: e.target.value, scenarioId: "" })}
-                className="bg-transparent border-0 outline-none text-[12px] font-semibold pr-1 cursor-pointer max-w-[175px]"
+                className="bg-transparent border-0 outline-none text-[12px] font-semibold pr-1 cursor-pointer min-w-0 w-full truncate"
                 style={{ color: "var(--text-primary)" }}
               >
                 {ontologies.length === 0 && (
@@ -465,6 +479,50 @@ export function ConsoleShell({
                     </option>
                   );
                 })}
+              </select>
+            </div>
+
+            {/* Compact Global Branch Switcher */}
+            <div
+              className="relative inline-flex items-center gap-1 h-[30px] px-2 rounded-[8px] border shrink-0 overflow-hidden max-w-[138px] xl:max-w-[170px]"
+              style={
+                isNonMainBranch
+                  ? {
+                      background: "var(--warning-soft)",
+                      borderColor: "var(--warning-border)",
+                      color: "var(--warning-text)",
+                    }
+                  : {
+                      background: "var(--bg-surface-muted)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-primary)",
+                    }
+              }
+              title={t("nav.switchBranch")}
+              data-testid="global-branch-switcher"
+            >
+              <GitBranch
+                size={12}
+                className="shrink-0"
+                style={{ color: isNonMainBranch ? "var(--warning-text)" : "var(--accent)" }}
+              />
+              <select
+                aria-label={t("nav.switchBranch")}
+                data-testid="global-branch-select"
+                value={activeBranch}
+                onChange={(e) => onUpdateSession({ ...session, branch: e.target.value, scenarioId: "" })}
+                className="bg-transparent border-0 outline-none text-[12px] font-semibold font-mono-num pr-1 cursor-pointer min-w-0 w-full truncate"
+                style={{ color: isNonMainBranch ? "var(--warning-text)" : "var(--text-primary)" }}
+              >
+                <option value="main">{t("nav.branchMainOption")}</option>
+                {openBranches.map((b) => (
+                  <option key={b.name} value={b.name}>
+                    {b.name}
+                  </option>
+                ))}
+                {isNonMainBranch && !openBranches.some((b) => b.name === activeBranch) && (
+                  <option value={activeBranch}>{activeBranch}</option>
+                )}
               </select>
             </div>
           </div>
@@ -598,7 +656,11 @@ export function ConsoleShell({
                 >
                   {initials}
                 </span>
-                <span className="hidden sm:inline max-w-[78px] truncate">{userDisplayName || session.actor}</span>
+                <span className="hidden sm:inline max-w-[78px] truncate">
+                  {isEn && userDisplayName && /[\u4e00-\u9fff]/.test(userDisplayName)
+                    ? userDisplayName.split("·")[0]?.trim() || session.actor
+                    : userDisplayName || session.actor}
+                </span>
                 {userClearance && (
                   <span className="hidden 2xl:inline-flex">
                     <Badge tone={clearanceTone} className="px-1.5 py-0 text-[10px]" title={userClearance}>
@@ -713,6 +775,46 @@ export function ConsoleShell({
             </div>
           </div>
         </header>
+
+        {/* Non-Main Global Branch Context Strip */}
+        {isNonMainBranch && (
+          <div
+            className="px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[12px] shrink-0"
+            data-testid="global-branch-banner"
+            style={{
+              background: "var(--warning-soft)",
+              borderBottom: "1px solid var(--warning-border)",
+              color: "var(--warning-text)",
+            }}
+          >
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <GitBranch size={13} className="shrink-0" />
+              <strong className="font-semibold shrink-0">{t("nav.branchBannerTitle", { branch: activeBranch })}</strong>
+              <span className="hidden md:inline truncate opacity-90">{t("nav.branchBannerDesc")}</span>
+              {activeScenario && (
+                <Badge tone="amber" className="text-[10.5px] shrink-0">
+                  {t("nav.branchBannerScenarioActive", { name: activeScenario.name })}
+                </Badge>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Button size="xs" onClick={() => onSelectPage("vertex")}>
+                {t("nav.branchBannerOpenSandbox")}
+              </Button>
+              <Button size="xs" onClick={() => onSelectPage("model-studio")}>
+                {t("nav.branchBannerOpenGovernance")}
+              </Button>
+              <Button
+                size="xs"
+                variant="primary"
+                data-testid="global-branch-return-main"
+                onClick={() => onUpdateSession({ ...session, branch: "main", scenarioId: "" })}
+              >
+                {t("nav.branchBannerReturnMain")}
+              </Button>
+            </div>
+          </div>
+        )}
 
         {/* Active Workspace */}
         <main className="flex-1 min-h-0 flex flex-col overflow-hidden">{children}</main>

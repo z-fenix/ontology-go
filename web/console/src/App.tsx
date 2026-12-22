@@ -1,7 +1,15 @@
 import { LogIn, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { getCompiledOntology, listActionApprovals, listOntologies, listScenarios, type SessionConfig } from "./api";
+import {
+  getCompiledOntology,
+  listActionApprovals,
+  listBranches,
+  listOntologies,
+  listProposals,
+  listScenarios,
+  type SessionConfig,
+} from "./api";
 import { ConsoleShell, type ConsolePageKey } from "./components/ConsoleShell";
 import { Button, Callout, Card, CardBody, Spinner, useToast } from "./design-system";
 import { getCurrentLocale } from "./i18n";
@@ -21,7 +29,7 @@ import { QuiverAnalysisView } from "./modules/QuiverAnalysisView";
 import { VertexScenarioView } from "./modules/VertexScenarioView";
 import { WorkshopAppsView } from "./modules/WorkshopAppsView";
 import { demoQuickLogin, ensureValidSession, impersonateSession, logoutSSO, OIDC_CLIENT_ID, onSessionEnded, startPKCELogin } from "./oidc";
-import type { CompiledOntology, ObjectView, OntologySummary, ScenarioMeta } from "./types";
+import type { BranchRecord, CompiledOntology, ObjectView, OntologySummary, ScenarioMeta } from "./types";
 
 
 export function App() {
@@ -31,6 +39,7 @@ export function App() {
   const urlParams = new URLSearchParams(window.location.search);
   const initialAppParam = urlParams.get("app") || "";
   const initialOntologyParam = urlParams.get("ontology") || "";
+  const initialBranchParam = urlParams.get("branch") || "main";
 
   const [activePage, setActivePage] = useState<ConsolePageKey>(() => (initialAppParam ? "workshop" : "overview"));
   const [authReady, setAuthReady] = useState<boolean>(false);
@@ -47,6 +56,7 @@ export function App() {
     token: import.meta.env.VITE_TOKEN || "",
     ontology: initialOntologyParam || import.meta.env.VITE_ONTOLOGY || "supply_chain",
     scenarioId: "",
+    branch: initialBranchParam || "main",
   }));
 
   useEffect(() => {
@@ -90,6 +100,8 @@ export function App() {
   );
 
   const [ontologies, setOntologies] = useState<OntologySummary[]>([]);
+  const [branches, setBranches] = useState<BranchRecord[]>([]);
+  const [openProposalsCount, setOpenProposalsCount] = useState<number>(0);
   const [compiled, setCompiled] = useState<CompiledOntology | null>(null);
   const [scenarios, setScenarios] = useState<ScenarioMeta[]>([]);
   const [pendingActionApprovals, setPendingActionApprovals] = useState<number>(0);
@@ -104,31 +116,48 @@ export function App() {
     setErr("");
     try {
       let targetOnt = session.ontology;
+      let targetBranch = session.branch || "main";
       try {
         const list = await listOntologies(session);
         setOntologies(list);
         if (list.length > 0 && !list.some((o) => o.apiName === targetOnt)) {
           targetOnt = list.some((o) => o.apiName === "supply_chain") ? "supply_chain" : list[0].apiName;
-          setSession((prev) => ({ ...prev, ontology: targetOnt, scenarioId: "" }));
+          targetBranch = "main";
+          setSession((prev) => ({ ...prev, ontology: targetOnt, branch: "main", scenarioId: "" }));
         }
       } catch {
         // Keep current ontology name if OMS discovery endpoint is unavailable.
       }
-      const c = await getCompiledOntology({ ...session, ontology: targetOnt });
+      const nextCfg: SessionConfig = { ...session, ontology: targetOnt, branch: targetBranch };
+      const branchList = await listBranches(nextCfg).catch(() => [] as BranchRecord[]);
+      setBranches(branchList);
+      if (targetBranch !== "main" && !branchList.some((b) => b.name === targetBranch && b.status === "OPEN")) {
+        targetBranch = "main";
+        nextCfg.branch = "main";
+        setSession((prev) => ({ ...prev, branch: "main", scenarioId: "" }));
+      }
+      const c = await getCompiledOntology(nextCfg);
       setCompiled(c);
-      listScenarios({ ...session, ontology: targetOnt })
+      listScenarios(nextCfg)
         .then(setScenarios)
         .catch(() => setScenarios([]));
-      listActionApprovals({ ...session, ontology: targetOnt }, "PENDING_APPROVAL")
+      listActionApprovals(nextCfg, "PENDING_APPROVAL")
         .then((list) => setPendingActionApprovals(list.length))
         .catch(() => setPendingActionApprovals(0));
+      listProposals(nextCfg)
+        .then((list) =>
+          setOpenProposalsCount(
+            list.filter((p) => p.status === "IN_REVIEW" || p.status === "CHANGES_REQUESTED" || p.status === "APPROVED").length,
+          ),
+        )
+        .catch(() => setOpenProposalsCount(0));
     } catch (e) {
       setErr(translateApiError(e, t));
       setCompiled(null);
     } finally {
       setLoading(false);
     }
-  }, [session.ontology, session.actor, session.groups, session.token, t]);
+  }, [session.ontology, session.branch, session.actor, session.groups, session.token, t]);
 
   useEffect(() => {
     if (!authReady || !session.token) return;
@@ -151,6 +180,12 @@ export function App() {
         if (next.ontology !== session.ontology) {
           setExplorerTypeHint("");
           setVertexSeedHint(null);
+          setSession({ ...next, branch: "main", scenarioId: "" });
+          return;
+        }
+        if ((next.branch || "main") !== (session.branch || "main")) {
+          setSession({ ...next, scenarioId: "" });
+          return;
         }
         setSession(next);
       }}
@@ -186,6 +221,8 @@ export function App() {
           });
       }}
       ontologies={ontologies}
+      branches={branches}
+      openProposalsCount={openProposalsCount}
       compiled={activeCompiled}
       scenarios={scenarios}
       pendingApprovals={pendingApprovals}
@@ -241,7 +278,7 @@ export function App() {
           scenarios={scenarios}
           onNavigate={setActivePage}
           onSelectOntology={(apiName, targetPage) => {
-            setSession((prev) => ({ ...prev, ontology: apiName, scenarioId: "" }));
+            setSession((prev) => ({ ...prev, ontology: apiName, branch: "main", scenarioId: "" }));
             setExplorerTypeHint("");
             setVertexSeedHint(null);
             if (targetPage) setActivePage(targetPage);
@@ -302,6 +339,9 @@ export function App() {
             ontology={activeCompiled}
             session={session}
             onOntologyUpdated={() => void loadMetadata()}
+            onSwitchGlobalBranch={(branchName) =>
+              setSession((prev) => ({ ...prev, branch: branchName || "main", scenarioId: "" }))
+            }
           />
         </div>
       )}

@@ -82,6 +82,7 @@ function scenarioStatusTone(st?: string): BadgeTone {
     case "OPEN":
       return "blue";
     case "PENDING_APPROVAL":
+    case "BRANCH_MERGED":
       return "amber";
     case "COMMITTED":
       return "green";
@@ -857,6 +858,11 @@ function VertexScenarioInner({
               <Badge tone={scenarioStatusTone(currentScn.status)}>
                 {statusText(currentScn.status)}
               </Badge>
+              {currentScn.branchName && currentScn.branchName !== "main" && (
+                <Badge tone="blue" mono>
+                  {currentScn.branchName}
+                </Badge>
+              )}
               <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
                 {t("graph.metaSummary", {
                   version: currentScn.baseOntologyVersion,

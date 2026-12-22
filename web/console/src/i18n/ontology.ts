@@ -27,7 +27,12 @@ const FALLBACK_ENUM_LABELS: Record<string, { "zh-CN": string; "en-US": string }>
   PENDING_APPROVAL: { "zh-CN": "待审批", "en-US": "Pending Approval" },
   DISCARDED: { "zh-CN": "已废弃", "en-US": "Discarded" },
   SCHEMA_OUTDATED: { "zh-CN": "模型已过期", "en-US": "Schema Outdated" },
+  BRANCH_MERGED: { "zh-CN": "所属分支已合并", "en-US": "Branch Merged" },
   MERGED: { "zh-CN": "已合并", "en-US": "Merged" },
+  DRAFT: { "zh-CN": "草稿", "en-US": "Draft" },
+  IN_REVIEW: { "zh-CN": "评审中", "en-US": "In Review" },
+  CHANGES_REQUESTED: { "zh-CN": "要求修改", "en-US": "Changes Requested" },
+  APPROVED: { "zh-CN": "已批准", "en-US": "Approved" },
   PUBLIC: { "zh-CN": "公开", "en-US": "Public" },
   INTERNAL: { "zh-CN": "内部", "en-US": "Internal" },
   CONFIDENTIAL: { "zh-CN": "机密", "en-US": "Confidential" },
@@ -104,7 +109,11 @@ export function resolveOntologyName(
   if (fromMeta) return fromMeta;
   const fb = ONTOLOGY_FALLBACK_NAMES[apiName]?.[locale];
   if (fb) return fb;
-  return displayName?.trim() || apiName;
+  const trimmed = displayName?.trim();
+  if (trimmed && (locale !== "en-US" || !/[\u4e00-\u9fff]/.test(trimmed))) {
+    return trimmed;
+  }
+  return apiName;
 }
 
 export function resolveDescription(

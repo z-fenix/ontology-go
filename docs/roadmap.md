@@ -33,7 +33,7 @@
 | **审批与场景** | 多级审批，禁止自批，场景提交同样走审批；写时复制沙箱、冲突检测、多方案对比 | 审批人收不到通知 | 门槛三 |
 | **函数** | TypeScript、Python、Go（`pkg/functionsdk`）、CEL 与 LLM 函数；超时、并发上限与熔断 | 版本、灰度与回滚；托管部署 | 门槛三 |
 | **自动化** | 事件、对象集进出、阈值、时序与定时触发；分区租约、防环、死信；平台不可用时自动重试 | 动作失败不自动重试；时序触发只支持 HTTP 源；阈值每次评估读取全部对象 | 门槛二、三 |
-| **变更流程** | 草稿分支、三方合并、影响分析 | 合并前评审；覆盖函数、管道与视图的全局分支 | 门槛三 |
+| **变更流程** | 变更提案全生命周期（草稿/评审中/要求修改/已批准/已合并/已关闭）、4 项自动合并前门禁（语义编译/三方冲突/影响面与破坏性评估/独立评审批准）、禁止自批、新提交自动失效历史批准、文件/行/资产锚定评论、破坏性变更 HTTP 428 强制确认与不可篡改检查点账本；按本体可配置主干保护策略（`OPTIONAL`/`PROTECTED` 与贡献者/评审人/合并者/绕过四类角色组）；覆盖模型 YAML、管道、函数运行时、编码规则与 Iceberg 数据集分支的 CoW 全局分支、统一 `global-diff`、三栏冲突解决器与单事务原子合入；非主干分支零 DDL 动态投影读预览与强制 Scenario 写隔离（合入后自动标记 `BRANCH_MERGED`）；控制台纯双语顶栏全局分支切换器与治理工作台、`ontoctl proposal` CLI | 暂无（已达成闭环） | 门槛三（已达成） |
 | **安全治理** | 对象、属性、密级标记三层权限；受限视图覆盖所有读取路径；令牌范围与应用本体范围；OIDC、LDAP、TOTP；全渠道读操作审计（`audit.read_log`）与高敏/全量 fail-closed；4 张审计账本微秒级 SHA-256 哈希链与数据库行级防篡改、≥180 天留存；对象与 IAM 用户物理擦除（HTTP 428 门禁、不可变回执与防回灌墓碑）；双主密钥零停机轮换 | 审计日志冷归档到外部对象存储的自动调度 | 门槛二（已达成） |
 | **AI** | MCP 服务端、会话与流式输出、LLM 配额账本、带引用的 RAG | 可版本化的智能体；可恢复的工作流；模型打分与在线评测；提示注入防护 | 门槛三 |
 | **应用** | 对象浏览、对象视图、看板与网格经动作写入 | 通用图表、多页面、事件、应用级权限；Quiver 看板只存在浏览器本地 | 门槛三 |
@@ -322,7 +322,10 @@
    - 技术验证（见 `pipeline-runner/verify/` 与 `pipeline-runner/README.md`）：DuckDB 扩展离线预打镜像（`--network=none` 实测通过）；`apache/iceberg-go` 基于 PostgreSQL SQL Catalog + RustFS S3 完成提交、回滚、分支、Fast-Forward 合并与 O(delta) 增量消费验证；50 GB 单机压测工具（`pipeline-verify duckdb-bench`）已就绪并按用户要求暂缓在本机执行，留待专机补跑。
    - 独立进程执行（`pipeline-runner/`，CGO 仅限该子模块与镜像，主仓 CI 强制 `CGO_ENABLED=0` 守门）；数据集以 Apache Iceberg v2 格式存放在 S3，支持无损 64 位快照 ID、事务提交、`STRICT`/`ADD_COLUMNS` 模式演进、分支隔离、回滚与不可变 Time-Travel；数据集访问强制执行 CBAC Markings 与等保三级 `audit.read_log` 读审计。
    - 支持可视化 9 种 DAG 节点与 DuckDB SQL 沙箱节点（`enable_external_access=false`），支持调用 Python 函数容器 `@transform`（自动按 10k 行切换 `JSON_BATCH` / `S3_PARQUET` 预签名直传）与直连 PG/MySQL/S3/REST 外部连接器；`web/console` 已上线双页签工作台（可视化管道编排器 + Iceberg 数据集中心），Compose / Bake / Helm / Prometheus 告警（33 条）/ OpenAPI / 离线安装文档与 CI 全部接通。
-2. **本体变更流程**：先做“提交、评审、合并”，再做覆盖模型、函数、管道与视图的全局分支。分支不复制业务数据，试写沿用场景隔离。
+2. **本体变更流程（完成，2026-12-22）**
+   - **提交、评审与主干保护**：新增 `oms.branch_protection`、`oms.change_proposal`、`oms.proposal_review`、`oms.proposal_comment`（含完整租户 RLS 策略，迁移 `000053`）；支持按本体配置 `OPTIONAL` / `PROTECTED` 模式（保护模式下直发或直合主干返回 `409 PROPOSAL_REQUIRED`）及贡献者/评审人/合并者/绕过四类角色组分离；实现提案全生命周期、4 项自动合并前门禁（编译诊断、三方冲突、影响面/破坏性风险、独立批准数）、禁止自批（`403 SELF_APPROVAL_FORBIDDEN`）、分支新提交自动失效历史批准、文件/行/资产锚定线程评论，以及破坏性变更 HTTP 428 事由确认并写入 SHA-256 哈希链检查点账本。
+   - **全局分支与零 DDL / 沙箱隔离**：将 CoW 分支叠加层（`branch` / `deleted_in_branch` / `base_hash`）扩展至管道定义、函数运行时与业务编码规则，并提供统一跨资产 `global-diff`、三方主干同步 `sync-main`、乐观锁冲突回写 `resolve-conflicts` 及单事务原子跨资产合入（可选联动 Iceberg Fast-Forward 分支晋升与失败重试 `/promote-iceberg`）；`query-service` 支持携带 `X-Onto-Branch` 的零 DDL 动态投影读预览，`action-service` 强制非主干分支写操作经由分支绑定 Scenario（直写返回 `409 BRANCH_WRITE_REQUIRES_SCENARIO`、禁止直提主干返回 `409 BRANCH_SCENARIO_COMMIT_FORBIDDEN`、分支合入后自动标记 `BRANCH_MERGED`）。
+   - **控制台、CLI 与 OpenAPI 闭环**：`web/console` 上线顶栏全局分支切换器、非主干分支上下文提示条、三页签分支治理工作室（工作区 + 全局跨资产差异 / 变更提案评审台 / 主干保护策略）与三栏合并冲突解决器，通过纯简体中文与纯英文双语实测及 51/51 前端单测；同步提供 `ontoctl proposal` / `ontoctl branch` 命令与 `api/openapi/oms.yaml` 规范。
 3. **函数托管**：每个函数包一个容器镜像，部署在客户的 Kubernetes 上；平台管理版本、灰度与回滚；TypeScript、Python、Go 走同一路径，移除 Go 进程内方式。
 4. **语义与动作**，按此顺序：动作撤销与 create-or-modify → 可保存和共享的对象集 → 多数据源对象 → 对象化关系 → 接口继承。
 5. **智能体**：新增可版本化的智能体类型，随本体 YAML 发布；工作流改由 Temporal 执行，进程崩溃后可恢复；补模型打分评测与提示注入防护。

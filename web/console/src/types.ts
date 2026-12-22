@@ -700,11 +700,12 @@ export interface WatchDeltaEvent {
   object?: ObjectView;
 }
 
-export type ScenarioStatus = "OPEN" | "PENDING_APPROVAL" | "COMMITTED" | "DISCARDED" | "SCHEMA_OUTDATED";
+export type ScenarioStatus = "OPEN" | "PENDING_APPROVAL" | "COMMITTED" | "DISCARDED" | "SCHEMA_OUTDATED" | "BRANCH_MERGED";
 
 export interface ScenarioMeta {
   scenarioId: string;
   ontology: string;
+  branchName?: string;
   baseOntologyVersion: number;
   name: string;
   description?: string;
@@ -1143,9 +1144,170 @@ export interface BranchValidateResult {
   summary?: Record<string, number>;
 }
 
+export interface MergeConflict {
+  path: string;
+  base?: string;
+  ours?: string;
+  theirs?: string;
+}
+
 export interface MergeBranchResult {
-  conflicts?: Array<{ path: string; base?: string; ours?: string; theirs?: string }>;
+  conflicts?: MergeConflict[];
   publish?: { version: number; status: string; reused?: boolean; changeset?: { changes?: SpecChange[] | null } };
+}
+
+export interface BranchSyncResult {
+  ontology: string;
+  branch: string;
+  mainVersion: number;
+  baseVersion: number;
+  headVersion: number;
+  alreadyUpToDate?: boolean;
+  conflicts?: MergeConflict[];
+  changeset?: { changes?: SpecChange[] | null };
+  diagnostics?: SpecDiagnostic[];
+}
+
+export type BranchProtectionMode = "OPTIONAL" | "PROTECTED";
+
+export interface BranchProtection {
+  orgId?: string;
+  ontology: string;
+  mode: BranchProtectionMode;
+  minApprovals: number;
+  minApprovalsForBreaking: number;
+  requireBreakingAck: boolean;
+  disallowSelfApproval: boolean;
+  dismissStaleApprovals: boolean;
+  contributorGroups: string[];
+  reviewerGroups: string[];
+  mergerGroups: string[];
+  bypassGroups: string[];
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export interface AssetBranchChange {
+  assetKind: "PIPELINE" | "FUNCTION_RUNTIME" | "CODE_RULE" | string;
+  name: string;
+  displayName?: string;
+  changeKind: "ADDED" | "MODIFIED" | "DELETED" | string;
+  summary?: string;
+  conflict?: boolean;
+  conflictReason?: string;
+}
+
+export interface CrossAssetConflict {
+  assetKind: string;
+  name: string;
+  reason: string;
+  baseHash?: string;
+  mainHash?: string;
+}
+
+export interface GlobalBranchDiff {
+  ontology: string;
+  branch: string;
+  baseVersion: number;
+  headVersion: number;
+  mainVersion: number;
+  changeset: { changes?: SpecChange[] | null };
+  pipelines: AssetBranchChange[];
+  runtimes: AssetBranchChange[];
+  codeRules: AssetBranchChange[];
+  linkedIcebergDatasets: string[];
+  conflicts?: CrossAssetConflict[];
+}
+
+export type ProposalStatus = "DRAFT" | "IN_REVIEW" | "CHANGES_REQUESTED" | "APPROVED" | "MERGED" | "CLOSED";
+export type ReviewDecision = "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
+export type CommentAnchorKind = "GENERAL" | "FILE" | "ASSET";
+
+export interface ChangeProposal {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  number: number;
+  title: string;
+  description?: string;
+  sourceBranch: string;
+  targetBranch: string;
+  sourceHeadVersion: number;
+  baseMainVersion: number;
+  status: ProposalStatus;
+  promoteIcebergBranches: boolean;
+  linkedIcebergDatasets: string[];
+  authorId: string;
+  mergedBy?: string;
+  mergedVersion?: number;
+  mergedAt?: string;
+  breakingAcknowledged?: boolean;
+  justification?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProposalReview {
+  id: string;
+  proposalId: string;
+  branchHeadVersion: number;
+  reviewerId: string;
+  decision: ReviewDecision;
+  body?: string;
+  dismissed: boolean;
+  dismissedBy?: string;
+  dismissedReason?: string;
+  stale: boolean;
+  createdAt: string;
+}
+
+export interface ProposalComment {
+  id: string;
+  proposalId: string;
+  parentCommentId?: string;
+  anchorKind: CommentAnchorKind;
+  filePath?: string;
+  lineNumber?: number;
+  assetRef?: string;
+  authorId: string;
+  body: string;
+  status: "OPEN" | "RESOLVED" | string;
+  resolvedBy?: string;
+  resolvedAt?: string;
+  createdAt: string;
+}
+
+export interface ProposalCheck {
+  name: "compile_diagnostics" | "merge_conflicts" | "blast_radius" | "approvals" | string;
+  status: "PASS" | "WARN" | "FAIL" | string;
+  summary: string;
+  details?: Record<string, unknown>;
+}
+
+export interface ProposalDetail {
+  proposal: ChangeProposal;
+  protection: BranchProtection;
+  checks: ProposalCheck[];
+  canMerge: boolean;
+  blockingReasons: string[];
+  changeset: { changes?: SpecChange[] | null };
+  globalDiff?: GlobalBranchDiff;
+  impact?: ImpactReport;
+  conflicts?: MergeConflict[];
+  diagnostics?: SpecDiagnostic[];
+  reviews: ProposalReview[];
+  comments: ProposalComment[];
+  approvalsCount: number;
+  requiredApprovals: number;
+  staleApprovalsCount: number;
+  hasBreakingChanges: boolean;
+}
+
+export interface ProposalMergeOutcome {
+  proposal: ChangeProposal;
+  publish?: { version: number; status: string; reused?: boolean };
+  checkpointId?: string;
+  partialWarnings?: string[];
 }
 
 export interface StudioAuditEntry {

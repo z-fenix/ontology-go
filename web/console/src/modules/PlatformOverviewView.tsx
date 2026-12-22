@@ -136,7 +136,11 @@ export function PlatformOverviewView({
             };
           }
           try {
-            const c = await getCompiledOntology({ ...session, ontology: summary.apiName });
+            const c = await getCompiledOntology({
+              ...session,
+              ontology: summary.apiName,
+              branch: summary.apiName === session.ontology ? session.branch : "main",
+            });
             return {
               summary,
               i18n: c.i18n,

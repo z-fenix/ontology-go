@@ -71,6 +71,7 @@ export interface SessionConfig {
   token: string;
   ontology: string;
   scenarioId: string;
+  branch?: string;
 }
 
 export class ApiError extends Error {
@@ -119,6 +120,10 @@ function buildHeaders(cfg: SessionConfig, includeScenario: boolean, extra?: Reco
   if (includeScenario && cfg.scenarioId.trim()) {
     h["X-Onto-Scenario"] = cfg.scenarioId.trim();
   }
+  const activeBranch = cfg.branch?.trim();
+  if (activeBranch && activeBranch !== "main") {
+    h["X-Onto-Branch"] = activeBranch;
+  }
   if (extra) Object.assign(h, extra);
   return h;
 }
@@ -166,7 +171,14 @@ export async function listOntologies(cfg: SessionConfig): Promise<OntologySummar
 }
 
 export function getCompiledOntology(cfg: SessionConfig, version?: number): Promise<CompiledOntology> {
-  const q = version ? `?version=${version}` : "";
+  const params = new URLSearchParams();
+  if (version) params.set("version", String(version));
+  const activeBranch = cfg.branch?.trim();
+  if (!version && activeBranch && activeBranch !== "main") {
+    params.set("branch", activeBranch);
+  }
+  const qs = params.toString();
+  const q = qs ? `?${qs}` : "";
   return requestJson<CompiledOntology>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/compiled${q}`, cfg);
 }
 
@@ -1138,11 +1150,21 @@ export function getTimeSeriesPoints(
 
 import type {
   BranchFilesResponse,
+  BranchProtection,
+  BranchSyncResult,
   BranchValidateResult,
+  ChangeProposal,
+  CommentAnchorKind,
+  GlobalBranchDiff,
   InspectPackageResult,
   InstallPackageResult,
   MergeBranchResult,
   PackageInstallRecord,
+  ProposalComment,
+  ProposalDetail,
+  ProposalMergeOutcome,
+  ProposalReview,
+  ReviewDecision,
   SourceFile,
   StudioAuditEntry,
 } from "./types";
@@ -1235,6 +1257,223 @@ export async function listStudioAudit(cfg: SessionConfig, limit = 50): Promise<S
     cfg,
   );
   return res.entries ?? [];
+}
+
+// ---------- Change Proposals, Global Branch Diff, Sync & Branch Protection ----------
+
+export function getBranchProtection(cfg: SessionConfig): Promise<BranchProtection> {
+  return requestJson<BranchProtection>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/branch-protection`,
+    cfg,
+  );
+}
+
+export function updateBranchProtection(
+  cfg: SessionConfig,
+  policy: Omit<BranchProtection, "orgId" | "ontology" | "updatedBy" | "updatedAt">,
+): Promise<BranchProtection> {
+  return requestJson<BranchProtection>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/branch-protection`,
+    cfg,
+    { method: "PUT", body: policy },
+  );
+}
+
+export function getGlobalBranchDiff(cfg: SessionConfig, branch: string): Promise<GlobalBranchDiff> {
+  return requestJson<GlobalBranchDiff>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/branches/${enc(branch)}/global-diff`,
+    cfg,
+  );
+}
+
+export async function syncBranchFromMain(cfg: SessionConfig, branch: string): Promise<BranchSyncResult> {
+  const headers = buildHeaders(cfg, false);
+  const resp = await authorizedFetch(
+    `${OMS_URL}/api/v1/ontologies/${enc(cfg.ontology)}/branches/${enc(branch)}/sync-main`,
+    { method: "POST", headers },
+  );
+  const text = await resp.text();
+  const parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  if (resp.status === 409 && Array.isArray(parsed.conflicts)) {
+    return parsed as unknown as BranchSyncResult;
+  }
+  if (!resp.ok) {
+    const code = typeof parsed.errorCode === "string" ? parsed.errorCode : `HTTP_${resp.status}`;
+    const msg = typeof parsed.message === "string" ? parsed.message : text || resp.statusText;
+    throw new ApiError(resp.status, code, msg, parsed.details as Record<string, unknown> | undefined);
+  }
+  return parsed as unknown as BranchSyncResult;
+}
+
+export function resolveBranchConflicts(
+  cfg: SessionConfig,
+  branch: string,
+  expectedMainVersion: number,
+  files: SourceFile[],
+): Promise<BranchSyncResult> {
+  return requestJson<BranchSyncResult>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/branches/${enc(branch)}/resolve-conflicts`,
+    cfg,
+    { method: "POST", body: { expectedMainVersion, files } },
+  );
+}
+
+export async function listProposals(
+  cfg: SessionConfig,
+  filters: { status?: string; branch?: string; author?: string; limit?: number } = {},
+): Promise<ChangeProposal[]> {
+  const params = new URLSearchParams();
+  if (filters.status) params.set("status", filters.status);
+  if (filters.branch) params.set("branch", filters.branch);
+  if (filters.author) params.set("author", filters.author);
+  if (filters.limit) params.set("limit", String(filters.limit));
+  const qs = params.toString();
+  const res = await requestJson<{ proposals?: ChangeProposal[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/proposals${qs ? `?${qs}` : ""}`,
+    cfg,
+  );
+  return res.proposals ?? [];
+}
+
+export function createProposal(
+  cfg: SessionConfig,
+  input: {
+    title: string;
+    description?: string;
+    sourceBranch: string;
+    submitImmediately?: boolean;
+    promoteIcebergBranches?: boolean;
+    linkedIcebergDatasets?: string[];
+  },
+): Promise<ChangeProposal> {
+  return requestJson<ChangeProposal>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/proposals`,
+    cfg,
+    { method: "POST", body: input },
+  );
+}
+
+export function getProposalDetail(cfg: SessionConfig, proposalId: string): Promise<ProposalDetail> {
+  return requestJson<ProposalDetail>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/proposals/${enc(proposalId)}`,
+    cfg,
+  );
+}
+
+export function submitProposal(cfg: SessionConfig, proposalId: string): Promise<ChangeProposal> {
+  return requestJson<ChangeProposal>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/proposals/${enc(proposalId)}/submit`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export function reviewProposal(
+  cfg: SessionConfig,
+  proposalId: string,
+  decision: ReviewDecision,
+  body = "",
+): Promise<ProposalDetail> {
+  return requestJson<ProposalDetail>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/proposals/${enc(proposalId)}/reviews`,
+    cfg,
+    { method: "POST", body: { decision, body } },
+  );
+}
+
+export function dismissProposalReview(
+  cfg: SessionConfig,
+  proposalId: string,
+  reviewId: string,
+  reason = "",
+): Promise<ProposalReview> {
+  return requestJson<ProposalReview>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/proposals/${enc(proposalId)}/reviews/${enc(reviewId)}/dismiss`,
+    cfg,
+    { method: "POST", body: { reason } },
+  );
+}
+
+export function addProposalComment(
+  cfg: SessionConfig,
+  proposalId: string,
+  input: {
+    parentCommentId?: string;
+    anchorKind?: CommentAnchorKind;
+    filePath?: string;
+    lineNumber?: number;
+    assetRef?: string;
+    body: string;
+  },
+): Promise<ProposalComment> {
+  return requestJson<ProposalComment>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/proposals/${enc(proposalId)}/comments`,
+    cfg,
+    { method: "POST", body: input },
+  );
+}
+
+export function resolveProposalComment(
+  cfg: SessionConfig,
+  proposalId: string,
+  commentId: string,
+): Promise<ProposalComment> {
+  return requestJson<ProposalComment>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/proposals/${enc(proposalId)}/comments/${enc(commentId)}/resolve`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export function mergeProposal(
+  cfg: SessionConfig,
+  proposalId: string,
+  input: {
+    acknowledgeBreaking?: boolean;
+    justification?: string;
+    allowConstraintTightening?: boolean;
+    confirmDropAllEdits?: string[];
+  } = {},
+): Promise<ProposalMergeOutcome> {
+  return requestJson<ProposalMergeOutcome>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/proposals/${enc(proposalId)}/merge`,
+    cfg,
+    { method: "POST", body: input },
+  );
+}
+
+export function promoteProposalIceberg(
+  cfg: SessionConfig,
+  proposalId: string,
+): Promise<{ promoted: string[]; partialWarnings?: string[] }> {
+  return requestJson<{ promoted: string[]; partialWarnings?: string[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/proposals/${enc(proposalId)}/promote-iceberg`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export function closeProposal(cfg: SessionConfig, proposalId: string): Promise<ChangeProposal> {
+  return requestJson<ChangeProposal>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/proposals/${enc(proposalId)}/close`,
+    cfg,
+    { method: "POST" },
+  );
 }
 
 // ---------- Ontology Package Marketplace ----------
