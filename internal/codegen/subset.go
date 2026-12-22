@@ -59,10 +59,50 @@ type DriftIssue struct {
 }
 
 // ParseAppManifest parses a YAML or JSON application SDK manifest file.
+// Supports both flat SubsetSpec documents and wrapped `application:` / `sdkApplication:` blocks.
 func ParseAppManifest(raw []byte) (*SubsetSpec, error) {
-	var m SubsetSpec
-	if err := yaml.Unmarshal(raw, &m); err != nil {
+	type appEnvelope struct {
+		Application    *SubsetSpec `yaml:"application" json:"application"`
+		SDKApplication *SubsetSpec `yaml:"sdkApplication" json:"sdkApplication"`
+		APIName        string      `yaml:"apiName" json:"apiName"`
+		SubsetSpec     `yaml:",inline"`
+	}
+	var env appEnvelope
+	if err := yaml.Unmarshal(raw, &env); err != nil {
 		return nil, fmt.Errorf("parse sdk app manifest: %w", err)
+	}
+	var m SubsetSpec
+	switch {
+	case env.Application != nil:
+		m = *env.Application
+		if m.AppID == "" {
+			var sub struct {
+				Application struct {
+					APIName string `yaml:"apiName" json:"apiName"`
+				} `yaml:"application" json:"application"`
+			}
+			_ = yaml.Unmarshal(raw, &sub)
+			m.AppID = sub.Application.APIName
+		}
+	case env.SDKApplication != nil:
+		m = *env.SDKApplication
+		if m.AppID == "" {
+			var sub struct {
+				SDKApplication struct {
+					APIName string `yaml:"apiName" json:"apiName"`
+				} `yaml:"sdkApplication" json:"sdkApplication"`
+			}
+			_ = yaml.Unmarshal(raw, &sub)
+			m.AppID = sub.SDKApplication.APIName
+		}
+	default:
+		m = env.SubsetSpec
+		if m.AppID == "" {
+			m.AppID = env.APIName
+		}
+	}
+	if m.IsEmpty() {
+		return nil, fmt.Errorf("sdk app manifest must declare at least one of objectTypes, interfaces, linkTypes, actionTypes, or functionTypes")
 	}
 	return &m, nil
 }

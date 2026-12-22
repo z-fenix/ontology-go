@@ -214,6 +214,9 @@ func BuildArchive(opts BuildOptions, files []FileEntry) ([]byte, *PackageManifes
 		}
 	}
 	owned := ExtractOwnership(opts.Compiled, norm)
+	if opts.Compiled == nil {
+		owned = ExtractOwnershipFromFiles(norm)
+	}
 
 	manifest := PackageManifest{
 		FormatVersion:      FormatVersion,
@@ -404,6 +407,10 @@ func RenderBindings(pkg *ParsedPackage, targetOntology string, bindings map[stri
 	targetOntology = strings.TrimSpace(targetOntology)
 	out := make([]FileEntry, 0, len(pkg.Files))
 	for _, f := range pkg.Files {
+		base := strings.ToLower(path.Base(f.Path))
+		if base == "package.yaml" || base == "package.yml" {
+			continue
+		}
 		content := reBindingPlaceholder.ReplaceAllStringFunc(f.Content, func(match string) string {
 			m := reBindingPlaceholder.FindStringSubmatch(match)
 			if len(m) == 2 {
@@ -561,6 +568,11 @@ func extractOntologyHeader(files []FileEntry) (apiName, displayName, description
 		}
 	}
 	return "", "", ""
+}
+
+// IsOntologyRootContent reports whether a YAML file declares a top-level `ontology:` root block.
+func IsOntologyRootContent(content string) bool {
+	return isOntologyRootContent(content)
 }
 
 func isOntologyRootContent(content string) bool {

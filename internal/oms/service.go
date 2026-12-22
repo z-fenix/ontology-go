@@ -48,6 +48,8 @@ type PublishInput struct {
 	// ConfirmDropAllEdits lists the object types whose dropAllEdits migration may run in this
 	// publish. Dropping user edits is irreversible, so it is never implied.
 	ConfirmDropAllEdits []string `json:"confirmDropAllEdits,omitempty"`
+	// AllowPackageAssetRemoval permits explicit owner-confirmed removal of assets owned by an uninstalled package.
+	AllowPackageAssetRemoval bool `json:"-"`
 }
 
 // SourceFile is one YAML source as sent by ontoctl.
@@ -134,6 +136,9 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*PublishResult,
 	blocking := make([]spec.Change, 0, len(missing))
 	for _, c := range missing {
 		if c.Kind == spec.TightenConstraint && in.AllowTighten {
+			continue
+		}
+		if in.AllowPackageAssetRemoval && (c.Kind == spec.DropObjectTypeC || c.Kind == spec.DropLinkType || c.Kind == spec.DropValueType || c.Kind == spec.DropProperty) {
 			continue
 		}
 		blocking = append(blocking, c)

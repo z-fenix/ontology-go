@@ -23,55 +23,69 @@ import (
 
 // PackageInstallRecord is one row of oms.package_install.
 type PackageInstallRecord struct {
-	ID               string                    `json:"id"`
-	OrgID            string                    `json:"orgId"`
-	PackageName      string                    `json:"packageName"`
-	PackageVersion   string                    `json:"packageVersion"`
-	SourceOntology   string                    `json:"sourceOntology"`
-	TargetOntology   string                    `json:"targetOntology"`
-	InstalledVersion int64                     `json:"installedVersion"`
-	ChecksumSHA256   string                    `json:"checksumSha256"`
-	Manifest         pkgbundle.PackageManifest `json:"manifest"`
-	Bindings         map[string]string         `json:"bindings,omitempty"`
-	InstalledBy      string                    `json:"installedBy"`
-	InstalledAt      time.Time                 `json:"installedAt"`
+	ID                   string                      `json:"id"`
+	OrgID                string                      `json:"orgId"`
+	PackageName          string                      `json:"packageName"`
+	PackageVersion       string                      `json:"packageVersion"`
+	SourceOntology       string                      `json:"sourceOntology"`
+	TargetOntology       string                      `json:"targetOntology"`
+	InstalledVersion     int64                       `json:"installedVersion"`
+	ChecksumSHA256       string                      `json:"checksumSha256"`
+	Manifest             pkgbundle.PackageManifest   `json:"manifest"`
+	Bindings             map[string]string           `json:"bindings,omitempty"`
+	InstalledBy          string                      `json:"installedBy"`
+	InstalledAt          time.Time                   `json:"installedAt"`
+	Status               string                      `json:"status"`
+	PreviousInstallID    string                      `json:"previousInstallId,omitempty"`
+	ResolvedDependencies []pkgbundle.InstallPlanStep `json:"resolvedDependencies,omitempty"`
+	OwnedAssets          pkgbundle.AssetOwnership    `json:"ownedAssets"`
 }
 
 // ExportPackageInput specifies which active ontology to bundle into an .ontopkg.tar.gz archive.
 type ExportPackageInput struct {
-	Ontology       string `json:"ontology"`
-	PackageName    string `json:"packageName,omitempty"`
-	PackageVersion string `json:"packageVersion,omitempty"`
-	Description    string `json:"description,omitempty"`
+	Ontology           string                        `json:"ontology"`
+	PackageName        string                        `json:"packageName,omitempty"`
+	PackageVersion     string                        `json:"packageVersion,omitempty"`
+	Description        string                        `json:"description,omitempty"`
+	MinPlatformVersion string                        `json:"minPlatformVersion,omitempty"`
+	Dependencies       []pkgbundle.PackageDependency `json:"dependencies,omitempty"`
 }
 
 // InspectPackageResult previews a verified .ontopkg.tar.gz archive against the target tenant/ontology.
 type InspectPackageResult struct {
-	ChecksumVerified bool                      `json:"checksumVerified"`
-	Manifest         pkgbundle.PackageManifest `json:"manifest"`
-	TargetOntology   string                    `json:"targetOntology"`
-	TargetExists     bool                      `json:"targetExists"`
-	ExistingVersion  int64                     `json:"existingVersion,omitempty"`
-	ChangeSet        *spec.ChangeSet           `json:"changeset,omitempty"`
-	Bindings         []pkgbundle.BindingSlot   `json:"bindings"`
-	FilePaths        []string                  `json:"filePaths"`
+	ChecksumVerified   bool                          `json:"checksumVerified"`
+	Manifest           pkgbundle.PackageManifest     `json:"manifest"`
+	TargetOntology     string                        `json:"targetOntology"`
+	TargetExists       bool                          `json:"targetExists"`
+	ExistingVersion    int64                         `json:"existingVersion,omitempty"`
+	ChangeSet          *spec.ChangeSet               `json:"changeset,omitempty"`
+	Bindings           []pkgbundle.BindingSlot       `json:"bindings"`
+	FilePaths          []string                      `json:"filePaths"`
+	DependencyPlan     []pkgbundle.InstallPlanStep   `json:"dependencyPlan,omitempty"`
+	DependencyError    string                        `json:"dependencyError,omitempty"`
+	OwnershipConflicts []pkgbundle.OwnershipConflict `json:"ownershipConflicts,omitempty"`
 }
 
-// InstallPackageInput installs a verified .ontopkg.tar.gz archive with target bindings.
+// InstallPackageInput installs a verified .ontopkg.tar.gz archive (or a release from the tenant registry) with target bindings.
 type InstallPackageInput struct {
-	ArchiveBase64  string            `json:"archiveBase64"`
-	TargetOntology string            `json:"targetOntology,omitempty"`
-	Bindings       map[string]string `json:"bindings,omitempty"`
-	DryRun         bool              `json:"dryRun,omitempty"`
-	AllowTighten   bool              `json:"allowConstraintTightening,omitempty"`
+	ArchiveBase64       string            `json:"archiveBase64,omitempty"`
+	PackageName         string            `json:"packageName,omitempty"`
+	PackageVersion      string            `json:"packageVersion,omitempty"`
+	TargetOntology      string            `json:"targetOntology,omitempty"`
+	Bindings            map[string]string `json:"bindings,omitempty"`
+	InstallDependencies bool              `json:"installDependencies,omitempty"`
+	DryRun              bool              `json:"dryRun,omitempty"`
+	AllowTighten        bool              `json:"allowConstraintTightening,omitempty"`
 }
 
 // InstallPackageResult reports the installed package record and underlying OMS publish outcome.
 type InstallPackageResult struct {
-	Install  *PackageInstallRecord     `json:"install,omitempty"`
-	Publish  *PublishResult            `json:"publish"`
-	Manifest pkgbundle.PackageManifest `json:"manifest"`
-	Runtimes []string                  `json:"runtimes,omitempty"`
+	Install        *PackageInstallRecord       `json:"install,omitempty"`
+	InstalledSteps []PackageInstallRecord      `json:"installedSteps,omitempty"`
+	Plan           []pkgbundle.InstallPlanStep `json:"plan,omitempty"`
+	Publish        *PublishResult              `json:"publish"`
+	Manifest       pkgbundle.PackageManifest   `json:"manifest"`
+	Runtimes       []string                    `json:"runtimes,omitempty"`
 }
 
 // InsertPackageInstall persists one package installation record under tenant RLS.
@@ -81,14 +95,28 @@ func (s *Store) InsertPackageInstall(ctx context.Context, rec PackageInstallReco
 		rec.ID = newPackageInstallID()
 	}
 	rec.OrgID = orgID
+	if rec.Status == "" {
+		rec.Status = PackageStatusActive
+	}
 	if rec.Bindings == nil {
 		rec.Bindings = map[string]string{}
+	}
+	if rec.ResolvedDependencies == nil {
+		rec.ResolvedDependencies = []pkgbundle.InstallPlanStep{}
 	}
 	rawManifest, err := json.Marshal(rec.Manifest)
 	if err != nil {
 		return nil, err
 	}
 	rawBindings, err := json.Marshal(rec.Bindings)
+	if err != nil {
+		return nil, err
+	}
+	rawDeps, err := json.Marshal(rec.ResolvedDependencies)
+	if err != nil {
+		return nil, err
+	}
+	rawOwned, err := json.Marshal(rec.OwnedAssets)
 	if err != nil {
 		return nil, err
 	}
@@ -103,11 +131,13 @@ func (s *Store) InsertPackageInstall(ctx context.Context, rec PackageInstallReco
 	}
 	if err := tx.QueryRow(ctx, `
 INSERT INTO oms.package_install
-  (id, org_id, package_name, package_version, source_ontology, target_ontology, installed_version, checksum_sha256, manifest, bindings, installed_by)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+  (id, org_id, package_name, package_version, source_ontology, target_ontology, installed_version,
+   checksum_sha256, manifest, bindings, installed_by, status, previous_install_id, resolved_dependencies, owned_assets)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
 RETURNING installed_at`,
 		rec.ID, orgID, rec.PackageName, rec.PackageVersion, rec.SourceOntology, rec.TargetOntology,
 		rec.InstalledVersion, rec.ChecksumSHA256, rawManifest, rawBindings, rec.InstalledBy,
+		rec.Status, rec.PreviousInstallID, rawDeps, rawOwned,
 	).Scan(&rec.InstalledAt); err != nil {
 		return nil, err
 	}
@@ -120,6 +150,14 @@ RETURNING installed_at`,
 // ListPackageInstalls lists installed ontology packages for the active tenant org, newest first.
 func (s *Store) ListPackageInstalls(ctx context.Context, targetOntology string) ([]PackageInstallRecord, error) {
 	orgID := tenant.OrgFrom(ctx)
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if err := tenant.ApplyTx(ctx, tx); err != nil {
+		return nil, err
+	}
 	var (
 		query string
 		args  []any
@@ -127,7 +165,8 @@ func (s *Store) ListPackageInstalls(ctx context.Context, targetOntology string) 
 	if strings.TrimSpace(targetOntology) != "" {
 		query = `
 SELECT id, org_id, package_name, package_version, source_ontology, target_ontology, installed_version,
-       checksum_sha256, manifest, bindings, installed_by, installed_at
+       checksum_sha256, manifest, bindings, installed_by, installed_at,
+       status, previous_install_id, resolved_dependencies, owned_assets
 FROM oms.package_install
 WHERE org_id = $1 AND target_ontology = $2
 ORDER BY installed_at DESC`
@@ -135,13 +174,14 @@ ORDER BY installed_at DESC`
 	} else {
 		query = `
 SELECT id, org_id, package_name, package_version, source_ontology, target_ontology, installed_version,
-       checksum_sha256, manifest, bindings, installed_by, installed_at
+       checksum_sha256, manifest, bindings, installed_by, installed_at,
+       status, previous_install_id, resolved_dependencies, owned_assets
 FROM oms.package_install
 WHERE org_id = $1
 ORDER BY installed_at DESC`
 		args = []any{orgID}
 	}
-	rows, err := s.db.Query(ctx, query, args...)
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -149,23 +189,22 @@ ORDER BY installed_at DESC`
 	out := make([]PackageInstallRecord, 0)
 	for rows.Next() {
 		var rec PackageInstallRecord
-		var rawManifest, rawBindings []byte
+		var rawManifest, rawBindings, rawDeps, rawOwned []byte
 		if err := rows.Scan(
 			&rec.ID, &rec.OrgID, &rec.PackageName, &rec.PackageVersion, &rec.SourceOntology,
 			&rec.TargetOntology, &rec.InstalledVersion, &rec.ChecksumSHA256,
 			&rawManifest, &rawBindings, &rec.InstalledBy, &rec.InstalledAt,
+			&rec.Status, &rec.PreviousInstallID, &rawDeps, &rawOwned,
 		); err != nil {
 			return nil, err
 		}
-		if len(rawManifest) > 0 {
-			_ = json.Unmarshal(rawManifest, &rec.Manifest)
-		}
-		if len(rawBindings) > 0 {
-			_ = json.Unmarshal(rawBindings, &rec.Bindings)
-		}
+		unmarshalInstallJSON(&rec, rawManifest, rawBindings, rawDeps, rawOwned)
 		out = append(out, rec)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, tx.Commit(ctx)
 }
 
 // ExportPackage bundles an active ontology's stored source files and runtime slots into a .ontopkg.tar.gz archive.
@@ -200,12 +239,14 @@ func (s *Service) ExportPackage(ctx context.Context, in ExportPackageInput, acto
 		}
 	}
 	archive, manifest, err := pkgbundle.BuildArchive(pkgbundle.BuildOptions{
-		Name:        in.PackageName,
-		Version:     in.PackageVersion,
-		Description: in.Description,
-		CreatedBy:   actor,
-		Compiled:    active,
-		Runtimes:    rtSlots,
+		Name:               in.PackageName,
+		Version:            in.PackageVersion,
+		Description:        in.Description,
+		MinPlatformVersion: in.MinPlatformVersion,
+		Dependencies:       in.Dependencies,
+		CreatedBy:          actor,
+		Compiled:           active,
+		Runtimes:           rtSlots,
 	}, entries)
 	if err != nil {
 		return nil, nil, apperr.BadRequest("PACKAGE_BUILD_FAILED", "%v", err)
@@ -253,85 +294,96 @@ func (s *Service) InspectPackage(ctx context.Context, archiveBytes []byte, targe
 				}
 			}
 		}
+		if plan, _, perr := s.PlanPackageInstall(ctx, archiveBytes, PackagePlanRequest{TargetOntology: target}); perr == nil && plan != nil {
+			res.DependencyPlan = plan.Steps
+			res.OwnershipConflicts = plan.OwnershipConflicts
+		} else if perr != nil {
+			res.DependencyError = perr.Error()
+		}
 	}
 	return res, nil
 }
 
-// InstallPackage verifies an .ontopkg.tar.gz bundle, applies bindings, publishes to targetOntology, and records installation.
+// InstallPackage verifies an .ontopkg.tar.gz bundle (or fetches a release from oms.package_release),
+// resolves its SemVer dependency plan & asset ownership, applies bindings, publishes to targetOntology, and records installation.
 func (s *Service) InstallPackage(ctx context.Context, archiveBytes []byte, in InstallPackageInput, actor string) (*InstallPackageResult, error) {
-	parsed, err := pkgbundle.ReadAndVerifyArchive(archiveBytes)
-	if err != nil {
-		return nil, apperr.BadRequest("INVALID_PACKAGE", "%v", err)
-	}
-	target := strings.TrimSpace(in.TargetOntology)
-	if target == "" {
-		target = parsed.Manifest.SourceOntology
-	}
-	if target == "" {
-		return nil, apperr.BadRequest("INVALID_TARGET_ONTOLOGY", "targetOntology is required")
-	}
-	rendered, err := pkgbundle.RenderBindings(parsed, target, in.Bindings)
-	if err != nil {
-		return nil, apperr.BadRequest("MISSING_BINDINGS", "%v", err)
-	}
-	srcFiles := make([]SourceFile, 0, len(rendered))
-	for _, rf := range rendered {
-		srcFiles = append(srcFiles, SourceFile{Path: rf.Path, Content: rf.Content})
-	}
-	pubRes, err := s.Publish(ctx, PublishInput{
-		Ontology:     target,
-		GitCommit:    fmt.Sprintf("pkg:%s@%s", parsed.Manifest.Name, parsed.Manifest.Version),
-		Files:        srcFiles,
-		DryRun:       in.DryRun,
-		Actor:        actor,
-		AllowTighten: in.AllowTighten,
+	plan, rootParsed, err := s.PlanPackageInstall(ctx, archiveBytes, PackagePlanRequest{
+		PackageName:    in.PackageName,
+		PackageVersion: in.PackageVersion,
+		TargetOntology: in.TargetOntology,
 	})
 	if err != nil {
 		return nil, err
+	}
+	if len(plan.OwnershipConflicts) > 0 {
+		parts := make([]string, 0, len(plan.OwnershipConflicts))
+		for _, c := range plan.OwnershipConflicts {
+			parts = append(parts, fmt.Sprintf("%s %q already owned by %s", c.AssetKind, c.AssetName, c.OwnerPackage))
+		}
+		return nil, apperr.Conflict("ASSET_OWNERSHIP_CONFLICT",
+			"cannot install %s@%s into %q: %s", plan.PackageName, plan.PackageVersion, plan.TargetOntology, strings.Join(parts, "; ")).
+			WithDetails(map[string]any{"conflicts": plan.OwnershipConflicts})
+	}
+
+	// Verify whether cascading dependency installation is needed and permitted.
+	var pendingDeps []string
+	for _, st := range plan.Steps {
+		if st.PackageName == rootParsed.Manifest.Name {
+			continue
+		}
+		if st.Action == "INSTALL" || st.Action == "UPGRADE" {
+			pendingDeps = append(pendingDeps, fmt.Sprintf("%s@%s", st.PackageName, st.Version))
+		}
+	}
+	if len(pendingDeps) > 0 && !in.InstallDependencies {
+		return nil, apperr.Conflict("MISSING_DEPENDENCY",
+			"package %s@%s requires installing dependencies first (%s); pass installDependencies=true to install them in topological order",
+			plan.PackageName, plan.PackageVersion, strings.Join(pendingDeps, ", ")).
+			WithDetails(map[string]any{"pendingDependencies": pendingDeps, "steps": plan.Steps})
 	}
 
 	out := &InstallPackageResult{
-		Publish:  pubRes,
-		Manifest: parsed.Manifest,
-	}
-	if in.DryRun {
-		return out, nil
+		Plan:     plan.Steps,
+		Manifest: rootParsed.Manifest,
 	}
 
-	// Register declared/overridden runtime endpoints for the installed target ontology.
-	for _, rt := range parsed.Manifest.Runtimes {
-		endpoint := strings.TrimSpace(rt.Endpoint)
-		if override, ok := in.Bindings["runtime."+rt.Name+".endpoint"]; ok && strings.TrimSpace(override) != "" {
-			endpoint = strings.TrimSpace(override)
+	for _, st := range plan.Steps {
+		if st.Action == "SATISFIED" {
+			continue
 		}
-		if endpoint != "" {
-			if _, rerr := s.store.UpsertRuntime(ctx, FunctionRuntimeRecord{
-				Ontology:    target,
-				RuntimeName: rt.Name,
-				BaseURL:     endpoint,
-				Status:      "ACTIVE",
-				UpdatedBy:   actor,
-			}); rerr == nil {
-				out.Runtimes = append(out.Runtimes, rt.Name)
+		var stepParsed *pkgbundle.ParsedPackage
+		if st.PackageName == rootParsed.Manifest.Name && st.Version == rootParsed.Manifest.Version {
+			stepParsed = rootParsed
+		} else {
+			rel, rerr := s.store.GetPackageRelease(ctx, st.PackageName, st.Version, true)
+			if rerr != nil {
+				return nil, rerr
+			}
+			stepParsed, err = pkgbundle.ReadAndVerifyArchive(rel.ArchiveBytes)
+			if err != nil {
+				return nil, apperr.BadRequest("INVALID_PACKAGE", "%v", err)
+			}
+		}
+
+		var stepPlan []pkgbundle.InstallPlanStep
+		if st.PackageName == rootParsed.Manifest.Name {
+			stepPlan = plan.Steps
+		}
+		rec, pubRes, runtimes, aerr := s.applySingleParsedPackage(
+			ctx, stepParsed, plan.TargetOntology, in.Bindings, in.DryRun, in.AllowTighten, PackageStatusSuperseded, stepPlan, actor,
+		)
+		if aerr != nil {
+			return nil, aerr
+		}
+		out.Publish = pubRes
+		out.Runtimes = append(out.Runtimes, runtimes...)
+		if rec != nil {
+			out.InstalledSteps = append(out.InstalledSteps, *rec)
+			if st.PackageName == rootParsed.Manifest.Name {
+				out.Install = rec
 			}
 		}
 	}
-
-	rec, err := s.store.InsertPackageInstall(ctx, PackageInstallRecord{
-		PackageName:      parsed.Manifest.Name,
-		PackageVersion:   parsed.Manifest.Version,
-		SourceOntology:   parsed.Manifest.SourceOntology,
-		TargetOntology:   target,
-		InstalledVersion: pubRes.Version,
-		ChecksumSHA256:   parsed.Manifest.ChecksumSHA256,
-		Manifest:         parsed.Manifest,
-		Bindings:         in.Bindings,
-		InstalledBy:      actor,
-	})
-	if err != nil {
-		return nil, err
-	}
-	out.Install = rec
 	return out, nil
 }
 
@@ -423,6 +475,7 @@ func (h *Handler) installPackage(w http.ResponseWriter, r *http.Request) {
 		}
 		in.TargetOntology = r.FormValue("targetOntology")
 		in.DryRun = strings.EqualFold(r.FormValue("dryRun"), "true")
+		in.InstallDependencies = strings.EqualFold(r.FormValue("installDependencies"), "true")
 		if rawB := strings.TrimSpace(r.FormValue("bindings")); rawB != "" {
 			if jerr := json.Unmarshal([]byte(rawB), &in.Bindings); jerr != nil {
 				httpx.WriteError(w, r, apperr.BadRequest("INVALID_BINDINGS", "bindings must be valid JSON object: %v", jerr))
@@ -434,9 +487,14 @@ func (h *Handler) installPackage(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, r, derr)
 			return
 		}
-		archiveBytes, err = decodeArchiveBase64(in.ArchiveBase64)
-		if err != nil {
-			httpx.WriteError(w, r, apperr.BadRequest("INVALID_ARCHIVE", "%v", err))
+		if strings.TrimSpace(in.ArchiveBase64) != "" {
+			archiveBytes, err = decodeArchiveBase64(in.ArchiveBase64)
+			if err != nil {
+				httpx.WriteError(w, r, apperr.BadRequest("INVALID_ARCHIVE", "%v", err))
+				return
+			}
+		} else if strings.TrimSpace(in.PackageName) == "" {
+			httpx.WriteError(w, r, apperr.BadRequest("INVALID_ARCHIVE", "either archiveBase64 or packageName is required"))
 			return
 		}
 	}

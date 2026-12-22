@@ -1727,7 +1727,7 @@ paths:
   /api/v1/packages/install:
     post:
       operationId: installPackage
-      summary: Install an .ontopkg.tar.gz package into a target ontology with parameter bindings
+      summary: Install an .ontopkg.tar.gz package or tenant registry release into a target ontology with dependency resolution and parameter bindings
       tags:
       - packages
       responses:
@@ -1739,6 +1739,156 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '403':
           description: 'PERMISSION_DENIED.'
+        '409':
+          description: 'DEPENDENCY_CYCLE, MISSING_DEPENDENCY, VERSION_CONFLICT, or ASSET_OWNERSHIP_CONFLICT.'
+  /api/v1/packages/plan:
+    post:
+      operationId: planPackageInstall
+      summary: Compute deterministic topological dependency plan and asset ownership conflict preview
+      tags:
+      - packages
+      responses:
+        '200':
+          description: Ordered install/upgrade steps and ownership conflict report.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '409':
+          description: 'DEPENDENCY_CYCLE, MISSING_DEPENDENCY, or VERSION_CONFLICT.'
+  /api/v1/packages/upgrade:
+    post:
+      operationId: upgradePackage
+      summary: Upgrade an installed package to a newer SemVer release from the tenant registry
+      tags:
+      - packages
+      responses:
+        '200':
+          description: Package upgraded and prior install marked SUPERSEDED.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          description: 'PERMISSION_DENIED.'
+        '409':
+          description: 'PACKAGE_IN_USE or ASSET_OWNERSHIP_CONFLICT.'
+  /api/v1/packages/rollback:
+    post:
+      operationId: rollbackPackage
+      summary: Roll back an installed package to a prior immutable release from the tenant registry
+      tags:
+      - packages
+      responses:
+        '200':
+          description: Package rolled back safely and active ontology restored.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          description: 'PERMISSION_DENIED.'
+        '409':
+          description: 'PACKAGE_IN_USE, NO_PREVIOUS_INSTALL, or ROLLBACK_INCOMPATIBLE.'
+  /api/v1/packages/uninstall:
+    post:
+      operationId: uninstallPackage
+      summary: Uninstall an installed package after checking dependent package constraints
+      tags:
+      - packages
+      responses:
+        '200':
+          description: Package marked UNINSTALLED and remaining ontology assets updated.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          description: 'PERMISSION_DENIED.'
+        '409':
+          description: 'PACKAGE_IN_USE or PUB002.'
+  /api/v1/packages/releases:
+    get:
+      operationId: listPackageReleases
+      summary: List immutable tenant package releases stored in the registry
+      tags:
+      - packages
+      parameters:
+      - name: packageName
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: includeYanked
+        in: query
+        required: false
+        schema:
+          type: boolean
+      responses:
+        '200':
+          description: Tenant package release catalog.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+    post:
+      operationId: publishPackageRelease
+      summary: Publish an immutable .ontopkg.tar.gz release into the tenant package registry
+      tags:
+      - packages
+      responses:
+        '201':
+          description: Immutable package release stored under tenant RLS.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          description: 'PERMISSION_DENIED.'
+        '409':
+          description: 'RELEASE_ALREADY_EXISTS.'
+  /api/v1/packages/releases/{name}/{version}/download:
+    parameters:
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: version
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: downloadPackageRelease
+      summary: Download the immutable .ontopkg.tar.gz archive for a published package release
+      tags:
+      - packages
+      responses:
+        '200':
+          description: Binary .ontopkg.tar.gz archive with X-Package-Checksum header.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/packages/releases/{name}/{version}/yank:
+    parameters:
+    - name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: version
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: yankPackageRelease
+      summary: Mark or unmark a published package release as yanked (excluded from automatic dependency resolution)
+      tags:
+      - packages
+      responses:
+        '200':
+          description: Updated package release metadata.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          description: 'PERMISSION_DENIED.'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/v1/ontologies/{ont}/pipelines:
     parameters:
     - name: ont
@@ -2714,6 +2864,166 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/sdkApps:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listSDKApps
+      summary: List registered per-application SDK definitions with live transitive closure and ontology drift status
+      tags:
+      - sdk
+      responses:
+        '200':
+          description: Registered SDK applications for the ontology.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+    post:
+      operationId: createSDKApp
+      summary: Register a new least-privilege per-application SDK scope
+      tags:
+      - sdk
+      responses:
+        '201':
+          description: Created SDK application with live closure and drift analysis.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'SDK_APP_EXISTS.'
+  /api/v1/ontologies/{ont}/sdkApps/{appId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: appId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getSDKApp
+      summary: Fetch one SDK application including live transitive closure and ontology drift diagnostics
+      tags:
+      - sdk
+      responses:
+        '200':
+          description: SDK application detail.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: updateSDKApp
+      summary: Update an SDK application's resource scope, OAuth client binding, or metadata
+      tags:
+      - sdk
+      responses:
+        '200':
+          description: Updated SDK application detail.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: deleteSDKApp
+      summary: Delete a registered SDK application and its release history
+      tags:
+      - sdk
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/sdkApps/{appId}/generate:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: appId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: generateSDKApp
+      summary: Generate an application-scoped SDK source file or React npm .tar.gz package (ts, react, react-package, python, java, go)
+      tags:
+      - sdk
+      parameters:
+      - name: format
+        in: query
+        required: false
+        schema:
+          type: string
+          enum: [json]
+      responses:
+        '200':
+          description: Generated SDK source/tarball or JSON preview envelope when format=json.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/sdkApps/{appId}/releases:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: appId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listSDKAppReleases
+      summary: List immutable SDK release snapshots published for an application
+      tags:
+      - sdk
+      responses:
+        '200':
+          description: SDK application release history.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: publishSDKAppRelease
+      summary: Publish an immutable SemVer SDK release snapshot tied to the active ontology version
+      tags:
+      - sdk
+      responses:
+        '201':
+          description: Published SDK release record.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'SDK_RELEASE_EXISTS or SDK_SCOPE_DRIFT.'
   /api/v1/ontologies/{ont}/lineage:
     get:
       summary: Get static field-level lineage DAG for an ontology

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -21,14 +22,42 @@ import (
 func newPackageCmd(stdout, stderr io.Writer) *cobra.Command {
 	pkgCmd := &cobra.Command{
 		Use:   "package",
-		Short: "Export, inspect, and install portable Ontology Packages (.ontopkg.tar.gz)",
+		Short: "Export, publish, resolve dependencies, install, upgrade, and roll back Ontology Packages (.ontopkg.tar.gz)",
 	}
 	pkgCmd.AddCommand(
 		newPackageExportCmd(stdout, stderr),
 		newPackageInspectCmd(stdout),
 		newPackageImportCmd(stdout, stderr),
+		newPackagePublishCmd(stdout, stderr),
+		newPackageReleasesCmd(stdout),
+		newPackagePlanCmd(stdout, stderr),
+		newPackageUpgradeCmd(stdout, stderr),
+		newPackageRollbackCmd(stdout, stderr),
+		newPackageUninstallCmd(stdout, stderr),
+		newPackageTreeCmd(stdout),
 	)
 	return pkgCmd
+}
+
+func parseDepFlags(raw []string) ([]pkgbundle.PackageDependency, error) {
+	deps := make([]pkgbundle.PackageDependency, 0, len(raw))
+	for _, spec := range raw {
+		spec = strings.TrimSpace(spec)
+		if spec == "" {
+			continue
+		}
+		idx := strings.LastIndex(spec, "@")
+		if idx <= 0 || idx >= len(spec)-1 {
+			return nil, fmt.Errorf("invalid --dep %q: expected <packageName>@<semverRange> (e.g. core-assets@^1.0.0)", spec)
+		}
+		name := strings.TrimSpace(spec[:idx])
+		rng := strings.TrimSpace(spec[idx+1:])
+		if _, err := pkgbundle.ParseVersionRange(rng); err != nil {
+			return nil, fmt.Errorf("invalid --dep %q: %w", spec, err)
+		}
+		deps = append(deps, pkgbundle.PackageDependency{Name: name, VersionRange: rng})
+	}
+	return deps, nil
 }
 
 func newPackageExportCmd(stdout, stderr io.Writer) *cobra.Command {
@@ -37,6 +66,8 @@ func newPackageExportCmd(stdout, stderr io.Writer) *cobra.Command {
 		pkgName     string
 		pkgVersion  string
 		description string
+		minPlatform string
+		depFlags    []string
 		omsURL      string
 		ontology    string
 		actor       string
@@ -51,6 +82,10 @@ func newPackageExportCmd(stdout, stderr io.Writer) *cobra.Command {
 			if strings.TrimSpace(outFile) == "" {
 				return fmt.Errorf("--out is required (e.g. --out mro-1.0.0.ontopkg.tar.gz)")
 			}
+			deps, err := parseDepFlags(depFlags)
+			if err != nil {
+				return err
+			}
 
 			// Remote export from live OMS when --oms is specified.
 			if strings.TrimSpace(omsURL) != "" {
@@ -62,18 +97,20 @@ func newPackageExportCmd(stdout, stderr io.Writer) *cobra.Command {
 					return fmt.Errorf("--ontology (or ontology apiName arg) is required with --oms")
 				}
 				body, err := json.Marshal(map[string]any{
-					"ontology":       ontName,
-					"packageName":    pkgName,
-					"packageVersion": pkgVersion,
-					"description":    description,
+					"ontology":           ontName,
+					"packageName":        pkgName,
+					"packageVersion":     pkgVersion,
+					"description":        description,
+					"minPlatformVersion": minPlatform,
+					"dependencies":       deps,
 				})
 				if err != nil {
 					return err
 				}
 				ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 				defer cancel()
-				url := fmt.Sprintf("%s/api/v1/packages/export", strings.TrimRight(omsURL, "/"))
-				req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+				endpoint := fmt.Sprintf("%s/api/v1/packages/export", strings.TrimRight(omsURL, "/"))
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 				if err != nil {
 					return err
 				}
@@ -103,8 +140,8 @@ func newPackageExportCmd(stdout, stderr io.Writer) *cobra.Command {
 				if err := os.WriteFile(outFile, raw, 0o644); err != nil {
 					return err
 				}
-				fmt.Fprintf(stdout, "exported %s@%s (%d files, sha256=%s) -> %s\n",
-					parsed.Manifest.Name, parsed.Manifest.Version, len(parsed.Manifest.Files), parsed.Manifest.ChecksumSHA256[:16], outFile)
+				fmt.Fprintf(stdout, "exported %s@%s (%d files, %d deps, sha256=%s) -> %s\n",
+					parsed.Manifest.Name, parsed.Manifest.Version, len(parsed.Manifest.Files), len(parsed.Manifest.Dependencies), parsed.Manifest.ChecksumSHA256[:16], outFile)
 				return nil
 			}
 
@@ -124,11 +161,13 @@ func newPackageExportCmd(stdout, stderr io.Writer) *cobra.Command {
 				entries = append(entries, pkgbundle.FileEntry{Path: sf.Path, Content: sf.Content})
 			}
 			archive, manifest, err := pkgbundle.BuildArchive(pkgbundle.BuildOptions{
-				Name:        pkgName,
-				Version:     pkgVersion,
-				Description: description,
-				CreatedBy:   actor,
-				Compiled:    ont,
+				Name:               pkgName,
+				Version:            pkgVersion,
+				Description:        description,
+				MinPlatformVersion: minPlatform,
+				Dependencies:       deps,
+				CreatedBy:          actor,
+				Compiled:           ont,
 			}, entries)
 			if err != nil {
 				return err
@@ -136,8 +175,8 @@ func newPackageExportCmd(stdout, stderr io.Writer) *cobra.Command {
 			if err := os.WriteFile(outFile, archive, 0o644); err != nil {
 				return err
 			}
-			fmt.Fprintf(stdout, "exported %s@%s (%d files, %d bindings, sha256=%s) -> %s\n",
-				manifest.Name, manifest.Version, len(manifest.Files), len(manifest.Bindings), manifest.ChecksumSHA256[:16], outFile)
+			fmt.Fprintf(stdout, "exported %s@%s (%d files, %d bindings, %d deps, sha256=%s) -> %s\n",
+				manifest.Name, manifest.Version, len(manifest.Files), len(manifest.Bindings), len(manifest.Dependencies), manifest.ChecksumSHA256[:16], outFile)
 			return nil
 		},
 	}
@@ -145,6 +184,8 @@ func newPackageExportCmd(stdout, stderr io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&pkgName, "name", "", "override package name")
 	cmd.Flags().StringVar(&pkgVersion, "version", "", "package semantic version (default 1.0.0)")
 	cmd.Flags().StringVar(&description, "description", "", "package description")
+	cmd.Flags().StringVar(&minPlatform, "min-platform", "", "minimum platform SemVer")
+	cmd.Flags().StringArrayVar(&depFlags, "dep", nil, "package dependency in name@semverRange format (repeatable)")
 	cmd.Flags().StringVar(&omsURL, "oms", "", "optional OMS base URL to export from a live server")
 	cmd.Flags().StringVar(&ontology, "ontology", "", "source ontology apiName when using --oms")
 	cmd.Flags().StringVar(&actor, "actor", envOr("ONTO_ACTOR", "ontoctl"), "actor identity header")
@@ -157,7 +198,7 @@ func newPackageInspectCmd(stdout io.Writer) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "inspect <file.ontopkg.tar.gz>",
-		Short: "Verify SHA-256 checksums and inspect manifest & binding slots of a package archive",
+		Short: "Verify SHA-256 checksums and inspect manifest, dependencies, ownership, and binding slots",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			raw, err := os.ReadFile(args[0])
@@ -178,6 +219,20 @@ func newPackageInspectCmd(stdout io.Writer) *cobra.Command {
 			fmt.Fprintf(stdout, "Ontology:  %s (%s)\n", m.SourceOntology, m.DisplayName)
 			fmt.Fprintf(stdout, "Checksum:  %s (VERIFIED)\n", m.ChecksumSHA256)
 			fmt.Fprintf(stdout, "Files:     %d\n", len(m.Files))
+			if len(m.Dependencies) > 0 {
+				fmt.Fprintln(stdout, "Dependencies:")
+				for _, d := range m.Dependencies {
+					opt := ""
+					if d.Optional {
+						opt = " (optional)"
+					}
+					fmt.Fprintf(stdout, "  - %s %s%s\n", d.Name, d.VersionRange, opt)
+				}
+			}
+			if len(m.OwnedAssets.ObjectTypes) > 0 || len(m.OwnedAssets.ActionTypes) > 0 {
+				fmt.Fprintf(stdout, "Owned:     objects=%v actions=%v links=%v\n",
+					m.OwnedAssets.ObjectTypes, m.OwnedAssets.ActionTypes, m.OwnedAssets.LinkTypes)
+			}
 			if len(m.Bindings) > 0 {
 				fmt.Fprintln(stdout, "Bindings:")
 				for _, b := range m.Bindings {
@@ -197,32 +252,26 @@ func newPackageInspectCmd(stdout io.Writer) *cobra.Command {
 
 func newPackageImportCmd(stdout, stderr io.Writer) *cobra.Command {
 	var (
-		omsURL         string
-		targetOntology string
-		bindPairs      []string
-		actor          string
-		orgID          string
-		dryRun         bool
-		allowTighten   bool
-		asJSON         bool
-		timeout        time.Duration
+		omsURL              string
+		targetOntology      string
+		pkgName             string
+		pkgVersion          string
+		bindPairs           []string
+		actor               string
+		orgID               string
+		installDependencies bool
+		dryRun              bool
+		allowTighten        bool
+		asJSON              bool
+		timeout             time.Duration
 	)
 	cmd := &cobra.Command{
-		Use:   "import <file.ontopkg.tar.gz>",
-		Short: "Install an .ontopkg.tar.gz package into OMS with parameterized target bindings",
-		Args:  cobra.ExactArgs(1),
+		Use:   "import [file.ontopkg.tar.gz]",
+		Short: "Install an .ontopkg.tar.gz archive or tenant registry release into OMS with dependency resolution",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if strings.TrimSpace(omsURL) == "" {
 				return fmt.Errorf("--oms is required (or set $ONTO_OMS_URL)")
-			}
-			raw, err := os.ReadFile(args[0])
-			if err != nil {
-				return err
-			}
-			// Verify archive locally before transmitting to OMS.
-			parsed, err := pkgbundle.ReadAndVerifyArchive(raw)
-			if err != nil {
-				return fmt.Errorf("package verification failed: %w", err)
 			}
 			bindings := map[string]string{}
 			for _, pair := range bindPairs {
@@ -233,21 +282,41 @@ func newPackageImportCmd(stdout, stderr io.Writer) *cobra.Command {
 				bindings[strings.TrimSpace(pair[:idx])] = strings.TrimSpace(pair[idx+1:])
 			}
 			payload := map[string]any{
-				"archiveBase64":             base64.StdEncoding.EncodeToString(raw),
 				"targetOntology":            targetOntology,
 				"bindings":                  bindings,
+				"installDependencies":       installDependencies,
 				"dryRun":                    dryRun,
 				"allowConstraintTightening": allowTighten,
 			}
+			var labelName, labelVer, fallbackOnt string
+			if len(args) == 1 {
+				raw, err := os.ReadFile(args[0])
+				if err != nil {
+					return err
+				}
+				parsed, err := pkgbundle.ReadAndVerifyArchive(raw)
+				if err != nil {
+					return fmt.Errorf("package verification failed: %w", err)
+				}
+				payload["archiveBase64"] = base64.StdEncoding.EncodeToString(raw)
+				labelName, labelVer, fallbackOnt = parsed.Manifest.Name, parsed.Manifest.Version, parsed.Manifest.SourceOntology
+			} else {
+				if strings.TrimSpace(pkgName) == "" {
+					return fmt.Errorf("provide <file.ontopkg.tar.gz> or --package <name>")
+				}
+				payload["packageName"] = pkgName
+				payload["packageVersion"] = pkgVersion
+				labelName, labelVer = pkgName, pkgVersion
+			}
+
 			body, err := json.Marshal(payload)
 			if err != nil {
 				return err
 			}
-
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
-			url := fmt.Sprintf("%s/api/v1/packages/install", strings.TrimRight(omsURL, "/"))
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+			endpoint := fmt.Sprintf("%s/api/v1/packages/install", strings.TrimRight(omsURL, "/"))
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 			if err != nil {
 				return err
 			}
@@ -280,9 +349,15 @@ func newPackageImportCmd(stdout, stderr io.Writer) *cobra.Command {
 				Install *struct {
 					ID               string `json:"id"`
 					OrgID            string `json:"orgId"`
+					PackageName      string `json:"packageName"`
+					PackageVersion   string `json:"packageVersion"`
 					TargetOntology   string `json:"targetOntology"`
 					InstalledVersion int64  `json:"installedVersion"`
 				} `json:"install"`
+				InstalledSteps []struct {
+					PackageName    string `json:"packageName"`
+					PackageVersion string `json:"packageVersion"`
+				} `json:"installedSteps"`
 				Publish struct {
 					Version int64  `json:"version"`
 					Status  string `json:"status"`
@@ -291,11 +366,14 @@ func newPackageImportCmd(stdout, stderr io.Writer) *cobra.Command {
 			_ = json.Unmarshal(respBytes, &out)
 			target := targetOntology
 			if target == "" {
-				target = parsed.Manifest.SourceOntology
+				target = fallbackOnt
+			}
+			if out.Install != nil {
+				labelName, labelVer, target = out.Install.PackageName, out.Install.PackageVersion, out.Install.TargetOntology
 			}
 			if dryRun {
 				fmt.Fprintf(stdout, "dry-run succeeded for %s@%s -> target=%s (status=%s)\n",
-					parsed.Manifest.Name, parsed.Manifest.Version, target, out.Publish.Status)
+					labelName, labelVer, target, out.Publish.Status)
 				return nil
 			}
 			installID := ""
@@ -304,19 +382,456 @@ func newPackageImportCmd(stdout, stderr io.Writer) *cobra.Command {
 				installID = out.Install.ID
 				org = out.Install.OrgID
 			}
-			fmt.Fprintf(stdout, "installed %s@%s -> org=%s ontology=%s v%d (installId=%s)\n",
-				parsed.Manifest.Name, parsed.Manifest.Version, org, target, out.Publish.Version, installID)
+			fmt.Fprintf(stdout, "installed %s@%s (%d step(s)) -> org=%s ontology=%s v%d (installId=%s)\n",
+				labelName, labelVer, len(out.InstalledSteps), org, target, out.Publish.Version, installID)
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&omsURL, "oms", os.Getenv("ONTO_OMS_URL"), "OMS base URL (default $ONTO_OMS_URL)")
 	cmd.Flags().StringVar(&targetOntology, "target-ontology", "", "target ontology apiName (default sourceOntology)")
+	cmd.Flags().StringVar(&pkgName, "package", "", "install from tenant registry by packageName instead of local file")
+	cmd.Flags().StringVar(&pkgVersion, "version", "", "optional registry packageVersion (defaults to latest)")
 	cmd.Flags().StringArrayVar(&bindPairs, "bind", nil, "parameter binding override in key=value format (repeatable)")
+	cmd.Flags().BoolVar(&installDependencies, "install-dependencies", false, "automatically install/upgrade required dependencies in topological order")
 	cmd.Flags().StringVar(&actor, "actor", envOr("ONTO_ACTOR", "ontoctl"), "actor identity header")
 	cmd.Flags().StringVar(&orgID, "org", "", "target tenant org ID (X-Org-Id)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "validate and preview changes without installing")
 	cmd.Flags().BoolVar(&allowTighten, "allow-constraint-tightening", false, "allow constraint tightening on target upgrade")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output raw JSON response")
 	cmd.Flags().DurationVar(&timeout, "timeout", 45*time.Second, "HTTP timeout")
+	return cmd
+}
+
+func newPackagePublishCmd(stdout, stderr io.Writer) *cobra.Command {
+	var omsURL, actor, orgID string
+	var asJSON bool
+	var timeout time.Duration
+	cmd := &cobra.Command{
+		Use:   "publish <file.ontopkg.tar.gz>",
+		Short: "Publish an immutable package release into the tenant OMS registry",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(omsURL) == "" {
+				return fmt.Errorf("--oms is required (or set $ONTO_OMS_URL)")
+			}
+			raw, err := os.ReadFile(args[0])
+			if err != nil {
+				return err
+			}
+			if _, err := pkgbundle.ReadAndVerifyArchive(raw); err != nil {
+				return fmt.Errorf("local package verification failed: %w", err)
+			}
+			body, _ := json.Marshal(map[string]any{"archiveBase64": base64.StdEncoding.EncodeToString(raw)})
+			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+			defer cancel()
+			endpoint := fmt.Sprintf("%s/api/v1/packages/releases", strings.TrimRight(omsURL, "/"))
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+			if err != nil {
+				return err
+			}
+			req.Header.Set("Content-Type", "application/json")
+			if strings.TrimSpace(orgID) != "" {
+				req.Header.Set(tenant.OrgHeader, strings.TrimSpace(orgID))
+			}
+			if err := authorize(req, actor); err != nil {
+				return err
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				return err
+			}
+			defer resp.Body.Close()
+			respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+			if resp.StatusCode >= 300 {
+				fmt.Fprintf(stderr, "OMS publish release failed (%s): %s\n", resp.Status, strings.TrimSpace(string(respBytes)))
+				return errFailed
+			}
+			if asJSON {
+				_, err = stdout.Write(append(bytes.TrimSpace(respBytes), '\n'))
+				return err
+			}
+			var rec struct {
+				ID             string `json:"id"`
+				PackageName    string `json:"packageName"`
+				PackageVersion string `json:"packageVersion"`
+				ChecksumSHA256 string `json:"checksumSha256"`
+			}
+			_ = json.Unmarshal(respBytes, &rec)
+			sum := rec.ChecksumSHA256
+			if len(sum) > 16 {
+				sum = sum[:16]
+			}
+			fmt.Fprintf(stdout, "published %s@%s (id=%s, sha256=%s)\n", rec.PackageName, rec.PackageVersion, rec.ID, sum)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&omsURL, "oms", os.Getenv("ONTO_OMS_URL"), "OMS base URL")
+	cmd.Flags().StringVar(&actor, "actor", envOr("ONTO_ACTOR", "ontoctl"), "actor identity header")
+	cmd.Flags().StringVar(&orgID, "org", "", "target tenant org ID (X-Org-Id)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "output raw JSON")
+	cmd.Flags().DurationVar(&timeout, "timeout", 45*time.Second, "HTTP timeout")
+	return cmd
+}
+
+func newPackageReleasesCmd(stdout io.Writer) *cobra.Command {
+	var omsURL, pkgName, actor, orgID string
+	var includeYanked, asJSON bool
+	var timeout time.Duration
+	cmd := &cobra.Command{
+		Use:   "releases",
+		Short: "List published package releases in the tenant registry",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if strings.TrimSpace(omsURL) == "" {
+				return fmt.Errorf("--oms is required")
+			}
+			q := url.Values{}
+			if strings.TrimSpace(pkgName) != "" {
+				q.Set("packageName", strings.TrimSpace(pkgName))
+			}
+			if includeYanked {
+				q.Set("includeYanked", "true")
+			}
+			endpoint := fmt.Sprintf("%s/api/v1/packages/releases", strings.TrimRight(omsURL, "/"))
+			if qs := q.Encode(); qs != "" {
+				endpoint += "?" + qs
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(orgID) != "" {
+				req.Header.Set(tenant.OrgHeader, strings.TrimSpace(orgID))
+			}
+			if err := authorize(req, actor); err != nil {
+				return err
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				return err
+			}
+			defer resp.Body.Close()
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+			if resp.StatusCode >= 300 {
+				return fmt.Errorf("OMS list releases failed (%s): %s", resp.Status, strings.TrimSpace(string(raw)))
+			}
+			if asJSON {
+				_, err = stdout.Write(append(bytes.TrimSpace(raw), '\n'))
+				return err
+			}
+			var out struct {
+				Releases []struct {
+					PackageName    string                        `json:"packageName"`
+					PackageVersion string                        `json:"packageVersion"`
+					Yanked         bool                          `json:"yanked"`
+					Dependencies   []pkgbundle.PackageDependency `json:"dependencies"`
+					ChecksumSHA256 string                        `json:"checksumSha256"`
+				} `json:"releases"`
+			}
+			_ = json.Unmarshal(raw, &out)
+			for _, r := range out.Releases {
+				flag := ""
+				if r.Yanked {
+					flag = " [YANKED]"
+				}
+				fmt.Fprintf(stdout, "%-24s v%-10s deps=%d%s\n", r.PackageName, r.PackageVersion, len(r.Dependencies), flag)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&omsURL, "oms", os.Getenv("ONTO_OMS_URL"), "OMS base URL")
+	cmd.Flags().StringVar(&pkgName, "package", "", "filter by packageName")
+	cmd.Flags().BoolVar(&includeYanked, "include-yanked", false, "include yanked releases")
+	cmd.Flags().StringVar(&actor, "actor", envOr("ONTO_ACTOR", "ontoctl"), "actor identity header")
+	cmd.Flags().StringVar(&orgID, "org", "", "target tenant org ID (X-Org-Id)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "output raw JSON")
+	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Second, "HTTP timeout")
+	return cmd
+}
+
+func newPackagePlanCmd(stdout, stderr io.Writer) *cobra.Command {
+	var omsURL, targetOntology, pkgName, pkgVersion, actor, orgID string
+	var asJSON bool
+	var timeout time.Duration
+	cmd := &cobra.Command{
+		Use:   "plan [file.ontopkg.tar.gz]",
+		Short: "Preview topological dependency resolution and asset ownership checks before installing",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(omsURL) == "" {
+				return fmt.Errorf("--oms is required")
+			}
+			payload := map[string]any{"targetOntology": targetOntology}
+			if len(args) == 1 {
+				raw, err := os.ReadFile(args[0])
+				if err != nil {
+					return err
+				}
+				payload["archiveBase64"] = base64.StdEncoding.EncodeToString(raw)
+			} else {
+				if strings.TrimSpace(pkgName) == "" {
+					return fmt.Errorf("provide <file.ontopkg.tar.gz> or --package <name>")
+				}
+				payload["packageName"] = pkgName
+				payload["packageVersion"] = pkgVersion
+			}
+			body, _ := json.Marshal(payload)
+			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+			defer cancel()
+			endpoint := fmt.Sprintf("%s/api/v1/packages/plan", strings.TrimRight(omsURL, "/"))
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+			if err != nil {
+				return err
+			}
+			req.Header.Set("Content-Type", "application/json")
+			if strings.TrimSpace(orgID) != "" {
+				req.Header.Set(tenant.OrgHeader, strings.TrimSpace(orgID))
+			}
+			if err := authorize(req, actor); err != nil {
+				return err
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				return err
+			}
+			defer resp.Body.Close()
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+			if resp.StatusCode >= 300 {
+				fmt.Fprintf(stderr, "OMS plan failed (%s): %s\n", resp.Status, strings.TrimSpace(string(raw)))
+				return errFailed
+			}
+			if asJSON {
+				_, err = stdout.Write(append(bytes.TrimSpace(raw), '\n'))
+				return err
+			}
+			var out struct {
+				TargetOntology     string                        `json:"targetOntology"`
+				Steps              []pkgbundle.InstallPlanStep   `json:"steps"`
+				OwnershipConflicts []pkgbundle.OwnershipConflict `json:"ownershipConflicts"`
+			}
+			_ = json.Unmarshal(raw, &out)
+			fmt.Fprintf(stdout, "Install plan for ontology %s:\n", out.TargetOntology)
+			for i, st := range out.Steps {
+				fmt.Fprintf(stdout, "  %d. [%s] %s@%s (source=%s)\n", i+1, st.Action, st.PackageName, st.Version, st.Source)
+			}
+			if len(out.OwnershipConflicts) > 0 {
+				fmt.Fprintf(stdout, "Ownership conflicts (%d):\n", len(out.OwnershipConflicts))
+				for _, c := range out.OwnershipConflicts {
+					fmt.Fprintf(stdout, "  ! %s %q owned by %s\n", c.AssetKind, c.AssetName, c.OwnerPackage)
+				}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&omsURL, "oms", os.Getenv("ONTO_OMS_URL"), "OMS base URL")
+	cmd.Flags().StringVar(&targetOntology, "target-ontology", "", "target ontology apiName")
+	cmd.Flags().StringVar(&pkgName, "package", "", "registry packageName")
+	cmd.Flags().StringVar(&pkgVersion, "version", "", "registry packageVersion")
+	cmd.Flags().StringVar(&actor, "actor", envOr("ONTO_ACTOR", "ontoctl"), "actor identity header")
+	cmd.Flags().StringVar(&orgID, "org", "", "target tenant org ID (X-Org-Id)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "output raw JSON")
+	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Second, "HTTP timeout")
+	return cmd
+}
+
+func newPackageUpgradeCmd(stdout, stderr io.Writer) *cobra.Command {
+	var omsURL, targetOntology, targetVersion, actor, orgID string
+	var installDeps, allowTighten, asJSON bool
+	var timeout time.Duration
+	cmd := &cobra.Command{
+		Use:   "upgrade <packageName>",
+		Short: "Upgrade an installed package to a newer release from the tenant registry",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runPackageLifecycleCmd(cmd, stdout, stderr, omsURL, "/api/v1/packages/upgrade", actor, orgID, asJSON, timeout, map[string]any{
+				"packageName":               args[0],
+				"targetOntology":            targetOntology,
+				"targetVersion":             targetVersion,
+				"installDependencies":       installDeps,
+				"allowConstraintTightening": allowTighten,
+			})
+		},
+	}
+	cmd.Flags().StringVar(&omsURL, "oms", os.Getenv("ONTO_OMS_URL"), "OMS base URL")
+	cmd.Flags().StringVar(&targetOntology, "target-ontology", "", "target ontology apiName (required)")
+	cmd.Flags().StringVar(&targetVersion, "version", "", "target SemVer release (defaults to latest)")
+	cmd.Flags().BoolVar(&installDeps, "install-dependencies", true, "install/upgrade required dependencies")
+	cmd.Flags().BoolVar(&allowTighten, "allow-constraint-tightening", false, "allow constraint tightening")
+	cmd.Flags().StringVar(&actor, "actor", envOr("ONTO_ACTOR", "ontoctl"), "actor identity header")
+	cmd.Flags().StringVar(&orgID, "org", "", "target tenant org ID (X-Org-Id)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "output raw JSON")
+	cmd.Flags().DurationVar(&timeout, "timeout", 45*time.Second, "HTTP timeout")
+	return cmd
+}
+
+func newPackageRollbackCmd(stdout, stderr io.Writer) *cobra.Command {
+	var omsURL, targetOntology, targetVersion, actor, orgID string
+	var asJSON bool
+	var timeout time.Duration
+	cmd := &cobra.Command{
+		Use:   "rollback <packageName>",
+		Short: "Roll back an installed package to its previous or specified release",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runPackageLifecycleCmd(cmd, stdout, stderr, omsURL, "/api/v1/packages/rollback", actor, orgID, asJSON, timeout, map[string]any{
+				"packageName":    args[0],
+				"targetOntology": targetOntology,
+				"targetVersion":  targetVersion,
+			})
+		},
+	}
+	cmd.Flags().StringVar(&omsURL, "oms", os.Getenv("ONTO_OMS_URL"), "OMS base URL")
+	cmd.Flags().StringVar(&targetOntology, "target-ontology", "", "target ontology apiName (required)")
+	cmd.Flags().StringVar(&targetVersion, "version", "", "optional historical SemVer (defaults to previous install)")
+	cmd.Flags().StringVar(&actor, "actor", envOr("ONTO_ACTOR", "ontoctl"), "actor identity header")
+	cmd.Flags().StringVar(&orgID, "org", "", "target tenant org ID (X-Org-Id)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "output raw JSON")
+	cmd.Flags().DurationVar(&timeout, "timeout", 45*time.Second, "HTTP timeout")
+	return cmd
+}
+
+func newPackageUninstallCmd(stdout, stderr io.Writer) *cobra.Command {
+	var omsURL, targetOntology, actor, orgID string
+	var allowBreaking, asJSON bool
+	var timeout time.Duration
+	cmd := &cobra.Command{
+		Use:   "uninstall <packageName>",
+		Short: "Uninstall an installed package (blocked with PACKAGE_IN_USE if depended upon)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runPackageLifecycleCmd(cmd, stdout, stderr, omsURL, "/api/v1/packages/uninstall", actor, orgID, asJSON, timeout, map[string]any{
+				"packageName":    args[0],
+				"targetOntology": targetOntology,
+				"allowBreaking":  allowBreaking,
+			})
+		},
+	}
+	cmd.Flags().StringVar(&omsURL, "oms", os.Getenv("ONTO_OMS_URL"), "OMS base URL")
+	cmd.Flags().StringVar(&targetOntology, "target-ontology", "", "target ontology apiName (required)")
+	cmd.Flags().BoolVar(&allowBreaking, "allow-breaking", false, "confirm removal of package-owned object/link types from composed ontology")
+	cmd.Flags().StringVar(&actor, "actor", envOr("ONTO_ACTOR", "ontoctl"), "actor identity header")
+	cmd.Flags().StringVar(&orgID, "org", "", "target tenant org ID (X-Org-Id)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "output raw JSON")
+	cmd.Flags().DurationVar(&timeout, "timeout", 45*time.Second, "HTTP timeout")
+	return cmd
+}
+
+func runPackageLifecycleCmd(cmd *cobra.Command, stdout, stderr io.Writer, omsURL, apiPath, actor, orgID string, asJSON bool, timeout time.Duration, payload map[string]any) error {
+	if strings.TrimSpace(omsURL) == "" {
+		return fmt.Errorf("--oms is required")
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+	defer cancel()
+	endpoint := strings.TrimRight(omsURL, "/") + apiPath
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if strings.TrimSpace(orgID) != "" {
+		req.Header.Set(tenant.OrgHeader, strings.TrimSpace(orgID))
+	}
+	if err := authorize(req, actor); err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode >= 300 {
+		fmt.Fprintf(stderr, "OMS %s failed (%s): %s\n", apiPath, resp.Status, strings.TrimSpace(string(raw)))
+		return errFailed
+	}
+	if asJSON {
+		_, err = stdout.Write(append(bytes.TrimSpace(raw), '\n'))
+		return err
+	}
+	var res struct {
+		Action         string `json:"action"`
+		PackageName    string `json:"packageName"`
+		FromVersion    string `json:"fromVersion"`
+		ToVersion      string `json:"toVersion"`
+		TargetOntology string `json:"targetOntology"`
+	}
+	_ = json.Unmarshal(raw, &res)
+	if res.ToVersion != "" {
+		fmt.Fprintf(stdout, "%s %s: %s -> %s (ontology=%s)\n", res.Action, res.PackageName, res.FromVersion, res.ToVersion, res.TargetOntology)
+	} else {
+		fmt.Fprintf(stdout, "%s %s@%s (ontology=%s)\n", res.Action, res.PackageName, res.FromVersion, res.TargetOntology)
+	}
+	return nil
+}
+
+func newPackageTreeCmd(stdout io.Writer) *cobra.Command {
+	var omsURL, targetOntology, actor, orgID string
+	var timeout time.Duration
+	cmd := &cobra.Command{
+		Use:   "tree",
+		Short: "Display installed packages and their resolved dependency tree",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if strings.TrimSpace(omsURL) == "" {
+				return fmt.Errorf("--oms is required")
+			}
+			endpoint := fmt.Sprintf("%s/api/v1/packages", strings.TrimRight(omsURL, "/"))
+			if strings.TrimSpace(targetOntology) != "" {
+				endpoint += "?targetOntology=" + url.QueryEscape(strings.TrimSpace(targetOntology))
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(orgID) != "" {
+				req.Header.Set(tenant.OrgHeader, strings.TrimSpace(orgID))
+			}
+			if err := authorize(req, actor); err != nil {
+				return err
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				return err
+			}
+			defer resp.Body.Close()
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+			if resp.StatusCode >= 300 {
+				return fmt.Errorf("OMS list packages failed (%s): %s", resp.Status, strings.TrimSpace(string(raw)))
+			}
+			var out struct {
+				Packages []struct {
+					PackageName    string `json:"packageName"`
+					PackageVersion string `json:"packageVersion"`
+					TargetOntology string `json:"targetOntology"`
+					Status         string `json:"status"`
+					Manifest       struct {
+						Dependencies []pkgbundle.PackageDependency `json:"dependencies"`
+					} `json:"manifest"`
+				} `json:"packages"`
+			}
+			_ = json.Unmarshal(raw, &out)
+			for _, p := range out.Packages {
+				if p.Status != "" && p.Status != "ACTIVE" {
+					continue
+				}
+				fmt.Fprintf(stdout, "%s@%s [ontology=%s]\n", p.PackageName, p.PackageVersion, p.TargetOntology)
+				for _, d := range p.Manifest.Dependencies {
+					fmt.Fprintf(stdout, "  └── %s %s\n", d.Name, d.VersionRange)
+				}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&omsURL, "oms", os.Getenv("ONTO_OMS_URL"), "OMS base URL")
+	cmd.Flags().StringVar(&targetOntology, "target-ontology", "", "filter by target ontology")
+	cmd.Flags().StringVar(&actor, "actor", envOr("ONTO_ACTOR", "ontoctl"), "actor identity header")
+	cmd.Flags().StringVar(&orgID, "org", "", "target tenant org ID (X-Org-Id)")
+	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Second, "HTTP timeout")
 	return cmd
 }

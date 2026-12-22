@@ -2,8 +2,11 @@ package pkgbundle
 
 import (
 	"fmt"
+	"path"
 	"sort"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/acme/ontology/internal/spec"
 )
@@ -81,6 +84,10 @@ func (e *DependencyError) Error() string { return e.Message }
 func ExtractOwnership(ont *spec.CompiledOntology, files []FileEntry) AssetOwnership {
 	var own AssetOwnership
 	for _, f := range files {
+		base := strings.ToLower(path.Base(f.Path))
+		if base == "package.yaml" || base == "package.yml" {
+			continue
+		}
 		if !isOntologyRootContent(f.Content) {
 			own.Files = append(own.Files, f.Path)
 		}
@@ -100,6 +107,127 @@ func ExtractOwnership(ont *spec.CompiledOntology, files []FileEntry) AssetOwners
 	own.AgentTypes = mapKeys(ont.AgentTypes)
 	own.CodeRules = mapKeys(ont.CodeRules)
 	return own
+}
+
+// IsEmpty reports whether no domain ontology assets are recorded in a.
+func (a AssetOwnership) IsEmpty() bool {
+	return len(a.ObjectTypes) == 0 && len(a.Interfaces) == 0 && len(a.SharedProperties) == 0 &&
+		len(a.LinkTypes) == 0 && len(a.ActionTypes) == 0 && len(a.FunctionTypes) == 0 &&
+		len(a.ObjectViews) == 0 && len(a.WorkshopApps) == 0 && len(a.AgentTypes) == 0 &&
+		len(a.CodeRules) == 0
+}
+
+// ExtractOwnershipFromFiles inspects raw ontology YAML files directly so extension packages
+// that reference assets from a dependency package still carry accurate asset ownership.
+func ExtractOwnershipFromFiles(files []FileEntry) AssetOwnership {
+	sets := map[string]map[string]bool{
+		"objectTypes":      {},
+		"interfaces":       {},
+		"sharedProperties": {},
+		"linkTypes":        {},
+		"actionTypes":      {},
+		"functionTypes":    {},
+		"objectViews":      {},
+		"workshopApps":     {},
+		"agentTypes":       {},
+		"codeRules":        {},
+	}
+	addName := func(bucket, name string) {
+		name = strings.TrimSpace(name)
+		if name != "" {
+			sets[bucket][name] = true
+		}
+	}
+	extractOne := func(bucket string, n *yaml.Node) {
+		if n == nil || n.Kind != yaml.MappingNode {
+			return
+		}
+		if v := mappingGet(n, "apiName"); v != nil {
+			addName(bucket, v.Value)
+		}
+	}
+	extractList := func(bucket string, n *yaml.Node) {
+		if n == nil || n.Kind != yaml.SequenceNode {
+			return
+		}
+		for _, item := range n.Content {
+			extractOne(bucket, item)
+		}
+	}
+
+	var ownFiles []string
+	for _, f := range files {
+		base := strings.ToLower(path.Base(f.Path))
+		if base == "package.yaml" || base == "package.yml" {
+			continue
+		}
+		if !isOntologyRootContent(f.Content) {
+			ownFiles = append(ownFiles, f.Path)
+		}
+		var doc yaml.Node
+		if err := yaml.Unmarshal([]byte(f.Content), &doc); err != nil || len(doc.Content) == 0 {
+			continue
+		}
+		root := doc.Content[0]
+		if root.Kind != yaml.MappingNode || len(root.Content) < 2 {
+			continue
+		}
+		key, val := root.Content[0].Value, root.Content[1]
+		switch key {
+		case "objectType":
+			extractOne("objectTypes", val)
+		case "objectTypes":
+			extractList("objectTypes", val)
+		case "interfaceType":
+			extractOne("interfaces", val)
+		case "interfaceTypes":
+			extractList("interfaces", val)
+		case "sharedProperties":
+			extractList("sharedProperties", val)
+		case "linkType":
+			extractOne("linkTypes", val)
+		case "linkTypes":
+			extractList("linkTypes", val)
+		case "actionType":
+			extractOne("actionTypes", val)
+		case "actionTypes":
+			extractList("actionTypes", val)
+		case "functionType":
+			extractOne("functionTypes", val)
+		case "functionTypes":
+			extractList("functionTypes", val)
+		case "objectView":
+			extractOne("objectViews", val)
+		case "objectViews":
+			extractList("objectViews", val)
+		case "workshopApp":
+			extractOne("workshopApps", val)
+		case "workshopApps":
+			extractList("workshopApps", val)
+		case "agentType":
+			extractOne("agentTypes", val)
+		case "agentTypes":
+			extractList("agentTypes", val)
+		case "codeRule":
+			extractOne("codeRules", val)
+		case "codeRules":
+			extractList("codeRules", val)
+		}
+	}
+	sort.Strings(ownFiles)
+	return AssetOwnership{
+		ObjectTypes:      mapKeys(sets["objectTypes"]),
+		Interfaces:       mapKeys(sets["interfaces"]),
+		SharedProperties: mapKeys(sets["sharedProperties"]),
+		LinkTypes:        mapKeys(sets["linkTypes"]),
+		ActionTypes:      mapKeys(sets["actionTypes"]),
+		FunctionTypes:    mapKeys(sets["functionTypes"]),
+		ObjectViews:      mapKeys(sets["objectViews"]),
+		WorkshopApps:     mapKeys(sets["workshopApps"]),
+		AgentTypes:       mapKeys(sets["agentTypes"]),
+		CodeRules:        mapKeys(sets["codeRules"]),
+		Files:            ownFiles,
+	}
 }
 
 // CheckOwnershipConflicts reports any assets in incoming that are already owned by another ACTIVE

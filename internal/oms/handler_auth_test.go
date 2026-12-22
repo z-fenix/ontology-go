@@ -81,7 +81,9 @@ func TestRoutesThatNeedAnOwner(t *testing.T) {
 		ont + "/pipelines/quarantine": true, ont + "/writeback/dlq": true, ont + "/automations/dlq": true,
 	}
 	computeOnly := map[string]bool{ // POST carries the question; nothing is stored and no rows are returned
-		"/api/v1/packages/export": true, "/api/v1/packages/inspect": true, "/api/v1/security/egress/check": true,
+		"/api/v1/packages/export": true, "/api/v1/packages/inspect": true, "/api/v1/packages/plan": true,
+		"/api/v1/security/egress/check": true,
+		ont + "/sdkApps/{appId}/generate": true,
 		ont + "/code-rules/{rule}/preview": true, ont + "/versions/{v}/impact": true, ont + "/diff/impact": true,
 		ont + "/branches/{branch}/validate": true,
 	}
