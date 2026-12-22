@@ -64,6 +64,15 @@
     "$ref": "function-types.schema.json#/$defs/functionType"
    }
   },
+  "agentType": {
+   "$ref": "agent-types.schema.json#/$defs/agentType"
+  },
+  "agentTypes": {
+   "type": "array",
+   "items": {
+    "$ref": "agent-types.schema.json#/$defs/agentType"
+   }
+  },
   "webhooks": {
    "type": "array",
    "items": {

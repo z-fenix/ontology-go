@@ -745,8 +745,61 @@ type CompiledOntology struct {
 	WorkshopApps map[string]*WorkshopApp `json:"workshopApps,omitempty"`
 	// WritebackSinks holds outbound writeback pipeline definitions subscribed to edits.outbox.
 	WritebackSinks map[string]*WritebackSink `json:"writebackSinks,omitempty"`
+	// AgentTypes holds versioned declarative AI Agent definitions published with this ontology version.
+	AgentTypes map[string]*AgentType `json:"agentTypes,omitempty"`
 	// Lineage is the compiler-built static field-level dependency DAG.
 	Lineage *LineageGraph `json:"lineage,omitempty"`
+}
+
+// AgentModelConfig selects default LLM provider/model settings for a versioned AgentType.
+type AgentModelConfig struct {
+	Provider    string   `yaml:"provider,omitempty" json:"provider,omitempty"`
+	Name        string   `yaml:"name,omitempty" json:"name,omitempty"`
+	Temperature *float64 `yaml:"temperature,omitempty" json:"temperature,omitempty"`
+	MaxTokens   int      `yaml:"maxTokens,omitempty" json:"maxTokens,omitempty"`
+}
+
+// AgentCapabilities declares the allow-listed ontology assets and tools an AgentType may access.
+type AgentCapabilities struct {
+	ObjectTypes     []string `yaml:"objectTypes,omitempty" json:"objectTypes,omitempty"`
+	LinkTypes       []string `yaml:"linkTypes,omitempty" json:"linkTypes,omitempty"`
+	ActionTypes     []string `yaml:"actionTypes,omitempty" json:"actionTypes,omitempty"`
+	FunctionTypes   []string `yaml:"functionTypes,omitempty" json:"functionTypes,omitempty"`
+	SavedObjectSets []string `yaml:"savedObjectSets,omitempty" json:"savedObjectSets,omitempty"`
+	MCPServers      []string `yaml:"mcpServers,omitempty" json:"mcpServers,omitempty"`
+	AllowReadTools  bool     `yaml:"allowReadTools" json:"allowReadTools"`
+}
+
+// AgentBudgetConfig bounds turn count and LLM spend per session for an AgentType.
+type AgentBudgetConfig struct {
+	MaxTurns   int     `yaml:"maxTurns,omitempty" json:"maxTurns,omitempty"`
+	MaxCostCNY float64 `yaml:"maxCostCny,omitempty" json:"maxCostCny,omitempty"`
+}
+
+// AgentGuardrailConfig controls the four-layer prompt injection defense policy for an AgentType.
+type AgentGuardrailConfig struct {
+	DirectInjection          string `yaml:"directInjection,omitempty" json:"directInjection,omitempty"`     // OFF | AUDIT | BLOCK
+	IndirectInjection        string `yaml:"indirectInjection,omitempty" json:"indirectInjection,omitempty"` // OFF | AUDIT | SANITIZE | BLOCK
+	TaintDowngradeToApproval bool   `yaml:"taintDowngradeToApproval" json:"taintDowngradeToApproval"`
+	CanaryProtection         bool   `yaml:"canaryProtection" json:"canaryProtection"`
+	MaxPromptLeakChars       int    `yaml:"maxPromptLeakChars,omitempty" json:"maxPromptLeakChars,omitempty"`
+}
+
+// AgentType is a first-class versioned AI agent contract published alongside ontology YAML.
+type AgentType struct {
+	APIName          string               `yaml:"apiName" json:"apiName"`
+	DisplayName      string               `yaml:"displayName,omitempty" json:"displayName,omitempty"`
+	Description      string               `yaml:"description,omitempty" json:"description,omitempty"`
+	I18n             I18nMap              `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+	SystemPrompt     string               `yaml:"systemPrompt,omitempty" json:"systemPrompt,omitempty"`
+	PromptVersionRef string               `yaml:"promptVersionRef,omitempty" json:"promptVersionRef,omitempty"`
+	PermissionMode   string               `yaml:"permissionMode,omitempty" json:"permissionMode,omitempty"` // plan | default | auto_safe
+	Model            *AgentModelConfig    `yaml:"model,omitempty" json:"model,omitempty"`
+	Capabilities     AgentCapabilities    `yaml:"capabilities,omitempty" json:"capabilities,omitempty"`
+	Budgets          AgentBudgetConfig    `yaml:"budgets,omitempty" json:"budgets,omitempty"`
+	Guardrails       AgentGuardrailConfig `yaml:"guardrails,omitempty" json:"guardrails,omitempty"`
+	Tags             []string             `yaml:"tags,omitempty" json:"tags,omitempty"`
+	Pos              SourcePos            `yaml:"-" json:"-"`
 }
 
 // AutomationTrigger fires an AutomationType on an object event, cron schedule, ObjectSet change,
@@ -815,6 +868,7 @@ type AutomationAction struct {
 
 // AutomationAgentTask configures a governed autonomous background agent invocation (effect.agentTask).
 type AutomationAgentTask struct {
+	AgentType     string `yaml:"agentType,omitempty" json:"agentType,omitempty"`
 	Prompt        string `yaml:"prompt" json:"prompt"`
 	GuardrailMode string `yaml:"guardrailMode,omitempty" json:"guardrailMode,omitempty"` // READ_ONLY (default) | APPROVAL_REQUIRED
 	MaxTurns      int    `yaml:"maxTurns,omitempty" json:"maxTurns,omitempty"`

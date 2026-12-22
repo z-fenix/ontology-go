@@ -14,7 +14,7 @@ import (
 const MaxPropertiesPerObjectType = 500
 
 var knownKinds = []string{"ontology", "codeRule", "codeRules", "valueTypes", "sharedProperties", "objectType", "objectTypes", "linkTypes",
-	"actionType", "actionTypes", "functionType", "functionTypes", "webhooks", "migrations", "interfaceType", "interfaceTypes",
+	"actionType", "actionTypes", "functionType", "functionTypes", "agentType", "agentTypes", "webhooks", "migrations", "interfaceType", "interfaceTypes",
 	"automationType", "automationTypes", "objectView", "objectViews", "workshopApp", "workshopApps", "writebackSink", "writebackSinks"}
 
 type located[T any] struct {
@@ -149,6 +149,7 @@ type compiler struct {
 	objectViews    []located[ObjectView]
 	workshopApps   []located[WorkshopApp]
 	writebackSinks []located[rawWritebackSink]
+	agentTypes     []located[rawAgentType]
 }
 
 // Compile turns loaded files into a CompiledOntology, collecting all diagnostics.
@@ -171,6 +172,7 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 			ObjectViews:      map[string]*ObjectView{},
 			WorkshopApps:     map[string]*WorkshopApp{},
 			WritebackSinks:   map[string]*WritebackSink{},
+			AgentTypes:       map[string]*AgentType{},
 		},
 	}
 	for _, f := range files {
@@ -221,6 +223,9 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 		c.compileActionType(l)
 	}
 	c.synthesizeActionLogs()
+	for _, l := range c.agentTypes {
+		c.compileAgentType(l)
+	}
 	for _, l := range c.automationTypes {
 		c.compileAutomationType(l)
 	}
@@ -349,6 +354,10 @@ func (c *compiler) collect(f *File) {
 		c.addFunctionType(f, val)
 	case "functionTypes":
 		c.eachItem(f, val, "functionTypes", func(n *yaml.Node) { c.addFunctionType(f, n) })
+	case "agentType":
+		c.addAgentType(f, val)
+	case "agentTypes":
+		c.eachItem(f, val, "agentTypes", func(n *yaml.Node) { c.addAgentType(f, n) })
 	case "linkTypes":
 		c.eachItem(f, val, "linkTypes", func(n *yaml.Node) {
 			var r rawLinkType

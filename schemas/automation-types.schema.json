@@ -248,6 +248,10 @@
       "prompt"
      ],
      "properties": {
+      "agentType": {
+       "$ref": "common.schema.json#/$defs/memberName",
+       "description": "Optional versioned AgentType apiName declared in agents/*.yaml."
+      },
       "prompt": {
        "type": "string",
        "minLength": 1,

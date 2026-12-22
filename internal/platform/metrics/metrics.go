@@ -339,6 +339,24 @@ var (
 		Name: "onto_function_canary_rollbacks_total",
 		Help: "Automatic function canary rollbacks triggered by data-plane health guards, by ontology and runtime.",
 	}, []string{"ontology", "runtime"})
+
+	// AgentSecurityEvents counts prompt injection detections, sanitizations, HITL downgrades, and blocks.
+	AgentSecurityEvents = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_agent_security_events_total",
+		Help: "Agent prompt injection guardrail detections and enforcement actions, by category, severity, and action.",
+	}, []string{"category", "severity", "action"})
+
+	// AgentOnlineEvalScore reports the latest sampled LLM-as-a-Judge quality score for online evaluations.
+	AgentOnlineEvalScore = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "onto_agent_online_eval_score",
+		Help: "Latest online LLM-as-a-Judge evaluation score (0..1), by ontology, target kind, and target name.",
+	}, []string{"ontology", "target_kind", "target_name"})
+
+	// AgentOnlineEvalRuns counts online evaluation executions and budget-capped skips.
+	AgentOnlineEvalRuns = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_agent_online_eval_runs_total",
+		Help: "Online evaluation outcomes (passed|failed|error|skipped_budget), by ontology and target kind.",
+	}, []string{"ontology", "target_kind", "result"})
 )
 
 func init() {
@@ -360,6 +378,7 @@ func init() {
 		FGASyncErrors, FGASyncUnconfirmed,
 		CryptoLegacyDecrypts,
 		FunctionReleaseCalls, FunctionCanaryRollbacks,
+		AgentSecurityEvents, AgentOnlineEvalScore, AgentOnlineEvalRuns,
 	)
 }
 
@@ -653,6 +672,32 @@ func CountAgentQuotaRejection(scope string) {
 // CountAgentWorkflowRun records one Agent workflow terminal or paused transition.
 func CountAgentWorkflowRun(status string) {
 	AgentWorkflowRuns.WithLabelValues(status).Inc()
+}
+
+// CountAgentSecurityEvent records one prompt injection guardrail security event.
+func CountAgentSecurityEvent(category, severity, action string) {
+	AgentSecurityEvents.WithLabelValues(category, severity, action).Inc()
+}
+
+// ObserveAgentOnlineEval records one online evaluation score and outcome.
+func ObserveAgentOnlineEval(ontology, targetKind, targetName string, score float64, passed bool, err error) {
+	ontLabel := actionTypes.bound(ontology)
+	tgtLabel := objectTypes.bound(targetName)
+	if err != nil {
+		AgentOnlineEvalRuns.WithLabelValues(ontLabel, targetKind, "error").Inc()
+		return
+	}
+	AgentOnlineEvalScore.WithLabelValues(ontLabel, targetKind, tgtLabel).Set(score)
+	if passed {
+		AgentOnlineEvalRuns.WithLabelValues(ontLabel, targetKind, "passed").Inc()
+	} else {
+		AgentOnlineEvalRuns.WithLabelValues(ontLabel, targetKind, "failed").Inc()
+	}
+}
+
+// CountAgentOnlineEvalSkipped records an online eval sample skipped due to daily count or cost limits.
+func CountAgentOnlineEvalSkipped(ontology, targetKind string) {
+	AgentOnlineEvalRuns.WithLabelValues(actionTypes.bound(ontology), targetKind, "skipped_budget").Inc()
 }
 
 // CountAutomateRun records one automation run history status.

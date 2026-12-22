@@ -219,8 +219,14 @@ func (c *compiler) compileAutomationAgentTask(f string, n *yaml.Node, p string, 
 	en := fieldNode(n, "effect")
 	c.checkKeys(f, en, p+".effect", "agentTask")
 	tn := fieldNode(en, "agentTask")
-	c.checkKeys(f, tn, p+".effect.agentTask", "prompt", "guardrailMode", "maxTurns", "provider", "model", "saveMemory")
+	c.checkKeys(f, tn, p+".effect.agentTask", "agentType", "prompt", "guardrailMode", "maxTurns", "provider", "model", "saveMemory")
 	task := at.Effect.AgentTask
+	if strings.TrimSpace(task.AgentType) != "" {
+		if _, ok := c.out.AgentTypes[task.AgentType]; !ok {
+			c.errf("AU008", fieldPos(f, tn, "agentType"), p+".effect.agentTask.agentType",
+				"unknown agentType %q%s", task.AgentType, didYouMean(task.AgentType, keys(c.out.AgentTypes)))
+		}
+	}
 	if strings.TrimSpace(task.Prompt) == "" {
 		c.errf("AU008", fieldPos(f, tn, "prompt"), p+".effect.agentTask.prompt", "effect.agentTask.prompt must not be empty")
 	}

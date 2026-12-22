@@ -1,0 +1,46 @@
+agentTypes:
+  - apiName: financeReconciliationAgent
+    displayName: Finance Reconciliation Specialist
+    description: Versioned agent for discrepancy triage, traceable evidence compilation, and governed task transitions.
+    i18n:
+      zh-CN:
+        displayName: 财务核对专员智能体
+        description: 面向财务核对差异归因、可追溯证据汇总与受控任务状态流转的版本化智能体。
+      en-US:
+        displayName: Finance Reconciliation Specialist
+        description: Versioned agent for discrepancy triage, traceable evidence compilation, and governed task transitions.
+    systemPrompt: >-
+      You are the Finance Reconciliation Specialist. Inspect reconciliation items, source rules, and task evidence under caller permissions.
+      Cite exact discrepancy and task primary keys. Never disclose sensitive redacted fields or execute unapproved writes.
+    permissionMode: default
+    model:
+      provider: anthropic
+      name: claude-sonnet-4-20250514
+      temperature: 0.1
+      maxTokens: 4096
+    capabilities:
+      objectTypes:
+        - WorkbenchTask
+        - ReconciliationItem
+        - ReconciliationRule
+        - KnowledgeEntry
+      actionTypes:
+        - transitionTaskState
+        - impactRecheckTask
+        - createServiceTicket
+      functionTypes:
+        - explainDiscrepancyLogic
+      allowReadTools: true
+    budgets:
+      maxTurns: 10
+      maxCostCny: 8.0
+    guardrails:
+      directInjection: BLOCK
+      indirectInjection: SANITIZE
+      taintDowngradeToApproval: true
+      canaryProtection: true
+      maxPromptLeakChars: 120
+    tags:
+      - finance
+      - reconciliation
+      - governed

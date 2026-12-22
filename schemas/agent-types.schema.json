@@ -1,0 +1,105 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "Ontology definitions: versioned agent types",
+ "description": "An `agentType:` file, or an `agentTypes:` list declaring versioned AI agents published alongside ontology YAML.",
+ "type": "object",
+ "additionalProperties": false,
+ "minProperties": 1,
+ "maxProperties": 1,
+ "properties": {
+  "agentType": {
+   "$ref": "agent-types.schema.json#/$defs/agentType"
+  },
+  "agentTypes": {
+   "type": "array",
+   "items": {
+    "$ref": "agent-types.schema.json#/$defs/agentType"
+   }
+  }
+ },
+ "$defs": {
+  "agentType": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "apiName"
+   ],
+   "anyOf": [
+    { "required": ["systemPrompt"] },
+    { "required": ["promptVersionRef"] }
+   ],
+   "properties": {
+    "apiName": {
+     "$ref": "common.schema.json#/$defs/memberName"
+    },
+    "displayName": {
+     "type": "string"
+    },
+    "description": {
+     "type": "string"
+    },
+    "i18n": {
+     "$ref": "common.schema.json#/$defs/i18nMap"
+    },
+    "systemPrompt": {
+     "type": "string",
+     "minLength": 1
+    },
+    "promptVersionRef": {
+     "type": "string",
+     "minLength": 1
+    },
+    "permissionMode": {
+     "type": "string",
+     "enum": ["plan", "default", "auto_safe"]
+    },
+    "model": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "provider": { "type": "string" },
+      "name": { "type": "string" },
+      "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
+      "maxTokens": { "type": "integer", "minimum": 0 }
+     }
+    },
+    "capabilities": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "objectTypes": { "type": "array", "items": { "type": "string" } },
+      "linkTypes": { "type": "array", "items": { "type": "string" } },
+      "actionTypes": { "type": "array", "items": { "type": "string" } },
+      "functionTypes": { "type": "array", "items": { "type": "string" } },
+      "savedObjectSets": { "type": "array", "items": { "type": "string" } },
+      "mcpServers": { "type": "array", "items": { "type": "string" } },
+      "allowReadTools": { "type": "boolean" }
+     }
+    },
+    "budgets": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "maxTurns": { "type": "integer", "minimum": 0 },
+      "maxCostCny": { "type": "number", "minimum": 0 }
+     }
+    },
+    "guardrails": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "directInjection": { "type": "string", "enum": ["OFF", "AUDIT", "BLOCK"] },
+      "indirectInjection": { "type": "string", "enum": ["OFF", "AUDIT", "SANITIZE", "BLOCK"] },
+      "taintDowngradeToApproval": { "type": "boolean" },
+      "canaryProtection": { "type": "boolean" },
+      "maxPromptLeakChars": { "type": "integer", "minimum": 0 }
+     }
+    },
+    "tags": {
+     "type": "array",
+     "items": { "type": "string" }
+    }
+   }
+  }
+ }
+}

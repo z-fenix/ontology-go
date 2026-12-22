@@ -123,6 +123,7 @@ func (m *ExternalMCPManager) Discover(ctx context.Context) []ToolDef {
 				InputSchema:              schema,
 				ReadOnly:                 ro,
 				RequireHumanConfirmation: !ro,
+				MCPServer:                srv.Name,
 				Category:                 "mcp",
 			})
 		}

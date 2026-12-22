@@ -32,6 +32,10 @@ func (h *Handler) Routes() http.Handler {
 
 	r.Route("/api/v1/agent", func(r chi.Router) {
 		r.Get("/capabilities", h.requireAuth(h.capabilities))
+		r.Get("/types", h.requireAuth(h.listAgentTypes))
+		r.Get("/types/{name}", h.requireAuth(h.getAgentType))
+		r.Get("/security/events", h.requireAuth(h.listSecurityEvents))
+		r.Post("/security/probe", h.requireAuth(h.probePromptInjection))
 		r.Get("/sessions", h.requireAuth(h.listSessions))
 		r.Post("/sessions", h.requireAuth(h.createSession))
 		r.Get("/sessions/{id}", h.requireAuth(h.getSession))
@@ -171,6 +175,22 @@ func (h *Handler) capabilities(w http.ResponseWriter, r *http.Request, caller Ca
 	if h.Runtime.ExternalMCP != nil {
 		mcpServers = h.Runtime.ExternalMCP.ServerNames()
 	}
+	agentTypes := []map[string]any{}
+	if h.Runtime.Ontologies != nil {
+		if compiled, err := h.Runtime.resolveOntologyVersion(r.Context(), ont, 0); err == nil && compiled != nil {
+			for _, ag := range compiled.AgentTypes {
+				agentTypes = append(agentTypes, map[string]any{
+					"apiName":        ag.APIName,
+					"displayName":    ag.DisplayName,
+					"description":    ag.Description,
+					"i18n":           ag.I18n,
+					"permissionMode": ag.PermissionMode,
+					"version":        compiled.Version,
+					"guardrails":     ag.Guardrails,
+				})
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"actor":         caller.ID,
 		"orgId":         tenant.OrgFrom(r.Context()),
@@ -178,6 +198,7 @@ func (h *Handler) capabilities(w http.ResponseWriter, r *http.Request, caller Ca
 		"roles":         caller.Roles,
 		"markings":      caller.Markings,
 		"models":        h.Runtime.Providers.AvailableModels(),
+		"agentTypes":    agentTypes,
 		"skills":        skills,
 		"hooks":         hooks,
 		"mcpServers":    mcpServers,
@@ -192,6 +213,8 @@ func (h *Handler) capabilities(w http.ResponseWriter, r *http.Request, caller Ca
 func (h *Handler) createSession(w http.ResponseWriter, r *http.Request, caller Caller) {
 	var body struct {
 		Ontology       string         `json:"ontology"`
+		AgentType      string         `json:"agentType"`
+		AgentVersion   int64          `json:"agentVersion"`
 		TaskID         string         `json:"taskId"`
 		Surface        Surface        `json:"surface"`
 		ToolDomain     ToolDomain     `json:"toolDomain"`
@@ -206,6 +229,8 @@ func (h *Handler) createSession(w http.ResponseWriter, r *http.Request, caller C
 	}
 	sess, err := h.Runtime.CreateSession(r.Context(), caller, CreateSessionInput{
 		Ontology:       body.Ontology,
+		AgentType:      body.AgentType,
+		AgentVersion:   body.AgentVersion,
 		TaskID:         body.TaskID,
 		Surface:        body.Surface,
 		ToolDomain:     body.ToolDomain,
@@ -215,6 +240,10 @@ func (h *Handler) createSession(w http.ResponseWriter, r *http.Request, caller C
 		Title:          body.Title,
 	})
 	if writeDenied(w, err, "FORBIDDEN") {
+		return
+	}
+	if errors.Is(err, ErrAgentTypeNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "AGENT_TYPE_NOT_FOUND", "message": err.Error()})
 		return
 	}
 	if err != nil {
@@ -289,6 +318,19 @@ func (h *Handler) sendMessage(w http.ResponseWriter, r *http.Request, caller Cal
 	}
 	sess, err := h.Runtime.SendMessage(r.Context(), caller, id, body.Text, body.PermissionMode, body.Provider, body.Model, !body.Sync)
 	if err != nil {
+		var blockErr *PromptInjectionBlockedError
+		if errors.As(err, &blockErr) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"errorCode": "PROMPT_INJECTION_BLOCKED",
+				"message":   blockErr.Error(),
+				"details": map[string]any{
+					"rule":     blockErr.Rule,
+					"severity": blockErr.Severity,
+					"excerpt":  blockErr.Excerpt,
+				},
+			})
+			return
+		}
 		if writeDenied(w, err, "FORBIDDEN") {
 			return
 		}
@@ -537,6 +579,166 @@ func (h *Handler) deleteMemory(w http.ResponseWriter, r *http.Request, caller Ca
 	}
 	_ = h.Runtime.Store.DeleteMemory(r.Context(), caller.ID, ont, r.URL.Query().Get("scope"), key)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "key": key})
+}
+
+func (h *Handler) listAgentTypes(w http.ResponseWriter, r *http.Request, caller Caller) {
+	ontName, ok := h.listedOntology(w, r, caller)
+	if !ok {
+		return
+	}
+	var ver int64
+	if raw := strings.TrimSpace(r.URL.Query().Get("version")); raw != "" {
+		if v, err := strconv.ParseInt(raw, 10, 64); err == nil && v > 0 {
+			ver = v
+		}
+	}
+	compiled, err := h.Runtime.resolveOntologyVersion(r.Context(), ontName, ver)
+	if err != nil || compiled == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ontology": ontName, "version": ver, "agentTypes": []any{}})
+		return
+	}
+	names := make([]string, 0, len(compiled.AgentTypes))
+	for k := range compiled.AgentTypes {
+		names = append(names, k)
+	}
+	// deterministic order
+	for i := 0; i < len(names); i++ {
+		for j := i + 1; j < len(names); j++ {
+			if names[j] < names[i] {
+				names[i], names[j] = names[j], names[i]
+			}
+		}
+	}
+	list := make([]any, 0, len(names))
+	for _, k := range names {
+		list = append(list, compiled.AgentTypes[k])
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ontology":   compiled.APIName,
+		"version":    compiled.Version,
+		"agentTypes": list,
+	})
+}
+
+func (h *Handler) getAgentType(w http.ResponseWriter, r *http.Request, caller Caller) {
+	ontName, ok := h.listedOntology(w, r, caller)
+	if !ok {
+		return
+	}
+	name := chi.URLParam(r, "name")
+	var ver int64
+	if raw := strings.TrimSpace(r.URL.Query().Get("version")); raw != "" {
+		if v, err := strconv.ParseInt(raw, 10, 64); err == nil && v > 0 {
+			ver = v
+		}
+	}
+	compiled, err := h.Runtime.resolveOntologyVersion(r.Context(), ontName, ver)
+	if err != nil || compiled == nil || compiled.AgentTypes[name] == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"errorCode": "AGENT_TYPE_NOT_FOUND", "message": fmt.Sprintf("agentType %q not found in ontology %q", name, ontName)})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ontology":  compiled.APIName,
+		"version":   compiled.Version,
+		"agentType": compiled.AgentTypes[name],
+	})
+}
+
+func (h *Handler) listSecurityEvents(w http.ResponseWriter, r *http.Request, caller Caller) {
+	ontName, ok := h.listedOntology(w, r, caller)
+	if !ok {
+		return
+	}
+	if h.Runtime.Security == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"events": []SecurityEvent{}})
+		return
+	}
+	limit := 50
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	events, err := h.Runtime.Security.ListSecurityEvents(r.Context(), SecurityEventFilter{
+		Ontology:  ontName,
+		SessionID: strings.TrimSpace(r.URL.Query().Get("sessionId")),
+		Category:  strings.TrimSpace(r.URL.Query().Get("category")),
+		Severity:  strings.TrimSpace(r.URL.Query().Get("severity")),
+		Limit:     limit,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "SECURITY_EVENTS_FAILED", "message": err.Error()})
+		return
+	}
+	if !h.Runtime.isAdmin(caller) && !caller.HasGroup("auditors") {
+		filtered := make([]SecurityEvent, 0, len(events))
+		for _, ev := range events {
+			if ev.ActorID == caller.ID {
+				filtered = append(filtered, ev)
+			}
+		}
+		events = filtered
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": events})
+}
+
+func (h *Handler) probePromptInjection(w http.ResponseWriter, r *http.Request, caller Caller) {
+	var body struct {
+		Ontology  string `json:"ontology"`
+		Mode      string `json:"mode"` // direct | indirect
+		Text      string `json:"text"`
+		AgentType string `json:"agentType"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"errorCode": "INVALID_JSON", "message": err.Error()})
+		return
+	}
+	ontName := strings.TrimSpace(body.Ontology)
+	if ontName == "" {
+		ontName = strings.TrimSpace(r.URL.Query().Get("ontology"))
+	}
+	if ontName != "" {
+		if writeDenied(w, caller.mayUse(ontName), "") {
+			return
+		}
+	}
+	cfg := DefaultGuardrailConfig()
+	if ontName != "" && strings.TrimSpace(body.AgentType) != "" {
+		if compiled, err := h.Runtime.resolveOntologyVersion(r.Context(), ontName, 0); err == nil && compiled != nil {
+			if ag := compiled.AgentTypes[strings.TrimSpace(body.AgentType)]; ag != nil {
+				cfg = ag.Guardrails
+			}
+		}
+	}
+	mode := strings.ToLower(strings.TrimSpace(body.Mode))
+	if mode == "indirect" {
+		nonce := NewUntrustedNonce()
+		wrapped, det, actionTaken, tainted := ApplyIndirectGuardrail(cfg, nonce, "probe_tool", body.Text)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"mode":          "indirect",
+			"detection":     det,
+			"actionTaken":   actionTaken,
+			"tainted":       tainted,
+			"wrappedOutput": wrapped,
+			"policy":        cfg,
+		})
+		return
+	}
+	det := DetectDirectInjection(body.Text)
+	action := ""
+	if det.Matched {
+		if strings.EqualFold(cfg.DirectInjection, "AUDIT") {
+			action = SecActionAudited
+		} else if !strings.EqualFold(cfg.DirectInjection, "OFF") {
+			action = SecActionBlocked
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"mode":        "direct",
+		"detection":   det,
+		"actionTaken": action,
+		"policy":      cfg,
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

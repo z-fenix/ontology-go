@@ -19,10 +19,31 @@ import (
 //   - Dev workspace tools are ONLY added when sess.ToolDomain == DomainDev and rt.Workspace != nil.
 func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Session) []ToolDef {
 	readOnlyRole := sess.PermissionMode == ModePlan || sess.SubagentRole == "explorer" || sess.SubagentRole == "auditor"
+	var agSpec *spec.AgentType
+	if ont != nil && sess.AgentType != "" {
+		agSpec = ont.AgentTypes[sess.AgentType]
+	}
+	allowRead := true
+	allowedActionSet := map[string]bool{}
+	allowedFnSet := map[string]bool{}
+	allowedMCPSet := map[string]bool{}
+	if agSpec != nil {
+		allowRead = agSpec.Capabilities.AllowReadTools
+		for _, a := range agSpec.Capabilities.ActionTypes {
+			allowedActionSet[a] = true
+		}
+		for _, fn := range agSpec.Capabilities.FunctionTypes {
+			allowedFnSet[fn] = true
+		}
+		for _, srv := range agSpec.Capabilities.MCPServers {
+			allowedMCPSet[srv] = true
+		}
+	}
 	var tools []ToolDef
 
-	// 1. Core Ontology Read Tools (always safe, parallelizable)
-	tools = append(tools,
+	// 1. Core Ontology Read Tools (always safe, parallelizable; omitted if AgentType sets allowReadTools=false)
+	if allowRead {
+		tools = append(tools,
 		ToolDef{
 			Name:        "ontology_describe",
 			Description: "Inspect ontology schema overview or full properties, links, and constraints of one ObjectType.",
@@ -110,14 +131,19 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 			InputSchema: objSchema(map[string]any{"scenarioId": propStr("Scenario ID.")}, "scenarioId"),
 		},
 	)
+	}
 
 	// 2. Exposed Read-Only FunctionTypes
 	if ont != nil {
 		var fnNames []string
 		for k, ft := range ont.FunctionTypes {
-			if ft.AI.ExposeToAgents {
-				fnNames = append(fnNames, k)
+			if !ft.AI.ExposeToAgents {
+				continue
 			}
+			if agSpec != nil && len(allowedFnSet) > 0 && !allowedFnSet[k] {
+				continue
+			}
+			fnNames = append(fnNames, k)
 		}
 		sort.Strings(fnNames)
 		for _, k := range fnNames {
@@ -150,9 +176,13 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 	if ont != nil && !readOnlyRole {
 		var actNames []string
 		for k, at := range ont.ActionTypes {
-			if at.AI.ExposeToAgents {
-				actNames = append(actNames, k)
+			if !at.AI.ExposeToAgents {
+				continue
 			}
+			if agSpec != nil && len(allowedActionSet) > 0 && !allowedActionSet[k] {
+				continue
+			}
+			actNames = append(actNames, k)
 		}
 		sort.Strings(actNames)
 		for _, k := range actNames {
@@ -327,6 +357,9 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 			if readOnlyRole && !mt.ReadOnly {
 				continue
 			}
+			if agSpec != nil && len(allowedMCPSet) > 0 && !allowedMCPSet[mt.MCPServer] {
+				continue
+			}
 			tools = append(tools, mt)
 		}
 	}
@@ -334,10 +367,46 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 	return tools
 }
 
+// objectTypeAllowedByAgent verifies an AgentType's capabilities.objectTypes allowlist (supporting @Interface).
+func objectTypeAllowedByAgent(ont *spec.CompiledOntology, sess *Session, objectType string) error {
+	if ont == nil || sess == nil || sess.AgentType == "" || objectType == "" {
+		return nil
+	}
+	ag := ont.AgentTypes[sess.AgentType]
+	if ag == nil || len(ag.Capabilities.ObjectTypes) == 0 {
+		return nil
+	}
+	for _, allowed := range ag.Capabilities.ObjectTypes {
+		if allowed == objectType {
+			return nil
+		}
+		if strings.HasPrefix(allowed, "@") {
+			ifaceName := strings.TrimPrefix(allowed, "@")
+			if ot := ont.ObjectTypes[objectType]; ot != nil {
+				for _, impl := range ot.Implements {
+					if impl == ifaceName {
+						return nil
+					}
+				}
+			}
+		}
+	}
+	return fmt.Errorf("CAPABILITY_DENIED: agentType %q is not authorized to read objectType %q", sess.AgentType, objectType)
+}
+
 // executeReadOnlyTool runs any read-only tool and returns (outputText, isError).
 func (rt *Runtime) executeReadOnlyTool(ctx context.Context, ont *spec.CompiledOntology, sess *Session, caller Caller, tool ToolDef, args map[string]any) (string, bool) {
 	backend := rt.backendFor(sess.Ontology)
 	hdrs := caller.Headers(sess.ActiveScenarioID)
+
+	if otArg := strArg(args, "objectType"); otArg != "" {
+		switch tool.Name {
+		case "ontology_get", "ontology_search", "ontology_aggregate", "ontology_links":
+			if err := objectTypeAllowedByAgent(ont, sess, otArg); err != nil {
+				return err.Error(), true
+			}
+		}
+	}
 
 	switch tool.Name {
 	case "ontology_describe":

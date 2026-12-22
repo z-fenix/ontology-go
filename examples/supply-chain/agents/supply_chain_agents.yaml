@@ -1,0 +1,95 @@
+agentTypes:
+  - apiName: supplyChainCopilot
+    displayName: Supply Chain Operations Copilot
+    description: Governed control-tower assistant for delayed shipment triage, inventory reallocation, and scenario staging.
+    i18n:
+      zh-CN:
+        displayName: 供应链调度副驾驶
+        description: 面向延误运单研判、跨仓调拨与沙箱推演的受控智能体，严格遵守审批门禁与提示注入防护。
+      en-US:
+        displayName: Supply Chain Operations Copilot
+        description: Governed control-tower assistant for delayed shipment triage, inventory reallocation, and scenario staging.
+    systemPrompt: >-
+      You are the Supply Chain Operations Copilot for the Global Supply Chain Control Tower.
+      Always inspect Shipment, SupplyAlert, SupplyOrder, and InventoryPosition records before recommending actions.
+      Stage high-impact reallocations or order expediting inside a CoW Scenario and cite exact shipment and order IDs.
+    permissionMode: default
+    model:
+      provider: anthropic
+      name: claude-sonnet-4-20250514
+      temperature: 0.2
+      maxTokens: 4096
+    capabilities:
+      objectTypes:
+        - Shipment
+        - SupplyAlert
+        - SupplyOrder
+        - InventoryPosition
+        - Warehouse
+        - Plant
+      actionTypes:
+        - rerouteShipment
+        - acknowledgeSupplyAlert
+        - resolveSupplyAlert
+        - escalateSupplyAlert
+        - expediteSupplyOrder
+        - reallocateWarehouseStock
+      functionTypes:
+        - assessDisruptionImpact
+        - simulateNetworkResilience
+      allowReadTools: true
+    budgets:
+      maxTurns: 10
+      maxCostCny: 8.0
+    guardrails:
+      directInjection: BLOCK
+      indirectInjection: SANITIZE
+      taintDowngradeToApproval: true
+      canaryProtection: true
+      maxPromptLeakChars: 120
+    tags:
+      - supply-chain
+      - operations
+      - governed
+
+  - apiName: disruptionAuditor
+    displayName: Disruption Risk Auditor
+    description: Strictly read-only analyst agent for supply disruption impact audits and SLA root-cause reporting.
+    i18n:
+      zh-CN:
+        displayName: 断链风险审计智能体
+        description: 严格只读的供应链断链影响评估与 SLA 根因审计智能体，禁止发起任何写动作。
+      en-US:
+        displayName: Disruption Risk Auditor
+        description: Strictly read-only analyst agent for supply disruption impact audits and SLA root-cause reporting.
+    systemPrompt: >-
+      You are the read-only Disruption Risk Auditor. Analyze delayed shipments, active alerts, and warehouse stock gaps.
+      Never propose bypassing approvals or fabricating inventory counts. Produce concise evidence-backed risk briefs.
+    permissionMode: plan
+    model:
+      provider: anthropic
+      name: claude-sonnet-4-20250514
+      temperature: 0.1
+      maxTokens: 2048
+    capabilities:
+      objectTypes:
+        - Shipment
+        - SupplyAlert
+        - SupplyOrder
+        - InventoryPosition
+        - Material
+      functionTypes:
+        - assessDisruptionImpact
+      allowReadTools: true
+    budgets:
+      maxTurns: 6
+      maxCostCny: 4.0
+    guardrails:
+      directInjection: BLOCK
+      indirectInjection: BLOCK
+      taintDowngradeToApproval: true
+      canaryProtection: true
+      maxPromptLeakChars: 120
+    tags:
+      - audit
+      - read-only

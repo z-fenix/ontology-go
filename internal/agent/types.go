@@ -136,6 +136,11 @@ type Session struct {
 	ForkedFromSessionID  string         `json:"forkedFromSessionId,omitempty"`
 	ForkedAtSeq          int            `json:"forkedAtSeq,omitempty"`
 	Ontology             string         `json:"ontology"`
+	AgentType            string         `json:"agentType,omitempty"`
+	AgentVersion         int64          `json:"agentVersion,omitempty"`
+	CanaryToken          string         `json:"-"`
+	Tainted              bool           `json:"tainted,omitempty"`
+	TaintReason          string         `json:"taintReason,omitempty"`
 	TaskID               string         `json:"taskId,omitempty"`
 	ActorID              string         `json:"actorId"`
 	ActorGroups          []string       `json:"actorGroups,omitempty"`
@@ -278,6 +283,7 @@ type ToolDef struct {
 	RequireHumanConfirmation bool           `json:"requireHumanConfirmation,omitempty"`
 	ActionName               string         `json:"actionName,omitempty"`   // when backed by an ontology ActionType
 	FunctionName             string         `json:"functionName,omitempty"` // when backed by an ontology FunctionType
+	MCPServer                string         `json:"mcpServer,omitempty"`    // when backed by an external MCP server
 	Category                 string         `json:"category,omitempty"`     // ontology | scenario | action | function | workbench | dev | mcp | meta
 }
 

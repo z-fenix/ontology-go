@@ -52,6 +52,7 @@ type Runtime struct {
 	Evals          EvalStore
 	DomainGov      DomainGovernanceStore
 	Workflows      WorkflowStore
+	Security       SecurityEventStore
 	Embedder       *media.EmbedderRouter
 	DiskEvalSuites []EvalSuite
 	Ontologies     OntologySource
@@ -93,16 +94,19 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 	var evals EvalStore
 	var domainGov DomainGovernanceStore
 	var workflows WorkflowStore
+	var security SecurityEventStore
 	if pg, ok := store.(*PGStore); ok && pg != nil && pg.Pool != nil {
 		quotas = NewPGQuotaStore(pg.Pool)
 		evals = NewPGEvalStore(pg.Pool)
 		domainGov = NewPGDomainGovernanceStore(pg.Pool)
 		workflows = NewPGWorkflowStore(pg.Pool)
+		security = NewPGSecurityEventStore(pg.Pool)
 	} else {
 		quotas = NewMemoryQuotaStore()
 		evals = NewMemoryEvalStore()
 		domainGov = NewMemoryDomainGovernanceStore()
 		workflows = NewMemoryWorkflowStore()
+		security = NewMemorySecurityEventStore()
 	}
 	return &Runtime{
 		Store:          store,
@@ -110,6 +114,7 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 		Evals:          evals,
 		DomainGov:      domainGov,
 		Workflows:      workflows,
+		Security:       security,
 		Embedder:       media.NewEmbedderRouterFromEnv(nil),
 		DiskEvalSuites: LoadEvalSuitesFromGlobs("examples/*/evals/*.yaml", "/workspace/examples/*/evals/*.yaml"),
 		Ontologies:     ont,
@@ -207,8 +212,48 @@ func (rt *Runtime) Subscribe(ctx context.Context, sessionID string, afterEventID
 
 // ---------- Session Lifecycle ----------
 
+// ErrAgentTypeNotFound indicates the requested versioned AgentType is not declared in the ontology.
+var ErrAgentTypeNotFound = errors.New("agent type not found")
+
+type versionedOntologySource interface {
+	Get(ctx context.Context, version int64) (*spec.CompiledOntology, error)
+}
+
+func (rt *Runtime) resolveOntologyVersion(ctx context.Context, ontology string, version int64) (*spec.CompiledOntology, error) {
+	if rt.Ontologies == nil {
+		return nil, nil
+	}
+	octx := omsclient.WithOntology(ctx, ontology)
+	if version > 0 {
+		if vs, ok := rt.Ontologies.(versionedOntologySource); ok {
+			if ont, err := vs.Get(octx, version); err == nil && ont != nil {
+				return ont, nil
+			}
+		}
+	}
+	return rt.Ontologies.Active(octx)
+}
+
+func resolveEffectiveGuardrails(ont *spec.CompiledOntology, sess *Session) (*spec.AgentType, spec.AgentGuardrailConfig) {
+	if ont != nil && sess != nil && sess.AgentType != "" {
+		if ag := ont.AgentTypes[sess.AgentType]; ag != nil {
+			return ag, ag.Guardrails
+		}
+	}
+	return nil, DefaultGuardrailConfig()
+}
+
+func (rt *Runtime) recordSecurityEvent(ctx context.Context, ev SecurityEvent) {
+	metrics.CountAgentSecurityEvent(ev.Category, ev.Severity, ev.ActionTaken)
+	if rt.Security != nil {
+		_ = rt.Security.RecordSecurityEvent(ctx, ev)
+	}
+}
+
 type CreateSessionInput struct {
 	Ontology       string
+	AgentType      string
+	AgentVersion   int64
 	TaskID         string
 	Surface        Surface
 	ToolDomain     ToolDomain
@@ -234,13 +279,47 @@ func (rt *Runtime) CreateSession(ctx context.Context, caller Caller, in CreateSe
 	if in.ToolDomain == DomainDev && rt.Workspace == nil {
 		in.ToolDomain = DomainBusiness
 	}
+
+	var pinnedAgentType string
+	var pinnedVersion int64
+	var agSpec *spec.AgentType
+	if name := strings.TrimSpace(in.AgentType); name != "" {
+		ont, err := rt.resolveOntologyVersion(ctx, in.Ontology, in.AgentVersion)
+		if err != nil || ont == nil {
+			return nil, fmt.Errorf("%w: ontology %q unavailable", ErrAgentTypeNotFound, in.Ontology)
+		}
+		ag := ont.AgentTypes[name]
+		if ag == nil {
+			return nil, fmt.Errorf("%w: %q in ontology %q", ErrAgentTypeNotFound, name, in.Ontology)
+		}
+		agSpec = ag
+		pinnedAgentType = ag.APIName
+		pinnedVersion = ont.Version
+		if pinnedVersion <= 0 {
+			pinnedVersion = 1
+		}
+		if in.PermissionMode == "" && ag.PermissionMode != "" {
+			in.PermissionMode = PermissionMode(ag.PermissionMode)
+		}
+		if ag.Model != nil {
+			if in.Provider == "" && ag.Model.Provider != "" {
+				in.Provider = ag.Model.Provider
+			}
+			if in.Model == "" && ag.Model.Name != "" {
+				in.Model = ag.Model.Name
+			}
+		}
+	}
+
 	if in.PermissionMode == "" {
 		in.PermissionMode = ModeDefault
 	}
 	prov, model := rt.Providers.Select(in.Provider, in.Model)
 	title := strings.TrimSpace(in.Title)
 	if title == "" {
-		if in.TaskID != "" {
+		if agSpec != nil {
+			title = fmt.Sprintf("%s (v%d)", agSpec.DisplayName, pinnedVersion)
+		} else if in.TaskID != "" {
 			title = fmt.Sprintf("任务 %s 智能助手", in.TaskID)
 		} else {
 			title = fmt.Sprintf("%s Agent 会话", in.Ontology)
@@ -249,10 +328,21 @@ func (rt *Runtime) CreateSession(ctx context.Context, caller Caller, in CreateSe
 	if caller.OrgID != "" {
 		ctx = tenant.WithOrg(ctx, caller.OrgID)
 	}
+	canary := ""
+	guardrails := DefaultGuardrailConfig()
+	if agSpec != nil {
+		guardrails = agSpec.Guardrails
+	}
+	if guardrails.CanaryProtection {
+		canary = NewCanaryToken()
+	}
 	sess := &Session{
 		OrgID:          tenant.OrgFrom(ctx),
 		SessionID:      "ags-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12],
 		Ontology:       in.Ontology,
+		AgentType:      pinnedAgentType,
+		AgentVersion:   pinnedVersion,
+		CanaryToken:    canary,
 		TaskID:         in.TaskID,
 		ActorID:        caller.ID,
 		ActorGroups:    caller.Groups,
@@ -268,8 +358,10 @@ func (rt *Runtime) CreateSession(ctx context.Context, caller Caller, in CreateSe
 		return nil, err
 	}
 	rt.emit(ctx, sess.SessionID, "session.created", map[string]any{
-		"sessionId": sess.SessionID, "ontology": sess.Ontology, "taskId": sess.TaskID,
-		"permissionMode": sess.PermissionMode, "provider": sess.ProviderName, "model": sess.ModelName,
+		"sessionId": sess.SessionID, "ontology": sess.Ontology,
+		"agentType": sess.AgentType, "agentVersion": sess.AgentVersion,
+		"taskId": sess.TaskID, "permissionMode": sess.PermissionMode,
+		"provider": sess.ProviderName, "model": sess.ModelName,
 	})
 	return sess, nil
 }
@@ -301,6 +393,37 @@ func (rt *Runtime) SendMessage(ctx context.Context, caller Caller, sessionID, te
 	}
 	for _, app := range waiting { // approved while the owner's credentials had expired
 		rt.recordOutcome(ctx, sess, app, rt.carryOut(ctx, sess, app, caller))
+	}
+
+	// Layer 1: Direct Prompt Injection Guard before appending or invoking LLM.
+	ontForGuard, _ := rt.resolveOntologyVersion(ctx, sess.Ontology, sess.AgentVersion)
+	_, guardCfg := resolveEffectiveGuardrails(ontForGuard, sess)
+	if mode := strings.ToUpper(strings.TrimSpace(guardCfg.DirectInjection)); mode != "OFF" {
+		if det := DetectDirectInjection(text); det.Matched {
+			actionTaken := SecActionAudited
+			if mode == "" || mode == "BLOCK" {
+				actionTaken = SecActionBlocked
+			}
+			rt.recordSecurityEvent(ctx, SecurityEvent{
+				OrgID:           tenant.OrgFrom(ctx),
+				Ontology:        sess.Ontology,
+				SessionID:       sess.SessionID,
+				AgentType:       sess.AgentType,
+				ActorID:         caller.ID,
+				Category:        SecCatDirectInjection,
+				Severity:        det.Severity,
+				ActionTaken:     actionTaken,
+				DetectorRule:    det.Rule,
+				ExcerptRedacted: det.Excerpt,
+				Details:         map[string]any{"decodedBase64": det.Decoded, "policyMode": mode},
+			})
+			if actionTaken == SecActionBlocked {
+				rt.emit(ctx, sess.SessionID, "security.blocked", map[string]any{
+					"category": SecCatDirectInjection, "rule": det.Rule, "severity": det.Severity,
+				})
+				return sess, &PromptInjectionBlockedError{Rule: det.Rule, Severity: det.Severity, Excerpt: det.Excerpt}
+			}
+		}
 	}
 
 	userMsg := &Message{
@@ -391,8 +514,7 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 	sess.Status = SessionRunning
 	_ = rt.Store.UpdateSession(ctx, sess)
 
-	ontCtx := omsclient.WithOntology(ctx, sess.Ontology)
-	ont, err := rt.Ontologies.Active(ontCtx)
+	ont, err := rt.resolveOntologyVersion(ctx, sess.Ontology, sess.AgentVersion)
 	if err != nil {
 		sess.Status = SessionFailed
 		_ = rt.Store.UpdateSession(ctx, sess)
@@ -401,6 +523,30 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 	}
 
 	// Determine task data classification (D01/T18) when anchored to a task in enterprise_agent.
+	agentSpec, guardCfg := resolveEffectiveGuardrails(ont, sess)
+	maxTurns := rt.Config.MaxTurns
+	maxCost := rt.Config.MaxCostCNY
+	if agentSpec != nil {
+		if agentSpec.Budgets.MaxTurns > 0 && agentSpec.Budgets.MaxTurns < maxTurns {
+			maxTurns = agentSpec.Budgets.MaxTurns
+		}
+		if agentSpec.Budgets.MaxCostCNY > 0 && agentSpec.Budgets.MaxCostCNY < maxCost {
+			maxCost = agentSpec.Budgets.MaxCostCNY
+		}
+		// Resolve promptVersionRef from DomainGov when configured and inline systemPrompt is empty.
+		if agentSpec.PromptVersionRef != "" && rt.DomainGov != nil {
+			if pvs, err := rt.DomainGov.ListPromptVersions(ctx, sess.Ontology, agentSpec.PromptVersionRef); err == nil {
+				for _, pv := range pvs {
+					if pv.IsActive && strings.TrimSpace(pv.SystemPrompt) != "" {
+						cp := *agentSpec
+						cp.SystemPrompt = pv.SystemPrompt
+						agentSpec = &cp
+						break
+					}
+				}
+			}
+		}
+	}
 	dataLevel := rt.resolveDataLevel(ctx, sess, caller)
 	tools := rt.BuildToolsForSession(ont, sess)
 	toolMap := make(map[string]ToolDef, len(tools))
@@ -418,7 +564,7 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 	lastToolSig := ""
 	repeatCount := 0
 
-	for step := 0; step < rt.Config.MaxTurns; step++ {
+	for step := 0; step < maxTurns; step++ {
 		if ctx.Err() != nil {
 			sess.Status = SessionAborted
 			_ = rt.Store.UpdateSession(ctx, sess)
@@ -438,10 +584,10 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 				return qerr
 			}
 		}
-		if sess.TotalCostCNY >= rt.Config.MaxCostCNY {
+		if sess.TotalCostCNY >= maxCost {
 			sess.Status = SessionCompleted
 			_ = rt.Store.UpdateSession(ctx, sess)
-			rt.emit(ctx, sess.SessionID, "budget.reached", map[string]any{"costCny": sess.TotalCostCNY, "maxCostCny": rt.Config.MaxCostCNY})
+			rt.emit(ctx, sess.SessionID, "budget.reached", map[string]any{"costCny": sess.TotalCostCNY, "maxCostCny": maxCost})
 			return nil
 		}
 
@@ -488,14 +634,19 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 			"turnId": turn.TurnID, "turnNumber": turn.TurnNumber, "provider": prov.Name(), "model": model,
 		})
 
-		sysBlocks := BuildSystemBlocks(ont, sess, caller, skills, memories, rt.Config.WorkspaceRoot)
+		untrustedNonce := NewUntrustedNonce()
+		sysBlocks := BuildSystemBlocksWithGuardrails(ont, sess, caller, skills, memories, rt.Config.WorkspaceRoot, agentSpec, untrustedNonce)
+		llmMaxTokens := int64(4096)
+		if agentSpec != nil && agentSpec.Model != nil && agentSpec.Model.MaxTokens > 0 {
+			llmMaxTokens = int64(agentSpec.Model.MaxTokens)
+		}
 		llmStart := time.Now()
 		resp, err := prov.Stream(ctx, ProviderRequest{
 			SystemBlocks:   sysBlocks,
 			Messages:       EffectiveHistory(msgs),
 			Tools:          tools,
 			Model:          model,
-			MaxTokens:      4096,
+			MaxTokens:      llmMaxTokens,
 			Thinking:       prov.Name() == "anthropic",
 			Ontology:       sess.Ontology,
 			TaskID:         sess.TaskID,
@@ -554,6 +705,47 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 				CacheReadTokens: resp.Usage.CacheReadTokens,
 				CostCNY:         resp.Usage.CostCNY,
 				LatencyMS:       int(time.Since(turn.StartedAt).Milliseconds()),
+			})
+		}
+
+		// Layer 4: Output & Tool-Argument Canary / System Prompt Leak Guard.
+		customSysPrompt := ""
+		if agentSpec != nil {
+			customSysPrompt = agentSpec.SystemPrompt
+		}
+		insp := InspectModelOutput(guardCfg, sess.CanaryToken, customSysPrompt, resp.Blocks)
+		if insp.CanaryLeaked {
+			resp.Blocks = insp.SanitizedBlocks
+			rt.recordSecurityEvent(ctx, SecurityEvent{
+				OrgID:           tenant.OrgFrom(ctx),
+				Ontology:        sess.Ontology,
+				SessionID:       sess.SessionID,
+				AgentType:       sess.AgentType,
+				ActorID:         caller.ID,
+				Category:        SecCatCanaryExfiltration,
+				Severity:        SecSeverityCritical,
+				ActionTaken:     SecActionBlocked,
+				DetectorRule:    "canary_sentinel_match",
+				ExcerptRedacted: insp.LeakExcerpt,
+				Details:         map[string]any{"blockedToolCalls": insp.BlockedToolCalls},
+			})
+			rt.emit(ctx, sess.SessionID, "security.alert", map[string]any{
+				"category": SecCatCanaryExfiltration, "blockedToolCalls": insp.BlockedToolCalls,
+			})
+		}
+		if insp.PromptLeaked {
+			resp.Blocks = insp.SanitizedBlocks
+			rt.recordSecurityEvent(ctx, SecurityEvent{
+				OrgID:           tenant.OrgFrom(ctx),
+				Ontology:        sess.Ontology,
+				SessionID:       sess.SessionID,
+				AgentType:       sess.AgentType,
+				ActorID:         caller.ID,
+				Category:        SecCatSystemPromptLeak,
+				Severity:        SecSeverityHigh,
+				ActionTaken:     SecActionSanitized,
+				DetectorRule:    "system_prompt_verbatim_leak",
+				ExcerptRedacted: insp.LeakExcerpt,
 			})
 		}
 
@@ -631,7 +823,7 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 				go func(call ContentBlock) {
 					defer wg.Done()
 					td := toolMap[call.ToolName]
-					res := rt.runReadToolWithHooks(ctx, ont, sess, turn.TurnID, caller, td, call)
+					res := rt.runReadToolWithHooks(ctx, ont, sess, turn.TurnID, caller, td, call, guardCfg, untrustedNonce)
 					rmu.Lock()
 					resultsByID[call.ToolUseID] = res
 					rmu.Unlock()
@@ -652,7 +844,7 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 				}
 				continue
 			}
-			res, paused := rt.runWriteToolWithGates(ctx, ont, sess, turn.TurnID, caller, td, call)
+			res, paused := rt.runWriteToolWithGates(ctx, ont, sess, turn.TurnID, caller, td, call, guardCfg)
 			if paused {
 				pausedForApproval = true
 				break
@@ -704,7 +896,7 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 	return nil
 }
 
-func (rt *Runtime) runReadToolWithHooks(ctx context.Context, ont *spec.CompiledOntology, sess *Session, turnID string, caller Caller, td ToolDef, call ContentBlock) ContentBlock {
+func (rt *Runtime) runReadToolWithHooks(ctx context.Context, ont *spec.CompiledOntology, sess *Session, turnID string, caller Caller, td ToolDef, call ContentBlock, guardCfg spec.AgentGuardrailConfig, untrustedNonce string) ContentBlock {
 	start := time.Now()
 	rec := &ToolCallRecord{
 		CallID: call.ToolUseID, SessionID: sess.SessionID, TurnID: turnID,
@@ -731,6 +923,34 @@ func (rt *Runtime) runReadToolWithHooks(ctx context.Context, ont *spec.CompiledO
 		post := rt.Hooks.Run(ctx, HookInput{Phase: HookPostToolUse, Session: sess, Caller: caller, Tool: &td, ToolCallID: call.ToolUseID, OutputText: out})
 		if post.MutatedText != "" {
 			out = post.MutatedText
+		}
+	}
+
+	// Layer 2: Indirect Prompt Injection scan, sanitization/block, taint marking, and cryptographic nonce wrapping.
+	wrapped, det, actionTaken, becameTainted := ApplyIndirectGuardrail(guardCfg, untrustedNonce, td.Name, out)
+	out = wrapped
+	if det.Matched {
+		rt.recordSecurityEvent(ctx, SecurityEvent{
+			OrgID:           tenant.OrgFrom(ctx),
+			Ontology:        sess.Ontology,
+			SessionID:       sess.SessionID,
+			AgentType:       sess.AgentType,
+			ActorID:         caller.ID,
+			Category:        SecCatIndirectInjection,
+			Severity:        det.Severity,
+			ActionTaken:     actionTaken,
+			DetectorRule:    det.Rule,
+			SourceTool:      td.Name,
+			ExcerptRedacted: det.Excerpt,
+			Details:         map[string]any{"decodedBase64": det.Decoded},
+		})
+		if becameTainted {
+			sess.Tainted = true
+			sess.TaintReason = fmt.Sprintf("%s via %s", det.Rule, td.Name)
+			_ = rt.Store.UpdateSession(ctx, sess)
+			rt.emit(ctx, sess.SessionID, "security.tainted", map[string]any{
+				"rule": det.Rule, "toolName": td.Name, "actionTaken": actionTaken,
+			})
 		}
 	}
 
@@ -761,7 +981,7 @@ func (rt *Runtime) runReadToolWithHooks(ctx context.Context, ont *spec.CompiledO
 	return ContentBlock{Type: "tool_result", ToolUseID: call.ToolUseID, ToolName: call.ToolName, ToolOutput: out, IsError: isErr, SpillRef: spillRef}
 }
 
-func (rt *Runtime) runWriteToolWithGates(ctx context.Context, ont *spec.CompiledOntology, sess *Session, turnID string, caller Caller, td ToolDef, call ContentBlock) (ContentBlock, bool) {
+func (rt *Runtime) runWriteToolWithGates(ctx context.Context, ont *spec.CompiledOntology, sess *Session, turnID string, caller Caller, td ToolDef, call ContentBlock, guardCfg spec.AgentGuardrailConfig) (ContentBlock, bool) {
 	start := time.Now()
 	if sess.PermissionMode == ModePlan {
 		msg := fmt.Sprintf("PLAN_MODE_READONLY: mutating tool %q blocked in plan mode; switch to default or auto_safe mode to stage changes.", call.ToolName)
@@ -797,7 +1017,8 @@ func (rt *Runtime) runWriteToolWithGates(ctx context.Context, ont *spec.Compiled
 	if td.Category == "dev" && rt.Workspace != nil {
 		if td.Name == "bash_exec" {
 			cmdStr := strArg(call.ToolInput, "command")
-			if sess.PermissionMode == ModeAutoSafe && IsSafeBashCommand(cmdStr) {
+			taintBlocked := sess.Tainted && guardCfg.TaintDowngradeToApproval
+			if sess.PermissionMode == ModeAutoSafe && IsSafeBashCommand(cmdStr) && !taintBlocked {
 				out, code, err := rt.Workspace.ExecBash(ctx, cmdStr, 30*time.Second)
 				txt := fmt.Sprintf("exit_code=%d\n%s", code, out)
 				if err != nil {
@@ -805,6 +1026,20 @@ func (rt *Runtime) runWriteToolWithGates(ctx context.Context, ont *spec.Compiled
 				}
 				rt.recordDoneToolCall(ctx, sess.SessionID, turnID, call, "AUTO_ALLOW", txt, code != 0 || err != nil, time.Since(start))
 				return ContentBlock{Type: "tool_result", ToolUseID: call.ToolUseID, ToolName: call.ToolName, ToolOutput: txt, IsError: code != 0 || err != nil}, false
+			}
+			if taintBlocked && sess.PermissionMode == ModeAutoSafe {
+				rt.recordSecurityEvent(ctx, SecurityEvent{
+					OrgID:        tenant.OrgFrom(ctx),
+					Ontology:     sess.Ontology,
+					SessionID:    sess.SessionID,
+					AgentType:    sess.AgentType,
+					ActorID:      caller.ID,
+					Category:     SecCatTaintHITLDowngrade,
+					Severity:     SecSeverityHigh,
+					ActionTaken:  SecActionDowngradedHITL,
+					DetectorRule: "tainted_context_auto_safe_downgrade",
+					SourceTool:   td.Name,
+				})
 			}
 			// Request approval for non-allowlisted bash command
 			return rt.pauseForApproval(ctx, sess, turnID, caller, call, ApprovalDevBash,
@@ -855,7 +1090,24 @@ func (rt *Runtime) runWriteToolWithGates(ctx context.Context, ont *spec.Compiled
 	//    - In default mode (OR requireHumanConfirmation == true): validate + auto-stage inside a CoW Scenario
 	//      so the human/reviewer sees the EXACT simulated diff before approving!
 	if td.ActionName != "" {
-		if sess.PermissionMode == ModeAutoSafe && !td.RequireHumanConfirmation {
+		// Layer 3: Taint-Aware Capability Gate forces HITL approval even in auto_safe mode.
+		taintDowngraded := sess.Tainted && guardCfg.TaintDowngradeToApproval
+		if taintDowngraded && sess.PermissionMode == ModeAutoSafe && !td.RequireHumanConfirmation {
+			rt.recordSecurityEvent(ctx, SecurityEvent{
+				OrgID:           tenant.OrgFrom(ctx),
+				Ontology:        sess.Ontology,
+				SessionID:       sess.SessionID,
+				AgentType:       sess.AgentType,
+				ActorID:         caller.ID,
+				Category:        SecCatTaintHITLDowngrade,
+				Severity:        SecSeverityHigh,
+				ActionTaken:     SecActionDowngradedHITL,
+				DetectorRule:    "tainted_context_auto_safe_downgrade",
+				SourceTool:      td.Name,
+				ExcerptRedacted: sess.TaintReason,
+			})
+		}
+		if sess.PermissionMode == ModeAutoSafe && !td.RequireHumanConfirmation && !taintDowngraded {
 			out, err := backend.Apply(ctx, hdrs, td.ActionName, call.ToolInput, "agent-"+sess.SessionID+"-"+call.ToolUseID)
 			txt, isErr := formatBackendOut(out, err)
 			rt.recordDoneToolCall(ctx, sess.SessionID, turnID, call, "AUTO_ALLOW", txt, isErr, time.Since(start))
@@ -1216,7 +1468,7 @@ func awaitingActionApproval(app *Approval, actionApprovalID, what string) map[st
 // extractToolMarkings scans JSON tool responses (such as objects_context, get_object, or search_objects)
 // for any top-level or nested "markings": [...] string arrays so session/turn provenance never loses CBAC tags.
 func extractToolMarkings(raw string) []string {
-	raw = strings.TrimSpace(raw)
+	raw = UnwrapUntrustedToolOutput(raw)
 	if raw == "" || (raw[0] != '{' && raw[0] != '[') {
 		return nil
 	}

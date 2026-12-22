@@ -1,0 +1,276 @@
+package spec
+
+import (
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+type rawAgentModelConfig struct {
+	Provider    string   `yaml:"provider"`
+	Name        string   `yaml:"name"`
+	Temperature *float64 `yaml:"temperature"`
+	MaxTokens   int      `yaml:"maxTokens"`
+}
+
+type rawAgentCapabilities struct {
+	ObjectTypes     []string `yaml:"objectTypes"`
+	LinkTypes       []string `yaml:"linkTypes"`
+	ActionTypes     []string `yaml:"actionTypes"`
+	FunctionTypes   []string `yaml:"functionTypes"`
+	SavedObjectSets []string `yaml:"savedObjectSets"`
+	MCPServers      []string `yaml:"mcpServers"`
+	AllowReadTools  *bool    `yaml:"allowReadTools"`
+}
+
+type rawAgentBudgetConfig struct {
+	MaxTurns   int     `yaml:"maxTurns"`
+	MaxCostCNY float64 `yaml:"maxCostCny"`
+}
+
+type rawAgentGuardrailConfig struct {
+	DirectInjection          string `yaml:"directInjection"`
+	IndirectInjection        string `yaml:"indirectInjection"`
+	TaintDowngradeToApproval *bool  `yaml:"taintDowngradeToApproval"`
+	CanaryProtection         *bool  `yaml:"canaryProtection"`
+	MaxPromptLeakChars       int    `yaml:"maxPromptLeakChars"`
+}
+
+type rawAgentType struct {
+	APIName          string                   `yaml:"apiName"`
+	DisplayName      string                   `yaml:"displayName"`
+	Description      string                   `yaml:"description"`
+	I18n             I18nMap                  `yaml:"i18n"`
+	SystemPrompt     string                   `yaml:"systemPrompt"`
+	PromptVersionRef string                   `yaml:"promptVersionRef"`
+	PermissionMode   string                   `yaml:"permissionMode"`
+	Model            *rawAgentModelConfig     `yaml:"model"`
+	Capabilities     *rawAgentCapabilities    `yaml:"capabilities"`
+	Budgets          *rawAgentBudgetConfig    `yaml:"budgets"`
+	Guardrails       *rawAgentGuardrailConfig `yaml:"guardrails"`
+	Tags             []string                 `yaml:"tags"`
+}
+
+var validAgentPermissionModes = map[string]bool{
+	"plan":      true,
+	"default":   true,
+	"auto_safe": true,
+}
+
+var validDirectInjectionModes = map[string]bool{
+	"OFF":   true,
+	"AUDIT": true,
+	"BLOCK": true,
+}
+
+var validIndirectInjectionModes = map[string]bool{
+	"OFF":      true,
+	"AUDIT":    true,
+	"SANITIZE": true,
+	"BLOCK":    true,
+}
+
+func (c *compiler) addAgentType(f *File, n *yaml.Node) {
+	var r rawAgentType
+	if c.decode(f.Path, n, &r, "agentType") {
+		c.agentTypes = append(c.agentTypes, located[rawAgentType]{r, n, f.Path})
+	}
+}
+
+func (c *compiler) compileAgentType(l located[rawAgentType]) {
+	r, f, n := l.v, l.file, l.node
+	p := "agentTypes." + r.APIName
+	c.checkKeys(f, n, p,
+		"apiName", "displayName", "description", "i18n",
+		"systemPrompt", "promptVersionRef", "permissionMode",
+		"model", "capabilities", "budgets", "guardrails", "tags",
+	)
+	if !reMemberName.MatchString(r.APIName) {
+		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "agentType apiName %q must match %s", r.APIName, reMemberName)
+	}
+	if c.out.AgentTypes == nil {
+		c.out.AgentTypes = map[string]*AgentType{}
+	}
+	if prev, ok := c.out.AgentTypes[r.APIName]; ok {
+		c.errf("G002", posOf(f, n), p, "duplicate agentType %q (first defined at %s)", r.APIName, prev.Pos)
+		return
+	}
+
+	if strings.TrimSpace(r.SystemPrompt) == "" && strings.TrimSpace(r.PromptVersionRef) == "" {
+		c.errf("AG001", posOf(f, n), p, "agentType %q must specify systemPrompt or promptVersionRef", r.APIName)
+	}
+
+	permMode := strings.TrimSpace(r.PermissionMode)
+	if permMode == "" {
+		permMode = "default"
+	}
+	if !validAgentPermissionModes[permMode] {
+		c.errf("AG001", fieldPos(f, n, "permissionMode"), p+".permissionMode",
+			"permissionMode must be plan, default, or auto_safe; got %q", r.PermissionMode)
+	}
+
+	var modelCfg *AgentModelConfig
+	if r.Model != nil {
+		mn := fieldNode(n, "model")
+		c.checkKeys(f, mn, p+".model", "provider", "name", "temperature", "maxTokens")
+		if r.Model.Temperature != nil && (*r.Model.Temperature < 0 || *r.Model.Temperature > 2) {
+			c.errf("AG001", fieldPos(f, mn, "temperature"), p+".model.temperature",
+				"temperature must be between 0 and 2; got %v", *r.Model.Temperature)
+		}
+		if r.Model.MaxTokens < 0 {
+			c.errf("AG001", fieldPos(f, mn, "maxTokens"), p+".model.maxTokens",
+				"maxTokens must be >= 0; got %d", r.Model.MaxTokens)
+		}
+		modelCfg = &AgentModelConfig{
+			Provider:    strings.TrimSpace(r.Model.Provider),
+			Name:        strings.TrimSpace(r.Model.Name),
+			Temperature: r.Model.Temperature,
+			MaxTokens:   r.Model.MaxTokens,
+		}
+	}
+
+	caps := AgentCapabilities{AllowReadTools: true}
+	if r.Capabilities != nil {
+		cn := fieldNode(n, "capabilities")
+		c.checkKeys(f, cn, p+".capabilities",
+			"objectTypes", "linkTypes", "actionTypes", "functionTypes",
+			"savedObjectSets", "mcpServers", "allowReadTools",
+		)
+		if r.Capabilities.AllowReadTools != nil {
+			caps.AllowReadTools = *r.Capabilities.AllowReadTools
+		}
+		caps.ObjectTypes = append([]string(nil), r.Capabilities.ObjectTypes...)
+		caps.LinkTypes = append([]string(nil), r.Capabilities.LinkTypes...)
+		caps.ActionTypes = append([]string(nil), r.Capabilities.ActionTypes...)
+		caps.FunctionTypes = append([]string(nil), r.Capabilities.FunctionTypes...)
+		caps.SavedObjectSets = append([]string(nil), r.Capabilities.SavedObjectSets...)
+		caps.MCPServers = append([]string(nil), r.Capabilities.MCPServers...)
+
+		for _, otName := range caps.ObjectTypes {
+			if strings.HasPrefix(otName, "@") {
+				ifName := strings.TrimPrefix(otName, "@")
+				if _, ok := c.out.InterfaceTypes[ifName]; !ok {
+					c.errf("AG002", fieldPos(f, cn, "objectTypes"), p+".capabilities.objectTypes",
+						"unknown interfaceType %q%s", ifName, didYouMean(ifName, keys(c.out.InterfaceTypes)))
+				}
+				continue
+			}
+			if _, ok := c.out.ObjectTypes[otName]; !ok {
+				c.errf("AG002", fieldPos(f, cn, "objectTypes"), p+".capabilities.objectTypes",
+					"unknown objectType %q%s", otName, didYouMean(otName, keys(c.out.ObjectTypes)))
+			}
+		}
+		for _, ltName := range caps.LinkTypes {
+			if _, ok := c.out.LinkTypes[ltName]; !ok {
+				c.errf("AG002", fieldPos(f, cn, "linkTypes"), p+".capabilities.linkTypes",
+					"unknown linkType %q%s", ltName, didYouMean(ltName, keys(c.out.LinkTypes)))
+			}
+		}
+		for _, actName := range caps.ActionTypes {
+			act, ok := c.out.ActionTypes[actName]
+			if !ok {
+				c.errf("AG002", fieldPos(f, cn, "actionTypes"), p+".capabilities.actionTypes",
+					"unknown actionType %q%s", actName, didYouMean(actName, keys(c.out.ActionTypes)))
+				continue
+			}
+			if !act.AI.ExposeToAgents {
+				c.errf("AG003", fieldPos(f, cn, "actionTypes"), p+".capabilities.actionTypes",
+					"actionType %q must set ai.exposeToAgents=true before being granted to agentType %q", actName, r.APIName)
+			}
+		}
+		for _, fnName := range caps.FunctionTypes {
+			if _, ok := c.out.FunctionTypes[fnName]; !ok {
+				c.errf("AG002", fieldPos(f, cn, "functionTypes"), p+".capabilities.functionTypes",
+					"unknown functionType %q%s", fnName, didYouMean(fnName, keys(c.out.FunctionTypes)))
+			}
+		}
+	}
+
+	budgets := AgentBudgetConfig{MaxTurns: 15, MaxCostCNY: 20.0}
+	if r.Budgets != nil {
+		bn := fieldNode(n, "budgets")
+		c.checkKeys(f, bn, p+".budgets", "maxTurns", "maxCostCny")
+		if r.Budgets.MaxTurns < 0 {
+			c.errf("AG003", fieldPos(f, bn, "maxTurns"), p+".budgets.maxTurns",
+				"maxTurns must be >= 0; got %d", r.Budgets.MaxTurns)
+		} else if r.Budgets.MaxTurns > 0 {
+			budgets.MaxTurns = r.Budgets.MaxTurns
+		}
+		if r.Budgets.MaxCostCNY < 0 {
+			c.errf("AG003", fieldPos(f, bn, "maxCostCny"), p+".budgets.maxCostCny",
+				"maxCostCny must be >= 0; got %v", r.Budgets.MaxCostCNY)
+		} else if r.Budgets.MaxCostCNY > 0 {
+			budgets.MaxCostCNY = r.Budgets.MaxCostCNY
+		}
+	}
+
+	guard := AgentGuardrailConfig{
+		DirectInjection:          "BLOCK",
+		IndirectInjection:        "SANITIZE",
+		TaintDowngradeToApproval: true,
+		CanaryProtection:         true,
+		MaxPromptLeakChars:       120,
+	}
+	if r.Guardrails != nil {
+		gn := fieldNode(n, "guardrails")
+		c.checkKeys(f, gn, p+".guardrails",
+			"directInjection", "indirectInjection", "taintDowngradeToApproval",
+			"canaryProtection", "maxPromptLeakChars",
+		)
+		if dm := strings.ToUpper(strings.TrimSpace(r.Guardrails.DirectInjection)); dm != "" {
+			if !validDirectInjectionModes[dm] {
+				c.errf("AG001", fieldPos(f, gn, "directInjection"), p+".guardrails.directInjection",
+					"directInjection must be OFF, AUDIT, or BLOCK; got %q", r.Guardrails.DirectInjection)
+			} else {
+				guard.DirectInjection = dm
+			}
+		}
+		if im := strings.ToUpper(strings.TrimSpace(r.Guardrails.IndirectInjection)); im != "" {
+			if !validIndirectInjectionModes[im] {
+				c.errf("AG001", fieldPos(f, gn, "indirectInjection"), p+".guardrails.indirectInjection",
+					"indirectInjection must be OFF, AUDIT, SANITIZE, or BLOCK; got %q", r.Guardrails.IndirectInjection)
+			} else {
+				guard.IndirectInjection = im
+			}
+		}
+		if r.Guardrails.TaintDowngradeToApproval != nil {
+			guard.TaintDowngradeToApproval = *r.Guardrails.TaintDowngradeToApproval
+		}
+		if r.Guardrails.CanaryProtection != nil {
+			guard.CanaryProtection = *r.Guardrails.CanaryProtection
+		}
+		if r.Guardrails.MaxPromptLeakChars < 0 {
+			c.errf("AG003", fieldPos(f, gn, "maxPromptLeakChars"), p+".guardrails.maxPromptLeakChars",
+				"maxPromptLeakChars must be >= 0; got %d", r.Guardrails.MaxPromptLeakChars)
+		} else if r.Guardrails.MaxPromptLeakChars > 0 {
+			guard.MaxPromptLeakChars = r.Guardrails.MaxPromptLeakChars
+		}
+	}
+
+	if permMode == "auto_safe" && (guard.DirectInjection == "OFF" || !guard.TaintDowngradeToApproval) {
+		c.warnf("AG004", posOf(f, n), p+".guardrails",
+			"agentType %q uses permissionMode=auto_safe with weakened prompt injection guardrails (directInjection=%s, taintDowngradeToApproval=%v)",
+			r.APIName, guard.DirectInjection, guard.TaintDowngradeToApproval)
+	}
+
+	displayName := r.DisplayName
+	if displayName == "" {
+		displayName = r.APIName
+	}
+
+	c.out.AgentTypes[r.APIName] = &AgentType{
+		APIName:          r.APIName,
+		DisplayName:      displayName,
+		Description:      r.Description,
+		I18n:             r.I18n,
+		SystemPrompt:     r.SystemPrompt,
+		PromptVersionRef: strings.TrimSpace(r.PromptVersionRef),
+		PermissionMode:   permMode,
+		Model:            modelCfg,
+		Capabilities:     caps,
+		Budgets:          budgets,
+		Guardrails:       guard,
+		Tags:             append([]string(nil), r.Tags...),
+		Pos:              posOf(f, n),
+	}
+}

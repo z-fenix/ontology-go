@@ -33,6 +33,9 @@ const (
 	DropWorkshopApp    ChangeKind = "drop_workshop_app"
 	AddWritebackSink   ChangeKind = "add_writeback_sink"
 	DropWritebackSink  ChangeKind = "drop_writeback_sink"
+	AddAgentType       ChangeKind = "add_agent_type"
+	DropAgentType      ChangeKind = "drop_agent_type"
+	ChangeAgentType    ChangeKind = "change_agent_type"
 	AddIndex           ChangeKind = "add_index"
 	DropIndex          ChangeKind = "drop_index"
 )
@@ -177,7 +180,60 @@ func Diff(old, new *CompiledOntology) ChangeSet {
 	diffMapKeys(old.WritebackSinks, new.WritebackSinks,
 		func(name string) { add(AddWritebackSink, "writebackSinks."+name, false, "") },
 		func(name string) { add(DropWritebackSink, "writebackSinks."+name, false, "writeback sink removed") })
+
+	// Versioned AgentTypes: removing an agentType or weakening guardrails under auto_safe is breaking.
+	for _, name := range sortedUnion(keys(old.AgentTypes), keys(new.AgentTypes)) {
+		o, no := old.AgentTypes[name], new.AgentTypes[name]
+		path := "agentTypes." + name
+		switch {
+		case o == nil:
+			add(AddAgentType, path, false, "")
+		case no == nil:
+			add(DropAgentType, path, true, "agent type removed")
+		default:
+			if detail, weakened := diffAgentType(o, no); detail != "" {
+				add(ChangeAgentType, path, weakened, detail)
+			}
+		}
+	}
 	return cs
+}
+
+func diffAgentType(o, no *AgentType) (string, bool) {
+	var parts []string
+	weakened := false
+	if o.PermissionMode != no.PermissionMode {
+		parts = append(parts, fmt.Sprintf("permissionMode %s -> %s", o.PermissionMode, no.PermissionMode))
+		if no.PermissionMode == "auto_safe" {
+			weakened = true
+		}
+	}
+	if o.Guardrails != no.Guardrails {
+		parts = append(parts, "guardrails changed")
+		if no.Guardrails.DirectInjection == "OFF" && o.Guardrails.DirectInjection != "OFF" {
+			weakened = true
+		}
+		if !no.Guardrails.TaintDowngradeToApproval && o.Guardrails.TaintDowngradeToApproval {
+			weakened = true
+		}
+	}
+	if o.SystemPrompt != no.SystemPrompt || o.PromptVersionRef != no.PromptVersionRef {
+		parts = append(parts, "prompt changed")
+	}
+	if fmt.Sprint(o.Capabilities) != fmt.Sprint(no.Capabilities) {
+		parts = append(parts, "capabilities changed")
+	}
+	if fmt.Sprint(o.Model) != fmt.Sprint(no.Model) {
+		parts = append(parts, "model changed")
+	}
+	if len(parts) == 0 {
+		return "", false
+	}
+	detail := parts[0]
+	for _, p := range parts[1:] {
+		detail += "; " + p
+	}
+	return detail, weakened
 }
 
 func sameFunctionSig(o, no *FunctionType) bool {

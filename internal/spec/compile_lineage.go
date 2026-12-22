@@ -25,6 +25,7 @@ const (
 	LineageNodeObjectView       LineageNodeKind = "OBJECT_VIEW"
 	LineageNodeWorkshopApp      LineageNodeKind = "WORKSHOP_APP"
 	LineageNodeWritebackSink    LineageNodeKind = "WRITEBACK_SINK"
+	LineageNodeAgentType        LineageNodeKind = "AGENT_TYPE"
 )
 
 // LineageNode is a single artifact or field inside the static ontology dependency graph.
@@ -559,6 +560,45 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 		}
 		if au.Action.Type != "" {
 			addEdge(auID, "action:"+au.Action.Type, "INVOKES_ACTION")
+		}
+		if au.Effect != nil && au.Effect.AgentTask != nil && au.Effect.AgentTask.AgentType != "" {
+			addEdge(auID, "agent:"+au.Effect.AgentTask.AgentType, "INVOKES_AGENT")
+		}
+	}
+
+	// 9a. Versioned AgentTypes
+	for _, agName := range sortedMapKeys(ont.AgentTypes) {
+		ag := ont.AgentTypes[agName]
+		agID := "agent:" + agName
+		aMeta := map[string]string{
+			"permissionMode":    ag.PermissionMode,
+			"directInjection":   ag.Guardrails.DirectInjection,
+			"indirectInjection": ag.Guardrails.IndirectInjection,
+		}
+		if ag.Model != nil && ag.Model.Name != "" {
+			aMeta["model"] = ag.Model.Name
+		}
+		addNode(LineageNode{
+			ID:       agID,
+			Kind:     LineageNodeAgentType,
+			Label:    firstNonEmpty(ag.DisplayName, agName),
+			Metadata: aMeta,
+		})
+		for _, otName := range ag.Capabilities.ObjectTypes {
+			if strings.HasPrefix(otName, "@") {
+				addEdge("iface:"+strings.TrimPrefix(otName, "@"), agID, "AGENT_USES_INTERFACE")
+			} else {
+				addEdge("ot:"+otName, agID, "AGENT_USES_OBJECT_TYPE")
+			}
+		}
+		for _, ltName := range ag.Capabilities.LinkTypes {
+			addEdge("link:"+ltName, agID, "AGENT_USES_LINK")
+		}
+		for _, actName := range ag.Capabilities.ActionTypes {
+			addEdge("action:"+actName, agID, "AGENT_USES_ACTION")
+		}
+		for _, fnName := range ag.Capabilities.FunctionTypes {
+			addEdge("fn:"+fnName, agID, "AGENT_USES_FUNCTION")
 		}
 	}
 

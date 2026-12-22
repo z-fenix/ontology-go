@@ -542,14 +542,16 @@ func (p *PGStore) CreateSession(ctx context.Context, s *Session) error {
 	_, err := p.Pool.Exec(ctx, `
 INSERT INTO agent.session (
   org_id, session_id, parent_session_id, forked_from_session_id, forked_at_seq,
-  ontology, task_id, actor_id, actor_groups, markings, surface, tool_domain,
+  ontology, agent_type, agent_version, canary_token, tainted, taint_reason,
+  task_id, actor_id, actor_groups, markings, surface, tool_domain,
   permission_mode, subagent_role, model_binding_id, provider_name, model_name,
   active_scenario_id, status, title,
   total_input_tokens, total_output_tokens, total_cache_read_tokens, total_cost_cny,
   created_at, updated_at
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)`,
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31)`,
 		orgID, s.SessionID, nullStr(s.ParentSessionID), nullStr(s.ForkedFromSessionID), s.ForkedAtSeq,
-		s.Ontology, s.TaskID, s.ActorID, joinComma(s.ActorGroups), markings, string(s.Surface), string(s.ToolDomain),
+		s.Ontology, s.AgentType, s.AgentVersion, s.CanaryToken, s.Tainted, s.TaintReason,
+		s.TaskID, s.ActorID, joinComma(s.ActorGroups), markings, string(s.Surface), string(s.ToolDomain),
 		string(s.PermissionMode), s.SubagentRole, s.ModelBindingID, s.ProviderName, s.ModelName,
 		s.ActiveScenarioID, string(s.Status), s.Title,
 		s.TotalInputTokens, s.TotalOutputTokens, s.TotalCacheReadTokens, s.TotalCostCNY,
@@ -564,7 +566,8 @@ func scanSession(row pgx.Row) (*Session, error) {
 	var markings []string
 	err := row.Scan(
 		&s.OrgID, &s.SessionID, &parentID, &forkedFrom, &s.ForkedAtSeq,
-		&s.Ontology, &s.TaskID, &s.ActorID, &groups, &markings, &surface, &domain,
+		&s.Ontology, &s.AgentType, &s.AgentVersion, &s.CanaryToken, &s.Tainted, &s.TaintReason,
+		&s.TaskID, &s.ActorID, &groups, &markings, &surface, &domain,
 		&mode, &s.SubagentRole, &s.ModelBindingID, &s.ProviderName, &s.ModelName,
 		&s.ActiveScenarioID, &status, &s.Title,
 		&s.TotalInputTokens, &s.TotalOutputTokens, &s.TotalCacheReadTokens, &s.TotalCostCNY,
@@ -592,7 +595,8 @@ func scanSession(row pgx.Row) (*Session, error) {
 }
 
 const sessionCols = `org_id, session_id, parent_session_id, forked_from_session_id, forked_at_seq,
-  ontology, task_id, actor_id, actor_groups, markings, surface, tool_domain,
+  ontology, agent_type, agent_version, canary_token, tainted, taint_reason,
+  task_id, actor_id, actor_groups, markings, surface, tool_domain,
   permission_mode, subagent_role, model_binding_id, provider_name, model_name,
   active_scenario_id, status, title,
   total_input_tokens, total_output_tokens, total_cache_read_tokens, total_cost_cny,
@@ -613,12 +617,12 @@ UPDATE agent.session SET
   permission_mode = $3, model_binding_id = $4, provider_name = $5, model_name = $6,
   active_scenario_id = $7, status = $8, title = $9, markings = $10,
   total_input_tokens = $11, total_output_tokens = $12, total_cache_read_tokens = $13,
-  total_cost_cny = $14, updated_at = $15
+  total_cost_cny = $14, tainted = $15, taint_reason = $16, updated_at = $17
 WHERE org_id = $1 AND session_id = $2`,
 		tenant.OrgFrom(ctx), s.SessionID, string(s.PermissionMode), s.ModelBindingID, s.ProviderName, s.ModelName,
 		s.ActiveScenarioID, string(s.Status), s.Title, markings,
 		s.TotalInputTokens, s.TotalOutputTokens, s.TotalCacheReadTokens,
-		s.TotalCostCNY, s.UpdatedAt)
+		s.TotalCostCNY, s.Tainted, s.TaintReason, s.UpdatedAt)
 	if err != nil {
 		return err
 	}
