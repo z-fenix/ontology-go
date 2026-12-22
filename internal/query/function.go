@@ -163,7 +163,7 @@ func (s *Service) ExecuteFunction(ctx context.Context, c Caller, fnName string, 
 			paramsOut[pname] = wires
 
 		case spec.FKindObjectSet:
-			def, expanded, serr := s.resolveFunctionObjectSet(ctx, ont, pname, fp.Type, raw)
+			def, expanded, serr := s.resolveFunctionObjectSet(ctx, c, ont, pname, fp.Type, raw)
 			if serr != nil {
 				return nil, serr
 			}
@@ -462,7 +462,7 @@ func pkFromAny(v any) string {
 	return ""
 }
 
-func (s *Service) resolveFunctionObjectSet(ctx context.Context, ont *spec.CompiledOntology,
+func (s *Service) resolveFunctionObjectSet(ctx context.Context, c Caller, ont *spec.CompiledOntology,
 	label string, dt spec.FunctionDataType, raw any) (objstore.ObjectSetDef, objstore.ObjectSetDef, error) {
 
 	b, err := json.Marshal(raw)
@@ -476,7 +476,7 @@ func (s *Service) resolveFunctionObjectSet(ctx context.Context, ont *spec.Compil
 	if err := dec.Decode(&def); err != nil {
 		return objstore.ObjectSetDef{}, objstore.ObjectSetDef{}, apperr.BadRequest("INVALID_PARAMETER", "parameter %q is not a valid ObjectSet: %v", label, err)
 	}
-	expanded, err := s.expandObjectSet(ctx, ont.APIName, &def, 0, map[string]bool{})
+	expanded, err := s.expandObjectSet(ctx, ont.APIName, c, &def, 0, map[string]bool{})
 	if err != nil {
 		return objstore.ObjectSetDef{}, objstore.ObjectSetDef{}, err
 	}

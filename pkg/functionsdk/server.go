@@ -23,11 +23,13 @@ import (
 type EditOp string
 
 const (
-	OpCreate EditOp = "CREATE"
-	OpModify EditOp = "MODIFY"
-	OpDelete EditOp = "DELETE"
-	OpLink   EditOp = "LINK"
-	OpUnlink EditOp = "UNLINK"
+	OpCreate         EditOp = "CREATE"
+	OpModify         EditOp = "MODIFY"
+	OpCreateOrModify EditOp = "CREATE_OR_MODIFY"
+	OpDelete         EditOp = "DELETE"
+	OpLink           EditOp = "LINK"
+	OpUpdateLink     EditOp = "UPDATE_LINK"
+	OpUnlink         EditOp = "UNLINK"
 )
 
 // Actor represents the authenticated principal passed by action-service or query-service.

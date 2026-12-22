@@ -52,33 +52,50 @@ type PlannedEffect struct {
 
 // BeforeSnapshot is the pre-edit state of one object (JSON-friendly form of CommitInput.Before).
 type BeforeSnapshot struct {
-	Ref   objstore.ObjectRef `json:"ref"`
-	Props map[string]any     `json:"props"`
+	Ref      objstore.ObjectRef `json:"ref"`
+	Props    map[string]any     `json:"props"`
+	Version  int64              `json:"version,omitempty"`
+	Markings []string           `json:"markings,omitempty"`
 }
 
 // Plan is everything needed to commit a run later; stored in edits.action_run.plan.
 type Plan struct {
-	Ontology        string           `json:"ontology,omitempty"`
-	ActionType      string           `json:"actionType"`
-	OntologyVersion int64            `json:"ontologyVersion"`
-	Actor           Actor            `json:"actor"`
-	IdempotencyKey  string           `json:"idempotencyKey,omitempty"`
-	RequestHash     string           `json:"requestHash"`
-	Parameters      map[string]any   `json:"parameters"`
-	Edits           []objstore.Edit  `json:"edits"`
-	Before          []BeforeSnapshot `json:"before,omitempty"`
-	Effects         []PlannedEffect  `json:"effects,omitempty"`
-	Result          ApplyResult      `json:"result"`
-	CausalDepth     int              `json:"causalDepth,omitempty"`
+	Ontology         string           `json:"ontology,omitempty"`
+	ActionType       string           `json:"actionType"`
+	OntologyVersion  int64            `json:"ontologyVersion"`
+	Actor            Actor            `json:"actor"`
+	IdempotencyKey   string           `json:"idempotencyKey,omitempty"`
+	RequestHash      string           `json:"requestHash"`
+	Parameters       map[string]any   `json:"parameters"`
+	Edits            []objstore.Edit  `json:"edits"`
+	Before           []BeforeSnapshot `json:"before,omitempty"`
+	Effects          []PlannedEffect  `json:"effects,omitempty"`
+	Result           ApplyResult      `json:"result"`
+	CausalDepth      int              `json:"causalDepth,omitempty"`
+	RevertsActionRID string           `json:"revertsActionRid,omitempty"`
+	UndoReason       string           `json:"undoReason,omitempty"`
 }
 
 // NewPlan captures a commit input.
 func NewPlan(in *CommitInput) *Plan {
 	p := &Plan{Ontology: in.Ontology.APIName, ActionType: in.ActionType, OntologyVersion: in.Ontology.Version, Actor: in.Actor,
 		IdempotencyKey: in.IdempotencyKey, RequestHash: in.RequestHash, Parameters: in.Parameters,
-		Edits: in.Edits, Effects: in.Effects, Result: *in.Result, CausalDepth: in.CausalDepth}
+		Edits: in.Edits, Effects: in.Effects, Result: *in.Result, CausalDepth: in.CausalDepth,
+		RevertsActionRID: in.RevertsActionRID, UndoReason: in.UndoReason}
+	seen := map[objstore.ObjectRef]bool{}
 	for ref, props := range in.Before {
-		p.Before = append(p.Before, BeforeSnapshot{Ref: ref, Props: props})
+		seen[ref] = true
+		p.Before = append(p.Before, BeforeSnapshot{
+			Ref:      ref,
+			Props:    props,
+			Version:  in.BeforeVersions[ref],
+			Markings: in.BeforeMarkings[ref],
+		})
+	}
+	for ref, ver := range in.BeforeVersions {
+		if !seen[ref] {
+			p.Before = append(p.Before, BeforeSnapshot{Ref: ref, Version: ver, Markings: in.BeforeMarkings[ref]})
+		}
 	}
 	return p
 }
@@ -86,13 +103,25 @@ func NewPlan(in *CommitInput) *Plan {
 // CommitInput rebuilds the commit input for a reserved run.
 func (p *Plan) CommitInput(ont *spec.CompiledOntology, actionRID string) *CommitInput {
 	before := map[objstore.ObjectRef]map[string]any{}
+	beforeVer := map[objstore.ObjectRef]int64{}
+	beforeMark := map[objstore.ObjectRef][]string{}
 	for _, b := range p.Before {
-		before[b.Ref] = b.Props
+		if b.Props != nil {
+			before[b.Ref] = b.Props
+		}
+		if b.Version != 0 {
+			beforeVer[b.Ref] = b.Version
+		}
+		if len(b.Markings) > 0 {
+			beforeMark[b.Ref] = b.Markings
+		}
 	}
 	res := p.Result
 	return &CommitInput{Ontology: ont, ActionRID: actionRID, ActionType: p.ActionType, Actor: p.Actor,
 		IdempotencyKey: p.IdempotencyKey, RequestHash: p.RequestHash, Parameters: p.Parameters,
-		Edits: p.Edits, Before: before, Effects: p.Effects, Result: &res, CausalDepth: p.CausalDepth}
+		Edits: p.Edits, Before: before, BeforeVersions: beforeVer, BeforeMarkings: beforeMark,
+		Effects: p.Effects, Result: &res, CausalDepth: p.CausalDepth,
+		RevertsActionRID: p.RevertsActionRID, UndoReason: p.UndoReason}
 }
 
 // Effect returns the effect with name and mode. COMPENSATE resolves to the write-back's inverse call.

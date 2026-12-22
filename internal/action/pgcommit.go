@@ -87,11 +87,11 @@ func insertRun(ctx context.Context, tx pgx.Tx, in *CommitInput, status string, p
 	}
 	_, err = tx.Exec(ctx, `
 INSERT INTO edits.action_run (org_id, action_rid, ontology, ontology_ver, action_type, actor_id, actor_kind,
-  on_behalf_of, idempotency_key, request_hash, parameters, status, plan, workflow_id)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+  on_behalf_of, idempotency_key, request_hash, parameters, status, plan, workflow_id, reverted_action_rid, undo_reason)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
 		orgID, in.ActionRID, in.Ontology.APIName, in.Ontology.Version, in.ActionType, in.Actor.ID, string(in.Actor.Kind),
 		nullable(in.Actor.OnBehalfOf), nullable(in.IdempotencyKey), in.RequestHash, params, status, plan,
-		nullable(workflowIDFor(status, in.ActionRID)))
+		nullable(workflowIDFor(status, in.ActionRID)), nullable(in.RevertsActionRID), in.UndoReason)
 	if isIdemViolation(err) {
 		return ErrIdempotencyRace
 	}
@@ -123,6 +123,34 @@ func (c *PGCommitter) Commit(ctx context.Context, in *CommitInput) (*ApplyResult
 		return nil, err
 	}
 	return res, tx.Commit(ctx)
+}
+
+// CommitBatch applies multiple action runs in a single atomic PostgreSQL transaction.
+// Any failure rolls back every run in the batch.
+func (c *PGCommitter) CommitBatch(ctx context.Context, inputs []*CommitInput) ([]*ApplyResult, error) {
+	tx, err := c.Pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if err := tenant.ApplyTx(ctx, tx); err != nil {
+		return nil, err
+	}
+	results := make([]*ApplyResult, 0, len(inputs))
+	for _, in := range inputs {
+		if err := insertRun(ctx, tx, in, "VALIDATED", nil); err != nil {
+			return nil, err
+		}
+		res, err := c.applyAndFinish(ctx, tx, in)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, res)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return results, nil
 }
 
 // Reserve records a write-back run as WRITEBACK_PENDING with its plan. Nothing is edited yet.
@@ -194,15 +222,28 @@ func (c *PGCommitter) applyAndFinish(ctx context.Context, tx pgx.Tx, in *CommitI
 			in.Result.PromotedCodes = promoted
 		}
 	}
-	if _, err := c.Store.ApplyEdits(ctx, tx, in.Ontology, in.Edits); err != nil {
+	// Capture pre-edit joinTable edge properties for UPDATE_LINK/UNLINK before applying mutations.
+	beforeLinkProps := make(map[int]map[string]any)
+	for i, ed := range in.Edits {
+		if ed.Op == objstore.OpUpdateLink || ed.Op == objstore.OpUnlink {
+			if lp, lerr := objstore.GetLinkProps(ctx, tx, in.Ontology, ed.LinkType, ed.Ref.PK, ed.Target.PK); lerr == nil && len(lp) > 0 {
+				beforeLinkProps[i] = lp
+			}
+		}
+	}
+	newVersions, err := c.Store.ApplyEdits(ctx, tx, in.Ontology, in.Edits)
+	if err != nil {
 		return nil, err
 	}
 	var maxEdit int64
-	for _, ed := range in.Edits {
+	for idx, ed := range in.Edits {
 		var changes, before any
 		var beforeMap map[string]any
 		var changedFields []string
 		var linkType string
+		var beforeVer, afterVer *int64
+		var beforeMarks, afterMarks []string
+		var beforeLinkJSON []byte
 		switch ed.Op {
 		case objstore.OpLink, objstore.OpUpdateLink, objstore.OpUnlink:
 			linkType = ed.LinkType
@@ -211,6 +252,27 @@ func (c *PGCommitter) applyAndFinish(ctx context.Context, tx pgx.Tx, in *CommitI
 				m["properties"] = ed.Changes
 			}
 			changes = m
+			if lp := beforeLinkProps[idx]; len(lp) > 0 {
+				beforeLinkJSON, err = marshal(lp)
+				if err != nil {
+					return nil, err
+				}
+			}
+			// For FK-backed links, capture holder version progression as well.
+			if lt := in.Ontology.LinkTypes[ed.LinkType]; lt != nil && lt.ForeignKey != nil {
+				holder := ed.Ref
+				if lt.ForeignKey.On == lt.To.ObjectType && lt.From.ObjectType != lt.To.ObjectType {
+					holder = ed.Target
+				}
+				if bv := in.BeforeVersions[holder]; bv > 0 {
+					v := bv
+					beforeVer = &v
+				}
+				if av := newVersions[holder]; av > 0 {
+					v := av
+					afterVer = &v
+				}
+			}
 		default:
 			ch := ed.Changes
 			if ch == nil {
@@ -220,6 +282,22 @@ func (c *PGCommitter) applyAndFinish(ctx context.Context, tx pgx.Tx, in *CommitI
 			if b, ok := in.Before[ed.Ref]; ok {
 				before = b
 				beforeMap = b
+			}
+			if bv := in.BeforeVersions[ed.Ref]; bv > 0 {
+				v := bv
+				beforeVer = &v
+			}
+			if av := newVersions[ed.Ref]; av > 0 {
+				v := av
+				afterVer = &v
+			}
+			if bm, ok := in.BeforeMarkings[ed.Ref]; ok {
+				beforeMarks = bm
+			}
+			if ed.SetMarkings || ed.Op == objstore.OpCreate {
+				afterMarks = ed.Markings
+			} else {
+				afterMarks = beforeMarks
 			}
 			switch ed.Op {
 			case objstore.OpCreate:
@@ -242,9 +320,11 @@ func (c *PGCommitter) applyAndFinish(ctx context.Context, tx pgx.Tx, in *CommitI
 		orgID := tenant.OrgFrom(ctx)
 		var id int64
 		if err := tx.QueryRow(ctx, `
-INSERT INTO edits.object_edit (org_id, ontology, action_rid, object_type, object_pk, op, changes, before, link_type)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING edit_id`,
-			orgID, in.Ontology.APIName, in.ActionRID, ed.Ref.Type, ed.Ref.PK, string(ed.Op), cj, bj, nullable(linkType)).Scan(&id); err != nil {
+INSERT INTO edits.object_edit (org_id, ontology, action_rid, object_type, object_pk, op, changes, before, link_type,
+  before_version, after_version, before_markings, after_markings, before_link_props)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING edit_id`,
+			orgID, in.Ontology.APIName, in.ActionRID, ed.Ref.Type, ed.Ref.PK, string(ed.Op), cj, bj, nullable(linkType),
+			beforeVer, afterVer, beforeMarks, afterMarks, beforeLinkJSON).Scan(&id); err != nil {
 			return nil, err
 		}
 		if id > maxEdit {
@@ -341,6 +421,18 @@ VALUES ($1,$2,$3,$4,$5,'PENDING',$6) ON CONFLICT (action_rid, name, mode) DO NOT
 	if _, err := tx.Exec(ctx, `UPDATE edits.action_run SET status='COMMITTED', committed_at=now(), updated_at=now(), result=$3
 WHERE org_id=$1 AND action_rid=$2`, orgID, in.ActionRID, resJSON); err != nil {
 		return nil, err
+	}
+	if in.RevertsActionRID != "" {
+		tag, err := tx.Exec(ctx, `UPDATE edits.action_run
+SET status = 'UNDONE', undone_by_rid = $3, updated_at = now()
+WHERE org_id = $1 AND action_rid = $2 AND status = 'COMMITTED' AND undone_by_rid IS NULL`,
+			orgID, in.RevertsActionRID, in.ActionRID)
+		if err != nil {
+			return nil, err
+		}
+		if tag.RowsAffected() == 0 {
+			return nil, ErrAlreadyUndone
+		}
 	}
 	if in.ScenarioID != "" {
 		tag, err := tx.Exec(ctx, `
@@ -524,9 +616,11 @@ func (c *PGCommitter) GetRun(ctx context.Context, actionRID string) (*RunRecord,
 	orgID := tenant.OrgFrom(ctx)
 	var rr RunRecord
 	var result, errJSON []byte
-	err := c.Pool.QueryRow(ctx, `SELECT action_rid, ontology, action_type, actor_id, COALESCE(on_behalf_of, ''), status, result, error
-FROM edits.action_run WHERE org_id = $1 AND action_rid = $2`, orgID, actionRID).Scan(&rr.ActionRID, &rr.Ontology, &rr.ActionType, &rr.ActorID, &rr.OnBehalfOf,
-		&rr.Status, &result, &errJSON)
+	err := c.Pool.QueryRow(ctx, `SELECT action_rid, ontology, ontology_ver, action_type, actor_id, COALESCE(on_behalf_of, ''), status,
+  COALESCE(reverted_action_rid, ''), COALESCE(undone_by_rid, ''), COALESCE(undo_reason, ''), result, error
+FROM edits.action_run WHERE org_id = $1 AND action_rid = $2`, orgID, actionRID).Scan(
+		&rr.ActionRID, &rr.Ontology, &rr.OntologyVersion, &rr.ActionType, &rr.ActorID, &rr.OnBehalfOf, &rr.Status,
+		&rr.RevertedActionRID, &rr.UndoneByRID, &rr.UndoReason, &result, &errJSON)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

@@ -1,0 +1,315 @@
+package action
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
+)
+
+// batchOverlayLoader wraps a base ObjectLoader with in-memory mutations from earlier requests
+// inside an atomic applyBatch call so request k+1 reads objects created/modified/deleted by 0..k.
+type batchOverlayLoader struct {
+	base    ObjectLoader
+	live    map[objstore.ObjectRef]*objstore.Object
+	deleted map[objstore.ObjectRef]bool
+}
+
+func newBatchOverlayLoader(base ObjectLoader) *batchOverlayLoader {
+	return &batchOverlayLoader{
+		base:    base,
+		live:    map[objstore.ObjectRef]*objstore.Object{},
+		deleted: map[objstore.ObjectRef]bool{},
+	}
+}
+
+func (l *batchOverlayLoader) GetMany(ctx context.Context, ont *spec.CompiledOntology, refs []objstore.ObjectRef) (map[objstore.ObjectRef]*objstore.Object, error) {
+	out := make(map[objstore.ObjectRef]*objstore.Object, len(refs))
+	var missing []objstore.ObjectRef
+	for _, ref := range refs {
+		if l.deleted[ref] {
+			continue
+		}
+		if o, ok := l.live[ref]; ok {
+			cp := *o
+			cp.Props = clonePropMap(o.Props)
+			out[ref] = &cp
+			continue
+		}
+		missing = append(missing, ref)
+	}
+	if len(missing) > 0 {
+		found, err := l.base.GetMany(ctx, ont, missing)
+		if err != nil {
+			return nil, err
+		}
+		for ref, o := range found {
+			out[ref] = o
+		}
+	}
+	return out, nil
+}
+
+func (l *batchOverlayLoader) Find(ctx context.Context, ont *spec.CompiledOntology, typ string, f objstore.Filter, page objstore.Page) ([]*objstore.Object, string, error) {
+	return l.base.Find(ctx, ont, typ, f, page)
+}
+
+func (l *batchOverlayLoader) applyEdits(ont *spec.CompiledOntology, edits []objstore.Edit, known map[objstore.ObjectRef]*objstore.Object) {
+	for _, ed := range edits {
+		switch ed.Op {
+		case objstore.OpCreate:
+			props := clonePropMap(ed.Changes)
+			if ot := ont.ObjectTypes[ed.Ref.Type]; ot != nil {
+				props[ot.PrimaryKey] = ed.Ref.PK
+			}
+			l.live[ed.Ref] = &objstore.Object{
+				Ref:      ed.Ref,
+				Version:  1,
+				Props:    props,
+				Markings: append([]string(nil), ed.Markings...),
+			}
+			delete(l.deleted, ed.Ref)
+		case objstore.OpModify:
+			cur := l.live[ed.Ref]
+			if cur == nil {
+				cur = known[ed.Ref]
+			}
+			if cur == nil {
+				continue
+			}
+			next := *cur
+			next.Props = clonePropMap(cur.Props)
+			for k, v := range ed.Changes {
+				next.Props[k] = v
+			}
+			if ed.SetMarkings {
+				next.Markings = append([]string(nil), ed.Markings...)
+			}
+			next.Version++
+			l.live[ed.Ref] = &next
+		case objstore.OpDelete:
+			delete(l.live, ed.Ref)
+			l.deleted[ed.Ref] = true
+		}
+	}
+}
+
+func clonePropMap(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// ApplyBatchAtomic validates and executes a batch of invocations of the same ActionType inside a
+// single atomic PostgreSQL transaction. If any item fails validation, authorization, criteria, or
+// commit constraints, the entire batch fails and zero mutations are persisted.
+func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*ApplyResult, error) {
+	if len(reqs) == 0 {
+		return nil, apperr.BadRequest("INVALID_BATCH", "batch requests must not be empty")
+	}
+	first := reqs[0]
+	ctx = e.withBranchMain(actorCtx(ctx, first.Actor))
+	if branch := tenant.BranchFrom(ctx); branch != tenant.DefaultBranch && first.ScenarioID == "" {
+		return nil, apperr.New(http.StatusConflict, "BRANCH_WRITE_REQUIRES_SCENARIO",
+			"direct writes on non-main branch %q are forbidden; create a Scenario sandbox on branch %q and pass %s",
+			branch, branch, ScenarioHeader).
+			WithDetails(map[string]any{"branch": branch, "header": ScenarioHeader})
+	}
+	if first.ScenarioID != "" {
+		return nil, apperr.BadRequest("ATOMIC_BATCH_SCENARIO_UNSUPPORTED",
+			"atomic batch mode targets baseline production commits; omit atomic for scenario simulation")
+	}
+	bc, ok := e.Committer.(BatchCommitter)
+	if !ok {
+		return nil, apperr.New(http.StatusNotImplemented, "ATOMIC_BATCH_UNSUPPORTED",
+			"configured committer does not support single-transaction atomic batches")
+	}
+	ont, err := e.resolveOntology(ctx, first.OntologyVersion)
+	if err != nil {
+		return nil, err
+	}
+	at, ok := ont.ActionTypes[first.ActionType]
+	if !ok {
+		return nil, apperr.New(http.StatusNotFound, "ACTION_TYPE_NOT_FOUND", "action type %q not found", first.ActionType)
+	}
+	if hasWriteback(at) {
+		return nil, apperr.BadRequest("ATOMIC_BATCH_WRITEBACK_UNSUPPORTED",
+			"action %q declares a WRITEBACK webhook and cannot run in atomic batch mode", at.APIName)
+	}
+	if first.Actor.ID == "" {
+		return nil, apperr.New(http.StatusUnauthorized, "UNAUTHENTICATED", "missing actor")
+	}
+	env, criteria, err := e.compiledAction(ont, at)
+	if err != nil {
+		return nil, err
+	}
+
+	overlay := newBatchOverlayLoader(e.loader(ctx))
+	staged := e.withObjects(overlay)
+
+	inputs := make([]*CommitInput, 0, len(reqs))
+	totalTouched := map[objstore.ObjectRef]bool{}
+
+	for idx, req := range reqs {
+		failAt := func(err error) error {
+			ae := apperr.As(err)
+			details := map[string]any{"batchIndex": idx}
+			for k, v := range ae.Details {
+				details[k] = v
+			}
+			return apperr.New(ae.HTTPStatus, ae.Code, "batch[%d]: %s", idx, ae.Message).WithDetails(details)
+		}
+
+		rp, err := resolveParams(ont, at, req.Parameters)
+		if err != nil {
+			return nil, failAt(err)
+		}
+		refs := rp.allRefs()
+		objs, err := overlay.GetMany(ctx, ont, refs)
+		if err != nil {
+			return nil, failAt(err)
+		}
+		for _, ref := range refs {
+			obj, ok := objs[ref]
+			if !ok {
+				return nil, failAt(apperr.New(http.StatusBadRequest, "OBJECT_NOT_FOUND", "object %s not found", ref))
+			}
+			if ot := ont.ObjectTypes[ref.Type]; ot != nil {
+				if !authz.ObjectTypePermittedByMarkings(ot, req.Actor.Markings) || !authz.SatisfiesMarkings(req.Actor.Markings, obj.Markings) {
+					return nil, failAt(apperr.New(http.StatusBadRequest, "OBJECT_NOT_FOUND", "object %s not found", ref))
+				}
+				if ot.RestrictedView != nil && len(ot.RestrictedView.Rules) > 0 {
+					if rvOK, _, _, rerr := authz.MatchRestrictedView(ot, req.Actor.ActorContext(), obj.Props); rerr != nil || !rvOK {
+						return nil, failAt(apperr.New(http.StatusBadRequest, "OBJECT_NOT_FOUND", "object %s not found", ref))
+					}
+				}
+				if ot.Authz != nil {
+					allowed, aerr := staged.allowed(ctx, req.Actor, "viewer", authz.ObjectName(ctx, ot.Authz.FGAType, ref.PK))
+					if aerr != nil {
+						return nil, failAt(aerr)
+					}
+					if !allowed {
+						return nil, failAt(apperr.New(http.StatusBadRequest, "OBJECT_NOT_FOUND", "object %s not found", ref))
+					}
+				}
+			}
+		}
+		if at.Permission != nil {
+			ref := rp.refs[spec.ParamRef(at.Permission.On)]
+			ot := ont.ObjectTypes[ref.Type]
+			if ot == nil || ot.Authz == nil {
+				return nil, failAt(apperr.New(http.StatusInternalServerError, "INTERNAL", "permission target %s has no authz binding", ref.Type))
+			}
+			allowed, aerr := staged.allowed(ctx, req.Actor, at.Permission.Relation, authz.ObjectName(ctx, ot.Authz.FGAType, ref.PK))
+			if aerr != nil {
+				return nil, failAt(aerr)
+			}
+			if !allowed {
+				return nil, failAt(apperr.New(http.StatusForbidden, "PERMISSION_DENIED", "not allowed to run %s on %s", at.APIName, ref))
+			}
+		}
+
+		vars := celVars(at, rp, objs, req.Actor)
+		if err := staged.attachLinks(ctx, ont, at, req.Actor, rp, objs, vars); err != nil {
+			return nil, failAt(err)
+		}
+		val := Validation{Result: StatusValid, Criteria: make([]CriterionResult, 0, len(criteria))}
+		for i, prg := range criteria {
+			passed, perr := prg.EvalBool(vars)
+			cr := CriterionResult{Index: i, Passed: passed && perr == nil}
+			if !cr.Passed {
+				cr.Message = at.SubmissionCriteria[i].Message
+				val.Result = "INVALID"
+			}
+			val.Criteria = append(val.Criteria, cr)
+		}
+		if val.Result != StatusValid {
+			return nil, failAt(apperr.New(http.StatusUnprocessableEntity, "SUBMISSION_CRITERIA_FAILED", "%s", firstFailure(val)).
+				WithDetails(map[string]any{"criteria": val.Criteria}))
+		}
+
+		if !req.BypassApproval && at.Approval != nil && len(at.Approval.Stages) > 0 {
+			need, aerr := staged.shouldRequireApproval(ont, at, vars)
+			if aerr != nil {
+				return nil, failAt(aerr)
+			}
+			if need {
+				return nil, failAt(apperr.Conflict("ATOMIC_BATCH_APPROVAL_REQUIRED",
+					"action %q requires multi-stage approval and cannot commit directly in atomic batch mode", at.APIName))
+			}
+		}
+
+		edits, err := staged.buildEdits(ctx, ont, at, env, vars, rp, objs, req.Actor)
+		if err != nil {
+			return nil, failAt(err)
+		}
+		if err := staged.resolveUpsertEdits(ctx, ont, at, edits, objs, req.Actor); err != nil {
+			return nil, failAt(err)
+		}
+		if err := staged.resolveAutoIDs(ctx, ont, edits, false); err != nil {
+			return nil, failAt(err)
+		}
+		before, beforeVers, beforeMarks, err := staged.checkEditsDetailed(ctx, ont, at, edits, objs, req.Actor)
+		if err != nil {
+			return nil, failAt(err)
+		}
+		if e.Attachments != nil {
+			if err := e.Attachments.ValidateEdits(ctx, ont, req.Actor.ID, edits); err != nil {
+				return nil, failAt(err)
+			}
+		}
+		for i := range edits {
+			totalTouched[edits[i].Ref] = true
+			if edits[i].Op == objstore.OpLink || edits[i].Op == objstore.OpUpdateLink || edits[i].Op == objstore.OpUnlink {
+				totalTouched[edits[i].Target] = true
+			}
+			// If this object was already modified earlier in the same batch, disable expectedVersion
+			// check on subsequent runs inside the same DB tx (first run already locked baseline version).
+			if _, priorInBatch := overlay.live[edits[i].Ref]; priorInBatch && edits[i].ExpectedVersion > 0 {
+				edits[i].ExpectedVersion = 0
+			}
+		}
+		if len(totalTouched) > MaxEditedObjects {
+			return nil, apperr.New(http.StatusRequestEntityTooLarge, "TOO_MANY_EDITS",
+				"atomic batch edits %d objects; the limit is %d", len(totalTouched), MaxEditedObjects)
+		}
+		effects, err := planEffects(ont, at, env, vars)
+		if err != nil {
+			return nil, failAt(err)
+		}
+
+		hash := requestHash(req.ActionType, req.Parameters)
+		res := &ApplyResult{Status: StatusCommitted, OntologyVersion: ont.Version, Validation: val, Edits: summarize(edits)}
+		inputs = append(inputs, &CommitInput{
+			Ontology:       ont,
+			ActionRID:      newActionRID(),
+			ActionType:     at.APIName,
+			Actor:          req.Actor,
+			RequestHash:    hash,
+			Parameters:     req.Parameters,
+			Edits:          edits,
+			Before:         before,
+			BeforeVersions: beforeVers,
+			BeforeMarkings: beforeMarks,
+			Effects:        effects,
+			Result:         res,
+			CausalDepth:    req.CausalDepth,
+		})
+		overlay.applyEdits(ont, edits, objs)
+	}
+
+	results, err := bc.CommitBatch(ctx, inputs)
+	if err != nil {
+		return nil, mapCommitErr(err)
+	}
+	for i, res := range results {
+		e.dispatchSideEffects(ctx, res.ActionRID, len(inputs[i].Effects))
+	}
+	return results, nil
+}

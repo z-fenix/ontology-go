@@ -225,7 +225,7 @@ paths:
       summary: Run an action for several parameter sets
       tags:
       - actions
-      description: Each item commits or fails on its own. The rate limit is charged per item.
+      description: Runs the action across multiple parameter sets. By default each item commits or fails independently; set atomic=true to execute all items in one PostgreSQL transaction with intra-batch read-your-writes and full rollback on any error. The rate limit is charged per item.
       requestBody:
         required: true
         content:
@@ -369,6 +369,51 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '404':
           $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/actionRuns/{rid}/undo:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: rid
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: undoActionRun
+      summary: Undo a committed action run with optimistic conflict detection
+      tags:
+      - actions
+      - audit
+      description: Computes reverse edits from the recorded before/after snapshots of the committed run, verifies strict optimistic concurrency on every affected object (409 UNDO_CONFLICT unless force=true by admin), runs compensating write-back webhooks when applicable, and commits a linked compensating action run while marking the original run UNDONE.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UndoActionRequest'
+      responses:
+        '200':
+          description: Compensating undo action run committed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UndoActionResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/Internal'
   /api/v1/ontologies/{ont}/actionRuns/{rid}/edits:
@@ -1177,6 +1222,9 @@ components:
       required:
       - requests
       properties:
+        atomic:
+          type: boolean
+          description: When true, executes every item in a single PostgreSQL transaction with intra-batch read-your-writes and rolls back the entire batch on any error.
         requests:
           type: array
           minItems: 1
@@ -1316,6 +1364,7 @@ components:
       - FAILED
       - COMPENSATING
       - COMPENSATED
+      - UNDONE
     SideEffectRecord:
       type: object
       required:
@@ -1753,6 +1802,49 @@ components:
           $ref: '#/components/schemas/ScenarioMeta'
         commit:
           $ref: '#/components/schemas/ApplyResult'
+    UndoActionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          description: Optional audit justification for undoing the action run.
+        force:
+          type: boolean
+          description: Admin-only override to bypass optimistic version conflict checks.
+        skipWriteback:
+          type: boolean
+          description: Admin-only override when the original action executed a WRITEBACK webhook without a compensate block.
+    UndoActionResult:
+      type: object
+      required:
+      - undoActionRid
+      - revertedActionRid
+      - status
+      - ontologyVersion
+      - edits
+      properties:
+        undoActionRid:
+          type: string
+        revertedActionRid:
+          type: string
+        status:
+          type: string
+        ontologyVersion:
+          type: integer
+          format: int64
+        edits:
+          $ref: '#/components/schemas/EditSummary'
+        consistencyToken:
+          type: string
+        compensatedWritebacks:
+          type: array
+          items:
+            type: string
+        notices:
+          type: array
+          items:
+            type: string
   responses:
     BadRequest:
       description: The request is malformed (INVALID_BODY, INVALID_QUERY, INVALID_VERSION, ...).

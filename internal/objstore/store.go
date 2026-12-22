@@ -63,12 +63,13 @@ type Object struct {
 type EditOp string
 
 const (
-	OpCreate     EditOp = "CREATE"
-	OpModify     EditOp = "MODIFY"
-	OpDelete     EditOp = "DELETE"
-	OpLink       EditOp = "LINK"
-	OpUpdateLink EditOp = "UPDATE_LINK"
-	OpUnlink     EditOp = "UNLINK"
+	OpCreate         EditOp = "CREATE"
+	OpModify         EditOp = "MODIFY"
+	OpCreateOrModify EditOp = "CREATE_OR_MODIFY"
+	OpDelete         EditOp = "DELETE"
+	OpLink           EditOp = "LINK"
+	OpUpdateLink     EditOp = "UPDATE_LINK"
+	OpUnlink         EditOp = "UNLINK"
 )
 
 // Edit is one change produced by an action.
@@ -81,7 +82,9 @@ type Edit struct {
 	// Markings optionally sets instance-level CBAC markings when SetMarkings is true (or on CREATE).
 	Markings    []string
 	SetMarkings bool
-	// ExpectedVersion enables optimistic locking (MODIFY/DELETE, and the FK holder of LINK/UNLINK). 0 disables it.
+	// Restore marks a CREATE edit issued by Action Undo that resurrects a soft-deleted row even when pkReuse=forbid.
+	Restore bool
+	// ExpectedVersion enables optimistic locking (MODIFY/DELETE/Restore, and the FK holder of LINK/UNLINK). 0 disables it.
 	ExpectedVersion int64
 	// LinkType and Target (the To-side object) are used by LINK/UNLINK.
 	LinkType string
@@ -721,7 +724,11 @@ func applyOne(ctx context.Context, tx DB, ont *spec.CompiledOntology, e Edit, ex
 		var ver int64
 		switch e.Op {
 		case OpCreate:
-			ver, err = applyCreate(ctx, tx, m, e.Ref, e.Changes, e.Markings)
+			if e.Restore {
+				ver, err = applyRestore(ctx, tx, m, e.Ref, e.Changes, e.Markings, expected(e.Ref, e.ExpectedVersion))
+			} else {
+				ver, err = applyCreate(ctx, tx, m, e.Ref, e.Changes, e.Markings)
+			}
 		case OpModify:
 			ver, err = applyModify(ctx, tx, m, e.Ref, e.Changes, e.SetMarkings, e.Markings, expected(e.Ref, e.ExpectedVersion))
 		default:
@@ -861,6 +868,99 @@ func reuseDeleted(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, chang
 		return 0, fmt.Errorf("%w: %s", ErrAlreadyExists, ref)
 	}
 	return ver, err
+}
+
+// applyRestore resurrects a soft-deleted row during Action Undo regardless of pkReuse, enforcing
+// optimistic version locking when expected > 0.
+func applyRestore(ctx context.Context, tx DB, m *tableMeta, ref ObjectRef, changes map[string]any, markings []string, expected int64) (int64, error) {
+	if err := checkPK(m, ref, changes); err != nil {
+		return 0, err
+	}
+	pkProp := m.ot.Properties[m.ot.PrimaryKey]
+	pkVal, err := pkToValue(pkProp, ref.PK)
+	if err != nil {
+		return 0, err
+	}
+	all := make(map[string]any, len(changes)+1)
+	for k, v := range changes {
+		all[k] = v
+	}
+	all[m.ot.PrimaryKey] = pkVal
+
+	orgID := tenant.OrgFrom(ctx)
+	args := []any{orgID, ref.PK, expected, nonNilStrings(markings)}
+	sets := []string{
+		`"_deleted" = false`,
+		`"_version" = "_version" + 1`,
+		`"_markings" = $4::text[]`,
+		`"_edit_ts" = now()`,
+		`"_updated_at" = now()`,
+		fmt.Sprintf(`"_edited_props" = "_edited_props" - '%s'`, UserDeletedMarker),
+	}
+	for _, c := range m.cols {
+		v, given := all[c.prop.APIName]
+		if !given {
+			sets = append(sets, ident(c.name)+" = NULL")
+			continue
+		}
+		enc, err := encodeValue(c.prop, v)
+		if err != nil {
+			return 0, err
+		}
+		args = append(args, enc)
+		sets = append(sets, ident(c.name)+" = "+placeholder(c.prop, len(args)))
+	}
+	q := fmt.Sprintf(`UPDATE %s SET %s WHERE "_org_id" = $1 AND "_pk" = $2 AND "_deleted" AND ($3::bigint = 0 OR "_version" = $3::bigint) RETURNING "_version"`,
+		m.ident, strings.Join(sets, ", "))
+	var ver int64
+	err = tx.QueryRow(ctx, q, args...).Scan(&ver)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("%w: %s", ErrStale, ref)
+	}
+	return ver, err
+}
+
+// GetLinkProps reads the current stored edge properties of one live joinTable link row.
+// Returns (nil, nil) when the link type uses foreignKey or no live row exists.
+func GetLinkProps(ctx context.Context, db DB, ont *spec.CompiledOntology, linkType, fromPK, toPK string) (map[string]any, error) {
+	lt, ok := ont.LinkTypes[linkType]
+	if !ok || !isManyToMany(lt) || len(lt.PropertyOrder) == 0 {
+		return nil, nil
+	}
+	var cols []column
+	var exprs []string
+	for _, pn := range lt.PropertyOrder {
+		p := lt.Properties[pn]
+		if p == nil || !Stored(p) {
+			continue
+		}
+		c := column{prop: p, name: ColumnName(p)}
+		cols = append(cols, c)
+		exprs = append(exprs, selectExpr(c))
+	}
+	if len(cols) == 0 {
+		return nil, nil
+	}
+	q := fmt.Sprintf(`SELECT %s FROM %s WHERE "_org_id" = $1 AND "from_pk" = $2 AND "to_pk" = $3 AND NOT "_deleted"`,
+		strings.Join(exprs, ", "), tableIdent(LinkTableName(lt)))
+	vals := make([]any, len(cols))
+	dest := make([]any, len(cols))
+	for i := range vals {
+		dest[i] = &vals[i]
+	}
+	if err := db.QueryRow(ctx, q, tenant.OrgFrom(ctx), fromPK, toPK).Scan(dest...); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	out := make(map[string]any, len(cols))
+	for i, c := range cols {
+		if v := decodeValue(c.prop, vals[i]); v != nil {
+			out[c.prop.APIName] = v
+		}
+	}
+	return out, nil
 }
 
 // GetDeleted returns the soft-deleted objects among refs (a CREATE of one of them reuses its

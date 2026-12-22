@@ -523,6 +523,303 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/savedObjectSets:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    get:
+      operationId: listSavedObjectSets
+      summary: List saved and shared ObjectSets visible to the caller
+      tags:
+      - objectSets
+      parameters:
+      - name: q
+        in: query
+        schema:
+          type: string
+      - name: kind
+        in: query
+        schema:
+          type: string
+          enum: [DYNAMIC, STATIC]
+      - name: visibility
+        in: query
+        schema:
+          type: string
+          enum: [PRIVATE, SHARED, ORG]
+      - name: projectId
+        in: query
+        schema:
+          type: string
+      responses:
+        '200':
+          description: List of saved ObjectSets.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SavedObjectSet'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '500':
+          $ref: '#/components/responses/Internal'
+    post:
+      operationId: createSavedObjectSet
+      summary: Create a permanent saved and shareable ObjectSet
+      tags:
+      - objectSets
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSavedObjectSetRequest'
+      responses:
+        '201':
+          description: Created saved ObjectSet.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SavedObjectSet'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/savedObjectSets/{objectSetId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: objectSetId
+      in: path
+      required: true
+      description: Saved ObjectSet ID (sos_*).
+      schema:
+        type: string
+    get:
+      operationId: getSavedObjectSet
+      summary: Get one saved ObjectSet definition
+      tags:
+      - objectSets
+      responses:
+        '200':
+          description: Saved ObjectSet metadata and definition.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SavedObjectSet'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+    put:
+      operationId: updateSavedObjectSet
+      summary: Update a saved ObjectSet definition or static PK membership
+      tags:
+      - objectSets
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSavedObjectSetRequest'
+      responses:
+        '200':
+          description: Updated saved ObjectSet.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SavedObjectSet'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+    delete:
+      operationId: deleteSavedObjectSet
+      summary: Delete a saved ObjectSet
+      tags:
+      - objectSets
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/savedObjectSets/{objectSetId}/shares:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: objectSetId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listSavedObjectSetShares
+      summary: List share ACL entries of a saved ObjectSet
+      tags:
+      - objectSets
+      responses:
+        '200':
+          description: Share entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SavedObjectSetShare'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: replaceSavedObjectSetShares
+      summary: Replace share ACL entries and visibility of a saved ObjectSet
+      tags:
+      - objectSets
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                visibility:
+                  type: string
+                  enum: [PRIVATE, SHARED, ORG]
+                shares:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/SavedObjectSetShare'
+      responses:
+        '200':
+          description: Updated share entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SavedObjectSetShare'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/savedObjectSets/{objectSetId}/search:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: objectSetId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: searchSavedObjectSet
+      summary: Evaluate and search a saved ObjectSet under the caller's live permissions
+      tags:
+      - objectSets
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchRequest'
+      responses:
+        '200':
+          description: One page of matching objects visible to the caller.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/savedObjectSets/{objectSetId}/aggregate:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: objectSetId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: aggregateSavedObjectSet
+      summary: Aggregate a saved ObjectSet under the caller's live permissions
+      tags:
+      - objectSets
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AggregateRequest'
+      responses:
+        '200':
+          description: Aggregation result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AggregateResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
   /api/v1/ontologies/{ont}/objects/{type}/search/text:
     parameters:
     - name: ont
@@ -2842,6 +3139,161 @@ components:
         ontologyVersion:
           type: integer
           format: int64
+    SavedObjectSetShare:
+      type: object
+      required:
+      - principalKind
+      - principalId
+      - role
+      properties:
+        principalKind:
+          type: string
+          enum: [USER, GROUP]
+        principalId:
+          type: string
+        role:
+          type: string
+          enum: [VIEWER, EDITOR, OWNER]
+        grantedBy:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    SavedObjectSet:
+      type: object
+      required:
+      - objectSetId
+      - ontology
+      - name
+      - kind
+      - resultKind
+      - resultType
+      - visibility
+      - createdBy
+      - createdAt
+      - updatedAt
+      properties:
+        objectSetId:
+          type: string
+        orgId:
+          type: string
+        ontology:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        projectId:
+          type: string
+        kind:
+          type: string
+          enum: [DYNAMIC, STATIC]
+        objectSet:
+          type: object
+          additionalProperties: true
+        staticTargetType:
+          type: string
+        staticPks:
+          type: array
+          items:
+            type: string
+        staticCount:
+          type: integer
+        resultKind:
+          type: string
+        resultType:
+          type: string
+        visibility:
+          type: string
+          enum: [PRIVATE, SHARED, ORG]
+        createdBy:
+          type: string
+        updatedBy:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        myRole:
+          type: string
+          enum: [VIEWER, EDITOR, OWNER]
+        shares:
+          type: array
+          items:
+            $ref: '#/components/schemas/SavedObjectSetShare'
+    CreateSavedObjectSetRequest:
+      type: object
+      required:
+      - name
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        projectId:
+          type: string
+        kind:
+          type: string
+          enum: [DYNAMIC, STATIC]
+        objectSet:
+          type: object
+          additionalProperties: true
+        staticTargetType:
+          type: string
+        staticPks:
+          type: array
+          items:
+            type: string
+        visibility:
+          type: string
+          enum: [PRIVATE, SHARED, ORG]
+        shares:
+          type: array
+          items:
+            $ref: '#/components/schemas/SavedObjectSetShare'
+    UpdateSavedObjectSetRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        projectId:
+          type: string
+        objectSet:
+          type: object
+          additionalProperties: true
+        staticTargetType:
+          type: string
+        staticPks:
+          type: array
+          items:
+            type: string
+        addPks:
+          type: array
+          items:
+            type: string
+        removePks:
+          type: array
+          items:
+            type: string
+        visibility:
+          type: string
+          enum: [PRIVATE, SHARED, ORG]
   responses:
     BadRequest:
       description: The request is malformed (INVALID_BODY, INVALID_QUERY, INVALID_VERSION, ...).

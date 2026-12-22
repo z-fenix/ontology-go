@@ -77,20 +77,23 @@ type Criterion struct {
 type RuleKind string
 
 const (
-	RuleCreate     RuleKind = "createObject"
-	RuleModify     RuleKind = "modifyObject"
-	RuleDelete     RuleKind = "deleteObject"
-	RuleLink       RuleKind = "addLink"
-	RuleUnlink     RuleKind = "removeLink"
-	RuleUpdateLink RuleKind = "updateLink"
+	RuleCreate         RuleKind = "createObject"
+	RuleModify         RuleKind = "modifyObject"
+	RuleCreateOrModify RuleKind = "createOrModifyObject"
+	RuleDelete         RuleKind = "deleteObject"
+	RuleLink           RuleKind = "addLink"
+	RuleUnlink         RuleKind = "removeLink"
+	RuleUpdateLink     RuleKind = "updateLink"
 )
 
 // Rule is one built-in edit within an action type.
 type Rule struct {
 	Kind       RuleKind          `json:"kind"`
-	ObjectType string            `json:"objectType,omitempty"` // createObject
+	ObjectType string            `json:"objectType,omitempty"` // createObject / createOrModifyObject
 	Object     string            `json:"object,omitempty"`     // "{{param}}" for modify/delete
 	Set        map[string]string `json:"set,omitempty"`        // property -> template/literal
+	OnCreate   map[string]string `json:"onCreate,omitempty"`   // createOrModifyObject create-only overrides
+	OnModify   map[string]string `json:"onModify,omitempty"`   // createOrModifyObject modify-only overrides
 	LinkType   string            `json:"linkType,omitempty"`   // addLink/removeLink
 	From       string            `json:"from,omitempty"`
 	To         string            `json:"to,omitempty"`
@@ -156,8 +159,16 @@ type ActionType struct {
 	AI                 ActionAI                `json:"ai"`
 	// ActionLog synthesizes a zero-copy virtual [<Action>Log] ObjectType and ActionLog interface
 	// backed directly by edits.action_run / edits.object_edit.
-	ActionLog bool      `json:"actionLog,omitempty"`
-	Pos       SourcePos `json:"-"`
+	ActionLog bool `json:"actionLog,omitempty"`
+	// Undoable controls whether committed runs of this action may be reverted via POST /actionRuns/{rid}/undo.
+	// Nil defaults to true.
+	Undoable *bool     `yaml:"undoable,omitempty" json:"undoable,omitempty"`
+	Pos      SourcePos `json:"-"`
+}
+
+// IsUndoable reports whether committed runs of this action type allow Undo (defaults to true).
+func (a *ActionType) IsUndoable() bool {
+	return a == nil || a.Undoable == nil || *a.Undoable
 }
 
 // WebhookRetry configures webhook retry behavior.

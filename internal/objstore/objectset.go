@@ -27,9 +27,12 @@ type SetTarget struct {
 }
 
 // BaseObjectSet starts from all visible objects of one ObjectType or one InterfaceType.
+// When Static is true (used by STATIC saved ObjectSets), only rows whose _pk is in StaticPKs are included.
 type BaseObjectSet struct {
-	ObjectType    string `json:"objectType,omitempty"`
-	InterfaceType string `json:"interfaceType,omitempty"`
+	ObjectType    string   `json:"objectType,omitempty"`
+	InterfaceType string   `json:"interfaceType,omitempty"`
+	Static        bool     `json:"static,omitempty"`
+	StaticPKs     []string `json:"staticPks,omitempty"`
 }
 
 // RefObjectSet references a registered 24h-TTL ObjectSet handle.
@@ -220,8 +223,16 @@ func compileSetKeysSQL(b *builder, def *ObjectSetDef, depth int, noteType func(s
 				return "", SetTarget{}, err
 			}
 			typArg := b.raw(m.ot.APIName, "::text")
-			sql := fmt.Sprintf(`(SELECT %s AS "_type", %s AS "_pk" FROM %s %s WHERE NOT %s AND (%s))`,
-				typArg, ident(a, "_pk"), rel, ident(a), ident(a, "_deleted"), acc)
+			extraCond := ""
+			if def.Base.Static {
+				if len(def.Base.StaticPKs) == 0 {
+					extraCond = " AND FALSE"
+				} else {
+					extraCond = fmt.Sprintf(" AND %s = ANY(%s)", ident(a, "_pk"), b.raw(def.Base.StaticPKs, "::text[]"))
+				}
+			}
+			sql := fmt.Sprintf(`(SELECT %s AS "_type", %s AS "_pk" FROM %s %s WHERE NOT %s AND (%s)%s)`,
+				typArg, ident(a, "_pk"), rel, ident(a), ident(a, "_deleted"), acc, extraCond)
 			return sql, SetTarget{Kind: SetTargetObject, Name: m.ot.APIName}, nil
 		}
 

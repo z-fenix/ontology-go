@@ -122,13 +122,19 @@ func renderLinkSet(env *expr.Env, vars map[string]any, lt *spec.LinkType, set ma
 }
 
 // expandRules turns built-in rules into edits (Spec §7.3 step 8).
+// lookupExisting resolves the current live object (if any) for createOrModifyObject rules.
 func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env, vars map[string]any,
-	rp *resolvedParams, objs map[objstore.ObjectRef]*objstore.Object) ([]objstore.Edit, error) {
+	rp *resolvedParams, objs map[objstore.ObjectRef]*objstore.Object,
+	lookupExisting func(objstore.ObjectRef) (*objstore.Object, error)) ([]objstore.Edit, error) {
 
 	fail := func(i int, err error) error {
 		return apperr.New(http.StatusUnprocessableEntity, "EDIT_VALIDATION_FAILED", "rule %d: %v", i, err)
 	}
 	var edits []objstore.Edit
+	// Track intra-action creates/deletes so subsequent createOrModifyObject rules see earlier rules in the same action.
+	localCreated := map[objstore.ObjectRef]bool{}
+	localDeleted := map[objstore.ObjectRef]bool{}
+
 	for i, r := range at.Rules {
 		switch r.Kind {
 		case spec.RuleModify, spec.RuleDelete:
@@ -138,6 +144,8 @@ func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 			}
 			if r.Kind == spec.RuleDelete {
 				edits = append(edits, objstore.Edit{Op: objstore.OpDelete, Ref: o.Ref, ExpectedVersion: o.Version})
+				localDeleted[o.Ref] = true
+				delete(localCreated, o.Ref)
 				continue
 			}
 			changes, err := renderSet(env, vars, ont.ObjectTypes[o.Ref.Type], r.Set)
@@ -167,7 +175,114 @@ func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 					pkStr = idgen.AutoSentinel
 				}
 			}
-			edits = append(edits, objstore.Edit{Op: objstore.OpCreate, Ref: objstore.ObjectRef{Type: ot.APIName, PK: pkStr}, Changes: changes})
+			ref := objstore.ObjectRef{Type: ot.APIName, PK: pkStr}
+			edits = append(edits, objstore.Edit{Op: objstore.OpCreate, Ref: ref, Changes: changes})
+			if !isAutoSentinel(pkStr) {
+				localCreated[ref] = true
+				delete(localDeleted, ref)
+			}
+		case spec.RuleCreateOrModify:
+			ot := ont.ObjectTypes[r.ObjectType]
+			if ot == nil {
+				return nil, fail(i, fmt.Errorf("unknown object type %q", r.ObjectType))
+			}
+			baseChanges, err := renderSet(env, vars, ot, r.Set)
+			if err != nil {
+				return nil, fail(i, err)
+			}
+			// Resolve candidate primary key from set or onCreate.
+			pkVal, hasPK := baseChanges[ot.PrimaryKey]
+			if !hasPK && len(r.OnCreate) > 0 {
+				if tmpl, ok := r.OnCreate[ot.PrimaryKey]; ok {
+					pkVal, err = renderValue(env, vars, tmpl, ot.Properties[ot.PrimaryKey])
+					if err != nil {
+						return nil, fail(i, fmt.Errorf("property %s: %w", ot.PrimaryKey, err))
+					}
+					hasPK = true
+				}
+			}
+			pkStr := ""
+			if hasPK && pkVal != nil {
+				pkStr = fmtPK(pkVal)
+			}
+			var existing *objstore.Object
+			exists := false
+			if !isAutoSentinel(pkStr) {
+				ref := objstore.ObjectRef{Type: ot.APIName, PK: pkStr}
+				if localCreated[ref] {
+					exists = true
+				} else if !localDeleted[ref] {
+					if o, ok := objs[ref]; ok && o != nil && !o.Deleted {
+						existing = o
+						exists = true
+					} else if lookupExisting != nil {
+						o, lerr := lookupExisting(ref)
+						if lerr != nil {
+							return nil, lerr
+						}
+						if o != nil && !o.Deleted {
+							existing = o
+							exists = true
+						}
+					}
+				}
+			}
+			if exists {
+				modChanges := make(map[string]any, len(baseChanges)+len(r.OnModify))
+				for k, v := range baseChanges {
+					if k == ot.PrimaryKey {
+						continue
+					}
+					modChanges[k] = v
+				}
+				if len(r.OnModify) > 0 {
+					extra, err := renderSet(env, vars, ot, r.OnModify)
+					if err != nil {
+						return nil, fail(i, err)
+					}
+					for k, v := range extra {
+						if k == ot.PrimaryKey {
+							continue
+						}
+						modChanges[k] = v
+					}
+				}
+				ref := objstore.ObjectRef{Type: ot.APIName, PK: pkStr}
+				var expVer int64
+				if existing != nil {
+					expVer = existing.Version
+					objs[ref] = existing
+				}
+				edits = append(edits, objstore.Edit{Op: objstore.OpModify, Ref: ref, Changes: modChanges, ExpectedVersion: expVer})
+			} else {
+				if isAutoSentinel(pkStr) {
+					if !ot.PrimaryKeyStrategy.IsAuto() {
+						return nil, fail(i, fmt.Errorf("createOrModifyObject must set primary key %q when creating", ot.PrimaryKey))
+					}
+					if pkStr == "" {
+						pkStr = idgen.AutoSentinel
+					}
+				}
+				createChanges := make(map[string]any, len(baseChanges)+len(r.OnCreate))
+				for k, v := range baseChanges {
+					createChanges[k] = v
+				}
+				if len(r.OnCreate) > 0 {
+					extra, err := renderSet(env, vars, ot, r.OnCreate)
+					if err != nil {
+						return nil, fail(i, err)
+					}
+					for k, v := range extra {
+						createChanges[k] = v
+					}
+				}
+				ref := objstore.ObjectRef{Type: ot.APIName, PK: pkStr}
+				edits = append(edits, objstore.Edit{Op: objstore.OpCreate, Ref: ref, Changes: createChanges})
+				if !isAutoSentinel(pkStr) {
+					localCreated[ref] = true
+					delete(localDeleted, ref)
+				}
+			}
 		case spec.RuleLink, spec.RuleUpdateLink, spec.RuleUnlink:
 			from, err := paramObject(rp, objs, r.From)
 			if err != nil {

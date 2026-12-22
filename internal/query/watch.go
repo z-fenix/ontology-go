@@ -202,16 +202,15 @@ type WatchClosed struct {
 func (s *Service) resolveWatchTarget(ctx context.Context, c Caller, ont *spec.CompiledOntology, req WatchObjectSetRequest) (objstore.ObjectSetDef, map[string]bool, string, error) {
 	var def objstore.ObjectSetDef
 	if req.ObjectSetID != "" {
-		rec, err := s.objectSetStore().LoadObjectSet(ctx, ont.APIName, req.ObjectSetID, time.Now().UTC())
+		expanded, err := s.expandObjectSet(ctx, ont.APIName, c, &objstore.ObjectSetDef{
+			Ref: &objstore.RefObjectSet{ObjectSetID: req.ObjectSetID},
+		}, 0, nil)
 		if err != nil {
 			return def, nil, "", err
 		}
-		if rec == nil {
-			return def, nil, "", apperr.New(http.StatusNotFound, "OBJECT_SET_NOT_FOUND", "objectSet %q not found or expired", req.ObjectSetID)
-		}
-		def = rec.ObjectSet
+		def = *expanded
 	} else if req.ObjectSet != nil {
-		expanded, err := s.expandObjectSet(ctx, ont.APIName, req.ObjectSet, 0, nil)
+		expanded, err := s.expandObjectSet(ctx, ont.APIName, c, req.ObjectSet, 0, nil)
 		if err != nil {
 			return def, nil, "", err
 		}

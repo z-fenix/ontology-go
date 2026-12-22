@@ -888,12 +888,12 @@ func decodeEdits(ont *spec.CompiledOntology, in []wireEdit) ([]objstore.Edit, er
 	for i, we := range in {
 		op := objstore.EditOp(strings.ToUpper(we.Op))
 		switch op {
-		case objstore.OpCreate, objstore.OpModify, objstore.OpDelete, objstore.OpLink, objstore.OpUpdateLink, objstore.OpUnlink:
+		case objstore.OpCreate, objstore.OpModify, objstore.OpCreateOrModify, objstore.OpDelete, objstore.OpLink, objstore.OpUpdateLink, objstore.OpUnlink:
 		default:
 			return nil, bad(i, "unknown op %q", we.Op)
 		}
 		ot := ont.ObjectTypes[we.Type]
-		if we.Type == "" || (we.PK == "" && !(op == objstore.OpCreate && ot != nil && ot.PrimaryKeyStrategy.IsAuto())) {
+		if we.Type == "" || (we.PK == "" && !((op == objstore.OpCreate || op == objstore.OpCreateOrModify) && ot != nil && ot.PrimaryKeyStrategy.IsAuto())) {
 			return nil, bad(i, "type and pk are required")
 		}
 		ed := objstore.Edit{Op: op, Ref: objstore.ObjectRef{Type: we.Type, PK: we.PK},
@@ -924,7 +924,7 @@ func decodeEdits(ont *spec.CompiledOntology, in []wireEdit) ([]objstore.Edit, er
 				if p == nil || !scalarBase(p.Type.Base) {
 					continue
 				}
-				if op == objstore.OpCreate && ot != nil && isAutoValue(v) && ((k == ot.PrimaryKey && ot.PrimaryKeyStrategy.IsAuto()) || p.CodeRule != "") {
+				if (op == objstore.OpCreate || op == objstore.OpCreateOrModify) && ot != nil && isAutoValue(v) && ((k == ot.PrimaryKey && ot.PrimaryKeyStrategy.IsAuto()) || p.CodeRule != "") {
 					continue // resolved immediately afterward by resolveAutoIDs
 				}
 				cv, err := coerce(p.Type.Base, v)

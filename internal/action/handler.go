@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -97,6 +98,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/actionRuns", wrap(h.listRuns))
 		r.Get("/actionRuns/{rid}", wrap(h.getRun))
 		r.Get("/actionRuns/{rid}/edits", wrap(h.getRunEdits))
+		r.Post("/actionRuns/{rid}/undo", wrap(h.undoRun))
 		r.Get("/approvals", wrap(h.listApprovals))
 		r.Get("/approvals/{id}", wrap(h.getApproval))
 		r.Post("/approvals/{id}/approve", wrap(h.approveRequest))
@@ -264,13 +266,15 @@ type batchItem struct {
 	Error  *apperr.Error `json:"error,omitempty"`
 }
 
-// applyBatch runs each request in its own transaction (Spec §7.8); failures do not stop the batch.
+// applyBatch runs each request in its own transaction by default (Spec §7.8), or in a single
+// all-or-nothing PostgreSQL transaction when atomic: true is set.
 func (h *Handler) applyBatch(w http.ResponseWriter, r *http.Request) {
 	actor, ok := h.prepare(w, r)
 	if !ok {
 		return
 	}
 	var body struct {
+		Atomic   bool        `json:"atomic,omitempty"`
 		Requests []applyBody `json:"requests"`
 	}
 	if err := decode(w, r, &body); err != nil {
@@ -289,6 +293,35 @@ func (h *Handler) applyBatch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, RateLimited(w, wait))
 		return
 	}
+	if body.Atomic {
+		reqs := make([]ApplyRequest, len(body.Requests))
+		for i, item := range body.Requests {
+			params := item.Parameters
+			if params == nil {
+				params = map[string]any{}
+			}
+			reqs[i] = ApplyRequest{
+				ActionType:      chi.URLParam(r, "action"),
+				Parameters:      params,
+				OntologyVersion: item.OntologyVersion,
+				ScenarioID:      strings.TrimSpace(r.Header.Get(ScenarioHeader)),
+				Actor:           actor,
+				Mode:            ModeApply,
+				CausalDepth:     causalDepthHeader(r, actor),
+			}
+		}
+		results, err := h.Engine.ApplyBatchAtomic(r.Context(), reqs)
+		if err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+		out := make([]batchItem, len(results))
+		for i, res := range results {
+			out[i] = batchItem{Index: i, Result: res}
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"atomic": true, "results": out})
+		return
+	}
 	out := make([]batchItem, 0, len(body.Requests))
 	for i, item := range body.Requests {
 		if item.Parameters == nil {
@@ -305,6 +338,51 @@ func (h *Handler) applyBatch(w http.ResponseWriter, r *http.Request) {
 		out = append(out, bi)
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"results": out})
+}
+
+// undoRun serves POST /api/v1/ontologies/{ont}/actionRuns/{rid}/undo.
+func (h *Handler) undoRun(w http.ResponseWriter, r *http.Request) {
+	actor, ok := h.prepare(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Reason        string `json:"reason,omitempty"`
+		Force         bool   `json:"force,omitempty"`
+		SkipWriteback bool   `json:"skipWriteback,omitempty"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := decode(w, r, &body); err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+	}
+	isAdmin := h.isAuditor(actor)
+	if !isAdmin && h.Engine != nil {
+		for _, g := range actor.Groups {
+			if slices.Contains(h.Engine.ApproverGroups, g) || g == "sys_admin" || g == "platform_admin" {
+				isAdmin = true
+				break
+			}
+		}
+	}
+	res, err := h.Engine.Undo(r.Context(), h.Audit, UndoRequest{
+		ActionRID:     chi.URLParam(r, "rid"),
+		Reason:        body.Reason,
+		Force:         body.Force,
+		SkipWriteback: body.SkipWriteback,
+		Actor:         actor,
+		IsAdmin:       isAdmin,
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	status := http.StatusOK
+	if res != nil && res.Status == StatusWritebackPending {
+		status = http.StatusAccepted
+	}
+	httpx.WriteJSON(w, status, res)
 }
 
 // getRun returns a run to its actor, the user an agent acted for, or an auditor.

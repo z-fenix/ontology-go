@@ -42,6 +42,10 @@
           "type": "boolean",
           "description": "Synthesize a zero-copy virtual [<Action>Log] object type and ActionLog interface."
         },
+        "undoable": {
+          "type": "boolean",
+          "description": "Whether committed runs of this action may be undone via POST /actionRuns/{rid}/undo (default true)."
+        },
         "parameters": {
           "type": "object",
           "propertyNames": {
@@ -343,6 +347,48 @@
             },
             "set": {
               "type": "object",
+              "propertyNames": {
+                "$ref": "common.schema.json#/$defs/memberName"
+              },
+              "additionalProperties": {
+                "$ref": "common.schema.json#/$defs/literal"
+              }
+            }
+          }
+        },
+        "createOrModifyObject": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "objectType",
+            "set"
+          ],
+          "properties": {
+            "objectType": {
+              "$ref": "common.schema.json#/$defs/typeName"
+            },
+            "set": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "common.schema.json#/$defs/memberName"
+              },
+              "additionalProperties": {
+                "$ref": "common.schema.json#/$defs/literal"
+              }
+            },
+            "onCreate": {
+              "type": "object",
+              "description": "Additional property assignments applied only when the target object does not yet exist.",
+              "propertyNames": {
+                "$ref": "common.schema.json#/$defs/memberName"
+              },
+              "additionalProperties": {
+                "$ref": "common.schema.json#/$defs/literal"
+              }
+            },
+            "onModify": {
+              "type": "object",
+              "description": "Additional property assignments applied only when the target object already exists.",
               "propertyNames": {
                 "$ref": "common.schema.json#/$defs/memberName"
               },

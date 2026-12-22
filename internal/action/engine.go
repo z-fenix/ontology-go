@@ -115,6 +115,31 @@ func (e *Engine) loader(ctx context.Context) ObjectLoader {
 	return e.loaderForOverlay(objstore.ScenarioOverlayFromContext(ctx))
 }
 
+func (e *Engine) withObjects(loader ObjectLoader) *Engine {
+	return &Engine{
+		Ontologies:      e.Ontologies,
+		Objects:         loader,
+		Authz:           e.Authz,
+		Committer:       e.Committer,
+		Dispatcher:      e.Dispatcher,
+		SyncWait:        e.SyncWait,
+		StaleRetries:    e.StaleRetries,
+		Runtimes:        e.Runtimes,
+		RuntimeResolver: e.RuntimeResolver,
+		RuntimeSelector: e.RuntimeSelector,
+		Visible:         e.Visible,
+		Attachments:     e.Attachments,
+		Scenarios:       e.Scenarios,
+		ApproverGroups:  e.ApproverGroups,
+		Webhooks:        e.Webhooks,
+		Clearances:      e.Clearances,
+		CodeGen:         e.CodeGen,
+		Approvals:       e.Approvals,
+		RequesterToken:  e.RequesterToken,
+		Now:             e.Now,
+	}
+}
+
 func newActionRID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
@@ -305,7 +330,7 @@ func (e *Engine) apply(ctx context.Context, req ApplyRequest) (*ApplyResult, err
 	}
 	for attempt := 0; ; attempt++ {
 		res, err := e.attempt(baseCtx, ctx, req, ont, at, env, criteria, rp, hash, scenarioRec)
-		if errors.Is(err, objstore.ErrStale) && attempt < retries && req.ScenarioID == "" {
+		if (errors.Is(err, objstore.ErrStale) || (errors.Is(err, objstore.ErrAlreadyExists) && hasCreateOrModify(at))) && attempt < retries && req.ScenarioID == "" {
 			continue // re-read objects (step 4) and try again
 		}
 		if errors.Is(err, ErrIdempotencyRace) && req.ScenarioID == "" {
@@ -416,9 +441,12 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 		return &ApplyResult{Status: StatusValid, OntologyVersion: ont.Version, Validation: val}, nil
 	}
 
-	// 8. build edits + auto-generate PK / business codes
+	// 8. build edits + resolve createOrModifyObject + auto-generate PK / business codes
 	edits, err := e.buildEdits(ctx, ont, at, env, vars, rp, objs, req.Actor)
 	if err != nil {
+		return nil, err
+	}
+	if err := e.resolveUpsertEdits(ctx, ont, at, edits, objs, req.Actor); err != nil {
 		return nil, err
 	}
 	if err := e.resolveAutoIDs(ctx, ont, edits, scenarioRec != nil); err != nil {
@@ -426,7 +454,7 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 	}
 
 	// 9. post-edit validation
-	before, err := e.checkEdits(ctx, ont, at, edits, objs, req.Actor)
+	before, beforeVers, beforeMarks, err := e.checkEditsDetailed(ctx, ont, at, edits, objs, req.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -484,7 +512,8 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 	in := &CommitInput{
 		Ontology: ont, ActionRID: newActionRID(), ActionType: at.APIName, Actor: req.Actor,
 		IdempotencyKey: req.IdempotencyKey, RequestHash: hash, Parameters: req.Parameters,
-		Edits: edits, Before: before, Effects: effects, Result: res, CausalDepth: req.CausalDepth,
+		Edits: edits, Before: before, BeforeVersions: beforeVers, BeforeMarkings: beforeMarks,
+		Effects: effects, Result: res, CausalDepth: req.CausalDepth,
 	}
 	if writeback {
 		return e.applyWriteback(ctx, in)
@@ -563,7 +592,9 @@ func (e *Engine) buildEdits(ctx context.Context, ont *spec.CompiledOntology, at 
 	vars map[string]any, rp *resolvedParams, objs map[objstore.ObjectRef]*objstore.Object, actor Actor) ([]objstore.Edit, error) {
 
 	if at.Function == nil {
-		return expandRules(ont, at, env, vars, rp, objs)
+		return expandRules(ont, at, env, vars, rp, objs, func(ref objstore.ObjectRef) (*objstore.Object, error) {
+			return e.lookupUpsertTarget(ctx, ont, at, ref, reqActorOr(actor))
+		})
 	}
 	var fn Func
 	var rt *RemoteRuntime
@@ -643,6 +674,12 @@ func (e *Engine) mayEdit(ctx context.Context, ont *spec.CompiledOntology, at *sp
 // already checked: the parameters of at, or every object of a scenario being committed (at is nil).
 func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, edits []objstore.Edit,
 	known map[objstore.ObjectRef]*objstore.Object, actor Actor) (map[objstore.ObjectRef]map[string]any, error) {
+	before, _, _, err := e.checkEditsDetailed(ctx, ont, at, edits, known, actor)
+	return before, err
+}
+
+func (e *Engine) checkEditsDetailed(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, edits []objstore.Edit,
+	known map[objstore.ObjectRef]*objstore.Object, actor Actor) (map[objstore.ObjectRef]map[string]any, map[objstore.ObjectRef]int64, map[objstore.ObjectRef][]string, error) {
 
 	fail := func(format string, args ...any) error {
 		return apperr.New(http.StatusUnprocessableEntity, "EDIT_VALIDATION_FAILED", format, args...)
@@ -662,7 +699,7 @@ func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, at 
 		}
 	}
 	if len(touched) > MaxEditedObjects {
-		return nil, apperr.New(http.StatusRequestEntityTooLarge, "TOO_MANY_EDITS",
+		return nil, nil, nil, apperr.New(http.StatusRequestEntityTooLarge, "TOO_MANY_EDITS",
 			"action edits %d objects; the limit is %d", len(touched), MaxEditedObjects)
 	}
 	current := map[objstore.ObjectRef]*objstore.Object{}
@@ -672,22 +709,22 @@ func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, at 
 	if len(missing) > 0 {
 		for _, ref := range missing {
 			if err := e.mayEdit(ctx, ont, at, ref, actor); err != nil {
-				return nil, err
+				return nil, nil, nil, err
 			}
 		}
 		loaded, err := e.loader(ctx).GetMany(ctx, ont, missing)
 		if err != nil {
-			return nil, err
+			return nil, nil, nil, err
 		}
 		for k, v := range loaded {
 			if ot := ont.ObjectTypes[k.Type]; ot != nil {
 				if !authz.ObjectTypePermittedByMarkings(ot, actor.Markings) || !authz.SatisfiesMarkings(actor.Markings, v.Markings) {
-					return nil, apperr.New(http.StatusForbidden, "PERMISSION_DENIED",
+					return nil, nil, nil, apperr.New(http.StatusForbidden, "PERMISSION_DENIED",
 						"not allowed to edit %s/%s", k.Type, k.PK)
 				}
 				if ot.RestrictedView != nil && len(ot.RestrictedView.Rules) > 0 {
 					if rvOK, _, _, rerr := authz.MatchRestrictedView(ot, actor.ActorContext(), v.Props); rerr != nil || !rvOK {
-						return nil, apperr.New(http.StatusForbidden, "PERMISSION_DENIED",
+						return nil, nil, nil, apperr.New(http.StatusForbidden, "PERMISSION_DENIED",
 							"not allowed to edit %s/%s (restrictedView)", k.Type, k.PK)
 					}
 				}
@@ -698,68 +735,78 @@ func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, at 
 
 	deleted, err := e.deletedTargets(ctx, ont, edits)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 
 	principal := actorPrincipal(actor)
 	state := map[objstore.ObjectRef]map[string]any{}
 	before := map[objstore.ObjectRef]map[string]any{}
+	beforeVersions := map[objstore.ObjectRef]int64{}
+	beforeMarkings := map[objstore.ObjectRef][]string{}
+	for ref, o := range current {
+		if o != nil {
+			beforeVersions[ref] = o.Version
+			if len(o.Markings) > 0 {
+				beforeMarkings[ref] = append([]string(nil), o.Markings...)
+			}
+		}
+	}
 	for _, ed := range edits {
 		if ed.Op == objstore.OpLink || ed.Op == objstore.OpUpdateLink || ed.Op == objstore.OpUnlink {
 			lt, ok := ont.LinkTypes[ed.LinkType]
 			if !ok {
-				return nil, fail("unknown link type %q", ed.LinkType)
+				return nil, nil, nil, fail("unknown link type %q", ed.LinkType)
 			}
 			if ed.Op == objstore.OpUpdateLink && lt.JoinTable == nil {
-				return nil, fail("UPDATE_LINK is only supported on joinTable link types (%s uses foreignKey)", ed.LinkType)
+				return nil, nil, nil, fail("UPDATE_LINK is only supported on joinTable link types (%s uses foreignKey)", ed.LinkType)
 			}
 			for prop, v := range ed.Changes {
 				p := lt.Properties[prop]
 				if p == nil {
-					return nil, fail("link %s: unknown edge property %q", ed.LinkType, prop)
+					return nil, nil, nil, fail("link %s: unknown edge property %q", ed.LinkType, prop)
 				}
 				if !authz.PropertyPermittedByMarkings(p, actor.Markings) {
-					return nil, apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
+					return nil, nil, nil, apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
 						"edge property %s.%s requires markings not held by caller", lt.APIName, prop)
 				}
 				if err := checkProperty(ont, p, v); err != nil {
-					return nil, fail("link %s.%s: %v", lt.APIName, prop, err)
+					return nil, nil, nil, fail("link %s.%s: %v", lt.APIName, prop, err)
 				}
 			}
 			continue
 		}
 		ot := ont.ObjectTypes[ed.Ref.Type]
 		if ot == nil {
-			return nil, fail("unknown object type %q", ed.Ref.Type)
+			return nil, nil, nil, fail("unknown object type %q", ed.Ref.Type)
 		}
 		if !authz.ObjectTypePermittedByMarkings(ot, actor.Markings) {
-			return nil, apperr.New(http.StatusForbidden, "MARKING_REQUIRED",
+			return nil, nil, nil, apperr.New(http.StatusForbidden, "MARKING_REQUIRED",
 				"object type %s requires markings not held by caller", ot.APIName)
 		}
 		for prop, v := range ed.Changes {
 			p := ot.Properties[prop]
 			if p == nil {
-				return nil, fail("%s: unknown property %q", ed.Ref, prop)
+				return nil, nil, nil, fail("%s: unknown property %q", ed.Ref, prop)
 			}
 			if !authz.PropertyPermittedByMarkings(p, actor.Markings) {
-				return nil, apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
+				return nil, nil, nil, apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
 					"modifying %s.%s requires markings %v", ot.APIName, prop, p.Markings)
 			}
 			if err := checkProperty(ont, p, v); err != nil {
-				return nil, fail("%s.%s: %v", ed.Ref, prop, err)
+				return nil, nil, nil, fail("%s.%s: %v", ed.Ref, prop, err)
 			}
 		}
 		switch ed.Op {
 		case objstore.OpCreate:
 			if ed.SetMarkings || len(ed.Markings) > 0 {
 				if err := authz.CanMutateMarkings(principal, nil, ed.Markings); err != nil {
-					return nil, err
+					return nil, nil, nil, err
 				}
 			}
 			prev, seen := state[ed.Ref]
 			gone := deleted[ed.Ref]
-			if (gone != nil || (seen && prev == nil)) && !ot.AllowsPKReuse() {
-				return nil, apperr.New(http.StatusConflict, "PK_REUSE_FORBIDDEN",
+			if !ed.Restore && (gone != nil || (seen && prev == nil)) && !ot.AllowsPKReuse() {
+				return nil, nil, nil, apperr.New(http.StatusConflict, "PK_REUSE_FORBIDDEN",
 					"%s was deleted and %s does not allow reusing primary keys (pkReuse: forbid)", ed.Ref, ot.APIName)
 			}
 			if _, recorded := before[ed.Ref]; gone != nil && !recorded {
@@ -768,6 +815,10 @@ func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, at 
 				b["_previousRid"] = gone.RID
 				b["_deleted"] = true
 				before[ed.Ref] = b
+				beforeVersions[ed.Ref] = gone.Version
+				if len(gone.Markings) > 0 {
+					beforeMarkings[ed.Ref] = append([]string(nil), gone.Markings...)
+				}
 			}
 			m := map[string]any{}
 			for k, v := range ed.Changes {
@@ -780,13 +831,17 @@ func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, at 
 			m, ok := state[ed.Ref]
 			if !ok {
 				if o == nil {
-					return nil, apperr.New(http.StatusBadRequest, "OBJECT_NOT_FOUND", "object %s not found", ed.Ref)
+					return nil, nil, nil, apperr.New(http.StatusBadRequest, "OBJECT_NOT_FOUND", "object %s not found", ed.Ref)
 				}
 				if !authz.SatisfiesMarkings(actor.Markings, o.Markings) {
-					return nil, apperr.New(http.StatusForbidden, "MARKING_REQUIRED",
+					return nil, nil, nil, apperr.New(http.StatusForbidden, "MARKING_REQUIRED",
 						"not allowed to edit %s: missing required CBAC markings", ed.Ref)
 				}
 				before[ed.Ref] = objectMap(o)
+				beforeVersions[ed.Ref] = o.Version
+				if len(o.Markings) > 0 {
+					beforeMarkings[ed.Ref] = append([]string(nil), o.Markings...)
+				}
 				m = objectMap(o)
 			}
 			if ed.Op == objstore.OpDelete {
@@ -799,7 +854,7 @@ func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, at 
 					curMarkings = o.Markings
 				}
 				if err := authz.CanMutateMarkings(principal, curMarkings, ed.Markings); err != nil {
-					return nil, err
+					return nil, nil, nil, err
 				}
 			}
 			for k, v := range ed.Changes {
@@ -815,11 +870,131 @@ func (e *Engine) checkEdits(ctx context.Context, ont *spec.CompiledOntology, at 
 		ot := ont.ObjectTypes[ref.Type]
 		for _, name := range ot.PropertyOrder {
 			if p := ot.Properties[name]; p.Required && p.Type.Base != spec.TVector && m[name] == nil {
-				return nil, fail("%s: required property %q is missing after the edit", ref, name)
+				return nil, nil, nil, fail("%s: required property %q is missing after the edit", ref, name)
 			}
 		}
 	}
-	return before, nil
+	return before, beforeVersions, beforeMarkings, nil
+}
+
+func reqActorOr(a Actor) Actor { return a }
+
+func hasCreateOrModify(at *spec.ActionType) bool {
+	if at == nil {
+		return false
+	}
+	if at.Function != nil {
+		return true
+	}
+	for _, r := range at.Rules {
+		if r.Kind == spec.RuleCreateOrModify {
+			return true
+		}
+	}
+	return false
+}
+
+// lookupUpsertTarget checks whether ref exists in the active store/overlay and verifies that actor
+// is permitted to inspect and modify it when present (invisible existing objects cannot be overwritten).
+func (e *Engine) lookupUpsertTarget(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType, ref objstore.ObjectRef, actor Actor) (*objstore.Object, error) {
+	found, err := e.loader(ctx).GetMany(ctx, ont, []objstore.ObjectRef{ref})
+	if err != nil {
+		return nil, err
+	}
+	o, ok := found[ref]
+	if !ok || o == nil || o.Deleted {
+		return nil, nil
+	}
+	if ot := ont.ObjectTypes[ref.Type]; ot != nil {
+		if !authz.ObjectTypePermittedByMarkings(ot, actor.Markings) || !authz.SatisfiesMarkings(actor.Markings, o.Markings) {
+			return nil, apperr.New(http.StatusForbidden, "PERMISSION_DENIED", "not allowed to modify existing %s/%s", ref.Type, ref.PK)
+		}
+		if ot.RestrictedView != nil && len(ot.RestrictedView.Rules) > 0 {
+			if rvOK, _, _, rerr := authz.MatchRestrictedView(ot, actor.ActorContext(), o.Props); rerr != nil || !rvOK {
+				return nil, apperr.New(http.StatusForbidden, "PERMISSION_DENIED", "not allowed to modify existing %s/%s (restrictedView)", ref.Type, ref.PK)
+			}
+		}
+		if ot.Authz != nil {
+			allowed, aerr := e.allowed(ctx, actor, "viewer", authz.ObjectName(ctx, ot.Authz.FGAType, ref.PK))
+			if aerr != nil {
+				return nil, aerr
+			}
+			if !allowed {
+				return nil, apperr.New(http.StatusForbidden, "PERMISSION_DENIED", "not allowed to modify existing %s/%s", ref.Type, ref.PK)
+			}
+		}
+	}
+	return o, nil
+}
+
+// resolveUpsertEdits converts pre-commit OpCreateOrModify edits returned by remote functions
+// into concrete OpCreate or OpModify edits against live/scenario state.
+func (e *Engine) resolveUpsertEdits(ctx context.Context, ont *spec.CompiledOntology, at *spec.ActionType,
+	edits []objstore.Edit, objs map[objstore.ObjectRef]*objstore.Object, actor Actor) error {
+	localLive := map[objstore.ObjectRef]bool{}
+	localDeleted := map[objstore.ObjectRef]bool{}
+	for i := range edits {
+		ed := &edits[i]
+		switch ed.Op {
+		case objstore.OpCreate:
+			if !isAutoSentinel(ed.Ref.PK) {
+				localLive[ed.Ref] = true
+				delete(localDeleted, ed.Ref)
+			}
+		case objstore.OpDelete:
+			localDeleted[ed.Ref] = true
+			delete(localLive, ed.Ref)
+		case objstore.OpCreateOrModify:
+			ot := ont.ObjectTypes[ed.Ref.Type]
+			if ot == nil {
+				continue // reported by checkEdits
+			}
+			if isAutoSentinel(ed.Ref.PK) {
+				ed.Op = objstore.OpCreate
+				if ed.Ref.PK == "" {
+					ed.Ref.PK = idgen.AutoSentinel
+				}
+				continue
+			}
+			if localLive[ed.Ref] {
+				ed.Op = objstore.OpModify
+				delete(ed.Changes, ot.PrimaryKey)
+				continue
+			}
+			if localDeleted[ed.Ref] {
+				ed.Op = objstore.OpCreate
+				localLive[ed.Ref] = true
+				delete(localDeleted, ed.Ref)
+				continue
+			}
+			existing, ok := objs[ed.Ref]
+			if !ok || existing == nil {
+				var err error
+				existing, err = e.lookupUpsertTarget(ctx, ont, at, ed.Ref, actor)
+				if err != nil {
+					return err
+				}
+			}
+			if existing != nil && !existing.Deleted {
+				// Non-parameter existing object modified by function must satisfy editRelations.
+				if _, wasParam := objs[ed.Ref]; !wasParam {
+					if err := e.mayEdit(ctx, ont, at, ed.Ref, actor); err != nil {
+						return err
+					}
+					objs[ed.Ref] = existing
+				}
+				ed.Op = objstore.OpModify
+				if ed.ExpectedVersion == 0 {
+					ed.ExpectedVersion = existing.Version
+				}
+				delete(ed.Changes, ot.PrimaryKey)
+			} else {
+				ed.Op = objstore.OpCreate
+				localLive[ed.Ref] = true
+			}
+		}
+	}
+	return nil
 }
 
 func hasWriteback(at *spec.ActionType) bool {

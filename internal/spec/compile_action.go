@@ -46,6 +46,12 @@ type rawRule struct {
 		ObjectType string            `yaml:"objectType"`
 		Set        map[string]string `yaml:"set"`
 	} `yaml:"createObject"`
+	CreateOrModifyObject *struct {
+		ObjectType string            `yaml:"objectType"`
+		Set        map[string]string `yaml:"set"`
+		OnCreate   map[string]string `yaml:"onCreate"`
+		OnModify   map[string]string `yaml:"onModify"`
+	} `yaml:"createOrModifyObject"`
 	DeleteObject *struct {
 		Object string `yaml:"object"`
 	} `yaml:"deleteObject"`
@@ -82,6 +88,7 @@ type rawActionType struct {
 	Approval           *ActionApproval            `yaml:"approval"`
 	AI                 ActionAI                   `yaml:"ai"`
 	ActionLog          bool                       `yaml:"actionLog"`
+	Undoable           *bool                      `yaml:"undoable"`
 }
 
 // ParamRef returns the parameter name in a bare "{{param}}" reference, or "" otherwise.
@@ -101,7 +108,7 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "actionTypes." + r.APIName
 	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "parameters",
-		"submissionCriteria", "rules", "function", "sideEffects", "permission", "approval", "ai", "actionLog")
+		"submissionCriteria", "rules", "function", "sideEffects", "permission", "approval", "ai", "actionLog", "undoable")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "action type apiName %q must match %s", r.APIName, reMemberName)
 	}
@@ -112,7 +119,7 @@ func (c *compiler) compileActionType(l located[rawActionType]) {
 	at := &ActionType{
 		APIName: r.APIName, DisplayName: r.DisplayName, Description: r.Description, I18n: r.I18n,
 		Parameters: map[string]*ActionParam{}, SubmissionCriteria: r.SubmissionCriteria,
-		Function: r.Function, Permission: r.Permission, Approval: r.Approval, AI: r.AI, ActionLog: r.ActionLog, Pos: posOf(f, n),
+		Function: r.Function, Permission: r.Permission, Approval: r.Approval, AI: r.AI, ActionLog: r.ActionLog, Undoable: r.Undoable, Pos: posOf(f, n),
 	}
 	if at.DisplayName == "" {
 		at.DisplayName = r.APIName
@@ -372,6 +379,33 @@ func (c *compiler) compileActionRules(f string, n *yaml.Node, p string, at *Acti
 			}
 			at.Rules = append(at.Rules, Rule{Kind: RuleCreate, ObjectType: raw.CreateObject.ObjectType, Set: raw.CreateObject.Set, Pos: posOf(f, n)})
 		}
+		if raw.CreateOrModifyObject != nil {
+			set++
+			cm := raw.CreateOrModifyObject
+			if _, ok := c.out.ObjectTypes[cm.ObjectType]; !ok {
+				c.errf("AT004", posOf(f, n), rp+".createOrModifyObject.objectType", "unknown object type %q", cm.ObjectType)
+			} else {
+				mergedCreate := make(map[string]string, len(cm.Set)+len(cm.OnCreate))
+				for k, v := range cm.Set {
+					mergedCreate[k] = v
+				}
+				for k, v := range cm.OnCreate {
+					mergedCreate[k] = v
+				}
+				checkSet(rp+".createOrModifyObject.set", cm.ObjectType, mergedCreate, true)
+				if len(cm.OnModify) > 0 {
+					checkSet(rp+".createOrModifyObject.onModify", cm.ObjectType, cm.OnModify, false)
+				}
+			}
+			at.Rules = append(at.Rules, Rule{
+				Kind:       RuleCreateOrModify,
+				ObjectType: cm.ObjectType,
+				Set:        cm.Set,
+				OnCreate:   cm.OnCreate,
+				OnModify:   cm.OnModify,
+				Pos:        posOf(f, n),
+			})
+		}
 		if raw.DeleteObject != nil {
 			set++
 			checkObjParam(rp+".deleteObject.object", raw.DeleteObject.Object)
@@ -393,7 +427,7 @@ func (c *compiler) compileActionRules(f string, n *yaml.Node, p string, at *Acti
 			at.Rules = append(at.Rules, Rule{Kind: RuleUnlink, LinkType: raw.RemoveLink.LinkType, From: raw.RemoveLink.From, To: raw.RemoveLink.To, Pos: posOf(f, n)})
 		}
 		if set != 1 {
-			c.errf("AT004", posOf(f, n), rp, "each rule must contain exactly one of modifyObject, createObject, deleteObject, addLink, updateLink, removeLink")
+			c.errf("AT004", posOf(f, n), rp, "each rule must contain exactly one of modifyObject, createObject, createOrModifyObject, deleteObject, addLink, updateLink, removeLink")
 		}
 	}
 }

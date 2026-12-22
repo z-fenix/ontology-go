@@ -66,6 +66,17 @@ func (h *Handler) Routes() http.Handler {
 			r.Post("/{objectSetId}/aggregate", wrap(h.objectSetHandleAggregate))
 			r.Post("/{objectSetId}/watch", wrap(h.watchObjectSetHandle))
 		})
+		r.Route("/savedObjectSets", func(r chi.Router) {
+			r.Get("/", wrap(h.listSavedObjectSets))
+			r.Post("/", wrap(h.createSavedObjectSet))
+			r.Get("/{objectSetId}", wrap(h.getSavedObjectSet))
+			r.Put("/{objectSetId}", wrap(h.updateSavedObjectSet))
+			r.Delete("/{objectSetId}", wrap(h.deleteSavedObjectSet))
+			r.Get("/{objectSetId}/shares", wrap(h.listSavedObjectSetShares))
+			r.Put("/{objectSetId}/shares", wrap(h.replaceSavedObjectSetShares))
+			r.Post("/{objectSetId}/search", wrap(h.savedObjectSetSearch))
+			r.Post("/{objectSetId}/aggregate", wrap(h.savedObjectSetAggregate))
+		})
 		r.Route("/attachments", func(r chi.Router) {
 			r.Post("/upload", wrap(h.uploadAttachment))
 			r.Get("/{attachmentId}", wrap(h.getAttachment))

@@ -154,6 +154,12 @@ func (o *CompiledOntology) ActionLinkPaths(at *ActionType) ([]LinkPath, error) {
 		for _, k := range keys(r.Set) {
 			srcs = append(srcs, r.Set[k])
 		}
+		for _, k := range keys(r.OnCreate) {
+			srcs = append(srcs, r.OnCreate[k])
+		}
+		for _, k := range keys(r.OnModify) {
+			srcs = append(srcs, r.OnModify[k])
+		}
 	}
 	for _, se := range at.SideEffects {
 		srcs = append(srcs, se.NotifyTo)

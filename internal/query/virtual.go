@@ -1336,7 +1336,7 @@ func extractSimpleVirtualObjectSet(ont *spec.CompiledOntology, def *objstore.Obj
 	if def == nil {
 		return "", nil, false
 	}
-	if def.Base != nil && def.Base.ObjectType != "" {
+	if def.Base != nil && def.Base.ObjectType != "" && !def.Base.Static {
 		ot := ont.ObjectTypes[def.Base.ObjectType]
 		if ot != nil && ot.IsVirtualTable() {
 			return ot.APIName, nil, true

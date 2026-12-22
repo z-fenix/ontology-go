@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -53,8 +54,10 @@ type ObjectSetStore interface {
 
 // MemObjectSetStore is an in-memory ObjectSetStore with TTL expiry (used when no DB store is wired).
 type MemObjectSetStore struct {
-	mu    sync.Mutex
-	items map[string]StoredObjectSet
+	mu          sync.Mutex
+	items       map[string]StoredObjectSet
+	saved       map[string]SavedObjectSet
+	savedShares map[string][]SavedObjectSetShare
 }
 
 // NewMemObjectSetStore creates an empty in-memory ObjectSetStore.
@@ -147,7 +150,7 @@ func newObjectSetID() string {
 	return "os_" + hex.EncodeToString(b[:])
 }
 
-func (s *Service) expandObjectSet(ctx context.Context, ontName string, def *objstore.ObjectSetDef, depth int, seen map[string]bool) (*objstore.ObjectSetDef, error) {
+func (s *Service) expandObjectSet(ctx context.Context, ontName string, c Caller, def *objstore.ObjectSetDef, depth int, seen map[string]bool) (*objstore.ObjectSetDef, error) {
 	if def == nil {
 		return nil, apperr.BadRequest("INVALID_QUERY", "objectSet is required")
 	}
@@ -165,6 +168,28 @@ func (s *Service) expandObjectSet(ctx context.Context, ontName string, def *objs
 		if seen[id] {
 			return nil, apperr.BadRequest("INVALID_QUERY", "circular objectSet reference %q", id)
 		}
+		nextSeen := make(map[string]bool, len(seen)+1)
+		for k := range seen {
+			nextSeen[k] = true
+		}
+		nextSeen[id] = true
+
+		// Resolve permanent saved/shared ObjectSet (sos_*) with strict ACL check before AST expansion.
+		if strings.HasPrefix(id, "sos_") {
+			savedRec, shares, err := s.savedObjectSetStore().GetSavedObjectSet(ctx, ontName, id)
+			if err != nil {
+				return nil, err
+			}
+			if savedRec == nil || s.effectiveSavedRole(savedRec, shares, c) == "" {
+				return nil, apperr.New(http.StatusNotFound, "OBJECT_SET_NOT_FOUND", "objectSet %q not found or not accessible", id)
+			}
+			inner, err := savedObjectSetToAST(savedRec)
+			if err != nil {
+				return nil, err
+			}
+			return s.expandObjectSet(ctx, ontName, c, inner, depth+1, nextSeen)
+		}
+
 		rec, err := s.objectSetStore().LoadObjectSet(ctx, ontName, id, time.Now().UTC())
 		if err != nil {
 			return nil, err
@@ -172,23 +197,18 @@ func (s *Service) expandObjectSet(ctx context.Context, ontName string, def *objs
 		if rec == nil {
 			return nil, apperr.New(http.StatusNotFound, "OBJECT_SET_NOT_FOUND", "objectSet %q not found or expired", id)
 		}
-		nextSeen := make(map[string]bool, len(seen)+1)
-		for k := range seen {
-			nextSeen[k] = true
-		}
-		nextSeen[id] = true
-		return s.expandObjectSet(ctx, ontName, &rec.ObjectSet, depth+1, nextSeen)
+		return s.expandObjectSet(ctx, ontName, c, &rec.ObjectSet, depth+1, nextSeen)
 	}
 	out := *def
 	if def.Filter != nil {
-		from, err := s.expandObjectSet(ctx, ontName, &def.Filter.From, depth+1, seen)
+		from, err := s.expandObjectSet(ctx, ontName, c, &def.Filter.From, depth+1, seen)
 		if err != nil {
 			return nil, err
 		}
 		out.Filter = &objstore.FilterObjectSet{From: *from, Where: def.Filter.Where}
 	}
 	if def.SearchAround != nil {
-		from, err := s.expandObjectSet(ctx, ontName, &def.SearchAround.From, depth+1, seen)
+		from, err := s.expandObjectSet(ctx, ontName, c, &def.SearchAround.From, depth+1, seen)
 		if err != nil {
 			return nil, err
 		}
@@ -197,7 +217,7 @@ func (s *Service) expandObjectSet(ctx context.Context, ontName string, def *objs
 	if def.Union != nil {
 		out.Union = make([]objstore.ObjectSetDef, len(def.Union))
 		for i := range def.Union {
-			ch, err := s.expandObjectSet(ctx, ontName, &def.Union[i], depth+1, seen)
+			ch, err := s.expandObjectSet(ctx, ontName, c, &def.Union[i], depth+1, seen)
 			if err != nil {
 				return nil, err
 			}
@@ -207,7 +227,7 @@ func (s *Service) expandObjectSet(ctx context.Context, ontName string, def *objs
 	if def.Intersect != nil {
 		out.Intersect = make([]objstore.ObjectSetDef, len(def.Intersect))
 		for i := range def.Intersect {
-			ch, err := s.expandObjectSet(ctx, ontName, &def.Intersect[i], depth+1, seen)
+			ch, err := s.expandObjectSet(ctx, ontName, c, &def.Intersect[i], depth+1, seen)
 			if err != nil {
 				return nil, err
 			}
@@ -215,11 +235,11 @@ func (s *Service) expandObjectSet(ctx context.Context, ontName string, def *objs
 		}
 	}
 	if def.Subtract != nil {
-		l, err := s.expandObjectSet(ctx, ontName, &def.Subtract.Left, depth+1, seen)
+		l, err := s.expandObjectSet(ctx, ontName, c, &def.Subtract.Left, depth+1, seen)
 		if err != nil {
 			return nil, err
 		}
-		r, err := s.expandObjectSet(ctx, ontName, &def.Subtract.Right, depth+1, seen)
+		r, err := s.expandObjectSet(ctx, ontName, c, &def.Subtract.Right, depth+1, seen)
 		if err != nil {
 			return nil, err
 		}
@@ -241,7 +261,7 @@ func (s *Service) CreateObjectSet(ctx context.Context, c Caller, req CreateObjec
 	if err != nil {
 		return nil, err
 	}
-	expanded, err := s.expandObjectSet(ctx, ont.APIName, &req.ObjectSet, 0, nil)
+	expanded, err := s.expandObjectSet(ctx, ont.APIName, c, &req.ObjectSet, 0, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -339,7 +359,7 @@ func (s *Service) ObjectSetSearch(ctx context.Context, c Caller, req ObjectSetSe
 	if err != nil {
 		return nil, err
 	}
-	expanded, err := s.expandObjectSet(ctx, ont.APIName, &req.ObjectSet, 0, nil)
+	expanded, err := s.expandObjectSet(ctx, ont.APIName, c, &req.ObjectSet, 0, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -411,7 +431,7 @@ func (s *Service) ObjectSetAggregate(ctx context.Context, c Caller, req ObjectSe
 	if err != nil {
 		return nil, err
 	}
-	expanded, err := s.expandObjectSet(ctx, ont.APIName, &req.ObjectSet, 0, nil)
+	expanded, err := s.expandObjectSet(ctx, ont.APIName, c, &req.ObjectSet, 0, nil)
 	if err != nil {
 		return nil, err
 	}

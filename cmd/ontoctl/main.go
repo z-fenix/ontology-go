@@ -64,6 +64,8 @@ func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 		newPackageCmd(stdout, stderr),
 		newSecretCmd(stdout, stderr),
 		newEraseCmd(stdout, stderr),
+		newActionCmd(stdout, stderr),
+		newObjectSetCmd(stdout, stderr),
 		&cobra.Command{
 			Use:   "version",
 			Short: "Print version",

@@ -140,6 +140,7 @@ const (
 	StatusValid           = "VALID"
 	StatusCommitted       = "COMMITTED"
 	StatusScenarioApplied = "SCENARIO_APPLIED"
+	StatusUndone          = "UNDONE"
 )
 
 // OntologySource resolves compiled ontologies (satisfied by *omsclient.Cache).
@@ -163,13 +164,17 @@ type CommitInput struct {
 	IdempotencyKey string
 	RequestHash    string
 	Parameters     map[string]any
-	Edits          []objstore.Edit
-	Before         map[objstore.ObjectRef]map[string]any
-	Effects        []PlannedEffect // rendered side effects; recorded as PENDING side_effect_run rows
-	Result         *ApplyResult    // committer fills ConsistencyToken and stores it
-	CausalDepth    int
-	ScenarioID     string // when set, atomically marks edits.scenario COMMITTED in the same tx
-	ScenarioActor  string // actor credited on edits.scenario.approved_by
+	Edits            []objstore.Edit
+	Before           map[objstore.ObjectRef]map[string]any
+	BeforeVersions   map[objstore.ObjectRef]int64
+	BeforeMarkings   map[objstore.ObjectRef][]string
+	Effects          []PlannedEffect // rendered side effects; recorded as PENDING side_effect_run rows
+	Result           *ApplyResult    // committer fills ConsistencyToken and stores it
+	CausalDepth      int
+	ScenarioID       string // when set, atomically marks edits.scenario COMMITTED in the same tx
+	ScenarioActor    string // actor credited on edits.scenario.approved_by
+	RevertsActionRID string // when set, atomically marks the original action_run UNDONE in the same tx
+	UndoReason       string
 }
 
 // PriorRun is an earlier run found by idempotency key.
@@ -191,16 +196,28 @@ type SideEffectRecord struct {
 
 // RunRecord is an action_run row for GET /actionRuns/{rid}.
 type RunRecord struct {
-	ActionRID   string             `json:"actionRid"`
-	Ontology    string             `json:"ontology,omitempty"`
-	ActionType  string             `json:"actionType"`
-	ActorID     string             `json:"actor"`
-	OnBehalfOf  string             `json:"onBehalfOf,omitempty"`
-	Status      string             `json:"status"`
-	Result      *ApplyResult       `json:"result,omitempty"`
-	Error       map[string]any     `json:"error,omitempty"`
-	SideEffects []SideEffectRecord `json:"sideEffects"`
+	ActionRID         string             `json:"actionRid"`
+	Ontology          string             `json:"ontology,omitempty"`
+	OntologyVersion   int64              `json:"ontologyVersion,omitempty"`
+	ActionType        string             `json:"actionType"`
+	ActorID           string             `json:"actor"`
+	OnBehalfOf        string             `json:"onBehalfOf,omitempty"`
+	Status            string             `json:"status"`
+	RevertedActionRID string             `json:"revertedActionRid,omitempty"`
+	UndoneByRID       string             `json:"undoneByRid,omitempty"`
+	UndoReason        string             `json:"undoReason,omitempty"`
+	Result            *ApplyResult       `json:"result,omitempty"`
+	Error             map[string]any     `json:"error,omitempty"`
+	SideEffects       []SideEffectRecord `json:"sideEffects"`
 }
+
+// BatchCommitter is an optional Committer capability that commits multiple action runs in one DB transaction.
+type BatchCommitter interface {
+	CommitBatch(ctx context.Context, inputs []*CommitInput) ([]*ApplyResult, error)
+}
+
+// ErrAlreadyUndone is returned when attempting to undo an action run that has already been undone.
+var ErrAlreadyUndone = errors.New("action run has already been undone")
 
 // Committer persists an action atomically (PG implementation in pgcommit.go).
 type Committer interface {
