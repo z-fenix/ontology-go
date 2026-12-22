@@ -699,16 +699,22 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 		}
 	}
 
-	// 11. Declarative WorkshopApps
+	// 11. Declarative WorkshopApps (legacy top-level widgets + multi-page pages[].widgets)
 	for _, appName := range sortedMapKeys(ont.WorkshopApps) {
 		app := ont.WorkshopApps[appName]
 		appID := "workshop:" + appName
+		allWidgets := make([]WorkshopWidget, 0, len(app.Widgets))
+		allWidgets = append(allWidgets, app.Widgets...)
+		for _, pg := range app.Pages {
+			allWidgets = append(allWidgets, pg.Widgets...)
+		}
 		addNode(LineageNode{
 			ID:    appID,
 			Kind:  LineageNodeWorkshopApp,
 			Label: firstNonEmpty(app.DisplayName, appName),
 			Metadata: map[string]string{
-				"widgets": fmt.Sprintf("%d", len(app.Widgets)),
+				"widgets": fmt.Sprintf("%d", len(allWidgets)),
+				"pages":   fmt.Sprintf("%d", len(app.Pages)),
 			},
 		})
 		varOT := map[string]string{}
@@ -718,7 +724,7 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 				addEdge("ot:"+v.ObjectType, appID, "WORKSHOP_USES_OBJECT_TYPE")
 			}
 		}
-		for _, w := range app.Widgets {
+		for _, w := range allWidgets {
 			widgetOT := w.ObjectType
 			if widgetOT == "" && w.InputVariable != "" {
 				widgetOT = varOT[w.InputVariable]
@@ -734,19 +740,29 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 					for _, col := range w.Columns {
 						addWProp(col)
 					}
+					for _, col := range w.EditableColumns {
+						addWProp(col)
+					}
 					for _, ff := range w.FilterFields {
 						addWProp(ff)
 					}
+					addWProp(w.GroupByProperty)
+					addWProp(w.StartProperty)
+					addWProp(w.EndProperty)
 					if w.Metric != nil && w.Metric.Field != "" {
 						addWProp(w.Metric.Field)
+					}
+					if w.Chart != nil {
+						addWProp(w.Chart.GroupBy)
+						addWProp(w.Chart.MetricField)
 					}
 					if w.TimeSeriesProperty != "" {
 						addWProp(w.TimeSeriesProperty)
 					}
 				}
 				if w.Kind == "object_view" {
-					viewName := ""
-					if w.Config != nil {
+					viewName := w.ObjectView
+					if viewName == "" && w.Config != nil {
 						if vn, ok := w.Config["objectView"].(string); ok {
 							viewName = vn
 						}
@@ -761,6 +777,25 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 			}
 			if w.ActionType != "" && ont.ActionTypes[w.ActionType] != nil {
 				addEdge("action:"+w.ActionType, appID, "WORKSHOP_INVOKES_ACTION")
+			}
+			addEventEdges := func(evs []WorkshopEventAction) {
+				for _, ev := range evs {
+					if ev.ActionType != "" && ont.ActionTypes[ev.ActionType] != nil {
+						addEdge("action:"+ev.ActionType, appID, "WORKSHOP_INVOKES_ACTION")
+					}
+					if ev.ObjectView != "" && ont.ObjectViews[ev.ObjectView] != nil {
+						addEdge("view:"+ev.ObjectView, appID, "WORKSHOP_EMBEDS_VIEW")
+					}
+				}
+			}
+			if w.Events != nil {
+				addEventEdges(w.Events.OnRowClick)
+				addEventEdges(w.Events.OnChartClick)
+				addEventEdges(w.Events.OnCardClick)
+				addEventEdges(w.Events.OnActionSuccess)
+			}
+			for _, btn := range w.Buttons {
+				addEventEdges(btn.Events)
 			}
 		}
 	}

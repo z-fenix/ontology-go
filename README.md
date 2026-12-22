@@ -141,6 +141,10 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | VW002 | 错误 | ObjectView 引用了未知本体资产：objectView 中引用的属性、关联关系、动作类型或时序属性必须在目标对象类型上真实存在。 |
 | VW003 | 错误 | WorkshopApp 组件绑定了未知资产或变量：workshopApp 组件引用的变量、对象类型、属性、动作或参数绑定必须已在当前应用或本体中声明。 |
 | VW004 | 错误 | WorkshopApp 变量或组件配置非法：workshopApp 的变量名与组件 ID 必须唯一，且组件 kind 与变量 kind 必须是支持的枚举值。 |
+| VW005 | 错误 | WorkshopApp 多页面或访问控制配置非法：workshopApp.pages 的页面 ID 必须唯一且非空，每页至少包含一个组件，navigation 仅支持 tabs/sidebar，access.requiredMarkings 须符合 CATEGORY:NAME 格式。 |
+| VW006 | 错误 | Workshop 通用图表组件配置非法：chart 组件必须声明合法的 chartType（bar/line/area/pie/donut）、已声明的 groupBy 属性以及合法的聚合指标配置。 |
+| VW007 | 错误 | Workshop 声明式事件或按钮配置非法：events 与 button_group 仅支持声明式强类型动作（navigatePage/setVariable/openDrawer/closeDrawer/runAction/refreshObjectSet/resetFilters），且引用的目标页面、变量、视图或动作必须存在。 |
+| VW008 | 错误 | 可编辑甘特图写回绑定非法：editable=true 的 gantt_timeline 必须绑定 actionType，且声明的 startParam、endParam、laneParam 必须在目标动作参数中存在。 |
 | OT030 | 错误 | 管道变换 SQL 或 Schema Drift 策略非法：datasource.transformSql 必须是单条只读 SELECT/CTE 查询且禁止 DML/DDL；schemaDriftPolicy 必须为 WARN、BLOCK 或 IGNORE。 |
 | OT031 | 错误 | 索引声明非法：indexes 的每一项须有 1 到 8 个不重复的字段，且是本类型已声明、可排序的存储属性（不能是派生、向量、数组、结构或地理类型）；direction 为 asc 或 desc；不能有两个相同的索引；VIRTUAL 数据源的类型不能声明索引。 |
 | OT032 | 警告 | 索引字段可能过长：PostgreSQL 会拒绝索引项超过约 2700 字节的行，写入时才报错。建议给索引里的 string 字段设置 maxLength 或 enum，各字段合计不超过 600 个字符。主键、唯一属性和外键除外，它们本来就有索引。 |

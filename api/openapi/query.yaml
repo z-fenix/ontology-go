@@ -744,6 +744,212 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/quiverBoards:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listQuiverBoards
+      summary: List server-persisted Quiver analysis boards visible to the caller
+      tags:
+      - quiver
+      parameters:
+      - name: q
+        in: query
+        schema:
+          type: string
+      - name: visibility
+        in: query
+        schema:
+          type: string
+          enum: [PRIVATE, SHARED, ORG]
+      responses:
+        '200':
+          description: Visible Quiver boards.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+    post:
+      operationId: createQuiverBoard
+      summary: Create a server-persisted and shareable Quiver analysis board
+      tags:
+      - quiver
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '201':
+          description: Created Quiver board.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+  /api/v1/ontologies/{ont}/quiverBoards/{boardId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: boardId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getQuiverBoard
+      summary: Get one Quiver analysis board if visible to the caller
+      tags:
+      - quiver
+      responses:
+        '200':
+          description: Quiver board definition.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: updateQuiverBoard
+      summary: Update a Quiver analysis board (requires EDITOR or OWNER role)
+      tags:
+      - quiver
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Updated Quiver board.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: deleteQuiverBoard
+      summary: Delete a Quiver analysis board (requires OWNER role)
+      tags:
+      - quiver
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/quiverBoards/{boardId}/shares:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: boardId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listQuiverBoardShares
+      summary: List share ACL entries of a Quiver analysis board
+      tags:
+      - quiver
+      responses:
+        '200':
+          description: Share ACL entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SavedObjectSetShare'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: replaceQuiverBoardShares
+      summary: Replace share ACL entries and visibility of a Quiver analysis board
+      tags:
+      - quiver
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                visibility:
+                  type: string
+                  enum: [PRIVATE, SHARED, ORG]
+                shares:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/SavedObjectSetShare'
+      responses:
+        '200':
+          description: Updated share entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SavedObjectSetShare'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/v1/ontologies/{ont}/savedObjectSets/{objectSetId}/search:
     parameters:
     - name: ont

@@ -2640,6 +2640,80 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/workshopApps:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    get:
+      operationId: listWorkshopApps
+      summary: List declarative Workshop apps filtered by caller app/page access policies
+      tags:
+      - metadata
+      parameters:
+      - name: includeRestrictedApps
+        in: query
+        required: false
+        description: When true for ontology owners or service accounts, include restricted apps and pages.
+        schema:
+          type: boolean
+      - name: branch
+        in: query
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Visible Workshop apps and pages for the authenticated caller.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/workshopApps/{appName}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: appName
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getWorkshopApp
+      summary: Get one Workshop app after enforcing app- and page-level access policies
+      tags:
+      - metadata
+      parameters:
+      - name: includeRestrictedApps
+        in: query
+        required: false
+        schema:
+          type: boolean
+      responses:
+        '200':
+          description: Accessible WorkshopApp specification with unauthorized pages stripped.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/v1/ontologies/{ont}/lineage:
     get:
       summary: Get static field-level lineage DAG for an ontology

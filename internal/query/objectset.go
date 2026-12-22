@@ -58,6 +58,8 @@ type MemObjectSetStore struct {
 	items       map[string]StoredObjectSet
 	saved       map[string]SavedObjectSet
 	savedShares map[string][]SavedObjectSetShare
+	boards      map[string]QuiverBoard
+	boardShares map[string][]QuiverBoardShare
 }
 
 // NewMemObjectSetStore creates an empty in-memory ObjectSetStore.

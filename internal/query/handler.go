@@ -77,6 +77,15 @@ func (h *Handler) Routes() http.Handler {
 			r.Post("/{objectSetId}/search", wrap(h.savedObjectSetSearch))
 			r.Post("/{objectSetId}/aggregate", wrap(h.savedObjectSetAggregate))
 		})
+		r.Route("/quiverBoards", func(r chi.Router) {
+			r.Get("/", wrap(h.listQuiverBoards))
+			r.Post("/", wrap(h.createQuiverBoard))
+			r.Get("/{boardId}", wrap(h.getQuiverBoard))
+			r.Put("/{boardId}", wrap(h.updateQuiverBoard))
+			r.Delete("/{boardId}", wrap(h.deleteQuiverBoard))
+			r.Get("/{boardId}/shares", wrap(h.listQuiverBoardShares))
+			r.Put("/{boardId}/shares", wrap(h.replaceQuiverBoardShares))
+		})
 		r.Route("/attachments", func(r chi.Router) {
 			r.Post("/upload", wrap(h.uploadAttachment))
 			r.Get("/{attachmentId}", wrap(h.getAttachment))

@@ -52,6 +52,19 @@ type ObjectView struct {
 	Pos               SourcePos            `yaml:"-" json:"-"`
 }
 
+// WorkshopAccessPolicy declares server-enforced group, role, and CBAC marking access rules
+// for a WorkshopApp or an individual WorkshopPage.
+type WorkshopAccessPolicy struct {
+	AllowedGroups    []string `yaml:"allowedGroups,omitempty" json:"allowedGroups,omitempty"`
+	AllowedRoles     []string `yaml:"allowedRoles,omitempty" json:"allowedRoles,omitempty"`
+	RequiredMarkings []string `yaml:"requiredMarkings,omitempty" json:"requiredMarkings,omitempty"`
+}
+
+// IsRestricted reports whether at least one access constraint is configured.
+func (p *WorkshopAccessPolicy) IsRestricted() bool {
+	return p != nil && (len(p.AllowedGroups) > 0 || len(p.AllowedRoles) > 0 || len(p.RequiredMarkings) > 0)
+}
+
 // WorkshopVariable declares a reactive state variable shared across widgets in a WorkshopApp.
 type WorkshopVariable struct {
 	Name         string `yaml:"name" json:"name"`
@@ -68,14 +81,59 @@ type WorkshopMetricConfig struct {
 	Tone  string `yaml:"tone,omitempty" json:"tone,omitempty"`
 }
 
+// WorkshopChartConfig defines a server-aggregated general chart widget (bar, line, area, pie, donut).
+type WorkshopChartConfig struct {
+	ChartType   string `yaml:"chartType" json:"chartType"` // bar | line | area | pie | donut
+	GroupBy     string `yaml:"groupBy" json:"groupBy"`
+	MetricOp    string `yaml:"metricOp,omitempty" json:"metricOp,omitempty"` // count | sum | avg | min | max
+	MetricField string `yaml:"metricField,omitempty" json:"metricField,omitempty"`
+	Limit       int    `yaml:"limit,omitempty" json:"limit,omitempty"`
+	SortDesc    *bool  `yaml:"sortDesc,omitempty" json:"sortDesc,omitempty"`
+	Unit        string `yaml:"unit,omitempty" json:"unit,omitempty"`
+	Tone        string `yaml:"tone,omitempty" json:"tone,omitempty"`
+}
+
+// WorkshopEventAction defines one declarative, strongly-typed UI event action without arbitrary JS eval.
+type WorkshopEventAction struct {
+	Kind           string            `yaml:"kind" json:"kind"` // navigatePage | setVariable | openDrawer | closeDrawer | runAction | refreshObjectSet | resetFilters
+	PageID         string            `yaml:"pageId,omitempty" json:"pageId,omitempty"`
+	TargetVariable string            `yaml:"targetVariable,omitempty" json:"targetVariable,omitempty"`
+	Value          string            `yaml:"value,omitempty" json:"value,omitempty"`
+	FilterField    string            `yaml:"filterField,omitempty" json:"filterField,omitempty"`
+	ObjectView     string            `yaml:"objectView,omitempty" json:"objectView,omitempty"`
+	ActionType     string            `yaml:"actionType,omitempty" json:"actionType,omitempty"`
+	ParamBindings  map[string]string `yaml:"paramBindings,omitempty" json:"paramBindings,omitempty"`
+	Title          string            `yaml:"title,omitempty" json:"title,omitempty"`
+	I18n           I18nMap           `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+}
+
+// WorkshopWidgetEvents binds ordered event action pipelines to widget interaction triggers.
+type WorkshopWidgetEvents struct {
+	OnRowClick      []WorkshopEventAction `yaml:"onRowClick,omitempty" json:"onRowClick,omitempty"`
+	OnChartClick    []WorkshopEventAction `yaml:"onChartClick,omitempty" json:"onChartClick,omitempty"`
+	OnCardClick     []WorkshopEventAction `yaml:"onCardClick,omitempty" json:"onCardClick,omitempty"`
+	OnActionSuccess []WorkshopEventAction `yaml:"onActionSuccess,omitempty" json:"onActionSuccess,omitempty"`
+}
+
+// WorkshopButtonSpec declares one trigger button inside a button_group widget.
+type WorkshopButtonSpec struct {
+	ID      string                `yaml:"id" json:"id"`
+	Label   string                `yaml:"label" json:"label"`
+	I18n    I18nMap               `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+	Variant string                `yaml:"variant,omitempty" json:"variant,omitempty"` // default | primary | danger | ghost | success | warning
+	Icon    string                `yaml:"icon,omitempty" json:"icon,omitempty"`
+	Events  []WorkshopEventAction `yaml:"events" json:"events"`
+}
+
 // WorkshopWidget declares one reactive visual or operational widget in a WorkshopApp grid.
 type WorkshopWidget struct {
 	ID                 string                `yaml:"id" json:"id"`
-	Kind               string                `yaml:"kind" json:"kind"` // scenario_bar | filter_bar | metric_card | object_table | object_view | map | action_panel | timeseries_chart | kanban_board | gantt_timeline | editable_grid | document_preview | custom
+	Kind               string                `yaml:"kind" json:"kind"` // scenario_bar | filter_bar | metric_card | chart | object_table | object_view | map | action_panel | timeseries_chart | kanban_board | gantt_timeline | editable_grid | document_preview | button_group | semantic_search | custom
 	Title              string                `yaml:"title,omitempty" json:"title,omitempty"`
 	I18n               I18nMap               `yaml:"i18n,omitempty" json:"i18n,omitempty"`
 	ColSpan            int                   `yaml:"colSpan,omitempty" json:"colSpan,omitempty"`
 	ObjectType         string                `yaml:"objectType,omitempty" json:"objectType,omitempty"`
+	ObjectView         string                `yaml:"objectView,omitempty" json:"objectView,omitempty"`
 	InputVariable      string                `yaml:"inputVariable,omitempty" json:"inputVariable,omitempty"`
 	OutputVariable     string                `yaml:"outputVariable,omitempty" json:"outputVariable,omitempty"`
 	Columns            []string              `yaml:"columns,omitempty" json:"columns,omitempty"`
@@ -84,11 +142,19 @@ type WorkshopWidget struct {
 	GroupByProperty    string                `yaml:"groupByProperty,omitempty" json:"groupByProperty,omitempty"`
 	StartProperty      string                `yaml:"startProperty,omitempty" json:"startProperty,omitempty"`
 	EndProperty        string                `yaml:"endProperty,omitempty" json:"endProperty,omitempty"`
+	StartParam         string                `yaml:"startParam,omitempty" json:"startParam,omitempty"`
+	EndParam           string                `yaml:"endParam,omitempty" json:"endParam,omitempty"`
+	LaneParam          string                `yaml:"laneParam,omitempty" json:"laneParam,omitempty"`
+	Editable           bool                  `yaml:"editable,omitempty" json:"editable,omitempty"`
+	StepHours          int                   `yaml:"stepHours,omitempty" json:"stepHours,omitempty"`
 	StatusParam        string                `yaml:"statusParam,omitempty" json:"statusParam,omitempty"`
 	ObjectParam        string                `yaml:"objectParam,omitempty" json:"objectParam,omitempty"`
 	AttachmentProperty string                `yaml:"attachmentProperty,omitempty" json:"attachmentProperty,omitempty"`
 	MediaSet           string                `yaml:"mediaSet,omitempty" json:"mediaSet,omitempty"`
 	Metric             *WorkshopMetricConfig `yaml:"metric,omitempty" json:"metric,omitempty"`
+	Chart              *WorkshopChartConfig  `yaml:"chart,omitempty" json:"chart,omitempty"`
+	Events             *WorkshopWidgetEvents `yaml:"events,omitempty" json:"events,omitempty"`
+	Buttons            []WorkshopButtonSpec  `yaml:"buttons,omitempty" json:"buttons,omitempty"`
 	ActionType         string                `yaml:"actionType,omitempty" json:"actionType,omitempty"`
 	ParamBindings      map[string]string     `yaml:"paramBindings,omitempty" json:"paramBindings,omitempty"`
 	TimeSeriesProperty string                `yaml:"timeseriesProperty,omitempty" json:"timeseriesProperty,omitempty"`
@@ -96,14 +162,28 @@ type WorkshopWidget struct {
 	Config             map[string]any        `yaml:"config,omitempty" json:"config,omitempty"`
 }
 
-// WorkshopApp declares a low-code reactive operational workbench page composed of Ontology widgets.
+// WorkshopPage declares one navigable page inside a multi-page WorkshopApp.
+type WorkshopPage struct {
+	ID          string                `yaml:"id" json:"id"`
+	Title       string                `yaml:"title" json:"title"`
+	Description string                `yaml:"description,omitempty" json:"description,omitempty"`
+	I18n        I18nMap               `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+	Icon        string                `yaml:"icon,omitempty" json:"icon,omitempty"`
+	Access      *WorkshopAccessPolicy `yaml:"access,omitempty" json:"access,omitempty"`
+	Widgets     []WorkshopWidget      `yaml:"widgets" json:"widgets"`
+}
+
+// WorkshopApp declares a low-code reactive operational workbench composed of single- or multi-page Ontology widgets.
 type WorkshopApp struct {
-	APIName     string             `yaml:"apiName" json:"apiName"`
-	DisplayName string             `yaml:"displayName,omitempty" json:"displayName,omitempty"`
-	Description string             `yaml:"description,omitempty" json:"description,omitempty"`
-	I18n        I18nMap            `yaml:"i18n,omitempty" json:"i18n,omitempty"`
-	Icon        string             `yaml:"icon,omitempty" json:"icon,omitempty"`
-	Variables   []WorkshopVariable `yaml:"variables,omitempty" json:"variables,omitempty"`
-	Widgets     []WorkshopWidget   `yaml:"widgets" json:"widgets"`
-	Pos         SourcePos          `yaml:"-" json:"-"`
+	APIName     string                `yaml:"apiName" json:"apiName"`
+	DisplayName string                `yaml:"displayName,omitempty" json:"displayName,omitempty"`
+	Description string                `yaml:"description,omitempty" json:"description,omitempty"`
+	I18n        I18nMap               `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+	Icon        string                `yaml:"icon,omitempty" json:"icon,omitempty"`
+	Navigation  string                `yaml:"navigation,omitempty" json:"navigation,omitempty"` // tabs (default) | sidebar
+	Access      *WorkshopAccessPolicy `yaml:"access,omitempty" json:"access,omitempty"`
+	Variables   []WorkshopVariable    `yaml:"variables,omitempty" json:"variables,omitempty"`
+	Pages       []WorkshopPage        `yaml:"pages,omitempty" json:"pages,omitempty"`
+	Widgets     []WorkshopWidget      `yaml:"widgets,omitempty" json:"widgets,omitempty"`
+	Pos         SourcePos             `yaml:"-" json:"-"`
 }

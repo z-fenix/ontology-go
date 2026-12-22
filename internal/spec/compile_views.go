@@ -11,6 +11,7 @@ var validWorkshopWidgetKinds = map[string]bool{
 	"scenario_bar":     true,
 	"filter_bar":       true,
 	"metric_card":      true,
+	"chart":            true,
 	"object_table":     true,
 	"object_view":      true,
 	"map":              true,
@@ -20,7 +21,36 @@ var validWorkshopWidgetKinds = map[string]bool{
 	"gantt_timeline":   true,
 	"editable_grid":    true,
 	"document_preview": true,
+	"button_group":     true,
+	"semantic_search":  true,
 	"custom":           true,
+}
+
+var validWorkshopChartTypes = map[string]bool{
+	"bar":   true,
+	"line":  true,
+	"area":  true,
+	"pie":   true,
+	"donut": true,
+}
+
+var validWorkshopMetricOps = map[string]bool{
+	"":      true,
+	"count": true,
+	"sum":   true,
+	"avg":   true,
+	"min":   true,
+	"max":   true,
+}
+
+var validWorkshopEventKinds = map[string]bool{
+	"navigatePage":     true,
+	"setVariable":      true,
+	"openDrawer":       true,
+	"closeDrawer":      true,
+	"runAction":        true,
+	"refreshObjectSet": true,
+	"resetFilters":     true,
 }
 
 func (c *compiler) addObjectView(f *File, n *yaml.Node) {
@@ -112,10 +142,23 @@ func (c *compiler) compileObjectView(l located[ObjectView]) {
 	c.out.ObjectViews[ov.APIName] = &cp
 }
 
+func (c *compiler) validateWorkshopAccess(f string, n *yaml.Node, field, path string, access *WorkshopAccessPolicy) {
+	if access == nil {
+		return
+	}
+	for _, mk := range access.RequiredMarkings {
+		parts := strings.SplitN(strings.TrimSpace(mk), ":", 2)
+		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+			c.errf("VW005", fieldPos(f, n, field), path+".requiredMarkings",
+				"requiredMarking %q must follow CATEGORY:NAME format", mk)
+		}
+	}
+}
+
 func (c *compiler) compileWorkshopApp(l located[WorkshopApp]) {
 	app, f, n := l.v, l.file, l.node
 	p := "workshopApps." + app.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "icon", "variables", "widgets")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "icon", "navigation", "access", "variables", "pages", "widgets")
 	if !reMemberName.MatchString(app.APIName) {
 		c.errf("VW001", fieldPos(f, n, "apiName"), p+".apiName", "workshopApp apiName %q must match %s", app.APIName, reMemberName)
 	}
@@ -126,6 +169,12 @@ func (c *compiler) compileWorkshopApp(l located[WorkshopApp]) {
 		c.errf("VW001", posOf(f, n), p, "duplicate workshopApp %q (first defined at %s)", app.APIName, prev.Pos)
 		return
 	}
+
+	if app.Navigation != "" && app.Navigation != "tabs" && app.Navigation != "sidebar" {
+		c.errf("VW005", fieldPos(f, n, "navigation"), p+".navigation",
+			"workshopApp %q navigation %q must be tabs or sidebar", app.APIName, app.Navigation)
+	}
+	c.validateWorkshopAccess(f, n, "access", p+".access", app.Access)
 
 	vars := map[string]WorkshopVariable{}
 	for i, v := range app.Variables {
@@ -151,126 +200,36 @@ func (c *compiler) compileWorkshopApp(l located[WorkshopApp]) {
 		vars[v.Name] = v
 	}
 
-	if len(app.Widgets) == 0 {
-		c.errf("VW004", fieldPos(f, n, "widgets"), p+".widgets", "workshopApp %q must declare at least one widget", app.APIName)
+	if len(app.Pages) == 0 && len(app.Widgets) == 0 {
+		c.errf("VW004", fieldPos(f, n, "widgets"), p+".widgets", "workshopApp %q must declare at least one widget or page", app.APIName)
+	}
+
+	pageIDs := map[string]bool{}
+	for pi, pg := range app.Pages {
+		pp := fmt.Sprintf("%s.pages[%d]", p, pi)
+		if !reMemberName.MatchString(pg.ID) {
+			c.errf("VW005", fieldPos(f, n, "pages"), pp+".id", "page id %q must match %s", pg.ID, reMemberName)
+		} else if pageIDs[pg.ID] {
+			c.errf("VW005", fieldPos(f, n, "pages"), pp+".id", "duplicate page id %q in workshopApp %q", pg.ID, app.APIName)
+		} else {
+			pageIDs[pg.ID] = true
+		}
+		if strings.TrimSpace(pg.Title) == "" {
+			c.errf("VW005", fieldPos(f, n, "pages"), pp+".title", "page %q title is required", pg.ID)
+		}
+		if len(pg.Widgets) == 0 {
+			c.errf("VW005", fieldPos(f, n, "pages"), pp+".widgets", "page %q must declare at least one widget", pg.ID)
+		}
+		c.validateWorkshopAccess(f, n, "pages", pp+".access", pg.Access)
 	}
 
 	seenWidgets := map[string]bool{}
 	for i, w := range app.Widgets {
-		wp := fmt.Sprintf("%s.widgets[%d]", p, i)
-		if strings.TrimSpace(w.ID) == "" {
-			c.errf("VW004", fieldPos(f, n, "widgets"), wp+".id", "widget id is required")
-		} else if seenWidgets[w.ID] {
-			c.errf("VW004", fieldPos(f, n, "widgets"), wp+".id", "duplicate widget id %q in workshopApp %q", w.ID, app.APIName)
-		} else {
-			seenWidgets[w.ID] = true
-		}
-		if !validWorkshopWidgetKinds[w.Kind] {
-			c.errf("VW004", fieldPos(f, n, "widgets"), wp+".kind", "unknown widget kind %q", w.Kind)
-			continue
-		}
-
-		// Resolve widget target ObjectType either explicitly or via bound inputVariable.
-		otName := w.ObjectType
-		if w.InputVariable != "" {
-			if v, ok := vars[w.InputVariable]; !ok {
-				c.errf("VW003", fieldPos(f, n, "widgets"), wp+".inputVariable",
-					"widget %q references undeclared inputVariable %q", w.ID, w.InputVariable)
-			} else if otName == "" {
-				otName = v.ObjectType
-			}
-		}
-		if w.OutputVariable != "" {
-			if _, ok := vars[w.OutputVariable]; !ok {
-				c.errf("VW003", fieldPos(f, n, "widgets"), wp+".outputVariable",
-					"widget %q references undeclared outputVariable %q", w.ID, w.OutputVariable)
-			}
-		}
-
-		var ot *ObjectType
-		if otName != "" {
-			ot = c.out.ObjectTypes[otName]
-			if ot == nil {
-				c.errf("VW003", fieldPos(f, n, "widgets"), wp+".objectType",
-					"widget %q references unknown objectType %q%s", w.ID, otName, didYouMean(otName, keys(c.out.ObjectTypes)))
-			}
-		}
-		if ot != nil {
-			for _, col := range w.Columns {
-				if ot.Properties[col] == nil {
-					c.errf("VW003", fieldPos(f, n, "widgets"), wp+".columns",
-						"widget %q references unknown column %q on %s", w.ID, col, ot.APIName)
-				}
-			}
-			for _, col := range w.EditableColumns {
-				if ot.Properties[col] == nil {
-					c.errf("VW003", fieldPos(f, n, "widgets"), wp+".editableColumns",
-						"widget %q references unknown editableColumn %q on %s", w.ID, col, ot.APIName)
-				}
-			}
-			for _, ff := range w.FilterFields {
-				if ot.Properties[ff] == nil {
-					c.errf("VW003", fieldPos(f, n, "widgets"), wp+".filterFields",
-						"widget %q references unknown filterField %q on %s", w.ID, ff, ot.APIName)
-				}
-			}
-			if w.GroupByProperty != "" && ot.Properties[w.GroupByProperty] == nil {
-				c.errf("VW003", fieldPos(f, n, "widgets"), wp+".groupByProperty",
-					"widget %q references unknown groupByProperty %q on %s", w.ID, w.GroupByProperty, ot.APIName)
-			}
-			if w.StartProperty != "" && ot.Properties[w.StartProperty] == nil {
-				c.errf("VW003", fieldPos(f, n, "widgets"), wp+".startProperty",
-					"widget %q references unknown startProperty %q on %s", w.ID, w.StartProperty, ot.APIName)
-			}
-			if w.EndProperty != "" && ot.Properties[w.EndProperty] == nil {
-				c.errf("VW003", fieldPos(f, n, "widgets"), wp+".endProperty",
-					"widget %q references unknown endProperty %q on %s", w.ID, w.EndProperty, ot.APIName)
-			}
-			if w.AttachmentProperty != "" && ot.Properties[w.AttachmentProperty] == nil {
-				c.errf("VW003", fieldPos(f, n, "widgets"), wp+".attachmentProperty",
-					"widget %q references unknown attachmentProperty %q on %s", w.ID, w.AttachmentProperty, ot.APIName)
-			}
-			if w.Metric != nil && w.Metric.Field != "" && ot.Properties[w.Metric.Field] == nil {
-				c.errf("VW003", fieldPos(f, n, "widgets"), wp+".metric.field",
-					"widget %q metric references unknown property %q on %s", w.ID, w.Metric.Field, ot.APIName)
-			}
-			if w.TimeSeriesProperty != "" {
-				pr := ot.Properties[w.TimeSeriesProperty]
-				if pr == nil || pr.Type.Base != TTimeSeries {
-					c.errf("VW003", fieldPos(f, n, "widgets"), wp+".timeseriesProperty",
-						"widget %q timeseriesProperty %q must be a declared timeseries property on %s", w.ID, w.TimeSeriesProperty, ot.APIName)
-				}
-			}
-		}
-		if w.ActionType != "" {
-			at := c.out.ActionTypes[w.ActionType]
-			if at == nil {
-				c.errf("VW003", fieldPos(f, n, "widgets"), wp+".actionType",
-					"widget %q references unknown actionType %q%s", w.ID, w.ActionType, didYouMean(w.ActionType, keys(c.out.ActionTypes)))
-			} else {
-				if w.StatusParam != "" && at.Parameters[w.StatusParam] == nil {
-					c.errf("VW003", fieldPos(f, n, "widgets"), wp+".statusParam",
-						"widget %q statusParam %q not declared on actionType %s", w.ID, w.StatusParam, at.APIName)
-				}
-				if w.ObjectParam != "" && at.Parameters[w.ObjectParam] == nil {
-					c.errf("VW003", fieldPos(f, n, "widgets"), wp+".objectParam",
-						"widget %q objectParam %q not declared on actionType %s", w.ID, w.ObjectParam, at.APIName)
-				}
-				for paramName, bindExpr := range w.ParamBindings {
-					if at.Parameters[paramName] == nil {
-						c.errf("VW003", fieldPos(f, n, "widgets"), wp+".paramBindings",
-							"widget %q binds unknown parameter %q of actionType %s", w.ID, paramName, at.APIName)
-					}
-					// If binding references a variable name (e.g. "selectedOrder" or "selectedOrder.pk"), verify variable exists.
-					baseVar := strings.SplitN(strings.TrimSpace(bindExpr), ".", 2)[0]
-					if baseVar != "" && !strings.HasPrefix(baseVar, "'") && !strings.HasPrefix(baseVar, "\"") {
-						if _, ok := vars[baseVar]; !ok {
-							c.errf("VW003", fieldPos(f, n, "widgets"), wp+".paramBindings",
-								"widget %q paramBinding %q references undeclared variable %q", w.ID, paramName, baseVar)
-						}
-					}
-				}
-			}
+		c.validateWorkshopWidget(f, n, "widgets", fmt.Sprintf("%s.widgets[%d]", p, i), app.APIName, w, vars, pageIDs, seenWidgets)
+	}
+	for pi, pg := range app.Pages {
+		for wi, w := range pg.Widgets {
+			c.validateWorkshopWidget(f, n, "pages", fmt.Sprintf("%s.pages[%d].widgets[%d]", p, pi, wi), app.APIName, w, vars, pageIDs, seenWidgets)
 		}
 	}
 
@@ -280,4 +239,282 @@ func (c *compiler) compileWorkshopApp(l located[WorkshopApp]) {
 	app.Pos = posOf(f, n)
 	cp := app
 	c.out.WorkshopApps[app.APIName] = &cp
+}
+
+func (c *compiler) validateWorkshopWidget(
+	f string,
+	n *yaml.Node,
+	field string,
+	wp string,
+	appName string,
+	w WorkshopWidget,
+	vars map[string]WorkshopVariable,
+	pageIDs map[string]bool,
+	seenWidgets map[string]bool,
+) {
+	if strings.TrimSpace(w.ID) == "" {
+		c.errf("VW004", fieldPos(f, n, field), wp+".id", "widget id is required")
+	} else if seenWidgets[w.ID] {
+		c.errf("VW004", fieldPos(f, n, field), wp+".id", "duplicate widget id %q in workshopApp %q", w.ID, appName)
+	} else {
+		seenWidgets[w.ID] = true
+	}
+	if !validWorkshopWidgetKinds[w.Kind] {
+		c.errf("VW004", fieldPos(f, n, field), wp+".kind", "unknown widget kind %q", w.Kind)
+		return
+	}
+
+	// Resolve widget target ObjectType either explicitly or via bound inputVariable.
+	otName := w.ObjectType
+	if w.InputVariable != "" {
+		if v, ok := vars[w.InputVariable]; !ok {
+			c.errf("VW003", fieldPos(f, n, field), wp+".inputVariable",
+				"widget %q references undeclared inputVariable %q", w.ID, w.InputVariable)
+		} else if otName == "" {
+			otName = v.ObjectType
+		}
+	}
+	if w.OutputVariable != "" {
+		if _, ok := vars[w.OutputVariable]; !ok {
+			c.errf("VW003", fieldPos(f, n, field), wp+".outputVariable",
+				"widget %q references undeclared outputVariable %q", w.ID, w.OutputVariable)
+		}
+	}
+	if w.ObjectView != "" && c.out.ObjectViews[w.ObjectView] == nil {
+		c.errf("VW003", fieldPos(f, n, field), wp+".objectView",
+			"widget %q references unknown objectView %q", w.ID, w.ObjectView)
+	}
+
+	var ot *ObjectType
+	if otName != "" {
+		ot = c.out.ObjectTypes[otName]
+		if ot == nil {
+			c.errf("VW003", fieldPos(f, n, field), wp+".objectType",
+				"widget %q references unknown objectType %q%s", w.ID, otName, didYouMean(otName, keys(c.out.ObjectTypes)))
+		}
+	}
+	if ot != nil {
+		for _, col := range w.Columns {
+			if ot.Properties[col] == nil {
+				c.errf("VW003", fieldPos(f, n, field), wp+".columns",
+					"widget %q references unknown column %q on %s", w.ID, col, ot.APIName)
+			}
+		}
+		for _, col := range w.EditableColumns {
+			if ot.Properties[col] == nil {
+				c.errf("VW003", fieldPos(f, n, field), wp+".editableColumns",
+					"widget %q references unknown editableColumn %q on %s", w.ID, col, ot.APIName)
+			}
+		}
+		for _, ff := range w.FilterFields {
+			if ot.Properties[ff] == nil {
+				c.errf("VW003", fieldPos(f, n, field), wp+".filterFields",
+					"widget %q references unknown filterField %q on %s", w.ID, ff, ot.APIName)
+			}
+		}
+		if w.GroupByProperty != "" && ot.Properties[w.GroupByProperty] == nil {
+			c.errf("VW003", fieldPos(f, n, field), wp+".groupByProperty",
+				"widget %q references unknown groupByProperty %q on %s", w.ID, w.GroupByProperty, ot.APIName)
+		}
+		if w.StartProperty != "" && ot.Properties[w.StartProperty] == nil {
+			c.errf("VW003", fieldPos(f, n, field), wp+".startProperty",
+				"widget %q references unknown startProperty %q on %s", w.ID, w.StartProperty, ot.APIName)
+		}
+		if w.EndProperty != "" && ot.Properties[w.EndProperty] == nil {
+			c.errf("VW003", fieldPos(f, n, field), wp+".endProperty",
+				"widget %q references unknown endProperty %q on %s", w.ID, w.EndProperty, ot.APIName)
+		}
+		if w.AttachmentProperty != "" && ot.Properties[w.AttachmentProperty] == nil {
+			c.errf("VW003", fieldPos(f, n, field), wp+".attachmentProperty",
+				"widget %q references unknown attachmentProperty %q on %s", w.ID, w.AttachmentProperty, ot.APIName)
+		}
+		if w.Metric != nil && w.Metric.Field != "" && ot.Properties[w.Metric.Field] == nil {
+			c.errf("VW003", fieldPos(f, n, field), wp+".metric.field",
+				"widget %q metric references unknown property %q on %s", w.ID, w.Metric.Field, ot.APIName)
+		}
+		if w.TimeSeriesProperty != "" {
+			pr := ot.Properties[w.TimeSeriesProperty]
+			if pr == nil || pr.Type.Base != TTimeSeries {
+				c.errf("VW003", fieldPos(f, n, field), wp+".timeseriesProperty",
+					"widget %q timeseriesProperty %q must be a declared timeseries property on %s", w.ID, w.TimeSeriesProperty, ot.APIName)
+			}
+		}
+	}
+
+	// VW006: chart widget configuration validation.
+	if w.Kind == "chart" {
+		if w.Chart == nil {
+			c.errf("VW006", fieldPos(f, n, field), wp+".chart",
+				"chart widget %q must declare a chart configuration block", w.ID)
+		} else {
+			if !validWorkshopChartTypes[w.Chart.ChartType] {
+				c.errf("VW006", fieldPos(f, n, field), wp+".chart.chartType",
+					"chart widget %q has invalid chartType %q (expected bar, line, area, pie, or donut)", w.ID, w.Chart.ChartType)
+			}
+			if !validWorkshopMetricOps[w.Chart.MetricOp] {
+				c.errf("VW006", fieldPos(f, n, field), wp+".chart.metricOp",
+					"chart widget %q has invalid metricOp %q", w.ID, w.Chart.MetricOp)
+			}
+			groupProp := w.Chart.GroupBy
+			if groupProp == "" {
+				groupProp = w.GroupByProperty
+			}
+			if groupProp == "" {
+				c.errf("VW006", fieldPos(f, n, field), wp+".chart.groupBy",
+					"chart widget %q must declare chart.groupBy (or groupByProperty)", w.ID)
+			} else if ot != nil && ot.Properties[groupProp] == nil {
+				c.errf("VW006", fieldPos(f, n, field), wp+".chart.groupBy",
+					"chart widget %q groupBy references unknown property %q on %s", w.ID, groupProp, ot.APIName)
+			}
+			op := w.Chart.MetricOp
+			if op == "" {
+				op = "count"
+			}
+			if op != "count" && w.Chart.MetricField == "" {
+				c.errf("VW006", fieldPos(f, n, field), wp+".chart.metricField",
+					"chart widget %q with metricOp=%s requires metricField", w.ID, op)
+			}
+			if w.Chart.MetricField != "" && ot != nil && ot.Properties[w.Chart.MetricField] == nil {
+				c.errf("VW006", fieldPos(f, n, field), wp+".chart.metricField",
+					"chart widget %q metricField references unknown property %q on %s", w.ID, w.Chart.MetricField, ot.APIName)
+			}
+		}
+	}
+
+	// VW008: editable Gantt bindings validation.
+	if w.Kind == "gantt_timeline" && w.Editable {
+		if w.ActionType == "" {
+			c.errf("VW008", fieldPos(f, n, field), wp+".actionType",
+				"editable gantt_timeline widget %q must bind an actionType", w.ID)
+		}
+		if w.StartParam == "" && w.EndParam == "" {
+			c.errf("VW008", fieldPos(f, n, field), wp+".startParam",
+				"editable gantt_timeline widget %q must declare startParam or endParam", w.ID)
+		}
+	}
+
+	if w.ActionType != "" {
+		at := c.out.ActionTypes[w.ActionType]
+		if at == nil {
+			c.errf("VW003", fieldPos(f, n, field), wp+".actionType",
+				"widget %q references unknown actionType %q%s", w.ID, w.ActionType, didYouMean(w.ActionType, keys(c.out.ActionTypes)))
+		} else {
+			if w.StatusParam != "" && at.Parameters[w.StatusParam] == nil {
+				c.errf("VW003", fieldPos(f, n, field), wp+".statusParam",
+					"widget %q statusParam %q not declared on actionType %s", w.ID, w.StatusParam, at.APIName)
+			}
+			if w.ObjectParam != "" && at.Parameters[w.ObjectParam] == nil {
+				c.errf("VW003", fieldPos(f, n, field), wp+".objectParam",
+					"widget %q objectParam %q not declared on actionType %s", w.ID, w.ObjectParam, at.APIName)
+			}
+			if w.StartParam != "" && at.Parameters[w.StartParam] == nil {
+				c.errf("VW008", fieldPos(f, n, field), wp+".startParam",
+					"widget %q startParam %q not declared on actionType %s", w.ID, w.StartParam, at.APIName)
+			}
+			if w.EndParam != "" && at.Parameters[w.EndParam] == nil {
+				c.errf("VW008", fieldPos(f, n, field), wp+".endParam",
+					"widget %q endParam %q not declared on actionType %s", w.ID, w.EndParam, at.APIName)
+			}
+			if w.LaneParam != "" && at.Parameters[w.LaneParam] == nil {
+				c.errf("VW008", fieldPos(f, n, field), wp+".laneParam",
+					"widget %q laneParam %q not declared on actionType %s", w.ID, w.LaneParam, at.APIName)
+			}
+			for paramName, bindExpr := range w.ParamBindings {
+				if at.Parameters[paramName] == nil {
+					c.errf("VW003", fieldPos(f, n, field), wp+".paramBindings",
+						"widget %q binds unknown parameter %q of actionType %s", w.ID, paramName, at.APIName)
+				}
+				baseVar := strings.SplitN(strings.TrimSpace(bindExpr), ".", 2)[0]
+				if baseVar != "" && !strings.HasPrefix(baseVar, "'") && !strings.HasPrefix(baseVar, "\"") && !strings.HasPrefix(baseVar, "{{") {
+					if _, ok := vars[baseVar]; !ok {
+						c.errf("VW003", fieldPos(f, n, field), wp+".paramBindings",
+							"widget %q paramBinding %q references undeclared variable %q", w.ID, paramName, baseVar)
+					}
+				}
+			}
+		}
+	}
+
+	// VW007: declarative event action pipeline validation (no arbitrary JS eval).
+	if w.Events != nil {
+		c.validateWorkshopEvents(f, n, field, wp+".events.onRowClick", w.ID, w.Events.OnRowClick, vars, pageIDs)
+		c.validateWorkshopEvents(f, n, field, wp+".events.onChartClick", w.ID, w.Events.OnChartClick, vars, pageIDs)
+		c.validateWorkshopEvents(f, n, field, wp+".events.onCardClick", w.ID, w.Events.OnCardClick, vars, pageIDs)
+		c.validateWorkshopEvents(f, n, field, wp+".events.onActionSuccess", w.ID, w.Events.OnActionSuccess, vars, pageIDs)
+	}
+	if w.Kind == "button_group" && len(w.Buttons) == 0 {
+		c.errf("VW007", fieldPos(f, n, field), wp+".buttons",
+			"button_group widget %q must declare at least one button", w.ID)
+	}
+	for bi, btn := range w.Buttons {
+		bp := fmt.Sprintf("%s.buttons[%d]", wp, bi)
+		if strings.TrimSpace(btn.ID) == "" || strings.TrimSpace(btn.Label) == "" {
+			c.errf("VW007", fieldPos(f, n, field), bp, "button in widget %q requires non-empty id and label", w.ID)
+		}
+		if len(btn.Events) == 0 {
+			c.errf("VW007", fieldPos(f, n, field), bp+".events", "button %q in widget %q must declare at least one event action", btn.ID, w.ID)
+		}
+		c.validateWorkshopEvents(f, n, field, bp+".events", w.ID, btn.Events, vars, pageIDs)
+	}
+}
+
+func (c *compiler) validateWorkshopEvents(
+	f string,
+	n *yaml.Node,
+	field string,
+	ep string,
+	widgetID string,
+	actions []WorkshopEventAction,
+	vars map[string]WorkshopVariable,
+	pageIDs map[string]bool,
+) {
+	for i, ev := range actions {
+		p := fmt.Sprintf("%s[%d]", ep, i)
+		if !validWorkshopEventKinds[ev.Kind] {
+			c.errf("VW007", fieldPos(f, n, field), p+".kind",
+				"widget %q event has invalid kind %q", widgetID, ev.Kind)
+			continue
+		}
+		switch ev.Kind {
+		case "navigatePage":
+			if ev.PageID == "" || !pageIDs[ev.PageID] {
+				c.errf("VW007", fieldPos(f, n, field), p+".pageId",
+					"widget %q navigatePage references unknown pageId %q", widgetID, ev.PageID)
+			}
+		case "setVariable", "refreshObjectSet", "resetFilters":
+			if ev.TargetVariable == "" {
+				c.errf("VW007", fieldPos(f, n, field), p+".targetVariable",
+					"widget %q event %s requires targetVariable", widgetID, ev.Kind)
+			} else if _, ok := vars[ev.TargetVariable]; !ok {
+				c.errf("VW007", fieldPos(f, n, field), p+".targetVariable",
+					"widget %q event %s references undeclared variable %q", widgetID, ev.Kind, ev.TargetVariable)
+			}
+		case "openDrawer":
+			if ev.ObjectView == "" && ev.ActionType == "" {
+				c.errf("VW007", fieldPos(f, n, field), p,
+					"widget %q openDrawer event must specify objectView or actionType", widgetID)
+			}
+			if ev.ObjectView != "" && c.out.ObjectViews[ev.ObjectView] == nil {
+				c.errf("VW007", fieldPos(f, n, field), p+".objectView",
+					"widget %q openDrawer references unknown objectView %q", widgetID, ev.ObjectView)
+			}
+			if ev.ActionType != "" && c.out.ActionTypes[ev.ActionType] == nil {
+				c.errf("VW007", fieldPos(f, n, field), p+".actionType",
+					"widget %q openDrawer references unknown actionType %q", widgetID, ev.ActionType)
+			}
+		case "runAction":
+			at := c.out.ActionTypes[ev.ActionType]
+			if at == nil {
+				c.errf("VW007", fieldPos(f, n, field), p+".actionType",
+					"widget %q runAction references unknown actionType %q", widgetID, ev.ActionType)
+			} else {
+				for paramName := range ev.ParamBindings {
+					if at.Parameters[paramName] == nil {
+						c.errf("VW007", fieldPos(f, n, field), p+".paramBindings",
+							"widget %q runAction binds unknown parameter %q on %s", widgetID, paramName, at.APIName)
+					}
+				}
+			}
+		}
+	}
 }

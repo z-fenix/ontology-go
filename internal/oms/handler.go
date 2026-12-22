@@ -216,6 +216,8 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/objectTypes/{apiName}", h.getObjectType)
 		r.Get("/actionTypes", h.listActionTypes)
 		r.Get("/actionTypes/{apiName}", h.getActionType)
+		r.Get("/workshopApps", h.listWorkshopApps)
+		r.Get("/workshopApps/{appName}", h.getWorkshopApp)
 		r.Get("/migrations", h.listMigrations)
 		r.Get("/indexes", h.listIndexes)
 		r.Post("/indexes/{index}/retry", h.requireOwner(h.retryIndex))
@@ -554,10 +556,18 @@ func (h *Handler) getCompiled(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
+	p := principalFrom(r)
+	accessTag := "full"
+	bypassFilter := strings.EqualFold(p.Kind, "SERVICE") ||
+		(strings.EqualFold(r.URL.Query().Get("includeRestrictedApps"), "true") && h.isOwner(r))
+	if !bypassFilter && len(c.WorkshopApps) > 0 {
+		c, accessTag = FilterCompiledWorkshopApps(p, c)
+		w.Header().Add("Vary", "Authorization")
+	}
 	setVersionHeader(w, c.Version)
 	w.Header().Set(tenant.BranchHeader, branch)
-	etag := `"` + branch + ":" + c.Checksum + `"`
-	if branch == MainBranch {
+	etag := `"` + branch + ":" + c.Checksum + ":" + accessTag + `"`
+	if branch == MainBranch && accessTag == "full" {
 		etag = `"` + c.Checksum + `"`
 	}
 	w.Header().Set("ETag", etag)
