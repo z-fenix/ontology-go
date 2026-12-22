@@ -126,7 +126,10 @@ func TestIntegrationConcurrentIdempotency(t *testing.T) {
 
 // Every service that applies actions on PostgreSQL can number new objects, also without setting CodeGen.
 func TestIntegrationNewObjectsGetABusinessCode(t *testing.T) {
-	ctx, _, e, _ := integrationEngine(t)
+	ctx, pool, e, _ := integrationEngine(t)
+	if _, err := pool.Exec(ctx, `INSERT INTO oms.ontology (api_name, display_name) VALUES ('mro', 'MRO') ON CONFLICT DO NOTHING`); err != nil { // the rule refers to it
+		t.Fatal(err)
+	}
 	edits := []objstore.Edit{{Op: objstore.OpCreate, Ref: objstore.ObjectRef{Type: "WorkOrder", PK: "@auto"},
 		Changes: map[string]any{"workOrderId": "@auto", "summary": "inspection", "status": "OPEN", "tailNumber": "B-1234"}}}
 	if err := e.resolveAutoIDs(ctx, loadOntology(t), edits, false); err != nil {
