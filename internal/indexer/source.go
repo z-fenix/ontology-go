@@ -85,9 +85,11 @@ type column struct {
 	base spec.BaseType
 }
 
-// sourcePlan is what the indexer reads for one object type.
+// sourcePlan is what the indexer reads for one datasource binding of an object type.
 type sourcePlan struct {
 	ot           *spec.ObjectType
+	ds           *spec.Datasource
+	sourceID     string
 	table        string
 	transformSQL string
 	driftPolicy  string
@@ -97,7 +99,14 @@ type sourcePlan struct {
 }
 
 func planFor(ot *spec.ObjectType) (*sourcePlan, error) {
-	ds := ot.Datasource
+	dss := ot.EffectiveDatasources()
+	if len(dss) == 0 {
+		return nil, fmt.Errorf("object type %s has no datasource", ot.APIName)
+	}
+	return planForDatasource(ot, dss[0], 0)
+}
+
+func planForDatasource(ot *spec.ObjectType, ds *spec.Datasource, idx int) (*sourcePlan, error) {
 	if ds == nil {
 		return nil, fmt.Errorf("object type %s has no datasource", ot.APIName)
 	}
@@ -112,8 +121,14 @@ func planFor(ot *spec.ObjectType) (*sourcePlan, error) {
 	if driftPolicy == "" {
 		driftPolicy = "WARN"
 	}
+	sourceID := ""
+	if ot.IsMultiDatasource() {
+		sourceID = ds.EffectiveID(idx)
+	}
 	p := &sourcePlan{
 		ot:           ot,
+		ds:           ds,
+		sourceID:     sourceID,
 		table:        ds.Table,
 		transformSQL: transform,
 		driftPolicy:  driftPolicy,
@@ -124,9 +139,13 @@ func planFor(ot *spec.ObjectType) (*sourcePlan, error) {
 		if prop.Type.Base == spec.TVector || prop.DerivedFrom != "" || prop.IsDerived() {
 			continue // derived values are computed, not read from the source
 		}
-		p.columns = append(p.columns, column{prop: name, col: prop.Column, base: prop.Type.Base})
+		col, ok := ds.ContributesProperty(ot, name)
+		if !ok {
+			continue
+		}
+		p.columns = append(p.columns, column{prop: name, col: col, base: prop.Type.Base})
 		if name == ot.PrimaryKey {
-			p.pkCol = prop.Column
+			p.pkCol = col
 		}
 	}
 	if p.pkCol == "" {

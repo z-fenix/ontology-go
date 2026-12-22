@@ -42,6 +42,9 @@ type SyncOptions struct {
 	// rows of the type's own datasource.
 	PipelineID    string
 	PipelineActor string
+	// SourceID identifies which datasource entry in ObjectType.Datasources produced these rows.
+	// Empty defaults to the single datasource binding.
+	SourceID string
 }
 
 func (o SyncOptions) emit(ctx context.Context, tx DB, objectType, pk string, p ObjectEditedPayload) error {
@@ -137,7 +140,7 @@ func sourceMeta(ont *spec.CompiledOntology, typ string) (*tableMeta, error) {
 	if err != nil {
 		return nil, err
 	}
-	if m.ot.Datasource == nil {
+	if len(m.ot.EffectiveDatasources()) == 0 {
 		return nil, fmt.Errorf("%w: object type %s has no datasource", ErrUnknownType, typ)
 	}
 	return m, nil
@@ -247,7 +250,10 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 	if err != nil {
 		return st, err
 	}
-	strategy := m.ot.Datasource.ConflictStrategy
+	if opts.PipelineID == "" && (m.ot.IsMultiDatasource() || opts.SourceID != "") {
+		return s.upsertMultiSource(ctx, tx, ont, m, rows, opts)
+	}
+	strategy := m.ot.EffectiveDatasources()[0].ConflictStrategy
 	pks := make([]string, 0, len(rows))
 	for _, r := range rows {
 		pks = append(pks, r.PK)
@@ -533,6 +539,9 @@ func (s *Store) deleteWhere(ctx context.Context, tx DB, ont *spec.CompiledOntolo
 	m, err := sourceMeta(ont, typ)
 	if err != nil {
 		return 0, err
+	}
+	if m.ot.IsMultiDatasource() || opts.SourceID != "" {
+		return s.deleteMultiSource(ctx, tx, ont, m, cond, pks, opts)
 	}
 	if err := s.keepSupplied(ctx, tx, ont, m, cond, pks, opts); err != nil {
 		return 0, err

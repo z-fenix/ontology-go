@@ -78,14 +78,15 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | OT018 | 错误 | visibleToRelation 非法：visibleToRelation 只能声明在配置了 authz 的对象类型属性上，且关系名非空。 |
 | OT019 | 错误 | derived 派生属性非法：derived 必须恰好指定 select、aggregate 或 expr 之一，不能作为主键或 required，引用的链接与源属性类型必须匹配且无循环依赖。 |
 | OT020 | 错误 | struct 字段定义非法：fields 只能声明在 type: struct 的属性或函数参数/返回值上，字段名必须符合成员命名规则、类型合法且嵌套不超过 3 层。 |
-| OT026 | 错误 | markings 安全标签格式非法：markings 项必须符合 CATEGORY:NAME 格式，且 CATEGORY 必须是 CLASSIFICATION、COMPARTMENT、EXPORT_CONTROL 或 ORGANIZATION。 |
+| OT026 | 错误 | markings 安全标签或多数据源配置非法：markings 项必须符合 CATEGORY:NAME 格式；多数据源对象类型必须拥有唯一的源 ID、至少一个 PRIMARY 源、不支持 VIRTUAL 模式，且共享属性必须指定不同 priority 或均采用 MOST_RECENT_VALUE。 |
 | OT027 | 错误 | tenantScope 非法：tenantScope 必须是 TENANT_ISOLATED（默认）或 SHARED。 |
 | LT001 | 错误 | 链接端点的对象类型不存在：链接两端的对象类型必须存在。 |
 | LT002 | 错误 | 导航名冲突：链接两端的 apiName 不能与端点对象的属性名或其他导航名冲突。 |
-| LT003 | 错误 | 链接实现方式非法：foreignKey 和 joinTable 必须二选一；多对多必须用 joinTable。 |
+| LT003 | 错误 | 链接实现方式非法：foreignKey、joinTable 和 viaObjectType 必须三选一；多对多链接须使用 joinTable 或 viaObjectType。 |
 | LT004 | 错误 | 外键属性非法：foreignKey.property 必须在 `on` 指定的对象上存在，类型与对端主键一致。 |
 | LT005 | 错误 | joinTable 的 connector 未声明：joinTable.connector 必须在 ontology.connectors 中声明。 |
 | LT006 | 错误 | 链接边属性非法：边属性只能声明在 joinTable 多对多链接上，不支持 vector 类型，且列名不得冲突。 |
+| LT009 | 错误 | 对象化关系（viaObjectType）配置非法：viaObjectType 必须指向已存在的物化对象类型，fromProperty 与 toProperty 必须为该对象上两个不同的存储标量属性且类型分别与两端主键一致。 |
 | HC001 | 错误 | 数据新鲜度质检配置非法：healthChecks.freshness.maxSyncLagMinutes 必须大于 0 且 severity 合法。 |
 | HC002 | 错误 | 数据完整性质检配置非法：healthChecks.completeness 引用的属性必须是存储列，maxNullRatio 必须在 [0, 1] 之间。 |
 | HC003 | 错误 | 引用完整性质检配置非法：healthChecks.referentialIntegrity 必须引用当前对象类型上的外键链接或外键属性。 |

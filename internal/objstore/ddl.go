@@ -27,6 +27,7 @@ var systemColumns = []string{
 	`"_source_ts" TIMESTAMPTZ`,
 	`"_edit_ts" TIMESTAMPTZ`,
 	`"_edited_props" JSONB NOT NULL DEFAULT '{}'::jsonb`,
+	`"_source_states" JSONB NOT NULL DEFAULT '{}'::jsonb`,
 	`"_pipeline_ids" TEXT[] NOT NULL DEFAULT '{}'`,
 	`"_pipeline_props" JSONB`,
 	`"_unsourced_props" TEXT[] NOT NULL DEFAULT '{}'`,
@@ -322,6 +323,23 @@ func linkDDL(old, ont *spec.CompiledOntology) ([]string, error) {
 			}
 			continue
 		}
+		if lt.ViaObjectType != nil {
+			midOT, ok := ont.ObjectTypes[lt.ViaObjectType.ObjectType]
+			if !ok || !midOT.HasMaterializedTable() {
+				continue
+			}
+			_, table := splitTable(midOT.TableName)
+			for _, propName := range []string{lt.ViaObjectType.FromProperty, lt.ViaObjectType.ToProperty} {
+				p := midOT.Properties[propName]
+				if p == nil || !Stored(p) {
+					continue
+				}
+				col := ColumnName(p)
+				stmts = append(stmts, createIndexIfMissing(midOT.TableName, indexName(table, col), fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s (%s)",
+					ident(indexName(table, col)), tableIdent(midOT.TableName), ident(col))))
+			}
+			continue
+		}
 		if lt.ForeignKey == nil {
 			continue
 		}
@@ -470,6 +488,10 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 		}
 		if prev.TenantScope.Effective() != ot.TenantScope.Effective() {
 			stmts = append(stmts, rlsObjectTableDDL(ot)...)
+		}
+		if ot.IsMultiDatasource() && !prev.IsMultiDatasource() {
+			stmts = append(stmts, fmt.Sprintf(`ALTER TABLE %s ADD COLUMN IF NOT EXISTS "_source_states" JSONB NOT NULL DEFAULT '{}'::jsonb`,
+				tableIdent(ot.TableName)))
 		}
 	}
 	links, err := linkDDL(old, new)

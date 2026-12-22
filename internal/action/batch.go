@@ -252,6 +252,9 @@ func (e *Engine) ApplyBatchAtomic(ctx context.Context, reqs []ApplyRequest) ([]*
 		if err := staged.resolveUpsertEdits(ctx, ont, at, edits, objs, req.Actor); err != nil {
 			return nil, failAt(err)
 		}
+		if err := staged.resolveObjectifiedLinkEdits(ctx, ont, at, edits, objs, req.Actor); err != nil {
+			return nil, failAt(err)
+		}
 		if err := staged.resolveAutoIDs(ctx, ont, edits, false); err != nil {
 			return nil, failAt(err)
 		}

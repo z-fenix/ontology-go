@@ -648,6 +648,40 @@ func (b *builder) linkJoinCond(srcMeta *tableMeta, srcAlias string, rl *resolved
 		}
 		return extraFrom, joinWhere, nil
 	}
+	if rl.lt.ViaObjectType != nil {
+		via := rl.lt.ViaObjectType
+		midMeta, err := meta(b.ont, via.ObjectType)
+		if err != nil {
+			return "", "", err
+		}
+		selfProp, otherProp := via.FromProperty, via.ToProperty
+		if !rl.fromSide {
+			selfProp, otherProp = otherProp, selfProp
+		}
+		sc, ok := midMeta.byProp[selfProp]
+		if !ok {
+			return "", "", fmt.Errorf("%w: viaObjectType %s.%s is not stored", ErrInvalidQuery, via.ObjectType, selfProp)
+		}
+		oc, ok := midMeta.byProp[otherProp]
+		if !ok {
+			return "", "", fmt.Errorf("%w: viaObjectType %s.%s is not stored", ErrInvalidQuery, via.ObjectType, otherProp)
+		}
+		midRel, err := b.relationFrom(midMeta)
+		if err != nil {
+			return "", "", err
+		}
+		midAlias := b.alias()
+		midAcc, err := b.accessCond(midMeta, midAlias)
+		if err != nil {
+			return "", "", err
+		}
+		extraFrom = fmt.Sprintf("%s %s", midRel, ident(midAlias))
+		joinWhere = fmt.Sprintf("NOT %s AND (%s) AND %s::text = %s AND %s = %s::text",
+			ident(midAlias, "_deleted"), midAcc,
+			ident(midAlias, sc.name), ident(srcAlias, "_pk"),
+			ident(tgtAlias, "_pk"), ident(midAlias, oc.name))
+		return extraFrom, joinWhere, nil
+	}
 	if isManyToMany(rl.lt) {
 		self, other := "from_pk", "to_pk"
 		if !rl.fromSide {

@@ -449,6 +449,9 @@ func (e *Engine) attempt(baseCtx, ctx context.Context, req ApplyRequest, ont *sp
 	if err := e.resolveUpsertEdits(ctx, ont, at, edits, objs, req.Actor); err != nil {
 		return nil, err
 	}
+	if err := e.resolveObjectifiedLinkEdits(ctx, ont, at, edits, objs, req.Actor); err != nil {
+		return nil, err
+	}
 	if err := e.resolveAutoIDs(ctx, ont, edits, scenarioRec != nil); err != nil {
 		return nil, err
 	}

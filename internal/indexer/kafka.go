@@ -363,27 +363,32 @@ func (ix *Indexer) SyncKafkaConnector(ctx context.Context, ont *spec.CompiledOnt
 func (ix *Indexer) applyEventTx(ctx context.Context, tx pgx.Tx, ont *spec.CompiledOntology, connector string, ev *ChangeEvent) (objstore.SyncStats, error) {
 	for _, name := range sortedKeys(ont.ObjectTypes) {
 		ot := ont.ObjectTypes[name]
-		if ot.Datasource == nil || ot.Datasource.Connector != connector || !sameTable(ot.Datasource.Table, ev.Table) || !ix.supplies(ot) {
+		if !ix.supplies(ot) {
 			continue
 		}
-		p, err := planFor(ot)
-		if err != nil {
-			return objstore.SyncStats{}, err
-		}
-		opts := objstore.SyncOptions{EmitOutbox: true, InitialSync: ev.Op == "r"}
-		if ev.Op == "d" {
-			r, err := rowFromColumns(p, ev.Before, ev.TS)
+		for idx, ds := range ot.EffectiveDatasources() {
+			if ds.Connector != connector || !sameTable(ds.Table, ev.Table) {
+				continue
+			}
+			p, err := planForDatasource(ot, ds, idx)
 			if err != nil {
 				return objstore.SyncStats{}, err
 			}
-			n, err := ix.Store.DeleteFromSourceWith(ctx, tx, ont, name, []string{r.PK}, opts)
-			return objstore.SyncStats{Deleted: n}, err
+			opts := objstore.SyncOptions{EmitOutbox: true, InitialSync: ev.Op == "r", SourceID: p.sourceID}
+			if ev.Op == "d" {
+				r, err := rowFromColumns(p, ev.Before, ev.TS)
+				if err != nil {
+					return objstore.SyncStats{}, err
+				}
+				n, err := ix.Store.DeleteFromSourceWith(ctx, tx, ont, name, []string{r.PK}, opts)
+				return objstore.SyncStats{Deleted: n}, err
+			}
+			r, err := rowFromColumns(p, ev.After, ev.TS)
+			if err != nil {
+				return objstore.SyncStats{}, err
+			}
+			return ix.Store.UpsertFromSourceWith(ctx, tx, ont, name, []objstore.SourceRow{r}, opts)
 		}
-		r, err := rowFromColumns(p, ev.After, ev.TS)
-		if err != nil {
-			return objstore.SyncStats{}, err
-		}
-		return ix.Store.UpsertFromSourceWith(ctx, tx, ont, name, []objstore.SourceRow{r}, opts)
 	}
 	return objstore.SyncStats{}, nil
 }

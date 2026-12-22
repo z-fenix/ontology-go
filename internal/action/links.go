@@ -47,6 +47,52 @@ func (e *Engine) resolveHop(ctx context.Context, ont *spec.CompiledOntology, act
 				"link %s from %s is declared single-valued but matches several objects", lt.APIName, o.Ref)
 		}
 		ref = objs[0].Ref
+	case lt.ViaObjectType != nil:
+		via := lt.ViaObjectType
+		selfProp, otherProp := via.FromProperty, via.ToProperty
+		if !nav.FromSide {
+			selfProp, otherProp = otherProp, selfProp
+		}
+		mids, _, err := e.loader(ctx).Find(ctx, ont, via.ObjectType, objstore.Filter{Eq: map[string]any{selfProp: o.Ref.PK}}, objstore.Page{Size: 10})
+		if err != nil || len(mids) == 0 {
+			return nil, err
+		}
+		midOT := ont.ObjectTypes[via.ObjectType]
+		var visibleMids []*objstore.Object
+		for _, mid := range mids {
+			if midOT != nil {
+				if !authz.ObjectTypePermittedByMarkings(midOT, actor.Markings) || !authz.SatisfiesMarkings(actor.Markings, mid.Markings) {
+					continue
+				}
+				if midOT.RestrictedView != nil && len(midOT.RestrictedView.Rules) > 0 {
+					if rvOK, _, _, rerr := authz.MatchRestrictedView(midOT, actor.ActorContext(), mid.Props); rerr != nil || !rvOK {
+						continue
+					}
+				}
+				if midOT.Authz != nil {
+					ok, aerr := e.allowed(ctx, actor, "viewer", authz.ObjectName(ctx, midOT.Authz.FGAType, mid.Ref.PK))
+					if aerr != nil {
+						return nil, aerr
+					}
+					if !ok {
+						continue
+					}
+				}
+			}
+			visibleMids = append(visibleMids, mid)
+		}
+		if len(visibleMids) == 0 {
+			return nil, nil
+		}
+		if len(visibleMids) > 1 {
+			return nil, apperr.New(http.StatusUnprocessableEntity, "EDIT_VALIDATION_FAILED",
+				"link %s from %s is declared single-valued but matches several intermediary objects", lt.APIName, o.Ref)
+		}
+		pk, ok := fkValue(visibleMids[0], otherProp)
+		if !ok {
+			return nil, nil
+		}
+		ref = objstore.ObjectRef{Type: nav.Target, PK: pk}
 	default:
 		return nil, fmt.Errorf("link %s cannot be followed in expressions", lt.APIName)
 	}

@@ -47,7 +47,7 @@
         "from",
         "to"
       ],
-      "description": "foreignKey (one-to-many) or joinTable (many-to-many), not both (LT003).",
+      "description": "foreignKey (one-to-many), joinTable (many-to-many), or viaObjectType (objectified link), exactly one (LT003, LT009).",
       "properties": {
         "apiName": {
           "$ref": "common.schema.json#/$defs/memberName"
@@ -113,6 +113,27 @@
             }
           }
         },
+        "viaObjectType": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Backs the link with a first-class materialized ObjectType (LT009).",
+          "required": [
+            "objectType",
+            "fromProperty",
+            "toProperty"
+          ],
+          "properties": {
+            "objectType": {
+              "$ref": "common.schema.json#/$defs/typeName"
+            },
+            "fromProperty": {
+              "$ref": "common.schema.json#/$defs/memberName"
+            },
+            "toProperty": {
+              "$ref": "common.schema.json#/$defs/memberName"
+            }
+          }
+        },
         "properties": {
           "type": "object",
           "description": "First-class edge properties (joinTable many-to-many links only, LT006).",
@@ -133,6 +154,11 @@
         {
           "required": [
             "joinTable"
+          ]
+        },
+        {
+          "required": [
+            "viaObjectType"
           ]
         }
       ]

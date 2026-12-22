@@ -168,22 +168,32 @@ func (ix *Indexer) rowSource(connector string) (RowSource, error) {
 	return nil, fmt.Errorf("connector %q has no source connection configured", connector)
 }
 
-// SyncObjectType syncs one object type: incrementally when it has a timestamp column and a full
-// snapshot is not yet due, otherwise as a full snapshot.
-func (ix *Indexer) SyncObjectType(ctx context.Context, ont *spec.CompiledOntology, typ string, forceFull bool) (res Result, err error) {
+// SyncObjectType syncs one object type (its single or first datasource). For multi-datasource object types,
+// SyncAll invokes SyncObjectDatasource for each declared datasource independently.
+func (ix *Indexer) SyncObjectType(ctx context.Context, ont *spec.CompiledOntology, typ string, forceFull bool) (Result, error) {
+	return ix.SyncObjectDatasource(ctx, ont, typ, 0, forceFull)
+}
+
+// SyncObjectDatasource syncs one datasource binding (sourceIdx) of an object type with its own independent cursor.
+func (ix *Indexer) SyncObjectDatasource(ctx context.Context, ont *spec.CompiledOntology, typ string, sourceIdx int, forceFull bool) (res Result, err error) {
+	ot := ont.ObjectTypes[typ]
+	dss := ot.EffectiveDatasources()
+	if ot == nil || sourceIdx < 0 || sourceIdx >= len(dss) {
+		return Result{Source: "object:" + typ}, fmt.Errorf("object type %q has no datasource at index %d", typ, sourceIdx)
+	}
+	ds := dss[sourceIdx]
 	source := "object:" + typ
+	if ot.IsMultiDatasource() {
+		source = "object:" + typ + ":" + ds.EffectiveID(sourceIdx)
+	}
 	res = Result{Source: source}
 	start := time.Now()
 	defer func() { observeSync(ctx, ont, res, err, time.Since(start)) }()
-	ot := ont.ObjectTypes[typ]
-	if ot == nil || ot.Datasource == nil {
-		return res, fmt.Errorf("object type %q has no datasource", typ)
-	}
-	plan, err := planFor(ot)
+	plan, err := planForDatasource(ot, ds, sourceIdx)
 	if err != nil {
 		return res, err
 	}
-	q, err := ix.rowSource(ot.Datasource.Connector)
+	q, err := ix.rowSource(ds.Connector)
 	if err != nil {
 		ix.recordRun(ctx, ont.APIName, source, res.Stats, err)
 		return res, err
@@ -202,7 +212,7 @@ func (ix *Indexer) SyncObjectType(ctx context.Context, ont *spec.CompiledOntolog
 	// Inspect source schema drift before pulling rows when backed by PostgreSQL.
 	var drift SchemaDriftReport
 	if pgSrc, ok := q.(PostgresSource); ok && pgSrc.Q != nil {
-		if rep, derr := InspectPostgresSchemaDrift(ctx, pgSrc.Q, ot); derr == nil {
+		if rep, derr := InspectPostgresDatasourceDrift(ctx, pgSrc.Q, ot, ds, sourceIdx); derr == nil {
 			drift = rep
 			if rep.Detected && rep.Policy == "BLOCK" && len(rep.MissingColumns) > 0 {
 				blockErr := fmt.Errorf("%w: %s missing source columns %v", ErrSchemaDrift, typ, rep.MissingColumns)
@@ -211,7 +221,7 @@ func (ix *Indexer) SyncObjectType(ctx context.Context, ont *spec.CompiledOntolog
 				ix.recordPipelineRunBestEffort(ctx, SyncRunRecord{
 					Ontology:     ont.APIName,
 					ObjectType:   typ,
-					Connector:    ot.Datasource.Connector,
+					Connector:    ds.Connector,
 					Mode:         syncModeLabel(full, plan.transformSQL != ""),
 					Status:       "DRIFT_DETECTED",
 					SchemaDrift:  rep,
@@ -249,7 +259,7 @@ func (ix *Indexer) SyncObjectType(ctx context.Context, ont *spec.CompiledOntolog
 	ix.recordPipelineRunBestEffort(ctx, SyncRunRecord{
 		Ontology:     ont.APIName,
 		ObjectType:   typ,
-		Connector:    ot.Datasource.Connector,
+		Connector:    ds.Connector,
 		Mode:         syncModeLabel(full, plan.transformSQL != ""),
 		Status:       status,
 		RowsSynced:   int64(res.Stats.Inserted + res.Stats.Updated),
@@ -301,7 +311,7 @@ func syncModeLabel(full, hasTransform bool) string {
 
 func (ix *Indexer) incremental(ctx context.Context, ont *spec.CompiledOntology, p *sourcePlan, q RowSource, source string, cur cursor, initialSync bool) (objstore.SyncStats, error) {
 	var total objstore.SyncStats
-	opts := objstore.SyncOptions{EmitOutbox: true, InitialSync: initialSync}
+	opts := objstore.SyncOptions{EmitOutbox: true, InitialSync: initialSync, SourceID: p.sourceID}
 	for {
 		rows, err := q.ReadChanges(ctx, p, cur.ts, cur.pk, ix.batch())
 		if err != nil || len(rows) == 0 {
@@ -339,7 +349,7 @@ func (ix *Indexer) fullSync(ctx context.Context, ont *spec.CompiledOntology, p *
 	var maxTS *time.Time
 	var maxPK string
 	present := []string{}
-	opts := objstore.SyncOptions{EmitOutbox: true, InitialSync: initialSync, HoldEvents: true}
+	opts := objstore.SyncOptions{EmitOutbox: true, InitialSync: initialSync, HoldEvents: true, SourceID: p.sourceID}
 	err := ix.write(ctx, func(tx pgx.Tx) error {
 		after := ""
 		for {
@@ -367,7 +377,7 @@ func (ix *Indexer) fullSync(ctx context.Context, ont *spec.CompiledOntology, p *
 				break
 			}
 		}
-		existing, err := ix.Store.CountSourced(ctx, tx, ont, p.ot.APIName)
+		existing, err := ix.Store.CountSourcedForSource(ctx, tx, ont, p.ot.APIName, p.sourceID)
 		if err != nil {
 			return err
 		}
@@ -477,18 +487,25 @@ func (ix *Indexer) SyncAll(ctx context.Context, ont *spec.CompiledOntology, forc
 	}
 	for _, name := range sortedKeys(ont.ObjectTypes) {
 		ot := ont.ObjectTypes[name]
-		if ot.Datasource == nil || ot.IsVirtualTable() || !ix.supplies(ot) {
+		dss := ot.EffectiveDatasources()
+		if len(dss) == 0 || ot.IsVirtualTable() || !ix.supplies(ot) {
 			continue
 		}
-		if ont.Connectors[ot.Datasource.Connector].Kind == "kafka" {
-			continue // synced via ix.Kafka CDC stream above
+		for idx, ds := range dss {
+			if ont.Connectors[ds.Connector].Kind == "kafka" {
+				continue // synced via ix.Kafka CDC stream above
+			}
+			srcKey := "object:" + name
+			if ot.IsMultiDatasource() {
+				srcKey = "object:" + name + ":" + ds.EffectiveID(idx)
+			}
+			if r, skip := ix.leaveOut(ctx, ont, srcKey, ds.Connector); skip {
+				add(r, nil, "")
+				continue
+			}
+			r, err := ix.SyncObjectDatasource(ctx, ont, name, idx, forceFull)
+			add(r, err, "object sync")
 		}
-		if r, skip := ix.leaveOut(ctx, ont, "object:"+name, ot.Datasource.Connector); skip {
-			add(r, nil, "")
-			continue
-		}
-		r, err := ix.SyncObjectType(ctx, ont, name, forceFull)
-		add(r, err, "object sync")
 	}
 	for _, name := range sortedKeys(ont.LinkTypes) {
 		join := ont.LinkTypes[name].JoinTable

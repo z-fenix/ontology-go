@@ -674,6 +674,13 @@ func (s *Service) Links(ctx context.Context, c Caller, version *int64, typ, pk, 
 				return nil, err
 			}
 		}
+		if n.Link != nil && n.Link.ViaObjectType != nil {
+			// Enforce caller visibility (OpenFGA + RestrictedView + Markings) on the intermediary ObjectType!
+			visMap, _, err = s.resolveVisibility(ctx, c, ont, []string{n.Link.ViaObjectType.ObjectType}, visMap)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	var objs []*objstore.Object
 	store := s.storeFor(ctx)
@@ -723,13 +730,36 @@ func (s *Service) Links(ctx context.Context, c Caller, version *int64, typ, pk, 
 	if err != nil {
 		return nil, err
 	}
-	if n, ok := ont.Navigate(typ, nav); ok && n.Link != nil && len(n.Link.Properties) > 0 {
+	if n, ok := ont.Navigate(typ, nav); ok && n.Link != nil {
 		level := s.Clearances.LevelFor(c.Groups, c.Clearance)
-		for i, o := range keep {
-			if i < len(vs) && len(o.EdgeProps) > 0 {
-				lp, lred := authz.RedactLinkWithMarkings(n.Link, o.EdgeProps, level, c.Markings)
-				vs[i].LinkProperties = lp
-				vs[i].LinkRedacted = lred
+		if n.Link.ViaObjectType != nil {
+			if midOT := ont.ObjectTypes[n.Link.ViaObjectType.ObjectType]; midOT != nil {
+				for i, o := range keep {
+					if i < len(vs) && len(o.EdgeProps) > 0 {
+						viaPK := o.EdgeProps["_viaPk"]
+						viaType := o.EdgeProps["_viaType"]
+						lp, lred := authz.RedactWithMarkings(midOT, o.EdgeProps, level, c.Markings, nil)
+						if lp == nil {
+							lp = map[string]any{}
+						}
+						if viaPK != nil {
+							lp["_viaPk"] = viaPK
+						}
+						if viaType != nil {
+							lp["_viaType"] = viaType
+						}
+						vs[i].LinkProperties = lp
+						vs[i].LinkRedacted = lred
+					}
+				}
+			}
+		} else if len(n.Link.Properties) > 0 {
+			for i, o := range keep {
+				if i < len(vs) && len(o.EdgeProps) > 0 {
+					lp, lred := authz.RedactLinkWithMarkings(n.Link, o.EdgeProps, level, c.Markings)
+					vs[i].LinkProperties = lp
+					vs[i].LinkRedacted = lred
+				}
 			}
 		}
 	}

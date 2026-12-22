@@ -384,6 +384,9 @@ func compileObjectSearchAround(b *builder, fromSQL, srcType, nav string, noteTyp
 	}
 	noteType(srcType)
 	noteType(rl.target)
+	if rl.lt != nil && rl.lt.ViaObjectType != nil {
+		noteType(rl.lt.ViaObjectType.ObjectType)
+	}
 	srcMeta, err := meta(b.ont, srcType)
 	if err != nil {
 		return "", SetTarget{}, err
@@ -536,6 +539,9 @@ func collectWhereLinkTypes(ont *spec.CompiledOntology, srcType string, w *Where,
 			nav, ok := ont.Navigate(cur, hop)
 			if !ok {
 				return
+			}
+			if nav.Link != nil && nav.Link.ViaObjectType != nil {
+				noteType(nav.Link.ViaObjectType.ObjectType)
 			}
 			noteType(nav.Target)
 			cur = nav.Target

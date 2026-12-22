@@ -1,5 +1,7 @@
 package spec
 
+import "strconv"
+
 // BaseType is a primitive or container property type.
 type BaseType string
 
@@ -335,17 +337,89 @@ func (m DatasourceMode) Effective() DatasourceMode {
 	return DatasourceModeMaterialized
 }
 
+// DatasourceLifecycle governs whether a datasource controls object existence (PRIMARY) or only
+// enriches attributes on existing objects without ever triggering deletion (ENRICHMENT).
+type DatasourceLifecycle string
+
+const (
+	DatasourceLifecyclePrimary    DatasourceLifecycle = "PRIMARY"
+	DatasourceLifecycleEnrichment DatasourceLifecycle = "ENRICHMENT"
+)
+
+func (l DatasourceLifecycle) Effective() DatasourceLifecycle {
+	if l == DatasourceLifecycleEnrichment {
+		return DatasourceLifecycleEnrichment
+	}
+	return DatasourceLifecyclePrimary
+}
+
 type Datasource struct {
-	Connector         string            `json:"connector"`
-	Table             string            `json:"table"`
-	Mode              DatasourceMode    `json:"mode,omitempty"`
-	Endpoint          string            `json:"endpoint,omitempty"`
-	ItemsPath         string            `json:"itemsPath,omitempty"`
-	ColumnMapping     map[string]string `json:"columnMapping,omitempty"`
-	ConflictStrategy  ConflictStrategy  `json:"conflictStrategy"`
-	TimestampColumn   string            `json:"timestampColumn,omitempty"`
-	TransformSQL      string            `json:"transformSql,omitempty"`
-	SchemaDriftPolicy string            `json:"schemaDriftPolicy,omitempty"` // WARN | BLOCK | IGNORE
+	ID                string              `json:"id,omitempty"`
+	Connector         string              `json:"connector"`
+	Table             string              `json:"table"`
+	PrimaryKeyColumn  string              `json:"primaryKeyColumn,omitempty"`
+	Lifecycle         DatasourceLifecycle `json:"lifecycle,omitempty"`
+	Priority          int                 `json:"priority,omitempty"`
+	Mode              DatasourceMode      `json:"mode,omitempty"`
+	Endpoint          string              `json:"endpoint,omitempty"`
+	ItemsPath         string              `json:"itemsPath,omitempty"`
+	ColumnMapping     map[string]string   `json:"columnMapping,omitempty"`
+	ConflictStrategy  ConflictStrategy    `json:"conflictStrategy"`
+	TimestampColumn   string              `json:"timestampColumn,omitempty"`
+	TransformSQL      string              `json:"transformSql,omitempty"`
+	SchemaDriftPolicy string              `json:"schemaDriftPolicy,omitempty"` // WARN | BLOCK | IGNORE
+}
+
+// EffectiveID returns the stable identifier for this datasource binding.
+func (d *Datasource) EffectiveID(idx int) string {
+	if d != nil && d.ID != "" {
+		return d.ID
+	}
+	if idx == 0 {
+		return "default"
+	}
+	return "source_" + strconv.Itoa(idx+1)
+}
+
+// EffectivePKColumn returns the source column supplying ot.PrimaryKey for this datasource.
+func (d *Datasource) EffectivePKColumn(ot *ObjectType) string {
+	if d != nil {
+		if d.PrimaryKeyColumn != "" {
+			return d.PrimaryKeyColumn
+		}
+		if col := d.ColumnMapping[ot.PrimaryKey]; col != "" {
+			return col
+		}
+	}
+	if pk := ot.Properties[ot.PrimaryKey]; pk != nil && pk.Column != "" {
+		return pk.Column
+	}
+	return ToSnake(ot.PrimaryKey)
+}
+
+// ContributesProperty reports whether d supplies property propName and returns the source column name.
+func (d *Datasource) ContributesProperty(ot *ObjectType, propName string) (string, bool) {
+	if d == nil || ot == nil {
+		return "", false
+	}
+	prop := ot.Properties[propName]
+	if prop == nil || prop.IsDerived() || prop.Type.Base == TVector {
+		return "", false
+	}
+	if propName == ot.PrimaryKey {
+		return d.EffectivePKColumn(ot), true
+	}
+	if ot.IsMultiDatasource() && len(d.ColumnMapping) > 0 {
+		col, ok := d.ColumnMapping[propName]
+		return col, ok && col != ""
+	}
+	if col := d.ColumnMapping[propName]; col != "" {
+		return col, true
+	}
+	if prop.Column != "" {
+		return prop.Column, true
+	}
+	return ToSnake(propName), true
 }
 
 // AuthzTuple derives an OpenFGA relationship tuple from object data.
@@ -414,7 +488,26 @@ func (ot *ObjectType) IsVirtual() bool { return ot != nil && ot.Virtual != nil }
 
 // IsVirtualTable reports whether ot is backed by a zero-copy federated external datasource (mode: VIRTUAL).
 func (ot *ObjectType) IsVirtualTable() bool {
-	return ot != nil && ot.Datasource != nil && ot.Datasource.Mode.Effective() == DatasourceModeVirtual
+	return ot != nil && ot.Datasource != nil && len(ot.Datasources) == 0 && ot.Datasource.Mode.Effective() == DatasourceModeVirtual
+}
+
+// EffectiveDatasources returns all configured datasource bindings for ot (either datasources[] or single datasource).
+func (ot *ObjectType) EffectiveDatasources() []*Datasource {
+	if ot == nil {
+		return nil
+	}
+	if len(ot.Datasources) > 0 {
+		return ot.Datasources
+	}
+	if ot.Datasource != nil {
+		return []*Datasource{ot.Datasource}
+	}
+	return nil
+}
+
+// IsMultiDatasource reports whether ot merges records from more than one datasource binding.
+func (ot *ObjectType) IsMultiDatasource() bool {
+	return ot != nil && len(ot.EffectiveDatasources()) > 1
 }
 
 // HasMaterializedTable reports whether ot has a physical PostgreSQL table in schema obj.
@@ -442,6 +535,7 @@ type ObjectType struct {
 	Properties         map[string]*Property  `json:"properties"`
 	PropertyOrder      []string              `json:"propertyOrder"`
 	Datasource         *Datasource           `json:"datasource,omitempty"`
+	Datasources        []*Datasource         `json:"datasources,omitempty"`
 	Authz              *ObjectAuthz          `json:"authz,omitempty"`
 	RestrictedView     *RestrictedViewPolicy `json:"restrictedView,omitempty"`
 	Markings           []string              `json:"markings,omitempty"`
@@ -574,6 +668,13 @@ type JoinTable struct {
 	ColumnMapping map[string]string `yaml:"columnMapping,omitempty" json:"columnMapping,omitempty"`
 }
 
+// ViaObjectType backs a LinkType with a first-class materialized ObjectType (objectified link).
+type ViaObjectType struct {
+	ObjectType   string `yaml:"objectType" json:"objectType"`
+	FromProperty string `yaml:"fromProperty" json:"fromProperty"`
+	ToProperty   string `yaml:"toProperty" json:"toProperty"`
+}
+
 // LinkType is a relationship between two object types.
 type LinkType struct {
 	RID           string               `json:"rid,omitempty"`
@@ -584,12 +685,16 @@ type LinkType struct {
 	To            LinkSide             `json:"to"`
 	ForeignKey    *ForeignKey          `json:"foreignKey,omitempty"`
 	JoinTable     *JoinTable           `json:"joinTable,omitempty"`
+	ViaObjectType *ViaObjectType       `json:"viaObjectType,omitempty"`
 	Properties    map[string]*Property `json:"properties,omitempty"`
 	PropertyOrder []string             `json:"propertyOrder,omitempty"`
 	TableName     string               `json:"tableName,omitempty"`
 	Virtual       *VirtualLink         `json:"virtual,omitempty"`
 	Pos           SourcePos            `json:"-"`
 }
+
+// IsObjectified reports whether lt is backed by a first-class intermediary ObjectType.
+func (lt *LinkType) IsObjectified() bool { return lt != nil && lt.ViaObjectType != nil }
 
 // CompiledOntology is the unit stored and distributed by OMS.
 type CompiledOntology struct {

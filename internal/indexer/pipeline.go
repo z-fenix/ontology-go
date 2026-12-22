@@ -50,7 +50,16 @@ type SyncRunRecord struct {
 // InspectPostgresSchemaDrift probes the live source query/table metadata (zero rows read via WHERE false)
 // and compares actual column names against the object type's expected mapped columns.
 func InspectPostgresSchemaDrift(ctx context.Context, q Querier, ot *spec.ObjectType) (SchemaDriftReport, error) {
-	plan, err := planFor(ot)
+	dss := ot.EffectiveDatasources()
+	if len(dss) == 0 {
+		return SchemaDriftReport{}, fmt.Errorf("object type %s has no datasource", ot.APIName)
+	}
+	return InspectPostgresDatasourceDrift(ctx, q, ot, dss[0], 0)
+}
+
+// InspectPostgresDatasourceDrift probes schema drift for one specific datasource binding of ot.
+func InspectPostgresDatasourceDrift(ctx context.Context, q Querier, ot *spec.ObjectType, ds *spec.Datasource, idx int) (SchemaDriftReport, error) {
+	plan, err := planForDatasource(ot, ds, idx)
 	if err != nil {
 		return SchemaDriftReport{}, err
 	}

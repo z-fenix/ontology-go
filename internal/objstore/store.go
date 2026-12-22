@@ -617,6 +617,65 @@ ORDER BY 1 LIMIT %d`, limit)
 		}
 		return s.orderedGetScoped(ctx, ont, rl.target, pks, vis)
 	}
+	if rl.lt.ViaObjectType != nil {
+		via := rl.lt.ViaObjectType
+		midMeta, err := meta(ont, via.ObjectType)
+		if err != nil {
+			return nil, err
+		}
+		selfProp, otherProp := via.FromProperty, via.ToProperty
+		if !rl.fromSide {
+			selfProp, otherProp = otherProp, selfProp
+		}
+		fromVal, err := pkToValue(midMeta.ot.Properties[selfProp], from.PK)
+		if err != nil {
+			return nil, err
+		}
+		midObjs, _, err := s.Search(ctx, ont, via.ObjectType, SearchQuery{
+			Where: &Where{Eq: &Cmp{Field: selfProp, Value: fromVal}},
+			Limit: limit,
+			Vis:   vis,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if len(midObjs) == 0 {
+			return nil, nil
+		}
+		seenTarget := map[string]bool{}
+		pks := make([]string, 0, len(midObjs))
+		edges := make(map[string]map[string]any, len(midObjs))
+		for _, mid := range midObjs {
+			rawOther := mid.Props[otherProp]
+			if rawOther == nil {
+				continue
+			}
+			tgtPK := pkString(rawOther)
+			if tgtPK == "" || seenTarget[tgtPK] {
+				continue
+			}
+			seenTarget[tgtPK] = true
+			pks = append(pks, tgtPK)
+			ep := make(map[string]any, len(mid.Props)+2)
+			for k, v := range mid.Props {
+				ep[k] = v
+			}
+			ep["_viaPk"] = mid.Ref.PK
+			ep["_viaType"] = via.ObjectType
+			edges[tgtPK] = ep
+		}
+		if len(pks) == 0 {
+			return nil, nil
+		}
+		objs, err := s.orderedGetScoped(ctx, ont, rl.target, pks, vis)
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range objs {
+			o.EdgeProps = edges[o.Ref.PK]
+		}
+		return objs, nil
+	}
 	if isManyToMany(rl.lt) {
 		ends, err := s.linkEnds(ctx, ont, rl, from.PK, limit)
 		if err != nil {
@@ -1127,6 +1186,81 @@ func applyLink(ctx context.Context, tx DB, ont *spec.CompiledOntology, e Edit, e
 	}
 
 	orgID := tenant.OrgFrom(ctx)
+	if lt.ViaObjectType != nil {
+		via := lt.ViaObjectType
+		midMeta, err := meta(ont, via.ObjectType)
+		if err != nil {
+			return e.Ref, 0, err
+		}
+		fromVal, err := pkToValue(midMeta.ot.Properties[via.FromProperty], e.Ref.PK)
+		if err != nil {
+			return e.Ref, 0, err
+		}
+		toVal, err := pkToValue(midMeta.ot.Properties[via.ToProperty], e.Target.PK)
+		if err != nil {
+			return e.Ref, 0, err
+		}
+		if e.Op == OpLink {
+			found, err := getMany(ctx, tx, ont, []ObjectRef{e.Ref, e.Target})
+			if err != nil {
+				return e.Ref, 0, err
+			}
+			for _, r := range []ObjectRef{e.Ref, e.Target} {
+				if _, ok := found[r]; !ok {
+					return e.Ref, 0, fmt.Errorf("%w: %s", ErrNotFound, r)
+				}
+			}
+			changes := make(map[string]any, len(e.Changes)+3)
+			for k, v := range e.Changes {
+				changes[k] = v
+			}
+			changes[via.FromProperty] = fromVal
+			changes[via.ToProperty] = toVal
+			pkStr := ""
+			if pv, ok := changes[midMeta.ot.PrimaryKey]; ok && pv != nil {
+				pkStr = pkString(pv)
+			}
+			if pkStr == "" {
+				pkStr = e.Ref.PK + ":" + e.Target.PK
+				pkVal, err := pkToValue(midMeta.ot.Properties[midMeta.ot.PrimaryKey], pkStr)
+				if err != nil {
+					return e.Ref, 0, err
+				}
+				changes[midMeta.ot.PrimaryKey] = pkVal
+			}
+			midRef := ObjectRef{Type: via.ObjectType, PK: pkStr}
+			ver, err := applyCreate(ctx, tx, midMeta, midRef, changes, e.Markings)
+			return midRef, ver, err
+		}
+		// Locate existing live intermediary row matching (fromProperty, toProperty).
+		fc := midMeta.byProp[via.FromProperty]
+		tc := midMeta.byProp[via.ToProperty]
+		fEnc, err := encodeValue(fc.prop, fromVal)
+		if err != nil {
+			return e.Ref, 0, err
+		}
+		tEnc, err := encodeValue(tc.prop, toVal)
+		if err != nil {
+			return e.Ref, 0, err
+		}
+		var midPK string
+		err = tx.QueryRow(ctx, fmt.Sprintf(`SELECT "_pk" FROM %s WHERE "_org_id" = $1 AND NOT "_deleted" AND %s = %s AND %s = %s ORDER BY "_pk" LIMIT 1`,
+			midMeta.ident, ident(fc.name), placeholder(fc.prop, 2), ident(tc.name), placeholder(tc.prop, 3)),
+			orgID, fEnc, tEnc).Scan(&midPK)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return e.Ref, 0, fmt.Errorf("%w: link %s %s -> %s", ErrNotFound, lt.APIName, e.Ref, e.Target)
+		}
+		if err != nil {
+			return e.Ref, 0, err
+		}
+		midRef := ObjectRef{Type: via.ObjectType, PK: midPK}
+		if e.Op == OpUpdateLink {
+			ver, err := applyModify(ctx, tx, midMeta, midRef, e.Changes, e.SetMarkings, e.Markings, 0)
+			return midRef, ver, err
+		}
+		ver, err := applyDelete(ctx, tx, midMeta, midRef, 0)
+		return midRef, ver, err
+	}
 	if isManyToMany(lt) {
 		t := tableIdent(LinkTableName(lt))
 		if e.Op == OpLink {

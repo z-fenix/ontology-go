@@ -122,30 +122,32 @@ func rowFromColumns(p *sourcePlan, cols map[string]any, ts time.Time) (objstore.
 func (ix *Indexer) ApplyEvent(ctx context.Context, ont *spec.CompiledOntology, connector string, ev *ChangeEvent) (bool, error) {
 	for _, name := range sortedKeys(ont.ObjectTypes) {
 		ot := ont.ObjectTypes[name]
-		if ot.Datasource == nil || ot.Datasource.Connector != connector || !sameTable(ot.Datasource.Table, ev.Table) {
-			continue
-		}
-		p, err := planFor(ot)
-		if err != nil {
-			return false, err
-		}
-		return true, pgx.BeginFunc(ctx, ix.DB, func(tx pgx.Tx) error {
-			opts := objstore.SyncOptions{EmitOutbox: true, InitialSync: ev.Op == "r"}
-			if ev.Op == "d" {
-				r, err := rowFromColumns(p, ev.Before, ev.TS)
+		for idx, ds := range ot.EffectiveDatasources() {
+			if ds.Connector != connector || !sameTable(ds.Table, ev.Table) {
+				continue
+			}
+			p, err := planForDatasource(ot, ds, idx)
+			if err != nil {
+				return false, err
+			}
+			return true, pgx.BeginFunc(ctx, ix.DB, func(tx pgx.Tx) error {
+				opts := objstore.SyncOptions{EmitOutbox: true, InitialSync: ev.Op == "r", SourceID: p.sourceID}
+				if ev.Op == "d" {
+					r, err := rowFromColumns(p, ev.Before, ev.TS)
+					if err != nil {
+						return err
+					}
+					_, err = ix.Store.DeleteFromSourceWith(ctx, tx, ont, name, []string{r.PK}, opts)
+					return err
+				}
+				r, err := rowFromColumns(p, ev.After, ev.TS)
 				if err != nil {
 					return err
 				}
-				_, err = ix.Store.DeleteFromSourceWith(ctx, tx, ont, name, []string{r.PK}, opts)
+				_, err = ix.Store.UpsertFromSourceWith(ctx, tx, ont, name, []objstore.SourceRow{r}, opts)
 				return err
-			}
-			r, err := rowFromColumns(p, ev.After, ev.TS)
-			if err != nil {
-				return err
-			}
-			_, err = ix.Store.UpsertFromSourceWith(ctx, tx, ont, name, []objstore.SourceRow{r}, opts)
-			return err
-		})
+			})
+		}
 	}
 	return false, nil
 }

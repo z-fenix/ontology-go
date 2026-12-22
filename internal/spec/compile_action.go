@@ -441,8 +441,31 @@ func (c *compiler) checkLinkRule(f string, n *yaml.Node, p string, at *ActionTyp
 	if requireSet && len(set) == 0 {
 		c.errf("AT004", posOf(f, n), p+".set", "updateLink must set at least one edge property")
 	}
-	if len(set) > 0 && lt.JoinTable == nil {
-		c.errf("AT004", posOf(f, n), p+".set", "edge properties can only be set on joinTable link types; %q uses foreignKey", linkType)
+	if len(set) > 0 && lt.JoinTable == nil && lt.ViaObjectType == nil {
+		c.errf("AT004", posOf(f, n), p+".set", "edge properties can only be set on joinTable or viaObjectType link types; %q uses foreignKey", linkType)
+		return
+	}
+	if lt.ViaObjectType != nil {
+		midOT := c.out.ObjectTypes[lt.ViaObjectType.ObjectType]
+		if midOT == nil {
+			return
+		}
+		for _, prop := range keys(set) {
+			pDef := midOT.Properties[prop]
+			if pDef == nil {
+				c.errf("AT004", posOf(f, n), p+".set."+prop, "property %q not found on intermediary object type %q%s", prop, midOT.APIName, didYouMean(prop, midOT.PropertyOrder))
+				continue
+			}
+			if pDef.IsDerived() {
+				c.errf("AT004", posOf(f, n), p+".set."+prop, "cannot set derived property %s.%s", midOT.APIName, prop)
+				continue
+			}
+			if templateChecker != nil {
+				if err := templateChecker(at, set[prop]); err != nil {
+					c.errf("AT004", posOf(f, n), p+".set."+prop, "invalid value template: %v", err)
+				}
+			}
+		}
 		return
 	}
 	for _, prop := range keys(set) {

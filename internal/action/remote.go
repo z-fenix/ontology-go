@@ -910,7 +910,13 @@ func decodeEdits(ont *spec.CompiledOntology, in []wireEdit) ([]objstore.Edit, er
 			var propMap map[string]*spec.Property
 			if op == objstore.OpLink || op == objstore.OpUpdateLink {
 				if lt := ont.LinkTypes[we.LinkType]; lt != nil {
-					propMap = lt.Properties
+					if lt.ViaObjectType != nil {
+						if midOT := ont.ObjectTypes[lt.ViaObjectType.ObjectType]; midOT != nil {
+							propMap = midOT.Properties
+						}
+					} else {
+						propMap = lt.Properties
+					}
 				}
 			} else if ot != nil {
 				propMap = ot.Properties

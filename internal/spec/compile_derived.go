@@ -454,6 +454,13 @@ func (o *CompiledOntology) DerivedSources(typ, propName string) (fields []Derive
 				if !ok {
 					return ""
 				}
+				if nav.Link != nil && nav.Link.ViaObjectType != nil {
+					mid := nav.Link.ViaObjectType.ObjectType
+					if !seenTypes[mid] {
+						seenTypes[mid] = true
+						traversedTypes = append(traversedTypes, mid)
+					}
+				}
 				cur = nav.Target
 				if !seenTypes[cur] {
 					seenTypes[cur] = true

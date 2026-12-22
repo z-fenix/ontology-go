@@ -58,8 +58,12 @@ type rawProperty struct {
 }
 
 type rawDatasource struct {
+	ID                string            `yaml:"id"`
 	Connector         string            `yaml:"connector"`
 	Table             string            `yaml:"table"`
+	PrimaryKeyColumn  string            `yaml:"primaryKeyColumn"`
+	Lifecycle         string            `yaml:"lifecycle"`
+	Priority          int               `yaml:"priority"`
 	Mode              string            `yaml:"mode"`
 	Endpoint          string            `yaml:"endpoint"`
 	ItemsPath         string            `yaml:"itemsPath"`
@@ -80,6 +84,7 @@ type rawObjectType struct {
 	PrimaryKeyStrategy *PrimaryKeyStrategy   `yaml:"primaryKeyStrategy"`
 	TitleProperty      string                `yaml:"titleProperty"`
 	Datasource         *rawDatasource        `yaml:"datasource"`
+	Datasources        []rawDatasource       `yaml:"datasources"`
 	Authz              *ObjectAuthz          `yaml:"authz"`
 	RestrictedView     *RestrictedViewPolicy `yaml:"restrictedView"`
 	Markings           []string              `yaml:"markings"`
@@ -108,13 +113,14 @@ type rawLinkSide struct {
 }
 
 type rawLinkType struct {
-	APIName     string      `yaml:"apiName"`
-	DisplayName string      `yaml:"displayName"`
-	I18n        I18nMap     `yaml:"i18n"`
-	From        rawLinkSide `yaml:"from"`
-	To          rawLinkSide `yaml:"to"`
-	ForeignKey  *ForeignKey `yaml:"foreignKey"`
-	JoinTable   *JoinTable  `yaml:"joinTable"`
+	APIName       string         `yaml:"apiName"`
+	DisplayName   string         `yaml:"displayName"`
+	I18n          I18nMap        `yaml:"i18n"`
+	From          rawLinkSide    `yaml:"from"`
+	To            rawLinkSide    `yaml:"to"`
+	ForeignKey    *ForeignKey    `yaml:"foreignKey"`
+	JoinTable     *JoinTable     `yaml:"joinTable"`
+	ViaObjectType *ViaObjectType `yaml:"viaObjectType"`
 }
 
 type compiler struct {
@@ -534,7 +540,7 @@ func (c *compiler) compileValueType(l located[rawValueType]) {
 func (c *compiler) compileObjectType(l located[rawObjectType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "objectTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "authz", "restrictedView", "markings", "tenantScope", "pkReuse", "search", "healthChecks", "indexes", "implements")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "datasources", "authz", "restrictedView", "markings", "tenantScope", "pkReuse", "search", "healthChecks", "indexes", "implements")
 	if !reTypeName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "object type apiName %q must match %s", r.APIName, reTypeName)
 	}
@@ -578,7 +584,7 @@ func (c *compiler) compileObjectType(l located[rawObjectType]) {
 	c.out.ObjectTypes[r.APIName] = ot
 
 	c.compileProperties(f, n, p, ot)
-	c.compileDatasource(f, n, p, ot, r.Datasource)
+	c.compileDatasources(f, n, p, ot, r.Datasource, r.Datasources)
 	c.assignColumns(p, ot)
 	c.checkPrimaryKeyAndTitle(f, n, p, ot)
 	c.checkAuthz(f, n, p, ot)
@@ -749,14 +755,97 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 	}
 }
 
-func (c *compiler) compileDatasource(f string, n *yaml.Node, p string, ot *ObjectType, rd *rawDatasource) {
-	if rd == nil {
+func (c *compiler) compileDatasources(f string, n *yaml.Node, p string, ot *ObjectType, rd *rawDatasource, rds []rawDatasource) {
+	if rd != nil && len(rds) > 0 {
+		c.errf("OT026", fieldPos(f, n, "datasources"), p+".datasources",
+			"object type %q cannot declare both datasource and datasources; use one or the other", ot.APIName)
+		return
+	}
+	if rd == nil && len(rds) == 0 {
 		c.warnf("OT009", posOf(f, n), p, "object type %q has no datasource; it will only contain objects created by actions", ot.APIName)
 		return
 	}
-	dn := fieldNode(n, "datasource")
-	dp := p + ".datasource"
-	c.checkKeys(f, dn, dp, "connector", "table", "mode", "endpoint", "itemsPath", "columnMapping", "conflictStrategy", "timestampColumn", "transformSql", "schemaDriftPolicy")
+	if rd != nil {
+		dn := fieldNode(n, "datasource")
+		ot.Datasource = c.compileOneDatasource(f, dn, p+".datasource", ot, rd, false)
+		return
+	}
+	listNode := fieldNode(n, "datasources")
+	multi := len(rds) > 1
+	seenIDs := map[string]bool{}
+	hasPrimary := false
+	compiled := make([]*Datasource, 0, len(rds))
+	for i := range rds {
+		var itemNode *yaml.Node
+		if listNode != nil && i < len(listNode.Content) {
+			itemNode = listNode.Content[i]
+		}
+		dp := fmt.Sprintf("%s.datasources[%d]", p, i)
+		ds := c.compileOneDatasource(f, itemNode, dp, ot, &rds[i], multi)
+		if multi {
+			if ds.ID == "" {
+				c.errf("OT026", posOf(f, itemNode), dp+".id", "multi-datasource entry requires a unique non-empty id")
+			} else if seenIDs[ds.ID] {
+				c.errf("OT026", fieldPos(f, itemNode, "id"), dp+".id", "duplicate datasource id %q on object type %q", ds.ID, ot.APIName)
+			} else {
+				seenIDs[ds.ID] = true
+			}
+			if ds.Mode == DatasourceModeVirtual {
+				c.errf("OT026", fieldPos(f, itemNode, "mode"), dp+".mode", "multi-datasource object types do not support mode VIRTUAL")
+			}
+		} else if ds.ID == "" {
+			ds.ID = "default"
+		}
+		if ds.Lifecycle.Effective() == DatasourceLifecyclePrimary {
+			hasPrimary = true
+		}
+		compiled = append(compiled, ds)
+	}
+	if !hasPrimary {
+		c.errf("OT026", posOf(f, listNode), p+".datasources", "object type %q must declare at least one PRIMARY datasource", ot.APIName)
+	}
+	ot.Datasources = compiled
+
+	// OT026: validate property overlap arbitration across datasources.
+	if multi {
+		type ownerInfo struct {
+			idx int
+			ds  *Datasource
+		}
+		owners := map[string][]ownerInfo{}
+		for i, ds := range compiled {
+			for _, propName := range ot.PropertyOrder {
+				if propName == ot.PrimaryKey {
+					continue
+				}
+				if _, ok := ds.ContributesProperty(ot, propName); ok {
+					owners[propName] = append(owners[propName], ownerInfo{idx: i, ds: ds})
+				}
+			}
+		}
+		for _, propName := range ot.PropertyOrder {
+			list := owners[propName]
+			if len(list) < 2 {
+				continue
+			}
+			for a := 0; a < len(list); a++ {
+				for b := a + 1; b < len(list); b++ {
+					dsA, dsB := list[a].ds, list[b].ds
+					distinctPriority := dsA.Priority != dsB.Priority
+					bothMRV := dsA.ConflictStrategy == MostRecentValue && dsB.ConflictStrategy == MostRecentValue
+					if !distinctPriority && !bothMRV {
+						c.errf("OT026", posOf(f, listNode), p+".datasources",
+							"property %q is mapped by both datasources %q and %q with equal priority (%d); assign distinct priorities or use MOST_RECENT_VALUE on both",
+							propName, dsA.ID, dsB.ID, dsA.Priority)
+					}
+				}
+			}
+		}
+	}
+}
+
+func (c *compiler) compileOneDatasource(f string, dn *yaml.Node, dp string, ot *ObjectType, rd *rawDatasource, multi bool) *Datasource {
+	c.checkKeys(f, dn, dp, "id", "connector", "table", "primaryKeyColumn", "lifecycle", "priority", "mode", "endpoint", "itemsPath", "columnMapping", "conflictStrategy", "timestampColumn", "transformSql", "schemaDriftPolicy")
 	mode := DatasourceMode(strings.ToUpper(strings.TrimSpace(rd.Mode)))
 	if mode == "" {
 		mode = DatasourceModeMaterialized
@@ -764,6 +853,17 @@ func (c *compiler) compileDatasource(f string, n *yaml.Node, p string, ot *Objec
 	if mode != DatasourceModeMaterialized && mode != DatasourceModeVirtual {
 		c.errf("OT028", fieldPos(f, dn, "mode"), dp+".mode", "datasource.mode must be MATERIALIZED or VIRTUAL; got %q", rd.Mode)
 		mode = DatasourceModeMaterialized
+	}
+	lifecycle := DatasourceLifecycle(strings.ToUpper(strings.TrimSpace(rd.Lifecycle)))
+	if lifecycle == "" {
+		lifecycle = DatasourceLifecyclePrimary
+	}
+	if lifecycle != DatasourceLifecyclePrimary && lifecycle != DatasourceLifecycleEnrichment {
+		c.errf("OT026", fieldPos(f, dn, "lifecycle"), dp+".lifecycle", "datasource.lifecycle must be PRIMARY or ENRICHMENT; got %q", rd.Lifecycle)
+		lifecycle = DatasourceLifecyclePrimary
+	}
+	if !multi && lifecycle == DatasourceLifecycleEnrichment {
+		c.errf("OT026", fieldPos(f, dn, "lifecycle"), dp+".lifecycle", "a single datasource cannot have lifecycle ENRICHMENT without a PRIMARY datasource")
 	}
 	driftPolicy := strings.ToUpper(strings.TrimSpace(rd.SchemaDriftPolicy))
 	if driftPolicy == "" {
@@ -779,8 +879,12 @@ func (c *compiler) compileDatasource(f string, n *yaml.Node, p string, ot *Objec
 		}
 	}
 	ds := &Datasource{
+		ID:                strings.TrimSpace(rd.ID),
 		Connector:         rd.Connector,
 		Table:             rd.Table,
+		PrimaryKeyColumn:  strings.TrimSpace(rd.PrimaryKeyColumn),
+		Lifecycle:         lifecycle,
+		Priority:          rd.Priority,
 		Mode:              mode,
 		Endpoint:          strings.TrimSpace(rd.Endpoint),
 		ItemsPath:         strings.TrimSpace(rd.ItemsPath),
@@ -821,7 +925,7 @@ func (c *compiler) compileDatasource(f string, n *yaml.Node, p string, ot *Objec
 			c.errf("OT019", fieldPos(f, dn, "columnMapping"), dp+".columnMapping."+prop, "derived property %q has no source column", prop)
 		}
 	}
-	ot.Datasource = ds
+	return ds
 }
 
 func (c *compiler) checkTimeSeriesProperties() {
@@ -847,14 +951,18 @@ func (c *compiler) checkTimeSeriesProperties() {
 
 func (c *compiler) assignColumns(p string, ot *ObjectType) {
 	owner := map[string]string{}
+	singleDS := ot.Datasource
+	if singleDS == nil && len(ot.Datasources) == 1 {
+		singleDS = ot.Datasources[0]
+	}
 	for _, name := range ot.PropertyOrder {
 		prop := ot.Properties[name]
 		if prop.IsDerived() {
 			continue
 		}
 		col := ToSnake(name)
-		if ot.Datasource != nil {
-			if m := ot.Datasource.ColumnMapping[name]; m != "" {
+		if !ot.IsMultiDatasource() && singleDS != nil {
+			if m := singleDS.ColumnMapping[name]; m != "" {
 				col = m
 			}
 		}
@@ -965,7 +1073,7 @@ func (c *compiler) checkAuthz(f string, n *yaml.Node, p string, ot *ObjectType) 
 func (c *compiler) compileLinkType(l located[rawLinkType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "linkTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "i18n", "from", "to", "foreignKey", "joinTable", "properties")
+	c.checkKeys(f, n, p, "apiName", "displayName", "i18n", "from", "to", "foreignKey", "joinTable", "viaObjectType", "properties")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "link type apiName %q must match %s", r.APIName, reMemberName)
 	}
@@ -974,15 +1082,16 @@ func (c *compiler) compileLinkType(l located[rawLinkType]) {
 		return
 	}
 	lt := &LinkType{
-		APIName:     r.APIName,
-		DisplayName: r.DisplayName,
-		I18n:        r.I18n,
-		From:        LinkSide{ObjectType: r.From.ObjectType, APIName: r.From.APIName, Cardinality: Cardinality(r.From.Cardinality)},
-		To:          LinkSide{ObjectType: r.To.ObjectType, APIName: r.To.APIName, Cardinality: Cardinality(r.To.Cardinality)},
-		ForeignKey:  r.ForeignKey,
-		JoinTable:   r.JoinTable,
-		TableName:   LinkTableName(c.out.APIName, r.APIName),
-		Pos:         posOf(f, n),
+		APIName:       r.APIName,
+		DisplayName:   r.DisplayName,
+		I18n:          r.I18n,
+		From:          LinkSide{ObjectType: r.From.ObjectType, APIName: r.From.APIName, Cardinality: Cardinality(r.From.Cardinality)},
+		To:            LinkSide{ObjectType: r.To.ObjectType, APIName: r.To.APIName, Cardinality: Cardinality(r.To.Cardinality)},
+		ForeignKey:    r.ForeignKey,
+		JoinTable:     r.JoinTable,
+		ViaObjectType: r.ViaObjectType,
+		TableName:     LinkTableName(c.out.APIName, r.APIName),
+		Pos:           posOf(f, n),
 	}
 	c.out.LinkTypes[r.APIName] = lt
 
@@ -1031,17 +1140,80 @@ func (c *compiler) compileLinkType(l located[rawLinkType]) {
 		names[s.side.APIName] = lt.APIName
 	}
 
-	hasFK, hasJT := lt.ForeignKey != nil, lt.JoinTable != nil
+	hasFK, hasJT, hasVia := lt.ForeignKey != nil, lt.JoinTable != nil, lt.ViaObjectType != nil
+	backingCount := 0
+	if hasFK {
+		backingCount++
+	}
+	if hasJT {
+		backingCount++
+	}
+	if hasVia {
+		backingCount++
+	}
 	m2m := lt.From.Cardinality == CardMany && lt.To.Cardinality == CardMany
 	switch {
-	case hasFK == hasJT:
-		c.errf("LT003", posOf(f, n), p, "exactly one of foreignKey or joinTable must be set")
+	case backingCount != 1:
+		c.errf("LT003", posOf(f, n), p, "exactly one of foreignKey, joinTable, or viaObjectType must be set")
 		return
 	case m2m && hasFK:
-		c.errf("LT003", fieldPos(f, n, "foreignKey"), p+".foreignKey", "many-to-many links must use joinTable")
+		c.errf("LT003", fieldPos(f, n, "foreignKey"), p+".foreignKey", "many-to-many links must use joinTable or viaObjectType")
 		return
 	case !m2m && hasJT:
-		c.errf("LT003", fieldPos(f, n, "joinTable"), p+".joinTable", "one-to-many / one-to-one links must use foreignKey")
+		c.errf("LT003", fieldPos(f, n, "joinTable"), p+".joinTable", "one-to-many / one-to-one links must use foreignKey or viaObjectType")
+		return
+	}
+
+	if hasVia {
+		via := lt.ViaObjectType
+		vn := fieldNode(n, "viaObjectType")
+		vp := p + ".viaObjectType"
+		c.checkKeys(f, vn, vp, "objectType", "fromProperty", "toProperty")
+		if fieldNode(n, "properties") != nil {
+			c.errf("LT009", fieldPos(f, n, "properties"), p+".properties",
+				"viaObjectType links expose properties directly from intermediary object type %q; declare properties there instead", via.ObjectType)
+		}
+		midOT, ok := c.out.ObjectTypes[via.ObjectType]
+		if !ok {
+			c.errf("LT009", fieldPos(f, vn, "objectType"), vp+".objectType",
+				"viaObjectType %q not found%s", via.ObjectType, didYouMean(via.ObjectType, keys(c.out.ObjectTypes)))
+			return
+		}
+		if !midOT.HasMaterializedTable() {
+			c.errf("LT009", fieldPos(f, vn, "objectType"), vp+".objectType",
+				"viaObjectType %q must be a materialized object type", via.ObjectType)
+			return
+		}
+		if via.FromProperty == "" || via.ToProperty == "" {
+			c.errf("LT009", posOf(f, vn), vp, "viaObjectType requires both fromProperty and toProperty")
+			return
+		}
+		if via.FromProperty == via.ToProperty {
+			c.errf("LT009", fieldPos(f, vn, "toProperty"), vp+".toProperty",
+				"viaObjectType.fromProperty and toProperty must be distinct properties (both are %q)", via.FromProperty)
+			return
+		}
+		checkEnd := func(propName, fieldKey, endOTName string) {
+			pr, exists := midOT.Properties[propName]
+			if !exists {
+				c.errf("LT009", fieldPos(f, vn, fieldKey), vp+"."+fieldKey,
+					"property %q not found on intermediary object type %s%s", propName, midOT.APIName, didYouMean(propName, midOT.PropertyOrder))
+				return
+			}
+			if pr.IsDerived() || !pr.Type.Base.IsScalar() {
+				c.errf("LT009", fieldPos(f, vn, fieldKey), vp+"."+fieldKey,
+					"intermediary property %s.%s must be a stored scalar property; got %s", midOT.APIName, propName, pr.Type)
+				return
+			}
+			endOT := c.out.ObjectTypes[endOTName]
+			if endPK := endOT.Properties[endOT.PrimaryKey]; endPK != nil && pr.Type.Base != endPK.Type.Base {
+				c.errf("LT009", fieldPos(f, vn, fieldKey), vp+"."+fieldKey,
+					"intermediary property %s.%s is %s but %s.%s (primary key) is %s", midOT.APIName, propName, pr.Type, endOT.APIName, endOT.PrimaryKey, endPK.Type)
+			}
+		}
+		checkEnd(via.FromProperty, "fromProperty", lt.From.ObjectType)
+		checkEnd(via.ToProperty, "toProperty", lt.To.ObjectType)
+		lt.TableName = midOT.TableName
 		return
 	}
 

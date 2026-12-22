@@ -135,6 +135,54 @@ func (m *memOverlayStore) Links(ctx context.Context, ont *spec.CompiledOntology,
 		return m.base.Links(ctx, ont, from, nav, limit)
 	}
 	lt := n.Link
+	if lt.ViaObjectType != nil {
+		via := lt.ViaObjectType
+		selfProp, otherProp := via.FromProperty, via.ToProperty
+		if !n.FromSide {
+			selfProp, otherProp = otherProp, selfProp
+		}
+		midObjs, _, err := m.Search(ctx, ont, via.ObjectType, objstore.SearchQuery{
+			Where: &objstore.Where{Eq: &objstore.Cmp{Field: selfProp, Value: from.PK}},
+			Limit: limit,
+		})
+		if err != nil || len(midObjs) == 0 {
+			return nil, err
+		}
+		var refs []objstore.ObjectRef
+		seen := map[string]bool{}
+		edges := map[string]map[string]any{}
+		for _, mid := range midObjs {
+			if mid.Props[otherProp] == nil {
+				continue
+			}
+			pk := fmt.Sprint(mid.Props[otherProp])
+			if pk == "" || seen[pk] {
+				continue
+			}
+			seen[pk] = true
+			refs = append(refs, objstore.ObjectRef{Type: n.Target, PK: pk})
+			ep := make(map[string]any, len(mid.Props)+2)
+			for k, v := range mid.Props {
+				ep[k] = v
+			}
+			ep["_viaPk"] = mid.Ref.PK
+			ep["_viaType"] = via.ObjectType
+			edges[pk] = ep
+		}
+		found, err := m.GetMany(ctx, ont, refs)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]*objstore.Object, 0, len(refs))
+		for _, r := range refs {
+			if o := found[r]; o != nil {
+				cp := *o
+				cp.EdgeProps = edges[r.PK]
+				out = append(out, &cp)
+			}
+		}
+		return out, nil
+	}
 	if lt.ForeignKey != nil {
 		fkProp := lt.ForeignKey.Property
 		srcHoldsFK := n.FromSide == objstore.FKHolderIsFrom(lt)

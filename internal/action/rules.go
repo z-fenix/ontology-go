@@ -96,10 +96,17 @@ func renderSet(env *expr.Env, vars map[string]any, ot *spec.ObjectType, set map[
 	return out, nil
 }
 
-// renderLinkSet evaluates a link rule's `set:` block against a joinTable LinkType's edge properties.
-func renderLinkSet(env *expr.Env, vars map[string]any, lt *spec.LinkType, set map[string]string) (map[string]any, error) {
+// renderLinkSet evaluates a link rule's `set:` block against a joinTable LinkType's edge properties
+// or a viaObjectType LinkType's intermediary ObjectType properties.
+func renderLinkSet(ont *spec.CompiledOntology, env *expr.Env, vars map[string]any, lt *spec.LinkType, set map[string]string) (map[string]any, error) {
 	if len(set) == 0 {
 		return nil, nil
+	}
+	propMap := lt.Properties
+	if lt.ViaObjectType != nil {
+		if midOT := ont.ObjectTypes[lt.ViaObjectType.ObjectType]; midOT != nil {
+			propMap = midOT.Properties
+		}
 	}
 	keys := make([]string, 0, len(set))
 	for k := range set {
@@ -108,7 +115,7 @@ func renderLinkSet(env *expr.Env, vars map[string]any, lt *spec.LinkType, set ma
 	sort.Strings(keys)
 	out := make(map[string]any, len(set))
 	for _, k := range keys {
-		prop := lt.Properties[k]
+		prop := propMap[k]
 		if prop == nil {
 			return nil, fmt.Errorf("unknown edge property %q on link %s", k, lt.APIName)
 		}
@@ -304,7 +311,7 @@ func expandRules(ont *spec.CompiledOntology, at *spec.ActionType, env *expr.Env,
 				if lt == nil {
 					return nil, fail(i, fmt.Errorf("unknown link type %q", r.LinkType))
 				}
-				edgeChanges, err = renderLinkSet(env, vars, lt, r.Set)
+				edgeChanges, err = renderLinkSet(ont, env, vars, lt, r.Set)
 				if err != nil {
 					return nil, fail(i, err)
 				}

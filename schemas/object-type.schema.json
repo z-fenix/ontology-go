@@ -82,6 +82,14 @@
     "datasource": {
      "$ref": "object-type.schema.json#/$defs/datasource"
     },
+    "datasources": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "$ref": "object-type.schema.json#/$defs/datasource"
+     },
+     "description": "Ordered multi-datasource bindings fused by primaryKey with PRIMARY/ENRICHMENT lifecycle and priority/MOST_RECENT_VALUE arbitration (OT026)."
+    },
     "authz": {
      "$ref": "object-type.schema.json#/$defs/authz"
     },
@@ -519,11 +527,32 @@
     "table"
    ],
    "properties": {
+    "id": {
+     "type": "string",
+     "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+     "description": "Unique identifier for this datasource binding (required when multiple datasources are declared)."
+    },
     "connector": {
      "type": "string"
     },
     "table": {
      "type": "string"
+    },
+    "primaryKeyColumn": {
+     "type": "string",
+     "description": "Source table column supplying the ObjectType primaryKey for cross-source row fusion."
+    },
+    "lifecycle": {
+     "type": "string",
+     "enum": [
+      "PRIMARY",
+      "ENRICHMENT"
+     ],
+     "description": "PRIMARY (default) governs object existence; ENRICHMENT enriches properties without ever deleting objects."
+    },
+    "priority": {
+     "type": "integer",
+     "description": "Arbitration priority for overlapping properties across datasources (higher wins)."
     },
     "mode": {
      "type": "string",

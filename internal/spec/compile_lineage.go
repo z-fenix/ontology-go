@@ -186,24 +186,29 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 			})
 			addEdge(otID, propID, "OWNS_PROPERTY")
 
-			// Datasource column -> Property
-			if ot.Datasource != nil && !prop.IsDerived() && prop.Type.Base != TVector {
-				col := prop.Column
-				if col == "" {
-					col = ToSnake(propName)
+			// Datasource column -> Property (supports single and multi-datasource bindings)
+			if !prop.IsDerived() && prop.Type.Base != TVector {
+				for idx, ds := range ot.EffectiveDatasources() {
+					col, ok := ds.ContributesProperty(ot, propName)
+					if !ok {
+						continue
+					}
+					dsID := fmt.Sprintf("ds:%s.%s.%s", ds.Connector, ds.Table, col)
+					addNode(LineageNode{
+						ID:    dsID,
+						Kind:  LineageNodeDatasourceColumn,
+						Label: fmt.Sprintf("%s.%s.%s", ds.Connector, ds.Table, col),
+						Metadata: map[string]string{
+							"sourceId":  ds.EffectiveID(idx),
+							"lifecycle": string(ds.Lifecycle.Effective()),
+							"priority":  fmt.Sprintf("%d", ds.Priority),
+							"connector": ds.Connector,
+							"table":     ds.Table,
+							"column":    col,
+						},
+					})
+					addEdge(dsID, propID, "INGESTS_TO")
 				}
-				dsID := fmt.Sprintf("ds:%s.%s.%s", ot.Datasource.Connector, ot.Datasource.Table, col)
-				addNode(LineageNode{
-					ID:    dsID,
-					Kind:  LineageNodeDatasourceColumn,
-					Label: fmt.Sprintf("%s.%s.%s", ot.Datasource.Connector, ot.Datasource.Table, col),
-					Metadata: map[string]string{
-						"connector": ot.Datasource.Connector,
-						"table":     ot.Datasource.Table,
-						"column":    col,
-					},
-				})
-				addEdge(dsID, propID, "INGESTS_TO")
 			}
 
 			// CodeRule -> Property
@@ -239,6 +244,9 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 		}
 		if lt.JoinTable != nil {
 			ltMeta["storage"] = "joinTable"
+		} else if lt.ViaObjectType != nil {
+			ltMeta["storage"] = "viaObjectType"
+			ltMeta["viaObjectType"] = lt.ViaObjectType.ObjectType
 		} else {
 			ltMeta["storage"] = "foreignKey"
 		}
@@ -248,6 +256,9 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 			Label:    firstNonEmpty(lt.DisplayName, ltName),
 			Metadata: ltMeta,
 		})
+		if lt.ViaObjectType != nil {
+			addEdge("ot:"+lt.ViaObjectType.ObjectType, ltID, "BACKS_OBJECTIFIED_LINK")
+		}
 		addEdge("ot:"+lt.From.ObjectType, ltID, "LINKS_FROM")
 		addEdge("ot:"+lt.To.ObjectType, ltID, "LINKS_TO")
 		if lt.ForeignKey != nil {
