@@ -37,9 +37,12 @@ type RowSource interface {
 	ReadLinks(ctx context.Context, p *linkPlan) ([]objstore.LinkRow, error)
 }
 
-// PostgresSource adapts a pgx Querier to RowSource.
+// PostgresSource adapts a pgx Querier to RowSource and optionally carries the raw DSN / custom
+// dialer so logical replication WAL CDC can open a dedicated replication protocol connection.
 type PostgresSource struct {
-	Q Querier
+	Q    Querier
+	DSN  string
+	Dial pgconn.DialFunc
 }
 
 func (s PostgresSource) ReadChanges(ctx context.Context, p *sourcePlan, afterTS *time.Time, afterPK string, limit int) ([]objstore.SourceRow, error) {

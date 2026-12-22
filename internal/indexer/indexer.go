@@ -24,8 +24,11 @@ import (
 
 // Defaults.
 const (
-	DefaultBatchSize    = 1000
-	DefaultFullInterval = time.Hour
+	DefaultBatchSize      = 1000
+	DefaultFullBatchSize  = 5000
+	DefaultCDCBatchLimit  = 1000
+	DefaultCDCIdleTimeout = 500 * time.Millisecond
+	DefaultFullInterval   = time.Hour
 	// MaxDeleteFraction guards against wiping a type when a source query returns nothing by
 	// mistake: a full sync that would delete more than this fraction is refused (see Force).
 	MaxDeleteFraction = 0.5
@@ -45,8 +48,11 @@ type Indexer struct {
 	Connections *Connections
 	// FullInterval is how often a type with a timestampColumn also gets a full snapshot
 	// (to catch hard deletes). Types without a timestampColumn always sync fully.
-	FullInterval time.Duration
-	BatchSize    int
+	FullInterval   time.Duration
+	BatchSize      int
+	FullBatchSize  int
+	CDCBatchLimit  int
+	CDCIdleTimeout time.Duration
 	// Force disables the mass-delete guard for the next full syncs.
 	Force bool
 	// Search, when set, keeps OpenSearch in sync (Spec 4.2) after each datasource sync round.
@@ -86,9 +92,17 @@ type Result struct {
 }
 
 type cursor struct {
-	ts       *time.Time
-	pk       string
-	lastFull *time.Time
+	ts            *time.Time
+	pk            string
+	lastFull      *time.Time
+	fullEpoch     int64
+	fullAfterPK   string
+	fullStartedAt *time.Time
+	fullSeen      int64
+	fullMaxTS     *time.Time
+	fullMaxPK     string
+	cdcLSN        string
+	cdcSlot       string
 }
 
 func (ix *Indexer) batch() int {
@@ -98,6 +112,27 @@ func (ix *Indexer) batch() int {
 	return ix.BatchSize
 }
 
+func (ix *Indexer) fullBatch() int {
+	if ix.FullBatchSize > 0 {
+		return ix.FullBatchSize
+	}
+	return DefaultFullBatchSize
+}
+
+func (ix *Indexer) cdcBatchLimit() int {
+	if ix.CDCBatchLimit > 0 {
+		return ix.CDCBatchLimit
+	}
+	return DefaultCDCBatchLimit
+}
+
+func (ix *Indexer) cdcIdleTimeout() time.Duration {
+	if ix.CDCIdleTimeout > 0 {
+		return ix.CDCIdleTimeout
+	}
+	return DefaultCDCIdleTimeout
+}
+
 // write runs fn in a transaction, unless another replica has taken over since the source was read.
 func (ix *Indexer) write(ctx context.Context, fn func(pgx.Tx) error) error {
 	return lease.InTx(ctx, ix.DB, fn)
@@ -105,14 +140,36 @@ func (ix *Indexer) write(ctx context.Context, fn func(pgx.Tx) error) error {
 
 func (ix *Indexer) loadCursor(ctx context.Context, ont, source string) (cursor, error) {
 	var c cursor
-	var pk *string
-	err := ix.DB.QueryRow(ctx, `SELECT cursor_ts, cursor_pk, last_full_sync FROM indexer.sync_state
-WHERE org_id = $1 AND ontology = $2 AND source = $3`, tenant.OrgFrom(ctx), ont, source).Scan(&c.ts, &pk, &c.lastFull)
+	var pk, afterPK, fullMaxPK, cdcLSN, cdcSlot *string
+	err := ix.DB.QueryRow(ctx, `
+SELECT cursor_ts, cursor_pk, last_full_sync,
+       full_sync_epoch, full_sync_after_pk, full_sync_started_at,
+       full_sync_seen, full_sync_max_ts, full_sync_max_pk,
+       cdc_lsn, cdc_slot
+FROM indexer.sync_state
+WHERE org_id = $1 AND ontology = $2 AND source = $3`, tenant.OrgFrom(ctx), ont, source).Scan(
+		&c.ts, &pk, &c.lastFull,
+		&c.fullEpoch, &afterPK, &c.fullStartedAt,
+		&c.fullSeen, &c.fullMaxTS, &fullMaxPK,
+		&cdcLSN, &cdcSlot,
+	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return cursor{}, nil
 	}
 	if pk != nil {
 		c.pk = *pk
+	}
+	if afterPK != nil {
+		c.fullAfterPK = *afterPK
+	}
+	if fullMaxPK != nil {
+		c.fullMaxPK = *fullMaxPK
+	}
+	if cdcLSN != nil {
+		c.cdcLSN = *cdcLSN
+	}
+	if cdcSlot != nil {
+		c.cdcSlot = *cdcSlot
 	}
 	return c, err
 }
@@ -124,6 +181,88 @@ VALUES ($1, $2, $3, $4, $5, CASE WHEN $6 THEN now() END, now(), NULL)
 ON CONFLICT (org_id, ontology, source) DO UPDATE SET cursor_ts = EXCLUDED.cursor_ts, cursor_pk = EXCLUDED.cursor_pk,
   last_full_sync = COALESCE(EXCLUDED.last_full_sync, indexer.sync_state.last_full_sync),
   last_run_at = now(), last_error = NULL`, tenant.OrgFrom(ctx), ont, source, c.ts, c.pk, full)
+	return err
+}
+
+func saveFullChunkCheckpoint(ctx context.Context, tx pgx.Tx, ont, source string, epoch int64, afterPK string, seen int64, maxTS *time.Time, maxPK string) error {
+	var maxPKPtr *string
+	if maxPK != "" {
+		maxPKPtr = &maxPK
+	}
+	_, err := tx.Exec(ctx, `
+INSERT INTO indexer.sync_state (
+  org_id, ontology, source,
+  full_sync_epoch, full_sync_after_pk, full_sync_started_at,
+  full_sync_seen, full_sync_max_ts, full_sync_max_pk,
+  last_run_at, last_error
+) VALUES ($1, $2, $3, $4, $5, now(), $6, $7, $8, now(), NULL)
+ON CONFLICT (org_id, ontology, source) DO UPDATE SET
+  full_sync_epoch = EXCLUDED.full_sync_epoch,
+  full_sync_after_pk = EXCLUDED.full_sync_after_pk,
+  full_sync_started_at = CASE
+    WHEN indexer.sync_state.full_sync_epoch = EXCLUDED.full_sync_epoch
+     AND indexer.sync_state.full_sync_started_at IS NOT NULL
+    THEN indexer.sync_state.full_sync_started_at
+    ELSE now()
+  END,
+  full_sync_seen = EXCLUDED.full_sync_seen,
+  full_sync_max_ts = EXCLUDED.full_sync_max_ts,
+  full_sync_max_pk = EXCLUDED.full_sync_max_pk,
+  last_run_at = now(),
+  last_error = NULL`, tenant.OrgFrom(ctx), ont, source, epoch, afterPK, seen, maxTS, maxPKPtr)
+	return err
+}
+
+func saveFullSyncComplete(ctx context.Context, tx pgx.Tx, ont, source string, epoch int64, c cursor) error {
+	_, err := tx.Exec(ctx, `
+INSERT INTO indexer.sync_state (
+  org_id, ontology, source, cursor_ts, cursor_pk, last_full_sync,
+  full_sync_epoch, full_sync_after_pk, full_sync_started_at,
+  full_sync_seen, full_sync_max_ts, full_sync_max_pk,
+  last_run_at, last_error
+) VALUES ($1, $2, $3, $4, $5, now(), $6, NULL, NULL, 0, NULL, NULL, now(), NULL)
+ON CONFLICT (org_id, ontology, source) DO UPDATE SET
+  cursor_ts = EXCLUDED.cursor_ts,
+  cursor_pk = EXCLUDED.cursor_pk,
+  last_full_sync = now(),
+  full_sync_epoch = EXCLUDED.full_sync_epoch,
+  full_sync_after_pk = NULL,
+  full_sync_started_at = NULL,
+  full_sync_seen = 0,
+  full_sync_max_ts = NULL,
+  full_sync_max_pk = NULL,
+  last_run_at = now(),
+  last_error = NULL`, tenant.OrgFrom(ctx), ont, source, c.ts, c.pk, epoch)
+	return err
+}
+
+func (ix *Indexer) abortFullSyncCheckpoint(ctx context.Context, ont, source string, epoch int64) {
+	if ctx.Err() != nil {
+		return
+	}
+	orgID := tenant.OrgFrom(ctx)
+	_ = ix.write(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+UPDATE indexer.sync_state
+SET full_sync_after_pk = NULL, full_sync_started_at = NULL, full_sync_seen = 0, full_sync_max_ts = NULL, full_sync_max_pk = NULL
+WHERE org_id = $1 AND ontology = $2 AND source = $3`, orgID, ont, source); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM indexer.sync_epoch_pk WHERE org_id = $1 AND ontology = $2 AND source = $3 AND epoch <= $4`,
+			orgID, ont, source, epoch)
+		return err
+	})
+}
+
+func saveCDCCursor(ctx context.Context, tx pgx.Tx, ont, source, lsn, slot string) error {
+	_, err := tx.Exec(ctx, `
+INSERT INTO indexer.sync_state (org_id, ontology, source, cdc_lsn, cdc_slot, last_run_at, last_error)
+VALUES ($1, $2, $3, $4, $5, now(), NULL)
+ON CONFLICT (org_id, ontology, source) DO UPDATE SET
+  cdc_lsn = EXCLUDED.cdc_lsn,
+  cdc_slot = EXCLUDED.cdc_slot,
+  last_run_at = now(),
+  last_error = NULL`, tenant.OrgFrom(ctx), ont, source, lsn, slot)
 	return err
 }
 
@@ -207,7 +346,8 @@ func (ix *Indexer) SyncObjectDatasource(ctx context.Context, ont *spec.CompiledO
 		interval = DefaultFullInterval
 	}
 	initialSync := cur.lastFull == nil && cur.ts == nil
-	full := forceFull || plan.tsCol == "" || cur.lastFull == nil || time.Since(*cur.lastFull) > interval
+	useCDC := ds.SyncMode.Effective() == spec.DatasourceSyncModeLogicalReplication
+	full := forceFull || cur.fullAfterPK != "" || plan.tsCol == "" || cur.lastFull == nil || time.Since(*cur.lastFull) > interval
 
 	// Inspect source schema drift before pulling rows when backed by PostgreSQL.
 	var drift SchemaDriftReport
@@ -222,7 +362,7 @@ func (ix *Indexer) SyncObjectDatasource(ctx context.Context, ont *spec.CompiledO
 					Ontology:     ont.APIName,
 					ObjectType:   typ,
 					Connector:    ds.Connector,
-					Mode:         syncModeLabel(full, plan.transformSQL != ""),
+					Mode:         syncModeLabel(full, plan.transformSQL != "", useCDC),
 					Status:       "DRIFT_DETECTED",
 					SchemaDrift:  rep,
 					ErrorMessage: blockErr.Error(),
@@ -236,13 +376,19 @@ func (ix *Indexer) SyncObjectDatasource(ctx context.Context, ont *spec.CompiledO
 		ix.recordRun(ctx, ont.APIName, source, res.Stats, err)
 		return res, err
 	}
-	if full {
-		res.Mode = "full"
-		res.Stats, err = ix.fullSync(ctx, ont, plan, q, source, initialSync)
+	switch {
+	case useCDC:
+		res.Mode, res.Stats, err = ix.syncLogicalReplication(ctx, ont, plan, q, source, cur, forceFull, initialSync)
 		if err == nil {
 			metrics.SetIndexerLag(metricsSource(ctx, ont, source), 0)
 		}
-	} else {
+	case full:
+		res.Mode = "full"
+		res.Stats, err = ix.fullSync(ctx, ont, plan, q, source, cur, initialSync)
+		if err == nil {
+			metrics.SetIndexerLag(metricsSource(ctx, ont, source), 0)
+		}
+	default:
 		res.Mode = "incremental"
 		res.Stats, err = ix.incremental(ctx, ont, plan, q, source, cur, initialSync)
 	}
@@ -260,7 +406,7 @@ func (ix *Indexer) SyncObjectDatasource(ctx context.Context, ont *spec.CompiledO
 		Ontology:     ont.APIName,
 		ObjectType:   typ,
 		Connector:    ds.Connector,
-		Mode:         syncModeLabel(full, plan.transformSQL != ""),
+		Mode:         syncModeLabel(res.Mode == "full", plan.transformSQL != "", res.Mode == "logical_replication"),
 		Status:       status,
 		RowsSynced:   int64(res.Stats.Inserted + res.Stats.Updated),
 		RowsDeleted:  int64(res.Stats.Deleted),
@@ -299,7 +445,10 @@ func (ix *Indexer) leaveToPipelines(ctx context.Context, ont *spec.CompiledOntol
 	return nil
 }
 
-func syncModeLabel(full, hasTransform bool) string {
+func syncModeLabel(full, hasTransform, isCDC bool) string {
+	if isCDC {
+		return "LOGICAL_REPLICATION"
+	}
 	if hasTransform {
 		return "TRANSFORM"
 	}
@@ -342,61 +491,118 @@ func (ix *Indexer) incremental(ctx context.Context, ont *spec.CompiledOntology, 
 	}
 }
 
-// fullSync reads every source row, merges it, and soft-deletes source-backed objects that are
-// gone. The whole snapshot commits in one transaction so readers never see a half-applied view.
-func (ix *Indexer) fullSync(ctx context.Context, ont *spec.CompiledOntology, p *sourcePlan, q RowSource, source string, initialSync bool) (objstore.SyncStats, error) {
+// fullSync reads every source row in bounded resumable chunks (default 5,000 rows per short
+// transaction), tracks seen primary keys in indexer.sync_epoch_pk, and reconciles missing rows
+// against the epoch in a finalization transaction with the mass-delete guard.
+func (ix *Indexer) fullSync(ctx context.Context, ont *spec.CompiledOntology, p *sourcePlan, q RowSource, source string, cur cursor, initialSync bool) (objstore.SyncStats, error) {
 	var total objstore.SyncStats
+	orgID := tenant.OrgFrom(ctx)
+	batchSize := ix.fullBatch()
+	opts := objstore.SyncOptions{EmitOutbox: true, InitialSync: initialSync, SourceID: p.sourceID}
+
+	epoch := cur.fullEpoch + 1
+	after := ""
+	seen := int64(0)
 	var maxTS *time.Time
-	var maxPK string
-	present := []string{}
-	opts := objstore.SyncOptions{EmitOutbox: true, InitialSync: initialSync, HoldEvents: true, SourceID: p.sourceID}
-	err := ix.write(ctx, func(tx pgx.Tx) error {
-		after := ""
-		for {
-			rows, err := q.ReadPage(ctx, p, after, ix.batch())
-			if err != nil {
-				return err
+	maxPK := ""
+	if cur.fullAfterPK != "" && cur.fullEpoch > 0 {
+		// Resume an interrupted chunked full sync from its committed primary-key checkpoint.
+		epoch = cur.fullEpoch
+		after = cur.fullAfterPK
+		seen = cur.fullSeen
+		maxTS = cur.fullMaxTS
+		maxPK = cur.fullMaxPK
+	}
+
+	for {
+		rows, err := q.ReadPage(ctx, p, after, batchSize)
+		if err != nil {
+			return total, err
+		}
+		if len(rows) == 0 {
+			break
+		}
+		pks := make([]string, 0, len(rows))
+		nextMaxTS := maxTS
+		nextMaxPK := maxPK
+		for _, r := range rows {
+			if r.PK != "" {
+				pks = append(pks, r.PK)
 			}
-			if len(rows) == 0 {
-				break
+			if p.tsCol != "" && (nextMaxTS == nil || r.TS.After(*nextMaxTS) || (r.TS.Equal(*nextMaxTS) && r.PK > nextMaxPK)) {
+				ts := r.TS
+				nextMaxTS, nextMaxPK = &ts, r.PK
 			}
+		}
+		nextAfter := rows[len(rows)-1].PK
+		nextSeen := seen + int64(len(rows))
+		var chunkStats objstore.SyncStats
+		err = ix.write(ctx, func(tx pgx.Tx) error {
 			st, err := ix.Store.UpsertFromSourceWith(ctx, tx, ont, p.ot.APIName, rows, opts)
 			if err != nil {
 				return err
 			}
-			total.Add(st)
-			for _, r := range rows {
-				present = append(present, r.PK)
-				if p.tsCol != "" && (maxTS == nil || r.TS.After(*maxTS) || (r.TS.Equal(*maxTS) && r.PK > maxPK)) {
-					ts := r.TS
-					maxTS, maxPK = &ts, r.PK
+			chunkStats = st
+			if len(pks) > 0 {
+				if _, err := tx.Exec(ctx, `
+INSERT INTO indexer.sync_epoch_pk (org_id, ontology, source, epoch, pk)
+SELECT $1, $2, $3, $4, pk FROM unnest($5::text[]) AS pk
+ON CONFLICT DO NOTHING`, orgID, ont.APIName, source, epoch, pks); err != nil {
+					return err
 				}
 			}
-			after = rows[len(rows)-1].PK
-			if len(rows) < ix.batch() {
-				break
-			}
+			return saveFullChunkCheckpoint(ctx, tx, ont.APIName, source, epoch, nextAfter, nextSeen, nextMaxTS, nextMaxPK)
+		})
+		if err != nil {
+			return total, err
 		}
+		total.Add(chunkStats)
+		after = nextAfter
+		seen = nextSeen
+		maxTS = nextMaxTS
+		maxPK = nextMaxPK
+		if len(rows) < batchSize {
+			break
+		}
+	}
+
+	var deleted int
+	err := ix.write(ctx, func(tx pgx.Tx) error {
 		existing, err := ix.Store.CountSourcedForSource(ctx, tx, ont, p.ot.APIName, p.sourceID)
 		if err != nil {
 			return err
 		}
-		if gone := existing - (total.Inserted + total.Updated + total.Unchanged); !ix.Force && existing >= 10 &&
-			float64(gone) > MaxDeleteFraction*float64(existing) {
-			return fmt.Errorf("%w: %d of %d %s objects are missing from the source; rerun with force after checking it",
-				ErrDeleteGuard, gone, existing, p.ot.APIName)
-		}
-		deleted, err := ix.Store.MarkMissingFromSourceWith(ctx, tx, ont, p.ot.APIName, present, opts)
+		gone, err := ix.Store.CountMissingNotInEpoch(ctx, tx, ont, p.ot.APIName, source, epoch, p.sourceID)
 		if err != nil {
 			return err
 		}
-		total.Deleted = deleted
-		if err := saveCursor(ctx, tx, ont.APIName, source, cursor{ts: maxTS, pk: maxPK}, true); err != nil {
+		if !ix.Force && existing >= 10 && float64(gone) > MaxDeleteFraction*float64(existing) {
+			return fmt.Errorf("%w: %d of %d %s objects are missing from the source; rerun with force after checking it",
+				ErrDeleteGuard, gone, existing, p.ot.APIName)
+		}
+		n, err := ix.Store.MarkMissingNotInEpochWith(ctx, tx, ont, p.ot.APIName, source, epoch, opts)
+		if err != nil {
 			return err
 		}
-		return objstore.ReleaseHeldEvents(ctx, tx)
+		deleted = n
+		if err := saveFullSyncComplete(ctx, tx, ont.APIName, source, epoch, cursor{ts: maxTS, pk: maxPK}); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM indexer.sync_epoch_pk WHERE org_id = $1 AND ontology = $2 AND source = $3 AND epoch <= $4`,
+			orgID, ont.APIName, source, epoch)
+		return err
 	})
-	return total, err
+	if errors.Is(err, ErrDeleteGuard) {
+		// Clear the incomplete checkpoint so the next run (after fixing the source or setting --force)
+		// starts a clean full-table scan without deleting any objects.
+		ix.abortFullSyncCheckpoint(ctx, ont.APIName, source, epoch)
+		return total, err
+	}
+	if err != nil {
+		return total, err
+	}
+	total.Deleted = deleted
+	return total, nil
 }
 
 // SyncLinkType syncs one many-to-many join table (always a full snapshot).

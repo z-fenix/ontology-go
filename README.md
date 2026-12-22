@@ -148,11 +148,13 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | OT030 | 错误 | 管道变换 SQL 或 Schema Drift 策略非法：datasource.transformSql 必须是单条只读 SELECT/CTE 查询且禁止 DML/DDL；schemaDriftPolicy 必须为 WARN、BLOCK 或 IGNORE。 |
 | OT031 | 错误 | 索引声明非法：indexes 的每一项须有 1 到 8 个不重复的字段，且是本类型已声明、可排序的存储属性（不能是派生、向量、数组、结构或地理类型）；direction 为 asc 或 desc；不能有两个相同的索引；VIRTUAL 数据源的类型不能声明索引。 |
 | OT032 | 警告 | 索引字段可能过长：PostgreSQL 会拒绝索引项超过约 2700 字节的行，写入时才报错。建议给索引里的 string 字段设置 maxLength 或 enum，各字段合计不超过 600 个字符。主键、唯一属性和外键除外，它们本来就有索引。 |
+| OT033 | 错误 | 逻辑复制同步配置非法：datasource.syncMode 必须为 polling 或 logical_replication；logical_replication 仅支持物化（非 VIRTUAL）的 postgres 连接器且不可与 transformSql 同时使用，replicationSlot/publication 须为合法小写 PostgreSQL 标识符。 |
 | WS001 | 错误 | Writeback Sink 定义非法：writebackSink 必须具有唯一的 apiName，精确指定 connector 或 webhook 之一，并提供必填目标表或主题及合法操作列表。 |
 | WS002 | 错误 | Writeback Sink 引用了未知本体资产：writebackSink 引用的 objectType、connector、webhook 或 columnMapping 属性必须在本体中已声明且类型受支持。 |
 | AU006 | 错误 | ObjectSet 集合触发器配置非法：trigger.objectSet 必须引用已存在的 objectType、合法的 mode（ADDED/REMOVED/THRESHOLD），且 THRESHOLD 模式必须提供 thresholdOp 与 thresholdValue。 |
 | AU007 | 错误 | 时序阈值触发器配置非法：trigger.timeseries 必须引用已存在对象类型上的 timeseries 属性，并提供合法的 agg 与比较运算符 op。 |
 | AU008 | 错误 | 自动化效应配置非法（action / effect.agentTask）：automationType 必须精确声明 action 或 effect.agentTask 之一；agentTask 必须包含非空 prompt、合法的 guardrailMode（READ_ONLY 或 APPROVAL_REQUIRED），若声明 agentType 必须指向已定义的智能体类型。 |
+| AU009 | 错误 | 自动化重试策略配置非法：automationType.retryPolicy 的 maxAttempts 须在 1..10，initialBackoffSeconds 须在 1..3600，maxBackoffSeconds 不得小于 initialBackoffSeconds 且不超过 86400，backoffMultiplier 须在 1.0..10.0。 |
 | AG001 | 错误 | 智能体类型基本契约非法：agentType 必须声明 systemPrompt 或 promptVersionRef，permissionMode 仅支持 plan/default/auto_safe，护栏策略与模型参数须在允许范围内。 |
 | AG002 | 错误 | 智能体能力白名单引用了未知资产：agentType.capabilities 引用的 objectTypes、@interfaceTypes、linkTypes、actionTypes 或 functionTypes 必须在当前本体中已声明。 |
 | AG003 | 错误 | 智能体动作权限或预算配置非法：授予 agentType 的 actionTypes 必须开启 ai.exposeToAgents=true，且 maxTurns、maxCostCny、maxPromptLeakChars 不可为负数。 |

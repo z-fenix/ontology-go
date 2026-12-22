@@ -370,6 +370,21 @@ func (l DatasourceLifecycle) Effective() DatasourceLifecycle {
 	return DatasourceLifecyclePrimary
 }
 
+// DatasourceSyncMode selects polling (default) vs PostgreSQL logical replication WAL CDC.
+type DatasourceSyncMode string
+
+const (
+	DatasourceSyncModePolling            DatasourceSyncMode = "polling"
+	DatasourceSyncModeLogicalReplication DatasourceSyncMode = "logical_replication"
+)
+
+func (m DatasourceSyncMode) Effective() DatasourceSyncMode {
+	if m == DatasourceSyncModeLogicalReplication {
+		return DatasourceSyncModeLogicalReplication
+	}
+	return DatasourceSyncModePolling
+}
+
 type Datasource struct {
 	ID                string              `json:"id,omitempty"`
 	Connector         string              `json:"connector"`
@@ -378,6 +393,9 @@ type Datasource struct {
 	Lifecycle         DatasourceLifecycle `json:"lifecycle,omitempty"`
 	Priority          int                 `json:"priority,omitempty"`
 	Mode              DatasourceMode      `json:"mode,omitempty"`
+	SyncMode          DatasourceSyncMode  `json:"syncMode,omitempty"`
+	ReplicationSlot   string              `json:"replicationSlot,omitempty"`
+	Publication       string              `json:"publication,omitempty"`
 	Endpoint          string              `json:"endpoint,omitempty"`
 	ItemsPath         string              `json:"itemsPath,omitempty"`
 	ColumnMapping     map[string]string   `json:"columnMapping,omitempty"`
@@ -882,16 +900,54 @@ type AutomationEffect struct {
 	AgentTask *AutomationAgentTask `yaml:"agentTask,omitempty" json:"agentTask,omitempty"`
 }
 
+// AutomationRetryPolicy configures exponential-backoff automatic retries for transient action failures.
+type AutomationRetryPolicy struct {
+	MaxAttempts           int     `yaml:"maxAttempts,omitempty" json:"maxAttempts,omitempty"`
+	InitialBackoffSeconds int     `yaml:"initialBackoffSeconds,omitempty" json:"initialBackoffSeconds,omitempty"`
+	MaxBackoffSeconds     int     `yaml:"maxBackoffSeconds,omitempty" json:"maxBackoffSeconds,omitempty"`
+	BackoffMultiplier     float64 `yaml:"backoffMultiplier,omitempty" json:"backoffMultiplier,omitempty"`
+}
+
+// Effective returns normalized retry settings. A nil policy disables retries (MaxAttempts = 1).
+func (p *AutomationRetryPolicy) Effective() AutomationRetryPolicy {
+	if p == nil {
+		return AutomationRetryPolicy{
+			MaxAttempts:           1,
+			InitialBackoffSeconds: 5,
+			MaxBackoffSeconds:     300,
+			BackoffMultiplier:     2.0,
+		}
+	}
+	out := *p
+	if out.MaxAttempts <= 0 {
+		out.MaxAttempts = 3
+	}
+	if out.InitialBackoffSeconds <= 0 {
+		out.InitialBackoffSeconds = 5
+	}
+	if out.MaxBackoffSeconds <= 0 {
+		out.MaxBackoffSeconds = 300
+	}
+	if out.MaxBackoffSeconds < out.InitialBackoffSeconds {
+		out.MaxBackoffSeconds = out.InitialBackoffSeconds
+	}
+	if out.BackoffMultiplier <= 0 {
+		out.BackoffMultiplier = 2.0
+	}
+	return out
+}
+
 // AutomationType is an event- or schedule-triggered rule that runs an action or governed autonomous
 // agentTask without a human initiating it (Spec 7.2's Automate).
 type AutomationType struct {
-	APIName     string            `json:"apiName"`
-	DisplayName string            `json:"displayName"`
-	Description string            `json:"description,omitempty"`
-	I18n        I18nMap           `json:"i18n,omitempty"`
-	Enabled     bool              `json:"enabled"`
-	Trigger     AutomationTrigger `json:"trigger"`
-	Action      AutomationAction  `json:"action,omitempty"`
-	Effect      *AutomationEffect `json:"effect,omitempty"`
-	Pos         SourcePos         `json:"-"`
+	APIName     string                 `json:"apiName"`
+	DisplayName string                 `json:"displayName"`
+	Description string                 `json:"description,omitempty"`
+	I18n        I18nMap                `json:"i18n,omitempty"`
+	Enabled     bool                   `json:"enabled"`
+	Trigger     AutomationTrigger      `json:"trigger"`
+	Action      AutomationAction       `json:"action,omitempty"`
+	Effect      *AutomationEffect      `json:"effect,omitempty"`
+	RetryPolicy *AutomationRetryPolicy `json:"retryPolicy,omitempty"`
+	Pos         SourcePos              `json:"-"`
 }

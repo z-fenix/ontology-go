@@ -535,27 +535,74 @@ func (s *Store) MarkMissingFromSourceWith(ctx context.Context, tx DB, ont *spec.
 	return s.deleteWhere(ctx, tx, ont, typ, `NOT ("_pk" = ANY($2::text[]))`, present, opts)
 }
 
+const missingNotInEpochCond = `NOT EXISTS (
+  SELECT 1 FROM indexer.sync_epoch_pk s
+  WHERE s.org_id = $1 AND s.ontology = $2 AND s.source = $3 AND s.epoch = $4 AND s.pk = "_pk"
+)`
+
+// MarkMissingNotInEpochWith soft-deletes source-backed objects whose primary keys were not recorded
+// in indexer.sync_epoch_pk for (org_id, ont.APIName, sourceKey, epoch). It handles single-source,
+// pipeline-backed, and multi-datasource types identically to MarkMissingFromSourceWith without
+// binding an unbounded PK slice in process memory.
+func (s *Store) MarkMissingNotInEpochWith(ctx context.Context, tx DB, ont *spec.CompiledOntology, typ, sourceKey string, epoch int64, opts SyncOptions) (int, error) {
+	return s.deleteWhereArgs(ctx, tx, ont, typ, missingNotInEpochCond, []any{ont.APIName, sourceKey, epoch}, opts)
+}
+
+// CountMissingNotInEpoch returns how many live sourced objects of typ (for sourceID when multi-datasource)
+// are absent from indexer.sync_epoch_pk for the given epoch. Used by the indexer's mass-delete guard.
+func (s *Store) CountMissingNotInEpoch(ctx context.Context, db DB, ont *spec.CompiledOntology, typ, sourceKey string, epoch int64, sourceID string) (int, error) {
+	m, err := sourceMeta(ont, typ)
+	if err != nil {
+		return 0, err
+	}
+	orgID := tenant.OrgFrom(ctx)
+	if sourceID != "" || m.ot.IsMultiDatasource() {
+		sid, ds, err := resolveDatasourceByID(m.ot, sourceID)
+		if err != nil {
+			return 0, err
+		}
+		if ds.Lifecycle.Effective() == spec.DatasourceLifecycleEnrichment {
+			return 0, nil
+		}
+		var n int
+		err = db.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE "_org_id" = $1 AND NOT "_deleted" AND "_source_states" ? $5 AND %s`, m.ident, missingNotInEpochCond),
+			orgID, ont.APIName, sourceKey, epoch, sid).Scan(&n)
+		return n, err
+	}
+	var n int
+	err = db.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE "_org_id" = $1 AND "_source_ts" IS NOT NULL AND NOT "_deleted" AND %s`, m.ident, missingNotInEpochCond),
+		orgID, ont.APIName, sourceKey, epoch).Scan(&n)
+	return n, err
+}
+
 func (s *Store) deleteWhere(ctx context.Context, tx DB, ont *spec.CompiledOntology, typ, cond string, pks []string, opts SyncOptions) (int, error) {
+	return s.deleteWhereArgs(ctx, tx, ont, typ, cond, []any{pks}, opts)
+}
+
+func (s *Store) deleteWhereArgs(ctx context.Context, tx DB, ont *spec.CompiledOntology, typ, cond string, condArgs []any, opts SyncOptions) (int, error) {
 	m, err := sourceMeta(ont, typ)
 	if err != nil {
 		return 0, err
 	}
 	if m.ot.IsMultiDatasource() || opts.SourceID != "" {
-		return s.deleteMultiSource(ctx, tx, ont, m, cond, pks, opts)
+		return s.deleteMultiSourceArgs(ctx, tx, ont, m, cond, condArgs, opts)
 	}
-	if err := s.keepSupplied(ctx, tx, ont, m, cond, pks, opts); err != nil {
+	if err := s.keepSuppliedArgs(ctx, tx, ont, m, cond, condArgs, opts); err != nil {
 		return 0, err
 	}
 	orgID := tenant.OrgFrom(ctx)
+	args := make([]any, 0, 1+len(condArgs))
+	args = append(args, orgID)
+	args = append(args, condArgs...)
 	if !opts.EmitOutbox {
-		tag, err := tx.Exec(ctx, fmt.Sprintf(deleteFromSource, m.ident, cond), orgID, pks)
+		tag, err := tx.Exec(ctx, fmt.Sprintf(deleteFromSource, m.ident, cond), args...)
 		if err != nil {
 			return 0, err
 		}
 		return int(tag.RowsAffected()), nil
 	}
 	q := fmt.Sprintf(deleteFromSource+" RETURNING %s", m.ident, cond, m.selectList())
-	rows, err := tx.Query(ctx, q, orgID, pks)
+	rows, err := tx.Query(ctx, q, args...)
 	if err != nil {
 		return 0, err
 	}

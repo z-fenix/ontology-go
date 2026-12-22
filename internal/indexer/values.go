@@ -75,6 +75,8 @@ func normalize(base spec.BaseType, v any) (any, error) {
 			for _, layout := range []string{
 				time.RFC3339Nano,
 				"2006-01-02 15:04:05.999999999Z07:00",
+				"2006-01-02 15:04:05.999999999-0700",
+				"2006-01-02 15:04:05.999999999Z07",
 				"2006-01-02 15:04:05.999999999",
 				time.DateOnly,
 			} {

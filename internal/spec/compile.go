@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -65,6 +66,9 @@ type rawDatasource struct {
 	Lifecycle         string            `yaml:"lifecycle"`
 	Priority          int               `yaml:"priority"`
 	Mode              string            `yaml:"mode"`
+	SyncMode          string            `yaml:"syncMode"`
+	ReplicationSlot   string            `yaml:"replicationSlot"`
+	Publication       string            `yaml:"publication"`
 	Endpoint          string            `yaml:"endpoint"`
 	ItemsPath         string            `yaml:"itemsPath"`
 	ColumnMapping     map[string]string `yaml:"columnMapping"`
@@ -856,7 +860,7 @@ func (c *compiler) compileDatasources(f string, n *yaml.Node, p string, ot *Obje
 }
 
 func (c *compiler) compileOneDatasource(f string, dn *yaml.Node, dp string, ot *ObjectType, rd *rawDatasource, multi bool) *Datasource {
-	c.checkKeys(f, dn, dp, "id", "connector", "table", "primaryKeyColumn", "lifecycle", "priority", "mode", "endpoint", "itemsPath", "columnMapping", "conflictStrategy", "timestampColumn", "transformSql", "schemaDriftPolicy")
+	c.checkKeys(f, dn, dp, "id", "connector", "table", "primaryKeyColumn", "lifecycle", "priority", "mode", "syncMode", "replicationSlot", "publication", "endpoint", "itemsPath", "columnMapping", "conflictStrategy", "timestampColumn", "transformSql", "schemaDriftPolicy")
 	mode := DatasourceMode(strings.ToUpper(strings.TrimSpace(rd.Mode)))
 	if mode == "" {
 		mode = DatasourceModeMaterialized
@@ -864,6 +868,22 @@ func (c *compiler) compileOneDatasource(f string, dn *yaml.Node, dp string, ot *
 	if mode != DatasourceModeMaterialized && mode != DatasourceModeVirtual {
 		c.errf("OT028", fieldPos(f, dn, "mode"), dp+".mode", "datasource.mode must be MATERIALIZED or VIRTUAL; got %q", rd.Mode)
 		mode = DatasourceModeMaterialized
+	}
+	syncMode := DatasourceSyncMode(strings.ToLower(strings.TrimSpace(rd.SyncMode)))
+	if syncMode == "" {
+		syncMode = DatasourceSyncModePolling
+	}
+	if syncMode != DatasourceSyncModePolling && syncMode != DatasourceSyncModeLogicalReplication {
+		c.errf("OT033", fieldPos(f, dn, "syncMode"), dp+".syncMode", "datasource.syncMode must be polling or logical_replication; got %q", rd.SyncMode)
+		syncMode = DatasourceSyncModePolling
+	}
+	replSlot := strings.TrimSpace(rd.ReplicationSlot)
+	publication := strings.TrimSpace(rd.Publication)
+	if replSlot != "" && !validPGReplicationIdent(replSlot) {
+		c.errf("OT033", fieldPos(f, dn, "replicationSlot"), dp+".replicationSlot", "replicationSlot %q must contain only lowercase letters, digits, and underscores (starting with a letter or underscore, max 63 chars)", replSlot)
+	}
+	if publication != "" && !validPGReplicationIdent(publication) {
+		c.errf("OT033", fieldPos(f, dn, "publication"), dp+".publication", "publication %q must contain only lowercase letters, digits, and underscores (starting with a letter or underscore, max 63 chars)", publication)
 	}
 	lifecycle := DatasourceLifecycle(strings.ToUpper(strings.TrimSpace(rd.Lifecycle)))
 	if lifecycle == "" {
@@ -897,6 +917,9 @@ func (c *compiler) compileOneDatasource(f string, dn *yaml.Node, dp string, ot *
 		Lifecycle:         lifecycle,
 		Priority:          rd.Priority,
 		Mode:              mode,
+		SyncMode:          syncMode,
+		ReplicationSlot:   replSlot,
+		Publication:       publication,
 		Endpoint:          strings.TrimSpace(rd.Endpoint),
 		ItemsPath:         strings.TrimSpace(rd.ItemsPath),
 		ColumnMapping:     rd.ColumnMapping,
@@ -914,11 +937,27 @@ func (c *compiler) compileOneDatasource(f string, dn *yaml.Node, dp string, ot *
 	conn, connOK := c.out.Connectors[ds.Connector]
 	if !connOK {
 		c.errf("OT005", fieldPos(f, dn, "connector"), dp+".connector", "connector %q is not declared in ontology.connectors%s", ds.Connector, didYouMean(ds.Connector, keys(c.out.Connectors)))
-	} else if ds.Mode == DatasourceModeVirtual {
-		switch strings.ToLower(strings.TrimSpace(conn.Kind)) {
-		case "postgres", "mysql", "rest":
-		default:
-			c.errf("OT028", fieldPos(f, dn, "mode"), dp+".mode", "datasource.mode VIRTUAL only supports postgres, mysql, or rest connectors; got %q", conn.Kind)
+	} else {
+		if ds.Mode == DatasourceModeVirtual {
+			switch strings.ToLower(strings.TrimSpace(conn.Kind)) {
+			case "postgres", "mysql", "rest":
+			default:
+				c.errf("OT028", fieldPos(f, dn, "mode"), dp+".mode", "datasource.mode VIRTUAL only supports postgres, mysql, or rest connectors; got %q", conn.Kind)
+			}
+		}
+		if ds.SyncMode == DatasourceSyncModeLogicalReplication {
+			kind := strings.ToLower(strings.TrimSpace(conn.Kind))
+			if kind != "" && kind != "postgres" {
+				c.errf("OT033", fieldPos(f, dn, "syncMode"), dp+".syncMode", "datasource.syncMode logical_replication only supports postgres connectors; got %q", conn.Kind)
+			}
+		}
+	}
+	if ds.SyncMode == DatasourceSyncModeLogicalReplication {
+		if ds.Mode == DatasourceModeVirtual {
+			c.errf("OT033", fieldPos(f, dn, "syncMode"), dp+".syncMode", "datasource.syncMode logical_replication cannot be used with mode VIRTUAL")
+		}
+		if ds.TransformSQL != "" {
+			c.errf("OT033", fieldPos(f, dn, "syncMode"), dp+".syncMode", "datasource.syncMode logical_replication cannot be combined with transformSql")
 		}
 	}
 	if ds.Table == "" && ds.Endpoint == "" {
@@ -1310,4 +1349,10 @@ func checksum(o *CompiledOntology) (string, error) {
 	}
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+var rePGReplicationIdent = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
+
+func validPGReplicationIdent(s string) bool {
+	return rePGReplicationIdent.MatchString(s)
 }

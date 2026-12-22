@@ -88,12 +88,15 @@ func storable(m *tableMeta, props map[string]any) map[string]any {
 	return out
 }
 
-// keepSupplied takes the objects that cond matches and pipelines supply out of the hands of the datasource, which no
+// keepSuppliedArgs takes the objects that cond matches and pipelines supply out of the hands of the datasource, which no
 // longer supplies them.
-func (s *Store) keepSupplied(ctx context.Context, tx DB, ont *spec.CompiledOntology, m *tableMeta, cond string, pks []string, opts SyncOptions) error {
+func (s *Store) keepSuppliedArgs(ctx context.Context, tx DB, ont *spec.CompiledOntology, m *tableMeta, cond string, condArgs []any, opts SyncOptions) error {
+	args := make([]any, 0, 1+len(condArgs))
+	args = append(args, tenant.OrgFrom(ctx))
+	args = append(args, condArgs...)
 	rows, err := tx.Query(ctx, fmt.Sprintf(`UPDATE %s SET "_source_ts" = NULL, "_unsourced_props" = '{}'
 WHERE "_org_id" = $1 AND "_source_ts" IS NOT NULL AND NOT "_deleted" AND "_pipeline_ids" <> '{}' AND %s RETURNING "_pk"`, m.ident, cond),
-		tenant.OrgFrom(ctx), pks)
+		args...)
 	if err != nil {
 		return err
 	}

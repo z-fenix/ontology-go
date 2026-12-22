@@ -12,14 +12,15 @@ import (
 
 // rawAutomationType is the YAML shape of an `automationType`/`automationTypes` block.
 type rawAutomationType struct {
-	APIName     string            `yaml:"apiName"`
-	DisplayName string            `yaml:"displayName"`
-	Description string            `yaml:"description"`
-	I18n        I18nMap           `yaml:"i18n"`
-	Enabled     *bool             `yaml:"enabled"` // nil means true: an automation is on unless turned off
-	Trigger     rawAutomationTrig `yaml:"trigger"`
-	Action      *AutomationAction `yaml:"action"`
-	Effect      *AutomationEffect `yaml:"effect"`
+	APIName     string                 `yaml:"apiName"`
+	DisplayName string                 `yaml:"displayName"`
+	Description string                 `yaml:"description"`
+	I18n        I18nMap                `yaml:"i18n"`
+	Enabled     *bool                  `yaml:"enabled"` // nil means true: an automation is on unless turned off
+	Trigger     rawAutomationTrig      `yaml:"trigger"`
+	Action      *AutomationAction      `yaml:"action"`
+	Effect      *AutomationEffect      `yaml:"effect"`
+	RetryPolicy *AutomationRetryPolicy `yaml:"retryPolicy"`
 }
 
 // rawAutomationTrig mirrors AutomationTrigger but as pointers, so YAML decoding leaves whichever
@@ -67,7 +68,7 @@ func validTimezone(name string) bool {
 func (c *compiler) compileAutomationType(l located[rawAutomationType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "automationTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "enabled", "trigger", "action", "effect")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "enabled", "trigger", "action", "effect", "retryPolicy")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "automation apiName %q must match %s", r.APIName, reMemberName)
 	}
@@ -87,13 +88,16 @@ func (c *compiler) compileAutomationType(l located[rawAutomationType]) {
 		act = *r.Action
 	}
 	at := &AutomationType{APIName: r.APIName, DisplayName: r.DisplayName, Description: r.Description, I18n: r.I18n,
-		Enabled: enabled, Action: act, Effect: r.Effect, Pos: posOf(f, n)}
+		Enabled: enabled, Action: act, Effect: r.Effect, RetryPolicy: r.RetryPolicy, Pos: posOf(f, n)}
 	if at.DisplayName == "" {
 		at.DisplayName = r.APIName
 	}
 	c.out.Automations[r.APIName] = at
 
 	c.compileAutomationTrigger(f, n, p, at, r.Trigger)
+	if r.RetryPolicy != nil {
+		c.compileAutomationRetryPolicy(f, n, p, at)
+	}
 	hasAction := r.Action != nil && strings.TrimSpace(r.Action.Type) != ""
 	hasAgentTask := r.Effect != nil && r.Effect.AgentTask != nil
 	if hasAction == hasAgentTask {
@@ -246,5 +250,42 @@ func (c *compiler) compileAutomationAgentTask(f string, n *yaml.Node, p string, 
 	}
 	if task.MaxTurns == 0 {
 		task.MaxTurns = 5
+	}
+}
+
+func (c *compiler) compileAutomationRetryPolicy(f string, n *yaml.Node, p string, at *AutomationType) {
+	rn := fieldNode(n, "retryPolicy")
+	rp := p + ".retryPolicy"
+	c.checkKeys(f, rn, rp, "maxAttempts", "initialBackoffSeconds", "maxBackoffSeconds", "backoffMultiplier")
+	pol := at.RetryPolicy
+	if pol == nil {
+		return
+	}
+	if pol.MaxAttempts == 0 {
+		pol.MaxAttempts = 3
+	}
+	if pol.MaxAttempts < 1 || pol.MaxAttempts > 10 {
+		c.errf("AU009", fieldPos(f, rn, "maxAttempts"), rp+".maxAttempts", "retryPolicy.maxAttempts must be between 1 and 10; got %d", pol.MaxAttempts)
+	}
+	if pol.InitialBackoffSeconds == 0 {
+		pol.InitialBackoffSeconds = 5
+	}
+	if pol.InitialBackoffSeconds < 1 || pol.InitialBackoffSeconds > 3600 {
+		c.errf("AU009", fieldPos(f, rn, "initialBackoffSeconds"), rp+".initialBackoffSeconds", "retryPolicy.initialBackoffSeconds must be between 1 and 3600; got %d", pol.InitialBackoffSeconds)
+	}
+	if pol.MaxBackoffSeconds == 0 {
+		pol.MaxBackoffSeconds = 300
+		if pol.MaxBackoffSeconds < pol.InitialBackoffSeconds {
+			pol.MaxBackoffSeconds = pol.InitialBackoffSeconds
+		}
+	}
+	if pol.MaxBackoffSeconds < pol.InitialBackoffSeconds || pol.MaxBackoffSeconds > 86400 {
+		c.errf("AU009", fieldPos(f, rn, "maxBackoffSeconds"), rp+".maxBackoffSeconds", "retryPolicy.maxBackoffSeconds must be between initialBackoffSeconds (%d) and 86400; got %d", pol.InitialBackoffSeconds, pol.MaxBackoffSeconds)
+	}
+	if pol.BackoffMultiplier == 0 {
+		pol.BackoffMultiplier = 2.0
+	}
+	if pol.BackoffMultiplier < 1.0 || pol.BackoffMultiplier > 10.0 {
+		c.errf("AU009", fieldPos(f, rn, "backoffMultiplier"), rp+".backoffMultiplier", "retryPolicy.backoffMultiplier must be between 1.0 and 10.0; got %g", pol.BackoffMultiplier)
 	}
 }

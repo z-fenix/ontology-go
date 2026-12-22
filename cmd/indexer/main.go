@@ -132,8 +132,9 @@ func run(opt options) error {
 	searchURL := os.Getenv("ONTO_SEARCH_URL")
 	indexerFor := func(sc tenant.Scope) *indexer.Indexer {
 		ix := &indexer.Indexer{DB: pool, Force: opt.force && sc.Org == cmp.Or(opt.org, tenant.DefaultOrgID),
-			Connections:  &indexer.Connections{Addresses: indexer.OperatorAddresses{}},
-			FullInterval: envDuration("ONTO_INDEXER_FULL_INTERVAL", indexer.DefaultFullInterval)}
+			Connections:   &indexer.Connections{Addresses: indexer.OperatorAddresses{}},
+			FullInterval:  envDuration("ONTO_INDEXER_FULL_INTERVAL", indexer.DefaultFullInterval),
+			FullBatchSize: envInt("ONTO_INDEXER_FULL_BATCH_SIZE", indexer.DefaultFullBatchSize)}
 		if sc.Org != tenant.DefaultOrgID {
 			ix.DB = orgPool
 			ix.Connections.Addresses = indexer.OrganizationAddresses{Secrets: vault, Egress: secrets.EgressStoreFromEnv(orgPool)}
@@ -216,6 +217,15 @@ func envDuration(k string, d time.Duration) time.Duration {
 	if v := os.Getenv(k); v != "" {
 		if p, err := time.ParseDuration(v); err == nil {
 			return p
+		}
+	}
+	return d
+}
+
+func envInt(k string, d int) int {
+	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
 		}
 	}
 	return d

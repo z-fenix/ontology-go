@@ -202,7 +202,9 @@ SELECT $1, $2, $3, pk, 'ObjectEdited', $4::jsonb FROM unnest($5::text[]) AS pk`,
 	for _, lt := range objstore.LinkTypesTouching(next, m.ObjectType) {
 		sources = append(sources, "link:"+lt)
 	}
-	tag, err := tx.Exec(ctx, `UPDATE indexer.sync_state SET last_full_sync = NULL WHERE org_id = $1 AND ontology = $2 AND source = ANY($3::text[])`,
+	tag, err := tx.Exec(ctx, `UPDATE indexer.sync_state
+SET last_full_sync = NULL, full_sync_after_pk = NULL, full_sync_started_at = NULL, full_sync_seen = 0, full_sync_max_ts = NULL, full_sync_max_pk = NULL
+WHERE org_id = $1 AND ontology = $2 AND source = ANY($3::text[])`,
 		orgID, next.APIName, sources)
 	if err != nil {
 		return nil, err

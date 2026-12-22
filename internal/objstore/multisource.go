@@ -513,10 +513,10 @@ WHERE "_org_id" = $1 AND "_pk" = $2 AND NOT "_deleted"`, m.ident), orgID, pk, st
 	return false, nil
 }
 
-// deleteMultiSource handles row disappearances for one named datasource.
+// deleteMultiSourceArgs handles row disappearances for one named datasource.
 // ENRICHMENT deletions never soft-delete objects; PRIMARY deletions only soft-delete when no
 // other PRIMARY source (and no pipeline) still provides the object.
-func (s *Store) deleteMultiSource(ctx context.Context, tx DB, ont *spec.CompiledOntology, m *tableMeta, cond string, pks []string, opts SyncOptions) (int, error) {
+func (s *Store) deleteMultiSourceArgs(ctx context.Context, tx DB, ont *spec.CompiledOntology, m *tableMeta, cond string, condArgs []any, opts SyncOptions) (int, error) {
 	sourceID, ds, err := resolveDatasourceByID(m.ot, opts.SourceID)
 	if err != nil {
 		return 0, err
@@ -525,8 +525,14 @@ func (s *Store) deleteMultiSource(ctx context.Context, tx DB, ont *spec.Compiled
 	isEnrichment := ds.Lifecycle.Effective() == spec.DatasourceLifecycleEnrichment
 	orgID := tenant.OrgFrom(ctx)
 
-	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT "_pk" FROM %s WHERE "_org_id" = $1 AND NOT "_deleted" AND "_source_states" ? $3 AND %s`, m.ident, cond),
-		orgID, pks, sourceID)
+	args := make([]any, 0, 2+len(condArgs))
+	args = append(args, orgID)
+	args = append(args, condArgs...)
+	args = append(args, sourceID)
+	sidPlaceholder := fmt.Sprintf("$%d", len(args))
+
+	rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT "_pk" FROM %s WHERE "_org_id" = $1 AND NOT "_deleted" AND "_source_states" ? %s AND %s`, m.ident, sidPlaceholder, cond),
+		args...)
 	if err != nil {
 		return 0, err
 	}
