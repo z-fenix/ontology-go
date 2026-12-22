@@ -151,6 +151,31 @@ services:
     volumes: ["./loadtest/mock-mro:/config:ro"]
     restart: unless-stopped
 
+  docker-socket-proxy: # least-privilege Docker/Podman API proxy for OMS lightweight function hosting
+    image: tecnativa/docker-socket-proxy:0.3
+    environment:
+      CONTAINERS: "1"
+      IMAGES: "1"
+      NETWORKS: "1"
+      INFO: "1"
+      PING: "1"
+      VERSION: "1"
+      POST: "1"
+      ALLOW_START: "1"
+      ALLOW_STOP: "1"
+      ALLOW_RESTARTS: "1"
+      AUTH: "0"
+      EXEC: "0"
+      SECRETS: "0"
+      VOLUMES: "0"
+      SWARM: "0"
+      NODES: "0"
+      SERVICES: "0"
+      TASKS: "0"
+    volumes:
+      - ${ONTO_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock:ro
+    restart: unless-stopped
+
   # ============================================================================
   # 2. Layer-1 Bootstrap: OpenFGA Unified Model + RustFS Bucket
   # ============================================================================
@@ -221,6 +246,8 @@ services:
       migrate: { condition: service_completed_successfully }
       iam-service: { condition: service_healthy }
       pipeline-runner: { condition: service_healthy }
+      docker-socket-proxy: { condition: service_started }
+    networks: [default, fn-internal]
     environment:
       <<: [*oidc-env, *s3-env]
       ONTO_DB_DSN: *db-dsn
@@ -229,6 +256,12 @@ services:
       ONTO_OMS_OWNER_GROUPS: sys_admin,approvers
       ONTO_PIPELINE_RUNNER_URL: http://pipeline-runner:8092
       ONTO_PIPELINE_RUNNER_TOKEN: *pipeline-runner-token
+      ONTO_FNHOST_DOCKER_ENABLED: "${ONTO_FNHOST_DOCKER_ENABLED:-true}"
+      ONTO_FNHOST_DOCKER_HOST: "${ONTO_FNHOST_DOCKER_HOST:-tcp://docker-socket-proxy:2375}"
+      ONTO_FNHOST_DOCKER_NETWORK: "${ONTO_FNHOST_DOCKER_NETWORK:-ontology-dev_fn-internal}"
+      ONTO_FNHOST_DOCKER_INTERNAL_NETWORK: "true"
+      ONTO_FNHOST_IMAGE_PULL_POLICY: "${ONTO_FNHOST_IMAGE_PULL_POLICY:-if-not-present}"
+      ONTO_FNHOST_ALLOWED_IMAGE_PREFIXES: "${ONTO_FNHOST_ALLOWED_IMAGE_PREFIXES:-ontology-runtime-,localhost/,ghcr.io/z-fenix/}"
       ONTO_WEBHOOK_ALLOWED_HOSTS: localhost,127.0.0.1,mock-mro,mro.internal,mro-functions:9101,supply-chain-functions:9102
       # Trial runs of automations and backfills of write-back sinks use the same sources as automate-service.
       ONTO_SOURCE_ERP_DB_DSN: &erp-dsn postgres://onto:onto@postgres:5432/erp?sslmode=disable
@@ -250,6 +283,7 @@ services:
       migrate: { condition: service_completed_successfully }
       rustfs: { condition: service_started }
       fga-init: { condition: service_completed_successfully }
+    networks: [default, fn-internal]
     environment:
       <<: *s3-env
       ONTO_DB_DSN: *db-dsn
@@ -342,6 +376,7 @@ services:
     entrypoint: ["/usr/local/bin/query-service"]
     depends_on:
       examples-bootstrap: { condition: service_completed_successfully }
+    networks: [default, fn-internal]
     environment:
       <<: [*oidc-env, *s3-env]
       ONTO_CONFIG: /bootstrap/runtime.yaml
@@ -382,6 +417,7 @@ services:
       examples-bootstrap: { condition: service_completed_successfully }
       query-service: { condition: service_healthy }
       temporal: { condition: service_started }
+    networks: [default, fn-internal]
     environment:
       <<: [*oidc-env, *s3-env]
       ONTO_CONFIG: /bootstrap/runtime.yaml
@@ -542,12 +578,14 @@ services:
       examples-bootstrap: { condition: service_completed_successfully }
       query-service: { condition: service_healthy }
       temporal: { condition: service_started }
+    networks: [default, fn-internal]
     environment:
       <<: *s3-env
       ONTO_CONFIG: /bootstrap/runtime.yaml
       ONTO_DB_DSN: *db-dsn
       ONTO_OMS_URL: http://oms:8080
       ONTO_OMS_INTERNAL_URL: http://oms:8080
+      ONTO_IAM_SERVICE_TOKEN: *iam-service-token
       ONTO_PIPELINE_RUNNER_URL: http://pipeline-runner:8092
       ONTO_PIPELINE_RUNNER_TOKEN: *pipeline-runner-token
       ONTO_QUERY_URL: http://query-service:8082
@@ -783,3 +821,9 @@ volumes:
   rustfs-data:
   bootstrap:
   pipeline-runner-tmp:
+
+networks:
+  default:
+  fn-internal:
+    name: ontology-dev_fn-internal
+    internal: true

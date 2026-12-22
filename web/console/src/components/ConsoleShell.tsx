@@ -1,6 +1,7 @@
 import {
   Activity,
   BarChart3,
+  Box,
   Compass,
   Database,
   ExternalLink,
@@ -38,6 +39,7 @@ export type ConsolePageKey =
   | "ontology-manager"
   | "model-studio"
   | "pipeline-builder"
+  | "function-hosting"
   | "workshop"
   | "quiver"
   | "packages"
@@ -64,6 +66,7 @@ const NAV_ITEMS: NavMeta[] = [
   { key: "ontology-manager", domainKey: "groupModeling", labelKey: "nav.ontology", descKey: "nav.ontologyDesc", icon: <Share2 size={16} /> },
   { key: "model-studio", domainKey: "groupModeling", labelKey: "nav.studio", descKey: "nav.studioDesc", icon: <GitPullRequestDraft size={16} /> },
   { key: "pipeline-builder", domainKey: "groupModeling", labelKey: "nav.pipelineBuilder", descKey: "nav.pipelineBuilderDesc", icon: <Workflow size={16} /> },
+  { key: "function-hosting", domainKey: "groupModeling", labelKey: "nav.functionHosting", descKey: "nav.functionHostingDesc", icon: <Box size={16} /> },
   { key: "packages", domainKey: "groupModeling", labelKey: "nav.packages", descKey: "nav.packagesDesc", icon: <Package size={16} /> },
   { key: "object-explorer", domainKey: "groupModeling", labelKey: "nav.explorer", descKey: "nav.explorerDesc", icon: <Database size={16} /> },
   { key: "media-sets", domainKey: "groupModeling", labelKey: "nav.mediaSets", descKey: "nav.mediaSetsDesc", icon: <FileText size={16} /> },

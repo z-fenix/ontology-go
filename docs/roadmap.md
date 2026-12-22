@@ -31,13 +31,13 @@
 | **数据管道** | 独立 CGO `pipeline-runner` 进程（DuckDB v2.0.1，主仓零 CGO）与 Apache Iceberg v2（PostgreSQL SQL Catalog + S3）数据湖表；可视化 9 种算子 + 只读 DuckDB SQL 沙箱（`enable_external_access=false`）+ Python 函数容器 `@transform`（`JSON_BATCH` / ≥10k 行自动切换 `S3_PARQUET`）；直连 PG/MySQL/S3/REST 外部连接器；数据集版本、分支隔离、Fast-Forward 合并（分叉报 `409 BRANCH_DIVERGED`）、回滚、不可变 Time-Travel 与 O(delta) 增量快照消费；CBAC Markings 拦截与等保三级 `audit.read_log` 读审计；异步并发池、心跳、取消与僵尸回收 | 50 GB 单机大规模压测已提供可复现脚本（`pipeline-runner/README.md`），待专机环境补跑验收 | 门槛三（已达成） |
 | **动作** | 跨对象事务、乐观锁、幂等键、Temporal 写回与补偿；单次最多 1 万对象 | 撤销、create-or-modify；批量执行非原子 | 门槛三 |
 | **审批与场景** | 多级审批，禁止自批，场景提交同样走审批；写时复制沙箱、冲突检测、多方案对比 | 审批人收不到通知 | 门槛三 |
-| **函数** | TypeScript、Python、Go（`pkg/functionsdk`）、CEL 与 LLM 函数；超时、并发上限与熔断 | 版本、灰度与回滚；托管部署 | 门槛三 |
+| **函数** | 轻量无 K8s 双驱动容器托管控制面（`DockerDriver` 支持 Docker / Rootless Podman 非 Root 只读容器沙箱 + `--internal` 隔离桥接网络与 `docker-socket-proxy`，`ExternalDriver` 支持零特权外部托管）；统一 HTTP 容器协议覆盖 Go（`pkg/functionsdk` + `runtimes/go`）、TypeScript、Python，彻底移除 Go 进程内执行；不可变版本发布、`/healthz` + `/functions` 契约门禁、每包独立 AES-256-GCM 加密 Bearer 令牌与零停机轮换；1% 精度平滑灰度分流（Bresenham）、`HEADER`/`GROUP`/`BRANCH` 定向规则、分版本独立熔断器与故障自动回滚、温热备保留与秒级回滚；全局分支绑定与提案合并原子晋升；`ontoctl fn` CLI、OpenAPI、Prometheus 告警与 `web/console` 纯双语函数托管工作台 | Kubernetes 驱动保留为可选可插拔扩展接口（当前按单机轻量部署选型落地 Docker/Podman + External） | 门槛三（已达成） |
 | **自动化** | 事件、对象集进出、阈值、时序与定时触发；分区租约、防环、死信；平台不可用时自动重试 | 动作失败不自动重试；时序触发只支持 HTTP 源；阈值每次评估读取全部对象 | 门槛二、三 |
 | **变更流程** | 变更提案全生命周期（草稿/评审中/要求修改/已批准/已合并/已关闭）、4 项自动合并前门禁（语义编译/三方冲突/影响面与破坏性评估/独立评审批准）、禁止自批、新提交自动失效历史批准、文件/行/资产锚定评论、破坏性变更 HTTP 428 强制确认与不可篡改检查点账本；按本体可配置主干保护策略（`OPTIONAL`/`PROTECTED` 与贡献者/评审人/合并者/绕过四类角色组）；覆盖模型 YAML、管道、函数运行时、编码规则与 Iceberg 数据集分支的 CoW 全局分支、统一 `global-diff`、三栏冲突解决器与单事务原子合入；非主干分支零 DDL 动态投影读预览与强制 Scenario 写隔离（合入后自动标记 `BRANCH_MERGED`）；控制台纯双语顶栏全局分支切换器与治理工作台、`ontoctl proposal` CLI | 暂无（已达成闭环） | 门槛三（已达成） |
 | **安全治理** | 对象、属性、密级标记三层权限；受限视图覆盖所有读取路径；令牌范围与应用本体范围；OIDC、LDAP、TOTP；全渠道读操作审计（`audit.read_log`）与高敏/全量 fail-closed；4 张审计账本微秒级 SHA-256 哈希链与数据库行级防篡改、≥180 天留存；对象与 IAM 用户物理擦除（HTTP 428 门禁、不可变回执与防回灌墓碑）；双主密钥零停机轮换 | 审计日志冷归档到外部对象存储的自动调度 | 门槛二（已达成） |
 | **AI** | MCP 服务端、会话与流式输出、LLM 配额账本、带引用的 RAG | 可版本化的智能体；可恢复的工作流；模型打分与在线评测；提示注入防护 | 门槛三 |
 | **应用** | 对象浏览、对象视图、看板与网格经动作写入 | 通用图表、多页面、事件、应用级权限；Quiver 看板只存在浏览器本地 | 门槛三 |
-| **生产运维** | 核心 API、索引器与权限同步多副本、链路追踪、全服务 `/metrics`、33 条 Prometheus 告警规则（含 `pipeline-runner` 及 Helm `PrometheusRule`）与 Grafana 面板；持续备份、按时间点恢复与恢复演练；带版本号和签名的发布、自动化升级测试、离线安装 | 升级时索引器与权限同步要停下片刻；只提供 amd64 镜像 | 门槛二 |
+| **生产运维** | 核心 API、索引器与权限同步多副本、链路追踪、全服务 `/metrics`、34 条 Prometheus 告警规则（含 `pipeline-runner`、函数灰度自动回滚及 Helm `PrometheusRule`）与 Grafana 面板；持续备份、按时间点恢复与恢复演练；带版本号和签名的发布、自动化升级测试、离线安装 | 升级时索引器与权限同步要停下片刻；只提供 amd64 镜像 | 门槛二 |
 
 **不算差距**：Palantir 的对象类型同样[只有一个主键属性](https://www.palantir.com/docs/foundry/object-link-types/create-object-type)，因此不做联合主键。
 
@@ -326,7 +326,10 @@
    - **提交、评审与主干保护**：新增 `oms.branch_protection`、`oms.change_proposal`、`oms.proposal_review`、`oms.proposal_comment`（含完整租户 RLS 策略，迁移 `000053`）；支持按本体配置 `OPTIONAL` / `PROTECTED` 模式（保护模式下直发或直合主干返回 `409 PROPOSAL_REQUIRED`）及贡献者/评审人/合并者/绕过四类角色组分离；实现提案全生命周期、4 项自动合并前门禁（编译诊断、三方冲突、影响面/破坏性风险、独立批准数）、禁止自批（`403 SELF_APPROVAL_FORBIDDEN`）、分支新提交自动失效历史批准、文件/行/资产锚定线程评论，以及破坏性变更 HTTP 428 事由确认并写入 SHA-256 哈希链检查点账本。
    - **全局分支与零 DDL / 沙箱隔离**：将 CoW 分支叠加层（`branch` / `deleted_in_branch` / `base_hash`）扩展至管道定义、函数运行时与业务编码规则，并提供统一跨资产 `global-diff`、三方主干同步 `sync-main`、乐观锁冲突回写 `resolve-conflicts` 及单事务原子跨资产合入（可选联动 Iceberg Fast-Forward 分支晋升与失败重试 `/promote-iceberg`）；`query-service` 支持携带 `X-Onto-Branch` 的零 DDL 动态投影读预览，`action-service` 强制非主干分支写操作经由分支绑定 Scenario（直写返回 `409 BRANCH_WRITE_REQUIRES_SCENARIO`、禁止直提主干返回 `409 BRANCH_SCENARIO_COMMIT_FORBIDDEN`、分支合入后自动标记 `BRANCH_MERGED`）。
    - **控制台、CLI 与 OpenAPI 闭环**：`web/console` 上线顶栏全局分支切换器、非主干分支上下文提示条、三页签分支治理工作室（工作区 + 全局跨资产差异 / 变更提案评审台 / 主干保护策略）与三栏合并冲突解决器，通过纯简体中文与纯英文双语实测及 51/51 前端单测；同步提供 `ontoctl proposal` / `ontoctl branch` 命令与 `api/openapi/oms.yaml` 规范。
-3. **函数托管**：每个函数包一个容器镜像，部署在客户的 Kubernetes 上；平台管理版本、灰度与回滚；TypeScript、Python、Go 走同一路径，移除 Go 进程内方式。
+3. **函数托管（完成，2026-12-22；轻量无 K8s 路线）**
+   - **轻量双驱动控制面（`internal/fnhost`，迁移 `000054`）**：按客户私有化单机部署诉求采用纯 Go 零 CGO、零 Kubernetes 依赖方案——内置 `DockerDriver`（基于官方 Docker Engine Go SDK `v28.5.2`，原生兼容 Rootless Podman，支持非 Root `65532:65532` 只读根文件系统、`CapDrop: ALL`、`no-new-privileges`、CPU/内存/PIDs 限额、`--internal` 断外网隔离桥接网络与 `docker-socket-proxy` 最小权限代理）与 `ExternalDriver`（零特权外部端点托管）；完整移除 Go 进程内执行（`FunctionRegistry` / `QueryFunctionRegistry` / `runtime == "go"`），统一 Go（`pkg/functionsdk` + `runtimes/go` distroless 模板）、TypeScript、Python 于同一 HTTP 容器协议；每包独立 AES-256-GCM 加密 Bearer 令牌（支持双主密钥轮换）、`/healthz` + `/functions` 契约完整性预检门禁、温热备保留与自动 GC。
+   - **多版本灰度分流、自动回滚与全局分支绑定（`internal/runtimeclient`）**：支持 `X-Onto-Function-Version` / `HEADER` > 全局分支绑定（`oms.function_runtime.target_release_version` 与 `BRANCH` 规则，分支提案合入时单事务原子晋升）> `GROUP` > 1% 精度平滑 Bresenham 灰度权重 > `ACTIVE` 的完整路由优先级；分版本独立熔断器 + 滑动窗口自动回滚护栏（持续异常即时本地止损并上报 `/api/v1/internal/runtimes/auto-rollback` 同步状态与触发 `OntologyFunctionCanaryAutoRollback` Prometheus 告警）；完整接入 `action-service`、`query-service`、`automate-service` 与 `pipeline-runner`。
+   - **CLI、OpenAPI 与纯双语控制台**：提供 `ontoctl fn` 全生命周期命令组（`list`/`get`/`release`/`rollout`/`promote`/`rollback`/`logs`/`retire`/`rotate-token`）、`api/openapi/oms.yaml` 全部 13 条托管与内部路由端点文档，以及 `web/console` 纯中英双语**函数托管与灰度**工作台（包管理、实时流量分配条、不可变版本表、百分比灰度与定向规则编排、一键热备回滚、策略与令牌轮换、实时容器日志抽屉、审计时间线），通过真实多版本隔离容器灰度/崩溃自动回滚 E2E 与双语浏览器实测。
 4. **语义与动作**，按此顺序：动作撤销与 create-or-modify → 可保存和共享的对象集 → 多数据源对象 → 对象化关系 → 接口继承。
 5. **智能体**：新增可版本化的智能体类型，随本体 YAML 发布；工作流改由 Temporal 执行，进程崩溃后可恢复；补模型打分评测与提示注入防护。
 6. **应用搭建**：Workshop 补通用图表、多页面、事件与应用级权限；Quiver 看板存服务端并可共享；甘特图可编辑。**以用 Workshop 重做三个示例的界面作为验收**；现有三套定制前端保留为 SDK 开发示例，不再加功能。
@@ -345,6 +348,7 @@
 | 部署形态 | 每客户一套 | 决定时索引器只处理默认租户；现在支持多组织，但仍为实验性 |
 | 应用层重心 | 低代码 Workshop | 4 套前端并行维护成本高 |
 | 合规基线 | 等保三级 | 国内私有化交付常见的合规要求 |
+| 函数托管底座 | 轻量无 K8s 双驱动（Docker / Rootless Podman + External） | 私有化单机交付避免强绑 K8s 运维复杂度，同时以 `HostDriver` 接口保留未来接入 K8s 的可扩展性 |
 | 推进顺序 | 可信 → 可运维 → 对齐 | 在不可靠的功能上继续加能力，会放大返工 |
 
 ### 需要留意的风险

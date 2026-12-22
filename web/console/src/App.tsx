@@ -16,6 +16,7 @@ import { getCurrentLocale } from "./i18n";
 import { resolveSensitivityLabel, translateApiError } from "./i18n/ontology";
 import { AipAgentStudioView } from "./modules/AipAgentStudioView";
 import { ComplianceGovernanceView } from "./modules/ComplianceGovernanceView";
+import { FunctionHostingView } from "./modules/FunctionHostingView";
 import { IamConsoleView } from "./modules/IamConsoleView";
 import { MediaSetsView } from "./modules/MediaSetsView";
 import { ModelStudioView } from "./modules/ModelStudioView";
@@ -348,6 +349,10 @@ export function App() {
 
       {activeCompiled && activePage === "pipeline-builder" && (
         <PipelineBuilderView ontology={activeCompiled} session={session} />
+      )}
+
+      {activeCompiled && activePage === "function-hosting" && (
+        <FunctionHostingView ontology={activeCompiled} session={session} />
       )}
 
       {activeCompiled && activePage === "ontology-manager" && (

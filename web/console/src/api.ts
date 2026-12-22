@@ -2898,3 +2898,171 @@ export function clearErasureTombstone(
     { method: "DELETE" },
   );
 }
+
+// ---------- Lightweight Container Function Hosting ----------
+
+import type {
+  CreateFunctionReleaseInput,
+  FunctionHostAuditEvent,
+  FunctionPackage,
+  FunctionPackageDetailResponse,
+  FunctionPackageListResponse,
+  FunctionRelease,
+  FunctionReleaseLogsResponse,
+  FunctionRolloutUpdateInput,
+  UpdateFunctionPackageInput,
+} from "./types";
+
+export async function listFunctionPackages(cfg: SessionConfig): Promise<FunctionPackageListResponse> {
+  const res = await requestJson<Partial<FunctionPackageListResponse>>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/functions/packages`,
+    cfg,
+  );
+  return {
+    ontology: res.ontology ?? cfg.ontology,
+    availableDrivers: res.availableDrivers ?? [],
+    packages: res.packages ?? [],
+  };
+}
+
+export async function getFunctionPackage(
+  cfg: SessionConfig,
+  runtimeName: string,
+): Promise<FunctionPackageDetailResponse> {
+  const res = await requestJson<Partial<FunctionPackageDetailResponse>>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/functions/packages/${enc(runtimeName)}`,
+    cfg,
+  );
+  return {
+    package: res.package as FunctionPackage,
+    releases: res.releases ?? [],
+    audit: res.audit ?? [],
+    availableDrivers: res.availableDrivers ?? [],
+  };
+}
+
+export function upsertFunctionPackage(
+  cfg: SessionConfig,
+  runtimeName: string,
+  input: UpdateFunctionPackageInput,
+): Promise<FunctionPackage> {
+  return requestJson<FunctionPackage>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/functions/packages/${enc(runtimeName)}`,
+    cfg,
+    { method: "PUT", body: input },
+  );
+}
+
+export function rotateFunctionPackageToken(cfg: SessionConfig, runtimeName: string): Promise<FunctionPackage> {
+  return requestJson<FunctionPackage>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/functions/packages/${enc(runtimeName)}/rotate-token`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export async function listFunctionReleases(cfg: SessionConfig, runtimeName: string): Promise<FunctionRelease[]> {
+  const res = await requestJson<{ releases?: FunctionRelease[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/functions/packages/${enc(runtimeName)}/releases`,
+    cfg,
+  );
+  return res.releases ?? [];
+}
+
+export function deployFunctionRelease(
+  cfg: SessionConfig,
+  runtimeName: string,
+  input: CreateFunctionReleaseInput,
+): Promise<FunctionRelease> {
+  return requestJson<FunctionRelease>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/functions/packages/${enc(runtimeName)}/releases`,
+    cfg,
+    { method: "POST", body: input },
+  );
+}
+
+export function updateFunctionRollout(
+  cfg: SessionConfig,
+  runtimeName: string,
+  input: FunctionRolloutUpdateInput,
+): Promise<FunctionPackage> {
+  return requestJson<FunctionPackage>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/functions/packages/${enc(runtimeName)}/rollout`,
+    cfg,
+    { method: "PUT", body: input },
+  );
+}
+
+export function promoteFunctionRelease(
+  cfg: SessionConfig,
+  runtimeName: string,
+  version: string,
+): Promise<FunctionRelease> {
+  return requestJson<FunctionRelease>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/functions/packages/${enc(runtimeName)}/promote`,
+    cfg,
+    { method: "POST", body: { version } },
+  );
+}
+
+export function rollbackFunctionPackage(
+  cfg: SessionConfig,
+  runtimeName: string,
+  input: { targetVersion?: string; reason?: string } = {},
+): Promise<FunctionPackage> {
+  return requestJson<FunctionPackage>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/functions/packages/${enc(runtimeName)}/rollback`,
+    cfg,
+    { method: "POST", body: input },
+  );
+}
+
+export function retireFunctionRelease(
+  cfg: SessionConfig,
+  runtimeName: string,
+  version: string,
+): Promise<FunctionRelease> {
+  return requestJson<FunctionRelease>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/functions/packages/${enc(runtimeName)}/releases/${enc(version)}/retire`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export function getFunctionReleaseLogs(
+  cfg: SessionConfig,
+  runtimeName: string,
+  version: string,
+  tail = 200,
+): Promise<FunctionReleaseLogsResponse> {
+  return requestJson<FunctionReleaseLogsResponse>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/functions/packages/${enc(runtimeName)}/releases/${enc(version)}/logs?tail=${tail}`,
+    cfg,
+  );
+}
+
+export async function listFunctionHostAudit(
+  cfg: SessionConfig,
+  runtimeName?: string,
+  limit = 50,
+): Promise<FunctionHostAuditEvent[]> {
+  const sp = new URLSearchParams({ limit: String(limit) });
+  if (runtimeName) sp.set("runtime", runtimeName);
+  const res = await requestJson<{ events?: FunctionHostAuditEvent[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/functions/audit?${sp.toString()}`,
+    cfg,
+  );
+  return res.events ?? [];
+}

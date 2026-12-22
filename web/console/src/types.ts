@@ -2536,3 +2536,162 @@ export interface ErasedTombstone {
   erasedBy?: string;
   erasedAt: string;
 }
+
+// ---------- Lightweight Container Function Hosting ----------
+
+export type FunctionHostDriver = "DOCKER" | "EXTERNAL" | string;
+export type FunctionReleaseStatus =
+  | "DEPLOYING"
+  | "READY"
+  | "CANARY"
+  | "ACTIVE"
+  | "STANDBY"
+  | "RETIRED"
+  | "FAILED"
+  | string;
+export type FunctionRolloutRuleKind = "HEADER" | "GROUP" | "BRANCH" | string;
+
+export interface FunctionDiscoveredItem {
+  ref: string;
+  kind: "action" | "query" | string;
+  description?: string;
+}
+
+export interface FunctionRolloutRule {
+  id: string;
+  kind: FunctionRolloutRuleKind;
+  matchValue: string;
+  targetVersion: string;
+  description?: string;
+}
+
+export interface FunctionRelease {
+  id: string;
+  orgId: string;
+  packageId: string;
+  ontology: string;
+  runtimeName: string;
+  version: string;
+  seq: number;
+  driver: FunctionHostDriver;
+  imageRef?: string;
+  imageDigest?: string;
+  externalUrl?: string;
+  containerPort: number;
+  replicas: number;
+  cpuMillicores: number;
+  memoryMb: number;
+  pidsLimit: number;
+  envSecretRefs?: Record<string, string>;
+  status: FunctionReleaseStatus;
+  endpoints: string[];
+  containerIds: string[];
+  discoveredFunctions: FunctionDiscoveredItem[];
+  missingContractRefs: string[];
+  healthStatus: string;
+  failureReason?: string;
+  notes?: string;
+  createdBy?: string;
+  createdAt: string;
+  activatedAt?: string;
+  retiredAt?: string;
+}
+
+export interface FunctionPackage {
+  id: string;
+  orgId: string;
+  ontology: string;
+  runtimeName: string;
+  driver: FunctionHostDriver;
+  language: "go" | "typescript" | "python" | "custom" | string;
+  description?: string;
+  runtimeTokenHint?: string;
+  defaultTimeoutMs: number;
+  defaultMaxConcurrency: number;
+  maxStandbyReleases: number;
+  autoRollbackEnabled: boolean;
+  autoRollbackErrorRate: number;
+  autoRollbackMinSamples: number;
+  activeReleaseId?: string;
+  canaryReleaseId?: string;
+  canaryWeight: number;
+  rolloutRules: FunctionRolloutRule[];
+  createdBy?: string;
+  updatedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  activeRelease?: FunctionRelease;
+  canaryRelease?: FunctionRelease;
+  releaseCount?: number;
+}
+
+export interface FunctionHostAuditEvent {
+  id: number;
+  orgId: string;
+  ontology: string;
+  runtimeName: string;
+  action: string;
+  actor: string;
+  fromVersion?: string;
+  toVersion?: string;
+  summary: string;
+  details?: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface FunctionPackageListResponse {
+  ontology: string;
+  availableDrivers: FunctionHostDriver[];
+  packages: FunctionPackage[];
+}
+
+export interface FunctionPackageDetailResponse {
+  package: FunctionPackage;
+  releases: FunctionRelease[];
+  audit: FunctionHostAuditEvent[];
+  availableDrivers: FunctionHostDriver[];
+}
+
+export interface UpdateFunctionPackageInput {
+  driver?: FunctionHostDriver;
+  language?: string;
+  description?: string;
+  defaultTimeoutMs?: number;
+  defaultMaxConcurrency?: number;
+  maxStandbyReleases?: number;
+  autoRollbackEnabled?: boolean;
+  autoRollbackErrorRate?: number;
+  autoRollbackMinSamples?: number;
+}
+
+export interface CreateFunctionReleaseInput {
+  version?: string;
+  driver?: FunctionHostDriver;
+  language?: string;
+  imageRef?: string;
+  externalUrl?: string;
+  containerPort?: number;
+  replicas?: number;
+  cpuMillicores?: number;
+  memoryMb?: number;
+  pidsLimit?: number;
+  envSecretRefs?: Record<string, string>;
+  notes?: string;
+  promoteImmediately?: boolean;
+  skipContractCheck?: boolean;
+  branch?: string;
+}
+
+export interface FunctionRolloutUpdateInput {
+  canaryVersion: string;
+  canaryWeight: number;
+  rolloutRules: FunctionRolloutRule[];
+}
+
+export interface FunctionReleaseLogsResponse {
+  ontology: string;
+  runtimeName: string;
+  version: string;
+  tail: number;
+  logs: string;
+}

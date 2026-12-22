@@ -154,13 +154,16 @@ export function Card({
   children,
   className = "",
   style,
+  "data-testid": testId,
 }: {
   children: ReactNode;
   className?: string;
   style?: CSSProperties;
+  "data-testid"?: string;
 }) {
   return (
     <div
+      data-testid={testId}
       className={`rounded-[10px] shrink-0 ${className}`}
       style={{
         background: "var(--bg-surface)",
@@ -358,6 +361,7 @@ export function Badge({
   className = "",
   style,
   title,
+  "data-testid": testId,
 }: {
   children: ReactNode;
   tone?: BadgeTone;
@@ -365,6 +369,7 @@ export function Badge({
   className?: string;
   style?: CSSProperties;
   title?: string;
+  "data-testid"?: string;
 }) {
   const toneStyles: Record<BadgeTone, CSSProperties> = {
     neutral: { background: "var(--bg-surface-muted)", color: "var(--text-secondary)", borderColor: "var(--border-subtle)" },
@@ -377,6 +382,7 @@ export function Badge({
 
   return (
     <span
+      data-testid={testId}
       title={title}
       className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-snug whitespace-nowrap ${
         mono ? "font-mono-num" : ""
