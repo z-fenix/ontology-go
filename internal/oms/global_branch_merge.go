@@ -421,24 +421,24 @@ DELETE FROM oms.function_runtime WHERE org_id = $1 AND ontology = $2 AND branch 
 				return nil, fmt.Errorf("delete main runtime %q: %w", br.RuntimeName, err)
 			}
 			// If the branch runtime overlay pins a hosted function release version, atomically promote it to ACTIVE.
-		if br.TargetReleaseVersion != "" {
-			var pkgID, prevActiveID, targetRelID string
-			if err := tx.QueryRow(ctx, `
+			if br.TargetReleaseVersion != "" {
+				var pkgID, prevActiveID, targetRelID string
+				if err := tx.QueryRow(ctx, `
 SELECT p.id, p.active_release_id, r.id
 FROM oms.function_package p
 JOIN oms.function_release r ON r.package_id = p.id AND r.org_id = p.org_id
 WHERE p.org_id = $1 AND p.ontology = $2 AND p.runtime_name = $3
   AND r.version = $4 AND r.status IN ('READY', 'CANARY', 'STANDBY', 'ACTIVE')`,
-				orgID, ontology, br.RuntimeName, br.TargetReleaseVersion).Scan(&pkgID, &prevActiveID, &targetRelID); err == nil && targetRelID != "" {
-				if prevActiveID != "" && prevActiveID != targetRelID {
-					_, _ = tx.Exec(ctx, `UPDATE oms.function_release SET status = 'STANDBY' WHERE org_id = $1 AND id = $2`, orgID, prevActiveID)
+					orgID, ontology, br.RuntimeName, br.TargetReleaseVersion).Scan(&pkgID, &prevActiveID, &targetRelID); err == nil && targetRelID != "" {
+					if prevActiveID != "" && prevActiveID != targetRelID {
+						_, _ = tx.Exec(ctx, `UPDATE oms.function_release SET status = 'STANDBY' WHERE org_id = $1 AND id = $2`, orgID, prevActiveID)
+					}
+					_, _ = tx.Exec(ctx, `UPDATE oms.function_release SET status = 'ACTIVE', activated_at = now() WHERE org_id = $1 AND id = $2`, orgID, targetRelID)
+					_, _ = tx.Exec(ctx, `UPDATE oms.function_package SET active_release_id = $1, canary_release_id = '', canary_weight = 0, updated_by = $2, updated_at = now() WHERE org_id = $3 AND id = $4`,
+						targetRelID, actor, orgID, pkgID)
 				}
-				_, _ = tx.Exec(ctx, `UPDATE oms.function_release SET status = 'ACTIVE', activated_at = now() WHERE org_id = $1 AND id = $2`, orgID, targetRelID)
-				_, _ = tx.Exec(ctx, `UPDATE oms.function_package SET active_release_id = $1, canary_release_id = '', canary_weight = 0, updated_by = $2, updated_at = now() WHERE org_id = $3 AND id = $4`,
-					targetRelID, actor, orgID, pkgID)
 			}
-		}
-		notifiedRuntimes = append(notifiedRuntimes, br.RuntimeName)
+			notifiedRuntimes = append(notifiedRuntimes, br.RuntimeName)
 			continue
 		}
 		fnsRaw, _ := json.Marshal(br.DiscoveredFunctions)

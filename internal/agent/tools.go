@@ -44,93 +44,93 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 	// 1. Core Ontology Read Tools (always safe, parallelizable; omitted if AgentType sets allowReadTools=false)
 	if allowRead {
 		tools = append(tools,
-		ToolDef{
-			Name:        "ontology_describe",
-			Description: "Inspect ontology schema overview or full properties, links, and constraints of one ObjectType.",
-			ReadOnly:    true, Category: "ontology",
-			InputSchema: objSchema(map[string]any{
-				"objectType": propStr("Optional ObjectType apiName; omit for concise catalog."),
-			}),
-		},
-		ToolDef{
-			Name:        "ontology_get",
-			Description: "Fetch one ontology object by ObjectType and primary key under the caller's OpenFGA permissions.",
-			ReadOnly:    true, Category: "ontology",
-			InputSchema: objSchema(map[string]any{
-				"objectType": propStr("ObjectType apiName (e.g. WorkbenchTask, SupplyAlert, Aircraft)."),
-				"pk":         propStr("Primary key of the object."),
-			}, "objectType", "pk"),
-		},
-		ToolDef{
-			Name:        "ontology_search",
-			Description: "Search objects of an ObjectType with optional structured Where filters and pageSize (max 100).",
-			ReadOnly:    true, Category: "ontology",
-			InputSchema: objSchema(map[string]any{
-				"objectType": propStr("ObjectType apiName."),
-				"where":      map[string]any{"type": "object", "description": "Filter DSL (eq, in, gt, gte, lt, lte, contains, and, or, not)."},
-				"pageSize":   map[string]any{"type": "integer", "description": "Page size (default 20, max 100)."},
-			}, "objectType"),
-		},
-		ToolDef{
-			Name:        "ontology_aggregate",
-			Description: "Compute SQL-pushed count/sum/avg/min/max aggregations grouped by properties.",
-			ReadOnly:    true, Category: "ontology",
-			InputSchema: objSchema(map[string]any{
-				"objectType": propStr("ObjectType apiName."),
-				"where":      map[string]any{"type": "object"},
-				"groupBy":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"metrics":    map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-			}, "objectType"),
-		},
-		ToolDef{
-			Name:        "ontology_links",
-			Description: "Traverse a named LinkType from one object to its related objects.",
-			ReadOnly:    true, Category: "ontology",
-			InputSchema: objSchema(map[string]any{
-				"objectType": propStr("Source ObjectType apiName."),
-				"pk":         propStr("Source primary key."),
-				"link":       propStr("Link apiName."),
-				"pageSize":   map[string]any{"type": "integer"},
-			}, "objectType", "pk", "link"),
-		},
-		ToolDef{
-			Name:        "ontology_context",
-			Description: "Assemble a deterministic, permission-filtered, token-budgeted knowledge subgraph around seed objects.",
-			ReadOnly:    true, Category: "ontology",
-			InputSchema: objSchema(map[string]any{
-				"seeds":       map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-				"maxHops":     map[string]any{"type": "integer"},
-				"maxTokens":   map[string]any{"type": "integer"},
-				"includeLogs": map[string]any{"type": "boolean"},
-			}, "seeds"),
-		},
-		ToolDef{
-			Name:        "search_media_chunks",
-			Description: "Search governed Media Sets documents (PDF/Excel/CSV/Markdown) with pgvector hybrid RAG under the caller's Tenant RLS, Restricted View, OpenFGA, and CBAC Markings permissions. Returns traceable citations like [filename · 第 N 页].",
-			ReadOnly:    true, Category: "media",
-			InputSchema: objSchema(map[string]any{
-				"query":         propStr("Natural language or keyword search query."),
-				"mediaSetId":    propStr("Optional Media Set ID or apiName filter."),
-				"objectType":    propStr("Optional bound ObjectType filter."),
-				"objectPk":      propStr("Optional bound object primary key filter."),
-				"mode":          propStr("Search mode: hybrid (default), semantic, or keyword."),
-				"embeddingMode": propStr("Optional explicit embedding mode: live (default) or deterministic."),
-				"topK":          map[string]any{"type": "integer", "description": "Maximum matching chunks (default 6, max 20)."},
-			}, "query"),
-		},
-		ToolDef{
-			Name:        "scenario_list",
-			Description: "List Copy-on-Write sandbox Scenarios visible to the caller.",
-			ReadOnly:    true, Category: "scenario",
-			InputSchema: objSchema(map[string]any{"status": propStr("Optional status filter: OPEN, PENDING_APPROVAL, COMMITTED.")}),
-		},
-		ToolDef{
-			Name:        "scenario_diff",
-			Description: "Inspect accumulated CoW Scenario edits, steps, and deferred side effects.",
-			ReadOnly:    true, Category: "scenario",
-			InputSchema: objSchema(map[string]any{"scenarioId": propStr("Scenario ID.")}, "scenarioId"),
-		},
-	)
+			ToolDef{
+				Name:        "ontology_describe",
+				Description: "Inspect ontology schema overview or full properties, links, and constraints of one ObjectType.",
+				ReadOnly:    true, Category: "ontology",
+				InputSchema: objSchema(map[string]any{
+					"objectType": propStr("Optional ObjectType apiName; omit for concise catalog."),
+				}),
+			},
+			ToolDef{
+				Name:        "ontology_get",
+				Description: "Fetch one ontology object by ObjectType and primary key under the caller's OpenFGA permissions.",
+				ReadOnly:    true, Category: "ontology",
+				InputSchema: objSchema(map[string]any{
+					"objectType": propStr("ObjectType apiName (e.g. WorkbenchTask, SupplyAlert, Aircraft)."),
+					"pk":         propStr("Primary key of the object."),
+				}, "objectType", "pk"),
+			},
+			ToolDef{
+				Name:        "ontology_search",
+				Description: "Search objects of an ObjectType with optional structured Where filters and pageSize (max 100).",
+				ReadOnly:    true, Category: "ontology",
+				InputSchema: objSchema(map[string]any{
+					"objectType": propStr("ObjectType apiName."),
+					"where":      map[string]any{"type": "object", "description": "Filter DSL (eq, in, gt, gte, lt, lte, contains, and, or, not)."},
+					"pageSize":   map[string]any{"type": "integer", "description": "Page size (default 20, max 100)."},
+				}, "objectType"),
+			},
+			ToolDef{
+				Name:        "ontology_aggregate",
+				Description: "Compute SQL-pushed count/sum/avg/min/max aggregations grouped by properties.",
+				ReadOnly:    true, Category: "ontology",
+				InputSchema: objSchema(map[string]any{
+					"objectType": propStr("ObjectType apiName."),
+					"where":      map[string]any{"type": "object"},
+					"groupBy":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"metrics":    map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+				}, "objectType"),
+			},
+			ToolDef{
+				Name:        "ontology_links",
+				Description: "Traverse a named LinkType from one object to its related objects.",
+				ReadOnly:    true, Category: "ontology",
+				InputSchema: objSchema(map[string]any{
+					"objectType": propStr("Source ObjectType apiName."),
+					"pk":         propStr("Source primary key."),
+					"link":       propStr("Link apiName."),
+					"pageSize":   map[string]any{"type": "integer"},
+				}, "objectType", "pk", "link"),
+			},
+			ToolDef{
+				Name:        "ontology_context",
+				Description: "Assemble a deterministic, permission-filtered, token-budgeted knowledge subgraph around seed objects.",
+				ReadOnly:    true, Category: "ontology",
+				InputSchema: objSchema(map[string]any{
+					"seeds":       map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+					"maxHops":     map[string]any{"type": "integer"},
+					"maxTokens":   map[string]any{"type": "integer"},
+					"includeLogs": map[string]any{"type": "boolean"},
+				}, "seeds"),
+			},
+			ToolDef{
+				Name:        "search_media_chunks",
+				Description: "Search governed Media Sets documents (PDF/Excel/CSV/Markdown) with pgvector hybrid RAG under the caller's Tenant RLS, Restricted View, OpenFGA, and CBAC Markings permissions. Returns traceable citations like [filename · 第 N 页].",
+				ReadOnly:    true, Category: "media",
+				InputSchema: objSchema(map[string]any{
+					"query":         propStr("Natural language or keyword search query."),
+					"mediaSetId":    propStr("Optional Media Set ID or apiName filter."),
+					"objectType":    propStr("Optional bound ObjectType filter."),
+					"objectPk":      propStr("Optional bound object primary key filter."),
+					"mode":          propStr("Search mode: hybrid (default), semantic, or keyword."),
+					"embeddingMode": propStr("Optional explicit embedding mode: live (default) or deterministic."),
+					"topK":          map[string]any{"type": "integer", "description": "Maximum matching chunks (default 6, max 20)."},
+				}, "query"),
+			},
+			ToolDef{
+				Name:        "scenario_list",
+				Description: "List Copy-on-Write sandbox Scenarios visible to the caller.",
+				ReadOnly:    true, Category: "scenario",
+				InputSchema: objSchema(map[string]any{"status": propStr("Optional status filter: OPEN, PENDING_APPROVAL, COMMITTED.")}),
+			},
+			ToolDef{
+				Name:        "scenario_diff",
+				Description: "Inspect accumulated CoW Scenario edits, steps, and deferred side effects.",
+				ReadOnly:    true, Category: "scenario",
+				InputSchema: objSchema(map[string]any{"scenarioId": propStr("Scenario ID.")}, "scenarioId"),
+			},
+		)
 	}
 
 	// 2. Exposed Read-Only FunctionTypes

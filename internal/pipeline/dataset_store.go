@@ -18,23 +18,23 @@ import (
 
 // DatasetRecord is a registered Apache Iceberg dataset managed under a tenant and ontology.
 type DatasetRecord struct {
-	ID                    string    `json:"id"`
-	OrgID                 string    `json:"orgId"`
-	Ontology              string    `json:"ontology"`
-	Name                  string    `json:"name"`
-	DisplayName           string    `json:"displayName"`
-	Description           string    `json:"description,omitempty"`
-	CatalogNamespace      string    `json:"catalogNamespace"`
-	TableName             string    `json:"tableName"`
-	WarehouseLocation     string    `json:"warehouseLocation,omitempty"`
-	DefaultBranch         string    `json:"defaultBranch"`
-	Markings              []string  `json:"markings"`
+	ID                    string     `json:"id"`
+	OrgID                 string     `json:"orgId"`
+	Ontology              string     `json:"ontology"`
+	Name                  string     `json:"name"`
+	DisplayName           string     `json:"displayName"`
+	Description           string     `json:"description,omitempty"`
+	CatalogNamespace      string     `json:"catalogNamespace"`
+	TableName             string     `json:"tableName"`
+	WarehouseLocation     string     `json:"warehouseLocation,omitempty"`
+	DefaultBranch         string     `json:"defaultBranch"`
+	Markings              []string   `json:"markings"`
 	SchemaEvolutionPolicy string     `json:"schemaEvolutionPolicy"` // STRICT | ADD_COLUMNS
 	LastSnapshotID        SnapshotID `json:"lastSnapshotId"`
 	LastRunID             string     `json:"lastRunId,omitempty"`
-	CreatedBy             string    `json:"createdBy,omitempty"`
-	CreatedAt             time.Time `json:"createdAt"`
-	UpdatedAt             time.Time `json:"updatedAt"`
+	CreatedBy             string     `json:"createdBy,omitempty"`
+	CreatedAt             time.Time  `json:"createdAt"`
+	UpdatedAt             time.Time  `json:"updatedAt"`
 }
 
 // DatasetSchemaField describes one column of an Iceberg dataset schema.
@@ -283,7 +283,9 @@ func NewMemoryDatasetStore() *MemoryDatasetStore {
 	return &MemoryDatasetStore{rows: map[string]DatasetRecord{}}
 }
 
-func (m *MemoryDatasetStore) key(org, ont, name string) string { return org + "\x00" + ont + "\x00" + name }
+func (m *MemoryDatasetStore) key(org, ont, name string) string {
+	return org + "\x00" + ont + "\x00" + name
+}
 
 func (m *MemoryDatasetStore) ListDatasets(ctx context.Context, ontology string) ([]DatasetRecord, error) {
 	m.mu.RLock()

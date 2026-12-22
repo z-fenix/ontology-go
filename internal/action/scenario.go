@@ -657,20 +657,20 @@ func (e *Engine) commitScenario(ctx context.Context, ontology, scenarioID string
 	}
 	params := map[string]any{"scenarioId": scenarioID, "steps": len(rec.Actions)}
 	in := &CommitInput{
-		Ontology:      activeOnt,
-		ActionRID:     commitRID,
-		ActionType:    actionTypeName,
-		Actor:         actor,
-		RequestHash:   requestHash(actionTypeName, params),
-		Parameters:    params,
+		Ontology:       activeOnt,
+		ActionRID:      commitRID,
+		ActionType:     actionTypeName,
+		Actor:          actor,
+		RequestHash:    requestHash(actionTypeName, params),
+		Parameters:     params,
 		Edits:          edits,
 		Before:         before,
 		BeforeVersions: beforeVers,
 		BeforeMarkings: beforeMarks,
 		Effects:        postEffects,
-		Result:        res,
-		ScenarioID:    scenarioID,
-		ScenarioActor: approver,
+		Result:         res,
+		ScenarioID:     scenarioID,
+		ScenarioActor:  approver,
 	}
 
 	var committed *ApplyResult

@@ -181,9 +181,9 @@ type ContinueSignalPayload struct {
 
 // RetryStepSignalPayload asks a failed Temporal workflow to retry a specific failed node.
 type RetryStepSignalPayload struct {
-	NodeID     string         `json:"nodeId"`
-	ResumedBy  string         `json:"resumedBy"`
-	Overrides  map[string]any `json:"overrides,omitempty"`
+	NodeID    string         `json:"nodeId"`
+	ResumedBy string         `json:"resumedBy"`
+	Overrides map[string]any `json:"overrides,omitempty"`
 }
 
 // WorkflowDispatcher bridges Runtime workflow operations to Temporal (internal/agent/temporalwf).

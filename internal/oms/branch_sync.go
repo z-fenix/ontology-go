@@ -130,14 +130,14 @@ func (s *Service) commitSyncedBranchFiles(
 	ont, diags := compileFiles(files)
 	if diags.HasErrors(false) {
 		return &BranchSyncResult{
-				Ontology:    ontology,
-				Branch:      b.Name,
-				MainVersion: mainVer,
-				BaseVersion: b.BaseVersion,
-				HeadVersion: b.HeadVersion,
-				Diagnostics: diags,
-			}, apperr.BadRequest("VALIDATION_FAILED", "reconciled branch failed validation").
-				WithDetails(map[string]any{"diagnostics": diags})
+			Ontology:    ontology,
+			Branch:      b.Name,
+			MainVersion: mainVer,
+			BaseVersion: b.BaseVersion,
+			HeadVersion: b.HeadVersion,
+			Diagnostics: diags,
+		}, apperr.BadRequest("VALIDATION_FAILED", "reconciled branch failed validation").
+			WithDetails(map[string]any{"diagnostics": diags})
 	}
 	if ontology != "" && ont.APIName != ontology {
 		return nil, apperr.BadRequest("ONTOLOGY_MISMATCH",
