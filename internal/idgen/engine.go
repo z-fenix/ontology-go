@@ -310,6 +310,13 @@ func seqKey(orgID, ont, rule, scope, period string) string {
 	return orgID + "::" + ont + "::" + rule + "::" + scope + "::" + period
 }
 
+func ruleBranchKey(orgID, ont, branch, apiName string) string {
+	if branch == "" {
+		branch = tenant.DefaultBranch
+	}
+	return orgID + "::" + ont + "::" + branch + "::" + apiName
+}
+
 func (m *MemStore) UpsertRule(ctx context.Context, r Rule) error {
 	if err := ValidateRule(r); err != nil {
 		return err
@@ -324,18 +331,38 @@ func (m *MemStore) UpsertRule(ctx context.Context, r Rule) error {
 		r.UpdatedAt = time.Now().UTC()
 	}
 	orgID := tenant.OrgFrom(ctx)
+	branch := strings.TrimSpace(r.Branch)
+	if branch == "" {
+		branch = tenant.BranchFrom(ctx)
+	}
+	r.Branch = branch
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.rules[ruleKey(orgID, r.Ontology, r.APIName)] = r
+	if branch != tenant.DefaultBranch && r.BaseHash == "" {
+		if mainRule, ok := m.rules[ruleBranchKey(orgID, r.Ontology, tenant.DefaultBranch, r.APIName)]; ok {
+			r.BaseHash = mainRule.ContentHash()
+		}
+	}
+	m.rules[ruleBranchKey(orgID, r.Ontology, branch, r.APIName)] = r
 	return nil
 }
 
 func (m *MemStore) GetRule(ctx context.Context, ontology, apiName string) (*Rule, error) {
 	orgID := tenant.OrgFrom(ctx)
+	branch := tenant.BranchFrom(ctx)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	r, ok := m.rules[ruleKey(orgID, ontology, apiName)]
-	if !ok {
+	if branch != tenant.DefaultBranch {
+		if r, ok := m.rules[ruleBranchKey(orgID, ontology, branch, apiName)]; ok {
+			if r.DeletedInBranch {
+				return nil, fmt.Errorf("%w: %s/%s", ErrRuleNotFound, ontology, apiName)
+			}
+			cp := r
+			return &cp, nil
+		}
+	}
+	r, ok := m.rules[ruleBranchKey(orgID, ontology, tenant.DefaultBranch, apiName)]
+	if !ok || r.DeletedInBranch {
 		return nil, fmt.Errorf("%w: %s/%s", ErrRuleNotFound, ontology, apiName)
 	}
 	cp := r
@@ -344,15 +371,40 @@ func (m *MemStore) GetRule(ctx context.Context, ontology, apiName string) (*Rule
 
 func (m *MemStore) ListRules(ctx context.Context, ontology string) ([]Rule, error) {
 	orgID := tenant.OrgFrom(ctx)
+	branch := tenant.BranchFrom(ctx)
 	prefix := orgID + "::"
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := make([]Rule, 0)
+	byKey := map[string]Rule{}
 	for k, r := range m.rules {
 		if !strings.HasPrefix(k, prefix) {
 			continue
 		}
-		if ontology == "" || r.Ontology == ontology {
+		if ontology != "" && r.Ontology != ontology {
+			continue
+		}
+		rb := r.Branch
+		if rb == "" {
+			rb = tenant.DefaultBranch
+		}
+		key := r.Ontology + "::" + r.APIName
+		if branch == tenant.DefaultBranch {
+			if rb == tenant.DefaultBranch && !r.DeletedInBranch {
+				byKey[key] = r
+			}
+			continue
+		}
+		if rb == branch {
+			byKey[key] = r
+		} else if rb == tenant.DefaultBranch {
+			if _, exists := byKey[key]; !exists {
+				byKey[key] = r
+			}
+		}
+	}
+	out := make([]Rule, 0, len(byKey))
+	for _, r := range byKey {
+		if !r.DeletedInBranch {
 			out = append(out, r)
 		}
 	}
@@ -452,39 +504,55 @@ func (p *PGStore) UpsertRule(ctx context.Context, r Rule) error {
 		return err
 	}
 	orgID := tenant.OrgFrom(ctx)
+	branch := strings.TrimSpace(r.Branch)
+	if branch == "" {
+		branch = tenant.BranchFrom(ctx)
+	}
+	baseHash := r.BaseHash
+	if branch != tenant.DefaultBranch && baseHash == "" {
+		if mainRule, merr := p.GetRule(tenant.WithBranch(ctx, tenant.DefaultBranch), r.Ontology, r.APIName); merr == nil && mainRule != nil {
+			baseHash = mainRule.ContentHash()
+		}
+	}
 	_, err = p.pool.Exec(ctx, `
 		INSERT INTO oms.code_rule
-			(org_id, ontology, api_name, display_name, description, i18n, reset_policy, timezone, scope_fields, segments, enabled, source, updated_by, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now())
-		ON CONFLICT (org_id, ontology, api_name) DO UPDATE SET
-			display_name = EXCLUDED.display_name,
-			description  = EXCLUDED.description,
-			i18n         = EXCLUDED.i18n,
-			reset_policy = EXCLUDED.reset_policy,
-			timezone     = EXCLUDED.timezone,
-			scope_fields = EXCLUDED.scope_fields,
-			segments     = EXCLUDED.segments,
-			enabled      = EXCLUDED.enabled,
-			source       = EXCLUDED.source,
-			updated_by   = EXCLUDED.updated_by,
-			updated_at   = now()`,
-		orgID, r.Ontology, r.APIName, r.DisplayName, r.Description, i18nJSON, string(r.ResetPolicy),
-		r.Timezone, scopeJSON, segJSON, r.Enabled, r.Source, r.UpdatedBy)
+			(org_id, ontology, branch, api_name, display_name, description, i18n, reset_policy, timezone, scope_fields, segments, enabled, source, deleted_in_branch, base_hash, updated_by, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, now())
+		ON CONFLICT (org_id, ontology, branch, api_name) DO UPDATE SET
+			display_name      = EXCLUDED.display_name,
+			description       = EXCLUDED.description,
+			i18n              = EXCLUDED.i18n,
+			reset_policy      = EXCLUDED.reset_policy,
+			timezone          = EXCLUDED.timezone,
+			scope_fields      = EXCLUDED.scope_fields,
+			segments          = EXCLUDED.segments,
+			enabled           = EXCLUDED.enabled,
+			source            = EXCLUDED.source,
+			deleted_in_branch = EXCLUDED.deleted_in_branch,
+			base_hash         = CASE WHEN oms.code_rule.base_hash <> '' THEN oms.code_rule.base_hash ELSE EXCLUDED.base_hash END,
+			updated_by        = EXCLUDED.updated_by,
+			updated_at        = now()`,
+		orgID, r.Ontology, branch, r.APIName, r.DisplayName, r.Description, i18nJSON, string(r.ResetPolicy),
+		r.Timezone, scopeJSON, segJSON, r.Enabled, r.Source, r.DeletedInBranch, baseHash, r.UpdatedBy)
 	return err
 }
 
 func (p *PGStore) GetRule(ctx context.Context, ontology, apiName string) (*Rule, error) {
 	orgID := tenant.OrgFrom(ctx)
+	branch := tenant.BranchFrom(ctx)
 	var r Rule
 	var i18nRaw, scopeRaw, segRaw []byte
 	var policy string
 	err := p.pool.QueryRow(ctx, `
-		SELECT ontology, api_name, display_name, description, i18n, reset_policy, timezone, scope_fields, segments, enabled, source, updated_by, updated_at
-		FROM oms.code_rule WHERE org_id = $1 AND ontology = $2 AND api_name = $3`, orgID, ontology, apiName).Scan(
-		&r.Ontology, &r.APIName, &r.DisplayName, &r.Description, &i18nRaw, &policy, &r.Timezone,
-		&scopeRaw, &segRaw, &r.Enabled, &r.Source, &r.UpdatedBy, &r.UpdatedAt,
+		SELECT ontology, branch, api_name, display_name, description, i18n, reset_policy, timezone, scope_fields, segments, enabled, source, deleted_in_branch, base_hash, updated_by, updated_at
+		FROM oms.code_rule
+		WHERE org_id = $1 AND ontology = $2 AND api_name = $3 AND branch IN ($4, 'main')
+		ORDER BY CASE WHEN branch = $4 THEN 0 ELSE 1 END
+		LIMIT 1`, orgID, ontology, apiName, branch).Scan(
+		&r.Ontology, &r.Branch, &r.APIName, &r.DisplayName, &r.Description, &i18nRaw, &policy, &r.Timezone,
+		&scopeRaw, &segRaw, &r.Enabled, &r.Source, &r.DeletedInBranch, &r.BaseHash, &r.UpdatedBy, &r.UpdatedAt,
 	)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) || r.DeletedInBranch {
 		return nil, fmt.Errorf("%w: %s/%s", ErrRuleNotFound, ontology, apiName)
 	}
 	if err != nil {
@@ -499,23 +567,44 @@ func (p *PGStore) GetRule(ctx context.Context, ontology, apiName string) (*Rule,
 
 func (p *PGStore) ListRules(ctx context.Context, ontology string) ([]Rule, error) {
 	orgID := tenant.OrgFrom(ctx)
-	rows, err := p.pool.Query(ctx, `
-		SELECT ontology, api_name, display_name, description, i18n, reset_policy, timezone, scope_fields, segments, enabled, source, updated_by, updated_at
-		FROM oms.code_rule WHERE org_id = $1 AND ontology = $2 ORDER BY api_name`, orgID, ontology)
+	branch := tenant.BranchFrom(ctx)
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if branch == tenant.DefaultBranch {
+		rows, err = p.pool.Query(ctx, `
+			SELECT ontology, branch, api_name, display_name, description, i18n, reset_policy, timezone, scope_fields, segments, enabled, source, deleted_in_branch, base_hash, updated_by, updated_at
+			FROM oms.code_rule WHERE org_id = $1 AND ontology = $2 AND branch = 'main' AND deleted_in_branch = false ORDER BY api_name`, orgID, ontology)
+	} else {
+		rows, err = p.pool.Query(ctx, `
+			SELECT ontology, branch, api_name, display_name, description, i18n, reset_policy, timezone, scope_fields, segments, enabled, source, deleted_in_branch, base_hash, updated_by, updated_at
+			FROM oms.code_rule
+			WHERE org_id = $1 AND ontology = $2 AND branch IN ($3, 'main')
+			ORDER BY api_name, CASE WHEN branch = $3 THEN 0 ELSE 1 END`, orgID, ontology, branch)
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []Rule
+	seen := map[string]bool{}
 	for rows.Next() {
 		var r Rule
 		var i18nRaw, scopeRaw, segRaw []byte
 		var policy string
 		if err := rows.Scan(
-			&r.Ontology, &r.APIName, &r.DisplayName, &r.Description, &i18nRaw, &policy, &r.Timezone,
-			&scopeRaw, &segRaw, &r.Enabled, &r.Source, &r.UpdatedBy, &r.UpdatedAt,
+			&r.Ontology, &r.Branch, &r.APIName, &r.DisplayName, &r.Description, &i18nRaw, &policy, &r.Timezone,
+			&scopeRaw, &segRaw, &r.Enabled, &r.Source, &r.DeletedInBranch, &r.BaseHash, &r.UpdatedBy, &r.UpdatedAt,
 		); err != nil {
 			return nil, err
+		}
+		if seen[r.APIName] {
+			continue
+		}
+		seen[r.APIName] = true
+		if r.DeletedInBranch {
+			continue
 		}
 		r.ResetPolicy = ResetPolicy(policy)
 		_ = json.Unmarshal(i18nRaw, &r.I18n)

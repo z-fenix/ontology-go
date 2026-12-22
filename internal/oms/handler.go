@@ -63,7 +63,7 @@ var DefaultOwnerGroups = []string{"sys_admin", "platform_admin"}
 type principalKey struct{}
 type branchNameKey struct{}
 
-var branchSubRoutes = []string{"/versions", "/diff", "/impact", "/files", "/validate", "/export", "/merge", "/sync-main", "/resolve-conflicts"}
+var branchSubRoutes = []string{"/versions", "/diff", "/global-diff", "/impact", "/files", "/validate", "/export", "/merge", "/sync-main", "/resolve-conflicts"}
 
 // branchSlashMiddleware allows Git-style branch names containing "/" (e.g. "feat/studio-e2e")
 // to route cleanly through single-segment /branches/{branch}/... chi routes even after Nginx
@@ -250,6 +250,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Delete("/branches/{branch}", h.requireContributor(h.closeBranch))
 		r.Post("/branches/{branch}/versions", h.requireContributor(h.publishBranch))
 		r.Get("/branches/{branch}/diff", h.diffBranch)
+		r.Get("/branches/{branch}/global-diff", h.globalDiffBranch)
 		r.Get("/branches/{branch}/impact", h.branchImpact)
 		r.Get("/branches/{branch}/files", h.getBranchFiles)
 		r.Post("/branches/{branch}/validate", h.validateBranch)
@@ -266,6 +267,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/proposals/{proposalId}/comments", h.requireContributor(h.addProposalComment))
 		r.Post("/proposals/{proposalId}/comments/{commentId}/resolve", h.requireContributor(h.resolveProposalComment))
 		r.Post("/proposals/{proposalId}/merge", h.requireMerger(h.mergeProposal))
+		r.Post("/proposals/{proposalId}/promote-iceberg", h.requireMerger(h.promoteProposalIceberg))
 		r.Post("/proposals/{proposalId}/close", h.requireContributor(h.closeProposal))
 		r.Get("/studio/audit", h.listStudioAudit)
 	})
@@ -504,6 +506,9 @@ func (h *Handler) activate(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) loadForRead(r *http.Request) (*spec.CompiledOntology, error) {
 	ont := chi.URLParam(r, "ont")
+	if branch := requestBranch(r); branch != MainBranch {
+		return h.loadCompiledForBranch(r.Context(), ont, branch)
+	}
 	if vs := r.URL.Query().Get("version"); vs != "" {
 		v, err := strconv.ParseInt(vs, 10, 64)
 		if err != nil {
@@ -526,14 +531,20 @@ func (h *Handler) loadForRead(r *http.Request) (*spec.CompiledOntology, error) {
 }
 
 func (h *Handler) getCompiled(w http.ResponseWriter, r *http.Request) {
+	branch := requestBranch(r)
 	c, err := h.loadForRead(r)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
 	setVersionHeader(w, c.Version)
-	w.Header().Set("ETag", `"`+c.Checksum+`"`)
-	if match := r.Header.Get("If-None-Match"); match == `"`+c.Checksum+`"` {
+	w.Header().Set(tenant.BranchHeader, branch)
+	etag := `"` + branch + ":" + c.Checksum + `"`
+	if branch == MainBranch {
+		etag = `"` + c.Checksum + `"`
+	}
+	w.Header().Set("ETag", etag)
+	if match := r.Header.Get("If-None-Match"); match == etag {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}

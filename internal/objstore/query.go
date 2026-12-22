@@ -102,6 +102,7 @@ type QueryField struct {
 
 type builder struct {
 	ont             *spec.CompiledOntology
+	mainOnt         *spec.CompiledOntology
 	vis             VisMap
 	overlay         *ScenarioOverlay
 	orgID           string
@@ -117,6 +118,7 @@ func newBuilder(ctx context.Context, ont *spec.CompiledOntology, vis VisMap) *bu
 	markings, enforce := CallerMarkingsFrom(ctx)
 	return &builder{
 		ont:             ont,
+		mainOnt:         MainCompiledFromContext(ctx),
 		vis:             vis,
 		overlay:         ScenarioOverlayFromContext(ctx),
 		orgID:           tenant.OrgFrom(ctx),

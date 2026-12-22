@@ -80,12 +80,17 @@ func (c *branchClient) resolve() error {
 	return nil
 }
 
-func (c *branchClient) url(parts ...string) string {
-	u := fmt.Sprintf("%s/api/v1/ontologies/%s/branches", strings.TrimRight(c.omsURL, "/"), url.PathEscape(c.ontology))
+func (c *branchClient) ontologyURL(parts ...string) string {
+	u := fmt.Sprintf("%s/api/v1/ontologies/%s", strings.TrimRight(c.omsURL, "/"), url.PathEscape(c.ontology))
 	for _, p := range parts {
 		u += "/" + url.PathEscape(p)
 	}
 	return u
+}
+
+func (c *branchClient) url(parts ...string) string {
+	all := append([]string{"branches"}, parts...)
+	return c.ontologyURL(all...)
 }
 
 // do sends one request (body is JSON-encoded when non-nil) and returns the status and body.
@@ -171,6 +176,9 @@ func newBranchCmd(stdout, stderr io.Writer) *cobra.Command {
 		newBranchListCmd(stdout, stderr),
 		newBranchShowCmd(stdout, stderr),
 		newBranchPublishCmd(stdout, stderr),
+		newBranchSyncCmd(stdout, stderr),
+		newBranchGlobalDiffCmd(stdout, stderr),
+		newBranchProtectionCmd(stdout, stderr),
 		newBranchMergeCmd(stdout, stderr),
 		newBranchDeleteCmd(stdout, stderr),
 	)

@@ -133,6 +133,16 @@ func requestHash(actionType string, params map[string]any) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func (e *Engine) withBranchMain(ctx context.Context) context.Context {
+	if tenant.IsMainBranch(ctx) || objstore.MainCompiledFromContext(ctx) != nil || e.Ontologies == nil {
+		return ctx
+	}
+	if mainOnt, err := e.Ontologies.Active(tenant.WithBranch(ctx, tenant.DefaultBranch)); err == nil && mainOnt != nil {
+		return objstore.WithMainCompiled(ctx, mainOnt)
+	}
+	return ctx
+}
+
 func (e *Engine) resolveOntology(ctx context.Context, v *int64) (*spec.CompiledOntology, error) {
 	if v != nil {
 		o, err := e.Ontologies.Get(ctx, *v)
@@ -234,7 +244,13 @@ func actorPrincipal(a Actor) auth.Principal {
 }
 
 func (e *Engine) apply(ctx context.Context, req ApplyRequest) (*ApplyResult, error) {
-	ctx = actorCtx(ctx, req.Actor)
+	ctx = e.withBranchMain(actorCtx(ctx, req.Actor))
+	if branch := tenant.BranchFrom(ctx); branch != tenant.DefaultBranch && req.Mode == ModeApply && req.ScenarioID == "" {
+		return nil, apperr.New(http.StatusConflict, "BRANCH_WRITE_REQUIRES_SCENARIO",
+			"direct writes on non-main branch %q are forbidden; create a Scenario sandbox on branch %q and pass %s",
+			branch, branch, ScenarioHeader).
+			WithDetails(map[string]any{"branch": branch, "header": ScenarioHeader})
+	}
 	// 1. resolve ontology + action type
 	ont, err := e.resolveOntology(ctx, req.OntologyVersion)
 	if err != nil {

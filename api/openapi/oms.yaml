@@ -628,6 +628,18 @@ paths:
         schema:
           type: integer
           format: int64
+      - name: branch
+        in: query
+        required: false
+        description: Read the compiled head of this ontology branch instead of main (also accepted via X-Onto-Branch header).
+        schema:
+          type: string
+      - name: X-Onto-Branch
+        in: header
+        required: false
+        description: Optional ontology branch name (defaults to main).
+        schema:
+          type: string
       - name: If-None-Match
         in: header
         required: false
@@ -976,6 +988,34 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ChangeSet'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/Internal'
+  /api/v1/ontologies/{ont}/branches/{branch}/global-diff:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. mro).
+      schema:
+        type: string
+    - name: branch
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: globalDiffBranch
+      summary: Unified cross-asset diff for a branch against main
+      tags:
+      - branches
+      description: Computes the unified diff between an ontology branch and main across YAML schema, pipeline definitions, function runtimes, business code rules, and linked Iceberg datasets, including 3-way conflict detection.
+      responses:
+        '200':
+          description: Unified cross-asset diff.
         '401':
           $ref: '#/components/responses/Unauthenticated'
         '404':
@@ -1356,6 +1396,30 @@ paths:
           description: Pre-merge gate failed (APPROVALS_REQUIRED, CHANGES_REQUESTED, or MERGE_CONFLICT).
         '428':
           description: BREAKING_CHANGE_ACK_REQUIRED for breaking/high-risk changes without justification.
+  /api/v1/ontologies/{ont}/proposals/{proposalId}/promote-iceberg:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: proposalId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: promoteProposalIceberg
+      summary: Fast-forward promote linked Iceberg dataset branches for a merged proposal
+      tags:
+      - branches
+      responses:
+        '200':
+          description: Promotion results and any partial warnings.
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Proposal is not merged yet.
   /api/v1/ontologies/{ont}/proposals/{proposalId}/close:
     parameters:
     - name: ont
@@ -2147,6 +2211,18 @@ paths:
         schema:
           type: integer
           format: int64
+      - name: branch
+        in: query
+        required: false
+        description: Read the compiled head of this ontology branch instead of main (also accepted via X-Onto-Branch header).
+        schema:
+          type: string
+      - name: X-Onto-Branch
+        in: header
+        required: false
+        description: Optional ontology branch name (defaults to main).
+        schema:
+          type: string
       responses:
         '200':
           description: Object types by apiName.
@@ -2194,6 +2270,18 @@ paths:
         schema:
           type: integer
           format: int64
+      - name: branch
+        in: query
+        required: false
+        description: Read the compiled head of this ontology branch instead of main (also accepted via X-Onto-Branch header).
+        schema:
+          type: string
+      - name: X-Onto-Branch
+        in: header
+        required: false
+        description: Optional ontology branch name (defaults to main).
+        schema:
+          type: string
       responses:
         '200':
           description: The object type.
@@ -2236,6 +2324,18 @@ paths:
         schema:
           type: integer
           format: int64
+      - name: branch
+        in: query
+        required: false
+        description: Read the compiled head of this ontology branch instead of main (also accepted via X-Onto-Branch header).
+        schema:
+          type: string
+      - name: X-Onto-Branch
+        in: header
+        required: false
+        description: Optional ontology branch name (defaults to main).
+        schema:
+          type: string
       responses:
         '200':
           description: Action types by apiName.
@@ -2283,6 +2383,18 @@ paths:
         schema:
           type: integer
           format: int64
+      - name: branch
+        in: query
+        required: false
+        description: Read the compiled head of this ontology branch instead of main (also accepted via X-Onto-Branch header).
+        schema:
+          type: string
+      - name: X-Onto-Branch
+        in: header
+        required: false
+        description: Optional ontology branch name (defaults to main).
+        schema:
+          type: string
       responses:
         '200':
           description: The action type.

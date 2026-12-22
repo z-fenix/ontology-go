@@ -24,6 +24,7 @@ const (
 	ScenarioCommitted       = "COMMITTED"
 	ScenarioDiscarded       = "DISCARDED"
 	ScenarioSchemaOutdated  = "SCHEMA_OUTDATED"
+	ScenarioBranchMerged    = "BRANCH_MERGED"
 )
 
 var (
@@ -37,6 +38,7 @@ var (
 type ScenarioMeta struct {
 	ScenarioID      string     `json:"scenarioId"`
 	Ontology        string     `json:"ontology"`
+	BranchName      string     `json:"branchName,omitempty"`
 	BaseOntologyVer int64      `json:"baseOntologyVersion"`
 	Name            string     `json:"name"`
 	Description     string     `json:"description,omitempty"`
@@ -663,13 +665,14 @@ func (s *PGScenarioStore) CreateScenario(ctx context.Context, meta ScenarioMeta)
 	if meta.Status == "" {
 		meta.Status = ScenarioOpen
 	}
+	meta.BranchName = tenant.NormalizeBranch(meta.BranchName)
 	orgID := tenant.OrgFrom(ctx)
 	var approvedBy, commitRID *string
 	err := s.DB.QueryRow(ctx, `
-		INSERT INTO edits.scenario (org_id, scenario_id, ontology, base_ontology_ver, name, description, status, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		INSERT INTO edits.scenario (org_id, scenario_id, ontology, branch_name, base_ontology_ver, name, description, status, created_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		RETURNING created_at, updated_at, approved_by, commit_action_rid, committed_at`,
-		orgID, meta.ScenarioID, meta.Ontology, meta.BaseOntologyVer, meta.Name, meta.Description, meta.Status, meta.CreatedBy,
+		orgID, meta.ScenarioID, meta.Ontology, meta.BranchName, meta.BaseOntologyVer, meta.Name, meta.Description, meta.Status, meta.CreatedBy,
 	).Scan(&meta.CreatedAt, &meta.UpdatedAt, &approvedBy, &commitRID, &meta.CommittedAt)
 	if err != nil {
 		return nil, err
@@ -692,14 +695,14 @@ func (s *PGScenarioStore) ListScenarios(ctx context.Context, ontology, createdBy
 	)
 	if createdBy != "" {
 		rows, err = s.DB.Query(ctx, `
-			SELECT scenario_id, ontology, base_ontology_ver, name, description, status, created_by,
+			SELECT scenario_id, ontology, branch_name, base_ontology_ver, name, description, status, created_by,
 			       approved_by, commit_action_rid, created_at, updated_at, committed_at
 			FROM edits.scenario
 			WHERE org_id = $1 AND ontology = $2 AND created_by = $3
 			ORDER BY created_at DESC`, orgID, ontology, createdBy)
 	} else {
 		rows, err = s.DB.Query(ctx, `
-			SELECT scenario_id, ontology, base_ontology_ver, name, description, status, created_by,
+			SELECT scenario_id, ontology, branch_name, base_ontology_ver, name, description, status, created_by,
 			       approved_by, commit_action_rid, created_at, updated_at, committed_at
 			FROM edits.scenario
 			WHERE org_id = $1 AND ontology = $2
@@ -723,11 +726,12 @@ func (s *PGScenarioStore) ListScenarios(ctx context.Context, ontology, createdBy
 func scanScenarioMeta(scan func(dest ...any) error) (ScenarioMeta, error) {
 	var m ScenarioMeta
 	var approvedBy, commitRID *string
-	err := scan(&m.ScenarioID, &m.Ontology, &m.BaseOntologyVer, &m.Name, &m.Description, &m.Status,
+	err := scan(&m.ScenarioID, &m.Ontology, &m.BranchName, &m.BaseOntologyVer, &m.Name, &m.Description, &m.Status,
 		&m.CreatedBy, &approvedBy, &commitRID, &m.CreatedAt, &m.UpdatedAt, &m.CommittedAt)
 	if err != nil {
 		return ScenarioMeta{}, err
 	}
+	m.BranchName = tenant.NormalizeBranch(m.BranchName)
 	if approvedBy != nil {
 		m.ApprovedBy = *approvedBy
 	}
@@ -741,7 +745,7 @@ func scanScenarioMeta(scan func(dest ...any) error) (ScenarioMeta, error) {
 func (s *PGScenarioStore) GetScenario(ctx context.Context, ontology, scenarioID string) (*ScenarioRecord, error) {
 	orgID := tenant.OrgFrom(ctx)
 	meta, err := scanScenarioMeta(s.DB.QueryRow(ctx, `
-		SELECT scenario_id, ontology, base_ontology_ver, name, description, status, created_by,
+		SELECT scenario_id, ontology, branch_name, base_ontology_ver, name, description, status, created_by,
 		       approved_by, commit_action_rid, created_at, updated_at, committed_at
 		FROM edits.scenario
 		WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3`, orgID, ontology, scenarioID).Scan)
@@ -962,7 +966,7 @@ func (s *PGScenarioStore) UpdateScenarioStatus(ctx context.Context, ontology, sc
 		    updated_at = now(),
 		    committed_at = CASE WHEN $4 = 'COMMITTED' THEN now() ELSE committed_at END
 		WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3 AND status = ANY($7::text[])
-		RETURNING scenario_id, ontology, base_ontology_ver, name, description, status, created_by,
+		RETURNING scenario_id, ontology, branch_name, base_ontology_ver, name, description, status, created_by,
 		          approved_by, commit_action_rid, created_at, updated_at, committed_at`,
 		orgID, ontology, scenarioID, newStatus, appPtr, cidPtr, expectStatuses).Scan)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -983,7 +987,8 @@ func (s *PGScenarioStore) UpdateScenarioStatus(ctx context.Context, ontology, sc
 }
 
 // UpdateScenarioBaseVersion advances base_ontology_ver after explicit user confirmation. Whether the steps need
-// approval was decided under the old version and becomes unknown.
+// approval was decided under the old version and becomes unknown. When upgrading a BRANCH_MERGED scenario,
+// branch_name is promoted to 'main' and status returns to OPEN.
 func (s *PGScenarioStore) UpdateScenarioBaseVersion(ctx context.Context, ontology, scenarioID string, expectVer, newVer int64) (*ScenarioMeta, error) {
 	orgID := tenant.OrgFrom(ctx)
 	meta, err := scanScenarioMeta(s.DB.QueryRow(ctx, `
@@ -991,13 +996,16 @@ func (s *PGScenarioStore) UpdateScenarioBaseVersion(ctx context.Context, ontolog
 			UPDATE edits.scenario_action a SET requires_approval = NULL
 			FROM edits.scenario s
 			WHERE s.org_id = $1 AND s.ontology = $2 AND s.scenario_id = $3 AND s.base_ontology_ver = $4
-			  AND s.status IN ('OPEN', 'PENDING_APPROVAL') AND a.org_id = s.org_id AND a.scenario_id = s.scenario_id
+			  AND s.status IN ('OPEN', 'PENDING_APPROVAL', 'BRANCH_MERGED') AND a.org_id = s.org_id AND a.scenario_id = s.scenario_id
 		)
 		UPDATE edits.scenario
-		SET base_ontology_ver = $5, updated_at = now()
+		SET base_ontology_ver = $5,
+		    branch_name = CASE WHEN status = 'BRANCH_MERGED' THEN 'main' ELSE branch_name END,
+		    status = CASE WHEN status = 'BRANCH_MERGED' THEN 'OPEN' ELSE status END,
+		    updated_at = now()
 		WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3 AND base_ontology_ver = $4
-		  AND status IN ('OPEN', 'PENDING_APPROVAL')
-		RETURNING scenario_id, ontology, base_ontology_ver, name, description, status, created_by,
+		  AND status IN ('OPEN', 'PENDING_APPROVAL', 'BRANCH_MERGED')
+		RETURNING scenario_id, ontology, branch_name, base_ontology_ver, name, description, status, created_by,
 		          approved_by, commit_action_rid, created_at, updated_at, committed_at`,
 		orgID, ontology, scenarioID, expectVer, newVer).Scan)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1047,6 +1055,7 @@ func (m *MemScenarioStore) CreateScenario(_ context.Context, meta ScenarioMeta) 
 	if meta.Status == "" {
 		meta.Status = ScenarioOpen
 	}
+	meta.BranchName = tenant.NormalizeBranch(meta.BranchName)
 	now := time.Now().UTC()
 	meta.CreatedAt = now
 	meta.UpdatedAt = now
@@ -1197,13 +1206,17 @@ func (m *MemScenarioStore) UpdateScenarioBaseVersion(_ context.Context, ontology
 	if r == nil || r.Meta.Ontology != ontology {
 		return nil, ErrScenarioNotFound
 	}
-	if r.Meta.Status != ScenarioOpen && r.Meta.Status != ScenarioPendingApproval {
+	if r.Meta.Status != ScenarioOpen && r.Meta.Status != ScenarioPendingApproval && r.Meta.Status != ScenarioBranchMerged {
 		return nil, fmt.Errorf("%w: scenario is %s", ErrScenarioState, r.Meta.Status)
 	}
 	if r.Meta.BaseOntologyVer != expectVer {
 		return nil, fmt.Errorf("%w: base ontology version changed concurrently (%d != %d)", ErrScenarioState, r.Meta.BaseOntologyVer, expectVer)
 	}
 	r.Meta.BaseOntologyVer = newVer
+	if r.Meta.Status == ScenarioBranchMerged {
+		r.Meta.BranchName = tenant.DefaultBranch
+		r.Meta.Status = ScenarioOpen
+	}
 	for i := range r.Actions {
 		r.Actions[i].RequiresApproval = nil
 	}

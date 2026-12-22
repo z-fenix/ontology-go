@@ -5,6 +5,8 @@ package pipeline
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -245,9 +247,43 @@ type PipelineDefinition struct {
 	WatermarkLookback string           `json:"watermarkLookback,omitempty"`
 	SnapshotCursors   map[string]int64 `json:"snapshotCursors,omitempty"` // SOURCE(ICEBERG_DATASET) nodeID -> last consumed snapshotId
 	Status            string           `json:"status"`                    // ACTIVE | PAUSED | DRAFT
+	Branch            string           `json:"branch,omitempty"`          // "main" (default) or draft ontology branch
+	DeletedInBranch   bool             `json:"deletedInBranch,omitempty"` // true for branch CoW tombstones
+	BaseHash          string           `json:"baseHash,omitempty"`        // main content hash captured at first branch edit
 	CreatedBy         string           `json:"createdBy,omitempty"`
 	CreatedAt         time.Time        `json:"createdAt"`
 	UpdatedAt         time.Time        `json:"updatedAt"`
+}
+
+// ContentHash computes a deterministic SHA-256 digest of the branch-governed definition fields
+// (excluding runtime watermarks and timestamps) for three-way conflict detection on global branch merge.
+func (d PipelineDefinition) ContentHash() string {
+	payload := struct {
+		APIName           string         `json:"apiName"`
+		DisplayName       string         `json:"displayName"`
+		Description       string         `json:"description"`
+		TargetObjectType  string         `json:"targetObjectType"`
+		Nodes             []PipelineNode `json:"nodes"`
+		Edges             []PipelineEdge `json:"edges"`
+		ScheduleCron      string         `json:"scheduleCron"`
+		WatermarkColumn   string         `json:"watermarkColumn"`
+		WatermarkLookback string         `json:"watermarkLookback"`
+		Status            string         `json:"status"`
+	}{
+		APIName:           d.APIName,
+		DisplayName:       d.DisplayName,
+		Description:       d.Description,
+		TargetObjectType:  d.TargetObjectType,
+		Nodes:             d.Nodes,
+		Edges:             d.Edges,
+		ScheduleCron:      d.ScheduleCron,
+		WatermarkColumn:   d.WatermarkColumn,
+		WatermarkLookback: strings.TrimSpace(d.WatermarkLookback),
+		Status:            d.Status,
+	}
+	raw, _ := json.Marshal(payload)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // NodeMetric captures execution metrics for one DAG node.

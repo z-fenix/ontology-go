@@ -14,6 +14,7 @@ import (
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // ScenarioHeader selects a Copy-on-Write Scenario overlay for read/search/aggregate requests.
@@ -58,6 +59,22 @@ func (s *Service) WithScenario(ctx context.Context, ontology, scenarioID string,
 		s.isScenarioApprover(c)
 	if !allowed {
 		return nil, apperr.New(http.StatusNotFound, "SCENARIO_NOT_FOUND", "scenario not found")
+	}
+	reqBranch := tenant.BranchFrom(ctx)
+	scBranch := tenant.NormalizeBranch(rec.Meta.BranchName)
+	if rec.Meta.Status == objstore.ScenarioBranchMerged {
+		return nil, apperr.New(http.StatusConflict, "SCENARIO_BRANCH_MERGED",
+			"scenario %s was created on branch %q which has been merged; upgrade it to main via POST /scenarios/%s/upgrade or discard it",
+			scenarioID, scBranch, scenarioID)
+	}
+	if scBranch != reqBranch {
+		return nil, apperr.New(http.StatusConflict, "SCENARIO_BRANCH_MISMATCH",
+			"scenario %s belongs to branch %q, not %q", scenarioID, scBranch, reqBranch).
+			WithDetails(map[string]any{
+				"scenarioId":     scenarioID,
+				"scenarioBranch": scBranch,
+				"requestBranch":  reqBranch,
+			})
 	}
 	switch rec.Meta.Status {
 	case objstore.ScenarioOpen, objstore.ScenarioPendingApproval:

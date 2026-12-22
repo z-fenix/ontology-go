@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // Provider resolves compiled ontologies by version, and the active version.
@@ -55,10 +56,15 @@ func New(loader Loader, maxItems int) *Cache {
 }
 
 // Active returns the current active ontology, loading and caching it.
+// Non-main branch reads bypass the main-version LRU cache so branch previews never
+// pollute main cache entries and always reflect the latest branch commits.
 func (c *Cache) Active(ctx context.Context) (*spec.CompiledOntology, error) {
 	o, err := c.loader.LoadActive(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if !tenant.IsMainBranch(ctx) {
+		return o, nil
 	}
 	c.put(o)
 	c.mu.Lock()

@@ -208,6 +208,16 @@ func notFound(ref objstore.ObjectRef) error {
 	return apperr.New(http.StatusNotFound, "OBJECT_NOT_FOUND", "object %s not found", ref)
 }
 
+func (s *Service) withBranchMain(ctx context.Context) context.Context {
+	if tenant.IsMainBranch(ctx) || objstore.MainCompiledFromContext(ctx) != nil || s.Ontologies == nil {
+		return ctx
+	}
+	if mainOnt, err := s.Ontologies.Active(tenant.WithBranch(ctx, tenant.DefaultBranch)); err == nil && mainOnt != nil {
+		return objstore.WithMainCompiled(ctx, mainOnt)
+	}
+	return ctx
+}
+
 func (s *Service) ontology(ctx context.Context, version *int64) (*spec.CompiledOntology, error) {
 	if version != nil {
 		o, err := s.Ontologies.Get(ctx, *version)
@@ -605,7 +615,7 @@ func queryErr(err error) error {
 
 // Get returns one object.
 func (s *Service) Get(ctx context.Context, c Caller, version *int64, typ, pk string) (*ObjectView, int64, error) {
-	ctx = callerCtx(ctx, c)
+	ctx = s.withBranchMain(callerCtx(ctx, c))
 	ont, err := s.ontology(ctx, version)
 	if err != nil {
 		return nil, 0, err
@@ -646,7 +656,7 @@ func (s *Service) Get(ctx context.Context, c Caller, version *int64, typ, pk str
 
 // Links returns the objects linked to (typ, pk) through navigation name nav.
 func (s *Service) Links(ctx context.Context, c Caller, version *int64, typ, pk, nav string, limit int) (*Page, error) {
-	ctx = callerCtx(ctx, c)
+	ctx = s.withBranchMain(callerCtx(ctx, c))
 	if _, _, err := s.Get(ctx, c, version, typ, pk); err != nil {
 		return nil, err // the source object must itself be visible
 	}
@@ -738,7 +748,7 @@ type SearchRequest struct {
 
 // Search returns one page of visible objects matching the request.
 func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRequest) (*Page, error) {
-	ctx = callerCtx(ctx, c)
+	ctx = s.withBranchMain(callerCtx(ctx, c))
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
 		return nil, err
@@ -899,7 +909,7 @@ type AggregateResult struct {
 
 // Aggregate computes metrics over the objects the caller may see.
 func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req AggregateRequest) (*AggregateResult, error) {
-	ctx = callerCtx(ctx, c)
+	ctx = s.withBranchMain(callerCtx(ctx, c))
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
 		return nil, err

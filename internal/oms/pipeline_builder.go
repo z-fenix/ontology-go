@@ -11,11 +11,15 @@ import (
 	"github.com/acme/ontology/internal/pipeline"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // SetPipelineExecutor attaches the multi-source Pipeline Builder DAG executor & store.
 func (h *Handler) SetPipelineExecutor(exec *pipeline.Executor) {
 	h.pipelines = exec
+	if h.svc != nil {
+		h.svc.SetPipelineExecutor(exec)
+	}
 }
 
 func (h *Handler) requirePipelines(w http.ResponseWriter, r *http.Request) bool {
@@ -31,12 +35,14 @@ func (h *Handler) listPipelineDefs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ont := chi.URLParam(r, "ont")
-	defs, err := h.pipelines.Store.ListDefinitions(r.Context(), ont)
+	branch := requestBranch(r)
+	ctx := tenant.WithBranch(r.Context(), branch)
+	defs, err := h.pipelines.Store.ListDefinitions(ctx, ont)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"pipelines": defs})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"branch": branch, "pipelines": defs})
 }
 
 func (h *Handler) upsertPipelineDef(w http.ResponseWriter, r *http.Request) {
@@ -44,14 +50,20 @@ func (h *Handler) upsertPipelineDef(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ontName := chi.URLParam(r, "ont")
+	branch := requestBranch(r)
+	if branch != MainBranch && !h.requireOpenBranch(w, r, ontName, branch) {
+		return
+	}
 	var def pipeline.PipelineDefinition
 	if err := httpx.DecodeJSON(r, &def); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
 	def.Ontology = ontName
+	def.Branch = branch
 	def.CreatedBy = principalFrom(r).ID
-	compiled, err := h.store.GetActiveCompiled(r.Context(), ontName)
+	ctx := tenant.WithBranch(r.Context(), branch)
+	compiled, err := h.loadCompiledForBranch(ctx, ontName, branch)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -64,7 +76,7 @@ func (h *Handler) upsertPipelineDef(w http.ResponseWriter, r *http.Request) {
 	if def.TargetObjectType == "" && dag.OutputNode != nil {
 		def.TargetObjectType = dag.OutputNode.Config.TargetObjectType
 	}
-	saved, err := h.pipelines.Save(r.Context(), compiled, def)
+	saved, err := h.pipelines.Save(ctx, compiled, def)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -78,7 +90,8 @@ func (h *Handler) getPipelineDef(w http.ResponseWriter, r *http.Request) {
 	}
 	ont := chi.URLParam(r, "ont")
 	id := chi.URLParam(r, "id")
-	def, err := h.pipelines.Store.GetDefinition(r.Context(), ont, id)
+	ctx := tenant.WithBranch(r.Context(), requestBranch(r))
+	def, err := h.pipelines.Store.GetDefinition(ctx, ont, id)
 	if errors.Is(err, pipeline.ErrNotFound) {
 		httpx.WriteError(w, r, apperr.NotFound("pipeline %q not found", id))
 		return
@@ -96,12 +109,17 @@ func (h *Handler) deletePipelineDef(w http.ResponseWriter, r *http.Request) {
 	}
 	ont := chi.URLParam(r, "ont")
 	id := chi.URLParam(r, "id")
-	compiled, err := h.store.GetActiveCompiled(r.Context(), ont)
+	branch := requestBranch(r)
+	if branch != MainBranch && !h.requireOpenBranch(w, r, ont, branch) {
+		return
+	}
+	ctx := tenant.WithBranch(r.Context(), branch)
+	compiled, err := h.loadCompiledForBranch(ctx, ont, branch)
 	if err != nil && !errors.Is(err, ErrNoActive) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	err = h.pipelines.Delete(r.Context(), compiled, ont, id)
+	err = h.pipelines.Delete(ctx, compiled, ont, id)
 	if errors.Is(err, pipeline.ErrNotFound) {
 		httpx.WriteError(w, r, apperr.NotFound("pipeline %q not found", id))
 		return
@@ -110,7 +128,7 @@ func (h *Handler) deletePipelineDef(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": id})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": id, "branch": branch})
 }
 
 func (h *Handler) previewPipelineDAG(w http.ResponseWriter, r *http.Request) {
@@ -119,7 +137,9 @@ func (h *Handler) previewPipelineDAG(w http.ResponseWriter, r *http.Request) {
 	}
 	ontName := chi.URLParam(r, "ont")
 	id := chi.URLParam(r, "id")
-	compiled, err := h.store.GetActiveCompiled(r.Context(), ontName)
+	branch := requestBranch(r)
+	ctx := tenant.WithBranch(r.Context(), branch)
+	compiled, err := h.loadCompiledForBranch(ctx, ontName, branch)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -129,6 +149,7 @@ func (h *Handler) previewPipelineDAG(w http.ResponseWriter, r *http.Request) {
 		var override pipeline.PipelineDefinition
 		if derr := httpx.DecodeJSON(r, &override); derr == nil && len(override.Nodes) > 0 {
 			override.Ontology = ontName
+			override.Branch = branch
 			if override.ID == "" {
 				override.ID = id
 			}
@@ -136,7 +157,7 @@ func (h *Handler) previewPipelineDAG(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if def == nil {
-		loaded, lerr := h.pipelines.Store.GetDefinition(r.Context(), ontName, id)
+		loaded, lerr := h.pipelines.Store.GetDefinition(ctx, ontName, id)
 		if errors.Is(lerr, pipeline.ErrNotFound) {
 			httpx.WriteError(w, r, apperr.NotFound("pipeline %q not found", id))
 			return
@@ -148,7 +169,7 @@ func (h *Handler) previewPipelineDAG(w http.ResponseWriter, r *http.Request) {
 		def = loaded
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	res, err := h.pipelines.Preview(r.Context(), compiled, def, limit)
+	res, err := h.pipelines.Preview(ctx, compiled, def, limit)
 	if err != nil {
 		writeRunnerError(w, r, "PIPELINE_PREVIEW_FAILED", err)
 		return
@@ -162,12 +183,14 @@ func (h *Handler) runPipelineDAG(w http.ResponseWriter, r *http.Request) {
 	}
 	ontName := chi.URLParam(r, "ont")
 	id := chi.URLParam(r, "id")
-	compiled, err := h.store.GetActiveCompiled(r.Context(), ontName)
+	branch := requestBranch(r)
+	ctx := tenant.WithBranch(r.Context(), branch)
+	compiled, err := h.loadCompiledForBranch(ctx, ontName, branch)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	def, err := h.pipelines.Store.GetDefinition(r.Context(), ontName, id)
+	def, err := h.pipelines.Store.GetDefinition(ctx, ontName, id)
 	if errors.Is(err, pipeline.ErrNotFound) {
 		httpx.WriteError(w, r, apperr.NotFound("pipeline %q not found", id))
 		return
@@ -176,7 +199,29 @@ func (h *Handler) runPipelineDAG(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	run, err := h.pipelines.Run(r.Context(), compiled, def, principalFrom(r).ID)
+	if branch != MainBranch {
+		// Draft branches MUST NEVER mutate production obj.* tables; only Iceberg branch outputs are permitted.
+		cloned := *def
+		cloned.Nodes = append([]pipeline.PipelineNode(nil), def.Nodes...)
+		for i := range cloned.Nodes {
+			if cloned.Nodes[i].Kind != pipeline.NodeOutput {
+				continue
+			}
+			tk := strings.ToUpper(strings.TrimSpace(cloned.Nodes[i].Config.TargetKind))
+			if tk == "" && cloned.Nodes[i].Config.DatasetName != "" && cloned.Nodes[i].Config.TargetObjectType == "" {
+				tk = pipeline.TargetIcebergDataset
+			}
+			if tk != pipeline.TargetIcebergDataset {
+				httpx.WriteError(w, r, apperr.Conflict("BRANCH_PIPELINE_OBJECT_WRITE_FORBIDDEN",
+					"pipelines on draft branch %q cannot materialize into production OBJECT_TYPE tables; use read-only preview or write to an Iceberg dataset branch", branch))
+				return
+			}
+			// Isolate Iceberg snapshot commits onto the branch ref so main snapshots are untouched.
+			cloned.Nodes[i].Config.DatasetBranch = branch
+		}
+		def = &cloned
+	}
+	run, err := h.pipelines.Run(ctx, compiled, def, principalFrom(r).ID)
 	if err != nil && run == nil {
 		writeRunnerError(w, r, "PIPELINE_RUN_FAILED", err)
 		return

@@ -2,7 +2,12 @@
 // and a composable, concurrency-safe business code / serial number engine.
 package idgen
 
-import "time"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"time"
+)
 
 // AutoSentinel may be supplied by declarative actions or external function runtimes
 // to explicitly request automatic primary-key or business-code generation.
@@ -95,9 +100,40 @@ type Rule struct {
 	ScopeFields []string                 `yaml:"scopeFields,omitempty" json:"scopeFields,omitempty"`
 	Segments    []Segment                `yaml:"segments" json:"segments"`
 	Enabled     bool                     `yaml:"enabled" json:"enabled"`
-	Source      string                   `json:"source,omitempty"`
-	UpdatedBy   string                   `json:"updatedBy,omitempty"`
-	UpdatedAt   time.Time                `json:"updatedAt,omitempty"`
+	Source          string                   `json:"source,omitempty"`
+	Branch          string                   `json:"branch,omitempty"`
+	DeletedInBranch bool                     `json:"deletedInBranch,omitempty"`
+	BaseHash        string                   `json:"baseHash,omitempty"`
+	UpdatedBy       string                   `json:"updatedBy,omitempty"`
+	UpdatedAt       time.Time                `json:"updatedAt,omitempty"`
+}
+
+// ContentHash computes a deterministic SHA-256 digest of branch-governed rule fields.
+func (r Rule) ContentHash() string {
+	payload := struct {
+		APIName     string                   `json:"apiName"`
+		DisplayName string                   `json:"displayName"`
+		Description string                   `json:"description"`
+		I18n        map[string]LocalizedText `json:"i18n"`
+		ResetPolicy ResetPolicy              `json:"resetPolicy"`
+		Timezone    string                   `json:"timezone"`
+		ScopeFields []string                 `json:"scopeFields"`
+		Segments    []Segment                `json:"segments"`
+		Enabled     bool                     `json:"enabled"`
+	}{
+		APIName:     r.APIName,
+		DisplayName: r.DisplayName,
+		Description: r.Description,
+		I18n:        r.I18n,
+		ResetPolicy: r.ResetPolicy,
+		Timezone:    r.Timezone,
+		ScopeFields: r.ScopeFields,
+		Segments:    r.Segments,
+		Enabled:     r.Enabled,
+	}
+	raw, _ := json.Marshal(payload)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // SequenceWatermark records the latest allocated sequence number for a (rule, scope, period) bucket.

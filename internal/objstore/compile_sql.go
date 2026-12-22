@@ -21,6 +21,13 @@ func (b *builder) relationFrom(m *tableMeta) (string, error) {
 		if b.overlay != nil && len(b.overlay.Objects[m.ot.APIName]) > 0 {
 			return b.overlayRelationSQL(m)
 		}
+		if b.needsBranchProjection(m) {
+			mainOT, materialized := b.mainObjectType(m.ot)
+			if !materialized {
+				return b.emptyObjectRelationSQL(m)
+			}
+			return b.projectedBaseRelationSQL(m, mainOT)
+		}
 		return m.ident, nil
 	}
 	if m.ot.Virtual.Kind == spec.VirtualActionLog {
@@ -43,6 +50,12 @@ func (b *builder) relationFrom(m *tableMeta) (string, error) {
 }
 
 func (b *builder) overlayRelationSQL(m *tableMeta) (string, error) {
+	mainOT, materialized := b.mainObjectType(m.ot)
+	physIdent := m.ident
+	if materialized && mainOT != nil && mainOT.TableName != "" {
+		physIdent = tableIdent(mainOT.TableName)
+	}
+
 	baseAlias := b.alias()
 	baseCols := []string{
 		ident(baseAlias, "_org_id"),
@@ -53,8 +66,14 @@ func (b *builder) overlayRelationSQL(m *tableMeta) (string, error) {
 		ident(baseAlias, "_edited_props"),
 		ident(baseAlias, "_deleted"),
 	}
-	for _, c := range m.cols {
-		baseCols = append(baseCols, ident(baseAlias, c.name))
+	if materialized {
+		for _, c := range m.cols {
+			expr, err := b.baselineColumnExpr(baseAlias, mainOT, c)
+			if err != nil {
+				return "", err
+			}
+			baseCols = append(baseCols, expr)
+		}
 	}
 
 	orgID := b.orgID
@@ -63,15 +82,18 @@ func (b *builder) overlayRelationSQL(m *tableMeta) (string, error) {
 	}
 
 	// markings is what a simulated object needs of its reader: its own markings and those the same object has outside
-	// the scenario by now, deleted or not.
+	// the scenario by now, deleted or not. For unmaterialized branch-only object types, only scenario markings exist.
 	markings := func(own, pk string) string {
+		if !materialized {
+			return own + ` AS "_markings"`
+		}
 		baseline := b.alias()
 		orgCond := ""
 		if m.ot.TenantScope.Effective() != spec.TenantScopeShared {
 			orgCond = fmt.Sprintf(` AND %s = %s`, ident(baseline, "_org_id"), b.raw(orgID, "::text"))
 		}
 		return fmt.Sprintf(`ARRAY(SELECT unnest(%s) UNION SELECT unnest(%s) FROM %s %s WHERE %s = %s%s ORDER BY 1) AS "_markings"`,
-			own, ident(baseline, "_markings"), m.ident, ident(baseline), ident(baseline, "_pk"), pk, orgCond)
+			own, ident(baseline, "_markings"), physIdent, ident(baseline), ident(baseline, "_pk"), pk, orgCond)
 	}
 
 	// O(1) SQL parameter path backed directly by edits.scenario_object_overlay when ScenarioID is set,
@@ -81,7 +103,6 @@ func (b *builder) overlayRelationSQL(m *tableMeta) (string, error) {
 		scenArg := b.raw(b.overlay.ScenarioID, "::text")
 		typeArg := b.raw(m.ot.APIName, "::text")
 		ovAlias := b.alias()
-		exclAlias := b.alias()
 		ovCols := []string{
 			ident(ovAlias, "org_id") + ` AS "_org_id"`,
 			ident(ovAlias, "object_pk") + ` AS "_pk"`,
@@ -98,18 +119,22 @@ func (b *builder) overlayRelationSQL(m *tableMeta) (string, error) {
 			}
 			ovCols = append(ovCols, fmt.Sprintf("%s AS %s", expr, ident(c.name)))
 		}
+		ovBranch := fmt.Sprintf(
+			`SELECT %s FROM edits.scenario_object_overlay %s WHERE %s.org_id = %s AND %s.scenario_id = %s AND %s.object_type = %s AND NOT %s.deleted`,
+			strings.Join(ovCols, ", "), ident(ovAlias), ident(ovAlias), orgArg, ident(ovAlias), scenArg, ident(ovAlias), typeArg, ident(ovAlias),
+		)
+		if !materialized {
+			return "(" + ovBranch + ")", nil
+		}
+		exclAlias := b.alias()
 		baseOrgFilter := ""
 		if m.ot.TenantScope.Effective() != spec.TenantScopeShared {
 			baseOrgFilter = fmt.Sprintf(`%s = %s AND `, ident(baseAlias, "_org_id"), orgArg)
 		}
 		baseBranch := fmt.Sprintf(
 			`SELECT %s FROM %s %s WHERE %sNOT EXISTS (SELECT 1 FROM edits.scenario_object_overlay %s WHERE %s.org_id = %s AND %s.scenario_id = %s AND %s.object_type = %s AND %s.object_pk = %s)`,
-			strings.Join(baseCols, ", "), m.ident, ident(baseAlias), baseOrgFilter,
+			strings.Join(baseCols, ", "), physIdent, ident(baseAlias), baseOrgFilter,
 			ident(exclAlias), ident(exclAlias), orgArg, ident(exclAlias), scenArg, ident(exclAlias), typeArg, ident(exclAlias), ident(baseAlias, "_pk"),
-		)
-		ovBranch := fmt.Sprintf(
-			`SELECT %s FROM edits.scenario_object_overlay %s WHERE %s.org_id = %s AND %s.scenario_id = %s AND %s.object_type = %s AND NOT %s.deleted`,
-			strings.Join(ovCols, ", "), ident(ovAlias), ident(ovAlias), orgArg, ident(ovAlias), scenArg, ident(ovAlias), typeArg, ident(ovAlias),
 		)
 		return "(" + baseBranch + " UNION ALL " + ovBranch + ")", nil
 	}
@@ -117,15 +142,16 @@ func (b *builder) overlayRelationSQL(m *tableMeta) (string, error) {
 	// Fallback for in-memory ScenarioOverlay instances without a persisted ScenarioID.
 	byPK := b.overlay.Objects[m.ot.APIName]
 	pks := sortedKeys(byPK)
-	touchedArg := b.raw(pks, "::text[]")
 	orgArg := b.raw(orgID, "::text")
-	baseWhere := fmt.Sprintf(`NOT (%s = ANY(%s))`, ident(baseAlias, "_pk"), touchedArg)
-	if m.ot.TenantScope.Effective() != spec.TenantScopeShared {
-		baseWhere = fmt.Sprintf(`%s = %s AND %s`, ident(baseAlias, "_org_id"), orgArg, baseWhere)
-	}
-	branches := []string{
-		fmt.Sprintf(`SELECT %s FROM %s %s WHERE %s`,
-			strings.Join(baseCols, ", "), m.ident, ident(baseAlias), baseWhere),
+	var branches []string
+	if materialized {
+		touchedArg := b.raw(pks, "::text[]")
+		baseWhere := fmt.Sprintf(`NOT (%s = ANY(%s))`, ident(baseAlias, "_pk"), touchedArg)
+		if m.ot.TenantScope.Effective() != spec.TenantScopeShared {
+			baseWhere = fmt.Sprintf(`%s = %s AND %s`, ident(baseAlias, "_org_id"), orgArg, baseWhere)
+		}
+		branches = append(branches, fmt.Sprintf(`SELECT %s FROM %s %s WHERE %s`,
+			strings.Join(baseCols, ", "), physIdent, ident(baseAlias), baseWhere))
 	}
 	for _, pk := range pks {
 		item := byPK[pk]
@@ -159,6 +185,9 @@ func (b *builder) overlayRelationSQL(m *tableMeta) (string, error) {
 		}
 		branches = append(branches, "SELECT "+strings.Join(ovCols, ", "))
 	}
+	if len(branches) == 0 {
+		return b.emptyObjectRelationSQL(m)
+	}
 	return "(" + strings.Join(branches, " UNION ALL ") + ")", nil
 }
 
@@ -183,35 +212,55 @@ func overlayJSONBColumnExpr(ovAlias string, c column) (string, error) {
 }
 
 func (b *builder) linkRelationFrom(lt *spec.LinkType) string {
+	var edgeProps []*spec.Property
+	for _, pn := range lt.PropertyOrder {
+		if p := lt.Properties[pn]; p != nil && Stored(p) {
+			edgeProps = append(edgeProps, p)
+		}
+	}
+	mainLT, materialized := b.mainLinkType(lt)
 	tbl := tableIdent(LinkTableName(lt))
-	if b.overlay == nil || len(b.overlay.Links[lt.APIName]) == 0 {
-		return tbl
+	if materialized && mainLT != nil {
+		tbl = tableIdent(LinkTableName(mainLT))
 	}
+
+	hasOverlay := b.overlay != nil && len(b.overlay.Links[lt.APIName]) > 0
+	if !hasOverlay {
+		if !b.needsLinkBranchProjection(lt, edgeProps) {
+			return tbl
+		}
+		if !materialized {
+			return b.emptyLinkRelationSQL(edgeProps)
+		}
+		la := b.alias()
+		baseCols := []string{ident(la, "_org_id"), ident(la, "from_pk"), ident(la, "to_pk"), ident(la, "_deleted")}
+		for _, ep := range edgeProps {
+			baseCols = append(baseCols, b.linkEdgeBaseExpr(la, mainLT, ep))
+		}
+		return fmt.Sprintf("(SELECT %s FROM %s %s)", strings.Join(baseCols, ", "), tbl, ident(la))
+	}
+
 	lovs := b.overlay.Links[lt.APIName]
-	la := b.alias()
-	excl := make([]string, 0, len(lovs))
-	for _, lov := range lovs {
-		fArg := b.raw(lov.FromPK, "::text")
-		tArg := b.raw(lov.ToPK, "::text")
-		excl = append(excl, fmt.Sprintf("(%s = %s AND %s = %s)", ident(la, "from_pk"), fArg, ident(la, "to_pk"), tArg))
-	}
 	orgID := b.orgID
 	if orgID == "" {
 		orgID = tenant.DefaultOrgID
 	}
 	orgArg := b.raw(orgID, "::text")
-	var baseCols []string
-	baseCols = append(baseCols, ident(la, "_org_id"), ident(la, "from_pk"), ident(la, "to_pk"), ident(la, "_deleted"))
-	var edgeProps []*spec.Property
-	for _, pn := range lt.PropertyOrder {
-		if p := lt.Properties[pn]; p != nil && Stored(p) {
-			edgeProps = append(edgeProps, p)
-			baseCols = append(baseCols, ident(la, ColumnName(p)))
+	var branches []string
+	if materialized {
+		la := b.alias()
+		excl := make([]string, 0, len(lovs))
+		for _, lov := range lovs {
+			fArg := b.raw(lov.FromPK, "::text")
+			tArg := b.raw(lov.ToPK, "::text")
+			excl = append(excl, fmt.Sprintf("(%s = %s AND %s = %s)", ident(la, "from_pk"), fArg, ident(la, "to_pk"), tArg))
 		}
-	}
-	branches := []string{
-		fmt.Sprintf(`SELECT %s FROM %s %s WHERE %s."_org_id" = %s AND NOT (%s)`,
-			strings.Join(baseCols, ", "), tbl, ident(la), ident(la), orgArg, strings.Join(excl, " OR ")),
+		baseCols := []string{ident(la, "_org_id"), ident(la, "from_pk"), ident(la, "to_pk"), ident(la, "_deleted")}
+		for _, ep := range edgeProps {
+			baseCols = append(baseCols, b.linkEdgeBaseExpr(la, mainLT, ep))
+		}
+		branches = append(branches, fmt.Sprintf(`SELECT %s FROM %s %s WHERE %s."_org_id" = %s AND NOT (%s)`,
+			strings.Join(baseCols, ", "), tbl, ident(la), ident(la), orgArg, strings.Join(excl, " OR ")))
 	}
 	for _, lov := range lovs {
 		if lov.Op == OpLink || lov.Op == OpUpdateLink {
@@ -236,6 +285,9 @@ func (b *builder) linkRelationFrom(lt *spec.LinkType) string {
 			}
 			branches = append(branches, "SELECT "+strings.Join(rowExprs, ", "))
 		}
+	}
+	if len(branches) == 0 {
+		return b.emptyLinkRelationSQL(edgeProps)
 	}
 	return "(" + strings.Join(branches, " UNION ALL ") + ")"
 }

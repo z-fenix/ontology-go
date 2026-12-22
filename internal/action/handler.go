@@ -174,6 +174,15 @@ func (h *Handler) withOntology(next http.HandlerFunc) http.HandlerFunc {
 		if actor.OrgID != "" {
 			ctx = tenant.WithOrg(ctx, actor.OrgID)
 		}
+		branch := strings.TrimSpace(r.Header.Get(tenant.BranchHeader))
+		if branch == "" {
+			branch = strings.TrimSpace(r.URL.Query().Get("branch"))
+		}
+		branch = tenant.NormalizeBranch(branch)
+		ctx = tenant.WithBranch(ctx, branch)
+		if branch != tenant.DefaultBranch {
+			w.Header().Set(tenant.BranchHeader, branch)
+		}
 		ctx = objstore.WithCallerMarkings(ctx, actor.Markings)
 		ctx = context.WithValue(ctx, actorCtxKey{}, actor)
 		next(w, r.WithContext(ctx))

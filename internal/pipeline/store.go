@@ -47,49 +47,148 @@ type PGStore struct {
 func NewPGStore(pool *pgxpool.Pool) *PGStore { return &PGStore{Pool: pool} }
 
 func (s *PGStore) ListDefinitions(ctx context.Context, ontology string) ([]PipelineDefinition, error) {
+	branch := tenant.BranchFrom(ctx)
 	out := []PipelineDefinition{}
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		if branch == tenant.DefaultBranch {
+			rows, err := tx.Query(ctx, `
+SELECT id, org_id, ontology, api_name, display_name, description, target_object_type,
+       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
+       branch, deleted_in_branch, base_hash, created_by, created_at, updated_at
+FROM pipeline.definition
+WHERE ontology = $1 AND branch = 'main' AND deleted_in_branch = false
+ORDER BY updated_at DESC`, ontology)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				d, err := scanDef(rows)
+				if err != nil {
+					return err
+				}
+				out = append(out, d)
+			}
+			return rows.Err()
+		}
+		// Copy-on-Write overlay for non-main branch: branch rows override main rows by api_name; tombstones hide main rows.
 		rows, err := tx.Query(ctx, `
 SELECT id, org_id, ontology, api_name, display_name, description, target_object_type,
        nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
-       created_by, created_at, updated_at
+       branch, deleted_in_branch, base_hash, created_by, created_at, updated_at
 FROM pipeline.definition
-WHERE ontology = $1
-ORDER BY updated_at DESC`, ontology)
+WHERE ontology = $1 AND branch IN ('main', $2)
+ORDER BY CASE WHEN branch = $2 THEN 0 ELSE 1 END, updated_at DESC`, ontology, branch)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
+		byAPI := map[string]PipelineDefinition{}
+		order := []string{}
 		for rows.Next() {
 			d, err := scanDef(rows)
 			if err != nil {
 				return err
 			}
-			out = append(out, d)
+			if _, seen := byAPI[d.APIName]; !seen {
+				byAPI[d.APIName] = d
+				order = append(order, d.APIName)
+			}
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, k := range order {
+			if !byAPI[k].DeletedInBranch {
+				out = append(out, byAPI[k])
+			}
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
+		return nil
 	})
 	return out, err
 }
 
 func (s *PGStore) GetDefinition(ctx context.Context, ontology, id string) (*PipelineDefinition, error) {
+	branch := tenant.BranchFrom(ctx)
 	var out *PipelineDefinition
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		row := tx.QueryRow(ctx, `
+		if branch == tenant.DefaultBranch {
+			row := tx.QueryRow(ctx, `
 SELECT id, org_id, ontology, api_name, display_name, description, target_object_type,
        nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
-       created_by, created_at, updated_at
+       branch, deleted_in_branch, base_hash, created_by, created_at, updated_at
 FROM pipeline.definition
-WHERE ontology = $1 AND (id = $2 OR api_name = $2)
+WHERE ontology = $1 AND branch = 'main' AND deleted_in_branch = false AND (id = $2 OR api_name = $2)
 LIMIT 1`, ontology, id)
-		d, err := scanDef(row)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
+			d, err := scanDef(row)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			if err != nil {
+				return err
+			}
+			out = &d
+			return nil
 		}
+		// Prefer branch row (matching by id or api_name); if branch tombstones it, treat as not found.
+		rows, err := tx.Query(ctx, `
+SELECT id, org_id, ontology, api_name, display_name, description, target_object_type,
+       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
+       branch, deleted_in_branch, base_hash, created_by, created_at, updated_at
+FROM pipeline.definition
+WHERE ontology = $1 AND branch IN ($2, 'main') AND (id = $3 OR api_name = $3)
+ORDER BY CASE WHEN branch = $2 THEN 0 ELSE 1 END`, ontology, branch, id)
 		if err != nil {
 			return err
 		}
-		out = &d
+		defer rows.Close()
+		var matched *PipelineDefinition
+		for rows.Next() {
+			d, err := scanDef(rows)
+			if err != nil {
+				return err
+			}
+			if matched == nil {
+				cp := d
+				matched = &cp
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if matched == nil {
+			return ErrNotFound
+		}
+		// If we matched a main row by ID, verify the branch did not overlay or delete that api_name.
+		if matched.Branch == tenant.DefaultBranch {
+			var ovDeleted bool
+			var ovID string
+			oerr := tx.QueryRow(ctx, `
+SELECT id, deleted_in_branch FROM pipeline.definition
+WHERE ontology = $1 AND branch = $2 AND api_name = $3 LIMIT 1`,
+				ontology, branch, matched.APIName).Scan(&ovID, &ovDeleted)
+			if oerr == nil {
+				if ovDeleted {
+					return ErrNotFound
+				}
+				row := tx.QueryRow(ctx, `
+SELECT id, org_id, ontology, api_name, display_name, description, target_object_type,
+       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
+       branch, deleted_in_branch, base_hash, created_by, created_at, updated_at
+FROM pipeline.definition WHERE id = $1`, ovID)
+				d, serr := scanDef(row)
+				if serr != nil {
+					return serr
+				}
+				out = &d
+				return nil
+			}
+		}
+		if matched.DeletedInBranch {
+			return ErrNotFound
+		}
+		out = matched
 		return nil
 	})
 	return out, err
@@ -97,6 +196,11 @@ LIMIT 1`, ontology, id)
 
 func (s *PGStore) UpsertDefinition(ctx context.Context, def PipelineDefinition) (*PipelineDefinition, error) {
 	orgID := tenant.OrgFrom(ctx)
+	branch := strings.TrimSpace(def.Branch)
+	if branch == "" {
+		branch = tenant.BranchFrom(ctx)
+	}
+	def.Branch = branch
 	if def.ID == "" {
 		def.ID = "pipe_" + uuid.NewString()[:16]
 	}
@@ -125,12 +229,38 @@ func (s *PGStore) UpsertDefinition(ctx context.Context, def PipelineDefinition) 
 		if err := tenant.ApplyTx(ctx, tx); err != nil {
 			return err
 		}
+		baseHash := def.BaseHash
+		if branch != tenant.DefaultBranch {
+			// Avoid colliding with the main row's primary key ID when creating a branch overlay.
+			var existingBranchID string
+			if err := tx.QueryRow(ctx, `
+SELECT id FROM pipeline.definition
+WHERE org_id = $1 AND ontology = $2 AND branch = $3 AND api_name = $4`,
+				orgID, def.Ontology, branch, def.APIName).Scan(&existingBranchID); err == nil && existingBranchID != "" {
+				def.ID = existingBranchID
+			} else {
+				def.ID = "pipe_" + uuid.NewString()[:16]
+			}
+			if baseHash == "" {
+				row := tx.QueryRow(ctx, `
+SELECT id, org_id, ontology, api_name, display_name, description, target_object_type,
+       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
+       branch, deleted_in_branch, base_hash, created_by, created_at, updated_at
+FROM pipeline.definition
+WHERE org_id = $1 AND ontology = $2 AND branch = 'main' AND api_name = $3 AND deleted_in_branch = false`,
+					orgID, def.Ontology, def.APIName)
+				if mainDef, merr := scanDef(row); merr == nil {
+					baseHash = mainDef.ContentHash()
+				}
+			}
+		}
 		row := tx.QueryRow(ctx, `
 INSERT INTO pipeline.definition
   (id, org_id, ontology, api_name, display_name, description, target_object_type,
-   nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status, created_by, updated_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,now())
-ON CONFLICT (org_id, ontology, api_name) DO UPDATE SET
+   nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
+   branch, deleted_in_branch, base_hash, created_by, updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,now())
+ON CONFLICT (org_id, ontology, branch, api_name) DO UPDATE SET
   display_name = EXCLUDED.display_name,
   description = EXCLUDED.description,
   target_object_type = EXCLUDED.target_object_type,
@@ -142,12 +272,15 @@ ON CONFLICT (org_id, ontology, api_name) DO UPDATE SET
   watermark_lookback = EXCLUDED.watermark_lookback,
   snapshot_cursors = CASE WHEN EXCLUDED.snapshot_cursors <> '{}'::jsonb THEN EXCLUDED.snapshot_cursors ELSE pipeline.definition.snapshot_cursors END,
   status = EXCLUDED.status,
+  deleted_in_branch = EXCLUDED.deleted_in_branch,
+  base_hash = CASE WHEN pipeline.definition.base_hash <> '' THEN pipeline.definition.base_hash ELSE EXCLUDED.base_hash END,
   updated_at = now()
 RETURNING id, org_id, ontology, api_name, display_name, description, target_object_type,
           nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
-          created_by, created_at, updated_at`,
+          branch, deleted_in_branch, base_hash, created_by, created_at, updated_at`,
 			def.ID, orgID, def.Ontology, def.APIName, def.DisplayName, def.Description, def.TargetObjectType,
-			nodesRaw, edgesRaw, def.ScheduleCron, def.WatermarkColumn, def.WatermarkValue, strings.TrimSpace(def.WatermarkLookback), cursorsRaw, def.Status, def.CreatedBy)
+			nodesRaw, edgesRaw, def.ScheduleCron, def.WatermarkColumn, def.WatermarkValue, strings.TrimSpace(def.WatermarkLookback), cursorsRaw, def.Status,
+			branch, def.DeletedInBranch, baseHash, def.CreatedBy)
 		var err error
 		saved, err = scanDef(row)
 		return err
@@ -159,18 +292,64 @@ RETURNING id, org_id, ontology, api_name, display_name, description, target_obje
 }
 
 func (s *PGStore) DeleteDefinition(ctx context.Context, ontology, id string) error {
+	branch := tenant.BranchFrom(ctx)
+	orgID := tenant.OrgFrom(ctx)
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if err := tenant.ApplyTx(ctx, tx); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `DELETE FROM pipeline.definition WHERE ontology = $1 AND (id = $2 OR api_name = $2)`, ontology, id)
-		if err != nil {
-			return err
+		if branch == tenant.DefaultBranch {
+			tag, err := tx.Exec(ctx, `DELETE FROM pipeline.definition WHERE ontology = $1 AND branch = 'main' AND (id = $2 OR api_name = $2)`, ontology, id)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				return ErrNotFound
+			}
+			return nil
 		}
-		if tag.RowsAffected() == 0 {
+		// Locate api_name in branch or main so deletion writes a CoW tombstone when a main row exists.
+		var apiName string
+		_ = tx.QueryRow(ctx, `SELECT api_name FROM pipeline.definition WHERE ontology = $1 AND branch = $2 AND (id = $3 OR api_name = $3) LIMIT 1`,
+			ontology, branch, id).Scan(&apiName)
+		if apiName == "" {
+			_ = tx.QueryRow(ctx, `SELECT api_name FROM pipeline.definition WHERE ontology = $1 AND branch = 'main' AND (id = $2 OR api_name = $2) LIMIT 1`,
+				ontology, id).Scan(&apiName)
+		}
+		if apiName == "" {
 			return ErrNotFound
 		}
-		return nil
+		// Check if main has this pipeline.
+		mainRow := tx.QueryRow(ctx, `
+SELECT id, org_id, ontology, api_name, display_name, description, target_object_type,
+       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
+       branch, deleted_in_branch, base_hash, created_by, created_at, updated_at
+FROM pipeline.definition
+WHERE ontology = $1 AND branch = 'main' AND api_name = $2 AND deleted_in_branch = false`, ontology, apiName)
+		mainDef, merr := scanDef(mainRow)
+		if merr != nil {
+			// Branch-only pipeline: delete branch row directly.
+			tag, err := tx.Exec(ctx, `DELETE FROM pipeline.definition WHERE ontology = $1 AND branch = $2 AND api_name = $3`, ontology, branch, apiName)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				return ErrNotFound
+			}
+			return nil
+		}
+		// Main has this pipeline: upsert tombstone overlay on branch so main remains untouched until merge.
+		tombID := "pipe_" + uuid.NewString()[:16]
+		_, err := tx.Exec(ctx, `
+INSERT INTO pipeline.definition
+  (id, org_id, ontology, api_name, display_name, branch, deleted_in_branch, base_hash, status, updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,true,$7,'DRAFT',now())
+ON CONFLICT (org_id, ontology, branch, api_name) DO UPDATE SET
+  deleted_in_branch = true,
+  base_hash = CASE WHEN pipeline.definition.base_hash <> '' THEN pipeline.definition.base_hash ELSE EXCLUDED.base_hash END,
+  updated_at = now()`,
+			tombID, orgID, ontology, apiName, mainDef.DisplayName, branch, mainDef.ContentHash())
+		return err
 	})
 }
 
@@ -526,9 +705,12 @@ func scanDef(r rowScanner) (PipelineDefinition, error) {
 	if err := r.Scan(
 		&d.ID, &d.OrgID, &d.Ontology, &d.APIName, &d.DisplayName, &d.Description, &d.TargetObjectType,
 		&nodesRaw, &edgesRaw, &d.ScheduleCron, &d.WatermarkColumn, &d.WatermarkValue, &d.WatermarkLookback, &cursorsRaw, &d.Status,
-		&d.CreatedBy, &d.CreatedAt, &d.UpdatedAt,
+		&d.Branch, &d.DeletedInBranch, &d.BaseHash, &d.CreatedBy, &d.CreatedAt, &d.UpdatedAt,
 	); err != nil {
 		return d, err
+	}
+	if d.Branch == "" {
+		d.Branch = tenant.DefaultBranch
 	}
 	_ = json.Unmarshal(nodesRaw, &d.Nodes)
 	_ = json.Unmarshal(edgesRaw, &d.Edges)
@@ -612,9 +794,33 @@ func (m *MemoryStore) ListDefinitions(ctx context.Context, ontology string) ([]P
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	org := tenant.OrgFrom(ctx)
-	out := []PipelineDefinition{}
+	branch := tenant.BranchFrom(ctx)
+	byAPI := map[string]PipelineDefinition{}
 	for _, d := range m.defs {
-		if d.OrgID == org && d.Ontology == ontology {
+		db := d.Branch
+		if db == "" {
+			db = tenant.DefaultBranch
+		}
+		if d.OrgID != org || d.Ontology != ontology {
+			continue
+		}
+		if branch == tenant.DefaultBranch {
+			if db == tenant.DefaultBranch && !d.DeletedInBranch {
+				byAPI[d.APIName] = d
+			}
+			continue
+		}
+		if db == branch {
+			byAPI[d.APIName] = d
+		} else if db == tenant.DefaultBranch {
+			if _, exists := byAPI[d.APIName]; !exists {
+				byAPI[d.APIName] = d
+			}
+		}
+	}
+	out := []PipelineDefinition{}
+	for _, d := range byAPI {
+		if !d.DeletedInBranch {
 			out = append(out, d)
 		}
 	}
@@ -623,11 +829,12 @@ func (m *MemoryStore) ListDefinitions(ctx context.Context, ontology string) ([]P
 }
 
 func (m *MemoryStore) GetDefinition(ctx context.Context, ontology, id string) (*PipelineDefinition, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	org := tenant.OrgFrom(ctx)
-	for _, d := range m.defs {
-		if d.OrgID == org && d.Ontology == ontology && (d.ID == id || d.APIName == id) {
+	defs, err := m.ListDefinitions(ctx, ontology)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range defs {
+		if d.ID == id || d.APIName == id {
 			cp := d
 			return &cp, nil
 		}
@@ -639,13 +846,25 @@ func (m *MemoryStore) UpsertDefinition(ctx context.Context, def PipelineDefiniti
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	org := tenant.OrgFrom(ctx)
+	branch := strings.TrimSpace(def.Branch)
+	if branch == "" {
+		branch = tenant.BranchFrom(ctx)
+	}
+	def.Branch = branch
 	now := time.Now().UTC()
 	for k, existing := range m.defs {
-		if existing.OrgID == org && existing.Ontology == def.Ontology && existing.APIName == def.APIName {
+		eb := existing.Branch
+		if eb == "" {
+			eb = tenant.DefaultBranch
+		}
+		if existing.OrgID == org && existing.Ontology == def.Ontology && eb == branch && existing.APIName == def.APIName {
 			def.ID = existing.ID
 			def.CreatedAt = existing.CreatedAt
 			if def.WatermarkValue == "" {
 				def.WatermarkValue = existing.WatermarkValue
+			}
+			if existing.BaseHash != "" {
+				def.BaseHash = existing.BaseHash
 			}
 			delete(m.defs, k)
 			break
@@ -669,8 +888,13 @@ func (m *MemoryStore) DeleteDefinition(ctx context.Context, ontology, id string)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	org := tenant.OrgFrom(ctx)
+	branch := tenant.BranchFrom(ctx)
 	for k, d := range m.defs {
-		if d.OrgID == org && d.Ontology == ontology && (d.ID == id || d.APIName == id) {
+		db := d.Branch
+		if db == "" {
+			db = tenant.DefaultBranch
+		}
+		if d.OrgID == org && d.Ontology == ontology && db == branch && (d.ID == id || d.APIName == id) {
 			delete(m.defs, k)
 			return nil
 		}

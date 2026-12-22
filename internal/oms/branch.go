@@ -443,8 +443,15 @@ func (s *Service) MergeBranch(ctx context.Context, ontology, branch, actor strin
 		if err := s.store.MarkBranchMerged(ctx, tx, ontology, branch, res.Version); err != nil {
 			return nil, err
 		}
+		notifiedRuntimes, err := s.mergeCrossAssetOverlaysTx(ctx, tx, ontology, branch, actor)
+		if err != nil {
+			return nil, err
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return nil, err
+		}
+		for _, rtName := range notifiedRuntimes {
+			_, _ = s.store.db.Exec(ctx, `SELECT pg_notify($1, $2)`, RuntimeChannel, ontology+":"+rtName)
 		}
 		s.recordStudioAudit(ctx, ontology, branch, "BRANCH_MERGE", actor,
 			"Merged branch into main v"+strconv.FormatInt(res.Version, 10),

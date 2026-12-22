@@ -12,6 +12,7 @@ import (
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // CodeRuleUsage describes an ObjectType property bound to a code rule.
@@ -123,12 +124,13 @@ func (h *Handler) listCodeRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ontName := chi.URLParam(r, "ont")
-	// Opportunistically seed spec-declared code rules if active compiled ontology has them.
-	active, _ := h.store.GetActiveCompiled(r.Context(), ontName)
-	if active != nil && len(active.CodeRules) > 0 {
-		_ = h.svc.syncSpecCodeRules(r.Context(), active, "system")
+	branch := requestBranch(r)
+	ctx := tenant.WithBranch(r.Context(), branch)
+	active, _ := h.loadCompiledForBranch(ctx, ontName, branch)
+	if branch == MainBranch && active != nil && len(active.CodeRules) > 0 {
+		_ = h.svc.syncSpecCodeRules(ctx, active, "system")
 	}
-	rules, err := eng.Store().ListRules(r.Context(), ontName)
+	rules, err := eng.Store().ListRules(ctx, ontName)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -185,6 +187,7 @@ func (h *Handler) listCodeRules(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"ontology":   ontName,
+		"branch":     branch,
 		"codeRules":  views,
 		"watermarks": wms,
 	})
@@ -203,16 +206,22 @@ func (h *Handler) upsertCodeRule(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Ontology = chi.URLParam(r, "ont")
 	in.APIName = chi.URLParam(r, "rule")
+	branch := requestBranch(r)
+	if branch != MainBranch && !h.requireOpenBranch(w, r, in.Ontology, branch) {
+		return
+	}
+	in.Branch = branch
 	in.Source = "console"
 	in.UpdatedBy = principalFrom(r).ID
 	if in.DisplayName == "" {
 		in.DisplayName = in.APIName
 	}
-	if err := eng.Store().UpsertRule(r.Context(), in); err != nil {
+	ctx := tenant.WithBranch(r.Context(), branch)
+	if err := eng.Store().UpsertRule(ctx, in); err != nil {
 		httpx.WriteError(w, r, mapCodeRuleErr(err))
 		return
 	}
-	saved, err := eng.Store().GetRule(r.Context(), in.Ontology, in.APIName)
+	saved, err := eng.Store().GetRule(ctx, in.Ontology, in.APIName)
 	if err != nil {
 		httpx.WriteError(w, r, mapCodeRuleErr(err))
 		return
@@ -237,7 +246,8 @@ func (h *Handler) previewCodeRule(w http.ResponseWriter, r *http.Request) {
 	}
 	ontName := chi.URLParam(r, "ont")
 	ruleName := chi.URLParam(r, "rule")
-	res, err := eng.Preview(r.Context(), ontName, ruleName, in.Vars)
+	ctx := tenant.WithBranch(r.Context(), requestBranch(r))
+	res, err := eng.Preview(ctx, ontName, ruleName, in.Vars)
 	if err != nil {
 		httpx.WriteError(w, r, mapCodeRuleErr(err))
 		return
@@ -249,6 +259,11 @@ func (h *Handler) allocateCodeRule(w http.ResponseWriter, r *http.Request) {
 	eng, err := h.requireCodeGen()
 	if err != nil {
 		httpx.WriteError(w, r, err)
+		return
+	}
+	if branch := requestBranch(r); branch != MainBranch {
+		httpx.WriteError(w, r, apperr.Conflict("BRANCH_ALLOCATE_FORBIDDEN",
+			"cannot allocate production sequence numbers on draft branch %q; use preview instead", branch))
 		return
 	}
 	var in struct {

@@ -23,6 +23,7 @@ import (
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
 )
 
@@ -473,6 +474,7 @@ func (c *FunctionCallbacks) proxyOSDK(w http.ResponseWriter, r *http.Request) {
 		h.Del("X-Actor-Clearance")
 		h.Del("X-Actor-Markings")
 		h.Del("X-Onto-Scenario")
+		h.Del(tenant.BranchHeader)
 		if inv.actor.RawAuthHeader != "" {
 			h.Set("Authorization", inv.actor.RawAuthHeader)
 		}
@@ -502,6 +504,9 @@ func (c *FunctionCallbacks) proxyOSDK(w http.ResponseWriter, r *http.Request) {
 		}
 		if inv.scenarioID != "" {
 			h.Set(ScenarioHeader, inv.scenarioID)
+		}
+		if b := tenant.BranchFrom(inv.ctx); b != tenant.DefaultBranch {
+			h.Set(tenant.BranchHeader, b)
 		}
 	}
 

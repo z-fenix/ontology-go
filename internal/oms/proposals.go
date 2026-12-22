@@ -119,7 +119,8 @@ type ProposalDetail struct {
 	Checks              []ProposalCheck   `json:"checks"`
 	CanMerge            bool              `json:"canMerge"`
 	BlockingReasons     []string          `json:"blockingReasons"`
-	ChangeSet           spec.ChangeSet    `json:"changeset"`
+	ChangeSet           spec.ChangeSet     `json:"changeset"`
+	GlobalDiff          *GlobalBranchDiff  `json:"globalDiff,omitempty"`
 	Impact              *spec.ImpactReport `json:"impact,omitempty"`
 	Conflicts           []MergeConflict   `json:"conflicts,omitempty"`
 	Diagnostics         spec.Diagnostics  `json:"diagnostics,omitempty"`
@@ -542,29 +543,38 @@ func (s *Service) GetProposalDetail(ctx context.Context, ontology, proposalID st
 		})
 	}
 
-	// 2. Three-way merge conflict check against current main
+	// 2. Three-way merge conflict check against current main (YAML + cross-asset CoW overlays)
 	var conflicts []MergeConflict
+	var globalDiff *GlobalBranchDiff
 	if b != nil && mainOnt != nil && isProposalActive(prop.Status) {
 		baseFiles, _ := s.store.LoadFiles(ctx, ontology, MainBranch, b.BaseVersion)
 		oursFiles, _ := s.store.LoadFiles(ctx, ontology, MainBranch, mainOnt.Version)
 		theirFiles, _ := s.store.LoadFiles(ctx, ontology, prop.SourceBranch, currentHead)
 		_, conflicts = threeWayMergeFiles(baseFiles, oursFiles, theirFiles)
 		sort.Slice(conflicts, func(i, j int) bool { return conflicts[i].Path < conflicts[j].Path })
+		if gd, gdErr := s.ComputeGlobalBranchDiff(ctx, ontology, prop.SourceBranch); gdErr == nil {
+			globalDiff = gd
+		}
 	}
 	detail.Conflicts = conflicts
-	if len(conflicts) > 0 {
+	detail.GlobalDiff = globalDiff
+	crossConflictCount := 0
+	if globalDiff != nil {
+		crossConflictCount = len(globalDiff.Conflicts)
+	}
+	if len(conflicts) > 0 || crossConflictCount > 0 {
 		detail.Checks = append(detail.Checks, ProposalCheck{
 			Name:    "merge_conflicts",
 			Status:  CheckFail,
-			Summary: fmt.Sprintf("%d conflicting file(s) with main; sync and resolve before merge", len(conflicts)),
-			Details: map[string]any{"count": len(conflicts)},
+			Summary: fmt.Sprintf("%d file conflict(s) and %d cross-asset conflict(s) with main; reconcile before merge", len(conflicts), crossConflictCount),
+			Details: map[string]any{"count": len(conflicts), "crossAssetCount": crossConflictCount},
 		})
 		detail.BlockingReasons = append(detail.BlockingReasons, "merge_conflicts_present")
 	} else {
 		detail.Checks = append(detail.Checks, ProposalCheck{
 			Name:    "merge_conflicts",
 			Status:  CheckPass,
-			Summary: "Clean three-way merge with current main",
+			Summary: "Clean three-way merge with current main across YAML and branch assets",
 		})
 	}
 
@@ -1047,9 +1057,14 @@ func (s *Service) MergeProposal(
 		return nil, apperr.BadRequest("VALIDATION_FAILED", "proposal branch has compiler errors").
 			WithDetails(map[string]any{"diagnostics": detail.Diagnostics})
 	}
-	if len(detail.Conflicts) > 0 {
-		return nil, apperr.Conflict("MERGE_CONFLICT", "proposal has %d conflicting file(s) with main", len(detail.Conflicts)).
-			WithDetails(map[string]any{"conflicts": detail.Conflicts})
+	if len(detail.Conflicts) > 0 || (detail.GlobalDiff != nil && len(detail.GlobalDiff.Conflicts) > 0) {
+		var crossConflicts []CrossAssetConflict
+		if detail.GlobalDiff != nil {
+			crossConflicts = detail.GlobalDiff.Conflicts
+		}
+		return nil, apperr.Conflict("MERGE_CONFLICT", "proposal has %d file and %d cross-asset conflict(s) with main",
+			len(detail.Conflicts), len(crossConflicts)).
+			WithDetails(map[string]any{"conflicts": detail.Conflicts, "crossAssetConflicts": crossConflicts})
 	}
 	for _, r := range detail.BlockingReasons {
 		switch r {
@@ -1133,6 +1148,10 @@ func (s *Service) MergeProposal(
 	if err := s.store.MarkBranchMerged(ctx, tx, ontology, b.Name, pubRes.Version); err != nil {
 		return nil, err
 	}
+	notifiedRuntimes, err := s.mergeCrossAssetOverlaysTx(ctx, tx, ontology, b.Name, principal.ID)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now().UTC()
 	if _, err := tx.Exec(ctx, `
 UPDATE oms.change_proposal
@@ -1196,6 +1215,27 @@ WHERE org_id = $1 AND ontology = $2 AND branch_name = $3 AND status IN ('OPEN','
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
+	for _, rtName := range notifiedRuntimes {
+		_, _ = s.store.db.Exec(ctx, `SELECT pg_notify($1, $2)`, RuntimeChannel, ontology+":"+rtName)
+	}
+
+	var partialWarnings []string
+	if prop.PromoteIcebergBranches {
+		dsNames := append([]string(nil), prop.LinkedIcebergDatasets...)
+		if detail.GlobalDiff != nil {
+			seen := map[string]bool{}
+			for _, d := range dsNames {
+				seen[d] = true
+			}
+			for _, d := range detail.GlobalDiff.LinkedIcebergDatasets {
+				if !seen[d] {
+					seen[d] = true
+					dsNames = append(dsNames, d)
+				}
+			}
+		}
+		_, partialWarnings = s.promoteIcebergDatasetsForBranch(ctx, ontology, prop.SourceBranch, dsNames)
+	}
 
 	prop.Status = ProposalMerged
 	prop.MergedBy = principal.ID
@@ -1212,12 +1252,14 @@ WHERE org_id = $1 AND ontology = $2 AND branch_name = $3 AND status IN ('OPEN','
 			"mergedVersion":      pubRes.Version,
 			"hasBreakingChanges": detail.HasBreakingChanges,
 			"checkpointId":       checkpointID,
+			"partialWarnings":    partialWarnings,
 		})
 
 	return &ProposalMergeOutcome{
-		Proposal:     prop,
-		Publish:      pubRes,
-		CheckpointID: checkpointID,
+		Proposal:        prop,
+		Publish:         pubRes,
+		CheckpointID:    checkpointID,
+		PartialWarnings: partialWarnings,
 	}, nil
 }
 

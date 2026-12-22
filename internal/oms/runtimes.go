@@ -2,6 +2,8 @@ package oms
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -33,6 +35,7 @@ type DiscoveredFunction struct {
 // FunctionRuntimeRecord is a row in oms.function_runtime.
 type FunctionRuntimeRecord struct {
 	Ontology            string               `json:"ontology"`
+	Branch              string               `json:"branch,omitempty"`
 	RuntimeName         string               `json:"runtimeName"`
 	BaseURL             string               `json:"baseUrl"`
 	AuthTokenRef        string               `json:"authTokenRef,omitempty"`
@@ -42,11 +45,35 @@ type FunctionRuntimeRecord struct {
 	DiscoveredFunctions []DiscoveredFunction `json:"discoveredFunctions"`
 	HealthStatus        string               `json:"healthStatus"`
 	LastCheckedAt       *time.Time           `json:"lastCheckedAt,omitempty"`
+	DeletedInBranch     bool                 `json:"deletedInBranch,omitempty"`
+	BaseHash            string               `json:"baseHash,omitempty"`
 	UpdatedBy           string               `json:"updatedBy,omitempty"`
 	UpdatedAt           time.Time            `json:"updatedAt"`
 }
 
-// UpsertRuntime inserts or updates a dynamic function runtime registration and notifies listeners.
+// ContentHash computes a deterministic SHA-256 digest of branch-governed runtime fields.
+func (r FunctionRuntimeRecord) ContentHash() string {
+	payload := struct {
+		RuntimeName    string `json:"runtimeName"`
+		BaseURL        string `json:"baseUrl"`
+		AuthTokenRef   string `json:"authTokenRef"`
+		TimeoutMs      int    `json:"timeoutMs"`
+		MaxConcurrency int    `json:"maxConcurrency"`
+		Status         string `json:"status"`
+	}{
+		RuntimeName:    r.RuntimeName,
+		BaseURL:        r.BaseURL,
+		AuthTokenRef:   r.AuthTokenRef,
+		TimeoutMs:      r.TimeoutMs,
+		MaxConcurrency: r.MaxConcurrency,
+		Status:         r.Status,
+	}
+	raw, _ := json.Marshal(payload)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// UpsertRuntime inserts or updates a dynamic function runtime registration (main or branch overlay).
 func (s *Store) UpsertRuntime(ctx context.Context, rec FunctionRuntimeRecord) (*FunctionRuntimeRecord, error) {
 	if rec.TimeoutMs <= 0 {
 		rec.TimeoutMs = 10000
@@ -60,19 +87,35 @@ func (s *Store) UpsertRuntime(ctx context.Context, rec FunctionRuntimeRecord) (*
 	if rec.DiscoveredFunctions == nil {
 		rec.DiscoveredFunctions = []DiscoveredFunction{}
 	}
+	branch := strings.TrimSpace(rec.Branch)
+	if branch == "" {
+		branch = tenant.BranchFrom(ctx)
+	}
+	rec.Branch = branch
 	fnsJSON, err := json.Marshal(rec.DiscoveredFunctions)
 	if err != nil {
 		return nil, err
 	}
 	orgID := tenant.OrgFrom(ctx)
+	baseHash := rec.BaseHash
+	if branch != tenant.DefaultBranch && baseHash == "" {
+		if mainItems, merr := s.ListRuntimes(tenant.WithBranch(ctx, tenant.DefaultBranch), rec.Ontology); merr == nil {
+			for _, m := range mainItems {
+				if m.RuntimeName == rec.RuntimeName {
+					baseHash = m.ContentHash()
+					break
+				}
+			}
+		}
+	}
 	var out FunctionRuntimeRecord
 	var rawFns []byte
 	err = s.db.QueryRow(ctx, `
 INSERT INTO oms.function_runtime (
-  org_id, ontology, runtime_name, base_url, auth_token_ref, timeout_ms, max_concurrency,
-  status, discovered_functions, health_status, last_checked_at, updated_by, updated_at
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,now())
-ON CONFLICT (org_id, ontology, runtime_name) DO UPDATE SET
+  org_id, ontology, branch, runtime_name, base_url, auth_token_ref, timeout_ms, max_concurrency,
+  status, discovered_functions, health_status, last_checked_at, deleted_in_branch, base_hash, updated_by, updated_at
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15,now())
+ON CONFLICT (org_id, ontology, branch, runtime_name) DO UPDATE SET
   base_url = EXCLUDED.base_url,
   auth_token_ref = EXCLUDED.auth_token_ref,
   timeout_ms = EXCLUDED.timeout_ms,
@@ -81,55 +124,77 @@ ON CONFLICT (org_id, ontology, runtime_name) DO UPDATE SET
   discovered_functions = EXCLUDED.discovered_functions,
   health_status = EXCLUDED.health_status,
   last_checked_at = EXCLUDED.last_checked_at,
+  deleted_in_branch = EXCLUDED.deleted_in_branch,
+  base_hash = CASE WHEN oms.function_runtime.base_hash <> '' THEN oms.function_runtime.base_hash ELSE EXCLUDED.base_hash END,
   updated_by = EXCLUDED.updated_by,
   updated_at = now()
-RETURNING ontology, runtime_name, base_url, auth_token_ref, timeout_ms, max_concurrency,
-          status, discovered_functions, health_status, last_checked_at, updated_by, updated_at`,
-		orgID, rec.Ontology, rec.RuntimeName, rec.BaseURL, rec.AuthTokenRef, rec.TimeoutMs, rec.MaxConcurrency,
-		rec.Status, string(fnsJSON), rec.HealthStatus, rec.LastCheckedAt, rec.UpdatedBy,
+RETURNING ontology, branch, runtime_name, base_url, auth_token_ref, timeout_ms, max_concurrency,
+          status, discovered_functions, health_status, last_checked_at, deleted_in_branch, base_hash, updated_by, updated_at`,
+		orgID, rec.Ontology, branch, rec.RuntimeName, rec.BaseURL, rec.AuthTokenRef, rec.TimeoutMs, rec.MaxConcurrency,
+		rec.Status, string(fnsJSON), rec.HealthStatus, rec.LastCheckedAt, rec.DeletedInBranch, baseHash, rec.UpdatedBy,
 	).Scan(
-		&out.Ontology, &out.RuntimeName, &out.BaseURL, &out.AuthTokenRef, &out.TimeoutMs, &out.MaxConcurrency,
-		&out.Status, &rawFns, &out.HealthStatus, &out.LastCheckedAt, &out.UpdatedBy, &out.UpdatedAt,
+		&out.Ontology, &out.Branch, &out.RuntimeName, &out.BaseURL, &out.AuthTokenRef, &out.TimeoutMs, &out.MaxConcurrency,
+		&out.Status, &rawFns, &out.HealthStatus, &out.LastCheckedAt, &out.DeletedInBranch, &out.BaseHash, &out.UpdatedBy, &out.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal(rawFns, &out.DiscoveredFunctions)
-	_, _ = s.db.Exec(ctx, `SELECT pg_notify($1, $2)`, RuntimeChannel, rec.Ontology+":"+rec.RuntimeName)
+	if branch == tenant.DefaultBranch {
+		_, _ = s.db.Exec(ctx, `SELECT pg_notify($1, $2)`, RuntimeChannel, rec.Ontology+":"+rec.RuntimeName)
+	}
 	return &out, nil
 }
 
-// ListRuntimes returns registered function runtimes (filtered by ontology when non-empty).
+// ListRuntimes returns registered function runtimes (with CoW branch overlay when branch != main).
 func (s *Store) ListRuntimes(ctx context.Context, ontology string) ([]FunctionRuntimeRecord, error) {
 	orgID := tenant.OrgFrom(ctx)
+	branch := tenant.BranchFrom(ctx)
 	var (
 		rows pgx.Rows
 		err  error
 	)
 	if ontology != "" {
-		rows, err = s.db.Query(ctx, `
-SELECT ontology, runtime_name, base_url, auth_token_ref, timeout_ms, max_concurrency,
-       status, discovered_functions, health_status, last_checked_at, updated_by, updated_at
-FROM oms.function_runtime WHERE org_id = $1 AND ontology = $2 ORDER BY runtime_name`, orgID, ontology)
+		if branch == tenant.DefaultBranch {
+			rows, err = s.db.Query(ctx, `
+SELECT ontology, branch, runtime_name, base_url, auth_token_ref, timeout_ms, max_concurrency,
+       status, discovered_functions, health_status, last_checked_at, deleted_in_branch, base_hash, updated_by, updated_at
+FROM oms.function_runtime WHERE org_id = $1 AND ontology = $2 AND branch = 'main' AND deleted_in_branch = false ORDER BY runtime_name`, orgID, ontology)
+		} else {
+			rows, err = s.db.Query(ctx, `
+SELECT ontology, branch, runtime_name, base_url, auth_token_ref, timeout_ms, max_concurrency,
+       status, discovered_functions, health_status, last_checked_at, deleted_in_branch, base_hash, updated_by, updated_at
+FROM oms.function_runtime WHERE org_id = $1 AND ontology = $2 AND branch IN ($3, 'main')
+ORDER BY runtime_name, CASE WHEN branch = $3 THEN 0 ELSE 1 END`, orgID, ontology, branch)
+		}
 	} else {
 		rows, err = s.db.Query(ctx, `
-SELECT ontology, runtime_name, base_url, auth_token_ref, timeout_ms, max_concurrency,
-       status, discovered_functions, health_status, last_checked_at, updated_by, updated_at
-FROM oms.function_runtime WHERE org_id = $1 ORDER BY ontology, runtime_name`, orgID)
+SELECT ontology, branch, runtime_name, base_url, auth_token_ref, timeout_ms, max_concurrency,
+       status, discovered_functions, health_status, last_checked_at, deleted_in_branch, base_hash, updated_by, updated_at
+FROM oms.function_runtime WHERE org_id = $1 AND branch = 'main' AND deleted_in_branch = false ORDER BY ontology, runtime_name`, orgID)
 	}
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []FunctionRuntimeRecord{}
+	seen := map[string]bool{}
 	for rows.Next() {
 		var r FunctionRuntimeRecord
 		var rawFns []byte
 		if err := rows.Scan(
-			&r.Ontology, &r.RuntimeName, &r.BaseURL, &r.AuthTokenRef, &r.TimeoutMs, &r.MaxConcurrency,
-			&r.Status, &rawFns, &r.HealthStatus, &r.LastCheckedAt, &r.UpdatedBy, &r.UpdatedAt,
+			&r.Ontology, &r.Branch, &r.RuntimeName, &r.BaseURL, &r.AuthTokenRef, &r.TimeoutMs, &r.MaxConcurrency,
+			&r.Status, &rawFns, &r.HealthStatus, &r.LastCheckedAt, &r.DeletedInBranch, &r.BaseHash, &r.UpdatedBy, &r.UpdatedAt,
 		); err != nil {
 			return nil, err
+		}
+		key := r.Ontology + ":" + r.RuntimeName
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if r.DeletedInBranch {
+			continue
 		}
 		_ = json.Unmarshal(rawFns, &r.DiscoveredFunctions)
 		if r.DiscoveredFunctions == nil {
@@ -140,18 +205,51 @@ FROM oms.function_runtime WHERE org_id = $1 ORDER BY ontology, runtime_name`, or
 	return out, rows.Err()
 }
 
-// DeleteRuntime removes one registered function runtime and notifies listeners.
+// DeleteRuntime removes a function runtime on main, or writes a CoW tombstone overlay on a draft branch.
 func (s *Store) DeleteRuntime(ctx context.Context, ontology, runtimeName string) error {
 	orgID := tenant.OrgFrom(ctx)
-	tag, err := s.db.Exec(ctx, `DELETE FROM oms.function_runtime WHERE org_id = $1 AND ontology = $2 AND runtime_name = $3`, orgID, ontology, runtimeName)
-	if err != nil {
-		return err
+	branch := tenant.BranchFrom(ctx)
+	if branch == tenant.DefaultBranch {
+		tag, err := s.db.Exec(ctx, `DELETE FROM oms.function_runtime WHERE org_id = $1 AND ontology = $2 AND branch = 'main' AND runtime_name = $3`, orgID, ontology, runtimeName)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return pgx.ErrNoRows
+		}
+		_, _ = s.db.Exec(ctx, `SELECT pg_notify($1, $2)`, RuntimeChannel, ontology+":"+runtimeName)
+		return nil
 	}
-	if tag.RowsAffected() == 0 {
-		return pgx.ErrNoRows
+	var mainRec *FunctionRuntimeRecord
+	if mainItems, err := s.ListRuntimes(tenant.WithBranch(ctx, tenant.DefaultBranch), ontology); err == nil {
+		for _, m := range mainItems {
+			if m.RuntimeName == runtimeName {
+				cp := m
+				mainRec = &cp
+				break
+			}
+		}
 	}
-	_, _ = s.db.Exec(ctx, `SELECT pg_notify($1, $2)`, RuntimeChannel, ontology+":"+runtimeName)
-	return nil
+	if mainRec == nil {
+		tag, err := s.db.Exec(ctx, `DELETE FROM oms.function_runtime WHERE org_id = $1 AND ontology = $2 AND branch = $3 AND runtime_name = $4`, orgID, ontology, branch, runtimeName)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return pgx.ErrNoRows
+		}
+		return nil
+	}
+	_, err := s.UpsertRuntime(ctx, FunctionRuntimeRecord{
+		Ontology:        ontology,
+		Branch:          branch,
+		RuntimeName:     runtimeName,
+		BaseURL:         mainRec.BaseURL,
+		Status:          "DISABLED",
+		DeletedInBranch: true,
+		BaseHash:        mainRec.ContentHash(),
+	})
+	return err
 }
 
 // probeRuntimeManifest calls GET <baseURL>/functions to verify reachability and discover exported functions.
@@ -195,17 +293,23 @@ func (h *Handler) listAllRuntimes(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) listOntologyRuntimes(w http.ResponseWriter, r *http.Request) {
 	ont := chi.URLParam(r, "ont")
-	items, err := h.store.ListRuntimes(r.Context(), ont)
+	branch := requestBranch(r)
+	ctx := tenant.WithBranch(r.Context(), branch)
+	items, err := h.store.ListRuntimes(ctx, ont)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ontology": ont, "runtimes": items})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ontology": ont, "branch": branch, "runtimes": items})
 }
 
 func (h *Handler) upsertRuntime(w http.ResponseWriter, r *http.Request) {
 	ont := chi.URLParam(r, "ont")
 	name := chi.URLParam(r, "name")
+	branch := requestBranch(r)
+	if branch != MainBranch && !h.requireOpenBranch(w, r, ont, branch) {
+		return
+	}
 	if !spec.ValidRuntimeName(name) {
 		httpx.WriteError(w, r, apperr.BadRequest("INVALID_RUNTIME_NAME", "runtime name %q must match ^[a-z][a-z0-9_-]{0,63}$", name))
 		return
@@ -239,8 +343,10 @@ func (h *Handler) upsertRuntime(w http.ResponseWriter, r *http.Request) {
 		now := time.Now().UTC()
 		checkedAt = &now
 	}
-	saved, err := h.store.UpsertRuntime(r.Context(), FunctionRuntimeRecord{
+	ctx := tenant.WithBranch(r.Context(), branch)
+	saved, err := h.store.UpsertRuntime(ctx, FunctionRuntimeRecord{
 		Ontology:            ont,
+		Branch:              branch,
 		RuntimeName:         name,
 		BaseURL:             strings.TrimRight(strings.TrimSpace(body.BaseURL), "/"),
 		AuthTokenRef:        strings.TrimSpace(body.AuthTokenRef),
@@ -262,7 +368,12 @@ func (h *Handler) upsertRuntime(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) deleteRuntime(w http.ResponseWriter, r *http.Request) {
 	ont := chi.URLParam(r, "ont")
 	name := chi.URLParam(r, "name")
-	if err := h.store.DeleteRuntime(r.Context(), ont, name); err != nil {
+	branch := requestBranch(r)
+	if branch != MainBranch && !h.requireOpenBranch(w, r, ont, branch) {
+		return
+	}
+	ctx := tenant.WithBranch(r.Context(), branch)
+	if err := h.store.DeleteRuntime(ctx, ont, name); err != nil {
 		if err == pgx.ErrNoRows {
 			httpx.WriteError(w, r, apperr.New(http.StatusNotFound, "RUNTIME_NOT_FOUND", "runtime %q not found on %q", name, ont))
 			return
@@ -270,5 +381,5 @@ func (h *Handler) deleteRuntime(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": true, "ontology": ont, "runtimeName": name})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": true, "ontology": ont, "branch": branch, "runtimeName": name})
 }

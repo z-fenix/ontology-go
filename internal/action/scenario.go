@@ -16,6 +16,7 @@ import (
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
 	"github.com/acme/ontology/internal/webhook"
 )
 
@@ -26,6 +27,7 @@ const ScenarioHeader = "X-Onto-Scenario"
 type CreateScenarioRequest struct {
 	Name            string `json:"name"`
 	Description     string `json:"description,omitempty"`
+	BranchName      string `json:"branchName,omitempty"`
 	OntologyVersion *int64 `json:"ontologyVersion,omitempty"`
 }
 
@@ -104,7 +106,7 @@ func mapScenarioErr(err error) error {
 	return mapCommitErr(err)
 }
 
-// CreateScenario opens a new Copy-on-Write Scenario sandbox pinned to the current (or requested) ontology version.
+// CreateScenario opens a new Copy-on-Write Scenario sandbox pinned to the current (or requested) ontology version and branch.
 func (e *Engine) CreateScenario(ctx context.Context, actor Actor, req CreateScenarioRequest) (*objstore.ScenarioMeta, error) {
 	ctx = actorCtx(ctx, actor)
 	st, err := e.requireScenarios()
@@ -113,6 +115,15 @@ func (e *Engine) CreateScenario(ctx context.Context, actor Actor, req CreateScen
 	}
 	if actor.ID == "" {
 		return nil, apperr.New(http.StatusUnauthorized, "UNAUTHENTICATED", "missing actor")
+	}
+	branch := tenant.BranchFrom(ctx)
+	if reqBranch := strings.TrimSpace(req.BranchName); reqBranch != "" {
+		norm := tenant.NormalizeBranch(reqBranch)
+		if branch != tenant.DefaultBranch && norm != branch {
+			return nil, apperr.BadRequest("INVALID_BRANCH", "request body branchName %q conflicts with %s header %q", norm, tenant.BranchHeader, branch)
+		}
+		branch = norm
+		ctx = tenant.WithBranch(ctx, branch)
 	}
 	ont, err := e.resolveOntology(ctx, req.OntologyVersion)
 	if err != nil {
@@ -128,6 +139,7 @@ func (e *Engine) CreateScenario(ctx context.Context, actor Actor, req CreateScen
 	}
 	return st.CreateScenario(ctx, objstore.ScenarioMeta{
 		Ontology:        ont.APIName,
+		BranchName:      branch,
 		BaseOntologyVer: ont.Version,
 		Name:            name,
 		Description:     strings.TrimSpace(req.Description),
@@ -269,7 +281,7 @@ func (e *Engine) DiscardScenario(ctx context.Context, ontology, scenarioID strin
 		return nil, apperr.New(http.StatusNotFound, "SCENARIO_NOT_FOUND", "scenario not found")
 	}
 	meta, err := st.UpdateScenarioStatus(ctx, ontology, scenarioID,
-		[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval, objstore.ScenarioSchemaOutdated},
+		[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval, objstore.ScenarioSchemaOutdated, objstore.ScenarioBranchMerged},
 		objstore.ScenarioDiscarded, "", "")
 	return meta, mapScenarioErr(err)
 }
@@ -277,7 +289,11 @@ func (e *Engine) DiscardScenario(ctx context.Context, ontology, scenarioID strin
 // inspectScenarioSchemaCompat checks whether breaking changes or destructive migrations between
 // baseOntologyVer and activeOnt touched any ObjectType or LinkType in rec.Overlay.
 func (e *Engine) inspectScenarioSchemaCompat(ctx context.Context, activeOnt *spec.CompiledOntology, rec *objstore.ScenarioRecord) ([]string, error) {
-	if activeOnt.Version == rec.Meta.BaseOntologyVer || rec.Overlay == nil {
+	fromMergedBranch := rec.Meta.Status == objstore.ScenarioBranchMerged
+	if !fromMergedBranch && (activeOnt.Version == rec.Meta.BaseOntologyVer || rec.Overlay == nil) {
+		return nil, nil
+	}
+	if rec.Overlay == nil {
 		return nil, nil
 	}
 	touchedTypes := map[string]bool{}
@@ -292,48 +308,55 @@ func (e *Engine) inspectScenarioSchemaCompat(ctx context.Context, activeOnt *spe
 		return nil, nil
 	}
 
-	baseOnt, err := e.Ontologies.Get(ctx, rec.Meta.BaseOntologyVer)
-	if err != nil {
-		_, _ = e.Scenarios.UpdateScenarioStatus(ctx, rec.Meta.Ontology, rec.Meta.ScenarioID,
-			[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval}, objstore.ScenarioSchemaOutdated, "", "")
-		return nil, apperr.New(http.StatusConflict, "SCENARIO_SCHEMA_OUTDATED",
-			"base ontology version %d is no longer available", rec.Meta.BaseOntologyVer).Wrap(err)
-	}
-
-	cs := spec.Diff(baseOnt, activeOnt)
 	var conflicts []string
-	for _, ch := range cs.Changes {
-		if !ch.Breaking {
-			continue
+	if !fromMergedBranch {
+		baseOnt, err := e.Ontologies.Get(ctx, rec.Meta.BaseOntologyVer)
+		if err != nil {
+			_, _ = e.Scenarios.UpdateScenarioStatus(ctx, rec.Meta.Ontology, rec.Meta.ScenarioID,
+				[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval}, objstore.ScenarioSchemaOutdated, "", "")
+			return nil, apperr.New(http.StatusConflict, "SCENARIO_SCHEMA_OUTDATED",
+				"base ontology version %d is no longer available", rec.Meta.BaseOntologyVer).Wrap(err)
 		}
-		if strings.HasPrefix(ch.Path, "objectTypes.") {
-			rest := strings.TrimPrefix(ch.Path, "objectTypes.")
-			typ, _, _ := strings.Cut(rest, ".")
-			if touchedTypes[typ] {
-				conflicts = append(conflicts, fmt.Sprintf("%s (%s)", ch.Path, ch.Kind))
+
+		cs := spec.Diff(baseOnt, activeOnt)
+		for _, ch := range cs.Changes {
+			if !ch.Breaking {
+				continue
 			}
-		} else if strings.HasPrefix(ch.Path, "linkTypes.") {
-			rest := strings.TrimPrefix(ch.Path, "linkTypes.")
-			lt, _, _ := strings.Cut(rest, ".")
-			if touchedLinks[lt] {
-				conflicts = append(conflicts, fmt.Sprintf("%s (%s)", ch.Path, ch.Kind))
-			}
-		} else if strings.HasPrefix(ch.Path, "valueTypes.") {
-			vt := strings.TrimPrefix(ch.Path, "valueTypes.")
-			for typ := range touchedTypes {
-				if ot := baseOnt.ObjectTypes[typ]; ot != nil {
-					for _, p := range ot.Properties {
-						if p.ValueType == vt {
-							conflicts = append(conflicts, fmt.Sprintf("%s used by %s.%s", ch.Path, typ, p.APIName))
+			if strings.HasPrefix(ch.Path, "objectTypes.") {
+				rest := strings.TrimPrefix(ch.Path, "objectTypes.")
+				typ, _, _ := strings.Cut(rest, ".")
+				if touchedTypes[typ] {
+					conflicts = append(conflicts, fmt.Sprintf("%s (%s)", ch.Path, ch.Kind))
+				}
+			} else if strings.HasPrefix(ch.Path, "linkTypes.") {
+				rest := strings.TrimPrefix(ch.Path, "linkTypes.")
+				lt, _, _ := strings.Cut(rest, ".")
+				if touchedLinks[lt] {
+					conflicts = append(conflicts, fmt.Sprintf("%s (%s)", ch.Path, ch.Kind))
+				}
+			} else if strings.HasPrefix(ch.Path, "valueTypes.") {
+				vt := strings.TrimPrefix(ch.Path, "valueTypes.")
+				for typ := range touchedTypes {
+					if ot := baseOnt.ObjectTypes[typ]; ot != nil {
+						for _, p := range ot.Properties {
+							if p.ValueType == vt {
+								conflicts = append(conflicts, fmt.Sprintf("%s used by %s.%s", ch.Path, typ, p.APIName))
+							}
 						}
 					}
 				}
 			}
 		}
+		for _, mig := range activeOnt.Migrations {
+			if mig.ObjectType != "" && touchedTypes[mig.ObjectType] {
+				conflicts = append(conflicts, fmt.Sprintf("migration %s on %s", mig.Type, mig.ObjectType))
+			}
+		}
 	}
-	for _, mig := range activeOnt.Migrations {
-		if mig.ObjectType != "" && touchedTypes[mig.ObjectType] {
-			conflicts = append(conflicts, fmt.Sprintf("migration %s on %s", mig.Type, mig.ObjectType))
+	for ltName := range touchedLinks {
+		if activeOnt.LinkTypes[ltName] == nil {
+			conflicts = append(conflicts, fmt.Sprintf("linkType %s removed", ltName))
 		}
 	}
 	// Verify every touched property in PropsDelta still exists with compatible type on activeOnt.
@@ -418,25 +441,30 @@ func (e *Engine) UpgradeScenario(ctx context.Context, ontology, scenarioID strin
 		return nil, apperr.New(http.StatusConflict, "SCENARIO_SCHEMA_OUTDATED",
 			"scenario %s is outdated due to breaking ontology schema changes", scenarioID)
 	}
-	if rec.Meta.Status != objstore.ScenarioOpen && rec.Meta.Status != objstore.ScenarioPendingApproval {
+	if rec.Meta.Status != objstore.ScenarioOpen && rec.Meta.Status != objstore.ScenarioPendingApproval && rec.Meta.Status != objstore.ScenarioBranchMerged {
 		return nil, apperr.New(http.StatusConflict, "SCENARIO_STATE_CONFLICT",
-			"scenario %s is %s; only OPEN or PENDING_APPROVAL scenarios can be upgraded", scenarioID, rec.Meta.Status)
+			"scenario %s is %s; only OPEN, PENDING_APPROVAL, or BRANCH_MERGED scenarios can be upgraded", scenarioID, rec.Meta.Status)
 	}
-	activeOnt, err := e.resolveOntology(ctx, nil)
+	upgradeCtx := ctx
+	if rec.Meta.Status == objstore.ScenarioBranchMerged {
+		// Upgrading a merged-branch scenario always targets active main.
+		upgradeCtx = tenant.WithBranch(ctx, tenant.DefaultBranch)
+	}
+	activeOnt, err := e.resolveOntology(upgradeCtx, nil)
 	if err != nil {
 		return nil, err
 	}
-	if activeOnt.Version == rec.Meta.BaseOntologyVer {
+	if rec.Meta.Status != objstore.ScenarioBranchMerged && activeOnt.Version == rec.Meta.BaseOntologyVer {
 		cp := rec.Meta
 		return &cp, nil
 	}
-	conflicts, err := e.inspectScenarioSchemaCompat(ctx, activeOnt, rec)
+	conflicts, err := e.inspectScenarioSchemaCompat(upgradeCtx, activeOnt, rec)
 	if err != nil {
 		return nil, err
 	}
 	if len(conflicts) > 0 {
 		_, _ = st.UpdateScenarioStatus(ctx, rec.Meta.Ontology, rec.Meta.ScenarioID,
-			[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval}, objstore.ScenarioSchemaOutdated, "", "")
+			[]string{objstore.ScenarioOpen, objstore.ScenarioPendingApproval, objstore.ScenarioBranchMerged}, objstore.ScenarioSchemaOutdated, "", "")
 		return nil, apperr.New(http.StatusConflict, "SCENARIO_SCHEMA_OUTDATED",
 			"ontology advanced from v%d to v%d with breaking changes on scenario types: %s",
 			rec.Meta.BaseOntologyVer, activeOnt.Version, strings.Join(conflicts, "; "))
@@ -473,6 +501,17 @@ func (e *Engine) commitScenario(ctx context.Context, ontology, scenarioID string
 	}
 	if !e.canAccessScenario(actor, rec.Meta) {
 		return nil, apperr.New(http.StatusNotFound, "SCENARIO_NOT_FOUND", "scenario not found")
+	}
+	if rec.Meta.Status == objstore.ScenarioBranchMerged {
+		return nil, apperr.New(http.StatusConflict, "SCENARIO_BRANCH_MERGED",
+			"scenario %s belonged to branch %q which has been merged into main; explicitly confirm adaptation via POST /scenarios/%s/upgrade before committing",
+			scenarioID, tenant.NormalizeBranch(rec.Meta.BranchName), scenarioID)
+	}
+	if scBranch := tenant.NormalizeBranch(rec.Meta.BranchName); scBranch != tenant.DefaultBranch {
+		return nil, apperr.New(http.StatusConflict, "BRANCH_SCENARIO_COMMIT_FORBIDDEN",
+			"cannot commit scenario %s directly from non-main branch %q; merge ontology branch %q into main first, then upgrade and commit the scenario",
+			scenarioID, scBranch, scBranch).
+			WithDetails(map[string]any{"scenarioId": scenarioID, "branchName": scBranch})
 	}
 	if rec.Meta.Status == objstore.ScenarioSchemaOutdated {
 		return nil, apperr.New(http.StatusConflict, "SCENARIO_SCHEMA_OUTDATED",
@@ -846,6 +885,18 @@ func (e *Engine) loadScenarioForApply(ctx context.Context, ont *spec.CompiledOnt
 	}
 	if !e.canAccessScenario(req.Actor, rec.Meta) {
 		return nil, apperr.New(http.StatusNotFound, "SCENARIO_NOT_FOUND", "scenario not found")
+	}
+	reqBranch := tenant.BranchFrom(ctx)
+	scBranch := tenant.NormalizeBranch(rec.Meta.BranchName)
+	if rec.Meta.Status == objstore.ScenarioBranchMerged {
+		return nil, apperr.New(http.StatusConflict, "SCENARIO_BRANCH_MERGED",
+			"scenario %s belonged to branch %q which has been merged into main; upgrade it via POST /scenarios/%s/upgrade or discard it",
+			req.ScenarioID, scBranch, req.ScenarioID)
+	}
+	if scBranch != reqBranch {
+		return nil, apperr.New(http.StatusConflict, "SCENARIO_BRANCH_MISMATCH",
+			"scenario %s belongs to branch %q, not %q", req.ScenarioID, scBranch, reqBranch).
+			WithDetails(map[string]any{"scenarioId": req.ScenarioID, "scenarioBranch": scBranch, "requestBranch": reqBranch})
 	}
 	if req.Mode == ModeApply && rec.Meta.Status != objstore.ScenarioOpen {
 		if rec.Meta.Status == objstore.ScenarioSchemaOutdated {

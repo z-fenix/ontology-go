@@ -323,7 +323,7 @@ func getManyScoped(ctx context.Context, db DB, ont *spec.CompiledOntology, refs 
 
 // Find returns live objects matching f, ordered by primary key, and the next page token ("" at the end).
 func (s *Store) Find(ctx context.Context, ont *spec.CompiledOntology, typ string, f Filter, page Page) ([]*Object, string, error) {
-	if ScenarioOverlayFromContext(ctx) != nil || RestrictedViewCompilerFrom(ctx) != nil {
+	if ScenarioOverlayFromContext(ctx) != nil || RestrictedViewCompilerFrom(ctx) != nil || MainCompiledFromContext(ctx) != nil {
 		return s.findBySearch(ctx, ont, typ, f, page)
 	}
 	var out []*Object
@@ -877,13 +877,34 @@ func (s *Store) GetDeleted(ctx context.Context, ont *spec.CompiledOntology, refs
 		if err != nil {
 			return nil, err
 		}
+		b := newBuilder(ctx, ont, nil)
+		b.overlay = nil // GetDeleted always inspects physical baseline tombstones
+		mainOT, materialized := b.mainObjectType(m.ot)
+		if !materialized {
+			continue
+		}
+		rel := m.ident
+		if b.needsBranchProjection(m) {
+			rel, err = b.projectedBaseRelationSQL(m, mainOT)
+			if err != nil {
+				return nil, err
+			}
+		}
+		sel, scanFn, err := b.selectObjectList(m, "t0")
+		if err != nil {
+			return nil, err
+		}
+		orgArg := b.raw(orgID, "::text")
+		pkArg := b.raw(byType[typ], "::text[]")
+		q := fmt.Sprintf(`SELECT %s FROM %s %s WHERE %s = %s AND %s = ANY(%s) AND %s`,
+			sel, rel, ident("t0"), ident("t0", "_org_id"), orgArg, ident("t0", "_pk"), pkArg, ident("t0", "_deleted"))
 		if err := s.withReadDB(ctx, func(db DB) error {
-			rows, qerr := db.Query(ctx, fmt.Sprintf(`SELECT %s FROM %s WHERE "_org_id" = $1 AND "_pk" = ANY($2) AND "_deleted"`, m.selectList(), m.ident), orgID, byType[typ])
+			rows, qerr := db.Query(ctx, q, b.args...)
 			if qerr != nil {
 				return fmt.Errorf("query %s: %w", typ, qerr)
 			}
 			for rows.Next() {
-				o, serr := m.scan(rows.Scan)
+				o, serr := scanFn(rows.Scan)
 				if serr != nil {
 					rows.Close()
 					return serr

@@ -131,6 +131,16 @@ func (h *Handler) withOntologyAndScenario(next http.HandlerFunc) http.HandlerFun
 		if c.OrgID != "" {
 			ctx = tenant.WithOrg(ctx, c.OrgID)
 		}
+		branch := strings.TrimSpace(r.Header.Get(tenant.BranchHeader))
+		if branch == "" {
+			branch = strings.TrimSpace(r.URL.Query().Get("branch"))
+		}
+		branch = tenant.NormalizeBranch(branch)
+		ctx = tenant.WithBranch(ctx, branch)
+		if branch != tenant.DefaultBranch {
+			w.Header().Set(tenant.BranchHeader, branch)
+			ctx = h.Service.withBranchMain(ctx)
+		}
 		ctx = objstore.WithCallerMarkings(ctx, c.Markings)
 		if embMode := r.Header.Get(media.EmbeddingModeHeader); embMode != "" {
 			ctx = withEmbeddingMode(ctx, embMode)

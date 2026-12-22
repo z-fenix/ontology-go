@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/spec"
@@ -30,9 +31,9 @@ func NewHTTPLoader(baseURL, ontology string) *HTTPLoader {
 	return &HTTPLoader{BaseURL: baseURL, Ontology: ontology, Client: obs.Client(0)}
 }
 
-func (l *HTTPLoader) fetch(ctx context.Context, query string) (*spec.CompiledOntology, error) {
-	url := fmt.Sprintf("%s/api/v1/ontologies/%s/compiled%s", l.BaseURL, l.Ontology, query)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func (l *HTTPLoader) fetch(ctx context.Context, query string, branch string) (*spec.CompiledOntology, error) {
+	urlStr := fmt.Sprintf("%s/api/v1/ontologies/%s/compiled%s", l.BaseURL, l.Ontology, query)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -47,6 +48,9 @@ func (l *HTTPLoader) fetch(ctx context.Context, query string) (*spec.CompiledOnt
 	} else if l.OrgID != "" {
 		req.Header.Set(tenant.OrgHeader, l.OrgID)
 	}
+	if branch != "" && branch != tenant.DefaultBranch {
+		req.Header.Set(tenant.BranchHeader, branch)
+	}
 	resp, err := l.Client.Do(req)
 	if err != nil {
 		return nil, err
@@ -54,7 +58,7 @@ func (l *HTTPLoader) fetch(ctx context.Context, query string) (*spec.CompiledOnt
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("oms %s: %s: %s", url, resp.Status, body)
+		return nil, fmt.Errorf("oms %s: %s: %s", urlStr, resp.Status, body)
 	}
 	var c spec.CompiledOntology
 	if err := json.NewDecoder(resp.Body).Decode(&c); err != nil {
@@ -63,12 +67,16 @@ func (l *HTTPLoader) fetch(ctx context.Context, query string) (*spec.CompiledOnt
 	return &c, nil
 }
 
-// LoadActive fetches the active compiled ontology.
+// LoadActive fetches the active compiled ontology (or branch head when ctx carries a non-main branch).
 func (l *HTTPLoader) LoadActive(ctx context.Context) (*spec.CompiledOntology, error) {
-	return l.fetch(ctx, "")
+	branch := tenant.BranchFrom(ctx)
+	if branch != tenant.DefaultBranch {
+		return l.fetch(ctx, "?branch="+url.QueryEscape(branch), branch)
+	}
+	return l.fetch(ctx, "", "")
 }
 
-// LoadVersion fetches a specific version.
+// LoadVersion fetches a specific main-branch published version.
 func (l *HTTPLoader) LoadVersion(ctx context.Context, version int64) (*spec.CompiledOntology, error) {
-	return l.fetch(ctx, fmt.Sprintf("?version=%d", version))
+	return l.fetch(ctx, fmt.Sprintf("?version=%d", version), "")
 }

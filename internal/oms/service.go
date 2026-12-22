@@ -9,6 +9,7 @@ import (
 
 	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/pipeline"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
@@ -16,9 +17,10 @@ import (
 
 // Service runs the publish state machine and serves metadata. Spec §5.3.
 type Service struct {
-	store   *Store
-	codeGen *idgen.Engine
-	indexes *IndexBuilder
+	store     *Store
+	codeGen   *idgen.Engine
+	indexes   *IndexBuilder
+	pipelines *pipeline.Executor
 }
 
 // NewService builds the OMS service.
@@ -26,6 +28,9 @@ func NewService(store *Store) *Service { return &Service{store: store} }
 
 // SetCodeEngine attaches the business code rule engine so spec-declared codeRules are synced on publish.
 func (s *Service) SetCodeEngine(eng *idgen.Engine) { s.codeGen = eng }
+
+// SetPipelineExecutor attaches the pipeline executor/dataset store for Iceberg branch promotion on merge.
+func (s *Service) SetPipelineExecutor(exec *pipeline.Executor) { s.pipelines = exec }
 
 // PublishInput is a publish request: the source files and the committing identity.
 type PublishInput struct {

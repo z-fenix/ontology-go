@@ -334,7 +334,7 @@ func objectSetHash(def *objstore.ObjectSetDef, ob []objstore.OrderBy) string {
 
 // ObjectSetSearch evaluates a composable ObjectSet AST with full row-level visibility and field redaction.
 func (s *Service) ObjectSetSearch(ctx context.Context, c Caller, req ObjectSetSearchRequest) (*Page, error) {
-	ctx = callerCtx(ctx, c)
+	ctx = s.withBranchMain(callerCtx(ctx, c))
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
 		return nil, err
@@ -406,7 +406,7 @@ func (s *Service) ObjectSetSearch(ctx context.Context, c Caller, req ObjectSetSe
 
 // ObjectSetAggregate computes metrics over a composable ObjectSet AST.
 func (s *Service) ObjectSetAggregate(ctx context.Context, c Caller, req ObjectSetAggregateRequest) (*AggregateResult, error) {
-	ctx = callerCtx(ctx, c)
+	ctx = s.withBranchMain(callerCtx(ctx, c))
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
 		return nil, err
