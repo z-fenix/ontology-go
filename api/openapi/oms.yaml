@@ -3143,6 +3143,270 @@ paths:
                 additionalProperties: true
         '400':
           $ref: '#/components/responses/BadRequest'
+  /api/v1/notifications/inbox:
+    get:
+      operationId: listNotificationInbox
+      summary: List in-app notifications for the authenticated caller
+      tags: [notifications]
+      parameters:
+      - name: unreadOnly
+        in: query
+        schema: { type: boolean }
+      - name: category
+        in: query
+        schema: { type: string }
+      - name: ontology
+        in: query
+        schema: { type: string }
+      - name: limit
+        in: query
+        schema: { type: integer }
+      responses:
+        '200':
+          description: Notification inbox items and unread count.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+  /api/v1/notifications/stream:
+    get:
+      operationId: streamNotificationInbox
+      summary: Stream live in-app notifications via Server-Sent Events (SSE)
+      tags: [notifications]
+      responses:
+        '200':
+          description: text/event-stream of notification updates scoped to the caller.
+          content:
+            text/event-stream:
+              schema: { type: string }
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+  /api/v1/notifications/inbox/read-all:
+    post:
+      operationId: markAllNotificationsRead
+      summary: Mark all unread notifications for the authenticated caller as read
+      tags: [notifications]
+      responses:
+        '200':
+          description: Count of updated notifications.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/notifications/inbox/{id}/read:
+    post:
+      operationId: markNotificationRead
+      summary: Mark one inbox notification as read
+      tags: [notifications]
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+      responses:
+        '200':
+          description: Updated inbox item.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/notifications/preferences:
+    get:
+      operationId: getNotificationPreferences
+      summary: Get per-category notification preferences for the authenticated caller
+      tags: [notifications]
+      responses:
+        '200':
+          description: User notification preferences.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+    put:
+      operationId: putNotificationPreferences
+      summary: Update per-category notification preferences for the authenticated caller
+      tags: [notifications]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                preferences:
+                  type: array
+                  items: { type: object, additionalProperties: true }
+      responses:
+        '200':
+          description: Saved notification preferences.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/notifications/channels:
+    get:
+      operationId: listNotificationChannels
+      summary: List configured tenant notification channels (Email SMTP, Feishu, DingTalk)
+      tags: [notifications]
+      responses:
+        '200':
+          description: Channel list.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      operationId: createNotificationChannel
+      summary: Create a tenant notification channel (Email SMTP, Feishu, or DingTalk)
+      tags: [notifications]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '201':
+          description: Created notification channel.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/notifications/channels/{channelId}:
+    put:
+      operationId: updateNotificationChannel
+      summary: Update an existing tenant notification channel
+      tags: [notifications]
+      parameters:
+      - name: channelId
+        in: path
+        required: true
+        schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Updated notification channel.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    delete:
+      operationId: deleteNotificationChannel
+      summary: Delete a tenant notification channel
+      tags: [notifications]
+      parameters:
+      - name: channelId
+        in: path
+        required: true
+        schema: { type: string }
+      responses:
+        '200':
+          description: Channel deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/notifications/channels/{channelId}/test:
+    post:
+      operationId: testNotificationChannel
+      summary: Send a live connectivity test through a notification channel
+      tags: [notifications]
+      parameters:
+      - name: channelId
+        in: path
+        required: true
+        schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                targetEmail: { type: string }
+      responses:
+        '200':
+          description: Live channel test result.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/notifications/deliveries:
+    get:
+      operationId: listNotificationDeliveries
+      summary: List outbound notification delivery attempts and dead letters
+      tags: [notifications]
+      parameters:
+      - name: status
+        in: query
+        schema: { type: string }
+      - name: channelId
+        in: query
+        schema: { type: string }
+      - name: limit
+        in: query
+        schema: { type: integer }
+      responses:
+        '200':
+          description: Delivery log and dead-letter count.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/notifications/deliveries/{deliveryId}/retry:
+    post:
+      operationId: retryNotificationDelivery
+      summary: Requeue a dead-lettered notification delivery for immediate retry
+      tags: [notifications]
+      parameters:
+      - name: deliveryId
+        in: path
+        required: true
+        schema: { type: string }
+      responses:
+        '200':
+          description: Requeued delivery record.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/projects:
     get:
       operationId: listProjects

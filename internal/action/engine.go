@@ -20,6 +20,7 @@ import (
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/expr"
 	"github.com/acme/ontology/internal/idgen"
+	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/metrics"
@@ -69,6 +70,8 @@ type Engine struct {
 	CodeGen *idgen.Engine
 	// Approvals stores native multi-stage Action approval requests (edits.approval_request).
 	Approvals ApprovalStore
+	// Notify, when set, emits in-app and external channel notifications for approval & scenario events.
+	Notify *notify.Service
 	// RequesterToken returns the Authorization header with which the remote function of an approved action reads
 	// objects as the requester (auth.RequesterTokens). Nil passes none.
 	RequesterToken func(ctx context.Context, approvalID string) (string, error)

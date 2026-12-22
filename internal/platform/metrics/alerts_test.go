@@ -60,6 +60,7 @@ func registeredMetricNames(t *testing.T) map[string]bool {
 		CryptoLegacyDecrypts,
 		FunctionReleaseCalls, FunctionCanaryRollbacks,
 		AgentSecurityEvents, AgentOnlineEvalScore, AgentOnlineEvalRuns,
+		NotifyDeliveries, NotifyDeadLetters,
 	} {
 		col.Describe(ch)
 	}

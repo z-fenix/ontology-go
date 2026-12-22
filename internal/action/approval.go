@@ -600,6 +600,7 @@ func (e *Engine) createApprovalRequest(ctx context.Context, ont *spec.CompiledOn
 	} else if err != nil {
 		return nil, apperr.New(http.StatusInternalServerError, "APPROVAL_CREATE_FAILED", "cannot create approval request").Wrap(err)
 	}
+	e.notifyApprovalStage(ctx, ar, 0, false)
 	return &ApplyResult{
 		Status:          StatusPendingApproval,
 		ApprovalID:      ar.ID,
@@ -660,6 +661,7 @@ func (e *Engine) refreshApprovalTimeout(ctx context.Context, ar *ApprovalRequest
 			if err := e.Approvals.Update(ctx, ar); err != nil {
 				return nil, err
 			}
+			e.notifyApprovalEscalated(ctx, ar, st.EscalateToGroups)
 			return e.Approvals.Get(ctx, ar.Ontology, ar.ID)
 		}
 	}
@@ -821,6 +823,7 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 			return nil, err
 		}
 		e.reopenScenario(ctx, ar)
+		e.notifyApprovalDecided(ctx, ar, voter, "REJECTED", comment)
 		return &ApprovalDecisionResult{Request: ar}, nil
 	}
 
@@ -834,6 +837,7 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 		if err := e.Approvals.Update(ctx, ar); err != nil {
 			return nil, err
 		}
+		e.notifyApprovalStage(ctx, ar, ar.CurrentStage, false)
 		return &ApprovalDecisionResult{Request: ar}, nil
 	}
 
@@ -844,6 +848,7 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 		if err := e.Approvals.Update(ctx, ar); err != nil {
 			return nil, err
 		}
+		e.notifyApprovalStage(ctx, ar, ar.CurrentStage, false)
 		return &ApprovalDecisionResult{Request: ar}, nil
 	}
 
@@ -852,6 +857,7 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 	if err := e.Approvals.Update(ctx, ar); err != nil {
 		return nil, err
 	}
+	e.notifyApprovalDecided(ctx, ar, voter, "APPROVED", comment)
 
 	return e.finishApproved(ctx, ar, voter, "")
 }
@@ -884,6 +890,7 @@ func (e *Engine) finishApproved(ctx context.Context, ar *ApprovalRequest, approv
 		if err := e.Approvals.Update(ctx, ar); err != nil {
 			return nil, err
 		}
+		e.notifyApprovalStage(ctx, ar, ar.CurrentStage, false)
 		return &ApprovalDecisionResult{Request: ar}, nil
 	}
 	var applyRes *ApplyResult

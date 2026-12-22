@@ -13,11 +13,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/connector"
 	"github.com/acme/ontology/internal/fnhost"
 	"github.com/acme/ontology/internal/idgen"
+	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/pipeline"
 	"github.com/acme/ontology/internal/platform/config"
@@ -177,6 +180,11 @@ func main() {
 	h.SetPipelineExecutor(pipeExec)
 	h.SetCompassStore(oms.NewCompassStore(pool))
 	h.SetDropEditsGroups(auth.SplitList(os.Getenv("ONTO_OMS_DROP_EDITS_GROUPS")))
+	notifySvc := notify.NewService(notify.NewPGStore(pool), notify.NewPGIAMRecipientResolver(pool), secretProvider, egressStore)
+	notifyHub := oms.NewNotifyHub()
+	svc.SetNotifications(notifySvc)
+	h.SetNotifications(notifySvc, notifyHub)
+	go notifyHub.Listen(ctx, func(c context.Context) (*pgx.Conn, error) { return pgx.Connect(c, dsn) })
 
 	srv := &http.Server{
 		Addr:              addr,

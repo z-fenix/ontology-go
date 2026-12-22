@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/spec"
@@ -462,6 +464,9 @@ RETURNING created_at, updated_at`,
 	s.recordStudioAudit(ctx, ontology, b.Name, "PROPOSAL_CREATE", actor,
 		fmt.Sprintf("Opened change proposal #%d: %s", prop.Number, prop.Title),
 		map[string]any{"proposalId": prop.ID, "number": prop.Number, "status": prop.Status, "headVersion": b.HeadVersion})
+	if in.SubmitImmediately {
+		s.notifyProposalSubmitted(ctx, ontology, prop)
+	}
 	return prop, nil
 }
 
@@ -741,6 +746,8 @@ WHERE org_id = $3 AND ontology = $4 AND id = $5`,
 	s.recordStudioAudit(ctx, ontology, prop.SourceBranch, "PROPOSAL_SUBMIT", actor,
 		fmt.Sprintf("Submitted proposal #%d for review at branch v%d", prop.Number, b.HeadVersion),
 		map[string]any{"proposalId": prop.ID, "number": prop.Number, "headVersion": b.HeadVersion})
+	prop.SourceHeadVersion = b.HeadVersion
+	s.notifyProposalSubmitted(ctx, ontology, prop)
 	return s.GetProposalDetail(ctx, ontology, prop.ID)
 }
 
@@ -812,6 +819,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7)`,
 	s.recordStudioAudit(ctx, ontology, prop.SourceBranch, "PROPOSAL_REVIEW", actor,
 		fmt.Sprintf("Reviewed proposal #%d with %s", prop.Number, dec),
 		map[string]any{"proposalId": prop.ID, "reviewId": revID, "decision": dec, "headVersion": b.HeadVersion, "status": detail.Proposal.Status})
+	s.notifyProposalReviewed(ctx, ontology, prop, revID, dec, actor)
 	return detail, nil
 }
 
@@ -1254,6 +1262,7 @@ WHERE org_id = $1 AND ontology = $2 AND branch_name = $3 AND status IN ('OPEN','
 			"checkpointId":       checkpointID,
 			"partialWarnings":    partialWarnings,
 		})
+	s.notifyProposalMerged(ctx, ontology, &prop, pubRes.Version, principal.ID)
 
 	return &ProposalMergeOutcome{
 		Proposal:        prop,
@@ -1261,6 +1270,95 @@ WHERE org_id = $1 AND ontology = $2 AND branch_name = $3 AND status IN ('OPEN','
 		CheckpointID:    checkpointID,
 		PartialWarnings: partialWarnings,
 	}, nil
+}
+
+func (s *Service) notifyProposalSubmitted(ctx context.Context, ontology string, prop *ChangeProposal) {
+	if s.notifySvc == nil || prop == nil {
+		return
+	}
+	groups := []string{"approvers", "sys_admin", "platform_admin"}
+	if prot, err := s.store.GetBranchProtection(ctx, ontology); err == nil && prot != nil && len(prot.ReviewerGroups) > 0 {
+		groups = prot.ReviewerGroups
+	}
+	if _, err := s.notifySvc.Emit(ctx, notify.Event{
+		Ontology:        ontology,
+		Category:        notify.CategoryProposalReview,
+		Severity:        notify.SeverityWarning,
+		Title:           fmt.Sprintf("变更提案 #%d 待评审：%s", prop.Number, prop.Title),
+		Body:            fmt.Sprintf("%s 提交了分支 %s -> %s 的本体变更提案，请完成评审。", prop.AuthorID, prop.SourceBranch, prop.TargetBranch),
+		DeepLink:        fmt.Sprintf("?page=ontology&ontology=%s&tab=proposals&proposal=%s", ontology, prop.ID),
+		ResourceKind:    "ChangeProposal",
+		ResourceID:      prop.ID,
+		RequesterID:     prop.AuthorID,
+		ExcludeActorID:  prop.AuthorID,
+		RecipientGroups: groups,
+		SummaryFields: map[string]string{
+			"proposal":     fmt.Sprintf("#%d", prop.Number),
+			"sourceBranch": prop.SourceBranch,
+			"targetBranch": prop.TargetBranch,
+		},
+		DedupeKey: fmt.Sprintf("proposal-submit:%s:v%d", prop.ID, prop.SourceHeadVersion),
+	}); err != nil {
+		slog.WarnContext(ctx, "emit proposal submit notification failed", "proposalId", prop.ID, "err", err)
+	}
+}
+
+func (s *Service) notifyProposalReviewed(ctx context.Context, ontology string, prop *ChangeProposal, reviewID, decision, reviewer string) {
+	if s.notifySvc == nil || prop == nil || prop.AuthorID == "" {
+		return
+	}
+	sev := notify.SeverityInfo
+	if decision == ReviewRequestChanges {
+		sev = notify.SeverityWarning
+	}
+	if _, err := s.notifySvc.Emit(ctx, notify.Event{
+		Ontology:       ontology,
+		Category:       notify.CategoryProposalReview,
+		Severity:       sev,
+		Title:          fmt.Sprintf("变更提案 #%d 评审更新（%s）：%s", prop.Number, decision, prop.Title),
+		Body:           fmt.Sprintf("评审人 %s 对提案 #%d 提交了 %s 意见。", reviewer, prop.Number, decision),
+		DeepLink:       fmt.Sprintf("?page=ontology&ontology=%s&tab=proposals&proposal=%s", ontology, prop.ID),
+		ResourceKind:   "ChangeProposal",
+		ResourceID:     prop.ID,
+		RequesterID:    reviewer,
+		ExcludeActorID: reviewer,
+		RecipientUsers: []string{prop.AuthorID},
+		SummaryFields: map[string]string{
+			"proposal": fmt.Sprintf("#%d", prop.Number),
+			"decision": decision,
+			"reviewer": reviewer,
+		},
+		DedupeKey: fmt.Sprintf("proposal-review:%s:%s", prop.ID, reviewID),
+	}); err != nil {
+		slog.WarnContext(ctx, "emit proposal review notification failed", "proposalId", prop.ID, "err", err)
+	}
+}
+
+func (s *Service) notifyProposalMerged(ctx context.Context, ontology string, prop *ChangeProposal, mergedVersion int64, mergedBy string) {
+	if s.notifySvc == nil || prop == nil || prop.AuthorID == "" {
+		return
+	}
+	if _, err := s.notifySvc.Emit(ctx, notify.Event{
+		Ontology:       ontology,
+		Category:       notify.CategoryProposalReview,
+		Severity:       notify.SeverityInfo,
+		Title:          fmt.Sprintf("变更提案 #%d 已合并发布 v%d：%s", prop.Number, mergedVersion, prop.Title),
+		Body:           fmt.Sprintf("%s 已将分支 %s 合并至主干 v%d。", mergedBy, prop.SourceBranch, mergedVersion),
+		DeepLink:       fmt.Sprintf("?page=ontology&ontology=%s&tab=proposals&proposal=%s", ontology, prop.ID),
+		ResourceKind:   "ChangeProposal",
+		ResourceID:     prop.ID,
+		RequesterID:    mergedBy,
+		ExcludeActorID: mergedBy,
+		RecipientUsers: []string{prop.AuthorID},
+		SummaryFields: map[string]string{
+			"proposal":      fmt.Sprintf("#%d", prop.Number),
+			"mergedVersion": fmt.Sprintf("v%d", mergedVersion),
+			"mergedBy":      mergedBy,
+		},
+		DedupeKey: fmt.Sprintf("proposal-merge:%s:v%d", prop.ID, mergedVersion),
+	}); err != nil {
+		slog.WarnContext(ctx, "emit proposal merge notification failed", "proposalId", prop.ID, "err", err)
+	}
 }
 
 // --- HTTP Handlers ---

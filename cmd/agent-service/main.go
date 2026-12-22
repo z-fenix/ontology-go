@@ -25,6 +25,7 @@ import (
 	"github.com/acme/ontology/internal/agent/temporalwf"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/media"
+	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/config"
@@ -62,6 +63,7 @@ func main() {
 
 	var store agent.Store
 	var secProv *secrets.Provider
+	var notifySvc *notify.Service
 	router := agent.NewProviderRouterFromEnv()
 	egressStore := secrets.EgressStoreFromEnv(nil, router.ServiceURLs()...)
 	dsn := strings.TrimSpace(os.Getenv("ONTO_DB_DSN"))
@@ -84,6 +86,7 @@ func main() {
 		}
 		secProv = &secrets.Provider{BuiltIn: vaultStore, Consumer: service}
 		egressStore.Pool = pool
+		notifySvc = notify.NewService(notify.NewPGStore(pool), notify.NewPGIAMRecipientResolver(pool), secProv, egressStore)
 	} else {
 		slog.Warn("ONTO_DB_DSN is empty: agent-service running with ephemeral in-memory store")
 		store = agent.NewMemoryStore()
@@ -135,6 +138,7 @@ func main() {
 	})
 
 	rt.RequesterTokens = auth.RequesterTokensFromEnv()
+	rt.Notify = notifySvc
 	if secProv != nil {
 		rt.Embedder = media.NewEmbedderRouterFromEnv(secProv)
 	}

@@ -357,6 +357,18 @@ var (
 		Name: "onto_agent_online_eval_runs_total",
 		Help: "Online evaluation outcomes (passed|failed|error|skipped_budget), by ontology and target kind.",
 	}, []string{"ontology", "target_kind", "result"})
+
+	// NotifyDeliveries counts outbound notification delivery outcomes by channel kind and outcome.
+	NotifyDeliveries = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_notify_deliveries_total",
+		Help: "Outbound notification delivery outcomes, by channel kind (EMAIL_SMTP|FEISHU|DINGTALK) and outcome (sent|retry|dead_letter).",
+	}, []string{"channel_kind", "outcome"})
+
+	// NotifyDeadLetters reports the current count of dead-lettered notification deliveries per organization.
+	NotifyDeadLetters = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "onto_notify_dead_letters",
+		Help: "Current number of dead-lettered outbound notification deliveries, by organization.",
+	}, []string{"org"})
 )
 
 func init() {
@@ -379,6 +391,7 @@ func init() {
 		CryptoLegacyDecrypts,
 		FunctionReleaseCalls, FunctionCanaryRollbacks,
 		AgentSecurityEvents, AgentOnlineEvalScore, AgentOnlineEvalRuns,
+		NotifyDeliveries, NotifyDeadLetters,
 	)
 }
 
@@ -757,4 +770,20 @@ func ObserveFunctionReleaseCall(runtime, version string, err error) {
 // CountFunctionCanaryRollback increments the automatic canary rollback counter.
 func CountFunctionCanaryRollback(ontology, runtime string) {
 	FunctionCanaryRollbacks.WithLabelValues(actionTypes.bound(ontology), actionTypes.bound(runtime)).Inc()
+}
+
+// RecordNotifyDelivery records one outbound notification delivery attempt outcome.
+func RecordNotifyDelivery(channelKind, outcome string) {
+	NotifyDeliveries.WithLabelValues(channelKind, outcome).Inc()
+}
+
+// SetNotifyDeadLetters updates the dead-letter backlog gauge for an organization.
+func SetNotifyDeadLetters(org string, count int64) {
+	if org == "" {
+		org = "default"
+	}
+	if count < 0 {
+		count = 0
+	}
+	NotifyDeadLetters.WithLabelValues(org).Set(float64(count))
 }

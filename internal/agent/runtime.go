@@ -18,6 +18,7 @@ import (
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/mcp"
 	"github.com/acme/ontology/internal/media"
+	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/spec"
@@ -69,6 +70,8 @@ type Runtime struct {
 
 	// RequesterTokens obtains the owner's credentials for an approved request when the kept ones have expired.
 	RequesterTokens *auth.RequesterTokens
+	// Notify, when set, emits in-app and external channel notifications for Agent & Workflow HITL approvals.
+	Notify *notify.Service
 
 	mu      sync.Mutex
 	paused  map[string]Caller // see keepCaller
@@ -1227,6 +1230,7 @@ func (rt *Runtime) pauseForApproval(ctx context.Context, sess *Session, turnID s
 		"summary": app.Summary, "requiredApproverRole": app.RequiredApproverRole,
 		"diff": app.Diff, "payload": app.Payload,
 	})
+	rt.notifyAgentApprovalRequested(ctx, app)
 	return ContentBlock{}
 }
 
@@ -1257,6 +1261,7 @@ func (rt *Runtime) DecideApproval(ctx context.Context, decider Caller, approvalI
 	if err != nil {
 		return nil, nil, err
 	}
+	rt.notifyAgentApprovalDecided(ctx, updated, decider.ID, approve, note)
 	owner := rt.takeCaller(sess.SessionID, decider, Caller{ID: sess.ActorID, OrgID: tenant.OrgFrom(ctx), Groups: sess.ActorGroups, Markings: sess.Markings})
 	if !approve {
 		out := outcome{failed: true, payload: map[string]any{

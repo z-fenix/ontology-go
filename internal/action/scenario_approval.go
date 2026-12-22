@@ -121,6 +121,7 @@ func (e *Engine) requestScenarioApproval(ctx context.Context, ont *spec.Compiled
 		e.reopenScenario(ctx, ar)
 		return nil, apperr.New(http.StatusInternalServerError, "APPROVAL_CREATE_FAILED", "cannot create approval request").Wrap(err)
 	}
+	e.notifyApprovalStage(ctx, ar, 0, true)
 	return pending(ar, *meta), nil
 }
 

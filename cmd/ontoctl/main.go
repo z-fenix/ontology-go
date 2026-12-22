@@ -68,6 +68,7 @@ func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 		newActionCmd(stdout, stderr),
 		newObjectSetCmd(stdout, stderr),
 		newQuiverCmd(stdout, stderr),
+		newNotifyCmd(stdout, stderr),
 		&cobra.Command{
 			Use:   "version",
 			Short: "Print version",

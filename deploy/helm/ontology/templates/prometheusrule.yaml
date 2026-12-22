@@ -381,6 +381,28 @@ spec:
           annotations:
             summary: "Automatic canary rollback triggered ({{ `{{ $labels.ontology }}` }}/{{ `{{ $labels.runtime }}` }})"
             description: "Function runtime {{ `{{ $labels.runtime }}` }} on ontology {{ `{{ $labels.ontology }}` }} automatically rolled back a failing canary release."
+
+        - alert: OntologyNotificationDeadLetters
+          expr: onto_notify_dead_letters{namespace="{{ .Release.Namespace }}"} > 0
+          for: 5m
+          labels:
+            severity: warning
+            domain: notifications
+          annotations:
+            summary: "Notification deliveries stuck in dead-letter queue ({{ `{{ $labels.org }}` }})"
+            description: "Organization {{ `{{ $labels.org }}` }} has dead-lettered notification deliveries awaiting operator inspection and retry."
+
+        - alert: OntologyNotificationDeliveryFailureRate
+          expr: |
+            sum by (channel_kind) (rate(onto_notify_deliveries_total{namespace="{{ .Release.Namespace }}",outcome=~"retry|dead_letter"}[10m]))
+            / clamp_min(sum by (channel_kind) (rate(onto_notify_deliveries_total{namespace="{{ .Release.Namespace }}"}[10m])), 0.001) > 0.25
+          for: 5m
+          labels:
+            severity: warning
+            domain: notifications
+          annotations:
+            summary: "High notification delivery failure rate ({{ `{{ $labels.channel_kind }}` }})"
+            description: "More than 25% of outbound {{ `{{ $labels.channel_kind }}` }} notification attempts failed or dead-lettered over the last 10 minutes."
     {{- with .Values.metrics.prometheusRule.extraGroups }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

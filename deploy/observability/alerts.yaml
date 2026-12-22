@@ -401,3 +401,25 @@ groups:
         annotations:
           summary: "High Agent Temporal workflow failure ratio"
           description: "More than 15% of durable Agent Temporal workflow runs ended in FAILED status over the last 10 minutes."
+
+      - alert: OntologyNotificationDeadLetters
+        expr: onto_notify_dead_letters > 0
+        for: 5m
+        labels:
+          severity: warning
+          domain: notifications
+        annotations:
+          summary: "Notification deliveries stuck in dead-letter queue ({{ $labels.org }})"
+          description: "Organization {{ $labels.org }} has {{ $value }} dead-lettered notification deliveries awaiting operator inspection and retry."
+
+      - alert: OntologyNotificationDeliveryFailureRate
+        expr: |
+          sum by (channel_kind) (rate(onto_notify_deliveries_total{outcome=~"retry|dead_letter"}[10m]))
+          / clamp_min(sum by (channel_kind) (rate(onto_notify_deliveries_total[10m])), 0.001) > 0.25
+        for: 5m
+        labels:
+          severity: warning
+          domain: notifications
+        annotations:
+          summary: "High notification delivery failure rate ({{ $labels.channel_kind }})"
+          description: "More than 25% of outbound {{ $labels.channel_kind }} notification attempts failed or dead-lettered over the last 10 minutes."
