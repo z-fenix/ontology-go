@@ -200,6 +200,11 @@ func GoPackageName(ont *spec.CompiledOntology) string {
 
 // Go renders a single self-contained, zero-dependency, gofmt-formatted Go client file for the ontology.
 func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
+	sub, err := resolveSubset(ont, &opts)
+	if err != nil {
+		return nil, err
+	}
+	ont = sub
 	pkg := opts.GoPackage
 	if pkg == "" {
 		pkg = GoPackageName(ont)

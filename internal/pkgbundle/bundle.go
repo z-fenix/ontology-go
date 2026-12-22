@@ -31,7 +31,8 @@ import (
 )
 
 const (
-	FormatVersion   = "1"
+	FormatVersion   = "2"
+	FormatVersionV1 = "1"
 	ManifestPath    = "manifest.json"
 	FilesPrefix     = "files/"
 	MaxArchiveBytes = 32 << 20 // 32 MiB decompressed total limit
@@ -69,30 +70,35 @@ type RuntimeSlot struct {
 
 // PackageManifest is embedded at manifest.json inside every .ontopkg.tar.gz bundle.
 type PackageManifest struct {
-	FormatVersion  string         `json:"formatVersion"`
-	Name           string         `json:"name"`
-	Version        string         `json:"version"`
-	SourceOntology string         `json:"sourceOntology"`
-	DisplayName    string         `json:"displayName,omitempty"`
-	Description    string         `json:"description,omitempty"`
-	CreatedAt      time.Time      `json:"createdAt"`
-	CreatedBy      string         `json:"createdBy,omitempty"`
-	ChecksumSHA256 string         `json:"checksumSha256"`
-	Files          []FileChecksum `json:"files"`
-	Bindings       []BindingSlot  `json:"bindings,omitempty"`
-	Runtimes       []RuntimeSlot  `json:"runtimes,omitempty"`
-	Counts         map[string]int `json:"counts,omitempty"`
+	FormatVersion      string              `json:"formatVersion"`
+	Name               string              `json:"name"`
+	Version            string              `json:"version"`
+	SourceOntology     string              `json:"sourceOntology"`
+	DisplayName        string              `json:"displayName,omitempty"`
+	Description        string              `json:"description,omitempty"`
+	MinPlatformVersion string              `json:"minPlatformVersion,omitempty"`
+	CreatedAt          time.Time           `json:"createdAt"`
+	CreatedBy          string              `json:"createdBy,omitempty"`
+	ChecksumSHA256     string              `json:"checksumSha256"`
+	Files              []FileChecksum      `json:"files"`
+	Bindings           []BindingSlot       `json:"bindings,omitempty"`
+	Runtimes           []RuntimeSlot       `json:"runtimes,omitempty"`
+	Dependencies       []PackageDependency `json:"dependencies,omitempty"`
+	OwnedAssets        AssetOwnership      `json:"ownedAssets,omitempty"`
+	Counts             map[string]int      `json:"counts,omitempty"`
 }
 
 // BuildOptions controls package metadata during archive creation.
 type BuildOptions struct {
-	Name        string
-	Version     string
-	Description string
-	CreatedBy   string
-	Compiled    *spec.CompiledOntology
-	Runtimes    []RuntimeSlot
-	ExtraSlots  []BindingSlot
+	Name               string
+	Version            string
+	Description        string
+	MinPlatformVersion string
+	CreatedBy          string
+	Compiled           *spec.CompiledOntology
+	Runtimes           []RuntimeSlot
+	Dependencies       []PackageDependency
+	ExtraSlots         []BindingSlot
 }
 
 // ParsedPackage is the verified in-memory representation of a .ontopkg.tar.gz archive.
@@ -195,20 +201,37 @@ func BuildArchive(opts BuildOptions, files []FileEntry) ([]byte, *PackageManifes
 		}
 	}
 
+	deps := append([]PackageDependency(nil), opts.Dependencies...)
+	if len(deps) == 0 {
+		deps = extractPackageYAMLDeps(norm)
+	}
+	for _, d := range deps {
+		if strings.TrimSpace(d.Name) == "" {
+			return nil, nil, errors.New("package dependency name is required")
+		}
+		if _, err := ParseVersionRange(d.VersionRange); err != nil {
+			return nil, nil, fmt.Errorf("dependency %q: %w", d.Name, err)
+		}
+	}
+	owned := ExtractOwnership(opts.Compiled, norm)
+
 	manifest := PackageManifest{
-		FormatVersion:  FormatVersion,
-		Name:           name,
-		Version:        version,
-		SourceOntology: sourceOnt,
-		DisplayName:    displayName,
-		Description:    description,
-		CreatedAt:      time.Now().UTC().Truncate(time.Second),
-		CreatedBy:      opts.CreatedBy,
-		ChecksumSHA256: computeBundleChecksum(checksums),
-		Files:          checksums,
-		Bindings:       bindings,
-		Runtimes:       opts.Runtimes,
-		Counts:         counts,
+		FormatVersion:      FormatVersion,
+		Name:               name,
+		Version:            version,
+		SourceOntology:     sourceOnt,
+		DisplayName:        displayName,
+		Description:        description,
+		MinPlatformVersion: strings.TrimSpace(opts.MinPlatformVersion),
+		CreatedAt:          time.Now().UTC().Truncate(time.Second),
+		CreatedBy:          opts.CreatedBy,
+		ChecksumSHA256:     computeBundleChecksum(checksums),
+		Files:              checksums,
+		Bindings:           bindings,
+		Runtimes:           opts.Runtimes,
+		Dependencies:       deps,
+		OwnedAssets:        owned,
+		Counts:             counts,
 	}
 	manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -316,8 +339,8 @@ func ReadAndVerifyArchive(data []byte) (*ParsedPackage, error) {
 	if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
 		return nil, fmt.Errorf("invalid manifest.json: %w", err)
 	}
-	if manifest.FormatVersion != FormatVersion {
-		return nil, fmt.Errorf("unsupported package formatVersion %q (expected %q)", manifest.FormatVersion, FormatVersion)
+	if manifest.FormatVersion != FormatVersion && manifest.FormatVersion != FormatVersionV1 {
+		return nil, fmt.Errorf("unsupported package formatVersion %q (expected %q or %q)", manifest.FormatVersion, FormatVersionV1, FormatVersion)
 	}
 	if len(manifest.Files) == 0 {
 		return nil, errors.New("manifest declares no files")
@@ -606,6 +629,31 @@ func mappingGet(m *yaml.Node, key string) *yaml.Node {
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		if m.Content[i].Value == key {
 			return m.Content[i+1]
+		}
+	}
+	return nil
+}
+
+// extractPackageYAMLDeps discovers optional package.yaml dependency declarations inside source files.
+func extractPackageYAMLDeps(files []FileEntry) []PackageDependency {
+	for _, f := range files {
+		base := strings.ToLower(path.Base(f.Path))
+		if base != "package.yaml" && base != "package.yml" {
+			continue
+		}
+		var doc struct {
+			Dependencies []PackageDependency `yaml:"dependencies"`
+			Package      struct {
+				Dependencies []PackageDependency `yaml:"dependencies"`
+			} `yaml:"package"`
+		}
+		if yaml.Unmarshal([]byte(f.Content), &doc) == nil {
+			if len(doc.Dependencies) > 0 {
+				return doc.Dependencies
+			}
+			if len(doc.Package.Dependencies) > 0 {
+				return doc.Package.Dependencies
+			}
 		}
 	}
 	return nil

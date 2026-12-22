@@ -247,6 +247,11 @@ func JavaClassName(ont *spec.CompiledOntology) string {
 // one public class (opts.JavaClass, default JavaClassName) in package opts.JavaPackage
 // (default com.acme.ontology.<apiName>). Save it as <JavaClass>.java.
 func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
+	sub, err := resolveSubset(ont, &opts)
+	if err != nil {
+		return nil, err
+	}
+	ont = sub
 	pkg := opts.JavaPackage
 	if pkg == "" {
 		pkg = "com.acme.ontology." + strings.ToLower(regexp.MustCompile(`[^A-Za-z0-9_]`).ReplaceAllString(ont.APIName, "_"))
