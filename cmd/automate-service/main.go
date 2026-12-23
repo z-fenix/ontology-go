@@ -48,6 +48,7 @@ import (
 
 	"github.com/acme/ontology/internal/action"
 	"github.com/acme/ontology/internal/action/workflow"
+	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/automate"
 	"github.com/acme/ontology/internal/connector"
@@ -258,6 +259,20 @@ func run() error {
 		return orgs, nil
 	})
 	slog.Info("notification delivery worker started", "interval", notifyWorker.Interval)
+	if archiveBlobs := audit.ArchiveBlobsFromEnv(); archiveBlobs != nil {
+		archiveSched := &audit.ArchiveScheduler{
+			Archiver: &audit.Archiver{
+				Pool:     pool,
+				Blobs:    archiveBlobs,
+				OnMetric: metrics.ObserveAuditArchive,
+			},
+			Interval: audit.ArchiveIntervalFromEnv(),
+		}
+		go archiveSched.Run(ctx)
+		slog.Info("audit cold-archive scheduler started", "bucket", archiveBlobs.Bucket, "interval", archiveSched.Interval)
+	} else {
+		slog.Info("audit cold-archive scheduler idle: ONTO_S3_ENDPOINT / ONTO_S3_BUCKET not set")
+	}
 	tenant.RunScopes(ctx, organizationRefresh, scopes, func(ctx context.Context, sc tenant.Scope) {
 		cache, err := registryFor(sc.Org).CacheFor(sc.Ontology)
 		if err != nil {

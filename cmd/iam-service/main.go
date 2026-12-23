@@ -12,10 +12,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/iam"
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/httpx"
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -104,6 +106,16 @@ func main() {
 	if err != nil {
 		slog.Error("iam service init failed", "err", err)
 		os.Exit(1)
+	}
+	if archiveBlobs := audit.ArchiveBlobsFromEnv(); archiveBlobs != nil {
+		svc.Archiver = &audit.Archiver{
+			Pool:     pool,
+			Blobs:    archiveBlobs,
+			OnMetric: metrics.ObserveAuditArchive,
+		}
+		slog.Info("audit cold-archive storage enabled", "bucket", archiveBlobs.Bucket, "endpoint", archiveBlobs.Endpoint)
+	} else {
+		svc.Archiver = &audit.Archiver{Pool: pool, OnMetric: metrics.ObserveAuditArchive}
 	}
 	svc.DemoEnabled = *demoLogin
 	if svc.TrustedProxies, err = iam.ParseTrustedProxies(os.Getenv("ONTO_IAM_TRUSTED_PROXIES")); err != nil {

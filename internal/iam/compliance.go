@@ -102,14 +102,19 @@ type SecretAuditRecord struct {
 	RecordedAt time.Time `json:"recordedAt"`
 }
 
-// AuditRetentionPolicy configures per-tenant audit retention (>= 180 days statutory floor) and read audit mode.
+// AuditRetentionPolicy configures per-tenant audit retention (>= 180 days statutory floor),
+// automatic S3 Parquet cold-archiving schedule, and read audit mode.
 type AuditRetentionPolicy struct {
-	OrgID           string    `json:"orgId"`
-	RetentionDays   int       `json:"retentionDays"`
-	ArchiveS3Prefix string    `json:"archiveS3Prefix,omitempty"`
-	ReadAuditMode   string    `json:"readAuditMode"` // sensitive | all_sync
-	UpdatedBy       string    `json:"updatedBy,omitempty"`
-	UpdatedAt       time.Time `json:"updatedAt"`
+	OrgID               string    `json:"orgId"`
+	RetentionDays       int       `json:"retentionDays"`
+	ArchiveS3Prefix     string    `json:"archiveS3Prefix,omitempty"`
+	AutoArchiveEnabled  bool      `json:"autoArchiveEnabled"`
+	ArchiveCron         string    `json:"archiveCron"`
+	PruneAfterArchive   bool      `json:"pruneAfterArchive"`
+	ArchiveStorageReady bool      `json:"archiveStorageReady"`
+	ReadAuditMode       string    `json:"readAuditMode"` // sensitive | all_sync
+	UpdatedBy           string    `json:"updatedBy,omitempty"`
+	UpdatedAt           time.Time `json:"updatedAt"`
 }
 
 // AuditLedgerStatus reports SHA-256 chain verification status and time bounds for one compliance ledger.
@@ -1255,6 +1260,7 @@ func (h *Handler) handleGetRetentionPolicy(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusInternalServerError, "RETENTION_GET_FAILED", err.Error())
 		return
 	}
+	pol.ArchiveStorageReady = h.Svc.Archiver != nil && h.Svc.Archiver.Blobs != nil
 	writeJSON(w, http.StatusOK, pol)
 }
 
@@ -1264,17 +1270,24 @@ func (h *Handler) handleUpsertRetentionPolicy(w http.ResponseWriter, r *http.Req
 		return
 	}
 	cc := callerFrom(r.Context())
-	var in AuditRetentionPolicy
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
+	var raw struct {
+		RetentionDays      int     `json:"retentionDays"`
+		ArchiveS3Prefix    *string `json:"archiveS3Prefix"`
+		AutoArchiveEnabled *bool   `json:"autoArchiveEnabled"`
+		ArchiveCron        *string `json:"archiveCron"`
+		PruneAfterArchive  *bool   `json:"pruneAfterArchive"`
+		ReadAuditMode      string  `json:"readAuditMode"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&raw); err != nil {
 		writeErr(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return
 	}
-	if in.RetentionDays < audit.MinRetentionDays {
+	if raw.RetentionDays < audit.MinRetentionDays {
 		writeErr(w, http.StatusBadRequest, "INVALID_RETENTION_DAYS",
 			fmt.Sprintf("retentionDays must be >= %d days (6-month statutory compliance floor)", audit.MinRetentionDays))
 		return
 	}
-	mode := strings.ToLower(strings.TrimSpace(in.ReadAuditMode))
+	mode := strings.ToLower(strings.TrimSpace(raw.ReadAuditMode))
 	if mode == "" {
 		mode = audit.ModeSensitive
 	}
@@ -1282,18 +1295,62 @@ func (h *Handler) handleUpsertRetentionPolicy(w http.ResponseWriter, r *http.Req
 		writeErr(w, http.StatusBadRequest, "INVALID_READ_AUDIT_MODE", "readAuditMode must be 'sensitive' or 'all_sync'")
 		return
 	}
-	in.OrgID = cc.Identity.User.OrgID
-	in.ReadAuditMode = mode
-	in.UpdatedBy = cc.Identity.User.Username
-	ctx := tenant.WithOrg(r.Context(), in.OrgID)
+	ctx := tenant.WithOrg(r.Context(), cc.Identity.User.OrgID)
+	existing, _ := h.Svc.Compliance.GetRetentionPolicy(ctx, cc.Identity.User.OrgID)
+	in := AuditRetentionPolicy{
+		OrgID:             cc.Identity.User.OrgID,
+		RetentionDays:     raw.RetentionDays,
+		ReadAuditMode:     mode,
+		ArchiveCron:       audit.DefaultArchiveCron,
+		PruneAfterArchive: true,
+		UpdatedBy:         cc.Identity.User.Username,
+	}
+	if existing != nil {
+		in.ArchiveS3Prefix = existing.ArchiveS3Prefix
+		in.AutoArchiveEnabled = existing.AutoArchiveEnabled
+		if strings.TrimSpace(existing.ArchiveCron) != "" {
+			in.ArchiveCron = existing.ArchiveCron
+		}
+		in.PruneAfterArchive = existing.PruneAfterArchive
+	}
+	if raw.ArchiveS3Prefix != nil {
+		in.ArchiveS3Prefix = strings.TrimSpace(*raw.ArchiveS3Prefix)
+	}
+	if raw.AutoArchiveEnabled != nil {
+		in.AutoArchiveEnabled = *raw.AutoArchiveEnabled
+	}
+	if raw.ArchiveCron != nil {
+		cronExpr := strings.TrimSpace(*raw.ArchiveCron)
+		if cronExpr == "" {
+			cronExpr = audit.DefaultArchiveCron
+		}
+		if err := audit.ValidateArchiveCron(cronExpr); err != nil {
+			writeErr(w, http.StatusBadRequest, "INVALID_ARCHIVE_CRON", fmt.Sprintf("invalid archiveCron %q: %v", cronExpr, err))
+			return
+		}
+		in.ArchiveCron = cronExpr
+	}
+	if raw.PruneAfterArchive != nil {
+		in.PruneAfterArchive = *raw.PruneAfterArchive
+	}
+	if in.AutoArchiveEnabled && in.ArchiveS3Prefix == "" {
+		writeErr(w, http.StatusBadRequest, "ARCHIVE_PREFIX_REQUIRED", "archiveS3Prefix is required when autoArchiveEnabled is true")
+		return
+	}
+
 	saved, err := h.Svc.Compliance.UpsertRetentionPolicy(ctx, in)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "RETENTION_SAVE_FAILED", err.Error())
 		return
 	}
+	saved.ArchiveStorageReady = h.Svc.Archiver != nil && h.Svc.Archiver.Blobs != nil
 	h.Svc.audit(ctx, in.OrgID, cc.Identity.User.Username, "compliance.retention_updated", "audit_retention_policy", in.OrgID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{
-		"retentionDays": saved.RetentionDays,
-		"readAuditMode": saved.ReadAuditMode,
+		"retentionDays":      saved.RetentionDays,
+		"readAuditMode":      saved.ReadAuditMode,
+		"archiveS3Prefix":    saved.ArchiveS3Prefix,
+		"autoArchiveEnabled": saved.AutoArchiveEnabled,
+		"archiveCron":        saved.ArchiveCron,
+		"pruneAfterArchive":  saved.PruneAfterArchive,
 	})
 	writeJSON(w, http.StatusOK, saved)
 }
@@ -1339,6 +1396,145 @@ func (h *Handler) handlePurgeExpiredAudits(w http.ResponseWriter, r *http.Reques
 		})
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handleListArchiveReceipts(w http.ResponseWriter, r *http.Request) {
+	if h.Svc.Archiver == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"receipts": []audit.ArchiveReceipt{}, "storageReady": false})
+		return
+	}
+	cc := callerFrom(r.Context())
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	ctx := tenant.WithOrg(r.Context(), cc.Identity.User.OrgID)
+	receipts, err := h.Svc.Archiver.ListReceipts(ctx, audit.ArchiveReceiptFilter{
+		OrgID:     cc.Identity.User.OrgID,
+		TableName: r.URL.Query().Get("table"),
+		Status:    r.URL.Query().Get("status"),
+		Limit:     limit,
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "ARCHIVE_RECEIPTS_FAILED", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"receipts":     receipts,
+		"storageReady": h.Svc.Archiver.Blobs != nil,
+	})
+}
+
+func (h *Handler) handleRunColdArchive(w http.ResponseWriter, r *http.Request) {
+	if h.Svc.Archiver == nil || h.Svc.Archiver.Blobs == nil {
+		writeErr(w, http.StatusServiceUnavailable, "ARCHIVE_NOT_CONFIGURED", audit.ErrArchiveNotConfigured.Error())
+		return
+	}
+	cc := callerFrom(r.Context())
+	var in struct {
+		Tables        []string `json:"tables"`
+		BeforeDate    string   `json:"beforeDate"`
+		Prune         *bool    `json:"prune"`
+		DryRun        bool     `json:"dryRun"`
+		Justification string   `json:"justification"`
+	}
+	if r.ContentLength > 0 {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
+			writeErr(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+			return
+		}
+	}
+	var beforeDate *time.Time
+	if raw := strings.TrimSpace(in.BeforeDate); raw != "" {
+		if parsed, err := time.Parse("2006-01-02", raw); err == nil {
+			u := parsed.UTC()
+			beforeDate = &u
+		} else if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
+			u := parsed.UTC()
+			beforeDate = &u
+		} else {
+			writeErr(w, http.StatusBadRequest, "INVALID_BEFORE_DATE", "beforeDate must be YYYY-MM-DD or RFC3339")
+			return
+		}
+	}
+
+	ctx := tenant.WithOrg(r.Context(), cc.Identity.User.OrgID)
+	wantPrune := false
+	if in.Prune != nil {
+		wantPrune = *in.Prune
+	} else if h.Svc.Compliance != nil {
+		if pol, err := h.Svc.Compliance.GetRetentionPolicy(ctx, cc.Identity.User.OrgID); err == nil && pol != nil {
+			wantPrune = pol.PruneAfterArchive
+		}
+	}
+	if !in.DryRun && wantPrune {
+		just := strings.TrimSpace(in.Justification)
+		if just == "" {
+			just = strings.TrimSpace(r.Header.Get(HeaderJustification))
+		}
+		if _, st, code, err := h.Svc.EvaluateAndRecordCheckpoint(
+			r.Context(), cc.Identity, "DATA_ERASURE", "AuditLedger", cc.Identity.User.OrgID, "cold_archive_prune", just,
+			map[string]any{"dryRun": false, "prune": true},
+		); err != nil {
+			writeErr(w, st, code, err.Error())
+			return
+		}
+	}
+
+	summary, err := h.Svc.Archiver.RunOrgArchive(ctx, cc.Identity.User.OrgID, audit.ArchiveRunOptions{
+		Tables:      in.Tables,
+		BeforeDate:  beforeDate,
+		Prune:       in.Prune,
+		DryRun:      in.DryRun,
+		TriggeredBy: cc.Identity.User.Username,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, audit.ErrArchiveNotConfigured):
+			writeErr(w, http.StatusBadRequest, "ARCHIVE_NOT_CONFIGURED", err.Error())
+		case errors.Is(err, audit.ErrArchiveAlreadyRunning):
+			writeErr(w, http.StatusConflict, "ARCHIVE_ALREADY_RUNNING", err.Error())
+		default:
+			writeErr(w, http.StatusBadRequest, "ARCHIVE_RUN_FAILED", err.Error())
+		}
+		return
+	}
+	if !in.DryRun {
+		h.Svc.audit(ctx, cc.Identity.User.OrgID, cc.Identity.User.Username, "compliance.audit_archive_run", "audit_archive", cc.Identity.User.OrgID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{
+			"pruneRequested":    summary.PruneRequested,
+			"beforeDate":        summary.BeforeDate,
+			"totalArchivedRows": summary.TotalArchived,
+			"totalArchivedBytes": summary.TotalBytes,
+			"totalPrunedRows":   summary.TotalPruned,
+			"failures":          summary.Failures,
+		})
+	}
+	writeJSON(w, http.StatusOK, summary)
+}
+
+func (h *Handler) handleDownloadArchiveReceipt(w http.ResponseWriter, r *http.Request) {
+	if h.Svc.Archiver == nil || h.Svc.Archiver.Blobs == nil {
+		writeErr(w, http.StatusServiceUnavailable, "ARCHIVE_NOT_CONFIGURED", audit.ErrArchiveNotConfigured.Error())
+		return
+	}
+	cc := callerFrom(r.Context())
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	if kind == "" {
+		kind = "parquet"
+	}
+	ctx := tenant.WithOrg(r.Context(), cc.Identity.User.OrgID)
+	info, err := h.Svc.Archiver.PresignReceiptDownload(ctx, cc.Identity.User.OrgID, id, kind, 15*time.Minute)
+	if err != nil {
+		if errors.Is(err, audit.ErrArchiveReceiptNotFound) {
+			writeErr(w, http.StatusNotFound, "ARCHIVE_RECEIPT_NOT_FOUND", err.Error())
+			return
+		}
+		writeErr(w, http.StatusBadRequest, "ARCHIVE_DOWNLOAD_FAILED", err.Error())
+		return
+	}
+	h.Svc.audit(ctx, cc.Identity.User.OrgID, cc.Identity.User.Username, "compliance.audit_archive_download", "audit_archive_receipt", id, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{
+		"kind":   info.Kind,
+		"sha256": info.SHA256,
+	})
+	writeJSON(w, http.StatusOK, info)
 }
 
 func (h *Handler) handleListErasureReceipts(w http.ResponseWriter, r *http.Request) {
@@ -1862,22 +2058,30 @@ func (s *PGComplianceStore) GetRetentionPolicy(ctx context.Context, orgID string
 	var pol AuditRetentionPolicy
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-SELECT org_id, retention_days, archive_s3_prefix, read_audit_mode, updated_by, updated_at
+SELECT org_id, retention_days, archive_s3_prefix, auto_archive_enabled, archive_cron, prune_after_archive, read_audit_mode, updated_by, updated_at
 FROM iam.audit_retention_policy
 WHERE org_id = $1`, orgID).Scan(
-			&pol.OrgID, &pol.RetentionDays, &pol.ArchiveS3Prefix, &pol.ReadAuditMode, &pol.UpdatedBy, &pol.UpdatedAt,
+			&pol.OrgID, &pol.RetentionDays, &pol.ArchiveS3Prefix,
+			&pol.AutoArchiveEnabled, &pol.ArchiveCron, &pol.PruneAfterArchive,
+			&pol.ReadAuditMode, &pol.UpdatedBy, &pol.UpdatedAt,
 		)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return &AuditRetentionPolicy{
-			OrgID:         orgID,
-			RetentionDays: audit.MinRetentionDays,
-			ReadAuditMode: audit.ModeFromEnv(),
-			UpdatedBy:     "system",
+			OrgID:              orgID,
+			RetentionDays:      audit.MinRetentionDays,
+			AutoArchiveEnabled: false,
+			ArchiveCron:        audit.DefaultArchiveCron,
+			PruneAfterArchive:  true,
+			ReadAuditMode:      audit.ModeFromEnv(),
+			UpdatedBy:          "system",
 		}, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(pol.ArchiveCron) == "" {
+		pol.ArchiveCron = audit.DefaultArchiveCron
 	}
 	return &pol, nil
 }
@@ -1892,21 +2096,37 @@ func (s *PGComplianceStore) UpsertRetentionPolicy(ctx context.Context, pol Audit
 	if pol.ReadAuditMode == "" {
 		pol.ReadAuditMode = audit.ModeSensitive
 	}
+	if strings.TrimSpace(pol.ArchiveCron) == "" {
+		pol.ArchiveCron = audit.DefaultArchiveCron
+	}
+	if err := audit.ValidateArchiveCron(pol.ArchiveCron); err != nil {
+		return nil, fmt.Errorf("invalid archive_cron: %w", err)
+	}
 	ctx = tenant.WithOrg(ctx, pol.OrgID)
 	var out AuditRetentionPolicy
 	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-INSERT INTO iam.audit_retention_policy (org_id, retention_days, archive_s3_prefix, read_audit_mode, updated_by, updated_at)
-VALUES ($1, $2, $3, $4, $5, now())
+INSERT INTO iam.audit_retention_policy
+  (org_id, retention_days, archive_s3_prefix, auto_archive_enabled, archive_cron, prune_after_archive, read_audit_mode, updated_by, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
 ON CONFLICT (org_id) DO UPDATE SET
   retention_days = EXCLUDED.retention_days,
   archive_s3_prefix = EXCLUDED.archive_s3_prefix,
+  auto_archive_enabled = EXCLUDED.auto_archive_enabled,
+  archive_cron = EXCLUDED.archive_cron,
+  prune_after_archive = EXCLUDED.prune_after_archive,
   read_audit_mode = EXCLUDED.read_audit_mode,
   updated_by = EXCLUDED.updated_by,
   updated_at = now()
-RETURNING org_id, retention_days, archive_s3_prefix, read_audit_mode, updated_by, updated_at`,
-			pol.OrgID, pol.RetentionDays, strings.TrimSpace(pol.ArchiveS3Prefix), pol.ReadAuditMode, pol.UpdatedBy,
-		).Scan(&out.OrgID, &out.RetentionDays, &out.ArchiveS3Prefix, &out.ReadAuditMode, &out.UpdatedBy, &out.UpdatedAt)
+RETURNING org_id, retention_days, archive_s3_prefix, auto_archive_enabled, archive_cron, prune_after_archive, read_audit_mode, updated_by, updated_at`,
+			pol.OrgID, pol.RetentionDays, strings.TrimSpace(pol.ArchiveS3Prefix),
+			pol.AutoArchiveEnabled, strings.TrimSpace(pol.ArchiveCron), pol.PruneAfterArchive,
+			pol.ReadAuditMode, pol.UpdatedBy,
+		).Scan(
+			&out.OrgID, &out.RetentionDays, &out.ArchiveS3Prefix,
+			&out.AutoArchiveEnabled, &out.ArchiveCron, &out.PruneAfterArchive,
+			&out.ReadAuditMode, &out.UpdatedBy, &out.UpdatedAt,
+		)
 	})
 	if err != nil {
 		return nil, err
@@ -2139,7 +2359,15 @@ func NewMemoryComplianceStore() *MemoryComplianceStore {
 		jits:       map[string]JITElevation{},
 		readAudits: audit.NewMemoryReadAuditStore(),
 		retention: map[string]AuditRetentionPolicy{
-			"default": {OrgID: "default", RetentionDays: audit.MinRetentionDays, ReadAuditMode: audit.ModeSensitive, UpdatedBy: "system"},
+			"default": {
+				OrgID:              "default",
+				RetentionDays:      audit.MinRetentionDays,
+				AutoArchiveEnabled: false,
+				ArchiveCron:        audit.DefaultArchiveCron,
+				PruneAfterArchive:  true,
+				ReadAuditMode:      audit.ModeSensitive,
+				UpdatedBy:          "system",
+			},
 		},
 	}
 }
@@ -2369,10 +2597,13 @@ func (m *MemoryComplianceStore) GetRetentionPolicy(_ context.Context, orgID stri
 		return &cp, nil
 	}
 	return &AuditRetentionPolicy{
-		OrgID:         orgID,
-		RetentionDays: audit.MinRetentionDays,
-		ReadAuditMode: audit.ModeSensitive,
-		UpdatedBy:     "system",
+		OrgID:              orgID,
+		RetentionDays:      audit.MinRetentionDays,
+		AutoArchiveEnabled: false,
+		ArchiveCron:        audit.DefaultArchiveCron,
+		PruneAfterArchive:  true,
+		ReadAuditMode:      audit.ModeSensitive,
+		UpdatedBy:          "system",
 	}, nil
 }
 
@@ -2387,6 +2618,12 @@ func (m *MemoryComplianceStore) UpsertRetentionPolicy(_ context.Context, pol Aud
 	}
 	if pol.ReadAuditMode == "" {
 		pol.ReadAuditMode = audit.ModeSensitive
+	}
+	if strings.TrimSpace(pol.ArchiveCron) == "" {
+		pol.ArchiveCron = audit.DefaultArchiveCron
+	}
+	if err := audit.ValidateArchiveCron(pol.ArchiveCron); err != nil {
+		return nil, fmt.Errorf("invalid archive_cron: %w", err)
 	}
 	pol.UpdatedAt = time.Now().UTC()
 	m.retention[pol.OrgID] = pol

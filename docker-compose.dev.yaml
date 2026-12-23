@@ -216,6 +216,7 @@ services:
       migrate: { condition: service_completed_successfully }
       fga-init: { condition: service_completed_successfully }
     environment:
+      <<: *s3-env
       ONTO_CONFIG: /bootstrap/fga.yaml
       ONTO_DB_DSN: *db-dsn
       ONTO_IAM_ADDR: :8087

@@ -369,6 +369,24 @@ var (
 		Name: "onto_notify_dead_letters",
 		Help: "Current number of dead-lettered outbound notification deliveries, by organization.",
 	}, []string{"org"})
+
+	// AuditArchiveRuns counts audit cold-archive table/day operations by organization, table, and outcome (archived|pruned|failed).
+	AuditArchiveRuns = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_audit_archive_runs_total",
+		Help: "Audit cold-archive outcomes, by organization, audit table, and outcome (archived|pruned|failed).",
+	}, []string{"org", "table", "outcome"})
+
+	// AuditArchiveRows counts compliance audit rows exported to Parquet or pruned after verification.
+	AuditArchiveRows = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_audit_archive_rows_total",
+		Help: "Audit rows exported to cold Parquet archive or pruned after verification, by organization, table, and outcome.",
+	}, []string{"org", "table", "outcome"})
+
+	// AuditArchiveBytes counts Parquet bytes written and read-back verified in S3 cold storage.
+	AuditArchiveBytes = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_audit_archive_bytes_total",
+		Help: "Parquet bytes archived and SHA-256 verified in S3 cold storage, by organization and audit table.",
+	}, []string{"org", "table"})
 )
 
 func init() {
@@ -392,6 +410,7 @@ func init() {
 		FunctionReleaseCalls, FunctionCanaryRollbacks,
 		AgentSecurityEvents, AgentOnlineEvalScore, AgentOnlineEvalRuns,
 		NotifyDeliveries, NotifyDeadLetters,
+		AuditArchiveRuns, AuditArchiveRows, AuditArchiveBytes,
 	)
 }
 
@@ -786,4 +805,18 @@ func SetNotifyDeadLetters(org string, count int64) {
 		count = 0
 	}
 	NotifyDeadLetters.WithLabelValues(org).Set(float64(count))
+}
+
+// ObserveAuditArchive records one audit cold-archive export, prune, or failure outcome.
+func ObserveAuditArchive(org, table, outcome string, rows, byteSize int64) {
+	if org == "" {
+		org = "default"
+	}
+	AuditArchiveRuns.WithLabelValues(org, table, outcome).Inc()
+	if rows > 0 {
+		AuditArchiveRows.WithLabelValues(org, table, outcome).Add(float64(rows))
+	}
+	if byteSize > 0 && outcome == "archived" {
+		AuditArchiveBytes.WithLabelValues(org, table).Add(float64(byteSize))
+	}
 }

@@ -258,6 +258,9 @@ components:
       - ONTO_FGA_MODEL_ID
       - ONTO_FGA_STORES
       - ONTO_FGA_TOKEN
+      - ONTO_S3_ACCESS_KEY
+      - ONTO_S3_SECRET_KEY
+      - ONTO_S3_SESSION_TOKEN
     extraSecretKeys: []
     env: []
 
@@ -388,6 +391,7 @@ components:
       - ONTO_SEARCH_PASSWORD
       - ONTO_EMBEDDER_API_KEY
       - ONTO_EMBEDDING_API_KEY
+      - ONTO_RERANK_API_KEY
       - ONTO_VISION_API_KEY
       - ONTO_OPENAI_API_KEY
       - ONTO_ANTHROPIC_API_KEY
@@ -571,6 +575,7 @@ components:
       - ONTO_PIPELINE_RUNNER_TOKEN
       - ONTO_S3_ACCESS_KEY
       - ONTO_S3_SECRET_KEY
+      - ONTO_S3_SESSION_TOKEN
       - ONTO_SECRETS_MASTER_KEY
       - ONTO_SECRETS_MASTER_KEY_PREVIOUS
       - VAULT_ADDR

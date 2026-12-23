@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/platform/metrics"
@@ -24,6 +25,7 @@ import (
 type Service struct {
 	Store      Store
 	Compliance ComplianceStore
+	Archiver   *audit.Archiver
 	Box        *SecretBox
 	FGA        *FGABridge
 	Issuer     string // e.g. http://127.0.0.1:8087

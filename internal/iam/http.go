@@ -193,6 +193,9 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/compliance/retention", h.requireAdmin(h.handleGetRetentionPolicy))
 		r.Put("/compliance/retention", h.requireAdmin(h.handleUpsertRetentionPolicy))
 		r.Post("/compliance/retention/purge", h.requireAdmin(h.handlePurgeExpiredAudits))
+		r.Get("/compliance/archive/receipts", h.requireAdmin(h.handleListArchiveReceipts))
+		r.Post("/compliance/archive/run", h.requireAdmin(h.handleRunColdArchive))
+		r.Get("/compliance/archive/receipts/{id}/download", h.requireAdmin(h.handleDownloadArchiveReceipt))
 		r.Get("/compliance/erasure/receipts", h.requireAdmin(h.handleListErasureReceipts))
 		r.Post("/compliance/erasure/users/{userId}", h.requireAdmin(h.handleEraseUser))
 
