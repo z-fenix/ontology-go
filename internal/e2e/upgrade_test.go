@@ -100,7 +100,7 @@ func TestUpgrade(t *testing.T) {
 	changed()
 	p.source = repo
 	p.stopServices(t)
-	p.createSources(t, dsn) // there may be new ones
+	p.createSources(t, dsn) // there may be new ones, new tables and new columns
 	p.startAgain(t)
 	p.publish(t)
 	p.sync(t)

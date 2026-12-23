@@ -224,8 +224,12 @@ func (p *platform) createDatabase(t *testing.T, dsn string) {
 	create(t, dsn, "e2e_platform", sql...)
 }
 
-// createSources sets up the external databases that are missing, with the source data of the examples. Some examples
-// of versions before 0.3.0 had none: their seeds, which it returns, fill the tables of the objects.
+// sourceTable is a statement of a seed that adds a table or a column, unless there is one.
+var sourceTable = regexp.MustCompile(`(?m)^(?:CREATE|ALTER) TABLE [^;]*IF NOT EXISTS[^;]*;`)
+
+// createSources sets up the external databases that are missing, with the source data of the examples. Those that exist
+// get the tables and columns that this version added, but keep their data. Some examples of versions before 0.3.0 had no
+// external database: their seeds, which it returns, fill the tables of the objects.
 func (p *platform) createSources(t *testing.T, dsn string) (seeds []string) {
 	t.Helper()
 	for _, s := range sourceDatabases {
@@ -233,14 +237,7 @@ func (p *platform) createSources(t *testing.T, dsn string) (seeds []string) {
 		seed := string(must(os.ReadFile(p.source + "/examples/" + s.example + "/seed.sql")))
 		switch {
 		case p.env[variable] != "":
-			// Apply any additive DDL (ALTER TABLE ... ADD COLUMN IF NOT EXISTS ...) from the upgraded
-			// example's seed.sql without overwriting existing source rows or updated_at watermarks.
-			for _, line := range strings.Split(seed, "\n") {
-				trimmed := strings.TrimSpace(line)
-				if strings.HasPrefix(strings.ToUpper(trimmed), "ALTER TABLE ") {
-					execute(t, p.env[variable], trimmed)
-				}
-			}
+			execute(t, p.env[variable], strings.Join(sourceTable.FindAllString(seed, -1), "\n"))
 		case strings.Contains(seed, "INSERT INTO obj."):
 			seeds = append(seeds, seed)
 		default:
