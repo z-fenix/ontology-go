@@ -32,6 +32,7 @@ type MemStore struct {
 	revoked        map[string]RevokedToken
 	idps           map[string]IdentityProvider
 	identities     map[string]UserIdentity
+	scimTokens     map[string]SCIMToken
 	audits         []AuditLog
 	auditSeq       int64
 	Notifications  []struct{ Channel, Payload string }
@@ -57,6 +58,7 @@ func NewMemStore() *MemStore {
 		revoked:     map[string]RevokedToken{},
 		idps:        map[string]IdentityProvider{},
 		identities:  map[string]UserIdentity{},
+		scimTokens:  map[string]SCIMToken{},
 	}
 }
 
@@ -188,7 +190,89 @@ func (m *MemStore) DeleteGroup(_ context.Context, id string) error {
 		return ErrNotFound
 	}
 	delete(m.groups, id)
+	for uid, gids := range m.userGroups {
+		var kept []string
+		for _, gid := range gids {
+			if gid != id {
+				kept = append(kept, gid)
+			}
+		}
+		m.userGroups[uid] = kept
+	}
 	return nil
+}
+
+func (m *MemStore) GetGroupByExternalID(_ context.Context, orgID, externalID string) (*Group, error) {
+	if strings.TrimSpace(externalID) == "" {
+		return nil, ErrNotFound
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, g := range m.groups {
+		if g.OrgID == orgID && g.ExternalID == externalID {
+			cp := g
+			return &cp, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *MemStore) ListGroupMembers(_ context.Context, groupID string) ([]User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []User
+	for uid, gids := range m.userGroups {
+		for _, gid := range gids {
+			if gid == groupID {
+				if u, ok := m.users[uid]; ok {
+					out = append(out, u)
+				}
+				break
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Username < out[j].Username })
+	return out, nil
+}
+
+func (m *MemStore) SetGroupMembers(_ context.Context, groupID string, userIDs []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	wanted := map[string]bool{}
+	for _, uid := range userIDs {
+		uid = strings.TrimSpace(uid)
+		if uid != "" {
+			wanted[uid] = true
+		}
+	}
+	for uid, gids := range m.userGroups {
+		var kept []string
+		for _, gid := range gids {
+			if gid != groupID {
+				kept = append(kept, gid)
+			}
+		}
+		m.userGroups[uid] = kept
+	}
+	for uid := range wanted {
+		m.userGroups[uid] = append(m.userGroups[uid], groupID)
+	}
+	return nil
+}
+
+func (m *MemStore) GetUserByExternalID(_ context.Context, orgID, externalID string) (*User, error) {
+	if strings.TrimSpace(externalID) == "" {
+		return nil, ErrNotFound
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, u := range m.users {
+		if u.OrgID == orgID && u.ExternalID == externalID {
+			cp := u
+			return &cp, nil
+		}
+	}
+	return nil, ErrNotFound
 }
 
 func (m *MemStore) ListUsers(_ context.Context, orgID string) ([]User, error) {
@@ -971,4 +1055,72 @@ func (m *MemStore) ListAuditLogs(_ context.Context, orgID string, limit int, act
 		}
 	}
 	return out, nil
+}
+
+func (m *MemStore) ListSCIMTokens(_ context.Context, orgID string) ([]SCIMToken, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := []SCIMToken{}
+	for _, tok := range m.scimTokens {
+		if orgID == "" || tok.OrgID == orgID {
+			out = append(out, tok)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (m *MemStore) CreateSCIMToken(_ context.Context, tok *SCIMToken) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if tok.Status == "" {
+		tok.Status = SCIMTokenStatusActive
+	}
+	if tok.CreatedAt.IsZero() {
+		tok.CreatedAt = time.Now().UTC()
+	}
+	cp := *tok
+	m.scimTokens[cp.ID] = cp
+	return nil
+}
+
+func (m *MemStore) GetSCIMTokenByHash(_ context.Context, hash string) (*SCIMToken, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, tok := range m.scimTokens {
+		if tok.TokenHash == hash {
+			cp := tok
+			return &cp, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *MemStore) TouchSCIMToken(_ context.Context, orgID, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tok, ok := m.scimTokens[id]
+	if !ok || (orgID != "" && tok.OrgID != orgID) {
+		return ErrNotFound
+	}
+	now := time.Now().UTC()
+	tok.LastUsedAt = &now
+	m.scimTokens[id] = tok
+	return nil
+}
+
+func (m *MemStore) RevokeSCIMToken(_ context.Context, orgID, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tok, ok := m.scimTokens[id]
+	if !ok || (orgID != "" && tok.OrgID != orgID) {
+		return ErrNotFound
+	}
+	now := time.Now().UTC()
+	tok.Status = SCIMTokenStatusRevoked
+	if tok.RevokedAt == nil {
+		tok.RevokedAt = &now
+	}
+	m.scimTokens[id] = tok
+	return nil
 }

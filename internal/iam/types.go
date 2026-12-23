@@ -50,6 +50,28 @@ const (
 	ProviderLDAP     = "LDAP"
 )
 
+// SCIM bearer token lifecycle statuses.
+const (
+	SCIMTokenStatusActive  = "ACTIVE"
+	SCIMTokenStatusRevoked = "REVOKED"
+)
+
+// SCIMToken is a tenant-scoped bearer credential for RFC 7643/7644 SCIM 2.0 directory sync.
+type SCIMToken struct {
+	ID          string     `json:"id"`
+	OrgID       string     `json:"orgId"`
+	Name        string     `json:"name"`
+	TokenPrefix string     `json:"tokenPrefix"`
+	TokenHash   string     `json:"-"`
+	Description string     `json:"description,omitempty"`
+	Status      string     `json:"status"` // ACTIVE | REVOKED
+	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
+	LastUsedAt  *time.Time `json:"lastUsedAt,omitempty"`
+	CreatedBy   string     `json:"createdBy,omitempty"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	RevokedAt   *time.Time `json:"revokedAt,omitempty"`
+}
+
 // PasswordPolicy governs organization-wide password requirements and brute-force lockout.
 type PasswordPolicy struct {
 	MinLength         int  `json:"minLength"`
@@ -114,6 +136,7 @@ type User struct {
 	Status             string         `json:"status"`
 	PasswordHash       string         `json:"-"`
 	PrimaryGroupID     string         `json:"primaryGroupId,omitempty"`
+	ExternalID         string         `json:"externalId,omitempty"`
 	Clearance          string         `json:"clearance,omitempty"`
 	EffectiveClearance string         `json:"effectiveClearance,omitempty"`
 	Attributes         map[string]any `json:"attributes,omitempty"`

@@ -66,6 +66,9 @@ func (h *Handler) Routes() http.Handler {
 	r.Get("/auth/federation/{providerId}/start", h.handleFederationStart)
 	r.Get("/auth/federation/{providerId}/callback", h.handleFederationCallback)
 
+	// Standard RFC 7643 / RFC 7644 SCIM 2.0 Directory Sync endpoints
+	h.mountSCIMRoutes(r)
+
 	// IAM REST APIs
 	r.Route("/api/v1/iam", func(r chi.Router) {
 		// Public auth endpoints (used by Hosted SSO UI & Web login)
@@ -171,6 +174,9 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/providers/{id}/test", h.requireAdmin(h.handleTestProvider))
 		r.Post("/providers/{id}/sync", h.requireAdmin(h.handleSyncProvider))
 		r.Post("/scim/sync", h.requireAdmin(h.handleSCIMSync))
+		r.Get("/scim/tokens", h.requireAdmin(h.handleListSCIMTokens))
+		r.Post("/scim/tokens", h.requireAdmin(h.handleCreateSCIMToken))
+		r.Delete("/scim/tokens/{id}", h.requireAdmin(h.handleRevokeSCIMToken))
 
 		r.Get("/audit-logs", h.requireAdmin(h.handleListAuditLogs))
 

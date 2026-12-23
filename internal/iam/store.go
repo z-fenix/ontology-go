@@ -30,13 +30,17 @@ type Store interface {
 	ListGroups(ctx context.Context, orgID string) ([]Group, error)
 	GetGroup(ctx context.Context, id string) (*Group, error)
 	GetGroupByName(ctx context.Context, orgID, name string) (*Group, error)
+	GetGroupByExternalID(ctx context.Context, orgID, externalID string) (*Group, error)
 	UpsertGroup(ctx context.Context, g *Group) error
 	DeleteGroup(ctx context.Context, id string) error
+	ListGroupMembers(ctx context.Context, groupID string) ([]User, error)
+	SetGroupMembers(ctx context.Context, groupID string, userIDs []string) error
 
 	// Users & Group Memberships
 	ListUsers(ctx context.Context, orgID string) ([]User, error)
 	GetUser(ctx context.Context, id string) (*User, error)
 	GetUserByUsername(ctx context.Context, username string) (*User, error)
+	GetUserByExternalID(ctx context.Context, orgID, externalID string) (*User, error)
 	UpsertUser(ctx context.Context, u *User) error
 	DeleteUser(ctx context.Context, id string) error
 	SetUserGroups(ctx context.Context, userID string, groupIDs []string) error
@@ -122,6 +126,13 @@ type Store interface {
 	// ListUserIdentities filters by provider and user; an empty value matches all.
 	ListUserIdentities(ctx context.Context, providerID, userID string) ([]UserIdentity, error)
 	DeleteUserIdentity(ctx context.Context, providerID, externalSubject string) error
+
+	// SCIM 2.0 Bearer Tokens (tenant-locked with strict RLS)
+	ListSCIMTokens(ctx context.Context, orgID string) ([]SCIMToken, error)
+	CreateSCIMToken(ctx context.Context, tok *SCIMToken) error
+	GetSCIMTokenByHash(ctx context.Context, hash string) (*SCIMToken, error)
+	TouchSCIMToken(ctx context.Context, orgID, id string) error
+	RevokeSCIMToken(ctx context.Context, orgID, id string) error
 
 	// Audit Logs
 	InsertAuditLog(ctx context.Context, l *AuditLog) error
@@ -297,6 +308,21 @@ func (s *PGStore) GetGroupByName(ctx context.Context, orgID, name string) (*Grou
 	return &g, err
 }
 
+func (s *PGStore) GetGroupByExternalID(ctx context.Context, orgID, externalID string) (*Group, error) {
+	if strings.TrimSpace(externalID) == "" {
+		return nil, ErrNotFound
+	}
+	var g Group
+	err := s.Pool.QueryRow(ctx, `
+		SELECT id, org_id, COALESCE(parent_id,''), name, display_name, path, clearance, description, external_id, created_at, updated_at
+		FROM iam.group WHERE org_id=$1 AND external_id=$2 LIMIT 1`, orgID, externalID).
+		Scan(&g.ID, &g.OrgID, &g.ParentID, &g.Name, &g.DisplayName, &g.Path, &g.Clearance, &g.Description, &g.ExternalID, &g.CreatedAt, &g.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &g, err
+}
+
 func (s *PGStore) UpsertGroup(ctx context.Context, g *Group) error {
 	if g.Clearance == "" {
 		g.Clearance = ClearanceInternal
@@ -327,12 +353,59 @@ func (s *PGStore) DeleteGroup(ctx context.Context, id string) error {
 	return nil
 }
 
+func (s *PGStore) ListGroupMembers(ctx context.Context, groupID string) ([]User, error) {
+	rows, err := s.Pool.Query(ctx, `
+		SELECT u.id, u.org_id, u.username, u.email, u.phone, u.display_name, u.avatar_url, u.kind, u.status, u.password_hash,
+		       COALESCE(u.primary_group_id,''), u.external_id, u.clearance, u.attributes, u.mfa_enabled, u.mfa_secret_enc,
+		       u.mfa_recovery_hashes, u.failed_login_count, u.locked_until, u.last_login_at, u.created_at, u.updated_at
+		FROM iam.user u
+		JOIN iam.user_group ug ON ug.user_id = u.id
+		WHERE ug.group_id = $1
+		ORDER BY u.username ASC`, groupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *u)
+	}
+	return out, rows.Err()
+}
+
+func (s *PGStore) SetGroupMembers(ctx context.Context, groupID string, userIDs []string) error {
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `DELETE FROM iam.user_group WHERE group_id=$1`, groupID); err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, uid := range userIDs {
+		uid = strings.TrimSpace(uid)
+		if uid == "" || seen[uid] {
+			continue
+		}
+		seen[uid] = true
+		if _, err := tx.Exec(ctx, `INSERT INTO iam.user_group (user_id, group_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, uid, groupID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
 // ---------- Users ----------
 
 func (s *PGStore) ListUsers(ctx context.Context, orgID string) ([]User, error) {
 	q := `
 		SELECT id, org_id, username, email, phone, display_name, avatar_url, kind, status, password_hash,
-		       COALESCE(primary_group_id,''), clearance, attributes, mfa_enabled, mfa_secret_enc,
+		       COALESCE(primary_group_id,''), external_id, clearance, attributes, mfa_enabled, mfa_secret_enc,
 		       mfa_recovery_hashes, failed_login_count, locked_until, last_login_at, created_at, updated_at
 		FROM iam.user`
 	var args []any
@@ -360,7 +433,7 @@ func (s *PGStore) ListUsers(ctx context.Context, orgID string) ([]User, error) {
 func (s *PGStore) GetUser(ctx context.Context, id string) (*User, error) {
 	row := s.Pool.QueryRow(ctx, `
 		SELECT id, org_id, username, email, phone, display_name, avatar_url, kind, status, password_hash,
-		       COALESCE(primary_group_id,''), clearance, attributes, mfa_enabled, mfa_secret_enc,
+		       COALESCE(primary_group_id,''), external_id, clearance, attributes, mfa_enabled, mfa_secret_enc,
 		       mfa_recovery_hashes, failed_login_count, locked_until, last_login_at, created_at, updated_at
 		FROM iam.user WHERE id=$1`, id)
 	u, err := scanUser(row)
@@ -373,9 +446,25 @@ func (s *PGStore) GetUser(ctx context.Context, id string) (*User, error) {
 func (s *PGStore) GetUserByUsername(ctx context.Context, username string) (*User, error) {
 	row := s.Pool.QueryRow(ctx, `
 		SELECT id, org_id, username, email, phone, display_name, avatar_url, kind, status, password_hash,
-		       COALESCE(primary_group_id,''), clearance, attributes, mfa_enabled, mfa_secret_enc,
+		       COALESCE(primary_group_id,''), external_id, clearance, attributes, mfa_enabled, mfa_secret_enc,
 		       mfa_recovery_hashes, failed_login_count, locked_until, last_login_at, created_at, updated_at
 		FROM iam.user WHERE username=$1 OR (email <> '' AND lower(email)=lower($1)) LIMIT 1`, username)
+	u, err := scanUser(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return u, err
+}
+
+func (s *PGStore) GetUserByExternalID(ctx context.Context, orgID, externalID string) (*User, error) {
+	if strings.TrimSpace(externalID) == "" {
+		return nil, ErrNotFound
+	}
+	row := s.Pool.QueryRow(ctx, `
+		SELECT id, org_id, username, email, phone, display_name, avatar_url, kind, status, password_hash,
+		       COALESCE(primary_group_id,''), external_id, clearance, attributes, mfa_enabled, mfa_secret_enc,
+		       mfa_recovery_hashes, failed_login_count, locked_until, last_login_at, created_at, updated_at
+		FROM iam.user WHERE org_id=$1 AND external_id=$2 LIMIT 1`, orgID, externalID)
 	u, err := scanUser(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -387,7 +476,7 @@ func scanUser(r pgx.Row) (*User, error) {
 	var u User
 	var attrsRaw []byte
 	err := r.Scan(&u.ID, &u.OrgID, &u.Username, &u.Email, &u.Phone, &u.DisplayName, &u.AvatarURL,
-		&u.Kind, &u.Status, &u.PasswordHash, &u.PrimaryGroupID, &u.Clearance, &attrsRaw,
+		&u.Kind, &u.Status, &u.PasswordHash, &u.PrimaryGroupID, &u.ExternalID, &u.Clearance, &attrsRaw,
 		&u.MFAEnabled, &u.MFASecretEnc, &u.MFARecoveryHashes, &u.FailedLoginCount,
 		&u.LockedUntil, &u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt)
 	if err != nil {
@@ -422,19 +511,19 @@ func (s *PGStore) UpsertUser(ctx context.Context, u *User) error {
 	}
 	_, err := s.Pool.Exec(ctx, `
 		INSERT INTO iam.user (id, org_id, username, email, phone, display_name, avatar_url, kind, status,
-			password_hash, primary_group_id, clearance, attributes, mfa_enabled, mfa_secret_enc,
+			password_hash, primary_group_id, external_id, clearance, attributes, mfa_enabled, mfa_secret_enc,
 			mfa_recovery_hashes, failed_login_count, locked_until, last_login_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,now())
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,now())
 		ON CONFLICT (id) DO UPDATE SET
 			org_id=EXCLUDED.org_id, username=EXCLUDED.username, email=EXCLUDED.email, phone=EXCLUDED.phone,
 			display_name=EXCLUDED.display_name, avatar_url=EXCLUDED.avatar_url, kind=EXCLUDED.kind,
 			status=EXCLUDED.status, password_hash=EXCLUDED.password_hash, primary_group_id=EXCLUDED.primary_group_id,
-			clearance=EXCLUDED.clearance, attributes=EXCLUDED.attributes, mfa_enabled=EXCLUDED.mfa_enabled,
-			mfa_secret_enc=EXCLUDED.mfa_secret_enc, mfa_recovery_hashes=EXCLUDED.mfa_recovery_hashes,
-			failed_login_count=EXCLUDED.failed_login_count, locked_until=EXCLUDED.locked_until,
-			last_login_at=EXCLUDED.last_login_at, updated_at=now()`,
+			external_id=EXCLUDED.external_id, clearance=EXCLUDED.clearance, attributes=EXCLUDED.attributes,
+			mfa_enabled=EXCLUDED.mfa_enabled, mfa_secret_enc=EXCLUDED.mfa_secret_enc,
+			mfa_recovery_hashes=EXCLUDED.mfa_recovery_hashes, failed_login_count=EXCLUDED.failed_login_count,
+			locked_until=EXCLUDED.locked_until, last_login_at=EXCLUDED.last_login_at, updated_at=now()`,
 		u.ID, u.OrgID, u.Username, u.Email, u.Phone, u.DisplayName, u.AvatarURL, u.Kind, u.Status,
-		u.PasswordHash, pgPtr, u.Clearance, attrsRaw, u.MFAEnabled, u.MFASecretEnc,
+		u.PasswordHash, pgPtr, strings.TrimSpace(u.ExternalID), u.Clearance, attrsRaw, u.MFAEnabled, u.MFASecretEnc,
 		u.MFARecoveryHashes, u.FailedLoginCount, u.LockedUntil, u.LastLoginAt)
 	return err
 }
@@ -1387,6 +1476,114 @@ func (s *PGStore) ListAuditLogs(ctx context.Context, orgID string, limit int, ac
 		out = append(out, l)
 	}
 	return out, rows.Err()
+}
+
+// ---------- SCIM 2.0 Tokens ----------
+
+func (s *PGStore) ListSCIMTokens(ctx context.Context, orgID string) ([]SCIMToken, error) {
+	if orgID == "" {
+		orgID = tenant.DefaultOrgID
+	}
+	out := []SCIMToken{}
+	err := tenant.WithReadTx(tenant.WithOrg(ctx, orgID), s.Pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+SELECT id, org_id, name, token_prefix, token_hash, description, status,
+       expires_at, last_used_at, created_by, created_at, revoked_at
+FROM iam.scim_token
+WHERE org_id = $1
+ORDER BY created_at DESC, id DESC`, orgID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var tok SCIMToken
+			if err := rows.Scan(
+				&tok.ID, &tok.OrgID, &tok.Name, &tok.TokenPrefix, &tok.TokenHash, &tok.Description,
+				&tok.Status, &tok.ExpiresAt, &tok.LastUsedAt, &tok.CreatedBy, &tok.CreatedAt, &tok.RevokedAt,
+			); err != nil {
+				return err
+			}
+			out = append(out, tok)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+func (s *PGStore) CreateSCIMToken(ctx context.Context, tok *SCIMToken) error {
+	if tok.OrgID == "" {
+		tok.OrgID = tenant.DefaultOrgID
+	}
+	if tok.Status == "" {
+		tok.Status = SCIMTokenStatusActive
+	}
+	return tenant.WithTx(tenant.WithOrg(ctx, tok.OrgID), s.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+INSERT INTO iam.scim_token
+  (id, org_id, name, token_prefix, token_hash, description, status, expires_at, created_by)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+RETURNING created_at`,
+			tok.ID, tok.OrgID, tok.Name, tok.TokenPrefix, tok.TokenHash, tok.Description,
+			tok.Status, tok.ExpiresAt, tok.CreatedBy,
+		).Scan(&tok.CreatedAt)
+	})
+}
+
+func (s *PGStore) GetSCIMTokenByHash(ctx context.Context, hash string) (*SCIMToken, error) {
+	if strings.TrimSpace(hash) == "" {
+		return nil, ErrNotFound
+	}
+	var tok SCIMToken
+	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.scim_token_lookup_hash', $1, true)`, hash); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `
+SELECT id, org_id, name, token_prefix, token_hash, description, status,
+       expires_at, last_used_at, created_by, created_at, revoked_at
+FROM iam.scim_token
+WHERE token_hash = $1`, hash).Scan(
+			&tok.ID, &tok.OrgID, &tok.Name, &tok.TokenPrefix, &tok.TokenHash, &tok.Description,
+			&tok.Status, &tok.ExpiresAt, &tok.LastUsedAt, &tok.CreatedBy, &tok.CreatedAt, &tok.RevokedAt,
+		)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &tok, nil
+}
+
+func (s *PGStore) TouchSCIMToken(ctx context.Context, orgID, id string) error {
+	if orgID == "" {
+		orgID = tenant.DefaultOrgID
+	}
+	return tenant.WithTx(tenant.WithOrg(ctx, orgID), s.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE iam.scim_token SET last_used_at = now() WHERE id = $1 AND org_id = $2`, id, orgID)
+		return err
+	})
+}
+
+func (s *PGStore) RevokeSCIMToken(ctx context.Context, orgID, id string) error {
+	if orgID == "" {
+		orgID = tenant.DefaultOrgID
+	}
+	return tenant.WithTx(tenant.WithOrg(ctx, orgID), s.Pool, func(tx pgx.Tx) error {
+		ct, err := tx.Exec(ctx, `
+UPDATE iam.scim_token
+SET status = 'REVOKED', revoked_at = COALESCE(revoked_at, now())
+WHERE id = $1 AND org_id = $2`, id, orgID)
+		if err != nil {
+			return err
+		}
+		if ct.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 }
 
 func nonNil(s []string) []string {
