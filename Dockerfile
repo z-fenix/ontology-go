@@ -15,7 +15,9 @@
 
 ARG GO_VERSION=1.27
 
-FROM golang:${GO_VERSION} AS build
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION} AS build
+ARG TARGETOS=linux
+ARG TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -28,14 +30,14 @@ COPY examples/supply-chain/functions ./examples/supply-chain/functions
 COPY examples/enterprise-agent/functions ./examples/enterprise-agent/functions
 ARG VERSION=dev
 ARG GO_BUILD_PARALLELISM=2
-RUN CGO_ENABLED=0 GOOS=linux go build -p ${GO_BUILD_PARALLELISM} -trimpath \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -p ${GO_BUILD_PARALLELISM} -trimpath \
       -ldflags "-s -w -X main.version=${VERSION} -X github.com/acme/ontology/internal/platform/obs.Version=${VERSION}" \
       -o /out/ ./cmd/... && \
-    CGO_ENABLED=0 GOOS=linux go build -p ${GO_BUILD_PARALLELISM} -trimpath -ldflags "-s -w" \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -p ${GO_BUILD_PARALLELISM} -trimpath -ldflags "-s -w" \
       -o /out/mro-functions ./examples/ontology/functions && \
-    CGO_ENABLED=0 GOOS=linux go build -p ${GO_BUILD_PARALLELISM} -trimpath -ldflags "-s -w" \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -p ${GO_BUILD_PARALLELISM} -trimpath -ldflags "-s -w" \
       -o /out/supply-chain-functions ./examples/supply-chain/functions && \
-    CGO_ENABLED=0 GOOS=linux go build -p ${GO_BUILD_PARALLELISM} -trimpath -ldflags "-s -w" \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -p ${GO_BUILD_PARALLELISM} -trimpath -ldflags "-s -w" \
       -o /out/enterprise-agent-functions ./examples/enterprise-agent/functions
 
 FROM gcr.io/distroless/static-debian12:nonroot AS runtime-base

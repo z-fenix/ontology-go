@@ -26,9 +26,11 @@ import {
   eraseIAMUser,
   eraseOntologyObject,
   exportComplianceBundleZIP,
+  getAuditArchiveDownloadUrl,
   getAuditIntegrity,
   getAuditRetentionPolicy,
   getCompassProject,
+  listAuditArchiveReceipts,
   listCheckpointEvents,
   listCheckpointPolicies,
   listCompassProjects,
@@ -39,6 +41,7 @@ import {
   mountCompassResource,
   purgeExpiredAudits,
   revokeJITElevation,
+  runAuditColdArchive,
   unmountCompassResource,
   updateAuditRetentionPolicy,
   upsertCheckpointPolicy,
@@ -59,6 +62,7 @@ import {
   Modal,
   Select,
   Spinner,
+  Switch,
   Textarea,
   useToast,
   type BadgeTone,
@@ -66,6 +70,8 @@ import {
 import { getCurrentLocale } from "../i18n";
 import { translateApiError } from "../i18n/ontology";
 import type {
+  AuditArchiveReceipt,
+  AuditArchiveRunSummary,
   AuditIntegrityReport,
   AuditRetentionPolicy,
   CheckpointEvent,
@@ -221,6 +227,17 @@ export function ComplianceGovernanceView({
   const [retentionDaysInput, setRetentionDaysInput] = useState("180");
   const [readAuditModeInput, setReadAuditModeInput] = useState("sensitive");
   const [archivePrefixInput, setArchivePrefixInput] = useState("");
+  const [autoArchiveEnabledInput, setAutoArchiveEnabledInput] = useState(false);
+  const [archiveCronInput, setArchiveCronInput] = useState("30 2 * * *");
+  const [pruneAfterArchiveInput, setPruneAfterArchiveInput] = useState(true);
+  const [archiveStorageReady, setArchiveStorageReady] = useState(false);
+  const [archiveReceipts, setArchiveReceipts] = useState<AuditArchiveReceipt[]>([]);
+  const [archiveTableFilter, setArchiveTableFilter] = useState("");
+  const [archiveStatusFilter, setArchiveStatusFilter] = useState("");
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const [lastArchiveSummary, setLastArchiveSummary] = useState<AuditArchiveRunSummary | null>(null);
+  const [pruneArchiveModalOpen, setPruneArchiveModalOpen] = useState(false);
+  const [pruneArchiveJust, setPruneArchiveJust] = useState("");
   const [retentionBusy, setRetentionBusy] = useState(false);
   const [purgeBusy, setPurgeBusy] = useState(false);
   const [lastPurgeResult, setLastPurgeResult] = useState<PurgeResult | null>(null);
@@ -246,7 +263,7 @@ export function ComplianceGovernanceView({
     setLoading(true);
     setError("");
     try {
-      const [projList, polList, evRes, jitList, readRes, integrity, retPol, receipts, tbList] = await Promise.all([
+      const [projList, polList, evRes, jitList, readRes, integrity, retPol, archiveRes, receipts, tbList] = await Promise.all([
         listCompassProjects(session).catch(() => []),
         listCheckpointPolicies(session).catch(() => []),
         listCheckpointEvents(session, 100).catch(() => ({
@@ -263,6 +280,11 @@ export function ComplianceGovernanceView({
         }).catch(() => ({ events: [], chainVerified: true })),
         getAuditIntegrity(session).catch(() => null),
         getAuditRetentionPolicy(session).catch(() => null),
+        listAuditArchiveReceipts(session, {
+          table: archiveTableFilter || undefined,
+          status: archiveStatusFilter || undefined,
+          limit: 100,
+        }).catch(() => ({ receipts: [], storageReady: false })),
         listErasureReceipts(session, 100).catch(() => []),
         listErasureTombstones(session, activeOntName).catch(() => []),
       ]);
@@ -274,11 +296,16 @@ export function ComplianceGovernanceView({
       setReadAudits(readRes.events ?? []);
       setReadChainVerified(readRes.chainVerified);
       setIntegrityReport(integrity);
+      setArchiveReceipts(archiveRes.receipts ?? []);
+      setArchiveStorageReady(Boolean(archiveRes.storageReady || retPol?.archiveStorageReady));
       if (retPol) {
         setRetentionPolicy(retPol);
         setRetentionDaysInput(String(retPol.retentionDays));
         setReadAuditModeInput(retPol.readAuditMode || "sensitive");
         setArchivePrefixInput(retPol.archiveS3Prefix || "");
+        setAutoArchiveEnabledInput(Boolean(retPol.autoArchiveEnabled));
+        setArchiveCronInput(retPol.archiveCron || "30 2 * * *");
+        setPruneAfterArchiveInput(retPol.pruneAfterArchive !== false);
       }
       setErasureReceipts(receipts);
       setTombstones(tbList);
@@ -295,7 +322,7 @@ export function ComplianceGovernanceView({
     } finally {
       setLoading(false);
     }
-  }, [session, t, readActorFilter, readTypeFilter, readOpFilter, readOutcomeFilter, activeOntName]);
+  }, [session, t, readActorFilter, readTypeFilter, readOpFilter, readOutcomeFilter, archiveTableFilter, archiveStatusFilter, activeOntName]);
 
   useEffect(() => {
     void loadAll();
@@ -587,6 +614,9 @@ export function ComplianceGovernanceView({
         retentionDays: Math.floor(days),
         readAuditMode: readAuditModeInput,
         archiveS3Prefix: archivePrefixInput.trim(),
+        autoArchiveEnabled: autoArchiveEnabledInput,
+        archiveCron: archiveCronInput.trim() || "30 2 * * *",
+        pruneAfterArchive: pruneAfterArchiveInput,
       });
       setRetentionPolicy(saved);
       toast(
@@ -600,6 +630,52 @@ export function ComplianceGovernanceView({
       toast(translateApiError(e, t), { tone: "danger" });
     } finally {
       setRetentionBusy(false);
+    }
+  };
+
+  const formatArchiveBytes = (bytes: number): string => {
+    if (!bytes || bytes <= 0) return "0 B";
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  };
+
+  const handleRunColdArchive = async (opts: { dryRun: boolean; prune: boolean; justification?: string }) => {
+    setArchiveBusy(true);
+    try {
+      const summary = await runAuditColdArchive(session, {
+        dryRun: opts.dryRun,
+        prune: opts.prune,
+        justification: opts.justification,
+      });
+      setLastArchiveSummary(summary);
+      setPruneArchiveModalOpen(false);
+      setPruneArchiveJust("");
+      toast(
+        opts.dryRun
+          ? t("auditArchive.toastDryRunDone")
+          : opts.prune
+            ? t("auditArchive.toastPruneDone")
+            : t("auditArchive.toastBackupDone"),
+        { tone: summary.failures > 0 ? "warning" : "success" },
+      );
+      if (!opts.dryRun) {
+        await loadAll();
+      }
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setArchiveBusy(false);
+    }
+  };
+
+  const handleDownloadArchiveArtifact = async (receiptId: string, kind: "parquet" | "manifest") => {
+    try {
+      const info = await getAuditArchiveDownloadUrl(session, receiptId, kind);
+      toast(t("auditArchive.toastDownloadReady"), { tone: "info" });
+      window.open(info.downloadUrl, "_blank", "noopener,noreferrer");
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
     }
   };
 
@@ -735,7 +811,7 @@ export function ComplianceGovernanceView({
   ];
 
   return (
-    <div className="p-5 flex flex-col gap-4 max-w-[1520px] mx-auto" data-testid="compliance-governance-view">
+    <div className="p-5 flex flex-col gap-4 max-w-[1520px] mx-auto w-full min-w-0" data-testid="compliance-governance-view">
       {/* Header Banner */}
       <Card>
         <CardBody className="py-3.5 flex flex-wrap items-center justify-between gap-3">
@@ -1464,7 +1540,7 @@ export function ComplianceGovernanceView({
 
           {/* TAB: READ-ACCESS AUDIT, 4-LEDGER SHA-256 INTEGRITY & >=180-DAY RETENTION */}
           {activeTab === "read-audit" && (
-            <div className="flex flex-col gap-4" data-testid="compliance-read-audit-tab">
+            <div className="flex flex-col gap-4 min-w-0" data-testid="compliance-read-audit-tab">
               {/* 4-Ledger Integrity Strip */}
               <Card>
                 <CardHeader
@@ -1527,14 +1603,19 @@ export function ComplianceGovernanceView({
               </Card>
 
               {/* >=180-Day Retention Policy & Controlled Purge */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-                <Card className="lg:col-span-7">
+              <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 min-w-0">
+                <Card className="xl:col-span-7 min-w-0 overflow-hidden">
                   <CardHeader
                     title={isEn ? "Audit Retention Policy (≥ 180-Day Statutory Floor)" : "审计留存策略与读审计模式（法定 ≥180 天下限）"}
                     subtitle={
                       retentionPolicy?.updatedBy
                         ? `${isEn ? "Last updated by" : "最近更新"}: ${retentionPolicy.updatedBy}`
                         : undefined
+                    }
+                    action={
+                      <Badge tone={archiveStorageReady ? "green" : "amber"} data-testid="archive-storage-badge">
+                        {archiveStorageReady ? t("auditArchive.storageReady") : t("auditArchive.storageNotReady")}
+                      </Badge>
                     }
                   />
                   <CardBody className="flex flex-col gap-3">
@@ -1567,15 +1648,89 @@ export function ComplianceGovernanceView({
                         </Select>
                       </div>
                       <div>
-                        <FieldLabel>{isEn ? "Archive S3 Prefix (Optional)" : "冷归档 S3 前缀（可选）"}</FieldLabel>
+                        <FieldLabel>{t("auditArchive.prefixLabel")}</FieldLabel>
                         <Input
                           className="w-full font-mono"
                           value={archivePrefixInput}
                           onChange={(e) => setArchivePrefixInput(e.target.value)}
-                          placeholder="s3://audit-archive/mlps/"
+                          placeholder={t("auditArchive.prefixPlaceholder")}
+                          data-testid="input-archive-prefix"
                         />
                       </div>
                     </div>
+
+                    {/* Automatic Cold-Archive Scheduling Controls */}
+                    <div
+                      className="rounded-lg border p-3 flex flex-col gap-2.5"
+                      style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
+                      data-testid="cold-archive-policy-box"
+                    >
+                      <div className="text-[12px] font-semibold">{t("auditArchive.sectionTitle")}</div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
+                        <div className="flex flex-col gap-1">
+                          <Switch
+                            checked={autoArchiveEnabledInput}
+                            onChange={setAutoArchiveEnabledInput}
+                            label={t("auditArchive.autoArchiveLabel")}
+                          />
+                          <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                            {t("auditArchive.autoArchiveHint")}
+                          </span>
+                        </div>
+                        <div>
+                          <FieldLabel>{t("auditArchive.cronLabel")}</FieldLabel>
+                          <Input
+                            className="w-full font-mono"
+                            value={archiveCronInput}
+                            onChange={(e) => setArchiveCronInput(e.target.value)}
+                            placeholder={t("auditArchive.cronPlaceholder")}
+                            data-testid="input-archive-cron"
+                          />
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          <Switch
+                            checked={pruneAfterArchiveInput}
+                            onChange={setPruneAfterArchiveInput}
+                            label={t("auditArchive.pruneAfterLabel")}
+                          />
+                          <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                            {t("auditArchive.pruneAfterHint")}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <Button
+                          size="xs"
+                          icon={<FileArchive size={12} />}
+                          onClick={() => void handleRunColdArchive({ dryRun: true, prune: false })}
+                          loading={archiveBusy}
+                          data-testid="btn-archive-dryrun"
+                        >
+                          {t("auditArchive.btnDryRun")}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="primary"
+                          icon={<FileArchive size={12} />}
+                          onClick={() => void handleRunColdArchive({ dryRun: false, prune: false })}
+                          loading={archiveBusy}
+                          data-testid="btn-archive-backup-now"
+                        >
+                          {t("auditArchive.btnBackupOnly")}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="danger"
+                          icon={<Trash2 size={12} />}
+                          onClick={() => setPruneArchiveModalOpen(true)}
+                          loading={archiveBusy}
+                          data-testid="btn-archive-prune-now"
+                        >
+                          {t("auditArchive.btnArchivePrune")}
+                        </Button>
+                      </div>
+                    </div>
+
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <div className="flex items-center gap-2">
                         <Button size="sm" onClick={() => void handlePurgeAudits(true)} loading={purgeBusy}>
@@ -1589,6 +1744,24 @@ export function ComplianceGovernanceView({
                         {isEn ? "Save Policy" : "保存留存策略"}
                       </Button>
                     </div>
+                    {lastArchiveSummary && (
+                      <div data-testid="archive-run-summary">
+                        <Callout tone={lastArchiveSummary.failures > 0 ? "warning" : "info"}>
+                          {lastArchiveSummary.dryRun
+                            ? t("auditArchive.runSummaryDryRun", {
+                                beforeDate: lastArchiveSummary.beforeDate,
+                                cutoff: lastArchiveSummary.pruneCutoffDate,
+                                tables: lastArchiveSummary.tables.length,
+                              })
+                            : t("auditArchive.runSummaryExecuted", {
+                                rows: lastArchiveSummary.totalArchivedRows,
+                                bytes: formatArchiveBytes(lastArchiveSummary.totalArchivedBytes),
+                                pruned: lastArchiveSummary.totalPrunedRows,
+                                failures: lastArchiveSummary.failures,
+                              })}
+                        </Callout>
+                      </div>
+                    )}
                     {lastPurgeResult && (
                       <Callout tone="info">
                         {isEn
@@ -1599,7 +1772,7 @@ export function ComplianceGovernanceView({
                   </CardBody>
                 </Card>
 
-                <Card className="lg:col-span-5">
+                <Card className="xl:col-span-5 min-w-0 overflow-hidden">
                   <CardHeader title={isEn ? "Read Audit Filters" : "读操作审计检索筛选"} />
                   <CardBody className="grid grid-cols-2 gap-2.5">
                     <div>
@@ -1645,8 +1818,157 @@ export function ComplianceGovernanceView({
                 </Card>
               </div>
 
+              {/* Audit Cold-Archive Receipts Ledger */}
+              <Card className="min-w-0 overflow-hidden" data-testid="cold-archive-receipts-card">
+                <CardHeader
+                  title={t("auditArchive.receiptsTitle")}
+                  subtitle={t("auditArchive.receiptsSubtitle")}
+                  action={
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <Select
+                        className="w-[190px]"
+                        value={archiveTableFilter}
+                        onChange={(e) => setArchiveTableFilter(e.target.value)}
+                      >
+                        <option value="">{t("auditArchive.filterAllTables")}</option>
+                        <option value="iam.audit_log">{t("auditArchive.tableIamAudit")}</option>
+                        <option value="oms.secret_audit">{t("auditArchive.tableSecretAudit")}</option>
+                        <option value="iam.checkpoint_event">{t("auditArchive.tableCheckpoint")}</option>
+                        <option value="audit.read_log">{t("auditArchive.tableReadAudit")}</option>
+                      </Select>
+                      <Select
+                        className="w-[130px]"
+                        value={archiveStatusFilter}
+                        onChange={(e) => setArchiveStatusFilter(e.target.value)}
+                      >
+                        <option value="">{t("auditArchive.filterAllStatuses")}</option>
+                        <option value="ARCHIVED">{t("auditArchive.statusArchived")}</option>
+                        <option value="PRUNED">{t("auditArchive.statusPruned")}</option>
+                        <option value="FAILED">{t("auditArchive.statusFailed")}</option>
+                      </Select>
+                    </div>
+                  }
+                />
+                <CardBody className="p-0 overflow-x-auto">
+                  {archiveReceipts.length === 0 ? (
+                    <div className="p-6">
+                      <EmptyState title={t("auditArchive.emptyTitle")} description={t("auditArchive.emptyDesc")} />
+                    </div>
+                  ) : (
+                    <table className="w-full text-left border-collapse text-[12px]" data-testid="archive-receipts-table">
+                      <thead>
+                        <tr className="border-b" style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}>
+                          <th className="py-2 px-3">{t("auditArchive.colDate")}</th>
+                          <th className="py-2 px-3">{t("auditArchive.colTable")}</th>
+                          <th className="py-2 px-3">{t("auditArchive.colRowsBytes")}</th>
+                          <th className="py-2 px-3">{t("auditArchive.colIntegrity")}</th>
+                          <th className="py-2 px-3">{t("auditArchive.colStatus")}</th>
+                          <th className="py-2 px-3">{t("auditArchive.colTrigger")}</th>
+                          <th className="py-2 px-3 text-right">{t("auditArchive.colDownload")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {archiveReceipts.map((rec) => (
+                          <tr key={rec.id} className="border-b" style={{ borderColor: "var(--border-subtle)" }}>
+                            <td className="py-2 px-3 font-mono whitespace-nowrap">{rec.archiveDate}</td>
+                            <td className="py-2 px-3 font-mono">{rec.tableName}</td>
+                            <td className="py-2 px-3 font-mono-num whitespace-nowrap">
+                              {rec.rowCount} / {formatArchiveBytes(rec.byteSize)}
+                            </td>
+                            <td className="py-2 px-3">
+                              <div className="flex items-center gap-1.5">
+                                <Badge tone={rec.chainVerified ? "green" : "red"}>
+                                  {rec.chainVerified ? t("auditArchive.chainValid") : t("auditArchive.chainBroken")}
+                                </Badge>
+                                {rec.parquetSha256 && (
+                                  <span className="font-mono text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                                    {rec.parquetSha256.slice(0, 12)}…
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-2 px-3">
+                              <Badge
+                                tone={
+                                  rec.status === "PRUNED" ? "blue" : rec.status === "ARCHIVED" ? "green" : "red"
+                                }
+                              >
+                                {rec.status === "PRUNED"
+                                  ? t("auditArchive.statusPruned")
+                                  : rec.status === "ARCHIVED"
+                                    ? t("auditArchive.statusArchived")
+                                    : t("auditArchive.statusFailed")}
+                              </Badge>
+                            </td>
+                            <td className="py-2 px-3 font-mono text-[11px]">{rec.triggeredBy || "-"}</td>
+                            <td className="py-2 px-3 text-right whitespace-nowrap">
+                              {rec.status !== "FAILED" && (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <Button
+                                    size="xs"
+                                    icon={<Download size={11} />}
+                                    onClick={() => void handleDownloadArchiveArtifact(rec.id, "parquet")}
+                                    data-testid={`btn-dl-parquet-${rec.id}`}
+                                  >
+                                    {t("auditArchive.btnParquet")}
+                                  </Button>
+                                  <Button
+                                    size="xs"
+                                    icon={<Download size={11} />}
+                                    onClick={() => void handleDownloadArchiveArtifact(rec.id, "manifest")}
+                                    data-testid={`btn-dl-manifest-${rec.id}`}
+                                  >
+                                    {t("auditArchive.btnManifest")}
+                                  </Button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </CardBody>
+              </Card>
+
+              <Modal
+                open={pruneArchiveModalOpen}
+                onClose={() => setPruneArchiveModalOpen(false)}
+                title={t("auditArchive.btnArchivePrune")}
+                footer={
+                  <div className="flex justify-end gap-2">
+                    <Button onClick={() => setPruneArchiveModalOpen(false)}>{t("common.cancel")}</Button>
+                    <Button
+                      variant="danger"
+                      loading={archiveBusy}
+                      disabled={pruneArchiveJust.trim().length < 6}
+                      onClick={() =>
+                        void handleRunColdArchive({
+                          dryRun: false,
+                          prune: true,
+                          justification: pruneArchiveJust.trim(),
+                        })
+                      }
+                    >
+                      {t("auditArchive.btnArchivePrune")}
+                    </Button>
+                  </div>
+                }
+              >
+                <div className="flex flex-col gap-3">
+                  <FieldLabel required>{t("auditArchive.pruneJustificationPrompt")}</FieldLabel>
+                  <Textarea
+                    rows={3}
+                    className="w-full"
+                    value={pruneArchiveJust}
+                    onChange={(e) => setPruneArchiveJust(e.target.value)}
+                    placeholder={t("auditArchive.pruneJustificationPlaceholder")}
+                  />
+                </div>
+              </Modal>
+
               {/* Read Audit Table */}
-              <Card>
+              <Card className="min-w-0 overflow-hidden">
                 <CardHeader
                   title={isEn ? "Read-Access Audit Ledger (audit.read_log)" : "敏感与全渠道读操作审计账本（audit.read_log）"}
                   action={

@@ -6,8 +6,13 @@ import type {
   AppliedMigration,
   ApplyResult,
   ApprovalRequest,
+  AuditArchiveDownloadInfo,
+  AuditArchiveReceipt,
+  AuditArchiveRunSummary,
   AuditIntegrityReport,
   AuditRetentionPolicy,
+  SCIMCreateTokenResponse,
+  SCIMTokensResponse,
   AutonomousRun,
   BranchRecord,
   BulkImportCommitResponse,
@@ -3462,11 +3467,90 @@ export function getAuditRetentionPolicy(cfg: SessionConfig): Promise<AuditRetent
 
 export function updateAuditRetentionPolicy(
   cfg: SessionConfig,
-  payload: { retentionDays: number; readAuditMode: string; archiveS3Prefix?: string },
+  payload: {
+    retentionDays: number;
+    readAuditMode: string;
+    archiveS3Prefix?: string;
+    autoArchiveEnabled?: boolean;
+    archiveCron?: string;
+    pruneAfterArchive?: boolean;
+  },
 ): Promise<AuditRetentionPolicy> {
   return requestJson<AuditRetentionPolicy>(IAM_URL, `/api/v1/iam/compliance/retention`, cfg, {
     method: "PUT",
     body: payload,
+  });
+}
+
+export async function listAuditArchiveReceipts(
+  cfg: SessionConfig,
+  opts?: { table?: string; status?: string; limit?: number },
+): Promise<{ receipts: AuditArchiveReceipt[]; storageReady: boolean }> {
+  const params = new URLSearchParams();
+  if (opts?.table) params.set("table", opts.table);
+  if (opts?.status) params.set("status", opts.status);
+  if (opts?.limit) params.set("limit", String(opts.limit));
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  const res = await requestJson<{ receipts?: AuditArchiveReceipt[]; storageReady?: boolean }>(
+    IAM_URL,
+    `/api/v1/iam/compliance/archive/receipts${qs}`,
+    cfg,
+  );
+  return { receipts: res.receipts ?? [], storageReady: Boolean(res.storageReady) };
+}
+
+export function runAuditColdArchive(
+  cfg: SessionConfig,
+  payload: {
+    tables?: string[];
+    beforeDate?: string;
+    prune?: boolean;
+    dryRun?: boolean;
+    justification?: string;
+  },
+): Promise<AuditArchiveRunSummary> {
+  const headers: Record<string, string> = {};
+  if (payload.justification) {
+    headers["X-Justification"] = payload.justification;
+  }
+  return requestJson<AuditArchiveRunSummary>(IAM_URL, `/api/v1/iam/compliance/archive/run`, cfg, {
+    method: "POST",
+    headers,
+    body: payload,
+  });
+}
+
+export function getAuditArchiveDownloadUrl(
+  cfg: SessionConfig,
+  receiptId: string,
+  kind: "parquet" | "manifest" = "parquet",
+): Promise<AuditArchiveDownloadInfo> {
+  return requestJson<AuditArchiveDownloadInfo>(
+    IAM_URL,
+    `/api/v1/iam/compliance/archive/receipts/${enc(receiptId)}/download?kind=${enc(kind)}`,
+    cfg,
+  );
+}
+
+export function listSCIMTokens(cfg: SessionConfig, orgId?: string): Promise<SCIMTokensResponse> {
+  const qs = orgId ? `?orgId=${enc(orgId)}` : "";
+  return requestJson<SCIMTokensResponse>(IAM_URL, `/api/v1/iam/scim/tokens${qs}`, cfg);
+}
+
+export function createSCIMToken(
+  cfg: SessionConfig,
+  payload: { orgId?: string; name: string; description?: string; expiresInDays?: number },
+): Promise<SCIMCreateTokenResponse> {
+  return requestJson<SCIMCreateTokenResponse>(IAM_URL, `/api/v1/iam/scim/tokens`, cfg, {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export function revokeSCIMToken(cfg: SessionConfig, id: string, orgId?: string): Promise<{ status: string; id: string }> {
+  const qs = orgId ? `?orgId=${enc(orgId)}` : "";
+  return requestJson<{ status: string; id: string }>(IAM_URL, `/api/v1/iam/scim/tokens/${enc(id)}${qs}`, cfg, {
+    method: "DELETE",
   });
 }
 

@@ -15,7 +15,8 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { iamRequest, listOntologies, type SessionConfig } from "../api";
+import { iamRequest, listOntologies, listSCIMTokens, type SessionConfig } from "../api";
+import { ScimDirectorySyncPanel } from "../components/ScimDirectorySyncPanel";
 import { SecurityVaultAndAbacPanel } from "../components/SecurityVaultAndAbacPanel";
 import type { CompiledOntology } from "../types";
 import {
@@ -215,6 +216,7 @@ type IamSection =
   | "openfga"
   | "apps"
   | "providers"
+  | "scim"
   | "keys-sessions"
   | "secrets-vault"
   | "egress-policy"
@@ -249,6 +251,7 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
   const [sessions, setSessions] = useState<IamSession[]>([]);
   const [pats, setPats] = useState<IamPAT[]>([]);
   const [providers, setProviders] = useState<IamProvider[]>([]);
+  const [scimActiveCount, setScimActiveCount] = useState<number>(0);
   const [templates, setTemplates] = useState<Array<{ providerType: string; displayName: string; config: Record<string, unknown> }>>([]);
   const [audits, setAudits] = useState<IamAudit[]>([]);
   const [fgaModel, setFgaModel] = useState<{ modelId: string; model: unknown } | null>(null);
@@ -348,16 +351,18 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
       setTemplates(tplRes.templates || []);
       setAudits(audRes.logs || []);
 
-      const [mdl, tups, mks] = await Promise.all([
+      const [mdl, tups, mks, scimRes] = await Promise.all([
         iamRequest<{ modelId: string; model: unknown }>(session, "/fga/model").catch(() => null),
         iamRequest<{ tuples: FgaTuple[] }>(session, "/fga/tuples").catch(() => ({ tuples: [] })),
         iamRequest<{ markings: IamMarking[] }>(session, "/markings").catch(() => ({ markings: [] })),
+        listSCIMTokens(session).catch(() => ({ orgId: "default", endpoint: "", tokens: [] })),
       ]);
       if (mdl) setFgaModel(mdl);
       setFgaTuples(tups.tuples || []);
       const mkList = mks.markings || [];
       setMarkings(mkList);
       setSelectedMarkingId((prev) => (prev && mkList.some((m) => m.id === prev) ? prev : mkList[0]?.id || ""));
+      setScimActiveCount((scimRes.tokens ?? []).filter((tk) => tk.status === "ACTIVE").length);
     } catch (e) {
       setErrMsg(translateApiError(e, t));
     } finally {
@@ -458,7 +463,7 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
           </div>
           {navBtn("roles-grants", t("iam.navRolesGrants"), `${roles.length}/${grants.length}`)}
           {navBtn("markings", t("iam.navMarkings"), markings.length)}
-          {navBtn("restricted-views", locale === "en-US" ? "Restricted Views (ABAC)" : "Restricted View (ABAC)")}
+          {navBtn("restricted-views", locale === "en-US" ? "Restricted Views (ABAC)" : "受限视图 (ABAC)")}
           {navBtn("openfga", t("iam.navOpenFga"), undefined, true)}
         </div>
 
@@ -468,6 +473,7 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
           </div>
           {navBtn("apps", t("iam.navApps"), apps.length)}
           {navBtn("providers", t("iam.navProviders"), providers.length)}
+          {navBtn("scim", t("iam.navScim2"), scimActiveCount)}
         </div>
 
         <div>
@@ -1668,6 +1674,11 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
                     </CardBody>
                   </Card>
                 </>
+              )}
+
+              {/* 6B. SCIM 2.0 DIRECTORY SYNC (RFC 7643 / RFC 7644) */}
+              {section === "scim" && (
+                <ScimDirectorySyncPanel session={session} onTokensChanged={setScimActiveCount} />
               )}
 
               {/* 7. KEYS, SESSIONS, PATS */}

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the package that installs a release without internet, see docs/offline-installation.md:
 #
-#   deploy/offline/build.sh [OUTPUT_DIRECTORY]
+#   ARCH=amd64 deploy/offline/build.sh [OUTPUT_DIRECTORY]
+#   ARCH=arm64 deploy/offline/build.sh [OUTPUT_DIRECTORY]
 #
 # The images come from the local Docker, or from their registries when they are not there. HELM is the command to run
 # Helm with.
@@ -9,9 +10,15 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 read -ra helm <<<"${HELM:-helm}"
+arch="${ARCH:-amd64}"
+case "$arch" in
+  amd64|arm64) ;;
+  *) echo "unsupported ARCH=$arch (expected amd64 or arm64)" >&2; exit 1 ;;
+esac
+platform="linux/$arch"
 charts=deploy/helm
 version=$(sed -n 's/^version: //p' "$charts/ontology/Chart.yaml")
-name=ontology-offline-$version
+name=ontology-offline-$version-$arch
 output=$(mkdir -p "${1:-dist}" && cd "${1:-dist}" && pwd)
 work=$output/$name
 rm -rf "$work"
@@ -27,14 +34,14 @@ mkdir -p "$work/bin" "$work/charts"
 rm "$work/values.yaml"
 mapfile -t images <"$work/images.txt"
 for image in "${images[@]}"; do
-  docker image inspect "$image" >/dev/null 2>&1 || docker pull --platform linux/amd64 "$image"
+  docker image inspect "$image" >/dev/null 2>&1 || docker pull --platform "$platform" "$image"
 done
-docker save --platform linux/amd64 "${images[@]}" | zstd -q -T0 -o "$work/images.tar.zst"
+docker save --platform "$platform" "${images[@]}" | zstd -q -T0 -o "$work/images.tar.zst"
 
 for chart in ontology dependencies; do
   "${helm[@]}" package "$charts/$chart" --destination "$work/charts"
 done
-container=$(docker create --platform linux/amd64 "$(grep '/ontology:' "$work/images.txt")")
+container=$(docker create --platform "$platform" "$(grep '/ontology:' "$work/images.txt")")
 docker cp -q "$container:/usr/local/bin/ontoctl" "$work/bin/ontoctl"
 docker rm "$container" >/dev/null
 cp -R examples "$work/examples"

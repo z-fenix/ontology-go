@@ -3176,9 +3176,100 @@ export interface AuditRetentionPolicy {
   orgId: string;
   retentionDays: number;
   archiveS3Prefix?: string;
+  autoArchiveEnabled?: boolean;
+  archiveCron?: string;
+  pruneAfterArchive?: boolean;
+  archiveStorageReady?: boolean;
   readAuditMode: "sensitive" | "all_sync" | string;
   updatedBy?: string;
   updatedAt?: string;
+}
+
+export interface AuditArchiveReceipt {
+  id: string;
+  orgId: string;
+  tableName: "iam.audit_log" | "oms.secret_audit" | "iam.checkpoint_event" | "audit.read_log" | string;
+  archiveDate: string;
+  rowCount: number;
+  byteSize: number;
+  parquetKey: string;
+  manifestKey: string;
+  parquetSha256: string;
+  manifestSha256: string;
+  firstEntryHash?: string;
+  lastEntryHash?: string;
+  chainVerified: boolean;
+  prunedRows: number;
+  status: "ARCHIVED" | "PRUNED" | "FAILED" | string;
+  errorMessage?: string;
+  triggeredBy?: string;
+  createdAt: string;
+  verifiedAt?: string;
+  prunedAt?: string;
+}
+
+export interface AuditArchiveTablePlan {
+  tableName: string;
+  pendingDates: string[];
+  prunableDates: string[];
+  archivedDays: number;
+  prunedDays: number;
+  archivedRows: number;
+  archivedBytes: number;
+  prunedRows: number;
+  error?: string;
+}
+
+export interface AuditArchiveRunSummary {
+  orgId: string;
+  dryRun: boolean;
+  pruneRequested: boolean;
+  retentionDays: number;
+  beforeDate: string;
+  pruneCutoffDate: string;
+  archiveS3Prefix: string;
+  tables: AuditArchiveTablePlan[];
+  receipts: AuditArchiveReceipt[];
+  totalArchivedRows: number;
+  totalArchivedBytes: number;
+  totalPrunedRows: number;
+  failures: number;
+}
+
+export interface AuditArchiveDownloadInfo {
+  receiptId: string;
+  kind: "parquet" | "manifest" | string;
+  filename: string;
+  contentType: string;
+  sha256: string;
+  downloadUrl: string;
+  expiresAt: string;
+}
+
+export interface SCIMToken {
+  id: string;
+  orgId: string;
+  name: string;
+  tokenPrefix: string;
+  description?: string;
+  status: "ACTIVE" | "REVOKED" | string;
+  expiresAt?: string;
+  lastUsedAt?: string;
+  createdBy?: string;
+  createdAt: string;
+  revokedAt?: string;
+}
+
+export interface SCIMTokensResponse {
+  orgId: string;
+  endpoint: string;
+  tokens: SCIMToken[];
+}
+
+export interface SCIMCreateTokenResponse {
+  token: SCIMToken;
+  secret: string;
+  endpoint: string;
 }
 
 export interface AuditLedgerStatus {

@@ -252,6 +252,11 @@ jobs:
           docker run --rm -v "$TMPDIR_PROM:/rules" --entrypoint promtool prom/prometheus:v3.2.1 check rules /rules/helm-alerts.yaml
           rm -rf "$TMPDIR_PROM"
 
+      - name: Multi-arch bake contract check
+        run: |
+          docker buildx bake --print > /tmp/bake-plan.json
+          jq -e '.target | to_entries | all(.value.platforms | index("linux/amd64") and index("linux/arm64"))' /tmp/bake-plan.json
+
       - name: Docker build
         run: make docker-build
 

@@ -6,6 +6,7 @@
 variable "REGISTRY" { default = "ghcr.io/z-fenix" }
 variable "VERSION" { default = "dev" }
 variable "REVISION" { default = "" }
+variable "PLATFORMS" { default = "linux/amd64,linux/arm64" }
 
 # What the chart installs, and PostgreSQL with the extensions and the backup tool that the platform needs.
 group "default" {
@@ -13,7 +14,7 @@ group "default" {
 }
 
 target "image" {
-  platforms = ["linux/amd64"] # postgis/postgis, the base of the database image, has no other
+  platforms = split(",", PLATFORMS)
   labels = {
     "org.opencontainers.image.source"   = "https://github.com/z-fenix/ontology-go"
     "org.opencontainers.image.version"  = VERSION

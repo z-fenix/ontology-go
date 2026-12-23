@@ -228,17 +228,19 @@ functions-down:
 VERSION ?= $(shell sed -n 's/^version: //p' deploy/helm/ontology/Chart.yaml)
 
 # All images of a release, see docker-bake.hcl.
+ARCH ?= $(shell uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+
 docker-build:
-	VERSION=$(VERSION) docker buildx bake
+	VERSION=$(VERSION) PLATFORMS="linux/$(ARCH)" docker buildx bake
 
 # The package for installing without internet (docs/offline-installation.md), from the images of docker-build.
 offline-package:
-	deploy/offline/build.sh dist
+	ARCH=$(ARCH) deploy/offline/build.sh dist
 
 # Follows docs/offline-installation.md with that package in a k3s cluster without internet. Needs Docker, 8 GB of memory
 # and 15 GB of disk. Run it in CI or in a virtual machine: it can disturb the other containers of the machine.
 test-offline:
-	deploy/offline/test.sh dist/ontology-offline-$(VERSION).tar
+	deploy/offline/test.sh dist/ontology-offline-$(VERSION)-$(ARCH).tar
 
 # Installs the previous release, puts data into it and upgrades it to this version. Drops and recreates the databases
 # e2e_* next to TEST_DSN.
