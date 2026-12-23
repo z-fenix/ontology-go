@@ -1327,6 +1327,7 @@ export const enUS = {
     auditActor: "Actor",
     driver: {
       DOCKER: "Container Engine",
+      KUBERNETES: "Kubernetes Cluster",
       EXTERNAL: "External Endpoint",
     },
     language: {
@@ -1415,7 +1416,7 @@ export const enUS = {
     FUNCTION_HOST_UNAVAILABLE: "Function hosting control plane is not enabled on this OMS instance.",
     HOST_DRIVER_UNAVAILABLE: "The selected hosting driver is not enabled or unavailable on the server.",
     INVALID_RUNTIME_NAME: "Invalid runtime package name (must start with a lowercase letter and cannot use the removed in-process reserved name).",
-    INVALID_DRIVER: "Hosting driver must be DOCKER or EXTERNAL.",
+    INVALID_DRIVER: "Hosting driver must be DOCKER, KUBERNETES, or EXTERNAL.",
     INVALID_LANGUAGE: "Unsupported function implementation language.",
     CHANNEL_NAME_EXISTS: "A notification channel with this name already exists in the organization.",
     CHANNEL_NOT_FOUND: "Notification channel not found.",

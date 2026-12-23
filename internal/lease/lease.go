@@ -119,7 +119,9 @@ func (l *Leases) Run(ctx context.Context, ontology string, work func(context.Con
 			slog.InfoContext(ctx, "lease: another replica does the work; waiting", "worker", l.Worker, "org", org, "ontology", ontology)
 			waiting = true
 		}
-		sleep(ctx, l.TTL/6)
+		// Cap standby polling at 2s so graceful SIGTERM release during a RollingUpdate hands over quickly
+		// even when TTL is at its 30s default.
+		sleep(ctx, min(l.TTL/6, 2*time.Second))
 	}
 }
 

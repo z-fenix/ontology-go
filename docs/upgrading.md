@@ -5,6 +5,8 @@
 ## 下一版本（0.4.0 之后）
 
 - **迁移 `000064`（审计账本与合规回执禁止 `TRUNCATE`）**：为 4 张审计账本（`iam.audit_log`、`oms.secret_audit`、`iam.checkpoint_event`、`audit.read_log`）、物理擦除回执 `iam.erasure_receipt` 与冷归档回执 `iam.audit_archive_receipt` 增加 `BEFORE TRUNCATE` 语句级触发器（并为 `iam.audit_archive_receipt` 增加 `BEFORE DELETE` 行级触发器；迁移 `000051` 的行级触发器仅拦截修改和删除，无法拦截 `TRUNCATE`）。到期记录的受控清理（`DELETE`）与冷归档回执 `ARCHIVED -> PRUNED` 状态更新不受影响。运维脚本中若存在清空这些表的语句，升级后会报 `AUDIT_LOG_IMMUTABLE`（SQLSTATE `55000`）。表所有者和超级用户仍可停用触发器，请单独管控这类账号权限。
+- **`indexer` 与 `fga-sync` 零停机滚动升级**：Helm Chart 默认将 `components.indexer` 与 `components.fga-sync` 的更新策略由 `Recreate` 切换为 `RollingUpdate`（`maxSurge: 1`、`maxUnavailable: 0`、`terminationGracePeriodSeconds: 45`），并将备副本租约轮询间隔上限收敛至 `2s`。从 `0.3.0` / `0.4.0` 及以后版本（已启用 `000050` `ops.work_lease`）升级时，新副本先就绪待命、旧主副本收到 `SIGTERM` 后优雅排空当前事务并立即释放租约，升级全程不再停摆数据同步与权限同步；若从早于 `0.3.0`（迁移 `000050` 之前）的旧版跨代升级，仍请临时覆写 `strategy.type=Recreate` 或先缩容至 0。
+- **迁移 `000065`（可选 Kubernetes 函数托管驱动）**：放宽 `oms.function_package.driver` 与 `oms.function_release.driver` 检查约束以允许 `KUBERNETES`（默认仍关闭，通过 Helm `functionHosting.kubernetes.enabled=true` 或 `ONTO_FNHOST_K8S_ENABLED=true` 显式启用，按最小权限命名空间 `Role`/`RoleBinding` 编排非 Root 只读零出网函数 Pod）。
 
 ---
 

@@ -1,6 +1,6 @@
-// Package fnhost manages lightweight containerized function hosting (Docker / Rootless Podman
-// and External drivers), immutable versioned releases, contract validation gates, canary traffic
-// routing, warm standby retention, and automatic or instant rollback.
+// Package fnhost manages containerized function hosting (Docker / Rootless Podman, optional
+// Kubernetes, and External drivers), immutable versioned releases, contract validation gates,
+// canary traffic routing, warm standby retention, and automatic or instant rollback.
 package fnhost
 
 import (
@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	DriverDocker   = "DOCKER"
-	DriverExternal = "EXTERNAL"
+	DriverDocker     = "DOCKER"
+	DriverKubernetes = "KUBERNETES"
+	DriverExternal   = "EXTERNAL"
 
 	StatusDeploying = "DEPLOYING"
 	StatusReady     = "READY"
@@ -56,7 +57,7 @@ var (
 
 	ErrPackageNotFound = errors.New("function package not found")
 	ErrReleaseNotFound = errors.New("function release not found")
-	ErrNoLogsForDriver = errors.New("container logs are only available for DOCKER-hosted releases")
+	ErrNoLogsForDriver = errors.New("container logs are only available for DOCKER- or KUBERNETES-hosted releases")
 )
 
 // DiscoveredFunction describes one function advertised by a runtime's GET /functions manifest.

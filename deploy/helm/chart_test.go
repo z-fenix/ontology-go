@@ -27,6 +27,7 @@ var credentialsReadBy = map[string][]string{
 	"authz.NewOpenFGA":                {"ONTO_FGA_STORES", "ONTO_FGA_TOKEN"},
 	"authz.VisibleSetsFromEnv":        nil,
 	"fnhost.DockerConfigFromEnv":      nil,
+	"fnhost.KubernetesConfigFromEnv":  nil,
 	"fnhost.TokenCipherFromEnv":       {"ONTO_SECRETS_MASTER_KEY", "ONTO_SECRETS_MASTER_KEY_PREVIOUS"},
 	"media.NewEmbedderRouterFromEnv":  {"ONTO_EMBEDDER_API_KEY", "ONTO_EMBEDDING_API_KEY"},
 	"media.NewVisionExtractorFromEnv": {"ONTO_ANTHROPIC_API_KEY", "ONTO_OPENAI_API_KEY", "ONTO_VISION_API_KEY"},
@@ -247,6 +248,52 @@ func TestTemplatesSetOnlyWhatIsRead(t *testing.T) {
 			if !strings.Contains(code.String(), m[1]) {
 				t.Errorf("%s sets %s, which no service reads", f, m[1])
 			}
+		}
+	}
+}
+
+// Lease-coordinated background workers roll forward without stopping sync on v0.3.0+ upgrades.
+func TestWorkerDeploymentsUseZeroDowntimeRollingUpdate(t *testing.T) {
+	raw, err := os.ReadFile("ontology/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values struct {
+		Components map[string]struct {
+			Replicas                      int `yaml:"replicas"`
+			TerminationGracePeriodSeconds int `yaml:"terminationGracePeriodSeconds"`
+			Strategy                      struct {
+				Type          string `yaml:"type"`
+				RollingUpdate struct {
+					MaxSurge       int `yaml:"maxSurge"`
+					MaxUnavailable int `yaml:"maxUnavailable"`
+				} `yaml:"rollingUpdate"`
+			} `yaml:"strategy"`
+			PDB struct {
+				Enabled      bool `yaml:"enabled"`
+				MinAvailable int  `yaml:"minAvailable"`
+			} `yaml:"pdb"`
+		} `yaml:"components"`
+	}
+	if err := yaml.Unmarshal(raw, &values); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"indexer", "fga-sync"} {
+		c, ok := values.Components[name]
+		if !ok {
+			t.Fatalf("component %q missing from values.yaml", name)
+		}
+		if c.Replicas < 2 {
+			t.Errorf("%s replicas = %d, want >= 2 for HA standby takeover", name, c.Replicas)
+		}
+		if c.Strategy.Type != "RollingUpdate" || c.Strategy.RollingUpdate.MaxSurge < 1 || c.Strategy.RollingUpdate.MaxUnavailable != 0 {
+			t.Errorf("%s strategy = %+v, want RollingUpdate with maxSurge >= 1 and maxUnavailable = 0", name, c.Strategy)
+		}
+		if c.TerminationGracePeriodSeconds < 30 {
+			t.Errorf("%s terminationGracePeriodSeconds = %d, want >= 30 for clean lease release", name, c.TerminationGracePeriodSeconds)
+		}
+		if !c.PDB.Enabled || c.PDB.MinAvailable < 1 {
+			t.Errorf("%s pdb = %+v, want enabled with minAvailable >= 1", name, c.PDB)
 		}
 	}
 }

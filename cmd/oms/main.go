@@ -93,7 +93,7 @@ func main() {
 	}
 	h.SetServiceToken(serviceToken)
 
-	// Lightweight container function hosting (Docker/Rootless Podman + External dual-driver).
+	// Container function hosting (Docker/Rootless Podman + optional Kubernetes + External drivers).
 	fnCipher, err := fnhost.TokenCipherFromEnv()
 	if err != nil {
 		slog.Error("function hosting token cipher configuration", "err", err)
@@ -104,21 +104,33 @@ func main() {
 	if dockerCfg.Host != "" || strings.EqualFold(strings.TrimSpace(os.Getenv("ONTO_FNHOST_DOCKER_ENABLED")), "true") {
 		dd, derr := fnhost.NewDockerDriver(dockerCfg)
 		if derr != nil {
-			slog.Warn("docker function host driver unavailable; continuing with EXTERNAL driver", "err", derr)
+			slog.Warn("docker function host driver unavailable; continuing without DOCKER driver", "err", derr)
 		} else {
 			dockerDrv = dd
 			defer dd.Close()
 			slog.Info("docker function host driver enabled", "host", dockerCfg.Host, "network", dockerCfg.Network, "internal", dockerCfg.InternalNetwork)
 		}
 	}
+	k8sCfg := fnhost.KubernetesConfigFromEnv()
+	var k8sDrv fnhost.HostDriver
+	if k8sCfg.Enabled {
+		kd, kerr := fnhost.NewKubernetesDriver(k8sCfg)
+		if kerr != nil {
+			slog.Warn("kubernetes function host driver unavailable; continuing without KUBERNETES driver", "err", kerr)
+		} else {
+			k8sDrv = kd
+			slog.Info("kubernetes function host driver enabled", "namespace", k8sCfg.Namespace, "networkPolicy", k8sCfg.NetworkPolicy)
+		}
+	}
 	fnHostSvc := fnhost.NewService(fnhost.ServiceOptions{
-		Store:           fnhost.NewStore(pool),
-		DockerDriver:    dockerDrv,
-		ExternalDriver:  fnhost.NewExternalDriver(),
-		Cipher:          fnCipher,
-		CompiledLoader:  svc.GetBranchCompiled,
-		SecretResolver:  secretProvider.Secret,
-		AllowedPrefixes: dockerCfg.AllowedImagePrefixes,
+		Store:            fnhost.NewStore(pool),
+		DockerDriver:     dockerDrv,
+		KubernetesDriver: k8sDrv,
+		ExternalDriver:   fnhost.NewExternalDriver(),
+		Cipher:           fnCipher,
+		CompiledLoader:   svc.GetBranchCompiled,
+		SecretResolver:   secretProvider.Secret,
+		AllowedPrefixes:  dockerCfg.AllowedImagePrefixes,
 	})
 	h.SetFunctionHost(fnHostSvc)
 

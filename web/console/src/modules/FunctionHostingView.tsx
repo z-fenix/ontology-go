@@ -89,8 +89,14 @@ function statusTone(status: string): BadgeTone {
   }
 }
 
+function isContainerDriver(driver: string): boolean {
+  return driver === "DOCKER" || driver === "KUBERNETES";
+}
+
 function driverTone(driver: string): BadgeTone {
-  return driver === "DOCKER" ? "blue" : "ai";
+  if (driver === "DOCKER") return "blue";
+  if (driver === "KUBERNETES") return "green";
+  return "ai";
 }
 
 function auditTone(action: string): BadgeTone {
@@ -193,6 +199,8 @@ export function FunctionHostingView({ ontology, session }: FunctionHostingViewPr
   const [logsErr, setLogsErr] = useState<string>("");
 
   const dockerEnabled = availableDrivers.includes("DOCKER");
+  const k8sEnabled = availableDrivers.includes("KUBERNETES");
+  const containerDriverEnabled = dockerEnabled || k8sEnabled;
 
   const labelDriver = useCallback(
     (drv: string) => t(`functionHosting.driver.${drv}`, { defaultValue: drv }),
@@ -304,7 +312,8 @@ export function FunctionHostingView({ ontology, session }: FunctionHostingViewPr
 
   const openDeployModal = (presetRuntime?: string) => {
     const existing = packages.find((p) => p.runtimeName === presetRuntime);
-    const defaultDrv: FunctionHostDriver = existing?.driver || (dockerEnabled ? "DOCKER" : "EXTERNAL");
+    const defaultDrv: FunctionHostDriver =
+      existing?.driver || (dockerEnabled ? "DOCKER" : k8sEnabled ? "KUBERNETES" : "EXTERNAL");
     setDeployRuntime(presetRuntime || "");
     setDeployVersion("");
     setDeployDriver(defaultDrv);
@@ -338,7 +347,7 @@ export function FunctionHostingView({ ontology, session }: FunctionHostingViewPr
         version: deployVersion.trim() || undefined,
         driver: deployDriver,
         language: deployLanguage,
-        imageRef: deployDriver === "DOCKER" ? deployImageRef.trim() : undefined,
+        imageRef: isContainerDriver(deployDriver) ? deployImageRef.trim() : undefined,
         externalUrl: deployDriver === "EXTERNAL" ? deployExternalUrl.trim() : undefined,
         containerPort: deployPort,
         replicas: deployReplicas,
@@ -564,14 +573,14 @@ export function FunctionHostingView({ ontology, session }: FunctionHostingViewPr
 
       {/* Active Hosting Drivers Banner */}
       <Callout
-        tone={dockerEnabled ? "info" : "warning"}
+        tone={containerDriverEnabled ? "info" : "warning"}
         title={
           <div className="flex items-center gap-2 flex-wrap">
             <span>{t("functionHosting.availableDriversLabel")}:</span>
             {availableDrivers.length > 0 ? (
               availableDrivers.map((drv) => (
                 <Badge key={drv} tone={driverTone(drv)} data-testid={`fn-driver-badge-${drv}`}>
-                  {drv === "DOCKER" ? <Box size={11} /> : <Globe size={11} />}
+                  {isContainerDriver(drv) ? <Box size={11} /> : <Globe size={11} />}
                   {labelDriver(drv)}
                 </Badge>
               ))
@@ -581,7 +590,7 @@ export function FunctionHostingView({ ontology, session }: FunctionHostingViewPr
           </div>
         }
       >
-        {dockerEnabled ? t("functionHosting.driverDockerOnlyHint") : t("functionHosting.driverExternalOnlyHint")}
+        {containerDriverEnabled ? t("functionHosting.driverDockerOnlyHint") : t("functionHosting.driverExternalOnlyHint")}
       </Callout>
 
       {pageError && <Callout tone="danger">{pageError}</Callout>}
@@ -879,7 +888,7 @@ export function FunctionHostingView({ ontology, session }: FunctionHostingViewPr
                               rel.status === "READY" || rel.status === "CANARY" || rel.status === "STANDBY";
                             const canRetire =
                               rel.status !== "ACTIVE" && rel.status !== "CANARY" && rel.status !== "RETIRED";
-                            const hasLogs = rel.driver === "DOCKER" && rel.containerIds && rel.containerIds.length > 0;
+                            const hasLogs = isContainerDriver(rel.driver) && rel.containerIds && rel.containerIds.length > 0;
                             return (
                               <tr
                                 key={rel.id}
@@ -906,7 +915,7 @@ export function FunctionHostingView({ ontology, session }: FunctionHostingViewPr
                                   </div>
                                 </td>
                                 <td className="py-2.5 px-3 font-mono-num text-[11.5px] max-w-[240px] align-top">
-                                  {rel.driver === "DOCKER" ? (
+                                  {isContainerDriver(rel.driver) ? (
                                     <div title={rel.imageRef || rel.imageDigest}>
                                       <div className="truncate font-medium" style={{ color: "var(--text-primary)" }}>
                                         {rel.imageRef || "—"}
@@ -1251,6 +1260,7 @@ export function FunctionHostingView({ ontology, session }: FunctionHostingViewPr
                           onChange={(e) => setPolicyDriver(e.target.value)}
                         >
                           <option value="DOCKER">{labelDriver("DOCKER")}</option>
+                          <option value="KUBERNETES">{labelDriver("KUBERNETES")}</option>
                           <option value="EXTERNAL">{labelDriver("EXTERNAL")}</option>
                         </Select>
                       </div>
@@ -1470,6 +1480,7 @@ export function FunctionHostingView({ ontology, session }: FunctionHostingViewPr
                 data-testid="fn-deploy-driver-select"
               >
                 <option value="DOCKER">{labelDriver("DOCKER")}</option>
+                <option value="KUBERNETES">{labelDriver("KUBERNETES")}</option>
                 <option value="EXTERNAL">{labelDriver("EXTERNAL")}</option>
               </Select>
             </div>
@@ -1488,7 +1499,7 @@ export function FunctionHostingView({ ontology, session }: FunctionHostingViewPr
             </div>
           </div>
 
-          {deployDriver === "DOCKER" ? (
+          {isContainerDriver(deployDriver) ? (
             <>
               <div>
                 <FieldLabel required>{t("functionHosting.fieldImageRef")}</FieldLabel>

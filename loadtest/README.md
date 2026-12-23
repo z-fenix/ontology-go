@@ -9,6 +9,7 @@
 | 查询 | `k6/query.js` | get / search / aggregate，工程师只能看自己基地的工单 |
 | 深分页 | `k6/paging.js` | 工程师按优先级逐页读完自己能看的工单，分开统计第一页、中间页和深页的延迟，并检查相邻页没有重复对象 |
 | 索引延迟 | `seed indexer-probe` | 源表写入一行，到查询服务能读到它的时间 |
+| 增量同步吞吐 | `seed incremental-bench` | 按轮次向已预热表写入混合更新/新增行，直接计量 `indexer` 增量同步每轮延迟（p50/p95/max）与吞吐（rows/s） |
 
 两个压测专用动作在 `ontology-overlay/` 里，是 `assignWorkOrder` 的副本：一个去掉了副作用，一个把写回改发到本地的 mock-mro（`mock-mro/expectations.json` 让它对 assign 和 unassign 都返回 200）。`make loadtest-ontology` 把示例本体和这些文件合到 `loadtest/.ontology` 再发布，示例本体本身不变。
 
@@ -42,6 +43,7 @@ make loadtest-query K6_ARGS="-e RATE_SEARCH=50 -e PAGE_SIZE=100"
 make loadtest-paging                        # 2 个工程师各读 200 页，每页 1000 个
 make run-query                              # 换成不做权限检查的查询服务（单独终端）
 make loadtest-indexer PROBE_ARGS="--count 50 --p95 3s"   # 需要 make run-indexer-loop
+make loadtest-incremental-sync BENCH_ARGS="--rounds 10 --batch 10000 --max-round-p95 10s --json-out loadtest/results/incremental-sync.json"
 ```
 
 - 每次动作迭代用一个不同的工单，所以种子工单数要不少于"速率 × 时长"，用完后脚本只计数不再发请求（指标 `action_seed_exhausted`）。
@@ -146,6 +148,17 @@ go run ./cmd/fga-sync --once
 ```
 
 两版都打开真实权限检查（同 `make run-query-fga` 和 `make run-action-fga`）。每版依次：先 `VACUUM (ANALYZE)` 并预热 20 秒，再依次跑 `query.js`（`-e RATE_GET=1 -e RATE_SEARCH=1 -e RATE_AGG=1`）、`query.js`、`paging.js`、`actions.js`，每个场景单独跑，等数据库空闲再开始下一个。
+
+### 增量同步吞吐基准（`seed incremental-bench`）
+
+在 1000 万工单专机完成首次基线同步后，可直接执行批量增量同步吞吐压测（均匀分散更新 80% 存量主键 + 20% 新增行，避免热点页偏差，并校验每轮实际落盘行数）：
+
+```bash
+make loadtest-incremental-sync \
+  BENCH_ARGS="--rounds 10 --batch 10000 --update-ratio 0.8 --max-round-p95 10s --json-out loadtest/results/incremental-sync.json"
+```
+
+在单机开发库（5,000 行基线、每轮 400 更新 + 100 新增共 5 轮、本地容器 PostgreSQL 19）已完成脚本端到端冒烟验证：每轮准确同步 500 行（`p50=529.1ms`、`p95=578.3ms`、`avg=960.8 rows/s`）；完整 1000 万对象规模数据待专机环境按上述命令补跑记录。
 
 ### 没有测的
 

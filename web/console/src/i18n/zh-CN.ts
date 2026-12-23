@@ -1327,6 +1327,7 @@ export const zhCN = {
     auditActor: "操作人",
     driver: {
       DOCKER: "轻量容器引擎",
+      KUBERNETES: "Kubernetes 集群托管",
       EXTERNAL: "外部托管端点",
     },
     language: {
@@ -1415,7 +1416,7 @@ export const zhCN = {
     FUNCTION_HOST_UNAVAILABLE: "当前 OMS 实例尚未启用函数托管控制面服务",
     HOST_DRIVER_UNAVAILABLE: "所选函数托管驱动在当前服务端未启用或不可用",
     INVALID_RUNTIME_NAME: "函数包标识格式不合法（须为小写字母开头，且不能使用已移除的进程内保留名）",
-    INVALID_DRIVER: "托管驱动必须为轻量容器引擎或外部托管端点",
+    INVALID_DRIVER: "托管驱动必须为轻量容器引擎、Kubernetes 集群托管或外部托管端点",
     INVALID_LANGUAGE: "函数实现语言不在支持列表中",
     CHANNEL_NAME_EXISTS: "同组织内已存在同名通知渠道",
     CHANNEL_NOT_FOUND: "未找到指定的通知渠道",

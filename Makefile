@@ -264,6 +264,7 @@ K6 ?= k6
 LOADTEST_ONTOLOGY := loadtest/.ontology
 SEED_ARGS ?=
 PROBE_ARGS ?=
+BENCH_ARGS ?=
 K6_ARGS ?=
 
 # Query service with real OpenFGA checks and permission push-down (ONTO_QUERY_PUSHDOWN=off to compare).
@@ -315,6 +316,9 @@ loadtest-paging:
 
 loadtest-indexer: build
 	ONTO_SOURCE_MRO_DB_DSN='$(TEST_DSN)' ./bin/seed indexer-probe $(PROBE_ARGS)
+
+loadtest-incremental-sync: build
+	ONTO_DB_DSN='$(TEST_DSN)' ONTO_SOURCE_MRO_DB_DSN='$(TEST_DSN)' ./bin/seed incremental-bench $(BENCH_ARGS)
 
 # MRO demo frontend (web/mro-app). web-dev proxies /graphql and /query to the local services.
 web-install:

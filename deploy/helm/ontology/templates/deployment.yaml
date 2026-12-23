@@ -49,7 +49,7 @@ spec:
       {{- end }}
       securityContext:
         {{- toYaml $root.Values.podSecurityContext | nindent 8 }}
-      terminationGracePeriodSeconds: 30
+      terminationGracePeriodSeconds: {{ $c.terminationGracePeriodSeconds | default 30 }}
       containers:
         - name: {{ $name }}
           image: {{ include "ontology.image" $root | quote }}
@@ -124,6 +124,33 @@ spec:
               value: {{ join "," $root.Values.security.ontologyOwnerGroups | quote }}
             - name: ONTO_OMS_INTERNAL_URL
               value: {{ printf "http://%s-oms:%v" $fullname $c.port | quote }}
+            {{- if and $root.Values.functionHosting $root.Values.functionHosting.kubernetes $root.Values.functionHosting.kubernetes.enabled }}
+            {{- $fk := $root.Values.functionHosting.kubernetes }}
+            - name: ONTO_FNHOST_K8S_ENABLED
+              value: "true"
+            - name: ONTO_FNHOST_K8S_NAMESPACE
+              value: {{ default $root.Release.Namespace $fk.namespace | quote }}
+            - name: ONTO_FNHOST_K8S_NETWORK_POLICY
+              value: {{ $fk.networkPolicy | quote }}
+            - name: ONTO_FNHOST_K8S_CLUSTER_DOMAIN
+              value: {{ default "cluster.local" $fk.clusterDomain | quote }}
+            {{- if $fk.serviceAccount }}
+            - name: ONTO_FNHOST_K8S_SERVICE_ACCOUNT
+              value: {{ $fk.serviceAccount | quote }}
+            {{- end }}
+            {{- with $fk.imagePullSecrets }}
+            - name: ONTO_FNHOST_K8S_IMAGE_PULL_SECRETS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- with $fk.allowedImagePrefixes }}
+            - name: ONTO_FNHOST_ALLOWED_IMAGE_PREFIXES
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- if $fk.imagePullPolicy }}
+            - name: ONTO_FNHOST_IMAGE_PULL_POLICY
+              value: {{ $fk.imagePullPolicy | quote }}
+            {{- end }}
+            {{- end }}
             {{- end }}
             {{- if and (or (eq $name "oms") (eq $name "automate")) $root.Values.pipelineRunner.enabled }}
             - name: ONTO_PIPELINE_RUNNER_URL

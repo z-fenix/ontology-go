@@ -496,16 +496,23 @@ components:
     extraSecretKeys: []
     env: []
 
-  # One replica of the indexer and of fga-sync works on an ontology; the other takes over when it stops, at once, or
-  # when nothing was heard of it for ONTO_LEASE_TTL (default 30s). An update stops all of them first, because releases
-  # before migration 000050 do not know about each other.
+  # One replica of the indexer and of fga-sync works on an ontology; standby replicas take over at once when the
+  # active leader drains and releases its lease on SIGTERM, or after ONTO_LEASE_TTL (default 30s) on crash.
+  # Since v0.3.0+ (migration 000050 ops.work_lease), RollingUpdate (maxSurge: 1, maxUnavailable: 0) performs
+  # zero-downtime upgrades without stopping sync. Upgrades jumping directly from pre-0.3.0 commits before migration
+  # 000050 must still scale down old replicas first or temporarily override strategy.type=Recreate.
   indexer:
     enabled: true
     command: ["/usr/local/bin/indexer"]
     args: []
     port: 0
     replicas: 2
-    strategy: { type: Recreate }
+    terminationGracePeriodSeconds: 45
+    strategy:
+      type: RollingUpdate
+      rollingUpdate:
+        maxSurge: 1
+        maxUnavailable: 0
     resources:
       requests: { cpu: 100m, memory: 128Mi }
       limits: { memory: 512Mi }
@@ -532,7 +539,12 @@ components:
     args: []
     port: 0
     replicas: 2
-    strategy: { type: Recreate }
+    terminationGracePeriodSeconds: 45
+    strategy:
+      type: RollingUpdate
+      rollingUpdate:
+        maxSurge: 1
+        maxUnavailable: 0
     resources:
       requests: { cpu: 50m, memory: 64Mi }
       limits: { memory: 256Mi }
@@ -735,6 +747,21 @@ frontends:
     resources:
       requests: { cpu: 25m, memory: 32Mi }
       limits: { memory: 128Mi }
+
+# Optional pluggable Kubernetes function hosting driver (k8s.io/client-go).
+# When enabled, OMS receives a least-privilege namespace-scoped Role/RoleBinding to orchestrate
+# hardened non-root, read-only, zero-egress function Deployments/Services/Secrets/NetworkPolicies.
+functionHosting:
+  kubernetes:
+    enabled: false
+    # Defaults to the Helm release namespace when empty.
+    namespace: ""
+    networkPolicy: true
+    clusterDomain: "cluster.local"
+    serviceAccount: ""
+    imagePullSecrets: []
+    allowedImagePrefixes: []
+    imagePullPolicy: "if-not-present"
 
 # Optional Kubernetes Ingress exposing IAM public OIDC issuer and enabled web frontends.
 ingress:

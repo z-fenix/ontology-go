@@ -80,7 +80,7 @@ func newFnCmd(stdout, stderr io.Writer) *cobra.Command {
 				return err
 			}
 			if strings.TrimSpace(relImage) == "" && strings.TrimSpace(relExtURL) == "" {
-				return fmt.Errorf("either --image (DOCKER) or --external-url (EXTERNAL) is required")
+				return fmt.Errorf("either --image (DOCKER / KUBERNETES) or --external-url (EXTERNAL) is required")
 			}
 			drv := strings.ToUpper(strings.TrimSpace(relDriver))
 			if drv == "" {
@@ -117,9 +117,9 @@ func newFnCmd(stdout, stderr io.Writer) *cobra.Command {
 		},
 	}
 	releaseCmd.Flags().StringVar(&relVersion, "version", "", "release version label (auto-allocated vN if omitted)")
-	releaseCmd.Flags().StringVar(&relDriver, "driver", "", "host driver: DOCKER or EXTERNAL")
+	releaseCmd.Flags().StringVar(&relDriver, "driver", "", "host driver: DOCKER, KUBERNETES, or EXTERNAL")
 	releaseCmd.Flags().StringVar(&relLang, "language", "go", "function language: go | typescript | python | custom")
-	releaseCmd.Flags().StringVar(&relImage, "image", "", "OCI container image reference (DOCKER driver)")
+	releaseCmd.Flags().StringVar(&relImage, "image", "", "OCI container image reference (DOCKER / KUBERNETES driver)")
 	releaseCmd.Flags().StringVar(&relExtURL, "external-url", "", "external runtime base URL (EXTERNAL driver)")
 	releaseCmd.Flags().IntVar(&relPort, "port", 9100, "container HTTP listen port")
 	releaseCmd.Flags().IntVar(&relReplicas, "replicas", 1, "container replica count (1..16)")

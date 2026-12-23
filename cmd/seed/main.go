@@ -3,7 +3,8 @@
 //	seed data           write bases, aircraft, technicians and work orders to the source tables
 //	                    (public.*), FGA tuples for load-test users, and loadtest/data/seed.json
 //	seed reopen         set the work orders of the seed file back to OPEN (after an action run)
-//	seed indexer-probe  insert source rows and time how long until the query service returns them
+//	seed indexer-probe     insert source rows and time how long until the query service returns them
+//	seed incremental-bench benchmark batched incremental sync throughput & p95 over a seeded dataset
 //
 // Objects reach the ontology through the normal pipeline: run the indexer (make run-indexer) and
 // fga-sync (make fga-sync-once) after "seed data".
@@ -41,6 +42,8 @@ func main() {
 		err = runReopen(os.Args[2:])
 	case "indexer-probe":
 		err = runProbe(os.Args[2:])
+	case "incremental-bench":
+		err = runIncrementalBench(os.Args[2:])
 	case "healthcheck":
 		err = runHealthcheck(os.Args[2:])
 	case "s3-init":
@@ -55,7 +58,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: seed data|reopen|indexer-probe|healthcheck|s3-init [flags]")
+	fmt.Fprintln(os.Stderr, "usage: seed data|reopen|indexer-probe|incremental-bench|healthcheck|s3-init [flags]")
 	os.Exit(2)
 }
 

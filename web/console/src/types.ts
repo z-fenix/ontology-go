@@ -3329,7 +3329,7 @@ export interface ErasedTombstone {
 
 // ---------- Lightweight Container Function Hosting ----------
 
-export type FunctionHostDriver = "DOCKER" | "EXTERNAL" | string;
+export type FunctionHostDriver = "DOCKER" | "KUBERNETES" | "EXTERNAL" | string;
 export type FunctionReleaseStatus =
   | "DEPLOYING"
   | "READY"

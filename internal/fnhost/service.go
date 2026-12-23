@@ -40,15 +40,16 @@ type Service struct {
 
 // ServiceOptions configures a Service instance.
 type ServiceOptions struct {
-	Store           *Store
-	DockerDriver    HostDriver
-	ExternalDriver  HostDriver
-	Cipher          *TokenCipher
-	CompiledLoader  CompiledOntologyLoader
-	SecretResolver  SecretResolver
-	ProbeTimeout    time.Duration
-	ProbeInterval   time.Duration
-	AllowedPrefixes []string
+	Store            *Store
+	DockerDriver     HostDriver
+	KubernetesDriver HostDriver
+	ExternalDriver   HostDriver
+	Cipher           *TokenCipher
+	CompiledLoader   CompiledOntologyLoader
+	SecretResolver   SecretResolver
+	ProbeTimeout     time.Duration
+	ProbeInterval    time.Duration
+	AllowedPrefixes  []string
 }
 
 // NewService constructs the function hosting control-plane service.
@@ -61,6 +62,9 @@ func NewService(opts ServiceOptions) *Service {
 	}
 	if opts.DockerDriver != nil {
 		drivers[DriverDocker] = opts.DockerDriver
+	}
+	if opts.KubernetesDriver != nil {
+		drivers[DriverKubernetes] = opts.KubernetesDriver
 	}
 	probeTimeout := opts.ProbeTimeout
 	if probeTimeout <= 0 {
@@ -150,8 +154,8 @@ func (s *Service) UpsertPackage(ctx context.Context, ontology, runtimeName strin
 
 	if in.Driver != "" {
 		drv := strings.ToUpper(strings.TrimSpace(in.Driver))
-		if drv != DriverDocker && drv != DriverExternal {
-			return nil, apperr.BadRequest("INVALID_DRIVER", "driver must be DOCKER or EXTERNAL")
+		if drv != DriverDocker && drv != DriverKubernetes && drv != DriverExternal {
+			return nil, apperr.BadRequest("INVALID_DRIVER", "driver must be DOCKER, KUBERNETES, or EXTERNAL")
 		}
 		pkg.Driver = drv
 	}
@@ -327,7 +331,7 @@ func (s *Service) RotateToken(ctx context.Context, ontology, runtimeName, actor 
 	return s.hydratePackage(ctx, updated)
 }
 
-// DeployRelease deploys a new immutable version of runtimeName via DOCKER or EXTERNAL driver,
+// DeployRelease deploys a new immutable version of runtimeName via DOCKER, KUBERNETES, or EXTERNAL driver,
 // runs mandatory /healthz and /functions contract checks, and optionally promotes it immediately.
 func (s *Service) DeployRelease(ctx context.Context, ontology, runtimeName string, in CreateReleaseInput, actor string) (*Release, error) {
 	if !spec.ValidRuntimeName(runtimeName) || runtimeName == "go" {
@@ -339,7 +343,13 @@ func (s *Service) DeployRelease(ctx context.Context, ontology, runtimeName strin
 		drv := strings.ToUpper(strings.TrimSpace(in.Driver))
 		if drv == "" {
 			if strings.TrimSpace(in.ImageRef) != "" {
-				drv = DriverDocker
+				if _, hasDocker := s.drivers[DriverDocker]; hasDocker {
+					drv = DriverDocker
+				} else if _, hasK8s := s.drivers[DriverKubernetes]; hasK8s {
+					drv = DriverKubernetes
+				} else {
+					drv = DriverDocker
+				}
 			} else {
 				drv = DriverExternal
 			}
@@ -362,7 +372,7 @@ func (s *Service) DeployRelease(ctx context.Context, ontology, runtimeName strin
 		return nil, err
 	}
 
-	if drvKind == DriverDocker {
+	if drvKind == DriverDocker || drvKind == DriverKubernetes {
 		if err := CheckImageAllowed(in.ImageRef, s.allowedPrefixes); err != nil {
 			return nil, apperr.BadRequest("IMAGE_NOT_ALLOWED", "%v", err)
 		}
@@ -953,7 +963,7 @@ func (s *Service) RetireRelease(ctx context.Context, ontology, runtimeName, vers
 	return updated, nil
 }
 
-// GetReleaseLogs fetches recent container stdout/stderr logs for a DOCKER-hosted release.
+// GetReleaseLogs fetches recent container stdout/stderr logs for a DOCKER- or KUBERNETES-hosted release.
 func (s *Service) GetReleaseLogs(ctx context.Context, ontology, runtimeName, version string, tail int) (string, error) {
 	pkg, err := s.store.GetPackage(ctx, ontology, runtimeName)
 	if err != nil {

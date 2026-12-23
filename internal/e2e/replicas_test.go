@@ -38,11 +38,12 @@ func (p *platform) replicaSet(t *testing.T, service string, n int) *replicaSet {
 	return s
 }
 
-func (s *replicaSet) add(t *testing.T) {
+func (s *replicaSet) add(t *testing.T) string {
 	t.Helper()
 	addr := freeAddress(t)
 	s.procs[addr] = s.p.startReplica(t, s.service, "-"+addr, map[string]string{"ONTO_METRICS_ADDR": addr, "ONTO_LEASE_TTL": leaseTTL.String(),
 		"ONTO_INDEXER_INTERVAL": "100ms", "ONTO_FGA_SYNC_INTERVAL": "100ms"})
+	return addr
 }
 
 // working returns the replicas that say they work on the mro ontology. A paused one says nothing.
@@ -143,6 +144,26 @@ ON CONFLICT (work_order_id) DO UPDATE SET priority = EXCLUDED.priority, technici
 		})
 	}
 	progress("the first changes")
+
+	// Zero-downtime RollingUpdate (maxSurge: 1, maxUnavailable: 0): start a surge replica first,
+	// wait for /healthz readiness, then gracefully SIGTERM the active leader so it finishes its
+	// active transaction and releases ops.work_lease immediately without a sync gap or double-write.
+	for _, s := range services {
+		old := s.worker(t, "")
+		surge := s.add(t)
+		eventually(t, "rolling surge "+s.service+" ready", func() bool {
+			res, err := (&http.Client{Timeout: time.Second}).Get("http://" + surge + "/healthz")
+			if err != nil {
+				return false
+			}
+			res.Body.Close()
+			return res.StatusCode == http.StatusOK
+		})
+		s.procs[old].stop(t)
+		delete(s.procs, old)
+		s.worker(t, old)
+	}
+	progress("changes after zero-downtime rolling upgrade handoff")
 
 	for _, s := range services {
 		killed := s.worker(t, "")
