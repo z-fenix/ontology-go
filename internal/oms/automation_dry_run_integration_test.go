@@ -28,7 +28,6 @@ func TestAutomationDryRunsReadTheSeriesOfTheOrganization(t *testing.T) {
 		for _, table := range []string{"oms.tenant_secret", "oms.egress_policy", "automate.run_history"} {
 			_, _ = pool.Exec(ctx, `DELETE FROM `+table+` WHERE org_id = 'acme'`)
 		}
-		_, _ = pool.Exec(ctx, `TRUNCATE oms.secret_audit`) // the audit ledger refuses DELETE
 		_, _ = pool.Exec(ctx, `DELETE FROM automate.run_history WHERE ontology = 'mro'`)
 	}
 	clean()

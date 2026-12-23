@@ -24,7 +24,6 @@ func TestIntegrationOrganizationsWatchTheirOwnSeries(t *testing.T) {
 		for _, table := range []string{"oms.tenant_secret", "oms.egress_policy"} {
 			f.exec(t, `DELETE FROM `+table+` WHERE org_id = 'acme'`)
 		}
-		f.exec(t, `TRUNCATE oms.secret_audit`) // the audit ledger refuses DELETE
 	}
 	clean()
 	t.Cleanup(clean)
