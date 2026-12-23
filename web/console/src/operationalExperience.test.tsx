@@ -320,11 +320,20 @@ describe("Render Hints, Workshop Bulk/Inline Ops, Vertex Graph Analytics & Live 
       return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
     });
     vi.stubGlobal("fetch", fetchMock);
-    vi.stubGlobal("URL", {
-      ...URL,
-      createObjectURL: vi.fn(() => "blob:mock"),
-      revokeObjectURL: vi.fn(),
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => "blob:mock"),
     });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(),
+    });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    try {
 
     const onLoadPath = vi.fn();
     render(
@@ -362,5 +371,10 @@ describe("Render Hints, Workshop Bulk/Inline Ops, Vertex Graph Analytics & Live 
     fireEvent.click(screen.getByTestId("live-reports-428-confirm"));
     await waitFor(() => expect(screen.getByTestId("live-reports-pdf-receipt")).toBeTruthy());
     expect(screen.getByTestId("live-reports-pdf-receipt").textContent).toContain("pdf_abc123");
+    } finally {
+      clickSpy.mockRestore();
+      Object.defineProperty(URL, "createObjectURL", { configurable: true, writable: true, value: origCreateObjectURL });
+      Object.defineProperty(URL, "revokeObjectURL", { configurable: true, writable: true, value: origRevokeObjectURL });
+    }
   });
 });
