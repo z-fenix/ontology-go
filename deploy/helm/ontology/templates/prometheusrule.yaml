@@ -445,6 +445,26 @@ spec:
           annotations:
             summary: "Audit cold-archive export or verification failed ({{ `{{ $labels.org }}` }}/{{ `{{ $labels.table }}` }})"
             description: "Compliance Parquet cold-archive upload, read-back SHA-256 verification, or post-retention prune failed for organization {{ `{{ $labels.org }}` }} on ledger {{ `{{ $labels.table }}` }}."
+
+        - alert: OntologyTenantRateLimitedBurst
+          expr: sum by (org) (increase(onto_tenant_rate_limited_total{namespace="{{ .Release.Namespace }}"}[5m])) > 50
+          for: 5m
+          labels:
+            severity: warning
+            domain: multi_tenant
+          annotations:
+            summary: "Tenant API QPS rate limit burst ({{ `{{ $labels.org }}` }})"
+            description: "Organization {{ `{{ $labels.org }}` }} exceeded its configured API QPS limit more than 50 times in 5 minutes (HTTP 429 TENANT_RATE_LIMITED)."
+
+        - alert: OntologyTenantQuotaExceeded
+          expr: sum by (org, dimension) (increase(onto_tenant_quota_exceeded_total{namespace="{{ .Release.Namespace }}"}[15m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+            domain: multi_tenant
+          annotations:
+            summary: "Tenant hard resource quota exceeded ({{ `{{ $labels.org }}` }}/{{ `{{ $labels.dimension }}` }})"
+            description: "Organization {{ `{{ $labels.org }}` }} hit hard quota ceiling on {{ `{{ $labels.dimension }}` }} (HTTP 402 TENANT_QUOTA_EXCEEDED)."
     {{- with .Values.metrics.prometheusRule.extraGroups }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

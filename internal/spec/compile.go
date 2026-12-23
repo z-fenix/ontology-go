@@ -86,29 +86,31 @@ type rawDatasource struct {
 
 // properties are read directly from the YAML node to keep per-key positions.
 type rawObjectType struct {
-	APIName            string                 `yaml:"apiName"`
-	DisplayName        string                 `yaml:"displayName"`
-	Description        string                 `yaml:"description"`
-	I18n               I18nMap                `yaml:"i18n"`
-	Status             string                 `yaml:"status"`
-	DeprecatedReason   string                 `yaml:"deprecatedReason"`
-	ReplacedBy         string                 `yaml:"replacedBy"`
-	Aliases            []string               `yaml:"aliases"`
-	AIHints            string                 `yaml:"aiHints"`
-	Retention          *ObjectRetentionPolicy `yaml:"retention"`
-	PrimaryKey         string                 `yaml:"primaryKey"`
-	PrimaryKeyStrategy *PrimaryKeyStrategy    `yaml:"primaryKeyStrategy"`
-	TitleProperty      string                 `yaml:"titleProperty"`
-	Datasource         *rawDatasource         `yaml:"datasource"`
-	Datasources        []rawDatasource        `yaml:"datasources"`
-	Authz              *ObjectAuthz           `yaml:"authz"`
-	RestrictedView     *RestrictedViewPolicy  `yaml:"restrictedView"`
-	Markings           []string               `yaml:"markings"`
-	TenantScope        string                 `yaml:"tenantScope"`
-	PKReuse            string                 `yaml:"pkReuse"`
-	Search             *SearchConfig          `yaml:"search"`
-	HealthChecks       *HealthChecksConfig    `yaml:"healthChecks"`
-	Indexes            []ObjectIndex          `yaml:"indexes"`
+	APIName            string                    `yaml:"apiName"`
+	DisplayName        string                    `yaml:"displayName"`
+	Description        string                    `yaml:"description"`
+	I18n               I18nMap                   `yaml:"i18n"`
+	Status             string                    `yaml:"status"`
+	DeprecatedReason   string                    `yaml:"deprecatedReason"`
+	ReplacedBy         string                    `yaml:"replacedBy"`
+	Aliases            []string                  `yaml:"aliases"`
+	AIHints            string                    `yaml:"aiHints"`
+	Retention          *ObjectRetentionPolicy    `yaml:"retention"`
+	PrimaryKey         string                    `yaml:"primaryKey"`
+	PrimaryKeyStrategy *PrimaryKeyStrategy       `yaml:"primaryKeyStrategy"`
+	TitleProperty      string                    `yaml:"titleProperty"`
+	Datasource         *rawDatasource            `yaml:"datasource"`
+	Datasources        []rawDatasource           `yaml:"datasources"`
+	Authz              *ObjectAuthz              `yaml:"authz"`
+	RestrictedView     *RestrictedViewPolicy     `yaml:"restrictedView"`
+	Markings           []string                  `yaml:"markings"`
+	MarkingInheritance *MarkingInheritancePolicy `yaml:"markingInheritance"`
+	WritePolicy        *WritePolicy              `yaml:"writePolicy"`
+	TenantScope        string                    `yaml:"tenantScope"`
+	PKReuse            string                    `yaml:"pkReuse"`
+	Search             *SearchConfig             `yaml:"search"`
+	HealthChecks       *HealthChecksConfig       `yaml:"healthChecks"`
+	Indexes            []ObjectIndex             `yaml:"indexes"`
 	// Implements lists the interface types (Spec 7.2) this object type satisfies.
 	Implements []string `yaml:"implements"`
 }
@@ -217,6 +219,7 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 		if ot := c.out.ObjectTypes[l.v.APIName]; ot != nil {
 			c.checkHealthChecks(l.file, l.node, "objectTypes."+l.v.APIName, ot)
 			c.checkRestrictedView(l.file, l.node, "objectTypes."+l.v.APIName, ot)
+			c.checkMarkingInheritanceAndWritePolicy(l.file, l.node, "objectTypes."+l.v.APIName, ot)
 			c.checkIndexes(l.file, l.node, "objectTypes."+l.v.APIName, ot)
 		}
 	}
@@ -609,7 +612,7 @@ func (c *compiler) compileValueType(l located[rawValueType]) {
 func (c *compiler) compileObjectType(l located[rawObjectType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "objectTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "aliases", "aiHints", "retention", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "datasources", "authz", "restrictedView", "markings", "tenantScope", "pkReuse", "search", "healthChecks", "indexes", "implements")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "aliases", "aiHints", "retention", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "datasources", "authz", "restrictedView", "markings", "markingInheritance", "writePolicy", "tenantScope", "pkReuse", "search", "healthChecks", "indexes", "implements")
 	if !reTypeName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "object type apiName %q must match %s", r.APIName, reTypeName)
 	}
@@ -635,6 +638,8 @@ func (c *compiler) compileObjectType(l located[rawObjectType]) {
 		Authz:              r.Authz,
 		RestrictedView:     r.RestrictedView,
 		Markings:           c.compileMarkings(f, n, p+".markings", r.Markings),
+		MarkingInheritance: r.MarkingInheritance,
+		WritePolicy:        r.WritePolicy,
 		TenantScope:        TenantScope(strings.ToUpper(strings.TrimSpace(r.TenantScope))),
 		PKReuse:            PKReuse(r.PKReuse),
 		Search:             r.Search,

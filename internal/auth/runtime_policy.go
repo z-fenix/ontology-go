@@ -16,6 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -23,13 +25,59 @@ import (
 // whenever clearances change, a user is disabled, or a JTI/PAT is revoked.
 const IAMEventsChannel = "iam_events"
 
+// TenantQuota mirrors iam.OrganizationQuota synchronized into microservice RuntimePolicy.
+type TenantQuota struct {
+	OrgID              string  `json:"orgId"`
+	MaxObjects         int64   `json:"maxObjects"`
+	MaxStorageBytes    int64   `json:"maxStorageBytes"`
+	MaxAPIQPS          int     `json:"maxApiQps"`
+	MaxUsers           int     `json:"maxUsers"`
+	MaxDailyLLMCostCny float64 `json:"maxDailyLlmCostCny"`
+	WarnThresholdPct   int     `json:"warnThresholdPct"`
+}
+
+type orgTokenBucket struct {
+	mu       sync.Mutex
+	qps      int
+	tokens   float64
+	lastTick time.Time
+}
+
+func (b *orgTokenBucket) allow(now time.Time, qps int) bool {
+	if qps <= 0 {
+		return true
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.qps != qps || b.lastTick.IsZero() {
+		b.qps = qps
+		b.tokens = float64(qps)
+		b.lastTick = now
+	}
+	elapsed := now.Sub(b.lastTick).Seconds()
+	if elapsed > 0 {
+		b.tokens += elapsed * float64(qps)
+		if b.tokens > float64(qps) {
+			b.tokens = float64(qps)
+		}
+		b.lastTick = now
+	}
+	if b.tokens < 1.0 {
+		return false
+	}
+	b.tokens -= 1.0
+	return true
+}
+
 type runtimePolicySnapshot struct {
-	GroupClearances map[string]string   `json:"groupClearances"`
-	UserClearances  map[string]string   `json:"userClearances"`
-	GroupMarkings   map[string][]string `json:"groupMarkings"`
-	UserMarkings    map[string][]string `json:"userMarkings"`
-	DisabledUsers   []string            `json:"disabledUsers"`
-	RevokedJTIs     []string            `json:"revokedJtis"`
+	GroupClearances map[string]string      `json:"groupClearances"`
+	UserClearances  map[string]string      `json:"userClearances"`
+	GroupMarkings   map[string][]string    `json:"groupMarkings"`
+	UserMarkings    map[string][]string    `json:"userMarkings"`
+	DisabledUsers   []string               `json:"disabledUsers"`
+	RevokedJTIs     []string               `json:"revokedJtis"`
+	SuspendedOrgs   []string               `json:"suspendedOrgs"`
+	OrgQuotas       map[string]TenantQuota `json:"orgQuotas"`
 }
 
 type cachedPAT struct {
@@ -38,7 +86,8 @@ type cachedPAT struct {
 }
 
 // RuntimePolicy maintains a zero-RTT local cache of dynamic group/user clearances and markings,
-// disabled accounts, revoked JTIs, and verified PATs synchronized via `LISTEN iam_events`.
+// disabled accounts, revoked JTIs, suspended organizations, tenant quotas, and verified PATs
+// synchronized via `LISTEN iam_events`.
 type RuntimePolicy struct {
 	IAMURL       string
 	ServiceToken string // credential of platform services for the IAM policy endpoints
@@ -52,6 +101,9 @@ type RuntimePolicy struct {
 	markingsSynced  bool
 	disabledUsers   map[string]bool
 	revokedJTIs     map[string]bool
+	suspendedOrgs   map[string]bool
+	orgQuotas       map[string]TenantQuota
+	orgBuckets      map[string]*orgTokenBucket
 	patCache        map[string]cachedPAT
 }
 
@@ -68,6 +120,9 @@ func NewRuntimePolicy(ctx context.Context, iamURL, serviceToken, pgDSN string) *
 		userMarkings:    map[string][]string{},
 		disabledUsers:   map[string]bool{},
 		revokedJTIs:     map[string]bool{},
+		suspendedOrgs:   map[string]bool{},
+		orgQuotas:       map[string]TenantQuota{},
+		orgBuckets:      map[string]*orgTokenBucket{},
 		patCache:        map[string]cachedPAT{},
 	}
 	if rp.IAMURL == "" {
@@ -131,6 +186,14 @@ func (rp *RuntimePolicy) Refresh(ctx context.Context) error {
 	if um == nil {
 		um = map[string][]string{}
 	}
+	susp := make(map[string]bool, len(snap.SuspendedOrgs))
+	for _, oid := range snap.SuspendedOrgs {
+		susp[oid] = true
+	}
+	quotas := snap.OrgQuotas
+	if quotas == nil {
+		quotas = map[string]TenantQuota{}
+	}
 	rp.mu.Lock()
 	rp.groupClearances = gc
 	rp.userClearances = uc
@@ -139,6 +202,8 @@ func (rp *RuntimePolicy) Refresh(ctx context.Context) error {
 	rp.markingsSynced = snap.GroupMarkings != nil || snap.UserMarkings != nil
 	rp.disabledUsers = dis
 	rp.revokedJTIs = rev
+	rp.suspendedOrgs = susp
+	rp.orgQuotas = quotas
 	rp.patCache = map[string]cachedPAT{} // invalidate cached PATs immediately on any IAM event
 	rp.mu.Unlock()
 	return nil
@@ -379,4 +444,87 @@ func (rp *RuntimePolicy) VerifyPAT(ctx context.Context, rawToken string) (Princi
 	rp.patCache[rawToken] = cachedPAT{Principal: p, ExpiresAt: now.Add(15 * time.Second)}
 	rp.mu.Unlock()
 	return p, nil
+}
+
+// IsOrgSuspended reports whether orgID is currently SUSPENDED, DISABLED, or OFFBOARDED.
+func (rp *RuntimePolicy) IsOrgSuspended(orgID string) bool {
+	if rp == nil || orgID == "" {
+		return false
+	}
+	rp.mu.RLock()
+	defer rp.mu.RUnlock()
+	return rp.suspendedOrgs[orgID]
+}
+
+// QuotaForOrg returns the active tenant quota ceiling for orgID, if configured.
+func (rp *RuntimePolicy) QuotaForOrg(orgID string) (TenantQuota, bool) {
+	if rp == nil || orgID == "" {
+		return TenantQuota{}, false
+	}
+	rp.mu.RLock()
+	defer rp.mu.RUnlock()
+	q, ok := rp.orgQuotas[orgID]
+	return q, ok
+}
+
+// AllowOrgQPS enforces the per-organization API QPS token bucket from iam.organization_quota.
+func (rp *RuntimePolicy) AllowOrgQPS(orgID string) bool {
+	if rp == nil || orgID == "" {
+		return true
+	}
+	rp.mu.RLock()
+	q, hasQuota := rp.orgQuotas[orgID]
+	bucket := rp.orgBuckets[orgID]
+	rp.mu.RUnlock()
+	if !hasQuota || q.MaxAPIQPS <= 0 {
+		return true
+	}
+	if bucket == nil {
+		rp.mu.Lock()
+		if rp.orgBuckets == nil {
+			rp.orgBuckets = map[string]*orgTokenBucket{}
+		}
+		bucket = rp.orgBuckets[orgID]
+		if bucket == nil {
+			bucket = &orgTokenBucket{}
+			rp.orgBuckets[orgID] = bucket
+		}
+		rp.mu.Unlock()
+	}
+	return bucket.allow(time.Now(), q.MaxAPIQPS)
+}
+
+// CheckQuotaDimension validates a tenant numeric quota dimension and returns 402 TENANT_QUOTA_EXCEEDED on breach.
+func (rp *RuntimePolicy) CheckQuotaDimension(orgID, dimension string, current, delta, limit float64) error {
+	if limit <= 0 || current+delta <= limit {
+		return nil
+	}
+	metrics.CountTenantQuotaExceeded(orgID, dimension)
+	return apperr.New(http.StatusPaymentRequired, "TENANT_QUOTA_EXCEEDED",
+		"organization %q exceeded %s quota (%.2f + %.2f > %.2f)", orgID, dimension, current, delta, limit).
+		WithDetails(map[string]any{
+			"orgId":     orgID,
+			"dimension": dimension,
+			"current":   current,
+			"delta":     delta,
+			"limit":     limit,
+		})
+}
+
+// SetTenantPolicyForTest seeds suspended organizations and tenant quotas directly in unit tests.
+func (rp *RuntimePolicy) SetTenantPolicyForTest(suspendedOrgs []string, quotas map[string]TenantQuota) {
+	if rp == nil {
+		return
+	}
+	rp.mu.Lock()
+	defer rp.mu.Unlock()
+	rp.suspendedOrgs = map[string]bool{}
+	for _, oid := range suspendedOrgs {
+		rp.suspendedOrgs[oid] = true
+	}
+	rp.orgQuotas = map[string]TenantQuota{}
+	for k, v := range quotas {
+		rp.orgQuotas[k] = v
+	}
+	rp.orgBuckets = map[string]*orgTokenBucket{}
 }

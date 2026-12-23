@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 
@@ -21,8 +22,20 @@ func (s *Service) InitiateAttachmentUpload(ctx context.Context, c Caller, versio
 		return nil, 0, apperr.New(http.StatusNotImplemented, "ATTACHMENTS_NOT_CONFIGURED", "attachments are not configured on this service")
 	}
 	if missing := authz.MissingMarkings(c.Markings, req.Markings); len(missing) > 0 {
-		return nil, 0, apperr.New(http.StatusForbidden, "MARKING_NOT_HELD",
-			"cannot tag attachment with markings %v not held by caller", missing)
+		return nil, 0, authz.MarkingForbiddenError("MARKING_NOT_HELD",
+			fmt.Sprintf("cannot tag attachment with markings %v not held by caller", missing),
+			missing, "Attachment", req.Filename)
+	}
+	if s.TenantPolicy != nil && req.SizeBytes > 0 {
+		orgID := c.OrgID
+		if orgID == "" {
+			orgID = "default"
+		}
+		if q, ok := s.TenantPolicy.QuotaForOrg(orgID); ok && q.MaxStorageBytes > 0 {
+			if qerr := s.TenantPolicy.CheckQuotaDimension(orgID, "storage_bytes", 0, float64(req.SizeBytes), float64(q.MaxStorageBytes)); qerr != nil {
+				return nil, 0, qerr
+			}
+		}
 	}
 	res, err := s.Attachments.InitiateUpload(ctx, ont.APIName, c.ID, req)
 	if err != nil {
@@ -97,8 +110,10 @@ func (s *Service) DownloadAttachment(ctx context.Context, c Caller, version *int
 
 func (s *Service) authorizeBoundAttachment(ctx context.Context, c Caller, version *int64, rec *attachment.Record) error {
 	if !authz.SatisfiesMarkings(c.Markings, rec.Markings) {
-		return apperr.New(http.StatusForbidden, "MARKING_REQUIRED",
-			"attachment %q requires CBAC markings not held by caller", rec.AttachmentID)
+		missing := authz.MissingMarkings(c.Markings, rec.Markings)
+		return authz.MarkingForbiddenError("MARKING_REQUIRED",
+			fmt.Sprintf("attachment %q requires CBAC markings %v not held by caller", rec.AttachmentID, missing),
+			missing, rec.BoundObjectType, rec.BoundObjectPK)
 	}
 	obj, _, err := s.Get(ctx, c, version, rec.BoundObjectType, rec.BoundObjectPK)
 	if err != nil {

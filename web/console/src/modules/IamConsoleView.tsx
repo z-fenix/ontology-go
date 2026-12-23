@@ -15,10 +15,19 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { iamRequest, listOntologies, listSCIMTokens, type SessionConfig } from "../api";
+import {
+  discoverIdentityProviders,
+  iamRequest,
+  importSAMLMetadata,
+  listOntologies,
+  listSCIMTokens,
+  samlMetadataUrl,
+  type SessionConfig,
+} from "../api";
 import { ScimDirectorySyncPanel } from "../components/ScimDirectorySyncPanel";
 import { SecurityVaultAndAbacPanel } from "../components/SecurityVaultAndAbacPanel";
-import type { CompiledOntology } from "../types";
+import { TenantGovernancePanel } from "../components/TenantGovernancePanel";
+import type { CompiledOntology, ProviderDiscoveryMatch } from "../types";
 import {
   Badge,
   Button,
@@ -166,6 +175,7 @@ interface IamProvider {
   config: Record<string, unknown>;
   hasSecret: boolean;
   jitEnabled: boolean;
+  allowedEmailDomains?: string[];
 }
 
 interface IamAudit {
@@ -277,7 +287,26 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
   const [newUser, setNewUser] = useState({ username: "", displayName: "", email: "", password: "Ontology@2026", groupId: "grp-meijia", clearance: "" });
   const [newGroup, setNewGroup] = useState({ name: "", displayName: "", parentId: "grp-meijia", clearance: "INTERNAL" });
   const [newGrant, setNewGrant] = useState({ subjectType: "role", subjectId: "role-workbench-operator", objectType: "resource", objectId: "menu.custom", relation: "grant" });
-  const [newProvider, setNewProvider] = useState({ name: "", displayName: "", providerType: "OIDC", issuer: "https://idp.example.com", clientId: "", clientSecret: "", ldapUrl: "ldap://127.0.0.1:389", baseDn: "dc=example,dc=com" });
+  const [newProvider, setNewProvider] = useState({
+    name: "",
+    displayName: "",
+    providerType: "OIDC",
+    issuer: "https://idp.example.com",
+    clientId: "",
+    clientSecret: "",
+    ldapUrl: "ldap://127.0.0.1:389",
+    baseDn: "dc=example,dc=com",
+    samlMetadataUrl: "",
+    samlSsoUrl: "",
+    allowedEmailDomains: "",
+  });
+  const [samlImportTarget, setSamlImportTarget] = useState<IamProvider | null>(null);
+  const [samlImportXml, setSamlImportXml] = useState("");
+  const [samlImportUrl, setSamlImportUrl] = useState("");
+  const [samlImportBusy, setSamlImportBusy] = useState(false);
+  const [discoverEmail, setDiscoverEmail] = useState("");
+  const [discoverResults, setDiscoverResults] = useState<ProviderDiscoveryMatch[] | null>(null);
+  const [discoverBusy, setDiscoverBusy] = useState(false);
   const [scimJson, setScimJson] = useState(
     JSON.stringify(
       {
@@ -1226,6 +1255,9 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
                     </div>
                   </Card>
 
+                  {/* Production Multi-Tenant Lifecycle, Quotas & Immutable Receipts */}
+                  <TenantGovernancePanel session={session} orgs={orgs} onChanged={() => void loadAll()} />
+
                   {/* Department Tree Card */}
                   <Card className="overflow-hidden">
                     <CardHeader
@@ -1554,8 +1586,8 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
                         ))}
                       </div>
                       <div className="flex items-center gap-2 flex-wrap">
-                        <Select value={newProvider.providerType} onChange={(e) => setNewProvider({ ...newProvider, providerType: e.target.value })}>
-                          {["OIDC", "GITHUB", "WECOM", "DINGTALK", "FEISHU", "LDAP"].map((pt) => <option key={pt} value={pt}>{pt}</option>)}
+                        <Select value={newProvider.providerType} onChange={(e) => setNewProvider({ ...newProvider, providerType: e.target.value })} data-testid="provider-type-select">
+                          {["OIDC", "SAML", "GITHUB", "WECOM", "DINGTALK", "FEISHU", "LDAP"].map((pt) => <option key={pt} value={pt}>{pt}</option>)}
                         </Select>
                         <Input placeholder={t("iam.placeholderProviderName")} value={newProvider.name} onChange={(e) => setNewProvider({ ...newProvider, name: e.target.value })} className="w-[130px]" />
                         <Input placeholder={t("iam.placeholderProviderDisplay")} value={newProvider.displayName} onChange={(e) => setNewProvider({ ...newProvider, displayName: e.target.value })} className="w-[150px]" />
@@ -1564,13 +1596,26 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
                             <Input placeholder="ldap://host:389" value={newProvider.ldapUrl} onChange={(e) => setNewProvider({ ...newProvider, ldapUrl: e.target.value })} className="w-[160px]" />
                             <Input placeholder="baseDn" value={newProvider.baseDn} onChange={(e) => setNewProvider({ ...newProvider, baseDn: e.target.value })} className="w-[160px]" />
                           </>
+                        ) : newProvider.providerType === "SAML" ? (
+                          <>
+                            <Input placeholder={t("samlEnterprise.metadataUrlPlaceholder")} value={newProvider.samlMetadataUrl} onChange={(e) => setNewProvider({ ...newProvider, samlMetadataUrl: e.target.value })} className="w-[210px]" />
+                            <Input placeholder={t("samlEnterprise.ssoUrlPlaceholder")} value={newProvider.samlSsoUrl} onChange={(e) => setNewProvider({ ...newProvider, samlSsoUrl: e.target.value })} className="w-[180px]" />
+                          </>
                         ) : (
                           <>
                             <Input placeholder="Issuer URL" value={newProvider.issuer} onChange={(e) => setNewProvider({ ...newProvider, issuer: e.target.value })} className="w-[180px]" />
                             <Input placeholder="Client ID" value={newProvider.clientId} onChange={(e) => setNewProvider({ ...newProvider, clientId: e.target.value })} className="w-[130px]" />
                           </>
                         )}
-                        <Input type="password" placeholder={t("iam.placeholderSecret")} value={newProvider.clientSecret} onChange={(e) => setNewProvider({ ...newProvider, clientSecret: e.target.value })} className="w-[140px]" />
+                        <Input
+                          placeholder={t("samlEnterprise.allowedDomainsPlaceholder")}
+                          value={newProvider.allowedEmailDomains}
+                          onChange={(e) => setNewProvider({ ...newProvider, allowedEmailDomains: e.target.value })}
+                          className="w-[180px]"
+                        />
+                        {newProvider.providerType !== "SAML" && (
+                          <Input type="password" placeholder={t("iam.placeholderSecret")} value={newProvider.clientSecret} onChange={(e) => setNewProvider({ ...newProvider, clientSecret: e.target.value })} className="w-[140px]" />
+                        )}
                         <Button
                           variant="primary"
                           onClick={async () => {
@@ -1578,7 +1623,17 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
                             const cfg =
                               newProvider.providerType === "LDAP"
                                 ? { url: newProvider.ldapUrl, baseDn: newProvider.baseDn }
-                                : { issuer: newProvider.issuer, clientId: newProvider.clientId };
+                                : newProvider.providerType === "SAML"
+                                  ? {
+                                      idpMetadataUrl: newProvider.samlMetadataUrl.trim(),
+                                      ssoUrl: newProvider.samlSsoUrl.trim(),
+                                      signAuthnRequests: true,
+                                    }
+                                  : { issuer: newProvider.issuer, clientId: newProvider.clientId };
+                            const allowedEmailDomains = newProvider.allowedEmailDomains
+                              .split(",")
+                              .map((d) => d.trim().toLowerCase())
+                              .filter(Boolean);
                             await iamRequest(session, "/providers", {
                               method: "POST",
                               body: {
@@ -1587,6 +1642,7 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
                                 providerType: newProvider.providerType,
                                 enabled: true,
                                 jitEnabled: true,
+                                allowedEmailDomains,
                                 config: cfg,
                                 clientSecret: newProvider.clientSecret,
                               },
@@ -1603,23 +1659,59 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
                       <thead>
                         <tr>
                           <th>{t("iam.colProviderName")}</th>
+                          <th>{t("samlEnterprise.colOrg")}</th>
                           <th>{t("common.type")}</th>
+                          <th>{t("samlEnterprise.colDomains")}</th>
                           <th>{t("iam.colJit")}</th>
-                          <th>{t("iam.colSecretEnc")}</th>
                           <th>{t("common.actions")}</th>
                         </tr>
                       </thead>
                       <tbody>
                         {providers.length === 0 ? (
-                          <tr><td colSpan={5} style={{ color: "var(--text-muted)" }}>{t("iam.providersEmpty")}</td></tr>
+                          <tr><td colSpan={6} style={{ color: "var(--text-muted)" }}>{t("iam.providersEmpty")}</td></tr>
                         ) : (
                           providers.map((p) => (
                             <tr key={p.id}>
                               <td><strong className="font-mono-num">{p.name}</strong> · {p.displayName}</td>
-                              <td><Badge tone="blue" mono>{p.providerType}</Badge></td>
+                              <td className="font-mono-num text-[11.5px]">{p.orgId || "default"}</td>
+                              <td><Badge tone={p.providerType === "SAML" ? "ai" : "blue"} mono>{p.providerType}</Badge></td>
+                              <td>
+                                <div className="flex gap-1 flex-wrap">
+                                  {(p.allowedEmailDomains || []).length === 0 ? (
+                                    <span style={{ color: "var(--text-muted)" }}>—</span>
+                                  ) : (
+                                    (p.allowedEmailDomains || []).map((d) => <Badge key={d} tone="neutral" mono>@{d}</Badge>)
+                                  )}
+                                </div>
+                              </td>
                               <td>{p.jitEnabled ? t("iam.switchOn") : t("iam.switchOff")}</td>
-                              <td>{p.hasSecret ? <Badge tone="green" mono>AES-256-GCM</Badge> : "—"}</td>
-                              <td className="flex gap-1.5">
+                              <td className="flex gap-1.5 flex-wrap">
+                                {p.providerType === "SAML" && (
+                                  <>
+                                    <a
+                                      href={samlMetadataUrl(p.id)}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11.5px] font-medium"
+                                      style={{ borderColor: "var(--border-subtle)", color: "var(--accent)" }}
+                                      data-testid={`saml-export-meta-${p.id}`}
+                                    >
+                                      <ExternalLink size={11} />
+                                      {t("samlEnterprise.btnExportMetadata")}
+                                    </a>
+                                    <Button
+                                      size="xs"
+                                      onClick={() => {
+                                        setSamlImportTarget(p);
+                                        setSamlImportXml("");
+                                        setSamlImportUrl(String(p.config?.idpMetadataUrl ?? ""));
+                                      }}
+                                      data-testid={`saml-import-meta-${p.id}`}
+                                    >
+                                      {t("samlEnterprise.btnImportMetadata")}
+                                    </Button>
+                                  </>
+                                )}
                                 <Button
                                   size="xs"
                                   onClick={async () => {
@@ -1643,6 +1735,106 @@ export function IamConsoleView({ session, ontology }: { session: SessionConfig; 
                       </tbody>
                     </table>
                   </Card>
+
+                  {/* Org-Scoped Email-Domain IdP Discovery Verification Card */}
+                  <Card data-testid="saml-discovery-card">
+                    <CardHeader title={t("samlEnterprise.discoveryTitle")} subtitle={t("samlEnterprise.discoverySubtitle")} />
+                    <CardBody className="space-y-3">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <Input
+                          value={discoverEmail}
+                          onChange={(e) => setDiscoverEmail(e.target.value)}
+                          placeholder={t("samlEnterprise.discoveryEmailPlaceholder")}
+                          className="w-[280px]"
+                          data-testid="saml-discovery-email-input"
+                        />
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          loading={discoverBusy}
+                          onClick={async () => {
+                            if (!discoverEmail.trim()) return;
+                            setDiscoverBusy(true);
+                            try {
+                              const list = await discoverIdentityProviders(session, { email: discoverEmail.trim() });
+                              setDiscoverResults(list);
+                            } catch (e) {
+                              toast(translateApiError(e, t), { tone: "danger" });
+                            } finally {
+                              setDiscoverBusy(false);
+                            }
+                          }}
+                          data-testid="saml-discovery-submit-btn"
+                        >
+                          {t("samlEnterprise.btnTestDiscovery")}
+                        </Button>
+                      </div>
+                      {discoverResults !== null && (
+                        discoverResults.length === 0 ? (
+                          <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>{t("samlEnterprise.discoveryNoMatch")}</div>
+                        ) : (
+                          <div className="flex flex-wrap gap-2">
+                            {discoverResults.map((m) => (
+                              <div key={m.providerId} className="rounded-lg border px-3 py-2 text-[12px] flex items-center gap-2" style={{ borderColor: "var(--border-subtle)" }}>
+                                <Badge tone="ai" mono>{m.providerType}</Badge>
+                                <strong>{m.displayName}</strong>
+                                <Badge tone="neutral" mono>org:{m.orgId}</Badge>
+                                <span className="font-mono-num text-[11px]" style={{ color: "var(--text-muted)" }}>{m.loginUrl}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )
+                      )}
+                    </CardBody>
+                  </Card>
+
+                  <Modal
+                    open={Boolean(samlImportTarget)}
+                    onClose={() => setSamlImportTarget(null)}
+                    title={t("samlEnterprise.importModalTitle")}
+                    footer={
+                      <>
+                        <Button onClick={() => setSamlImportTarget(null)}>{t("common.cancel")}</Button>
+                        <Button
+                          variant="primary"
+                          loading={samlImportBusy}
+                          disabled={!samlImportXml.trim() && !samlImportUrl.trim()}
+                          onClick={async () => {
+                            if (!samlImportTarget) return;
+                            setSamlImportBusy(true);
+                            try {
+                              const res = await importSAMLMetadata(session, samlImportTarget.id, {
+                                metadataXml: samlImportXml.trim() || undefined,
+                                metadataUrl: samlImportUrl.trim() || undefined,
+                              });
+                              toast(t("samlEnterprise.toastImported", { ssoUrl: res.ssoUrl, certs: res.certCount }), { tone: "success" });
+                              setSamlImportTarget(null);
+                              void loadAll();
+                            } catch (e) {
+                              toast(translateApiError(e, t), { tone: "danger" });
+                            } finally {
+                              setSamlImportBusy(false);
+                            }
+                          }}
+                          data-testid="saml-import-submit-btn"
+                        >
+                          {t("samlEnterprise.btnConfirmImport")}
+                        </Button>
+                      </>
+                    }
+                  >
+                    <div className="space-y-3">
+                      <p className="text-[12px] m-0" style={{ color: "var(--text-muted)" }}>{t("samlEnterprise.importModalHint")}</p>
+                      <div>
+                        <div className="text-[12px] font-medium mb-1">{t("samlEnterprise.importUrlLabel")}</div>
+                        <Input value={samlImportUrl} onChange={(e) => setSamlImportUrl(e.target.value)} placeholder="https://idp.example.com/saml/metadata" />
+                      </div>
+                      <div>
+                        <div className="text-[12px] font-medium mb-1">{t("samlEnterprise.importXmlLabel")}</div>
+                        <Textarea rows={7} value={samlImportXml} onChange={(e) => setSamlImportXml(e.target.value)} className="font-mono-num text-[11px]" data-testid="saml-import-xml-textarea" />
+                      </div>
+                    </div>
+                  </Modal>
 
                   <Card>
                     <CardHeader title={t("iam.scimCardTitle")} />

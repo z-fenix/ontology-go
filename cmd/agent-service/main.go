@@ -138,6 +138,7 @@ func main() {
 	})
 
 	rt.RequesterTokens = auth.RequesterTokensFromEnv()
+	rt.TenantPolicy = auth.RuntimePolicyOf(authn)
 	rt.Notify = notifySvc
 	if secProv != nil {
 		rt.Embedder = media.NewEmbedderRouterFromEnv(secProv)

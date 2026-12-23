@@ -23,9 +23,10 @@ const UserDeletedMarker = "_deleted"
 
 // SourceRow is one row read from an object type's datasource, keyed by property apiName.
 type SourceRow struct {
-	PK    string
-	Props map[string]any
-	TS    time.Time // value of the datasource timestampColumn, or the read time when there is none
+	PK       string
+	Props    map[string]any
+	Markings []string  // optional CBAC markings inherited from policy/parents (strict union)
+	TS       time.Time // value of the datasource timestampColumn, or the read time when there is none
 }
 
 // SyncOptions controls side effects of datasource synchronization (such as unified outbox events).
@@ -430,6 +431,11 @@ func insertSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow, sourc
 	if sourced {
 		args[3] = row.TS
 	}
+	if len(row.Markings) > 0 {
+		args = append(args, row.Markings)
+		cols = append(cols, `"_markings"`)
+		vals = append(vals, fmt.Sprintf("$%d::text[]", len(args)))
+	}
 	for _, name := range propNames(row.Props) {
 		c := m.byProp[name]
 		v, err := encodeValue(c.prop, row.Props[name])
@@ -481,6 +487,12 @@ func updateSource(ctx context.Context, tx DB, m *tableMeta, row SourceRow, plan 
 		ph := placeholder(c.prop, len(args))
 		sets = append(sets, ident(c.name)+" = "+ph)
 		diffs = append(diffs, ident(c.name)+" IS DISTINCT FROM "+ph)
+	}
+	if len(row.Markings) > 0 {
+		args = append(args, row.Markings)
+		mph := fmt.Sprintf("$%d::text[]", len(args))
+		sets = append(sets, fmt.Sprintf(`"_markings" = ARRAY(SELECT DISTINCT m FROM unnest(COALESCE("_markings", '{}'::text[]) || %s) AS m ORDER BY m)`, mph))
+		diffs = append(diffs, fmt.Sprintf(`NOT (COALESCE("_markings", '{}'::text[]) @> %s)`, mph))
 	}
 	diffs = append(diffs, `"_deleted"`, `EXISTS (SELECT 1 FROM unnest($4::text[]) AS k WHERE "_edited_props" ? k)`)
 	sets = append(sets,

@@ -68,9 +68,14 @@ import type {
   PushIngestReceipt,
   OrchestrationGraph,
   OrchestrationEventRecord,
+  OrganizationLifecycleReceipt,
+  OrganizationQuota,
+  OrganizationUsage,
   BackfillPlan,
   BackfillJobRecord,
+  ProviderDiscoveryMatch,
   ProviderFailoverHealth,
+  SAMLMetadataImportResult,
   PipelineDefinition,
   PipelinePreviewResult,
   PipelineQuarantineRow,
@@ -5204,4 +5209,128 @@ export function resumePipelineBackfill(cfg: SessionConfig, jobId: string): Promi
     cfg,
     { method: "POST", body: {} },
   );
+}
+
+// ---------- SAML 2.0 Enterprise SP & Multi-Tenant Lifecycle / Quota Governance ----------
+
+export function samlMetadataUrl(providerId: string): string {
+  return `${IAM_URL}/iam/saml/${enc(providerId)}/metadata`;
+}
+
+export function importSAMLMetadata(
+  cfg: SessionConfig,
+  providerId: string,
+  payload: { metadataXml?: string; metadataUrl?: string },
+): Promise<SAMLMetadataImportResult> {
+  return requestJson<SAMLMetadataImportResult>(
+    IAM_URL,
+    `/api/v1/iam/providers/${enc(providerId)}/saml/import-metadata`,
+    cfg,
+    { method: "POST", body: payload },
+  );
+}
+
+export async function discoverIdentityProviders(
+  cfg: SessionConfig,
+  payload: { email?: string; orgSlug?: string },
+): Promise<ProviderDiscoveryMatch[]> {
+  const res = await requestJson<{ providers?: ProviderDiscoveryMatch[] }>(
+    IAM_URL,
+    `/api/v1/iam/providers/discover`,
+    cfg,
+    { method: "POST", body: payload },
+  );
+  return res.providers ?? [];
+}
+
+export function onboardOrganization(
+  cfg: SessionConfig,
+  payload: {
+    id: string;
+    name: string;
+    displayName: string;
+    description?: string;
+    allowedOntologies?: string[];
+    mfaRequired?: boolean;
+    adminUsername: string;
+    adminEmail?: string;
+    adminDisplayName?: string;
+    adminPassword: string;
+    retentionDays?: number;
+    justification?: string;
+    quota?: Partial<OrganizationQuota>;
+  },
+): Promise<{
+  organization: Record<string, unknown>;
+  quota: OrganizationQuota;
+  receipt: OrganizationLifecycleReceipt;
+}> {
+  return requestJson(IAM_URL, `/api/v1/iam/organizations/onboard`, cfg, {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export function suspendOrganization(
+  cfg: SessionConfig,
+  orgId: string,
+  reason: string,
+): Promise<{ organization: Record<string, unknown>; receipt: OrganizationLifecycleReceipt; revoked: { sessions: number; pats: number } }> {
+  return requestJson(IAM_URL, `/api/v1/iam/organizations/${enc(orgId)}/suspend`, cfg, {
+    method: "POST",
+    body: { reason },
+  });
+}
+
+export function resumeOrganization(
+  cfg: SessionConfig,
+  orgId: string,
+  justification: string,
+): Promise<{ organization: Record<string, unknown>; receipt: OrganizationLifecycleReceipt }> {
+  return requestJson(IAM_URL, `/api/v1/iam/organizations/${enc(orgId)}/resume`, cfg, {
+    method: "POST",
+    body: { justification },
+  });
+}
+
+export function offboardOrganization(
+  cfg: SessionConfig,
+  orgId: string,
+  confirmOrgId: string,
+  justification: string,
+): Promise<{ organization: Record<string, unknown>; receipt: OrganizationLifecycleReceipt }> {
+  return requestJson(IAM_URL, `/api/v1/iam/organizations/${enc(orgId)}/offboard`, cfg, {
+    method: "POST",
+    headers: { "X-Checkpoint-Justification": justification },
+    body: { confirmOrgId, justification },
+  });
+}
+
+export function getOrganizationQuota(
+  cfg: SessionConfig,
+  orgId: string,
+): Promise<{ quota: OrganizationQuota; usage: OrganizationUsage; warnings?: string[] }> {
+  return requestJson(IAM_URL, `/api/v1/iam/organizations/${enc(orgId)}/quota`, cfg);
+}
+
+export function updateOrganizationQuota(
+  cfg: SessionConfig,
+  orgId: string,
+  quota: Partial<OrganizationQuota>,
+): Promise<{ quota: OrganizationQuota }> {
+  return requestJson(IAM_URL, `/api/v1/iam/organizations/${enc(orgId)}/quota`, cfg, {
+    method: "PUT",
+    body: quota,
+  });
+}
+
+export async function listOrganizationLifecycleReceipts(
+  cfg: SessionConfig,
+  orgId?: string,
+): Promise<OrganizationLifecycleReceipt[]> {
+  const path = orgId
+    ? `/api/v1/iam/organizations/${enc(orgId)}/lifecycle-receipts`
+    : `/api/v1/iam/organizations/lifecycle-receipts`;
+  const res = await requestJson<{ receipts?: OrganizationLifecycleReceipt[] }>(IAM_URL, path, cfg);
+  return res.receipts ?? [];
 }

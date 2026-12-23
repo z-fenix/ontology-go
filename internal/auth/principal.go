@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -190,7 +191,11 @@ func (b *BearerAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 		if err := checkAccess(p, r, b.EnforceScopes); err != nil {
 			return Principal{}, err
 		}
-		return ApplyOrgOverride(p, r)
+		p, err = ApplyOrgOverride(p, r)
+		if err != nil {
+			return Principal{}, err
+		}
+		return b.enforceTenantRuntime(p)
 	}
 	claims, err := b.Verifier.Verify(r.Context(), token)
 	if err != nil {
@@ -214,7 +219,36 @@ func (b *BearerAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 	if err := checkAccess(p, r, b.EnforceScopes); err != nil {
 		return Principal{}, err
 	}
-	return ApplyOrgOverride(p, r)
+	p, err = ApplyOrgOverride(p, r)
+	if err != nil {
+		return Principal{}, err
+	}
+	return b.enforceTenantRuntime(p)
+}
+
+func (b *BearerAuthenticator) enforceTenantRuntime(p Principal) (Principal, error) {
+	if b.Policy == nil {
+		return p, nil
+	}
+	if b.Policy.IsOrgSuspended(p.OrgID) {
+		metrics.CountTenantSuspendedBlocked(p.OrgID)
+		return Principal{}, apperr.New(http.StatusForbidden, "ORGANIZATION_SUSPENDED",
+			"organization %q is suspended or offboarded", p.OrgID)
+	}
+	if !b.Policy.AllowOrgQPS(p.OrgID) {
+		metrics.CountTenantRateLimited(p.OrgID)
+		return Principal{}, apperr.New(http.StatusTooManyRequests, "TENANT_RATE_LIMITED",
+			"organization %q exceeded configured API QPS limit", p.OrgID)
+	}
+	return p, nil
+}
+
+// RuntimePolicyOf extracts the live *RuntimePolicy from a BearerAuthenticator, if present.
+func RuntimePolicyOf(a Authenticator) *RuntimePolicy {
+	if ba, ok := a.(*BearerAuthenticator); ok && ba != nil {
+		return ba.Policy
+	}
+	return nil
 }
 
 // HeaderAuthenticator trusts X-Actor, X-Actor-Kind, X-On-Behalf-Of, X-Actor-Groups,
@@ -248,6 +282,22 @@ func (HeaderAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 		return Principal{}, apperr.BadRequest("INVALID_ACTOR", "X-Actor-Kind must be USER, AGENT or SERVICE")
 	}
 	return p, nil
+}
+
+type principalCtxKey struct{}
+
+// WithPrincipal attaches p to ctx for downstream writePolicy and quota enforcement.
+func WithPrincipal(ctx context.Context, p Principal) context.Context {
+	return context.WithValue(ctx, principalCtxKey{}, p)
+}
+
+// PrincipalFrom extracts an authenticated Principal previously attached via WithPrincipal.
+func PrincipalFrom(ctx context.Context) (Principal, bool) {
+	if ctx == nil {
+		return Principal{}, false
+	}
+	p, ok := ctx.Value(principalCtxKey{}).(Principal)
+	return p, ok
 }
 
 // IsPlatformAdmin reports whether p holds platform-wide administrative privileges (sys_admin group or platform_admin role).

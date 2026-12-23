@@ -393,6 +393,24 @@ var (
 		Name: "onto_audit_archive_bytes_total",
 		Help: "Parquet bytes archived and SHA-256 verified in S3 cold storage, by organization and audit table.",
 	}, []string{"org", "table"})
+
+	// TenantRateLimited counts API requests rejected with 429 TENANT_RATE_LIMITED by organization.
+	TenantRateLimited = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_tenant_rate_limited_total",
+		Help: "Requests rejected by per-organization QPS rate limits, by organization.",
+	}, []string{"org"})
+
+	// TenantQuotaExceeded counts requests rejected with 402 TENANT_QUOTA_EXCEEDED by organization and quota dimension.
+	TenantQuotaExceeded = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_tenant_quota_exceeded_total",
+		Help: "Requests rejected by per-organization hard quotas, by organization and dimension.",
+	}, []string{"org", "dimension"})
+
+	// TenantSuspendedBlocked counts requests rejected with 403 ORGANIZATION_SUSPENDED by organization.
+	TenantSuspendedBlocked = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_tenant_suspended_blocked_total",
+		Help: "Requests blocked because the target organization is suspended or offboarded, by organization.",
+	}, []string{"org"})
 )
 
 func init() {
@@ -417,6 +435,7 @@ func init() {
 		AgentSecurityEvents, AgentModelFailovers, AgentOnlineEvalScore, AgentOnlineEvalRuns,
 		NotifyDeliveries, NotifyDeadLetters,
 		AuditArchiveRuns, AuditArchiveRows, AuditArchiveBytes,
+		TenantRateLimited, TenantQuotaExceeded, TenantSuspendedBlocked,
 	)
 }
 
@@ -461,6 +480,30 @@ func result(err error) string {
 func ObserveHTTP(method, route string, status int, d time.Duration) {
 	HTTPRequests.WithLabelValues(method, route, strconv.Itoa(status)).Inc()
 	HTTPDuration.WithLabelValues(method, route).Observe(d.Seconds())
+}
+
+// CountTenantRateLimited increments the per-tenant QPS rate-limit counter.
+func CountTenantRateLimited(orgID string) {
+	if orgID == "" {
+		orgID = "default"
+	}
+	TenantRateLimited.WithLabelValues(orgID).Inc()
+}
+
+// CountTenantQuotaExceeded increments the per-tenant quota-exceeded counter.
+func CountTenantQuotaExceeded(orgID, dimension string) {
+	if orgID == "" {
+		orgID = "default"
+	}
+	TenantQuotaExceeded.WithLabelValues(orgID, dimension).Inc()
+}
+
+// CountTenantSuspendedBlocked increments the suspended-organization block counter.
+func CountTenantSuspendedBlocked(orgID string) {
+	if orgID == "" {
+		orgID = "default"
+	}
+	TenantSuspendedBlocked.WithLabelValues(orgID).Inc()
 }
 
 // ObserveHTTPClient records one outgoing request; status 0 means no response was received.

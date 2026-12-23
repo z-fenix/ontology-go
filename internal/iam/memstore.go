@@ -33,6 +33,9 @@ type MemStore struct {
 	idps           map[string]IdentityProvider
 	identities     map[string]UserIdentity
 	scimTokens     map[string]SCIMToken
+	samlConsumed   map[string]time.Time
+	orgQuotas      map[string]OrganizationQuota
+	orgReceipts    []OrganizationLifecycleReceipt
 	audits         []AuditLog
 	auditSeq       int64
 	Notifications  []struct{ Channel, Payload string }
@@ -41,24 +44,26 @@ type MemStore struct {
 // NewMemStore creates an empty in-memory Store.
 func NewMemStore() *MemStore {
 	return &MemStore{
-		orgs:        map[string]Organization{},
-		groups:      map[string]Group{},
-		users:       map[string]User{},
-		userGroups:  map[string][]string{},
-		roles:       map[string]Role{},
-		grants:      map[string]PermissionGrant{},
-		markings:    map[string]Marking{},
-		apps:        map[string]Application{},
-		keys:        map[string]SigningKey{},
-		authCodes:   map[string]AuthCode{},
-		deviceCodes: map[string]DeviceCode{},
-		fedStates:   map[string]FederationState{},
-		sessions:    map[string]Session{},
-		pats:        map[string]PersonalAccessToken{},
-		revoked:     map[string]RevokedToken{},
-		idps:        map[string]IdentityProvider{},
-		identities:  map[string]UserIdentity{},
-		scimTokens:  map[string]SCIMToken{},
+		orgs:         map[string]Organization{},
+		groups:       map[string]Group{},
+		users:        map[string]User{},
+		userGroups:   map[string][]string{},
+		roles:        map[string]Role{},
+		grants:       map[string]PermissionGrant{},
+		markings:     map[string]Marking{},
+		apps:         map[string]Application{},
+		keys:         map[string]SigningKey{},
+		authCodes:    map[string]AuthCode{},
+		deviceCodes:  map[string]DeviceCode{},
+		fedStates:    map[string]FederationState{},
+		sessions:     map[string]Session{},
+		pats:         map[string]PersonalAccessToken{},
+		revoked:      map[string]RevokedToken{},
+		idps:         map[string]IdentityProvider{},
+		identities:   map[string]UserIdentity{},
+		scimTokens:   map[string]SCIMToken{},
+		samlConsumed: map[string]time.Time{},
+		orgQuotas:    map[string]OrganizationQuota{},
 	}
 }
 
@@ -1123,4 +1128,215 @@ func (m *MemStore) RevokeSCIMToken(_ context.Context, orgID, id string) error {
 	}
 	m.scimTokens[id] = tok
 	return nil
+}
+
+func (m *MemStore) ConsumeSAMLAssertion(_ context.Context, orgID, providerID, assertionID, _ string, expiresAt time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	for k, exp := range m.samlConsumed {
+		if now.After(exp) {
+			delete(m.samlConsumed, k)
+		}
+	}
+	key := orgID + "|" + providerID + "|" + assertionID
+	if _, exists := m.samlConsumed[key]; exists {
+		return false, nil
+	}
+	if expiresAt.IsZero() {
+		expiresAt = now.Add(15 * time.Minute)
+	}
+	m.samlConsumed[key] = expiresAt
+	return true, nil
+}
+
+func (m *MemStore) GetOrganizationQuota(_ context.Context, orgID string) (*OrganizationQuota, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if q, ok := m.orgQuotas[orgID]; ok {
+		cp := q
+		return &cp, nil
+	}
+	def := DefaultOrganizationQuota(orgID)
+	return &def, nil
+}
+
+func (m *MemStore) ListOrganizationQuotas(_ context.Context) ([]OrganizationQuota, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]OrganizationQuota, 0, len(m.orgs))
+	for _, o := range m.orgs {
+		if q, ok := m.orgQuotas[o.ID]; ok {
+			out = append(out, q)
+		} else {
+			out = append(out, DefaultOrganizationQuota(o.ID))
+		}
+	}
+	return out, nil
+}
+
+func (m *MemStore) UpsertOrganizationQuota(_ context.Context, q *OrganizationQuota) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	cp := *q
+	if cp.WarnThresholdPct <= 0 || cp.WarnThresholdPct > 100 {
+		cp.WarnThresholdPct = 80
+	}
+	if cp.CreatedAt.IsZero() {
+		cp.CreatedAt = now
+	}
+	cp.UpdatedAt = now
+	m.orgQuotas[cp.OrgID] = cp
+	*q = cp
+	return nil
+}
+
+func (m *MemStore) InsertOrganizationLifecycleReceipt(_ context.Context, r *OrganizationLifecycleReceipt) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := *r
+	if cp.CreatedAt.IsZero() {
+		cp.CreatedAt = time.Now().UTC()
+	}
+	m.orgReceipts = append(m.orgReceipts, cp)
+	*r = cp
+	return nil
+}
+
+func (m *MemStore) ListOrganizationLifecycleReceipts(_ context.Context, orgID string, limit int) ([]OrganizationLifecycleReceipt, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if limit <= 0 {
+		limit = 50
+	}
+	var out []OrganizationLifecycleReceipt
+	for i := len(m.orgReceipts) - 1; i >= 0; i-- {
+		rec := m.orgReceipts[i]
+		if orgID != "" && rec.OrgID != orgID {
+			continue
+		}
+		out = append(out, rec)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (m *MemStore) RevokeOrganizationSessionsAndPATs(_ context.Context, orgID string) (int, int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	sessCnt, patCnt := 0, 0
+	for id, s := range m.sessions {
+		if s.OrgID == orgID && s.RevokedAt == nil {
+			s.RevokedAt = &now
+			m.sessions[id] = s
+			sessCnt++
+		}
+	}
+	for id, p := range m.pats {
+		if p.OrgID == orgID && p.RevokedAt == nil {
+			p.RevokedAt = &now
+			m.pats[id] = p
+			patCnt++
+		}
+	}
+	return sessCnt, patCnt, nil
+}
+
+func (m *MemStore) MeasureOrganizationUsage(_ context.Context, orgID string) (*OrganizationUsage, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	q, ok := m.orgQuotas[orgID]
+	if !ok {
+		q = DefaultOrganizationQuota(orgID)
+	}
+	u := &OrganizationUsage{OrgID: orgID, Quota: q}
+	now := time.Now().UTC()
+	for _, usr := range m.users {
+		if usr.OrgID == orgID && usr.Status != UserStatusErased {
+			u.Users++
+		}
+	}
+	for _, s := range m.sessions {
+		if s.OrgID == orgID && s.RevokedAt == nil && s.ExpiresAt.After(now) {
+			u.ActiveSessions++
+		}
+	}
+	for _, p := range m.pats {
+		if p.OrgID == orgID && p.RevokedAt == nil && (p.ExpiresAt == nil || p.ExpiresAt.After(now)) {
+			u.ActivePATs++
+		}
+	}
+	return u, nil
+}
+
+func (m *MemStore) EraseOrganizationData(_ context.Context, orgID string) (map[string]int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sum := map[string]int64{}
+	for id, s := range m.sessions {
+		if s.OrgID == orgID {
+			delete(m.sessions, id)
+			sum["sessions"]++
+		}
+	}
+	for id, p := range m.pats {
+		if p.OrgID == orgID {
+			delete(m.pats, id)
+			sum["pats"]++
+		}
+	}
+	for id, t := range m.scimTokens {
+		if t.OrgID == orgID {
+			delete(m.scimTokens, id)
+			sum["scimTokens"]++
+		}
+	}
+	for id, idp := range m.idps {
+		if idp.OrgID == orgID {
+			delete(m.idps, id)
+			sum["providers"]++
+		}
+	}
+	for id, app := range m.apps {
+		if app.OrgID == orgID {
+			delete(m.apps, id)
+			sum["applications"]++
+		}
+	}
+	for id, g := range m.grants {
+		if g.OrgID == orgID {
+			delete(m.grants, id)
+			sum["grants"]++
+		}
+	}
+	for id, mk := range m.markings {
+		if mk.OrgID == orgID {
+			delete(m.markings, id)
+			sum["markings"]++
+		}
+	}
+	for id, u := range m.users {
+		if u.OrgID == orgID {
+			delete(m.users, id)
+			delete(m.userGroups, id)
+			sum["users"]++
+		}
+	}
+	for id, g := range m.groups {
+		if g.OrgID == orgID {
+			delete(m.groups, id)
+			sum["groups"]++
+		}
+	}
+	for id, r := range m.roles {
+		if r.OrgID == orgID {
+			delete(m.roles, id)
+			sum["roles"]++
+		}
+	}
+	return sum, nil
 }

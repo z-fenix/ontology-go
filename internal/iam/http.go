@@ -62,9 +62,16 @@ func (h *Handler) Routes() http.Handler {
 	r.Get("/device", h.serveHostedUI)
 	r.Get("/account", h.serveHostedUI)
 
-	// External IdP federation flows
+	// External IdP federation flows (OIDC/OAuth2 + standard SAML 2.0 SP)
 	r.Get("/auth/federation/{providerId}/start", h.handleFederationStart)
 	r.Get("/auth/federation/{providerId}/callback", h.handleFederationCallback)
+	for _, prefix := range []string{"/saml", "/iam/saml"} {
+		r.Get(prefix+"/{providerId}/metadata", h.handleSAMLMetadata)
+		r.Get(prefix+"/{providerId}/login", h.handleSAMLLogin)
+		r.Post(prefix+"/{providerId}/acs", h.handleSAMLACS)
+		r.Get(prefix+"/{providerId}/slo", h.handleSAMLSLO)
+		r.Post(prefix+"/{providerId}/slo", h.handleSAMLSLO)
+	}
 
 	// Standard RFC 7643 / RFC 7644 SCIM 2.0 Directory Sync endpoints
 	h.mountSCIMRoutes(r)
@@ -73,6 +80,8 @@ func (h *Handler) Routes() http.Handler {
 	r.Route("/api/v1/iam", func(r chi.Router) {
 		// Public auth endpoints (used by Hosted SSO UI & Web login)
 		r.Get("/public/config", h.handlePublicConfig)
+		r.Get("/providers/discover", h.handleDiscoverProviders)
+		r.Post("/providers/discover", h.handleDiscoverProviders)
 		r.Post("/auth/login", h.handleSessionLogin)
 		r.Post("/auth/ldap-login", h.handleLDAPLogin)
 		r.Post("/auth/mfa/enroll", h.handleRequiredMFAEnroll)
@@ -113,8 +122,16 @@ func (h *Handler) Routes() http.Handler {
 		// Administrators of the platform organization administer every organization, others only their own.
 		r.Get("/organizations", h.requireAdmin(h.handleListOrgs))
 		r.Post("/organizations", h.requirePlatformOrgAdmin(h.handleUpsertOrg))
+		r.Post("/organizations/onboard", h.requirePlatformOrgAdmin(h.handleOnboardOrg))
+		r.Get("/organizations/lifecycle-receipts", h.requireAdmin(h.handleListOrgLifecycleReceipts))
 		r.Put("/organizations/{id}", h.requireAdmin(h.handleUpsertOrg))
 		r.Delete("/organizations/{id}", h.requirePlatformOrgAdmin(h.handleDeleteOrg))
+		r.Post("/organizations/{id}/suspend", h.requirePlatformOrgAdmin(h.handleSuspendOrg))
+		r.Post("/organizations/{id}/resume", h.requirePlatformOrgAdmin(h.handleResumeOrg))
+		r.Post("/organizations/{id}/offboard", h.requirePlatformOrgAdmin(h.handleOffboardOrg))
+		r.Get("/organizations/{id}/quota", h.requireAdmin(h.handleGetOrgQuota))
+		r.Put("/organizations/{id}/quota", h.requirePlatformOrgAdmin(h.handleUpsertOrgQuota))
+		r.Get("/organizations/{id}/lifecycle-receipts", h.requireAdmin(h.handleListOrgLifecycleReceipts))
 
 		r.Get("/groups", h.requireAuth(h.handleListGroups))
 		r.Post("/groups", h.requireAdmin(h.handleUpsertGroup))
@@ -173,6 +190,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Delete("/providers/{id}/identities", h.requireAdmin(h.handleUnlinkProviderIdentity))
 		r.Post("/providers/{id}/test", h.requireAdmin(h.handleTestProvider))
 		r.Post("/providers/{id}/sync", h.requireAdmin(h.handleSyncProvider))
+		r.Post("/providers/{id}/saml/import-metadata", h.requireAdmin(h.handleImportSAMLMetadata))
 		r.Post("/scim/sync", h.requireAdmin(h.handleSCIMSync))
 		r.Get("/scim/tokens", h.requireAdmin(h.handleListSCIMTokens))
 		r.Post("/scim/tokens", h.requireAdmin(h.handleCreateSCIMToken))
@@ -190,6 +208,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/compliance/jit", h.requireAuth(h.handleListJITElevations))
 		r.Get("/compliance/jit/active", h.requireAuth(h.handleListActiveJIT))
 		r.Post("/compliance/jit", h.requireAuth(h.handleCreateJITElevation))
+		r.Post("/jit", h.requireAuth(h.handleCreateJITElevation))
 		r.Post("/compliance/jit/{id}/decide", h.requireAdmin(h.handleDecideJITElevation))
 		r.Post("/compliance/jit/{id}/revoke", h.requireAuth(h.handleRevokeJITElevation))
 
@@ -366,6 +385,8 @@ func writeSignInErr(w http.ResponseWriter, err error) bool {
 		writeErr(w, http.StatusLocked, "ACCOUNT_LOCKED", err.Error())
 	case errors.Is(err, ErrAccountDisabled):
 		writeErr(w, http.StatusForbidden, "ACCOUNT_DISABLED", err.Error())
+	case errors.Is(err, ErrOrgSuspended):
+		writeErr(w, http.StatusForbidden, "ORGANIZATION_SUSPENDED", err.Error())
 	case errors.Is(err, ErrFederationLinkRequired):
 		writeErr(w, http.StatusConflict, "FEDERATION_LINK_REQUIRED", err.Error())
 	default:
@@ -521,7 +542,10 @@ func (h *Handler) handleDemoLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "USER_NOT_FOUND", "active demo user not found")
 		return
 	}
-	if org, _ := h.Svc.Store.GetOrganization(r.Context(), u.OrgID); !h.Svc.demoLoginAllowed(org) {
+	if org, _ := h.Svc.Store.GetOrganization(r.Context(), u.OrgID); org != nil && org.Status != "" && org.Status != OrgStatusActive {
+		writeErr(w, http.StatusForbidden, "ORGANIZATION_SUSPENDED", "organization is suspended or offboarded")
+		return
+	} else if !h.Svc.demoLoginAllowed(org) {
 		writeErr(w, http.StatusForbidden, "DEMO_LOGIN_DISABLED", "demo quick-login is disabled by organization policy")
 		return
 	}
@@ -1132,6 +1156,9 @@ func (h *Handler) handleCreateOrUpdateUser(w http.ResponseWriter, r *http.Reques
 			Status:   firstNonEmpty(req.Status, UserStatusActive),
 		}
 		if !requireOrg(w, cc, u.OrgID) {
+			return
+		}
+		if !h.enforceOrgUserQuota(w, r, u.OrgID) {
 			return
 		}
 	}

@@ -118,6 +118,7 @@ var DiagRules = []DiagRule{
 	{Code: "OT035", Severity: SevError, Title: "对象 TTL 自动归档策略非法", Description: "retention 仅支持物化对象类型，ttlDays 须大于 0，archiveDataset 必须为合法非空数据集标识，mode 仅支持 SOFT_DELETE 或 HARD_DELETE。"},
 	{Code: "OT036", Severity: SevError, Title: "连接器安全配置非法", Description: "sftp 连接器必须提供 hostKeyFingerprint（防中间人攻击），webhook_push 连接器必须提供合法的 hmacSecretRef（vault:// 或 env://）。"},
 	{Code: "OT037", Severity: SevError, Title: "属性渲染元数据或条件格式规则非法", Description: "renderHints 的 format、precision、currencyCode 与 conditionalFormatting 算子/语义色阶必须合法且与属性数据类型兼容。"},
+	{Code: "OT038", Severity: SevError, Title: "对象密级继承或行级写策略配置非法", Description: "markingInheritance 的 defaultMarkings 须符合 CATEGORY:NAME 格式且 inheritFromLinks 须指向当前对象类型关联的已声明链接；writePolicy 须声明至少一条合法 ABAC 谓词规则且 operations 仅支持 CREATE/MODIFY/DELETE。"},
 	{Code: "WS001", Severity: SevError, Title: "Writeback Sink 定义非法", Description: "writebackSink 必须具有唯一的 apiName，精确指定 connector 或 webhook 之一，并提供必填目标表或主题及合法操作列表。"},
 	{Code: "WS002", Severity: SevError, Title: "Writeback Sink 引用了未知本体资产", Description: "writebackSink 引用的 objectType、connector、webhook 或 columnMapping 属性必须在本体中已声明且类型受支持。"},
 	{Code: "AU006", Severity: SevError, Title: "ObjectSet 集合触发器配置非法", Description: "trigger.objectSet 必须引用已存在的 objectType、合法的 mode（ADDED/REMOVED/THRESHOLD），且 THRESHOLD 模式必须提供 thresholdOp 与 thresholdValue。"},

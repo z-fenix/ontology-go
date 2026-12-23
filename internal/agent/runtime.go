@@ -70,6 +70,8 @@ type Runtime struct {
 
 	// RequesterTokens obtains the owner's credentials for an approved request when the kept ones have expired.
 	RequesterTokens *auth.RequesterTokens
+	// TenantPolicy supplies live per-organization quotas (e.g. MaxDailyLLMCostCny) and suspended status.
+	TenantPolicy *auth.RuntimePolicy
 	// Notify, when set, emits in-app and external channel notifications for Agent & Workflow HITL approvals.
 	Notify *notify.Service
 
@@ -603,6 +605,17 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 			sess.Status = SessionAborted
 			_ = rt.Store.UpdateSession(ctx, sess)
 			return ctx.Err()
+		}
+		if rt.TenantPolicy != nil {
+			orgID := tenant.OrgFrom(ctx)
+			if q, ok := rt.TenantPolicy.QuotaForOrg(orgID); ok && q.MaxDailyLLMCostCny > 0 {
+				if qerr := rt.TenantPolicy.CheckQuotaDimension(orgID, "daily_llm_cost_cny", sess.TotalCostCNY, 0, q.MaxDailyLLMCostCny); qerr != nil {
+					sess.Status = SessionFailed
+					_ = rt.Store.UpdateSession(ctx, sess)
+					rt.emit(ctx, sess.SessionID, "quota.exceeded", map[string]any{"error": qerr.Error()})
+					return qerr
+				}
+			}
 		}
 		if rt.Quotas != nil {
 			if qerr := rt.Quotas.CheckQuota(ctx, caller.ID, sess.Ontology, ""); qerr != nil {

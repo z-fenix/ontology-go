@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -739,13 +740,81 @@ func (e *Engine) checkEditsDetailed(ctx context.Context, ont *spec.CompiledOntol
 		}
 	}
 
+	// Collect any parent object references needed for MarkingInheritance (FK properties + intra-action OpLink).
+	parentRefsToLoad := map[objstore.ObjectRef]bool{}
+	linkParentsByChild := map[objstore.ObjectRef][]objstore.ObjectRef{}
+	for _, ed := range edits {
+		if ed.Op == objstore.OpLink {
+			if lt := ont.LinkTypes[ed.LinkType]; lt != nil {
+				for _, pair := range [][2]objstore.ObjectRef{{ed.Ref, ed.Target}, {ed.Target, ed.Ref}} {
+					childRef, parentRef := pair[0], pair[1]
+					if childOT := ont.ObjectTypes[childRef.Type]; childOT != nil && childOT.MarkingInheritance != nil {
+						for _, linkRef := range childOT.MarkingInheritance.InheritFromLinks {
+							if res, ok := authz.ResolveParentLinkTarget(ont, childOT, linkRef); ok && res.LinkType.APIName == lt.APIName && res.ParentType == parentRef.Type {
+								linkParentsByChild[childRef] = append(linkParentsByChild[childRef], parentRef)
+								if _, ok := current[parentRef]; !ok {
+									parentRefsToLoad[parentRef] = true
+								}
+							}
+						}
+					}
+				}
+			}
+			continue
+		}
+		if ed.Op == objstore.OpCreate || ed.Op == objstore.OpModify {
+			if ot := ont.ObjectTypes[ed.Ref.Type]; ot != nil && ot.MarkingInheritance != nil {
+				for _, linkRef := range ot.MarkingInheritance.InheritFromLinks {
+					res, ok := authz.ResolveParentLinkTarget(ont, ot, linkRef)
+					if !ok || res.FKProperty == "" {
+						continue
+					}
+					fkVal, present := ed.Changes[res.FKProperty]
+					if !present {
+						if curObj := current[ed.Ref]; curObj != nil {
+							fkVal = curObj.Props[res.FKProperty]
+						}
+					}
+					if fkVal != nil {
+						pkStr := strings.TrimSpace(fmtPK(fkVal))
+						if pkStr != "" {
+							parentRef := objstore.ObjectRef{Type: res.ParentType, PK: pkStr}
+							if _, ok := current[parentRef]; !ok {
+								parentRefsToLoad[parentRef] = true
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	parentObjects := map[objstore.ObjectRef]*objstore.Object{}
+	for ref, o := range current {
+		parentObjects[ref] = o
+	}
+	if len(parentRefsToLoad) > 0 {
+		refs := make([]objstore.ObjectRef, 0, len(parentRefsToLoad))
+		for ref := range parentRefsToLoad {
+			refs = append(refs, ref)
+		}
+		loadedParents, lerr := e.loader(ctx).GetMany(ctx, ont, refs)
+		if lerr != nil {
+			return nil, nil, nil, lerr
+		}
+		for ref, o := range loadedParents {
+			parentObjects[ref] = o
+		}
+	}
+
 	deleted, err := e.deletedTargets(ctx, ont, edits)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 
 	principal := actorPrincipal(actor)
+	actorCtx := actor.ActorContext()
 	state := map[objstore.ObjectRef]map[string]any{}
+	resolvedMarkings := map[objstore.ObjectRef][]string{}
 	before := map[objstore.ObjectRef]map[string]any{}
 	beforeVersions := map[objstore.ObjectRef]int64{}
 	beforeMarkings := map[objstore.ObjectRef][]string{}
@@ -754,10 +823,12 @@ func (e *Engine) checkEditsDetailed(ctx context.Context, ont *spec.CompiledOntol
 			beforeVersions[ref] = o.Version
 			if len(o.Markings) > 0 {
 				beforeMarkings[ref] = append([]string(nil), o.Markings...)
+				resolvedMarkings[ref] = append([]string(nil), o.Markings...)
 			}
 		}
 	}
-	for _, ed := range edits {
+	for i := range edits {
+		ed := &edits[i]
 		if ed.Op == objstore.OpLink || ed.Op == objstore.OpUpdateLink || ed.Op == objstore.OpUnlink {
 			lt, ok := ont.LinkTypes[ed.LinkType]
 			if !ok {
@@ -772,11 +843,48 @@ func (e *Engine) checkEditsDetailed(ctx context.Context, ont *spec.CompiledOntol
 					return nil, nil, nil, fail("link %s: unknown edge property %q", ed.LinkType, prop)
 				}
 				if !authz.PropertyPermittedByMarkings(p, actor.Markings) {
-					return nil, nil, nil, apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
-						"edge property %s.%s requires markings not held by caller", lt.APIName, prop)
+					missingMarks := authz.MissingMarkings(actor.Markings, p.Markings)
+					return nil, nil, nil, authz.MarkingForbiddenError("FIELD_NOT_PERMITTED",
+						fmt.Sprintf("edge property %s.%s requires markings %v not held by caller", lt.APIName, prop, missingMarks),
+						missingMarks, ed.Ref.Type, ed.Ref.PK)
 				}
 				if err := checkProperty(ont, p, v); err != nil {
 					return nil, nil, nil, fail("link %s.%s: %v", lt.APIName, prop, err)
+				}
+			}
+			// Enforce marking inheritance on standalone OpLink (prevent mounting low-marking child onto high-marking parent).
+			if ed.Op == objstore.OpLink {
+				for _, pair := range [][2]objstore.ObjectRef{{ed.Ref, ed.Target}, {ed.Target, ed.Ref}} {
+					childRef, parentRef := pair[0], pair[1]
+					childOT := ont.ObjectTypes[childRef.Type]
+					if childOT == nil || childOT.MarkingInheritance == nil {
+						continue
+					}
+					for _, linkRef := range childOT.MarkingInheritance.InheritFromLinks {
+						res, ok := authz.ResolveParentLinkTarget(ont, childOT, linkRef)
+						if !ok || res.LinkType.APIName != lt.APIName || res.ParentType != parentRef.Type {
+							continue
+						}
+						var parentMarks []string
+						if pot := ont.ObjectTypes[parentRef.Type]; pot != nil {
+							parentMarks = authz.UnionMarkings(parentMarks, pot.Markings)
+						}
+						if po := parentObjects[parentRef]; po != nil {
+							parentMarks = authz.UnionMarkings(parentMarks, po.Markings)
+						}
+						if rm := resolvedMarkings[parentRef]; len(rm) > 0 {
+							parentMarks = authz.UnionMarkings(parentMarks, rm)
+						}
+						inherited, missingMarks := authz.EnforceMarkingInheritance(actor.Markings, resolvedMarkings[childRef], parentMarks)
+						if len(missingMarks) > 0 {
+							return nil, nil, nil, authz.MarkingForbiddenError("MARKING_INHERITANCE_FORBIDDEN",
+								fmt.Sprintf("linking %s to %s requires inherited CBAC markings %v not held by caller", childRef, parentRef, missingMarks),
+								missingMarks, childRef.Type, childRef.PK)
+						}
+						if len(inherited) > 0 {
+							resolvedMarkings[childRef] = inherited
+						}
+					}
 				}
 			}
 			continue
@@ -786,8 +894,10 @@ func (e *Engine) checkEditsDetailed(ctx context.Context, ont *spec.CompiledOntol
 			return nil, nil, nil, fail("unknown object type %q", ed.Ref.Type)
 		}
 		if !authz.ObjectTypePermittedByMarkings(ot, actor.Markings) {
-			return nil, nil, nil, apperr.New(http.StatusForbidden, "MARKING_REQUIRED",
-				"object type %s requires markings not held by caller", ot.APIName)
+			missingMarks := authz.MissingMarkings(actor.Markings, ot.Markings)
+			return nil, nil, nil, authz.MarkingForbiddenError("MARKING_REQUIRED",
+				fmt.Sprintf("object type %s requires markings %v not held by caller", ot.APIName, missingMarks),
+				missingMarks, ot.APIName, ed.Ref.PK)
 		}
 		for prop, v := range ed.Changes {
 			p := ot.Properties[prop]
@@ -795,8 +905,10 @@ func (e *Engine) checkEditsDetailed(ctx context.Context, ont *spec.CompiledOntol
 				return nil, nil, nil, fail("%s: unknown property %q", ed.Ref, prop)
 			}
 			if !authz.PropertyPermittedByMarkings(p, actor.Markings) {
-				return nil, nil, nil, apperr.New(http.StatusForbidden, "FIELD_NOT_PERMITTED",
-					"modifying %s.%s requires markings %v", ot.APIName, prop, p.Markings)
+				missingMarks := authz.MissingMarkings(actor.Markings, p.Markings)
+				return nil, nil, nil, authz.MarkingForbiddenError("FIELD_NOT_PERMITTED",
+					fmt.Sprintf("modifying %s.%s requires markings %v", ot.APIName, prop, missingMarks),
+					missingMarks, ot.APIName, ed.Ref.PK)
 			}
 			if err := checkProperty(ont, p, v); err != nil {
 				return nil, nil, nil, fail("%s.%s: %v", ed.Ref, prop, err)
@@ -832,6 +944,41 @@ func (e *Engine) checkEditsDetailed(ctx context.Context, ont *spec.CompiledOntol
 			}
 			m[ot.PrimaryKey] = ed.Ref.PK
 			state[ed.Ref] = m
+
+			// Evaluate MarkingInheritance (defaultMarkings + inheritFromLinks union).
+			if ot.MarkingInheritance != nil {
+				parentSets := collectParentMarkingsForEdit(ont, ot, ed.Ref, m, parentObjects, resolvedMarkings, linkParentsByChild[ed.Ref])
+				inherited, missingMarks := authz.EnforceMarkingInheritance(actor.Markings, ot.MarkingInheritance.DefaultMarkings, ed.Markings, parentSets)
+				if len(missingMarks) > 0 {
+					return nil, nil, nil, authz.MarkingForbiddenError("MARKING_INHERITANCE_FORBIDDEN",
+						fmt.Sprintf("creating %s requires inherited CBAC markings %v not held by caller", ed.Ref, missingMarks),
+						missingMarks, ot.APIName, ed.Ref.PK)
+				}
+				if len(inherited) > 0 {
+					ed.Markings = inherited
+					ed.SetMarkings = true
+					resolvedMarkings[ed.Ref] = inherited
+				}
+			} else if len(ed.Markings) > 0 {
+				resolvedMarkings[ed.Ref] = authz.NormalizeMarkings(ed.Markings)
+			}
+
+			// Evaluate row-level ABAC writePolicy for CREATE.
+			if ot.WritePolicy != nil {
+				allowed, _, failedExpr, werr := authz.MatchWritePolicy(ot, "CREATE", actorCtx, m)
+				if werr != nil {
+					return nil, nil, nil, apperr.New(http.StatusInternalServerError, "WRITE_POLICY_ERROR", "writePolicy evaluation failed").Wrap(werr)
+				}
+				if !allowed {
+					return nil, nil, nil, apperr.New(http.StatusForbidden, "WRITE_POLICY_DENIED",
+						"creating %s denied by object writePolicy", ed.Ref).WithDetails(map[string]any{
+						"objectType": ot.APIName,
+						"primaryKey": ed.Ref.PK,
+						"operation":  "CREATE",
+						"rule":       failedExpr,
+					})
+				}
+			}
 		case objstore.OpModify, objstore.OpDelete:
 			o := current[ed.Ref]
 			m, ok := state[ed.Ref]
@@ -840,8 +987,10 @@ func (e *Engine) checkEditsDetailed(ctx context.Context, ont *spec.CompiledOntol
 					return nil, nil, nil, apperr.New(http.StatusBadRequest, "OBJECT_NOT_FOUND", "object %s not found", ed.Ref)
 				}
 				if !authz.SatisfiesMarkings(actor.Markings, o.Markings) {
-					return nil, nil, nil, apperr.New(http.StatusForbidden, "MARKING_REQUIRED",
-						"not allowed to edit %s: missing required CBAC markings", ed.Ref)
+					missingMarks := authz.MissingMarkings(actor.Markings, o.Markings)
+					return nil, nil, nil, authz.MarkingForbiddenError("MARKING_REQUIRED",
+						fmt.Sprintf("not allowed to edit %s: missing required CBAC markings %v", ed.Ref, missingMarks),
+						missingMarks, ot.APIName, ed.Ref.PK)
 				}
 				before[ed.Ref] = objectMap(o)
 				beforeVersions[ed.Ref] = o.Version
@@ -851,8 +1000,39 @@ func (e *Engine) checkEditsDetailed(ctx context.Context, ont *spec.CompiledOntol
 				m = objectMap(o)
 			}
 			if ed.Op == objstore.OpDelete {
+				if ot.WritePolicy != nil {
+					allowed, _, failedExpr, werr := authz.MatchWritePolicy(ot, "DELETE", actorCtx, m)
+					if werr != nil {
+						return nil, nil, nil, apperr.New(http.StatusInternalServerError, "WRITE_POLICY_ERROR", "writePolicy evaluation failed").Wrap(werr)
+					}
+					if !allowed {
+						return nil, nil, nil, apperr.New(http.StatusForbidden, "WRITE_POLICY_DENIED",
+							"deleting %s denied by object writePolicy", ed.Ref).WithDetails(map[string]any{
+							"objectType": ot.APIName,
+							"primaryKey": ed.Ref.PK,
+							"operation":  "DELETE",
+							"rule":       failedExpr,
+						})
+					}
+				}
 				state[ed.Ref] = nil
 				continue
+			}
+			// Check writePolicy against pre-edit state before modifying (prevents mutating rows outside actor's write scope).
+			if ot.WritePolicy != nil {
+				allowed, _, failedExpr, werr := authz.MatchWritePolicy(ot, "MODIFY", actorCtx, m)
+				if werr != nil {
+					return nil, nil, nil, apperr.New(http.StatusInternalServerError, "WRITE_POLICY_ERROR", "writePolicy evaluation failed").Wrap(werr)
+				}
+				if !allowed {
+					return nil, nil, nil, apperr.New(http.StatusForbidden, "WRITE_POLICY_DENIED",
+						"modifying %s denied by object writePolicy", ed.Ref).WithDetails(map[string]any{
+						"objectType": ot.APIName,
+						"primaryKey": ed.Ref.PK,
+						"operation":  "MODIFY",
+						"rule":       failedExpr,
+					})
+				}
 			}
 			if ed.SetMarkings {
 				var curMarkings []string
@@ -867,6 +1047,49 @@ func (e *Engine) checkEditsDetailed(ctx context.Context, ont *spec.CompiledOntol
 				m[k] = v
 			}
 			state[ed.Ref] = m
+
+			// Re-evaluate MarkingInheritance on MODIFY (e.g. when FK changes to a higher-marking parent).
+			if ot.MarkingInheritance != nil {
+				var curMarkings []string
+				if o != nil {
+					curMarkings = o.Markings
+				}
+				parentSets := collectParentMarkingsForEdit(ont, ot, ed.Ref, m, parentObjects, resolvedMarkings, linkParentsByChild[ed.Ref])
+				baseMarks := curMarkings
+				if ed.SetMarkings {
+					baseMarks = ed.Markings
+				}
+				inherited, missingMarks := authz.EnforceMarkingInheritance(actor.Markings, baseMarks, parentSets)
+				if len(missingMarks) > 0 {
+					return nil, nil, nil, authz.MarkingForbiddenError("MARKING_INHERITANCE_FORBIDDEN",
+						fmt.Sprintf("modifying %s requires inherited CBAC markings %v not held by caller", ed.Ref, missingMarks),
+						missingMarks, ot.APIName, ed.Ref.PK)
+				}
+				if len(inherited) > 0 && !slices.Equal(authz.NormalizeMarkings(curMarkings), inherited) {
+					ed.Markings = inherited
+					ed.SetMarkings = true
+				}
+				if len(inherited) > 0 {
+					resolvedMarkings[ed.Ref] = inherited
+				}
+			}
+
+			// Re-evaluate writePolicy against post-edit state (prevents reassigning row out of authorized boundary).
+			if ot.WritePolicy != nil {
+				allowed, _, failedExpr, werr := authz.MatchWritePolicy(ot, "MODIFY", actorCtx, m)
+				if werr != nil {
+					return nil, nil, nil, apperr.New(http.StatusInternalServerError, "WRITE_POLICY_ERROR", "writePolicy evaluation failed").Wrap(werr)
+				}
+				if !allowed {
+					return nil, nil, nil, apperr.New(http.StatusForbidden, "WRITE_POLICY_DENIED",
+						"post-edit state of %s violates object writePolicy", ed.Ref).WithDetails(map[string]any{
+						"objectType": ot.APIName,
+						"primaryKey": ed.Ref.PK,
+						"operation":  "MODIFY",
+						"rule":       failedExpr,
+					})
+				}
+			}
 		}
 	}
 	for ref, m := range state {
@@ -884,6 +1107,48 @@ func (e *Engine) checkEditsDetailed(ctx context.Context, ont *spec.CompiledOntol
 }
 
 func reqActorOr(a Actor) Actor { return a }
+
+func collectParentMarkingsForEdit(
+	ont *spec.CompiledOntology,
+	ot *spec.ObjectType,
+	childRef objstore.ObjectRef,
+	props map[string]any,
+	parentObjects map[objstore.ObjectRef]*objstore.Object,
+	resolvedMarkings map[objstore.ObjectRef][]string,
+	linkedParents []objstore.ObjectRef,
+) []string {
+	if ot == nil || ot.MarkingInheritance == nil {
+		return nil
+	}
+	var all []string
+	collectFromParent := func(parentRef objstore.ObjectRef) {
+		if pot := ont.ObjectTypes[parentRef.Type]; pot != nil && len(pot.Markings) > 0 {
+			all = authz.UnionMarkings(all, pot.Markings)
+		}
+		if po := parentObjects[parentRef]; po != nil && len(po.Markings) > 0 {
+			all = authz.UnionMarkings(all, po.Markings)
+		}
+		if rm := resolvedMarkings[parentRef]; len(rm) > 0 {
+			all = authz.UnionMarkings(all, rm)
+		}
+	}
+	for _, linkRef := range ot.MarkingInheritance.InheritFromLinks {
+		res, ok := authz.ResolveParentLinkTarget(ont, ot, linkRef)
+		if !ok || res.FKProperty == "" {
+			continue
+		}
+		if fv, ok := props[res.FKProperty]; ok && fv != nil {
+			pkStr := strings.TrimSpace(fmtPK(fv))
+			if pkStr != "" {
+				collectFromParent(objstore.ObjectRef{Type: res.ParentType, PK: pkStr})
+			}
+		}
+	}
+	for _, parentRef := range linkedParents {
+		collectFromParent(parentRef)
+	}
+	return all
+}
 
 func hasCreateOrModify(at *spec.ActionType) bool {
 	if at == nil {

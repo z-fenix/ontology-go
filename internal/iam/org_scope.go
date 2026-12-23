@@ -10,11 +10,27 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+// isSuperPlatformAdmin reports whether cc belongs to the platform organization and holds
+// deployment-wide platform administration privileges (not merely scoped org_admin).
+func isSuperPlatformAdmin(cc *callerCtx) bool {
+	if cc == nil || cc.Identity == nil || cc.Identity.User.OrgID != platformOrgID {
+		return false
+	}
+	if containsStr(cc.Identity.EffectiveGroups, "sys_admin") || containsStr(cc.Identity.Roles, "platform_admin") {
+		return true
+	}
+	// If the caller passed requireAdmin without org_admin-only role (e.g. OpenFGA iam_admin grant), allow platform scope.
+	return !containsStr(cc.Identity.Roles, "org_admin")
+}
+
 // administersOrg reports whether an administrator may read or change data of orgID. The caller must
-// already have passed requireAdmin: administrators of the platform organization administer every
-// organization, all others only their own.
+// already have passed requireAdmin: super-administrators of the platform organization administer every
+// organization; org_admin and non-platform administrators administer only their own.
 func administersOrg(cc *callerCtx, orgID string) bool {
-	return cc.Identity.User.OrgID == platformOrgID || cc.Identity.User.OrgID == firstNonEmpty(orgID, platformOrgID)
+	if isSuperPlatformAdmin(cc) {
+		return true
+	}
+	return cc != nil && cc.Identity != nil && cc.Identity.User.OrgID == firstNonEmpty(orgID, platformOrgID)
 }
 
 func requireOrg(w http.ResponseWriter, cc *callerCtx, orgID string) bool {
@@ -28,7 +44,7 @@ func requireOrg(w http.ResponseWriter, cc *callerCtx, orgID string) bool {
 // requirePlatformOrgAdmin guards deployment-wide settings: organizations, signing keys and raw OpenFGA tuples.
 func (h *Handler) requirePlatformOrgAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return h.requireAdmin(func(w http.ResponseWriter, r *http.Request) {
-		if callerFrom(r.Context()).Identity.User.OrgID != platformOrgID {
+		if !isSuperPlatformAdmin(callerFrom(r.Context())) {
 			writeErr(w, http.StatusForbidden, "PLATFORM_ADMIN_REQUIRED", "only administrators of the platform organization may do this")
 			return
 		}
@@ -41,7 +57,7 @@ func (h *Handler) requirePlatformOrgAdmin(next http.HandlerFunc) http.HandlerFun
 func (h *Handler) listedOrg(w http.ResponseWriter, r *http.Request) (string, bool) {
 	cc := callerFrom(r.Context())
 	own, asked := cc.Identity.User.OrgID, strings.TrimSpace(r.URL.Query().Get("orgId"))
-	if own == platformOrgID && h.isAdmin(r.Context()) {
+	if isSuperPlatformAdmin(cc) && h.isAdmin(r.Context()) {
 		return asked, true
 	}
 	if asked != "" && asked != own {
@@ -96,7 +112,7 @@ func (h *Handler) administeredSubject(w http.ResponseWriter, r *http.Request, su
 // mayGrantOn reports whether the caller may hand out permissions on an object. Platform resources belong to
 // the platform organization; ontologies belong to the organizations that list them.
 func (h *Handler) mayGrantOn(ctx context.Context, cc *callerCtx, objectType, objectID string) bool {
-	if cc.Identity.User.OrgID == platformOrgID {
+	if isSuperPlatformAdmin(cc) {
 		return true
 	}
 	switch objectType {

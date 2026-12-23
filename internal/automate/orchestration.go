@@ -12,9 +12,10 @@ import (
 // and dispatches idempotent event-driven cascade events for downstream pipelines and materializations
 // with maxCascadeDepth and cooldown protection.
 type DatasetOrchestrationWorker struct {
-	Ontologies   OntologySource
-	Orchestrator *pipeline.Orchestrator
-	Interval     time.Duration
+	Ontologies     OntologySource
+	Orchestrator   *pipeline.Orchestrator
+	Interval       time.Duration
+	IsOrgSuspended func(orgID string) bool
 }
 
 // Run polls and processes pending dataset cascade events until ctx is cancelled.

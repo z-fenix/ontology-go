@@ -38,6 +38,7 @@ import { GeoMapCanvas, type GeoMapMarker, type GeoMapShape, type GeoSpatialQuery
 import { GovernedExportModal } from "../components/GovernedExportModal";
 import { FormattedPropertyValue } from "../utils/propertyRender";
 import { MarkdownContent } from "../components/MarkdownContent";
+import { MissingMarkingCallout } from "../components/MissingMarkingJitModal";
 import { NL2QueryBar } from "../components/NL2QueryBar";
 import { ObjectCommentsPanel } from "../components/ObjectCommentsPanel";
 import { ObjectTimeTravelPanel } from "../components/ObjectTimeTravelPanel";
@@ -376,7 +377,7 @@ export function ObjectExplorerView({
   const [createActionName, setCreateActionName] = useState("");
   const [createParams, setCreateParams] = useState<Record<string, string>>({});
   const [createBusy, setCreateBusy] = useState(false);
-  const [createMsg, setCreateMsg] = useState<{ tone: "success" | "danger"; text: string } | null>(null);
+  const [createMsg, setCreateMsg] = useState<{ tone: "success" | "danger"; text: string; rawErr?: unknown } | null>(null);
 
   // Inline Action execution inside 360° Drawer
   const applicableActions = useMemo(() => {
@@ -390,7 +391,7 @@ export function ObjectExplorerView({
   const [chosenAction, setChosenAction] = useState<string>("");
   const [actionParams, setActionParams] = useState<Record<string, string>>({});
   const [actionBusy, setActionBusy] = useState(false);
-  const [actionMsg, setActionMsg] = useState<{ tone: "success" | "danger" | "warning"; text: string } | null>(null);
+  const [actionMsg, setActionMsg] = useState<{ tone: "success" | "danger" | "warning"; text: string; rawErr?: unknown } | null>(null);
   const [paramOptions, setParamOptions] = useState<Record<string, Array<{ value: string; label: string }>>>({});
 
   // Live ObjectSet SSE Watch state
@@ -787,7 +788,7 @@ export function ObjectExplorerView({
         if (!isPendingApproval) void fetchObjects();
       }
     } catch (e) {
-      setActionMsg({ tone: "danger", text: translateApiError(e, t) });
+      setActionMsg({ tone: "danger", text: translateApiError(e, t), rawErr: e });
     } finally {
       setActionBusy(false);
     }
@@ -822,7 +823,7 @@ export function ObjectExplorerView({
       setCreateModalOpen(false);
       void fetchObjects();
     } catch (e) {
-      setCreateMsg({ tone: "danger", text: translateApiError(e, t) });
+      setCreateMsg({ tone: "danger", text: translateApiError(e, t), rawErr: e });
     } finally {
       setCreateBusy(false);
     }
@@ -1654,7 +1655,12 @@ export function ObjectExplorerView({
                 </div>
               );
             })}
-          {createMsg && <Callout tone={createMsg.tone}>{createMsg.text}</Callout>}
+          {createMsg && (
+            <>
+              <Callout tone={createMsg.tone}>{createMsg.text}</Callout>
+              {createMsg.rawErr ? <MissingMarkingCallout session={session} error={createMsg.rawErr} /> : null}
+            </>
+          )}
         </div>
       </Modal>
 
@@ -2029,7 +2035,12 @@ export function ObjectExplorerView({
                               </div>
                             );
                           })}
-                          {actionMsg && <Callout tone={actionMsg.tone}>{actionMsg.text}</Callout>}
+                          {actionMsg && (
+                            <>
+                              <Callout tone={actionMsg.tone}>{actionMsg.text}</Callout>
+                              {actionMsg.rawErr ? <MissingMarkingCallout session={session} error={actionMsg.rawErr} /> : null}
+                            </>
+                          )}
                           <div className="flex items-center gap-2 pt-1">
                             <Button loading={actionBusy} className="flex-1" onClick={() => void handleRunAction("validate")}>
                               {t("explorer.btnValidate")}

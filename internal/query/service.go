@@ -22,6 +22,7 @@ import (
 	"github.com/acme/ontology/internal/action"
 	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/audit"
+	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/media"
 	"github.com/acme/ontology/internal/notify"
@@ -162,7 +163,8 @@ type Service struct {
 	ActionServiceURL string
 
 	// Attachments serves two-phase S3 attachment upload presigning and authorization-gated downloads.
-	Attachments *attachment.Manager
+	Attachments  *attachment.Manager
+	TenantPolicy *auth.RuntimePolicy
 
 	// Notify emits in-app & multi-channel notifications for extraction review alerts and object @mentions.
 	Notify *notify.Service

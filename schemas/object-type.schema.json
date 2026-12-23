@@ -163,6 +163,12 @@
      },
      "description": "Mandatory CBAC markings required to access objects of this type (OT026)."
     },
+    "markingInheritance": {
+     "$ref": "object-type.schema.json#/$defs/markingInheritance"
+    },
+    "writePolicy": {
+     "$ref": "object-type.schema.json#/$defs/writePolicy"
+    },
     "tenantScope": {
      "type": "string",
      "enum": [
@@ -756,6 +762,87 @@
        "expr"
       ],
       "properties": {
+       "expr": {
+        "type": "string",
+        "minLength": 1
+       },
+       "description": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   }
+  },
+  "markingInheritance": {
+   "description": "Automatic CBAC marking defaults and parent-link union inheritance enforced across all write paths (OT038).",
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "defaultMarkings": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "pattern": "^(CLASSIFICATION|COMPARTMENT|EXPORT_CONTROL|ORGANIZATION):[A-Z0-9][A-Z0-9_-]{0,62}$"
+     },
+     "description": "Mandatory CBAC markings automatically applied to every newly created object of this type."
+    },
+    "inheritFromLinks": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1
+     },
+     "description": "LinkType apiNames or navigation names on this object type whose target parent object markings are automatically unioned."
+    }
+   }
+  },
+  "writePolicy": {
+   "description": "Row-level ABAC write policy evaluated on CREATE/MODIFY/DELETE using RestrictedView expression syntax (OT038).",
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "rules"
+   ],
+   "properties": {
+    "combine": {
+     "type": "string",
+     "enum": [
+      "ALL",
+      "ANY"
+     ],
+     "description": "How multiple rules combine: ALL (AND, default) or ANY (OR)."
+    },
+    "bypassRoles": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1
+     },
+     "description": "Explicit IAM roles or groups permitted to bypass this write policy."
+    },
+    "rules": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "expr"
+      ],
+      "properties": {
+       "operations": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "enum": [
+          "CREATE",
+          "MODIFY",
+          "DELETE"
+         ]
+        },
+        "description": "Write operations governed by this rule (CREATE, MODIFY, DELETE); empty applies to all."
+       },
        "expr": {
         "type": "string",
         "minLength": 1

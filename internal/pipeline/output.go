@@ -12,7 +12,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/objstore"
+	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -183,6 +186,9 @@ func (e *Executor) materializeRows(ctx context.Context, tx pgx.Tx, ont *spec.Com
 			return 0, 0, err
 		}
 	}
+	if err := e.applyMarkingInheritanceAndWritePolicy(ctx, tx, ont, out.ot, src, actor); err != nil {
+		return 0, 0, err
+	}
 	if out.ot.Datasource == nil {
 		return e.writeObjects(ctx, tx, ont, out.ot, src, actor)
 	}
@@ -287,7 +293,17 @@ func (e *Executor) writeObjects(ctx context.Context, tx pgx.Tx, ont *spec.Compil
 			after = map[string]any{}
 		}
 		maps.Copy(after, r.Props)
-		if _, err := e.Objects.ApplyEdits(ctx, tx, ont, []objstore.Edit{{Op: op, Ref: refs[i], Changes: r.Props}}); err != nil {
+		var existingMarks []string
+		if curObj := existing[refs[i]]; curObj != nil {
+			existingMarks = curObj.Markings
+		}
+		finalMarks := authz.UnionMarkings(existingMarks, r.Markings)
+		edit := objstore.Edit{Op: op, Ref: refs[i], Changes: r.Props}
+		if len(finalMarks) > 0 {
+			edit.Markings = finalMarks
+			edit.SetMarkings = true
+		}
+		if _, err := e.Objects.ApplyEdits(ctx, tx, ont, []objstore.Edit{edit}); err != nil {
 			return inserted, updated, err
 		}
 		if err := objstore.RecordObjectSnapshot(ctx, tx, objstore.ObjectSnapshot{
@@ -358,4 +374,105 @@ func asTime(v any) (time.Time, bool) {
 	}
 	t, err := time.Parse(time.RFC3339Nano, nonEmptyStr(v))
 	return t, err == nil
+}
+
+// applyMarkingInheritanceAndWritePolicy resolves automatic marking inheritance (defaultMarkings
+// plus FK parent markings) and enforces object-level writePolicy across pipeline object writes.
+func (e *Executor) applyMarkingInheritanceAndWritePolicy(
+	ctx context.Context,
+	tx pgx.Tx,
+	ont *spec.CompiledOntology,
+	ot *spec.ObjectType,
+	rows []objstore.SourceRow,
+	actor string,
+) error {
+	if ot == nil || len(rows) == 0 {
+		return nil
+	}
+	callerMarkings, enforceCallerMarkings := objstore.CallerMarkingsFrom(ctx)
+	if ot.MarkingInheritance != nil {
+		var parentResolutions []authz.ParentLinkResolution
+		for _, linkRef := range ot.MarkingInheritance.InheritFromLinks {
+			if res, ok := authz.ResolveParentLinkTarget(ont, ot, linkRef); ok && res.FKProperty != "" {
+				parentResolutions = append(parentResolutions, res)
+			}
+		}
+		parentMap := map[objstore.ObjectRef]*objstore.Object{}
+		if len(parentResolutions) > 0 {
+			seenRef := map[objstore.ObjectRef]bool{}
+			var parentRefs []objstore.ObjectRef
+			for _, r := range rows {
+				for _, res := range parentResolutions {
+					if fv, ok := r.Props[res.FKProperty]; ok && fv != nil {
+						pkStr := strings.TrimSpace(nonEmptyStr(fv))
+						if pkStr != "" {
+							ref := objstore.ObjectRef{Type: res.ParentType, PK: pkStr}
+							if !seenRef[ref] {
+								seenRef[ref] = true
+								parentRefs = append(parentRefs, ref)
+							}
+						}
+					}
+				}
+			}
+			if len(parentRefs) > 0 {
+				loaded, err := objstore.New(tx).GetMany(ctx, ont, parentRefs)
+				if err != nil {
+					return err
+				}
+				parentMap = loaded
+			}
+		}
+		for i := range rows {
+			var parentMarks []string
+			for _, res := range parentResolutions {
+				if fv, ok := rows[i].Props[res.FKProperty]; ok && fv != nil {
+					pkStr := strings.TrimSpace(nonEmptyStr(fv))
+					if pkStr != "" {
+						ref := objstore.ObjectRef{Type: res.ParentType, PK: pkStr}
+						if pot := ont.ObjectTypes[res.ParentType]; pot != nil {
+							parentMarks = authz.UnionMarkings(parentMarks, pot.Markings)
+						}
+						if po := parentMap[ref]; po != nil {
+							parentMarks = authz.UnionMarkings(parentMarks, po.Markings)
+						}
+					}
+				}
+			}
+			finalMarks := authz.UnionMarkings(rows[i].Markings, ot.MarkingInheritance.DefaultMarkings, parentMarks)
+			if enforceCallerMarkings && len(finalMarks) > 0 {
+				if missing := authz.MissingMarkings(callerMarkings, finalMarks); len(missing) > 0 {
+					return authz.MarkingForbiddenError("MARKING_INHERITANCE_FORBIDDEN",
+						fmt.Sprintf("pipeline write to %s/%s requires inherited CBAC markings %v not held by caller", ot.APIName, rows[i].PK, missing),
+						missing, ot.APIName, rows[i].PK)
+				}
+			}
+			rows[i].Markings = finalMarks
+		}
+	}
+	if ot.WritePolicy != nil && enforceCallerMarkings {
+		p, hasPrincipal := auth.PrincipalFrom(ctx)
+		var ac authz.ActorContext
+		if hasPrincipal {
+			ac = authz.ActorFromPrincipal(p)
+		} else {
+			ac = authz.ActorContext{ID: actor, OrgID: tenant.OrgFrom(ctx)}
+		}
+		for _, r := range rows {
+			allowed, _, failedExpr, err := authz.MatchWritePolicy(ot, "CREATE", ac, r.Props)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return apperr.New(403, "WRITE_POLICY_DENIED",
+					"pipeline write to %s/%s denied by object writePolicy", ot.APIName, r.PK).WithDetails(map[string]any{
+					"objectType": ot.APIName,
+					"primaryKey": r.PK,
+					"operation":  "CREATE",
+					"rule":       failedExpr,
+				})
+			}
+		}
+	}
+	return nil
 }

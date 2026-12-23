@@ -43,11 +43,20 @@ const (
 // Identity provider types.
 const (
 	ProviderOIDC     = "OIDC"
+	ProviderSAML     = "SAML"
 	ProviderGitHub   = "GITHUB"
 	ProviderWeCom    = "WECOM"
 	ProviderDingTalk = "DINGTALK"
 	ProviderFeishu   = "FEISHU"
 	ProviderLDAP     = "LDAP"
+)
+
+// Organization lifecycle statuses.
+const (
+	OrgStatusActive     = "ACTIVE"
+	OrgStatusSuspended  = "SUSPENDED"
+	OrgStatusDisabled   = "DISABLED"
+	OrgStatusOffboarded = "OFFBOARDED"
 )
 
 // SCIM bearer token lifecycle statuses.
@@ -96,15 +105,82 @@ type Organization struct {
 	Name              string         `json:"name"`
 	DisplayName       string         `json:"displayName"`
 	Description       string         `json:"description"`
-	Status            string         `json:"status"`
+	Status            string         `json:"status"` // ACTIVE | SUSPENDED | DISABLED | OFFBOARDED
 	PasswordPolicy    PasswordPolicy `json:"passwordPolicy"`
 	MFARequired       bool           `json:"mfaRequired"`
 	DemoLoginEnabled  bool           `json:"demoLoginEnabled"`
 	AccessTokenTTLS   int            `json:"accessTokenTtlSeconds"`
 	RefreshTokenTTLS  int            `json:"refreshTokenTtlSeconds"`
 	AllowedOntologies []string       `json:"allowedOntologies"`
+	SuspendedAt       *time.Time     `json:"suspendedAt,omitempty"`
+	SuspendedReason   string         `json:"suspendedReason,omitempty"`
+	OffboardedAt      *time.Time     `json:"offboardedAt,omitempty"`
 	CreatedAt         time.Time      `json:"createdAt"`
 	UpdatedAt         time.Time      `json:"updatedAt"`
+}
+
+// OrganizationQuota defines hard ceilings and warning thresholds for one tenant organization.
+type OrganizationQuota struct {
+	OrgID              string    `json:"orgId"`
+	MaxObjects         int64     `json:"maxObjects"`
+	MaxStorageBytes    int64     `json:"maxStorageBytes"`
+	MaxAPIQPS          int       `json:"maxApiQps"`
+	MaxUsers           int       `json:"maxUsers"`
+	MaxDailyLLMCostCny float64   `json:"maxDailyLlmCostCny"`
+	WarnThresholdPct   int       `json:"warnThresholdPct"`
+	UpdatedBy          string    `json:"updatedBy,omitempty"`
+	CreatedAt          time.Time `json:"createdAt,omitempty"`
+	UpdatedAt          time.Time `json:"updatedAt,omitempty"`
+}
+
+// DefaultOrganizationQuota returns production-safe initial tenant quotas.
+func DefaultOrganizationQuota(orgID string) OrganizationQuota {
+	return OrganizationQuota{
+		OrgID:              orgID,
+		MaxObjects:         1_000_000,
+		MaxStorageBytes:    10 << 30, // 10 GiB
+		MaxAPIQPS:          200,
+		MaxUsers:           500,
+		MaxDailyLLMCostCny: 500.0,
+		WarnThresholdPct:   80,
+	}
+}
+
+// OrganizationUsage reports live measured consumption for one tenant organization.
+type OrganizationUsage struct {
+	OrgID           string            `json:"orgId"`
+	Objects         int64             `json:"objects"`
+	StorageBytes    int64             `json:"storageBytes"`
+	Users           int64             `json:"users"`
+	DailyLLMCostCny float64           `json:"dailyLlmCostCny"`
+	ActiveSessions  int64             `json:"activeSessions"`
+	ActivePATs      int64             `json:"activePats"`
+	Quota           OrganizationQuota `json:"quota"`
+}
+
+// OrganizationLifecycleReceipt is an immutable compliance attestation for tenant lifecycle transitions.
+type OrganizationLifecycleReceipt struct {
+	ID            string           `json:"id"`
+	OrgID         string           `json:"orgId"`
+	OrgName       string           `json:"orgName"`
+	Action        string           `json:"action"` // ONBOARD | SUSPEND | RESUME | OFFBOARD
+	ActorID       string           `json:"actorId"`
+	Justification string           `json:"justification"`
+	ErasedSummary map[string]int64 `json:"erasedSummary,omitempty"`
+	ReceiptHash   string           `json:"receiptHash"`
+	CreatedAt     time.Time        `json:"createdAt"`
+}
+
+// ProviderDiscoveryMatch describes an org-scoped identity provider discovered by email domain or org slug.
+type ProviderDiscoveryMatch struct {
+	OrgID        string `json:"orgId"`
+	OrgName      string `json:"orgName"`
+	OrgStatus    string `json:"orgStatus"`
+	ProviderID   string `json:"providerId"`
+	ProviderName string `json:"providerName"`
+	DisplayName  string `json:"displayName"`
+	ProviderType string `json:"providerType"`
+	LoginURL     string `json:"loginUrl"`
 }
 
 // Group represents a hierarchical department or security group.
@@ -334,22 +410,23 @@ type RevokedToken struct {
 	RevokedAt time.Time `json:"revokedAt"`
 }
 
-// IdentityProvider configures an external OIDC, OAuth2, or LDAP identity federation source.
+// IdentityProvider configures an external OIDC, SAML 2.0, OAuth2, or LDAP identity federation source.
 type IdentityProvider struct {
-	ID             string            `json:"id"`
-	OrgID          string            `json:"orgId"`
-	Name           string            `json:"name"`
-	DisplayName    string            `json:"displayName"`
-	ProviderType   string            `json:"providerType"`
-	Enabled        bool              `json:"enabled"`
-	Config         map[string]any    `json:"config"`
-	SecretEnc      []byte            `json:"-"`
-	HasSecret      bool              `json:"hasSecret"`
-	ClaimMapping   map[string]string `json:"claimMapping"`
-	JITEnabled     bool              `json:"jitEnabled"`
-	DefaultGroupID string            `json:"defaultGroupId,omitempty"`
-	CreatedAt      time.Time         `json:"createdAt"`
-	UpdatedAt      time.Time         `json:"updatedAt"`
+	ID                  string            `json:"id"`
+	OrgID               string            `json:"orgId"`
+	Name                string            `json:"name"`
+	DisplayName         string            `json:"displayName"`
+	ProviderType        string            `json:"providerType"`
+	Enabled             bool              `json:"enabled"`
+	Config              map[string]any    `json:"config"`
+	SecretEnc           []byte            `json:"-"`
+	HasSecret           bool              `json:"hasSecret"`
+	ClaimMapping        map[string]string `json:"claimMapping"`
+	AllowedEmailDomains []string          `json:"allowedEmailDomains,omitempty"`
+	JITEnabled          bool              `json:"jitEnabled"`
+	DefaultGroupID      string            `json:"defaultGroupId,omitempty"`
+	CreatedAt           time.Time         `json:"createdAt"`
+	UpdatedAt           time.Time         `json:"updatedAt"`
 }
 
 // UserIdentity links an external IdP subject to an IAM user.
@@ -382,13 +459,15 @@ type AuditLog struct {
 // on startup and whenever `NOTIFY iam_events` arrives, enabling zero-RTT dynamic clearances
 // and <1s revocation enforcement.
 type RuntimePolicy struct {
-	GroupClearances map[string]string   `json:"groupClearances"`
-	UserClearances  map[string]string   `json:"userClearances"`
-	GroupMarkings   map[string][]string `json:"groupMarkings"`
-	UserMarkings    map[string][]string `json:"userMarkings"`
-	DisabledUsers   []string            `json:"disabledUsers"`
-	RevokedJTIs     []string            `json:"revokedJtis"`
-	GeneratedAt     time.Time           `json:"generatedAt"`
+	GroupClearances map[string]string            `json:"groupClearances"`
+	UserClearances  map[string]string            `json:"userClearances"`
+	GroupMarkings   map[string][]string          `json:"groupMarkings"`
+	UserMarkings    map[string][]string          `json:"userMarkings"`
+	DisabledUsers   []string                     `json:"disabledUsers"`
+	RevokedJTIs     []string                     `json:"revokedJtis"`
+	SuspendedOrgs   []string                     `json:"suspendedOrgs,omitempty"`
+	OrgQuotas       map[string]OrganizationQuota `json:"orgQuotas,omitempty"`
+	GeneratedAt     time.Time                    `json:"generatedAt"`
 }
 
 // MyPermissions summarizes a user's evaluated platform permissions from OpenFGA.

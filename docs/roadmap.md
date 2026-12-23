@@ -50,18 +50,18 @@
 1. **轻量运行内核**：`PostgreSQL（含 PostGIS + RLS）+ OpenSearch + S3 兼容对象存储`。目标是单本体 **1000 万活跃业务对象**。2026-12-19 在单机上实测，查询和动作延迟达标；对外引用这个数字时，要同时说明测试条件和限制（见 [`loadtest/README.md`](../loadtest/README.md)）。
 2. **管道单机运行**：对齐 Palantir 的单机批处理模式（[Faster pipelines](https://www.palantir.com/docs/foundry/building-pipelines/create-faster-pipeline-pb)），支持批处理与增量，单次约 50 GB 以内。实时数据继续走 Kafka 变更同步。
 3. **纯 Go，仅一处例外**：各服务保持零 JVM、零 CGO。只有管道执行进程允许使用 CGO，以便接入 DuckDB 官方 Go 客户端，并单独构建镜像。
-4. **每客户一套部署**：先保证单租户完整可用。多租户隔离代码保留，但标为实验性，不作为卖点。
+4. **生产级多租户与单租户双模部署**：支持单客户独立部署，亦正式支持**生产级多租户（Multi-Tenant Production）**——涵盖 PostgreSQL 19 严格 RLS（`onto_tenant_rls`）并发隔离验证、租户级资源配额与 QPS 限流（`iam.organization_quota`、`429 TENANT_RATE_LIMITED` / `402 TENANT_QUOTA_EXCEEDED`）、组织专属 OIDC/SAML 2.0/LDAP 身份提供商与邮箱域名自动发现、`role-org-admin` 组织管理员委托，以及原子入驻/1 秒内冻结（`403 ORGANIZATION_SUSPENDED`）/恢复/HTTP 428 安全物理清退与不可变回执账本。
 5. **YAML + Git 是生产主干的权威源**：控制台只能在 OMS 草稿分支上可视化建模，并导出标准 YAML 或 Patch。
 6. **原始时序流不落本地库**：通过零拷贝虚拟表与外接 `timeseries` 联邦读取。
 7. **AI 写入必须经由动作或场景**：`query-service` 不内嵌大模型推理。`live` 模式缺少密钥时返回 `503 LLM_PROVIDER_NOT_CONFIGURED`；`replay` 与脚本化模型只能显式选择，不得作为默认值。
 
 ### 明确不做
 
-- Spark 分布式计算、Flink 流处理、ClickHouse、TimescaleDB 及内置时序库
+- Spark 分布式计算、Flink 流处理、TimescaleDB 及内置时序库（已支持纯 Go ClickHouse 读入连接器）
 - 在线代码仓库：函数与管道代码放在客户自己的 Git 中
 - Slate、Carbon、Notepad、Contour、Machinery 的对应产品，以及图谱系统仿真
 - 机器学习模型注册中心：模型通过函数容器调用
-- SAML、国密、信创适配：等客户明确提出再评估
+- 国密与信创多架构交付：按独立企业合规计划推进（SAML 2.0 SP 已正式落地）
 
 ---
 
@@ -441,7 +441,7 @@
 
 | 阶段 | 核心交付物 | 关键领域模块（领域语义命名） | 验收标志 | 复核结论 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Stage 1：生产交付与多租户安全底座** | 1. 修复 IAM `prompt=login` 演示登录跳转循环<br>2. 全栈对齐 `deploy/helm/ontology`（IAM/Workbench/Agent/4 前端/RustFS/Split-Horizon）<br>3. 控制面与数据面多租户隔离（`_org_id` + PostgreSQL RLS + `SET LOCAL app.current_org_id` + `tenantScope`）<br>4. 多维 Markings (CBAC) 强制交集（与 OpenFGA 严格 AND 叠加）及派生/附件/AI 上下文自动传播 | `internal/tenant`<br>`internal/authz`<br>`internal/iam`<br>`internal/objstore`<br>`internal/oms`<br>`internal/query`<br>`internal/action`<br>`deploy/helm/ontology` | 跨租户零越权（PG RLS 实测）；多维 Marking 交集及派生/Agent 自动传播通过；`helm lint`/`helm template` 全栈通过；IAM `prompt=login` 无循环 | 部分成立。IAM 跨租户列出用户、Helm 中 IAM 只监听本机、OpenFGA 标识不含租户已修复。偏差：多租户仍为实验性，见第四节第 6 至 8 类 |
+| **Stage 1：生产交付与多租户安全底座** | 1. 修复 IAM `prompt=login` 演示登录跳转循环<br>2. 全栈对齐 `deploy/helm/ontology`（IAM/Workbench/Agent/4 前端/RustFS/Split-Horizon）<br>3. 控制面与数据面多租户隔离（`_org_id` + PostgreSQL RLS + `SET LOCAL app.current_org_id` + `tenantScope`）<br>4. 多维 Markings (CBAC) 强制交集（与 OpenFGA 严格 AND 叠加）及派生/附件/AI 上下文自动传播 | `internal/tenant`<br>`internal/authz`<br>`internal/iam`<br>`internal/objstore`<br>`internal/oms`<br>`internal/query`<br>`internal/action`<br>`deploy/helm/ontology` | 跨租户零越权（PG RLS 实测）；多维 Marking 交集及派生/Agent 自动传播通过；`helm lint`/`helm template` 全栈通过；IAM `prompt=login` 无循环 | 成立（多租户已通过配额治理、组织管理员委托、组织专属 SAML/OIDC 域名发现、入驻/冻结/428 清退生命周期及 PG 19 高并发严格 RLS 压测，正式升级为生产级）。 |
 | **Stage 2：治理闭环与运行时增强** | 1. OMS 编译期字段级 Data Lineage DAG（`GET /lineage`）与发布爆炸半径分析（`POST /diff/impact`）<br>2. 声明式 Data Health 质量检查（新鲜度/空值率/外键/唯一性）与告警流水<br>3. 常规 `ActionType` 原生多级人工审批流（`ApprovalPolicy`）与表单动态规则<br>4. `LinkType` 一等边属性（`joinTable.properties`）<br>5. 基于 `edits.outbox` + PG `LISTEN/NOTIFY` 的 Live ObjectSet SSE 实时订阅 | `internal/spec`<br>`internal/oms`<br>`internal/indexer`<br>`internal/action`<br>`internal/query`<br>`web/console` | 发布前准确输出破坏性变更影响面；质检准确捕获延迟与空值告警；高危 Action 自动挂起多级审批并通过后落盘/写回；边属性读写与 SSE 断线续传实测通过 | 成立。自批、场景绕过审批与边属性不同步已修复 |
 | **Stage 3：AIP 工程化与零拷贝联邦** | 1. 一等声明式 AI 函数 **AIP Logic**（`functionTypes(kind: llm)`，强类型 JSON Schema 输出 + 权限/Marking 继承）<br>2. **AIP Evals** 评测套件（`evals/*.yaml`、`ontoctl eval run` CLI 与控制台回归对比）<br>3. 按租户/用户/函数维度的 LLM Token 与费用配额账本（`429 AI_QUOTA_EXCEEDED`）<br>4. 零拷贝只读 **Virtual Tables**（PG/MySQL/REST）与外接 **`timeseries`** 联邦读取协议 | `internal/agent`<br>`internal/spec`<br>`internal/query`<br>`cmd/ontoctl`<br>`web/console` | `AIP Logic` 严格区分 `live`（无 Key 报 503）与 `replay`（CI 100% 确定性通过）；超配额精准阻断；Virtual Table 直查外部库与外接时序点位查询 E2E 通过 | 部分成立。界面默认 `replay`、时序聚合先截断已修复。偏差：评测回放不能发现提示词变化，需用 `live` 评测 |
 | **Stage 4：混合建模、低代码视图与资产包** | 1. `web/console` **Model Studio**（OMS 草稿分支可视化编辑 + 实时编译诊断 + YAML/Git Patch 导出 + 合并激活）<br>2. 声明式 `views/*.yaml`（**Object Views** 360° 详情页 + **轻量化 Workshop** 变量联动渲染引擎）<br>3. **Ontology Package (`.ontopkg.tar.gz`)** 打包导出、参数绑定插槽与跨租户一键安装（Marketplace） | `internal/spec`<br>`internal/oms`<br>`cmd/ontoctl`<br>`web/console` | 草稿分支可视化改模型并导出标准 YAML；1 套示例视图迁移至纯声明式 `views/*.yaml` 完整运行；资产包跨新租户参数化一键安装成功 | 部分成立。Workshop 指标只算 50 行已修复。偏差：资产包没有依赖管理 |

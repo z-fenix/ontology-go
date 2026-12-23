@@ -4328,3 +4328,58 @@ export interface ReportPDFExportResult {
   rowCount: number;
   redactedColumns: string[];
 }
+
+export interface OrganizationQuota {
+  orgId: string;
+  maxObjects: number;
+  maxStorageBytes: number;
+  maxApiQps: number;
+  maxUsers: number;
+  maxDailyLlmCostCny: number;
+  warnThresholdPct: number;
+  updatedBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface OrganizationUsage {
+  orgId: string;
+  objects: number;
+  storageBytes: number;
+  users: number;
+  dailyLlmCostCny: number;
+  activeSessions: number;
+  activePats: number;
+  quota: OrganizationQuota;
+}
+
+export interface OrganizationLifecycleReceipt {
+  id: string;
+  orgId: string;
+  orgName: string;
+  action: "ONBOARD" | "SUSPEND" | "RESUME" | "OFFBOARD" | string;
+  actorId: string;
+  justification: string;
+  erasedSummary?: Record<string, number>;
+  receiptHash: string;
+  createdAt: string;
+}
+
+export interface ProviderDiscoveryMatch {
+  orgId: string;
+  orgName: string;
+  orgStatus: string;
+  providerId: string;
+  providerName: string;
+  displayName: string;
+  providerType: string;
+  loginUrl: string;
+}
+
+export interface SAMLMetadataImportResult {
+  providerId: string;
+  entityId: string;
+  ssoUrl: string;
+  sloUrl?: string;
+  certCount: number;
+}

@@ -407,6 +407,11 @@ func (s *Service) Reauthenticate(ctx context.Context, userID, password, mfaCode,
 // verifyCredentials checks status, lockout, password and second factor of u, counting failures towards the
 // lockout. It updates u in the store and records the outcome as action.
 func (s *Service) verifyCredentials(ctx context.Context, u *User, password, mfaCode, action, ip, ua string) error {
+	if err := s.ensureOrgActive(ctx, u.OrgID); err != nil {
+		metrics.CountIAMAuthAttempt(action, "org_suspended")
+		s.audit(ctx, u.OrgID, u.Username, action, "organization", u.OrgID, "DENIED", ip, ua, map[string]any{"reason": "organization_suspended"})
+		return err
+	}
 	if u.Status == UserStatusDisabled || u.Status == UserStatusErased {
 		metrics.CountIAMAuthAttempt(action, "disabled")
 		s.audit(ctx, u.OrgID, u.Username, action, "user", u.ID, "DENIED", ip, ua, map[string]any{"reason": strings.ToLower(u.Status)})
@@ -532,6 +537,11 @@ type IssueOptions struct {
 
 // IssueTokens signs an Access Token (+ optional ID Token and rotating Refresh Token) for res.
 func (s *Service) IssueTokens(ctx context.Context, res *ResolvedIdentity, opts IssueOptions) (*TokenResponse, error) {
+	if res != nil {
+		if err := s.ensureOrgActive(ctx, res.User.OrgID); err != nil {
+			return nil, err
+		}
+	}
 	s.keyMu.RLock()
 	sk, signer := s.activeKey, s.activeSign
 	s.keyMu.RUnlock()
@@ -885,6 +895,20 @@ func (s *Service) RuntimePolicy(ctx context.Context) (*RuntimePolicy, error) {
 	for _, r := range revoked {
 		pol.RevokedJTIs = append(pol.RevokedJTIs, r.JTI)
 	}
+	if orgs, oerr := s.Store.ListOrganizations(ctx); oerr == nil {
+		for _, o := range orgs {
+			if o.Status != "" && o.Status != OrgStatusActive {
+				pol.SuspendedOrgs = append(pol.SuspendedOrgs, o.ID)
+			}
+		}
+		sort.Strings(pol.SuspendedOrgs)
+	}
+	if quotas, qerr := s.Store.ListOrganizationQuotas(ctx); qerr == nil && len(quotas) > 0 {
+		pol.OrgQuotas = make(map[string]OrganizationQuota, len(quotas))
+		for _, q := range quotas {
+			pol.OrgQuotas[q.OrgID] = q
+		}
+	}
 	sort.Strings(pol.DisabledUsers)
 	sort.Strings(pol.RevokedJTIs)
 	return pol, nil
@@ -950,6 +974,7 @@ func (s *Service) SyncAllToOpenFGA(ctx context.Context) (int, error) {
 		}
 	}
 	// 3. Role assignments.
+	tuples = append(tuples, orgAdminRoleTuples(roles)...)
 	for _, ra := range roleAssigns {
 		r, ok := roleByID[ra.RoleID]
 		if !ok {
@@ -1062,7 +1087,7 @@ func (s *Service) IsPlatformAdmin(ctx context.Context, res *ResolvedIdentity) bo
 	if res == nil {
 		return false
 	}
-	if containsStr(res.EffectiveGroups, "sys_admin") || containsStr(res.Roles, "platform_admin") {
+	if containsStr(res.EffectiveGroups, "sys_admin") || containsStr(res.Roles, "platform_admin") || containsStr(res.Roles, "org_admin") {
 		return true
 	}
 	if s.FGA != nil && s.FGA.enabled() {
@@ -1089,6 +1114,7 @@ func (s *Service) demoLoginAllowed(org *Organization) bool {
 func builtinRoles() []Role {
 	return []Role{
 		{ID: "role-platform-admin", OrgID: "default", Name: "platform_admin", DisplayName: "平台超级管理员", Description: "管理组织、用户、角色、应用、密钥、联邦及 OpenFGA 权限模型", SystemBuiltin: true},
+		{ID: "role-org-admin", OrgID: "default", Name: "org_admin", DisplayName: "组织管理员", Description: "仅限管理本组织内的用户、组、SCIM 令牌、外部 IdP、安全四眼策略、密钥库与授权本体", SystemBuiltin: true},
 		{ID: "role-ontology-architect", OrgID: "default", Name: "ontology_architect", DisplayName: "本体架构师", Description: "编辑和发布本体定义、注册外部函数运行时", SystemBuiltin: true},
 		{ID: "role-business-approver", OrgID: "default", Name: "business_approver", DisplayName: "业务审核与审批人", Description: "批准 AI 智能体审批单、Scenario 晋升与正式交付锁定", SystemBuiltin: true},
 		{ID: "role-workbench-operator", OrgID: "default", Name: "workbench_operator", DisplayName: "智能体工作台操作员", Description: "使用企业智能体工作台与 AI 智能体助手", SystemBuiltin: true},
@@ -1467,6 +1493,28 @@ func DefaultProviderTemplates() []map[string]any {
 				"scopes":   []string{"openid", "profile", "email", "groups"},
 			},
 			"claimMapping": map[string]string{"username": "preferred_username", "email": "email", "displayName": "name", "groups": "groups"},
+		},
+		{
+			"providerType": ProviderSAML,
+			"displayName":  "Enterprise SAML 2.0 SP (Okta / Entra ID / ADFS / Ping / Keycloak)",
+			"config": map[string]any{
+				"idpMetadataUrl":    "",
+				"idpMetadataXml":    "",
+				"entityId":          "",
+				"ssoUrl":            "",
+				"sloUrl":            "",
+				"idpCertPem":        "",
+				"nameIdFormat":      "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress",
+				"signAuthnRequests": true,
+				"allowIdpInitiated": false,
+			},
+			"claimMapping": map[string]string{
+				"username":    "uid",
+				"email":       "email",
+				"displayName": "displayName",
+				"groups":      "groups",
+				"department":  "department",
+			},
 		},
 		{
 			"providerType": ProviderGitHub,

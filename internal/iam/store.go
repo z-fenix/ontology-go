@@ -134,6 +134,19 @@ type Store interface {
 	TouchSCIMToken(ctx context.Context, orgID, id string) error
 	RevokeSCIMToken(ctx context.Context, orgID, id string) error
 
+	// SAML 2.0 Assertion Anti-Replay (strict tenant RLS)
+	ConsumeSAMLAssertion(ctx context.Context, orgID, providerID, assertionID, subject string, expiresAt time.Time) (bool, error)
+
+	// Multi-Tenant Quotas, Live Metering & Organization Lifecycle (strict tenant RLS)
+	GetOrganizationQuota(ctx context.Context, orgID string) (*OrganizationQuota, error)
+	ListOrganizationQuotas(ctx context.Context) ([]OrganizationQuota, error)
+	UpsertOrganizationQuota(ctx context.Context, q *OrganizationQuota) error
+	InsertOrganizationLifecycleReceipt(ctx context.Context, r *OrganizationLifecycleReceipt) error
+	ListOrganizationLifecycleReceipts(ctx context.Context, orgID string, limit int) ([]OrganizationLifecycleReceipt, error)
+	RevokeOrganizationSessionsAndPATs(ctx context.Context, orgID string) (sessions int, pats int, err error)
+	MeasureOrganizationUsage(ctx context.Context, orgID string) (*OrganizationUsage, error)
+	EraseOrganizationData(ctx context.Context, orgID string) (map[string]int64, error)
+
 	// Audit Logs
 	InsertAuditLog(ctx context.Context, l *AuditLog) error
 	ListAuditLogs(ctx context.Context, orgID string, limit int, actorID, action string) ([]AuditLog, error)
@@ -165,7 +178,8 @@ func (s *PGStore) Notify(ctx context.Context, channel, payload string) error {
 func (s *PGStore) ListOrganizations(ctx context.Context) ([]Organization, error) {
 	rows, err := s.Pool.Query(ctx, `
 		SELECT id, name, display_name, description, status, password_policy, mfa_required, demo_login_enabled,
-		       access_token_ttl_s, refresh_token_ttl_s, allowed_ontologies, created_at, updated_at
+		       access_token_ttl_s, refresh_token_ttl_s, allowed_ontologies,
+		       suspended_at, suspended_reason, offboarded_at, created_at, updated_at
 		FROM iam.organization ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, err
@@ -185,7 +199,8 @@ func (s *PGStore) ListOrganizations(ctx context.Context) ([]Organization, error)
 func (s *PGStore) GetOrganization(ctx context.Context, id string) (*Organization, error) {
 	row := s.Pool.QueryRow(ctx, `
 		SELECT id, name, display_name, description, status, password_policy, mfa_required, demo_login_enabled,
-		       access_token_ttl_s, refresh_token_ttl_s, allowed_ontologies, created_at, updated_at
+		       access_token_ttl_s, refresh_token_ttl_s, allowed_ontologies,
+		       suspended_at, suspended_reason, offboarded_at, created_at, updated_at
 		FROM iam.organization WHERE id=$1 OR name=$1 LIMIT 1`, id)
 	o, err := scanOrg(row)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -199,7 +214,7 @@ func scanOrg(r pgx.Row) (*Organization, error) {
 	var polRaw []byte
 	err := r.Scan(&o.ID, &o.Name, &o.DisplayName, &o.Description, &o.Status, &polRaw,
 		&o.MFARequired, &o.DemoLoginEnabled, &o.AccessTokenTTLS, &o.RefreshTokenTTLS,
-		&o.AllowedOntologies, &o.CreatedAt, &o.UpdatedAt)
+		&o.AllowedOntologies, &o.SuspendedAt, &o.SuspendedReason, &o.OffboardedAt, &o.CreatedAt, &o.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +234,7 @@ func (s *PGStore) UpsertOrganization(ctx context.Context, o *Organization) error
 		o.AllowedOntologies = []string{}
 	}
 	if o.Status == "" {
-		o.Status = "ACTIVE"
+		o.Status = OrgStatusActive
 	}
 	if o.AccessTokenTTLS <= 0 {
 		o.AccessTokenTTLS = 900
@@ -229,16 +244,19 @@ func (s *PGStore) UpsertOrganization(ctx context.Context, o *Organization) error
 	}
 	_, err := s.Pool.Exec(ctx, `
 		INSERT INTO iam.organization (id, name, display_name, description, status, password_policy, mfa_required,
-			demo_login_enabled, access_token_ttl_s, refresh_token_ttl_s, allowed_ontologies, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now())
+			demo_login_enabled, access_token_ttl_s, refresh_token_ttl_s, allowed_ontologies,
+			suspended_at, suspended_reason, offboarded_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,now())
 		ON CONFLICT (id) DO UPDATE SET
 			name=EXCLUDED.name, display_name=EXCLUDED.display_name, description=EXCLUDED.description,
 			status=EXCLUDED.status, password_policy=EXCLUDED.password_policy, mfa_required=EXCLUDED.mfa_required,
 			demo_login_enabled=EXCLUDED.demo_login_enabled, access_token_ttl_s=EXCLUDED.access_token_ttl_s,
 			refresh_token_ttl_s=EXCLUDED.refresh_token_ttl_s, allowed_ontologies=EXCLUDED.allowed_ontologies,
-			updated_at=now()`,
+			suspended_at=EXCLUDED.suspended_at, suspended_reason=EXCLUDED.suspended_reason,
+			offboarded_at=EXCLUDED.offboarded_at, updated_at=now()`,
 		o.ID, o.Name, o.DisplayName, o.Description, o.Status, polRaw, o.MFARequired, o.DemoLoginEnabled,
-		o.AccessTokenTTLS, o.RefreshTokenTTLS, o.AllowedOntologies)
+		o.AccessTokenTTLS, o.RefreshTokenTTLS, o.AllowedOntologies,
+		o.SuspendedAt, o.SuspendedReason, o.OffboardedAt)
 	return err
 }
 
@@ -1215,7 +1233,7 @@ func (s *PGStore) ListActiveRevokedTokens(ctx context.Context) ([]RevokedToken, 
 func (s *PGStore) ListIdentityProviders(ctx context.Context, orgID string) ([]IdentityProvider, error) {
 	q := `
 		SELECT id, org_id, name, display_name, provider_type, enabled, config, secret_enc,
-		       claim_mapping, jit_enabled, COALESCE(default_group_id,''), created_at, updated_at
+		       claim_mapping, allowed_email_domains, jit_enabled, COALESCE(default_group_id,''), created_at, updated_at
 		FROM iam.identity_provider`
 	var args []any
 	if orgID != "" {
@@ -1242,7 +1260,7 @@ func (s *PGStore) ListIdentityProviders(ctx context.Context, orgID string) ([]Id
 func (s *PGStore) GetIdentityProvider(ctx context.Context, id string) (*IdentityProvider, error) {
 	row := s.Pool.QueryRow(ctx, `
 		SELECT id, org_id, name, display_name, provider_type, enabled, config, secret_enc,
-		       claim_mapping, jit_enabled, COALESCE(default_group_id,''), created_at, updated_at
+		       claim_mapping, allowed_email_domains, jit_enabled, COALESCE(default_group_id,''), created_at, updated_at
 		FROM iam.identity_provider WHERE id=$1 OR name=$1 LIMIT 1`, id)
 	p, err := scanIDP(row)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1255,7 +1273,7 @@ func scanIDP(r pgx.Row) (*IdentityProvider, error) {
 	var p IdentityProvider
 	var cfgRaw, mapRaw []byte
 	err := r.Scan(&p.ID, &p.OrgID, &p.Name, &p.DisplayName, &p.ProviderType, &p.Enabled,
-		&cfgRaw, &p.SecretEnc, &mapRaw, &p.JITEnabled, &p.DefaultGroupID, &p.CreatedAt, &p.UpdatedAt)
+		&cfgRaw, &p.SecretEnc, &mapRaw, &p.AllowedEmailDomains, &p.JITEnabled, &p.DefaultGroupID, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -1272,26 +1290,31 @@ func scanIDP(r pgx.Row) (*IdentityProvider, error) {
 	if p.ClaimMapping == nil {
 		p.ClaimMapping = map[string]string{}
 	}
+	if p.AllowedEmailDomains == nil {
+		p.AllowedEmailDomains = []string{}
+	}
 	return &p, nil
 }
 
 func (s *PGStore) UpsertIdentityProvider(ctx context.Context, p *IdentityProvider) error {
 	cfgRaw, _ := json.Marshal(p.Config)
 	mapRaw, _ := json.Marshal(p.ClaimMapping)
+	domains := normalizeEmailDomains(p.AllowedEmailDomains)
+	p.AllowedEmailDomains = domains
 	var defGrp *string
 	if p.DefaultGroupID != "" {
 		defGrp = &p.DefaultGroupID
 	}
 	_, err := s.Pool.Exec(ctx, `
 		INSERT INTO iam.identity_provider (id, org_id, name, display_name, provider_type, enabled, config,
-			secret_enc, claim_mapping, jit_enabled, default_group_id, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now())
+			secret_enc, claim_mapping, allowed_email_domains, jit_enabled, default_group_id, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,now())
 		ON CONFLICT (id) DO UPDATE SET
 			name=EXCLUDED.name, display_name=EXCLUDED.display_name, provider_type=EXCLUDED.provider_type,
 			enabled=EXCLUDED.enabled, config=EXCLUDED.config, secret_enc=EXCLUDED.secret_enc,
-			claim_mapping=EXCLUDED.claim_mapping, jit_enabled=EXCLUDED.jit_enabled,
-			default_group_id=EXCLUDED.default_group_id, updated_at=now()`,
-		p.ID, p.OrgID, p.Name, p.DisplayName, p.ProviderType, p.Enabled, cfgRaw, p.SecretEnc, mapRaw, p.JITEnabled, defGrp)
+			claim_mapping=EXCLUDED.claim_mapping, allowed_email_domains=EXCLUDED.allowed_email_domains,
+			jit_enabled=EXCLUDED.jit_enabled, default_group_id=EXCLUDED.default_group_id, updated_at=now()`,
+		p.ID, p.OrgID, p.Name, p.DisplayName, p.ProviderType, p.Enabled, cfgRaw, p.SecretEnc, mapRaw, domains, p.JITEnabled, defGrp)
 	return err
 }
 
@@ -1591,4 +1614,293 @@ func nonNil(s []string) []string {
 		return []string{}
 	}
 	return s
+}
+
+func normalizeEmailDomains(raw []string) []string {
+	if len(raw) == 0 {
+		return []string{}
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(raw))
+	for _, d := range raw {
+		d = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(d, "@")))
+		if d != "" && !seen[d] {
+			seen[d] = true
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// ---------- SAML 2.0 Anti-Replay & Multi-Tenant Quotas / Lifecycle (Strict RLS) ----------
+
+func (s *PGStore) ConsumeSAMLAssertion(ctx context.Context, orgID, providerID, assertionID, subject string, expiresAt time.Time) (bool, error) {
+	orgID = tenant.OrgFrom(tenant.WithOrg(ctx, orgID))
+	if expiresAt.IsZero() {
+		expiresAt = time.Now().UTC().Add(15 * time.Minute)
+	}
+	var inserted bool
+	err := tenant.WithTx(tenant.WithOrg(ctx, orgID), s.Pool, func(tx pgx.Tx) error {
+		// Opportunistically clean expired replay records for this tenant.
+		_, _ = tx.Exec(ctx, `DELETE FROM iam.saml_consumed_assertion WHERE org_id = $1 AND expires_at < now()`, orgID)
+		ct, err := tx.Exec(ctx, `
+INSERT INTO iam.saml_consumed_assertion (provider_id, assertion_id, org_id, subject, expires_at)
+VALUES ($1,$2,$3,$4,$5)
+ON CONFLICT (provider_id, assertion_id) DO NOTHING`,
+			providerID, assertionID, orgID, subject, expiresAt.UTC())
+		if err != nil {
+			return err
+		}
+		inserted = ct.RowsAffected() == 1
+		return nil
+	})
+	return inserted, err
+}
+
+func (s *PGStore) GetOrganizationQuota(ctx context.Context, orgID string) (*OrganizationQuota, error) {
+	orgID = tenant.OrgFrom(tenant.WithOrg(ctx, orgID))
+	var q OrganizationQuota
+	err := tenant.WithReadTx(tenant.WithOrg(ctx, orgID), s.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+SELECT org_id, max_objects, max_storage_bytes, max_api_qps, max_users, max_daily_llm_cost_cny,
+       warn_threshold_pct, updated_by, created_at, updated_at
+FROM iam.organization_quota WHERE org_id = $1`, orgID).Scan(
+			&q.OrgID, &q.MaxObjects, &q.MaxStorageBytes, &q.MaxAPIQPS, &q.MaxUsers,
+			&q.MaxDailyLLMCostCny, &q.WarnThresholdPct, &q.UpdatedBy, &q.CreatedAt, &q.UpdatedAt,
+		)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		def := DefaultOrganizationQuota(orgID)
+		return &def, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &q, nil
+}
+
+func (s *PGStore) ListOrganizationQuotas(ctx context.Context) ([]OrganizationQuota, error) {
+	orgs, err := s.ListOrganizations(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]OrganizationQuota, 0, len(orgs))
+	for _, o := range orgs {
+		q, qerr := s.GetOrganizationQuota(ctx, o.ID)
+		if qerr != nil {
+			return nil, qerr
+		}
+		out = append(out, *q)
+	}
+	return out, nil
+}
+
+func (s *PGStore) UpsertOrganizationQuota(ctx context.Context, q *OrganizationQuota) error {
+	q.OrgID = tenant.OrgFrom(tenant.WithOrg(ctx, q.OrgID))
+	if q.WarnThresholdPct <= 0 || q.WarnThresholdPct > 100 {
+		q.WarnThresholdPct = 80
+	}
+	return tenant.WithTx(tenant.WithOrg(ctx, q.OrgID), s.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+INSERT INTO iam.organization_quota
+  (org_id, max_objects, max_storage_bytes, max_api_qps, max_users, max_daily_llm_cost_cny, warn_threshold_pct, updated_by, updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now())
+ON CONFLICT (org_id) DO UPDATE SET
+  max_objects = EXCLUDED.max_objects,
+  max_storage_bytes = EXCLUDED.max_storage_bytes,
+  max_api_qps = EXCLUDED.max_api_qps,
+  max_users = EXCLUDED.max_users,
+  max_daily_llm_cost_cny = EXCLUDED.max_daily_llm_cost_cny,
+  warn_threshold_pct = EXCLUDED.warn_threshold_pct,
+  updated_by = EXCLUDED.updated_by,
+  updated_at = now()
+RETURNING created_at, updated_at`,
+			q.OrgID, q.MaxObjects, q.MaxStorageBytes, q.MaxAPIQPS, q.MaxUsers,
+			q.MaxDailyLLMCostCny, q.WarnThresholdPct, q.UpdatedBy,
+		).Scan(&q.CreatedAt, &q.UpdatedAt)
+	})
+}
+
+func (s *PGStore) InsertOrganizationLifecycleReceipt(ctx context.Context, r *OrganizationLifecycleReceipt) error {
+	r.OrgID = tenant.OrgFrom(tenant.WithOrg(ctx, r.OrgID))
+	sumRaw, _ := json.Marshal(r.ErasedSummary)
+	if len(sumRaw) == 0 || string(sumRaw) == "null" {
+		sumRaw = []byte("{}")
+	}
+	return tenant.WithTx(tenant.WithOrg(ctx, r.OrgID), s.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+INSERT INTO iam.organization_lifecycle_receipt
+  (id, org_id, org_name, action, actor_id, justification, erased_summary, receipt_hash)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+RETURNING created_at`,
+			r.ID, r.OrgID, r.OrgName, r.Action, r.ActorID, r.Justification, sumRaw, r.ReceiptHash,
+		).Scan(&r.CreatedAt)
+	})
+}
+
+func (s *PGStore) ListOrganizationLifecycleReceipts(ctx context.Context, orgID string, limit int) ([]OrganizationLifecycleReceipt, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	readOrg := func(oid string) ([]OrganizationLifecycleReceipt, error) {
+		var list []OrganizationLifecycleReceipt
+		err := tenant.WithReadTx(tenant.WithOrg(ctx, oid), s.Pool, func(tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, `
+SELECT id, org_id, org_name, action, actor_id, justification, erased_summary, receipt_hash, created_at
+FROM iam.organization_lifecycle_receipt
+WHERE org_id = $1
+ORDER BY created_at DESC, id DESC LIMIT $2`, oid, limit)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var rec OrganizationLifecycleReceipt
+				var raw []byte
+				if err := rows.Scan(&rec.ID, &rec.OrgID, &rec.OrgName, &rec.Action, &rec.ActorID,
+					&rec.Justification, &raw, &rec.ReceiptHash, &rec.CreatedAt); err != nil {
+					return err
+				}
+				if len(raw) > 0 {
+					_ = json.Unmarshal(raw, &rec.ErasedSummary)
+				}
+				list = append(list, rec)
+			}
+			return rows.Err()
+		})
+		return list, err
+	}
+	if orgID != "" {
+		return readOrg(orgID)
+	}
+	orgs, err := s.ListOrganizations(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var all []OrganizationLifecycleReceipt
+	for _, o := range orgs {
+		part, perr := readOrg(o.ID)
+		if perr != nil {
+			return nil, perr
+		}
+		all = append(all, part...)
+	}
+	return all, nil
+}
+
+func (s *PGStore) RevokeOrganizationSessionsAndPATs(ctx context.Context, orgID string) (int, int, error) {
+	ctSess, err := s.Pool.Exec(ctx, `UPDATE iam.session SET revoked_at = now() WHERE org_id = $1 AND revoked_at IS NULL`, orgID)
+	if err != nil {
+		return 0, 0, err
+	}
+	ctPAT, err := s.Pool.Exec(ctx, `UPDATE iam.personal_access_token SET revoked_at = now() WHERE org_id = $1 AND revoked_at IS NULL`, orgID)
+	if err != nil {
+		return int(ctSess.RowsAffected()), 0, err
+	}
+	return int(ctSess.RowsAffected()), int(ctPAT.RowsAffected()), nil
+}
+
+func (s *PGStore) MeasureOrganizationUsage(ctx context.Context, orgID string) (*OrganizationUsage, error) {
+	q, err := s.GetOrganizationQuota(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	u := &OrganizationUsage{OrgID: orgID, Quota: *q}
+	_ = s.Pool.QueryRow(ctx, `SELECT count(*) FROM iam.user WHERE org_id = $1 AND status <> 'ERASED'`, orgID).Scan(&u.Users)
+	_ = s.Pool.QueryRow(ctx, `SELECT count(*) FROM iam.session WHERE org_id = $1 AND revoked_at IS NULL AND expires_at > now()`, orgID).Scan(&u.ActiveSessions)
+	_ = s.Pool.QueryRow(ctx, `SELECT count(*) FROM iam.personal_access_token WHERE org_id = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())`, orgID).Scan(&u.ActivePATs)
+	// Measure storage & daily LLM cost defensively across optional platform tables.
+	_ = tenant.WithReadTx(tenant.WithOrg(ctx, orgID), s.Pool, func(tx pgx.Tx) error {
+		var attBytes, mediaBytes int64
+		_ = tx.QueryRow(ctx, `SELECT COALESCE(SUM(size_bytes), 0) FROM edits.attachment WHERE org_id = $1`, orgID).Scan(&attBytes)
+		_ = tx.QueryRow(ctx, `SELECT COALESCE(SUM(size_bytes), 0) FROM media.item WHERE org_id = $1`, orgID).Scan(&mediaBytes)
+		u.StorageBytes = attBytes + mediaBytes
+		_ = tx.QueryRow(ctx, `SELECT COALESCE(SUM(cost_cny), 0) FROM agent.session WHERE org_id = $1 AND updated_at >= date_trunc('day', now() AT TIME ZONE 'UTC')`, orgID).Scan(&u.DailyLLMCostCny)
+		// Count objects across materialized obj.* tables via information_schema.
+		rows, rerr := tx.Query(ctx, `SELECT table_name FROM information_schema.tables WHERE table_schema = 'obj' AND table_type = 'BASE TABLE'`)
+		if rerr == nil {
+			var tables []string
+			for rows.Next() {
+				var tn string
+				if rows.Scan(&tn) == nil {
+					tables = append(tables, tn)
+				}
+			}
+			rows.Close()
+			for _, tn := range tables {
+				var cnt int64
+				if tx.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE "_org_id" = $1 AND NOT "_deleted"`, pgx.Identifier{"obj", tn}.Sanitize()), orgID).Scan(&cnt) == nil {
+					u.Objects += cnt
+				}
+			}
+		}
+		return nil
+	})
+	return u, nil
+}
+
+func (s *PGStore) EraseOrganizationData(ctx context.Context, orgID string) (map[string]int64, error) {
+	summary := map[string]int64{}
+	// 1. Delete operational obj.* rows and tenant-scoped platform data inside strict org context.
+	err := tenant.WithTx(tenant.WithOrg(ctx, orgID), s.Pool, func(tx pgx.Tx) error {
+		// Delete materialized objects across all obj.* tables for this org.
+		rows, rerr := tx.Query(ctx, `SELECT table_name FROM information_schema.tables WHERE table_schema = 'obj' AND table_type = 'BASE TABLE'`)
+		if rerr == nil {
+			var tables []string
+			for rows.Next() {
+				var tn string
+				if rows.Scan(&tn) == nil {
+					tables = append(tables, tn)
+				}
+			}
+			rows.Close()
+			var objDeleted int64
+			for _, tn := range tables {
+				if ct, derr := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE "_org_id" = $1`, pgx.Identifier{"obj", tn}.Sanitize()), orgID); derr == nil {
+					objDeleted += ct.RowsAffected()
+				}
+			}
+			summary["objects"] = objDeleted
+		}
+		for _, target := range []struct {
+			key string
+			sql string
+		}{
+			{"scimTokens", `DELETE FROM iam.scim_token WHERE org_id = $1`},
+			{"samlAssertions", `DELETE FROM iam.saml_consumed_assertion WHERE org_id = $1`},
+			{"secrets", `DELETE FROM oms.secret WHERE org_id = $1`},
+			{"attachments", `DELETE FROM edits.attachment WHERE org_id = $1`},
+			{"scenarios", `DELETE FROM edits.scenario WHERE org_id = $1`},
+			{"pipelines", `DELETE FROM pipeline.definition WHERE org_id = $1`},
+			{"agentSessions", `DELETE FROM agent.session WHERE org_id = $1`},
+		} {
+			if ct, derr := tx.Exec(ctx, target.sql, orgID); derr == nil {
+				summary[target.key] = ct.RowsAffected()
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return summary, err
+	}
+	// 2. Delete IAM directory objects (sessions, PATs, IdPs, apps, grants, markings, users, groups, non-system roles).
+	for _, target := range []struct {
+		key string
+		sql string
+	}{
+		{"sessions", `DELETE FROM iam.session WHERE org_id = $1`},
+		{"pats", `DELETE FROM iam.personal_access_token WHERE org_id = $1`},
+		{"providers", `DELETE FROM iam.identity_provider WHERE org_id = $1`},
+		{"applications", `DELETE FROM iam.application WHERE org_id = $1`},
+		{"grants", `DELETE FROM iam.permission_grant WHERE org_id = $1`},
+		{"markings", `DELETE FROM iam.marking WHERE org_id = $1`},
+		{"users", `DELETE FROM iam."user" WHERE org_id = $1`},
+		{"groups", `DELETE FROM iam."group" WHERE org_id = $1`},
+		{"roles", `DELETE FROM iam.role WHERE org_id = $1`},
+	} {
+		if ct, derr := s.Pool.Exec(ctx, target.sql, orgID); derr == nil {
+			summary[target.key] = ct.RowsAffected()
+		}
+	}
+	return summary, nil
 }

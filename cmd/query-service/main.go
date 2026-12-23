@@ -205,6 +205,7 @@ func main() {
 			ActionServiceURL: strings.TrimRight(strings.TrimSpace(os.Getenv("ONTO_ACTION_URL")), "/"),
 			Embedder:         searchEmbedder(),
 			Attachments:      attMgr,
+			TenantPolicy:     auth.RuntimePolicyOf(authn),
 			Notify:           notifySvc,
 			Comments:         query.NewPGCommentStore(pool),
 			ReadAudit:        audit.NewPGReadAuditStore(pool),

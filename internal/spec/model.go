@@ -1,6 +1,9 @@
 package spec
 
-import "strconv"
+import (
+	"strconv"
+	"strings"
+)
 
 // BaseType is a primitive or container property type.
 type BaseType string
@@ -545,6 +548,35 @@ func (d *Datasource) ContributesProperty(ot *ObjectType, propName string) (strin
 	return ToSnake(propName), true
 }
 
+// MarkingInheritancePolicy configures automatic CBAC marking assignment and parent-link
+// union propagation when objects of this type are created, modified, or linked (OT038).
+type MarkingInheritancePolicy struct {
+	DefaultMarkings  []string `yaml:"defaultMarkings,omitempty" json:"defaultMarkings,omitempty"`
+	InheritFromLinks []string `yaml:"inheritFromLinks,omitempty" json:"inheritFromLinks,omitempty"`
+}
+
+// WritePolicyRule is one ABAC row-level write predicate scoped to write operations (CREATE/MODIFY/DELETE).
+type WritePolicyRule struct {
+	Operations  []string `yaml:"operations,omitempty" json:"operations,omitempty"`
+	Expr        string   `yaml:"expr" json:"expr"`
+	Description string   `yaml:"description,omitempty" json:"description,omitempty"`
+}
+
+// WritePolicy declares row-level ABAC write enforcement using RestrictedView expression syntax (OT038).
+type WritePolicy struct {
+	Combine     string            `yaml:"combine,omitempty" json:"combine,omitempty"` // ALL (default) | ANY
+	BypassRoles []string          `yaml:"bypassRoles,omitempty" json:"bypassRoles,omitempty"`
+	Rules       []WritePolicyRule `yaml:"rules" json:"rules"`
+}
+
+// EffectiveCombine returns ALL (default) or ANY.
+func (wp *WritePolicy) EffectiveCombine() string {
+	if wp != nil && strings.EqualFold(strings.TrimSpace(wp.Combine), "ANY") {
+		return "ANY"
+	}
+	return "ALL"
+}
+
 // AuthzTuple derives an OpenFGA relationship tuple from object data.
 type AuthzTuple struct {
 	Relation string `yaml:"relation" json:"relation"`
@@ -646,31 +678,33 @@ type ObjectType struct {
 	// Implements lists the interface types (Spec 7.2) this object type satisfies. Every property
 	// an interface declares must exist here with the same base type, dimension, and (if the
 	// interface requires it) be required too; see IM002.
-	Implements         []string               `json:"implements,omitempty"`
-	DirectImplements   []string               `json:"directImplements,omitempty"`
-	RID                string                 `json:"rid,omitempty"`
-	APIName            string                 `json:"apiName"`
-	DisplayName        string                 `json:"displayName"`
-	Description        string                 `json:"description,omitempty"`
-	I18n               I18nMap                `json:"i18n,omitempty"`
-	Status             SemanticStatus         `json:"status,omitempty"`
-	DeprecatedReason   string                 `json:"deprecatedReason,omitempty"`
-	ReplacedBy         string                 `json:"replacedBy,omitempty"`
-	Aliases            []string               `json:"aliases,omitempty"`
-	AIHints            string                 `json:"aiHints,omitempty"`
-	Retention          *ObjectRetentionPolicy `json:"retention,omitempty"`
-	PrimaryKey         string                 `json:"primaryKey"`
-	PrimaryKeyStrategy *PrimaryKeyStrategy    `json:"primaryKeyStrategy,omitempty"`
-	TitleProperty      string                 `json:"titleProperty"`
-	Properties         map[string]*Property   `json:"properties"`
-	PropertyOrder      []string               `json:"propertyOrder"`
-	Datasource         *Datasource            `json:"datasource,omitempty"`
-	Datasources        []*Datasource          `json:"datasources,omitempty"`
-	Authz              *ObjectAuthz           `json:"authz,omitempty"`
-	RestrictedView     *RestrictedViewPolicy  `json:"restrictedView,omitempty"`
-	Markings           []string               `json:"markings,omitempty"`
-	TenantScope        TenantScope            `json:"tenantScope,omitempty"`
-	PKReuse            PKReuse                `json:"pkReuse,omitempty"`
+	Implements         []string                  `json:"implements,omitempty"`
+	DirectImplements   []string                  `json:"directImplements,omitempty"`
+	RID                string                    `json:"rid,omitempty"`
+	APIName            string                    `json:"apiName"`
+	DisplayName        string                    `json:"displayName"`
+	Description        string                    `json:"description,omitempty"`
+	I18n               I18nMap                   `json:"i18n,omitempty"`
+	Status             SemanticStatus            `json:"status,omitempty"`
+	DeprecatedReason   string                    `json:"deprecatedReason,omitempty"`
+	ReplacedBy         string                    `json:"replacedBy,omitempty"`
+	Aliases            []string                  `json:"aliases,omitempty"`
+	AIHints            string                    `json:"aiHints,omitempty"`
+	Retention          *ObjectRetentionPolicy    `json:"retention,omitempty"`
+	PrimaryKey         string                    `json:"primaryKey"`
+	PrimaryKeyStrategy *PrimaryKeyStrategy       `json:"primaryKeyStrategy,omitempty"`
+	TitleProperty      string                    `json:"titleProperty"`
+	Properties         map[string]*Property      `json:"properties"`
+	PropertyOrder      []string                  `json:"propertyOrder"`
+	Datasource         *Datasource               `json:"datasource,omitempty"`
+	Datasources        []*Datasource             `json:"datasources,omitempty"`
+	Authz              *ObjectAuthz              `json:"authz,omitempty"`
+	RestrictedView     *RestrictedViewPolicy     `json:"restrictedView,omitempty"`
+	Markings           []string                  `json:"markings,omitempty"`
+	MarkingInheritance *MarkingInheritancePolicy `json:"markingInheritance,omitempty"`
+	WritePolicy        *WritePolicy              `json:"writePolicy,omitempty"`
+	TenantScope        TenantScope               `json:"tenantScope,omitempty"`
+	PKReuse            PKReuse                   `json:"pkReuse,omitempty"`
 	// Search configures OpenSearch indexing (Spec 4.2). nil means this type is never indexed.
 	// Vector fields need no entry here: they are ordinary vector(N) properties with derivedFrom
 	// (see TVector) — this only covers full-text.

@@ -3,6 +3,7 @@ package oms
 import (
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -166,8 +167,9 @@ func (h *Handler) enforceDatasetMarkings(w http.ResponseWriter, r *http.Request,
 	}
 	p := principalFrom(r)
 	if missing := authz.MissingMarkings(p.Markings, rec.Markings); len(missing) > 0 {
-		httpx.WriteError(w, r, apperr.New(http.StatusForbidden, "MARKING_REQUIRED",
-			"dataset %q requires CBAC markings %v", rec.Name, missing))
+		httpx.WriteError(w, r, authz.MarkingForbiddenError("MARKING_REQUIRED",
+			fmt.Sprintf("dataset %q requires CBAC markings %v", rec.Name, missing),
+			missing, "Dataset", rec.Name))
 		return false
 	}
 	return true
