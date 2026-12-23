@@ -205,6 +205,15 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/compliance/erasure/receipts", h.requireAdmin(h.handleListErasureReceipts))
 		r.Post("/compliance/erasure/users/{userId}", h.requireAdmin(h.handleEraseUser))
 
+		// Four-Eyes Security Configuration Governance & Zero-Side-Effect Access What-If Simulator
+		r.Get("/security/governance/policy", h.requireAuth(h.handleGetSecurityGovernancePolicy))
+		r.Put("/security/governance/policy", h.requireAdmin(h.handleUpdateSecurityGovernancePolicy))
+		r.Get("/security/change-requests", h.requireAdmin(h.handleListSecurityChangeRequests))
+		r.Post("/security/change-requests", h.requireAdmin(h.handleSubmitSecurityChangeRequest))
+		r.Post("/security/change-requests/{id}/decide", h.requireAdmin(h.handleDecideSecurityChangeRequest))
+		r.Post("/security/change-requests/{id}/cancel", h.requireAdmin(h.handleCancelSecurityChangeRequest))
+		r.Post("/access/simulate", h.requireAdmin(h.handleSimulateAccessImpact))
+
 		// Unified Pure-OpenFGA Console, Tuple Manager & Permission Debugger
 		r.Post("/fga/sync", h.requirePlatformOrgAdmin(h.handleFGASync))
 		r.Get("/fga/model", h.requirePlatformOrgAdmin(h.handleFGAModel))
@@ -1410,6 +1419,13 @@ func (h *Handler) handleAddRoleAssignment(w http.ResponseWriter, r *http.Request
 	if !ok || !h.administeredSubject(w, r, req.SubjectType, req.SubjectID) {
 		return
 	}
+	if h.maybeGuardSecurityChange(w, r, role.OrgID, SecChangeRoleBinding, roleID, map[string]any{
+		"op":          "assign",
+		"subjectType": req.SubjectType,
+		"subjectId":   req.SubjectID,
+	}, fmt.Sprintf("Assign role %s to %s:%s", role.Name, req.SubjectType, req.SubjectID)) {
+		return
+	}
 	if err := h.Svc.Store.AddRoleAssignment(r.Context(), RoleAssignment{RoleID: roleID, SubjectType: req.SubjectType, SubjectID: req.SubjectID}); err != nil {
 		writeErr(w, http.StatusInternalServerError, "STORE_ERROR", err.Error())
 		return
@@ -1432,6 +1448,13 @@ func (h *Handler) handleRemoveRoleAssignment(w http.ResponseWriter, r *http.Requ
 	}
 	role, ok := h.administeredRole(w, r, roleID)
 	if !ok {
+		return
+	}
+	if h.maybeGuardSecurityChange(w, r, role.OrgID, SecChangeRoleBinding, roleID, map[string]any{
+		"op":          "unassign",
+		"subjectType": req.SubjectType,
+		"subjectId":   req.SubjectID,
+	}, fmt.Sprintf("Remove role %s from %s:%s", role.Name, req.SubjectType, req.SubjectID)) {
 		return
 	}
 	_ = h.Svc.Store.RemoveRoleAssignment(r.Context(), roleID, req.SubjectType, req.SubjectID)

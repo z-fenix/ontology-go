@@ -13,6 +13,7 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Trash2,
   XCircle,
 } from "lucide-react";
@@ -49,6 +50,8 @@ import {
   verifyCheckpointJustification,
   type SessionConfig,
 } from "../api";
+import { AccessWhatIfSimulatorPanel } from "../components/AccessWhatIfSimulatorPanel";
+import { SecurityFourEyesPanel } from "../components/SecurityFourEyesPanel";
 import {
   Badge,
   Button,
@@ -93,7 +96,7 @@ interface ComplianceGovernanceViewProps {
   ontologies?: OntologySummary[];
 }
 
-type ComplianceTab = "compass" | "checkpoints" | "read-audit" | "erasure" | "jit" | "export";
+type ComplianceTab = "compass" | "checkpoints" | "four-eyes" | "what-if" | "read-audit" | "erasure" | "jit" | "export";
 
 const RESOURCE_KINDS = [
   { value: "ONTOLOGY", zh: "本体域 (ONTOLOGY)", en: "Ontology (ONTOLOGY)" },
@@ -784,6 +787,16 @@ export function ComplianceGovernanceView({
       label: isEn ? "Checkpoints Audit Chain" : "Checkpoints 事由强审计",
       icon: ShieldCheck,
       count: events.length,
+    },
+    {
+      key: "four-eyes",
+      label: t("securityGovernance.tabFourEyes"),
+      icon: ShieldAlert,
+    },
+    {
+      key: "what-if",
+      label: t("securityGovernance.tabWhatIf"),
+      icon: Sparkles,
     },
     {
       key: "read-audit",
@@ -2310,6 +2323,11 @@ recovery check`}</pre>
                 </CardBody>
               </Card>
             </div>
+          )}
+
+          {activeTab === "four-eyes" && <SecurityFourEyesPanel session={session} />}
+          {activeTab === "what-if" && (
+            <AccessWhatIfSimulatorPanel session={session} ontologies={ontologies} />
           )}
         </>
       )}

@@ -17,20 +17,25 @@ import (
 	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/platform/metrics"
+	"github.com/acme/ontology/internal/spec"
 )
 
 // Service orchestrates identity management, OIDC/OAuth2 token issuance, MFA,
 // dynamic clearances, real-time revocation, federation, and pure-OpenFGA synchronization.
 type Service struct {
-	Store      Store
-	Compliance ComplianceStore
-	Archiver   *audit.Archiver
-	Box        *SecretBox
-	FGA        *FGABridge
-	Issuer     string // e.g. http://127.0.0.1:8087
-	Audiences  []string
-	HTTP       *http.Client
+	Store              Store
+	Compliance         ComplianceStore
+	SecurityGovernance SecurityGovernanceStore
+	Notify             *notify.Service
+	OntologyLoader     func(ctx context.Context, orgID, ontology string) (*spec.CompiledOntology, error)
+	Archiver           *audit.Archiver
+	Box                *SecretBox
+	FGA                *FGABridge
+	Issuer             string // e.g. http://127.0.0.1:8087
+	Audiences          []string
+	HTTP               *http.Client
 	// ServiceToken authenticates platform services on the policy endpoints. Empty keeps them closed.
 	ServiceToken string
 	DemoEnabled  bool // deployment switch for demo quick-login; the organization must enable it too
@@ -61,19 +66,23 @@ func NewService(ctx context.Context, store Store, box *SecretBox, fga *FGABridge
 		audiences = []string{"ontology-platform", "ontology-api", "ontology-console", "enterprise-workbench", "supply-chain-app", "mro-app", "ontology-cli"}
 	}
 	var comp ComplianceStore
+	var secGov SecurityGovernanceStore
 	if pg, ok := store.(*PGStore); ok && pg != nil && pg.Pool != nil {
 		comp = NewPGComplianceStore(pg.Pool)
+		secGov = NewPGSecurityGovernanceStore(pg.Pool)
 	} else {
 		comp = NewMemoryComplianceStore()
+		secGov = NewMemSecurityGovernanceStore()
 	}
 	s := &Service{
-		Store:      store,
-		Compliance: comp,
-		Box:        box,
-		FGA:        fga,
-		Issuer:     issuer,
-		Audiences:  audiences,
-		HTTP:       &http.Client{Timeout: 10 * time.Second},
+		Store:              store,
+		Compliance:         comp,
+		SecurityGovernance: secGov,
+		Box:                box,
+		FGA:                fga,
+		Issuer:             issuer,
+		Audiences:          audiences,
+		HTTP:               &http.Client{Timeout: 10 * time.Second},
 	}
 	if pg, ok := store.(*PGStore); ok && pg != nil && pg.Pool != nil {
 		s.Approvals = pgApprovedRequests{pg.Pool}

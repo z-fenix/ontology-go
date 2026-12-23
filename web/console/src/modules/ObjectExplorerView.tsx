@@ -35,6 +35,7 @@ import {
 } from "../api";
 import { BulkImportWizardModal } from "../components/BulkImportWizardModal";
 import { GeoMapCanvas, type GeoMapMarker, type GeoMapShape, type GeoSpatialQuery } from "../components/GeoMapCanvas";
+import { GovernedExportModal } from "../components/GovernedExportModal";
 import { MarkdownContent } from "../components/MarkdownContent";
 import { NL2QueryBar } from "../components/NL2QueryBar";
 import { ObjectCommentsPanel } from "../components/ObjectCommentsPanel";
@@ -343,6 +344,7 @@ export function ObjectExplorerView({
   const [err, setErr] = useState("");
   const [savedDrawerOpen, setSavedDrawerOpen] = useState(false);
   const [bulkImportOpen, setBulkImportOpen] = useState(false);
+  const [governedExportOpen, setGovernedExportOpen] = useState(false);
   const [activeSavedSet, setActiveSavedSet] = useState<SavedObjectSet | null>(null);
   const [aggBuckets, setAggBuckets] = useState<Array<{ name: string; raw: string; value: number }>>([]);
   const [aggField, setAggField] = useState<string>("");
@@ -953,6 +955,15 @@ export function ObjectExplorerView({
             data-testid="open-bulk-import-btn"
           >
             {t("bulkImport.openBtn")}
+          </Button>
+          <Button
+            size="sm"
+            variant="default"
+            icon={<Download size={13} />}
+            onClick={() => setGovernedExportOpen(true)}
+            data-testid="open-governed-export-btn"
+          >
+            {t("governedExport.openBtn")}
           </Button>
           <Button
             size="sm"
@@ -2081,6 +2092,20 @@ export function ObjectExplorerView({
         session={session}
         preferredObjectType={currentOT?.apiName}
         onImported={() => void fetchObjects()}
+      />
+
+      <GovernedExportModal
+        open={governedExportOpen}
+        onClose={() => setGovernedExportOpen(false)}
+        session={session}
+        objectType={activeSavedSet ? undefined : currentOT?.apiName}
+        where={
+          activeSavedSet
+            ? undefined
+            : buildWhereClause(pills, spatialQuery, geoField, currentOT?.properties ?? {}, nlExtraWhere)
+        }
+        savedObjectSetId={activeSavedSet?.objectSetId}
+        targetLabel={activeSavedSet ? activeSavedSet.name : currentOT?.apiName}
       />
     </div>
   );

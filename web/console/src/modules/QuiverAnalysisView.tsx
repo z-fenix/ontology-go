@@ -52,6 +52,7 @@ import {
   updateQuiverBoard,
   type SessionConfig,
 } from "../api";
+import { GovernedExportModal } from "../components/GovernedExportModal";
 import { NL2QueryBar } from "../components/NL2QueryBar";
 import { SavedObjectSetsDrawer } from "../components/SavedObjectSetsDrawer";
 import {
@@ -257,6 +258,11 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
   const isEn = locale === "en-US";
   const { toast } = useToast();
   const [savedSetsOpen, setSavedSetsOpen] = useState(false);
+  const [exportTarget, setExportTarget] = useState<{
+    objectSet?: Record<string, unknown>;
+    savedObjectSetId?: string;
+    label: string;
+  } | null>(null);
   const [nlBarOpen, setNlBarOpen] = useState(false);
 
   const objectTypes = useMemo(
@@ -1254,6 +1260,22 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                   }
                   action={
                     <div className="flex items-center gap-1">
+                      {isObjectSetCard(card.kind) && (card.savedObjectSetId || resolved.astMap[card.id]) && (
+                        <Button
+                          size="xs"
+                          icon={<Download size={11} />}
+                          onClick={() =>
+                            setExportTarget({
+                              savedObjectSetId: card.savedObjectSetId,
+                              objectSet: card.savedObjectSetId ? undefined : (resolved.astMap[card.id] ?? undefined),
+                              label: card.title || resolvedOT || card.id,
+                            })
+                          }
+                          data-testid={`quiver-export-card-${card.id}`}
+                        >
+                          {t("governedExport.openBtn")}
+                        </Button>
+                      )}
                       <Button size="xs" icon={<Play size={11} />} loading={st.loading} onClick={() => void executeCard(card)}>
                         {isEn ? "Run" : "计算"}
                       </Button>
@@ -2001,6 +2023,15 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
           ]);
           toast(t("savedSets.loadedBanner", { name: saved.name }), { tone: "info" });
         }}
+      />
+
+      <GovernedExportModal
+        open={exportTarget !== null}
+        onClose={() => setExportTarget(null)}
+        session={session}
+        objectSet={exportTarget?.objectSet}
+        savedObjectSetId={exportTarget?.savedObjectSetId}
+        targetLabel={exportTarget?.label}
       />
     </div>
   );
