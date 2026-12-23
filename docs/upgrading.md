@@ -2,6 +2,12 @@
 
 ---
 
+## 下一版本（0.4.0 之后）
+
+- **迁移 `000064`（审计账本与合规回执禁止 `TRUNCATE`）**：为 4 张审计账本（`iam.audit_log`、`oms.secret_audit`、`iam.checkpoint_event`、`audit.read_log`）、物理擦除回执 `iam.erasure_receipt` 与冷归档回执 `iam.audit_archive_receipt` 增加 `BEFORE TRUNCATE` 语句级触发器（并为 `iam.audit_archive_receipt` 增加 `BEFORE DELETE` 行级触发器；迁移 `000051` 的行级触发器仅拦截修改和删除，无法拦截 `TRUNCATE`）。到期记录的受控清理（`DELETE`）与冷归档回执 `ARCHIVED -> PRUNED` 状态更新不受影响。运维脚本中若存在清空这些表的语句，升级后会报 `AUDIT_LOG_IMMUTABLE`（SQLSTATE `55000`）。表所有者和超级用户仍可停用触发器，请单独管控这类账号权限。
+
+---
+
 ## 升级到 0.4.0（从 0.3.0 升级）
 
 **0.4.0** 完整交付了门槛三与门槛四全部企业级能力（DuckDB/Iceberg 独立管道引擎、变更提案与全局分支、轻量无 K8s 函数托管与灰度回滚、语义与动作内核、版本化 AgentType + Temporal 工作流与提示词注入防护、多页面 Workshop 与持久化共享 Quiver、全渠道通知中心、按应用裁剪 SDK + React Hooks + SemVer 资产包仓库、高阶分析聚合与检索引擎增强、分批可续传同步与 PG 逻辑复制 CDC、文档抽取流水线与批量导入/对象评论/7 层血缘、S3 Parquet 审计自动冷归档、标准 SCIM 2.0 目录同步及全栈 `linux/amd64` + `linux/arm64` 双架构镜像）。

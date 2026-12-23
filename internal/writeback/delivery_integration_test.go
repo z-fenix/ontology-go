@@ -435,9 +435,8 @@ func (f *fixture) writeForAcme(pk string) {
 func (f *fixture) organizationSecrets() (configure func(address string), allow func(hosts ...string)) {
 	f.t.Helper()
 	clean := func() {
-		// The audit ledger refuses DELETE.
-		for _, stmt := range []string{`DELETE FROM oms.tenant_secret WHERE org_id = 'acme'`, `TRUNCATE oms.secret_audit`, `DELETE FROM oms.egress_policy WHERE org_id = 'acme'`} {
-			if _, err := f.pool.Exec(context.Background(), stmt); err != nil {
+		for _, table := range []string{"oms.tenant_secret", "oms.egress_policy"} {
+			if _, err := f.pool.Exec(context.Background(), `DELETE FROM `+table+` WHERE org_id = 'acme'`); err != nil {
 				f.t.Fatal(err)
 			}
 		}

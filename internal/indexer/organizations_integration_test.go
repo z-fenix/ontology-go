@@ -48,7 +48,7 @@ func setupOrganizations(t *testing.T) *organizations {
 	}
 	clean := func() {
 		for _, stmt := range []string{`DELETE FROM oms.ontology WHERE api_name = 'mro' AND display_name = 'organizations test'`,
-			`DELETE FROM oms.tenant_secret WHERE org_id = 'acme'`, `TRUNCATE oms.secret_audit`,
+			`DELETE FROM oms.tenant_secret WHERE org_id = 'acme'`,
 			`DELETE FROM oms.egress_policy`, `DELETE FROM indexer.sync_state`, `DELETE FROM indexer.kafka_offset`,
 			`DELETE FROM edits.outbox WHERE org_id = 'acme'`, `DELETE FROM oms.sync_run WHERE org_id = 'acme'`} {
 			exec(t, admin, stmt)
@@ -150,8 +150,18 @@ func (o *organizations) state(source string) (out string) {
 	return out
 }
 
+// revealed counts how often the secrets of acme were revealed. Nothing can empty that ledger between two tests.
+func (o *organizations) revealed() (n int) {
+	o.t.Helper()
+	if err := o.admin.QueryRow(context.Background(), `SELECT count(*) FROM oms.secret_audit WHERE org_id = 'acme' AND action = 'RESOLVE'`).Scan(&n); err != nil {
+		o.t.Fatal(err)
+	}
+	return n
+}
+
 func TestIntegrationEveryOrganizationReadsItsOwnSource(t *testing.T) {
 	o := setupOrganizations(t)
+	before := o.revealed()
 	exec(t, o.deploymentQ, `INSERT INTO aircraft VALUES ('B-1', 'A320')`)
 	exec(t, o.ofAcmeQ, `INSERT INTO aircraft VALUES ('B-1', 'B737'), ('B-2', 'B787')`)
 
@@ -182,10 +192,7 @@ func TestIntegrationEveryOrganizationReadsItsOwnSource(t *testing.T) {
 	// A round without changes neither connects again nor reveals the secret again.
 	source := o.acme.RowSources["mro_db"]
 	o.sync()
-	var revealed int
-	if err := o.admin.QueryRow(context.Background(), `SELECT count(*) FROM oms.secret_audit WHERE org_id = 'acme' AND action = 'RESOLVE'`).Scan(&revealed); err != nil {
-		t.Fatal(err)
-	}
+	revealed := o.revealed() - before
 	if o.acme.RowSources["mro_db"] != source || revealed != 2 { // when it was refused, and when it was allowed
 		t.Errorf("a round without changes: reopened %v, secret revealed %d times", o.acme.RowSources["mro_db"] != source, revealed)
 	}
