@@ -114,6 +114,8 @@ func pyType(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Constraints, valu
 		return "bool"
 	case spec.TGeoPoint:
 		return "GeoPoint"
+	case spec.TGeoShape:
+		return "dict[str, Any]"
 	case spec.TArray:
 		if t.Elem != nil {
 			return "List[" + pyType(ont, *t.Elem, spec.Constraints{}, "") + "]"

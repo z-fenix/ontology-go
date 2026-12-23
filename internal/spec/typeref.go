@@ -43,7 +43,7 @@ func ParseTypeRef(s string) (TypeRef, error) {
 	switch b := BaseType(s); b {
 	case TDecimal:
 		return TypeRef{Base: TDecimal, Precision: 38, Scale: 9}, nil
-	case TString, TUUID, TInteger, TLong, TDouble, TBoolean, TDate, TTimestamp, TGeoPoint, TAttachment, TTimeSeries, TStruct:
+	case TString, TUUID, TInteger, TLong, TDouble, TBoolean, TDate, TTimestamp, TGeoPoint, TGeoShape, TAttachment, TTimeSeries, TStruct:
 		return TypeRef{Base: b}, nil
 	case TVector:
 		return TypeRef{}, fmt.Errorf("vector requires a dimension, e.g. vector(1024)")

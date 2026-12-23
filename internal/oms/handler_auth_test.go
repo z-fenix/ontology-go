@@ -79,6 +79,7 @@ func TestRoutesThatNeedAnOwner(t *testing.T) {
 		"/api/v1/secrets/": true, "/api/v1/secrets/audit": true,
 		"/api/v1/notifications/channels": true, "/api/v1/notifications/deliveries": true,
 		ont + "/pipelines/quarantine": true, ont + "/writeback/dlq": true, ont + "/automations/dlq": true,
+		ont + "/ingest/receipts": true,
 	}
 	computeOnly := map[string]bool{ // POST carries the question; nothing is stored and no rows are returned
 		"/api/v1/packages/export": true, "/api/v1/packages/inspect": true, "/api/v1/packages/plan": true,
@@ -91,6 +92,9 @@ func TestRoutesThatNeedAnOwner(t *testing.T) {
 		"/api/v1/notifications/inbox/read-all":  true,
 		"/api/v1/notifications/inbox/{id}/read": true,
 		"/api/v1/notifications/preferences":     true,
+	}
+	hmacAuthenticated := map[string]bool{ // authenticated by per-connector HMAC-SHA256 + timestamp replay window (tested in ingest_push_test.go)
+		"/api/v1/ingest/{ont}/{objectType}": true,
 	}
 
 	routes := NewHandler(nil, nil, auth.HeaderAuthenticator{}, []string{"onto-owners"}).Routes()
@@ -110,7 +114,7 @@ func TestRoutesThatNeedAnOwner(t *testing.T) {
 	checked := 0
 	err := chi.Walk(routes.(chi.Routes), func(method, pattern string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
 		read := method == http.MethodGet
-		if read && !ownerReads[pattern] || !read && (computeOnly[pattern] || callerOwnState[pattern]) {
+		if read && !ownerReads[pattern] || !read && (computeOnly[pattern] || callerOwnState[pattern] || hmacAuthenticated[pattern]) {
 			return nil
 		}
 		checked++

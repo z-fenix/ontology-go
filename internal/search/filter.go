@@ -87,6 +87,9 @@ func CompileWhere(ot *spec.ObjectType, w *objstore.Where) (map[string]any, []obj
 		add(cur.IsNull != nil, "isNull")
 		add(cur.WithinDistance != nil, "withinDistance")
 		add(cur.WithinBoundingBox != nil, "withinBoundingBox")
+		add(cur.WithinPolygon != nil, "withinPolygon")
+		add(cur.Intersects != nil, "intersects")
+		add(cur.GeoContains != nil, "geoContains")
 		add(cur.Link != nil, "link")
 		if len(ops) != 1 {
 			return nil, fmt.Errorf("%w: each condition needs exactly one operator, got %v", objstore.ErrInvalidQuery, ops)
@@ -261,6 +264,42 @@ func CompileWhere(ot *spec.ObjectType, w *objstore.Where) (map[string]any, []obj
 					col: map[string]any{
 						"top_left":     map[string]any{"lat": wb.TopLeft.Lat, "lon": wb.TopLeft.Lon},
 						"bottom_right": map[string]any{"lat": wb.BottomRight.Lat, "lon": wb.BottomRight.Lon},
+					},
+				},
+			}, nil
+		case "withinPolygon", "intersects", "geoContains":
+			var gc *objstore.GeoShapeCmp
+			relation := "intersects"
+			switch ops[0] {
+			case "withinPolygon":
+				gc, relation = cur.WithinPolygon, "within"
+			case "intersects":
+				gc, relation = cur.Intersects, "intersects"
+			case "geoContains":
+				gc, relation = cur.GeoContains, "contains"
+			}
+			shape, err := objstore.ParseGeoShapeValue(gc.Shape)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %s shape: %v", objstore.ErrInvalidQuery, ops[0], err)
+			}
+			if ops[0] == "withinPolygon" && shape.Type != "Polygon" && shape.Type != "MultiPolygon" {
+				return nil, fmt.Errorf("%w: withinPolygon requires a Polygon or MultiPolygon shape, got %s", objstore.ErrInvalidQuery, shape.Type)
+			}
+			p, col, err := recordProp(gc.Field)
+			if err != nil {
+				return nil, err
+			}
+			if p.Type.Base != spec.TGeoPoint && p.Type.Base != spec.TGeoShape {
+				return nil, fmt.Errorf("%w: %s requires a geopoint or geoshape property, got %s", objstore.ErrInvalidQuery, ops[0], p.Type.Base)
+			}
+			if ops[0] == "geoContains" && p.Type.Base != spec.TGeoShape {
+				return nil, fmt.Errorf("%w: geoContains requires a geoshape property, got %s", objstore.ErrInvalidQuery, p.Type.Base)
+			}
+			return map[string]any{
+				"geo_shape": map[string]any{
+					col: map[string]any{
+						"shape":    shape.ToMap(),
+						"relation": relation,
 					},
 				},
 			}, nil

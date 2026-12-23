@@ -123,6 +123,12 @@ func coerce(base spec.BaseType, v any) (any, error) {
 			return nil, err
 		}
 		return map[string]any{"lat": gp.Lat, "lon": gp.Lon}, nil
+	case spec.TGeoShape:
+		gs, err := objstore.ParseGeoShapeValue(v)
+		if err != nil {
+			return nil, err
+		}
+		return gs.ToMap(), nil
 	case spec.TStruct:
 		if m, ok := v.(map[string]any); ok {
 			return m, nil
@@ -238,6 +244,10 @@ func checkProperty(ont *spec.CompiledOntology, p *spec.Property, v any) error {
 		}
 	case spec.TGeoPoint:
 		if _, err := objstore.ParseGeoPointValue(v); err != nil {
+			return err
+		}
+	case spec.TGeoShape:
+		if _, err := objstore.ParseGeoShapeValue(v); err != nil {
 			return err
 		}
 	case spec.TStruct:

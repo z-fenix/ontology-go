@@ -110,6 +110,8 @@ func tsTypeWithFields(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Constra
 		return "boolean"
 	case spec.TGeoPoint:
 		return "GeoPoint"
+	case spec.TGeoShape:
+		return "{ type: \"Point\" | \"LineString\" | \"Polygon\" | \"MultiPolygon\"; coordinates: unknown }"
 	case spec.TStruct:
 		if len(fields) == 0 {
 			return "Record<string, unknown>"

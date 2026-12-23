@@ -754,6 +754,8 @@ func mergeLinksSQL(lt *spec.LinkType, props []*spec.Property) (string, error) {
 		}
 		if val = "s." + c; p.Type.Base == spec.TGeoPoint {
 			typ, val = "TEXT", "ST_GeogFromText("+val+")"
+		} else if p.Type.Base == spec.TGeoShape {
+			typ, val = "TEXT", "ST_SetSRID(ST_GeomFromGeoJSON("+val+"), 4326)"
 		}
 		fields = append(fields, c+" "+typ)
 		edited := fmt.Sprintf(`l."_edited_props" ? '%s'`, ColumnName(p)) // a snake_case identifier

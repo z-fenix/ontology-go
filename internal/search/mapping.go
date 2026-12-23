@@ -128,6 +128,8 @@ func BuildMapping(ot *spec.ObjectType, embedderDim int) (settings, mappings map[
 			props[col] = map[string]any{"type": "date"}
 		case spec.TGeoPoint:
 			props[col] = map[string]any{"type": "geo_point"}
+		case spec.TGeoShape:
+			props[col] = map[string]any{"type": "geo_shape"}
 		case spec.TStruct:
 			if len(p.Fields) > 0 {
 				if sub := buildStructMapping(p.Fields); len(sub) > 0 {
@@ -159,6 +161,8 @@ func buildStructMapping(fields map[string]*spec.StructField) map[string]any {
 			props[name] = map[string]any{"type": "date"}
 		case spec.TGeoPoint:
 			props[name] = map[string]any{"type": "geo_point"}
+		case spec.TGeoShape:
+			props[name] = map[string]any{"type": "geo_shape"}
 		case spec.TStruct:
 			if sub := buildStructMapping(sf.Fields); len(sub) > 0 {
 				props[name] = map[string]any{"type": "object", "dynamic": false, "properties": sub}

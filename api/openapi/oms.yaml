@@ -2349,6 +2349,174 @@ paths:
           description: Branch rolled back while preserving full snapshot history.
         '403':
           $ref: '#/components/responses/Forbidden'
+  /api/v1/ingest/{ont}/{objectType}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: objectType
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: pushIngest
+      summary: Ingest a batch of rows (<= 5,000) into a webhook_push object type using HMAC-SHA256, ±5m replay guard, and Idempotency-Key deduplication
+      tags:
+      - pipelines
+      security: []
+      responses:
+        '200':
+          description: Batch committed (or deduplicated) with inserted/updated/unchanged row counts.
+        '400':
+          description: Missing Idempotency-Key, invalid row/geoshape, or batch exceeds 5,000 rows.
+        '401':
+          description: Missing/expired timestamp (> ±5 minutes) or invalid HMAC-SHA256 signature.
+        '409':
+          description: Idempotency-Key reused with a different payload digest.
+  /api/v1/ontologies/{ont}/ingest/receipts:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listPushIngestReceipts
+      summary: List recent Webhook Push idempotency receipts for an ontology (owner only)
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Recent Webhook Push receipts.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/materializations:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listMaterializations
+      summary: List Ontology -> Apache Iceberg materialization jobs
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Configured materialization jobs.
+    post:
+      operationId: createMaterialization
+      summary: Create or update an Ontology -> Apache Iceberg materialization job
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Saved materialization job definition.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/materializations/runs:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listMaterializationRuns
+      summary: List immutable Materialization and Object TTL cold-archive execution receipts
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Materialization and TTL archive run receipts.
+  /api/v1/ontologies/{ont}/materializations/{jobId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: jobId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getMaterialization
+      summary: Get one Ontology -> Iceberg materialization job
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Materialization job details.
+    put:
+      operationId: updateMaterialization
+      summary: Update an Ontology -> Iceberg materialization job
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Updated materialization job.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    delete:
+      operationId: deleteMaterialization
+      summary: Delete an Ontology -> Iceberg materialization job
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Materialization job deleted.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/materializations/{jobId}/run:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: jobId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: runMaterialization
+      summary: Execute an Ontology -> Iceberg materialization job immediately with CBAC Marking inheritance
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Materialization run receipt with verified Iceberg snapshotId.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/objectTypes/{objectType}/ttl-archive/run:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: objectType
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: runObjectTypeTTLArchive
+      summary: Execute declarative Object TTL cold-archiving to Iceberg with verify-before-prune safety
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: TTL archive run receipt with verified snapshotId, pruned count, and skipped counts.
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/ontologies/{ont}/writeback/status:
     parameters:
     - name: ont

@@ -481,6 +481,13 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
             <div className="flex items-center gap-2 flex-wrap">
               <h1 className="text-[17px] font-bold m-0">{activeHeading}</h1>
               {currentOT && <Badge tone="blue" mono>{currentOT.apiName}</Badge>}
+              {currentOT?.status && currentOT.status !== "ACTIVE" && (
+                <Badge tone={currentOT.status === "DEPRECATED" ? "red" : "amber"}>
+                  {currentOT.status === "DEPRECATED"
+                    ? t("semanticLifecycle.statusDeprecated")
+                    : t("semanticLifecycle.statusExperimental")}
+                </Badge>
+              )}
               {currentOT?.primaryKeyStrategy && currentOT.primaryKeyStrategy.strategy !== "manual" && (
                 <Badge tone="amber">
                   <KeyRound size={11} />
@@ -490,8 +497,24 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                 </Badge>
               )}
               {currentOT?.authz?.fgaType && <Badge tone="green" mono>OpenFGA: {currentOT.authz.fgaType}</Badge>}
-              {currentOT && Object.values(currentOT.properties ?? {}).some((p) => p.type?.base === "geopoint") && (
-                <Badge tone="neutral" mono>PostGIS</Badge>
+              {currentOT && Object.values(currentOT.properties ?? {}).some((p) => p.type?.base === "geopoint" || p.type?.base === "geoshape") && (
+                <Badge tone="neutral" mono>
+                  {Object.values(currentOT.properties ?? {}).some((p) => p.type?.base === "geoshape")
+                    ? t("semanticLifecycle.geoshapeBadge")
+                    : "PostGIS"}
+                </Badge>
+              )}
+              {currentOT?.retention && (
+                <Badge tone="amber">
+                  {t("semanticLifecycle.retentionSummary", {
+                    days: currentOT.retention.ttlDays,
+                    dataset: currentOT.retention.archiveDataset,
+                    mode:
+                      currentOT.retention.mode === "HARD_DELETE"
+                        ? t("semanticLifecycle.retentionModeHard")
+                        : t("semanticLifecycle.retentionModeSoft"),
+                  })}
+                </Badge>
               )}
               {currentOT?.virtual && (
                 <Badge tone="ai">
@@ -566,11 +589,43 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
               const propsList = propOrder.map((k) => currentOT.properties[k]).filter(Boolean);
               const derivedCount = propsList.filter((p) => Boolean(p.derived || p.derivedFrom)).length;
               const sensitiveCount = propsList.filter((p) => p.sensitivity === "CONFIDENTIAL" || p.sensitivity === "RESTRICTED").length;
-              const hasGeo = propsList.some((p) => p.type?.base === "geopoint");
+              const hasGeo = propsList.some((p) => p.type?.base === "geopoint" || p.type?.base === "geoshape");
               const pkStrat = currentOT.primaryKeyStrategy?.strategy || "manual";
 
               return (
                 <>
+                  {currentOT.status === "DEPRECATED" && (
+                    <Callout tone="warning" title={t("semanticLifecycle.deprecatedTitle")}>
+                      <div className="flex items-center gap-2 flex-wrap text-[12px]">
+                        {currentOT.deprecatedReason && <span>{currentOT.deprecatedReason}</span>}
+                        {currentOT.replacedBy && (
+                          <Badge tone="blue" mono>
+                            {t("semanticLifecycle.deprecatedReplacedBy", { target: currentOT.replacedBy })}
+                          </Badge>
+                        )}
+                      </div>
+                    </Callout>
+                  )}
+                  {((currentOT.aliases && currentOT.aliases.length > 0) || currentOT.aiHints) && (
+                    <div className="flex items-center gap-2 flex-wrap px-0.5 text-[12px]">
+                      {currentOT.aliases && currentOT.aliases.length > 0 && (
+                        <>
+                          <span style={{ color: "var(--text-muted)" }}>{t("semanticLifecycle.aliasesLabel")}:</span>
+                          {currentOT.aliases.map((al) => (
+                            <Badge key={al} tone="neutral">
+                              {al}
+                            </Badge>
+                          ))}
+                        </>
+                      )}
+                      {currentOT.aiHints && (
+                        <span className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                          <strong style={{ color: "var(--text-muted)" }}>{t("semanticLifecycle.aiHintsLabel")}:</strong>{" "}
+                          {currentOT.aiHints}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                     <Card className="px-3.5 py-3">
                       <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
@@ -749,10 +804,45 @@ export function OntologyManagerView({ ontology, session, onExploreType }: Ontolo
                                         {t("ontology.titleProp")}
                                       </Badge>
                                     )}
+                                    {p.status && p.status !== "ACTIVE" && (
+                                      <Badge
+                                        tone={p.status === "DEPRECATED" ? "red" : "amber"}
+                                        className="px-1.5 py-0 text-[10px]"
+                                        title={p.deprecatedReason || p.replacedBy || p.status}
+                                      >
+                                        {p.status === "DEPRECATED"
+                                          ? t("semanticLifecycle.statusDeprecated")
+                                          : t("semanticLifecycle.statusExperimental")}
+                                      </Badge>
+                                    )}
                                   </div>
+                                  {((p.aliases && p.aliases.length > 0) || p.aiHints || p.replacedBy) && (
+                                    <div className="flex items-center gap-1 flex-wrap mt-1 text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                                      {p.aliases?.map((al) => (
+                                        <span key={al} className="rounded px-1.5 py-0.2 border" style={{ borderColor: "var(--border-subtle)" }}>
+                                          {al}
+                                        </span>
+                                      ))}
+                                      {p.replacedBy && (
+                                        <span className="font-mono-num" style={{ color: "var(--warning-text)" }}>
+                                          → {p.replacedBy}
+                                        </span>
+                                      )}
+                                      {p.aiHints && <span className="truncate max-w-[260px]" title={p.aiHints}>{p.aiHints}</span>}
+                                    </div>
+                                  )}
                                 </td>
                                 <td>
-                                  <Badge tone={isDerived ? "ai" : p.type?.base === "uuid" || p.type?.base === "geopoint" ? "blue" : "neutral"} mono>
+                                  <Badge
+                                    tone={
+                                      isDerived
+                                        ? "ai"
+                                        : p.type?.base === "uuid" || p.type?.base === "geopoint" || p.type?.base === "geoshape"
+                                          ? "blue"
+                                          : "neutral"
+                                    }
+                                    mono
+                                  >
                                     {isDerived ? `${t("common.derived")} · ${formatTypeRef(p)}` : formatTypeRef(p)}
                                   </Badge>
                                 </td>

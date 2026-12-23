@@ -246,7 +246,8 @@ ORDER BY name ASC`, orgID, ont.APIName)
 		}
 		dsRows.Close()
 
-		// Link Iceberg datasets to ObjectTypes whose datasource table matches a registered dataset.
+		// Link Iceberg datasets to ObjectTypes whose datasource table matches a registered dataset,
+		// and add Ontology -> Iceberg TTL cold-archive edges when declarative retention is configured.
 		for otName, ot := range ont.ObjectTypes {
 			if ot == nil || ot.IsVirtual() {
 				continue
@@ -256,7 +257,59 @@ ORDER BY name ASC`, orgID, ont.APIName)
 					addEdge(dsID, "ot:"+otName, "DATASET_FEEDS_OBJECT_TYPE")
 				}
 			}
+			if ot.Retention != nil && strings.TrimSpace(ot.Retention.ArchiveDataset) != "" {
+				dsID := ensureDataset(ot.Retention.ArchiveDataset, ot.Retention.ArchiveDataset, nil)
+				addEdge("ot:"+otName, dsID, "TTL_ARCHIVES_TO_DATASET")
+			}
 		}
+
+		// Layer 2 (reverse): Ontology -> Iceberg Materialization jobs (oms.materialization_job)
+		matRows, err := q.Query(ctx, `
+SELECT id, object_type, dataset_name, mode, schedule_cron, status, last_snapshot_id
+FROM oms.materialization_job
+WHERE org_id = $1 AND ontology = $2
+ORDER BY object_type ASC, dataset_name ASC`, orgID, ont.APIName)
+		if err != nil {
+			return err
+		}
+		for matRows.Next() {
+			var id, otName, dsName, mode, sched, status string
+			var lastSnap int64
+			if err := matRows.Scan(&id, &otName, &dsName, &mode, &sched, &status, &lastSnap); err != nil {
+				matRows.Close()
+				return err
+			}
+			matID := "mat:" + id
+			meta := map[string]string{
+				"objectType":     otName,
+				"datasetName":    dsName,
+				"mode":           mode,
+				"status":         status,
+				"lastSnapshotId": strconv.FormatInt(lastSnap, 10),
+			}
+			if sched != "" {
+				meta["scheduleCron"] = sched
+			}
+			addNode(spec.LineageNode{
+				ID:         matID,
+				Kind:       spec.LineageNodeMaterialization,
+				Layer:      2,
+				Label:      otName + " -> " + dsName,
+				ObjectType: otName,
+				Metadata:   meta,
+			})
+			if ont.ObjectTypes[otName] != nil {
+				addEdge("ot:"+otName, matID, "OBJECT_TYPE_MATERIALIZED_BY")
+			}
+			if dsID := ensureDataset(dsName, dsName, nil); dsID != "" {
+				addEdge(matID, dsID, "MATERIALIZATION_WRITES_DATASET")
+			}
+		}
+		if err := matRows.Err(); err != nil {
+			matRows.Close()
+			return err
+		}
+		matRows.Close()
 
 		// Layer 2: Data Pipelines (pipeline.definition, branch-aware with fallback to main)
 		pipeRows, err := q.Query(ctx, `

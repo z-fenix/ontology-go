@@ -320,3 +320,35 @@ func (c *RunnerClient) PreviewDataset(ctx context.Context, req RunnerDatasetRequ
 	}
 	return &out, nil
 }
+
+// RunnerDatasetWriteRequest commits tabular rows directly into a managed Apache Iceberg v2 dataset.
+type RunnerDatasetWriteRequest struct {
+	OrgID           string           `json:"orgId"`
+	Ontology        string           `json:"ontology"`
+	Namespace       string           `json:"namespace"`
+	Dataset         string           `json:"dataset"`
+	Branch          string           `json:"branch,omitempty"`
+	Mode            string           `json:"mode,omitempty"`            // APPEND | OVERWRITE
+	SchemaEvolution string           `json:"schemaEvolution,omitempty"` // STRICT | ADD_COLUMNS
+	RunID           string           `json:"runId,omitempty"`
+	Columns         []string         `json:"columns,omitempty"`
+	Rows            []map[string]any `json:"rows"`
+}
+
+// RunnerDatasetWriteResult returns the atomic Apache Iceberg snapshot ID and verified row count.
+type RunnerDatasetWriteResult struct {
+	Dataset     string     `json:"dataset"`
+	Namespace   string     `json:"namespace"`
+	Branch      string     `json:"branch"`
+	SnapshotID  SnapshotID `json:"snapshotId"`
+	WrittenRows int64      `json:"writtenRows"`
+}
+
+// WriteDatasetRows atomically appends or overwrites rows in a managed Apache Iceberg dataset.
+func (c *RunnerClient) WriteDatasetRows(ctx context.Context, req RunnerDatasetWriteRequest) (*RunnerDatasetWriteResult, error) {
+	var out RunnerDatasetWriteResult
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/datasets/write", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

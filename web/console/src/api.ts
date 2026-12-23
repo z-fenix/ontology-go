@@ -51,6 +51,9 @@ import type {
   DatasetRecord,
   DatasetSchemaField,
   DatasetSnapshot,
+  MaterializationJob,
+  MaterializationRun,
+  PushIngestReceipt,
   PipelineDefinition,
   PipelinePreviewResult,
   PipelineQuarantineRow,
@@ -2953,6 +2956,99 @@ export function createDatasetBranch(
     cfg,
     { method: "POST", body },
   );
+}
+
+// ---------- Ontology -> Iceberg Materializations, TTL Archiver & Push Ingest ----------
+
+export async function listMaterializations(cfg: SessionConfig): Promise<MaterializationJob[]> {
+  const res = await requestJson<{ materializations?: MaterializationJob[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/materializations`,
+    cfg,
+  );
+  return res.materializations ?? [];
+}
+
+export function upsertMaterialization(
+  cfg: SessionConfig,
+  body: {
+    id?: string;
+    objectType: string;
+    datasetName: string;
+    mode: "FULL" | "INCREMENTAL";
+    scheduleCron?: string;
+    includeSensitive?: boolean;
+    includeSystemCols?: boolean;
+    status?: "ACTIVE" | "PAUSED";
+  },
+): Promise<MaterializationJob> {
+  const path = body.id
+    ? `/api/v1/ontologies/${enc(cfg.ontology)}/materializations/${enc(body.id)}`
+    : `/api/v1/ontologies/${enc(cfg.ontology)}/materializations`;
+  return requestJson<MaterializationJob>(OMS_URL, path, cfg, {
+    method: body.id ? "PUT" : "POST",
+    body,
+  });
+}
+
+export function deleteMaterialization(cfg: SessionConfig, jobId: string): Promise<{ deleted: string }> {
+  return requestJson<{ deleted: string }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/materializations/${enc(jobId)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export function runMaterialization(cfg: SessionConfig, jobId: string): Promise<MaterializationRun> {
+  return requestJson<MaterializationRun>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/materializations/${enc(jobId)}/run`,
+    cfg,
+    { method: "POST", body: {} },
+  );
+}
+
+export async function listMaterializationRuns(
+  cfg: SessionConfig,
+  opts: { objectType?: string; kind?: string; limit?: number } = {},
+): Promise<MaterializationRun[]> {
+  const qs = new URLSearchParams();
+  if (opts.objectType) qs.set("objectType", opts.objectType);
+  if (opts.kind) qs.set("kind", opts.kind);
+  if (opts.limit) qs.set("limit", String(opts.limit));
+  const q = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await requestJson<{ runs?: MaterializationRun[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/materializations/runs${q}`,
+    cfg,
+  );
+  return res.runs ?? [];
+}
+
+export function runObjectTypeTTLArchive(cfg: SessionConfig, objectType: string): Promise<MaterializationRun> {
+  return requestJson<MaterializationRun>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objectTypes/${enc(objectType)}/ttl-archive/run`,
+    cfg,
+    { method: "POST", body: {} },
+  );
+}
+
+export async function listPushIngestReceipts(
+  cfg: SessionConfig,
+  opts: { objectType?: string; limit?: number } = {},
+): Promise<PushIngestReceipt[]> {
+  const qs = new URLSearchParams();
+  if (opts.objectType) qs.set("objectType", opts.objectType);
+  if (opts.limit) qs.set("limit", String(opts.limit));
+  const q = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await requestJson<{ receipts?: PushIngestReceipt[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/ingest/receipts${q}`,
+    cfg,
+  );
+  return res.receipts ?? [];
 }
 
 export function mergeDatasetBranch(

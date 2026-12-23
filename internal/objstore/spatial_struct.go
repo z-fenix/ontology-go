@@ -297,6 +297,12 @@ func validateTypedValue(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Const
 			return nil, err
 		}
 		norm = map[string]any{"lat": gp.Lat, "lon": gp.Lon}
+	case spec.TGeoShape:
+		gs, err := ParseGeoShapeValue(v)
+		if err != nil {
+			return nil, err
+		}
+		norm = gs.ToMap()
 	case spec.TStruct:
 		m, err := ValidateStructValue(ont, subFields, v)
 		if err != nil {
@@ -431,6 +437,9 @@ func (b *builder) structFieldExpr(m *tableMeta, alias, rootName, tail string) (s
 	case spec.TGeoPoint:
 		rawJSON := fmt.Sprintf("(%s #> %s)", colSQL, pathArg)
 		expr = fmt.Sprintf("(CASE WHEN %[1]s IS NULL OR jsonb_typeof(%[1]s) = 'null' THEN NULL::geography(Point, 4326) ELSE ST_SetSRID(ST_MakePoint((%[1]s->>'lon')::double precision, (%[1]s->>'lat')::double precision), 4326)::geography END)", rawJSON)
+	case spec.TGeoShape:
+		rawJSON := fmt.Sprintf("(%s #> %s)", colSQL, pathArg)
+		expr = fmt.Sprintf("(CASE WHEN %[1]s IS NULL OR jsonb_typeof(%[1]s) = 'null' THEN NULL::geometry(Geometry, 4326) ELSE ST_SetSRID(ST_GeomFromGeoJSON((%[1]s)::text), 4326) END)", rawJSON)
 	default:
 		// TArray and TStruct keep JSONB extraction so contains/nested operators work directly.
 		expr = fmt.Sprintf("(%s #> %s)", colSQL, pathArg)
@@ -460,14 +469,18 @@ func (b *builder) geoWithinDistanceSQL(m *tableMeta, alias string, wd *WithinDis
 	if err != nil {
 		return "", err
 	}
-	if prop.Type.Base != spec.TGeoPoint {
-		return "", fmt.Errorf("%w: withinDistance requires a geopoint property, got %s (%s)", ErrInvalidQuery, wd.Field, prop.Type)
+	if prop.Type.Base != spec.TGeoPoint && prop.Type.Base != spec.TGeoShape {
+		return "", fmt.Errorf("%w: withinDistance requires a geopoint or geoshape property, got %s (%s)", ErrInvalidQuery, wd.Field, prop.Type)
 	}
 	cLat := b.raw(wd.Center.Lat, "::double precision")
 	cLon := b.raw(wd.Center.Lon, "::double precision")
 	dist := b.raw(wd.DistanceMeters, "::double precision")
+	geogCol := col
+	if prop.Type.Base == spec.TGeoShape {
+		geogCol = "(" + col + ")::geography"
+	}
 	return fmt.Sprintf("(%s IS NOT NULL AND ST_DWithin(%s, ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography, %s))",
-		col, col, cLon, cLat, dist), nil
+		col, geogCol, cLon, cLat, dist), nil
 }
 
 // geoWithinBoundingBoxSQL compiles a withinBoundingBox spatial predicate using PostGIS ST_MakeEnvelope
@@ -487,8 +500,8 @@ func (b *builder) geoWithinBoundingBoxSQL(m *tableMeta, alias string, wb *Within
 	if err != nil {
 		return "", err
 	}
-	if prop.Type.Base != spec.TGeoPoint {
-		return "", fmt.Errorf("%w: withinBoundingBox requires a geopoint property, got %s (%s)", ErrInvalidQuery, wb.Field, prop.Type)
+	if prop.Type.Base != spec.TGeoPoint && prop.Type.Base != spec.TGeoShape {
+		return "", fmt.Errorf("%w: withinBoundingBox requires a geopoint or geoshape property, got %s (%s)", ErrInvalidQuery, wb.Field, prop.Type)
 	}
 	minLat := b.raw(wb.BottomRight.Lat, "::double precision")
 	maxLat := b.raw(wb.TopLeft.Lat, "::double precision")

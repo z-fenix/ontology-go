@@ -137,7 +137,7 @@ func openSearchFacetField(ot *spec.ObjectType, p *spec.Property) (string, bool) 
 		return "", false
 	}
 	switch p.Type.Base {
-	case spec.TVector, spec.TArray, spec.TStruct, spec.TGeoPoint:
+	case spec.TVector, spec.TArray, spec.TStruct, spec.TGeoPoint, spec.TGeoShape:
 		return "", false
 	}
 	col := objstore.ColumnName(p)

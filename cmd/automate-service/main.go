@@ -199,6 +199,7 @@ func run() error {
 	pipelines := pipeline.NewExecutor(pool, pipeline.NewPGStore(pool))
 	pipelines.RequireRunner = true
 	pipelines.Runner = pipeline.NewRunnerClientFromEnv()
+	materializations := pipeline.NewMaterializationExecutor(pool, pipelines.Runner)
 	pipelines.Connectors = pipeline.NewConnectorResolver(connector.Addresses{Secrets: secretProvider, Egress: egress})
 	pipelines.CallbackBaseURL = envOr("ONTO_OMS_INTERNAL_URL", omsURL)
 	pipelines.CallbackToken = strings.TrimSpace(os.Getenv("ONTO_PIPELINE_RUNNER_TOKEN"))
@@ -324,6 +325,7 @@ func run() error {
 			},
 			&automate.Scheduler{Store: as, Ontologies: cache, Applier: engine, AgentDispatcher: agentDisp, Tick: tick},
 			&automate.PipelineScheduler{Store: as, Ontologies: cache, Pipelines: pipelines, Tick: tick},
+			&automate.MaterializationScheduler{Store: as, Ontologies: cache, Materializations: materializations, Tick: tick},
 		}
 		slog.InfoContext(ctx, "automate-service runner started", "org", sc.Org, "ontology", sc.Ontology)
 		var wg sync.WaitGroup

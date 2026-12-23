@@ -373,6 +373,16 @@
    - **IAM SCIM 2.0 企业目录同步（迁移 `000063`、`internal/iam/scim_tokens.go`、`internal/iam/scim.go`）**：扩展 `iam.user.external_id` 与租户 RLS 表 `iam.scim_token`（仅存 SHA-256 哈希，明文创建时一次性展示，RLS 策略内置 `app.scim_token_lookup_hash` 单哈希安全反查）；实现标准 RFC 7643 / RFC 7644 `/scim/v2` 端点（`ServiceProviderConfig`、`Schemas`、`ResourceTypes`、`/Users` 完整 CRUD + `filter`(`eq`/`co`/`sw`/`pr`/`and`) 分页 + Enterprise User 扩展映射至 `attributes` + `409 uniqueness` + `PatchOp`、`/Groups` 增量成员 `PatchOp`）；离职/停用（`PATCH active=false` / `DELETE`）软禁用用户并**立即吊销全部活跃 Session、Refresh Token 与 PAT**，实时推送 `iam_events` 与 OpenFGA 同步，全量操作写入不可篡改 `iam.audit_log`。
    - **全栈 `linux/amd64,linux/arm64` 双架构交付与纯双语控制台**：升级 `deploy/dev/postgres.Dockerfile` 为官方双架构 `postgres:19` + 原生 PGDG `postgresql-19-postgis-3` / `postgresql-19-postgis-3-scripts` / `postgresql-19-pgvector` / `pgbackrest`（Apple Silicon 原生 `aarch64` 实测全部 63 条迁移通过）；升级 `Dockerfile`、`runtimes/go/Dockerfile` 与 `web/Dockerfile` 采用 `--platform=$BUILDPLATFORM` 高速原生交叉构建，`docker-bake.hcl` 全量 10 个发布目标声明 `linux/amd64,linux/arm64`，`release.yml` 接入固定提交哈希的 `docker/setup-qemu-action`，`deploy/offline/build.sh` 与 `Makefile` 支持 `ARCH=amd64|arm64`，`ci.yml` 增加多架构 `docker buildx bake --print` 契约门禁；`web/console` 上线纯中英双语冷归档调度/回执/预签名下载面板与 SCIM 2.0 令牌管理工作台，通过 PostgreSQL 19 严格 RLS + 真实 RustFS S3 集成测试、84/84 Vitest 单测、全栈实时 API E2E 及 `zh-CN`/`en-US` 双语实机浏览器验收。
 
+### 门槛五：Palantir 深度对齐与生态闭环（推进中 · `v0.5.0`）
+
+1. **空间几何（`geoshape`）、语义生命周期、本体反向物化与三类纯 Go 连接器**（**已完成**，2026-12-23）：
+   - **空间几何引擎与语义元模型（`internal/spec`、`schemas/`、`internal/objstore`、`internal/search`）**：新增一等 `geoshape` 类型，原生编译为 PostGIS `GEOMETRY(Geometry, 4326)` + `GIST` 索引 + `ST_IsValid` 检查约束与 OpenSearch `geo_shape` 映射；支持 `withinPolygon`（`ST_Within`）、`intersects`（`ST_Intersects`）、`contains`（`ST_Contains`）、`withinDistance` 与 `withinBoundingBox` 及 CoW 沙箱内存精确射线法/多边形相交判定；为 `ObjectType` 与 `Property` 增加语义生命周期（`status: EXPERIMENTAL|ACTIVE|DEPRECATED`、`deprecatedReason`、`replacedBy`）、`aliases` / `aiHints` 与声明式 `retention` TTL 策略（规则 `OT034`–`OT036`）。
+   - **三类纯 Go 零 CGO 连接器（`internal/indexer`、`internal/oms`）**：引入微软官方纯 Go `github.com/microsoft/go-mssqldb`（SQL Server，复用 `EgressStore` `HostDialer`）、`github.com/pkg/sftp` + `golang.org/x/crypto/ssh`（SFTP CSV/Parquet，强制 `SHA256:` `hostKeyFingerprint` 校验防 MITM），并上线 `POST /api/v1/ingest/{ont}/{objectType}` Webhook Push 推入端（HMAC-SHA256 + ±5 分钟防重放 + `Idempotency-Key` 去重与负载冲突 `409` + 单批 ≤5,000 行 + 复用 `UpsertFromSourceWith` 保护 `_edited_props` 与 `edits.outbox`）。
+   - **本体反向物化与对象级 TTL 冷归档（迁移 `000066`、`internal/pipeline`、`pipeline-runner`、`internal/automate`、`internal/oms`、`cmd/ontoctl`、`web/console`）**：在 `pipeline-runner` 新增 `POST /v1/datasets/write` 原子写入 Apache Iceberg v2 快照；`MaterializationExecutor` 默认剔除 `CONFIDENTIAL`/`RESTRICTED` 及 `visibleToRelation` 列（除非显式 `includeSensitive: true`）并强制将源对象 CBAC Markings 无降级合并继承至目标 `pipeline.dataset`；`RunTTLArchive` 自动跳过活跃 FK/M2M 链接引用对象与在途 Scenario/审批对象，严格先验签 Iceberg `snapshotId > 0 && writtenRows == expected` 再执行热表受控裁剪与 `edits.outbox` 墓碑投递；接入 7 层血缘图（`MATERIALIZATION` 节点）、`automate-service` 多副本互斥定时调度、`ontoctl materialize` CLI、OpenAPI 契约与纯中英双语 `web/console` 建模/物化管理面板。
+2. **Workshop × AIP 深度融合与 PDF 坐标级高亮溯源**（待执行）
+3. **受控水印导出、安全配置双人复核与 What-If 权限仿真**（待执行）
+4. **五语言 OSDK 全能力对齐与控制台交互式调试游乐场**（待执行）
+
 ---
 
 ## 六、 决策记录（2026-12-17）

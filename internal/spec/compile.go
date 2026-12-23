@@ -43,6 +43,11 @@ type rawProperty struct {
 	DisplayName       string            `yaml:"displayName"`
 	Description       string            `yaml:"description"`
 	I18n              I18nMap           `yaml:"i18n"`
+	Status            string            `yaml:"status"`
+	DeprecatedReason  string            `yaml:"deprecatedReason"`
+	ReplacedBy        string            `yaml:"replacedBy"`
+	Aliases           []string          `yaml:"aliases"`
+	AIHints           string            `yaml:"aiHints"`
 	Type              string            `yaml:"type"`
 	Required          bool              `yaml:"required"`
 	Unique            bool              `yaml:"unique"`
@@ -80,23 +85,29 @@ type rawDatasource struct {
 
 // properties are read directly from the YAML node to keep per-key positions.
 type rawObjectType struct {
-	APIName            string                `yaml:"apiName"`
-	DisplayName        string                `yaml:"displayName"`
-	Description        string                `yaml:"description"`
-	I18n               I18nMap               `yaml:"i18n"`
-	PrimaryKey         string                `yaml:"primaryKey"`
-	PrimaryKeyStrategy *PrimaryKeyStrategy   `yaml:"primaryKeyStrategy"`
-	TitleProperty      string                `yaml:"titleProperty"`
-	Datasource         *rawDatasource        `yaml:"datasource"`
-	Datasources        []rawDatasource       `yaml:"datasources"`
-	Authz              *ObjectAuthz          `yaml:"authz"`
-	RestrictedView     *RestrictedViewPolicy `yaml:"restrictedView"`
-	Markings           []string              `yaml:"markings"`
-	TenantScope        string                `yaml:"tenantScope"`
-	PKReuse            string                `yaml:"pkReuse"`
-	Search             *SearchConfig         `yaml:"search"`
-	HealthChecks       *HealthChecksConfig   `yaml:"healthChecks"`
-	Indexes            []ObjectIndex         `yaml:"indexes"`
+	APIName            string                 `yaml:"apiName"`
+	DisplayName        string                 `yaml:"displayName"`
+	Description        string                 `yaml:"description"`
+	I18n               I18nMap                `yaml:"i18n"`
+	Status             string                 `yaml:"status"`
+	DeprecatedReason   string                 `yaml:"deprecatedReason"`
+	ReplacedBy         string                 `yaml:"replacedBy"`
+	Aliases            []string               `yaml:"aliases"`
+	AIHints            string                 `yaml:"aiHints"`
+	Retention          *ObjectRetentionPolicy `yaml:"retention"`
+	PrimaryKey         string                 `yaml:"primaryKey"`
+	PrimaryKeyStrategy *PrimaryKeyStrategy    `yaml:"primaryKeyStrategy"`
+	TitleProperty      string                 `yaml:"titleProperty"`
+	Datasource         *rawDatasource         `yaml:"datasource"`
+	Datasources        []rawDatasource        `yaml:"datasources"`
+	Authz              *ObjectAuthz           `yaml:"authz"`
+	RestrictedView     *RestrictedViewPolicy  `yaml:"restrictedView"`
+	Markings           []string               `yaml:"markings"`
+	TenantScope        string                 `yaml:"tenantScope"`
+	PKReuse            string                 `yaml:"pkReuse"`
+	Search             *SearchConfig          `yaml:"search"`
+	HealthChecks       *HealthChecksConfig    `yaml:"healthChecks"`
+	Indexes            []ObjectIndex          `yaml:"indexes"`
 	// Implements lists the interface types (Spec 7.2) this object type satisfies.
 	Implements []string `yaml:"implements"`
 }
@@ -452,6 +463,19 @@ func (c *compiler) compileOntology() {
 	c.out.I18n = first.v.I18n
 	c.out.ActionLogs = first.v.ActionLogs
 	for k, v := range first.v.Connectors {
+		kind := strings.ToLower(strings.TrimSpace(v.Kind))
+		cp := "ontology.connectors." + k
+		if kind == "sftp" && strings.TrimSpace(v.HostKeyFingerprint) == "" {
+			c.errf("OT036", fieldPos(first.file, first.node, "connectors"), cp+".hostKeyFingerprint",
+				"sftp connector %q must declare hostKeyFingerprint (SHA256:...) to prevent MITM attacks", k)
+		}
+		if kind == "webhook_push" {
+			ref := strings.TrimSpace(v.HMACSecretRef)
+			if !strings.HasPrefix(ref, "vault://") && !strings.HasPrefix(ref, "env://") {
+				c.errf("OT036", fieldPos(first.file, first.node, "connectors"), cp+".hmacSecretRef",
+					"webhook_push connector %q must declare hmacSecretRef starting with vault:// or env://", k)
+			}
+		}
 		c.out.Connectors[k] = v
 	}
 }
@@ -555,7 +579,7 @@ func (c *compiler) compileValueType(l located[rawValueType]) {
 func (c *compiler) compileObjectType(l located[rawObjectType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "objectTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "datasources", "authz", "restrictedView", "markings", "tenantScope", "pkReuse", "search", "healthChecks", "indexes", "implements")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "aliases", "aiHints", "retention", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "datasources", "authz", "restrictedView", "markings", "tenantScope", "pkReuse", "search", "healthChecks", "indexes", "implements")
 	if !reTypeName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "object type apiName %q must match %s", r.APIName, reTypeName)
 	}
@@ -568,6 +592,12 @@ func (c *compiler) compileObjectType(l located[rawObjectType]) {
 		DisplayName:        r.DisplayName,
 		Description:        r.Description,
 		I18n:               r.I18n,
+		Status:             SemanticStatus(strings.ToUpper(strings.TrimSpace(r.Status))),
+		DeprecatedReason:   strings.TrimSpace(r.DeprecatedReason),
+		ReplacedBy:         strings.TrimSpace(r.ReplacedBy),
+		Aliases:            normalizeAliases(r.Aliases),
+		AIHints:            strings.TrimSpace(r.AIHints),
+		Retention:          r.Retention,
 		PrimaryKey:         r.PrimaryKey,
 		PrimaryKeyStrategy: r.PrimaryKeyStrategy,
 		TitleProperty:      r.TitleProperty,
@@ -596,10 +626,14 @@ func (c *compiler) compileObjectType(l located[rawObjectType]) {
 	if !ot.TenantScope.Valid() {
 		c.errf("OT027", fieldPos(f, n, "tenantScope"), p+".tenantScope", "tenantScope must be TENANT_ISOLATED or SHARED; got %q", ot.TenantScope)
 	}
+	if !ot.Status.Valid() {
+		c.errf("OT034", fieldPos(f, n, "status"), p+".status", "object type status must be EXPERIMENTAL, ACTIVE, or DEPRECATED; got %q", r.Status)
+	}
 	c.out.ObjectTypes[r.APIName] = ot
 
 	c.compileProperties(f, n, p, ot)
 	c.compileDatasources(f, n, p, ot, r.Datasource, r.Datasources)
+	c.checkRetention(f, n, p, ot)
 	c.assignColumns(p, ot)
 	c.checkPrimaryKeyAndTitle(f, n, p, ot)
 	c.checkAuthz(f, n, p, ot)
@@ -667,7 +701,7 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 		if e.val.Kind == yaml.ScalarNode { // shorthand: `name: string`
 			rp.Type = e.val.Value
 		} else {
-			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "type", "required", "unique", "codeRule", "sharedProperty", "valueType", "constraints", "sensitivity", "markings", "visibleToRelation", "derivedFrom", "derived", "fields", "timeseries")
+			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "aliases", "aiHints", "type", "required", "unique", "codeRule", "sharedProperty", "valueType", "constraints", "sensitivity", "markings", "visibleToRelation", "derivedFrom", "derived", "fields", "timeseries")
 			if !c.decode(f, e.val, &rp, pp) {
 				continue
 			}
@@ -677,6 +711,11 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 			DisplayName:       rp.DisplayName,
 			Description:       rp.Description,
 			I18n:              rp.I18n,
+			Status:            SemanticStatus(strings.ToUpper(strings.TrimSpace(rp.Status))),
+			DeprecatedReason:  strings.TrimSpace(rp.DeprecatedReason),
+			ReplacedBy:        strings.TrimSpace(rp.ReplacedBy),
+			Aliases:           normalizeAliases(rp.Aliases),
+			AIHints:           strings.TrimSpace(rp.AIHints),
 			Required:          rp.Required,
 			Unique:            rp.Unique,
 			CodeRule:          rp.CodeRule,
@@ -695,6 +734,9 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 			prop.Sensitivity = SensInternal
 		} else if !prop.Sensitivity.Valid() {
 			c.errf("OT012", fieldPos(f, e.val, "sensitivity"), pp+".sensitivity", "sensitivity must be one of PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED; got %q", prop.Sensitivity)
+		}
+		if !prop.Status.Valid() {
+			c.errf("OT034", fieldPos(f, e.val, "status"), pp+".status", "property status must be EXPERIMENTAL, ACTIVE, or DEPRECATED; got %q", rp.Status)
 		}
 		if prop.VisibleToRelation != "" {
 			if ot.Authz == nil {
@@ -1352,7 +1394,55 @@ func checksum(o *CompiledOntology) (string, error) {
 }
 
 var rePGReplicationIdent = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
+var reArchiveDatasetName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
 func validPGReplicationIdent(s string) bool {
 	return rePGReplicationIdent.MatchString(s)
+}
+
+func normalizeAliases(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		v := strings.TrimSpace(raw)
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (c *compiler) checkRetention(f string, n *yaml.Node, p string, ot *ObjectType) {
+	if ot.Retention == nil {
+		return
+	}
+	rp := p + ".retention"
+	pos := fieldPos(f, n, "retention")
+	if ot.IsVirtual() || ot.IsVirtualTable() {
+		c.errf("OT035", pos, rp, "retention policy is only supported on materialized object types")
+		return
+	}
+	if ot.Retention.TTLDays < 1 {
+		c.errf("OT035", pos, rp+".ttlDays", "retention.ttlDays must be >= 1; got %d", ot.Retention.TTLDays)
+	}
+	ot.Retention.ArchiveDataset = strings.TrimSpace(ot.Retention.ArchiveDataset)
+	if !reArchiveDatasetName.MatchString(ot.Retention.ArchiveDataset) {
+		c.errf("OT035", pos, rp+".archiveDataset", "retention.archiveDataset %q must match %s", ot.Retention.ArchiveDataset, reArchiveDatasetName)
+	}
+	mode := strings.ToUpper(strings.TrimSpace(ot.Retention.Mode))
+	if mode == "" {
+		mode = "SOFT_DELETE"
+	}
+	if mode != "SOFT_DELETE" && mode != "HARD_DELETE" {
+		c.errf("OT035", pos, rp+".mode", "retention.mode must be SOFT_DELETE or HARD_DELETE; got %q", ot.Retention.Mode)
+	}
+	ot.Retention.Mode = mode
 }

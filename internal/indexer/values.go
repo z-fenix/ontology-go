@@ -117,6 +117,23 @@ func normalize(base spec.BaseType, v any) (any, error) {
 			return nil, fmt.Errorf("invalid geopoint value: %w", err)
 		}
 		return map[string]any{"lat": gp.Lat, "lon": gp.Lon}, nil
+	case spec.TGeoShape:
+		if s, ok := v.(string); ok {
+			var unquoted string
+			if err := json.Unmarshal([]byte(s), &unquoted); err == nil {
+				s = unquoted
+			}
+			gs, err := objstore.ParseGeoShapeValue(s)
+			if err != nil {
+				return nil, fmt.Errorf("invalid geoshape value: %w", err)
+			}
+			return gs.ToMap(), nil
+		}
+		gs, err := objstore.ParseGeoShapeValue(v)
+		if err != nil {
+			return nil, fmt.Errorf("invalid geoshape value: %w", err)
+		}
+		return gs.ToMap(), nil
 	case spec.TArray, spec.TStruct:
 		if s, ok := v.(string); ok {
 			var out any

@@ -16,6 +16,7 @@ import (
 
 	"github.com/xuri/excelize/v2"
 
+	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/spec"
@@ -460,6 +461,12 @@ func coerceImportCell(p *spec.ActionParam, raw string) (any, error) {
 			return nil, fmt.Errorf("invalid geoPoint coordinates %q", s)
 		}
 		return map[string]any{"lat": lat, "lon": lon}, nil
+	case spec.TGeoShape:
+		gs, err := objstore.ParseGeoShapeValue(s)
+		if err != nil {
+			return nil, fmt.Errorf("invalid geoshape GeoJSON %q: %v", s, err)
+		}
+		return gs.ToMap(), nil
 	case spec.TStruct:
 		var m map[string]any
 		if err := json.Unmarshal([]byte(s), &m); err != nil {

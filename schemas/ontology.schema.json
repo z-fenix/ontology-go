@@ -51,8 +51,11 @@
                 "examples": [
                   "postgres",
                   "mysql",
+                  "mssql",
                   "kafka",
                   "s3_parquet",
+                  "sftp",
+                  "webhook_push",
                   "rest",
                   "timeseries_http"
                 ]
@@ -87,6 +90,27 @@
               },
               "region": {
                 "type": "string"
+              },
+              "host": {
+                "type": "string",
+                "description": "Hostname for SFTP or remote connectors."
+              },
+              "port": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              "remotePath": {
+                "type": "string",
+                "description": "Remote directory path for SFTP CSV/Parquet connectors."
+              },
+              "hostKeyFingerprint": {
+                "type": "string",
+                "description": "Required SSH host key SHA256 fingerprint for SFTP connectors (OT036)."
+              },
+              "hmacSecretRef": {
+                "$ref": "common.schema.json#/$defs/secretRef",
+                "description": "Required HMAC-SHA256 secret reference for webhook_push connectors (OT036)."
               }
             }
           }

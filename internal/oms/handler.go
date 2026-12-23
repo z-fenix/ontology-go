@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -30,19 +31,21 @@ type Handler struct {
 	auth        auth.Authenticator
 	ownerGroups []string
 	// dropEditsGroups, when set, may confirm dropAllEdits migrations (see SetDropEditsGroups).
-	dropEditsGroups []string
-	codeGen         *idgen.Engine
-	vault           *secrets.Store
-	secrets         *secrets.Provider
-	egress          *secrets.EgressStore
-	pipelines       *pipeline.Executor
-	compass         *CompassStore
-	readAudit       audit.ReadAuditStore
-	runnerToken     string
-	fnhost          *fnhost.Service
-	serviceToken    string
-	notifySvc       *notify.Service
-	notifyHub       *NotifyHub
+	dropEditsGroups  []string
+	codeGen          *idgen.Engine
+	vault            *secrets.Store
+	secrets          *secrets.Provider
+	egress           *secrets.EgressStore
+	pipelines        *pipeline.Executor
+	materializations *pipeline.MaterializationExecutor
+	compass          *CompassStore
+	readAudit        audit.ReadAuditStore
+	runnerToken      string
+	fnhost           *fnhost.Service
+	serviceToken     string
+	notifySvc        *notify.Service
+	notifyHub        *NotifyHub
+	nowFn            func() time.Time
 }
 
 // SetDropEditsGroups restricts confirming dropAllEdits migrations (which discard user edits) to
@@ -151,6 +154,7 @@ func (h *Handler) Routes() http.Handler {
 	r.Post("/internal/pipelines/runs/{runId}/materialize", h.materializePipelineRun)
 	r.Get("/api/v1/internal/runtimes/routing", h.getInternalRuntimeRouting)
 	r.Post("/api/v1/internal/runtimes/auto-rollback", h.postInternalRuntimeAutoRollback)
+	r.Post("/api/v1/ingest/{ont}/{objectType}", h.pushIngest)
 	r.With(h.authenticate).Get("/api/v1/ontologies", h.listOntologies)
 	r.With(h.authenticate).Get("/api/v1/runtimes", h.listAllRuntimes)
 	r.Route("/api/v1/packages", func(r chi.Router) {
@@ -275,6 +279,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/pipelines/{id}/preview", h.requireOwner(h.previewPipelineDAG))
 		r.Post("/pipelines/{id}/run", h.requireOwner(h.runPipelineDAG))
 		r.Get("/pipelines/{id}/runs", h.listPipelineDAGRuns)
+		r.Get("/ingest/receipts", h.requireOwner(h.listPushIngestReceipts))
 		r.Get("/datasets", h.listDatasets)
 		r.Post("/datasets", h.requireOwner(h.createDataset))
 		r.Get("/datasets/{dataset}", h.getDataset)
@@ -285,6 +290,14 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/datasets/{dataset}/branches", h.requireOwner(h.createDatasetBranch))
 		r.Post("/datasets/{dataset}/branches/{branch}/merge", h.requireOwner(h.mergeDatasetBranch))
 		r.Post("/datasets/{dataset}/rollback", h.requireOwner(h.rollbackDataset))
+		r.Get("/materializations", h.listMaterializations)
+		r.Post("/materializations", h.requireOwner(h.upsertMaterialization))
+		r.Get("/materializations/runs", h.listMaterializationRuns)
+		r.Get("/materializations/{jobId}", h.getMaterialization)
+		r.Put("/materializations/{jobId}", h.requireOwner(h.upsertMaterialization))
+		r.Delete("/materializations/{jobId}", h.requireOwner(h.deleteMaterialization))
+		r.Post("/materializations/{jobId}/run", h.requireOwner(h.runMaterialization))
+		r.Post("/objectTypes/{objectType}/ttl-archive/run", h.requireOwner(h.runObjectTypeTTLArchive))
 		r.Get("/writeback/status", h.listWritebackStatus)
 		r.Post("/writeback/run", h.requireOwner(h.runWritebackFlush))
 		r.Post("/writeback/sinks/{sink}/backfill", h.requireOwner(h.backfillWritebackSink))

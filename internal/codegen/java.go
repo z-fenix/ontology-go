@@ -120,6 +120,8 @@ func javaType(t spec.TypeRef) (typ, conv string) {
 		return "Boolean", "Json.bool"
 	case spec.TGeoPoint:
 		return "GeoPoint", "GeoPoint.fromJson"
+	case spec.TGeoShape:
+		return "Map<String, Object>", "Json.obj"
 	case spec.TArray:
 		if t.Elem != nil {
 			switch t.Elem.Base {

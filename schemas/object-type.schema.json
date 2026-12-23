@@ -40,6 +40,65 @@
     "i18n": {
      "$ref": "common.schema.json#/$defs/i18nMap"
     },
+    "status": {
+     "type": "string",
+     "enum": [
+      "EXPERIMENTAL",
+      "ACTIVE",
+      "DEPRECATED"
+     ],
+     "description": "Semantic lifecycle status (OT034)."
+    },
+    "deprecatedReason": {
+     "type": "string"
+    },
+    "replacedBy": {
+     "type": "string"
+    },
+    "aliases": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1
+     },
+     "description": "Business synonyms for semantic disambiguation and NL2ObjectSet."
+    },
+    "aiHints": {
+     "type": "string",
+     "description": "Natural-language guidance injected into AI/NL2ObjectSet prompts."
+    },
+    "retention": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "ttlDays",
+      "archiveDataset"
+     ],
+     "properties": {
+      "ttlDays": {
+       "type": "integer",
+       "minimum": 1
+      },
+      "filterExpr": {
+       "type": "string"
+      },
+      "archiveDataset": {
+       "type": "string",
+       "minLength": 1
+      },
+      "mode": {
+       "type": "string",
+       "enum": [
+        "SOFT_DELETE",
+        "HARD_DELETE"
+       ]
+      },
+      "includeSensitive": {
+       "type": "boolean"
+      }
+     },
+     "description": "Declarative TTL cold-archiving to Apache Iceberg and controlled hot-table pruning (OT035)."
+    },
     "primaryKey": {
      "$ref": "common.schema.json#/$defs/memberName"
     },
@@ -327,6 +386,30 @@
     },
     "i18n": {
      "$ref": "common.schema.json#/$defs/i18nMap"
+    },
+    "status": {
+     "type": "string",
+     "enum": [
+      "EXPERIMENTAL",
+      "ACTIVE",
+      "DEPRECATED"
+     ]
+    },
+    "deprecatedReason": {
+     "type": "string"
+    },
+    "replacedBy": {
+     "type": "string"
+    },
+    "aliases": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1
+     }
+    },
+    "aiHints": {
+     "type": "string"
     },
     "type": {
      "$ref": "common.schema.json#/$defs/propertyType"

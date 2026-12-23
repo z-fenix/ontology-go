@@ -63,6 +63,9 @@ type Where struct {
 	IsNull            *FieldRef             `json:"isNull,omitempty"`
 	WithinDistance    *WithinDistanceCmp    `json:"withinDistance,omitempty"`
 	WithinBoundingBox *WithinBoundingBoxCmp `json:"withinBoundingBox,omitempty"`
+	WithinPolygon     *GeoShapeCmp          `json:"withinPolygon,omitempty"`
+	Intersects        *GeoShapeCmp          `json:"intersects,omitempty"`
+	GeoContains       *GeoShapeCmp          `json:"geoContains,omitempty"`
 	Link              *LinkCmp              `json:"link,omitempty"`
 }
 
@@ -87,6 +90,9 @@ func (w *Where) op() (string, error) {
 	add(w.IsNull != nil, "isNull")
 	add(w.WithinDistance != nil, "withinDistance")
 	add(w.WithinBoundingBox != nil, "withinBoundingBox")
+	add(w.WithinPolygon != nil, "withinPolygon")
+	add(w.Intersects != nil, "intersects")
+	add(w.GeoContains != nil, "geoContains")
 	add(w.Link != nil, "link")
 	if len(ops) != 1 {
 		return "", fmt.Errorf("%w: each condition needs exactly one operator, got %v", ErrInvalidQuery, ops)
@@ -267,6 +273,12 @@ func (b *builder) cond(m *tableMeta, alias string, w *Where, depth int) (string,
 		return b.geoWithinDistanceSQL(m, alias, w.WithinDistance)
 	case "withinBoundingBox":
 		return b.geoWithinBoundingBoxSQL(m, alias, w.WithinBoundingBox)
+	case "withinPolygon":
+		return b.geoShapePredicateSQL(m, alias, "withinPolygon", w.WithinPolygon)
+	case "intersects":
+		return b.geoShapePredicateSQL(m, alias, "intersects", w.Intersects)
+	case "geoContains":
+		return b.geoShapePredicateSQL(m, alias, "geoContains", w.GeoContains)
 	}
 
 	var cmp *Cmp
@@ -503,6 +515,8 @@ func exprCastForRead(expr string, p *spec.Property) string {
 	switch {
 	case p.Type.Base == spec.TGeoPoint:
 		return fmt.Sprintf("CASE WHEN (%[1]s) IS NULL THEN NULL ELSE jsonb_build_object('lat', ST_Y((%[1]s)::geometry), 'lon', ST_X((%[1]s)::geometry))::text END", expr)
+	case p.Type.Base == spec.TGeoShape:
+		return fmt.Sprintf("CASE WHEN (%[1]s) IS NULL THEN NULL ELSE ST_AsGeoJSON(%[1]s) END", expr)
 	case p.Type.Base == spec.TUUID, p.Type.Base == spec.TDecimal, p.Type.Base == spec.TDate, isJSONType(p.Type):
 		return "(" + expr + ")::text"
 	}

@@ -127,6 +127,13 @@ func valueSchemaWithFields(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Co
 		s["format"] = "date-time"
 	case spec.TGeoPoint:
 		return ref("GeoPoint")
+	case spec.TGeoShape:
+		s["type"] = "object"
+		s["properties"] = map[string]any{
+			"type":        map[string]any{"type": "string", "enum": []string{"Point", "LineString", "Polygon", "MultiPolygon"}},
+			"coordinates": map[string]any{},
+		}
+		s["required"] = []string{"type", "coordinates"}
 	case spec.TStruct:
 		s["type"] = "object"
 		if len(fields) > 0 {

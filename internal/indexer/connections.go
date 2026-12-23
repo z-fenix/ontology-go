@@ -68,8 +68,8 @@ func (c *Connections) refresh(ctx context.Context, ont *spec.CompiledOntology) {
 	for _, name := range sortedKeys(ont.Connectors) {
 		conn := ont.Connectors[name]
 		switch conn.Kind {
-		case "rest", "timeseries_http", "timeseries_function":
-			continue // read when somebody asks
+		case "rest", "timeseries_http", "timeseries_function", "webhook_push":
+			continue // read on demand or pushed via /api/v1/ingest
 		}
 		if err := c.connect(ctx, name, conn); err != nil {
 			c.failed[name] = fmt.Errorf("connector %q %w", name, err)
@@ -177,6 +177,22 @@ func (OperatorAddresses) Open(ctx context.Context, name string, conn spec.Connec
 			return Connection{}, ErrInvalidAddress
 		}
 		return Connection{Rows: source, Close: func() { _ = source.Close() }}, nil
+	case "mssql":
+		source, err := NewMSSQLSource(dsn)
+		if err != nil {
+			return Connection{}, ErrInvalidAddress
+		}
+		return Connection{Rows: source, Close: func() { _ = source.Close() }}, nil
+	case "sftp":
+		cfg, err := ParseSFTPConfig(dsn, conn)
+		if err != nil {
+			return Connection{}, err
+		}
+		source, err := NewSFTPSource(cfg)
+		if err != nil {
+			return Connection{}, err
+		}
+		return Connection{Rows: source}, nil
 	case "kafka":
 		return kafkaConnection(dsn, cmp.Or(os.Getenv(prefix+"_TOPIC"), conn.Topic), "ontology-indexer-"+name, nil)
 	}
@@ -239,6 +255,23 @@ func (a OrganizationAddresses) Open(ctx context.Context, name string, conn spec.
 			return Connection{}, fmt.Errorf("cannot be used: %w", err)
 		}
 		return Connection{Rows: &MySQLSource{DB: db}, Close: func() { _ = db.Close() }}, nil
+	case "mssql":
+		db, err := OpenMSSQL(ctx, address, dial)
+		if err != nil {
+			return Connection{}, fmt.Errorf("cannot be used: %w", err)
+		}
+		return Connection{Rows: &MSSQLSource{DB: db}, Close: func() { _ = db.Close() }}, nil
+	case "sftp":
+		cfg, err := ParseSFTPConfig(address, conn)
+		if err != nil {
+			return Connection{}, fmt.Errorf("cannot be used: %w", err)
+		}
+		cfg.Dial = dial
+		source, err := NewSFTPSource(cfg)
+		if err != nil {
+			return Connection{}, fmt.Errorf("cannot be used: %w", err)
+		}
+		return Connection{Rows: source}, nil
 	case "kafka":
 		return kafkaConnection(address, conn.Topic, "ontology-indexer-"+org+"-"+name, dial)
 	case "s3_parquet":

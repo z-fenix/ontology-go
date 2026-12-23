@@ -698,8 +698,9 @@ func (ix *Indexer) SyncAll(ctx context.Context, ont *spec.CompiledOntology, forc
 			continue
 		}
 		for idx, ds := range dss {
-			if ont.Connectors[ds.Connector].Kind == "kafka" {
-				continue // synced via ix.Kafka CDC stream above
+			connKind := ont.Connectors[ds.Connector].Kind
+			if connKind == "kafka" || connKind == "webhook_push" {
+				continue // kafka synced via ix.Kafka above; webhook_push ingested via POST /api/v1/ingest
 			}
 			srcKey := "object:" + name
 			if ot.IsMultiDatasource() {

@@ -429,3 +429,27 @@ type DatasetRequest struct {
 	Schema          []DatasetSchemaField `json:"schema,omitempty"`
 	SchemaEvolution string               `json:"schemaEvolution,omitempty"`
 }
+
+// DatasetWriteRequest commits rows directly into a managed Apache Iceberg v2 dataset
+// (used by Ontology-to-Iceberg Materializations and Object TTL Auto-Archiving).
+type DatasetWriteRequest struct {
+	OrgID           string           `json:"orgId"`
+	Ontology        string           `json:"ontology"`
+	Namespace       string           `json:"namespace"`
+	Dataset         string           `json:"dataset"`
+	Branch          string           `json:"branch,omitempty"`
+	Mode            string           `json:"mode,omitempty"`            // APPEND | OVERWRITE
+	SchemaEvolution string           `json:"schemaEvolution,omitempty"` // STRICT | ADD_COLUMNS
+	RunID           string           `json:"runId,omitempty"`
+	Columns         []string         `json:"columns,omitempty"`
+	Rows            []map[string]any `json:"rows"`
+}
+
+// DatasetWriteResult reports the committed Iceberg snapshot ID and verified row count.
+type DatasetWriteResult struct {
+	Dataset     string     `json:"dataset"`
+	Namespace   string     `json:"namespace"`
+	Branch      string     `json:"branch"`
+	SnapshotID  SnapshotID `json:"snapshotId"`
+	WrittenRows int64      `json:"writtenRows"`
+}

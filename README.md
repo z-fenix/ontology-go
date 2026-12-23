@@ -112,7 +112,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | MG003 | 警告 | 重命名后源列变了：重命名的属性按新名字推导源表列名；源表没改列名时需要补 columnMapping。 |
 | SCH001 | 错误 | 不符合 JSON Schema：文件结构不符合 schemas/ 下的 JSON Schema（ontoctl validate --schema）。 |
 | IF001 | 错误 | 接口类型重复或命名非法：interfaceType 的 apiName 必须唯一，并匹配对象类型命名规则。 |
-| IF002 | 错误 | 接口属性非法：接口属性必须是有效属性类型（标量、array、geopoint、attachment 或 struct）；不能是 objectRef 或 vector，也不能带 derivedFrom 或 derived。 |
+| IF002 | 错误 | 接口属性非法：接口属性必须是有效属性类型（标量、array、geopoint、geoshape、attachment 或 struct）；不能是 objectRef 或 vector，也不能带 derivedFrom 或 derived。 |
 | IF003 | 警告 | 接口没有属性：没有属性也没有关系的接口无法用于筛选，可能是遗漏了 properties。 |
 | IF004 | 错误 | 接口关系契约非法：interfaceType.links 的 apiName 必须唯一且符合成员命名规则，cardinality 必须是 ONE 或 MANY，target 必须是已声明的对象类型或 @<InterfaceType>。 |
 | IF005 | 错误 | 接口继承声明非法或循环继承：interfaceType.extends 中的父接口必须已声明、不可重复、不可自继承且不得构成继承环（DAG）。 |
@@ -149,6 +149,9 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | OT031 | 错误 | 索引声明非法：indexes 的每一项须有 1 到 8 个不重复的字段，且是本类型已声明、可排序的存储属性（不能是派生、向量、数组、结构或地理类型）；direction 为 asc 或 desc；不能有两个相同的索引；VIRTUAL 数据源的类型不能声明索引。 |
 | OT032 | 警告 | 索引字段可能过长：PostgreSQL 会拒绝索引项超过约 2700 字节的行，写入时才报错。建议给索引里的 string 字段设置 maxLength 或 enum，各字段合计不超过 600 个字符。主键、唯一属性和外键除外，它们本来就有索引。 |
 | OT033 | 错误 | 逻辑复制同步配置非法：datasource.syncMode 必须为 polling 或 logical_replication；logical_replication 仅支持物化（非 VIRTUAL）的 postgres 连接器且不可与 transformSql 同时使用，replicationSlot/publication 须为合法小写 PostgreSQL 标识符。 |
+| OT034 | 错误 | 语义生命周期状态非法：对象类型或属性的 status 必须为 EXPERIMENTAL、ACTIVE 或 DEPRECATED。 |
+| OT035 | 错误 | 对象 TTL 自动归档策略非法：retention 仅支持物化对象类型，ttlDays 须大于 0，archiveDataset 必须为合法非空数据集标识，mode 仅支持 SOFT_DELETE 或 HARD_DELETE。 |
+| OT036 | 错误 | 连接器安全配置非法：sftp 连接器必须提供 hostKeyFingerprint（防中间人攻击），webhook_push 连接器必须提供合法的 hmacSecretRef（vault:// 或 env://）。 |
 | WS001 | 错误 | Writeback Sink 定义非法：writebackSink 必须具有唯一的 apiName，精确指定 connector 或 webhook 之一，并提供必填目标表或主题及合法操作列表。 |
 | WS002 | 错误 | Writeback Sink 引用了未知本体资产：writebackSink 引用的 objectType、connector、webhook 或 columnMapping 属性必须在本体中已声明且类型受支持。 |
 | AU006 | 错误 | ObjectSet 集合触发器配置非法：trigger.objectSet 必须引用已存在的 objectType、合法的 mode（ADDED/REMOVED/THRESHOLD），且 THRESHOLD 模式必须提供 thresholdOp 与 thresholdValue。 |

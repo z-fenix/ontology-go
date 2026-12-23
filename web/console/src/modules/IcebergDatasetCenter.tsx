@@ -35,13 +35,16 @@ import {
   FieldLabel,
   Input,
   Modal,
+  SegmentedControl,
   Select,
   Spinner,
   useToast,
 } from "../design-system";
+import { MaterializationAndTTLPanel } from "../components/MaterializationAndTTLPanel";
 import { getCurrentLocale } from "../i18n";
 import { translateApiError } from "../i18n/ontology";
 import type {
+  CompiledOntology,
   DatasetBranch,
   DatasetDetailResponse,
   DatasetPreviewResult,
@@ -51,13 +54,15 @@ import type {
 
 interface IcebergDatasetCenterProps {
   session: SessionConfig;
+  ontology?: CompiledOntology;
   onDatasetsChanged?: (datasets: DatasetRecord[]) => void;
 }
 
-export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergDatasetCenterProps) {
+export function IcebergDatasetCenter({ session, ontology, onDatasetsChanged }: IcebergDatasetCenterProps) {
   const { t, i18n } = useTranslation();
   const isEn = (i18n.language || getCurrentLocale()) === "en-US";
   const { toast } = useToast();
+  const [centerTab, setCenterTab] = useState<"datasets" | "materializations">("datasets");
 
   const fmtPolicy = (p?: string) => {
     if (isEn) return p || "STRICT";
@@ -292,7 +297,26 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
   const snapshots: DatasetSnapshot[] = detail?.snapshots ?? [];
 
   return (
-    <div className="grid grid-cols-12 gap-4" data-testid="iceberg-dataset-center">
+    <div className="flex flex-col gap-4" data-testid="iceberg-dataset-center">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <SegmentedControl
+          value={centerTab}
+          onChange={setCenterTab}
+          options={[
+            { value: "datasets", label: t("materialization.tabDatasets") },
+            { value: "materializations", label: t("materialization.tabMaterializations") },
+          ]}
+        />
+      </div>
+
+      {centerTab === "materializations" ? (
+        <MaterializationAndTTLPanel
+          session={session}
+          ontology={ontology}
+          onDatasetsChanged={() => void loadList()}
+        />
+      ) : (
+      <div className="grid grid-cols-12 gap-4">
       {/* Left: Registered Iceberg Datasets */}
       <div className="col-span-12 lg:col-span-3 flex flex-col gap-3">
         <Card>
@@ -797,6 +821,8 @@ export function IcebergDatasetCenter({ session, onDatasetsChanged }: IcebergData
           </div>
         )}
       </Modal>
+      </div>
+      )}
     </div>
   );
 }

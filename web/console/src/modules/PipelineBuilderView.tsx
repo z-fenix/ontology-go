@@ -840,7 +840,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
       </div>
 
       {workspaceTab === "datasets" ? (
-        <IcebergDatasetCenter session={session} onDatasetsChanged={setDatasets} />
+        <IcebergDatasetCenter session={session} ontology={ontology} onDatasetsChanged={setDatasets} />
       ) : (
       <>
       {/* Top Header & Governance Toolbar */}

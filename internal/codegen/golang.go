@@ -94,6 +94,8 @@ func goBaseType(t spec.TypeRef, nullable bool) string {
 		return ptr("bool")
 	case spec.TGeoPoint:
 		return ptr("GeoPoint")
+	case spec.TGeoShape:
+		return "map[string]any"
 	case spec.TArray:
 		if t.Elem != nil {
 			return "[]" + goBaseType(*t.Elem, false)

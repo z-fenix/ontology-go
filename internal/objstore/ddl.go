@@ -84,6 +84,8 @@ func PGType(t spec.TypeRef) (string, error) {
 		return "TIMESTAMPTZ", nil
 	case spec.TGeoPoint:
 		return "GEOGRAPHY(Point, 4326)", nil
+	case spec.TGeoShape:
+		return "GEOMETRY(Geometry, 4326)", nil
 	case spec.TArray, spec.TStruct, spec.TTimeSeries:
 		return "JSONB", nil
 	}
@@ -218,7 +220,11 @@ func createObjectTable(ot *spec.ObjectType) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("%s.%s: %w", ot.APIName, c.prop.APIName, err)
 		}
-		defs = append(defs, ident(c.name)+" "+typ)
+		def := ident(c.name) + " " + typ
+		if c.prop.Type.Base == spec.TGeoShape {
+			def += fmt.Sprintf(" CHECK (%s IS NULL OR ST_IsValid(%s))", ident(c.name), ident(c.name))
+		}
+		defs = append(defs, def)
 	}
 	defs = append(defs, `PRIMARY KEY ("_org_id", "_pk")`, `UNIQUE ("_org_id", "_rid")`)
 	return fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (\n  %s\n)", tableIdent(ot.TableName), strings.Join(defs, ",\n  ")), nil
@@ -410,7 +416,7 @@ func PlanDDLWith(old, new *spec.CompiledOntology, apply []spec.Migration) ([]str
 			}
 			_, tbl := splitTable(ot.TableName)
 			col := ColumnName(p)
-			if p.Type.Base == spec.TGeoPoint {
+			if p.Type.Base == spec.TGeoPoint || p.Type.Base == spec.TGeoShape {
 				needsPostGIS = true
 				spatialIndexes = append(spatialIndexes, createIndexIfMissing(ot.TableName, indexName(tbl, col+"_gist"),
 					fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s USING GIST (%s)", ident(indexName(tbl, col+"_gist")), tableIdent(ot.TableName), ident(col))))

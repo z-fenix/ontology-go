@@ -363,6 +363,15 @@ func typeRefSchema(ont *spec.CompiledOntology, tr spec.TypeRef, valueType string
 			"required":             []string{"lat", "lon"},
 			"additionalProperties": false,
 		}
+	case spec.TGeoShape:
+		return map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"type":        map[string]any{"type": "string", "enum": []string{"Point", "LineString", "Polygon", "MultiPolygon"}},
+				"coordinates": map[string]any{},
+			},
+			"required": []string{"type", "coordinates"},
+		}
 	case spec.TStruct:
 		if len(fields) == 0 {
 			return map[string]any{"type": "object"}

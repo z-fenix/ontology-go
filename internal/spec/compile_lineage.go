@@ -14,6 +14,7 @@ const (
 	LineageNodeConnector        LineageNodeKind = "CONNECTOR"
 	LineageNodeDatasourceColumn LineageNodeKind = "DATASOURCE_COLUMN"
 	LineageNodePipeline         LineageNodeKind = "PIPELINE"
+	LineageNodeMaterialization  LineageNodeKind = "MATERIALIZATION"
 	LineageNodeIcebergDataset   LineageNodeKind = "ICEBERG_DATASET"
 	LineageNodeObjectType       LineageNodeKind = "OBJECT_TYPE"
 	LineageNodeProperty         LineageNodeKind = "PROPERTY"
@@ -41,7 +42,7 @@ func LineageLayerForKind(kind LineageNodeKind) int {
 	switch kind {
 	case LineageNodeConnector, LineageNodeDatasourceColumn:
 		return 1
-	case LineageNodePipeline:
+	case LineageNodePipeline, LineageNodeMaterialization:
 		return 2
 	case LineageNodeIcebergDataset:
 		return 3

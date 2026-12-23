@@ -106,6 +106,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/datasets/drop", s.auth(s.handleDatasetDrop))
 	mux.HandleFunc("POST /v1/datasets/inspect", s.auth(s.handleDatasetInspect))
 	mux.HandleFunc("POST /v1/datasets/preview", s.auth(s.handleDatasetPreview))
+	mux.HandleFunc("POST /v1/datasets/write", s.auth(s.handleDatasetWrite))
 	mux.HandleFunc("POST /v1/datasets/branches/create", s.auth(s.handleBranchCreate))
 	mux.HandleFunc("POST /v1/datasets/branches/merge", s.auth(s.handleBranchMerge))
 	mux.HandleFunc("POST /v1/datasets/rollback", s.auth(s.handleDatasetRollback))
@@ -495,6 +496,42 @@ func (s *Server) handleDatasetPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleDatasetWrite(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCatalog(w) {
+		return
+	}
+	var req engine.DatasetWriteRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, engine.NewAPIError(http.StatusBadRequest, "INVALID_JSON", "%v", err))
+		return
+	}
+	if strings.TrimSpace(req.Namespace) == "" || strings.TrimSpace(req.Dataset) == "" {
+		writeError(w, engine.NewAPIError(http.StatusBadRequest, "INVALID_REQUEST", "namespace and dataset are required"))
+		return
+	}
+	if req.Branch == "" {
+		req.Branch = "main"
+	}
+	snapID, written, err := s.Catalog.WriteRows(
+		r.Context(),
+		req.OrgID, req.Ontology, req.Namespace, req.Dataset,
+		req.Branch, req.Mode, req.SchemaEvolution, req.RunID,
+		req.Columns, req.Rows,
+	)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	s.icebergCommit.Add(1)
+	writeJSON(w, http.StatusOK, engine.DatasetWriteResult{
+		Dataset:     req.Dataset,
+		Namespace:   req.Namespace,
+		Branch:      req.Branch,
+		SnapshotID:  engine.SnapshotID(snapID),
+		WrittenRows: written,
+	})
 }
 
 func (s *Server) handleBranchCreate(w http.ResponseWriter, r *http.Request) {

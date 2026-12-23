@@ -634,6 +634,12 @@ func coerceFunctionValue(ont *spec.CompiledOntology, tr spec.TypeRef, fields map
 			return nil, err
 		}
 		return map[string]any{"lat": gp.Lat, "lon": gp.Lon}, nil
+	case spec.TGeoShape:
+		gs, err := objstore.ParseGeoShapeValue(v)
+		if err != nil {
+			return nil, err
+		}
+		return gs.ToMap(), nil
 	case spec.TStruct:
 		m, ok := v.(map[string]any)
 		if !ok {

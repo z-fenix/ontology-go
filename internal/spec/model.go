@@ -16,6 +16,7 @@ const (
 	TDate       BaseType = "date"
 	TTimestamp  BaseType = "timestamp"
 	TGeoPoint   BaseType = "geopoint"
+	TGeoShape   BaseType = "geoshape"
 	TVector     BaseType = "vector"
 	TAttachment BaseType = "attachment"
 	TTimeSeries BaseType = "timeseries"
@@ -183,18 +184,52 @@ const (
 	MostRecentValue ConflictStrategy = "MOST_RECENT_VALUE"
 )
 
+// SemanticStatus tracks the maturity lifecycle of an object type or property.
+type SemanticStatus string
+
+const (
+	StatusExperimental SemanticStatus = "EXPERIMENTAL"
+	StatusActive       SemanticStatus = "ACTIVE"
+	StatusDeprecated   SemanticStatus = "DEPRECATED"
+)
+
+func (s SemanticStatus) Valid() bool {
+	return s == "" || s == StatusExperimental || s == StatusActive || s == StatusDeprecated
+}
+
+func (s SemanticStatus) Effective() SemanticStatus {
+	if s == "" {
+		return StatusActive
+	}
+	return s
+}
+
+// ObjectRetentionPolicy declares automated TTL cold-archiving to Apache Iceberg and controlled hot-table pruning.
+type ObjectRetentionPolicy struct {
+	TTLDays          int    `yaml:"ttlDays" json:"ttlDays"`
+	FilterExpr       string `yaml:"filterExpr,omitempty" json:"filterExpr,omitempty"`
+	ArchiveDataset   string `yaml:"archiveDataset" json:"archiveDataset"`
+	Mode             string `yaml:"mode,omitempty" json:"mode,omitempty"` // SOFT_DELETE (default) | HARD_DELETE
+	IncludeSensitive bool   `yaml:"includeSensitive,omitempty" json:"includeSensitive,omitempty"`
+}
+
 // Connector is a named source system declared in ontology.yaml.
 type Connector struct {
-	Kind          string            `yaml:"kind" json:"kind"` // postgres | mysql | kafka | s3_parquet | rest | timeseries_http
-	DSNRef        string            `yaml:"dsnRef,omitempty" json:"dsnRef,omitempty"`
-	BaseURL       string            `yaml:"baseUrl,omitempty" json:"baseUrl,omitempty"`
-	AuthSecretRef string            `yaml:"authSecretRef,omitempty" json:"authSecretRef,omitempty"`
-	Headers       map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
-	Topic         string            `yaml:"topic,omitempty" json:"topic,omitempty"`
-	Group         string            `yaml:"group,omitempty" json:"group,omitempty"`
-	Bucket        string            `yaml:"bucket,omitempty" json:"bucket,omitempty"`
-	Prefix        string            `yaml:"prefix,omitempty" json:"prefix,omitempty"`
-	Region        string            `yaml:"region,omitempty" json:"region,omitempty"`
+	Kind               string            `yaml:"kind" json:"kind"` // postgres | mysql | mssql | kafka | s3_parquet | sftp | webhook_push | rest | timeseries_http
+	DSNRef             string            `yaml:"dsnRef,omitempty" json:"dsnRef,omitempty"`
+	BaseURL            string            `yaml:"baseUrl,omitempty" json:"baseUrl,omitempty"`
+	AuthSecretRef      string            `yaml:"authSecretRef,omitempty" json:"authSecretRef,omitempty"`
+	Headers            map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
+	Topic              string            `yaml:"topic,omitempty" json:"topic,omitempty"`
+	Group              string            `yaml:"group,omitempty" json:"group,omitempty"`
+	Bucket             string            `yaml:"bucket,omitempty" json:"bucket,omitempty"`
+	Prefix             string            `yaml:"prefix,omitempty" json:"prefix,omitempty"`
+	Region             string            `yaml:"region,omitempty" json:"region,omitempty"`
+	Host               string            `yaml:"host,omitempty" json:"host,omitempty"`
+	Port               int               `yaml:"port,omitempty" json:"port,omitempty"`
+	RemotePath         string            `yaml:"remotePath,omitempty" json:"remotePath,omitempty"`
+	HostKeyFingerprint string            `yaml:"hostKeyFingerprint,omitempty" json:"hostKeyFingerprint,omitempty"`
+	HMACSecretRef      string            `yaml:"hmacSecretRef,omitempty" json:"hmacSecretRef,omitempty"`
 }
 
 // ValueType is a reusable constrained semantic type.
@@ -278,6 +313,11 @@ type Property struct {
 	DisplayName       string                  `json:"displayName,omitempty"`
 	Description       string                  `json:"description,omitempty"`
 	I18n              I18nMap                 `json:"i18n,omitempty"`
+	Status            SemanticStatus          `json:"status,omitempty"`
+	DeprecatedReason  string                  `json:"deprecatedReason,omitempty"`
+	ReplacedBy        string                  `json:"replacedBy,omitempty"`
+	Aliases           []string                `json:"aliases,omitempty"`
+	AIHints           string                  `json:"aiHints,omitempty"`
 	Type              TypeRef                 `json:"type"`
 	Required          bool                    `json:"required"`
 	Unique            bool                    `json:"unique,omitempty"`
@@ -558,25 +598,31 @@ type ObjectType struct {
 	// Implements lists the interface types (Spec 7.2) this object type satisfies. Every property
 	// an interface declares must exist here with the same base type, dimension, and (if the
 	// interface requires it) be required too; see IM002.
-	Implements         []string              `json:"implements,omitempty"`
-	DirectImplements   []string              `json:"directImplements,omitempty"`
-	RID                string                `json:"rid,omitempty"`
-	APIName            string                `json:"apiName"`
-	DisplayName        string                `json:"displayName"`
-	Description        string                `json:"description,omitempty"`
-	I18n               I18nMap               `json:"i18n,omitempty"`
-	PrimaryKey         string                `json:"primaryKey"`
-	PrimaryKeyStrategy *PrimaryKeyStrategy   `json:"primaryKeyStrategy,omitempty"`
-	TitleProperty      string                `json:"titleProperty"`
-	Properties         map[string]*Property  `json:"properties"`
-	PropertyOrder      []string              `json:"propertyOrder"`
-	Datasource         *Datasource           `json:"datasource,omitempty"`
-	Datasources        []*Datasource         `json:"datasources,omitempty"`
-	Authz              *ObjectAuthz          `json:"authz,omitempty"`
-	RestrictedView     *RestrictedViewPolicy `json:"restrictedView,omitempty"`
-	Markings           []string              `json:"markings,omitempty"`
-	TenantScope        TenantScope           `json:"tenantScope,omitempty"`
-	PKReuse            PKReuse               `json:"pkReuse,omitempty"`
+	Implements         []string               `json:"implements,omitempty"`
+	DirectImplements   []string               `json:"directImplements,omitempty"`
+	RID                string                 `json:"rid,omitempty"`
+	APIName            string                 `json:"apiName"`
+	DisplayName        string                 `json:"displayName"`
+	Description        string                 `json:"description,omitempty"`
+	I18n               I18nMap                `json:"i18n,omitempty"`
+	Status             SemanticStatus         `json:"status,omitempty"`
+	DeprecatedReason   string                 `json:"deprecatedReason,omitempty"`
+	ReplacedBy         string                 `json:"replacedBy,omitempty"`
+	Aliases            []string               `json:"aliases,omitempty"`
+	AIHints            string                 `json:"aiHints,omitempty"`
+	Retention          *ObjectRetentionPolicy `json:"retention,omitempty"`
+	PrimaryKey         string                 `json:"primaryKey"`
+	PrimaryKeyStrategy *PrimaryKeyStrategy    `json:"primaryKeyStrategy,omitempty"`
+	TitleProperty      string                 `json:"titleProperty"`
+	Properties         map[string]*Property   `json:"properties"`
+	PropertyOrder      []string               `json:"propertyOrder"`
+	Datasource         *Datasource            `json:"datasource,omitempty"`
+	Datasources        []*Datasource          `json:"datasources,omitempty"`
+	Authz              *ObjectAuthz           `json:"authz,omitempty"`
+	RestrictedView     *RestrictedViewPolicy  `json:"restrictedView,omitempty"`
+	Markings           []string               `json:"markings,omitempty"`
+	TenantScope        TenantScope            `json:"tenantScope,omitempty"`
+	PKReuse            PKReuse                `json:"pkReuse,omitempty"`
 	// Search configures OpenSearch indexing (Spec 4.2). nil means this type is never indexed.
 	// Vector fields need no entry here: they are ordinary vector(N) properties with derivedFrom
 	// (see TVector) — this only covers full-text.

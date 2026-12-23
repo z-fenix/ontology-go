@@ -190,6 +190,7 @@ func main() {
 	pipeExec.CallbackBaseURL = cbBase
 	pipeExec.CallbackToken = runnerToken
 	h.SetPipelineExecutor(pipeExec)
+	h.SetMaterializations(pipeline.NewMaterializationExecutor(pool, pipeExec.Runner))
 	h.SetCompassStore(oms.NewCompassStore(pool))
 	h.SetDropEditsGroups(auth.SplitList(os.Getenv("ONTO_OMS_DROP_EDITS_GROUPS")))
 	notifySvc := notify.NewService(notify.NewPGStore(pool), notify.NewPGIAMRecipientResolver(pool), secretProvider, egressStore)

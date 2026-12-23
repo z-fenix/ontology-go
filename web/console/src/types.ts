@@ -12,6 +12,7 @@ export type BaseType =
   | "date"
   | "timestamp"
   | "geopoint"
+  | "geoshape"
   | "vector"
   | "attachment"
   | "timeseries"
@@ -124,6 +125,15 @@ export interface DerivedSpec {
   expr?: { op: string; args: unknown[] };
 }
 
+export type SemanticStatus = "EXPERIMENTAL" | "ACTIVE" | "DEPRECATED";
+
+export interface ObjectRetentionPolicy {
+  ttlDays: number;
+  filterExpr?: string;
+  archiveDataset: string;
+  mode?: "SOFT_DELETE" | "HARD_DELETE" | string;
+}
+
 export interface Property {
   apiName: string;
   displayName?: string;
@@ -139,6 +149,11 @@ export interface Property {
   sensitivity?: "PUBLIC" | "INTERNAL" | "CONFIDENTIAL" | "RESTRICTED" | string;
   markings?: string[];
   visibleToRelation?: string;
+  status?: SemanticStatus | string;
+  deprecatedReason?: string;
+  replacedBy?: string;
+  aliases?: string[];
+  aiHints?: string;
   derivedFrom?: string;
   derived?: DerivedSpec;
   inheritedFrom?: string;
@@ -192,6 +207,12 @@ export interface ObjectType {
   directImplements?: string[];
   tenantScope?: "TENANT_ISOLATED" | "SHARED" | string;
   markings?: string[];
+  status?: SemanticStatus | string;
+  deprecatedReason?: string;
+  replacedBy?: string;
+  aliases?: string[];
+  aiHints?: string;
+  retention?: ObjectRetentionPolicy;
   properties: Record<string, Property>;
   propertyOrder: string[];
   datasource?: Datasource;
@@ -2929,6 +2950,67 @@ export interface DatasetPreviewResult {
   columns: string[];
   rows: Array<Record<string, unknown>>;
   durationMs: number;
+}
+
+export interface MaterializationJob {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  objectType: string;
+  datasetName: string;
+  mode: "FULL" | "INCREMENTAL" | string;
+  scheduleCron?: string;
+  includeSensitive: boolean;
+  includeSystemCols: boolean;
+  filterJson?: Record<string, unknown>;
+  status: "ACTIVE" | "PAUSED" | string;
+  lastSnapshotId: string;
+  lastCursorTs?: string;
+  lastRowCount: number;
+  lastRunAt?: string;
+  lastError?: string;
+  createdBy?: string;
+  updatedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MaterializationRun {
+  id: string;
+  orgId?: string;
+  jobId?: string;
+  ontology: string;
+  objectType: string;
+  datasetName: string;
+  kind: "MATERIALIZE" | "TTL_ARCHIVE" | string;
+  mode: string;
+  snapshotId: string;
+  exportedRows: number;
+  prunedRows: number;
+  skippedReferencedRows: number;
+  skippedActiveRows: number;
+  markingsInherited: string[];
+  status: "RUNNING" | "SUCCEEDED" | "FAILED" | string;
+  errorMessage?: string;
+  triggeredBy?: string;
+  startedAt: string;
+  finishedAt?: string;
+}
+
+export interface PushIngestReceipt {
+  id: string;
+  ontology: string;
+  objectType: string;
+  connector: string;
+  idempotencyKey: string;
+  payloadSha256?: string;
+  acceptedRows: number;
+  insertedRows: number;
+  updatedRows: number;
+  unchangedRows: number;
+  actor?: string;
+  deduplicated?: boolean;
+  receivedAt: string;
 }
 
 export interface PipelinePreviewResult {

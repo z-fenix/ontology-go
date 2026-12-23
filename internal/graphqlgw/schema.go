@@ -1108,6 +1108,8 @@ func typeRefOutput(ont *spec.CompiledOntology, typePrefix string, tr spec.TypeRe
 	switch tr.Base {
 	case spec.TGeoPoint:
 		return geoPointObj
+	case spec.TGeoShape:
+		return jsonScalar
 	case spec.TStruct:
 		if len(fields) == 0 {
 			return jsonScalar
@@ -1207,6 +1209,8 @@ func typeRefInput(typePrefix string, tr spec.TypeRef, fields map[string]*spec.St
 	switch tr.Base {
 	case spec.TGeoPoint:
 		return geoPointInput, nil
+	case spec.TGeoShape:
+		return jsonScalar, nil
 	case spec.TStruct:
 		if len(fields) == 0 {
 			return jsonScalar, nil

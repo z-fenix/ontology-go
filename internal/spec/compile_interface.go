@@ -68,14 +68,20 @@ func (c *compiler) compileInterfaceProperties(f string, n *yaml.Node, p string, 
 		if e.val.Kind == yaml.ScalarNode {
 			rp.Type = e.val.Value
 		} else {
-			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "type", "required", "sharedProperty", "valueType", "constraints", "sensitivity", "fields")
+			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "aliases", "aiHints", "type", "required", "sharedProperty", "valueType", "constraints", "sensitivity", "fields")
 			if !c.decode(f, e.val, &rp, pp) {
 				continue
 			}
 		}
 		prop := &Property{APIName: name, DisplayName: rp.DisplayName, Description: rp.Description, I18n: rp.I18n,
+			Status:           SemanticStatus(strings.ToUpper(strings.TrimSpace(rp.Status))),
+			DeprecatedReason: strings.TrimSpace(rp.DeprecatedReason), ReplacedBy: strings.TrimSpace(rp.ReplacedBy),
+			Aliases: normalizeAliases(rp.Aliases), AIHints: strings.TrimSpace(rp.AIHints),
 			Required: rp.Required, ValueType: rp.ValueType,
 			Constraints: rp.Constraints, Sensitivity: Sensitivity(rp.Sensitivity), Pos: posOf(f, e.key)}
+		if !prop.Status.Valid() {
+			c.errf("OT034", fieldPos(f, e.val, "status"), pp+".status", "interface property status must be EXPERIMENTAL, ACTIVE, or DEPRECATED; got %q", rp.Status)
+		}
 		hasSharedType := c.resolveSharedProperty(f, e.val, pp, &rp, prop)
 		if prop.Sensitivity == "" {
 			prop.Sensitivity = SensInternal

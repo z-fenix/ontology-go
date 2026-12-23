@@ -40,6 +40,8 @@ func placeholder(p *spec.Property, n int) string {
 		return fmt.Sprintf("$%d::timestamptz", n)
 	case p.Type.Base == spec.TGeoPoint:
 		return fmt.Sprintf("ST_GeogFromText($%d::text)", n)
+	case p.Type.Base == spec.TGeoShape:
+		return fmt.Sprintf("ST_SetSRID(ST_GeomFromGeoJSON($%d::text), 4326)", n)
 	case isJSONType(p.Type):
 		return fmt.Sprintf("$%d::text::jsonb", n)
 	}
@@ -191,6 +193,12 @@ func encodeValue(p *spec.Property, v any) (any, error) {
 			return nil, fmt.Errorf("%w: property %q: %v", ErrInvalidValue, p.APIName, err)
 		}
 		return fmt.Sprintf("SRID=4326;POINT(%.15g %.15g)", gp.Lon, gp.Lat), nil
+	case spec.TGeoShape:
+		gs, err := ParseGeoShapeValue(v)
+		if err != nil {
+			return nil, fmt.Errorf("%w: property %q: %v", ErrInvalidValue, p.APIName, err)
+		}
+		return gs.MarshalGeoJSON()
 	case spec.TStruct:
 		m, err := ValidateStructValue(nil, p.Fields, v)
 		if err != nil {
@@ -248,7 +256,7 @@ func decodeValue(p *spec.Property, v any) any {
 	if v == nil {
 		return nil
 	}
-	if isJSONType(p.Type) || p.Type.Base == spec.TGeoPoint {
+	if isJSONType(p.Type) || p.Type.Base == spec.TGeoPoint || p.Type.Base == spec.TGeoShape {
 		if s, ok := v.(string); ok {
 			var out any
 			if err := json.Unmarshal([]byte(s), &out); err == nil {

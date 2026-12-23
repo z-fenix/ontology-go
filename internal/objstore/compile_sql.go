@@ -206,6 +206,11 @@ func overlayJSONBColumnExpr(ovAlias string, c column) (string, error) {
 			"CASE WHEN %[1]s ? %[2]s AND %[1]s -> %[2]s <> 'null'::jsonb THEN ST_SetSRID(ST_MakePoint((%[1]s -> %[2]s ->> 'lon')::double precision, (%[1]s -> %[2]s ->> 'lat')::double precision), 4326)::geography ELSE NULL::GEOGRAPHY(Point, 4326) END",
 			fp, keyLit,
 		), nil
+	case spec.TGeoShape:
+		return fmt.Sprintf(
+			"CASE WHEN %[1]s ? %[2]s AND %[1]s -> %[2]s <> 'null'::jsonb THEN ST_SetSRID(ST_GeomFromGeoJSON((%[1]s -> %[2]s)::text), 4326) ELSE NULL::GEOMETRY(Geometry, 4326) END",
+			fp, keyLit,
+		), nil
 	default:
 		return fmt.Sprintf("(%s ->> %s)::%s", fp, keyLit, pgTyp), nil
 	}

@@ -69,27 +69,106 @@ func EvalWhere(ot *spec.ObjectType, props map[string]any, w *Where) (bool, error
 		if err != nil || val == nil {
 			return false, err
 		}
-		if t.Base != spec.TGeoPoint {
-			return false, fmt.Errorf("%w: %s is not geopoint", ErrInvalidQuery, w.WithinDistance.Field)
+		switch t.Base {
+		case spec.TGeoPoint:
+			gp, err := ParseGeoPointValue(val)
+			if err != nil {
+				return false, nil
+			}
+			return HaversineMeters(gp, w.WithinDistance.Center) <= w.WithinDistance.DistanceMeters, nil
+		case spec.TGeoShape:
+			gs, err := ParseGeoShapeValue(val)
+			if err != nil {
+				return false, nil
+			}
+			return GeoShapeMinDistanceMeters(gs, w.WithinDistance.Center) <= w.WithinDistance.DistanceMeters, nil
+		default:
+			return false, fmt.Errorf("%w: %s is not geopoint or geoshape", ErrInvalidQuery, w.WithinDistance.Field)
 		}
-		gp, err := ParseGeoPointValue(val)
-		if err != nil {
-			return false, nil
-		}
-		return HaversineMeters(gp, w.WithinDistance.Center) <= w.WithinDistance.DistanceMeters, nil
 	case "withinBoundingBox":
 		val, t, err := lookupEvalProp(ot, props, w.WithinBoundingBox.Field)
 		if err != nil || val == nil {
 			return false, err
 		}
-		if t.Base != spec.TGeoPoint {
-			return false, fmt.Errorf("%w: %s is not geopoint", ErrInvalidQuery, w.WithinBoundingBox.Field)
+		if t.Base == spec.TGeoPoint {
+			gp, err := ParseGeoPointValue(val)
+			if err != nil {
+				return false, nil
+			}
+			return InBoundingBox(gp, w.WithinBoundingBox.TopLeft, w.WithinBoundingBox.BottomRight), nil
 		}
-		gp, err := ParseGeoPointValue(val)
+		if t.Base == spec.TGeoShape {
+			gs, err := ParseGeoShapeValue(val)
+			if err != nil {
+				return false, nil
+			}
+			bboxPoly, err := ParseGeoShapeValue(map[string]any{
+				"type": "Polygon",
+				"coordinates": [][][]float64{{
+					{w.WithinBoundingBox.TopLeft.Lon, w.WithinBoundingBox.BottomRight.Lat},
+					{w.WithinBoundingBox.BottomRight.Lon, w.WithinBoundingBox.BottomRight.Lat},
+					{w.WithinBoundingBox.BottomRight.Lon, w.WithinBoundingBox.TopLeft.Lat},
+					{w.WithinBoundingBox.TopLeft.Lon, w.WithinBoundingBox.TopLeft.Lat},
+					{w.WithinBoundingBox.TopLeft.Lon, w.WithinBoundingBox.BottomRight.Lat},
+				}},
+			})
+			if err != nil {
+				return false, nil
+			}
+			return GeoShapeIntersects(gs, bboxPoly), nil
+		}
+		return false, fmt.Errorf("%w: %s is not geopoint or geoshape", ErrInvalidQuery, w.WithinBoundingBox.Field)
+	case "withinPolygon":
+		poly, err := ParseGeoShapeValue(w.WithinPolygon.Shape)
+		if err != nil {
+			return false, fmt.Errorf("%w: withinPolygon shape: %v", ErrInvalidQuery, err)
+		}
+		val, t, err := lookupEvalProp(ot, props, w.WithinPolygon.Field)
+		if err != nil || val == nil {
+			return false, err
+		}
+		if t.Base != spec.TGeoPoint && t.Base != spec.TGeoShape {
+			return false, fmt.Errorf("%w: %s is not geopoint or geoshape", ErrInvalidQuery, w.WithinPolygon.Field)
+		}
+		cand, err := shapeFromValue(t.Base, val)
 		if err != nil {
 			return false, nil
 		}
-		return InBoundingBox(gp, w.WithinBoundingBox.TopLeft, w.WithinBoundingBox.BottomRight), nil
+		return GeoShapeContains(poly, cand), nil
+	case "intersects":
+		target, err := ParseGeoShapeValue(w.Intersects.Shape)
+		if err != nil {
+			return false, fmt.Errorf("%w: intersects shape: %v", ErrInvalidQuery, err)
+		}
+		val, t, err := lookupEvalProp(ot, props, w.Intersects.Field)
+		if err != nil || val == nil {
+			return false, err
+		}
+		if t.Base != spec.TGeoPoint && t.Base != spec.TGeoShape {
+			return false, fmt.Errorf("%w: %s is not geopoint or geoshape", ErrInvalidQuery, w.Intersects.Field)
+		}
+		cand, err := shapeFromValue(t.Base, val)
+		if err != nil {
+			return false, nil
+		}
+		return GeoShapeIntersects(cand, target), nil
+	case "geoContains":
+		target, err := ParseGeoShapeValue(w.GeoContains.Shape)
+		if err != nil {
+			return false, fmt.Errorf("%w: geoContains shape: %v", ErrInvalidQuery, err)
+		}
+		val, t, err := lookupEvalProp(ot, props, w.GeoContains.Field)
+		if err != nil || val == nil {
+			return false, err
+		}
+		if t.Base != spec.TGeoShape {
+			return false, fmt.Errorf("%w: %s is not geoshape", ErrInvalidQuery, w.GeoContains.Field)
+		}
+		cand, err := ParseGeoShapeValue(val)
+		if err != nil {
+			return false, nil
+		}
+		return GeoShapeContains(cand, target), nil
 	}
 
 	var cmp *Cmp

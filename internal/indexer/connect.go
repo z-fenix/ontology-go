@@ -9,6 +9,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	mssql "github.com/microsoft/go-mssqldb"
 )
 
 const (
@@ -69,6 +70,31 @@ func OpenMySQL(ctx context.Context, dsn string, dial pgconn.DialFunc) (*sql.DB, 
 	connector, err := mysql.NewConnector(cfg)
 	if err != nil {
 		return nil, ErrInvalidAddress
+	}
+	db := sql.OpenDB(connector)
+	db.SetMaxOpenConns(8)
+	db.SetMaxIdleConns(4)
+	db.SetConnMaxLifetime(sourceConnLifetime)
+	db.SetConnMaxIdleTime(sourceConnIdleTime)
+	if dial == nil {
+		return db, nil
+	}
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// OpenMSSQL opens a pooled SQL Server connection with optional EgressStore custom dialing.
+func OpenMSSQL(ctx context.Context, dsn string, dial pgconn.DialFunc) (*sql.DB, error) {
+	cfg, err := ParseMSSQLDriverConfig(dsn)
+	if err != nil {
+		return nil, ErrInvalidAddress
+	}
+	connector := mssql.NewConnectorConfig(cfg)
+	if dial != nil {
+		connector.Dialer = mssqlHostDialer{dial: dial, host: cfg.Host}
 	}
 	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(8)
