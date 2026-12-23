@@ -32,17 +32,18 @@ type PythonTargetResolver func(ctx context.Context, ontology, runtimeName string
 // pipeline-runner service, evaluates Data Quality Expectations, persists Quarantine rows, and
 // materializes valid rows into Ontology object tables.
 type Executor struct {
-	Pool            *pgxpool.Pool
-	Store           Store
-	Datasets        DatasetStore
-	Objects         *objstore.Store
-	RefChecker      RefExistenceChecker
-	Runner          *RunnerClient
-	RequireRunner   bool // true in production services (oms, automate-service): refuses silent PG fallback
-	Connectors      ConnectorResolver
-	PythonTargets   PythonTargetResolver
-	CallbackBaseURL string // OMS base URL reachable by pipeline-runner for /internal/pipelines/runs/{id}/materialize
-	CallbackToken   string
+	Pool              *pgxpool.Pool
+	Store             Store
+	Datasets          DatasetStore
+	Objects           *objstore.Store
+	RefChecker        RefExistenceChecker
+	Runner            *RunnerClient
+	RequireRunner     bool // true in production services (oms, automate-service): refuses silent PG fallback
+	Connectors        ConnectorResolver
+	PythonTargets     PythonTargetResolver
+	CallbackBaseURL   string // OMS base URL reachable by pipeline-runner for /internal/pipelines/runs/{id}/materialize
+	CallbackToken     string
+	OnDatasetSnapshot func(ctx context.Context, ontology, datasetName string, snapshotID int64)
 }
 
 // NewExecutor creates a Pipeline Builder executor backed by PostgreSQL & objstore.

@@ -17,6 +17,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/acme/ontology/internal/attachment"
+	"github.com/acme/ontology/internal/connector"
 	"github.com/acme/ontology/internal/platform/obs"
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/spec"
@@ -65,11 +66,27 @@ func (c *Connections) refresh(ctx context.Context, ont *spec.CompiledOntology) {
 			c.close(name)
 		}
 	}
+	// Determine which REST connectors are referenced by materialized (non-virtual) object types.
+	materializedREST := map[string]bool{}
+	for _, ot := range ont.ObjectTypes {
+		if ot == nil {
+			continue
+		}
+		for _, ds := range ot.EffectiveDatasources() {
+			if ds != nil && ds.Mode != spec.DatasourceModeVirtual {
+				materializedREST[ds.Connector] = true
+			}
+		}
+	}
 	for _, name := range sortedKeys(ont.Connectors) {
 		conn := ont.Connectors[name]
 		switch conn.Kind {
-		case "rest", "timeseries_http", "timeseries_function", "webhook_push":
+		case "timeseries_http", "timeseries_function", "webhook_push":
 			continue // read on demand or pushed via /api/v1/ingest
+		case "rest":
+			if !materializedREST[name] {
+				continue
+			}
 		}
 		if err := c.connect(ctx, name, conn); err != nil {
 			c.failed[name] = fmt.Errorf("connector %q %w", name, err)
@@ -160,6 +177,13 @@ func (OperatorAddresses) Open(ctx context.Context, name string, conn spec.Connec
 		}
 		return Connection{Rows: NewS3ParquetSource(s3, conn.Prefix)}, nil
 	}
+	if conn.Kind == "rest" {
+		addr := connector.Addresses{}
+		if _, err := addr.BaseURL(ctx, name, conn); err != nil {
+			return Connection{}, fmt.Errorf("%w: %v", ErrNotConfigured, err)
+		}
+		return Connection{Rows: &RESTSource{ConnectorName: name, Connector: conn, Addresses: addr}}, nil
+	}
 	dsn := strings.TrimSpace(os.Getenv(prefix + "_DSN"))
 	if dsn == "" {
 		return Connection{}, fmt.Errorf("%w: set %s_DSN", ErrNotConfigured, prefix)
@@ -179,6 +203,12 @@ func (OperatorAddresses) Open(ctx context.Context, name string, conn spec.Connec
 		return Connection{Rows: source, Close: func() { _ = source.Close() }}, nil
 	case "mssql":
 		source, err := NewMSSQLSource(dsn)
+		if err != nil {
+			return Connection{}, ErrInvalidAddress
+		}
+		return Connection{Rows: source, Close: func() { _ = source.Close() }}, nil
+	case "clickhouse":
+		source, err := OpenClickHouse(ctx, dsn, conn, nil)
 		if err != nil {
 			return Connection{}, ErrInvalidAddress
 		}
@@ -261,6 +291,18 @@ func (a OrganizationAddresses) Open(ctx context.Context, name string, conn spec.
 			return Connection{}, fmt.Errorf("cannot be used: %w", err)
 		}
 		return Connection{Rows: &MSSQLSource{DB: db}, Close: func() { _ = db.Close() }}, nil
+	case "clickhouse":
+		source, err := OpenClickHouse(ctx, address, conn, dial)
+		if err != nil {
+			return Connection{}, fmt.Errorf("cannot be used: %w", err)
+		}
+		return Connection{Rows: source, Close: func() { _ = source.Close() }}, nil
+	case "rest":
+		addr := connector.Addresses{Secrets: &secrets.Provider{BuiltIn: a.Secrets, Consumer: "indexer"}, Egress: a.Egress}
+		if _, err := addr.BaseURL(ctx, name, conn); err != nil {
+			return Connection{}, fmt.Errorf("cannot be used: %w", err)
+		}
+		return Connection{Rows: &RESTSource{ConnectorName: name, Connector: conn, Addresses: addr}}, nil
 	case "sftp":
 		cfg, err := ParseSFTPConfig(address, conn)
 		if err != nil {

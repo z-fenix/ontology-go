@@ -246,6 +246,9 @@ type PipelineDefinition struct {
 	// timestamp and date columns, a number for numeric ones. Empty means not at all.
 	WatermarkLookback string           `json:"watermarkLookback,omitempty"`
 	SnapshotCursors   map[string]int64 `json:"snapshotCursors,omitempty"` // SOURCE(ICEBERG_DATASET) nodeID -> last consumed snapshotId
+	DependsOnDatasets []string         `json:"dependsOnDatasets,omitempty"`
+	CascadeEnabled    *bool            `json:"cascadeEnabled,omitempty"`
+	CooldownSeconds   int              `json:"cooldownSeconds,omitempty"`
 	Status            string           `json:"status"`                    // ACTIVE | PAUSED | DRAFT
 	Branch            string           `json:"branch,omitempty"`          // "main" (default) or draft ontology branch
 	DeletedInBranch   bool             `json:"deletedInBranch,omitempty"` // true for branch CoW tombstones
@@ -253,6 +256,55 @@ type PipelineDefinition struct {
 	CreatedBy         string           `json:"createdBy,omitempty"`
 	CreatedAt         time.Time        `json:"createdAt"`
 	UpdatedAt         time.Time        `json:"updatedAt"`
+}
+
+// EffectiveCascadeEnabled reports whether event-driven upstream dataset cascades are active (defaults to true).
+func (d PipelineDefinition) EffectiveCascadeEnabled() bool {
+	return d.CascadeEnabled == nil || *d.CascadeEnabled
+}
+
+// EffectiveDependsOnDatasets returns the deduplicated union of explicit dependsOnDatasets
+// and implicit SOURCE(ICEBERG_DATASET) node dataset dependencies.
+func (d PipelineDefinition) EffectiveDependsOnDatasets() []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	for _, ds := range d.DependsOnDatasets {
+		add(ds)
+	}
+	for _, n := range d.Nodes {
+		if n.Kind == NodeSource && strings.EqualFold(strings.TrimSpace(n.Config.SourceKind), "ICEBERG_DATASET") {
+			add(n.Config.DatasetName)
+		}
+	}
+	return out
+}
+
+// OutputDatasets returns all Iceberg dataset names written by OUTPUT nodes in this pipeline.
+func (d PipelineDefinition) OutputDatasets() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, n := range d.Nodes {
+		if n.Kind != NodeOutput {
+			continue
+		}
+		tk := strings.ToUpper(strings.TrimSpace(n.Config.TargetKind))
+		if tk == TargetIcebergDataset || (tk == "" && strings.TrimSpace(n.Config.DatasetName) != "" && strings.TrimSpace(n.Config.TargetObjectType) == "") {
+			name := strings.TrimSpace(n.Config.DatasetName)
+			if name != "" && !seen[name] {
+				seen[name] = true
+				out = append(out, name)
+			}
+		}
+	}
+	return out
 }
 
 // ContentHash computes a deterministic SHA-256 digest of the branch-governed definition fields
@@ -268,6 +320,9 @@ func (d PipelineDefinition) ContentHash() string {
 		ScheduleCron      string         `json:"scheduleCron"`
 		WatermarkColumn   string         `json:"watermarkColumn"`
 		WatermarkLookback string         `json:"watermarkLookback"`
+		DependsOnDatasets []string       `json:"dependsOnDatasets,omitempty"`
+		CascadeEnabled    bool           `json:"cascadeEnabled"`
+		CooldownSeconds   int            `json:"cooldownSeconds,omitempty"`
 		Status            string         `json:"status"`
 	}{
 		APIName:           d.APIName,
@@ -279,6 +334,9 @@ func (d PipelineDefinition) ContentHash() string {
 		ScheduleCron:      d.ScheduleCron,
 		WatermarkColumn:   d.WatermarkColumn,
 		WatermarkLookback: strings.TrimSpace(d.WatermarkLookback),
+		DependsOnDatasets: d.DependsOnDatasets,
+		CascadeEnabled:    d.EffectiveCascadeEnabled(),
+		CooldownSeconds:   d.CooldownSeconds,
 		Status:            d.Status,
 	}
 	raw, _ := json.Marshal(payload)

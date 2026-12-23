@@ -73,10 +73,11 @@ type Runtime struct {
 	// Notify, when set, emits in-app and external channel notifications for Agent & Workflow HITL approvals.
 	Notify *notify.Service
 
-	mu      sync.Mutex
-	paused  map[string]Caller // see keepCaller
-	cancels map[string]context.CancelFunc
-	subs    map[string]map[chan StreamEvent]struct{}
+	mu       sync.Mutex
+	paused   map[string]Caller // see keepCaller
+	cancels  map[string]context.CancelFunc
+	subs     map[string]map[chan StreamEvent]struct{}
+	piiVault map[string]*PIIRedactor // strictly in-memory per-session reversible PII tokenizers; never persisted
 }
 
 // NewRuntime initializes a complete Agent Runtime.
@@ -136,7 +137,22 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 		Config:         cfg,
 		cancels:        map[string]context.CancelFunc{},
 		subs:           map[string]map[chan StreamEvent]struct{}{},
+		piiVault:       map[string]*PIIRedactor{},
 	}
+}
+
+func (rt *Runtime) piiRedactorFor(sessionID string) *PIIRedactor {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.piiVault == nil {
+		rt.piiVault = map[string]*PIIRedactor{}
+	}
+	r := rt.piiVault[sessionID]
+	if r == nil {
+		r = NewPIIRedactor()
+		rt.piiVault[sessionID] = r
+	}
+	return r
 }
 
 func (rt *Runtime) backendFor(ontology string) *mcp.Backend {
@@ -482,6 +498,7 @@ func (rt *Runtime) AbortSession(ctx context.Context, sessionID string) error {
 	cancel := rt.cancels[sessionID]
 	delete(rt.cancels, sessionID)
 	delete(rt.paused, sessionID)
+	delete(rt.piiVault, sessionID)
 	rt.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -537,6 +554,12 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 	agentSpec, guardCfg := resolveEffectiveGuardrails(ont, sess)
 	maxTurns := rt.Config.MaxTurns
 	maxCost := rt.Config.MaxCostCNY
+	if sess.MaxTurnsOverride > 0 && sess.MaxTurnsOverride < maxTurns {
+		maxTurns = sess.MaxTurnsOverride
+	}
+	if sess.MaxCostCNYOverride > 0 && sess.MaxCostCNYOverride < maxCost {
+		maxCost = sess.MaxCostCNYOverride
+	}
 	if agentSpec != nil {
 		if agentSpec.Budgets.MaxTurns > 0 && agentSpec.Budgets.MaxTurns < maxTurns {
 			maxTurns = agentSpec.Budgets.MaxTurns
@@ -648,38 +671,119 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 		untrustedNonce := NewUntrustedNonce()
 		sysBlocks := BuildSystemBlocksWithGuardrails(ont, sess, caller, skills, memories, rt.Config.WorkspaceRoot, agentSpec, untrustedNonce)
 		llmMaxTokens := int64(4096)
-		if agentSpec != nil && agentSpec.Model != nil && agentSpec.Model.MaxTokens > 0 {
-			llmMaxTokens = int64(agentSpec.Model.MaxTokens)
+		var agentFallbacks []spec.AgentModelFallback
+		var llmTemp *float64
+		if agentSpec != nil && agentSpec.Model != nil {
+			if agentSpec.Model.MaxTokens > 0 {
+				llmMaxTokens = int64(agentSpec.Model.MaxTokens)
+			}
+			agentFallbacks = agentSpec.Model.Fallbacks
+			llmTemp = agentSpec.Model.Temperature
 		}
-		llmStart := time.Now()
-		resp, err := prov.Stream(ctx, ProviderRequest{
+		provReq := ProviderRequest{
 			SystemBlocks:   sysBlocks,
 			Messages:       EffectiveHistory(msgs),
 			Tools:          tools,
 			Model:          model,
 			MaxTokens:      llmMaxTokens,
 			Thinking:       prov.Name() == "anthropic",
+			Temperature:    llmTemp,
 			Ontology:       sess.Ontology,
 			TaskID:         sess.TaskID,
 			PermissionMode: sess.PermissionMode,
 			ActiveScenario: sess.ActiveScenarioID,
 			DataLevel:      dataLevel,
 			DegradedReason: degradedReason,
-		}, func(d ProviderDelta) {
+		}
+
+		// External LLM Reversible PII Tokenization Gateway (in-memory only; never persists plaintext map).
+		var activeRedactor *PIIRedactor
+		var streamRestorer *StreamingPIIRestorer
+		if shouldRedact, redactMode := ShouldRedactExternalLLM(prov); shouldRedact {
+			activeRedactor = rt.piiRedactorFor(sess.SessionID)
+			var piiSummary PIIRedactionSummary
+			provReq, piiSummary = activeRedactor.RedactProviderRequest(provReq, ont, redactMode)
+			if piiSummary.TotalReplaced > 0 {
+				streamRestorer = NewStreamingPIIRestorer(activeRedactor)
+				rt.recordSecurityEvent(ctx, SecurityEvent{
+					OrgID:           tenant.OrgFrom(ctx),
+					Ontology:        sess.Ontology,
+					SessionID:       sess.SessionID,
+					AgentType:       sess.AgentType,
+					ActorID:         caller.ID,
+					Category:        SecCatPIIRedacted,
+					Severity:        SecSeverityMedium,
+					ActionTaken:     SecActionSanitized,
+					DetectorRule:    "external_llm_pii_tokenizer",
+					ExcerptRedacted: fmt.Sprintf("tokenized %d PII/sensitive values before external LLM egress", piiSummary.TotalReplaced),
+					Details: map[string]any{
+						"totalReplaced": piiSummary.TotalReplaced,
+						"byCategory":    piiSummary.ByCategory,
+						"mode":          piiSummary.Mode,
+						"provider":      prov.Name(),
+						"model":         model,
+					},
+				})
+				rt.emit(ctx, sess.SessionID, "security.pii_redacted", map[string]any{
+					"turnId":        turn.TurnID,
+					"totalReplaced": piiSummary.TotalReplaced,
+					"byCategory":    piiSummary.ByCategory,
+					"mode":          piiSummary.Mode,
+				})
+			}
+		}
+
+		llmStart := time.Now()
+		resp, err := rt.Providers.StreamWithFailover(ctx, prov, model, agentFallbacks, provReq, func(d ProviderDelta) {
 			switch d.Kind {
 			case "thinking":
-				rt.emit(ctx, sess.SessionID, "thinking.delta", map[string]any{"turnId": turn.TurnID, "delta": d.Text})
+				txt := d.Text
+				if activeRedactor != nil {
+					txt = activeRedactor.RestoreText(txt)
+				}
+				rt.emit(ctx, sess.SessionID, "thinking.delta", map[string]any{"turnId": turn.TurnID, "delta": txt})
 			case "text":
-				rt.emit(ctx, sess.SessionID, "text.delta", map[string]any{"turnId": turn.TurnID, "delta": d.Text})
+				txt := d.Text
+				if streamRestorer != nil {
+					txt = streamRestorer.Feed(txt)
+				}
+				if txt != "" {
+					rt.emit(ctx, sess.SessionID, "text.delta", map[string]any{"turnId": turn.TurnID, "delta": txt})
+				}
 			case "tool_use_start":
 				rt.emit(ctx, sess.SessionID, "tool.proposed", map[string]any{"turnId": turn.TurnID, "callId": d.ToolUseID, "toolName": d.ToolName})
 			}
+		}, func(fromP, fromM, toP, toM, reason string) {
+			rt.emit(ctx, sess.SessionID, "model.failover", map[string]any{
+				"turnId":       turn.TurnID,
+				"fromProvider": fromP,
+				"fromModel":    fromM,
+				"toProvider":   toP,
+				"toModel":      toM,
+				"reason":       reason,
+			})
 		})
+		if streamRestorer != nil {
+			if tail := streamRestorer.Flush(); tail != "" {
+				rt.emit(ctx, sess.SessionID, "text.delta", map[string]any{"turnId": turn.TurnID, "delta": tail})
+			}
+		}
+		if err == nil && resp != nil {
+			if activeRedactor != nil {
+				resp.Blocks = activeRedactor.RestoreBlocks(resp.Blocks)
+			}
+			if resp.Provider != "" {
+				turn.Provider = resp.Provider
+			}
+			if resp.Model != "" {
+				turn.Model = resp.Model
+			}
+		}
 		llmMode := ProviderModeLive
 		if !prov.IsCloud() && prov.Name() == "planner" {
 			llmMode = "planner"
 		}
-		metrics.ObserveAgentLLM(prov.Name(), llmMode, err, time.Since(llmStart))
+		metrics.ObserveAgentLLM(turn.Provider, llmMode, err, time.Since(llmStart))
 		if err != nil {
 			now := time.Now().UTC()
 			turn.Status = "FAILED"
@@ -785,7 +889,9 @@ func (rt *Runtime) runLoop(ctx context.Context, sess *Session, caller Caller) er
 			sess.Status = SessionCompleted
 			_ = rt.Store.UpdateSession(ctx, sess)
 			rt.emit(ctx, sess.SessionID, "turn.completed", map[string]any{
-				"turnId": turn.TurnID, "usage": resp.Usage, "totalCostCny": sess.TotalCostCNY,
+				"turnId": turn.TurnID, "provider": turn.Provider, "model": turn.Model,
+				"failoverFrom": resp.FailoverFrom, "failoverReason": resp.FailoverReason,
+				"usage": resp.Usage, "totalCostCny": sess.TotalCostCNY,
 			})
 			rt.emit(ctx, sess.SessionID, "session.completed", map[string]any{
 				"sessionId": sess.SessionID, "status": sess.Status,

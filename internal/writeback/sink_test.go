@@ -128,14 +128,14 @@ func TestWebhookAnswersDecideWhatHappensToTheChange(t *testing.T) {
 
 func TestSinksNeedAConfiguredTarget(t *testing.T) {
 	ont := &spec.CompiledOntology{
-		Connectors: map[string]spec.Connector{"erp_db": {Kind: "postgres"}, "lake": {Kind: "s3_parquet"}},
+		Connectors: map[string]spec.Connector{"erp_db": {Kind: "postgres"}, "dropzone": {Kind: "sftp"}},
 		Webhooks:   map[string]*spec.Webhook{"assign": {Name: "assign", URL: "https://erp.internal/orders/{{order.orderId}}"}},
 	}
 	t.Setenv("ONTO_DB_DSN", "postgres://platform")
-	t.Setenv("ONTO_SOURCE_LAKE_DSN", "s3://lake")
+	t.Setenv("ONTO_SOURCE_DROPZONE_DSN", "sftp://dropzone.internal/inbox")
 	for want, sink := range map[string]*spec.WritebackSink{
 		"set ONTO_SOURCE_ERP_DB_DSN": {Connector: "erp_db", TargetTable: "orders"}, // never the platform's own database
-		"is not supported":           {Connector: "lake", TargetTable: "orders"},
+		"is not supported":           {Connector: "dropzone", TargetTable: "orders"},
 		"URL template":               {Webhook: "assign"},
 	} {
 		if _, err := (&Connectors{}).Open(context.Background(), ont, sink); err == nil || !strings.Contains(err.Error(), want) {

@@ -28,11 +28,12 @@ type IcebergDatasetWriter interface {
 // declarative Object TTL Auto-Archiving with CBAC Marking inheritance and strict
 // verify-before-prune safeguards.
 type MaterializationExecutor struct {
-	Pool     *pgxpool.Pool
-	Store    MaterializationStore
-	Datasets DatasetStore
-	Writer   IcebergDatasetWriter
-	NowFn    func() time.Time
+	Pool              *pgxpool.Pool
+	Store             MaterializationStore
+	Datasets          DatasetStore
+	Writer            IcebergDatasetWriter
+	NowFn             func() time.Time
+	OnDatasetSnapshot func(ctx context.Context, ontology, datasetName string, snapshotID int64)
 }
 
 // NewMaterializationExecutor constructs a MaterializationExecutor backed by PostgreSQL + RunnerClient.
@@ -237,6 +238,9 @@ func (e *MaterializationExecutor) RunJob(ctx context.Context, ont *spec.Compiled
 		snapID = int64(writeRes.SnapshotID)
 		if e.Datasets != nil {
 			_ = e.Datasets.UpdateDatasetSnapshot(ctx, ont.APIName, job.DatasetName, snapID, run.ID)
+		}
+		if e.OnDatasetSnapshot != nil && snapID > 0 {
+			e.OnDatasetSnapshot(ctx, ont.APIName, job.DatasetName, snapID)
 		}
 	}
 

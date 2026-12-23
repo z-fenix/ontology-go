@@ -1,7 +1,7 @@
-import { RefreshCw, ShieldAlert, ShieldCheck, Sparkles } from "lucide-react";
+import { Activity, RefreshCw, ShieldAlert, ShieldCheck, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { listSecurityEvents, probePromptInjection, type SessionConfig } from "../api";
+import { getAgentProviderHealth, listSecurityEvents, probePromptInjection, type SessionConfig } from "../api";
 import {
   Badge,
   Button,
@@ -17,7 +17,7 @@ import {
 } from "../design-system";
 import { getCurrentLocale } from "../i18n";
 import { resolveEnumLabel, resolveLabel, translateApiError } from "../i18n/ontology";
-import type { CompiledOntology, PromptInjectionProbeResult, SecurityEvent } from "../types";
+import type { CompiledOntology, PromptInjectionProbeResult, ProviderFailoverHealth, SecurityEvent } from "../types";
 
 interface Props {
   ontology: CompiledOntology;
@@ -72,17 +72,22 @@ export function AgentGuardrailsPanel({ ontology, session }: Props) {
   const [eventsErr, setEventsErr] = useState("");
   const [filterCategory, setFilterCategory] = useState("");
   const [filterSeverity, setFilterSeverity] = useState("");
+  const [providerHealth, setProviderHealth] = useState<ProviderFailoverHealth | null>(null);
 
   const loadEvents = useCallback(async () => {
     setEventsBusy(true);
     setEventsErr("");
     try {
-      const list = await listSecurityEvents(session, {
-        category: filterCategory || undefined,
-        severity: filterSeverity || undefined,
-        limit: 50,
-      });
+      const [list, ph] = await Promise.all([
+        listSecurityEvents(session, {
+          category: filterCategory || undefined,
+          severity: filterSeverity || undefined,
+          limit: 50,
+        }),
+        getAgentProviderHealth(session).catch(() => null),
+      ]);
       setEvents(list);
+      if (ph?.health) setProviderHealth(ph.health);
     } catch (e) {
       setEventsErr(translateApiError(e, t));
     } finally {
@@ -128,6 +133,56 @@ export function AgentGuardrailsPanel({ ontology, session }: Props) {
           {t("common.refresh")}
         </Button>
       </div>
+
+      {/* Multi-Provider Failover & External LLM Reversible PII Tokenization Health Card */}
+      <Card data-testid="provider-failover-health-card">
+        <CardHeader
+          title={
+            <>
+              <Activity size={14} style={{ color: "var(--accent)" }} />
+              {t("aipResilience.providerHealthTitle")}
+            </>
+          }
+          subtitle={t("aipResilience.providerHealthSubtitle")}
+        />
+        <CardBody className="space-y-2.5 text-[12px]">
+          <Callout tone="info">{t("aipResilience.piiRedactionHint")}</Callout>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium" style={{ color: "var(--text-secondary)" }}>
+              {t("aipResilience.fallbackChainTitle")}:
+            </span>
+            {providerHealth && providerHealth.fallbackChain.length > 0 ? (
+              providerHealth.fallbackChain.map((fb, idx) => (
+                <Badge key={`${fb.provider}-${fb.name}-${idx}`} tone="blue" mono>
+                  #{idx + 1} {fb.provider || "auto"}:{fb.name || "default"}
+                </Badge>
+              ))
+            ) : (
+              <span style={{ color: "var(--text-muted)" }}>{t("aipResilience.fallbackChainEmpty")}</span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {providerHealth && providerHealth.endpoints.length > 0 ? (
+              providerHealth.endpoints.map((ep) => (
+                <Badge
+                  key={`${ep.provider}:${ep.model}`}
+                  tone={ep.state === "OPEN" ? "red" : ep.state === "HALF_OPEN" ? "amber" : "green"}
+                  mono
+                >
+                  {ep.provider}:{ep.model} ·{" "}
+                  {ep.state === "OPEN"
+                    ? `${t("aipResilience.circuitOpen")} (${ep.cooldownRemainingSec ?? 0}s)`
+                    : ep.state === "HALF_OPEN"
+                      ? t("aipResilience.circuitHalfOpen")
+                      : t("aipResilience.circuitClosed")}
+                </Badge>
+              ))
+            ) : (
+              <Badge tone="green">{t("aipResilience.circuitHealthyAll")}</Badge>
+            )}
+          </div>
+        </CardBody>
+      </Card>
 
       <div className="grid grid-cols-1 lg:grid-cols-[420px_1fr] gap-4 items-start">
         {/* Interactive Four-Layer Prompt Injection Probe */}
@@ -316,6 +371,7 @@ export function AgentGuardrailsPanel({ ontology, session }: Props) {
                   <option value="TAINT_HITL_DOWNGRADE">{resolveEnumLabel("TAINT_HITL_DOWNGRADE", undefined, ontology, locale).label}</option>
                   <option value="CANARY_EXFILTRATION">{resolveEnumLabel("CANARY_EXFILTRATION", undefined, ontology, locale).label}</option>
                   <option value="SYSTEM_PROMPT_LEAK">{resolveEnumLabel("SYSTEM_PROMPT_LEAK", undefined, ontology, locale).label}</option>
+                  <option value="PII_REDACTED">{resolveEnumLabel("PII_REDACTED", undefined, ontology, locale).label}</option>
                 </Select>
               </div>
               <div className="flex items-center gap-1.5 text-[12px]">

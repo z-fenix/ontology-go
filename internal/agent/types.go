@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"time"
+
+	"github.com/acme/ontology/internal/spec"
 )
 
 // PermissionMode controls tool gating and CoW Scenario staging.
@@ -130,37 +132,41 @@ func (c Caller) Headers(scenarioID string) http.Header {
 
 // Session is one persistent multi-turn Agent conversation (top-level or subagent child).
 type Session struct {
-	OrgID                string         `json:"orgId,omitempty"`
-	SessionID            string         `json:"sessionId"`
-	ParentSessionID      string         `json:"parentSessionId,omitempty"`
-	ForkedFromSessionID  string         `json:"forkedFromSessionId,omitempty"`
-	ForkedAtSeq          int            `json:"forkedAtSeq,omitempty"`
-	Ontology             string         `json:"ontology"`
-	AgentType            string         `json:"agentType,omitempty"`
-	AgentVersion         int64          `json:"agentVersion,omitempty"`
-	CanaryToken          string         `json:"-"`
-	Tainted              bool           `json:"tainted,omitempty"`
-	TaintReason          string         `json:"taintReason,omitempty"`
-	TaskID               string         `json:"taskId,omitempty"`
-	ActorID              string         `json:"actorId"`
-	ActorGroups          []string       `json:"actorGroups,omitempty"`
-	Markings             []string       `json:"markings,omitempty"`
-	Surface              Surface        `json:"surface"`
-	ToolDomain           ToolDomain     `json:"toolDomain"`
-	PermissionMode       PermissionMode `json:"permissionMode"`
-	SubagentRole         string         `json:"subagentRole,omitempty"`
-	ModelBindingID       string         `json:"modelBindingId,omitempty"`
-	ProviderName         string         `json:"providerName,omitempty"`
-	ModelName            string         `json:"modelName,omitempty"`
-	ActiveScenarioID     string         `json:"activeScenarioId,omitempty"`
-	Status               SessionStatus  `json:"status"`
-	Title                string         `json:"title"`
-	TotalInputTokens     int64          `json:"totalInputTokens"`
-	TotalOutputTokens    int64          `json:"totalOutputTokens"`
-	TotalCacheReadTokens int64          `json:"totalCacheReadTokens"`
-	TotalCostCNY         float64        `json:"totalCostCny"`
-	CreatedAt            time.Time      `json:"createdAt"`
-	UpdatedAt            time.Time      `json:"updatedAt"`
+	OrgID                string                  `json:"orgId,omitempty"`
+	SessionID            string                  `json:"sessionId"`
+	ParentSessionID      string                  `json:"parentSessionId,omitempty"`
+	ForkedFromSessionID  string                  `json:"forkedFromSessionId,omitempty"`
+	ForkedAtSeq          int                     `json:"forkedAtSeq,omitempty"`
+	Ontology             string                  `json:"ontology"`
+	AgentType            string                  `json:"agentType,omitempty"`
+	AgentVersion         int64                   `json:"agentVersion,omitempty"`
+	CanaryToken          string                  `json:"-"`
+	Tainted              bool                    `json:"tainted,omitempty"`
+	TaintReason          string                  `json:"taintReason,omitempty"`
+	TaskID               string                  `json:"taskId,omitempty"`
+	ActorID              string                  `json:"actorId"`
+	ActorGroups          []string                `json:"actorGroups,omitempty"`
+	Markings             []string                `json:"markings,omitempty"`
+	Surface              Surface                 `json:"surface"`
+	ToolDomain           ToolDomain              `json:"toolDomain"`
+	PermissionMode       PermissionMode          `json:"permissionMode"`
+	SubagentRole         string                  `json:"subagentRole,omitempty"`
+	DelegationChain      []string                `json:"delegationChain,omitempty"`
+	EffectiveCaps        *spec.AgentCapabilities `json:"-"`
+	MaxTurnsOverride     int                     `json:"-"`
+	MaxCostCNYOverride   float64                 `json:"-"`
+	ModelBindingID       string                  `json:"modelBindingId,omitempty"`
+	ProviderName         string                  `json:"providerName,omitempty"`
+	ModelName            string                  `json:"modelName,omitempty"`
+	ActiveScenarioID     string                  `json:"activeScenarioId,omitempty"`
+	Status               SessionStatus           `json:"status"`
+	Title                string                  `json:"title"`
+	TotalInputTokens     int64                   `json:"totalInputTokens"`
+	TotalOutputTokens    int64                   `json:"totalOutputTokens"`
+	TotalCacheReadTokens int64                   `json:"totalCacheReadTokens"`
+	TotalCostCNY         float64                 `json:"totalCostCny"`
+	CreatedAt            time.Time               `json:"createdAt"`
+	UpdatedAt            time.Time               `json:"updatedAt"`
 }
 
 // Turn represents one model-inference + tool-execution cycle inside a session.
@@ -337,6 +343,10 @@ type ProviderResponse struct {
 	Usage      Usage
 	// TemperatureUnused is set when the model takes no temperature, so that the one requested had no effect.
 	TemperatureUnused bool
+	// FailoverFrom records the primary provider:model when automatic failover succeeded on a backup model.
+	FailoverFrom     string
+	FailoverReason   string
+	FailoverAttempts int
 }
 
 func joinComma(ss []string) string {

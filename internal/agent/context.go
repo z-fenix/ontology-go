@@ -75,6 +75,16 @@ Operating Rules (Non-Negotiable):
 		if len(agentSpec.Capabilities.FunctionTypes) > 0 {
 			fmt.Fprintf(&agBlock, "Allowed Functions: %s\n", strings.Join(agentSpec.Capabilities.FunctionTypes, ", "))
 		}
+		if len(agentSpec.Capabilities.KnowledgeSources) > 0 {
+			ms := make([]string, 0, len(agentSpec.Capabilities.KnowledgeSources))
+			for _, ks := range agentSpec.Capabilities.KnowledgeSources {
+				ms = append(ms, ks.MediaSet)
+			}
+			fmt.Fprintf(&agBlock, "Bound Knowledge Sources (use `knowledge_search` and preserve PDF citations): %s\n", strings.Join(ms, ", "))
+		}
+		if len(agentSpec.Capabilities.SubAgents) > 0 {
+			fmt.Fprintf(&agBlock, "Allowed Delegate SubAgents (use `delegate_agent`): %s\n", strings.Join(agentSpec.Capabilities.SubAgents, ", "))
+		}
 		blocks = append(blocks, SystemBlock{Text: agBlock.String(), CacheControl: true})
 	}
 

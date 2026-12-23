@@ -541,6 +541,9 @@ func (h *Handler) mergeDatasetBranch(w http.ResponseWriter, r *http.Request) {
 	}
 	if res != nil && res.SnapshotID > 0 && body.TargetBranch == rec.DefaultBranch {
 		_ = h.pipelines.Datasets.UpdateDatasetSnapshot(r.Context(), ont, rec.Name, int64(res.SnapshotID), "")
+		if h.orchestrator != nil {
+			_, _ = h.orchestrator.OnDatasetSnapshotCommitted(r.Context(), ont, rec.Name, int64(res.SnapshotID), 0)
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, res)
 }
@@ -585,6 +588,9 @@ func (h *Handler) rollbackDataset(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.TargetBranch == rec.DefaultBranch {
 		_ = h.pipelines.Datasets.UpdateDatasetSnapshot(r.Context(), ont, rec.Name, int64(body.SnapshotID), "")
+		if h.orchestrator != nil && int64(body.SnapshotID) > 0 {
+			_, _ = h.orchestrator.OnDatasetSnapshotCommitted(r.Context(), ont, rec.Name, int64(body.SnapshotID), 0)
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, res)
 }

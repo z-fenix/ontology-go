@@ -19,24 +19,33 @@ import (
 //   - Dev workspace tools are ONLY added when sess.ToolDomain == DomainDev and rt.Workspace != nil.
 func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Session) []ToolDef {
 	readOnlyRole := sess.PermissionMode == ModePlan || sess.SubagentRole == "explorer" || sess.SubagentRole == "auditor"
-	var agSpec *spec.AgentType
-	if ont != nil && sess.AgentType != "" {
-		agSpec = ont.AgentTypes[sess.AgentType]
-	}
+	effCaps := EffectiveSessionCapabilities(ont, sess)
 	allowRead := true
+	restrictActions := false
 	allowedActionSet := map[string]bool{}
+	restrictFns := false
 	allowedFnSet := map[string]bool{}
+	restrictMCP := false
 	allowedMCPSet := map[string]bool{}
-	if agSpec != nil {
-		allowRead = agSpec.Capabilities.AllowReadTools
-		for _, a := range agSpec.Capabilities.ActionTypes {
-			allowedActionSet[a] = true
+	if effCaps != nil {
+		allowRead = effCaps.AllowReadTools
+		if effCaps.ActionTypes != nil {
+			restrictActions = true
+			for _, a := range effCaps.ActionTypes {
+				allowedActionSet[a] = true
+			}
 		}
-		for _, fn := range agSpec.Capabilities.FunctionTypes {
-			allowedFnSet[fn] = true
+		if effCaps.FunctionTypes != nil {
+			restrictFns = true
+			for _, fn := range effCaps.FunctionTypes {
+				allowedFnSet[fn] = true
+			}
 		}
-		for _, srv := range agSpec.Capabilities.MCPServers {
-			allowedMCPSet[srv] = true
+		if effCaps.MCPServers != nil {
+			restrictMCP = true
+			for _, srv := range effCaps.MCPServers {
+				allowedMCPSet[srv] = true
+			}
 		}
 	}
 	var tools []ToolDef
@@ -133,6 +142,26 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 		)
 	}
 
+	// 1b. Declarative AgentType Knowledge Sources (Media Set RAG with PDF bbox citations)
+	if allowRead && effCaps != nil && len(effCaps.KnowledgeSources) > 0 {
+		msNames := make([]string, 0, len(effCaps.KnowledgeSources))
+		for _, ks := range effCaps.KnowledgeSources {
+			msNames = append(msNames, ks.MediaSet)
+		}
+		tools = append(tools, ToolDef{
+			Name:        "knowledge_search",
+			Description: fmt.Sprintf("Search this AgentType's bound Media Set knowledge sources (%s) under the caller's OpenFGA, Restricted View, and CBAC Markings permissions. Preserves PDF page numbers and normalized bbox coordinates for visual citation highlighting.", strings.Join(msNames, ", ")),
+			ReadOnly:    true,
+			Category:    "media",
+			InputSchema: objSchema(map[string]any{
+				"query":      propStr("Natural language or keyword query to retrieve relevant passages."),
+				"mediaSetId": map[string]any{"type": "string", "enum": msNames, "description": "Optional specific bound Media Set to query; omit to search all bound knowledge sources."},
+				"topK":       map[string]any{"type": "integer", "description": "Maximum passages per knowledge source (default from AgentType spec, max 20)."},
+				"minScore":   map[string]any{"type": "number", "description": "Minimum relevance score threshold (0..1)."},
+			}, "query"),
+		})
+	}
+
 	// 2. Exposed Read-Only FunctionTypes
 	if ont != nil {
 		var fnNames []string
@@ -140,7 +169,7 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 			if !ft.AI.ExposeToAgents {
 				continue
 			}
-			if agSpec != nil && len(allowedFnSet) > 0 && !allowedFnSet[k] {
+			if restrictFns && !allowedFnSet[k] {
 				continue
 			}
 			fnNames = append(fnNames, k)
@@ -179,7 +208,7 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 			if !at.AI.ExposeToAgents {
 				continue
 			}
-			if agSpec != nil && len(allowedActionSet) > 0 && !allowedActionSet[k] {
+			if restrictActions && !allowedActionSet[k] {
 				continue
 			}
 			actNames = append(actNames, k)
@@ -283,6 +312,17 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 			}, "role", "prompt"),
 		})
 	}
+	if effCaps != nil && len(effCaps.SubAgents) > 0 && len(sess.DelegationChain) < maxDelegationDepth {
+		tools = append(tools, ToolDef{
+			Name:        "delegate_agent",
+			Description: fmt.Sprintf("Delegate a sub-task to a declared specialist AgentType (%s) with strict capability intersection (parent ∩ child ∩ caller), inherited taint state, and shared session budgets.", strings.Join(effCaps.SubAgents, ", ")),
+			ReadOnly:    true, Category: "meta",
+			InputSchema: objSchema(map[string]any{
+				"agentType": map[string]any{"type": "string", "enum": effCaps.SubAgents, "description": "Target specialist AgentType declared in capabilities.subAgents."},
+				"prompt":    propStr("Self-contained task instructions for the specialist AgentType."),
+			}, "agentType", "prompt"),
+		})
+	}
 
 	// 5. Dev-mode Workspace Jail Tools (CLI / explicit Dev domain ONLY)
 	if sess.ToolDomain == DomainDev && rt.Workspace != nil {
@@ -357,7 +397,7 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 			if readOnlyRole && !mt.ReadOnly {
 				continue
 			}
-			if agSpec != nil && len(allowedMCPSet) > 0 && !allowedMCPSet[mt.MCPServer] {
+			if restrictMCP && !allowedMCPSet[mt.MCPServer] {
 				continue
 			}
 			tools = append(tools, mt)
@@ -367,16 +407,16 @@ func (rt *Runtime) BuildToolsForSession(ont *spec.CompiledOntology, sess *Sessio
 	return tools
 }
 
-// objectTypeAllowedByAgent verifies an AgentType's capabilities.objectTypes allowlist (supporting @Interface).
+// objectTypeAllowedByAgent verifies an AgentType's (or delegated session's intersected) capabilities.objectTypes allowlist (supporting @Interface).
 func objectTypeAllowedByAgent(ont *spec.CompiledOntology, sess *Session, objectType string) error {
-	if ont == nil || sess == nil || sess.AgentType == "" || objectType == "" {
+	if ont == nil || sess == nil || objectType == "" {
 		return nil
 	}
-	ag := ont.AgentTypes[sess.AgentType]
-	if ag == nil || len(ag.Capabilities.ObjectTypes) == 0 {
+	effCaps := EffectiveSessionCapabilities(ont, sess)
+	if effCaps == nil || effCaps.ObjectTypes == nil {
 		return nil
 	}
-	for _, allowed := range ag.Capabilities.ObjectTypes {
+	for _, allowed := range effCaps.ObjectTypes {
 		if allowed == objectType {
 			return nil
 		}
@@ -456,7 +496,28 @@ func (rt *Runtime) executeReadOnlyTool(ctx context.Context, ont *spec.CompiledOn
 		}
 		return formatBackendOut(out, nil)
 
+	case "knowledge_search":
+		return rt.executeKnowledgeSearch(ctx, ont, sess, backend, hdrs, args)
+
 	case "search_media_chunks":
+		effCaps := EffectiveSessionCapabilities(ont, sess)
+		reqMS := strings.TrimSpace(strArg(args, "mediaSetId"))
+		if effCaps != nil && len(effCaps.KnowledgeSources) > 0 {
+			if reqMS != "" {
+				allowed := false
+				for _, ks := range effCaps.KnowledgeSources {
+					if ks.MediaSet == reqMS {
+						allowed = true
+						break
+					}
+				}
+				if !allowed {
+					return fmt.Sprintf("CAPABILITY_DENIED: mediaSet %q is not in agentType %q knowledgeSources", reqMS, sess.AgentType), true
+				}
+			} else {
+				return rt.executeKnowledgeSearch(ctx, ont, sess, backend, hdrs, args)
+			}
+		}
 		body := map[string]any{
 			"query": strArg(args, "query"),
 		}
@@ -552,6 +613,9 @@ func (rt *Runtime) executeReadOnlyTool(ctx context.Context, ont *spec.CompiledOn
 
 	case "subagent_run":
 		return rt.runSubagentTool(ctx, sess, caller, strArg(args, "role"), strArg(args, "prompt"))
+
+	case "delegate_agent":
+		return rt.runDelegatedAgentTool(ctx, ont, sess, caller, strArg(args, "agentType"), strArg(args, "prompt"))
 
 	case "fs_read":
 		if rt.Workspace == nil {
@@ -667,4 +731,137 @@ func intArgVal(m map[string]any, k string) int {
 	default:
 		return 0
 	}
+}
+
+func floatArgVal(m map[string]any, k string) float64 {
+	if m == nil {
+		return 0
+	}
+	switch x := m[k].(type) {
+	case float64:
+		return x
+	case int:
+		return float64(x)
+	case int64:
+		return float64(x)
+	case json.Number:
+		v, _ := x.Float64()
+		return v
+	default:
+		return 0
+	}
+}
+
+// executeKnowledgeSearch runs permission-trimmed RAG retrieval scoped strictly to the session's
+// declared knowledgeSources Media Sets, enforcing minScore and preserving PDF bbox citations.
+func (rt *Runtime) executeKnowledgeSearch(
+	ctx context.Context,
+	ont *spec.CompiledOntology,
+	sess *Session,
+	backend *mcp.Backend,
+	hdrs map[string][]string,
+	args map[string]any,
+) (string, bool) {
+	query := strings.TrimSpace(strArg(args, "query"))
+	if query == "" {
+		return "query is required", true
+	}
+	effCaps := EffectiveSessionCapabilities(ont, sess)
+	if effCaps == nil || len(effCaps.KnowledgeSources) == 0 {
+		return "CAPABILITY_DENIED: no knowledgeSources bound to this agentType", true
+	}
+	reqMS := strings.TrimSpace(strArg(args, "mediaSetId"))
+	var targets []spec.AgentKnowledgeSource
+	for _, ks := range effCaps.KnowledgeSources {
+		if reqMS == "" || ks.MediaSet == reqMS {
+			targets = append(targets, ks)
+		}
+	}
+	if len(targets) == 0 {
+		return fmt.Sprintf("CAPABILITY_DENIED: mediaSet %q is not in agentType %q knowledgeSources", reqMS, sess.AgentType), true
+	}
+	argTopK := intArgVal(args, "topK")
+	argMinScore := floatArgVal(args, "minScore")
+
+	allHits := []map[string]any{}
+	allCitations := []map[string]any{}
+	sourcesUsed := make([]string, 0, len(targets))
+	var markings []string
+
+	for _, ks := range targets {
+		sourcesUsed = append(sourcesUsed, ks.MediaSet)
+		topK := ks.TopK
+		if argTopK > 0 {
+			topK = argTopK
+		}
+		if topK <= 0 {
+			topK = 6
+		} else if topK > 20 {
+			topK = 20
+		}
+		minScore := ks.MinScore
+		if argMinScore > minScore {
+			minScore = argMinScore
+		}
+		mode := ks.Mode
+		if mode == "" {
+			mode = "hybrid"
+		}
+		body := map[string]any{
+			"query":      query,
+			"mediaSetId": ks.MediaSet,
+			"mode":       mode,
+			"topK":       topK,
+		}
+		out, err := backend.SearchMediaChunks(ctx, hdrs, body)
+		if err != nil {
+			return formatBackendOut(out, err)
+		}
+		if rawHits, ok := out["hits"].([]any); ok {
+			for _, rawHit := range rawHits {
+				hm, ok := rawHit.(map[string]any)
+				if !ok {
+					continue
+				}
+				score := floatArgVal(hm, "score")
+				if minScore > 0 && score < minScore {
+					continue
+				}
+				hm["knowledgeSource"] = ks.MediaSet
+				allHits = append(allHits, hm)
+				cit := map[string]any{
+					"mediaSetId": ks.MediaSet,
+					"citation":   hm["citation"],
+					"documentId": hm["documentId"],
+					"filename":   hm["filename"],
+					"pageNumber": hm["pageNumber"],
+					"score":      score,
+				}
+				if bbox, ok := hm["bbox"]; ok && bbox != nil {
+					cit["bbox"] = bbox
+				}
+				allCitations = append(allCitations, cit)
+				if ms, ok := hm["markings"].([]any); ok {
+					for _, m := range ms {
+						if s, ok := m.(string); ok && s != "" {
+							markings = append(markings, s)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	sort.Slice(allHits, func(i, j int) bool {
+		return floatArgVal(allHits[i], "score") > floatArgVal(allHits[j], "score")
+	})
+
+	payload := map[string]any{
+		"query":            query,
+		"knowledgeSources": sourcesUsed,
+		"hits":             allHits,
+		"citations":        allCitations,
+		"markings":         markings,
+	}
+	return formatBackendOut(payload, nil)
 }

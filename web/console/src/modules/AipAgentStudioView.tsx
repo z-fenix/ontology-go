@@ -167,6 +167,22 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
           setThinking((p) => p + String(ev.payload.delta ?? ""));
         } else if (ev.type === "text.delta") {
           setStreaming((p) => p + String(ev.payload.delta ?? ""));
+        } else if (ev.type === "model.failover") {
+          toast(
+            t("aipResilience.failoverNotice", {
+              from: `${String(ev.payload.fromProvider ?? "")}:${String(ev.payload.fromModel ?? "")}`,
+              to: `${String(ev.payload.toProvider ?? "")}:${String(ev.payload.toModel ?? "")}`,
+              reason: String(ev.payload.reason ?? ""),
+            }),
+            { tone: "warning" },
+          );
+        } else if (ev.type === "security.pii_redacted") {
+          toast(
+            t("aipResilience.piiAuditNotice", {
+              count: Number(ev.payload.totalReplaced ?? 0),
+            }),
+            { tone: "info" },
+          );
         } else if (
           ev.type === "session.completed" ||
           ev.type === "approval.requested" ||
@@ -335,6 +351,51 @@ export function AipAgentStudioView({ ontology, session, onActivateScenario }: Pr
                 </option>
               ))}
             </Select>
+            {selectedAgentType && ontology.agentTypes?.[selectedAgentType] && (() => {
+              const ag = ontology.agentTypes[selectedAgentType];
+              const kSources = ag.capabilities?.knowledgeSources ?? [];
+              const subAgents = ag.capabilities?.subAgents ?? [];
+              const fallbacks = ag.model?.fallbacks ?? [];
+              if (kSources.length === 0 && subAgents.length === 0 && fallbacks.length === 0) return null;
+              return (
+                <div
+                  className="rounded-lg border px-2.5 py-2 space-y-1.5 text-[11px]"
+                  style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                  data-testid="agent-type-advanced-caps"
+                >
+                  {kSources.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span style={{ color: "var(--text-muted)" }}>{t("aipResilience.knowledgeSourcesLabel")}:</span>
+                      {kSources.map((ks) => (
+                        <Badge key={ks.mediaSet} tone="blue" mono>
+                          {ks.mediaSet}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                  {subAgents.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span style={{ color: "var(--text-muted)" }}>{t("aipResilience.subAgentsLabel")}:</span>
+                      {subAgents.map((sa) => (
+                        <Badge key={sa} tone="ai" mono>
+                          {sa}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                  {fallbacks.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span style={{ color: "var(--text-muted)" }}>{t("aipResilience.fallbacksLabel")}:</span>
+                      {fallbacks.map((fb, i) => (
+                        <Badge key={`${fb.provider}-${fb.name}-${i}`} tone="amber" mono>
+                          {fb.provider || "auto"}:{fb.name || "default"}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         )}
 

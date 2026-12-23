@@ -76,6 +76,16 @@ func (h *Handler) upsertPipelineDef(w http.ResponseWriter, r *http.Request) {
 	if def.TargetObjectType == "" && dag.OutputNode != nil {
 		def.TargetObjectType = dag.OutputNode.Config.TargetObjectType
 	}
+	if h.orchestrator != nil && branch == MainBranch {
+		if cerr := h.orchestrator.ValidatePipelineCandidate(ctx, def); cerr != nil {
+			if pipeline.IsOrchestrationCycle(cerr) {
+				httpx.WriteError(w, r, apperr.Conflict("ORCHESTRATION_CYCLE_DETECTED", "%s", cerr.Error()))
+				return
+			}
+			httpx.WriteError(w, r, cerr)
+			return
+		}
+	}
 	saved, err := h.pipelines.Save(ctx, compiled, def)
 	if err != nil {
 		httpx.WriteError(w, r, err)

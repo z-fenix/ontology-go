@@ -66,6 +66,11 @@ import type {
   NL2QueryRequest,
   NL2QueryResult,
   PushIngestReceipt,
+  OrchestrationGraph,
+  OrchestrationEventRecord,
+  BackfillPlan,
+  BackfillJobRecord,
+  ProviderFailoverHealth,
   PipelineDefinition,
   PipelinePreviewResult,
   PipelineQuarantineRow,
@@ -782,12 +787,19 @@ export interface AgentCapabilities {
   actor: string;
   groups: string[];
   models: Array<{ provider: string; model: string; isCloud: boolean; available: boolean; label: string }>;
+  providerHealth?: ProviderFailoverHealth;
   skills: Array<{ name: string; description: string; ontologies?: string[] }>;
   hooks: string[];
   mcpServers: string[];
   devWorkspace: boolean;
   maxTurns: number;
   maxCostCny: number;
+}
+
+export function getAgentProviderHealth(
+  cfg: SessionConfig,
+): Promise<{ models: AgentCapabilities["models"]; health: ProviderFailoverHealth }> {
+  return requestJson(AGENT_URL, `/api/v1/agent/providers/health`, cfg);
 }
 
 export interface AgentStreamEvent {
@@ -5093,4 +5105,103 @@ export async function exportLiveReportPDF(
     rowCount: Number(resp.headers.get("X-Onto-Export-Row-Count") || "0"),
     redactedColumns: redactedRaw ? redactedRaw.split(",").map((s) => s.trim()).filter(Boolean) : [],
   };
+}
+
+// ---------- Dataset Cascade Orchestration & Controlled Backfill APIs ----------
+
+export function getOrchestrationGraph(cfg: SessionConfig): Promise<OrchestrationGraph> {
+  return requestJson<OrchestrationGraph>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines/orchestration/graph`,
+    cfg,
+  );
+}
+
+export async function listOrchestrationEvents(
+  cfg: SessionConfig,
+  opts?: { status?: string; limit?: number },
+): Promise<OrchestrationEventRecord[]> {
+  const qs = new URLSearchParams();
+  if (opts?.status) qs.set("status", opts.status);
+  if (opts?.limit) qs.set("limit", String(opts.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await requestJson<{ events?: OrchestrationEventRecord[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines/orchestration/events${suffix}`,
+    cfg,
+  );
+  return res.events ?? [];
+}
+
+export function dispatchOrchestrationEvents(
+  cfg: SessionConfig,
+  body?: { datasetName?: string; snapshotId?: string },
+): Promise<{ ontology: string; enqueued: number; dispatched: number }> {
+  return requestJson(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines/orchestration/dispatch`,
+    cfg,
+    { method: "POST", body: body ?? {} },
+  );
+}
+
+export function planPipelineBackfill(
+  cfg: SessionConfig,
+  req: {
+    rootDataset?: string;
+    targetPipelineId?: string;
+    fromSnapshotId?: string;
+    toSnapshotId?: string;
+  },
+): Promise<BackfillPlan> {
+  return requestJson<BackfillPlan>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines/backfill/plan`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
+export function runPipelineBackfill(
+  cfg: SessionConfig,
+  req: {
+    rootDataset?: string;
+    targetPipelineId?: string;
+    fromSnapshotId?: string;
+    toSnapshotId?: string;
+  },
+): Promise<BackfillJobRecord> {
+  return requestJson<BackfillJobRecord>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines/backfill/run`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
+export async function listPipelineBackfills(cfg: SessionConfig, limit = 30): Promise<BackfillJobRecord[]> {
+  const res = await requestJson<{ jobs?: BackfillJobRecord[] }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines/backfill?limit=${limit}`,
+    cfg,
+  );
+  return res.jobs ?? [];
+}
+
+export function cancelPipelineBackfill(cfg: SessionConfig, jobId: string): Promise<BackfillJobRecord> {
+  return requestJson<BackfillJobRecord>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines/backfill/${enc(jobId)}/cancel`,
+    cfg,
+    { method: "POST", body: {} },
+  );
+}
+
+export function resumePipelineBackfill(cfg: SessionConfig, jobId: string): Promise<BackfillJobRecord> {
+  return requestJson<BackfillJobRecord>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/pipelines/backfill/${enc(jobId)}/resume`,
+    cfg,
+    { method: "POST", body: {} },
+  );
 }

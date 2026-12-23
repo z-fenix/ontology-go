@@ -242,6 +242,7 @@ func Compile(files []*File) (*CompiledOntology, Diagnostics) {
 	for _, l := range c.agentTypes {
 		c.compileAgentType(l)
 	}
+	c.checkAgentDelegationDAG()
 	for _, l := range c.automationTypes {
 		c.compileAutomationType(l)
 	}
@@ -475,6 +476,34 @@ func (c *compiler) compileOntology() {
 			if !strings.HasPrefix(ref, "vault://") && !strings.HasPrefix(ref, "env://") {
 				c.errf("OT036", fieldPos(first.file, first.node, "connectors"), cp+".hmacSecretRef",
 					"webhook_push connector %q must declare hmacSecretRef starting with vault:// or env://", k)
+			}
+		}
+		if v.OAuth2 != nil {
+			if strings.TrimSpace(v.OAuth2.TokenURL) == "" {
+				c.errf("OT036", fieldPos(first.file, first.node, "connectors"), cp+".oauth2.tokenUrl",
+					"connector %q oauth2.tokenUrl is required", k)
+			}
+			if strings.TrimSpace(v.OAuth2.ClientID) == "" {
+				c.errf("OT036", fieldPos(first.file, first.node, "connectors"), cp+".oauth2.clientId",
+					"connector %q oauth2.clientId is required", k)
+			}
+			ref := strings.TrimSpace(v.OAuth2.ClientSecretRef)
+			if !strings.HasPrefix(ref, "vault://") && !strings.HasPrefix(ref, "env://") {
+				c.errf("OT036", fieldPos(first.file, first.node, "connectors"), cp+".oauth2.clientSecretRef",
+					"connector %q oauth2.clientSecretRef must start with vault:// or env://", k)
+			}
+		}
+		if v.Pagination != nil {
+			mode := strings.TrimSpace(v.Pagination.Mode)
+			switch mode {
+			case "", "none", "cursor", "page", "offset", "linkHeader":
+			default:
+				c.errf("OT036", fieldPos(first.file, first.node, "connectors"), cp+".pagination.mode",
+					"connector %q pagination.mode must be none, cursor, page, offset, or linkHeader; got %q", k, mode)
+			}
+			if v.Pagination.PageSize < 0 || v.Pagination.MaxPages < 0 {
+				c.errf("OT036", fieldPos(first.file, first.node, "connectors"), cp+".pagination",
+					"connector %q pagination pageSize and maxPages must be >= 0", k)
 			}
 		}
 		c.out.Connectors[k] = v

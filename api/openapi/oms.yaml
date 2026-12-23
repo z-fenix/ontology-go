@@ -2008,6 +2008,158 @@ paths:
           description: Quarantined row marked DISCARDED.
         '403':
           $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/pipelines/orchestration/graph:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getOrchestrationGraph
+      summary: Retrieve the cross-asset Dataset, Pipeline, ObjectType, and Materialization dependency DAG
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Orchestration DAG graph.
+  /api/v1/ontologies/{ont}/pipelines/orchestration/events:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listOrchestrationEvents
+      summary: List idempotent dataset cascade orchestration events
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Cascade orchestration events.
+  /api/v1/ontologies/{ont}/pipelines/orchestration/dispatch:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: dispatchOrchestrationEvents
+      summary: Scan committed dataset snapshots and dispatch eligible cascade targets
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Dispatch summary.
+  /api/v1/ontologies/{ont}/pipelines/backfill/plan:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: planPipelineBackfill
+      summary: Preview topologically ordered downstream nodes affected by a backfill
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Backfill execution plan.
+        '409':
+          description: Cross-asset orchestration cycle detected (ORCHESTRATION_CYCLE_DETECTED).
+  /api/v1/ontologies/{ont}/pipelines/backfill/run:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: runPipelineBackfill
+      summary: Execute a controlled topological backfill job
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Backfill job receipt.
+  /api/v1/ontologies/{ont}/pipelines/backfill:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listPipelineBackfills
+      summary: List controlled backfill jobs for an ontology
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Backfill job list.
+  /api/v1/ontologies/{ont}/pipelines/backfill/{jobId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: jobId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getPipelineBackfill
+      summary: Get status and node progress of a backfill job
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Backfill job details.
+  /api/v1/ontologies/{ont}/pipelines/backfill/{jobId}/cancel:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: jobId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: cancelPipelineBackfill
+      summary: Cancel an active backfill job
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Cancelled backfill job.
+  /api/v1/ontologies/{ont}/pipelines/backfill/{jobId}/resume:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: jobId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: resumePipelineBackfill
+      summary: Resume a failed backfill job from its failed topological node
+      tags:
+      - pipelines
+      responses:
+        '200':
+          description: Resumed backfill job.
   /api/v1/ontologies/{ont}/pipelines/{id}:
     parameters:
     - name: ont

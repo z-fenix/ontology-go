@@ -19,6 +19,9 @@ type WritebackSink struct {
 	Connector      string            `yaml:"connector,omitempty" json:"connector,omitempty"`
 	TargetTable    string            `yaml:"targetTable,omitempty" json:"targetTable,omitempty"`
 	Topic          string            `yaml:"topic,omitempty" json:"topic,omitempty"`
+	Prefix         string            `yaml:"prefix,omitempty" json:"prefix,omitempty"`
+	Endpoint       string            `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
+	Method         string            `yaml:"method,omitempty" json:"method,omitempty"`
 	Webhook        string            `yaml:"webhook,omitempty" json:"webhook,omitempty"`
 	Operations     []string          `yaml:"operations,omitempty" json:"operations,omitempty"`
 	ColumnMapping  map[string]string `yaml:"columnMapping,omitempty" json:"columnMapping,omitempty"`
@@ -37,6 +40,9 @@ type rawWritebackSink struct {
 	Connector      string            `yaml:"connector"`
 	TargetTable    string            `yaml:"targetTable"`
 	Topic          string            `yaml:"topic"`
+	Prefix         string            `yaml:"prefix"`
+	Endpoint       string            `yaml:"endpoint"`
+	Method         string            `yaml:"method"`
 	Webhook        string            `yaml:"webhook"`
 	Operations     []string          `yaml:"operations"`
 	ColumnMapping  map[string]string `yaml:"columnMapping"`
@@ -90,7 +96,7 @@ func (c *compiler) compileWritebackSink(l located[rawWritebackSink]) {
 	r, f, n := l.v, l.file, l.node
 	p := "writebackSinks." + r.APIName
 	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "enabled",
-		"objectType", "connector", "targetTable", "topic", "webhook", "operations",
+		"objectType", "connector", "targetTable", "topic", "prefix", "endpoint", "method", "webhook", "operations",
 		"columnMapping", "idempotencyKey", "batchSize")
 
 	if !reMemberName.MatchString(r.APIName) {
@@ -126,7 +132,7 @@ func (c *compiler) compileWritebackSink(l located[rawWritebackSink]) {
 				kind = "postgres"
 			}
 			switch kind {
-			case "postgres", "mysql":
+			case "postgres", "mysql", "mssql":
 				if strings.TrimSpace(r.TargetTable) == "" {
 					c.errf("WS001", fieldPos(f, n, "targetTable"), p+".targetTable",
 						"writebackSink %q targeting %s connector requires targetTable", r.APIName, kind)
@@ -136,9 +142,23 @@ func (c *compiler) compileWritebackSink(l located[rawWritebackSink]) {
 					c.errf("WS001", fieldPos(f, n, "topic"), p+".topic",
 						"writebackSink %q targeting kafka connector requires topic (or connector.topic)", r.APIName)
 				}
+			case "s3_parquet":
+				if strings.TrimSpace(r.Prefix) == "" && strings.TrimSpace(conn.Prefix) == "" && strings.TrimSpace(r.TargetTable) == "" {
+					c.errf("WS001", fieldPos(f, n, "prefix"), p+".prefix",
+						"writebackSink %q targeting s3_parquet connector requires prefix (or connector.prefix / targetTable)", r.APIName)
+				}
+			case "rest":
+				if strings.TrimSpace(r.Endpoint) == "" && strings.TrimSpace(conn.BaseURL) == "" && strings.TrimSpace(conn.DSNRef) == "" {
+					c.errf("WS001", fieldPos(f, n, "endpoint"), p+".endpoint",
+						"writebackSink %q targeting rest connector requires endpoint or connector baseUrl/dsnRef", r.APIName)
+				}
+				if m := strings.ToUpper(strings.TrimSpace(r.Method)); m != "" && m != "POST" && m != "PUT" && m != "PATCH" {
+					c.errf("WS001", fieldPos(f, n, "method"), p+".method",
+						"writebackSink %q method must be POST, PUT, or PATCH; got %q", r.APIName, r.Method)
+				}
 			default:
 				c.errf("WS002", fieldPos(f, n, "connector"), p+".connector",
-					"writebackSink %q connector kind %q is not supported (must be postgres, mysql, or kafka)", r.APIName, kind)
+					"writebackSink %q connector kind %q is not supported (must be postgres, mysql, mssql, kafka, s3_parquet, or rest)", r.APIName, kind)
 			}
 		}
 	case hasWebhook:
@@ -192,6 +212,9 @@ func (c *compiler) compileWritebackSink(l located[rawWritebackSink]) {
 		Connector:      strings.TrimSpace(r.Connector),
 		TargetTable:    strings.TrimSpace(r.TargetTable),
 		Topic:          strings.TrimSpace(r.Topic),
+		Prefix:         strings.TrimSpace(r.Prefix),
+		Endpoint:       strings.TrimSpace(r.Endpoint),
+		Method:         strings.ToUpper(strings.TrimSpace(r.Method)),
 		Webhook:        strings.TrimSpace(r.Webhook),
 		Operations:     ops,
 		ColumnMapping:  r.ColumnMapping,

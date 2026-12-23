@@ -51,6 +51,7 @@ import {
   type SessionConfig,
 } from "../api";
 import { IcebergDatasetCenter } from "./IcebergDatasetCenter";
+import { DatasetOrchestrationPanel } from "../components/DatasetOrchestrationPanel";
 import {
   Badge,
   Button,
@@ -478,7 +479,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
     [ontology.connectors],
   );
 
-  const [workspaceTab, setWorkspaceTab] = useState<"builder" | "datasets">("builder");
+  const [workspaceTab, setWorkspaceTab] = useState<"builder" | "datasets" | "orchestration">("builder");
   const [datasets, setDatasets] = useState<DatasetRecord[]>([]);
   const [runtimes, setRuntimes] = useState<FunctionRuntimeRecord[]>([]);
   const [defs, setDefs] = useState<PipelineDefinition[]>([]);
@@ -817,7 +818,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
       <div className="flex flex-wrap items-center justify-between gap-3">
         <SegmentedControl
           value={workspaceTab}
-          onChange={(v) => setWorkspaceTab(v as "builder" | "datasets")}
+          onChange={(v) => setWorkspaceTab(v as "builder" | "datasets" | "orchestration")}
           options={[
             {
               value: "builder",
@@ -826,6 +827,10 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
             {
               value: "datasets",
               label: isEn ? `Iceberg Datasets (${datasets.length})` : `版本化数据集中心 (${datasets.length})`,
+            },
+            {
+              value: "orchestration",
+              label: t("orchestration.tabTitle"),
             },
           ]}
         />
@@ -841,6 +846,8 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
 
       {workspaceTab === "datasets" ? (
         <IcebergDatasetCenter session={session} ontology={ontology} onDatasetsChanged={setDatasets} />
+      ) : workspaceTab === "orchestration" ? (
+        <DatasetOrchestrationPanel session={session} datasets={datasets} pipelines={defs} />
       ) : (
       <>
       {/* Top Header & Governance Toolbar */}
@@ -1102,6 +1109,46 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                   placeholder={isEn ? "24h / 7d for times, 1000 for numbers (empty = off)" : "时间列填 24h、7d，数字列填 1000；留空不回看"}
                   data-testid="pipeline-lookback-input"
                 />
+              </div>
+              <div className="pt-1 border-t space-y-2" style={{ borderColor: "var(--border-subtle)" }}>
+                <div>
+                  <FieldLabel>{t("orchestration.dependsOnLabel")}</FieldLabel>
+                  <Input
+                    className="w-full font-mono"
+                    value={(activeDef.dependsOnDatasets ?? []).join(", ")}
+                    onChange={(e) =>
+                      setActiveDef((p) => ({
+                        ...p,
+                        dependsOnDatasets: e.target.value
+                          .split(",")
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      }))
+                    }
+                    placeholder={t("orchestration.dependsOnPlaceholder")}
+                    data-testid="pipeline-depends-on-input"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 items-end">
+                  <label className="flex items-center gap-1.5 text-[11.5px] cursor-pointer py-1">
+                    <input
+                      type="checkbox"
+                      checked={activeDef.cascadeEnabled !== false}
+                      onChange={(e) => setActiveDef((p) => ({ ...p, cascadeEnabled: e.target.checked }))}
+                    />
+                    <span>{t("orchestration.cascadeEnabledLabel")}</span>
+                  </label>
+                  <div>
+                    <FieldLabel>{t("orchestration.cooldownSecondsLabel")}</FieldLabel>
+                    <Input
+                      type="number"
+                      min={0}
+                      className="w-full font-mono"
+                      value={String(activeDef.cooldownSeconds ?? 0)}
+                      onChange={(e) => setActiveDef((p) => ({ ...p, cooldownSeconds: Math.max(0, Number(e.target.value) || 0) }))}
+                    />
+                  </div>
+                </div>
               </div>
               <div className="pt-1 border-t" style={{ borderColor: "var(--border-subtle)" }}>
                 <FieldLabel>{isEn ? "Append DAG Node" : "添加算子节点"}</FieldLabel>

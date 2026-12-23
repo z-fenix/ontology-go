@@ -19,6 +19,9 @@ agentTypes:
       name: claude-sonnet-4-20250514
       temperature: 0.2
       maxTokens: 4096
+      fallbacks:
+        - provider: openai
+          name: gpt-4o-mini
     capabilities:
       objectTypes:
         - Shipment
@@ -37,6 +40,13 @@ agentTypes:
       functionTypes:
         - assessDisruptionImpact
         - simulateNetworkResilience
+      knowledgeSources:
+        - mediaSet: supply_chain_sops
+          topK: 5
+          minScore: 0.35
+          mode: hybrid
+      subAgents:
+        - disruptionAuditor
       allowReadTools: true
     budgets:
       maxTurns: 10

@@ -60,7 +60,18 @@
       "provider": { "type": "string" },
       "name": { "type": "string" },
       "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
-      "maxTokens": { "type": "integer", "minimum": 0 }
+      "maxTokens": { "type": "integer", "minimum": 0 },
+      "fallbacks": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+         "provider": { "type": "string" },
+         "name": { "type": "string" }
+        }
+       }
+      }
      }
     },
     "capabilities": {
@@ -73,6 +84,21 @@
       "functionTypes": { "type": "array", "items": { "type": "string" } },
       "savedObjectSets": { "type": "array", "items": { "type": "string" } },
       "mcpServers": { "type": "array", "items": { "type": "string" } },
+      "knowledgeSources": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["mediaSet"],
+        "properties": {
+         "mediaSet": { "type": "string", "minLength": 1 },
+         "topK": { "type": "integer", "minimum": 0, "maximum": 20 },
+         "minScore": { "type": "number", "minimum": 0, "maximum": 1 },
+         "mode": { "type": "string", "enum": ["hybrid", "semantic", "keyword"] }
+        }
+       }
+      },
+      "subAgents": { "type": "array", "items": { "type": "string", "minLength": 1 } },
       "allowReadTools": { "type": "boolean" }
      }
     },

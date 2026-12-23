@@ -213,23 +213,47 @@ type ObjectRetentionPolicy struct {
 	IncludeSensitive bool   `yaml:"includeSensitive,omitempty" json:"includeSensitive,omitempty"`
 }
 
+// ConnectorOAuth2 configures standard RFC 6749 OAuth2 Client Credentials authentication for HTTP/REST connectors.
+type ConnectorOAuth2 struct {
+	TokenURL        string `yaml:"tokenUrl" json:"tokenUrl"`
+	ClientID        string `yaml:"clientId" json:"clientId"`
+	ClientSecretRef string `yaml:"clientSecretRef" json:"clientSecretRef"`
+	Scope           string `yaml:"scope,omitempty" json:"scope,omitempty"`
+	Audience        string `yaml:"audience,omitempty" json:"audience,omitempty"`
+}
+
+// ConnectorPagination configures multi-page traversal for REST datasource connectors.
+type ConnectorPagination struct {
+	Mode          string `yaml:"mode,omitempty" json:"mode,omitempty"` // none | cursor | page | offset | linkHeader
+	PageParam     string `yaml:"pageParam,omitempty" json:"pageParam,omitempty"`
+	PageSizeParam string `yaml:"pageSizeParam,omitempty" json:"pageSizeParam,omitempty"`
+	PageSize      int    `yaml:"pageSize,omitempty" json:"pageSize,omitempty"`
+	CursorParam   string `yaml:"cursorParam,omitempty" json:"cursorParam,omitempty"`
+	CursorPath    string `yaml:"cursorPath,omitempty" json:"cursorPath,omitempty"`
+	OffsetParam   string `yaml:"offsetParam,omitempty" json:"offsetParam,omitempty"`
+	MaxPages      int    `yaml:"maxPages,omitempty" json:"maxPages,omitempty"`
+}
+
 // Connector is a named source system declared in ontology.yaml.
 type Connector struct {
-	Kind               string            `yaml:"kind" json:"kind"` // postgres | mysql | mssql | kafka | s3_parquet | sftp | webhook_push | rest | timeseries_http
-	DSNRef             string            `yaml:"dsnRef,omitempty" json:"dsnRef,omitempty"`
-	BaseURL            string            `yaml:"baseUrl,omitempty" json:"baseUrl,omitempty"`
-	AuthSecretRef      string            `yaml:"authSecretRef,omitempty" json:"authSecretRef,omitempty"`
-	Headers            map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
-	Topic              string            `yaml:"topic,omitempty" json:"topic,omitempty"`
-	Group              string            `yaml:"group,omitempty" json:"group,omitempty"`
-	Bucket             string            `yaml:"bucket,omitempty" json:"bucket,omitempty"`
-	Prefix             string            `yaml:"prefix,omitempty" json:"prefix,omitempty"`
-	Region             string            `yaml:"region,omitempty" json:"region,omitempty"`
-	Host               string            `yaml:"host,omitempty" json:"host,omitempty"`
-	Port               int               `yaml:"port,omitempty" json:"port,omitempty"`
-	RemotePath         string            `yaml:"remotePath,omitempty" json:"remotePath,omitempty"`
-	HostKeyFingerprint string            `yaml:"hostKeyFingerprint,omitempty" json:"hostKeyFingerprint,omitempty"`
-	HMACSecretRef      string            `yaml:"hmacSecretRef,omitempty" json:"hmacSecretRef,omitempty"`
+	Kind               string               `yaml:"kind" json:"kind"` // postgres | mysql | mssql | clickhouse | kafka | s3_parquet | sftp | webhook_push | rest | timeseries_http
+	DSNRef             string               `yaml:"dsnRef,omitempty" json:"dsnRef,omitempty"`
+	BaseURL            string               `yaml:"baseUrl,omitempty" json:"baseUrl,omitempty"`
+	AuthSecretRef      string               `yaml:"authSecretRef,omitempty" json:"authSecretRef,omitempty"`
+	Headers            map[string]string    `yaml:"headers,omitempty" json:"headers,omitempty"`
+	Topic              string               `yaml:"topic,omitempty" json:"topic,omitempty"`
+	Group              string               `yaml:"group,omitempty" json:"group,omitempty"`
+	Bucket             string               `yaml:"bucket,omitempty" json:"bucket,omitempty"`
+	Prefix             string               `yaml:"prefix,omitempty" json:"prefix,omitempty"`
+	Region             string               `yaml:"region,omitempty" json:"region,omitempty"`
+	Database           string               `yaml:"database,omitempty" json:"database,omitempty"`
+	Host               string               `yaml:"host,omitempty" json:"host,omitempty"`
+	Port               int                  `yaml:"port,omitempty" json:"port,omitempty"`
+	RemotePath         string               `yaml:"remotePath,omitempty" json:"remotePath,omitempty"`
+	HostKeyFingerprint string               `yaml:"hostKeyFingerprint,omitempty" json:"hostKeyFingerprint,omitempty"`
+	HMACSecretRef      string               `yaml:"hmacSecretRef,omitempty" json:"hmacSecretRef,omitempty"`
+	OAuth2             *ConnectorOAuth2     `yaml:"oauth2,omitempty" json:"oauth2,omitempty"`
+	Pagination         *ConnectorPagination `yaml:"pagination,omitempty" json:"pagination,omitempty"`
 }
 
 // ValueType is a reusable constrained semantic type.
@@ -839,23 +863,40 @@ type CompiledOntology struct {
 	Lineage *LineageGraph `json:"lineage,omitempty"`
 }
 
-// AgentModelConfig selects default LLM provider/model settings for a versioned AgentType.
+// AgentModelFallback identifies one ordered backup LLM provider/model target.
+type AgentModelFallback struct {
+	Provider string `yaml:"provider,omitempty" json:"provider,omitempty"`
+	Name     string `yaml:"name,omitempty" json:"name,omitempty"`
+}
+
+// AgentModelConfig selects default LLM provider/model settings and ordered failover chain for a versioned AgentType.
 type AgentModelConfig struct {
-	Provider    string   `yaml:"provider,omitempty" json:"provider,omitempty"`
-	Name        string   `yaml:"name,omitempty" json:"name,omitempty"`
-	Temperature *float64 `yaml:"temperature,omitempty" json:"temperature,omitempty"`
-	MaxTokens   int      `yaml:"maxTokens,omitempty" json:"maxTokens,omitempty"`
+	Provider    string               `yaml:"provider,omitempty" json:"provider,omitempty"`
+	Name        string               `yaml:"name,omitempty" json:"name,omitempty"`
+	Temperature *float64             `yaml:"temperature,omitempty" json:"temperature,omitempty"`
+	MaxTokens   int                  `yaml:"maxTokens,omitempty" json:"maxTokens,omitempty"`
+	Fallbacks   []AgentModelFallback `yaml:"fallbacks,omitempty" json:"fallbacks,omitempty"`
+}
+
+// AgentKnowledgeSource declaratively binds a governed Media Set to an AgentType for permission-trimmed RAG.
+type AgentKnowledgeSource struct {
+	MediaSet string  `yaml:"mediaSet" json:"mediaSet"`
+	TopK     int     `yaml:"topK,omitempty" json:"topK,omitempty"`
+	MinScore float64 `yaml:"minScore,omitempty" json:"minScore,omitempty"`
+	Mode     string  `yaml:"mode,omitempty" json:"mode,omitempty"` // hybrid | semantic | keyword
 }
 
 // AgentCapabilities declares the allow-listed ontology assets and tools an AgentType may access.
 type AgentCapabilities struct {
-	ObjectTypes     []string `yaml:"objectTypes,omitempty" json:"objectTypes,omitempty"`
-	LinkTypes       []string `yaml:"linkTypes,omitempty" json:"linkTypes,omitempty"`
-	ActionTypes     []string `yaml:"actionTypes,omitempty" json:"actionTypes,omitempty"`
-	FunctionTypes   []string `yaml:"functionTypes,omitempty" json:"functionTypes,omitempty"`
-	SavedObjectSets []string `yaml:"savedObjectSets,omitempty" json:"savedObjectSets,omitempty"`
-	MCPServers      []string `yaml:"mcpServers,omitempty" json:"mcpServers,omitempty"`
-	AllowReadTools  bool     `yaml:"allowReadTools" json:"allowReadTools"`
+	ObjectTypes      []string               `yaml:"objectTypes,omitempty" json:"objectTypes,omitempty"`
+	LinkTypes        []string               `yaml:"linkTypes,omitempty" json:"linkTypes,omitempty"`
+	ActionTypes      []string               `yaml:"actionTypes,omitempty" json:"actionTypes,omitempty"`
+	FunctionTypes    []string               `yaml:"functionTypes,omitempty" json:"functionTypes,omitempty"`
+	SavedObjectSets  []string               `yaml:"savedObjectSets,omitempty" json:"savedObjectSets,omitempty"`
+	MCPServers       []string               `yaml:"mcpServers,omitempty" json:"mcpServers,omitempty"`
+	KnowledgeSources []AgentKnowledgeSource `yaml:"knowledgeSources,omitempty" json:"knowledgeSources,omitempty"`
+	SubAgents        []string               `yaml:"subAgents,omitempty" json:"subAgents,omitempty"`
+	AllowReadTools   bool                   `yaml:"allowReadTools" json:"allowReadTools"`
 }
 
 // AgentBudgetConfig bounds turn count and LLM spend per session for an AgentType.

@@ -47,17 +47,36 @@
     "connector": {
      "type": "string",
      "minLength": 1,
-     "description": "Target connector declared in ontology.connectors (postgres, mysql, or kafka)."
+     "description": "Target connector declared in ontology.connectors (postgres, mysql, mssql, kafka, s3_parquet, or rest)."
     },
     "targetTable": {
      "type": "string",
      "minLength": 1,
-     "description": "Destination table name for SQL writeback sinks."
+     "description": "Destination table name for SQL writeback sinks (or prefix fallback for s3_parquet)."
     },
     "topic": {
      "type": "string",
      "minLength": 1,
      "description": "Destination topic override for Kafka writeback sinks."
+    },
+    "prefix": {
+     "type": "string",
+     "minLength": 1,
+     "description": "Destination object key prefix for S3 Parquet writeback sinks."
+    },
+    "endpoint": {
+     "type": "string",
+     "minLength": 1,
+     "description": "Relative endpoint path for REST connector writeback sinks."
+    },
+    "method": {
+     "type": "string",
+     "enum": [
+      "POST",
+      "PUT",
+      "PATCH"
+     ],
+     "description": "HTTP method for REST connector writeback sinks (defaults to POST)."
     },
     "webhook": {
      "type": "string",

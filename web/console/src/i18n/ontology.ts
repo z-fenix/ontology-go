@@ -101,6 +101,7 @@ const FALLBACK_ENUM_LABELS: Record<string, { "zh-CN": string; "en-US": string }>
   TAINT_HITL_DOWNGRADE: { "zh-CN": "污点降级人工审批", "en-US": "Taint HITL Downgrade" },
   CANARY_EXFILTRATION: { "zh-CN": "金丝雀口令外泄拦截", "en-US": "Canary Exfiltration" },
   SYSTEM_PROMPT_LEAK: { "zh-CN": "系统提示词泄露拦截", "en-US": "System Prompt Leak" },
+  PII_REDACTED: { "zh-CN": "外网出网 PII 脱敏令牌化", "en-US": "External LLM PII Tokenized" },
   BLOCKED: { "zh-CN": "已阻断", "en-US": "Blocked" },
   SANITIZED: { "zh-CN": "已净化包裹", "en-US": "Sanitized" },
   AUDITED: { "zh-CN": "仅审计留痕", "en-US": "Audited" },

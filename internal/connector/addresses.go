@@ -138,7 +138,11 @@ func (a Addresses) Client(ctx context.Context, deployment *http.Client) *http.Cl
 }
 
 // Authorization returns the Authorization header for an HTTP connector, "" if it needs none.
+// When oauth2 is configured, performs RFC 6749 Client Credentials token exchange with caching.
 func (a Addresses) Authorization(ctx context.Context, conn spec.Connector) (string, error) {
+	if conn.OAuth2 != nil {
+		return a.OAuth2Authorization(ctx, conn)
+	}
 	if conn.AuthSecretRef == "" {
 		return "", nil
 	}

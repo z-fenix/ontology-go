@@ -403,3 +403,8 @@ paths:
       summary: Summarize LLM token and cost usage ledger
       responses:
         "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/providers/health:
+    get:
+      summary: Inspect multi-provider LLM failover chain and per-(provider, model) circuit breaker health
+      responses:
+        "200": { $ref: "#/components/responses/OK" }

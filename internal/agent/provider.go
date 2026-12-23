@@ -19,6 +19,8 @@ import (
 	oopt "github.com/openai/openai-go/option"
 	oparam "github.com/openai/openai-go/packages/param"
 	"github.com/openai/openai-go/shared"
+
+	"github.com/acme/ontology/internal/spec"
 )
 
 // Provider abstracts LLM streaming completions across Anthropic, OpenAI-compatible,
@@ -1016,16 +1018,21 @@ func summarizeProps(props map[string]any) string {
 // ---------- Provider Router ----------
 
 type ProviderRouter struct {
-	Anthropic *AnthropicProvider
-	OpenAI    *OpenAIProvider
-	Planner   *DeterministicPlannerProvider
-	Default   string
+	Anthropic      *AnthropicProvider
+	OpenAI         *OpenAIProvider
+	ExtraProviders map[string]Provider
+	Planner        *DeterministicPlannerProvider
+	FallbackChain  []spec.AgentModelFallback
+	Breaker        *ModelCircuitBreaker
+	Default        string
 }
 
 func NewProviderRouterFromEnv() *ProviderRouter {
 	r := &ProviderRouter{
-		Planner: &DeterministicPlannerProvider{},
-		Default: strings.TrimSpace(os.Getenv("ONTO_AGENT_DEFAULT_MODEL")),
+		Planner:       &DeterministicPlannerProvider{},
+		FallbackChain: ParseFallbackChain(os.Getenv("ONTO_LLM_FALLBACK_CHAIN")),
+		Breaker:       NewModelCircuitBreaker(defaultBreakerThreshold, defaultBreakerCooldown),
+		Default:       strings.TrimSpace(os.Getenv("ONTO_AGENT_DEFAULT_MODEL")),
 	}
 	if k := strings.TrimSpace(os.Getenv("ONTO_ANTHROPIC_API_KEY")); k != "" {
 		r.Anthropic = &AnthropicProvider{
@@ -1074,6 +1081,15 @@ func (r *ProviderRouter) Select(requestedProvider, requestedModel string) (Provi
 	reqM := strings.TrimSpace(requestedModel)
 	if reqP == "deterministic_planner" || reqP == "planner" {
 		return r.Planner, r.Planner.DefaultModel()
+	}
+	if reqP != "" && r.ExtraProviders != nil {
+		if extra, ok := r.ExtraProviders[reqP]; ok && extra != nil {
+			m := reqM
+			if m == "" {
+				m = extra.DefaultModel()
+			}
+			return extra, m
+		}
 	}
 	if (reqP == "anthropic" || strings.HasPrefix(strings.ToLower(reqM), "claude")) && r.Anthropic != nil {
 		m := reqM

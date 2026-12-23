@@ -7,20 +7,23 @@ import (
 )
 
 type rawAgentModelConfig struct {
-	Provider    string   `yaml:"provider"`
-	Name        string   `yaml:"name"`
-	Temperature *float64 `yaml:"temperature"`
-	MaxTokens   int      `yaml:"maxTokens"`
+	Provider    string               `yaml:"provider"`
+	Name        string               `yaml:"name"`
+	Temperature *float64             `yaml:"temperature"`
+	MaxTokens   int                  `yaml:"maxTokens"`
+	Fallbacks   []AgentModelFallback `yaml:"fallbacks"`
 }
 
 type rawAgentCapabilities struct {
-	ObjectTypes     []string `yaml:"objectTypes"`
-	LinkTypes       []string `yaml:"linkTypes"`
-	ActionTypes     []string `yaml:"actionTypes"`
-	FunctionTypes   []string `yaml:"functionTypes"`
-	SavedObjectSets []string `yaml:"savedObjectSets"`
-	MCPServers      []string `yaml:"mcpServers"`
-	AllowReadTools  *bool    `yaml:"allowReadTools"`
+	ObjectTypes      []string               `yaml:"objectTypes"`
+	LinkTypes        []string               `yaml:"linkTypes"`
+	ActionTypes      []string               `yaml:"actionTypes"`
+	FunctionTypes    []string               `yaml:"functionTypes"`
+	SavedObjectSets  []string               `yaml:"savedObjectSets"`
+	MCPServers       []string               `yaml:"mcpServers"`
+	KnowledgeSources []AgentKnowledgeSource `yaml:"knowledgeSources"`
+	SubAgents        []string               `yaml:"subAgents"`
+	AllowReadTools   *bool                  `yaml:"allowReadTools"`
 }
 
 type rawAgentBudgetConfig struct {
@@ -112,7 +115,7 @@ func (c *compiler) compileAgentType(l located[rawAgentType]) {
 	var modelCfg *AgentModelConfig
 	if r.Model != nil {
 		mn := fieldNode(n, "model")
-		c.checkKeys(f, mn, p+".model", "provider", "name", "temperature", "maxTokens")
+		c.checkKeys(f, mn, p+".model", "provider", "name", "temperature", "maxTokens", "fallbacks")
 		if r.Model.Temperature != nil && (*r.Model.Temperature < 0 || *r.Model.Temperature > 2) {
 			c.errf("AG001", fieldPos(f, mn, "temperature"), p+".model.temperature",
 				"temperature must be between 0 and 2; got %v", *r.Model.Temperature)
@@ -121,11 +124,28 @@ func (c *compiler) compileAgentType(l located[rawAgentType]) {
 			c.errf("AG001", fieldPos(f, mn, "maxTokens"), p+".model.maxTokens",
 				"maxTokens must be >= 0; got %d", r.Model.MaxTokens)
 		}
+		var fallbacks []AgentModelFallback
+		for i, fb := range r.Model.Fallbacks {
+			fb.Provider = strings.TrimSpace(fb.Provider)
+			fb.Name = strings.TrimSpace(fb.Name)
+			if fb.Provider == "" && fb.Name == "" {
+				c.errf("AG005", fieldPos(f, mn, "fallbacks"), p+".model.fallbacks",
+					"model.fallbacks[%d] must specify provider or name", i)
+				continue
+			}
+			if strings.EqualFold(fb.Provider, "replay") || strings.EqualFold(fb.Provider, "deterministic_planner") {
+				c.errf("AG005", fieldPos(f, mn, "fallbacks"), p+".model.fallbacks",
+					"model.fallbacks[%d] must not target %q (live failover chain only)", i, fb.Provider)
+				continue
+			}
+			fallbacks = append(fallbacks, fb)
+		}
 		modelCfg = &AgentModelConfig{
 			Provider:    strings.TrimSpace(r.Model.Provider),
 			Name:        strings.TrimSpace(r.Model.Name),
 			Temperature: r.Model.Temperature,
 			MaxTokens:   r.Model.MaxTokens,
+			Fallbacks:   fallbacks,
 		}
 	}
 
@@ -134,7 +154,7 @@ func (c *compiler) compileAgentType(l located[rawAgentType]) {
 		cn := fieldNode(n, "capabilities")
 		c.checkKeys(f, cn, p+".capabilities",
 			"objectTypes", "linkTypes", "actionTypes", "functionTypes",
-			"savedObjectSets", "mcpServers", "allowReadTools",
+			"savedObjectSets", "mcpServers", "knowledgeSources", "subAgents", "allowReadTools",
 		)
 		if r.Capabilities.AllowReadTools != nil {
 			caps.AllowReadTools = *r.Capabilities.AllowReadTools
@@ -145,6 +165,47 @@ func (c *compiler) compileAgentType(l located[rawAgentType]) {
 		caps.FunctionTypes = append([]string(nil), r.Capabilities.FunctionTypes...)
 		caps.SavedObjectSets = append([]string(nil), r.Capabilities.SavedObjectSets...)
 		caps.MCPServers = append([]string(nil), r.Capabilities.MCPServers...)
+		for i, ks := range r.Capabilities.KnowledgeSources {
+			ks.MediaSet = strings.TrimSpace(ks.MediaSet)
+			ks.Mode = strings.ToLower(strings.TrimSpace(ks.Mode))
+			if ks.MediaSet == "" {
+				c.errf("AG005", fieldPos(f, cn, "knowledgeSources"), p+".capabilities.knowledgeSources",
+					"knowledgeSources[%d].mediaSet must not be empty", i)
+				continue
+			}
+			if ks.TopK < 0 || ks.TopK > 20 {
+				c.errf("AG005", fieldPos(f, cn, "knowledgeSources"), p+".capabilities.knowledgeSources",
+					"knowledgeSources[%d].topK must be between 0 and 20; got %d", i, ks.TopK)
+			}
+			if ks.MinScore < 0 || ks.MinScore > 1 {
+				c.errf("AG005", fieldPos(f, cn, "knowledgeSources"), p+".capabilities.knowledgeSources",
+					"knowledgeSources[%d].minScore must be between 0 and 1; got %v", i, ks.MinScore)
+			}
+			if ks.Mode != "" && ks.Mode != "hybrid" && ks.Mode != "semantic" && ks.Mode != "keyword" {
+				c.errf("AG005", fieldPos(f, cn, "knowledgeSources"), p+".capabilities.knowledgeSources",
+					"knowledgeSources[%d].mode must be hybrid, semantic, or keyword; got %q", i, ks.Mode)
+			}
+			caps.KnowledgeSources = append(caps.KnowledgeSources, ks)
+		}
+		seenSub := map[string]bool{}
+		for _, sub := range r.Capabilities.SubAgents {
+			sub = strings.TrimSpace(sub)
+			if sub == "" {
+				c.errf("AG005", fieldPos(f, cn, "subAgents"), p+".capabilities.subAgents",
+					"subAgents entry must not be empty")
+				continue
+			}
+			if sub == r.APIName {
+				c.errf("AG005", fieldPos(f, cn, "subAgents"), p+".capabilities.subAgents",
+					"agentType %q cannot delegate to itself", r.APIName)
+				continue
+			}
+			if seenSub[sub] {
+				continue
+			}
+			seenSub[sub] = true
+			caps.SubAgents = append(caps.SubAgents, sub)
+		}
 
 		for _, otName := range caps.ObjectTypes {
 			if strings.HasPrefix(otName, "@") {
@@ -272,5 +333,59 @@ func (c *compiler) compileAgentType(l located[rawAgentType]) {
 		Guardrails:       guard,
 		Tags:             append([]string(nil), r.Tags...),
 		Pos:              posOf(f, n),
+	}
+}
+
+// checkAgentDelegationDAG validates that every declared subAgent exists and that subAgents
+// form a strict directed acyclic graph (AG005).
+func (c *compiler) checkAgentDelegationDAG() {
+	if len(c.out.AgentTypes) == 0 {
+		return
+	}
+	names := keys(c.out.AgentTypes)
+	for _, name := range names {
+		ag := c.out.AgentTypes[name]
+		if ag == nil {
+			continue
+		}
+		for _, sub := range ag.Capabilities.SubAgents {
+			if _, ok := c.out.AgentTypes[sub]; !ok {
+				c.errf("AG005", ag.Pos, "agentTypes."+name+".capabilities.subAgents",
+					"agentType %q references unknown subAgent %q%s", name, sub, didYouMean(sub, names))
+			}
+		}
+	}
+
+	// 3-color DFS cycle detection (0=unvisited, 1=visiting, 2=visited).
+	color := make(map[string]int, len(names))
+	reportedCycle := map[string]bool{}
+	var dfs func(cur string, stack []string)
+	dfs = func(cur string, stack []string) {
+		color[cur] = 1
+		ag := c.out.AgentTypes[cur]
+		if ag != nil {
+			for _, next := range ag.Capabilities.SubAgents {
+				if c.out.AgentTypes[next] == nil {
+					continue
+				}
+				switch color[next] {
+				case 1:
+					if !reportedCycle[cur+"->"+next] {
+						reportedCycle[cur+"->"+next] = true
+						path := append(append([]string(nil), stack...), next)
+						c.errf("AG005", ag.Pos, "agentTypes."+cur+".capabilities.subAgents",
+							"subAgent delegation cycle detected: %s", strings.Join(path, " -> "))
+					}
+				case 0:
+					dfs(next, append(stack, next))
+				}
+			}
+		}
+		color[cur] = 2
+	}
+	for _, name := range names {
+		if color[name] == 0 {
+			dfs(name, []string{name})
+		}
 	}
 }

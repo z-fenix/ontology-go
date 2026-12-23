@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/indexer"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/secrets"
@@ -851,6 +852,59 @@ func (v *VirtualTableExecutor) fetchRESTRecords(ctx context.Context, ont *spec.C
 		qp := parsedURL.Query()
 		qp.Set(w.Eq.Field, fmt.Sprint(w.Eq.Value))
 		parsedURL.RawQuery = qp.Encode()
+	}
+
+	// When pagination is configured on the REST connector, fetch all pages via shared FetchRESTPages.
+	if conn.Pagination != nil && conn.Pagination.Mode != "" && conn.Pagination.Mode != "none" {
+		authHdr, aerr := v.addresses().Authorization(ctx, conn)
+		if aerr != nil {
+			return nil, connectorError("VIRTUAL_CONNECTOR_UNAVAILABLE", "rest connector", cname, aerr)
+		}
+		extraQ := parsedURL.Query()
+		httpClient := v.addresses().Client(ctx, v.HTTPClient)
+		if httpClient == nil {
+			httpClient = &http.Client{Timeout: 30 * time.Second}
+		}
+		pageItems, perr := indexer.FetchRESTPages(ctx, httpClient, base, pathSuffix, authHdr, conn.Headers, conn.Pagination, extraQ, ot.Datasource.ItemsPath)
+		if perr != nil {
+			return nil, apperr.New(http.StatusBadGateway, "VIRTUAL_QUERY_FAILED", "rest paginated fetch %s: %v",
+				requestTarget(base, cname, parsedURL), perr).Wrap(perr)
+		}
+		orgID := tenant.OrgFrom(ctx)
+		out := make([]*objstore.Object, 0, len(pageItems))
+		for _, m := range pageItems {
+			props := make(map[string]any, len(ot.PropertyOrder))
+			for _, pname := range ot.PropertyOrder {
+				p := ot.Properties[pname]
+				if p == nil || p.IsDerived() {
+					continue
+				}
+				var raw any
+				if val, ok := m[p.Column]; ok {
+					raw = val
+				} else if val, ok := m[pname]; ok {
+					raw = val
+				}
+				if n, ok := raw.(json.Number); ok && pname == ot.PrimaryKey && p.Type.Base == spec.TString {
+					raw = n.String()
+				} else if p.Type.Base != spec.TInteger && p.Type.Base != spec.TLong {
+					raw = plainNumbers(raw)
+				}
+				props[pname] = normalizeVirtualValue(p, raw)
+			}
+			pk := fmt.Sprint(props[ot.PrimaryKey])
+			if pk == "" || pk == "<nil>" {
+				continue
+			}
+			out = append(out, &objstore.Object{
+				Ref:     objstore.ObjectRef{Type: ot.APIName, PK: pk},
+				OrgID:   orgID,
+				RID:     fmt.Sprintf("ri.%s.%s.%s", ont.APIName, spec.ToSnake(ot.APIName), pk),
+				Version: 1,
+				Props:   props,
+			})
+		}
+		return out, nil
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsedURL.String(), nil)

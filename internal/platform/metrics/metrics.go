@@ -346,6 +346,12 @@ var (
 		Help: "Agent prompt injection guardrail detections and enforcement actions, by category, severity, and action.",
 	}, []string{"category", "severity", "action"})
 
+	// AgentModelFailovers counts automatic multi-provider LLM failovers triggered by errors or open circuits.
+	AgentModelFailovers = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "onto_agent_model_failovers_total",
+		Help: "Automatic LLM model failovers across ordered provider chains, by from/to provider and reason.",
+	}, []string{"from_provider", "from_model", "to_provider", "to_model", "reason"})
+
 	// AgentOnlineEvalScore reports the latest sampled LLM-as-a-Judge quality score for online evaluations.
 	AgentOnlineEvalScore = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "onto_agent_online_eval_score",
@@ -408,7 +414,7 @@ func init() {
 		FGASyncErrors, FGASyncUnconfirmed,
 		CryptoLegacyDecrypts,
 		FunctionReleaseCalls, FunctionCanaryRollbacks,
-		AgentSecurityEvents, AgentOnlineEvalScore, AgentOnlineEvalRuns,
+		AgentSecurityEvents, AgentModelFailovers, AgentOnlineEvalScore, AgentOnlineEvalRuns,
 		NotifyDeliveries, NotifyDeadLetters,
 		AuditArchiveRuns, AuditArchiveRows, AuditArchiveBytes,
 	)
@@ -709,6 +715,14 @@ func CountAgentWorkflowRun(status string) {
 // CountAgentSecurityEvent records one prompt injection guardrail security event.
 func CountAgentSecurityEvent(category, severity, action string) {
 	AgentSecurityEvents.WithLabelValues(category, severity, action).Inc()
+}
+
+// CountAgentModelFailover records one automatic LLM failover between primary and backup models.
+func CountAgentModelFailover(fromProvider, fromModel, toProvider, toModel, reason string) {
+	if reason == "" {
+		reason = "provider_error"
+	}
+	AgentModelFailovers.WithLabelValues(fromProvider, fromModel, toProvider, toModel, reason).Inc()
 }
 
 // ObserveAgentOnlineEval records one online evaluation score and outcome.

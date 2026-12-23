@@ -397,7 +397,7 @@
    - **本体级全局渲染元数据（`internal/spec`、`schemas/`、`web/console`）**：为 `ObjectType.properties`、`SharedProperty` 与 `InterfaceType.properties` 新增声明式 `renderHints`（`format`/`unit`/`precision`/`thousandsSeparator`/`currencyCode`）与零 `eval` 条件格式规则 `conditionalFormatting[]`（编译规则 `OT037`），由 `Object Explorer`、`Object Views 360°`、`Workshop` 与 `Quiver` 统一继承。
    - **Workshop 实时 SSE、多选批量动作与受控行内直改（`internal/spec`、`web/console`）**：新增规则 `VW011`，支持 `objectSet` 变量声明 `live: true` + `debounceMs` 复用 `query-service` SSE 实时推送（权限收回即断流提示）、`object_table` 多选勾选栏直走 `action-service applyBatch`（支持 `atomic` 模式与逐行回执），以及显式绑定 `ActionType` 的行内单元格受控编辑（100% 走 `Validate` + `Apply` + 审批/审计，绝不直写对象表）。
    - **Vertex 受控图算法、持久化图谱视图与纯 Go 水印 PDF 活文档（迁移 `000069`、`internal/query`、`api/openapi/query.yaml`、`web/console`）**：新增严格 PG 19 租户 RLS 表 `query.vertex_graph_view` / `_share` 与 `query.live_report` / `_share`；上线逐跳执行 OpenFGA + RestrictedView + Markings 的 BFS 最短路径（`maxHops<=5` / `maxVisited<=2000`）与多节点时间轴回放 API；引入纯 Go 零 CGO `github.com/signintech/gopdf` 与内置 SIL OFL 中文字体，提供活文档简报工作室、实时权限裁剪预览及发流前先写 `audit.read_log(channel='report_pdf')` 的防伪水印 PDF 导出（高敏命中强制 HTTP 428 事由确认）；同步在 `examples/ontology` 与 `examples/supply-chain` 落地并通过实机 `1440×900` 双语浏览器验收。
-2. **AIP 知识库/PII/容灾、事件驱动数据集级联编排与双向连接器扩展**（待启动）
+2. **AIP 知识库/PII/容灾、事件驱动数据集级联编排与双向连接器扩展**（已完成，2026-12-23：`AgentType` 声明式 `knowledgeSources` + PDF `bbox` 溯源与 `subAgents` DAG 委派严格能力交集（`AG005`）、外网 LLM 内存可逆 PII 令牌化与 `PII_REDACTED` 审计、多供应商主备容灾与每模型滑动窗口熔断器（`onto_agent_model_failovers_total`）、迁移 `000070` 跨资产环检测 `409 ORCHESTRATION_CYCLE_DETECTED` + 幂等级联调度（`maxCascadeDepth=8`/冷却）+ 拓扑回填规划执行续跑、MSSQL/S3 Parquet/REST OAuth2 写回目标与纯 Go `ClickHouse` / REST OAuth2 游标分页连接器）
 3. **SAML 2.0、对象密级自动继承/写策略与多租户正式转正**（待启动）
 4. **国密双模（SM2/SM3/SM4）与信创多架构交付**（待启动）
 

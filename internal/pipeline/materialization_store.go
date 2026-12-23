@@ -38,6 +38,9 @@ type MaterializationJob struct {
 	IncludeSensitive  bool           `json:"includeSensitive"`
 	IncludeSystemCols bool           `json:"includeSystemCols"`
 	FilterJSON        map[string]any `json:"filterJson,omitempty"`
+	DependsOnDatasets []string       `json:"dependsOnDatasets,omitempty"`
+	CascadeEnabled    *bool          `json:"cascadeEnabled,omitempty"`
+	CooldownSeconds   int            `json:"cooldownSeconds,omitempty"`
 	Status            string         `json:"status"` // ACTIVE | PAUSED
 	LastSnapshotID    SnapshotID     `json:"lastSnapshotId"`
 	LastCursorTS      *time.Time     `json:"lastCursorTs,omitempty"`
@@ -100,7 +103,8 @@ func (s *PGMaterializationStore) ListJobs(ctx context.Context, ontology string) 
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 SELECT id, org_id, ontology, object_type, dataset_name, mode, schedule_cron,
-       include_sensitive, include_system_cols, filter_json, status,
+       include_sensitive, include_system_cols, filter_json,
+       depends_on_datasets, cascade_enabled, cooldown_seconds, status,
        last_snapshot_id, last_cursor_ts, last_row_count, last_run_at, last_error,
        created_by, updated_by, created_at, updated_at
 FROM oms.materialization_job
@@ -127,7 +131,8 @@ func (s *PGMaterializationStore) GetJob(ctx context.Context, ontology, id string
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		row := tx.QueryRow(ctx, `
 SELECT id, org_id, ontology, object_type, dataset_name, mode, schedule_cron,
-       include_sensitive, include_system_cols, filter_json, status,
+       include_sensitive, include_system_cols, filter_json,
+       depends_on_datasets, cascade_enabled, cooldown_seconds, status,
        last_snapshot_id, last_cursor_ts, last_row_count, last_run_at, last_error,
        created_by, updated_by, created_at, updated_at
 FROM oms.materialization_job
@@ -182,15 +187,23 @@ func (s *PGMaterializationStore) UpsertJob(ctx context.Context, job Materializat
 		}
 		filterBytes = b
 	}
+	deps := normalizeDatasetDeps(job.DependsOnDatasets)
+	depsBytes, _ := json.Marshal(deps)
+	cascadeEnabled := job.CascadeEnabled == nil || *job.CascadeEnabled
+	cooldownSec := job.CooldownSeconds
+	if cooldownSec < 0 {
+		cooldownSec = 0
+	}
 
 	var saved MaterializationJob
 	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		row := tx.QueryRow(ctx, `
 INSERT INTO oms.materialization_job (
   id, org_id, ontology, object_type, dataset_name, mode, schedule_cron,
-  include_sensitive, include_system_cols, filter_json, status,
+  include_sensitive, include_system_cols, filter_json,
+  depends_on_datasets, cascade_enabled, cooldown_seconds, status,
   created_by, updated_by, created_at, updated_at
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,now(),now())
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14,$15,$16,now(),now())
 ON CONFLICT (id) DO UPDATE SET
   object_type         = EXCLUDED.object_type,
   dataset_name        = EXCLUDED.dataset_name,
@@ -199,16 +212,21 @@ ON CONFLICT (id) DO UPDATE SET
   include_sensitive   = EXCLUDED.include_sensitive,
   include_system_cols = EXCLUDED.include_system_cols,
   filter_json         = EXCLUDED.filter_json,
+  depends_on_datasets = EXCLUDED.depends_on_datasets,
+  cascade_enabled     = EXCLUDED.cascade_enabled,
+  cooldown_seconds    = EXCLUDED.cooldown_seconds,
   status              = EXCLUDED.status,
   updated_by          = EXCLUDED.updated_by,
   updated_at          = now()
 RETURNING id, org_id, ontology, object_type, dataset_name, mode, schedule_cron,
-          include_sensitive, include_system_cols, filter_json, status,
+          include_sensitive, include_system_cols, filter_json,
+          depends_on_datasets, cascade_enabled, cooldown_seconds, status,
           last_snapshot_id, last_cursor_ts, last_row_count, last_run_at, last_error,
           created_by, updated_by, created_at, updated_at`,
 			job.ID, orgID, job.Ontology, job.ObjectType, job.DatasetName,
 			job.Mode, strings.TrimSpace(job.ScheduleCron), job.IncludeSensitive,
-			job.IncludeSystemCols, string(filterBytes), job.Status,
+			job.IncludeSystemCols, string(filterBytes),
+			string(depsBytes), cascadeEnabled, cooldownSec, job.Status,
 			job.CreatedBy, job.UpdatedBy,
 		)
 		var serr error
@@ -334,25 +352,39 @@ type materializationScanner interface {
 	Scan(dest ...any) error
 }
 
+// EffectiveCascadeEnabled reports whether event-driven cascades are enabled on this materialization job.
+func (j MaterializationJob) EffectiveCascadeEnabled() bool {
+	return j.CascadeEnabled == nil || *j.CascadeEnabled
+}
+
 func scanMaterializationJob(sc materializationScanner) (MaterializationJob, error) {
 	var j MaterializationJob
-	var filterRaw []byte
+	var filterRaw, depsRaw []byte
+	var cascadeEnabled bool
 	var snap int64
 	err := sc.Scan(
 		&j.ID, &j.OrgID, &j.Ontology, &j.ObjectType, &j.DatasetName,
 		&j.Mode, &j.ScheduleCron, &j.IncludeSensitive, &j.IncludeSystemCols,
-		&filterRaw, &j.Status, &snap, &j.LastCursorTS, &j.LastRowCount,
+		&filterRaw, &depsRaw, &cascadeEnabled, &j.CooldownSeconds,
+		&j.Status, &snap, &j.LastCursorTS, &j.LastRowCount,
 		&j.LastRunAt, &j.LastError, &j.CreatedBy, &j.UpdatedBy, &j.CreatedAt, &j.UpdatedAt,
 	)
 	if err != nil {
 		return j, err
 	}
 	j.LastSnapshotID = SnapshotID(snap)
+	j.CascadeEnabled = &cascadeEnabled
 	if len(filterRaw) > 0 {
 		var m map[string]any
 		if json.Unmarshal(filterRaw, &m) == nil && len(m) > 0 {
 			j.FilterJSON = m
 		}
+	}
+	if len(depsRaw) > 0 {
+		_ = json.Unmarshal(depsRaw, &j.DependsOnDatasets)
+	}
+	if j.DependsOnDatasets == nil {
+		j.DependsOnDatasets = []string{}
 	}
 	return j, nil
 }

@@ -74,15 +74,24 @@ func (c *Connectors) Open(ctx context.Context, ont *spec.CompiledOntology, sink 
 	if !ok {
 		return nil, fmt.Errorf("connector %q is not declared", sink.Connector)
 	}
+	kind := strings.ToLower(strings.TrimSpace(conn.Kind))
+	switch kind {
+	case "s3_parquet":
+		return openS3Parquet(ctx, c, sink, conn)
+	case "rest":
+		return openREST(ctx, c, sink, conn)
+	}
 	dsn, dial, err := connector.Addresses{Secrets: c.Secrets, Egress: c.Egress}.DSN(ctx, sink.Connector, conn)
 	if err != nil {
 		return nil, fmt.Errorf("connector %q %w", sink.Connector, err)
 	}
-	switch strings.ToLower(conn.Kind) {
+	switch kind {
 	case "", "postgres":
 		return openPostgres(ctx, ont, sink, dsn, dial)
 	case "mysql":
 		return openMySQL(ctx, ont, sink, dsn, dial)
+	case "mssql":
+		return openMSSQL(ctx, ont, sink, dsn, dial)
 	case "kafka":
 		topic := sink.Topic
 		if topic == "" {

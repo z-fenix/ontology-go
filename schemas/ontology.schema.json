@@ -52,6 +52,7 @@
                   "postgres",
                   "mysql",
                   "mssql",
+                  "clickhouse",
                   "kafka",
                   "s3_parquet",
                   "sftp",
@@ -91,6 +92,10 @@
               "region": {
                 "type": "string"
               },
+              "database": {
+                "type": "string",
+                "description": "Default database name for ClickHouse or SQL connectors."
+              },
               "host": {
                 "type": "string",
                 "description": "Hostname for SFTP or remote connectors."
@@ -111,6 +116,73 @@
               "hmacSecretRef": {
                 "$ref": "common.schema.json#/$defs/secretRef",
                 "description": "Required HMAC-SHA256 secret reference for webhook_push connectors (OT036)."
+              },
+              "oauth2": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "tokenUrl",
+                  "clientId",
+                  "clientSecretRef"
+                ],
+                "properties": {
+                  "tokenUrl": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "clientId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "clientSecretRef": {
+                    "$ref": "common.schema.json#/$defs/secretRef"
+                  },
+                  "scope": {
+                    "type": "string"
+                  },
+                  "audience": {
+                    "type": "string"
+                  }
+                }
+              },
+              "pagination": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "cursor",
+                      "page",
+                      "offset",
+                      "linkHeader"
+                    ]
+                  },
+                  "pageParam": {
+                    "type": "string"
+                  },
+                  "pageSizeParam": {
+                    "type": "string"
+                  },
+                  "pageSize": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "cursorParam": {
+                    "type": "string"
+                  },
+                  "cursorPath": {
+                    "type": "string"
+                  },
+                  "offsetParam": {
+                    "type": "string"
+                  },
+                  "maxPages": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
               }
             }
           }

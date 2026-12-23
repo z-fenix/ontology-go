@@ -451,11 +451,24 @@ export interface Connector {
   region?: string;
 }
 
+export interface AgentModelFallback {
+  provider?: string;
+  name?: string;
+}
+
 export interface AgentModelConfig {
   provider?: string;
   name?: string;
   temperature?: number;
   maxTokens?: number;
+  fallbacks?: AgentModelFallback[];
+}
+
+export interface AgentKnowledgeSource {
+  mediaSet: string;
+  topK?: number;
+  minScore?: number;
+  mode?: "hybrid" | "semantic" | "keyword" | string;
 }
 
 export interface AgentTypeCapabilities {
@@ -465,7 +478,24 @@ export interface AgentTypeCapabilities {
   functionTypes?: string[];
   savedObjectSets?: string[];
   mcpServers?: string[];
+  knowledgeSources?: AgentKnowledgeSource[];
+  subAgents?: string[];
   allowReadTools?: boolean;
+}
+
+export interface ModelEndpointHealth {
+  provider: string;
+  model: string;
+  state: "CLOSED" | "OPEN" | "HALF_OPEN" | string;
+  consecutiveErrors: number;
+  lastError?: string;
+  cooldownRemainingSec?: number;
+  lastFailureAt?: string;
+}
+
+export interface ProviderFailoverHealth {
+  fallbackChain: AgentModelFallback[];
+  endpoints: ModelEndpointHealth[];
 }
 
 export interface AgentBudgetConfig {
@@ -2926,10 +2956,101 @@ export interface PipelineDefinition {
   /** How far below the watermark a run looks for late rows: "24h" for timestamps and dates, "1000" for numbers. */
   watermarkLookback?: string;
   snapshotCursors?: Record<string, number>;
+  dependsOnDatasets?: string[];
+  cascadeEnabled?: boolean;
+  cooldownSeconds?: number;
   status: "ACTIVE" | "PAUSED" | "DRAFT" | string;
   createdBy?: string;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface OrchestrationNode {
+  id: string;
+  kind: "DATASET" | "PIPELINE" | "OBJECT_TYPE" | "MATERIALIZATION" | string;
+  name: string;
+  label: string;
+  status?: string;
+  cascadeEnabled?: boolean;
+  cooldownSeconds?: number;
+  lastSnapshotId?: number;
+  dependsOn?: string[];
+}
+
+export interface OrchestrationEdge {
+  from: string;
+  to: string;
+  kind: "READS" | "DEPENDS_ON" | "WRITES" | "MATERIALIZES" | string;
+}
+
+export interface OrchestrationGraph {
+  ontology: string;
+  maxCascadeDepth: number;
+  nodes: OrchestrationNode[];
+  edges: OrchestrationEdge[];
+}
+
+export interface OrchestrationEventRecord {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  upstreamDataset: string;
+  upstreamSnapshotId: string;
+  targetKind: "PIPELINE" | "MATERIALIZATION" | string;
+  targetId: string;
+  targetName: string;
+  cascadeDepth: number;
+  status: "PENDING" | "DISPATCHED" | "SKIPPED_COOLDOWN" | "SKIPPED_MAX_DEPTH" | "FAILED" | string;
+  triggeredRunId?: string;
+  reason?: string;
+  createdAt: string;
+  processedAt?: string;
+}
+
+export interface BackfillNodePlan {
+  order: number;
+  targetKind: "PIPELINE" | "MATERIALIZATION" | string;
+  targetId: string;
+  targetName: string;
+  inputs?: string[];
+  outputs?: string[];
+  runId?: string;
+  status?: string;
+  errorMessage?: string;
+}
+
+export interface BackfillPlan {
+  ontology: string;
+  rootDataset?: string;
+  targetPipelineId?: string;
+  fromSnapshotId?: string;
+  toSnapshotId?: string;
+  fromTime?: string;
+  toTime?: string;
+  estimatedTasks: number;
+  nodes: BackfillNodePlan[];
+}
+
+export interface BackfillJobRecord {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  rootDataset?: string;
+  targetPipelineId?: string;
+  fromSnapshotId?: string;
+  toSnapshotId?: string;
+  fromTime?: string;
+  toTime?: string;
+  planNodes: BackfillNodePlan[];
+  completedNodes: string[];
+  failedNode?: string;
+  status: "PLANNED" | "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELLED" | string;
+  progressPct: number;
+  triggeredBy?: string;
+  errorMessage?: string;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string;
 }
 
 export interface PipelineNodeMetric {

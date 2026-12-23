@@ -38,6 +38,7 @@ type Handler struct {
 	egress           *secrets.EgressStore
 	pipelines        *pipeline.Executor
 	materializations *pipeline.MaterializationExecutor
+	orchestrator     *pipeline.Orchestrator
 	compass          *CompassStore
 	readAudit        audit.ReadAuditStore
 	runnerToken      string
@@ -274,6 +275,15 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/pipelines/quarantine", h.requireOwner(h.listPipelineQuarantine))
 		r.Post("/pipelines/quarantine/{rowId}/replay", h.requireOwner(h.replayPipelineQuarantine))
 		r.Post("/pipelines/quarantine/{rowId}/discard", h.requireOwner(h.discardPipelineQuarantine))
+		r.Get("/pipelines/orchestration/graph", h.getOrchestrationGraph)
+		r.Get("/pipelines/orchestration/events", h.listOrchestrationEvents)
+		r.Post("/pipelines/orchestration/dispatch", h.requireOwner(h.dispatchOrchestrationEvents))
+		r.Post("/pipelines/backfill/plan", h.requireOwner(h.planPipelineBackfill))
+		r.Post("/pipelines/backfill/run", h.requireOwner(h.runPipelineBackfill))
+		r.Get("/pipelines/backfill", h.listPipelineBackfills)
+		r.Get("/pipelines/backfill/{jobId}", h.getPipelineBackfill)
+		r.Post("/pipelines/backfill/{jobId}/cancel", h.requireOwner(h.cancelPipelineBackfill))
+		r.Post("/pipelines/backfill/{jobId}/resume", h.requireOwner(h.resumePipelineBackfill))
 		r.Get("/pipelines/{id}", h.getPipelineDef)
 		r.Delete("/pipelines/{id}", h.requireOwner(h.deletePipelineDef))
 		r.Post("/pipelines/{id}/preview", h.requireOwner(h.previewPipelineDAG))

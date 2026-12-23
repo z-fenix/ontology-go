@@ -53,7 +53,8 @@ func (s *PGStore) ListDefinitions(ctx context.Context, ontology string) ([]Pipel
 		if branch == tenant.DefaultBranch {
 			rows, err := tx.Query(ctx, `
 SELECT id, org_id, ontology, api_name, display_name, description, target_object_type,
-       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
+       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors,
+       depends_on_datasets, cascade_enabled, cooldown_seconds, status,
        branch, deleted_in_branch, base_hash, created_by, created_at, updated_at
 FROM pipeline.definition
 WHERE ontology = $1 AND branch = 'main' AND deleted_in_branch = false
@@ -74,7 +75,8 @@ ORDER BY updated_at DESC`, ontology)
 		// Copy-on-Write overlay for non-main branch: branch rows override main rows by api_name; tombstones hide main rows.
 		rows, err := tx.Query(ctx, `
 SELECT id, org_id, ontology, api_name, display_name, description, target_object_type,
-       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
+       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors,
+       depends_on_datasets, cascade_enabled, cooldown_seconds, status,
        branch, deleted_in_branch, base_hash, created_by, created_at, updated_at
 FROM pipeline.definition
 WHERE ontology = $1 AND branch IN ('main', $2)
@@ -116,7 +118,8 @@ func (s *PGStore) GetDefinition(ctx context.Context, ontology, id string) (*Pipe
 		if branch == tenant.DefaultBranch {
 			row := tx.QueryRow(ctx, `
 SELECT id, org_id, ontology, api_name, display_name, description, target_object_type,
-       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
+       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors,
+       depends_on_datasets, cascade_enabled, cooldown_seconds, status,
        branch, deleted_in_branch, base_hash, created_by, created_at, updated_at
 FROM pipeline.definition
 WHERE ontology = $1 AND branch = 'main' AND deleted_in_branch = false AND (id = $2 OR api_name = $2)
@@ -134,7 +137,8 @@ LIMIT 1`, ontology, id)
 		// Prefer branch row (matching by id or api_name); if branch tombstones it, treat as not found.
 		rows, err := tx.Query(ctx, `
 SELECT id, org_id, ontology, api_name, display_name, description, target_object_type,
-       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
+       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors,
+       depends_on_datasets, cascade_enabled, cooldown_seconds, status,
        branch, deleted_in_branch, base_hash, created_by, created_at, updated_at
 FROM pipeline.definition
 WHERE ontology = $1 AND branch IN ($2, 'main') AND (id = $3 OR api_name = $3)
@@ -174,7 +178,8 @@ WHERE ontology = $1 AND branch = $2 AND api_name = $3 LIMIT 1`,
 				}
 				row := tx.QueryRow(ctx, `
 SELECT id, org_id, ontology, api_name, display_name, description, target_object_type,
-       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
+       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors,
+       depends_on_datasets, cascade_enabled, cooldown_seconds, status,
        branch, deleted_in_branch, base_hash, created_by, created_at, updated_at
 FROM pipeline.definition WHERE id = $1`, ovID)
 				d, serr := scanDef(row)
@@ -220,9 +225,16 @@ func (s *PGStore) UpsertDefinition(ctx context.Context, def PipelineDefinition) 
 	if def.SnapshotCursors == nil {
 		def.SnapshotCursors = map[string]int64{}
 	}
+	deps := normalizeDatasetDeps(def.DependsOnDatasets)
+	cascadeEnabled := def.EffectiveCascadeEnabled()
+	cooldownSec := def.CooldownSeconds
+	if cooldownSec < 0 {
+		cooldownSec = 0
+	}
 	nodesRaw, _ := json.Marshal(def.Nodes)
 	edgesRaw, _ := json.Marshal(def.Edges)
 	cursorsRaw, _ := json.Marshal(def.SnapshotCursors)
+	depsRaw, _ := json.Marshal(deps)
 
 	var saved PipelineDefinition
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
@@ -244,7 +256,8 @@ WHERE org_id = $1 AND ontology = $2 AND branch = $3 AND api_name = $4`,
 			if baseHash == "" {
 				row := tx.QueryRow(ctx, `
 SELECT id, org_id, ontology, api_name, display_name, description, target_object_type,
-       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
+       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors,
+       depends_on_datasets, cascade_enabled, cooldown_seconds, status,
        branch, deleted_in_branch, base_hash, created_by, created_at, updated_at
 FROM pipeline.definition
 WHERE org_id = $1 AND ontology = $2 AND branch = 'main' AND api_name = $3 AND deleted_in_branch = false`,
@@ -257,9 +270,10 @@ WHERE org_id = $1 AND ontology = $2 AND branch = 'main' AND api_name = $3 AND de
 		row := tx.QueryRow(ctx, `
 INSERT INTO pipeline.definition
   (id, org_id, ontology, api_name, display_name, description, target_object_type,
-   nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
+   nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors,
+   depends_on_datasets, cascade_enabled, cooldown_seconds, status,
    branch, deleted_in_branch, base_hash, created_by, updated_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,now())
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,now())
 ON CONFLICT (org_id, ontology, branch, api_name) DO UPDATE SET
   display_name = EXCLUDED.display_name,
   description = EXCLUDED.description,
@@ -271,15 +285,20 @@ ON CONFLICT (org_id, ontology, branch, api_name) DO UPDATE SET
   watermark_value = CASE WHEN EXCLUDED.watermark_value <> '' THEN EXCLUDED.watermark_value ELSE pipeline.definition.watermark_value END,
   watermark_lookback = EXCLUDED.watermark_lookback,
   snapshot_cursors = CASE WHEN EXCLUDED.snapshot_cursors <> '{}'::jsonb THEN EXCLUDED.snapshot_cursors ELSE pipeline.definition.snapshot_cursors END,
+  depends_on_datasets = EXCLUDED.depends_on_datasets,
+  cascade_enabled = EXCLUDED.cascade_enabled,
+  cooldown_seconds = EXCLUDED.cooldown_seconds,
   status = EXCLUDED.status,
   deleted_in_branch = EXCLUDED.deleted_in_branch,
   base_hash = CASE WHEN pipeline.definition.base_hash <> '' THEN pipeline.definition.base_hash ELSE EXCLUDED.base_hash END,
   updated_at = now()
 RETURNING id, org_id, ontology, api_name, display_name, description, target_object_type,
-          nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
+          nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors,
+          depends_on_datasets, cascade_enabled, cooldown_seconds, status,
           branch, deleted_in_branch, base_hash, created_by, created_at, updated_at`,
 			def.ID, orgID, def.Ontology, def.APIName, def.DisplayName, def.Description, def.TargetObjectType,
-			nodesRaw, edgesRaw, def.ScheduleCron, def.WatermarkColumn, def.WatermarkValue, strings.TrimSpace(def.WatermarkLookback), cursorsRaw, def.Status,
+			nodesRaw, edgesRaw, def.ScheduleCron, def.WatermarkColumn, def.WatermarkValue, strings.TrimSpace(def.WatermarkLookback), cursorsRaw,
+			depsRaw, cascadeEnabled, cooldownSec, def.Status,
 			branch, def.DeletedInBranch, baseHash, def.CreatedBy)
 		var err error
 		saved, err = scanDef(row)
@@ -322,7 +341,8 @@ func (s *PGStore) DeleteDefinition(ctx context.Context, ontology, id string) err
 		// Check if main has this pipeline.
 		mainRow := tx.QueryRow(ctx, `
 SELECT id, org_id, ontology, api_name, display_name, description, target_object_type,
-       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors, status,
+       nodes, edges, schedule_cron, watermark_column, watermark_value, watermark_lookback, snapshot_cursors,
+       depends_on_datasets, cascade_enabled, cooldown_seconds, status,
        branch, deleted_in_branch, base_hash, created_by, created_at, updated_at
 FROM pipeline.definition
 WHERE ontology = $1 AND branch = 'main' AND api_name = $2 AND deleted_in_branch = false`, ontology, apiName)
@@ -701,10 +721,12 @@ type rowScanner interface {
 
 func scanDef(r rowScanner) (PipelineDefinition, error) {
 	var d PipelineDefinition
-	var nodesRaw, edgesRaw, cursorsRaw []byte
+	var nodesRaw, edgesRaw, cursorsRaw, depsRaw []byte
+	var cascadeEnabled bool
 	if err := r.Scan(
 		&d.ID, &d.OrgID, &d.Ontology, &d.APIName, &d.DisplayName, &d.Description, &d.TargetObjectType,
-		&nodesRaw, &edgesRaw, &d.ScheduleCron, &d.WatermarkColumn, &d.WatermarkValue, &d.WatermarkLookback, &cursorsRaw, &d.Status,
+		&nodesRaw, &edgesRaw, &d.ScheduleCron, &d.WatermarkColumn, &d.WatermarkValue, &d.WatermarkLookback, &cursorsRaw,
+		&depsRaw, &cascadeEnabled, &d.CooldownSeconds, &d.Status,
 		&d.Branch, &d.DeletedInBranch, &d.BaseHash, &d.CreatedBy, &d.CreatedAt, &d.UpdatedAt,
 	); err != nil {
 		return d, err
@@ -712,14 +734,19 @@ func scanDef(r rowScanner) (PipelineDefinition, error) {
 	if d.Branch == "" {
 		d.Branch = tenant.DefaultBranch
 	}
+	d.CascadeEnabled = &cascadeEnabled
 	_ = json.Unmarshal(nodesRaw, &d.Nodes)
 	_ = json.Unmarshal(edgesRaw, &d.Edges)
 	_ = json.Unmarshal(cursorsRaw, &d.SnapshotCursors)
+	_ = json.Unmarshal(depsRaw, &d.DependsOnDatasets)
 	if d.Nodes == nil {
 		d.Nodes = []PipelineNode{}
 	}
 	if d.Edges == nil {
 		d.Edges = []PipelineEdge{}
+	}
+	if d.DependsOnDatasets == nil {
+		d.DependsOnDatasets = []string{}
 	}
 	if d.SnapshotCursors == nil {
 		d.SnapshotCursors = map[string]int64{}

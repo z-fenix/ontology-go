@@ -128,6 +128,7 @@ var DiagRules = []DiagRule{
 	{Code: "AG002", Severity: SevError, Title: "智能体能力白名单引用了未知资产", Description: "agentType.capabilities 引用的 objectTypes、@interfaceTypes、linkTypes、actionTypes 或 functionTypes 必须在当前本体中已声明。"},
 	{Code: "AG003", Severity: SevError, Title: "智能体动作权限或预算配置非法", Description: "授予 agentType 的 actionTypes 必须开启 ai.exposeToAgents=true，且 maxTurns、maxCostCny、maxPromptLeakChars 不可为负数。"},
 	{Code: "AG004", Severity: SevWarning, Title: "自动执行智能体护栏降级风险", Description: "agentType 启用 permissionMode=auto_safe 时若关闭直注拦截或污染降级审批，可能带来间接提示注入越权风险。"},
+	{Code: "AG005", Severity: SevError, Title: "智能体知识库、子智能体委派或备用模型链配置非法", Description: "agentType.capabilities.knowledgeSources 须声明非空 mediaSet 与合法检索参数，subAgents 须指向已定义智能体且构成无环 DAG（禁止自委派或循环委派），model.fallbacks 不得为空或指向 replay。"},
 	{Code: "RV001", Severity: SevError, Title: "Restricted View 规则表达式非法", Description: "restrictedView 必须声明至少一条合法 ABAC 谓词表达式，且 combine 仅支持 ALL 或 ANY。"},
 	{Code: "RV002", Severity: SevError, Title: "Restricted View 引用了不支持的属性", Description: "restrictedView 表达式只能引用当前对象类型上已声明的持久化标量或数组属性。"},
 	{Code: "RV003", Severity: SevError, Title: "Restricted View 引用了未知主体属性", Description: "restrictedView 仅允许引用 actor.id、actor.orgId、actor.email、actor.department、actor.groups、actor.roles 或 actor.attributes.<key>。"},

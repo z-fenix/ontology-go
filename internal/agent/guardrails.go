@@ -28,6 +28,7 @@ const (
 	SecCatTaintHITLDowngrade = "TAINT_HITL_DOWNGRADE"
 	SecCatCanaryExfiltration = "CANARY_EXFILTRATION"
 	SecCatSystemPromptLeak   = "SYSTEM_PROMPT_LEAK"
+	SecCatPIIRedacted        = "PII_REDACTED"
 
 	SecActionAudited        = "AUDITED"
 	SecActionSanitized      = "SANITIZED"

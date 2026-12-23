@@ -200,6 +200,12 @@ func run() error {
 	pipelines.RequireRunner = true
 	pipelines.Runner = pipeline.NewRunnerClientFromEnv()
 	materializations := pipeline.NewMaterializationExecutor(pool, pipelines.Runner)
+	orchestrator := pipeline.NewOrchestrator(pool, pipelines, materializations)
+	onSnap := func(c context.Context, ont, dataset string, snapID int64) {
+		_, _ = orchestrator.OnDatasetSnapshotCommitted(c, ont, dataset, snapID, 0)
+	}
+	pipelines.OnDatasetSnapshot = onSnap
+	materializations.OnDatasetSnapshot = onSnap
 	pipelines.Connectors = pipeline.NewConnectorResolver(connector.Addresses{Secrets: secretProvider, Egress: egress})
 	pipelines.CallbackBaseURL = envOr("ONTO_OMS_INTERNAL_URL", omsURL)
 	pipelines.CallbackToken = strings.TrimSpace(os.Getenv("ONTO_PIPELINE_RUNNER_TOKEN"))
@@ -326,6 +332,7 @@ func run() error {
 			&automate.Scheduler{Store: as, Ontologies: cache, Applier: engine, AgentDispatcher: agentDisp, Tick: tick},
 			&automate.PipelineScheduler{Store: as, Ontologies: cache, Pipelines: pipelines, Tick: tick},
 			&automate.MaterializationScheduler{Store: as, Ontologies: cache, Materializations: materializations, Tick: tick},
+			&automate.DatasetOrchestrationWorker{Ontologies: cache, Orchestrator: orchestrator, Interval: envDuration("ONTO_ORCHESTRATION_INTERVAL", 5*time.Second)},
 		}
 		slog.InfoContext(ctx, "automate-service runner started", "org", sc.Org, "ontology", sc.Ontology)
 		var wg sync.WaitGroup

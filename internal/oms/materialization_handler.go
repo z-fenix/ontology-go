@@ -99,6 +99,16 @@ func (h *Handler) upsertMaterialization(w http.ResponseWriter, r *http.Request) 
 			"virtual object type %q cannot be materialized to Iceberg", job.ObjectType))
 		return
 	}
+	if h.orchestrator != nil {
+		if cerr := h.orchestrator.ValidateMaterializationCandidate(r.Context(), job); cerr != nil {
+			if pipeline.IsOrchestrationCycle(cerr) {
+				httpx.WriteError(w, r, apperr.Conflict("ORCHESTRATION_CYCLE_DETECTED", "%s", cerr.Error()))
+				return
+			}
+			httpx.WriteError(w, r, cerr)
+			return
+		}
+	}
 
 	saved, err := h.materializations.Store.UpsertJob(r.Context(), job)
 	if err != nil {

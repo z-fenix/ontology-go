@@ -32,6 +32,7 @@ func (h *Handler) Routes() http.Handler {
 
 	r.Route("/api/v1/agent", func(r chi.Router) {
 		r.Get("/capabilities", h.requireAuth(h.capabilities))
+		r.Get("/providers/health", h.requireAuth(h.providerHealth))
 		r.Get("/types", h.requireAuth(h.listAgentTypes))
 		r.Get("/types/{name}", h.requireAuth(h.getAgentType))
 		r.Get("/security/events", h.requireAuth(h.listSecurityEvents))
@@ -194,27 +195,37 @@ func (h *Handler) capabilities(w http.ResponseWriter, r *http.Request, caller Ca
 					"i18n":           ag.I18n,
 					"permissionMode": ag.PermissionMode,
 					"version":        compiled.Version,
+					"model":          ag.Model,
+					"capabilities":   ag.Capabilities,
 					"guardrails":     ag.Guardrails,
 				})
 			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"actor":         caller.ID,
-		"orgId":         tenant.OrgFrom(r.Context()),
-		"groups":        caller.Groups,
-		"roles":         caller.Roles,
-		"markings":      caller.Markings,
-		"models":        h.Runtime.Providers.AvailableModels(),
-		"agentTypes":    agentTypes,
-		"skills":        skills,
-		"hooks":         hooks,
-		"mcpServers":    mcpServers,
-		"devWorkspace":  h.Runtime.Workspace != nil,
-		"maxTurns":      h.Runtime.Config.MaxTurns,
-		"maxCostCny":    h.Runtime.Config.MaxCostCNY,
-		"spillBytes":    ToolSpillThresholdBytes,
-		"compactBudget": h.Runtime.Config.CompactionBudget,
+		"actor":          caller.ID,
+		"orgId":          tenant.OrgFrom(r.Context()),
+		"groups":         caller.Groups,
+		"roles":          caller.Roles,
+		"markings":       caller.Markings,
+		"models":         h.Runtime.Providers.AvailableModels(),
+		"providerHealth": h.Runtime.Providers.HealthSnapshot(),
+		"agentTypes":     agentTypes,
+		"skills":         skills,
+		"hooks":          hooks,
+		"mcpServers":     mcpServers,
+		"devWorkspace":   h.Runtime.Workspace != nil,
+		"maxTurns":       h.Runtime.Config.MaxTurns,
+		"maxCostCny":     h.Runtime.Config.MaxCostCNY,
+		"spillBytes":     ToolSpillThresholdBytes,
+		"compactBudget":  h.Runtime.Config.CompactionBudget,
+	})
+}
+
+func (h *Handler) providerHealth(w http.ResponseWriter, r *http.Request, caller Caller) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"models": h.Runtime.Providers.AvailableModels(),
+		"health": h.Runtime.Providers.HealthSnapshot(),
 	})
 }
 
