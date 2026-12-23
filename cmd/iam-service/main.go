@@ -15,6 +15,7 @@ import (
 	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/authz"
 	"github.com/acme/ontology/internal/iam"
+	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/metrics"
@@ -107,6 +108,7 @@ func main() {
 		slog.Error("iam service init failed", "err", err)
 		os.Exit(1)
 	}
+	svc.Notify = notify.NewService(notify.NewPGStore(pool), notify.NewPGIAMRecipientResolver(pool), nil, nil)
 	if archiveBlobs := audit.ArchiveBlobsFromEnv(); archiveBlobs != nil {
 		svc.Archiver = &audit.Archiver{
 			Pool:     pool,

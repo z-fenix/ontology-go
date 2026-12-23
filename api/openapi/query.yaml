@@ -2717,6 +2717,135 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+  /api/v1/ontologies/{ont}/objects/{type}/export:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: exportObjects
+      summary: Export governed objects as watermarked CSV or Excel workbook (<= 50,000 rows, strips __redacted, 428 on sensitive)
+      tags:
+      - objects
+      responses:
+        '200':
+          description: Watermarked CSV or XLSX attachment stream.
+        '202':
+          description: Queued for Four-Eyes export approval when exceeding organization threshold.
+        '428':
+          description: Justification required for sensitive or marking-protected objects.
+  /api/v1/ontologies/{ont}/objectSets/export:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: exportObjectSet
+      summary: Export a dynamic ObjectSet AST as watermarked CSV or Excel workbook
+      tags:
+      - objectSets
+      responses:
+        '200':
+          description: Watermarked CSV or XLSX attachment stream.
+        '202':
+          description: Queued for Four-Eyes export approval.
+        '428':
+          description: Justification required for sensitive or marking-protected objects.
+  /api/v1/ontologies/{ont}/savedObjectSets/{objectSetId}/export:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: objectSetId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: exportSavedObjectSet
+      summary: Export a persisted SavedObjectSet as watermarked CSV or Excel workbook
+      tags:
+      - objectSets
+      responses:
+        '200':
+          description: Watermarked CSV or XLSX attachment stream.
+        '202':
+          description: Queued for Four-Eyes export approval.
+        '428':
+          description: Justification required for sensitive or marking-protected objects.
+  /api/v1/ontologies/{ont}/exports:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listExportJobs
+      summary: List governed export jobs and receipts for the caller or organization
+      tags:
+      - objects
+      responses:
+        '200':
+          description: Export jobs list.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/ontologies/{ont}/exports/{jobId}/decide:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: jobId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: decideExportJob
+      summary: Approve or reject a pending threshold-gated export job (self-approval forbidden with 403)
+      tags:
+      - objects
+      responses:
+        '200':
+          description: Updated export job.
+        '403':
+          description: Self-approval forbidden or insufficient privileges.
+  /api/v1/ontologies/{ont}/exports/{jobId}/download:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: jobId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: downloadApprovedExportJob
+      summary: Download an approved watermarked export job (re-evaluated live under caller permissions)
+      tags:
+      - objects
+      responses:
+        '200':
+          description: Watermarked CSV or XLSX attachment stream.
 components:
   securitySchemes:
     bearerAuth:

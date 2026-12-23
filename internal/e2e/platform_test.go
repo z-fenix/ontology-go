@@ -233,6 +233,14 @@ func (p *platform) createSources(t *testing.T, dsn string) (seeds []string) {
 		seed := string(must(os.ReadFile(p.source + "/examples/" + s.example + "/seed.sql")))
 		switch {
 		case p.env[variable] != "":
+			// Apply any additive DDL (ALTER TABLE ... ADD COLUMN IF NOT EXISTS ...) from the upgraded
+			// example's seed.sql without overwriting existing source rows or updated_at watermarks.
+			for _, line := range strings.Split(seed, "\n") {
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(strings.ToUpper(trimmed), "ALTER TABLE ") {
+					execute(t, p.env[variable], trimmed)
+				}
+			}
 		case strings.Contains(seed, "INSERT INTO obj."):
 			seeds = append(seeds, seed)
 		default:

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -19,6 +21,27 @@ import (
 
 // HeaderJustification is the HTTP header carrying mandatory Checkpoints justification text.
 const HeaderJustification = "X-Justification"
+
+// HeaderCheckpointJustification is the explicit Checkpoint justification header alias accepted alongside X-Justification.
+const HeaderCheckpointJustification = "X-Onto-Checkpoint-Justification"
+
+// JustificationFromHeaders reads justification text from X-Onto-Checkpoint-Justification or X-Justification.
+// Supports optional "uri:" percent-encoded values sent by browsers for non-ISO-8859-1 (e.g. Chinese) justifications.
+func JustificationFromHeaders(h http.Header) string {
+	if h == nil {
+		return ""
+	}
+	v := strings.TrimSpace(h.Get(HeaderCheckpointJustification))
+	if v == "" {
+		v = strings.TrimSpace(h.Get(HeaderJustification))
+	}
+	if strings.HasPrefix(v, "uri:") {
+		if decoded, err := url.QueryUnescape(strings.TrimPrefix(v, "uri:")); err == nil {
+			return strings.TrimSpace(decoded)
+		}
+	}
+	return v
+}
 
 // ErasureReceipt is an immutable tamper-evident record proving physical erasure of an Object or IAM User.
 type ErasureReceipt struct {
