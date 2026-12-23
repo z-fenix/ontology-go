@@ -168,6 +168,16 @@ func (h *Handler) streamNotificationInbox(w http.ResponseWriter, r *http.Request
 	}
 	p := principalFrom(r)
 	orgID := tenant.OrgFrom(r.Context())
+
+	// Subscribe before querying initial unreadCount and flushing event: ready so
+	// clients never miss notifications published immediately after ready arrives.
+	var events <-chan notify.StreamEvent
+	var unsubscribe func()
+	if h.notifyHub != nil {
+		events, unsubscribe = h.notifyHub.Subscribe(orgID, p.ID)
+		defer unsubscribe()
+	}
+
 	_, unreadCount, err := h.notifySvc.Store.ListInbox(r.Context(), p.ID, notify.InboxFilter{Limit: 1})
 	if err != nil {
 		httpx.WriteError(w, r, err)
@@ -183,13 +193,6 @@ func (h *Handler) streamNotificationInbox(w http.ResponseWriter, r *http.Request
 	readyRaw, _ := json.Marshal(map[string]any{"unreadCount": unreadCount, "recipientId": p.ID})
 	_, _ = fmt.Fprintf(w, "event: ready\ndata: %s\n\n", readyRaw)
 	flusher.Flush()
-
-	var events <-chan notify.StreamEvent
-	var unsubscribe func()
-	if h.notifyHub != nil {
-		events, unsubscribe = h.notifyHub.Subscribe(orgID, p.ID)
-		defer unsubscribe()
-	}
 
 	ticker := time.NewTicker(25 * time.Second)
 	defer ticker.Stop()
