@@ -34,7 +34,10 @@ mkdir -p "$work/bin" "$work/charts"
 rm "$work/values.yaml"
 mapfile -t images <"$work/images.txt"
 for image in "${images[@]}"; do
-  docker image inspect "$image" >/dev/null 2>&1 || docker pull --platform "$platform" "$image"
+  have="$(docker image inspect --platform "$platform" --format '{{.Architecture}}' "$image" 2>/dev/null || docker image inspect --format '{{.Architecture}}' "$image" 2>/dev/null || true)"
+  if [[ "$have" != "$arch" ]]; then
+    docker pull --platform "$platform" "$image"
+  fi
 done
 docker save --platform "$platform" "${images[@]}" | zstd -q -T0 -o "$work/images.tar.zst"
 

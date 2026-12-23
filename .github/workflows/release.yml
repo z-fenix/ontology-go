@@ -94,8 +94,10 @@ jobs:
       # From the published images, and installed once more before anybody can download it.
       - name: Offline package (amd64 + arm64)
         run: |
+          docker buildx prune -af
           ARCH=amd64 make offline-package test-offline
           cosign sign-blob --yes --bundle "dist/ontology-offline-$VERSION-amd64.tar.sigstore.json" "dist/ontology-offline-$VERSION-amd64.tar"
+          docker image prune -af
           ARCH=arm64 make offline-package
           cosign sign-blob --yes --bundle "dist/ontology-offline-$VERSION-arm64.tar.sigstore.json" "dist/ontology-offline-$VERSION-arm64.tar"
 
