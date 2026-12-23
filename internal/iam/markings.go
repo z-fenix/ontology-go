@@ -412,6 +412,16 @@ func (h *Handler) handleUpsertMarking(w http.ResponseWriter, r *http.Request) {
 		Description: strings.TrimSpace(req.Description),
 		Color:       firstNonEmpty(strings.TrimSpace(req.Color), defaultMarkingColor(cat)),
 	}
+	if h.maybeGuardSecurityChange(w, r, orgID, SecChangeMarkingPolicy, mk.ID, map[string]any{
+		"op":          "upsert",
+		"category":    mk.Category,
+		"name":        mk.Name,
+		"displayName": mk.DisplayName,
+		"description": mk.Description,
+		"color":       mk.Color,
+	}, fmt.Sprintf("Upsert CBAC marking %s (%s)", mk.ID, mk.DisplayName)) {
+		return
+	}
 	if err := h.Svc.Store.UpsertMarking(r.Context(), mk); err != nil {
 		writeErr(w, http.StatusInternalServerError, "SAVE_ERROR", err.Error())
 		return
@@ -434,6 +444,11 @@ func (h *Handler) handleDeleteMarking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !requireOrg(w, cc, mk.OrgID) {
+		return
+	}
+	if h.maybeGuardSecurityChange(w, r, mk.OrgID, SecChangeMarkingPolicy, id, map[string]any{
+		"op": "delete",
+	}, fmt.Sprintf("Delete CBAC marking %s", id)) {
 		return
 	}
 	if err := h.Svc.Store.DeleteMarking(r.Context(), id); err != nil {
@@ -517,6 +532,13 @@ func (h *Handler) handleAddMarkingAssignment(w http.ResponseWriter, r *http.Requ
 		SubjectID:   sid,
 		GrantedBy:   cc.Identity.User.Username,
 	}
+	if h.maybeGuardSecurityChange(w, r, mk.OrgID, SecChangeMarkingPolicy, mk.ID, map[string]any{
+		"op":          "assign",
+		"subjectType": st,
+		"subjectId":   sid,
+	}, fmt.Sprintf("Assign CBAC marking %s to %s:%s", mk.ID, st, sid)) {
+		return
+	}
 	if err := h.Svc.Store.AddMarkingAssignment(r.Context(), a); err != nil {
 		writeErr(w, http.StatusInternalServerError, "SAVE_ERROR", err.Error())
 		return
@@ -554,6 +576,13 @@ func (h *Handler) handleRemoveMarkingAssignment(w http.ResponseWriter, r *http.R
 		return
 	}
 	if !requireOrg(w, cc, mk.OrgID) {
+		return
+	}
+	if h.maybeGuardSecurityChange(w, r, mk.OrgID, SecChangeMarkingPolicy, id, map[string]any{
+		"op":          "unassign",
+		"subjectType": st,
+		"subjectId":   sid,
+	}, fmt.Sprintf("Revoke CBAC marking %s from %s:%s", id, st, sid)) {
 		return
 	}
 	if err := h.Svc.Store.RemoveMarkingAssignment(r.Context(), id, st, sid); err != nil {

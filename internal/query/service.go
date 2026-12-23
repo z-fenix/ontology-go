@@ -142,8 +142,10 @@ type Service struct {
 
 	// ObjectSets stores temporary 24h-TTL ObjectSet handles (lazy-defaults to in-memory when nil).
 	ObjectSets ObjectSetStore
+	Exports    ExportStore
 	memSetsMu  sync.Mutex
 	memSets    *MemObjectSetStore
+	memExports *MemExportStore
 	// Outbox powers Live ObjectSet SSE subscriptions (/objectSets/{id}/watch).
 	Outbox OutboxWatcher
 

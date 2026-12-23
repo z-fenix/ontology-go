@@ -3868,3 +3868,125 @@ export interface GeneratedSDKPreview {
   code?: string;
   archiveBase64?: string;
 }
+
+// ---------- Governed Watermarked Export, Four-Eyes Security Governance & Access What-If ----------
+
+export type GovernedExportFormat = "csv" | "xlsx";
+
+export interface GovernedExportJob {
+  id: string;
+  orgId: string;
+  ontology: string;
+  objectType: string;
+  format: GovernedExportFormat;
+  rowCount: number;
+  redactedColumns: string[];
+  markingsSeen?: string[];
+  watermarkDigest: string;
+  justification?: string;
+  status: "PENDING_APPROVAL" | "APPROVED" | "COMPLETED" | "REJECTED";
+  requestedBy: string;
+  approvedBy?: string;
+  decisionNote?: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+}
+
+export interface GovernedExportResult {
+  mode: "DOWNLOADED" | "PENDING_APPROVAL";
+  blob?: Blob;
+  filename?: string;
+  watermark?: string;
+  exportId?: string;
+  rowCount?: number;
+  redactedColumns?: string[];
+  job?: GovernedExportJob;
+}
+
+export interface SecurityGovernancePolicy {
+  orgId: string;
+  requireDualApprovalForSecurity: boolean;
+  exportMaxRows: number;
+  exportApprovalThresholdRows: number;
+  exportRequire428OnSensitive: boolean;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export type SecurityChangeKind =
+  | "MARKING_POLICY"
+  | "RESTRICTED_VIEW"
+  | "EGRESS_POLICY"
+  | "SCIM_TOKEN"
+  | "AUDIT_RETENTION"
+  | "ROLE_BINDING";
+
+export interface SecurityChangeRequest {
+  id: string;
+  orgId: string;
+  changeKind: SecurityChangeKind;
+  targetId: string;
+  payload: Record<string, unknown>;
+  diffSummary: string;
+  requestedBy: string;
+  justification: string;
+  status: "PENDING" | "APPROVED" | "REJECTED" | "EXECUTED" | "CANCELLED";
+  decidedBy?: string;
+  decisionNote?: string;
+  decidedAt?: string;
+  executedAt?: string;
+  errorMessage?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AccessSimulateRequest {
+  userId: string;
+  ontology: string;
+  addGroups?: string[];
+  removeGroups?: string[];
+  addRoles?: string[];
+  removeRoles?: string[];
+  addMarkings?: string[];
+  removeMarkings?: string[];
+}
+
+export interface SimulatedPrincipalSummary {
+  userId: string;
+  username: string;
+  groups: string[];
+  roles: string[];
+  clearance: string;
+  markings: string[];
+}
+
+export interface SimulatedRestrictedViewDelta {
+  objectType: string;
+  hasRestrictedView: boolean;
+  beforeAccessible: boolean;
+  afterAccessible: boolean;
+  beforeBypassed: boolean;
+  afterBypassed: boolean;
+  beforeVisibleCount?: number | null;
+  afterVisibleCount?: number | null;
+}
+
+export interface AccessSimulateResult {
+  ontology: string;
+  ontologyVersion: number;
+  sideEffects: string;
+  before: SimulatedPrincipalSummary;
+  after: SimulatedPrincipalSummary;
+  gainedObjectTypes: string[];
+  lostObjectTypes: string[];
+  restrictedViewDeltas: SimulatedRestrictedViewDelta[];
+  unlockedProperties: string[];
+  newlyRedactedProperties: string[];
+  gainedWorkshopApps: string[];
+  lostWorkshopApps: string[];
+  gainedWorkshopPages: string[];
+  lostWorkshopPages: string[];
+  gainedActions: string[];
+  lostActions: string[];
+}

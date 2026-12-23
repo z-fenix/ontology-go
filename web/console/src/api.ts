@@ -4354,3 +4354,285 @@ export function publishSDKAppRelease(
     { method: "POST", body: input },
   );
 }
+
+// ---------- Governed Watermarked CSV/Excel Export, Four-Eyes Security Governance & What-If Simulator ----------
+
+import type {
+  AccessSimulateRequest,
+  AccessSimulateResult,
+  GovernedExportFormat,
+  GovernedExportJob,
+  GovernedExportResult,
+  SecurityChangeKind,
+  SecurityChangeRequest,
+  SecurityGovernancePolicy,
+} from "./types";
+
+async function parseExportResponse(resp: Response, fallbackFilename: string): Promise<GovernedExportResult> {
+  if (resp.status === 202) {
+    const data = (await resp.json().catch(() => ({}))) as {
+      exportId?: string;
+      job?: GovernedExportJob;
+    };
+    return {
+      mode: "PENDING_APPROVAL",
+      exportId: data.exportId || data.job?.id,
+      job: data.job,
+    };
+  }
+  if (!resp.ok) {
+    const text = await resp.text();
+    let code = `HTTP_${resp.status}`;
+    let message = text || resp.statusText;
+    try {
+      const parsed = JSON.parse(text) as { errorCode?: string; message?: string };
+      if (parsed.errorCode) code = parsed.errorCode;
+      if (parsed.message) message = parsed.message;
+    } catch {
+      // keep raw message
+    }
+    throw new ApiError(resp.status, code, message);
+  }
+  const cd = resp.headers.get("Content-Disposition") || "";
+  const m = cd.match(/filename="?([^"]+)"?/i);
+  const filename = m?.[1] || fallbackFilename;
+  const watermark = resp.headers.get("X-Onto-Export-Watermark") || "";
+  const exportId = resp.headers.get("X-Onto-Export-Id") || "";
+  const rowCountRaw = resp.headers.get("X-Onto-Export-Row-Count") || "0";
+  const redactedRaw = resp.headers.get("X-Onto-Export-Redacted-Columns") || "";
+  const redactedColumns = redactedRaw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const blob = await resp.blob();
+  return {
+    mode: "DOWNLOADED",
+    blob,
+    filename,
+    watermark,
+    exportId,
+    rowCount: parseInt(rowCountRaw, 10) || 0,
+    redactedColumns,
+  };
+}
+
+function encodeHeaderJustification(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  // HTTP fetch headers only permit ISO-8859-1 code points; percent-encode Unicode (e.g. zh-CN) safely.
+  return /^[\x20-\x7E]+$/.test(trimmed) ? trimmed : `uri:${encodeURIComponent(trimmed)}`;
+}
+
+export async function exportObjectTypeFile(
+  cfg: SessionConfig,
+  objectType: string,
+  input: {
+    format: GovernedExportFormat;
+    where?: Record<string, unknown>;
+    orderBy?: Array<{ field: string; direction: "asc" | "desc" }>;
+    select?: string[];
+    maxRows?: number;
+    justification?: string;
+  },
+): Promise<GovernedExportResult> {
+  const headers = buildHeaders(cfg, true);
+  if (input.justification?.trim()) {
+    headers["X-Onto-Checkpoint-Justification"] = encodeHeaderJustification(input.justification);
+  }
+  const resp = await authorizedFetch(
+    `${QUERY_URL}/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/export`,
+    { method: "POST", headers, body: JSON.stringify(input) },
+  );
+  return parseExportResponse(resp, `${objectType}.${input.format}`);
+}
+
+export async function exportObjectSetFile(
+  cfg: SessionConfig,
+  input: {
+    format: GovernedExportFormat;
+    objectSet: Record<string, unknown>;
+    orderBy?: Array<{ field: string; direction: "asc" | "desc" }>;
+    select?: string[];
+    maxRows?: number;
+    justification?: string;
+  },
+): Promise<GovernedExportResult> {
+  const headers = buildHeaders(cfg, true);
+  if (input.justification?.trim()) {
+    headers["X-Onto-Checkpoint-Justification"] = encodeHeaderJustification(input.justification);
+  }
+  const resp = await authorizedFetch(
+    `${QUERY_URL}/api/v1/ontologies/${enc(cfg.ontology)}/objectSets/export`,
+    { method: "POST", headers, body: JSON.stringify(input) },
+  );
+  return parseExportResponse(resp, `object-set.${input.format}`);
+}
+
+export async function exportSavedObjectSetFile(
+  cfg: SessionConfig,
+  objectSetId: string,
+  input: {
+    format: GovernedExportFormat;
+    select?: string[];
+    maxRows?: number;
+    justification?: string;
+  },
+): Promise<GovernedExportResult> {
+  const headers = buildHeaders(cfg, true);
+  if (input.justification?.trim()) {
+    headers["X-Onto-Checkpoint-Justification"] = encodeHeaderJustification(input.justification);
+  }
+  const resp = await authorizedFetch(
+    `${QUERY_URL}/api/v1/ontologies/${enc(cfg.ontology)}/savedObjectSets/${enc(objectSetId)}/export`,
+    { method: "POST", headers, body: JSON.stringify(input) },
+  );
+  return parseExportResponse(resp, `${objectSetId}.${input.format}`);
+}
+
+export async function listExportJobs(cfg: SessionConfig): Promise<GovernedExportJob[]> {
+  const res = await requestJson<{ jobs?: GovernedExportJob[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/exports`,
+    cfg,
+  );
+  return res.jobs ?? [];
+}
+
+export async function decideExportJob(
+  cfg: SessionConfig,
+  jobId: string,
+  approve: boolean,
+  note = "",
+): Promise<GovernedExportJob> {
+  const res = await requestJson<{ job: GovernedExportJob }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/exports/${enc(jobId)}/decide`,
+    cfg,
+    { method: "POST", body: { approve, note } },
+  );
+  return res.job;
+}
+
+export async function downloadExportJobFile(
+  cfg: SessionConfig,
+  jobId: string,
+): Promise<GovernedExportResult> {
+  const headers = buildHeaders(cfg, false);
+  const resp = await authorizedFetch(
+    `${QUERY_URL}/api/v1/ontologies/${enc(cfg.ontology)}/exports/${enc(jobId)}/download`,
+    { method: "GET", headers },
+  );
+  return parseExportResponse(resp, `${jobId}.csv`);
+}
+
+export async function getSecurityGovernancePolicy(cfg: SessionConfig): Promise<SecurityGovernancePolicy> {
+  const res = await requestJson<{ policy: SecurityGovernancePolicy }>(
+    IAM_URL,
+    `/api/v1/iam/security/governance/policy`,
+    cfg,
+  );
+  return res.policy;
+}
+
+export async function updateSecurityGovernancePolicy(
+  cfg: SessionConfig,
+  input: Partial<SecurityGovernancePolicy> & { justification?: string },
+): Promise<SecurityGovernancePolicy> {
+  const extraHeaders: Record<string, string> = {};
+  if (input.justification?.trim()) {
+    extraHeaders["X-Onto-Checkpoint-Justification"] = encodeHeaderJustification(input.justification);
+  }
+  const res = await requestJson<{ policy: SecurityGovernancePolicy }>(
+    IAM_URL,
+    `/api/v1/iam/security/governance/policy`,
+    cfg,
+    { method: "PUT", body: input, headers: extraHeaders },
+  );
+  return res.policy;
+}
+
+export async function listSecurityChangeRequests(
+  cfg: SessionConfig,
+  filters?: { status?: string; changeKind?: SecurityChangeKind | "" },
+): Promise<SecurityChangeRequest[]> {
+  const qs = new URLSearchParams();
+  if (filters?.status) qs.set("status", filters.status);
+  if (filters?.changeKind) qs.set("changeKind", filters.changeKind);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const res = await requestJson<{ requests?: SecurityChangeRequest[] }>(
+    IAM_URL,
+    `/api/v1/iam/security/change-requests${suffix}`,
+    cfg,
+  );
+  return res.requests ?? [];
+}
+
+export async function submitSecurityChangeRequest(
+  cfg: SessionConfig,
+  input: {
+    changeKind: SecurityChangeKind;
+    targetId: string;
+    payload: Record<string, unknown>;
+    diffSummary: string;
+    justification: string;
+  },
+): Promise<{ status: string; changeRequest: SecurityChangeRequest; executionResult?: Record<string, unknown> }> {
+  return requestJson(
+    IAM_URL,
+    `/api/v1/iam/security/change-requests`,
+    cfg,
+    {
+      method: "POST",
+      body: input,
+      headers: { "X-Onto-Checkpoint-Justification": encodeHeaderJustification(input.justification) },
+    },
+  );
+}
+
+export async function decideSecurityChangeRequest(
+  cfg: SessionConfig,
+  id: string,
+  approve: boolean,
+  note = "",
+): Promise<{ changeRequest: SecurityChangeRequest; executionResult?: Record<string, unknown> }> {
+  return requestJson(
+    IAM_URL,
+    `/api/v1/iam/security/change-requests/${enc(id)}/decide`,
+    cfg,
+    { method: "POST", body: { approve, note } },
+  );
+}
+
+export async function cancelSecurityChangeRequest(
+  cfg: SessionConfig,
+  id: string,
+): Promise<SecurityChangeRequest> {
+  const res = await requestJson<{ changeRequest: SecurityChangeRequest }>(
+    IAM_URL,
+    `/api/v1/iam/security/change-requests/${enc(id)}/cancel`,
+    cfg,
+    { method: "POST" },
+  );
+  return res.changeRequest;
+}
+
+export function simulateAccessImpact(
+  cfg: SessionConfig,
+  req: AccessSimulateRequest,
+): Promise<AccessSimulateResult> {
+  return requestJson<AccessSimulateResult>(
+    IAM_URL,
+    `/api/v1/iam/access/simulate`,
+    cfg,
+    { method: "POST", body: req },
+  );
+}
+
+export async function listIAMUsersBrief(
+  cfg: SessionConfig,
+): Promise<Array<{ id: string; username: string; displayName?: string; groups?: string[]; roles?: string[]; markings?: string[]; effectiveClearance?: string }>> {
+  const res = await requestJson<{
+    users?: Array<{ id: string; username: string; displayName?: string; groups?: string[]; roles?: string[]; markings?: string[]; effectiveClearance?: string }>;
+  }>(IAM_URL, `/api/v1/iam/users`, cfg);
+  return res.users ?? [];
+}

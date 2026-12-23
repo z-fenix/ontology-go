@@ -43,6 +43,7 @@ func (h *Handler) Routes() http.Handler {
 			r.Route("/{type}", func(r chi.Router) {
 				r.Post("/search", wrap(h.search))
 				r.Post("/aggregate", wrap(h.aggregate))
+				r.Post("/export", wrap(h.exportObjects))
 				r.Post("/search/text", wrap(h.textSearch))
 				r.Post("/search/semantic", wrap(h.semanticSearch))
 				r.Post("/search/hybrid", wrap(h.hybridSearch))
@@ -64,6 +65,7 @@ func (h *Handler) Routes() http.Handler {
 			r.Post("/", wrap(h.createObjectSet))
 			r.Post("/search", wrap(h.objectSetSearch))
 			r.Post("/aggregate", wrap(h.objectSetAggregate))
+			r.Post("/export", wrap(h.exportObjectSet))
 			r.Post("/watch", wrap(h.watchObjectSetInline))
 			r.Get("/{objectSetId}", wrap(h.getObjectSet))
 			r.Post("/{objectSetId}/search", wrap(h.objectSetHandleSearch))
@@ -80,6 +82,12 @@ func (h *Handler) Routes() http.Handler {
 			r.Put("/{objectSetId}/shares", wrap(h.replaceSavedObjectSetShares))
 			r.Post("/{objectSetId}/search", wrap(h.savedObjectSetSearch))
 			r.Post("/{objectSetId}/aggregate", wrap(h.savedObjectSetAggregate))
+			r.Post("/{objectSetId}/export", wrap(h.exportSavedObjectSet))
+		})
+		r.Route("/exports", func(r chi.Router) {
+			r.Get("/", wrap(h.listExportJobs))
+			r.Post("/{jobId}/decide", wrap(h.decideExportJob))
+			r.Get("/{jobId}/download", wrap(h.downloadApprovedExportJob))
 		})
 		r.Route("/quiverBoards", func(r chi.Router) {
 			r.Get("/", wrap(h.listQuiverBoards))

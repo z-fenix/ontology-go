@@ -194,6 +194,7 @@ func main() {
 			AuditGroups:      auditGroups,
 			ApproverGroups:   approverGroups,
 			ObjectSets:       &query.PGObjectSetStore{DB: pool},
+			Exports:          query.NewPGExportStore(pool),
 			Outbox:           outboxWatcher,
 			OpenSearch:       searchClient(),
 			PgVector:         pgVecSink,

@@ -1,16 +1,25 @@
 package oms
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/acme/ontology/internal/audit"
+	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/secrets"
+	"github.com/acme/ontology/internal/tenant"
 )
 
 // SetSecrets attaches the AES-256-GCM Secrets Vault store and per-tenant Egress Allowlist store.
@@ -126,7 +135,73 @@ func (h *Handler) putEgressPolicy(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	pol, err := h.egress.UpsertPolicy(r.Context(), principalFrom(r).ID, in)
+	principal := principalFrom(r)
+	orgID := tenant.OrgFrom(r.Context())
+	if orgID == "" {
+		orgID = principal.OrgID
+	}
+	if orgID == "" {
+		orgID = tenant.DefaultOrgID
+	}
+	if h.egress.Pool != nil {
+		var requireDual bool
+		_ = tenant.WithReadTx(tenant.WithOrg(r.Context(), orgID), h.egress.Pool, func(tx pgx.Tx) error {
+			err := tx.QueryRow(r.Context(), `
+SELECT require_dual_approval_for_security
+FROM iam.security_governance_policy
+WHERE org_id = $1`, orgID).Scan(&requireDual)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		})
+		if requireDual {
+			just := audit.JustificationFromHeaders(r.Header)
+			if len(just) < 8 {
+				httpx.WriteError(w, r, apperr.New(http.StatusPreconditionRequired, "SECURITY_JUSTIFICATION_REQUIRED",
+					"EGRESS_POLICY change requires X-Onto-Checkpoint-Justification (>= 8 characters) when Four-Eyes security governance is enabled"))
+				return
+			}
+			reqID := "secchg_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+			payloadRaw, _ := json.Marshal(in)
+			diffSummary := fmt.Sprintf("Update egress policy (mode=%s, allowedHosts=%d, blockPrivateIps=%v, requireHttps=%v)",
+				in.Mode, len(in.AllowedHosts), in.BlockPrivateIPs, in.RequireHTTPS)
+			now := time.Now().UTC()
+			if err := tenant.WithTx(tenant.WithOrg(r.Context(), orgID), h.egress.Pool, func(tx pgx.Tx) error {
+				_, err := tx.Exec(r.Context(), `
+INSERT INTO iam.security_change_request (
+  id, org_id, change_kind, target_id, payload_json, diff_summary, requested_by,
+  justification, status, created_at, updated_at
+) VALUES ($1,$2,'EGRESS_POLICY',$3,$4,$5,$6,$7,'PENDING',$8,$8)`,
+					reqID, orgID, orgID, payloadRaw, diffSummary, principal.ID, just, now)
+				return err
+			}); err != nil {
+				httpx.WriteError(w, r, err)
+				return
+			}
+			if h.notifySvc != nil {
+				_, _ = h.notifySvc.Emit(tenant.WithOrg(r.Context(), orgID), notify.Event{
+					Ontology:        "platform",
+					Category:        "ACTION_APPROVAL",
+					Severity:        "WARNING",
+					Title:           fmt.Sprintf("Security Four-Eyes approval required: EGRESS_POLICY (%s)", orgID),
+					Body:            fmt.Sprintf("%s requested EGRESS_POLICY update: %s. Justification: %s", principal.ID, diffSummary, just),
+					ResourceKind:    "SECURITY_CHANGE_REQUEST",
+					ResourceID:      reqID,
+					RequesterID:     principal.ID,
+					ExcludeActorID:  principal.ID,
+					RecipientGroups: []string{"sys_admin", "platform_admin"},
+				})
+			}
+			httpx.WriteJSON(w, http.StatusAccepted, map[string]any{
+				"status":          "PENDING_APPROVAL",
+				"changeRequestId": reqID,
+				"diffSummary":     diffSummary,
+			})
+			return
+		}
+	}
+	pol, err := h.egress.UpsertPolicy(r.Context(), principal.ID, in)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return

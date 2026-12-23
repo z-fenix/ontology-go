@@ -1337,6 +1337,17 @@ func (h *Handler) handleUpsertRetentionPolicy(w http.ResponseWriter, r *http.Req
 		writeErr(w, http.StatusBadRequest, "ARCHIVE_PREFIX_REQUIRED", "archiveS3Prefix is required when autoArchiveEnabled is true")
 		return
 	}
+	if h.maybeGuardSecurityChange(w, r, in.OrgID, SecChangeAuditRetention, in.OrgID, map[string]any{
+		"retentionDays":      in.RetentionDays,
+		"readAuditMode":      in.ReadAuditMode,
+		"archiveS3Prefix":    in.ArchiveS3Prefix,
+		"autoArchiveEnabled": in.AutoArchiveEnabled,
+		"archiveCron":        in.ArchiveCron,
+		"pruneAfterArchive":  in.PruneAfterArchive,
+	}, fmt.Sprintf("Update audit retention policy (retentionDays=%d, readAuditMode=%s, autoArchive=%v)",
+		in.RetentionDays, in.ReadAuditMode, in.AutoArchiveEnabled)) {
+		return
+	}
 
 	saved, err := h.Svc.Compliance.UpsertRetentionPolicy(ctx, in)
 	if err != nil {

@@ -142,6 +142,14 @@ func (h *Handler) handleCreateSCIMToken(w http.ResponseWriter, r *http.Request) 
 	if !requireOrg(w, cc, orgID) {
 		return
 	}
+	if h.maybeGuardSecurityChange(w, r, orgID, SecChangeSCIMToken, req.Name, map[string]any{
+		"op":            "create",
+		"name":          req.Name,
+		"description":   req.Description,
+		"expiresInDays": req.ExpiresInDays,
+	}, fmt.Sprintf("Issue SCIM 2.0 bearer token %q", req.Name)) {
+		return
+	}
 	tok, raw, err := h.Svc.CreateSCIMToken(
 		r.Context(), orgID, req.Name, req.Description, cc.Identity.User.Username,
 		req.ExpiresInDays, clientIP(r), r.UserAgent(),
@@ -162,6 +170,11 @@ func (h *Handler) handleRevokeSCIMToken(w http.ResponseWriter, r *http.Request) 
 	id := strings.TrimSpace(chi.URLParam(r, "id"))
 	orgID := firstNonEmpty(r.URL.Query().Get("orgId"), cc.Identity.User.OrgID)
 	if !requireOrg(w, cc, orgID) {
+		return
+	}
+	if h.maybeGuardSecurityChange(w, r, orgID, SecChangeSCIMToken, id, map[string]any{
+		"op": "revoke",
+	}, fmt.Sprintf("Revoke SCIM 2.0 bearer token %s", id)) {
 		return
 	}
 	if err := h.Svc.RevokeSCIMToken(r.Context(), orgID, id, cc.Identity.User.Username, clientIP(r), r.UserAgent()); err != nil {
