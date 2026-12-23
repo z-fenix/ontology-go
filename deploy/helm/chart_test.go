@@ -297,3 +297,69 @@ func TestWorkerDeploymentsUseZeroDowntimeRollingUpdate(t *testing.T) {
 		}
 	}
 }
+
+// Links in notifications lead to the console, so every component whose service sends any is told its address.
+func TestSendersOfNotificationsKnowTheConsole(t *testing.T) {
+	raw, err := os.ReadFile("ontology/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values struct {
+		Components map[string]struct {
+			Command []string `yaml:"command"`
+		} `yaml:"components"`
+	}
+	if err := yaml.Unmarshal(raw, &values); err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for name, c := range values.Components {
+		if strings.Contains(source(t, "cmd/"+filepath.Base(c.Command[0])), "notify.NewService(") {
+			want = append(want, name)
+		}
+	}
+	deployment, err := os.ReadFile("ontology/templates/deployment.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	if m := regexp.MustCompile(`has \$name \(list ([^)]*)\)[^\n]*\n(?:\s*\{\{[^\n]*\n)*\s*- name: ONTO_CONSOLE_URL\n`).FindSubmatch(deployment); m != nil {
+		got = strings.Fields(strings.ReplaceAll(string(m[1]), `"`, ""))
+	}
+	if !slices.Equal(sorted(got), sorted(want)) {
+		t.Errorf("%v send notifications, but the chart gives ONTO_CONSOLE_URL to %v", want, got)
+	}
+}
+
+// Whoever installs the chart gets the same alerts as the rule file for a Prometheus without the operator.
+func TestChartHasTheAlertsOfTheRuleFile(t *testing.T) {
+	type alert struct{ wait, severity, domain string }
+	alerts := func(file string) map[string]alert {
+		t.Helper()
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := map[string]alert{}
+		for _, m := range regexp.MustCompile(`(?s)- alert: (\w+)\n.*?\n\s+for: (\w+)\n\s+labels:\n\s+severity: (\w+)\n\s+domain: (\w+)\n`).FindAllStringSubmatch(string(b), -1) {
+			found[m[1]] = alert{m[2], m[3], m[4]}
+		}
+		if n := strings.Count(string(b), "- alert: "); len(found) != n || n == 0 {
+			t.Fatalf("read %d of the %d alerts in %s", len(found), n, file)
+		}
+		return found
+	}
+	file, chart := alerts("../observability/alerts.yaml"), alerts("ontology/templates/prometheusrule.yaml")
+	for name, a := range file {
+		if b, ok := chart[name]; !ok {
+			t.Errorf("the chart lacks alert %s", name)
+		} else if a != b {
+			t.Errorf("alert %s is %+v in the rule file and %+v in the chart", name, a, b)
+		}
+	}
+	for name := range chart {
+		if _, ok := file[name]; !ok {
+			t.Errorf("the rule file lacks alert %s", name)
+		}
+	}
+}

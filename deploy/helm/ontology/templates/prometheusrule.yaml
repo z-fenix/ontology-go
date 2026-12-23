@@ -382,6 +382,38 @@ spec:
             summary: "Automatic canary rollback triggered ({{ `{{ $labels.ontology }}` }}/{{ `{{ $labels.runtime }}` }})"
             description: "Function runtime {{ `{{ $labels.runtime }}` }} on ontology {{ `{{ $labels.ontology }}` }} automatically rolled back a failing canary release."
 
+        - alert: OntologyAgentOnlineEvalScoreDegraded
+          expr: onto_agent_online_eval_score{namespace="{{ .Release.Namespace }}"} < 0.70
+          for: 10m
+          labels:
+            severity: warning
+            domain: agent
+          annotations:
+            summary: "Online LLM-as-a-Judge score degraded ({{ `{{ $labels.ontology }}` }}/{{ `{{ $labels.target_name }}` }})"
+            description: "Sampled online evaluation quality score for {{ `{{ $labels.target_kind }}` }} {{ `{{ $labels.target_name }}` }} in {{ `{{ $labels.ontology }}` }} fell below 0.70."
+
+        - alert: OntologyAgentPromptInjectionSpike
+          expr: sum by (category, action) (increase(onto_agent_security_events_total{namespace="{{ .Release.Namespace }}",action=~"BLOCKED|DOWNGRADED_HITL"}[15m])) > 10
+          for: 2m
+          labels:
+            severity: critical
+            domain: security
+          annotations:
+            summary: "Prompt injection defense spike ({{ `{{ $labels.category }}` }}/{{ `{{ $labels.action }}` }})"
+            description: "More than 10 prompt injection blocks or taint HITL downgrades occurred in 15 minutes."
+
+        - alert: OntologyAgentTemporalWorkflowFailureRate
+          expr: |
+            sum(rate(onto_agent_workflow_runs_total{namespace="{{ .Release.Namespace }}",status="FAILED"}[10m]))
+            / clamp_min(sum(rate(onto_agent_workflow_runs_total{namespace="{{ .Release.Namespace }}"}[10m])), 0.001) > 0.15
+          for: 5m
+          labels:
+            severity: warning
+            domain: agent
+          annotations:
+            summary: "High Agent Temporal workflow failure ratio"
+            description: "More than 15% of durable Agent Temporal workflow runs ended in FAILED status over the last 10 minutes."
+
         - alert: OntologyNotificationDeadLetters
           expr: onto_notify_dead_letters{namespace="{{ .Release.Namespace }}"} > 0
           for: 5m

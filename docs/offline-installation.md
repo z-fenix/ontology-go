@@ -132,6 +132,8 @@ helm install ontology charts/ontology-[0-9]*.tgz -f values.yaml --timeout 10m
 kubectl rollout status deployment/ontology-iam --timeout 10m
 ```
 
+自动化规则、回写投递、定时管道、邮件/飞书/钉钉通知和审计冷归档由 `automate` 组件执行，它默认关闭。用到任何一项，就在 `values.yaml` 里加上 `components.automate.enabled: true`。通知里的链接指向 `security.consoleUrl`。
+
 ## 6. 给平台服务一个令牌
 
 服务用它读取本体。以第一个管理员登录并签发（有效期一年，到期前重做这一步）：
