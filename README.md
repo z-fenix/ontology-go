@@ -907,9 +907,9 @@ worker 进程里定期扫描两类卡住的执行，默认每分钟一次，只�
 
 ## 容器镜像与 Helm
 
-- **已发布的版本**：镜像在 `ghcr.io/z-fenix/ontology*`，chart 在 `oci://ghcr.io/z-fenix/charts/ontology`，都有签名。版本号、发布步骤与核对签名的方法见[发布](docs/releasing.md)，升级前读[升级说明](docs/upgrading.md)。
-- **离线安装**：没有外网的集群用发布页的离线安装包，步骤见[离线安装](docs/offline-installation.md)。`make offline-package` 制作安装包，`make test-offline` 在断网的 k3s 里照文档装一遍；它会让内核加载 `br_netfilter`，可能干扰本机其他容器，所以只在 CI 或虚拟机里运行。
-- `make docker-build`：按 `docker-bake.hcl` 构建一个版本的全部 9 个镜像：包含全部二进制的 `ontology`（distroless、非 root）、迁移、两个函数运行时、4 套前端和 PostgreSQL。只要其中一个时用 `docker buildx bake web-console` 这样的写法。
+- **已发布的版本**：镜像在 `ghcr.io/z-fenix/ontology*`（全量支持 `linux/amd64` 与 `linux/arm64` 双架构），chart 在 `oci://ghcr.io/z-fenix/charts/ontology`，都有签名。版本号、发布步骤与核对签名的方法见[发布](docs/releasing.md)，升级前读[升级说明](docs/upgrading.md)。
+- **离线安装**：没有外网的集群按 CPU 架构下载发布页的 `ontology-offline-<版本>-<arch>.tar` 离线安装包，步骤见[离线安装](docs/offline-installation.md)。`ARCH=amd64 make offline-package`（或 `ARCH=arm64`）制作安装包，`make test-offline` 在断网的 k3s 里照文档装一遍；它会让内核加载 `br_netfilter`，可能干扰本机其他容器，所以只在 CI 或虚拟机里运行。
+- `make docker-build`：按 `docker-bake.hcl` 构建当前主机架构（或通过 `PLATFORMS="linux/amd64,linux/arm64"` 构建发布级双架构）的全部 10 个镜像：包含全部纯 Go 二进制的 `ontology`（distroless、非 root）、独立 DuckDB/Iceberg 管道引擎 `ontology-pipeline-runner`、迁移、两个函数运行时、4 套前端和 PostgreSQL（官方双架构 `postgres:19` + 原生 PGDG PostGIS 3 + pgvector + pgBackRest）。只要其中一个时用 `docker buildx bake web-console` 这样的写法。
 - `deploy/helm/ontology`：
   - `imageRegistry` 让全部镜像改从你的内部仓库拉取。
   - 前端镜像不含任何地址：登录服务和其他页面的地址由 chart 写入 `/config.js`，来自 `security.iamPublicUrl` 和 `ingress.hosts`。
@@ -1179,7 +1179,7 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 - **Copy-on-Write `Scenarios` 数据推演沙箱（迁移 `000013`）**：新增 `/api/v1/ontologies/{ont}/scenarios`（`POST` 创建、`GET` 列表/详情、`POST /{id}/propose`、`POST /{id}/commit`、`POST /{id}/upgrade`、`POST /{id}/discard`）与 `X-Onto-Scenario` 请求头。沙箱内执行 Action 拦截全部外部 `WRITEBACK` 与 `SIDE_EFFECT` 副作用，仅写入 `edits.scenario_object_overlay`、`edits.scenario_link_overlay` 与 `edits.scenario_action`；读侧在 SQL 编译期通过 `UNION ALL` Overlay 零拷贝融合基线与沙箱增量，OpenSearch 全文/语义/混合检索自动剔除沙箱已删或失配对象并补齐脏对象匹配；`Commit` 严格校验基线 `_version` 乐观锁（冲突报 `409 STALE_OBJECT`）；当激活本体版本发生变更时默认阻断（非破坏性变更报 `409 SCENARIO_VERSION_CHANGED`，破坏性变更报 `409 SCENARIO_SCHEMA_OUTDATED`），必须由人工在 API / `web/console`（或经 MCP `scenario_upgrade` Elicitation 确认）显式调用 `POST /scenarios/{id}/upgrade` 确认适配至新版本后方可继续，通过后在 Temporal 工作流中按序重放多步写回（失败逆向补偿）并原子提交至主库。
 - **只读计算函数（`FunctionType`）与受控 Webhook / 内部 OSDK 代理**：新增顶层 `functionTypes` 元模型（规则 `FT001`–`FT007`，`kind: llm` 的 AI 函数只能使用只读工具；支持标量、`struct`、`geopoint`、`array`、`objectRef<T|@Iface>`、`objectRefList`、`objectSet` 入参与强类型返回）及 `POST /api/v1/ontologies/{ont}/functions/{function}/execute`。TypeScript（`registerQuery`）与 Python（`@query_function`）运行时通过单次回调令牌访问宿主声明式 Webhook 代理（未在 `webhooks:` 白名单声明一律返回 `403 WEBHOOK_NOT_DECLARED`）以及绑定当前调用者身份与 `X-Onto-Scenario` 的内部只读 OSDK 代理。
 - **两阶段 S3 附件（`attachment`）与文本抽取向量化**：新增 `POST /attachments/upload`（`staging/{uploader}/{id}` 暂存与 24h 孤儿自动清扫）、`GET /attachments/{id}` 与 `GET /attachments/{id}/download`；Action 提交引用后原子绑定至 `(object_type, pk, property)`，预签名下载 URL 严格受父对象 OpenFGA `viewer` 与属性敏感度脱敏双重门禁保护。`OT008` 扩展支持 `vector(N)` 从 `attachment` 派生（内置纯文本抽取，可选 `ONTO_TEXT_EXTRACTOR_URL` 对接 PDF/OCR）。
-- **强类型 `struct` 与原生 PostGIS `geopoint`（迁移 `000014`）**：`struct` 支持最多 3 层强类型 `fields` 嵌套 schema 校验（`OT020`）以及 `where` / `orderBy` / `groupBy` 点号路径下推；开发与 CI 数据库统一为基于 `postgis/postgis:19-3.7` 并加装 pgvector 的镜像（`deploy/dev/postgres.Dockerfile`），`geopoint` 列采用原生 PostGIS `GEOGRAPHY(Point, 4326)` 存储并自动创建 GiST 空间索引，支持 `ST_DWithin`（`withinDistance`）、`ST_MakeEnvelope` + `ST_Intersects`（`withinBoundingBox`）及 OpenSearch `geo_distance` / `geo_bounding_box`。
+- **强类型 `struct` 与原生 PostGIS `geopoint`（迁移 `000014`）**：`struct` 支持最多 3 层强类型 `fields` 嵌套 schema 校验（`OT020`）以及 `where` / `orderBy` / `groupBy` 点号路径下推；开发与 CI 数据库统一为基于官方双架构 `postgres:19` 并安装原生 PGDG PostGIS 3、pgvector 与 pgBackRest 的镜像（`deploy/dev/postgres.Dockerfile`），`geopoint` 列采用原生 PostGIS `GEOGRAPHY(Point, 4326)` 存储并自动创建 GiST 空间索引，支持 `ST_DWithin`（`withinDistance`）、`ST_MakeEnvelope` + `ST_Intersects`（`withinBoundingBox`）及 OpenSearch `geo_distance` / `geo_bounding_box`。
 - **成熟纯 Go 生态数据源连接器与 S3 客户端**：`attachment` 与 S3 Parquet 连接器基于官方 `aws-sdk-go-v2/service/s3`（含 SigV4 预签名上传/下载与分页列举）；`indexer` 集成纯 Go 零 CGO 的 **Kafka / Redpanda Debezium CDC 消费者**（`twmb/franz-go` `kgo`/`kadm`，`READ_COMMITTED` 隔离级别与 `indexer.kafka_offset` 原子位点）、**MySQL 连接器**（`go-sql-driver/mysql` + `database/sql` 连接池）与 **S3 Apache Parquet 批同步连接器**（`parquet-go/parquet-go`）。
 - **OpenAPI / SDK / GraphQL / MCP 全栈对齐**：OpenAPI、TypeScript/Python/Java/Go SDK（`client.scenarios`、`client.withScenario`、`client.attachments`、`client.functions.<fn>`、空间过滤算子与强类型 `struct`）、GraphQL 网关（`GeoPoint`、强类型 `struct` Object、`FunctionType` Query 字段及 `X-Onto-Scenario` 透传）与 MCP Server（`function_<apiName>` 只读工具与 `X-Onto-Scenario` 透传）全部对齐。
 
@@ -1206,3 +1206,17 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 公共参数：`--oms`（默认 `$ONTO_OMS_URL`）、`--ontology`（默认 `$ONTO_ONTOLOGY`，再默认 `mro`；`publish` 默认取本地本体的 apiName）、`--format text|json`、`--actor`、`--timeout`。
 
 为了支持 `show` 和 `delete`，OMS 新增了两个接口：`GET /api/v1/ontologies/{ont}/branches/{branch}` 和 `DELETE /api/v1/ontologies/{ont}/branches/{branch}`（后者把 OPEN 分支标为 CLOSED，需要 `ONTO_OMS_OWNER_GROUPS` 成员身份；已合并或已关闭的分支返回 409 `BRANCH_NOT_OPEN`）。
+
+## 企业级扩展与 v0.4.0 完整闭环
+
+自 `v0.3.0` 之后，平台已在 `main` 完成全部门槛三与门槛四能力建设（详见 [docs/roadmap.md](docs/roadmap.md) 与 [docs/upgrading.md](docs/upgrading.md)）：
+
+- **独立 DuckDB + Apache Iceberg v2 管道引擎（`pipeline-runner/`）**：唯一使用 CGO 的隔离进程，预置离线 DuckDB 扩展（`--network=none` 可运行），支持可视化 9 种算子、只读 SQL 沙箱、Python `@transform` 容器、数据集分支/回滚/不可变 Time-Travel 及 O(delta) 增量快照消费。
+- **变更提案与全局分支（`ontoctl proposal`）**：主干保护策略（`OPTIONAL`/`PROTECTED`）、4 项合并前门禁、禁止自批、锚定评论、覆盖模型/管道/函数/编码规则/Iceberg 的全局 CoW 分支、`global-diff`、三栏冲突解决器与非主干零 DDL 读预览 + Scenario 写隔离。
+- **轻量无 K8s 函数托管（`internal/fnhost`、`ontoctl fn`）**：支持 `DockerDriver`（Docker / Rootless Podman 只读非 Root 隔离沙箱）与 `ExternalDriver`，统一 Go（`pkg/functionsdk` + `runtimes/go`）、TypeScript、Python HTTP 协议，支持不可变版本、1% 精度灰度分流、熔断自动回滚与分支绑定晋升。
+- **语义与动作内核**：`POST /actionRuns/{id}/undo` 动作撤销、`createOrModifyObject`、`applyBatch(atomic: true)`、永久可保存与共享对象集（`sos_*`）、多数据源融合绑定、对象化关系（`viaObjectType`）与接口多继承 DAG（`extends`）。
+- **智能体平台与安全护栏（`ontoctl agent`）**：一等可版本化 `AgentType`、Temporal 持久化工作流（`agent-workflows` 队列，断电/强杀断点自愈）、独立模型评委打分（LLM-as-a-Judge）与在线抽样评测、四层提示词注入防护（直接拦截/间接 Nonce 隔离/污点写降级审批/金丝雀防泄密）。
+- **多页面应用搭建与共享分析（`ontoctl quiver`）**：Workshop 多页面导航、服务端聚合通用图表、零 `eval` 声明式事件引擎、可编辑甘特图、应用/页面级服务端权限强裁剪，以及 PostgreSQL 19 租户 RLS 持久化共享 Quiver 看板。
+- **全渠道通知与开发者生态（`ontoctl notify` / `sdk` / `package`）**：站内实时 SSE 收件箱、邮件 SMTP / 飞书 / 钉钉加签机器人与 5 级退避投递；按应用裁剪的最小暴露面 SDK 与零依赖 React Hooks（`react-package`）；SemVer v2 资产包依赖拓扑解析、租户仓库与升级回滚。
+- **高阶分析检索、同步硬化与业务/AIP 闭环**：`countDistinct`/`percentile`/`dateHistogram`/`range` 聚合、OpenSearch/pgvector 双后端安全裁剪 Facets + 游标翻页 + `ONTO_RERANK_URL` 重排 + CoW 沙箱检索融合；5,000 行分批可续传全量同步与可选 PostgreSQL 逻辑复制实时 WAL CDC；Automate 指数退避重试、阈值 SQL 下推与 PG/MySQL 时序聚合；文档到对象自动抽取流水线、受控 Excel/CSV 批量导入向导、对象级协作评论与 `@提及`、7 层端到端全局血缘图。
+- **审计自动冷归档、SCIM 2.0 与双架构交付**：`automate-service` 按租户 Cron 将 4 张不可篡改审计账本按日导出为 S3 Parquet + SHA-256 `manifest.json` 并回读验签，超法定 180 天后受控裁剪并写 `PURGE_ANCHOR`（配套第 40 条告警 `OntologyAuditColdArchiveFailed`）；`iam-service` 提供标准 RFC 7643/7644 `/scim/v2` 目录同步（离职即时吊销全部 Session/RT/PAT）；全栈 10 镜像与离线包均原生支持 `linux/amd64` + `linux/arm64`，`web/console` 全面实现纯简体中文与纯英文双语体验。

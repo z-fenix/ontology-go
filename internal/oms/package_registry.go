@@ -96,15 +96,15 @@ type UninstallPackageInput struct {
 
 // PackageLifecycleResult reports the outcome of an upgrade, rollback, or uninstall operation.
 type PackageLifecycleResult struct {
-	Action           string                  `json:"action"` // UPGRADE | ROLLBACK | UNINSTALL
-	PackageName      string                  `json:"packageName"`
-	FromVersion      string                  `json:"fromVersion"`
-	ToVersion        string                  `json:"toVersion,omitempty"`
-	TargetOntology   string                  `json:"targetOntology"`
-	Install          *PackageInstallRecord   `json:"install,omitempty"`
-	InstalledSteps   []PackageInstallRecord  `json:"installedSteps,omitempty"`
-	Publish          *PublishResult          `json:"publish,omitempty"`
-	RemainingActive  int                     `json:"remainingActive"`
+	Action          string                 `json:"action"` // UPGRADE | ROLLBACK | UNINSTALL
+	PackageName     string                 `json:"packageName"`
+	FromVersion     string                 `json:"fromVersion"`
+	ToVersion       string                 `json:"toVersion,omitempty"`
+	TargetOntology  string                 `json:"targetOntology"`
+	Install         *PackageInstallRecord  `json:"install,omitempty"`
+	InstalledSteps  []PackageInstallRecord `json:"installedSteps,omitempty"`
+	Publish         *PublishResult         `json:"publish,omitempty"`
+	RemainingActive int                    `json:"remainingActive"`
 }
 
 func newPackageReleaseID() string {

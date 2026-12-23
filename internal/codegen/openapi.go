@@ -490,7 +490,7 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 					"query": m{"type": "string"}, "where": ref(tn + "Where"),
 					"pageSize": m{"type": "integer", "minimum": 1, "maximum": 500}, "pageToken": m{"type": "string"},
 					"facets": m{"type": "array", "items": ref("FacetRequest")}, "rerank": m{"type": "boolean"},
-					"rerankTopN": m{"type": "integer", "minimum": 1, "maximum": 50},
+					"rerankTopN":      m{"type": "integer", "minimum": 1, "maximum": 50},
 					"ontologyVersion": m{"type": "integer", "format": "int64"},
 				}}
 				paths[objBase+"/search/text"] = m{"servers": querySrv, "post": m{
@@ -517,10 +517,10 @@ func OpenAPIDocument(ont *spec.CompiledOntology, opts OpenAPIOptions) (m, error)
 				schemas[tn+"HybridSearchRequest"] = m{"type": "object", "required": []string{"query"}, "additionalProperties": false, "properties": m{
 					"query": m{"type": "string"}, "where": ref(tn + "Where"),
 					"pageSize": m{"type": "integer", "minimum": 1, "maximum": 500}, "pageToken": m{"type": "string"},
-					"k": m{"type": "integer", "minimum": 1, "maximum": 500},
+					"k":          m{"type": "integer", "minimum": 1, "maximum": 500},
 					"textWeight": m{"type": "number", "format": "double"}, "vectorWeight": m{"type": "number", "format": "double"},
 					"facets": m{"type": "array", "items": ref("FacetRequest")}, "rerank": m{"type": "boolean"},
-					"rerankTopN": m{"type": "integer", "minimum": 1, "maximum": 50},
+					"rerankTopN":      m{"type": "integer", "minimum": 1, "maximum": 50},
 					"ontologyVersion": m{"type": "integer", "format": "int64"},
 				}}
 				paths[objBase+"/search/hybrid"] = m{"servers": querySrv, "post": m{

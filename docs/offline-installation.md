@@ -8,7 +8,7 @@
 
 | | 要求 |
 | :--- | :--- |
-| 集群 | Kubernetes 1.30 以上，**linux/amd64** 节点，有默认存储类。试用至少 4 核、8 GB 内存、60 GB 磁盘 |
+| 集群 | Kubernetes 1.30 以上，**linux/amd64** 或 **linux/arm64** 节点，有默认存储类。试用至少 4 核、8 GB 内存、60 GB 磁盘 |
 | 安装机器 | 能访问集群的 Linux，已装 `kubectl`、`helm`、`curl` |
 | 域名与证书 | 登录服务和控制台各一个内网域名，以及浏览器信任的证书 |
 
@@ -18,12 +18,12 @@ PostgreSQL（含 PostGIS、pgvector）、OpenFGA、Temporal 和对象存储可�
 
 ## 1. 下载并核对
 
-在能上网的机器上，从[发布页](https://github.com/z-fenix/ontology-go/releases)下载 `ontology-offline-<版本>.tar`、`.tar.sha256` 和 `.tar.sigstore.json`，用 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 确认它由本仓库的发布流水线生成：
+在能上网的机器上，按目标集群 CPU 架构（`amd64` 或 `arm64`）从[发布页](https://github.com/z-fenix/ontology-go/releases)下载对应的 `ontology-offline-<版本>-<arch>.tar`、`.tar.sha256` 和 `.tar.sigstore.json`，用 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 确认它由本仓库的发布流水线生成（以下以 `amd64` 为例，ARM64 集群替换为 `arm64`）：
 
 ```sh
-sha256sum -c ontology-offline-0.3.0.tar.sha256
-cosign verify-blob ontology-offline-0.3.0.tar --bundle ontology-offline-0.3.0.tar.sigstore.json \
-  --certificate-identity https://github.com/z-fenix/ontology-go/.github/workflows/release.yml@refs/tags/v0.3.0 \
+sha256sum -c ontology-offline-0.4.0-amd64.tar.sha256
+cosign verify-blob ontology-offline-0.4.0-amd64.tar --bundle ontology-offline-0.4.0-amd64.tar.sigstore.json \
+  --certificate-identity https://github.com/z-fenix/ontology-go/.github/workflows/release.yml@refs/tags/v0.4.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 

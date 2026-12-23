@@ -4,9 +4,9 @@
 
 | 产物 | 位置 |
 | :--- | :--- |
-| 9 个镜像（linux/amd64） | `ghcr.io/z-fenix/ontology`、`ontology-migrate`、`ontology-runtime-{python,typescript}`、`ontology-web-{console,mro,supply-chain,enterprise-workbench}`、`ontology-postgres` |
+| 10 个双架构镜像（`linux/amd64`、`linux/arm64`） | `ghcr.io/z-fenix/ontology`、`ontology-pipeline-runner`、`ontology-migrate`、`ontology-runtime-{python,typescript}`、`ontology-web-{console,mro,supply-chain,enterprise-workbench}`、`ontology-postgres` |
 | 2 个 Helm chart | `oci://ghcr.io/z-fenix/charts/ontology`、`oci://ghcr.io/z-fenix/charts/ontology-dependencies`（PostgreSQL、OpenFGA、Temporal、对象存储各一个副本，供试用） |
-| 离线安装包 | GitHub 发布页的 `ontology-offline-<版本>.tar`，见[离线安装](offline-installation.md) |
+| 双架构离线安装包 | GitHub 发布页的 `ontology-offline-<版本>-amd64.tar` 与 `ontology-offline-<版本>-arm64.tar`，见[离线安装](offline-installation.md) |
 
 镜像、chart 和离线包的版本号都来自 `deploy/helm/*/Chart.yaml`，程序报告的版本也是它（`ontoctl version`）。标签与它不一致时，流水线在发布前失败。
 
@@ -20,15 +20,15 @@
 2. 合并后在 `main` 上打标签并推送：
 
    ```sh
-   git tag -a v0.3.0 -m v0.3.0
-   git push origin v0.3.0
+   git tag -a v0.4.0 -m v0.4.0
+   git push origin v0.4.0
    ```
 
 3. 流水线依次：核对版本号 → 运行 CI 的全部检查（含升级测试）→ 发布镜像和 chart 并签名 → 用刚发布的镜像制作离线包，在没有外网的集群里装一遍 → 创建 GitHub 发布页。
 
 中途失败时重新运行即可，同一版本会被覆盖。发布页一旦创建，这个版本就不能再改，有问题请发布新版本。
 
-新增镜像或 chart 后，第一次发布完要确认不登录也能拉取；拉取不到时，在 GitHub 的 Packages 页面把它改为公开。`v0.3.0` 的 9 个镜像和 2 个 chart 都可以直接拉取。
+新增镜像或 chart 后，第一次发布完要确认不登录也能拉取；拉取不到时，在 GitHub 的 Packages 页面把它改为公开。`v0.3.0` 的 9 个镜像和 2 个 chart 均可直接拉取；`v0.4.0` 新增 `ontology-pipeline-runner` 镜像，发布后请同样设为公开。
 
 ## 升级测试
 
@@ -45,9 +45,9 @@
 镜像和 chart 由流水线以 GitHub 身份签名（cosign，无需密钥），镜像还附有 SBOM 和构建来源：
 
 ```sh
-cosign verify ghcr.io/z-fenix/ontology:0.3.0 \
-  --certificate-identity https://github.com/z-fenix/ontology-go/.github/workflows/release.yml@refs/tags/v0.3.0 \
+cosign verify ghcr.io/z-fenix/ontology:0.4.0 \
+  --certificate-identity https://github.com/z-fenix/ontology-go/.github/workflows/release.yml@refs/tags/v0.4.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-docker buildx imagetools inspect ghcr.io/z-fenix/ontology:0.3.0 --format '{{ json .SBOM }}'
-docker buildx imagetools inspect ghcr.io/z-fenix/ontology:0.3.0 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect ghcr.io/z-fenix/ontology:0.4.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/z-fenix/ontology:0.4.0 --format '{{ json .Provenance }}'
 ```

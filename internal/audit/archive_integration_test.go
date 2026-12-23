@@ -100,8 +100,8 @@ func TestIntegrationAuditColdArchiveAndStrictRLS(t *testing.T) {
 	})
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	oldDay := utcDayStart(now.AddDate(0, 0, -200))   // > 180d (eligible for prune)
-	recentDay := utcDayStart(now.AddDate(0, 0, -2))  // < 180d (protected by 180d statutory floor)
+	oldDay := utcDayStart(now.AddDate(0, 0, -200))  // > 180d (eligible for prune)
+	recentDay := utcDayStart(now.AddDate(0, 0, -2)) // < 180d (protected by 180d statutory floor)
 	oldTS := oldDay.Add(10 * time.Hour)
 	recentTS := recentDay.Add(14 * time.Hour)
 

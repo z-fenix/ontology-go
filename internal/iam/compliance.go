@@ -1498,12 +1498,12 @@ func (h *Handler) handleRunColdArchive(w http.ResponseWriter, r *http.Request) {
 	}
 	if !in.DryRun {
 		h.Svc.audit(ctx, cc.Identity.User.OrgID, cc.Identity.User.Username, "compliance.audit_archive_run", "audit_archive", cc.Identity.User.OrgID, "SUCCESS", clientIP(r), r.UserAgent(), map[string]any{
-			"pruneRequested":    summary.PruneRequested,
-			"beforeDate":        summary.BeforeDate,
-			"totalArchivedRows": summary.TotalArchived,
+			"pruneRequested":     summary.PruneRequested,
+			"beforeDate":         summary.BeforeDate,
+			"totalArchivedRows":  summary.TotalArchived,
 			"totalArchivedBytes": summary.TotalBytes,
-			"totalPrunedRows":   summary.TotalPruned,
-			"failures":          summary.Failures,
+			"totalPrunedRows":    summary.TotalPruned,
+			"failures":           summary.Failures,
 		})
 	}
 	writeJSON(w, http.StatusOK, summary)

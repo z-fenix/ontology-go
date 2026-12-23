@@ -110,15 +110,15 @@ type ArchiveRunOptions struct {
 
 // ArchiveTablePlan describes candidate UTC days found during dry-run or execution.
 type ArchiveTablePlan struct {
-	TableName          string   `json:"tableName"`
-	PendingDates       []string `json:"pendingDates"`
-	PrunableDates      []string `json:"prunableDates"`
-	ArchivedDays       int      `json:"archivedDays"`
-	PrunedDays         int      `json:"prunedDays"`
-	ArchivedRows       int64    `json:"archivedRows"`
-	ArchivedBytes      int64    `json:"archivedBytes"`
-	PrunedRows         int64    `json:"prunedRows"`
-	Error              string   `json:"error,omitempty"`
+	TableName     string   `json:"tableName"`
+	PendingDates  []string `json:"pendingDates"`
+	PrunableDates []string `json:"prunableDates"`
+	ArchivedDays  int      `json:"archivedDays"`
+	PrunedDays    int      `json:"prunedDays"`
+	ArchivedRows  int64    `json:"archivedRows"`
+	ArchivedBytes int64    `json:"archivedBytes"`
+	PrunedRows    int64    `json:"prunedRows"`
+	Error         string   `json:"error,omitempty"`
 }
 
 // ArchiveRunSummary summarizes one org-level cold-archive run.

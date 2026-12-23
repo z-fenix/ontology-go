@@ -1,6 +1,48 @@
 # 升级说明
 
-本页说明如何升级到 **0.3.0**，第一个带版本号的版本。起点可以是 `a154a31`（2026-12-18 合并）或之后的任何提交；已经在 `732adb1` 上的部署只需处理迁移 `000039` 及以后的内容和标有“（新）”的条目。
+---
+
+## 升级到 0.4.0（从 0.3.0 升级）
+
+**0.4.0** 完整交付了门槛三与门槛四全部企业级能力（DuckDB/Iceberg 独立管道引擎、变更提案与全局分支、轻量无 K8s 函数托管与灰度回滚、语义与动作内核、版本化 AgentType + Temporal 工作流与提示词注入防护、多页面 Workshop 与持久化共享 Quiver、全渠道通知中心、按应用裁剪 SDK + React Hooks + SemVer 资产包仓库、高阶分析聚合与检索引擎增强、分批可续传同步与 PG 逻辑复制 CDC、文档抽取流水线与批量导入/对象评论/7 层血缘、S3 Parquet 审计自动冷归档、标准 SCIM 2.0 目录同步及全栈 `linux/amd64` + `linux/arm64` 双架构镜像）。
+
+### 0.4.0 升级步骤
+
+1. [备份](backup-and-restore.md)，并核对下方配置项（特别是新增的 `ONTO_PIPELINE_RUNNER_TOKEN` 与 S3 凭据分配）。
+2. 执行数据库迁移 `000052`–`000063`（Helm 在 `helm upgrade` 时由迁移 Hook 自动执行）。所有新表均默认启用 PostgreSQL 19 严格行级隔离（`ENABLE`/`FORCE ROW LEVEL SECURITY`）并授予 `onto_tenant_rls` 角色。
+3. 滚动更新服务并部署新增的 `ontology-pipeline-runner`（Helm 默认开启 `pipelineRunner.enabled=true`）。
+4. 用 `recovery check` 核对密钥、附件与权限，再重新发布最新本体以激活新模型特性。
+
+### 0.4.0 数据库迁移（`000052`–`000063`）
+
+| 迁移 | 内容 | 注意 |
+| :--- | :--- | :--- |
+| `000052` | DuckDB + Apache Iceberg v2 数据集、分支与异步运行任务表（`pipeline.*`、`iceberg_catalog.*`） | 需先完成迁移再启用 `pipeline-runner`；纯新增表，无锁表风险 |
+| `000053` | 变更提案、评审、评论、主干保护与全局 CoW 分支叠加层（`oms.change_proposal` 等） | 默认主干保护模式为 `OPTIONAL`，不改变现有直发工作流 |
+| `000054` | 轻量容器函数托管包、不可变版本与灰度分流规则表（`oms.function_package` 等） | 彻底移除进程内 `runtime: go` 执行，改由统一 HTTP 容器运行时提供 |
+| `000055` | 动作撤销状态列、可保存与共享永久对象集（`query.saved_object_set` / `share`）及多源对象状态 | 纯增列与新表，兼容存量动作历史与对象数据 |
+| `000056`–`000057` | 可版本化 `AgentType`、Temporal 工作流运行状态、LLM-as-a-Judge 评测、在线抽样评测与四层注入防护审计表（`agent.security_event` 等） | 需配置 `ONTO_TEMPORAL_HOSTPORT` 才能运行持久化智能体工作流，未配置时严格返回 `503` |
+| `000058` | 服务端持久化与共享 Quiver 分析看板表（`query.quiver_board` / `share`） | 控制台彻底移除 `localStorage` 存储；旧浏览器本地草稿不会自动迁移 |
+| `000059` | 全渠道通知中心（`notify.channel`、`inbox_item`、`user_preference`、`delivery`） | `automate-service` 自动启动多副本安全通知投递工作器；Nginx/Ingress 需对 `/oms/` 关闭响应缓冲以支持 SSE |
+| `000060` | 开发者应用与 SDK 版本（`oms.sdk_application*`）及租户资产包仓库（`oms.package_release` / `package_install` 扩展） | 向后兼容 v1 `.ontopkg.tar.gz` 资产包 |
+| `000061` | 分批可续传全量同步状态与对账表（`indexer.sync_epoch_pk`）、Automate 指数退避重试列 | 首次大表全量同步将按每批 5,000 行短事务提交；开启 `syncMode: logical_replication` 需 PostgreSQL `wal_level=logical` |
+| `000062` | 文档到对象自动抽取流水线（`media.extraction_pipeline`）与对象级协作评论（`oms.object_comment`） | 通知中心新增 `COMMENT_MENTION` 与 `EXTRACTION_REVIEW` 两类订阅偏好 |
+| `000063` | 审计自动冷归档调度字段、不可变回执账本（`iam.audit_archive_receipt`）、`iam.user.external_id` 与 SCIM 2.0 令牌表（`iam.scim_token`） | `iam.audit_retention_policy` 仍硬性保持 `retention_days >= 180`；未开启 `auto_archive_enabled` 时不自动执行归档 |
+
+### 0.4.0 新增配置与运维注意事项
+
+- **独立管道引擎（`ontology-pipeline-runner`）**：新增唯一允许使用 CGO 的独立容器镜像（内嵌 DuckDB v2.0.1 离线扩展）。Secret 中需提供 `ONTO_PIPELINE_RUNNER_TOKEN`（Helm 已纳入 `oms`、`automate` 与 `pipelineRunner` 的 `secretKeys`）。
+- **审计冷归档与 S3 凭据**：`iam-service` 与 `automate-service` 现已接入 `ONTO_S3_*`（及可选独立归档桶 `ONTO_AUDIT_ARCHIVE_S3_BUCKET` 与调度间隔 `ONTO_AUDIT_ARCHIVE_INTERVAL`，默认 `1h`），Helm `iam` / `automate` 组件已同步列出 `ONTO_S3_ACCESS_KEY`、`ONTO_S3_SECRET_KEY`、`ONTO_S3_SESSION_TOKEN`。未配置 S3 或租户 `archiveS3Prefix` 时严格报错且绝不删除热库。
+- **语义重排（可选）**：`query-service` 支持通过 `ONTO_RERANK_URL`、`ONTO_RERANK_API_KEY`、`ONTO_RERANK_MODEL` 接入外部 HTTP 重排服务（Helm `query` 已加入 `ONTO_RERANK_API_KEY`）；未配置但请求显式传 `rerank: true` 时返回 `503 RERANK_NOT_CONFIGURED`。
+- **IAM SCIM 2.0 目录同步**：暴露标准 `/scim/v2`（`ServiceProviderConfig`、`Schemas`、`ResourceTypes`、`Users`、`Groups`），需在控制台「统一身份与权限 → SCIM 2.0 目录同步」签发租户专属 Bearer 令牌。停用或删除用户将即时吊销该用户的全部活跃 Session、Refresh Token 与 PAT。
+- **Prometheus 告警规则升级至 40 条**：`deploy/observability/alerts.yaml` 与 Helm `PrometheusRule` 新增函数灰度自动回滚、智能体注入/在线评测、通知死信/投递失败率及审计冷归档失败（`OntologyAuditColdArchiveFailed`）等规则，升级时请一并同步告警配置。
+- **全栈双架构与数据库基础镜像变更**：全量 10 个发布镜像均支持 `linux/amd64` 与 `linux/arm64`。`ontology-postgres` 底层镜像改为官方双架构 `postgres:19` + PGDG 原生 `postgresql-19-postgis-3`、`postgresql-19-pgvector` 与 `pgbackrest`；既有 `amd64` 数据卷可直接升级，跨架构迁移请使用 `pg_dump`/逻辑备份或 `pgBackRest` 恢复。离线安装包命名升级为 `ontology-offline-<版本>-<arch>.tar`。
+
+---
+
+## 历史版本：升级到 0.3.0
+
+本节说明如何从早期提交升级到 **0.3.0**（第一个带版本号的版本）。起点可以是 `a154a31`（2026-12-18 合并）或之后的任何提交；已经在 `732adb1` 上的部署只需处理迁移 `000039` 及以后的内容和标有“（新）”的条目。
 
 1. [备份](backup-and-restore.md)，并通读本页，处理第 2、3 节。
 2. 执行数据库迁移。Helm 在 `helm upgrade` 时自动先做这一步。迁移后、更新前，旧版服务可以继续工作，除非第 1 节另有说明。
