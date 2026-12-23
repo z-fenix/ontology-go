@@ -305,7 +305,7 @@ describe("Render Hints, Workshop Bulk/Inline Ops, Vertex Graph Analytics & Live 
             { status: 428, headers: { "Content-Type": "application/json" } },
           );
         }
-        return new Response(new Blob(["%PDF-1.4 mock"], { type: "application/pdf" }), {
+        return new Response("%PDF-1.4 mock", {
           status: 200,
           headers: {
             "Content-Type": "application/pdf",
