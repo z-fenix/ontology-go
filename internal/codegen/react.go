@@ -51,6 +51,8 @@ export interface OntologyHookOptions {
   enabled?: boolean;
   /** Override the active Copy-on-Write Scenario for this single hook call. */
   scenarioId?: string;
+  /** Override the active Ontology global branch (X-Onto-Branch) for this single hook call. */
+  branch?: string;
 }
 
 export interface OntologyQueryState<T> {
@@ -141,6 +143,7 @@ class OntologyCacheBus {
 interface OntologyContextValue {
   client: OntologyClient;
   scenarioId?: string;
+  branch?: string;
   bus: OntologyCacheBus;
 }
 
@@ -150,22 +153,25 @@ export interface OntologyProviderProps {
   client: OntologyClient;
   /** Optional Copy-on-Write Scenario ID applied to all hooks rendered inside this provider. */
   scenarioId?: string;
+  /** Optional Ontology global branch applied to all hooks rendered inside this provider. */
+  branch?: string;
   children: ReactNode;
 }
 
-/** Provides a typed OntologyClient, optional Copy-on-Write scenario scope, and cache invalidation bus to React hooks. */
-export function OntologyProvider({ client, scenarioId, children }: OntologyProviderProps) {
+/** Provides a typed OntologyClient, optional Copy-on-Write scenario/branch scope, and cache invalidation bus to React hooks. */
+export function OntologyProvider({ client, scenarioId, branch, children }: OntologyProviderProps) {
   const busRef = useRef<OntologyCacheBus | null>(null);
   if (!busRef.current) {
     busRef.current = new OntologyCacheBus();
   }
   const value = useMemo<OntologyContextValue>(
     () => ({
-      client: scenarioId ? client.withScenario(scenarioId) : client,
+      client: scenarioId || branch ? client.withContext({ scenarioId, branch }) : client,
       scenarioId,
+      branch,
       bus: busRef.current!,
     }),
-    [client, scenarioId],
+    [client, scenarioId, branch],
   );
   return createElement(OntologyContext.Provider, { value }, children);
 }
@@ -178,15 +184,20 @@ function useOntologyContext(): OntologyContextValue {
   return ctx;
 }
 
-/** Returns the active OntologyClient (already scoped to the provider's scenarioId when set). */
-export function useOntologyClient(overrideScenarioId?: string): OntologyClient {
-  const { client, scenarioId } = useOntologyContext();
+/** Returns the active OntologyClient (already scoped to the provider's scenarioId/branch when set). */
+export function useOntologyClient(overrideScenarioId?: string, overrideBranch?: string): OntologyClient {
+  const { client, scenarioId, branch } = useOntologyContext();
   return useMemo(() => {
-    if (overrideScenarioId && overrideScenarioId !== scenarioId) {
-      return client.withScenario(overrideScenarioId);
+    const needScen = overrideScenarioId !== undefined && overrideScenarioId !== scenarioId;
+    const needBranch = overrideBranch !== undefined && overrideBranch !== branch;
+    if (needScen || needBranch) {
+      return client.withContext({
+        ...(needScen ? { scenarioId: overrideScenarioId } : {}),
+        ...(needBranch ? { branch: overrideBranch } : {}),
+      });
     }
     return client;
-  }, [client, scenarioId, overrideScenarioId]);
+  }, [client, scenarioId, branch, overrideScenarioId, overrideBranch]);
 }
 
 /** Returns a function to manually invalidate cached query hooks for one or more object types. */
@@ -210,7 +221,7 @@ function useObjectByPK<T extends string, P>(
   opts: OntologyHookOptions = {},
 ): OntologyQueryState<OntologyObject<T, P>> {
   const { bus } = useOntologyContext();
-  const client = useOntologyClient(opts.scenarioId);
+  const client = useOntologyClient(opts.scenarioId, opts.branch);
   const enabled = (opts.enabled ?? true) && Boolean(pk);
   const [data, setData] = useState<OntologyObject<T, P> | null>(null);
   const [loading, setLoading] = useState<boolean>(enabled);
@@ -271,7 +282,7 @@ function useTypedSearch<O, R>(
   opts: OntologyHookOptions = {},
 ): OntologySearchState<O> {
   const { bus } = useOntologyContext();
-  const client = useOntologyClient(opts.scenarioId);
+  const client = useOntologyClient(opts.scenarioId, opts.branch);
   const enabled = opts.enabled ?? true;
   const reqKey = stableKey(req);
   const typesKey = objectTypes.join(",");
@@ -343,7 +354,7 @@ function useTypedAggregate<R>(
   opts: OntologyHookOptions = {},
 ): OntologyQueryState<AggregateResult> {
   const { bus } = useOntologyContext();
-  const client = useOntologyClient(opts.scenarioId);
+  const client = useOntologyClient(opts.scenarioId, opts.branch);
   const enabled = opts.enabled ?? true;
   const reqKey = stableKey(req);
   const typesKey = objectTypes.join(",");
@@ -407,7 +418,7 @@ function useTypedWatch<T extends string, P, W>(
   where?: W,
   opts: OntologyWatchOptions = {},
 ): OntologyWatchState<T, P> {
-  const client = useOntologyClient(opts.scenarioId);
+  const client = useOntologyClient(opts.scenarioId, opts.branch);
   const enabled = opts.enabled ?? true;
   const initialPageSize = opts.initialPageSize ?? 100;
   const whereKey = stableKey(where);
@@ -482,10 +493,10 @@ function useTypedWatch<T extends string, P, W>(
 function useTypedAction<A>(
   staticTouchedTypes: string[],
   actionOf: (client: OntologyClient) => Action<A>,
-  opts: { scenarioId?: string } = {},
+  opts: { scenarioId?: string; branch?: string } = {},
 ): OntologyActionState<A> {
   const { bus } = useOntologyContext();
-  const client = useOntologyClient(opts.scenarioId);
+  const client = useOntologyClient(opts.scenarioId, opts.branch);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<Error | null>(null);
   const [data, setData] = useState<ActionResult | null>(null);
@@ -549,7 +560,7 @@ function useTypedFunction<A, R>(
   params: A | null | undefined,
   opts: OntologyHookOptions & { providerMode?: "live" | "replay"; ontologyVersion?: number } = {},
 ): OntologyQueryState<R> {
-  const client = useOntologyClient(opts.scenarioId);
+  const client = useOntologyClient(opts.scenarioId, opts.branch);
   const enabled = (opts.enabled ?? true) && params !== null && params !== undefined;
   const paramsKey = stableKey(params);
   const [data, setData] = useState<R | null>(null);
@@ -624,14 +635,19 @@ function useTypedFunction<A, R>(
 	for _, name := range types {
 		tn := typeName(name)
 		ot := ont.ObjectTypes[name]
-		doc(&b, "", fmt.Sprintf("Fetches one %s (%s) object by primary key.", name, ot.DisplayName))
+		dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy)
+		depLine := ""
+		if dep != "" {
+			depLine = "@deprecated " + dep
+		}
+		doc(&b, "", fmt.Sprintf("Fetches one %s (%s) object by primary key.", name, ot.DisplayName), depLine)
 		fmt.Fprintf(&b, `export function use%s(pk: PK | null | undefined, opts?: OntologyHookOptions): OntologyQueryState<%s> {
   return useObjectByPK<%s, %sProperties>(%s, (c, id) => c.objects.%s.get(id), pk, opts);
 }
 
 `, tn, tn, quote(name), tn, quote(name), key(name))
 
-		doc(&b, "", fmt.Sprintf("Searches %s objects with automatic cache invalidation on actions.", name))
+		doc(&b, "", fmt.Sprintf("Searches %s objects with automatic cache invalidation on actions.", name), depLine)
 		fmt.Fprintf(&b, `export function use%sSearch(
   req: SearchRequest<keyof %sProperties & string, %sWhere> = {},
   opts?: OntologyHookOptions,
@@ -646,7 +662,7 @@ function useTypedFunction<A, R>(
 
 `, tn, tn, tn, tn, tn, tn, tn, quote(name), key(name))
 
-		doc(&b, "", fmt.Sprintf("Runs server-side aggregations over %s objects.", name))
+		doc(&b, "", fmt.Sprintf("Runs server-side aggregations over %s objects.", name), depLine)
 		fmt.Fprintf(&b, `export function use%sAggregate(
   req: AggregateRequest<keyof %sProperties & string, %sWhere> = {},
   opts?: OntologyHookOptions,
@@ -661,7 +677,7 @@ function useTypedFunction<A, R>(
 
 `, tn, tn, tn, tn, tn, quote(name), key(name))
 
-		doc(&b, "", fmt.Sprintf("Streams live %s updates over Server-Sent Events (/objectSets/watch).", name))
+		doc(&b, "", fmt.Sprintf("Streams live %s updates over Server-Sent Events (/objectSets/watch).", name), depLine)
 		fmt.Fprintf(&b, `export function use%sWatch(
   where?: %sWhere,
   opts?: OntologyWatchOptions,
@@ -735,7 +751,7 @@ function useTypedFunction<A, R>(
 			quotedTouched[i] = quote(t)
 		}
 		doc(&b, "", fmt.Sprintf("Executes governed ActionType %s (%s) and invalidates affected object caches.", aname, at.DisplayName))
-		fmt.Fprintf(&b, `export function use%s(opts?: { scenarioId?: string }): OntologyActionState<%sParams> {
+		fmt.Fprintf(&b, `export function use%s(opts?: { scenarioId?: string; branch?: string }): OntologyActionState<%sParams> {
   return useTypedAction<%sParams>([%s], (c) => c.actions.%s, opts);
 }
 

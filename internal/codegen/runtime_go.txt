@@ -14,6 +14,13 @@ type GeoPoint struct {
 	Lon float64 `json:"lon"`
 }
 
+// GeoShape represents an RFC 7946 GeoJSON geometry (Point, LineString, Polygon, MultiPolygon, etc.).
+type GeoShape struct {
+	Type        string     `json:"type"`
+	Coordinates any        `json:"coordinates,omitempty"`
+	Geometries  []GeoShape `json:"geometries,omitempty"`
+}
+
 // OntologyError represents a non-2xx HTTP response from query-service or action-service.
 type OntologyError struct {
 	Status    int            `json:"status"`
@@ -136,6 +143,15 @@ func WithinDistance(field string, center GeoPoint, distanceMeters float64) Where
 }
 func WithinBoundingBox(field string, topLeft, bottomRight GeoPoint) Where {
 	return Where{"withinBoundingBox": map[string]any{"field": field, "topLeft": topLeft, "bottomRight": bottomRight}}
+}
+func WithinPolygon(field string, shape GeoShape) Where {
+	return Where{"withinPolygon": map[string]any{"field": field, "shape": shape}}
+}
+func Intersects(field string, shape GeoShape) Where {
+	return Where{"intersects": map[string]any{"field": field, "shape": shape}}
+}
+func GeoContains(field string, shape GeoShape) Where {
+	return Where{"geoContains": map[string]any{"field": field, "shape": shape}}
 }
 func And(conds ...Where) Where { return Where{"and": conds} }
 func Or(conds ...Where) Where  { return Where{"or": conds} }
@@ -641,8 +657,22 @@ type ClientOptions struct {
 	ActionURL  string
 	Token      func() (string, error)
 	ScenarioID string
+	Branch     string
 	Headers    map[string]string
 	HTTPClient *http.Client
+}
+
+type scenarioCtxKey struct{}
+type branchCtxKey struct{}
+
+// WithScenarioContext attaches a per-request Copy-on-Write scenario ID (X-Onto-Scenario) to ctx.
+func WithScenarioContext(ctx context.Context, scenarioID string) context.Context {
+	return context.WithValue(ctx, scenarioCtxKey{}, scenarioID)
+}
+
+// WithBranchContext attaches a per-request Ontology global branch name (X-Onto-Branch) to ctx.
+func WithBranchContext(ctx context.Context, branch string) context.Context {
+	return context.WithValue(ctx, branchCtxKey{}, branch)
 }
 
 // Transport executes authenticated JSON and SSE requests against query-service and action-service.
@@ -669,6 +699,40 @@ func (t *Transport) withScenario(scenarioID string) *Transport {
 	cp := t.opts
 	cp.ScenarioID = scenarioID
 	return newTransport(t.ontology, cp)
+}
+
+func (t *Transport) withBranch(branch string) *Transport {
+	cp := t.opts
+	cp.Branch = branch
+	return newTransport(t.ontology, cp)
+}
+
+func (t *Transport) withContext(scenarioID, branch string) *Transport {
+	cp := t.opts
+	if scenarioID != "" {
+		cp.ScenarioID = scenarioID
+	}
+	if branch != "" {
+		cp.Branch = branch
+	}
+	return newTransport(t.ontology, cp)
+}
+
+func (t *Transport) applyContextHeaders(ctx context.Context, req *http.Request) {
+	scenarioID := t.opts.ScenarioID
+	if v, ok := ctx.Value(scenarioCtxKey{}).(string); ok && v != "" {
+		scenarioID = v
+	}
+	if scenarioID != "" {
+		req.Header.Set("X-Onto-Scenario", scenarioID)
+	}
+	branch := t.opts.Branch
+	if v, ok := ctx.Value(branchCtxKey{}).(string); ok && v != "" {
+		branch = v
+	}
+	if branch != "" {
+		req.Header.Set("X-Onto-Branch", branch)
+	}
 }
 
 func (t *Transport) baseURL(service string) string {
@@ -699,9 +763,7 @@ func (t *Transport) doJSON(ctx context.Context, service, method, path string, bo
 	for k, v := range t.opts.Headers {
 		req.Header.Set(k, v)
 	}
-	if t.opts.ScenarioID != "" {
-		req.Header.Set("X-Onto-Scenario", t.opts.ScenarioID)
-	}
+	t.applyContextHeaders(ctx, req)
 	for k, v := range extra {
 		req.Header.Set(k, v)
 	}
@@ -739,9 +801,7 @@ func (t *Transport) doBytes(ctx context.Context, service, method, path string, d
 	for k, v := range t.opts.Headers {
 		req.Header.Set(k, v)
 	}
-	if t.opts.ScenarioID != "" {
-		req.Header.Set("X-Onto-Scenario", t.opts.ScenarioID)
-	}
+	t.applyContextHeaders(ctx, req)
 	for k, v := range extra {
 		req.Header.Set(k, v)
 	}
@@ -790,9 +850,7 @@ func (t *Transport) streamSSE(ctx context.Context, service, method, path string,
 	for k, v := range t.opts.Headers {
 		req.Header.Set(k, v)
 	}
-	if t.opts.ScenarioID != "" {
-		req.Header.Set("X-Onto-Scenario", t.opts.ScenarioID)
-	}
+	t.applyContextHeaders(ctx, req)
 	for k, v := range extra {
 		req.Header.Set(k, v)
 	}

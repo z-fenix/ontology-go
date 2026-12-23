@@ -14,6 +14,15 @@ import (
 func TestGoSDKRoundTripAndLiveWatch(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/ontologies/mro/objects/Aircraft/search":
+			if gotBranch := r.Header.Get("X-Onto-Branch"); gotBranch != "feat/spatial-check" {
+				t.Errorf("expected X-Onto-Branch=feat/spatial-check, got %q", gotBranch)
+			}
+			if gotScen := r.Header.Get("X-Onto-Scenario"); gotScen != "sc-per-req" {
+				t.Errorf("expected X-Onto-Scenario=sc-per-req, got %q", gotScen)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ontologyVersion": 1, "data": []any{}})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/ontologies/mro/objects/WorkOrder/WO-1" && r.URL.Query().Get("asOf") != "":
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -154,5 +163,21 @@ func TestGoSDKRoundTripAndLiveWatch(t *testing.T) {
 	mediaRes, err := client.Media.Search(ctx, mro.MediaSearchRequest{Query: "EGT", Mode: "hybrid", TopK: 5})
 	if err != nil || len(mediaRes.Hits) != 1 || mediaRes.Hits[0].Citation != "amm.pdf#p12" {
 		t.Fatalf("Media.Search failed: %+v err=%v", mediaRes, err)
+	}
+
+	// Per-request X-Onto-Branch & X-Onto-Scenario headers + GeoShape spatial builders.
+	geofence := mro.GeoShape{
+		Type:        "Polygon",
+		Coordinates: [][][]float64{{{103.5, 1.1}, {104.2, 1.1}, {104.2, 1.6}, {103.5, 1.6}, {103.5, 1.1}}},
+	}
+	reqCtx := mro.WithScenarioContext(mro.WithBranchContext(ctx, "feat/spatial-check"), "sc-per-req")
+	if _, err := client.Objects.Aircraft.Search(reqCtx, mro.SearchRequest{
+		Where: mro.And(
+			mro.WithinPolygon("location", geofence),
+			mro.Intersects("location", geofence),
+			mro.GeoContains("location", geofence),
+		),
+	}); err != nil {
+		t.Fatalf("GeoShape spatial search with per-request branch/scenario failed: %v", err)
 	}
 }

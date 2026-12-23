@@ -51,7 +51,7 @@ func javaClassName(apiName string) string {
 		"SearchResultPage", "AggregateGroup", "AggregateResult", "ObjectSetHandle", "ObjectSetExpr", "ObjectSetApi",
 		"ObjectSnapshot", "ObjectHistoryResult", "TimeSeriesPoint", "TimeSeriesPointsResult", "WatchEvent",
 		"ApprovalDecision", "ApprovalRequest", "ApprovalDecisionResult", "ApprovalApi",
-		"GeoPoint", "Scenario", "ScenarioActionEntry", "ScenarioDetail", "ScenarioCompareMetricSpec", "ScenarioMetricValue",
+		"GeoPoint", "GeoShape", "Scenario", "ScenarioActionEntry", "ScenarioDetail", "ScenarioCompareMetricSpec", "ScenarioMetricValue",
 		"ScenarioCompareColumn", "ScenarioObjectCell", "ScenarioObjectDiffRow", "CompareScenariosResult", "ScenarioApi",
 		"Attachment", "AttachmentDownload", "AttachmentApi",
 		"MediaSet", "MediaChunkHit", "MediaSearchResponse", "MediaApi",
@@ -121,7 +121,7 @@ func javaType(t spec.TypeRef) (typ, conv string) {
 	case spec.TGeoPoint:
 		return "GeoPoint", "GeoPoint.fromJson"
 	case spec.TGeoShape:
-		return "Map<String, Object>", "Json.obj"
+		return "GeoShape", "GeoShape.fromJson"
 	case spec.TArray:
 		if t.Elem != nil {
 			switch t.Elem.Base {
@@ -353,10 +353,17 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		enum(cn+"Field", javaDoc("Properties of "+name+"."), enumFields)
 		enum(cn+"Link", javaDoc("Navigation names of "+name+"."), ont.NavigationNames(name))
 
-		fmt.Fprintf(&b, "\n    /** %s */\n", javaDoc(ot.DisplayName, "Primary key: "+ot.PrimaryKey+".", "Hidden properties are null."))
+		otDep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy)
+		if otDep != "" {
+			fmt.Fprintf(&b, "\n    /** %s @deprecated %s */\n    @Deprecated\n", javaDoc(ot.DisplayName, "Primary key: "+ot.PrimaryKey+".", "Hidden properties are null."), javaDoc(otDep))
+		} else {
+			fmt.Fprintf(&b, "\n    /** %s */\n", javaDoc(ot.DisplayName, "Primary key: "+ot.PrimaryKey+".", "Hidden properties are null."))
+		}
 		fmt.Fprintf(&b, "    public record %sProperties(", cn)
 		taken := map[string]bool{}
-		type jf struct{ api, name, typ, conv string }
+		type jf struct {
+			api, name, typ, conv, dep string
+		}
 		var jfs []jf
 		for _, pn := range fields {
 			p := ot.Properties[pn]
@@ -368,15 +375,22 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			} else {
 				typ, conv = javaType(p.Type)
 			}
-			jfs = append(jfs, jf{pn, n, typ, conv})
+			jfs = append(jfs, jf{pn, n, typ, conv, deprecationNote(p.Status, p.DeprecatedReason, p.ReplacedBy)})
 		}
 		for i, f := range jfs {
 			if i > 0 {
 				b.WriteString(",")
 			}
-			fmt.Fprintf(&b, "\n            %s %s", f.typ, f.name)
+			if f.dep != "" {
+				fmt.Fprintf(&b, "\n            @Deprecated %s %s", f.typ, f.name)
+			} else {
+				fmt.Fprintf(&b, "\n            %s %s", f.typ, f.name)
+			}
 		}
 		b.WriteString(") {\n\n")
+		if otDep != "" {
+			b.WriteString("        @SuppressWarnings(\"deprecation\")\n")
+		}
 		fmt.Fprintf(&b, "        static %sProperties fromJson(Map<String, Object> m) {\n", cn)
 		fmt.Fprintf(&b, "            return new %sProperties(", cn)
 		for i, f := range jfs {
@@ -390,7 +404,12 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 
 	for _, name := range types {
 		cn := classOf[name]
-		fmt.Fprintf(&b, "\n    /** %s */\n", javaDoc("Object set of "+name+"."))
+		ot := ont.ObjectTypes[name]
+		if otDep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy); otDep != "" {
+			fmt.Fprintf(&b, "\n    /** %s @deprecated %s */\n    @Deprecated\n    @SuppressWarnings(\"deprecation\")\n", javaDoc("Object set of "+name+"."), javaDoc(otDep))
+		} else {
+			fmt.Fprintf(&b, "\n    /** %s */\n    @SuppressWarnings(\"deprecation\")\n", javaDoc("Object set of "+name+"."))
+		}
 		fmt.Fprintf(&b, "    public static final class %sSet extends ObjectSet<%sProperties, %sField, %sLink> {\n", cn, cn, cn, cn)
 		fmt.Fprintf(&b, "        %sSet(Transport t) {\n            super(t, %s, %sProperties::fromJson);\n        }\n", cn, javaString(name), cn)
 		taken := map[string]bool{
@@ -636,14 +655,18 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		fmt.Fprintf(&b, "        %sAction(Transport t) {\n            super(t, %s);\n        }\n    }\n", an, javaString(name))
 	}
 
-	b.WriteString("\n    /** Object sets by object type. */\n    public static final class ObjectSets {\n")
+	b.WriteString("\n    /** Object sets by object type. */\n    @SuppressWarnings(\"deprecation\")\n    public static final class ObjectSets {\n")
 	taken := map[string]bool{}
 	attrOf := map[string]string{}
 	for _, name := range types {
 		a := javaName(name, taken)
 		taken[a] = true
 		attrOf[name] = a
-		fmt.Fprintf(&b, "        public final %sSet %s;\n", classOf[name], a)
+		if otDep := deprecationNote(ont.ObjectTypes[name].Status, ont.ObjectTypes[name].DeprecatedReason, ont.ObjectTypes[name].ReplacedBy); otDep != "" {
+			fmt.Fprintf(&b, "        /** @deprecated %s */\n        @Deprecated\n        public final %sSet %s;\n", javaDoc(otDep), classOf[name], a)
+		} else {
+			fmt.Fprintf(&b, "        public final %sSet %s;\n", classOf[name], a)
+		}
 	}
 	b.WriteString("\n        ObjectSets(Transport t) {\n")
 	for _, name := range types {
@@ -739,6 +762,16 @@ func Java(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
         /** Returns a client whose reads, function executions, and action applies run inside Copy-on-Write scenarioId. */
         public Client withScenario(String scenarioId) {
             return new Client(transport.withScenario(scenarioId));
+        }
+
+        /** Returns a client whose reads and action applies target global branch (X-Onto-Branch). */
+        public Client withBranch(String branch) {
+            return new Client(transport.withBranch(branch));
+        }
+
+        /** Returns a client scoped to the specified scenarioId and/or branch headers. */
+        public Client withContext(String scenarioId, String branch) {
+            return new Client(transport.withContext(scenarioId, branch));
         }
     }
 

@@ -2,6 +2,7 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
+import warnings
 from dataclasses import dataclass, field
 from typing import (Any, Callable, Dict, Generic, Iterator, List, Literal, Mapping, Optional, Sequence,
                     Tuple, TypedDict, TypeVar, Union, cast, overload)
@@ -22,6 +23,15 @@ JSONObject = Dict[str, Any]
 class GeoPoint(TypedDict):
     lat: float
     lon: float
+
+
+class _GeoShapeReq(TypedDict):
+    type: str
+
+
+class GeoShape(_GeoShapeReq, total=False):
+    coordinates: Any
+    geometries: List["GeoShape"]
 
 
 class OntologyError(Exception):
@@ -630,7 +640,8 @@ class Transport:
 
     def __init__(self, ontology: str, query_url: str, action_url: Optional[str] = None,
                  token: Optional[Callable[[], str]] = None, headers: Optional[Mapping[str, str]] = None,
-                 timeout: float = 30.0, scenario_id: Optional[str] = None) -> None:
+                 timeout: float = 30.0, scenario_id: Optional[str] = None,
+                 branch: Optional[str] = None) -> None:
         self.ontology = ontology
         self.query_url = query_url.rstrip("/")
         self.action_url = (action_url or query_url).rstrip("/")
@@ -638,6 +649,7 @@ class Transport:
         self.headers: Dict[str, str] = dict(headers or {})
         self.timeout = timeout
         self.scenario_id = scenario_id
+        self.branch = branch
 
     def with_scenario(self, scenario_id: str) -> Transport:
         return Transport(
@@ -648,6 +660,31 @@ class Transport:
             self.headers,
             self.timeout,
             scenario_id,
+            self.branch,
+        )
+
+    def with_branch(self, branch: str) -> Transport:
+        return Transport(
+            self.ontology,
+            self.query_url,
+            self.action_url,
+            self.token,
+            self.headers,
+            self.timeout,
+            self.scenario_id,
+            branch,
+        )
+
+    def with_context(self, *, scenario_id: Optional[str] = None, branch: Optional[str] = None) -> Transport:
+        return Transport(
+            self.ontology,
+            self.query_url,
+            self.action_url,
+            self.token,
+            self.headers,
+            self.timeout,
+            self.scenario_id if scenario_id is None else scenario_id,
+            self.branch if branch is None else branch,
         )
 
     def _send(self, service: str, method: str, path: str, data: Optional[bytes],
@@ -658,6 +695,8 @@ class Transport:
         h.update(self.headers)
         if self.scenario_id:
             h["X-Onto-Scenario"] = self.scenario_id
+        if self.branch:
+            h["X-Onto-Branch"] = self.branch
         h.update(headers or {})
         if self.token is not None:
             h["Authorization"] = "Bearer " + self.token()
@@ -697,6 +736,8 @@ class Transport:
         h.update(self.headers)
         if self.scenario_id:
             h["X-Onto-Scenario"] = self.scenario_id
+        if self.branch:
+            h["X-Onto-Branch"] = self.branch
         h.update(headers or {})
         if self.token is not None:
             h["Authorization"] = "Bearer " + self.token()
@@ -1026,6 +1067,15 @@ class ObjectSet(Generic[P, F, L]):
     def within_bounding_box(self, field: F, *, top_left: GeoPoint, bottom_right: GeoPoint) -> Where[F]:
         return Where({"withinBoundingBox": {"field": field, "topLeft": dict(top_left), "bottomRight": dict(bottom_right)}})
 
+    def within_polygon(self, field: F, *, shape: GeoShape) -> Where[F]:
+        return Where({"withinPolygon": {"field": field, "shape": dict(shape)}})
+
+    def intersects(self, field: F, *, shape: GeoShape) -> Where[F]:
+        return Where({"intersects": {"field": field, "shape": dict(shape)}})
+
+    def geo_contains(self, field: F, *, shape: GeoShape) -> Where[F]:
+        return Where({"geoContains": {"field": field, "shape": dict(shape)}})
+
     def and_(self, *conds: Where[F]) -> Where[F]:
         return Where({"and": [c.to_json() for c in conds]})
 
@@ -1173,6 +1223,15 @@ class InterfaceSet(Generic[P, F]):
 
     def within_bounding_box(self, field: F, *, top_left: GeoPoint, bottom_right: GeoPoint) -> Where[F]:
         return Where({"withinBoundingBox": {"field": field, "topLeft": dict(top_left), "bottomRight": dict(bottom_right)}})
+
+    def within_polygon(self, field: F, *, shape: GeoShape) -> Where[F]:
+        return Where({"withinPolygon": {"field": field, "shape": dict(shape)}})
+
+    def intersects(self, field: F, *, shape: GeoShape) -> Where[F]:
+        return Where({"intersects": {"field": field, "shape": dict(shape)}})
+
+    def geo_contains(self, field: F, *, shape: GeoShape) -> Where[F]:
+        return Where({"geoContains": {"field": field, "shape": dict(shape)}})
 
     def and_(self, *conds: Where[F]) -> Where[F]:
         return Where({"and": [c.to_json() for c in conds]})

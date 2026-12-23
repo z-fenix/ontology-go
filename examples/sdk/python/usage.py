@@ -4,7 +4,7 @@
     cd examples/sdk/python && mypy usage.py
 """
 
-from mro import OntologyError, WorkOrder, create_client
+from mro import GeoShape, OntologyError, WorkOrder, create_client
 
 
 def main() -> None:
@@ -87,9 +87,22 @@ def main() -> None:
     os_page = client.object_sets.from_ref(handle.object_set_id).search(order_by=[wo.desc("priority")], page_size=10)
     print(handle.object_set_id, len(os_page.data))
 
-    # Copy-on-Write Scenario sandbox + two-phase S3 attachment staging.
+    # Copy-on-Write Scenario sandbox + global branch context + spatial GeoShape filters + S3 attachment staging.
+    geofence: GeoShape = {
+        "type": "Polygon",
+        "coordinates": [[[103.5, 1.1], [104.2, 1.1], [104.2, 1.6], [103.5, 1.6], [103.5, 1.1]]],
+    }
+    branch_client = client.with_branch("feat/spatial-check")
+    branch_ac = branch_client.objects.Aircraft
+    branch_ac.search(
+        where=branch_ac.and_(
+            branch_ac.within_polygon("baseAirport", shape=geofence),
+            branch_ac.intersects("baseAirport", shape=geofence),
+            branch_ac.geo_contains("baseAirport", shape=geofence),
+        )
+    )
     scenario = client.scenarios.create("Night Shift Plan")
-    sandbox = client.with_scenario(scenario.scenario_id)
+    sandbox = client.with_context(scenario_id=scenario.scenario_id, branch="main")
     sandbox.actions.assignWorkOrder.apply(workOrder="WO-1", technician="T-1")
     sandbox_wo = sandbox.objects.WorkOrder.get("WO-1")
     print(scenario.scenario_id, sandbox_wo.properties.technicianId)

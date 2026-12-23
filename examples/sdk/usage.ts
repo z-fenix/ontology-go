@@ -1,6 +1,6 @@
 // Type-checked in CI against the SDK generated from examples/ontology (see ci.yml).
 // It is also a usage example.
-import { createClient, OntologyError, type WorkOrder, type WorkOrderProperties } from "./mro";
+import { createClient, geo, OntologyError, type GeoShape, type WorkOrder, type WorkOrderProperties } from "./mro";
 
 async function main(): Promise<void> {
   const client = createClient({
@@ -105,9 +105,23 @@ async function main(): Promise<void> {
     .search({ orderBy: [{ field: "priority", direction: "desc" }], pageSize: 10 });
   console.log(handle.objectSetId, osPage.data.length);
 
-  // Copy-on-Write Scenario sandbox + two-phase S3 attachment staging.
+  // Copy-on-Write Scenario sandbox + global branch context + spatial GeoShape filters + S3 attachment staging.
+  const geofence: GeoShape = {
+    type: "Polygon",
+    coordinates: [[[103.5, 1.1], [104.2, 1.1], [104.2, 1.6], [103.5, 1.6], [103.5, 1.1]]],
+  };
+  const branchClient = client.withBranch("feat/spatial-check");
+  await branchClient.objects.Aircraft.search({
+    where: {
+      and: [
+        geo.withinPolygon("baseAirport", geofence),
+        geo.intersects("baseAirport", geofence),
+        geo.geoContains("baseAirport", geofence),
+      ],
+    },
+  });
   const scenario = await client.scenarios.create({ name: "Night Shift Plan" });
-  const sandbox = client.withScenario(scenario.scenarioId);
+  const sandbox = client.withContext({ scenarioId: scenario.scenarioId, branch: "main" });
   await sandbox.actions.assignWorkOrder.apply({ workOrder: "WO-1", technician: "T-1" });
   const sandboxWo = await sandbox.objects.WorkOrder.get("WO-1");
   console.log(scenario.scenarioId, sandboxWo.properties.technicianId);

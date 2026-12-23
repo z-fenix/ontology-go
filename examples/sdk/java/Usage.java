@@ -20,6 +20,7 @@ import com.acme.ontology.mro.MroOntology.ContextResult;
 import com.acme.ontology.mro.MroOntology.Fn_TriageWorkOrderLogicOutput;
 import com.acme.ontology.mro.MroOntology.Fn_TriageWorkOrderLogicParams;
 import com.acme.ontology.mro.MroOntology.FunctionResult;
+import com.acme.ontology.mro.MroOntology.GeoShape;
 import com.acme.ontology.mro.MroOntology.MediaSearchResponse;
 import com.acme.ontology.mro.MroOntology.Metric;
 import com.acme.ontology.mro.MroOntology.ObjectHistoryResult;
@@ -137,9 +138,16 @@ public final class Usage {
                 ObjectSetExpr.ref(handle.objectSetId()), List.of(OrderBy.desc(WorkOrderField.priority)), 10, null);
         System.out.println(handle.objectSetId() + " " + osPage.data().size());
 
-        // Copy-on-Write Scenario sandbox + two-phase S3 attachment staging.
+        // Copy-on-Write Scenario sandbox + global branch context + spatial GeoShape filters + S3 attachment staging.
+        GeoShape geofence = GeoShape.polygon(List.of(List.of(
+                List.of(103.5, 1.1), List.of(104.2, 1.1), List.of(104.2, 1.6), List.of(103.5, 1.6), List.of(103.5, 1.1))));
+        Client branchClient = client.withBranch("feat/spatial-check");
+        branchClient.objects.Aircraft.search(Where.and(
+                Where.withinPolygon(AircraftField.baseAirport, geofence),
+                Where.intersects(AircraftField.baseAirport, geofence),
+                Where.geoContains(AircraftField.baseAirport, geofence)));
         Scenario scenario = client.scenarios.create("Night Shift Plan", null);
-        Client sandbox = client.withScenario(scenario.scenarioId());
+        Client sandbox = client.withContext(scenario.scenarioId(), "main");
         sandbox.actions.assignWorkOrder.apply(new AssignWorkOrderParams("WO-1", "T-1", null));
         OntologyObject<WorkOrderProperties> sandboxWo = sandbox.objects.WorkOrder.get("WO-1");
         System.out.println(scenario.scenarioId() + " " + sandboxWo.properties().technicianId());

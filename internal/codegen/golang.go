@@ -20,7 +20,7 @@ var reGoPkg = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 var goRuntimeNames = func() map[string]bool {
 	m := map[string]bool{}
 	for _, w := range strings.Fields(
-		"ObjectRef GeoPoint OntologyError OntologyObject Page SearchHit SearchResultPage Where OrderBy Metric " +
+		"ObjectRef GeoPoint GeoShape OntologyError OntologyObject Page SearchHit SearchResultPage Where OrderBy Metric " +
 			"SearchRequest TextSearchRequest SemanticSearchRequest HybridSearchRequest AggregateRequest AggregateGroup AggregateResult " +
 			"ObjectSnapshot ObjectHistoryResult TimeSeriesPoint TimeSeriesPointsOptions TimeSeriesPointsResult " +
 			"ObjectSetDef ObjectSetHandle WatchEvent WatchOptions CriterionResult LinkEdit EditSummary ActionValidation " +
@@ -95,7 +95,7 @@ func goBaseType(t spec.TypeRef, nullable bool) string {
 	case spec.TGeoPoint:
 		return ptr("GeoPoint")
 	case spec.TGeoShape:
-		return "map[string]any"
+		return ptr("GeoShape")
 	case spec.TArray:
 		if t.Elem != nil {
 			return "[]" + goBaseType(*t.Elem, false)
@@ -275,6 +275,9 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			}
 		}
 		fmt.Fprintf(&b, "\n// %sProperties holds the typed properties of %s (primary key: %s).\n", tn, name, ot.PrimaryKey)
+		if dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy); dep != "" {
+			fmt.Fprintf(&b, "//\n// Deprecated: %s\n", strings.ReplaceAll(dep, "\n", " "))
+		}
 		fmt.Fprintf(&b, "type %sProperties struct {\n", tn)
 		taken := map[string]bool{}
 		for _, pn := range ot.PropertyOrder {
@@ -289,6 +292,9 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			} else {
 				ft = goBaseType(p.Type, true)
 			}
+			if dep := deprecationNote(p.Status, p.DeprecatedReason, p.ReplacedBy); dep != "" {
+				fmt.Fprintf(&b, "\t// Deprecated: %s\n", strings.ReplaceAll(dep, "\n", " "))
+			}
 			fmt.Fprintf(&b, "\t%s %s `json:%s`\n", fn, ft, quote(pn+",omitempty"))
 		}
 		b.WriteString("}\n")
@@ -298,7 +304,11 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	// ObjectSets with typed link traversal helpers.
 	for _, name := range types {
 		tn := typeOf[name]
+		ot := ont.ObjectTypes[name]
 		fmt.Fprintf(&b, "\n// %sSet provides typed query, time-travel, timeseries, and link access for %s.\n", tn, name)
+		if dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy); dep != "" {
+			fmt.Fprintf(&b, "//\n// Deprecated: %s\n", strings.ReplaceAll(dep, "\n", " "))
+		}
 		fmt.Fprintf(&b, "type %sSet struct {\n\t*ObjectSet[%sProperties]\n}\n", tn, tn)
 		taken := map[string]bool{
 			"Get": true, "GetAt": true, "Find": true, "History": true, "TimeSeries": true,
@@ -447,6 +457,9 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	for _, name := range types {
 		f := goFieldName(name, taken)
 		objField[name] = f
+		if dep := deprecationNote(ont.ObjectTypes[name].Status, ont.ObjectTypes[name].DeprecatedReason, ont.ObjectTypes[name].ReplacedBy); dep != "" {
+			fmt.Fprintf(&b, "\t// Deprecated: %s\n", strings.ReplaceAll(dep, "\n", " "))
+		}
 		fmt.Fprintf(&b, "\t%s *%sSet\n", f, typeOf[name])
 	}
 	b.WriteString("}\n\ntype InterfacesClient struct {\n")
@@ -531,6 +544,16 @@ func (c *Client) ObjectsContext(ctx context.Context, req ContextRequest) (*Conte
 // WithScenario returns a client whose reads, function executions, and action applies run inside scenarioID.
 func (c *Client) WithScenario(scenarioID string) *Client {
 	return buildClient(c.t.withScenario(scenarioID))
+}
+
+// WithBranch returns a client whose reads and action applies target global branch (X-Onto-Branch).
+func (c *Client) WithBranch(branch string) *Client {
+	return buildClient(c.t.withBranch(branch))
+}
+
+// WithContext returns a client scoped to the specified scenarioID and/or branch headers.
+func (c *Client) WithContext(scenarioID, branch string) *Client {
+	return buildClient(c.t.withContext(scenarioID, branch))
 }
 
 // NewClient constructs a strongly-typed Go client for this ontology.

@@ -111,7 +111,7 @@ func tsTypeWithFields(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Constra
 	case spec.TGeoPoint:
 		return "GeoPoint"
 	case spec.TGeoShape:
-		return "{ type: \"Point\" | \"LineString\" | \"Polygon\" | \"MultiPolygon\"; coordinates: unknown }"
+		return "GeoShape"
 	case spec.TStruct:
 		if len(fields) == 0 {
 			return "Record<string, unknown>"
@@ -178,6 +178,24 @@ func tsFunctionDataType(ont *spec.CompiledOntology, dt spec.FunctionDataType, c 
 	default:
 		return tsTypeWithFields(ont, dt.Value, c, valueType, fields, fieldOrder, isInput)
 	}
+}
+
+func deprecationNote(status spec.SemanticStatus, reason, replacedBy string) string {
+	if status != spec.StatusDeprecated {
+		return ""
+	}
+	msg := strings.TrimSpace(reason)
+	if rb := strings.TrimSpace(replacedBy); rb != "" {
+		if msg != "" {
+			msg += " (replaced by " + rb + ")"
+		} else {
+			msg = "Use " + rb + " instead."
+		}
+	}
+	if msg == "" {
+		msg = "Deprecated in ontology schema."
+	}
+	return msg
 }
 
 func doc(b *bytes.Buffer, indent string, lines ...string) {
@@ -260,7 +278,11 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	for _, name := range types {
 		tn := typeNameOf[name]
 		ot := ont.ObjectTypes[name]
-		doc(&b, "", ot.DisplayName, "Primary key: "+ot.PrimaryKey+".")
+		otDocs := []string{ot.DisplayName, "Primary key: " + ot.PrimaryKey + "."}
+		if dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy); dep != "" {
+			otDocs = append(otDocs, "@deprecated "+dep)
+		}
+		doc(&b, "", otDocs...)
 		fmt.Fprintf(&b, "export interface %sProperties {\n", tn)
 		for _, pn := range ot.PropertyOrder {
 			p := ot.Properties[pn]
@@ -276,6 +298,9 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			}
 			if p.Type.Base == spec.TTimestamp {
 				notes = append(notes, "RFC 3339 timestamp.")
+			}
+			if dep := deprecationNote(p.Status, p.DeprecatedReason, p.ReplacedBy); dep != "" {
+				notes = append(notes, "@deprecated "+dep)
 			}
 			doc(&b, "  ", notes...)
 			fmt.Fprintf(&b, "  %s: %s | null;\n", key(pn), tsTypeWithFields(ont, p.Type, p.Constraints, p.ValueType, p.Fields, p.FieldOrder, false))
@@ -431,6 +456,10 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	b.WriteString("export interface OntologyClient {\n  readonly objects: {\n")
 	for _, name := range types {
 		tn := typeNameOf[name]
+		ot := ont.ObjectTypes[name]
+		if dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy); dep != "" {
+			doc(&b, "    ", "@deprecated "+dep)
+		}
 		fmt.Fprintf(&b, "    readonly %s: ObjectSet<%s, %sProperties, %sLink, %sWhere>;\n", key(name), quote(name), tn, tn, tn)
 	}
 	b.WriteString("  };\n  readonly interfaces: {\n")
@@ -448,7 +477,7 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		an := typeName(strings.ToUpper(name[:1]) + name[1:])
 		fmt.Fprintf(&b, "    readonly %s: Action<%sParams>;\n", key(name), an)
 	}
-	b.WriteString("  };\n  /** Assembles a deterministic, permission-filtered, token-budgeted subgraph around anchor objects. */\n  objectsContext(req: ContextRequest): Promise<ContextResult>;\n  /** Returns a client whose reads, function executions, and action applies run inside Copy-on-Write scenarioId. */\n  withScenario(scenarioId: string): OntologyClient;\n}\n\n")
+	b.WriteString("  };\n  /** Assembles a deterministic, permission-filtered, token-budgeted subgraph around anchor objects. */\n  objectsContext(req: ContextRequest): Promise<ContextResult>;\n  /** Returns a client whose reads, function executions, and action applies run inside Copy-on-Write scenarioId. */\n  withScenario(scenarioId: string): OntologyClient;\n  /** Returns a client whose reads and action applies target global branch (X-Onto-Branch). */\n  withBranch(branch: string): OntologyClient;\n  /** Returns a client scoped to the specified scenarioId and/or branch headers. */\n  withContext(ctx: RequestContext): OntologyClient;\n}\n\n")
 
 	b.WriteString("function buildClient(t: Transport): OntologyClient {\n  return {\n    objects: {\n")
 	for _, name := range types {
@@ -470,7 +499,7 @@ func TypeScript(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		an := typeName(strings.ToUpper(name[:1]) + name[1:])
 		fmt.Fprintf(&b, "      %s: new Action<%sParams>(t, %s),\n", key(name), an, quote(name))
 	}
-	b.WriteString("    },\n    objectsContext: (req: ContextRequest) => t.request(\"query\", \"POST\", \"/objects/context\", req),\n    withScenario: (scenarioId: string) => buildClient(t.withScenario(scenarioId)),\n  };\n}\n\n")
+	b.WriteString("    },\n    objectsContext: (req: ContextRequest) => t.request(\"query\", \"POST\", \"/objects/context\", req),\n    withScenario: (scenarioId: string) => buildClient(t.withScenario(scenarioId)),\n    withBranch: (branch: string) => buildClient(t.withBranch(branch)),\n    withContext: (ctx: RequestContext) => buildClient(t.withContext(ctx)),\n  };\n}\n\n")
 
 	b.WriteString("/** Creates a typed client for this ontology. */\n")
 	b.WriteString("export function createClient(options: ClientOptions): OntologyClient {\n")

@@ -84,6 +84,7 @@ const OMS_URL = import.meta.env.VITE_OMS_URL || "/oms";
 const ACTION_URL = import.meta.env.VITE_ACTION_URL || "/action";
 const QUERY_URL = import.meta.env.VITE_QUERY_URL || "/query";
 const GRAPHQL_URL = import.meta.env.VITE_GRAPHQL_URL || "/graphql";
+const MCP_URL = import.meta.env.VITE_MCP_URL || "/mcp";
 const WORKBENCH_URL = import.meta.env.VITE_WORKBENCH_URL || "/workbench";
 const AGENT_URL = import.meta.env.VITE_AGENT_URL || "/agent";
 const IAM_URL = import.meta.env.VITE_IAM_URL || "/iam";
@@ -4436,6 +4437,7 @@ export async function exportObjectTypeFile(
   },
 ): Promise<GovernedExportResult> {
   const headers = buildHeaders(cfg, true);
+  headers["Content-Type"] = "application/json";
   if (input.justification?.trim()) {
     headers["X-Onto-Checkpoint-Justification"] = encodeHeaderJustification(input.justification);
   }
@@ -4458,6 +4460,7 @@ export async function exportObjectSetFile(
   },
 ): Promise<GovernedExportResult> {
   const headers = buildHeaders(cfg, true);
+  headers["Content-Type"] = "application/json";
   if (input.justification?.trim()) {
     headers["X-Onto-Checkpoint-Justification"] = encodeHeaderJustification(input.justification);
   }
@@ -4479,6 +4482,7 @@ export async function exportSavedObjectSetFile(
   },
 ): Promise<GovernedExportResult> {
   const headers = buildHeaders(cfg, true);
+  headers["Content-Type"] = "application/json";
   if (input.justification?.trim()) {
     headers["X-Onto-Checkpoint-Justification"] = encodeHeaderJustification(input.justification);
   }
@@ -4635,4 +4639,176 @@ export async function listIAMUsersBrief(
     users?: Array<{ id: string; username: string; displayName?: string; groups?: string[]; roles?: string[]; markings?: string[]; effectiveClearance?: string }>;
   }>(IAM_URL, `/api/v1/iam/users`, cfg);
   return res.users ?? [];
+}
+
+// ---------- Interactive Protocol Playground (Live JWT REST / GraphQL / MCP) ----------
+
+export interface PlaygroundRestResponse {
+  status: number;
+  ok: boolean;
+  durationMs: number;
+  contentType: string;
+  bodyText: string;
+  bodyJson?: unknown;
+  headers: Record<string, string>;
+}
+
+export async function executePlaygroundRest(
+  cfg: SessionConfig,
+  req: {
+    service: "query" | "action" | "oms";
+    method: "GET" | "POST" | "PUT" | "DELETE";
+    path: string;
+    body?: unknown;
+    justification?: string;
+  },
+): Promise<PlaygroundRestResponse> {
+  const base = req.service === "action" ? ACTION_URL : req.service === "oms" ? OMS_URL : QUERY_URL;
+  const hasBody = req.body !== undefined && req.method !== "GET" && req.method !== "DELETE";
+  const headers = buildHeaders(cfg, true);
+  if (hasBody) {
+    headers["Content-Type"] = "application/json";
+  }
+  if (req.justification?.trim()) {
+    headers["X-Onto-Checkpoint-Justification"] = encodeHeaderJustification(req.justification);
+  }
+  const cleanPath = req.path.startsWith("/") ? req.path : `/${req.path}`;
+  const t0 = performance.now();
+  const resp = await authorizedFetch(`${base}${cleanPath}`, {
+    method: req.method,
+    headers,
+    body: hasBody ? (typeof req.body === "string" ? req.body : JSON.stringify(req.body)) : undefined,
+  });
+  const durationMs = Math.round(performance.now() - t0);
+  const contentType = resp.headers.get("Content-Type") || "";
+  const bodyText = await resp.text();
+  let bodyJson: unknown = undefined;
+  if (bodyText && contentType.includes("json")) {
+    try {
+      bodyJson = JSON.parse(bodyText);
+    } catch {
+      bodyJson = undefined;
+    }
+  }
+  const respHeaders: Record<string, string> = {};
+  resp.headers.forEach((v, k) => {
+    respHeaders[k] = v;
+  });
+  return { status: resp.status, ok: resp.ok, durationMs, contentType, bodyText, bodyJson, headers: respHeaders };
+}
+
+export interface PlaygroundGraphQLResponse {
+  status: number;
+  ok: boolean;
+  durationMs: number;
+  data?: unknown;
+  errors?: Array<{ message: string; [k: string]: unknown }>;
+  rawText: string;
+}
+
+export async function executePlaygroundGraphQL(
+  cfg: SessionConfig,
+  query: string,
+  variables?: Record<string, unknown>,
+): Promise<PlaygroundGraphQLResponse> {
+  const headers = buildHeaders(cfg, true);
+  headers["Content-Type"] = "application/json";
+  const url = cfg.ontology
+    ? `${GRAPHQL_URL}/api/v1/ontologies/${enc(cfg.ontology)}/graphql`
+    : GRAPHQL_URL;
+  const t0 = performance.now();
+  const resp = await authorizedFetch(url, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ query, ...(variables ? { variables } : {}) }),
+  });
+  const durationMs = Math.round(performance.now() - t0);
+  const rawText = await resp.text();
+  let parsed: { data?: unknown; errors?: Array<{ message: string }> } = {};
+  try {
+    parsed = JSON.parse(rawText) as { data?: unknown; errors?: Array<{ message: string }> };
+  } catch {
+    // non-JSON response
+  }
+  return {
+    status: resp.status,
+    ok: resp.ok && (!parsed.errors || parsed.errors.length === 0),
+    durationMs,
+    data: parsed.data,
+    errors: parsed.errors,
+    rawText,
+  };
+}
+
+export const MCP_PROTOCOL_VERSION = "2026-07-28";
+
+export interface PlaygroundMCPTool {
+  name: string;
+  description?: string;
+  inputSchema?: {
+    type?: string;
+    properties?: Record<string, { type?: string; description?: string; enum?: unknown[] }>;
+    required?: string[];
+  };
+}
+
+export interface PlaygroundMCPResponse {
+  status: number;
+  ok: boolean;
+  durationMs: number;
+  result?: Record<string, unknown>;
+  error?: { code: number; message: string; data?: unknown };
+  rawText: string;
+}
+
+export async function callPlaygroundMCP(
+  cfg: SessionConfig,
+  method: "server/discover" | "tools/list" | "tools/call",
+  params: Record<string, unknown> = {},
+): Promise<PlaygroundMCPResponse> {
+  const headers = buildHeaders(cfg, true);
+  headers["Content-Type"] = "application/json";
+  headers["MCP-Protocol-Version"] = MCP_PROTOCOL_VERSION;
+  headers["Mcp-Method"] = method;
+  if (method === "tools/call" && typeof params.name === "string" && params.name) {
+    headers["Mcp-Name"] = params.name;
+  }
+  const url = cfg.ontology
+    ? `${MCP_URL}/api/v1/ontologies/${enc(cfg.ontology)}/mcp`
+    : `${MCP_URL}/mcp`;
+  const rpcPayload = {
+    jsonrpc: "2.0",
+    id: `pg-${Date.now()}`,
+    method,
+    params: {
+      ...params,
+      _meta: {
+        "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
+        "io.modelcontextprotocol/clientInfo": { name: "ontology-console-playground", version: "1.0.0" },
+        "io.modelcontextprotocol/clientCapabilities": { elicitation: {} },
+      },
+    },
+  };
+  const t0 = performance.now();
+  const resp = await authorizedFetch(url, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(rpcPayload),
+  });
+  const durationMs = Math.round(performance.now() - t0);
+  const rawText = await resp.text();
+  let parsed: { result?: Record<string, unknown>; error?: { code: number; message: string; data?: unknown } } = {};
+  try {
+    parsed = JSON.parse(rawText) as typeof parsed;
+  } catch {
+    // non-JSON response
+  }
+  return {
+    status: resp.status,
+    ok: resp.ok && !parsed.error,
+    durationMs,
+    result: parsed.result,
+    error: parsed.error,
+    rawText,
+  };
 }

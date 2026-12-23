@@ -48,7 +48,7 @@ func pyClassName(apiName string) string {
 	}
 	switch n {
 	case "Where", "OrderBy", "Metric", "Page", "SearchHit", "SearchResultPage", "Transport", "ObjectSet", "InterfaceSet",
-		"ObjectSetHandle", "ObjectSetExpr", "ObjectSetsAPI", "GeoPoint",
+		"ObjectSetHandle", "ObjectSetExpr", "ObjectSetsAPI", "GeoPoint", "GeoShape",
 		"ObjectSnapshot", "ObjectHistoryResult", "TimeSeriesPoint", "TimeSeriesPointsResult", "WatchEvent",
 		"ApprovalDecision", "ApprovalRequest", "ApprovalDecisionResult", "ApprovalsAPI",
 		"Scenario", "ScenarioActionEntry", "ScenarioDetail", "ScenarioCompareMetricSpec", "ScenarioMetricValue",
@@ -115,7 +115,7 @@ func pyType(ont *spec.CompiledOntology, t spec.TypeRef, c spec.Constraints, valu
 	case spec.TGeoPoint:
 		return "GeoPoint"
 	case spec.TGeoShape:
-		return "dict[str, Any]"
+		return "GeoShape"
 	case spec.TArray:
 		if t.Elem != nil {
 			return "List[" + pyType(ont, *t.Elem, spec.Constraints{}, "") + "]"
@@ -309,7 +309,11 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 
 		b.WriteString("@dataclass(frozen=True)\n")
 		fmt.Fprintf(&b, "class %sProperties:\n", cn)
-		fmt.Fprintf(&b, "    \"\"\"%s\"\"\"\n\n", pyDoc(ot.DisplayName, "Primary key: "+ot.PrimaryKey+"."))
+		otDocParts := []string{ot.DisplayName, "Primary key: " + ot.PrimaryKey + "."}
+		if dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy); dep != "" {
+			otDocParts = append(otDocParts, "Deprecated: "+dep)
+		}
+		fmt.Fprintf(&b, "    \"\"\"%s\"\"\"\n\n", pyDoc(otDocParts...))
 		taken := map[string]bool{}
 		type pyField struct{ api, name, typ string }
 		var pf []pyField
@@ -332,6 +336,9 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 			}
 			if p.Type.Base == spec.TTimestamp {
 				notes = append(notes, "RFC 3339 timestamp.")
+			}
+			if dep := deprecationNote(p.Status, p.DeprecatedReason, p.ReplacedBy); dep != "" {
+				notes = append(notes, "Deprecated: "+dep)
 			}
 			if fname != pn {
 				notes = append(notes, "API name: "+pn+".")
@@ -625,14 +632,28 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 	// Client.
 	b.WriteString("\n\nclass ObjectSets:\n    \"\"\"Object sets by object type.\"\"\"\n\n    def __init__(self, t: Transport) -> None:\n")
 	taken := map[string]bool{}
+	type depPyObj struct {
+		attr, cn, name, msg string
+	}
+	var depObjs []depPyObj
 	for _, name := range types {
 		cn := classOf[name]
+		ot := ont.ObjectTypes[name]
 		attr := pyName(name, taken)
 		taken[attr] = true
-		fmt.Fprintf(&b, "        self.%s = %sSet(t, %s, %sProperties.from_json)\n", attr, cn, quote(name), cn)
+		if dep := deprecationNote(ot.Status, ot.DeprecatedReason, ot.ReplacedBy); dep != "" {
+			fmt.Fprintf(&b, "        self._%s = %sSet(t, %s, %sProperties.from_json)\n", attr, cn, quote(name), cn)
+			depObjs = append(depObjs, depPyObj{attr: attr, cn: cn, name: name, msg: dep})
+		} else {
+			fmt.Fprintf(&b, "        self.%s = %sSet(t, %s, %sProperties.from_json)\n", attr, cn, quote(name), cn)
+		}
 	}
 	if len(types) == 0 {
 		b.WriteString("        pass\n")
+	}
+	for _, d := range depObjs {
+		fmt.Fprintf(&b, "\n    @property\n    def %s(self) -> %sSet:\n        \"\"\"Deprecated: %s\"\"\"\n        warnings.warn(%s, DeprecationWarning, stacklevel=2)\n        return self._%s\n",
+			d.attr, d.cn, pyDoc(d.msg), quote(d.name+" is deprecated: "+d.msg), d.attr)
 	}
 	b.WriteString("\n\nclass Interfaces:\n    \"\"\"Interface sets by interface type.\"\"\"\n\n    def __init__(self, t: Transport) -> None:\n")
 	taken = map[string]bool{}
@@ -705,13 +726,21 @@ class OntologyClient:
         """Returns a client whose reads, function executions, and action applies run inside Copy-on-Write scenario_id."""
         return OntologyClient(self.transport.with_scenario(scenario_id))
 
+    def with_branch(self, branch: str) -> OntologyClient:
+        """Returns a client whose reads and action applies target global branch (X-Onto-Branch)."""
+        return OntologyClient(self.transport.with_branch(branch))
+
+    def with_context(self, *, scenario_id: Optional[str] = None, branch: Optional[str] = None) -> OntologyClient:
+        """Returns a client scoped to the given scenario_id and/or branch headers."""
+        return OntologyClient(self.transport.with_context(scenario_id=scenario_id, branch=branch))
+
 
 def create_client(query_url: str, action_url: Optional[str] = None, token: Optional[Callable[[], str]] = None,
                   headers: Optional[Mapping[str, str]] = None, timeout: float = 30.0,
-                  scenario_id: Optional[str] = None) -> OntologyClient:
+                  scenario_id: Optional[str] = None, branch: Optional[str] = None) -> OntologyClient:
     """Creates a client. token returns a bearer token per request; headers are added to every request
     (e.g. {"X-Actor": "alice"} for a development backend)."""
-    return OntologyClient(Transport(ONTOLOGY, query_url, action_url, token, headers, timeout, scenario_id))
+    return OntologyClient(Transport(ONTOLOGY, query_url, action_url, token, headers, timeout, scenario_id, branch))
 `)
 	return b.Bytes(), nil
 }

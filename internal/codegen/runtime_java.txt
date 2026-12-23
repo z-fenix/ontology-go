@@ -423,6 +423,56 @@
         }
     }
 
+    /** RFC 7946 GeoJSON geometry (Point, LineString, Polygon, MultiPolygon, etc.). */
+    public record GeoShape(String type, Object coordinates, List<GeoShape> geometries) implements Params {
+        public static GeoShape of(String type, Object coordinates) {
+            return new GeoShape(java.util.Objects.requireNonNull(type, "type is required"), coordinates, null);
+        }
+
+        public static GeoShape polygon(List<List<List<Double>>> rings) {
+            return new GeoShape("Polygon", rings, null);
+        }
+
+        @Override
+        public Map<String, Object> toJson() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("type", type);
+            if (coordinates != null) {
+                m.put("coordinates", coordinates);
+            }
+            if (geometries != null && !geometries.isEmpty()) {
+                List<Object> gs = new ArrayList<>();
+                for (GeoShape g : geometries) {
+                    gs.add(g.toJson());
+                }
+                m.put("geometries", gs);
+            }
+            return m;
+        }
+
+        static GeoShape fromJson(Object v) {
+            if (!(v instanceof Map<?, ?>)) {
+                return null;
+            }
+            Map<String, Object> m = Json.obj(v);
+            String typ = Json.str(m.get("type"));
+            if (typ == null || typ.isEmpty()) {
+                return null;
+            }
+            List<GeoShape> subs = null;
+            if (m.get("geometries") instanceof List<?> list) {
+                subs = new ArrayList<>();
+                for (Object item : list) {
+                    GeoShape gs = fromJson(item);
+                    if (gs != null) {
+                        subs.add(gs);
+                    }
+                }
+            }
+            return new GeoShape(typ, m.get("coordinates"), subs);
+        }
+    }
+
     /** An object-set filter; build it with the static methods, typed by the object type's fields. */
     public static final class Where<F extends Name> {
         private final Map<String, Object> raw;
@@ -504,6 +554,27 @@
             m.put("topLeft", java.util.Objects.requireNonNull(topLeft, "topLeft is required").toJson());
             m.put("bottomRight", java.util.Objects.requireNonNull(bottomRight, "bottomRight is required").toJson());
             return op("withinBoundingBox", m);
+        }
+
+        public static <F extends Name> Where<F> withinPolygon(F field, GeoShape shape) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("field", field.apiName());
+            m.put("shape", java.util.Objects.requireNonNull(shape, "shape is required").toJson());
+            return op("withinPolygon", m);
+        }
+
+        public static <F extends Name> Where<F> intersects(F field, GeoShape shape) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("field", field.apiName());
+            m.put("shape", java.util.Objects.requireNonNull(shape, "shape is required").toJson());
+            return op("intersects", m);
+        }
+
+        public static <F extends Name> Where<F> geoContains(F field, GeoShape shape) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("field", field.apiName());
+            m.put("shape", java.util.Objects.requireNonNull(shape, "shape is required").toJson());
+            return op("geoContains", m);
         }
 
         @SafeVarargs
@@ -911,6 +982,7 @@
         String actionUrl;
         Supplier<String> token;
         String scenarioId;
+        String branch;
         final Map<String, String> headers = new LinkedHashMap<>();
         Duration timeout = Duration.ofSeconds(30);
         HttpClient http;
@@ -920,11 +992,12 @@
             this.queryUrl = queryUrl;
         }
 
-        ClientOptions(ClientOptions src, String scenarioId) {
+        ClientOptions(ClientOptions src, String scenarioId, String branch) {
             this.queryUrl = src.queryUrl;
             this.actionUrl = src.actionUrl;
             this.token = src.token;
             this.scenarioId = scenarioId;
+            this.branch = branch;
             this.headers.putAll(src.headers);
             this.timeout = src.timeout;
             this.http = src.http;
@@ -939,6 +1012,12 @@
         /** Optional Copy-on-Write Scenario ID forwarded as X-Onto-Scenario. */
         public ClientOptions scenarioId(String id) {
             this.scenarioId = id;
+            return this;
+        }
+
+        /** Optional Ontology global branch name forwarded as X-Onto-Branch. */
+        public ClientOptions branch(String name) {
+            this.branch = name;
             return this;
         }
 
@@ -982,7 +1061,21 @@
         }
 
         Transport withScenario(String scenarioId) {
-            return new Transport(ontology, new ClientOptions(options, scenarioId), http);
+            return new Transport(ontology, new ClientOptions(options, scenarioId, options.branch), http);
+        }
+
+        Transport withBranch(String branch) {
+            return new Transport(ontology, new ClientOptions(options, options.scenarioId, branch), http);
+        }
+
+        Transport withContext(String scenarioId, String branch) {
+            return new Transport(
+                    ontology,
+                    new ClientOptions(
+                            options,
+                            scenarioId != null ? scenarioId : options.scenarioId,
+                            branch != null ? branch : options.branch),
+                    http);
         }
 
         static String enc(String s) {
@@ -1022,6 +1115,9 @@
             Map<String, String> merged = new LinkedHashMap<>(options.headers);
             if (options.scenarioId != null && !options.scenarioId.isEmpty()) {
                 merged.put("X-Onto-Scenario", options.scenarioId);
+            }
+            if (options.branch != null && !options.branch.isEmpty()) {
+                merged.put("X-Onto-Branch", options.branch);
             }
             if (extra != null) {
                 merged.putAll(extra);
@@ -1115,6 +1211,9 @@
             Map<String, String> merged = new LinkedHashMap<>(options.headers);
             if (options.scenarioId != null && !options.scenarioId.isEmpty()) {
                 merged.put("X-Onto-Scenario", options.scenarioId);
+            }
+            if (options.branch != null && !options.branch.isEmpty()) {
+                merged.put("X-Onto-Branch", options.branch);
             }
             if (extra != null) {
                 merged.putAll(extra);

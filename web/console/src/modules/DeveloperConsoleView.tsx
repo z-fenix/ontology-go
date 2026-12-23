@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Save,
   Sparkles,
+  Terminal,
   Trash2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -27,6 +28,7 @@ import {
   updateSDKApp,
   type SessionConfig,
 } from "../api";
+import { ProtocolPlaygroundPanel } from "../components/ProtocolPlaygroundPanel";
 import {
   Badge,
   Button,
@@ -55,7 +57,7 @@ interface DeveloperConsoleViewProps {
   ontology: CompiledOntology | null;
 }
 
-type DevTab = "apps" | "code" | "releases";
+type DevTab = "apps" | "code" | "releases" | "playground";
 
 const SDK_LANGS: Array<{ id: SDKLanguage; labelKey: string }> = [
   { id: "react", labelKey: "developer.lang_react" },
@@ -433,6 +435,7 @@ function Board() {
             { id: "apps", label: t("developer.tabApps"), icon: <Layers size={13} /> },
             { id: "code", label: t("developer.tabCode"), icon: <Code2 size={13} /> },
             { id: "releases", label: t("developer.tabReleases"), icon: <History size={13} /> },
+            { id: "playground", label: t("developer.tabPlayground"), icon: <Terminal size={13} /> },
           ] as const
         ).map((item) => (
           <Button
@@ -1009,6 +1012,11 @@ ontoctl sdk generate --oms http://127.0.0.1:8080 \\
             </>
           )}
         </div>
+      )}
+
+      {/* TAB 4: LIVE REST / GRAPHQL / MCP INTERACTIVE PLAYGROUND */}
+      {tab === "playground" && (
+        <ProtocolPlaygroundPanel session={session} ontology={ontology} />
       )}
     </div>
   );

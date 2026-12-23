@@ -28,6 +28,7 @@ var forwardedHeaders = []string{
 	"X-Actor-Clearance",
 	"X-Actor-Markings",
 	"X-Onto-Scenario",
+	"X-Onto-Branch",
 	"X-Onto-Consistency",
 }
 

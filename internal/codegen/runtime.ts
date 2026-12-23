@@ -87,6 +87,12 @@ export interface GeoPoint {
   lon: number;
 }
 
+export interface GeoShape {
+  type: "Point" | "LineString" | "Polygon" | "MultiPoint" | "MultiLineString" | "MultiPolygon" | "GeometryCollection";
+  coordinates?: unknown;
+  geometries?: GeoShape[];
+}
+
 /** Leaf scalar and spatial comparisons shared by object and interface filters. */
 export type ScalarWhere<F extends string = string> =
   | { eq: { field: F; value: Scalar } }
@@ -99,7 +105,29 @@ export type ScalarWhere<F extends string = string> =
   | { in: { field: F; values: Scalar[] } }
   | { isNull: { field: F } }
   | { withinDistance: { field: F; center: GeoPoint; distanceMeters: number } }
-  | { withinBoundingBox: { field: F; topLeft: GeoPoint; bottomRight: GeoPoint } };
+  | { withinBoundingBox: { field: F; topLeft: GeoPoint; bottomRight: GeoPoint } }
+  | { withinPolygon: { field: F; shape: GeoShape } }
+  | { intersects: { field: F; shape: GeoShape } }
+  | { geoContains: { field: F; shape: GeoShape } };
+
+/** Typed spatial filter builders for geopoint and geoshape properties. */
+export const geo = {
+  withinDistance<F extends string>(field: F, center: GeoPoint, distanceMeters: number): ScalarWhere<F> {
+    return { withinDistance: { field, center, distanceMeters } };
+  },
+  withinBoundingBox<F extends string>(field: F, topLeft: GeoPoint, bottomRight: GeoPoint): ScalarWhere<F> {
+    return { withinBoundingBox: { field, topLeft, bottomRight } };
+  },
+  withinPolygon<F extends string>(field: F, shape: GeoShape): ScalarWhere<F> {
+    return { withinPolygon: { field, shape } };
+  },
+  intersects<F extends string>(field: F, shape: GeoShape): ScalarWhere<F> {
+    return { intersects: { field, shape } };
+  },
+  geoContains<F extends string>(field: F, shape: GeoShape): ScalarWhere<F> {
+    return { geoContains: { field, shape } };
+  },
+};
 
 /** Object-set filter (one operator per condition). */
 export type Where<F extends string = string> =
@@ -578,10 +606,18 @@ export interface ClientOptions {
   token?: () => string | Promise<string>;
   /** Optional Copy-on-Write Scenario ID forwarded as X-Onto-Scenario on reads and action applies. */
   scenarioId?: string;
+  /** Optional Ontology global branch name forwarded as X-Onto-Branch on reads and action applies. */
+  branch?: string;
   /** Extra headers on every request (e.g. X-Actor for a dev backend). */
   headers?: Record<string, string>;
   /** Custom fetch (tests, proxies). Defaults to globalThis.fetch. */
   fetch?: typeof fetch;
+}
+
+/** Per-request or scoped execution context headers (X-Onto-Scenario and X-Onto-Branch). */
+export interface RequestContext {
+  scenarioId?: string;
+  branch?: string;
 }
 
 export class Transport {
@@ -596,9 +632,25 @@ export class Transport {
     return new Transport({ ...this.opts, scenarioId }, this.ontology);
   }
 
+  withBranch(branch: string): Transport {
+    return new Transport({ ...this.opts, branch }, this.ontology);
+  }
+
+  withContext(ctx: RequestContext): Transport {
+    return new Transport(
+      {
+        ...this.opts,
+        ...(ctx.scenarioId !== undefined ? { scenarioId: ctx.scenarioId } : {}),
+        ...(ctx.branch !== undefined ? { branch: ctx.branch } : {}),
+      },
+      this.ontology,
+    );
+  }
+
   private buildHeaders(extra?: Record<string, string>, jsonBody = false): Record<string, string> {
     const h: Record<string, string> = { Accept: "application/json", ...(this.opts.headers ?? {}) };
     if (this.opts.scenarioId) h["X-Onto-Scenario"] = this.opts.scenarioId;
+    if (this.opts.branch) h["X-Onto-Branch"] = this.opts.branch;
     if (jsonBody) h["Content-Type"] = "application/json";
     if (extra) Object.assign(h, extra);
     return h;

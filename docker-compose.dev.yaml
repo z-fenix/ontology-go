@@ -571,6 +571,7 @@ services:
       ONTO_MCP_CLIENT_ID: ontology-agent-delegator
       ONTO_MCP_CLIENT_SECRET: ontology-mcp-secret
       ONTO_MCP_BACKEND_AUDIENCE: ontology-api
+      ONTO_MCP_ALLOWED_ORIGINS: http://127.0.0.1:${ONTO_CONSOLE_PORT:-5174},http://localhost:${ONTO_CONSOLE_PORT:-5174}
       ONTO_MCP_CONFIRM_SECRET: ${ONTO_MCP_CONFIRM_SECRET:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
     ports: ["${ONTO_MCP_PORT:-8083}:8083"]
     volumes:
