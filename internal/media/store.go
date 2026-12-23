@@ -80,20 +80,21 @@ type Document struct {
 
 // ChunkRecord is one persisted chunk row (without raw vector bytes).
 type ChunkRecord struct {
-	ID            string    `json:"id"`
-	MediaSetID    string    `json:"mediaSetId"`
-	DocumentID    string    `json:"documentId"`
-	ChunkIndex    int       `json:"chunkIndex"`
-	Content       string    `json:"content"`
-	TokenEstimate int       `json:"tokenEstimate"`
-	PageNumber    int       `json:"pageNumber,omitempty"`
-	SheetName     string    `json:"sheetName,omitempty"`
-	RowRange      string    `json:"rowRange,omitempty"`
-	SourceLocator string    `json:"sourceLocator"`
-	ObjectType    string    `json:"objectType,omitempty"`
-	ObjectPK      string    `json:"objectPk,omitempty"`
-	Markings      []string  `json:"markings,omitempty"`
-	CreatedAt     time.Time `json:"createdAt"`
+	ID            string         `json:"id"`
+	MediaSetID    string         `json:"mediaSetId"`
+	DocumentID    string         `json:"documentId"`
+	ChunkIndex    int            `json:"chunkIndex"`
+	Content       string         `json:"content"`
+	TokenEstimate int            `json:"tokenEstimate"`
+	PageNumber    int            `json:"pageNumber,omitempty"`
+	SheetName     string         `json:"sheetName,omitempty"`
+	RowRange      string         `json:"rowRange,omitempty"`
+	SourceLocator string         `json:"sourceLocator"`
+	BBoxes        []CitationBBox `json:"bboxes,omitempty"`
+	ObjectType    string         `json:"objectType,omitempty"`
+	ObjectPK      string         `json:"objectPk,omitempty"`
+	Markings      []string       `json:"markings,omitempty"`
+	CreatedAt     time.Time      `json:"createdAt"`
 }
 
 // IngestDocumentRequest carries a document upload and optional ontology object binding / version metadata.
@@ -129,24 +130,25 @@ type SearchRequest struct {
 
 // ChunkHit is one ranked RAG retrieval result with traceable citation metadata.
 type ChunkHit struct {
-	ChunkID       string   `json:"chunkId"`
-	MediaSetID    string   `json:"mediaSetId"`
-	MediaSetName  string   `json:"mediaSetName"`
-	DocumentID    string   `json:"documentId"`
-	Filename      string   `json:"filename"`
-	ChunkIndex    int      `json:"chunkIndex"`
-	Content       string   `json:"content"`
-	PageNumber    int      `json:"pageNumber,omitempty"`
-	SheetName     string   `json:"sheetName,omitempty"`
-	RowRange      string   `json:"rowRange,omitempty"`
-	SourceLocator string   `json:"sourceLocator"`
-	Citation      string   `json:"citation"`
-	ObjectType    string   `json:"objectType,omitempty"`
-	ObjectPK      string   `json:"objectPk,omitempty"`
-	Markings      []string `json:"markings,omitempty"`
-	Score         float64  `json:"score"`
-	VectorScore   float64  `json:"vectorScore,omitempty"`
-	TextScore     float64  `json:"textScore,omitempty"`
+	ChunkID       string         `json:"chunkId"`
+	MediaSetID    string         `json:"mediaSetId"`
+	MediaSetName  string         `json:"mediaSetName"`
+	DocumentID    string         `json:"documentId"`
+	Filename      string         `json:"filename"`
+	ChunkIndex    int            `json:"chunkIndex"`
+	Content       string         `json:"content"`
+	PageNumber    int            `json:"pageNumber,omitempty"`
+	SheetName     string         `json:"sheetName,omitempty"`
+	RowRange      string         `json:"rowRange,omitempty"`
+	SourceLocator string         `json:"sourceLocator"`
+	BBoxes        []CitationBBox `json:"bboxes,omitempty"`
+	Citation      string         `json:"citation"`
+	ObjectType    string         `json:"objectType,omitempty"`
+	ObjectPK      string         `json:"objectPk,omitempty"`
+	Markings      []string       `json:"markings,omitempty"`
+	Score         float64        `json:"score"`
+	VectorScore   float64        `json:"vectorScore,omitempty"`
+	TextScore     float64        `json:"textScore,omitempty"`
 }
 
 // SearchResponse is returned by POST .../media-sets/search and search_media_chunks.
@@ -465,13 +467,19 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::j
 		for i, ch := range extracted.Chunks {
 			cid := "chk_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
 			vec := pgvector.NewVector(vectors[i])
+			bboxJSON := []byte("[]")
+			if len(ch.BBoxes) > 0 {
+				if b, berr := json.Marshal(ch.BBoxes); berr == nil {
+					bboxJSON = b
+				}
+			}
 			if _, err := tx.Exec(ctx, `
 INSERT INTO media.chunk
   (id, org_id, media_set_id, document_id, ontology, chunk_index, content, token_estimate,
-   page_number, sheet_name, row_range, source_locator, object_type, object_pk, markings, embedding)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+   page_number, sheet_name, row_range, source_locator, bbox_json, object_type, object_pk, markings, embedding)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15, $16, $17)`,
 				cid, orgID, resolvedMSID, docID, req.Ontology, ch.ChunkIndex, ch.Content, ch.TokenEstimate,
-				ch.PageNumber, ch.SheetName, ch.RowRange, ch.SourceLocator,
+				ch.PageNumber, ch.SheetName, ch.RowRange, ch.SourceLocator, string(bboxJSON),
 				out.ObjectType, out.ObjectPK, effectiveMarks, vec,
 			); err != nil {
 				return err
@@ -545,7 +553,7 @@ func (s *Store) ListChunks(ctx context.Context, ontology, documentID string, cal
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 SELECT id, media_set_id, document_id, chunk_index, content, token_estimate,
-       page_number, sheet_name, row_range, source_locator, object_type, object_pk, markings, created_at
+       page_number, sheet_name, row_range, source_locator, bbox_json, object_type, object_pk, markings, created_at
 FROM media.chunk
 WHERE org_id = $1 AND ontology = $2 AND document_id = $3 AND markings <@ $4::text[]
 ORDER BY chunk_index ASC`, orgID, ontology, documentID, normMarks)
@@ -555,9 +563,13 @@ ORDER BY chunk_index ASC`, orgID, ontology, documentID, normMarks)
 		defer rows.Close()
 		for rows.Next() {
 			var c ChunkRecord
+			var bboxRaw []byte
 			if err := rows.Scan(&c.ID, &c.MediaSetID, &c.DocumentID, &c.ChunkIndex, &c.Content, &c.TokenEstimate,
-				&c.PageNumber, &c.SheetName, &c.RowRange, &c.SourceLocator, &c.ObjectType, &c.ObjectPK, &c.Markings, &c.CreatedAt); err != nil {
+				&c.PageNumber, &c.SheetName, &c.RowRange, &c.SourceLocator, &bboxRaw, &c.ObjectType, &c.ObjectPK, &c.Markings, &c.CreatedAt); err != nil {
 				return err
+			}
+			if len(bboxRaw) > 0 {
+				_ = json.Unmarshal(bboxRaw, &c.BBoxes)
 			}
 			out = append(out, c)
 		}
@@ -643,7 +655,7 @@ func (s *Store) SearchChunks(ctx context.Context, req SearchRequest, checkVisibl
 			}
 			rows, err := tx.Query(ctx, `
 SELECT c.id, c.media_set_id, ms.api_name, c.document_id, d.filename, c.chunk_index, c.content,
-       c.page_number, c.sheet_name, c.row_range, c.source_locator, c.object_type, c.object_pk, c.markings,
+       c.page_number, c.sheet_name, c.row_range, c.source_locator, c.bbox_json, c.object_type, c.object_pk, c.markings,
        GREATEST(0.0, 1.0 - (c.embedding <=> $1)) AS vec_score
 FROM media.chunk c
 JOIN media.document d ON d.id = c.document_id AND d.org_id = c.org_id
@@ -663,9 +675,13 @@ LIMIT $8`, qVec, orgID, req.Ontology, req.MediaSetID, req.ObjectType, req.Object
 			rank := 0
 			for rows.Next() {
 				var h ChunkHit
+				var bboxRaw []byte
 				if err := rows.Scan(&h.ChunkID, &h.MediaSetID, &h.MediaSetName, &h.DocumentID, &h.Filename, &h.ChunkIndex, &h.Content,
-					&h.PageNumber, &h.SheetName, &h.RowRange, &h.SourceLocator, &h.ObjectType, &h.ObjectPK, &h.Markings, &h.VectorScore); err != nil {
+					&h.PageNumber, &h.SheetName, &h.RowRange, &h.SourceLocator, &bboxRaw, &h.ObjectType, &h.ObjectPK, &h.Markings, &h.VectorScore); err != nil {
 					return err
+				}
+				if len(bboxRaw) > 0 {
+					_ = json.Unmarshal(bboxRaw, &h.BBoxes)
 				}
 				h.Citation = formatCitation(h.Filename, h.SourceLocator)
 				rank++
@@ -682,7 +698,7 @@ LIMIT $8`, qVec, orgID, req.Ontology, req.MediaSetID, req.ObjectType, req.Object
 			likePat := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(req.Query) + "%"
 			rows, err := tx.Query(ctx, `
 SELECT c.id, c.media_set_id, ms.api_name, c.document_id, d.filename, c.chunk_index, c.content,
-       c.page_number, c.sheet_name, c.row_range, c.source_locator, c.object_type, c.object_pk, c.markings,
+       c.page_number, c.sheet_name, c.row_range, c.source_locator, c.bbox_json, c.object_type, c.object_pk, c.markings,
        (ts_rank_cd(c.tsv, plainto_tsquery('simple', $1)) + CASE WHEN c.content ILIKE $8 ESCAPE '\' THEN 0.5 ELSE 0.0 END) AS txt_score
 FROM media.chunk c
 JOIN media.document d ON d.id = c.document_id AND d.org_id = c.org_id
@@ -702,9 +718,13 @@ LIMIT $9`, req.Query, orgID, req.Ontology, req.MediaSetID, req.ObjectType, req.O
 			rank := 0
 			for rows.Next() {
 				var h ChunkHit
+				var bboxRaw []byte
 				if err := rows.Scan(&h.ChunkID, &h.MediaSetID, &h.MediaSetName, &h.DocumentID, &h.Filename, &h.ChunkIndex, &h.Content,
-					&h.PageNumber, &h.SheetName, &h.RowRange, &h.SourceLocator, &h.ObjectType, &h.ObjectPK, &h.Markings, &h.TextScore); err != nil {
+					&h.PageNumber, &h.SheetName, &h.RowRange, &h.SourceLocator, &bboxRaw, &h.ObjectType, &h.ObjectPK, &h.Markings, &h.TextScore); err != nil {
 					return err
+				}
+				if len(bboxRaw) > 0 {
+					_ = json.Unmarshal(bboxRaw, &h.BBoxes)
 				}
 				h.Citation = formatCitation(h.Filename, h.SourceLocator)
 				rank++

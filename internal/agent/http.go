@@ -84,8 +84,9 @@ func (h *Handler) Routes() http.Handler {
 		r.Delete("/workflows/{id}", h.requireAuth(h.deleteWorkflowDef))
 		r.Post("/workflows/{id}/run", h.requireAuth(h.runWorkflowDef))
 
-		// AIP Logic (read-only declarative LLM functions)
+		// AIP Logic (read-only declarative LLM functions) & NL2ObjectSet
 		r.Post("/logic/{ont}/{fn}/execute", h.requireAuth(h.executeLogic))
+		r.Post("/nl2query", h.requireAuth(h.nl2query))
 
 		// AIP Evals suites, LLM-as-a-Judge & Online Evaluation Policies
 		r.Get("/evals/suites", h.requireAuth(h.listEvalSuites))

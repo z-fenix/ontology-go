@@ -145,6 +145,8 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | VW006 | 错误 | Workshop 通用图表组件配置非法：chart 组件必须声明合法的 chartType（bar/line/area/pie/donut）、已声明的 groupBy 属性以及合法的聚合指标配置。 |
 | VW007 | 错误 | Workshop 声明式事件或按钮配置非法：events 与 button_group 仅支持声明式强类型动作（navigatePage/setVariable/openDrawer/closeDrawer/runAction/refreshObjectSet/resetFilters），且引用的目标页面、变量、视图或动作必须存在。 |
 | VW008 | 错误 | 可编辑甘特图写回绑定非法：editable=true 的 gantt_timeline 必须绑定 actionType，且声明的 startParam、endParam、laneParam 必须在目标动作参数中存在。 |
+| VW009 | 错误 | Workshop 派生变量绑定非法：kind=function 的派生变量仅允许绑定已声明的只读 FunctionType（禁止绑定写动作 ActionType）且不得自引用；kind=aggregation 必须绑定已声明的 objectSet 变量与合法聚合算子及属性。 |
+| VW010 | 错误 | Workshop 条件显隐规则非法：组件或页面的 visibleWhen 仅支持声明式零 eval 比较算子（eq/ne/gt/gte/lt/lte/in/contains/isEmpty/isNotEmpty/truthy/falsy），且引用的基础变量必须在当前 WorkshopApp.variables 中声明。 |
 | OT030 | 错误 | 管道变换 SQL 或 Schema Drift 策略非法：datasource.transformSql 必须是单条只读 SELECT/CTE 查询且禁止 DML/DDL；schemaDriftPolicy 必须为 WARN、BLOCK 或 IGNORE。 |
 | OT031 | 错误 | 索引声明非法：indexes 的每一项须有 1 到 8 个不重复的字段，且是本类型已声明、可排序的存储属性（不能是派生、向量、数组、结构或地理类型）；direction 为 asc 或 desc；不能有两个相同的索引；VIRTUAL 数据源的类型不能声明索引。 |
 | OT032 | 警告 | 索引字段可能过长：PostgreSQL 会拒绝索引项超过约 2700 字节的行，写入时才报错。建议给索引里的 string 字段设置 maxLength 或 enum，各字段合计不超过 600 个字符。主键、唯一属性和外键除外，它们本来就有索引。 |

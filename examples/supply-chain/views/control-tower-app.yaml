@@ -36,6 +36,13 @@ workshopApps:
       - name: selectedInventory
         kind: selectedObject
         objectType: InventoryPosition
+      - name: p95ShipmentDelay
+        kind: aggregation
+        sourceVariable: shipmentSet
+        aggregation:
+          op: percentile
+          field: delayHours
+          percentile: 0.95
     pages:
       - id: alertsOverview
         title: 告警收件箱与韧性总览
@@ -99,23 +106,51 @@ workshopApps:
             kind: metric_card
             title: 命中预警总数
             i18n: { zh-CN: { displayName: 命中预警总数 }, en-US: { displayName: Matching Alerts } }
-            colSpan: 4
+            colSpan: 3
             inputVariable: alertSet
             metric: { op: count, tone: red }
           - id: kpiOrderTotalValue
             kind: metric_card
             title: 供应订单总金额
             i18n: { zh-CN: { displayName: 供应订单总金额 }, en-US: { displayName: Total Order Value } }
-            colSpan: 4
+            colSpan: 3
             inputVariable: ordersSet
             metric: { op: sum, field: totalValueUsd, unit: USD, tone: green }
           - id: kpiAvgShortageRisk
             kind: metric_card
             title: 平均断供风险评分
             i18n: { zh-CN: { displayName: 平均断供风险评分 }, en-US: { displayName: Avg Shortage Risk } }
-            colSpan: 4
+            colSpan: 3
             inputVariable: ordersSet
             metric: { op: avg, field: shortageRiskScore, unit: pts, tone: amber }
+          - id: kpiP95DelayDerived
+            kind: metric_card
+            title: P95 运单延误（派生变量）
+            i18n: { zh-CN: { displayName: P95 运单延误（派生变量） }, en-US: { displayName: P95 Shipment Delay (Derived) } }
+            colSpan: 3
+            inputVariable: p95ShipmentDelay
+            metric: { unit: h, tone: ai }
+          - id: alertSeverityRegionPivot
+            kind: pivot_table
+            title: 区域 × 严重级别预警透视表
+            i18n: { zh-CN: { displayName: 区域 × 严重级别预警透视表 }, en-US: { displayName: Alerts Pivot (Region × Severity) } }
+            colSpan: 6
+            inputVariable: alertSet
+            pivot:
+              rowProperty: region
+              columnProperty: severity
+              metricOp: count
+          - id: controlTowerCopilotPanel
+            kind: aip_agent
+            title: 控制塔嵌入式 AIP 调度副驾驶
+            i18n: { zh-CN: { displayName: 控制塔嵌入式 AIP 调度副驾驶 }, en-US: { displayName: Embedded Control Tower Copilot } }
+            colSpan: 6
+            agentType: supplyChainCopilot
+            contextVariables: [selectedAlert, alertSet]
+            visibleWhen:
+              variable: alertSet.count
+              op: gt
+              value: 0
           - id: alertSeverityChart
             kind: chart
             title: 断链预警按严重级别分布（点击下钻）
@@ -196,11 +231,12 @@ workshopApps:
             filterFields: [status, transportMode, region]
           - id: globalShipmentMap
             kind: map
-            title: 全球在途运单空间态势图 (PostGIS)
-            i18n: { zh-CN: { displayName: 全球在途运单空间态势图 (PostGIS) }, en-US: { displayName: Global Shipment Geospatial Map } }
+            title: 全球在途运单空间态势图 (PostGIS 电子围栏)
+            i18n: { zh-CN: { displayName: 全球在途运单空间态势图 (PostGIS 电子围栏) }, en-US: { displayName: Global Shipment Geofence Map } }
             colSpan: 8
             inputVariable: shipmentSet
             outputVariable: selectedShipment
+            geofenceTargetVariable: shipmentSet
           - id: shipmentModeChart
             kind: chart
             title: 按运输方式统计平均延误（小时）

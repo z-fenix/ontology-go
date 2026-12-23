@@ -26,6 +26,7 @@ import {
   deleteMediaDocument,
   deleteMediaPipeline,
   deleteMediaSet,
+  fetchMediaDocumentContent,
   ingestMediaText,
   listMediaChunks,
   listMediaDocuments,
@@ -39,6 +40,7 @@ import {
 } from "../api";
 import { MediaDocumentDiffPanel } from "../components/MediaDocumentDiffPanel";
 import { MediaVisionExtractionDrawer } from "../components/MediaVisionExtractionDrawer";
+import { PdfCitationViewer } from "../components/PdfCitationViewer";
 import {
   Badge,
   Button,
@@ -141,6 +143,34 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
   const [ragErr, setRagErr] = useState("");
   const [ragHits, setRagHits] = useState<MediaChunkHit[]>([]);
   const [ragMeta, setRagMeta] = useState<{ mode: string; embeddingMode?: string } | null>(null);
+  const [citationPreview, setCitationPreview] = useState<{
+    hit: MediaChunkHit;
+    blobUrl?: string;
+    contentType?: string;
+    text?: string;
+    loading: boolean;
+  } | null>(null);
+
+  const openHitCitation = async (hit: MediaChunkHit) => {
+    setCitationPreview({ hit, loading: true });
+    try {
+      const res = await fetchMediaDocumentContent(session, hit.mediaSetId, hit.documentId);
+      setCitationPreview({
+        hit,
+        blobUrl: res.blobUrl,
+        contentType: res.contentType,
+        text: res.text,
+        loading: false,
+      });
+    } catch {
+      setCitationPreview({ hit, loading: false });
+    }
+  };
+
+  const closeCitationPreview = () => {
+    if (citationPreview?.blobUrl) URL.revokeObjectURL(citationPreview.blobUrl);
+    setCitationPreview(null);
+  };
 
   const objectTypeNames = useMemo(
     () => Object.keys(ontology.objectTypes || {}).filter((k) => !ontology.objectTypes[k]?.virtual).sort(),
@@ -1024,10 +1054,20 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
                   <div className="text-[12.5px] leading-relaxed whitespace-pre-wrap" style={{ color: "var(--text-secondary)" }}>
                     {hit.content}
                   </div>
-                  <div className="flex items-center gap-3 text-[11px] font-mono-num" style={{ color: "var(--text-faint)" }}>
-                    <span>set: {hit.mediaSetName}</span>
-                    {hit.vectorScore !== undefined && hit.vectorScore > 0 && <span>vec: {hit.vectorScore.toFixed(3)}</span>}
-                    {hit.textScore !== undefined && hit.textScore > 0 && <span>txt: {hit.textScore.toFixed(3)}</span>}
+                  <div className="flex items-center justify-between gap-3 text-[11px] font-mono-num" style={{ color: "var(--text-faint)" }}>
+                    <div className="flex items-center gap-3">
+                      <span>set: {hit.mediaSetName}</span>
+                      {hit.vectorScore !== undefined && hit.vectorScore > 0 && <span>vec: {hit.vectorScore.toFixed(3)}</span>}
+                      {hit.textScore !== undefined && hit.textScore > 0 && <span>txt: {hit.textScore.toFixed(3)}</span>}
+                      {hit.bboxes && hit.bboxes.length > 0 && <Badge tone="amber" mono>bbox:{hit.bboxes.length}</Badge>}
+                    </div>
+                    <Button
+                      size="xs"
+                      onClick={() => void openHitCitation(hit)}
+                      data-testid={`rag-hit-locate-${hit.chunkId}`}
+                    >
+                      {isEn ? "Locate Source" : "原件高亮定位"}
+                    </Button>
                   </div>
                 </div>
               ))}
@@ -1309,6 +1349,44 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
             />
           </div>
         </div>
+      </Modal>
+
+      {/* RAG Citation Source Preview Modal (PDF.js bbox / text-layer highlight) */}
+      <Modal
+        open={Boolean(citationPreview)}
+        onClose={closeCitationPreview}
+        width={820}
+        title={
+          citationPreview
+            ? `${isEn ? "Citation Provenance" : "溯源原件坐标高亮"} · ${citationPreview.hit.filename}`
+            : ""
+        }
+      >
+        {citationPreview && (
+          <div className="flex flex-col gap-3">
+            {citationPreview.loading ? (
+              <div className="py-12 text-center">
+                <Spinner />
+              </div>
+            ) : citationPreview.blobUrl &&
+              (citationPreview.contentType?.includes("pdf") || citationPreview.hit.filename.toLowerCase().endsWith(".pdf")) ? (
+              <PdfCitationViewer
+                blobUrl={citationPreview.blobUrl}
+                filename={citationPreview.hit.filename}
+                initialPage={citationPreview.hit.bboxes?.[0]?.page || citationPreview.hit.pageNumber || 1}
+                bboxes={citationPreview.hit.bboxes}
+                highlightQuote={citationPreview.hit.content.slice(0, 140)}
+                highlightLabel={citationPreview.hit.citation}
+                height={480}
+              />
+            ) : (
+              <div className="rounded-[8px] border p-3 text-[12px] whitespace-pre-wrap" style={{ borderColor: "var(--border-subtle)" }}>
+                <div className="font-semibold mb-1.5">{citationPreview.hit.citation}</div>
+                <div style={{ color: "var(--text-secondary)" }}>{citationPreview.hit.content}</div>
+              </div>
+            )}
+          </div>
+        )}
       </Modal>
 
       {/* Multimodal Vision Extraction & Human-in-the-Loop Action Review Drawer */}

@@ -34,8 +34,9 @@ import {
   type SessionConfig,
 } from "../api";
 import { BulkImportWizardModal } from "../components/BulkImportWizardModal";
-import { GeoMapCanvas, type GeoMapMarker, type GeoSpatialQuery } from "../components/GeoMapCanvas";
+import { GeoMapCanvas, type GeoMapMarker, type GeoMapShape, type GeoSpatialQuery } from "../components/GeoMapCanvas";
 import { MarkdownContent } from "../components/MarkdownContent";
+import { NL2QueryBar } from "../components/NL2QueryBar";
 import { ObjectCommentsPanel } from "../components/ObjectCommentsPanel";
 import { ObjectTimeTravelPanel } from "../components/ObjectTimeTravelPanel";
 import { SavedObjectSetsDrawer } from "../components/SavedObjectSetsDrawer";
@@ -97,6 +98,7 @@ function buildWhereClause(
   spatial: GeoSpatialQuery | null,
   geoField: string | undefined,
   otProps: Record<string, { type: { base: string } }>,
+  extraWhere?: Record<string, unknown> | null,
 ): Record<string, unknown> | undefined {
   const clauses: Record<string, unknown>[] = [];
   for (const p of pills) {
@@ -104,7 +106,9 @@ function buildWhereClause(
     clauses.push({ [p.op]: { field: p.field, value: coerceFilterVal(p.value, otProps[p.field]?.type?.base) } });
   }
   if (spatial && geoField) {
-    if (spatial.kind === "radius" && spatial.center && spatial.radiusKm) {
+    if (spatial.kind === "polygon" && spatial.polygon) {
+      clauses.push({ withinPolygon: { field: geoField, shape: spatial.polygon } });
+    } else if (spatial.kind === "radius" && spatial.center && spatial.radiusKm) {
       clauses.push({
         withinDistance: { field: geoField, center: spatial.center, distanceMeters: spatial.radiusKm * 1000 },
       });
@@ -113,6 +117,9 @@ function buildWhereClause(
         withinBoundingBox: { field: geoField, topLeft: spatial.topLeft, bottomRight: spatial.bottomRight },
       });
     }
+  }
+  if (extraWhere && Object.keys(extraWhere).length > 0) {
+    clauses.push(extraWhere);
   }
   if (clauses.length === 0) return undefined;
   if (clauses.length === 1) return clauses[0];
@@ -297,7 +304,17 @@ export function ObjectExplorerView({
     [currentOT],
   );
   const geoField = useMemo(
+    () =>
+      propOrder.find((k) => currentOT?.properties[k]?.type?.base === "geopoint") ??
+      propOrder.find((k) => currentOT?.properties[k]?.type?.base === "geoshape"),
+    [currentOT, propOrder],
+  );
+  const geoPointField = useMemo(
     () => propOrder.find((k) => currentOT?.properties[k]?.type?.base === "geopoint"),
+    [currentOT, propOrder],
+  );
+  const geoShapeField = useMemo(
+    () => propOrder.find((k) => currentOT?.properties[k]?.type?.base === "geoshape"),
     [currentOT, propOrder],
   );
 
@@ -307,6 +324,9 @@ export function ObjectExplorerView({
   const [searchMode, setSearchMode] = useState<"filter" | "text" | "semantic" | "hybrid">("filter");
   const [rerankEnabled, setRerankEnabled] = useState(false);
   const [pills, setPills] = useState<FilterPill[]>([]);
+  const [nlBarOpen, setNlBarOpen] = useState(false);
+  const [nlExtraWhere, setNlExtraWhere] = useState<Record<string, unknown> | null>(null);
+  const [nlSummary, setNlSummary] = useState("");
   const [addingFilter, setAddingFilter] = useState(false);
   const [newField, setNewField] = useState("");
   const [newOp, setNewOp] = useState<FilterPill["op"]>("eq");
@@ -516,7 +536,7 @@ export function ObjectExplorerView({
         setRerankedResult(false);
         return;
       }
-      const where = buildWhereClause(pills, spatialQuery, geoField, currentOT.properties ?? {});
+      const where = buildWhereClause(pills, spatialQuery, geoField, currentOT.properties ?? {}, nlExtraWhere);
       if (searchText.trim() && (searchMode !== "filter" || currentOT.search?.enabled)) {
         const mode: "text" | "semantic" | "hybrid" = searchMode === "filter" ? "text" : searchMode;
         const page = await searchByMode(session, currentOT.apiName, mode, {
@@ -549,7 +569,7 @@ export function ObjectExplorerView({
     } finally {
       setLoading(false);
     }
-  }, [activeSavedSet, currentOT, pills, spatialQuery, geoField, searchText, searchMode, rerankEnabled, eligibleFacetFields, session, t]);
+  }, [activeSavedSet, currentOT, pills, spatialQuery, geoField, nlExtraWhere, searchText, searchMode, rerankEnabled, eligibleFacetFields, session, t]);
 
   const loadMoreObjects = useCallback(async () => {
     if (!currentOT || !nextPageToken || loadingMore) return;
@@ -560,7 +580,7 @@ export function ObjectExplorerView({
       if (activeSavedSet) {
         page = await searchSavedObjectSet(session, activeSavedSet.objectSetId, { pageSize: 25, pageToken: nextPageToken });
       } else {
-        const where = buildWhereClause(pills, spatialQuery, geoField, currentOT.properties ?? {});
+        const where = buildWhereClause(pills, spatialQuery, geoField, currentOT.properties ?? {}, nlExtraWhere);
         if (searchText.trim() && (searchMode !== "filter" || currentOT.search?.enabled)) {
           const mode: "text" | "semantic" | "hybrid" = searchMode === "filter" ? "text" : searchMode;
           page = await searchByMode(session, currentOT.apiName, mode, {
@@ -587,7 +607,7 @@ export function ObjectExplorerView({
     } finally {
       setLoadingMore(false);
     }
-  }, [activeSavedSet, currentOT, nextPageToken, loadingMore, pills, spatialQuery, geoField, searchText, searchMode, rerankEnabled, eligibleFacetFields, session, t]);
+  }, [activeSavedSet, currentOT, nextPageToken, loadingMore, pills, spatialQuery, geoField, nlExtraWhere, searchText, searchMode, rerankEnabled, eligibleFacetFields, session, t]);
 
   const toggleFacetValue = useCallback((field: string, value: string) => {
     setPills((prev) => {
@@ -823,10 +843,10 @@ export function ObjectExplorerView({
   }, [currentOT, propOrder]);
 
   const mapMarkers = useMemo<GeoMapMarker[]>(() => {
-    if (!geoField) return [];
+    if (!geoPointField) return [];
     const out: GeoMapMarker[] = [];
     for (const obj of rows) {
-      const pt = extractGeo(obj.properties, geoField);
+      const pt = extractGeo(obj.properties, geoPointField);
       if (!pt) continue;
       const titleProp = currentOT?.titleProperty;
       const stRaw = obj.properties.status ? String(obj.properties.status) : undefined;
@@ -842,13 +862,36 @@ export function ObjectExplorerView({
       });
     }
     return out;
-  }, [rows, geoField, currentOT, currentOTLabel, ontology, locale]);
+  }, [rows, geoPointField, currentOT, currentOTLabel, ontology, locale]);
+
+  const mapShapes = useMemo<GeoMapShape[]>(() => {
+    if (!geoShapeField) return [];
+    const out: GeoMapShape[] = [];
+    for (const obj of rows) {
+      const geom = obj.properties[geoShapeField];
+      if (!geom || typeof geom !== "object" || typeof (geom as Record<string, unknown>).type !== "string") continue;
+      const titleProp = currentOT?.titleProperty;
+      const stRaw = obj.properties.status ? String(obj.properties.status) : undefined;
+      const stLabel = stRaw ? resolveEnumLabel(stRaw, currentOT?.properties.status, ontology, locale).label : undefined;
+      out.push({
+        id: obj.pk,
+        objectType: currentOTLabel,
+        label: String((titleProp && obj.properties[titleProp]) || obj.pk),
+        status: stLabel,
+        geometry: geom as Record<string, unknown>,
+        color: markerColorFor(obj),
+      });
+    }
+    return out;
+  }, [rows, geoShapeField, currentOT, currentOTLabel, ontology, locale]);
 
   const redactedCount = useMemo(() => rows.filter((r) => (r.__redacted?.length ?? 0) > 0).length, [rows]);
   const activeSpatialLabel = spatialQuery
-    ? spatialQuery.kind === "radius"
-      ? `ST_DWithin(${spatialQuery.center?.lat}, ${spatialQuery.center?.lon}, ${spatialQuery.radiusKm}km)`
-      : `ST_MakeEnvelope · ${t("explorer.spatialViewportLabel")}`
+    ? spatialQuery.kind === "polygon"
+      ? `ST_Within · ${t("geo.activeFencePolygon")}`
+      : spatialQuery.kind === "radius"
+        ? `ST_DWithin(${spatialQuery.center?.lat}, ${spatialQuery.center?.lon}, ${spatialQuery.radiusKm}km)`
+        : `ST_MakeEnvelope · ${t("explorer.spatialViewportLabel")}`
     : undefined;
 
   if (!currentOT) {
@@ -1104,9 +1147,36 @@ export function ObjectExplorerView({
             <Button size="xs" onClick={() => setAddingFilter(false)}>{t("common.cancel")}</Button>
           </div>
         ) : (
-          <Button size="xs" icon={<Plus size={12} />} onClick={() => setAddingFilter(true)}>
-            {t("explorer.btnAddFilter")}
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <Button size="xs" icon={<Plus size={12} />} onClick={() => setAddingFilter(true)}>
+              {t("explorer.btnAddFilter")}
+            </Button>
+            <Button
+              size="xs"
+              variant={nlBarOpen ? "primary" : "default"}
+              icon={<Sparkles size={12} />}
+              onClick={() => setNlBarOpen((v) => !v)}
+              data-testid="explorer-nl-toggle-btn"
+            >
+              {t("nl2query.toggleBtn")}
+            </Button>
+          </div>
+        )}
+
+        {nlSummary && (
+          <Badge tone="ai" className="gap-1.5" data-testid="explorer-nl-active-badge">
+            <span>{nlSummary}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setNlExtraWhere(null);
+                setNlSummary("");
+              }}
+              className="cursor-pointer"
+            >
+              <X size={11} />
+            </button>
+          </Badge>
         )}
 
         <div className="ml-auto flex items-center gap-2">
@@ -1120,6 +1190,23 @@ export function ObjectExplorerView({
           </Button>
         </div>
       </Card>
+
+      {nlBarOpen && (
+        <NL2QueryBar
+          session={session}
+          onApply={(plan, chips, effectiveWhere) => {
+            if (plan.objectType && ontology.objectTypes[plan.objectType] && plan.objectType !== selectedOTName) {
+              setSelectedOTName(plan.objectType);
+            }
+            setNlExtraWhere(effectiveWhere ?? null);
+            setNlSummary(chips.map((c) => c.summary).join(" · ") || plan.explanation);
+          }}
+          onClear={() => {
+            setNlExtraWhere(null);
+            setNlSummary("");
+          }}
+        />
+      )}
 
       {err && <Callout tone="danger" title={t("explorer.queryFailed")}>{err}</Callout>}
 
@@ -1358,10 +1445,15 @@ export function ObjectExplorerView({
       {viewMode === "map" && geoField && (
         <GeoMapCanvas
           markers={mapMarkers}
+          shapes={mapShapes}
           height={460}
           selectedId={selectedObj?.pk}
           onSelectMarker={(m) => {
             const found = rows.find((r) => r.pk === m.id);
+            if (found) void open360Drawer(found);
+          }}
+          onSelectShape={(s) => {
+            const found = rows.find((r) => r.pk === s.id);
             if (found) void open360Drawer(found);
           }}
           onSpatialFilter={(q) => setSpatialQuery(q)}

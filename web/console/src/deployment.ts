@@ -2,6 +2,7 @@
 // build serves every deployment. Where they are missing, those of the build apply (VITE_*).
 export interface Deployment {
   iamPublicUrl?: string;
+  mapTileUrl?: string;
 }
 
 declare global {

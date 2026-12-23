@@ -24,15 +24,26 @@ const (
 	MaxDocumentBytes    = 25 << 20 // 25 MiB per uploaded document
 )
 
+// CitationBBox represents a normalized [0,1] top-left origin bounding box on a document page
+// for coordinate-level PDF.js and image citation highlighting.
+type CitationBBox struct {
+	Page int     `json:"page"`
+	X    float64 `json:"x"`
+	Y    float64 `json:"y"`
+	W    float64 `json:"w"`
+	H    float64 `json:"h"`
+}
+
 // ExtractedChunk is one traceable text segment produced from a document.
 type ExtractedChunk struct {
-	ChunkIndex    int    `json:"chunkIndex"`
-	Content       string `json:"content"`
-	TokenEstimate int    `json:"tokenEstimate"`
-	PageNumber    int    `json:"pageNumber,omitempty"`
-	SheetName     string `json:"sheetName,omitempty"`
-	RowRange      string `json:"rowRange,omitempty"`
-	SourceLocator string `json:"sourceLocator"`
+	ChunkIndex    int            `json:"chunkIndex"`
+	Content       string         `json:"content"`
+	TokenEstimate int            `json:"tokenEstimate"`
+	PageNumber    int            `json:"pageNumber,omitempty"`
+	SheetName     string         `json:"sheetName,omitempty"`
+	RowRange      string         `json:"rowRange,omitempty"`
+	SourceLocator string         `json:"sourceLocator"`
+	BBoxes        []CitationBBox `json:"bboxes,omitempty"`
 }
 
 // ExtractionResult captures extracted metadata, clean full text snapshot, and ordered traceable chunks.
@@ -170,14 +181,20 @@ func extractPDF(filename string, data []byte) (*ExtractionResult, error) {
 			continue
 		}
 		pageTexts = append(pageTexts, fmt.Sprintf("[Page %d]\n%s", p, text))
+		pageBBox := computePDFPageTextBBox(page, p)
 		parts := splitRunesWithOverlap(text, DefaultChunkRunes, DefaultOverlapRunes)
-		for _, part := range parts {
+		for partIdx, part := range parts {
+			var bboxes []CitationBBox
+			if pageBBox != nil {
+				bboxes = []CitationBBox{sliceVerticalBBox(*pageBBox, partIdx, len(parts))}
+			}
 			res.Chunks = append(res.Chunks, ExtractedChunk{
 				ChunkIndex:    idx,
 				Content:       part,
 				TokenEstimate: estimateTokens(part),
 				PageNumber:    p,
 				SourceLocator: fmt.Sprintf("第 %d 页", p),
+				BBoxes:        bboxes,
 			})
 			idx++
 		}
@@ -201,6 +218,109 @@ func extractPDF(filename string, data []byte) (*ExtractionResult, error) {
 	}
 	res.FullText = strings.Join(pageTexts, "\n\n")
 	return res, nil
+}
+
+func pdfPageDimensions(page pdf.Page) (w, h float64) {
+	w, h = 612.0, 792.0 // US Letter default when MediaBox is absent
+	if page.V.IsNull() {
+		return w, h
+	}
+	mb := page.V.Key("MediaBox")
+	if mb.Kind() == pdf.Array && mb.Len() == 4 {
+		x0 := mb.Index(0).Float64()
+		y0 := mb.Index(1).Float64()
+		x1 := mb.Index(2).Float64()
+		y1 := mb.Index(3).Float64()
+		if x1-x0 > 10 && y1-y0 > 10 {
+			return x1 - x0, y1 - y0
+		}
+	}
+	return w, h
+}
+
+func computePDFPageTextBBox(page pdf.Page, pageNum int) *CitationBBox {
+	content := page.Content()
+	if len(content.Text) == 0 {
+		return nil
+	}
+	pageW, pageH := pdfPageDimensions(page)
+	minX, minY := 1e9, 1e9
+	maxX, maxY := -1e9, -1e9
+	found := false
+	for _, t := range content.Text {
+		if strings.TrimSpace(t.S) == "" {
+			continue
+		}
+		x0 := t.X
+		x1 := t.X + t.W
+		if t.W <= 0 {
+			x1 = t.X + t.FontSize*0.6*float64(len([]rune(t.S)))
+		}
+		y0 := t.Y
+		y1 := t.Y + t.FontSize
+		if t.FontSize <= 0 {
+			y1 = t.Y + 12
+		}
+		if x0 < minX {
+			minX = x0
+		}
+		if x1 > maxX {
+			maxX = x1
+		}
+		if y0 < minY {
+			minY = y0
+		}
+		if y1 > maxY {
+			maxY = y1
+		}
+		found = true
+	}
+	if !found || maxX <= minX || maxY <= minY {
+		return nil
+	}
+	// Convert PDF bottom-left coordinates into normalized [0,1] top-left coordinates.
+	nx := clamp01(minX / pageW)
+	ny := clamp01(1.0 - (maxY / pageH))
+	nw := clamp01((maxX - minX) / pageW)
+	nh := clamp01((maxY - minY) / pageH)
+	if nx+nw > 1.0 {
+		nw = 1.0 - nx
+	}
+	if ny+nh > 1.0 {
+		nh = 1.0 - ny
+	}
+	if nw < 0.01 || nh < 0.01 {
+		return nil
+	}
+	return &CitationBBox{Page: pageNum, X: round4(nx), Y: round4(ny), W: round4(nw), H: round4(nh)}
+}
+
+func sliceVerticalBBox(box CitationBBox, idx, total int) CitationBBox {
+	if total <= 1 {
+		return box
+	}
+	bandH := box.H / float64(total)
+	return CitationBBox{
+		Page: box.Page,
+		X:    box.X,
+		Y:    round4(clamp01(box.Y + bandH*float64(idx))),
+		W:    box.W,
+		H:    round4(clamp01(bandH)),
+	}
+}
+
+func clamp01(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func round4(v float64) float64 {
+	return float64(int(v*10000+0.5)) / 10000.0
 }
 
 func extractXLSX(data []byte) (*ExtractionResult, error) {

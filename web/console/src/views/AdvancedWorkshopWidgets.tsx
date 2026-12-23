@@ -1,25 +1,36 @@
 import {
+  Bot,
   CalendarRange,
   Check,
   Edit3,
   FileText,
+  Grid3X3,
   GripVertical,
   Kanban,
+  List,
   Lock,
   RotateCcw,
   Save,
+  Send,
   Table2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  aggregateObjects,
   applyAction,
+  createAgentSession,
   fetchMediaDocumentContent,
+  getAgentSession,
   listMediaChunks,
   listMediaDocuments,
   listMediaSets,
+  sendAgentMessage,
+  type AgentMessage,
   type SessionConfig,
 } from "../api";
+import { MarkdownContent } from "../components/MarkdownContent";
+import { PdfCitationViewer } from "../components/PdfCitationViewer";
 import {
   Badge,
   Button,
@@ -1532,7 +1543,12 @@ export function WorkshopDocumentPreviewWidget({
                     <img src={previewUrl} alt={activeDoc.filename} className="max-h-[300px] rounded object-contain" />
                   </div>
                 ) : previewUrl && activeDoc.contentType.includes("pdf") ? (
-                  <iframe src={previewUrl} title={activeDoc.filename} className="w-full h-[300px] border-0" />
+                  <PdfCitationViewer
+                    blobUrl={previewUrl}
+                    filename={activeDoc.filename}
+                    pageCountHint={activeDoc.pageCount || 1}
+                    height={300}
+                  />
                 ) : (
                   <div className="p-6 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
                     {isEn ? "Rendering document stream..." : "正在加载文档内容流..."}
@@ -1563,6 +1579,562 @@ export function WorkshopDocumentPreviewWidget({
             )}
           </>
         )}
+      </CardBody>
+    </Card>
+  );
+}
+
+// ============================================================================
+// 5. Two-Dimensional Server-Aggregated Pivot Table Widget
+// ============================================================================
+
+export function WorkshopPivotTableWidget({
+  ontology,
+  session,
+  widget,
+  title,
+  objectType,
+  where,
+  refreshTick,
+}: {
+  ontology: CompiledOntology;
+  session: SessionConfig;
+  widget: WorkshopWidgetSpec;
+  title: string;
+  objectType: string;
+  where?: Record<string, unknown>;
+  refreshTick: number;
+}) {
+  const { t } = useTranslation();
+  const locale = getCurrentLocale();
+  const pivot = widget.pivot;
+  const rowPropName = pivot?.rowProperty || "";
+  const colPropName = pivot?.columnProperty || "";
+  const metricOp = pivot?.metricOp || "count";
+  const metricField = pivot?.metricField;
+  const limit = pivot?.limit || 200;
+
+  const ot = ontology.objectTypes?.[objectType];
+  const rowProp = rowPropName ? ot?.properties?.[rowPropName] : undefined;
+  const colProp = colPropName ? ot?.properties?.[colPropName] : undefined;
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [matrix, setMatrix] = useState<{
+    rows: string[];
+    cols: string[];
+    cells: Record<string, Record<string, number>>;
+    rowTotals: Record<string, number>;
+    colTotals: Record<string, number>;
+    grandTotal: number;
+  }>({ rows: [], cols: [], cells: {}, rowTotals: {}, colTotals: {}, grandTotal: 0 });
+
+  const whereSig = JSON.stringify(where ?? null);
+
+  useEffect(() => {
+    if (!objectType || !rowPropName || !colPropName || !ontology.objectTypes?.[objectType]) {
+      setLoading(false);
+      return;
+    }
+    const ac = new AbortController();
+    setLoading(true);
+    setError(null);
+    aggregateObjects(
+      session,
+      objectType,
+      {
+        where,
+        groupBy: [rowPropName, colPropName],
+        metrics: [
+          {
+            name: "value",
+            op: metricOp,
+            ...(metricOp === "count" ? {} : { field: metricField }),
+            ...(pivot?.percentile != null ? { percentile: pivot.percentile } : {}),
+          },
+        ],
+        limit,
+      },
+      { signal: ac.signal },
+    )
+      .then((res) => {
+        if (ac.signal.aborted) return;
+        const rowSet: string[] = [];
+        const colSet: string[] = [];
+        const cells: Record<string, Record<string, number>> = {};
+        const rowTotals: Record<string, number> = {};
+        const colTotals: Record<string, number> = {};
+        let grandTotal = 0;
+
+        for (const g of res.groups ?? []) {
+          const gm = g.group ?? ((g as unknown as { key?: Record<string, unknown> }).key ?? {});
+          const rKey = gm[rowPropName] === undefined || gm[rowPropName] === null || gm[rowPropName] === "" ? "—" : String(gm[rowPropName]);
+          const cKey = gm[colPropName] === undefined || gm[colPropName] === null || gm[colPropName] === "" ? "—" : String(gm[colPropName]);
+          const val = Number(g.metrics?.value ?? Object.values(g.metrics ?? {})[0] ?? 0);
+          const safeVal = Number.isFinite(val) ? Number(val.toFixed(2)) : 0;
+          if (!rowSet.includes(rKey)) rowSet.push(rKey);
+          if (!colSet.includes(cKey)) colSet.push(cKey);
+          if (!cells[rKey]) cells[rKey] = {};
+          cells[rKey][cKey] = safeVal;
+          rowTotals[rKey] = Number(((rowTotals[rKey] ?? 0) + safeVal).toFixed(2));
+          colTotals[cKey] = Number(((colTotals[cKey] ?? 0) + safeVal).toFixed(2));
+          grandTotal = Number((grandTotal + safeVal).toFixed(2));
+        }
+        setMatrix({ rows: rowSet, cols: colSet, cells, rowTotals, colTotals, grandTotal });
+      })
+      .catch((e) => {
+        if (!ac.signal.aborted) setError((e as Error).message);
+      })
+      .finally(() => {
+        if (!ac.signal.aborted) setLoading(false);
+      });
+
+    return () => ac.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [objectType, rowPropName, colPropName, metricOp, metricField, limit, whereSig, session.ontology, session.scenarioId, session.branch, refreshTick]);
+
+  const fmtLabel = (raw: string, prop: Property | undefined) => {
+    if (raw === "—") return "—";
+    const resolved = resolveEnumLabel(raw, prop, ontology, locale);
+    return resolved.isLocalized ? resolved.label : raw;
+  };
+
+  return (
+    <Card className="overflow-hidden h-full" data-testid={`workshop-pivot-${widget.id}`}>
+      <CardHeader
+        title={
+          <span className="flex items-center gap-1.5">
+            <Grid3X3 size={14} style={{ color: "var(--accent)" }} />
+            {title}
+          </span>
+        }
+        action={
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <Badge tone="neutral" mono>
+              {metricOp.toUpperCase()}
+              {metricField ? `(${metricField})` : ""}
+            </Badge>
+            <Badge tone="blue" mono>
+              {rowPropName} × {colPropName}
+            </Badge>
+          </div>
+        }
+      />
+      {error ? (
+        <CardBody>
+          <Callout tone="danger">{error}</Callout>
+        </CardBody>
+      ) : loading ? (
+        <CardBody className="py-8 text-center">
+          <Spinner label={t("appBuilder.pivotLoading")} />
+        </CardBody>
+      ) : matrix.rows.length === 0 ? (
+        <CardBody className="py-6">
+          <EmptyState title={t("appBuilder.pivotEmpty")} />
+        </CardBody>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="console-table compact">
+            <thead>
+              <tr>
+                <th>
+                  {resolveLabel(rowProp, locale, rowPropName)} \ {resolveLabel(colProp, locale, colPropName)}
+                </th>
+                {matrix.cols.map((c) => (
+                  <th key={c} className="text-right">
+                    {fmtLabel(c, colProp)}
+                  </th>
+                ))}
+                <th className="text-right font-semibold">{t("appBuilder.pivotTotal")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {matrix.rows.map((r) => (
+                <tr key={r}>
+                  <td className="font-medium">{fmtLabel(r, rowProp)}</td>
+                  {matrix.cols.map((c) => (
+                    <td key={c} className="text-right font-mono-num text-[12px]">
+                      {matrix.cells[r]?.[c] !== undefined
+                        ? `${matrix.cells[r][c].toLocaleString()}${pivot?.unit ? ` ${pivot.unit}` : ""}`
+                        : "0"}
+                    </td>
+                  ))}
+                  <td className="text-right font-mono-num font-semibold text-[12px]">
+                    {(matrix.rowTotals[r] ?? 0).toLocaleString()}
+                    {pivot?.unit ? ` ${pivot.unit}` : ""}
+                  </td>
+                </tr>
+              ))}
+              <tr style={{ background: "var(--bg-surface-muted)" }}>
+                <td className="font-semibold">{t("appBuilder.pivotTotal")}</td>
+                {matrix.cols.map((c) => (
+                  <td key={c} className="text-right font-mono-num font-semibold text-[12px]">
+                    {(matrix.colTotals[c] ?? 0).toLocaleString()}
+                  </td>
+                ))}
+                <td className="text-right font-mono-num font-bold text-[12px]" style={{ color: "var(--accent)" }}>
+                  {matrix.grandTotal.toLocaleString()}
+                  {pivot?.unit ? ` ${pivot.unit}` : ""}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+// ============================================================================
+// 6. Object List Card-Feed Widget
+// ============================================================================
+
+export function WorkshopObjectListWidget({
+  ontology,
+  widget,
+  title,
+  setState,
+  selected,
+  onSelect,
+}: {
+  ontology: CompiledOntology;
+  widget: WorkshopWidgetSpec;
+  title: string;
+  setState?: ObjectSetViewState;
+  selected: ObjectView | null;
+  onSelect: (obj: ObjectView) => void;
+}) {
+  const { t } = useTranslation();
+  const locale = getCurrentLocale();
+  const otName = widget.objectType || setState?.objectType || "";
+  const ot = ontology.objectTypes?.[otName];
+  const rows = setState?.rows ?? [];
+
+  const fields = useMemo(() => {
+    if (widget.columns && widget.columns.length > 0) return widget.columns.slice(0, 4);
+    return (ot?.propertyOrder ?? [])
+      .filter((p) => p !== ot?.primaryKey && p !== ot?.titleProperty && ot?.properties?.[p]?.type?.base !== "vector")
+      .slice(0, 3);
+  }, [widget.columns, ot]);
+
+  return (
+    <Card className="overflow-hidden h-full" data-testid={`workshop-object-list-${widget.id}`}>
+      <CardHeader
+        title={
+          <span className="flex items-center gap-1.5">
+            <List size={14} style={{ color: "var(--accent)" }} />
+            {title}
+          </span>
+        }
+        action={
+          <div className="flex items-center gap-1.5">
+            {widget.outputVariable && <Badge tone="ai" mono>→ {widget.outputVariable}</Badge>}
+            <Badge mono>{rows.length}</Badge>
+          </div>
+        }
+      />
+      <CardBody className="flex flex-col gap-2 max-h-[460px] overflow-y-auto">
+        {setState?.error ? (
+          <Callout tone="danger">{setState.error}</Callout>
+        ) : setState?.loading ? (
+          <div className="py-8 text-center">
+            <Spinner />
+          </div>
+        ) : rows.length === 0 ? (
+          <EmptyState title={t("appBuilder.objectListEmpty")} />
+        ) : (
+          rows.map((row) => {
+            const isSelected = selected?.pk === row.pk && selected?.type === row.type;
+            const headline = ot?.titleProperty ? String(row.properties?.[ot.titleProperty] ?? row.pk) : row.pk;
+            const statusVal = row.properties?.status ?? row.properties?.priority;
+            const statusProp = row.properties?.status !== undefined ? ot?.properties?.status : ot?.properties?.priority;
+            const statusRes =
+              statusVal !== undefined && statusVal !== null && statusVal !== ""
+                ? resolveEnumLabel(statusVal, statusProp, ontology, locale)
+                : null;
+            return (
+              <button
+                key={row.rid || row.pk}
+                type="button"
+                data-testid={`workshop-list-card-${row.pk}`}
+                onClick={() => onSelect(row)}
+                className="w-full text-left rounded-[10px] border p-3 transition-colors cursor-pointer flex flex-col gap-1.5"
+                style={{
+                  borderColor: isSelected ? "var(--accent)" : "var(--border-subtle)",
+                  background: isSelected ? "var(--accent-soft)" : "var(--bg-surface-muted)",
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0 flex items-center gap-2">
+                    <span className="font-mono-num text-[11.5px] font-semibold shrink-0" style={{ color: "var(--accent)" }}>
+                      {row.pk}
+                    </span>
+                    <span className="text-[13px] font-semibold truncate" style={{ color: "var(--text-primary)" }}>
+                      {headline}
+                    </span>
+                  </div>
+                  {statusRes && (
+                    <Badge tone={statusTone(statusRes.raw)}>{statusRes.label}</Badge>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                  {fields.map((f) => {
+                    const isRedacted = (row.__redacted ?? []).includes(f);
+                    const val = f === ot?.primaryKey ? row.pk : row.properties?.[f];
+                    return (
+                      <span key={f} className="inline-flex items-center gap-1">
+                        <span>{resolveLabel(ot?.properties?.[f], locale, f)}:</span>
+                        {isRedacted ? (
+                          <Lock size={10} />
+                        ) : (
+                          <span className="font-mono-num" style={{ color: "var(--text-secondary)" }}>
+                            {formatCompact(val)}
+                          </span>
+                        )}
+                      </span>
+                    );
+                  })}
+                </div>
+              </button>
+            );
+          })
+        )}
+      </CardBody>
+    </Card>
+  );
+}
+
+// ============================================================================
+// 7. Embedded AIP Agent Panel Widget (Context-Aware Live Agent Session)
+// ============================================================================
+
+export function WorkshopAipAgentWidget({
+  ontology,
+  session,
+  widget,
+  title,
+  variables,
+  objectSets,
+}: {
+  ontology: CompiledOntology;
+  session: SessionConfig;
+  widget: WorkshopWidgetSpec;
+  title: string;
+  variables: Record<string, unknown>;
+  objectSets: Record<string, ObjectSetViewState>;
+}) {
+  const { t } = useTranslation();
+  const agentSpec = widget.agentType ? ontology.agentTypes?.[widget.agentType] : undefined;
+
+  const [sessionId, setSessionId] = useState<string>("");
+  const [messages, setMessages] = useState<AgentMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [sending, setSending] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+
+  const contextSummary = useMemo(() => {
+    const varNames = widget.contextVariables && widget.contextVariables.length > 0
+      ? widget.contextVariables
+      : Object.keys(variables);
+    const items: Array<{ name: string; label: string; payload: unknown }> = [];
+    for (const vn of varNames) {
+      if (objectSets[vn]) {
+        const os = objectSets[vn];
+        items.push({
+          name: vn,
+          label: `${vn}: ${os.objectType} (${os.rows.length})`,
+          payload: {
+            objectType: os.objectType,
+            count: os.rows.length,
+            filters: os.filters,
+            samplePks: os.rows.slice(0, 8).map((r) => r.pk),
+          },
+        });
+      } else if (variables[vn] !== undefined && variables[vn] !== null && variables[vn] !== "") {
+        const val = variables[vn];
+        if (typeof val === "object" && "pk" in (val as Record<string, unknown>)) {
+          const obj = val as ObjectView;
+          items.push({
+            name: vn,
+            label: `${vn}: ${obj.type}/${obj.pk}`,
+            payload: { type: obj.type, pk: obj.pk, properties: obj.properties },
+          });
+        } else {
+          items.push({
+            name: vn,
+            label: `${vn}: ${String(val)}`,
+            payload: val,
+          });
+        }
+      }
+    }
+    return items;
+  }, [widget.contextVariables, variables, objectSets]);
+
+  const handleSend = async () => {
+    const userText = input.trim();
+    if (!userText || !widget.agentType) return;
+    setSending(true);
+    setErrorMsg("");
+    try {
+      let sid = sessionId;
+      if (!sid) {
+        const created = await createAgentSession(session, {
+          agentType: widget.agentType,
+          permissionMode: (agentSpec?.permissionMode as "plan" | "default" | "auto_safe") || "default",
+          title: `${title} (${widget.agentType})`,
+        });
+        sid = created.sessionId;
+        setSessionId(sid);
+      }
+
+      const ctxPayload =
+        contextSummary.length > 0
+          ? `[Workshop Context]\n${JSON.stringify(
+              Object.fromEntries(contextSummary.map((c) => [c.name, c.payload])),
+            )}\n\n`
+          : "";
+      await sendAgentMessage(
+        session,
+        sid,
+        `${ctxPayload}${userText}`,
+        (agentSpec?.permissionMode as "plan" | "default" | "auto_safe") || "default",
+      );
+      setInput("");
+
+      // Poll up to 8 short ticks for the assistant message (or return immediate messages).
+      for (let i = 0; i < 8; i++) {
+        const detail = await getAgentSession(session, sid);
+        const visibleMsgs = (detail.messages ?? []).filter((m) => m.role === "user" || m.role === "assistant");
+        setMessages(visibleMsgs);
+        if (detail.session?.status !== "RUNNING") break;
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    } catch (e) {
+      setErrorMsg((e as Error).message);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const renderMessageText = (msg: AgentMessage): string => {
+    const blocks = msg.content ?? [];
+    const txt = blocks
+      .filter((b) => b.type === "text" && b.text)
+      .map((b) => b.text)
+      .join("\n")
+      .trim();
+    if (msg.role === "user" && txt.startsWith("[Workshop Context]")) {
+      const idx = txt.indexOf("\n\n");
+      return idx >= 0 ? txt.slice(idx + 2) : txt;
+    }
+    return txt;
+  };
+
+  return (
+    <Card className="h-full flex flex-col" data-testid={`workshop-aip-agent-${widget.id}`}>
+      <CardHeader
+        title={
+          <span className="flex items-center gap-1.5">
+            <Bot size={14} style={{ color: "var(--accent)" }} />
+            {title}
+          </span>
+        }
+        action={
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <Badge tone="ai" mono>
+              {widget.agentType || "agent"}
+            </Badge>
+            {sessionId && (
+              <Badge tone="green" mono>
+                {sessionId.slice(0, 8)}
+              </Badge>
+            )}
+          </div>
+        }
+      />
+      <CardBody className="flex flex-col gap-2.5 flex-1">
+        {/* Live bound Workshop context chips */}
+        <div className="flex flex-wrap items-center gap-1.5" data-testid={`workshop-agent-context-${widget.id}`}>
+          <span className="text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>
+            {t("appBuilder.agentContextLabel")}:
+          </span>
+          {contextSummary.length > 0 ? (
+            contextSummary.map((c) => (
+              <Badge key={c.name} tone="blue" mono className="text-[10.5px]">
+                {c.label}
+              </Badge>
+            ))
+          ) : (
+            <span className="text-[11px]" style={{ color: "var(--text-faint)" }}>
+              {t("appBuilder.agentNoContext")}
+            </span>
+          )}
+        </div>
+
+        {/* Message feed */}
+        <div
+          className="rounded-[8px] border p-2.5 flex flex-col gap-2 min-h-[160px] max-h-[280px] overflow-y-auto"
+          style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+        >
+          {messages.length === 0 ? (
+            <div className="py-6 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
+              {t("appBuilder.agentEmptyPrompt")}
+            </div>
+          ) : (
+            messages.map((m) => {
+              const text = renderMessageText(m);
+              if (!text) return null;
+              return (
+                <div
+                  key={m.messageId || `${m.seq}-${m.role}`}
+                  className={`rounded-[8px] px-2.5 py-2 text-[12px] ${
+                    m.role === "user" ? "ml-6 border" : "mr-4 border"
+                  }`}
+                  style={
+                    m.role === "user"
+                      ? { background: "var(--accent-soft)", borderColor: "var(--accent)" }
+                      : { background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }
+                  }
+                >
+                  <div className="text-[10px] font-semibold uppercase mb-0.5" style={{ color: "var(--text-muted)" }}>
+                    {m.role === "user" ? t("appBuilder.agentRoleUser") : widget.agentType || "AIP Agent"}
+                  </div>
+                  {m.role === "assistant" ? <MarkdownContent content={text} /> : <div className="whitespace-pre-wrap">{text}</div>}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {errorMsg && <Callout tone="danger">{errorMsg}</Callout>}
+
+        <form
+          className="flex items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleSend();
+          }}
+        >
+          <Input
+            className="flex-1 h-8 text-[12px]"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder={t("appBuilder.agentInputPlaceholder")}
+            data-testid={`workshop-agent-input-${widget.id}`}
+          />
+          <Button
+            type="submit"
+            size="xs"
+            variant="primary"
+            icon={<Send size={12} />}
+            loading={sending}
+            disabled={!input.trim() || !widget.agentType}
+            data-testid={`workshop-agent-send-${widget.id}`}
+          >
+            {t("appBuilder.agentSendBtn")}
+          </Button>
+        </form>
       </CardBody>
     </Card>
   );

@@ -2,6 +2,9 @@ objectType:
   apiName: Warehouse
   displayName: 分拨仓库
   description: 区域物流枢纽与备品备件分拨中心，支持跨仓调拨与在库总量聚合
+  status: ACTIVE
+  aliases: [分拨仓, 仓库, 物流中心, hub]
+  aiHints: Regional distribution warehouses with PostGIS location point and serviceZone geofence polygons.
   i18n:
     zh-CN:
       displayName: 分拨仓库
@@ -34,6 +37,10 @@ objectType:
       i18n: { zh-CN: { displayName: 所在城市 }, en-US: { displayName: City } }
     location:
       sharedProperty: geoLocation
+    serviceZone:
+      type: geoshape
+      aliases: [覆盖区域, 服务围栏, geofence]
+      i18n: { zh-CN: { displayName: 服务覆盖电子围栏 }, en-US: { displayName: Service Zone Geofence } }
     status:
       type: string
       valueType: FacilityStatus

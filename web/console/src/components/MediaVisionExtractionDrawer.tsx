@@ -3,7 +3,6 @@ import {
   Eye,
   FileCheck2,
   FileImage,
-  FileText,
   Save,
   Send,
   Sparkles,
@@ -33,9 +32,11 @@ import {
   useToast,
 } from "../design-system";
 import { getCurrentLocale } from "../i18n";
+import { PdfCitationViewer } from "./PdfCitationViewer";
 import type {
   ActionParam,
   ActionType,
+  CitationBBox,
   CompiledOntology,
   MediaChunk,
   MediaDocument,
@@ -145,6 +146,12 @@ export function MediaVisionExtractionDrawer({
   const [committing, setCommitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [commitBanner, setCommitBanner] = useState<{ rid: string; summary: string } | null>(null);
+  const [activeCitation, setActiveCitation] = useState<{
+    label: string;
+    page?: number;
+    quote?: string;
+    bboxes?: CitationBBox[];
+  } | null>(null);
 
   useEffect(() => {
     if (!targetActionType || !ontology.actionTypes?.[targetActionType]) {
@@ -402,18 +409,16 @@ export function MediaVisionExtractionDrawer({
                     />
                   </div>
                 ) : isPdfDoc(doc) && contentBlobUrl ? (
-                  <div className="flex flex-col gap-2">
-                    <div className="flex items-center gap-1.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                      <FileText size={13} />
-                      <span>{isEn ? `PDF preview (${doc.pageCount} pages)` : `PDF 原件预览（共 ${doc.pageCount} 页）`}</span>
-                    </div>
-                    <iframe
-                      src={contentBlobUrl}
-                      title={doc.filename}
-                      className="w-full h-[460px] rounded-[8px] border bg-white"
-                      style={{ borderColor: "var(--border-subtle)" }}
-                    />
-                  </div>
+                  <PdfCitationViewer
+                    blobUrl={contentBlobUrl}
+                    filename={doc.filename}
+                    pageCountHint={doc.pageCount || 1}
+                    initialPage={activeCitation?.page}
+                    bboxes={activeCitation?.bboxes}
+                    highlightQuote={activeCitation?.quote}
+                    highlightLabel={activeCitation?.label}
+                    height={460}
+                  />
                 ) : contentText ? (
                   <pre className="m-0 whitespace-pre-wrap text-[12px] leading-relaxed font-mono" style={{ color: "var(--text-secondary)" }}>
                     {contentText}
@@ -435,7 +440,25 @@ export function MediaVisionExtractionDrawer({
                     >
                       <div className="flex items-center justify-between gap-2 mb-1">
                         <Badge tone="blue">#{ch.chunkIndex + 1} · {ch.sourceLocator}</Badge>
-                        {ch.pageNumber ? <span className="text-[11px] font-mono" style={{ color: "var(--text-faint)" }}>P.{ch.pageNumber}</span> : null}
+                        <div className="flex items-center gap-1.5">
+                          {ch.pageNumber ? <span className="text-[11px] font-mono" style={{ color: "var(--text-faint)" }}>P.{ch.pageNumber}</span> : null}
+                          {isPdfDoc(doc) && (
+                            <Button
+                              size="xs"
+                              onClick={() => {
+                                setActiveCitation({
+                                  label: `#${ch.chunkIndex + 1} · ${ch.sourceLocator}`,
+                                  page: ch.bboxes?.[0]?.page || ch.pageNumber || 1,
+                                  quote: ch.content.slice(0, 120),
+                                  bboxes: ch.bboxes,
+                                });
+                                setPreviewTab("source");
+                              }}
+                            >
+                              {isEn ? "Locate" : "定位高亮"}
+                            </Button>
+                          )}
+                        </div>
                       </div>
                       <div className="whitespace-pre-wrap leading-relaxed" style={{ color: "var(--text-secondary)" }}>
                         {ch.content}
@@ -598,10 +621,30 @@ export function MediaVisionExtractionDrawer({
                           </div>
                           {cit && (
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <Badge tone="blue">
-                                {cit.pageNumber ? `P.${cit.pageNumber} · ` : ""}
-                                {cit.sourceLocator}
-                              </Badge>
+                              <button
+                                type="button"
+                                data-testid={`vision-citation-jump-${field}`}
+                                onClick={() => {
+                                  const resolvedBboxes =
+                                    cit.bboxes && cit.bboxes.length > 0
+                                      ? cit.bboxes
+                                      : activeDraft?.citationBboxes?.[field];
+                                  setActiveCitation({
+                                    label: param?.displayName || field,
+                                    page: resolvedBboxes?.[0]?.page || cit.pageNumber || 1,
+                                    quote: cit.quote,
+                                    bboxes: resolvedBboxes,
+                                  });
+                                  setPreviewTab("source");
+                                }}
+                                className="inline-flex items-center gap-1 cursor-pointer bg-transparent border-0 p-0"
+                                title={isEn ? "Click to highlight in PDF preview" : "点击跳转到 PDF 原件对应坐标高亮"}
+                              >
+                                <Badge tone="blue">
+                                  {cit.pageNumber ? `P.${cit.pageNumber} · ` : ""}
+                                  {cit.sourceLocator}
+                                </Badge>
+                              </button>
                               <Badge tone={confTone} mono>
                                 {confPct}%
                               </Badge>

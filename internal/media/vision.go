@@ -38,44 +38,46 @@ const (
 
 // FieldCitation records field-level provenance (page number, source locator, excerpt, confidence, optional visual bbox).
 type FieldCitation struct {
-	Field         string  `json:"field"`
-	Value         any     `json:"value,omitempty"`
-	PageNumber    int     `json:"pageNumber,omitempty"`
-	SourceLocator string  `json:"sourceLocator"`
-	Quote         string  `json:"quote,omitempty"`
-	Confidence    float64 `json:"confidence"`
-	BoundingBox   []int   `json:"boundingBox,omitempty"` // [x, y, w, h] in 0..1000 normalized coordinates
+	Field         string         `json:"field"`
+	Value         any            `json:"value,omitempty"`
+	PageNumber    int            `json:"pageNumber,omitempty"`
+	SourceLocator string         `json:"sourceLocator"`
+	Quote         string         `json:"quote,omitempty"`
+	Confidence    float64        `json:"confidence"`
+	BoundingBox   []int          `json:"boundingBox,omitempty"` // [x, y, w, h] in 0..1000 normalized coordinates
+	BBoxes        []CitationBBox `json:"bboxes,omitempty"`      // normalized [0,1] top-left coordinates per page
 }
 
 // ExtractionDraft persists a Multimodal Vision structured extraction pending human review and Action commit.
 type ExtractionDraft struct {
-	ID                 string          `json:"id"`
-	OrgID              string          `json:"orgId"`
-	Ontology           string          `json:"ontology"`
-	MediaSetID         string          `json:"mediaSetId"`
-	DocumentID         string          `json:"documentId"`
-	DocumentVersion    int             `json:"documentVersion"`
-	PipelineID         string          `json:"pipelineId,omitempty"`
-	TargetObjectType   string          `json:"targetObjectType,omitempty"`
-	TargetActionType   string          `json:"targetActionType"`
-	ProviderMode       string          `json:"providerMode"`
-	ProviderName       string          `json:"providerName,omitempty"`
-	ModelName          string          `json:"modelName,omitempty"`
-	Instructions       string          `json:"instructions,omitempty"`
-	ExtractedFields    map[string]any  `json:"extractedFields"`
-	FieldCitations     []FieldCitation `json:"fieldCitations"`
-	MinConfidence      float64         `json:"minConfidence"`
-	Warnings           []string        `json:"warnings"`
-	Status             string          `json:"status"` // PENDING_REVIEW | AUTO_COMMITTED | SUBMITTED | REJECTED
-	BoundAttachmentID  string          `json:"boundAttachmentId,omitempty"`
-	SubmittedActionRID string          `json:"submittedActionRid,omitempty"`
-	ActionResponse     map[string]any  `json:"actionResponse,omitempty"`
-	CreatedBy          string          `json:"createdBy,omitempty"`
-	Reviewer           string          `json:"reviewer,omitempty"`
-	ReviewNotes        string          `json:"reviewNotes,omitempty"`
-	CreatedAt          time.Time       `json:"createdAt"`
-	UpdatedAt          time.Time       `json:"updatedAt"`
-	SubmittedAt        *time.Time      `json:"submittedAt,omitempty"`
+	ID                 string                    `json:"id"`
+	OrgID              string                    `json:"orgId"`
+	Ontology           string                    `json:"ontology"`
+	MediaSetID         string                    `json:"mediaSetId"`
+	DocumentID         string                    `json:"documentId"`
+	DocumentVersion    int                       `json:"documentVersion"`
+	PipelineID         string                    `json:"pipelineId,omitempty"`
+	TargetObjectType   string                    `json:"targetObjectType,omitempty"`
+	TargetActionType   string                    `json:"targetActionType"`
+	ProviderMode       string                    `json:"providerMode"`
+	ProviderName       string                    `json:"providerName,omitempty"`
+	ModelName          string                    `json:"modelName,omitempty"`
+	Instructions       string                    `json:"instructions,omitempty"`
+	ExtractedFields    map[string]any            `json:"extractedFields"`
+	FieldCitations     []FieldCitation           `json:"fieldCitations"`
+	CitationBBoxes     map[string][]CitationBBox `json:"citationBboxes,omitempty"`
+	MinConfidence      float64                   `json:"minConfidence"`
+	Warnings           []string                  `json:"warnings"`
+	Status             string                    `json:"status"` // PENDING_REVIEW | AUTO_COMMITTED | SUBMITTED | REJECTED
+	BoundAttachmentID  string                    `json:"boundAttachmentId,omitempty"`
+	SubmittedActionRID string                    `json:"submittedActionRid,omitempty"`
+	ActionResponse     map[string]any            `json:"actionResponse,omitempty"`
+	CreatedBy          string                    `json:"createdBy,omitempty"`
+	Reviewer           string                    `json:"reviewer,omitempty"`
+	ReviewNotes        string                    `json:"reviewNotes,omitempty"`
+	CreatedAt          time.Time                 `json:"createdAt"`
+	UpdatedAt          time.Time                 `json:"updatedAt"`
+	SubmittedAt        *time.Time                `json:"submittedAt,omitempty"`
 }
 
 // ExtractDraftRequest triggers Multimodal Vision structured extraction from a Media Set document.
@@ -211,7 +213,9 @@ func (v *VisionExtractor) Extract(
 	}
 	switch mode {
 	case VisionModeReplay:
-		return extractDeterministicReplay(at, ot, doc, chunks, req.Instructions), nil
+		out := extractDeterministicReplay(at, ot, doc, chunks, req.Instructions)
+		NormalizeFieldCitationBBoxes(out.Citations, chunks)
+		return out, nil
 	case VisionModeLive:
 		if v == nil || strings.TrimSpace(v.APIKeyRef) == "" {
 			return nil, apperr.New(
@@ -220,7 +224,11 @@ func (v *VisionExtractor) Extract(
 				"live Vision LLM provider is not configured (set ONTO_VISION_API_KEY / ONTO_OPENAI_API_KEY / ONTO_ANTHROPIC_API_KEY, or explicitly opt in with X-AI-Provider-Mode: replay)",
 			)
 		}
-		return v.extractLive(ctx, at, ot, doc, chunks, rawBytes, req)
+		out, err := v.extractLive(ctx, at, ot, doc, chunks, rawBytes, req)
+		if err == nil && out != nil {
+			NormalizeFieldCitationBBoxes(out.Citations, chunks)
+		}
+		return out, err
 	default:
 		return nil, apperr.BadRequest("INVALID_AI_PROVIDER_MODE", "X-AI-Provider-Mode must be 'live' or 'replay'; got %q", req.ProviderMode)
 	}
@@ -1067,25 +1075,72 @@ func maxInt(a, b int) int {
 const extractionDraftSelectCols = `
 id, org_id, ontology, media_set_id, document_id, document_version, pipeline_id,
 target_object_type, target_action_type, provider_mode, provider_name, model_name, instructions,
-extracted_fields, field_citations, min_confidence, warnings, status, bound_attachment_id,
+extracted_fields, field_citations, citation_bboxes, min_confidence, warnings, status, bound_attachment_id,
 submitted_action_rid, action_response, created_by, reviewer, review_notes,
 created_at, updated_at, submitted_at`
 
 func scanExtractionDraft(row pgx.Row) (ExtractionDraft, error) {
 	var out ExtractionDraft
-	var outFieldsRaw, outCitationsRaw, outActionRespRaw []byte
+	var outFieldsRaw, outCitationsRaw, outBBoxesRaw, outActionRespRaw []byte
 	err := row.Scan(
 		&out.ID, &out.OrgID, &out.Ontology, &out.MediaSetID, &out.DocumentID, &out.DocumentVersion, &out.PipelineID,
 		&out.TargetObjectType, &out.TargetActionType, &out.ProviderMode, &out.ProviderName, &out.ModelName,
-		&out.Instructions, &outFieldsRaw, &outCitationsRaw, &out.MinConfidence, &out.Warnings, &out.Status,
+		&out.Instructions, &outFieldsRaw, &outCitationsRaw, &outBBoxesRaw, &out.MinConfidence, &out.Warnings, &out.Status,
 		&out.BoundAttachmentID, &out.SubmittedActionRID, &outActionRespRaw, &out.CreatedBy, &out.Reviewer,
 		&out.ReviewNotes, &out.CreatedAt, &out.UpdatedAt, &out.SubmittedAt,
 	)
 	if err != nil {
 		return out, err
 	}
-	decodeDraftJSON(&out, outFieldsRaw, outCitationsRaw, outActionRespRaw)
+	decodeDraftJSON(&out, outFieldsRaw, outCitationsRaw, outBBoxesRaw, outActionRespRaw)
 	return out, nil
+}
+
+// NormalizeFieldCitationBBoxes populates normalized [0,1] BBoxes on each citation (converting legacy
+// [0..1000] BoundingBox arrays or inheriting from matching PDF chunks) and returns a field-keyed map.
+func NormalizeFieldCitationBBoxes(citations []FieldCitation, chunks []ChunkRecord) map[string][]CitationBBox {
+	out := map[string][]CitationBBox{}
+	for i := range citations {
+		c := &citations[i]
+		page := c.PageNumber
+		if page <= 0 {
+			page = 1
+		}
+		if len(c.BBoxes) == 0 && len(c.BoundingBox) == 4 {
+			x := clamp01(float64(c.BoundingBox[0]) / 1000.0)
+			y := clamp01(float64(c.BoundingBox[1]) / 1000.0)
+			w := clamp01(float64(c.BoundingBox[2]) / 1000.0)
+			h := clamp01(float64(c.BoundingBox[3]) / 1000.0)
+			if w > 0 && h > 0 {
+				c.BBoxes = []CitationBBox{{Page: page, X: round4(x), Y: round4(y), W: round4(w), H: round4(h)}}
+			}
+		}
+		if len(c.BBoxes) == 0 && len(chunks) > 0 {
+			needle := strings.ToLower(strings.TrimSpace(c.Quote))
+			if needle == "" && c.Value != nil {
+				needle = strings.ToLower(strings.TrimSpace(fmt.Sprint(c.Value)))
+			}
+			for _, ch := range chunks {
+				if len(ch.BBoxes) == 0 {
+					continue
+				}
+				if c.PageNumber > 0 && ch.PageNumber > 0 && ch.PageNumber != c.PageNumber {
+					continue
+				}
+				if needle == "" || strings.Contains(strings.ToLower(ch.Content), needle) {
+					c.BBoxes = append([]CitationBBox(nil), ch.BBoxes...)
+					if c.PageNumber == 0 && ch.PageNumber > 0 {
+						c.PageNumber = ch.PageNumber
+					}
+					break
+				}
+			}
+		}
+		if len(c.BBoxes) > 0 && c.Field != "" {
+			out[c.Field] = c.BBoxes
+		}
+	}
+	return out
 }
 
 // CreateExtractionDraft persists a newly generated Vision extraction draft.
@@ -1109,8 +1164,15 @@ func (s *Store) CreateExtractionDraft(ctx context.Context, draft ExtractionDraft
 	if draft.MinConfidence == 0 && len(draft.FieldCitations) > 0 {
 		draft.MinConfidence = ComputeMinConfidence(draft.FieldCitations)
 	}
+	if len(draft.CitationBBoxes) == 0 && len(draft.FieldCitations) > 0 {
+		draft.CitationBBoxes = NormalizeFieldCitationBBoxes(draft.FieldCitations, nil)
+	}
+	if draft.CitationBBoxes == nil {
+		draft.CitationBBoxes = map[string][]CitationBBox{}
+	}
 	fieldsJSON, _ := json.Marshal(draft.ExtractedFields)
 	citationsJSON, _ := json.Marshal(draft.FieldCitations)
+	bboxesJSON, _ := json.Marshal(draft.CitationBBoxes)
 
 	var out ExtractionDraft
 	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
@@ -1119,12 +1181,12 @@ func (s *Store) CreateExtractionDraft(ctx context.Context, draft ExtractionDraft
 INSERT INTO media.extraction_draft
   (id, org_id, ontology, media_set_id, document_id, document_version, pipeline_id,
    target_object_type, target_action_type, provider_mode, provider_name, model_name, instructions,
-   extracted_fields, field_citations, min_confidence, warnings, status, bound_attachment_id, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15::jsonb, $16, $17, $18, $19, $20)
+   extracted_fields, field_citations, citation_bboxes, min_confidence, warnings, status, bound_attachment_id, created_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15::jsonb, $16::jsonb, $17, $18, $19, $20, $21)
 RETURNING `+extractionDraftSelectCols,
 			draft.ID, orgID, draft.Ontology, draft.MediaSetID, draft.DocumentID, maxInt(draft.DocumentVersion, 1),
 			draft.PipelineID, draft.TargetObjectType, draft.TargetActionType, draft.ProviderMode, draft.ProviderName,
-			draft.ModelName, draft.Instructions, string(fieldsJSON), string(citationsJSON), draft.MinConfidence,
+			draft.ModelName, draft.Instructions, string(fieldsJSON), string(citationsJSON), string(bboxesJSON), draft.MinConfidence,
 			draft.Warnings, draft.Status, draft.BoundAttachmentID, draft.CreatedBy,
 		))
 		return serr
@@ -1337,7 +1399,7 @@ RETURNING `+extractionDraftSelectCols,
 	return &out, nil
 }
 
-func decodeDraftJSON(d *ExtractionDraft, fieldsRaw, citationsRaw, actionRespRaw []byte) {
+func decodeDraftJSON(d *ExtractionDraft, fieldsRaw, citationsRaw, bboxesRaw, actionRespRaw []byte) {
 	d.ExtractedFields = map[string]any{}
 	if len(fieldsRaw) > 0 {
 		_ = json.Unmarshal(fieldsRaw, &d.ExtractedFields)
@@ -1345,6 +1407,13 @@ func decodeDraftJSON(d *ExtractionDraft, fieldsRaw, citationsRaw, actionRespRaw 
 	d.FieldCitations = []FieldCitation{}
 	if len(citationsRaw) > 0 {
 		_ = json.Unmarshal(citationsRaw, &d.FieldCitations)
+	}
+	d.CitationBBoxes = map[string][]CitationBBox{}
+	if len(bboxesRaw) > 0 {
+		_ = json.Unmarshal(bboxesRaw, &d.CitationBBoxes)
+	}
+	if len(d.CitationBBoxes) == 0 && len(d.FieldCitations) > 0 {
+		d.CitationBBoxes = NormalizeFieldCitationBBoxes(d.FieldCitations, nil)
 	}
 	if len(actionRespRaw) > 0 && string(actionRespRaw) != "{}" {
 		_ = json.Unmarshal(actionRespRaw, &d.ActionResponse)

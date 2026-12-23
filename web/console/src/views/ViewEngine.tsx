@@ -35,6 +35,8 @@ import {
 import {
   aggregateObjects,
   applyAction,
+  executeFunction,
+  executeLogicFunction,
   getLinkedObjects,
   listScenarios,
   searchByMode,
@@ -42,13 +44,17 @@ import {
   validateAction,
   type SessionConfig,
 } from "../api";
-import { GeoMapCanvas, type GeoMapMarker } from "../components/GeoMapCanvas";
+import { GeoMapCanvas, type GeoMapMarker, type GeoMapShape, type GeoSpatialQuery } from "../components/GeoMapCanvas";
+import { NL2QueryBar } from "../components/NL2QueryBar";
 import { TimeSeriesInlineChart } from "../components/TimeSeriesInlineChart";
 import {
+  WorkshopAipAgentWidget,
   WorkshopDocumentPreviewWidget,
   WorkshopEditableGridWidget,
   WorkshopGanttWidget,
   WorkshopKanbanWidget,
+  WorkshopObjectListWidget,
+  WorkshopPivotTableWidget,
 } from "./AdvancedWorkshopWidgets";
 import {
   Badge,
@@ -79,6 +85,8 @@ import type {
   WorkshopAppSpec,
   WorkshopEventActionSpec,
   WorkshopPageSpec,
+  WorkshopVariableSpec,
+  WorkshopVisibilityRule,
   WorkshopWidgetSpec,
 } from "../types";
 
@@ -90,6 +98,10 @@ export interface ObjectSetState {
   objectType: string;
   filters: Record<string, string>;
   searchText: string;
+  spatial?: GeoSpatialQuery | null;
+  spatialField?: string;
+  extraWhere?: Record<string, unknown> | null;
+  nlSummary?: string;
   rows: ObjectView[];
   loading: boolean;
   error?: string;
@@ -101,11 +113,14 @@ interface MetricState {
   error?: string;
 }
 
-/** The server-side condition for the filters a user set on an object set. */
+/** The server-side condition for the filters, spatial geofence, and NL2Query AST a user set on an object set. */
 function objectSetWhere(
   ontology: CompiledOntology,
   objectType: string,
   filters: Record<string, string>,
+  spatial?: GeoSpatialQuery | null,
+  spatialField?: string,
+  extraWhere?: Record<string, unknown> | null,
 ): Record<string, unknown> | undefined {
   const properties = ontology.objectTypes[objectType]?.properties ?? {};
   const clauses: Record<string, unknown>[] = [];
@@ -118,7 +133,129 @@ function objectSetWhere(
     );
     clauses.push(hasEnum ? { eq: { field, value } } : { contains: { field, value } });
   }
+  if (spatial) {
+    const geoProp =
+      spatialField ||
+      Object.keys(properties).find((k) => properties[k]?.type?.base === "geopoint") ||
+      Object.keys(properties).find((k) => properties[k]?.type?.base === "geoshape");
+    if (geoProp) {
+      if (spatial.kind === "polygon" && spatial.polygon) {
+        clauses.push({ withinPolygon: { field: geoProp, shape: spatial.polygon } });
+      } else if (spatial.kind === "radius" && spatial.center && spatial.radiusKm) {
+        clauses.push({
+          withinDistance: { field: geoProp, center: spatial.center, distanceMeters: spatial.radiusKm * 1000 },
+        });
+      } else if (spatial.kind === "bbox" && spatial.topLeft && spatial.bottomRight) {
+        clauses.push({
+          withinBoundingBox: { field: geoProp, topLeft: spatial.topLeft, bottomRight: spatial.bottomRight },
+        });
+      }
+    }
+  }
+  if (extraWhere && Object.keys(extraWhere).length > 0) {
+    clauses.push(extraWhere);
+  }
   return clauses.length > 1 ? { and: clauses } : clauses[0];
+}
+
+/** Zero-eval declarative visibility evaluator for Workshop widgets and pages (VW010). */
+export function evaluateVisibilityRule(
+  rule: WorkshopVisibilityRule | undefined,
+  variables: Record<string, unknown>,
+  objectSets: Record<string, ObjectSetState>,
+): boolean {
+  if (!rule || !rule.variable) return true;
+  const parts = rule.variable.split(".");
+  const root = parts[0];
+  let actual: unknown;
+  if (objectSets[root]) {
+    const os = objectSets[root];
+    actual = parts[1] === "count" ? os.rows.length : os.rows;
+  } else {
+    actual = variables[root];
+    if (parts.length > 1 && actual && typeof actual === "object") {
+      const rec = actual as Record<string, unknown>;
+      if ("properties" in rec && rec.properties && typeof rec.properties === "object") {
+        actual = parts[1] === "pk" ? rec.pk : (rec.properties as Record<string, unknown>)[parts[1]];
+      } else {
+        actual = rec[parts[1]];
+      }
+    }
+  }
+
+  const op = (rule.op || "truthy").trim();
+  const isEmpty =
+    actual === null ||
+    actual === undefined ||
+    actual === "" ||
+    (Array.isArray(actual) && actual.length === 0);
+
+  switch (op) {
+    case "truthy":
+      return Boolean(actual) && (!Array.isArray(actual) || actual.length > 0);
+    case "falsy":
+      return !actual || (Array.isArray(actual) && actual.length === 0);
+    case "isEmpty":
+      return isEmpty;
+    case "isNotEmpty":
+      return !isEmpty;
+    case "eq":
+      return String(actual ?? "") === String(rule.value ?? "");
+    case "neq":
+      return String(actual ?? "") !== String(rule.value ?? "");
+    case "gt":
+      return Number(actual) > Number(rule.value);
+    case "gte":
+      return Number(actual) >= Number(rule.value);
+    case "lt":
+      return Number(actual) < Number(rule.value);
+    case "lte":
+      return Number(actual) <= Number(rule.value);
+    case "in":
+      return Array.isArray(rule.value) && rule.value.map(String).includes(String(actual ?? ""));
+    case "contains":
+      return String(actual ?? "").toLowerCase().includes(String(rule.value ?? "").toLowerCase());
+    default:
+      return true;
+  }
+}
+
+function resolveDerivedParamExpr(
+  rawExpr: string,
+  variables: Record<string, unknown>,
+  objectSets: Record<string, ObjectSetState>,
+): unknown {
+  const resolveSingle = (expr: string): unknown => {
+    const cleaned = expr.trim().replace(/^vars?\./, "");
+    const parts = cleaned.split(".");
+    const head = parts[0];
+    if (objectSets[head]) {
+      const os = objectSets[head];
+      if (parts[1] === "count") return os.rows.length;
+      if (parts[1] === "pks") return os.rows.map((r) => r.pk);
+      return os.rows;
+    }
+    const v = variables[head];
+    if (v && typeof v === "object" && "pk" in (v as Record<string, unknown>)) {
+      const obj = v as ObjectView;
+      if (!parts[1] || parts[1] === "pk") return obj.pk;
+      return obj.properties?.[parts[1]];
+    }
+    return v;
+  };
+
+  const trimmed = rawExpr.trim();
+  const exactMatch = trimmed.match(/^\{\{([^}]+)\}\}$/);
+  if (exactMatch) {
+    return resolveSingle(exactMatch[1]);
+  }
+  if (trimmed.includes("{{")) {
+    return trimmed.replace(/\{\{([^}]+)\}\}/g, (_, inner: string) => {
+      const val = resolveSingle(inner);
+      return val === undefined || val === null ? "" : String(val);
+    });
+  }
+  return trimmed;
 }
 
 export interface CustomWidgetProps {
@@ -813,15 +950,34 @@ export function WorkshopAppRenderer({
   const activePage = pages.find((p) => p.id === activePageId) ?? pages[0];
   const activeWidgets = activePage?.widgets ?? [];
 
-  // Reactive variable store: selectedObject & scalar variables live in `variables`;
+  // Reactive variable store: selectedObject, scalar, and derived variables live in `variables`;
   // objectSet variables live in `objectSets`.
   const [variables, setVariables] = useState<Record<string, unknown>>({});
+  const [derivedMeta, setDerivedMeta] = useState<Record<string, { loading: boolean; error?: string }>>({});
   const [objectSets, setObjectSets] = useState<Record<string, ObjectSetState>>({});
   const [metrics, setMetrics] = useState<Record<string, MetricState>>({});
   const [drawerState, setDrawerState] = useState<WorkshopDrawerState | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [localScenarioId, setLocalScenarioId] = useState<string>(session.scenarioId || "");
   const [scenarios, setScenarios] = useState<ScenarioMeta[]>([]);
+  const [nlBarOpenByWidget, setNlBarOpenByWidget] = useState<Record<string, boolean>>({});
+
+  const visiblePages = useMemo(
+    () => pages.filter((pg) => evaluateVisibilityRule(pg.visibleWhen, variables, objectSets)),
+    [pages, variables, objectSets],
+  );
+
+  useEffect(() => {
+    if (visiblePages.length > 0 && !visiblePages.some((p) => p.id === activePageId)) {
+      setActivePageId(visiblePages[0].id);
+    }
+  }, [visiblePages, activePageId]);
+
+  const effectiveActivePage = visiblePages.find((p) => p.id === activePageId) ?? visiblePages[0] ?? activePage;
+  const effectiveWidgets = useMemo(
+    () => (effectiveActivePage?.widgets ?? []).filter((w) => evaluateVisibilityRule(w.visibleWhen, variables, objectSets)),
+    [effectiveActivePage, variables, objectSets],
+  );
 
   const effectiveSession = useMemo<SessionConfig>(
     () => ({ ...session, scenarioId: localScenarioId }),
@@ -876,12 +1032,121 @@ export function WorkshopAppRenderer({
     setRefreshTick((t) => t + 1);
   }, []);
 
-  // Fetch every declared objectSet variable whenever its filters, scenario, active page, or refreshTick change.
+  // Fetch every declared objectSet variable whenever its filters, geofence, NL2Query AST, scenario, active page, or refreshTick change.
   const objectSetFilterSignature = useMemo(() => {
     return Object.entries(objectSets)
-      .map(([k, s]) => `${k}:${s.objectType}:${JSON.stringify(s.filters)}:${s.searchText}`)
+      .map(
+        ([k, s]) =>
+          `${k}:${s.objectType}:${JSON.stringify(s.filters)}:${s.searchText}:${JSON.stringify(s.spatial ?? null)}:${JSON.stringify(s.extraWhere ?? null)}`,
+      )
       .join("|");
   }, [objectSets]);
+
+  const derivedVars = useMemo<WorkshopVariableSpec[]>(
+    () => (appSpec.variables ?? []).filter((v) => v.kind === "function" || v.kind === "aggregation"),
+    [appSpec.variables],
+  );
+
+  const nonDerivedVarsSignature = useMemo(() => {
+    const derivedNames = new Set(derivedVars.map((d) => d.name));
+    const snap: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(variables)) {
+      if (derivedNames.has(k)) continue;
+      if (v && typeof v === "object" && "pk" in (v as Record<string, unknown>)) {
+        const obj = v as ObjectView;
+        snap[k] = { pk: obj.pk, version: obj.version };
+      } else {
+        snap[k] = v;
+      }
+    }
+    return JSON.stringify(snap);
+  }, [variables, derivedVars]);
+
+  // Reactive Derived Variables Engine (300ms debounce + AbortController cancelling stale in-flight requests).
+  useEffect(() => {
+    if (derivedVars.length === 0) return;
+    const ac = new AbortController();
+    const timer = setTimeout(() => {
+      for (const dv of derivedVars) {
+        if (dv.kind === "aggregation" && dv.sourceVariable && dv.aggregation) {
+          const srcSet = objectSets[dv.sourceVariable];
+          if (!srcSet || !ontology.objectTypes[srcSet.objectType]) continue;
+          const op = dv.aggregation.op || "count";
+          const where = objectSetWhere(
+            ontology,
+            srcSet.objectType,
+            srcSet.filters,
+            srcSet.spatial,
+            srcSet.spatialField,
+            srcSet.extraWhere,
+          );
+          setDerivedMeta((prev) => ({ ...prev, [dv.name]: { loading: true } }));
+          aggregateObjects(
+            effectiveSession,
+            srcSet.objectType,
+            {
+              where,
+              metrics: [
+                {
+                  name: "value",
+                  op,
+                  ...(op === "count" ? {} : { field: dv.aggregation.field }),
+                  ...(dv.aggregation.percentile != null ? { percentile: dv.aggregation.percentile } : {}),
+                },
+              ],
+            },
+            { signal: ac.signal },
+          )
+            .then((res) => {
+              if (ac.signal.aborted) return;
+              const rawVal = res.groups?.[0]?.metrics?.value;
+              const numVal = rawVal == null ? (op === "count" ? 0 : null) : Number(rawVal);
+              setVariables((prev) => ({ ...prev, [dv.name]: numVal }));
+              setDerivedMeta((prev) => ({ ...prev, [dv.name]: { loading: false } }));
+            })
+            .catch((err) => {
+              if (ac.signal.aborted) return;
+              setDerivedMeta((prev) => ({ ...prev, [dv.name]: { loading: false, error: (err as Error).message } }));
+            });
+        } else if (dv.kind === "function" && dv.function) {
+          const fnSpec = ontology.functionTypes?.[dv.function];
+          if (!fnSpec) continue;
+          const params: Record<string, unknown> = {};
+          let missingRequired = false;
+          for (const [pKey, pExpr] of Object.entries(dv.params ?? {})) {
+            const val = resolveDerivedParamExpr(pExpr, variables, objectSets);
+            if (val === undefined || val === null || val === "") {
+              if (fnSpec.parameters?.[pKey]?.required) missingRequired = true;
+            } else {
+              params[pKey] = val;
+            }
+          }
+          if (missingRequired) continue;
+          setDerivedMeta((prev) => ({ ...prev, [dv.name]: { loading: true } }));
+          const execPromise =
+            fnSpec.kind === "llm"
+              ? executeLogicFunction(effectiveSession, dv.function, params, { signal: ac.signal }).then((r) => r.result.output)
+              : executeFunction(effectiveSession, dv.function, params, { signal: ac.signal }).then((r) => r.output);
+          execPromise
+            .then((out) => {
+              if (ac.signal.aborted) return;
+              setVariables((prev) => ({ ...prev, [dv.name]: out }));
+              setDerivedMeta((prev) => ({ ...prev, [dv.name]: { loading: false } }));
+            })
+            .catch((err) => {
+              if (ac.signal.aborted) return;
+              setDerivedMeta((prev) => ({ ...prev, [dv.name]: { loading: false, error: (err as Error).message } }));
+            });
+        }
+      }
+    }, 300);
+
+    return () => {
+      clearTimeout(timer);
+      ac.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [derivedVars, nonDerivedVarsSignature, objectSetFilterSignature, effectiveSession.ontology, effectiveSession.scenarioId, effectiveSession.branch, refreshTick]);
 
   useEffect(() => {
     let cancelled = false;
@@ -890,7 +1155,7 @@ export function WorkshopAppRenderer({
 
     for (const [varName, st] of entries) {
       if (!ontology.objectTypes[st.objectType]) continue;
-      const where = objectSetWhere(ontology, st.objectType, st.filters);
+      const where = objectSetWhere(ontology, st.objectType, st.filters, st.spatial, st.spatialField, st.extraWhere);
 
       // A metric covers the whole object set, so the server computes it; the rows below are only its first page.
       for (const w of activeWidgets) {
@@ -939,6 +1204,7 @@ export function WorkshopAppRenderer({
           for (const w of allWidgets) {
             if (
               (w.kind === "object_table" ||
+                w.kind === "object_list" ||
                 w.kind === "kanban_board" ||
                 w.kind === "gantt_timeline" ||
                 w.kind === "editable_grid") &&
@@ -982,6 +1248,28 @@ export function WorkshopAppRenderer({
     });
   }, []);
 
+  const updateSpatialFilter = useCallback((varName: string, spatial: GeoSpatialQuery | null, spatialField?: string) => {
+    setObjectSets((prev) => {
+      const cur = prev[varName];
+      if (!cur) return prev;
+      return {
+        ...prev,
+        [varName]: { ...cur, loading: true, spatial, spatialField },
+      };
+    });
+  }, []);
+
+  const updateExtraWhere = useCallback((varName: string, extraWhere: Record<string, unknown> | null, nlSummary?: string) => {
+    setObjectSets((prev) => {
+      const cur = prev[varName];
+      if (!cur) return prev;
+      return {
+        ...prev,
+        [varName]: { ...cur, loading: true, extraWhere, nlSummary },
+      };
+    });
+  }, []);
+
   const resetFilters = useCallback((varName?: string) => {
     setObjectSets((prev) => {
       if (varName) {
@@ -989,12 +1277,12 @@ export function WorkshopAppRenderer({
         if (!cur) return prev;
         return {
           ...prev,
-          [varName]: { ...cur, loading: true, filters: {}, searchText: "" },
+          [varName]: { ...cur, loading: true, filters: {}, searchText: "", spatial: null, extraWhere: null, nlSummary: undefined },
         };
       }
       const next: Record<string, ObjectSetState> = {};
       for (const [k, v] of Object.entries(prev)) {
-        next[k] = { ...v, loading: true, filters: {}, searchText: "" };
+        next[k] = { ...v, loading: true, filters: {}, searchText: "", spatial: null, extraWhere: null, nlSummary: undefined };
       }
       return next;
     });
@@ -1113,8 +1401,8 @@ export function WorkshopAppRenderer({
   };
 
   const renderWidgetGrid = () => (
-    <div className="grid grid-cols-12 gap-4" data-testid={`workshop-page-${activePage?.id ?? "main"}`}>
-      {activeWidgets.map((w) => {
+    <div className="grid grid-cols-12 gap-4" data-testid={`workshop-page-${effectiveActivePage?.id ?? "main"}`}>
+      {effectiveWidgets.map((w) => {
         const title = localizeText(w.i18n, w.title || w.id, locale);
         const spanCls = colSpanClass(w.colSpan);
 
@@ -1165,57 +1453,85 @@ export function WorkshopAppRenderer({
           const targetVar = w.outputVariable || w.inputVariable || "";
           const setState = objectSets[targetVar];
           const ot = setState ? ontology.objectTypes[setState.objectType] : undefined;
+          const nlOpen = Boolean(nlBarOpenByWidget[w.id]);
           return (
             <div key={w.id} className={spanCls}>
               <Card>
-                <CardBody className="py-2.5 flex flex-wrap items-end gap-3">
-                  <div className="flex items-center gap-1.5 text-[12px] font-semibold self-center mr-1" style={{ color: "var(--text-secondary)" }}>
-                    <Filter size={13} style={{ color: "var(--accent)" }} />
-                    <span>{title}</span>
-                  </div>
-                  {(w.filterFields ?? []).map((ff) => {
-                    const prop = ot?.properties?.[ff];
-                    const enumOpts =
-                      prop?.constraints?.enum ??
-                      (prop?.valueType ? ontology.valueTypes?.[prop.valueType]?.constraints?.enum : undefined);
-                    const curVal = setState?.filters?.[ff] ?? "";
-                    return (
-                      <div key={ff} className="min-w-[160px] flex-1 max-w-[240px]">
-                        <div className="text-[10.5px] mb-1 font-medium" style={{ color: "var(--text-muted)" }}>
-                          {resolveLabel(prop, locale, ff)}
+                <CardBody className="py-2.5 flex flex-col gap-2.5">
+                  <div className="flex flex-wrap items-end gap-3">
+                    <div className="flex items-center gap-1.5 text-[12px] font-semibold self-center mr-1" style={{ color: "var(--text-secondary)" }}>
+                      <Filter size={13} style={{ color: "var(--accent)" }} />
+                      <span>{title}</span>
+                    </div>
+                    {(w.filterFields ?? []).map((ff) => {
+                      const prop = ot?.properties?.[ff];
+                      const enumOpts =
+                        prop?.constraints?.enum ??
+                        (prop?.valueType ? ontology.valueTypes?.[prop.valueType]?.constraints?.enum : undefined);
+                      const curVal = setState?.filters?.[ff] ?? "";
+                      return (
+                        <div key={ff} className="min-w-[160px] flex-1 max-w-[240px]">
+                          <div className="text-[10.5px] mb-1 font-medium" style={{ color: "var(--text-muted)" }}>
+                            {resolveLabel(prop, locale, ff)}
+                          </div>
+                          {enumOpts && enumOpts.length > 0 ? (
+                            <Select
+                              value={curVal}
+                              onChange={(e) => updateFilter(targetVar, ff, e.target.value)}
+                              className="h-8 text-[12px]"
+                              data-testid={`filter-${w.id}-${ff}`}
+                            >
+                              <option value="">{t("common.all")}</option>
+                              {enumOpts.map((ev) => {
+                                const lbl = resolveEnumLabel(ev, prop, ontology, locale);
+                                return (
+                                  <option key={ev} value={ev}>
+                                    {lbl.label} ({ev})
+                                  </option>
+                                );
+                              })}
+                            </Select>
+                          ) : (
+                            <Input
+                              value={curVal}
+                              onChange={(e) => updateFilter(targetVar, ff, e.target.value)}
+                              placeholder={isEn ? `Filter ${resolveLabel(prop, locale, ff)}...` : `搜索 ${resolveLabel(prop, locale, ff)}...`}
+                              className="h-8 text-[12px]"
+                              data-testid={`filter-${w.id}-${ff}`}
+                            />
+                          )}
                         </div>
-                        {enumOpts && enumOpts.length > 0 ? (
-                          <Select
-                            value={curVal}
-                            onChange={(e) => updateFilter(targetVar, ff, e.target.value)}
-                            className="h-8 text-[12px]"
-                            data-testid={`filter-${w.id}-${ff}`}
-                          >
-                            <option value="">{t("common.all")}</option>
-                            {enumOpts.map((ev) => {
-                              const lbl = resolveEnumLabel(ev, prop, ontology, locale);
-                              return (
-                                <option key={ev} value={ev}>
-                                  {lbl.label} ({ev})
-                                </option>
-                              );
-                            })}
-                          </Select>
-                        ) : (
-                          <Input
-                            value={curVal}
-                            onChange={(e) => updateFilter(targetVar, ff, e.target.value)}
-                            placeholder={isEn ? `Filter ${resolveLabel(prop, locale, ff)}...` : `搜索 ${resolveLabel(prop, locale, ff)}...`}
-                            className="h-8 text-[12px]"
-                            data-testid={`filter-${w.id}-${ff}`}
-                          />
-                        )}
-                      </div>
-                    );
-                  })}
-                  <Button size="xs" icon={<RotateCcw size={11} />} onClick={() => resetFilters(targetVar)}>
-                    {t("common.reset")}
-                  </Button>
+                      );
+                    })}
+                    <Button
+                      size="xs"
+                      variant={nlOpen ? "primary" : "default"}
+                      icon={<Sparkles size={11} />}
+                      onClick={() => setNlBarOpenByWidget((prev) => ({ ...prev, [w.id]: !prev[w.id] }))}
+                      data-testid={`filter-nl-toggle-${w.id}`}
+                    >
+                      {t("nl2query.toggleBtn")}
+                    </Button>
+                    <Button size="xs" icon={<RotateCcw size={11} />} onClick={() => resetFilters(targetVar)}>
+                      {t("common.reset")}
+                    </Button>
+                    {setState?.nlSummary && (
+                      <Badge tone="ai" className="text-[11px]">
+                        {setState.nlSummary}
+                      </Badge>
+                    )}
+                  </div>
+                  {nlOpen && setState && (
+                    <NL2QueryBar
+                      compact
+                      session={effectiveSession}
+                      objectType={setState.objectType}
+                      onApply={(plan, chips, effectiveWhere) => {
+                        updateExtraWhere(targetVar, effectiveWhere ?? null, chips.map((c) => c.summary).join(" · ") || plan.explanation);
+                      }}
+                      onClear={() => updateExtraWhere(targetVar, null, undefined)}
+                    />
+                  )}
                 </CardBody>
               </Card>
             </div>
@@ -1223,22 +1539,41 @@ export function WorkshopAppRenderer({
         }
 
         if (w.kind === "metric_card") {
-          const op = w.metric?.op || "count";
+          const isDerivedOrScalarVar = Boolean(w.inputVariable && !objectSets[w.inputVariable]);
+          const op = w.metric?.op || (isDerivedOrScalarVar ? "derived" : "count");
           const field = w.metric?.field;
-          const metric: MetricState = metrics[w.id] ?? { value: null };
-          const tone = (w.metric?.tone as BadgeTone) || "blue";
+          const derivedVal = isDerivedOrScalarVar && w.inputVariable ? variables[w.inputVariable] : undefined;
+          const dMeta = isDerivedOrScalarVar && w.inputVariable ? derivedMeta[w.inputVariable] : undefined;
+          const metric: MetricState = isDerivedOrScalarVar
+            ? {
+                value: typeof derivedVal === "number" ? derivedVal : null,
+                error: dMeta?.error,
+              }
+            : metrics[w.id] ?? { value: null };
+          const displayText = isDerivedOrScalarVar
+            ? dMeta?.loading
+              ? "..."
+              : derivedVal === null || derivedVal === undefined || derivedVal === ""
+                ? "—"
+                : typeof derivedVal === "number"
+                  ? derivedVal.toLocaleString(undefined, { maximumFractionDigits: 2 })
+                  : typeof derivedVal === "object"
+                    ? JSON.stringify(derivedVal)
+                    : String(derivedVal)
+            : metric.value === null
+              ? "—"
+              : metric.value.toLocaleString(undefined, { maximumFractionDigits: op === "count" ? 0 : 1 });
+          const tone = (w.metric?.tone as BadgeTone) || (isDerivedOrScalarVar ? "ai" : "blue");
           return (
             <div key={w.id} className={spanCls}>
-              <Card className="overflow-hidden">
+              <Card className="overflow-hidden" data-testid={`workshop-metric-${w.id}`}>
                 <CardBody className="py-3.5 flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
                       {title}
                     </div>
                     <div className="text-[22px] font-bold font-mono-num mt-1" style={{ color: "var(--text-primary)" }}>
-                      {metric.value === null
-                        ? "—"
-                        : metric.value.toLocaleString(undefined, { maximumFractionDigits: op === "count" ? 0 : 1 })}
+                      {displayText}
                       {metric.truncated && "+"}
                       {w.metric?.unit && (
                         <span className="text-[12px] font-normal ml-1.5" style={{ color: "var(--text-muted)" }}>
@@ -1254,8 +1589,9 @@ export function WorkshopAppRenderer({
                     )}
                   </div>
                   <Badge tone={tone} mono className="max-w-full truncate">
-                    {op.toUpperCase()}
-                    {field ? `(${field})` : ""}
+                    {isDerivedOrScalarVar
+                      ? `VAR(${w.inputVariable})`
+                      : `${op.toUpperCase()}${field ? `(${field})` : ""}`}
                   </Badge>
                 </CardBody>
               </Card>
@@ -1520,10 +1856,15 @@ export function WorkshopAppRenderer({
         if (w.kind === "map") {
           const setState = w.inputVariable ? objectSets[w.inputVariable] : undefined;
           const ot = setState ? ontology.objectTypes[setState.objectType] : undefined;
-          const geoField = ot?.propertyOrder.find((p) => ot.properties[p]?.type?.base === "geopoint");
+          const geoPointField =
+            (w.geoProperty && ot?.properties?.[w.geoProperty]?.type?.base === "geopoint" ? w.geoProperty : undefined) ||
+            ot?.propertyOrder.find((p) => ot.properties[p]?.type?.base === "geopoint");
+          const geoShapeField =
+            (w.geoProperty && ot?.properties?.[w.geoProperty]?.type?.base === "geoshape" ? w.geoProperty : undefined) ||
+            ot?.propertyOrder.find((p) => ot.properties[p]?.type?.base === "geoshape");
           const markers: GeoMapMarker[] = (setState?.rows ?? [])
             .map((r): GeoMapMarker | null => {
-              const g = geoField ? (r.properties?.[geoField] as { lat?: number; lon?: number } | undefined) : undefined;
+              const g = geoPointField ? (r.properties?.[geoPointField] as { lat?: number; lon?: number } | undefined) : undefined;
               if (!g || typeof g.lat !== "number" || typeof g.lon !== "number") return null;
               return {
                 id: r.pk,
@@ -1537,23 +1878,120 @@ export function WorkshopAppRenderer({
               };
             })
             .filter((m): m is GeoMapMarker => m !== null);
+          const shapes: GeoMapShape[] = (setState?.rows ?? [])
+            .map((r): GeoMapShape | null => {
+              const geom = geoShapeField ? (r.properties?.[geoShapeField] as Record<string, unknown> | undefined) : undefined;
+              if (!geom || typeof geom !== "object" || typeof geom.type !== "string") return null;
+              return {
+                id: r.pk,
+                objectType: r.type,
+                label: ot?.titleProperty ? String(r.properties?.[ot.titleProperty] ?? r.pk) : r.pk,
+                sublabel: String(r.properties?.status ?? r.type),
+                geometry: geom,
+                color: "#0284c7",
+                status: String(r.properties?.status ?? ""),
+              };
+            })
+            .filter((s): s is GeoMapShape => s !== null);
+          const fenceTargetVar = w.geofenceTargetVariable || w.inputVariable || "";
+          const fenceTargetSet = fenceTargetVar ? objectSets[fenceTargetVar] : undefined;
+          const activeFenceLabel = fenceTargetSet?.spatial
+            ? fenceTargetSet.spatial.kind === "polygon"
+              ? t("geo.activeFencePolygon")
+              : fenceTargetSet.spatial.kind === "radius"
+                ? `${fenceTargetSet.spatial.radiusKm} km`
+                : t("geo.bboxBtn")
+            : undefined;
+          const selectRowById = (id: string) => {
+            const found = setState?.rows.find((r) => r.pk === id);
+            if (found) {
+              if (w.outputVariable) setVariable(w.outputVariable, found);
+              void executeEvents(w.events?.onRowClick, { row: found });
+            }
+          };
           return (
             <div key={w.id} className={spanCls}>
               <Card>
-                <CardHeader title={title} action={<Badge mono>{markers.length}</Badge>} />
+                <CardHeader
+                  title={title}
+                  action={
+                    <div className="flex items-center gap-1.5">
+                      <Badge mono>{markers.length + shapes.length}</Badge>
+                      {w.geofenceTargetVariable && <Badge tone="ai" mono>→ {w.geofenceTargetVariable}</Badge>}
+                    </div>
+                  }
+                />
                 <CardBody>
                   <GeoMapCanvas
                     markers={markers}
-                    onSelectMarker={(marker) => {
-                      const found = setState?.rows.find((r) => r.pk === marker.id);
-                      if (found) {
-                        if (w.outputVariable) setVariable(w.outputVariable, found);
-                        void executeEvents(w.events?.onRowClick, { row: found });
-                      }
-                    }}
+                    shapes={shapes}
+                    onSelectMarker={(marker) => selectRowById(marker.id)}
+                    onSelectShape={(shape) => selectRowById(shape.id)}
+                    onSpatialFilter={
+                      fenceTargetVar
+                        ? (q) => updateSpatialFilter(fenceTargetVar, q, w.geoProperty || geoPointField || geoShapeField)
+                        : undefined
+                    }
+                    activeSpatialLabel={activeFenceLabel}
                   />
                 </CardBody>
               </Card>
+            </div>
+          );
+        }
+
+        if (w.kind === "pivot_table") {
+          const setState = w.inputVariable ? objectSets[w.inputVariable] : undefined;
+          const otName = w.objectType || setState?.objectType || "";
+          const where = setState
+            ? objectSetWhere(ontology, setState.objectType, setState.filters, setState.spatial, setState.spatialField, setState.extraWhere)
+            : undefined;
+          return (
+            <div key={w.id} className={spanCls}>
+              <WorkshopPivotTableWidget
+                ontology={ontology}
+                session={effectiveSession}
+                widget={w}
+                title={title}
+                objectType={otName}
+                where={where}
+                refreshTick={refreshTick}
+              />
+            </div>
+          );
+        }
+
+        if (w.kind === "object_list") {
+          const setState = w.inputVariable ? objectSets[w.inputVariable] : undefined;
+          const selected = (w.outputVariable ? variables[w.outputVariable] : null) as ObjectView | null;
+          return (
+            <div key={w.id} className={spanCls}>
+              <WorkshopObjectListWidget
+                ontology={ontology}
+                widget={w}
+                title={title}
+                setState={setState}
+                selected={selected}
+                onSelect={(obj) => {
+                  if (w.outputVariable) setVariable(w.outputVariable, obj);
+                  void executeEvents(w.events?.onCardClick ?? w.events?.onRowClick, { row: obj });
+                }}
+              />
+            </div>
+          );
+        }
+
+        if (w.kind === "aip_agent") {
+          return (
+            <div key={w.id} className={spanCls}>
+              <WorkshopAipAgentWidget
+                ontology={ontology}
+                session={effectiveSession}
+                widget={w}
+                title={title}
+                variables={variables}
+                objectSets={objectSets}
+              />
             </div>
           );
         }
@@ -1698,7 +2136,7 @@ export function WorkshopAppRenderer({
     </div>
   );
 
-  const isSidebarNav = pages.length > 1 && appSpec.navigation === "sidebar";
+  const isSidebarNav = visiblePages.length > 1 && appSpec.navigation === "sidebar";
 
   // Resolve drawer view spec if objectView drawer is open
   const drawerViewSpec =
@@ -1711,11 +2149,11 @@ export function WorkshopAppRenderer({
   return (
     <div className="flex flex-col gap-4" data-testid={`workshop-app-${appSpec.apiName}`}>
       {/* Top Tabs Navigation when multi-page & tabs mode */}
-      {pages.length > 1 && !isSidebarNav && (
+      {visiblePages.length > 1 && !isSidebarNav && (
         <Card data-testid="workshop-page-nav-tabs">
           <CardBody className="py-2 px-3 flex flex-wrap items-center gap-1.5">
-            {pages.map((pg) => {
-              const active = pg.id === activePage?.id;
+            {visiblePages.map((pg) => {
+              const active = pg.id === effectiveActivePage?.id;
               const restricted = isPolicyRestricted(pg.access);
               return (
                 <button
@@ -1747,10 +2185,10 @@ export function WorkshopAppRenderer({
       {isSidebarNav ? (
         <div className="flex flex-col lg:flex-row items-start gap-4">
           <Card className="w-full lg:w-60 shrink-0" data-testid="workshop-page-nav-sidebar">
-            <CardHeader title={t("appBuilder.pageNavigationTitle")} action={<Badge mono>{pages.length}</Badge>} />
+            <CardHeader title={t("appBuilder.pageNavigationTitle")} action={<Badge mono>{visiblePages.length}</Badge>} />
             <CardBody className="p-2 flex flex-col gap-1">
-              {pages.map((pg) => {
-                const active = pg.id === activePage?.id;
+              {visiblePages.map((pg) => {
+                const active = pg.id === effectiveActivePage?.id;
                 const restricted = isPolicyRestricted(pg.access);
                 return (
                   <button

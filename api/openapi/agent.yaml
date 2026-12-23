@@ -373,6 +373,15 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/OK" }
 
+  /api/v1/agent/nl2query:
+    post:
+      summary: Translate natural language into a permission-validated, reviewable ObjectSet query AST
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
   /api/v1/agent/quotas:
     get:
       summary: List LLM token and cost quota policies

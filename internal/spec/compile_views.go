@@ -2,10 +2,13 @@ package spec
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 )
+
+var reWorkshopVarTemplate = regexp.MustCompile(`\{\{\s*var\.([a-zA-Z_][a-zA-Z0-9_]*)`)
 
 var validWorkshopWidgetKinds = map[string]bool{
 	"scenario_bar":     true,
@@ -13,8 +16,11 @@ var validWorkshopWidgetKinds = map[string]bool{
 	"metric_card":      true,
 	"chart":            true,
 	"object_table":     true,
+	"object_list":      true,
 	"object_view":      true,
 	"map":              true,
+	"pivot_table":      true,
+	"aip_agent":        true,
 	"action_panel":     true,
 	"timeseries_chart": true,
 	"kanban_board":     true,
@@ -26,6 +32,31 @@ var validWorkshopWidgetKinds = map[string]bool{
 	"custom":           true,
 }
 
+var validWorkshopVisibilityOps = map[string]bool{
+	"eq":         true,
+	"ne":         true,
+	"gt":         true,
+	"gte":        true,
+	"lt":         true,
+	"lte":        true,
+	"in":         true,
+	"contains":   true,
+	"isEmpty":    true,
+	"isNotEmpty": true,
+	"truthy":     true,
+	"falsy":      true,
+}
+
+var validWorkshopDerivedAggOps = map[string]bool{
+	"count":         true,
+	"sum":           true,
+	"avg":           true,
+	"min":           true,
+	"max":           true,
+	"countDistinct": true,
+	"percentile":    true,
+}
+
 var validWorkshopChartTypes = map[string]bool{
 	"bar":   true,
 	"line":  true,
@@ -35,12 +66,13 @@ var validWorkshopChartTypes = map[string]bool{
 }
 
 var validWorkshopMetricOps = map[string]bool{
-	"":      true,
-	"count": true,
-	"sum":   true,
-	"avg":   true,
-	"min":   true,
-	"max":   true,
+	"":              true,
+	"count":         true,
+	"sum":           true,
+	"avg":           true,
+	"min":           true,
+	"max":           true,
+	"countDistinct": true,
 }
 
 var validWorkshopEventKinds = map[string]bool{
@@ -193,11 +225,96 @@ func (c *compiler) compileWorkshopApp(l located[WorkshopApp]) {
 				c.errf("VW003", fieldPos(f, n, "variables"), vp+".objectType",
 					"variable %q of kind %s references unknown objectType %q%s", v.Name, v.Kind, v.ObjectType, didYouMean(v.ObjectType, keys(c.out.ObjectTypes)))
 			}
-		case "scalar":
+		case "scalar", "function", "aggregation":
 		default:
-			c.errf("VW004", fieldPos(f, n, "variables"), vp+".kind", "variable %q has invalid kind %q (must be objectSet, selectedObject, or scalar)", v.Name, v.Kind)
+			c.errf("VW004", fieldPos(f, n, "variables"), vp+".kind", "variable %q has invalid kind %q (must be objectSet, selectedObject, scalar, function, or aggregation)", v.Name, v.Kind)
 		}
 		vars[v.Name] = v
+	}
+
+	// VW009: second-pass validation for read-only derived variables (function & aggregation).
+	for i, v := range app.Variables {
+		vp := fmt.Sprintf("%s.variables[%d]", p, i)
+		switch v.Kind {
+		case "function":
+			fnName := strings.TrimSpace(v.Function)
+			if fnName == "" {
+				c.errf("VW009", fieldPos(f, n, "variables"), vp+".function",
+					"function variable %q must declare a read-only function name", v.Name)
+			} else if c.out.FunctionTypes[fnName] == nil {
+				if c.out.ActionTypes[fnName] != nil {
+					c.errf("VW009", fieldPos(f, n, "variables"), vp+".function",
+						"function variable %q cannot bind write actionType %q; derived variables must bind read-only functionTypes", v.Name, fnName)
+				} else {
+					c.errf("VW009", fieldPos(f, n, "variables"), vp+".function",
+						"function variable %q references unknown functionType %q%s", v.Name, fnName, didYouMean(fnName, keys(c.out.FunctionTypes)))
+				}
+			}
+			for pk, pv := range v.Params {
+				if s, ok := pv.(string); ok {
+					for _, m := range reWorkshopVarTemplate.FindAllStringSubmatch(s, -1) {
+						refVar := m[1]
+						if refVar == v.Name {
+							c.errf("VW009", fieldPos(f, n, "variables"), vp+".params."+pk,
+								"function variable %q cannot reference itself", v.Name)
+						} else if _, ok := vars[refVar]; !ok {
+							c.errf("VW009", fieldPos(f, n, "variables"), vp+".params."+pk,
+								"function variable %q param %q references undeclared variable %q", v.Name, pk, refVar)
+						}
+					}
+				}
+			}
+		case "aggregation":
+			var ot *ObjectType
+			if v.SourceVariable != "" {
+				src, ok := vars[v.SourceVariable]
+				if !ok {
+					c.errf("VW009", fieldPos(f, n, "variables"), vp+".sourceVariable",
+						"aggregation variable %q references undeclared sourceVariable %q", v.Name, v.SourceVariable)
+				} else if src.Kind != "objectSet" {
+					c.errf("VW009", fieldPos(f, n, "variables"), vp+".sourceVariable",
+						"aggregation variable %q sourceVariable %q must be of kind objectSet (got %q)", v.Name, v.SourceVariable, src.Kind)
+				} else {
+					ot = c.out.ObjectTypes[src.ObjectType]
+				}
+			} else if v.ObjectType != "" {
+				ot = c.out.ObjectTypes[v.ObjectType]
+				if ot == nil {
+					c.errf("VW009", fieldPos(f, n, "variables"), vp+".objectType",
+						"aggregation variable %q references unknown objectType %q", v.Name, v.ObjectType)
+				}
+			} else {
+				c.errf("VW009", fieldPos(f, n, "variables"), vp+".sourceVariable",
+					"aggregation variable %q requires sourceVariable or objectType", v.Name)
+			}
+			if v.Aggregation == nil {
+				c.errf("VW009", fieldPos(f, n, "variables"), vp+".aggregation",
+					"aggregation variable %q must declare an aggregation block", v.Name)
+			} else {
+				if !validWorkshopDerivedAggOps[v.Aggregation.Op] {
+					c.errf("VW009", fieldPos(f, n, "variables"), vp+".aggregation.op",
+						"aggregation variable %q has invalid op %q", v.Name, v.Aggregation.Op)
+				}
+				if v.Aggregation.Op != "count" && strings.TrimSpace(v.Aggregation.Field) == "" {
+					c.errf("VW009", fieldPos(f, n, "variables"), vp+".aggregation.field",
+						"aggregation variable %q with op=%s requires field", v.Name, v.Aggregation.Op)
+				}
+				if v.Aggregation.Op == "percentile" && (v.Aggregation.Percentile <= 0 || v.Aggregation.Percentile >= 1) {
+					c.errf("VW009", fieldPos(f, n, "variables"), vp+".aggregation.percentile",
+						"aggregation variable %q with op=percentile requires 0 < percentile < 1", v.Name)
+				}
+				if ot != nil {
+					if v.Aggregation.Field != "" && ot.Properties[v.Aggregation.Field] == nil {
+						c.errf("VW009", fieldPos(f, n, "variables"), vp+".aggregation.field",
+							"aggregation variable %q field %q not declared on %s", v.Name, v.Aggregation.Field, ot.APIName)
+					}
+					if v.Aggregation.GroupBy != "" && ot.Properties[v.Aggregation.GroupBy] == nil {
+						c.errf("VW009", fieldPos(f, n, "variables"), vp+".aggregation.groupBy",
+							"aggregation variable %q groupBy %q not declared on %s", v.Name, v.Aggregation.GroupBy, ot.APIName)
+					}
+				}
+			}
+		}
 	}
 
 	if len(app.Pages) == 0 && len(app.Widgets) == 0 {
@@ -221,6 +338,7 @@ func (c *compiler) compileWorkshopApp(l located[WorkshopApp]) {
 			c.errf("VW005", fieldPos(f, n, "pages"), pp+".widgets", "page %q must declare at least one widget", pg.ID)
 		}
 		c.validateWorkshopAccess(f, n, "pages", pp+".access", pg.Access)
+		c.validateWorkshopVisibility(f, n, "pages", pp+".visibleWhen", "page "+pg.ID, pg.VisibleWhen, vars)
 	}
 
 	seenWidgets := map[string]bool{}
@@ -263,6 +381,7 @@ func (c *compiler) validateWorkshopWidget(
 		c.errf("VW004", fieldPos(f, n, field), wp+".kind", "unknown widget kind %q", w.Kind)
 		return
 	}
+	c.validateWorkshopVisibility(f, n, field, wp+".visibleWhen", "widget "+w.ID, w.VisibleWhen, vars)
 
 	// Resolve widget target ObjectType either explicitly or via bound inputVariable.
 	otName := w.ObjectType
@@ -337,6 +456,63 @@ func (c *compiler) validateWorkshopWidget(
 			if pr == nil || pr.Type.Base != TTimeSeries {
 				c.errf("VW003", fieldPos(f, n, field), wp+".timeseriesProperty",
 					"widget %q timeseriesProperty %q must be a declared timeseries property on %s", w.ID, w.TimeSeriesProperty, ot.APIName)
+			}
+		}
+		if w.GeoProperty != "" {
+			pr := ot.Properties[w.GeoProperty]
+			if pr == nil || (pr.Type.Base != TGeoPoint && pr.Type.Base != TGeoShape) {
+				c.errf("VW003", fieldPos(f, n, field), wp+".geoProperty",
+					"widget %q geoProperty %q must be a geopoint or geoshape property on %s", w.ID, w.GeoProperty, ot.APIName)
+			}
+		}
+	}
+	if w.GeofenceTargetVariable != "" {
+		if v, ok := vars[w.GeofenceTargetVariable]; !ok || v.Kind != "objectSet" {
+			c.errf("VW003", fieldPos(f, n, field), wp+".geofenceTargetVariable",
+				"widget %q geofenceTargetVariable %q must reference a declared objectSet variable", w.ID, w.GeofenceTargetVariable)
+		}
+	}
+
+	// pivot_table configuration validation.
+	if w.Kind == "pivot_table" {
+		if w.Pivot == nil || w.Pivot.RowProperty == "" || w.Pivot.ColumnProperty == "" {
+			c.errf("VW006", fieldPos(f, n, field), wp+".pivot",
+				"pivot_table widget %q must declare pivot.rowProperty and pivot.columnProperty", w.ID)
+		} else {
+			if !validWorkshopMetricOps[w.Pivot.MetricOp] {
+				c.errf("VW006", fieldPos(f, n, field), wp+".pivot.metricOp",
+					"pivot_table widget %q has invalid metricOp %q", w.ID, w.Pivot.MetricOp)
+			}
+			if ot != nil {
+				if ot.Properties[w.Pivot.RowProperty] == nil {
+					c.errf("VW006", fieldPos(f, n, field), wp+".pivot.rowProperty",
+						"pivot_table widget %q rowProperty %q not declared on %s", w.ID, w.Pivot.RowProperty, ot.APIName)
+				}
+				if ot.Properties[w.Pivot.ColumnProperty] == nil {
+					c.errf("VW006", fieldPos(f, n, field), wp+".pivot.columnProperty",
+						"pivot_table widget %q columnProperty %q not declared on %s", w.ID, w.Pivot.ColumnProperty, ot.APIName)
+				}
+				if w.Pivot.MetricField != "" && ot.Properties[w.Pivot.MetricField] == nil {
+					c.errf("VW006", fieldPos(f, n, field), wp+".pivot.metricField",
+						"pivot_table widget %q metricField %q not declared on %s", w.ID, w.Pivot.MetricField, ot.APIName)
+				}
+			}
+		}
+	}
+
+	// Embedded aip_agent widget validation.
+	if w.Kind == "aip_agent" {
+		if strings.TrimSpace(w.AgentType) == "" {
+			c.errf("VW003", fieldPos(f, n, field), wp+".agentType",
+				"aip_agent widget %q must declare an agentType", w.ID)
+		} else if c.out.AgentTypes[w.AgentType] == nil {
+			c.errf("VW003", fieldPos(f, n, field), wp+".agentType",
+				"aip_agent widget %q references unknown agentType %q%s", w.ID, w.AgentType, didYouMean(w.AgentType, keys(c.out.AgentTypes)))
+		}
+		for _, cv := range w.ContextVariables {
+			if _, ok := vars[cv]; !ok {
+				c.errf("VW003", fieldPos(f, n, field), wp+".contextVariables",
+					"aip_agent widget %q contextVariable %q is not declared in variables", w.ID, cv)
 			}
 		}
 	}
@@ -516,5 +692,31 @@ func (c *compiler) validateWorkshopEvents(
 				}
 			}
 		}
+	}
+}
+
+func (c *compiler) validateWorkshopVisibility(
+	f string,
+	n *yaml.Node,
+	field string,
+	vp string,
+	ownerLabel string,
+	rule *WorkshopVisibilityRule,
+	vars map[string]WorkshopVariable,
+) {
+	if rule == nil {
+		return
+	}
+	baseVar := strings.SplitN(strings.TrimSpace(rule.Variable), ".", 2)[0]
+	if baseVar == "" {
+		c.errf("VW010", fieldPos(f, n, field), vp+".variable",
+			"%s visibleWhen.variable is required", ownerLabel)
+	} else if _, ok := vars[baseVar]; !ok {
+		c.errf("VW010", fieldPos(f, n, field), vp+".variable",
+			"%s visibleWhen references undeclared variable %q", ownerLabel, baseVar)
+	}
+	if !validWorkshopVisibilityOps[rule.Op] {
+		c.errf("VW010", fieldPos(f, n, field), vp+".op",
+			"%s visibleWhen has invalid op %q", ownerLabel, rule.Op)
 	}
 }

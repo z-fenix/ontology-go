@@ -1454,11 +1454,37 @@ export interface WorkshopAccessPolicy {
   requiredMarkings?: string[];
 }
 
+export interface WorkshopVariableAggregation {
+  op: AggregateMetricOp | string;
+  field?: string;
+  percentile?: number;
+}
+
+export interface WorkshopVisibilityRule {
+  variable: string;
+  op?: "eq" | "neq" | "gt" | "gte" | "lt" | "lte" | "in" | "contains" | "isEmpty" | "isNotEmpty" | "truthy" | "falsy" | string;
+  value?: unknown;
+}
+
+export interface WorkshopPivotConfig {
+  rowProperty: string;
+  columnProperty: string;
+  metricOp?: AggregateMetricOp | string;
+  metricField?: string;
+  percentile?: number;
+  unit?: string;
+  limit?: number;
+}
+
 export interface WorkshopVariableSpec {
   name: string;
-  kind: "objectSet" | "selectedObject" | "scalar" | string;
+  kind: "objectSet" | "selectedObject" | "scalar" | "function" | "aggregation" | string;
   objectType?: string;
   defaultValue?: unknown;
+  function?: string;
+  params?: Record<string, string>;
+  sourceVariable?: string;
+  aggregation?: WorkshopVariableAggregation;
 }
 
 export interface WorkshopMetricConfigSpec {
@@ -1528,7 +1554,9 @@ export interface WorkshopWidgetSpec {
     | "metric_card"
     | "chart"
     | "object_table"
+    | "object_list"
     | "object_view"
+    | "pivot_table"
     | "map"
     | "action_panel"
     | "timeseries_chart"
@@ -1538,11 +1566,13 @@ export interface WorkshopWidgetSpec {
     | "document_preview"
     | "button_group"
     | "semantic_search"
+    | "aip_agent"
     | "custom"
     | string;
   title?: string;
   i18n?: I18nMap;
   colSpan?: number;
+  visibleWhen?: WorkshopVisibilityRule;
   objectType?: string;
   objectView?: string;
   inputVariable?: string;
@@ -1562,8 +1592,13 @@ export interface WorkshopWidgetSpec {
   objectParam?: string;
   attachmentProperty?: string;
   mediaSet?: string;
+  geoProperty?: string;
+  geofenceTargetVariable?: string;
+  agentType?: string;
+  contextVariables?: string[];
   metric?: WorkshopMetricConfigSpec;
   chart?: WorkshopChartConfigSpec;
+  pivot?: WorkshopPivotConfig;
   events?: WorkshopWidgetEventsSpec;
   buttons?: WorkshopButtonSpec[];
   actionType?: string;
@@ -1580,6 +1615,7 @@ export interface WorkshopPageSpec {
   i18n?: I18nMap;
   icon?: string;
   access?: WorkshopAccessPolicy;
+  visibleWhen?: WorkshopVisibilityRule;
   widgets: WorkshopWidgetSpec[];
 }
 
@@ -2287,6 +2323,14 @@ export interface MediaDocument {
   updatedAt: string;
 }
 
+export interface CitationBBox {
+  page: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface MediaFieldCitation {
   field: string;
   value?: unknown;
@@ -2295,6 +2339,7 @@ export interface MediaFieldCitation {
   quote?: string;
   confidence: number;
   boundingBox?: number[];
+  bboxes?: CitationBBox[];
 }
 
 export interface MediaExtractionDraft {
@@ -2313,6 +2358,7 @@ export interface MediaExtractionDraft {
   instructions?: string;
   extractedFields: Record<string, unknown>;
   fieldCitations: MediaFieldCitation[];
+  citationBboxes?: Record<string, CitationBBox[]>;
   minConfidence?: number;
   warnings: string[];
   status: "PENDING_REVIEW" | "AUTO_COMMITTED" | "SUBMITTED" | "REJECTED" | string;
@@ -2526,6 +2572,7 @@ export interface MediaChunk {
   sheetName?: string;
   rowRange?: string;
   sourceLocator: string;
+  bboxes?: CitationBBox[];
   objectType?: string;
   objectPk?: string;
   markings?: string[];
@@ -2545,12 +2592,57 @@ export interface MediaChunkHit {
   rowRange?: string;
   sourceLocator: string;
   citation: string;
+  bboxes?: CitationBBox[];
   objectType?: string;
   objectPk?: string;
   markings?: string[];
   score: number;
   vectorScore?: number;
   textScore?: number;
+}
+
+export interface NL2QueryRequest {
+  ontology?: string;
+  objectType?: string;
+  query: string;
+  mode?: "live" | "deterministic";
+  provider?: string;
+  model?: string;
+  locale?: string;
+}
+
+export interface NL2QueryFilterChip {
+  id: string;
+  field: string;
+  fieldLabel: string;
+  op: string;
+  value?: unknown;
+  summary: string;
+}
+
+export interface NL2QueryAggregate {
+  groupBy?: string[];
+  metrics?: Array<{
+    op: string;
+    field?: string;
+    alias?: string;
+    percentile?: number;
+  }>;
+}
+
+export interface NL2QueryResult {
+  ontology: string;
+  objectType: string;
+  mode: string;
+  provider?: string;
+  model?: string;
+  where?: Record<string, unknown>;
+  aggregate?: NL2QueryAggregate;
+  sort?: string[];
+  limit?: number;
+  explanation: string;
+  chips: NL2QueryFilterChip[];
+  warnings?: string[];
 }
 
 export interface MediaSearchResponse {

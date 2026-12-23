@@ -52,6 +52,7 @@ import {
   updateQuiverBoard,
   type SessionConfig,
 } from "../api";
+import { NL2QueryBar } from "../components/NL2QueryBar";
 import { SavedObjectSetsDrawer } from "../components/SavedObjectSetsDrawer";
 import {
   Badge,
@@ -256,6 +257,7 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
   const isEn = locale === "en-US";
   const { toast } = useToast();
   const [savedSetsOpen, setSavedSetsOpen] = useState(false);
+  const [nlBarOpen, setNlBarOpen] = useState(false);
 
   const objectTypes = useMemo(
     () =>
@@ -960,6 +962,15 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant={nlBarOpen ? "primary" : "default"}
+              icon={<Sparkles size={13} />}
+              onClick={() => setNlBarOpen((v) => !v)}
+              data-testid="quiver-nl-toggle-btn"
+            >
+              {t("nl2query.toggleBtn")}
+            </Button>
             <Button size="sm" icon={<Bookmark size={13} />} onClick={() => setSavedSetsOpen(true)} data-testid="quiver-saved-sets-btn">
               {t("savedSets.btnOpen")}
             </Button>
@@ -973,6 +984,59 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
         </CardBody>
 
         {/* Card Palette + Saved Boards Bar */}
+        {nlBarOpen && (
+          <div className="px-4 py-2.5 border-t" style={{ borderColor: "var(--border-subtle)" }}>
+            <NL2QueryBar
+              compact
+              session={session}
+              onApply={(plan, chips) => {
+                const ts = Date.now().toString(36).slice(-4);
+                const newCards: QuiverCardConfig[] = [];
+                const baseId = `c_nl_base_${ts}`;
+                newCards.push({
+                  id: baseId,
+                  kind: "base",
+                  title: isEn ? `NL Base: ${plan.objectType}` : `自然语言对象集：${plan.objectType}`,
+                  objectType: plan.objectType,
+                });
+                let parentId = baseId;
+                for (let idx = 0; idx < chips.length; idx++) {
+                  const ch = chips[idx];
+                  const mappedOp: QuiverCardConfig["filterOp"] =
+                    ch.op === "eq" || ch.op === "contains" || ch.op === "startsWith" || ch.op === "gt" || ch.op === "gte" || ch.op === "lt" || ch.op === "lte" || ch.op === "isNull"
+                      ? ch.op
+                      : "eq";
+                  const fId = `c_nl_f${idx}_${ts}`;
+                  newCards.push({
+                    id: fId,
+                    kind: "filter",
+                    title: ch.summary,
+                    sourceCardId: parentId,
+                    filterField: ch.field,
+                    filterOp: mappedOp,
+                    filterValue: ch.value === undefined || ch.value === null ? "" : String(ch.value),
+                  });
+                  parentId = fId;
+                }
+                if (plan.aggregate?.groupBy && plan.aggregate.groupBy.length > 0) {
+                  const firstMetric = plan.aggregate.metrics?.[0];
+                  newCards.push({
+                    id: `c_nl_agg_${ts}`,
+                    kind: "aggregate",
+                    title: isEn ? `NL Aggregate: ${plan.aggregate.groupBy[0]}` : `自然语言聚合：${plan.aggregate.groupBy[0]}`,
+                    sourceCardId: parentId,
+                    groupBy: plan.aggregate.groupBy[0],
+                    metricOp: (firstMetric?.op as QuiverCardConfig["metricOp"]) || "count",
+                    metricField: firstMetric?.field,
+                    chartType: "bar",
+                  });
+                }
+                setCards((prev) => [...prev, ...newCards]);
+                toast(t("nl2query.quiverAppliedToast"), { tone: "success" });
+              }}
+            />
+          </div>
+        )}
         <div
           className="px-4 py-2.5 border-t flex flex-wrap items-center justify-between gap-2"
           style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}

@@ -53,6 +53,8 @@ import type {
   DatasetSnapshot,
   MaterializationJob,
   MaterializationRun,
+  NL2QueryRequest,
+  NL2QueryResult,
   PushIngestReceipt,
   PipelineDefinition,
   PipelinePreviewResult,
@@ -153,7 +155,7 @@ async function requestJson<T>(
   base: string,
   path: string,
   cfg: SessionConfig,
-  opts: { method?: string; body?: unknown; includeScenario?: boolean; headers?: Record<string, string> } = {},
+  opts: { method?: string; body?: unknown; includeScenario?: boolean; headers?: Record<string, string>; signal?: AbortSignal } = {},
 ): Promise<T> {
   const headers = buildHeaders(cfg, opts.includeScenario ?? false, opts.headers);
   if (opts.body !== undefined) {
@@ -163,6 +165,7 @@ async function requestJson<T>(
     method: opts.method ?? "GET",
     headers,
     body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+    signal: opts.signal,
   });
   const text = await resp.text();
   let parsed: Record<string, unknown> | undefined;
@@ -338,12 +341,13 @@ export function aggregateObjects(
   cfg: SessionConfig,
   objectType: string,
   body: Record<string, unknown>,
+  opts: { signal?: AbortSignal } = {},
 ): Promise<AggregateResult> {
   return requestJson<AggregateResult>(
     QUERY_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/aggregate`,
     cfg,
-    { method: "POST", body, includeScenario: true },
+    { method: "POST", body, includeScenario: true, signal: opts.signal },
   );
 }
 
@@ -453,13 +457,38 @@ export function executeFunction(
   cfg: SessionConfig,
   fnName: string,
   parameters: Record<string, unknown>,
+  opts: { signal?: AbortSignal } = {},
 ): Promise<{ function: string; output: unknown; ontologyVersion: number }> {
   return requestJson(
     QUERY_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/functions/${enc(fnName)}/execute`,
     cfg,
-    { method: "POST", body: { parameters }, includeScenario: true },
+    { method: "POST", body: { parameters }, includeScenario: true, signal: opts.signal },
   );
+}
+
+export function nl2query(
+  cfg: SessionConfig,
+  req: NL2QueryRequest,
+  opts: { signal?: AbortSignal } = {},
+): Promise<NL2QueryResult> {
+  const extra: Record<string, string> = {};
+  if (req.mode) extra["X-AI-Provider-Mode"] = req.mode;
+  return requestJson<NL2QueryResult>(AGENT_URL, `/api/v1/agent/nl2query`, cfg, {
+    method: "POST",
+    body: {
+      ontology: req.ontology || cfg.ontology,
+      objectType: req.objectType || undefined,
+      query: req.query,
+      mode: req.mode || "live",
+      provider: req.provider || undefined,
+      model: req.model || undefined,
+      locale: req.locale || getCurrentLocale(),
+    },
+    includeScenario: true,
+    headers: extra,
+    signal: opts.signal,
+  });
 }
 
 // ---------- Action Service & Scenarios ----------
@@ -1194,7 +1223,7 @@ export async function executeLogicFunction(
   cfg: SessionConfig,
   fnName: string,
   parameters: Record<string, unknown>,
-  opts: { providerMode?: "live" | "replay"; model?: string } = {},
+  opts: { providerMode?: "live" | "replay"; model?: string; signal?: AbortSignal } = {},
 ): Promise<{ result: LogicExecuteResult; headerMode: string }> {
   const extra: Record<string, string> = {};
   if (opts.providerMode) extra["X-AI-Provider-Mode"] = opts.providerMode;
@@ -1204,6 +1233,7 @@ export async function executeLogicFunction(
     {
       method: "POST",
       headers,
+      signal: opts.signal,
       body: JSON.stringify({
         parameters,
         providerMode: opts.providerMode,
