@@ -134,6 +134,25 @@ export interface ObjectRetentionPolicy {
   mode?: "SOFT_DELETE" | "HARD_DELETE" | string;
 }
 
+export interface ConditionalFormatRule {
+  op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "in" | "contains" | "isEmpty" | "isNotEmpty" | string;
+  value?: unknown;
+  tone: "neutral" | "info" | "success" | "warning" | "danger" | string;
+  badgeText?: string;
+  i18n?: I18nMap;
+  icon?: string;
+  bold?: boolean;
+}
+
+export interface PropertyRenderHints {
+  format?: "text" | "number" | "percent" | "currency" | "badge" | "datetime" | "duration" | string;
+  unit?: string;
+  precision?: number;
+  thousandsSeparator?: boolean;
+  currencyCode?: string;
+  conditionalFormatting?: ConditionalFormatRule[];
+}
+
 export interface Property {
   apiName: string;
   displayName?: string;
@@ -156,6 +175,7 @@ export interface Property {
   aiHints?: string;
   derivedFrom?: string;
   derived?: DerivedSpec;
+  renderHints?: PropertyRenderHints;
   inheritedFrom?: string;
   fields?: Record<string, StructField>;
   fieldOrder?: string[];
@@ -1481,10 +1501,31 @@ export interface WorkshopVariableSpec {
   kind: "objectSet" | "selectedObject" | "scalar" | "function" | "aggregation" | string;
   objectType?: string;
   defaultValue?: unknown;
+  live?: boolean;
+  debounceMs?: number;
   function?: string;
   params?: Record<string, string>;
   sourceVariable?: string;
   aggregation?: WorkshopVariableAggregation;
+}
+
+export interface WorkshopBulkActionSpec {
+  id: string;
+  label: string;
+  i18n?: I18nMap;
+  actionType: string;
+  objectParam: string;
+  atomic?: boolean;
+  variant?: "default" | "primary" | "danger" | "ghost" | "success" | "warning" | string;
+  paramBindings?: Record<string, string>;
+}
+
+export interface WorkshopInlineEditColumnSpec {
+  property: string;
+  actionType: string;
+  objectParam: string;
+  valueParam: string;
+  paramBindings?: Record<string, string>;
 }
 
 export interface WorkshopMetricConfigSpec {
@@ -1579,6 +1620,9 @@ export interface WorkshopWidgetSpec {
   outputVariable?: string;
   columns?: string[];
   editableColumns?: string[];
+  multiSelect?: boolean;
+  bulkActions?: WorkshopBulkActionSpec[];
+  inlineEdit?: WorkshopInlineEditColumnSpec[];
   filterFields?: string[];
   groupByProperty?: string;
   startProperty?: string;
@@ -3989,4 +4033,177 @@ export interface AccessSimulateResult {
   lostWorkshopPages: string[];
   gainedActions: string[];
   lostActions: string[];
+}
+
+export interface ApplyBatchItemResult {
+  index: number;
+  result?: ApplyResult;
+  error?: { errorCode?: string; message?: string };
+}
+
+export interface ApplyBatchResponse {
+  atomic?: boolean;
+  results: ApplyBatchItemResult[];
+}
+
+export interface GraphNodeRef {
+  objectType: string;
+  pk: string;
+}
+
+export interface ShortestPathRequest {
+  from: GraphNodeRef;
+  to: GraphNodeRef;
+  maxHops?: number;
+  maxVisited?: number;
+  linkTypes?: string[];
+  asOf?: string;
+}
+
+export interface GraphPathNode {
+  objectType: string;
+  pk: string;
+  title: string;
+  properties?: Record<string, unknown>;
+  __redacted?: string[];
+  markings?: string[];
+}
+
+export interface GraphPathEdge {
+  fromObjectType: string;
+  fromPk: string;
+  toObjectType: string;
+  toPk: string;
+  linkType: string;
+  navName: string;
+}
+
+export interface ShortestPathResult {
+  found: boolean;
+  hops: number;
+  visitedCount: number;
+  path: GraphPathNode[];
+  edges: GraphPathEdge[];
+  asOf?: string;
+  ontologyVersion: number;
+}
+
+export interface GraphTimelineEvent {
+  timestamp: string;
+  objectType: string;
+  pk: string;
+  title: string;
+  version: number;
+  op: string;
+  source: string;
+  actor: string;
+  actionRid?: string;
+  changedFields?: string[];
+  properties?: Record<string, unknown>;
+  __redacted?: string[];
+}
+
+export interface GraphTimelineResult {
+  events: GraphTimelineEvent[];
+  nodeCount: number;
+  from?: string;
+  to?: string;
+  ontologyVersion: number;
+}
+
+export interface VertexGraphView {
+  viewId: string;
+  orgId?: string;
+  ontology: string;
+  name: string;
+  description?: string;
+  tags: string[];
+  visibility: "PRIVATE" | "SHARED" | "ORG" | string;
+  state: Record<string, unknown>;
+  createdBy: string;
+  updatedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  myRole?: "VIEWER" | "EDITOR" | "OWNER" | string;
+  shares?: SavedObjectSetShare[];
+}
+
+export interface LiveReportSection {
+  id: string;
+  kind: "markdown" | "kpi" | "aggregation" | "table" | "graph_summary" | string;
+  title: string;
+  markdown?: string;
+  objectType?: string;
+  where?: Record<string, unknown>;
+  op?: string;
+  field?: string;
+  groupBy?: string;
+  columns?: string[];
+  unit?: string;
+  limit?: number;
+  graphViewId?: string;
+}
+
+export interface LiveReport {
+  reportId: string;
+  orgId?: string;
+  ontology: string;
+  title: string;
+  description?: string;
+  tags: string[];
+  visibility: "PRIVATE" | "SHARED" | "ORG" | string;
+  sections: LiveReportSection[];
+  createdBy: string;
+  updatedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  myRole?: "VIEWER" | "EDITOR" | "OWNER" | string;
+  shares?: SavedObjectSetShare[];
+}
+
+export interface EvaluatedReportSection {
+  id: string;
+  kind: string;
+  title: string;
+  markdown?: string;
+  objectType?: string;
+  metricValue?: number | null;
+  unit?: string;
+  buckets?: Array<{ key: string; value: number }>;
+  columns?: string[];
+  rows?: Array<Record<string, unknown>>;
+  rowCount?: number;
+  graphViewName?: string;
+  graphNodeCount?: number;
+  graphEdgeCount?: number;
+  redactedColumns?: string[];
+  markingsSeen?: string[];
+  error?: string;
+}
+
+export interface EvaluatedLiveReport {
+  reportId: string;
+  ontology: string;
+  ontologyVersion: number;
+  title: string;
+  description?: string;
+  actor: string;
+  orgId: string;
+  branch: string;
+  scenarioId?: string;
+  evaluatedAt: string;
+  totalRows: number;
+  sensitivity: string;
+  redactedColumns: string[];
+  markingsSeen: string[];
+  sections: EvaluatedReportSection[];
+}
+
+export interface ReportPDFExportResult {
+  blob: Blob;
+  filename: string;
+  exportId: string;
+  watermark: string;
+  rowCount: number;
+  redactedColumns: string[];
 }

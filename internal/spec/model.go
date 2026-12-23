@@ -240,6 +240,28 @@ type ValueType struct {
 	Pos         SourcePos   `json:"-"`
 }
 
+// ConditionalFormatRule declares a zero-eval visual styling predicate evaluated against a property value.
+type ConditionalFormatRule struct {
+	Op        string  `yaml:"op" json:"op"`
+	Value     any     `yaml:"value,omitempty" json:"value,omitempty"`
+	Tone      string  `yaml:"tone" json:"tone"` // neutral | info | success | warning | danger
+	BadgeText string  `yaml:"badgeText,omitempty" json:"badgeText,omitempty"`
+	I18n      I18nMap `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+	Icon      string  `yaml:"icon,omitempty" json:"icon,omitempty"`
+	Bold      bool    `yaml:"bold,omitempty" json:"bold,omitempty"`
+}
+
+// PropertyRenderHints declares ontology-level formatting and conditional styling inherited across
+// Object Explorer, Object Views, Workshop widgets, and Quiver boards.
+type PropertyRenderHints struct {
+	Format                string                  `yaml:"format,omitempty" json:"format,omitempty"` // text | number | percent | currency | badge | datetime | duration
+	Unit                  string                  `yaml:"unit,omitempty" json:"unit,omitempty"`
+	Precision             *int                    `yaml:"precision,omitempty" json:"precision,omitempty"`
+	ThousandsSeparator    *bool                   `yaml:"thousandsSeparator,omitempty" json:"thousandsSeparator,omitempty"`
+	CurrencyCode          string                  `yaml:"currencyCode,omitempty" json:"currencyCode,omitempty"`
+	ConditionalFormatting []ConditionalFormatRule `yaml:"conditionalFormatting,omitempty" json:"conditionalFormatting,omitempty"`
+}
+
 // SharedProperty is a reusable semantic property contract shared across object types and interfaces.
 type SharedProperty struct {
 	APIName     string                  `json:"apiName"`
@@ -251,6 +273,7 @@ type SharedProperty struct {
 	Constraints Constraints             `json:"constraints"`
 	Sensitivity Sensitivity             `json:"sensitivity"`
 	Markings    []string                `json:"markings,omitempty"`
+	RenderHints *PropertyRenderHints    `json:"renderHints,omitempty"`
 	Fields      map[string]*StructField `json:"fields,omitempty"`
 	FieldOrder  []string                `json:"fieldOrder,omitempty"`
 	Pos         SourcePos               `json:"-"`
@@ -330,6 +353,7 @@ type Property struct {
 	VisibleToRelation string                  `json:"visibleToRelation,omitempty"`
 	DerivedFrom       string                  `json:"derivedFrom,omitempty"`
 	Derived           *DerivedSpec            `json:"derived,omitempty"`
+	RenderHints       *PropertyRenderHints    `json:"renderHints,omitempty"`
 	Fields            map[string]*StructField `json:"fields,omitempty"`
 	FieldOrder        []string                `json:"fieldOrder,omitempty"`
 	TimeSeries        *TimeSeriesConfig       `json:"timeseries,omitempty"`

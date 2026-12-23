@@ -153,6 +153,8 @@
         "kind": { "type": "string", "enum": ["objectSet", "selectedObject", "scalar", "function", "aggregation"] },
         "objectType": { "$ref": "common.schema.json#/$defs/typeName" },
         "defaultValue": {},
+        "live": { "type": "boolean" },
+        "debounceMs": { "type": "integer", "minimum": 100, "maximum": 60000 },
         "function": { "$ref": "common.schema.json#/$defs/memberName" },
         "params": { "type": "object" },
         "sourceVariable": { "$ref": "common.schema.json#/$defs/memberName" },
@@ -252,6 +254,39 @@
         }
       }
     },
+    "workshopBulkAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "actionType", "objectParam"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "i18n": { "$ref": "common.schema.json#/$defs/i18nMap" },
+        "actionType": { "$ref": "common.schema.json#/$defs/memberName" },
+        "objectParam": { "$ref": "common.schema.json#/$defs/memberName" },
+        "atomic": { "type": "boolean" },
+        "variant": { "type": "string", "enum": ["default", "primary", "danger", "ghost", "success", "warning"] },
+        "paramBindings": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "workshopInlineEditColumn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["property", "actionType", "objectParam", "valueParam"],
+      "properties": {
+        "property": { "$ref": "common.schema.json#/$defs/memberName" },
+        "actionType": { "$ref": "common.schema.json#/$defs/memberName" },
+        "objectParam": { "$ref": "common.schema.json#/$defs/memberName" },
+        "valueParam": { "$ref": "common.schema.json#/$defs/memberName" },
+        "paramBindings": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
     "workshopButton": {
       "type": "object",
       "additionalProperties": false,
@@ -314,6 +349,15 @@
         "editableColumns": {
           "type": "array",
           "items": { "$ref": "common.schema.json#/$defs/memberName" }
+        },
+        "multiSelect": { "type": "boolean" },
+        "bulkActions": {
+          "type": "array",
+          "items": { "$ref": "views.schema.json#/$defs/workshopBulkAction" }
+        },
+        "inlineEdit": {
+          "type": "array",
+          "items": { "$ref": "views.schema.json#/$defs/workshopInlineEditColumn" }
         },
         "filterFields": {
           "type": "array",

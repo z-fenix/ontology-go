@@ -44,6 +44,7 @@ import {
 } from "../api";
 import { ActionApprovalCenter } from "../components/ActionApprovalCenter";
 import { ScenarioCompareModal } from "../components/ScenarioCompareModal";
+import { VertexGraphAnalyticsBar } from "../components/VertexGraphAnalyticsBar";
 import {
   Badge,
   Button,
@@ -904,6 +905,72 @@ function VertexScenarioInner({
           )}
         </div>
       </div>
+
+      {/* Deep Graph Analytics Toolbar (Shortest Path, Timeline Playback, Persisted Views) */}
+      <VertexGraphAnalyticsBar
+        ontology={ontology}
+        session={{ ...session, scenarioId: selectedScnId }}
+        graphObjects={graphObjects}
+        graphEdges={graphEdges}
+        onLoadPathToCanvas={(res) => {
+          setGraphObjects((prev) => {
+            const next = { ...prev };
+            for (const n of res.path) {
+              const key = `${n.objectType}:${n.pk}`;
+              next[key] = {
+                type: n.objectType,
+                pk: n.pk,
+                rid: prev[key]?.rid || `path:${key}`,
+                version: prev[key]?.version || 1,
+                properties: n.properties ?? prev[key]?.properties ?? {},
+                __redacted: n.__redacted,
+                markings: n.markings,
+              };
+            }
+            return next;
+          });
+          setGraphEdges((prev) => {
+            const seen = new Set(prev.map((e) => e.id));
+            const added = [...prev];
+            for (const e of res.edges) {
+              const id = `${e.fromObjectType}:${e.fromPk}--${e.navName}-->${e.toObjectType}:${e.toPk}`;
+              if (!seen.has(id)) {
+                seen.add(id);
+                added.push({
+                  id,
+                  source: `${e.fromObjectType}:${e.fromPk}`,
+                  target: `${e.toObjectType}:${e.toPk}`,
+                  label: e.navName,
+                });
+              }
+            }
+            return added;
+          });
+          if (res.path[0]) {
+            setSelectedNodeKey(`${res.path[0].objectType}:${res.path[0].pk}`);
+          }
+          setFitVersion((v) => v + 1);
+        }}
+        onRestoreGraphView={(view) => {
+          const rawNodes = Array.isArray(view.state?.nodes) ? (view.state.nodes as Array<{ objectType?: string; pk?: string }>) : [];
+          const rawEdges = Array.isArray(view.state?.edges) ? (view.state.edges as GraphEdgeData[]) : [];
+          void (async () => {
+            const loaded: Record<string, ObjectView> = {};
+            for (const n of rawNodes) {
+              if (!n.objectType || !n.pk) continue;
+              try {
+                const obj = await getObject({ ...session, scenarioId: selectedScnId }, n.objectType, n.pk);
+                loaded[`${obj.type}:${obj.pk}`] = obj;
+              } catch {
+                // Skip nodes hidden from the current viewer under real-time permissions.
+              }
+            }
+            setGraphObjects(loaded);
+            setGraphEdges(rawEdges.filter((e) => loaded[e.source] && loaded[e.target]));
+            setFitVersion((v) => v + 1);
+          })();
+        }}
+      />
 
       {/* Q7 SIM- -> Formal Code Promotion Callout */}
       {promotedCodes && Object.keys(promotedCodes).length > 0 && (

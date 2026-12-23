@@ -54,12 +54,16 @@ type ObjectSetStore interface {
 
 // MemObjectSetStore is an in-memory ObjectSetStore with TTL expiry (used when no DB store is wired).
 type MemObjectSetStore struct {
-	mu          sync.Mutex
-	items       map[string]StoredObjectSet
-	saved       map[string]SavedObjectSet
-	savedShares map[string][]SavedObjectSetShare
-	boards      map[string]QuiverBoard
-	boardShares map[string][]QuiverBoardShare
+	mu              sync.Mutex
+	items           map[string]StoredObjectSet
+	saved           map[string]SavedObjectSet
+	savedShares     map[string][]SavedObjectSetShare
+	boards          map[string]QuiverBoard
+	boardShares     map[string][]QuiverBoardShare
+	graphViews      map[string]VertexGraphView
+	graphViewShares map[string][]VertexGraphViewShare
+	reports         map[string]LiveReport
+	reportShares    map[string][]LiveReportShare
 }
 
 // NewMemObjectSetStore creates an empty in-memory ObjectSetStore.

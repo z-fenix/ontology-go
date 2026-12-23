@@ -58,6 +58,19 @@ objectType:
       type: integer
       constraints: { min: 0, max: 100 }
       i18n: { zh-CN: { displayName: 断供风险评分 }, en-US: { displayName: Shortage Risk Score } }
+      renderHints:
+        format: number
+        unit: "/100"
+        conditionalFormatting:
+          - op: gte
+            value: 80
+            tone: danger
+            bold: true
+            i18n: { zh-CN: { displayName: 高风险 }, en-US: { displayName: Critical Risk } }
+          - op: gte
+            value: 50
+            tone: warning
+            i18n: { zh-CN: { displayName: 关注 }, en-US: { displayName: Elevated } }
     totalValueUsd:
       sharedProperty: financialAmountUsd
       i18n: { zh-CN: { displayName: 订单总金额 (USD) }, en-US: { displayName: Total Value (USD) } }

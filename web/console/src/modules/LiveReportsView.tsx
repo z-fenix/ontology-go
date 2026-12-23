@@ -1,0 +1,967 @@
+import {
+  BarChart3,
+  BookOpen,
+  Download,
+  FileText,
+  GitBranch,
+  Plus,
+  Printer,
+  RefreshCw,
+  Save,
+  Share2,
+  ShieldAlert,
+  Table2,
+  Trash2,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  ApiError,
+  createLiveReport,
+  deleteLiveReport,
+  exportLiveReportPDF,
+  listLiveReports,
+  listVertexGraphViews,
+  renderLiveReport,
+  replaceLiveReportShares,
+  updateLiveReport,
+  type SessionConfig,
+} from "../api";
+import {
+  Badge,
+  Button,
+  Callout,
+  Card,
+  CardBody,
+  CardHeader,
+  EmptyState,
+  FieldLabel,
+  Input,
+  Modal,
+  Select,
+  Spinner,
+  Textarea,
+  useToast,
+} from "../design-system";
+import { getCurrentLocale } from "../i18n";
+import { resolveLabel, translateApiError } from "../i18n/ontology";
+import type {
+  CompiledOntology,
+  EvaluatedLiveReport,
+  LiveReport,
+  LiveReportSection,
+  SavedObjectSetShare,
+  VertexGraphView,
+} from "../types";
+import { FormattedPropertyValue } from "../utils/propertyRender";
+
+interface LiveReportsViewProps {
+  ontology: CompiledOntology;
+  session: SessionConfig;
+}
+
+export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
+  const { t } = useTranslation();
+  const locale = getCurrentLocale();
+  const { toast } = useToast();
+
+  const objectTypeNames = useMemo(
+    () => Object.keys(ontology.objectTypes).filter((k) => !k.endsWith("Log")).sort(),
+    [ontology],
+  );
+
+  const [reports, setReports] = useState<LiveReport[]>([]);
+  const [graphViews, setGraphViews] = useState<VertexGraphView[]>([]);
+  const [loadingList, setLoadingList] = useState(false);
+  const [searchText, setSearchText] = useState("");
+  const [selectedId, setSelectedId] = useState<string>("");
+
+  // Draft editor state
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [visibility, setVisibility] = useState<"PRIVATE" | "SHARED" | "ORG">("PRIVATE");
+  const [sections, setSections] = useState<LiveReportSection[]>([]);
+  const [saving, setSaving] = useState(false);
+
+  // Live security-trimmed preview state
+  const [evaluated, setEvaluated] = useState<EvaluatedLiveReport | null>(null);
+  const [rendering, setRendering] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [pdfReceipt, setPdfReceipt] = useState<{ exportId: string; watermark: string; redacted: string[] } | null>(null);
+
+  // HTTP 428 justification modal
+  const [justModalOpen, setJustModalOpen] = useState(false);
+  const [justification, setJustification] = useState("");
+
+  // Share modal
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [shareDrafts, setShareDrafts] = useState<SavedObjectSetShare[]>([]);
+  const [newPrincipalKind, setNewPrincipalKind] = useState<"USER" | "GROUP">("GROUP");
+  const [newPrincipalId, setNewPrincipalId] = useState("");
+  const [newShareRole, setNewShareRole] = useState<"VIEWER" | "EDITOR" | "OWNER">("VIEWER");
+
+  const selectedReport = useMemo(
+    () => reports.find((r) => r.reportId === selectedId) ?? null,
+    [reports, selectedId],
+  );
+
+  const loadAll = useCallback(async () => {
+    setLoadingList(true);
+    try {
+      const [rpts, gvs] = await Promise.all([
+        listLiveReports(session, { q: searchText || undefined }),
+        listVertexGraphViews(session).catch(() => [] as VertexGraphView[]),
+      ]);
+      setReports(rpts);
+      setGraphViews(gvs);
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setLoadingList(false);
+    }
+  }, [session, searchText, t, toast]);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  const handleSelectReport = useCallback(
+    async (rpt: LiveReport) => {
+      setSelectedId(rpt.reportId);
+      setTitle(rpt.title);
+      setDescription(rpt.description || "");
+      setVisibility((rpt.visibility as "PRIVATE" | "SHARED" | "ORG") || "PRIVATE");
+      setSections(rpt.sections ?? []);
+      setShareDrafts(rpt.shares ?? []);
+      setPdfReceipt(null);
+      setRendering(true);
+      try {
+        const ev = await renderLiveReport(session, rpt.reportId);
+        setEvaluated(ev);
+      } catch (e) {
+        setEvaluated(null);
+        toast(translateApiError(e, t), { tone: "danger" });
+      } finally {
+        setRendering(false);
+      }
+    },
+    [session, t, toast],
+  );
+
+  const startNewReport = () => {
+    const defaultOT = objectTypeNames[0] || "";
+    const defaultGroupBy = defaultOT
+      ? Object.keys(ontology.objectTypes[defaultOT]?.properties ?? {}).find(
+          (k) => k === "status" || k === "region" || k === "priority",
+        ) || ""
+      : "";
+    setSelectedId("");
+    setTitle(locale === "en-US" ? "Operational Live Briefing" : "实时本体运营简报");
+    setDescription("");
+    setVisibility("PRIVATE");
+    setSections([
+      {
+        id: "sec_1",
+        kind: "markdown",
+        title: locale === "en-US" ? "Executive Summary" : "执行摘要",
+        markdown:
+          locale === "en-US"
+            ? "This briefing pulls real-time ontology metrics trimmed to the viewer's permissions."
+            : "本简报直接绑定实时本体数据，每次刷新与导出均按查看人实时权限自动裁剪。",
+      },
+      ...(defaultOT
+        ? [
+            {
+              id: "sec_2",
+              kind: "kpi",
+              title: locale === "en-US" ? `Total ${defaultOT}` : `${resolveLabel(ontology.objectTypes[defaultOT], locale, defaultOT)}总数`,
+              objectType: defaultOT,
+              op: "count",
+            },
+            ...(defaultGroupBy
+              ? [
+                  {
+                    id: "sec_3",
+                    kind: "aggregation",
+                    title: locale === "en-US" ? `${defaultOT} Breakdown` : `${resolveLabel(ontology.objectTypes[defaultOT], locale, defaultOT)}分布统计`,
+                    objectType: defaultOT,
+                    groupBy: defaultGroupBy,
+                    op: "count",
+                    limit: 10,
+                  },
+                ]
+              : []),
+            {
+              id: "sec_4",
+              kind: "table",
+              title: locale === "en-US" ? `Live ${defaultOT} Records` : `${resolveLabel(ontology.objectTypes[defaultOT], locale, defaultOT)}明细表`,
+              objectType: defaultOT,
+              limit: 15,
+            },
+          ]
+        : []),
+    ]);
+    setEvaluated(null);
+    setPdfReceipt(null);
+  };
+
+  const addSection = (kind: LiveReportSection["kind"]) => {
+    const defaultOT = objectTypeNames[0] || "";
+    const nextIdx = sections.length + 1;
+    const base: LiveReportSection = {
+      id: `sec_${Date.now()}_${nextIdx}`,
+      kind,
+      title:
+        kind === "markdown"
+          ? t("liveReports.sectionKindMarkdown")
+          : kind === "kpi"
+            ? t("liveReports.sectionKindKpi")
+            : kind === "aggregation"
+              ? t("liveReports.sectionKindAgg")
+              : kind === "table"
+                ? t("liveReports.sectionKindTable")
+                : t("liveReports.sectionKindGraph"),
+    };
+    if (kind === "markdown") {
+      base.markdown = "";
+    } else if (kind === "graph_summary") {
+      base.graphViewId = graphViews[0]?.viewId || "";
+    } else {
+      base.objectType = defaultOT;
+      if (kind === "kpi" || kind === "aggregation") base.op = "count";
+      if (kind === "table") base.limit = 20;
+    }
+    setSections((prev) => [...prev, base]);
+  };
+
+  const updateSection = (idx: number, patch: Partial<LiveReportSection>) => {
+    setSections((prev) => prev.map((s, i) => (i === idx ? { ...s, ...patch } : s)));
+  };
+
+  const removeSection = (idx: number) => {
+    setSections((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handleSave = async () => {
+    if (!title.trim()) return;
+    setSaving(true);
+    try {
+      let saved: LiveReport;
+      if (selectedId) {
+        saved = await updateLiveReport(session, selectedId, {
+          title: title.trim(),
+          description: description.trim(),
+          visibility,
+          sections,
+        });
+      } else {
+        saved = await createLiveReport(session, {
+          title: title.trim(),
+          description: description.trim(),
+          visibility,
+          sections,
+        });
+      }
+      toast(t("liveReports.toastSaved"), { tone: "success" });
+      await loadAll();
+      await handleSelectReport(saved);
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRefreshLive = async () => {
+    if (!selectedId) return;
+    setRendering(true);
+    try {
+      const ev = await renderLiveReport(session, selectedId);
+      setEvaluated(ev);
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setRendering(false);
+    }
+  };
+
+  const handleExportPDF = async (justText?: string) => {
+    if (!selectedId) return;
+    setExportingPdf(true);
+    try {
+      const res = await exportLiveReportPDF(session, selectedId, justText);
+      const url = URL.createObjectURL(res.blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = res.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setJustModalOpen(false);
+      setJustification("");
+      setPdfReceipt({ exportId: res.exportId, watermark: res.watermark, redacted: res.redactedColumns });
+      toast(t("liveReports.pdfReceiptTitle"), { tone: "success" });
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 428) {
+        setJustModalOpen(true);
+      } else {
+        toast(translateApiError(e, t), { tone: "danger" });
+      }
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!selectedId) return;
+    try {
+      await deleteLiveReport(session, selectedId);
+      toast(t("liveReports.toastDeleted"), { tone: "success" });
+      setSelectedId("");
+      setEvaluated(null);
+      setSections([]);
+      setTitle("");
+      await loadAll();
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    }
+  };
+
+  const handleSaveShares = async () => {
+    if (!selectedId) return;
+    try {
+      const updated = await replaceLiveReportShares(session, selectedId, shareDrafts, visibility);
+      setShareDrafts(updated);
+      setShareModalOpen(false);
+      toast(t("liveReports.toastSharesUpdated"), { tone: "success" });
+      await loadAll();
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    }
+  };
+
+  const canEdit = !selectedReport || selectedReport.myRole === "OWNER" || selectedReport.myRole === "EDITOR";
+  const isOwner = !selectedReport || selectedReport.myRole === "OWNER";
+
+  return (
+    <div className="p-5 flex flex-col gap-4" data-testid="live-reports-view">
+      {/* Header */}
+      <div className="flex items-start justify-between gap-4 flex-wrap">
+        <div>
+          <h2 className="text-[18px] font-semibold flex items-center gap-2" style={{ color: "var(--text-primary)" }}>
+            <BookOpen size={18} style={{ color: "var(--accent)" }} />
+            {t("liveReports.pageTitle")}
+          </h2>
+          <p className="text-[12.5px] mt-1" style={{ color: "var(--text-secondary)" }}>
+            {t("liveReports.pageSubtitle")}
+          </p>
+        </div>
+        <div className="flex items-center gap-2 flex-wrap">
+          <Button
+            size="sm"
+            variant="primary"
+            icon={<Plus size={14} />}
+            onClick={startNewReport}
+            data-testid="live-reports-new-btn"
+          >
+            {t("liveReports.btnNewReport")}
+          </Button>
+          {selectedId && (
+            <>
+              <Button
+                size="sm"
+                icon={<RefreshCw size={13} />}
+                loading={rendering}
+                onClick={() => void handleRefreshLive()}
+                data-testid="live-reports-refresh-btn"
+              >
+                {t("liveReports.btnRefreshLive")}
+              </Button>
+              <Button size="sm" icon={<Printer size={13} />} onClick={() => window.print()}>
+                {t("liveReports.btnPrintView")}
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<Download size={13} />}
+                loading={exportingPdf}
+                onClick={() => void handleExportPDF()}
+                data-testid="live-reports-export-pdf-btn"
+              >
+                {t("liveReports.btnExportPdf")}
+              </Button>
+              {isOwner && (
+                <Button size="sm" icon={<Share2 size={13} />} onClick={() => setShareModalOpen(true)}>
+                  {t("liveReports.btnShare")}
+                </Button>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      {pdfReceipt && (
+        <div data-testid="live-reports-pdf-receipt">
+          <Callout tone="success" title={t("liveReports.pdfReceiptTitle")}>
+            <div className="text-[12px] font-mono-num">
+              {t("liveReports.pdfReceiptDesc", { exportId: pdfReceipt.exportId, watermark: pdfReceipt.watermark })}
+            </div>
+            {pdfReceipt.redacted.length > 0 && (
+              <div className="text-[11.5px] mt-1">
+                {t("liveReports.metaRedacted")}: {pdfReceipt.redacted.join(", ")}
+              </div>
+            )}
+          </Callout>
+        </div>
+      )}
+
+      {/* 3-Column Workspace: Saved List | Declarative Composer | Live Security-Trimmed Preview */}
+      <div className="grid grid-cols-12 gap-4 items-start">
+        {/* Left: Report list */}
+        <Card className="col-span-12 lg:col-span-3">
+          <CardHeader title={t("liveReports.listTitle")} />
+          <CardBody className="flex flex-col gap-2.5">
+            <Input
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder={t("liveReports.searchPlaceholder")}
+            />
+            {loadingList ? (
+              <div className="py-6 flex justify-center">
+                <Spinner />
+              </div>
+            ) : reports.length === 0 ? (
+              <EmptyState title={t("liveReports.emptyList")} />
+            ) : (
+              <div className="flex flex-col gap-1.5">
+                {reports.map((r) => {
+                  const active = r.reportId === selectedId;
+                  return (
+                    <button
+                      key={r.reportId}
+                      type="button"
+                      onClick={() => void handleSelectReport(r)}
+                      className="text-left rounded-lg border px-3 py-2.5 transition-all"
+                      style={{
+                        background: active ? "var(--accent-soft)" : "var(--bg-surface)",
+                        borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <strong className="text-[12.5px] truncate" style={{ color: "var(--text-primary)" }}>
+                          {r.title}
+                        </strong>
+                        <Badge tone={r.visibility === "ORG" ? "green" : r.visibility === "SHARED" ? "blue" : "neutral"}>
+                          {r.visibility}
+                        </Badge>
+                      </div>
+                      <div className="text-[11px] mt-1 flex items-center justify-between" style={{ color: "var(--text-muted)" }}>
+                        <span>{r.createdBy}</span>
+                        <span>{r.sections?.length ?? 0}</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </CardBody>
+        </Card>
+
+        {/* Middle: Declarative Section Composer */}
+        <Card className="col-span-12 lg:col-span-4">
+          <CardHeader
+            title={selectedId ? t("common.edit") : t("liveReports.btnNewReport")}
+            action={
+              <div className="flex items-center gap-1.5">
+                {canEdit && (
+                  <Button
+                    size="xs"
+                    variant="primary"
+                    icon={<Save size={12} />}
+                    loading={saving}
+                    disabled={!title.trim()}
+                    onClick={() => void handleSave()}
+                    data-testid="live-reports-save-btn"
+                  >
+                    {t("liveReports.btnSave")}
+                  </Button>
+                )}
+                {selectedId && isOwner && (
+                  <Button size="xs" variant="danger" icon={<Trash2 size={12} />} onClick={() => void handleDelete()}>
+                    {t("liveReports.btnDelete")}
+                  </Button>
+                )}
+              </div>
+            }
+          />
+          <CardBody className="flex flex-col gap-3">
+            <div>
+              <FieldLabel required>{t("liveReports.editorTitle")}</FieldLabel>
+              <Input
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder={t("liveReports.editorTitlePlaceholder")}
+                disabled={!canEdit}
+                className="w-full"
+                data-testid="live-reports-title-input"
+              />
+            </div>
+            <div>
+              <FieldLabel>{t("liveReports.editorDesc")}</FieldLabel>
+              <Input
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder={t("liveReports.editorDescPlaceholder")}
+                disabled={!canEdit}
+                className="w-full"
+              />
+            </div>
+            <div>
+              <FieldLabel>{t("liveReports.editorVis")}</FieldLabel>
+              <Select
+                value={visibility}
+                onChange={(e) => setVisibility(e.target.value as "PRIVATE" | "SHARED" | "ORG")}
+                disabled={!isOwner}
+                className="w-full"
+              >
+                <option value="PRIVATE">{t("vertexGraph.visPrivate")}</option>
+                <option value="SHARED">{t("vertexGraph.visShared")}</option>
+                <option value="ORG">{t("vertexGraph.visOrg")}</option>
+              </Select>
+            </div>
+
+            <div className="pt-1 border-t" style={{ borderColor: "var(--border-subtle)" }}>
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <strong className="text-[12.5px]" style={{ color: "var(--text-primary)" }}>
+                  {t("liveReports.sectionsTitle")}
+                </strong>
+              </div>
+              {canEdit && (
+                <div className="flex flex-wrap gap-1.5 mb-3">
+                  <Button size="xs" icon={<FileText size={11} />} onClick={() => addSection("markdown")}>
+                    {t("liveReports.btnAddMarkdown")}
+                  </Button>
+                  <Button size="xs" icon={<BarChart3 size={11} />} onClick={() => addSection("kpi")}>
+                    {t("liveReports.btnAddKpi")}
+                  </Button>
+                  <Button size="xs" icon={<BarChart3 size={11} />} onClick={() => addSection("aggregation")}>
+                    {t("liveReports.btnAddAgg")}
+                  </Button>
+                  <Button size="xs" icon={<Table2 size={11} />} onClick={() => addSection("table")}>
+                    {t("liveReports.btnAddTable")}
+                  </Button>
+                  <Button size="xs" icon={<GitBranch size={11} />} onClick={() => addSection("graph_summary")}>
+                    {t("liveReports.btnAddGraph")}
+                  </Button>
+                </div>
+              )}
+
+              <div className="flex flex-col gap-2.5 max-h-[520px] overflow-y-auto pr-1">
+                {sections.map((sec, idx) => {
+                  const ot = sec.objectType ? ontology.objectTypes[sec.objectType] : undefined;
+                  const propNames = ot ? Object.keys(ot.properties) : [];
+                  return (
+                    <div
+                      key={sec.id}
+                      className="rounded-lg border p-2.5 flex flex-col gap-2"
+                      style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <Badge tone="blue">{sec.kind}</Badge>
+                        {canEdit && (
+                          <Button size="xs" variant="ghost" icon={<Trash2 size={11} />} onClick={() => removeSection(idx)} />
+                        )}
+                      </div>
+                      <Input
+                        value={sec.title}
+                        onChange={(e) => updateSection(idx, { title: e.target.value })}
+                        placeholder={t("liveReports.fieldSectionTitle")}
+                        disabled={!canEdit}
+                      />
+                      {sec.kind === "markdown" && (
+                        <Textarea
+                          rows={3}
+                          value={sec.markdown || ""}
+                          onChange={(e) => updateSection(idx, { markdown: e.target.value })}
+                          placeholder={t("liveReports.fieldMarkdown")}
+                          disabled={!canEdit}
+                        />
+                      )}
+                      {(sec.kind === "kpi" || sec.kind === "aggregation" || sec.kind === "table") && (
+                        <>
+                          <Select
+                            value={sec.objectType || ""}
+                            onChange={(e) => updateSection(idx, { objectType: e.target.value, groupBy: "", field: "" })}
+                            disabled={!canEdit}
+                            className="w-full"
+                          >
+                            <option value="">{t("liveReports.fieldObjectType")}</option>
+                            {objectTypeNames.map((name) => (
+                              <option key={name} value={name}>
+                                {resolveLabel(ontology.objectTypes[name], locale, name)} ({name})
+                              </option>
+                            ))}
+                          </Select>
+                          {(sec.kind === "kpi" || sec.kind === "aggregation") && (
+                            <div className="grid grid-cols-2 gap-2">
+                              <Select
+                                value={sec.op || "count"}
+                                onChange={(e) => updateSection(idx, { op: e.target.value })}
+                                disabled={!canEdit}
+                              >
+                                <option value="count">count</option>
+                                <option value="sum">sum</option>
+                                <option value="avg">avg</option>
+                                <option value="min">min</option>
+                                <option value="max">max</option>
+                                <option value="countDistinct">countDistinct</option>
+                              </Select>
+                              <Select
+                                value={sec.field || ""}
+                                onChange={(e) => updateSection(idx, { field: e.target.value })}
+                                disabled={!canEdit}
+                              >
+                                <option value="">{t("liveReports.fieldAggField")}</option>
+                                {propNames.map((pn) => (
+                                  <option key={pn} value={pn}>
+                                    {resolveLabel(ot?.properties[pn], locale, pn)}
+                                  </option>
+                                ))}
+                              </Select>
+                            </div>
+                          )}
+                          {sec.kind === "aggregation" && (
+                            <Select
+                              value={sec.groupBy || ""}
+                              onChange={(e) => updateSection(idx, { groupBy: e.target.value })}
+                              disabled={!canEdit}
+                              className="w-full"
+                            >
+                              <option value="">{t("liveReports.fieldGroupBy")}</option>
+                              {propNames.map((pn) => (
+                                <option key={pn} value={pn}>
+                                  {resolveLabel(ot?.properties[pn], locale, pn)}
+                                </option>
+                              ))}
+                            </Select>
+                          )}
+                          {(sec.kind === "kpi" || sec.kind === "aggregation") && (
+                            <Input
+                              value={sec.unit || ""}
+                              onChange={(e) => updateSection(idx, { unit: e.target.value })}
+                              placeholder={t("liveReports.fieldUnit")}
+                              disabled={!canEdit}
+                            />
+                          )}
+                        </>
+                      )}
+                      {sec.kind === "graph_summary" && (
+                        <Select
+                          value={sec.graphViewId || ""}
+                          onChange={(e) => updateSection(idx, { graphViewId: e.target.value })}
+                          disabled={!canEdit}
+                          className="w-full"
+                        >
+                          <option value="">{t("liveReports.fieldGraphView")}</option>
+                          {graphViews.map((g) => (
+                            <option key={g.viewId} value={g.viewId}>
+                              {g.name}
+                            </option>
+                          ))}
+                        </Select>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </CardBody>
+        </Card>
+
+        {/* Right: Live Security-Trimmed Briefing Preview */}
+        <Card className="col-span-12 lg:col-span-5">
+          <CardHeader title={t("liveReports.previewTitle")} />
+          <CardBody className="flex flex-col gap-3">
+            <Callout tone="info">{t("liveReports.previewHint")}</Callout>
+            {rendering ? (
+              <div className="py-12 flex justify-center">
+                <Spinner />
+              </div>
+            ) : !evaluated ? (
+              <EmptyState title={t("liveReports.emptyList")} />
+            ) : (
+              <div className="flex flex-col gap-4" data-testid="live-reports-preview">
+                <div
+                  className="rounded-lg border p-3.5"
+                  style={{ background: "var(--bg-subtle)", borderColor: "var(--border-subtle)" }}
+                >
+                  <h3 className="text-[16px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                    {evaluated.title}
+                  </h3>
+                  {evaluated.description && (
+                    <p className="text-[12px] mt-0.5" style={{ color: "var(--text-secondary)" }}>
+                      {evaluated.description}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap gap-2 mt-2.5 text-[11px]">
+                    <Badge tone="blue">
+                      {t("liveReports.metaActor")}: {evaluated.actor}
+                    </Badge>
+                    <Badge tone="neutral">
+                      {t("liveReports.metaBranch")}: {evaluated.branch}
+                    </Badge>
+                    <Badge tone={evaluated.sensitivity === "RESTRICTED" || evaluated.sensitivity === "CONFIDENTIAL" ? "amber" : "green"}>
+                      {t("liveReports.metaSensitivity")}: {evaluated.sensitivity}
+                    </Badge>
+                    {evaluated.redactedColumns.length > 0 && (
+                      <Badge tone="red">
+                        {t("liveReports.metaRedacted")}: {evaluated.redactedColumns.join(", ")}
+                      </Badge>
+                    )}
+                    {evaluated.markingsSeen.length > 0 && (
+                      <Badge tone="amber">
+                        {t("liveReports.metaMarkings")}: {evaluated.markingsSeen.join(", ")}
+                      </Badge>
+                    )}
+                  </div>
+                </div>
+
+                {evaluated.sections.map((sec, idx) => {
+                  const ot = sec.objectType ? ontology.objectTypes[sec.objectType] : undefined;
+                  return (
+                    <div
+                      key={sec.id}
+                      className="rounded-lg border p-3.5 flex flex-col gap-2"
+                      style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                    >
+                      <strong className="text-[13.5px]" style={{ color: "var(--text-primary)" }}>
+                        {idx + 1}. {sec.title}
+                      </strong>
+                      {sec.error ? (
+                        <Callout tone="danger">{sec.error}</Callout>
+                      ) : sec.kind === "markdown" ? (
+                        <p className="text-[12.5px] whitespace-pre-wrap leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+                          {sec.markdown}
+                        </p>
+                      ) : sec.kind === "kpi" ? (
+                        <div className="text-[24px] font-bold font-mono-num" style={{ color: "var(--accent)" }}>
+                          {sec.metricValue !== null && sec.metricValue !== undefined
+                            ? Number.isInteger(sec.metricValue)
+                              ? sec.metricValue.toLocaleString()
+                              : sec.metricValue.toFixed(2)
+                            : "—"}
+                          {sec.unit ? <span className="text-[13px] font-normal ml-1.5">{sec.unit}</span> : null}
+                        </div>
+                      ) : sec.kind === "aggregation" ? (
+                        !sec.buckets || sec.buckets.length === 0 ? (
+                          <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                            {t("liveReports.noRows")}
+                          </span>
+                        ) : (
+                          <div className="flex flex-col gap-1.5">
+                            {(() => {
+                              const maxVal = Math.max(...sec.buckets.map((b) => b.value), 1);
+                              return sec.buckets.map((b) => (
+                                <div key={b.key} className="flex items-center gap-2 text-[12px]">
+                                  <span className="w-28 truncate" style={{ color: "var(--text-secondary)" }}>
+                                    {b.key}
+                                  </span>
+                                  <div className="flex-1 h-2.5 rounded overflow-hidden" style={{ background: "var(--bg-subtle)" }}>
+                                    <div
+                                      className="h-full rounded"
+                                      style={{ width: `${Math.max(4, (b.value / maxVal) * 100)}%`, background: "var(--accent)" }}
+                                    />
+                                  </div>
+                                  <span className="w-16 text-right font-mono-num">
+                                    {Number.isInteger(b.value) ? b.value : b.value.toFixed(2)}
+                                    {sec.unit ? ` ${sec.unit}` : ""}
+                                  </span>
+                                </div>
+                              ));
+                            })()}
+                          </div>
+                        )
+                      ) : sec.kind === "table" ? (
+                        !sec.rows || sec.rows.length === 0 ? (
+                          <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                            {t("liveReports.noRows")}
+                          </span>
+                        ) : (
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-[11.5px] border-collapse">
+                              <thead>
+                                <tr style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+                                  {(sec.columns ?? []).slice(0, 6).map((col) => (
+                                    <th key={col} className="text-left py-1.5 px-2 font-medium" style={{ color: "var(--text-muted)" }}>
+                                      {resolveLabel(ot?.properties[col], locale, col)}
+                                    </th>
+                                  ))}
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {sec.rows.slice(0, 15).map((row, ri) => (
+                                  <tr key={String(row._pk ?? ri)} style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+                                    {(sec.columns ?? []).slice(0, 6).map((col) => (
+                                      <td key={col} className="py-1.5 px-2">
+                                        <FormattedPropertyValue
+                                          value={row[col]}
+                                          property={ot?.properties[col]}
+                                          ontology={ontology}
+                                          locale={locale}
+                                        />
+                                      </td>
+                                    ))}
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )
+                      ) : (
+                        <div className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
+                          <strong>{sec.graphViewName || "—"}</strong> ·{" "}
+                          {t("liveReports.graphNodesEdges", {
+                            nodes: sec.graphNodeCount ?? 0,
+                            edges: sec.graphEdgeCount ?? 0,
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </CardBody>
+        </Card>
+      </div>
+
+      {/* HTTP 428 Sensitive Report Export Justification Modal */}
+      <Modal
+        open={justModalOpen}
+        onClose={() => setJustModalOpen(false)}
+        title={t("liveReports.pdf428Title")}
+      >
+        <div className="flex flex-col gap-3">
+          <Callout tone="warning" title={t("liveReports.pdf428Title")}>
+            <div className="flex items-start gap-2">
+              <ShieldAlert size={15} className="shrink-0 mt-0.5" />
+              <span>{t("liveReports.pdf428Desc")}</span>
+            </div>
+          </Callout>
+          <Textarea
+            rows={3}
+            value={justification}
+            onChange={(e) => setJustification(e.target.value)}
+            placeholder={t("liveReports.pdf428Placeholder")}
+            data-testid="live-reports-428-input"
+          />
+          <div className="flex justify-end gap-2">
+            <Button size="sm" onClick={() => setJustModalOpen(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={justification.trim().length < 8}
+              loading={exportingPdf}
+              onClick={() => void handleExportPDF(justification.trim())}
+              data-testid="live-reports-428-confirm"
+            >
+              {t("liveReports.pdf428Confirm")}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Share Collaborators Modal */}
+      <Modal
+        open={shareModalOpen}
+        onClose={() => setShareModalOpen(false)}
+        title={t("liveReports.shareModalTitle")}
+      >
+        <div className="flex flex-col gap-3">
+          <div className="grid grid-cols-12 gap-2 items-end">
+            <div className="col-span-3">
+              <FieldLabel>{t("liveReports.shareGranteeKind")}</FieldLabel>
+              <Select
+                value={newPrincipalKind}
+                onChange={(e) => setNewPrincipalKind(e.target.value as "USER" | "GROUP")}
+                className="w-full"
+              >
+                <option value="GROUP">{t("liveReports.shareGroup")}</option>
+                <option value="USER">{t("liveReports.shareUser")}</option>
+              </Select>
+            </div>
+            <div className="col-span-5">
+              <FieldLabel>{t("liveReports.shareGranteeId")}</FieldLabel>
+              <Input value={newPrincipalId} onChange={(e) => setNewPrincipalId(e.target.value)} />
+            </div>
+            <div className="col-span-2">
+              <FieldLabel>{t("liveReports.shareRole")}</FieldLabel>
+              <Select
+                value={newShareRole}
+                onChange={(e) => setNewShareRole(e.target.value as "VIEWER" | "EDITOR" | "OWNER")}
+                className="w-full"
+              >
+                <option value="VIEWER">{t("liveReports.roleViewer")}</option>
+                <option value="EDITOR">{t("liveReports.roleEditor")}</option>
+                <option value="OWNER">{t("liveReports.roleOwner")}</option>
+              </Select>
+            </div>
+            <div className="col-span-2">
+              <Button
+                size="sm"
+                className="w-full"
+                disabled={!newPrincipalId.trim()}
+                onClick={() => {
+                  setShareDrafts((prev) => [
+                    ...prev.filter((x) => !(x.principalKind === newPrincipalKind && x.principalId === newPrincipalId.trim())),
+                    { principalKind: newPrincipalKind, principalId: newPrincipalId.trim(), role: newShareRole },
+                  ]);
+                  setNewPrincipalId("");
+                }}
+              >
+                {t("liveReports.btnAddShare")}
+              </Button>
+            </div>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            {shareDrafts.map((sh) => (
+              <div
+                key={`${sh.principalKind}:${sh.principalId}`}
+                className="flex items-center justify-between rounded border px-3 py-1.5 text-[12px]"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                <span>
+                  <Badge tone="blue" className="mr-2">
+                    {sh.principalKind}
+                  </Badge>
+                  <strong>{sh.principalId}</strong> · {sh.role}
+                </span>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  icon={<Trash2 size={11} />}
+                  onClick={() =>
+                    setShareDrafts((prev) =>
+                      prev.filter((x) => !(x.principalKind === sh.principalKind && x.principalId === sh.principalId)),
+                    )
+                  }
+                />
+              </div>
+            ))}
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button size="sm" onClick={() => setShareModalOpen(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button size="sm" variant="primary" onClick={() => void handleSaveShares()}>
+              {t("liveReports.btnSaveShares")}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+}

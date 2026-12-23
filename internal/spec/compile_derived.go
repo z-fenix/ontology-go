@@ -9,21 +9,22 @@ import (
 )
 
 type rawSharedProperty struct {
-	APIName     string      `yaml:"apiName"`
-	DisplayName string      `yaml:"displayName"`
-	Description string      `yaml:"description"`
-	I18n        I18nMap     `yaml:"i18n"`
-	Type        string      `yaml:"type"`
-	ValueType   string      `yaml:"valueType"`
-	Constraints Constraints `yaml:"constraints"`
-	Sensitivity string      `yaml:"sensitivity"`
-	Markings    []string    `yaml:"markings"`
+	APIName     string               `yaml:"apiName"`
+	DisplayName string               `yaml:"displayName"`
+	Description string               `yaml:"description"`
+	I18n        I18nMap              `yaml:"i18n"`
+	Type        string               `yaml:"type"`
+	ValueType   string               `yaml:"valueType"`
+	Constraints Constraints          `yaml:"constraints"`
+	Sensitivity string               `yaml:"sensitivity"`
+	Markings    []string             `yaml:"markings"`
+	RenderHints *PropertyRenderHints `yaml:"renderHints"`
 }
 
 func (c *compiler) compileSharedProperty(l located[rawSharedProperty]) {
 	r, f, n := l.v, l.file, l.node
 	p := "sharedProperties." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "type", "valueType", "constraints", "sensitivity", "markings", "fields")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "type", "valueType", "constraints", "sensitivity", "markings", "renderHints", "fields")
 	if !reMemberName.MatchString(r.APIName) {
 		c.errf("SP001", fieldPos(f, n, "apiName"), p+".apiName", "shared property apiName %q must match %s", r.APIName, reMemberName)
 	}
@@ -43,6 +44,7 @@ func (c *compiler) compileSharedProperty(l located[rawSharedProperty]) {
 		Constraints: r.Constraints,
 		Sensitivity: Sensitivity(r.Sensitivity),
 		Markings:    c.compileMarkings(f, n, p+".markings", r.Markings),
+		RenderHints: r.RenderHints,
 		Pos:         posOf(f, n),
 	}
 	if sp.Sensitivity == "" {
@@ -70,6 +72,7 @@ func (c *compiler) compileSharedProperty(l located[rawSharedProperty]) {
 		for _, is := range checkConstraints(tr.Base, r.Constraints) {
 			c.errf(is.code, fieldPos(f, n, "constraints"), p+".constraints", "%s", is.msg)
 		}
+		c.validateRenderHints(f, n, p+".renderHints", tr, sp.RenderHints)
 		if fieldNode(n, "fields") != nil {
 			sp.Fields, sp.FieldOrder = c.compileStructFields(f, n, p, tr.Base, 1)
 		}
@@ -113,6 +116,9 @@ func (c *compiler) resolveSharedProperty(f string, valNode *yaml.Node, pp string
 	}
 	if prop.Constraints.IsZero() {
 		prop.Constraints = sp.Constraints
+	}
+	if prop.RenderHints == nil && sp.RenderHints != nil {
+		prop.RenderHints = sp.RenderHints
 	}
 	if rp.Sensitivity == "" {
 		prop.Sensitivity = sp.Sensitivity

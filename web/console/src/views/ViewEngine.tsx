@@ -12,7 +12,6 @@ import {
   RotateCcw,
   Search,
   Sparkles,
-  Table2,
 } from "lucide-react";
 import { type ComponentType, useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -42,8 +41,11 @@ import {
   searchByMode,
   searchObjects,
   validateAction,
+  watchObjectSetStream,
   type SessionConfig,
 } from "../api";
+import { FormattedPropertyValue } from "../utils/propertyRender";
+import { WorkshopObjectTableWidget } from "./WorkshopTableOps";
 import { GeoMapCanvas, type GeoMapMarker, type GeoMapShape, type GeoSpatialQuery } from "../components/GeoMapCanvas";
 import { NL2QueryBar } from "../components/NL2QueryBar";
 import { TimeSeriesInlineChart } from "../components/TimeSeriesInlineChart";
@@ -533,6 +535,14 @@ export function ObjectViewRenderer({
                       <Badge tone="amber">
                         <Lock size={10} /> {isEn ? "Redacted" : "已脱敏"}
                       </Badge>
+                    ) : prop?.renderHints ? (
+                      <FormattedPropertyValue
+                        value={val}
+                        property={prop}
+                        ontology={ontology}
+                        locale={locale}
+                        overrideHints={{ format: kpi.format, unit: kpi.unit }}
+                      />
                     ) : kpi.format === "badge" || enumRes?.isLocalized ? (
                       <Badge tone={statusTone(String(val ?? ""))}>{enumRes?.isLocalized ? enumRes.label : String(val ?? "—")}</Badge>
                     ) : (
@@ -961,6 +971,7 @@ export function WorkshopAppRenderer({
   const [localScenarioId, setLocalScenarioId] = useState<string>(session.scenarioId || "");
   const [scenarios, setScenarios] = useState<ScenarioMeta[]>([]);
   const [nlBarOpenByWidget, setNlBarOpenByWidget] = useState<Record<string, boolean>>({});
+  const [liveStatus, setLiveStatus] = useState<"idle" | "connecting" | "connected" | "disconnected">("idle");
 
   const visiblePages = useMemo(
     () => pages.filter((pg) => evaluateVisibilityRule(pg.visibleWhen, variables, objectSets)),
@@ -1031,6 +1042,51 @@ export function WorkshopAppRenderer({
   const refreshAll = useCallback(() => {
     setRefreshTick((t) => t + 1);
   }, []);
+
+  // Live SSE streaming for objectSet variables declaring live: true (VW011).
+  useEffect(() => {
+    const liveVars = (appSpec.variables ?? []).filter((v) => v.kind === "objectSet" && v.live && v.objectType);
+    if (liveVars.length === 0) {
+      setLiveStatus("idle");
+      return;
+    }
+    setLiveStatus("connecting");
+    const controllers: AbortController[] = [];
+    const timers: number[] = [];
+    let active = true;
+
+    for (const v of liveVars) {
+      const debounce = v.debounceMs && v.debounceMs >= 100 ? v.debounceMs : 800;
+      let pendingTimer: number | null = null;
+      const ctrl = watchObjectSetStream(
+        effectiveSession,
+        { base: { objectType: v.objectType } },
+        {
+          onReady: () => {
+            if (active) setLiveStatus("connected");
+          },
+          onDelta: () => {
+            if (!active) return;
+            if (pendingTimer !== null) window.clearTimeout(pendingTimer);
+            pendingTimer = window.setTimeout(() => {
+              setRefreshTick((tick) => tick + 1);
+            }, debounce);
+            timers.push(pendingTimer);
+          },
+          onError: () => {
+            if (active) setLiveStatus("disconnected");
+          },
+        },
+      );
+      controllers.push(ctrl);
+    }
+
+    return () => {
+      active = false;
+      for (const c of controllers) c.abort();
+      for (const tm of timers) window.clearTimeout(tm);
+    };
+  }, [appSpec.apiName, appSpec.variables, effectiveSession]);
 
   // Fetch every declared objectSet variable whenever its filters, geofence, NL2Query AST, scenario, active page, or refreshTick change.
   const objectSetFilterSignature = useMemo(() => {
@@ -1676,91 +1732,25 @@ export function WorkshopAppRenderer({
 
         if (w.kind === "object_table") {
           const setState = w.inputVariable ? objectSets[w.inputVariable] : undefined;
-          const otName = w.objectType || setState?.objectType || "";
-          const ot = ontology.objectTypes[otName];
-          const cols = w.columns && w.columns.length > 0 ? w.columns : ot?.propertyOrder?.slice(0, 6) ?? [];
           const selected = (w.outputVariable ? variables[w.outputVariable] : null) as ObjectView | null;
           return (
             <div key={w.id} className={spanCls}>
-              <Card className="overflow-hidden h-full">
-                <CardHeader
-                  title={
-                    <span className="flex items-center gap-1.5">
-                      <Table2 size={14} style={{ color: "var(--accent)" }} />
-                      {title}
-                    </span>
-                  }
-                  action={
-                    <div className="flex items-center gap-1.5">
-                      {w.outputVariable && <Badge tone="ai" mono>→ {w.outputVariable}</Badge>}
-                      <Badge mono>{setState?.rows.length ?? 0}</Badge>
-                    </div>
-                  }
-                />
-                {setState?.error ? (
-                  <CardBody>
-                    <Callout tone="danger">{setState.error}</Callout>
-                  </CardBody>
-                ) : setState?.loading ? (
-                  <CardBody className="py-10 text-center">
-                    <Spinner label={isEn ? "Querying object set..." : "正在查询对象集合..."} />
-                  </CardBody>
-                ) : (setState?.rows.length ?? 0) === 0 ? (
-                  <CardBody className="py-8">
-                    <EmptyState title={isEn ? "No matching objects" : "没有匹配条件的对象"} />
-                  </CardBody>
-                ) : (
-                  <div className="overflow-x-auto max-h-[460px]">
-                    <table className="console-table compact">
-                      <thead>
-                        <tr>
-                          {cols.map((c) => (
-                            <th key={c}>{resolveLabel(ot?.properties?.[c], locale, c)}</th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {(setState?.rows ?? []).map((row) => {
-                          const isSelected = selected?.pk === row.pk && selected?.type === row.type;
-                          return (
-                            <tr
-                              key={row.rid || row.pk}
-                              className="cursor-pointer transition-colors"
-                              style={isSelected ? { background: "var(--accent-soft)" } : undefined}
-                              data-testid={`workshop-row-${row.pk}`}
-                              onClick={() => {
-                                if (w.outputVariable) setVariable(w.outputVariable, row);
-                                void executeEvents(w.events?.onRowClick, { row });
-                              }}
-                            >
-                              {cols.map((c) => {
-                                const prop = ot?.properties?.[c];
-                                const val = c === ot?.primaryKey ? row.pk : row.properties?.[c];
-                                const isR = (row.__redacted ?? []).includes(c);
-                                const enumRes =
-                                  !isR && val !== null && val !== undefined && typeof val !== "object"
-                                    ? resolveEnumLabel(val, prop, ontology, locale)
-                                    : null;
-                                return (
-                                  <td key={c} className="font-mono-num text-[12px]">
-                                    {isR ? (
-                                      <Badge tone="amber"><Lock size={9} /></Badge>
-                                    ) : enumRes?.isLocalized ? (
-                                      <Badge tone={statusTone(enumRes.raw)}>{enumRes.label}</Badge>
-                                    ) : (
-                                      formatVal(val)
-                                    )}
-                                  </td>
-                                );
-                              })}
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </Card>
+              <WorkshopObjectTableWidget
+                widget={{ ...w, objectType: w.objectType || setState?.objectType }}
+                title={title}
+                ontology={ontology}
+                session={effectiveSession}
+                locale={locale}
+                rows={setState?.rows ?? []}
+                loading={Boolean(setState?.loading)}
+                error={setState?.error}
+                selectedRow={selected}
+                onSelectRow={(row) => {
+                  if (w.outputVariable) setVariable(w.outputVariable, row);
+                  void executeEvents(w.events?.onRowClick, { row });
+                }}
+                onRefresh={refreshAll}
+              />
             </div>
           );
         }
@@ -2148,6 +2138,27 @@ export function WorkshopAppRenderer({
 
   return (
     <div className="flex flex-col gap-4" data-testid={`workshop-app-${appSpec.apiName}`}>
+      {liveStatus !== "idle" && (
+        <div className="flex items-center justify-between gap-2 flex-wrap" data-testid="workshop-live-status-bar">
+          {liveStatus === "disconnected" ? (
+            <Callout
+              tone="warning"
+              action={
+                <Button size="xs" icon={<RefreshCw size={11} />} onClick={refreshAll}>
+                  {t("common.refresh")}
+                </Button>
+              }
+            >
+              {t("workshopOps.liveDisconnected")}
+            </Callout>
+          ) : (
+            <Badge tone={liveStatus === "connected" ? "green" : "blue"}>
+              <Activity size={11} className="mr-1" />
+              {liveStatus === "connected" ? t("workshopOps.liveBadge") : t("workshopOps.liveConnecting")}
+            </Badge>
+          )}
+        </div>
+      )}
       {/* Top Tabs Navigation when multi-page & tabs mode */}
       {visiblePages.length > 1 && !isSidebarNav && (
         <Card data-testid="workshop-page-nav-tabs">

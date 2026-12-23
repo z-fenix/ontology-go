@@ -36,6 +36,7 @@ import {
 import { BulkImportWizardModal } from "../components/BulkImportWizardModal";
 import { GeoMapCanvas, type GeoMapMarker, type GeoMapShape, type GeoSpatialQuery } from "../components/GeoMapCanvas";
 import { GovernedExportModal } from "../components/GovernedExportModal";
+import { FormattedPropertyValue } from "../utils/propertyRender";
 import { MarkdownContent } from "../components/MarkdownContent";
 import { NL2QueryBar } from "../components/NL2QueryBar";
 import { ObjectCommentsPanel } from "../components/ObjectCommentsPanel";
@@ -1357,6 +1358,18 @@ export function ObjectExplorerView({
                                       <span>{String(val)}</span>
                                       {isSim && <Badge tone="amber">{t("graph.draftBadge")}</Badge>}
                                     </span>
+                                  </td>
+                                );
+                              }
+                              if (prop?.renderHints) {
+                                return (
+                                  <td key={col} className={typeof val === "number" ? "font-mono-num" : "max-w-[260px] truncate"}>
+                                    <FormattedPropertyValue
+                                      value={val}
+                                      property={prop}
+                                      ontology={ontology}
+                                      locale={locale}
+                                    />
                                   </td>
                                 );
                               }

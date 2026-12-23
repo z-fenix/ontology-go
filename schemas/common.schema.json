@@ -160,6 +160,67 @@
           }
         }
       }
+    },
+    "conditionalFormatRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "tone"],
+      "properties": {
+        "op": {
+          "type": "string",
+          "enum": ["eq", "ne", "gt", "gte", "lt", "lte", "in", "contains", "isEmpty", "isNotEmpty"]
+        },
+        "value": {},
+        "tone": {
+          "type": "string",
+          "enum": ["neutral", "info", "success", "warning", "danger"]
+        },
+        "badgeText": {
+          "type": "string"
+        },
+        "i18n": {
+          "$ref": "common.schema.json#/$defs/i18nMap"
+        },
+        "icon": {
+          "type": "string"
+        },
+        "bold": {
+          "type": "boolean"
+        }
+      }
+    },
+    "renderHints": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Ontology-level value formatting and conditional styling rules inherited across views (OT037).",
+      "properties": {
+        "format": {
+          "type": "string",
+          "enum": ["text", "number", "percent", "currency", "badge", "datetime", "duration"]
+        },
+        "unit": {
+          "type": "string"
+        },
+        "precision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8
+        },
+        "thousandsSeparator": {
+          "type": "boolean"
+        },
+        "currencyCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8
+        },
+        "conditionalFormatting": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/conditionalFormatRule"
+          }
+        }
+      }
     }
   }
 }

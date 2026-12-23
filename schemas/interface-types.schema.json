@@ -116,6 +116,9 @@
      "i18n": {
       "$ref": "common.schema.json#/$defs/i18nMap"
      },
+     "renderHints": {
+      "$ref": "common.schema.json#/$defs/renderHints"
+     },
      "type": {
       "$ref": "common.schema.json#/$defs/propertyType"
      },

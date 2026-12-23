@@ -59,6 +59,18 @@ objectType:
         zh-CN: { displayName: 优先级 }
         en-US: { displayName: Priority }
       constraints: { min: 1, max: 5 }
+      renderHints:
+        format: number
+        unit: "P"
+        conditionalFormatting:
+          - op: gte
+            value: 4
+            tone: danger
+            bold: true
+            i18n: { zh-CN: { displayName: 高优加急 }, en-US: { displayName: Urgent } }
+          - op: eq
+            value: 3
+            tone: warning
     tailNumber:
       type: string
       required: true
@@ -85,6 +97,17 @@ objectType:
       i18n:
         zh-CN: { displayName: 预估维修成本 }
         en-US: { displayName: Estimated Cost }
+      renderHints:
+        format: currency
+        currencyCode: CNY
+        precision: 2
+        thousandsSeparator: true
+        conditionalFormatting:
+          - op: gte
+            value: 10000
+            tone: danger
+            bold: true
+            i18n: { zh-CN: { displayName: 高额成本 }, en-US: { displayName: High Cost } }
   datasource:
     connector: mro_db
     table: public.work_orders

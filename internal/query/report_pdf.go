@@ -1,0 +1,577 @@
+package query
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"math"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/signintech/gopdf"
+
+	"github.com/acme/ontology/internal/audit"
+	"github.com/acme/ontology/internal/platform/apperr"
+	"github.com/acme/ontology/internal/platform/httpx"
+	"github.com/acme/ontology/internal/query/fonts"
+	"github.com/acme/ontology/internal/tenant"
+)
+
+const ReportPDFAuditChannel = "report_pdf"
+
+// ExportLiveReportPDFRequest holds optional governance justification for PDF export.
+type ExportLiveReportPDFRequest struct {
+	Justification string `json:"justification,omitempty"`
+}
+
+// LiveReportPDFOutcome carries the generated PDF bytes plus governance metadata.
+type LiveReportPDFOutcome struct {
+	ExportID        string
+	Watermark       string
+	WatermarkDigest string
+	Filename        string
+	Bytes           []byte
+	Evaluated       *EvaluatedLiveReport
+}
+
+// ExportLiveReportPDF evaluates a LiveReport live under the caller's permissions, enforces
+// HTTP 428 justification on sensitive content, and renders a multi-page CJK watermarked PDF in pure Go.
+func (s *Service) ExportLiveReportPDF(ctx context.Context, c Caller, reportID, justification string) (*LiveReportPDFOutcome, error) {
+	evaluated, err := s.EvaluateLiveReport(ctx, c, reportID)
+	if err != nil {
+		return nil, err
+	}
+	orgID := tenant.OrgFrom(ctx)
+	pol, err := s.exportStore().GetExportPolicy(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	requires428 := pol.ExportRequire428OnSensitive &&
+		(sensitivityRank(evaluated.Sensitivity) >= sensitivityRank("CONFIDENTIAL") || len(evaluated.MarkingsSeen) > 0)
+	just := strings.TrimSpace(justification)
+	if requires428 && len([]rune(just)) < MinExportJustificationLen {
+		return nil, apperr.New(http.StatusPreconditionRequired, "EXPORT_JUSTIFICATION_REQUIRED",
+			"exporting sensitive live report PDF (%s) requires X-Onto-Checkpoint-Justification (>= %d characters)",
+			evaluated.Title, MinExportJustificationLen)
+	}
+
+	exportID := "pdf_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	now := time.Now().UTC()
+	digestInput := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%s",
+		orgID, evaluated.Ontology, evaluated.ReportID, c.ID, exportID, evaluated.TotalRows, now.Format(time.RFC3339Nano))
+	sum := sha256.Sum256([]byte(digestInput))
+	digestHex := hex.EncodeToString(sum[:])
+	watermark := fmt.Sprintf("actor=%s | org=%s | report=%s | exportId=%s | ts=%s | sha256=%s",
+		c.ID, orgID, evaluated.ReportID, exportID, now.Format(time.RFC3339), digestHex[:16])
+
+	pdfBytes, err := renderLiveReportPDF(evaluated, watermark, digestHex)
+	if err != nil {
+		return nil, fmt.Errorf("render report pdf: %w", err)
+	}
+
+	safeName := sanitizeFilename(evaluated.Title)
+	if safeName == "" {
+		safeName = evaluated.ReportID
+	}
+	return &LiveReportPDFOutcome{
+		ExportID:        exportID,
+		Watermark:       watermark,
+		WatermarkDigest: digestHex,
+		Filename:        fmt.Sprintf("%s_%s.pdf", safeName, now.Format("20060102_150405")),
+		Bytes:           pdfBytes,
+		Evaluated:       evaluated,
+	}, nil
+}
+
+func sanitizeFilename(s string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(s) {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else if r == ' ' {
+			b.WriteByte('_')
+		}
+		if b.Len() >= 48 {
+			break
+		}
+	}
+	return strings.Trim(b.String(), "_")
+}
+
+func renderLiveReportPDF(ev *EvaluatedLiveReport, watermark, digestHex string) ([]byte, error) {
+	fontBytes, err := fonts.CJKRegularTTF()
+	if err != nil {
+		return nil, fmt.Errorf("load embedded CJK font: %w", err)
+	}
+
+	const (
+		pageW   = 595.28 // A4 width in pt
+		pageH   = 841.89 // A4 height in pt
+		marginL = 40.0
+		marginR = 40.0
+		marginT = 46.0
+		marginB = 52.0
+		bodyW   = pageW - marginL - marginR
+	)
+
+	pdf := &gopdf.GoPdf{}
+	pdf.Start(gopdf.Config{PageSize: gopdf.Rect{W: pageW, H: pageH}})
+	if err := pdf.AddTTFFontData("cjk", fontBytes); err != nil {
+		return nil, fmt.Errorf("register CJK font: %w", err)
+	}
+
+	pageNum := 0
+	var curY float64
+
+	drawPageChrome := func() {
+		pageNum++
+		// Subtle diagonal watermark across page center (tamper-evident).
+		pdf.SetTextColor(218, 224, 232)
+		_ = pdf.SetFont("cjk", "", 11)
+		pdf.Rotate(24, pageW/2, pageH/2)
+		pdf.SetXY(60, pageH/2)
+		_ = pdf.Cell(nil, fmt.Sprintf("CONFIDENTIAL · %s · %s · %s", ev.Actor, ev.OrgID, digestHex[:12]))
+		pdf.RotateReset()
+
+		// Top hairline header.
+		pdf.SetTextColor(100, 116, 139)
+		_ = pdf.SetFont("cjk", "", 8)
+		pdf.SetXY(marginL, 20)
+		_ = pdf.Cell(nil, fmt.Sprintf("Ontology Live Report · %s · Branch: %s", ev.Ontology, ev.Branch))
+
+		// Footer tamper-evident governance watermark + page index.
+		pdf.SetStrokeColor(226, 232, 240)
+		pdf.SetLineWidth(0.5)
+		pdf.Line(marginL, pageH-34, pageW-marginR, pageH-34)
+		pdf.SetTextColor(100, 116, 139)
+		_ = pdf.SetFont("cjk", "", 7.5)
+		pdf.SetXY(marginL, pageH-26)
+		_ = pdf.Cell(nil, clipRunes(watermark, 92))
+		pdf.SetXY(pageW-marginR-48, pageH-26)
+		_ = pdf.Cell(nil, fmt.Sprintf("Page %d", pageNum))
+
+		pdf.SetTextColor(15, 23, 42)
+		curY = marginT
+	}
+
+	newPage := func() {
+		pdf.AddPage()
+		drawPageChrome()
+	}
+
+	ensureSpace := func(needed float64) {
+		if curY+needed > pageH-marginB {
+			newPage()
+		}
+	}
+
+	writeWrapped := func(text string, fontSize float64, lineH float64, r, g, b uint8) {
+		_ = pdf.SetFont("cjk", "", fontSize)
+		pdf.SetTextColor(r, g, b)
+		paragraphs := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+		for _, para := range paragraphs {
+			if strings.TrimSpace(para) == "" {
+				curY += lineH * 0.5
+				continue
+			}
+			lines, err := pdf.SplitTextWithWordWrap(para, bodyW-8)
+			if err != nil || len(lines) == 0 {
+				lines = []string{para}
+			}
+			for _, ln := range lines {
+				ensureSpace(lineH)
+				pdf.SetXY(marginL, curY)
+				_ = pdf.Cell(nil, ln)
+				curY += lineH
+			}
+		}
+	}
+
+	newPage()
+
+	// Title banner.
+	pdf.SetFillColor(241, 245, 249)
+	pdf.RectFromUpperLeftWithStyle(marginL, curY, bodyW, 74, "F")
+	pdf.SetTextColor(15, 23, 42)
+	_ = pdf.SetFont("cjk", "", 17)
+	pdf.SetXY(marginL+12, curY+10)
+	_ = pdf.Cell(nil, clipRunes(ev.Title, 44))
+
+	if ev.Description != "" {
+		_ = pdf.SetFont("cjk", "", 9.5)
+		pdf.SetTextColor(71, 85, 105)
+		pdf.SetXY(marginL+12, curY+34)
+		_ = pdf.Cell(nil, clipRunes(ev.Description, 78))
+	}
+
+	metaLine := fmt.Sprintf("Actor: %s  |  Org: %s  |  Ontology: %s (v%d)  |  UTC: %s  |  Sensitivity: %s",
+		ev.Actor, ev.OrgID, ev.Ontology, ev.OntologyVersion, ev.EvaluatedAt.Format(time.RFC3339), ev.Sensitivity)
+	_ = pdf.SetFont("cjk", "", 8)
+	pdf.SetTextColor(71, 85, 105)
+	pdf.SetXY(marginL+12, curY+54)
+	_ = pdf.Cell(nil, clipRunes(metaLine, 104))
+	curY += 86
+
+	if len(ev.MarkingsSeen) > 0 || len(ev.RedactedColumns) > 0 {
+		ensureSpace(22)
+		notice := fmt.Sprintf("Governance Notice — Markings: [%s] · Redacted Columns Stripped: [%s]",
+			strings.Join(ev.MarkingsSeen, ", "), strings.Join(ev.RedactedColumns, ", "))
+		writeWrapped(notice, 8.5, 13, 180, 83, 9)
+		curY += 6
+	}
+
+	for idx, sec := range ev.Sections {
+		ensureSpace(44)
+		// Section heading.
+		pdf.SetStrokeColor(203, 213, 225)
+		pdf.SetLineWidth(0.6)
+		pdf.Line(marginL, curY, pageW-marginR, curY)
+		curY += 8
+		heading := sec.Title
+		if heading == "" {
+			heading = fmt.Sprintf("Section %d (%s)", idx+1, sec.Kind)
+		}
+		writeWrapped(fmt.Sprintf("%d. %s", idx+1, heading), 12.5, 18, 15, 23, 42)
+		curY += 3
+
+		if sec.Error != "" {
+			writeWrapped("Evaluation notice: "+sec.Error, 9, 14, 185, 28, 28)
+			curY += 8
+			continue
+		}
+
+		switch sec.Kind {
+		case "markdown":
+			writeWrapped(sec.Markdown, 9.5, 14.5, 51, 65, 85)
+			curY += 8
+
+		case "kpi":
+			ensureSpace(46)
+			pdf.SetFillColor(239, 246, 255)
+			pdf.RectFromUpperLeftWithStyle(marginL, curY, bodyW, 38, "F")
+			valStr := "—"
+			if sec.MetricValue != nil {
+				if math.Mod(*sec.MetricValue, 1) == 0 {
+					valStr = fmt.Sprintf("%.0f", *sec.MetricValue)
+				} else {
+					valStr = fmt.Sprintf("%.2f", *sec.MetricValue)
+				}
+				if sec.Unit != "" {
+					valStr += " " + sec.Unit
+				}
+			}
+			_ = pdf.SetFont("cjk", "", 16)
+			pdf.SetTextColor(29, 78, 216)
+			pdf.SetXY(marginL+12, curY+9)
+			_ = pdf.Cell(nil, valStr)
+			_ = pdf.SetFont("cjk", "", 8.5)
+			pdf.SetTextColor(100, 116, 139)
+			pdf.SetXY(marginL+200, curY+14)
+			_ = pdf.Cell(nil, fmt.Sprintf("Source: %s", sec.ObjectType))
+			curY += 48
+
+		case "aggregation":
+			if len(sec.Buckets) == 0 {
+				writeWrapped("(No matching records)", 9, 14, 100, 116, 139)
+			} else {
+				maxVal := 0.0
+				for _, b := range sec.Buckets {
+					if b.Value > maxVal {
+						maxVal = b.Value
+					}
+				}
+				for _, b := range sec.Buckets {
+					ensureSpace(18)
+					_ = pdf.SetFont("cjk", "", 9)
+					pdf.SetTextColor(30, 41, 59)
+					pdf.SetXY(marginL+4, curY+2)
+					_ = pdf.Cell(nil, clipRunes(b.Key, 24))
+					barW := 0.0
+					if maxVal > 0 {
+						barW = (b.Value / maxVal) * 230.0
+					}
+					if barW < 2 && b.Value > 0 {
+						barW = 2
+					}
+					pdf.SetFillColor(59, 130, 246)
+					pdf.RectFromUpperLeftWithStyle(marginL+175, curY+3, barW, 9, "F")
+					valText := fmt.Sprintf("%.2f", b.Value)
+					if math.Mod(b.Value, 1) == 0 {
+						valText = fmt.Sprintf("%.0f", b.Value)
+					}
+					if sec.Unit != "" {
+						valText += " " + sec.Unit
+					}
+					pdf.SetXY(marginL+415, curY+2)
+					_ = pdf.Cell(nil, valText)
+					curY += 17
+				}
+			}
+			curY += 8
+
+		case "table":
+			cols := sec.Columns
+			if len(cols) > 6 {
+				cols = cols[:6]
+			}
+			if len(cols) == 0 || len(sec.Rows) == 0 {
+				writeWrapped("(No visible rows)", 9, 14, 100, 116, 139)
+				curY += 8
+				continue
+			}
+			colW := bodyW / float64(len(cols))
+			ensureSpace(22)
+			pdf.SetFillColor(241, 245, 249)
+			pdf.RectFromUpperLeftWithStyle(marginL, curY, bodyW, 18, "F")
+			_ = pdf.SetFont("cjk", "", 8.5)
+			pdf.SetTextColor(30, 41, 59)
+			for ci, col := range cols {
+				pdf.SetXY(marginL+float64(ci)*colW+4, curY+4)
+				_ = pdf.Cell(nil, clipRunes(col, 14))
+			}
+			curY += 20
+			for ri, row := range sec.Rows {
+				if ri >= 60 {
+					writeWrapped(fmt.Sprintf("... (%d additional rows truncated in PDF preview)", len(sec.Rows)-ri), 8, 13, 100, 116, 139)
+					break
+				}
+				ensureSpace(16)
+				if ri%2 == 1 {
+					pdf.SetFillColor(248, 250, 252)
+					pdf.RectFromUpperLeftWithStyle(marginL, curY, bodyW, 15, "F")
+				}
+				_ = pdf.SetFont("cjk", "", 8)
+				pdf.SetTextColor(51, 65, 85)
+				for ci, col := range cols {
+					val := ""
+					if v, ok := row[col]; ok && v != nil {
+						val = fmt.Sprint(v)
+					}
+					pdf.SetXY(marginL+float64(ci)*colW+4, curY+3)
+					_ = pdf.Cell(nil, clipRunes(val, 16))
+				}
+				curY += 16
+			}
+			curY += 8
+
+		case "graph_summary":
+			summary := fmt.Sprintf("Graph View: %s  |  Nodes: %d  |  Edges: %d",
+				sec.GraphViewName, sec.GraphNodeCount, sec.GraphEdgeCount)
+			writeWrapped(summary, 9.5, 15, 51, 65, 85)
+			curY += 8
+		}
+	}
+
+	var buf bytes.Buffer
+	if _, err := pdf.WriteTo(&buf); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func clipRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	if max <= 1 {
+		return string(r[:max])
+	}
+	return string(r[:max-1]) + "…"
+}
+
+// ---------- HTTP Handlers for Live Reports & Watermarked PDF Export ----------
+
+func (h *Handler) listLiveReports(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	items, err := h.Service.ListLiveReports(r.Context(), c, LiveReportFilter{
+		Search:     q.Get("q"),
+		Visibility: q.Get("visibility"),
+	})
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"data": items})
+}
+
+func (h *Handler) createLiveReport(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	var req CreateLiveReportRequest
+	if err := decode(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	rec, err := h.Service.CreateLiveReport(r.Context(), c, req)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, rec)
+}
+
+func (h *Handler) getLiveReport(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	rec, err := h.Service.GetLiveReport(r.Context(), c, chi.URLParam(r, "reportId"))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, rec)
+}
+
+func (h *Handler) updateLiveReport(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	var req UpdateLiveReportRequest
+	if err := decode(w, r, &req); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	rec, err := h.Service.UpdateLiveReport(r.Context(), c, chi.URLParam(r, "reportId"), req)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, rec)
+}
+
+func (h *Handler) deleteLiveReport(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	if err := h.Service.DeleteLiveReport(r.Context(), c, chi.URLParam(r, "reportId")); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) listLiveReportShares(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	shares, err := h.Service.ListLiveReportShares(r.Context(), c, chi.URLParam(r, "reportId"))
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"data": shares})
+}
+
+func (h *Handler) replaceLiveReportShares(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Shares     []LiveReportShare `json:"shares"`
+		Visibility string            `json:"visibility,omitempty"`
+	}
+	if err := decode(w, r, &body); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	shares, err := h.Service.ReplaceLiveReportShares(r.Context(), c, chi.URLParam(r, "reportId"), body.Shares, body.Visibility)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"data": shares})
+}
+
+func (h *Handler) renderLiveReport(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	reportID := chi.URLParam(r, "reportId")
+	ev, err := h.Service.EvaluateLiveReport(r.Context(), c, reportID)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Operation:      "RENDER_LIVE_REPORT",
+		ObjectPK:       reportID,
+		Sensitivity:    ev.Sensitivity,
+		Markings:       ev.MarkingsSeen,
+		RedactedFields: ev.RedactedColumns,
+		ReturnedCount:  ev.TotalRows,
+		SamplePKs:      ev.SamplePKs,
+		Outcome:        "ALLOWED",
+	}) {
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, ev)
+}
+
+func (h *Handler) exportLiveReportPDF(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(w, r)
+	if !ok {
+		return
+	}
+	reportID := chi.URLParam(r, "reportId")
+	var req ExportLiveReportPDFRequest
+	if r.Body != nil && r.ContentLength != 0 {
+		_ = decode(w, r, &req)
+	}
+	just := strings.TrimSpace(req.Justification)
+	if just == "" {
+		just = audit.JustificationFromHeaders(r.Header)
+	}
+	outcome, err := h.Service.ExportLiveReportPDF(r.Context(), c, reportID, just)
+	if err != nil {
+		h.recordDeniedRead(r, c, "EXPORT_REPORT_PDF", "", reportID, err)
+		httpx.WriteError(w, r, err)
+		return
+	}
+	// Fail-closed read audit BEFORE emitting a single PDF byte!
+	if !h.recordReadAudit(w, r, c, audit.ReadAuditEvent{
+		Channel:        ReportPDFAuditChannel,
+		Operation:      "EXPORT_REPORT_PDF",
+		ObjectPK:       reportID,
+		Sensitivity:    outcome.Evaluated.Sensitivity,
+		Markings:       outcome.Evaluated.MarkingsSeen,
+		RedactedFields: outcome.Evaluated.RedactedColumns,
+		ReturnedCount:  outcome.Evaluated.TotalRows,
+		SamplePKs:      outcome.Evaluated.SamplePKs,
+		Outcome:        "ALLOWED",
+		Metadata: map[string]any{
+			"exportId":        outcome.ExportID,
+			"watermarkDigest": outcome.WatermarkDigest,
+			"justification":   just,
+		},
+	}) {
+		return
+	}
+	w.Header().Set("Content-Type", "application/pdf")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", outcome.Filename))
+	w.Header().Set(HeaderExportID, outcome.ExportID)
+	w.Header().Set(HeaderExportWatermark, outcome.Watermark)
+	w.Header().Set(HeaderExportRowCount, fmt.Sprintf("%d", outcome.Evaluated.TotalRows))
+	if len(outcome.Evaluated.RedactedColumns) > 0 {
+		w.Header().Set(HeaderExportRedacted, strings.Join(outcome.Evaluated.RedactedColumns, ","))
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(outcome.Bytes)
+}

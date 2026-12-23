@@ -4,6 +4,7 @@ import type {
   AgentWorkflowRun,
   AggregateResult,
   AppliedMigration,
+  ApplyBatchResponse,
   ApplyResult,
   ApprovalRequest,
   AuditArchiveDownloadInfo,
@@ -11,8 +12,17 @@ import type {
   AuditArchiveRunSummary,
   AuditIntegrityReport,
   AuditRetentionPolicy,
+  EvaluatedLiveReport,
+  GraphNodeRef,
+  GraphTimelineResult,
+  LiveReport,
+  LiveReportSection,
+  ReportPDFExportResult,
   SCIMCreateTokenResponse,
   SCIMTokensResponse,
+  ShortestPathRequest,
+  ShortestPathResult,
+  VertexGraphView,
   AutonomousRun,
   BranchRecord,
   BulkImportCommitResponse,
@@ -1126,7 +1136,7 @@ export function watchObjectSetStream(
   let cursor = lastEventId ?? 0;
   /** Resolves to the reason when the service has ended the stream. */
   const stream = async (): Promise<string> => {
-    const headers = buildHeaders({ ...cfg, token }, false, {
+    const headers = buildHeaders({ ...cfg, token }, true, {
       Accept: "text/event-stream",
       "Content-Type": "application/json",
     });
@@ -4810,5 +4820,277 @@ export async function callPlaygroundMCP(
     result: parsed.result,
     error: parsed.error,
     rawText,
+  };
+}
+
+// ============================================================================
+// Action ApplyBatch, Vertex Graph Algorithms/Views & Live Watermarked Reports
+// ============================================================================
+
+export function applyActionBatch(
+  cfg: SessionConfig,
+  actionName: string,
+  requests: Array<{ parameters: Record<string, unknown>; ontologyVersion?: number }>,
+  options: { atomic?: boolean } = {},
+): Promise<ApplyBatchResponse> {
+  return requestJson<ApplyBatchResponse>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/actions/${enc(actionName)}/applyBatch`,
+    cfg,
+    {
+      method: "POST",
+      body: { atomic: Boolean(options.atomic), requests },
+      includeScenario: true,
+    },
+  );
+}
+
+export function findGraphShortestPath(
+  cfg: SessionConfig,
+  req: ShortestPathRequest,
+): Promise<ShortestPathResult> {
+  return requestJson<ShortestPathResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/graph/shortestPath`,
+    cfg,
+    { method: "POST", body: req, includeScenario: true },
+  );
+}
+
+export function getGraphTimeline(
+  cfg: SessionConfig,
+  req: { nodes: GraphNodeRef[]; from?: string; to?: string; limit?: number },
+): Promise<GraphTimelineResult> {
+  return requestJson<GraphTimelineResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/graph/timeline`,
+    cfg,
+    { method: "POST", body: req, includeScenario: true },
+  );
+}
+
+export async function listVertexGraphViews(
+  cfg: SessionConfig,
+  filter?: { q?: string; visibility?: string },
+): Promise<VertexGraphView[]> {
+  const params = new URLSearchParams();
+  if (filter?.q) params.set("q", filter.q);
+  if (filter?.visibility) params.set("visibility", filter.visibility);
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  const res = await requestJson<{ data?: VertexGraphView[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/graphViews${qs}`,
+    cfg,
+  );
+  return res.data ?? [];
+}
+
+export function createVertexGraphView(
+  cfg: SessionConfig,
+  body: {
+    name: string;
+    description?: string;
+    tags?: string[];
+    visibility?: string;
+    state: Record<string, unknown>;
+    shares?: SavedObjectSetShare[];
+  },
+): Promise<VertexGraphView> {
+  return requestJson<VertexGraphView>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/graphViews`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function getVertexGraphView(cfg: SessionConfig, viewId: string): Promise<VertexGraphView> {
+  return requestJson<VertexGraphView>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/graphViews/${enc(viewId)}`,
+    cfg,
+  );
+}
+
+export function updateVertexGraphView(
+  cfg: SessionConfig,
+  viewId: string,
+  body: {
+    name?: string;
+    description?: string;
+    tags?: string[];
+    visibility?: string;
+    state?: Record<string, unknown>;
+  },
+): Promise<VertexGraphView> {
+  return requestJson<VertexGraphView>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/graphViews/${enc(viewId)}`,
+    cfg,
+    { method: "PUT", body },
+  );
+}
+
+export async function deleteVertexGraphView(cfg: SessionConfig, viewId: string): Promise<void> {
+  await requestJson<unknown>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/graphViews/${enc(viewId)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export async function replaceVertexGraphViewShares(
+  cfg: SessionConfig,
+  viewId: string,
+  shares: SavedObjectSetShare[],
+  visibility?: string,
+): Promise<SavedObjectSetShare[]> {
+  const res = await requestJson<{ data?: SavedObjectSetShare[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/graphViews/${enc(viewId)}/shares`,
+    cfg,
+    { method: "PUT", body: { shares, visibility } },
+  );
+  return res.data ?? [];
+}
+
+export async function listLiveReports(
+  cfg: SessionConfig,
+  filter?: { q?: string; visibility?: string },
+): Promise<LiveReport[]> {
+  const params = new URLSearchParams();
+  if (filter?.q) params.set("q", filter.q);
+  if (filter?.visibility) params.set("visibility", filter.visibility);
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  const res = await requestJson<{ data?: LiveReport[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/reports${qs}`,
+    cfg,
+  );
+  return res.data ?? [];
+}
+
+export function createLiveReport(
+  cfg: SessionConfig,
+  body: {
+    title: string;
+    description?: string;
+    tags?: string[];
+    visibility?: string;
+    sections: LiveReportSection[];
+    shares?: SavedObjectSetShare[];
+  },
+): Promise<LiveReport> {
+  return requestJson<LiveReport>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/reports`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function getLiveReport(cfg: SessionConfig, reportId: string): Promise<LiveReport> {
+  return requestJson<LiveReport>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/reports/${enc(reportId)}`,
+    cfg,
+  );
+}
+
+export function updateLiveReport(
+  cfg: SessionConfig,
+  reportId: string,
+  body: {
+    title?: string;
+    description?: string;
+    tags?: string[];
+    visibility?: string;
+    sections?: LiveReportSection[];
+  },
+): Promise<LiveReport> {
+  return requestJson<LiveReport>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/reports/${enc(reportId)}`,
+    cfg,
+    { method: "PUT", body },
+  );
+}
+
+export async function deleteLiveReport(cfg: SessionConfig, reportId: string): Promise<void> {
+  await requestJson<unknown>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/reports/${enc(reportId)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export async function replaceLiveReportShares(
+  cfg: SessionConfig,
+  reportId: string,
+  shares: SavedObjectSetShare[],
+  visibility?: string,
+): Promise<SavedObjectSetShare[]> {
+  const res = await requestJson<{ data?: SavedObjectSetShare[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/reports/${enc(reportId)}/shares`,
+    cfg,
+    { method: "PUT", body: { shares, visibility } },
+  );
+  return res.data ?? [];
+}
+
+export function renderLiveReport(cfg: SessionConfig, reportId: string): Promise<EvaluatedLiveReport> {
+  return requestJson<EvaluatedLiveReport>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/reports/${enc(reportId)}/render`,
+    cfg,
+    { method: "POST", body: {}, includeScenario: true },
+  );
+}
+
+export async function exportLiveReportPDF(
+  cfg: SessionConfig,
+  reportId: string,
+  justification?: string,
+): Promise<ReportPDFExportResult> {
+  const headers = buildHeaders(cfg, true);
+  headers["Content-Type"] = "application/json";
+  if (justification && justification.trim()) {
+    headers["X-Onto-Checkpoint-Justification"] = encodeHeaderJustification(justification.trim());
+  }
+  const resp = await authorizedFetch(
+    `${QUERY_URL}/api/v1/ontologies/${enc(cfg.ontology)}/reports/${enc(reportId)}/export-pdf`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ justification: justification?.trim() || undefined }),
+    },
+  );
+  if (!resp.ok) {
+    let code = `HTTP_${resp.status}`;
+    let msg = resp.statusText || "PDF export failed";
+    try {
+      const errBody = (await resp.json()) as { errorCode?: string; message?: string };
+      if (errBody.errorCode) code = errBody.errorCode;
+      if (errBody.message) msg = errBody.message;
+    } catch {
+      // ignore non-json error
+    }
+    throw new ApiError(resp.status, code, msg);
+  }
+  const blob = await resp.blob();
+  const disp = resp.headers.get("Content-Disposition") || "";
+  const match = disp.match(/filename="?([^"]+)"?/i);
+  const filename = match?.[1] || `${reportId}.pdf`;
+  const redactedRaw = resp.headers.get("X-Onto-Export-Redacted-Columns") || "";
+  return {
+    blob,
+    filename,
+    exportId: resp.headers.get("X-Onto-Export-Id") || "",
+    watermark: resp.headers.get("X-Onto-Export-Watermark") || "",
+    rowCount: Number(resp.headers.get("X-Onto-Export-Row-Count") || "0"),
+    redactedColumns: redactedRaw ? redactedRaw.split(",").map((s) => s.trim()).filter(Boolean) : [],
   };
 }

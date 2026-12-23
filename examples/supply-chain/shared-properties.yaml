@@ -26,6 +26,17 @@ sharedProperties:
       en-US: { displayName: Financial Amount (USD), description: Sensitive commercial cost or revenue figure }
     type: double
     sensitivity: CONFIDENTIAL
+    renderHints:
+      format: currency
+      currencyCode: USD
+      precision: 2
+      thousandsSeparator: true
+      conditionalFormatting:
+        - op: gte
+          value: 50000
+          tone: warning
+          bold: true
+          i18n: { zh-CN: { displayName: 大额订单 }, en-US: { displayName: High Value } }
 
   - apiName: severityLevel
     displayName: 严重等级

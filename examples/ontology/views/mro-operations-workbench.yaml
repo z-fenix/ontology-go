@@ -15,6 +15,8 @@ workshopApps:
       - name: woSet
         kind: objectSet
         objectType: WorkOrder
+        live: true
+        debounceMs: 800
       - name: selectedWO
         kind: selectedObject
         objectType: WorkOrder
@@ -120,17 +122,38 @@ workshopApps:
                   title: 维修工单 360° 详情
                   i18n: { zh-CN: { displayName: 维修工单 360° 详情 }, en-US: { displayName: Work Order 360° Inspector } }
           - id: woEditableGrid
-            kind: editable_grid
-            title: 工单行内批量状态流转表
-            i18n: { zh-CN: { displayName: 工单行内批量状态流转表 }, en-US: { displayName: Inline Editable Work Order Grid } }
+            kind: object_table
+            title: 工单行内与批量状态流转表
+            i18n: { zh-CN: { displayName: 工单行内与批量状态流转表 }, en-US: { displayName: Governed Bulk & Inline Work Order Table } }
             colSpan: 12
             inputVariable: woSet
             outputVariable: selectedWO
-            columns: [workOrderId, summary, status, priority, tailNumber, technicianId, dueAt]
-            editableColumns: [status]
-            actionType: updateWorkOrderStatus
-            objectParam: workOrder
-            statusParam: status
+            columns: [workOrderId, summary, status, priority, estimatedCost, tailNumber, technicianId, dueAt]
+            multiSelect: true
+            bulkActions:
+              - id: bulkStartWo
+                label: 批量开始检修
+                i18n: { zh-CN: { displayName: 批量开始检修 }, en-US: { displayName: Start Selected } }
+                actionType: updateWorkOrderStatus
+                objectParam: workOrder
+                atomic: false
+                variant: primary
+                paramBindings:
+                  status: "'IN_PROGRESS'"
+              - id: bulkCloseWo
+                label: 批量完工关闭
+                i18n: { zh-CN: { displayName: 批量完工关闭 }, en-US: { displayName: Close Selected } }
+                actionType: updateWorkOrderStatus
+                objectParam: workOrder
+                atomic: false
+                variant: success
+                paramBindings:
+                  status: "'CLOSED'"
+            inlineEdit:
+              - property: status
+                actionType: updateWorkOrderStatus
+                objectParam: workOrder
+                valueParam: status
 
       - id: fleetSchedule
         title: 机队排程甘特与运维

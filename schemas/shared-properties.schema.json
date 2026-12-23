@@ -61,6 +61,9 @@
             "pattern": "^(CLASSIFICATION|COMPARTMENT|EXPORT_CONTROL|ORGANIZATION):[A-Z0-9][A-Z0-9_-]{0,62}$"
           }
         },
+        "renderHints": {
+          "$ref": "common.schema.json#/$defs/renderHints"
+        },
         "fields": {
           "$ref": "common.schema.json#/$defs/structFields"
         }

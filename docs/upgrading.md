@@ -15,6 +15,7 @@
 - **Helm：补齐 3 条智能体告警**：`PrometheusRule` 此前缺少 `OntologyAgentOnlineEvalScoreDegraded`、`OntologyAgentPromptInjectionSpike` 与 `OntologyAgentTemporalWorkflowFailureRate`，现在与 `deploy/observability/alerts.yaml` 一样是 40 条。开启了 `metrics.prometheusRule.enabled` 的环境升级后可能收到这些新告警。
 - **Helm：`components.automate` 仍默认关闭**：自动化规则、回写投递、定时管道与物化、对象到期归档、邮件/飞书/钉钉通知和审计冷归档都由它执行，用到任何一项就要设置 `components.automate.enabled=true`。安装或升级后的提示会说明它是否关闭。
 - **五语言 OSDK 升级与控制台三协议交互游乐场**：TypeScript / React / Python / Java / Go 五语言 OSDK 新增 `GeoShape` 与 `withinPolygon`/`intersects`/`geoContains` 空间查询构建器、`X-Onto-Branch` / `X-Onto-Scenario` 上下文透传以及 `DEPRECATED` 语义生命周期注释；`graphql-gateway` 与 `mcp-server` 转发请求头同步补齐 `X-Onto-Branch`；控制台 Nginx 代理（本地 Compose 与 Helm `frontends.yaml`）新增 `/graphql/` 与 `/mcp/` 反向代理以支持开发者中心实时 JWT 三协议调试游乐场（使用浏览器调试 MCP 时，请在 `mcp-server` 配置 `ONTO_MCP_ALLOWED_ORIGINS` 包含控制台访问源站）。
+- **迁移 `000069`（持久化 Vertex 图谱视图、本体活文档简报与纯 Go 水印 PDF 导出）**：新增 4 张启用 PostgreSQL 19 严格行级安全（`ENABLE`/`FORCE ROW LEVEL SECURITY`）并授予 `onto_tenant_rls` 的表：`query.vertex_graph_view`、`query.vertex_graph_view_share`、`query.live_report` 与 `query.live_report_share`；`query-service` 新增受控 BFS 最短路径（`/graph/shortestPath`，硬上限 `maxHops<=5` / `maxVisited<=2000`）、多节点历史时间轴（`/graph/timeline`）、图谱视图与活文档简报 CRUD/共享 ACL 及内置 SIL OFL 中文字体的纯 Go 水印 PDF 导出（`/reports/{id}/export-pdf`，高敏命中强制 HTTP 428 事由确认，发流前严格写入 `audit.read_log(channel='report_pdf')`）；元模型新增本体级 `renderHints` / 条件格式（规则 `OT037`）及 Workshop 实时 SSE 订阅/多选批量动作/受控行内直改（规则 `VW011`）。
 
 ---
 

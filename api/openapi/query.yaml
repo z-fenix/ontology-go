@@ -2846,6 +2846,254 @@ paths:
       responses:
         '200':
           description: Watermarked CSV or XLSX attachment stream.
+  /api/v1/ontologies/{ont}/graph/shortestPath:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: graphShortestPath
+      summary: Security-trimmed BFS shortest path between two ontology objects (maxHops<=5, maxVisited<=2000)
+      tags:
+      - graph
+      responses:
+        '200':
+          description: Shortest path result with traversed nodes and edges.
+        '422':
+          description: Traversal exceeded maxVisited limit (GRAPH_TRAVERSAL_LIMIT_EXCEEDED).
+  /api/v1/ontologies/{ont}/graph/timeline:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: graphTimeline
+      summary: Chronological state-transition timeline across up to 50 visible graph nodes
+      tags:
+      - graph
+      responses:
+        '200':
+          description: Chronologically merged timeline events.
+  /api/v1/ontologies/{ont}/graphViews:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listVertexGraphViews
+      summary: List persisted Vertex graph views visible to the caller
+      tags:
+      - graph
+      responses:
+        '200':
+          description: List of Vertex graph views.
+    post:
+      operationId: createVertexGraphView
+      summary: Persist a new Vertex graph view with visibility and sharing ACLs
+      tags:
+      - graph
+      responses:
+        '201':
+          description: Created Vertex graph view.
+  /api/v1/ontologies/{ont}/graphViews/{viewId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: viewId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getVertexGraphView
+      summary: Get one persisted Vertex graph view
+      tags:
+      - graph
+      responses:
+        '200':
+          description: Vertex graph view detail.
+    put:
+      operationId: updateVertexGraphView
+      summary: Update a persisted Vertex graph view (requires EDITOR or OWNER role)
+      tags:
+      - graph
+      responses:
+        '200':
+          description: Updated Vertex graph view.
+    delete:
+      operationId: deleteVertexGraphView
+      summary: Delete a persisted Vertex graph view (requires OWNER role)
+      tags:
+      - graph
+      responses:
+        '204':
+          description: Deleted.
+  /api/v1/ontologies/{ont}/graphViews/{viewId}/shares:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: viewId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listVertexGraphViewShares
+      summary: List share ACL entries for a Vertex graph view (requires OWNER role)
+      tags:
+      - graph
+      responses:
+        '200':
+          description: Share ACL list.
+    put:
+      operationId: replaceVertexGraphViewShares
+      summary: Replace share ACL entries for a Vertex graph view (requires OWNER role)
+      tags:
+      - graph
+      responses:
+        '200':
+          description: Updated share ACL list.
+  /api/v1/ontologies/{ont}/reports:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listLiveReports
+      summary: List ontology-bound live reports visible to the caller
+      tags:
+      - reports
+      responses:
+        '200':
+          description: List of live reports.
+    post:
+      operationId: createLiveReport
+      summary: Create a persisted ontology-bound live report
+      tags:
+      - reports
+      responses:
+        '201':
+          description: Created live report.
+  /api/v1/ontologies/{ont}/reports/{reportId}:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: reportId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: getLiveReport
+      summary: Get one live report definition
+      tags:
+      - reports
+      responses:
+        '200':
+          description: Live report detail.
+    put:
+      operationId: updateLiveReport
+      summary: Update a live report definition (requires EDITOR or OWNER role)
+      tags:
+      - reports
+      responses:
+        '200':
+          description: Updated live report.
+    delete:
+      operationId: deleteLiveReport
+      summary: Delete a live report (requires OWNER role)
+      tags:
+      - reports
+      responses:
+        '204':
+          description: Deleted.
+  /api/v1/ontologies/{ont}/reports/{reportId}/shares:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: reportId
+      in: path
+      required: true
+      schema:
+        type: string
+    get:
+      operationId: listLiveReportShares
+      summary: List share ACL entries for a live report (requires OWNER role)
+      tags:
+      - reports
+      responses:
+        '200':
+          description: Share ACL list.
+    put:
+      operationId: replaceLiveReportShares
+      summary: Replace share ACL entries for a live report (requires OWNER role)
+      tags:
+      - reports
+      responses:
+        '200':
+          description: Updated share ACL list.
+  /api/v1/ontologies/{ont}/reports/{reportId}/render:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: reportId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: renderLiveReport
+      summary: Evaluate all sections of a live report in real time under caller permissions
+      tags:
+      - reports
+      responses:
+        '200':
+          description: Security-trimmed evaluated live report.
+  /api/v1/ontologies/{ont}/reports/{reportId}/export-pdf:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      schema:
+        type: string
+    - name: reportId
+      in: path
+      required: true
+      schema:
+        type: string
+    post:
+      operationId: exportLiveReportPDF
+      summary: Generate an air-gapped pure-Go watermarked CJK PDF from live caller-trimmed report data and log to audit.read_log
+      tags:
+      - reports
+      responses:
+        '200':
+          description: Watermarked PDF attachment stream.
+        '428':
+          description: Checkpoint justification required for sensitive/marking-protected reports.
 components:
   securitySchemes:
     bearerAuth:

@@ -53,6 +53,7 @@ import {
   type SessionConfig,
 } from "../api";
 import { GovernedExportModal } from "../components/GovernedExportModal";
+import { FormattedPropertyValue } from "../utils/propertyRender";
 import { NL2QueryBar } from "../components/NL2QueryBar";
 import { SavedObjectSetsDrawer } from "../components/SavedObjectSetsDrawer";
 import {
@@ -1668,15 +1669,28 @@ export function QuiverAnalysisView({ ontology, session, onOpenModelStudio }: Qui
                               <td className="px-2.5 py-1.5 font-mono font-medium" style={{ color: "var(--accent)" }}>
                                 {obj.pk}
                               </td>
-                              {propNames.slice(0, 4).map((col) => (
-                                <td key={col} className="px-2.5 py-1.5 truncate max-w-[160px]" style={{ color: "var(--text-primary)" }}>
-                                  {obj.properties?.[col] === null || obj.properties?.[col] === undefined
-                                    ? "—"
-                                    : typeof obj.properties[col] === "object"
-                                      ? JSON.stringify(obj.properties[col])
-                                      : String(obj.properties[col])}
-                                </td>
-                              ))}
+                              {propNames.slice(0, 4).map((col) => {
+                                const prop = card.objectType ? ontology.objectTypes[card.objectType]?.properties?.[col] : undefined;
+                                const cellVal = obj.properties?.[col];
+                                return (
+                                  <td key={col} className="px-2.5 py-1.5 truncate max-w-[160px]" style={{ color: "var(--text-primary)" }}>
+                                    {prop?.renderHints ? (
+                                      <FormattedPropertyValue
+                                        value={cellVal}
+                                        property={prop}
+                                        ontology={ontology}
+                                        locale={locale}
+                                      />
+                                    ) : cellVal === null || cellVal === undefined ? (
+                                      "—"
+                                    ) : typeof cellVal === "object" ? (
+                                      JSON.stringify(cellVal)
+                                    ) : (
+                                      String(cellVal)
+                                    )}
+                                  </td>
+                                );
+                              })}
                             </tr>
                           ))}
                           {(!st.objects || st.objects.length === 0) && (

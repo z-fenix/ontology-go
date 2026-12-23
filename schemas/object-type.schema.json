@@ -459,6 +459,9 @@
     "derived": {
      "$ref": "object-type.schema.json#/$defs/derived"
     },
+    "renderHints": {
+     "$ref": "common.schema.json#/$defs/renderHints"
+    },
     "fields": {
      "$ref": "common.schema.json#/$defs/structFields"
     },

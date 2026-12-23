@@ -33,6 +33,7 @@ import { PipelineBuilderView } from "./modules/PipelineBuilderView";
 import { PlatformMonitorView } from "./modules/PlatformMonitorView";
 import { PlatformOverviewView } from "./modules/PlatformOverviewView";
 import { QuiverAnalysisView } from "./modules/QuiverAnalysisView";
+import { LiveReportsView } from "./modules/LiveReportsView";
 import { VertexScenarioView } from "./modules/VertexScenarioView";
 import { WorkshopAppsView } from "./modules/WorkshopAppsView";
 import { demoQuickLogin, ensureValidSession, impersonateSession, logoutSSO, OIDC_CLIENT_ID, onSessionEnded, startPKCELogin } from "./oidc";
@@ -66,6 +67,7 @@ export function App() {
     if (initialPageParam === "ontology") return "model-studio";
     if (initialPageParam === "ops") return "platform-monitor";
     if (initialPageParam === "media-sets") return "media-sets";
+    if (initialPageParam === "reports") return "reports";
     if (initialPageParam === "object-explorer" || initialPageParam === "explorer") return "object-explorer";
     return "overview";
   });
@@ -485,6 +487,10 @@ export function App() {
           session={session}
           onOpenModelStudio={() => setActivePage("model-studio")}
         />
+      )}
+
+      {activeCompiled && activePage === "reports" && (
+        <LiveReportsView ontology={activeCompiled} session={session} />
       )}
 
       {activeCompiled && activePage === "model-studio" && (

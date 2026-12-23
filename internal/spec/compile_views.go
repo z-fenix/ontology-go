@@ -229,6 +229,19 @@ func (c *compiler) compileWorkshopApp(l located[WorkshopApp]) {
 		default:
 			c.errf("VW004", fieldPos(f, n, "variables"), vp+".kind", "variable %q has invalid kind %q (must be objectSet, selectedObject, scalar, function, or aggregation)", v.Name, v.Kind)
 		}
+		if v.Live && v.Kind != "objectSet" {
+			c.errf("VW011", fieldPos(f, n, "variables"), vp+".live",
+				"variable %q sets live=true but only objectSet variables support live SSE streaming", v.Name)
+		}
+		if v.DebounceMs != 0 {
+			if v.Kind != "objectSet" {
+				c.errf("VW011", fieldPos(f, n, "variables"), vp+".debounceMs",
+					"variable %q sets debounceMs but only objectSet variables support live debounce", v.Name)
+			} else if v.DebounceMs < 100 || v.DebounceMs > 60000 {
+				c.errf("VW011", fieldPos(f, n, "variables"), vp+".debounceMs",
+					"variable %q debounceMs must be between 100 and 60000; got %d", v.Name, v.DebounceMs)
+			}
+		}
 		vars[v.Name] = v
 	}
 
@@ -632,6 +645,122 @@ func (c *compiler) validateWorkshopWidget(
 		}
 		c.validateWorkshopEvents(f, n, field, bp+".events", w.ID, btn.Events, vars, pageIDs)
 	}
+
+	// VW011: multi-select bulk actions and action-governed inline cell editing.
+	if len(w.BulkActions) > 0 {
+		if w.Kind != "object_table" && w.Kind != "object_list" {
+			c.errf("VW011", fieldPos(f, n, field), wp+".bulkActions",
+				"widget %q of kind %q does not support bulkActions (only object_table and object_list)", w.ID, w.Kind)
+		}
+		seenBulk := map[string]bool{}
+		for bi, ba := range w.BulkActions {
+			bp := fmt.Sprintf("%s.bulkActions[%d]", wp, bi)
+			if strings.TrimSpace(ba.ID) == "" || strings.TrimSpace(ba.Label) == "" {
+				c.errf("VW011", fieldPos(f, n, field), bp, "bulkAction in widget %q requires non-empty id and label", w.ID)
+			} else if seenBulk[ba.ID] {
+				c.errf("VW011", fieldPos(f, n, field), bp+".id", "duplicate bulkAction id %q in widget %q", ba.ID, w.ID)
+			} else {
+				seenBulk[ba.ID] = true
+			}
+			at := c.out.ActionTypes[ba.ActionType]
+			if at == nil {
+				c.errf("VW011", fieldPos(f, n, field), bp+".actionType",
+					"bulkAction %q references unknown actionType %q%s", ba.ID, ba.ActionType, didYouMean(ba.ActionType, keys(c.out.ActionTypes)))
+				continue
+			}
+			objParam := at.Parameters[ba.ObjectParam]
+			if objParam == nil || objParam.Type.Kind != KindObjectRef {
+				c.errf("VW011", fieldPos(f, n, field), bp+".objectParam",
+					"bulkAction %q objectParam %q must be an objectRef parameter on actionType %s", ba.ID, ba.ObjectParam, at.APIName)
+			} else if ot != nil && !actionParamMatchesObjectType(objParam.Type, ot) {
+				c.errf("VW011", fieldPos(f, n, field), bp+".objectParam",
+					"bulkAction %q objectParam %q targets incompatible type for widget objectType %s", ba.ID, ba.ObjectParam, ot.APIName)
+			}
+			for paramName := range ba.ParamBindings {
+				if at.Parameters[paramName] == nil {
+					c.errf("VW011", fieldPos(f, n, field), bp+".paramBindings",
+						"bulkAction %q binds unknown parameter %q on actionType %s", ba.ID, paramName, at.APIName)
+				}
+			}
+		}
+	}
+
+	if len(w.InlineEdit) > 0 {
+		if w.Kind != "object_table" && w.Kind != "editable_grid" {
+			c.errf("VW011", fieldPos(f, n, field), wp+".inlineEdit",
+				"widget %q of kind %q does not support inlineEdit (only object_table and editable_grid)", w.ID, w.Kind)
+		}
+		seenInline := map[string]bool{}
+		for ii, ie := range w.InlineEdit {
+			ip := fmt.Sprintf("%s.inlineEdit[%d]", wp, ii)
+			if strings.TrimSpace(ie.Property) == "" {
+				c.errf("VW011", fieldPos(f, n, field), ip+".property", "inlineEdit entry in widget %q requires property", w.ID)
+			} else if seenInline[ie.Property] {
+				c.errf("VW011", fieldPos(f, n, field), ip+".property", "duplicate inlineEdit binding for property %q in widget %q", ie.Property, w.ID)
+			} else {
+				seenInline[ie.Property] = true
+			}
+			if ot != nil && ie.Property != "" {
+				pr := ot.Properties[ie.Property]
+				if pr == nil {
+					c.errf("VW011", fieldPos(f, n, field), ip+".property",
+						"inlineEdit property %q is not declared on %s", ie.Property, ot.APIName)
+				} else {
+					if ie.Property == ot.PrimaryKey {
+						c.errf("VW011", fieldPos(f, n, field), ip+".property",
+							"inlineEdit cannot bind primary key property %q on %s", ie.Property, ot.APIName)
+					}
+					if pr.IsDerived() {
+						c.errf("VW011", fieldPos(f, n, field), ip+".property",
+							"inlineEdit cannot bind read-only derived property %q on %s", ie.Property, ot.APIName)
+					}
+				}
+			}
+			at := c.out.ActionTypes[ie.ActionType]
+			if at == nil {
+				c.errf("VW011", fieldPos(f, n, field), ip+".actionType",
+					"inlineEdit for %q references unknown actionType %q%s", ie.Property, ie.ActionType, didYouMean(ie.ActionType, keys(c.out.ActionTypes)))
+				continue
+			}
+			objParam := at.Parameters[ie.ObjectParam]
+			if objParam == nil || objParam.Type.Kind != KindObjectRef {
+				c.errf("VW011", fieldPos(f, n, field), ip+".objectParam",
+					"inlineEdit for %q objectParam %q must be an objectRef parameter on actionType %s", ie.Property, ie.ObjectParam, at.APIName)
+			} else if ot != nil && !actionParamMatchesObjectType(objParam.Type, ot) {
+				c.errf("VW011", fieldPos(f, n, field), ip+".objectParam",
+					"inlineEdit for %q objectParam %q targets incompatible type for widget objectType %s", ie.Property, ie.ObjectParam, ot.APIName)
+			}
+			valParam := at.Parameters[ie.ValueParam]
+			if valParam == nil {
+				c.errf("VW011", fieldPos(f, n, field), ip+".valueParam",
+					"inlineEdit for %q valueParam %q is not declared on actionType %s", ie.Property, ie.ValueParam, at.APIName)
+			}
+			for paramName := range ie.ParamBindings {
+				if at.Parameters[paramName] == nil {
+					c.errf("VW011", fieldPos(f, n, field), ip+".paramBindings",
+						"inlineEdit for %q binds unknown parameter %q on actionType %s", ie.Property, paramName, at.APIName)
+				}
+			}
+		}
+	}
+}
+
+func actionParamMatchesObjectType(pt ParamType, ot *ObjectType) bool {
+	if ot == nil {
+		return true
+	}
+	if pt.ObjectType != "" {
+		return pt.ObjectType == ot.APIName
+	}
+	if pt.Interface != "" {
+		for _, impl := range ot.Implements {
+			if impl == pt.Interface {
+				return true
+			}
+		}
+		return false
+	}
+	return false
 }
 
 func (c *compiler) validateWorkshopEvents(

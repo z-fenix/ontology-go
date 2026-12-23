@@ -2,6 +2,7 @@ import {
   Activity,
   BarChart3,
   Bell,
+  BookOpen,
   Box,
   CheckCheck,
   Code2,
@@ -45,6 +46,7 @@ export type ConsolePageKey =
   | "function-hosting"
   | "workshop"
   | "quiver"
+  | "reports"
   | "packages"
   | "developer-console"
   | "object-explorer"
@@ -68,6 +70,7 @@ const NAV_ITEMS: NavMeta[] = [
   { key: "overview", domainKey: "groupOverview", labelKey: "nav.overview", descKey: "nav.overviewDesc", icon: <LayoutGrid size={16} /> },
   { key: "workshop", domainKey: "groupOverview", labelKey: "nav.workshop", descKey: "nav.workshopDesc", icon: <LayoutDashboard size={16} /> },
   { key: "quiver", domainKey: "groupOverview", labelKey: "nav.quiver", descKey: "nav.quiverDesc", icon: <BarChart3 size={16} /> },
+  { key: "reports", domainKey: "groupOverview", labelKey: "nav.reports", descKey: "nav.reportsDesc", icon: <BookOpen size={16} /> },
   { key: "ontology-manager", domainKey: "groupModeling", labelKey: "nav.ontology", descKey: "nav.ontologyDesc", icon: <Share2 size={16} /> },
   { key: "model-studio", domainKey: "groupModeling", labelKey: "nav.studio", descKey: "nav.studioDesc", icon: <GitPullRequestDraft size={16} /> },
   { key: "pipeline-builder", domainKey: "groupModeling", labelKey: "nav.pipelineBuilder", descKey: "nav.pipelineBuilderDesc", icon: <Workflow size={16} /> },

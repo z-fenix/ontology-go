@@ -40,27 +40,28 @@ type rawValueType struct {
 }
 
 type rawProperty struct {
-	DisplayName       string            `yaml:"displayName"`
-	Description       string            `yaml:"description"`
-	I18n              I18nMap           `yaml:"i18n"`
-	Status            string            `yaml:"status"`
-	DeprecatedReason  string            `yaml:"deprecatedReason"`
-	ReplacedBy        string            `yaml:"replacedBy"`
-	Aliases           []string          `yaml:"aliases"`
-	AIHints           string            `yaml:"aiHints"`
-	Type              string            `yaml:"type"`
-	Required          bool              `yaml:"required"`
-	Unique            bool              `yaml:"unique"`
-	CodeRule          string            `yaml:"codeRule"`
-	SharedProperty    string            `yaml:"sharedProperty"`
-	ValueType         string            `yaml:"valueType"`
-	Constraints       Constraints       `yaml:"constraints"`
-	Sensitivity       string            `yaml:"sensitivity"`
-	Markings          []string          `yaml:"markings"`
-	VisibleToRelation string            `yaml:"visibleToRelation"`
-	DerivedFrom       string            `yaml:"derivedFrom"`
-	Derived           *DerivedSpec      `yaml:"derived"`
-	TimeSeries        *TimeSeriesConfig `yaml:"timeseries"`
+	DisplayName       string               `yaml:"displayName"`
+	Description       string               `yaml:"description"`
+	I18n              I18nMap              `yaml:"i18n"`
+	Status            string               `yaml:"status"`
+	DeprecatedReason  string               `yaml:"deprecatedReason"`
+	ReplacedBy        string               `yaml:"replacedBy"`
+	Aliases           []string             `yaml:"aliases"`
+	AIHints           string               `yaml:"aiHints"`
+	Type              string               `yaml:"type"`
+	Required          bool                 `yaml:"required"`
+	Unique            bool                 `yaml:"unique"`
+	CodeRule          string               `yaml:"codeRule"`
+	SharedProperty    string               `yaml:"sharedProperty"`
+	ValueType         string               `yaml:"valueType"`
+	Constraints       Constraints          `yaml:"constraints"`
+	Sensitivity       string               `yaml:"sensitivity"`
+	Markings          []string             `yaml:"markings"`
+	VisibleToRelation string               `yaml:"visibleToRelation"`
+	DerivedFrom       string               `yaml:"derivedFrom"`
+	Derived           *DerivedSpec         `yaml:"derived"`
+	RenderHints       *PropertyRenderHints `yaml:"renderHints"`
+	TimeSeries        *TimeSeriesConfig    `yaml:"timeseries"`
 }
 
 type rawDatasource struct {
@@ -701,7 +702,7 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 		if e.val.Kind == yaml.ScalarNode { // shorthand: `name: string`
 			rp.Type = e.val.Value
 		} else {
-			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "aliases", "aiHints", "type", "required", "unique", "codeRule", "sharedProperty", "valueType", "constraints", "sensitivity", "markings", "visibleToRelation", "derivedFrom", "derived", "fields", "timeseries")
+			c.checkKeys(f, e.val, pp, "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "aliases", "aiHints", "type", "required", "unique", "codeRule", "sharedProperty", "valueType", "constraints", "sensitivity", "markings", "visibleToRelation", "derivedFrom", "derived", "renderHints", "fields", "timeseries")
 			if !c.decode(f, e.val, &rp, pp) {
 				continue
 			}
@@ -726,6 +727,7 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 			VisibleToRelation: rp.VisibleToRelation,
 			DerivedFrom:       rp.DerivedFrom,
 			Derived:           rp.Derived,
+			RenderHints:       rp.RenderHints,
 			TimeSeries:        rp.TimeSeries,
 			Pos:               posOf(f, e.key),
 		}
@@ -768,6 +770,7 @@ func (c *compiler) compileProperties(f string, n *yaml.Node, p string, ot *Objec
 			for _, is := range checkConstraints(prop.Type.Base, prop.Constraints) {
 				c.errf(is.code, fieldPos(f, e.val, "constraints"), pp+".constraints", "%s", is.msg)
 			}
+			c.validateRenderHints(f, e.val, pp+".renderHints", prop.Type, prop.RenderHints)
 			if e.val.Kind == yaml.MappingNode && fieldNode(e.val, "fields") != nil {
 				prop.Fields, prop.FieldOrder = c.compileStructFields(f, e.val, pp, prop.Type.Base, 1)
 			}
