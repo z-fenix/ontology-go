@@ -32,6 +32,17 @@ services reject a plain http issuer. Set it to the public https URL of the iam S
 {{- end }}
 {{- end }}
 
+{{- if not (include "ontology.consoleUrl" .) }}
+
+WARNING: links in e-mail, Feishu and DingTalk notifications lead to http://127.0.0.1:5174, because the address of the
+console is unknown. Set security.consoleUrl, or enable the ingress.
+{{- end }}
+{{- if not (index .Values.components "automate").enabled }}
+
+components.automate is disabled. Without it no automations, scheduled pipelines or write-back run, notifications stay
+in the inbox of the console, and audit ledgers and expired objects are not archived.
+{{- end }}
+
 Every Go backend pod serves /metrics and /healthz on port {{ .Values.metrics.port }}.
 {{- if .Values.metrics.prometheusRule.enabled }}
 PrometheusRule alerting rules are installed for release {{ .Release.Name }}.

@@ -66,3 +66,10 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- printf "%s://%s/" (ternary "https" "http" (not (empty $root.Values.ingress.tls))) $host }}
 {{- end }}
 {{- end }}
+
+{{/*
+Browser URL of the console: security.consoleUrl, or its Ingress host; empty without either.
+*/}}
+{{- define "ontology.consoleUrl" -}}
+{{- default (include "ontology.ingressUrl" (list . .Values.ingress.hosts.console)) .Values.security.consoleUrl }}
+{{- end }}

@@ -57,7 +57,9 @@ security:
   # internal iam Service). It is the `iss` of every token: changing it signs everyone out. Empty: the in-cluster
   # iam URL, which browsers cannot reach and services reject because it is not https.
   iamPublicUrl: ""
-  # Browser URL of the console, registered as its OAuth redirect together with the first administrator.
+  # Browser URL of the console. Links in notifications lead there, and iam registers it as the OAuth redirect of the
+  # console together with the first administrator. Empty: links use ingress.hosts.console if the ingress is enabled,
+  # and no redirect is registered.
   consoleUrl: ""
   # Optional intranet map tile template URL (e.g. https://tiles.internal/{z}/{x}/{y}.png).
   # Empty (default): Leaflet uses the built-in air-gapped offline vector coordinate grid with zero external requests.
@@ -563,8 +565,12 @@ components:
     extraSecretKeys: []
     env: []
 
-  # Automations (leased virtual partitions in automate.partition_cursor + cron schedule ticks) and delivery to
-  # write-back sinks: an ontology that declares any needs this component.
+  # Everything that runs in the background without a request. Enable it if you use any of these; nothing else does them:
+  #   automations, and the retries of their failed actions
+  #   delivery to write-back sinks
+  #   pipelines and materializations on a schedule, and archiving objects whose retention ended
+  #   notifications by e-mail, Feishu and DingTalk (the inbox of the console works without it)
+  #   the scheduled cold archive of the audit ledgers (needs storage.s3)
   automate:
     enabled: false
     command: ["/usr/local/bin/automate-service"]

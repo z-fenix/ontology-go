@@ -126,7 +126,7 @@ data:
     window.ontologyConfig = {{ dict
       "iamPublicUrl" .Values.security.iamPublicUrl
       "mapTileUrl" (.Values.security.mapTileUrl | default "")
-      "consoleUrl" (default (include "ontology.ingressUrl" (list . .Values.ingress.hosts.console)) .Values.security.consoleUrl)
+      "consoleUrl" (include "ontology.consoleUrl" .)
       "mroUrl" (include "ontology.ingressUrl" (list . .Values.ingress.hosts.mro))
       "supplyChainUrl" (include "ontology.ingressUrl" (list . .Values.ingress.hosts.supplyChain)) | toJson }};
 {{- range $fname, $fe := .Values.frontends }}
