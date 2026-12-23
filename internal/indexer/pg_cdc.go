@@ -45,7 +45,7 @@ func (ix *Indexer) syncLogicalReplication(
 	forceFull bool,
 	initialSync bool,
 ) (string, objstore.SyncStats, error) {
-	pgSrc, ok := q.(PostgresSource)
+	pgSrc, ok := asPostgresSource(q)
 	if !ok || pgSrc.Q == nil {
 		return "logical_replication", objstore.SyncStats{}, fmt.Errorf("syncMode logical_replication requires a PostgreSQL datasource connection")
 	}

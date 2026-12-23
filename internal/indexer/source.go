@@ -39,10 +39,26 @@ type RowSource interface {
 
 // PostgresSource adapts a pgx Querier to RowSource and optionally carries the raw DSN / custom
 // dialer so logical replication WAL CDC can open a dedicated replication protocol connection.
+// Store *PostgresSource in RowSource maps/interfaces so interface equality remains comparable
+// even though Dial is a function field.
 type PostgresSource struct {
 	Q    Querier
 	DSN  string
 	Dial pgconn.DialFunc
+}
+
+func asPostgresSource(q RowSource) (PostgresSource, bool) {
+	switch s := q.(type) {
+	case *PostgresSource:
+		if s == nil {
+			return PostgresSource{}, false
+		}
+		return *s, true
+	case PostgresSource:
+		return s, true
+	default:
+		return PostgresSource{}, false
+	}
 }
 
 func (s PostgresSource) ReadChanges(ctx context.Context, p *sourcePlan, afterTS *time.Time, afterPK string, limit int) ([]objstore.SourceRow, error) {

@@ -170,7 +170,7 @@ func (OperatorAddresses) Open(ctx context.Context, name string, conn spec.Connec
 		if err != nil {
 			return Connection{}, ErrInvalidAddress
 		}
-		return Connection{Rows: PostgresSource{Q: pool, DSN: dsn}, Close: pool.Close}, nil
+		return Connection{Rows: &PostgresSource{Q: pool, DSN: dsn}, Close: pool.Close}, nil
 	case "mysql":
 		source, err := NewMySQLSource(dsn)
 		if err != nil {
@@ -232,7 +232,7 @@ func (a OrganizationAddresses) Open(ctx context.Context, name string, conn spec.
 		if err != nil {
 			return Connection{}, fmt.Errorf("cannot be used: %w", err)
 		}
-		return Connection{Rows: PostgresSource{Q: pool, DSN: address, Dial: dial}, Close: pool.Close}, nil
+		return Connection{Rows: &PostgresSource{Q: pool, DSN: address, Dial: dial}, Close: pool.Close}, nil
 	case "mysql":
 		db, err := OpenMySQL(ctx, address, dial)
 		if err != nil {

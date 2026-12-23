@@ -302,7 +302,7 @@ func (ix *Indexer) rowSource(connector string) (RowSource, error) {
 		return rs, nil
 	}
 	if q, ok := ix.Sources[connector]; ok && q != nil {
-		return PostgresSource{Q: q}, nil
+		return &PostgresSource{Q: q}, nil
 	}
 	return nil, fmt.Errorf("connector %q has no source connection configured", connector)
 }
@@ -351,7 +351,7 @@ func (ix *Indexer) SyncObjectDatasource(ctx context.Context, ont *spec.CompiledO
 
 	// Inspect source schema drift before pulling rows when backed by PostgreSQL.
 	var drift SchemaDriftReport
-	if pgSrc, ok := q.(PostgresSource); ok && pgSrc.Q != nil {
+	if pgSrc, ok := asPostgresSource(q); ok && pgSrc.Q != nil {
 		if rep, derr := InspectPostgresDatasourceDrift(ctx, pgSrc.Q, ot, ds, sourceIdx); derr == nil {
 			drift = rep
 			if rep.Detected && rep.Policy == "BLOCK" && len(rep.MissingColumns) > 0 {

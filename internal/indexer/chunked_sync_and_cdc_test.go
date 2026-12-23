@@ -207,3 +207,24 @@ func TestSyncLogicalReplicationRejectsNonPostgresSource(t *testing.T) {
 		t.Fatalf("expected PostgreSQL source error, got %v", err)
 	}
 }
+
+func TestPostgresSourcePointerComparableAndUnwrapped(t *testing.T) {
+	var a RowSource = &PostgresSource{DSN: "postgres://example/a"}
+	var b RowSource = &PostgresSource{DSN: "postgres://example/a"}
+	if a != a {
+		t.Fatalf("expected identical *PostgresSource RowSource interfaces to compare equal")
+	}
+	if a == b {
+		t.Fatalf("expected distinct *PostgresSource RowSource instances to compare unequal")
+	}
+	if got, ok := asPostgresSource(a); !ok || got.DSN != "postgres://example/a" {
+		t.Fatalf("asPostgresSource(*PostgresSource) = (%+v, %v)", got, ok)
+	}
+	if got, ok := asPostgresSource(PostgresSource{DSN: "postgres://example/b"}); !ok || got.DSN != "postgres://example/b" {
+		t.Fatalf("asPostgresSource(PostgresSource) = (%+v, %v)", got, ok)
+	}
+	var nilPtr *PostgresSource
+	if _, ok := asPostgresSource(nilPtr); ok {
+		t.Fatalf("expected nil *PostgresSource not to match")
+	}
+}
