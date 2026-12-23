@@ -95,7 +95,7 @@ spec:
             - name: ONTO_ONTOLOGIES
               value: "*"
             {{- end }}
-            {{- if has $name (list "oms" "action-api" "action-worker" "query" "agent" "automate") }}
+            {{- if has $name (list "iam" "oms" "action-api" "action-worker" "query" "agent" "automate") }}
             {{- with include "ontology.consoleUrl" $root }}
             - name: ONTO_CONSOLE_URL
               value: {{ . | quote }}
