@@ -215,6 +215,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/compliance/export", h.requireAdmin(h.handleExportComplianceBundle))
 		r.Get("/compliance/read-audits", h.requireAdmin(h.handleListReadAudits))
 		r.Get("/compliance/integrity", h.requireAdmin(h.handleVerifyAuditIntegrity))
+		r.Get("/compliance/crypto-profile", h.requireAuth(h.handleGetCryptoProfile))
 		r.Get("/compliance/retention", h.requireAdmin(h.handleGetRetentionPolicy))
 		r.Put("/compliance/retention", h.requireAdmin(h.handleUpsertRetentionPolicy))
 		r.Post("/compliance/retention/purge", h.requireAdmin(h.handlePurgeExpiredAudits))
@@ -1691,7 +1692,7 @@ func (h *Handler) handleRotateKey(w http.ResponseWriter, r *http.Request) {
 		Alg string `json:"alg"`
 	}
 	_ = decodeJSON(r, &req)
-	sk, err := h.Svc.RotateSigningKey(r.Context(), firstNonEmpty(req.Alg, "RS256"), cc.Identity.User.Username)
+	sk, err := h.Svc.RotateSigningKey(r.Context(), req.Alg, cc.Identity.User.Username)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "KEY_ROTATE_FAILED", err.Error())
 		return

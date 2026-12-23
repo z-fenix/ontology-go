@@ -12,6 +12,7 @@ import type {
   AuditArchiveRunSummary,
   AuditIntegrityReport,
   AuditRetentionPolicy,
+  CryptoProfileBaseline,
   EvaluatedLiveReport,
   GraphNodeRef,
   GraphTimelineResult,
@@ -3555,7 +3556,7 @@ export function revokeJITElevation(cfg: SessionConfig, id: string, note?: string
 export async function exportComplianceBundleZIP(
   cfg: SessionConfig,
   payload: { from?: string; to?: string; justification: string },
-): Promise<{ blob: Blob; filename: string; sha256: string; watermark: string }> {
+): Promise<{ blob: Blob; filename: string; sha256: string; watermark: string; hashAlg: string; signatureAlg: string }> {
   const headers = buildHeaders(cfg, false, {
     "Content-Type": "application/json",
     "X-Justification": payload.justification,
@@ -3580,8 +3581,10 @@ export async function exportComplianceBundleZIP(
   const filename = m?.[1] || `compliance-audit-${Date.now()}.zip`;
   const sha256 = res.headers.get("X-Compliance-Bundle-SHA256") || "";
   const watermark = res.headers.get("X-Compliance-Watermark") || "";
+  const hashAlg = res.headers.get("X-Compliance-Hash-Alg") || "SHA256";
+  const signatureAlg = res.headers.get("X-Compliance-Signature-Alg") || "RS256";
   const blob = await res.blob();
-  return { blob, filename, sha256, watermark };
+  return { blob, filename, sha256, watermark, hashAlg, signatureAlg };
 }
 
 export async function listReadAudits(
@@ -3613,6 +3616,10 @@ export async function listReadAudits(
 
 export function getAuditIntegrity(cfg: SessionConfig): Promise<AuditIntegrityReport> {
   return requestJson<AuditIntegrityReport>(IAM_URL, `/api/v1/iam/compliance/integrity`, cfg);
+}
+
+export function getCryptoProfileBaseline(cfg: SessionConfig): Promise<CryptoProfileBaseline> {
+  return requestJson<CryptoProfileBaseline>(IAM_URL, `/api/v1/iam/compliance/crypto-profile`, cfg);
 }
 
 export function getAuditRetentionPolicy(cfg: SessionConfig): Promise<AuditRetentionPolicy> {

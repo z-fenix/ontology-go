@@ -3615,10 +3615,12 @@ export interface AuditLedgerStatus {
   table: string;
   totalRows: number;
   hashedRows: number;
+  hashAlgCounts?: Record<string, number>;
   chainVerified: boolean;
   oldestRecord?: string;
   newestRecord?: string;
   latestHash?: string;
+  latestHashAlg?: string;
 }
 
 export interface AuditIntegrityReport {
@@ -3628,7 +3630,27 @@ export interface AuditIntegrityReport {
   retentionDays: number;
   readAuditMode: string;
   minRetentionDays: number;
+  cryptoProfile?: string;
+  activeHashAlg?: string;
+  cipher?: string;
+  jwtSigningAlg?: string;
+  activeKid?: string;
   ledgers: AuditLedgerStatus[];
+}
+
+export interface CryptoProfileBaseline {
+  profile: "standard" | "gm" | string;
+  cipher: string;
+  cipherPrefix: string;
+  hashAlg: "SHA256" | "SM3" | string;
+  jwtSigningAlg: string;
+  activeKid?: string;
+  supportedSigningAlgs: string[];
+  gmSelfTestPassed: boolean;
+  allChainsValid: boolean;
+  totalByHashAlg: Record<string, number>;
+  ledgers?: AuditLedgerStatus[];
+  checkedAt: string;
 }
 
 export interface PurgeResult {

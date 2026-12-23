@@ -15,6 +15,7 @@ import (
 
 	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/authz"
+	ontocrypto "github.com/acme/ontology/internal/crypto"
 	"github.com/acme/ontology/internal/iam"
 	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/secrets"
@@ -37,6 +38,14 @@ type Platform struct {
 
 	IAMMasterKey, IAMMasterKeyPrevious         string
 	SecretsMasterKey, SecretsMasterKeyPrevious string
+	CryptoProfile                              ontocrypto.Profile
+}
+
+func (p *Platform) activeCryptoProfile() ontocrypto.Profile {
+	if p != nil && p.CryptoProfile != "" {
+		return p.CryptoProfile
+	}
+	return ontocrypto.CurrentProfile()
 }
 
 // Report is what Check found.
@@ -186,7 +195,7 @@ func (p *Platform) checkKeys(ctx context.Context, r *Report, orgs []string) erro
 		if err != nil {
 			return err
 		}
-		box, err := iam.NewSecretBoxWithPrevious(key, prevKeys)
+		box, err := iam.NewSecretBoxWithProfile(p.activeCryptoProfile(), key, prevKeys)
 		if err != nil {
 			return err
 		}
@@ -251,7 +260,7 @@ func (p *Platform) checkKeys(ctx context.Context, r *Report, orgs []string) erro
 				if secretKey == nil {
 					return nil
 				}
-				_, usedLegacy, derr := secrets.DecryptWithKeyring(secretKey, prevSecretKeys, ciphertext, nonce)
+				_, usedLegacy, derr := secrets.DecryptWithKeyringProfile(p.activeCryptoProfile(), secretKey, prevSecretKeys, ciphertext, nonce)
 				if derr != nil {
 					unreadable++
 				} else if usedLegacy {

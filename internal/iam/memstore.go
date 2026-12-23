@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/acme/ontology/internal/audit"
+	ontocrypto "github.com/acme/ontology/internal/crypto"
 )
 
 // MemStore is a thread-safe in-memory Store for unit tests.
@@ -1034,7 +1035,12 @@ func (m *MemStore) InsertAuditLog(_ context.Context, l *AuditLog) error {
 		l.CreatedAt = prevTime.Add(time.Microsecond)
 	}
 	l.PrevHash = prev
-	l.EntryHash = audit.ComputeIAMAuditHash(l.PrevHash, l.OrgID, l.ActorID, l.Action, l.TargetType, l.TargetID, l.Outcome, l.IPAddr, l.CreatedAt)
+	if l.HashAlg == "" {
+		l.HashAlg = ontocrypto.DefaultHashAlg()
+	} else {
+		l.HashAlg = ontocrypto.NormalizeHashAlg(l.HashAlg)
+	}
+	l.EntryHash = audit.ComputeIAMAuditHashWithAlg(l.HashAlg, l.PrevHash, l.OrgID, l.ActorID, l.Action, l.TargetType, l.TargetID, l.Outcome, l.IPAddr, l.CreatedAt)
 	m.audits = append(m.audits, *l)
 	return nil
 }

@@ -3,7 +3,7 @@ COMPOSE ?= docker compose -f docker-compose.dev.yaml
 BACKUP_COMPOSE ?= $(COMPOSE) -f docker-compose.backup.yaml
 TEST_DSN ?= postgres://onto:onto@localhost:5432/ontology?sslmode=disable
 
-.PHONY: web-install web-build web-dev console-install console-build console-test console-dev supply-chain-install supply-chain-build supply-chain-dev enterprise-workbench-install enterprise-workbench-build enterprise-workbench-dev validate-supply-chain publish-supply-chain validate-enterprise-agent publish-enterprise-agent tidy fmt vet test test-integration build validate-example sarif-example diff-server ddl-example lint dev-up dev-down dev-reset backup-up restore-drill test-restore dev-full-up dev-full-down dev-full-logs run-oms run-action publish-example run-action-fga fga-init fga-sync-once run-indexer run-query run-mcp sdk-example test-runtimes run-py-functions obs-up obs-down docker-build offline-package test-offline test-upgrade helm-lint run-query-fga run-indexer-loop run-fga-sync-loop loadtest-ontology loadtest-seed loadtest-reopen loadtest-actions loadtest-actions-writeback loadtest-query loadtest-paging loadtest-indexer run-graphql openapi-example openapi-lint sdk-example-python sdk-example-java ratelimit-up ratelimit-down search-up search-down functions-up functions-down
+.PHONY: web-install web-build web-dev console-install console-build console-test console-dev supply-chain-install supply-chain-build supply-chain-dev enterprise-workbench-install enterprise-workbench-build enterprise-workbench-dev validate-supply-chain publish-supply-chain validate-enterprise-agent publish-enterprise-agent tidy fmt vet test test-integration build build-arm64 build-loong64 validate-example sarif-example diff-server ddl-example lint dev-up dev-down dev-reset backup-up restore-drill test-restore dev-full-up dev-full-down dev-full-logs run-oms run-action publish-example run-action-fga fga-init fga-sync-once run-indexer run-query run-mcp sdk-example test-runtimes run-py-functions obs-up obs-down docker-build offline-package test-offline test-upgrade helm-lint run-query-fga run-indexer-loop run-fga-sync-loop loadtest-ontology loadtest-seed loadtest-reopen loadtest-actions loadtest-actions-writeback loadtest-query loadtest-paging loadtest-indexer run-graphql openapi-example openapi-lint sdk-example-python sdk-example-java ratelimit-up ratelimit-down search-up search-down functions-up functions-down
 
 tidy:
 	$(GO) mod tidy
@@ -52,6 +52,13 @@ build:
 	$(GO) build -trimpath -o bin/supply-chain-functions ./examples/supply-chain/functions
 	$(GO) build -trimpath -o bin/enterprise-agent-functions ./examples/enterprise-agent/functions
 	$(GO) build -trimpath -o bin/seed ./cmd/seed
+
+# Pure-Go zero-CGO cross-compilation verification for Chinese domestic CPU architectures.
+build-arm64:
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 $(GO) build -trimpath ./cmd/...
+
+build-loong64:
+	GOOS=linux GOARCH=loong64 CGO_ENABLED=0 $(GO) build -trimpath ./cmd/...
 
 validate-example: build
 	./bin/ontoctl validate examples/ontology --schema
@@ -257,6 +264,7 @@ helm-lint:
 	  --set components.automate.enabled=true \
 	  --set storage.s3.endpoint=https://s3.example.com --set backup.attachments.enabled=true \
 	  --set backup.attachments.destination.endpoint=https://s3.backup.example.com --set backup.attachments.destination.bucket=ontology \
+	  --set security.cryptoProfile=gm --set tlcp.enabled=true --set tlcp.secretName=ontology-tlcp-certs \
 	  --set recovery.enabled=true > /dev/null
 
 # ---------- load tests (loadtest/README.md) ----------

@@ -2,8 +2,6 @@ package audit
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	ontocrypto "github.com/acme/ontology/internal/crypto"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -56,10 +55,12 @@ type ErasureReceipt struct {
 	SuppressResync bool           `json:"suppressResync"`
 	Summary        map[string]any `json:"summary,omitempty"`
 	ReceiptSHA256  string         `json:"receiptSha256"`
+	HashAlg        string         `json:"hashAlg,omitempty"`
 	RecordedAt     time.Time      `json:"recordedAt"`
 }
 
-// ComputeErasureReceiptSHA256 computes a deterministic tamper-evident digest over an ErasureReceipt.
+// ComputeErasureReceiptSHA256 computes a deterministic tamper-evident digest over an ErasureReceipt
+// using r.HashAlg (SHA-256 by default, SM3 in gm mode).
 func ComputeErasureReceiptSHA256(r ErasureReceipt) string {
 	sumBytes, _ := json.Marshal(r.Summary)
 	if len(sumBytes) == 0 {
@@ -68,8 +69,7 @@ func ComputeErasureReceiptSHA256(r ErasureReceipt) string {
 	payload := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%t|%s|%s",
 		r.OrgID, r.TargetKind, r.Ontology, r.ObjectType, r.TargetID,
 		r.Actor, r.Justification, r.SuppressResync, string(sumBytes), CanonicalTime(r.RecordedAt))
-	sum := sha256.Sum256([]byte(payload))
-	return hex.EncodeToString(sum[:])
+	return ontocrypto.HashHex(ontocrypto.NormalizeHashAlg(r.HashAlg), []byte(payload))
 }
 
 // DataErasurePolicyRequirement queries active DATA_ERASURE checkpoint policies in PostgreSQL and returns
@@ -157,19 +157,19 @@ LIMIT 1`, orgID).Scan(&prevHash, &prevTime)
 		if !prevTime.IsZero() && !now.After(prevTime) {
 			now = prevTime.Add(time.Microsecond)
 		}
-		payload := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
-			prevHash, orgID, "DATA_ERASURE", actor, resourceType, resourceID,
-			actionName, justification, "ALLOWED", CanonicalTime(now))
-		sum := sha256.Sum256([]byte(payload))
-		entryHash := hex.EncodeToString(sum[:])
+		hashAlg := ontocrypto.DefaultHashAlg()
+		entryHash := ComputeCheckpointHashWithAlg(
+			hashAlg, prevHash, orgID, "DATA_ERASURE", actor, resourceType, resourceID,
+			actionName, justification, "ALLOWED", now,
+		)
 
 		_, err = tx.Exec(ctx, `
 INSERT INTO iam.checkpoint_event
   (id, org_id, policy_id, scope_kind, actor, actor_roles, resource_type, resource_id, action_name,
-   justification, outcome, metadata, prev_hash, entry_hash, recorded_at)
-VALUES ($1,$2,$3,'DATA_ERASURE',$4,$5,$6,$7,$8,$9,'ALLOWED',$10::jsonb,$11,$12,$13)`,
+   justification, outcome, metadata, prev_hash, entry_hash, hash_alg, recorded_at)
+VALUES ($1,$2,$3,'DATA_ERASURE',$4,$5,$6,$7,$8,$9,'ALLOWED',$10::jsonb,$11,$12,$13,$14)`,
 			id, orgID, policyID, actor, actorRoles, resourceType, resourceID, actionName,
-			justification, string(metaJSON), prevHash, entryHash, now)
+			justification, string(metaJSON), prevHash, entryHash, hashAlg, now)
 		return err
 	})
 }
@@ -193,6 +193,11 @@ func InsertErasureReceipt(ctx context.Context, pool *pgxpool.Pool, rec ErasureRe
 	if rec.Summary == nil {
 		rec.Summary = map[string]any{}
 	}
+	if rec.HashAlg == "" {
+		rec.HashAlg = ontocrypto.DefaultHashAlg()
+	} else {
+		rec.HashAlg = ontocrypto.NormalizeHashAlg(rec.HashAlg)
+	}
 	if rec.ReceiptSHA256 == "" {
 		rec.ReceiptSHA256 = ComputeErasureReceiptSHA256(rec)
 	}
@@ -202,13 +207,13 @@ func InsertErasureReceipt(ctx context.Context, pool *pgxpool.Pool, rec ErasureRe
 	err := tenant.WithTx(ctx, pool, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 INSERT INTO iam.erasure_receipt
-  (id, org_id, target_kind, ontology, object_type, target_id, actor, justification, suppress_resync, summary, receipt_sha256, recorded_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12)
-RETURNING id, org_id, target_kind, ontology, object_type, target_id, actor, justification, suppress_resync, summary, receipt_sha256, recorded_at`,
+  (id, org_id, target_kind, ontology, object_type, target_id, actor, justification, suppress_resync, summary, receipt_sha256, hash_alg, recorded_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13)
+RETURNING id, org_id, target_kind, ontology, object_type, target_id, actor, justification, suppress_resync, summary, receipt_sha256, hash_alg, recorded_at`,
 			rec.ID, rec.OrgID, rec.TargetKind, rec.Ontology, rec.ObjectType, rec.TargetID,
-			rec.Actor, rec.Justification, rec.SuppressResync, string(sumJSON), rec.ReceiptSHA256, rec.RecordedAt,
+			rec.Actor, rec.Justification, rec.SuppressResync, string(sumJSON), rec.ReceiptSHA256, rec.HashAlg, rec.RecordedAt,
 		).Scan(&out.ID, &out.OrgID, &out.TargetKind, &out.Ontology, &out.ObjectType, &out.TargetID,
-			&out.Actor, &out.Justification, &out.SuppressResync, &outSum, &out.ReceiptSHA256, &out.RecordedAt)
+			&out.Actor, &out.Justification, &out.SuppressResync, &outSum, &out.ReceiptSHA256, &out.HashAlg, &out.RecordedAt)
 	})
 	if err != nil {
 		return nil, err

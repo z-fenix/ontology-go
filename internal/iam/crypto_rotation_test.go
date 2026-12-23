@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/hex"
 	"testing"
+
+	ontocrypto "github.com/acme/ontology/internal/crypto"
 )
 
 func TestSecretBoxZeroDowntimeKeyringRotation(t *testing.T) {
@@ -74,5 +76,62 @@ func TestSecretBoxZeroDowntimeKeyringRotation(t *testing.T) {
 	}
 	if _, err := finalBox.Decrypt(ctOld); err == nil {
 		t.Fatal("expected finalBox.Decrypt(ctOld) to fail after dropping previous keys")
+	}
+}
+
+func TestSecretBoxDualModeStandardToGMAndRollback(t *testing.T) {
+	k1 := bytes.Repeat([]byte{0x55}, 32)
+	k2 := bytes.Repeat([]byte{0x66}, 32)
+	secret := []byte("saml-idp-client-secret-and-totp-seed")
+
+	// Start in standard profile (AES-256-GCM, prefix v1:).
+	stdBox, err := NewSecretBoxWithProfile(ontocrypto.ProfileStandard, k1, nil)
+	if err != nil {
+		t.Fatalf("NewSecretBoxWithProfile standard: %v", err)
+	}
+	v1CT, err := stdBox.Encrypt(secret)
+	if err != nil {
+		t.Fatalf("Encrypt standard: %v", err)
+	}
+	if !bytes.HasPrefix(v1CT, ontocrypto.PrefixStandard) {
+		t.Fatalf("expected v1: prefix, got %q", v1CT[:4])
+	}
+
+	// Switch to GM profile (SM4-GCM, prefix gm1:) while rotating KEK k1 -> k2.
+	gmBox, err := NewSecretBoxWithProfile(ontocrypto.ProfileGM, k2, [][]byte{k1})
+	if err != nil {
+		t.Fatalf("NewSecretBoxWithProfile gm: %v", err)
+	}
+	needs, pt, err := gmBox.NeedsReencrypt(v1CT)
+	if err != nil || !needs || !bytes.Equal(pt, secret) {
+		t.Fatalf("gmBox.NeedsReencrypt(v1CT): needs=%v pt=%q err=%v", needs, pt, err)
+	}
+	gmCT, err := gmBox.Encrypt(pt)
+	if err != nil {
+		t.Fatalf("gmBox.Encrypt: %v", err)
+	}
+	if !bytes.HasPrefix(gmCT, ontocrypto.PrefixGM) {
+		t.Fatalf("expected gm1: prefix, got %q", gmCT[:4])
+	}
+	needsAfter, ptAfter, err := gmBox.NeedsReencrypt(gmCT)
+	if err != nil || needsAfter || !bytes.Equal(ptAfter, secret) {
+		t.Fatalf("gmBox.NeedsReencrypt(gmCT): needs=%v pt=%q err=%v", needsAfter, ptAfter, err)
+	}
+
+	// Bidirectional rollback: switch back to standard profile with k2, verify gm1: is flagged & re-encrypted to v1:.
+	rollbackStd, err := NewSecretBoxWithProfile(ontocrypto.ProfileStandard, k2, nil)
+	if err != nil {
+		t.Fatalf("rollback box: %v", err)
+	}
+	needsBack, ptBack, err := rollbackStd.NeedsReencrypt(gmCT)
+	if err != nil || !needsBack || !bytes.Equal(ptBack, secret) {
+		t.Fatalf("rollbackStd.NeedsReencrypt(gmCT): needs=%v pt=%q err=%v", needsBack, ptBack, err)
+	}
+	v1Back, err := rollbackStd.Encrypt(ptBack)
+	if err != nil || !bytes.HasPrefix(v1Back, ontocrypto.PrefixStandard) {
+		t.Fatalf("rollback encrypt: err=%v", err)
+	}
+	if needsFinal, _, err := rollbackStd.NeedsReencrypt(v1Back); err != nil || needsFinal {
+		t.Fatalf("rollbackStd.NeedsReencrypt(v1Back): needs=%v err=%v", needsFinal, err)
 	}
 }

@@ -1,18 +1,14 @@
-// Package secrets provides an AES-256-GCM tenant-isolated Secrets Vault, outbound Egress
-// Allowlist enforcement, and HMAC-SHA256 webhook payload signing.
+// Package secrets provides a dual-mode (AES-256-GCM / SM4-GCM) tenant-isolated Secrets Vault,
+// outbound Egress Allowlist enforcement, and HMAC-SHA256 webhook payload signing.
 package secrets
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"regexp"
@@ -24,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/audit"
+	ontocrypto "github.com/acme/ontology/internal/crypto"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/tenant"
@@ -94,64 +91,40 @@ func ParsePreviousMasterKeys(raw string) ([][]byte, error) {
 	return out, nil
 }
 
-// Encrypt seals plaintext using AES-256-GCM with a freshly generated 12-byte random nonce.
+// Encrypt seals plaintext using the active ONTO_CRYPTO_PROFILE ("v1:" AES-256-GCM or "gm1:" SM4-GCM)
+// with a freshly generated 12-byte random nonce.
 func Encrypt(key, plaintext []byte) (ciphertext, nonce []byte, err error) {
-	if len(key) != 32 {
-		return nil, nil, fmt.Errorf("aes-256-gcm key must be 32 bytes, got %d", len(key))
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, nil, err
-	}
-	nonce = make([]byte, gcm.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return nil, nil, fmt.Errorf("generate nonce: %w", err)
-	}
-	ciphertext = gcm.Seal(nil, nonce, plaintext, nil)
-	return ciphertext, nonce, nil
+	return EncryptWithProfile(ontocrypto.CurrentProfile(), key, plaintext)
 }
 
-// Decrypt opens an AES-256-GCM ciphertext using key and nonce.
+// EncryptWithProfile seals plaintext using an explicit cryptographic profile ("standard" or "gm").
+func EncryptWithProfile(profile ontocrypto.Profile, key, plaintext []byte) (ciphertext, nonce []byte, err error) {
+	return ontocrypto.SealSplit(profile, key, plaintext)
+}
+
+// Decrypt opens a versioned ("v1:" / "gm1:") or pre-versioned legacy AES-256-GCM ciphertext using key and nonce.
 func Decrypt(key, ciphertext, nonce []byte) ([]byte, error) {
-	if len(key) != 32 {
-		return nil, fmt.Errorf("aes-256-gcm key must be 32 bytes, got %d", len(key))
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	if len(nonce) != gcm.NonceSize() {
-		return nil, fmt.Errorf("invalid nonce length %d", len(nonce))
-	}
-	pt, err := gcm.Open(nil, nonce, ciphertext, nil)
-	if err != nil {
-		return nil, fmt.Errorf("decrypt secret: %w", err)
-	}
-	return pt, nil
+	pt, _, _, err := ontocrypto.OpenSplitWithKeyring(ontocrypto.CurrentProfile(), key, nil, ciphertext, nonce)
+	return pt, err
 }
 
-// DecryptWithKeyring tries primary first, then falls back through previous keys during KEK rotation.
-// When a previous key succeeds, usedLegacy is true and onto_crypto_legacy_key_decrypts_total{scope="secrets"} is incremented.
+// DecryptWithKeyring tries primary first, then falls back through previous keys during KEK or crypto-profile rotation.
+// When a previous key is used OR the ciphertext profile differs from active, usedLegacy is true and
+// onto_crypto_legacy_key_decrypts_total{scope="secrets"} is incremented.
 func DecryptWithKeyring(primary []byte, previous [][]byte, ciphertext, nonce []byte) (plaintext []byte, usedLegacy bool, err error) {
-	pt, primaryErr := Decrypt(primary, ciphertext, nonce)
-	if primaryErr == nil {
-		return pt, false, nil
+	return DecryptWithKeyringProfile(ontocrypto.CurrentProfile(), primary, previous, ciphertext, nonce)
+}
+
+// DecryptWithKeyringProfile decrypts ciphertext/nonce against an explicit active profile and keyring.
+func DecryptWithKeyringProfile(profile ontocrypto.Profile, primary []byte, previous [][]byte, ciphertext, nonce []byte) (plaintext []byte, usedLegacy bool, err error) {
+	pt, usedLegacy, _, err := ontocrypto.OpenSplitWithKeyring(profile, primary, previous, ciphertext, nonce)
+	if err != nil {
+		return nil, false, err
 	}
-	for _, pk := range previous {
-		if pt, err := Decrypt(pk, ciphertext, nonce); err == nil {
-			metrics.CountCryptoLegacyDecrypt("secrets")
-			return pt, true, nil
-		}
+	if usedLegacy {
+		metrics.CountCryptoLegacyDecrypt("secrets")
 	}
-	return nil, false, primaryErr
+	return pt, usedLegacy, nil
 }
 
 // MaskSecret returns a safe display preview that never leaks the full secret value.
@@ -227,10 +200,11 @@ type AuditEntry struct {
 	Detail     string    `json:"detail,omitempty"`
 	PrevHash   string    `json:"prevHash,omitempty"`
 	EntryHash  string    `json:"entryHash,omitempty"`
+	HashAlg    string    `json:"hashAlg,omitempty"`
 	RecordedAt time.Time `json:"recordedAt"`
 }
 
-// InsertSecretAudit appends a SHA-256 hash-chained row into oms.secret_audit within tx.
+// InsertSecretAudit appends a SHA-256 or SM3 hash-chained row into oms.secret_audit within tx.
 func InsertSecretAudit(ctx context.Context, tx pgx.Tx, orgID, secretName, action, actor, consumer, detail string) error {
 	if orgID == "" {
 		orgID = tenant.DefaultOrgID
@@ -253,19 +227,28 @@ LIMIT 1`, orgID).Scan(&prevHash, &prevTime)
 	if !prevTime.IsZero() && !now.After(prevTime) {
 		now = prevTime.Add(time.Microsecond)
 	}
-	entryHash := audit.ComputeSecretAuditHash(prevHash, orgID, secretName, action, actor, consumer, detail, now)
+	hashAlg := ontocrypto.DefaultHashAlg()
+	entryHash := audit.ComputeSecretAuditHashWithAlg(hashAlg, prevHash, orgID, secretName, action, actor, consumer, detail, now)
 	_, err = tx.Exec(ctx, `
-INSERT INTO oms.secret_audit (org_id, secret_name, action, actor, consumer, detail, prev_hash, entry_hash, recorded_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		orgID, secretName, action, actor, consumer, detail, prevHash, entryHash, now)
+INSERT INTO oms.secret_audit (org_id, secret_name, action, actor, consumer, detail, prev_hash, entry_hash, hash_alg, recorded_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		orgID, secretName, action, actor, consumer, detail, prevHash, entryHash, hashAlg, now)
 	return err
 }
 
-// Store persists tenant-isolated AES-256-GCM encrypted secrets in PostgreSQL (oms.tenant_secret).
+// Store persists tenant-isolated AES-256-GCM or SM4-GCM encrypted secrets in PostgreSQL (oms.tenant_secret).
 type Store struct {
 	Pool         *pgxpool.Pool
 	MasterKey    []byte
 	PreviousKeys [][]byte
+	Profile      ontocrypto.Profile
+}
+
+func (s *Store) activeProfile() ontocrypto.Profile {
+	if s != nil && s.Profile != "" {
+		return s.Profile
+	}
+	return ontocrypto.CurrentProfile()
 }
 
 // NewStore builds a Store with an explicit 32-byte AES-256 master key.
@@ -326,7 +309,7 @@ func (s *Store) Set(ctx context.Context, actor string, req SetSecretRequest) (*S
 	if err != nil {
 		return nil, err
 	}
-	ct, nonce, err := Encrypt(s.MasterKey, []byte(req.Value))
+	ct, nonce, err := EncryptWithProfile(s.activeProfile(), s.MasterKey, []byte(req.Value))
 	if err != nil {
 		return nil, fmt.Errorf("encrypt secret: %w", err)
 	}
@@ -448,7 +431,7 @@ func (s *Store) ListAudit(ctx context.Context, limit int) ([]AuditEntry, error) 
 	out := []AuditEntry{}
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-SELECT id, org_id, secret_name, action, actor, consumer, detail, prev_hash, entry_hash, recorded_at
+SELECT id, org_id, secret_name, action, actor, consumer, detail, prev_hash, entry_hash, hash_alg, recorded_at
 FROM oms.secret_audit
 WHERE org_id = $1
 ORDER BY recorded_at DESC, id DESC
@@ -459,7 +442,7 @@ LIMIT $2`, orgID, limit)
 		defer rows.Close()
 		for rows.Next() {
 			var e AuditEntry
-			if err := rows.Scan(&e.ID, &e.OrgID, &e.SecretName, &e.Action, &e.Actor, &e.Consumer, &e.Detail, &e.PrevHash, &e.EntryHash, &e.RecordedAt); err != nil {
+			if err := rows.Scan(&e.ID, &e.OrgID, &e.SecretName, &e.Action, &e.Actor, &e.Consumer, &e.Detail, &e.PrevHash, &e.EntryHash, &e.HashAlg, &e.RecordedAt); err != nil {
 				return err
 			}
 			out = append(out, e)
@@ -502,7 +485,7 @@ WHERE org_id = $1 AND name = $2`, orgID, name).Scan(&ct, &nonce, &keyVer)
 	if err != nil {
 		return "", err
 	}
-	pt, _, err := DecryptWithKeyring(s.MasterKey, s.PreviousKeys, ct, nonce)
+	pt, _, err := DecryptWithKeyringProfile(s.activeProfile(), s.MasterKey, s.PreviousKeys, ct, nonce)
 	if err != nil {
 		return "", err
 	}

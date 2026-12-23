@@ -2,8 +2,6 @@ package iam
 
 import (
 	"crypto"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -24,53 +22,66 @@ import (
 	"strings"
 	"time"
 
+	"github.com/emmansun/gmsm/sm2"
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 	"golang.org/x/crypto/argon2"
 
+	ontocrypto "github.com/acme/ontology/internal/crypto"
 	"github.com/acme/ontology/internal/platform/metrics"
 )
 
 // EnvMasterKeyPrevious holds comma-separated retired 32-byte IAM KEKs kept for zero-downtime rotation reads.
 const EnvMasterKeyPrevious = "ONTO_IAM_MASTER_KEY_PREVIOUS"
 
-// SecretBox encrypts with the current primary key and decrypts with primary or previous keys (AES-256-GCM).
+// SecretBox encrypts with the current primary key using the active cryptographic profile
+// (AES-256-GCM with "v1:" prefix in standard mode, SM4-GCM with "gm1:" prefix in gm mode)
+// and transparently decrypts "v1:", "gm1:", and pre-versioned legacy ciphertexts across
+// primary and retired previous keys.
 type SecretBox struct {
-	aead     cipher.AEAD
-	previous []cipher.AEAD
+	profile  ontocrypto.Profile
+	primary  []byte
+	previous [][]byte
 }
 
-// NewSecretBox constructs a SecretBox from a single 32-byte primary key.
+// NewSecretBox constructs a SecretBox from a single 32-byte primary key using the active ONTO_CRYPTO_PROFILE.
 func NewSecretBox(key []byte) (*SecretBox, error) {
-	return NewSecretBoxWithPrevious(key, nil)
+	return NewSecretBoxWithProfile(ontocrypto.CurrentProfile(), key, nil)
 }
 
 // NewSecretBoxWithPrevious constructs a SecretBox with a primary key for writes/reads and optional retired keys for fallback reads.
 func NewSecretBoxWithPrevious(key []byte, previous [][]byte) (*SecretBox, error) {
-	aead, err := newGCM(key)
-	if err != nil {
-		return nil, err
-	}
-	prev := make([]cipher.AEAD, 0, len(previous))
-	for i, pk := range previous {
-		pa, err := newGCM(pk)
-		if err != nil {
-			return nil, fmt.Errorf("previous master key #%d: %w", i+1, err)
-		}
-		prev = append(prev, pa)
-	}
-	return &SecretBox{aead: aead, previous: prev}, nil
+	return NewSecretBoxWithProfile(ontocrypto.CurrentProfile(), key, previous)
 }
 
-func newGCM(key []byte) (cipher.AEAD, error) {
-	if len(key) != 32 {
-		return nil, fmt.Errorf("master key must be exactly 32 bytes, got %d", len(key))
+// NewSecretBoxWithProfile constructs a SecretBox pinned to an explicit cryptographic profile (standard or gm).
+func NewSecretBoxWithProfile(profile ontocrypto.Profile, key []byte, previous [][]byte) (*SecretBox, error) {
+	if profile == "" {
+		profile = ontocrypto.ProfileStandard
 	}
-	blk, err := aes.NewCipher(key)
-	if err != nil {
+	if _, err := ontocrypto.NewAEAD(profile, key); err != nil {
 		return nil, err
 	}
-	return cipher.NewGCM(blk)
+	primaryCopy := make([]byte, len(key))
+	copy(primaryCopy, key)
+	prev := make([][]byte, 0, len(previous))
+	for i, pk := range previous {
+		if _, err := ontocrypto.NewAEAD(profile, pk); err != nil {
+			return nil, fmt.Errorf("previous master key #%d: %w", i+1, err)
+		}
+		cp := make([]byte, len(pk))
+		copy(cp, pk)
+		prev = append(prev, cp)
+	}
+	return &SecretBox{profile: profile, primary: primaryCopy, previous: prev}, nil
+}
+
+// Profile returns the active cryptographic profile configured for this SecretBox.
+func (b *SecretBox) Profile() ontocrypto.Profile {
+	if b == nil || b.profile == "" {
+		return ontocrypto.ProfileStandard
+	}
+	return b.profile
 }
 
 // ParsePreviousKeys decodes a comma-separated list of 32-byte keys (64-char hex or base64).
@@ -139,19 +150,15 @@ func parseKeyMaterial(s string) ([]byte, error) {
 	return nil, errors.New("ONTO_IAM_MASTER_KEY must decode to 32 bytes (64 hex chars or base64)")
 }
 
-// Encrypt encrypts plaintext into nonce||ciphertext.
+// Encrypt encrypts plaintext into <prefix>||nonce||ciphertext using the active profile ("v1:" AES-256-GCM or "gm1:" SM4-GCM).
 func (b *SecretBox) Encrypt(plaintext []byte) ([]byte, error) {
-	nonce := make([]byte, b.aead.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
-	return b.aead.Seal(nonce, nonce, plaintext, nil), nil
+	return ontocrypto.SealBlob(b.Profile(), b.primary, plaintext)
 }
 
-// Decrypt authenticates and decrypts nonce||ciphertext, falling back to configured previous keys
-// during zero-downtime master key rotation.
+// Decrypt authenticates and decrypts versioned ("v1:" / "gm1:") or pre-versioned legacy ciphertexts,
+// falling back to configured previous keys during zero-downtime key or crypto-profile rotation.
 func (b *SecretBox) Decrypt(ciphertext []byte) ([]byte, error) {
-	pt, usedLegacy, err := b.decryptWithKeyring(ciphertext)
+	pt, usedLegacy, _, err := ontocrypto.OpenBlobWithKeyring(b.Profile(), b.primary, b.previous, ciphertext)
 	if err != nil {
 		return nil, err
 	}
@@ -161,34 +168,14 @@ func (b *SecretBox) Decrypt(ciphertext []byte) ([]byte, error) {
 	return pt, nil
 }
 
-// NeedsReencrypt checks whether ciphertext decrypts only under a previous key (and therefore needs re-encryption).
+// NeedsReencrypt checks whether ciphertext decrypts under a previous key or uses a different
+// cryptographic profile than active (e.g. "v1:" when active profile is "gm", or "gm1:" when "standard").
 func (b *SecretBox) NeedsReencrypt(ciphertext []byte) (needs bool, plaintext []byte, err error) {
-	pt, usedLegacy, derr := b.decryptWithKeyring(ciphertext)
+	pt, usedLegacy, _, derr := ontocrypto.OpenBlobWithKeyring(b.Profile(), b.primary, b.previous, ciphertext)
 	if derr != nil {
 		return false, nil, derr
 	}
 	return usedLegacy, pt, nil
-}
-
-func (b *SecretBox) decryptWithKeyring(ciphertext []byte) (plaintext []byte, usedLegacy bool, err error) {
-	ns := b.aead.NonceSize()
-	if len(ciphertext) < ns {
-		return nil, false, errors.New("ciphertext too short")
-	}
-	pt, primaryErr := b.aead.Open(nil, ciphertext[:ns], ciphertext[ns:], nil)
-	if primaryErr == nil {
-		return pt, false, nil
-	}
-	for _, prev := range b.previous {
-		pns := prev.NonceSize()
-		if len(ciphertext) < pns {
-			continue
-		}
-		if pt, err := prev.Open(nil, ciphertext[:pns], ciphertext[pns:], nil); err == nil {
-			return pt, true, nil
-		}
-	}
-	return nil, false, primaryErr
 }
 
 // Argon2id parameters (OWASP recommended baseline for interactive logins).
@@ -343,11 +330,11 @@ func VerifyPKCE(verifier, challenge, method string) bool {
 	}
 }
 
-// GenerateSigningKey generates a new RS256 or ES256 keypair, builds its public JWK,
+// GenerateSigningKey generates a new RS256, ES256, or SM2 keypair, builds its public JWK,
 // and encrypts the PKCS8 private key PEM with box.
 func GenerateSigningKey(alg string, box *SecretBox) (*SigningKey, error) {
 	if alg == "" {
-		alg = "RS256"
+		alg = box.Profile().DefaultSigningAlg()
 	}
 	kid := "key-" + strings.ToLower(hex.EncodeToString(randBytes(6)))
 	var (
@@ -394,8 +381,18 @@ func GenerateSigningKey(alg string, box *SecretBox) (*SigningKey, error) {
 			"x":   base64.RawURLEncoding.EncodeToString(xBytes),
 			"y":   base64.RawURLEncoding.EncodeToString(yBytes),
 		}
+	case ontocrypto.AlgSM2:
+		priv, gerr := ontocrypto.GenerateSM2Key()
+		if gerr != nil {
+			return nil, gerr
+		}
+		privDER, err = ontocrypto.MarshalSM2PrivateKeyPKCS8(priv)
+		if err != nil {
+			return nil, err
+		}
+		jwk = ontocrypto.SM2PublicJWK(kid, &priv.PublicKey)
 	default:
-		return nil, fmt.Errorf("unsupported signing algorithm %q (want RS256 or ES256)", alg)
+		return nil, fmt.Errorf("unsupported signing algorithm %q (want RS256, ES256, or SM2)", alg)
 	}
 	pemBlock := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privDER})
 	encPEM, err := box.Encrypt(pemBlock)
@@ -416,7 +413,7 @@ func GenerateSigningKey(alg string, box *SecretBox) (*SigningKey, error) {
 	}, nil
 }
 
-// ParsePrivateKey decrypts and parses a SigningKey's private key.
+// ParsePrivateKey decrypts and parses a SigningKey's private key (RSA, ECDSA, or SM2).
 func ParsePrivateKey(sk *SigningKey, box *SecretBox) (crypto.Signer, error) {
 	pemBytes, err := box.Decrypt(sk.PrivatePEMEnc)
 	if err != nil {
@@ -426,18 +423,14 @@ func ParsePrivateKey(sk *SigningKey, box *SecretBox) (crypto.Signer, error) {
 	if blk == nil {
 		return nil, fmt.Errorf("invalid PEM for signing key %s", sk.KID)
 	}
-	key, err := x509.ParsePKCS8PrivateKey(blk.Bytes)
+	signer, err := ontocrypto.ParsePrivateKeyPKCS8(blk.Bytes)
 	if err != nil {
 		return nil, err
-	}
-	signer, ok := key.(crypto.Signer)
-	if !ok {
-		return nil, fmt.Errorf("key %s does not implement crypto.Signer", sk.KID)
 	}
 	return signer, nil
 }
 
-// SignJWT creates a compact JWS signed with RS256 or ES256.
+// SignJWT creates a compact JWS signed with RS256, ES256, or SM2 (GB/T 32918 SM2-with-SM3).
 func SignJWT(sk *SigningKey, signer crypto.Signer, claims map[string]any) (string, error) {
 	header := map[string]string{
 		"alg": sk.Alg,
@@ -453,7 +446,6 @@ func SignJWT(sk *SigningKey, signer crypto.Signer, claims map[string]any) (strin
 		return "", err
 	}
 	signingInput := base64.RawURLEncoding.EncodeToString(hb) + "." + base64.RawURLEncoding.EncodeToString(cb)
-	sum := sha256.Sum256([]byte(signingInput))
 	var sig []byte
 	switch sk.Alg {
 	case "RS256":
@@ -461,6 +453,7 @@ func SignJWT(sk *SigningKey, signer crypto.Signer, claims map[string]any) (strin
 		if !ok {
 			return "", errors.New("RS256 requires RSA private key")
 		}
+		sum := sha256.Sum256([]byte(signingInput))
 		sig, err = rsa.SignPKCS1v15(rand.Reader, rk, crypto.SHA256, sum[:])
 		if err != nil {
 			return "", err
@@ -470,11 +463,21 @@ func SignJWT(sk *SigningKey, signer crypto.Signer, claims map[string]any) (strin
 		if !ok {
 			return "", errors.New("ES256 requires ECDSA private key")
 		}
+		sum := sha256.Sum256([]byte(signingInput))
 		r, s, serr := ecdsa.Sign(rand.Reader, ek, sum[:])
 		if serr != nil {
 			return "", serr
 		}
 		sig = append(padLeft(r.Bytes(), 32), padLeft(s.Bytes(), 32)...)
+	case ontocrypto.AlgSM2:
+		smPriv, ok := signer.(*sm2.PrivateKey)
+		if !ok {
+			return "", errors.New("SM2 requires SM2 private key")
+		}
+		sig, err = ontocrypto.SignSM2Raw(smPriv, []byte(signingInput))
+		if err != nil {
+			return "", err
+		}
 	default:
 		return "", fmt.Errorf("unsupported alg %q", sk.Alg)
 	}

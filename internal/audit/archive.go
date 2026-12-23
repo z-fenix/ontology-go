@@ -21,6 +21,7 @@ import (
 	"github.com/robfig/cron"
 
 	"github.com/acme/ontology/internal/attachment"
+	ontocrypto "github.com/acme/ontology/internal/crypto"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -68,6 +69,7 @@ type ArchiveReceipt struct {
 	ManifestKey    string     `json:"manifestKey"`
 	ParquetSHA256  string     `json:"parquetSha256"`
 	ManifestSHA256 string     `json:"manifestSha256"`
+	HashAlg        string     `json:"hashAlg,omitempty"`
 	FirstEntryHash string     `json:"firstEntryHash,omitempty"`
 	LastEntryHash  string     `json:"lastEntryHash,omitempty"`
 	ChainVerified  bool       `json:"chainVerified"`
@@ -91,6 +93,7 @@ type ArchiveManifest struct {
 	ByteSize       int64  `json:"byteSize"`
 	ParquetKey     string `json:"parquetKey"`
 	ParquetSHA256  string `json:"parquetSha256"`
+	HashAlg        string `json:"hashAlg,omitempty"`
 	FirstEntryHash string `json:"firstEntryHash,omitempty"`
 	LastEntryHash  string `json:"lastEntryHash,omitempty"`
 	ChainVerified  bool   `json:"chainVerified"`
@@ -535,7 +538,7 @@ func (a *Archiver) findPrunableArchivedReceipts(ctx context.Context, orgID, tabl
 	err := tenant.WithReadTx(tenant.WithOrg(ctx, orgID), a.Pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 SELECT id, org_id, table_name, archive_date, row_count, byte_size,
-       parquet_key, manifest_key, parquet_sha256, manifest_sha256,
+       parquet_key, manifest_key, parquet_sha256, manifest_sha256, hash_alg,
        first_entry_hash, last_entry_hash, chain_verified, pruned_rows,
        status, error_message, triggered_by, created_at, verified_at, pruned_at
 FROM iam.audit_archive_receipt
@@ -590,10 +593,11 @@ func (a *Archiver) archiveOneDay(
 	parquetKey := baseKey + ".parquet"
 	manifestKey := baseKey + ".manifest.json"
 
-	parquetSum := sha256Hex(payload.parquetBytes)
+	hashAlg := ontocrypto.DefaultHashAlg()
+	parquetSum := ontocrypto.HashHex(hashAlg, payload.parquetBytes)
 	exportedAt := a.now()
 	manifest := ArchiveManifest{
-		SchemaVersion:  "1.0",
+		SchemaVersion:  "1.1",
 		ReceiptID:      receiptID,
 		OrgID:          orgID,
 		TableName:      table,
@@ -602,6 +606,7 @@ func (a *Archiver) archiveOneDay(
 		ByteSize:       int64(len(payload.parquetBytes)),
 		ParquetKey:     parquetKey,
 		ParquetSHA256:  parquetSum,
+		HashAlg:        hashAlg,
 		FirstEntryHash: payload.firstEntryHash,
 		LastEntryHash:  payload.lastEntryHash,
 		ChainVerified:  payload.chainVerified,
@@ -612,7 +617,7 @@ func (a *Archiver) archiveOneDay(
 	if err != nil {
 		return a.recordFailedReceipt(ctx, orgID, table, dayStart, triggeredBy, parquetKey, manifestKey, err), err
 	}
-	manifestSum := sha256Hex(manifestBytes)
+	manifestSum := ontocrypto.HashHex(hashAlg, manifestBytes)
 
 	if err := a.Blobs.PutObject(ctx, parquetKey, "application/vnd.apache.parquet", payload.parquetBytes); err != nil {
 		return a.recordFailedReceipt(ctx, orgID, table, dayStart, triggeredBy, parquetKey, manifestKey, fmt.Errorf("upload parquet: %w", err)), err
@@ -622,7 +627,7 @@ func (a *Archiver) archiveOneDay(
 		return a.recordFailedReceipt(ctx, orgID, table, dayStart, triggeredBy, parquetKey, manifestKey, fmt.Errorf("upload manifest: %w", err)), err
 	}
 
-	// Mandatory read-back SHA-256 verification before persisting ARCHIVED or ever allowing pruning.
+	// Mandatory read-back digest verification before persisting ARCHIVED or ever allowing pruning.
 	readBack, err := a.Blobs.GetObject(ctx, parquetKey, maxReadBack)
 	if err != nil {
 		_ = a.Blobs.DeleteObject(ctx, parquetKey)
@@ -630,10 +635,10 @@ func (a *Archiver) archiveOneDay(
 		verr := fmt.Errorf("read-back verification failed for %s: %w", parquetKey, err)
 		return a.recordFailedReceipt(ctx, orgID, table, dayStart, triggeredBy, parquetKey, manifestKey, verr), verr
 	}
-	if gotSum := sha256Hex(readBack); gotSum != parquetSum {
+	if gotSum := ontocrypto.HashHex(hashAlg, readBack); gotSum != parquetSum {
 		_ = a.Blobs.DeleteObject(ctx, parquetKey)
 		_ = a.Blobs.DeleteObject(ctx, manifestKey)
-		verr := fmt.Errorf("read-back SHA-256 mismatch for %s: expected %s, got %s", parquetKey, parquetSum, gotSum)
+		verr := fmt.Errorf("read-back %s mismatch for %s: expected %s, got %s", hashAlg, parquetKey, parquetSum, gotSum)
 		return a.recordFailedReceipt(ctx, orgID, table, dayStart, triggeredBy, parquetKey, manifestKey, verr), verr
 	}
 
@@ -649,6 +654,7 @@ func (a *Archiver) archiveOneDay(
 		ManifestKey:    manifestKey,
 		ParquetSHA256:  parquetSum,
 		ManifestSHA256: manifestSum,
+		HashAlg:        hashAlg,
 		FirstEntryHash: payload.firstEntryHash,
 		LastEntryHash:  payload.lastEntryHash,
 		ChainVerified:  payload.chainVerified,
@@ -684,17 +690,22 @@ func (a *Archiver) recordFailedReceipt(ctx context.Context, orgID, table string,
 }
 
 func (a *Archiver) insertReceipt(ctx context.Context, orgID string, day time.Time, rec *ArchiveReceipt) error {
+	if rec.HashAlg == "" {
+		rec.HashAlg = ontocrypto.DefaultHashAlg()
+	} else {
+		rec.HashAlg = ontocrypto.NormalizeHashAlg(rec.HashAlg)
+	}
 	return tenant.WithTx(tenant.WithOrg(ctx, orgID), a.Pool, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 INSERT INTO iam.audit_archive_receipt
   (id, org_id, table_name, archive_date, row_count, byte_size,
-   parquet_key, manifest_key, parquet_sha256, manifest_sha256,
+   parquet_key, manifest_key, parquet_sha256, manifest_sha256, hash_alg,
    first_entry_hash, last_entry_hash, chain_verified, pruned_rows,
    status, error_message, triggered_by, verified_at, pruned_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
 RETURNING created_at`,
 			rec.ID, rec.OrgID, rec.TableName, day, rec.RowCount, rec.ByteSize,
-			rec.ParquetKey, rec.ManifestKey, rec.ParquetSHA256, rec.ManifestSHA256,
+			rec.ParquetKey, rec.ManifestKey, rec.ParquetSHA256, rec.ManifestSHA256, rec.HashAlg,
 			rec.FirstEntryHash, rec.LastEntryHash, rec.ChainVerified, rec.PrunedRows,
 			rec.Status, rec.ErrorMessage, rec.TriggeredBy, rec.VerifiedAt, rec.PrunedAt,
 		).Scan(&rec.CreatedAt)
@@ -718,8 +729,8 @@ func (a *Archiver) pruneVerifiedReceipt(
 		if err != nil {
 			return rec, fmt.Errorf("re-verify S3 parquet %s before prune: %w", rec.ParquetKey, err)
 		}
-		if got := sha256Hex(data); got != rec.ParquetSHA256 {
-			return rec, fmt.Errorf("S3 parquet SHA-256 mismatch before prune for %s: expected %s, got %s", rec.ParquetKey, rec.ParquetSHA256, got)
+		if got := ontocrypto.HashHex(ontocrypto.NormalizeHashAlg(rec.HashAlg), data); got != rec.ParquetSHA256 {
+			return rec, fmt.Errorf("S3 parquet %s mismatch before prune for %s: expected %s, got %s", ontocrypto.NormalizeHashAlg(rec.HashAlg), rec.ParquetKey, rec.ParquetSHA256, got)
 		}
 	}
 
@@ -817,12 +828,13 @@ LIMIT 1`, orgID).Scan(&prevHash, &prevTime)
 		if !prevTime.IsZero() && !now.After(prevTime) {
 			now = prevTime.Add(time.Microsecond)
 		}
+		hashAlg := ontocrypto.DefaultHashAlg()
 		detail := fmt.Sprintf("receipt=%s date=%s pruned=%d sha256=%s", rec.ID, rec.ArchiveDate, deleted, rec.ParquetSHA256)
-		entryHash := ComputeSecretAuditHash(prevHash, orgID, "_cold_archive_prune", "PURGE_ANCHOR", actor, "audit-archiver", detail, now)
+		entryHash := ComputeSecretAuditHashWithAlg(hashAlg, prevHash, orgID, "_cold_archive_prune", "PURGE_ANCHOR", actor, "audit-archiver", detail, now)
 		_, err = tx.Exec(ctx, `
-INSERT INTO oms.secret_audit (org_id, secret_name, action, actor, consumer, detail, prev_hash, entry_hash, recorded_at)
-VALUES ($1, '_cold_archive_prune', 'PURGE_ANCHOR', $2, 'audit-archiver', $3, $4, $5, $6)`,
-			orgID, actor, detail, prevHash, entryHash, now)
+INSERT INTO oms.secret_audit (org_id, secret_name, action, actor, consumer, detail, prev_hash, entry_hash, hash_alg, recorded_at)
+VALUES ($1, '_cold_archive_prune', 'PURGE_ANCHOR', $2, 'audit-archiver', $3, $4, $5, $6, $7)`,
+			orgID, actor, detail, prevHash, entryHash, hashAlg, now)
 		return err
 
 	case TableIAMAuditLog:
@@ -859,12 +871,13 @@ LIMIT 1`, orgID).Scan(&prevHash, &prevTime)
 			"parquetSha256": rec.ParquetSHA256,
 			"prunedRows":    deleted,
 		})
-		entryHash := ComputeIAMAuditHash(prevHash, orgID, actor, "compliance.audit_archive_purge_anchor", "audit_archive_receipt", rec.ID, "SUCCESS", "", now)
+		hashAlg := ontocrypto.DefaultHashAlg()
+		entryHash := ComputeIAMAuditHashWithAlg(hashAlg, prevHash, orgID, actor, "compliance.audit_archive_purge_anchor", "audit_archive_receipt", rec.ID, "SUCCESS", "", now)
 		_, err = tx.Exec(ctx, `
 INSERT INTO iam.audit_log
-  (org_id, actor_id, action, target_type, target_id, outcome, ip_addr, user_agent, detail, prev_hash, entry_hash, created_at)
-VALUES ($1,$2,'compliance.audit_archive_purge_anchor','audit_archive_receipt',$3,'SUCCESS','','audit-archiver',$4::jsonb,$5,$6,$7)`,
-			orgID, actor, rec.ID, string(detailJSON), prevHash, entryHash, now)
+  (org_id, actor_id, action, target_type, target_id, outcome, ip_addr, user_agent, detail, prev_hash, entry_hash, hash_alg, created_at)
+VALUES ($1,$2,'compliance.audit_archive_purge_anchor','audit_archive_receipt',$3,'SUCCESS','','audit-archiver',$4::jsonb,$5,$6,$7,$8)`,
+			orgID, actor, rec.ID, string(detailJSON), prevHash, entryHash, hashAlg, now)
 		return err
 
 	case TableCheckpointEvent:
@@ -909,6 +922,7 @@ type iamAuditParquetRow struct {
 	DetailJSON   string `parquet:"detail_json"`
 	PrevHash     string `parquet:"prev_hash"`
 	EntryHash    string `parquet:"entry_hash"`
+	HashAlg      string `parquet:"hash_alg"`
 	CreatedAtUTC string `parquet:"created_at_utc"`
 }
 
@@ -922,6 +936,7 @@ type secretAuditParquetRow struct {
 	Detail        string `parquet:"detail"`
 	PrevHash      string `parquet:"prev_hash"`
 	EntryHash     string `parquet:"entry_hash"`
+	HashAlg       string `parquet:"hash_alg"`
 	RecordedAtUTC string `parquet:"recorded_at_utc"`
 }
 
@@ -940,6 +955,7 @@ type checkpointEventParquetRow struct {
 	MetadataJSON   string `parquet:"metadata_json"`
 	PrevHash       string `parquet:"prev_hash"`
 	EntryHash      string `parquet:"entry_hash"`
+	HashAlg        string `parquet:"hash_alg"`
 	RecordedAtUTC  string `parquet:"recorded_at_utc"`
 }
 
@@ -964,6 +980,7 @@ type readLogParquetRow struct {
 	MetadataJSON       string `parquet:"metadata_json"`
 	PrevHash           string `parquet:"prev_hash"`
 	EntryHash          string `parquet:"entry_hash"`
+	HashAlg            string `parquet:"hash_alg"`
 	RecordedAtUTC      string `parquet:"recorded_at_utc"`
 }
 
@@ -975,7 +992,7 @@ func (a *Archiver) exportDayParquet(ctx context.Context, orgID, table string, da
 		switch table {
 		case TableIAMAuditLog:
 			rows, err := tx.Query(ctx, `
-SELECT id, org_id, actor_id, action, target_type, target_id, outcome, ip_addr, user_agent, detail, prev_hash, entry_hash, created_at
+SELECT id, org_id, actor_id, action, target_type, target_id, outcome, ip_addr, user_agent, detail, prev_hash, entry_hash, hash_alg, created_at
 FROM iam.audit_log
 WHERE (org_id = $1 OR ($1 = 'default' AND org_id = ''))
   AND created_at >= $2 AND created_at < $3
@@ -990,7 +1007,7 @@ ORDER BY created_at ASC, id ASC`, orgID, dayStart, dayEnd)
 				var r iamAuditParquetRow
 				var detailRaw []byte
 				var createdAt time.Time
-				if err := rows.Scan(&r.ID, &r.OrgID, &r.ActorID, &r.Action, &r.TargetType, &r.TargetID, &r.Outcome, &r.IPAddr, &r.UserAgent, &detailRaw, &r.PrevHash, &r.EntryHash, &createdAt); err != nil {
+				if err := rows.Scan(&r.ID, &r.OrgID, &r.ActorID, &r.Action, &r.TargetType, &r.TargetID, &r.Outcome, &r.IPAddr, &r.UserAgent, &detailRaw, &r.PrevHash, &r.EntryHash, &r.HashAlg, &createdAt); err != nil {
 					return err
 				}
 				r.DetailJSON = string(detailRaw)
@@ -1003,7 +1020,7 @@ ORDER BY created_at ASC, id ASC`, orgID, dayStart, dayEnd)
 					if prevEntry != "" && r.PrevHash != prevEntry {
 						out.chainVerified = false
 					}
-					want := ComputeIAMAuditHash(r.PrevHash, r.OrgID, r.ActorID, r.Action, r.TargetType, r.TargetID, r.Outcome, r.IPAddr, createdAt)
+					want := ComputeIAMAuditHashWithAlg(r.HashAlg, r.PrevHash, r.OrgID, r.ActorID, r.Action, r.TargetType, r.TargetID, r.Outcome, r.IPAddr, createdAt)
 					if r.EntryHash != want {
 						out.chainVerified = false
 					}
@@ -1023,7 +1040,7 @@ ORDER BY created_at ASC, id ASC`, orgID, dayStart, dayEnd)
 
 		case TableSecretAudit:
 			rows, err := tx.Query(ctx, `
-SELECT id, org_id, secret_name, action, actor, consumer, detail, prev_hash, entry_hash, recorded_at
+SELECT id, org_id, secret_name, action, actor, consumer, detail, prev_hash, entry_hash, hash_alg, recorded_at
 FROM oms.secret_audit
 WHERE org_id = $1 AND recorded_at >= $2 AND recorded_at < $3
 ORDER BY recorded_at ASC, id ASC`, orgID, dayStart, dayEnd)
@@ -1036,7 +1053,7 @@ ORDER BY recorded_at ASC, id ASC`, orgID, dayStart, dayEnd)
 			for rows.Next() {
 				var r secretAuditParquetRow
 				var recordedAt time.Time
-				if err := rows.Scan(&r.ID, &r.OrgID, &r.SecretName, &r.Action, &r.Actor, &r.Consumer, &r.Detail, &r.PrevHash, &r.EntryHash, &recordedAt); err != nil {
+				if err := rows.Scan(&r.ID, &r.OrgID, &r.SecretName, &r.Action, &r.Actor, &r.Consumer, &r.Detail, &r.PrevHash, &r.EntryHash, &r.HashAlg, &recordedAt); err != nil {
 					return err
 				}
 				r.RecordedAtUTC = CanonicalTime(recordedAt)
@@ -1048,7 +1065,7 @@ ORDER BY recorded_at ASC, id ASC`, orgID, dayStart, dayEnd)
 					if prevEntry != "" && r.PrevHash != prevEntry {
 						out.chainVerified = false
 					}
-					want := ComputeSecretAuditHash(r.PrevHash, r.OrgID, r.SecretName, r.Action, r.Actor, r.Consumer, r.Detail, recordedAt)
+					want := ComputeSecretAuditHashWithAlg(r.HashAlg, r.PrevHash, r.OrgID, r.SecretName, r.Action, r.Actor, r.Consumer, r.Detail, recordedAt)
 					if r.EntryHash != want {
 						out.chainVerified = false
 					}
@@ -1069,7 +1086,7 @@ ORDER BY recorded_at ASC, id ASC`, orgID, dayStart, dayEnd)
 		case TableCheckpointEvent:
 			rows, err := tx.Query(ctx, `
 SELECT id, org_id, policy_id, scope_kind, actor, actor_roles, resource_type, resource_id,
-       action_name, justification, outcome, metadata, prev_hash, entry_hash, recorded_at
+       action_name, justification, outcome, metadata, prev_hash, entry_hash, hash_alg, recorded_at
 FROM iam.checkpoint_event
 WHERE org_id = $1 AND recorded_at >= $2 AND recorded_at < $3
 ORDER BY recorded_at ASC, id ASC`, orgID, dayStart, dayEnd)
@@ -1085,7 +1102,7 @@ ORDER BY recorded_at ASC, id ASC`, orgID, dayStart, dayEnd)
 				var metaRaw []byte
 				var recordedAt time.Time
 				if err := rows.Scan(&r.ID, &r.OrgID, &r.PolicyID, &r.ScopeKind, &r.Actor, &roles, &r.ResourceType, &r.ResourceID,
-					&r.ActionName, &r.Justification, &r.Outcome, &metaRaw, &r.PrevHash, &r.EntryHash, &recordedAt); err != nil {
+					&r.ActionName, &r.Justification, &r.Outcome, &metaRaw, &r.PrevHash, &r.EntryHash, &r.HashAlg, &recordedAt); err != nil {
 					return err
 				}
 				r.ActorRolesJSON = marshalStringSlice(roles)
@@ -1099,10 +1116,8 @@ ORDER BY recorded_at ASC, id ASC`, orgID, dayStart, dayEnd)
 					if prevEntry != "" && r.PrevHash != prevEntry {
 						out.chainVerified = false
 					}
-					payload := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
-						r.PrevHash, r.OrgID, r.ScopeKind, r.Actor, r.ResourceType, r.ResourceID,
-						r.ActionName, r.Justification, r.Outcome, r.RecordedAtUTC)
-					want := sha256Hex([]byte(payload))
+					want := ComputeCheckpointHashWithAlg(r.HashAlg, r.PrevHash, r.OrgID, r.ScopeKind, r.Actor, r.ResourceType, r.ResourceID,
+						r.ActionName, r.Justification, r.Outcome, recordedAt)
 					if r.EntryHash != want {
 						out.chainVerified = false
 					}
@@ -1124,7 +1139,7 @@ ORDER BY recorded_at ASC, id ASC`, orgID, dayStart, dayEnd)
 			rows, err := tx.Query(ctx, `
 SELECT id, org_id, ontology, channel, operation, actor, actor_roles, ip_addr,
        object_type, object_pk, sensitivity, markings, query_hash, returned_count,
-       sample_pks, redacted_fields, outcome, metadata, prev_hash, entry_hash, recorded_at
+       sample_pks, redacted_fields, outcome, metadata, prev_hash, entry_hash, hash_alg, recorded_at
 FROM audit.read_log
 WHERE org_id = $1 AND recorded_at >= $2 AND recorded_at < $3
 ORDER BY recorded_at ASC, id ASC`, orgID, dayStart, dayEnd)
@@ -1141,7 +1156,7 @@ ORDER BY recorded_at ASC, id ASC`, orgID, dayStart, dayEnd)
 				var recordedAt time.Time
 				if err := rows.Scan(&r.ID, &r.OrgID, &r.Ontology, &r.Channel, &r.Operation, &r.Actor, &roles, &r.IPAddr,
 					&r.ObjectType, &r.ObjectPK, &r.Sensitivity, &markings, &r.QueryHash, &r.ReturnedCount,
-					&samplePKs, &redacted, &r.Outcome, &metaRaw, &r.PrevHash, &r.EntryHash, &recordedAt); err != nil {
+					&samplePKs, &redacted, &r.Outcome, &metaRaw, &r.PrevHash, &r.EntryHash, &r.HashAlg, &recordedAt); err != nil {
 					return err
 				}
 				r.ActorRolesJSON = marshalStringSlice(roles)
@@ -1171,6 +1186,7 @@ ORDER BY recorded_at ASC, id ASC`, orgID, dayStart, dayEnd)
 						QueryHash:     r.QueryHash,
 						ReturnedCount: int(r.ReturnedCount),
 						Outcome:       r.Outcome,
+						HashAlg:       r.HashAlg,
 						RecordedAt:    recordedAt,
 					})
 					if r.EntryHash != want {
@@ -1230,7 +1246,7 @@ func (a *Archiver) ListReceipts(ctx context.Context, f ArchiveReceiptFilter) ([]
 	err := tenant.WithReadTx(tenant.WithOrg(ctx, orgID), a.Pool, func(tx pgx.Tx) error {
 		q := `
 SELECT id, org_id, table_name, archive_date, row_count, byte_size,
-       parquet_key, manifest_key, parquet_sha256, manifest_sha256,
+       parquet_key, manifest_key, parquet_sha256, manifest_sha256, hash_alg,
        first_entry_hash, last_entry_hash, chain_verified, pruned_rows,
        status, error_message, triggered_by, created_at, verified_at, pruned_at
 FROM iam.audit_archive_receipt
@@ -1277,7 +1293,7 @@ func (a *Archiver) GetReceipt(ctx context.Context, orgID, id string) (*ArchiveRe
 	err := tenant.WithReadTx(tenant.WithOrg(ctx, orgID), a.Pool, func(tx pgx.Tx) error {
 		row := tx.QueryRow(ctx, `
 SELECT id, org_id, table_name, archive_date, row_count, byte_size,
-       parquet_key, manifest_key, parquet_sha256, manifest_sha256,
+       parquet_key, manifest_key, parquet_sha256, manifest_sha256, hash_alg,
        first_entry_hash, last_entry_hash, chain_verified, pruned_rows,
        status, error_message, triggered_by, created_at, verified_at, pruned_at
 FROM iam.audit_archive_receipt
@@ -1488,7 +1504,7 @@ func scanArchiveReceipt(row scannableRow) (ArchiveReceipt, error) {
 	var archiveDate time.Time
 	err := row.Scan(
 		&r.ID, &r.OrgID, &r.TableName, &archiveDate, &r.RowCount, &r.ByteSize,
-		&r.ParquetKey, &r.ManifestKey, &r.ParquetSHA256, &r.ManifestSHA256,
+		&r.ParquetKey, &r.ManifestKey, &r.ParquetSHA256, &r.ManifestSHA256, &r.HashAlg,
 		&r.FirstEntryHash, &r.LastEntryHash, &r.ChainVerified, &r.PrunedRows,
 		&r.Status, &r.ErrorMessage, &r.TriggeredBy, &r.CreatedAt, &r.VerifiedAt, &r.PrunedAt,
 	)

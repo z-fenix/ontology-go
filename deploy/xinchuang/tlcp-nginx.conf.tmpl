@@ -1,0 +1,109 @@
+# Adaptive Dual-Protocol TLS 1.3 + Chinese Commercial Crypto TLCP (GM/T 0024-2023)
+# Reverse Proxy Template for Tongsuo / BabaSSL Nginx Ingress Gateway.
+#
+# Prerequisites:
+#   - Nginx built with Tongsuo (https://github.com/Tongsuo-Project/Tongsuo) and `--enable-ntls`
+#   - Dual SM2 certificates mounted at /etc/nginx/certs/tlcp/:
+#       sign.crt / sign.key  (SM2 digital signature certificate & private key)
+#       enc.crt  / enc.key   (SM2 key-encipherment certificate & private key)
+#   - Optional international RSA/ECDSA TLS 1.3 certificate at /etc/nginx/certs/tls/:
+#       tls.crt  / tls.key   (enables automatic fallback for standard browsers/clients)
+
+server {
+    listen 443 ssl http2;
+    server_name ${ONTO_SERVER_NAME};
+
+    # Enable GM/T 0024 TLCP dual-certificate negotiation alongside TLS 1.2 / 1.3.
+    enable_ntls on;
+
+    # SM2 Signature Certificate & Key (GB/T 32918)
+    ssl_sign_certificate     /etc/nginx/certs/tlcp/sign.crt;
+    ssl_sign_certificate_key /etc/nginx/certs/tlcp/sign.key;
+
+    # SM2 Encryption Certificate & Key (GB/T 32918)
+    ssl_enc_certificate      /etc/nginx/certs/tlcp/enc.crt;
+    ssl_enc_certificate_key  /etc/nginx/certs/tlcp/enc.key;
+
+    # International RSA/ECDSA certificate for adaptive dual-protocol TLS 1.3 clients
+    ssl_certificate          /etc/nginx/certs/tls/tls.crt;
+    ssl_certificate_key      /etc/nginx/certs/tls/tls.key;
+
+    ssl_protocols            TLSv1.2 TLSv1.3;
+    ssl_ciphers              ECC-SM2-SM4-GCM-SM3:ECC-SM2-SM4-CBC-SM3:ECDHE-SM2-SM4-GCM-SM3:TLS_AES_256_GCM_SHA384:ECDHE-RSA-AES256-GCM-SHA384;
+    ssl_prefer_server_ciphers on;
+    ssl_session_cache        shared:ONTO_TLCP:16m;
+    ssl_session_timeout      15m;
+
+    # Security headers
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Content-Type-Options    "nosniff" always;
+    add_header X-Onto-Transport-Profile  "TLCP-GM-0024+TLS13" always;
+
+    proxy_http_version 1.1;
+    proxy_set_header Host              $host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto https;
+
+    # Built-in IAM / OIDC / SAML 2.0 / SCIM 2.0
+    location ~ ^/(iam/|\.well-known/|oauth/|saml/|scim/) {
+        rewrite ^/iam/(.*)$ /$1 break;
+        proxy_pass http://${ONTO_IAM_UPSTREAM};
+    }
+
+    # OMS Metadata, Branches, Pipelines, Notifications (SSE-safe)
+    location /oms/ {
+        rewrite ^/oms/(.*)$ /$1 break;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_set_header Connection "";
+        proxy_pass http://${ONTO_OMS_UPSTREAM};
+    }
+
+    # Query Service (Search, Aggregations, Watch SSE, Live Reports, PDF Export)
+    location /query/ {
+        rewrite ^/query/(.*)$ /$1 break;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_set_header Connection "";
+        proxy_pass http://${ONTO_QUERY_UPSTREAM};
+    }
+
+    # Action Service (Governed Mutations, Scenarios, Approvals)
+    location /action/ {
+        rewrite ^/action/(.*)$ /$1 break;
+        proxy_pass http://${ONTO_ACTION_UPSTREAM};
+    }
+
+    # GraphQL & MCP Gateways
+    location /graphql {
+        proxy_pass http://${ONTO_GRAPHQL_UPSTREAM};
+    }
+    location /mcp {
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_set_header Connection "";
+        proxy_pass http://${ONTO_MCP_UPSTREAM};
+    }
+
+    # Agent Studio & Enterprise Workbench (Streaming SSE)
+    location /agent/ {
+        rewrite ^/agent/(.*)$ /$1 break;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_set_header Connection "";
+        proxy_pass http://${ONTO_AGENT_UPSTREAM};
+    }
+    location /workbench/ {
+        rewrite ^/workbench/(.*)$ /$1 break;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_set_header Connection "";
+        proxy_pass http://${ONTO_WORKBENCH_UPSTREAM};
+    }
+
+    # Universal Ontology Console SPA
+    location / {
+        proxy_pass http://${ONTO_CONSOLE_UPSTREAM};
+    }
+}

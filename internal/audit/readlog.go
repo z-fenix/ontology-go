@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	ontocrypto "github.com/acme/ontology/internal/crypto"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -65,6 +66,7 @@ type ReadAuditEvent struct {
 	Metadata       map[string]any `json:"metadata,omitempty"`
 	PrevHash       string         `json:"prevHash"`
 	EntryHash      string         `json:"entryHash"`
+	HashAlg        string         `json:"hashAlg,omitempty"`
 	RecordedAt     time.Time      `json:"recordedAt"`
 }
 
@@ -87,30 +89,38 @@ func CanonicalTime(t time.Time) string {
 	return t.UTC().Truncate(time.Microsecond).Format(CanonicalTimeFormat)
 }
 
-// ComputeReadLogHash computes the deterministic SHA-256 link for one ReadAuditEvent.
+// ComputeReadLogHash computes the deterministic SHA-256 or SM3 link for one ReadAuditEvent
+// based on e.HashAlg (empty defaults to SHA256 for backwards compatibility).
 func ComputeReadLogHash(e ReadAuditEvent) string {
 	payload := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%d|%s|%s",
 		e.PrevHash, e.OrgID, e.Ontology, e.Channel, e.Operation, e.Actor,
 		e.ObjectType, e.ObjectPK, e.Sensitivity, e.QueryHash,
 		e.ReturnedCount, e.Outcome, CanonicalTime(e.RecordedAt))
-	sum := sha256.Sum256([]byte(payload))
-	return hex.EncodeToString(sum[:])
+	return ontocrypto.HashHex(ontocrypto.NormalizeHashAlg(e.HashAlg), []byte(payload))
 }
 
 // ComputeIAMAuditHash computes the deterministic SHA-256 link for one iam.audit_log row.
 func ComputeIAMAuditHash(prevHash, orgID, actorID, action, targetType, targetID, outcome, ipAddr string, createdAt time.Time) string {
+	return ComputeIAMAuditHashWithAlg(ontocrypto.HashAlgSHA256, prevHash, orgID, actorID, action, targetType, targetID, outcome, ipAddr, createdAt)
+}
+
+// ComputeIAMAuditHashWithAlg computes the deterministic SHA-256 or SM3 link for one iam.audit_log row.
+func ComputeIAMAuditHashWithAlg(alg, prevHash, orgID, actorID, action, targetType, targetID, outcome, ipAddr string, createdAt time.Time) string {
 	payload := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%s",
 		prevHash, orgID, actorID, action, targetType, targetID, outcome, ipAddr, CanonicalTime(createdAt))
-	sum := sha256.Sum256([]byte(payload))
-	return hex.EncodeToString(sum[:])
+	return ontocrypto.HashHex(ontocrypto.NormalizeHashAlg(alg), []byte(payload))
 }
 
 // ComputeSecretAuditHash computes the deterministic SHA-256 link for one oms.secret_audit row.
 func ComputeSecretAuditHash(prevHash, orgID, secretName, action, actor, consumer, detail string, recordedAt time.Time) string {
+	return ComputeSecretAuditHashWithAlg(ontocrypto.HashAlgSHA256, prevHash, orgID, secretName, action, actor, consumer, detail, recordedAt)
+}
+
+// ComputeSecretAuditHashWithAlg computes the deterministic SHA-256 or SM3 link for one oms.secret_audit row.
+func ComputeSecretAuditHashWithAlg(alg, prevHash, orgID, secretName, action, actor, consumer, detail string, recordedAt time.Time) string {
 	payload := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s",
 		prevHash, orgID, secretName, action, actor, consumer, detail, CanonicalTime(recordedAt))
-	sum := sha256.Sum256([]byte(payload))
-	return hex.EncodeToString(sum[:])
+	return ontocrypto.HashHex(ontocrypto.NormalizeHashAlg(alg), []byte(payload))
 }
 
 // VerifyReadLogChain verifies chronological SHA-256 hash-chain integrity across ReadAuditEvents.
@@ -257,25 +267,30 @@ LIMIT 1`, evt.OrgID).Scan(&prevHash, &prevTime)
 			evt.RecordedAt = prevTime.Add(time.Microsecond)
 		}
 		evt.PrevHash = prevHash
+		if evt.HashAlg == "" {
+			evt.HashAlg = ontocrypto.DefaultHashAlg()
+		} else {
+			evt.HashAlg = ontocrypto.NormalizeHashAlg(evt.HashAlg)
+		}
 		evt.EntryHash = ComputeReadLogHash(evt)
 		return tx.QueryRow(ctx, `
 INSERT INTO audit.read_log
   (id, org_id, ontology, channel, operation, actor, actor_roles, ip_addr, object_type, object_pk,
    sensitivity, markings, query_hash, returned_count, sample_pks, redacted_fields, outcome, metadata,
-   prev_hash, entry_hash, recorded_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19,$20,$21)
+   prev_hash, entry_hash, hash_alg, recorded_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19,$20,$21,$22)
 RETURNING id, org_id, ontology, channel, operation, actor, actor_roles, ip_addr, object_type, object_pk,
           sensitivity, markings, query_hash, returned_count, sample_pks, redacted_fields, outcome, metadata,
-          prev_hash, entry_hash, recorded_at`,
+          prev_hash, entry_hash, hash_alg, recorded_at`,
 			evt.ID, evt.OrgID, evt.Ontology, evt.Channel, evt.Operation, evt.Actor, evt.ActorRoles,
 			evt.IPAddr, evt.ObjectType, evt.ObjectPK, evt.Sensitivity, evt.Markings, evt.QueryHash,
 			evt.ReturnedCount, evt.SamplePKs, evt.RedactedFields, evt.Outcome, string(metaJSON),
-			evt.PrevHash, evt.EntryHash, evt.RecordedAt,
+			evt.PrevHash, evt.EntryHash, evt.HashAlg, evt.RecordedAt,
 		).Scan(
 			&out.ID, &out.OrgID, &out.Ontology, &out.Channel, &out.Operation, &out.Actor, &out.ActorRoles,
 			&out.IPAddr, &out.ObjectType, &out.ObjectPK, &out.Sensitivity, &out.Markings, &out.QueryHash,
 			&out.ReturnedCount, &out.SamplePKs, &out.RedactedFields, &out.Outcome, &outMeta,
-			&out.PrevHash, &out.EntryHash, &out.RecordedAt,
+			&out.PrevHash, &out.EntryHash, &out.HashAlg, &out.RecordedAt,
 		)
 	})
 	if err != nil {
@@ -306,7 +321,7 @@ func (s *PGReadAuditStore) ListReads(ctx context.Context, f ReadAuditFilter) ([]
 		q := `
 SELECT id, org_id, ontology, channel, operation, actor, actor_roles, ip_addr, object_type, object_pk,
        sensitivity, markings, query_hash, returned_count, sample_pks, redacted_fields, outcome, metadata,
-       prev_hash, entry_hash, recorded_at
+       prev_hash, entry_hash, hash_alg, recorded_at
 FROM audit.read_log
 WHERE org_id = $1`
 		args := []any{orgID}
@@ -357,7 +372,7 @@ WHERE org_id = $1`
 				&ev.ID, &ev.OrgID, &ev.Ontology, &ev.Channel, &ev.Operation, &ev.Actor, &ev.ActorRoles,
 				&ev.IPAddr, &ev.ObjectType, &ev.ObjectPK, &ev.Sensitivity, &ev.Markings, &ev.QueryHash,
 				&ev.ReturnedCount, &ev.SamplePKs, &ev.RedactedFields, &ev.Outcome, &meta,
-				&ev.PrevHash, &ev.EntryHash, &ev.RecordedAt,
+				&ev.PrevHash, &ev.EntryHash, &ev.HashAlg, &ev.RecordedAt,
 			); err != nil {
 				return err
 			}
@@ -422,6 +437,11 @@ func (m *MemoryReadAuditStore) RecordRead(ctx context.Context, evt ReadAuditEven
 		evt.RecordedAt = prevTime.Add(time.Microsecond)
 	}
 	evt.PrevHash = prev
+	if evt.HashAlg == "" {
+		evt.HashAlg = ontocrypto.DefaultHashAlg()
+	} else {
+		evt.HashAlg = ontocrypto.NormalizeHashAlg(evt.HashAlg)
+	}
 	evt.EntryHash = ComputeReadLogHash(evt)
 	m.events = append(m.events, evt)
 	cp := evt

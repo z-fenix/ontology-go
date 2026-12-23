@@ -17,6 +17,7 @@ import (
 
 	"github.com/acme/ontology/internal/attachment"
 	"github.com/acme/ontology/internal/authz"
+	ontocrypto "github.com/acme/ontology/internal/crypto"
 	"github.com/acme/ontology/internal/iam"
 	"github.com/acme/ontology/internal/search"
 	"github.com/acme/ontology/internal/secrets"
@@ -274,5 +275,95 @@ func TestIntegrationRebuildDeletesTheSearchIndexes(t *testing.T) {
 	var left int
 	if err := db.QueryRow(t.Context(), `SELECT count(*) FROM indexer.search_state`).Scan(&left); err != nil || left != 0 {
 		t.Errorf("%d positions are left, %v", left, err)
+	}
+}
+
+func TestIntegrationRotateKeysDualModeStandardToGMAndRollback(t *testing.T) {
+	db := database(t)
+	ctx := t.Context()
+
+	iamKeyRaw, _ := hex.DecodeString(iamKey)
+	secKeyRaw, _ := hex.DecodeString(secretsKey)
+
+	// 1. Seed IAM signing key and tenant secret in standard mode (v1: AES-256-GCM).
+	stdBox, err := iam.NewSecretBoxWithProfile(ontocrypto.ProfileStandard, iamKeyRaw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1PEM, err := stdBox.Encrypt([]byte("BEGIN PRIVATE KEY standard"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(t, db, `INSERT INTO iam.signing_key (kid, alg, status, public_jwk, private_pem_enc) VALUES ('kid-rot-1', 'RS256', 'ACTIVE', '{}', $1)`, v1PEM)
+
+	v1CT, v1Nonce, err := secrets.EncryptWithProfile(ontocrypto.ProfileStandard, secKeyRaw, []byte("vault-secret-value"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(t, db, `INSERT INTO oms.tenant_secret (id, org_id, name, scope, ciphertext, nonce, masked_preview) VALUES ('sec-rot-1', 'default', 'erp_dsn', 'CONNECTOR', $1, $2, '***')`, v1CT, v1Nonce)
+
+	// 2. Switch to GM profile (SM4-GCM): dry-run reports 1 IAM signing key + 1 tenant secret pending migration.
+	gmPlat := &Platform{
+		DB:               db,
+		IAMMasterKey:     iamKey,
+		SecretsMasterKey: secretsKey,
+		CryptoProfile:    ontocrypto.ProfileGM,
+	}
+	dryRep, err := gmPlat.RotateKeys(ctx, RotateKeysOptions{Scope: "all", DryRun: true, Actor: "test-gm"})
+	if err != nil {
+		t.Fatalf("dry-run rotate to gm: %v", err)
+	}
+	if dryRep.CryptoProfile != "gm" || dryRep.IAMSigningKeys.Rotated != 1 || dryRep.TenantSecrets.Rotated != 1 {
+		t.Fatalf("unexpected dry-run report: %+v", dryRep)
+	}
+
+	// 3. Execute live zero-downtime migration v1: -> gm1:.
+	rep, err := gmPlat.RotateKeys(ctx, RotateKeysOptions{Scope: "all", DryRun: false, Actor: "test-gm"})
+	if err != nil {
+		t.Fatalf("rotate to gm: %v", err)
+	}
+	if rep.TotalRotated != 2 {
+		t.Fatalf("expected TotalRotated=2, got %+v", rep)
+	}
+	var gotPEM, gotCT, gotNonce []byte
+	if err := db.QueryRow(ctx, `SELECT private_pem_enc FROM iam.signing_key WHERE kid = 'kid-rot-1'`).Scan(&gotPEM); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(ctx, `SELECT ciphertext, nonce FROM oms.tenant_secret WHERE id = 'sec-rot-1'`).Scan(&gotCT, &gotNonce); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(gotPEM), "gm1:") || !strings.HasPrefix(string(gotCT), "gm1:") {
+		t.Fatalf("expected gm1: prefixes after rotation; pem=%q ct=%q", gotPEM[:4], gotCT[:4])
+	}
+	// Second run in GM mode must be idempotent (0 rotated).
+	rep2, err := gmPlat.RotateKeys(ctx, RotateKeysOptions{Scope: "all", DryRun: false, Actor: "test-gm"})
+	if err != nil || rep2.TotalRotated != 0 {
+		t.Fatalf("expected idempotent 0 rotated on repeat run, got %+v err=%v", rep2, err)
+	}
+
+	// 4. Bidirectional rollback gm1: -> v1: (standard mode) recovers exact original plaintexts.
+	stdPlat := &Platform{
+		DB:               db,
+		IAMMasterKey:     iamKey,
+		SecretsMasterKey: secretsKey,
+		CryptoProfile:    ontocrypto.ProfileStandard,
+	}
+	backRep, err := stdPlat.RotateKeys(ctx, RotateKeysOptions{Scope: "all", DryRun: false, Actor: "test-std"})
+	if err != nil || backRep.TotalRotated != 2 {
+		t.Fatalf("rollback gm -> standard failed: rep=%+v err=%v", backRep, err)
+	}
+	if err := db.QueryRow(ctx, `SELECT private_pem_enc FROM iam.signing_key WHERE kid = 'kid-rot-1'`).Scan(&gotPEM); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(ctx, `SELECT ciphertext, nonce FROM oms.tenant_secret WHERE id = 'sec-rot-1'`).Scan(&gotCT, &gotNonce); err != nil {
+		t.Fatal(err)
+	}
+	ptPEM, err := stdBox.Decrypt(gotPEM)
+	if err != nil || string(ptPEM) != "BEGIN PRIVATE KEY standard" {
+		t.Fatalf("decrypted PEM mismatch after rollback: %q err=%v", ptPEM, err)
+	}
+	ptSec, err := secrets.Decrypt(secKeyRaw, gotCT, gotNonce)
+	if err != nil || string(ptSec) != "vault-secret-value" {
+		t.Fatalf("decrypted secret mismatch after rollback: %q err=%v", ptSec, err)
 	}
 }

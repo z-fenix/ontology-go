@@ -105,6 +105,8 @@ spec:
               value: {{ $root.Values.security.requireOrgClaim | quote }}
             - name: ONTO_STRICT_RLS
               value: {{ $root.Values.security.strictRls | quote }}
+            - name: ONTO_CRYPTO_PROFILE
+              value: {{ $root.Values.security.cryptoProfile | default "standard" | quote }}
             {{- if $iamInternal }}
             - name: ONTO_IAM_URL
               value: {{ $iamInternal | quote }}

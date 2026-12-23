@@ -1,0 +1,211 @@
+# 信创多架构交付与商用密码应用安全性评估（密评）手册
+
+> 本文档面向政企、央国企、航空制造、能源与金融等信创合规场景，提供 `ontology-go` 在国产 CPU（鲲鹏 / 飞腾 / 龙芯 / 海光 / 兆芯）、国产操作系统（统信 UOS / 麒麟 KylinOS）离线部署、双模国密算法（SM2 / SM3 / SM4 / TLCP）启用、零停机密钥轮换迁移与商用密码应用安全性评估（GB/T 39786-2021）的完整工程交付手册。
+
+---
+
+## 1. 国产化硬件与操作系统适配矩阵
+
+`ontology-go` 主仓库所有服务端与命令行二进制（`oms`、`iam-service`、`action-service`、`query-service`、`indexer`、`fga-sync`、`automate-service`、`agent-service`、`workbench-service`、`graphql-gateway`、`mcp-server`、`recovery`、`ontoctl`）均严格遵守 **纯 Go 零 CGO（`CGO_ENABLED=0`）** 编译约束，不依赖宿主机 `glibc` 版本，可直接静态运行于主流国产 CPU 与操作系统。
+
+| 维度 | 型号 / 发行版 | 目标架构 | 构建方式 | 说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| **x86_64 信创芯片** | 海光（Hygon）、兆芯（Zhaoxin） | `linux/amd64` | `docker buildx bake` / `make build` | 完整支持全部 10 个容器镜像（含 `pipeline-runner`）与离线安装包 |
+| **ARM64 信创芯片** | 鲲鹏（Kunpeng 920）、飞腾（Phytium） | `linux/arm64` | `make build-arm64` / `ARCH=arm64 make offline-package` | 全量双架构 CI 验证，含 `postgres:19`（PostGIS 3 + pgvector + pgBackRest）与 `pipeline-runner` |
+| **LoongArch64 芯片** | 龙芯（Loongson 3A5000 / 3C5000） | `linux/loong64` | `make build-loong64`（CI 强制编译守门） | 主仓全量服务端与 `ontoctl` 100% 原生静态编译；`pipeline-runner`（DuckDB CGO）若需运行可部署于 `arm64`/`amd64` 算力节点或仅启用主仓纯 Go 数据管道 |
+| **国产操作系统** | 统信 UOS V20 Server、银河麒麟 KylinOS V10 SP3 | `amd64` / `arm64` / `loong64` | 离线 tarball + 静态二进制 / 容器镜像 | 支持 `systemd` 原生进程托管、Docker CE、Rootless Podman 与离线 k3s / Kubernetes 集群 |
+
+### 离线构建与交叉编译验证命令
+
+```bash
+# 1. 验证主仓纯 Go 零 CGO 多架构原生静态编译（含龙芯 loong64）
+make build-arm64
+make build-loong64
+
+# 2. 构建 amd64 / arm64 离线完整交付包（含镜像、Helm Chart、ontoctl 与 SHA256SUMS）
+ARCH=arm64 make docker-build offline-package
+# 产物: dist/ontology-offline-<version>-arm64.tar 及 .sha256
+```
+
+离线集群导入与断网安装步骤详见 [docs/offline-installation.md](offline-installation.md)。
+
+---
+
+## 2. 数据库、对象存储与容器底座选型对照
+
+| 底座组件 | 生产推荐底座 | 国产替代 / 兼容选型说明 |
+| :--- | :--- | :--- |
+| **核心关系与空间数据库** | PostgreSQL 19 + PostGIS 3.7 + pgvector + pgBackRest（官方双架构 `deploy/dev/postgres.Dockerfile`） | **KingbaseES V9（PostgreSQL 兼容模式） / OpenGauss（PG 模式）**：需核验 `ENABLE/FORCE ROW LEVEL SECURITY`、`current_setting('app.current_org_id', true)`、`pg_advisory_xact_lock`、PostGIS `GEOGRAPHY(Point, 4326)` / `GEOMETRY` 及 `BEFORE TRUNCATE` 语句级触发器支持；若目标库未提供 `pgvector`，向量检索可切换至独立 OpenSearch 集群，空间属性需保留原生 PostGIS 扩展。 |
+| **对象存储（S3）** | RustFS / MinIO（支持 `amd64`/`arm64` 及国密接入网关） | 兼容任何标准 S3v4 协议对象存储（含华为云 OBS、杉岩/宏杉/XSKY 企业对象存储），支持独立 WORM 合规冷归档桶（`ONTO_AUDIT_ARCHIVE_S3_BUCKET`）。 |
+| **容器运行时与编排** | containerd / Docker / Rootless Podman / Kubernetes / k3s | 函数容器托管支持无 K8s 的 `DockerDriver`（兼容 Rootless Podman 非 Root 只读零出网沙箱）与 `KubernetesDriver`（基于 `k8s.io/client-go` 最小权限编排）。 |
+| **外部数据源与数仓** | PostgreSQL / MySQL / SQL Server / ClickHouse / Kafka / S3 Parquet / SFTP / REST | 全部基于纯 Go 零 CGO 驱动，可直接对接国产分析型与交易型数据源（TiDB / OceanBase MySQL 模式 / ClickHouse / Dameng REST 网关）。 |
+
+---
+
+## 3. 双模国密算法架构（`ONTO_CRYPTO_PROFILE`）
+
+`ontology-go` 引入纯 Go 零 CGO 商用密码库 `github.com/emmansun/gmsm`，通过部署级环境变量 **`ONTO_CRYPTO_PROFILE`** 在国际标准算法与国密商用密码之间平滑切换：
+
+- **`ONTO_CRYPTO_PROFILE=standard`**（默认值，向后兼容存量部署）
+- **`ONTO_CRYPTO_PROFILE=gm`**（启用国密 SM2 / SM3 / SM4 全栈基线；服务启动时自动执行 GM/T 0028 算法上电自检）
+- **Fail-Closed 守门**：若配置任何非法值（如拼写错误），所有微服务与 `recovery` 工具在 `config.MustLoad` 启动阶段即拒绝启动并退出（Exit Code `2`），绝不静默降级。
+
+### 算法对照表
+
+| 安全能力域 | 标准模式（`standard`） | 国密模式（`gm`） | 国标 / 密评依据 |
+| :--- | :--- | :--- | :--- |
+| **静态密钥与凭据加密**（IAM 签名私钥、MFA 种子、IdP 密钥、租户密钥库 `oms.tenant_secret`、函数令牌） | `AES-256-GCM`（密文版本前缀 `v1:`，兼容无前缀历史密文） | `SM4-GCM`（128 位密钥经 SM3-KDF 从 32 字节主密钥派生，密文版本前缀 `gm1:`） | GB/T 32907-2016 |
+| **不可篡改审计哈希链**（`iam.audit_log`、`oms.secret_audit`、`iam.checkpoint_event`、`audit.read_log`） | `SHA-256`（行标记 `hash_alg='SHA256'`） | `SM3`（行标记 `hash_alg='SM3'`）；验链器逐行按 `hash_alg` 自动分发，支持历史 SHA-256 链与新 SM3 链连续无断点核验 | GB/T 32905-2016 |
+| **合规回执与归档清单**（冷归档 Parquet 回执、物理擦除回执、组织清退回执、合规导出 ZIP） | `SHA-256` 摘要 + `signature.sig`（`RS256`/`ES256`） | `SM3` 摘要（保留 `SHA-256` 兼容字段） + `signature.sm2`（`SM2-with-SM3` 分离签名） | GB/T 32905 + GB/T 32918 |
+| **身份令牌（JWT / OIDC）签名与 JWKS 验签** | `RS256`（默认）/ `ES256` | `SM2`（`sm2p256v1` 曲线，JWK `kty="EC", crv="SM2", alg="SM2"`，`SM2-with-SM3` 64 字节 R\|\|S 签名）；全栈 `internal/auth` JWKS 验证器原生同时验证 `RS256`、`ES256` 与 `SM2` | GB/T 32918.2-2016 / GM/T 0009-2023 |
+| **传输层加密（入口网关）** | TLS 1.3（`TLS_AES_256_GCM_SHA384`） | **TLCP 双证书**（SM2 签名证书 + SM2 加密证书）+ TLS 1.3 自适应双协议（Tongsuo / BabaSSL Nginx） | GM/T 0024-2023 |
+| **算法上电自检** | 启动参数校验 | 启动自动运行 `sm2.SelfTest()`、`sm3.SelfTest()`、`sm4.SelfTest()`，并在控制台合规中心实时展示状态 | GM/T 0028-2014 |
+
+---
+
+## 4. `standard` → `gm` 零停机切换与双向回切 SOP
+
+存量运行于 `standard` 模式的集群无需停机、无需清空数据库或重新录入密钥，可按以下 5 步平滑升级至 `ONTO_CRYPTO_PROFILE=gm`（反向回切至 `standard` 步骤完全对称）：
+
+### 步骤 1：应用数据库迁移 `000072`
+
+迁移 `000072_crypto_profile_and_sm_audit.up.sql` 仅对 4 张审计账本与 3 张回执表执行元数据级 `ADD COLUMN IF NOT EXISTS hash_alg TEXT NOT NULL DEFAULT 'SHA256'`，无锁表风险且不触发不可变行级触发器：
+
+```bash
+# Helm 升级会自动执行 migrate Job，或本地/离线手工执行
+migrate -path migrations -database "$ONTO_DB_DSN" up
+```
+
+### 步骤 2：开启 `ONTO_CRYPTO_PROFILE=gm` 并滚动发布服务
+
+在 Helm `values.yaml` 中设置：
+
+```yaml
+security:
+  cryptoProfile: "gm"
+```
+
+或在环境变量中配置 `ONTO_CRYPTO_PROFILE=gm`（若同时轮换 32 字节主密钥，将旧主密钥填入 `ONTO_IAM_MASTER_KEY_PREVIOUS` 与 `ONTO_SECRETS_MASTER_KEY_PREVIOUS`）。
+
+- 服务重启后立即执行 SM2/SM3/SM4 上电自检；
+- 既有 `v1:` 与无前缀 `AES-256-GCM` 密文仍可自动识别解密（同时累加 `onto_crypto_legacy_key_decrypts_total` 观测指标）；
+- 新写入的审计记录自动使用 `SM3` 并标记 `hash_alg='SM3'`，既有 `SHA256` 历史行继续无缝通过连续链核验。
+
+### 步骤 3：零停机轮换存量密文为 `SM4-GCM`（`gm1:`）
+
+运行 `recovery rotate-keys` 事务性批处理工具，先预检待重加密行数，再在线完成全量 `v1:` → `gm1:` 重加密：
+
+```bash
+# 1. 预检（只读，不修改任何数据）
+ONTO_CRYPTO_PROFILE=gm \
+ONTO_DB_DSN="$ONTO_DB_DSN" \
+ONTO_IAM_MASTER_KEY="$ONTO_IAM_MASTER_KEY" \
+ONTO_SECRETS_MASTER_KEY="$ONTO_SECRETS_MASTER_KEY" \
+./bin/recovery rotate-keys --scope all --dry-run
+
+# 2. 执行全量零停机重加密（覆盖 iam.signing_key、iam.user.mfa_secret_enc、iam.identity_provider.secret_enc、oms.tenant_secret）
+ONTO_CRYPTO_PROFILE=gm \
+ONTO_DB_DSN="$ONTO_DB_DSN" \
+ONTO_IAM_MASTER_KEY="$ONTO_IAM_MASTER_KEY" \
+ONTO_SECRETS_MASTER_KEY="$ONTO_SECRETS_MASTER_KEY" \
+./bin/recovery rotate-keys --scope all
+
+# 3. 核验确认 legacyEncrypted.total == 0
+ONTO_CRYPTO_PROFILE=gm ./bin/recovery check
+```
+
+> 若业务需要双向回切至 `standard`，只需将 `ONTO_CRYPTO_PROFILE=standard` 并再次运行 `recovery rotate-keys --scope all`，即可将所有 `gm1:` 密文安全重加密回 `v1:`（`AES-256-GCM`）。
+
+### 步骤 4：零停机轮换 IAM JWT 签名密钥为 `SM2`
+
+调用密钥轮换接口（或在控制台「统一身份与权限 → 签名密钥」点击轮换，留空 `alg` 在 `gm` 模式下自动选择 `SM2`）：
+
+```bash
+curl -s -X POST "$IAM_URL/api/v1/iam/keys/rotate" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"alg":"SM2"}'
+```
+
+- 新签发的 Access Token / ID Token 立即切换为 `alg: "SM2"`（`SM2-with-SM3`）；
+- 旧 `RS256` 密钥自动转为 `VERIFY_ONLY` 状态并继续保留在 `/.well-known/jwks.json`，确保全集群在途会话零中断；
+- 全栈下游微服务（`oms`、`query-service`、`action-service`、`agent-service`、`graphql-gateway`、`mcp-server`、`workbench-service`）通过 `internal/auth` 自动拉取并验签 `SM2` JWK。
+
+### 步骤 5：离线合规包导出与独立验签
+
+在控制台「合规治理中心 → 审计导出」或调用 `POST /api/v1/iam/compliance/export` 导出审计 ZIP 包（`gm` 模式下自动生成 `SM3` 摘要与 `signature.sm2` 分离签名），并通过 `ontoctl` 离线独立核验：
+
+```bash
+# 导出平台公钥集（离线交付给外部审计方或密评机构）
+curl -s "$IAM_URL/.well-known/jwks.json" -o trusted-jwks.json
+
+# 完全离线校验：文件摘要、清单 SM3/SHA256、4 条审计哈希链、SM2 分离签名与受信任 JWKS 公钥绑定
+ontoctl compliance verify-bundle compliance-audit-default-20261224.zip --jwks trusted-jwks.json
+```
+
+---
+
+## 5. 传输层国密 TLCP（GM/T 0024）双证书网关配置
+
+传输层采用入口网关终结国密 TLCP 双证书连接（签名证书 `sign.crt/sign.key` + 加密证书 `enc.crt/enc.key`），并支持与国际 TLS 1.3 自适应双协议并存（国密浏览器如 360/奇安信/红莲花走 `ECC-SM2-SM4-GCM-SM3`，常规浏览器平滑协商 TLS 1.3）。
+
+### 方式 A：独立 Tongsuo / BabaSSL Nginx 网关
+
+使用仓库预置模板 [deploy/xinchuang/tlcp-nginx.conf.tmpl](../deploy/xinchuang/tlcp-nginx.conf.tmpl)：
+
+```bash
+export ONTO_SERVER_NAME="ontology.xinchuang.local"
+export ONTO_IAM_UPSTREAM="127.0.0.1:8087"
+export ONTO_OMS_UPSTREAM="127.0.0.1:8080"
+export ONTO_QUERY_UPSTREAM="127.0.0.1:8082"
+export ONTO_ACTION_UPSTREAM="127.0.0.1:8081"
+export ONTO_GRAPHQL_UPSTREAM="127.0.0.1:8084"
+export ONTO_MCP_UPSTREAM="127.0.0.1:8083"
+export ONTO_AGENT_UPSTREAM="127.0.0.1:8089"
+export ONTO_WORKBENCH_UPSTREAM="127.0.0.1:8088"
+export ONTO_CONSOLE_UPSTREAM="127.0.0.1:5174"
+
+envsubst < deploy/xinchuang/tlcp-nginx.conf.tmpl > /etc/nginx/conf.d/ontology-tlcp.conf
+nginx -t && nginx -s reload
+```
+
+### 方式 B：Kubernetes Helm 一键生成 TLCP 网关配置
+
+1. 创建双证书 Secret（含 SM2 签名证、SM2 加密证及可选国际 TLS 证书）：
+
+```bash
+kubectl create secret generic ontology-tlcp-certs -n ontology \
+  --from-file=sign.crt=./sm2_sign.crt \
+  --from-file=sign.key=./sm2_sign.key \
+  --from-file=enc.crt=./sm2_enc.crt \
+  --from-file=enc.key=./sm2_enc.key \
+  --from-file=tls.crt=./rsa_tls.crt \
+  --from-file=tls.key=./rsa_tls.key
+```
+
+2. 启用 Helm `tlcp` 与 `security.cryptoProfile=gm`：
+
+```bash
+helm upgrade --install ontology deploy/helm/ontology -n ontology \
+  --set secrets.existingSecret=ontology-secrets \
+  --set security.cryptoProfile=gm \
+  --set security.iamPublicUrl=https://ontology.xinchuang.local/iam \
+  --set tlcp.enabled=true \
+  --set tlcp.serverName=ontology.xinchuang.local \
+  --set tlcp.secretName=ontology-tlcp-certs
+```
+
+Helm 将自动生成 `<release>-tlcp-nginx` ConfigMap（完整映射集群内 IAM/OMS/Query/Action/GraphQL/MCP/Agent/Workbench/Console 服务地址及 SSE 透传配置），可直接挂载至企业标准 Tongsuo / BabaSSL Nginx Ingress 网关容器的 `/etc/nginx/conf.d/tlcp.conf`。
+
+---
+
+## 6. 商用密码应用安全性评估（密评 / GB/T 39786-2021）对照表
+
+| 密评评测层面 | 核心评测指标 | `ontology-go` 对应实现与核验证据 |
+| :--- | :--- | :--- |
+| **网络与通信安全** | 通信实体身份鉴别、通信数据机密性与完整性 | 入口网关启用 GM/T 0024 TLCP 双证书（`ECC-SM2-SM4-GCM-SM3`），配合 `deploy/xinchuang/tlcp-nginx.conf.tmpl` 与 Helm `tlcp-configmap.yaml`；内部服务通信支持集群 mTLS / ServiceMesh 加密。 |
+| **应用与数据安全 — 身份鉴别** | 采用商用密码技术保证登录用户身份真实性 | IAM 支持 `SM2`（`sm2p256v1`）JWT/OIDC 令牌签发、TOTP MFA、企业 SAML 2.0 SP 与 OIDC 联邦，以及 Argon2id 抗暴力破解口令保护。 |
+| **应用与数据安全 — 重要数据存储机密性** | 密钥、凭据、MFA 种子等核心敏感数据加密存储 | `ONTO_CRYPTO_PROFILE=gm` 下统一采用 `SM4-GCM`（SM3-KDF 派生 128 位密钥，`gm1:` 版本前缀）加密 `iam.signing_key`、`iam.user.mfa_secret_enc`、`iam.identity_provider.secret_enc`、`oms.tenant_secret` 与函数运行时令牌。 |
+| **应用与数据安全 — 审计与重要数据完整性** | 防止审计记录被非授权篡改与删除，支持不可否认性 | 4 张核心审计账本与 3 张合规回执表均启用数据库 `BEFORE UPDATE/DELETE/TRUNCATE` 防篡改触发器与 `SM3` 链式摘要（`hash_alg='SM3'`）；合规导出包内置 `SM2-with-SM3` 分离签名（`signature.sm2`）并支持 `ontoctl compliance verify-bundle --jwks` 离线独立验签。 |
+| **密钥管理与应急处置** | 密钥全生命周期保护、定期轮换与平滑迁移 | 支持 `ONTO_IAM_MASTER_KEY_PREVIOUS` / `ONTO_SECRETS_MASTER_KEY_PREVIOUS` 零停机双代 KEK 轮换、`recovery rotate-keys` 在线重加密、IAM JWT 签名密钥在线轮换（`ACTIVE` → `VERIFY_ONLY`）与上电自检（GM/T 0028）。 |
+| **合规可视化观测** | 算法基线透明可审 | `GET /api/v1/iam/compliance/crypto-profile` 与控制台「合规治理中心 → 读操作审计与四账本核验」实时展示当前密码基线（`standard` / `gm`）、对称算法、摘要算法、签名算法、自检状态及各账本 `SHA256` / `SM3` 分布明细。 |

@@ -1,8 +1,9 @@
 // Package auth verifies OIDC bearer tokens and maps their claims to principals (Spec §8.1).
 //
-// It uses only the standard library: RS256/RS384/RS512 and ES256/ES384 signatures, with keys
-// taken from the issuer's JWKS (located through OIDC discovery), cached, and refreshed when a
-// token names an unknown key ID. "none" and HMAC algorithms are always rejected.
+// Supports RS256/RS384/RS512, ES256/ES384, and Chinese Commercial Cryptography SM2 (GB/T 32918
+// SM2-with-SM3 on curve sm2p256v1), with keys taken from the issuer's JWKS (located through OIDC
+// discovery), cached, and refreshed when a token names an unknown key ID. "none" and HMAC
+// algorithms are always rejected.
 package auth
 
 import (
@@ -25,6 +26,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	ontocrypto "github.com/acme/ontology/internal/crypto"
 )
 
 // ErrInvalidToken wraps every verification failure.
@@ -104,7 +107,7 @@ func (v *Verifier) Verify(ctx context.Context, token string) (Claims, error) {
 		return nil, invalid("header: %v", err)
 	}
 	hash, ok := algHash[hdr.Alg]
-	if !ok {
+	if !ok && hdr.Alg != ontocrypto.AlgSM2 {
 		return nil, invalid("algorithm %q is not allowed", hdr.Alg)
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[2], "="))
@@ -176,6 +179,16 @@ func decodeSegment(seg string, v any) error {
 }
 
 func verifySignature(alg string, hash crypto.Hash, key crypto.PublicKey, signingInput string, sig []byte) error {
+	if alg == ontocrypto.AlgSM2 {
+		k, ok := key.(*ecdsa.PublicKey)
+		if !ok || !ontocrypto.IsSM2PublicKey(k) {
+			return invalid("an SM2 key is required to verify %s", alg)
+		}
+		if !ontocrypto.VerifySM2Raw(k, []byte(signingInput), sig) {
+			return invalid("signature verification failed")
+		}
+		return nil
+	}
 	h := hash.New()
 	h.Write([]byte(signingInput))
 	digest := h.Sum(nil)
@@ -189,6 +202,9 @@ func verifySignature(alg string, hash crypto.Hash, key crypto.PublicKey, signing
 		}
 		return nil
 	case *ecdsa.PublicKey:
+		if ontocrypto.IsSM2PublicKey(k) {
+			return invalid("an SM2 key cannot verify %s", alg)
+		}
 		want := map[string]string{"ES256": "P-256", "ES384": "P-384"}[alg]
 		if want == "" || k.Curve.Params().Name != want {
 			return invalid("the key curve does not match %s", alg)
@@ -265,10 +281,13 @@ func (j *JWKS) Key(ctx context.Context, kid, alg string) (crypto.PublicKey, erro
 }
 
 func keyFits(pub crypto.PublicKey, alg string) bool {
-	switch pub.(type) {
+	switch k := pub.(type) {
 	case *rsa.PublicKey:
 		return strings.HasPrefix(alg, "RS")
 	case *ecdsa.PublicKey:
+		if ontocrypto.IsSM2PublicKey(k) {
+			return alg == ontocrypto.AlgSM2
+		}
 		return strings.HasPrefix(alg, "ES")
 	}
 	return false
@@ -349,6 +368,14 @@ func (r rawJWK) publicKey() (crypto.PublicKey, error) {
 		}
 		return &rsa.PublicKey{N: n, E: int(e.Int64())}, nil
 	case "EC":
+		if r.Crv == ontocrypto.CurveSM2 {
+			x, err1 := b64int(r.X)
+			y, err2 := b64int(r.Y)
+			if err1 != nil || err2 != nil {
+				return nil, errors.New("invalid SM2 key")
+			}
+			return ontocrypto.ParseSM2PublicKey(x, y)
+		}
 		var curve elliptic.Curve
 		switch r.Crv {
 		case "P-256":

@@ -31,7 +31,7 @@ func (h *Handler) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 		"end_session_endpoint":                  iss + "/oauth/logout",
 		"response_types_supported":              []string{"code"},
 		"subject_types_supported":               []string{"public"},
-		"id_token_signing_alg_values_supported": []string{"RS256", "ES256"},
+		"id_token_signing_alg_values_supported": []string{"RS256", "ES256", "SM2"},
 		"code_challenge_methods_supported":      []string{"S256"},
 		"grant_types_supported": []string{
 			"authorization_code",

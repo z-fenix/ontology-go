@@ -168,6 +168,7 @@ type OrganizationLifecycleReceipt struct {
 	Justification string           `json:"justification"`
 	ErasedSummary map[string]int64 `json:"erasedSummary,omitempty"`
 	ReceiptHash   string           `json:"receiptHash"`
+	HashAlg       string           `json:"hashAlg,omitempty"`
 	CreatedAt     time.Time        `json:"createdAt"`
 }
 
@@ -452,6 +453,7 @@ type AuditLog struct {
 	Detail     map[string]any `json:"detail,omitempty"`
 	PrevHash   string         `json:"prevHash,omitempty"`
 	EntryHash  string         `json:"entryHash,omitempty"`
+	HashAlg    string         `json:"hashAlg,omitempty"`
 	CreatedAt  time.Time      `json:"createdAt"`
 }
 

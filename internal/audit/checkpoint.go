@@ -2,8 +2,6 @@ package audit
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,8 +12,17 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	ontocrypto "github.com/acme/ontology/internal/crypto"
 	"github.com/acme/ontology/internal/tenant"
 )
+
+// ComputeCheckpointHashWithAlg computes the deterministic SHA-256 or SM3 chain link for iam.checkpoint_event.
+func ComputeCheckpointHashWithAlg(alg, prevHash, orgID, scopeKind, actor, resourceType, resourceID, actionName, justification, outcome string, recordedAt time.Time) string {
+	payload := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
+		prevHash, orgID, scopeKind, actor, resourceType, resourceID,
+		actionName, justification, outcome, CanonicalTime(recordedAt))
+	return ontocrypto.HashHex(ontocrypto.NormalizeHashAlg(alg), []byte(payload))
+}
 
 // CheckpointEventInput describes a single tamper-evident justification event written into iam.checkpoint_event.
 type CheckpointEventInput struct {
@@ -102,19 +109,19 @@ LIMIT 1`, orgID).Scan(&prevHash, &prevTime)
 	if !prevTime.IsZero() && !now.After(prevTime) {
 		now = prevTime.Add(time.Microsecond)
 	}
-	payload := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
-		prevHash, orgID, in.ScopeKind, in.Actor, in.ResourceType, in.ResourceID,
-		in.ActionName, in.Justification, outcome, CanonicalTime(now))
-	sum := sha256.Sum256([]byte(payload))
-	entryHash := hex.EncodeToString(sum[:])
+	hashAlg := ontocrypto.DefaultHashAlg()
+	entryHash := ComputeCheckpointHashWithAlg(
+		hashAlg, prevHash, orgID, in.ScopeKind, in.Actor, in.ResourceType, in.ResourceID,
+		in.ActionName, in.Justification, outcome, now,
+	)
 
 	_, err = tx.Exec(ctx, `
 INSERT INTO iam.checkpoint_event
   (id, org_id, policy_id, scope_kind, actor, actor_roles, resource_type, resource_id, action_name,
-   justification, outcome, metadata, prev_hash, entry_hash, recorded_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15)`,
+   justification, outcome, metadata, prev_hash, entry_hash, hash_alg, recorded_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16)`,
 		id, orgID, in.PolicyID, in.ScopeKind, in.Actor, roles, in.ResourceType, in.ResourceID, in.ActionName,
-		in.Justification, outcome, string(metaJSON), prevHash, entryHash, now)
+		in.Justification, outcome, string(metaJSON), prevHash, entryHash, hashAlg, now)
 	if err != nil {
 		return "", err
 	}

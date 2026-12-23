@@ -46,6 +46,8 @@ spec:
             {{- end }}
             - name: ONTO_CONFIG
               value: /etc/ontology/config.yaml
+            - name: ONTO_CRYPTO_PROFILE
+              value: {{ .Values.security.cryptoProfile | default "standard" | quote }}
             {{- with .Values.storage.s3 }}
             {{- if .endpoint }}
             - name: ONTO_S3_ENDPOINT

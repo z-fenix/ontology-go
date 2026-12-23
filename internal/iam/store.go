@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/audit"
+	ontocrypto "github.com/acme/ontology/internal/crypto"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -1443,17 +1444,22 @@ func (s *PGStore) InsertAuditLog(ctx context.Context, l *AuditLog) error {
 		l.CreatedAt = prevTime.Add(time.Microsecond)
 	}
 	l.PrevHash = prevHash
-	l.EntryHash = audit.ComputeIAMAuditHash(
-		l.PrevHash, l.OrgID, l.ActorID, l.Action, l.TargetType, l.TargetID, l.Outcome, l.IPAddr, l.CreatedAt,
+	if l.HashAlg == "" {
+		l.HashAlg = ontocrypto.DefaultHashAlg()
+	} else {
+		l.HashAlg = ontocrypto.NormalizeHashAlg(l.HashAlg)
+	}
+	l.EntryHash = audit.ComputeIAMAuditHashWithAlg(
+		l.HashAlg, l.PrevHash, l.OrgID, l.ActorID, l.Action, l.TargetType, l.TargetID, l.Outcome, l.IPAddr, l.CreatedAt,
 	)
 
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO iam.audit_log
-			(org_id, actor_id, action, target_type, target_id, outcome, ip_addr, user_agent, detail, prev_hash, entry_hash, created_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+			(org_id, actor_id, action, target_type, target_id, outcome, ip_addr, user_agent, detail, prev_hash, entry_hash, hash_alg, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
 		RETURNING id, created_at`,
 		l.OrgID, l.ActorID, l.Action, l.TargetType, l.TargetID, l.Outcome, l.IPAddr, l.UserAgent, detailRaw,
-		l.PrevHash, l.EntryHash, l.CreatedAt).
+		l.PrevHash, l.EntryHash, l.HashAlg, l.CreatedAt).
 		Scan(&l.ID, &l.CreatedAt); err != nil {
 		return err
 	}
@@ -1464,7 +1470,7 @@ func (s *PGStore) ListAuditLogs(ctx context.Context, orgID string, limit int, ac
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	q := `SELECT id, org_id, actor_id, action, target_type, target_id, outcome, ip_addr, user_agent, detail, prev_hash, entry_hash, created_at FROM iam.audit_log WHERE 1=1`
+	q := `SELECT id, org_id, actor_id, action, target_type, target_id, outcome, ip_addr, user_agent, detail, prev_hash, entry_hash, hash_alg, created_at FROM iam.audit_log WHERE 1=1`
 	var args []any
 	if orgID != "" {
 		args = append(args, orgID)
@@ -1490,7 +1496,7 @@ func (s *PGStore) ListAuditLogs(ctx context.Context, orgID string, limit int, ac
 		var l AuditLog
 		var detailRaw []byte
 		if err := rows.Scan(&l.ID, &l.OrgID, &l.ActorID, &l.Action, &l.TargetType, &l.TargetID,
-			&l.Outcome, &l.IPAddr, &l.UserAgent, &detailRaw, &l.PrevHash, &l.EntryHash, &l.CreatedAt); err != nil {
+			&l.Outcome, &l.IPAddr, &l.UserAgent, &detailRaw, &l.PrevHash, &l.EntryHash, &l.HashAlg, &l.CreatedAt); err != nil {
 			return nil, err
 		}
 		if len(detailRaw) > 0 {
@@ -1723,6 +1729,11 @@ RETURNING created_at, updated_at`,
 
 func (s *PGStore) InsertOrganizationLifecycleReceipt(ctx context.Context, r *OrganizationLifecycleReceipt) error {
 	r.OrgID = tenant.OrgFrom(tenant.WithOrg(ctx, r.OrgID))
+	if r.HashAlg == "" {
+		r.HashAlg = ontocrypto.DefaultHashAlg()
+	} else {
+		r.HashAlg = ontocrypto.NormalizeHashAlg(r.HashAlg)
+	}
 	sumRaw, _ := json.Marshal(r.ErasedSummary)
 	if len(sumRaw) == 0 || string(sumRaw) == "null" {
 		sumRaw = []byte("{}")
@@ -1730,10 +1741,10 @@ func (s *PGStore) InsertOrganizationLifecycleReceipt(ctx context.Context, r *Org
 	return tenant.WithTx(tenant.WithOrg(ctx, r.OrgID), s.Pool, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 INSERT INTO iam.organization_lifecycle_receipt
-  (id, org_id, org_name, action, actor_id, justification, erased_summary, receipt_hash)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+  (id, org_id, org_name, action, actor_id, justification, erased_summary, receipt_hash, hash_alg)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
 RETURNING created_at`,
-			r.ID, r.OrgID, r.OrgName, r.Action, r.ActorID, r.Justification, sumRaw, r.ReceiptHash,
+			r.ID, r.OrgID, r.OrgName, r.Action, r.ActorID, r.Justification, sumRaw, r.ReceiptHash, r.HashAlg,
 		).Scan(&r.CreatedAt)
 	})
 }
@@ -1746,7 +1757,7 @@ func (s *PGStore) ListOrganizationLifecycleReceipts(ctx context.Context, orgID s
 		var list []OrganizationLifecycleReceipt
 		err := tenant.WithReadTx(tenant.WithOrg(ctx, oid), s.Pool, func(tx pgx.Tx) error {
 			rows, err := tx.Query(ctx, `
-SELECT id, org_id, org_name, action, actor_id, justification, erased_summary, receipt_hash, created_at
+SELECT id, org_id, org_name, action, actor_id, justification, erased_summary, receipt_hash, hash_alg, created_at
 FROM iam.organization_lifecycle_receipt
 WHERE org_id = $1
 ORDER BY created_at DESC, id DESC LIMIT $2`, oid, limit)
@@ -1758,7 +1769,7 @@ ORDER BY created_at DESC, id DESC LIMIT $2`, oid, limit)
 				var rec OrganizationLifecycleReceipt
 				var raw []byte
 				if err := rows.Scan(&rec.ID, &rec.OrgID, &rec.OrgName, &rec.Action, &rec.ActorID,
-					&rec.Justification, &raw, &rec.ReceiptHash, &rec.CreatedAt); err != nil {
+					&rec.Justification, &raw, &rec.ReceiptHash, &rec.HashAlg, &rec.CreatedAt); err != nil {
 					return err
 				}
 				if len(raw) > 0 {

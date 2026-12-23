@@ -36,6 +36,8 @@ import (
 	"unicode"
 
 	"gopkg.in/yaml.v3"
+
+	ontocrypto "github.com/acme/ontology/internal/crypto"
 )
 
 // EnvVar is the environment variable naming the config file when --config is not given.
@@ -110,14 +112,20 @@ func Load(service, path string) (*Result, error) {
 }
 
 // MustLoad calls Load, logs the outcome and exits on error.
+// It also validates ONTO_CRYPTO_PROFILE (fail-closed on unrecognized values) and runs GM self-tests when enabled.
 func MustLoad(service, path string) *Result {
 	res, err := Load(service, path)
 	if err != nil {
 		slog.Error("configuration", "err", err)
 		os.Exit(2)
 	}
+	profile, err := ontocrypto.ValidateEnv()
+	if err != nil {
+		slog.Error("cryptographic profile initialization failed", "err", err)
+		os.Exit(2)
+	}
 	if res.Path != "" {
-		slog.Info("configuration loaded", "file", res.Path, "applied", len(res.Applied), "overriddenByEnv", len(res.Overridden))
+		slog.Info("configuration loaded", "file", res.Path, "applied", len(res.Applied), "overriddenByEnv", len(res.Overridden), "cryptoProfile", string(profile))
 	}
 	for _, name := range res.Unknown {
 		slog.Warn("configuration key maps to a variable no service reads; check the spelling", "variable", name)

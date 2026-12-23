@@ -67,6 +67,9 @@ security:
   # Addresses (CIDR) of the reverse proxies in front of iam, such as the pods of the ingress controller and of the
   # web frontends. Only these may name the client in X-Forwarded-For; empty: the audit log shows the proxy.
   trustedProxies: []
+  # Deployment cryptographic baseline: "standard" (AES-256-GCM / SHA-256 / RS256) or "gm"
+  # (Chinese Commercial Crypto: SM4-GCM / SM3 / SM2 via pure-Go gmsm). Invalid values fail closed.
+  cryptoProfile: "standard"
   # Groups that administer the ontologies: publishing and activating versions, packages, runtimes, projects,
   # pipelines, write-back, health alerts, the egress policy, secrets, and reading quarantined or rejected rows.
   ontologyOwnerGroups: ["sys_admin", "platform_admin"]
@@ -784,3 +787,20 @@ ingress:
     mro: mro.ontology.local
     supplyChain: supply-chain.ontology.local
     enterpriseWorkbench: workbench.ontology.local
+
+# Optional TLCP (GM/T 0024-2023) dual-certificate reverse-proxy ConfigMap for Tongsuo / BabaSSL Nginx gateways.
+# Produces <release>-tlcp-nginx ConfigMap without introducing external container image dependencies into offline bundles.
+tlcp:
+  enabled: false
+  serverName: ontology.xinchuang.local
+  listenPort: 443
+  # Kubernetes Secret holding SM2 sign/enc certs (+ optional RSA/ECDSA tls.crt/tls.key for adaptive dual-protocol).
+  secretName: "ontology-tlcp-certs"
+  dualProtocol: true
+  signCertKey: "sign.crt"
+  signKeyKey: "sign.key"
+  encCertKey: "enc.crt"
+  encKeyKey: "enc.key"
+  rsaCertKey: "tls.crt"
+  rsaKeyKey: "tls.key"
+  ciphers: "ECC-SM2-SM4-GCM-SM3:ECC-SM2-SM4-CBC-SM3:TLS_AES_256_GCM_SHA384:ECDHE-RSA-AES256-GCM-SHA384"

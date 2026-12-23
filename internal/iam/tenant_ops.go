@@ -2,8 +2,6 @@ package iam
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +14,7 @@ import (
 
 	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/authz"
+	ontocrypto "github.com/acme/ontology/internal/crypto"
 	"github.com/acme/ontology/internal/tenant"
 )
 
@@ -63,12 +62,16 @@ func (s *Service) ensureOrgActive(ctx context.Context, orgID string) error {
 	return nil
 }
 
-func computeLifecycleReceiptHash(r OrganizationLifecycleReceipt) string {
+func computeLifecycleReceiptHash(r *OrganizationLifecycleReceipt) string {
+	if r.HashAlg == "" {
+		r.HashAlg = ontocrypto.DefaultHashAlg()
+	} else {
+		r.HashAlg = ontocrypto.NormalizeHashAlg(r.HashAlg)
+	}
 	raw, _ := json.Marshal(r.ErasedSummary)
 	payload := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s",
 		r.ID, r.OrgID, r.OrgName, r.Action, r.ActorID, r.Justification, string(raw))
-	sum := sha256.Sum256([]byte(payload))
-	return hex.EncodeToString(sum[:])
+	return ontocrypto.HashHex(r.HashAlg, []byte(payload))
 }
 
 // OnboardOrganization atomically creates a new tenant organization with default quotas, an initial
@@ -230,7 +233,7 @@ func (s *Service) OnboardOrganization(ctx context.Context, req OnboardOrganizati
 		Justification: firstNonEmpty(req.Justification, "tenant onboarding"),
 		ErasedSummary: map[string]int64{"retentionDays": int64(retDays)},
 	}
-	receipt.ReceiptHash = computeLifecycleReceiptHash(receipt)
+	receipt.ReceiptHash = computeLifecycleReceiptHash(&receipt)
 	if err := s.Store.InsertOrganizationLifecycleReceipt(ctx, &receipt); err != nil {
 		return nil, err
 	}
@@ -288,7 +291,7 @@ func (s *Service) SuspendOrganization(ctx context.Context, orgID, reason, actorI
 			"revokedPats":     int64(patRevoked),
 		},
 	}
-	receipt.ReceiptHash = computeLifecycleReceiptHash(receipt)
+	receipt.ReceiptHash = computeLifecycleReceiptHash(&receipt)
 	if err := s.Store.InsertOrganizationLifecycleReceipt(ctx, &receipt); err != nil {
 		return nil, nil, nil, err
 	}
@@ -325,7 +328,7 @@ func (s *Service) ResumeOrganization(ctx context.Context, orgID, justification, 
 		ActorID:       actorID,
 		Justification: firstNonEmpty(justification, "resumed by platform administrator"),
 	}
-	receipt.ReceiptHash = computeLifecycleReceiptHash(receipt)
+	receipt.ReceiptHash = computeLifecycleReceiptHash(&receipt)
 	if err := s.Store.InsertOrganizationLifecycleReceipt(ctx, &receipt); err != nil {
 		return nil, nil, err
 	}
@@ -372,7 +375,7 @@ func (s *Service) OffboardOrganization(ctx context.Context, orgID, justification
 		Justification: justification,
 		ErasedSummary: summary,
 	}
-	receipt.ReceiptHash = computeLifecycleReceiptHash(receipt)
+	receipt.ReceiptHash = computeLifecycleReceiptHash(&receipt)
 	if err := s.Store.InsertOrganizationLifecycleReceipt(ctx, &receipt); err != nil {
 		return nil, nil, err
 	}

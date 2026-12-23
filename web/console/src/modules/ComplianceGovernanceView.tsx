@@ -31,6 +31,7 @@ import {
   getAuditIntegrity,
   getAuditRetentionPolicy,
   getCompassProject,
+  getCryptoProfileBaseline,
   listAuditArchiveReceipts,
   listCheckpointEvents,
   listCheckpointPolicies,
@@ -51,6 +52,7 @@ import {
   type SessionConfig,
 } from "../api";
 import { AccessWhatIfSimulatorPanel } from "../components/AccessWhatIfSimulatorPanel";
+import { CryptoBaselineCard } from "../components/CryptoBaselineCard";
 import { SecurityFourEyesPanel } from "../components/SecurityFourEyesPanel";
 import {
   Badge,
@@ -82,6 +84,7 @@ import type {
   CompassProject,
   CompassProjectResource,
   CompiledOntology,
+  CryptoProfileBaseline,
   ErasedTombstone,
   ErasureReceipt,
   JITElevation,
@@ -226,6 +229,7 @@ export function ComplianceGovernanceView({
   const [readOpFilter, setReadOpFilter] = useState("");
   const [readOutcomeFilter, setReadOutcomeFilter] = useState("");
   const [integrityReport, setIntegrityReport] = useState<AuditIntegrityReport | null>(null);
+  const [cryptoBaseline, setCryptoBaseline] = useState<CryptoProfileBaseline | null>(null);
   const [retentionPolicy, setRetentionPolicy] = useState<AuditRetentionPolicy | null>(null);
   const [retentionDaysInput, setRetentionDaysInput] = useState("180");
   const [readAuditModeInput, setReadAuditModeInput] = useState("sensitive");
@@ -266,7 +270,7 @@ export function ComplianceGovernanceView({
     setLoading(true);
     setError("");
     try {
-      const [projList, polList, evRes, jitList, readRes, integrity, retPol, archiveRes, receipts, tbList] = await Promise.all([
+      const [projList, polList, evRes, jitList, readRes, integrity, cryptoProf, retPol, archiveRes, receipts, tbList] = await Promise.all([
         listCompassProjects(session).catch(() => []),
         listCheckpointPolicies(session).catch(() => []),
         listCheckpointEvents(session, 100).catch(() => ({
@@ -282,6 +286,7 @@ export function ComplianceGovernanceView({
           limit: 100,
         }).catch(() => ({ events: [], chainVerified: true })),
         getAuditIntegrity(session).catch(() => null),
+        getCryptoProfileBaseline(session).catch(() => null),
         getAuditRetentionPolicy(session).catch(() => null),
         listAuditArchiveReceipts(session, {
           table: archiveTableFilter || undefined,
@@ -299,6 +304,7 @@ export function ComplianceGovernanceView({
       setReadAudits(readRes.events ?? []);
       setReadChainVerified(readRes.chainVerified);
       setIntegrityReport(integrity);
+      setCryptoBaseline(cryptoProf);
       setArchiveReceipts(archiveRes.receipts ?? []);
       setArchiveStorageReady(Boolean(archiveRes.storageReady || retPol?.archiveStorageReady));
       if (retPol) {
@@ -1551,13 +1557,20 @@ export function ComplianceGovernanceView({
             </div>
           )}
 
-          {/* TAB: READ-ACCESS AUDIT, 4-LEDGER SHA-256 INTEGRITY & >=180-DAY RETENTION */}
+          {/* TAB: READ-ACCESS AUDIT, CRYPTO BASELINE, 4-LEDGER INTEGRITY & >=180-DAY RETENTION */}
           {activeTab === "read-audit" && (
             <div className="flex flex-col gap-4 min-w-0" data-testid="compliance-read-audit-tab">
+              {/* Dual-Mode Cryptographic Profile Baseline (Standard / GM SM2/SM3/SM4) */}
+              <CryptoBaselineCard baseline={cryptoBaseline} onRefresh={() => void loadAll()} />
+
               {/* 4-Ledger Integrity Strip */}
               <Card>
                 <CardHeader
-                  title={isEn ? "4-Ledger SHA-256 Tamper-Evidence Verification" : "4 张等保合规账本 SHA-256 哈希链核验"}
+                  title={
+                    isEn
+                      ? "4-Ledger Hash-Chain Tamper-Evidence Verification (SHA-256 / SM3)"
+                      : "4 张等保合规账本哈希链核验（SHA-256 / SM3）"
+                  }
                   subtitle={
                     isEn
                       ? "PostgreSQL BEFORE UPDATE/DELETE triggers reject direct tampering across all compliance ledgers"

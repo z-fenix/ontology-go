@@ -24,6 +24,7 @@ import (
 
 	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/authz"
+	ontocrypto "github.com/acme/ontology/internal/crypto"
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -63,6 +64,7 @@ type CheckpointEvent struct {
 	Metadata      map[string]any `json:"metadata,omitempty"`
 	PrevHash      string         `json:"prevHash"`
 	EntryHash     string         `json:"entryHash"`
+	HashAlg       string         `json:"hashAlg,omitempty"`
 	RecordedAt    time.Time      `json:"recordedAt"`
 }
 
@@ -99,6 +101,7 @@ type SecretAuditRecord struct {
 	Detail     string    `json:"detail"`
 	PrevHash   string    `json:"prevHash,omitempty"`
 	EntryHash  string    `json:"entryHash,omitempty"`
+	HashAlg    string    `json:"hashAlg,omitempty"`
 	RecordedAt time.Time `json:"recordedAt"`
 }
 
@@ -117,18 +120,20 @@ type AuditRetentionPolicy struct {
 	UpdatedAt           time.Time `json:"updatedAt"`
 }
 
-// AuditLedgerStatus reports SHA-256 chain verification status and time bounds for one compliance ledger.
+// AuditLedgerStatus reports SHA-256 / SM3 chain verification status, per-algorithm row counts, and time bounds for one compliance ledger.
 type AuditLedgerStatus struct {
-	Table         string     `json:"table"`
-	TotalRows     int        `json:"totalRows"`
-	HashedRows    int        `json:"hashedRows"`
-	ChainVerified bool       `json:"chainVerified"`
-	OldestRecord  *time.Time `json:"oldestRecord,omitempty"`
-	NewestRecord  *time.Time `json:"newestRecord,omitempty"`
-	LatestHash    string     `json:"latestHash,omitempty"`
+	Table         string         `json:"table"`
+	TotalRows     int            `json:"totalRows"`
+	HashedRows    int            `json:"hashedRows"`
+	HashAlgCounts map[string]int `json:"hashAlgCounts,omitempty"`
+	ChainVerified bool           `json:"chainVerified"`
+	OldestRecord  *time.Time     `json:"oldestRecord,omitempty"`
+	NewestRecord  *time.Time     `json:"newestRecord,omitempty"`
+	LatestHash    string         `json:"latestHash,omitempty"`
+	LatestHashAlg string         `json:"latestHashAlg,omitempty"`
 }
 
-// AuditIntegrityReport summarizes SHA-256 tamper-evidence across all 4 compliance audit ledgers.
+// AuditIntegrityReport summarizes SHA-256 / SM3 tamper-evidence across all 4 compliance audit ledgers.
 type AuditIntegrityReport struct {
 	OrgID            string              `json:"orgId"`
 	VerifiedAt       time.Time           `json:"verifiedAt"`
@@ -136,7 +141,28 @@ type AuditIntegrityReport struct {
 	RetentionDays    int                 `json:"retentionDays"`
 	ReadAuditMode    string              `json:"readAuditMode"`
 	MinRetentionDays int                 `json:"minRetentionDays"`
+	CryptoProfile    string              `json:"cryptoProfile"`
+	ActiveHashAlg    string              `json:"activeHashAlg"`
+	Cipher           string              `json:"cipher"`
+	JWTSigningAlg    string              `json:"jwtSigningAlg"`
+	ActiveKID        string              `json:"activeKid,omitempty"`
 	Ledgers          []AuditLedgerStatus `json:"ledgers"`
+}
+
+// CryptoProfileBaseline describes the active deployment cryptographic baseline and audit-ledger algorithm distribution.
+type CryptoProfileBaseline struct {
+	Profile              string              `json:"profile"` // standard | gm
+	Cipher               string              `json:"cipher"`  // AES-256-GCM | SM4-GCM
+	CipherPrefix         string              `json:"cipherPrefix"`
+	HashAlg              string              `json:"hashAlg"`       // SHA256 | SM3
+	JWTSigningAlg        string              `json:"jwtSigningAlg"` // RS256 | ES256 | SM2
+	ActiveKID            string              `json:"activeKid,omitempty"`
+	SupportedSigningAlgs []string            `json:"supportedSigningAlgs"`
+	GMSelfTestPassed     bool                `json:"gmSelfTestPassed"`
+	AllChainsValid       bool                `json:"allChainsValid"`
+	TotalByHashAlg       map[string]int      `json:"totalByHashAlg"`
+	Ledgers              []AuditLedgerStatus `json:"ledgers"`
+	CheckedAt            time.Time           `json:"checkedAt"`
 }
 
 // PurgeResult summarizes an authorized expired-audit purge (or dry-run) respecting the >=180-day floor.
@@ -163,14 +189,21 @@ type ComplianceBundleManifest struct {
 	WindowFrom    string                      `json:"windowFrom,omitempty"`
 	WindowTo      string                      `json:"windowTo,omitempty"`
 	Watermark     string                      `json:"watermark"`
+	CryptoProfile string                      `json:"cryptoProfile,omitempty"`
+	HashAlg       string                      `json:"hashAlg,omitempty"`
+	SignatureFile string                      `json:"signatureFile,omitempty"`
+	SignatureAlg  string                      `json:"signatureAlg,omitempty"`
+	SignerKID     string                      `json:"signerKid,omitempty"`
 	ChainVerified bool                        `json:"chainVerified"`
 	Files         map[string]ComplianceDigest `json:"files"`
 	BundleSHA256  string                      `json:"bundleSha256"`
+	BundleDigest  string                      `json:"bundleDigest,omitempty"`
 }
 
-// ComplianceDigest records the SHA-256 digest and row count of one file in a compliance ZIP archive.
+// ComplianceDigest records the SHA-256 (and native SM3/SHA-256) digest and row count of one file in a compliance ZIP archive.
 type ComplianceDigest struct {
 	SHA256 string `json:"sha256"`
+	Digest string `json:"digest,omitempty"`
 	Bytes  int    `json:"bytes"`
 	Rows   int    `json:"rows"`
 }
@@ -208,14 +241,13 @@ type ComplianceStore interface {
 
 var ErrComplianceNotFound = errors.New("compliance resource not found")
 
-// ComputeCheckpointHash computes the deterministic SHA-256 chain link for a CheckpointEvent.
+// ComputeCheckpointHash computes the deterministic SHA-256 or SM3 chain link for a CheckpointEvent.
 // Timestamps are canonicalized to UTC microsecond precision to match PostgreSQL TIMESTAMPTZ storage.
 func ComputeCheckpointHash(e CheckpointEvent) string {
-	payload := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
-		e.PrevHash, e.OrgID, e.ScopeKind, e.Actor, e.ResourceType, e.ResourceID,
-		e.ActionName, e.Justification, e.Outcome, e.RecordedAt.UTC().Truncate(time.Microsecond).Format("2006-01-02T15:04:05.000000Z"))
-	sum := sha256.Sum256([]byte(payload))
-	return hex.EncodeToString(sum[:])
+	return audit.ComputeCheckpointHashWithAlg(
+		e.HashAlg, e.PrevHash, e.OrgID, e.ScopeKind, e.Actor, e.ResourceType, e.ResourceID,
+		e.ActionName, e.Justification, e.Outcome, e.RecordedAt,
+	)
 }
 
 // VerifyCheckpointChain checks SHA-256 link integrity across chronological events.
@@ -268,8 +300,8 @@ func VerifyIAMAuditChain(logs []AuditLog) bool {
 			if lg.EntryHash == "" {
 				continue
 			}
-			want := audit.ComputeIAMAuditHash(
-				lg.PrevHash, lg.OrgID, lg.ActorID, lg.Action, lg.TargetType, lg.TargetID, lg.Outcome, lg.IPAddr, lg.CreatedAt,
+			want := audit.ComputeIAMAuditHashWithAlg(
+				lg.HashAlg, lg.PrevHash, lg.OrgID, lg.ActorID, lg.Action, lg.TargetType, lg.TargetID, lg.Outcome, lg.IPAddr, lg.CreatedAt,
 			)
 			if lg.EntryHash != want {
 				return false
@@ -301,8 +333,8 @@ func VerifySecretAuditChain(entries []SecretAuditRecord) bool {
 		if ev.EntryHash == "" {
 			continue
 		}
-		want := audit.ComputeSecretAuditHash(
-			ev.PrevHash, ev.OrgID, ev.SecretName, ev.Action, ev.Actor, ev.Consumer, ev.Detail, ev.RecordedAt,
+		want := audit.ComputeSecretAuditHashWithAlg(
+			ev.HashAlg, ev.PrevHash, ev.OrgID, ev.SecretName, ev.Action, ev.Actor, ev.Consumer, ev.Detail, ev.RecordedAt,
 		)
 		if ev.EntryHash != want {
 			return false
@@ -512,13 +544,35 @@ func (s *Service) BuildComplianceExportZIP(
 		VerifySecretAuditChain(secAudits) &&
 		audit.VerifyReadLogChain(readAudits)
 
+	prof := s.Box.Profile()
+	hashAlg := prof.DefaultHashAlg()
+	s.keyMu.RLock()
+	sk, signer := s.activeKey, s.activeSign
+	s.keyMu.RUnlock()
+
+	sigFile := "signature.sig"
+	sigAlg := ""
+	signerKID := ""
+	if sk != nil {
+		sigAlg = sk.Alg
+		signerKID = sk.KID
+		if sk.Alg == ontocrypto.AlgSM2 {
+			sigFile = "signature.sm2"
+		}
+	}
+
 	manifest := &ComplianceBundleManifest{
-		SchemaVersion: "1.1",
+		SchemaVersion: "1.2",
 		OrgID:         orgID,
 		ExportedBy:    res.User.Username,
 		ExportedAt:    now.Format(time.RFC3339),
 		Justification: justification,
 		Watermark:     watermark,
+		CryptoProfile: string(prof),
+		HashAlg:       hashAlg,
+		SignatureFile: sigFile,
+		SignatureAlg:  sigAlg,
+		SignerKID:     signerKID,
 		ChainVerified: allChainsOK,
 		Files:         map[string]ComplianceDigest{},
 	}
@@ -532,15 +586,30 @@ func (s *Service) BuildComplianceExportZIP(
 	fileNames := []string{"iam_audit_log.jsonl", "checkpoint_events.jsonl", "jit_elevations.jsonl", "secret_audit.jsonl", "read_audit_log.jsonl"}
 	bundleHash := sha256.New()
 	bundleHash.Write([]byte(watermark))
+	nativeBundleHash := ontocrypto.NewHash(hashAlg)
+	nativeBundleHash.Write([]byte(watermark))
 	for _, fn := range fileNames {
 		fd := fileData[fn]
 		sum := sha256.Sum256(fd.bytes)
 		hexSum := hex.EncodeToString(sum[:])
-		manifest.Files[fn] = ComplianceDigest{SHA256: hexSum, Bytes: len(fd.bytes), Rows: fd.rows}
+		nativeHex := ontocrypto.HashHex(hashAlg, fd.bytes)
+		manifest.Files[fn] = ComplianceDigest{SHA256: hexSum, Digest: nativeHex, Bytes: len(fd.bytes), Rows: fd.rows}
 		bundleHash.Write([]byte(fn + ":" + hexSum + "\n"))
+		nativeBundleHash.Write([]byte(fn + ":" + nativeHex + "\n"))
 	}
 	manifest.BundleSHA256 = hex.EncodeToString(bundleHash.Sum(nil))
+	manifest.BundleDigest = hex.EncodeToString(nativeBundleHash.Sum(nil))
 	manifestBytes, _ := json.MarshalIndent(manifest, "", "  ")
+
+	var sigBytes []byte
+	if sk != nil && signer != nil {
+		sigDoc, resolvedSigFile, serr := signManifestBytes(sk, signer, hashAlg, manifestBytes)
+		if serr != nil {
+			return nil, nil, fmt.Errorf("sign compliance bundle: %w", serr)
+		}
+		sigFile = resolvedSigFile
+		sigBytes, _ = json.MarshalIndent(sigDoc, "", "  ")
+	}
 
 	var zipBuf bytes.Buffer
 	zw := zip.NewWriter(&zipBuf)
@@ -559,6 +628,15 @@ func (s *Service) BuildComplianceExportZIP(
 	}
 	if _, err := mw.Write(manifestBytes); err != nil {
 		return nil, nil, err
+	}
+	if len(sigBytes) > 0 {
+		sw, err := zw.Create(sigFile)
+		if err != nil {
+			return nil, nil, err
+		}
+		if _, err := sw.Write(sigBytes); err != nil {
+			return nil, nil, err
+		}
 	}
 	if err := zw.Close(); err != nil {
 		return nil, nil, err
@@ -607,11 +685,12 @@ func (s *Service) VerifyAllAuditChains(ctx context.Context, orgID string) (*Audi
 		return nil, err
 	}
 
-	iamStatus := AuditLedgerStatus{Table: "iam.audit_log", TotalRows: len(filteredIAM), ChainVerified: VerifyIAMAuditChain(filteredIAM)}
+	iamStatus := AuditLedgerStatus{Table: "iam.audit_log", TotalRows: len(filteredIAM), HashAlgCounts: map[string]int{}, ChainVerified: VerifyIAMAuditChain(filteredIAM)}
 	for _, r := range filteredIAM {
 		t := r.CreatedAt
 		if r.EntryHash != "" {
 			iamStatus.HashedRows++
+			iamStatus.HashAlgCounts[ontocrypto.NormalizeHashAlg(r.HashAlg)]++
 		}
 		if iamStatus.OldestRecord == nil || t.Before(*iamStatus.OldestRecord) {
 			cp := t
@@ -622,15 +701,17 @@ func (s *Service) VerifyAllAuditChains(ctx context.Context, orgID string) (*Audi
 			iamStatus.NewestRecord = &cp
 			if r.EntryHash != "" {
 				iamStatus.LatestHash = r.EntryHash
+				iamStatus.LatestHashAlg = ontocrypto.NormalizeHashAlg(r.HashAlg)
 			}
 		}
 	}
 
-	secStatus := AuditLedgerStatus{Table: "oms.secret_audit", TotalRows: len(secAudits), ChainVerified: VerifySecretAuditChain(secAudits)}
+	secStatus := AuditLedgerStatus{Table: "oms.secret_audit", TotalRows: len(secAudits), HashAlgCounts: map[string]int{}, ChainVerified: VerifySecretAuditChain(secAudits)}
 	for _, r := range secAudits {
 		t := r.RecordedAt
 		if r.EntryHash != "" {
 			secStatus.HashedRows++
+			secStatus.HashAlgCounts[ontocrypto.NormalizeHashAlg(r.HashAlg)]++
 		}
 		if secStatus.OldestRecord == nil || t.Before(*secStatus.OldestRecord) {
 			cp := t
@@ -641,15 +722,17 @@ func (s *Service) VerifyAllAuditChains(ctx context.Context, orgID string) (*Audi
 			secStatus.NewestRecord = &cp
 			if r.EntryHash != "" {
 				secStatus.LatestHash = r.EntryHash
+				secStatus.LatestHashAlg = ontocrypto.NormalizeHashAlg(r.HashAlg)
 			}
 		}
 	}
 
-	ckStatus := AuditLedgerStatus{Table: "iam.checkpoint_event", TotalRows: len(ckEvents), ChainVerified: VerifyCheckpointChain(ckEvents)}
+	ckStatus := AuditLedgerStatus{Table: "iam.checkpoint_event", TotalRows: len(ckEvents), HashAlgCounts: map[string]int{}, ChainVerified: VerifyCheckpointChain(ckEvents)}
 	for _, r := range ckEvents {
 		t := r.RecordedAt
 		if r.EntryHash != "" {
 			ckStatus.HashedRows++
+			ckStatus.HashAlgCounts[ontocrypto.NormalizeHashAlg(r.HashAlg)]++
 		}
 		if ckStatus.OldestRecord == nil || t.Before(*ckStatus.OldestRecord) {
 			cp := t
@@ -660,15 +743,17 @@ func (s *Service) VerifyAllAuditChains(ctx context.Context, orgID string) (*Audi
 			ckStatus.NewestRecord = &cp
 			if r.EntryHash != "" {
 				ckStatus.LatestHash = r.EntryHash
+				ckStatus.LatestHashAlg = ontocrypto.NormalizeHashAlg(r.HashAlg)
 			}
 		}
 	}
 
-	readStatus := AuditLedgerStatus{Table: "audit.read_log", TotalRows: len(readEvents), ChainVerified: audit.VerifyReadLogChain(readEvents)}
+	readStatus := AuditLedgerStatus{Table: "audit.read_log", TotalRows: len(readEvents), HashAlgCounts: map[string]int{}, ChainVerified: audit.VerifyReadLogChain(readEvents)}
 	for _, r := range readEvents {
 		t := r.RecordedAt
 		if r.EntryHash != "" {
 			readStatus.HashedRows++
+			readStatus.HashAlgCounts[ontocrypto.NormalizeHashAlg(r.HashAlg)]++
 		}
 		if readStatus.OldestRecord == nil || t.Before(*readStatus.OldestRecord) {
 			cp := t
@@ -679,6 +764,7 @@ func (s *Service) VerifyAllAuditChains(ctx context.Context, orgID string) (*Audi
 			readStatus.NewestRecord = &cp
 			if r.EntryHash != "" {
 				readStatus.LatestHash = r.EntryHash
+				readStatus.LatestHashAlg = ontocrypto.NormalizeHashAlg(r.HashAlg)
 			}
 		}
 	}
@@ -690,6 +776,8 @@ func (s *Service) VerifyAllAuditChains(ctx context.Context, orgID string) (*Audi
 			allValid = false
 		}
 	}
+	prof := s.Box.Profile()
+	kid, signingAlg := s.ActiveSigningKeyInfo()
 	return &AuditIntegrityReport{
 		OrgID:            orgID,
 		VerifiedAt:       time.Now().UTC(),
@@ -697,7 +785,51 @@ func (s *Service) VerifyAllAuditChains(ctx context.Context, orgID string) (*Audi
 		RetentionDays:    pol.RetentionDays,
 		ReadAuditMode:    pol.ReadAuditMode,
 		MinRetentionDays: audit.MinRetentionDays,
+		CryptoProfile:    string(prof),
+		ActiveHashAlg:    prof.DefaultHashAlg(),
+		Cipher:           prof.CipherName(),
+		JWTSigningAlg:    signingAlg,
+		ActiveKID:        kid,
 		Ledgers:          ledgers,
+	}, nil
+}
+
+// CryptoProfileBaseline inspects the active cryptographic baseline, runs GM power-on self-test verification,
+// and aggregates per-ledger SHA256 vs SM3 row counts for orgID.
+func (s *Service) CryptoProfileBaseline(ctx context.Context, orgID string) (*CryptoProfileBaseline, error) {
+	prof := s.Box.Profile()
+	kid, signingAlg := s.ActiveSigningKeyInfo()
+	selfTestOK := ontocrypto.SelfTest(ontocrypto.ProfileGM) == nil
+	totals := map[string]int{
+		ontocrypto.HashAlgSHA256: 0,
+		ontocrypto.HashAlgSM3:    0,
+	}
+	var ledgers []AuditLedgerStatus
+	allValid := true
+	if s.Compliance != nil {
+		if rep, err := s.VerifyAllAuditChains(ctx, orgID); err == nil && rep != nil {
+			ledgers = rep.Ledgers
+			allValid = rep.AllChainsValid
+			for _, lg := range rep.Ledgers {
+				for alg, cnt := range lg.HashAlgCounts {
+					totals[alg] += cnt
+				}
+			}
+		}
+	}
+	return &CryptoProfileBaseline{
+		Profile:              string(prof),
+		Cipher:               prof.CipherName(),
+		CipherPrefix:         string(prof.CipherPrefix()),
+		HashAlg:              prof.DefaultHashAlg(),
+		JWTSigningAlg:        signingAlg,
+		ActiveKID:            kid,
+		SupportedSigningAlgs: []string{"RS256", "ES256", ontocrypto.AlgSM2},
+		GMSelfTestPassed:     selfTestOK,
+		AllChainsValid:       allValid,
+		TotalByHashAlg:       totals,
+		Ledgers:              ledgers,
+		CheckedAt:            time.Now().UTC(),
 	}, nil
 }
 
@@ -1197,7 +1329,9 @@ func (h *Handler) handleExportComplianceBundle(w http.ResponseWriter, r *http.Re
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
 	w.Header().Set("X-Compliance-Bundle-SHA256", manifest.BundleSHA256)
 	w.Header().Set("X-Compliance-Watermark", manifest.Watermark)
-	w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, X-Compliance-Bundle-SHA256, X-Compliance-Watermark")
+	w.Header().Set("X-Compliance-Hash-Alg", manifest.HashAlg)
+	w.Header().Set("X-Compliance-Signature-Alg", manifest.SignatureAlg)
+	w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, X-Compliance-Bundle-SHA256, X-Compliance-Watermark, X-Compliance-Hash-Alg, X-Compliance-Signature-Alg")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(zipBytes)
 }
@@ -1246,6 +1380,16 @@ func (h *Handler) handleVerifyAuditIntegrity(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeJSON(w, http.StatusOK, report)
+}
+
+func (h *Handler) handleGetCryptoProfile(w http.ResponseWriter, r *http.Request) {
+	cc := callerFrom(r.Context())
+	baseline, err := h.Svc.CryptoProfileBaseline(r.Context(), cc.Identity.User.OrgID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "CRYPTO_PROFILE_FAILED", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, baseline)
 }
 
 func (h *Handler) handleGetRetentionPolicy(w http.ResponseWriter, r *http.Request) {
@@ -1746,20 +1890,25 @@ LIMIT 1`, evt.OrgID).Scan(&prevHash, &prevTime)
 			evt.RecordedAt = prevTime.Add(time.Microsecond)
 		}
 		evt.PrevHash = prevHash
+		if evt.HashAlg == "" {
+			evt.HashAlg = ontocrypto.DefaultHashAlg()
+		} else {
+			evt.HashAlg = ontocrypto.NormalizeHashAlg(evt.HashAlg)
+		}
 		evt.EntryHash = ComputeCheckpointHash(evt)
 		return tx.QueryRow(ctx, `
 INSERT INTO iam.checkpoint_event
   (id, org_id, policy_id, scope_kind, actor, actor_roles, resource_type, resource_id, action_name,
-   justification, outcome, metadata, prev_hash, entry_hash, recorded_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14, $15)
+   justification, outcome, metadata, prev_hash, entry_hash, hash_alg, recorded_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14, $15, $16)
 RETURNING id, org_id, policy_id, scope_kind, actor, actor_roles, resource_type, resource_id, action_name,
-          justification, outcome, metadata, prev_hash, entry_hash, recorded_at`,
+          justification, outcome, metadata, prev_hash, entry_hash, hash_alg, recorded_at`,
 			evt.ID, evt.OrgID, evt.PolicyID, evt.ScopeKind, evt.Actor, evt.ActorRoles,
 			evt.ResourceType, evt.ResourceID, evt.ActionName, evt.Justification, evt.Outcome,
-			string(metaJSON), evt.PrevHash, evt.EntryHash, evt.RecordedAt,
+			string(metaJSON), evt.PrevHash, evt.EntryHash, evt.HashAlg, evt.RecordedAt,
 		).Scan(&out.ID, &out.OrgID, &out.PolicyID, &out.ScopeKind, &out.Actor, &out.ActorRoles,
 			&out.ResourceType, &out.ResourceID, &out.ActionName, &out.Justification, &out.Outcome,
-			&outMeta, &out.PrevHash, &out.EntryHash, &out.RecordedAt)
+			&outMeta, &out.PrevHash, &out.EntryHash, &out.HashAlg, &out.RecordedAt)
 	})
 	if err != nil {
 		return nil, err
@@ -1779,7 +1928,7 @@ func (s *PGComplianceStore) ListCheckpointEvents(ctx context.Context, orgID stri
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 SELECT id, org_id, policy_id, scope_kind, actor, actor_roles, resource_type, resource_id, action_name,
-       justification, outcome, metadata, prev_hash, entry_hash, recorded_at
+       justification, outcome, metadata, prev_hash, entry_hash, hash_alg, recorded_at
 FROM iam.checkpoint_event
 WHERE org_id = $1
   AND ($2::timestamptz IS NULL OR recorded_at >= $2)
@@ -1795,7 +1944,7 @@ LIMIT $4`, orgID, from, to, limit)
 			var metaRaw []byte
 			if err := rows.Scan(&e.ID, &e.OrgID, &e.PolicyID, &e.ScopeKind, &e.Actor, &e.ActorRoles,
 				&e.ResourceType, &e.ResourceID, &e.ActionName, &e.Justification, &e.Outcome,
-				&metaRaw, &e.PrevHash, &e.EntryHash, &e.RecordedAt); err != nil {
+				&metaRaw, &e.PrevHash, &e.EntryHash, &e.HashAlg, &e.RecordedAt); err != nil {
 				return err
 			}
 			if len(metaRaw) > 0 && string(metaRaw) != "{}" {
@@ -2030,7 +2179,7 @@ func (s *PGComplianceStore) ListSecretAudits(ctx context.Context, orgID string, 
 	out := []SecretAuditRecord{}
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-SELECT id, org_id, secret_name, action, actor, consumer, detail, prev_hash, entry_hash, recorded_at
+SELECT id, org_id, secret_name, action, actor, consumer, detail, prev_hash, entry_hash, hash_alg, recorded_at
 FROM oms.secret_audit
 WHERE org_id = $1
   AND ($2::timestamptz IS NULL OR recorded_at >= $2)
@@ -2043,7 +2192,7 @@ LIMIT $4`, orgID, from, to, limit)
 		defer rows.Close()
 		for rows.Next() {
 			var r SecretAuditRecord
-			if err := rows.Scan(&r.ID, &r.OrgID, &r.SecretName, &r.Action, &r.Actor, &r.Consumer, &r.Detail, &r.PrevHash, &r.EntryHash, &r.RecordedAt); err != nil {
+			if err := rows.Scan(&r.ID, &r.OrgID, &r.SecretName, &r.Action, &r.Actor, &r.Consumer, &r.Detail, &r.PrevHash, &r.EntryHash, &r.HashAlg, &r.RecordedAt); err != nil {
 				return err
 			}
 			out = append(out, r)
@@ -2266,6 +2415,11 @@ func (s *PGComplianceStore) InsertErasureReceipt(ctx context.Context, rec Erasur
 	if rec.Summary == nil {
 		rec.Summary = map[string]any{}
 	}
+	if rec.HashAlg == "" {
+		rec.HashAlg = ontocrypto.DefaultHashAlg()
+	} else {
+		rec.HashAlg = ontocrypto.NormalizeHashAlg(rec.HashAlg)
+	}
 	if rec.ReceiptSHA256 == "" {
 		rec.ReceiptSHA256 = ComputeErasureReceiptSHA256(rec)
 	}
@@ -2275,13 +2429,13 @@ func (s *PGComplianceStore) InsertErasureReceipt(ctx context.Context, rec Erasur
 	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 INSERT INTO iam.erasure_receipt
-  (id, org_id, target_kind, ontology, object_type, target_id, actor, justification, suppress_resync, summary, receipt_sha256, recorded_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12)
-RETURNING id, org_id, target_kind, ontology, object_type, target_id, actor, justification, suppress_resync, summary, receipt_sha256, recorded_at`,
+  (id, org_id, target_kind, ontology, object_type, target_id, actor, justification, suppress_resync, summary, receipt_sha256, hash_alg, recorded_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13)
+RETURNING id, org_id, target_kind, ontology, object_type, target_id, actor, justification, suppress_resync, summary, receipt_sha256, hash_alg, recorded_at`,
 			rec.ID, rec.OrgID, rec.TargetKind, rec.Ontology, rec.ObjectType, rec.TargetID,
-			rec.Actor, rec.Justification, rec.SuppressResync, string(sumJSON), rec.ReceiptSHA256, rec.RecordedAt,
+			rec.Actor, rec.Justification, rec.SuppressResync, string(sumJSON), rec.ReceiptSHA256, rec.HashAlg, rec.RecordedAt,
 		).Scan(&out.ID, &out.OrgID, &out.TargetKind, &out.Ontology, &out.ObjectType, &out.TargetID,
-			&out.Actor, &out.Justification, &out.SuppressResync, &outSum, &out.ReceiptSHA256, &out.RecordedAt)
+			&out.Actor, &out.Justification, &out.SuppressResync, &outSum, &out.ReceiptSHA256, &out.HashAlg, &out.RecordedAt)
 	})
 	if err != nil {
 		return nil, err
@@ -2303,7 +2457,7 @@ func (s *PGComplianceStore) ListErasureReceipts(ctx context.Context, orgID strin
 	out := []ErasureReceipt{}
 	err := tenant.WithReadTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-SELECT id, org_id, target_kind, ontology, object_type, target_id, actor, justification, suppress_resync, summary, receipt_sha256, recorded_at
+SELECT id, org_id, target_kind, ontology, object_type, target_id, actor, justification, suppress_resync, summary, receipt_sha256, hash_alg, recorded_at
 FROM iam.erasure_receipt
 WHERE org_id = $1
 ORDER BY recorded_at DESC, id DESC
@@ -2316,7 +2470,7 @@ LIMIT $2`, orgID, limit)
 			var r ErasureReceipt
 			var sumRaw []byte
 			if err := rows.Scan(&r.ID, &r.OrgID, &r.TargetKind, &r.Ontology, &r.ObjectType, &r.TargetID,
-				&r.Actor, &r.Justification, &r.SuppressResync, &sumRaw, &r.ReceiptSHA256, &r.RecordedAt); err != nil {
+				&r.Actor, &r.Justification, &r.SuppressResync, &sumRaw, &r.ReceiptSHA256, &r.HashAlg, &r.RecordedAt); err != nil {
 				return err
 			}
 			if len(sumRaw) > 0 {
@@ -2439,6 +2593,11 @@ func (m *MemoryComplianceStore) AppendCheckpointEvent(_ context.Context, evt Che
 	}
 	if !prevTime.IsZero() && !evt.RecordedAt.After(prevTime) {
 		evt.RecordedAt = prevTime.Add(time.Microsecond)
+	}
+	if evt.HashAlg == "" {
+		evt.HashAlg = ontocrypto.DefaultHashAlg()
+	} else {
+		evt.HashAlg = ontocrypto.NormalizeHashAlg(evt.HashAlg)
 	}
 	evt.EntryHash = ComputeCheckpointHash(evt)
 	m.events = append(m.events, evt)
@@ -2697,6 +2856,11 @@ func (m *MemoryComplianceStore) InsertErasureReceipt(_ context.Context, rec Eras
 	rec.RecordedAt = rec.RecordedAt.UTC().Truncate(time.Microsecond)
 	if rec.Summary == nil {
 		rec.Summary = map[string]any{}
+	}
+	if rec.HashAlg == "" {
+		rec.HashAlg = ontocrypto.DefaultHashAlg()
+	} else {
+		rec.HashAlg = ontocrypto.NormalizeHashAlg(rec.HashAlg)
 	}
 	if rec.ReceiptSHA256 == "" {
 		rec.ReceiptSHA256 = ComputeErasureReceiptSHA256(rec)

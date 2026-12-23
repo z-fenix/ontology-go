@@ -87,10 +87,20 @@ func NewService(ctx context.Context, store Store, box *SecretBox, fga *FGABridge
 	if pg, ok := store.(*PGStore); ok && pg != nil && pg.Pool != nil {
 		s.Approvals = pgApprovedRequests{pg.Pool}
 	}
-	if err := s.EnsureSigningKey(ctx, "RS256"); err != nil {
+	if err := s.EnsureSigningKey(ctx, s.Box.Profile().DefaultSigningAlg()); err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+// ActiveSigningKeyInfo returns the currently active signing key ID and algorithm (RS256, ES256, or SM2).
+func (s *Service) ActiveSigningKeyInfo() (kid, alg string) {
+	s.keyMu.RLock()
+	defer s.keyMu.RUnlock()
+	if s.activeKey == nil {
+		return "", s.Box.Profile().DefaultSigningAlg()
+	}
+	return s.activeKey.KID, s.activeKey.Alg
 }
 
 // EnsureSigningKey ensures an ACTIVE signing key exists and caches it in memory.
@@ -134,7 +144,7 @@ func (s *Service) EnsureSigningKey(ctx context.Context, alg string) error {
 // so already-issued tokens remain verifiable until expiry (zero-downtime rotation).
 func (s *Service) RotateSigningKey(ctx context.Context, alg, actorID string) (*SigningKey, error) {
 	if alg == "" {
-		alg = "RS256"
+		alg = s.Box.Profile().DefaultSigningAlg()
 	}
 	newKey, err := GenerateSigningKey(alg, s.Box)
 	if err != nil {

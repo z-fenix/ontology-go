@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	ontocrypto "github.com/acme/ontology/internal/crypto"
 	"github.com/acme/ontology/internal/iam"
 	"github.com/acme/ontology/internal/secrets"
 	"github.com/acme/ontology/internal/tenant"
@@ -30,6 +31,7 @@ type TableRotationStats struct {
 // RotateKeysReport is the JSON result of `recovery rotate-keys`.
 type RotateKeysReport struct {
 	Scope          string             `json:"scope"`
+	CryptoProfile  string             `json:"cryptoProfile"`
 	DryRun         bool               `json:"dryRun"`
 	IAMSigningKeys TableRotationStats `json:"iamSigningKeys"`
 	IAMMFASecrets  TableRotationStats `json:"iamMfaSecrets"`
@@ -56,15 +58,16 @@ func (p *Platform) RotateKeys(ctx context.Context, opts RotateKeysOptions) (*Rot
 		return nil, errors.New("recovery database pool is required")
 	}
 
-	rep := &RotateKeysReport{Scope: scope, DryRun: opts.DryRun}
+	profile := p.activeCryptoProfile()
+	rep := &RotateKeysReport{Scope: scope, CryptoProfile: string(profile), DryRun: opts.DryRun}
 
 	if scope == "iam" || scope == "all" {
-		if err := p.rotateIAMKeys(ctx, opts.DryRun, actor, rep); err != nil {
+		if err := p.rotateIAMKeys(ctx, profile, opts.DryRun, actor, rep); err != nil {
 			return rep, fmt.Errorf("rotate iam keys: %w", err)
 		}
 	}
 	if scope == "secrets" || scope == "all" {
-		if err := p.rotateTenantSecrets(ctx, opts.DryRun, actor, rep); err != nil {
+		if err := p.rotateTenantSecrets(ctx, profile, opts.DryRun, actor, rep); err != nil {
 			return rep, fmt.Errorf("rotate tenant secrets: %w", err)
 		}
 	}
@@ -72,7 +75,7 @@ func (p *Platform) RotateKeys(ctx context.Context, opts RotateKeysOptions) (*Rot
 	return rep, nil
 }
 
-func (p *Platform) rotateIAMKeys(ctx context.Context, dryRun bool, actor string, rep *RotateKeysReport) error {
+func (p *Platform) rotateIAMKeys(ctx context.Context, profile ontocrypto.Profile, dryRun bool, actor string, rep *RotateKeysReport) error {
 	if strings.TrimSpace(p.IAMMasterKey) == "" {
 		return errors.New("ONTO_IAM_MASTER_KEY is required for scope=iam")
 	}
@@ -84,7 +87,7 @@ func (p *Platform) rotateIAMKeys(ctx context.Context, dryRun bool, actor string,
 	if err != nil {
 		return err
 	}
-	box, err := iam.NewSecretBoxWithPrevious(primary, prevKeys)
+	box, err := iam.NewSecretBoxWithProfile(profile, primary, prevKeys)
 	if err != nil {
 		return err
 	}
@@ -235,6 +238,7 @@ func (p *Platform) rotateIAMKeys(ctx context.Context, dryRun bool, actor string,
 			TargetID:   "iam",
 			Outcome:    "SUCCESS",
 			Detail: map[string]any{
+				"cryptoProfile":      string(profile),
 				"signingKeysRotated": rep.IAMSigningKeys.Rotated,
 				"mfaSecretsRotated":  rep.IAMMFASecrets.Rotated,
 				"idpSecretsRotated":  rep.IAMIdPSecrets.Rotated,
@@ -244,7 +248,7 @@ func (p *Platform) rotateIAMKeys(ctx context.Context, dryRun bool, actor string,
 	return nil
 }
 
-func (p *Platform) rotateTenantSecrets(ctx context.Context, dryRun bool, actor string, rep *RotateKeysReport) error {
+func (p *Platform) rotateTenantSecrets(ctx context.Context, profile ontocrypto.Profile, dryRun bool, actor string, rep *RotateKeysReport) error {
 	if strings.TrimSpace(p.SecretsMasterKey) == "" {
 		return errors.New("ONTO_SECRETS_MASTER_KEY is required for scope=secrets")
 	}
@@ -289,7 +293,7 @@ func (p *Platform) rotateTenantSecrets(ctx context.Context, dryRun bool, actor s
 			orgRotated := 0
 			for _, it := range items {
 				rep.TenantSecrets.Total++
-				pt, usedLegacy, derr := secrets.DecryptWithKeyring(primary, prevKeys, it.ct, it.nonce)
+				pt, usedLegacy, derr := secrets.DecryptWithKeyringProfile(profile, primary, prevKeys, it.ct, it.nonce)
 				if derr != nil {
 					return fmt.Errorf("decrypt oms.tenant_secret %s/%s: %w", org, it.id, derr)
 				}
@@ -300,7 +304,7 @@ func (p *Platform) rotateTenantSecrets(ctx context.Context, dryRun bool, actor s
 				rep.TenantSecrets.Rotated++
 				orgRotated++
 				if !dryRun {
-					newCT, newNonce, err := secrets.Encrypt(primary, pt)
+					newCT, newNonce, err := secrets.EncryptWithProfile(profile, primary, pt)
 					if err != nil {
 						return err
 					}
@@ -314,7 +318,7 @@ WHERE org_id = $3 AND id = $4`, newCT, newNonce, org, it.id); err != nil {
 			}
 			if !dryRun && orgRotated > 0 {
 				if err := secrets.InsertSecretAudit(orgCtx, tx, org, "_kek_rotation", "ROTATE_KEK", actor, "recovery-cli",
-					fmt.Sprintf("rotated=%d", orgRotated)); err != nil {
+					fmt.Sprintf("profile=%s rotated=%d", profile, orgRotated)); err != nil {
 					return err
 				}
 			}
