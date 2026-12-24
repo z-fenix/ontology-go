@@ -92,6 +92,9 @@ objectType:
       - from: [OPEN, ESCALATED]
         to: ACKNOWLEDGED
         allowedActions: [acknowledgeSupplyAlert]
+      - from: [OPEN, ACKNOWLEDGED, ESCALATED]
+        to: MITIGATING
+        allowedActions: [reallocateWarehouseStock]
       - from: [OPEN, ACKNOWLEDGED, MITIGATING]
         to: ESCALATED
         allowedActions: [escalateSupplyAlert]
