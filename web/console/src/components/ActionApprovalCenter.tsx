@@ -1,12 +1,14 @@
 import { CheckCircle2, Clock, RefreshCw, ShieldCheck, XCircle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { approveActionRequest, executeApprovedRequest, listActionApprovals, rejectActionRequest, type SessionConfig } from "../api";
+import { approveActionRequest, executeApprovedRequest, getActionApproval, listActionApprovals, rejectActionRequest, type SessionConfig } from "../api";
 import { Badge, Button, Callout, Card, CardBody, CardHeader, EmptyState, Input, SegmentedControl, useToast, type BadgeTone } from "../design-system";
 import { getCurrentLocale } from "../i18n";
 import type { ApprovalRequest } from "../types";
 
 interface ActionApprovalCenterProps {
   session: SessionConfig;
+  /** The request somebody followed a link to: it comes first and is marked. */
+  linkedId?: string;
   onApprovalsChanged?: (pendingCount: number) => void;
 }
 
@@ -27,7 +29,7 @@ function approvalTone(status: string): BadgeTone {
   }
 }
 
-export function ActionApprovalCenter({ session, onApprovalsChanged }: ActionApprovalCenterProps) {
+export function ActionApprovalCenter({ session, linkedId, onApprovalsChanged }: ActionApprovalCenterProps) {
   const isEn = getCurrentLocale() === "en-US";
   const { toast } = useToast();
   const [statusFilter, setStatusFilter] = useState<string>("");
@@ -43,12 +45,23 @@ export function ActionApprovalCenter({ session, onApprovalsChanged }: ActionAppr
       const list = await listActionApprovals(session, statusFilter || undefined);
       setItems(list);
       onApprovalsChanged?.(list.filter((r) => r.status === "PENDING_APPROVAL").length);
+      if (linkedId && !statusFilter) {
+        const linked = list.find((r) => r.id === linkedId) ?? (await getActionApproval(session, linkedId).catch(() => null));
+        if (linked) setItems([linked, ...list.filter((r) => r.id !== linkedId)]);
+        else {
+          setErr(
+            isEn
+              ? `The approval ${linkedId} that the link points to could not be opened: it may not exist, or you may not be allowed to see it.`
+              : `无法打开链接指向的审批单 ${linkedId}：它可能不存在，或者您无权查看。`,
+          );
+        }
+      }
     } catch (e) {
       setErr((e as Error).message);
     } finally {
       setBusy(false);
     }
-  }, [session, statusFilter, onApprovalsChanged]);
+  }, [session, linkedId, statusFilter, onApprovalsChanged, isEn]);
 
   useEffect(() => {
     void load();
@@ -149,7 +162,10 @@ export function ActionApprovalCenter({ session, onApprovalsChanged }: ActionAppr
             return (
               <div
                 key={req.id}
-                className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900/50"
+                aria-current={req.id === linkedId || undefined}
+                className={`rounded-lg border bg-white p-4 dark:bg-slate-900/50 ${
+                  req.id === linkedId ? "border-blue-400 ring-1 ring-blue-400" : "border-slate-200 dark:border-slate-700"
+                }`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>

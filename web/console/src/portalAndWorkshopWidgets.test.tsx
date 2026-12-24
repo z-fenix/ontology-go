@@ -247,6 +247,7 @@ describe("Carbon Operational Portal view & bilingual dictionary", () => {
         <PortalWorkspaceView
           session={session}
           portalMe={nonAdminMe}
+          ontologies={[]}
           userDisplayName="Bob"
           userClearance="CONFIDENTIAL"
           userOrgId="default"
@@ -296,6 +297,7 @@ describe("Carbon Operational Portal view & bilingual dictionary", () => {
         <PortalWorkspaceView
           session={{ ...session, actor: "alice" }}
           portalMe={adminMe}
+          ontologies={[]}
           userDisplayName="Alice"
           userClearance="RESTRICTED"
           userOrgId="default"

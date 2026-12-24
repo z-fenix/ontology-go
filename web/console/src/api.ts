@@ -1096,6 +1096,10 @@ export async function listActionApprovals(cfg: SessionConfig, status?: string): 
   return res.approvals ?? [];
 }
 
+export function getActionApproval(cfg: SessionConfig, id: string): Promise<ApprovalRequest> {
+  return requestJson<ApprovalRequest>(ACTION_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/approvals/${enc(id)}`, cfg);
+}
+
 export function approveActionRequest(
   cfg: SessionConfig,
   id: string,
