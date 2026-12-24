@@ -1051,6 +1051,9 @@ paths:
     post:
       operationId: eraseObject
       summary: Physically erase an object and scrub its edit/outbox payloads with an immutable receipt
+      description: >-
+        Also removes what entity merges recorded of the object. Merges that the object took part in cannot be undone
+        any more; they list it in erasedPks.
       tags:
       - compliance
       parameters:

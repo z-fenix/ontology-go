@@ -2056,8 +2056,16 @@ func localeMiddleware(next http.Handler) http.Handler {
 }
 
 func writeErr(w http.ResponseWriter, status int, code, msg string) {
+	writeErrDetails(w, status, code, msg, nil)
+}
+
+func writeErrDetails(w http.ResponseWriter, status int, code, msg string, details any) {
 	if lw, ok := w.(*localeResponseWriter); ok && lw.explicit {
 		msg = platformi18n.LocalizeError(lw.locale, code, msg)
 	}
-	writeJSON(w, status, map[string]any{"errorCode": code, "message": msg})
+	body := map[string]any{"errorCode": code, "message": msg}
+	if details != nil {
+		body["details"] = details
+	}
+	writeJSON(w, status, body)
 }

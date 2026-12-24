@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -44,6 +45,7 @@ type MergeSourceSnapshot struct {
 	Version  int64          `json:"version"`
 	Props    map[string]any `json:"props"`
 	Markings []string       `json:"markings,omitempty"`
+	Erased   bool           `json:"erased,omitempty"` // the object was physically erased since, and its state with it
 }
 
 // MigratedLinkRecord records one foreign-key, via-object, or many-to-many link moved from sourcePk to targetPk.
@@ -71,7 +73,8 @@ type MergeLedgerRecord struct {
 	ObjectType           string                `json:"objectType"`
 	TargetPK             string                `json:"targetPk"`
 	SourcePKs            []string              `json:"sourcePks"`
-	Status               string                `json:"status"` // ACTIVE | UNMERGED
+	ErasedPKs            []string              `json:"erasedPks,omitempty"` // physically erased since; such a merge cannot be undone
+	Status               string                `json:"status"`              // ACTIVE | UNMERGED
 	FieldResolutions     map[string]any        `json:"fieldResolutions,omitempty"`
 	TargetBeforeProps    map[string]any        `json:"targetBeforeProps,omitempty"`
 	TargetBeforeMarkings []string              `json:"targetBeforeMarkings,omitempty"`
@@ -219,6 +222,14 @@ func scanMergeLedgerRow(sc snapshotScanner) (MergeLedgerRecord, error) {
 	}
 	if len(rawLinks) > 0 {
 		_ = json.Unmarshal(rawLinks, &rec.MigratedLinks)
+	}
+	for _, snap := range rec.SourceSnapshots {
+		if snap.Erased {
+			rec.ErasedPKs = append(rec.ErasedPKs, snap.PK)
+		}
+	}
+	if rec.TargetBeforeProps["_erased"] == true {
+		rec.ErasedPKs, rec.TargetBeforeProps = append(rec.ErasedPKs, rec.TargetPK), nil
 	}
 	if rec.SourcePKs == nil {
 		rec.SourcePKs = []string{}
@@ -870,7 +881,7 @@ FOR UPDATE`, orgID, ont.APIName, in.MergeID)
 		return nil, err
 	}
 	for _, pk := range allPKs {
-		if erased[pk] {
+		if erased[pk] || slices.Contains(rec.ErasedPKs, pk) { // there may be no tombstone, or not any more
 			return nil, fmt.Errorf("%w: cannot unmerge because %s/%s was physically erased", ErrObjectPhysicallyErased, rec.ObjectType, pk)
 		}
 	}

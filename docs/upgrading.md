@@ -24,6 +24,13 @@
 - **审批结果通知说明是否已执行**：发起人此前在获批时总是收到“APPROVED”通知，执行失败或还没有执行时也一样。现在通知在执行之后发出：执行失败时标题为“已批准，但执行失败”；要等发起人登录后继续时标题为“已批准，等您执行”或“已批准，等您继续执行”，级别为紧急；智能体请求的动作还要再走动作审批时，正文会说明。工作流在审批之后失败，或停下来等发起人时，也会另外通知发起人。通知里的 `outcome` 相应新增 `WAITING_FOR_REQUESTER`、`FAILED` 与 `CONFLICT`，`APPROVED` 不再包含这几种情况，按它过滤的集成请核对。
 - **智能体请求的沙箱提交失败后重新打开**：此前沙箱停在“待审批”，发起人无法继续修改。
 - **审批接口的新字段**：动作审批的列表和详情新增 `canDecide`、`cannotDecideCode` 与 `canExecute`，说明调用者能否处理当前阶段、能否执行已获批的申请；智能体审批的列表新增 `executionStatus` 与 `executionError`。控制台和门户据此显示按钮和待处理数，请先升级 `action-api` 与 `agent`，再升级控制台。
+- **租户清退：没有删完就不再标记为已清退（无需迁移）**：
+  - 此前在 PostgreSQL 上清退总是失败并返回 `400 ORG_OFFBOARD_FAILED`（删除语句里的表名写错，整个事务回滚）；目录数据删除失败则会被忽略，照样写成功回执。历史快照、合并账本、审计外送目标等多数表也不在删除范围内。
+  - 现在按类别删除组织的全部数据，每一类单独提交。任何一类失败时，组织保持原状态、不写回执，返回 `500 ORG_OFFBOARD_INCOMPLETE`，`details.erased` 是已删除的类别和条数，`details.failed` 是未完成的类别和原因；处理后再次调用同一接口，会删除剩下的数据。此前解析 `400 ORG_OFFBOARD_FAILED` 的集成请核对。
+  - 保留不删的有：4 张审计账本、归档回执、擦除回执、组织生命周期回执、审计保留策略；治理与安全记录（`oms.studio_audit`、`oms.function_host_audit`、`agent.security_event`、`iam.security_change_request`、`iam.jit_elevation`），其中有操作人姓名和事由；模型用量账本 `agent.usage_ledger`，用于结算。
+  - 动作执行与审批记录（`edits.action_run`、`edits.object_edit`、`edits.side_effect_run`、`edits.approval_request`、`edits.approval_decision`）会删除，清退后无法再追查该组织执行或批准过哪些动作；需要留档时请先自行备份。
+  - 请先冻结组织，再清退：清退期间仍在写入的数据可能留下。
+- **擦除对象时一并清理合并账本（无需迁移）**：此前 `edits.object_merge_ledger` 仍保留被擦除对象合并前的属性、为主对象选定的字段值和迁移过的链接。现在擦除会清掉这些内容，回执的 `mergeRecordsScrubbed` 是清理的合并记录数。被擦除对象参与过的合并不能再拆分，返回 `409 OBJECT_PHYSICALLY_ERASED`，即使没有写入或已经清除“阻止再次同步”的记录；合并记录的 `erasedPks` 列出这些对象。只是与被合并对象有链接的对象被擦除后，合并仍可拆分，但不会恢复那条链接。**升级前已擦除的对象，请对同一编号再执行一次擦除**，以清理合并账本。
 
 ---
 

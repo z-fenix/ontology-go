@@ -146,7 +146,7 @@ type Store interface {
 	ListOrganizationLifecycleReceipts(ctx context.Context, orgID string, limit int) ([]OrganizationLifecycleReceipt, error)
 	RevokeOrganizationSessionsAndPATs(ctx context.Context, orgID string) (sessions int, pats int, err error)
 	MeasureOrganizationUsage(ctx context.Context, orgID string) (*OrganizationUsage, error)
-	EraseOrganizationData(ctx context.Context, orgID string) (map[string]int64, error)
+	EraseOrganizationData(ctx context.Context, orgID string) OrganizationErasure
 
 	// Audit Logs
 	InsertAuditLog(ctx context.Context, l *AuditLog) error
@@ -1848,70 +1848,4 @@ func (s *PGStore) MeasureOrganizationUsage(ctx context.Context, orgID string) (*
 		return nil
 	})
 	return u, nil
-}
-
-func (s *PGStore) EraseOrganizationData(ctx context.Context, orgID string) (map[string]int64, error) {
-	summary := map[string]int64{}
-	// 1. Delete operational obj.* rows and tenant-scoped platform data inside strict org context.
-	err := tenant.WithTx(tenant.WithOrg(ctx, orgID), s.Pool, func(tx pgx.Tx) error {
-		// Delete materialized objects across all obj.* tables for this org.
-		rows, rerr := tx.Query(ctx, `SELECT table_name FROM information_schema.tables WHERE table_schema = 'obj' AND table_type = 'BASE TABLE'`)
-		if rerr == nil {
-			var tables []string
-			for rows.Next() {
-				var tn string
-				if rows.Scan(&tn) == nil {
-					tables = append(tables, tn)
-				}
-			}
-			rows.Close()
-			var objDeleted int64
-			for _, tn := range tables {
-				if ct, derr := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE "_org_id" = $1`, pgx.Identifier{"obj", tn}.Sanitize()), orgID); derr == nil {
-					objDeleted += ct.RowsAffected()
-				}
-			}
-			summary["objects"] = objDeleted
-		}
-		for _, target := range []struct {
-			key string
-			sql string
-		}{
-			{"scimTokens", `DELETE FROM iam.scim_token WHERE org_id = $1`},
-			{"samlAssertions", `DELETE FROM iam.saml_consumed_assertion WHERE org_id = $1`},
-			{"secrets", `DELETE FROM oms.secret WHERE org_id = $1`},
-			{"attachments", `DELETE FROM edits.attachment WHERE org_id = $1`},
-			{"scenarios", `DELETE FROM edits.scenario WHERE org_id = $1`},
-			{"pipelines", `DELETE FROM pipeline.definition WHERE org_id = $1`},
-			{"agentSessions", `DELETE FROM agent.session WHERE org_id = $1`},
-		} {
-			if ct, derr := tx.Exec(ctx, target.sql, orgID); derr == nil {
-				summary[target.key] = ct.RowsAffected()
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return summary, err
-	}
-	// 2. Delete IAM directory objects (sessions, PATs, IdPs, apps, grants, markings, users, groups, non-system roles).
-	for _, target := range []struct {
-		key string
-		sql string
-	}{
-		{"sessions", `DELETE FROM iam.session WHERE org_id = $1`},
-		{"pats", `DELETE FROM iam.personal_access_token WHERE org_id = $1`},
-		{"providers", `DELETE FROM iam.identity_provider WHERE org_id = $1`},
-		{"applications", `DELETE FROM iam.application WHERE org_id = $1`},
-		{"grants", `DELETE FROM iam.permission_grant WHERE org_id = $1`},
-		{"markings", `DELETE FROM iam.marking WHERE org_id = $1`},
-		{"users", `DELETE FROM iam."user" WHERE org_id = $1`},
-		{"groups", `DELETE FROM iam."group" WHERE org_id = $1`},
-		{"roles", `DELETE FROM iam.role WHERE org_id = $1`},
-	} {
-		if ct, derr := s.Pool.Exec(ctx, target.sql, orgID); derr == nil {
-			summary[target.key] = ct.RowsAffected()
-		}
-	}
-	return summary, nil
 }

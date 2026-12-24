@@ -1662,6 +1662,11 @@ paths:
     post:
       operationId: offboardOrganization
       summary: Offboard a tenant, revoke active sessions/PATs, and emit signed receipt
+      description: >-
+        Erases the data of the organization by category and keeps its audit ledgers, receipts, governance and security
+        records, and model usage. If a category cannot be erased, the organization keeps its status, no receipt is
+        written, and the answer is 500 ORG_OFFBOARD_INCOMPLETE with the erased and the failed categories. Send the
+        request again to erase the rest.
       tags:
         - organizations
       responses:
@@ -1675,6 +1680,18 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "428":
+          description: The confirmation does not match the organization or the justification is missing.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Data is left (ORG_OFFBOARD_INCOMPLETE); the organization is not offboarded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OffboardIncompleteError"
       requestBody:
         required: false
         content:
@@ -3805,6 +3822,37 @@ components:
           type: string
         requestId:
           type: string
+    OffboardIncompleteError:
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          required:
+            - details
+          properties:
+            details:
+              type: object
+              required:
+                - erased
+                - failed
+              properties:
+                erased:
+                  type: object
+                  description: Records removed in this run, by category.
+                  additionalProperties:
+                    type: integer
+                failed:
+                  type: array
+                  description: Categories whose data is left, in full.
+                  items:
+                    type: object
+                    required:
+                      - category
+                      - reason
+                    properties:
+                      category:
+                        type: string
+                      reason:
+                        type: string
     GenericObject:
       type: object
       additionalProperties: true
