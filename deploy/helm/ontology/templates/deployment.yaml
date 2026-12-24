@@ -132,6 +132,12 @@ spec:
               value: {{ join "," $root.Values.security.ontologyOwnerGroups | quote }}
             - name: ONTO_OMS_INTERNAL_URL
               value: {{ printf "http://%s-oms:%v" $fullname $c.port | quote }}
+            - name: ONTO_PACKAGE_VERIFY_MODE
+              value: {{ $root.Values.security.packageVerifyMode | default "optional" | quote }}
+            {{- with $root.Values.security.packageTrustedPubkeys }}
+            - name: ONTO_PACKAGE_TRUSTED_PUBKEYS
+              value: {{ . | quote }}
+            {{- end }}
             {{- if and $root.Values.functionHosting $root.Values.functionHosting.kubernetes $root.Values.functionHosting.kubernetes.enabled }}
             {{- $fk := $root.Values.functionHosting.kubernetes }}
             - name: ONTO_FNHOST_K8S_ENABLED

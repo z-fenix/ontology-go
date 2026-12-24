@@ -37,6 +37,7 @@ var credentialsReadBy = map[string][]string{
 	"media.NewVisionExtractorFromEnv": {"ONTO_ANTHROPIC_API_KEY", "ONTO_OPENAI_API_KEY", "ONTO_VISION_API_KEY"},
 	"pipeline.NewConnectorResolver":   {"ONTO_S3_ACCESS_KEY", "ONTO_S3_SECRET_KEY"},
 	"pipeline.NewRunnerClientFromEnv": {"ONTO_PIPELINE_RUNNER_TOKEN"},
+	"pkgbundle.VerifyPolicyFromEnv":   nil,
 	"runtimeclient.OptionsFromEnv":    {"ONTO_FUNCTION_ROUTING_TOKEN", "ONTO_FUNCTION_RUNTIME_TOKEN", "ONTO_IAM_SERVICE_TOKEN"},
 	"search.NewHTTPRerankerFromEnv":   {"ONTO_RERANK_API_KEY"},
 	"secrets.EgressStoreFromEnv":      nil,

@@ -1242,3 +1242,13 @@ ontoctl diff examples/ontology --against-server https://oms.example.com --versio
 - **全渠道通知与开发者生态（`ontoctl notify` / `sdk` / `package`）**：站内实时 SSE 收件箱、邮件 SMTP / 飞书 / 钉钉加签机器人与 5 级退避投递；按应用裁剪的最小暴露面 SDK 与零依赖 React Hooks（`react-package`）；SemVer v2 资产包依赖拓扑解析、租户仓库与升级回滚。
 - **高阶分析检索、同步硬化与业务/AIP 闭环**：`countDistinct`/`percentile`/`dateHistogram`/`range` 聚合、OpenSearch/pgvector 双后端安全裁剪 Facets + 游标翻页 + `ONTO_RERANK_URL` 重排 + CoW 沙箱检索融合；5,000 行分批可续传全量同步与可选 PostgreSQL 逻辑复制实时 WAL CDC；Automate 指数退避重试、阈值 SQL 下推与 PG/MySQL 时序聚合；文档到对象自动抽取流水线、受控 Excel/CSV 批量导入向导、对象级协作评论与 `@提及`、7 层端到端全局血缘图。
 - **审计自动冷归档、SCIM 2.0 与双架构交付**：`automate-service` 按租户 Cron 将 4 张不可篡改审计账本按日导出为 S3 Parquet + SHA-256 `manifest.json` 并回读验签，超法定 180 天后受控裁剪并写 `PURGE_ANCHOR`（配套第 40 条告警 `OntologyAuditColdArchiveFailed`）；`iam-service` 提供标准 RFC 7643/7644 `/scim/v2` 目录同步（离职即时吊销全部 Session/RT/PAT）；全栈 10 镜像与离线包均原生支持 `linux/amd64` + `linux/arm64`，`web/console` 全面实现纯简体中文与纯英文双语体验。
+
+## 时态图谱与主数据合并、AIP 飞轮、五语言 OSDK 2.0 与签名资产包（v0.7.0）
+
+在 `v0.6.0`（一线运营门户、高阶分析聚合与 CoW 图谱推演、OOXML/ASR 媒体集、双模国密与 KMS/硬件密码机信封、实时 SIEM 外推）基础上，`v0.7.0` 进一步补齐以下生产级核心闭环（详见 [docs/upgrading.md](docs/upgrading.md) 与 [docs/xinchuang.md](docs/xinchuang.md)）：
+
+- **时态 `asOf` 历史图谱与主数据实体合并/解绑（迁移 `000075`）**：全渠道查询与图谱遍历支持 `asOf`（RFC3339）历史时间点回溯；提供两阶段主数据重复候选发现（Exact / Trigram / Vector）、可逆合并（黄金实体别名重定向与外键关系重连）与一键解绑。
+- **MCP 4 版本协议兼容、人机反馈 → EvalSuite 飞轮与管道 `AIP_LOGIC`（迁移 `000076`）**：`mcp-server` 原生兼容 `2025-11-25` / `2025-06-18` / `2025-03-26` / `2024-11-05`；智能体负反馈可一键沉淀为不可变版本化评测集；数据管道新增 `AIP_LOGIC` 结构化推理节点（行级隔离 + 配额计费）。
+- **动态级联动作表单与 Workshop 树表/跨应用跳转（规则 `AT021` / `VW013`）**：动作表单支持 `visibleWhen` / `disabledWhen` CEL 动态显隐与禁用、`prefillFunction` 预填与 `optionsSource` 级联联动（`/resolve-form`）；Workshop 新增 `navigateApp`、`openActionDrawer` 与 `tree_table` 层次树形表格。
+- **无状态 GraphQL 网关全功能对齐与五语言最小权限 OSDK 2.0（迁移 `000077`）**：`graphql-gateway` 对齐时态查询、高阶聚合、时序公式、图谱与动作变更并支持深度/复杂度守门；TypeScript / React / Python / Java / Go 五语言 OSDK 2.0 严格按 `SDKApplication` 最小权限白名单生成，完整覆盖 `agents` 与 `mediaSets` 且零泄露未授权资产。
+- **Compass 8 级文件夹树、全局 `Cmd+K` 跨资产搜索与双轨签名 `.ontopkg.tar.gz`（迁移 `000078`）**：Compass 项目空间支持最多 8 级嵌套、防成环/超深校验与祖先 CBAC Markings/密级单调并集继承；`GET /api/v1/search/catalog` 驱动顶栏 `Cmd+K` 11 类跨资产安全裁剪检索；`.ontopkg.tar.gz` 支持 `ed25519` 与国密 `sm2-sm3`（GM/T 0009）离线签名验签（`ontoctl package keygen|sign|verify`）、`ONTO_PACKAGE_VERIFY_MODE=required`（`403 PACKAGE_SIGNATURE_INVALID`）与零写入只读推广预检（`POST /api/v1/ontologies/{ont}/packages/preflight`）。

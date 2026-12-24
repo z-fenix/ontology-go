@@ -32,6 +32,7 @@ import type {
   BranchRecord,
   BulkImportCommitResponse,
   BulkImportPreviewResponse,
+  CatalogSearchResponse,
   CheckpointEvent,
   CheckpointPolicy,
   CodeAllocateResult,
@@ -2014,6 +2015,22 @@ export function planPackageInstall(
   });
 }
 
+export function preflightPackage(
+  cfg: SessionConfig,
+  targetOntology: string,
+  input: {
+    archiveBase64?: string;
+    packageName?: string;
+    packageVersion?: string;
+    bindings?: Record<string, string>;
+  },
+): Promise<PackagePreflightResult> {
+  return requestJson<PackagePreflightResult>(OMS_URL, `/api/v1/ontologies/${enc(targetOntology)}/packages/preflight`, cfg, {
+    method: "POST",
+    body: input,
+  });
+}
+
 export function upgradePackage(
   cfg: SessionConfig,
   input: {
@@ -3618,6 +3635,30 @@ export function upsertCompassProject(
   return requestJson<CompassProject>(OMS_URL, `/api/v1/projects`, cfg, { method: "POST", body: payload });
 }
 
+export function updateCompassProject(
+  cfg: SessionConfig,
+  projectId: string,
+  payload: Partial<CompassProject>,
+): Promise<CompassProject> {
+  return requestJson<CompassProject>(OMS_URL, `/api/v1/projects/${enc(projectId)}`, cfg, {
+    method: "PUT",
+    body: payload,
+  });
+}
+
+export function searchGlobalCatalog(
+  cfg: SessionConfig,
+  query: string,
+  opts?: { limit?: number; kinds?: string[] },
+): Promise<CatalogSearchResponse> {
+  const qs = new URLSearchParams();
+  if (query.trim()) qs.set("q", query.trim());
+  if (opts?.limit) qs.set("limit", String(opts.limit));
+  if (opts?.kinds && opts.kinds.length > 0) qs.set("kinds", opts.kinds.join(","));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<CatalogSearchResponse>(OMS_URL, `/api/v1/search/catalog${suffix}`, cfg);
+}
+
 export function getCompassProject(cfg: SessionConfig, projectId: string): Promise<CompassProject> {
   return requestJson<CompassProject>(OMS_URL, `/api/v1/projects/${enc(projectId)}`, cfg);
 }
@@ -4512,6 +4553,7 @@ import type {
   PackageDependency,
   PackageLifecycleResult,
   PackagePlanResult,
+  PackagePreflightResult,
   PackageReleaseRecord,
   SDKApplication,
   SDKApplicationInput,

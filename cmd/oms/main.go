@@ -23,6 +23,7 @@ import (
 	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/oms"
 	"github.com/acme/ontology/internal/pipeline"
+	"github.com/acme/ontology/internal/pkgbundle"
 	"github.com/acme/ontology/internal/platform/config"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/platform/obs"
@@ -72,6 +73,12 @@ func main() {
 	codeEng := idgen.NewEngine(idgen.NewPGStore(pool))
 	store := oms.NewStore(pool)
 	svc := oms.NewService(store)
+	pkgPolicy, err := pkgbundle.VerifyPolicyFromEnv()
+	if err != nil {
+		slog.Error("package signature verification configuration", "err", err)
+		os.Exit(1)
+	}
+	svc.SetPackageVerifyPolicy(pkgPolicy)
 	svc.SetCodeEngine(codeEng)
 	indexes := oms.NewIndexBuilder(pool)
 	svc.SetIndexBuilder(indexes)

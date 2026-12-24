@@ -39,6 +39,9 @@ type PackageInstallRecord struct {
 	PreviousInstallID    string                      `json:"previousInstallId,omitempty"`
 	ResolvedDependencies []pkgbundle.InstallPlanStep `json:"resolvedDependencies,omitempty"`
 	OwnedAssets          pkgbundle.AssetOwnership    `json:"ownedAssets"`
+	SignatureAlg         string                      `json:"signatureAlg,omitempty"`
+	SignerKeyID          string                      `json:"signerKeyId,omitempty"`
+	SignatureStatus      string                      `json:"signatureStatus"`
 }
 
 // ExportPackageInput specifies which active ontology to bundle into an .ontopkg.tar.gz archive.
@@ -53,17 +56,18 @@ type ExportPackageInput struct {
 
 // InspectPackageResult previews a verified .ontopkg.tar.gz archive against the target tenant/ontology.
 type InspectPackageResult struct {
-	ChecksumVerified   bool                          `json:"checksumVerified"`
-	Manifest           pkgbundle.PackageManifest     `json:"manifest"`
-	TargetOntology     string                        `json:"targetOntology"`
-	TargetExists       bool                          `json:"targetExists"`
-	ExistingVersion    int64                         `json:"existingVersion,omitempty"`
-	ChangeSet          *spec.ChangeSet               `json:"changeset,omitempty"`
-	Bindings           []pkgbundle.BindingSlot       `json:"bindings"`
-	FilePaths          []string                      `json:"filePaths"`
-	DependencyPlan     []pkgbundle.InstallPlanStep   `json:"dependencyPlan,omitempty"`
-	DependencyError    string                        `json:"dependencyError,omitempty"`
-	OwnershipConflicts []pkgbundle.OwnershipConflict `json:"ownershipConflicts,omitempty"`
+	ChecksumVerified   bool                             `json:"checksumVerified"`
+	Signature          *pkgbundle.SignatureVerification `json:"signature,omitempty"`
+	Manifest           pkgbundle.PackageManifest        `json:"manifest"`
+	TargetOntology     string                           `json:"targetOntology"`
+	TargetExists       bool                             `json:"targetExists"`
+	ExistingVersion    int64                            `json:"existingVersion,omitempty"`
+	ChangeSet          *spec.ChangeSet                  `json:"changeset,omitempty"`
+	Bindings           []pkgbundle.BindingSlot          `json:"bindings"`
+	FilePaths          []string                         `json:"filePaths"`
+	DependencyPlan     []pkgbundle.InstallPlanStep      `json:"dependencyPlan,omitempty"`
+	DependencyError    string                           `json:"dependencyError,omitempty"`
+	OwnershipConflicts []pkgbundle.OwnershipConflict    `json:"ownershipConflicts,omitempty"`
 }
 
 // InstallPackageInput installs a verified .ontopkg.tar.gz archive (or a release from the tenant registry) with target bindings.
@@ -97,6 +101,9 @@ func (s *Store) InsertPackageInstall(ctx context.Context, rec PackageInstallReco
 	rec.OrgID = orgID
 	if rec.Status == "" {
 		rec.Status = PackageStatusActive
+	}
+	if rec.SignatureStatus == "" {
+		rec.SignatureStatus = pkgbundle.SigStatusUnsigned
 	}
 	if rec.Bindings == nil {
 		rec.Bindings = map[string]string{}
@@ -132,12 +139,14 @@ func (s *Store) InsertPackageInstall(ctx context.Context, rec PackageInstallReco
 	if err := tx.QueryRow(ctx, `
 INSERT INTO oms.package_install
   (id, org_id, package_name, package_version, source_ontology, target_ontology, installed_version,
-   checksum_sha256, manifest, bindings, installed_by, status, previous_install_id, resolved_dependencies, owned_assets)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+   checksum_sha256, manifest, bindings, installed_by, status, previous_install_id, resolved_dependencies, owned_assets,
+   signature_alg, signer_key_id, signature_status)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
 RETURNING installed_at`,
 		rec.ID, orgID, rec.PackageName, rec.PackageVersion, rec.SourceOntology, rec.TargetOntology,
 		rec.InstalledVersion, rec.ChecksumSHA256, rawManifest, rawBindings, rec.InstalledBy,
 		rec.Status, rec.PreviousInstallID, rawDeps, rawOwned,
+		rec.SignatureAlg, rec.SignerKeyID, rec.SignatureStatus,
 	).Scan(&rec.InstalledAt); err != nil {
 		return nil, err
 	}
@@ -166,7 +175,8 @@ func (s *Store) ListPackageInstalls(ctx context.Context, targetOntology string) 
 		query = `
 SELECT id, org_id, package_name, package_version, source_ontology, target_ontology, installed_version,
        checksum_sha256, manifest, bindings, installed_by, installed_at,
-       status, previous_install_id, resolved_dependencies, owned_assets
+       status, previous_install_id, resolved_dependencies, owned_assets,
+       signature_alg, signer_key_id, signature_status
 FROM oms.package_install
 WHERE org_id = $1 AND target_ontology = $2
 ORDER BY installed_at DESC`
@@ -175,7 +185,8 @@ ORDER BY installed_at DESC`
 		query = `
 SELECT id, org_id, package_name, package_version, source_ontology, target_ontology, installed_version,
        checksum_sha256, manifest, bindings, installed_by, installed_at,
-       status, previous_install_id, resolved_dependencies, owned_assets
+       status, previous_install_id, resolved_dependencies, owned_assets,
+       signature_alg, signer_key_id, signature_status
 FROM oms.package_install
 WHERE org_id = $1
 ORDER BY installed_at DESC`
@@ -195,6 +206,7 @@ ORDER BY installed_at DESC`
 			&rec.TargetOntology, &rec.InstalledVersion, &rec.ChecksumSHA256,
 			&rawManifest, &rawBindings, &rec.InstalledBy, &rec.InstalledAt,
 			&rec.Status, &rec.PreviousInstallID, &rawDeps, &rawOwned,
+			&rec.SignatureAlg, &rec.SignerKeyID, &rec.SignatureStatus,
 		); err != nil {
 			return nil, err
 		}
@@ -264,8 +276,10 @@ func (s *Service) InspectPackage(ctx context.Context, archiveBytes []byte, targe
 	if target == "" {
 		target = parsed.Manifest.SourceOntology
 	}
+	sigVer, _ := pkgbundle.VerifyPackageSignature(parsed, s.PackageVerifyPolicy())
 	res := &InspectPackageResult{
 		ChecksumVerified: true,
+		Signature:        &sigVer,
 		Manifest:         parsed.Manifest,
 		TargetOntology:   target,
 		Bindings:         parsed.Manifest.Bindings,

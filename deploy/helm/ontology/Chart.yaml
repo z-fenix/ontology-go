@@ -3,5 +3,5 @@ name: ontology
 description: Enterprise Ontology Platform (OMS, IAM, Action, Query, Agent, Workbench, GraphQL, MCP, Indexer, OpenFGA Sync, Automate, Pluggable Runtimes, and Web Frontends)
 type: application
 # The version of the next release, see docs/releasing.md. Its tag has to be v<version>.
-version: 0.6.0
-appVersion: "0.6.0"
+version: 0.7.0
+appVersion: "0.7.0"

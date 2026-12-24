@@ -34,9 +34,10 @@ import { useTranslation } from "react-i18next";
 import type { SessionConfig } from "../api";
 import { Badge, Button, useTheme } from "../design-system";
 import { getCurrentLocale, setAppLocale } from "../i18n";
-import { resolveLabel, resolveOntologyName, resolveSensitivityLabel } from "../i18n/ontology";
+import { resolveOntologyName, resolveSensitivityLabel } from "../i18n/ontology";
 import { IAM_PUBLIC_URL } from "../oidc";
 import type { BranchRecord, CompiledOntology, NotificationInboxItem, OntologySummary, ScenarioMeta } from "../types";
+import { GlobalCommandPalette } from "./GlobalCommandPalette";
 
 export type ConsolePageKey =
   | "overview"
@@ -163,12 +164,10 @@ export function ConsoleShell({
   const isEn = locale === "en-US";
   const { theme, toggleTheme } = useTheme();
   const [cmdkOpen, setCmdkOpen] = useState(false);
-  const [cmdkQuery, setCmdkQuery] = useState("");
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [bellOpen, setBellOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
   const bellRef = useRef<HTMLDivElement>(null);
-  const cmdkInputRef = useRef<HTMLInputElement>(null);
 
   const currentNav = NAV_ITEMS.find((n) => n.key === activePage) ?? NAV_ITEMS[0];
   const activeScenario = scenarios.find((s) => s.scenarioId === session.scenarioId) ?? null;
@@ -192,13 +191,6 @@ export function ConsoleShell({
   }, []);
 
   useEffect(() => {
-    if (cmdkOpen) {
-      setCmdkQuery("");
-      window.setTimeout(() => cmdkInputRef.current?.focus(), 30);
-    }
-  }, [cmdkOpen]);
-
-  useEffect(() => {
     if (!userMenuOpen && !bellOpen) return;
     const onDocClick = (e: MouseEvent) => {
       if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
@@ -212,108 +204,10 @@ export function ConsoleShell({
     return () => document.removeEventListener("mousedown", onDocClick);
   }, [userMenuOpen, bellOpen]);
 
-  const cmdkResults = useMemo(() => {
-    const q = cmdkQuery.trim().toLowerCase();
-    const entries: Array<{
-      id: string;
-      group: string;
-      badge: string;
-      badgeTone: "blue" | "green" | "amber" | "ai" | "neutral";
-      title: string;
-      subtitle: string;
-      run: () => void;
-    }> = [];
-
-    for (const item of NAV_ITEMS) {
-      const lbl = t(item.labelKey);
-      const desc = t(item.descKey);
-      if (!q || lbl.toLowerCase().includes(q) || desc.toLowerCase().includes(q) || item.key.includes(q)) {
-        entries.push({
-          id: `page:${item.key}`,
-          group: t("nav.commandHintNavigate"),
-          badge: isEn ? "Page" : "页面",
-          badgeTone: "blue",
-          title: lbl,
-          subtitle: desc,
-          run: () => onSelectPage(item.key),
-        });
-      }
-    }
-
-    for (const ont of ontologies) {
-      const display = resolveOntologyName(ont.apiName, ont.displayName, compiled?.apiName === ont.apiName ? compiled.i18n : undefined, locale);
-      if (!q || ont.apiName.toLowerCase().includes(q) || display.toLowerCase().includes(q)) {
-        entries.push({
-          id: `ont:${ont.apiName}`,
-          group: t("nav.commandHintOntology"),
-          badge: `v${ont.activeVersion ?? "?"}`,
-          badgeTone: "ai",
-          title: display,
-          subtitle: isEn ? `Switch workspace domain to ${ont.apiName}` : `切换当前控制台治理域至 ${ont.apiName}`,
-          run: () => onUpdateSession({ ...session, ontology: ont.apiName, scenarioId: "" }),
-        });
-      }
-    }
-
-    if (compiled) {
-      for (const ot of Object.values(compiled.objectTypes)) {
-        if (ot.virtual) continue;
-        const lbl = resolveLabel(ot, locale, ot.apiName);
-        if (!q || ot.apiName.toLowerCase().includes(q) || lbl.toLowerCase().includes(q)) {
-          entries.push({
-            id: `ot:${ot.apiName}`,
-            group: t("nav.commandHintObject"),
-            badge: isEn ? "Object" : "对象",
-            badgeTone: "green",
-            title: lbl,
-            subtitle: isEn ? `${ot.apiName} · PK ${ot.primaryKey}` : `${ot.apiName} · 主键 ${ot.primaryKey} · 在数据浏览器打开`,
-            run: () => {
-              onQuickSelectObjectType?.(ot.apiName);
-              onSelectPage("object-explorer");
-            },
-          });
-        }
-      }
-    }
-
-    if (!q || "language lang 中文 english 切换语言".includes(q)) {
-      entries.push({
-        id: "cmd:lang",
-        group: isEn ? "System" : "系统指令",
-        badge: isEn ? "中文" : "EN",
-        badgeTone: "blue",
-        title: isEn ? "Switch Language to 简体中文" : "Switch Language to English (en-US)",
-        subtitle: isEn ? "Live bilingual toggle for console & ontology metadata" : "实时切换控制台与本体元数据语言并同步后端请求头",
-        run: () => setAppLocale(isEn ? "zh-CN" : "en-US"),
-      });
-    }
-
-    if (!q || "深色浅色主题theme dark light".includes(q)) {
-      entries.push({
-        id: "cmd:theme",
-        group: isEn ? "System" : "系统指令",
-        badge: isEn ? "Theme" : "主题",
-        badgeTone: "neutral",
-        title: theme === "dark" ? (isEn ? "Switch to Light Theme" : "切换至浅色主题") : isEn ? "Switch to Dark Theme" : "切换至深色主题",
-        subtitle: isEn ? "Toggle console appearance and remember preference" : "实时切换控制台视觉主题并记住偏好",
-        run: toggleTheme,
-      });
-    }
-
-    if (!q || "sso iam 账户登录8087 account".includes(q)) {
-      entries.push({
-        id: "cmd:sso",
-        group: isEn ? "System" : "系统指令",
-        badge: "SSO",
-        badgeTone: "amber",
-        title: `${t("nav.accountCenter")} (:8087)`,
-        subtitle: isEn ? "Manage OIDC sessions, TOTP MFA, and Personal Access Tokens" : "管理 OIDC 会话、MFA 绑定与个人访问令牌",
-        run: () => window.open(`${IAM_PUBLIC_URL}/account?lang=${locale}`, "_blank", "noopener,noreferrer"),
-      });
-    }
-
-    return entries.slice(0, 14);
-  }, [cmdkQuery, ontologies, compiled, session, theme, toggleTheme, onSelectPage, onUpdateSession, onQuickSelectObjectType, t, locale, isEn]);
+  const paletteNavItems = useMemo(
+    () => NAV_ITEMS.map((item) => ({ key: item.key, label: t(item.labelKey), desc: t(item.descKey) })),
+    [t],
+  );
 
   const domainKeys: Array<"groupOverview" | "groupModeling" | "groupStudio"> = [
     "groupOverview",
@@ -570,6 +464,7 @@ export function ConsoleShell({
           <div className="hidden xl:flex flex-1 justify-center min-w-0 px-1">
             <button
               type="button"
+              data-testid="cmdk-trigger-btn"
               onClick={() => setCmdkOpen(true)}
               className="flex items-center gap-2 w-full max-w-[280px] min-w-[130px] h-8 px-2.5 rounded-[8px] border text-[12.5px] cursor-pointer transition-colors"
               style={{
@@ -1008,86 +903,19 @@ export function ConsoleShell({
       </div>
 
       {/* ⌘K GLOBAL COMMAND PALETTE */}
-      {cmdkOpen && (
-        <div
-          className="fixed inset-0 z-[70] flex items-start justify-center pt-[11vh] px-4"
-          style={{ background: "rgba(15, 23, 42, 0.36)", backdropFilter: "blur(3px)" }}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setCmdkOpen(false);
-          }}
-        >
-          <div
-            className="w-[580px] max-w-full rounded-xl border overflow-hidden"
-            style={{
-              background: "var(--bg-surface)",
-              borderColor: "var(--border-subtle)",
-              boxShadow: "var(--shadow-lg)",
-            }}
-          >
-            <div className="flex items-center gap-2.5 px-4 py-3" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
-              <Search size={16} style={{ color: "var(--accent)" }} />
-              <input
-                ref={cmdkInputRef}
-                value={cmdkQuery}
-                onChange={(e) => setCmdkQuery(e.target.value)}
-                placeholder={t("nav.commandPlaceholder")}
-                className="flex-1 bg-transparent border-0 outline-none text-[14px]"
-                style={{ color: "var(--text-primary)" }}
-              />
-              <button
-                type="button"
-                onClick={() => setCmdkOpen(false)}
-                className="rounded border px-1.5 py-0.5 text-[10.5px] font-mono-num cursor-pointer"
-                style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
-              >
-                ESC
-              </button>
-            </div>
-            <div className="max-h-[380px] overflow-y-auto p-2">
-              {cmdkResults.length === 0 ? (
-                <div className="py-8 text-center text-[12.5px]" style={{ color: "var(--text-muted)" }}>
-                  {t("nav.commandEmpty")}
-                </div>
-              ) : (
-                cmdkResults.map((entry, idx) => (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    onClick={() => {
-                      setCmdkOpen(false);
-                      entry.run();
-                    }}
-                    className="flex items-center gap-2.5 w-full rounded-[8px] px-3 py-2 text-left cursor-pointer transition-colors"
-                    style={{
-                      background: idx === 0 ? "var(--accent-soft)" : "transparent",
-                      color: idx === 0 ? "var(--accent-text)" : "var(--text-primary)",
-                    }}
-                  >
-                    <Badge tone={entry.badgeTone} mono>
-                      {entry.badge}
-                    </Badge>
-                    <span className="font-semibold text-[13px] shrink-0">{entry.title}</span>
-                    <span className="text-[12px] truncate" style={{ color: "var(--text-muted)" }}>
-                      {entry.subtitle}
-                    </span>
-                  </button>
-                ))
-              )}
-            </div>
-            <div
-              className="px-4 py-2 flex items-center justify-between text-[11px]"
-              style={{
-                background: "var(--bg-surface-muted)",
-                borderTop: "1px solid var(--border-subtle)",
-                color: "var(--text-muted)",
-              }}
-            >
-              <span>{isEn ? "Global Command Palette · All 7 views & published object types" : "全局快捷搜索 · 覆盖全部 7 大控制台页面与已发布对象类型"}</span>
-              <span className="font-mono-num">{t("nav.commandHintEsc")}</span>
-            </div>
-          </div>
-        </div>
-      )}
+      <GlobalCommandPalette
+        open={cmdkOpen}
+        onClose={() => setCmdkOpen(false)}
+        session={session}
+        ontologies={ontologies}
+        compiled={compiled}
+        navItems={paletteNavItems}
+        theme={theme}
+        toggleTheme={toggleTheme}
+        onSelectPage={onSelectPage}
+        onUpdateSession={onUpdateSession}
+        onQuickSelectObjectType={onQuickSelectObjectType}
+      />
     </div>
   );
 }

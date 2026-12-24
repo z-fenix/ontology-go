@@ -11,6 +11,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
@@ -26,6 +27,7 @@ import {
   listPackageReleases,
   listPackages,
   planPackageInstall,
+  preflightPackage,
   publishPackageRelease,
   rollbackPackage,
   uninstallPackage,
@@ -43,9 +45,11 @@ import {
   EmptyState,
   FieldLabel,
   Input,
+  Modal,
   Select,
   Spinner,
   useToast,
+  type BadgeTone,
 } from "../design-system";
 import { resolveOntologyName } from "../i18n/ontology";
 import type {
@@ -54,6 +58,7 @@ import type {
   PackageDependency,
   PackageInstallRecord,
   PackagePlanResult,
+  PackagePreflightResult,
   PackageReleaseRecord,
 } from "../types";
 
@@ -133,6 +138,78 @@ export function PackageMarketplaceView({
   const [installed, setInstalled] = useState<PackageInstallRecord[]>([]);
   const [loadingList, setLoadingList] = useState(false);
   const [busyInstallId, setBusyInstallId] = useState("");
+
+  // Zero-side-effect Promotion Preflight Drawer state
+  const [preflightOpen, setPreflightOpen] = useState(false);
+  const [preflighting, setPreflighting] = useState(false);
+  const [preflightRes, setPreflightRes] = useState<PackagePreflightResult | null>(null);
+  const [preflightErr, setPreflightErr] = useState("");
+
+  const signatureTone = (status?: string): BadgeTone => {
+    switch ((status || "UNSIGNED").toUpperCase()) {
+      case "VERIFIED":
+        return "green";
+      case "UNTRUSTED":
+        return "amber";
+      case "INVALID":
+        return "red";
+      default:
+        return "neutral";
+    }
+  };
+
+  const renderSignatureBadge = (status?: string, alg?: string, keyId?: string) => {
+    const norm = (status || "UNSIGNED").toUpperCase();
+    const label = t(`packages.sig_${norm}`, norm);
+    const algTag = alg ? ` · ${alg}` : "";
+    const keyTag = keyId ? ` · ${keyId.slice(0, 8)}` : "";
+    return (
+      <Badge tone={signatureTone(norm)} mono title={keyId ? `${alg || ""} keyId=${keyId}` : label}>
+        {norm === "VERIFIED" ? <ShieldCheck size={11} /> : norm === "INVALID" || norm === "UNTRUSTED" ? <ShieldAlert size={11} /> : null}
+        {label}
+        {algTag}
+        {keyTag}
+      </Badge>
+    );
+  };
+
+  const runPromotionPreflight = async (opts?: {
+    targetOnt?: string;
+    packageName?: string;
+    packageVersion?: string;
+    archiveB64?: string;
+  }) => {
+    const tOnt = (opts?.targetOnt || targetOntology || activeManifest?.sourceOntology || session.ontology || "mro").trim();
+    setPreflightOpen(true);
+    setPreflighting(true);
+    setPreflightErr("");
+    setPreflightRes(null);
+    try {
+      const payload: {
+        archiveBase64?: string;
+        packageName?: string;
+        packageVersion?: string;
+        bindings?: Record<string, string>;
+      } = { bindings };
+      if (opts?.archiveB64) {
+        payload.archiveBase64 = opts.archiveB64;
+      } else if (opts?.packageName) {
+        payload.packageName = opts.packageName;
+        payload.packageVersion = opts.packageVersion;
+      } else if (archiveBase64) {
+        payload.archiveBase64 = archiveBase64;
+      } else if (selectedReleaseRef) {
+        payload.packageName = selectedReleaseRef.name;
+        payload.packageVersion = selectedReleaseRef.version;
+      }
+      const res = await preflightPackage(session, tOnt, payload);
+      setPreflightRes(res);
+    } catch (e) {
+      setPreflightErr((e as Error).message);
+    } finally {
+      setPreflighting(false);
+    }
+  };
 
   useEffect(() => {
     setExportOnt(session.ontology);
@@ -451,6 +528,7 @@ export function PackageMarketplaceView({
   };
 
   const activeManifest = inspectRes?.manifest ?? planRes?.manifest ?? null;
+  const activeSignature = inspectRes?.signature ?? planRes?.signature ?? null;
   const activeBindings = inspectRes?.bindings ?? planRes?.bindings ?? [];
   const activeSteps = planRes?.steps ?? inspectRes?.dependencyPlan ?? [];
   const activeConflicts = planRes?.ownershipConflicts ?? inspectRes?.ownershipConflicts ?? [];
@@ -560,6 +638,7 @@ export function PackageMarketplaceView({
                 <thead>
                   <tr>
                     <th>{t("packages.colPkgVer")}</th>
+                    <th>{t("packages.colSignature")}</th>
                     <th>{t("packages.colDeps")}</th>
                     <th>{t("packages.colOwned")}</th>
                     <th>{t("packages.colStatus")}</th>
@@ -582,6 +661,9 @@ export function PackageMarketplaceView({
                             {rel.description}
                           </div>
                         )}
+                      </td>
+                      <td className="whitespace-nowrap">
+                        {renderSignatureBadge(rel.signatureStatus, rel.signatureAlg, rel.signerKeyId)}
                       </td>
                       <td>
                         {(rel.dependencies ?? []).length === 0 ? (
@@ -610,6 +692,20 @@ export function PackageMarketplaceView({
                       </td>
                       <td className="text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
+                          <Button
+                            size="xs"
+                            icon={<ShieldCheck size={11} />}
+                            onClick={() =>
+                              void runPromotionPreflight({
+                                targetOnt: rel.sourceOntology || session.ontology,
+                                packageName: rel.packageName,
+                                packageVersion: rel.packageVersion,
+                              })
+                            }
+                            data-testid={`pkg-preflight-rel-${rel.packageName}-${rel.packageVersion}`}
+                          >
+                            {t("packages.preflightBtn")}
+                          </Button>
                           <Button
                             size="xs"
                             variant="primary"
@@ -853,6 +949,19 @@ export function PackageMarketplaceView({
                     <div className="text-[11px] font-mono-num truncate" style={{ color: "var(--text-muted)" }}>
                       SHA-256: {activeManifest.checksumSha256}
                     </div>
+                    {activeSignature && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1 text-[11.5px]" data-testid="pkg-workflow-signature">
+                        {renderSignatureBadge(activeSignature.status, activeSignature.algorithm, activeSignature.keyId)}
+                        <Badge tone={activeSignature.trusted ? "green" : "neutral"}>
+                          {activeSignature.trusted ? t("packages.sigTrustedBadge") : t("packages.sigUntrustedBadge")}
+                        </Badge>
+                        {activeSignature.signedBy && (
+                          <span className="font-mono-num" style={{ color: "var(--text-muted)" }}>
+                            {t("packages.sigSignedByLabel")}: {activeSignature.signedBy}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* Target Ontology & Re-check */}
@@ -971,6 +1080,15 @@ export function PackageMarketplaceView({
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <Button
                       size="sm"
+                      icon={<ShieldCheck size={13} />}
+                      loading={preflighting}
+                      onClick={() => void runPromotionPreflight()}
+                      data-testid="pkg-preflight-btn"
+                    >
+                      {t("packages.preflightBtn")}
+                    </Button>
+                    <Button
+                      size="sm"
                       icon={<CheckCircle2 size={13} />}
                       loading={installing}
                       onClick={() => void handleInstall(true)}
@@ -1022,6 +1140,7 @@ export function PackageMarketplaceView({
                 <thead>
                   <tr>
                     <th>{t("packages.colPkgVer")}</th>
+                    <th>{t("packages.colSignature")}</th>
                     <th>{t("packages.colTarget")}</th>
                     <th>{t("packages.colActiveVer")}</th>
                     <th>{t("packages.colStatus")}</th>
@@ -1042,6 +1161,9 @@ export function PackageMarketplaceView({
                         <td className="font-mono-num text-[12px]">
                           <strong>{rec.packageName}</strong>{" "}
                           <Badge tone="blue" mono>v{rec.packageVersion}</Badge>
+                        </td>
+                        <td className="whitespace-nowrap">
+                          {renderSignatureBadge(rec.signatureStatus, rec.signatureAlg, rec.signerKeyId)}
                         </td>
                         <td className="font-mono-num text-[12px]">
                           {rec.sourceOntology} → <strong>{rec.targetOntology}</strong>
@@ -1111,6 +1233,190 @@ export function PackageMarketplaceView({
           )}
         </Card>
       )}
+
+      {/* ZERO-SIDE-EFFECT PROMOTION PREFLIGHT DRAWER / MODAL */}
+      <Modal
+        open={preflightOpen}
+        onClose={() => setPreflightOpen(false)}
+        title={t("packages.preflightTitle")}
+        width={720}
+      >
+        <div className="flex flex-col gap-3" data-testid="pkg-preflight-drawer">
+          <p className="text-[12px] m-0" style={{ color: "var(--text-muted)" }}>
+            {t("packages.preflightSubtitle")}
+          </p>
+
+          {preflighting ? (
+            <div className="py-10 text-center">
+              <Spinner label={t("packages.preflightLoading")} />
+            </div>
+          ) : preflightErr ? (
+            <Callout tone="danger">{preflightErr}</Callout>
+          ) : preflightRes ? (
+            <>
+              {/* Overall Ready / Blocked Verdict */}
+              <Callout
+                tone={preflightRes.readyToInstall ? "success" : "danger"}
+                title={preflightRes.readyToInstall ? t("packages.preflightReady") : t("packages.preflightBlocked")}
+              >
+                <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                  <strong className="font-mono-num">
+                    {preflightRes.manifest.name}@{preflightRes.manifest.version}
+                  </strong>
+                  <span>→</span>
+                  <span className="font-mono-num">
+                    {preflightRes.targetExists
+                      ? t("packages.preflightTargetUpgrade", {
+                          target: preflightRes.targetOntology,
+                          version: preflightRes.existingVersion ?? 0,
+                        })
+                      : t("packages.preflightTargetNew", { target: preflightRes.targetOntology })}
+                  </span>
+                </div>
+              </Callout>
+
+              {/* 1. Digital Signature */}
+              <div className="rounded-lg border p-3 flex flex-col gap-1.5" style={{ borderColor: "var(--border-subtle)" }}>
+                <div className="text-[12px] font-semibold">{t("packages.preflightSigSection")}</div>
+                <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                  {renderSignatureBadge(
+                    preflightRes.signature.status,
+                    preflightRes.signature.algorithm,
+                    preflightRes.signature.keyId,
+                  )}
+                  <Badge tone={preflightRes.signature.trusted ? "green" : "neutral"}>
+                    {preflightRes.signature.trusted ? t("packages.sigTrustedBadge") : t("packages.sigUntrustedBadge")}
+                  </Badge>
+                  <Badge tone="neutral" mono>
+                    {t("packages.sigModeLabel")}: {t(`packages.sigMode_${preflightRes.signature.verifyMode}`, preflightRes.signature.verifyMode)}
+                  </Badge>
+                </div>
+                {preflightRes.signature.reason && (
+                  <div className="text-[11.5px]" style={{ color: preflightRes.signature.allowed ? "var(--text-muted)" : "var(--danger-text)" }}>
+                    {preflightRes.signature.reason}
+                  </div>
+                )}
+              </div>
+
+              {/* 2. Dependencies */}
+              <div className="rounded-lg border p-3 flex flex-col gap-1.5" style={{ borderColor: "var(--border-subtle)" }}>
+                <div className="text-[12px] font-semibold">{t("packages.preflightDepsSection")}</div>
+                {preflightRes.dependencyError ? (
+                  <div className="text-[12px]" style={{ color: "var(--danger-text)" }}>
+                    {preflightRes.dependencyError}
+                  </div>
+                ) : preflightRes.missingDependencies.length === 0 ? (
+                  <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                    {t("packages.preflightDepsAllSatisfied")}
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {preflightRes.missingDependencies.map((dep) => (
+                      <Badge key={dep} tone="amber" mono>
+                        {dep}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* 3. Required Bindings */}
+              <div className="rounded-lg border p-3 flex flex-col gap-1.5" style={{ borderColor: "var(--border-subtle)" }}>
+                <div className="text-[12px] font-semibold">{t("packages.preflightBindingsSection")}</div>
+                {preflightRes.missingRequiredBindings.length === 0 ? (
+                  <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                    {t("packages.preflightBindingsComplete")}
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-1 text-[12px]" style={{ color: "var(--danger-text)" }}>
+                    <span>{t("packages.preflightMissingBindingsLabel")}</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {preflightRes.missingRequiredBindings.map((k) => (
+                        <Badge key={k} tone="red" mono>
+                          {k}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 4. Ownership Conflicts */}
+              <div className="rounded-lg border p-3 flex flex-col gap-1.5" style={{ borderColor: "var(--border-subtle)" }}>
+                <div className="text-[12px] font-semibold">{t("packages.preflightConflictsSection")}</div>
+                {preflightRes.ownershipConflicts.length === 0 ? (
+                  <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                    {t("packages.preflightNoConflicts")}
+                  </div>
+                ) : (
+                  <ul className="m-0 pl-4 list-disc text-[12px]" style={{ color: "var(--danger-text)" }}>
+                    {preflightRes.ownershipConflicts.map((c, idx) => (
+                      <li key={idx}>
+                        {t("packages.ownershipConflictItem", { kind: c.assetKind, name: c.assetName, owner: c.ownerPackage })}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {/* 5. Schema Diff & Breaking Changes */}
+              <div className="rounded-lg border p-3 flex flex-col gap-1.5" style={{ borderColor: "var(--border-subtle)" }}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-semibold">{t("packages.preflightSchemaSection")}</span>
+                  {preflightRes.changeset?.changes && (
+                    <Badge tone="neutral" mono>
+                      {t("packages.preflightChangesCount", { count: preflightRes.changeset.changes.length })}
+                    </Badge>
+                  )}
+                </div>
+                {preflightRes.compileErrors.length > 0 && (
+                  <Callout tone="danger" title={t("packages.preflightCompileErrorsTitle")}>
+                    <ul className="m-0 pl-4 list-disc text-[11.5px] font-mono">
+                      {preflightRes.compileErrors.map((err, i) => (
+                        <li key={i}>{err}</li>
+                      ))}
+                    </ul>
+                  </Callout>
+                )}
+                {preflightRes.breakingChanges.length === 0 ? (
+                  <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                    {t("packages.preflightNoBreaking")}
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-1 text-[12px]" style={{ color: "var(--danger-text)" }}>
+                    <strong>{t("packages.preflightBreakingCount", { count: preflightRes.breakingChanges.length })}</strong>
+                    <ul className="m-0 pl-4 list-disc font-mono text-[11.5px]">
+                      {preflightRes.breakingChanges.map((ch, idx) => (
+                        <li key={idx}>
+                          {ch.kind}: {ch.path} — {ch.detail}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            </>
+          ) : null}
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button onClick={() => setPreflightOpen(false)} data-testid="pkg-preflight-close-btn">
+              {t("packages.preflightCloseBtn")}
+            </Button>
+            {preflightRes?.readyToInstall && (archiveBase64 || selectedReleaseRef) && (
+              <Button
+                variant="primary"
+                icon={<Package size={13} />}
+                onClick={() => {
+                  setPreflightOpen(false);
+                  void handleInstall(false);
+                }}
+              >
+                {t("packages.preflightProceedBtn")}
+              </Button>
+            )}
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

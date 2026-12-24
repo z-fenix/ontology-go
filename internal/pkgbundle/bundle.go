@@ -103,8 +103,9 @@ type BuildOptions struct {
 
 // ParsedPackage is the verified in-memory representation of a .ontopkg.tar.gz archive.
 type ParsedPackage struct {
-	Manifest PackageManifest `json:"manifest"`
-	Files    []FileEntry     `json:"files"`
+	Manifest  PackageManifest   `json:"manifest"`
+	Files     []FileEntry       `json:"files"`
+	Signature *PackageSignature `json:"signature,omitempty"`
 }
 
 var reBindingPlaceholder = regexp.MustCompile(`\{\{\s*binding\.([a-zA-Z0-9_.-]+)\s*\}\}`)
@@ -290,6 +291,7 @@ func ReadAndVerifyArchive(data []byte) (*ParsedPackage, error) {
 
 	tr := tar.NewReader(gr)
 	var manifestRaw []byte
+	var sigRaw []byte
 	fileMap := map[string]string{}
 	var totalBytes int64
 
@@ -323,6 +325,8 @@ func ReadAndVerifyArchive(data []byte) (*ParsedPackage, error) {
 		switch {
 		case cleanName == ManifestPath:
 			manifestRaw = body
+		case cleanName == SignaturePath:
+			sigRaw = body
 		case strings.HasPrefix(cleanName, FilesPrefix):
 			rel := strings.TrimPrefix(cleanName, FilesPrefix)
 			relClean, rerr := CleanRelPath(rel)
@@ -374,7 +378,15 @@ func ReadAndVerifyArchive(data []byte) (*ParsedPackage, error) {
 		return nil, fmt.Errorf("bundle SHA-256 checksum mismatch: manifest=%s computed=%s", manifest.ChecksumSHA256, wantBundleSum)
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
-	return &ParsedPackage{Manifest: manifest, Files: files}, nil
+	var sig *PackageSignature
+	if len(sigRaw) > 0 {
+		var parsedSig PackageSignature
+		if err := json.Unmarshal(sigRaw, &parsedSig); err != nil {
+			return nil, fmt.Errorf("invalid %s: %w", SignaturePath, err)
+		}
+		sig = &parsedSig
+	}
+	return &ParsedPackage{Manifest: manifest, Files: files, Signature: sig}, nil
 }
 
 // RenderBindings applies target-environment bindings and optional targetOntology renaming to packaged YAML files.

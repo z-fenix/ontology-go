@@ -160,6 +160,7 @@ func (h *Handler) Routes() http.Handler {
 	r.Post("/api/v1/ingest/{ont}/{objectType}", h.pushIngest)
 	r.With(h.authenticate).Get("/api/v1/ontologies", h.listOntologies)
 	r.With(h.authenticate).Get("/api/v1/runtimes", h.listAllRuntimes)
+	r.With(h.authenticate).Get("/api/v1/search/catalog", h.searchCatalog)
 	r.Route("/api/v1/packages", func(r chi.Router) {
 		r.Use(h.authenticate)
 		r.Get("/", h.listPackages)
@@ -211,6 +212,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/", h.listProjects)
 		r.Post("/", h.requireOwner(h.upsertProject))
 		r.Get("/{projectId}", h.getProject)
+		r.Put("/{projectId}", h.requireOwner(h.updateProject))
 		r.Delete("/{projectId}", h.requireOwner(h.deleteProject))
 		r.Get("/{projectId}/resources", h.listProjectResources)
 		r.Post("/{projectId}/resources", h.requireOwner(h.mountProjectResource))
@@ -268,6 +270,7 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/sdkApps/{appId}/generate", h.generateSDKApp)
 		r.Get("/sdkApps/{appId}/releases", h.listSDKAppReleases)
 		r.Post("/sdkApps/{appId}/releases", h.requireOwner(h.publishSDKAppRelease))
+		r.Post("/packages/preflight", h.requireOwner(h.preflightPackage))
 		r.Get("/migrations", h.listMigrations)
 		r.Get("/indexes", h.listIndexes)
 		r.Post("/indexes/{index}/retry", h.requireOwner(h.retryIndex))

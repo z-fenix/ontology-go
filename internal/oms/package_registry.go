@@ -31,22 +31,25 @@ const (
 
 // PackageReleaseRecord is one immutable tenant package release stored in oms.package_release.
 type PackageReleaseRecord struct {
-	ID             string                        `json:"id"`
-	OrgID          string                        `json:"orgId"`
-	PackageName    string                        `json:"packageName"`
-	PackageVersion string                        `json:"packageVersion"`
-	SourceOntology string                        `json:"sourceOntology"`
-	FormatVersion  string                        `json:"formatVersion"`
-	Description    string                        `json:"description,omitempty"`
-	ChecksumSHA256 string                        `json:"checksumSha256"`
-	ArchiveSize    int                           `json:"archiveSize"`
-	Manifest       pkgbundle.PackageManifest     `json:"manifest"`
-	Dependencies   []pkgbundle.PackageDependency `json:"dependencies"`
-	OwnedAssets    pkgbundle.AssetOwnership      `json:"ownedAssets"`
-	Yanked         bool                          `json:"yanked"`
-	PublishedBy    string                        `json:"publishedBy"`
-	PublishedAt    time.Time                     `json:"publishedAt"`
-	ArchiveBytes   []byte                        `json:"-"`
+	ID              string                        `json:"id"`
+	OrgID           string                        `json:"orgId"`
+	PackageName     string                        `json:"packageName"`
+	PackageVersion  string                        `json:"packageVersion"`
+	SourceOntology  string                        `json:"sourceOntology"`
+	FormatVersion   string                        `json:"formatVersion"`
+	Description     string                        `json:"description,omitempty"`
+	ChecksumSHA256  string                        `json:"checksumSha256"`
+	ArchiveSize     int                           `json:"archiveSize"`
+	Manifest        pkgbundle.PackageManifest     `json:"manifest"`
+	Dependencies    []pkgbundle.PackageDependency `json:"dependencies"`
+	OwnedAssets     pkgbundle.AssetOwnership      `json:"ownedAssets"`
+	Yanked          bool                          `json:"yanked"`
+	PublishedBy     string                        `json:"publishedBy"`
+	PublishedAt     time.Time                     `json:"publishedAt"`
+	SignatureAlg    string                        `json:"signatureAlg,omitempty"`
+	SignerKeyID     string                        `json:"signerKeyId,omitempty"`
+	SignatureStatus string                        `json:"signatureStatus"`
+	ArchiveBytes    []byte                        `json:"-"`
 }
 
 // PackagePlanRequest asks OMS to compute a deterministic topological install/upgrade plan and ownership check.
@@ -59,13 +62,14 @@ type PackagePlanRequest struct {
 
 // PackagePlanResult returns the resolved dependency execution plan and any cross-package asset collisions.
 type PackagePlanResult struct {
-	PackageName        string                        `json:"packageName"`
-	PackageVersion     string                        `json:"packageVersion"`
-	TargetOntology     string                        `json:"targetOntology"`
-	Steps              []pkgbundle.InstallPlanStep   `json:"steps"`
-	OwnershipConflicts []pkgbundle.OwnershipConflict `json:"ownershipConflicts"`
-	Bindings           []pkgbundle.BindingSlot       `json:"bindings"`
-	Manifest           pkgbundle.PackageManifest     `json:"manifest"`
+	PackageName        string                           `json:"packageName"`
+	PackageVersion     string                           `json:"packageVersion"`
+	TargetOntology     string                           `json:"targetOntology"`
+	Steps              []pkgbundle.InstallPlanStep      `json:"steps"`
+	OwnershipConflicts []pkgbundle.OwnershipConflict    `json:"ownershipConflicts"`
+	Bindings           []pkgbundle.BindingSlot          `json:"bindings"`
+	Manifest           pkgbundle.PackageManifest        `json:"manifest"`
+	Signature          *pkgbundle.SignatureVerification `json:"signature,omitempty"`
 }
 
 // UpgradePackageInput upgrades an already-installed package to a newer release from the tenant registry.
@@ -143,6 +147,9 @@ func (s *Store) InsertPackageRelease(ctx context.Context, rec PackageReleaseReco
 	if rec.Dependencies == nil {
 		rec.Dependencies = []pkgbundle.PackageDependency{}
 	}
+	if rec.SignatureStatus == "" {
+		rec.SignatureStatus = pkgbundle.SigStatusUnsigned
+	}
 	rawManifest, err := json.Marshal(rec.Manifest)
 	if err != nil {
 		return nil, err
@@ -167,11 +174,13 @@ func (s *Store) InsertPackageRelease(ctx context.Context, rec PackageReleaseReco
 	err = tx.QueryRow(ctx, `
 INSERT INTO oms.package_release
   (id, org_id, package_name, package_version, source_ontology, format_version, description,
-   checksum_sha256, archive_bytes, manifest, dependencies, owned_assets, yanked, published_by)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+   checksum_sha256, archive_bytes, manifest, dependencies, owned_assets, yanked, published_by,
+   signature_alg, signer_key_id, signature_status)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
 RETURNING published_at`,
 		rec.ID, orgID, rec.PackageName, rec.PackageVersion, rec.SourceOntology, rec.FormatVersion,
 		rec.Description, rec.ChecksumSHA256, archiveBytes, rawManifest, rawDeps, rawOwned, rec.Yanked, rec.PublishedBy,
+		rec.SignatureAlg, rec.SignerKeyID, rec.SignatureStatus,
 	).Scan(&rec.PublishedAt)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -201,7 +210,8 @@ func (s *Store) ListPackageReleases(ctx context.Context, packageName string, inc
 	)
 	base := `
 SELECT id, org_id, package_name, package_version, source_ontology, format_version, description,
-       checksum_sha256, octet_length(archive_bytes), manifest, dependencies, owned_assets, yanked, published_by, published_at
+       checksum_sha256, octet_length(archive_bytes), manifest, dependencies, owned_assets, yanked, published_by, published_at,
+       signature_alg, signer_key_id, signature_status
 FROM oms.package_release
 WHERE org_id = $1`
 	args = []any{orgID}
@@ -226,6 +236,7 @@ WHERE org_id = $1`
 			&rec.ID, &rec.OrgID, &rec.PackageName, &rec.PackageVersion, &rec.SourceOntology, &rec.FormatVersion,
 			&rec.Description, &rec.ChecksumSHA256, &rec.ArchiveSize, &rawManifest, &rawDeps, &rawOwned,
 			&rec.Yanked, &rec.PublishedBy, &rec.PublishedAt,
+			&rec.SignatureAlg, &rec.SignerKeyID, &rec.SignatureStatus,
 		); err != nil {
 			return nil, err
 		}
@@ -264,22 +275,26 @@ func (s *Store) GetPackageRelease(ctx context.Context, packageName, version stri
 	if withArchive {
 		err = tx.QueryRow(ctx, `
 SELECT id, org_id, package_name, package_version, source_ontology, format_version, description,
-       checksum_sha256, octet_length(archive_bytes), archive_bytes, manifest, dependencies, owned_assets, yanked, published_by, published_at
+       checksum_sha256, octet_length(archive_bytes), archive_bytes, manifest, dependencies, owned_assets, yanked, published_by, published_at,
+       signature_alg, signer_key_id, signature_status
 FROM oms.package_release
 WHERE org_id = $1 AND package_name = $2 AND package_version = $3`, orgID, packageName, version).Scan(
 			&rec.ID, &rec.OrgID, &rec.PackageName, &rec.PackageVersion, &rec.SourceOntology, &rec.FormatVersion,
 			&rec.Description, &rec.ChecksumSHA256, &rec.ArchiveSize, &rec.ArchiveBytes, &rawManifest, &rawDeps, &rawOwned,
 			&rec.Yanked, &rec.PublishedBy, &rec.PublishedAt,
+			&rec.SignatureAlg, &rec.SignerKeyID, &rec.SignatureStatus,
 		)
 	} else {
 		err = tx.QueryRow(ctx, `
 SELECT id, org_id, package_name, package_version, source_ontology, format_version, description,
-       checksum_sha256, octet_length(archive_bytes), manifest, dependencies, owned_assets, yanked, published_by, published_at
+       checksum_sha256, octet_length(archive_bytes), manifest, dependencies, owned_assets, yanked, published_by, published_at,
+       signature_alg, signer_key_id, signature_status
 FROM oms.package_release
 WHERE org_id = $1 AND package_name = $2 AND package_version = $3`, orgID, packageName, version).Scan(
 			&rec.ID, &rec.OrgID, &rec.PackageName, &rec.PackageVersion, &rec.SourceOntology, &rec.FormatVersion,
 			&rec.Description, &rec.ChecksumSHA256, &rec.ArchiveSize, &rawManifest, &rawDeps, &rawOwned,
 			&rec.Yanked, &rec.PublishedBy, &rec.PublishedAt,
+			&rec.SignatureAlg, &rec.SignerKeyID, &rec.SignatureStatus,
 		)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -360,13 +375,15 @@ func (s *Store) GetPackageInstallByID(ctx context.Context, id string) (*PackageI
 	err = tx.QueryRow(ctx, `
 SELECT id, org_id, package_name, package_version, source_ontology, target_ontology, installed_version,
        checksum_sha256, manifest, bindings, installed_by, installed_at,
-       status, previous_install_id, resolved_dependencies, owned_assets
+       status, previous_install_id, resolved_dependencies, owned_assets,
+       signature_alg, signer_key_id, signature_status
 FROM oms.package_install
 WHERE org_id = $1 AND id = $2`, orgID, id).Scan(
 		&rec.ID, &rec.OrgID, &rec.PackageName, &rec.PackageVersion, &rec.SourceOntology,
 		&rec.TargetOntology, &rec.InstalledVersion, &rec.ChecksumSHA256,
 		&rawManifest, &rawBindings, &rec.InstalledBy, &rec.InstalledAt,
 		&rec.Status, &rec.PreviousInstallID, &rawDeps, &rawOwned,
+		&rec.SignatureAlg, &rec.SignerKeyID, &rec.SignatureStatus,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, apperr.NotFound("package install %q not found", id)
@@ -416,6 +433,18 @@ func unmarshalInstallJSON(rec *PackageInstallRecord, rawManifest, rawBindings, r
 	if rec.Status == "" {
 		rec.Status = PackageStatusActive
 	}
+	if rec.SignatureStatus == "" {
+		rec.SignatureStatus = pkgbundle.SigStatusUnsigned
+	}
+}
+
+func (s *Service) enforcePackageSignature(parsed *pkgbundle.ParsedPackage) (pkgbundle.SignatureVerification, error) {
+	ver, err := pkgbundle.VerifyPackageSignature(parsed, s.PackageVerifyPolicy())
+	if err != nil {
+		return ver, apperr.New(http.StatusForbidden, "PACKAGE_SIGNATURE_INVALID", "%s", err.Error()).
+			WithDetails(map[string]any{"signature": ver})
+	}
+	return ver, nil
 }
 
 // --- Service layer ---
@@ -474,6 +503,10 @@ func (s *Service) PublishPackageRelease(ctx context.Context, archiveBytes []byte
 	if err != nil {
 		return nil, apperr.BadRequest("INVALID_PACKAGE", "%v", err)
 	}
+	sigVer, err := s.enforcePackageSignature(parsed)
+	if err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(parsed.Manifest.Name) == "" {
 		return nil, apperr.BadRequest("INVALID_PACKAGE", "manifest.name is required")
 	}
@@ -495,17 +528,20 @@ func (s *Service) PublishPackageRelease(ctx context.Context, archiveBytes []byte
 		deps = []pkgbundle.PackageDependency{}
 	}
 	return s.store.InsertPackageRelease(ctx, PackageReleaseRecord{
-		PackageName:    parsed.Manifest.Name,
-		PackageVersion: parsed.Manifest.Version,
-		SourceOntology: parsed.Manifest.SourceOntology,
-		FormatVersion:  parsed.Manifest.FormatVersion,
-		Description:    parsed.Manifest.Description,
-		ChecksumSHA256: parsed.Manifest.ChecksumSHA256,
-		Manifest:       parsed.Manifest,
-		Dependencies:   deps,
-		OwnedAssets:    owned,
-		Yanked:         false,
-		PublishedBy:    actor,
+		PackageName:     parsed.Manifest.Name,
+		PackageVersion:  parsed.Manifest.Version,
+		SourceOntology:  parsed.Manifest.SourceOntology,
+		FormatVersion:   parsed.Manifest.FormatVersion,
+		Description:     parsed.Manifest.Description,
+		ChecksumSHA256:  parsed.Manifest.ChecksumSHA256,
+		Manifest:        parsed.Manifest,
+		Dependencies:    deps,
+		OwnedAssets:     owned,
+		Yanked:          false,
+		PublishedBy:     actor,
+		SignatureAlg:    sigVer.Algorithm,
+		SignerKeyID:     sigVer.KeyID,
+		SignatureStatus: sigVer.Status,
 	}, archiveBytes)
 }
 
@@ -613,6 +649,7 @@ func (s *Service) PlanPackageInstall(ctx context.Context, archiveBytes []byte, r
 	if bindings == nil {
 		bindings = []pkgbundle.BindingSlot{}
 	}
+	sigVer, _ := pkgbundle.VerifyPackageSignature(parsed, s.PackageVerifyPolicy())
 	return &PackagePlanResult{
 		PackageName:        parsed.Manifest.Name,
 		PackageVersion:     parsed.Manifest.Version,
@@ -621,6 +658,7 @@ func (s *Service) PlanPackageInstall(ctx context.Context, archiveBytes []byte, r
 		OwnershipConflicts: conflicts,
 		Bindings:           bindings,
 		Manifest:           parsed.Manifest,
+		Signature:          &sigVer,
 	}, parsed, nil
 }
 
@@ -656,6 +694,10 @@ func (s *Service) applySingleParsedPackage(
 	resolvedDeps []pkgbundle.InstallPlanStep,
 	actor string,
 ) (*PackageInstallRecord, *PublishResult, []string, error) {
+	sigVer, serr := s.enforcePackageSignature(parsed)
+	if serr != nil {
+		return nil, nil, nil, serr
+	}
 	activeInTarget, err := s.store.ListActivePackageInstalls(ctx, target)
 	if err != nil {
 		return nil, nil, nil, err
@@ -833,6 +875,9 @@ func (s *Service) applySingleParsedPackage(
 		PreviousInstallID:    prevID,
 		ResolvedDependencies: resolvedDeps,
 		OwnedAssets:          incomingOwned,
+		SignatureAlg:         sigVer.Algorithm,
+		SignerKeyID:          sigVer.KeyID,
+		SignatureStatus:      sigVer.Status,
 	})
 	if err != nil {
 		return nil, nil, nil, err

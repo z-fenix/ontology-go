@@ -1740,9 +1740,43 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthenticated'
         '403':
-          description: 'PERMISSION_DENIED.'
+          description: 'PERMISSION_DENIED or PACKAGE_SIGNATURE_INVALID (when ONTO_PACKAGE_VERIFY_MODE=required or signature is invalid).'
         '409':
           description: 'DEPENDENCY_CYCLE, MISSING_DEPENDENCY, VERSION_CONFLICT, or ASSET_OWNERSHIP_CONFLICT.'
+  /api/v1/ontologies/{ont}/packages/preflight:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Target ontology apiName.
+      schema:
+        type: string
+    post:
+      operationId: preflightPackagePromotion
+      summary: Run zero-side-effect promotion preflight (signature check, dependency plan, binding completeness, ownership conflicts, and schema diff)
+      tags:
+      - packages
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Comprehensive read-only preflight report with readyToInstall verdict.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/v1/packages/plan:
     post:
       operationId: planPackageInstall
@@ -4144,6 +4178,25 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/search/catalog:
+    get:
+      operationId: searchGlobalCatalog
+      summary: Security-trimmed cross-asset global catalog search powering the Cmd+K Command Palette
+      tags: [compass]
+      parameters:
+        - { name: q, in: query, required: false, schema: { type: string } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 50 } }
+        - { name: kinds, in: query, required: false, description: Comma-separated asset kinds filter, schema: { type: string } }
+      responses:
+        '200':
+          description: Ranked, tenant- and CBAC-trimmed cross-asset search items.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
   /api/v1/projects:
     get:
       operationId: listProjects
@@ -4193,9 +4246,36 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+    put:
+      operationId: updateProject
+      summary: Update or reparent a Compass folder (validates <= 8 depth, cycle prevention, and monotonic ancestor CBAC markings)
+      tags: [compass]
+      parameters:
+        - { name: projectId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Updated Compass folder with effective inherited markings, depth, and pathSlugs.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          description: 'FOLDER_CYCLE_DETECTED or FOLDER_DEPTH_EXCEEDED.'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
     delete:
       operationId: deleteProject
-      summary: Delete a Compass project space
+      summary: Delete a Compass project space (409 FOLDER_NOT_EMPTY if child folders exist)
       tags: [compass]
       parameters:
         - { name: projectId, in: path, required: true, schema: { type: string } }
@@ -4209,6 +4289,8 @@ paths:
                 additionalProperties: true
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'FOLDER_NOT_EMPTY.'
   /api/v1/projects/{projectId}/resources:
     get:
       operationId: listProjectResources

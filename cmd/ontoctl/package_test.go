@@ -104,3 +104,136 @@ func TestPackageExportInspectAndImportCLI(t *testing.T) {
 		t.Fatalf("unexpected import stdout: %s", stdout.String())
 	}
 }
+
+func TestPackageKeygenSignAndVerifyBothProfiles(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	for _, tc := range []struct {
+		alg        string
+		envProfile string
+	}{
+		{alg: "ed25519"},
+		{alg: "sm2-sm3"},
+		{alg: "", envProfile: "gm"},
+	} {
+		name := tc.alg
+		if name == "" {
+			name = "default_" + tc.envProfile
+		}
+		t.Run(name, func(t *testing.T) {
+			if tc.envProfile != "" {
+				t.Setenv("ONTO_CRYPTO_PROFILE", tc.envProfile)
+			}
+			privPath := filepath.Join(tmpDir, name+".priv.pem")
+			pubPath := filepath.Join(tmpDir, name+".pub.pem")
+			otherPriv := filepath.Join(tmpDir, name+".other.priv.pem")
+			otherPub := filepath.Join(tmpDir, name+".other.pub.pem")
+			pkgPath := filepath.Join(tmpDir, name+".ontopkg.tar.gz")
+			signedPath := filepath.Join(tmpDir, name+".signed.ontopkg.tar.gz")
+
+			var stdout, stderr bytes.Buffer
+			kg := newRootCmd(&stdout, &stderr)
+			args := []string{"package", "keygen", "--out-priv", privPath, "--out-pub", pubPath, "--json"}
+			if tc.alg != "" {
+				args = append(args, "--alg", tc.alg)
+			}
+			kg.SetArgs(args)
+			if err := kg.Execute(); err != nil {
+				t.Fatalf("keygen failed: %v stderr=%s", err, stderr.String())
+			}
+			var kgMeta struct {
+				Algorithm string `json:"algorithm"`
+				KeyID     string `json:"keyId"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &kgMeta); err != nil {
+				t.Fatalf("unmarshal keygen json: %v (%s)", err, stdout.String())
+			}
+			wantAlg := tc.alg
+			if wantAlg == "" {
+				wantAlg = "sm2-sm3"
+			}
+			if kgMeta.Algorithm != wantAlg || kgMeta.KeyID == "" {
+				t.Fatalf("unexpected keygen metadata: %+v (want alg=%s)", kgMeta, wantAlg)
+			}
+
+			// Generate an unrelated keypair to verify untrusted rejection.
+			stdout.Reset()
+			stderr.Reset()
+			kg2 := newRootCmd(&stdout, &stderr)
+			kg2.SetArgs([]string{"package", "keygen", "--alg", wantAlg, "--out-priv", otherPriv, "--out-pub", otherPub})
+			if err := kg2.Execute(); err != nil {
+				t.Fatalf("other keygen failed: %v", err)
+			}
+
+			// Export unsigned archive then sign via `ontoctl package sign`.
+			stdout.Reset()
+			stderr.Reset()
+			exp := newRootCmd(&stdout, &stderr)
+			exp.SetArgs([]string{"package", "export", "../../examples/ontology", "--out", pkgPath, "--name", "mro-signed", "--version", "1.0.0"})
+			if err := exp.Execute(); err != nil {
+				t.Fatalf("export failed: %v stderr=%s", err, stderr.String())
+			}
+
+			stdout.Reset()
+			stderr.Reset()
+			signCmd := newRootCmd(&stdout, &stderr)
+			signCmd.SetArgs([]string{"package", "sign", pkgPath, "--key", privPath, "--out", signedPath, "--signed-by", "release-bot"})
+			if err := signCmd.Execute(); err != nil {
+				t.Fatalf("sign failed: %v stderr=%s", err, stderr.String())
+			}
+			if !strings.Contains(stdout.String(), wantAlg) || !strings.Contains(stdout.String(), kgMeta.KeyID) {
+				t.Fatalf("unexpected sign stdout: %s", stdout.String())
+			}
+
+			// Inspect should show signature algorithm and keyId.
+			stdout.Reset()
+			stderr.Reset()
+			insp := newRootCmd(&stdout, &stderr)
+			insp.SetArgs([]string{"package", "inspect", signedPath})
+			if err := insp.Execute(); err != nil {
+				t.Fatalf("inspect failed: %v", err)
+			}
+			if !strings.Contains(stdout.String(), wantAlg) || !strings.Contains(stdout.String(), kgMeta.KeyID) {
+				t.Fatalf("inspect missing signature details:\n%s", stdout.String())
+			}
+
+			// Verify with pinned public key succeeds.
+			stdout.Reset()
+			stderr.Reset()
+			ver := newRootCmd(&stdout, &stderr)
+			ver.SetArgs([]string{"package", "verify", signedPath, "--pub", pubPath, "--json"})
+			if err := ver.Execute(); err != nil {
+				t.Fatalf("verify with matching pubkey failed: %v stderr=%s", err, stderr.String())
+			}
+			if !strings.Contains(stdout.String(), `"status": "VERIFIED"`) || !strings.Contains(stdout.String(), `"trusted": true`) {
+				t.Fatalf("unexpected verify json: %s", stdout.String())
+			}
+
+			// Verify with unrelated public key fails closed.
+			stdout.Reset()
+			stderr.Reset()
+			verWrong := newRootCmd(&stdout, &stderr)
+			verWrong.SetArgs([]string{"package", "verify", signedPath, "--pub", otherPub})
+			if err := verWrong.Execute(); err == nil {
+				t.Fatalf("expected untrusted pubkey to fail verification, stdout=%s", stdout.String())
+			}
+
+			// Export with inline --sign-key also succeeds and verifies.
+			inlineSigned := filepath.Join(tmpDir, name+".inline.ontopkg.tar.gz")
+			stdout.Reset()
+			stderr.Reset()
+			expSigned := newRootCmd(&stdout, &stderr)
+			expSigned.SetArgs([]string{"package", "export", "../../examples/ontology", "--out", inlineSigned, "--name", "mro-inline", "--version", "1.0.1", "--sign-key", privPath})
+			if err := expSigned.Execute(); err != nil {
+				t.Fatalf("export --sign-key failed: %v stderr=%s", err, stderr.String())
+			}
+			stdout.Reset()
+			stderr.Reset()
+			verInline := newRootCmd(&stdout, &stderr)
+			verInline.SetArgs([]string{"package", "verify", inlineSigned, "--pub", pubPath})
+			if err := verInline.Execute(); err != nil {
+				t.Fatalf("verify inline-signed export failed: %v stderr=%s", err, stderr.String())
+			}
+		})
+	}
+}

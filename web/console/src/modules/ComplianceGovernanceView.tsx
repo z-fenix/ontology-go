@@ -1,14 +1,19 @@
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Compass,
   Download,
   Eraser,
   Eye,
   FileArchive,
+  Folder,
+  FolderOpen,
   FolderPlus,
   KeyRound,
   Link2,
+  Pencil,
   Plus,
   RefreshCw,
   ShieldAlert,
@@ -17,7 +22,7 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   clearErasureTombstone,
@@ -46,6 +51,7 @@ import {
   runAuditColdArchive,
   unmountCompassResource,
   updateAuditRetentionPolicy,
+  updateCompassProject,
   upsertCheckpointPolicy,
   upsertCompassProject,
   verifyCheckpointJustification,
@@ -163,12 +169,15 @@ export function ComplianceGovernanceView({
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
 
-  // Compass Projects state
+  // Compass Projects state (8-level hierarchy & monotonic CBAC markings)
   const [projects, setProjects] = useState<CompassProject[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string>("");
   const [selectedProject, setSelectedProject] = useState<CompassProject | null>(null);
   const [projectResources, setProjectResources] = useState<CompassProjectResource[]>([]);
+  const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
   const [createProjOpen, setCreateProjOpen] = useState(false);
+  const [editingProjectId, setEditingProjectId] = useState<string>("");
+  const [projParentId, setProjParentId] = useState<string>("");
   const [projSlug, setProjSlug] = useState("");
   const [projName, setProjName] = useState("");
   const [projDesc, setProjDesc] = useState("");
@@ -362,30 +371,108 @@ export function ComplianceGovernanceView({
     };
   }, [session, selectedProjectId]);
 
-  const handleCreateProject = async () => {
-    if (!projSlug.trim() || !projName.trim()) return;
+  const compassTree = useMemo(() => {
+    const byId = new Map<string, CompassProject>();
+    const childrenByParent = new Map<string, CompassProject[]>();
+    for (const p of projects) {
+      byId.set(p.id, p);
+    }
+    const roots: CompassProject[] = [];
+    for (const p of projects) {
+      const pid = p.parentId || "";
+      if (pid && byId.has(pid)) {
+        const list = childrenByParent.get(pid) ?? [];
+        list.push(p);
+        childrenByParent.set(pid, list);
+      } else {
+        roots.push(p);
+      }
+    }
+    const sortNodes = (arr: CompassProject[]) =>
+      arr.sort((a, b) => (a.displayName || a.slug).localeCompare(b.displayName || b.slug));
+    sortNodes(roots);
+    for (const list of childrenByParent.values()) {
+      sortNodes(list);
+    }
+    return { byId, childrenByParent, roots };
+  }, [projects]);
+
+  const forbiddenParentIds = useMemo(() => {
+    const blocked = new Set<string>();
+    if (!editingProjectId) return blocked;
+    const walk = (id: string) => {
+      blocked.add(id);
+      for (const ch of compassTree.childrenByParent.get(id) ?? []) {
+        if (!blocked.has(ch.id)) walk(ch.id);
+      }
+    };
+    walk(editingProjectId);
+    return blocked;
+  }, [editingProjectId, compassTree]);
+
+  const openCreateFolderModal = (parentId = "") => {
+    setEditingProjectId("");
+    setProjParentId(parentId);
+    setProjSlug("");
+    setProjName("");
+    setProjDesc("");
+    setProjClass("INTERNAL");
+    setProjMarkings("");
+    setCreateProjOpen(true);
+  };
+
+  const openEditFolderModal = (p: CompassProject) => {
+    setEditingProjectId(p.id);
+    setProjParentId(p.parentId || "");
+    setProjSlug(p.slug);
+    setProjName(p.displayName);
+    setProjDesc(p.description || "");
+    setProjClass(p.classification || "INTERNAL");
+    setProjMarkings((p.markings ?? []).join(", "));
+    setCreateProjOpen(true);
+  };
+
+  const handleSaveProject = async () => {
+    if (!projName.trim()) return;
+    if (!editingProjectId && !projSlug.trim()) return;
+    const markings = projMarkings
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
     setBusyCompass(true);
     try {
-      const created = await upsertCompassProject(session, {
-        slug: projSlug.trim(),
-        displayName: projName.trim(),
-        description: projDesc.trim(),
-        classification: projClass,
-        markings: projMarkings
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean),
-      });
+      let saved: CompassProject;
+      if (editingProjectId) {
+        saved = await updateCompassProject(session, editingProjectId, {
+          parentId: projParentId,
+          displayName: projName.trim(),
+          description: projDesc.trim(),
+          classification: projClass,
+          markings,
+        });
+        toast(t("compassHierarchy.updatedToast", { name: saved.displayName }), { tone: "success" });
+      } else {
+        saved = await upsertCompassProject(session, {
+          parentId: projParentId || undefined,
+          slug: projSlug.trim(),
+          displayName: projName.trim(),
+          description: projDesc.trim(),
+          classification: projClass,
+          markings,
+        });
+        toast(isEn ? `Folder "${saved.displayName}" created` : `已创建 Compass 目录「${saved.displayName}」`, {
+          tone: "success",
+        });
+      }
       setCreateProjOpen(false);
+      setEditingProjectId("");
+      setProjParentId("");
       setProjSlug("");
       setProjName("");
       setProjDesc("");
       setProjMarkings("");
-      toast(isEn ? `Project "${created.displayName}" created` : `已创建 Compass 项目空间「${created.displayName}」`, {
-        tone: "success",
-      });
       await loadAll();
-      setSelectedProjectId(created.id);
+      setSelectedProjectId(saved.id);
     } catch (e) {
       toast(translateApiError(e, t), { tone: "danger" });
     } finally {
@@ -999,25 +1086,28 @@ export function ComplianceGovernanceView({
         </div>
       ) : (
         <>
-          {/* TAB 1: COMPASS PROJECT SPACES */}
+          {/* TAB 1: COMPASS PROJECT SPACES (8-LEVEL FOLDER TREE & MONOTONIC CBAC MARKINGS) */}
           {activeTab === "compass" && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
               <Card className="lg:col-span-5">
                 <CardHeader
-                  title={isEn ? "Project Spaces" : "项目空间目录"}
+                  title={t("compassHierarchy.treeTitle")}
                   action={
                     <Button
                       size="xs"
                       variant="primary"
                       icon={<FolderPlus size={12} />}
-                      onClick={() => setCreateProjOpen(true)}
+                      onClick={() => openCreateFolderModal("")}
                       data-testid="btn-create-compass-project"
                     >
-                      {isEn ? "New Project" : "新建项目空间"}
+                      {t("compassHierarchy.newRootBtn")}
                     </Button>
                   }
                 />
                 <CardBody className="flex flex-col gap-2">
+                  <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                    {t("compassHierarchy.depthLimitHint")}
+                  </div>
                   {projects.length === 0 ? (
                     <EmptyState
                       title={isEn ? "No Compass projects yet" : "尚未创建 Compass 项目空间"}
@@ -1028,48 +1118,115 @@ export function ComplianceGovernanceView({
                       }
                     />
                   ) : (
-                    projects.map((p) => {
-                      const active = p.id === selectedProjectId;
-                      return (
-                        <div
-                          key={p.id}
-                          onClick={() => setSelectedProjectId(p.id)}
-                          data-testid={`compass-project-${p.slug}`}
-                          className="rounded-xl border p-3 cursor-pointer transition-all flex flex-col gap-1.5"
-                          style={{
-                            borderColor: active ? "var(--accent)" : "var(--border-subtle)",
-                            background: active ? "var(--accent-soft)" : "var(--bg-subtle)",
-                          }}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[13.5px] font-semibold truncate" style={{ color: "var(--text-primary)" }}>
-                              {p.displayName}
-                            </span>
-                            <Badge tone={classificationTone(p.classification)} mono>
-                              {p.classification}
-                            </Badge>
-                          </div>
-                          <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
-                            <Badge tone="neutral" mono>
-                              {p.slug}
-                            </Badge>
-                            <Badge tone="blue" mono>
-                              {p.resourceCount ?? 0} {isEn ? "resources" : "项资源"}
-                            </Badge>
-                            {(p.markings ?? []).map((m) => (
-                              <Badge key={m} tone="amber" mono>
-                                CBAC:{m}
-                              </Badge>
-                            ))}
-                          </div>
-                          {p.description && (
-                            <p className="text-[11.5px] m-0 line-clamp-2" style={{ color: "var(--text-muted)" }}>
-                              {p.description}
-                            </p>
-                          )}
-                        </div>
-                      );
-                    })
+                    <div className="flex flex-col gap-1.5" data-testid="compass-folder-tree">
+                      {(() => {
+                        const renderNode = (p: CompassProject, visualLevel: number): ReactNode => {
+                          const active = p.id === selectedProjectId;
+                          const children = compassTree.childrenByParent.get(p.id) ?? [];
+                          const hasChildren = children.length > 0;
+                          const isCollapsed = Boolean(collapsedFolders[p.id]);
+                          const depth = p.depth ?? visualLevel + 1;
+                          const effClass = p.effectiveClassification || p.classification;
+                          const ownMarkings = p.markings ?? [];
+                          const inheritedMarkings = p.inheritedMarkings ?? [];
+                          return (
+                            <div key={p.id} className="flex flex-col gap-1.5">
+                              <div
+                                onClick={() => setSelectedProjectId(p.id)}
+                                data-testid={`compass-project-${p.slug}`}
+                                className="rounded-xl border p-2.5 cursor-pointer transition-all flex flex-col gap-1.5"
+                                style={{
+                                  marginLeft: `${Math.min(visualLevel, 7) * 16}px`,
+                                  borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                                  background: active ? "var(--accent-soft)" : "var(--bg-subtle)",
+                                }}
+                              >
+                                <div className="flex items-center justify-between gap-1.5">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    {hasChildren ? (
+                                      <button
+                                        type="button"
+                                        aria-label="Toggle folder"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setCollapsedFolders((prev) => ({ ...prev, [p.id]: !prev[p.id] }));
+                                        }}
+                                        className="p-0.5 rounded bg-transparent border-0 cursor-pointer flex items-center"
+                                        style={{ color: "var(--text-muted)" }}
+                                      >
+                                        {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                                      </button>
+                                    ) : (
+                                      <span className="w-[17px] inline-block shrink-0" />
+                                    )}
+                                    <span style={{ color: active ? "var(--accent)" : "var(--text-muted)" }}>
+                                      {hasChildren && !isCollapsed ? <FolderOpen size={14} /> : <Folder size={14} />}
+                                    </span>
+                                    <span className="text-[13px] font-semibold truncate" style={{ color: "var(--text-primary)" }}>
+                                      {p.displayName}
+                                    </span>
+                                    <Badge tone="neutral" mono className="text-[10px] shrink-0">
+                                      {t("compassHierarchy.depthBadge", { depth })}
+                                    </Badge>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <Badge tone={classificationTone(effClass)} mono className="text-[10px]">
+                                      {effClass}
+                                    </Badge>
+                                    {depth < 8 && (
+                                      <button
+                                        type="button"
+                                        title={t("compassHierarchy.newSubfolderBtn")}
+                                        data-testid={`btn-create-subfolder-${p.slug}`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          openCreateFolderModal(p.id);
+                                        }}
+                                        className="p-1 rounded border bg-transparent cursor-pointer flex items-center"
+                                        style={{ borderColor: "var(--border-subtle)", color: "var(--accent)" }}
+                                      >
+                                        <FolderPlus size={11} />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-1.5 flex-wrap text-[11px] pl-5">
+                                  <Badge tone="neutral" mono>
+                                    {p.slug}
+                                  </Badge>
+                                  <Badge tone="blue" mono>
+                                    {p.resourceCount ?? 0} {isEn ? "resources" : "项资源"}
+                                  </Badge>
+                                  {hasChildren && (
+                                    <Badge tone="neutral" mono>
+                                      {t("compassHierarchy.subfoldersCount", { count: children.length })}
+                                    </Badge>
+                                  )}
+                                  {inheritedMarkings.map((m) => (
+                                    <Badge key={`inh-${m}`} tone="blue" mono title={t("compassHierarchy.inheritedMarkingsLabel")}>
+                                      ↑ {m}
+                                    </Badge>
+                                  ))}
+                                  {ownMarkings.map((m) => (
+                                    <Badge key={`own-${m}`} tone="amber" mono title={t("compassHierarchy.ownMarkingsLabel")}>
+                                      CBAC:{m}
+                                    </Badge>
+                                  ))}
+                                </div>
+                                {p.description && (
+                                  <p className="text-[11.5px] m-0 pl-5 line-clamp-1" style={{ color: "var(--text-muted)" }}>
+                                    {p.description}
+                                  </p>
+                                )}
+                              </div>
+                              {hasChildren && !isCollapsed && children.map((ch) => renderNode(ch, visualLevel + 1))}
+                            </div>
+                          );
+                        };
+                        return compassTree.roots.map((root) => renderNode(root, 0));
+                      })()}
+                    </div>
                   )}
                 </CardBody>
               </Card>
@@ -1085,15 +1242,35 @@ export function ComplianceGovernanceView({
                   }
                   action={
                     selectedProject ? (
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        icon={<Trash2 size={12} />}
-                        onClick={() => void handleDeleteProject(selectedProject.id)}
-                        disabled={busyCompass}
-                      >
-                        {isEn ? "Delete Project" : "删除空间"}
-                      </Button>
+                      <div className="flex items-center gap-1.5">
+                        {(selectedProject.depth ?? 1) < 8 && (
+                          <Button
+                            size="xs"
+                            icon={<FolderPlus size={12} />}
+                            onClick={() => openCreateFolderModal(selectedProject.id)}
+                            data-testid="btn-selected-add-subfolder"
+                          >
+                            {t("compassHierarchy.newSubfolderBtn")}
+                          </Button>
+                        )}
+                        <Button
+                          size="xs"
+                          icon={<Pencil size={12} />}
+                          onClick={() => openEditFolderModal(selectedProject)}
+                          data-testid="btn-edit-compass-project"
+                        >
+                          {t("compassHierarchy.editFolderBtn")}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          icon={<Trash2 size={12} />}
+                          onClick={() => void handleDeleteProject(selectedProject.id)}
+                          disabled={busyCompass}
+                        >
+                          {isEn ? "Delete Project" : "删除空间"}
+                        </Button>
+                      </div>
                     ) : undefined
                   }
                 />
@@ -1102,6 +1279,92 @@ export function ComplianceGovernanceView({
                     <EmptyState title={isEn ? "Select or create a project space" : "请在左侧选择或新建一个项目空间"} />
                   ) : (
                     <>
+                      {/* Hierarchy Path & Monotonic CBAC Markings Inheritance Card */}
+                      <div
+                        data-testid="compass-inheritance-summary"
+                        className="rounded-xl border p-3 flex flex-col gap-2"
+                        style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 flex-wrap text-[12px]">
+                            <span className="font-semibold" style={{ color: "var(--text-muted)" }}>
+                              {t("compassHierarchy.pathLabel")}:
+                            </span>
+                            <span className="font-mono font-semibold" style={{ color: "var(--text-primary)" }}>
+                              {(selectedProject.pathSlugs && selectedProject.pathSlugs.length > 0
+                                ? selectedProject.pathSlugs
+                                : [selectedProject.slug]
+                              ).join(" / ")}
+                            </span>
+                            <Badge tone="neutral" mono>
+                              {t("compassHierarchy.depthBadge", { depth: selectedProject.depth ?? 1 })}
+                            </Badge>
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[11.5px]">
+                            <span style={{ color: "var(--text-muted)" }}>{t("compassHierarchy.effectiveClassLabel")}:</span>
+                            <Badge tone={classificationTone(selectedProject.effectiveClassification || selectedProject.classification)} mono>
+                              {selectedProject.effectiveClassification || selectedProject.classification}
+                            </Badge>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-2 pt-1 text-[11.5px]">
+                          <div className="rounded-lg border p-2" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}>
+                            <div className="text-[10.5px] font-semibold mb-1" style={{ color: "var(--text-muted)" }}>
+                              {t("compassHierarchy.ownMarkingsLabel")}
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {(selectedProject.markings ?? []).length === 0 ? (
+                                <span style={{ color: "var(--text-faint)" }}>{t("compassHierarchy.noMarkingsLabel")}</span>
+                              ) : (
+                                (selectedProject.markings ?? []).map((m) => (
+                                  <Badge key={m} tone="amber" mono>
+                                    CBAC:{m}
+                                  </Badge>
+                                ))
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="rounded-lg border p-2" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}>
+                            <div className="text-[10.5px] font-semibold mb-1" style={{ color: "var(--text-muted)" }}>
+                              {t("compassHierarchy.inheritedMarkingsLabel")}
+                            </div>
+                            <div className="flex flex-wrap gap-1" data-testid="compass-inherited-markings">
+                              {(selectedProject.inheritedMarkings ?? []).length === 0 ? (
+                                <span style={{ color: "var(--text-faint)" }}>{t("compassHierarchy.noMarkingsLabel")}</span>
+                              ) : (
+                                (selectedProject.inheritedMarkings ?? []).map((m) => (
+                                  <Badge key={m} tone="blue" mono>
+                                    ↑ {m}
+                                  </Badge>
+                                ))
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="rounded-lg border p-2" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface)" }}>
+                            <div className="text-[10.5px] font-semibold mb-1" style={{ color: "var(--text-muted)" }}>
+                              {t("compassHierarchy.effectiveMarkingsLabel")}
+                            </div>
+                            <div className="flex flex-wrap gap-1" data-testid="compass-effective-markings">
+                              {(selectedProject.effectiveMarkings ?? selectedProject.markings ?? []).length === 0 ? (
+                                <span style={{ color: "var(--text-faint)" }}>{t("compassHierarchy.noMarkingsLabel")}</span>
+                              ) : (
+                                (selectedProject.effectiveMarkings ?? selectedProject.markings ?? []).map((m) => (
+                                  <Badge key={m} tone="red" mono>
+                                    {m}
+                                  </Badge>
+                                ))
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                          {t("compassHierarchy.monotonicHint")}
+                        </div>
+                      </div>
                       <div className="rounded-xl border p-3 flex flex-col gap-2.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}>
                         <div className="text-[12px] font-semibold flex items-center gap-1.5" style={{ color: "var(--text-primary)" }}>
                           <Link2 size={13} style={{ color: "var(--accent)" }} />
@@ -2349,20 +2612,47 @@ recovery check`}</pre>
         </>
       )}
 
-      {/* MODAL 1: Create Compass Project */}
+      {/* MODAL 1: Create / Edit Compass Folder */}
       <Modal
         open={createProjOpen}
         onClose={() => setCreateProjOpen(false)}
-        title={isEn ? "Create Compass Project Space" : "新建 Compass 项目空间"}
-        width={520}
+        title={
+          editingProjectId
+            ? t("compassHierarchy.editFolderTitle")
+            : projParentId
+              ? t("compassHierarchy.createSubfolderTitle")
+              : isEn
+                ? "Create Compass Project Space"
+                : "新建 Compass 项目空间"
+        }
+        width={540}
       >
         <div className="flex flex-col gap-3">
+          <div>
+            <FieldLabel>{t("compassHierarchy.parentLabel")}</FieldLabel>
+            <Select
+              className="w-full font-mono"
+              data-testid="select-compass-parent"
+              value={projParentId}
+              onChange={(e) => setProjParentId(e.target.value)}
+            >
+              <option value="">{t("compassHierarchy.rootOption")}</option>
+              {projects
+                .filter((cand) => !forbiddenParentIds.has(cand.id) && (cand.depth ?? 1) < 8)
+                .map((cand) => (
+                  <option key={cand.id} value={cand.id}>
+                    {(cand.pathSlugs && cand.pathSlugs.length > 0 ? cand.pathSlugs.join(" / ") : cand.slug)} ({t("compassHierarchy.depthBadge", { depth: cand.depth ?? 1 })})
+                  </option>
+                ))}
+            </Select>
+          </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
               <FieldLabel required>Slug</FieldLabel>
               <Input
                 className="w-full font-mono"
                 value={projSlug}
+                disabled={Boolean(editingProjectId)}
                 onChange={(e) => setProjSlug(e.target.value)}
                 placeholder="mro_airworthiness"
               />
@@ -2401,8 +2691,8 @@ recovery check`}</pre>
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button onClick={() => setCreateProjOpen(false)}>{isEn ? "Cancel" : "取消"}</Button>
-            <Button variant="primary" onClick={() => void handleCreateProject()} loading={busyCompass}>
-              {isEn ? "Create Project" : "确认创建"}
+            <Button variant="primary" onClick={() => void handleSaveProject()} loading={busyCompass} data-testid="btn-save-compass-project">
+              {editingProjectId ? t("compassHierarchy.saveChangesBtn") : isEn ? "Create Project" : "确认创建"}
             </Button>
           </div>
         </div>

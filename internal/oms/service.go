@@ -11,6 +11,7 @@ import (
 	"github.com/acme/ontology/internal/notify"
 	"github.com/acme/ontology/internal/objstore"
 	"github.com/acme/ontology/internal/pipeline"
+	"github.com/acme/ontology/internal/pkgbundle"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/spec"
 	"github.com/acme/ontology/internal/tenant"
@@ -18,15 +19,27 @@ import (
 
 // Service runs the publish state machine and serves metadata. Spec §5.3.
 type Service struct {
-	store     *Store
-	codeGen   *idgen.Engine
-	indexes   *IndexBuilder
-	pipelines *pipeline.Executor
-	notifySvc *notify.Service
+	store           *Store
+	codeGen         *idgen.Engine
+	indexes         *IndexBuilder
+	pipelines       *pipeline.Executor
+	notifySvc       *notify.Service
+	pkgVerifyPolicy pkgbundle.VerifyPolicy
 }
 
 // NewService builds the OMS service.
 func NewService(store *Store) *Service { return &Service{store: store} }
+
+// SetPackageVerifyPolicy configures signature verification mode and trusted keys for .ontopkg.tar.gz packages.
+func (s *Service) SetPackageVerifyPolicy(p pkgbundle.VerifyPolicy) { s.pkgVerifyPolicy = p }
+
+// PackageVerifyPolicy returns the active package signature verification policy.
+func (s *Service) PackageVerifyPolicy() pkgbundle.VerifyPolicy {
+	if s.pkgVerifyPolicy.Mode == "" {
+		return pkgbundle.VerifyPolicy{Mode: pkgbundle.VerifyModeOptional, TrustedKeys: s.pkgVerifyPolicy.TrustedKeys}
+	}
+	return s.pkgVerifyPolicy
+}
 
 // SetNotifications attaches the platform Notification Center service for proposal review events.
 func (s *Service) SetNotifications(svc *notify.Service) { s.notifySvc = svc }

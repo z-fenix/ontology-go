@@ -70,6 +70,12 @@ security:
   # Deployment cryptographic baseline: "standard" (AES-256-GCM / SHA-256 / RS256) or "gm"
   # (Chinese Commercial Crypto: SM4-GCM / SM3 / SM2 via pure-Go gmsm). Invalid values fail closed.
   cryptoProfile: "standard"
+  # Ontology Package (.ontopkg.tar.gz) signature enforcement on OMS: "optional" (default; still rejects
+  # tampered/forged signatures) or "required" (rejects unsigned or untrusted packages with 403 PACKAGE_SIGNATURE_INVALID).
+  packageVerifyMode: "optional"
+  # Trusted Ed25519 / SM2 SPKI public keys for package signature verification (inline PEM blocks or
+  # comma-separated base64 SPKI DER entries).
+  packageTrustedPubkeys: ""
   # Groups that administer the ontologies: publishing and activating versions, packages, runtimes, projects,
   # pipelines, write-back, health alerts, the egress policy, secrets, and reading quarantined or rejected rows.
   ontologyOwnerGroups: ["sys_admin", "platform_admin"]

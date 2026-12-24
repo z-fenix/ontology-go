@@ -57,6 +57,7 @@ ARCH=arm64 make docker-build offline-package
 | **静态密钥与凭据加密**（IAM 签名私钥、MFA 种子、IdP 密钥、租户密钥库 `oms.tenant_secret`、函数令牌） | `AES-256-GCM`（密文版本前缀 `v1:`，兼容无前缀历史密文） | `SM4-GCM`（128 位密钥经 SM3-KDF 从 32 字节主密钥派生，密文版本前缀 `gm1:`） | GB/T 32907-2016 |
 | **不可篡改审计哈希链**（`iam.audit_log`、`oms.secret_audit`、`iam.checkpoint_event`、`audit.read_log`） | `SHA-256`（行标记 `hash_alg='SHA256'`） | `SM3`（行标记 `hash_alg='SM3'`）；验链器逐行按 `hash_alg` 自动分发，支持历史 SHA-256 链与新 SM3 链连续无断点核验 | GB/T 32905-2016 |
 | **合规回执与归档清单**（冷归档 Parquet 回执、物理擦除回执、组织清退回执、合规导出 ZIP） | `SHA-256` 摘要 + `signature.sig`（`RS256`/`ES256`） | `SM3` 摘要（保留 `SHA-256` 兼容字段） + `signature.sm2`（`SM2-with-SM3` 分离签名） | GB/T 32905 + GB/T 32918 |
+| **资产包离线交付签名（`.ontopkg.tar.gz`）** | `ed25519` + `SHA-256` 规范化 `manifest.json` 摘要（`signature.json`） | `sm2-sm3`（`SM2-with-SM3`，`SM3` 规范化 `manifest.json` 摘要，受 `ONTO_CRYPTO_PROFILE=gm` 自动设为默认） | GB/T 32918 / GM/T 0009-2023 |
 | **身份令牌（JWT / OIDC）签名与 JWKS 验签** | `RS256`（默认）/ `ES256` | `SM2`（`sm2p256v1` 曲线，JWK `kty="EC", crv="SM2", alg="SM2"`，`SM2-with-SM3` 64 字节 R\|\|S 签名）；全栈 `internal/auth` JWKS 验证器原生同时验证 `RS256`、`ES256` 与 `SM2` | GB/T 32918.2-2016 / GM/T 0009-2023 |
 | **传输层加密（入口网关）** | TLS 1.3（`TLS_AES_256_GCM_SHA384`） | **TLCP 双证书**（SM2 签名证书 + SM2 加密证书）+ TLS 1.3 自适应双协议（Tongsuo / BabaSSL Nginx） | GM/T 0024-2023 |
 | **算法上电自检** | 启动参数校验 | 启动自动运行 `sm2.SelfTest()`、`sm3.SelfTest()`、`sm4.SelfTest()`，并在控制台合规中心实时展示状态 | GM/T 0028-2014 |
@@ -269,3 +270,43 @@ ONTO_SECRETS_MASTER_KEY="$ONTO_SECRETS_MASTER_KEY" \
 | **应用与数据安全 — 审计与重要数据完整性** | 防止审计记录被非授权篡改与删除，支持不可否认性 | 4 张核心审计账本与 3 张合规回执表均启用数据库 `BEFORE UPDATE/DELETE/TRUNCATE` 防篡改触发器与 `SM3` 链式摘要（`hash_alg='SM3'`）；支持实时 SIEM 外推至独立 SOC；合规导出包内置 `SM2-with-SM3` 分离签名（`signature.sm2`）并支持 `ontoctl compliance verify-bundle --jwks` 离线独立验签。 |
 | **密钥管理与应急处置** | 密钥全生命周期保护、定期轮换与平滑迁移 | 支持外置 KMS/硬件密码机信封加密、双代本地主密钥零停机轮换、`recovery rotate-keys` 在线双向重加密（`v1:`/`gm1:` ↔ `kms1:`）、IAM JWT 签名密钥在线轮换（`ACTIVE` → `VERIFY_ONLY`）与上电自检（GM/T 0028）。 |
 | **合规可视化观测** | 算法基线与外推状态透明可审 | `GET /api/v1/iam/compliance/crypto-profile` 与控制台「合规治理中心 → 读操作审计与四账本核验」实时展示当前密码基线（`standard` / `gm`）、KMS/密码机信封状态、自检状态、各账本 `SHA256`/`SM3` 分布与实时 SIEM 外推游标健康度。 |
+
+---
+
+## 8. `.ontopkg.tar.gz` 资产包国密 `sm2-sm3` 签名与零信任验签 SOP
+
+为保障跨环境/跨网闸交付本体应用包（`.ontopkg.tar.gz`）的来源真实性与防篡改完整性，`ontology-go` 在保持纯 Go 零 CGO 的前提下提供 **Ed25519（国际）** 与 **`sm2-sm3`（GB/T 32918 / GM/T 0009 国密）** 双轨分离签名（嵌入归档内 `signature.json`）。当 `ONTO_CRYPTO_PROFILE=gm` 时，`ontoctl package keygen` 默认签发 `sm2-sm3` 密钥对。
+
+### 8.1 离线密钥生成、签发与本地独立验签
+
+```bash
+# 1. 生成国密 SM2-SM3 资产包签发密钥对（私钥 0600，公钥 SPKI PEM 0644）
+ontoctl package keygen --alg sm2-sm3 \
+  --out-priv release-sm2.priv.pem \
+  --out-pub  release-sm2.pub.pem
+
+# 2. 导出并直接签名本体应用包（或对既有归档执行 ontoctl package sign）
+ontoctl package export examples/ontology \
+  --out mro-1.0.0.ontopkg.tar.gz \
+  --name aviation-mro --version 1.0.0 \
+  --sign-key release-sm2.priv.pem
+
+# 3. 离线独立验签（强制校验 SHA-256 文件摘要 + SM2-with-SM3 规范化清单签名 + 公钥钉扎）
+ontoctl package verify mro-1.0.0.ontopkg.tar.gz --pub release-sm2.pub.pem
+```
+
+### 8.2 生产 OMS 强制验签与零写入推广预检
+
+在生产集群 Helm `values.yaml` 中开启强制公钥钉扎（未签名、篡改签名或非信任公钥签署的包在发布、安装、升级与回滚时均严格 fail-closed 返回 `403 PACKAGE_SIGNATURE_INVALID`）：
+
+```yaml
+security:
+  cryptoProfile: "gm"
+  packageVerifyMode: "required"          # optional（默认，仍拒收篡改）| required（强制受信任公钥）
+  packageTrustedPubkeys: |
+    -----BEGIN PUBLIC KEY-----
+    ...（填入 release-sm2.pub.pem 内容，可连续粘贴多个 PEM 块）...
+    -----END PUBLIC KEY-----
+```
+
+升级推广前可调用零写入只读预检接口 `POST /api/v1/ontologies/{ont}/packages/preflight`（或在控制台「本体应用包市场」点击「跨环境推广预检」），一次性确认签名信任状态、SemVer 依赖计划、必填参数绑定、资产所有权冲突与破坏性模式 Diff。

@@ -22,9 +22,12 @@ import (
 func newPackageCmd(stdout, stderr io.Writer) *cobra.Command {
 	pkgCmd := &cobra.Command{
 		Use:   "package",
-		Short: "Export, publish, resolve dependencies, install, upgrade, and roll back Ontology Packages (.ontopkg.tar.gz)",
+		Short: "Export, sign, verify, publish, resolve dependencies, install, upgrade, and roll back Ontology Packages (.ontopkg.tar.gz)",
 	}
 	pkgCmd.AddCommand(
+		newPackageKeygenCmd(stdout),
+		newPackageSignCmd(stdout),
+		newPackageVerifyCmd(stdout, stderr),
 		newPackageExportCmd(stdout, stderr),
 		newPackageInspectCmd(stdout),
 		newPackageImportCmd(stdout, stderr),
@@ -37,6 +40,187 @@ func newPackageCmd(stdout, stderr io.Writer) *cobra.Command {
 		newPackageTreeCmd(stdout),
 	)
 	return pkgCmd
+}
+
+func newPackageKeygenCmd(stdout io.Writer) *cobra.Command {
+	var (
+		alg     string
+		outPriv string
+		outPub  string
+		asJSON  bool
+	)
+	cmd := &cobra.Command{
+		Use:   "keygen",
+		Short: "Generate an Ed25519 or SM2-SM3 (GM/T 0009) signing keypair for .ontopkg.tar.gz bundles",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if strings.TrimSpace(outPriv) == "" || strings.TrimSpace(outPub) == "" {
+				return fmt.Errorf("--out-priv and --out-pub are required")
+			}
+			privPEM, pubPEM, keyID, resolvedAlg, err := pkgbundle.GenerateSigningKeyPair(alg)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(outPriv, privPEM, 0o600); err != nil {
+				return fmt.Errorf("write private key %s: %w", outPriv, err)
+			}
+			if err := os.WriteFile(outPub, pubPEM, 0o644); err != nil {
+				return fmt.Errorf("write public key %s: %w", outPub, err)
+			}
+			if asJSON {
+				enc := json.NewEncoder(stdout)
+				enc.SetIndent("", "  ")
+				return enc.Encode(map[string]any{
+					"algorithm":  resolvedAlg,
+					"keyId":      keyID,
+					"privateKey": outPriv,
+					"publicKey":  outPub,
+				})
+			}
+			fmt.Fprintf(stdout, "generated %s package signing keypair (keyId=%s)\n  private: %s (0600)\n  public:  %s (0644)\n",
+				resolvedAlg, keyID, outPriv, outPub)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&alg, "alg", "", "signing algorithm: ed25519 or sm2-sm3 (defaults to ONTO_CRYPTO_PROFILE)")
+	cmd.Flags().StringVar(&outPriv, "out-priv", "", "output PKCS#8 private key PEM path (required)")
+	cmd.Flags().StringVar(&outPub, "out-pub", "", "output SPKI public key PEM path (required)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "output keypair metadata as JSON")
+	return cmd
+}
+
+func newPackageSignCmd(stdout io.Writer) *cobra.Command {
+	var (
+		keyPath  string
+		outFile  string
+		signedBy string
+		asJSON   bool
+	)
+	cmd := &cobra.Command{
+		Use:   "sign <file.ontopkg.tar.gz>",
+		Short: "Sign an .ontopkg.tar.gz archive with an Ed25519 or SM2-SM3 private key PEM",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			if strings.TrimSpace(keyPath) == "" {
+				return fmt.Errorf("--key is required")
+			}
+			raw, err := os.ReadFile(args[0])
+			if err != nil {
+				return err
+			}
+			privPEM, err := os.ReadFile(keyPath)
+			if err != nil {
+				return fmt.Errorf("read signing key %s: %w", keyPath, err)
+			}
+			signed, sig, err := pkgbundle.SignArchive(raw, privPEM, pkgbundle.SignOptions{SignedBy: signedBy})
+			if err != nil {
+				return err
+			}
+			target := strings.TrimSpace(outFile)
+			if target == "" {
+				target = args[0]
+			}
+			if err := os.WriteFile(target, signed, 0o644); err != nil {
+				return err
+			}
+			if asJSON {
+				enc := json.NewEncoder(stdout)
+				enc.SetIndent("", "  ")
+				return enc.Encode(map[string]any{
+					"output":    target,
+					"signature": sig,
+				})
+			}
+			fmt.Fprintf(stdout, "signed %s (%s keyId=%s digest=%s)\n", target, sig.Algorithm, sig.KeyID, sig.ManifestDigest)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&keyPath, "key", "", "PKCS#8 private key PEM file (Ed25519 or SM2, required)")
+	cmd.Flags().StringVarP(&outFile, "out", "o", "", "output signed .ontopkg.tar.gz path (defaults to in-place)")
+	cmd.Flags().StringVar(&signedBy, "signed-by", envOr("ONTO_ACTOR", "ontoctl"), "signer identity recorded in signature.json")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "output signature metadata as JSON")
+	return cmd
+}
+
+func newPackageVerifyCmd(stdout, stderr io.Writer) *cobra.Command {
+	var (
+		pubSpecs []string
+		modeFlag string
+		asJSON   bool
+	)
+	cmd := &cobra.Command{
+		Use:   "verify <file.ontopkg.tar.gz>",
+		Short: "Verify archive SHA-256 checksums and detached Ed25519 / SM2-SM3 signature against trusted public keys",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			raw, err := os.ReadFile(args[0])
+			if err != nil {
+				return err
+			}
+			parsed, err := pkgbundle.ReadAndVerifyArchive(raw)
+			if err != nil {
+				return fmt.Errorf("archive verification failed: %w", err)
+			}
+			policy, err := pkgbundle.VerifyPolicyFromEnv()
+			if err != nil {
+				return err
+			}
+			if len(pubSpecs) > 0 {
+				var trusted []pkgbundle.TrustedPublicKey
+				for _, spec := range pubSpecs {
+					spec = strings.TrimSpace(spec)
+					if spec == "" {
+						continue
+					}
+					if _, statErr := os.Stat(spec); statErr == nil {
+						spec = "@" + spec
+					}
+					keys, kerr := pkgbundle.ParseTrustedPublicKeys(spec)
+					if kerr != nil {
+						return fmt.Errorf("parse --pub %q: %w", spec, kerr)
+					}
+					trusted = append(trusted, keys...)
+				}
+				policy.TrustedKeys = trusted
+				if strings.TrimSpace(modeFlag) == "" {
+					policy.Mode = pkgbundle.VerifyModeRequired
+				}
+			}
+			if strings.TrimSpace(modeFlag) != "" {
+				mode, merr := pkgbundle.ParseVerifyMode(modeFlag)
+				if merr != nil {
+					return merr
+				}
+				policy.Mode = mode
+			}
+			res, verr := pkgbundle.VerifyPackageSignature(parsed, policy)
+			if asJSON {
+				enc := json.NewEncoder(stdout)
+				enc.SetIndent("", "  ")
+				_ = enc.Encode(res)
+			} else {
+				fmt.Fprintf(stdout, "Package:   %s@%s\n", parsed.Manifest.Name, parsed.Manifest.Version)
+				fmt.Fprintf(stdout, "Signature: %s (mode=%s, trusted=%v)\n", res.Status, res.VerifyMode, res.Trusted)
+				if res.Algorithm != "" {
+					fmt.Fprintf(stdout, "Algorithm: %s\nKeyID:     %s\n", res.Algorithm, res.KeyID)
+				}
+				if res.SignedBy != "" {
+					fmt.Fprintf(stdout, "SignedBy:  %s\n", res.SignedBy)
+				}
+				if res.Reason != "" {
+					fmt.Fprintf(stdout, "Reason:    %s\n", res.Reason)
+				}
+			}
+			if verr != nil {
+				fmt.Fprintf(stderr, "package signature verification failed: %v\n", verr)
+				return errFailed
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringArrayVar(&pubSpecs, "pub", nil, "trusted public key PEM path or base64 SPKI (repeatable; defaults to $ONTO_PACKAGE_TRUSTED_PUBKEYS)")
+	cmd.Flags().StringVar(&modeFlag, "mode", "", "verification mode: optional or required (defaults to required when --pub is set)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "output verification result as JSON")
+	return cmd
 }
 
 func parseDepFlags(raw []string) ([]pkgbundle.PackageDependency, error) {
@@ -72,6 +256,7 @@ func newPackageExportCmd(stdout, stderr io.Writer) *cobra.Command {
 		ontology    string
 		actor       string
 		orgID       string
+		signKey     string
 		timeout     time.Duration
 	)
 	cmd := &cobra.Command{
@@ -137,11 +322,24 @@ func newPackageExportCmd(stdout, stderr io.Writer) *cobra.Command {
 				if err != nil {
 					return fmt.Errorf("downloaded archive verification failed: %w", err)
 				}
+				sigNote := ""
+				if strings.TrimSpace(signKey) != "" {
+					privPEM, kerr := os.ReadFile(signKey)
+					if kerr != nil {
+						return fmt.Errorf("read --sign-key %s: %w", signKey, kerr)
+					}
+					signedRaw, sig, serr := pkgbundle.SignArchive(raw, privPEM, pkgbundle.SignOptions{SignedBy: actor})
+					if serr != nil {
+						return fmt.Errorf("sign exported archive: %w", serr)
+					}
+					raw = signedRaw
+					sigNote = fmt.Sprintf(", signed=%s:%s", sig.Algorithm, sig.KeyID)
+				}
 				if err := os.WriteFile(outFile, raw, 0o644); err != nil {
 					return err
 				}
-				fmt.Fprintf(stdout, "exported %s@%s (%d files, %d deps, sha256=%s) -> %s\n",
-					parsed.Manifest.Name, parsed.Manifest.Version, len(parsed.Manifest.Files), len(parsed.Manifest.Dependencies), parsed.Manifest.ChecksumSHA256[:16], outFile)
+				fmt.Fprintf(stdout, "exported %s@%s (%d files, %d deps, sha256=%s%s) -> %s\n",
+					parsed.Manifest.Name, parsed.Manifest.Version, len(parsed.Manifest.Files), len(parsed.Manifest.Dependencies), parsed.Manifest.ChecksumSHA256[:16], sigNote, outFile)
 				return nil
 			}
 
@@ -172,11 +370,24 @@ func newPackageExportCmd(stdout, stderr io.Writer) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			sigNote := ""
+			if strings.TrimSpace(signKey) != "" {
+				privPEM, kerr := os.ReadFile(signKey)
+				if kerr != nil {
+					return fmt.Errorf("read --sign-key %s: %w", signKey, kerr)
+				}
+				signedArchive, sig, serr := pkgbundle.SignArchive(archive, privPEM, pkgbundle.SignOptions{SignedBy: actor})
+				if serr != nil {
+					return fmt.Errorf("sign exported archive: %w", serr)
+				}
+				archive = signedArchive
+				sigNote = fmt.Sprintf(", signed=%s:%s", sig.Algorithm, sig.KeyID)
+			}
 			if err := os.WriteFile(outFile, archive, 0o644); err != nil {
 				return err
 			}
-			fmt.Fprintf(stdout, "exported %s@%s (%d files, %d bindings, %d deps, sha256=%s) -> %s\n",
-				manifest.Name, manifest.Version, len(manifest.Files), len(manifest.Bindings), len(manifest.Dependencies), manifest.ChecksumSHA256[:16], outFile)
+			fmt.Fprintf(stdout, "exported %s@%s (%d files, %d bindings, %d deps, sha256=%s%s) -> %s\n",
+				manifest.Name, manifest.Version, len(manifest.Files), len(manifest.Bindings), len(manifest.Dependencies), manifest.ChecksumSHA256[:16], sigNote, outFile)
 			return nil
 		},
 	}
@@ -190,6 +401,7 @@ func newPackageExportCmd(stdout, stderr io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&ontology, "ontology", "", "source ontology apiName when using --oms")
 	cmd.Flags().StringVar(&actor, "actor", envOr("ONTO_ACTOR", "ontoctl"), "actor identity header")
 	cmd.Flags().StringVar(&orgID, "org", "", "target tenant org ID (X-Org-Id)")
+	cmd.Flags().StringVar(&signKey, "sign-key", "", "optional PKCS#8 Ed25519 or SM2 private key PEM to sign the exported package")
 	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Second, "HTTP timeout")
 	return cmd
 }
@@ -218,6 +430,13 @@ func newPackageInspectCmd(stdout io.Writer) *cobra.Command {
 			fmt.Fprintf(stdout, "Package:   %s@%s (format v%s)\n", m.Name, m.Version, m.FormatVersion)
 			fmt.Fprintf(stdout, "Ontology:  %s (%s)\n", m.SourceOntology, m.DisplayName)
 			fmt.Fprintf(stdout, "Checksum:  %s (VERIFIED)\n", m.ChecksumSHA256)
+			if parsed.Signature != nil {
+				policy, _ := pkgbundle.VerifyPolicyFromEnv()
+				ver, _ := pkgbundle.VerifyPackageSignature(parsed, policy)
+				fmt.Fprintf(stdout, "Signature: %s (%s keyId=%s signedBy=%q)\n", ver.Status, parsed.Signature.Algorithm, parsed.Signature.KeyID, parsed.Signature.SignedBy)
+			} else {
+				fmt.Fprintf(stdout, "Signature: UNSIGNED\n")
+			}
 			fmt.Fprintf(stdout, "Files:     %d\n", len(m.Files))
 			if len(m.Dependencies) > 0 {
 				fmt.Fprintln(stdout, "Dependencies:")

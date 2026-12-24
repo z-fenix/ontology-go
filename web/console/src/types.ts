@@ -2099,6 +2099,18 @@ export interface PackageManifest {
   counts?: Record<string, number>;
 }
 
+export interface PackageSignatureVerification {
+  status: "VERIFIED" | "UNSIGNED" | "UNTRUSTED" | "INVALID" | string;
+  algorithm?: string;
+  keyId?: string;
+  signedBy?: string;
+  signedAt?: string;
+  trusted: boolean;
+  verifyMode: "optional" | "required" | string;
+  allowed: boolean;
+  reason?: string;
+}
+
 export interface PackageInstallRecord {
   id: string;
   orgId: string;
@@ -2108,6 +2120,9 @@ export interface PackageInstallRecord {
   targetOntology: string;
   installedVersion: number;
   checksumSha256: string;
+  signatureAlg?: string;
+  signerKeyId?: string;
+  signatureStatus?: string;
   manifest: PackageManifest;
   bindings?: Record<string, string>;
   installedBy: string;
@@ -2127,6 +2142,9 @@ export interface PackageReleaseRecord {
   formatVersion: string;
   description?: string;
   checksumSha256: string;
+  signatureAlg?: string;
+  signerKeyId?: string;
+  signatureStatus?: string;
   archiveSize: number;
   manifest: PackageManifest;
   dependencies: PackageDependency[];
@@ -2144,6 +2162,26 @@ export interface PackagePlanResult {
   ownershipConflicts: PackageOwnershipConflict[];
   bindings: PackageBindingSlot[];
   manifest: PackageManifest;
+  signature?: PackageSignatureVerification;
+}
+
+export interface PackagePreflightResult {
+  targetOntology: string;
+  targetExists: boolean;
+  existingVersion?: number;
+  checksumVerified: boolean;
+  signature: PackageSignatureVerification;
+  manifest: PackageManifest;
+  steps: PackageInstallPlanStep[];
+  missingDependencies: string[];
+  dependencyError?: string;
+  bindings: PackageBindingSlot[];
+  missingRequiredBindings: string[];
+  ownershipConflicts: PackageOwnershipConflict[];
+  changeset?: { changes?: SpecChange[] | null };
+  breakingChanges: SpecChange[];
+  compileErrors: string[];
+  readyToInstall: boolean;
 }
 
 export interface PackageLifecycleResult {
@@ -2160,6 +2198,7 @@ export interface PackageLifecycleResult {
 
 export interface InspectPackageResult {
   checksumVerified: boolean;
+  signature?: PackageSignatureVerification;
   manifest: PackageManifest;
   targetOntology: string;
   targetExists: boolean;
@@ -3535,17 +3574,58 @@ export interface CompassProjectResource {
 export interface CompassProject {
   id: string;
   orgId: string;
+  parentId?: string;
   slug: string;
   displayName: string;
   description?: string;
   classification: "PUBLIC" | "INTERNAL" | "CONFIDENTIAL" | "RESTRICTED" | string;
+  effectiveClassification?: "PUBLIC" | "INTERNAL" | "CONFIDENTIAL" | "RESTRICTED" | string;
   markings: string[];
+  inheritedMarkings?: string[];
+  effectiveMarkings?: string[];
+  depth?: number;
+  pathSlugs?: string[];
   members: CompassProjectMember[];
   resourceCount: number;
   resources?: CompassProjectResource[];
   createdBy?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export type CatalogAssetKind =
+  | "OBJECT_TYPE"
+  | "INTERFACE_TYPE"
+  | "ACTION_TYPE"
+  | "FUNCTION_TYPE"
+  | "WORKSHOP_APP"
+  | "PIPELINE"
+  | "ICEBERG_DATASET"
+  | "AGENT_TYPE"
+  | "LIVE_REPORT"
+  | "MEDIA_SET"
+  | "COMPASS_FOLDER"
+  | string;
+
+export interface CatalogSearchItem {
+  id: string;
+  kind: CatalogAssetKind;
+  ontology?: string;
+  apiName: string;
+  displayName: string;
+  description?: string;
+  i18n?: Record<string, { displayName?: string; description?: string }>;
+  classification?: string;
+  markings?: string[];
+  pathSlugs?: string[];
+  targetPage: string;
+  metadata?: Record<string, string>;
+}
+
+export interface CatalogSearchResponse {
+  query: string;
+  total: number;
+  items: CatalogSearchItem[];
 }
 
 export interface CheckpointPolicy {
