@@ -987,6 +987,10 @@ func (m *SIEMManager) webhookHTTPClient(sink *SIEMSink) (*http.Client, error) {
 		if len(via) >= 10 {
 			return errors.New("stopped after 10 redirects")
 		}
+		// After 301, 302 and 303 the request goes on as a GET without the events, so the redirect itself is the answer.
+		if req.Method != http.MethodPost {
+			return http.ErrUseLastResponse
+		}
 		return requireHTTPS(req.URL)
 	}
 	return client, nil

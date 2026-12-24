@@ -356,6 +356,39 @@ func TestSIEMWebhookNeverSendsWithoutTLS(t *testing.T) {
 	}
 }
 
+func TestSIEMWebhookCountsOnlyARedirectThatKeepsTheEvents(t *testing.T) {
+	for status, delivered := range map[int]bool{
+		http.StatusMovedPermanently:  false,
+		http.StatusFound:             false,
+		http.StatusSeeOther:          false,
+		http.StatusTemporaryRedirect: true,
+		http.StatusPermanentRedirect: true,
+	} {
+		received := 0
+		srv, caPEM := tlsServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/in" {
+				http.Redirect(w, r, "/moved", status)
+				return
+			}
+			// Like a login page, it answers 200 to everything.
+			var envelope struct{ Events []audit.SIEMEvent }
+			if json.NewDecoder(r.Body).Decode(&envelope) == nil {
+				received += len(envelope.Events)
+			}
+		})
+		mgr := &audit.SIEMManager{Egress: secrets.NewEgressStore(nil, hostOf(t, srv.URL))}
+		code, err := mgr.DeliverEvents(context.Background(), &audit.SIEMSink{
+			ID: "s", OrgID: "acme", Kind: audit.SIEMKindWebhook, Endpoint: srv.URL + "/in", TLSCAPem: caPEM,
+		}, audit.TableIAMAuditLog, []audit.SIEMEvent{auditEvent})
+		if delivered && (err != nil || received != 1) {
+			t.Errorf("redirect with %d: err = %v, received %d events; want the event delivered", status, err, received)
+		}
+		if !delivered && (err == nil || code != status || received != 0) {
+			t.Errorf("redirect with %d: code = %d, err = %v, received %d events; want an error with the status", status, code, err, received)
+		}
+	}
+}
+
 func TestSIEMSyslogChecksTheAddressItConnectsTo(t *testing.T) {
 	srv, caPEM := tlsServer(t, func(http.ResponseWriter, *http.Request) {})
 	// "*" allows every name, but an internal address only behind a name that a rule lists.
