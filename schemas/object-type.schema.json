@@ -169,6 +169,9 @@
     "writePolicy": {
      "$ref": "object-type.schema.json#/$defs/writePolicy"
     },
+    "entityResolution": {
+     "$ref": "object-type.schema.json#/$defs/entityResolution"
+    },
     "tenantScope": {
      "type": "string",
      "enum": [
@@ -849,6 +852,50 @@
        },
        "description": {
         "type": "string"
+       }
+      }
+     }
+    }
+   }
+  },
+  "entityResolution": {
+   "description": "Master data duplicate candidate detection and governed entity merge/unmerge configuration (OT039).",
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "enabled": {
+     "type": "boolean"
+    },
+    "threshold": {
+     "type": "number",
+     "exclusiveMinimum": 0,
+     "maximum": 1
+    },
+    "matchFields": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "property",
+       "weight"
+      ],
+      "properties": {
+       "property": {
+        "type": "string",
+        "minLength": 1
+       },
+       "weight": {
+        "type": "number",
+        "exclusiveMinimum": 0
+       },
+       "matcher": {
+        "type": "string",
+        "enum": [
+         "exact",
+         "trigram",
+         "levenshtein"
+        ]
        }
       }
      }

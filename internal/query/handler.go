@@ -43,6 +43,7 @@ func (h *Handler) Routes() http.Handler {
 			r.Route("/{type}", func(r chi.Router) {
 				r.Post("/search", wrap(h.search))
 				r.Post("/aggregate", wrap(h.aggregate))
+				r.Post("/duplicates", wrap(h.findDuplicates))
 				r.Post("/export", wrap(h.exportObjects))
 				r.Post("/search/text", wrap(h.textSearch))
 				r.Post("/search/semantic", wrap(h.semanticSearch))
@@ -219,6 +220,24 @@ func (h *Handler) withOntologyAndScenario(next http.HandlerFunc) http.HandlerFun
 			}
 			ctx = sctx
 		}
+		rawAsOf := strings.TrimSpace(r.Header.Get(AsOfHeader))
+		if rawAsOf == "" {
+			rawAsOf = strings.TrimSpace(r.URL.Query().Get("asOf"))
+		}
+		if rawAsOf != "" {
+			asOfTS, aerr := parseAsOfString(rawAsOf)
+			if aerr != nil {
+				httpx.WriteError(w, r, aerr)
+				return
+			}
+			if objstore.ScenarioOverlayFromContext(ctx) != nil {
+				httpx.WriteError(w, r, apperr.BadRequest("ASOF_SCENARIO_CONFLICT",
+					"point-in-time asOf queries cannot be combined with a Copy-on-Write Scenario (X-Onto-Scenario)"))
+				return
+			}
+			ctx = WithAsOf(ctx, *asOfTS)
+			w.Header().Set("X-Time-Travel-AsOf", asOfTS.Format("2006-01-02T15:04:05.999999999Z07:00"))
+		}
 		next(w, r.WithContext(ctx))
 	}
 }
@@ -330,7 +349,8 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, obj)
 		return
 	}
-	obj, ver, err := h.Service.Get(r.Context(), c, v, typ, pk)
+	followMerge := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("followMerge")), "true")
+	obj, ver, err := h.Service.GetWithOptions(r.Context(), c, v, typ, pk, followMerge)
 	if err != nil {
 		h.recordDeniedRead(r, c, "GET", typ, pk, err)
 		httpx.WriteError(w, r, err)
@@ -418,6 +438,9 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 	}) {
 		return
 	}
+	if req.AsOf != "" {
+		w.Header().Set("X-Time-Travel-AsOf", req.AsOf)
+	}
 	setVersion(w, page.OntologyVersion)
 	httpx.WriteJSON(w, http.StatusOK, page)
 }
@@ -447,6 +470,9 @@ func (h *Handler) aggregate(w http.ResponseWriter, r *http.Request) {
 		Outcome:       "ALLOWED",
 	}) {
 		return
+	}
+	if req.AsOf != "" {
+		w.Header().Set("X-Time-Travel-AsOf", req.AsOf)
 	}
 	setVersion(w, res.OntologyVersion)
 	httpx.WriteJSON(w, http.StatusOK, res)
@@ -737,6 +763,7 @@ func (h *Handler) objectSetHandleSearch(w http.ResponseWriter, r *http.Request) 
 		PageSize        int                `json:"pageSize,omitempty"`
 		PageToken       string             `json:"pageToken,omitempty"`
 		OntologyVersion *int64             `json:"ontologyVersion,omitempty"`
+		AsOf            string             `json:"asOf,omitempty"`
 	}
 	if err := decode(w, r, &body); err != nil {
 		httpx.WriteError(w, r, err)
@@ -749,6 +776,7 @@ func (h *Handler) objectSetHandleSearch(w http.ResponseWriter, r *http.Request) 
 		PageSize:        body.PageSize,
 		PageToken:       body.PageToken,
 		OntologyVersion: body.OntologyVersion,
+		AsOf:            body.AsOf,
 	})
 	if err != nil {
 		h.recordDeniedRead(r, c, "OBJECT_SET", "", osID, err)
@@ -788,6 +816,7 @@ func (h *Handler) objectSetHandleAggregate(w http.ResponseWriter, r *http.Reques
 		Metrics         []objstore.Metric      `json:"metrics,omitempty"`
 		Limit           int                    `json:"limit,omitempty"`
 		OntologyVersion *int64                 `json:"ontologyVersion,omitempty"`
+		AsOf            string                 `json:"asOf,omitempty"`
 	}
 	if err := decode(w, r, &body); err != nil {
 		httpx.WriteError(w, r, err)
@@ -801,6 +830,7 @@ func (h *Handler) objectSetHandleAggregate(w http.ResponseWriter, r *http.Reques
 		Metrics:         body.Metrics,
 		Limit:           body.Limit,
 		OntologyVersion: body.OntologyVersion,
+		AsOf:            body.AsOf,
 	})
 	if err != nil {
 		h.recordDeniedRead(r, c, "OBJECT_SET", "", osID, err)

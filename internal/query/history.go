@@ -110,6 +110,10 @@ func restrictedStates(c Caller, ot *spec.ObjectType, sn objstore.ObjectSnapshot)
 // GetAt retrieves a point-in-time historical snapshot of an object as of asOf. The caller must be allowed to
 // see both the object as it is now (or was when deleted) and its state at asOf.
 func (s *Service) GetAt(ctx context.Context, c Caller, version *int64, typ, pk string, asOf time.Time) (*ObjectView, int64, error) {
+	if objstore.ScenarioOverlayFromContext(ctx) != nil {
+		return nil, 0, apperr.BadRequest("ASOF_SCENARIO_CONFLICT",
+			"point-in-time asOf queries cannot be combined with a Copy-on-Write Scenario (X-Onto-Scenario)")
+	}
 	ctx = callerCtx(ctx, c)
 	ont, err := s.ontology(ctx, version)
 	if err != nil {
@@ -137,7 +141,14 @@ func (s *Service) GetAt(ctx context.Context, c Caller, version *int64, typ, pk s
 	if obj == nil {
 		return nil, ont.Version, apperr.NotFound("%s %q did not exist at %s", typ, pk, asOf.UTC().Format(time.RFC3339))
 	}
-	obj.Markings = cur.Markings // snapshots carry no markings; the object's own apply to all of its past
+	// Union snapshot markings with current/last object markings so classification can never be weakened.
+	combinedMarks := make([]string, 0, len(obj.Markings)+len(cur.Markings))
+	combinedMarks = append(combinedMarks, obj.Markings...)
+	combinedMarks = append(combinedMarks, cur.Markings...)
+	obj.Markings = combinedMarks
+	if !authz.SatisfiesMarkings(c.Markings, obj.Markings) {
+		return nil, ont.Version, apperr.NotFound("%s %q not found", typ, pk)
+	}
 	vis, err := inRestrictedView(c, ot, obj.Props)
 	if err != nil {
 		return nil, ont.Version, err

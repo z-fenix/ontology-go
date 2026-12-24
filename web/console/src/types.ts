@@ -214,6 +214,76 @@ export interface SearchConfig {
   textFields?: string[];
 }
 
+export interface EntityMatchField {
+  property: string;
+  weight: number;
+  matcher?: "exact" | "trigram" | "levenshtein" | string;
+}
+
+export interface EntityResolutionPolicy {
+  enabled: boolean;
+  threshold?: number;
+  matchFields?: EntityMatchField[];
+}
+
+export interface DuplicateFieldScore {
+  property: string;
+  matcher: string;
+  weight: number;
+  score: number;
+  leftValue?: unknown;
+  rightValue?: unknown;
+}
+
+export interface DuplicateCandidate {
+  left: ObjectView;
+  right: ObjectView;
+  score: number;
+  fieldScores: DuplicateFieldScore[];
+}
+
+export interface DuplicateSearchResult {
+  objectType: string;
+  ontologyVersion: number;
+  threshold: number;
+  scannedObjects: number;
+  candidates: DuplicateCandidate[];
+}
+
+export interface MigratedLinkRecord {
+  kind: "FK" | "VIA" | "M2M" | string;
+  linkType: string;
+  holderType?: string;
+  holderPk?: string;
+  fkProperty?: string;
+  oldValue?: string;
+  newValue?: string;
+  oldFrom?: string;
+  oldTo?: string;
+  newFrom?: string;
+  newTo?: string;
+  targetAlreadyExisted?: boolean;
+}
+
+export interface MergeLedgerRecord {
+  id: string;
+  orgId: string;
+  ontology: string;
+  objectType: string;
+  targetPk: string;
+  sourcePks: string[];
+  status: "ACTIVE" | "UNMERGED" | string;
+  fieldResolutions?: Record<string, unknown>;
+  targetAfterVersion: number;
+  migratedLinks?: MigratedLinkRecord[];
+  actor: string;
+  reason: string;
+  mergedAt: string;
+  unmergedAt?: string;
+  unmergedBy?: string;
+  unmergeReason?: string;
+}
+
 export interface ObjectType {
   rid?: string;
   apiName: string;
@@ -239,6 +309,7 @@ export interface ObjectType {
   datasources?: Datasource[];
   authz?: AuthzConfig;
   restrictedView?: RestrictedViewPolicy;
+  entityResolution?: EntityResolutionPolicy;
   search?: SearchConfig;
   virtual?: { kind: string; actionType?: string };
 }
@@ -617,6 +688,7 @@ export interface ObjectView {
   __redacted?: string[];
   linkProperties?: Record<string, unknown>;
   __linkRedacted?: string[];
+  mergedFromPk?: string;
   score?: number;
 }
 

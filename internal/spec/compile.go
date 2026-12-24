@@ -106,6 +106,7 @@ type rawObjectType struct {
 	Markings           []string                  `yaml:"markings"`
 	MarkingInheritance *MarkingInheritancePolicy `yaml:"markingInheritance"`
 	WritePolicy        *WritePolicy              `yaml:"writePolicy"`
+	EntityResolution   *EntityResolutionPolicy   `yaml:"entityResolution"`
 	TenantScope        string                    `yaml:"tenantScope"`
 	PKReuse            string                    `yaml:"pkReuse"`
 	Search             *SearchConfig             `yaml:"search"`
@@ -612,7 +613,7 @@ func (c *compiler) compileValueType(l located[rawValueType]) {
 func (c *compiler) compileObjectType(l located[rawObjectType]) {
 	r, f, n := l.v, l.file, l.node
 	p := "objectTypes." + r.APIName
-	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "aliases", "aiHints", "retention", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "datasources", "authz", "restrictedView", "markings", "markingInheritance", "writePolicy", "tenantScope", "pkReuse", "search", "healthChecks", "indexes", "implements")
+	c.checkKeys(f, n, p, "apiName", "displayName", "description", "i18n", "status", "deprecatedReason", "replacedBy", "aliases", "aiHints", "retention", "primaryKey", "primaryKeyStrategy", "titleProperty", "properties", "datasource", "datasources", "authz", "restrictedView", "markings", "markingInheritance", "writePolicy", "entityResolution", "tenantScope", "pkReuse", "search", "healthChecks", "indexes", "implements")
 	if !reTypeName.MatchString(r.APIName) {
 		c.errf("G003", fieldPos(f, n, "apiName"), p+".apiName", "object type apiName %q must match %s", r.APIName, reTypeName)
 	}
@@ -640,6 +641,7 @@ func (c *compiler) compileObjectType(l located[rawObjectType]) {
 		Markings:           c.compileMarkings(f, n, p+".markings", r.Markings),
 		MarkingInheritance: r.MarkingInheritance,
 		WritePolicy:        r.WritePolicy,
+		EntityResolution:   r.EntityResolution,
 		TenantScope:        TenantScope(strings.ToUpper(strings.TrimSpace(r.TenantScope))),
 		PKReuse:            PKReuse(r.PKReuse),
 		Search:             r.Search,
@@ -673,6 +675,7 @@ func (c *compiler) compileObjectType(l located[rawObjectType]) {
 	c.checkPrimaryKeyAndTitle(f, n, p, ot)
 	c.checkAuthz(f, n, p, ot)
 	c.checkSearch(f, n, p, ot)
+	c.checkEntityResolution(f, n, p, ot)
 }
 
 // checkSearch validates search.textFields (Spec 4.2): each must be an existing string property

@@ -1,11 +1,13 @@
 import {
   BarChart3,
   Bookmark,
+  Clock,
   Download,
   ExternalLink,
   FileSpreadsheet,
   Filter,
   GitBranch,
+  GitMerge,
   Lock,
   MapPin,
   Play,
@@ -34,6 +36,7 @@ import {
   type SessionConfig,
 } from "../api";
 import { BulkImportWizardModal } from "../components/BulkImportWizardModal";
+import { EntityResolutionDrawer } from "../components/EntityResolutionDrawer";
 import { GeoMapCanvas, type GeoMapMarker, type GeoMapShape, type GeoSpatialQuery } from "../components/GeoMapCanvas";
 import { GovernedExportModal } from "../components/GovernedExportModal";
 import { FormattedPropertyValue } from "../utils/propertyRender";
@@ -347,6 +350,9 @@ export function ObjectExplorerView({
   const [savedDrawerOpen, setSavedDrawerOpen] = useState(false);
   const [bulkImportOpen, setBulkImportOpen] = useState(false);
   const [governedExportOpen, setGovernedExportOpen] = useState(false);
+  const [entityResOpen, setEntityResOpen] = useState(false);
+  const [asOfInput, setAsOfInput] = useState("");
+  const [asOfIso, setAsOfIso] = useState("");
   const [activeSavedSet, setActiveSavedSet] = useState<SavedObjectSet | null>(null);
   const [aggBuckets, setAggBuckets] = useState<Array<{ name: string; raw: string; value: number }>>([]);
   const [aggField, setAggField] = useState<string>("");
@@ -526,13 +532,49 @@ export function ObjectExplorerView({
   );
   const activeSearchMode: "text" | "semantic" | "hybrid" = searchMode === "filter" ? "text" : searchMode;
 
+  const isVirtualCurrentOT = Boolean(currentOT?.virtual || currentOT?.datasource?.mode === "VIRTUAL");
+  const scenarioActive = Boolean(session.scenarioId.trim());
+
+  useEffect(() => {
+    if (scenarioActive || isVirtualCurrentOT) {
+      setAsOfIso("");
+    }
+  }, [scenarioActive, isVirtualCurrentOT]);
+
+  const toLocalDateTimeInput = (d: Date) => {
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  const applyAsOfPreset = (hoursAgo: number) => {
+    if (scenarioActive || isVirtualCurrentOT) return;
+    const d = new Date(Date.now() - hoursAgo * 3600 * 1000);
+    setAsOfInput(toLocalDateTimeInput(d));
+    setAsOfIso(d.toISOString());
+  };
+
+  const applyAsOfInput = () => {
+    if (scenarioActive || isVirtualCurrentOT) return;
+    if (!asOfInput.trim()) {
+      setAsOfIso("");
+      return;
+    }
+    const parsed = new Date(asOfInput);
+    if (!Number.isNaN(parsed.getTime())) {
+      setAsOfIso(parsed.toISOString());
+    }
+  };
+
   const fetchObjects = useCallback(async () => {
     if (!currentOT) return;
     setLoading(true);
     setErr("");
     try {
       if (activeSavedSet) {
-        const page = await searchSavedObjectSet(session, activeSavedSet.objectSetId, { pageSize: 25 });
+        const page = await searchSavedObjectSet(session, activeSavedSet.objectSetId, {
+          pageSize: 25,
+          ...(asOfIso ? { asOf: asOfIso } : {}),
+        });
         setRows(page.data ?? []);
         setNextPageToken(page.nextPageToken ?? "");
         setTotalMatched(null);
@@ -541,7 +583,7 @@ export function ObjectExplorerView({
         return;
       }
       const where = buildWhereClause(pills, spatialQuery, geoField, currentOT.properties ?? {}, nlExtraWhere);
-      if (searchText.trim() && (searchMode !== "filter" || currentOT.search?.enabled)) {
+      if (!asOfIso && searchText.trim() && (searchMode !== "filter" || currentOT.search?.enabled)) {
         const mode: "text" | "semantic" | "hybrid" = searchMode === "filter" ? "text" : searchMode;
         const page = await searchByMode(session, currentOT.apiName, mode, {
           query: searchText.trim(),
@@ -556,7 +598,11 @@ export function ObjectExplorerView({
         setFacets(page.facets ?? {});
         setRerankedResult(Boolean(page.reranked));
       } else {
-        const page = await searchObjects(session, currentOT.apiName, { where, pageSize: 25 });
+        const page = await searchObjects(session, currentOT.apiName, {
+          where,
+          pageSize: 25,
+          ...(asOfIso ? { asOf: asOfIso } : {}),
+        });
         setRows(page.data ?? []);
         setNextPageToken(page.nextPageToken ?? "");
         setTotalMatched(null);
@@ -573,7 +619,7 @@ export function ObjectExplorerView({
     } finally {
       setLoading(false);
     }
-  }, [activeSavedSet, currentOT, pills, spatialQuery, geoField, nlExtraWhere, searchText, searchMode, rerankEnabled, eligibleFacetFields, session, t]);
+  }, [activeSavedSet, asOfIso, currentOT, pills, spatialQuery, geoField, nlExtraWhere, searchText, searchMode, rerankEnabled, eligibleFacetFields, session, t]);
 
   const loadMoreObjects = useCallback(async () => {
     if (!currentOT || !nextPageToken || loadingMore) return;
@@ -582,10 +628,14 @@ export function ObjectExplorerView({
     try {
       let page;
       if (activeSavedSet) {
-        page = await searchSavedObjectSet(session, activeSavedSet.objectSetId, { pageSize: 25, pageToken: nextPageToken });
+        page = await searchSavedObjectSet(session, activeSavedSet.objectSetId, {
+          pageSize: 25,
+          pageToken: nextPageToken,
+          ...(asOfIso ? { asOf: asOfIso } : {}),
+        });
       } else {
         const where = buildWhereClause(pills, spatialQuery, geoField, currentOT.properties ?? {}, nlExtraWhere);
-        if (searchText.trim() && (searchMode !== "filter" || currentOT.search?.enabled)) {
+        if (!asOfIso && searchText.trim() && (searchMode !== "filter" || currentOT.search?.enabled)) {
           const mode: "text" | "semantic" | "hybrid" = searchMode === "filter" ? "text" : searchMode;
           page = await searchByMode(session, currentOT.apiName, mode, {
             query: searchText.trim(),
@@ -596,7 +646,12 @@ export function ObjectExplorerView({
             ...(rerankEnabled ? { rerank: true } : {}),
           });
         } else {
-          page = await searchObjects(session, currentOT.apiName, { where, pageSize: 25, pageToken: nextPageToken });
+          page = await searchObjects(session, currentOT.apiName, {
+            where,
+            pageSize: 25,
+            pageToken: nextPageToken,
+            ...(asOfIso ? { asOf: asOfIso } : {}),
+          });
         }
       }
       setRows((prev) => {
@@ -611,7 +666,7 @@ export function ObjectExplorerView({
     } finally {
       setLoadingMore(false);
     }
-  }, [activeSavedSet, currentOT, nextPageToken, loadingMore, pills, spatialQuery, geoField, nlExtraWhere, searchText, searchMode, rerankEnabled, eligibleFacetFields, session, t]);
+  }, [activeSavedSet, asOfIso, currentOT, nextPageToken, loadingMore, pills, spatialQuery, geoField, nlExtraWhere, searchText, searchMode, rerankEnabled, eligibleFacetFields, session, t]);
 
   const toggleFacetValue = useCallback((field: string, value: string) => {
     setPills((prev) => {
@@ -656,6 +711,7 @@ export function ObjectExplorerView({
             ? { groupByBuckets: [{ field: aggField, kind: "dateHistogram", interval: aggDateInterval, timeZone: tz }] }
             : { groupBy: [aggField] }),
           metrics: [metricSpec],
+          ...(asOfIso ? { asOf: asOfIso } : {}),
         });
         const buckets = (res.groups ?? []).map((g) => {
           const rawVal = g.group?.[aggField];
@@ -677,7 +733,7 @@ export function ObjectExplorerView({
         setAggBuckets([]);
       }
     })();
-  }, [viewMode, currentOT, aggField, aggDateInterval, aggMetricOp, aggMetricField, numericAggProps, nonVectorAggProps, session, ontology, locale, i18n.language, t]);
+  }, [viewMode, currentOT, aggField, aggDateInterval, aggMetricOp, aggMetricField, numericAggProps, nonVectorAggProps, asOfIso, session, ontology, locale, i18n.language, t]);
 
   const open360Drawer = async (obj: ObjectView, initialTab?: "view" | "props" | "links" | "actions" | "comments" | "history" | "context") => {
     setSelectedObj(obj);
@@ -711,7 +767,7 @@ export function ObjectExplorerView({
             const sideApi = l.from.objectType === obj.type ? l.from.apiName : l.to.apiName;
             const linkSlug = sideApi || l.apiName;
             try {
-              const p = await getLinkedObjects(session, obj.type, obj.pk, linkSlug, 12);
+              const p = await getLinkedObjects(session, obj.type, obj.pk, linkSlug, 12, asOfIso || undefined);
               return [linkSlug, p.data ?? ([] as ObjectView[])] as [string, ObjectView[]];
             } catch {
               return [linkSlug, [] as ObjectView[]] as [string, ObjectView[]];
@@ -948,7 +1004,18 @@ export function ObjectExplorerView({
           })}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {currentOT.entityResolution?.enabled && (
+            <Button
+              size="sm"
+              variant="default"
+              icon={<GitMerge size={13} />}
+              onClick={() => setEntityResOpen(true)}
+              data-testid="open-entity-resolution-btn"
+            >
+              {t("entityResolution.openBtn")}
+            </Button>
+          )}
           <Button
             size="sm"
             variant="default"
@@ -1007,6 +1074,92 @@ export function ObjectExplorerView({
                 {t("explorer.densityLabel")}: {compact ? t("explorer.densityCompact") : t("explorer.densityComfortable")}
               </Button>
             </>
+          )}
+        </div>
+      </div>
+
+      {/* Point-in-Time (asOf) Historical Slice Bar */}
+      <div
+        data-testid="temporal-asof-bar"
+        className="flex items-center justify-between gap-2.5 flex-wrap rounded-[10px] border px-3 py-2 text-[12px]"
+        style={{
+          background: asOfIso ? "var(--warning-soft)" : "var(--bg-surface)",
+          borderColor: asOfIso ? "var(--warning-border)" : "var(--border-subtle)",
+        }}
+      >
+        <div className="flex items-center gap-2 flex-wrap min-w-0">
+          <Clock size={14} style={{ color: asOfIso ? "var(--warning-text)" : "var(--text-muted)" }} />
+          <span className="font-semibold whitespace-nowrap">{t("temporal.barLabel")}</span>
+          <Badge tone={asOfIso ? "amber" : "green"}>
+            {asOfIso ? t("temporal.historicalBadge") : t("temporal.liveBadge")}
+          </Badge>
+          {scenarioActive ? (
+            <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+              {t("temporal.scenarioDisabledHint")}
+            </span>
+          ) : isVirtualCurrentOT ? (
+            <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+              {t("temporal.virtualUnsupportedHint")}
+            </span>
+          ) : asOfIso ? (
+            <span className="text-[11.5px] font-mono-num" style={{ color: "var(--warning-text)" }}>
+              {t("temporal.activeBanner", { asOf: new Date(asOfIso).toLocaleString() })}
+            </span>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={scenarioActive || isVirtualCurrentOT}
+            onClick={() => applyAsOfPreset(1)}
+            data-testid="temporal-preset-1h"
+          >
+            {t("temporal.preset1h")}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={scenarioActive || isVirtualCurrentOT}
+            onClick={() => applyAsOfPreset(24)}
+            data-testid="temporal-preset-24h"
+          >
+            {t("temporal.preset24h")}
+          </Button>
+          <input
+            type="datetime-local"
+            value={asOfInput}
+            disabled={scenarioActive || isVirtualCurrentOT}
+            onChange={(e) => setAsOfInput(e.target.value)}
+            data-testid="temporal-asof-input"
+            className="h-7 rounded-[7px] border px-2 text-[11.5px] font-mono-num"
+            style={{
+              background: "var(--bg-surface)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-primary)",
+            }}
+          />
+          <Button
+            size="sm"
+            variant="default"
+            disabled={scenarioActive || isVirtualCurrentOT || !asOfInput.trim()}
+            onClick={applyAsOfInput}
+            data-testid="temporal-asof-apply-btn"
+          >
+            {t("temporal.applyBtn")}
+          </Button>
+          {asOfIso && (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => {
+                setAsOfIso("");
+                setAsOfInput("");
+              }}
+              data-testid="temporal-asof-reset-btn"
+            >
+              {t("temporal.resetLiveBtn")}
+            </Button>
           )}
         </div>
       </div>
@@ -2131,6 +2284,16 @@ export function ObjectExplorerView({
         savedObjectSetId={activeSavedSet?.objectSetId}
         targetLabel={activeSavedSet ? activeSavedSet.name : currentOT?.apiName}
       />
+
+      {currentOT?.entityResolution?.enabled && (
+        <EntityResolutionDrawer
+          open={entityResOpen}
+          onClose={() => setEntityResOpen(false)}
+          session={session}
+          objectType={currentOT}
+          onChanged={() => void fetchObjects()}
+        />
+      )}
     </div>
   );
 }

@@ -15,19 +15,21 @@ import (
 
 // ObjectSnapshot is one immutable point-in-time version record in obj_history.object_snapshot.
 type ObjectSnapshot struct {
-	ID            int64          `json:"id"`
-	Ontology      string         `json:"ontology"`
-	ObjectType    string         `json:"objectType"`
-	PK            string         `json:"pk"`
-	Version       int64          `json:"version"`
-	Op            string         `json:"op"`     // CREATE | MODIFY | DELETE | SYNC
-	Source        string         `json:"source"` // ACTION | DATASOURCE | SCENARIO_COMMIT | MIGRATION
-	Actor         string         `json:"actor"`
-	ActionRID     string         `json:"actionRid,omitempty"`
-	BeforeProps   map[string]any `json:"beforeProps,omitempty"`
-	AfterProps    map[string]any `json:"afterProps,omitempty"`
-	ChangedFields []string       `json:"changedFields"`
-	RecordedAt    time.Time      `json:"recordedAt"`
+	ID             int64          `json:"id"`
+	Ontology       string         `json:"ontology"`
+	ObjectType     string         `json:"objectType"`
+	PK             string         `json:"pk"`
+	Version        int64          `json:"version"`
+	Op             string         `json:"op"`     // CREATE | MODIFY | DELETE | SYNC
+	Source         string         `json:"source"` // ACTION | DATASOURCE | SCENARIO_COMMIT | MIGRATION
+	Actor          string         `json:"actor"`
+	ActionRID      string         `json:"actionRid,omitempty"`
+	BeforeProps    map[string]any `json:"beforeProps,omitempty"`
+	AfterProps     map[string]any `json:"afterProps,omitempty"`
+	BeforeMarkings []string       `json:"beforeMarkings,omitempty"`
+	AfterMarkings  []string       `json:"afterMarkings,omitempty"`
+	ChangedFields  []string       `json:"changedFields"`
+	RecordedAt     time.Time      `json:"recordedAt"`
 }
 
 // RecordObjectSnapshot appends a versioned before/after snapshot to obj_history.object_snapshot inside tx.
@@ -60,17 +62,25 @@ func RecordObjectSnapshot(ctx context.Context, tx DB, snap ObjectSnapshot) error
 			return err
 		}
 	}
+	beforeMarks := snap.BeforeMarkings
+	if beforeMarks == nil {
+		beforeMarks = []string{}
+	}
+	afterMarks := snap.AfterMarkings
+	if afterMarks == nil {
+		afterMarks = []string{}
+	}
 	_, err = tx.Exec(ctx, `
 INSERT INTO obj_history.object_snapshot
-  (org_id, ontology, object_type, pk, version, op, source, actor, action_rid, before_props, after_props, changed_fields)
+  (org_id, ontology, object_type, pk, version, op, source, actor, action_rid, before_props, after_props, before_markings, after_markings, changed_fields)
 VALUES (
   $1, $2, $3, $4,
   COALESCE((SELECT MAX(version) FROM obj_history.object_snapshot WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND pk = $4), 0) + 1,
-  $5, $6, $7, $8, $9, $10, $11
+  $5, $6, $7, $8, $9, $10, $11, $12, $13
 )`,
 		orgID, snap.Ontology, snap.ObjectType, snap.PK,
 		snap.Op, snap.Source, snap.Actor, snap.ActionRID,
-		beforeJSON, afterJSON, snap.ChangedFields,
+		beforeJSON, afterJSON, beforeMarks, afterMarks, snap.ChangedFields,
 	)
 	return err
 }
@@ -83,7 +93,7 @@ func (s *Store) ListObjectHistory(ctx context.Context, ontology, objectType, pk 
 	orgID := tenant.OrgFrom(ctx)
 	rows, err := s.db.Query(ctx, `
 SELECT id, ontology, object_type, pk, version, op, source, actor, action_rid,
-       before_props, after_props, changed_fields, recorded_at
+       before_props, after_props, before_markings, after_markings, changed_fields, recorded_at
 FROM obj_history.object_snapshot
 WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND pk = $4
 ORDER BY recorded_at DESC, id DESC
@@ -111,7 +121,7 @@ func (s *Store) GetObjectAtTimestamp(ctx context.Context, ont *spec.CompiledOnto
 	// 1. Latest snapshot recorded at or before asOf.
 	row := s.db.QueryRow(ctx, `
 SELECT id, ontology, object_type, pk, version, op, source, actor, action_rid,
-       before_props, after_props, changed_fields, recorded_at
+       before_props, after_props, before_markings, after_markings, changed_fields, recorded_at
 FROM obj_history.object_snapshot
 WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND pk = $4 AND recorded_at <= $5
 ORDER BY recorded_at DESC, id DESC
@@ -126,9 +136,10 @@ LIMIT 1`, orgID, ont.APIName, objectType, pk, asOf.UTC())
 			props = map[string]any{}
 		}
 		return &Object{
-			Ref:     ObjectRef{Type: objectType, PK: pk},
-			Version: sn.Version,
-			Props:   props,
+			Ref:      ObjectRef{Type: objectType, PK: pk},
+			Version:  sn.Version,
+			Props:    props,
+			Markings: append([]string(nil), sn.AfterMarkings...),
 		}, &sn, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -139,7 +150,7 @@ LIMIT 1`, orgID, ont.APIName, objectType, pk, asOf.UTC())
 	//    we can faithfully reconstruct the pre-edit historical state!
 	rowAfter := s.db.QueryRow(ctx, `
 SELECT id, ontology, object_type, pk, version, op, source, actor, action_rid,
-       before_props, after_props, changed_fields, recorded_at
+       before_props, after_props, before_markings, after_markings, changed_fields, recorded_at
 FROM obj_history.object_snapshot
 WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND pk = $4 AND recorded_at > $5
 ORDER BY recorded_at ASC, id ASC
@@ -150,19 +161,21 @@ LIMIT 1`, orgID, ont.APIName, objectType, pk, asOf.UTC())
 			return nil, nil, nil // created after asOf
 		}
 		baseline := ObjectSnapshot{
-			Ontology:   ont.APIName,
-			ObjectType: objectType,
-			PK:         pk,
-			Version:    0,
-			Op:         "SYNC",
-			Source:     "DATASOURCE",
-			AfterProps: cloneMap(snAfter.BeforeProps),
-			RecordedAt: asOf.UTC(),
+			Ontology:      ont.APIName,
+			ObjectType:    objectType,
+			PK:            pk,
+			Version:       0,
+			Op:            "SYNC",
+			Source:        "DATASOURCE",
+			AfterProps:    cloneMap(snAfter.BeforeProps),
+			AfterMarkings: append([]string(nil), snAfter.BeforeMarkings...),
+			RecordedAt:    asOf.UTC(),
 		}
 		return &Object{
-			Ref:     ObjectRef{Type: objectType, PK: pk},
-			Version: 0,
-			Props:   cloneMap(snAfter.BeforeProps),
+			Ref:      ObjectRef{Type: objectType, PK: pk},
+			Version:  0,
+			Props:    cloneMap(snAfter.BeforeProps),
+			Markings: append([]string(nil), snAfter.BeforeMarkings...),
 		}, &baseline, nil
 	}
 	if !errors.Is(errAfter, pgx.ErrNoRows) {
@@ -191,7 +204,7 @@ func scanObjectSnapshot(sc snapshotScanner) (ObjectSnapshot, error) {
 	err := sc.Scan(
 		&sn.ID, &sn.Ontology, &sn.ObjectType, &sn.PK, &sn.Version,
 		&sn.Op, &sn.Source, &sn.Actor, &sn.ActionRID,
-		&rawBefore, &rawAfter, &sn.ChangedFields, &sn.RecordedAt,
+		&rawBefore, &rawAfter, &sn.BeforeMarkings, &sn.AfterMarkings, &sn.ChangedFields, &sn.RecordedAt,
 	)
 	if err != nil {
 		return ObjectSnapshot{}, err

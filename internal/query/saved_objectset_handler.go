@@ -141,6 +141,7 @@ func (h *Handler) savedObjectSetSearch(w http.ResponseWriter, r *http.Request) {
 		PageSize        int                `json:"pageSize,omitempty"`
 		PageToken       string             `json:"pageToken,omitempty"`
 		OntologyVersion *int64             `json:"ontologyVersion,omitempty"`
+		AsOf            string             `json:"asOf,omitempty"`
 	}
 	if err := decode(w, r, &body); err != nil {
 		httpx.WriteError(w, r, err)
@@ -152,6 +153,7 @@ func (h *Handler) savedObjectSetSearch(w http.ResponseWriter, r *http.Request) {
 		PageSize:        body.PageSize,
 		PageToken:       body.PageToken,
 		OntologyVersion: body.OntologyVersion,
+		AsOf:            body.AsOf,
 	})
 	if err != nil {
 		h.recordDeniedRead(r, c, "OBJECT_SET", "", osID, err)
@@ -197,6 +199,7 @@ func (h *Handler) savedObjectSetAggregate(w http.ResponseWriter, r *http.Request
 		Metrics         []objstore.Metric      `json:"metrics,omitempty"`
 		Limit           int                    `json:"limit,omitempty"`
 		OntologyVersion *int64                 `json:"ontologyVersion,omitempty"`
+		AsOf            string                 `json:"asOf,omitempty"`
 	}
 	if err := decode(w, r, &body); err != nil {
 		httpx.WriteError(w, r, err)
@@ -209,6 +212,7 @@ func (h *Handler) savedObjectSetAggregate(w http.ResponseWriter, r *http.Request
 		Metrics:         body.Metrics,
 		Limit:           body.Limit,
 		OntologyVersion: body.OntologyVersion,
+		AsOf:            body.AsOf,
 	})
 	if err != nil {
 		h.recordDeniedRead(r, c, "OBJECT_SET", "", osID, err)

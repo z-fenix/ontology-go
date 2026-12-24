@@ -338,6 +338,7 @@ type ObjectSetSearchRequest struct {
 	PageSize        int                   `json:"pageSize,omitempty"`
 	PageToken       string                `json:"pageToken,omitempty"`
 	OntologyVersion *int64                `json:"ontologyVersion,omitempty"`
+	AsOf            string                `json:"asOf,omitempty"`
 }
 
 // ObjectSetAggregateRequest aggregates an inline or handle-referenced ObjectSet AST.
@@ -348,6 +349,7 @@ type ObjectSetAggregateRequest struct {
 	Metrics         []objstore.Metric      `json:"metrics,omitempty"`
 	Limit           int                    `json:"limit,omitempty"`
 	OntologyVersion *int64                 `json:"ontologyVersion,omitempty"`
+	AsOf            string                 `json:"asOf,omitempty"`
 }
 
 func objectSetHash(def *objstore.ObjectSetDef, ob []objstore.OrderBy) string {
@@ -362,6 +364,10 @@ func objectSetHash(def *objstore.ObjectSetDef, ob []objstore.OrderBy) string {
 // ObjectSetSearch evaluates a composable ObjectSet AST with full row-level visibility and field redaction.
 func (s *Service) ObjectSetSearch(ctx context.Context, c Caller, req ObjectSetSearchRequest) (*Page, error) {
 	ctx = s.withBranchMain(callerCtx(ctx, c))
+	asOf, err := resolveAsOf(ctx, req.AsOf)
+	if err != nil {
+		return nil, err
+	}
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
 		return nil, err
@@ -369,6 +375,9 @@ func (s *Service) ObjectSetSearch(ctx context.Context, c Caller, req ObjectSetSe
 	expanded, err := s.expandObjectSet(ctx, ont.APIName, c, &req.ObjectSet, 0, nil)
 	if err != nil {
 		return nil, err
+	}
+	if asOf != nil {
+		return s.temporalObjectSetSearch(ctx, c, ont, expanded, req, *asOf)
 	}
 	if vType, vWhere, isVirt := extractSimpleVirtualObjectSet(ont, expanded); isVirt {
 		return s.Search(ctx, c, vType, SearchRequest{
@@ -434,6 +443,10 @@ func (s *Service) ObjectSetSearch(ctx context.Context, c Caller, req ObjectSetSe
 // ObjectSetAggregate computes metrics over a composable ObjectSet AST.
 func (s *Service) ObjectSetAggregate(ctx context.Context, c Caller, req ObjectSetAggregateRequest) (*AggregateResult, error) {
 	ctx = s.withBranchMain(callerCtx(ctx, c))
+	asOf, err := resolveAsOf(ctx, req.AsOf)
+	if err != nil {
+		return nil, err
+	}
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
 		return nil, err
@@ -441,6 +454,9 @@ func (s *Service) ObjectSetAggregate(ctx context.Context, c Caller, req ObjectSe
 	expanded, err := s.expandObjectSet(ctx, ont.APIName, c, &req.ObjectSet, 0, nil)
 	if err != nil {
 		return nil, err
+	}
+	if asOf != nil {
+		return s.temporalObjectSetAggregate(ctx, c, ont, expanded, req, *asOf)
 	}
 	if vType, vWhere, isVirt := extractSimpleVirtualObjectSet(ont, expanded); isVirt {
 		return s.Aggregate(ctx, c, vType, AggregateRequest{

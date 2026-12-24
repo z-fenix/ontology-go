@@ -577,6 +577,28 @@ func (wp *WritePolicy) EffectiveCombine() string {
 	return "ALL"
 }
 
+// EntityMatchField defines one weighted property comparison rule for duplicate entity resolution (OT039).
+type EntityMatchField struct {
+	Property string  `yaml:"property" json:"property"`
+	Weight   float64 `yaml:"weight" json:"weight"`
+	Matcher  string  `yaml:"matcher,omitempty" json:"matcher,omitempty"` // exact | trigram | levenshtein
+}
+
+// EntityResolutionPolicy enables governed duplicate detection and entity merge/unmerge on a materialized ObjectType (OT039).
+type EntityResolutionPolicy struct {
+	Enabled     bool               `yaml:"enabled" json:"enabled"`
+	Threshold   float64            `yaml:"threshold,omitempty" json:"threshold,omitempty"`
+	MatchFields []EntityMatchField `yaml:"matchFields,omitempty" json:"matchFields,omitempty"`
+}
+
+// EffectiveThreshold returns the normalized similarity cutoff in (0, 1], defaulting to 0.7.
+func (er *EntityResolutionPolicy) EffectiveThreshold() float64 {
+	if er != nil && er.Threshold > 0 && er.Threshold <= 1 {
+		return er.Threshold
+	}
+	return 0.7
+}
+
 // AuthzTuple derives an OpenFGA relationship tuple from object data.
 type AuthzTuple struct {
 	Relation string `yaml:"relation" json:"relation"`
@@ -703,6 +725,7 @@ type ObjectType struct {
 	Markings           []string                  `json:"markings,omitempty"`
 	MarkingInheritance *MarkingInheritancePolicy `json:"markingInheritance,omitempty"`
 	WritePolicy        *WritePolicy              `json:"writePolicy,omitempty"`
+	EntityResolution   *EntityResolutionPolicy   `json:"entityResolution,omitempty"`
 	TenantScope        TenantScope               `json:"tenantScope,omitempty"`
 	PKReuse            PKReuse                   `json:"pkReuse,omitempty"`
 	// Search configures OpenSearch indexing (Spec 4.2). nil means this type is never indexed.

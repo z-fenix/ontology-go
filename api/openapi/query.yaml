@@ -119,6 +119,63 @@ paths:
           $ref: '#/components/responses/Internal'
         '409':
           $ref: '#/components/responses/PageTokenExpired'
+  /api/v1/ontologies/{ont}/objects/{type}/duplicates:
+    parameters:
+    - name: ont
+      in: path
+      required: true
+      description: Ontology apiName (e.g. supply_chain).
+      schema:
+        type: string
+    - name: type
+      in: path
+      required: true
+      description: Object type apiName with entityResolution enabled.
+      schema:
+        type: string
+    post:
+      operationId: findDuplicateObjects
+      summary: Discover candidate duplicate objects using configured entityResolution matchFields
+      tags:
+      - objects
+      description: Scores caller-visible live objects (excluding redacted properties to prevent side-channel inference) using weighted exact, trigram, and Levenshtein matchers.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                where:
+                  type: object
+                  additionalProperties: true
+                minScore:
+                  type: number
+                  exclusiveMinimum: 0
+                  maximum: 1
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 200
+                ontologyVersion:
+                  type: integer
+                  format: int64
+      responses:
+        '200':
+          description: Candidate duplicate pairs ordered by similarity score descending.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /api/v1/ontologies/{ont}/objects/{type}/aggregate:
     parameters:
     - name: ont
@@ -1283,6 +1340,19 @@ paths:
         schema:
           type: integer
           format: int64
+      - name: asOf
+        in: query
+        required: false
+        description: Optional RFC3339 point-in-time timestamp (mutually exclusive with X-Onto-Scenario).
+        schema:
+          type: string
+          format: date-time
+      - name: followMerge
+        in: query
+        required: false
+        description: When true, follows active entity merge redirections if the caller holds full visibility on the resolved master target object.
+        schema:
+          type: boolean
       - name: X-Onto-Consistency
         in: header
         required: false
@@ -1578,6 +1648,13 @@ paths:
         schema:
           type: integer
           format: int64
+      - name: asOf
+        in: query
+        required: false
+        description: Optional RFC3339 point-in-time timestamp (mutually exclusive with X-Onto-Scenario).
+        schema:
+          type: string
+          format: date-time
       - name: pageSize
         in: query
         required: false

@@ -1102,6 +1102,156 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/v1/ontologies/{ont}/objects/{type}/merge:
+    post:
+      operationId: mergeObjects
+      summary: Atomically merge duplicate source objects into a master target object
+      tags:
+      - governance
+      description: Validates entityResolution policy, unions CBAC markings onto the target, migrates FK/viaObjectType/M2M links, soft-deletes sources, prevents Indexer resurrection, and records an immutable merge ledger entry.
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: type
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - targetPk
+              - sourcePks
+              - reason
+              properties:
+                targetPk:
+                  type: string
+                sourcePks:
+                  type: array
+                  minItems: 1
+                  maxItems: 20
+                  items:
+                    type: string
+                fieldResolutions:
+                  type: object
+                  additionalProperties: true
+                reason:
+                  type: string
+                  minLength: 4
+      responses:
+        '200':
+          description: Recorded entity merge ledger entry.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/ontologies/{ont}/merges:
+    get:
+      operationId: listEntityMerges
+      summary: List master-data entity merge ledger records in the active tenant
+      tags:
+      - governance
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: objectType
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: status
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - ACTIVE
+          - UNMERGED
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+      responses:
+        '200':
+          description: Merge ledger list.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  merges:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/merges/{mergeId}/unmerge:
+    post:
+      operationId: unmergeObjects
+      summary: Reverse an active entity merge with optimistic version conflict protection
+      tags:
+      - governance
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: mergeId
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+                force:
+                  type: boolean
+      responses:
+        '200':
+          description: Updated UNMERGED ledger record.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /api/v1/ontologies/{ont}/erasure/tombstones:
     get:
       operationId: listErasureTombstones

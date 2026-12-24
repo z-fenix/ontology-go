@@ -110,7 +110,7 @@ func (s *Store) EraseObject(
 			}
 		}
 
-		// 3. Hard-delete time-travel version snapshots
+		// 3. Hard-delete time-travel version snapshots (objects and many-to-many link edges)
 		tag, err = tx.Exec(ctx, `
 DELETE FROM obj_history.object_snapshot
 WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND pk = $4`,
@@ -119,6 +119,24 @@ WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND pk = $4`,
 			return fmt.Errorf("delete object snapshots: %w", err)
 		}
 		res.SnapshotsDeleted = tag.RowsAffected()
+
+		tag, err = tx.Exec(ctx, `
+DELETE FROM obj_history.link_snapshot
+WHERE org_id = $1 AND ontology = $2
+  AND ((from_type = $3 AND from_pk = $4) OR (to_type = $3 AND to_pk = $4))`,
+			orgID, ont.APIName, objectType, pk)
+		if err != nil {
+			return fmt.Errorf("delete link snapshots: %w", err)
+		}
+		res.SnapshotsDeleted += tag.RowsAffected()
+
+		// 3b. Remove active merge redirection pointers referencing the physically erased PK
+		if _, err := tx.Exec(ctx, `
+DELETE FROM edits.object_merge_source
+WHERE org_id = $1 AND ontology = $2 AND object_type = $3 AND (source_pk = $4 OR target_pk = $4)`,
+			orgID, ont.APIName, objectType, pk); err != nil {
+			return fmt.Errorf("delete merge source pointers: %w", err)
+		}
 
 		// 4. Hard-delete Copy-on-Write scenario overlays
 		tag, err = tx.Exec(ctx, `

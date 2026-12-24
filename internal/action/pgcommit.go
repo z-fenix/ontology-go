@@ -354,18 +354,61 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING edit_id`,
 				histSource = "SCENARIO_COMMIT"
 			}
 			if err := objstore.RecordObjectSnapshot(ctx, tx, objstore.ObjectSnapshot{
-				Ontology:      in.Ontology.APIName,
-				ObjectType:    ed.Ref.Type,
-				PK:            ed.Ref.PK,
-				Op:            string(ed.Op),
-				Source:        histSource,
-				Actor:         in.Actor.ID,
-				ActionRID:     in.ActionRID,
-				BeforeProps:   beforeMap,
-				AfterProps:    afterProps,
-				ChangedFields: changedFields,
+				Ontology:       in.Ontology.APIName,
+				ObjectType:     ed.Ref.Type,
+				PK:             ed.Ref.PK,
+				Op:             string(ed.Op),
+				Source:         histSource,
+				Actor:          in.Actor.ID,
+				ActionRID:      in.ActionRID,
+				BeforeProps:    beforeMap,
+				AfterProps:     afterProps,
+				BeforeMarkings: beforeMarks,
+				AfterMarkings:  afterMarks,
+				ChangedFields:  changedFields,
 			}); err != nil {
 				return nil, err
+			}
+		} else if ed.Op == objstore.OpLink || ed.Op == objstore.OpUpdateLink || ed.Op == objstore.OpUnlink {
+			if lt := in.Ontology.LinkTypes[ed.LinkType]; lt != nil && lt.JoinTable != nil {
+				histSource := "ACTION"
+				if in.ScenarioID != "" {
+					histSource = "SCENARIO_COMMIT"
+				}
+				linkOp := "ADD"
+				var afterLP map[string]any
+				switch ed.Op {
+				case objstore.OpLink:
+					linkOp = "ADD"
+					afterLP = ed.Changes
+				case objstore.OpUpdateLink:
+					linkOp = "UPDATE"
+					afterLP = make(map[string]any, len(beforeLinkProps[idx])+len(ed.Changes))
+					for k, v := range beforeLinkProps[idx] {
+						afterLP[k] = v
+					}
+					for k, v := range ed.Changes {
+						afterLP[k] = v
+					}
+				case objstore.OpUnlink:
+					linkOp = "REMOVE"
+				}
+				if err := objstore.RecordLinkSnapshot(ctx, tx, objstore.LinkSnapshot{
+					Ontology:    in.Ontology.APIName,
+					LinkType:    ed.LinkType,
+					FromType:    lt.From.ObjectType,
+					FromPK:      ed.Ref.PK,
+					ToType:      lt.To.ObjectType,
+					ToPK:        ed.Target.PK,
+					Op:          linkOp,
+					Source:      histSource,
+					Actor:       in.Actor.ID,
+					ActionRID:   in.ActionRID,
+					BeforeProps: beforeLinkProps[idx],
+					AfterProps:  afterLP,
+				}); err != nil {
+					return nil, err
+				}
 			}
 		}
 		if err := objstore.EmitObjectEdited(ctx, tx, ed.Ref.Type, ed.Ref.PK, objstore.ObjectEditedPayload{

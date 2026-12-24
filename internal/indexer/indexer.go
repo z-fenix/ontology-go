@@ -623,7 +623,7 @@ func (ix *Indexer) SyncLinkType(ctx context.Context, ont *spec.CompiledOntology,
 	rows, err := q.ReadLinks(ctx, linkPlanFor(lt))
 	if err == nil {
 		err = ix.write(ctx, func(tx pgx.Tx) error {
-			st, err := ix.Store.SyncLinks(ctx, tx, lt, rows, true)
+			st, err := ix.Store.SyncLinksWithOntology(ctx, tx, ont.APIName, lt, rows, true)
 			res.Stats = st
 			if err != nil {
 				return err

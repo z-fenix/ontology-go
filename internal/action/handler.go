@@ -82,6 +82,8 @@ type Handler struct {
 	Limiter *Limiter
 	// Eraser serves physical object erasure and anti-resync tombstone management.
 	Eraser ObjectEraser
+	// Merger serves governed master-data entity resolution merge and unmerge operations.
+	Merger EntityMerger
 }
 
 // Routes mounts the endpoints.
@@ -115,6 +117,9 @@ func (h *Handler) Routes() http.Handler {
 		r.Post("/scenarios/{scenarioId}/discard", wrap(h.discardScenario))
 		r.Post("/scenarios/{scenarioId}/upgrade", wrap(h.upgradeScenario))
 		r.Post("/objects/{type}/{pk}/erase", wrap(h.eraseObject))
+		r.Post("/objects/{type}/merge", wrap(h.mergeObjects))
+		r.Get("/merges", wrap(h.listMerges))
+		r.Post("/merges/{mergeId}/unmerge", wrap(h.unmergeObjects))
 		r.Get("/erasure/tombstones", wrap(h.listErasureTombstones))
 		r.Delete("/erasure/tombstones/{type}/{pk}", wrap(h.clearErasureTombstone))
 	})

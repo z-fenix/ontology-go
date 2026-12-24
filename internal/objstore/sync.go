@@ -267,6 +267,10 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 	if err != nil {
 		return st, err
 	}
+	mergedSources, err := LoadActiveMergedSourcePKs(ctx, tx, ont.APIName, typ, pks)
+	if err != nil {
+		return st, err
+	}
 	source, actor := opts.origin()
 	fromPipeline := opts.PipelineID != ""
 	supplied := map[string]map[string]any{} // by a pipeline
@@ -280,7 +284,7 @@ func (s *Store) UpsertFromSourceWith(ctx context.Context, tx DB, ont *spec.Compi
 		}
 	}
 	for _, r := range rows {
-		if r.PK == "" || erased[r.PK] {
+		if r.PK == "" || erased[r.PK] || mergedSources[r.PK] != "" {
 			st.Skipped++
 			continue
 		}
@@ -672,6 +676,12 @@ const linkBatch = 5000
 // action set keeps its value, while the source fills in the others. With full=true, datasource links absent from
 // rows are soft-deleted; links an action changed are not.
 func (s *Store) SyncLinks(ctx context.Context, tx DB, lt *spec.LinkType, rows []LinkRow, full bool) (SyncStats, error) {
+	return s.SyncLinksWithOntology(ctx, tx, "", lt, rows, full)
+}
+
+// SyncLinksWithOntology merges many-to-many link rows and, when ontology is non-empty, appends
+// point-in-time snapshots to obj_history.link_snapshot for newly synced, updated, and removed edges.
+func (s *Store) SyncLinksWithOntology(ctx context.Context, tx DB, ontology string, lt *spec.LinkType, rows []LinkRow, full bool) (SyncStats, error) {
 	var st SyncStats
 	if !isManyToMany(lt) {
 		return st, fmt.Errorf("%w: link %s is not many-to-many", ErrUnknownType, lt.APIName)
@@ -686,6 +696,7 @@ func (s *Store) SyncLinks(ctx context.Context, tx DB, lt *spec.LinkType, rows []
 	// source returns them in, so that the values do not change from sync to sync.
 	at := make(map[[2]string]int, len(rows))
 	encoded := make([]json.RawMessage, 0, len(rows))
+	edgePropsByPair := make(map[[2]string]map[string]any, len(rows))
 	from, to := make([]string, 0, len(rows)), make([]string, 0, len(rows))
 	for _, r := range rows {
 		if r.From == "" || r.To == "" {
@@ -699,11 +710,13 @@ func (s *Store) SyncLinks(ctx context.Context, tx DB, lt *spec.LinkType, rows []
 		if i, dup := at[k]; dup {
 			if bytes.Compare(raw, encoded[i]) < 0 {
 				encoded[i] = raw
+				edgePropsByPair[k] = cloneMap(r.Props)
 			}
 			continue
 		}
 		at[k] = len(encoded)
 		encoded, from, to = append(encoded, raw), append(from, r.From), append(to, r.To)
+		edgePropsByPair[k] = cloneMap(r.Props)
 	}
 
 	orgID := tenant.OrgFrom(ctx)
@@ -716,23 +729,101 @@ func (s *Store) SyncLinks(ctx context.Context, tx DB, lt *spec.LinkType, rows []
 		if err != nil {
 			return st, err
 		}
-		var inserted, updated int
-		if err := tx.QueryRow(ctx, merge, orgID, string(raw)).Scan(&inserted, &updated); err != nil {
+		qRows, err := tx.Query(ctx, merge, orgID, string(raw))
+		if err != nil {
 			return st, err
 		}
-		st.Inserted += inserted
-		st.Updated += updated
-		st.Unchanged += len(chunk) - inserted - updated
+		var chunkInserted, chunkUpdated int
+		type syncedEdge struct {
+			fromPK string
+			toPK   string
+			wasNew bool
+		}
+		var changed []syncedEdge
+		for qRows.Next() {
+			var fp, tp string
+			var wasNew bool
+			if err := qRows.Scan(&fp, &tp, &wasNew); err != nil {
+				qRows.Close()
+				return st, err
+			}
+			if wasNew {
+				chunkInserted++
+			} else {
+				chunkUpdated++
+			}
+			changed = append(changed, syncedEdge{fromPK: fp, toPK: tp, wasNew: wasNew})
+		}
+		qRows.Close()
+		if err := qRows.Err(); err != nil {
+			return st, err
+		}
+		st.Inserted += chunkInserted
+		st.Updated += chunkUpdated
+		st.Unchanged += len(chunk) - chunkInserted - chunkUpdated
+		if ontology != "" {
+			for _, ce := range changed {
+				op := "UPDATE"
+				if ce.wasNew {
+					op = "SYNC"
+				}
+				if err := RecordLinkSnapshot(ctx, tx, LinkSnapshot{
+					Ontology:   ontology,
+					LinkType:   lt.APIName,
+					FromType:   lt.From.ObjectType,
+					FromPK:     ce.fromPK,
+					ToType:     lt.To.ObjectType,
+					ToPK:       ce.toPK,
+					Op:         op,
+					Source:     "DATASOURCE",
+					Actor:      "indexer",
+					AfterProps: edgePropsByPair[[2]string{ce.fromPK, ce.toPK}],
+				}); err != nil {
+					return st, err
+				}
+			}
+		}
 	}
 	if full {
-		tag, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s AS l SET "_deleted" = true, "_updated_at" = now()
+		delRows, err := tx.Query(ctx, fmt.Sprintf(`UPDATE %s AS l SET "_deleted" = true, "_updated_at" = now()
 WHERE l."_org_id" = $1 AND l."_source" = 'DATASOURCE' AND NOT l."_deleted"
-  AND NOT EXISTS (SELECT 1 FROM unnest($2::text[], $3::text[]) AS s(f, t) WHERE s.f = l."from_pk" AND s.t = l."to_pk")`,
+  AND NOT EXISTS (SELECT 1 FROM unnest($2::text[], $3::text[]) AS s(f, t) WHERE s.f = l."from_pk" AND s.t = l."to_pk")
+RETURNING l."from_pk", l."to_pk"`,
 			tableIdent(LinkTableName(lt))), orgID, from, to)
 		if err != nil {
 			return st, err
 		}
-		st.Deleted = int(tag.RowsAffected())
+		var removed [][2]string
+		for delRows.Next() {
+			var fp, tp string
+			if err := delRows.Scan(&fp, &tp); err != nil {
+				delRows.Close()
+				return st, err
+			}
+			removed = append(removed, [2]string{fp, tp})
+		}
+		delRows.Close()
+		if err := delRows.Err(); err != nil {
+			return st, err
+		}
+		st.Deleted = len(removed)
+		if ontology != "" {
+			for _, pair := range removed {
+				if err := RecordLinkSnapshot(ctx, tx, LinkSnapshot{
+					Ontology: ontology,
+					LinkType: lt.APIName,
+					FromType: lt.From.ObjectType,
+					FromPK:   pair[0],
+					ToType:   lt.To.ObjectType,
+					ToPK:     pair[1],
+					Op:       "REMOVE",
+					Source:   "DATASOURCE",
+					Actor:    "indexer",
+				}); err != nil {
+					return st, err
+				}
+			}
+		}
 	}
 	return st, nil
 }
@@ -787,7 +878,7 @@ func mergeLinksSQL(lt *spec.LinkType, props []*spec.Property) (string, error) {
   WHERE (l."_source" = 'DATASOURCE' OR NOT l."_deleted") AND (l."_deleted"%[6]s)
   RETURNING l."from_pk", l."to_pk"
 )
-SELECT count(*) FILTER (WHERE live."from_pk" IS NULL), count(live."from_pk")
+SELECT merged."from_pk", merged."to_pk", live."from_pk" IS NULL
 FROM merged LEFT JOIN live USING ("from_pk", "to_pk")`,
 		tableIdent(LinkTableName(lt)), strings.Join(fields, ", "), cols.String(), vals.String(), sets.String(), changed.String()), nil
 }

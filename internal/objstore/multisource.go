@@ -267,10 +267,14 @@ func (s *Store) upsertMultiSource(ctx context.Context, tx DB, ont *spec.Compiled
 	if err != nil {
 		return st, err
 	}
+	mergedSources, err := LoadActiveMergedSourcePKs(ctx, tx, ont.APIName, m.ot.APIName, pks)
+	if err != nil {
+		return st, err
+	}
 	originSrc, originActor := opts.origin()
 
 	for _, r := range rows {
-		if r.PK == "" || erased[r.PK] {
+		if r.PK == "" || erased[r.PK] || mergedSources[r.PK] != "" {
 			st.Skipped++
 			continue
 		}

@@ -203,6 +203,7 @@ type ObjectView struct {
 	Redacted       []string       `json:"__redacted,omitempty"`
 	LinkProperties map[string]any `json:"linkProperties,omitempty"`
 	LinkRedacted   []string       `json:"__linkRedacted,omitempty"`
+	MergedFromPK   string         `json:"mergedFromPk,omitempty"`
 }
 
 // Page is one page of objects.
@@ -626,6 +627,8 @@ func queryErr(err error) error {
 	switch {
 	case errors.As(err, &ae):
 		return ae
+	case errors.Is(err, objstore.ErrAsOfScanLimitExceeded):
+		return apperr.New(http.StatusUnprocessableEntity, "ASOF_SCAN_LIMIT_EXCEEDED", "%v", err)
 	case errors.Is(err, objstore.ErrInvalidLinkedField):
 		return apperr.BadRequest("INVALID_LINKED_FIELD", "%v", err)
 	case errors.Is(err, objstore.ErrInvalidQuery), errors.Is(err, objstore.ErrInvalidValue):
@@ -642,6 +645,12 @@ func queryErr(err error) error {
 
 // Get returns one object.
 func (s *Service) Get(ctx context.Context, c Caller, version *int64, typ, pk string) (*ObjectView, int64, error) {
+	return s.GetWithOptions(ctx, c, version, typ, pk, false)
+}
+
+// GetWithOptions returns one object, optionally following active entity merge redirections when followMerge is true.
+// Redirection only succeeds if the caller holds full read visibility on the resolved master target object.
+func (s *Service) GetWithOptions(ctx context.Context, c Caller, version *int64, typ, pk string, followMerge bool) (*ObjectView, int64, error) {
 	ctx = s.withBranchMain(callerCtx(ctx, c))
 	ont, err := s.ontology(ctx, version)
 	if err != nil {
@@ -665,6 +674,22 @@ func (s *Service) Get(ctx context.Context, c Caller, version *int64, typ, pk str
 	}
 	o := found[ref]
 	if o == nil {
+		if followMerge {
+			if resolver, ok := s.Store.(MergeTargetResolver); ok {
+				targetPK, merged, rerr := resolver.ResolveMergedTargetPK(ctx, ont.APIName, typ, pk)
+				if rerr != nil {
+					return nil, 0, queryErr(rerr)
+				}
+				if merged && targetPK != "" && targetPK != pk {
+					view, ver, gerr := s.GetWithOptions(ctx, c, version, typ, targetPK, false)
+					if gerr != nil {
+						return nil, 0, notFound(ref) // zero cross-permission probing
+					}
+					view.MergedFromPK = pk
+					return view, ver, nil
+				}
+			}
+		}
 		return nil, 0, notFound(ref)
 	}
 	ok, err := s.visibleObject(ctx, c, ot, o)
@@ -684,6 +709,15 @@ func (s *Service) Get(ctx context.Context, c Caller, version *int64, typ, pk str
 // Links returns the objects linked to (typ, pk) through navigation name nav.
 func (s *Service) Links(ctx context.Context, c Caller, version *int64, typ, pk, nav string, limit int) (*Page, error) {
 	ctx = s.withBranchMain(callerCtx(ctx, c))
+	if asOf, err := resolveAsOf(ctx, ""); err != nil {
+		return nil, err
+	} else if asOf != nil {
+		ont, err := s.ontology(ctx, version)
+		if err != nil {
+			return nil, err
+		}
+		return s.temporalLinks(ctx, c, ont, typ, pk, nav, limit, *asOf)
+	}
 	if _, _, err := s.Get(ctx, c, version, typ, pk); err != nil {
 		return nil, err // the source object must itself be visible
 	}
@@ -801,11 +835,16 @@ type SearchRequest struct {
 	PageSize        int                `json:"pageSize,omitempty"`
 	PageToken       string             `json:"pageToken,omitempty"`
 	OntologyVersion *int64             `json:"ontologyVersion,omitempty"`
+	AsOf            string             `json:"asOf,omitempty"`
 }
 
 // Search returns one page of visible objects matching the request.
 func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRequest) (*Page, error) {
 	ctx = s.withBranchMain(callerCtx(ctx, c))
+	asOf, err := resolveAsOf(ctx, req.AsOf)
+	if err != nil {
+		return nil, err
+	}
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
 		return nil, err
@@ -813,6 +852,9 @@ func (s *Service) Search(ctx context.Context, c Caller, typ string, req SearchRe
 	ot, err := objectType(ont, typ)
 	if err != nil {
 		return nil, err
+	}
+	if asOf != nil {
+		return s.temporalSearch(ctx, c, ont, ot, req, *asOf)
 	}
 	sortFields := make([]string, 0, len(req.OrderBy))
 	for _, o := range req.OrderBy {
@@ -952,6 +994,7 @@ type AggregateRequest struct {
 	Metrics         []objstore.Metric      `json:"metrics,omitempty"`
 	Limit           int                    `json:"limit,omitempty"`
 	OntologyVersion *int64                 `json:"ontologyVersion,omitempty"`
+	AsOf            string                 `json:"asOf,omitempty"`
 }
 
 // AggregateResult is the aggregation output.
@@ -968,6 +1011,10 @@ type AggregateResult struct {
 // Aggregate computes metrics over the objects the caller may see.
 func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req AggregateRequest) (*AggregateResult, error) {
 	ctx = s.withBranchMain(callerCtx(ctx, c))
+	asOf, err := resolveAsOf(ctx, req.AsOf)
+	if err != nil {
+		return nil, err
+	}
 	ont, err := s.ontology(ctx, req.OntologyVersion)
 	if err != nil {
 		return nil, err
@@ -975,6 +1022,9 @@ func (s *Service) Aggregate(ctx context.Context, c Caller, typ string, req Aggre
 	ot, err := objectType(ont, typ)
 	if err != nil {
 		return nil, err
+	}
+	if asOf != nil {
+		return s.temporalAggregate(ctx, c, ont, ot, req, *asOf)
 	}
 	extra := objstore.GroupFields(req.GroupBy, req.GroupByBuckets)
 	for _, m := range req.Metrics {

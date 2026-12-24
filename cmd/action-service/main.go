@@ -230,6 +230,13 @@ func main() {
 				OpenSearch:  osClient,
 				Authz:       az,
 			},
+			Merger: &action.PGEntityMerger{
+				Pool:        pool,
+				Ontologies:  reg,
+				Store:       store,
+				Authz:       az,
+				AuditGroups: auditGroups,
+			},
 		}
 		h.AuditGroups = auditGroups
 		routes := http.NewServeMux()

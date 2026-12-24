@@ -345,11 +345,12 @@ export function searchObjects(
   body: Record<string, unknown>,
   useScenario = true,
 ): Promise<Page<ObjectView>> {
+  const hasAsOf = typeof body.asOf === "string" && body.asOf.trim().length > 0;
   return requestJson<Page<ObjectView>>(
     QUERY_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/search`,
     cfg,
-    { method: "POST", body, includeScenario: useScenario },
+    { method: "POST", body, includeScenario: hasAsOf ? false : useScenario },
   );
 }
 
@@ -373,11 +374,12 @@ export function aggregateObjects(
   body: Record<string, unknown>,
   opts: { signal?: AbortSignal } = {},
 ): Promise<AggregateResult> {
+  const hasAsOf = typeof body.asOf === "string" && body.asOf.trim().length > 0;
   return requestJson<AggregateResult>(
     QUERY_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/aggregate`,
     cfg,
-    { method: "POST", body, includeScenario: true, signal: opts.signal },
+    { method: "POST", body, includeScenario: !hasAsOf, signal: opts.signal },
   );
 }
 
@@ -436,12 +438,17 @@ export function getObject(
   objectType: string,
   pk: string,
   useScenario = true,
+  opts: { asOf?: string; followMerge?: boolean } = {},
 ): Promise<ObjectView> {
+  const params = new URLSearchParams();
+  if (opts.asOf?.trim()) params.set("asOf", opts.asOf.trim());
+  if (opts.followMerge) params.set("followMerge", "true");
+  const qs = params.toString();
   return requestJson<ObjectView>(
     QUERY_URL,
-    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/${enc(pk)}`,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/${enc(pk)}${qs ? `?${qs}` : ""}`,
     cfg,
-    { includeScenario: useScenario },
+    { includeScenario: opts.asOf?.trim() ? false : useScenario },
   );
 }
 
@@ -451,12 +458,71 @@ export function getLinkedObjects(
   pk: string,
   link: string,
   pageSize = 25,
+  asOf?: string,
 ): Promise<Page<ObjectView>> {
+  const params = new URLSearchParams({ pageSize: String(pageSize) });
+  if (asOf?.trim()) params.set("asOf", asOf.trim());
   return requestJson<Page<ObjectView>>(
     QUERY_URL,
-    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/${enc(pk)}/links/${enc(link)}?pageSize=${pageSize}`,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/${enc(pk)}/links/${enc(link)}?${params.toString()}`,
     cfg,
-    { includeScenario: true },
+    { includeScenario: !asOf?.trim() },
+  );
+}
+
+export function findDuplicateObjects(
+  cfg: SessionConfig,
+  objectType: string,
+  body: { minScore?: number; limit?: number; where?: Record<string, unknown> } = {},
+): Promise<import("./types").DuplicateSearchResult> {
+  return requestJson<import("./types").DuplicateSearchResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/duplicates`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export async function listEntityMerges(
+  cfg: SessionConfig,
+  opts: { objectType?: string; status?: string; limit?: number } = {},
+): Promise<import("./types").MergeLedgerRecord[]> {
+  const params = new URLSearchParams();
+  if (opts.objectType) params.set("objectType", opts.objectType);
+  if (opts.status) params.set("status", opts.status);
+  if (opts.limit) params.set("limit", String(opts.limit));
+  const qs = params.toString();
+  const res = await requestJson<{ merges?: import("./types").MergeLedgerRecord[] }>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/merges${qs ? `?${qs}` : ""}`,
+    cfg,
+  );
+  return res.merges ?? [];
+}
+
+export function mergeObjects(
+  cfg: SessionConfig,
+  objectType: string,
+  body: { targetPk: string; sourcePks: string[]; fieldResolutions?: Record<string, unknown>; reason: string },
+): Promise<import("./types").MergeLedgerRecord> {
+  return requestJson<import("./types").MergeLedgerRecord>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/objects/${enc(objectType)}/merge`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function unmergeObjects(
+  cfg: SessionConfig,
+  mergeId: string,
+  body: { reason?: string; force?: boolean } = {},
+): Promise<import("./types").MergeLedgerRecord> {
+  return requestJson<import("./types").MergeLedgerRecord>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/merges/${enc(mergeId)}/unmerge`,
+    cfg,
+    { method: "POST", body },
   );
 }
 
@@ -710,26 +776,26 @@ export async function replaceSavedObjectSetShares(
 export async function searchSavedObjectSet(
   cfg: SessionConfig,
   id: string,
-  body: { pageSize?: number; pageToken?: string; orderBy?: Array<{ field: string; direction?: string }> } = {},
+  body: { pageSize?: number; pageToken?: string; orderBy?: Array<{ field: string; direction?: string }>; asOf?: string } = {},
 ): Promise<Page> {
   return requestJson<Page>(
     QUERY_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/savedObjectSets/${enc(id)}/search`,
     cfg,
-    { method: "POST", body },
+    { method: "POST", body, includeScenario: !body.asOf?.trim() },
   );
 }
 
 export async function aggregateSavedObjectSet(
   cfg: SessionConfig,
   id: string,
-  body: { groupBy?: string[]; metrics?: Array<{ op: string; field?: string; name?: string }>; limit?: number } = {},
+  body: { groupBy?: string[]; metrics?: Array<{ op: string; field?: string; name?: string }>; limit?: number; asOf?: string } = {},
 ): Promise<AggregateResult> {
   return requestJson<AggregateResult>(
     QUERY_URL,
     `/api/v1/ontologies/${enc(cfg.ontology)}/savedObjectSets/${enc(id)}/aggregate`,
     cfg,
-    { method: "POST", body },
+    { method: "POST", body, includeScenario: !body.asOf?.trim() },
   );
 }
 
