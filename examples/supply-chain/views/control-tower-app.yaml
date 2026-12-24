@@ -36,6 +36,12 @@ workshopApps:
       - name: selectedInventory
         kind: selectedObject
         objectType: InventoryPosition
+      - name: warehouseSet
+        kind: objectSet
+        objectType: Warehouse
+      - name: selectedWarehouse
+        kind: selectedObject
+        objectType: Warehouse
       - name: p95ShipmentDelay
         kind: aggregation
         sourceVariable: shipmentSet
@@ -250,13 +256,44 @@ workshopApps:
             outputVariable: shipmentSet
             filterFields: [status, transportMode, region]
           - id: globalShipmentMap
-            kind: map
-            title: 全球在途运单空间态势图 (PostGIS 电子围栏)
-            i18n: { zh-CN: { displayName: 全球在途运单空间态势图 (PostGIS 电子围栏) }, en-US: { displayName: Global Shipment Geofence Map } }
+            kind: spatial_map
+            title: 全球多图层空间态势地图（PostGIS 电子围栏与圈选）
+            i18n: { zh-CN: { displayName: 全球多图层空间态势地图（PostGIS 电子围栏与圈选） }, en-US: { displayName: Global Multi-Layer Spatial Map (Geofence & Lasso) } }
             colSpan: 8
             inputVariable: shipmentSet
             outputVariable: selectedShipment
             geofenceTargetVariable: shipmentSet
+            layers:
+              - id: warehouseZones
+                label: 仓库服务围栏
+                i18n: { zh-CN: { displayName: 仓库服务围栏 }, en-US: { displayName: Warehouse Service Zones } }
+                inputVariable: warehouseSet
+                geoProperty: serviceZone
+                colorProperty: status
+                color: "#0284c7"
+                opacity: 0.25
+              - id: warehouseHubs
+                label: 分拨枢纽点位
+                i18n: { zh-CN: { displayName: 分拨枢纽点位 }, en-US: { displayName: Distribution Hubs } }
+                inputVariable: warehouseSet
+                geoProperty: location
+                colorProperty: status
+                color: "#059669"
+              - id: liveShipments
+                label: 在途运单态势
+                i18n: { zh-CN: { displayName: 在途运单态势 }, en-US: { displayName: Live Shipments } }
+                inputVariable: shipmentSet
+                geoProperty: location
+                colorProperty: status
+                color: "#2563eb"
+            events:
+              onRowClick:
+                - kind: openActionDrawer
+                  actionType: rerouteShipment
+                  title: 货运单改线转运
+                  i18n: { zh-CN: { displayName: 货运单改线转运 }, en-US: { displayName: Reroute Shipment } }
+                  paramBindings:
+                    shipment: "{{row.pk}}"
           - id: shipmentModeChart
             kind: chart
             title: 按运输方式统计平均延误（小时）

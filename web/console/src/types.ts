@@ -1845,6 +1845,38 @@ export interface WorkshopButtonSpec {
   events: WorkshopEventActionSpec[];
 }
 
+export interface WorkshopMapLayerSpec {
+  id: string;
+  label?: string;
+  i18n?: I18nMap;
+  inputVariable: string;
+  geoProperty?: string;
+  colorProperty?: string;
+  color?: string;
+  opacity?: number;
+}
+
+export interface WorkshopQueueActionSpec {
+  actionType: string;
+  objectParam: string;
+  assigneeParam?: string;
+  paramBindings?: Record<string, string>;
+  label?: string;
+  i18n?: I18nMap;
+}
+
+export interface WorkshopOperationalQueueSpec {
+  priorityProperty?: string;
+  slaDueProperty: string;
+  assigneeProperty?: string;
+  statusProperty?: string;
+  atRiskMinutes?: number;
+  completedValues?: string[];
+  claimAction?: WorkshopQueueActionSpec;
+  reassignAction?: WorkshopQueueActionSpec;
+  resolveAction?: WorkshopQueueActionSpec;
+}
+
 export interface WorkshopWidgetSpec {
   id: string;
   kind:
@@ -1858,6 +1890,8 @@ export interface WorkshopWidgetSpec {
     | "object_view"
     | "pivot_table"
     | "map"
+    | "spatial_map"
+    | "operational_queue"
     | "action_panel"
     | "timeseries_chart"
     | "kanban_board"
@@ -1905,6 +1939,8 @@ export interface WorkshopWidgetSpec {
   mediaSet?: string;
   geoProperty?: string;
   geofenceTargetVariable?: string;
+  layers?: WorkshopMapLayerSpec[];
+  queue?: WorkshopOperationalQueueSpec;
   agentType?: string;
   contextVariables?: string[];
   metric?: WorkshopMetricConfigSpec;
@@ -4267,7 +4303,8 @@ export type NotificationCategory =
   | "PROPOSAL_REVIEW"
   | "ACTION_NOTIFY"
   | "COMMENT_MENTION"
-  | "EXTRACTION_REVIEW";
+  | "EXTRACTION_REVIEW"
+  | "REPORT_SUBSCRIPTION";
 export type NotificationSeverity = "INFO" | "WARNING" | "URGENT";
 export type NotificationDeliveryStatus = "PENDING" | "SENDING" | "SENT" | "DEAD_LETTER";
 
@@ -4998,4 +5035,65 @@ export interface GraphPropagateResult {
   visitedNodes: number;
   truncated?: boolean;
   affectedNodes: PropagatedNodeImpact[];
+}
+
+export interface LiveReportSubscription {
+  subscriptionId: string;
+  orgId?: string;
+  reportId: string;
+  ontology: string;
+  name: string;
+  cronExpr: string;
+  timezone: string;
+  recipientUsers: string[];
+  recipientGroups: string[];
+  channelIds: string[];
+  attachPdfOnDirectEmail: boolean;
+  snapshotTtlHours: number;
+  enabled: boolean;
+  lastRunAt?: string | null;
+  nextRunAt?: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateLiveReportSubscriptionInput {
+  name: string;
+  cronExpr: string;
+  timezone?: string;
+  recipientUsers?: string[];
+  recipientGroups?: string[];
+  channelIds?: string[];
+  attachPdfOnDirectEmail?: boolean;
+  snapshotTtlHours?: number;
+  enabled?: boolean;
+}
+
+export interface LiveReportSnapshot {
+  snapshotId: string;
+  orgId?: string;
+  subscriptionId: string;
+  reportId: string;
+  ontology: string;
+  recipientId: string;
+  filename: string;
+  watermarkText: string;
+  sha256: string;
+  sizeBytes: number;
+  renderedAt: string;
+  expiresAt: string;
+}
+
+export interface ReportSubscriptionRunResult {
+  subscriptionId: string;
+  reportId: string;
+  ontology: string;
+  tickMinute: string;
+  skippedDuplicate?: boolean;
+  recipientsResolved: number;
+  snapshotsCreated: number;
+  skippedUnauthorized?: number;
+  groupNoticesQueued: number;
+  snapshots?: LiveReportSnapshot[];
 }

@@ -178,56 +178,94 @@ type WorkshopButtonSpec struct {
 	Events  []WorkshopEventAction `yaml:"events" json:"events"`
 }
 
+// WorkshopMapLayer declares one geopoint or geoshape layer overlaid inside a spatial_map widget.
+type WorkshopMapLayer struct {
+	ID            string  `yaml:"id" json:"id"`
+	Label         string  `yaml:"label,omitempty" json:"label,omitempty"`
+	I18n          I18nMap `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+	InputVariable string  `yaml:"inputVariable" json:"inputVariable"`
+	GeoProperty   string  `yaml:"geoProperty,omitempty" json:"geoProperty,omitempty"`
+	ColorProperty string  `yaml:"colorProperty,omitempty" json:"colorProperty,omitempty"`
+	Color         string  `yaml:"color,omitempty" json:"color,omitempty"`
+	Opacity       float64 `yaml:"opacity,omitempty" json:"opacity,omitempty"`
+}
+
+// WorkshopQueueAction binds a governed ActionType to a triage operation (claim, reassign, resolve)
+// inside an operational_queue widget.
+type WorkshopQueueAction struct {
+	ActionType    string            `yaml:"actionType" json:"actionType"`
+	ObjectParam   string            `yaml:"objectParam" json:"objectParam"`
+	AssigneeParam string            `yaml:"assigneeParam,omitempty" json:"assigneeParam,omitempty"`
+	ParamBindings map[string]string `yaml:"paramBindings,omitempty" json:"paramBindings,omitempty"`
+	Label         string            `yaml:"label,omitempty" json:"label,omitempty"`
+	I18n          I18nMap           `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+}
+
+// WorkshopOperationalQueueConfig configures SLA tracking and one-click triage actions on operational_queue.
+type WorkshopOperationalQueueConfig struct {
+	PriorityProperty string               `yaml:"priorityProperty,omitempty" json:"priorityProperty,omitempty"`
+	SLADueProperty   string               `yaml:"slaDueProperty" json:"slaDueProperty"`
+	AssigneeProperty string               `yaml:"assigneeProperty,omitempty" json:"assigneeProperty,omitempty"`
+	StatusProperty   string               `yaml:"statusProperty,omitempty" json:"statusProperty,omitempty"`
+	AtRiskMinutes    int                  `yaml:"atRiskMinutes,omitempty" json:"atRiskMinutes,omitempty"`
+	CompletedValues  []string             `yaml:"completedValues,omitempty" json:"completedValues,omitempty"`
+	ClaimAction      *WorkshopQueueAction `yaml:"claimAction,omitempty" json:"claimAction,omitempty"`
+	ReassignAction   *WorkshopQueueAction `yaml:"reassignAction,omitempty" json:"reassignAction,omitempty"`
+	ResolveAction    *WorkshopQueueAction `yaml:"resolveAction,omitempty" json:"resolveAction,omitempty"`
+}
+
 // WorkshopWidget declares one reactive visual or operational widget in a WorkshopApp grid.
 type WorkshopWidget struct {
-	ID                     string                     `yaml:"id" json:"id"`
-	Kind                   string                     `yaml:"kind" json:"kind"` // scenario_bar | filter_bar | metric_card | chart | object_table | tree_table | object_list | object_view | map | pivot_table | aip_agent | action_panel | timeseries_chart | kanban_board | gantt_timeline | editable_grid | document_preview | button_group | semantic_search | markdown_card | object_diff | custom
-	Title                  string                     `yaml:"title,omitempty" json:"title,omitempty"`
-	I18n                   I18nMap                    `yaml:"i18n,omitempty" json:"i18n,omitempty"`
-	ColSpan                int                        `yaml:"colSpan,omitempty" json:"colSpan,omitempty"`
-	VisibleWhen            *WorkshopVisibilityRule    `yaml:"visibleWhen,omitempty" json:"visibleWhen,omitempty"`
-	ObjectType             string                     `yaml:"objectType,omitempty" json:"objectType,omitempty"`
-	ObjectView             string                     `yaml:"objectView,omitempty" json:"objectView,omitempty"`
-	InputVariable          string                     `yaml:"inputVariable,omitempty" json:"inputVariable,omitempty"`
-	OutputVariable         string                     `yaml:"outputVariable,omitempty" json:"outputVariable,omitempty"`
-	ParentProperty         string                     `yaml:"parentProperty,omitempty" json:"parentProperty,omitempty"`
-	MaxDepth               int                        `yaml:"maxDepth,omitempty" json:"maxDepth,omitempty"`
-	MarkdownTemplate       string                     `yaml:"markdownTemplate,omitempty" json:"markdownTemplate,omitempty"`
-	DiffMode               string                     `yaml:"diffMode,omitempty" json:"diffMode,omitempty"` // objects | scenario
-	CompareVariable        string                     `yaml:"compareVariable,omitempty" json:"compareVariable,omitempty"`
-	DiffProperties         []string                   `yaml:"diffProperties,omitempty" json:"diffProperties,omitempty"`
-	Columns                []string                   `yaml:"columns,omitempty" json:"columns,omitempty"`
-	EditableColumns        []string                   `yaml:"editableColumns,omitempty" json:"editableColumns,omitempty"`
-	MultiSelect            bool                       `yaml:"multiSelect,omitempty" json:"multiSelect,omitempty"`
-	BulkActions            []WorkshopBulkAction       `yaml:"bulkActions,omitempty" json:"bulkActions,omitempty"`
-	InlineEdit             []WorkshopInlineEditColumn `yaml:"inlineEdit,omitempty" json:"inlineEdit,omitempty"`
-	FilterFields           []string                   `yaml:"filterFields,omitempty" json:"filterFields,omitempty"`
-	GroupByProperty        string                     `yaml:"groupByProperty,omitempty" json:"groupByProperty,omitempty"`
-	StartProperty          string                     `yaml:"startProperty,omitempty" json:"startProperty,omitempty"`
-	EndProperty            string                     `yaml:"endProperty,omitempty" json:"endProperty,omitempty"`
-	StartParam             string                     `yaml:"startParam,omitempty" json:"startParam,omitempty"`
-	EndParam               string                     `yaml:"endParam,omitempty" json:"endParam,omitempty"`
-	LaneParam              string                     `yaml:"laneParam,omitempty" json:"laneParam,omitempty"`
-	Editable               bool                       `yaml:"editable,omitempty" json:"editable,omitempty"`
-	StepHours              int                        `yaml:"stepHours,omitempty" json:"stepHours,omitempty"`
-	StatusParam            string                     `yaml:"statusParam,omitempty" json:"statusParam,omitempty"`
-	ObjectParam            string                     `yaml:"objectParam,omitempty" json:"objectParam,omitempty"`
-	AttachmentProperty     string                     `yaml:"attachmentProperty,omitempty" json:"attachmentProperty,omitempty"`
-	MediaSet               string                     `yaml:"mediaSet,omitempty" json:"mediaSet,omitempty"`
-	GeoProperty            string                     `yaml:"geoProperty,omitempty" json:"geoProperty,omitempty"`
-	GeofenceTargetVariable string                     `yaml:"geofenceTargetVariable,omitempty" json:"geofenceTargetVariable,omitempty"`
-	AgentType              string                     `yaml:"agentType,omitempty" json:"agentType,omitempty"`
-	ContextVariables       []string                   `yaml:"contextVariables,omitempty" json:"contextVariables,omitempty"`
-	Pivot                  *WorkshopPivotConfig       `yaml:"pivot,omitempty" json:"pivot,omitempty"`
-	Metric                 *WorkshopMetricConfig      `yaml:"metric,omitempty" json:"metric,omitempty"`
-	Chart                  *WorkshopChartConfig       `yaml:"chart,omitempty" json:"chart,omitempty"`
-	Events                 *WorkshopWidgetEvents      `yaml:"events,omitempty" json:"events,omitempty"`
-	Buttons                []WorkshopButtonSpec       `yaml:"buttons,omitempty" json:"buttons,omitempty"`
-	ActionType             string                     `yaml:"actionType,omitempty" json:"actionType,omitempty"`
-	ParamBindings          map[string]string          `yaml:"paramBindings,omitempty" json:"paramBindings,omitempty"`
-	TimeSeriesProperty     string                     `yaml:"timeseriesProperty,omitempty" json:"timeseriesProperty,omitempty"`
-	CustomComponent        string                     `yaml:"customComponent,omitempty" json:"customComponent,omitempty"`
-	Config                 map[string]any             `yaml:"config,omitempty" json:"config,omitempty"`
+	ID                     string                          `yaml:"id" json:"id"`
+	Kind                   string                          `yaml:"kind" json:"kind"` // scenario_bar | filter_bar | metric_card | chart | object_table | tree_table | object_list | object_view | map | spatial_map | operational_queue | pivot_table | aip_agent | action_panel | timeseries_chart | kanban_board | gantt_timeline | editable_grid | document_preview | button_group | semantic_search | markdown_card | object_diff | custom
+	Title                  string                          `yaml:"title,omitempty" json:"title,omitempty"`
+	I18n                   I18nMap                         `yaml:"i18n,omitempty" json:"i18n,omitempty"`
+	ColSpan                int                             `yaml:"colSpan,omitempty" json:"colSpan,omitempty"`
+	VisibleWhen            *WorkshopVisibilityRule         `yaml:"visibleWhen,omitempty" json:"visibleWhen,omitempty"`
+	ObjectType             string                          `yaml:"objectType,omitempty" json:"objectType,omitempty"`
+	ObjectView             string                          `yaml:"objectView,omitempty" json:"objectView,omitempty"`
+	InputVariable          string                          `yaml:"inputVariable,omitempty" json:"inputVariable,omitempty"`
+	OutputVariable         string                          `yaml:"outputVariable,omitempty" json:"outputVariable,omitempty"`
+	ParentProperty         string                          `yaml:"parentProperty,omitempty" json:"parentProperty,omitempty"`
+	MaxDepth               int                             `yaml:"maxDepth,omitempty" json:"maxDepth,omitempty"`
+	MarkdownTemplate       string                          `yaml:"markdownTemplate,omitempty" json:"markdownTemplate,omitempty"`
+	DiffMode               string                          `yaml:"diffMode,omitempty" json:"diffMode,omitempty"` // objects | scenario
+	CompareVariable        string                          `yaml:"compareVariable,omitempty" json:"compareVariable,omitempty"`
+	DiffProperties         []string                        `yaml:"diffProperties,omitempty" json:"diffProperties,omitempty"`
+	Columns                []string                        `yaml:"columns,omitempty" json:"columns,omitempty"`
+	EditableColumns        []string                        `yaml:"editableColumns,omitempty" json:"editableColumns,omitempty"`
+	MultiSelect            bool                            `yaml:"multiSelect,omitempty" json:"multiSelect,omitempty"`
+	BulkActions            []WorkshopBulkAction            `yaml:"bulkActions,omitempty" json:"bulkActions,omitempty"`
+	InlineEdit             []WorkshopInlineEditColumn      `yaml:"inlineEdit,omitempty" json:"inlineEdit,omitempty"`
+	FilterFields           []string                        `yaml:"filterFields,omitempty" json:"filterFields,omitempty"`
+	GroupByProperty        string                          `yaml:"groupByProperty,omitempty" json:"groupByProperty,omitempty"`
+	StartProperty          string                          `yaml:"startProperty,omitempty" json:"startProperty,omitempty"`
+	EndProperty            string                          `yaml:"endProperty,omitempty" json:"endProperty,omitempty"`
+	StartParam             string                          `yaml:"startParam,omitempty" json:"startParam,omitempty"`
+	EndParam               string                          `yaml:"endParam,omitempty" json:"endParam,omitempty"`
+	LaneParam              string                          `yaml:"laneParam,omitempty" json:"laneParam,omitempty"`
+	Editable               bool                            `yaml:"editable,omitempty" json:"editable,omitempty"`
+	StepHours              int                             `yaml:"stepHours,omitempty" json:"stepHours,omitempty"`
+	StatusParam            string                          `yaml:"statusParam,omitempty" json:"statusParam,omitempty"`
+	ObjectParam            string                          `yaml:"objectParam,omitempty" json:"objectParam,omitempty"`
+	AttachmentProperty     string                          `yaml:"attachmentProperty,omitempty" json:"attachmentProperty,omitempty"`
+	MediaSet               string                          `yaml:"mediaSet,omitempty" json:"mediaSet,omitempty"`
+	GeoProperty            string                          `yaml:"geoProperty,omitempty" json:"geoProperty,omitempty"`
+	GeofenceTargetVariable string                          `yaml:"geofenceTargetVariable,omitempty" json:"geofenceTargetVariable,omitempty"`
+	Layers                 []WorkshopMapLayer              `yaml:"layers,omitempty" json:"layers,omitempty"`
+	Queue                  *WorkshopOperationalQueueConfig `yaml:"queue,omitempty" json:"queue,omitempty"`
+	AgentType              string                          `yaml:"agentType,omitempty" json:"agentType,omitempty"`
+	ContextVariables       []string                        `yaml:"contextVariables,omitempty" json:"contextVariables,omitempty"`
+	Pivot                  *WorkshopPivotConfig            `yaml:"pivot,omitempty" json:"pivot,omitempty"`
+	Metric                 *WorkshopMetricConfig           `yaml:"metric,omitempty" json:"metric,omitempty"`
+	Chart                  *WorkshopChartConfig            `yaml:"chart,omitempty" json:"chart,omitempty"`
+	Events                 *WorkshopWidgetEvents           `yaml:"events,omitempty" json:"events,omitempty"`
+	Buttons                []WorkshopButtonSpec            `yaml:"buttons,omitempty" json:"buttons,omitempty"`
+	ActionType             string                          `yaml:"actionType,omitempty" json:"actionType,omitempty"`
+	ParamBindings          map[string]string               `yaml:"paramBindings,omitempty" json:"paramBindings,omitempty"`
+	TimeSeriesProperty     string                          `yaml:"timeseriesProperty,omitempty" json:"timeseriesProperty,omitempty"`
+	CustomComponent        string                          `yaml:"customComponent,omitempty" json:"customComponent,omitempty"`
+	Config                 map[string]any                  `yaml:"config,omitempty" json:"config,omitempty"`
 }
 
 // WorkshopPage declares one navigable page inside a multi-page WorkshopApp.

@@ -24,7 +24,11 @@ import type {
   GraphTimelineResult,
   LiveReport,
   LiveReportSection,
+  LiveReportSnapshot,
+  LiveReportSubscription,
+  CreateLiveReportSubscriptionInput,
   ReportPDFExportResult,
+  ReportSubscriptionRunResult,
   SCIMCreateTokenResponse,
   SCIMTokensResponse,
   ShortestPathRequest,
@@ -5721,6 +5725,116 @@ export async function exportLiveReportPDF(
     watermark: resp.headers.get("X-Onto-Export-Watermark") || "",
     rowCount: Number(resp.headers.get("X-Onto-Export-Row-Count") || "0"),
     redactedColumns: redactedRaw ? redactedRaw.split(",").map((s) => s.trim()).filter(Boolean) : [],
+  };
+}
+
+export async function listLiveReportSubscriptions(
+  cfg: SessionConfig,
+  reportId: string,
+): Promise<LiveReportSubscription[]> {
+  const res = await requestJson<{ data?: LiveReportSubscription[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/reports/${enc(reportId)}/subscriptions`,
+    cfg,
+  );
+  return res.data ?? [];
+}
+
+export function createLiveReportSubscription(
+  cfg: SessionConfig,
+  reportId: string,
+  body: CreateLiveReportSubscriptionInput,
+): Promise<LiveReportSubscription> {
+  return requestJson<LiveReportSubscription>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/reports/${enc(reportId)}/subscriptions`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function updateLiveReportSubscription(
+  cfg: SessionConfig,
+  reportId: string,
+  subscriptionId: string,
+  body: Partial<CreateLiveReportSubscriptionInput>,
+): Promise<LiveReportSubscription> {
+  return requestJson<LiveReportSubscription>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/reports/${enc(reportId)}/subscriptions/${enc(subscriptionId)}`,
+    cfg,
+    { method: "PUT", body },
+  );
+}
+
+export function deleteLiveReportSubscription(
+  cfg: SessionConfig,
+  reportId: string,
+  subscriptionId: string,
+): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/reports/${enc(reportId)}/subscriptions/${enc(subscriptionId)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export function runLiveReportSubscription(
+  cfg: SessionConfig,
+  reportId: string,
+  subscriptionId: string,
+): Promise<ReportSubscriptionRunResult> {
+  return requestJson<ReportSubscriptionRunResult>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/reports/${enc(reportId)}/subscriptions/${enc(subscriptionId)}/run`,
+    cfg,
+    { method: "POST", body: {} },
+  );
+}
+
+export async function listLiveReportSnapshots(
+  cfg: SessionConfig,
+  reportId: string,
+): Promise<LiveReportSnapshot[]> {
+  const res = await requestJson<{ data?: LiveReportSnapshot[] }>(
+    QUERY_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/reports/${enc(reportId)}/snapshots`,
+    cfg,
+  );
+  return res.data ?? [];
+}
+
+export async function downloadLiveReportSnapshot(
+  cfg: SessionConfig,
+  snapshotId: string,
+): Promise<{ blob: Blob; filename: string; watermark: string; sha256: string }> {
+  const headers = buildHeaders(cfg, true);
+  const resp = await authorizedFetch(
+    `${QUERY_URL}/api/v1/ontologies/${enc(cfg.ontology)}/reports/snapshots/${enc(snapshotId)}/download`,
+    { method: "GET", headers },
+  );
+  if (!resp.ok) {
+    let code = `HTTP_${resp.status}`;
+    let msg = resp.statusText || "Snapshot download failed";
+    try {
+      const errBody = (await resp.json()) as { errorCode?: string; message?: string };
+      if (errBody.errorCode) code = errBody.errorCode;
+      if (errBody.message) msg = errBody.message;
+    } catch {
+      // ignore non-json error
+    }
+    throw new ApiError(resp.status, code, msg);
+  }
+  const blob = await resp.blob();
+  const disp = resp.headers.get("Content-Disposition") || "";
+  const match = disp.match(/filename="?([^"]+)"?/i);
+  const filename = match?.[1] || `${snapshotId}.pdf`;
+  return {
+    blob,
+    filename,
+    watermark: resp.headers.get("X-Onto-Export-Watermark") || "",
+    sha256: resp.headers.get("X-Report-SHA256") || "",
   };
 }
 

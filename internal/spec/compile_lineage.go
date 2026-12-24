@@ -1068,6 +1068,12 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 					if w.TimeSeriesProperty != "" {
 						addWProp(w.TimeSeriesProperty)
 					}
+					if w.Queue != nil {
+						addWProp(w.Queue.SLADueProperty)
+						addWProp(w.Queue.PriorityProperty)
+						addWProp(w.Queue.AssigneeProperty)
+						addWProp(w.Queue.StatusProperty)
+					}
 				}
 				if w.Kind == "object_view" {
 					viewName := w.ObjectView
@@ -1088,6 +1094,32 @@ func BuildLineage(ont *CompiledOntology) *LineageGraph {
 			if w.ActionType != "" && ont.ActionTypes[w.ActionType] != nil {
 				addEdge("action:"+w.ActionType, appID, "WORKSHOP_INVOKES_ACTION")
 				addEdge("action:"+w.ActionType, widgetID, "WIDGET_INVOKES_ACTION")
+			}
+			for _, layer := range w.Layers {
+				layerOT := varOT[layer.InputVariable]
+				if layerOT == "" {
+					continue
+				}
+				addEdge("ot:"+layerOT, appID, "WORKSHOP_USES_OBJECT_TYPE")
+				addEdge("ot:"+layerOT, widgetID, "WIDGET_BINDS_OBJECT_TYPE")
+				if lot := ont.ObjectTypes[layerOT]; lot != nil {
+					if layer.GeoProperty != "" && lot.Properties[layer.GeoProperty] != nil {
+						addEdge("prop:"+layerOT+"."+layer.GeoProperty, appID, "WORKSHOP_USES_PROP")
+						addEdge("prop:"+layerOT+"."+layer.GeoProperty, widgetID, "WIDGET_BINDS_PROP")
+					}
+					if layer.ColorProperty != "" && lot.Properties[layer.ColorProperty] != nil {
+						addEdge("prop:"+layerOT+"."+layer.ColorProperty, appID, "WORKSHOP_USES_PROP")
+						addEdge("prop:"+layerOT+"."+layer.ColorProperty, widgetID, "WIDGET_BINDS_PROP")
+					}
+				}
+			}
+			if w.Queue != nil {
+				for _, qAct := range []*WorkshopQueueAction{w.Queue.ClaimAction, w.Queue.ReassignAction, w.Queue.ResolveAction} {
+					if qAct != nil && qAct.ActionType != "" && ont.ActionTypes[qAct.ActionType] != nil {
+						addEdge("action:"+qAct.ActionType, appID, "WORKSHOP_INVOKES_ACTION")
+						addEdge("action:"+qAct.ActionType, widgetID, "WIDGET_INVOKES_ACTION")
+					}
+				}
 			}
 			addEventEdges := func(evs []WorkshopEventAction) {
 				for _, ev := range evs {

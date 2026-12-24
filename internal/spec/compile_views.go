@@ -17,28 +17,30 @@ var forbiddenMarkdownPatterns = []string{
 }
 
 var validWorkshopWidgetKinds = map[string]bool{
-	"scenario_bar":     true,
-	"filter_bar":       true,
-	"metric_card":      true,
-	"chart":            true,
-	"object_table":     true,
-	"tree_table":       true,
-	"object_list":      true,
-	"object_view":      true,
-	"map":              true,
-	"pivot_table":      true,
-	"aip_agent":        true,
-	"action_panel":     true,
-	"timeseries_chart": true,
-	"kanban_board":     true,
-	"gantt_timeline":   true,
-	"editable_grid":    true,
-	"document_preview": true,
-	"button_group":     true,
-	"semantic_search":  true,
-	"markdown_card":    true,
-	"object_diff":      true,
-	"custom":           true,
+	"scenario_bar":      true,
+	"filter_bar":        true,
+	"metric_card":       true,
+	"chart":             true,
+	"object_table":      true,
+	"tree_table":        true,
+	"object_list":       true,
+	"object_view":       true,
+	"map":               true,
+	"spatial_map":       true,
+	"operational_queue": true,
+	"pivot_table":       true,
+	"aip_agent":         true,
+	"action_panel":      true,
+	"timeseries_chart":  true,
+	"kanban_board":      true,
+	"gantt_timeline":    true,
+	"editable_grid":     true,
+	"document_preview":  true,
+	"button_group":      true,
+	"semantic_search":   true,
+	"markdown_card":     true,
+	"object_diff":       true,
+	"custom":            true,
 }
 
 var validWorkshopVisibilityOps = map[string]bool{
@@ -779,6 +781,207 @@ func (c *compiler) validateWorkshopWidget(
 	if w.Kind == "tree_table" {
 		c.validateWorkshopTreeTable(f, n, field, wp, w, ot, vars)
 	}
+
+	// VW014: multi-layer spatial_map and SLA-tracked operational_queue widget validation.
+	if len(w.Layers) > 0 && w.Kind != "spatial_map" {
+		c.errf("VW014", fieldPos(f, n, field), wp+".layers",
+			"widget %q of kind %q does not support layers (only spatial_map)", w.ID, w.Kind)
+	}
+	if w.Queue != nil && w.Kind != "operational_queue" {
+		c.errf("VW014", fieldPos(f, n, field), wp+".queue",
+			"widget %q of kind %q does not support queue config (only operational_queue)", w.ID, w.Kind)
+	}
+	if w.Kind == "spatial_map" {
+		c.validateWorkshopSpatialMap(f, n, field, wp, w, vars)
+	}
+	if w.Kind == "operational_queue" {
+		c.validateWorkshopOperationalQueue(f, n, field, wp, w, ot, vars)
+	}
+}
+
+func objectTypeHasGeoProperty(ot *ObjectType) bool {
+	if ot == nil {
+		return false
+	}
+	for _, pr := range ot.Properties {
+		if pr != nil && (pr.Type.Base == TGeoPoint || pr.Type.Base == TGeoShape) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *compiler) validateWorkshopSpatialMap(
+	f string,
+	n *yaml.Node,
+	field string,
+	wp string,
+	w WorkshopWidget,
+	vars map[string]WorkshopVariable,
+) {
+	if len(w.Layers) == 0 {
+		c.errf("VW014", fieldPos(f, n, field), wp+".layers",
+			"spatial_map widget %q must declare at least one layer", w.ID)
+	}
+	seenLayers := map[string]bool{}
+	for li, layer := range w.Layers {
+		lp := fmt.Sprintf("%s.layers[%d]", wp, li)
+		lid := strings.TrimSpace(layer.ID)
+		if lid == "" {
+			c.errf("VW014", fieldPos(f, n, field), lp+".id",
+				"spatial_map widget %q layer[%d] requires non-empty id", w.ID, li)
+		} else if seenLayers[lid] {
+			c.errf("VW014", fieldPos(f, n, field), lp+".id",
+				"duplicate spatial_map layer id %q in widget %q", lid, w.ID)
+		} else {
+			seenLayers[lid] = true
+		}
+		if layer.Opacity < 0 || layer.Opacity > 1 {
+			c.errf("VW014", fieldPos(f, n, field), lp+".opacity",
+				"spatial_map layer %q opacity must be between 0 and 1; got %v", lid, layer.Opacity)
+		}
+		vName := strings.TrimSpace(layer.InputVariable)
+		v, ok := vars[vName]
+		if vName == "" || !ok {
+			c.errf("VW014", fieldPos(f, n, field), lp+".inputVariable",
+				"spatial_map layer %q references undeclared inputVariable %q", lid, vName)
+			continue
+		}
+		if v.Kind != "objectSet" {
+			c.errf("VW014", fieldPos(f, n, field), lp+".inputVariable",
+				"spatial_map layer %q inputVariable %q must be of kind objectSet (got %q)", lid, vName, v.Kind)
+			continue
+		}
+		lot := c.out.ObjectTypes[v.ObjectType]
+		if lot == nil {
+			c.errf("VW014", fieldPos(f, n, field), lp+".inputVariable",
+				"spatial_map layer %q inputVariable %q references unknown objectType %q", lid, vName, v.ObjectType)
+			continue
+		}
+		if gp := strings.TrimSpace(layer.GeoProperty); gp != "" {
+			pr := lot.Properties[gp]
+			if pr == nil {
+				c.errf("VW014", fieldPos(f, n, field), lp+".geoProperty",
+					"spatial_map layer %q geoProperty %q not found on %s", lid, gp, lot.APIName)
+			} else if pr.Type.Base != TGeoPoint && pr.Type.Base != TGeoShape {
+				c.errf("VW014", fieldPos(f, n, field), lp+".geoProperty",
+					"spatial_map layer %q geoProperty %s.%s has type %s, expected geopoint or geoshape", lid, lot.APIName, gp, pr.Type)
+			}
+		} else if !objectTypeHasGeoProperty(lot) {
+			c.errf("VW014", fieldPos(f, n, field), lp+".geoProperty",
+				"spatial_map layer %q objectType %s declares no geopoint or geoshape property", lid, lot.APIName)
+		}
+		if cp := strings.TrimSpace(layer.ColorProperty); cp != "" && lot.Properties[cp] == nil {
+			c.errf("VW014", fieldPos(f, n, field), lp+".colorProperty",
+				"spatial_map layer %q colorProperty %q not found on %s", lid, cp, lot.APIName)
+		}
+	}
+	if targetVar := strings.TrimSpace(w.GeofenceTargetVariable); targetVar != "" {
+		tv, ok := vars[targetVar]
+		if !ok {
+			c.errf("VW014", fieldPos(f, n, field), wp+".geofenceTargetVariable",
+				"spatial_map widget %q geofenceTargetVariable %q is not declared in variables", w.ID, targetVar)
+		} else if tv.Kind != "objectSet" {
+			c.errf("VW014", fieldPos(f, n, field), wp+".geofenceTargetVariable",
+				"spatial_map widget %q geofenceTargetVariable %q must be of kind objectSet (got %q)", w.ID, targetVar, tv.Kind)
+		} else if tot := c.out.ObjectTypes[tv.ObjectType]; !objectTypeHasGeoProperty(tot) {
+			c.errf("VW014", fieldPos(f, n, field), wp+".geofenceTargetVariable",
+				"spatial_map widget %q geofenceTargetVariable %q objectType %s declares no geopoint or geoshape property", w.ID, targetVar, tv.ObjectType)
+		}
+	}
+}
+
+func (c *compiler) validateWorkshopOperationalQueue(
+	f string,
+	n *yaml.Node,
+	field string,
+	wp string,
+	w WorkshopWidget,
+	ot *ObjectType,
+	vars map[string]WorkshopVariable,
+) {
+	if ot == nil {
+		c.errf("VW014", fieldPos(f, n, field), wp+".inputVariable",
+			"operational_queue widget %q requires objectType or an objectSet inputVariable", w.ID)
+	}
+	if w.InputVariable != "" {
+		if inVar, ok := vars[w.InputVariable]; ok && inVar.Kind != "objectSet" {
+			c.errf("VW014", fieldPos(f, n, field), wp+".inputVariable",
+				"operational_queue widget %q inputVariable %q must be of kind objectSet (got %q)", w.ID, w.InputVariable, inVar.Kind)
+		}
+	}
+	if w.Queue == nil {
+		c.errf("VW014", fieldPos(f, n, field), wp+".queue",
+			"operational_queue widget %q requires a queue configuration block", w.ID)
+		return
+	}
+	q := w.Queue
+	if q.AtRiskMinutes < 0 {
+		c.errf("VW014", fieldPos(f, n, field), wp+".queue.atRiskMinutes",
+			"operational_queue widget %q atRiskMinutes must be >= 0; got %d", w.ID, q.AtRiskMinutes)
+	}
+	slaProp := strings.TrimSpace(q.SLADueProperty)
+	if slaProp == "" {
+		c.errf("VW014", fieldPos(f, n, field), wp+".queue.slaDueProperty",
+			"operational_queue widget %q requires queue.slaDueProperty", w.ID)
+	} else if ot != nil {
+		pr := ot.Properties[slaProp]
+		if pr == nil {
+			c.errf("VW014", fieldPos(f, n, field), wp+".queue.slaDueProperty",
+				"operational_queue widget %q slaDueProperty %q not found on %s", w.ID, slaProp, ot.APIName)
+		} else if pr.Type.Base != TTimestamp && pr.Type.Base != TDate {
+			c.errf("VW014", fieldPos(f, n, field), wp+".queue.slaDueProperty",
+				"operational_queue widget %q slaDueProperty %s.%s has type %s, expected timestamp or date", w.ID, ot.APIName, slaProp, pr.Type)
+		}
+	}
+	if ot != nil {
+		for _, pair := range []struct{ key, name string }{
+			{"priorityProperty", q.PriorityProperty},
+			{"assigneeProperty", q.AssigneeProperty},
+			{"statusProperty", q.StatusProperty},
+		} {
+			if p := strings.TrimSpace(pair.name); p != "" && ot.Properties[p] == nil {
+				c.errf("VW014", fieldPos(f, n, field), wp+".queue."+pair.key,
+					"operational_queue widget %q %s %q not found on %s", w.ID, pair.key, p, ot.APIName)
+			}
+		}
+	}
+	validateQueueAct := func(slot string, act *WorkshopQueueAction, requireAssignee bool) {
+		if act == nil {
+			return
+		}
+		ap := wp + ".queue." + slot
+		at := c.out.ActionTypes[strings.TrimSpace(act.ActionType)]
+		if at == nil {
+			c.errf("VW014", fieldPos(f, n, field), ap+".actionType",
+				"operational_queue %s references unknown actionType %q%s", slot, act.ActionType, didYouMean(act.ActionType, keys(c.out.ActionTypes)))
+			return
+		}
+		objParam := at.Parameters[strings.TrimSpace(act.ObjectParam)]
+		if objParam == nil || objParam.Type.Kind != KindObjectRef {
+			c.errf("VW014", fieldPos(f, n, field), ap+".objectParam",
+				"operational_queue %s objectParam %q must be an objectRef parameter on %s", slot, act.ObjectParam, at.APIName)
+		} else if ot != nil && !actionParamMatchesObjectType(objParam.Type, ot) {
+			c.errf("VW014", fieldPos(f, n, field), ap+".objectParam",
+				"operational_queue %s objectParam %q targets incompatible type for %s", slot, act.ObjectParam, ot.APIName)
+		}
+		if requireAssignee && strings.TrimSpace(act.AssigneeParam) == "" {
+			c.errf("VW014", fieldPos(f, n, field), ap+".assigneeParam",
+				"operational_queue %s requires assigneeParam on %s", slot, at.APIName)
+		} else if apName := strings.TrimSpace(act.AssigneeParam); apName != "" && at.Parameters[apName] == nil {
+			c.errf("VW014", fieldPos(f, n, field), ap+".assigneeParam",
+				"operational_queue %s assigneeParam %q not declared on %s", slot, apName, at.APIName)
+		}
+		for paramName := range act.ParamBindings {
+			if at.Parameters[paramName] == nil {
+				c.errf("VW014", fieldPos(f, n, field), ap+".paramBindings."+paramName,
+					"operational_queue %s binds unknown parameter %q on %s", slot, paramName, at.APIName)
+			}
+		}
+	}
+	validateQueueAct("claimAction", q.ClaimAction, false)
+	validateQueueAct("reassignAction", q.ReassignAction, true)
+	validateQueueAct("resolveAction", q.ResolveAction, false)
 }
 
 func (c *compiler) validateWorkshopTreeTable(

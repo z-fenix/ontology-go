@@ -269,6 +269,16 @@ func run() error {
 	}
 	go notifyWorker.Run(ctx, activeOrgs)
 	slog.Info("notification delivery worker started", "interval", notifyWorker.Interval)
+	if queryURL := strings.TrimSpace(os.Getenv("ONTO_QUERY_URL")); queryURL != "" && strings.TrimSpace(os.Getenv("ONTO_IAM_SERVICE_TOKEN")) != "" {
+		reportSubPoller := &automate.ReportSubscriptionPoller{
+			QueryBaseURL: queryURL,
+			ServiceToken: strings.TrimSpace(os.Getenv("ONTO_IAM_SERVICE_TOKEN")),
+			Interval:     envDuration("ONTO_REPORT_SUBSCRIPTION_POLL_INTERVAL", 30*time.Second),
+			Orgs:         activeOrgs,
+		}
+		go reportSubPoller.Run(ctx)
+		slog.Info("live report subscription scheduler started", "interval", reportSubPoller.Interval)
+	}
 	siemWorker := &audit.SIEMWorker{
 		Manager: &audit.SIEMManager{
 			Pool:       pool,

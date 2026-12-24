@@ -1,9 +1,11 @@
 import {
   BarChart3,
   BookOpen,
+  CalendarClock,
   Download,
   FileText,
   GitBranch,
+  Play,
   Plus,
   Printer,
   RefreshCw,
@@ -18,13 +20,20 @@ import { useTranslation } from "react-i18next";
 import {
   ApiError,
   createLiveReport,
+  createLiveReportSubscription,
   deleteLiveReport,
+  deleteLiveReportSubscription,
+  downloadLiveReportSnapshot,
   exportLiveReportPDF,
   listLiveReports,
+  listLiveReportSnapshots,
+  listLiveReportSubscriptions,
   listVertexGraphViews,
   renderLiveReport,
   replaceLiveReportShares,
+  runLiveReportSubscription,
   updateLiveReport,
+  updateLiveReportSubscription,
   type SessionConfig,
 } from "../api";
 import {
@@ -38,6 +47,7 @@ import {
   FieldLabel,
   Input,
   Modal,
+  SegmentedControl,
   Select,
   Spinner,
   Textarea,
@@ -50,6 +60,8 @@ import type {
   EvaluatedLiveReport,
   LiveReport,
   LiveReportSection,
+  LiveReportSnapshot,
+  LiveReportSubscription,
   SavedObjectSetShare,
   VertexGraphView,
 } from "../types";
@@ -100,6 +112,21 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
   const [newPrincipalId, setNewPrincipalId] = useState("");
   const [newShareRole, setNewShareRole] = useState<"VIEWER" | "EDITOR" | "OWNER">("VIEWER");
 
+  // Scheduled watermarked subscriptions & personal snapshots modal
+  const [subModalOpen, setSubModalOpen] = useState(false);
+  const [subModalTab, setSubModalTab] = useState<"schedules" | "snapshots">("schedules");
+  const [subscriptions, setSubscriptions] = useState<LiveReportSubscription[]>([]);
+  const [snapshots, setSnapshots] = useState<LiveReportSnapshot[]>([]);
+  const [loadingSubs, setLoadingSubs] = useState(false);
+  const [subName, setSubName] = useState("");
+  const [subCron, setSubCron] = useState("0 8 * * 1");
+  const [subTz, setSubTz] = useState("Asia/Shanghai");
+  const [subUsers, setSubUsers] = useState(session.actor || "");
+  const [subGroups, setSubGroups] = useState("");
+  const [subAttachPdf, setSubAttachPdf] = useState(false);
+  const [subTtlHours, setSubTtlHours] = useState("168");
+  const [subBusyId, setSubBusyId] = useState("");
+
   const selectedReport = useMemo(
     () => reports.find((r) => r.reportId === selectedId) ?? null,
     [reports, selectedId],
@@ -125,6 +152,133 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
     void loadAll();
   }, [loadAll]);
 
+  const loadSubscriptionsAndSnapshots = useCallback(
+    async (reportId: string) => {
+      if (!reportId) return;
+      setLoadingSubs(true);
+      try {
+        const [subs, snaps] = await Promise.all([
+          listLiveReportSubscriptions(session, reportId).catch(() => [] as LiveReportSubscription[]),
+          listLiveReportSnapshots(session, reportId).catch(() => [] as LiveReportSnapshot[]),
+        ]);
+        setSubscriptions(subs);
+        setSnapshots(snaps);
+      } finally {
+        setLoadingSubs(false);
+      }
+    },
+    [session],
+  );
+
+  const openSubscriptionModal = async (initialTab: "schedules" | "snapshots" = "schedules") => {
+    if (!selectedId) return;
+    setSubModalTab(initialTab);
+    setSubModalOpen(true);
+    await loadSubscriptionsAndSnapshots(selectedId);
+  };
+
+  const handleCreateSubscription = async () => {
+    if (!selectedId || !subName.trim()) return;
+    const recipientUsers = subUsers
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const recipientGroups = subGroups
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    setSubBusyId("create");
+    try {
+      const created = await createLiveReportSubscription(session, selectedId, {
+        name: subName.trim(),
+        cronExpr: subCron.trim(),
+        timezone: subTz.trim() || "UTC",
+        recipientUsers,
+        recipientGroups,
+        attachPdfOnDirectEmail: subAttachPdf,
+        snapshotTtlHours: Math.max(1, Math.min(8760, Number(subTtlHours) || 168)),
+      });
+      toast(t("liveReports.subCreatedToast", { name: created.name }), { tone: "success" });
+      setSubName("");
+      await loadSubscriptionsAndSnapshots(selectedId);
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setSubBusyId("");
+    }
+  };
+
+  const handleRunSubscriptionNow = async (subId: string) => {
+    if (!selectedId) return;
+    setSubBusyId(`run:${subId}`);
+    try {
+      const res = await runLiveReportSubscription(session, selectedId, subId);
+      toast(
+        t("liveReports.subRunDoneToast", {
+          recipients: res.recipientsResolved,
+          snapshots: res.snapshotsCreated,
+          groups: res.groupNoticesQueued,
+        }),
+        { tone: "success" },
+      );
+      await loadSubscriptionsAndSnapshots(selectedId);
+      if (res.snapshotsCreated > 0) {
+        setSubModalTab("snapshots");
+      }
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setSubBusyId("");
+    }
+  };
+
+  const handleToggleSubscription = async (sub: LiveReportSubscription) => {
+    if (!selectedId) return;
+    setSubBusyId(`toggle:${sub.subscriptionId}`);
+    try {
+      await updateLiveReportSubscription(session, selectedId, sub.subscriptionId, { enabled: !sub.enabled });
+      await loadSubscriptionsAndSnapshots(selectedId);
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setSubBusyId("");
+    }
+  };
+
+  const handleDeleteSubscription = async (subId: string) => {
+    if (!selectedId) return;
+    setSubBusyId(`del:${subId}`);
+    try {
+      await deleteLiveReportSubscription(session, selectedId, subId);
+      toast(t("liveReports.subDeletedToast"), { tone: "success" });
+      await loadSubscriptionsAndSnapshots(selectedId);
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setSubBusyId("");
+    }
+  };
+
+  const handleDownloadSnapshot = async (snap: LiveReportSnapshot) => {
+    setSubBusyId(`dl:${snap.snapshotId}`);
+    try {
+      const res = await downloadLiveReportSnapshot(session, snap.snapshotId);
+      const url = URL.createObjectURL(res.blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = res.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast(t("liveReports.snapDownloadedToast", { filename: res.filename }), { tone: "success" });
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setSubBusyId("");
+    }
+  };
+
   const handleSelectReport = useCallback(
     async (rpt: LiveReport) => {
       setSelectedId(rpt.reportId);
@@ -147,6 +301,26 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
     },
     [session, t, toast],
   );
+
+  // Handle authenticated inbox deep-link (?reportId=...&snapshotId=...)
+  useEffect(() => {
+    if (reports.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const targetReportId = params.get("reportId");
+    const targetSnapId = params.get("snapshotId");
+    if (targetReportId && !selectedId) {
+      const match = reports.find((r) => r.reportId === targetReportId);
+      if (match) {
+        void handleSelectReport(match).then(() => {
+          if (targetSnapId) {
+            setSubModalTab("snapshots");
+            setSubModalOpen(true);
+            void loadSubscriptionsAndSnapshots(match.reportId);
+          }
+        });
+      }
+    }
+  }, [reports, selectedId, handleSelectReport, loadSubscriptionsAndSnapshots]);
 
   const startNewReport = () => {
     const defaultOT = objectTypeNames[0] || "";
@@ -390,6 +564,14 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
                 data-testid="live-reports-export-pdf-btn"
               >
                 {t("liveReports.btnExportPdf")}
+              </Button>
+              <Button
+                size="sm"
+                icon={<CalendarClock size={13} />}
+                onClick={() => void openSubscriptionModal("schedules")}
+                data-testid="live-reports-subscriptions-btn"
+              >
+                {t("liveReports.btnSubscriptions")}
               </Button>
               {isOwner && (
                 <Button size="sm" icon={<Share2 size={13} />} onClick={() => setShareModalOpen(true)}>
@@ -960,6 +1142,230 @@ export function LiveReportsView({ ontology, session }: LiveReportsViewProps) {
               {t("liveReports.btnSaveShares")}
             </Button>
           </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={subModalOpen}
+        onClose={() => setSubModalOpen(false)}
+        title={t("liveReports.subModalTitle")}
+      >
+        <div className="space-y-4" data-testid="live-report-subscriptions-modal">
+          <p className="text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+            {t("liveReports.subModalIntro")}
+          </p>
+
+          <SegmentedControl
+            value={subModalTab}
+            onChange={(v) => setSubModalTab(v as "schedules" | "snapshots")}
+            options={[
+              { value: "schedules", label: `${t("liveReports.subTabSchedules")} (${subscriptions.length})` },
+              { value: "snapshots", label: `${t("liveReports.subTabSnapshots")} (${snapshots.length})` },
+            ]}
+          />
+
+          {loadingSubs ? (
+            <div className="py-6 flex justify-center">
+              <Spinner />
+            </div>
+          ) : subModalTab === "schedules" ? (
+            <div className="space-y-4">
+              {canEdit && (
+                <div
+                  className="rounded-lg border p-3 space-y-3"
+                  style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-2)" }}
+                >
+                  <div className="text-xs font-semibold" style={{ color: "var(--text-primary)" }}>
+                    {t("liveReports.subCreateTitle")}
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <FieldLabel>{t("liveReports.subNameLabel")}</FieldLabel>
+                      <Input
+                        className="w-full"
+                        value={subName}
+                        onChange={(e) => setSubName(e.target.value)}
+                        placeholder={t("liveReports.subNamePlaceholder")}
+                        data-testid="report-sub-name-input"
+                      />
+                    </div>
+                    <div>
+                      <FieldLabel>{t("liveReports.subCronLabel")}</FieldLabel>
+                      <Input
+                        className="w-full font-mono"
+                        value={subCron}
+                        onChange={(e) => setSubCron(e.target.value)}
+                        data-testid="report-sub-cron-input"
+                      />
+                    </div>
+                    <div>
+                      <FieldLabel>{t("liveReports.subTzLabel")}</FieldLabel>
+                      <Input
+                        className="w-full"
+                        value={subTz}
+                        onChange={(e) => setSubTz(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <FieldLabel>{t("liveReports.subTtlLabel")}</FieldLabel>
+                      <Input
+                        className="w-full"
+                        type="number"
+                        min={1}
+                        max={8760}
+                        value={subTtlHours}
+                        onChange={(e) => setSubTtlHours(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <FieldLabel>{t("liveReports.subUsersLabel")}</FieldLabel>
+                      <Input
+                        className="w-full"
+                        value={subUsers}
+                        onChange={(e) => setSubUsers(e.target.value)}
+                        placeholder={t("liveReports.subUsersPlaceholder")}
+                        data-testid="report-sub-users-input"
+                      />
+                    </div>
+                    <div>
+                      <FieldLabel>{t("liveReports.subGroupsLabel")}</FieldLabel>
+                      <Input
+                        className="w-full"
+                        value={subGroups}
+                        onChange={(e) => setSubGroups(e.target.value)}
+                        placeholder={t("liveReports.subGroupsPlaceholder")}
+                      />
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs cursor-pointer" style={{ color: "var(--text-secondary)" }}>
+                    <input
+                      type="checkbox"
+                      checked={subAttachPdf}
+                      onChange={(e) => setSubAttachPdf(e.target.checked)}
+                    />
+                    <span>{t("liveReports.subAttachPdfLabel")}</span>
+                  </label>
+                  <div className="flex justify-end">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      icon={<Plus size={13} />}
+                      loading={subBusyId === "create"}
+                      disabled={!subName.trim() || (!subUsers.trim() && !subGroups.trim())}
+                      onClick={() => void handleCreateSubscription()}
+                      data-testid="report-sub-create-btn"
+                    >
+                      {t("liveReports.subCreateBtn")}
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {subscriptions.length === 0 ? (
+                <EmptyState title={t("liveReports.subEmpty")} />
+              ) : (
+                <div className="space-y-2 max-h-[260px] overflow-y-auto pr-1">
+                  {subscriptions.map((sub) => (
+                    <div
+                      key={sub.subscriptionId}
+                      className="rounded-lg border p-3 flex flex-wrap items-center justify-between gap-2"
+                      style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-2)" }}
+                      data-testid={`report-sub-row-${sub.subscriptionId}`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <strong className="text-xs" style={{ color: "var(--text-primary)" }}>
+                            {sub.name}
+                          </strong>
+                          <Badge tone={sub.enabled ? "green" : "neutral"}>
+                            {sub.enabled ? t("liveReports.subEnabledBadge") : t("liveReports.subDisabledBadge")}
+                          </Badge>
+                          <Badge tone="blue" mono>
+                            {sub.cronExpr} · {sub.timezone}
+                          </Badge>
+                          {sub.attachPdfOnDirectEmail && (
+                            <Badge tone="amber">{t("liveReports.subDirectPdfBadge")}</Badge>
+                          )}
+                        </div>
+                        <div className="text-[11px] font-mono" style={{ color: "var(--text-muted)" }}>
+                          {sub.nextRunAt ? `${t("liveReports.subNextRun")}: ${new Date(sub.nextRunAt).toLocaleString()}` : ""}
+                          {sub.lastRunAt ? ` · ${t("liveReports.subLastRun")}: ${new Date(sub.lastRunAt).toLocaleString()}` : ""}
+                        </div>
+                      </div>
+                      {canEdit && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <Button
+                            size="xs"
+                            variant="primary"
+                            icon={<Play size={11} />}
+                            loading={subBusyId === `run:${sub.subscriptionId}`}
+                            onClick={() => void handleRunSubscriptionNow(sub.subscriptionId)}
+                            data-testid={`report-sub-run-btn-${sub.subscriptionId}`}
+                          >
+                            {t("liveReports.subRunNowBtn")}
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="default"
+                            loading={subBusyId === `toggle:${sub.subscriptionId}`}
+                            onClick={() => void handleToggleSubscription(sub)}
+                          >
+                            {sub.enabled ? t("liveReports.subDisableBtn") : t("liveReports.subEnableBtn")}
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            icon={<Trash2 size={11} />}
+                            loading={subBusyId === `del:${sub.subscriptionId}`}
+                            onClick={() => void handleDeleteSubscription(sub.subscriptionId)}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : snapshots.length === 0 ? (
+            <EmptyState title={t("liveReports.snapEmpty")} />
+          ) : (
+            <div className="space-y-2 max-h-[360px] overflow-y-auto pr-1" data-testid="report-snapshots-list">
+              {snapshots.map((sn) => (
+                <div
+                  key={sn.snapshotId}
+                  className="rounded-lg border p-3 flex flex-wrap items-center justify-between gap-2"
+                  style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-2)" }}
+                  data-testid={`report-snap-row-${sn.snapshotId}`}
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <strong className="text-xs font-mono break-all" style={{ color: "var(--text-primary)" }}>
+                        {sn.filename || sn.snapshotId}
+                      </strong>
+                      <Badge tone="green" mono>{sn.recipientId}</Badge>
+                      <Badge tone="neutral" mono>{Math.max(1, Math.round(sn.sizeBytes / 1024))} KB</Badge>
+                    </div>
+                    <div className="text-[11px] font-mono break-all" style={{ color: "var(--text-muted)" }}>
+                      {t("liveReports.snapWatermarkLabel")}: {sn.watermarkText}
+                    </div>
+                    <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      {t("liveReports.snapExpiresAt")}: {new Date(sn.expiresAt).toLocaleString()}
+                    </div>
+                  </div>
+                  <Button
+                    size="xs"
+                    variant="primary"
+                    icon={<Download size={11} />}
+                    loading={subBusyId === `dl:${sn.snapshotId}`}
+                    onClick={() => void handleDownloadSnapshot(sn)}
+                    data-testid={`report-snap-download-btn-${sn.snapshotId}`}
+                  >
+                    {t("liveReports.snapDownloadBtn")}
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </Modal>
     </div>

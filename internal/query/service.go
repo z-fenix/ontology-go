@@ -165,8 +165,13 @@ type Service struct {
 	ActionServiceURL string
 
 	// Attachments serves two-phase S3 attachment upload presigning and authorization-gated downloads.
-	Attachments  *attachment.Manager
-	TenantPolicy *auth.RuntimePolicy
+	Attachments *attachment.Manager
+	// ReportBlobs overrides S3 blob storage for scheduled Live Report PDF snapshots (falls back to Attachments.Blobs).
+	ReportBlobs attachment.BlobStorage
+	// RecipientAuth resolves active IAM users and their real-time groups, roles, clearance, and CBAC markings
+	// during per-recipient scheduled Live Report subscription evaluation.
+	RecipientAuth RecipientAuthResolver
+	TenantPolicy  *auth.RuntimePolicy
 
 	// Notify emits in-app & multi-channel notifications for extraction review alerts and object @mentions.
 	Notify *notify.Service

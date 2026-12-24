@@ -63,6 +63,8 @@ const WIDGET_KINDS: Array<{ value: WorkshopWidgetSpec["kind"]; zh: string; en: s
   { value: "action_panel", zh: "受控动作面板 (action_panel)", en: "Action Panel (action_panel)" },
   { value: "scenario_bar", zh: "沙箱切换条 (scenario_bar)", en: "Scenario Bar (scenario_bar)" },
   { value: "map", zh: "空间态势地图 (map)", en: "Geo Map (map)" },
+  { value: "spatial_map", zh: "多图层空间态势地图 (spatial_map)", en: "Multi-Layer Spatial Map (spatial_map)" },
+  { value: "operational_queue", zh: "运营 SLA 分诊队列 (operational_queue)", en: "Operational SLA Queue (operational_queue)" },
   { value: "markdown_card", zh: "动态简报卡片 (markdown_card)", en: "Dynamic Markdown Card (markdown_card)" },
   { value: "object_diff", zh: "对象属性对比 (object_diff)", en: "Object Property Diff (object_diff)" },
 ];
