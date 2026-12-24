@@ -1,15 +1,17 @@
 import { CheckCircle2, Clock, RefreshCw, ShieldCheck, XCircle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { approveActionRequest, executeApprovedRequest, getActionApproval, listActionApprovals, rejectActionRequest, type SessionConfig } from "../api";
 import { Badge, Button, Callout, Card, CardBody, CardHeader, EmptyState, Input, SegmentedControl, useToast, type BadgeTone } from "../design-system";
 import { getCurrentLocale } from "../i18n";
+import { translateApiError } from "../i18n/ontology";
 import type { ApprovalRequest } from "../types";
 
 interface ActionApprovalCenterProps {
   session: SessionConfig;
   /** The request somebody followed a link to: it comes first and is marked. */
   linkedId?: string;
-  onApprovalsChanged?: (pendingCount: number) => void;
+  onApprovalsChanged?: () => void;
 }
 
 function approvalTone(status: string): BadgeTone {
@@ -30,38 +32,40 @@ function approvalTone(status: string): BadgeTone {
 }
 
 export function ActionApprovalCenter({ session, linkedId, onApprovalsChanged }: ActionApprovalCenterProps) {
+  const { t } = useTranslation();
   const isEn = getCurrentLocale() === "en-US";
   const { toast } = useToast();
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [items, setItems] = useState<ApprovalRequest[]>([]);
   const [commentById, setCommentById] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState("");
+  /** What went wrong, and with which request; without one it concerns the list. */
+  const [err, setErr] = useState<{ id?: string; text: string } | null>(null);
 
   const load = useCallback(async () => {
     setBusy(true);
-    setErr("");
+    setErr(null);
     try {
       const list = await listActionApprovals(session, statusFilter || undefined);
       setItems(list);
-      onApprovalsChanged?.(list.filter((r) => r.status === "PENDING_APPROVAL").length);
+      onApprovalsChanged?.();
       if (linkedId && !statusFilter) {
         const linked = list.find((r) => r.id === linkedId) ?? (await getActionApproval(session, linkedId).catch(() => null));
         if (linked) setItems([linked, ...list.filter((r) => r.id !== linkedId)]);
         else {
-          setErr(
-            isEn
+          setErr({
+            text: isEn
               ? `The approval ${linkedId} that the link points to could not be opened: it may not exist, or you may not be allowed to see it.`
               : `无法打开链接指向的审批单 ${linkedId}：它可能不存在，或者您无权查看。`,
-          );
+          });
         }
       }
     } catch (e) {
-      setErr((e as Error).message);
+      setErr({ text: translateApiError(e, t) });
     } finally {
       setBusy(false);
     }
-  }, [session, linkedId, statusFilter, onApprovalsChanged, isEn]);
+  }, [session, linkedId, statusFilter, onApprovalsChanged, isEn, t]);
 
   useEffect(() => {
     void load();
@@ -69,7 +73,7 @@ export function ActionApprovalCenter({ session, linkedId, onApprovalsChanged }: 
 
   const handleDecision = async (id: string, decision: "APPROVE" | "REJECT") => {
     setBusy(true);
-    setErr("");
+    setErr(null);
     try {
       const comment = commentById[id] || "";
       if (decision === "APPROVE") {
@@ -94,7 +98,8 @@ export function ActionApprovalCenter({ session, linkedId, onApprovalsChanged }: 
       }
       await load();
     } catch (e) {
-      setErr((e as Error).message);
+      await load(); // an approval that could not be carried out changed the request all the same
+      setErr({ id, text: translateApiError(e, t) });
     } finally {
       setBusy(false);
     }
@@ -102,16 +107,32 @@ export function ActionApprovalCenter({ session, linkedId, onApprovalsChanged }: 
 
   const handleExecute = async (id: string) => {
     setBusy(true);
-    setErr("");
+    setErr(null);
     try {
       await executeApprovedRequest(session, id);
       toast(isEn ? "Action executed & committed" : "动作已执行", { tone: "success" });
       await load();
     } catch (e) {
       await load();
-      setErr((e as Error).message);
+      setErr({ id, text: translateApiError(e, t) });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const whyNot = (req: ApprovalRequest) => {
+    switch (req.cannotDecideCode) {
+      case "SELF_APPROVAL_FORBIDDEN":
+        return t("actionApprovals.ownRequest");
+      case "ALREADY_DECIDED":
+        return t("actionApprovals.alreadyDecided");
+      case "APPROVAL_FORBIDDEN": {
+        const stage = req.stages[req.currentStage];
+        const approvers = [...(stage?.approverGroups ?? []), stage?.approverRelation].filter(Boolean).join(isEn ? ", " : "、");
+        return t("actionApprovals.otherApprovers", { approvers });
+      }
+      default:
+        return t("actionApprovals.undetermined");
     }
   };
 
@@ -146,7 +167,7 @@ export function ActionApprovalCenter({ session, linkedId, onApprovalsChanged }: 
             {isEn ? `${items.length} request(s)` : `共 ${items.length} 条审批单`}
           </span>
         </div>
-        {err && <Callout tone="danger">{err}</Callout>}
+        {err && !items.some((r) => r.id === err.id) && <Callout tone="danger">{err.text}</Callout>}
         {items.length === 0 ? (
           <EmptyState
             title={isEn ? "No action approval requests" : "当前暂无动作审批单"}
@@ -242,7 +263,13 @@ export function ActionApprovalCenter({ session, linkedId, onApprovalsChanged }: 
                   </div>
                 )}
 
-                {req.status === "APPROVED" && requester === session.actor && (
+                {err?.id === req.id && (
+                  <div role="alert" className="mt-2">
+                    <Callout tone="danger">{err.text}</Callout>
+                  </div>
+                )}
+
+                {req.canExecute && (
                   <div className="mt-3">
                     <Button
                       size="sm"
@@ -256,7 +283,9 @@ export function ActionApprovalCenter({ session, linkedId, onApprovalsChanged }: 
                   </div>
                 )}
 
-                {req.status === "PENDING_APPROVAL" && (
+                {req.status === "PENDING_APPROVAL" && !req.canDecide && <p className="mt-3 text-xs text-slate-500">{whyNot(req)}</p>}
+
+                {req.status === "PENDING_APPROVAL" && req.canDecide && (
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     <div className="min-w-[200px] flex-1">
                       <Input

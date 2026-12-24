@@ -51,6 +51,8 @@ interface Item {
   status: string;
   /** What the user can do about it: decide, or go on with their own request after its approval. */
   open?: "decide" | "continue";
+  /** Why it could not be carried out after its approval. */
+  failure?: string;
   createdAt: string;
 }
 
@@ -62,8 +64,10 @@ const fromAgent = (a: AgentApproval): Item => ({
   details: a.payload,
   requester: a.requesterId,
   role: a.requiredApproverRole ?? "",
-  status: a.status,
+  // "Approved" alone would read as if it had been carried out.
+  status: a.executionStatus === "FAILED" ? "EXECUTION_FAILED" : a.executionStatus === "WAITING_FOR_REQUESTER" ? a.executionStatus : a.status,
   open: a.status === "PENDING" ? "decide" : undefined,
+  failure: a.executionError,
   createdAt: a.createdAt,
 });
 
@@ -78,6 +82,7 @@ const fromWorkflow = (r: AgentWorkflowRun): Item => ({
   role: String(r.checkpointPayload?.approverRole ?? ""),
   status: r.status,
   open: r.status === "WAITING_APPROVAL" ? "decide" : undefined,
+  failure: r.status === "FAILED" ? r.errorMessage : undefined,
   createdAt: r.startedAt,
 });
 
@@ -100,7 +105,7 @@ export async function listAgentItems(session: SessionConfig, scope: "pending" | 
 function statusTone(item: Item): BadgeTone {
   if (item.open || item.status === "WAITING_FOR_REQUESTER") return "amber";
   if (item.status === "APPROVED" || item.status === "SUCCEEDED") return "green";
-  return ["REJECTED", "FAILED", "EXPIRED", "CANCELLED"].includes(item.status) ? "red" : "neutral";
+  return ["REJECTED", "FAILED", "EXECUTION_FAILED", "EXPIRED", "CANCELLED"].includes(item.status) ? "red" : "neutral";
 }
 
 /** Lists what agents and workflows of one ontology ask a human to decide, takes the decision, and lets requesters go on. */
@@ -257,6 +262,7 @@ export function AgentApprovalCenter({ session, linkedId, onApprovalsChanged }: A
                     {JSON.stringify(item.details, null, 2)}
                   </pre>
                 )}
+                {item.failure && <Callout tone="danger">{item.failure}</Callout>}
                 {item.open === "continue" && (
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-[200px] flex-1 text-[12px]" style={{ color: "var(--text-secondary)" }}>

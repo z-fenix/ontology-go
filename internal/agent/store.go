@@ -352,8 +352,18 @@ func (m *MemoryStore) GetApproval(_ context.Context, id string) (*Approval, erro
 	if !ok {
 		return nil, ErrNotFound
 	}
+	return m.withExecution(a), nil
+}
+
+// withExecution returns a copy of a that tells what came of it.
+func (m *MemoryStore) withExecution(a *Approval) *Approval {
 	cp := *a
-	return &cp, nil
+	for _, c := range m.toolCalls[a.SessionID] {
+		if c.CallID == a.CallID {
+			cp.setExecution(c.Status, c.ResultSummary)
+		}
+	}
+	return &cp
 }
 
 func (m *MemoryStore) ListApprovals(_ context.Context, f ApprovalFilter) ([]*Approval, error) {
@@ -389,8 +399,7 @@ func (m *MemoryStore) ListApprovals(_ context.Context, f ApprovalFilter) ([]*App
 				continue
 			}
 		}
-		cp := *a
-		out = append(out, &cp)
+		out = append(out, m.withExecution(a))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	if f.Limit > 0 && len(out) > f.Limit {
@@ -873,12 +882,12 @@ INSERT INTO agent.approval (
 
 func scanApproval(row pgx.Row) (*Approval, error) {
 	var a Approval
-	var kind, status string
+	var kind, status, callStatus, callSummary string
 	var pRaw, dRaw []byte
 	err := row.Scan(
 		&a.ApprovalID, &a.SessionID, &a.TurnID, &a.CallID, &a.Ontology, &a.TaskID, &a.RequesterID,
 		&a.RequiredApproverRole, &kind, &a.Title, &a.Summary, &pRaw, &dRaw, &status,
-		&a.DecidedBy, &a.DecisionNote, &a.DecidedAt, &a.CreatedAt,
+		&a.DecidedBy, &a.DecisionNote, &a.DecidedAt, &a.CreatedAt, &callStatus, &callSummary,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -890,12 +899,15 @@ func scanApproval(row pgx.Row) (*Approval, error) {
 	a.Status = ApprovalStatus(status)
 	_ = json.Unmarshal(pRaw, &a.Payload)
 	_ = json.Unmarshal(dRaw, &a.Diff)
+	a.setExecution(callStatus, callSummary)
 	return &a, nil
 }
 
 const approvalCols = `approval_id, session_id, turn_id, call_id, ontology, task_id, requester_id,
   required_approver_role, kind, title, summary, payload_json, diff_json, status,
-  decided_by, decision_note, decided_at, created_at`
+  decided_by, decision_note, decided_at, created_at,
+  coalesce((SELECT c.status FROM agent.tool_call c WHERE c.org_id = approval.org_id AND c.session_id = approval.session_id AND c.call_id = approval.call_id), ''),
+  coalesce((SELECT c.result_summary FROM agent.tool_call c WHERE c.org_id = approval.org_id AND c.session_id = approval.session_id AND c.call_id = approval.call_id), '')`
 
 func (p *PGStore) GetApproval(ctx context.Context, approvalID string) (*Approval, error) {
 	return scanApproval(p.Pool.QueryRow(ctx, `SELECT `+approvalCols+` FROM agent.approval WHERE org_id = $1 AND approval_id = $2`, tenant.OrgFrom(ctx), approvalID))

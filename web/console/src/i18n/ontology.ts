@@ -89,6 +89,7 @@ const FALLBACK_ENUM_LABELS: Record<string, { "zh-CN": string; "en-US": string }>
   WAITING_FOR_REQUESTER: { "zh-CN": "待发起人恢复", "en-US": "Awaiting Requester" },
   SUCCEEDED: { "zh-CN": "执行成功", "en-US": "Succeeded" },
   FAILED: { "zh-CN": "执行失败", "en-US": "Failed" },
+  EXECUTION_FAILED: { "zh-CN": "已批准，执行失败", "en-US": "Approved, Failed" },
   REJECTED: { "zh-CN": "已驳回", "en-US": "Rejected" },
   SKIPPED: { "zh-CN": "已跳过", "en-US": "Skipped" },
   PENDING: { "zh-CN": "排队中", "en-US": "Pending" },

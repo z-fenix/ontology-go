@@ -705,6 +705,63 @@ func (e *Engine) approverStanding(ctx context.Context, approver Actor, stage Req
 	return met, nil
 }
 
+// authorizeVote returns the requirements of the current stage that approver meets, or why they may not decide it.
+func (e *Engine) authorizeVote(ctx context.Context, ar *ApprovalRequest, approver Actor, stage *RequestStage) ([]string, error) {
+	// Opened before the object was recorded, or before its name included the organization.
+	if stage.ApproverRelation != "" && !authz.NamesOwnObject(ctx, stage.Object) {
+		if err := e.resolveStageObject(ctx, ar, stage); err != nil {
+			return nil, err
+		}
+	}
+	standing, err := e.approverStanding(ctx, approver, *stage)
+	if err != nil {
+		return nil, err
+	}
+	if len(standing) == 0 {
+		return nil, apperr.New(http.StatusForbidden, "APPROVAL_FORBIDDEN", "actor %q is not authorized to decide stage %q", approver.ID, stage.Name)
+	}
+	requesters, err := e.requesters(ctx, ar)
+	if err != nil {
+		return nil, err
+	}
+	voter := person(approver)
+	if requesters[voter] || requesters[approver.ID] {
+		return nil, apperr.New(http.StatusForbidden, "SELF_APPROVAL_FORBIDDEN", "%q took part in this request; another approver must decide it", voter)
+	}
+	for _, d := range ar.Decisions {
+		if d.StageIndex == ar.CurrentStage && d.ApproverID == voter {
+			return nil, apperr.Conflict("ALREADY_DECIDED", "%q has already voted on stage %q", voter, stage.Name)
+		}
+	}
+	return standing, nil
+}
+
+// ApprovalView is a request as one caller sees it.
+type ApprovalView struct {
+	*ApprovalRequest
+	// CanDecide tells whether the caller may approve or reject the current stage.
+	CanDecide bool `json:"canDecide"`
+	// CannotDecideCode is the error that a decision of the caller on a pending request would be refused with.
+	CannotDecideCode string `json:"cannotDecideCode,omitempty"`
+	// CanExecute tells whether the approved request waits for the caller to have it carried out.
+	CanExecute bool `json:"canExecute"`
+}
+
+// viewFor tells actor, who may see the request, what they can do about it.
+func (e *Engine) viewFor(ctx context.Context, actor Actor, ar *ApprovalRequest) ApprovalView {
+	view := ApprovalView{ApprovalRequest: ar, CanExecute: mayExecute(actor, ar) == nil}
+	if ar.Status != StatusPendingApproval || ar.CurrentStage < 0 || ar.CurrentStage >= len(ar.Stages) {
+		return view
+	}
+	stage := ar.Stages[ar.CurrentStage]
+	if _, err := e.authorizeVote(actorCtx(ctx, actor), ar, actor, &stage); err != nil {
+		view.CannotDecideCode = apperr.As(err).Code
+		return view
+	}
+	view.CanDecide = true
+	return view
+}
+
 // ListApprovals returns approval requests for ontology (evaluating any overdue timeouts first).
 func (e *Engine) ListApprovals(ctx context.Context, ontology, status, actionType string, limit int) ([]*ApprovalRequest, error) {
 	if e.Approvals == nil {
@@ -772,31 +829,10 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 		return nil, apperr.New(http.StatusInternalServerError, "INVALID_STAGE", "invalid approval stage index %d", ar.CurrentStage)
 	}
 	stage := ar.Stages[ar.CurrentStage]
-	// Opened before the object was recorded, or before its name included the organization.
-	if stage.ApproverRelation != "" && !authz.NamesOwnObject(ctx, stage.Object) {
-		if err := e.resolveStageObject(ctx, ar, &stage); err != nil {
-			return nil, err
-		}
-	}
-	standing, err := e.approverStanding(ctx, approver, stage)
-	if err != nil {
-		return nil, err
-	}
-	if len(standing) == 0 {
-		return nil, apperr.New(http.StatusForbidden, "APPROVAL_FORBIDDEN", "actor %q is not authorized to decide stage %q", approver.ID, stage.Name)
-	}
-	requesters, err := e.requesters(ctx, ar)
-	if err != nil {
-		return nil, err
-	}
 	voter := person(approver)
-	if requesters[voter] || requesters[approver.ID] {
-		return nil, apperr.New(http.StatusForbidden, "SELF_APPROVAL_FORBIDDEN", "%q took part in this request; another approver must decide it", voter)
-	}
-	for _, d := range ar.Decisions {
-		if d.StageIndex == ar.CurrentStage && d.ApproverID == voter {
-			return nil, apperr.Conflict("ALREADY_DECIDED", "%q has already voted on stage %q", voter, stage.Name)
-		}
+	standing, err := e.authorizeVote(ctx, ar, approver, &stage)
+	if err != nil {
+		return nil, err
 	}
 
 	now := e.nowTime()
@@ -823,7 +859,7 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 			return nil, err
 		}
 		e.reopenScenario(ctx, ar)
-		e.notifyApprovalDecided(ctx, ar, voter, "REJECTED", comment)
+		e.notifyApprovalDecided(ctx, ar, voter, ApprovalRejected, comment)
 		return &ApprovalDecisionResult{Request: ar}, nil
 	}
 
@@ -857,9 +893,9 @@ func (e *Engine) DecideApproval(ctx context.Context, ontology, id string, approv
 	if err := e.Approvals.Update(ctx, ar); err != nil {
 		return nil, err
 	}
-	e.notifyApprovalDecided(ctx, ar, voter, "APPROVED", comment)
-
-	return e.finishApproved(ctx, ar, voter, "")
+	res, err := e.finishApproved(ctx, ar, voter, "")
+	e.notifyApprovalDecided(context.WithoutCancel(ctx), ar, voter, ar.Status, comment)
+	return res, err
 }
 
 // ExecuteApproved carries out an approved request that waits for its requester's credentials, with those of the
@@ -870,13 +906,21 @@ func (e *Engine) ExecuteApproved(ctx context.Context, ontology, id string, actor
 	if err != nil {
 		return nil, err
 	}
-	if person(actor) != person(ar.Actor) {
-		return nil, apperr.New(http.StatusForbidden, "REQUESTER_ONLY", "only %q can have approval request %s carried out", person(ar.Actor), ar.ID)
-	}
-	if ar.Status != ApprovalApproved || len(ar.Decisions) == 0 {
-		return nil, apperr.Conflict("APPROVAL_NOT_WAITING", "approval request %s is %s and not waiting to be carried out", ar.ID, ar.Status)
+	if err := mayExecute(actor, ar); err != nil {
+		return nil, err
 	}
 	return e.finishApproved(ctx, ar, ar.Decisions[len(ar.Decisions)-1].ApproverID, actor.RawAuthHeader)
+}
+
+// mayExecute returns why actor cannot have a request carried out, or nil.
+func mayExecute(actor Actor, ar *ApprovalRequest) error {
+	if person(actor) != person(ar.Actor) {
+		return apperr.New(http.StatusForbidden, "REQUESTER_ONLY", "only %q can have approval request %s carried out", person(ar.Actor), ar.ID)
+	}
+	if ar.Status != ApprovalApproved || len(ar.Decisions) == 0 {
+		return apperr.Conflict("APPROVAL_NOT_WAITING", "approval request %s is %s and not waiting to be carried out", ar.ID, ar.Status)
+	}
+	return nil
 }
 
 // finishApproved carries out an approved request and records the outcome. Without credentials the action needs, the
@@ -890,7 +934,6 @@ func (e *Engine) finishApproved(ctx context.Context, ar *ApprovalRequest, approv
 		if err := e.Approvals.Update(ctx, ar); err != nil {
 			return nil, err
 		}
-		e.notifyApprovalStage(ctx, ar, ar.CurrentStage, false)
 		return &ApprovalDecisionResult{Request: ar}, nil
 	}
 	var applyRes *ApplyResult
@@ -998,7 +1041,7 @@ func (h *Handler) listApprovals(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	visible := []*ApprovalRequest{}
+	visible := []ApprovalView{}
 	for _, ar := range list {
 		ok, err := h.Engine.canSeeApproval(r.Context(), actor, ar)
 		if err != nil {
@@ -1006,7 +1049,7 @@ func (h *Handler) listApprovals(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if ok {
-			visible = append(visible, ar)
+			visible = append(visible, h.Engine.viewFor(r.Context(), actor, ar))
 		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"approvals": visible})
@@ -1032,7 +1075,7 @@ func (h *Handler) getApproval(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, apperr.NotFound("approval request %q not found", id))
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, ar)
+	httpx.WriteJSON(w, http.StatusOK, h.Engine.viewFor(r.Context(), actor, ar))
 }
 
 func (h *Handler) approveRequest(w http.ResponseWriter, r *http.Request) {

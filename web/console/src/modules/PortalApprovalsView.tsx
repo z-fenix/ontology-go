@@ -8,17 +8,21 @@ import type { OntologySummary } from "../types";
 import type { ApprovalTarget } from "../utils/portalLink";
 
 type ApprovalKind = ApprovalTarget["kind"];
-/** A number that is missing could not be determined. */
-type PendingCounts = Partial<Record<ApprovalKind, number>>;
+/**
+ * How many approvals the user can do something about; a number that is missing could not be determined. listed counts
+ * the pending ones that they can see, also those that wait for others.
+ */
+type PendingCounts = Partial<Record<ApprovalKind, number>> & { listed: number };
 
 async function countPending(cfg: SessionConfig): Promise<PendingCounts> {
   const [actions, agents] = await Promise.allSettled([
-    listActionApprovals(cfg, "PENDING_APPROVAL").then((list) => list.length),
+    listActionApprovals(cfg, "PENDING_APPROVAL"),
     listAgentItems(cfg, "pending").then((list) => list.length),
   ]);
   return {
-    actions: actions.status === "fulfilled" ? actions.value : undefined,
+    actions: actions.status === "fulfilled" ? actions.value.filter((r) => r.canDecide).length : undefined,
     agents: agents.status === "fulfilled" ? agents.value : undefined,
+    listed: (actions.status === "fulfilled" ? actions.value.length : 0) + (agents.status === "fulfilled" ? agents.value : 0),
   };
 }
 
@@ -54,7 +58,9 @@ export function PortalApprovalsView({
       setSelected((prev) => {
         if (prev && names.includes(prev.ontology)) return prev;
         const ontology =
-          names.find((name) => total(counts[name]) > 0) ?? (names.includes(session.ontology) ? session.ontology : names[0]);
+          names.find((name) => total(counts[name]) > 0) ??
+          names.find((name) => counts[name].listed > 0) ??
+          (names.includes(session.ontology) ? session.ontology : names[0]);
         return { ontology, kind: !counts[ontology].actions && counts[ontology].agents ? "agents" : "actions" };
       });
     });

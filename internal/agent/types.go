@@ -248,6 +248,32 @@ type Approval struct {
 	DecisionNote         string         `json:"decisionNote,omitempty"`
 	DecidedAt            *time.Time     `json:"decidedAt,omitempty"`
 	CreatedAt            time.Time      `json:"createdAt"`
+	// ExecutionStatus is what came of an approved request: SUCCEEDED, FAILED or WAITING_FOR_REQUESTER. It is empty for
+	// requests that were not approved.
+	ExecutionStatus string `json:"executionStatus,omitempty"`
+	// ExecutionError says why an approved request could not be carried out.
+	ExecutionError string `json:"executionError,omitempty"`
+}
+
+// What came of an approved request, besides waitingForRequester.
+const (
+	ExecutionSucceeded = "SUCCEEDED"
+	ExecutionFailed    = "FAILED"
+)
+
+// setExecution derives what came of an approved request from the record of the tool call it was made for.
+func (a *Approval) setExecution(callStatus, callSummary string) {
+	if a.Status != ApprovalApproved {
+		return
+	}
+	switch callStatus {
+	case "PENDING":
+		a.ExecutionStatus = waitingForRequester
+	case ExecutionFailed:
+		a.ExecutionStatus, a.ExecutionError = ExecutionFailed, callSummary
+	case ExecutionSucceeded:
+		a.ExecutionStatus = ExecutionSucceeded
+	}
 }
 
 // StreamEvent is one persisted SSE event supporting Last-Event-ID resumable replay.

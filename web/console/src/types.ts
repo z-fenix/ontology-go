@@ -951,6 +951,12 @@ export interface ApprovalRequest {
   createdAt: string;
   updatedAt: string;
   decisions: ApprovalDecision[];
+  /** Whether the user may approve or reject the current stage. */
+  canDecide?: boolean;
+  /** The error that a decision of the user on a pending request would be refused with. */
+  cannotDecideCode?: string;
+  /** Whether the approved request waits for the user to have it carried out. */
+  canExecute?: boolean;
 }
 
 export interface WatchDeltaEvent {

@@ -389,17 +389,38 @@ func (rt *Runtime) StartWorkflowRun(
 			run.TemporalWorkflowID, run.TemporalRunID = wfID, tRunID
 			return nil
 		})
-		return rt.waitBrieflyForWorkflowState(ctx, created.ID, 1200*time.Millisecond), nil
+		return rt.waitBrieflyForWorkflowState(ctx, created.ID, nil), nil
 	}
 	return rt.advanceWorkflowRun(ctx, &runIdentity{caller: caller}, def, created)
 }
 
-func (rt *Runtime) waitBrieflyForWorkflowState(ctx context.Context, runID string, maxWait time.Duration) *WorkflowRun {
-	deadline := time.Now().Add(maxWait)
+const (
+	workflowPickupWait = 5 * time.Second // for the worker to act on a signal
+	workflowSettleWait = 1200 * time.Millisecond
+)
+
+// movedOn reports whether a run went on since before was read.
+func (run *WorkflowRun) movedOn(before *WorkflowRun) bool {
+	attempts := func(r *WorkflowRun) (n int) {
+		for _, st := range r.NodeStates {
+			n += st.Attempts
+		}
+		return n
+	}
+	return run.Status != before.Status || run.PendingApprovalNodeID != before.PendingApprovalNodeID || attempts(run) > attempts(before)
+}
+
+// waitBrieflyForWorkflowState returns a run once it stops, or as it is after a short while. A run that has just been
+// signalled still has the state of before until its worker acts on the signal, which is not worth reporting.
+func (rt *Runtime) waitBrieflyForWorkflowState(ctx context.Context, runID string, before *WorkflowRun) *WorkflowRun {
+	settle, pickup := time.Now().Add(workflowSettleWait), time.Now().Add(workflowPickupWait)
 	for {
 		latest, err := rt.Workflows.GetWorkflowRun(ctx, runID)
 		if err == nil && latest != nil {
-			if latest.Status != "RUNNING" || time.Now().After(deadline) {
+			if before != nil && latest.movedOn(before) {
+				before, settle = nil, time.Now().Add(workflowSettleWait)
+			}
+			if before == nil && (latest.Status != "RUNNING" || time.Now().After(settle)) || time.Now().After(pickup) {
 				return latest
 			}
 		}
@@ -485,7 +506,7 @@ func (rt *Runtime) ResumeWorkflowRun(
 			return nil, fmt.Errorf("signal Temporal workflow approval: %w", err)
 		}
 		rt.notifyWorkflowApprovalDecided(ctx, run, nodeID, caller.ID, dec, comment)
-		return rt.waitBrieflyForWorkflowState(ctx, run.ID, 1200*time.Millisecond), nil
+		return rt.waitBrieflyForWorkflowState(ctx, run.ID, run), nil
 	}
 	who := &runIdentity{caller: rt.takeCaller(workflowCallerKey(run.ID), caller, run.starter(ctx))}
 	now := time.Now().UTC()
@@ -612,7 +633,7 @@ func (rt *Runtime) RetryWorkflowStep(
 		}); err != nil {
 			return nil, fmt.Errorf("signal Temporal workflow retry: %w", err)
 		}
-		return rt.waitBrieflyForWorkflowState(ctx, run.ID, 1200*time.Millisecond), nil
+		return rt.waitBrieflyForWorkflowState(ctx, run.ID, run), nil
 	}
 	// Reset target node to PENDING while preserving Attempts counter and disabling simulateError override.
 	st.Status = "PENDING"
@@ -669,7 +690,7 @@ func (rt *Runtime) ContinueWorkflowRun(ctx context.Context, caller Caller, runID
 		}); err != nil {
 			return nil, fmt.Errorf("signal Temporal workflow continue: %w", err)
 		}
-		return rt.waitBrieflyForWorkflowState(ctx, run.ID, 1200*time.Millisecond), nil
+		return rt.waitBrieflyForWorkflowState(ctx, run.ID, run), nil
 	}
 	claimed, err := rt.Workflows.ClaimWorkflowRun(ctx, run.ID, waitingForRequester)
 	if err != nil {
@@ -800,6 +821,9 @@ func (rt *Runtime) ExecuteWorkflowNodeActivity(ctx context.Context, runID, nodeI
 			cur.Error = ""
 		}
 		run.NodeStates[nodeID] = cur
+		if run.Status == waitingForRequester && !run.hasStep(waitingForRequester) { // the starter is back
+			run.Status, run.ErrorMessage = "RUNNING", ""
+		}
 		return nil
 	})
 	if err != nil {
@@ -830,8 +854,8 @@ func (rt *Runtime) ExecuteWorkflowNodeActivity(ctx context.Context, runID, nodeI
 	durMs := int(finished.Sub(started).Milliseconds())
 
 	// merge records how the step ended, next to what parallel steps recorded in the meantime.
-	merge := func(status string, record func(run *WorkflowRun, st *WorkflowNodeState)) error {
-		_, err := rt.Workflows.ModifyWorkflowRun(ctx, runID, func(run *WorkflowRun) error {
+	merge := func(status string, record func(run *WorkflowRun, st *WorkflowNodeState)) (*WorkflowRun, error) {
+		return rt.Workflows.ModifyWorkflowRun(ctx, runID, func(run *WorkflowRun) error {
 			st := run.NodeStates[nodeID]
 			st.Status, st.Error = status, ""
 			st.StartedAt, st.FinishedAt, st.DurationMs = &started, &finished, durMs
@@ -842,22 +866,27 @@ func (rt *Runtime) ExecuteWorkflowNodeActivity(ctx context.Context, runID, nodeI
 			run.NodeStates[nodeID] = st
 			return nil
 		})
-		return err
 	}
 	if errors.Is(execErr, errWaitForRequester) {
-		if err := merge(waitingForRequester, func(run *WorkflowRun, _ *WorkflowNodeState) {
+		told := false // about a parallel step
+		stopped, err := merge(waitingForRequester, func(run *WorkflowRun, _ *WorkflowNodeState) {
+			told = run.Status == waitingForRequester
 			run.Status = waitingForRequester
 			run.ErrorMessage = execErr.Error()
-		}); err != nil {
+		})
+		if err != nil {
 			return nil, err
+		}
+		if !told {
+			rt.notifyWorkflowStopped(ctx, stopped)
 		}
 		return &NodeActivityOutcome{NodeID: nodeID, Status: waitingForRequester, WaitingForRequester: true, Error: execErr.Error()}, nil
 	}
 	if execErr != nil {
-		_ = merge("FAILED", func(*WorkflowRun, *WorkflowNodeState) {})
+		_, _ = merge("FAILED", func(*WorkflowRun, *WorkflowNodeState) {})
 		return nil, execErr
 	}
-	if err := merge("SUCCEEDED", func(run *WorkflowRun, st *WorkflowNodeState) {
+	if _, err := merge("SUCCEEDED", func(run *WorkflowRun, st *WorkflowNodeState) {
 		st.Output = out
 		outKey := strings.TrimSpace(node.Config.OutputKey)
 		if outKey == "" {
@@ -905,6 +934,16 @@ func hasActiveEdge(def *WorkflowDef, run *WorkflowRun, nodeID string) bool {
 		}
 	}
 	return first
+}
+
+// hasStep reports whether a step of the run has the given status.
+func (run *WorkflowRun) hasStep(status string) bool {
+	for _, st := range run.NodeStates {
+		if st.Status == status {
+			return true
+		}
+	}
+	return false
 }
 
 func (run *WorkflowRun) setContext(name string, value any) {
@@ -1027,7 +1066,7 @@ func (rt *Runtime) ApplyApprovalDecisionActivity(ctx context.Context, runID stri
 
 // MarkWorkflowNodeFailedActivity persists a terminal node failure while waiting for a retry-step Signal.
 func (rt *Runtime) MarkWorkflowNodeFailedActivity(ctx context.Context, runID, nodeID, errMsg string) error {
-	_, err := rt.Workflows.ModifyWorkflowRun(ctx, runID, func(run *WorkflowRun) error {
+	run, err := rt.Workflows.ModifyWorkflowRun(ctx, runID, func(run *WorkflowRun) error {
 		now := time.Now().UTC()
 		st := run.NodeStates[nodeID]
 		st.Status = "FAILED"
@@ -1041,6 +1080,7 @@ func (rt *Runtime) MarkWorkflowNodeFailedActivity(ctx context.Context, runID, no
 	})
 	if err == nil {
 		metrics.CountAgentWorkflowRun("FAILED")
+		rt.notifyWorkflowStopped(ctx, run)
 	}
 	return err
 }
@@ -1092,7 +1132,16 @@ func (rt *Runtime) FinalizeWorkflowRunActivity(ctx context.Context, runID, statu
 	return err
 }
 
+// advanceWorkflowRun carries out the steps of a run that are due, and tells whoever started it when they are needed.
 func (rt *Runtime) advanceWorkflowRun(ctx context.Context, who *runIdentity, def *WorkflowDef, run *WorkflowRun) (*WorkflowRun, error) {
+	stopped, err := rt.carryOutDueSteps(ctx, who, def, run)
+	if err == nil {
+		rt.notifyWorkflowStopped(ctx, stopped)
+	}
+	return stopped, err
+}
+
+func (rt *Runtime) carryOutDueSteps(ctx context.Context, who *runIdentity, def *WorkflowDef, run *WorkflowRun) (*WorkflowRun, error) {
 	order, err := ValidateWorkflowDAG(def)
 	if err != nil {
 		return nil, err

@@ -117,6 +117,8 @@ describe("the approval centre", () => {
       parameters: { order: "ORD-1" },
       decisions: [],
       actor: { id: "bob" },
+      canDecide: true,
+      canExecute: false,
       createdAt: "2026-12-18T08:00:00Z",
       ...patch,
     }) as unknown as ApprovalRequest;
@@ -138,32 +140,64 @@ describe("the approval centre", () => {
     expect(await screen.findByText("Approved — advanced to stage 2")).toBeTruthy();
     expect(backend.to("POST", `${ACTION}/approvals/apr_1/approve`)[0].body).toEqual({ comment: "stock checked" });
     await waitFor(() => expect(backend.to("GET", `${ACTION}/approvals`)).toHaveLength(2));
-    expect(changed).toHaveBeenLastCalledWith(1);
+    expect(changed).toHaveBeenCalledTimes(2);
   });
 
-  it("shows why a decision was refused and keeps the request open", async () => {
+  it("shows why a decision was refused, at the request that it was about", async () => {
     startBackend({
-      [`GET ${ACTION}/approvals`]: () => ({ approvals: [request({ actor: { id: "alice" } } as never)] }),
-      [`POST ${ACTION}/approvals/apr_1/approve`]: () => rejected(403, "SELF_APPROVAL_FORBIDDEN", "requesters cannot approve"),
+      [`GET ${ACTION}/approvals`]: () => ({ approvals: [request({ id: "apr_0" }), request({})] }),
+      [`POST ${ACTION}/approvals/apr_1/approve`]: () => rejected(403, "APPROVAL_FORBIDDEN", 'actor "alice" is not authorized to decide stage "review"'),
+    });
+    renderPage(<ActionApprovalCenter session={session} />);
+    await userEvent.click((await screen.findAllByRole("button", { name: "Approve" }))[1]);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("The current approval stage is not yours to decide.");
+    expect(within(alert.parentElement!).getByText("apr_1")).toBeTruthy();
+    expect(within(alert.parentElement!).getByRole("button", { name: "Reject" })).toBeTruthy();
+  });
+
+  it("shows what became of a request that was approved but not carried out", async () => {
+    let current = request({});
+    startBackend({
+      [`GET ${ACTION}/approvals`]: () => ({ approvals: [current] }),
+      [`POST ${ACTION}/approvals/apr_1/approve`]: () => {
+        current = request({ status: "CONFLICT", canDecide: false, errorMessage: "Order ORD-1 is at version 3, not 2" });
+        return rejected(409, "STALE_OBJECT", "Order ORD-1 is at version 3, not 2");
+      },
     });
     renderPage(<ActionApprovalCenter session={session} />);
     await userEvent.click(await screen.findByRole("button", { name: "Approve" }));
-    expect(await screen.findByText(/requesters cannot approve/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Reject" })).toBeTruthy();
+    expect(await screen.findByText("CONFLICT")).toBeTruthy();
+    expect(screen.getByText(/is at version 3/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+  });
+
+  it.each([
+    ["SELF_APPROVAL_FORBIDDEN", "You submitted or took part in this request; another approver must decide it."],
+    ["APPROVAL_FORBIDDEN", "sys_admin decides the current stage."],
+    ["ALREADY_DECIDED", "You have voted on this stage; it still needs other approvers."],
+    ["INTERNAL", "Whether you may decide this request could not be determined. Refresh in a moment."],
+  ])("offers no decision to those who cannot take it (%s)", async (cannotDecideCode, why) => {
+    startBackend({ [`GET ${ACTION}/approvals`]: () => ({ approvals: [request({ currentStage: 1, canDecide: false, cannotDecideCode })] }) });
+    renderPage(<ActionApprovalCenter session={session} />);
+    expect(await screen.findByText(why)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reject" })).toBeNull();
   });
 
   it("lets only the requester carry out an approved request", async () => {
     const backend = startBackend({
       [`GET ${ACTION}/approvals`]: () => ({
         approvals: [
-          request({ status: "APPROVED" }),
-          request({ id: "apr_2", status: "APPROVED", actor: { id: "alice" } } as never),
+          request({ status: "APPROVED", canDecide: false }),
+          // An agent submitted it for alice, who is signed in.
+          request({ id: "apr_2", status: "APPROVED", canDecide: false, canExecute: true, actor: { id: "agent-1" } } as never),
         ],
       }),
       [`POST ${ACTION}/approvals/apr_2/execute`]: () => ({ request: request({ id: "apr_2", status: "APPLIED" }) }),
     });
     renderPage(<ActionApprovalCenter session={session} />);
-    await userEvent.click(await screen.findByRole("button", { name: "Execute" })); // one button: alice is signed in
+    await userEvent.click(await screen.findByRole("button", { name: "Execute" })); // one button
     expect(await screen.findByText("Action executed & committed")).toBeTruthy();
     expect(backend.to("POST", `${ACTION}/approvals/apr_2/execute`)).toHaveLength(1);
   });

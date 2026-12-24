@@ -861,6 +861,10 @@ export interface AgentApproval {
   decidedBy?: string;
   decisionNote?: string;
   createdAt: string;
+  /** What came of an approved request. */
+  executionStatus?: "SUCCEEDED" | "FAILED" | "WAITING_FOR_REQUESTER";
+  /** Why an approved request could not be carried out. */
+  executionError?: string;
 }
 
 export interface AgentCapabilities {

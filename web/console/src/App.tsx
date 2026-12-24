@@ -38,8 +38,8 @@ import { QuiverAnalysisView } from "./modules/QuiverAnalysisView";
 import { LiveReportsView } from "./modules/LiveReportsView";
 import { VertexScenarioView } from "./modules/VertexScenarioView";
 import { WorkshopAppsView } from "./modules/WorkshopAppsView";
-import { demoQuickLogin, ensureValidSession, impersonateSession, initialSearch, logoutSSO, OIDC_CLIENT_ID, onSessionEnded, startPKCELogin } from "./oidc";
-import type { BranchRecord, CompiledOntology, NotificationInboxItem, ObjectView, OntologySummary, PortalMeResponse, ScenarioMeta } from "./types";
+import { demoQuickLogin, ensureValidSession, impersonateSession, initialSearch, isDemoLoginEnabled, logoutSSO, OIDC_CLIENT_ID, onSessionEnded, startPKCELogin } from "./oidc";
+import type { ApprovalRequest, BranchRecord, CompiledOntology, NotificationInboxItem, ObjectView, OntologySummary, PortalMeResponse, ScenarioMeta } from "./types";
 
 
 export function App() {
@@ -47,7 +47,7 @@ export function App() {
   const locale = getCurrentLocale();
   const { toast } = useToast();
   const { theme, toggleTheme } = useTheme();
-  const [{ initialAppParam, initialPageParam, initialModeParam, initialOntologyParam, initialBranchParam, initialTypeParam, initialPkParam, initialTabParam, initialLink }] = useState(() => {
+  const [{ initialAppParam, initialPageParam, initialModeParam, initialOntologyParam, initialBranchParam, initialTypeParam, initialPkParam, initialTabParam, initialApprovalId, initialLink }] = useState(() => {
     const search = initialSearch(OIDC_CLIENT_ID);
     const urlParams = new URLSearchParams(search);
     return {
@@ -59,6 +59,7 @@ export function App() {
       initialTypeParam: urlParams.get("type") || "",
       initialPkParam: urlParams.get("pk") || "",
       initialTabParam: urlParams.get("tab") || "",
+      initialApprovalId: urlParams.get("page") === "approvals" ? urlParams.get("id") || "" : "",
       initialLink: search,
     };
   });
@@ -132,6 +133,11 @@ export function App() {
     };
   }, []);
 
+  const [demoLoginEnabled, setDemoLoginEnabled] = useState<boolean>(false);
+  useEffect(() => {
+    void isDemoLoginEnabled().then(setDemoLoginEnabled);
+  }, []);
+
   useEffect(
     () =>
       onSessionEnded(() => {
@@ -146,7 +152,7 @@ export function App() {
   const [openProposalsCount, setOpenProposalsCount] = useState<number>(0);
   const [compiled, setCompiled] = useState<CompiledOntology | null>(null);
   const [scenarios, setScenarios] = useState<ScenarioMeta[]>([]);
-  const [pendingActionApprovals, setPendingActionApprovals] = useState<number>(0);
+  const [actionApprovals, setActionApprovals] = useState<ApprovalRequest[]>([]);
   const [recentNotifications, setRecentNotifications] = useState<NotificationInboxItem[]>([]);
   const [unreadNotifications, setUnreadNotifications] = useState<number>(0);
   const [notifyLiveConnected, setNotifyLiveConnected] = useState<boolean>(false);
@@ -158,6 +164,8 @@ export function App() {
     initialTypeParam && initialPkParam ? { type: initialTypeParam, pk: initialPkParam, tab: initialTabParam || undefined } : null,
   );
   const [vertexSeedHint, setVertexSeedHint] = useState<ObjectView | null>(null);
+  const [linkedApprovalId, setLinkedApprovalId] = useState<string>(initialApprovalId);
+  const forgetLinkedApproval = useCallback(() => setLinkedApprovalId(""), []);
 
   const loadMetadata = useCallback(async () => {
     setLoading(true);
@@ -190,8 +198,8 @@ export function App() {
         .then(setScenarios)
         .catch(() => setScenarios([]));
       listActionApprovals(nextCfg, "PENDING_APPROVAL")
-        .then((list) => setPendingActionApprovals(list.length))
-        .catch(() => setPendingActionApprovals(0));
+        .then(setActionApprovals)
+        .catch(() => setActionApprovals([]));
       listProposals(nextCfg)
         .then((list) =>
           setOpenProposalsCount(
@@ -211,6 +219,12 @@ export function App() {
     if (!authReady || !session.token) return;
     void loadMetadata();
   }, [authReady, session.token, loadMetadata]);
+
+  const reloadActionApprovals = useCallback(() => {
+    listActionApprovals(session, "PENDING_APPROVAL")
+      .then(setActionApprovals)
+      .catch(() => setActionApprovals([]));
+  }, [session]);
 
   const loadPortalMe = useCallback(async () => {
     if (!session.token) return;
@@ -293,6 +307,7 @@ export function App() {
       const targetPage = params.get("page") || "";
       switch (targetPage) {
         case "approvals":
+          setLinkedApprovalId(params.get("id") || "");
           setActivePage("vertex");
           break;
         case "ontology":
@@ -341,7 +356,11 @@ export function App() {
       .catch(() => {});
   }, [session, toast, t]);
 
-  const pendingApprovals = scenarios.filter((s) => s.status === "PENDING_APPROVAL").length + pendingActionApprovals;
+  // What the user can act on. The commit of a scenario with an approval request is decided there.
+  const decidedByRequest = new Set(actionApprovals.map((r) => r.parameters?.scenarioId));
+  const pendingApprovals =
+    scenarios.filter((s) => s.status === "PENDING_APPROVAL" && !decidedByRequest.has(s.scenarioId)).length +
+    actionApprovals.filter((r) => r.canDecide).length;
   const activeCompiled = compiled && compiled.apiName === session.ontology ? compiled : null;
 
   const handleSwitchDemoUser = useCallback(
@@ -409,7 +428,7 @@ export function App() {
               }
             : undefined
         }
-        onSwitchDemoUser={handleSwitchDemoUser}
+        onSwitchDemoUser={demoLoginEnabled ? handleSwitchDemoUser : undefined}
         onLogoutSSO={() => void logoutSSO(OIDC_CLIENT_ID)}
         onRefreshPortal={() => loadPortalMe()}
         theme={theme}
@@ -442,7 +461,7 @@ export function App() {
       }}
       onSignInSSO={() => void startPKCELogin(OIDC_CLIENT_ID, "login")}
       onLogoutSSO={() => void logoutSSO(OIDC_CLIENT_ID)}
-      onSwitchDemoUser={handleSwitchDemoUser}
+      onSwitchDemoUser={demoLoginEnabled ? handleSwitchDemoUser : undefined}
       canOpenPortal={Boolean(session.token && portalMe)}
       onOpenPortal={() => {
         setUserChoseMode(true);
@@ -640,6 +659,9 @@ export function App() {
           initialSeed={vertexSeedHint}
           onActivateScenario={(scnId) => setSession((prev) => ({ ...prev, scenarioId: scnId }))}
           onScenariosChanged={setScenarios}
+          linkedApprovalId={linkedApprovalId}
+          onLinkFollowed={forgetLinkedApproval}
+          onApprovalsChanged={reloadActionApprovals}
         />
       )}
 
