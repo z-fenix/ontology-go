@@ -1349,7 +1349,7 @@ func (rt *Runtime) pauseForApproval(ctx context.Context, sess *Session, turnID s
 		"summary": app.Summary, "requiredApproverRole": app.RequiredApproverRole,
 		"diff": app.Diff, "payload": app.Payload,
 	})
-	rt.notifyAgentApprovalRequested(ctx, app)
+	rt.notifyAgentApprovalRequested(ctx, app, sess)
 	return ContentBlock{}
 }
 
