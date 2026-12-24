@@ -243,6 +243,36 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/domain-memory/{id}/verify:
+    post:
+      summary: Approve (VERIFIED) or reject (REJECTED) a domain memory record
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/agent/domain-memory/{id}/erase:
+    delete:
+      summary: Physically erase a domain memory record with HTTP 428 Checkpoints justification and immutable erasure receipt
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/ontologies/{ont}/memories/{id}/verify:
+    post:
+      summary: Approve (VERIFIED) or reject (REJECTED) an ontology-scoped domain memory record
+      parameters:
+        - { name: ont, in: path, required: true, schema: { type: string } }
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
+  /api/v1/ontologies/{ont}/memories/{id}/erase:
+    delete:
+      summary: Physically erase an ontology-scoped domain memory record with HTTP 428 Checkpoints justification and immutable erasure receipt
+      parameters:
+        - { name: ont, in: path, required: true, schema: { type: string } }
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/OK" }
 
   /api/v1/agent/prompts:
     get:

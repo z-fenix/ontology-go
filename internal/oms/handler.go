@@ -13,6 +13,7 @@ import (
 
 	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/compassguard"
 	"github.com/acme/ontology/internal/fnhost"
 	"github.com/acme/ontology/internal/idgen"
 	"github.com/acme/ontology/internal/notify"
@@ -210,13 +211,18 @@ func (h *Handler) Routes() http.Handler {
 	r.Route("/api/v1/projects", func(r chi.Router) {
 		r.Use(h.authenticate)
 		r.Get("/", h.listProjects)
+		r.Get("/trash", h.listTrashedProjects)
 		r.Post("/", h.requireOwner(h.upsertProject))
 		r.Get("/{projectId}", h.getProject)
 		r.Put("/{projectId}", h.requireOwner(h.updateProject))
 		r.Delete("/{projectId}", h.requireOwner(h.deleteProject))
+		r.Post("/{projectId}/trash", h.requireOwner(h.trashProject))
+		r.Post("/{projectId}/restore", h.requireOwner(h.restoreProject))
 		r.Get("/{projectId}/resources", h.listProjectResources)
 		r.Post("/{projectId}/resources", h.requireOwner(h.mountProjectResource))
 		r.Delete("/{projectId}/resources/{resourceRowId}", h.requireOwner(h.unmountProjectResource))
+		r.Post("/{projectId}/resources/{resourceRowId}/trash", h.requireOwner(h.trashProjectResource))
+		r.Post("/{projectId}/resources/{resourceRowId}/restore", h.requireOwner(h.restoreProjectResource))
 	})
 	r.Route("/api/v1/portal", func(r chi.Router) {
 		r.Use(h.authenticate)
@@ -372,6 +378,16 @@ func (h *Handler) listOntologies(w http.ResponseWriter, r *http.Request) {
 	}
 	p := principalFrom(r)
 	list = slices.DeleteFunc(list, func(o OntologySummary) bool { return !p.MayUseOntology(o.APIName) })
+	if !strings.EqualFold(p.Kind, "SERVICE") {
+		if g := h.compassGuard(); g != nil {
+			if snap, serr := g.LoadSnapshot(r.Context(), compassguard.KindOntology); serr == nil {
+				subj := h.compassSubject(r)
+				list = slices.DeleteFunc(list, func(o OntologySummary) bool {
+					return !snap.Evaluate(subj, compassguard.KindOntology, o.APIName, o.APIName, "").Allowed
+				})
+			}
+		}
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ontologies": list})
 }
 
@@ -596,6 +612,18 @@ func (h *Handler) activate(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) loadForRead(r *http.Request) (*spec.CompiledOntology, error) {
 	ont := chi.URLParam(r, "ont")
+	p := principalFrom(r)
+	if !strings.EqualFold(p.Kind, "SERVICE") {
+		if g := h.compassGuard(); g != nil {
+			dec, cerr := g.Evaluate(r.Context(), h.compassSubject(r), compassguard.KindOntology, ont, ont, "")
+			if cerr != nil {
+				return nil, cerr
+			}
+			if !dec.Allowed {
+				return nil, dec.Err()
+			}
+		}
+	}
 	if branch := requestBranch(r); branch != MainBranch {
 		return h.loadCompiledForBranch(r.Context(), ont, branch)
 	}
@@ -632,7 +660,11 @@ func (h *Handler) getCompiled(w http.ResponseWriter, r *http.Request) {
 	bypassFilter := strings.EqualFold(p.Kind, "SERVICE") ||
 		(strings.EqualFold(r.URL.Query().Get("includeRestrictedApps"), "true") && h.isOwner(r))
 	if !bypassFilter && len(c.WorkshopApps) > 0 {
-		c, accessTag = FilterCompiledWorkshopApps(p, c)
+		var snap *compassguard.Snapshot
+		if g := h.compassGuard(); g != nil {
+			snap, _ = g.LoadSnapshot(r.Context(), compassguard.KindWorkshopApp)
+		}
+		c, accessTag = FilterCompiledWorkshopAppsWithCompass(p, c, snap, h.compassSubject(r))
 		w.Header().Add("Vary", "Authorization")
 	}
 	setVersionHeader(w, c.Version)

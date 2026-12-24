@@ -4231,6 +4231,19 @@ paths:
                 additionalProperties: true
         '403':
           $ref: '#/components/responses/Forbidden'
+  /api/v1/projects/trash:
+    get:
+      operationId: listTrashedProjects
+      summary: List soft-deleted Compass folders and mounted resources in the 30-day Trash
+      tags: [compass]
+      responses:
+        '200':
+          description: Trashed Compass folders with daysRemaining and trashed resource mounts.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
   /api/v1/projects/{projectId}:
     get:
       operationId: getProject
@@ -4275,13 +4288,14 @@ paths:
           $ref: '#/components/responses/NotFound'
     delete:
       operationId: deleteProject
-      summary: Delete a Compass project space (409 FOLDER_NOT_EMPTY if child folders exist)
+      summary: Soft-delete a leaf Compass folder into 30-day Trash, or permanently purge with ?permanent=true (requires HTTP 428 justification)
       tags: [compass]
       parameters:
         - { name: projectId, in: path, required: true, schema: { type: string } }
+        - { name: permanent, in: query, required: false, schema: { type: boolean } }
       responses:
         '200':
-          description: Deleted project confirmation.
+          description: Trashed or permanently purged folder confirmation.
           content:
             application/json:
               schema:
@@ -4291,6 +4305,44 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           description: 'FOLDER_NOT_EMPTY.'
+        '428':
+          description: 'JUSTIFICATION_REQUIRED for permanent purge.'
+  /api/v1/projects/{projectId}/trash:
+    post:
+      operationId: trashProject
+      summary: Soft-delete a Compass folder subtree and all its mounted resources into the 30-day Trash
+      tags: [compass]
+      parameters:
+        - { name: projectId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Trashed folder IDs and 30-day purgeAfter timestamp.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/projects/{projectId}/restore:
+    post:
+      operationId: restoreProject
+      summary: Restore a soft-deleted Compass folder subtree and its mounted resources from Trash
+      tags: [compass]
+      parameters:
+        - { name: projectId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Restored Compass folder.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: 'PARENT_IN_TRASH or SLUG_CONFLICT.'
   /api/v1/projects/{projectId}/resources:
     get:
       operationId: listProjectResources
@@ -4310,7 +4362,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: mountProjectResource
-      summary: Mount an ontology, pipeline, Workshop app, Agent workflow, or Media Set into a Compass project
+      summary: Mount an ontology, pipeline, Workshop app, Agent workflow, Media Set, Quiver analysis, or Live Report into a Compass project
       tags: [compass]
       parameters:
         - { name: projectId, in: path, required: true, schema: { type: string } }
@@ -4349,6 +4401,38 @@ paths:
                 additionalProperties: true
         '403':
           $ref: '#/components/responses/Forbidden'
+  /api/v1/projects/{projectId}/resources/{resourceRowId}/trash:
+    post:
+      operationId: trashProjectResource
+      summary: Soft-delete a single mounted resource record into 30-day Trash
+      tags: [compass]
+      parameters:
+        - { name: projectId, in: path, required: true, schema: { type: string } }
+        - { name: resourceRowId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Trashed resource mount confirmation.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /api/v1/projects/{projectId}/resources/{resourceRowId}/restore:
+    post:
+      operationId: restoreProjectResource
+      summary: Restore a soft-deleted mounted resource record back into its active Compass folder
+      tags: [compass]
+      parameters:
+        - { name: projectId, in: path, required: true, schema: { type: string } }
+        - { name: resourceRowId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Restored resource mount record.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
   /api/v1/internal/runtimes/routing:
     get:
       operationId: getInternalRuntimeRouting

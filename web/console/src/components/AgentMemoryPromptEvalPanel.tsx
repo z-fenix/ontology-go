@@ -2,22 +2,28 @@ import {
   Bot,
   Brain,
   CheckCircle2,
+  Clock,
+  Eraser,
   GitCompare,
   Play,
   Plus,
   RefreshCw,
   Search,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
+  XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   activatePromptVersion,
   comparePromptVersions,
   createDomainMemory,
   deleteDomainMemory,
   deletePromptVersion,
+  eraseDomainMemory,
   listAutonomousRuns,
   listDomainMemories,
   listEvalSuites,
@@ -25,6 +31,7 @@ import {
   runAutonomousTask,
   searchDomainMemories,
   upsertPromptVersion,
+  verifyDomainMemory,
   type EvalSuite,
   type SessionConfig,
 } from "../api";
@@ -38,6 +45,7 @@ import {
   EmptyState,
   FieldLabel,
   Input,
+  Modal,
   Select,
   Spinner,
   Textarea,
@@ -60,6 +68,7 @@ interface AgentMemoryPromptEvalPanelProps {
 }
 
 export function AgentMemoryPromptEvalPanel({ ontology, session, section }: AgentMemoryPromptEvalPanelProps) {
+  const { t } = useTranslation();
   const locale = getCurrentLocale();
   const isEn = locale === "en-US";
   const { toast } = useToast();
@@ -90,7 +99,16 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
   const [memObjectType, setMemObjectType] = useState("");
   const [memObjectPk, setMemObjectPk] = useState("");
   const [memTags, setMemTags] = useState("sop,best-practice");
+  const [memMarkings, setMemMarkings] = useState("");
+  const [memTtlDays, setMemTtlDays] = useState("");
+  const [memInitialStatus, setMemInitialStatus] = useState<"VERIFIED" | "PROPOSED">("VERIFIED");
+  const [memStatusFilter, setMemStatusFilter] = useState<"ALL" | "VERIFIED" | "PROPOSED" | "REJECTED">("ALL");
   const [memSaving, setMemSaving] = useState(false);
+  const [memVerifyingId, setMemVerifyingId] = useState("");
+  const [eraseTargetMem, setEraseTargetMem] = useState<DomainMemory | null>(null);
+  const [eraseJust, setEraseJust] = useState("");
+  const [eraseErr, setEraseErr] = useState("");
+  const [eraseBusy, setEraseBusy] = useState(false);
   const [memQuery, setMemQuery] = useState("");
   const [memEmbeddingMode, setMemEmbeddingMode] = useState<"live" | "deterministic">("live");
   const [memSearchHits, setMemSearchHits] = useState<DomainMemory[] | null>(null);
@@ -131,20 +149,28 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
   const [autoRunning, setAutoRunning] = useState(false);
   const [selectedRun, setSelectedRun] = useState<AutonomousRun | null>(null);
 
-  const loadMemories = useCallback(async () => {
-    setMemLoading(true);
-    try {
-      const list = await listDomainMemories(session, { ontology: ontology.apiName, limit: 50 });
-      setMemories(list);
-    } catch (e) {
-      toast(isEn ? "Failed to load domain memories" : "加载领域记忆失败", {
-        tone: "danger",
-        detail: e instanceof Error ? e.message : String(e),
-      });
-    } finally {
-      setMemLoading(false);
-    }
-  }, [session, ontology.apiName, isEn, toast]);
+  const loadMemories = useCallback(
+    async (statusOverride?: "ALL" | "VERIFIED" | "PROPOSED" | "REJECTED") => {
+      const targetStatus = statusOverride ?? memStatusFilter;
+      setMemLoading(true);
+      try {
+        const list = await listDomainMemories(session, {
+          ontology: ontology.apiName,
+          status: targetStatus,
+          limit: 50,
+        });
+        setMemories(list);
+      } catch (e) {
+        toast(isEn ? "Failed to load domain memories" : "加载领域记忆失败", {
+          tone: "danger",
+          detail: e instanceof Error ? e.message : String(e),
+        });
+      } finally {
+        setMemLoading(false);
+      }
+    },
+    [session, ontology.apiName, memStatusFilter, isEn, toast],
+  );
 
   const loadPromptsAndSuites = useCallback(async () => {
     setPromptLoading(true);
@@ -201,6 +227,11 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
     if (!memTitle.trim() || !memContent.trim()) return;
     setMemSaving(true);
     try {
+      const parsedMarks = memMarkings
+        .split(",")
+        .map((m) => m.trim())
+        .filter(Boolean);
+      const parsedTtl = memTtlDays.trim() ? Number.parseInt(memTtlDays.trim(), 10) : undefined;
       const saved = await createDomainMemory(session, {
         ontology: ontology.apiName,
         scope: memScope,
@@ -212,13 +243,18 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
           .split(",")
           .map((t) => t.trim())
           .filter(Boolean),
+        markings: parsedMarks.length > 0 ? parsedMarks : undefined,
+        verificationStatus: memInitialStatus,
+        ttlDays: parsedTtl && parsedTtl > 0 ? parsedTtl : undefined,
         confidence: 0.9,
         embeddingMode: memEmbeddingMode,
       });
       setMemories((prev) => [saved, ...prev]);
       setMemTitle("");
       setMemContent("");
-      toast(isEn ? "Saved cross-session domain memory" : "已保存跨会话领域记忆（含 pgvector 向量索引）", { tone: "success" });
+      setMemMarkings("");
+      setMemTtlDays("");
+      toast(isEn ? "Saved cross-session domain memory" : "已保存跨会话领域记忆并建立向量索引", { tone: "success" });
     } catch (e) {
       toast(isEn ? "Save failed" : "保存领域记忆失败", {
         tone: "danger",
@@ -226,6 +262,51 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
       });
     } finally {
       setMemSaving(false);
+    }
+  };
+
+  const handleVerifyMemory = async (id: string, decision: "APPROVE" | "REJECT") => {
+    setMemVerifyingId(id);
+    try {
+      const updated = await verifyDomainMemory(session, id, decision);
+      setMemories((prev) => prev.map((m) => (m.id === id ? updated : m)));
+      toast(decision === "APPROVE" ? t("domainMemoryGov.approvedToast") : t("domainMemoryGov.rejectedToast"), {
+        tone: decision === "APPROVE" ? "success" : "info",
+      });
+    } catch (e) {
+      toast(isEn ? "Verification update failed" : "核验状态更新失败", {
+        tone: "danger",
+        detail: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setMemVerifyingId("");
+    }
+  };
+
+  const handleConfirmEraseMemory = async () => {
+    if (!eraseTargetMem) return;
+    if (eraseJust.trim().length < 12) {
+      setEraseErr(t("domainMemoryGov.justificationTooShort"));
+      return;
+    }
+    setEraseBusy(true);
+    setEraseErr("");
+    try {
+      const receipt = await eraseDomainMemory(session, eraseTargetMem.id, eraseJust.trim());
+      setMemories((prev) => prev.filter((m) => m.id !== eraseTargetMem.id));
+      if (memSearchHits) setMemSearchHits((prev) => (prev ? prev.filter((m) => m.id !== eraseTargetMem.id) : null));
+      toast(
+        t("domainMemoryGov.erasedToast", {
+          digest: (receipt.receiptSha256 || receipt.id || "").slice(0, 14),
+        }),
+        { tone: "success" },
+      );
+      setEraseTargetMem(null);
+      setEraseJust("");
+    } catch (e) {
+      setEraseErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setEraseBusy(false);
     }
   };
 
@@ -364,6 +445,26 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
   // ---------- Render: Domain Memory ----------
   if (section === "memory") {
     const displayed = memSearchHits ?? memories;
+    const statusLabel = (st?: string) => {
+      switch ((st || "VERIFIED").toUpperCase()) {
+        case "PROPOSED":
+          return t("domainMemoryGov.statusProposed");
+        case "REJECTED":
+          return t("domainMemoryGov.statusRejected");
+        default:
+          return t("domainMemoryGov.statusVerified");
+      }
+    };
+    const statusTone = (st?: string): "green" | "amber" | "red" => {
+      switch ((st || "VERIFIED").toUpperCase()) {
+        case "PROPOSED":
+          return "amber";
+        case "REJECTED":
+          return "red";
+        default:
+          return "green";
+      }
+    };
     return (
       <div className="p-5 flex-1 overflow-y-auto grid grid-cols-1 xl:grid-cols-12 gap-4">
         <Card className="xl:col-span-5">
@@ -371,31 +472,75 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
             title={
               <div className="flex items-center gap-2 text-[13.5px]">
                 <Brain size={15} style={{ color: "var(--accent)" }} />
-                {isEn ? "Record Cross-Session Domain Memory" : "沉淀跨会话领域记忆 (pgvector)"}
+                {isEn ? "Record Cross-Session Domain Memory" : "沉淀跨会话领域记忆"}
               </div>
             }
           />
           <CardBody className="flex flex-col gap-3">
+            <Callout tone="info">
+              <span className="inline-flex items-center gap-1.5 text-[11.5px]">
+                <ShieldCheck size={13} />
+                {t("domainMemoryGov.governanceHint")}
+              </span>
+            </Callout>
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <FieldLabel>{isEn ? "Scope" : "记忆作用域"}</FieldLabel>
-                <Select value={memScope} onChange={(e) => setMemScope(e.target.value as "ONTOLOGY" | "OBJECT" | "ORG")}>
-                  <option value="ONTOLOGY">ONTOLOGY ({ontology.apiName})</option>
-                  <option value="OBJECT">OBJECT ({isEn ? "Entity-bound" : "对象绑定"})</option>
-                  <option value="ORG">ORG ({isEn ? "Tenant-wide" : "租户全局"})</option>
+                <Select className="w-full" value={memScope} onChange={(e) => setMemScope(e.target.value as "ONTOLOGY" | "OBJECT" | "ORG")}>
+                  <option value="ONTOLOGY">{isEn ? `Ontology (${ontology.apiName})` : `本体域（${ontology.apiName}）`}</option>
+                  <option value="OBJECT">{isEn ? "Object (Entity-bound)" : "对象绑定"}</option>
+                  <option value="ORG">{isEn ? "Org (Tenant-wide)" : "租户全局"}</option>
                 </Select>
               </div>
               <div>
-                <FieldLabel>{isEn ? "Tags (comma)" : "标签（逗号分隔）"}</FieldLabel>
-                <Input value={memTags} onChange={(e) => setMemTags(e.target.value)} />
+                <FieldLabel>{t("domainMemoryGov.initialStatusLabel")}</FieldLabel>
+                <Select
+                  className="w-full"
+                  value={memInitialStatus}
+                  onChange={(e) => setMemInitialStatus(e.target.value as "VERIFIED" | "PROPOSED")}
+                  data-testid="domain-memory-status-select"
+                >
+                  <option value="VERIFIED">{t("domainMemoryGov.statusVerified")}</option>
+                  <option value="PROPOSED">{t("domainMemoryGov.statusProposed")}</option>
+                </Select>
               </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <FieldLabel>{t("domainMemoryGov.markingsLabel")}</FieldLabel>
+                <Input
+                  className="w-full"
+                  value={memMarkings}
+                  onChange={(e) => setMemMarkings(e.target.value)}
+                  placeholder={t("domainMemoryGov.markingsPlaceholder")}
+                  data-testid="domain-memory-markings-input"
+                />
+              </div>
+              <div>
+                <FieldLabel>{t("domainMemoryGov.ttlDaysLabel")}</FieldLabel>
+                <Input
+                  className="w-full"
+                  type="number"
+                  min={1}
+                  value={memTtlDays}
+                  onChange={(e) => setMemTtlDays(e.target.value)}
+                  placeholder={t("domainMemoryGov.ttlDaysPlaceholder")}
+                  data-testid="domain-memory-ttl-input"
+                />
+              </div>
+            </div>
+
+            <div>
+              <FieldLabel>{isEn ? "Tags (comma-separated)" : "标签（逗号分隔）"}</FieldLabel>
+              <Input className="w-full" value={memTags} onChange={(e) => setMemTags(e.target.value)} />
             </div>
 
             {memScope === "OBJECT" && (
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <FieldLabel>{isEn ? "Object Type" : "绑定对象类型"}</FieldLabel>
-                  <Select value={memObjectType} onChange={(e) => setMemObjectType(e.target.value)}>
+                  <Select className="w-full" value={memObjectType} onChange={(e) => setMemObjectType(e.target.value)}>
                     <option value="">--</option>
                     {objectTypes.map((ot) => (
                       <option key={ot} value={ot}>
@@ -405,8 +550,8 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
                   </Select>
                 </div>
                 <div>
-                  <FieldLabel>{isEn ? "Object PK" : "对象主键 PK"}</FieldLabel>
-                  <Input value={memObjectPk} onChange={(e) => setMemObjectPk(e.target.value)} placeholder="e.g. B-1234" />
+                  <FieldLabel>{isEn ? "Object PK" : "对象主键"}</FieldLabel>
+                  <Input className="w-full" value={memObjectPk} onChange={(e) => setMemObjectPk(e.target.value)} placeholder="B-1234" />
                 </div>
               </div>
             )}
@@ -414,23 +559,25 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
             <div>
               <FieldLabel>{isEn ? "Memory Title" : "记忆标题"}</FieldLabel>
               <Input
+                className="w-full"
                 value={memTitle}
                 onChange={(e) => setMemTitle(e.target.value)}
-                placeholder={isEn ? "e.g. EGT Over-Temp Escalation Rule" : "例如：发动机 EGT 超过 650°C 停场处置规范"}
+                placeholder={isEn ? "e.g. Over-Temperature Escalation Rule" : "例如：高温告警停场处置规范"}
                 data-testid="domain-memory-title-input"
               />
             </div>
 
             <div>
-              <FieldLabel>{isEn ? "Distilled Knowledge / Operational Fact" : "沉淀知识 / 运维经验正文"}</FieldLabel>
+              <FieldLabel>{isEn ? "Distilled Knowledge / Operational Fact" : "沉淀知识与运维经验正文"}</FieldLabel>
               <Textarea
+                className="w-full"
                 rows={4}
                 value={memContent}
                 onChange={(e) => setMemContent(e.target.value)}
                 placeholder={
                   isEn
                     ? "Enter verified business rules, incident learnings, or historical preferences for cross-session agent recall..."
-                    : "输入经过人工或 Agent 验证的业务规则、排故经验或决策偏好，将自动写入 PostgreSQL 19 pgvector 向量索引供跨会话语义召回..."
+                    : "输入经过核验的业务规则、排故经验或决策偏好，将自动写入向量索引供跨会话语义召回..."
                 }
                 data-testid="domain-memory-content-input"
               />
@@ -444,7 +591,7 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
               onClick={() => void handleCreateMemory()}
               data-testid="domain-memory-save-btn"
             >
-              {isEn ? "Save & Index in pgvector" : "保存并建立 pgvector 语义索引"}
+              {isEn ? "Save & Index Memory" : "保存并建立语义索引"}
             </Button>
           </CardBody>
         </Card>
@@ -457,10 +604,10 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
                 {memSearchHits
                   ? isEn
                     ? `Semantic Recall Results (${memSearchHits.length})`
-                    : `pgvector 语义召回结果 (${memSearchHits.length})`
+                    : `语义召回结果（${memSearchHits.length}）`
                   : isEn
                     ? `Tenant Domain Memories (${memories.length})`
-                    : `当前租户领域记忆库 (${memories.length})`}
+                    : `当前租户领域记忆库（${memories.length}）`}
               </div>
             }
             action={
@@ -470,6 +617,30 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
             }
           />
           <CardBody className="flex flex-col gap-3">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {(["ALL", "VERIFIED", "PROPOSED", "REJECTED"] as const).map((st) => (
+                <Button
+                  key={st}
+                  size="xs"
+                  variant={memStatusFilter === st ? "primary" : "default"}
+                  data-testid={`memory-filter-${st}`}
+                  onClick={() => {
+                    setMemStatusFilter(st);
+                    setMemSearchHits(null);
+                    void loadMemories(st);
+                  }}
+                >
+                  {st === "ALL"
+                    ? t("domainMemoryGov.statusAll")
+                    : st === "VERIFIED"
+                      ? t("domainMemoryGov.statusVerified")
+                      : st === "PROPOSED"
+                        ? t("domainMemoryGov.statusProposed")
+                        : t("domainMemoryGov.statusRejected")}
+                </Button>
+              ))}
+            </div>
+
             <div className="flex gap-2">
               <Input
                 className="flex-1"
@@ -478,7 +649,7 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
                 onKeyDown={(e) => {
                   if (e.key === "Enter") void handleSearchMemory();
                 }}
-                placeholder={isEn ? "Semantic recall query across domain memory..." : "输入关键词或自然语言语义检索跨会话记忆..."}
+                placeholder={isEn ? "Semantic recall query across verified domain memory..." : "输入关键词或自然语言检索已核验跨会话记忆..."}
                 data-testid="domain-memory-search-input"
               />
               <Select
@@ -486,8 +657,8 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
                 onChange={(e) => setMemEmbeddingMode(e.target.value as "live" | "deterministic")}
                 aria-label={isEn ? "Embedding mode" : "向量模式"}
               >
-                <option value="live">live ({isEn ? "Embedding service" : "向量服务"})</option>
-                <option value="deterministic">deterministic ({isEn ? "Offline test" : "离线测试"})</option>
+                <option value="live">{isEn ? "Live Embedding Service" : "实时向量服务"}</option>
+                <option value="deterministic">{isEn ? "Deterministic (Offline Test)" : "离线确定性模式"}</option>
               </Select>
               <Button variant="primary" icon={<Search size={13} />} loading={memSearching} onClick={() => void handleSearchMemory()} data-testid="domain-memory-search-btn">
                 {isEn ? "Recall" : "语义召回"}
@@ -505,35 +676,98 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
               <EmptyState
                 icon={<Brain size={24} />}
                 title={isEn ? "No domain memories recorded" : "暂无领域记忆记录"}
-                description={isEn ? "Add verified domain knowledge on the left or enable saveMemory on autonomous agent runs." : "可在左侧录入领域知识，或开启自主后台 Agent 的自动记忆蒸馏。"}
+                description={isEn ? "Add governed domain knowledge on the left or enable automatic distillation on autonomous runs." : "可在左侧录入受控领域知识，或开启自主后台任务的自动记忆蒸馏。"}
               />
             ) : (
               <div className="flex flex-col gap-2.5 max-h-[540px] overflow-y-auto">
                 {displayed.map((m) => (
                   <div
                     key={m.id}
+                    data-testid={`domain-memory-card-${m.id}`}
                     className="rounded-xl border p-3 flex flex-col gap-1.5"
                     style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <strong className="text-[13px]" style={{ color: "var(--text-primary)" }}>{m.title}</strong>
-                        <Badge tone="blue" mono>{m.scope}</Badge>
+                        <Badge tone={statusTone(m.verificationStatus)}>
+                          {statusLabel(m.verificationStatus)}
+                        </Badge>
+                        {(m.markings ?? []).map((mk) => (
+                          <Badge key={mk} tone="red" mono>{mk}</Badge>
+                        ))}
                         {m.objectType && <Badge tone="neutral" mono>{m.objectType}:{m.objectPk}</Badge>}
+                        {m.expiresAt && (
+                          <Badge tone="amber">
+                            <span className="inline-flex items-center gap-1">
+                              <Clock size={10} />
+                              {t("domainMemoryGov.expiresAtLabel")}: {m.expiresAt.slice(0, 10)}
+                            </span>
+                          </Badge>
+                        )}
                         {typeof m.score === "number" && m.score > 0 && (
-                          <Badge tone="green" mono>score {m.score.toFixed(3)}</Badge>
+                          <Badge tone="green" mono>{m.score.toFixed(3)}</Badge>
                         )}
                       </div>
-                      <Button size="xs" variant="ghost" icon={<Trash2 size={12} />} onClick={() => void handleDeleteMemory(m.id)} />
+                      <div className="flex items-center gap-1 shrink-0">
+                        {(m.verificationStatus || "VERIFIED").toUpperCase() === "PROPOSED" && (
+                          <>
+                            <Button
+                              size="xs"
+                              variant="primary"
+                              icon={<CheckCircle2 size={11} />}
+                              loading={memVerifyingId === m.id}
+                              onClick={() => void handleVerifyMemory(m.id, "APPROVE")}
+                              data-testid={`btn-approve-memory-${m.id}`}
+                            >
+                              {t("domainMemoryGov.approveBtn")}
+                            </Button>
+                            <Button
+                              size="xs"
+                              icon={<XCircle size={11} />}
+                              loading={memVerifyingId === m.id}
+                              onClick={() => void handleVerifyMemory(m.id, "REJECT")}
+                              data-testid={`btn-reject-memory-${m.id}`}
+                            >
+                              {t("domainMemoryGov.rejectBtn")}
+                            </Button>
+                          </>
+                        )}
+                        <Button
+                          size="xs"
+                          variant="danger"
+                          icon={<Eraser size={11} />}
+                          onClick={() => {
+                            setEraseTargetMem(m);
+                            setEraseJust("");
+                            setEraseErr("");
+                          }}
+                          data-testid={`btn-erase-memory-${m.id}`}
+                        >
+                          {t("domainMemoryGov.physicalEraseBtn")}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          icon={<Trash2 size={12} />}
+                          onClick={() => void handleDeleteMemory(m.id)}
+                          title={isEn ? "Delete" : "删除"}
+                        />
+                      </div>
                     </div>
                     <p className="text-[12.5px] m-0 whitespace-pre-wrap" style={{ color: "var(--text-secondary)" }}>
                       {m.content}
                     </p>
                     <div className="flex items-center gap-2 flex-wrap text-[11px]" style={{ color: "var(--text-muted)" }}>
-                      {(m.tags ?? []).map((t) => (
-                        <Badge key={t} tone="neutral">#{t}</Badge>
+                      {(m.tags ?? []).map((tag) => (
+                        <Badge key={tag} tone="neutral">#{tag}</Badge>
                       ))}
-                      <span>{m.embeddingMode} · {m.createdBy || "system"} · {m.updatedAt?.slice(0, 19).replace("T", " ")}</span>
+                      <span>
+                        {m.createdBy || "system"}
+                        {m.verifiedBy ? ` · ${t("domainMemoryGov.verifiedByLabel")}: ${m.verifiedBy}` : ""}
+                        {" · "}
+                        {m.updatedAt?.slice(0, 19).replace("T", " ")}
+                      </span>
                     </div>
                   </div>
                 ))}
@@ -541,6 +775,51 @@ export function AgentMemoryPromptEvalPanel({ ontology, session, section }: Agent
             )}
           </CardBody>
         </Card>
+
+        <Modal
+          open={Boolean(eraseTargetMem)}
+          onClose={() => setEraseTargetMem(null)}
+          title={t("domainMemoryGov.physicalEraseTitle")}
+          width={520}
+        >
+          <div className="flex flex-col gap-3" data-testid="modal-erase-domain-memory">
+            <Callout tone="danger">
+              <span className="inline-flex items-center gap-1.5">
+                <ShieldAlert size={14} />
+                {t("domainMemoryGov.physicalEraseWarning")}
+              </span>
+            </Callout>
+            {eraseTargetMem && (
+              <div className="text-[12.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                {eraseTargetMem.title} ({eraseTargetMem.id})
+              </div>
+            )}
+            {eraseErr && <Callout tone="danger">{eraseErr}</Callout>}
+            <div>
+              <FieldLabel required>{t("domainMemoryGov.justificationLabel")}</FieldLabel>
+              <Textarea
+                className="w-full"
+                rows={3}
+                value={eraseJust}
+                onChange={(e) => setEraseJust(e.target.value)}
+                placeholder={t("domainMemoryGov.justificationPlaceholder")}
+                data-testid="input-erase-memory-justification"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button onClick={() => setEraseTargetMem(null)}>{isEn ? "Cancel" : "取消"}</Button>
+              <Button
+                variant="danger"
+                icon={<Eraser size={13} />}
+                loading={eraseBusy}
+                onClick={() => void handleConfirmEraseMemory()}
+                data-testid="btn-confirm-erase-domain-memory"
+              >
+                {t("domainMemoryGov.confirmEraseBtn")}
+              </Button>
+            </div>
+          </div>
+        </Modal>
       </div>
     );
   }

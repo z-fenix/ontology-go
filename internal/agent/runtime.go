@@ -16,6 +16,7 @@ import (
 
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/compassguard"
 	"github.com/acme/ontology/internal/mcp"
 	"github.com/acme/ontology/internal/media"
 	"github.com/acme/ontology/internal/notify"
@@ -59,6 +60,7 @@ type Runtime struct {
 	Security       SecurityEventStore
 	OnlineEvals    OnlineEvalStore
 	Feedback       FeedbackStore
+	Compass        *compassguard.Guard
 	Embedder       *media.EmbedderRouter
 	DiskEvalSuites []EvalSuite
 	Ontologies     OntologySource
@@ -108,6 +110,7 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 	var security SecurityEventStore
 	var onlineEvals OnlineEvalStore
 	var feedback FeedbackStore
+	var compass *compassguard.Guard
 	if pg, ok := store.(*PGStore); ok && pg != nil && pg.Pool != nil {
 		quotas = NewPGQuotaStore(pg.Pool)
 		evals = NewPGEvalStore(pg.Pool)
@@ -116,6 +119,7 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 		security = NewPGSecurityEventStore(pg.Pool)
 		onlineEvals = NewPGOnlineEvalStore(pg.Pool)
 		feedback = NewPGFeedbackStore(pg.Pool)
+		compass = compassguard.New(pg.Pool)
 	} else {
 		quotas = NewMemoryQuotaStore()
 		evals = NewMemoryEvalStore()
@@ -134,6 +138,7 @@ func NewRuntime(store Store, ont OntologySource, providers *ProviderRouter, cfg 
 		Security:       security,
 		OnlineEvals:    onlineEvals,
 		Feedback:       feedback,
+		Compass:        compass,
 		Embedder:       media.NewEmbedderRouterFromEnv(nil),
 		DiskEvalSuites: LoadEvalSuitesFromGlobs("examples/*/evals/*.yaml", "/workspace/examples/*/evals/*.yaml"),
 		Ontologies:     ont,

@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/acme/ontology/internal/auth"
+	"github.com/acme/ontology/internal/compassguard"
 	"github.com/acme/ontology/internal/platform/metrics"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -1811,6 +1812,18 @@ func (h *Handler) listWorkflowDefs(w http.ResponseWriter, r *http.Request, calle
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "WORKFLOW_LIST_FAILED", "message": err.Error()})
 		return
 	}
+	if h.Runtime.Compass != nil && !strings.EqualFold(caller.Kind, "SERVICE") {
+		if snap, serr := h.Runtime.Compass.LoadSnapshot(r.Context(), compassguard.KindAgentWorkflow); serr == nil {
+			subj := h.Runtime.compassSubject(caller)
+			filtered := make([]WorkflowDef, 0, len(list))
+			for _, d := range list {
+				if snap.Evaluate(subj, compassguard.KindAgentWorkflow, d.Ontology, d.ID, d.APIName).Allowed {
+					filtered = append(filtered, d)
+				}
+			}
+			list = filtered
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"workflows": list})
 }
 
@@ -1867,6 +1880,12 @@ func (h *Handler) getWorkflowDef(w http.ResponseWriter, r *http.Request, caller 
 	if writeDenied(w, caller.mayUse(def.Ontology), "") {
 		return
 	}
+	if _, cerr := h.Runtime.checkWorkflowCompass(r.Context(), caller, def); cerr != nil {
+		if !writeDenied(w, cerr, "FORBIDDEN") {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "COMPASS_CHECK_FAILED", "message": cerr.Error()})
+		}
+		return
+	}
 	writeJSON(w, http.StatusOK, def)
 }
 
@@ -1878,7 +1897,18 @@ func (h *Handler) deleteWorkflowDef(w http.ResponseWriter, r *http.Request, call
 	id := chi.URLParam(r, "id")
 	def, err := h.Runtime.Workflows.GetWorkflowDef(r.Context(), id)
 	if err == nil {
-		if writeDenied(w, errors.Join(caller.mayUse(def.Ontology), h.Runtime.requireEditor(caller, def.CreatedBy, "workflow "+def.APIName)), "FORBIDDEN") {
+		dec, cerr := h.Runtime.checkWorkflowCompass(r.Context(), caller, def)
+		if cerr != nil {
+			if !writeDenied(w, cerr, "FORBIDDEN") {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "COMPASS_CHECK_FAILED", "message": cerr.Error()})
+			}
+			return
+		}
+		if compassguard.RoleRank(dec.GrantedRole) >= compassguard.RoleRank(compassguard.RoleOwner) {
+			if writeDenied(w, caller.mayUse(def.Ontology), "FORBIDDEN") {
+				return
+			}
+		} else if writeDenied(w, errors.Join(caller.mayUse(def.Ontology), h.Runtime.requireEditor(caller, def.CreatedBy, "workflow "+def.APIName)), "FORBIDDEN") {
 			return
 		}
 		err = h.Runtime.Workflows.DeleteWorkflowDef(r.Context(), def.ID)
@@ -1907,6 +1937,12 @@ func (h *Handler) runWorkflowDef(w http.ResponseWriter, r *http.Request, caller 
 	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "WORKFLOW_GET_FAILED", "message": err.Error()})
+		return
+	}
+	if _, cerr := h.Runtime.checkWorkflowCompass(r.Context(), caller, def); cerr != nil {
+		if !writeDenied(w, cerr, "FORBIDDEN") {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"errorCode": "COMPASS_CHECK_FAILED", "message": cerr.Error()})
+		}
 		return
 	}
 	var in struct {

@@ -561,7 +561,14 @@ func (rt *Runtime) executeReadOnlyTool(ctx context.Context, ont *spec.CompiledOn
 		if err != nil {
 			found["note"] = "only memories containing the query text were searched: " + err.Error()
 		}
-		hits, err := rt.DomainGov.SearchDomainMemories(ctx, sess.Ontology, q, qVec, strArg(args, "objectType"), strArg(args, "objectPk"), topK)
+		memCtx := WithMemoryAccess(ctx, MemoryAccessScope{
+			Enforce:         true,
+			CallerMarkings:  caller.Markings,
+			ExcludeExpired:  true,
+			ExcludeRejected: true,
+			AllowedStatuses: []string{MemoryStatusVerified},
+		})
+		hits, err := rt.DomainGov.SearchDomainMemories(memCtx, sess.Ontology, q, qVec, strArg(args, "objectType"), strArg(args, "objectPk"), topK)
 		if err != nil {
 			return err.Error(), true
 		}

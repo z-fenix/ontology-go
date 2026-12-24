@@ -15,6 +15,7 @@ import (
 
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/compassguard"
 	"github.com/acme/ontology/internal/omsclient"
 	"github.com/acme/ontology/internal/tenant"
 )
@@ -386,6 +387,29 @@ func (rt *Runtime) canSeeRun(c Caller, run *WorkflowRun) bool {
 
 // ---------- Shared assets ----------
 
+func (rt *Runtime) compassSubject(c Caller) compassguard.Subject {
+	return compassguard.Subject{
+		ID:       c.ID,
+		Groups:   c.Groups,
+		Markings: c.Markings,
+		IsAdmin:  rt.isAdmin(c) || strings.EqualFold(c.Kind, "SERVICE"),
+	}
+}
+
+func (rt *Runtime) checkWorkflowCompass(ctx context.Context, c Caller, def *WorkflowDef) (compassguard.Decision, error) {
+	if rt.Compass == nil || def == nil || strings.EqualFold(c.Kind, "SERVICE") {
+		return compassguard.Decision{Allowed: true}, nil
+	}
+	dec, err := rt.Compass.Evaluate(ctx, rt.compassSubject(c), compassguard.KindAgentWorkflow, def.Ontology, def.ID, def.APIName)
+	if err != nil {
+		return compassguard.Decision{}, err
+	}
+	if !dec.Allowed {
+		return dec, &accessError{Status: dec.DenialStatus, Code: dec.DenialCode, Message: dec.DenialMessage}
+	}
+	return dec, nil
+}
+
 // editableWorkflow returns the stored workflow that saving def would replace, if caller may replace it.
 func (rt *Runtime) editableWorkflow(ctx context.Context, c Caller, def *WorkflowDef) (*WorkflowDef, error) {
 	if err := c.mayUse(def.Ontology); err != nil {
@@ -398,7 +422,15 @@ func (rt *Runtime) editableWorkflow(ctx context.Context, c Caller, def *Workflow
 	var found *WorkflowDef
 	for i := range list {
 		if d := &list[i]; (def.ID != "" && d.ID == def.ID) || (d.Ontology == def.Ontology && d.APIName == def.APIName) {
-			if err := errors.Join(c.mayUse(d.Ontology), rt.requireEditor(c, d.CreatedBy, "workflow "+d.APIName)); err != nil {
+			dec, cerr := rt.checkWorkflowCompass(ctx, c, d)
+			if cerr != nil {
+				return nil, cerr
+			}
+			if compassguard.RoleRank(dec.GrantedRole) >= compassguard.RoleRank(compassguard.RoleEditor) {
+				if err := c.mayUse(d.Ontology); err != nil {
+					return nil, err
+				}
+			} else if err := errors.Join(c.mayUse(d.Ontology), rt.requireEditor(c, d.CreatedBy, "workflow "+d.APIName)); err != nil {
 				return nil, err
 			}
 			found = d

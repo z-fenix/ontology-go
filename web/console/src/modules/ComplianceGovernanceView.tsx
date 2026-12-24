@@ -16,6 +16,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -28,7 +29,6 @@ import {
   clearErasureTombstone,
   createJITElevation,
   decideJITElevation,
-  deleteCompassProject,
   eraseIAMUser,
   eraseOntologyObject,
   exportComplianceBundleZIP,
@@ -45,10 +45,16 @@ import {
   listErasureTombstones,
   listJITElevations,
   listReadAudits,
+  listTrashedCompassProjects,
   mountCompassResource,
+  purgeCompassProject,
   purgeExpiredAudits,
+  restoreCompassProject,
+  restoreCompassResource,
   revokeJITElevation,
   runAuditColdArchive,
+  trashCompassProject,
+  trashCompassResource,
   unmountCompassResource,
   updateAuditRetentionPolicy,
   updateCompassProject,
@@ -109,12 +115,13 @@ interface ComplianceGovernanceViewProps {
 type ComplianceTab = "compass" | "checkpoints" | "four-eyes" | "what-if" | "read-audit" | "erasure" | "jit" | "export";
 
 const RESOURCE_KINDS = [
-  { value: "ONTOLOGY", zh: "本体域 (ONTOLOGY)", en: "Ontology (ONTOLOGY)" },
-  { value: "PIPELINE", zh: "数据管道 (PIPELINE)", en: "Pipeline (PIPELINE)" },
-  { value: "WORKSHOP_APP", zh: "声明式工作台 (WORKSHOP_APP)", en: "Workshop App (WORKSHOP_APP)" },
-  { value: "AGENT_WORKFLOW", zh: "智能体工作流 (AGENT_WORKFLOW)", en: "Agent Workflow (AGENT_WORKFLOW)" },
-  { value: "MEDIA_SET", zh: "非结构化媒体集 (MEDIA_SET)", en: "Media Set (MEDIA_SET)" },
-  { value: "QUIVER_ANALYSIS", zh: "Quiver 分析画板 (QUIVER_ANALYSIS)", en: "Quiver Analysis (QUIVER_ANALYSIS)" },
+  { value: "ONTOLOGY", zh: "本体域", en: "Ontology" },
+  { value: "PIPELINE", zh: "数据管道", en: "Pipeline" },
+  { value: "WORKSHOP_APP", zh: "声明式工作台", en: "Workshop App" },
+  { value: "AGENT_WORKFLOW", zh: "智能体工作流", en: "Agent Workflow" },
+  { value: "MEDIA_SET", zh: "非结构化媒体集", en: "Media Set" },
+  { value: "QUIVER_ANALYSIS", zh: "多维分析画板", en: "Quiver Analysis" },
+  { value: "LIVE_REPORT", zh: "动态运营简报", en: "Live Report" },
 ];
 
 function jitStatusTone(status: string): BadgeTone {
@@ -169,8 +176,14 @@ export function ComplianceGovernanceView({
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
 
-  // Compass Projects state (8-level hierarchy & monotonic CBAC markings)
+  // Compass Projects state (8-level hierarchy, monotonic CBAC markings & 30-day Trash)
   const [projects, setProjects] = useState<CompassProject[]>([]);
+  const [compassViewMode, setCompassViewMode] = useState<"active" | "trash">("active");
+  const [trashedProjects, setTrashedProjects] = useState<CompassProject[]>([]);
+  const [trashedResources, setTrashedResources] = useState<CompassProjectResource[]>([]);
+  const [purgeTargetProject, setPurgeTargetProject] = useState<CompassProject | null>(null);
+  const [purgeJust, setPurgeJust] = useState("");
+  const [purgeErr, setPurgeErr] = useState("");
   const [selectedProjectId, setSelectedProjectId] = useState<string>("");
   const [selectedProject, setSelectedProject] = useState<CompassProject | null>(null);
   const [projectResources, setProjectResources] = useState<CompassProjectResource[]>([]);
@@ -280,8 +293,9 @@ export function ComplianceGovernanceView({
     setLoading(true);
     setError("");
     try {
-      const [projList, polList, evRes, jitList, readRes, integrity, cryptoProf, retPol, archiveRes, receipts, tbList] = await Promise.all([
+      const [projList, trashRes, polList, evRes, jitList, readRes, integrity, cryptoProf, retPol, archiveRes, receipts, tbList] = await Promise.all([
         listCompassProjects(session).catch(() => []),
+        listTrashedCompassProjects(session).catch(() => ({ projects: [], resources: [] })),
         listCheckpointPolicies(session).catch(() => []),
         listCheckpointEvents(session, 100).catch(() => ({
           events: [],
@@ -307,6 +321,8 @@ export function ComplianceGovernanceView({
         listErasureTombstones(session, activeOntName).catch(() => []),
       ]);
       setProjects(projList);
+      setTrashedProjects(trashRes.projects ?? []);
+      setTrashedResources(trashRes.resources ?? []);
       setPolicies(polList);
       setEvents(evRes.events ?? []);
       setChainVerified(evRes.chainVerified);
@@ -480,11 +496,78 @@ export function ComplianceGovernanceView({
     }
   };
 
-  const handleDeleteProject = async (projectId: string) => {
+  const handleTrashProject = async (projectId: string) => {
     setBusyCompass(true);
     try {
-      await deleteCompassProject(session, projectId);
-      toast(isEn ? "Project deleted" : "项目空间已删除", { tone: "info" });
+      await trashCompassProject(session, projectId);
+      toast(t("compassHierarchy.trashedToast"), { tone: "info" });
+      setSelectedProjectId("");
+      setSelectedProject(null);
+      await loadAll();
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setBusyCompass(false);
+    }
+  };
+
+  const handleRestoreProject = async (project: CompassProject) => {
+    setBusyCompass(true);
+    try {
+      const restored = await restoreCompassProject(session, project.id);
+      toast(t("compassHierarchy.restoredToast", { name: restored.displayName || project.displayName }), { tone: "success" });
+      await loadAll();
+      setCompassViewMode("active");
+      setSelectedProjectId(restored.id);
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setBusyCompass(false);
+    }
+  };
+
+  const handleConfirmPermanentPurge = async () => {
+    if (!purgeTargetProject) return;
+    if (purgeJust.trim().length < 12) {
+      setPurgeErr(t("compassHierarchy.justificationTooShort"));
+      return;
+    }
+    setBusyCompass(true);
+    setPurgeErr("");
+    try {
+      await purgeCompassProject(session, purgeTargetProject.id, purgeJust.trim());
+      toast(t("compassHierarchy.purgedToast"), { tone: "success" });
+      setPurgeTargetProject(null);
+      setPurgeJust("");
+      await loadAll();
+    } catch (e) {
+      setPurgeErr(translateApiError(e, t));
+    } finally {
+      setBusyCompass(false);
+    }
+  };
+
+  const handleTrashResource = async (rowId: string) => {
+    if (!selectedProjectId) return;
+    setBusyCompass(true);
+    try {
+      await trashCompassResource(session, selectedProjectId, rowId);
+      const proj = await getCompassProject(session, selectedProjectId);
+      setSelectedProject(proj);
+      setProjectResources(proj.resources ?? []);
+      await loadAll();
+    } catch (e) {
+      toast(translateApiError(e, t), { tone: "danger" });
+    } finally {
+      setBusyCompass(false);
+    }
+  };
+
+  const handleRestoreResource = async (res: CompassProjectResource) => {
+    setBusyCompass(true);
+    try {
+      await restoreCompassResource(session, res.projectId, res.id);
+      toast(t("compassHierarchy.resourceRestoredToast"), { tone: "success" });
       await loadAll();
     } catch (e) {
       toast(translateApiError(e, t), { tone: "danger" });
@@ -1086,8 +1169,159 @@ export function ComplianceGovernanceView({
         </div>
       ) : (
         <>
-          {/* TAB 1: COMPASS PROJECT SPACES (8-LEVEL FOLDER TREE & MONOTONIC CBAC MARKINGS) */}
+          {/* TAB 1: COMPASS PROJECT SPACES (8-LEVEL FOLDER TREE, RUNTIME ENFORCEMENT & 30-DAY TRASH) */}
           {activeTab === "compass" && (
+            <div className="flex flex-col gap-4">
+              <div data-testid="compass-runtime-enforcement-banner">
+                <Callout tone="info">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[12px]">
+                      <ShieldCheck size={14} />
+                      {t("compassHierarchy.runtimeEnforcementBanner")}
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Button
+                        size="xs"
+                        variant={compassViewMode === "active" ? "primary" : "default"}
+                        icon={<Folder size={12} />}
+                        onClick={() => setCompassViewMode("active")}
+                        data-testid="btn-compass-view-active"
+                      >
+                        {t("compassHierarchy.activeViewBtn")}
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant={compassViewMode === "trash" ? "primary" : "default"}
+                        icon={<Trash2 size={12} />}
+                        onClick={() => setCompassViewMode("trash")}
+                        data-testid="btn-compass-view-trash"
+                      >
+                        {t("compassHierarchy.trashViewBtn", { count: trashedProjects.length })}
+                      </Button>
+                    </div>
+                  </div>
+                </Callout>
+              </div>
+
+              {compassViewMode === "trash" ? (
+                <Card data-testid="compass-trash-panel">
+                  <CardHeader
+                    title={t("compassHierarchy.trashViewBtn", { count: trashedProjects.length })}
+                    action={
+                      <Button size="xs" icon={<RefreshCw size={12} />} onClick={() => void loadAll()}>
+                        {isEn ? "Refresh" : "刷新"}
+                      </Button>
+                    }
+                  />
+                  <CardBody className="flex flex-col gap-4">
+                    {trashedProjects.length === 0 && trashedResources.length === 0 ? (
+                      <EmptyState
+                        icon={<Trash2 size={24} />}
+                        title={t("compassHierarchy.trashEmptyTitle")}
+                        description={t("compassHierarchy.trashEmptyDesc")}
+                      />
+                    ) : (
+                      <>
+                        {trashedProjects.length > 0 && (
+                          <div className="flex flex-col gap-2" data-testid="compass-trashed-folders-list">
+                            {trashedProjects.map((tp) => (
+                              <div
+                                key={tp.id}
+                                data-testid={`compass-trashed-project-${tp.slug}`}
+                                className="rounded-xl border p-3 flex flex-wrap items-center justify-between gap-3"
+                                style={{ borderColor: "var(--border-subtle)", background: "var(--bg-subtle)" }}
+                              >
+                                <div className="flex flex-col gap-1 min-w-0">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <Folder size={14} style={{ color: "var(--text-muted)" }} />
+                                    <span className="text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                                      {tp.displayName}
+                                    </span>
+                                    <Badge tone="neutral" mono>{tp.slug}</Badge>
+                                    <Badge tone="amber" mono>
+                                      {t("compassHierarchy.daysRemainingBadge", { days: tp.daysRemaining ?? 30 })}
+                                    </Badge>
+                                  </div>
+                                  <div className="flex items-center gap-2 flex-wrap text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                                    <span>{t("compassHierarchy.trashedByLabel")}: {tp.trashedBy || "—"}</span>
+                                    {(tp.effectiveMarkings ?? []).map((m) => (
+                                      <Badge key={m} tone="red" mono>{m}</Badge>
+                                    ))}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <Button
+                                    size="xs"
+                                    variant="primary"
+                                    icon={<RotateCcw size={12} />}
+                                    loading={busyCompass}
+                                    onClick={() => void handleRestoreProject(tp)}
+                                    data-testid={`btn-restore-compass-${tp.slug}`}
+                                  >
+                                    {t("compassHierarchy.restoreBtn")}
+                                  </Button>
+                                  <Button
+                                    size="xs"
+                                    variant="danger"
+                                    icon={<Eraser size={12} />}
+                                    disabled={busyCompass}
+                                    onClick={() => {
+                                      setPurgeTargetProject(tp);
+                                      setPurgeJust("");
+                                      setPurgeErr("");
+                                    }}
+                                    data-testid={`btn-purge-compass-${tp.slug}`}
+                                  >
+                                    {t("compassHierarchy.permanentPurgeBtn")}
+                                  </Button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {trashedResources.length > 0 && (
+                          <div className="flex flex-col gap-2">
+                            <div className="text-[12px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                              {t("compassHierarchy.trashedResourcesTitle")} ({trashedResources.length})
+                            </div>
+                            <div className="overflow-x-auto">
+                              <table className="console-table compact">
+                                <thead>
+                                  <tr>
+                                    <th>{isEn ? "Kind" : "资源类型"}</th>
+                                    <th>{isEn ? "Resource ID" : "资源标识"}</th>
+                                    <th>{isEn ? "Name" : "名称"}</th>
+                                    <th className="text-right">{isEn ? "Action" : "操作"}</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {trashedResources.map((tr) => (
+                                    <tr key={tr.id}>
+                                      <td><Badge tone="blue" mono>{tr.resourceKind}</Badge></td>
+                                      <td className="font-mono text-[12px]">{tr.resourceId}</td>
+                                      <td className="text-[12px]">{tr.displayName}</td>
+                                      <td className="text-right">
+                                        <Button
+                                          size="xs"
+                                          icon={<RotateCcw size={11} />}
+                                          disabled={busyCompass}
+                                          onClick={() => void handleRestoreResource(tr)}
+                                        >
+                                          {t("compassHierarchy.restoreResourceBtn")}
+                                        </Button>
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </CardBody>
+                </Card>
+              ) : (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
               <Card className="lg:col-span-5">
                 <CardHeader
@@ -1265,10 +1499,11 @@ export function ComplianceGovernanceView({
                           size="xs"
                           variant="ghost"
                           icon={<Trash2 size={12} />}
-                          onClick={() => void handleDeleteProject(selectedProject.id)}
+                          onClick={() => void handleTrashProject(selectedProject.id)}
                           disabled={busyCompass}
+                          data-testid="btn-trash-compass-project"
                         >
-                          {isEn ? "Delete Project" : "删除空间"}
+                          {t("compassHierarchy.moveToTrashBtn")}
                         </Button>
                       </div>
                     ) : undefined
@@ -1443,13 +1678,24 @@ export function ComplianceGovernanceView({
                                   <td className="text-[12.5px] font-medium">{r.displayName}</td>
                                   <td className="font-mono text-[11.5px]">{r.addedBy || "—"}</td>
                                   <td className="text-right">
-                                    <Button
-                                      size="xs"
-                                      variant="ghost"
-                                      icon={<Trash2 size={11} />}
-                                      onClick={() => void handleUnmountResource(r.id)}
-                                      disabled={busyCompass}
-                                    />
+                                    <div className="flex items-center justify-end gap-1">
+                                      <Button
+                                        size="xs"
+                                        variant="ghost"
+                                        title={t("compassHierarchy.moveToTrashBtn")}
+                                        icon={<Trash2 size={11} />}
+                                        onClick={() => void handleTrashResource(r.id)}
+                                        disabled={busyCompass}
+                                      />
+                                      <Button
+                                        size="xs"
+                                        variant="ghost"
+                                        title={isEn ? "Unmount" : "解除挂载"}
+                                        icon={<XCircle size={11} />}
+                                        onClick={() => void handleUnmountResource(r.id)}
+                                        disabled={busyCompass}
+                                      />
+                                    </div>
                                   </td>
                                 </tr>
                               ))}
@@ -1461,6 +1707,8 @@ export function ComplianceGovernanceView({
                   )}
                 </CardBody>
               </Card>
+            </div>
+              )}
             </div>
           )}
 
@@ -2693,6 +2941,52 @@ recovery check`}</pre>
             <Button onClick={() => setCreateProjOpen(false)}>{isEn ? "Cancel" : "取消"}</Button>
             <Button variant="primary" onClick={() => void handleSaveProject()} loading={busyCompass} data-testid="btn-save-compass-project">
               {editingProjectId ? t("compassHierarchy.saveChangesBtn") : isEn ? "Create Project" : "确认创建"}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* MODAL 1B: Permanent Purge Compass Folder (HTTP 428 Checkpoints Gate) */}
+      <Modal
+        open={Boolean(purgeTargetProject)}
+        onClose={() => setPurgeTargetProject(null)}
+        title={t("compassHierarchy.permanentPurgeTitle")}
+        width={520}
+      >
+        <div className="flex flex-col gap-3" data-testid="modal-compass-permanent-purge">
+          <Callout tone="danger">
+            <span className="inline-flex items-center gap-1.5">
+              <ShieldAlert size={14} />
+              {t("compassHierarchy.permanentPurgeWarning")}
+            </span>
+          </Callout>
+          {purgeTargetProject && (
+            <div className="text-[12.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+              {purgeTargetProject.displayName} ({purgeTargetProject.slug})
+            </div>
+          )}
+          {purgeErr && <Callout tone="danger">{purgeErr}</Callout>}
+          <div>
+            <FieldLabel required>{t("compassHierarchy.justificationLabel")}</FieldLabel>
+            <Textarea
+              className="w-full"
+              rows={3}
+              value={purgeJust}
+              onChange={(e) => setPurgeJust(e.target.value)}
+              placeholder={t("compassHierarchy.justificationPlaceholder")}
+              data-testid="input-compass-purge-justification"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button onClick={() => setPurgeTargetProject(null)}>{isEn ? "Cancel" : "取消"}</Button>
+            <Button
+              variant="danger"
+              icon={<Eraser size={13} />}
+              loading={busyCompass}
+              onClick={() => void handleConfirmPermanentPurge()}
+              data-testid="btn-confirm-compass-permanent-purge"
+            >
+              {t("compassHierarchy.confirmPurgeBtn")}
             </Button>
           </div>
         </div>

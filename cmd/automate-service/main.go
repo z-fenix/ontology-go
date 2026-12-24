@@ -282,6 +282,36 @@ func run() error {
 	}
 	go siemWorker.Run(ctx)
 	slog.Info("audit SIEM streaming worker started", "interval", siemWorker.Interval)
+	trashPurgeInterval := envDuration("ONTO_COMPASS_TRASH_PURGE_INTERVAL", 10*time.Minute)
+	go func() {
+		purgeOnce := func() {
+			orgs, err := activeOrgs(ctx)
+			if err != nil {
+				slog.Warn("compass trash purge: failed to list orgs", "err", err)
+				return
+			}
+			for _, orgID := range orgs {
+				orgCtx := tenant.WithOrg(ctx, orgID)
+				if n, err := oms.PurgeExpiredTrash(orgCtx, pool); err != nil {
+					slog.Warn("compass trash purge failed", "org", orgID, "err", err)
+				} else if n > 0 {
+					slog.Info("compass expired trash purged", "org", orgID, "deleted", n)
+				}
+			}
+		}
+		purgeOnce()
+		ticker := time.NewTicker(trashPurgeInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				purgeOnce()
+			}
+		}
+	}()
+	slog.Info("compass trash retention sweeper started", "interval", trashPurgeInterval)
 	if archiveBlobs := audit.ArchiveBlobsFromEnv(); archiveBlobs != nil {
 		archiveSched := &audit.ArchiveScheduler{
 			Archiver: &audit.Archiver{

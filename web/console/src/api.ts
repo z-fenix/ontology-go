@@ -40,6 +40,7 @@ import type {
   CodeRuleView,
   CompassProject,
   CompassProjectResource,
+  CompassTrashListResponse,
   CompiledOntology,
   ContextResult,
   CreateSavedObjectSetRequest,
@@ -2871,12 +2872,21 @@ export function searchMediaSets(
 
 export async function listDomainMemories(
   cfg: SessionConfig,
-  opts: { ontology?: string; objectType?: string; objectPk?: string; limit?: number } = {},
+  opts: {
+    ontology?: string;
+    objectType?: string;
+    objectPk?: string;
+    status?: string;
+    includeExpired?: boolean;
+    limit?: number;
+  } = {},
 ): Promise<DomainMemory[]> {
   const qs = new URLSearchParams();
   if (opts.ontology ?? cfg.ontology) qs.set("ontology", opts.ontology ?? cfg.ontology);
   if (opts.objectType) qs.set("objectType", opts.objectType);
   if (opts.objectPk) qs.set("objectPk", opts.objectPk);
+  if (opts.status) qs.set("status", opts.status);
+  if (opts.includeExpired) qs.set("includeExpired", "true");
   if (opts.limit) qs.set("limit", String(opts.limit));
   const res = await requestJson<{ memories?: DomainMemory[] }>(
     AGENT_URL,
@@ -2897,6 +2907,10 @@ export function createDomainMemory(
     title: string;
     content: string;
     tags?: string[];
+    markings?: string[];
+    verificationStatus?: "PROPOSED" | "VERIFIED";
+    ttlDays?: number;
+    expiresAt?: string;
     confidence?: number;
     embeddingMode?: "live" | "deterministic";
   },
@@ -2919,6 +2933,7 @@ export async function searchDomainMemories(
     objectPk?: string;
     topK?: number;
     embeddingMode?: "live" | "deterministic";
+    includeProposed?: boolean;
   },
 ): Promise<DomainMemory[]> {
   const headers: Record<string, string> = {};
@@ -2929,6 +2944,29 @@ export async function searchDomainMemories(
     body: { ...payload, ontology: payload.ontology ?? cfg.ontology },
   });
   return res.hits ?? [];
+}
+
+export function verifyDomainMemory(
+  cfg: SessionConfig,
+  id: string,
+  decision: "APPROVE" | "REJECT",
+): Promise<DomainMemory> {
+  return requestJson<DomainMemory>(AGENT_URL, `/api/v1/agent/domain-memory/${enc(id)}/verify`, cfg, {
+    method: "POST",
+    body: { decision },
+  });
+}
+
+export function eraseDomainMemory(
+  cfg: SessionConfig,
+  id: string,
+  justification: string,
+): Promise<ErasureReceipt> {
+  return requestJson<ErasureReceipt>(AGENT_URL, `/api/v1/agent/domain-memory/${enc(id)}/erase`, cfg, {
+    method: "DELETE",
+    headers: { "X-Justification": `uri:${encodeURIComponent(justification)}` },
+    body: { justification },
+  });
 }
 
 export function deleteDomainMemory(cfg: SessionConfig, id: string): Promise<{ deleted: string }> {
@@ -3665,6 +3703,75 @@ export function getCompassProject(cfg: SessionConfig, projectId: string): Promis
 
 export function deleteCompassProject(cfg: SessionConfig, projectId: string): Promise<{ deleted: string }> {
   return requestJson<{ deleted: string }>(OMS_URL, `/api/v1/projects/${enc(projectId)}`, cfg, { method: "DELETE" });
+}
+
+export async function listTrashedCompassProjects(cfg: SessionConfig): Promise<CompassTrashListResponse> {
+  const res = await requestJson<{ projects?: CompassProject[]; resources?: CompassProjectResource[] }>(
+    OMS_URL,
+    `/api/v1/projects/trash`,
+    cfg,
+  );
+  return { projects: res.projects ?? [], resources: res.resources ?? [] };
+}
+
+export function trashCompassProject(
+  cfg: SessionConfig,
+  projectId: string,
+): Promise<{ trashed: boolean; projectIds: string[]; purgeAfter: string }> {
+  return requestJson<{ trashed: boolean; projectIds: string[]; purgeAfter: string }>(
+    OMS_URL,
+    `/api/v1/projects/${enc(projectId)}/trash`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export function restoreCompassProject(cfg: SessionConfig, projectId: string): Promise<CompassProject> {
+  return requestJson<CompassProject>(OMS_URL, `/api/v1/projects/${enc(projectId)}/restore`, cfg, {
+    method: "POST",
+  });
+}
+
+export function purgeCompassProject(
+  cfg: SessionConfig,
+  projectId: string,
+  justification: string,
+): Promise<{ deleted: string; permanent: boolean }> {
+  return requestJson<{ deleted: string; permanent: boolean }>(
+    OMS_URL,
+    `/api/v1/projects/${enc(projectId)}?permanent=true`,
+    cfg,
+    {
+      method: "DELETE",
+      headers: { "X-Justification": `uri:${encodeURIComponent(justification)}` },
+    },
+  );
+}
+
+export function trashCompassResource(
+  cfg: SessionConfig,
+  projectId: string,
+  rowId: string,
+): Promise<{ trashed: boolean; id: string; purgeAfter: string }> {
+  return requestJson<{ trashed: boolean; id: string; purgeAfter: string }>(
+    OMS_URL,
+    `/api/v1/projects/${enc(projectId)}/resources/${enc(rowId)}/trash`,
+    cfg,
+    { method: "POST" },
+  );
+}
+
+export function restoreCompassResource(
+  cfg: SessionConfig,
+  projectId: string,
+  rowId: string,
+): Promise<CompassProjectResource> {
+  return requestJson<CompassProjectResource>(
+    OMS_URL,
+    `/api/v1/projects/${enc(projectId)}/resources/${enc(rowId)}/restore`,
+    cfg,
+    { method: "POST" },
+  );
 }
 
 export function mountCompassResource(

@@ -2884,6 +2884,11 @@ export interface DomainMemory {
   title: string;
   content: string;
   tags?: string[];
+  markings?: string[];
+  verificationStatus?: "PROPOSED" | "VERIFIED" | "REJECTED" | string;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  expiresAt?: string;
   confidence: number;
   sourceSessionId?: string;
   embeddingMode: string;
@@ -3562,13 +3567,24 @@ export interface CompassProjectResource {
   id: string;
   orgId: string;
   projectId: string;
-  resourceKind: "ONTOLOGY" | "PIPELINE" | "WORKSHOP_APP" | "AGENT_WORKFLOW" | "MEDIA_SET" | "QUIVER_ANALYSIS" | string;
+  resourceKind:
+    | "ONTOLOGY"
+    | "PIPELINE"
+    | "WORKSHOP_APP"
+    | "AGENT_WORKFLOW"
+    | "MEDIA_SET"
+    | "QUIVER_ANALYSIS"
+    | "LIVE_REPORT"
+    | string;
   ontology?: string;
   resourceId: string;
   displayName: string;
   metadata?: Record<string, unknown>;
   addedBy?: string;
   createdAt: string;
+  trashedAt?: string;
+  trashedBy?: string;
+  purgeAfter?: string;
 }
 
 export interface CompassProject {
@@ -3591,6 +3607,15 @@ export interface CompassProject {
   createdBy?: string;
   createdAt: string;
   updatedAt: string;
+  trashedAt?: string;
+  trashedBy?: string;
+  purgeAfter?: string;
+  daysRemaining?: number;
+}
+
+export interface CompassTrashListResponse {
+  projects: CompassProject[];
+  resources: CompassProjectResource[];
 }
 
 export type CatalogAssetKind =

@@ -71,6 +71,7 @@ func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 		newNotifyCmd(stdout, stderr),
 		newMaterializeCmd(stdout, stderr),
 		newComplianceCmd(stdout, stderr),
+		newCompassCmd(stdout, stderr),
 		&cobra.Command{
 			Use:   "version",
 			Short: "Print version",

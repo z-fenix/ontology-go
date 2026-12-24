@@ -16,8 +16,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/acme/ontology/internal/audit"
 	"github.com/acme/ontology/internal/auth"
 	"github.com/acme/ontology/internal/authz"
+	"github.com/acme/ontology/internal/compassguard"
 	"github.com/acme/ontology/internal/platform/apperr"
 	"github.com/acme/ontology/internal/platform/httpx"
 	"github.com/acme/ontology/internal/tenant"
@@ -26,6 +28,8 @@ import (
 const (
 	// MaxCompassFolderDepth limits Compass folder nesting to 8 levels (depth 1 = root, depth 8 = deepest leaf).
 	MaxCompassFolderDepth = 8
+	// CompassTrashRetentionDays is the default retention window before trashed Compass folders are swept.
+	CompassTrashRetentionDays = 30
 )
 
 var validProjectSlugRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{1,63}$`)
@@ -58,6 +62,10 @@ type CompassProject struct {
 	CreatedBy               string            `json:"createdBy,omitempty"`
 	CreatedAt               time.Time         `json:"createdAt"`
 	UpdatedAt               time.Time         `json:"updatedAt"`
+	TrashedAt               *time.Time        `json:"trashedAt,omitempty"`
+	TrashedBy               string            `json:"trashedBy,omitempty"`
+	PurgeAfter              *time.Time        `json:"purgeAfter,omitempty"`
+	DaysRemaining           int               `json:"daysRemaining,omitempty"`
 }
 
 // ProjectResource mounts one platform asset into a Compass project catalog.
@@ -65,13 +73,16 @@ type ProjectResource struct {
 	ID           string         `json:"id"`
 	OrgID        string         `json:"orgId"`
 	ProjectID    string         `json:"projectId"`
-	ResourceKind string         `json:"resourceKind"` // ONTOLOGY | PIPELINE | WORKSHOP_APP | AGENT_WORKFLOW | MEDIA_SET | QUIVER_ANALYSIS
+	ResourceKind string         `json:"resourceKind"` // ONTOLOGY | PIPELINE | WORKSHOP_APP | AGENT_WORKFLOW | MEDIA_SET | QUIVER_ANALYSIS | LIVE_REPORT
 	Ontology     string         `json:"ontology,omitempty"`
 	ResourceID   string         `json:"resourceId"`
 	DisplayName  string         `json:"displayName"`
 	Metadata     map[string]any `json:"metadata,omitempty"`
 	AddedBy      string         `json:"addedBy,omitempty"`
 	CreatedAt    time.Time      `json:"createdAt"`
+	TrashedAt    *time.Time     `json:"trashedAt,omitempty"`
+	TrashedBy    string         `json:"trashedBy,omitempty"`
+	PurgeAfter   *time.Time     `json:"purgeAfter,omitempty"`
 }
 
 // CompassStore manages Compass project spaces and mounted resources in PostgreSQL with PG 19 RLS.
@@ -247,16 +258,30 @@ func (h *Handler) deleteProject(w http.ResponseWriter, r *http.Request) {
 	}
 	p := principalFrom(r)
 	id := chi.URLParam(r, "projectId")
-	// Caller must satisfy effectiveMarkings across the entire ancestor chain before deleting.
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("permanent")), "true") {
+		just := audit.JustificationFromHeaders(r.Header)
+		if err := h.compass.PermanentPurgeProject(r.Context(), id, p.ID, just, p.Roles, p.Markings); err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": id, "permanent": true})
+		return
+	}
+	// Caller must satisfy effectiveMarkings across the entire ancestor chain before moving to trash.
 	if _, err := h.compass.GetProject(r.Context(), id, p.Markings); err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	if err := h.compass.DeleteProject(r.Context(), id); err != nil {
+	purgeAfter, err := h.compass.SoftDeleteLeafProject(r.Context(), id, p.ID)
+	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": id})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"deleted":    id,
+		"trashed":    true,
+		"purgeAfter": purgeAfter,
+	})
 }
 
 func (h *Handler) listProjectResources(w http.ResponseWriter, r *http.Request) {
@@ -338,19 +363,27 @@ func (h *Handler) unmountProjectResource(w http.ResponseWriter, r *http.Request)
 }
 
 func loadAllTenantProjectsTx(ctx context.Context, tx pgx.Tx, orgID string, forUpdate bool) ([]CompassProject, error) {
+	return loadTenantProjectsTx(ctx, tx, orgID, forUpdate, false)
+}
+
+func loadTenantProjectsTx(ctx context.Context, tx pgx.Tx, orgID string, forUpdate, includeTrashed bool) ([]CompassProject, error) {
+	whereTrash := "AND p.trashed_at IS NULL"
+	if includeTrashed {
+		whereTrash = ""
+	}
 	q := `
 SELECT p.id, p.org_id, COALESCE(p.parent_id, ''), p.slug, p.display_name, p.description, p.classification,
-       p.markings, p.members, p.created_by, p.created_at, p.updated_at,
-       COALESCE((SELECT count(*) FROM oms.project_resource r WHERE r.project_id = p.id AND r.org_id = p.org_id), 0) AS res_count
+       p.markings, p.members, p.created_by, p.created_at, p.updated_at, p.trashed_at, p.trashed_by, p.purge_after,
+       COALESCE((SELECT count(*) FROM oms.project_resource r WHERE r.project_id = p.id AND r.org_id = p.org_id AND r.trashed_at IS NULL), 0) AS res_count
 FROM oms.project p
-WHERE p.org_id = $1
+WHERE p.org_id = $1 ` + whereTrash + `
 ORDER BY p.updated_at DESC`
 	if forUpdate {
 		q = `
 SELECT p.id, p.org_id, COALESCE(p.parent_id, ''), p.slug, p.display_name, p.description, p.classification,
-       p.markings, p.members, p.created_by, p.created_at, p.updated_at, 0 AS res_count
+       p.markings, p.members, p.created_by, p.created_at, p.updated_at, p.trashed_at, p.trashed_by, p.purge_after, 0 AS res_count
 FROM oms.project p
-WHERE p.org_id = $1
+WHERE p.org_id = $1 ` + whereTrash + `
 FOR UPDATE`
 	}
 	rows, err := tx.Query(ctx, q, orgID)
@@ -363,7 +396,8 @@ FOR UPDATE`
 		var cp CompassProject
 		var membersRaw []byte
 		if err := rows.Scan(&cp.ID, &cp.OrgID, &cp.ParentID, &cp.Slug, &cp.DisplayName, &cp.Description, &cp.Classification,
-			&cp.Markings, &membersRaw, &cp.CreatedBy, &cp.CreatedAt, &cp.UpdatedAt, &cp.ResourceCount); err != nil {
+			&cp.Markings, &membersRaw, &cp.CreatedBy, &cp.CreatedAt, &cp.UpdatedAt,
+			&cp.TrashedAt, &cp.TrashedBy, &cp.PurgeAfter, &cp.ResourceCount); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(membersRaw, &cp.Members)
@@ -697,7 +731,7 @@ RETURNING id`,
 INSERT INTO oms.project
   (id, org_id, parent_id, slug, display_name, description, classification, markings, members, created_by)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10)
-ON CONFLICT (org_id, slug) DO UPDATE SET
+ON CONFLICT (org_id, slug) WHERE trashed_at IS NULL DO UPDATE SET
   parent_id = EXCLUDED.parent_id,
   display_name = EXCLUDED.display_name,
   description = EXCLUDED.description,
@@ -718,34 +752,8 @@ RETURNING id`,
 }
 
 func (s *CompassStore) DeleteProject(ctx context.Context, idOrSlug string) error {
-	orgID := tenant.OrgFrom(ctx)
-	return tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		var resolvedID string
-		err := tx.QueryRow(ctx, `SELECT id FROM oms.project WHERE org_id = $1 AND (id = $2 OR slug = $2) LIMIT 1`,
-			orgID, idOrSlug).Scan(&resolvedID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return apperr.NotFound("project %q not found", idOrSlug)
-		}
-		if err != nil {
-			return err
-		}
-		var hasChildren bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM oms.project WHERE org_id = $1 AND parent_id = $2)`,
-			orgID, resolvedID).Scan(&hasChildren); err != nil {
-			return err
-		}
-		if hasChildren {
-			return apperr.Conflict("FOLDER_NOT_EMPTY", "cannot delete Compass folder %q while it contains child folders", idOrSlug)
-		}
-		tag, err := tx.Exec(ctx, `DELETE FROM oms.project WHERE org_id = $1 AND id = $2`, orgID, resolvedID)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return apperr.NotFound("project %q not found", idOrSlug)
-		}
-		return nil
-	})
+	_, err := s.SoftDeleteLeafProject(ctx, idOrSlug, "")
+	return err
 }
 
 func (s *CompassStore) ListResources(ctx context.Context, projectID string) ([]ProjectResource, error) {
@@ -757,6 +765,7 @@ SELECT r.id, r.org_id, r.project_id, r.resource_kind, r.ontology, r.resource_id,
 FROM oms.project_resource r
 JOIN oms.project p ON p.id = r.project_id AND p.org_id = r.org_id
 WHERE r.org_id = $1 AND (r.project_id = $2 OR p.slug = $2)
+  AND r.trashed_at IS NULL AND p.trashed_at IS NULL
 ORDER BY r.created_at DESC`, orgID, projectID)
 		if err != nil {
 			return err
@@ -781,7 +790,9 @@ ORDER BY r.created_at DESC`, orgID, projectID)
 
 func (s *CompassStore) MountResource(ctx context.Context, res ProjectResource) (*ProjectResource, error) {
 	switch res.ResourceKind {
-	case "ONTOLOGY", "PIPELINE", "WORKSHOP_APP", "AGENT_WORKFLOW", "MEDIA_SET", "QUIVER_ANALYSIS":
+	case compassguard.KindOntology, compassguard.KindPipeline, compassguard.KindWorkshopApp,
+		compassguard.KindAgentWorkflow, compassguard.KindMediaSet, compassguard.KindQuiverAnalysis,
+		compassguard.KindLiveReport:
 	default:
 		return nil, apperr.BadRequest("INVALID_RESOURCE_KIND", "unsupported resourceKind %q", res.ResourceKind)
 	}
@@ -803,7 +814,7 @@ func (s *CompassStore) MountResource(ctx context.Context, res ProjectResource) (
 	var outMeta []byte
 	err := tenant.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		var resolvedProjID string
-		err := tx.QueryRow(ctx, `SELECT id FROM oms.project WHERE org_id = $1 AND (id = $2 OR slug = $2) LIMIT 1`,
+		err := tx.QueryRow(ctx, `SELECT id FROM oms.project WHERE org_id = $1 AND (id = $2 OR slug = $2) AND trashed_at IS NULL LIMIT 1`,
 			orgID, res.ProjectID).Scan(&resolvedProjID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apperr.NotFound("project %q not found", res.ProjectID)
@@ -813,12 +824,15 @@ func (s *CompassStore) MountResource(ctx context.Context, res ProjectResource) (
 		}
 		return tx.QueryRow(ctx, `
 INSERT INTO oms.project_resource
-  (id, org_id, project_id, resource_kind, ontology, resource_id, display_name, metadata, added_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)
+  (id, org_id, project_id, resource_kind, ontology, resource_id, display_name, metadata, added_by, trashed_at, trashed_by, purge_after)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, NULL, '', NULL)
 ON CONFLICT (org_id, project_id, resource_kind, resource_id) DO UPDATE SET
   ontology = EXCLUDED.ontology,
   display_name = EXCLUDED.display_name,
-  metadata = EXCLUDED.metadata
+  metadata = EXCLUDED.metadata,
+  trashed_at = NULL,
+  trashed_by = '',
+  purge_after = NULL
 RETURNING id, org_id, project_id, resource_kind, ontology, resource_id, display_name, metadata, added_by, created_at`,
 			rowID, orgID, resolvedProjID, res.ResourceKind, res.Ontology, res.ResourceID, res.DisplayName, string(metaJSON), res.AddedBy,
 		).Scan(&out.ID, &out.OrgID, &out.ProjectID, &out.ResourceKind, &out.Ontology, &out.ResourceID,
