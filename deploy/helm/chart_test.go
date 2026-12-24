@@ -30,6 +30,7 @@ var credentialsReadBy = map[string][]string{
 	"fnhost.KubernetesConfigFromEnv":  nil,
 	"fnhost.TokenCipherFromEnv":       {"ONTO_SECRETS_MASTER_KEY", "ONTO_SECRETS_MASTER_KEY_PREVIOUS"},
 	"media.NewEmbedderRouterFromEnv":  {"ONTO_EMBEDDER_API_KEY", "ONTO_EMBEDDING_API_KEY"},
+	"media.NewTranscriberFromEnv":     {"ONTO_ASR_API_KEY"},
 	"media.NewVisionExtractorFromEnv": {"ONTO_ANTHROPIC_API_KEY", "ONTO_OPENAI_API_KEY", "ONTO_VISION_API_KEY"},
 	"pipeline.NewConnectorResolver":   {"ONTO_S3_ACCESS_KEY", "ONTO_S3_SECRET_KEY"},
 	"pipeline.NewRunnerClientFromEnv": {"ONTO_PIPELINE_RUNNER_TOKEN"},

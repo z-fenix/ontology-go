@@ -1,5 +1,7 @@
 import {
   BookOpen,
+  Clock,
+  FileAudio,
   FileCheck2,
   FileImage,
   FileSpreadsheet,
@@ -11,6 +13,7 @@ import {
   Paperclip,
   Play,
   Plus,
+  Presentation,
   RefreshCw,
   Search,
   Sparkles,
@@ -72,6 +75,20 @@ import type {
 export interface MediaSetsViewProps {
   ontology: CompiledOntology;
   session: SessionConfig;
+}
+
+const AUDIO_EXTS = new Set([".mp3", ".wav", ".m4a", ".ogg"]);
+const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
+const AUDIO_TIMESTAMP_LOCATOR_RE = /^\[\d{2}:\d{2}(?::\d{2})?\s*-\s*\d{2}:\d{2}(?::\d{2})?\]/;
+
+function formatDurationLabel(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return "00:00";
+  const total = Math.round(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 
 export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
@@ -365,7 +382,7 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
       let doc: MediaDocument;
       if (ingestTab === "file") {
         if (!uploadFile) {
-          setIngestErr(isEn ? "Please select a file (.png, .jpg, .webp, .pdf, .xlsx, .csv, .md, .txt)" : "请先选择要上传的文件（支持 .png/.jpg/.webp/.pdf/.xlsx/.csv/.md/.txt）");
+          setIngestErr(t("mediaMultimodal.missingFileError"));
           setIngesting(false);
           return;
         }
@@ -408,7 +425,7 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
       await Promise.all([loadSets(), loadDocs()]);
       void openDocChunks(doc);
     } catch (e) {
-      setIngestErr((e as Error).message);
+      setIngestErr(translateApiError(e, t));
     } finally {
       setIngesting(false);
     }
@@ -467,8 +484,8 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
           </div>
           <p className="text-[12.5px] mt-1 mb-0" style={{ color: "var(--text-muted)" }}>
             {isEn
-              ? "Ingest images (.png/.jpg/.webp), PDF, Excel, CSV, and Markdown manuals, run Multimodal Vision structured extraction with human-in-the-loop Action commit, compare revisions with line/section Diff, and search via hybrid pgvector RAG."
-              : "支持上传图片（.png/.jpg/.webp）、扫描 PDF、Excel、CSV 与 Markdown 文档；提供多模态 Vision 结构化抽取草案（经人工核对后严格走标准 Action 入库）、多版本红绿 Diff 对比及 pgvector 混合权限检索。"}
+              ? "Ingest Word (.docx), PowerPoint (.pptx with speaker notes), audio (.mp3/.wav/.m4a/.ogg via ASR), images (.png/.jpg/.webp), PDF, Excel, CSV, and Markdown manuals; run Vision extraction, compare revisions with Diff, and search via hybrid pgvector RAG."
+              : "支持上传 Word（.docx）、PowerPoint（.pptx 含演讲者备注）、语音转写音频（.mp3/.wav/.m4a/.ogg）、图片（.png/.jpg/.webp）、扫描 PDF、Excel、CSV 与 Markdown 文档；提供多模态 Vision 抽取、多版本红绿 Diff 对比及 pgvector 混合权限检索。"}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -623,17 +640,29 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
                         >
                           <td className="py-2.5 pr-3">
                             <div className="flex items-center gap-2">
-                              {[".png", ".jpg", ".jpeg", ".webp"].includes((doc.fileExt || "").toLowerCase()) ? (
-                                <FileImage size={15} style={{ color: "#7c3aed" }} />
-                              ) : doc.fileExt === ".xlsx" || doc.fileExt === ".csv" ? (
-                                <FileSpreadsheet size={15} style={{ color: "var(--success)" }} />
-                              ) : (
-                                <FileText size={15} style={{ color: "var(--accent)" }} />
-                              )}
+                              {(() => {
+                                const ext = (doc.fileExt || "").toLowerCase();
+                                if (AUDIO_EXTS.has(ext)) return <FileAudio size={15} style={{ color: "#d97706" }} />;
+                                if (ext === ".pptx") return <Presentation size={15} style={{ color: "#ea580c" }} />;
+                                if (ext === ".docx") return <FileText size={15} style={{ color: "#2563eb" }} />;
+                                if (IMAGE_EXTS.has(ext)) return <FileImage size={15} style={{ color: "#7c3aed" }} />;
+                                if (ext === ".xlsx" || ext === ".csv") return <FileSpreadsheet size={15} style={{ color: "var(--success)" }} />;
+                                return <FileText size={15} style={{ color: "var(--accent)" }} />;
+                              })()}
                               <div>
-                                <div className="font-medium flex items-center gap-1.5">
+                                <div className="font-medium flex items-center gap-1.5 flex-wrap">
                                   <span>{doc.filename}</span>
                                   <Badge tone="blue" mono>v{doc.versionNum || 1}</Badge>
+                                  {(() => {
+                                    const ext = (doc.fileExt || "").toLowerCase();
+                                    if (ext === ".docx") return <Badge tone="blue" data-testid={`media-fmt-badge-${doc.id}`}>{t("mediaMultimodal.badgeWord")}</Badge>;
+                                    if (ext === ".pptx") return <Badge tone="amber" data-testid={`media-fmt-badge-${doc.id}`}>{t("mediaMultimodal.badgePpt")}</Badge>;
+                                    if (AUDIO_EXTS.has(ext)) return <Badge tone="ai" data-testid={`media-fmt-badge-${doc.id}`}>{t("mediaMultimodal.badgeAudio")}</Badge>;
+                                    if (IMAGE_EXTS.has(ext)) return <Badge tone="ai">{t("mediaMultimodal.badgeImage")}</Badge>;
+                                    if (ext === ".xlsx" || ext === ".csv") return <Badge tone="green">{t("mediaMultimodal.badgeSheet")}</Badge>;
+                                    if (ext === ".pdf") return <Badge tone="neutral">{t("mediaMultimodal.badgePdf")}</Badge>;
+                                    return null;
+                                  })()}
                                 </div>
                                 <div className="font-mono-num text-[11px]" style={{ color: "var(--text-faint)" }}>
                                   {(doc.byteSize / 1024).toFixed(1)} KB · {doc.fileExt}
@@ -911,13 +940,24 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
             {/* Chunk Inspector */}
             {selectedDoc && (
               <div className="rounded-[10px] border p-3.5 flex flex-col gap-2.5" style={{ borderColor: "var(--border-subtle)", background: "var(--bg-surface-muted)" }}>
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <Layers size={14} style={{ color: "var(--accent)" }} />
                     <span className="text-[13px] font-semibold">
                       {isEn ? `Extracted Chunks · ${selectedDoc.filename}` : `解析分块明细 · ${selectedDoc.filename}`}
                     </span>
                     <Badge tone="blue">{chunks.length} {isEn ? "chunks" : "块"}</Badge>
+                    {AUDIO_EXTS.has((selectedDoc.fileExt || "").toLowerCase()) && (
+                      <Badge tone="ai" data-testid="media-audio-meta-badge">
+                        <span className="inline-flex items-center gap-1">
+                          <Clock size={10} />
+                          {t("mediaMultimodal.audioMetaBadge", {
+                            duration: formatDurationLabel(Number(selectedDoc.metadata?.audioDurationSec || 0)),
+                            lang: String(selectedDoc.metadata?.audioLanguage || "auto"),
+                          })}
+                        </span>
+                      </Badge>
+                    )}
                   </div>
                   <Button size="xs" onClick={() => setSelectedDoc(null)}>
                     {isEn ? "Close" : "收起"}
@@ -927,23 +967,31 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
                   <Spinner />
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[300px] overflow-y-auto pr-1">
-                    {chunks.map((c) => (
-                      <div
-                        key={c.id}
-                        className="rounded-[8px] border p-2.5 text-[12px] flex flex-col gap-1.5"
-                        style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <Badge tone="blue">#{c.chunkIndex + 1} · {c.sourceLocator}</Badge>
-                          <span className="font-mono-num text-[11px]" style={{ color: "var(--text-faint)" }}>
-                            ~{c.tokenEstimate} tokens
-                          </span>
+                    {chunks.map((c) => {
+                      const isTimed = AUDIO_TIMESTAMP_LOCATOR_RE.test(c.sourceLocator || "");
+                      return (
+                        <div
+                          key={c.id}
+                          className="rounded-[8px] border p-2.5 text-[12px] flex flex-col gap-1.5"
+                          style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <Badge tone={isTimed ? "ai" : "blue"} mono={isTimed}>
+                              <span className="inline-flex items-center gap-1">
+                                {isTimed && <Clock size={10} />}
+                                #{c.chunkIndex + 1} · {c.sourceLocator}
+                              </span>
+                            </Badge>
+                            <span className="font-mono-num text-[11px]" style={{ color: "var(--text-faint)" }}>
+                              ~{c.tokenEstimate} tokens
+                            </span>
+                          </div>
+                          <div className="whitespace-pre-wrap leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+                            {c.content}
+                          </div>
                         </div>
-                        <div className="whitespace-pre-wrap leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-                          {c.content}
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1141,9 +1189,9 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
         }
       >
         <div className="flex flex-col gap-3">
-          <div className="flex gap-2">
+          <div className="flex gap-2 flex-wrap">
             <Button size="sm" variant={ingestTab === "file" ? "primary" : "default"} onClick={() => setIngestTab("file")}>
-              {isEn ? "Upload File (.png/.jpg/.pdf/.xlsx/.md)" : "上传本地文件 (.png/.jpg/.pdf/.xlsx/.md)"}
+              {t("mediaMultimodal.uploadTabLabel")}
             </Button>
             <Button size="sm" variant={ingestTab === "text" ? "primary" : "default"} onClick={() => setIngestTab("text")}>
               {isEn ? "Paste Markdown / Text" : "在线录入 Markdown / 文本"}
@@ -1152,14 +1200,18 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
 
           {ingestTab === "file" ? (
             <div>
-              <FieldLabel required>{isEn ? "Choose Document or Image File" : "选择文档或影像文件"}</FieldLabel>
+              <FieldLabel required>{t("mediaMultimodal.chooseFileLabel")}</FieldLabel>
               <input
                 ref={fileInputRef}
+                data-testid="media-upload-file-input"
                 type="file"
-                accept=".png,.jpg,.jpeg,.webp,.pdf,.xlsx,.csv,.md,.txt,.json,.yaml,.yml"
+                accept=".docx,.pptx,.pdf,.xlsx,.csv,.md,.txt,.json,.yaml,.yml,.png,.jpg,.jpeg,.webp,.mp3,.wav,.m4a,.ogg"
                 onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
                 className="block w-full text-[12.5px]"
               />
+              <div className="mt-1 text-[11px]" style={{ color: "var(--text-faint)" }}>
+                {t("mediaMultimodal.supportedHint")}
+              </div>
               {uploadFile && (
                 <div className="mt-1 text-[11.5px] font-mono-num" style={{ color: "var(--text-muted)" }}>
                   {uploadFile.name} ({(uploadFile.size / 1024).toFixed(1)} KB)
@@ -1225,7 +1277,7 @@ export function MediaSetsView({ ontology, session }: MediaSetsViewProps) {
                 value={bindObjectPk}
                 onChange={(e) => setBindObjectPk(e.target.value)}
                 disabled={!bindObjectType}
-                placeholder="e.g. 9V-SKA or ORD-8801"
+                placeholder={isEn ? "e.g. 9V-SKA or ORD-8801" : "例如：9V-SKA 或 ORD-8801"}
               />
             </div>
           </div>

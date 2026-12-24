@@ -2163,7 +2163,7 @@ paths:
                 additionalProperties: true
     post:
       operationId: ingestMediaDocument
-      summary: Upload and index a PDF, XLSX, CSV, Markdown, or text document into a Media Set
+      summary: Upload and index a PDF, DOCX, PPTX, XLSX, CSV, Markdown, text, image, or ASR-transcribed audio document into a Media Set
       tags:
       - media
       parameters:
@@ -2233,6 +2233,12 @@ paths:
                 additionalProperties: true
         '400':
           $ref: '#/components/responses/BadRequest'
+        '503':
+          description: Optional audio transcription service (ONTO_ASR_URL) or live embedding provider is not configured (ASR_NOT_CONFIGURED / EMBEDDING_PROVIDER_NOT_CONFIGURED).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /api/v1/ontologies/{ont}/media-sets/{mediaSetId}/documents/{docId}/chunks:
     get:
       operationId: listMediaChunks

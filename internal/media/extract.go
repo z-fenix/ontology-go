@@ -1,5 +1,6 @@
-// Package media implements governed Media Sets document ingestion (.pdf, .xlsx, .csv, .md, .txt),
-// page/sheet-attributed chunking, and PostgreSQL pgvector HNSW semantic/hybrid RAG retrieval.
+// Package media implements governed Media Sets document ingestion (.pdf, .docx, .pptx, .xlsx, .csv,
+// .md, .txt, images, and optional ASR-transcribed audio), page/slide/sheet/timestamp-attributed chunking,
+// and PostgreSQL pgvector HNSW semantic/hybrid RAG retrieval.
 package media
 
 import (
@@ -48,14 +49,18 @@ type ExtractedChunk struct {
 
 // ExtractionResult captures extracted metadata, clean full text snapshot, and ordered traceable chunks.
 type ExtractionResult struct {
-	FileExt        string
-	PageCount      int
-	FullText       string
-	Chunks         []ExtractedChunk
-	IsImage        bool
-	ImageWidth     int
-	ImageHeight    int
-	NeedsVisionOCR bool
+	FileExt          string
+	PageCount        int
+	FullText         string
+	Chunks           []ExtractedChunk
+	IsImage          bool
+	ImageWidth       int
+	ImageHeight      int
+	NeedsVisionOCR   bool
+	IsAudio          bool
+	AudioDurationSec float64
+	AudioLanguage    string
+	AudioModel       string
 }
 
 // IsImageExt reports whether ext is a supported multimodal image file extension.
@@ -68,8 +73,47 @@ func IsImageExt(ext string) bool {
 	}
 }
 
-// ExtractDocument parses .pdf, .xlsx, .csv, .md, .txt, .json, .yaml, or multimodal images (.png, .jpg, .webp)
-// into a clean full-text snapshot and ordered traceable chunks.
+func resolveFileExt(filename, contentType string) string {
+	ext := strings.ToLower(strings.TrimSpace(filepath.Ext(filename)))
+	if ext != "" {
+		return ext
+	}
+	ctLower := strings.ToLower(strings.TrimSpace(contentType))
+	switch {
+	case strings.Contains(ctLower, "pdf"):
+		return ".pdf"
+	case strings.Contains(ctLower, "wordprocessingml") || strings.Contains(ctLower, "msword"):
+		return ".docx"
+	case strings.Contains(ctLower, "presentationml") || strings.Contains(ctLower, "powerpoint"):
+		return ".pptx"
+	case strings.Contains(ctLower, "audio/mpeg") || strings.Contains(ctLower, "audio/mp3"):
+		return ".mp3"
+	case strings.Contains(ctLower, "audio/wav") || strings.Contains(ctLower, "audio/x-wav") || strings.Contains(ctLower, "audio/wave"):
+		return ".wav"
+	case strings.Contains(ctLower, "audio/mp4") || strings.Contains(ctLower, "audio/m4a") || strings.Contains(ctLower, "audio/x-m4a"):
+		return ".m4a"
+	case strings.Contains(ctLower, "audio/ogg") || strings.Contains(ctLower, "application/ogg"):
+		return ".ogg"
+	case strings.Contains(ctLower, "png"):
+		return ".png"
+	case strings.Contains(ctLower, "jpeg") || strings.Contains(ctLower, "jpg"):
+		return ".jpg"
+	case strings.Contains(ctLower, "webp"):
+		return ".webp"
+	case strings.Contains(ctLower, "spreadsheetml"):
+		return ".xlsx"
+	case strings.Contains(ctLower, "csv"):
+		return ".csv"
+	case strings.Contains(ctLower, "markdown"):
+		return ".md"
+	default:
+		return ".txt"
+	}
+}
+
+// ExtractDocument parses .pdf, .docx, .pptx, .xlsx, .csv, .md, .txt, .json, .yaml, or multimodal images
+// (.png, .jpg, .webp) into a clean full-text snapshot and ordered traceable chunks.
+// Audio formats (.mp3, .wav, .m4a, .ogg) require a configured Transcriber via Store.IngestDocument.
 func ExtractDocument(filename, contentType string, data []byte) (*ExtractionResult, error) {
 	if len(data) == 0 {
 		return nil, fmt.Errorf("document %q is empty", filename)
@@ -77,32 +121,17 @@ func ExtractDocument(filename, contentType string, data []byte) (*ExtractionResu
 	if len(data) > MaxDocumentBytes {
 		return nil, fmt.Errorf("document %q exceeds maximum allowed size (%d bytes)", filename, MaxDocumentBytes)
 	}
-	ext := strings.ToLower(strings.TrimSpace(filepath.Ext(filename)))
-	ctLower := strings.ToLower(strings.TrimSpace(contentType))
-	if ext == "" {
-		switch {
-		case strings.Contains(ctLower, "pdf"):
-			ext = ".pdf"
-		case strings.Contains(ctLower, "png"):
-			ext = ".png"
-		case strings.Contains(ctLower, "jpeg") || strings.Contains(ctLower, "jpg"):
-			ext = ".jpg"
-		case strings.Contains(ctLower, "webp"):
-			ext = ".webp"
-		case strings.Contains(ctLower, "spreadsheetml"):
-			ext = ".xlsx"
-		case strings.Contains(ctLower, "csv"):
-			ext = ".csv"
-		case strings.Contains(ctLower, "markdown"):
-			ext = ".md"
-		default:
-			ext = ".txt"
-		}
-	}
+	ext := resolveFileExt(filename, contentType)
 
 	switch ext {
 	case ".pdf":
 		return extractPDF(filename, data)
+	case ".docx":
+		return extractDOCX(data)
+	case ".pptx":
+		return extractPPTX(data)
+	case ".mp3", ".wav", ".m4a", ".ogg":
+		return nil, ErrAudioNotConfigured
 	case ".png", ".jpg", ".jpeg", ".webp":
 		return extractImage(filename, ext, data)
 	case ".xlsx":
@@ -112,7 +141,7 @@ func ExtractDocument(filename, contentType string, data []byte) (*ExtractionResu
 	case ".md", ".markdown", ".txt", ".json", ".yaml", ".yml", ".log":
 		return extractPlainText(ext, string(data))
 	default:
-		return nil, fmt.Errorf("unsupported document format %q (supported: .pdf, .png, .jpg, .webp, .xlsx, .csv, .md, .txt, .json, .yaml)", ext)
+		return nil, fmt.Errorf("unsupported document format %q (supported: .pdf, .docx, .pptx, .png, .jpg, .webp, .xlsx, .csv, .md, .txt, .json, .yaml, .mp3, .wav, .m4a, .ogg)", ext)
 	}
 }
 
