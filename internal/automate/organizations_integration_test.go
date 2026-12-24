@@ -43,6 +43,8 @@ func TestIntegrationScopesAreTheOntologiesEachOrganizationSees(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Organizations with entries in a ledger cannot be deleted, so other tests leave theirs in the database.
+	got = slices.DeleteFunc(got, func(s tenant.Scope) bool { return !slices.Contains([]string{"default", "acme", "gone"}, s.Org) })
 	if want := "[{default scopeShared} {default scopeDefault} {default scopeAcme} {default scopeDraft} {acme scopeAcme} {acme scopeShared}]"; fmt.Sprint(got) != want {
 		t.Fatalf("got  %v\nwant %s", got, want)
 	}

@@ -19,9 +19,9 @@ import (
 // TestPGTenantIsolationConcurrentStrictRLS proves zero cross-tenant leakage under high concurrency
 // across PostgreSQL 19 FORCE ROW LEVEL SECURITY enforced via the non-superuser `onto_tenant_rls` role.
 func TestPGTenantIsolationConcurrentStrictRLS(t *testing.T) {
-	dsn := os.Getenv("ONTO_DB_DSN")
+	dsn := os.Getenv("ONTO_TEST_DSN")
 	if dsn == "" {
-		t.Skip("ONTO_DB_DSN not set")
+		t.Skip("ONTO_TEST_DSN not set")
 	}
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dsn)
