@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,32 +52,53 @@ func RecordLinkSnapshot(ctx context.Context, tx DB, snap LinkSnapshot) error {
 	if tx == nil || strings.TrimSpace(snap.Ontology) == "" || strings.TrimSpace(snap.LinkType) == "" {
 		return nil
 	}
-	orgID := tenant.OrgFrom(ctx)
-	if snap.Op == "" {
-		snap.Op = "ADD"
-	}
-	if snap.Source == "" {
-		snap.Source = "ACTION"
-	}
-	var beforeJSON, afterJSON []byte
-	var err error
-	if snap.BeforeProps != nil {
-		if beforeJSON, err = json.Marshal(snap.BeforeProps); err != nil {
+	return recordLinkSnapshots(ctx, tx, []LinkSnapshot{snap})
+}
+
+// recordLinkSnapshots appends the snapshots in the given order.
+func recordLinkSnapshots(ctx context.Context, tx DB, snaps []LinkSnapshot) error {
+	for part := range slices.Chunk(snaps, syncChunk) {
+		if err := insertLinkSnapshots(ctx, tx, part); err != nil {
 			return err
 		}
 	}
-	if snap.AfterProps != nil {
-		if afterJSON, err = json.Marshal(snap.AfterProps); err != nil {
+	return nil
+}
+
+func insertLinkSnapshots(ctx context.Context, tx DB, snaps []LinkSnapshot) error {
+	n := len(snaps)
+	ontologies, links := make([]string, n), make([]string, n)
+	fromTypes, fromPKs, toTypes, toPKs := make([]string, n), make([]string, n), make([]string, n), make([]string, n)
+	ops, sources, actors, actions := make([]string, n), make([]string, n), make([]string, n), make([]string, n)
+	before, after := make([]*string, n), make([]*string, n)
+	for i, snap := range snaps {
+		if snap.Op == "" {
+			snap.Op = "ADD"
+		}
+		if snap.Source == "" {
+			snap.Source = "ACTION"
+		}
+		ontologies[i], links[i] = snap.Ontology, snap.LinkType
+		fromTypes[i], fromPKs[i], toTypes[i], toPKs[i] = snap.FromType, snap.FromPK, snap.ToType, snap.ToPK
+		ops[i], sources[i], actors[i], actions[i] = snap.Op, snap.Source, snap.Actor, snap.ActionRID
+		var err error
+		if before[i], err = propsJSON(snap.BeforeProps); err != nil {
+			return err
+		}
+		if after[i], err = propsJSON(snap.AfterProps); err != nil {
 			return err
 		}
 	}
-	_, err = tx.Exec(ctx, `
+	_, err := tx.Exec(ctx, `
 INSERT INTO obj_history.link_snapshot
   (org_id, ontology, link_type, from_type, from_pk, to_type, to_pk, op, source, actor, action_rid, before_props, after_props)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-		orgID, snap.Ontology, snap.LinkType, snap.FromType, snap.FromPK, snap.ToType, snap.ToPK,
-		snap.Op, snap.Source, snap.Actor, snap.ActionRID, beforeJSON, afterJSON,
-	)
+SELECT $1, n.ontology, n.link_type, n.from_type, n.from_pk, n.to_type, n.to_pk, n.op, n.source, n.actor, n.action_rid,
+  n.before::jsonb, n.after::jsonb
+FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[],
+            $12::text[], $13::text[])
+  WITH ORDINALITY AS n(ontology, link_type, from_type, from_pk, to_type, to_pk, op, source, actor, action_rid, before, after, position)
+ORDER BY n.position`,
+		tenant.OrgFrom(ctx), ontologies, links, fromTypes, fromPKs, toTypes, toPKs, ops, sources, actors, actions, before, after)
 	return err
 }
 

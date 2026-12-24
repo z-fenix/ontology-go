@@ -3,8 +3,9 @@ package objstore
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -273,210 +274,170 @@ func (s *Store) upsertMultiSource(ctx context.Context, tx DB, ont *spec.Compiled
 	}
 	originSrc, originActor := opts.origin()
 
-	for _, r := range rows {
-		if r.PK == "" || erased[r.PK] || mergedSources[r.PK] != "" {
-			st.Skipped++
-			continue
-		}
-		props, err := filterDatasourceProps(m, ds, r)
-		if err != nil {
-			return st, err
-		}
-		ts := r.TS
-		if ts.IsZero() {
-			ts = time.Now().UTC()
-		}
-		state := cur[r.PK]
-		if state == nil {
-			if isEnrichment {
-				// ENRICHMENT sources never create standalone orphan objects without a PRIMARY record.
+	type pendingFusion struct {
+		row    SourceRow
+		props  map[string]any
+		state  *multiSourceRowState // nil for a new object
+		states map[string]sourceStateEntry
+		plan   mergePlan // for an existing one
+	}
+	for part := range distinctChunks(rows, syncChunk) {
+		var writes []rowWrite
+		var pending []pendingFusion
+		for _, r := range part {
+			if r.PK == "" || erased[r.PK] || mergedSources[r.PK] != "" {
 				st.Skipped++
 				continue
 			}
-			states := map[string]sourceStateEntry{
-				sourceID: {TS: ts, Props: storable(m, props)},
+			props, err := filterDatasourceProps(m, ds, r)
+			if err != nil {
+				return st, err
 			}
-			ok, err := insertMultiSourceRow(ctx, tx, m, r.PK, props, ts, states)
+			ts := r.TS
+			if ts.IsZero() {
+				ts = time.Now().UTC()
+			}
+			next := pendingFusion{row: r, props: props, state: cur[r.PK]}
+			var w rowWrite
+			if state := next.state; state == nil {
+				if isEnrichment {
+					// ENRICHMENT sources never create standalone orphan objects without a PRIMARY record.
+					st.Skipped++
+					continue
+				}
+				next.states = map[string]sourceStateEntry{
+					sourceID: {TS: ts, Props: storable(m, props)},
+				}
+				w, err = insertMultiSourceRow(ctx, m, r.PK, props, ts, next.states)
+			} else {
+				if state.deleted {
+					if _, userDeleted := state.edited[UserDeletedMarker]; userDeleted || isEnrichment {
+						st.Skipped++
+						continue
+					}
+				}
+
+				// Collect union of previous properties from this source and newly incoming properties.
+				candSet := map[string]bool{}
+				for k := range state.sourceStates[sourceID].Props {
+					candSet[k] = true
+				}
+				for k := range props {
+					candSet[k] = true
+				}
+				state.sourceStates[sourceID] = sourceStateEntry{TS: ts, Props: storable(m, props)}
+				next.states = state.sourceStates
+				next.plan = resolveMultiSourceProps(m, dsByID, state.sourceStates, sortedKeys(candSet), state.edited, state.editTS, state.pipelineProps)
+				w, err = updateMultiSourceRow(ctx, m, r.PK, next.plan, next.states)
+			}
 			if err != nil {
 				return st, fmt.Errorf("%s/%s: %w", m.ot.APIName, r.PK, err)
 			}
-			if ok {
-				st.Inserted++
-				if err := RecordObjectSnapshot(ctx, tx, ObjectSnapshot{
-					Ontology:      ont.APIName,
-					ObjectType:    m.ot.APIName,
-					PK:            r.PK,
-					Op:            "SYNC",
-					Source:        originSrc,
-					Actor:         originActor,
-					AfterProps:    cloneMap(props),
-					ChangedFields: ChangedFields(nil, props),
-				}); err != nil {
-					return st, err
-				}
-				if opts.EmitOutbox {
-					if err := opts.emit(ctx, tx, m.ot.APIName, r.PK, ObjectEditedPayload{
-						Ontology:        ont.APIName,
-						Source:          OutboxSourceDatasource,
-						Op:              OpCreate,
-						OntologyVersion: ont.Version,
-						InitialSync:     opts.InitialSync,
-						ChangedFields:   ChangedFields(nil, props),
-					}); err != nil {
-						return st, err
-					}
-				}
-				cur[r.PK] = &multiSourceRowState{
-					edited:       map[string]time.Time{},
-					props:        cloneMap(props),
-					sourceStates: states,
-				}
-			} else {
-				st.Skipped++
-			}
-			continue
+			writes, pending = append(writes, w), append(pending, next)
+		}
+		written, err := writeRows(ctx, tx, m.ot.APIName, writes)
+		if err != nil {
+			return st, err
 		}
 
-		// Existing row.
-		if state.deleted {
-			if _, userDeleted := state.edited[UserDeletedMarker]; userDeleted || isEnrichment {
+		var log changeLog
+		var sourceStates []rowWrite // of objects that stay as they are
+		for i, w := range pending {
+			pk, state := w.row.PK, w.state
+			switch {
+			case state == nil && !written[i]:
 				st.Skipped++
 				continue
-			}
-		}
-
-		// Collect union of previous properties from this source and newly incoming properties.
-		candSet := map[string]bool{}
-		for k := range state.sourceStates[sourceID].Props {
-			candSet[k] = true
-		}
-		for k := range props {
-			candSet[k] = true
-		}
-		candidates := make([]string, 0, len(candSet))
-		for k := range candSet {
-			candidates = append(candidates, k)
-		}
-		sort.Strings(candidates)
-
-		state.sourceStates[sourceID] = sourceStateEntry{TS: ts, Props: storable(m, props)}
-		plan := resolveMultiSourceProps(m, dsByID, state.sourceStates, candidates, state.edited, state.editTS, state.pipelineProps)
-		wasDeleted := state.deleted
-		before := cloneMap(state.props)
-		changed, err := updateMultiSourceRow(ctx, tx, m, r.PK, plan, state.sourceStates, maxSourceTS(state.sourceStates), false)
-		if err != nil {
-			return st, fmt.Errorf("%s/%s: %w", m.ot.APIName, r.PK, err)
-		}
-		if changed {
-			st.Updated++
-			state.deleted = false
-			for _, clr := range plan.clear {
-				delete(state.edited, clr)
-			}
-			if state.props == nil {
-				state.props = map[string]any{}
-			}
-			for k, v := range plan.write {
-				state.props[k] = v
-			}
-			afterSnap := cloneMap(state.props)
-			if err := RecordObjectSnapshot(ctx, tx, ObjectSnapshot{
-				Ontology:      ont.APIName,
-				ObjectType:    m.ot.APIName,
-				PK:            r.PK,
-				Op:            "SYNC",
-				Source:        originSrc,
-				Actor:         originActor,
-				BeforeProps:   before,
-				AfterProps:    afterSnap,
-				ChangedFields: ChangedFields(before, plan.write),
-			}); err != nil {
-				return st, err
-			}
-			if opts.EmitOutbox {
-				if wasDeleted {
-					if err := opts.emit(ctx, tx, m.ot.APIName, r.PK, ObjectEditedPayload{
-						Ontology:        ont.APIName,
-						Source:          OutboxSourceDatasource,
-						Op:              OpCreate,
-						OntologyVersion: ont.Version,
-						InitialSync:     opts.InitialSync,
-						ChangedFields:   ChangedFields(nil, afterSnap),
-					}); err != nil {
-						return st, err
-					}
-				} else if cf := ChangedFields(before, plan.write); len(cf) > 0 {
-					if err := opts.emit(ctx, tx, m.ot.APIName, r.PK, ObjectEditedPayload{
-						Ontology:        ont.APIName,
-						Source:          OutboxSourceDatasource,
-						Op:              OpModify,
-						OntologyVersion: ont.Version,
-						InitialSync:     opts.InitialSync,
-						Before:          before,
-						ChangedFields:   cf,
-					}); err != nil {
-						return st, err
-					}
+			case !written[i]:
+				st.Unchanged++
+				touch, err := trackSourceStates(ctx, m, pk, w.states)
+				if err != nil {
+					return st, err
 				}
+				sourceStates = append(sourceStates, touch)
+				continue
 			}
-		} else {
-			st.Unchanged++
+			snap := ObjectSnapshot{Ontology: ont.APIName, ObjectType: m.ot.APIName, PK: pk, Op: "SYNC", Source: originSrc, Actor: originActor}
+			event := ObjectEditedPayload{
+				Ontology:        ont.APIName,
+				Source:          OutboxSourceDatasource,
+				Op:              OpCreate,
+				OntologyVersion: ont.Version,
+				InitialSync:     opts.InitialSync,
+			}
+			if state == nil {
+				st.Inserted++
+				snap.AfterProps, snap.ChangedFields = w.props, ChangedFields(nil, w.props)
+				event.ChangedFields = snap.ChangedFields
+				cur[pk] = &multiSourceRowState{
+					edited:       map[string]time.Time{},
+					props:        w.props,
+					sourceStates: w.states,
+				}
+			} else {
+				st.Updated++
+				for _, clr := range w.plan.clear {
+					delete(state.edited, clr)
+				}
+				before, after := state.props, cloneMap(state.props)
+				maps.Copy(after, w.plan.write)
+				state.props = after
+				snap.BeforeProps, snap.AfterProps, snap.ChangedFields = before, after, ChangedFields(before, w.plan.write)
+				if state.deleted {
+					event.ChangedFields = ChangedFields(nil, after)
+				} else {
+					event.Op, event.Before, event.ChangedFields = OpModify, before, snap.ChangedFields
+				}
+				state.deleted = false
+			}
+			log.snapshots = append(log.snapshots, snap)
+			if opts.EmitOutbox && (event.Op == OpCreate || len(event.ChangedFields) > 0) {
+				log.events = append(log.events, objectEvent{pk, event})
+			}
+		}
+		if _, err := writeRows(ctx, tx, m.ot.APIName, sourceStates); err != nil {
+			return st, err
+		}
+		if err := log.write(ctx, tx, m.ot.APIName, opts); err != nil {
+			return st, err
 		}
 	}
 	return st, nil
 }
 
-func insertMultiSourceRow(ctx context.Context, tx DB, m *tableMeta, pk string, props map[string]any, ts time.Time, states map[string]sourceStateEntry) (bool, error) {
-	orgID := tenant.OrgFrom(ctx)
+func insertMultiSourceRow(ctx context.Context, m *tableMeta, pk string, props map[string]any, ts time.Time, states map[string]sourceStateEntry) (rowWrite, error) {
 	rawStates, err := json.Marshal(states)
 	if err != nil {
-		return false, err
+		return rowWrite{}, err
 	}
 	cols := []string{`"_org_id"`, `"_pk"`, `"_rid"`, `"_source_ts"`, `"_source_states"`}
 	vals := []string{"$1", "$2", "$3", "$4", "$5::jsonb"}
-	args := []any{orgID, pk, newRID(), ts, string(rawStates)}
+	args := []any{tenant.OrgFrom(ctx), pk, newRID(), ts, string(rawStates)}
 	for _, name := range propNames(props) {
 		c := m.byProp[name]
 		v, err := encodeValue(c.prop, props[name])
 		if err != nil {
-			return false, err
+			return rowWrite{}, err
 		}
 		args = append(args, v)
 		cols = append(cols, ident(c.name))
 		vals = append(vals, placeholder(c.prop, len(args)))
 	}
-	q := fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s) ON CONFLICT ("_org_id", "_pk") DO NOTHING RETURNING "_version"`,
-		m.ident, strings.Join(cols, ", "), strings.Join(vals, ", "))
-	var ver int64
-	err = tx.QueryRow(ctx, q, args...).Scan(&ver)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil, err
+	return rowWrite{pk, fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s) ON CONFLICT ("_org_id", "_pk") DO NOTHING`,
+		m.ident, strings.Join(cols, ", "), strings.Join(vals, ", ")), args}, nil
 }
 
-func updateMultiSourceRow(ctx context.Context, tx DB, m *tableMeta, pk string, plan mergePlan, states map[string]sourceStateEntry, latestTS *time.Time, softDelete bool) (bool, error) {
+// updateMultiSourceRow writes the plan when a value differs, or to undo a source deletion.
+func updateMultiSourceRow(ctx context.Context, m *tableMeta, pk string, plan mergePlan, states map[string]sourceStateEntry) (rowWrite, error) {
 	clear := plan.clear
 	if clear == nil {
 		clear = []string{}
 	}
 	rawStates, err := json.Marshal(states)
 	if err != nil {
-		return false, err
+		return rowWrite{}, err
 	}
-	orgID := tenant.OrgFrom(ctx)
-	if softDelete {
-		tag, err := tx.Exec(ctx, fmt.Sprintf(`
-UPDATE %s
-SET "_deleted" = true, "_source_states" = $3::jsonb, "_source_ts" = $4, "_version" = "_version" + 1, "_updated_at" = now()
-WHERE "_org_id" = $1 AND "_pk" = $2 AND NOT "_deleted"`, m.ident), orgID, pk, string(rawStates), latestTS)
-		if err != nil {
-			return false, err
-		}
-		return tag.RowsAffected() > 0, nil
-	}
-
-	args := []any{orgID, pk, latestTS, clear, string(rawStates)}
+	args := []any{tenant.OrgFrom(ctx), pk, maxSourceTS(states), clear, string(rawStates)}
 	var sets, diffs []string
 	for _, name := range propNames(plan.write) {
 		if name == m.ot.PrimaryKey {
@@ -485,7 +446,7 @@ WHERE "_org_id" = $1 AND "_pk" = $2 AND NOT "_deleted"`, m.ident), orgID, pk, st
 		c := m.byProp[name]
 		v, err := encodeValue(c.prop, plan.write[name])
 		if err != nil {
-			return false, err
+			return rowWrite{}, err
 		}
 		args = append(args, v)
 		ph := placeholder(c.prop, len(args))
@@ -501,20 +462,31 @@ WHERE "_org_id" = $1 AND "_pk" = $2 AND NOT "_deleted"`, m.ident), orgID, pk, st
 		`"_updated_at" = now()`,
 		`"_edited_props" = "_edited_props" - $4::text[]`,
 	)
-	q := fmt.Sprintf(`UPDATE %s SET %s WHERE "_org_id" = $1 AND "_pk" = $2 AND (%s)`, m.ident, strings.Join(sets, ", "), strings.Join(diffs, " OR "))
-	tag, err := tx.Exec(ctx, q, args...)
+	return rowWrite{pk, fmt.Sprintf(`UPDATE %s SET %s WHERE "_org_id" = $1 AND "_pk" = $2 AND (%s)`,
+		m.ident, strings.Join(sets, ", "), strings.Join(diffs, " OR ")), args}, nil
+}
+
+// trackSourceStates persists _source_states and _source_ts of an object without giving it a new version, for when the
+// winning materialized values did not change.
+func trackSourceStates(ctx context.Context, m *tableMeta, pk string, states map[string]sourceStateEntry) (rowWrite, error) {
+	rawStates, err := json.Marshal(states)
 	if err != nil {
-		return false, err
+		return rowWrite{}, err
 	}
-	if tag.RowsAffected() > 0 {
-		return true, nil
+	return rowWrite{pk, fmt.Sprintf(`UPDATE %s SET "_source_states" = $3::jsonb, "_source_ts" = $4 WHERE "_org_id" = $1 AND "_pk" = $2 AND ("_source_states" IS DISTINCT FROM $3::jsonb OR "_source_ts" IS DISTINCT FROM $4)`, m.ident),
+		[]any{tenant.OrgFrom(ctx), pk, string(rawStates), maxSourceTS(states)}}, nil
+}
+
+// deleteMultiSourceRow soft-deletes an object that no datasource supplies any more.
+func deleteMultiSourceRow(ctx context.Context, m *tableMeta, pk string, states map[string]sourceStateEntry) (rowWrite, error) {
+	rawStates, err := json.Marshal(states)
+	if err != nil {
+		return rowWrite{}, err
 	}
-	// Persist updated _source_states / _source_ts even when winning materialized values did not change (no version bump).
-	if _, err := tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET "_source_states" = $3::jsonb, "_source_ts" = $4 WHERE "_org_id" = $1 AND "_pk" = $2 AND ("_source_states" IS DISTINCT FROM $3::jsonb OR "_source_ts" IS DISTINCT FROM $4)`, m.ident),
-		orgID, pk, string(rawStates), latestTS); err != nil {
-		return false, err
-	}
-	return false, nil
+	return rowWrite{pk, fmt.Sprintf(`UPDATE %s
+SET "_deleted" = true, "_source_states" = $3::jsonb, "_source_ts" = $4, "_version" = "_version" + 1, "_updated_at" = now()
+WHERE "_org_id" = $1 AND "_pk" = $2 AND NOT "_deleted"`, m.ident),
+		[]any{tenant.OrgFrom(ctx), pk, string(rawStates), maxSourceTS(states)}}, nil
 }
 
 // deleteMultiSourceArgs handles row disappearances for one named datasource.
@@ -547,103 +519,88 @@ func (s *Store) deleteMultiSourceArgs(ctx context.Context, tx DB, ont *spec.Comp
 	if len(affectedPKs) == 0 {
 		return 0, nil
 	}
-	statesByPK, err := loadMultiSourceState(ctx, tx, m, affectedPKs)
-	if err != nil {
-		return 0, err
-	}
 	originSrc, originActor := opts.origin()
 	deletedCount := 0
 
-	for _, pk := range affectedPKs {
-		st := statesByPK[pk]
-		if st == nil {
-			continue
-		}
-		removedEntry := st.sourceStates[sourceID]
-		delete(st.sourceStates, sourceID)
-
-		stillAlive := isEnrichment || hasPrimarySource(st.sourceStates, dsByID) || len(st.pipelineIDs) > 0
-		if !stillAlive {
-			changed, err := updateMultiSourceRow(ctx, tx, m, pk, mergePlan{}, st.sourceStates, maxSourceTS(st.sourceStates), true)
-			if err != nil {
-				return deletedCount, err
-			}
-			if changed {
-				deletedCount++
-				if err := RecordObjectSnapshot(ctx, tx, ObjectSnapshot{
-					Ontology:      ont.APIName,
-					ObjectType:    m.ot.APIName,
-					PK:            pk,
-					Op:            "DELETE",
-					Source:        originSrc,
-					Actor:         originActor,
-					BeforeProps:   st.props,
-					ChangedFields: propNames(st.props),
-				}); err != nil {
-					return deletedCount, err
-				}
-				if opts.EmitOutbox {
-					if err := opts.emit(ctx, tx, m.ot.APIName, pk, ObjectEditedPayload{
-						Ontology:        ont.APIName,
-						Source:          OutboxSourceDatasource,
-						Op:              OpDelete,
-						OntologyVersion: ont.Version,
-						InitialSync:     opts.InitialSync,
-						Before:          st.props,
-						ChangedFields:   propNames(st.props),
-					}); err != nil {
-						return deletedCount, err
-					}
-				}
-			}
-			continue
-		}
-
-		// Object survives (ENRICHMENT removal or another PRIMARY source / pipeline still holds it):
-		// recompute every property that the removed source had supplied.
-		candidates := make([]string, 0, len(removedEntry.Props))
-		for k := range removedEntry.Props {
-			candidates = append(candidates, k)
-		}
-		sort.Strings(candidates)
-		plan := resolveMultiSourceProps(m, dsByID, st.sourceStates, candidates, st.edited, st.editTS, st.pipelineProps)
-		before := cloneMap(st.props)
-		changed, err := updateMultiSourceRow(ctx, tx, m, pk, plan, st.sourceStates, maxSourceTS(st.sourceStates), false)
+	for part := range slices.Chunk(affectedPKs, syncChunk) {
+		statesByPK, err := loadMultiSourceState(ctx, tx, m, part)
 		if err != nil {
 			return deletedCount, err
 		}
-		if changed {
-			after := cloneMap(before)
-			for k, v := range plan.write {
-				after[k] = v
+		var writes []rowWrite
+		var plans []*mergePlan // nil for an object that is deleted
+		for _, pk := range part {
+			st := statesByPK[pk]
+			if st == nil {
+				continue
 			}
-			cf := ChangedFields(before, plan.write)
-			if err := RecordObjectSnapshot(ctx, tx, ObjectSnapshot{
-				Ontology:      ont.APIName,
-				ObjectType:    m.ot.APIName,
-				PK:            pk,
-				Op:            "SYNC",
-				Source:        originSrc,
-				Actor:         originActor,
-				BeforeProps:   before,
-				AfterProps:    after,
-				ChangedFields: cf,
-			}); err != nil {
-				return deletedCount, err
+			removedEntry := st.sourceStates[sourceID]
+			delete(st.sourceStates, sourceID)
+
+			var w rowWrite
+			var plan *mergePlan
+			if isEnrichment || hasPrimarySource(st.sourceStates, dsByID) || len(st.pipelineIDs) > 0 {
+				// Object survives (ENRICHMENT removal or another PRIMARY source / pipeline still holds it):
+				// recompute every property that the removed source had supplied.
+				p := resolveMultiSourceProps(m, dsByID, st.sourceStates, sortedKeys(removedEntry.Props), st.edited, st.editTS, st.pipelineProps)
+				plan = &p
+				w, err = updateMultiSourceRow(ctx, m, pk, p, st.sourceStates)
+			} else {
+				w, err = deleteMultiSourceRow(ctx, m, pk, st.sourceStates)
 			}
-			if opts.EmitOutbox && len(cf) > 0 {
-				if err := opts.emit(ctx, tx, m.ot.APIName, pk, ObjectEditedPayload{
-					Ontology:        ont.APIName,
-					Source:          OutboxSourceDatasource,
-					Op:              OpModify,
-					OntologyVersion: ont.Version,
-					InitialSync:     opts.InitialSync,
-					Before:          before,
-					ChangedFields:   cf,
-				}); err != nil {
-					return deletedCount, err
+			if err != nil {
+				return deletedCount, fmt.Errorf("%s/%s: %w", m.ot.APIName, pk, err)
+			}
+			writes, plans = append(writes, w), append(plans, plan)
+		}
+		written, err := writeRows(ctx, tx, m.ot.APIName, writes)
+		if err != nil {
+			return deletedCount, err
+		}
+
+		var log changeLog
+		var sourceStates []rowWrite // of objects that stay as they are
+		for i, w := range writes {
+			before := statesByPK[w.pk].props
+			if !written[i] {
+				if plans[i] != nil {
+					touch, err := trackSourceStates(ctx, m, w.pk, statesByPK[w.pk].sourceStates)
+					if err != nil {
+						return deletedCount, err
+					}
+					sourceStates = append(sourceStates, touch)
 				}
+				continue
 			}
+			snap := ObjectSnapshot{Ontology: ont.APIName, ObjectType: m.ot.APIName, PK: w.pk, Source: originSrc, Actor: originActor, BeforeProps: before}
+			event := ObjectEditedPayload{
+				Ontology:        ont.APIName,
+				Source:          OutboxSourceDatasource,
+				OntologyVersion: ont.Version,
+				InitialSync:     opts.InitialSync,
+				Before:          before,
+			}
+			if plan := plans[i]; plan != nil {
+				snap.Op, event.Op = "SYNC", OpModify
+				snap.AfterProps = cloneMap(before)
+				maps.Copy(snap.AfterProps, plan.write)
+				snap.ChangedFields = ChangedFields(before, plan.write)
+			} else {
+				deletedCount++
+				snap.Op, event.Op = "DELETE", OpDelete
+				snap.ChangedFields = propNames(before)
+			}
+			event.ChangedFields = snap.ChangedFields
+			log.snapshots = append(log.snapshots, snap)
+			if opts.EmitOutbox && (event.Op == OpDelete || len(event.ChangedFields) > 0) {
+				log.events = append(log.events, objectEvent{w.pk, event})
+			}
+		}
+		if _, err := writeRows(ctx, tx, m.ot.APIName, sourceStates); err != nil {
+			return deletedCount, err
+		}
+		if err := log.write(ctx, tx, m.ot.APIName, opts); err != nil {
+			return deletedCount, err
 		}
 	}
 	return deletedCount, nil

@@ -48,11 +48,16 @@ type Indexer struct {
 	Connections *Connections
 	// FullInterval is how often a type with a timestampColumn also gets a full snapshot
 	// (to catch hard deletes). Types without a timestampColumn always sync fully.
-	FullInterval   time.Duration
-	BatchSize      int
-	FullBatchSize  int
-	CDCBatchLimit  int
-	CDCIdleTimeout time.Duration
+	FullInterval  time.Duration
+	BatchSize     int
+	FullBatchSize int
+	// WriteConcurrency is how many transactions write a batch at the same time (DefaultWriteConcurrency when not
+	// set), and MaxWriteConcurrency how many while a backlog lasts (twice as many when not set, but a single one stays
+	// single). With one, a batch commits together with the position in the source.
+	WriteConcurrency    int
+	MaxWriteConcurrency int
+	CDCBatchLimit       int
+	CDCIdleTimeout      time.Duration
 	// Force disables the mass-delete guard for the next full syncs.
 	Force bool
 	// Search, when set, keeps OpenSearch in sync (Spec 4.2) after each datasource sync round.
@@ -461,7 +466,7 @@ func syncModeLabel(full, hasTransform, isCDC bool) string {
 func (ix *Indexer) incremental(ctx context.Context, ont *spec.CompiledOntology, p *sourcePlan, q RowSource, source string, cur cursor, initialSync bool) (objstore.SyncStats, error) {
 	var total objstore.SyncStats
 	opts := objstore.SyncOptions{EmitOutbox: true, InitialSync: initialSync, SourceID: p.sourceID}
-	for {
+	for fullBatches := 0; ; fullBatches++ {
 		rows, err := q.ReadChanges(ctx, p, cur.ts, cur.pk, ix.batch())
 		if err != nil || len(rows) == 0 {
 			if err == nil {
@@ -471,14 +476,10 @@ func (ix *Indexer) incremental(ctx context.Context, ont *spec.CompiledOntology, 
 		}
 		last := rows[len(rows)-1]
 		next := cursor{ts: &last.TS, pk: last.PK}
-		err = ix.write(ctx, func(tx pgx.Tx) error {
-			st, err := ix.Store.UpsertFromSourceWith(ctx, tx, ont, p.ot.APIName, rows, opts)
-			if err != nil {
-				return err
-			}
-			total.Add(st)
-			return saveCursor(ctx, tx, ont.APIName, source, next, false) // cursor moves with the data
+		st, err := ix.writeBatch(ctx, ont, p.ot.APIName, rows, opts, ix.writers(len(rows), fullBatches), func(ctx context.Context, tx pgx.Tx) error {
+			return saveCursor(ctx, tx, ont.APIName, source, next, false) // never ahead of the data
 		})
+		total.Add(st)
 		if err != nil {
 			return total, err
 		}
@@ -491,8 +492,8 @@ func (ix *Indexer) incremental(ctx context.Context, ont *spec.CompiledOntology, 
 	}
 }
 
-// fullSync reads every source row in bounded resumable chunks (default 5,000 rows per short
-// transaction), tracks seen primary keys in indexer.sync_epoch_pk, and reconciles missing rows
+// fullSync reads every source row in bounded resumable chunks (default 5,000 rows, written by
+// short transactions, see writeBatch), tracks seen primary keys in indexer.sync_epoch_pk, and reconciles missing rows
 // against the epoch in a finalization transaction with the mass-delete guard.
 func (ix *Indexer) fullSync(ctx context.Context, ont *spec.CompiledOntology, p *sourcePlan, q RowSource, source string, cur cursor, initialSync bool) (objstore.SyncStats, error) {
 	var total objstore.SyncStats
@@ -505,7 +506,15 @@ func (ix *Indexer) fullSync(ctx context.Context, ont *spec.CompiledOntology, p *
 	seen := int64(0)
 	var maxTS *time.Time
 	maxPK := ""
-	if cur.fullAfterPK != "" && cur.fullEpoch > 0 {
+	_, keyOrdered := q.(keyOrderedSource)
+	resumable := cur.fullAfterPK != "" && cur.fullEpoch > 0
+	if resumable && keyOrdered {
+		var err error
+		if resumable, err = ix.epochInKeyOrder(ctx, ont.APIName, source, cur.fullEpoch); err != nil {
+			return total, err
+		}
+	}
+	if resumable {
 		// Resume an interrupted chunked full sync from its committed primary-key checkpoint.
 		epoch = cur.fullEpoch
 		after = cur.fullAfterPK
@@ -514,7 +523,7 @@ func (ix *Indexer) fullSync(ctx context.Context, ont *spec.CompiledOntology, p *
 		maxPK = cur.fullMaxPK
 	}
 
-	for {
+	for fullBatches := 0; ; fullBatches++ {
 		rows, err := q.ReadPage(ctx, p, after, batchSize)
 		if err != nil {
 			return total, err
@@ -534,15 +543,12 @@ func (ix *Indexer) fullSync(ctx context.Context, ont *spec.CompiledOntology, p *
 				nextMaxTS, nextMaxPK = &ts, r.PK
 			}
 		}
+		if keyOrdered {
+			pks = append(pks, keyOrderMark)
+		}
 		nextAfter := rows[len(rows)-1].PK
 		nextSeen := seen + int64(len(rows))
-		var chunkStats objstore.SyncStats
-		err = ix.write(ctx, func(tx pgx.Tx) error {
-			st, err := ix.Store.UpsertFromSourceWith(ctx, tx, ont, p.ot.APIName, rows, opts)
-			if err != nil {
-				return err
-			}
-			chunkStats = st
+		st, err := ix.writeBatch(ctx, ont, p.ot.APIName, rows, opts, ix.writers(len(rows), fullBatches), func(ctx context.Context, tx pgx.Tx) error {
 			if len(pks) > 0 {
 				if _, err := tx.Exec(ctx, `
 INSERT INTO indexer.sync_epoch_pk (org_id, ontology, source, epoch, pk)
@@ -553,10 +559,10 @@ ON CONFLICT DO NOTHING`, orgID, ont.APIName, source, epoch, pks); err != nil {
 			}
 			return saveFullChunkCheckpoint(ctx, tx, ont.APIName, source, epoch, nextAfter, nextSeen, nextMaxTS, nextMaxPK)
 		})
+		total.Add(st)
 		if err != nil {
 			return total, err
 		}
-		total.Add(chunkStats)
 		after = nextAfter
 		seen = nextSeen
 		maxTS = nextMaxTS
@@ -568,6 +574,12 @@ ON CONFLICT DO NOTHING`, orgID, ont.APIName, source, epoch, pks); err != nil {
 
 	var deleted int
 	err := ix.write(ctx, func(tx pgx.Tx) error {
+		// Before the first ANALYZE of these tables the planner expects one row in each and compares every object with
+		// every key. Both sides are read in full anyway, so a hash or merge join is right at any size. ANALYZE is no
+		// remedy here: the role of strict row-level security may not run it, and PostgreSQL then skips it.
+		if _, err := tx.Exec(ctx, `SET LOCAL enable_nestloop = off`); err != nil {
+			return err
+		}
 		existing, err := ix.Store.CountSourcedForSource(ctx, tx, ont, p.ot.APIName, p.sourceID)
 		if err != nil {
 			return err
@@ -603,6 +615,20 @@ ON CONFLICT DO NOTHING`, orgID, ont.APIName, source, epoch, pks); err != nil {
 	}
 	total.Deleted = deleted
 	return total, nil
+}
+
+// keyOrderMark is the entry of indexer.sync_epoch_pk that says that the full sync of its epoch reads a source in key
+// order. No object has an empty primary key.
+const keyOrderMark = ""
+
+// epochInKeyOrder reports whether an interrupted full sync read its source in key order. Earlier versions read
+// every source in the order of the key as text. Going on from their last key in another order would skip rows, and the
+// reconciliation would then delete the objects of those rows.
+func (ix *Indexer) epochInKeyOrder(ctx context.Context, ont, source string, epoch int64) (ok bool, err error) {
+	err = ix.DB.QueryRow(ctx, `
+SELECT EXISTS (SELECT 1 FROM indexer.sync_epoch_pk WHERE org_id = $1 AND ontology = $2 AND source = $3 AND epoch = $4 AND pk = $5)`,
+		tenant.OrgFrom(ctx), ont, source, epoch, keyOrderMark).Scan(&ok)
+	return ok, err
 }
 
 // SyncLinkType syncs one many-to-many join table (always a full snapshot).

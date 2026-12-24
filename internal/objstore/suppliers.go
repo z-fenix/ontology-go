@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
 
@@ -111,8 +112,7 @@ WHERE "_org_id" = $1 AND "_source_ts" IS NOT NULL AND NOT "_deleted" AND "_pipel
 // applySupplied gives pks the values of the pipelines for every property that neither the datasource supplies nor a
 // user edited. What the pipelines do not supply either becomes empty. source and actor go into the history.
 func (s *Store) applySupplied(ctx context.Context, tx DB, ont *spec.CompiledOntology, m *tableMeta, pks []string, opts SyncOptions, source, actor string) error {
-	const batch = 1000
-	for part := range slices.Chunk(pks, batch) {
+	for part := range slices.Chunk(pks, syncChunk) {
 		state, err := loadState(ctx, tx, m, part, true)
 		if err != nil {
 			return err
@@ -121,6 +121,8 @@ func (s *Store) applySupplied(ctx context.Context, tx DB, ont *spec.CompiledOnto
 		if err != nil {
 			return err
 		}
+		var writes []rowWrite
+		var plans []mergePlan
 		for _, pk := range part {
 			st := state[pk]
 			if st == nil {
@@ -140,28 +142,33 @@ func (s *Store) applySupplied(ctx context.Context, tx DB, ont *spec.CompiledOnto
 				}
 				plan.write[name] = v
 			}
-			changed, err := updateSource(ctx, tx, m, SourceRow{PK: pk}, plan, true, false)
+			w, err := updateSource(ctx, m, SourceRow{PK: pk}, plan, true)
 			if err != nil {
 				return fmt.Errorf("%s/%s: %w", m.ot.APIName, pk, err)
 			}
-			if !changed {
+			writes, plans = append(writes, w), append(plans, plan)
+		}
+		written, err := writeRows(ctx, tx, m.ot.APIName, writes)
+		if err != nil {
+			return err
+		}
+		var log changeLog
+		for i, w := range writes {
+			if !written[i] {
 				continue
 			}
-			fields := ChangedFields(st.props, plan.write)
-			after := cloneMap(st.props)
-			for name, v := range plan.write {
-				after[name] = v
-			}
-			if err := RecordObjectSnapshot(ctx, tx, ObjectSnapshot{Ontology: ont.APIName, ObjectType: m.ot.APIName, PK: pk, Op: "SYNC",
-				Source: source, Actor: actor, BeforeProps: st.props, AfterProps: after, ChangedFields: fields}); err != nil {
-				return err
-			}
+			before, after := state[w.pk].props, cloneMap(state[w.pk].props)
+			maps.Copy(after, plans[i].write)
+			fields := ChangedFields(before, plans[i].write)
+			log.snapshots = append(log.snapshots, ObjectSnapshot{Ontology: ont.APIName, ObjectType: m.ot.APIName, PK: w.pk, Op: "SYNC",
+				Source: source, Actor: actor, BeforeProps: before, AfterProps: after, ChangedFields: fields})
 			if opts.EmitOutbox && len(fields) > 0 {
-				if err := opts.emit(ctx, tx, m.ot.APIName, pk, ObjectEditedPayload{Ontology: ont.APIName, Source: OutboxSourceDatasource,
-					Op: OpModify, OntologyVersion: ont.Version, InitialSync: opts.InitialSync, Before: st.props, ChangedFields: fields}); err != nil {
-					return err
-				}
+				log.events = append(log.events, objectEvent{w.pk, ObjectEditedPayload{Ontology: ont.APIName, Source: OutboxSourceDatasource,
+					Op: OpModify, OntologyVersion: ont.Version, InitialSync: opts.InitialSync, Before: before, ChangedFields: fields}})
 			}
+		}
+		if err := log.write(ctx, tx, m.ot.APIName, opts); err != nil {
+			return err
 		}
 	}
 	return nil

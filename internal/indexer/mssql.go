@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"regexp"
 	"strings"
 	"time"
 
@@ -138,8 +139,11 @@ func (s *MSSQLSource) ReadChanges(ctx context.Context, p *sourcePlan, afterTS *t
 	)
 	if afterTS != nil {
 		tsUTC := afterTS.UTC()
+		// The same rows as "ts > @p2 OR (ts = @p2 AND pk > @p3)", with a comparison that bounds the index scan by itself;
+		// SQL Server has no row comparison. The driver sends @p2 as DATETIMEOFFSET, whatever type the column has, and a
+		// cached plan then scans the whole table. RECOMPILE plans each batch for its own cursor.
 		q = fmt.Sprintf(
-			"SELECT TOP (@p1) %s FROM %s WHERE %s IS NOT NULL AND (%s > @p2 OR (%s = @p2 AND CAST(%s AS NVARCHAR(4000)) > @p3)) ORDER BY %s ASC, CAST(%s AS NVARCHAR(4000)) ASC",
+			"SELECT TOP (@p1) %s FROM %s WHERE %s IS NOT NULL AND %s >= @p2 AND (%s > @p2 OR CAST(%s AS NVARCHAR(4000)) > @p3) ORDER BY %s ASC, CAST(%s AS NVARCHAR(4000)) ASC OPTION (RECOMPILE)",
 			mssqlSelectList(p), mssqlTableIdent(p.table), ts, ts, ts, pk, ts, pk,
 		)
 		args = []any{limit, tsUTC, afterPK}
@@ -158,19 +162,50 @@ func (s *MSSQLSource) ReadChanges(ctx context.Context, p *sourcePlan, afterTS *t
 	return scanMSSQLPlanRows(p, rows)
 }
 
-// ReadPage reads one page of a full snapshot from SQL Server in primary-key order.
+// ReadPage reads one page of a full snapshot from SQL Server in the order of the primary-key column, which its index
+// gives.
 func (s *MSSQLSource) ReadPage(ctx context.Context, p *sourcePlan, afterPK string, limit int) ([]objstore.SourceRow, error) {
 	pk := mssqlIdent(p.pkCol)
-	q := fmt.Sprintf(
-		"SELECT TOP (@p1) %s FROM %s WHERE CAST(%s AS NVARCHAR(4000)) > @p2 ORDER BY CAST(%s AS NVARCHAR(4000)) ASC",
-		mssqlSelectList(p), mssqlTableIdent(p.table), pk, pk,
-	)
-	rows, err := s.DB.QueryContext(ctx, q, limit, afterPK)
+	where, args := fmt.Sprintf("CAST(%s AS NVARCHAR(4000)) <> N''", pk), []any{limit}
+	if afterPK != "" {
+		after, err := s.asColumn(ctx, p, "@p2")
+		if err != nil {
+			return nil, err
+		}
+		where, args = pk+" > "+after, []any{limit, afterPK}
+	}
+	rows, err := s.DB.QueryContext(ctx, fmt.Sprintf("SELECT TOP (@p1) %s FROM %s WHERE %s ORDER BY %s ASC",
+		mssqlSelectList(p), mssqlTableIdent(p.table), where, pk), args...)
 	if err != nil {
 		return nil, fmt.Errorf("mssql read %s: %w", p.table, err)
 	}
 	defer rows.Close()
 	return scanMSSQLPlanRows(p, rows)
+}
+
+func (s *MSSQLSource) pagesInKeyOrder() {}
+
+var (
+	reMSSQLType      = regexp.MustCompile(`^[a-z0-9_]+( ?\([a-z0-9, ]+\))?$`)
+	reMSSQLCollation = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+)
+
+// asColumn returns the SQL expression that gives a text parameter the type and the collation of the primary-key column.
+// Without it SQL Server compares a VARCHAR column as NVARCHAR, whose order can differ from that of the index.
+func (s *MSSQLSource) asColumn(ctx context.Context, p *sourcePlan, param string) (string, error) {
+	var typ string
+	var collation sql.NullString
+	if err := s.DB.QueryRowContext(ctx, "SELECT system_type_name, collation_name FROM sys.dm_exec_describe_first_result_set(@p1, NULL, 0)",
+		fmt.Sprintf("SELECT %s FROM %s", mssqlIdent(p.pkCol), mssqlTableIdent(p.table))).Scan(&typ, &collation); err != nil {
+		return "", fmt.Errorf("mssql read the type of %s.%s: %w", p.table, p.pkCol, err)
+	}
+	if !reMSSQLType.MatchString(typ) || collation.Valid && !reMSSQLCollation.MatchString(collation.String) {
+		return "", fmt.Errorf("mssql read %s: primary-key column %s has the unsupported type %q %q", p.table, p.pkCol, typ, collation.String)
+	}
+	if collation.Valid {
+		param += " COLLATE " + collation.String
+	}
+	return "CAST(" + param + " AS " + typ + ")", nil
 }
 
 // ReadLinks reads every row of a SQL Server join table that names both ends of a link.

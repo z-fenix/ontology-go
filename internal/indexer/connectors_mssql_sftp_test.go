@@ -205,6 +205,10 @@ func TestMSSQLSourceQueriesAndScanning(t *testing.T) {
 				},
 			},
 			{
+				cols: []string{"system_type_name", "collation_name"},
+				rows: [][]driver.Value{{"varchar(20)", "SQL_Latin1_General_CP1_CI_AS"}},
+			},
+			{
 				cols: []string{"item_id", "trace_id", "name", "qty", "cost", "active", "updated_at"},
 				rows: [][]driver.Value{
 					{"I-2", "22222222-2222-4222-8222-222222222222", "Pump", int64(2), []byte("99.95"), false, ts2},
@@ -240,7 +244,9 @@ func TestMSSQLSourceQueriesAndScanning(t *testing.T) {
 	}
 	if !strings.Contains(drv.queries[1].query, "SELECT TOP (@p1)") ||
 		!strings.Contains(drv.queries[1].query, "CAST([trace_id] AS NVARCHAR(64))") ||
-		!strings.Contains(drv.queries[1].query, "CAST([cost] AS NVARCHAR(128))") {
+		!strings.Contains(drv.queries[1].query, "CAST([cost] AS NVARCHAR(128))") ||
+		!strings.Contains(drv.queries[1].query, "[updated_at] >= @p2 AND ([updated_at] > @p2 OR CAST([item_id] AS NVARCHAR(4000)) > @p3)") ||
+		!strings.HasSuffix(drv.queries[1].query, "OPTION (RECOMPILE)") {
 		t.Fatalf("unexpected ReadChanges SQL: %s", drv.queries[1].query)
 	}
 
@@ -248,8 +254,8 @@ func TestMSSQLSourceQueriesAndScanning(t *testing.T) {
 	if err != nil || len(page) != 1 || page[0].PK != "I-2" {
 		t.Fatalf("ReadPage: %+v err=%v", page, err)
 	}
-	if !strings.Contains(drv.queries[2].query, "CAST([item_id] AS NVARCHAR(4000)) > @p2") {
-		t.Fatalf("unexpected ReadPage SQL: %s", drv.queries[2].query)
+	if !strings.HasSuffix(drv.queries[3].query, "WHERE [item_id] > CAST(@p2 COLLATE SQL_Latin1_General_CP1_CI_AS AS varchar(20)) ORDER BY [item_id] ASC") {
+		t.Fatalf("unexpected ReadPage SQL: %s", drv.queries[3].query)
 	}
 
 	links, err := src.ReadLinks(ctx, linkPlanFor(ont.LinkTypes["suppliedBy"]))
