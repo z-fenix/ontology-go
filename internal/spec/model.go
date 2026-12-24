@@ -934,38 +934,138 @@ func (s HealthSeverity) Effective() HealthSeverity {
 	return s
 }
 
+// HealthOnFailure controls whether a failing Data Health check only opens an alert or trips
+// the downstream pipeline/materialization circuit breaker.
+type HealthOnFailure string
+
+const (
+	HealthOnFailureAlertOnly       HealthOnFailure = "ALERT_ONLY"
+	HealthOnFailureBlockDownstream HealthOnFailure = "BLOCK_DOWNSTREAM"
+)
+
+func (f HealthOnFailure) Valid() bool {
+	return f == "" || f == HealthOnFailureAlertOnly || f == HealthOnFailureBlockDownstream
+}
+
+func (f HealthOnFailure) Effective() HealthOnFailure {
+	if f == "" {
+		return HealthOnFailureAlertOnly
+	}
+	return f
+}
+
 // FreshnessCheck verifies that an object type's data has been synced/updated within SLA.
 type FreshnessCheck struct {
-	MaxSyncLagMinutes int            `yaml:"maxSyncLagMinutes" json:"maxSyncLagMinutes"`
-	Severity          HealthSeverity `yaml:"severity,omitempty" json:"severity,omitempty"`
+	MaxSyncLagMinutes int             `yaml:"maxSyncLagMinutes" json:"maxSyncLagMinutes"`
+	Severity          HealthSeverity  `yaml:"severity,omitempty" json:"severity,omitempty"`
+	OnFailure         HealthOnFailure `yaml:"onFailure,omitempty" json:"onFailure,omitempty"`
 }
 
 // CompletenessCheck enforces a maximum NULL ratio on a stored property.
 type CompletenessCheck struct {
-	Property     string         `yaml:"property" json:"property"`
-	MaxNullRatio float64        `yaml:"maxNullRatio" json:"maxNullRatio"`
-	Severity     HealthSeverity `yaml:"severity,omitempty" json:"severity,omitempty"`
+	Property     string          `yaml:"property" json:"property"`
+	MaxNullRatio float64         `yaml:"maxNullRatio" json:"maxNullRatio"`
+	Severity     HealthSeverity  `yaml:"severity,omitempty" json:"severity,omitempty"`
+	OnFailure    HealthOnFailure `yaml:"onFailure,omitempty" json:"onFailure,omitempty"`
 }
 
 // RefIntegrityCheck checks that every non-null foreign key points to a live target object.
 type RefIntegrityCheck struct {
-	LinkType string         `yaml:"linkType,omitempty" json:"linkType,omitempty"`
-	Property string         `yaml:"property,omitempty" json:"property,omitempty"`
-	Severity HealthSeverity `yaml:"severity,omitempty" json:"severity,omitempty"`
+	LinkType  string          `yaml:"linkType,omitempty" json:"linkType,omitempty"`
+	Property  string          `yaml:"property,omitempty" json:"property,omitempty"`
+	Severity  HealthSeverity  `yaml:"severity,omitempty" json:"severity,omitempty"`
+	OnFailure HealthOnFailure `yaml:"onFailure,omitempty" json:"onFailure,omitempty"`
 }
 
 // UniquenessCheck verifies that a stored property has no duplicate non-null values in a tenant.
 type UniquenessCheck struct {
-	Property string         `yaml:"property" json:"property"`
-	Severity HealthSeverity `yaml:"severity,omitempty" json:"severity,omitempty"`
+	Property  string          `yaml:"property" json:"property"`
+	Severity  HealthSeverity  `yaml:"severity,omitempty" json:"severity,omitempty"`
+	OnFailure HealthOnFailure `yaml:"onFailure,omitempty" json:"onFailure,omitempty"`
+}
+
+// VolumeDriftCheck detects sudden row-count drops or spikes relative to the sliding historical baseline.
+type VolumeDriftCheck struct {
+	MaxDropPercent  *float64        `yaml:"maxDropPercent,omitempty" json:"maxDropPercent,omitempty"`
+	MaxSpikePercent *float64        `yaml:"maxSpikePercent,omitempty" json:"maxSpikePercent,omitempty"`
+	WindowRuns      int             `yaml:"windowRuns,omitempty" json:"windowRuns,omitempty"`
+	MinBaselineRows int64           `yaml:"minBaselineRows,omitempty" json:"minBaselineRows,omitempty"`
+	Severity        HealthSeverity  `yaml:"severity,omitempty" json:"severity,omitempty"`
+	OnFailure       HealthOnFailure `yaml:"onFailure,omitempty" json:"onFailure,omitempty"`
+}
+
+// NumericBoundsCheck validates numeric column bounds and caps the allowed outlier ratio.
+type NumericBoundsCheck struct {
+	Name            string          `yaml:"name,omitempty" json:"name,omitempty"`
+	Property        string          `yaml:"property" json:"property"`
+	Min             *float64        `yaml:"min,omitempty" json:"min,omitempty"`
+	Max             *float64        `yaml:"max,omitempty" json:"max,omitempty"`
+	MaxOutlierRatio float64         `yaml:"maxOutlierRatio,omitempty" json:"maxOutlierRatio,omitempty"`
+	Severity        HealthSeverity  `yaml:"severity,omitempty" json:"severity,omitempty"`
+	OnFailure       HealthOnFailure `yaml:"onFailure,omitempty" json:"onFailure,omitempty"`
+}
+
+// CustomPredicateCheck evaluates a safe declarative objstore.Where invariant across live objects.
+type CustomPredicateCheck struct {
+	Name              string          `yaml:"name" json:"name"`
+	Where             map[string]any  `yaml:"where" json:"where"`
+	MaxViolationRatio float64         `yaml:"maxViolationRatio,omitempty" json:"maxViolationRatio,omitempty"`
+	Severity          HealthSeverity  `yaml:"severity,omitempty" json:"severity,omitempty"`
+	OnFailure         HealthOnFailure `yaml:"onFailure,omitempty" json:"onFailure,omitempty"`
+}
+
+// CustomPredicateList accepts either a single customPredicate mapping or a list of mappings in YAML/JSON.
+type CustomPredicateList []CustomPredicateCheck
+
+func (l *CustomPredicateList) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind == yaml.MappingNode {
+		var one CustomPredicateCheck
+		if err := value.Decode(&one); err != nil {
+			return err
+		}
+		*l = []CustomPredicateCheck{one}
+		return nil
+	}
+	var many []CustomPredicateCheck
+	if err := value.Decode(&many); err != nil {
+		return err
+	}
+	*l = many
+	return nil
+}
+
+func (l *CustomPredicateList) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*l = nil
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var one CustomPredicateCheck
+		if err := json.Unmarshal(data, &one); err != nil {
+			return err
+		}
+		*l = []CustomPredicateCheck{one}
+		return nil
+	}
+	var many []CustomPredicateCheck
+	if err := json.Unmarshal(data, &many); err != nil {
+		return err
+	}
+	*l = many
+	return nil
 }
 
 // HealthChecksConfig declares Data Health checks attached to an ObjectType.
 type HealthChecksConfig struct {
-	Freshness            *FreshnessCheck     `yaml:"freshness,omitempty" json:"freshness,omitempty"`
-	Completeness         []CompletenessCheck `yaml:"completeness,omitempty" json:"completeness,omitempty"`
-	ReferentialIntegrity []RefIntegrityCheck `yaml:"referentialIntegrity,omitempty" json:"referentialIntegrity,omitempty"`
-	Uniqueness           []UniquenessCheck   `yaml:"uniqueness,omitempty" json:"uniqueness,omitempty"`
+	Freshness            *FreshnessCheck      `yaml:"freshness,omitempty" json:"freshness,omitempty"`
+	Completeness         []CompletenessCheck  `yaml:"completeness,omitempty" json:"completeness,omitempty"`
+	ReferentialIntegrity []RefIntegrityCheck  `yaml:"referentialIntegrity,omitempty" json:"referentialIntegrity,omitempty"`
+	Uniqueness           []UniquenessCheck    `yaml:"uniqueness,omitempty" json:"uniqueness,omitempty"`
+	VolumeDrift          *VolumeDriftCheck    `yaml:"volumeDrift,omitempty" json:"volumeDrift,omitempty"`
+	NumericBounds        []NumericBoundsCheck `yaml:"numericBounds,omitempty" json:"numericBounds,omitempty"`
+	Distribution         []NumericBoundsCheck `yaml:"distribution,omitempty" json:"distribution,omitempty"`
+	CustomPredicate      CustomPredicateList  `yaml:"customPredicate,omitempty" json:"customPredicate,omitempty"`
 }
 
 // SearchConfig turns on OpenSearch indexing for an object type (Spec 4.2).

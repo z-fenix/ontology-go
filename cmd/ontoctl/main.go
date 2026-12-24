@@ -74,6 +74,7 @@ func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
 		newCompassCmd(stdout, stderr),
 		newScenarioCmd(stdout, stderr),
 		newApprovalCmd(stdout, stderr),
+		newHealthCmd(stdout, stderr),
 		&cobra.Command{
 			Use:   "version",
 			Short: "Print version",

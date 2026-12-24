@@ -24,7 +24,8 @@ import (
 type LineageResponse struct {
 	Ontology    string             `json:"ontology"`
 	Version     int64              `json:"version"`
-	Scope       string             `json:"scope,omitempty"` // static | full
+	Scope       string             `json:"scope,omitempty"`       // static | full
+	Granularity string             `json:"granularity,omitempty"` // asset | property
 	Node        string             `json:"node,omitempty"`
 	Direction   string             `json:"direction,omitempty"`
 	Depth       int                `json:"depth,omitempty"`
@@ -33,12 +34,15 @@ type LineageResponse struct {
 	Edges       []spec.LineageEdge `json:"edges"`
 }
 
-// ImpactRequest optionally specifies the comparison base or candidate draft files for blast-radius analysis.
+// ImpactRequest optionally specifies the comparison base, candidate draft files, or a focused field/node for blast-radius analysis.
 type ImpactRequest struct {
 	AgainstVersion *int64       `json:"againstVersion,omitempty"`
 	TargetVersion  *int64       `json:"targetVersion,omitempty"`
 	Branch         string       `json:"branch,omitempty"`
 	Files          []SourceFile `json:"files,omitempty"`
+	Node           string       `json:"node,omitempty"`
+	Scope          string       `json:"scope,omitempty"`       // static | full
+	Granularity    string       `json:"granularity,omitempty"` // asset | property
 }
 
 func normalizeLineageNodes(nodes []spec.LineageNode) ([]spec.LineageNode, map[int]int) {
@@ -59,9 +63,18 @@ func normalizeLineageNodes(nodes []spec.LineageNode) ([]spec.LineageNode, map[in
 
 // GetLineage returns the full or node-filtered static lineage graph for a compiled ontology.
 func (s *Service) GetLineage(ctx context.Context, ont *spec.CompiledOntology, nodeID, direction string, depth int) LineageResponse {
+	return s.GetLineageWithGranularity(ctx, ont, nodeID, direction, depth, "property")
+}
+
+// GetLineageWithGranularity returns the static lineage graph projected to asset or property granularity.
+func (s *Service) GetLineageWithGranularity(ctx context.Context, ont *spec.CompiledOntology, nodeID, direction string, depth int, granularity string) LineageResponse {
 	g := ont.Lineage
 	if g == nil {
 		g = spec.BuildLineage(ont)
+	}
+	gran := normalizeGranularity(granularity)
+	if gran == "asset" {
+		g = g.ProjectGranularity("asset")
 	}
 	sub := g.Subgraph(nodeID, direction, depth)
 	nodes, layerCounts := normalizeLineageNodes(sub.Nodes)
@@ -72,6 +85,7 @@ func (s *Service) GetLineage(ctx context.Context, ont *spec.CompiledOntology, no
 		Ontology:    ont.APIName,
 		Version:     ont.Version,
 		Scope:       "static",
+		Granularity: gran,
 		Node:        nodeID,
 		Direction:   direction,
 		Depth:       depth,
@@ -82,10 +96,15 @@ func (s *Service) GetLineage(ctx context.Context, ont *spec.CompiledOntology, no
 }
 
 // GetFullLineage merges the static compiled lineage with runtime database artifacts across all 7 architectural layers:
-// 1. Connectors & Datasource Columns, 2. Pipelines (pipeline.definition), 3. Iceberg Datasets (pipeline.dataset),
-// 4. Semantic Core (Objects/Interfaces/Links/Properties/CodeRules), 5. Logic & Automation,
-// 6. Applications & Analytics (ObjectViews/Workshop/Quiver Boards), 7. AI & Developer Ecosystem (AgentTypes/SDK Apps).
+// 1. Connectors & Datasource Columns, 2. Pipelines & Pipeline Columns, 3. Iceberg Datasets & Dataset Columns,
+// 4. Semantic Core (Objects/Interfaces/Links/SharedProperties/Properties/CodeRules), 5. Logic, Action Params/Writes & Automation,
+// 6. Applications & Analytics (ObjectViews/Workshop/Widgets/Quiver Boards/Live Reports), 7. AI & Developer Ecosystem (AgentTypes/SDK Apps).
 func (s *Service) GetFullLineage(ctx context.Context, ont *spec.CompiledOntology, nodeID, direction string, depth int) (LineageResponse, error) {
+	return s.GetFullLineageWithGranularity(ctx, ont, nodeID, direction, depth, "property")
+}
+
+// GetFullLineageWithGranularity merges static + runtime 7-layer lineage and projects to asset or property granularity.
+func (s *Service) GetFullLineageWithGranularity(ctx context.Context, ont *spec.CompiledOntology, nodeID, direction string, depth int, granularity string) (LineageResponse, error) {
 	base := ont.Lineage
 	if base == nil {
 		base = spec.BuildLineage(ont)
@@ -93,6 +112,10 @@ func (s *Service) GetFullLineage(ctx context.Context, ont *spec.CompiledOntology
 	merged, err := s.mergeDynamicSevenLayerLineage(ctx, ont, base)
 	if err != nil {
 		return LineageResponse{}, err
+	}
+	gran := normalizeGranularity(granularity)
+	if gran == "asset" {
+		merged = merged.ProjectGranularity("asset")
 	}
 	sub := merged.Subgraph(nodeID, direction, depth)
 	nodes, layerCounts := normalizeLineageNodes(sub.Nodes)
@@ -103,6 +126,7 @@ func (s *Service) GetFullLineage(ctx context.Context, ont *spec.CompiledOntology
 		Ontology:    ont.APIName,
 		Version:     ont.Version,
 		Scope:       "full",
+		Granularity: gran,
 		Node:        nodeID,
 		Direction:   direction,
 		Depth:       depth,
@@ -110,6 +134,15 @@ func (s *Service) GetFullLineage(ctx context.Context, ont *spec.CompiledOntology
 		Nodes:       nodes,
 		Edges:       sub.Edges,
 	}, nil
+}
+
+func normalizeGranularity(g string) string {
+	switch strings.ToLower(strings.TrimSpace(g)) {
+	case "asset":
+		return "asset"
+	default:
+		return "property"
+	}
 }
 
 func (s *Service) mergeDynamicSevenLayerLineage(ctx context.Context, ont *spec.CompiledOntology, base *spec.LineageGraph) (*spec.LineageGraph, error) {
@@ -171,6 +204,69 @@ func (s *Service) mergeDynamicSevenLayerLineage(ctx context.Context, ont *spec.C
 			Label:    label,
 			Metadata: meta,
 		})
+		return id
+	}
+	ensureDatasetCol := func(dsName, col string) string {
+		dsName = strings.TrimSpace(dsName)
+		col = strings.TrimSpace(col)
+		if dsName == "" || col == "" {
+			return ""
+		}
+		dsID := ensureDataset(dsName, dsName, nil)
+		id := "dscol:" + dsName + "." + col
+		addNode(spec.LineageNode{
+			ID:       id,
+			Kind:     spec.LineageNodeDatasetColumn,
+			Layer:    3,
+			Label:    dsName + "." + col,
+			Property: col,
+			Metadata: map[string]string{"dataset": dsName, "column": col},
+		})
+		addEdge(dsID, id, "OWNS_DATASET_COLUMN")
+		return id
+	}
+	ensureDatasourceCol := func(conn, table, col string) string {
+		conn = strings.TrimSpace(conn)
+		table = strings.TrimSpace(table)
+		col = strings.TrimSpace(col)
+		if col == "" {
+			return ""
+		}
+		if table == "" {
+			table = "source"
+		}
+		id := fmt.Sprintf("column:%s.%s.%s", conn, table, col)
+		if conn != "" {
+			connID := ensureConnector(conn)
+			addEdge(connID, id, "PROVIDES_SOURCE")
+		}
+		addNode(spec.LineageNode{
+			ID:       id,
+			Kind:     spec.LineageNodeDatasourceColumn,
+			Layer:    1,
+			Label:    fmt.Sprintf("%s.%s.%s", conn, table, col),
+			Property: col,
+			Metadata: map[string]string{"connector": conn, "table": table, "column": col},
+		})
+		return id
+	}
+	ensurePipeCol := func(pipeName, nodeID, col string) string {
+		pipeName = strings.TrimSpace(pipeName)
+		nodeID = strings.TrimSpace(nodeID)
+		col = strings.TrimSpace(col)
+		if pipeName == "" || nodeID == "" || col == "" {
+			return ""
+		}
+		id := fmt.Sprintf("pipecol:%s.%s.%s", pipeName, nodeID, col)
+		addNode(spec.LineageNode{
+			ID:       id,
+			Kind:     spec.LineageNodePipelineColumn,
+			Layer:    2,
+			Label:    fmt.Sprintf("%s.%s.%s", pipeName, nodeID, col),
+			Property: col,
+			Metadata: map[string]string{"pipeline": pipeName, "nodeId": nodeID, "column": col},
+		})
+		addEdge("pipeline:"+pipeName, id, "OWNS_PIPELINE_COLUMN")
 		return id
 	}
 
@@ -247,7 +343,7 @@ ORDER BY name ASC`, orgID, ont.APIName)
 		dsRows.Close()
 
 		// Link Iceberg datasets to ObjectTypes whose datasource table matches a registered dataset,
-		// and add Ontology -> Iceberg TTL cold-archive edges when declarative retention is configured.
+		// and add Ontology -> Iceberg TTL cold-archive edges (both asset- and column-level).
 		for otName, ot := range ont.ObjectTypes {
 			if ot == nil || ot.IsVirtual() {
 				continue
@@ -255,11 +351,33 @@ ORDER BY name ASC`, orgID, ont.APIName)
 			for _, ds := range ot.EffectiveDatasources() {
 				if dsID, ok := datasetByTable[strings.ToLower(ds.Table)]; ok {
 					addEdge(dsID, "ot:"+otName, "DATASET_FEEDS_OBJECT_TYPE")
+					dsName := strings.TrimPrefix(dsID, "dataset:")
+					for _, propName := range ot.PropertyOrder {
+						prop := ot.Properties[propName]
+						if prop == nil || prop.IsDerived() || prop.Type.Base == spec.TVector {
+							continue
+						}
+						if col, okCol := ds.ContributesProperty(ot, propName); okCol {
+							if colID := ensureDatasetCol(dsName, col); colID != "" {
+								addEdge(colID, "prop:"+otName+"."+propName, "DATASET_COLUMN_FEEDS_PROP")
+							}
+						}
+					}
 				}
 			}
 			if ot.Retention != nil && strings.TrimSpace(ot.Retention.ArchiveDataset) != "" {
-				dsID := ensureDataset(ot.Retention.ArchiveDataset, ot.Retention.ArchiveDataset, nil)
+				dsName := strings.TrimSpace(ot.Retention.ArchiveDataset)
+				dsID := ensureDataset(dsName, dsName, nil)
 				addEdge("ot:"+otName, dsID, "TTL_ARCHIVES_TO_DATASET")
+				for _, propName := range ot.PropertyOrder {
+					prop := ot.Properties[propName]
+					if prop == nil || prop.IsDerived() || prop.Type.Base == spec.TVector {
+						continue
+					}
+					if colID := ensureDatasetCol(dsName, propName); colID != "" {
+						addEdge("prop:"+otName+"."+propName, colID, "TTL_ARCHIVES_PROP_TO_DATASET_COL")
+					}
+				}
 			}
 		}
 
@@ -298,8 +416,19 @@ ORDER BY object_type ASC, dataset_name ASC`, orgID, ont.APIName)
 				ObjectType: otName,
 				Metadata:   meta,
 			})
-			if ont.ObjectTypes[otName] != nil {
+			if ot := ont.ObjectTypes[otName]; ot != nil {
 				addEdge("ot:"+otName, matID, "OBJECT_TYPE_MATERIALIZED_BY")
+				if dsName != "" {
+					for _, propName := range ot.PropertyOrder {
+						prop := ot.Properties[propName]
+						if prop == nil || prop.IsDerived() || prop.Type.Base == spec.TVector {
+							continue
+						}
+						if colID := ensureDatasetCol(dsName, propName); colID != "" {
+							addEdge("prop:"+otName+"."+propName, colID, "MATERIALIZES_PROP_TO_DATASET_COL")
+						}
+					}
+				}
 			}
 			if dsID := ensureDataset(dsName, dsName, nil); dsID != "" {
 				addEdge(matID, dsID, "MATERIALIZATION_WRITES_DATASET")
@@ -313,7 +442,7 @@ ORDER BY object_type ASC, dataset_name ASC`, orgID, ont.APIName)
 
 		// Layer 2: Data Pipelines (pipeline.definition, branch-aware with fallback to main)
 		pipeRows, err := q.Query(ctx, `
-SELECT api_name, display_name, target_object_type, nodes, schedule_cron, status, branch, deleted_in_branch
+SELECT api_name, display_name, target_object_type, nodes, edges, schedule_cron, status, branch, deleted_in_branch
 FROM pipeline.definition
 WHERE org_id = $1 AND ontology = $2 AND branch IN ($3, 'main')
 ORDER BY CASE WHEN branch = $3 THEN 0 ELSE 1 END, api_name ASC`, orgID, ont.APIName, branch)
@@ -323,9 +452,9 @@ ORDER BY CASE WHEN branch = $3 THEN 0 ELSE 1 END, api_name ASC`, orgID, ont.APIN
 		seenPipe := map[string]bool{}
 		for pipeRows.Next() {
 			var apiName, displayName, targetOT, sched, status, pipeBranch string
-			var nodesRaw []byte
+			var nodesRaw, edgesRaw []byte
 			var deletedInBranch bool
-			if err := pipeRows.Scan(&apiName, &displayName, &targetOT, &nodesRaw, &sched, &status, &pipeBranch, &deletedInBranch); err != nil {
+			if err := pipeRows.Scan(&apiName, &displayName, &targetOT, &nodesRaw, &edgesRaw, &sched, &status, &pipeBranch, &deletedInBranch); err != nil {
 				pipeRows.Close()
 				return err
 			}
@@ -366,6 +495,10 @@ ORDER BY CASE WHEN branch = $3 THEN 0 ELSE 1 END, api_name ASC`, orgID, ont.APIN
 			if len(nodesRaw) > 0 {
 				_ = json.Unmarshal(nodesRaw, &pNodes)
 			}
+			var pEdges []pipeline.PipelineEdge
+			if len(edgesRaw) > 0 {
+				_ = json.Unmarshal(edgesRaw, &pEdges)
+			}
 			for _, pn := range pNodes {
 				switch pn.Kind {
 				case pipeline.NodeSource:
@@ -394,6 +527,7 @@ ORDER BY CASE WHEN branch = $3 THEN 0 ELSE 1 END, api_name ASC`, orgID, ont.APIN
 					}
 				}
 			}
+			extractPipelineColumnLineage(apiName, pNodes, pEdges, ont, ensureDatasourceCol, ensurePipeCol, ensureDatasetCol, addEdge)
 		}
 		if err := pipeRows.Err(); err != nil {
 			pipeRows.Close()
@@ -443,6 +577,48 @@ ORDER BY name ASC, id ASC`, orgID, ont.APIName)
 		}
 		qbRows.Close()
 
+		// Layer 6b: Persisted Live Reports (query.live_report)
+		lrRows, err := q.Query(ctx, `
+SELECT id, title, visibility, sections_json, created_by
+FROM query.live_report
+WHERE org_id = $1 AND ontology = $2
+ORDER BY title ASC, id ASC`, orgID, ont.APIName)
+		if err != nil {
+			return err
+		}
+		for lrRows.Next() {
+			var id, title, visibility, createdBy string
+			var sectionsRaw []byte
+			if err := lrRows.Scan(&id, &title, &visibility, &sectionsRaw, &createdBy); err != nil {
+				lrRows.Close()
+				return err
+			}
+			var sections []map[string]any
+			if len(sectionsRaw) > 0 {
+				_ = json.Unmarshal(sectionsRaw, &sections)
+			}
+			repID := "report:" + id
+			addNode(spec.LineageNode{
+				ID:    repID,
+				Kind:  spec.LineageNodeLiveReport,
+				Layer: 6,
+				Label: title,
+				Metadata: map[string]string{
+					"visibility":   visibility,
+					"createdBy":    createdBy,
+					"sectionCount": fmt.Sprintf("%d", len(sections)),
+				},
+			})
+			for _, sec := range sections {
+				extractLiveReportSectionLineage(sec, ont, repID, addEdge)
+			}
+		}
+		if err := lrRows.Err(); err != nil {
+			lrRows.Close()
+			return err
+		}
+		lrRows.Close()
+
 		// Layer 7: Scoped Developer SDK Applications (oms.sdk_application)
 		appRows, err := q.Query(ctx, `
 SELECT id, api_name, display_name, oauth_client_id, object_types, interfaces, link_types, action_types, function_types
@@ -476,8 +652,11 @@ ORDER BY api_name ASC`, orgID, ont.APIName)
 				Metadata: meta,
 			})
 			for _, otName := range objTypes {
-				if ont.ObjectTypes[otName] != nil {
+				if ot := ont.ObjectTypes[otName]; ot != nil {
 					addEdge("ot:"+otName, appID, "SDK_CONSUMES_OBJECT_TYPE")
+					for _, pn := range ot.PropertyOrder {
+						addEdge("prop:"+otName+"."+pn, appID, "SDK_EXPOSES_PROP")
+					}
 				}
 			}
 			for _, iface := range ifaces {
@@ -491,8 +670,11 @@ ORDER BY api_name ASC`, orgID, ont.APIName)
 				}
 			}
 			for _, act := range actTypes {
-				if ont.ActionTypes[act] != nil {
+				if at := ont.ActionTypes[act]; at != nil {
 					addEdge("action:"+act, appID, "SDK_INVOKES_ACTION")
+					for _, pn := range at.ParamOrder {
+						addEdge("actionParam:"+act+"."+pn, appID, "SDK_BINDS_ACTION_PARAM")
+					}
 				}
 			}
 			for _, fn := range fnTypes {
@@ -515,25 +697,489 @@ ORDER BY api_name ASC`, orgID, ont.APIName)
 	return finalizeMergedLineage(nodes, edgeSet), nil
 }
 
+func extractPipelineColumnLineage(
+	pipeName string,
+	pNodes []pipeline.PipelineNode,
+	pEdges []pipeline.PipelineEdge,
+	ont *spec.CompiledOntology,
+	ensureDatasourceCol func(conn, table, col string) string,
+	ensurePipeCol func(pipeName, nodeID, col string) string,
+	ensureDatasetCol func(dsName, col string) string,
+	addEdge func(from, to, rel string),
+) {
+	if len(pNodes) == 0 {
+		return
+	}
+	nodeByID := make(map[string]pipeline.PipelineNode, len(pNodes))
+	inEdges := make(map[string][]string, len(pNodes))
+	outEdges := make(map[string][]string, len(pNodes))
+	indeg := make(map[string]int, len(pNodes))
+	for _, n := range pNodes {
+		nodeByID[n.ID] = n
+		indeg[n.ID] = 0
+	}
+	for _, e := range pEdges {
+		if _, okS := nodeByID[e.Source]; !okS {
+			continue
+		}
+		if _, okT := nodeByID[e.Target]; !okT {
+			continue
+		}
+		outEdges[e.Source] = append(outEdges[e.Source], e.Target)
+		inEdges[e.Target] = append(inEdges[e.Target], e.Source)
+		indeg[e.Target]++
+	}
+
+	// Collect any column names explicitly referenced downstream so source nodes without explicit
+	// config.columns still emit accurate column-level lineages.
+	inferredCols := map[string]bool{}
+	for _, n := range pNodes {
+		for _, c := range n.Config.Columns {
+			if strings.TrimSpace(c) != "" {
+				inferredCols[strings.TrimSpace(c)] = true
+			}
+		}
+		if f := strings.TrimSpace(n.Config.Field); f != "" {
+			inferredCols[f] = true
+		}
+		for _, ex := range n.Config.Expressions {
+			if lf := strings.TrimSpace(ex.LeftField); lf != "" {
+				inferredCols[lf] = true
+			}
+			if rf := strings.TrimSpace(ex.RightField); rf != "" {
+				inferredCols[rf] = true
+			}
+		}
+		for _, col := range n.Config.ColumnMapping {
+			if strings.TrimSpace(col) != "" {
+				inferredCols[strings.TrimSpace(col)] = true
+			}
+		}
+		for srcCol := range n.Config.ColumnMapping {
+			if strings.TrimSpace(srcCol) != "" {
+				inferredCols[strings.TrimSpace(srcCol)] = true
+			}
+		}
+		if pk := strings.TrimSpace(n.Config.PKField); pk != "" {
+			inferredCols[pk] = true
+		}
+	}
+
+	// Kahn topological order (fallback to slice order on any disconnected nodes).
+	var order []string
+	var ready []string
+	for _, n := range pNodes {
+		if indeg[n.ID] == 0 {
+			ready = append(ready, n.ID)
+		}
+	}
+	sort.Strings(ready)
+	seen := map[string]bool{}
+	for len(ready) > 0 {
+		cur := ready[0]
+		ready = ready[1:]
+		order = append(order, cur)
+		seen[cur] = true
+		for _, nxt := range outEdges[cur] {
+			indeg[nxt]--
+			if indeg[nxt] == 0 {
+				ready = append(ready, nxt)
+				sort.Strings(ready)
+			}
+		}
+	}
+	for _, n := range pNodes {
+		if !seen[n.ID] {
+			order = append(order, n.ID)
+		}
+	}
+
+	// nodeCols[nodeID][colName] = lineageNodeID
+	nodeCols := make(map[string]map[string]string, len(pNodes))
+
+	for _, nid := range order {
+		n := nodeByID[nid]
+		cols := map[string]string{}
+		parents := inEdges[nid]
+
+		switch n.Kind {
+		case pipeline.NodeSource:
+			srcCols := append([]string(nil), n.Config.Columns...)
+			srcKind := strings.ToUpper(strings.TrimSpace(n.Config.SourceKind))
+			if len(srcCols) == 0 && (srcKind == "OBJECT_TYPE" || n.Config.ObjectType != "") {
+				if ot := ont.ObjectTypes[n.Config.ObjectType]; ot != nil {
+					srcCols = append(srcCols, ot.PropertyOrder...)
+				}
+			}
+			if len(srcCols) == 0 {
+				for c := range inferredCols {
+					srcCols = append(srcCols, c)
+				}
+				sort.Strings(srcCols)
+			}
+			table := strings.TrimSpace(n.Config.ResourcePath)
+			if table == "" {
+				table = strings.TrimSpace(n.Config.TableName)
+			}
+			for _, col := range srcCols {
+				col = strings.TrimSpace(col)
+				if col == "" {
+					continue
+				}
+				pcID := ensurePipeCol(pipeName, nid, col)
+				cols[col] = pcID
+				switch {
+				case srcKind == "ICEBERG_DATASET" || n.Config.DatasetName != "":
+					if dsColID := ensureDatasetCol(n.Config.DatasetName, col); dsColID != "" {
+						addEdge(dsColID, pcID, "PIPELINE_READS_DATASET_COLUMN")
+					}
+				case (srcKind == "OBJECT_TYPE" || n.Config.ObjectType != "") && ont.ObjectTypes[n.Config.ObjectType] != nil:
+					if ont.ObjectTypes[n.Config.ObjectType].Properties[col] != nil {
+						addEdge("prop:"+n.Config.ObjectType+"."+col, pcID, "PIPELINE_READS_PROPERTY")
+					}
+				case n.Config.ConnectorName != "" || table != "":
+					if colID := ensureDatasourceCol(n.Config.ConnectorName, table, col); colID != "" {
+						addEdge(colID, pcID, "SOURCE_READS_COLUMN")
+					}
+				}
+			}
+
+		case pipeline.NodeFilter, pipeline.NodeExpectations, pipeline.NodeUnion, pipeline.NodePython:
+			for _, pid := range parents {
+				for c, upID := range nodeCols[pid] {
+					pcID := ensurePipeCol(pipeName, nid, c)
+					cols[c] = pcID
+					addEdge(upID, pcID, "PROPAGATES_COLUMN")
+				}
+			}
+			if n.Kind == pipeline.NodeFilter && strings.TrimSpace(n.Config.Field) != "" {
+				f := strings.TrimSpace(n.Config.Field)
+				pcID := ensurePipeCol(pipeName, nid, f)
+				cols[f] = pcID
+				for _, pid := range parents {
+					if upID := nodeCols[pid][f]; upID != "" {
+						addEdge(upID, pcID, "FILTERS_COLUMN")
+					}
+				}
+			}
+			if n.Kind == pipeline.NodeExpectations {
+				for _, rule := range n.Config.Rules {
+					if f := strings.TrimSpace(rule.Field); f != "" {
+						pcID := ensurePipeCol(pipeName, nid, f)
+						cols[f] = pcID
+						for _, pid := range parents {
+							if upID := nodeCols[pid][f]; upID != "" {
+								addEdge(upID, pcID, "VALIDATES_COLUMN")
+							}
+						}
+					}
+				}
+			}
+
+		case pipeline.NodeDerive:
+			for _, pid := range parents {
+				for c, upID := range nodeCols[pid] {
+					pcID := ensurePipeCol(pipeName, nid, c)
+					cols[c] = pcID
+					addEdge(upID, pcID, "PROPAGATES_COLUMN")
+				}
+			}
+			for _, ex := range n.Config.Expressions {
+				outCol := strings.TrimSpace(ex.OutputField)
+				if outCol == "" {
+					continue
+				}
+				pcID := ensurePipeCol(pipeName, nid, outCol)
+				cols[outCol] = pcID
+				rel := "DERIVES_COLUMN"
+				if strings.EqualFold(ex.Op, "RENAME") {
+					rel = "RENAMES_COLUMN"
+				}
+				for _, ref := range []string{strings.TrimSpace(ex.LeftField), strings.TrimSpace(ex.RightField)} {
+					if ref == "" {
+						continue
+					}
+					for _, pid := range parents {
+						if upID := nodeCols[pid][ref]; upID != "" {
+							addEdge(upID, pcID, rel)
+						}
+					}
+				}
+			}
+
+		case pipeline.NodeJoin:
+			for _, pid := range parents {
+				isRight := pid == n.Config.RightNodeID
+				for c, upID := range nodeCols[pid] {
+					outCol := c
+					if isRight && n.Config.RightPrefix != "" {
+						outCol = n.Config.RightPrefix + c
+					}
+					pcID := ensurePipeCol(pipeName, nid, outCol)
+					cols[outCol] = pcID
+					rel := "JOINS_COLUMN"
+					if (!isRight && c == n.Config.LeftKey) || (isRight && c == n.Config.RightKey) {
+						rel = "JOINS_ON_KEY"
+					}
+					addEdge(upID, pcID, rel)
+				}
+			}
+
+		case pipeline.NodeSQL:
+			projs := spec.ParseSQLSelectProjections(n.Config.SQL)
+			if len(projs) == 0 {
+				for _, pid := range parents {
+					for c, upID := range nodeCols[pid] {
+						pcID := ensurePipeCol(pipeName, nid, c)
+						cols[c] = pcID
+						addEdge(upID, pcID, "SQL_PROJECTS_COLUMN")
+					}
+				}
+			} else {
+				for outCol, srcRefs := range projs {
+					pcID := ensurePipeCol(pipeName, nid, outCol)
+					cols[outCol] = pcID
+					for _, ref := range srcRefs {
+						for _, pid := range parents {
+							if upID := lookupColCaseInsensitive(nodeCols[pid], ref); upID != "" {
+								addEdge(upID, pcID, "SQL_PROJECTS_COLUMN")
+							}
+						}
+					}
+				}
+			}
+
+		case pipeline.NodeAIPLogic:
+			for _, pid := range parents {
+				for c, upID := range nodeCols[pid] {
+					pcID := ensurePipeCol(pipeName, nid, c)
+					cols[c] = pcID
+					addEdge(upID, pcID, "PROPAGATES_COLUMN")
+				}
+			}
+			for _, targetCol := range n.Config.OutputColumns {
+				targetCol = strings.TrimSpace(targetCol)
+				if targetCol == "" {
+					continue
+				}
+				pcID := ensurePipeCol(pipeName, nid, targetCol)
+				cols[targetCol] = pcID
+				if n.Config.LogicFunction != "" {
+					addEdge("fn:"+n.Config.LogicFunction, pcID, "AIP_LOGIC_PRODUCES_COLUMN")
+				}
+				for _, inCol := range n.Config.InputMapping {
+					for _, pid := range parents {
+						if upID := lookupColCaseInsensitive(nodeCols[pid], inCol); upID != "" {
+							addEdge(upID, pcID, "AIP_LOGIC_DERIVES_COLUMN")
+						}
+					}
+				}
+			}
+
+		case pipeline.NodeOutput:
+			// Gather upstream columns from parents (or fallback to any earlier node when edges were omitted).
+			upstream := map[string]string{}
+			for _, pid := range parents {
+				for c, upID := range nodeCols[pid] {
+					upstream[c] = upID
+				}
+			}
+			if len(upstream) == 0 {
+				for _, otherCols := range nodeCols {
+					for c, upID := range otherCols {
+						if _, exists := upstream[c]; !exists {
+							upstream[c] = upID
+						}
+					}
+				}
+			}
+			tgtKind := strings.ToUpper(strings.TrimSpace(n.Config.TargetKind))
+			if tgtKind == pipeline.TargetIcebergDataset || n.Config.DatasetName != "" {
+				dsName := strings.TrimSpace(n.Config.DatasetName)
+				if len(n.Config.ColumnMapping) > 0 {
+					for srcCol, dstCol := range n.Config.ColumnMapping {
+						pcID := ensurePipeCol(pipeName, nid, dstCol)
+						cols[dstCol] = pcID
+						if upID := lookupColCaseInsensitive(upstream, srcCol); upID != "" {
+							addEdge(upID, pcID, "MAPS_OUTPUT_COLUMN")
+						}
+						if dsColID := ensureDatasetCol(dsName, dstCol); dsColID != "" {
+							addEdge(pcID, dsColID, "WRITES_DATASET_COLUMN")
+						}
+					}
+				} else {
+					for col, upID := range upstream {
+						pcID := ensurePipeCol(pipeName, nid, col)
+						cols[col] = pcID
+						addEdge(upID, pcID, "MAPS_OUTPUT_COLUMN")
+						if dsColID := ensureDatasetCol(dsName, col); dsColID != "" {
+							addEdge(pcID, dsColID, "WRITES_DATASET_COLUMN")
+						}
+					}
+				}
+			}
+			if ot := ont.ObjectTypes[n.Config.TargetObjectType]; ot != nil {
+				mappedProps := map[string]bool{}
+				for srcCol, tgtProp := range n.Config.ColumnMapping {
+					if ot.Properties[tgtProp] == nil {
+						continue
+					}
+					mappedProps[tgtProp] = true
+					pcID := ensurePipeCol(pipeName, nid, srcCol)
+					cols[srcCol] = pcID
+					if upID := lookupColCaseInsensitive(upstream, srcCol); upID != "" && upID != pcID {
+						addEdge(upID, pcID, "MAPS_OUTPUT_COLUMN")
+					}
+					addEdge(pcID, "prop:"+ot.APIName+"."+tgtProp, "MATERIALIZES_TO_PROPERTY")
+				}
+				if pk := strings.TrimSpace(n.Config.PKField); pk != "" && !mappedProps[ot.PrimaryKey] {
+					pcID := ensurePipeCol(pipeName, nid, pk)
+					cols[pk] = pcID
+					if upID := lookupColCaseInsensitive(upstream, pk); upID != "" && upID != pcID {
+						addEdge(upID, pcID, "MAPS_OUTPUT_COLUMN")
+					}
+					addEdge(pcID, "prop:"+ot.APIName+"."+ot.PrimaryKey, "MATERIALIZES_TO_PROPERTY")
+				}
+				for col, upID := range upstream {
+					if ot.Properties[col] != nil && !mappedProps[col] {
+						pcID := ensurePipeCol(pipeName, nid, col)
+						cols[col] = pcID
+						if upID != pcID {
+							addEdge(upID, pcID, "MAPS_OUTPUT_COLUMN")
+						}
+						addEdge(pcID, "prop:"+ot.APIName+"."+col, "MATERIALIZES_TO_PROPERTY")
+					}
+				}
+			}
+		}
+		nodeCols[nid] = cols
+	}
+}
+
+func lookupColCaseInsensitive(cols map[string]string, name string) string {
+	if id, ok := cols[name]; ok {
+		return id
+	}
+	for k, v := range cols {
+		if strings.EqualFold(k, name) {
+			return v
+		}
+	}
+	return ""
+}
+
 func extractQuiverCardLineage(card map[string]any, ont *spec.CompiledOntology, qbID string, addEdge func(from, to, rel string)) {
-	var visit func(m map[string]any)
-	visit = func(m map[string]any) {
+	var visit func(m map[string]any, activeOT string)
+	visit = func(m map[string]any, activeOT string) {
+		curOT := activeOT
 		for _, k := range []string{"objectType", "sourceObjectType", "targetObjectType"} {
 			if otName, ok := m[k].(string); ok && ont.ObjectTypes[otName] != nil {
 				addEdge("ot:"+otName, qbID, "QUIVER_ANALYZES_OBJECT_TYPE")
+				if curOT == "" || k == "objectType" {
+					curOT = otName
+				}
 			}
 		}
 		if ltName, ok := m["linkType"].(string); ok && ont.LinkTypes[ltName] != nil {
 			addEdge("link:"+ltName, qbID, "QUIVER_TRAVERSES_LINK")
 		}
+		if curOT != "" {
+			if ot := ont.ObjectTypes[curOT]; ot != nil {
+				addProp := func(field string) {
+					field = strings.TrimSpace(field)
+					if field != "" && ot.Properties[field] != nil {
+						addEdge("prop:"+curOT+"."+field, qbID, "QUIVER_ANALYZES_PROP")
+					}
+				}
+				for _, fk := range []string{"property", "field", "groupBy", "metricField", "xField", "yField", "valueField", "seriesProperty", "timeProperty", "sortBy"} {
+					if fv, ok := m[fk].(string); ok {
+						addProp(fv)
+					}
+				}
+				for _, lk := range []string{"columns", "fields", "properties"} {
+					if arr, ok := m[lk].([]any); ok {
+						for _, item := range arr {
+							if s, ok := item.(string); ok {
+								addProp(s)
+							}
+						}
+					}
+				}
+				if w, ok := m["where"].(map[string]any); ok {
+					for _, wf := range collectWhereFields(w) {
+						addProp(wf)
+					}
+				}
+			}
+		}
 		if nested, ok := m["config"].(map[string]any); ok {
-			visit(nested)
+			visit(nested, curOT)
 		}
 		if nested, ok := m["query"].(map[string]any); ok {
-			visit(nested)
+			visit(nested, curOT)
 		}
 	}
-	visit(card)
+	visit(card, "")
+}
+
+func extractLiveReportSectionLineage(sec map[string]any, ont *spec.CompiledOntology, repID string, addEdge func(from, to, rel string)) {
+	otName, _ := sec["objectType"].(string)
+	ot := ont.ObjectTypes[otName]
+	if ot == nil {
+		return
+	}
+	addEdge("ot:"+otName, repID, "REPORT_QUERIES_OBJECT_TYPE")
+	addProp := func(field string) {
+		field = strings.TrimSpace(field)
+		if field != "" && ot.Properties[field] != nil {
+			addEdge("prop:"+otName+"."+field, repID, "REPORT_DISPLAYS_PROP")
+		}
+	}
+	for _, fk := range []string{"field", "groupBy"} {
+		if fv, ok := sec[fk].(string); ok {
+			addProp(fv)
+		}
+	}
+	if cols, ok := sec["columns"].([]any); ok {
+		for _, item := range cols {
+			if s, ok := item.(string); ok {
+				addProp(s)
+			}
+		}
+	}
+	if w, ok := sec["where"].(map[string]any); ok {
+		for _, wf := range collectWhereFields(w) {
+			addProp(wf)
+		}
+	}
+}
+
+func collectWhereFields(w map[string]any) []string {
+	seen := map[string]bool{}
+	var out []string
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			if f, ok := x["field"].(string); ok && strings.TrimSpace(f) != "" {
+				root := strings.Split(strings.TrimSpace(f), ".")[0]
+				if !seen[root] {
+					seen[root] = true
+					out = append(out, root)
+				}
+			}
+			for _, sub := range x {
+				walk(sub)
+			}
+		case []any:
+			for _, it := range x {
+				walk(it)
+			}
+		}
+	}
+	walk(w)
+	sort.Strings(out)
+	return out
 }
 
 func finalizeMergedLineage(nodes map[string]spec.LineageNode, edgeSet map[string]spec.LineageEdge) *spec.LineageGraph {
@@ -637,7 +1283,23 @@ func (s *Service) AnalyzeImpact(ctx context.Context, ontology string, baseVer in
 		}
 	}
 
-	rep := spec.AnalyzeImpact(baseOnt, targetOnt)
+	var graph *spec.LineageGraph
+	scope := strings.ToLower(strings.TrimSpace(req.Scope))
+	if scope == "" && s != nil && s.store != nil && s.store.db != nil {
+		scope = "full"
+	}
+	if scope == "full" {
+		base := baseOnt.Lineage
+		if base == nil {
+			base = spec.BuildLineage(baseOnt)
+		}
+		merged, merr := s.mergeDynamicSevenLayerLineage(ctx, baseOnt, base)
+		if merr != nil {
+			return nil, merr
+		}
+		graph = merged
+	}
+	rep := spec.AnalyzeImpactOnGraph(baseOnt, targetOnt, graph, req.Node, req.Granularity)
 	return &rep, nil
 }
 
@@ -654,6 +1316,11 @@ func (h *Handler) getLineage(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, apperr.BadRequest("INVALID_QUERY", "scope must be 'static' or 'full'"))
 		return
 	}
+	granularity := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("granularity")))
+	if granularity != "" && granularity != "asset" && granularity != "property" {
+		httpx.WriteError(w, r, apperr.BadRequest("INVALID_QUERY", "granularity must be 'asset' or 'property'"))
+		return
+	}
 	depth := 0
 	if ds := r.URL.Query().Get("depth"); ds != "" {
 		d, perr := strconv.Atoi(ds)
@@ -665,13 +1332,13 @@ func (h *Handler) getLineage(w http.ResponseWriter, r *http.Request) {
 	}
 	var res LineageResponse
 	if scope == "full" {
-		res, err = h.svc.GetFullLineage(r.Context(), c, nodeID, direction, depth)
+		res, err = h.svc.GetFullLineageWithGranularity(r.Context(), c, nodeID, direction, depth, granularity)
 		if err != nil {
 			httpx.WriteError(w, r, err)
 			return
 		}
 	} else {
-		res = h.svc.GetLineage(r.Context(), c, nodeID, direction, depth)
+		res = h.svc.GetLineageWithGranularity(r.Context(), c, nodeID, direction, depth, granularity)
 	}
 	setVersionHeader(w, c.Version)
 	httpx.WriteJSON(w, http.StatusOK, res)

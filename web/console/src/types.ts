@@ -847,16 +847,24 @@ export interface LineageNode {
     | "PROPERTY"
     | "CODE_RULE"
     | "LINK_TYPE"
+    | "PIPELINE_COLUMN"
+    | "MATERIALIZATION"
+    | "DATASET_COLUMN"
+    | "SHARED_PROPERTY"
     | "LINK_PROPERTY"
     | "INTERFACE_TYPE"
     | "ACTION_TYPE"
+    | "ACTION_PARAMETER"
+    | "ACTION_WRITE"
     | "FUNCTION_TYPE"
     | "AUTOMATION_TYPE"
     | "WRITEBACK_SINK"
     | "WEBHOOK"
     | "OBJECT_VIEW"
     | "WORKSHOP_APP"
+    | "WORKSHOP_WIDGET"
     | "QUIVER_BOARD"
+    | "LIVE_REPORT"
     | "AGENT_TYPE"
     | "SDK_APPLICATION"
     | string;
@@ -877,6 +885,7 @@ export interface LineageResponse {
   ontology: string;
   version: number;
   scope?: "static" | "full" | string;
+  granularity?: "asset" | "property" | string;
   node?: string;
   direction?: string;
   depth?: number;
@@ -904,15 +913,43 @@ export interface HealthCheckResult {
   ontology: string;
   objectType: string;
   checkName: string;
-  checkKind: "FRESHNESS" | "COMPLETENESS" | "REFERENTIAL_INTEGRITY" | "UNIQUENESS" | string;
+  checkKind:
+    | "FRESHNESS"
+    | "COMPLETENESS"
+    | "REFERENTIAL_INTEGRITY"
+    | "UNIQUENESS"
+    | "VOLUME_DRIFT"
+    | "NUMERIC_BOUNDS"
+    | "DISTRIBUTION"
+    | "CUSTOM_PREDICATE"
+    | string;
   status: "HEALTHY" | "WARNING" | "UNHEALTHY" | "ERROR" | string;
   severity: "INFO" | "WARNING" | "CRITICAL" | string;
+  onFailure?: "ALERT_ONLY" | "BLOCK_DOWNSTREAM" | string;
+  circuitOpen?: boolean;
   message: string;
   observedValue?: number | null;
   thresholdValue?: number | null;
   sampleCount: number;
   details?: Record<string, unknown>;
   checkedAt: string;
+}
+
+export interface HealthCircuitOverride {
+  id: string;
+  orgId?: string;
+  ontology: string;
+  objectType: string;
+  checkName?: string;
+  targetKind?: "PIPELINE" | "MATERIALIZATION" | "" | string;
+  targetId?: string;
+  justification: string;
+  checkpointId?: string;
+  overriddenBy: string;
+  consumedAt?: string | null;
+  consumedByRun?: string;
+  expiresAt: string;
+  createdAt: string;
 }
 
 export interface HealthAlert {
@@ -935,6 +972,7 @@ export interface ObjectHealthSummary {
   objectType: string;
   displayName: string;
   status: string;
+  circuitOpen?: boolean;
   healthyCount: number;
   warningCount: number;
   unhealthyCount: number;
@@ -945,6 +983,7 @@ export interface OntologyHealthReport {
   ontology: string;
   orgId: string;
   overallStatus: string;
+  circuitOpen?: boolean;
   evaluatedAt: string;
   totalChecks: number;
   healthyCount: number;
@@ -952,6 +991,7 @@ export interface OntologyHealthReport {
   unhealthyCount: number;
   objects: ObjectHealthSummary[];
   alerts: HealthAlert[];
+  activeOverrides?: HealthCircuitOverride[];
 }
 
 export interface ApprovalDecision {
@@ -2390,7 +2430,9 @@ export interface CompareScenariosResult {
 
 export interface PipelineConfigSummary {
   objectType: string;
+  sourceId?: string;
   connector: string;
+  connectorKind?: string;
   table: string;
   mode: string;
   transformSql?: string;
@@ -2399,10 +2441,12 @@ export interface PipelineConfigSummary {
 
 export interface SchemaDriftReport {
   detected: boolean;
+  connectorKind?: string;
   policy: string;
   missingColumns?: string[];
   extraColumns?: string[];
   sourceColumns?: string[];
+  sourceColumnTypes?: Record<string, string>;
 }
 
 export interface SyncRunRecord {

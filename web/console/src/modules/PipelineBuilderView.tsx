@@ -42,10 +42,12 @@ import {
   listPipelineDAGRuns,
   listPipelineDefs,
   listPipelineQuarantine,
+  listPipelineRuns,
   ownerRows,
   previewPipelineDAG,
   replayPipelineQuarantine,
   runPipelineDAG,
+  runPipelineDriftCheck,
   upsertPipelineDef,
   type FunctionRuntimeRecord,
   type SessionConfig,
@@ -88,6 +90,7 @@ import type {
   PipelineQuarantineRow,
   PipelineRuleKind,
   PipelineRunRecord,
+  SyncRunRecord,
 } from "../types";
 
 interface PipelineBuilderViewProps {
@@ -492,6 +495,7 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
   const [preview, setPreview] = useState<PipelinePreviewResult | null>(null);
   const [runs, setRuns] = useState<PipelineRunRecord[]>([]);
   const [quarantine, setQuarantine] = useState<PipelineQuarantineRow[]>([]);
+  const [syncDriftRuns, setSyncDriftRuns] = useState<SyncRunRecord[]>([]);
   const [quarantineForbidden, setQuarantineForbidden] = useState(false);
   const [bottomTab, setBottomTab] = useState<"preview" | "quality" | "quarantine" | "runs">("preview");
   const [busy, setBusy] = useState<string>("");
@@ -506,17 +510,19 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
   const loadAll = useCallback(async () => {
     setLoadingDefs(true);
     try {
-      const [list, qRows, dsList, rtList] = await Promise.all([
+      const [list, qRows, dsList, rtList, pRuns] = await Promise.all([
         listPipelineDefs(session).catch(() => []),
         ownerRows(listPipelineQuarantine(session, { limit: 100 })),
         listDatasets(session).catch(() => []),
         listFunctionRuntimes(session).catch(() => []),
+        ownerRows(listPipelineRuns(session).then((r) => r.runs)).catch(() => ({ rows: [] as SyncRunRecord[], forbidden: false })),
       ]);
       setDefs(list);
       setDatasets(dsList);
       setRuntimes(rtList);
       setQuarantine(qRows.rows);
       setQuarantineForbidden(qRows.forbidden);
+      setSyncDriftRuns(pRuns.rows);
       if (list.length > 0) {
         setActiveDef((prev) => {
           const matched = prev.id ? list.find((d) => d.id === prev.id) : null;
@@ -850,6 +856,29 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
 
   const activeQualityReport = preview?.qualityReport ?? runs[0]?.qualityReport ?? null;
   const openQuarantineCount = quarantine.filter((q) => q.status === "QUARANTINED").length;
+  const driftedSyncCount = useMemo(
+    () => syncDriftRuns.filter((r) => r.schemaDrift?.detected).length,
+    [syncDriftRuns],
+  );
+
+  const handleQuickDriftScan = async () => {
+    setBusy("drift");
+    try {
+      const res = await runPipelineDriftCheck(session);
+      setSyncDriftRuns(res);
+      const drifted = res.filter((r) => r.schemaDrift?.detected).length;
+      toast(
+        drifted > 0
+          ? `${t("dataHealth.driftDetected")} (${drifted}/${res.length})`
+          : `${t("dataHealth.driftClean")} (${res.length})`,
+        { tone: drifted > 0 ? "warning" : "success" },
+      );
+    } catch (err) {
+      toast(translateApiError(err, t), { tone: "danger" });
+    } finally {
+      setBusy("");
+    }
+  };
   const upstreamForSelected = useMemo(
     () => (selectedNode ? activeDef.edges.filter((e) => e.target === selectedNode.id).map((e) => e.source) : []),
     [activeDef.edges, selectedNode],
@@ -912,6 +941,13 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
                 {!quarantineForbidden && (
                   <Badge tone={openQuarantineCount > 0 ? "amber" : "green"}>
                     {isEn ? `${openQuarantineCount} Quarantined` : `${openQuarantineCount} 条待修复隔离行`}
+                  </Badge>
+                )}
+                {syncDriftRuns.length > 0 && (
+                  <Badge tone={driftedSyncCount > 0 ? "red" : "green"} data-testid="pipeline-builder-drift-badge">
+                    {driftedSyncCount > 0
+                      ? `${t("dataHealth.driftDetected")} (${driftedSyncCount})`
+                      : t("dataHealth.driftClean")}
                   </Badge>
                 )}
               </div>
@@ -1010,6 +1046,15 @@ export function PipelineBuilderView({ ontology, session }: PipelineBuilderViewPr
               data-testid="pipeline-load-quarantine-demo-btn"
             >
               {isEn ? "Dirty-Data Quarantine Demo" : "脏数据隔离演练"}
+            </Button>
+            <Button
+              size="sm"
+              icon={<ShieldCheck size={13} />}
+              loading={busy === "drift"}
+              onClick={() => void handleQuickDriftScan()}
+              data-testid="pipeline-drift-scan-btn"
+            >
+              {isEn ? "Zero-Row Drift Scan" : "零行结构漂移巡检"}
             </Button>
             <Button
               size="sm"

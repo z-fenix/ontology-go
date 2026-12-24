@@ -91,6 +91,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | HC002 | 错误 | 数据完整性质检配置非法：healthChecks.completeness 引用的属性必须是存储列，maxNullRatio 必须在 [0, 1] 之间。 |
 | HC003 | 错误 | 引用完整性质检配置非法：healthChecks.referentialIntegrity 必须引用当前对象类型上的外键链接或外键属性。 |
 | HC004 | 错误 | 数据唯一性质检配置非法：healthChecks.uniqueness 引用的属性必须是当前对象类型的已声明存储列。 |
+| HC005 | 错误 | 高阶数据质检或级联熔断配置非法：healthChecks.volumeDrift、numericBounds/distribution、customPredicate（受控声明式 where 谓词）参数非法，或 onFailure（ALERT_ONLY / BLOCK_DOWNSTREAM）与严重级别配置冲突。 |
 | AT001 | 错误 | 规则和函数必须二选一：动作类型必须恰好有 rules 或 function 之一。 |
 | AT002 | 错误 | 参数类型非法：参数类型必须是标量、objectRef<T> 或 objectRefList<T>，且 T 存在。 |
 | AT003 | 错误 | CEL 表达式无效：每条 submissionCriteria 都必须能编译且返回 bool。 |

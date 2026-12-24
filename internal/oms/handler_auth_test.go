@@ -86,7 +86,7 @@ func TestRoutesThatNeedAnOwner(t *testing.T) {
 		"/api/v1/packages/export": true, "/api/v1/packages/inspect": true, "/api/v1/packages/plan": true,
 		"/api/v1/security/egress/check":    true,
 		ont + "/sdkApps/{appId}/generate":  true,
-		ont + "/code-rules/{rule}/preview": true, ont + "/versions/{v}/impact": true, ont + "/diff/impact": true,
+		ont + "/code-rules/{rule}/preview": true, ont + "/versions/{v}/impact": true, ont + "/impact": true, ont + "/diff/impact": true,
 		ont + "/branches/{branch}/validate": true,
 	}
 	callerOwnState := map[string]bool{ // mutates only principalFrom(r).ID's personal inbox read flags or preferences

@@ -50,6 +50,7 @@ import type {
   ErasedTombstone,
   ErasureReceipt,
   HealthAlert,
+  HealthCircuitOverride,
   ImpactReport,
   JITElevation,
   LineageResponse,
@@ -1280,7 +1281,14 @@ export async function iamRequest<T>(
 
 export function getLineage(
   cfg: SessionConfig,
-  opts: { node?: string; direction?: "upstream" | "downstream" | "both"; depth?: number; version?: number; scope?: "static" | "full" } = {},
+  opts: {
+    node?: string;
+    direction?: "upstream" | "downstream" | "both";
+    depth?: number;
+    version?: number;
+    scope?: "static" | "full";
+    granularity?: "asset" | "property";
+  } = {},
 ): Promise<LineageResponse> {
   const params = new URLSearchParams();
   if (opts.node) params.set("node", opts.node);
@@ -1288,14 +1296,32 @@ export function getLineage(
   if (opts.depth) params.set("depth", String(opts.depth));
   if (opts.version) params.set("version", String(opts.version));
   if (opts.scope) params.set("scope", opts.scope);
+  if (opts.granularity) params.set("granularity", opts.granularity);
   const qs = params.toString() ? `?${params.toString()}` : "";
   return requestJson<LineageResponse>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/lineage${qs}`, cfg);
+}
+
+export function analyzeOntologyImpact(
+  cfg: SessionConfig,
+  body: {
+    node?: string;
+    scope?: "static" | "full";
+    granularity?: "asset" | "property";
+    againstVersion?: number;
+    targetVersion?: number;
+    branch?: string;
+  },
+): Promise<ImpactReport> {
+  return requestJson<ImpactReport>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/impact`, cfg, {
+    method: "POST",
+    body,
+  });
 }
 
 export function analyzeVersionImpact(
   cfg: SessionConfig,
   version: number,
-  body?: { againstVersion?: number; targetVersion?: number; branch?: string },
+  body?: { againstVersion?: number; targetVersion?: number; branch?: string; scope?: "static" | "full"; granularity?: "asset" | "property" },
 ): Promise<ImpactReport> {
   return requestJson<ImpactReport>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/versions/${version}/impact`, cfg, {
     method: "POST",
@@ -1312,6 +1338,29 @@ export function runOntologyHealth(cfg: SessionConfig, objectType?: string): Prom
   return requestJson<OntologyHealthReport>(OMS_URL, `/api/v1/ontologies/${enc(cfg.ontology)}/health/run${qs}`, cfg, {
     method: "POST",
   });
+}
+
+export function overrideHealthCircuit(
+  cfg: SessionConfig,
+  body: {
+    objectType: string;
+    checkName?: string;
+    targetKind?: "PIPELINE" | "MATERIALIZATION" | "";
+    targetId?: string;
+    justification: string;
+    expiresInMinutes?: number;
+  },
+): Promise<{ override: HealthCircuitOverride; checkpointId: string; reopenedEvents: number }> {
+  return requestJson<{ override: HealthCircuitOverride; checkpointId: string; reopenedEvents: number }>(
+    OMS_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/health/circuit-override`,
+    cfg,
+    {
+      method: "POST",
+      body,
+      headers: { "X-Justification": body.justification },
+    },
+  );
 }
 
 export function ackHealthAlert(cfg: SessionConfig, alertId: string): Promise<HealthAlert> {

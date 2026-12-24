@@ -3398,10 +3398,16 @@ paths:
           format: int64
       - name: scope
         in: query
-        description: Lineage scope ('static' default, or 'full' to merge Pipelines, Iceberg Datasets, Quiver Boards, and SDK Applications across Layers 1..7).
+        description: Lineage scope ('static' default, or 'full' to merge Pipelines, Iceberg Datasets, Quiver Boards, Live Reports, and SDK Applications across Layers 1..7).
         schema:
           type: string
           enum: [static, full]
+      - name: granularity
+        in: query
+        description: Lineage graph granularity ('property' default for full column/field/parameter/widget level, or 'asset' for collapsed coarse asset graph).
+        schema:
+          type: string
+          enum: [asset, property]
       - name: node
         in: query
         schema:
@@ -3463,6 +3469,58 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/ontologies/{ont}/impact:
+    post:
+      summary: Compute 7-layer property-level or asset-level downstream blast radius for a focused node or ontology diff
+      tags:
+      - governance
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                node:
+                  type: string
+                  description: Optional focused lineage node ID (e.g. prop:SupplyAlert.status, column:erp_db.public.sc_alerts.status, dscol:gold.col).
+                scope:
+                  type: string
+                  enum: [static, full]
+                granularity:
+                  type: string
+                  enum: [asset, property]
+                againstVersion:
+                  type: integer
+                  format: int64
+                targetVersion:
+                  type: integer
+                  format: int64
+                branch:
+                  type: string
+                files:
+                  type: array
+                  items:
+                    type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Impact blast-radius report.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
   /api/v1/ontologies/{ont}/diff/impact:
     post:
       summary: Compute downstream blast radius for draft YAML files or version comparison
@@ -3562,7 +3620,7 @@ paths:
           type: string
       responses:
         '200':
-          description: Fresh ontology health report.
+          description: Fresh ontology health report (including volumeDrift, numericBounds/distribution, customPredicate, circuitOpen, and activeOverrides).
           content:
             application/json:
               schema:
@@ -3572,6 +3630,62 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /api/v1/ontologies/{ont}/health/circuit-override:
+    post:
+      summary: Grant a single-use emergency bypass for an open Data Health BLOCK_DOWNSTREAM circuit breaker (requires Checkpoints justification)
+      tags:
+      - governance
+      parameters:
+      - name: ont
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: X-Justification
+        in: header
+        required: false
+        description: Mandatory Checkpoints justification text when not provided in requestBody.justification.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [objectType]
+              properties:
+                objectType:
+                  type: string
+                checkName:
+                  type: string
+                targetKind:
+                  type: string
+                  enum: [PIPELINE, MATERIALIZATION]
+                targetId:
+                  type: string
+                justification:
+                  type: string
+                expiresInMinutes:
+                  type: integer
+                  minimum: 1
+                  maximum: 1440
+      responses:
+        '201':
+          description: Single-use circuit override persisted and recorded in iam.checkpoint_event.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '428':
+          description: 'JUSTIFICATION_REQUIRED: mandatory Checkpoints justification missing or too short.'
   /api/v1/ontologies/{ont}/health/alerts/{id}/ack:
     post:
       summary: Acknowledge a Data Health alert

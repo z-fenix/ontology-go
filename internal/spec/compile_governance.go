@@ -7,7 +7,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// checkHealthChecks validates declarative Data Health checks on an ObjectType (HC001..HC004).
+// checkHealthChecks validates declarative Data Health checks on an ObjectType (HC001..HC005).
 func (c *compiler) checkHealthChecks(f string, n *yaml.Node, p string, ot *ObjectType) {
 	if ot.HealthChecks == nil {
 		return
@@ -16,17 +16,33 @@ func (c *compiler) checkHealthChecks(f string, n *yaml.Node, p string, ot *Objec
 	hn := fieldNode(n, "healthChecks")
 	hp := p + ".healthChecks"
 	if hn != nil {
-		c.checkKeys(f, hn, hp, "freshness", "completeness", "referentialIntegrity", "uniqueness")
+		c.checkKeys(f, hn, hp, "freshness", "completeness", "referentialIntegrity", "uniqueness", "volumeDrift", "numericBounds", "distribution", "customPredicate")
+	}
+
+	validateSeverityAndOnFailure := func(ruleCode, path string, sev *HealthSeverity, onFailure *HealthOnFailure) {
+		if !(*onFailure).Valid() {
+			c.errf("HC005", posOf(f, hn), path+".onFailure", "onFailure must be ALERT_ONLY or BLOCK_DOWNSTREAM; got %q", *onFailure)
+		}
+		*onFailure = (*onFailure).Effective()
+		if !(*sev).Valid() {
+			c.errf(ruleCode, posOf(f, hn), path+".severity", "invalid health severity %q", *sev)
+		}
+		if *onFailure == HealthOnFailureBlockDownstream {
+			if *sev == "" {
+				*sev = HealthSeverityCritical
+			} else if *sev != HealthSeverityCritical {
+				c.errf("HC005", posOf(f, hn), path+".severity", "onFailure=BLOCK_DOWNSTREAM requires severity CRITICAL (got %q)", *sev)
+			}
+		} else {
+			*sev = (*sev).Effective()
+		}
 	}
 
 	if hc.Freshness != nil {
 		if hc.Freshness.MaxSyncLagMinutes <= 0 {
 			c.errf("HC001", posOf(f, hn), hp+".freshness.maxSyncLagMinutes", "maxSyncLagMinutes must be > 0")
 		}
-		if !hc.Freshness.Severity.Valid() {
-			c.errf("HC001", posOf(f, hn), hp+".freshness.severity", "invalid health severity %q", hc.Freshness.Severity)
-		}
-		hc.Freshness.Severity = hc.Freshness.Severity.Effective()
+		validateSeverityAndOnFailure("HC001", hp+".freshness", &hc.Freshness.Severity, &hc.Freshness.OnFailure)
 	}
 
 	for i := range hc.Completeness {
@@ -42,10 +58,7 @@ func (c *compiler) checkHealthChecks(f string, n *yaml.Node, p string, ot *Objec
 		if chk.MaxNullRatio < 0 || chk.MaxNullRatio > 1 {
 			c.errf("HC002", posOf(f, hn), cp+".maxNullRatio", "maxNullRatio must be between 0 and 1; got %v", chk.MaxNullRatio)
 		}
-		if !chk.Severity.Valid() {
-			c.errf("HC002", posOf(f, hn), cp+".severity", "invalid health severity %q", chk.Severity)
-		}
-		chk.Severity = chk.Severity.Effective()
+		validateSeverityAndOnFailure("HC002", cp, &chk.Severity, &chk.OnFailure)
 	}
 
 	for i := range hc.ReferentialIntegrity {
@@ -83,10 +96,7 @@ func (c *compiler) checkHealthChecks(f string, n *yaml.Node, p string, ot *Objec
 				}
 			}
 		}
-		if !chk.Severity.Valid() {
-			c.errf("HC003", posOf(f, hn), rp+".severity", "invalid health severity %q", chk.Severity)
-		}
-		chk.Severity = chk.Severity.Effective()
+		validateSeverityAndOnFailure("HC003", rp, &chk.Severity, &chk.OnFailure)
 	}
 
 	for i := range hc.Uniqueness {
@@ -99,11 +109,178 @@ func (c *compiler) checkHealthChecks(f string, n *yaml.Node, p string, ot *Objec
 		case prop.IsDerived() || prop.Type.Base == TVector:
 			c.errf("HC004", posOf(f, hn), up+".property", "uniqueness property %s.%s must be a stored column", ot.APIName, chk.Property)
 		}
-		if !chk.Severity.Valid() {
-			c.errf("HC004", posOf(f, hn), up+".severity", "invalid health severity %q", chk.Severity)
-		}
-		chk.Severity = chk.Severity.Effective()
+		validateSeverityAndOnFailure("HC004", up, &chk.Severity, &chk.OnFailure)
 	}
+
+	if hc.VolumeDrift != nil {
+		vd := hc.VolumeDrift
+		vp := hp + ".volumeDrift"
+		if vd.MaxDropPercent == nil && vd.MaxSpikePercent == nil {
+			c.errf("HC005", posOf(f, hn), vp, "volumeDrift requires at least one of maxDropPercent or maxSpikePercent")
+		}
+		if vd.MaxDropPercent != nil && (*vd.MaxDropPercent <= 0 || *vd.MaxDropPercent > 100) {
+			c.errf("HC005", posOf(f, hn), vp+".maxDropPercent", "maxDropPercent must be in (0, 100]; got %v", *vd.MaxDropPercent)
+		}
+		if vd.MaxSpikePercent != nil && *vd.MaxSpikePercent <= 0 {
+			c.errf("HC005", posOf(f, hn), vp+".maxSpikePercent", "maxSpikePercent must be > 0; got %v", *vd.MaxSpikePercent)
+		}
+		if vd.WindowRuns < 0 || vd.WindowRuns > 50 {
+			c.errf("HC005", posOf(f, hn), vp+".windowRuns", "windowRuns must be between 1 and 50; got %d", vd.WindowRuns)
+		}
+		if vd.MinBaselineRows < 0 {
+			c.errf("HC005", posOf(f, hn), vp+".minBaselineRows", "minBaselineRows must be >= 0; got %d", vd.MinBaselineRows)
+		}
+		validateSeverityAndOnFailure("HC005", vp, &vd.Severity, &vd.OnFailure)
+	}
+
+	validateNumericBounds := func(fieldKey string, list []NumericBoundsCheck) {
+		for i := range list {
+			chk := &list[i]
+			np := fmt.Sprintf("%s.%s[%d]", hp, fieldKey, i)
+			prop := ot.Properties[chk.Property]
+			switch {
+			case prop == nil:
+				c.errf("HC005", posOf(f, hn), np+".property", "%s property %q not found on %s%s", fieldKey, chk.Property, ot.APIName, didYouMean(chk.Property, ot.PropertyOrder))
+			case prop.IsDerived() || !isNumericHealthBase(prop.Type.Base):
+				c.errf("HC005", posOf(f, hn), np+".property", "%s property %s.%s must be a stored numeric column (integer/long/double/decimal), got %s", fieldKey, ot.APIName, chk.Property, prop.Type.String())
+			}
+			if chk.Min == nil && chk.Max == nil {
+				c.errf("HC005", posOf(f, hn), np, "%s check requires at least one of min or max", fieldKey)
+			} else if chk.Min != nil && chk.Max != nil && *chk.Min > *chk.Max {
+				c.errf("HC005", posOf(f, hn), np, "%s min (%v) must be <= max (%v)", fieldKey, *chk.Min, *chk.Max)
+			}
+			if chk.MaxOutlierRatio < 0 || chk.MaxOutlierRatio > 1 {
+				c.errf("HC005", posOf(f, hn), np+".maxOutlierRatio", "maxOutlierRatio must be between 0 and 1; got %v", chk.MaxOutlierRatio)
+			}
+			validateSeverityAndOnFailure("HC005", np, &chk.Severity, &chk.OnFailure)
+		}
+	}
+	validateNumericBounds("numericBounds", hc.NumericBounds)
+	validateNumericBounds("distribution", hc.Distribution)
+
+	seenPredNames := map[string]bool{}
+	for i := range hc.CustomPredicate {
+		chk := &hc.CustomPredicate[i]
+		cp := fmt.Sprintf("%s.customPredicate[%d]", hp, i)
+		name := strings.TrimSpace(chk.Name)
+		if name == "" {
+			c.errf("HC005", posOf(f, hn), cp+".name", "customPredicate requires a non-empty name")
+		} else if seenPredNames[name] {
+			c.errf("HC005", posOf(f, hn), cp+".name", "duplicate customPredicate name %q", name)
+		} else {
+			seenPredNames[name] = true
+		}
+		if chk.MaxViolationRatio < 0 || chk.MaxViolationRatio > 1 {
+			c.errf("HC005", posOf(f, hn), cp+".maxViolationRatio", "maxViolationRatio must be between 0 and 1; got %v", chk.MaxViolationRatio)
+		}
+		if len(chk.Where) == 0 {
+			c.errf("HC005", posOf(f, hn), cp+".where", "customPredicate requires a declarative where predicate")
+		} else if err := validateHealthWhereMap(ot, chk.Where); err != nil {
+			c.errf("HC005", posOf(f, hn), cp+".where", "%s", err.Error())
+		}
+		validateSeverityAndOnFailure("HC005", cp, &chk.Severity, &chk.OnFailure)
+	}
+}
+
+func isNumericHealthBase(b BaseType) bool {
+	switch b {
+	case TInteger, TLong, TDouble, TDecimal:
+		return true
+	}
+	return false
+}
+
+func validateHealthWhereMap(ot *ObjectType, w map[string]any) error {
+	if len(w) != 1 {
+		return fmt.Errorf("where condition must specify exactly one operator, got %d keys", len(w))
+	}
+	for op, raw := range w {
+		switch op {
+		case "and", "or":
+			items, ok := raw.([]any)
+			if !ok || len(items) == 0 {
+				return fmt.Errorf("operator %q requires a non-empty list of where conditions", op)
+			}
+			for idx, it := range items {
+				sub, ok := it.(map[string]any)
+				if !ok {
+					return fmt.Errorf("operator %q[%d] must be a mapping", op, idx)
+				}
+				if err := validateHealthWhereMap(ot, sub); err != nil {
+					return err
+				}
+			}
+			return nil
+		case "not":
+			sub, ok := raw.(map[string]any)
+			if !ok {
+				return fmt.Errorf("operator \"not\" requires a nested where condition")
+			}
+			return validateHealthWhereMap(ot, sub)
+		case "isNull":
+			m, ok := raw.(map[string]any)
+			if !ok {
+				return fmt.Errorf("operator \"isNull\" requires {field}")
+			}
+			field, _ := m["field"].(string)
+			return checkHealthWhereField(ot, field, op)
+		case "in":
+			m, ok := raw.(map[string]any)
+			if !ok {
+				return fmt.Errorf("operator \"in\" requires {field, values}")
+			}
+			field, _ := m["field"].(string)
+			if err := checkHealthWhereField(ot, field, op); err != nil {
+				return err
+			}
+			vals, ok := m["values"].([]any)
+			if !ok || len(vals) == 0 {
+				return fmt.Errorf("operator \"in\" requires a non-empty values array")
+			}
+			return nil
+		case "eq", "gt", "gte", "lt", "lte", "contains", "startsWith":
+			m, ok := raw.(map[string]any)
+			if !ok {
+				return fmt.Errorf("operator %q requires {field, value}", op)
+			}
+			field, _ := m["field"].(string)
+			if err := checkHealthWhereField(ot, field, op); err != nil {
+				return err
+			}
+			if _, hasVal := m["value"]; !hasVal {
+				return fmt.Errorf("operator %q requires a value", op)
+			}
+			prop := ot.Properties[strings.Split(field, ".")[0]]
+			if prop != nil {
+				if op == "startsWith" && prop.Type.Base != TString {
+					return fmt.Errorf("operator \"startsWith\" requires a string property, got %s", prop.Type.String())
+				}
+				if op == "contains" && prop.Type.Base != TString && prop.Type.Base != TArray {
+					return fmt.Errorf("operator \"contains\" requires a string or array property, got %s", prop.Type.String())
+				}
+			}
+			return nil
+		default:
+			return fmt.Errorf("unsupported where operator %q in healthChecks.customPredicate", op)
+		}
+	}
+	return nil
+}
+
+func checkHealthWhereField(ot *ObjectType, field, op string) error {
+	field = strings.TrimSpace(field)
+	if field == "" {
+		return fmt.Errorf("operator %q requires a non-empty field name", op)
+	}
+	root := strings.Split(field, ".")[0]
+	prop := ot.Properties[root]
+	if prop == nil {
+		return fmt.Errorf("operator %q references unknown property %q on %s", op, field, ot.APIName)
+	}
+	if prop.Type.Base == TVector {
+		return fmt.Errorf("operator %q cannot query vector property %s.%s", op, ot.APIName, root)
+	}
+	return nil
 }
 
 // compileLinkProperties parses and validates first-class edge properties on a joinTable LinkType (LT006).

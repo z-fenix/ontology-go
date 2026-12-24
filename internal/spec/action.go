@@ -22,6 +22,27 @@ type ParamType struct {
 	Interface string `json:"interface,omitempty"`
 }
 
+// String renders a canonical human/wire label for ParamType.
+func (p ParamType) String() string {
+	switch p.Kind {
+	case KindObjectRef:
+		if p.Interface != "" {
+			return "objectRef<@" + p.Interface + ">"
+		}
+		return "objectRef<" + p.ObjectType + ">"
+	case KindObjectRefList:
+		if p.Interface != "" {
+			return "objectRefList<@" + p.Interface + ">"
+		}
+		return "objectRefList<" + p.ObjectType + ">"
+	default:
+		if p.Base != "" {
+			return string(p.Base)
+		}
+		return string(p.Kind)
+	}
+}
+
 // ParamOptionsFrom declares cascading object-set dropdown options for an ActionParam.
 type ParamOptionsFrom struct {
 	ObjectType string            `yaml:"objectType" json:"objectType"`
