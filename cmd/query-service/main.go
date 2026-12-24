@@ -178,6 +178,7 @@ func main() {
 
 	embedRouter := media.NewEmbedderRouterFromEnv(secProvider)
 	mediaStore := media.NewStore(pool, embedRouter)
+	mediaStore.Transcriber = media.NewTranscriberFromEnv(secProvider, egress)
 	visionExtractor := media.NewVisionExtractorFromEnv(secProvider)
 	pgVecSink := search.NewPgVectorSink(pool, embedRouter.Dimensions())
 	notifySvc := notify.NewService(notify.NewPGStore(pool), notify.NewPGIAMRecipientResolver(pool), secProvider, egress)

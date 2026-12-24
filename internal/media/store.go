@@ -164,8 +164,9 @@ type ObjectVisibilityCheck func(ctx context.Context, objectType, objectPK string
 
 // Store manages Media Sets, Documents, and PgVector Chunks in PostgreSQL with strict PG 19 RLS.
 type Store struct {
-	Pool     *pgxpool.Pool
-	Embedder *EmbedderRouter
+	Pool        *pgxpool.Pool
+	Embedder    *EmbedderRouter
+	Transcriber Transcriber
 }
 
 // NewStore builds a Media Set store.
@@ -272,14 +273,32 @@ func (s *Store) IngestDocument(ctx context.Context, req IngestDocumentRequest) (
 	if req.Filename == "" {
 		return nil, apperr.BadRequest("INVALID_FILENAME", "filename is required")
 	}
+
+	isAudio := IsAudioExt(resolveFileExt(req.Filename, req.ContentType))
+	if isAudio && (s.Transcriber == nil || !s.Transcriber.Configured()) {
+		return nil, ErrAudioNotConfigured
+	}
+
 	emb, effectiveMode, err := s.Embedder.Resolve(req.EmbeddingMode)
 	if err != nil {
 		return nil, err
 	}
 
-	extracted, err := ExtractDocument(req.Filename, req.ContentType, req.Data)
-	if err != nil {
-		return nil, apperr.BadRequest("DOCUMENT_EXTRACT_FAILED", "%v", err)
+	var extracted *ExtractionResult
+	if isAudio {
+		extracted, err = s.Transcriber.Transcribe(ctx, req.Filename, req.ContentType, req.Data)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		extracted, err = ExtractDocument(req.Filename, req.ContentType, req.Data)
+		if err != nil {
+			var ae *apperr.Error
+			if errors.As(err, &ae) {
+				return nil, ae
+			}
+			return nil, apperr.BadRequest("DOCUMENT_EXTRACT_FAILED", "%v", err)
+		}
 	}
 
 	// Embed chunks in batches of 32.
@@ -323,6 +342,18 @@ func (s *Store) IngestDocument(ctx context.Context, req IngestDocumentRequest) (
 	}
 	if extracted.NeedsVisionOCR {
 		metaMap["needsVisionOCR"] = true
+	}
+	if extracted.IsAudio {
+		metaMap["isAudio"] = true
+		if extracted.AudioDurationSec > 0 {
+			metaMap["audioDurationSec"] = extracted.AudioDurationSec
+		}
+		if extracted.AudioLanguage != "" {
+			metaMap["audioLanguage"] = extracted.AudioLanguage
+		}
+		if extracted.AudioModel != "" {
+			metaMap["asrModel"] = extracted.AudioModel
+		}
 	}
 	metaJSON := []byte("{}")
 	if len(metaMap) > 0 {
@@ -843,6 +874,18 @@ func inferContentType(ext string) string {
 		return "application/yaml"
 	case ".xlsx":
 		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	case ".docx":
+		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	case ".pptx":
+		return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+	case ".mp3":
+		return "audio/mpeg"
+	case ".wav":
+		return "audio/wav"
+	case ".m4a":
+		return "audio/mp4"
+	case ".ogg":
+		return "audio/ogg"
 	default:
 		return "application/octet-stream"
 	}
