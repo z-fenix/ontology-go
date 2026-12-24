@@ -235,6 +235,8 @@ func main() {
 				Ontologies:  reg,
 				Store:       store,
 				Authz:       az,
+				Visible:     visible,
+				Clearances:  clearances,
 				AuditGroups: auditGroups,
 			},
 		}

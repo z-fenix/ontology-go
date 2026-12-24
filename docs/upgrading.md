@@ -2,6 +2,12 @@
 
 ---
 
+## 升级到下一版本（从 0.7.0 升级，尚未发布）
+
+- **重复对象合并与拆分的权限收紧（无需迁移）**：拆分只允许合并人、平台管理员和组织管理员，并核对对各对象的查看与写入权限，其他人得到与编号不存在时相同的 `404 MERGE_NOT_FOUND`；`ONTO_AUDIT_GROUPS` 里的组仍可查看合并记录，但不能再强制拆分；智能体代表用户做的合并只能由管理员拆分。`fieldResolutions` 含有调用者看不到的字段时返回 `403 FIELD_NOT_PERMITTED`；带分支或沙箱时返回 `409 MERGE_REQUIRES_MAIN`。合并、拆分和合并记录接口不再返回 `fieldResolutions`、`targetBeforeProps`、`targetBeforeMarkings`、`sourceSnapshots` 和关联的属性值，`migratedLinks` 只含调用者能看到的对象，读取这些字段的集成请核对。
+
+---
+
 ## 升级到 0.7.0（从 0.6.0 升级）
 
 **0.7.0** 在 0.6.0 基础上补齐了时态快照图谱与主数据实体合并/解绑、MCP 4 版本兼容与人工反馈飞轮、流水线 AI 推理节点、动态动作表单与 Workshop 树形表格/跨应用跳转、无状态 GraphQL 网关全功能对齐与五语言最小权限 OSDK 2.0，以及 Compass 8 级文件夹继承、全局 `Cmd+K` 跨资产检索与双轨签名资产包（数据库迁移 `000075`–`000078`）。升级步骤：先执行[备份](backup-and-restore.md)，核对下方新增配置项，执行迁移 `000075`–`000078`（Helm 升级自动执行），滚动更新全量服务并运行 `recovery check`。

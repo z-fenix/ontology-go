@@ -27,6 +27,20 @@ type Authorizer interface {
 	Check(ctx context.Context, user, relation, object string) (bool, error)
 }
 
+// ContextualAuthorizer can also take relationships into account that its store does not hold.
+type ContextualAuthorizer interface {
+	CheckWith(ctx context.Context, user, relation, object string, extra []Tuple) (bool, error)
+}
+
+// CheckWith answers what az.Check would if the relationships extra existed as well. An Authorizer that is not a
+// ContextualAuthorizer answers without them.
+func CheckWith(ctx context.Context, az Authorizer, user, relation, object string, extra []Tuple) (bool, error) {
+	if c, ok := az.(ContextualAuthorizer); ok && len(extra) > 0 {
+		return c.CheckWith(ctx, user, relation, object, extra)
+	}
+	return az.Check(ctx, user, relation, object)
+}
+
 // AllowAll permits everything. Local development only.
 type AllowAll struct{}
 
@@ -118,23 +132,39 @@ type tupleKey struct {
 }
 
 type checkRequest struct {
-	TupleKey             tupleKey `json:"tuple_key"`
-	AuthorizationModelID string   `json:"authorization_model_id,omitempty"`
-	Consistency          string   `json:"consistency,omitempty"`
+	TupleKey             tupleKey          `json:"tuple_key"`
+	ContextualTuples     *contextualTuples `json:"contextual_tuples,omitempty"`
+	AuthorizationModelID string            `json:"authorization_model_id,omitempty"`
+	Consistency          string            `json:"consistency,omitempty"`
+}
+
+type contextualTuples struct {
+	TupleKeys []tupleKey `json:"tuple_keys"`
 }
 
 // Check calls POST /stores/{store_id}/check and records its latency.
 func (f *OpenFGA) Check(ctx context.Context, user, relation, object string) (bool, error) {
+	return f.CheckWith(ctx, user, relation, object, nil)
+}
+
+// CheckWith is Check with extra as contextual tuples. They may also be in the store.
+func (f *OpenFGA) CheckWith(ctx context.Context, user, relation, object string, extra []Tuple) (bool, error) {
 	start := time.Now()
-	ok, err := f.check(ctx, user, relation, object)
+	ok, err := f.check(ctx, user, relation, object, extra)
 	metrics.ObserveFGACheck(ok, err, time.Since(start))
 	return ok, err
 }
 
-func (f *OpenFGA) check(ctx context.Context, user, relation, object string) (bool, error) {
+func (f *OpenFGA) check(ctx context.Context, user, relation, object string, extra []Tuple) (bool, error) {
 	storeID, modelID := f.storeAndModelFor(ctx)
-	body, err := json.Marshal(checkRequest{TupleKey: tupleKey{user, relation, object}, AuthorizationModelID: modelID,
-		Consistency: consistency(ctx)})
+	in := checkRequest{TupleKey: tupleKey{user, relation, object}, AuthorizationModelID: modelID, Consistency: consistency(ctx)}
+	if len(extra) > 0 {
+		in.ContextualTuples = &contextualTuples{}
+		for _, t := range extra {
+			in.ContextualTuples.TupleKeys = append(in.ContextualTuples.TupleKeys, tupleKey{t.User, t.Relation, t.Object})
+		}
+	}
+	body, err := json.Marshal(in)
 	if err != nil {
 		return false, err
 	}
