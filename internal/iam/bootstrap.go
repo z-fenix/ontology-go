@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 )
 
@@ -22,6 +23,9 @@ const (
 // platformOrgID is the organization of the operator. Its administrators administer every organization;
 // administrators of any other organization administer only their own.
 const platformOrgID = "default"
+
+// consoleClientID is the OAuth client of the platform console.
+const consoleClientID = "ontology-console"
 
 // BootstrapOptions describes the first administrator of a deployment without demonstration data.
 type BootstrapOptions struct {
@@ -129,15 +133,10 @@ func (s *Service) BootstrapAdmin(ctx context.Context, o BootstrapOptions) (creat
 }
 
 func (s *Service) ensureBootstrapClients(ctx context.Context, consoleURL string) error {
-	consoleURL = strings.TrimRight(strings.TrimSpace(consoleURL), "/")
-	redirects, logouts := []string{}, []string{}
-	if consoleURL != "" {
-		redirects = []string{consoleURL + "/auth/callback", consoleURL + "/"}
-		logouts = []string{consoleURL + "/"}
-	}
+	consoleURL, redirects, logouts := consoleAddresses(consoleURL)
 	for _, a := range []Application{
 		{
-			ClientID: "ontology-console", OrgID: platformOrgID, Name: "ontology-console", DisplayName: "Ontology Console",
+			ClientID: consoleClientID, OrgID: platformOrgID, Name: "ontology-console", DisplayName: "Ontology Console",
 			ClientType: "PUBLIC", RedirectURIs: redirects, PostLogoutURIs: logouts, HomepageURL: consoleURL,
 			GrantTypes:    []string{GrantAuthorizationCode, GrantRefreshToken},
 			AllowedScopes: []string{"openid", "profile", "email", "groups", "offline_access", "ontology:read", "ontology:write", "iam:admin"},
@@ -209,4 +208,51 @@ func (s *Service) PublishedCredentialsInUse(ctx context.Context) ([]string, erro
 var demoAccountIDs = []string{
 	"usr-sys-admin", "usr-alice", "usr-finance-zhang", "usr-sales-li", "usr-reviewer-chen", "usr-kb-admin-zhao",
 	"usr-ops-wang", "usr-collab-wang", "usr-app-admin-sun", "usr-sys-admin-lin", "usr-bob",
+}
+
+// consoleAddresses returns the address of the console without a slash at the end, and where the browser may go from
+// there after signing in and out.
+func consoleAddresses(consoleURL string) (home string, redirects, logouts []string) {
+	home = strings.TrimRight(strings.TrimSpace(consoleURL), "/")
+	if home == "" {
+		return "", []string{}, []string{}
+	}
+	return home, []string{home + "/auth/callback", home + "/"}, []string{home + "/"}
+}
+
+// RegisterConsole lets users sign in to the console at consoleURL, which may have been configured or changed after the
+// first administrator was created. It only adds what is missing: addresses and settings of an administrator stay, and a
+// client that was deleted is not created again.
+func (s *Service) RegisterConsole(ctx context.Context, consoleURL string) (changed bool, err error) {
+	home, redirects, logouts := consoleAddresses(consoleURL)
+	if home == "" {
+		return false, nil
+	}
+	app, err := s.Store.GetApplication(ctx, consoleClientID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	add := func(to *[]string, uris []string) {
+		for _, u := range uris {
+			if !slices.Contains(*to, u) {
+				*to = append(slices.Clone(*to), u)
+				changed = true
+			}
+		}
+	}
+	add(&app.RedirectURIs, redirects)
+	add(&app.PostLogoutURIs, logouts)
+	if !changed {
+		return false, nil
+	}
+	if app.HomepageURL == "" {
+		app.HomepageURL = home
+	}
+	if err := s.Store.UpsertApplication(ctx, app); err != nil {
+		return false, err
+	}
+	s.audit(ctx, app.OrgID, "system", "application.upsert", "application", app.ClientID, "SUCCESS", "", "", map[string]any{"consoleUrl": home})
+	return true, nil
 }

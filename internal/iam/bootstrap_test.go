@@ -3,6 +3,9 @@ package iam
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"slices"
 	"testing"
 )
@@ -44,6 +47,76 @@ func TestBootstrapAdminCreatesOnlyTheConfiguredAdministrator(t *testing.T) {
 	}
 	if _, err := svc.AuthenticateUser(ctx, "root.admin", "Another-Pass-2", "", "", ""); err == nil {
 		t.Fatal("a restart replaced the administrator's password")
+	}
+}
+
+// The address of the console may be configured, or change, long after the first administrator was created.
+func TestConsoleSignsInFromAnAddressConfiguredLater(t *testing.T) {
+	ctx := context.Background()
+	svc := newEmptyIAM(t)
+	if _, err := svc.BootstrapAdmin(ctx, BootstrapOptions{Username: "root.admin", Password: "Long-Enough-1"}); err != nil {
+		t.Fatal(err)
+	}
+	routes := NewHandler(svc).Routes()
+	accepted := func(console string) bool {
+		t.Helper()
+		q := url.Values{"response_type": {"code"}, "client_id": {"ontology-console"}, "redirect_uri": {console + "/auth/callback"},
+			"code_challenge": {"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"}, "code_challenge_method": {"S256"}}
+		w := httptest.NewRecorder()
+		routes.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+q.Encode(), nil))
+		if w.Code != http.StatusFound && w.Code != http.StatusBadRequest {
+			t.Fatalf("sign-in from %s: status %d, %s", console, w.Code, w.Body)
+		}
+		return w.Code == http.StatusFound
+	}
+	start := func(console string, want bool) {
+		t.Helper()
+		if changed, err := svc.RegisterConsole(ctx, console); err != nil || changed != want {
+			t.Fatalf("start with console %q: changed=%v err=%v, want changed=%v", console, changed, err, want)
+		}
+	}
+	const first, second, manual = "https://console.example.test", "https://console.example.org", "https://console.internal.test"
+
+	start("", false)
+	if accepted(first) {
+		t.Fatal("an address that nobody configured is accepted")
+	}
+	start(first+"/", true)
+	start(first, false) // a restart, or the other replica
+	if !accepted(first) {
+		t.Fatal("the console cannot sign in from its address")
+	}
+
+	app, err := svc.Store.GetApplication(ctx, "ontology-console")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.RedirectURIs = append(app.RedirectURIs, manual+"/auth/callback")
+	app.HomepageURL, app.AccessTokenTTLS = manual, 300
+	if err := svc.Store.UpsertApplication(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	start(second, true)
+	if !accepted(first) || !accepted(second) || !accepted(manual) {
+		t.Errorf("accepted: first %v, second %v, set by an administrator %v; want all", accepted(first), accepted(second), accepted(manual))
+	}
+	app, err = svc.Store.GetApplication(ctx, "ontology-console")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(app.PostLogoutURIs, second+"/") {
+		t.Errorf("signing out does not lead back to the console: %v", app.PostLogoutURIs)
+	}
+	if app.HomepageURL != manual || app.AccessTokenTTLS != 300 {
+		t.Errorf("settings of an administrator were replaced: homepage %q, token lifetime %d", app.HomepageURL, app.AccessTokenTTLS)
+	}
+
+	if err := svc.Store.DeleteApplication(ctx, "ontology-console"); err != nil {
+		t.Fatal(err)
+	}
+	start(second, false)
+	if _, err := svc.Store.GetApplication(ctx, "ontology-console"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a deleted client came back: %v", err)
 	}
 }
 

@@ -34,8 +34,8 @@ services reject a plain http issuer. Set it to the public https URL of the iam S
 
 {{- if not (include "ontology.consoleUrl" .) }}
 
-WARNING: links in e-mail, Feishu and DingTalk notifications lead to http://127.0.0.1:5174, because the address of the
-console is unknown. Set security.consoleUrl, or enable the ingress.
+WARNING: the address of the console is unknown, so iam does not let users sign in from it, and links in e-mail, Feishu
+and DingTalk notifications lead to http://127.0.0.1:5174. Set security.consoleUrl, or enable the ingress.
 {{- end }}
 {{- if not (index .Values.components "automate").enabled }}
 

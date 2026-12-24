@@ -86,6 +86,10 @@ kubectl port-forward service/ontology-web-console 18090:80 >/dev/null &
 until curl -sf http://127.0.0.1:18090/config.js >config.js; do sleep 1; done
 grep https://iam.ontology.internal config.js
 curl -sSf http://127.0.0.1:18090/ | grep -q '/config.js'
+# Users can sign in from the address of the console: iam sends them on, instead of rejecting the address.
+[[ $(curl -s -o /dev/null -w '%{http_code}' -G http://127.0.0.1:18090/iam/oauth/authorize -d response_type=code -d client_id=ontology-console \
+  -d code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM -d code_challenge_method=S256 \
+  --data-urlencode redirect_uri=https://console.ontology.internal/auth/callback) == 302 ]]
 # Everything runs, and from the images of the package.
 kubectl wait --for condition=Ready pod --all --field-selector status.phase!=Succeeded --timeout 5m
 kubectl get pods -o jsonpath='{range .items[*]}{range .spec.containers[*]}{.image}{"\n"}{end}{end}' | sort -u >used.txt

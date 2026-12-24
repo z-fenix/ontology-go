@@ -37,7 +37,7 @@ func main() {
 		demoPass   = flag.String("demo-password", os.Getenv("ONTO_IAM_DEMO_PASSWORD"), "password of the seeded demo accounts; required with -seed")
 		demoLogin  = flag.Bool("demo-login", os.Getenv("ONTO_IAM_DEMO_LOGIN") == "true", "allow password-free demo login for organizations that also enable it (development only)")
 		adminName  = flag.String("bootstrap-admin", os.Getenv("ONTO_IAM_BOOTSTRAP_ADMIN"), "username of the first administrator, created when no administrator exists")
-		consoleURL = flag.String("console-url", os.Getenv("ONTO_IAM_CONSOLE_URL"), "browser URL of the platform console, registered as its OAuth redirect when bootstrapping")
+		consoleURL = flag.String("console-url", os.Getenv("ONTO_IAM_CONSOLE_URL"), "browser URL of the platform console, registered as its OAuth redirect")
 	)
 	flag.Parse()
 	config.MustLoad(serviceName, *cfgPath)
@@ -162,6 +162,12 @@ func main() {
 		} else if len(leaked) > 0 {
 			slog.Error("these accounts and clients still use credentials published with the demo data; reset or disable them", "ids", leaked)
 		}
+	}
+	if added, err := svc.RegisterConsole(ctx, *consoleURL); err != nil {
+		slog.Error("registration of the console's address failed", "err", err)
+		os.Exit(1)
+	} else if added {
+		slog.Info("users can sign in to the console at its configured address", "consoleUrl", *consoleURL)
 	}
 	go svc.StartJITExpirySweeper(ctx, 15*time.Second)
 
