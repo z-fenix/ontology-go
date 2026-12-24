@@ -391,15 +391,16 @@
    - **五语言 OSDK 全能力统一（`internal/codegen/`、`examples/sdk/`）**：在 TypeScript、React Hooks、Python、Java 与 Go 五大语言生成器及运行时模板中全面补齐：强类型 `GeoShape`（RFC 7946 GeoJSON）与空间查询构建器（`withinPolygon` / `intersects` / `geoContains`，配合既有 `geopoint` `withinDistance` / `withinBoundingBox`）、客户端级与单请求级上下文透传（`withBranch` / `withContext`、Go `WithBranchContext`/`WithScenarioContext`、React `OntologyProvider branch={...}`，统一转发 `X-Onto-Branch` 与 `X-Onto-Scenario`）、语义生命周期 `@deprecated` / `DeprecationWarning` / `@Deprecated` / `// Deprecated:` IDE 提示，并与两阶段 Attachment 上传下载、联邦 TimeSeries 查询与 Live Watch SSE 订阅达成五语言全量对齐；同步通过 `tsc --strict`、`mypy --strict`、`javac -Xlint:all -Werror` 与 `go test -race` 严格校验（覆盖 `mro` 与含真实 `geoshape` 的 `supply-chain`）。
    - **控制台三协议实时交互游乐场（`web/console`、`internal/graphqlgw`、`internal/mcp`、`deploy/`）**：在开发者中心上线第 4 页签「**API / GraphQL / MCP 交互游乐场**」（纯 `zh-CN` / `en-US` 双语），所有请求严格携带当前登录用户真实 JWT、选中本体、全局分支（`X-Onto-Branch`）与激活沙箱（`X-Onto-Scenario`）；支持 REST 快捷模板（Search / Aggregate / 受控 CSV 导出 / Action Validate & Apply）与安全占位 `curl` 一键复制、GraphQL 实时 `__schema` 内省浏览与查询执行、以及直连 `mcp-server`（MCP `2026-07-28` Streamable HTTP，Nginx `/mcp/` 与 `/graphql/` 代理同步覆盖本地 Compose 与 Helm Chart）的按权限裁剪 `tools/list`、`tools/call` 与高危写入动作人工确认 **Elicitation** 全流程联调。
 
-### 门槛六：政企运营深度、多租户转正与国密信创交付（推进中）
+### 门槛六：政企运营深度、多租户转正与国密信创交付（**已完成**，2026-12-24）
 
 1. **运营交互、全局渲染内核、Vertex 深度图谱与活文档简报 PDF**（**已完成**，2026-12-23）：
    - **本体级全局渲染元数据（`internal/spec`、`schemas/`、`web/console`）**：为 `ObjectType.properties`、`SharedProperty` 与 `InterfaceType.properties` 新增声明式 `renderHints`（`format`/`unit`/`precision`/`thousandsSeparator`/`currencyCode`）与零 `eval` 条件格式规则 `conditionalFormatting[]`（编译规则 `OT037`），由 `Object Explorer`、`Object Views 360°`、`Workshop` 与 `Quiver` 统一继承。
    - **Workshop 实时 SSE、多选批量动作与受控行内直改（`internal/spec`、`web/console`）**：新增规则 `VW011`，支持 `objectSet` 变量声明 `live: true` + `debounceMs` 复用 `query-service` SSE 实时推送（权限收回即断流提示）、`object_table` 多选勾选栏直走 `action-service applyBatch`（支持 `atomic` 模式与逐行回执），以及显式绑定 `ActionType` 的行内单元格受控编辑（100% 走 `Validate` + `Apply` + 审批/审计，绝不直写对象表）。
    - **Vertex 受控图算法、持久化图谱视图与纯 Go 水印 PDF 活文档（迁移 `000069`、`internal/query`、`api/openapi/query.yaml`、`web/console`）**：新增严格 PG 19 租户 RLS 表 `query.vertex_graph_view` / `_share` 与 `query.live_report` / `_share`；上线逐跳执行 OpenFGA + RestrictedView + Markings 的 BFS 最短路径（`maxHops<=5` / `maxVisited<=2000`）与多节点时间轴回放 API；引入纯 Go 零 CGO `github.com/signintech/gopdf` 与内置 SIL OFL 中文字体，提供活文档简报工作室、实时权限裁剪预览及发流前先写 `audit.read_log(channel='report_pdf')` 的防伪水印 PDF 导出（高敏命中强制 HTTP 428 事由确认）；同步在 `examples/ontology` 与 `examples/supply-chain` 落地并通过实机 `1440×900` 双语浏览器验收。
 2. **AIP 知识库/PII/容灾、事件驱动数据集级联编排与双向连接器扩展**（已完成，2026-12-23：`AgentType` 声明式 `knowledgeSources` + PDF `bbox` 溯源与 `subAgents` DAG 委派严格能力交集（`AG005`）、外网 LLM 内存可逆 PII 令牌化与 `PII_REDACTED` 审计、多供应商主备容灾与每模型滑动窗口熔断器（`onto_agent_model_failovers_total`）、迁移 `000070` 跨资产环检测 `409 ORCHESTRATION_CYCLE_DETECTED` + 幂等级联调度（`maxCascadeDepth=8`/冷却）+ 拓扑回填规划执行续跑、MSSQL/S3 Parquet/REST OAuth2 写回目标与纯 Go `ClickHouse` / REST OAuth2 游标分页连接器）
-3. **SAML 2.0、对象密级自动继承/写策略与多租户正式转正**（待启动）
-4. **国密双模（SM2/SM3/SM4）与信创多架构交付**（待启动）
+3. **SAML 2.0、对象密级自动继承/写策略与多租户正式转正**（已完成，2026-12-24：迁移 `000071`；标准 SAML 2.0 SP（Metadata/登录/ACS/SLO，断言防重放）与按邮箱域名发现组织专属身份提供商；`markingInheritance` 与 `writePolicy`（`OT038`）在动作与管道写入时强制执行；控制台 `403` 缺少标记时自助申请临时权限；租户入驻、冻结、恢复与清退及不可变回执，按组织的配额与 QPS 限流，`role-org-admin` 委托管理；严格 RLS 并发隔离测试在 CI 中运行）
+4. **国密双模（SM2/SM3/SM4）与信创多架构交付**（已完成，2026-12-24：迁移 `000072`；`ONTO_CRYPTO_PROFILE=standard|gm` 切换 SM4-GCM 静态加密、SM3 审计链与 SM2 令牌签名，`recovery rotate-keys` 双向在线迁移；`ontoctl compliance verify-bundle` 离线验签；TLCP 双证书网关模板；CI 对 `linux/arm64` 与 `linux/loong64` 做编译检查；交付手册见 `docs/xinchuang.md`）
+5. **一线运营门户与 Workshop 富文本/对比控件**（已完成，2026-12-24：迁移 `000073`；按用户组和角色分发的门户工作空间，应用、简报与智能体由服务端按权限裁剪；新增 `markdown_card` 与 `object_diff` 控件（`VW012`），并在 `examples/supply-chain` 的控制塔应用中使用）
 
 ---
 
