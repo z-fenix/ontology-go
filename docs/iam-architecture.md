@@ -77,9 +77,11 @@ A production deployment starts without any account. Set these once, from a Secre
 | --- | --- |
 | `ONTO_IAM_BOOTSTRAP_ADMIN` | Username of the first administrator |
 | `ONTO_IAM_BOOTSTRAP_ADMIN_PASSWORD` | Its initial password; must meet the password policy |
-| `ONTO_IAM_CONSOLE_URL` | Browser URL of the console, registered as its OAuth redirect |
+| `ONTO_IAM_CONSOLE_URL` | Browser URL of the console, registered as its OAuth redirect on every start |
 
-When no active administrator exists, `iam-service` creates the platform organization, the built-in roles, the `sys_admin`, `approvers` and `auditors` groups, the console and CLI clients, and that administrator. With an administrator present the settings are ignored, so a restart never resets a password. Without the settings the service logs an error and nobody can sign in.
+When no active administrator exists, `iam-service` creates the platform organization, the built-in roles, the `sys_admin`, `approvers` and `auditors` groups, the console and CLI clients, and that administrator. With an administrator present the account settings are ignored, so a restart never resets a password. Without the settings the service logs an error and nobody can sign in.
+
+The address of the console may be set or changed later: every start adds it to the `ontology-console` client if it is missing, and leaves the other addresses and settings of that client alone. To remove an address that is no longer in use, send the client from `GET /api/v1/iam/applications` without it to `PUT /api/v1/iam/applications/ontology-console`. The request replaces the whole client, so keep all other fields.
 
 Demonstration data is off by default and is for development only:
 

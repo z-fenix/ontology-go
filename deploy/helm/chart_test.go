@@ -331,6 +331,19 @@ func TestSendersOfNotificationsKnowTheConsole(t *testing.T) {
 	}
 }
 
+// The console signs in from the address that notifications link to, also if only the ingress gives it one.
+func TestConsoleSignsInFromTheAddressOfTheLinks(t *testing.T) {
+	deployment, err := os.ReadFile("ontology/templates/deployment.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ONTO_CONSOLE_URL", "ONTO_IAM_CONSOLE_URL"} {
+		if !regexp.MustCompile(`\{\{- with include "ontology\.consoleUrl" \$root \}\}\n\s*- name: ` + name + `\n`).Match(deployment) {
+			t.Errorf("%s is not the address that ontology.consoleUrl gives", name)
+		}
+	}
+}
+
 // Whoever installs the chart gets the same alerts as the rule file for a Prometheus without the operator.
 func TestChartHasTheAlertsOfTheRuleFile(t *testing.T) {
 	type alert struct{ wait, severity, domain string }

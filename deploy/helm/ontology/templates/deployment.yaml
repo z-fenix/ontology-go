@@ -122,7 +122,7 @@ spec:
             - name: ONTO_IAM_TRUSTED_PROXIES
               value: {{ join "," . | quote }}
             {{- end }}
-            {{- with $root.Values.security.consoleUrl }}
+            {{- with include "ontology.consoleUrl" $root }}
             - name: ONTO_IAM_CONSOLE_URL
               value: {{ . | quote }}
             {{- end }}
