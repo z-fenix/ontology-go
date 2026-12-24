@@ -6,7 +6,9 @@ import type {
   AppliedMigration,
   ApplyBatchResponse,
   ApplyResult,
+  ApprovalDelegation,
   ApprovalRequest,
+  CreateApprovalDelegationRequest,
   AuditArchiveDownloadInfo,
   AuditArchiveReceipt,
   AuditArchiveRunSummary,
@@ -95,10 +97,15 @@ import type {
   PromptVersion,
   PurgeResult,
   ReadAuditEvent,
+  RebaseResolution,
+  RebaseScenarioResult,
   SavedObjectSet,
   SavedObjectSetShare,
   ScenarioDetail,
   ScenarioMeta,
+  ScenarioShare,
+  ScenarioShareRole,
+  ScenarioVisibility,
   SequenceWatermark,
   SpecChange,
   UndoActionRequest,
@@ -664,6 +671,74 @@ export function transitionScenario(
     `/api/v1/ontologies/${enc(cfg.ontology)}/scenarios/${enc(scenarioId)}/${op}`,
     cfg,
     { method: "POST", body: {} },
+  );
+}
+
+export function listScenarioShares(
+  cfg: SessionConfig,
+  scenarioId: string,
+): Promise<{ visibility: ScenarioVisibility; shares: ScenarioShare[] }> {
+  return requestJson<{ visibility: ScenarioVisibility; shares: ScenarioShare[] }>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/scenarios/${enc(scenarioId)}/shares`,
+    cfg,
+  );
+}
+
+export function upsertScenarioShare(
+  cfg: SessionConfig,
+  scenarioId: string,
+  body: {
+    subjectType?: "USER" | "GROUP";
+    subjectId?: string;
+    role?: ScenarioShareRole;
+    visibility?: ScenarioVisibility;
+  },
+): Promise<{ scenario?: ScenarioMeta; visibility: ScenarioVisibility; shares: ScenarioShare[] }> {
+  return requestJson<{ scenario?: ScenarioMeta; visibility: ScenarioVisibility; shares: ScenarioShare[] }>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/scenarios/${enc(scenarioId)}/shares`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function deleteScenarioShare(
+  cfg: SessionConfig,
+  scenarioId: string,
+  shareId: string,
+): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/scenarios/${enc(scenarioId)}/shares/${enc(shareId)}`,
+    cfg,
+    { method: "DELETE" },
+  );
+}
+
+export function forkScenario(
+  cfg: SessionConfig,
+  scenarioId: string,
+  body: { name?: string; description?: string; visibility?: ScenarioVisibility } = {},
+): Promise<ScenarioMeta> {
+  return requestJson<ScenarioMeta>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/scenarios/${enc(scenarioId)}/fork`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function rebaseScenario(
+  cfg: SessionConfig,
+  scenarioId: string,
+  resolutions: RebaseResolution[] = [],
+): Promise<RebaseScenarioResult> {
+  return requestJson<RebaseScenarioResult>(
+    ACTION_URL,
+    `/api/v1/ontologies/${enc(cfg.ontology)}/scenarios/${enc(scenarioId)}/rebase`,
+    cfg,
+    { method: "POST", body: resolutions.length > 0 ? { resolutions } : {} },
   );
 }
 
@@ -1309,6 +1384,39 @@ export function rejectActionRequest(
     `/api/v1/ontologies/${enc(cfg.ontology)}/approvals/${enc(id)}/reject`,
     cfg,
     { method: "POST", body: { comment } },
+  );
+}
+
+export async function listApprovalDelegations(cfg: SessionConfig): Promise<ApprovalDelegation[]> {
+  const res = await requestJson<{ delegations?: ApprovalDelegation[] }>(
+    ACTION_URL,
+    `/api/v1/approvals/delegations`,
+    cfg,
+  );
+  return res.delegations ?? [];
+}
+
+export function createApprovalDelegation(
+  cfg: SessionConfig,
+  body: CreateApprovalDelegationRequest,
+): Promise<ApprovalDelegation> {
+  return requestJson<ApprovalDelegation>(
+    ACTION_URL,
+    `/api/v1/approvals/delegations`,
+    cfg,
+    { method: "POST", body },
+  );
+}
+
+export function revokeApprovalDelegation(
+  cfg: SessionConfig,
+  id: string,
+): Promise<ApprovalDelegation> {
+  return requestJson<ApprovalDelegation>(
+    ACTION_URL,
+    `/api/v1/approvals/delegations/${enc(id)}`,
+    cfg,
+    { method: "DELETE" },
   );
 }
 

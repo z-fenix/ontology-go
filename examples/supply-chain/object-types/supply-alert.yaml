@@ -83,3 +83,18 @@ objectType:
     connector: erp_db
     table: public.sc_alerts
     conflictStrategy: APPLY_USER_EDITS
+  stateMachine:
+    property: status
+    initial: OPEN
+    terminalStates: [RESOLVED]
+    enforceOnSync: WARN
+    transitions:
+      - from: [OPEN, ESCALATED]
+        to: ACKNOWLEDGED
+        allowedActions: [acknowledgeSupplyAlert]
+      - from: [OPEN, ACKNOWLEDGED, MITIGATING]
+        to: ESCALATED
+        allowedActions: [escalateSupplyAlert]
+      - from: [OPEN, ACKNOWLEDGED, MITIGATING, ESCALATED]
+        to: RESOLVED
+        allowedActions: [resolveSupplyAlert]

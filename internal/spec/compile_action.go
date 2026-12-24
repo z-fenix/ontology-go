@@ -812,8 +812,12 @@ func (c *compiler) checkActionApproval(f string, n *yaml.Node, p string, at *Act
 		if st.RequiredApprovals <= 0 {
 			st.RequiredApprovals = 1
 		}
-		if len(st.ApproverGroups) == 0 && st.ApproverRelation == "" {
-			c.errf("AT012", posOf(f, an), sp, "approval stage must specify approverGroups or approverRelation")
+		st.ApproverFromProperty = strings.TrimSpace(st.ApproverFromProperty)
+		if len(st.ApproverGroups) == 0 && st.ApproverRelation == "" && st.ApproverFromProperty == "" {
+			c.errf("AT012", posOf(f, an), sp, "approval stage must specify approverGroups, approverRelation, or approverFromProperty")
+		}
+		if st.ApproverFromProperty != "" {
+			c.checkApproverFromProperty(f, an, sp+".approverFromProperty", at, st)
 		}
 		if st.OnTimeout == "" {
 			st.OnTimeout = "EXPIRE"
@@ -825,6 +829,108 @@ func (c *compiler) checkActionApproval(f string, n *yaml.Node, p string, at *Act
 			c.errf("AT012", posOf(f, an), sp+".escalateToGroups", "escalateToGroups is required when onTimeout is ESCALATE")
 		}
 	}
+}
+
+func (c *compiler) checkApproverFromProperty(f string, n *yaml.Node, sp string, at *ActionType, st *ApprovalStage) {
+	raw := strings.TrimSpace(st.ApproverFromProperty)
+	if strings.HasPrefix(raw, "{{") && strings.HasSuffix(raw, "}}") {
+		raw = strings.TrimSpace(raw[2 : len(raw)-2])
+	}
+	parts := strings.Split(raw, ".")
+	if len(parts) != 2 && len(parts) != 3 {
+		c.errf("AT012", posOf(f, n), sp, "approverFromProperty %q must have form <objectParam>.<property> or <objectParam>.<singleValuedFKLink>.<property>", st.ApproverFromProperty)
+		return
+	}
+	for _, seg := range parts {
+		if strings.TrimSpace(seg) == "" {
+			c.errf("AT012", posOf(f, n), sp, "approverFromProperty %q contains an empty path segment", st.ApproverFromProperty)
+			return
+		}
+	}
+	paramName := strings.TrimSpace(parts[0])
+	param, ok := at.Parameters[paramName]
+	if !ok {
+		c.errf("AT012", posOf(f, n), sp, "approverFromProperty references unknown parameter %q%s", paramName, didYouMean(paramName, at.ParamOrder))
+		return
+	}
+	if param.Type.Kind != KindObjectRef {
+		c.errf("AT012", posOf(f, n), sp, "approverFromProperty parameter %q must be an objectRef, got %s", paramName, param.Type.Kind)
+		return
+	}
+
+	isApproverType := func(t TypeRef) bool {
+		return t.Base == TString || (t.Base == TArray && t.Elem != nil && t.Elem.Base == TString)
+	}
+
+	if len(parts) == 2 {
+		propName := strings.TrimSpace(parts[1])
+		if param.Type.Interface != "" {
+			it := c.out.InterfaceTypes[param.Type.Interface]
+			if it == nil {
+				return
+			}
+			p := it.Properties[propName]
+			if p == nil {
+				c.errf("AT012", posOf(f, n), sp, "approverFromProperty references unknown property %q on interface @%s", propName, it.APIName)
+				return
+			}
+			if !isApproverType(p.Type) {
+				c.errf("AT012", posOf(f, n), sp, "approverFromProperty property %s.%s must be string or array<string>, got %s", it.APIName, propName, p.Type)
+				return
+			}
+		} else {
+			ot := c.out.ObjectTypes[param.Type.ObjectType]
+			if ot == nil {
+				return
+			}
+			p := ot.Properties[propName]
+			if p == nil {
+				c.errf("AT012", posOf(f, n), sp, "approverFromProperty references unknown property %q on %s%s", propName, ot.APIName, didYouMean(propName, ot.PropertyOrder))
+				return
+			}
+			if !isApproverType(p.Type) {
+				c.errf("AT012", posOf(f, n), sp, "approverFromProperty property %s.%s must be string or array<string>, got %s", ot.APIName, propName, p.Type)
+				return
+			}
+		}
+		st.ApproverFromProperty = paramName + "." + propName
+		return
+	}
+
+	// 3-segment form: <objectParam>.<singleValuedFKNav>.<property>
+	navName := strings.TrimSpace(parts[1])
+	propName := strings.TrimSpace(parts[2])
+	if param.Type.Interface != "" {
+		c.errf("AT012", posOf(f, n), sp, "1-hop approverFromProperty %q requires a concrete objectRef parameter (not interface @%s)", st.ApproverFromProperty, param.Type.Interface)
+		return
+	}
+	ot := c.out.ObjectTypes[param.Type.ObjectType]
+	if ot == nil {
+		return
+	}
+	nav, ok := c.out.Navigate(ot.APIName, navName)
+	if !ok {
+		c.errf("AT012", posOf(f, n), sp, "approverFromProperty references unknown link navigation %q on %s", navName, ot.APIName)
+		return
+	}
+	if nav.Many || nav.Link == nil || nav.Link.ForeignKey == nil {
+		c.errf("AT012", posOf(f, n), sp, "approverFromProperty navigation %s.%s must be a single-valued foreign-key link", ot.APIName, navName)
+		return
+	}
+	targetOT := c.out.ObjectTypes[nav.Target]
+	if targetOT == nil {
+		return
+	}
+	p := targetOT.Properties[propName]
+	if p == nil {
+		c.errf("AT012", posOf(f, n), sp, "approverFromProperty references unknown property %q on linked %s%s", propName, targetOT.APIName, didYouMean(propName, targetOT.PropertyOrder))
+		return
+	}
+	if !isApproverType(p.Type) {
+		c.errf("AT012", posOf(f, n), sp, "approverFromProperty property %s.%s must be string or array<string>, got %s", targetOT.APIName, propName, p.Type)
+		return
+	}
+	st.ApproverFromProperty = paramName + "." + navName + "." + propName
 }
 
 func (c *compiler) compileSideEffects(f string, n *yaml.Node, p string, at *ActionType, raws []map[string]any) {

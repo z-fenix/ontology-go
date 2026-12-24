@@ -102,7 +102,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | AT009 | 错误 | 权限配置非法：permission.on 必须引用 objectRef 参数，且该对象类型配置了 authz。 |
 | AT010 | 警告 | 暴露给 Agent 的动作缺少说明：ai.exposeToAgents=true 时应填写 description。 |
 | AT011 | 错误 | 多跳关系访问非法：多跳访问只能经过单值导航，且不超过 3 跳。 |
-| AT012 | 错误 | 动作审批策略非法：approval.when 必须是合法的布尔 CEL 表达式，且每个审批阶段必须配置审批人组或 OpenFGA 关系。 |
+| AT012 | 错误 | 动作审批策略非法：approval.when 必须是合法的布尔 CEL 表达式，且每个审批阶段必须配置审批人组、OpenFGA 关系或合法的动态属性审批人（approverFromProperty）。 |
 | AT013 | 错误 | 动作参数动态表单规则非法：参数 visibleWhen 必须是合法布尔 CEL 表达式，optionsFrom 引用的目标对象类型、字段及级联 filter 中的 {{param}}/{{objParam.prop}} 必须存在。 |
 | AT014 | 错误 | 函数编辑权限声明非法：function.editRelations 的键必须是配置了 authz 的对象类型，值是调用者必须拥有的 OpenFGA 关系。 |
 | AT015 | 错误 | 动作函数默认值预填、分组布局或参数依赖环非法：defaultFromFunction 仅允许绑定已声明的只读 FunctionType（禁止绑定写动作 ActionType）且参数与输出字段必须匹配；sections 分组 ID 须唯一且参数存在；visibleWhen、optionsFrom.filter 与 defaultFromFunction.params 之间不得存在循环依赖。 |
@@ -161,6 +161,7 @@ examples/               三个示例本体，以及各语言 SDK 的用法示例
 | OT037 | 错误 | 属性渲染元数据或条件格式规则非法：renderHints 的 format、precision、currencyCode 与 conditionalFormatting 算子/语义色阶必须合法且与属性数据类型兼容。 |
 | OT038 | 错误 | 对象密级继承或行级写策略配置非法：markingInheritance 的 defaultMarkings 须符合 CATEGORY:NAME 格式且 inheritFromLinks 须指向当前对象类型关联的已声明链接；writePolicy 须声明至少一条合法 ABAC 谓词规则且 operations 仅支持 CREATE/MODIFY/DELETE。 |
 | OT039 | 错误 | 主数据实体消解配置非法：entityResolution 仅支持物化对象类型，threshold 须在 (0, 1] 范围内，启用时 matchFields 不可为空且仅允许引用已声明的持久化标量属性与合法匹配器（exact/trigram/levenshtein）。 |
+| OT040 | 错误 | 对象状态机配置非法：stateMachine 仅支持物化对象类型，property 须为已声明的持久化 string 属性，所有状态须落在绑定枚举内，terminalStates 不得存在出边，allowedActions 须引用已声明动作，enforceOnSync 仅支持 WARN 或 BLOCK。 |
 | WS001 | 错误 | Writeback Sink 定义非法：writebackSink 必须具有唯一的 apiName，精确指定 connector 或 webhook 之一，并提供必填目标表或主题及合法操作列表。 |
 | WS002 | 错误 | Writeback Sink 引用了未知本体资产：writebackSink 引用的 objectType、connector、webhook 或 columnMapping 属性必须在本体中已声明且类型受支持。 |
 | AU006 | 错误 | ObjectSet 集合触发器配置非法：trigger.objectSet 必须引用已存在的 objectType、合法的 mode（ADDED/REMOVED/THRESHOLD），且 THRESHOLD 模式必须提供 thresholdOp 与 thresholdValue。 |

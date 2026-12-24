@@ -105,10 +105,20 @@ func (e *Engine) notifyApprovalStage(ctx context.Context, ar *ApprovalRequest, s
 	}
 	st := ar.Stages[stageIdx]
 	groups := append([]string(nil), st.ApproverGroups...)
+	users := append([]string(nil), st.ApproverUsers...)
+	if e.Delegations != nil && len(users) > 0 {
+		if dels, derr := e.Delegations.FindActiveForDelegators(ctx, users, ar.Ontology, ar.ActionType, e.nowTime()); derr == nil {
+			for _, d := range dels {
+				if d.DelegateID != "" {
+					users = append(users, d.DelegateID)
+				}
+			}
+		}
+	}
 	if isScenario {
 		groups = append(groups, e.ApproverGroups...)
 	}
-	if len(groups) == 0 {
+	if len(groups) == 0 && len(users) == 0 {
 		groups = []string{"approvers", "sys_admin", "platform_admin"}
 	}
 	cat := notify.CategoryActionApproval
@@ -133,6 +143,7 @@ func (e *Engine) notifyApprovalStage(ctx context.Context, ar *ApprovalRequest, s
 		ResourceID:      ar.ID,
 		RequesterID:     reqActor,
 		ExcludeActorID:  reqActor,
+		RecipientUsers:  users,
 		RecipientGroups: groups,
 		SummaryFields: map[string]string{
 			"actionType": ar.ActionType,

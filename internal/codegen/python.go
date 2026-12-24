@@ -387,6 +387,56 @@ func Python(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		}
 		b.WriteString("        )\n\n\n")
 		fmt.Fprintf(&b, "%s = OntologyObject[%sProperties]\n", cn, cn)
+		if sm := ot.StateMachine; sm != nil {
+			states := sm.AllStates()
+			if len(states) > 0 {
+				fmt.Fprintf(&b, "%sState = %s\n", cn, pyLiteral(states, false))
+			}
+			var termParts []string
+			for _, ts := range sm.TerminalStates {
+				termParts = append(termParts, quote(ts))
+			}
+			termTuple := "()"
+			if len(termParts) == 1 {
+				termTuple = "(" + termParts[0] + ",)"
+			} else if len(termParts) > 1 {
+				termTuple = "(" + strings.Join(termParts, ", ") + ")"
+			}
+			var trParts []string
+			for _, tr := range sm.Transitions {
+				fromParts := make([]string, len(tr.From))
+				for i, f := range tr.From {
+					fromParts[i] = quote(f)
+				}
+				actParts := make([]string, len(tr.AllowedActions))
+				for i, a := range tr.AllowedActions {
+					actParts[i] = quote(a)
+				}
+				trParts = append(trParts, fmt.Sprintf("{\"from\": (%s%s), \"to\": %s, \"allowedActions\": (%s%s)}",
+					strings.Join(fromParts, ", "), func() string {
+						if len(fromParts) == 1 {
+							return ","
+						}
+						return ""
+					}(),
+					quote(tr.To),
+					strings.Join(actParts, ", "), func() string {
+						if len(actParts) == 1 {
+							return ","
+						}
+						return ""
+					}(),
+				))
+			}
+			trTuple := "()"
+			if len(trParts) == 1 {
+				trTuple = "(" + trParts[0] + ",)"
+			} else if len(trParts) > 1 {
+				trTuple = "(" + strings.Join(trParts, ", ") + ")"
+			}
+			fmt.Fprintf(&b, "%s_STATE_MACHINE: Dict[str, Any] = {\n    \"property\": %s,\n    \"initial\": %s,\n    \"terminalStates\": %s,\n    \"enforceOnSync\": %s,\n    \"transitions\": %s,\n}\n",
+				strings.ToUpper(cn), quote(sm.Property), quote(sm.Initial), termTuple, quote(sm.EffectiveEnforceOnSync()), trTuple)
+		}
 	}
 
 	// Object sets with typed link helpers and compile-time typed link() filters.

@@ -1,0 +1,779 @@
+package objstore
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/acme/ontology/internal/spec"
+	"github.com/acme/ontology/internal/tenant"
+)
+
+func normalizeScenarioVisibility(v string) string {
+	switch strings.ToUpper(strings.TrimSpace(v)) {
+	case ScenarioVisibilityShared:
+		return ScenarioVisibilityShared
+	case ScenarioVisibilityOrg:
+		return ScenarioVisibilityOrg
+	default:
+		return ScenarioVisibilityPrivate
+	}
+}
+
+// ScenarioRoleRank maps scenario share roles to a monotonic permission level.
+func ScenarioRoleRank(role string) int {
+	switch strings.ToUpper(strings.TrimSpace(role)) {
+	case ScenarioRoleViewer:
+		return 1
+	case ScenarioRoleContributor:
+		return 2
+	case ScenarioRoleOwner:
+		return 3
+	default:
+		return 0
+	}
+}
+
+// ---------- PostgreSQL Collaborative ScenarioStore Methods ----------
+
+// ListVisibleScenarios returns all scenarios in ontology visible to userID / groups
+// (or all scenarios when includeAll is true).
+func (s *PGScenarioStore) ListVisibleScenarios(ctx context.Context, ontology, userID string, groups []string, includeAll bool) ([]ScenarioMeta, error) {
+	if includeAll {
+		return s.ListScenarios(ctx, ontology, "")
+	}
+	orgID := tenant.OrgFrom(ctx)
+	if groups == nil {
+		groups = []string{}
+	}
+	rows, err := s.DB.Query(ctx, `
+		SELECT s.scenario_id, s.ontology, s.branch_name, s.parent_scenario_id, s.visibility,
+		       s.base_ontology_ver, s.name, s.description, s.status, s.created_by,
+		       s.approved_by, s.commit_action_rid, s.created_at, s.updated_at, s.committed_at
+		FROM edits.scenario s
+		WHERE s.org_id = $1 AND s.ontology = $2
+		  AND (
+		    s.created_by = $3
+		    OR s.visibility = 'ORG'
+		    OR EXISTS (
+		      SELECT 1 FROM edits.scenario_share sh
+		      WHERE sh.org_id = s.org_id AND sh.scenario_id = s.scenario_id
+		        AND ((sh.subject_type = 'USER' AND sh.subject_id = $3)
+		          OR (sh.subject_type = 'GROUP' AND sh.subject_id = ANY($4::text[])))
+		    )
+		  )
+		ORDER BY s.created_at DESC`, orgID, ontology, userID, groups)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ScenarioMeta{}
+	for rows.Next() {
+		m, err := scanScenarioMeta(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// ListScenarioShares returns all explicit USER/GROUP shares granted on scenarioID.
+func (s *PGScenarioStore) ListScenarioShares(ctx context.Context, ontology, scenarioID string) ([]ScenarioShare, error) {
+	orgID := tenant.OrgFrom(ctx)
+	rows, err := s.DB.Query(ctx, `
+		SELECT sh.id, sh.org_id, sh.scenario_id, sh.subject_type, sh.subject_id, sh.role, sh.granted_by, sh.created_at
+		FROM edits.scenario_share sh
+		JOIN edits.scenario s ON s.org_id = sh.org_id AND s.scenario_id = sh.scenario_id
+		WHERE sh.org_id = $1 AND s.ontology = $2 AND sh.scenario_id = $3
+		ORDER BY sh.created_at ASC, sh.id ASC`, orgID, ontology, scenarioID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ScenarioShare{}
+	for rows.Next() {
+		var item ScenarioShare
+		if err := rows.Scan(&item.ID, &item.OrgID, &item.ScenarioID, &item.SubjectType, &item.SubjectID, &item.Role, &item.GrantedBy, &item.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// UpsertScenarioShare adds or updates one USER/GROUP share and promotes visibility from PRIVATE to SHARED.
+func (s *PGScenarioStore) UpsertScenarioShare(ctx context.Context, ontology string, share ScenarioShare) (*ScenarioShare, error) {
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := tenant.ApplyTx(ctx, tx); err != nil {
+		return nil, err
+	}
+	orgID := tenant.OrgFrom(ctx)
+	var curVis string
+	err = tx.QueryRow(ctx, `SELECT visibility FROM edits.scenario WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3 FOR UPDATE`,
+		orgID, ontology, share.ScenarioID).Scan(&curVis)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrScenarioNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if share.ID == "" {
+		share.ID = "sh_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	}
+	share.OrgID = orgID
+	err = tx.QueryRow(ctx, `
+		INSERT INTO edits.scenario_share (id, org_id, scenario_id, subject_type, subject_id, role, granted_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (org_id, scenario_id, subject_type, subject_id) DO UPDATE SET
+			role = EXCLUDED.role,
+			granted_by = EXCLUDED.granted_by
+		RETURNING id, created_at`,
+		share.ID, orgID, share.ScenarioID, share.SubjectType, share.SubjectID, share.Role, share.GrantedBy,
+	).Scan(&share.ID, &share.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	if curVis == ScenarioVisibilityPrivate {
+		if _, err := tx.Exec(ctx, `UPDATE edits.scenario SET visibility = 'SHARED', updated_at = now() WHERE org_id = $1 AND scenario_id = $2`,
+			orgID, share.ScenarioID); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return &share, nil
+}
+
+// DeleteScenarioShare revokes one share record from scenarioID.
+func (s *PGScenarioStore) DeleteScenarioShare(ctx context.Context, ontology, scenarioID, shareID string) error {
+	orgID := tenant.OrgFrom(ctx)
+	tag, err := s.DB.Exec(ctx, `
+		DELETE FROM edits.scenario_share sh
+		USING edits.scenario s
+		WHERE sh.org_id = $1 AND sh.scenario_id = $2 AND sh.id = $3
+		  AND s.org_id = sh.org_id AND s.scenario_id = sh.scenario_id AND s.ontology = $4`,
+		orgID, scenarioID, shareID, ontology)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrScenarioNotFound
+	}
+	return nil
+}
+
+// UpdateScenarioVisibility sets a scenario's visibility (PRIVATE | SHARED | ORG).
+func (s *PGScenarioStore) UpdateScenarioVisibility(ctx context.Context, ontology, scenarioID, visibility string) (*ScenarioMeta, error) {
+	orgID := tenant.OrgFrom(ctx)
+	vis := normalizeScenarioVisibility(visibility)
+	meta, err := scanScenarioMeta(s.DB.QueryRow(ctx, `
+		UPDATE edits.scenario
+		SET visibility = $4, updated_at = now()
+		WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3
+		RETURNING scenario_id, ontology, branch_name, parent_scenario_id, visibility, base_ontology_ver, name, description, status, created_by,
+		          approved_by, commit_action_rid, created_at, updated_at, committed_at`,
+		orgID, ontology, scenarioID, vis).Scan)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrScenarioNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &meta, nil
+}
+
+// AppendScenarioActionSerial locks edits.scenario FOR UPDATE, reloads current overlays under the lock,
+// folds entry.Edits against the latest state, appends the action entry, and upserts dirty overlays.
+func (s *PGScenarioStore) AppendScenarioActionSerial(ctx context.Context, ont *spec.CompiledOntology, scenarioID string, entry ScenarioActionEntry, baseline map[ObjectRef]*Object) (*ScenarioActionEntry, error) {
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := tenant.ApplyTx(ctx, tx); err != nil {
+		return nil, err
+	}
+	orgID := tenant.OrgFrom(ctx)
+	var status string
+	err = tx.QueryRow(ctx, `SELECT status FROM edits.scenario WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3 FOR UPDATE`,
+		orgID, ont.APIName, scenarioID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrScenarioNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if status != ScenarioOpen {
+		return nil, fmt.Errorf("%w: scenario is %s, want OPEN", ErrScenarioState, status)
+	}
+
+	lockedOverlay, err := loadScenarioOverlayTx(ctx, tx, orgID, scenarioID)
+	if err != nil {
+		return nil, err
+	}
+	dirtyObjs, dirtyLinks, _, err := FoldScenarioEdits(ont, lockedOverlay, entry.Edits, baseline)
+	if err != nil {
+		return nil, err
+	}
+
+	paramsJSON, err := json.Marshal(nonNilMap(entry.Parameters))
+	if err != nil {
+		return nil, err
+	}
+	editsJSON, err := json.Marshal(entry.Edits)
+	if err != nil {
+		return nil, err
+	}
+	effectsJSON := []byte("[]")
+	if len(entry.PlannedEffects) > 0 {
+		effectsJSON = entry.PlannedEffects
+	}
+	entry.ScenarioID = scenarioID
+	err = tx.QueryRow(ctx, `
+		INSERT INTO edits.scenario_action (org_id, scenario_id, action_rid, action_type, actor_id, parameters, edits, planned_effects, on_behalf_of, requires_approval)
+		VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9, $10)
+		RETURNING seq, created_at`,
+		orgID, scenarioID, entry.ActionRID, entry.ActionType, entry.ActorID, string(paramsJSON), string(editsJSON), string(effectsJSON), entry.OnBehalfOf, entry.RequiresApproval,
+	).Scan(&entry.Seq, &entry.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	if err := upsertScenarioOverlaysTx(ctx, tx, orgID, scenarioID, dirtyObjs, dirtyLinks); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE edits.scenario SET updated_at = now() WHERE org_id = $1 AND scenario_id = $2`, orgID, scenarioID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return &entry, nil
+}
+
+// ForkScenario deep-copies an existing scenario's overlays and action history into a new OPEN child scenario.
+func (s *PGScenarioStore) ForkScenario(ctx context.Context, ontology, parentScenarioID string, childMeta ScenarioMeta) (*ScenarioMeta, error) {
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := tenant.ApplyTx(ctx, tx); err != nil {
+		return nil, err
+	}
+	orgID := tenant.OrgFrom(ctx)
+	parentMeta, err := scanScenarioMeta(tx.QueryRow(ctx, `
+		SELECT scenario_id, ontology, branch_name, parent_scenario_id, visibility, base_ontology_ver, name, description, status, created_by,
+		       approved_by, commit_action_rid, created_at, updated_at, committed_at
+		FROM edits.scenario
+		WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3
+		FOR SHARE`, orgID, ontology, parentScenarioID).Scan)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrScenarioNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	if childMeta.ScenarioID == "" {
+		childMeta.ScenarioID = NewScenarioID()
+	}
+	childMeta.Ontology = parentMeta.Ontology
+	childMeta.BranchName = parentMeta.BranchName
+	childMeta.BaseOntologyVer = parentMeta.BaseOntologyVer
+	childMeta.ParentScenarioID = parentMeta.ScenarioID
+	childMeta.Status = ScenarioOpen
+	childMeta.Visibility = normalizeScenarioVisibility(childMeta.Visibility)
+	if strings.TrimSpace(childMeta.Name) == "" {
+		childMeta.Name = parentMeta.Name + " (Fork)"
+	}
+
+	var approvedBy, commitRID *string
+	err = tx.QueryRow(ctx, `
+		INSERT INTO edits.scenario (org_id, scenario_id, ontology, branch_name, parent_scenario_id, visibility, base_ontology_ver, name, description, status, created_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		RETURNING created_at, updated_at, approved_by, commit_action_rid, committed_at`,
+		orgID, childMeta.ScenarioID, childMeta.Ontology, childMeta.BranchName, childMeta.ParentScenarioID,
+		childMeta.Visibility, childMeta.BaseOntologyVer, childMeta.Name, childMeta.Description, childMeta.Status, childMeta.CreatedBy,
+	).Scan(&childMeta.CreatedAt, &childMeta.UpdatedAt, &approvedBy, &commitRID, &childMeta.CommittedAt)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO edits.scenario_action (org_id, scenario_id, action_rid, action_type, actor_id, parameters, edits, planned_effects, on_behalf_of, requires_approval, created_at)
+		SELECT org_id, $3, action_rid, action_type, actor_id, parameters, edits, planned_effects, on_behalf_of, requires_approval, created_at
+		FROM edits.scenario_action
+		WHERE org_id = $1 AND scenario_id = $2
+		ORDER BY seq ASC`, orgID, parentScenarioID, childMeta.ScenarioID); err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO edits.scenario_object_overlay
+			(org_id, scenario_id, object_type, object_pk, base_version, sim_version, op, base_props, props_delta, full_props, deleted, markings, markings_set, updated_at)
+		SELECT org_id, $3, object_type, object_pk, base_version, sim_version, op, base_props, props_delta, full_props, deleted, markings, markings_set, now()
+		FROM edits.scenario_object_overlay
+		WHERE org_id = $1 AND scenario_id = $2`, orgID, parentScenarioID, childMeta.ScenarioID); err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO edits.scenario_link_overlay (org_id, scenario_id, link_type, from_pk, to_pk, op, props, updated_at)
+		SELECT org_id, $3, link_type, from_pk, to_pk, op, props, now()
+		FROM edits.scenario_link_overlay
+		WHERE org_id = $1 AND scenario_id = $2`, orgID, parentScenarioID, childMeta.ScenarioID); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return &childMeta, nil
+}
+
+// SaveRebasedScenario atomically persists rebased overlays and re-evaluated step payloads under a FOR UPDATE lock.
+func (s *PGScenarioStore) SaveRebasedScenario(ctx context.Context, ontology, scenarioID string, expectBaseOntVer int64, steps []ScenarioActionEntry, overlay *ScenarioOverlay) (*ScenarioRecord, error) {
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := tenant.ApplyTx(ctx, tx); err != nil {
+		return nil, err
+	}
+	orgID := tenant.OrgFrom(ctx)
+	var status string
+	var baseVer int64
+	err = tx.QueryRow(ctx, `
+		SELECT status, base_ontology_ver
+		FROM edits.scenario
+		WHERE org_id = $1 AND ontology = $2 AND scenario_id = $3
+		FOR UPDATE`, orgID, ontology, scenarioID).Scan(&status, &baseVer)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrScenarioNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if status != ScenarioOpen && status != ScenarioPendingApproval {
+		return nil, fmt.Errorf("%w: scenario is %s", ErrScenarioState, status)
+	}
+	if expectBaseOntVer > 0 && baseVer != expectBaseOntVer {
+		return nil, fmt.Errorf("%w: base ontology version changed concurrently (%d != %d)", ErrScenarioState, baseVer, expectBaseOntVer)
+	}
+
+	if _, err := tx.Exec(ctx, `DELETE FROM edits.scenario_object_overlay WHERE org_id = $1 AND scenario_id = $2`, orgID, scenarioID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM edits.scenario_link_overlay WHERE org_id = $1 AND scenario_id = $2`, orgID, scenarioID); err != nil {
+		return nil, err
+	}
+
+	var objs []ScenarioObjectOverlay
+	var links []ScenarioLinkOverlay
+	if overlay != nil {
+		for _, typ := range overlay.TouchedTypes() {
+			for _, item := range overlay.Objects[typ] {
+				objs = append(objs, item)
+			}
+		}
+		for _, lt := range overlay.TouchedLinks() {
+			links = append(links, overlay.Links[lt]...)
+		}
+	}
+	if err := upsertScenarioOverlaysTx(ctx, tx, orgID, scenarioID, objs, links); err != nil {
+		return nil, err
+	}
+
+	for _, step := range steps {
+		editsJSON, err := json.Marshal(step.Edits)
+		if err != nil {
+			return nil, err
+		}
+		effectsJSON := []byte("[]")
+		if len(step.PlannedEffects) > 0 {
+			effectsJSON = step.PlannedEffects
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE edits.scenario_action
+			SET edits = $4::jsonb, planned_effects = $5::jsonb, requires_approval = $6
+			WHERE org_id = $1 AND scenario_id = $2 AND seq = $3`,
+			orgID, scenarioID, step.Seq, string(editsJSON), string(effectsJSON), step.RequiresApproval); err != nil {
+			return nil, err
+		}
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE edits.scenario
+		SET status = 'OPEN', updated_at = now()
+		WHERE org_id = $1 AND scenario_id = $2`, orgID, scenarioID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return s.GetScenario(ctx, ontology, scenarioID)
+}
+
+func loadScenarioOverlayTx(ctx context.Context, tx pgx.Tx, orgID, scenarioID string) (*ScenarioOverlay, error) {
+	ov := &ScenarioOverlay{
+		ScenarioID: scenarioID,
+		Objects:    map[string]map[string]ScenarioObjectOverlay{},
+		Links:      map[string][]ScenarioLinkOverlay{},
+	}
+	orows, err := tx.Query(ctx, `
+		SELECT object_type, object_pk, base_version, sim_version, op, base_props::text, props_delta::text, full_props::text, deleted, markings, markings_set
+		FROM edits.scenario_object_overlay
+		WHERE org_id = $1 AND scenario_id = $2`, orgID, scenarioID)
+	if err != nil {
+		return nil, err
+	}
+	for orows.Next() {
+		var item ScenarioObjectOverlay
+		var opStr, rawBase, rawDelta, rawFull string
+		if err := orows.Scan(&item.ObjectType, &item.ObjectPK, &item.BaseVersion, &item.SimVersion, &opStr, &rawBase, &rawDelta, &rawFull, &item.Deleted, &item.Markings, &item.MarkingsSet); err != nil {
+			orows.Close()
+			return nil, err
+		}
+		item.Op = EditOp(opStr)
+		if rawBase != "" && rawBase != "{}" {
+			_ = json.Unmarshal([]byte(rawBase), &item.BaseProps)
+		}
+		_ = json.Unmarshal([]byte(rawDelta), &item.PropsDelta)
+		_ = json.Unmarshal([]byte(rawFull), &item.FullProps)
+		if ov.Objects[item.ObjectType] == nil {
+			ov.Objects[item.ObjectType] = map[string]ScenarioObjectOverlay{}
+		}
+		ov.Objects[item.ObjectType][item.ObjectPK] = item
+	}
+	orows.Close()
+	if err := orows.Err(); err != nil {
+		return nil, err
+	}
+
+	lrows, err := tx.Query(ctx, `
+		SELECT link_type, from_pk, to_pk, op, props
+		FROM edits.scenario_link_overlay
+		WHERE org_id = $1 AND scenario_id = $2
+		ORDER BY link_type, from_pk, to_pk`, orgID, scenarioID)
+	if err != nil {
+		return nil, err
+	}
+	for lrows.Next() {
+		var item ScenarioLinkOverlay
+		var opStr string
+		var propsRaw []byte
+		if err := lrows.Scan(&item.LinkType, &item.FromPK, &item.ToPK, &opStr, &propsRaw); err != nil {
+			lrows.Close()
+			return nil, err
+		}
+		item.Op = EditOp(opStr)
+		if len(propsRaw) > 0 && string(propsRaw) != "{}" && string(propsRaw) != "null" {
+			_ = json.Unmarshal(propsRaw, &item.Props)
+		}
+		ov.Links[item.LinkType] = append(ov.Links[item.LinkType], item)
+	}
+	lrows.Close()
+	return ov, lrows.Err()
+}
+
+func upsertScenarioOverlaysTx(ctx context.Context, tx pgx.Tx, orgID, scenarioID string, objOverlays []ScenarioObjectOverlay, linkOverlays []ScenarioLinkOverlay) error {
+	for _, item := range objOverlays {
+		baseJSON, err := json.Marshal(nonNilMap(item.BaseProps))
+		if err != nil {
+			return err
+		}
+		deltaJSON, err := json.Marshal(nonNilMap(item.PropsDelta))
+		if err != nil {
+			return err
+		}
+		fullJSON, err := json.Marshal(nonNilMap(item.FullProps))
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			INSERT INTO edits.scenario_object_overlay
+				(org_id, scenario_id, object_type, object_pk, base_version, sim_version, op, base_props, props_delta, full_props, deleted, markings, markings_set, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12, $13, now())
+			ON CONFLICT (scenario_id, object_type, object_pk) DO UPDATE SET
+				base_version = EXCLUDED.base_version,
+				sim_version  = EXCLUDED.sim_version,
+				op           = EXCLUDED.op,
+				base_props   = EXCLUDED.base_props,
+				props_delta  = EXCLUDED.props_delta,
+				full_props   = EXCLUDED.full_props,
+				deleted      = EXCLUDED.deleted,
+				markings     = EXCLUDED.markings,
+				markings_set = EXCLUDED.markings_set,
+				updated_at   = now()`,
+			orgID, scenarioID, item.ObjectType, item.ObjectPK, item.BaseVersion, item.SimVersion,
+			string(item.Op), string(baseJSON), string(deltaJSON), string(fullJSON), item.Deleted, nonNilStrings(item.Markings), item.MarkingsSet)
+		if err != nil {
+			return err
+		}
+	}
+	for _, lov := range linkOverlays {
+		propsJSON, _ := json.Marshal(lov.Props)
+		if len(propsJSON) == 0 || string(propsJSON) == "null" {
+			propsJSON = []byte("{}")
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO edits.scenario_link_overlay (org_id, scenario_id, link_type, from_pk, to_pk, op, props, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, now())
+			ON CONFLICT (scenario_id, link_type, from_pk, to_pk) DO UPDATE SET
+				op = EXCLUDED.op, props = EXCLUDED.props, updated_at = now()`,
+			orgID, scenarioID, lov.LinkType, lov.FromPK, lov.ToPK, string(lov.Op), string(propsJSON))
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ---------- In-Memory Collaborative ScenarioStore Methods ----------
+
+func (m *MemScenarioStore) ListVisibleScenarios(_ context.Context, ontology, userID string, groups []string, includeAll bool) ([]ScenarioMeta, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []ScenarioMeta{}
+	for _, r := range m.records {
+		if r.Meta.Ontology != ontology {
+			continue
+		}
+		visible := includeAll || r.Meta.CreatedBy == userID || r.Meta.Visibility == ScenarioVisibilityOrg
+		if !visible {
+			for _, sh := range m.shares[r.Meta.ScenarioID] {
+				if (sh.SubjectType == "USER" && sh.SubjectID == userID) ||
+					(sh.SubjectType == "GROUP" && slices.Contains(groups, sh.SubjectID)) {
+					visible = true
+					break
+				}
+			}
+		}
+		if visible {
+			out = append(out, r.Meta)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.After(out[j].CreatedAt)
+		}
+		return out[i].ScenarioID < out[j].ScenarioID
+	})
+	return out, nil
+}
+
+func (m *MemScenarioStore) ListScenarioShares(_ context.Context, ontology, scenarioID string) ([]ScenarioShare, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.records[scenarioID]
+	if r == nil || r.Meta.Ontology != ontology {
+		return nil, ErrScenarioNotFound
+	}
+	out := make([]ScenarioShare, len(m.shares[scenarioID]))
+	copy(out, m.shares[scenarioID])
+	return out, nil
+}
+
+func (m *MemScenarioStore) UpsertScenarioShare(ctx context.Context, ontology string, share ScenarioShare) (*ScenarioShare, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.records[share.ScenarioID]
+	if r == nil || r.Meta.Ontology != ontology {
+		return nil, ErrScenarioNotFound
+	}
+	list := m.shares[share.ScenarioID]
+	for i := range list {
+		if list[i].SubjectType == share.SubjectType && list[i].SubjectID == share.SubjectID {
+			list[i].Role = share.Role
+			list[i].GrantedBy = share.GrantedBy
+			m.shares[share.ScenarioID] = list
+			cp := list[i]
+			return &cp, nil
+		}
+	}
+	if share.ID == "" {
+		share.ID = "sh_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	}
+	share.OrgID = tenant.OrgFrom(ctx)
+	share.CreatedAt = time.Now().UTC()
+	m.shares[share.ScenarioID] = append(list, share)
+	if r.Meta.Visibility == ScenarioVisibilityPrivate {
+		r.Meta.Visibility = ScenarioVisibilityShared
+	}
+	r.Meta.UpdatedAt = time.Now().UTC()
+	cp := share
+	return &cp, nil
+}
+
+func (m *MemScenarioStore) DeleteScenarioShare(_ context.Context, ontology, scenarioID, shareID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.records[scenarioID]
+	if r == nil || r.Meta.Ontology != ontology {
+		return ErrScenarioNotFound
+	}
+	list := m.shares[scenarioID]
+	for i, sh := range list {
+		if sh.ID == shareID {
+			m.shares[scenarioID] = append(list[:i], list[i+1:]...)
+			return nil
+		}
+	}
+	return ErrScenarioNotFound
+}
+
+func (m *MemScenarioStore) UpdateScenarioVisibility(_ context.Context, ontology, scenarioID, visibility string) (*ScenarioMeta, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.records[scenarioID]
+	if r == nil || r.Meta.Ontology != ontology {
+		return nil, ErrScenarioNotFound
+	}
+	r.Meta.Visibility = normalizeScenarioVisibility(visibility)
+	r.Meta.UpdatedAt = time.Now().UTC()
+	cp := r.Meta
+	return &cp, nil
+}
+
+func (m *MemScenarioStore) AppendScenarioActionSerial(_ context.Context, ont *spec.CompiledOntology, scenarioID string, entry ScenarioActionEntry, baseline map[ObjectRef]*Object) (*ScenarioActionEntry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.records[scenarioID]
+	if r == nil || r.Meta.Ontology != ont.APIName {
+		return nil, ErrScenarioNotFound
+	}
+	if r.Meta.Status != ScenarioOpen {
+		return nil, fmt.Errorf("%w: scenario is %s, want OPEN", ErrScenarioState, r.Meta.Status)
+	}
+	_, _, nextOv, err := FoldScenarioEdits(ont, r.Overlay, entry.Edits, baseline)
+	if err != nil {
+		return nil, err
+	}
+	m.nextSeq++
+	entry.Seq = m.nextSeq
+	entry.ScenarioID = scenarioID
+	entry.CreatedAt = time.Now().UTC()
+	entryCp := entry
+	entryCp.Parameters = cloneProps(entry.Parameters)
+	entryCp.Edits = append([]Edit(nil), entry.Edits...)
+	if len(entry.PlannedEffects) > 0 {
+		entryCp.PlannedEffects = append(json.RawMessage(nil), entry.PlannedEffects...)
+	}
+	r.Actions = append(r.Actions, entryCp)
+	r.Overlay = nextOv
+	r.Meta.UpdatedAt = entry.CreatedAt
+	return &entry, nil
+}
+
+func (m *MemScenarioStore) ForkScenario(_ context.Context, ontology, parentScenarioID string, childMeta ScenarioMeta) (*ScenarioMeta, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	parent := m.records[parentScenarioID]
+	if parent == nil || parent.Meta.Ontology != ontology {
+		return nil, ErrScenarioNotFound
+	}
+	if childMeta.ScenarioID == "" {
+		childMeta.ScenarioID = NewScenarioID()
+	}
+	now := time.Now().UTC()
+	childMeta.Ontology = parent.Meta.Ontology
+	childMeta.BranchName = parent.Meta.BranchName
+	childMeta.BaseOntologyVer = parent.Meta.BaseOntologyVer
+	childMeta.ParentScenarioID = parent.Meta.ScenarioID
+	childMeta.Status = ScenarioOpen
+	childMeta.Visibility = normalizeScenarioVisibility(childMeta.Visibility)
+	if strings.TrimSpace(childMeta.Name) == "" {
+		childMeta.Name = parent.Meta.Name + " (Fork)"
+	}
+	childMeta.CreatedAt = now
+	childMeta.UpdatedAt = now
+
+	actions := make([]ScenarioActionEntry, len(parent.Actions))
+	for i, a := range parent.Actions {
+		m.nextSeq++
+		a.Seq = m.nextSeq
+		a.ScenarioID = childMeta.ScenarioID
+		a.Parameters = cloneProps(a.Parameters)
+		a.Edits = append([]Edit(nil), a.Edits...)
+		if len(a.PlannedEffects) > 0 {
+			a.PlannedEffects = append(json.RawMessage(nil), a.PlannedEffects...)
+		}
+		actions[i] = a
+	}
+	ov := parent.Overlay.Clone()
+	ov.ScenarioID = childMeta.ScenarioID
+	m.records[childMeta.ScenarioID] = &ScenarioRecord{
+		Meta:    childMeta,
+		Actions: actions,
+		Overlay: ov,
+	}
+	cp := childMeta
+	return &cp, nil
+}
+
+func (m *MemScenarioStore) SaveRebasedScenario(_ context.Context, ontology, scenarioID string, expectBaseOntVer int64, steps []ScenarioActionEntry, overlay *ScenarioOverlay) (*ScenarioRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.records[scenarioID]
+	if r == nil || r.Meta.Ontology != ontology {
+		return nil, ErrScenarioNotFound
+	}
+	if r.Meta.Status != ScenarioOpen && r.Meta.Status != ScenarioPendingApproval {
+		return nil, fmt.Errorf("%w: scenario is %s", ErrScenarioState, r.Meta.Status)
+	}
+	if expectBaseOntVer > 0 && r.Meta.BaseOntologyVer != expectBaseOntVer {
+		return nil, fmt.Errorf("%w: base ontology version changed concurrently (%d != %d)", ErrScenarioState, r.Meta.BaseOntologyVer, expectBaseOntVer)
+	}
+	bySeq := make(map[int64]ScenarioActionEntry, len(steps))
+	for _, st := range steps {
+		bySeq[st.Seq] = st
+	}
+	for i := range r.Actions {
+		if upd, ok := bySeq[r.Actions[i].Seq]; ok {
+			r.Actions[i].Edits = append([]Edit(nil), upd.Edits...)
+			if len(upd.PlannedEffects) > 0 {
+				r.Actions[i].PlannedEffects = append(json.RawMessage(nil), upd.PlannedEffects...)
+			} else {
+				r.Actions[i].PlannedEffects = nil
+			}
+			r.Actions[i].RequiresApproval = upd.RequiresApproval
+		}
+	}
+	if overlay != nil {
+		ov := overlay.Clone()
+		ov.ScenarioID = scenarioID
+		r.Overlay = ov
+	}
+	r.Meta.Status = ScenarioOpen
+	r.Meta.UpdatedAt = time.Now().UTC()
+
+	actions := make([]ScenarioActionEntry, len(r.Actions))
+	for i, a := range r.Actions {
+		a.Parameters = cloneProps(a.Parameters)
+		a.Edits = append([]Edit(nil), a.Edits...)
+		if len(a.PlannedEffects) > 0 {
+			a.PlannedEffects = append(json.RawMessage(nil), a.PlannedEffects...)
+		}
+		actions[i] = a
+	}
+	return &ScenarioRecord{
+		Meta:    r.Meta,
+		Actions: actions,
+		Overlay: r.Overlay.Clone(),
+	}, nil
+}

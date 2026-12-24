@@ -46,6 +46,7 @@ import { NL2QueryBar } from "../components/NL2QueryBar";
 import { ObjectCommentsPanel } from "../components/ObjectCommentsPanel";
 import { ObjectTimeTravelPanel } from "../components/ObjectTimeTravelPanel";
 import { SavedObjectSetsDrawer } from "../components/SavedObjectSetsDrawer";
+import { ObjectLifecycleStateBar } from "../components/StateMachineCard";
 import { TimeSeriesInlineChart } from "../components/TimeSeriesInlineChart";
 import { ObjectViewRenderer } from "../views/ViewEngine";
 import {
@@ -1765,6 +1766,34 @@ export function ObjectExplorerView({
       >
         {selectedObj && (
           <div className="flex flex-col gap-4">
+            {ontology.objectTypes[selectedObj.type]?.stateMachine && (
+              <ObjectLifecycleStateBar
+                ontology={ontology}
+                objectType={ontology.objectTypes[selectedObj.type]}
+                object={selectedObj}
+                onTriggerTransitionAction={(actName, targetState) => {
+                  setChosenAction(actName);
+                  const act = ontology.actionTypes[actName];
+                  const smProp = ontology.objectTypes[selectedObj.type]?.stateMachine?.property;
+                  const prefill: Record<string, string> = {};
+                  for (const [pk, param] of Object.entries(act?.parameters ?? {})) {
+                    if (param.type.objectType === selectedObj.type) {
+                      prefill[pk] = selectedObj.pk;
+                    } else if (
+                      pk === smProp ||
+                      pk.toLowerCase().includes("status") ||
+                      pk.toLowerCase().includes("state")
+                    ) {
+                      prefill[pk] = targetState;
+                    } else if (param.default !== undefined && param.default !== null) {
+                      prefill[pk] = String(param.default);
+                    }
+                  }
+                  setActionInitialValues(prefill);
+                  setDrawerTab("actions");
+                }}
+              />
+            )}
             <div className="overflow-x-auto pb-0.5">
               <SegmentedControl
                 value={drawerTab}

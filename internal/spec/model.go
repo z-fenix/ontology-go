@@ -1,8 +1,14 @@
 package spec
 
 import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // BaseType is a primitive or container property type.
@@ -599,6 +605,173 @@ func (er *EntityResolutionPolicy) EffectiveThreshold() float64 {
 	return 0.7
 }
 
+// StateFromList accepts either a single state string or a list of state strings in YAML/JSON,
+// and always marshals as a canonical JSON string array.
+type StateFromList []string
+
+func (s *StateFromList) UnmarshalYAML(value *yaml.Node) error {
+	switch value.Kind {
+	case yaml.ScalarNode:
+		var one string
+		if err := value.Decode(&one); err != nil {
+			return err
+		}
+		*s = StateFromList{one}
+		return nil
+	case yaml.SequenceNode:
+		var many []string
+		if err := value.Decode(&many); err != nil {
+			return err
+		}
+		*s = StateFromList(many)
+		return nil
+	default:
+		return fmt.Errorf("stateMachine transition.from must be a string or list of strings")
+	}
+}
+
+func (s *StateFromList) UnmarshalJSON(data []byte) error {
+	var many []string
+	if err := json.Unmarshal(data, &many); err == nil {
+		*s = StateFromList(many)
+		return nil
+	}
+	var one string
+	if err := json.Unmarshal(data, &one); err == nil {
+		*s = StateFromList{one}
+		return nil
+	}
+	return fmt.Errorf("stateMachine transition.from must be a string or string array")
+}
+
+// StateTransition declares one directed lifecycle transition on an ObjectType state machine (OT040).
+type StateTransition struct {
+	From           StateFromList `yaml:"from" json:"from"`
+	To             string        `yaml:"to" json:"to"`
+	AllowedActions []string      `yaml:"allowedActions,omitempty" json:"allowedActions,omitempty"`
+	Description    string        `yaml:"description,omitempty" json:"description,omitempty"`
+}
+
+// StateMachineSpec declares a first-class lifecycle state machine bound to a stored string property (OT040).
+type StateMachineSpec struct {
+	Property       string            `yaml:"property" json:"property"`
+	Initial        string            `yaml:"initial" json:"initial"`
+	TerminalStates []string          `yaml:"terminalStates,omitempty" json:"terminalStates,omitempty"`
+	EnforceOnSync  string            `yaml:"enforceOnSync,omitempty" json:"enforceOnSync,omitempty"` // WARN (default) | BLOCK
+	Transitions    []StateTransition `yaml:"transitions" json:"transitions"`
+}
+
+// EffectiveEnforceOnSync returns "BLOCK" when explicitly set, otherwise "WARN".
+func (sm *StateMachineSpec) EffectiveEnforceOnSync() string {
+	if sm != nil && strings.EqualFold(strings.TrimSpace(sm.EnforceOnSync), "BLOCK") {
+		return "BLOCK"
+	}
+	return "WARN"
+}
+
+// IsTerminal reports whether state is declared as a terminal state.
+func (sm *StateMachineSpec) IsTerminal(state string) bool {
+	if sm == nil {
+		return false
+	}
+	return slices.Contains(sm.TerminalStates, state)
+}
+
+// AllStates returns all distinct states referenced by the state machine in deterministic order.
+func (sm *StateMachineSpec) AllStates() []string {
+	if sm == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(st string) {
+		st = strings.TrimSpace(st)
+		if st == "" || seen[st] {
+			return
+		}
+		seen[st] = true
+		out = append(out, st)
+	}
+	add(sm.Initial)
+	for _, tr := range sm.Transitions {
+		for _, f := range tr.From {
+			add(f)
+		}
+		add(tr.To)
+	}
+	for _, ts := range sm.TerminalStates {
+		add(ts)
+	}
+	return out
+}
+
+// AllowedTargets returns sorted distinct states directly reachable in one transition from fromState.
+// When actionType is non-empty, transitions restricting allowedActions must include actionType.
+func (sm *StateMachineSpec) AllowedTargets(fromState, actionType string) []string {
+	if sm == nil || sm.IsTerminal(fromState) {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, tr := range sm.Transitions {
+		if !slices.Contains(tr.From, fromState) {
+			continue
+		}
+		if actionType != "" && len(tr.AllowedActions) > 0 && !slices.Contains(tr.AllowedActions, actionType) {
+			continue
+		}
+		if !seen[tr.To] {
+			seen[tr.To] = true
+			out = append(out, tr.To)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ValidateTransition reports whether moving from fromState to toState via actionType (empty for sync)
+// is permitted in one step, along with the sorted allowed target states from fromState.
+func (sm *StateMachineSpec) ValidateTransition(fromState, toState, actionType string) (bool, []string) {
+	if sm == nil || fromState == toState {
+		return true, nil
+	}
+	allowed := sm.AllowedTargets(fromState, actionType)
+	if slices.Contains(allowed, toState) {
+		return true, allowed
+	}
+	return false, allowed
+}
+
+// IsReachable reports whether toState is reachable from fromState in zero or more valid transitions
+// without departing any terminal state (used when checking coalesced multi-step scenario commits).
+func (sm *StateMachineSpec) IsReachable(fromState, toState string) bool {
+	if sm == nil || fromState == toState {
+		return true
+	}
+	if sm.IsTerminal(fromState) {
+		return false
+	}
+	visited := map[string]bool{fromState: true}
+	queue := []string{fromState}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if sm.IsTerminal(cur) {
+			continue
+		}
+		for _, nxt := range sm.AllowedTargets(cur, "") {
+			if nxt == toState {
+				return true
+			}
+			if !visited[nxt] {
+				visited[nxt] = true
+				queue = append(queue, nxt)
+			}
+		}
+	}
+	return false
+}
+
 // AuthzTuple derives an OpenFGA relationship tuple from object data.
 type AuthzTuple struct {
 	Relation string `yaml:"relation" json:"relation"`
@@ -726,6 +899,7 @@ type ObjectType struct {
 	MarkingInheritance *MarkingInheritancePolicy `json:"markingInheritance,omitempty"`
 	WritePolicy        *WritePolicy              `json:"writePolicy,omitempty"`
 	EntityResolution   *EntityResolutionPolicy   `json:"entityResolution,omitempty"`
+	StateMachine       *StateMachineSpec         `json:"stateMachine,omitempty"`
 	TenantScope        TenantScope               `json:"tenantScope,omitempty"`
 	PKReuse            PKReuse                   `json:"pkReuse,omitempty"`
 	// Search configures OpenSearch indexing (Spec 4.2). nil means this type is never indexed.

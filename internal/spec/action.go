@@ -69,13 +69,14 @@ type ApprovalStage struct {
 	DisplayName string `yaml:"displayName,omitempty" json:"displayName,omitempty"`
 	// Mode ANY (default) accepts any RequiredApprovals approvers. ALL also needs a different person for every
 	// approver group and for ApproverRelation.
-	Mode              string   `yaml:"mode,omitempty" json:"mode,omitempty"`
-	RequiredApprovals int      `yaml:"requiredApprovals,omitempty" json:"requiredApprovals,omitempty"`
-	ApproverGroups    []string `yaml:"approverGroups,omitempty" json:"approverGroups,omitempty"`
-	ApproverRelation  string   `yaml:"approverRelation,omitempty" json:"approverRelation,omitempty"`
-	TimeoutMinutes    int      `yaml:"timeoutMinutes,omitempty" json:"timeoutMinutes,omitempty"`
-	OnTimeout         string   `yaml:"onTimeout,omitempty" json:"onTimeout,omitempty"` // EXPIRE (default) | ESCALATE
-	EscalateToGroups  []string `yaml:"escalateToGroups,omitempty" json:"escalateToGroups,omitempty"`
+	Mode                 string   `yaml:"mode,omitempty" json:"mode,omitempty"`
+	RequiredApprovals    int      `yaml:"requiredApprovals,omitempty" json:"requiredApprovals,omitempty"`
+	ApproverGroups       []string `yaml:"approverGroups,omitempty" json:"approverGroups,omitempty"`
+	ApproverRelation     string   `yaml:"approverRelation,omitempty" json:"approverRelation,omitempty"`
+	ApproverFromProperty string   `yaml:"approverFromProperty,omitempty" json:"approverFromProperty,omitempty"`
+	TimeoutMinutes       int      `yaml:"timeoutMinutes,omitempty" json:"timeoutMinutes,omitempty"`
+	OnTimeout            string   `yaml:"onTimeout,omitempty" json:"onTimeout,omitempty"` // EXPIRE (default) | ESCALATE
+	EscalateToGroups     []string `yaml:"escalateToGroups,omitempty" json:"escalateToGroups,omitempty"`
 }
 
 // ActionApproval declares an optional multi-stage approval policy on an ActionType.

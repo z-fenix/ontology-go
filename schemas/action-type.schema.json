@@ -347,6 +347,11 @@
                 "type": "string",
                 "minLength": 1
               },
+              "approverFromProperty": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Dynamic approver path (<objectParam>.<property> or <objectParam>.<singleValuedFKLink>.<property>) resolving to string or array<string> user/group IDs (AT012)."
+              },
               "timeoutMinutes": {
                 "type": "integer",
                 "minimum": 1

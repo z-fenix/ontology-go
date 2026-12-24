@@ -284,6 +284,21 @@ export interface MergeLedgerRecord {
   unmergeReason?: string;
 }
 
+export interface StateTransition {
+  from: string[];
+  to: string;
+  allowedActions?: string[];
+  description?: string;
+}
+
+export interface StateMachineSpec {
+  property: string;
+  initial: string;
+  terminalStates?: string[];
+  enforceOnSync?: "WARN" | "BLOCK" | string;
+  transitions: StateTransition[];
+}
+
 export interface ObjectType {
   rid?: string;
   apiName: string;
@@ -310,6 +325,7 @@ export interface ObjectType {
   authz?: AuthzConfig;
   restrictedView?: RestrictedViewPolicy;
   entityResolution?: EntityResolutionPolicy;
+  stateMachine?: StateMachineSpec;
   search?: SearchConfig;
   virtual?: { kind: string; actionType?: string };
 }
@@ -396,7 +412,9 @@ export interface ApprovalStage {
   mode?: "ANY" | "ALL" | string;
   requiredApprovals?: number;
   approverGroups?: string[];
+  approverUsers?: string[];
   approverRelation?: string;
+  approverFromProperty?: string;
   timeoutMinutes?: number;
   onTimeout?: "EXPIRE" | "ESCALATE" | string;
   escalateToGroups?: string[];
@@ -942,9 +960,36 @@ export interface ApprovalDecision {
   stageIndex: number;
   approverId: string;
   approverName?: string;
+  delegatedFrom?: string;
   decision: "APPROVE" | "REJECT" | "ESCALATE" | string;
   comment?: string;
   createdAt: string;
+}
+
+export interface ApprovalDelegation {
+  id: string;
+  orgId?: string;
+  delegatorId: string;
+  delegatorGroups?: string[];
+  delegateId: string;
+  ontologies?: string[];
+  actionTypes?: string[];
+  startsAt: string;
+  endsAt: string;
+  reason?: string;
+  status: "ACTIVE" | "REVOKED" | string;
+  createdAt: string;
+  revokedAt?: string | null;
+}
+
+export interface CreateApprovalDelegationRequest {
+  delegatorId?: string;
+  delegateId: string;
+  ontologies?: string[];
+  actionTypes?: string[];
+  startsAt?: string;
+  endsAt: string;
+  reason?: string;
 }
 
 export interface ApprovalRequest {
@@ -985,10 +1030,26 @@ export interface WatchDeltaEvent {
 
 export type ScenarioStatus = "OPEN" | "PENDING_APPROVAL" | "COMMITTED" | "DISCARDED" | "SCHEMA_OUTDATED" | "BRANCH_MERGED";
 
+export type ScenarioVisibility = "PRIVATE" | "SHARED" | "ORG";
+export type ScenarioShareRole = "VIEWER" | "CONTRIBUTOR" | "OWNER";
+
+export interface ScenarioShare {
+  id: string;
+  orgId?: string;
+  scenarioId: string;
+  subjectType: "USER" | "GROUP";
+  subjectId: string;
+  role: ScenarioShareRole;
+  grantedBy: string;
+  createdAt: string;
+}
+
 export interface ScenarioMeta {
   scenarioId: string;
   ontology: string;
   branchName?: string;
+  parentScenarioId?: string;
+  visibility?: ScenarioVisibility | string;
   baseOntologyVersion: number;
   name: string;
   description?: string;
@@ -999,6 +1060,33 @@ export interface ScenarioMeta {
   createdAt: string;
   updatedAt: string;
   committedAt?: string;
+}
+
+export interface RebaseConflict {
+  objectType: string;
+  objectPk: string;
+  property: string;
+  kind: string;
+  baseVersion: number;
+  liveVersion: number;
+  baseValue?: unknown;
+  baselineValue?: unknown;
+  scenarioValue?: unknown;
+}
+
+export interface RebaseResolution {
+  objectType: string;
+  objectPk: string;
+  property?: string;
+  strategy: "KEEP_SCENARIO" | "TAKE_BASELINE" | "SET_VALUE";
+  value?: unknown;
+}
+
+export interface RebaseScenarioResult {
+  scenario: ScenarioDetail;
+  rebasedObjects: number;
+  fastForwardedProperties: number;
+  resolvedConflicts: number;
 }
 
 export interface PlannedEffect {
@@ -1040,6 +1128,8 @@ export interface ScenarioLinkOverlay {
 }
 
 export interface ScenarioDetail extends ScenarioMeta {
+  callerRole?: ScenarioShareRole | string;
+  shares?: ScenarioShare[];
   steps: ScenarioStepView[];
   objects: ScenarioObjectOverlay[];
   links: ScenarioLinkOverlay[];

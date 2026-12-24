@@ -320,6 +320,43 @@ func Go(ont *spec.CompiledOntology, opts Options) ([]byte, error) {
 		}
 		b.WriteString("}\n")
 		fmt.Fprintf(&b, "\ntype %sObject = OntologyObject[%sProperties]\n", tn, tn)
+		if sm := ot.StateMachine; sm != nil {
+			fmt.Fprintf(&b, "\n// %sState enumerates the declared lifecycle states of %s.%s.\ntype %sState string\n\nconst (\n", tn, name, sm.Property, tn)
+			stTaken := map[string]bool{}
+			for _, st := range sm.AllStates() {
+				cname := tn + "State" + goFieldName(st, stTaken)
+				fmt.Fprintf(&b, "\t%s %sState = %s\n", cname, tn, quote(st))
+			}
+			b.WriteString(")\n")
+			fmt.Fprintf(&b, "\n// %sStateMachine describes the declared lifecycle transitions of %s.\nvar %sStateMachine = struct {\n\tProperty       string\n\tInitial        %sState\n\tTerminalStates []%sState\n\tEnforceOnSync  string\n\tTransitions    []struct {\n\t\tFrom           []%sState\n\t\tTo             %sState\n\t\tAllowedActions []string\n\t}\n}{\n\tProperty: %s,\n\tInitial:  %sState(%s),\n\tTerminalStates: []%sState{",
+				tn, name, tn, tn, tn, tn, tn, quote(sm.Property), tn, quote(sm.Initial), tn)
+			for i, ts := range sm.TerminalStates {
+				if i > 0 {
+					b.WriteString(", ")
+				}
+				fmt.Fprintf(&b, "%sState(%s)", tn, quote(ts))
+			}
+			fmt.Fprintf(&b, "},\n\tEnforceOnSync: %s,\n\tTransitions: []struct {\n\t\tFrom           []%sState\n\t\tTo             %sState\n\t\tAllowedActions []string\n\t}{\n",
+				quote(sm.EffectiveEnforceOnSync()), tn, tn)
+			for _, tr := range sm.Transitions {
+				b.WriteString("\t\t{From: []" + tn + "State{")
+				for i, f := range tr.From {
+					if i > 0 {
+						b.WriteString(", ")
+					}
+					fmt.Fprintf(&b, "%sState(%s)", tn, quote(f))
+				}
+				fmt.Fprintf(&b, "}, To: %sState(%s), AllowedActions: []string{", tn, quote(tr.To))
+				for i, a := range tr.AllowedActions {
+					if i > 0 {
+						b.WriteString(", ")
+					}
+					b.WriteString(quote(a))
+				}
+				b.WriteString("}},\n")
+			}
+			b.WriteString("\t},\n}\n")
+		}
 		if linked := linkedFieldsOf(ont, name); len(linked) > 0 {
 			fmt.Fprintf(&b, "\n// %sLinkedFields lists validated 1-hop single-valued FK fields for %s orderBy and groupBy.\n", tn, name)
 			fmt.Fprintf(&b, "var %sLinkedFields = struct {\n", tn)
